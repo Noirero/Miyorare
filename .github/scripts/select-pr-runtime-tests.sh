@@ -286,6 +286,9 @@ add_full_suite() {
   if [[ -f app/src/androidTest/kotlin/org/koitharu/kotatsu/explore/ui/SourceOverviewSkeletonTest.kt ]]; then
     add_class org.koitharu.kotatsu.explore.ui.SourceOverviewSkeletonTest
   fi
+  if [[ -f app/src/androidTest/kotlin/org/koitharu/kotatsu/favourites/ui/FavouritesTitleNavigationTest.kt ]]; then
+    add_class org.koitharu.kotatsu.favourites.ui.FavouritesTitleNavigationTest
+  fi
   if [[ -f app/src/androidTest/kotlin/org/koitharu/kotatsu/settings/about/whatsnew/WhatsNewRuntimeTest.kt ]]; then
     add_class org.koitharu.kotatsu.settings.about.whatsnew.WhatsNewRuntimeTest
   fi
@@ -709,6 +712,9 @@ self_test() {
   fi
   if [[ -f app/src/androidTest/kotlin/org/koitharu/kotatsu/explore/ui/SourceOverviewSkeletonTest.kt ]]; then
     [[ "$(sed -n 's/^classes=//p' <<<"$out" | tr ',' '\n' | grep -cx 'org.koitharu.kotatsu.explore.ui.SourceOverviewSkeletonTest')" == 1 ]]
+  fi
+  if [[ -f app/src/androidTest/kotlin/org/koitharu/kotatsu/favourites/ui/FavouritesTitleNavigationTest.kt ]]; then
+    [[ "$(sed -n 's/^classes=//p' <<<"$out" | tr ',' '\n' | grep -cx 'org.koitharu.kotatsu.favourites.ui.FavouritesTitleNavigationTest')" == 1 ]]
   fi
   if [[ -f app/src/androidTest/kotlin/org/koitharu/kotatsu/settings/about/whatsnew/WhatsNewRuntimeTest.kt ]]; then
     [[ "$(sed -n 's/^classes=//p' <<<"$out" | tr ',' '\n' | grep -cx 'org.koitharu.kotatsu.settings.about.whatsnew.WhatsNewRuntimeTest')" == 1 ]]
