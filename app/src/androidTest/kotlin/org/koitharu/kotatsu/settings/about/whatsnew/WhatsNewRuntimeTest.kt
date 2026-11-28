@@ -1,7 +1,20 @@
 package org.koitharu.kotatsu.settings.about.whatsnew
 
+import android.content.ContentValues
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Rect
+import android.os.ParcelFileDescriptor
+import android.os.SystemClock
+import android.provider.MediaStore
 import android.util.AtomicFile
+import android.util.Log
+import android.view.View
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.coordinatorlayout.widget.CoordinatorLayout
+import com.google.android.material.appbar.AppBarLayout
 import androidx.lifecycle.Lifecycle
 import androidx.work.Configuration
 import androidx.work.WorkManager
@@ -136,8 +149,12 @@ class WhatsNewRuntimeTest {
             compose.onNodeWithTag("whats_new_archive").assertExists()
             compose.onNodeWithTag("whats_new_archive_fixture").performScrollTo().assertIsDisplayed()
             for (category in ReleaseCategory.entries) {
-                compose.onNodeWithTag("whats_new_archive_section_" + category.name.lowercase())
-                    .performScrollTo().assertIsDisplayed()
+                val tag = "whats_new_archive_section_" + category.name.lowercase()
+                if (category == ReleaseCategory.FIXED) {
+                    diagnoseFixedReachability(scenario, tag)
+                } else {
+                    compose.onNodeWithTag(tag).performScrollTo().assertIsDisplayed()
+                }
             }
             for (entry in release.entries) {
                 val node = compose.onNodeWithTag("whats_new_entry_" + entry.id).performScrollTo()
@@ -159,5 +176,178 @@ class WhatsNewRuntimeTest {
                 assertTrue(it.supportFragmentManager.findFragmentById(R.id.container) is WhatsNewFragment)
             }
         }
+    }
+
+    /** Capture the actual failing state before ActivityScenario closes it. Diagnostics never waive the gate. */
+    private fun diagnoseFixedReachability(scenario: ActivityScenario<SettingsActivity>, tag: String) {
+        val archive = compose.onNodeWithTag("whats_new_archive")
+        val target = compose.onNodeWithTag(tag)
+        val before = captureArchiveGeometry(scenario, tag, "before-semantic")
+        captureArchiveScreenshot("before-semantic")
+        val originalAssertion = runCatching { target.performScrollTo().assertIsDisplayed() }
+        Log.i(ARCHIVE_DIAG_TAG, "originalSemanticPassed=${originalAssertion.isSuccess}")
+        val semantic = captureArchiveGeometry(scenario, tag, "after-semantic")
+        captureArchiveScreenshot("after-semantic")
+
+        // Restore the original scroll position for a comparable touch path. Record any
+        // difference rather than claiming an equivalent starting state without evidence.
+        try {
+            if (before != null && semantic != null) {
+                archive.performSemanticsAction(SemanticsActions.ScrollBy) { action ->
+                    action(0f, before.value - semantic.value)
+                }
+            }
+            val touchStart = captureArchiveGeometry(scenario, tag, "before-touch")
+            val comparable = before != null && touchStart != null &&
+                kotlin.math.abs(before.value - touchStart.value) <= 1f &&
+                kotlin.math.abs(before.maxValue - touchStart.maxValue) <= 1f &&
+                before.appBarOffset != null && before.appBarOffset == touchStart.appBarOffset &&
+                kotlin.math.abs(before.targetY - touchStart.targetY) <= 1f &&
+                before.viewport == touchStart.viewport
+            Log.i(ARCHIVE_DIAG_TAG, "touch-start matches-semantic-start=$comparable")
+            captureArchiveScreenshot("before-touch")
+            var visible = runCatching { target.assertIsDisplayed() }.isSuccess
+            var swipes = 0
+            for (attempt in 1..5) {
+                if (visible) break
+                val viewport = archiveTouchViewport(scenario)
+                check(viewport.width() > 0 && viewport.height() >= 40) {
+                    "Archive has no usable touch viewport: $viewport"
+                }
+                val x = viewport.centerX()
+                val startY = viewport.top + viewport.height() * 4 / 5
+                val endY = viewport.top + viewport.height() / 5
+                val command = "input swipe $x $startY $x $endY 500"
+                val instrumentation = InstrumentationRegistry.getInstrumentation()
+                ParcelFileDescriptor.AutoCloseInputStream(
+                    instrumentation.uiAutomation.executeShellCommand(command),
+                ).use { it.readBytes() }
+                swipes++
+                compose.waitForIdle()
+                captureArchiveGeometry(scenario, tag, "after-touch-$attempt")
+                visible = runCatching { target.assertIsDisplayed() }.isSuccess
+            }
+            Log.i(ARCHIVE_DIAG_TAG, "semanticPassed=${originalAssertion.isSuccess} touchVisible=$visible swipes=$swipes comparableStart=$comparable")
+            captureArchiveScreenshot("after-touch")
+        } catch (error: Exception) {
+            Log.w(ARCHIVE_DIAG_TAG, "Touch diagnostic unavailable", error)
+        } catch (error: AssertionError) {
+            Log.w(ARCHIVE_DIAG_TAG, "Touch diagnostic assertion unavailable", error)
+        }
+
+        // The original semantic assertion remains authoritative even if an injected touch swipe succeeds.
+        originalAssertion.getOrThrow()
+        target.performScrollTo().assertIsDisplayed()
+    }
+
+    private data class ArchiveGeometry(
+        val value: Float,
+        val maxValue: Float,
+        val appBarOffset: Int?,
+        val targetY: Float,
+        val viewport: Rect,
+    )
+
+    private fun captureArchiveGeometry(
+        scenario: ActivityScenario<SettingsActivity>,
+        tag: String,
+        stage: String,
+    ): ArchiveGeometry? = try {
+        compose.waitForIdle()
+        val archive = compose.onNodeWithTag("whats_new_archive").fetchSemanticsNode()
+        val target = compose.onNodeWithTag(tag).fetchSemanticsNode()
+        val axis = compose.runOnIdle {
+            val range = checkNotNull(archive.config.getOrNull(SemanticsProperties.VerticalScrollAxisRange))
+            val value = range.value()
+            val maxValue = range.maxValue()
+            Log.i(ARCHIVE_DIAG_TAG, "$stage semantic-scroll value=$value maxValue=$maxValue reverse=${range.reverseScrolling} " +
+                "archiveBoundsInRoot=${archive.boundsInRoot} archivePositionInRoot=${archive.positionInRoot} archiveSize=${archive.size} " +
+                "targetBoundsInRoot=${target.boundsInRoot} targetPositionInRoot=${target.positionInRoot} targetSize=${target.size}")
+            Triple(value, maxValue, target.positionInRoot.y)
+        }
+        var geometry: ArchiveGeometry? = null
+        scenario.onActivity { activity ->
+            val appBar = activity.appBar
+            val behavior = (appBar.layoutParams as? CoordinatorLayout.LayoutParams)?.behavior as? AppBarLayout.Behavior
+            val offset = behavior?.topAndBottomOffset
+            val fragmentView = checkNotNull(activity.supportFragmentManager.findFragmentById(R.id.container)?.view)
+            val window = Rect().also(activity.window.decorView::getWindowVisibleDisplayFrame)
+            val viewport = archiveTouchViewport(activity)
+            Log.i(ARCHIVE_DIAG_TAG, "$stage appBarOffset=$offset appBarTop=${appBar.top} appBarBottom=${appBar.bottom} " +
+                "appBarRange=${appBar.totalScrollRange} appBarScreen=${screenBounds(appBar)} " +
+                "fragmentScreen=${screenBounds(fragmentView)} windowScreen=$window touchViewportScreen=$viewport " +
+                "bottomInset=${activity.systemBarsBottomPx} hasWindowFocus=${activity.window.decorView.hasWindowFocus()}")
+            geometry = ArchiveGeometry(axis.first, axis.second, offset, axis.third, viewport)
+        }
+        geometry
+    } catch (error: Exception) {
+        Log.w(ARCHIVE_DIAG_TAG, "$stage geometry unavailable", error)
+        null
+    } catch (error: AssertionError) {
+        Log.w(ARCHIVE_DIAG_TAG, "$stage geometry unavailable", error)
+        null
+    }
+
+    private fun screenBounds(view: View): Rect {
+        val origin = IntArray(2)
+        view.getLocationOnScreen(origin)
+        return Rect(origin[0], origin[1], origin[0] + view.width, origin[1] + view.height)
+    }
+
+    private fun archiveTouchViewport(scenario: ActivityScenario<SettingsActivity>): Rect {
+        val result = Rect()
+        scenario.onActivity { result.set(archiveTouchViewport(it)) }
+        return result
+    }
+
+    private fun archiveTouchViewport(activity: SettingsActivity): Rect {
+        val view = checkNotNull(activity.supportFragmentManager.findFragmentById(R.id.container)?.view)
+        val local = Rect()
+        if (!view.getLocalVisibleRect(local)) return Rect()
+        val screen = screenBounds(view)
+        local.offset(screen.left, screen.top)
+        val window = Rect().also(activity.window.decorView::getWindowVisibleDisplayFrame)
+        if (!local.intersect(window)) return Rect()
+        val appBar = screenBounds(activity.appBar)
+        if (appBar.left < local.right && appBar.right > local.left && appBar.bottom > local.top) {
+            local.top = minOf(local.bottom, appBar.bottom)
+        }
+        return local
+    }
+
+    private fun captureArchiveScreenshot(stage: String) {
+        try {
+            val instrumentation = InstrumentationRegistry.getInstrumentation()
+            instrumentation.waitForIdleSync()
+            val bitmap = checkNotNull(instrumentation.uiAutomation.takeScreenshot())
+            try {
+                // Existing runtime collector pulls this Downloads tree even after AGP uninstall.
+                val name = "archive-${SystemClock.elapsedRealtime()}-$stage.png"
+                val resolver = context.contentResolver
+                val values = ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+                    put(MediaStore.MediaColumns.MIME_TYPE, "image/png")
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, "Download/miyorare-navigation-motion/dossier-archive/")
+                }
+                val uri = checkNotNull(resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values))
+                try {
+                    checkNotNull(resolver.openOutputStream(uri, "w")).use {
+                        check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it))
+                    }
+                } catch (error: Exception) {
+                    resolver.delete(uri, null, null)
+                    throw error
+                }
+                Log.i(ARCHIVE_DIAG_TAG, "$stage screenshot=$name")
+            } finally {
+                bitmap.recycle()
+            }
+        } catch (error: Exception) {
+            Log.w(ARCHIVE_DIAG_TAG, "$stage screenshot unavailable", error)
+        }
+    }
+
+    private companion object {
+        const val ARCHIVE_DIAG_TAG = "DossierArchiveDiag"
     }
 }
