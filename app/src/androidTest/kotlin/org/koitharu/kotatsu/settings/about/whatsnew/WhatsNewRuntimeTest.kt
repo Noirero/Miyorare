@@ -79,6 +79,13 @@ class WhatsNewRuntimeTest {
                 }
                 awaitPopup("initial")
                 assertEquals(previous, store.read())
+                // Presentation-only filtering must neither acknowledge nor lose FIXED entries.
+                compose.onNodeWithTag("whats_new_tab_more").performScrollTo().performClick()
+                compose.onNodeWithTag("whats_new_entry_fixture-fix").performScrollTo().assertHasNoClickAction()
+                compose.onNodeWithTag("whats_new_tab_details").performScrollTo().performClick()
+                compose.onNodeWithTag("whats_new_entry_transitions").performScrollTo().assertHasClickAction()
+                compose.onNodeWithTag("whats_new_tab_highlights").performScrollTo().performClick()
+                assertEquals(previous, store.read())
                 scenario.recreate()
                 awaitPopup("recreated")
                 assertEquals(previous, store.read())
