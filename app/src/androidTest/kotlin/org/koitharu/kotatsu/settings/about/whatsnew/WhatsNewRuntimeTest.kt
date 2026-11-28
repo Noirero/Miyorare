@@ -133,7 +133,19 @@ class WhatsNewRuntimeTest {
             scenario.onActivity {
                 assertTrue(it.supportFragmentManager.findFragmentById(R.id.container) is WhatsNewFragment)
             }
-            compose.onNodeWithTag("whats_new_entry_fixture-fix").assertHasNoClickAction()
+            compose.onNodeWithTag("whats_new_archive").assertExists()
+            compose.onNodeWithTag("whats_new_archive_fixture").performScrollTo().assertIsDisplayed()
+            for (category in ReleaseCategory.entries) {
+                compose.onNodeWithTag("whats_new_archive_section_" + category.name.lowercase())
+                    .performScrollTo().assertIsDisplayed()
+            }
+            for (entry in release.entries) {
+                val node = compose.onNodeWithTag("whats_new_entry_" + entry.id).performScrollTo()
+                if (entry.destination == null) node.assertHasNoClickAction() else node.assertHasClickAction()
+            }
+            compose.onNodeWithTag("whats_new_archive_changelog").performScrollTo()
+                .assertIsDisplayed().assertHasClickAction()
+            compose.onAllNodesWithTag("whats_new_close").assertCountEquals(0)
             compose.onNodeWithTag("whats_new_entry_transitions").performScrollTo().assertHasClickAction().performClick()
             InstrumentationRegistry.getInstrumentation().waitForIdleSync()
             scenario.onActivity {

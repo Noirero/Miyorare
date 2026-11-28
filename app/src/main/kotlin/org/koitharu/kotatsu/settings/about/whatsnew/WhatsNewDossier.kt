@@ -60,6 +60,24 @@ private val coverShape = RoundedCornerShape(14.dp)
 private val entryShape = RoundedCornerShape(12.dp)
 private val actionShape = RoundedCornerShape(10.dp)
 
+@Composable
+internal fun rememberDossierColors(): DossierColors {
+    val scheme = MaterialTheme.colorScheme
+    val dark = scheme.surface.luminance() < .5f
+    val amoled = dark && scheme.background == Color.Black
+    return remember(dark, amoled) { DossierColors.resolve(dark, amoled) }
+}
+
+@Composable
+internal fun dossierIntensity(): Float {
+    val palette = LocalMiyorareVisualPalette.current
+    return if (!palette.isModern) .25f else when (palette.effectLevel) {
+        VisualEffectLevel.LIGHT -> .25f
+        VisualEffectLevel.BALANCED -> .6f
+        VisualEffectLevel.FULL -> 1f
+    }
+}
+
 /** The host retains ownership of every lifecycle and acknowledgement decision. */
 @Composable
 internal fun WhatsNewDossier(
@@ -67,16 +85,8 @@ internal fun WhatsNewDossier(
     onDestination: (FeatureDestination) -> Unit,
     onClose: () -> Unit,
 ) {
-    val scheme = MaterialTheme.colorScheme
-    val dark = scheme.surface.luminance() < .5f
-    val amoled = dark && scheme.background == Color.Black
-    val colors = remember(dark, amoled) { DossierColors.resolve(dark, amoled) }
-    val palette = LocalMiyorareVisualPalette.current
-    val intensity = if (!palette.isModern) .25f else when (palette.effectLevel) {
-        VisualEffectLevel.LIGHT -> .25f
-        VisualEffectLevel.BALANCED -> .6f
-        VisualEffectLevel.FULL -> 1f
-    }
+    val colors = rememberDossierColors()
+    val intensity = dossierIntensity()
     val views = remember(highlights) { dossierTabs(highlights.entries) }
     if (views.isEmpty()) return
     var selected by remember(highlights.contentId, views) { mutableStateOf(views.first().tab) }
@@ -164,7 +174,7 @@ private fun DossierTabs(
 }
 
 @Composable
-private fun DossierFrame(
+internal fun DossierFrame(
     colors: DossierColors,
     intensity: Float,
     compact: Boolean,
@@ -191,31 +201,42 @@ private fun DossierFrame(
 }
 
 @Composable
-private fun DossierHeader(version: String, colors: DossierColors, compact: Boolean, onClose: () -> Unit) {
+internal fun DossierHeader(
+    version: String?,
+    colors: DossierColors,
+    compact: Boolean,
+    onClose: (() -> Unit)? = null,
+) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(stringResource(R.string.whats_new_title), color = colors.text,
                 style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
             Box(Modifier.width(76.dp).height(2.dp).background(colors.accent))
-            Text("v$version", color = colors.accent, style = MaterialTheme.typography.labelLarge,
-                modifier = Modifier.rotate(-4f).border(1.dp, colors.accent, RoundedCornerShape(3.dp))
-                    .padding(horizontal = 8.dp, vertical = 4.dp))
+            if (version != null) {
+                val label = if (onClose != null) "v$version" else stringResource(R.string.whats_new_version_label, version)
+                Text(label, color = colors.accent, style = MaterialTheme.typography.labelLarge,
+                    modifier = Modifier.rotate(-4f).border(1.dp, colors.accent, RoundedCornerShape(3.dp))
+                        .padding(horizontal = 8.dp, vertical = 4.dp))
+            }
         }
         if (!compact) DossierSeal(colors, Modifier.padding(top = 10.dp))
-        IconButton(onClick = onClose, modifier = Modifier.testTag("whats_new_dossier_x").size(48.dp)) {
-            Icon(painterResource(R.drawable.ic_close), stringResource(R.string.whats_new_dossier_close), tint = colors.text)
+        if (onClose != null) {
+            IconButton(onClick = onClose, modifier = Modifier.testTag("whats_new_dossier_x").size(48.dp)) {
+                Icon(painterResource(R.drawable.ic_close), stringResource(R.string.whats_new_dossier_close), tint = colors.text)
+            }
         }
     }
     if (compact) DossierSeal(colors)
 }
 
 @Composable
-private fun DossierEntryCard(
+internal fun DossierEntryCard(
     entry: ReleaseEntry,
     colors: DossierColors,
     language: String,
     compact: Boolean,
     onDestination: (FeatureDestination) -> Unit,
+    archive: Boolean = false,
 ) {
     val destination = entry.destination
     val badge = stringResource(when (entry.category) {
@@ -233,16 +254,27 @@ private fun DossierEntryCard(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 10.dp),
     ) {
-        DossierFeatureArt(destination, colors, Modifier.size(if (compact) 40.dp else 56.dp))
+        val artSize = if (compact) 40.dp else 56.dp
+        if (archive && entry.category == ReleaseCategory.FIXED && destination == null) {
+            Icon(painterResource(R.drawable.ic_settings), null, tint = colors.accent, modifier = Modifier.size(artSize))
+        } else {
+            DossierFeatureArt(destination, colors, Modifier.size(artSize))
+        }
         Box(Modifier.size(width = 1.dp, height = 40.dp).background(colors.seam))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
             Text(entry.title.forLanguage(language), color = colors.text,
                 style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-            Text(badge, color = colors.accent, style = MaterialTheme.typography.labelSmall,
-                modifier = Modifier.border(1.dp, colors.accent, RoundedCornerShape(4.dp))
-                    .padding(horizontal = 5.dp, vertical = 2.dp))
+            if (!archive) {
+                Text(badge, color = colors.accent, style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier.border(1.dp, colors.accent, RoundedCornerShape(4.dp))
+                        .padding(horizontal = 5.dp, vertical = 2.dp))
+            }
             Text(entry.description.forLanguage(language), color = colors.secondary,
                 style = MaterialTheme.typography.bodyMedium)
+            if (archive && destination != null) {
+                Text(stringResource(R.string.whats_new_open_feature), color = colors.accent,
+                    style = MaterialTheme.typography.labelLarge)
+            }
         }
         if (destination != null) {
             Icon(painterResource(R.drawable.ic_arrow_forward), null, tint = colors.text, modifier = Modifier.size(18.dp))

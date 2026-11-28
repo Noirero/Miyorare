@@ -1,63 +1,147 @@
 package org.koitharu.kotatsu.settings.about.whatsnew
 
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Card
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import org.koitharu.kotatsu.R
 
+/** Full archive: one scroll owner, all entries in catalog category order, no acknowledgement. */
 @Composable
 internal fun ReleaseHighlightsContent(
-    highlights: ReleaseHighlights,
+    highlights: ReleaseHighlights?,
+    loaded: Boolean,
     onDestination: (FeatureDestination) -> Unit,
-    modifier: Modifier = Modifier,
+    onChangelog: () -> Unit,
 ) {
+    val colors = rememberDossierColors()
+    val intensity = dossierIntensity()
     val language = LocalConfiguration.current.locales[0].language
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(stringResource(R.string.whats_new_version_label, highlights.version),
-            style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.primary)
-        if (highlights.fixture) {
-            Text(stringResource(R.string.whats_new_fixture_notice), style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurface)
-        }
-        Text(highlights.summary.forLanguage(language), style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant)
-        for (category in ReleaseCategory.entries) {
-            val entries = highlights.entries.filter { it.category == category }
-            if (entries.isEmpty()) continue
-            Text(stringResource(when (category) {
-                ReleaseCategory.NEW -> R.string.whats_new_badge_new
-                ReleaseCategory.IMPROVED -> R.string.whats_new_badge_improved
-                ReleaseCategory.FIXED -> R.string.whats_new_fixed_label
-            }), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
-            for (entry in entries) {
-                val destination = entry.destination
-                Card(modifier = Modifier.fillMaxWidth().testTag("whats_new_entry_" + entry.id)
-                    .then(if (destination != null) Modifier.clickable(
-                        role = Role.Button,
-                        onClickLabel = stringResource(R.string.whats_new_open_feature),
-                    ) { onDestination(destination) } else Modifier)) {
-                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(entry.title.forLanguage(language), style = MaterialTheme.typography.titleMedium)
-                        Text(entry.description.forLanguage(language), style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        if (destination != null) Text(stringResource(R.string.whats_new_open_feature),
-                            color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
+    val fontScale = LocalDensity.current.fontScale
+    Box(Modifier.fillMaxSize().background(colors.cover), contentAlignment = Alignment.TopCenter) {
+        BoxWithConstraints(Modifier.widthIn(max = 640.dp).fillMaxSize()) {
+            val compact = maxWidth < 360.dp || fontScale >= 1.3f
+            Column(
+                Modifier.fillMaxSize().testTag("whats_new_archive")
+                    .verticalScroll(rememberScrollState()).padding(horizontal = 10.dp, vertical = 12.dp),
+            ) {
+                ArchiveIdentity(colors)
+                DossierFrame(colors, intensity, compact) {
+                    DossierHeader(highlights?.version, colors, compact)
+                    when {
+                        !loaded -> CircularProgressIndicator(color = colors.accent)
+                        highlights == null -> Text(
+                            stringResource(R.string.whats_new_no_content), color = colors.text,
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        else -> {
+                            if (highlights.fixture) {
+                                Text(stringResource(R.string.whats_new_fixture_notice), color = colors.text,
+                                    style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.testTag("whats_new_archive_fixture"))
+                            }
+                            Text(highlights.summary.forLanguage(language), color = colors.secondary,
+                                style = MaterialTheme.typography.bodyMedium)
+                            for (category in ReleaseCategory.entries) {
+                                val entries = highlights.entries.filter { it.category == category }
+                                if (entries.isEmpty()) continue
+                                ArchiveSection(category, colors)
+                                entries.forEach { entry ->
+                                    DossierEntryCard(entry, colors, language, compact, onDestination, archive = true)
+                                }
+                            }
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = onChangelog,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("whats_new_archive_changelog"),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, colors.controlOutline),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.accent),
+                    ) {
+                        Icon(painterResource(R.drawable.ic_book_page), null, modifier = Modifier.size(20.dp))
+                        Text(stringResource(R.string.changelog), modifier = Modifier.weight(1f).padding(horizontal = 8.dp))
+                        Icon(painterResource(R.drawable.ic_arrow_forward), null, modifier = Modifier.size(18.dp))
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ArchiveIdentity(colors: DossierColors) {
+    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.BottomCenter) {
+        Box(Modifier.matchParentSize().padding(start = 22.dp, end = 14.dp, top = 12.dp)
+            .background(colors.rear, DossierTabShape).border(1.dp, colors.metal, DossierTabShape))
+        Row(
+            Modifier.widthIn(max = 280.dp).fillMaxWidth(.85f).clip(DossierTabShape)
+                .background(colors.inactive).border(1.dp, colors.accent, DossierTabShape)
+                .heightIn(min = 48.dp).padding(horizontal = 20.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(painterResource(R.drawable.ic_folder_file), null, tint = colors.inactiveText, modifier = Modifier.size(20.dp))
+            Column(Modifier.weight(1f)) {
+                Text("Miyorare", color = colors.inactiveText, style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold)
+                Text(stringResource(R.string.whats_new_dossier_identity), color = colors.inactiveText,
+                    style = MaterialTheme.typography.labelMedium)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ArchiveSection(category: ReleaseCategory, colors: DossierColors) {
+    val label = stringResource(when (category) {
+        ReleaseCategory.NEW -> R.string.whats_new_badge_new
+        ReleaseCategory.IMPROVED -> R.string.whats_new_badge_improved
+        ReleaseCategory.FIXED -> R.string.whats_new_fixed_label
+    })
+    Row(
+        Modifier.fillMaxWidth().testTag("whats_new_archive_section_" + category.name.lowercase()),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(label, color = colors.accent, style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.weight(1f, fill = false).semantics { heading() }
+                .border(1.dp, colors.accent, RoundedCornerShape(4.dp)).padding(horizontal = 8.dp, vertical = 4.dp))
+        Box(Modifier.weight(.35f).height(1.dp).background(colors.accent))
     }
 }
 
