@@ -97,6 +97,14 @@ jobs:
           python3 -m unittest discover -s .github/scripts -p 'test_prewarm_jitpack_parsers.py'
           python3 -m unittest discover -s .github/scripts -p 'test_miyori_status.py'
 
+      - name: Test stable changelog synchronization
+        run: |
+          set -euo pipefail
+          MIYORARE_AAPT2="$(find "${ANDROID_HOME}/build-tools" -type f -name aapt2 | sort -V | tail -n 1)"
+          test -x "$MIYORARE_AAPT2"
+          export MIYORARE_AAPT2
+          python3 -m unittest discover -s .github/scripts -p 'test_sync_app_changelog.py' -v
+
       - name: Find reusable exact-head compile/JVM evidence
         id: compile-proof
         env:
