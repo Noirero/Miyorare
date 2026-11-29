@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -28,8 +29,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.rememberNestedScrollInteropConnection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -44,6 +47,7 @@ import org.koitharu.kotatsu.R
 internal fun ReleaseHighlightsContent(
     highlights: ReleaseHighlights?,
     loaded: Boolean,
+    viewportPadding: PaddingValues,
     onDestination: (FeatureDestination) -> Unit,
     onChangelog: () -> Unit,
 ) {
@@ -51,7 +55,11 @@ internal fun ReleaseHighlightsContent(
     val intensity = dossierIntensity()
     val language = LocalConfiguration.current.locales[0].language
     val fontScale = LocalDensity.current.fontScale
-    Box(Modifier.fillMaxSize().background(colors.cover), contentAlignment = Alignment.TopCenter) {
+    Box(
+        Modifier.fillMaxSize().background(colors.cover)
+            .nestedScroll(rememberNestedScrollInteropConnection()).padding(viewportPadding),
+        contentAlignment = Alignment.TopCenter,
+    ) {
         BoxWithConstraints(Modifier.widthIn(max = 640.dp).fillMaxSize()) {
             val compact = maxWidth < 360.dp || fontScale >= 1.3f
             Column(

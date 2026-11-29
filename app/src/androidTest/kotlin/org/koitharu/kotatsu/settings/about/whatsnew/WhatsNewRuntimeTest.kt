@@ -162,6 +162,17 @@ class WhatsNewRuntimeTest {
             }
             compose.onNodeWithTag("whats_new_archive_changelog").performScrollTo()
                 .assertIsDisplayed().assertHasClickAction()
+            assertArchiveTargetFullyVisible(scenario, "whats_new_archive_changelog")
+            val archive = compose.onNodeWithTag("whats_new_archive")
+            val range = checkNotNull(archive.fetchSemanticsNode().config.getOrNull(SemanticsProperties.VerticalScrollAxisRange))
+            val remaining = compose.runOnIdle { range.maxValue() - range.value() }
+            if (remaining > 0f) {
+                archive.performSemanticsAction(SemanticsActions.ScrollBy) { action -> action(0f, remaining) }
+            }
+            val end = checkNotNull(captureArchiveGeometry(scenario, "whats_new_archive_changelog", "max-scroll"))
+            captureArchiveScreenshot("max-scroll")
+            assertEquals("Archive must reach its maximum scroll", end.maxValue, end.value, 1f)
+            assertArchiveTargetFullyVisible(scenario, "whats_new_archive_changelog")
             compose.onAllNodesWithTag("whats_new_close").assertCountEquals(0)
             compose.onNodeWithTag("whats_new_entry_transitions").performScrollTo().assertHasClickAction().performClick()
             InstrumentationRegistry.getInstrumentation().waitForIdleSync()
@@ -184,7 +195,10 @@ class WhatsNewRuntimeTest {
         val target = compose.onNodeWithTag(tag)
         val before = captureArchiveGeometry(scenario, tag, "before-semantic")
         captureArchiveScreenshot("before-semantic")
-        val originalAssertion = runCatching { target.performScrollTo().assertIsDisplayed() }
+        val originalAssertion = runCatching {
+            target.performScrollTo().assertIsDisplayed()
+            assertArchiveTargetFullyVisible(scenario, tag)
+        }
         Log.i(ARCHIVE_DIAG_TAG, "originalSemanticPassed=${originalAssertion.isSuccess}")
         val semantic = captureArchiveGeometry(scenario, tag, "after-semantic")
         captureArchiveScreenshot("after-semantic")
@@ -238,6 +252,32 @@ class WhatsNewRuntimeTest {
         // The original semantic assertion remains authoritative even if an injected touch swipe succeeds.
         originalAssertion.getOrThrow()
         target.performScrollTo().assertIsDisplayed()
+        assertArchiveTargetFullyVisible(scenario, tag)
+    }
+
+    /** isDisplayed can accept partial visibility. Check the unclipped layout against the actual host viewport. */
+    private fun assertArchiveTargetFullyVisible(scenario: ActivityScenario<SettingsActivity>, tag: String) {
+        val target = compose.onNodeWithTag(tag).fetchSemanticsNode()
+        val archive = compose.onNodeWithTag("whats_new_archive").fetchSemanticsNode()
+        val (targetTop, targetHeight, clippedHeight) = compose.runOnIdle {
+            Triple(target.positionInRoot.y, target.size.height, target.boundsInRoot.height)
+        }
+        val (archiveTop, archiveHeight) = compose.runOnIdle { archive.positionInRoot.y to archive.size.height }
+        scenario.onActivity { activity ->
+            val host = checkNotNull(activity.supportFragmentManager.findFragmentById(R.id.container)?.view)
+            val screen = screenBounds(host)
+            val viewport = archiveTouchViewport(activity)
+            val actualTop = screen.top + targetTop
+            val actualBottom = actualTop + targetHeight
+            val archiveScreenTop = screen.top + archiveTop
+            val archiveScreenBottom = archiveScreenTop + archiveHeight
+            assertTrue("Archive viewport must be nonempty: $viewport", viewport.height() > 0)
+            assertTrue("Archive viewport exceeds visible host: $archiveScreenTop..$archiveScreenBottom vs $viewport",
+                archiveScreenTop >= viewport.top - 1f && archiveScreenBottom <= viewport.bottom + 1f)
+            assertTrue("$tag clipped: $actualTop..$actualBottom vs $viewport (clippedHeight=$clippedHeight)",
+                actualTop >= viewport.top - 1f && actualBottom <= viewport.bottom + 1f &&
+                    clippedHeight >= targetHeight - 1f)
+        }
     }
 
     private data class ArchiveGeometry(
