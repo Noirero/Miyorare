@@ -116,6 +116,17 @@ jobs:
         echo "code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
         echo "Release version: $VERSION_NAME (versionCode $VERSION_CODE)"
 
+    - name: Synchronize approved release notes into APK resources
+      env:
+        VERSION_NAME: ${{ steps.version.outputs.name }}
+      run: |
+        set -euo pipefail
+        python3 .github/scripts/sync_app_changelog.py \
+          --notes .github/release-notes.md \
+          --version "$VERSION_NAME" \
+          --res-dir app/src/main/res \
+          --snapshot build/stable-release-notes.md
+
     - name: Require compatible stable Source Pack
       id: source_pack_readiness
       shell: bash
@@ -271,18 +282,6 @@ jobs:
           -PRELEASE_KEY_ALIAS="$RELEASE_KEY_ALIAS" \
           -PRELEASE_KEY_PASSWORD="$RELEASE_KEY_PASSWORD"
 
-    - name: Generate changelog
-      id: changelog
-      shell: bash
-      run: |
-        set -euo pipefail
-        CHANGELOG=$(cat .github/release-notes.md)
-        {
-          echo "changelog<<EOF"
-          echo "$CHANGELOG"
-          echo "EOF"
-        } >> "$GITHUB_OUTPUT"
-
     - name: Collect Release APKs
       env:
         VERSION_NAME: ${{ steps.version.outputs.name }}
@@ -318,7 +317,6 @@ jobs:
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         VERSION_NAME: ${{ steps.version.outputs.name }}
-        CHANGELOG: ${{ steps.changelog.outputs.changelog }}
       run: |
         set -euo pipefail
         TAG="v${VERSION_NAME}"
@@ -330,9 +328,8 @@ jobs:
         fi
 
         {
-          echo "## Miyorare v${VERSION_NAME}"
+          cat build/stable-release-notes.md
           echo
-          printf '%s\n' "$CHANGELOG"
           echo
           echo "<!-- MIYORARE_RELEASE_RUN_ID:${GITHUB_RUN_ID} -->"
           echo "<!-- MIYORARE_RELEASE_SOURCE_SHA:${GITHUB_SHA} -->"
