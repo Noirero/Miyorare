@@ -1,0 +1,87 @@
+{
+  "files": {
+    ".github/workflows/discovery-focused-exception.yml": "7db395753cebc99b9e0c83e713d8d308dd3f2e97c78834a48b97aa3e60359699",
+    "README.md": "8dbe62efac6fcc4a573afbb897bb7f476d6b34955876cf43f95f97826e115c87",
+    "activation-audit.json": "b70f4d91c733723fef557d05866416bd0d56c317ec6169e09c9b5aa00a1f955b",
+    "discovery.pbtxt": "38eba5db99fe63f7330443896ed1162fd1b9498b1bc0b4b1401e8d4ec0e47b15",
+    "host_diagnostic.py": "cce2d35982b696ea656d789b0e26f1ab21c1feadf1a8b9b52be8cb0f61cf3e82",
+    "test_contract.py": "2049cb9a51f2ab0881215f1572f11d200529eb1534e8c6570ba71c83d6184195",
+    "trace_evidence.py": "a3b310a7d9bb2cb2867ecfb590ec15c7455f4191461cfe01eea9e55335d79080"
+  },
+  "historical_execution": {
+    "android_job": 141336865875,
+    "diagnostic_order": [
+      "Verify live baselines and package, then owner-approved preflight run, receipt and artifact bytes",
+      "Original exact APK build phase, then single cold boot and guest capability verification",
+      "Original isolation helper, including its additional Gradle assemble call and 61 tests",
+      "Original migration process helper with four invocations on the same target install",
+      "Original launcher preflight, stop on ANR or different focus without executing recovery",
+      "Original Exhentai T01 invocation and unmodified exact scoped R1 checker",
+      "Compare all auxiliary evidence and same-boot provenance, then one original 604-test invocation with observer"
+    ],
+    "migration_persistence": true,
+    "preflight_order": [
+      "Verify live baselines, workflow and package, then one cold boot with no Gradle",
+      "Check guest identity, approved debug access and producer registration",
+      "Record one 12-second trace of synthetic Android Settings open/close and logcat clock markers",
+      "Validate the quarantined trace before publishing it and emitting its provenance-bound receipt"
+    ],
+    "retry_exclusions": [
+      "No retry on action or test timeout, failed assertions, ADB offline, incomplete test count or extraction",
+      "No launcher ANR force-stop or CategorySets instrumentation fallback",
+      "No repeated execution using rerun, branch deletion/recreation or diagnostics fallback",
+      "Platform dependency provisioning and the runner's bounded boot polling precede instrumentation",
+      "If separately authorized, official ADB root reconnect before prelude is a capability step"
+    ],
+    "runtime_artifact": 15310794986,
+    "runtime_artifact_sha256": "f2f53d9ccf3510a81bfa67cbce98099e69680a78e578c772c0600d2c7776b40d",
+    "runtime_isolation": true,
+    "selector_args": [
+      "--full"
+    ],
+    "selector_class_count": 62,
+    "selector_classes_sha256": "3323e4f11beba35b7f8525ce6f2570fc492742dcdcf8bb70905c883c911665cc",
+    "trace": {
+      "guest_duration_ms": 180000,
+      "preflight_duration_ms": 12000,
+      "ring_buffer_kib": 65536
+    },
+    "workflow_run": 46259283577
+  },
+  "revision": {
+    "review_baseline_manifest_sha256": "e9c014b4dc0f03efc09fd41b309ac921f3e81f5da0c175f41516b65562e4ee74",
+    "scope": [
+      "Trace quarantine and explicit artifact upload allowlist",
+      "Target launch/readiness and linked pre-teardown capture coverage plus historical failure signature",
+      "Owner-approved GitHub preflight run, artifact, receipt and trace identity before diagnostic build"
+    ],
+    "version": 2
+  },
+  "schema_provenance": {
+    "merged_config_sha256": "d2b44a3814e9e1ac46b53f4997be14e8730a3dc6b785f4e4d3ee6cc6efd4d806",
+    "merged_trace_sha256": "f171e74bdb1b8d0f623d70f46eac84e76e1302e7143b6ea07506eb35dbe76be1",
+    "source": "AOSP platform/external/perfetto android-15.0.0_r36",
+    "windowmanager_proto_sha256": "d25c9c810c363e248159824f929c621dff076433418f875364e50f0078c42a49",
+    "winscope_extensions_impl_sha256": "6ea37fe3e8fb7afc70282b521240d441bda04a11ab48cb96ba825ad2e21cbab1"
+  },
+  "source": {
+    "base": "75eca5ecae4e4157e5bf664ef59ca5c763e0ecb2",
+    "head": "165b7462cde9a86672e3d789726f5b58956cd333",
+    "main": "33721b2eeb4eb789d43e99843242734be1d29020",
+    "pull_request": 1085,
+    "repository": "Noirero/Miyorare"
+  },
+  "source_blobs": {
+    ".github/scripts/check-exhentai-external-race.py": "afa75f2460cd5aa05ae87810c6533a326cb3cde7",
+    ".github/scripts/check-migration-process-persistence.sh": "f993ad3946d1b3258a45b358e0b0150e19396eb2",
+    ".github/scripts/collect-android-runtime-diagnostics.sh": "af33f325b47ab3b8196da1460a47b3280589c4b8",
+    ".github/scripts/collect-on-device-cover-evidence.sh": "4c4eb561953e2bff2e83459485e3271e05d0cb18",
+    ".github/scripts/run-kotatsu-runtime-isolation-test.sh": "65d78818054ce02a2ea5ef468bc67107203e20eb",
+    ".github/scripts/run-selected-android-runtime.sh": "0bd3af273ffddf29f685855b1ccb7af5be03c48c",
+    ".github/scripts/select-pr-runtime-tests.sh": "4a35b0d05c7c288611daf85f85f52e19bab7fe1b",
+    ".github/workflows/pr-compile-unit-check.yml": "3f97cefe5f76fb8af5321afe570b0677764a70eb",
+    "app/src/androidTest/kotlin/org/koitharu/kotatsu/discovery/DiscoveryNavigationRuntimeTest.kt": "bdf30bcce9825c0a6377fbfface52d6eb441eaca",
+    "gradle/wrapper/gradle-wrapper.properties": "a9db11550c6202b666ed9c44cafdc6726fd5b264",
+    "gradlew": "249efbb032ce46a80c687c0723eb172e85f6a136"
+  }
+}

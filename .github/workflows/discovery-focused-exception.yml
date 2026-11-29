@@ -1,0 +1,149 @@
+name: Discovery focused diagnostic exception
+run-name: Discovery exception · ${{ github.ref_name }} · ${{ github.sha }}
+
+on:
+  push:
+    branches:
+      - diagnostic/discovery-1085-preflight-v2
+      - diagnostic/discovery-1085-once-v2
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: discovery-focused-exception-1085
+  cancel-in-progress: false
+
+jobs:
+  discovery-evidence:
+    if: >-
+      github.repository == 'Noirero/Miyorare' &&
+      github.actor == 'Noirero' &&
+      github.event.created && !github.event.deleted &&
+      github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ github.ref_name == 'diagnostic/discovery-1085-preflight-v2' && 15 || 90 }}
+    env:
+      GRADLE_OPTS: -Dorg.gradle.jvmargs=-Xmx4096m -Dorg.gradle.project.kotlin.compiler.execution.strategy=in-process
+      GIT_TERMINAL_PROMPT: '0'
+      PYTHONDONTWRITEBYTECODE: '1'
+
+    steps:
+      - name: Checkout reviewed execution commit
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ github.sha }}
+          path: execution
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Checkout exact source under test
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: 165b7462cde9a86672e3d789726f5b58956cd333
+          path: candidate
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Verify package, live refs and historical test selection
+        working-directory: candidate
+        run: |
+          python3 ../execution/.github/diagnostics/discovery-focused/host_diagnostic.py prepare \
+            --workflow ../execution/.github/workflows/discovery-focused-exception.yml \
+            --evidence "$RUNNER_TEMP/discovery-evidence"
+
+      - name: Verify owner-approved preflight run and artifact
+        if: github.ref_name == 'diagnostic/discovery-1085-once-v2'
+        working-directory: candidate
+        env:
+          DISCOVERY_ACTIONS_TOKEN: ${{ github.token }}
+        run: |
+          python3 ../execution/.github/diagnostics/discovery-focused/host_diagnostic.py verify-preflight \
+            --workflow ../execution/.github/workflows/discovery-focused-exception.yml \
+            --evidence "$RUNNER_TEMP/discovery-evidence"
+
+      - name: Verify available hardware acceleration
+        run: |
+          test "$(uname -m)" = x86_64
+          test -c /dev/kvm && test -r /dev/kvm && test -w /dev/kvm
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Restore Gradle cache read-only
+        if: github.ref_name == 'diagnostic/discovery-1085-once-v2'
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6
+        with:
+          cache-read-only: true
+          dependency-graph: disabled
+
+      - name: Build exact runtime APKs before boot
+        if: github.ref_name == 'diagnostic/discovery-1085-once-v2'
+        working-directory: candidate
+        run: |
+          ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest \
+            :kotatsu-runtime:assembleDebug :kotatsu-runtime-fixture:assembleDebug \
+            --max-workers=2 --no-daemon --stacktrace
+
+      - name: Run authorized preflight or diagnostic once
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          working-directory: candidate
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_2
+          avd-name: test
+          force-avd-creation: true
+          disable-animations: true
+          emulator-build: '16970787'
+          emulator-options: -no-snapshot -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -accel on
+          script: >-
+            python3 ../execution/.github/diagnostics/discovery-focused/host_diagnostic.py android
+            --workflow ../execution/.github/workflows/discovery-focused-exception.yml
+            --evidence "$RUNNER_TEMP/discovery-evidence"
+
+      - name: Record the diagnostic result separately from the test exit status
+        if: always()
+        run: |
+          evidence="$RUNNER_TEMP/discovery-evidence"
+          if test -f "$evidence/outcome.json"; then
+            jq -r '.outcome' "$evidence/outcome.json" >> "$GITHUB_STEP_SUMMARY"
+            jq -e '.outcome != "INVALID_OR_INCOMPLETE"' "$evidence/outcome.json" > /dev/null
+          elif test -f "$evidence/preflight-receipt.json"; then
+            echo 'Preflight evidence available for independent review.' >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo 'Preflight or diagnostic did not produce a valid decision record.' >> "$GITHUB_STEP_SUMMARY"
+            exit 78
+          fi
+
+      - name: Upload bounded diagnostic evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: discovery-evidence-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/discovery-evidence/execution.json
+            ${{ runner.temp }}/discovery-evidence/guest.json
+            ${{ runner.temp }}/discovery-evidence/preflight-receipt.json
+            ${{ runner.temp }}/discovery-evidence/preflight-verified.json
+            ${{ runner.temp }}/discovery-evidence/preflight-markers.log
+            ${{ runner.temp }}/discovery-evidence/outcome.json
+            ${{ runner.temp }}/discovery-evidence/stop.json
+            ${{ runner.temp }}/discovery-evidence/trace-validation.json
+            ${{ runner.temp }}/discovery-evidence/winscope.pftrace
+            ${{ runner.temp }}/discovery-evidence/prelude.json
+            ${{ runner.temp }}/discovery-evidence/markers.log
+            ${{ runner.temp }}/discovery-evidence/suite-604.xml
+            ${{ runner.temp }}/discovery-evidence/suite-command.json
+            ${{ runner.temp }}/discovery-evidence/suite-attempt.txt
+            ${{ runner.temp }}/discovery-evidence/matched-local-*-window.txt
+            ${{ runner.temp }}/discovery-evidence/matched-local-*-input.txt
+            ${{ runner.temp }}/discovery-evidence/matched-local-*-activities.txt
+            ${{ runner.temp }}/discovery-evidence/matched-local-*-screen.png
+          if-no-files-found: ignore
+          retention-days: 3

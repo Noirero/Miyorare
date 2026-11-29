@@ -1,0 +1,5 @@
+{
+  "allow_android_debug_adb_root": true,
+  "candidate": "165b7462cde9a86672e3d789726f5b58956cd333",
+  "execution_ref": "diagnostic/discovery-1085-preflight-v2"
+}

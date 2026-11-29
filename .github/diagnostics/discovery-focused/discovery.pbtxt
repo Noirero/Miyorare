@@ -1,0 +1,29 @@
+buffers { size_kb: 65536 fill_policy: RING_BUFFER }
+duration_ms: 180000
+prefer_suspend_clock_for_duration: true
+
+data_sources {
+  config {
+    name: "android.windowmanager"
+    windowmanager_config {
+      log_level: LOG_LEVEL_DEBUG
+      log_frequency: LOG_FREQUENCY_TRANSACTION
+    }
+  }
+}
+data_sources {
+  config {
+    name: "android.surfaceflinger.layers"
+    surfaceflinger_layers_config {
+      mode: MODE_ACTIVE
+      trace_flags: TRACE_FLAG_INPUT
+    }
+  }
+}
+data_sources {
+  config {
+    name: "android.surfaceflinger.transactions"
+    surfaceflinger_transactions_config { mode: MODE_ACTIVE }
+  }
+}
+data_sources { config { name: "com.android.wm.shell.transition" } }

@@ -1,0 +1,230 @@
+{
+  "activation_refs": [
+    "diagnostic/discovery-1085-preflight-v2",
+    "diagnostic/discovery-1085-once-v2"
+  ],
+  "event": "first push creating the selected branch from a locally reviewed commit",
+  "notes": [
+    "No create, check_run, check_suite, status or deployment trigger exists in the reviewed trees.",
+    "All existing push workflows restrict branches to main or Amain2.",
+    "The sole workflow_run listener lists specific names excluding this diagnostic.",
+    "Workflow inventory/rules can change. Refresh live refs and audit before activating either branch."
+  ],
+  "on_snapshot": {
+    "base": {
+      "event_sensitive_workflows": {
+        "deploy-cloudflare-browser-auth.yml": {
+          "push": {
+            "branches": [
+              "Amain2"
+            ],
+            "paths": [
+              "browser-auth-helper/**",
+              ".github/workflows/deploy-cloudflare-browser-auth.yml"
+            ]
+          }
+        },
+        "identity-guard.yml": {
+          "push": {
+            "branches": [
+              "main"
+            ]
+          }
+        },
+        "miyorare-global-source-pack-check.yml": {
+          "push": {
+            "branches": [
+              "Amain2"
+            ],
+            "paths": [
+              "extensions/miyorare-sources/**",
+              ".github/workflows/miyorare-global-source-pack-check.yml"
+            ]
+          }
+        },
+        "miyori-pr-status.yml": {
+          "workflow_run": {
+            "types": [
+              "completed"
+            ],
+            "workflows": [
+              "PR Compile & Unit Check",
+              "Miyorare Identity Guard",
+              "Promotion to Main Gate"
+            ]
+          }
+        },
+        "source-pack-contract.yml": {
+          "push": {
+            "branches": [
+              "main"
+            ],
+            "paths": [
+              "compatibility/miyorare-source-pack-contract.v1.json",
+              "app/src/main/kotlin/org/koitharu/kotatsu/tsuki/**",
+              ".github/workflows/source-pack-contract.yml",
+              ".github/workflows/main-build.yml",
+              ".github/workflows/post-release-readme.yml",
+              ".github/workflows/release-build-profile.yml",
+              ".github/scripts/summarize_gradle_profile.py",
+              ".github/scripts/test_summarize_gradle_profile.py",
+              ".github/scripts/source_pack_readiness.py",
+              ".github/scripts/test_source_pack_readiness.py",
+              ".github/scripts/release_version.py",
+              ".github/scripts/test_release_version.py",
+              ".github/workflows/miyorare-farm-pack-membership-sync.yml",
+              "extensions/miyorare-sources/tools/sync_approved_farm_sources.py",
+              "extensions/miyorare-sources/tools/test_sync_approved_farm_sources.py"
+            ]
+          }
+        }
+      },
+      "exact_sha": "75eca5ecae4e4157e5bf664ef59ca5c763e0ecb2",
+      "workflow_count": 26
+    },
+    "candidate": {
+      "event_sensitive_workflows": {
+        "deploy-cloudflare-browser-auth.yml": {
+          "push": {
+            "branches": [
+              "Amain2"
+            ],
+            "paths": [
+              "browser-auth-helper/**",
+              ".github/workflows/deploy-cloudflare-browser-auth.yml"
+            ]
+          }
+        },
+        "identity-guard.yml": {
+          "push": {
+            "branches": [
+              "main"
+            ]
+          }
+        },
+        "miyorare-global-source-pack-check.yml": {
+          "push": {
+            "branches": [
+              "Amain2"
+            ],
+            "paths": [
+              "extensions/miyorare-sources/**",
+              ".github/workflows/miyorare-global-source-pack-check.yml"
+            ]
+          }
+        },
+        "miyori-pr-status.yml": {
+          "workflow_run": {
+            "types": [
+              "completed"
+            ],
+            "workflows": [
+              "PR Compile & Unit Check",
+              "Miyorare Identity Guard",
+              "Promotion to Main Gate"
+            ]
+          }
+        },
+        "source-pack-contract.yml": {
+          "push": {
+            "branches": [
+              "main"
+            ],
+            "paths": [
+              "compatibility/miyorare-source-pack-contract.v1.json",
+              "app/src/main/kotlin/org/koitharu/kotatsu/tsuki/**",
+              ".github/workflows/source-pack-contract.yml",
+              ".github/workflows/main-build.yml",
+              ".github/workflows/post-release-readme.yml",
+              ".github/workflows/release-build-profile.yml",
+              ".github/scripts/summarize_gradle_profile.py",
+              ".github/scripts/test_summarize_gradle_profile.py",
+              ".github/scripts/source_pack_readiness.py",
+              ".github/scripts/test_source_pack_readiness.py",
+              ".github/scripts/release_version.py",
+              ".github/scripts/test_release_version.py",
+              ".github/workflows/miyorare-farm-pack-membership-sync.yml",
+              "extensions/miyorare-sources/tools/sync_approved_farm_sources.py",
+              "extensions/miyorare-sources/tools/test_sync_approved_farm_sources.py"
+            ]
+          }
+        }
+      },
+      "exact_sha": "165b7462cde9a86672e3d789726f5b58956cd333",
+      "workflow_count": 26
+    },
+    "main": {
+      "event_sensitive_workflows": {
+        "deploy-cloudflare-browser-auth.yml": {
+          "push": {
+            "branches": [
+              "Amain2"
+            ],
+            "paths": [
+              "browser-auth-helper/**",
+              ".github/workflows/deploy-cloudflare-browser-auth.yml"
+            ]
+          }
+        },
+        "identity-guard.yml": {
+          "push": {
+            "branches": [
+              "main"
+            ]
+          }
+        },
+        "miyorare-global-source-pack-check.yml": {
+          "push": {
+            "branches": [
+              "Amain2"
+            ],
+            "paths": [
+              "extensions/miyorare-sources/**",
+              ".github/workflows/miyorare-global-source-pack-check.yml"
+            ]
+          }
+        },
+        "miyori-pr-status.yml": {
+          "workflow_run": {
+            "types": [
+              "completed"
+            ],
+            "workflows": [
+              "PR Compile & Unit Check",
+              "Miyorare Identity Guard",
+              "Promotion to Main Gate"
+            ]
+          }
+        },
+        "source-pack-contract.yml": {
+          "push": {
+            "branches": [
+              "main"
+            ],
+            "paths": [
+              "compatibility/miyorare-source-pack-contract.v1.json",
+              "app/src/main/kotlin/org/koitharu/kotatsu/tsuki/**",
+              ".github/workflows/source-pack-contract.yml",
+              ".github/workflows/main-build.yml",
+              ".github/workflows/post-release-readme.yml",
+              ".github/workflows/release-build-profile.yml",
+              ".github/scripts/summarize_gradle_profile.py",
+              ".github/scripts/test_summarize_gradle_profile.py",
+              ".github/scripts/source_pack_readiness.py",
+              ".github/scripts/test_source_pack_readiness.py",
+              ".github/scripts/release_version.py",
+              ".github/scripts/test_release_version.py",
+              ".github/workflows/miyorare-farm-pack-membership-sync.yml",
+              "extensions/miyorare-sources/tools/sync_approved_farm_sources.py",
+              "extensions/miyorare-sources/tools/test_sync_approved_farm_sources.py"
+            ]
+          }
+        }
+      },
+      "exact_sha": "33721b2eeb4eb789d43e99843242734be1d29020",
+      "workflow_count": 26
+    }
+  },
+  "reviewed_execution_basis": "165b7462cde9a86672e3d789726f5b58956cd333",
+  "workflow": "Discovery focused diagnostic exception"
+}
