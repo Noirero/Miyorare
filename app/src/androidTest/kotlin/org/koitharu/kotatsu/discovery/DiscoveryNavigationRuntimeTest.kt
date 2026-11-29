@@ -22,6 +22,7 @@ import android.view.Window
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.SemanticsNode
@@ -243,6 +244,19 @@ class DiscoveryNavigationRuntimeTest {
 				}
 				// Compose idle and ActivityScenario RESUMED do not imply input-window focus.
 				// Wait once, outside the measured interval, before injecting the first physical tap.
+				// Observe focus only during readiness, never during the measured taps.
+				val focusListener = ViewTreeObserver.OnWindowFocusChangeListener { focused ->
+					Log.i("DiscoveryFocusDiag", "route=$route focus_callback=$focused uptime_ms=${SystemClock.uptimeMillis()}")
+				}
+				var focusObserver: ViewTreeObserver? = null
+				runCatching {
+					scenario.onActivity { activity ->
+						val decor = activity.window.decorView
+						focusObserver = decor.viewTreeObserver.also { it.addOnWindowFocusChangeListener(focusListener) }
+						Log.i("DiscoveryFocusDiag", "route=$route readiness_initial_focus=${activity.hasWindowFocus()} " +
+							"token=${decor.windowToken} uptime_ms=${SystemClock.uptimeMillis()}")
+					}
+				}.onFailure { Log.w("DiscoveryFocusDiag", "route=$route focus observer unavailable", it) }
 				val readinessStart = SystemClock.uptimeMillis()
 				var readinessState = "not_sampled"
 				var inputReady = false
@@ -263,6 +277,18 @@ class DiscoveryNavigationRuntimeTest {
 					}
 				} finally {
 					Log.i("MiyorareNavMatched", "$prefix input_ready=$inputReady $readinessState wait_ms=${SystemClock.uptimeMillis() - readinessStart}")
+					try {
+						// Preserve the original timeout/exception. Collect while ActivityScenario still owns the window.
+						if (!inputReady) runCatching {
+							captureMatchedFocusFailure(scenario, route, ::shell)
+						}.onFailure { Log.w("DiscoveryFocusDiag", "route=$route failure capture unavailable", it) }
+					} finally {
+						runCatching {
+							instrumentation.runOnMainSync {
+								focusObserver?.let { if (it.isAlive) it.removeOnWindowFocusChangeListener(focusListener) }
+							}
+						}.onFailure { Log.w("DiscoveryFocusDiag", "route=$route focus observer cleanup unavailable", it) }
+					}
 				}
 				// Keep Hub and Local as separate test cases: baseline B01 must remain a real failure,
 				// not prevent the independent Hub experiment from running.
@@ -309,6 +335,87 @@ class DiscoveryNavigationRuntimeTest {
 					else shell("settings put global $key $value")
 				}
 			}
+		}
+	}
+
+	/** Failure-only synthetic CI evidence, collected before the scenario closes its Activity. */
+	private fun captureMatchedFocusFailure(
+		scenario: ActivityScenario<MainActivity>,
+		route: String,
+		shell: (String) -> String,
+	) {
+		val tag = "DiscoveryFocusDiag"
+		val name = "matched-$route-${SystemClock.uptimeMillis()}"
+		Log.i(tag, "capture=$name start uptime_ms=${SystemClock.uptimeMillis()}")
+		runCatching {
+			scenario.onActivity { activity ->
+				val window = activity.window
+				val decor = window.decorView
+				val attrs = window.attributes
+				Log.i(tag, "capture=$name activity=${activity.javaClass.name} task=${activity.taskId} " +
+					"lifecycle=${activity.lifecycle.currentState} finishing=${activity.isFinishing} destroyed=${activity.isDestroyed} " +
+					"activityFocus=${activity.hasWindowFocus()} decorFocus=${decor.hasWindowFocus()} " +
+					"attached=${decor.isAttachedToWindow} shown=${decor.isShown} display=${decor.display?.displayId} " +
+					"flags=0x${Integer.toHexString(attrs.flags)} type=${attrs.type} softInputMode=${attrs.softInputMode} " +
+					"windowToken=${decor.windowToken} applicationToken=${decor.applicationWindowToken} " +
+					"currentFocus=${activity.currentFocus?.javaClass?.name} uptime_ms=${SystemClock.uptimeMillis()}")
+			}
+		}.onFailure { Log.w(tag, "capture=$name activity snapshot unavailable", it) }
+
+		// Take the window snapshot first; each dump is time-bounded and timestamped independently.
+		fun dump(suffix: String, command: String) {
+			runCatching {
+				val started = SystemClock.uptimeMillis()
+				val output = shell(command)
+				val finished = SystemClock.uptimeMillis()
+				val file = "$name-$suffix.txt"
+				Log.i(tag, "capture=$name command=$command start_ms=$started end_ms=$finished chars=${output.length}")
+				// Also retain the focus summary in the streamed log if a file cannot be pulled.
+				output.lineSequence().filter {
+					it.contains("mCurrentFocus") || it.contains("mFocusedApp") ||
+					it.contains("FocusedWindow") || it.contains("FocusedApplication") ||
+					it.contains("topResumedActivity") || it.contains("mResumedActivity") ||
+					it.contains("DUMP TIMEOUT")
+				}.take(20).forEach { Log.i(tag, "capture=$name $suffix ${it.trim().take(1500)}") }
+				writeMatchedFocusEvidence(file, "text/plain") {
+					it.write("command=$command start_ms=$started end_ms=$finished\n".toByteArray(Charsets.UTF_8))
+					it.write(output.toByteArray(Charsets.UTF_8))
+				}
+				Log.i(tag, "capture=$name saved=$file")
+			}.onFailure { Log.w(tag, "capture=$name $suffix unavailable", it) }
+		}
+		dump("window", "dumpsys -t 3 window")
+		runCatching {
+			val captured = SystemClock.uptimeMillis()
+			val bitmap = checkNotNull(InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot())
+			try {
+				val file = "$name-screen.png"
+				writeMatchedFocusEvidence(file, "image/png") {
+					check(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+				}
+				Log.i(tag, "capture=$name saved=$file screenshot_request_ms=$captured")
+			} finally { bitmap.recycle() }
+		}.onFailure { Log.w(tag, "capture=$name screenshot unavailable", it) }
+		dump("input", "dumpsys -t 3 input")
+		dump("activities", "dumpsys -t 3 activity activities")
+		Log.i(tag, "capture=$name complete uptime_ms=${SystemClock.uptimeMillis()}")
+	}
+
+	private fun writeMatchedFocusEvidence(name: String, mime: String, write: (java.io.OutputStream) -> Unit) {
+		check(Build.VERSION.SDK_INT >= 29) { "Focus evidence requires MediaStore Downloads" }
+		val resolver = app.contentResolver
+		val values = android.content.ContentValues().apply {
+			put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, name)
+			put(android.provider.MediaStore.MediaColumns.MIME_TYPE, mime)
+			// Reuse the existing collector, which pulls this Downloads tree after AGP uninstall.
+			put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, "Download/miyorare-navigation-motion/window-focus/")
+		}
+		val uri = checkNotNull(resolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values))
+		try {
+			checkNotNull(resolver.openOutputStream(uri, "w")).use(write)
+		} catch (failure: Throwable) {
+			runCatching { resolver.delete(uri, null, null) }
+			throw failure
 		}
 	}
 
