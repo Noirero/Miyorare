@@ -173,6 +173,66 @@ internal object ValidationStoragePolicy {
     return [prefs, store, helper]
 
 
+def runtime_compatibility(root):
+    """Keep permission-dependent UI and package operations compatible with Validation isolation."""
+    edits = [
+        ("main/ui/welcome/OnboardingActivity.kt",
+         "OnboardingPermissions(false, false, false)",
+         "OnboardingPermissions(null, false, false)"),
+        ("main/ui/welcome/OnboardingActivity.kt",
+         "private fun hasInstallPermission(): Boolean {\n        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return true\n        return packageManager.canRequestPackageInstalls()\n    }",
+         "private fun hasInstallPermission(): Boolean? = null // System installer unavailable in Validation."),
+        ("main/ui/welcome/OnboardingActivity.kt",
+         "private fun requestInstallPermission() {\n        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return\n        runCatching {\n            installPermissionLauncher.launch(\n                Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse(\"package:$packageName\")),\n            )\n        }.onFailure {\n            Toast.makeText(this, R.string.operation_not_supported, Toast.LENGTH_SHORT).show()\n        }\n    }",
+         "private fun requestInstallPermission() = Unit // No system installer capability in Validation."),
+        ("main/ui/welcome/OnboardingScreen.kt",
+         "val hasInstall: Boolean,",
+         "val hasInstall: Boolean?, // null means this capability is unavailable"),
+        ("main/ui/welcome/OnboardingScreen.kt",
+         "        PermissionRow(\n            iconRes = R.drawable.ic_plug_large,\n            titleRes = R.string.modern_onboarding_permission_install,\n            badgeRes = R.string.modern_onboarding_badge_important,\n            isGranted = permissions.hasInstall,\n            onClick = actions.onPermissionInstall,\n        )\n        GlassDivider()",
+         "        permissions.hasInstall?.let { granted ->\n            PermissionRow(\n                iconRes = R.drawable.ic_plug_large,\n                titleRes = R.string.modern_onboarding_permission_install,\n                badgeRes = R.string.modern_onboarding_badge_important,\n                isGranted = granted,\n                onClick = actions.onPermissionInstall,\n            )\n            GlassDivider()\n        }"),
+        ("settings/sources/catalog/SourcesCatalogActivity.kt",
+         "private fun canInstallPackages(): Boolean {\n\t\tif (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return true\n\t\treturn packageManager.canRequestPackageInstalls()\n\t}",
+         "private fun canInstallPackages(): Boolean = false // Validation cannot install system packages."),
+        ("settings/sources/catalog/SourcesCatalogActivity.kt",
+         "private fun requestInstallPackagesPermission() {\n\t\tif (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return\n\t\tval intent = Intent(\n\t\t\tSettings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,\n\t\t\tUri.parse(\"package:$packageName\"),\n\t\t)\n\t\tinstallPermissionLauncher.launch(intent)\n\t}",
+         "private fun requestInstallPackagesPermission() {\n\t\tcancelPendingInstalls(recordAsFailed = true)\n\t\tToast.makeText(this, R.string.operation_not_supported, Toast.LENGTH_SHORT).show()\n\t}"),
+        ("settings/sources/catalog/SourcesCatalogActivity.kt",
+         "private fun enqueueInstall(request: SourcesCatalogViewModel.InstallRequest) {\n",
+         "private fun enqueueInstall(request: SourcesCatalogViewModel.InstallRequest) {\n\t\tif (!request.isNovelPlugin && request.mode == ExtensionInstallMode.SYSTEM &&\n\t\t\tinstallerPreferences.method != ExtensionInstallerMethod.PRIVATE) {\n\t\t\trejectInstallRequest(request)\n\t\t\tToast.makeText(this, R.string.operation_not_supported, Toast.LENGTH_SHORT).show()\n\t\t\treturn\n\t\t}\n"),
+        ("settings/sources/catalog/SourcesCatalogActivity.kt",
+         "\t\t\tval uri = Uri.fromParts(\"package\", pkg, null)\n\t\t\tval action = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {\n\t\t\t\tIntent.ACTION_DELETE\n\t\t\t} else {\n\t\t\t\t@Suppress(\"DEPRECATION\")\n\t\t\t\tIntent.ACTION_UNINSTALL_PACKAGE\n\t\t\t}\n\t\t\ttry {\n\t\t\t\tpendingUninstallPackage = pkg\n\t\t\t\tviewModel.setExtensionInProgress(pkg, true)\n\t\t\t\tuninstallLauncher.launch(Intent(action, uri))\n\t\t\t} catch (_: ActivityNotFoundException) {\n\t\t\t\tpendingUninstallPackage = null\n\t\t\t\tviewModel.clearExtensionInProgress(pkg)\n\t\t\t\tToast.makeText(this, R.string.operation_not_supported, Toast.LENGTH_SHORT).show()\n\t\t\t}",
+         "\t\t\t// Validation permits private extension removal only.\n\t\t\tviewModel.clearExtensionInProgress(pkg)\n\t\t\tToast.makeText(this, R.string.operation_not_supported, Toast.LENGTH_SHORT).show()"),
+        ("settings/sources/catalog/SourcesCatalogActivity.kt",
+         "\t\tif (\n\t\t\tpendingDownload.isProviderReplacement &&\n",
+         "\t\t// Reject system/Shizuku routes before external package removal or installation.\n\t\tif (method != ExtensionInstallerMethod.PRIVATE) {\n\t\t\tviewModel.clearExtensionInProgress(expectedPackage)\n\t\t\tremoveDownloadedApk(pendingDownload.fileName)\n\t\t\trecordBatchResult(expectedPackage, false)\n\t\t\tToast.makeText(this, R.string.operation_not_supported, Toast.LENGTH_SHORT).show()\n\t\t\treturn\n\t\t}\n\t\tif (\n\t\t\tpendingDownload.isProviderReplacement &&\n"),
+        ("settings/sources/SourceSettingsFragment.kt",
+         "private fun uninstallExtension(packageName: String) {\n\t\tval uri = Uri.fromParts(\"package\", packageName, null)\n\t\tval action = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {\n\t\t\tIntent.ACTION_DELETE\n\t\t} else {\n\t\t\t@Suppress(\"DEPRECATION\")\n\t\t\tIntent.ACTION_UNINSTALL_PACKAGE\n\t\t}\n\t\tstartActivity(Intent(action, uri))\n\t}",
+         "private fun uninstallExtension(packageName: String) {\n\t\tandroid.widget.Toast.makeText(requireContext(), R.string.operation_not_supported, android.widget.Toast.LENGTH_SHORT).show()\n\t}"),
+        ("extensions/install/ExtensionUpdateWorker.kt",
+         "\t\tval method = installerPreferences.method\n\t\tval autoUpdate = settings.isAutoUpdateExtensionsEnabled",
+         "\t\tval method = installerPreferences.method\n\t\tif (method == ExtensionInstallerMethod.SHIZUKU) return Result.success()\n\t\tval autoUpdate = settings.isAutoUpdateExtensionsEnabled"),
+        ("settings/storage/RequestStorageManagerPermissionContract.kt",
+         "return if (Environment.isExternalStorageManager()) {\n\t\t\tSynchronousResult(true)\n\t\t} else {\n\t\t\tnull\n\t\t}",
+         "return SynchronousResult(false) // Validation cannot request all-files access."),
+        ("settings/storage/MangaDirectorySelectDialog.kt",
+         "private fun pickCustomDirectory() {\n\t\tif (!permissionRequestLauncher.tryLaunch(Manifest.permission.WRITE_EXTERNAL_STORAGE)) {\n\t\t\tToast.makeText(context ?: return, R.string.operation_not_supported, Toast.LENGTH_SHORT).show()\n\t\t}\n\t}",
+         "private fun pickCustomDirectory() {\n\t\tToast.makeText(context ?: return, R.string.operation_not_supported, Toast.LENGTH_SHORT).show()\n\t}"),
+        ("settings/storage/directories/MangaDirectoriesActivity.kt",
+         "override fun onClick(v: View?) {\n\t\tif (!permissionRequestLauncher.tryLaunch(Manifest.permission.WRITE_EXTERNAL_STORAGE)) {\n\t\t\tSnackbar.make(\n\t\t\t\tviewBinding.recyclerView, R.string.operation_not_supported, Snackbar.LENGTH_SHORT,\n\t\t\t).show()\n\t\t}\n\t}",
+         "override fun onClick(v: View?) {\n\t\tSnackbar.make(viewBinding.recyclerView, R.string.operation_not_supported, Snackbar.LENGTH_SHORT).show()\n\t}"),
+    ]
+    paths = {}
+    for relative, old, new in edits:
+        path = root / KOTLIN / relative
+        if path not in paths:
+            paths[path] = path.read_text()
+        paths[path] = once(paths[path], old, new)
+    for path, content in paths.items():
+        path.write_text(content)
+    return list(paths)
+
+
 def prepare(args):
     root = args.root.resolve()
     out = args.out.resolve()
@@ -198,6 +258,7 @@ def prepare(args):
     label.write_text(once(label.read_text(), ">Miyorare Debug</string>", ">Miyorare Validation</string>"))
     paths.append(label)
     paths.extend(own_storage(root))
+    paths.extend(runtime_compatibility(root))
     # Explicitly record the generated helper in the patch without committing.
     git(root, "add", "-N", "--", *(str(p.relative_to(root)) for p in paths))
     out.mkdir(parents=True, exist_ok=False)
@@ -251,6 +312,22 @@ def manifest_check(root, code, version):
     require(launchers == ["org.koitharu.kotatsu.main.ui.MainActivity"], "Expected one MainActivity launcher")
 
 
+def verify_signing_certificate(output, certificate):
+    # The legacy CLI numbers signers; Build Tools 37 labels the v3.0 signer.
+    # Accept only one recognized certificate line and one reported signer.
+    lines = output.splitlines()
+    counts = [line for line in lines if line.startswith("Number of signers:")]
+    require(counts == ["Number of signers: 1"], "Expected exactly one APK signer")
+    digests = [line for line in lines if "certificate SHA-256 digest:" in line]
+    require(len(digests) == 1, "Expected exactly one APK signing certificate digest")
+    match = re.fullmatch(r"(?:Signer #1 |V3\.0 Signer: )certificate SHA-256 digest: ([0-9a-fA-F]{64})", digests[0])
+    require(match is not None, "Unsupported signing certificate output")
+    expected = certificate.replace(":", "").lower()
+    require(re.fullmatch(r"[0-9a-f]{64}", expected) and match.group(1).lower() == expected,
+            "Signing certificate mismatch")
+    return expected
+
+
 def verify(args):
     directory = args.directory
     metadata = json.loads((directory / "build.json").read_text())
@@ -276,10 +353,7 @@ def verify(args):
             require(metadata["unsignedApkSha256"] == actual, "Unsigned APK digest mismatch")
     if args.certificate:
         output = subprocess.check_output([args.apksigner, "verify", "--verbose", "--print-certs", str(apk)], text=True)
-        fingerprints = re.findall(r"(?m)^Signer #\d+ certificate SHA-256 digest: ([0-9a-fA-F]+)\s*$", output)
-        expected = args.certificate.replace(":", "").lower()
-        require(re.fullmatch(r"[0-9a-f]{64}", expected) and [f.lower() for f in fingerprints] == [expected],
-                "Signing certificate mismatch")
+        expected = verify_signing_certificate(output, args.certificate)
         metadata["signingCertificateSha256"] = expected
         metadata["apkSha256"] = digest(apk)
         metadata["apkName"] = apk.name
@@ -288,6 +362,40 @@ def verify(args):
 
 
 class ContractTest(unittest.TestCase):
+    def test_signing_certificate_legacy_and_build_tools_37(self):
+        expected = "ab" * 32
+        for prefix in ("Signer #1 ", "V3.0 Signer: "):
+            with self.subTest(prefix=prefix):
+                output = (f"Verifies\nNumber of signers: 1\n{prefix}certificate SHA-256 digest: {expected.upper()}\n"
+                          f"{prefix}public key SHA-256 digest: {'cd' * 32}\n")
+                self.assertEqual(verify_signing_certificate(output, expected), expected)
+
+    def test_signing_certificate_rejects_ambiguous_or_wrong_identity(self):
+        expected = "ab" * 32
+        count = "Number of signers: 1\n"
+        legacy = f"Signer #1 certificate SHA-256 digest: {expected}\n"
+        modern = f"V3.0 Signer: certificate SHA-256 digest: {expected}\n"
+        cases = {
+            "wrong certificate": (count + modern.replace(expected, "cd" * 32), expected),
+            "invalid expected fingerprint": (count + modern, "ab"),
+            "no signer count": (modern, expected),
+            "duplicate signer count": (count + count + modern, expected),
+            "multiple signers": ("Number of signers: 2\n" + modern, expected),
+            "no certificate": (count, expected),
+            "public key only": (count + modern.replace("certificate", "public key"), expected),
+            "extra legacy signer": (count + legacy + legacy.replace("#1", "#2"), expected),
+            "duplicate digest": (count + modern + modern, expected),
+            "mixed format": (count + modern + legacy, expected),
+            "unknown signer format": (count + modern.replace("V3.0", "V9.0"), expected),
+            "unknown extra certificate": (count + modern + modern.replace("V3.0", "V9.0"), expected),
+            "invalid digest": (count + modern.replace(expected, "z" * 64), expected),
+            "truncated digest": (count + modern.replace(expected, expected[:-1]), expected),
+            "trailing garbage": (count + modern.rstrip() + " extra\n", expected),
+        }
+        for case, (output, certificate) in cases.items():
+            with self.subTest(case=case), self.assertRaises(ValueError):
+                verify_signing_certificate(output, certificate)
+
     def test_version_sequence(self):
         self.assertLess(allocate(1, 0), allocate(1, 1))
         self.assertLess(allocate(1, 1), allocate(2, 0))
