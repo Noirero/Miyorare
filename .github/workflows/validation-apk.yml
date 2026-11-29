@@ -1,13 +1,14 @@
 name: Validation APK
 run-name: "Validation APK · ${{ github.event_name }} · ${{ github.event.pull_request.number || inputs.pr_number }}"
 
-# On demand only. This workflow is enabled by a separately authorized integration to main.
+# Manual signing is main-only; PR contracts never receive signing secrets.
 on:
   pull_request:
-    branches: [Amain2]
+    branches: [Amain2, main]
     paths:
       - '.github/workflows/validation-apk.yml'
       - '.github/scripts/validation-apk.py'
+      - '.github/scripts/validation-fresh-install.py'
   workflow_dispatch:
     inputs:
       pr_number:
@@ -33,20 +34,167 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  contract:
-    if: github.event_name == 'pull_request'
+  activation-contract:
+    if: github.event_name == 'pull_request' && github.base_ref == 'main'
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
-      - uses: actions/setup-java@v5
+      - name: Verify the exact-head activation contract without signing secrets
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          python3 .github/scripts/validation-apk.py self-test
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+          workflow = Path(".github/workflows/validation-apk.yml").read_text()
+          actions = re.findall(r"(?m)^\s*(?:-\s+)?uses:\s+(\S+)", workflow)
+          assert actions and all(re.fullmatch(r"[^@]+@[0-9a-f]{40}", a) for a in actions), actions
+          PY
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         with:
           distribution: temurin
           java-version: '17'
-      - uses: gradle/actions/setup-gradle@v6
+      - name: Verify certificate output compatibility using a disposable APK
+        run: |
+          set -euo pipefail
+          umask 077
+          tools="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
+          test -x "$tools/aapt2" && test -x "$tools/apksigner" && test -x "$tools/zipalign"
+          "$tools/apksigner" version
+          cat "$tools/source.properties"
+          tmp="$(mktemp -d "$RUNNER_TEMP/validation-probe.XXXXXX")"
+          trap 'rm -rf "$tmp"' EXIT
+          export PROBE_PASSWORD="$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')"
+          keytool -genkeypair -alias probe -keyalg RSA -keysize 3072 -validity 1 -dname "CN=Validation CI Probe" \
+            -storetype PKCS12 -keystore "$tmp/probe.p12" -storepass:env PROBE_PASSWORD -keypass:env PROBE_PASSWORD
+          keytool -exportcert -alias probe -keystore "$tmp/probe.p12" -storepass:env PROBE_PASSWORD > "$tmp/cert.der"
+          expected="$(sha256sum "$tmp/cert.der" | cut -d' ' -f1)"
+          cat > "$tmp/AndroidManifest.xml" <<'XML'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.noirero.validation.probe" android:versionCode="1" android:versionName="1.0">
+            <uses-sdk android:minSdkVersion="23" android:targetSdkVersion="35"/>
+            <application android:hasCode="false" android:label="Validation Probe"/>
+          </manifest>
+          XML
+          "$tools/aapt2" link -I "$ANDROID_HOME/platforms/android-35/android.jar" --manifest "$tmp/AndroidManifest.xml" -o "$tmp/unsigned.apk"
+          "$tools/zipalign" -f -P 16 4 "$tmp/unsigned.apk" "$tmp/aligned.apk"
+          "$tools/apksigner" sign --ks "$tmp/probe.p12" --ks-key-alias probe --ks-pass env:PROBE_PASSWORD --key-pass env:PROBE_PASSWORD --out "$tmp/signed.apk" "$tmp/aligned.apk"
+          unset PROBE_PASSWORD
+          "$tools/zipalign" -c -P 16 4 "$tmp/signed.apk"
+          "$tools/apksigner" verify --verbose --print-certs "$tmp/signed.apk" | tee "$tmp/verify.txt"
+          python3 - "$tmp/verify.txt" "$expected" <<'PY'
+          import runpy
+          import sys
+          from pathlib import Path
+          verify = runpy.run_path(".github/scripts/validation-apk.py")["verify_signing_certificate"]
+          output = Path(sys.argv[1]).read_text()
+          expected = sys.argv[2]
+          print("Temporary certificate SHA-256:", expected)
+          assert verify(output, expected) == expected
+          wrong = "0" * 64 if expected != "0" * 64 else "1" * 64
+          try:
+              verify(output, wrong)
+          except ValueError:
+              print("Wrong certificate correctly rejected")
+          else:
+              raise AssertionError("Wrong certificate accepted")
+          print("PASS: actual apksigner signature and certificate output accepted by production verifier")
+          PY
+  fresh-install-contract:
+    if: github.event_name == 'pull_request' && github.base_ref == 'main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - source: 08dd370161017769f7cab1e7a8dd6b83c34ed761
+            slot: 0
+            version: '1.1.9'
+          - source: d1563673d56bb0a3ecd112795580a71d7f189343
+            slot: 1
+            version: ''
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: trusted
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ matrix.source }}
+          path: source
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6
+        with:
+          cache-read-only: true
+      - name: Build exact historical Validation source without secrets
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+          SOURCE: ${{ matrix.source }}
+          SLOT: ${{ matrix.slot }}
+          VERSION: ${{ matrix.version }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          test "$(git -C trusted rev-parse HEAD)" = "$EXPECTED"
+          script="$GITHUB_WORKSPACE/trusted/.github/scripts/validation-apk.py"
+          out="$GITHUB_WORKSPACE/unsigned/$SLOT"
+          common=(--sha "$SOURCE" --workflow-sha "$EXPECTED" --pr "$PR" --run-id "$GITHUB_RUN_ID" --run-number "$GITHUB_RUN_NUMBER" --run-attempt "$GITHUB_RUN_ATTEMPT" --slot "$SLOT")
+          version=()
+          if [[ -n "$VERSION" ]]; then version=(--version-name "$VERSION"); fi
+          python3 "$script" prepare "${common[@]}" --root source --out "$out" "${version[@]}"
+          git -C source diff --check HEAD --
+          (cd source && bash gradlew :app:assembleDebug -PMIYORARE_VALIDATION=true --max-workers=4 --no-daemon --stacktrace)
+          mapfile -t apks < <(find source/app/build/outputs/apk/debug -maxdepth 1 -type f -name '*.apk')
+          test "${#apks[@]}" = 1
+          cp "${apks[0]}" "$out/unsigned.apk"
+          python3 "$script" verify "${common[@]}" --directory "$out" --apk unsigned.apk --record-unsigned --apkanalyzer "$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer"
+      - name: Enable KVM
+        run: sudo chmod 666 /dev/kvm
+      - name: Fresh-install onboarding on Android 16
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          profile: pixel_2
+          disable-animations: true
+          emulator-options: -no-snapshot -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: python3 trusted/.github/scripts/validation-fresh-install.py unsigned/${{ matrix.slot }}
+      - name: Retain failed fresh-install diagnostics (no APKs or keys)
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: validation-fresh-install-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.slot }}
+          path: ${{ runner.temp }}/validation-fresh-install-diagnostics/
+          if-no-files-found: ignore
+          retention-days: 3
+
+  contract:
+    if: github.event_name == 'pull_request' && github.base_ref == 'Amain2'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6
         with:
           cache-read-only: true
       - name: Test and build the unsigned overlay (no signing secrets)
@@ -69,7 +217,7 @@ jobs:
           python3 "$script" verify "${common[@]}" --directory "$out" --apk unsigned.apk --record-unsigned \
             --apkanalyzer "$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer"
       - name: Upload contract evidence (not an installable APK)
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: validation-overlay-contract
           path: |
@@ -91,7 +239,7 @@ jobs:
       BASELINE_VERSION: ${{ inputs.baseline_version }}
       WORKFLOW_SHA: ${{ github.workflow_sha }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: ${{ github.workflow_sha }}
           path: trusted
@@ -117,22 +265,22 @@ jobs:
           else
             echo "paired=false" >> "$GITHUB_OUTPUT"
           fi
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: ${{ inputs.expected_sha }}
           path: candidate
           persist-credentials: false
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         if: steps.preflight.outputs.paired == 'true'
         with:
           ref: ${{ steps.preflight.outputs.baseline_sha }}
           path: baseline
           persist-credentials: false
-      - uses: actions/setup-java@v5
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         with:
           distribution: temurin
           java-version: '17'
-      - uses: gradle/actions/setup-gradle@v6
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6
         with:
           cache-read-only: true
       - name: Test trusted overlay contract
@@ -170,8 +318,28 @@ jobs:
           assert a["versionCode"] < b["versionCode"], "Upgrade must increase version code"
           PY
           fi
+      - name: Enable KVM for disposable Validation runtime test
+        run: sudo chmod 666 /dev/kvm
+      - name: Fresh-install onboarding before signing handoff
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          profile: pixel_2
+          disable-animations: true
+          emulator-options: -no-snapshot -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: python3 trusted/.github/scripts/validation-fresh-install.py unsigned/*
+      - name: Retain failed fresh-install diagnostics (no APKs or keys)
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: validation-fresh-install-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/validation-fresh-install-diagnostics/
+          if-no-files-found: ignore
+          retention-days: 3
       - name: Upload unsigned handoff
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: validation-unsigned-${{ github.run_id }}-${{ github.run_attempt }}
           path: unsigned/
@@ -194,16 +362,16 @@ jobs:
       CERTIFICATE: ${{ vars.VALIDATION_CERTIFICATE_SHA256 }}
       BASELINE_VERSION: ${{ inputs.baseline_version }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: ${{ github.workflow_sha }}
           path: trusted
           persist-credentials: false
-      - uses: actions/setup-java@v5
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         with:
           distribution: temurin
           java-version: '17'
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: validation-unsigned-${{ github.run_id }}-${{ github.run_attempt }}
           path: unsigned
@@ -296,7 +464,7 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" | jq -e --arg sha "$EXPECTED" \
             '.state == "open" and .head.sha == $sha and .base.ref == "Amain2"' >/dev/null
           echo "Validation APK for PR #$PR at $EXPECTED (not a release)" >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: Miyorare-Validation-PR-${{ inputs.pr_number }}-${{ github.run_number }}-${{ github.run_attempt }}
           path: signed/
