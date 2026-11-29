@@ -596,8 +596,10 @@ class MangaUpdatesRepositoryTest {
 		try {
 			withTimeout(5000) {
 				assertEquals(initialTarget, selector.mangaUpdatesAssociation.first { it != null }!!.targetId)
-				selector.content.first { !selector.isEmpty }
-				if (expectedName != null) assertEquals(expectedName, selector.content.value.filterIsInstance<ScrobblerManga>().single { it.id == target }.name)
+				val readyContent = selector.content.first { items ->
+					items.any { it is ScrobblerManga && it.id == target }
+				}
+				if (expectedName != null) assertEquals(expectedName, readyContent.filterIsInstance<ScrobblerManga>().single { it.id == target }.name)
 			}
 			val finish = async(start = CoroutineStart.UNDISPATCHED) {
 				selector.isLoading.first { it }
