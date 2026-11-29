@@ -12,6 +12,8 @@ import com.google.android.material.button.MaterialButtonToggleGroup
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
 import androidx.test.runner.lifecycle.Stage
+import androidx.work.Configuration
+import androidx.work.WorkManager
 import dagger.hilt.android.testing.HiltAndroidRule
 import dagger.hilt.android.testing.HiltAndroidTest
 import okhttp3.OkHttpClient
@@ -57,6 +59,11 @@ class FavouritesTitleNavigationTest {
 		}
 		hilt.inject()
 		check(::prewarmedBaseHttpClient.isInitialized)
+		instrumentation.runOnMainSync {
+			if (!WorkManager.isInitialized()) {
+				WorkManager.initialize(context, Configuration.Builder().build())
+			}
+		}
 		originalHeadingCollapsed = if (headingPrefs.contains(FavouriteHeadingPreferences.KEY_COLLAPSED)) {
 			headingPrefs.getBoolean(FavouriteHeadingPreferences.KEY_COLLAPSED, false)
 		} else null

@@ -17,6 +17,8 @@ import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.runner.lifecycle.ActivityLifecycleCallback
 import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
 import androidx.test.runner.lifecycle.Stage
+import androidx.work.Configuration
+import androidx.work.WorkManager
 import dagger.hilt.android.testing.BindValue
 import dagger.hilt.android.testing.HiltAndroidRule
 import dagger.hilt.android.testing.HiltAndroidTest
@@ -153,6 +155,11 @@ class PrivateFavouritesLifecycleDiagnosticTest {
 		check(context.packageName == "org.noirero.miyorare.debug") { "Disposable debug installation required" }
 		hilt.inject()
 		check(::prewarmedBaseHttpClient.isInitialized)
+		onMain {
+			if (!WorkManager.isInitialized()) {
+				WorkManager.initialize(context, Configuration.Builder().build())
+			}
+		}
 		val oldOnboarding = settings.isOnboardingCompleted
 		val oldStyle = settings.miyorareDesignStyle
 		val oldNav = settings.mainNavItems
