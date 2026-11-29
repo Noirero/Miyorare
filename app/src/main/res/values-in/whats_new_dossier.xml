@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="whats_new_dossier_identity">Arsip Pembaruan</string>
+    <string name="whats_new_dossier_highlights">Sorotan</string>
+    <string name="whats_new_dossier_details">Detail</string>
+    <string name="whats_new_dossier_more">Lainnya</string>
+    <string name="whats_new_dossier_close">Tutup</string>
+</resources>
