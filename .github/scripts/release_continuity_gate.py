@@ -11,7 +11,12 @@ import json
 import re
 import runpy
 import subprocess
+import sys
 from pathlib import Path
+
+# The CLI must not dirty its own release checkout while importing local modules.
+if __name__ == '__main__':
+    sys.dont_write_bytecode = True
 
 from release_continuity import (
     ApprovedContent, PublishedRelease, SHA256, VERSION, digest, encode_json,
