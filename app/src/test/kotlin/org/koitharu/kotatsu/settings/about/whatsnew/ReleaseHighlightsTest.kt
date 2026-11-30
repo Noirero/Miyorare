@@ -1,5 +1,6 @@
 package org.koitharu.kotatsu.settings.about.whatsnew
 
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -34,6 +35,19 @@ class ReleaseHighlightsTest {
         assertEquals("Transisi layar", parsed.entries.first().title.forLanguage("in"))
         assertEquals("Screen transitions", parsed.entries.first().title.forLanguage("ja"))
         assertNull(parsed.entries.last().destination)
+    }
+
+    @Test fun stablePopupSelectionIsRequiredAndDoesNotChangeArchive() {
+        val stable = fixture().put("fixture", false)
+        assertNull(ReleaseCatalogParser.parse(stable.toString(), current.version, false))
+        stable.put("popupEntryIds", JSONArray(listOf("fixture-fix")))
+        val parsed = requireNotNull(ReleaseCatalogParser.parse(stable.toString(), current.version, false))
+        assertEquals(4, parsed.entries.size)
+        assertEquals(listOf("fixture-fix"), parsed.popupEntries.map { it.id })
+        for (selection in listOf(emptyList(), listOf("missing"), listOf("fixture-fix", "fixture-fix"))) {
+            stable.put("popupEntryIds", JSONArray(selection))
+            assertNull(ReleaseCatalogParser.parse(stable.toString(), current.version, false))
+        }
     }
 
     @Test fun malformedMetadataFailsClosed() {

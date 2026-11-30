@@ -69,6 +69,7 @@ class WhatsNewDialogFragment : ComposeAlertDialogFragment() {
             !host.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) -> "host_not_resumed"
             !host.appProtectHelper.isUnlockedFlow.value -> "locked"
             coordinator.preparedCatalog() == null -> "catalog_missing"
+            destination != null && !WhatsNewDestinationRouter.isAvailable(host, destination) -> "destination_unavailable"
             else -> null
         }
         if (reason != null) {

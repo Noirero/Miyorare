@@ -58,6 +58,24 @@
         "en": "This sample is not an official release note.",
         "id": "Contoh ini bukan catatan release resmi."
       }
+    },
+    {
+      "id": "fixture-archive-only",
+      "category": "FIXED",
+      "title": {
+        "en": "Archive-only example",
+        "id": "Contoh khusus arsip"
+      },
+      "description": {
+        "en": "Synthetic entry omitted from the popup.",
+        "id": "Entri sintetis yang tidak tampil dalam popup."
+      }
     }
+  ],
+  "popupEntryIds": [
+    "transitions",
+    "journey",
+    "sources",
+    "fixture-fix"
   ]
 }

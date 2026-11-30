@@ -50,25 +50,25 @@ internal object ReleaseCatalogParser {
         runCatching {
             require(raw.length <= 65_536)
             val root = JSONObject(raw)
-            require(root.getInt("schemaVersion") == 1)
+            require(root.get("schemaVersion") == 1)
             val fixture = if (root.has("fixture")) root.get("fixture") as Boolean else false
             require(!fixture || allowFixture)
-            val version = root.getString("version")
+            val version = root.get("version") as String
             require(version == installedVersion)
-            val contentId = root.getString("contentId")
+            val contentId = root.get("contentId") as String
             require(contentId.isNotBlank() && contentId.length <= 100)
             val entries = root.getJSONArray("entries")
             require(entries.length() in 1..20)
             val items = (0 until entries.length()).map { index ->
                 val entry = entries.getJSONObject(index)
-                val id = entry.getString("id")
+                val id = entry.get("id") as String
                 require(id.isNotBlank() && id.length <= 100)
                 val destination = if (entry.isNull("destination")) null else
-                    requireNotNull(FeatureDestination.parse(entry.getString("destination"))).also {
+                    requireNotNull(FeatureDestination.parse(entry.get("destination") as String)).also {
                         require(it != FeatureDestination.WHATS_NEW)
                     }
                 ReleaseEntry(
-                    id, ReleaseCategory.valueOf(entry.getString("category")),
+                    id, ReleaseCategory.valueOf(entry.get("category") as String),
                     entry.getJSONObject("title").localized(),
                     entry.getJSONObject("description").localized(), destination,
                 )
@@ -85,8 +85,8 @@ internal object ReleaseCatalogParser {
         }.getOrNull()
 
     private fun JSONObject.localized(): LocalizedReleaseText {
-        val en = getString("en")
-        val id = getString("id")
+        val en = get("en") as String
+        val id = get("id") as String
         require(en.isNotBlank() && id.isNotBlank() && en.length <= 2_000 && id.length <= 2_000)
         return LocalizedReleaseText(en, id)
     }

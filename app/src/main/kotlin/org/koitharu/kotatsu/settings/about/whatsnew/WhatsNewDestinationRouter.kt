@@ -60,37 +60,37 @@ internal object WhatsNewDestinationRouter {
             !isAvailable(host, destination)) return false
         return try {
             when (destination) {
-            FeatureDestination.DOWNLOADS -> {
-                // Release information must not inherit a Private workspace from its host.
-                host.startActivity(Intent(host, DownloadsActivity::class.java)
-                    .putExtra(EXTRA_FAVOURITE_SPACE, FavouriteSpace.NORMAL.dbValue))
-                true
-            }
-            FeatureDestination.READER_JOURNEY -> {
-                host.startActivity(Intent(host, StatsActivity::class.java))
-                true
-            }
-            FeatureDestination.DISCOVERY_HUB -> {
-                if (host is MainActivity) host.openWhatsNewDiscovery() else {
-                    host.startActivity(Intent(host, MainActivity::class.java).apply {
-                        addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                        putExtra(MainActivity.EXTRA_OPEN_WHATS_NEW_DISCOVERY, true)
-                    })
+                FeatureDestination.DOWNLOADS -> {
+                    // Release information must not inherit a Private workspace from its host.
+                    host.startActivity(Intent(host, DownloadsActivity::class.java)
+                        .putExtra(EXTRA_FAVOURITE_SPACE, FavouriteSpace.NORMAL.dbValue))
                     true
                 }
-            }
-            else -> {
-                val fragment = settingsFragment(destination) ?: return false
-                if (host is SettingsActivity) {
-                    host.openFragment(fragment.javaClass, null, isFromRoot = false)
-                } else {
-                    host.startActivity(Intent(host, SettingsActivity::class.java).apply {
-                        action = ACTION_OPEN
-                        putExtra(EXTRA_DESTINATION, destination.name)
-                    })
+                FeatureDestination.READER_JOURNEY -> {
+                    host.startActivity(Intent(host, StatsActivity::class.java))
+                    true
                 }
-                true
-            }
+                FeatureDestination.DISCOVERY_HUB -> {
+                    if (host is MainActivity) host.openWhatsNewDiscovery() else {
+                        host.startActivity(Intent(host, MainActivity::class.java).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                            putExtra(MainActivity.EXTRA_OPEN_WHATS_NEW_DISCOVERY, true)
+                        })
+                        true
+                    }
+                }
+                else -> {
+                    val fragment = settingsFragment(destination) ?: return false
+                    if (host is SettingsActivity) {
+                        host.openFragment(fragment.javaClass, null, isFromRoot = false)
+                    } else {
+                        host.startActivity(Intent(host, SettingsActivity::class.java).apply {
+                            action = ACTION_OPEN
+                            putExtra(EXTRA_DESTINATION, destination.name)
+                        })
+                    }
+                    true
+                }
             }
         } catch (_: ActivityNotFoundException) {
             false
