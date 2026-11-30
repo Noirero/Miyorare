@@ -106,13 +106,36 @@ def resolve_snapshot(repo: Path, source: str, version: str, approval_digest: str
     require(approval['inventory'] == {v: inventory[v] for v in versions[1:]}, 'Approved rolling inventory changed')
     changed_versions = approval['changedVersions']
     require(isinstance(changed_versions, list) and all(isinstance(v, str) and v in versions for v in changed_versions)
-            and len(set(changed_versions)) == len(changed_versions) and version in changed_versions,
+            and len(set(changed_versions)) == len(changed_versions) and (not changed_versions or version in changed_versions),
             'Invalid approved content change scope')
     changed_catalogs = {catalog_path(v) for v in changed_versions}
     allowed = {NOTES, APPROVAL, *changed_catalogs}
     actual_delta = {p for p in previous.keys() | tree.keys() if previous.get(p) != tree.get(p)}
-    require(actual_delta <= allowed and changed_catalogs <= actual_delta and APPROVAL in actual_delta,
-            'Audited source or approved content delta changed')
+    if changed_versions:
+        require(actual_delta <= allowed and changed_catalogs <= actual_delta and APPROVAL in actual_delta,
+                'Audited source or approved content delta changed')
+    else:
+        # Renew source binding only; the externally approved new digest is still mandatory.
+        require(actual_delta == {APPROVAL}, 'Manifest-only reapproval requires only the approval manifest to change')
+        prior = parse_json(committed_bytes(repo, previous_sha, previous, APPROVAL))
+        require(isinstance(prior, dict) and set(prior) == APPROVAL_FIELDS
+                and type(prior['schemaVersion']) is int and prior['schemaVersion'] == 1,
+                'Invalid prior approval manifest')
+        require(all(prior[field] == approval[field] for field in
+                    ('version', 'notesSha256', 'catalogSha256', 'inventory', 'signingCertificateSha256')),
+                'Manifest-only reapproval cannot change prior content, inventory or signer binding')
+        prior_versions = prior['changedVersions']
+        require(isinstance(prior_versions, list) and all(isinstance(v, str) and v in versions for v in prior_versions)
+                and len(set(prior_versions)) == len(prior_versions) and (not prior_versions or version in prior_versions),
+                'Invalid prior approved content change scope')
+        prior_source = prior['auditedSourceSha']
+        require(isinstance(prior_source, str), 'Invalid prior audited source')
+        prior_tree = git_tree(repo, prior_source)
+        command('git', 'merge-base', '--is-ancestor', prior_source, previous_sha, cwd=repo)
+        prior_catalogs = {catalog_path(v) for v in prior_versions}
+        require(source_fingerprint(prior_tree, {NOTES, APPROVAL, *prior_catalogs}) == prior['sourceFingerprint'],
+                'Prior audited fingerprint mismatch')
+        verify_retained_catalogs(prior_tree, previous, prior_catalogs & prior_tree.keys())
     require(source_fingerprint(previous, allowed) == approval['sourceFingerprint'], 'Audited fingerprint mismatch')
     observed = source_fingerprint(tree, allowed)
     verify_retained_catalogs(previous, tree, changed_catalogs & previous.keys())
