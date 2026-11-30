@@ -1,0 +1,66 @@
+{
+  "schemaVersion": 1,
+  "currentVersion": "1.2.0",
+  "releases": [
+    {
+      "version": "1.2.0",
+      "contentId": "debug-fixture-1",
+      "asset": "whats-new.json",
+      "sha256": "09d7c63dcab9839f34e19be8be52e949a14b445254c43a0411fce9a08155158d"
+    },
+    {
+      "version": "1.1.9",
+      "contentId": "debug-history-1.1.9",
+      "asset": "whats-new-history/1.1.9.json",
+      "sha256": "1aec4ae8d9c1d5db92705f475b24c54e5f8c94b7d5e0617c74cda3956f6e185e"
+    },
+    {
+      "version": "1.1.8",
+      "contentId": "debug-history-1.1.8",
+      "asset": "whats-new-history/1.1.8.json",
+      "sha256": "1aa23f989f2681948299020694825b395c51c29cc7f243d87e04e94687412088"
+    },
+    {
+      "version": "1.1.7",
+      "contentId": "debug-history-1.1.7",
+      "asset": "whats-new-history/1.1.7.json",
+      "sha256": "4b1c5338e8595f6a2da0e9c6a40591345a74bc7824b1e85310e07ad2ae6404f5"
+    },
+    {
+      "version": "1.1.6",
+      "contentId": "debug-history-1.1.6",
+      "asset": "whats-new-history/1.1.6.json",
+      "sha256": "3fd3e97b56e3d1c0698214273a968684a3c66333a7303c837c7f111415d11502"
+    },
+    {
+      "version": "1.1.5",
+      "contentId": "debug-history-1.1.5",
+      "asset": "whats-new-history/1.1.5.json",
+      "sha256": "db6842458c025f35314b5719ffda770d2564968cbff26f87b690b78c9ec8986a"
+    },
+    {
+      "version": "1.1.4",
+      "contentId": "debug-history-1.1.4",
+      "asset": "whats-new-history/1.1.4.json",
+      "sha256": "35820fd4f3160fa95a9dac1abec6e45a3d7d6461e07cedb21000caa206595ab7"
+    },
+    {
+      "version": "1.1.3",
+      "contentId": "debug-history-1.1.3",
+      "asset": "whats-new-history/1.1.3.json",
+      "sha256": "fcc163b4ac5477e6396fef00bb58af028259ad7cb60c24f06de953a71647c5b1"
+    },
+    {
+      "version": "1.1.2",
+      "contentId": "debug-history-1.1.2",
+      "asset": "whats-new-history/1.1.2.json",
+      "sha256": "260964a9e91a9a7a239fa65aff6909c1efb121eb4a73057f7f7a77ae970cf28f"
+    },
+    {
+      "version": "1.1.1",
+      "contentId": "debug-history-1.1.1",
+      "asset": "whats-new-history/1.1.1.json",
+      "sha256": "53208807d690acc4e7f57b1327ad18aa90ba46ebc2b0360b0fd36dc12a2cfe85"
+    }
+  ]
+}

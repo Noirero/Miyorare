@@ -51,7 +51,9 @@ class WhatsNewDialogFragment : ComposeAlertDialogFragment() {
         if (restored) return
         val highlights = coordinator.preparedCatalog()
         highlights?.takeIf { it.contentId == arguments?.getString(KEY_CONTENT) }?.let { release ->
-            WhatsNewPopup(release, onDestination = { complete(it) }, onClose = { complete(null) })
+            val host = activity as? MainActivity ?: return@let
+            WhatsNewPopup(WhatsNewDestinationRouter.availableEntries(host, release),
+                onDestination = { complete(it) }, onClose = { complete(null) })
         }
     }
 
@@ -67,6 +69,7 @@ class WhatsNewDialogFragment : ComposeAlertDialogFragment() {
             !host.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) -> "host_not_resumed"
             !host.appProtectHelper.isUnlockedFlow.value -> "locked"
             coordinator.preparedCatalog() == null -> "catalog_missing"
+            destination != null && !WhatsNewDestinationRouter.isAvailable(host, destination) -> "destination_unavailable"
             else -> null
         }
         if (reason != null) {

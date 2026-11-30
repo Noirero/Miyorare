@@ -87,7 +87,7 @@ internal fun WhatsNewDossier(
 ) {
     val colors = rememberDossierColors()
     val intensity = dossierIntensity()
-    val views = remember(highlights) { dossierTabs(highlights.entries) }
+    val views = remember(highlights) { dossierTabs(highlights.popupEntries) }
     if (views.isEmpty()) return
     var selected by remember(highlights.contentId, views) { mutableStateOf(views.first().tab) }
     val current = views.first { it.tab == selected }

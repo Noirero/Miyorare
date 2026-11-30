@@ -9,6 +9,10 @@ on:
         description: 'MAIN ONLY: optional stable version (e.g. 1.4.0). Leave empty for the next monotonic stable version.'
         required: false
         type: string
+      approval_sha256:
+        description: 'SHA-256 of the independently reviewed Release Continuity approval manifest'
+        required: true
+        type: string
 
 concurrency:
   group: release-workflow
@@ -78,9 +82,10 @@ jobs:
     - name: Determine release version
       id: version
       shell: bash
+      env:
+        REQUESTED: ${{ inputs.version_name }}
       run: |
         set -euo pipefail
-        REQUESTED="${{ inputs.version_name }}"
         BUILD_GRADLE="app/build.gradle"
         TAGS_FILE="build/stable-release-tags.txt"
 
@@ -116,16 +121,22 @@ jobs:
         echo "code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
         echo "Release version: $VERSION_NAME (versionCode $VERSION_CODE)"
 
-    - name: Synchronize approved release notes into APK resources
+    - name: Prepare approved Release Continuity snapshot
       env:
+        GH_TOKEN: ${{ github.token }}
         VERSION_NAME: ${{ steps.version.outputs.name }}
+        VERSION_CODE: ${{ steps.version.outputs.code }}
+        APPROVAL_SHA256: ${{ inputs.approval_sha256 }}
       run: |
         set -euo pipefail
-        python3 .github/scripts/sync_app_changelog.py \
-          --notes .github/release-notes.md \
-          --version "$VERSION_NAME" \
-          --res-dir app/src/main/res \
-          --snapshot build/stable-release-notes.md
+        [[ "$GITHUB_ACTOR" == "$GITHUB_REPOSITORY_OWNER" && "$GITHUB_TRIGGERING_ACTOR" == "$GITHUB_REPOSITORY_OWNER" ]]
+        [[ "$APPROVAL_SHA256" =~ ^[0-9a-f]{64}$ ]]
+        [[ "$(git ls-remote --exit-code origin refs/heads/main | cut -f1)" == "$GITHUB_SHA" ]]
+        gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" > build/stable-release-inventory.json
+        python3 .github/scripts/release_continuity_gate.py prepare \
+          --source "$GITHUB_SHA" --version "$VERSION_NAME" --version-code "$VERSION_CODE" \
+          --approval-sha256 "$APPROVAL_SHA256" --inventory build/stable-release-inventory.json \
+          --stage build/release-continuity
 
     - name: Require compatible stable Source Pack
       id: source_pack_readiness
@@ -305,6 +316,23 @@ jobs:
           cp "$apk" "$target"
         done
 
+    - name: Verify packaged Release Continuity content and signing identity
+      env:
+        VERSION_NAME: ${{ steps.version.outputs.name }}
+        VERSION_CODE: ${{ steps.version.outputs.code }}
+        APPROVAL_SHA256: ${{ inputs.approval_sha256 }}
+      run: |
+        set -euo pipefail
+        analyzer="$(find "$ANDROID_HOME/cmdline-tools" -type f -name apkanalyzer | sort -V | tail -n 1)"
+        signer="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
+        test -x "$analyzer"
+        test -x "$signer"
+        python3 .github/scripts/release_continuity_gate.py verify \
+          --source "$GITHUB_SHA" --version "$VERSION_NAME" --version-code "$VERSION_CODE" \
+          --approval-sha256 "$APPROVAL_SHA256" --inventory build/stable-release-inventory.json \
+          --stage build/release-continuity --evidence build/release-continuity-evidence.json \
+          --apkanalyzer "$analyzer" --apksigner "$signer" --apk release/*.apk
+
     - name: Upload release APK artifact
       uses: actions/upload-artifact@v4
       with:
@@ -313,29 +341,71 @@ jobs:
         if-no-files-found: error
         retention-days: 14
 
+    - name: Upload Release Continuity evidence
+      uses: actions/upload-artifact@v4
+      with:
+        name: release-continuity-evidence
+        path: build/release-continuity-evidence.json
+        if-no-files-found: error
+        retention-days: 14
+
     - name: Create GitHub Release
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         VERSION_NAME: ${{ steps.version.outputs.name }}
+        VERSION_CODE: ${{ steps.version.outputs.code }}
+        APPROVAL_SHA256: ${{ inputs.approval_sha256 }}
       run: |
         set -euo pipefail
         TAG="v${VERSION_NAME}"
         NOTES_FILE="release_notes.md"
+        [[ "$GITHUB_ACTOR" == "$GITHUB_REPOSITORY_OWNER" && "$GITHUB_TRIGGERING_ACTOR" == "$GITHUB_REPOSITORY_OWNER" ]]
+        [[ "$(git ls-remote --exit-code origin refs/heads/main | cut -f1)" == "$GITHUB_SHA" ]]
+        gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" > build/stable-release-inventory-final.json
+        python3 .github/scripts/release_continuity_gate.py recheck \
+          --source "$GITHUB_SHA" --version "$VERSION_NAME" --version-code "$VERSION_CODE" \
+          --approval-sha256 "$APPROVAL_SHA256" --inventory build/stable-release-inventory-final.json \
+          --stage build/release-continuity --evidence build/release-continuity-evidence.json --apk release/*.apk
 
         if gh release view "$TAG" >/dev/null 2>&1; then
-          echo "::error::Release $TAG already exists. Run the workflow again to generate a new automatic version."
+          echo "::error::Release $TAG already exists. Prepare and approve a new content package before dispatch."
           exit 1
         fi
 
         {
-          cat build/stable-release-notes.md
+          cat build/release-continuity/stable-release-notes.md
           echo
           echo
           echo "<!-- MIYORARE_RELEASE_RUN_ID:${GITHUB_RUN_ID} -->"
           echo "<!-- MIYORARE_RELEASE_SOURCE_SHA:${GITHUB_SHA} -->"
+          echo "<!-- MIYORARE_RELEASE_APPROVAL_SHA256:${APPROVAL_SHA256} -->"
         } > "$NOTES_FILE"
 
+        [[ -z "$(git ls-remote origin "refs/tags/$TAG")" ]]
+        [[ "$(git ls-remote --exit-code origin refs/heads/main | cut -f1)" == "$GITHUB_SHA" ]]
         gh release create "$TAG" release/*.apk \
           --title "$TAG" \
-          --target "${{ github.sha }}" \
+          --target "$GITHUB_SHA" \
           --notes-file "$NOTES_FILE"
+
+        # Publication cannot be rolled back silently. Report any remote mismatch.
+        gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" > build/published-release.json
+        git ls-remote --exit-code origin "refs/tags/$TAG" "refs/tags/$TAG^{}" > build/published-tag.txt
+        python3 - <<'PY'
+        import json, os
+        from pathlib import Path
+        tag = 'refs/tags/v' + os.environ['VERSION_NAME']
+        refs = dict((ref, sha) for sha, ref in
+                    (line.split() for line in Path('build/published-tag.txt').read_text().splitlines()))
+        assert refs.get(tag + '^{}', refs.get(tag)) == os.environ['GITHUB_SHA'], 'Published tag source mismatch'
+        release = json.loads(Path('build/published-release.json').read_text())
+        expected = json.loads(Path('build/release-continuity-evidence.json').read_text())
+        assert release['tag_name'] == 'v' + expected['version'] and not release['draft'] and not release['prerelease']
+        assert release['body'].rstrip('\n') == Path('release_notes.md').read_text().rstrip('\n'), 'Published body mismatch'
+        assets = release['assets']
+        assert len(assets) == len(expected['apkSha256'])
+        assert {a['name']: a['digest'] for a in assets} == {
+            name: 'sha256:' + sha for name, sha in expected['apkSha256'].items()
+        }, 'Published APK digest mismatch'
+        print('Published release provenance and APK digests verified')
+        PY

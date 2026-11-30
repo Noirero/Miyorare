@@ -14,16 +14,21 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.key
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import dagger.hilt.android.AndroidEntryPoint
+import org.koitharu.kotatsu.BuildConfig
 import org.koitharu.kotatsu.R
+import org.koitharu.kotatsu.core.nav.router
 import org.koitharu.kotatsu.settings.SettingsActivity
 import org.koitharu.kotatsu.settings.about.changelog.ChangelogFragment
 import org.koitharu.kotatsu.settings.about.whatsnew.ReleaseHighlights
+import org.koitharu.kotatsu.settings.about.whatsnew.ReleaseHistoryEntry
 import org.koitharu.kotatsu.settings.about.whatsnew.ReleaseHighlightsContent
 import org.koitharu.kotatsu.settings.about.whatsnew.WhatsNewCoordinator
 import org.koitharu.kotatsu.settings.about.whatsnew.WhatsNewDestinationRouter
@@ -47,12 +52,31 @@ class WhatsNewFragment : BaseComposeSettingsFragment(R.string.whats_new_title) {
             val archiveHost = this
             setContent {
                 MiyorareSettingsTheme("about") {
-                    val content by produceState<Pair<Boolean, ReleaseHighlights?>>(false to null) {
-                        value = true to coordinator.load()
+                    val history by produceState<List<ReleaseHistoryEntry>>(emptyList()) {
+                        value = coordinator.loadHistory()
                     }
+                    var selectedVersion by rememberSaveable { mutableStateOf<String?>(null) }
+                    val content by key(selectedVersion) {
+                        produceState<Pair<Boolean, ReleaseHighlights?>>(false to null) {
+                            val version = selectedVersion
+                            value = true to if (version == null) coordinator.load() else coordinator.loadHistorical(version)
+                        }
+                    }
+                    val host = activity as? SettingsActivity
                     ReleaseHighlightsContent(
-                        highlights = content.second,
+                        highlights = content.second?.let { if (host == null) it else WhatsNewDestinationRouter.availableEntries(host, it) },
                         loaded = content.first,
+                        historyVersions = history.map { it.version },
+                        selectedVersion = selectedVersion ?: BuildConfig.VERSION_NAME,
+                        onSelectVersion = { selectedVersion = it },
+                        nonstable = BuildConfig.BUILD_TYPE != "release",
+                        onOlderReleases = if (history.isNotEmpty() || BuildConfig.BUILD_TYPE == "release") {
+                            {
+                                if (!navigationInFlight && host != null && !host.supportFragmentManager.isStateSaved) {
+                                    navigationInFlight = host.router.openExternalBrowser("https://github.com/Noirero/Miyorare/releases")
+                                }
+                            }
+                        } else null,
                         viewportPadding = rememberArchiveViewportPadding(archiveHost),
                         onDestination = { destination ->
                             val host = activity as? SettingsActivity
