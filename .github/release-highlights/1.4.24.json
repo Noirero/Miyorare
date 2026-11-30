@@ -1,0 +1,107 @@
+{
+  "schemaVersion": 1,
+  "version": "1.4.24",
+  "contentId": "miyorare-1.4.24-rc1",
+  "summary": {
+    "en": "Explore source overviews, source search and tracker search choices.",
+    "id": "Ringkasan sumber Explore, pencarian sumber, dan pilihan pencarian tracker."
+  },
+  "entries": [
+    {
+      "id": "overview",
+      "category": "NEW",
+      "title": {
+        "en": "Source Overview",
+        "id": "Ringkasan sumber"
+      },
+      "description": {
+        "en": "Supported sources show Latest and Popular shelves, Details from covers and See all without replacing saved sort order; unsupported shelves fall back to catalog browsing.",
+        "id": "Sumber yang mendukung menampilkan rak Terbaru dan Populer, Details dari cover dan Lihat semua tanpa mengganti urutan tersimpan; sumber tanpa dukungan rak langsung membuka katalog."
+      },
+      "destination": null
+    },
+    {
+      "id": "source-search",
+      "category": "NEW",
+      "title": {
+        "en": "Search sources in Explore",
+        "id": "Cari sumber di Explore"
+      },
+      "description": {
+        "en": "Filter the current source list by name while retaining content, origin and language filters.",
+        "id": "Saring daftar sumber menurut nama dengan mempertahankan filter konten, asal dan bahasa."
+      },
+      "destination": null
+    },
+    {
+      "id": "tracker-search",
+      "category": "NEW",
+      "title": {
+        "en": "Tracker search choices",
+        "id": "Pilihan pencarian tracker"
+      },
+      "description": {
+        "en": "Search preferred, all enabled or one compatible source from tracker Details; linked titles open directly.",
+        "id": "Cari sumber pilihan, semua sumber aktif atau satu sumber kompatibel dari Details tracker; judul tertaut terbuka langsung."
+      },
+      "destination": null
+    },
+    {
+      "id": "credits",
+      "category": "NEW",
+      "title": {
+        "en": "Dedicated Project Credits",
+        "id": "Kredit Proyek tersendiri"
+      },
+      "description": {
+        "en": "Third-party credits and community links move to a dedicated searchable Settings page.",
+        "id": "Kredit pihak ketiga dan tautan komunitas pindah ke halaman Pengaturan tersendiri yang dapat dicari."
+      },
+      "destination": null
+    },
+    {
+      "id": "chapter-title",
+      "category": "FIXED",
+      "title": {
+        "en": "Long chapter titles",
+        "id": "Judul chapter panjang"
+      },
+      "description": {
+        "en": "Pan long Details chapter titles without moving row controls.",
+        "id": "Geser judul chapter panjang di Details tanpa memindahkan kontrol baris."
+      },
+      "destination": null
+    },
+    {
+      "id": "cover-border",
+      "category": "FIXED",
+      "title": {
+        "en": "Modern cover loading",
+        "id": "Loading cover Modern"
+      },
+      "description": {
+        "en": "Hide cover borders while Normal Favourites covers are loading.",
+        "id": "Sembunyikan bingkai cover saat cover Favourites Normal dimuat."
+      },
+      "destination": null
+    },
+    {
+      "id": "landscape",
+      "category": "FIXED",
+      "title": {
+        "en": "Landscape Explore and Discovery",
+        "id": "Explore dan Discovery lanskap"
+      },
+      "description": {
+        "en": "Adapt Explore to up to seven columns on compact landscape phones and bound Discovery layout width on the reported crash path.",
+        "id": "Sesuaikan Explore hingga tujuh kolom pada ponsel lanskap ringkas dan batasi lebar layout Discovery pada jalur crash yang dilaporkan."
+      },
+      "destination": null
+    }
+  ],
+  "popupEntryIds": [
+    "overview",
+    "source-search",
+    "tracker-search"
+  ]
+}

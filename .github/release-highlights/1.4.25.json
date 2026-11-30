@@ -1,0 +1,80 @@
+{
+  "schemaVersion": 1,
+  "version": "1.4.25",
+  "contentId": "miyorare-1.4.25-rc1",
+  "summary": {
+    "en": "Live tab previews and standalone chapter file renaming.",
+    "id": "Pratinjau tab langsung dan penggantian nama file chapter mandiri."
+  },
+  "entries": [
+    {
+      "id": "tab-preview",
+      "category": "NEW",
+      "title": {
+        "en": "Live tab preview",
+        "id": "Pratinjau tab saat digeser"
+      },
+      "description": {
+        "en": "Drag the navigation bar or wide-landscape rail to preview tabs; release to select or cancel to return.",
+        "id": "Geser bilah navigasi atau rel lanskap lebar untuk melihat pratinjau tab; lepas untuk memilih atau batalkan untuk kembali."
+      },
+      "destination": null
+    },
+    {
+      "id": "rename",
+      "category": "NEW",
+      "title": {
+        "en": "Rename downloaded chapters",
+        "id": "Ubah nama file chapter unduhan"
+      },
+      "description": {
+        "en": "Rename eligible standalone manga CBZ files in Details without changing source title; shared archives, novels and official ExHentai copies are excluded.",
+        "id": "Ubah nama file CBZ manga mandiri yang memenuhi syarat dari Details tanpa mengubah judul sumber; arsip bersama, novel dan salinan resmi ExHentai tidak termasuk."
+      },
+      "destination": null
+    },
+    {
+      "id": "exhentai-title",
+      "category": "FIXED",
+      "title": {
+        "en": "ExHentai title and copy handling",
+        "id": "Judul dan salinan ExHentai"
+      },
+      "description": {
+        "en": "Keep full source titles with optional compact display and support separate copies without replacing existing archives.",
+        "id": "Pertahankan judul sumber lengkap dengan tampilan ringkas opsional serta dukung salinan terpisah tanpa menimpa arsip yang ada."
+      },
+      "destination": null
+    },
+    {
+      "id": "cbz-cache",
+      "category": "FIXED",
+      "title": {
+        "en": "Local CBZ cache",
+        "id": "Cache CBZ lokal"
+      },
+      "description": {
+        "en": "Avoid stale cached pages after archive replacement at the same path.",
+        "id": "Hindari halaman cache lama setelah arsip diganti pada lokasi yang sama."
+      },
+      "destination": null
+    },
+    {
+      "id": "localization",
+      "category": "FIXED",
+      "title": {
+        "en": "More localized labels",
+        "id": "Lebih banyak label terlokalisasi"
+      },
+      "description": {
+        "en": "Translate built-in Favourites labels and more migration controls.",
+        "id": "Terjemahkan label bawaan Favourites dan lebih banyak kontrol migrasi."
+      },
+      "destination": null
+    }
+  ],
+  "popupEntryIds": [
+    "tab-preview",
+    "rename"
+  ]
+}
