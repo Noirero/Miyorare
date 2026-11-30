@@ -33,7 +33,14 @@ internal data class ReleaseHighlights(
     val summary: LocalizedReleaseText,
     val entries: List<ReleaseEntry>,
     val fixture: Boolean,
-)
+    val popupEntryIds: List<String> = entries.map { it.id },
+) {
+    val popupEntries: List<ReleaseEntry>
+        get() {
+            val byId = entries.associateBy { it.id }
+            return popupEntryIds.map { byId.getValue(it) }
+        }
+}
 
 /** Bundled APK asset contract. No network or arbitrary class names are accepted. */
 internal object ReleaseCatalogParser {
@@ -44,7 +51,7 @@ internal object ReleaseCatalogParser {
             require(raw.length <= 65_536)
             val root = JSONObject(raw)
             require(root.getInt("schemaVersion") == 1)
-            val fixture = root.optBoolean("fixture", false)
+            val fixture = if (root.has("fixture")) root.get("fixture") as Boolean else false
             require(!fixture || allowFixture)
             val version = root.getString("version")
             require(version == installedVersion)
@@ -67,7 +74,14 @@ internal object ReleaseCatalogParser {
                 )
             }
             require(items.map { it.id }.distinct().size == items.size)
-            ReleaseHighlights(version, contentId, root.getJSONObject("summary").localized(), items, fixture)
+            val ids = items.map { it.id }
+            val selection = if (fixture && !root.has("popupEntryIds")) ids else {
+                val array = root.getJSONArray("popupEntryIds")
+                require(array.length() in 1..items.size)
+                (0 until array.length()).map { index -> array.get(index) as String }
+            }
+            require(selection.distinct().size == selection.size && selection.all { it in ids })
+            ReleaseHighlights(version, contentId, root.getJSONObject("summary").localized(), items, fixture, selection)
         }.getOrNull()
 
     private fun JSONObject.localized(): LocalizedReleaseText {
