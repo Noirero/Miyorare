@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
   "version": "1.4.30",
-  "auditedSourceSha": "25cf2e3e49b588775438713278e0409a5599bf5a",
-  "sourceFingerprint": "655d39d282fdf662b6d943386f239059251f65c1d2a20b8d53182fbdbf1a0f79",
+  "auditedSourceSha": "1d9795aa43ac3950ac65bf0532aa6f69f63ffc81",
+  "sourceFingerprint": "9bbc7c47895e5dbdf0ca795a94e54df5465d492903cd44218222a1d20666d331",
   "notesSha256": "d032287bb35480aba6ef8afe1da8d7d36e7c3293fa63a8585fe2f329ca1bd7c2",
   "catalogSha256": {
     "1.4.30": "749ec97cf38b927ac5065c77f50254d4b46cdea292d62a787abc860a2aa3d464",
@@ -16,18 +16,7 @@
     "1.4.22": "86398509c5eb08d625ee8f1bb9cf2f08fed05fe0359be8bb1f758c7a8d2fc8bd",
     "1.4.21": "475c88049b2cddc94bac6c607a096588257e2e5f33d1e5222bb0e86d96d26b43"
   },
-  "changedVersions": [
-    "1.4.30",
-    "1.4.29",
-    "1.4.28",
-    "1.4.27",
-    "1.4.26",
-    "1.4.25",
-    "1.4.24",
-    "1.4.23",
-    "1.4.22",
-    "1.4.21"
-  ],
+  "changedVersions": [],
   "inventory": {
     "1.4.29": {
       "releaseId": 456850814,
