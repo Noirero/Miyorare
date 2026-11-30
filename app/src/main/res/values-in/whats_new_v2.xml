@@ -7,4 +7,7 @@
     <string name="whats_new_continue">Mulai membaca</string>
     <string name="whats_new_fixture_notice">CONTOH UJI (bukan catatan release resmi)</string>
     <string name="whats_new_no_content">Sorotan release belum tersedia untuk build ini.</string>
+    <string name="whats_new_nonstable_notice">Build pengujian — bukan catatan rilis resmi.</string>
+    <string name="whats_new_history_version">Riwayat rilis: v%1$s</string>
+    <string name="whats_new_older_releases">Rilis terdahulu di GitHub</string>
 </resources>

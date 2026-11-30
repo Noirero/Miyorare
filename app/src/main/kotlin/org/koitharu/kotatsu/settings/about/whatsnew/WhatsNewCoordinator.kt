@@ -73,12 +73,21 @@ class WhatsNewCoordinator @Inject constructor(
     private val store: WhatsNewStateStore,
 ) {
     private val identity = ReleaseIdentity(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE.toLong())
+    private val historyReader = ReleaseHistoryReader(
+        openAsset = { context.assets.open(it) },
+        allowFixture = BuildConfig.BUILD_TYPE == "debug",
+    )
     private val catalogLoader = lazy {
-        runCatching {
-            context.assets.open(ReleaseCatalogParser.ASSET).bufferedReader().use { reader ->
-                ReleaseCatalogParser.parse(reader.readText(), identity.version, BuildConfig.BUILD_TYPE == "debug")
-            }
-        }.getOrNull()
+        historyReader.current(identity.version)?.takeIf {
+            if (BuildConfig.BUILD_TYPE == "release") !it.fixture else it.fixture
+        }
+    }
+    private val historyLoader = lazy {
+        val current = catalogLoader.value
+        if (current == null) emptyList() else
+            historyReader.index(identity.version).takeIf { entries ->
+                entries.firstOrNull()?.let(historyReader::load) == current
+            }.orEmpty()
     }
     private var owner: WeakReference<MainActivity>? = null
     private var evaluating: WeakReference<MainActivity>? = null
@@ -88,6 +97,18 @@ class WhatsNewCoordinator @Inject constructor(
     private var waitingHost: WeakReference<MainActivity>? = null
 
     internal suspend fun load(): ReleaseHighlights? = withContext(Dispatchers.IO) { catalogLoader.value }
+
+    internal suspend fun loadHistory(): List<ReleaseHistoryEntry> = withContext(Dispatchers.IO) {
+        historyLoader.value
+    }
+
+    internal suspend fun loadHistorical(version: String): ReleaseHighlights? = withContext(Dispatchers.IO) {
+        if (version == identity.version) catalogLoader.value else {
+            historyLoader.value.firstOrNull { it.version == version }
+                ?.let(historyReader::load)
+                ?.takeIf { it.fixture == (BuildConfig.BUILD_TYPE != "release") }
+        }
+    }
 
     // The coordinator loads and validates the asset before presenting a dialog.
     internal fun preparedCatalog(): ReleaseHighlights? =

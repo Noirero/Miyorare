@@ -1,6 +1,9 @@
 package org.koitharu.kotatsu.settings.about.whatsnew
 
 import android.content.ContentValues
+import android.content.ComponentName
+import android.content.pm.PackageManager
+import org.koitharu.kotatsu.stats.ui.StatsActivity
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Rect
@@ -92,6 +95,7 @@ class WhatsNewRuntimeTest {
                 }
                 awaitPopup("initial")
                 assertEquals(previous, store.read())
+                compose.onAllNodesWithTag("whats_new_entry_fixture-archive-only").assertCountEquals(0)
                 // Presentation-only filtering must neither acknowledge nor lose FIXED entries.
                 compose.onNodeWithTag("whats_new_tab_more").performScrollTo().performClick()
                 compose.onNodeWithTag("whats_new_entry_fixture-fix").performScrollTo().assertHasNoClickAction()
@@ -130,6 +134,24 @@ class WhatsNewRuntimeTest {
         }
     }
 
+    @Test fun disabledDestinationIsNotAvailableOrLaunchable() {
+        ActivityScenario.launch<SettingsActivity>(Intent(context, SettingsActivity::class.java)).use { scenario ->
+            scenario.onActivity { host ->
+                val pm = host.packageManager
+                val component = ComponentName(host, StatsActivity::class.java)
+                val previous = pm.getComponentEnabledSetting(component)
+                try {
+                    pm.setComponentEnabledSetting(component, PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                        PackageManager.DONT_KILL_APP)
+                    assertFalse(WhatsNewDestinationRouter.isAvailable(host, FeatureDestination.READER_JOURNEY))
+                    assertFalse(WhatsNewDestinationRouter.open(host, FeatureDestination.READER_JOURNEY))
+                } finally {
+                    pm.setComponentEnabledSetting(component, previous, PackageManager.DONT_KILL_APP)
+                }
+            }
+        }
+    }
+
     @Test fun debugCatalogAndManualFeatureLinkNavigateToRealSettingsAndBack() {
         val raw = context.assets.open(ReleaseCatalogParser.ASSET).bufferedReader().use { it.readText() }
         val release = requireNotNull(ReleaseCatalogParser.parse(raw, BuildConfig.VERSION_NAME, true))
@@ -148,6 +170,26 @@ class WhatsNewRuntimeTest {
             }
             compose.onNodeWithTag("whats_new_archive").assertExists()
             compose.onNodeWithTag("whats_new_archive_fixture").performScrollTo().assertIsDisplayed()
+            compose.waitUntil(10_000) {
+                compose.onAllNodesWithTag("whats_new_history_picker").fetchSemanticsNodes().isNotEmpty()
+            }
+            val history = ReleaseHistoryReader({ path -> context.assets.open(path) }, true)
+                .index(BuildConfig.VERSION_NAME)
+            assertEquals(10, history.size)
+            assertEquals(BuildConfig.VERSION_NAME, history.first().version)
+            val lastVersion = history.last().version
+            compose.onNodeWithTag("whats_new_history_picker").performScrollTo().performClick()
+            compose.onNodeWithTag("whats_new_history_" + lastVersion).performScrollTo().performClick()
+            compose.waitUntil(10_000) {
+                compose.onAllNodesWithTag("whats_new_entry_history-fixture-" + lastVersion).fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithTag("whats_new_entry_history-fixture-" + lastVersion).performScrollTo().assertHasNoClickAction()
+            compose.onNodeWithTag("whats_new_history_picker").performScrollTo().performClick()
+            compose.onNodeWithTag("whats_new_history_" + BuildConfig.VERSION_NAME).performClick()
+            compose.waitUntil(10_000) {
+                compose.onAllNodesWithTag("whats_new_entry_transitions").fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithTag("whats_new_older_releases").performScrollTo().assertHasClickAction()
             for (category in ReleaseCategory.entries) {
                 val tag = "whats_new_archive_section_" + category.name.lowercase()
                 if (category == ReleaseCategory.FIXED) {

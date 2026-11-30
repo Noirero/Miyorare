@@ -21,11 +21,17 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -50,6 +56,11 @@ internal fun ReleaseHighlightsContent(
     viewportPadding: PaddingValues,
     onDestination: (FeatureDestination) -> Unit,
     onChangelog: () -> Unit,
+    historyVersions: List<String> = emptyList(),
+    selectedVersion: String? = null,
+    onSelectVersion: (String) -> Unit = {},
+    nonstable: Boolean = false,
+    onOlderReleases: (() -> Unit)? = null,
 ) {
     val colors = rememberDossierColors()
     val intensity = dossierIntensity()
@@ -68,7 +79,28 @@ internal fun ReleaseHighlightsContent(
             ) {
                 ArchiveIdentity(colors)
                 DossierFrame(colors, intensity, compact) {
-                    DossierHeader(highlights?.version, colors, compact)
+                    DossierHeader(highlights?.version ?: selectedVersion, colors, compact)
+                    if (nonstable) {
+                        Text(stringResource(R.string.whats_new_nonstable_notice), color = colors.text,
+                            style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                    }
+                    if (historyVersions.size > 1) {
+                        var expanded by remember { mutableStateOf(false) }
+                        Box(Modifier.fillMaxWidth()) {
+                            OutlinedButton(onClick = { expanded = true },
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("whats_new_history_picker")) {
+                                Text(stringResource(R.string.whats_new_history_version, selectedVersion.orEmpty()))
+                            }
+                            DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                                historyVersions.forEach { version ->
+                                    DropdownMenuItem(text = { Text(version) }, onClick = {
+                                        expanded = false
+                                        onSelectVersion(version)
+                                    }, modifier = Modifier.testTag("whats_new_history_" + version))
+                                }
+                            }
+                        }
+                    }
                     when {
                         !loaded -> CircularProgressIndicator(color = colors.accent)
                         highlights == null -> Text(
@@ -91,6 +123,12 @@ internal fun ReleaseHighlightsContent(
                                     DossierEntryCard(entry, colors, language, compact, onDestination, archive = true)
                                 }
                             }
+                        }
+                    }
+                    if (onOlderReleases != null) {
+                        OutlinedButton(onClick = onOlderReleases,
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("whats_new_older_releases")) {
+                            Text(stringResource(R.string.whats_new_older_releases))
                         }
                     }
                     OutlinedButton(

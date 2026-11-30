@@ -33,7 +33,14 @@ internal data class ReleaseHighlights(
     val summary: LocalizedReleaseText,
     val entries: List<ReleaseEntry>,
     val fixture: Boolean,
-)
+    val popupEntryIds: List<String> = entries.map { it.id },
+) {
+    val popupEntries: List<ReleaseEntry>
+        get() {
+            val byId = entries.associateBy { it.id }
+            return popupEntryIds.map { byId.getValue(it) }
+        }
+}
 
 /** Bundled APK asset contract. No network or arbitrary class names are accepted. */
 internal object ReleaseCatalogParser {
@@ -43,36 +50,43 @@ internal object ReleaseCatalogParser {
         runCatching {
             require(raw.length <= 65_536)
             val root = JSONObject(raw)
-            require(root.getInt("schemaVersion") == 1)
-            val fixture = root.optBoolean("fixture", false)
+            require(root.get("schemaVersion") == 1)
+            val fixture = if (root.has("fixture")) root.get("fixture") as Boolean else false
             require(!fixture || allowFixture)
-            val version = root.getString("version")
+            val version = root.get("version") as String
             require(version == installedVersion)
-            val contentId = root.getString("contentId")
+            val contentId = root.get("contentId") as String
             require(contentId.isNotBlank() && contentId.length <= 100)
             val entries = root.getJSONArray("entries")
             require(entries.length() in 1..20)
             val items = (0 until entries.length()).map { index ->
                 val entry = entries.getJSONObject(index)
-                val id = entry.getString("id")
+                val id = entry.get("id") as String
                 require(id.isNotBlank() && id.length <= 100)
                 val destination = if (entry.isNull("destination")) null else
-                    requireNotNull(FeatureDestination.parse(entry.getString("destination"))).also {
+                    requireNotNull(FeatureDestination.parse(entry.get("destination") as String)).also {
                         require(it != FeatureDestination.WHATS_NEW)
                     }
                 ReleaseEntry(
-                    id, ReleaseCategory.valueOf(entry.getString("category")),
+                    id, ReleaseCategory.valueOf(entry.get("category") as String),
                     entry.getJSONObject("title").localized(),
                     entry.getJSONObject("description").localized(), destination,
                 )
             }
             require(items.map { it.id }.distinct().size == items.size)
-            ReleaseHighlights(version, contentId, root.getJSONObject("summary").localized(), items, fixture)
+            val ids = items.map { it.id }
+            val selection = if (fixture && !root.has("popupEntryIds")) ids else {
+                val array = root.getJSONArray("popupEntryIds")
+                require(array.length() in 1..items.size)
+                (0 until array.length()).map { index -> array.get(index) as String }
+            }
+            require(selection.distinct().size == selection.size && selection.all { it in ids })
+            ReleaseHighlights(version, contentId, root.getJSONObject("summary").localized(), items, fixture, selection)
         }.getOrNull()
 
     private fun JSONObject.localized(): LocalizedReleaseText {
-        val en = getString("en")
-        val id = getString("id")
+        val en = get("en") as String
+        val id = get("id") as String
         require(en.isNotBlank() && id.isNotBlank() && en.length <= 2_000 && id.length <= 2_000)
         return LocalizedReleaseText(en, id)
     }
