@@ -368,7 +368,7 @@ jobs:
           --stage build/release-continuity --evidence build/release-continuity-evidence.json --apk release/*.apk
 
         if gh release view "$TAG" >/dev/null 2>&1; then
-          echo "::error::Release $TAG already exists. Run the workflow again to generate a new automatic version."
+          echo "::error::Release $TAG already exists. Prepare and approve a new content package before dispatch."
           exit 1
         fi
 

@@ -2,6 +2,7 @@ package org.koitharu.kotatsu.settings.about.whatsnew
 
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import org.koitharu.kotatsu.core.nav.AppRouter
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
@@ -37,6 +38,8 @@ internal object WhatsNewDestinationRouter {
     fun isAvailable(host: FragmentActivity, destination: FeatureDestination): Boolean {
         if (host.isFinishing || host.isDestroyed) return false
         if (host is MainActivity && !host.appProtectHelper.isUnlockedFlow.value) return false
+        if (host is SettingsActivity && (host.intent.action == AppRouter.ACTION_PRIVATE_FAVOURITES_SETTINGS ||
+                host.intent.action == AppRouter.ACTION_PRIVATE_EXTENSIONS_SETTINGS)) return false
         val activity = when (destination) {
             FeatureDestination.DOWNLOADS -> DownloadsActivity::class.java
             FeatureDestination.READER_JOURNEY -> StatsActivity::class.java
@@ -46,7 +49,8 @@ internal object WhatsNewDestinationRouter {
                 SettingsActivity::class.java
             }
         }
-        return Intent(host, activity).resolveActivity(host.packageManager) != null
+        return host.packageManager.resolveActivity(Intent(host, activity), 0)?.activityInfo
+            ?.let { it.enabled && it.applicationInfo.enabled } == true
     }
 
     fun availableEntries(host: FragmentActivity, catalog: ReleaseHighlights): ReleaseHighlights =
