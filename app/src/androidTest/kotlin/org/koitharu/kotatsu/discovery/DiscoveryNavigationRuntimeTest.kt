@@ -5,11 +5,24 @@ import android.content.pm.ActivityInfo
 import android.content.res.Configuration as AndroidConfiguration
 import org.koitharu.kotatsu.core.ui.widgets.DragNavigationRailView
 import org.koitharu.kotatsu.core.ui.widgets.NavigationTabDrag
+import org.koitharu.kotatsu.core.ui.widgets.FloatingBottomNavigationView
+import org.koitharu.kotatsu.core.ui.widgets.DirectionalSlidePresentation
+import org.koitharu.kotatsu.core.ui.widgets.InteractiveTabSlidePresentation
+import org.koitharu.kotatsu.core.ui.widgets.TabSlideFrame
+import android.widget.FrameLayout
 import androidx.compose.ui.geometry.Rect as SlotRect
 import android.graphics.Rect
 import android.os.SystemClock
+import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
+import android.util.Log
+import android.view.FrameMetrics
+import android.view.Window
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.SemanticsNode
@@ -17,7 +30,11 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ViewModelProvider
 import org.koitharu.kotatsu.local.ui.LocalListFragment
+import org.koitharu.kotatsu.local.ui.LocalListViewModel
+import org.koitharu.kotatsu.list.ui.model.SmartLocalPanelModel
+import org.koitharu.kotatsu.list.ui.model.SmartLocalCollectionHeaderModel
 import org.koitharu.kotatsu.favourites.ui.container.FavouritesContainerFragment
 import org.koitharu.kotatsu.favourites.ui.list.FavouritesListFragment
 import androidx.compose.ui.test.*
@@ -40,6 +57,8 @@ import org.koitharu.kotatsu.discovery.domain.*
 import org.koitharu.kotatsu.discovery.ui.DiscoveryHubFragment
 import org.koitharu.kotatsu.main.ui.MainActivity
 import org.koitharu.kotatsu.settings.SettingsActivity
+import org.koitharu.kotatsu.settings.nav.NavigationTransitionPreview
+import org.koitharu.kotatsu.settings.nav.NavigationTransitionSettingsFragment
 import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.scrobbling.common.domain.model.ScrobblerService as Service
 import javax.inject.Inject
@@ -106,6 +125,300 @@ class DiscoveryNavigationRuntimeTest {
 		scenario.onActivity { it.bottomNav!!.selectedItemId = R.id.nav_discovery_hub }
 		compose.waitUntil(10000) { compose.onAllNodesWithTag("catalog_spotlight").fetchSemanticsNodes().isNotEmpty() }
 	}
+	// Matched pre-feature experiment: compare measurements only with the same harness revision.
+	// Observed settle after a fixed dwell is not input-to-photon latency or exact animation duration.
+	@Test fun matchedPreFeatureHubTapFrames() = matchedPreFeatureTapFrames(NavItem.DISCOVERY_HUB, "hub")
+	@Test fun matchedPreFeatureLocalTapFrames() = matchedPreFeatureTapFrames(NavItem.LOCAL, "local")
+
+	private fun matchedPreFeatureTapFrames(destination: NavItem, route: String) {
+		val instrumentation = InstrumentationRegistry.getInstrumentation()
+		fun shell(command: String) = android.os.ParcelFileDescriptor.AutoCloseInputStream(
+			instrumentation.uiAutomation.executeShellCommand(command),
+		).bufferedReader().use { it.readText().trim() }
+		val scaleKeys = listOf("animator_duration_scale", "transition_animation_scale", "window_animation_scale")
+		val previousScales = scaleKeys.associateWith { shell("settings get global $it") }
+		val previousNight = androidx.appcompat.app.AppCompatDelegate.getDefaultNightMode()
+		try {
+			for (key in scaleKeys) {
+				shell("settings put global $key 1")
+				assertEquals(1f, android.provider.Settings.Global.getFloat(app.contentResolver, key, -1f), 0.01f)
+			}
+			instrumentation.runOnMainSync {
+				androidx.appcompat.app.AppCompatDelegate.setDefaultNightMode(androidx.appcompat.app.AppCompatDelegate.MODE_NIGHT_YES)
+			}
+			settings.setMiyorareDesignStyle(MiyorareDesignStyle.MODERN)
+			settings.mainNavItems = listOf(NavItem.LOCAL, NavItem.HISTORY, NavItem.EXPLORE)
+			// Identical fixture keys; the pre-feature build does not consume the two new preferences.
+			assertTrue(PreferenceManager.getDefaultSharedPreferences(app).edit()
+				.putBoolean(AppSettings.KEY_NAV_LEGACY, false)
+				.putBoolean(AppSettings.KEY_NAV_LABELS, true)
+				.putString("navigation_motion", "classic_glide")
+				.putString("screen_transition", "directional_slide").commit())
+			launch().use { scenario ->
+				compose.waitForIdle()
+				lateinit var window: Window
+				var refreshHz = 0f
+				var actualNight = 0
+				scenario.onActivity { activity ->
+					window = activity.window
+					val decor = window.decorView
+					refreshHz = decor.display?.refreshRate ?: 0f
+					actualNight = activity.resources.configuration.uiMode and AndroidConfiguration.UI_MODE_NIGHT_MASK
+				}
+				assertTrue("A measured display refresh rate is required", refreshHz > 0f)
+				assertEquals(AndroidConfiguration.UI_MODE_NIGHT_YES, actualNight)
+				val prefix = "motion=classic_glide actual_night=$actualNight refresh_hz=$refreshHz scale=1 scenario=matched_pre_feature_${route}_tap"
+				Log.i("MiyorareNavMatched", "$prefix harness=3 animator=1 transition=1 window=1 dwell_ms=750 readiness=window_focus")
+				// Resolve fresh geometry because the selected label changes floating-tab widths.
+				fun center(item: NavItem, step: String): Offset {
+					val bounds = compose.onNodeWithContentDescription(app.getString(item.navTitle))
+						.fetchSemanticsNode().boundsInWindow
+					assertTrue("Empty tab bounds: $step", bounds.width > 0f && bounds.height > 0f)
+					var point = Offset.Zero
+					scenario.onActivity { activity ->
+						val decor = activity.window.decorView
+						val screen = IntArray(2).also { decor.getLocationOnScreen(it) }
+						val inWindow = IntArray(2).also { decor.getLocationInWindow(it) }
+						point = bounds.center + Offset((screen[0] - inWindow[0]).toFloat(), (screen[1] - inWindow[1]).toFloat())
+						val bar = checkNotNull(activity.bottomNav)
+						val origin = IntArray(2).also { bar.getLocationOnScreen(it) }
+						assertTrue("Tap outside current navbar: $step point=$point",
+							point.x >= origin[0] && point.x < origin[0] + bar.width &&
+								point.y >= origin[1] && point.y < origin[1] + bar.height)
+						Log.i("MiyorareNavMatched", "$prefix step=$step target=${item.name} before_id=${bar.selectedItemId} bounds=$bounds point=$point")
+					}
+					return point
+				}
+				fun inject(action: Int, down: Long, eventTime: Long, point: Offset) {
+					val event = MotionEvent.obtain(down, eventTime, action, point.x, point.y, 0)
+					event.source = android.view.InputDevice.SOURCE_TOUCHSCREEN
+					try {
+						assertTrue("Touch injection failed: action=$action route=$route",
+							instrumentation.uiAutomation.injectInputEvent(event, true))
+					} finally { event.recycle() }
+				}
+				fun tap(item: NavItem, step: String): Triple<Long, Long, Long> {
+					val point = center(item, step)
+					val down = SystemClock.uptimeMillis()
+					var released = false
+					try {
+						inject(MotionEvent.ACTION_DOWN, down, down, point)
+						SystemClock.sleep(32)
+						val up = SystemClock.uptimeMillis()
+						inject(MotionEvent.ACTION_UP, down, up, point)
+						released = true
+						return Triple(down, up, SystemClock.uptimeMillis())
+					} finally {
+						if (!released) runCatching { inject(MotionEvent.ACTION_CANCEL, down, SystemClock.uptimeMillis(), point) }
+					}
+				}
+				fun observedSettled(item: NavItem, step: String): Long {
+					var observed = 0L
+					scenario.onActivity { activity ->
+						val fm = activity.supportFragmentManager
+						val actual = activity.bottomNav!!.selectedItemId
+						Log.i("MiyorareNavMatched", "$prefix step=$step expected_id=${item.id} actual_id=$actual observed_ms=${SystemClock.uptimeMillis()}")
+						assertEquals("Selection mismatch: $step", item.id, actual)
+						assertEquals(0, fm.backStackEntryCount)
+						val active = fm.fragments.filter { it.id == R.id.container && it.isAdded && !it.isHidden }
+						assertEquals(1, active.size)
+						val selected = active.single()
+						assertEquals(Lifecycle.State.RESUMED, selected.lifecycle.currentState)
+						assertEquals(View.VISIBLE, selected.requireView().visibility)
+						assertEquals(0f, selected.requireView().translationX, 0.1f)
+						assertTrue(when (item) {
+							NavItem.FAVORITES -> selected is FavouritesContainerFragment
+							NavItem.LOCAL -> selected is LocalListFragment
+							NavItem.DISCOVERY_HUB -> selected is DiscoveryHubFragment
+							else -> false
+						})
+						observed = SystemClock.uptimeMillis()
+					}
+					return observed
+				}
+				fun warm(item: NavItem, step: String) {
+					tap(item, step)
+					SystemClock.sleep(750)
+					compose.waitForIdle()
+					observedSettled(item, step)
+				}
+				// Compose idle and ActivityScenario RESUMED do not imply input-window focus.
+				// Wait once, outside the measured interval, before injecting the first physical tap.
+				// Observe focus only during readiness, never during the measured taps.
+				val focusListener = ViewTreeObserver.OnWindowFocusChangeListener { focused ->
+					Log.i("DiscoveryFocusDiag", "route=$route focus_callback=$focused uptime_ms=${SystemClock.uptimeMillis()}")
+				}
+				var focusObserver: ViewTreeObserver? = null
+				runCatching {
+					scenario.onActivity { activity ->
+						val decor = activity.window.decorView
+						focusObserver = decor.viewTreeObserver.also { it.addOnWindowFocusChangeListener(focusListener) }
+						Log.i("DiscoveryFocusDiag", "route=$route readiness_initial_focus=${activity.hasWindowFocus()} " +
+							"token=${decor.windowToken} uptime_ms=${SystemClock.uptimeMillis()}")
+					}
+				}.onFailure { Log.w("DiscoveryFocusDiag", "route=$route focus observer unavailable", it) }
+				val readinessStart = SystemClock.uptimeMillis()
+				var readinessState = "not_sampled"
+				var inputReady = false
+				try {
+					compose.waitUntil(10_000) {
+						scenario.onActivity { activity ->
+							val decor = activity.window.decorView
+							val bar = activity.bottomNav
+							val focused = activity.hasWindowFocus()
+							val resumed = activity.lifecycle.currentState == Lifecycle.State.RESUMED
+							val attached = decor.isAttachedToWindow && decor.windowToken != null
+							val visible = decor.isShown && bar?.isShown == true && bar.isLaidOut &&
+								bar.width > 0 && bar.height > 0
+							inputReady = focused && resumed && attached && visible
+							readinessState = "focus=$focused resumed=$resumed attached=$attached visible=$visible"
+						}
+						inputReady
+					}
+				} finally {
+					Log.i("MiyorareNavMatched", "$prefix input_ready=$inputReady $readinessState wait_ms=${SystemClock.uptimeMillis() - readinessStart}")
+					try {
+						// Preserve the original timeout/exception. Collect while ActivityScenario still owns the window.
+						if (!inputReady) runCatching {
+							captureMatchedFocusFailure(scenario, route, ::shell)
+						}.onFailure { Log.w("DiscoveryFocusDiag", "route=$route failure capture unavailable", it) }
+					} finally {
+						runCatching {
+							instrumentation.runOnMainSync {
+								focusObserver?.let { if (it.isAlive) it.removeOnWindowFocusChangeListener(focusListener) }
+							}
+						}.onFailure { Log.w("DiscoveryFocusDiag", "route=$route focus observer cleanup unavailable", it) }
+					}
+				}
+				// Keep Hub and Local as separate test cases: baseline B01 must remain a real failure,
+				// not prevent the independent Hub experiment from running.
+				warm(NavItem.FAVORITES, "warm_start")
+				warm(destination, "warm_destination")
+				when (destination) {
+					NavItem.LOCAL -> assertLocalContentReady(scenario)
+					NavItem.DISCOVERY_HUB -> compose.waitUntil(10000) {
+						compose.onAllNodesWithTag("catalog_spotlight").fetchSemanticsNodes().isNotEmpty()
+					}
+					else -> error("Unexpected route")
+				}
+				warm(NavItem.FAVORITES, "warm_return")
+				val budgetNs = (1_000_000_000.0 / refreshHz).toLong()
+				repeat(5) { repeatIndex ->
+					val label = "$prefix repeat=${repeatIndex + 1}"
+					val timestamps = mutableListOf<String>()
+					fun sampleTap(item: NavItem, index: Int) {
+						val step = "repeat_${repeatIndex + 1}_tap_$index"
+						val (down, up, injectionDone) = tap(item, step)
+						SystemClock.sleep(750)
+						val settled = observedSettled(item, step)
+						timestamps += "$label tap=$index destination=${item.name} down_ms=$down up_ms=$up injection_done_ms=$injectionDone observed_settled_ms=$settled"
+					}
+					try {
+						measureNavigationFrames(scenario, window, budgetNs, label) {
+							repeat(3) { roundtrip ->
+								sampleTap(destination, roundtrip * 2 + 1)
+								sampleTap(NavItem.FAVORITES, roundtrip * 2 + 2)
+							}
+						}
+					} finally {
+						timestamps.forEach { Log.i("MiyorareNavMatched", it) }
+					}
+					compose.waitForIdle()
+				}
+			}
+		} finally {
+			try {
+				instrumentation.runOnMainSync { androidx.appcompat.app.AppCompatDelegate.setDefaultNightMode(previousNight) }
+			} finally {
+				for ((key, value) in previousScales) {
+					if (value == "null" || value.isBlank()) shell("settings delete global $key")
+					else shell("settings put global $key $value")
+				}
+			}
+		}
+	}
+
+	/** Failure-only synthetic CI evidence, collected before the scenario closes its Activity. */
+	private fun captureMatchedFocusFailure(
+		scenario: ActivityScenario<MainActivity>,
+		route: String,
+		shell: (String) -> String,
+	) {
+		val tag = "DiscoveryFocusDiag"
+		val name = "matched-$route-${SystemClock.uptimeMillis()}"
+		Log.i(tag, "capture=$name start uptime_ms=${SystemClock.uptimeMillis()}")
+		runCatching {
+			scenario.onActivity { activity ->
+				val window = activity.window
+				val decor = window.decorView
+				val attrs = window.attributes
+				Log.i(tag, "capture=$name activity=${activity.javaClass.name} task=${activity.taskId} " +
+					"lifecycle=${activity.lifecycle.currentState} finishing=${activity.isFinishing} destroyed=${activity.isDestroyed} " +
+					"activityFocus=${activity.hasWindowFocus()} decorFocus=${decor.hasWindowFocus()} " +
+					"attached=${decor.isAttachedToWindow} shown=${decor.isShown} display=${decor.display?.displayId} " +
+					"flags=0x${Integer.toHexString(attrs.flags)} type=${attrs.type} softInputMode=${attrs.softInputMode} " +
+					"windowToken=${decor.windowToken} applicationToken=${decor.applicationWindowToken} " +
+					"currentFocus=${activity.currentFocus?.javaClass?.name} uptime_ms=${SystemClock.uptimeMillis()}")
+			}
+		}.onFailure { Log.w(tag, "capture=$name activity snapshot unavailable", it) }
+
+		// Take the window snapshot first; each dump is time-bounded and timestamped independently.
+		fun dump(suffix: String, command: String) {
+			runCatching {
+				val started = SystemClock.uptimeMillis()
+				val output = shell(command)
+				val finished = SystemClock.uptimeMillis()
+				val file = "$name-$suffix.txt"
+				Log.i(tag, "capture=$name command=$command start_ms=$started end_ms=$finished chars=${output.length}")
+				// Also retain the focus summary in the streamed log if a file cannot be pulled.
+				output.lineSequence().filter {
+					it.contains("mCurrentFocus") || it.contains("mFocusedApp") ||
+					it.contains("FocusedWindow") || it.contains("FocusedApplication") ||
+					it.contains("topResumedActivity") || it.contains("mResumedActivity") ||
+					it.contains("DUMP TIMEOUT")
+				}.take(20).forEach { Log.i(tag, "capture=$name $suffix ${it.trim().take(1500)}") }
+				writeMatchedFocusEvidence(file, "text/plain") {
+					it.write("command=$command start_ms=$started end_ms=$finished\n".toByteArray(Charsets.UTF_8))
+					it.write(output.toByteArray(Charsets.UTF_8))
+				}
+				Log.i(tag, "capture=$name saved=$file")
+			}.onFailure { Log.w(tag, "capture=$name $suffix unavailable", it) }
+		}
+		dump("window", "dumpsys -t 3 window")
+		runCatching {
+			val captured = SystemClock.uptimeMillis()
+			val bitmap = checkNotNull(InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot())
+			try {
+				val file = "$name-screen.png"
+				writeMatchedFocusEvidence(file, "image/png") {
+					check(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+				}
+				Log.i(tag, "capture=$name saved=$file screenshot_request_ms=$captured")
+			} finally { bitmap.recycle() }
+		}.onFailure { Log.w(tag, "capture=$name screenshot unavailable", it) }
+		dump("input", "dumpsys -t 3 input")
+		dump("activities", "dumpsys -t 3 activity activities")
+		Log.i(tag, "capture=$name complete uptime_ms=${SystemClock.uptimeMillis()}")
+	}
+
+	private fun writeMatchedFocusEvidence(name: String, mime: String, write: (java.io.OutputStream) -> Unit) {
+		check(Build.VERSION.SDK_INT >= 29) { "Focus evidence requires MediaStore Downloads" }
+		val resolver = app.contentResolver
+		val values = android.content.ContentValues().apply {
+			put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, name)
+			put(android.provider.MediaStore.MediaColumns.MIME_TYPE, mime)
+			// Reuse the existing collector, which pulls this Downloads tree after AGP uninstall.
+			put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, "Download/miyorare-navigation-motion/window-focus/")
+		}
+		val uri = checkNotNull(resolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values))
+		try {
+			checkNotNull(resolver.openOutputStream(uri, "w")).use(write)
+		} catch (failure: Throwable) {
+			runCatching { resolver.delete(uri, null, null) }
+			throw failure
+		}
+	}
+
 	@Test fun modernRootKeepsHubViewAndScrollAcrossTabSwitchAndSettingsRoundTrip() {
 		settings.setMiyorareDesignStyle(MiyorareDesignStyle.MODERN)
 		PreferenceManager.getDefaultSharedPreferences(app).edit().putBoolean(AppSettings.KEY_NAV_LEGACY, false).commit()
@@ -141,12 +454,1412 @@ class DiscoveryNavigationRuntimeTest {
 			compose.onNodeWithTag("catalog_section_NOVEL_TOP_RATED").assertIsDisplayed(); assertEquals(1, calls.get())
 		}
 	}
+	@Test fun fullLocalPreviewUsesSameVerticalViewportAsCommittedLocal() {
+		settings.setMiyorareDesignStyle(MiyorareDesignStyle.MODERN)
+		settings.mainNavItems = listOf(NavItem.LOCAL, NavItem.HISTORY, NavItem.EXPLORE)
+		assertTrue(PreferenceManager.getDefaultSharedPreferences(app).edit()
+			.putBoolean(AppSettings.KEY_NAV_LEGACY, false)
+			.putString("favourites_header_scroll_mode", "SCROLL_AWAY").commit())
+		launch().use { scenario ->
+			fun selectExpanded(id: Int) {
+				scenario.onActivity { activity ->
+					activity.bottomNav!!.selectedItemId = id
+					activity.supportFragmentManager.executePendingTransactions()
+					activity.appBar.setExpanded(true, false)
+				}
+				compose.waitForIdle()
+			}
+			fun windowY(view: View): Int = IntArray(2).also { view.getLocationInWindow(it) }[1]
+			fun geometry(stage: String): Int {
+				var gap = Int.MIN_VALUE
+				scenario.onActivity { activity ->
+					val local = activity.supportFragmentManager.fragments.filterIsInstance<LocalListFragment>().single()
+					val root = local.requireView()
+					val search = activity.findViewById<View>(R.id.layout_search)
+					val header = activity.appBar.findViewById<View>(R.id.layout_category_header)
+					assertEquals("$stage local root must be visible", View.VISIBLE, root.visibility)
+					assertTrue("$stage local root must be laid out", root.isLaidOut && root.height > 0)
+					gap = windowY(root) - (windowY(search) + search.height)
+					Log.i("MiyorareNavGeometry", "$stage gap=$gap rootY=${windowY(root)} " +
+						"rootHeight=${root.height} appBarBottom=${activity.appBar.bottom} " +
+						"scrollRange=${activity.appBar.totalScrollRange} headerHeight=${header?.height} " +
+						"headerVisibility=${header?.visibility} selected=${activity.bottomNav!!.selectedItemId}")
+				}
+				return gap
+			}
+			selectExpanded(R.id.nav_local)
+			val reference = geometry("committed-reference")
+			selectExpanded(R.id.nav_favorites)
+			scenario.onActivity { activity ->
+				val header = checkNotNull(activity.appBar.findViewById<View>(R.id.layout_category_header))
+				assertTrue("Fixture requires expanded Favourites header", header.isShown && header.height > 0)
+			}
+			val from = compose.onNodeWithContentDescription(app.getString(NavItem.FAVORITES.navTitle))
+				.fetchSemanticsNode().boundsInWindow.center
+			val to = compose.onNodeWithContentDescription(app.getString(NavItem.LOCAL.navTitle))
+				.fetchSemanticsNode().boundsInWindow.center
+			var down = SystemClock.uptimeMillis()
+			fun send(action: Int, position: Offset, elapsed: Long) = scenario.onActivity { activity ->
+				val bar = checkNotNull(activity.bottomNav)
+				val origin = IntArray(2).also { bar.getLocationInWindow(it) }
+				val event = MotionEvent.obtain(down, down + elapsed, action,
+					position.x - origin[0], position.y - origin[1], 0)
+				try { bar.dispatchTouchEvent(event) } finally { event.recycle() }
+			}
+			fun preview(): Int {
+				down = SystemClock.uptimeMillis()
+				send(MotionEvent.ACTION_DOWN, from, 0)
+				send(MotionEvent.ACTION_MOVE, to, 32)
+				compose.waitForIdle()
+				scenario.onActivity { activity ->
+					val local = activity.supportFragmentManager.fragments.filterIsInstance<LocalListFragment>().single()
+					assertTrue("Preview must not commit navigation", local.isHidden)
+					assertEquals(Lifecycle.State.STARTED, local.lifecycle.currentState)
+					assertEquals(R.id.nav_favorites, activity.bottomNav!!.selectedItemId)
+					assertEquals("At target center Local must fill the horizontal viewport",
+						0f, local.requireView().translationX, 2f)
+				}
+				return geometry("full-local-preview")
+			}
+			val cancelledPreview = try {
+				preview()
+			} finally {
+				send(MotionEvent.ACTION_CANCEL, to, 64)
+			}
+			compose.waitForIdle()
+			scenario.onActivity { activity ->
+				val header = checkNotNull(activity.appBar.findViewById<View>(R.id.layout_category_header))
+				assertTrue("Cancel must restore Favourites header", header.isShown)
+				assertEquals(R.id.nav_favorites, activity.bottomNav!!.selectedItemId)
+				val local = activity.supportFragmentManager.fragments.filterIsInstance<LocalListFragment>().single()
+				assertEquals(View.GONE, local.requireView().visibility)
+			}
+			var released = false
+			val committedPreview = try {
+				val gap = preview()
+				send(MotionEvent.ACTION_UP, to, 64)
+				released = true
+				gap
+			} finally {
+				if (!released) send(MotionEvent.ACTION_CANCEL, to, 64)
+			}
+			compose.waitForIdle()
+			scenario.onActivity { activity ->
+				assertEquals(R.id.nav_local, activity.bottomNav!!.selectedItemId)
+				val local = activity.supportFragmentManager.fragments.filterIsInstance<LocalListFragment>().single()
+				assertEquals(Lifecycle.State.RESUMED, local.lifecycle.currentState)
+			}
+			val committed = geometry("committed-after-drag")
+			assertTrue("Local committed viewport changed: before=$reference after=$committed",
+				kotlin.math.abs(reference - committed) <= 2)
+			assertTrue("Unexpected vertical gap during full Local preview: reference=$reference " +
+				"cancelledPreview=$cancelledPreview committedPreview=$committedPreview committed=$committed",
+				kotlin.math.abs(reference - cancelledPreview) <= 2 &&
+					kotlin.math.abs(reference - committedPreview) <= 2)
+		}
+	}
+
+	@Test fun expandedFavouritesPreviewKeepsHeaderWithPageAndRestoresOnReverse() =
+		assertFavouritesPreviewHeaderRestored(collapsed = false, pinned = false)
+
+	@Test fun collapsedFavouritesPreviewRestoresAppBarScrollOnCancel() =
+		assertFavouritesPreviewHeaderRestored(collapsed = true, pinned = false)
+
+	@Test fun pinnedFavouritesPreviewRestoresHeaderAndScrollRange() =
+		assertFavouritesPreviewHeaderRestored(collapsed = false, pinned = true)
+
+	// CI disables system animations by default. A fractional two-page frame requires
+	// animations enabled, unlike the full-slot preview covered by the original regression.
+	private fun withFractionalTabPreview(block: () -> Unit) {
+		val instrumentation = InstrumentationRegistry.getInstrumentation()
+		fun shell(command: String): String = android.os.ParcelFileDescriptor.AutoCloseInputStream(
+			instrumentation.uiAutomation.executeShellCommand(command),
+		).bufferedReader().use { it.readText().trim() }
+		val previousScale = shell("settings get global animator_duration_scale")
+		try {
+			shell("settings put global animator_duration_scale 1")
+			assertEquals(1f, android.provider.Settings.Global.getFloat(app.contentResolver,
+				android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 0f), 0.01f)
+			block()
+		} finally {
+			if (previousScale == "null" || previousScale.isBlank()) shell("settings delete global animator_duration_scale")
+			else shell("settings put global animator_duration_scale $previousScale")
+		}
+	}
+
+	private fun assertFavouritesPreviewHeaderRestored(collapsed: Boolean, pinned: Boolean) = withFractionalTabPreview {
+		settings.setMiyorareDesignStyle(MiyorareDesignStyle.MODERN)
+		settings.mainNavItems = listOf(NavItem.LOCAL, NavItem.HISTORY, NavItem.EXPLORE)
+		assertTrue(PreferenceManager.getDefaultSharedPreferences(app).edit()
+			.putBoolean(AppSettings.KEY_NAV_LEGACY, false)
+			.putBoolean(AppSettings.KEY_NAV_PINNED, false)
+			.putString("favourites_header_scroll_mode", if (pinned) "PINNED" else "SCROLL_AWAY").commit())
+		launch().use { scenario ->
+			compose.waitForIdle()
+			scenario.onActivity { it.appBar.setExpanded(!collapsed, false) }
+			compose.waitForIdle()
+			var initialTop = 0
+			var initialRange = 0
+			var initialPagerY = 0
+			lateinit var header: View
+			fun y(view: View) = IntArray(2).also { view.getLocationInWindow(it) }[1]
+			scenario.onActivity { activity ->
+				val favourites = activity.supportFragmentManager.fragments.filterIsInstance<FavouritesContainerFragment>().single()
+				header = checkNotNull(activity.appBar.findViewById<View>(R.id.layout_category_header))
+				initialTop = activity.appBar.top
+				initialRange = activity.appBar.totalScrollRange
+				initialPagerY = y(favourites.requireView().findViewById<View>(R.id.pager))
+				if (collapsed) assertTrue("Fixture must be collapsed", initialTop < 0)
+				Log.i("MiyorareNavGeometry", "initial-header collapsed=$collapsed pinned=$pinned " +
+					"appBarTop=$initialTop scrollRange=$initialRange pagerY=$initialPagerY")
+				if (pinned) assertEquals("Pinned Favorites header must remain pinned with unpinned bottom bar", 0, initialRange)
+			}
+			val from = compose.onNodeWithContentDescription(app.getString(NavItem.FAVORITES.navTitle))
+				.fetchSemanticsNode().boundsInWindow.center
+			val to = compose.onNodeWithContentDescription(app.getString(NavItem.LOCAL.navTitle))
+				.fetchSemanticsNode().boundsInWindow.center
+			val midpoint = Offset(from.x + (to.x - from.x) * 0.6f, from.y)
+			var down = SystemClock.uptimeMillis()
+			fun send(action: Int, point: Offset, elapsed: Long) = scenario.onActivity { activity ->
+				val bar = checkNotNull(activity.bottomNav)
+				val origin = IntArray(2).also { bar.getLocationInWindow(it) }
+				val event = MotionEvent.obtain(down, down + elapsed, action, point.x - origin[0], point.y - origin[1], 0)
+				try { bar.dispatchTouchEvent(event) } finally { event.recycle() }
+			}
+			fun assertRestored() = scenario.onActivity { activity ->
+				assertSame(header, activity.appBar.findViewById<View>(R.id.layout_category_header))
+				assertSame(activity.appBar, header.parent)
+				assertEquals(View.VISIBLE, header.visibility)
+				assertEquals(initialTop, activity.appBar.top)
+				assertEquals(initialRange, activity.appBar.totalScrollRange)
+				assertEquals(R.id.nav_favorites, activity.bottomNav!!.selectedItemId)
+			}
+			try {
+				send(MotionEvent.ACTION_DOWN, from, 0)
+				send(MotionEvent.ACTION_MOVE, midpoint, 32)
+				compose.waitForIdle()
+				scenario.onActivity { activity ->
+					val favourites = activity.supportFragmentManager.fragments.filterIsInstance<FavouritesContainerFragment>().single()
+					val local = checkNotNull(activity.supportFragmentManager.fragments.filterIsInstance<LocalListFragment>().singleOrNull()) {
+						"Fractional preview must instantiate the Local page"
+					}
+					val favouritesRoot = favourites.requireView()
+					val localRoot = local.requireView()
+					assertEquals(View.VISIBLE, favouritesRoot.visibility)
+					assertEquals(View.VISIBLE, localRoot.visibility)
+					assertTrue("Fixture must render two fractional page offsets",
+						kotlin.math.abs(favouritesRoot.translationX) > 0f &&
+							kotlin.math.abs(favouritesRoot.translationX) < favouritesRoot.width &&
+							kotlin.math.abs(localRoot.translationX) > 0f &&
+							kotlin.math.abs(localRoot.translationX) < localRoot.width)
+					Log.i("MiyorareNavGeometry", "fractional-preview collapsed=$collapsed pinned=$pinned " +
+						"initialAppBarTop=$initialTop appBarTop=${activity.appBar.top} " +
+						"initialPagerY=$initialPagerY pagerY=${y(favouritesRoot.findViewById<View>(R.id.pager))} " +
+						"favouritesX=${favouritesRoot.translationX} localX=${localRoot.translationX}")
+					assertSame(favouritesRoot, header.parent)
+					assertEquals(View.VISIBLE, header.visibility)
+					assertNull(activity.appBar.findViewById<View>(R.id.layout_category_header))
+					assertEquals(Lifecycle.State.RESUMED, favourites.lifecycle.currentState)
+					assertEquals(Lifecycle.State.STARTED, local.lifecycle.currentState)
+					assertTrue("Favorites pager anchor shifted during preview",
+						kotlin.math.abs(initialPagerY - y(favourites.requireView().findViewById<View>(R.id.pager))) <= 2)
+				}
+				send(MotionEvent.ACTION_MOVE, from, 64)
+				compose.waitForIdle()
+				assertRestored()
+				send(MotionEvent.ACTION_MOVE, to, 96)
+				compose.waitForIdle()
+			} finally {
+				send(MotionEvent.ACTION_CANCEL, to, 128)
+			}
+			compose.waitForIdle()
+			assertRestored()
+		}
+	}
+
 	@Test fun floatingDragPreviewsCustomTabAndHomeBeforeRelease() {
 		assertTabDragPreviewsCustomTabAndHome(legacy = false)
 	}
 
 	@Test fun legacyDragPreviewsCustomTabAndHomeBeforeRelease() {
 		assertTabDragPreviewsCustomTabAndHome(legacy = true)
+	}
+
+	@Test fun elasticFloatingDragPreservesPreviewAndCommitLifecycle() {
+		NavigationTransitionPreferences(app).setMotion(NavigationMotion.ELASTIC_GLIDE)
+		assertTabDragPreviewsCustomTabAndHome(legacy = false)
+	}
+
+	@Test fun fluidLegacyDragPreservesPreviewAndCommitLifecycle() {
+		NavigationTransitionPreferences(app).setMotion(NavigationMotion.FLUID_LENS)
+		assertTabDragPreviewsCustomTabAndHome(legacy = true)
+	}
+
+	@Test fun rapidUserTabSelectionsKeepLastDestinationWithoutExtraBackStack() {
+		settings.setMiyorareDesignStyle(MiyorareDesignStyle.MODERN)
+		settings.mainNavItems = listOf(NavItem.LOCAL, NavItem.HISTORY, NavItem.EXPLORE)
+		launch().use { scenario ->
+			compose.waitForIdle()
+			scenario.onActivity { activity ->
+				val bar = checkNotNull(activity.bottomNav as? FloatingBottomNavigationView)
+				bar.selectFromUser(R.id.nav_discovery_hub)
+				bar.selectFromUser(R.id.nav_local)
+				bar.selectFromUser(R.id.nav_favorites)
+				bar.selectFromUser(R.id.nav_discovery_hub)
+			}
+			compose.waitForIdle()
+			scenario.onActivity { activity ->
+				val fm = activity.supportFragmentManager
+				val active = fm.fragments.filter { it.id == R.id.container && it.isAdded && !it.isHidden }
+				assertEquals(1, active.size)
+				assertTrue(active.single() is DiscoveryHubFragment)
+				assertEquals(Lifecycle.State.RESUMED, active.single().lifecycle.currentState)
+				assertEquals(R.id.nav_discovery_hub, activity.bottomNav!!.selectedItemId)
+				assertEquals(0, fm.backStackEntryCount)
+			}
+		}
+	}
+
+	@Test fun navigationPreferenceFallbackAndResetAreIsolated() {
+		val raw = PreferenceManager.getDefaultSharedPreferences(app)
+		val prefs = NavigationTransitionPreferences(app)
+		val originalLabels = raw.getBoolean(AppSettings.KEY_NAV_LABELS, true)
+		raw.edit().putInt(NavigationTransitionPreferences.KEY_MOTION, 42)
+			.putString(NavigationTransitionPreferences.KEY_TRANSITION, "unsupported").commit()
+		assertEquals(NavigationMotion.CLASSIC_GLIDE, prefs.motion)
+		assertEquals(ScreenTransition.DIRECTIONAL_SLIDE, prefs.transition)
+		prefs.setMotion(NavigationMotion.FLUID_LENS)
+		assertEquals(NavigationMotion.FLUID_LENS, NavigationTransitionPreferences(app).motion)
+		prefs.reset()
+		assertEquals(NavigationMotion.CLASSIC_GLIDE, prefs.motion)
+		assertEquals(ScreenTransition.DIRECTIONAL_SLIDE, prefs.transition)
+		assertEquals(originalLabels, raw.getBoolean(AppSettings.KEY_NAV_LABELS, true))
+	}
+
+	@Test fun directionalPresentationCleanupRestoresOriginalTranslationsAndVisibility() {
+		InstrumentationRegistry.getInstrumentation().runOnMainSync {
+			val parent = FrameLayout(app)
+			val first = View(app).apply { translationX = 3f }
+			val second = View(app).apply { translationX = 5f; visibility = View.INVISIBLE }
+			val third = View(app).apply { translationX = 7f; visibility = View.INVISIBLE }
+			for (child in listOf(first, second, third)) parent.addView(child, FrameLayout.LayoutParams(300, 100))
+			parent.layout(0, 0, 300, 100)
+			val presentation = DirectionalSlidePresentation()
+			presentation.start(first, second, 1, View.INVISIBLE)
+			presentation.start(second, third, 1, View.INVISIBLE)
+			presentation.finish()
+			assertEquals(View.INVISIBLE, first.visibility)
+			assertEquals(View.INVISIBLE, second.visibility)
+			assertEquals(View.VISIBLE, third.visibility)
+			assertEquals(3f, first.translationX, 0.01f)
+			assertEquals(5f, second.translationX, 0.01f)
+			assertEquals(7f, third.translationX, 0.01f)
+		}
+	}
+
+	@Test fun interactiveSlideFollowsProgressAndReversalWithoutTimeDrivenAnimation() {
+		InstrumentationRegistry.getInstrumentation().runOnMainSync {
+			val parent = FrameLayout(app)
+			val first = View(app).apply { translationX = 3f }
+			val second = View(app).apply { translationX = 5f; visibility = View.GONE }
+			val third = View(app).apply { translationX = 7f; visibility = View.GONE }
+			val pages = mapOf(1 to first, 2 to second, 3 to third)
+			for (child in pages.values) parent.addView(child, FrameLayout.LayoutParams(300, 100))
+			parent.layout(0, 0, 300, 100)
+			val slide = InteractiveTabSlidePresentation()
+			fun seek(frame: TabSlideFrame) = assertTrue(slide.seek(frame, 1, first) { pages[it] })
+			seek(TabSlideFrame(1, 2, 0.25f))
+			assertEquals(-72f, first.translationX, 0.01f)
+			assertEquals(230f, second.translationX, 0.01f)
+			seek(TabSlideFrame(1, 2, 0.75f))
+			assertEquals(-222f, first.translationX, 0.01f)
+			seek(TabSlideFrame(1, 2, 0.25f))
+			assertEquals(-72f, first.translationX, 0.01f)
+			val back = checkNotNull(slide.captureHandoff(1))
+			assertEquals(-75f, back.incomingOffset, 0.01f)
+			assertEquals(-300f, back.distance, 0.01f)
+			seek(TabSlideFrame.single(2))
+			assertEquals(5f, second.translationX, 0.01f)
+			seek(TabSlideFrame(2, 3, 0.4f))
+			assertEquals(View.INVISIBLE, first.visibility)
+			assertEquals(-115f, second.translationX, 0.01f)
+			assertEquals(187f, third.translationX, 0.01f)
+			slide.finish()
+			assertEquals(View.VISIBLE, first.visibility)
+			assertEquals(View.GONE, second.visibility)
+			assertEquals(View.GONE, third.visibility)
+			assertEquals(3f, first.translationX, 0.01f)
+			assertEquals(5f, second.translationX, 0.01f)
+			assertEquals(7f, third.translationX, 0.01f)
+		}
+	}
+
+	@Test fun customTransitionFramesReverseAndRestoreRootProperties() {
+		InstrumentationRegistry.getInstrumentation().runOnMainSync {
+			for (effect in ScreenTransition.entries.filter { it != ScreenTransition.DIRECTIONAL_SLIDE }) {
+				val parent = FrameLayout(app)
+				val first = View(app).apply { translationX = 3f; alpha = 0.8f; scaleX = 0.9f; pivotX = 17f }
+				val second = View(app).apply { translationY = 5f; visibility = View.GONE; clipBounds = Rect(2, 3, 290, 98) }
+				val third = View(app).apply { visibility = View.GONE }
+				val pages = mapOf(1 to first, 2 to second, 3 to third)
+				for (child in pages.values) parent.addView(child, FrameLayout.LayoutParams(300, 100))
+				parent.layout(0, 0, 300, 100)
+				val camera = first.cameraDistance
+				val z = second.translationZ
+				val a11y = second.importantForAccessibility
+				val slide = InteractiveTabSlidePresentation()
+				fun seek(fraction: Float) = assertTrue(slide.seek(TabSlideFrame(1, 2, fraction), 1, first, effect) { pages[it] })
+				fun visual() = listOf(first, second).map { listOf(it.translationX, it.translationY, it.rotationY,
+					it.scaleX, it.scaleY, it.alpha, it.pivotX, it.pivotY, it.translationZ, it.visibility.toFloat(), it.clipBounds) }
+				seek(0.25f)
+				val initial = visual()
+				seek(0.75f)
+				assertNotEquals(effect.name, initial, visual())
+				seek(0.25f)
+				assertEquals(effect.name, initial, visual())
+				val handoff = checkNotNull(slide.captureHandoff(2))
+				assertEquals(effect, handoff.effect)
+				assertEquals(225f, handoff.incomingOffset, 0.01f)
+				assertTrue(slide.seek(TabSlideFrame(2, 3, 0.4f), 1, first, effect) { pages[it] })
+				assertEquals(View.INVISIBLE, first.visibility)
+				if (effect == ScreenTransition.CARD_STACK) {
+					assertEquals(0f, second.translationX, 0.01f)
+					assertEquals(z, second.translationZ, 0.01f)
+				}
+				if (effect == ScreenTransition.CURTAIN_REVEAL) assertEquals(Rect(2, 3, 290, 98), second.clipBounds)
+				seek(0.25f)
+				assertEquals("Role change must restore the original frame: ${effect.name}", initial, visual())
+				slide.finish()
+				assertEquals(View.VISIBLE, first.visibility)
+				assertEquals(View.GONE, second.visibility)
+				assertEquals(View.GONE, third.visibility)
+				assertEquals(3f, first.translationX, 0.01f)
+				assertEquals(0.8f, first.alpha, 0.01f)
+				assertEquals(0.9f, first.scaleX, 0.01f)
+				assertEquals(0f, first.rotationY, 0.01f)
+				assertEquals(17f, first.pivotX, 0.01f)
+				assertEquals(camera, first.cameraDistance, 0.01f)
+				assertEquals(5f, second.translationY, 0.01f)
+				assertEquals(z, second.translationZ, 0.01f)
+				assertEquals(Rect(2, 3, 290, 98), second.clipBounds)
+				assertEquals(a11y, second.importantForAccessibility)
+			}
+		}
+	}
+
+	@Test fun flipPreviewKeepsFullLocalViewportAndRestoresFavoritesHeader() = withFractionalTabPreview {
+		NavigationTransitionPreferences(app).setTransition(ScreenTransition.FLIP_3D)
+		fullLocalPreviewUsesSameVerticalViewportAsCommittedLocal()
+	}
+
+	@Test fun customTransitionsRapidTapRetainsOnlyLastCommittedPage() = withFractionalTabPreview {
+		settings.setMiyorareDesignStyle(MiyorareDesignStyle.MODERN)
+		settings.mainNavItems = listOf(NavItem.LOCAL, NavItem.HISTORY, NavItem.EXPLORE)
+		val prefs = NavigationTransitionPreferences(app)
+		launch().use { scenario ->
+			for (effect in ScreenTransition.entries.filter { it != ScreenTransition.DIRECTIONAL_SLIDE }) {
+				prefs.setTransition(effect)
+				compose.waitForIdle()
+				scenario.onActivity { activity ->
+					val bar = checkNotNull(activity.bottomNav as? FloatingBottomNavigationView)
+					bar.selectFromUser(R.id.nav_local)
+					bar.selectFromUser(R.id.nav_favorites)
+					bar.selectFromUser(R.id.nav_history)
+					bar.selectFromUser(R.id.nav_local)
+				}
+				// Force the same lifecycle cleanup used on a real pause.
+				scenario.moveToState(Lifecycle.State.STARTED)
+				scenario.moveToState(Lifecycle.State.RESUMED)
+				compose.waitForIdle()
+				scenario.onActivity { activity ->
+					val fm = activity.supportFragmentManager
+					val pages = fm.fragments.filter { it.id == R.id.container && it.isAdded }
+					val active = pages.single { !it.isHidden }
+					assertTrue(effect.name, active is LocalListFragment)
+					assertEquals(Lifecycle.State.RESUMED, active.lifecycle.currentState)
+					assertEquals(R.id.nav_local, activity.bottomNav!!.selectedItemId)
+					assertEquals(0, fm.backStackEntryCount)
+					for (page in pages.filter { it.isHidden }) {
+						assertEquals(Lifecycle.State.STARTED, page.lifecycle.currentState)
+						page.view?.let { assertNotEquals(effect.name, View.VISIBLE, it.visibility) }
+					}
+					assertEquals(View.VISIBLE, active.requireView().visibility)
+					assertEquals(0f, active.requireView().rotationY, 0.01f)
+					assertEquals(1f, active.requireView().scaleX, 0.01f)
+					assertEquals(1f, active.requireView().alpha, 0.01f)
+				}
+				assertEquals(effect, NavigationTransitionPreferences(app).transition)
+			}
+		}
+	}
+
+	/**
+	 * The general emulator workflow disables animations. Exercise the real enabled path
+	 * explicitly and restore the setting before the next test. Screenshots contain only
+	 * CI fixture data and are collected by the existing runtime evidence artifact.
+	 */
+	@Test fun animationEnabledGestureFramesAndOwnerVisualEvidence() {
+		val instrumentation = InstrumentationRegistry.getInstrumentation()
+		fun shell(command: String): String = android.os.ParcelFileDescriptor.AutoCloseInputStream(
+			instrumentation.uiAutomation.executeShellCommand(command),
+		).bufferedReader().use { it.readText().trim() }
+		val previousScale = shell("settings get global animator_duration_scale")
+		val previousNight = androidx.appcompat.app.AppCompatDelegate.getDefaultNightMode()
+		try {
+			shell("settings put global animator_duration_scale 1")
+			assertEquals(1f, android.provider.Settings.Global.getFloat(app.contentResolver,
+				android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 0f), 0.01f)
+			settings.setMiyorareDesignStyle(MiyorareDesignStyle.MODERN)
+			settings.mainNavItems = listOf(NavItem.LOCAL, NavItem.HISTORY, NavItem.EXPLORE)
+			PreferenceManager.getDefaultSharedPreferences(app).edit()
+				.putBoolean(AppSettings.KEY_NAV_LEGACY, false)
+				.putBoolean(AppSettings.KEY_NAV_LABELS, true).commit()
+			for (night in listOf(androidx.appcompat.app.AppCompatDelegate.MODE_NIGHT_YES,
+				androidx.appcompat.app.AppCompatDelegate.MODE_NIGHT_NO)) {
+				instrumentation.runOnMainSync { androidx.appcompat.app.AppCompatDelegate.setDefaultNightMode(night) }
+				for (motion in NavigationMotion.entries) {
+					NavigationTransitionPreferences(app).setMotion(motion)
+					captureNavigationGesture(motion, night)
+				}
+			}
+		} finally {
+			instrumentation.runOnMainSync { androidx.appcompat.app.AppCompatDelegate.setDefaultNightMode(previousNight) }
+			if (previousScale == "null" || previousScale.isBlank()) shell("settings delete global animator_duration_scale")
+			else shell("settings put global animator_duration_scale $previousScale")
+		}
+	}
+
+	private fun LocalListFragment.localContentModel(): LocalListViewModel =
+		ViewModelProvider(this)[LocalListViewModel::class.java]
+
+	// A retained STARTED/RESUMED fragment alone does not prove its content collector survived.
+	private fun assertLocalContentReady(scenario: ActivityScenario<MainActivity>, query: String = "") {
+		compose.waitUntil(10000) {
+			var ready = false
+			scenario.onActivity { activity ->
+				val local = activity.supportFragmentManager.fragments.filterIsInstance<LocalListFragment>().singleOrNull()
+				val model = local?.localContentModel() ?: return@onActivity
+				val content = model.content.value
+				ready = model.library.state.value.initialized &&
+					content.any { it is SmartLocalPanelModel && it.query == query } &&
+					content.any { it is SmartLocalCollectionHeaderModel }
+			}
+			ready
+		}
+	}
+
+	@Test fun coldLocalTabTapBuildsContentAndRespondsToQuery() {
+		settings.setMiyorareDesignStyle(MiyorareDesignStyle.MODERN)
+		PreferenceManager.getDefaultSharedPreferences(app).edit().putBoolean(AppSettings.KEY_NAV_LEGACY, false).commit()
+		launch().use { scenario ->
+			compose.onNodeWithContentDescription(app.getString(NavItem.LOCAL.navTitle)).performClick()
+			assertLocalContentReady(scenario)
+			scenario.onActivity { activity ->
+				val local = activity.supportFragmentManager.fragments.filterIsInstance<LocalListFragment>().single()
+				assertFalse(local.isHidden)
+				assertEquals(Lifecycle.State.RESUMED, local.lifecycle.currentState)
+				local.localContentModel().setLocalQuery("B01 fixture query")
+			}
+			assertLocalContentReady(scenario, "B01 fixture query")
+			scenario.onActivity { activity ->
+				activity.supportFragmentManager.fragments.filterIsInstance<LocalListFragment>().single().localContentModel().setLocalQuery("")
+			}
+			assertLocalContentReady(scenario)
+		}
+	}
+
+	/** Diagnostic samples, not a device-independent performance gate. No screenshot capture in measured windows. */
+	@Test fun navigationMotionFrameTimingAndRapidSelectionEvidence() {
+		val instrumentation = InstrumentationRegistry.getInstrumentation()
+		fun shell(command: String) = android.os.ParcelFileDescriptor.AutoCloseInputStream(
+			instrumentation.uiAutomation.executeShellCommand(command),
+		).bufferedReader().use { it.readText().trim() }
+		val previousScale = shell("settings get global animator_duration_scale")
+		val previousNight = androidx.appcompat.app.AppCompatDelegate.getDefaultNightMode()
+		try {
+			shell("settings put global animator_duration_scale 1")
+			assertEquals(1f, android.provider.Settings.Global.getFloat(app.contentResolver,
+				android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 0f), 0.01f)
+			settings.setMiyorareDesignStyle(MiyorareDesignStyle.MODERN)
+			settings.mainNavItems = listOf(NavItem.LOCAL, NavItem.HISTORY, NavItem.EXPLORE)
+			PreferenceManager.getDefaultSharedPreferences(app).edit()
+				.putBoolean(AppSettings.KEY_NAV_LEGACY, false)
+				.putBoolean(AppSettings.KEY_NAV_LABELS, true).commit()
+			for (night in listOf(androidx.appcompat.app.AppCompatDelegate.MODE_NIGHT_YES,
+				androidx.appcompat.app.AppCompatDelegate.MODE_NIGHT_NO)) {
+				instrumentation.runOnMainSync { androidx.appcompat.app.AppCompatDelegate.setDefaultNightMode(night) }
+				for (motion in NavigationMotion.entries) {
+					NavigationTransitionPreferences(app).setMotion(motion)
+					launch().use { scenario ->
+						fun select(id: Int) = scenario.onActivity { activity ->
+							checkNotNull(activity.bottomNav as? FloatingBottomNavigationView).selectFromUser(id)
+						}
+						fun settled(id: Int) {
+							compose.waitForIdle()
+							scenario.onActivity { activity ->
+								assertEquals(id, activity.bottomNav!!.selectedItemId)
+								val fm = activity.supportFragmentManager
+								assertEquals(0, fm.backStackEntryCount)
+								val active = fm.fragments.filter { it.id == R.id.container && it.isAdded && !it.isHidden }
+								assertEquals(1, active.size)
+								assertEquals(Lifecycle.State.RESUMED, active.single().lifecycle.currentState)
+								assertEquals(0f, active.single().requireView().translationX, 0.1f)
+								assertTrue(active.single().requireView().visibility == View.VISIBLE)
+								assertTrue(when (id) {
+									R.id.nav_local -> active.single() is LocalListFragment
+									R.id.nav_favorites -> active.single() is FavouritesContainerFragment
+									R.id.nav_discovery_hub -> active.single() is DiscoveryHubFragment
+									else -> false
+								})
+							}
+						}
+						// Warm retained tabs and their data once, before recording.
+						select(R.id.nav_local)
+						assertLocalContentReady(scenario)
+						select(R.id.nav_discovery_hub)
+						compose.waitUntil(10000) { compose.onAllNodesWithTag("catalog_spotlight").fetchSemanticsNodes().isNotEmpty() }
+						select(R.id.nav_favorites)
+						SystemClock.sleep(600)
+						settled(R.id.nav_favorites)
+						lateinit var window: Window
+						var refreshHz = 0f
+						var actualNight = 0
+						scenario.onActivity {
+							window = it.window
+							refreshHz = it.window.decorView.display?.refreshRate ?: 0f
+							actualNight = it.resources.configuration.uiMode and AndroidConfiguration.UI_MODE_NIGHT_MASK
+						}
+						assertTrue("A measured display refresh rate is required", refreshHz > 0f)
+						val prefix = "motion=${motion.storedValue} requested_night=$night actual_night=$actualNight refresh_hz=$refreshHz"
+						val budgetNs = (1_000_000_000.0 / refreshHz).toLong()
+						repeat(3) { repeatIndex ->
+							fun sample(name: String, lastId: Int, block: () -> Unit) {
+								measureNavigationFrames(scenario, window, budgetNs,
+									"$prefix scenario=$name repeat=${repeatIndex + 1}", block)
+								settled(lastId)
+							}
+							sample("adjacent_roundtrip", R.id.nav_favorites) {
+								select(R.id.nav_local); SystemClock.sleep(500)
+								select(R.id.nav_favorites); SystemClock.sleep(500)
+							}
+							sample("nonadjacent_roundtrip", R.id.nav_favorites) {
+								select(R.id.nav_discovery_hub); SystemClock.sleep(500)
+								select(R.id.nav_favorites); SystemClock.sleep(500)
+							}
+							sample("rapid_redirect", R.id.nav_favorites) {
+								select(R.id.nav_local); SystemClock.sleep(48)
+								select(R.id.nav_discovery_hub); SystemClock.sleep(48)
+								select(R.id.nav_favorites); SystemClock.sleep(500)
+							}
+							val from = compose.onNodeWithContentDescription(app.getString(NavItem.FAVORITES.navTitle))
+								.fetchSemanticsNode().boundsInWindow.center
+							val to = compose.onNodeWithContentDescription(app.getString(NavItem.LOCAL.navTitle))
+								.fetchSemanticsNode().boundsInWindow.center
+							sample("drag_reverse_release", R.id.nav_local) {
+								val down = SystemClock.uptimeMillis()
+								fun send(action: Int, fraction: Float) = scenario.onActivity { activity ->
+									val bar = checkNotNull(activity.bottomNav)
+									val origin = IntArray(2).also { bar.getLocationInWindow(it) }
+									val point = from + (to - from) * fraction
+									val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action,
+										point.x - origin[0], point.y - origin[1], 0)
+									try { assertTrue(bar.dispatchTouchEvent(event)) } finally { event.recycle() }
+								}
+								var released = false
+								try {
+									send(MotionEvent.ACTION_DOWN, 0f)
+									for (fraction in listOf(0.2f, 0.35f, 0.5f, 0.65f, 0.8f, 0.65f, 0.5f, 0.35f, 0.5f, 0.65f, 0.8f, 1f)) {
+										SystemClock.sleep(16)
+										send(MotionEvent.ACTION_MOVE, fraction)
+									}
+									send(MotionEvent.ACTION_UP, 1f)
+									released = true
+									SystemClock.sleep(500)
+								} finally {
+									if (!released) send(MotionEvent.ACTION_CANCEL, 0f)
+								}
+							}
+							// Return outside the measured drag window.
+							select(R.id.nav_favorites)
+							SystemClock.sleep(500)
+							settled(R.id.nav_favorites)
+						}
+					}
+				}
+			}
+		} finally {
+			instrumentation.runOnMainSync { androidx.appcompat.app.AppCompatDelegate.setDefaultNightMode(previousNight) }
+			if (previousScale == "null" || previousScale.isBlank()) shell("settings delete global animator_duration_scale")
+			else shell("settings put global animator_duration_scale $previousScale")
+		}
+	}
+
+	/** Compare the same warmed pages and display budget. Diagnostic evidence, not a universal FPS gate. */
+	@Test fun screenTransitionFrameTimingEvidence() = withFractionalTabPreview {
+		settings.setMiyorareDesignStyle(MiyorareDesignStyle.MODERN)
+		settings.mainNavItems = listOf(NavItem.LOCAL, NavItem.HISTORY, NavItem.EXPLORE)
+		val prefs = NavigationTransitionPreferences(app)
+		prefs.reset()
+		PreferenceManager.getDefaultSharedPreferences(app).edit().putBoolean(AppSettings.KEY_NAV_LEGACY, false).commit()
+		launch().use { scenario ->
+			fun select(id: Int) = scenario.onActivity {
+				checkNotNull(it.bottomNav as? FloatingBottomNavigationView).selectFromUser(id)
+			}
+			select(R.id.nav_local)
+			assertLocalContentReady(scenario)
+			select(R.id.nav_favorites)
+			SystemClock.sleep(500)
+			compose.waitForIdle()
+			lateinit var window: Window
+			var refreshHz = 0f
+			scenario.onActivity {
+				window = it.window
+				refreshHz = window.decorView.display?.refreshRate ?: 0f
+			}
+			assertTrue(refreshHz > 0f)
+			val budgetNs = (1_000_000_000.0 / refreshHz).toLong()
+			repeat(2) { repeatIndex ->
+				for (effect in ScreenTransition.entries) {
+					prefs.setTransition(effect)
+					compose.waitForIdle()
+					measureNavigationFrames(scenario, window, budgetNs,
+						"screen_transition=${effect.storedValue} scenario=warm_roundtrip refresh_hz=$refreshHz repeat=${repeatIndex + 1}") {
+						select(R.id.nav_local)
+						SystemClock.sleep(500)
+						select(R.id.nav_favorites)
+						SystemClock.sleep(500)
+					}
+					compose.waitForIdle()
+					scenario.onActivity { activity ->
+						val active = activity.supportFragmentManager.fragments.single { it.id == R.id.container && it.isAdded && !it.isHidden }
+						assertTrue(active is FavouritesContainerFragment)
+						assertEquals(Lifecycle.State.RESUMED, active.lifecycle.currentState)
+						assertEquals(View.VISIBLE, active.requireView().visibility)
+						assertEquals(0f, active.requireView().rotationY, 0.01f)
+						assertEquals(R.id.nav_favorites, activity.bottomNav!!.selectedItemId)
+					}
+				}
+			}
+		}
+	}
+
+	private data class NavigationFrameSample(val totalNs: Long, val deadlineNs: Long, val firstDraw: Boolean, val phases: List<Long>)
+
+	private fun measureNavigationFrames(
+		scenario: ActivityScenario<MainActivity>, window: Window, budgetNs: Long, label: String, block: () -> Unit,
+	) {
+		val worker = HandlerThread("NavigationFrameMetrics").apply { start() }
+		val samples = java.util.Collections.synchronizedList(mutableListOf<NavigationFrameSample>())
+		val dropped = AtomicInteger()
+		val phaseIds = listOf(
+			"unknown" to FrameMetrics.UNKNOWN_DELAY_DURATION,
+			"input" to FrameMetrics.INPUT_HANDLING_DURATION,
+			"animation" to FrameMetrics.ANIMATION_DURATION,
+			"layout" to FrameMetrics.LAYOUT_MEASURE_DURATION,
+			"draw" to FrameMetrics.DRAW_DURATION,
+			"sync" to FrameMetrics.SYNC_DURATION,
+			"command" to FrameMetrics.COMMAND_ISSUE_DURATION,
+			"swap" to FrameMetrics.SWAP_BUFFERS_DURATION,
+		) + if (Build.VERSION.SDK_INT >= 31) listOf("gpu" to FrameMetrics.GPU_DURATION) else emptyList()
+		val listener = Window.OnFrameMetricsAvailableListener { _, metrics, count ->
+			val total = metrics.getMetric(FrameMetrics.TOTAL_DURATION)
+			val deadline = if (Build.VERSION.SDK_INT >= 31) metrics.getMetric(FrameMetrics.DEADLINE) else budgetNs
+			dropped.addAndGet(count.coerceAtLeast(0))
+			if (total >= 0) samples.add(NavigationFrameSample(total, deadline.takeIf { it > 0 } ?: budgetNs,
+				metrics.getMetric(FrameMetrics.FIRST_DRAW_FRAME) == 1L, phaseIds.map { metrics.getMetric(it.second) }))
+		}
+		var registered = false
+		try {
+			scenario.onActivity {
+				window.addOnFrameMetricsAvailableListener(listener, Handler(worker.looper))
+				registered = true
+			}
+			block()
+			// Allow queued reports to arrive; no screenshots or forced redraws.
+			SystemClock.sleep(100)
+		} finally {
+			try {
+				if (registered) scenario.onActivity { window.removeOnFrameMetricsAvailableListener(listener) }
+			} finally {
+				worker.quitSafely()
+				worker.join(5000)
+			}
+		}
+		assertFalse("FrameMetrics worker must terminate", worker.isAlive)
+		val all = synchronized(samples) { samples.toList() }
+		val measured = all.filterNot { it.firstDraw }
+		assertTrue("No usable frames: $label", measured.isNotEmpty())
+		val totals = measured.map { it.totalNs }.sorted()
+		fun percentile(p: Double) = totals[((totals.size - 1) * p).toInt()]
+		val missed = measured.count { it.totalNs > it.deadlineNs }
+		Log.i("MiyorareNavPerf", "$label frames=${measured.size} first_draw=${all.size - measured.size} " +
+			"dropped=${dropped.get()} missed=$missed p50_ns=${percentile(0.50)} p95_ns=${percentile(0.95)} " +
+			"max_ns=${totals.last()} budget_ns=$budgetNs")
+		// Phases can overlap; do not sum their percentiles or equate GPU time with total duration.
+		Log.i("MiyorareNavPhase", "$label " + phaseIds.mapIndexed { i, phase ->
+			val values = measured.map { it.phases[i] }.filter { it >= 0 }.sorted()
+			val p95 = if (values.isEmpty()) -1L else values[((values.size - 1) * 0.95).toInt()]
+			"${phase.first}_p95_ns=$p95 ${phase.first}_count=${values.size}"
+		}.joinToString(" "))
+		// Raw pairs support post-run reanalysis without retaining screenshot or user data.
+		measured.chunked(60).forEachIndexed { index, chunk ->
+			Log.i("MiyorareNavPerf", "$label chunk=$index total_deadline_ns=" +
+				chunk.joinToString(",") { "${it.totalNs}:${it.deadlineNs}" })
+		}
+	}
+
+	@Test fun reducedMotionDragCancelAndPreferencePersistence() {
+		val instrumentation = InstrumentationRegistry.getInstrumentation()
+		fun shell(command: String) = android.os.ParcelFileDescriptor.AutoCloseInputStream(
+			instrumentation.uiAutomation.executeShellCommand(command),
+		).bufferedReader().use { it.readText().trim() }
+		val previousScale = shell("settings get global animator_duration_scale")
+		try {
+			shell("settings put global animator_duration_scale 0")
+			assertEquals(0f, android.provider.Settings.Global.getFloat(app.contentResolver,
+				android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f), 0.01f)
+			settings.setMiyorareDesignStyle(MiyorareDesignStyle.MODERN)
+			settings.mainNavItems = listOf(NavItem.LOCAL, NavItem.HISTORY, NavItem.EXPLORE)
+			PreferenceManager.getDefaultSharedPreferences(app).edit()
+				.putBoolean(AppSettings.KEY_NAV_LEGACY, false).commit()
+			for (motion in NavigationMotion.entries) {
+				val prefs = NavigationTransitionPreferences(app)
+				prefs.setMotion(motion)
+				launch().use { scenario ->
+					compose.waitForIdle()
+					scenario.onActivity { activity ->
+						checkNotNull(activity.bottomNav as? FloatingBottomNavigationView).selectFromUser(R.id.nav_favorites)
+					}
+					compose.waitForIdle()
+					val from = compose.onNodeWithContentDescription(app.getString(NavItem.FAVORITES.navTitle))
+						.fetchSemanticsNode().boundsInWindow.center
+					val to = compose.onNodeWithContentDescription(app.getString(NavItem.LOCAL.navTitle))
+						.fetchSemanticsNode().boundsInWindow.center
+					val down = SystemClock.uptimeMillis()
+					fun send(action: Int, point: Offset, elapsed: Long) = scenario.onActivity { activity ->
+						val bar = checkNotNull(activity.bottomNav)
+						val origin = IntArray(2).also { bar.getLocationInWindow(it) }
+						val event = MotionEvent.obtain(down, down + elapsed, action, point.x - origin[0], point.y - origin[1], 0)
+						try { bar.dispatchTouchEvent(event) } finally { event.recycle() }
+					}
+					send(MotionEvent.ACTION_DOWN, from, 0)
+					try {
+						send(MotionEvent.ACTION_MOVE, to, 32)
+						scenario.onActivity { activity ->
+							val target = activity.supportFragmentManager.fragments.filterIsInstance<LocalListFragment>().single()
+							assertTrue(target.isHidden)
+							assertEquals(Lifecycle.State.STARTED, target.lifecycle.currentState)
+							assertEquals(View.VISIBLE, target.requireView().visibility)
+							assertEquals(0f, target.requireView().translationX, 0.01f)
+							assertEquals(R.id.nav_favorites, activity.bottomNav!!.selectedItemId)
+						}
+					} finally { send(MotionEvent.ACTION_CANCEL, to, 64) }
+					scenario.onActivity { activity ->
+						val fm = activity.supportFragmentManager
+						assertEquals(View.GONE, fm.fragments.filterIsInstance<LocalListFragment>().single().requireView().visibility)
+						assertEquals(R.id.nav_favorites, activity.bottomNav!!.selectedItemId)
+						checkNotNull(activity.bottomNav as? FloatingBottomNavigationView).selectFromUser(R.id.nav_local)
+					}
+					assertLocalContentReady(scenario)
+					scenario.recreate()
+					compose.waitForIdle()
+					scenario.onActivity { activity ->
+						assertEquals(R.id.nav_local, activity.bottomNav!!.selectedItemId)
+						val local = activity.supportFragmentManager.fragments.filterIsInstance<LocalListFragment>().single()
+						assertFalse(local.isHidden)
+						assertEquals(Lifecycle.State.RESUMED, local.lifecycle.currentState)
+						assertEquals(0f, local.requireView().translationX, 0.01f)
+					}
+					assertEquals(motion, NavigationTransitionPreferences(app).motion)
+					assertEquals(ScreenTransition.DIRECTIONAL_SLIDE, prefs.transition)
+				}
+			}
+		} finally {
+			if (previousScale == "null" || previousScale.isBlank()) shell("settings delete global animator_duration_scale")
+			else shell("settings put global animator_duration_scale $previousScale")
+		}
+	}
+
+	/** Counterbalanced same-window control for the saturated emulator measurements; not an Amain2 baseline. */
+	@Test fun adjacentFrameTimingAnimationScaleControl() {
+		val instrumentation = InstrumentationRegistry.getInstrumentation()
+		fun shell(command: String) = android.os.ParcelFileDescriptor.AutoCloseInputStream(
+			instrumentation.uiAutomation.executeShellCommand(command),
+		).bufferedReader().use { it.readText().trim() }
+		val previousScale = shell("settings get global animator_duration_scale")
+		val previousNight = androidx.appcompat.app.AppCompatDelegate.getDefaultNightMode()
+		try {
+			instrumentation.runOnMainSync { androidx.appcompat.app.AppCompatDelegate.setDefaultNightMode(androidx.appcompat.app.AppCompatDelegate.MODE_NIGHT_YES) }
+			settings.setMiyorareDesignStyle(MiyorareDesignStyle.MODERN)
+			settings.mainNavItems = listOf(NavItem.LOCAL, NavItem.HISTORY, NavItem.EXPLORE)
+			PreferenceManager.getDefaultSharedPreferences(app).edit()
+				.putBoolean(AppSettings.KEY_NAV_LEGACY, false).putBoolean(AppSettings.KEY_NAV_LABELS, true).commit()
+			for (motion in NavigationMotion.entries) {
+				NavigationTransitionPreferences(app).setMotion(motion)
+				shell("settings put global animator_duration_scale 1")
+				launch().use { scenario ->
+					fun select(id: Int) = scenario.onActivity {
+						checkNotNull(it.bottomNav as? FloatingBottomNavigationView).selectFromUser(id)
+					}
+					select(R.id.nav_local)
+					assertLocalContentReady(scenario)
+					select(R.id.nav_favorites)
+					SystemClock.sleep(600)
+					compose.waitForIdle()
+					lateinit var window: Window
+					var hz = 0f
+					var night = 0
+					scenario.onActivity {
+						window = it.window
+						hz = window.decorView.display?.refreshRate ?: 0f
+						night = it.resources.configuration.uiMode and AndroidConfiguration.UI_MODE_NIGHT_MASK
+					}
+					assertTrue(hz > 0f)
+					val budget = (1_000_000_000.0 / hz).toLong()
+					repeat(3) { index ->
+						for (scale in if (index % 2 == 0) listOf(1, 0) else listOf(0, 1)) {
+							shell("settings put global animator_duration_scale $scale")
+							assertEquals(scale.toFloat(), android.provider.Settings.Global.getFloat(app.contentResolver,
+								android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, -1f), 0.01f)
+							SystemClock.sleep(300)
+							compose.waitForIdle()
+							measureNavigationFrames(scenario, window, budget,
+								"motion=${motion.storedValue} actual_night=$night refresh_hz=$hz scenario=adjacent_scale_control scale=$scale repeat=${index + 1}") {
+								// Three identical roundtrips per window provide more frames at scale zero.
+								repeat(3) {
+									select(R.id.nav_local); SystemClock.sleep(500)
+									select(R.id.nav_favorites); SystemClock.sleep(500)
+								}
+							}
+							compose.waitForIdle()
+							scenario.onActivity {
+								assertEquals(R.id.nav_favorites, it.bottomNav!!.selectedItemId)
+								val active = it.supportFragmentManager.fragments.filter { f -> f.id == R.id.container && f.isAdded && !f.isHidden }
+								assertTrue(active.single() is FavouritesContainerFragment)
+								assertEquals(Lifecycle.State.RESUMED, active.single().lifecycle.currentState)
+							}
+						}
+					}
+				}
+			}
+		} finally {
+			instrumentation.runOnMainSync { androidx.appcompat.app.AppCompatDelegate.setDefaultNightMode(previousNight) }
+			if (previousScale == "null" || previousScale.isBlank()) shell("settings delete global animator_duration_scale")
+			else shell("settings put global animator_duration_scale $previousScale")
+		}
+	}
+
+	private fun findNavigationPreview(view: View): NavigationTransitionPreview? {
+		if (view is NavigationTransitionPreview) return view
+		if (view is ViewGroup) for (index in 0 until view.childCount) {
+			findNavigationPreview(view.getChildAt(index))?.let { return it }
+		}
+		return null
+	}
+
+	@Test fun navigationSettingsPreviewLocalGestureAndReset() {
+		val instrumentation = InstrumentationRegistry.getInstrumentation()
+		fun shell(command: String) = android.os.ParcelFileDescriptor.AutoCloseInputStream(
+			instrumentation.uiAutomation.executeShellCommand(command),
+		).bufferedReader().use { it.readText().trim() }
+		val previousScale = shell("settings get global animator_duration_scale")
+		val prefs = NavigationTransitionPreferences(app)
+		try {
+			shell("settings put global animator_duration_scale 1")
+			settings.setMiyorareDesignStyle(MiyorareDesignStyle.MODERN)
+			val raw = PreferenceManager.getDefaultSharedPreferences(app)
+			raw.edit().putBoolean(AppSettings.KEY_NAV_LEGACY, false).putBoolean(AppSettings.KEY_NAV_LABELS, true).commit()
+			prefs.reset()
+			val originalCalls = calls.get()
+			ActivityScenario.launch<SettingsActivity>(Intent(app, SettingsActivity::class.java)).use { scenario ->
+				scenario.onActivity { it.openFragment(NavigationTransitionSettingsFragment::class.java, null, false) }
+				compose.waitUntil(10000) { compose.onAllNodesWithText(app.getString(R.string.navigation_motion_title)).fetchSemanticsNodes().isNotEmpty() }
+				compose.waitForIdle()
+				lateinit var preview: NavigationTransitionPreview
+				lateinit var pages: FrameLayout
+				lateinit var bar: FloatingBottomNavigationView
+				var stack = 0
+				scenario.onActivity {
+					preview = checkNotNull(findNavigationPreview(it.window.decorView))
+					pages = preview.getChildAt(0) as FrameLayout
+					bar = preview.getChildAt(1) as FloatingBottomNavigationView
+					stack = it.supportFragmentManager.backStackEntryCount
+					assertEquals(3, pages.childCount)
+				}
+				fun settled(id: Int, page: Int) {
+					compose.waitUntil(10000) {
+						var ready = false
+						scenario.onActivity {
+							ready = bar.selectedItemId == id && (0 until pages.childCount).all { index ->
+								val v = pages.getChildAt(index)
+								kotlin.math.abs(v.translationX) < 0.1f && kotlin.math.abs(v.translationY) < 0.1f &&
+									kotlin.math.abs(v.rotationY) < 0.1f && kotlin.math.abs(v.scaleX - 1f) < 0.01f &&
+									kotlin.math.abs(v.scaleY - 1f) < 0.01f && kotlin.math.abs(v.alpha - 1f) < 0.01f &&
+									v.clipBounds == null && (v.visibility == View.VISIBLE) == (index == page)
+							}
+						}
+						ready
+					}
+					scenario.onActivity {
+						assertTrue(it.supportFragmentManager.findFragmentById(R.id.container) is NavigationTransitionSettingsFragment)
+						assertEquals(stack, it.supportFragmentManager.backStackEntryCount)
+					}
+				}
+				for ((motion, option) in listOf(NavigationMotion.ELASTIC_GLIDE to R.string.navigation_motion_elastic,
+					NavigationMotion.FLUID_LENS to R.string.navigation_motion_fluid,
+					NavigationMotion.REFRACT_GLASS to R.string.navigation_motion_refract,
+					NavigationMotion.CLASSIC_GLIDE to R.string.navigation_motion_classic)) {
+					compose.onNodeWithText(app.getString(R.string.navigation_motion_title)).performScrollTo().performClick()
+					compose.onNodeWithText(app.getString(option)).performClick()
+					compose.waitUntil(5000) { prefs.motion == motion }
+					assertEquals(ScreenTransition.DIRECTIONAL_SLIDE, prefs.transition)
+					// Use the actual preview bar's selection callback; no app route.
+					scenario.onActivity { bar.selectFromUser(R.id.nav_discovery_hub) }
+					settled(R.id.nav_discovery_hub, 1)
+					scenario.onActivity { bar.selectFromUser(R.id.nav_favorites) }
+					settled(R.id.nav_favorites, 0)
+				}
+				// Direct gesture dispatch to the real nested preview bar, not the main runtime bar.
+				compose.onNodeWithText(app.getString(R.string.navigation_transition_preview)).performScrollTo()
+				compose.waitForIdle()
+				val from = compose.onNodeWithContentDescription(app.getString(NavItem.FAVORITES.navTitle)).fetchSemanticsNode().boundsInWindow.center
+				val to = compose.onNodeWithContentDescription(app.getString(NavItem.DISCOVERY_HUB.navTitle)).fetchSemanticsNode().boundsInWindow.center
+				for (scale in listOf(1, 0)) {
+					shell("settings put global animator_duration_scale $scale")
+					assertEquals(scale.toFloat(), android.provider.Settings.Global.getFloat(app.contentResolver,
+						android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, -1f), 0.01f)
+					val down = SystemClock.uptimeMillis()
+					fun send(action: Int, fraction: Float, elapsed: Long) = scenario.onActivity {
+						val origin = IntArray(2).also { bar.getLocationInWindow(it) }
+						val pt = from + (to - from) * fraction
+						val ev = MotionEvent.obtain(down, down + elapsed, action, pt.x - origin[0], pt.y - origin[1], 0)
+						try { bar.dispatchTouchEvent(ev) } finally { ev.recycle() }
+					}
+					send(MotionEvent.ACTION_DOWN, 0f, 0)
+					try {
+						send(MotionEvent.ACTION_MOVE, if (scale == 1) 0.5f else 1f, 32)
+						scenario.onActivity {
+							assertEquals(R.id.nav_favorites, bar.selectedItemId)
+							val incoming = pages.getChildAt(1)
+							assertEquals(View.VISIBLE, incoming.visibility)
+							val sign = if (to.x > from.x) 1f else -1f
+							assertEquals(if (scale == 1) sign * pages.width * 0.5f else 0f, incoming.translationX, 2f)
+						}
+						// Continue the same captured stream above the entire preview navbar.
+						scenario.onActivity {
+							val origin = IntArray(2).also { bar.getLocationInWindow(it) }
+							val point = from + (to - from) * (if (scale == 1) 0.5f else 1f)
+							val ev = MotionEvent.obtain(down, down + 48, MotionEvent.ACTION_MOVE, point.x - origin[0], -bar.height.toFloat(), 0)
+							try { assertTrue(bar.dispatchTouchEvent(ev)) } finally { ev.recycle() }
+							assertEquals(R.id.nav_favorites, bar.selectedItemId)
+							val incoming = pages.getChildAt(1)
+							assertEquals(View.VISIBLE, incoming.visibility)
+							val sign = if (to.x > from.x) 1f else -1f
+							assertEquals(if (scale == 1) sign * pages.width * 0.5f else 0f, incoming.translationX, 2f)
+						}
+					} finally { send(MotionEvent.ACTION_CANCEL, 1f, 64) }
+					settled(R.id.nav_favorites, 0)
+				}
+				// Exercise every additional option through the actual settings menu.
+				// Both enabled and reduced-motion paths must settle the isolated demo.
+				shell("settings put global animator_duration_scale 1")
+				for ((effect, option) in listOf(
+					ScreenTransition.FLIP_3D to R.string.navigation_transition_flip_3d,
+					ScreenTransition.CUBE_3D to R.string.navigation_transition_cube_3d,
+					ScreenTransition.CROSSFADE to R.string.navigation_transition_crossfade,
+					ScreenTransition.ZOOM to R.string.navigation_transition_zoom,
+					ScreenTransition.CARD_STACK to R.string.navigation_transition_card_stack,
+					ScreenTransition.VERTICAL_SLIDE to R.string.navigation_transition_vertical_slide,
+					ScreenTransition.CURTAIN_REVEAL to R.string.navigation_transition_curtain_reveal,
+				)) {
+					compose.onNodeWithText(app.getString(R.string.navigation_screen_transition_title)).performScrollTo().performClick()
+					compose.onNodeWithText(app.getString(option)).performClick()
+					compose.waitUntil(5000) { prefs.transition == effect }
+					compose.onNodeWithText(app.getString(R.string.navigation_transition_preview)).performScrollTo()
+					compose.waitForIdle()
+					scenario.onActivity {
+						preview = checkNotNull(findNavigationPreview(it.window.decorView))
+						pages = preview.getChildAt(0) as FrameLayout
+						bar = preview.getChildAt(1) as FloatingBottomNavigationView
+						bar.selectFromUser(R.id.nav_discovery_hub)
+					}
+					settled(R.id.nav_discovery_hub, 1)
+					scenario.onActivity { bar.selectFromUser(R.id.nav_favorites) }
+					settled(R.id.nav_favorites, 0)
+					shell("settings put global animator_duration_scale 0")
+					scenario.onActivity { bar.selectFromUser(R.id.nav_discovery_hub) }
+					settled(R.id.nav_discovery_hub, 1)
+					scenario.onActivity { bar.selectFromUser(R.id.nav_favorites) }
+					settled(R.id.nav_favorites, 0)
+					shell("settings put global animator_duration_scale 1")
+				}
+				prefs.setMotion(NavigationMotion.FLUID_LENS)
+				compose.waitForIdle()
+				compose.onNodeWithText(app.getString(R.string.navigation_transition_reset)).performScrollTo().performClick()
+				compose.waitUntil(5000) { prefs.motion == NavigationMotion.CLASSIC_GLIDE }
+				assertEquals(ScreenTransition.DIRECTIONAL_SLIDE, prefs.transition)
+				assertFalse(raw.getBoolean(AppSettings.KEY_NAV_LEGACY, true))
+				assertTrue(raw.getBoolean(AppSettings.KEY_NAV_LABELS, false))
+				assertEquals(originalCalls, calls.get())
+			}
+		} finally {
+			if (previousScale == "null" || previousScale.isBlank()) shell("settings delete global animator_duration_scale")
+			else shell("settings put global animator_duration_scale $previousScale")
+		}
+	}
+
+	@Test fun motionPreferenceChangeCancelsOwnedDragAndRejectsStaleRelease() {
+		val instrumentation = InstrumentationRegistry.getInstrumentation()
+		fun shell(command: String) = android.os.ParcelFileDescriptor.AutoCloseInputStream(
+			instrumentation.uiAutomation.executeShellCommand(command),
+		).bufferedReader().use { it.readText().trim() }
+		val previousScale = shell("settings get global animator_duration_scale")
+		val prefs = NavigationTransitionPreferences(app)
+		try {
+			shell("settings put global animator_duration_scale 1")
+			assertEquals(1f, android.provider.Settings.Global.getFloat(app.contentResolver,
+				android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 0f), 0.01f)
+			settings.setMiyorareDesignStyle(MiyorareDesignStyle.MODERN)
+			settings.mainNavItems = listOf(NavItem.LOCAL, NavItem.HISTORY, NavItem.EXPLORE)
+			PreferenceManager.getDefaultSharedPreferences(app).edit()
+				.putBoolean(AppSettings.KEY_NAV_LEGACY, false).putBoolean(AppSettings.KEY_NAV_LABELS, true).commit()
+			prefs.setMotion(NavigationMotion.CLASSIC_GLIDE)
+			launch().use { scenario ->
+				compose.waitForIdle()
+				fun select(id: Int) = scenario.onActivity {
+					checkNotNull(it.bottomNav as? FloatingBottomNavigationView).selectFromUser(id)
+				}
+				select(R.id.nav_local)
+				assertLocalContentReady(scenario)
+				select(R.id.nav_favorites)
+				compose.waitForIdle()
+				lateinit var originalLocal: LocalListFragment
+				lateinit var originalFavorites: FavouritesContainerFragment
+				scenario.onActivity {
+					originalLocal = it.supportFragmentManager.fragments.filterIsInstance<LocalListFragment>().single()
+					originalFavorites = it.supportFragmentManager.fragments.filterIsInstance<FavouritesContainerFragment>().single()
+				}
+				fun settled(id: Int) {
+					compose.waitUntil(10000) {
+						var ready = false
+						scenario.onActivity { activity ->
+							val fm = activity.supportFragmentManager
+							val active = fm.fragments.filter { it.id == R.id.container && it.isAdded && !it.isHidden }
+							ready = activity.bottomNav!!.selectedItemId == id &&
+								active.singleOrNull() === (if (id == R.id.nav_local) originalLocal else originalFavorites) &&
+								active.singleOrNull()?.lifecycle?.currentState == Lifecycle.State.RESUMED &&
+								listOf(originalLocal, originalFavorites).all { fragment ->
+									val selected = fragment === active.singleOrNull()
+									val view = fragment.requireView()
+									kotlin.math.abs(view.translationX) < 0.1f &&
+										view.visibility == (if (selected) View.VISIBLE else View.GONE)
+								} && fm.backStackEntryCount == 0
+						}
+						ready
+					}
+				}
+				settled(R.id.nav_favorites)
+				for (next in listOf(NavigationMotion.ELASTIC_GLIDE, NavigationMotion.FLUID_LENS, NavigationMotion.CLASSIC_GLIDE)) {
+					val from = compose.onNodeWithContentDescription(app.getString(NavItem.FAVORITES.navTitle))
+						.fetchSemanticsNode().boundsInWindow.center
+					val to = compose.onNodeWithContentDescription(app.getString(NavItem.LOCAL.navTitle))
+						.fetchSemanticsNode().boundsInWindow.center
+					fun send(down: Long, action: Int, fraction: Float, elapsed: Long) = scenario.onActivity { activity ->
+						val bar = checkNotNull(activity.bottomNav)
+						val origin = IntArray(2).also { bar.getLocationInWindow(it) }
+						val point = from + (to - from) * fraction
+						val event = MotionEvent.obtain(down, down + elapsed, action, point.x - origin[0], point.y - origin[1], 0)
+						try { bar.dispatchTouchEvent(event) } finally { event.recycle() }
+					}
+					val oldDown = SystemClock.uptimeMillis()
+					send(oldDown, MotionEvent.ACTION_DOWN, 0f, 0)
+					try {
+						send(oldDown, MotionEvent.ACTION_MOVE, 0.65f, 32)
+						scenario.onActivity {
+							assertTrue(originalLocal.isHidden)
+							assertEquals(Lifecycle.State.STARTED, originalLocal.lifecycle.currentState)
+							assertEquals(View.VISIBLE, originalLocal.requireView().visibility)
+							assertTrue(kotlin.math.abs(originalLocal.requireView().translationX) > 1f)
+							assertEquals(R.id.nav_favorites, it.bottomNav!!.selectedItemId)
+							prefs.setMotion(next)
+						}
+						// Wait for the production preference observer to restore the committed view.
+						settled(R.id.nav_favorites)
+						assertEquals(next, prefs.motion)
+						send(oldDown, MotionEvent.ACTION_MOVE, 1f, 64)
+						send(oldDown, MotionEvent.ACTION_UP, 1f, 96)
+					} finally {
+						send(oldDown, MotionEvent.ACTION_CANCEL, 1f, 128)
+					}
+					compose.waitForIdle()
+					settled(R.id.nav_favorites)
+					// Fresh input must still be able to commit after the stale stream is discarded.
+					val newDown = SystemClock.uptimeMillis()
+					send(newDown, MotionEvent.ACTION_DOWN, 0f, 0)
+					try {
+						send(newDown, MotionEvent.ACTION_MOVE, 0.75f, 32)
+						scenario.onActivity {
+							assertTrue(originalLocal.isHidden)
+							assertEquals(View.VISIBLE, originalLocal.requireView().visibility)
+							assertEquals(R.id.nav_favorites, it.bottomNav!!.selectedItemId)
+						}
+						send(newDown, MotionEvent.ACTION_UP, 1f, 64)
+					} finally {
+						send(newDown, MotionEvent.ACTION_CANCEL, 1f, 96)
+					}
+					settled(R.id.nav_local)
+					assertLocalContentReady(scenario)
+					assertEquals(ScreenTransition.DIRECTIONAL_SLIDE, prefs.transition)
+					select(R.id.nav_favorites)
+					settled(R.id.nav_favorites)
+				}
+			}
+		} finally {
+			if (previousScale == "null" || previousScale.isBlank()) shell("settings delete global animator_duration_scale")
+			else shell("settings put global animator_duration_scale $previousScale")
+		}
+	}
+
+	@Test fun pausedOwnedDragRetainsLocalQueryAndHubScroll() {
+		val instrumentation = InstrumentationRegistry.getInstrumentation()
+		fun shell(command: String) = android.os.ParcelFileDescriptor.AutoCloseInputStream(
+			instrumentation.uiAutomation.executeShellCommand(command),
+		).bufferedReader().use { it.readText().trim() }
+		val previousScale = shell("settings get global animator_duration_scale")
+		val prefs = NavigationTransitionPreferences(app)
+		val query = "Retained navigation fixture"
+		try {
+			shell("settings put global animator_duration_scale 1")
+			assertEquals(1f, android.provider.Settings.Global.getFloat(app.contentResolver,
+				android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 0f), 0.01f)
+			settings.setMiyorareDesignStyle(MiyorareDesignStyle.MODERN)
+			settings.mainNavItems = listOf(NavItem.LOCAL, NavItem.HISTORY, NavItem.EXPLORE)
+			assertTrue(PreferenceManager.getDefaultSharedPreferences(app).edit()
+				.putBoolean(AppSettings.KEY_NAV_LEGACY, false)
+				.putBoolean(AppSettings.KEY_NAV_LABELS, true).commit())
+			prefs.setMotion(NavigationMotion.FLUID_LENS)
+			launch().use { scenario ->
+				showHub(scenario)
+				compose.onNodeWithTag("catalog_home_list").performScrollToNode(hasTestTag("catalog_section_NOVEL_TOP_RATED"))
+				compose.onNodeWithTag("catalog_section_NOVEL_TOP_RATED").assertIsDisplayed()
+				val providerCalls = calls.get()
+				lateinit var hub: DiscoveryHubFragment
+				lateinit var local: LocalListFragment
+				lateinit var hubRoot: View
+				lateinit var localRoot: View
+				scenario.onActivity { activity ->
+					hub = activity.supportFragmentManager.fragments.filterIsInstance<DiscoveryHubFragment>().single()
+					hubRoot = hub.requireView()
+					checkNotNull(activity.bottomNav as? FloatingBottomNavigationView).selectFromUser(R.id.nav_local)
+				}
+				assertLocalContentReady(scenario)
+				scenario.onActivity { activity ->
+					local = activity.supportFragmentManager.fragments.filterIsInstance<LocalListFragment>().single()
+					localRoot = local.requireView()
+					local.localContentModel().setLocalQuery(query)
+				}
+				assertLocalContentReady(scenario, query)
+				fun settled(id: Int) {
+					val expected = if (id == R.id.nav_local) local else hub
+					compose.waitUntil(10000) {
+						var ready = false
+						scenario.onActivity { activity ->
+							val fm = activity.supportFragmentManager
+							val active = fm.fragments.filter { it.id == R.id.container && it.isAdded && !it.isHidden }
+							ready = activity.bottomNav!!.selectedItemId == id &&
+								active.singleOrNull() === expected &&
+								expected.lifecycle.currentState == Lifecycle.State.RESUMED &&
+								fm.backStackEntryCount == 0 &&
+								listOf(local, hub).all { fragment ->
+									val v = fragment.view
+									v != null && kotlin.math.abs(v.translationX) < 0.1f &&
+										v.visibility == (if (fragment === expected) View.VISIBLE else View.GONE)
+								}
+						}
+						ready
+					}
+					scenario.onActivity {
+						assertSame(localRoot, local.requireView())
+						assertSame(hubRoot, hub.requireView())
+						assertEquals(NavigationMotion.FLUID_LENS, prefs.motion)
+					}
+				}
+				settled(R.id.nav_local)
+				val from = compose.onNodeWithContentDescription(app.getString(NavItem.LOCAL.navTitle))
+					.fetchSemanticsNode().boundsInWindow.center
+				val to = compose.onNodeWithContentDescription(app.getString(NavItem.DISCOVERY_HUB.navTitle))
+					.fetchSemanticsNode().boundsInWindow.center
+				val down = SystemClock.uptimeMillis()
+				fun send(action: Int, fraction: Float, elapsed: Long) = scenario.onActivity { activity ->
+					val bar = checkNotNull(activity.bottomNav)
+					val origin = IntArray(2).also { bar.getLocationInWindow(it) }
+					val pt = from + (to - from) * fraction
+					val ev = MotionEvent.obtain(down, down + elapsed, action, pt.x - origin[0], pt.y - origin[1], 0)
+					try { bar.dispatchTouchEvent(ev) } finally { ev.recycle() }
+				}
+				send(MotionEvent.ACTION_DOWN, 0f, 0)
+				try {
+					send(MotionEvent.ACTION_MOVE, 0.65f, 32)
+					scenario.onActivity {
+						assertEquals(R.id.nav_local, it.bottomNav!!.selectedItemId)
+						assertEquals(Lifecycle.State.RESUMED, local.lifecycle.currentState)
+						assertTrue(hub.isHidden)
+						assertEquals(Lifecycle.State.STARTED, hub.lifecycle.currentState)
+						assertEquals(View.VISIBLE, hubRoot.visibility)
+						assertTrue(kotlin.math.abs(hubRoot.translationX) > 1f)
+					}
+					// Exercise MainActivity.onPause, not a direct call to the cancellation helper.
+					scenario.moveToState(Lifecycle.State.STARTED)
+					scenario.moveToState(Lifecycle.State.RESUMED)
+					settled(R.id.nav_local)
+					send(MotionEvent.ACTION_UP, 1f, SystemClock.uptimeMillis() - down)
+					settled(R.id.nav_local)
+					assertLocalContentReady(scenario, query)
+				} finally {
+					send(MotionEvent.ACTION_CANCEL, 1f, SystemClock.uptimeMillis() - down)
+				}
+				// Fresh touch after interruption must navigate through the actual renderer.
+				compose.onNodeWithContentDescription(app.getString(NavItem.DISCOVERY_HUB.navTitle))
+					.performTouchInput { click() }
+				settled(R.id.nav_discovery_hub)
+				compose.onNodeWithTag("catalog_section_NOVEL_TOP_RATED").assertIsDisplayed()
+				assertEquals(providerCalls, calls.get())
+				compose.onNodeWithContentDescription(app.getString(NavItem.LOCAL.navTitle))
+					.performTouchInput { click() }
+				settled(R.id.nav_local)
+				assertLocalContentReady(scenario, query)
+			}
+		} finally {
+			if (previousScale == "null" || previousScale.isBlank()) shell("settings delete global animator_duration_scale")
+			else shell("settings put global animator_duration_scale $previousScale")
+		}
+	}
+
+	private fun captureNavigationGesture(motion: NavigationMotion, night: Int) {
+		launch().use { scenario ->
+			compose.waitForIdle()
+			var actualNight = 0
+			scenario.onActivity { actualNight = it.resources.configuration.uiMode and AndroidConfiguration.UI_MODE_NIGHT_MASK }
+			val prefix = "${motion.name.lowercase()}-requested-$night-actual-$actualNight"
+			fun capture(stage: String) {
+				compose.waitForIdle()
+				writeNavigationCapture("$prefix-$stage")
+			}
+			val from = compose.onNodeWithContentDescription(app.getString(NavItem.FAVORITES.navTitle))
+				.fetchSemanticsNode().boundsInWindow.center
+			val to = compose.onNodeWithContentDescription(app.getString(NavItem.LOCAL.navTitle))
+				.fetchSemanticsNode().boundsInWindow.center
+			val direction = if (to.x > from.x) 1f else -1f
+			var down = 0L
+			fun point(fraction: Float) = Offset(from.x + (to.x - from.x) * fraction, from.y)
+			fun send(action: Int, fraction: Float, elapsed: Long) = scenario.onActivity { activity ->
+				val bar = checkNotNull(activity.bottomNav)
+				val origin = IntArray(2).also { bar.getLocationInWindow(it) }
+				val position = point(fraction)
+				val event = MotionEvent.obtain(down, down + elapsed, action,
+					position.x - origin[0], position.y - origin[1], 0)
+				try {
+					val handled = bar.dispatchTouchEvent(event)
+					if (action != MotionEvent.ACTION_CANCEL) assertTrue(handled)
+				} finally { event.recycle() }
+			}
+			fun assertProgress(fraction: Float) = scenario.onActivity { activity ->
+				val fragments = activity.supportFragmentManager.fragments
+				val current = fragments.filterIsInstance<FavouritesContainerFragment>().single()
+				val target = fragments.filterIsInstance<LocalListFragment>().single()
+				val source = current.requireView()
+				val incoming = target.requireView()
+				val width = (source.parent as View).width.toFloat()
+				assertTrue(width > 0f)
+				assertEquals(-direction * width * fraction, source.translationX, 2f)
+				assertEquals(direction * width * (1f - fraction), incoming.translationX, 2f)
+				assertEquals(View.VISIBLE, source.visibility)
+				assertEquals(View.VISIBLE, incoming.visibility)
+				assertEquals(Lifecycle.State.RESUMED, current.lifecycle.currentState)
+				assertEquals(Lifecycle.State.STARTED, target.lifecycle.currentState)
+				assertTrue(target.isHidden)
+				assertEquals(R.id.nav_favorites, activity.bottomNav!!.selectedItemId)
+			}
+			scenario.onActivity { activity ->
+				assertFalse((activity.bottomNav as FloatingBottomNavigationView).isRefractionActive)
+			}
+			capture("idle")
+			down = SystemClock.uptimeMillis()
+			var released = false
+			try {
+				// Capture the drag before waiting for screenshots. Holding DOWN on Favorites
+				// until a screenshot finishes could invoke its existing Private long-click.
+				send(MotionEvent.ACTION_DOWN, 0f, 0)
+				send(MotionEvent.ACTION_MOVE, 0.35f, 32)
+				scenario.onActivity { activity ->
+					val bar = activity.bottomNav as FloatingBottomNavigationView
+					assertEquals(motion == NavigationMotion.REFRACT_GLASS && android.os.Build.VERSION.SDK_INT >= 33 && bar.isHardwareAccelerated,
+						bar.isRefractionActive)
+				}
+				capture("drag-35")
+				assertProgress(0.35f)
+				assertLocalContentReady(scenario)
+				capture("paused-35")
+				assertProgress(0.35f)
+				send(MotionEvent.ACTION_MOVE, 0.65f, 64)
+				capture("drag-65")
+				assertProgress(0.65f)
+				send(MotionEvent.ACTION_MOVE, 0.35f, 96)
+				capture("reverse-35")
+				assertProgress(0.35f)
+				send(MotionEvent.ACTION_MOVE, 0.75f, 128)
+				send(MotionEvent.ACTION_UP, 0.75f, 160)
+				released = true
+				compose.waitUntil(5000) {
+					var settled = false
+					scenario.onActivity { activity ->
+						val fragments = activity.supportFragmentManager.fragments
+						val current = fragments.filterIsInstance<FavouritesContainerFragment>().single()
+						val target = fragments.filterIsInstance<LocalListFragment>().single()
+						settled = activity.bottomNav!!.selectedItemId == R.id.nav_local &&
+							current.isHidden && current.requireView().visibility == View.GONE &&
+							target.lifecycle.currentState == Lifecycle.State.RESUMED &&
+							target.requireView().visibility == View.VISIBLE &&
+							kotlin.math.abs(current.requireView().translationX) < 0.01f &&
+							kotlin.math.abs(target.requireView().translationX) < 0.01f
+					}
+					settled
+				}
+				assertLocalContentReady(scenario)
+				compose.waitUntil(5000) {
+					var inactive = false
+					scenario.onActivity { inactive = !(it.bottomNav as FloatingBottomNavigationView).isRefractionActive }
+					inactive
+				}
+				capture("settled")
+			} finally {
+				if (!released) send(MotionEvent.ACTION_CANCEL, 0f, 192)
+			}
+		}
+	}
+
+	private fun writeNavigationCapture(name: String) {
+		if (android.os.Build.VERSION.SDK_INT < 29) return
+		val instrumentation = InstrumentationRegistry.getInstrumentation()
+		instrumentation.waitForIdleSync()
+		val bitmap = checkNotNull(instrumentation.uiAutomation.takeScreenshot())
+		try {
+			val resolver = app.contentResolver
+			val path = "Download/miyorare-navigation-motion/"
+			val collection = android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI
+			resolver.delete(collection, "relative_path=? AND _display_name=?", arrayOf(path, "$name.png"))
+			val values = android.content.ContentValues().apply {
+				put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, "$name.png")
+				put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "image/png")
+				put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, path)
+			}
+			val uri = checkNotNull(resolver.insert(collection, values))
+			resolver.openOutputStream(uri, "w").use {
+				assertTrue(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, checkNotNull(it)))
+			}
+		} finally {
+			bitmap.recycle()
+		}
 	}
 
 	@Test fun dragIndicatorMovesWithinOneSlotWithoutRepeatedPreview() {
@@ -179,6 +1892,63 @@ class DiscoveryNavigationRuntimeTest {
 				assertNull("Rejected preview must not advertise a different tab", drag.indicatorBounds)
 			} finally {
 				drag.reset()
+			}
+		}
+	}
+
+	@Test fun ownedDragProjectsOutsideStripUntilReleaseOrCancellation() {
+		InstrumentationRegistry.getInstrumentation().runOnMainSync {
+			val host = View(app)
+			val slop = android.view.ViewConfiguration.get(app).scaledTouchSlop.toFloat().coerceAtLeast(1f)
+			for (vertical in listOf(false, true)) {
+				fun slot(start: Float, end: Float) = if (vertical) SlotRect(0f, start * slop, 4 * slop, end * slop)
+					else SlotRect(start * slop, 0f, end * slop, 4 * slop)
+				val slots = listOf(1 to slot(0f, 10f), 2 to slot(10f, 20f), 3 to slot(20f, 30f))
+				for (motion in NavigationMotion.entries) {
+					val previews = mutableListOf<Int?>()
+					val commits = mutableListOf<Int>()
+					val drag = NavigationTabDrag(host, vertical, { slots }, { 1 }, { android.graphics.Color.RED }, {})
+					drag.setMotion(motion)
+					drag.preview = { previews.add(it); true }
+					drag.commit = { commits.add(it) }
+					var down = SystemClock.uptimeMillis()
+					fun send(action: Int, axis: Float, cross: Float, elapsed: Long) {
+						val x = (if (vertical) cross else axis) * slop
+						val y = (if (vertical) axis else cross) * slop
+						val event = MotionEvent.obtain(down, down + elapsed, action, x, y, 0)
+						try { assertTrue(drag.dispatch(event) { true }) } finally { event.recycle() }
+					}
+					try {
+						// An outside DOWN still cannot start tab navigation.
+						send(MotionEvent.ACTION_DOWN, 5f, -3f, 0)
+						send(MotionEvent.ACTION_MOVE, 15f, 2f, 16)
+						send(MotionEvent.ACTION_UP, 15f, 2f, 32)
+						assertTrue(previews.isEmpty() && commits.isEmpty())
+						down = SystemClock.uptimeMillis()
+						send(MotionEvent.ACTION_DOWN, 5f, 2f, 0)
+						send(MotionEvent.ACTION_MOVE, 15f, 2f, 16)
+						send(MotionEvent.ACTION_MOVE, 15f, -5f, 32)
+						assertEquals(2, previews.last())
+						assertNotNull(drag.indicatorBounds)
+						send(MotionEvent.ACTION_MOVE, 38f, -5f, 48)
+						assertEquals(3, previews.last())
+						assertNotNull(drag.indicatorBounds)
+						send(MotionEvent.ACTION_MOVE, -8f, 8f, 64)
+						assertEquals(1, previews.last())
+						send(MotionEvent.ACTION_MOVE, 15f, 2f, 80)
+						assertEquals(2, previews.last())
+						send(MotionEvent.ACTION_UP, 38f, -5f, 96)
+						assertEquals(listOf(3), commits)
+						drag.reset()
+						down = SystemClock.uptimeMillis()
+						send(MotionEvent.ACTION_DOWN, 5f, 2f, 0)
+						send(MotionEvent.ACTION_MOVE, 15f, 2f, 16)
+						send(MotionEvent.ACTION_MOVE, 38f, -5f, 32)
+						send(MotionEvent.ACTION_CANCEL, 38f, -5f, 48)
+						assertEquals(listOf(3), commits)
+						assertNull(previews.last())
+					} finally { drag.reset() }
+				}
 			}
 		}
 	}
@@ -297,6 +2067,7 @@ class DiscoveryNavigationRuntimeTest {
 				assertTrue(preview.isHidden)
 				assertEquals(R.id.nav_favorites, activity.bottomNav!!.selectedItemId)
 			}
+			assertLocalContentReady(scenario)
 			compose.waitForIdle()
 			assertEquals(listOf(start, custom, home), tabCenters())
 			send(MotionEvent.ACTION_MOVE, home, 64)
