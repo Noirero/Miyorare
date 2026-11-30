@@ -1,6 +1,7 @@
 import copy
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -47,6 +48,11 @@ class GateTests(unittest.TestCase):
         self.git('init', '-q')
         self.git('config', 'user.name', 'Synthetic Test')
         self.git('config', 'user.email', 'test@example.invalid')
+        self.write('.gitignore', b'/build\n')
+        scripts = Path(__file__).resolve().parent
+        for name in ('release_continuity_gate.py', 'release_continuity.py',
+                     'release_continuity_integrity.py', 'sync_app_changelog.py'):
+            self.write('.github/scripts/' + name, (scripts / name).read_bytes())
         self.write('app.kt', b'code')
         self.write(NOTES, b'previous notes')
         self.old = encode_json(catalog(OLD))
@@ -82,6 +88,36 @@ class GateTests(unittest.TestCase):
         return resolve_snapshot(self.root, head or self.head, CURRENT,
                                 digest(self.raw) if approval is None else approval,
                                 self.pages if pages is None else pages)
+
+    def prepare_cli(self):
+        self.write('build/inventory.json', encode_json(self.pages))
+        env = os.environ.copy()
+        env.pop('PYTHONDONTWRITEBYTECODE', None)
+        env.pop('PYTHONPYCACHEPREFIX', None)
+        return subprocess.run(
+            [sys.executable, '.github/scripts/release_continuity_gate.py', 'prepare',
+             '--source', self.head, '--version', CURRENT, '--version-code', '123',
+             '--approval-sha256', digest(self.raw), '--inventory', 'build/inventory.json',
+             '--stage', 'build/rc'],
+            cwd=self.root, env=env, capture_output=True, text=True,
+        )
+
+    def test_prepare_cli_does_not_dirty_clean_checkout(self):
+        self.assertEqual(self.git('status', '--porcelain'), '')
+        result = self.prepare_cli()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse((self.root / '.github/scripts/__pycache__').exists())
+        self.assertEqual((self.root / 'build/rc/stable-release-notes.md').read_bytes(), notes())
+
+    def test_prepare_cli_rejects_existing_untracked_files(self):
+        for path in ('.github/scripts/unexpected.bin', '.github/scripts/__pycache__/unexpected.pyc'):
+            with self.subTest(path=path):
+                self.write(path, b'untracked')
+                result = self.prepare_cli()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('Unexpected untracked files in release checkout', result.stderr)
+                self.assertFalse((self.root / 'build/rc').exists())
+                (self.root / path).unlink()
 
     def test_content_only_approved_snapshot_and_stage(self):
         snapshot, approved = self.resolve()
