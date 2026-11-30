@@ -15,6 +15,7 @@ from release_continuity import ASSET, INDEX, digest, require, version_key
 
 NOTES = '.github/release-notes.md'
 CATALOG_DIR = '.github/release-highlights/'
+APPROVAL = CATALOG_DIR + 'approval.json'
 OBJECT_ID = re.compile(r'(?:[0-9a-f]{40}|[0-9a-f]{64})')
 
 
@@ -49,7 +50,7 @@ def source_fingerprint(tree: dict[str, tuple[str, str, str]], approved_content_p
     """
     require(NOTES in approved_content_paths, 'Missing approved notes path')
     for path in approved_content_paths:
-        if path != NOTES:
+        if path not in (NOTES, APPROVAL):
             require(path.startswith(CATALOG_DIR) and path.endswith('.json'), 'Invalid content exclusion')
             require(path == catalog_path(path[len(CATALOG_DIR):-5]), 'Noncanonical content exclusion')
         if path in tree:
@@ -65,7 +66,7 @@ def source_fingerprint(tree: dict[str, tuple[str, str, str]], approved_content_p
 
 def verify_retained_catalogs(previous: dict[str, tuple[str, str, str]], current: dict[str, tuple[str, str, str]], approved_corrections: set[str]) -> None:
     """Eviction from APK never authorizes deletion from the source archive."""
-    historical = {p for p in previous if p.startswith(CATALOG_DIR)}
+    historical = {p for p in previous if p.startswith(CATALOG_DIR) and p != APPROVAL}
     require(approved_corrections <= historical, 'Correction does not refer to existing history')
     for path in historical:
         require(path in current, f'Historical catalog deleted: {path}')

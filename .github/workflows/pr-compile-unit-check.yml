@@ -104,6 +104,12 @@ jobs:
           test -x "$MIYORARE_AAPT2"
           export MIYORARE_AAPT2
           python3 -m unittest discover -s .github/scripts -p 'test_sync_app_changelog.py' -v
+          MIYORARE_APKANALYZER="$(find "$ANDROID_HOME/cmdline-tools" -type f -name apkanalyzer | sort -V | tail -n 1)"
+          MIYORARE_ANDROID_JAR="$(find "$ANDROID_HOME/platforms" -type f -name android.jar | sort -V | tail -n 1)"
+          test -x "$MIYORARE_APKANALYZER"
+          test -f "$MIYORARE_ANDROID_JAR"
+          export MIYORARE_APKANALYZER MIYORARE_ANDROID_JAR
+          python3 -m unittest discover -s .github/scripts -p 'test_release_continuity*.py' -v
 
       - name: Find reusable exact-head compile/JVM evidence
         id: compile-proof

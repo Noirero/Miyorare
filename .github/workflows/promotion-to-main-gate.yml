@@ -57,6 +57,19 @@ jobs:
       - name: Test runtime-smoke path classifier
         run: python3 .github/scripts/test_runtime_smoke_paths.py
 
+      - name: Verify Release Continuity packaging contract
+        run: |
+          set -euo pipefail
+          MIYORARE_AAPT2="$(find "$ANDROID_HOME/build-tools" -type f -name aapt2 | sort -V | tail -n 1)"
+          test -x "$MIYORARE_AAPT2"
+          export MIYORARE_AAPT2
+          MIYORARE_APKANALYZER="$(find "$ANDROID_HOME/cmdline-tools" -type f -name apkanalyzer | sort -V | tail -n 1)"
+          MIYORARE_ANDROID_JAR="$(find "$ANDROID_HOME/platforms" -type f -name android.jar | sort -V | tail -n 1)"
+          test -x "$MIYORARE_APKANALYZER"
+          test -f "$MIYORARE_ANDROID_JAR"
+          export MIYORARE_APKANALYZER MIYORARE_ANDROID_JAR
+          python3 -m unittest discover -s .github/scripts -p 'test_release_continuity*.py' -v
+
       - name: Compile and run JVM regression suite
         run: ./gradlew :app:testDebugUnitTest --no-daemon --stacktrace
 

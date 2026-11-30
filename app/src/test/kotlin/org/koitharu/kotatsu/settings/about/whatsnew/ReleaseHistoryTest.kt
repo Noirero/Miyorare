@@ -58,19 +58,19 @@ class ReleaseHistoryTest {
     }
 
     @Test fun invalidIndexPathOrderAndOversizeAreRejected() {
-        val files = files()
-        val root = JSONObject(files.getValue(indexPath).decodeToString())
+        val invalidPathFiles = files()
+        val root = JSONObject(invalidPathFiles.getValue(indexPath).decodeToString())
         val records = root.getJSONArray("releases")
         records.getJSONObject(1).put("asset", "../whats-new.json")
-        files[indexPath] = root.toString().toByteArray()
-        assertTrue(reader(files).index(current).isEmpty())
+        invalidPathFiles[indexPath] = root.toString().toByteArray()
+        assertTrue(reader(invalidPathFiles).index(current).isEmpty())
         val reversed = files()
         val r = JSONObject(reversed.getValue(indexPath).decodeToString())
         val array = r.getJSONArray("releases")
         r.put("releases", JSONArray(listOf(array.get(1), array.get(0))))
         reversed[indexPath] = r.toString().toByteArray()
         assertTrue(reader(reversed).index(current).isEmpty())
-        files[currentPath] = ByteArray(262_145) { 32 }
-        assertNull(reader(files).current(current))
+        invalidPathFiles[currentPath] = ByteArray(262_145) { 32 }
+        assertNull(reader(invalidPathFiles).current(current))
     }
 }

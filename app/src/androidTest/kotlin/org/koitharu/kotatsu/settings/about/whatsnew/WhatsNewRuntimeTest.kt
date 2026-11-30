@@ -158,7 +158,7 @@ class WhatsNewRuntimeTest {
             assertEquals(BuildConfig.VERSION_NAME, history.first().version)
             val lastVersion = history.last().version
             compose.onNodeWithTag("whats_new_history_picker").performScrollTo().performClick()
-            compose.onNodeWithTag("whats_new_history_" + lastVersion).performClick()
+            compose.onNodeWithTag("whats_new_history_" + lastVersion).performScrollTo().performClick()
             compose.waitUntil(10_000) {
                 compose.onAllNodesWithTag("whats_new_entry_history-fixture-" + lastVersion).fetchSemanticsNodes().isNotEmpty()
             }
