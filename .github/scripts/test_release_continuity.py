@@ -168,6 +168,63 @@ class PackageTests(unittest.TestCase):
         self.assertNotIn("assets/whats-new-history/9.0.2.json", output)
         self.assertEqual(self.catalogs, original)
 
+    def test_successive_release_snapshots_including_fix_only_update(self):
+        # Simulate three successive official releases, not three publications.
+        published = [PublishedRelease(f"v9.0.{i}", True) for i in range(1, 9)]
+        catalogs = {f"9.0.{i}": encode_json(catalog(f"9.0.{i}")) for i in range(1, 9)}
+        for number in (9, 10, 11):
+            version = f"9.0.{number}"
+            with self.subTest(version=version):
+                previous_catalogs = dict(catalogs)
+                record = catalog(version)
+                for entry in record["entries"]:
+                    entry["id"] += f"-{number}"
+                    entry["title"] = {"en": f"Change {entry['id']}", "id": f"Perubahan {entry['id']}"}
+                if number == 11:
+                    for entry in record["entries"]:
+                        entry["category"] = "FIXED"
+                        entry.pop("destination", None)
+                    record["summary"] = {"en": "Reliability fixes only", "id": "Hanya perbaikan keandalan"}
+                record["popupEntryIds"] = [f"first-{number}"]
+                catalogs[version] = encode_json(record)
+                en = f"Synthetic {'fixes' if number == 11 else 'changes'} for {version}"
+                id_ = f"{'Perbaikan' if number == 11 else 'Perubahan'} sintetis {version}"
+                release_notes = (f"## Miyorare v{version}\n\n{en}\n<details>\n{INDONESIAN_SUMMARY}\n"
+                                 f"{id_}\n</details>\n").encode()
+                # The expected membership is independent of rolling_versions().
+                expected = [f"9.0.{i}" for i in range(number, max(0, number - 10), -1)]
+                approval = ApprovedContent(version, SOURCE, digest(release_notes),
+                                           {v: digest(catalogs[v]) for v in expected})
+                snapshot = prepare_release_content(version, published, catalogs, release_notes, approval, SOURCE)
+                index = json.loads(snapshot[f"assets/{INDEX}"])
+                self.assertEqual(index["currentVersion"], version)
+                self.assertEqual([r["version"] for r in index["releases"]], expected)
+                expected_assets = {f"assets/{INDEX}", f"assets/{ASSET}"}
+                for position, item in enumerate(index["releases"]):
+                    v = item["version"]
+                    path = ASSET if position == 0 else f"whats-new-history/{v}.json"
+                    self.assertEqual(item["asset"], path)
+                    expected_assets.add(f"assets/{path}")
+                    raw = snapshot[f"assets/{path}"]
+                    self.assertEqual(raw, catalogs[v])
+                    self.assertEqual(item["sha256"], digest(raw))
+                    self.assertEqual(item["contentId"], parse_catalog(raw, v)["contentId"])
+                self.assertEqual({p for p in snapshot if p.startswith("assets/")}, expected_assets)
+                current = parse_catalog(snapshot[f"assets/{ASSET}"], version)
+                self.assertEqual(current, record)
+                self.assertEqual([e["id"] for e in popup_entries(current)], [f"first-{number}"])
+                self.assertEqual(len(current["entries"]), 2)
+                self.assertEqual(snapshot["stable-release-notes.md"], release_notes)
+                self.assertEqual(snapshot["res/values/changelog_current.xml"], android_string_xml(en))
+                self.assertEqual(snapshot["res/values-in/changelog_current.xml"], android_string_xml(id_))
+                self.assertEqual({v: catalogs[v] for v in previous_catalogs}, previous_catalogs)
+                if number == 11:
+                    self.assertEqual({e["category"] for e in current["entries"]}, {"FIXED"})
+                    self.assertTrue(all(e.get("destination") is None for e in current["entries"]))
+                    self.assertNotIn("assets/whats-new-history/9.0.1.json", snapshot)
+                    self.assertIn("9.0.1", catalogs)
+                published.append(PublishedRelease(f"v{version}", True))
+
     def test_changelog_exact_snapshot_and_bilingual_resources(self):
         output = self.prepare()
         self.assertEqual(output["stable-release-notes.md"], self.notes)
