@@ -1,0 +1,94 @@
+{
+  "schemaVersion": 1,
+  "version": "1.4.21",
+  "contentId": "miyorare-1.4.21-rc1",
+  "summary": {
+    "en": "Maintenance for stable Favourites reading and download indicators.",
+    "id": "Pemeliharaan indikator membaca dan unduhan Favourites yang stabil."
+  },
+  "entries": [
+    {
+      "id": "stable-cards",
+      "category": "IMPROVED",
+      "title": {
+        "en": "Stable Favourites cards",
+        "id": "Kartu Favourites stabil"
+      },
+      "description": {
+        "en": "Retain last verified reading, unread and download information while background metadata refresh runs.",
+        "id": "Pertahankan informasi baca, belum dibaca dan unduhan terverifikasi terakhir saat metadata diperbarui di background."
+      },
+      "destination": null
+    },
+    {
+      "id": "scoped-refresh",
+      "category": "IMPROVED",
+      "title": {
+        "en": "Context-aware metadata refresh",
+        "id": "Refresh metadata sesuai konteks"
+      },
+      "description": {
+        "en": "Reuse only matching space, category, media, visible-item and display context; new cards wait for their own results.",
+        "id": "Gunakan ulang hanya konteks ruang, kategori, media, item terlihat dan tampilan yang cocok; kartu baru menunggu hasilnya sendiri."
+      },
+      "destination": null
+    },
+    {
+      "id": "pending",
+      "category": "IMPROVED",
+      "title": {
+        "en": "Truthful pending status",
+        "id": "Status pending yang akurat"
+      },
+      "description": {
+        "en": "Unresolved reading state is pending; unverified files are not claimed as downloaded.",
+        "id": "Status baca yang belum tersedia ditampilkan pending; file yang belum terverifikasi tidak diklaim sudah diunduh."
+      },
+      "destination": null
+    },
+    {
+      "id": "rapid",
+      "category": "FIXED",
+      "title": {
+        "en": "Rapid navigation and refresh",
+        "id": "Navigasi dan refresh cepat"
+      },
+      "description": {
+        "en": "Prevent cancelled or old requests replacing newer metadata, including A–B–A navigation.",
+        "id": "Cegah request lama atau dibatalkan menimpa metadata baru, termasuk navigasi A–B–A."
+      },
+      "destination": null
+    },
+    {
+      "id": "badge",
+      "category": "FIXED",
+      "title": {
+        "en": "Download badge flicker",
+        "id": "Badge unduhan berkedip"
+      },
+      "description": {
+        "en": "Keep verified download indicators during revalidation and unrelated download/local file changes.",
+        "id": "Pertahankan indikator unduhan terverifikasi selama pemeriksaan ulang dan perubahan unduhan/file lokal lain."
+      },
+      "destination": null
+    },
+    {
+      "id": "empty",
+      "category": "FIXED",
+      "title": {
+        "en": "Metadata after empty views",
+        "id": "Metadata setelah tampilan kosong"
+      },
+      "description": {
+        "en": "Revalidate cards when an empty visible list gains items again; no change to saved manga or persistent cache.",
+        "id": "Periksa ulang kartu ketika daftar kosong kembali berisi item; tidak mengubah data manga tersimpan atau cache persisten."
+      },
+      "destination": null
+    }
+  ],
+  "popupEntryIds": [
+    "stable-cards",
+    "pending",
+    "badge"
+  ]
+}

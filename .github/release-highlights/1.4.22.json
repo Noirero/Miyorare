@@ -1,0 +1,107 @@
+{
+  "schemaVersion": 1,
+  "version": "1.4.22",
+  "contentId": "miyorare-1.4.22-rc1",
+  "summary": {
+    "en": "Batch chapter actions and paged EPUB translation.",
+    "id": "Aksi chapter massal dan terjemahan EPUB berpaginasi."
+  },
+  "entries": [
+    {
+      "id": "read-state",
+      "category": "NEW",
+      "title": {
+        "en": "Bulk chapter read/unread",
+        "id": "Read/unread chapter massal"
+      },
+      "description": {
+        "en": "Mark selected chapters read or unread from modern Details and Manage Chapters.",
+        "id": "Tandai chapter terpilih sudah atau belum dibaca dari Details modern dan Manage Chapters."
+      },
+      "destination": null
+    },
+    {
+      "id": "invert",
+      "category": "NEW",
+      "title": {
+        "en": "Invert chapter selection",
+        "id": "Balik pilihan chapter"
+      },
+      "description": {
+        "en": "Select unselected chapters within the visible/selectable scope; Select All and explicit exit remain available.",
+        "id": "Pilih chapter yang belum terpilih dalam cakupan yang dapat dipilih; Select All dan tombol keluar tetap tersedia."
+      },
+      "destination": null
+    },
+    {
+      "id": "translation",
+      "category": "NEW",
+      "title": {
+        "en": "Translation on page open",
+        "id": "Terjemahan saat halaman dibuka"
+      },
+      "description": {
+        "en": "Choose Off, On chapter open or On page open per novel; page mode translates the opened page, not unvisited pages. Paged EPUB only, provider requests may be consumed.",
+        "id": "Pilih Off, On chapter open atau On page open per novel; mode halaman menerjemahkan halaman terbuka, bukan halaman yang belum dikunjungi. Hanya EPUB berpaginasi, dapat memakai request provider."
+      },
+      "destination": null
+    },
+    {
+      "id": "novel-default",
+      "category": "IMPROVED",
+      "title": {
+        "en": "LTR novel default",
+        "id": "Default novel LTR"
+      },
+      "description": {
+        "en": "New text readers default to paged LTR if no preference exists; existing Scroll/RTL choices remain.",
+        "id": "Pembaca teks baru memakai LTR berpaginasi jika belum ada preferensi; pilihan Scroll/RTL yang sudah ada tetap berlaku."
+      },
+      "destination": null
+    },
+    {
+      "id": "bilingual",
+      "category": "IMPROVED",
+      "title": {
+        "en": "Bilingual paragraph pairs",
+        "id": "Pasangan paragraf bilingual"
+      },
+      "description": {
+        "en": "Show original and translated paragraphs together with subtle visual differentiation. Older coarse cached translations may require retranslation.",
+        "id": "Tampilkan paragraf asli dan terjemahan bersama dengan perbedaan visual halus. Terjemahan cache lama yang masih berupa segmen besar mungkin perlu diterjemahkan ulang."
+      },
+      "destination": null
+    },
+    {
+      "id": "chapter-actions",
+      "category": "IMPROVED",
+      "title": {
+        "en": "Consistent read-state changes",
+        "id": "Perubahan status baca konsisten"
+      },
+      "description": {
+        "en": "Use persisted read-state updates; marking manga unread clears related page-resume without inventing a Reader visit.",
+        "id": "Gunakan pembaruan status baca tersimpan; menandai manga belum dibaca menghapus resume halaman terkait tanpa membuat kunjungan Reader palsu."
+      },
+      "destination": null
+    },
+    {
+      "id": "reflow",
+      "category": "FIXED",
+      "title": {
+        "en": "Translation reflow and rapid navigation",
+        "id": "Reflow terjemahan dan navigasi cepat"
+      },
+      "description": {
+        "en": "Avoid treating repagination as a new page visit and allow subsequent page-open requests after in-flight translation.",
+        "id": "Hindari menganggap paginasi ulang sebagai kunjungan halaman baru dan izinkan request halaman berikutnya setelah terjemahan sedang berjalan."
+      },
+      "destination": null
+    }
+  ],
+  "popupEntryIds": [
+    "read-state",
+    "translation",
+    "bilingual"
+  ]
+}
