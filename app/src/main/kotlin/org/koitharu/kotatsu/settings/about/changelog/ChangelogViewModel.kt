@@ -19,7 +19,7 @@ class ChangelogViewModel @Inject constructor(
 			append("# ")
 			append(BuildConfig.VERSION_NAME)
 			append("\n\n")
-			append(context.getString(R.string.changelog_current_body))
+			append(context.getString(if (BuildConfig.BUILD_TYPE == "release") R.string.changelog_current_body else R.string.whats_new_nonstable_notice))
 		},
 	)
 }

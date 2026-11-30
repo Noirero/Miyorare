@@ -7,4 +7,7 @@
     <string name="whats_new_continue">Start reading</string>
     <string name="whats_new_fixture_notice">TEST FIXTURE (not official release notes)</string>
     <string name="whats_new_no_content">Release highlights are not available for this build.</string>
+    <string name="whats_new_nonstable_notice">Test build — not official release notes.</string>
+    <string name="whats_new_history_version">Release history: v%1$s</string>
+    <string name="whats_new_older_releases">Older releases on GitHub</string>
 </resources>

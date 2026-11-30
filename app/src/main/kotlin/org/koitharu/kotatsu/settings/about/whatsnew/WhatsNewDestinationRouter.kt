@@ -1,10 +1,14 @@
 package org.koitharu.kotatsu.settings.about.whatsnew
 
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
-import org.koitharu.kotatsu.core.nav.router
+import org.koitharu.kotatsu.download.ui.list.DownloadsActivity
+import org.koitharu.kotatsu.favourites.data.EXTRA_FAVOURITE_SPACE
+import org.koitharu.kotatsu.favourites.data.FavouriteSpace
+import org.koitharu.kotatsu.stats.ui.StatsActivity
 import org.koitharu.kotatsu.main.ui.MainActivity
 import org.koitharu.kotatsu.settings.AppearanceSettingsFragment
 import org.koitharu.kotatsu.settings.BackupSettingsFragment
@@ -29,12 +33,43 @@ internal object WhatsNewDestinationRouter {
         else -> null
     }
 
+    /** Availability is shared by presentation and click handling, without launching anything. */
+    fun isAvailable(host: FragmentActivity, destination: FeatureDestination): Boolean {
+        if (host.isFinishing || host.isDestroyed) return false
+        if (host is MainActivity && !host.appProtectHelper.isUnlockedFlow.value) return false
+        val activity = when (destination) {
+            FeatureDestination.DOWNLOADS -> DownloadsActivity::class.java
+            FeatureDestination.READER_JOURNEY -> StatsActivity::class.java
+            FeatureDestination.DISCOVERY_HUB -> MainActivity::class.java
+            else -> {
+                if (settingsFragment(destination) == null) return false
+                SettingsActivity::class.java
+            }
+        }
+        return Intent(host, activity).resolveActivity(host.packageManager) != null
+    }
+
+    fun availableEntries(host: FragmentActivity, catalog: ReleaseHighlights): ReleaseHighlights =
+        catalog.copy(entries = catalog.entries.map { entry ->
+            entry.copy(destination = entry.destination?.takeIf { isAvailable(host, it) })
+        })
+
     fun open(host: FragmentActivity, destination: FeatureDestination): Boolean {
         if (host.isFinishing || host.isDestroyed || host.supportFragmentManager.isStateSaved ||
-            !host.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return false
-        return when (destination) {
-            FeatureDestination.DOWNLOADS -> { host.router.openDownloads(); true }
-            FeatureDestination.READER_JOURNEY -> { host.router.openStatistic(); true }
+            !host.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) ||
+            !isAvailable(host, destination)) return false
+        return try {
+            when (destination) {
+            FeatureDestination.DOWNLOADS -> {
+                // Release information must not inherit a Private workspace from its host.
+                host.startActivity(Intent(host, DownloadsActivity::class.java)
+                    .putExtra(EXTRA_FAVOURITE_SPACE, FavouriteSpace.NORMAL.dbValue))
+                true
+            }
+            FeatureDestination.READER_JOURNEY -> {
+                host.startActivity(Intent(host, StatsActivity::class.java))
+                true
+            }
             FeatureDestination.DISCOVERY_HUB -> {
                 if (host is MainActivity) host.openWhatsNewDiscovery() else {
                     host.startActivity(Intent(host, MainActivity::class.java).apply {
@@ -56,6 +91,11 @@ internal object WhatsNewDestinationRouter {
                 }
                 true
             }
+            }
+        } catch (_: ActivityNotFoundException) {
+            false
+        } catch (_: SecurityException) {
+            false
         }
     }
 }

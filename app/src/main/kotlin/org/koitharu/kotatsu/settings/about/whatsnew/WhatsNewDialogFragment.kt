@@ -51,7 +51,9 @@ class WhatsNewDialogFragment : ComposeAlertDialogFragment() {
         if (restored) return
         val highlights = coordinator.preparedCatalog()
         highlights?.takeIf { it.contentId == arguments?.getString(KEY_CONTENT) }?.let { release ->
-            WhatsNewPopup(release, onDestination = { complete(it) }, onClose = { complete(null) })
+            val host = activity as? MainActivity ?: return@let
+            WhatsNewPopup(WhatsNewDestinationRouter.availableEntries(host, release),
+                onDestination = { complete(it) }, onClose = { complete(null) })
         }
     }
 
