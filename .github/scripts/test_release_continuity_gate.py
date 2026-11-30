@@ -119,6 +119,108 @@ class GateTests(unittest.TestCase):
                 self.assertFalse((self.root / 'build/rc').exists())
                 (self.root / path).unlink()
 
+    def renewal(self, audited, **overrides):
+        renewed = {**copy.deepcopy(self.approved), 'auditedSourceSha': audited,
+                   'sourceFingerprint': source_fingerprint(git_tree(self.root, audited), {NOTES, APPROVAL}),
+                   'changedVersions': []}
+        renewed.update(overrides)
+        return renewed
+
+    def commit_renewal(self, renewed):
+        raw = encode_json(renewed)
+        self.write(APPROVAL, raw)
+        return self.commit(), digest(raw)
+
+    def test_manifest_only_reapproval_after_source_change(self):
+        original, _ = self.resolve()
+        for code in (b'corrective source', b'next corrective source'):
+            self.write('app.kt', code)
+            audited = self.commit()
+            renewed = self.renewal(audited)
+            head, approval_digest = self.commit_renewal(renewed)
+            snapshot, approval = self.resolve(head=head, approval=approval_digest)
+            self.assertEqual(snapshot, original)
+            self.assertEqual(approval, renewed)
+            with self.assertRaisesRegex(ValueError, 'Approval manifest digest mismatch'):
+                self.resolve(head=head)
+        self.head, self.raw = head, encode_json(renewed)
+        result = self.prepare_cli()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual((self.root / 'build/rc/stable-release-notes.md').read_bytes(), notes())
+
+    def test_manifest_only_reapproval_rejects_unapproved_delta(self):
+        self.write('app.kt', b'corrective source')
+        audited = self.commit()
+        for path, raw in ((NOTES, notes() + b'\n'), (catalog_path(CURRENT), self.current + b'\n'),
+                          (catalog_path(OLD), self.old + b'\n'), (catalog_path(OLD), None),
+                          ('app.kt', b'unapproved source')):
+            with self.subTest(path=path, raw=raw):
+                self.git('reset', '--hard', audited)
+                renewed = self.renewal(audited)
+                if raw is None:
+                    (self.root / path).unlink()
+                else:
+                    self.write(path, raw)
+                if path == NOTES:
+                    renewed['notesSha256'] = digest(raw)
+                elif path == catalog_path(CURRENT):
+                    renewed['catalogSha256'][CURRENT] = digest(raw)
+                elif path == catalog_path(OLD) and raw is not None:
+                    renewed['catalogSha256'][OLD] = digest(raw)
+                head, approval_digest = self.commit_renewal(renewed)
+                with self.assertRaisesRegex(ValueError, 'Manifest-only reapproval requires only the approval manifest to change'):
+                    self.resolve(head=head, approval=approval_digest)
+
+    def test_manifest_only_reapproval_requires_existing_valid_manifest(self):
+        for prior in (None, {}, {**self.approved, 'schemaVersion': True},
+                      {**self.approved, 'sourceFingerprint': 'f' * 64}):
+            with self.subTest(prior=prior):
+                self.git('reset', '--hard', self.head)
+                if prior is None:
+                    (self.root / APPROVAL).unlink()
+                else:
+                    self.write(APPROVAL, encode_json(prior))
+                audited = self.commit()
+                head, approval_digest = self.commit_renewal(self.renewal(audited))
+                with self.assertRaises(ValueError):
+                    self.resolve(head=head, approval=approval_digest)
+
+    def test_manifest_only_reapproval_rejects_changed_binding(self):
+        self.write('app.kt', b'corrective source')
+        audited = self.commit()
+        for overrides in ({'signingCertificateSha256': 'c' * 64},
+                          {'notesSha256': 'c' * 64}, {'catalogSha256': {CURRENT: 'c' * 64}},
+                          {'inventory': {}}, {'sourceFingerprint': 'c' * 64}):
+            with self.subTest(overrides=overrides):
+                self.git('reset', '--hard', audited)
+                head, approval_digest = self.commit_renewal(self.renewal(audited, **overrides))
+                with self.assertRaises(ValueError):
+                    self.resolve(head=head, approval=approval_digest)
+
+    def test_manifest_only_reapproval_rejects_preexisting_content_drift(self):
+        # Rebinding after a content change in the audited baseline is not an editorial approval.
+        self.write(NOTES, notes() + b'\n')
+        audited = self.commit()
+        for overrides in ({}, {'notesSha256': digest(notes() + b'\n')}):
+            with self.subTest(overrides=overrides):
+                self.git('reset', '--hard', audited)
+                head, approval_digest = self.commit_renewal(self.renewal(audited, **overrides))
+                with self.assertRaises(ValueError):
+                    self.resolve(head=head, approval=approval_digest)
+
+    def test_nonempty_changed_versions_still_require_actual_current_delta(self):
+        self.write('app.kt', b'corrective source')
+        audited = self.commit()
+        for changed in ([OLD], [CURRENT]):
+            with self.subTest(changed=changed):
+                self.git('reset', '--hard', audited)
+                allowed = {NOTES, APPROVAL, *(catalog_path(v) for v in changed)}
+                renewed = self.renewal(audited, changedVersions=changed,
+                                       sourceFingerprint=source_fingerprint(git_tree(self.root, audited), allowed))
+                head, approval_digest = self.commit_renewal(renewed)
+                with self.assertRaises(ValueError):
+                    self.resolve(head=head, approval=approval_digest)
+
     def test_content_only_approved_snapshot_and_stage(self):
         snapshot, approved = self.resolve()
         self.assertEqual(approved, self.approved)
