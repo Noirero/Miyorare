@@ -5,7 +5,9 @@ import hashlib
 import json
 import re
 import subprocess
+import sys
 import unittest
+from unittest import mock
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -312,20 +314,56 @@ def manifest_check(root, code, version):
     require(launchers == ["org.koitharu.kotatsu.main.ui.MainActivity"], "Expected one MainActivity launcher")
 
 
+def signing_fingerprint(value):
+    # Accept contiguous hex or exactly 32 colon-separated bytes, not arbitrary punctuation.
+    if isinstance(value, str) and re.fullmatch(r"(?:[0-9a-fA-F]{64}|[0-9a-fA-F]{2}(?::[0-9a-fA-F]{2}){31})", value):
+        return value.replace(":", "").lower()
+    return None
+
+
+def signing_lines(lines):
+    # Bounded, escaped diagnostic data; never dump the complete verifier output.
+    return f"{len(lines)} line(s): " + ", ".join(ascii(line[:160]) for line in lines[:3])
+
+
 def verify_signing_certificate(output, certificate):
-    # The legacy CLI numbers signers; Build Tools 37 labels the v3.0 signer.
-    # Accept only one recognized certificate line and one reported signer.
-    lines = output.splitlines()
-    counts = [line for line in lines if line.startswith("Number of signers:")]
-    require(counts == ["Number of signers: 1"], "Expected exactly one APK signer")
-    digests = [line for line in lines if "certificate SHA-256 digest:" in line]
-    require(len(digests) == 1, "Expected exactly one APK signing certificate digest")
-    match = re.fullmatch(r"(?:Signer #1 |V3\.0 Signer: )certificate SHA-256 digest: ([0-9a-fA-F]{64})", digests[0])
-    require(match is not None, "Unsupported signing certificate output")
-    expected = certificate.replace(":", "").lower()
-    require(re.fullmatch(r"[0-9a-f]{64}", expected) and match.group(1).lower() == expected,
-            "Signing certificate mismatch")
+    lines = [line.removesuffix("\r") for line in output.split("\n")]
+    counts = [line for line in lines if re.search(r"Number[ \t]+of[ \t]+signers\b", line, re.IGNORECASE)]
+    require(len(counts) == 1 and re.fullmatch(r"[ \t]*Number[ \t]+of[ \t]+signers[ \t]*:[ \t]*1[ \t]*", counts[0]),
+            "Expected exactly one APK signer; " + signing_lines(counts))
+    # Count all certificate SHA-256 claims before deciding attribution, including
+    # source stamps and malformed or unfamiliar signer labels.
+    digests = [line for line in lines if re.search(r"certificate[ \t]+SHA-256[ \t]+digest\b", line, re.IGNORECASE)]
+    require(len(digests) == 1, "Expected exactly one APK signing certificate digest; " + signing_lines(digests))
+    match = re.fullmatch(
+        r"[ \t]*(?:Signer[ \t]+#1(?:[ \t]*:[ \t]*|[ \t]+)|V[0-9]+(?:\.[0-9]+)*[ \t]+Signer[ \t]*:[ \t]*)"
+        r"certificate[ \t]+SHA-256[ \t]+digest[ \t]*:[ \t]*([0-9a-fA-F:]+)[ \t]*", digests[0])
+    observed = signing_fingerprint(match.group(1)) if match else None
+    require(observed is not None, "Unsupported signing certificate output; " + signing_lines(digests))
+    expected = signing_fingerprint(certificate)
+    require(expected is not None, "Invalid expected signing certificate fingerprint")
+    require(observed == expected, f"Signing certificate mismatch: expected={expected}, observed={observed}")
     return expected
+
+
+def verify_apk_signing_certificate(signer, apk, certificate):
+    """Verify cryptographically before parsing identity, for both APK consumers."""
+    try:
+        output = subprocess.check_output([signer, "verify", "--verbose", "--print-certs", str(apk)],
+                                         stderr=subprocess.PIPE).decode("utf-8")
+        return verify_signing_certificate(output, certificate)
+    except (OSError, subprocess.SubprocessError, UnicodeError, ValueError):
+        # Diagnostics must never replace the original verification failure.
+        version = "unavailable"
+        try:
+            raw = subprocess.check_output([signer, "version"], stderr=subprocess.DEVNULL, timeout=5)
+            candidate = raw[:80].decode("ascii").strip()
+            if len(raw) <= 80 and re.fullmatch(r"[0-9]+(?:\.[0-9]+)+(?:[-+][A-Za-z0-9.-]+)?", candidate):
+                version = candidate
+        except (OSError, subprocess.SubprocessError, UnicodeError):
+            pass
+        print(f"APK signing verification failed; tool={ascii(str(signer)[:200])}, version={version}", file=sys.stderr)
+        raise
 
 
 def verify(args):
@@ -352,8 +390,7 @@ def verify(args):
         else:
             require(metadata["unsignedApkSha256"] == actual, "Unsigned APK digest mismatch")
     if args.certificate:
-        output = subprocess.check_output([args.apksigner, "verify", "--verbose", "--print-certs", str(apk)], text=True)
-        expected = verify_signing_certificate(output, args.certificate)
+        expected = verify_apk_signing_certificate(args.apksigner, apk, args.certificate)
         metadata["signingCertificateSha256"] = expected
         metadata["apkSha256"] = digest(apk)
         metadata["apkName"] = apk.name
@@ -369,6 +406,19 @@ class ContractTest(unittest.TestCase):
                 output = (f"Verifies\nNumber of signers: 1\n{prefix}certificate SHA-256 digest: {expected.upper()}\n"
                           f"{prefix}public key SHA-256 digest: {'cd' * 32}\n")
                 self.assertEqual(verify_signing_certificate(output, expected), expected)
+
+    def test_signing_certificate_cosmetic_variations(self):
+        # Synthetic variations of the historical legacy and V3.0 SDK output shape.
+        expected = "ab" * 32
+        colon_digest = ":".join(["AB"] * 32)
+        for line in (
+            f"  Signer #1: certificate SHA-256 digest: {expected}  ",
+            f"\tV9.12 Signer :\tcertificate  SHA-256 digest : {colon_digest}\t",
+            f"V10 Signer: certificate SHA-256 digest: {expected}",
+        ):
+            with self.subTest(line=line):
+                self.assertEqual(verify_signing_certificate(
+                    " \tNumber  of signers :\t1 \r\n" + line + "\r\n", colon_digest), expected)
 
     def test_signing_certificate_rejects_ambiguous_or_wrong_identity(self):
         expected = "ab" * 32
@@ -386,7 +436,16 @@ class ContractTest(unittest.TestCase):
             "extra legacy signer": (count + legacy + legacy.replace("#1", "#2"), expected),
             "duplicate digest": (count + modern + modern, expected),
             "mixed format": (count + modern + legacy, expected),
-            "unknown signer format": (count + modern.replace("V3.0", "V9.0"), expected),
+            "unattributed certificate": (count + modern.replace("V3.0 Signer:", "Other:"), expected),
+            "source stamp only": (count + modern.replace("V3.0 Signer:", "Source Stamp Signer:"), expected),
+            "signer and source stamp": (count + modern + modern.replace("V3.0 Signer:", "Source Stamp Signer:"), expected),
+            "cosmetic duplicate count": (count + " Number  of signers : 1 \n" + modern, expected),
+            "contradictory count": (count + "Number of signers: 2\n" + modern, expected),
+            "malformed count": (count + "Number of signers: unknown\n" + modern, expected),
+            "invalid digest separators": (count + modern.replace(expected, "ab:" + expected[2:]), expected),
+            "invalid expected separators": (count + modern, "ab:" + expected[2:]),
+            "wrong signer number": (count + legacy.replace("#1", "#2"), expected),
+            "unexpected control": (count + modern.rstrip() + "\x1b[0m\n", expected),
             "unknown extra certificate": (count + modern + modern.replace("V3.0", "V9.0"), expected),
             "invalid digest": (count + modern.replace(expected, "z" * 64), expected),
             "truncated digest": (count + modern.replace(expected, expected[:-1]), expected),
@@ -395,6 +454,34 @@ class ContractTest(unittest.TestCase):
         for case, (output, certificate) in cases.items():
             with self.subTest(case=case), self.assertRaises(ValueError):
                 verify_signing_certificate(output, certificate)
+
+    def test_signing_verifier_requires_success(self):
+        expected = "ab" * 32
+        output = f"Number of signers: 1\nV3.0 Signer: certificate SHA-256 digest: {expected}\n".encode()
+        with mock.patch.object(subprocess, "check_output", return_value=output) as command:
+            self.assertEqual(verify_apk_signing_certificate("apksigner", Path("probe.apk"), expected), expected)
+            command.assert_called_once_with(["apksigner", "verify", "--verbose", "--print-certs", "probe.apk"],
+                                            stderr=subprocess.PIPE)
+        failure = subprocess.CalledProcessError(1, ["apksigner", "verify"], output=output)
+        with mock.patch.object(subprocess, "check_output", side_effect=[failure, OSError("version unavailable")]), \
+                mock.patch("sys.stderr"):
+            with self.assertRaises(subprocess.CalledProcessError) as error:
+                verify_apk_signing_certificate("apksigner", Path("probe.apk"), expected)
+            self.assertIs(error.exception, failure)
+
+    def test_signing_diagnostics_are_bounded_and_escaped(self):
+        expected = "ab" * 32
+        output = "Number of signers: 1\nSigner #1 certificate SHA-256 digest: \x1b" + "x" * 1000
+        with mock.patch.object(subprocess, "check_output", side_effect=[output.encode(), b"0.9\n"]), \
+                mock.patch("sys.stderr") as log:
+            with self.assertRaises(ValueError) as error:
+                verify_apk_signing_certificate("apksigner", Path("probe.apk"), expected)
+            message = str(error.exception)
+            self.assertIn("Unsupported signing certificate output", message)
+            self.assertIn("\\x1b", message)
+            self.assertNotIn("\x1b", message)
+            self.assertLess(len(message), 300)
+            self.assertIn("version=0.9", str(log.write.call_args_list))
 
     def test_version_sequence(self):
         self.assertLess(allocate(1, 0), allocate(1, 1))
