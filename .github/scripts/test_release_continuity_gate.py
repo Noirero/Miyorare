@@ -4,9 +4,11 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 from release_continuity import digest, encode_json
+import release_continuity_gate as gate
 from release_continuity_gate import official_inventory, resolve_snapshot, stage_snapshot, verify_stage, verify_localized_resources, localized_dump_values
 from release_continuity_integrity import APPROVAL, NOTES, catalog_path, git_tree, source_fingerprint
 from sync_app_changelog import android_string_xml, split_notes
@@ -20,6 +22,30 @@ def release(version=OLD):
             'published_at': '2026-01-01T00:00:00Z', 'id': 1,
             'assets': [{'id': 2, 'name': 'Miyorare-v' + version + '.apk', 'state': 'uploaded',
                         'content_type': 'application/vnd.android.package-archive', 'digest': 'sha256:' + 'a' * 64}]}
+
+
+class SigningConsumerTests(unittest.TestCase):
+    def test_stable_consumer_requires_verified_signer(self):
+        expected = 'ab' * 32
+        approval = {'version': CURRENT, 'signingCertificateSha256': expected}
+        snapshot = {'stable-release-notes.md': notes()}
+        apk = Path('probe.apk')
+        output = f'Number of signers: 1\nV9.1 Signer: certificate SHA-256 digest: {expected}\n'.encode()
+        with mock.patch.object(gate, 'verify_catalog_assets'), \
+                mock.patch.object(gate, 'analyzer_value', side_effect=[gate.PACKAGE, CURRENT, '123']), \
+                mock.patch.object(gate, 'verify_localized_resources'), \
+                mock.patch.object(subprocess, 'check_output', return_value=output) as command:
+            gate.verify_apk(apk, snapshot, approval, '123', 'analyzer', 'apksigner', 'aapt2')
+            command.assert_called_once_with(['apksigner', 'verify', '--verbose', '--print-certs', str(apk)],
+                                            stderr=subprocess.PIPE)
+        failure = subprocess.CalledProcessError(1, ['apksigner', 'verify'], output=output)
+        with mock.patch.object(gate, 'verify_catalog_assets'), \
+                mock.patch.object(gate, 'analyzer_value', side_effect=[gate.PACKAGE, CURRENT, '123']), \
+                mock.patch.object(gate, 'verify_localized_resources'), \
+                mock.patch.object(subprocess, 'check_output', side_effect=[failure, b'0.9\n']), \
+                mock.patch('sys.stderr'):
+            with self.assertRaises(subprocess.CalledProcessError):
+                gate.verify_apk(apk, snapshot, approval, '123', 'analyzer', 'apksigner', 'aapt2')
 
 
 class InventoryTests(unittest.TestCase):

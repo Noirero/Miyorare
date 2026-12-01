@@ -240,9 +240,8 @@ def verify_apk(apk: Path, snapshot: dict[str, bytes], approval: dict, code: str,
         require(analyzer_value(analyzer, apk, 'manifest', key) == expected, 'APK manifest mismatch: ' + key)
     en, id_ = split_notes(snapshot['stable-release-notes.md'].decode('utf-8'), approval['version'])
     verify_localized_resources(analyzer, aapt2, apk, en, id_)
-    verify_cert = runpy.run_path(str(Path(__file__).with_name('validation-apk.py')))['verify_signing_certificate']
-    verify_cert(command(signer, 'verify', '--verbose', '--print-certs', str(apk)).decode('utf-8'),
-                approval['signingCertificateSha256'])
+    verify_cert = runpy.run_path(str(Path(__file__).with_name('validation-apk.py')))['verify_apk_signing_certificate']
+    verify_cert(signer, apk, approval['signingCertificateSha256'])
 
 
 def apk_hashes(apks: list[Path]) -> dict[str, str]:
