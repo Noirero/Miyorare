@@ -29,7 +29,7 @@ abstract class TrackLogsDao : MangaQueryBuilder.ConditionCallback {
 			.where(PRIVATE_SAFE_CONDITION)
 			.filters(filterOptions)
 			.limit(limit)
-			.orderBy("created_at DESC")
+			.orderBy("created_at DESC, id DESC")
 			.build(),
 	)
 
@@ -41,7 +41,7 @@ abstract class TrackLogsDao : MangaQueryBuilder.ConditionCallback {
 			.where("EXISTS(SELECT 1 FROM private_favourites pf WHERE pf.manga_id = track_logs.manga_id AND pf.deleted_at = 0)")
 			.filters(filterOptions)
 			.limit(limit)
-			.orderBy("created_at DESC")
+			.orderBy("created_at DESC, id DESC")
 			.build(),
 	)
 
@@ -120,7 +120,7 @@ abstract class TrackLogsDao : MangaQueryBuilder.ConditionCallback {
 	@Query("DELETE FROM track_logs WHERE manga_id NOT IN (SELECT manga_id FROM tracks)")
 	abstract suspend fun gc()
 
-	@Query("DELETE FROM track_logs WHERE id IN (SELECT id FROM track_logs ORDER BY created_at DESC LIMIT 0 OFFSET :size)")
+	@Query("DELETE FROM track_logs WHERE id IN (SELECT id FROM track_logs ORDER BY created_at DESC, id DESC LIMIT -1 OFFSET :size)")
 	abstract suspend fun trim(size: Int)
 
 	@Query(
