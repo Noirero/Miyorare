@@ -1879,7 +1879,8 @@ class ChapterPersistenceRegressionTest {
 				preferences.getOrPut(name) { super.getSharedPreferences("tracker-snapshot-$name", mode) }
 		}
 		try {
-			Room.inMemoryDatabaseBuilder(context, MangaDatabase::class.java).build().use { database ->
+			val database = Room.inMemoryDatabaseBuilder(context, MangaDatabase::class.java).build()
+			try {
 				val settings = AppSettings(isolatedContext)
 				check(PreferenceManager.getDefaultSharedPreferences(isolatedContext).edit()
 					.putBoolean(AppSettings.KEY_TRACKER_ENABLED, true)
@@ -1937,6 +1938,8 @@ class ChapterPersistenceRegressionTest {
 				assertTrue(logs.all { it.isUnread })
 				assertEquals(expectedEvents.size, repository.observeUnreadUpdatesCount().first())
 				assertEquals(expectedWorkerChapterIds, workerUpdate.newChapters.map { it.id })
+			} finally {
+				database.close()
 			}
 		} finally {
 			preferences.values.forEach { it.edit().clear().commit() }
