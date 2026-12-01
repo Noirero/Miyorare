@@ -1,0 +1,104 @@
+name: Diagnostic v1.4.30 changelog readback
+on:
+  push:
+    branches: ['diagnostic/release-v1.4.30-changelog-readback']
+    paths: ['.github/workflows/diagnostic-v1430-changelog.yml']
+permissions:
+  contents: read
+concurrency:
+  group: diagnostic-v1430-changelog
+  cancel-in-progress: false
+jobs:
+  resource-readback:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout immutable failed production source
+        uses: actions/checkout@v5
+        with:
+          ref: 4c3741ce935f036b2afad8413583cb62dc81d84f
+          persist-credentials: false
+      - name: Reproduce compiled changelog with original generator and verifier
+        shell: bash
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 4c3741ce935f036b2afad8413583cb62dc81d84f
+          export MIYORARE_AAPT2="$(find "$ANDROID_HOME/build-tools" -type f -name aapt2 | sort -V | tail -n 1)"
+          export MIYORARE_APKANALYZER="$(find "$ANDROID_HOME/cmdline-tools" -type f -name apkanalyzer | sort -V | tail -n 1)"
+          export MIYORARE_ANDROID_JAR="$(find "$ANDROID_HOME/platforms" -type f -name android.jar | sort -V | tail -n 1)"
+          test -x "$MIYORARE_AAPT2"
+          test -x "$MIYORARE_APKANALYZER"
+          test -f "$MIYORARE_ANDROID_JAR"
+          printf 'SDK paths: %s\n' "$MIYORARE_AAPT2" "$MIYORARE_APKANALYZER" "$MIYORARE_ANDROID_JAR"
+          "$MIYORARE_AAPT2" version
+          java -version
+          python3 - <<'PY'
+          import difflib, hashlib, json, os, pathlib, subprocess, sys, tempfile
+          sys.path.insert(0, '.github/scripts')
+          from sync_app_changelog import split_notes, android_string_xml
+          from release_continuity_gate import verify_localized_resources, analyzer_value
+          evidence = pathlib.Path('diagnostic-evidence').resolve()
+          evidence.mkdir()
+          def sha(data):
+              return hashlib.sha256(data).hexdigest()
+          notes = pathlib.Path('.github/release-notes.md').read_bytes()
+          approval = pathlib.Path('.github/release-highlights/approval.json').read_bytes()
+          assert sha(approval) == 'e45e1c17280b8f386b6617d1484bb56a9ceb962a52343c04828cd9ecb783f221'
+          assert sha(notes) == json.loads(approval)['notesSha256']
+          en, id_ = split_notes(notes.decode('utf-8'), '1.4.30')
+          aapt, analyzer, jar = [os.environ[k] for k in ('MIYORARE_AAPT2', 'MIYORARE_APKANALYZER', 'MIYORARE_ANDROID_JAR')]
+          package = 'org.noirero.miyorare'
+          failed = False
+          def reproduce(label, en, id_):
+              global failed
+              print(f'\nCASE {label}', flush=True)
+              with tempfile.TemporaryDirectory() as tmp:
+                  root = pathlib.Path(tmp)
+                  for locale, body in [('values', en), ('values-in', id_)]:
+                      p = root / 'res' / locale / 'changelog_current.xml'
+                      p.parent.mkdir(parents=True)
+                      p.write_bytes(android_string_xml(body))
+                      (evidence / f'{label}-{locale}.xml').write_bytes(p.read_bytes())
+                  manifest = root / 'AndroidManifest.xml'
+                  manifest.write_text('<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.noirero.miyorare"><application /></manifest>')
+                  compiled, apk = root / 'compiled.zip', root / 'synthetic.apk'
+                  subprocess.run([aapt,'compile','--dir',str(root/'res'),'-o',str(compiled)],check=True)
+                  subprocess.run([aapt,'link','-I',jar,'--manifest',str(manifest),'-o',str(apk),str(compiled)],check=True)
+                  configs = analyzer_value(analyzer, apk, 'resources','configs','--type','string','--package',package).splitlines()
+                  print('Configs:',repr(configs),flush=True)
+                  for config, expected in [('default',en), *((c,id_) for c in sorted(set(configs)&{'in','id'}))]:
+                      args = ['resources','value','--config',config,'--name','changelog_current_body','--type','string','--package',package]
+                      raw = subprocess.check_output([analyzer,*args,str(apk)])
+                      actual = analyzer_value(analyzer,apk,*args)
+                      prefix = evidence / f'{label}-{config}'
+                      prefix.with_suffix('.stdout').write_bytes(raw)
+                      prefix.with_suffix('.expected').write_bytes(expected.encode())
+                      prefix.with_suffix('.actual').write_bytes(actual.encode())
+                      print(f'{config}: expected chars={len(expected)} bytes={len(expected.encode())} sha256={sha(expected.encode())}; actual chars={len(actual)} bytes={len(actual.encode())} sha256={sha(actual.encode())}; equal={actual==expected}',flush=True)
+                      for op,i,j,k,l in [x for x in difflib.SequenceMatcher(None,expected,actual,autojunk=False).get_opcodes() if x[0]!='equal'][:12]:
+                          print(f'  {op} expected[{i}:{j}]={ascii(expected[i:j])[:240]} actual[{k}:{l}]={ascii(actual[k:l])[:240]}',flush=True)
+                      if actual != expected:
+                          print('expected context:',ascii(expected[max(0,i-30):i+30]),flush=True)
+                          print('actual context:',ascii(actual[max(0,k-30):k+30]),flush=True)
+                  dump = subprocess.run([aapt,'dump','resources',str(apk)],capture_output=True)
+                  (evidence / f'{label}-aapt2-dump.txt').write_bytes(dump.stdout+dump.stderr)
+                  try:
+                      verify_localized_resources(analyzer,apk,en,id_)
+                      print(f'{label}: original verifier PASS',flush=True)
+                  except ValueError as exc:
+                      failed = True
+                      print(f'{label}: original verifier FAIL: {exc}',flush=True)
+          reproduce('baseline','English "quoted" & <text>\nSecond line','Indonesia "kutipan" & <teks>\nBaris kedua')
+          reproduce('approved-v1430',en,id_)
+          sys.exit(1 if failed else 0)
+          PY
+      - name: Preserve resource readback evidence only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: diagnostic-v1430-resource-readback
+          path: diagnostic-evidence/
+          retention-days: 3
+          if-no-files-found: warn
