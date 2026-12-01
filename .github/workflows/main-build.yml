@@ -325,13 +325,15 @@ jobs:
         set -euo pipefail
         analyzer="$(find "$ANDROID_HOME/cmdline-tools" -type f -name apkanalyzer | sort -V | tail -n 1)"
         signer="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
+        aapt2="$(find "$ANDROID_HOME/build-tools" -type f -name aapt2 | sort -V | tail -n 1)"
         test -x "$analyzer"
         test -x "$signer"
+        test -x "$aapt2"
         python3 .github/scripts/release_continuity_gate.py verify \
           --source "$GITHUB_SHA" --version "$VERSION_NAME" --version-code "$VERSION_CODE" \
           --approval-sha256 "$APPROVAL_SHA256" --inventory build/stable-release-inventory.json \
           --stage build/release-continuity --evidence build/release-continuity-evidence.json \
-          --apkanalyzer "$analyzer" --apksigner "$signer" --apk release/*.apk
+          --apkanalyzer "$analyzer" --apksigner "$signer" --aapt2 "$aapt2" --apk release/*.apk
 
     - name: Upload release APK artifact
       uses: actions/upload-artifact@v4
