@@ -158,6 +158,15 @@ class ChapterPersistenceRegressionTest {
 	}
 
 	@Test
+	fun queuedTrackerSnapshotDoesNotRecreateRemovedTracker() = runBlocking {
+		assertQueuedTrackerUpdates(
+			workerChapterIds = listOf(10L, 11L, 12L),
+			expectedWorkerChapterIds = emptyList(),
+			removeTrackBeforeWorker = true,
+		)
+	}
+
+	@Test
 	fun chapterProgressDurabilityAcrossDatabaseReopen() {
 		org.koitharu.kotatsu.details.data.ChapterProgressRuntimeTest()
 			.lastPageForEachChapterSurvivesReopenAndCanMoveBackwards()
@@ -1872,6 +1881,7 @@ class ChapterPersistenceRegressionTest {
 	private suspend fun assertQueuedTrackerUpdates(
 		workerChapterIds: List<Long>,
 		expectedWorkerChapterIds: List<Long>,
+		removeTrackBeforeWorker: Boolean = false,
 	) {
 		val preferences = HashMap<String, SharedPreferences>()
 		val isolatedContext = object : ContextWrapper(context) {
@@ -1923,6 +1933,17 @@ class ChapterPersistenceRegressionTest {
 				assertEquals(listOf(11L), detailsUpdate.newChapters.map { it.id })
 				assertEquals(11L, repository.getTrackOrNull(manga)?.lastChapterId)
 				assertEquals(1, repository.getNewChaptersCount(manga.id))
+
+				if (removeTrackBeforeWorker) {
+					database.getTracksDao().delete(manga.id)
+					val workerUpdate = checkNewChapters(queued.copy(
+						manga = queued.manga.copy(chapters = chapters(workerChapterIds)),
+					))
+					assertTrue(workerUpdate is MangaUpdates.Failure)
+					assertNull(repository.getTrackOrNull(manga))
+					assertEquals(listOf("11"), database.getTrackLogsDao().findAllForManga(manga.id).map { it.chapterIds })
+					return
+				}
 
 				// Attach the source's chapter response to the queued manga to keep this test offline.
 				val workerUpdate = checkNewChapters(queued.copy(

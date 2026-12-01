@@ -1,8 +1,10 @@
 package org.koitharu.kotatsu.tracker.domain
 
 import androidx.room.Room
+import androidx.room.withTransaction
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -54,6 +56,55 @@ class FeedNotificationReadStateRuntimeTest {
 
 	private suspend fun unread(id: Long) = checkNotNull(db.getTrackLogsDao().findById(id)).isUnread
 	private suspend fun counter() = db.getTracksDao().findNewChapters(10L)
+
+	@Test fun trimRetainsNewestLogsAtProductionLimit() = runBlocking {
+		val dao = db.getTrackLogsDao()
+		dao.clear()
+		db.withTransaction {
+			for (id in 1000L until 2000L) {
+				dao.insert(TrackLogEntity(
+					id = id, mangaId = 10L, chapters = "Chapter $id",
+					chapterIds = id.toString(), createdAt = id / 5L, isUnread = id % 2L == 0L,
+				))
+			}
+		}
+		dao.trim(120)
+		val retained = dao.findAllForManga(10L)
+		assertEquals((1880L until 2000L).toList(), retained.map { it.id })
+		assertTrue(retained.all { it.isUnread == (it.id % 2L == 0L) })
+		assertEquals(4, counter())
+	}
+
+	@Test fun trimAndFeedOrderingUseTimestampThenId() = runBlocking {
+		val dao = db.getTrackLogsDao()
+		for (id in 103L..105L) {
+			dao.insert(TrackLogEntity(
+				id = id, mangaId = 10L, chapters = "Chapter $id",
+				chapterIds = id.toString(), createdAt = 200L, isUnread = true,
+			))
+		}
+		dao.insert(TrackLogEntity(
+			id = 106L, mangaId = 10L, chapters = "Older chapter",
+			chapterIds = "106", createdAt = 1L, isUnread = false,
+		))
+		assertEquals(
+			listOf(105L, 104L, 103L, 102L, 101L, 106L),
+			dao.observeAll(10, emptySet()).first().map { it.trackLog.id },
+		)
+		dao.trim(2)
+		assertEquals(listOf(104L, 105L), dao.findAllForManga(10L).map { it.id })
+		assertEquals(listOf(105L, 104L), dao.observeAll(10, emptySet()).first().map { it.trackLog.id })
+	}
+
+	@Test fun trimAtOrAboveCountPreservesLogsAndZeroClearsLogs() = runBlocking {
+		val dao = db.getTrackLogsDao()
+		dao.trim(3)
+		dao.trim(2)
+		assertEquals(listOf(101L, 102L), dao.findAllForManga(10L).map { it.id })
+		dao.trim(0)
+		assertTrue(dao.findAllForManga(10L).isEmpty())
+		assertEquals(4, counter())
+	}
 
 	@Test fun individualReadOnlyChangesTheChosenNotificationAndNeverAdvancesHistory() = runBlocking {
 		val h = db.updateFeedReadState(setOf(101L), read = true)
