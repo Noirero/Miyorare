@@ -233,6 +233,9 @@ jobs:
           echo "Manifest, logical packs, GitHub SHA-256 metadata, compatibility snapshot, release lock, and compatibility range validated."
         } >> "$GITHUB_STEP_SUMMARY"
 
+    - name: Resolve pinned Android SDK verifiers
+      run: bash .github/scripts/setup-sdk-verifiers.sh
+
     - name: Require stable release signing key
       env:
         KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
@@ -323,9 +326,9 @@ jobs:
         APPROVAL_SHA256: ${{ inputs.approval_sha256 }}
       run: |
         set -euo pipefail
-        analyzer="$(find "$ANDROID_HOME/cmdline-tools" -type f -name apkanalyzer | sort -V | tail -n 1)"
-        signer="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
-        aapt2="$(find "$ANDROID_HOME/build-tools" -type f -name aapt2 | sort -V | tail -n 1)"
+        analyzer="$MIYORARE_APKANALYZER"
+        signer="$MIYORARE_APKSIGNER"
+        aapt2="$MIYORARE_AAPT2"
         test -x "$analyzer"
         test -x "$signer"
         test -x "$aapt2"

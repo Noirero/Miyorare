@@ -68,13 +68,14 @@ jobs:
       - name: Test runtime-smoke path classifier
         run: python3 .github/scripts/test_runtime_smoke_paths.py
 
+      - name: Resolve pinned Android SDK verifiers
+        run: bash .github/scripts/setup-sdk-verifiers.sh
+
       - name: Verify Release Continuity packaging contract
         run: |
           set -euo pipefail
-          MIYORARE_AAPT2="$(find "$ANDROID_HOME/build-tools" -type f -name aapt2 | sort -V | tail -n 1)"
           test -x "$MIYORARE_AAPT2"
           export MIYORARE_AAPT2
-          MIYORARE_APKANALYZER="$(find "$ANDROID_HOME/cmdline-tools" -type f -name apkanalyzer | sort -V | tail -n 1)"
           MIYORARE_ANDROID_JAR="$(find "$ANDROID_HOME/platforms" -type f -name android.jar | sort -V | tail -n 1)"
           test -x "$MIYORARE_APKANALYZER"
           test -f "$MIYORARE_ANDROID_JAR"
