@@ -1,0 +1,52 @@
+name: Release Approval Source Evidence
+
+# Metadata-only owner request on one existing PR thread.
+# Available only after a separately authorized promotion to main.
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-approval-source-evidence
+  cancel-in-progress: false
+
+jobs:
+  export:
+    if: >-
+      github.repository == 'Noirero/Miyorare' &&
+      github.ref == 'refs/heads/main' &&
+      github.actor == github.repository_owner &&
+      github.event.comment.user.login == github.repository_owner &&
+      github.event.comment.author_association == 'OWNER' &&
+      github.event.issue.number == 1104 &&
+      github.event.issue.pull_request != null &&
+      startsWith(github.event.comment.body, '/release-prepare-source ')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout trusted exact workflow source
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ github.workflow_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Export public source and sealed official inventory
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/release_approval_evidence.py export \
+            --repo "$GITHUB_WORKSPACE" --output "$RUNNER_TEMP/release-source-evidence"
+
+      - name: Upload public source evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-source-evidence-${{ github.run_id }}
+          path: ${{ runner.temp }}/release-source-evidence/
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0

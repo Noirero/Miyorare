@@ -202,9 +202,7 @@ def main():
     require(len(sys.argv) > 1, "Provide unsigned artifact directories")
     require(adb("shell", "getprop", "ro.kernel.qemu").strip() == "1", "Disposable emulator required")
     require(adb("shell", "getprop", "ro.build.version.sdk").strip() == "36", "Android 16 required")
-    sdk = Path(os.environ["ANDROID_HOME"]) / "build-tools"
-    tools = sorted((p for p in sdk.iterdir() if p.is_dir()),
-                   key=lambda p: tuple(int(v) for v in re.findall(r"\d+", p.name)))[-1]
+    tools = Path(os.environ["MIYORARE_APKSIGNER"]).parent
     with tempfile.TemporaryDirectory(prefix="validation-smoke-") as tmp:
         tmp = Path(tmp)
         env = dict(os.environ, PROBE_PASSWORD=secrets.token_urlsafe(24))

@@ -260,6 +260,7 @@ class DiscoveryNavigationRuntimeTest {
 				val readinessStart = SystemClock.uptimeMillis()
 				var readinessState = "not_sampled"
 				var inputReady = false
+				var focusRecoveryAttempted = false
 				try {
 					compose.waitUntil(10_000) {
 						scenario.onActivity { activity ->
@@ -271,12 +272,28 @@ class DiscoveryNavigationRuntimeTest {
 							val visible = decor.isShown && bar?.isShown == true && bar.isLaidOut &&
 								bar.width > 0 && bar.height > 0
 							inputReady = focused && resumed && attached && visible
+							// One bounded recovery for the proven environment stall: WindowManager has already
+							// selected this window, but input focus was never delivered (resumed, attached and
+							// visible all true, focus false). Re-activating the task is the same action a user
+							// takes from Recents. It runs only here in readiness, never during the measured
+							// taps, and the gate still requires genuine system-delivered focus afterwards.
+							if (!inputReady && !focusRecoveryAttempted && !focused && resumed && attached && visible &&
+								SystemClock.uptimeMillis() - readinessStart >= 2_000) {
+								focusRecoveryAttempted = true
+								Log.i("DiscoveryFocusDiag", "route=$route focus_recovery_attempt $readinessState " +
+									"uptime_ms=${SystemClock.uptimeMillis()}")
+								runCatching {
+									activity.getSystemService(android.app.ActivityManager::class.java)
+										?.moveTaskToFront(activity.taskId, 0)
+								}.onFailure { Log.w("DiscoveryFocusDiag", "route=$route focus recovery unavailable", it) }
+							}
 							readinessState = "focus=$focused resumed=$resumed attached=$attached visible=$visible"
 						}
 						inputReady
 					}
 				} finally {
 					Log.i("MiyorareNavMatched", "$prefix input_ready=$inputReady $readinessState wait_ms=${SystemClock.uptimeMillis() - readinessStart}")
+					Log.i("DiscoveryFocusDiag", "route=$route focus_recovery attempted=$focusRecoveryAttempted input_ready=$inputReady $readinessState")
 					try {
 						// Preserve the original timeout/exception. Collect while ActivityScenario still owns the window.
 						if (!inputReady) runCatching {
