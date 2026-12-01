@@ -61,51 +61,10 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - name: Resolve pinned Android SDK verifiers
+        run: bash .github/scripts/setup-sdk-verifiers.sh
       - name: Verify certificate output compatibility using a disposable APK
-        run: |
-          set -euo pipefail
-          umask 077
-          tools="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
-          test -x "$tools/aapt2" && test -x "$tools/apksigner" && test -x "$tools/zipalign"
-          "$tools/apksigner" version
-          cat "$tools/source.properties"
-          tmp="$(mktemp -d "$RUNNER_TEMP/validation-probe.XXXXXX")"
-          trap 'rm -rf "$tmp"' EXIT
-          export PROBE_PASSWORD="$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')"
-          keytool -genkeypair -alias probe -keyalg RSA -keysize 3072 -validity 1 -dname "CN=Validation CI Probe" \
-            -storetype PKCS12 -keystore "$tmp/probe.p12" -storepass:env PROBE_PASSWORD -keypass:env PROBE_PASSWORD
-          keytool -exportcert -alias probe -keystore "$tmp/probe.p12" -storepass:env PROBE_PASSWORD > "$tmp/cert.der"
-          expected="$(sha256sum "$tmp/cert.der" | cut -d' ' -f1)"
-          cat > "$tmp/AndroidManifest.xml" <<'XML'
-          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.noirero.validation.probe" android:versionCode="1" android:versionName="1.0">
-            <uses-sdk android:minSdkVersion="23" android:targetSdkVersion="35"/>
-            <application android:hasCode="false" android:label="Validation Probe"/>
-          </manifest>
-          XML
-          "$tools/aapt2" link -I "$ANDROID_HOME/platforms/android-35/android.jar" --manifest "$tmp/AndroidManifest.xml" -o "$tmp/unsigned.apk"
-          "$tools/zipalign" -f -P 16 4 "$tmp/unsigned.apk" "$tmp/aligned.apk"
-          "$tools/apksigner" sign --ks "$tmp/probe.p12" --ks-key-alias probe --ks-pass env:PROBE_PASSWORD --key-pass env:PROBE_PASSWORD --out "$tmp/signed.apk" "$tmp/aligned.apk"
-          unset PROBE_PASSWORD
-          "$tools/zipalign" -c -P 16 4 "$tmp/signed.apk"
-          "$tools/apksigner" verify --verbose --print-certs "$tmp/signed.apk" | tee "$tmp/verify.txt"
-          python3 - "$tmp/verify.txt" "$expected" <<'PY'
-          import runpy
-          import sys
-          from pathlib import Path
-          verify = runpy.run_path(".github/scripts/validation-apk.py")["verify_signing_certificate"]
-          output = Path(sys.argv[1]).read_text()
-          expected = sys.argv[2]
-          print("Temporary certificate SHA-256:", expected)
-          assert verify(output, expected) == expected
-          wrong = "0" * 64 if expected != "0" * 64 else "1" * 64
-          try:
-              verify(output, wrong)
-          except ValueError:
-              print("Wrong certificate correctly rejected")
-          else:
-              raise AssertionError("Wrong certificate accepted")
-          print("PASS: actual apksigner signature and certificate output accepted by production verifier")
-          PY
+        run: bash .github/scripts/verify-sdk-signing-probe.sh
   fresh-install-contract:
     if: github.event_name == 'pull_request' && github.base_ref == 'main'
     runs-on: ubuntu-latest
@@ -138,6 +97,8 @@ jobs:
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6
         with:
           cache-read-only: true
+      - name: Resolve pinned Android SDK verifiers
+        run: bash trusted/.github/scripts/setup-sdk-verifiers.sh
       - name: Build exact historical Validation source without secrets
         env:
           EXPECTED: ${{ github.event.pull_request.head.sha }}
@@ -159,7 +120,7 @@ jobs:
           mapfile -t apks < <(find source/app/build/outputs/apk/debug -maxdepth 1 -type f -name '*.apk')
           test "${#apks[@]}" = 1
           cp "${apks[0]}" "$out/unsigned.apk"
-          python3 "$script" verify "${common[@]}" --directory "$out" --apk unsigned.apk --record-unsigned --apkanalyzer "$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer"
+          python3 "$script" verify "${common[@]}" --directory "$out" --apk unsigned.apk --record-unsigned --apkanalyzer "$MIYORARE_APKANALYZER"
       - name: Enable KVM
         run: sudo chmod 666 /dev/kvm
       - name: Fresh-install onboarding on Android 16
@@ -197,6 +158,10 @@ jobs:
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6
         with:
           cache-read-only: true
+      - name: Resolve pinned Android SDK verifiers
+        run: bash .github/scripts/setup-sdk-verifiers.sh
+      - name: Verify certificate output compatibility using a disposable APK
+        run: bash .github/scripts/verify-sdk-signing-probe.sh
       - name: Test and build the unsigned overlay (no signing secrets)
         env:
           EXPECTED: ${{ github.event.pull_request.head.sha }}
@@ -215,7 +180,7 @@ jobs:
           test "${#apks[@]}" = 1
           cp "${apks[0]}" "$out/unsigned.apk"
           python3 "$script" verify "${common[@]}" --directory "$out" --apk unsigned.apk --record-unsigned \
-            --apkanalyzer "$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer"
+            --apkanalyzer "$MIYORARE_APKANALYZER"
       - name: Upload contract evidence (not an installable APK)
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -283,6 +248,8 @@ jobs:
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6
         with:
           cache-read-only: true
+      - name: Resolve pinned Android SDK verifiers
+        run: bash trusted/.github/scripts/setup-sdk-verifiers.sh
       - name: Test trusted overlay contract
         run: python3 trusted/.github/scripts/validation-apk.py self-test
       - name: Build unsigned Validation APKs without secrets
@@ -292,7 +259,7 @@ jobs:
         run: |
           set -euo pipefail
           script="$GITHUB_WORKSPACE/trusted/.github/scripts/validation-apk.py"
-          analyzer="$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer"
+          analyzer="$MIYORARE_APKANALYZER"
           test -x "$analyzer"
           mkdir -p "$GITHUB_WORKSPACE/unsigned"
           build_one() {
@@ -375,6 +342,8 @@ jobs:
         with:
           name: validation-unsigned-${{ github.run_id }}-${{ github.run_attempt }}
           path: unsigned
+      - name: Resolve pinned Android SDK verifiers
+        run: bash trusted/.github/scripts/setup-sdk-verifiers.sh
       - name: Verify current candidate and unsigned APK identities
         env:
           GH_TOKEN: ${{ github.token }}
@@ -397,7 +366,7 @@ jobs:
           candidate_version="$(gh api "repos/$GITHUB_REPOSITORY/contents/app/build.gradle?ref=$EXPECTED" --jq .content | base64 --decode | python3 -c "import re,sys; v=re.findall(r\"(?m)^\\s*versionName = '([^']+)'$\", sys.stdin.read()); assert len(v)==1; print(v[0])")"
           if [[ "$PAIRED" == true ]]; then test "$BASELINE_VERSION" != "$candidate_version"; fi
           script="$GITHUB_WORKSPACE/trusted/.github/scripts/validation-apk.py"
-          analyzer="$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer"
+          analyzer="$MIYORARE_APKANALYZER"
           python3 "$script" self-test
           verify_slot() {
             local slot="$1" sha="$2" version="$3"
@@ -425,7 +394,7 @@ jobs:
           actual="$(keytool -exportcert -keystore "$keydir/validation.keystore" -alias "$VALIDATION_KEY_ALIAS" \
             -storepass:env VALIDATION_STORE_PASSWORD | sha256sum | cut -d' ' -f1)"
           test "$actual" = "${CERTIFICATE,,}"
-          tools="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
+          tools="$(dirname "$MIYORARE_APKSIGNER")"
           test -x "$tools/apksigner" && test -x "$tools/zipalign"
           sign_slot() {
             local slot="$1" sha="$2" label="$3" out="signed/$1"
@@ -442,8 +411,8 @@ jobs:
       - name: Verify final signed APKs without secrets
         run: |
           set -euo pipefail
-          tools="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
-          analyzer="$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer"
+          tools="$(dirname "$MIYORARE_APKSIGNER")"
+          analyzer="$MIYORARE_APKANALYZER"
           script="$GITHUB_WORKSPACE/trusted/.github/scripts/validation-apk.py"
           verify_signed() {
             local slot="$1" sha="$2" label="$3" out="signed/$1"
