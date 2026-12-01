@@ -178,24 +178,68 @@ def analyzer_value(analyzer: str, apk: Path, *args: str) -> str:
     return command(analyzer, *args, str(apk)).decode('utf-8').removesuffix('\n')
 
 
-def verify_localized_resources(analyzer: str, apk: Path, en: str, id_: str) -> None:
+def localized_dump_values(output: str) -> dict[str, str]:
+    """Read exact plain string values from AAPT2's indented resource dump."""
+    lines = output.removesuffix('\n').split('\n')
+    packages = [i for i, line in enumerate(lines)
+                if re.fullmatch(r'Package name=' + re.escape(PACKAGE) + r' id=[0-9a-fA-F]+', line)]
+    require(len(packages) == 1, 'Missing or ambiguous AAPT2 package')
+    package_start = packages[0]
+    package_end = next((i for i in range(package_start + 1, len(lines))
+                        if lines[i].startswith('Package ')), len(lines))
+    entries = [i for i in range(package_start + 1, package_end)
+               if re.fullmatch(r'    resource 0x[0-9a-fA-F]{8} string/changelog_current_body', lines[i])]
+    require(len(entries) == 1, 'Missing or ambiguous AAPT2 changelog resource')
+    start = entries[0]
+    end = next((i for i in range(start + 1, package_end)
+                if lines[i].startswith(('    resource ', '  type '))), package_end)
+    values: dict[str, str] = {}
+    config = None
+    parts: list[str] = []
+
+    def finish() -> None:
+        if config is not None:
+            require(parts[-1].endswith('"'), 'Malformed AAPT2 changelog value: ' + config)
+            parts[-1] = parts[-1][:-1]
+            values[config] = '\n'.join(parts)
+
+    for line in lines[start + 1:end]:
+        match = re.fullmatch(r'      \(([^()]*)\) "(.*)', line)
+        if match:
+            finish()
+            config = match[1] or 'default'
+            require(config not in values, 'Duplicate AAPT2 changelog configuration: ' + config)
+            parts = [match[2]]
+        else:
+            require(config is not None and (line == '' or (line.startswith('      ') and line != '      ')),
+                    'Malformed AAPT2 changelog continuation')
+            # Remove only AAPT2's presentation indentation, not string whitespace.
+            parts.append(line[6:] if line else '')
+    finish()
+    require(bool(values), 'Missing AAPT2 changelog values')
+    return values
+
+
+def verify_localized_resources(analyzer: str, aapt2: str, apk: Path, en: str, id_: str) -> None:
     configs = set(analyzer_value(analyzer, apk, 'resources', 'configs', '--type', 'string', '--package', PACKAGE).splitlines())
     require('default' in configs and bool(configs & {'in', 'id'}), 'Missing localized resource configuration')
-    for config, expected in [('default', en), *((c, id_) for c in sorted(configs & {'in', 'id'}))]:
+    expected_values = {'default': en, **{c: id_ for c in sorted(configs & {'in', 'id'})}}
+    # apkanalyzer's value command loses supplementary Unicode characters.
+    # Keep its independent config/name checks; read values from AAPT2 instead.
+    values = localized_dump_values(command(aapt2, 'dump', 'resources', str(apk)).decode('utf-8'))
+    require(set(values) == set(expected_values), 'Unexpected or missing AAPT2 changelog configurations')
+    for config, expected in expected_values.items():
         names = analyzer_value(analyzer, apk, 'resources', 'names', '--config', config,
                                '--type', 'string', '--package', PACKAGE).splitlines()
         require('changelog_current_body' in names, 'Missing localized changelog resource: ' + config)
-        actual = analyzer_value(analyzer, apk, 'resources', 'value', '--config', config,
-                                '--name', 'changelog_current_body', '--type', 'string', '--package', PACKAGE)
-        require(actual == expected, 'Packaged changelog mismatch: ' + config)
+        require(values[config] == expected, 'Packaged changelog mismatch: ' + config)
 
-
-def verify_apk(apk: Path, snapshot: dict[str, bytes], approval: dict, code: str, analyzer: str, signer: str) -> None:
+def verify_apk(apk: Path, snapshot: dict[str, bytes], approval: dict, code: str, analyzer: str, signer: str, aapt2: str) -> None:
     verify_catalog_assets(apk, snapshot)
     for key, expected in [('application-id', PACKAGE), ('version-name', approval['version']), ('version-code', code)]:
         require(analyzer_value(analyzer, apk, 'manifest', key) == expected, 'APK manifest mismatch: ' + key)
     en, id_ = split_notes(snapshot['stable-release-notes.md'].decode('utf-8'), approval['version'])
-    verify_localized_resources(analyzer, apk, en, id_)
+    verify_localized_resources(analyzer, aapt2, apk, en, id_)
     verify_cert = runpy.run_path(str(Path(__file__).with_name('validation-apk.py')))['verify_signing_certificate']
     verify_cert(command(signer, 'verify', '--verbose', '--print-certs', str(apk)).decode('utf-8'),
                 approval['signingCertificateSha256'])
@@ -219,6 +263,7 @@ def main() -> int:
     parser.add_argument('--evidence', type=Path)
     parser.add_argument('--apkanalyzer')
     parser.add_argument('--apksigner')
+    parser.add_argument('--aapt2')
     parser.add_argument('--apk', type=Path, nargs='*', default=[])
     args = parser.parse_args()
     snapshot, approval = resolve_snapshot(args.repo, args.source, args.version, args.approval_sha256,
@@ -238,9 +283,9 @@ def main() -> int:
                     'signingCertificateSha256': approval['signingCertificateSha256'],
                     'notesSha256': digest(snapshot['stable-release-notes.md']), 'apkSha256': apk_hashes(args.apk)}
         if args.mode == 'verify':
-            require(bool(args.apkanalyzer and args.apksigner), 'Missing Android artifact verification tools')
+            require(bool(args.apkanalyzer and args.apksigner and args.aapt2), 'Missing Android artifact verification tools')
             for apk in args.apk:
-                verify_apk(apk, snapshot, approval, args.version_code, args.apkanalyzer, args.apksigner)
+                verify_apk(apk, snapshot, approval, args.version_code, args.apkanalyzer, args.apksigner, args.aapt2)
             args.evidence.write_bytes(encode_json(evidence))
         else:
             require(parse_json(args.evidence.read_bytes()) == evidence, 'Verified APK or release evidence changed')
