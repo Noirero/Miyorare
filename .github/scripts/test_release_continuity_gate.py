@@ -7,9 +7,9 @@ import unittest
 from pathlib import Path
 
 from release_continuity import digest, encode_json
-from release_continuity_gate import official_inventory, resolve_snapshot, stage_snapshot, verify_stage, verify_localized_resources
+from release_continuity_gate import official_inventory, resolve_snapshot, stage_snapshot, verify_stage, verify_localized_resources, localized_dump_values
 from release_continuity_integrity import APPROVAL, NOTES, catalog_path, git_tree, source_fingerprint
-from sync_app_changelog import android_string_xml
+from sync_app_changelog import android_string_xml, split_notes
 from test_release_continuity import catalog, notes, CURRENT
 
 OLD = '9.0.11'
@@ -268,28 +268,87 @@ class GateTests(unittest.TestCase):
         self.assertEqual(self.resolve()[0]['stable-release-notes.md'], notes())
 
 
+class LocalizedDumpTests(unittest.TestCase):
+    HEADER = ('Binary APK\nPackage name=org.noirero.miyorare id=7f\n'
+              '  type string id=01 entryCount=1\n'
+              '    resource 0x7f010000 string/changelog_current_body\n')
+
+    def test_exact_values_and_boundaries(self):
+        raw = (self.HEADER + '      () "🚀 "quoted" & <text>\n\n      \t  second 🐞  "\n'
+               '      (in) "Indonesia ✨"\n'
+               '    resource 0x7f010001 string/other\n      () "unrelated"\n')
+        self.assertEqual(localized_dump_values(raw),
+                         {'default': '🚀 "quoted" & <text>\n\n\t  second 🐞  ', 'in': 'Indonesia ✨'})
+
+    def test_reject_missing_ambiguous_or_malformed_dump(self):
+        valid = self.HEADER + '      () "English"\n      (in) "Indonesia"\n'
+        for raw in (valid.replace('org.noirero.miyorare', 'other'),
+                    valid.replace('string/changelog_current_body', 'string/other'),
+                    valid + self.HEADER,
+                    valid + '      (in) "duplicate"\n',
+                    valid + '    resource 0x7f010001 string/changelog_current_body\n',
+                    valid.replace('English"', 'English'),
+                    valid.replace('English"', 'English"\nwrong indentation'),
+                    self.HEADER):
+            with self.subTest(raw=raw), self.assertRaises(ValueError):
+                localized_dump_values(raw)
+
+
 @unittest.skipUnless(all(os.environ.get(k) for k in ('MIYORARE_AAPT2', 'MIYORARE_APKANALYZER', 'MIYORARE_ANDROID_JAR')),
                      'Android SDK packaging tools not configured')
 class CompiledResourceTests(unittest.TestCase):
-    def test_compiled_bilingual_resource_readback(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            en = 'English "quoted" & <text>\nSecond line'
-            id_ = 'Indonesia "kutipan" & <teks>\nBaris kedua'
-            for locale, body in [('values', en), ('values-in', id_)]:
-                path = root / 'res' / locale / 'changelog_current.xml'
-                path.parent.mkdir(parents=True)
-                path.write_bytes(android_string_xml(body))
-            manifest = root / 'AndroidManifest.xml'
-            manifest.write_text('<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.noirero.miyorare"><application /></manifest>')
-            compiled, apk = root / 'compiled.zip', root / 'synthetic.apk'
-            subprocess.run([os.environ['MIYORARE_AAPT2'], 'compile', '--dir', str(root / 'res'), '-o', str(compiled)], check=True)
-            subprocess.run([os.environ['MIYORARE_AAPT2'], 'link', '-I', os.environ['MIYORARE_ANDROID_JAR'],
-                            '--manifest', str(manifest), '-o', str(apk), str(compiled)], check=True)
-            verify_localized_resources(os.environ['MIYORARE_APKANALYZER'], apk, en, id_)
-            with self.assertRaises(ValueError):
-                verify_localized_resources(os.environ['MIYORARE_APKANALYZER'], apk, en, 'wrong')
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.aapt2 = os.environ['MIYORARE_AAPT2']
+        self.analyzer = os.environ['MIYORARE_APKANALYZER']
 
+    def compile(self, en, id_, name='changelog_current_body'):
+        root = self.root
+        for locale, body in [('values', en), ('values-in', id_)]:
+            if body is None:
+                continue
+            path = root / 'res' / locale / 'changelog_current.xml'
+            path.parent.mkdir(parents=True)
+            path.write_bytes(android_string_xml(body).replace(b'changelog_current_body', name.encode()))
+        manifest = root / 'AndroidManifest.xml'
+        manifest.write_text('<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.noirero.miyorare"><application /></manifest>')
+        compiled, apk = root / 'compiled.zip', root / 'synthetic.apk'
+        subprocess.run([self.aapt2, 'compile', '--dir', str(root / 'res'), '-o', str(compiled)], check=True)
+        subprocess.run([self.aapt2, 'link', '-I', os.environ['MIYORARE_ANDROID_JAR'],
+                        '--manifest', str(manifest), '-o', str(apk), str(compiled)], check=True)
+        return apk
+
+    def verify(self, apk, en, id_):
+        verify_localized_resources(self.analyzer, self.aapt2, apk, en, id_)
+
+    def test_compiled_bilingual_resource_readback(self):
+        en = 'English "quoted" & <text>\n\n  Second line 🚀 ✨'
+        id_ = 'Indonesia "kutipan" & <teks>\nBaris kedua 🐞'
+        apk = self.compile(en, id_)
+        self.verify(apk, en, id_)
+        for wrong_en, wrong_id in [(en + ' ', id_), (en, 'wrong'), (en.replace('🚀', '\ufffd\ufffd'), id_)]:
+            with self.subTest(en=wrong_en, id=wrong_id), self.assertRaises(ValueError):
+                self.verify(apk, wrong_en, wrong_id)
+
+    def test_actual_approved_v1430_readback(self):
+        # Frozen reproduction from production run 46538330762, not a live release input.
+        raw = (Path(__file__).parent / 'fixtures' / 'release-notes-v1.4.30.md').read_bytes()
+        self.assertEqual(digest(raw), 'd032287bb35480aba6ef8afe1da8d7d36e7c3293fa63a8585fe2f329ca1bd7c2')
+        en, id_ = split_notes(raw.decode('utf-8'), '1.4.30')
+        apk = self.compile(en, id_)
+        self.verify(apk, en, id_)
+
+    def test_missing_locale_rejected(self):
+        apk = self.compile('English 🚀', None)
+        with self.assertRaises(ValueError):
+            self.verify(apk, 'English 🚀', 'Indonesia 🐞')
+
+    def test_missing_resource_rejected(self):
+        apk = self.compile('English 🚀', 'Indonesia 🐞', name='other_body')
+        with self.assertRaises(ValueError):
+            self.verify(apk, 'English 🚀', 'Indonesia 🐞')
 
 if __name__ == '__main__':
     unittest.main()
