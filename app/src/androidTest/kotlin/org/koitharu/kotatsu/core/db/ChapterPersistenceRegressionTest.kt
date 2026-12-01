@@ -2,6 +2,8 @@ package org.koitharu.kotatsu.core.db
 
 import android.os.SystemClock
 import android.content.Intent
+import android.content.ContextWrapper
+import android.content.SharedPreferences
 import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.mutableStateOf
@@ -66,15 +68,30 @@ import org.koitharu.kotatsu.local.domain.model.LocalManga
 import org.koitharu.kotatsu.core.nav.AppRouter
 import org.koitharu.kotatsu.core.nav.MangaIntent
 import org.koitharu.kotatsu.core.os.AppShortcutManager
+import org.koitharu.kotatsu.core.os.NetworkState
+import org.koitharu.kotatsu.favourites.data.FavouriteCategoryEntity
 import org.koitharu.kotatsu.favourites.data.FavouriteDownloadIndexEntity
+import org.koitharu.kotatsu.favourites.data.FavouriteEntity
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.favourites.domain.FavouriteDownloadOwnershipIndex
 import org.koitharu.kotatsu.core.parser.MangaDataRepository
 import org.koitharu.kotatsu.core.parser.MangaLinkResolver
+import org.koitharu.kotatsu.core.parser.MangaRepository
+import org.koitharu.kotatsu.core.parser.SourceHealthRepository
+import org.koitharu.kotatsu.details.domain.ProgressUpdateUseCase
+import org.koitharu.kotatsu.history.data.HistoryLocalObserver
+import org.koitharu.kotatsu.history.data.HistoryRepository
+import org.koitharu.kotatsu.local.data.LocalMangaRepository
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.download.domain.DownloadDestinationStore
 import org.koitharu.kotatsu.details.ui.pager.ChapterSortDirectionTestFixture
 import org.koitharu.kotatsu.details.ui.pager.ChapterSortMode
+import org.koitharu.kotatsu.tracker.data.TrackEntity
+import org.koitharu.kotatsu.tracker.domain.CheckNewChaptersUseCase
+import org.koitharu.kotatsu.tracker.domain.GetTracksUseCase
+import org.koitharu.kotatsu.tracker.domain.SmartUpdatePolicy
+import org.koitharu.kotatsu.tracker.domain.TrackingRepository
+import org.koitharu.kotatsu.tracker.domain.model.MangaUpdates
 import java.io.File
 import java.io.FileOutputStream
 import java.util.zip.ZipEntry
@@ -96,6 +113,10 @@ class ChapterPersistenceRegressionTest {
 	@get:Rule val hiltRule = HiltAndroidRule(this)
 	@javax.inject.Inject lateinit var imageLoaderProvider: Provider<coil3.ImageLoader>
 	@javax.inject.Inject lateinit var chapterSortFixture: Provider<ChapterSortDirectionTestFixture>
+	@javax.inject.Inject lateinit var trackerMangaFactory: Provider<MangaRepository.Factory>
+	@javax.inject.Inject lateinit var trackerLocalRepository: Provider<LocalMangaRepository>
+	@javax.inject.Inject lateinit var trackerHistoryObserver: Provider<HistoryLocalObserver>
+	@javax.inject.Inject lateinit var trackerNetworkState: Provider<NetworkState>
 
 	private val context = InstrumentationRegistry.getInstrumentation().targetContext
 
@@ -125,6 +146,16 @@ class ChapterPersistenceRegressionTest {
             org.koitharu.kotatsu.core.nav.ReaderIntent.EXTRA_HISTORY_RESUME, false,
         ))
     }
+
+	@Test
+	fun queuedTrackerSnapshotDoesNotRepublishAChapterAlreadyRecordedByDetails() = runBlocking {
+		assertQueuedTrackerUpdates(workerChapterIds = listOf(10L, 11L), expectedWorkerChapterIds = emptyList())
+	}
+
+	@Test
+	fun queuedTrackerSnapshotPublishesOnlyChaptersAddedAfterDetails() = runBlocking {
+		assertQueuedTrackerUpdates(workerChapterIds = listOf(10L, 11L, 12L), expectedWorkerChapterIds = listOf(12L))
+	}
 
 	@Test
 	fun chapterProgressDurabilityAcrossDatabaseReopen() {
@@ -1835,6 +1866,80 @@ class ChapterPersistenceRegressionTest {
 				collector.cancel()
 				emissions.close()
 			}
+		}
+	}
+
+	private suspend fun assertQueuedTrackerUpdates(
+		workerChapterIds: List<Long>,
+		expectedWorkerChapterIds: List<Long>,
+	) {
+		val preferences = HashMap<String, SharedPreferences>()
+		val isolatedContext = object : ContextWrapper(context) {
+			override fun getSharedPreferences(name: String, mode: Int): SharedPreferences =
+				preferences.getOrPut(name) { super.getSharedPreferences("tracker-snapshot-$name", mode) }
+		}
+		try {
+			Room.inMemoryDatabaseBuilder(context, MangaDatabase::class.java).build().use { database ->
+				val settings = AppSettings(isolatedContext)
+				check(PreferenceManager.getDefaultSharedPreferences(isolatedContext).edit()
+					.putBoolean(AppSettings.KEY_TRACKER_ENABLED, true)
+					.putStringSet(AppSettings.KEY_TRACK_SOURCES, setOf(AppSettings.TRACK_FAVOURITES))
+					.putStringSet(AppSettings.KEY_TRACKER_SMART_UPDATE, emptySet())
+					.commit())
+				val mangaData = createRepository(database)
+				val factory = trackerMangaFactory.get()
+				val local = trackerLocalRepository.get()
+				val progress = ProgressUpdateUseCase(factory, database, local, trackerNetworkState.get())
+				val repository = TrackingRepository(database, settings, progress)
+				val history = HistoryRepository(
+					database, settings, emptySet(), mangaData, trackerHistoryObserver.get(),
+					unusedProvider("CheckNewChaptersUseCase"),
+				)
+				val sourceHealth = SourceHealthRepository(isolatedContext)
+				val checkNewChapters = CheckNewChaptersUseCase(
+					repository, history, factory, local, settings, mangaData, sourceHealth,
+				)
+				val manga = remoteDetails()
+				val template = requireNotNull(manga.chapters).first()
+				fun chapters(ids: List<Long>) = ids.map { template.copy(id = it, branch = null) }
+				database.getMangaDao().upsert(manga.toEntity())
+				database.getFavouriteCategoriesDao().upsert(FavouriteCategoryEntity(
+					categoryId = 1, createdAt = 1L, sortKey = 0, title = "Tracker fixture", order = "NEWEST",
+					track = true, downloadNewChapters = false, isVisibleInLibrary = true, deletedAt = 0L,
+				))
+				database.getFavouritesDao().insert(FavouriteEntity(
+					mangaId = manga.id, categoryId = 1L, sortKey = 0, isPinned = false, createdAt = 1L, deletedAt = 0L,
+				))
+				database.getTracksDao().upsert(TrackEntity(
+					mangaId = manga.id, lastChapterId = 10L, newChapters = 0, lastCheckTime = 1L,
+					lastChapterDate = 1L, lastResult = TrackEntity.RESULT_NO_UPDATE, lastError = null,
+				))
+				val queued = GetTracksUseCase(repository, SmartUpdatePolicy(sourceHealth))(Int.MAX_VALUE).single()
+				assertEquals(10L, queued.lastChapterId)
+
+				// Details commits chapter 11 before the worker processes the already selected snapshot.
+				val detailsUpdate = checkNewChapters(manga.copy(chapters = chapters(listOf(10L, 11L)))) as MangaUpdates.Success
+				assertEquals(listOf(11L), detailsUpdate.newChapters.map { it.id })
+				assertEquals(11L, repository.getTrackOrNull(manga)?.lastChapterId)
+				assertEquals(1, repository.getNewChaptersCount(manga.id))
+
+				// Attach the source's chapter response to the queued manga to keep this test offline.
+				val workerUpdate = checkNewChapters(queued.copy(
+					manga = queued.manga.copy(chapters = chapters(workerChapterIds)),
+				)) as MangaUpdates.Success
+				val expectedEvents = listOf(11L) + expectedWorkerChapterIds
+				val logs = database.getTrackLogsDao().findAllForManga(manga.id)
+				assertEquals(
+					"Persisted Feed chapter IDs and chapter counter after the queued worker check",
+					expectedEvents.map { it.toString() } to expectedEvents.size,
+					logs.map { it.chapterIds } to repository.getNewChaptersCount(manga.id),
+				)
+				assertTrue(logs.all { it.isUnread })
+				assertEquals(expectedEvents.size, repository.observeUnreadUpdatesCount().first())
+				assertEquals(expectedWorkerChapterIds, workerUpdate.newChapters.map { it.id })
+			}
+		} finally {
+			preferences.values.forEach { it.edit().clear().commit() }
 		}
 	}
 
