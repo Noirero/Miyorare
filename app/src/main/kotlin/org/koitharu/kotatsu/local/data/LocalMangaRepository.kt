@@ -3,6 +3,7 @@ package org.koitharu.kotatsu.local.data
 import android.net.Uri
 import androidx.core.net.toFile
 import androidx.core.net.toUri
+import androidx.room.withTransaction
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
@@ -16,6 +17,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okio.FileSystem
 import okio.Path.Companion.toOkioPath
+import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.core.model.LocalMangaSource
 import org.koitharu.kotatsu.core.model.isLocal
 import org.koitharu.kotatsu.core.model.isNovelSource
@@ -84,6 +86,7 @@ class LocalMangaRepository @Inject constructor(
 	private val favouritesRepository: FavouritesRepository,
 	private val downloadDestinationStore: DownloadDestinationStore,
 	private val favouriteDownloadOwnershipIndex: FavouriteDownloadOwnershipIndex,
+	private val database: MangaDatabase,
 ) : MangaRepository {
 
 	@Volatile
@@ -137,7 +140,44 @@ class LocalMangaRepository @Inject constructor(
 		},
 	)
 
-	override suspend fun getList(offset: Int, order: SortOrder?, filter: MangaListFilter?): List<Manga> {
+	override suspend fun getList(offset: Int, order: SortOrder?, filter: MangaListFilter?): List<Manga> =
+		page(filteredLocalList(order, filter), offset)
+
+	/**
+	 * Normal global search must not turn an unscoped maintenance index into a visibility grant.
+	 * Keep physical identity until after the owner projection, and paginate only eligible items.
+	 * This does not change raw index/maintenance reads or the separate Smart Local collection.
+	 */
+	internal suspend fun getNormalSearchList(offset: Int, order: SortOrder?, filter: MangaListFilter?): List<Manga> =
+		withContext(Dispatchers.IO) {
+			val candidates = filteredLocalList(order, filter)
+			if (candidates.isEmpty()) return@withContext emptyList()
+			val canonicalIds = localMangaIndex.getCanonicalRemoteIds(candidates.map { it.manga.id })
+			val paths = candidates.associateWith { local ->
+				setOf(local.file.absoluteFile.normalize().path,
+					runCatching { local.file.canonicalPath }.getOrDefault(local.file.absoluteFile.normalize().path))
+			}
+			val eligible = database.withTransaction {
+				val privateDao = database.getPrivateFavouritesDao()
+				if (privateDao.isIsolationDisabled()) return@withTransaction candidates
+				val normalIds = database.getFavouritesDao().findMemberships().mapTo(HashSet()) { it.mangaId }
+				val privateOnly = privateDao.findAllActiveMangaIds().toSet() - normalIds
+				val owners = paths.values.flatten().distinct().chunked(500).flatMap {
+					database.getFavouriteDownloadIndexDao().findEntriesByPaths(it)
+				}.groupBy { it.path }
+				candidates.filter { local ->
+					val id = local.manga.id
+					val physicalOwners = paths.getValue(local).flatMap { owners[it].orEmpty() }
+					val normalOwner = physicalOwners.any { it.space == FavouriteSpace.NORMAL.dbValue }
+					val privateOwner = physicalOwners.any { it.space == FavouriteSpace.PRIVATE.dbValue }
+					id !in privateOnly && canonicalIds[id] !in privateOnly &&
+						physicalOwners.none { it.mangaId in privateOnly } && (!privateOwner || normalOwner)
+				}
+			}
+			page(eligible, offset)
+		}
+
+	private suspend fun filteredLocalList(order: SortOrder?, filter: MangaListFilter?): List<LocalManga> {
 		// A full Local list is the explicit filesystem-discovery boundary. After a scanner-version
 		// change, finish the one-time rebuild before exposing the first list instead of rendering a
 		// stale snapshot and patching it later. Favourites/Details use indexed lookup APIs and do not
@@ -159,6 +199,10 @@ class LocalMangaRepository @Inject constructor(
 				listQueryCache = LocalListQueryCache(sourceSnapshot, hideNsfw, order, filterKey, result)
 			}
 		}
+		return list
+	}
+
+	private fun page(list: List<LocalManga>, offset: Int): List<Manga> {
 		val start = offset.coerceAtLeast(0)
 		if (start >= list.size) return emptyList()
 		val end = minOf(start + LOCAL_PAGE_SIZE, list.size)
