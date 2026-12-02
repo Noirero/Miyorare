@@ -3,12 +3,14 @@ package org.koitharu.kotatsu.search.domain
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedFactory
 import dagger.assisted.AssistedInject
+import org.koitharu.kotatsu.core.model.LocalMangaSource
 import org.koitharu.kotatsu.core.model.isNsfw
 import org.koitharu.kotatsu.core.parser.MangaDataRepository
 import org.koitharu.kotatsu.core.parser.MangaRepository
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.util.ext.contains
 import org.koitharu.kotatsu.core.util.ext.printStackTraceDebug
+import org.koitharu.kotatsu.local.data.LocalMangaRepository
 import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.parsers.model.MangaListFilter
 import org.koitharu.kotatsu.parsers.model.MangaSource
@@ -25,20 +27,23 @@ class SearchV2Helper @AssistedInject constructor(
 	private val dataRepository: MangaDataRepository,
 	private val settings: AppSettings,
 	private val cache: SearchResultCache,
+	private val localRepository: LocalMangaRepository,
 ) {
 
 	suspend operator fun invoke(query: String, kind: SearchKind): SearchResults? {
 		if (settings.isNsfwContentDisabled && source.isNsfw()) {
 			return null
 		}
-		cache.get(source, query, kind)?.let { return it }
+		val isLocal = source == LocalMangaSource
+		if (!isLocal) cache.get(source, query, kind)?.let { return it }
 
 		val parsed = parseSearchQuery(query)
 		val effectiveKind = if (parsed.author != null) SearchKind.AUTHOR else kind
 		val repository = mangaRepositoryFactory.create(source)
 		val listFilter = repository.getFilter(parsed.text, effectiveKind) ?: return null
 		val sortOrder = repository.getSortOrder(effectiveKind)
-		val list = repository.getList(0, sortOrder, listFilter)
+		val list = if (isLocal) localRepository.getNormalSearchList(0, sortOrder, listFilter)
+		else repository.getList(0, sortOrder, listFilter)
 		if (list.isEmpty()) {
 			return null
 		}
@@ -49,7 +54,7 @@ class SearchV2Helper @AssistedInject constructor(
 			return null
 		}
 		return SearchResults(listFilter = listFilter, sortOrder = sortOrder, manga = result).also {
-			cache.put(source, query, kind, it)
+			if (!isLocal) cache.put(source, query, kind, it)
 		}
 	}
 
