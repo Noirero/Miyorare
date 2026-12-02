@@ -244,11 +244,26 @@ class LocalBackupRepository @Inject constructor(
 		progress?.emit(commonProgress)
 	}
 
+	// Keep the existing result and progress contract; diagnostics are operation-local.
+	class RestoreDiagnostics {
+		var unsupportedSections: Long = 0
+			internal set
+	}
+
 	suspend fun restoreBackup(
 		input: ZipInputStream,
 		sections: Set<BackupSection>,
 		progress: FlowCollector<Progress>?,
 		restorePrivateFavourites: Boolean = false,
+		itemProgress: (suspend (BackupSection, Int) -> Unit)? = null,
+	): CompositeResult = restoreBackup(input, sections, progress, restorePrivateFavourites, RestoreDiagnostics(), itemProgress)
+
+	suspend fun restoreBackup(
+		input: ZipInputStream,
+		sections: Set<BackupSection>,
+		progress: FlowCollector<Progress>?,
+		restorePrivateFavourites: Boolean = false,
+		diagnostics: RestoreDiagnostics,
 		itemProgress: (suspend (BackupSection, Int) -> Unit)? = null,
 	): CompositeResult {
 		require(BackupSection.FAVOURITES !in sections || BackupSection.CATEGORIES in sections) {
@@ -307,6 +322,7 @@ class LocalBackupRepository @Inject constructor(
 			}
 
 			val section = BackupSection.of(entry)
+			if (section == null && !entry.isDirectory) diagnostics.unsupportedSections++
 			if (section != null && section in sections) {
 				var sectionProcessed = 0
 				itemProgress?.invoke(section, sectionProcessed)

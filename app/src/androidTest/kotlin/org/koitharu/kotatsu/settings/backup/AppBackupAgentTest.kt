@@ -106,6 +106,29 @@ class AppBackupAgentTest {
 
 		val report = backupManager.restoreBackup(uri)
 		assertTrue(99 in report.missingTrackers)
+		assertEquals(1, report.restoredTrackingCount)
+		assertTrue(report.hasCompatibilityWarnings)
+		assertEquals(0L, report.unsupportedTopLevelFields)
+	}
+
+	@Test
+	fun restoreMihonFixture_countsUnknownFieldsOnceAndPreservesManga() = runTest {
+		val context = InstrumentationRegistry.getInstrumentation().targetContext
+		val file = File.createTempFile("mihon_unknown_", ".tachibk", context.cacheDir)
+		try {
+			val bytes = ProtoBuf.encodeToByteArray(MihonBackup.serializer(), createFixture(emptyList()))
+			file.outputStream().sink().gzip().buffer().use { sink ->
+				sink.write(bytes)
+				sink.write(byteArrayOf(80, 1, 82, 1, 42, 82, 0))
+			}
+			val report = backupManager.restoreBackup(Uri.fromFile(file))
+			assertEquals(3L, report.unsupportedTopLevelFields)
+			assertEquals(1, report.restoredMangaCount)
+			assertTrue(report.hasCompatibilityWarnings)
+			assertTrue(favouritesRepository.getAllManga().isNotEmpty())
+		} finally {
+			file.delete()
+		}
 	}
 
 	@Test

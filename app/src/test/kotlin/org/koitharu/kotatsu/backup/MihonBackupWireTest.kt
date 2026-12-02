@@ -44,6 +44,26 @@ class MihonBackupWireTest {
 	}
 
 	@Test
+	fun `scalar skips are counted once and length-delimited fields reach the consumer`() = runTest {
+		val bytes = byteArrayOf(80, 1, 81, 0, 0, 0, 0, 0, 0, 0, 0, 82, 1, 42, 85, 0, 0, 0, 0, 10, 0)
+		var scalarSkips = 0
+		val fields = mutableListOf<Int>()
+		MihonBackupWire.forEachMessage(bytes.inputStream(), onSkippedScalar = { scalarSkips++ }) { field, _ -> fields += field }
+		assertEquals(3, scalarSkips)
+		assertEquals(listOf(10, 1), fields)
+	}
+
+	@Test
+	fun `truncated scalar is not reported as a successful skip`() = runTest {
+		var scalarSkips = 0
+		val error = runCatching {
+			MihonBackupWire.forEachMessage(byteArrayOf(81, 0).inputStream(), onSkippedScalar = { scalarSkips++ }) { _, _ -> }
+		}.exceptionOrNull()
+		assertTrue(error is java.io.EOFException)
+		assertEquals(0, scalarSkips)
+	}
+
+	@Test
 	fun `wire walker processes fifty thousand manga messages incrementally`() = runTest {
 		val output = ByteArrayOutputStream()
 		repeat(50_000) { index ->

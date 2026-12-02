@@ -710,6 +710,30 @@ class LocalBackupIdentityTest {
 	}
 
 	@Test
+	fun nativeRestoreReportsUnknownSectionsWithoutFlaggingIntentionalExclusions() = runTest {
+		val bytes = ByteArrayOutputStream()
+		ZipOutputStream(bytes).use { output ->
+			for ((name, content) in listOf(
+				"foreign_section" to "[]",
+				"miyorare_metadata" to "{}",
+				"private_favourites" to "[]",
+				"history" to "[]",
+				"index" to "[]",
+			)) {
+				output.putNextEntry(ZipEntry(name))
+				output.write(content.toByteArray())
+				output.closeEntry()
+			}
+		}
+		val diagnostics = LocalBackupRepository.RestoreDiagnostics()
+		val result = ZipInputStream(bytes.toByteArray().inputStream()).use {
+			repository.restoreBackup(it, setOf(BackupSection.INDEX), null, diagnostics = diagnostics)
+		}
+		assertTrue(result.isAllSuccess)
+		assertEquals(1L, diagnostics.unsupportedSections)
+	}
+
+	@Test
 	fun malformedNativeBackupNeverReportsSuccess() = runTest {
 		val context = InstrumentationRegistry.getInstrumentation().targetContext
 		val file = File.createTempFile("local_backup_malformed_", ".zip", context.cacheDir)

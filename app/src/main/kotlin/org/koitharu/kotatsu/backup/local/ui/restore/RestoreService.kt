@@ -94,6 +94,7 @@ class RestoreService : BaseBackupRestoreService() {
 					}
 				}
 			}
+			val diagnostics = LocalBackupRepository.RestoreDiagnostics()
 			try {
 				val result = ZipInputStream(
 					BufferedInputStream(contentResolver.openInputStream(source) ?: throw FileNotFoundException(), 64 * 1024),
@@ -103,6 +104,7 @@ class RestoreService : BaseBackupRestoreService() {
 						sections = sections,
 						progress = progress,
 						restorePrivateFavourites = restorePrivateFavourites,
+						diagnostics = diagnostics,
 					) { section, processed ->
 						val detail = applicationContext.getString(
 							R.string.backup_operation_items_processed,
@@ -122,11 +124,16 @@ class RestoreService : BaseBackupRestoreService() {
 					}
 				}
 				progressUpdateJob.cancelAndJoin()
-				showResultNotification(source, result)
+				val warning = diagnostics.unsupportedSections.takeIf { it > 0 }?.let {
+					getString(R.string.restore_report_unsupported_sections, it)
+				}
+				showResultNotification(source, result, warning)
 				if (result.isAllSuccess) {
 					BackupOperationTracker.success(
 						BackupOperationTracker.Kind.LOCAL_RESTORE,
-						getFileDisplayName(source),
+						listOfNotNull(getFileDisplayName(source), warning?.let {
+							getString(R.string.restore_report_completed_with_warnings) + "\n" + it
+						}).joinToString("\n"),
 					)
 				} else {
 					val firstError = result.failures.firstOrNull()
@@ -134,7 +141,10 @@ class RestoreService : BaseBackupRestoreService() {
 						BackupOperationTracker.failed(
 							BackupOperationTracker.Kind.LOCAL_RESTORE,
 							firstError,
-							result.failures.joinToString("\n") { it.message.orEmpty() }.takeIf { it.isNotBlank() },
+							listOfNotNull(
+								result.failures.joinToString("\n") { it.message.orEmpty() }.takeIf { it.isNotBlank() },
+								warning,
+							).joinToString("\n"),
 						)
 					} else {
 						BackupOperationTracker.success(BackupOperationTracker.Kind.LOCAL_RESTORE)

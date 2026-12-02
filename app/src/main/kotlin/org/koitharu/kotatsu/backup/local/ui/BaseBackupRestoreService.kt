@@ -41,6 +41,7 @@ abstract class BaseBackupRestoreService : CoroutineIntentService() {
 	protected fun IntentJobContext.showResultNotification(
 		fileUri: Uri?,
 		result: CompositeResult,
+		restoreWarning: String? = null,
 	) {
 		if (!applicationContext.checkNotificationPermission(CHANNEL_ID)) {
 			return
@@ -56,7 +57,9 @@ abstract class BaseBackupRestoreService : CoroutineIntentService() {
 				if (isRestoreService) {
 					notification
 						.setContentTitle(getString(R.string.restoring_backup))
-						.setContentText(getString(R.string.data_restored_success))
+						.setContentText(restoreWarning?.let {
+							getString(R.string.restore_report_completed_with_warnings) + "\n" + it
+						} ?: getString(R.string.restore_report_completed))
 				} else {
 					notification
 						.setContentTitle(getString(R.string.backup_saved))
@@ -86,7 +89,7 @@ abstract class BaseBackupRestoreService : CoroutineIntentService() {
 			else -> {
 				notification
 					.setContentTitle(getString(R.string.restoring_backup))
-					.setContentText(getString(R.string.data_restored_with_errors))
+					.setContentText(listOfNotNull(getString(R.string.data_restored_with_errors), restoreWarning).joinToString("\n"))
 					.setSmallIcon(R.drawable.general_notification)
 			}
 		}

@@ -268,21 +268,13 @@ class BackupSettingsFragment : BaseComposeSettingsFragment(R.string.backup_resto
 					R.string.backup_operation_restoring,
 					Progress(0, 0),
 				)
-				// The target is handled inside MihonBackupManager's single Room transaction. A Private
-				// restore never stages or commits memberships/categories in the Normal workspace.
+				// Restore is batched. A Private restore never stages or commits memberships/categories
+				// in the Normal workspace.
 				restoreReport = backupManager.restoreBackup(uri, options, target)
 				val report = restoreReport
 				BackupOperationTracker.success(
 					BackupOperationTracker.Kind.MIHON_RESTORE,
-					report?.let {
-						buildString {
-						append(appContext.getString(R.string.backup_operation_restored_count, it.restoredMangaCount))
-						if (it.restoredSettingsCount > 0 || it.skippedSettingsCount > 0) {
-							append('\n')
-							append(appContext.getString(R.string.restore_report_app_settings, it.restoredSettingsCount, it.skippedSettingsCount))
-						}
-					}
-					},
+					report?.formatDetails(appContext),
 				)
 				report?.let {
 					val activeActivity = activity?.takeIf {
@@ -313,7 +305,7 @@ class BackupSettingsFragment : BaseComposeSettingsFragment(R.string.backup_resto
 			append(
 				getString(
 					when (state.outcome) {
-						BackupOperationTracker.Outcome.SUCCESS -> R.string.backup_operation_success_message
+						BackupOperationTracker.Outcome.SUCCESS -> if (state.kind.isRestore) R.string.restore_report_operation_completed else R.string.backup_operation_success_message
 						BackupOperationTracker.Outcome.CANCELLED -> R.string.backup_operation_cancelled_message
 						BackupOperationTracker.Outcome.FAILED -> R.string.backup_operation_failed_message
 					},
@@ -365,11 +357,7 @@ class BackupSettingsFragment : BaseComposeSettingsFragment(R.string.backup_resto
 		if (!ctx.checkNotificationPermission(RESTORE_CHANNEL_ID)) return
 
 		val details = buildString {
-			append(ctx.getString(R.string.restore_report_restored_simple, report.restoredMangaCount))
-			if (report.restoredSettingsCount > 0 || report.skippedSettingsCount > 0) {
-				append('\n')
-				append(ctx.getString(R.string.restore_report_app_settings, report.restoredSettingsCount, report.skippedSettingsCount))
-			}
+			append(report.formatDetails(ctx))
 			if (report.missingSources.isNotEmpty()) {
 				append('\n')
 				append(report.missingSources.joinToString())
@@ -377,7 +365,7 @@ class BackupSettingsFragment : BaseComposeSettingsFragment(R.string.backup_resto
 		}
 		val notification = NotificationCompat.Builder(ctx, RESTORE_CHANNEL_ID)
 			.setSmallIcon(R.drawable.general_notification)
-			.setContentTitle(ctx.getString(R.string.data_restored_success))
+			.setContentTitle(ctx.getString(if (report.hasCompatibilityWarnings) R.string.restore_report_completed_with_warnings else R.string.restore_report_completed))
 			.setContentText(details)
 			.setStyle(NotificationCompat.BigTextStyle().bigText(details))
 			.setAutoCancel(true)
