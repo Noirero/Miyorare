@@ -19,8 +19,6 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.koitharu.kotatsu.backup.MihonBackupManager
-import org.koitharu.kotatsu.backup.RestoreWriteState
-import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.backup.model.MihonBackup
 import org.koitharu.kotatsu.backup.model.MihonBackupCategory
 import org.koitharu.kotatsu.backup.model.MihonBackupChapter
@@ -108,90 +106,6 @@ class AppBackupAgentTest {
 
 		val report = backupManager.restoreBackup(uri)
 		assertTrue(99 in report.missingTrackers)
-		assertEquals(1, report.restoredTrackingCount)
-		assertTrue(report.hasCompatibilityWarnings)
-		assertEquals(0L, report.unsupportedTopLevelFields)
-	}
-
-	@Test
-	fun restoreMihonFixture_countsUnknownFieldsOnceAndPreservesManga() = runTest {
-		val context = InstrumentationRegistry.getInstrumentation().targetContext
-		val file = File.createTempFile("mihon_unknown_", ".tachibk", context.cacheDir)
-		try {
-			val bytes = ProtoBuf.encodeToByteArray(MihonBackup.serializer(), createFixture(emptyList()))
-			file.outputStream().sink().gzip().buffer().use { sink ->
-				sink.write(bytes)
-				sink.write(byteArrayOf(80, 1, 82, 1, 42, 82, 0))
-			}
-			val report = backupManager.restoreBackup(Uri.fromFile(file))
-			assertEquals(3L, report.unsupportedTopLevelFields)
-			assertEquals(1, report.restoredMangaCount)
-			assertTrue(report.hasCompatibilityWarnings)
-			assertTrue(favouritesRepository.getAllManga().isNotEmpty())
-		} finally {
-			file.delete()
-		}
-	}
-
-	@Test
-	fun restoreMihonFixture_reportsOptionalDecodeFailuresOnlyWhenSelected() = runTest {
-		val context = InstrumentationRegistry.getInstrumentation().targetContext
-		val file = File.createTempFile("mihon_optional_", ".tachibk", context.cacheDir)
-		try {
-			file.outputStream().sink().gzip().buffer().use { sink ->
-				sink.write(ProtoBuf.encodeToByteArray(MihonBackup.serializer(), createFixture(emptyList())))
-				// Empty required-field messages for app prefs (104), source prefs (105), and repos (106).
-				sink.write(byteArrayOf(0xc2.toByte(), 6, 0, 0xca.toByte(), 6, 0, 0xd2.toByte(), 6, 0))
-			}
-			val report = backupManager.restoreBackup(Uri.fromFile(file))
-			assertEquals(1, report.undecodedAppPreferences)
-			assertEquals(1, report.undecodedSourcePreferences)
-			assertEquals(1, report.undecodedExtensionRepos)
-			assertEquals(1, report.restoredMangaCount)
-			assertEquals(0L, report.unsupportedTopLevelFields)
-			val unselected = backupManager.restoreBackup(Uri.fromFile(file), MihonBackupManager.Options(
-				appSettings = false, sourceSettings = false, extensionRepoSettings = false,
-			))
-			assertEquals(0, unselected.undecodedAppPreferences)
-			assertEquals(0, unselected.undecodedSourcePreferences)
-			assertEquals(0, unselected.undecodedExtensionRepos)
-			assertEquals(0L, unselected.unsupportedTopLevelFields)
-		} finally {
-			file.delete()
-		}
-	}
-
-	@Test
-	fun restoreMihonFixture_writeEvidenceSeparatesMalformedScanFromCommittedRestore() = runTest {
-		val context = InstrumentationRegistry.getInstrumentation().targetContext
-		val file = File.createTempFile("mihon_malformed_", ".tachibk", context.cacheDir)
-		try {
-			file.writeBytes(byteArrayOf(10, 4, 1))
-			val invalidState = RestoreWriteState()
-			val failure = runCatching { backupManager.restoreBackup(Uri.fromFile(file), writeState = invalidState) }
-			assertTrue(failure.isFailure)
-			assertNull(invalidState.interruptionMessageRes)
-			val validState = RestoreWriteState()
-			backupManager.restoreBackup(writeFixture(createFixture(emptyList())), writeState = validState)
-			assertEquals(R.string.restore_report_partial_committed, validState.interruptionMessageRes)
-		} finally {
-			file.delete()
-		}
-	}
-
-	@Test
-	fun restoreReportFormattingUsesCountsInsteadOfForeignPayloads() {
-		val context = InstrumentationRegistry.getInstrumentation().targetContext
-		val clean = MihonBackupManager.RestoreReport(1, 0, emptyList(), emptyList())
-		assertTrue(!clean.hasCompatibilityWarnings)
-		val sourceSentinel = "PRIVATE_SOURCE_SENTINEL"
-		val report = clean.copy(missingSources = listOf(sourceSentinel), missingTrackers = listOf(99),
-			unsupportedTopLevelFields = 2, undecodedSourcePreferences = 1)
-		assertTrue(report.hasCompatibilityWarnings)
-		val details = report.formatDetails(context)
-		assertTrue(!details.contains(sourceSentinel))
-		assertTrue(details.contains(context.getString(R.string.restore_report_unsupported_fields, 2L)))
-		assertTrue(details.contains(context.getString(R.string.restore_report_tracking_counts, 0, 1)))
 	}
 
 	@Test
