@@ -4,6 +4,10 @@
     <!-- Debug builds keep installer capability for local APK/update testing. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
+    <!-- Debug builds grant the task re-activation used by the Discovery matched-test
+         focus recovery (ActivityManager.moveTaskToFront requires REORDER_TASKS). -->
+    <uses-permission android:name="android.permission.REORDER_TASKS" />
+
     <application>
         <activity
             android:name="org.koitharu.kotatsu.tsuki.GlobalValidationActivity"
