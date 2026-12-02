@@ -34,4 +34,6 @@
     <string name="restore_report_optional_decode_counts">Data opsional tidak dapat dibaca: preferensi aplikasi %1$d, preferensi sumber %2$d, repositori ekstensi %3$d</string>
     <string name="restore_report_nested_limit">Laporan ini tidak mencakup semua field bersarang yang tidak didukung.</string>
     <string name="restore_report_unsupported_sections">Bagian cadangan tidak dikenali: %1$d</string>
+    <string name="restore_report_partial_committed">Sebagian perubahan database telah disimpan sebelum proses berakhir.</string>
+    <string name="restore_report_partial_possible">Sebagian data mungkin telah dipulihkan sebelum proses berakhir.</string>
 </resources>

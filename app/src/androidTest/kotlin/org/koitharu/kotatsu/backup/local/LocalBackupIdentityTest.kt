@@ -734,6 +734,37 @@ class LocalBackupIdentityTest {
 	}
 
 	@Test
+	fun nativeLateFailureRetainsCommittedCategoriesAndReportsUncertainty() = runTest {
+		val category = FavouriteCategoryEntity(
+			categoryId = 0,
+			createdAt = 1234L,
+			sortKey = 0,
+			title = "Late failure fixture",
+			order = "ALPHABETIC",
+			track = false,
+			downloadNewChapters = false,
+			isVisibleInLibrary = true,
+			deletedAt = 0,
+			space = FavouriteSpace.NORMAL.dbValue,
+		)
+		database.getFavouriteCategoriesDao().insert(category)
+		val bytes = ByteArrayOutputStream()
+		ZipOutputStream(bytes).use { repository.createBackup(it, null) }
+		database.clearAllTables()
+		val diagnostics = LocalBackupRepository.RestoreDiagnostics()
+		val failure = runCatching {
+			ZipInputStream(bytes.toByteArray().inputStream()).use {
+				repository.restoreBackup(it, setOf(BackupSection.CATEGORIES), null, diagnostics = diagnostics) { section, processed ->
+					if (section == BackupSection.CATEGORIES && processed > 0) error("Synthetic late failure")
+				}
+			}
+		}
+		assertTrue(failure.isFailure)
+		assertTrue(database.getFavouriteCategoriesDao().findAll().any { it.title == category.title })
+		assertEquals(org.koitharu.kotatsu.R.string.restore_report_partial_possible, diagnostics.writeState.interruptionMessageRes)
+	}
+
+	@Test
 	fun malformedNativeBackupNeverReportsSuccess() = runTest {
 		val context = InstrumentationRegistry.getInstrumentation().targetContext
 		val file = File.createTempFile("local_backup_malformed_", ".zip", context.cacheDir)

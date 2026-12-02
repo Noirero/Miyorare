@@ -34,4 +34,6 @@
     <string name="restore_report_optional_decode_counts">Optional records not decoded: app preferences %1$d, source preferences %2$d, extension repositories %3$d</string>
     <string name="restore_report_nested_limit">This report does not account for all unsupported nested fields.</string>
     <string name="restore_report_unsupported_sections">Unrecognized backup sections: %1$d</string>
+    <string name="restore_report_partial_committed">Some database changes were committed before the operation ended.</string>
+    <string name="restore_report_partial_possible">Some data may have been restored before the operation ended.</string>
 </resources>

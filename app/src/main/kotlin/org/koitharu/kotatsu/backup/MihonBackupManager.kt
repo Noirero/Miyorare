@@ -207,6 +207,7 @@ class MihonBackupManager @Inject constructor(
     missingSources: List<String>,
     missingTrackers: List<Int>,
     private val scan: BackupScan,
+    val writeState: RestoreWriteState,
   ) {
     val missingSources = missingSources.toMutableSet()
     val missingTrackers = missingTrackers.toMutableSet()
@@ -381,17 +382,20 @@ class MihonBackupManager @Inject constructor(
     uri: Uri,
     options: Options = Options(),
     target: MihonRestoreTarget = MihonRestoreTarget.NORMAL,
+    writeState: RestoreWriteState = RestoreWriteState(),
   ): RestoreReport {
     return withContext(Dispatchers.IO) {
       val scan = scanBackup(uri, options)
       runCatching { mihonExtensionManager.ensureReady() }
-      val accumulator = buildDiagnostics(scan, options)
+      val accumulator = buildDiagnostics(scan, options, writeState)
 
       if (options.libraryEntries) {
+        writeState.markWriteAttempt()
         val categoryResolver = CategoryResolver(scan.categories, accumulator, target)
         db.withTransaction {
           categoryResolver.prepare(scan.categoryMemberships)
         }
+        if (accumulator.categoryTypes.isNotEmpty()) writeState.markDatabaseCommitted()
         restoreMangaStream(
           uri = uri,
           scan = scan,
@@ -407,14 +411,19 @@ class MihonBackupManager @Inject constructor(
 
       if (options.appSettings) {
         val plan = ExternalPreferenceImportPolicy.plan(scan.preferences)
-        if (plan.values.isNotEmpty()) settings.upsertAll(plan.values)
+        if (plan.values.isNotEmpty()) {
+          writeState.markWriteAttempt()
+          settings.upsertAll(plan.values)
+        }
         accumulator.restoredSettingsCount = plan.values.size
         accumulator.skippedSettingsCount = plan.skippedCount + scan.undecodedAppPreferences
       }
       if (options.sourceSettings) {
+        if (scan.sourcePreferences.isNotEmpty()) writeState.markWriteAttempt()
         restoreSourcePreferences(scan.sourcePreferences, accumulator)
       }
       if (options.extensionRepoSettings) {
+        writeState.markWriteAttempt()
         restoreExtensionRepo(scan.extensionRepos)
       }
       applyRestoredUiState(accumulator)
@@ -431,7 +440,11 @@ class MihonBackupManager @Inject constructor(
     }
   }
 
-  private fun buildDiagnostics(scan: BackupScan, options: Options): RestoreAccumulator {
+  private fun buildDiagnostics(
+    scan: BackupScan,
+    options: Options,
+    writeState: RestoreWriteState = RestoreWriteState(),
+  ): RestoreAccumulator {
     val sourceTitles = scan.sources.associate { it.sourceId to it.name }
     val missingSources = if (options.libraryEntries) {
       scan.sourceIds.asSequence()
@@ -451,6 +464,7 @@ class MihonBackupManager @Inject constructor(
       missingSources = missingSources,
       missingTrackers = missingTrackers,
       scan = scan,
+      writeState = writeState,
     )
   }
 
@@ -906,6 +920,8 @@ class MihonBackupManager @Inject constructor(
       }
     }
 
+    // The Room transaction has returned successfully, even if the following UI-state write fails.
+    if (pending.isNotEmpty()) accumulator.writeState.markDatabaseCommitted()
     applyBatchUiState(overridesToApply, notesToApply)
     accumulator.restoredTrackingCount += restoredTracking
     accumulator.restoredMangaCount += pending.size

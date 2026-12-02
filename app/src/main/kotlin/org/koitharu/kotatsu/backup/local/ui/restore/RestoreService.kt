@@ -20,6 +20,7 @@ import org.koitharu.kotatsu.backup.BackupOperationTracker
 import org.koitharu.kotatsu.backup.local.data.LocalBackupRepository
 import org.koitharu.kotatsu.backup.local.domain.BackupSection
 import org.koitharu.kotatsu.backup.local.ui.BaseBackupRestoreService
+import org.koitharu.kotatsu.backup.local.ui.RestoreFailureWithDetails
 import org.koitharu.kotatsu.core.nav.AppRouter
 import org.koitharu.kotatsu.core.util.ext.checkNotificationPermission
 import org.koitharu.kotatsu.core.util.ext.powerManager
@@ -127,7 +128,11 @@ class RestoreService : BaseBackupRestoreService() {
 				val warning = diagnostics.unsupportedSections.takeIf { it > 0 }?.let {
 					getString(R.string.restore_report_unsupported_sections, it)
 				}
-				showResultNotification(source, result, warning)
+				val failureDetails = if (!result.isAllSuccess) {
+					if (!result.isAllFailed) getString(R.string.data_restored_with_errors)
+					else diagnostics.writeState.interruptionMessageRes?.let { getString(it) }
+				} else null
+				showResultNotification(source, result, warning, failureDetails)
 				if (result.isAllSuccess) {
 					BackupOperationTracker.success(
 						BackupOperationTracker.Kind.LOCAL_RESTORE,
@@ -144,6 +149,7 @@ class RestoreService : BaseBackupRestoreService() {
 							listOfNotNull(
 								result.failures.joinToString("\n") { it.message.orEmpty() }.takeIf { it.isNotBlank() },
 								warning,
+								failureDetails,
 							).joinToString("\n"),
 						)
 					} else {
@@ -151,15 +157,20 @@ class RestoreService : BaseBackupRestoreService() {
 					}
 				}
 			} catch (e: CancellationException) {
-				progressUpdateJob.cancelAndJoin()
+				progressUpdateJob.cancel()
 				BackupOperationTracker.cancelled(
 					BackupOperationTracker.Kind.LOCAL_RESTORE,
-					applicationContext.getString(R.string.backup_operation_cancelled_by_user),
+					listOfNotNull(
+						getString(R.string.backup_operation_cancelled_by_user),
+						diagnostics.writeState.interruptionMessageRes?.let { getString(it) },
+					).joinToString("\n"),
 				)
 				throw e
 			} catch (e: Throwable) {
 				progressUpdateJob.cancelAndJoin()
-				BackupOperationTracker.failed(BackupOperationTracker.Kind.LOCAL_RESTORE, e)
+				val details = diagnostics.writeState.interruptionMessageRes?.let { getString(it) }
+				BackupOperationTracker.failed(BackupOperationTracker.Kind.LOCAL_RESTORE, e, details)
+				if (details != null) throw RestoreFailureWithDetails(e, details)
 				throw e
 			}
 			// Private-only restore is a native Miyorare operation and never needs source migration.

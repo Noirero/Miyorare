@@ -19,6 +19,9 @@ import org.koitharu.kotatsu.core.util.ext.getDisplayMessage
 import org.koitharu.kotatsu.core.util.ext.printStackTraceDebug
 import androidx.appcompat.R as appcompatR
 
+// Carries only a localized, payload-free message across the service's error callback.
+internal class RestoreFailureWithDetails(val original: Throwable, val restoreDetails: String) : Exception(original)
+
 abstract class BaseBackupRestoreService : CoroutineIntentService() {
 
 	protected abstract val notificationTag: String
@@ -34,14 +37,17 @@ abstract class BaseBackupRestoreService : CoroutineIntentService() {
 	}
 
 	override fun IntentJobContext.onError(error: Throwable) {
-		BackupOperationTracker.failCurrent(error)
-		showResultNotification(null, CompositeResult.failure(error))
+		val restoreFailure = error as? RestoreFailureWithDetails
+		val original = restoreFailure?.original ?: error
+		BackupOperationTracker.failCurrent(original, restoreFailure?.restoreDetails)
+		showResultNotification(null, CompositeResult.failure(original), restoreFailureDetails = restoreFailure?.restoreDetails)
 	}
 
 	protected fun IntentJobContext.showResultNotification(
 		fileUri: Uri?,
 		result: CompositeResult,
 		restoreWarning: String? = null,
+		restoreFailureDetails: String? = null,
 	) {
 		if (!applicationContext.checkNotificationPermission(CHANNEL_ID)) {
 			return
@@ -70,13 +76,19 @@ abstract class BaseBackupRestoreService : CoroutineIntentService() {
 			}
 
 			result.isAllFailed || !isRestoreService -> {
-				val title = getString(if (isRestoreService) R.string.data_not_restored else R.string.error_occurred)
-				val message = result.failures.joinToString("\n") {
-					it.getDisplayMessage(applicationContext.resources)
-				}
+				val title = getString(when {
+					isRestoreService && restoreFailureDetails != null -> R.string.backup_operation_failed_title
+					isRestoreService -> R.string.data_not_restored
+					else -> R.string.error_occurred
+				})
+				val message = listOfNotNull(
+					restoreFailureDetails,
+					restoreWarning,
+					result.failures.joinToString("\n") { it.getDisplayMessage(applicationContext.resources) },
+				).joinToString("\n")
 				notification
 					.setContentTitle(title)
-					.setContentText(if (isRestoreService) getString(R.string.data_not_restored_text) else message)
+					.setContentText(if (isRestoreService) restoreFailureDetails ?: getString(R.string.data_not_restored_text) else message)
 					.setStyle(
 						NotificationCompat.BigTextStyle()
 							.bigText(message)
@@ -92,6 +104,10 @@ abstract class BaseBackupRestoreService : CoroutineIntentService() {
 					.setContentText(listOfNotNull(getString(R.string.data_restored_with_errors), restoreWarning).joinToString("\n"))
 					.setSmallIcon(R.drawable.general_notification)
 			}
+		}
+		if (isRestoreService && !result.isAllFailed && restoreWarning != null) {
+			val summary = if (result.isAllSuccess) R.string.restore_report_completed_with_warnings else R.string.data_restored_with_errors
+			notification.setStyle(NotificationCompat.BigTextStyle().bigText(getString(summary) + "\n" + restoreWarning))
 		}
 		notification.setContentIntent(
 			PendingIntentCompat.getActivity(
