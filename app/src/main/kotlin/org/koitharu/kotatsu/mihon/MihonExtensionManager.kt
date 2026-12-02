@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import dagger.hilt.android.qualifiers.ApplicationContext
 import eu.kanade.tachiyomi.source.CatalogueSource
 import eu.kanade.tachiyomi.source.Source
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -172,13 +173,32 @@ internal fun createMihonExtensionFacade(
 	errorThrowable = { it.exception },
 	onBeforePublish = { processed ->
 		// Use every successful catalogue observation, including duplicate IDs hidden by the live map.
+		val unclassifiedIds = HashSet<Long>()
 		val observations = processed.successful.flatMap { extension ->
-			extension.catalogueSources.map { source ->
-				source.id to MihonMangaSource(source, extension.pkgName).isNovel
+			extension.catalogueSources.mapNotNull { source ->
+				val id = source.id
+				// A plugin can fail when exposing its classification. Do not turn that failure into
+				// Manga evidence or make the metadata recording step reject the whole scan.
+				val isNovel = try {
+					MihonMangaSource(source, extension.pkgName).isNovel
+				} catch (e: CancellationException) {
+					throw e
+				} catch (_: Exception) {
+					null
+				} catch (_: LinkageError) {
+					null
+				}
+				if (isNovel == null) {
+					unclassifiedIds += id
+					null
+				} else id to isNovel
 			}
 		}
 		// Processing uses the same catalogue order and last source per ID as the wrapped source map.
-		identity.prepare(observations, observations.toMap(), persistNovelIds)
+		identity.prepare(observations, observations.toMap(), unclassifiedIds, persistNovelIds)
+		if (unclassifiedIds.isNotEmpty()) {
+			android.util.Log.w("MihonExtensionManager", "Content classification unavailable for ${unclassifiedIds.size} source IDs")
+		}
 	},
 	onAfterPublish = {
 		val conflicts = identity.publish()
