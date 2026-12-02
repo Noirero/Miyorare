@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import org.koitharu.kotatsu.extensions.install.ExtensionUpdateDiagnostics
 import org.koitharu.kotatsu.extensions.runtime.ExternalExtensionManagerFacade
 import org.koitharu.kotatsu.mihon.model.MihonLoadResult
 import org.koitharu.kotatsu.mihon.model.MihonMangaSource
@@ -107,9 +108,11 @@ class MihonExtensionManager @Inject constructor(
 	}
 
 	suspend fun loadExtensions() {
-		refreshMutex.withLock {
-			facade.loadExtensions()
-			rememberNovelSources()
+		ExtensionUpdateDiagnostics.measure(ExtensionUpdateDiagnostics.Metric.MIHON_REQUEST) {
+			refreshMutex.withLock {
+				facade.loadExtensions()
+				rememberNovelSources()
+			}
 		}
 	}
 

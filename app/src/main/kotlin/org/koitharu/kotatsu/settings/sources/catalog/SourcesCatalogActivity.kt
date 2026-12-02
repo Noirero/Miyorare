@@ -64,6 +64,7 @@ import org.koitharu.kotatsu.core.util.ext.toLocale
 import org.koitharu.kotatsu.databinding.ActivitySourcesCatalogBinding
 import org.koitharu.kotatsu.extensions.install.ExtensionInstallerMethod
 import org.koitharu.kotatsu.extensions.install.ExtensionInstallerPreferences
+import org.koitharu.kotatsu.extensions.install.ExtensionUpdateDiagnostics
 import org.koitharu.kotatsu.extensions.install.ExtensionUpdateWorker
 import org.koitharu.kotatsu.extensions.install.SHIZUKU_PACKAGE_NAME
 import org.koitharu.kotatsu.extensions.install.ShizukuExtensionInstaller
@@ -146,6 +147,7 @@ class SourcesCatalogActivity : BaseActivity<ActivitySourcesCatalogBinding>(),
 	private var pendingReplacementDownloadId: Long? = null
 	private var awaitingUpdateAllRequests = false
 	private var updateBatch: UpdateBatchState? = null
+	private var bulkDiagnostic: ExtensionUpdateDiagnostics.Session? = null
 	private var pendingShizukuReadyAction: (() -> Unit)? = null
 	private var pendingShizukuCancelAction: (() -> Unit)? = null
 	private lateinit var pagesAdapter: SourcesCatalogPagesAdapter
@@ -195,6 +197,7 @@ class SourcesCatalogActivity : BaseActivity<ActivitySourcesCatalogBinding>(),
 			if (isRemoved && pending != null) {
 				downloadRequestsById[replacementDownloadId] = pending.copy(systemRemovalCompleted = true)
 				pendingDownloadedInstalls.addFirst(replacementDownloadId)
+				sampleDiagnosticQueues()
 			} else {
 				viewModel.clearExtensionInProgress(pending?.packageName)
 				removeDownloadedApk(pending?.fileName)
@@ -312,7 +315,9 @@ class SourcesCatalogActivity : BaseActivity<ActivitySourcesCatalogBinding>(),
 			invalidateOptionsMenu()
 		}
 		viewModel.content.observe(this) { page ->
-			pagesAdapter.submitContent(page.pageId, page.items)
+			ExtensionUpdateDiagnostics.measure(ExtensionUpdateDiagnostics.Metric.CATALOG_SUBMIT) {
+				pagesAdapter.submitContent(page.pageId, page.items)
+			}
 		}
 		viewModel.hasUpdates.observe(this) { hasUpdates ->
 			if (hasUpdates && installerPreferences.hasUserSelection && settings.isAutoUpdateExtensionsEnabled) {
@@ -359,6 +364,10 @@ class SourcesCatalogActivity : BaseActivity<ActivitySourcesCatalogBinding>(),
 			}
 		}
 		viewModel.onShowMessage.observeEvent(this) { msg ->
+			if (awaitingUpdateAllRequests) {
+				ExtensionUpdateDiagnostics.end(bulkDiagnostic, ExtensionUpdateDiagnostics.EndReason.NO_REQUESTS)
+				bulkDiagnostic = null
+			}
 			awaitingUpdateAllRequests = false
 			Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
 		}
@@ -454,6 +463,8 @@ class SourcesCatalogActivity : BaseActivity<ActivitySourcesCatalogBinding>(),
 	}
 
 	override fun onDestroy() {
+		ExtensionUpdateDiagnostics.end(bulkDiagnostic, ExtensionUpdateDiagnostics.EndReason.ACTIVITY_DESTROYED)
+		bulkDiagnostic = null
 		runCatching { Shizuku.removeRequestPermissionResultListener(shizukuPermissionListener) }
 		super.onDestroy()
 	}
@@ -597,6 +608,7 @@ class SourcesCatalogActivity : BaseActivity<ActivitySourcesCatalogBinding>(),
 	private fun onUpdateAllRequested() {
 		ensureInstallerMethodReady(
 			onReady = {
+				bulkDiagnostic = ExtensionUpdateDiagnostics.begin(installerPreferences.method)
 				awaitingUpdateAllRequests = true
 				viewModel.updateAllExtensions()
 			},
@@ -869,6 +881,7 @@ class SourcesCatalogActivity : BaseActivity<ActivitySourcesCatalogBinding>(),
 			(activeInstallerPackage == request.packageName && activeInstallerMode == request.mode)
 		if (alreadyQueued) return
 		pendingInstallQueue += request
+		sampleDiagnosticQueues()
 		viewModel.setExtensionInProgress(request.packageName, true)
 		processInstallQueue()
 	}
@@ -915,6 +928,7 @@ class SourcesCatalogActivity : BaseActivity<ActivitySourcesCatalogBinding>(),
 	}
 
 	private fun downloadAndInstallExtension(requestModel: SourcesCatalogViewModel.InstallRequest) {
+		sampleDiagnosticQueues()
 		if (requestModel.isNovelPlugin) {
 			installNovelPlugin(requestModel)
 			return
@@ -931,9 +945,20 @@ class SourcesCatalogActivity : BaseActivity<ActivitySourcesCatalogBinding>(),
 		if (updateBatch?.pendingPackages?.contains(requestModel.packageName) != true) {
 			Toast.makeText(this, R.string.download_started, Toast.LENGTH_SHORT).show()
 		}
-		lifecycleScope.launch {
+		val diagnostic = bulkDiagnostic?.takeIf { it === ExtensionUpdateDiagnostics.current() }
+		diagnostic?.downloads?.scheduled()
+		val downloadJob = lifecycleScope.launch {
 			val result = runCatching {
-				withContext(Dispatchers.IO) { downloadApk(requestModel.url, fileName) }
+				withContext(Dispatchers.IO) {
+					diagnostic?.downloads?.started()
+					try {
+						ExtensionUpdateDiagnostics.measure(ExtensionUpdateDiagnostics.Metric.DOWNLOAD, diagnostic) {
+							downloadApk(requestModel.url, fileName)
+						}
+					} finally {
+						diagnostic?.downloads?.finished()
+					}
+				}
 			}
 			if (cancelledDownloadIds.remove(downloadId)) {
 				removeDownloadedApk(fileName)
@@ -941,6 +966,7 @@ class SourcesCatalogActivity : BaseActivity<ActivitySourcesCatalogBinding>(),
 			}
 			if (result.isSuccess) {
 				pendingDownloadedInstalls += downloadId
+				sampleDiagnosticQueues()
 				processDownloadedInstallerQueue()
 			} else {
 				val pending = downloadRequestsById.remove(downloadId)
@@ -948,6 +974,9 @@ class SourcesCatalogActivity : BaseActivity<ActivitySourcesCatalogBinding>(),
 				pending?.packageName?.let { recordBatchResult(it, false) }
 				Toast.makeText(this@SourcesCatalogActivity, R.string.extension_download_failed, Toast.LENGTH_LONG).show()
 			}
+		}
+		if (diagnostic != null) {
+			downloadJob.invokeOnCompletion { diagnostic.downloads.completed() }
 		}
 		processInstallQueue()
 	}
@@ -1007,15 +1036,21 @@ class SourcesCatalogActivity : BaseActivity<ActivitySourcesCatalogBinding>(),
 	private fun installDownloadedApk(downloadId: Long) {
 		val pendingDownload = downloadRequestsById.remove(downloadId)
 		val apkFile = getDownloadedApkFile(pendingDownload?.fileName)
-		val archive = apkFile?.let(::getArchivePackageInfo)
+		val archive = apkFile?.let { file ->
+			ExtensionUpdateDiagnostics.measure(ExtensionUpdateDiagnostics.Metric.APK_ARCHIVE) {
+				getArchivePackageInfo(file)
+			}
+		}
 		if (
 			pendingDownload == null ||
 			apkFile == null ||
 			!apkFile.isFile ||
 			archive == null ||
 			archive.packageName != pendingDownload.packageName ||
-			!MihonExtensionLoader.isPackageAnExtensionStatic(archive) ||
-			MihonExtensionLoader.getSignatures(archive).isEmpty()
+			ExtensionUpdateDiagnostics.measure(ExtensionUpdateDiagnostics.Metric.APK_VALIDATION) {
+				!MihonExtensionLoader.isPackageAnExtensionStatic(archive) ||
+				MihonExtensionLoader.getSignatures(archive).isEmpty()
+			}
 		) {
 			viewModel.clearExtensionInProgress(pendingDownload?.packageName)
 			removeDownloadedApk(pendingDownload?.fileName)
@@ -1040,13 +1075,15 @@ class SourcesCatalogActivity : BaseActivity<ActivitySourcesCatalogBinding>(),
 			activeInstallerDownloadId = downloadId
 			isInstallerActive = true
 			lifecycleScope.launch {
-				val success = MihonExtensionLoader.installPrivateExtensionFile(
-					this@SourcesCatalogActivity,
-					apkFile,
-					replaceExistingProvider = pendingDownload.isProviderReplacement &&
-						pendingDownload.mode == ExtensionInstallMode.SANDBOX,
-					expectedPackageName = expectedPackage,
-				)
+				val success = ExtensionUpdateDiagnostics.measure(ExtensionUpdateDiagnostics.Metric.PRIVATE_INSTALL) {
+					MihonExtensionLoader.installPrivateExtensionFile(
+						this@SourcesCatalogActivity,
+						apkFile,
+						replaceExistingProvider = pendingDownload.isProviderReplacement &&
+							pendingDownload.mode == ExtensionInstallMode.SANDBOX,
+						expectedPackageName = expectedPackage,
+					)
+				}
 				if (!success) {
 					Toast.makeText(
 						this@SourcesCatalogActivity,
@@ -1076,6 +1113,7 @@ class SourcesCatalogActivity : BaseActivity<ActivitySourcesCatalogBinding>(),
 			if (shizukuInstaller.currentStatus() != ShizukuInstallerStatus.READY) {
 				downloadRequestsById[downloadId] = pendingDownload
 				pendingDownloadedInstalls.addFirst(downloadId)
+				sampleDiagnosticQueues()
 				isInstallerQueuePaused = true
 				showShizukuNotReadyDialog(
 					onReady = {
@@ -1107,6 +1145,7 @@ class SourcesCatalogActivity : BaseActivity<ActivitySourcesCatalogBinding>(),
 						isInstallerActive = false
 						downloadRequestsById[downloadId] = pendingDownload
 						pendingDownloadedInstalls.addFirst(downloadId)
+						sampleDiagnosticQueues()
 						activeInstallerPackage = null
 						activeInstallerFileName = null
 						activeInstallerDownloadId = 0L
@@ -1150,6 +1189,7 @@ class SourcesCatalogActivity : BaseActivity<ActivitySourcesCatalogBinding>(),
 	private fun installDownloadedApkWithSystem(downloadId: Long) {
 		if (!canInstallPackages()) {
 			pendingDownloadedInstalls.addFirst(downloadId)
+			sampleDiagnosticQueues()
 			requestInstallPackagesPermission()
 			return
 		}
@@ -1176,6 +1216,7 @@ class SourcesCatalogActivity : BaseActivity<ActivitySourcesCatalogBinding>(),
 			isInstallerActive = false
 			pendingDownload?.let { downloadRequestsById[downloadId] = it }
 			pendingDownloadedInstalls.addFirst(downloadId)
+			sampleDiagnosticQueues()
 			activeInstallerPackage = null
 			activeInstallerFileName = null
 			activeInstallerDownloadId = 0L
@@ -1284,7 +1325,9 @@ class SourcesCatalogActivity : BaseActivity<ActivitySourcesCatalogBinding>(),
 		if (isCurrentInstaller) isInstallerActive = false
 		viewModel.clearExtensionInProgress(packageName)
 		if (installSucceeded && packageName != null && activeInstallerStoreId != null && activeInstallerMode != null) {
-			storeManager.setOwner(activeInstallerMode!!, packageName, activeInstallerStoreId!!)
+			ExtensionUpdateDiagnostics.measure(ExtensionUpdateDiagnostics.Metric.OWNER_WRITE) {
+				storeManager.setOwner(activeInstallerMode!!, packageName, activeInstallerStoreId!!)
+			}
 		}
 		if (installSucceeded && packageName != null && !wasBatch) {
 			viewModel.notifyExtensionInstalled(packageName)
@@ -1304,13 +1347,17 @@ class SourcesCatalogActivity : BaseActivity<ActivitySourcesCatalogBinding>(),
 	private fun beginUpdateBatch(requests: List<SourcesCatalogViewModel.InstallRequest>) {
 		val packages = requests.mapTo(LinkedHashSet()) { it.packageName }
 		updateBatch = UpdateBatchState(pendingPackages = packages)
+		bulkDiagnostic?.setBatchSize(packages.size)
+		sampleDiagnosticQueues()
 	}
 
 	private fun recordBatchResult(packageName: String, success: Boolean) {
 		val batch = updateBatch ?: return
 		if (!batch.pendingPackages.remove(packageName)) return
 		if (success) batch.successCount++ else batch.failureCount++
+		bulkDiagnostic?.recordResult(batch.successCount, batch.failureCount)
 		if (batch.pendingPackages.isNotEmpty()) return
+		bulkDiagnostic?.batchFinished()
 		updateBatch = null
 		val message = if (batch.failureCount == 0) {
 			getString(R.string.extension_update_all_success, batch.successCount)
@@ -1333,6 +1380,7 @@ class SourcesCatalogActivity : BaseActivity<ActivitySourcesCatalogBinding>(),
 		}
 		downloadRequestsById.clear()
 		pendingDownloadedInstalls.clear()
+		sampleDiagnosticQueues()
 		isInstallerQueuePaused = false
 		for (packageName in packages) {
 			viewModel.clearExtensionInProgress(packageName)
@@ -1348,8 +1396,13 @@ class SourcesCatalogActivity : BaseActivity<ActivitySourcesCatalogBinding>(),
 		if (isInstallerActive || isInstallerQueuePaused) return
 		while (!isInstallerActive && !isInstallerQueuePaused) {
 			val downloadId = pendingDownloadedInstalls.removeFirstOrNull() ?: break
+			sampleDiagnosticQueues()
 			installDownloadedApk(downloadId)
 		}
+	}
+
+	private fun sampleDiagnosticQueues() {
+		bulkDiagnostic?.observeQueues(pendingInstallQueue.size, pendingDownloadedInstalls.size)
 	}
 
 	private fun canInstallPackages(): Boolean {
