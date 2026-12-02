@@ -9,6 +9,7 @@ internal data class MihonNovelIdentitySnapshot(
 	val knownNovelIds: Set<Long> = emptySet(),
 	val conflictingIds: Set<Long> = emptySet(),
 	val liveConflictTypes: Map<Long, Boolean> = emptyMap(),
+	val unclassifiedIds: Set<Long> = emptySet(),
 )
 
 internal class MihonNovelIdentityRegistry(initialIds: Set<Long> = emptySet()) {
@@ -32,6 +33,7 @@ internal class MihonNovelIdentityRegistry(initialIds: Set<Long> = emptySet()) {
 	fun prepare(
 		observations: List<Pair<Long, Boolean>>,
 		liveTypes: Map<Long, Boolean>,
+		unclassifiedIds: Set<Long> = emptySet(),
 		persist: (Set<Long>) -> Unit,
 	) {
 		val novelIds = observations.filter { it.second }.mapTo(HashSet()) { it.first }
@@ -42,10 +44,12 @@ internal class MihonNovelIdentityRegistry(initialIds: Set<Long> = emptySet()) {
 			(novelIds intersect observedMangaIds)
 		// Do not invent historical identity for an ambiguous ID. Existing live precedence is
 		// unchanged; the conflict remains visible for an explicit disposition.
-		val known = prepared.knownNovelIds + (novelIds - conflicts)
+		val known = prepared.knownNovelIds + (novelIds - conflicts - unclassifiedIds)
 		if (known != prepared.knownNovelIds) persist(known)
 		observedMangaIds += mangaIds
-		prepared = MihonNovelIdentitySnapshot(known, conflicts, liveTypes.filterKeys { it in conflicts })
+		prepared = MihonNovelIdentitySnapshot(
+			known, conflicts, liveTypes.filterKeys { it in conflicts && it !in unclassifiedIds }, unclassifiedIds.toSet(),
+		)
 	}
 
 	/** Emit the identity change only after the runtime has installed the matching source maps. */
