@@ -389,6 +389,8 @@ class ExternalExtensionManagerRuntime<ResultT, SuccessT, ErrorT, SourceT, Wrappe
 
 	suspend fun loadExtensions(
 		loadResults: suspend (Context) -> List<ResultT>,
+		onBeforePublish: (ProcessedExternalExtensions<SuccessT, ErrorT, SourceT, WrappedSourceT>) -> Unit = {},
+		onAfterPublish: () -> Unit = {},
 		processResults: (List<ResultT>) -> ProcessedExternalExtensions<SuccessT, ErrorT, SourceT, WrappedSourceT>,
 	) {
 		// Package-added/replaced broadcasts can arrive together. StateFlow is not a lock; use an
@@ -407,10 +409,13 @@ class ExternalExtensionManagerRuntime<ResultT, SuccessT, ErrorT, SourceT, Wrappe
 			val newWrappedSourceCache = LinkedHashMap<Long, WrappedSourceT>(processed.wrappedSourceById.size)
 			newSourceCache.putAll(processed.sourceById)
 			newWrappedSourceCache.putAll(processed.wrappedSourceById)
+			// Keep metadata recording and its publication within the same scan lock as the source maps.
+			onBeforePublish(processed)
 			sourceCache = newSourceCache
 			wrappedSourceCache = newWrappedSourceCache
 			_installedExtensions.value = processed.successful
 			_failedExtensions.value = processed.failed
+			onAfterPublish()
 			_isReady.value = true
 		} finally {
 			_isLoading.value = false
@@ -451,6 +456,8 @@ class ExternalExtensionManagerFacade<ResultT, SuccessT, ErrorT, SourceT, Catalog
 	private val errorPackageName: (ErrorT) -> String,
 	private val errorMessage: (ErrorT) -> String,
 	private val errorThrowable: (ErrorT) -> Throwable? = { null },
+	private val onBeforePublish: (ProcessedExternalExtensions<SuccessT, ErrorT, SourceT, WrappedSourceT>) -> Unit = {},
+	private val onAfterPublish: () -> Unit = {},
 ) {
 	private val runtime = ExternalExtensionManagerRuntime<ResultT, SuccessT, ErrorT, SourceT, WrappedSourceT>(context, scope)
 
@@ -464,7 +471,7 @@ class ExternalExtensionManagerFacade<ResultT, SuccessT, ErrorT, SourceT, Catalog
 	}
 
 	suspend fun loadExtensions() {
-		runtime.loadExtensions(loadResults) { results ->
+		runtime.loadExtensions(loadResults, onBeforePublish, onAfterPublish) { results ->
 			processExternalExtensionResults(
 				results = results,
 				successOf = successOf,
