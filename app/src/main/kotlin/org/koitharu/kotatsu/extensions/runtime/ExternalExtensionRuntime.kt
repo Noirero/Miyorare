@@ -413,9 +413,9 @@ class ExternalExtensionManagerRuntime<ResultT, SuccessT, ErrorT, SourceT, Wrappe
 			onBeforePublish(processed)
 			sourceCache = newSourceCache
 			wrappedSourceCache = newWrappedSourceCache
-			onAfterPublish()
 			_installedExtensions.value = processed.successful
 			_failedExtensions.value = processed.failed
+			onAfterPublish()
 			_isReady.value = true
 		} finally {
 			_isLoading.value = false
