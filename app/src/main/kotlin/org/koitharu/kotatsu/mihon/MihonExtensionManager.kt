@@ -177,7 +177,8 @@ internal fun createMihonExtensionFacade(
 				source.id to MihonMangaSource(source, extension.pkgName).isNovel
 			}
 		}
-		identity.prepare(observations, processed.wrappedSourceById.mapValues { it.value.isNovel }, persistNovelIds)
+		// Processing uses the same catalogue order and last source per ID as the wrapped source map.
+		identity.prepare(observations, observations.toMap(), persistNovelIds)
 	},
 	onAfterPublish = {
 		val conflicts = identity.publish()
