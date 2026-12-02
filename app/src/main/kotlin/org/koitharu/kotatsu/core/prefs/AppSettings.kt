@@ -766,17 +766,13 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 	}
 
 	/**
-	 * Ids of installed novel (text) extension sources, remembered from the last extension scan.
+	 * Historical ids of successfully observed novel (text) extension sources.
 	 * Loading extensions needs a classloader pass, so right after launch a novel already in the
 	 * library would otherwise look like a manga source and open in the image reader.
 	 */
 	var novelSourceIds: Set<Long>
-		get() = prefs.getStringSet(KEY_NOVEL_SOURCE_IDS, emptySet())
-			.orEmpty()
-			.mapNotNullToSet { it.toLongOrNull() }
-		set(value) = prefs.edit {
-			putStringSet(KEY_NOVEL_SOURCE_IDS, value.mapToSet { it.toString() })
-		}
+		get() = readNovelSourceIds(prefs)
+		set(value) = writeNovelSourceIds(prefs, value)
 
 	var isGlobalSearchNovelScope: Boolean
 		get() = prefs.getBoolean(KEY_GLOBAL_SEARCH_NOVEL_SCOPE, false)
@@ -1665,6 +1661,13 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		const val KEY_EXHENTAI_FULL_TITLE = "exhentai_full_title"
 		const val KEY_MANGA_LIST_BADGES = "manga_list_badges"
 		const val KEY_NOVEL_SOURCE_IDS = "novel_source_ids"
+
+		internal fun readNovelSourceIds(prefs: SharedPreferences): Set<Long> =
+			prefs.getStringSet(KEY_NOVEL_SOURCE_IDS, emptySet()).orEmpty().mapNotNullToSet { it.toLongOrNull() }
+
+		internal fun writeNovelSourceIds(prefs: SharedPreferences, value: Set<Long>) = prefs.edit {
+			putStringSet(KEY_NOVEL_SOURCE_IDS, value.mapToSet { it.toString() })
+		}
 		const val KEY_GLOBAL_SEARCH_NOVEL_SCOPE = "global_search_novel_scope"
 		const val KEY_SEARCH_PINNED_ONLY = "search_pinned_only"
 		const val KEY_SEARCH_LOCAL_ONLY = "search_local_only"
