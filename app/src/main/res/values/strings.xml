@@ -141,6 +141,8 @@
     <string name="updates">Updates</string>
     <string name="updates_available">Updates available</string>
     <string name="text_feed_holder_primary">Nothing new to read</string>
+    <string name="feed_unread_empty">No unread notifications</string>
+    <string name="feed_unread_empty_hint">Turn off the Unread filter to see all notifications.</string>
     <string name="text_feed_holder">New chapters of what you are reading are shown here</string>
     <string name="search_results">Search results</string>
     <string name="new_version_s">New version: %s</string>
