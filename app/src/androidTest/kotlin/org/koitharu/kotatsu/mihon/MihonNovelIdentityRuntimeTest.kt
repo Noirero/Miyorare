@@ -93,6 +93,24 @@ class MihonNovelIdentityRuntimeTest {
 			withContext(dispatcher) { facade.loadExtensions() }
 			assertTrue(facade.getWrappedSourceById(101L)!!.isNovel)
 			assertEquals(setOf(100L, 101L, 102L), identity.state.value.knownNovelIds)
+
+			// The loader succeeded but the extension cannot expose its type. This is not Manga evidence.
+			val unavailable = object : CatalogueSource {
+				override val id = 102L
+				override val name = "Fixture"
+				override val lang = "id"
+				override val isNovelSource: Boolean get() = throw AbstractMethodError("synthetic ABI failure")
+			}
+			results.set(listOf(novel(104L, "en"), MihonLoadResult.Success(
+				"fixture.extension.id.source", "Fixture", 1L, "1.0", 1.4, "id", false, listOf(unavailable),
+			)))
+			withContext(dispatcher) { facade.loadExtensions() }
+			assertEquals(setOf(102L), identity.state.value.unclassifiedIds)
+			assertTrue(identity.state.value.conflictingIds.isEmpty())
+			assertTrue(identity.contains(102L))
+			assertTrue(identity.contains(104L))
+			assertTrue(facade.getWrappedSourceById(102L) != null)
+			assertEquals(setOf(100L, 101L, 102L, 104L), AppSettings.readNovelSourceIds(prefs))
 			assertTrue(MissingMangaSource("LN_fixture").isNovelSource)
 		} finally {
 			scope.cancel()
