@@ -190,6 +190,71 @@ class PrivateLocalSearchRuntimeTest {
 		assertFalse("Shared Normal membership must not authorize the separate Private physical copy", restricted)
 	}
 
+	@Test fun nestedPrivateRootDoesNotInheritNormalVisibilityFromMissingOrInferredOwnership() = runBlocking {
+		privateRoot = File(normalRoot, "downloads/private-destination").apply { check(mkdirs()) }.canonicalFile
+		prefs.edit(commit = true) {
+			putString(DownloadDestinationStore.KEY_PRIVATE_DOWNLOAD_ROOT, privateRoot.path)
+		}
+		assertEquals(privateRoot, destinations.effectiveRoot(FavouriteSpace.PRIVATE)?.canonicalFile)
+		val allowedRemote = remote(820_011L, "Normal control")
+		val shared = remote(820_012L, "Nested shared")
+		favourite(allowedRemote, FavouriteSpace.NORMAL)
+		favourite(shared, FavouriteSpace.NORMAL)
+		favourite(shared, FavouriteSpace.PRIVATE)
+		val allowed = download(allowedRemote, FavouriteSpace.NORMAL)
+		val restricted = download(shared, FavouriteSpace.PRIVATE)
+		assertTrue(restricted.file.canonicalPath.startsWith(privateRoot.path + File.separator))
+		val dao = db.getFavouriteDownloadIndexDao()
+		// Explicitly exercise both a misleading inferred Normal row and missing ownership.
+		dao.upsert(FavouriteDownloadIndexEntity(restricted.manga.id, FavouriteSpace.NORMAL.dbValue, restricted.file.canonicalPath))
+		assertTrue(dao.findEntriesByPath(restricted.file.canonicalPath).any { it.space == FavouriteSpace.NORMAL.dbValue })
+		assertTrue(local.getList(0, SortOrder.RELEVANCE, MangaListFilter(query = query)).any { it.id == restricted.manga.id })
+		assertFalse("A broader Normal root is not authorization for a nested Private copy", restricted.manga.id in searchLocalIds(allowed.manga.id))
+		dao.deleteByPath(restricted.file.canonicalPath)
+		assertTrue(dao.findEntriesByPath(restricted.file.canonicalPath).isEmpty())
+		assertFalse("Missing ownership is not authorization for a nested Private copy", restricted.manga.id in searchLocalIds(allowed.manga.id))
+	}
+
+	@Test fun sharedDestinationRequiresPositiveNormalOwnershipForDownloads() = runBlocking {
+		privateRoot = normalRoot
+		prefs.edit(commit = true) {
+			putString(DownloadDestinationStore.KEY_PRIVATE_DOWNLOAD_ROOT, normalRoot.path)
+		}
+		assertEquals(normalRoot, destinations.effectiveRoot(FavouriteSpace.PRIVATE)?.canonicalFile)
+		val allowedRemote = remote(820_021L, "Normal control")
+		val ambiguous = remote(820_022L, "Unowned shared destination")
+		favourite(allowedRemote, FavouriteSpace.NORMAL)
+		favourite(ambiguous, FavouriteSpace.NORMAL)
+		favourite(ambiguous, FavouriteSpace.PRIVATE)
+		val allowed = download(allowedRemote, FavouriteSpace.NORMAL)
+		val restricted = download(ambiguous, FavouriteSpace.PRIVATE)
+		val dao = db.getFavouriteDownloadIndexDao()
+		dao.deleteByPath(restricted.file.canonicalPath)
+		assertTrue(dao.findEntriesByPath(restricted.file.canonicalPath).isEmpty())
+		assertTrue(local.getList(0, SortOrder.RELEVANCE, MangaListFilter(query = query)).any { it.id == restricted.manga.id })
+		assertFalse("Unknown space in a shared download destination must not publish", restricted.manga.id in searchLocalIds(allowed.manga.id))
+		PrivateFavouritesIsolation.setDisabled(db, true)
+		assertTrue("Existing explicit exception still permits the unowned copy", restricted.manga.id in searchLocalIds(allowed.manga.id))
+		PrivateFavouritesIsolation.setDisabled(db, false)
+		assertFalse(restricted.manga.id in searchLocalIds(allowed.manga.id))
+	}
+
+	@Test fun ambiguousCanonicalAliasesCannotHideProtectedIdentity() = runBlocking {
+		val allowedRemote = remote(820_031L, "Normal control")
+		val normal = remote(820_032L, "Ambiguous")
+		val protected = remote(820_033L, "Private alias")
+		favourite(allowedRemote, FavouriteSpace.NORMAL)
+		favourite(normal, FavouriteSpace.NORMAL)
+		favourite(protected, FavouriteSpace.PRIVATE)
+		val allowed = download(allowedRemote, FavouriteSpace.NORMAL)
+		val ambiguous = download(normal, FavouriteSpace.NORMAL)
+		local.rememberDownloadedIdentity(protected, ambiguous)
+		assertTrue(db.getPrivateFavouritesDao().isPrivateOnly(protected.id))
+		assertEquals(ambiguous.file.canonicalPath, index.getDownloadAliasPaths(listOf(protected.id))[protected.id])
+		assertNull("Fixture must exercise an ambiguous canonical identity", index.getCanonicalRemoteIds(listOf(ambiguous.manga.id))[ambiguous.manga.id])
+		assertFalse("A protected alias cannot be discarded as an authorization decision", ambiguous.manga.id in searchLocalIds(allowed.manga.id))
+	}
+
 	private suspend fun searchLocalIds(normalControl: Long): Set<Long> {
 		val vm = withContext(Dispatchers.Main) {
 			SearchViewModel(

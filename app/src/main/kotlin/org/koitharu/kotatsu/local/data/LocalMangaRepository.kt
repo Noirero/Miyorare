@@ -152,26 +152,58 @@ class LocalMangaRepository @Inject constructor(
 		withContext(Dispatchers.IO) {
 			val candidates = filteredLocalList(order, filter)
 			if (candidates.isEmpty()) return@withContext emptyList()
-			val canonicalIds = localMangaIndex.getCanonicalRemoteIds(candidates.map { it.manga.id })
+			// Preserve lexical and resolved identity for ownership rows; unresolved paths are
+			// not authorization evidence. Use only the existing registered roots, not a scan.
 			val paths = candidates.associateWith { local ->
-				setOf(local.file.absoluteFile.normalize().path,
-					runCatching { local.file.canonicalPath }.getOrDefault(local.file.absoluteFile.normalize().path))
+				runCatching { local.file.canonicalPath }.getOrNull()?.let { canonical ->
+					setOf(local.file.absoluteFile.normalize().path, canonical)
+				}
 			}
 			val eligible = database.withTransaction {
 				val privateDao = database.getPrivateFavouritesDao()
 				if (privateDao.isIsolationDisabled()) return@withTransaction candidates
 				val normalIds = database.getFavouritesDao().findMemberships().mapTo(HashSet()) { it.mangaId }
 				val privateOnly = privateDao.findAllActiveMangaIds().toSet() - normalIds
-				val owners = paths.values.flatten().distinct().chunked(500).flatMap {
+				val canonicalIds = localMangaIndex.getCanonicalRemoteIds(candidates.map { it.manga.id })
+				// The display identity resolver deliberately drops ambiguous aliases. A missing
+				// canonical ID is therefore not proof that no protected alias points at this path.
+				val protectedAliases = localMangaIndex.getDownloadAliasPaths(privateOnly).values.toHashSet()
+				val normalRoots = downloadDestinationStore.readableRoots(FavouriteSpace.NORMAL)
+					.map { runCatching { it.canonicalPath }.getOrNull() }
+				val privateRoots = downloadDestinationStore.readableRoots(FavouriteSpace.PRIVATE)
+					.map { runCatching { it.canonicalPath }.getOrNull() }
+				if (normalRoots.any { it == null } || privateRoots.any { it == null }) {
+					return@withTransaction emptyList()
+				}
+				val normalPaths = normalRoots.filterNotNull()
+				val privatePaths = privateRoots.filterNotNull()
+				fun String.isAtOrBelow(root: String): Boolean {
+					val prefix = root.trimEnd(File.separatorChar)
+					return this == prefix || startsWith(prefix + File.separator)
+				}
+				val owners = paths.values.filterNotNull().flatten().distinct().chunked(500).flatMap {
 					database.getFavouriteDownloadIndexDao().findEntriesByPaths(it)
 				}.groupBy { it.path }
 				candidates.filter { local ->
 					val id = local.manga.id
-					val physicalOwners = paths.getValue(local).flatMap { owners[it].orEmpty() }
+					val pathVariants = paths.getValue(local) ?: return@filter false
+					val canonical = pathVariants.last()
+					val normalDepth = normalPaths.filter { canonical.isAtOrBelow(it) }.maxOfOrNull { it.length } ?: -1
+					val privateDepth = privatePaths.filter { canonical.isAtOrBelow(it) }.maxOfOrNull { it.length } ?: -1
+					// A nested Private destination must not gain Normal visibility from a
+					// broader Normal root or the legacy index's inferred rows for both spaces.
+					if (privateDepth > normalDepth) return@filter false
+					val physicalOwners = pathVariants.flatMap { owners[it].orEmpty() }
 					val normalOwner = physicalOwners.any { it.space == FavouriteSpace.NORMAL.dbValue }
 					val privateOwner = physicalOwners.any { it.space == FavouriteSpace.PRIVATE.dbValue }
+					val sharedDownload = normalDepth >= 0 && normalDepth == privateDepth &&
+						privatePaths.any { canonical.isAtOrBelow(File(it, LocalMangaOutput.DOWNLOADS_DIR_NAME).path) }
+					// An unowned download in a shared destination cannot establish its space.
+					// Ordinary Local imports outside the download layout keep their existing semantics.
 					id !in privateOnly && canonicalIds[id] !in privateOnly &&
-						physicalOwners.none { it.mangaId in privateOnly } && (!privateOwner || normalOwner)
+						pathVariants.none { it in protectedAliases } &&
+						physicalOwners.none { it.mangaId in privateOnly } &&
+						(!privateOwner || normalOwner) && (!sharedDownload || normalOwner)
 				}
 			}
 			page(eligible, offset)
