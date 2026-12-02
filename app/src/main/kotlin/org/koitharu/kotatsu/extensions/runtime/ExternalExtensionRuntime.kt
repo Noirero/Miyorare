@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import org.koitharu.kotatsu.extensions.install.ExtensionUpdateDiagnostics
 import java.util.Locale
 
 /**
@@ -391,30 +392,37 @@ class ExternalExtensionManagerRuntime<ResultT, SuccessT, ErrorT, SourceT, Wrappe
 		loadResults: suspend (Context) -> List<ResultT>,
 		processResults: (List<ResultT>) -> ProcessedExternalExtensions<SuccessT, ErrorT, SourceT, WrappedSourceT>,
 	) {
-		// Package-added/replaced broadcasts can arrive together. StateFlow is not a lock; use an
-		// atomic tryLock so two classloader scans cannot race and publish stale source instances.
-		// When one is already running, wait it out rather than returning: callers treat this as
-		// "sources are ready afterwards", and returning early left them reading an empty cache —
-		// which is what made extension icons fall back to the generic placeholder at random.
-		if (!loadMutex.tryLock()) {
-			loadMutex.withLock { }
-			return
-		}
-		_isLoading.value = true
-		try {
-			val processed = processResults(loadResults(context))
-			val newSourceCache = LinkedHashMap<Long, SourceT>(processed.sourceById.size)
-			val newWrappedSourceCache = LinkedHashMap<Long, WrappedSourceT>(processed.wrappedSourceById.size)
-			newSourceCache.putAll(processed.sourceById)
-			newWrappedSourceCache.putAll(processed.wrappedSourceById)
-			sourceCache = newSourceCache
-			wrappedSourceCache = newWrappedSourceCache
-			_installedExtensions.value = processed.successful
-			_failedExtensions.value = processed.failed
-			_isReady.value = true
-		} finally {
-			_isLoading.value = false
-			loadMutex.unlock()
+		val diagnostic = ExtensionUpdateDiagnostics.current()
+		ExtensionUpdateDiagnostics.measure(ExtensionUpdateDiagnostics.Metric.RELOAD_REQUEST, diagnostic) {
+			// Package-added/replaced broadcasts can arrive together. StateFlow is not a lock; use an
+			// atomic tryLock so two classloader scans cannot race and publish stale source instances.
+			// When one is already running, wait it out rather than returning: callers treat this as
+			// "sources are ready afterwards", and returning early left them reading an empty cache —
+			// which is what made extension icons fall back to the generic placeholder at random.
+			if (!loadMutex.tryLock()) {
+				ExtensionUpdateDiagnostics.measure(ExtensionUpdateDiagnostics.Metric.RELOAD_WAIT, diagnostic) {
+					loadMutex.withLock { }
+				}
+				return
+			}
+			_isLoading.value = true
+			try {
+				ExtensionUpdateDiagnostics.measure(ExtensionUpdateDiagnostics.Metric.RELOAD_RUN, diagnostic) {
+					val processed = processResults(loadResults(context))
+					val newSourceCache = LinkedHashMap<Long, SourceT>(processed.sourceById.size)
+					val newWrappedSourceCache = LinkedHashMap<Long, WrappedSourceT>(processed.wrappedSourceById.size)
+					newSourceCache.putAll(processed.sourceById)
+					newWrappedSourceCache.putAll(processed.wrappedSourceById)
+					sourceCache = newSourceCache
+					wrappedSourceCache = newWrappedSourceCache
+					_installedExtensions.value = processed.successful
+					_failedExtensions.value = processed.failed
+					_isReady.value = true
+				}
+			} finally {
+				_isLoading.value = false
+				loadMutex.unlock()
+			}
 		}
 	}
 

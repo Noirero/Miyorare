@@ -20,6 +20,7 @@ import org.koitharu.kotatsu.core.prefs.observeAsFlow
 import org.koitharu.kotatsu.core.ui.BaseViewModel
 import org.koitharu.kotatsu.core.util.ext.MutableEventFlow
 import org.koitharu.kotatsu.core.util.ext.call
+import org.koitharu.kotatsu.extensions.install.ExtensionUpdateDiagnostics
 import org.koitharu.kotatsu.extensions.runtime.getExternalExtensionLangCode
 import org.koitharu.kotatsu.extensions.runtime.getExternalExtensionLanguageDisplayName
 import org.koitharu.kotatsu.explore.data.MangaSourcesRepository
@@ -154,7 +155,9 @@ class SourcesCatalogViewModel @Inject constructor(
 		val contentType = args[10] as ExtensionStoreContentType
 		val storeStates = allStoreStates.filter { it.contentType == contentType }
 		val mode = if (privateMode) ExtensionInstallMode.SANDBOX else ExtensionInstallMode.SYSTEM
-		val result = buildPage(pageId, storeStates, mode, f, q)
+		val result = ExtensionUpdateDiagnostics.measure(ExtensionUpdateDiagnostics.Metric.CATALOG_BUILD) {
+			buildPage(pageId, storeStates, mode, f, q)
+		}
 		isRefreshing.value = false
 		CatalogPageContent(pageId, result)
 	}.stateIn(
@@ -267,23 +270,25 @@ class SourcesCatalogViewModel @Inject constructor(
 				ExtensionInstallMode.SYSTEM
 			}
 			val statesById = storeManager.allStates.value.associateBy { it.store.id }
-			val requests = mihonExtensionLoader.getInstalledExtensions(
-				appContext,
-				privateMode = mode == ExtensionInstallMode.SANDBOX,
-			).mapNotNull { local ->
-				val owner = storeManager.owner(mode, local) ?: return@mapNotNull null
-				val state = statesById[owner.id] ?: return@mapNotNull null
-				if (state.health != StoreHealth.AVAILABLE) return@mapNotNull null
-				val entry = state.catalog.firstOrNull {
-					it.packageName == local.pkgName && it.isNewerThan(local)
-				} ?: return@mapNotNull null
-				InstallRequest(
-					packageName = entry.packageName,
-					url = externalRepoRepository.resolveApkUrl(owner.indexUrl, entry.apkName),
-					storeId = owner.id,
-					mode = mode,
-				)
-			} + collectNovelUpdateRequests(statesById, mode)
+			val requests = ExtensionUpdateDiagnostics.measure(ExtensionUpdateDiagnostics.Metric.PLAN) {
+				mihonExtensionLoader.getInstalledExtensions(
+					appContext,
+					privateMode = mode == ExtensionInstallMode.SANDBOX,
+				).mapNotNull { local ->
+					val owner = storeManager.owner(mode, local) ?: return@mapNotNull null
+					val state = statesById[owner.id] ?: return@mapNotNull null
+					if (state.health != StoreHealth.AVAILABLE) return@mapNotNull null
+					val entry = state.catalog.firstOrNull {
+						it.packageName == local.pkgName && it.isNewerThan(local)
+					} ?: return@mapNotNull null
+					InstallRequest(
+						packageName = entry.packageName,
+						url = externalRepoRepository.resolveApkUrl(owner.indexUrl, entry.apkName),
+						storeId = owner.id,
+						mode = mode,
+					)
+				} + collectNovelUpdateRequests(statesById, mode)
+			}
 			if (requests.isEmpty()) {
 				onShowMessage.call(R.string.nothing_found)
 				return@launchJob
@@ -741,7 +746,9 @@ class SourcesCatalogViewModel @Inject constructor(
 		lnCatalog: List<ExternalExtensionRepoEntry>,
 	): List<SourceCatalogItem.Extension> {
 		val sources = runCatching {
-			mangaDatabase.getMangaDao().findExternalSourcesInLibrary()
+			ExtensionUpdateDiagnostics.measure(ExtensionUpdateDiagnostics.Metric.LIBRARY_QUERY) {
+				mangaDatabase.getMangaDao().findExternalSourcesInLibrary()
+			}
 		}.getOrDefault(emptyList())
 		if (sources.isEmpty()) return emptyList()
 		val out = ArrayList<SourceCatalogItem.Extension>()
