@@ -14,10 +14,12 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -29,6 +31,7 @@ import org.koitharu.kotatsu.core.model.isNovelSource
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.mihon.model.MihonLoadResult
 import java.util.UUID
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
@@ -40,7 +43,8 @@ class MihonNovelIdentityRuntimeTest {
 		val context = FixtureContext(InstrumentationRegistry.getInstrumentation().targetContext)
 		val name = "p1_identity_fixture_" + UUID.randomUUID()
 		val prefs = context.getSharedPreferences(name, Context.MODE_PRIVATE)
-		val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+		val dispatcher = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+		val scope = CoroutineScope(SupervisorJob() + dispatcher)
 		try {
 			AppSettings.writeNovelSourceIds(prefs, setOf(100L))
 			val identity = MihonNovelIdentityRegistry(AppSettings.readNovelSourceIds(prefs))
@@ -75,7 +79,7 @@ class MihonNovelIdentityRuntimeTest {
 				MihonLoadResult.Untrusted("fixture.untrusted", "Fixture", 1L, "1.0"),
 				manga(103L),
 			))
-			facade.loadExtensions()
+			withContext(dispatcher) { facade.loadExtensions() }
 			assertEquals(setOf(100L, 101L, 102L), AppSettings.readNovelSourceIds(prefs))
 			assertFalse(facade.getWrappedSourceById(103L)!!.isNovel)
 			assertNull(facade.getWrappedSourceById(101L))
@@ -86,7 +90,7 @@ class MihonNovelIdentityRuntimeTest {
 			assertFalse(restored.contains(103L))
 
 			results.set(listOf(novel(101L, "en")))
-			facade.loadExtensions()
+			withContext(dispatcher) { facade.loadExtensions() }
 			assertTrue(facade.getWrappedSourceById(101L)!!.isNovel)
 			assertEquals(setOf(100L, 101L, 102L), identity.state.value.knownNovelIds)
 			assertTrue(MissingMangaSource("LN_fixture").isNovelSource)
@@ -94,6 +98,7 @@ class MihonNovelIdentityRuntimeTest {
 			scope.cancel()
 			prefs.edit().clear().commit()
 			context.deleteSharedPreferences(name)
+			dispatcher.close()
 		}
 	}
 
