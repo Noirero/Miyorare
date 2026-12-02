@@ -294,6 +294,9 @@ add_full_suite() {
   fi
   add_verbose_diagnostics_suite
   add_exhentai_presence_migration_test
+  if [[ -f app/src/androidTest/kotlin/org/koitharu/kotatsu/mihon/MihonNovelIdentityRuntimeTest.kt ]]; then
+    add_class org.koitharu.kotatsu.mihon.MihonNovelIdentityRuntimeTest
+  fi
 
   RUN_RUNTIME_ISOLATION=true
   RUN_MIGRATION_PERSISTENCE=true
