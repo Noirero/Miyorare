@@ -1,6 +1,8 @@
 package org.koitharu.kotatsu.backup.local
 
+import android.content.ContentResolver
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.SharedPreferences
 import android.net.Uri
 import androidx.preference.PreferenceManager
@@ -10,6 +12,9 @@ import dagger.hilt.android.testing.HiltAndroidRule
 import dagger.hilt.android.testing.HiltAndroidTest
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.async
 import kotlinx.serialization.protobuf.ProtoBuf
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.backup.MihonBackupManager
@@ -29,6 +34,10 @@ import org.koitharu.kotatsu.core.prefs.RestoredPreferencePolicy
 import org.koitharu.kotatsu.core.prefs.SourceSettings
 import org.koitharu.kotatsu.core.util.ext.putAll
 import org.koitharu.kotatsu.mihon.model.mihonMangaId
+import org.koitharu.kotatsu.mihon.MihonExtensionLoader
+import org.koitharu.kotatsu.mihon.MihonExtensionManager
+import org.koitharu.kotatsu.favourites.domain.FavouriteContentTypeStore
+import org.koitharu.kotatsu.settings.sources.catalog.ExtensionStoreRegistry
 import java.util.zip.GZIPOutputStream
 import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.atomic.AtomicInteger
@@ -82,6 +91,21 @@ class LocalBackupIdentityTest {
 	@Inject
 	lateinit var privateSecurity: PrivateFavouritesSecurityStore
 
+	@Inject
+	lateinit var appSettings: AppSettings
+
+	@Inject
+	lateinit var mihonExtensionManager: MihonExtensionManager
+
+	@Inject
+	lateinit var mihonExtensionLoader: MihonExtensionLoader
+
+	@Inject
+	lateinit var extensionStoreRegistry: ExtensionStoreRegistry
+
+	@Inject
+	lateinit var favouriteContentTypeStore: FavouriteContentTypeStore
+
 	@Before
 	fun setUp() {
 		hiltRule.inject()
@@ -128,7 +152,17 @@ class LocalBackupIdentityTest {
 			assertEquals(3L, report.unsupportedTopLevelFields)
 			assertEquals(1, report.restoredMangaCount)
 			assertTrue(report.hasCompatibilityWarnings)
-			assertTrue(database.getFavouritesDao().findCategoriesIds(mihonMangaId("MIHON_123", "https://fixture.example/manga/1")).isNotEmpty())
+			val mangaId = mihonMangaId("MIHON_123", "https://fixture.example/manga/1")
+			assertTrue(database.getFavouritesDao().findCategoriesIds(mangaId).isNotEmpty())
+			val restored = database.getMangaDao().findByIds(listOf(mangaId)).single().manga
+			assertEquals("MIHON_123", restored.source)
+			assertEquals("Fixture Source", restored.sourceTitle)
+			assertEquals(listOf("Fixture Source"), report.missingSources)
+			val details = report.formatDetails(context)
+			assertTrue(details.contains(context.getString(R.string.restore_report_missing_source_count, 1)))
+			assertFalse(details.contains("Fixture Source"))
+			assertFalse(details.contains("Report fixture"))
+			assertFalse(details.contains("https://fixture.example"))
 		} finally {
 			file.delete()
 		}
@@ -180,6 +214,100 @@ class LocalBackupIdentityTest {
 			assertEquals(R.string.restore_report_partial_committed, validState.interruptionMessageRes)
 		} finally {
 			file.delete()
+		}
+	}
+
+	// Use a test-only ContextWrapper, not a production transaction hook. The manager accesses
+	// manga_notes from applyBatchUiState only after its Room batch transaction returns.
+	private fun reportingManager(context: Context) = MihonBackupManager(
+		context, database, appSettings, mihonExtensionManager, mihonExtensionLoader,
+		extensionStoreRegistry, favouriteContentTypeStore,
+	)
+
+	@Test
+	fun restoreMihonFixture_postBatchFailureAndCancellationRetainCommittedRows() = runTest {
+		val context = InstrumentationRegistry.getInstrumentation().targetContext
+		// No category memberships: category preparation cannot set the committed evidence.
+		// 65 records force a 64-record batch, followed by a record that must not be restored.
+		val manga = (0..64).map { index ->
+			MihonBackupManga(
+				source = 123,
+				url = "https://fixture.example/interrupted/$index",
+				title = "Interrupted fixture $index",
+				favorite = false,
+				notes = if (index == 0) "Synthetic note" else "",
+			)
+		}
+		val ids = manga.map { mihonMangaId("MIHON_123", it.url) }
+		val uri = writeReportingFixture(MihonBackup(backupManga = manga))
+		try {
+			for (cancel in listOf(false, true)) {
+				database.clearAllTables()
+				val state = RestoreWriteState()
+				val calls = AtomicInteger()
+				val options = MihonBackupManager.Options(
+					appSettings = false, sourceSettings = false, extensionRepoSettings = false,
+				)
+				fun managerAtNotesBoundary(interrupt: () -> Nothing) = reportingManager(
+					object : ContextWrapper(context) {
+						override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences {
+							if (name == "manga_notes") {
+								calls.incrementAndGet()
+								interrupt()
+							}
+							return super.getSharedPreferences(name, mode)
+						}
+					},
+				)
+				val failure = if (cancel) {
+					val cancellation = CancellationException("Synthetic post-batch cancellation")
+					lateinit var operation: Deferred<MihonBackupManager.RestoreReport>
+					val manager = managerAtNotesBoundary {
+						operation.cancel(cancellation)
+						throw cancellation
+					}
+					operation = async(start = CoroutineStart.LAZY) {
+						manager.restoreBackup(uri, options, writeState = state)
+					}
+					runCatching { operation.await() }.also { assertTrue(operation.isCancelled) }
+				} else {
+					val expected = IllegalStateException("Synthetic post-batch failure")
+					val manager = managerAtNotesBoundary { throw expected }
+					runCatching { manager.restoreBackup(uri, options, writeState = state) }.also {
+						assertTrue(it.exceptionOrNull() === expected)
+					}
+				}
+				assertTrue(failure.isFailure)
+				assertEquals(cancel, failure.exceptionOrNull() is CancellationException)
+				assertEquals(1, calls.get())
+				assertEquals(R.string.restore_report_partial_committed, state.interruptionMessageRes)
+				assertTrue(database.getFavouriteCategoriesDao().findAll().isEmpty())
+				assertEquals(ids.take(64).toSet(), database.getMangaDao().findByIds(ids).map { it.manga.id }.toSet())
+			}
+		} finally {
+			File(checkNotNull(uri.path)).delete()
+		}
+	}
+
+	@Test
+	fun restoreMihonFixture_cancellationDuringScanHasNoPartialWarning() = runTest {
+		val context = InstrumentationRegistry.getInstrumentation().targetContext
+		val cancellation = CancellationException("Synthetic cancellation before writes")
+		val manager = reportingManager(object : ContextWrapper(context) {
+			override fun getContentResolver(): ContentResolver = throw cancellation
+		})
+		val state = RestoreWriteState()
+		val uri = writeReportingFixture(reportingFixture(emptyList()))
+		try {
+			val result = runCatching { manager.restoreBackup(uri, writeState = state) }
+			assertTrue(result.exceptionOrNull() === cancellation)
+			assertNull(state.interruptionMessageRes)
+			assertTrue(database.getFavouriteCategoriesDao().findAll().isEmpty())
+			assertTrue(database.getMangaDao().findByIds(listOf(
+				mihonMangaId("MIHON_123", "https://fixture.example/manga/1"),
+			)).isEmpty())
+		} finally {
+			File(checkNotNull(uri.path)).delete()
 		}
 	}
 
@@ -854,6 +982,22 @@ class LocalBackupIdentityTest {
 			offFile.delete()
 			backupFile.delete()
 		}
+	}
+
+	@Test
+	fun nativeCleanRestoreHasNoCompatibilityWarning() = runTest {
+		val category = FavouriteCategoryEntity(0, 1234L, 0, "Clean restore fixture", "ALPHABETIC", false, false, true, 0L)
+		database.getFavouriteCategoriesDao().insert(category)
+		val exported = ByteArrayOutputStream()
+		ZipOutputStream(exported).use { repository.createBackup(it, null) }
+		database.clearAllTables()
+		val diagnostics = LocalBackupRepository.RestoreDiagnostics()
+		val result = ZipInputStream(exported.toByteArray().inputStream()).use {
+			repository.restoreBackup(it, setOf(BackupSection.INDEX, BackupSection.CATEGORIES), null, diagnostics = diagnostics)
+		}
+		assertTrue(result.isAllSuccess)
+		assertEquals(0L, diagnostics.unsupportedSections)
+		assertTrue(database.getFavouriteCategoriesDao().findAll().any { it.title == category.title })
 	}
 
 	@Test
