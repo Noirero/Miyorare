@@ -168,6 +168,10 @@ class PrivateLocalSearchRuntimeTest {
 			"Protected Private physical/canonical identity reached normal Local search; raw=$rawRestricted cold=$coldRestricted warm=$warmRestricted",
 			coldRestricted || warmRestricted,
 		)
+		assertTrue("Explicit isolation-disabled policy must permit the formerly restricted copy", exceptionRestricted)
+		val ownerIds = local.getNormalSearchList(0, SortOrder.RELEVANCE, MangaListFilter(query = query)).map { it.id }
+		assertTrue("Owner projection must keep authorized Normal content", allowed.manga.id in ownerIds)
+		assertFalse("Owner projection must reject protected physical/canonical identity before pagination", ownerIds.any { it in restrictedIds })
 	}
 
 	@Test fun sharedMembershipDoesNotAuthorizeTheOtherPhysicalCopy() = runBlocking {
