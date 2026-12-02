@@ -46,6 +46,7 @@ import org.koitharu.kotatsu.backup.local.ui.restore.RestoreDialogFragment
 import org.koitharu.kotatsu.core.ui.dialog.buildAlertDialog
 import org.koitharu.kotatsu.core.util.ext.checkNotificationPermission
 import org.koitharu.kotatsu.core.util.ext.observeEvent
+import org.koitharu.kotatsu.core.util.ext.printStackTraceDebug
 import org.koitharu.kotatsu.core.util.ext.processLifecycleScope
 import org.koitharu.kotatsu.core.util.progress.Progress
 import org.koitharu.kotatsu.kotatsumigration.domain.KotatsuMigrationManager
@@ -263,41 +264,42 @@ class BackupSettingsFragment : BaseComposeSettingsFragment(R.string.backup_resto
 		)
 		processLifecycleScope.launch(Dispatchers.Main.immediate) {
 			val writeState = RestoreWriteState()
-			var restoreReport: RestoreReport? = null
-			try {
+			val report = try {
 				BackupOperationTracker.updateStage(
 					BackupOperationTracker.Kind.MIHON_RESTORE,
 					R.string.backup_operation_restoring,
 					Progress(0, 0),
 				)
-				// Restore is batched. A Private restore never stages or commits memberships/categories
-				// in the Normal workspace.
-				restoreReport = backupManager.restoreBackup(uri, options, target, writeState)
-				val report = restoreReport
-				BackupOperationTracker.success(
-					BackupOperationTracker.Kind.MIHON_RESTORE,
-					report?.formatDetails(appContext),
-				)
-				report?.let {
-					val activeActivity = activity?.takeIf {
-						!it.isFinishing && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
-					}
-					activeActivity?.showExtensionInstallPromptDialog(it.missingSources)
-					showRestoreNotification(appContext, it)
-				}
+				// Restore is batched. Private membership/category writes stay in the Private workspace.
+				backupManager.restoreBackup(uri, options, target, writeState)
 			} catch (e: CancellationException) {
-				// The restore is process-scoped; leaving this Settings screen does not cancel it.
 				BackupOperationTracker.cancelled(
 					BackupOperationTracker.Kind.MIHON_RESTORE,
 					writeState.interruptionMessageRes?.let(appContext::getString),
 				)
+				return@launch
 			} catch (e: Throwable) {
 				val details = writeState.interruptionMessageRes?.let(appContext::getString)
 				BackupOperationTracker.failed(BackupOperationTracker.Kind.MIHON_RESTORE, e, details)
 				if (details != null) {
-					showRestoreNotification(appContext, appContext.getString(R.string.backup_operation_failed_title), details)
+					runCatching {
+						showRestoreNotification(appContext, appContext.getString(R.string.backup_operation_failed_title), details)
+					}.onFailure { it.printStackTraceDebug() }
 				}
+				return@launch
 			}
+			BackupOperationTracker.success(
+				BackupOperationTracker.Kind.MIHON_RESTORE,
+				report.formatDetails(appContext),
+			)
+			// Result delivery must not turn a completed restore into a failed restore.
+			runCatching {
+				val activeActivity = activity?.takeIf {
+					!it.isFinishing && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+				}
+				activeActivity?.showExtensionInstallPromptDialog(report.missingSources)
+			}.onFailure { it.printStackTraceDebug() }
+			runCatching { showRestoreNotification(appContext, report) }.onFailure { it.printStackTraceDebug() }
 		}
 	}
 

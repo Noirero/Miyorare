@@ -64,6 +64,22 @@ class MihonBackupWireTest {
 	}
 
 	@Test
+	fun `malformed unknown fields still fail before a report can succeed`() = runTest {
+		val malformed = listOf(
+			byteArrayOf(80, 0x80.toByte()), // truncated varint
+			byteArrayOf(82, 4, 1), // truncated length-delimited field
+			byteArrayOf(83), // unsupported wire type
+			byteArrayOf(82, 0x81.toByte(), 0x80.toByte(), 0x80.toByte(), 0x10), // 32 MiB + 1
+		)
+		for (bytes in malformed) {
+			val error = runCatching {
+				MihonBackupWire.forEachMessage(bytes.inputStream()) { _, _ -> error("Malformed field was delivered") }
+			}.exceptionOrNull()
+			assertTrue(error is java.io.IOException)
+		}
+	}
+
+	@Test
 	fun `wire walker processes fifty thousand manga messages incrementally`() = runTest {
 		val output = ByteArrayOutputStream()
 		repeat(50_000) { index ->

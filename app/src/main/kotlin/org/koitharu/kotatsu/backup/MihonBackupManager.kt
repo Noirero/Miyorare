@@ -194,8 +194,12 @@ class MihonBackupManager @Inject constructor(
         }
         if (undecodedAppPreferences > 0 || undecodedSourcePreferences > 0 || undecodedExtensionRepos > 0) {
           append('\n')
-          append(context.getString(R.string.restore_report_optional_decode_counts,
-            undecodedAppPreferences, undecodedSourcePreferences, undecodedExtensionRepos))
+          append(context.getString(
+            R.string.restore_report_optional_decode_counts,
+            undecodedAppPreferences,
+            undecodedSourcePreferences,
+            undecodedExtensionRepos,
+          ))
         }
         append('\n')
         append(context.getString(R.string.restore_report_nested_limit))

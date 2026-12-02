@@ -132,7 +132,6 @@ class RestoreService : BaseBackupRestoreService() {
 					if (!result.isAllFailed) getString(R.string.data_restored_with_errors)
 					else diagnostics.writeState.interruptionMessageRes?.let { getString(it) }
 				} else null
-				showResultNotification(source, result, warning, failureDetails)
 				if (result.isAllSuccess) {
 					BackupOperationTracker.success(
 						BackupOperationTracker.Kind.LOCAL_RESTORE,
@@ -156,6 +155,8 @@ class RestoreService : BaseBackupRestoreService() {
 						BackupOperationTracker.success(BackupOperationTracker.Kind.LOCAL_RESTORE)
 					}
 				}
+				runCatching { showResultNotification(source, result, warning, failureDetails) }
+					.onFailure { it.printStackTraceDebug() }
 			} catch (e: CancellationException) {
 				progressUpdateJob.cancel()
 				BackupOperationTracker.cancelled(

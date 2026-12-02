@@ -107,7 +107,11 @@ class OnboardingActivity : BaseActivity<ActivityOnboardingBinding>() {
             val report = result.report
             if (report != null || result.interruptionMessageRes != null) {
                 buildAlertDialog(this) {
-                    setTitle(if (result.error != null) R.string.backup_operation_failed_title else R.string.restore_report_completed)
+                    setTitle(when {
+                        result.error != null -> R.string.backup_operation_failed_title
+                        report?.hasCompatibilityWarnings == true -> R.string.restore_report_completed_with_warnings
+                        else -> R.string.restore_report_completed
+                    })
                     setMessage(text)
                     setPositiveButton(android.R.string.ok, null)
                     setOnDismissListener {

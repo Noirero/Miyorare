@@ -9,6 +9,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import dagger.hilt.android.testing.HiltAndroidRule
 import dagger.hilt.android.testing.HiltAndroidTest
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.protobuf.ProtoBuf
 import org.koitharu.kotatsu.backup.MihonBackupManager
 import org.koitharu.kotatsu.backup.MihonRestoreTarget
@@ -750,18 +751,44 @@ class LocalBackupIdentityTest {
 		database.getFavouriteCategoriesDao().insert(category)
 		val bytes = ByteArrayOutputStream()
 		ZipOutputStream(bytes).use { repository.createBackup(it, null) }
-		database.clearAllTables()
+		for (cancel in listOf(false, true)) {
+			database.clearAllTables()
+			val diagnostics = LocalBackupRepository.RestoreDiagnostics()
+			val failure = runCatching {
+				ZipInputStream(bytes.toByteArray().inputStream()).use {
+					repository.restoreBackup(it, setOf(BackupSection.CATEGORIES), null, diagnostics = diagnostics) { section, processed ->
+						if (section == BackupSection.CATEGORIES && processed > 0) {
+							if (cancel) throw CancellationException("Synthetic cancellation after commit")
+							error("Synthetic late failure")
+						}
+					}
+				}
+			}
+			assertTrue(failure.isFailure)
+			assertEquals(cancel, failure.exceptionOrNull() is CancellationException)
+			assertTrue(database.getFavouriteCategoriesDao().findAll().any { it.title == category.title })
+			assertEquals(org.koitharu.kotatsu.R.string.restore_report_partial_possible, diagnostics.writeState.interruptionMessageRes)
+		}
+	}
+
+	@Test
+	fun nativeCancellationBeforeWritesHasNoPartialDataWarning() = runTest {
+		val bytes = ByteArrayOutputStream()
+		ZipOutputStream(bytes).use { output ->
+			output.putNextEntry(ZipEntry(BackupSection.CATEGORIES.entryName))
+			output.write("[]".toByteArray())
+			output.closeEntry()
+		}
 		val diagnostics = LocalBackupRepository.RestoreDiagnostics()
-		val failure = runCatching {
+		val result = runCatching {
 			ZipInputStream(bytes.toByteArray().inputStream()).use {
-				repository.restoreBackup(it, setOf(BackupSection.CATEGORIES), null, diagnostics = diagnostics) { section, processed ->
-					if (section == BackupSection.CATEGORIES && processed > 0) error("Synthetic late failure")
+				repository.restoreBackup(it, setOf(BackupSection.CATEGORIES), null, diagnostics = diagnostics) { _, _ ->
+					throw CancellationException("Synthetic cancellation before writes")
 				}
 			}
 		}
-		assertTrue(failure.isFailure)
-		assertTrue(database.getFavouriteCategoriesDao().findAll().any { it.title == category.title })
-		assertEquals(org.koitharu.kotatsu.R.string.restore_report_partial_possible, diagnostics.writeState.interruptionMessageRes)
+		assertTrue(result.exceptionOrNull() is CancellationException)
+		assertNull(diagnostics.writeState.interruptionMessageRes)
 	}
 
 	@Test

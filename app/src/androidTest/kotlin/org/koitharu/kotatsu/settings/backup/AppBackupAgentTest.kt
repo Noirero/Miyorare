@@ -180,6 +180,21 @@ class AppBackupAgentTest {
 	}
 
 	@Test
+	fun restoreReportFormattingUsesCountsInsteadOfForeignPayloads() {
+		val context = InstrumentationRegistry.getInstrumentation().targetContext
+		val clean = MihonBackupManager.RestoreReport(1, 0, emptyList(), emptyList())
+		assertTrue(!clean.hasCompatibilityWarnings)
+		val sourceSentinel = "PRIVATE_SOURCE_SENTINEL"
+		val report = clean.copy(missingSources = listOf(sourceSentinel), missingTrackers = listOf(99),
+			unsupportedTopLevelFields = 2, undecodedSourcePreferences = 1)
+		assertTrue(report.hasCompatibilityWarnings)
+		val details = report.formatDetails(context)
+		assertTrue(!details.contains(sourceSentinel))
+		assertTrue(details.contains(context.getString(R.string.restore_report_unsupported_fields, 2L)))
+		assertTrue(details.contains(context.getString(R.string.restore_report_tracking_counts, 0, 1)))
+	}
+
+	@Test
 	fun restoreMihonFixture_restoresMappedCategories() = runTest {
 		val fixture = createFixture(
 			trackerItems = emptyList(),
