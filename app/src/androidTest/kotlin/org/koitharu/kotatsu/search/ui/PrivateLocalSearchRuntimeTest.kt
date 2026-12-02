@@ -1,0 +1,261 @@
+package org.koitharu.kotatsu.search.ui
+
+import android.graphics.Bitmap
+import android.util.Log
+import androidx.core.content.edit
+import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.viewModelScope
+import androidx.preference.PreferenceManager
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.work.Configuration
+import androidx.work.WorkManager
+import dagger.hilt.android.testing.HiltAndroidRule
+import dagger.hilt.android.testing.HiltAndroidTest
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import org.junit.After
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.koitharu.kotatsu.SampleData
+import org.koitharu.kotatsu.core.db.MangaDatabase
+import org.koitharu.kotatsu.core.model.LocalMangaSource
+import org.koitharu.kotatsu.core.model.MissingMangaSource
+import org.koitharu.kotatsu.core.nav.AppRouter
+import org.koitharu.kotatsu.core.parser.MangaDataRepository
+import org.koitharu.kotatsu.core.prefs.AppSettings
+import org.koitharu.kotatsu.core.prefs.DownloadFormat
+import org.koitharu.kotatsu.core.util.ext.MimeType
+import org.koitharu.kotatsu.download.domain.DownloadDestinationStore
+import org.koitharu.kotatsu.explore.data.MangaSourcesRepository
+import org.koitharu.kotatsu.favourites.data.FavouriteDownloadIndexEntity
+import org.koitharu.kotatsu.favourites.data.FavouriteSpace
+import org.koitharu.kotatsu.favourites.domain.FavouriteDownloadOwnershipIndex
+import org.koitharu.kotatsu.favourites.domain.FavouritesRepository
+import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
+import org.koitharu.kotatsu.history.data.HistoryRepository
+import org.koitharu.kotatsu.list.domain.ListSortOrder
+import org.koitharu.kotatsu.list.domain.MangaListMapper
+import org.koitharu.kotatsu.local.data.LocalMangaRepository
+import org.koitharu.kotatsu.local.data.index.LocalMangaIndex
+import org.koitharu.kotatsu.local.data.input.LocalMangaParser
+import org.koitharu.kotatsu.local.data.output.LocalMangaOutput
+import org.koitharu.kotatsu.local.domain.model.LocalManga
+import org.koitharu.kotatsu.parsers.model.Manga
+import org.koitharu.kotatsu.parsers.model.MangaListFilter
+import org.koitharu.kotatsu.parsers.model.SortOrder
+import org.koitharu.kotatsu.search.domain.SearchKind
+import org.koitharu.kotatsu.search.domain.SearchSourcePreferences
+import org.koitharu.kotatsu.search.domain.SearchV2Helper
+import org.koitharu.kotatsu.search.ui.multi.SearchResultsListModel
+import org.koitharu.kotatsu.search.ui.multi.SearchViewModel
+import java.io.File
+import javax.inject.Inject
+
+/** Synthetic archives through the real legacy Local index and global Search publication path. */
+@HiltAndroidTest
+@RunWith(AndroidJUnit4::class)
+class PrivateLocalSearchRuntimeTest {
+	@get:Rule val hiltRule = HiltAndroidRule(this)
+	@Inject lateinit var db: MangaDatabase
+	@Inject lateinit var settings: AppSettings
+	@Inject lateinit var data: MangaDataRepository
+	@Inject lateinit var local: LocalMangaRepository
+	@Inject lateinit var index: LocalMangaIndex
+	@Inject lateinit var ownership: FavouriteDownloadOwnershipIndex
+	@Inject lateinit var destinations: DownloadDestinationStore
+	@Inject lateinit var favourites: FavouritesRepository
+	@Inject lateinit var history: HistoryRepository
+	@Inject lateinit var sources: MangaSourcesRepository
+	@Inject lateinit var mapper: MangaListMapper
+	@Inject lateinit var helper: SearchV2Helper.Factory
+	@Inject lateinit var searchPrefs: SearchSourcePreferences
+
+	private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
+	private val prefs get() = PreferenceManager.getDefaultSharedPreferences(context)
+	private lateinit var root: File
+	private lateinit var normalRoot: File
+	private lateinit var privateRoot: File
+	private var savedNormalRoot: String? = null
+	private var savedPrivateRoot: String? = null
+	private var savedLocalOnly = false
+	private var savedFlat = false
+	private var savedNsfw = false
+	private val ids = HashSet<Long>()
+	private val query = "p2ownership" + System.nanoTime().toString().replace("-", "")
+
+	@Before fun prepare() = runBlocking {
+		runCatching { WorkManager.getInstance(context) }.getOrElse {
+			WorkManager.initialize(context, Configuration.Builder().build())
+		}
+		hiltRule.inject()
+		db.clearAllTables()
+		savedNormalRoot = prefs.getString(AppSettings.KEY_LOCAL_STORAGE, null)
+		savedPrivateRoot = prefs.getString(DownloadDestinationStore.KEY_PRIVATE_DOWNLOAD_ROOT, null)
+		savedLocalOnly = settings.isSearchLocalOnly
+		savedFlat = searchPrefs.globalFlatView
+		savedNsfw = settings.isNsfwContentDisabled
+		root = File(context.cacheDir, query).canonicalFile.apply { check(mkdirs()) }
+		normalRoot = File(root, "normal").apply { check(mkdirs()) }
+		privateRoot = File(root, "private").apply { check(mkdirs()) }
+		prefs.edit(commit = true) {
+			putString(AppSettings.KEY_LOCAL_STORAGE, normalRoot.path)
+			putString(DownloadDestinationStore.KEY_PRIVATE_DOWNLOAD_ROOT, privateRoot.path)
+		}
+		settings.isSearchLocalOnly = true
+		settings.isNsfwContentDisabled = false
+		searchPrefs.globalFlatView = false
+		PrivateFavouritesIsolation.setDisabled(db, false)
+		assertEquals(normalRoot, destinations.effectiveRoot(FavouriteSpace.NORMAL)?.canonicalFile)
+		assertEquals(privateRoot, destinations.effectiveRoot(FavouriteSpace.PRIVATE)?.canonicalFile)
+		// Complete the existing discovery boundary before inserting the test archives.
+		index.rebuildIfRequired()
+		Unit
+	}
+
+	@After fun cleanup() = runBlocking {
+		if (!::root.isInitialized) return@runBlocking
+		for (id in ids) index.delete(id)
+		PrivateFavouritesIsolation.setDisabled(db, false)
+		prefs.edit(commit = true) {
+			putString(AppSettings.KEY_LOCAL_STORAGE, savedNormalRoot)
+			putString(DownloadDestinationStore.KEY_PRIVATE_DOWNLOAD_ROOT, savedPrivateRoot)
+		}
+		settings.isSearchLocalOnly = savedLocalOnly
+		settings.isNsfwContentDisabled = savedNsfw
+		searchPrefs.globalFlatView = savedFlat
+		root.deleteRecursively()
+		db.clearAllTables()
+		Unit
+	}
+
+	@Test fun privateOnlyPhysicalCopyNeverPublishesOnColdOrWarmNormalSearch() = runBlocking {
+		val normal = remote(820_001L, "Normal")
+		val private = remote(820_002L, "Private")
+		favourite(normal, FavouriteSpace.NORMAL)
+		favourite(private, FavouriteSpace.PRIVATE)
+		val allowed = download(normal, FavouriteSpace.NORMAL)
+		val restricted = download(private, FavouriteSpace.PRIVATE)
+		val dao = db.getPrivateFavouritesDao()
+		assertTrue("Fixture must have protected canonical membership", dao.isPrivateOnly(private.id))
+		assertFalse("Fixture must have a distinct physical identity", restricted.manga.id == private.id)
+		assertFalse("Physical alias is not itself a Private favourite", dao.isPrivateOnly(restricted.manga.id))
+		assertTrue(favourites.search(query, SearchKind.SIMPLE, 100).any { it.id == normal.id })
+		assertFalse(favourites.search(query, SearchKind.SIMPLE, 100).any { it.id == private.id })
+		val rawIds = local.getList(0, SortOrder.RELEVANCE, MangaListFilter(query = query)).map { it.id }.toSet()
+		val cold = searchLocalIds(allowed.manga.id)
+		PrivateFavouritesIsolation.setDisabled(db, true)
+		assertTrue(dao.isIsolationDisabled())
+		val exception = searchLocalIds(allowed.manga.id)
+		PrivateFavouritesIsolation.setDisabled(db, false)
+		assertFalse(dao.isIsolationDisabled())
+		val warm = searchLocalIds(allowed.manga.id)
+		val restrictedIds = setOf(private.id, restricted.manga.id)
+		val rawRestricted = rawIds.any { it in restrictedIds }
+		val coldRestricted = cold.any { it in restrictedIds }
+		val exceptionRestricted = exception.any { it in restrictedIds }
+		val warmRestricted = warm.any { it in restrictedIds }
+		Log.i("PrivateLocalSearch", "private-only fixture: raw=$rawRestricted cold=$coldRestricted exception=$exceptionRestricted warm=$warmRestricted")
+		assertFalse(
+			"Protected Private physical/canonical identity reached normal Local search; raw=$rawRestricted cold=$coldRestricted warm=$warmRestricted",
+			coldRestricted || warmRestricted,
+		)
+	}
+
+	@Test fun sharedMembershipDoesNotAuthorizeTheOtherPhysicalCopy() = runBlocking {
+		val shared = remote(820_003L, "Shared")
+		favourite(shared, FavouriteSpace.NORMAL)
+		favourite(shared, FavouriteSpace.PRIVATE)
+		val normal = download(shared, FavouriteSpace.NORMAL)
+		val private = download(shared, FavouriteSpace.PRIVATE)
+		assertNotEquals("Fixture must have distinct physical paths", normal.file.canonicalPath, private.file.canonicalPath)
+		assertNotEquals("Fixture must have distinct physical identities", normal.manga.id, private.manga.id)
+		assertFalse("Shared canonical membership is not Private-only", db.getPrivateFavouritesDao().isPrivateOnly(shared.id))
+		assertTrue(favourites.search(query, SearchKind.SIMPLE, 100).any { it.id == shared.id })
+		val visible = searchLocalIds(normal.manga.id)
+		val restricted = private.manga.id in visible
+		Log.i("PrivateLocalSearch", "shared fixture: normal=true privatePhysical=$restricted")
+		assertFalse("Shared Normal membership must not authorize the separate Private physical copy", restricted)
+	}
+
+	private suspend fun searchLocalIds(normalControl: Long): Set<Long> {
+		val vm = withContext(Dispatchers.Main) {
+			SearchViewModel(
+				SavedStateHandle(mapOf(
+					AppRouter.KEY_QUERY to query,
+					AppRouter.KEY_KIND to SearchKind.SIMPLE,
+					AppRouter.KEY_CATALOG_NOVEL_SCOPE to false,
+				)),
+				mapper, helper, sources, history, favourites, settings, searchPrefs,
+			)
+		}
+		return try {
+			// A missing allowed control is a fixture/harness failure, not a successful privacy test.
+			val models = withTimeout(20_000) {
+				vm.list.first { items ->
+					items.filterIsInstance<SearchResultsListModel>().any { group ->
+						group.source == LocalMangaSource && group.list.any { it.id == normalControl }
+					}
+				}
+			}
+			models.filterIsInstance<SearchResultsListModel>()
+				.filter { it.source == LocalMangaSource }
+				.flatMap { it.list }.mapTo(HashSet()) { it.id }
+		} finally {
+			vm.viewModelScope.coroutineContext[Job]?.cancelAndJoin()
+		}
+	}
+
+	private suspend fun favourite(manga: Manga, space: FavouriteSpace) {
+		data.storeManga(manga, replaceExisting = true)
+		val category = favourites.createCategory("P2 fixture", ListSortOrder.NEWEST, false, false, true, space)
+		favourites.updateCategoryMemberships(listOf(manga), mapOf(category.id to true), space)
+	}
+
+	private fun remote(id: Long, suffix: String): Manga {
+		ids += id
+		val source = MissingMangaSource("P2_FIXTURE")
+		return SampleData.manga.copy(
+			id = id, title = "$query $suffix", altTitles = emptySet(), source = source,
+			url = "/p2/$id", contentRating = null, tags = emptySet(), coverUrl = null, largeCoverUrl = null,
+			chapters = listOf(SampleData.chapter.copy(
+				id = id * 10, title = "Chapter 1", number = 1f, scanlator = null, source = source,
+			)),
+		)
+	}
+
+	private suspend fun download(remote: Manga, space: FavouriteSpace): LocalManga {
+		val destination = if (space == FavouriteSpace.NORMAL) normalRoot else privateRoot
+		val image = File(root, "fixture.png")
+		val bitmap = Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888)
+		try { image.outputStream().use { assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) } }
+		finally { bitmap.recycle() }
+		val chapter = remote.chapters.orEmpty().single()
+		val output = LocalMangaOutput.getOrCreate(destination, remote, DownloadFormat.MULTIPLE_CBZ)
+		try {
+			output.addPage(IndexedValue(0, chapter), image, 0, MimeType("image/png"))
+			assertTrue(output.flushChapter(chapter))
+			output.finish()
+		} finally { output.close() }
+		val copy = LocalMangaParser(output.rootFile).getManga(withDetails = true)
+		ids += copy.manga.id
+		assertTrue(copy.file.exists())
+		index.put(copy)
+		ownership.emit(copy)
+		db.getFavouriteDownloadIndexDao().upsert(listOf(
+			FavouriteDownloadIndexEntity(remote.id, space.dbValue, copy.file.canonicalPath),
+		))
+		local.rememberDownloadedIdentity(remote, copy)
+		assertEquals(copy.file.canonicalPath, db.getFavouriteDownloadIndexDao().findEntry(space.dbValue, remote.id)?.path)
+		assertTrue(index.getAll().any { it.manga.id == copy.manga.id && it.file.canonicalFile == copy.file.canonicalFile })
+		return copy
+	}
+}
