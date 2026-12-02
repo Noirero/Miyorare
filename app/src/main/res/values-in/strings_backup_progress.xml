@@ -25,4 +25,15 @@
     <string name="mihon_restore_target_title">Pilih tujuan restore</string>
     <string name="mihon_restore_target_normal">Disukai Normal</string>
     <string name="mihon_restore_target_private">Disukai Private</string>
+    <string name="restore_report_completed">Pemulihan selesai</string>
+    <string name="restore_report_operation_completed">%1$s selesai.</string>
+    <string name="restore_report_completed_with_warnings">Pemulihan selesai dengan peringatan kompatibilitas</string>
+    <string name="restore_report_tracking_counts">Catatan pelacakan dipulihkan: %1$d; ID pelacak tidak didukung: %2$d</string>
+    <string name="restore_report_missing_source_count">Sumber tidak tersedia: %1$d</string>
+    <string name="restore_report_unsupported_fields">Kemunculan field tingkat atas yang tidak didukung: %1$d</string>
+    <string name="restore_report_optional_decode_counts">Data opsional tidak dapat dibaca: preferensi aplikasi %1$d, preferensi sumber %2$d, repositori ekstensi %3$d</string>
+    <string name="restore_report_nested_limit">Laporan ini tidak mencakup semua field bersarang yang tidak didukung.</string>
+    <string name="restore_report_unsupported_sections">Bagian cadangan tidak dikenali: %1$d</string>
+    <string name="restore_report_partial_committed">Sebagian perubahan database telah disimpan sebelum proses berakhir.</string>
+    <string name="restore_report_partial_possible">Sebagian data mungkin telah dipulihkan sebelum proses berakhir.</string>
 </resources>

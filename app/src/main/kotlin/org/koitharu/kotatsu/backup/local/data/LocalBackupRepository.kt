@@ -29,6 +29,7 @@ import kotlinx.serialization.json.decodeToSequence
 import kotlinx.serialization.json.encodeToStream
 import kotlinx.serialization.serializer
 import org.koitharu.kotatsu.R
+import org.koitharu.kotatsu.backup.RestoreWriteState
 import org.koitharu.kotatsu.backup.local.data.model.BackupIndex
 import org.koitharu.kotatsu.backup.local.data.model.BackupPrimitive
 import org.koitharu.kotatsu.backup.local.data.model.BookmarkBackup
@@ -244,11 +245,27 @@ class LocalBackupRepository @Inject constructor(
 		progress?.emit(commonProgress)
 	}
 
+	// Keep the existing result and progress contract; diagnostics are operation-local.
+	class RestoreDiagnostics {
+		val writeState = RestoreWriteState()
+		var unsupportedSections: Long = 0
+			internal set
+	}
+
 	suspend fun restoreBackup(
 		input: ZipInputStream,
 		sections: Set<BackupSection>,
 		progress: FlowCollector<Progress>?,
 		restorePrivateFavourites: Boolean = false,
+		itemProgress: (suspend (BackupSection, Int) -> Unit)? = null,
+	): CompositeResult = restoreBackup(input, sections, progress, restorePrivateFavourites, RestoreDiagnostics(), itemProgress)
+
+	suspend fun restoreBackup(
+		input: ZipInputStream,
+		sections: Set<BackupSection>,
+		progress: FlowCollector<Progress>?,
+		restorePrivateFavourites: Boolean = false,
+		diagnostics: RestoreDiagnostics,
 		itemProgress: (suspend (BackupSection, Int) -> Unit)? = null,
 	): CompositeResult {
 		require(BackupSection.FAVOURITES !in sections || BackupSection.CATEGORIES in sections) {
@@ -263,8 +280,11 @@ class LocalBackupRepository @Inject constructor(
 		val normalCategoryIdMap = HashMap<Long, Long>()
 		while (entry != null) {
 			if (entry.name.equals(CATEGORY_SETS_ENTRY, ignoreCase = true)) {
-				if (BackupSection.CATEGORIES in sections) result += CompositeResult.EMPTY + runCatchingCancellable {
-					restoreSets(input.readJsonArray<CategorySetBackup>(serializer()).toList(), FavouriteSpace.NORMAL)
+				if (BackupSection.CATEGORIES in sections) {
+					diagnostics.writeState.markWriteAttempt()
+					result += CompositeResult.EMPTY + runCatchingCancellable {
+						restoreSets(input.readJsonArray<CategorySetBackup>(serializer()).toList(), FavouriteSpace.NORMAL)
+					}
 				}
 				input.closeEntry()
 				entry = input.nextEntry
@@ -278,6 +298,7 @@ class LocalBackupRepository @Inject constructor(
 			}
 			if (entry.name.equals(READER_JOURNEY_ENTRY, ignoreCase = true)) {
 				if (BackupSection.STATS in sections) {
+					diagnostics.writeState.markWriteAttempt()
 					result += restoreReaderJourney(input)
 				}
 				input.closeEntry()
@@ -286,6 +307,7 @@ class LocalBackupRepository @Inject constructor(
 			}
 			if (entry.name.equals(READER_ACHIEVEMENTS_ENTRY, ignoreCase = true)) {
 				if (BackupSection.STATS in sections) {
+					diagnostics.writeState.markWriteAttempt()
 					result += restoreReaderAchievements(input)
 				}
 				input.closeEntry()
@@ -297,6 +319,7 @@ class LocalBackupRepository @Inject constructor(
 				// Restore-time inclusion is deliberately independent from the persistent backup switch.
 				// The caller must opt in for this specific restore operation.
 				if (restorePrivateFavourites) {
+					diagnostics.writeState.markWriteAttempt()
 					result += restorePrivateFavourites(input)
 					commonProgress++
 					progress?.emit(commonProgress)
@@ -307,9 +330,11 @@ class LocalBackupRepository @Inject constructor(
 			}
 
 			val section = BackupSection.of(entry)
+			if (section == null && !entry.isDirectory) diagnostics.unsupportedSections++
 			if (section != null && section in sections) {
 				var sectionProcessed = 0
 				itemProgress?.invoke(section, sectionProcessed)
+				if (section != BackupSection.INDEX) diagnostics.writeState.markWriteAttempt()
 				suspend fun reportProcessed(count: Int) {
 					sectionProcessed += count
 					itemProgress?.invoke(section, sectionProcessed)
@@ -428,6 +453,7 @@ class LocalBackupRepository @Inject constructor(
 			result += CompositeResult.failure(IllegalStateException("Private favourites payload is missing from this backup"))
 		}
 		if (BackupSection.CATEGORIES in sections) {
+			diagnostics.writeState.markWriteAttempt()
 			removeEmptyReadLaterCategory()
 		}
 		progress?.emit(commonProgress)

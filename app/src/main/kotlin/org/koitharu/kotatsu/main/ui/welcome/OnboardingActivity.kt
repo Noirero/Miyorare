@@ -28,6 +28,7 @@ import org.koitharu.kotatsu.core.prefs.ColorScheme
 import org.koitharu.kotatsu.core.prefs.VisualEffectPreferences
 import org.koitharu.kotatsu.core.ui.MiyorareCustomBackgroundStore
 import org.koitharu.kotatsu.core.ui.BaseActivity
+import org.koitharu.kotatsu.core.ui.dialog.buildAlertDialog
 import org.koitharu.kotatsu.core.ui.SplashThemeController
 import org.koitharu.kotatsu.core.util.ext.getDisplayMessage
 import org.koitharu.kotatsu.core.util.ext.observeEvent
@@ -98,18 +99,28 @@ class OnboardingActivity : BaseActivity<ActivityOnboardingBinding>() {
         }
         viewModel.onBackupRestored.observeEvent(this) { result ->
             val text = if (result.error != null) {
-                result.error.getDisplayMessage(resources)
+                listOfNotNull(result.error.getDisplayMessage(resources), result.interruptionMessageRes?.let { getString(it) }).joinToString("\n")
             } else {
                 val report = result.report
-                if (report != null && (report.restoredSettingsCount > 0 || report.skippedSettingsCount > 0)) {
-                    getString(R.string.data_restored_success) + "\n" +
-                        getString(R.string.restore_report_app_settings, report.restoredSettingsCount, report.skippedSettingsCount)
-                } else {
-                    getString(R.string.data_restored_success)
-                }
+                report?.formatDetails(this) ?: getString(R.string.restore_report_completed)
             }
-            Toast.makeText(this, text, Toast.LENGTH_LONG).show()
-            result.report?.missingSources?.let { showExtensionInstallPromptDialog(it) }
+            val report = result.report
+            if (report != null || result.interruptionMessageRes != null) {
+                buildAlertDialog(this) {
+                    setTitle(when {
+                        result.error != null -> R.string.backup_operation_failed_title
+                        report?.hasCompatibilityWarnings == true -> R.string.restore_report_completed_with_warnings
+                        else -> R.string.restore_report_completed
+                    })
+                    setMessage(text)
+                    setPositiveButton(android.R.string.ok, null)
+                    setOnDismissListener {
+                        report?.missingSources?.let { showExtensionInstallPromptDialog(it) }
+                    }
+                }.show()
+            } else {
+                Toast.makeText(this, text, Toast.LENGTH_LONG).show()
+            }
         }
         migrationManager.onStarted.observeEvent(this) {
             Toast.makeText(this, R.string.kotatsu_migration_started, Toast.LENGTH_SHORT).show()

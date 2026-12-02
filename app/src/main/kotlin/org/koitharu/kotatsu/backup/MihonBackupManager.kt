@@ -161,11 +161,57 @@ class MihonBackupManager @Inject constructor(
     val missingTrackers: List<Int>,
     val restoredSettingsCount: Int = 0,
     val skippedSettingsCount: Int = 0,
-  )
+    val unsupportedTopLevelFields: Long = 0,
+    val undecodedAppPreferences: Int = 0,
+    val undecodedSourcePreferences: Int = 0,
+    val undecodedExtensionRepos: Int = 0,
+  ) {
+    val hasCompatibilityWarnings: Boolean
+      get() = missingSources.isNotEmpty() || missingTrackers.isNotEmpty() ||
+        unsupportedTopLevelFields > 0 || undecodedAppPreferences > 0 ||
+        undecodedSourcePreferences > 0 || undecodedExtensionRepos > 0
+
+    fun formatDetails(context: Context): String = buildString {
+      append(context.getString(R.string.backup_operation_restored_count, restoredMangaCount))
+      if (restoredSettingsCount > 0 || skippedSettingsCount > 0) {
+        append('\n')
+        append(context.getString(R.string.restore_report_app_settings, restoredSettingsCount, skippedSettingsCount))
+      }
+      if (restoredTrackingCount > 0 || missingTrackers.isNotEmpty()) {
+        append('\n')
+        append(context.getString(R.string.restore_report_tracking_counts, restoredTrackingCount, missingTrackers.size))
+      }
+      if (hasCompatibilityWarnings) {
+        append('\n')
+        append(context.getString(R.string.restore_report_completed_with_warnings))
+        if (missingSources.isNotEmpty()) {
+          append('\n')
+          append(context.getString(R.string.restore_report_missing_source_count, missingSources.size))
+        }
+        if (unsupportedTopLevelFields > 0) {
+          append('\n')
+          append(context.getString(R.string.restore_report_unsupported_fields, unsupportedTopLevelFields))
+        }
+        if (undecodedAppPreferences > 0 || undecodedSourcePreferences > 0 || undecodedExtensionRepos > 0) {
+          append('\n')
+          append(context.getString(
+            R.string.restore_report_optional_decode_counts,
+            undecodedAppPreferences,
+            undecodedSourcePreferences,
+            undecodedExtensionRepos,
+          ))
+        }
+        append('\n')
+        append(context.getString(R.string.restore_report_nested_limit))
+      }
+    }
+  }
 
   private class RestoreAccumulator(
     missingSources: List<String>,
     missingTrackers: List<Int>,
+    private val scan: BackupScan,
+    val writeState: RestoreWriteState,
   ) {
     val missingSources = missingSources.toMutableSet()
     val missingTrackers = missingTrackers.toMutableSet()
@@ -182,6 +228,10 @@ class MihonBackupManager @Inject constructor(
       missingTrackers = missingTrackers.sorted(),
       restoredSettingsCount = restoredSettingsCount,
       skippedSettingsCount = skippedSettingsCount,
+      unsupportedTopLevelFields = scan.unsupportedTopLevelFields,
+      undecodedAppPreferences = scan.undecodedAppPreferences,
+      undecodedSourcePreferences = scan.undecodedSourcePreferences,
+      undecodedExtensionRepos = scan.undecodedExtensionRepos,
     )
   }
 
@@ -195,6 +245,9 @@ class MihonBackupManager @Inject constructor(
     val sources: MutableList<MihonBackupSource> = ArrayList(),
     val preferences: MutableList<MihonBackupPreference> = ArrayList(),
     var undecodedAppPreferences: Int = 0,
+    var undecodedSourcePreferences: Int = 0,
+    var undecodedExtensionRepos: Int = 0,
+    var unsupportedTopLevelFields: Long = 0,
     val sourcePreferences: MutableList<MihonBackupSourcePreferences> = ArrayList(),
     val extensionRepos: MutableList<MihonBackupExtensionRepo> = ArrayList(),
     val titles: MutableList<String> = ArrayList(),
@@ -333,17 +386,20 @@ class MihonBackupManager @Inject constructor(
     uri: Uri,
     options: Options = Options(),
     target: MihonRestoreTarget = MihonRestoreTarget.NORMAL,
+    writeState: RestoreWriteState = RestoreWriteState(),
   ): RestoreReport {
     return withContext(Dispatchers.IO) {
       val scan = scanBackup(uri, options)
       runCatching { mihonExtensionManager.ensureReady() }
-      val accumulator = buildDiagnostics(scan, options)
+      val accumulator = buildDiagnostics(scan, options, writeState)
 
       if (options.libraryEntries) {
+        writeState.markWriteAttempt()
         val categoryResolver = CategoryResolver(scan.categories, accumulator, target)
         db.withTransaction {
           categoryResolver.prepare(scan.categoryMemberships)
         }
+        if (accumulator.categoryTypes.isNotEmpty()) writeState.markDatabaseCommitted()
         restoreMangaStream(
           uri = uri,
           scan = scan,
@@ -359,14 +415,19 @@ class MihonBackupManager @Inject constructor(
 
       if (options.appSettings) {
         val plan = ExternalPreferenceImportPolicy.plan(scan.preferences)
-        if (plan.values.isNotEmpty()) settings.upsertAll(plan.values)
+        if (plan.values.isNotEmpty()) {
+          writeState.markWriteAttempt()
+          settings.upsertAll(plan.values)
+        }
         accumulator.restoredSettingsCount = plan.values.size
         accumulator.skippedSettingsCount = plan.skippedCount + scan.undecodedAppPreferences
       }
       if (options.sourceSettings) {
+        if (scan.sourcePreferences.isNotEmpty()) writeState.markWriteAttempt()
         restoreSourcePreferences(scan.sourcePreferences, accumulator)
       }
       if (options.extensionRepoSettings) {
+        writeState.markWriteAttempt()
         restoreExtensionRepo(scan.extensionRepos)
       }
       applyRestoredUiState(accumulator)
@@ -383,7 +444,11 @@ class MihonBackupManager @Inject constructor(
     }
   }
 
-  private fun buildDiagnostics(scan: BackupScan, options: Options): RestoreAccumulator {
+  private fun buildDiagnostics(
+    scan: BackupScan,
+    options: Options,
+    writeState: RestoreWriteState = RestoreWriteState(),
+  ): RestoreAccumulator {
     val sourceTitles = scan.sources.associate { it.sourceId to it.name }
     val missingSources = if (options.libraryEntries) {
       scan.sourceIds.asSequence()
@@ -394,7 +459,7 @@ class MihonBackupManager @Inject constructor(
     } else {
       emptyList()
     }
-    val missingTrackers = if (options.tracking) {
+    val missingTrackers = if (options.libraryEntries && options.tracking) {
       scan.trackerIds.filter { mihonTrackerToScrobblerId(it) == null }
     } else {
       emptyList()
@@ -402,6 +467,8 @@ class MihonBackupManager @Inject constructor(
     return RestoreAccumulator(
       missingSources = missingSources,
       missingTrackers = missingTrackers,
+      scan = scan,
+      writeState = writeState,
     )
   }
 
@@ -409,7 +476,7 @@ class MihonBackupManager @Inject constructor(
     val scan = BackupScan()
     try {
       openBackupPayload(uri).use { input ->
-        MihonBackupWire.forEachMessage(input) { fieldNumber, payload ->
+        MihonBackupWire.forEachMessage(input, onSkippedScalar = { scan.unsupportedTopLevelFields++ }) { fieldNumber, payload ->
           when (fieldNumber) {
             MihonBackupWire.FIELD_MANGA -> {
               val manga = MihonBackupWire.decodeMessage(payload, serializer<MihonBackupManga>())
@@ -439,11 +506,14 @@ class MihonBackupManager @Inject constructor(
               if (preference == null) scan.undecodedAppPreferences++ else scan.preferences.add(preference)
             }
             MihonBackupWire.FIELD_SOURCE_PREFERENCE -> if (options.sourceSettings) {
-              decodeOptional<MihonBackupSourcePreferences>(payload)?.let(scan.sourcePreferences::add)
+              val preference = decodeOptional<MihonBackupSourcePreferences>(payload)
+              if (preference == null) scan.undecodedSourcePreferences++ else scan.sourcePreferences.add(preference)
             }
             MihonBackupWire.FIELD_EXTENSION_REPO -> if (options.extensionRepoSettings) {
-              decodeOptional<MihonBackupExtensionRepo>(payload)?.let(scan.extensionRepos::add)
+              val repo = decodeOptional<MihonBackupExtensionRepo>(payload)
+              if (repo == null) scan.undecodedExtensionRepos++ else scan.extensionRepos.add(repo)
             }
+            else -> scan.unsupportedTopLevelFields++
           }
         }
       }
@@ -854,6 +924,8 @@ class MihonBackupManager @Inject constructor(
       }
     }
 
+    // The Room transaction has returned successfully, even if the following UI-state write fails.
+    if (pending.isNotEmpty()) accumulator.writeState.markDatabaseCommitted()
     applyBatchUiState(overridesToApply, notesToApply)
     accumulator.restoredTrackingCount += restoredTracking
     accumulator.restoredMangaCount += pending.size
