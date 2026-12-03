@@ -22,6 +22,8 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -30,6 +32,8 @@ import org.koitharu.kotatsu.core.model.MissingMangaSource
 import org.koitharu.kotatsu.core.model.isNovelSource
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.mihon.model.MihonLoadResult
+import org.koitharu.kotatsu.mihon.model.MihonApkProvenance
+import java.io.File
 import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
@@ -37,6 +41,35 @@ import java.util.concurrent.atomic.AtomicReference
 
 @SdkSuppress(minSdkVersion = 33)
 class MihonNovelIdentityRuntimeTest {
+
+	@Test
+	fun samePathSameSizeAndTimeReplacementInvalidatesLoadedArtifact() {
+		val context = InstrumentationRegistry.getInstrumentation().targetContext
+		val dir = File.createTempFile("extension_provenance", ".fixture", context.cacheDir)
+		assertTrue(dir.delete() && dir.mkdir())
+		try {
+			val target = File(dir, "fixture.apk").apply { writeText("old") }
+			val staged = File(dir, "fixture.new").apply { writeText("new") }
+			assertTrue(staged.setLastModified(target.lastModified()))
+			val old = checkNotNull(MihonApkProvenance.capture(target.path))
+			assertEquals(old, old.verifiedAt(target.path))
+			assertTrue(target.renameTo(File(dir, "fixture.bak")))
+			assertTrue(staged.renameTo(target))
+			val replacement = checkNotNull(MihonApkProvenance.capture(target.path))
+			assertEquals(old.path, replacement.path)
+			assertEquals(old.size, replacement.size)
+			assertEquals(old.modifiedSeconds, replacement.modifiedSeconds)
+			assertNotEquals(old.inode, replacement.inode)
+			assertNull(old.verifiedAt(target.path))
+			assertNotNull(replacement.verifiedAt(target.path))
+			assertTrue(target.delete())
+			assertNull(replacement.verifiedAt(target.path))
+			assertNull(MihonApkProvenance.capture(dir.path))
+			assertNull(MihonApkProvenance.capture(null))
+		} finally {
+			dir.deleteRecursively()
+		}
+	}
 
 	@Test
 	fun automaticPackageAndExplicitLoadsRetainIdentityInPreferences() = runBlocking {
