@@ -272,9 +272,16 @@ class PrivateLocalSearchRuntimeTest {
 		PrivateFavouritesIsolation.setDisabled(db, true)
 		assertEquals(both, local.revalidateNormalSearchTargets(retained).map { it.manga.id }.toSet())
 		assertTrue(local.getNormalSearchList(0, SortOrder.RELEVANCE, filter).map { it.id }.containsAll(both))
+		val search = helper.create(LocalMangaSource)
+		val captured = requireNotNull(search(query, SearchKind.SIMPLE))
+		assertEquals("The helper must preserve both physical targets before re-enabling isolation",
+			both, captured.localTargets.map { it.manga.id }.toSet())
+		assertEquals(both, search.revalidateLocalResultIds(captured, both))
 		PrivateFavouritesIsolation.setDisabled(db, false)
 		assertEquals("The retained exception snapshot must not authorize the old Private target",
 			normalOnly, local.revalidateNormalSearchTargets(retained).map { it.manga.id }.toSet())
+		assertEquals("Revalidation after mapping must reject the retained Private search result",
+			normalOnly, search.revalidateLocalResultIds(captured, both))
 
 		PrivateFavouritesIsolation.setDisabled(db, true)
 		assertEquals(both, local.revalidateNormalSearchTargets(retained).map { it.manga.id }.toSet())
@@ -284,10 +291,12 @@ class PrivateLocalSearchRuntimeTest {
 		assertEquals(changed, dao.findPath(restricted.manga.id))
 		assertEquals("The old physical target must not survive an index path change",
 			normalOnly, local.revalidateNormalSearchTargets(retained).map { it.manga.id }.toSet())
+		assertEquals(normalOnly, search.revalidateLocalResultIds(captured, both))
 		dao.delete(restricted.manga.id)
 		assertNull(dao.findPath(restricted.manga.id))
 		assertEquals("The exception cannot resurrect a confirmed removed row",
 			normalOnly, local.revalidateNormalSearchTargets(retained).map { it.manga.id }.toSet())
+		assertEquals(normalOnly, search.revalidateLocalResultIds(captured, both))
 		val current = local.getNormalSearchList(0, SortOrder.RELEVANCE, filter).map { it.id }.toSet()
 		assertTrue("Normal control must remain available", allowed.manga.id in current)
 		assertFalse("A stale owning list must not resurrect the removed row", restricted.manga.id in current)
@@ -323,7 +332,7 @@ class PrivateLocalSearchRuntimeTest {
 
 	private suspend fun favourite(manga: Manga, space: FavouriteSpace) {
 		data.storeManga(manga, replaceExisting = true)
-		val category = favourites.createCategory("P2 fixture", ListSortOrder.NEWEST, false, false, true, space)
+		val category = favourites.createCategory("P2 fixture ${manga.id}", ListSortOrder.NEWEST, false, false, true, space)
 		favourites.updateCategoryMemberships(listOf(manga), mapOf(category.id to true), space)
 	}
 

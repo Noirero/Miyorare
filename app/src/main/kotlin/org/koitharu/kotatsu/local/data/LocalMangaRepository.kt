@@ -149,8 +149,12 @@ class LocalMangaRepository @Inject constructor(
 	 * This does not change raw index/maintenance reads or the separate Smart Local collection.
 	 */
 	internal suspend fun getNormalSearchList(offset: Int, order: SortOrder?, filter: MangaListFilter?): List<Manga> =
+		getNormalSearchTargets(offset, order, filter).unwrap()
+
+	/** Retain physical provenance until the last search publication/authorization boundary. */
+	internal suspend fun getNormalSearchTargets(offset: Int, order: SortOrder?, filter: MangaListFilter?): List<LocalManga> =
 		withContext(Dispatchers.IO) {
-			page(revalidateNormalSearchTargets(filteredLocalList(order, filter)), offset)
+			pageTargets(revalidateNormalSearchTargets(filteredLocalList(order, filter)), offset)
 		}
 
 	/**
@@ -256,11 +260,14 @@ class LocalMangaRepository @Inject constructor(
 		return list
 	}
 
-	private fun page(list: List<LocalManga>, offset: Int): List<Manga> {
+	private fun page(list: List<LocalManga>, offset: Int): List<Manga> =
+		pageTargets(list, offset).unwrap()
+
+	private fun pageTargets(list: List<LocalManga>, offset: Int): List<LocalManga> {
 		val start = offset.coerceAtLeast(0)
 		if (start >= list.size) return emptyList()
 		val end = minOf(start + LOCAL_PAGE_SIZE, list.size)
-		return list.subList(start, end).unwrap()
+		return list.subList(start, end)
 	}
 
 	private fun buildFilteredList(

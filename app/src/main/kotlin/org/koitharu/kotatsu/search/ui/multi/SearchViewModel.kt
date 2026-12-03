@@ -406,32 +406,41 @@ class SearchViewModel @Inject constructor(
 		onFailure = { null },
 	)
 
-	private suspend fun searchLocal(): SearchResultsListModel? = runCatchingCancellable {
-		searchHelperFactory.create(LocalMangaSource).invoke(query, kind)
-	}.fold(
-		onSuccess = { result ->
-			val scoped = result?.manga
-				?.asSequence()
-				?.filter { it.isNovelContent == isNovelScope }
-				?.distinctBy { it.dedupeKey() }
-				?.toList()
-				.orEmpty()
-			if (scoped.isEmpty()) null else SearchResultsListModel(
-				titleResId = 0,
-				source = LocalMangaSource,
-				list = mangaListMapper.toListModelList(
+	private suspend fun searchLocal(): SearchResultsListModel? {
+		val helper = searchHelperFactory.create(LocalMangaSource)
+		return runCatchingCancellable {
+			helper(query, kind)
+		}.fold(
+			onSuccess = { result ->
+				val scoped = result?.manga
+					?.asSequence()
+					?.filter { it.isNovelContent == isNovelScope }
+					?.distinctBy { it.dedupeKey() }
+					?.toList()
+					.orEmpty()
+				if (result == null || scoped.isEmpty()) return@fold null
+				val mapped = mangaListMapper.toListModelList(
 					manga = scoped,
 					mode = ListMode.GRID,
 					flags = MangaListMapper.NO_SAVED,
-				),
-				error = null,
-				listFilter = result?.listFilter,
-				sortOrder = result?.sortOrder,
-				rank = -100,
-			)
-		},
-		onFailure = { null },
-	)
+				)
+				// Mapping suspends for reading/favourite/override metadata. Recheck the original
+				// physical provenance afterwards; a snapshot decision is not an action lease.
+				val allowed = helper.revalidateLocalResultIds(result, scoped.mapTo(HashSet()) { it.id })
+				val eligible = mapped.filter { it.id in allowed }
+				if (eligible.isEmpty()) null else SearchResultsListModel(
+					titleResId = 0,
+					source = LocalMangaSource,
+					list = eligible,
+					error = null,
+					listFilter = result.listFilter,
+					sortOrder = result.sortOrder,
+					rank = -100,
+				)
+			},
+			onFailure = { null },
+		)
+	}
 
 	private fun sourceRank(
 		source: MangaSource,

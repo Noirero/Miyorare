@@ -42,8 +42,8 @@ class SearchV2Helper @AssistedInject constructor(
 		val repository = mangaRepositoryFactory.create(source)
 		val listFilter = repository.getFilter(parsed.text, effectiveKind) ?: return null
 		val sortOrder = repository.getSortOrder(effectiveKind)
-		val list = if (isLocal) localRepository.getNormalSearchList(0, sortOrder, listFilter)
-		else repository.getList(0, sortOrder, listFilter)
+		val localTargets = if (isLocal) localRepository.getNormalSearchTargets(0, sortOrder, listFilter) else emptyList()
+		val list = if (isLocal) localTargets.map { it.manga } else repository.getList(0, sortOrder, listFilter)
 		if (list.isEmpty()) {
 			return null
 		}
@@ -53,9 +53,21 @@ class SearchV2Helper @AssistedInject constructor(
 		if (result.isEmpty()) {
 			return null
 		}
-		return SearchResults(listFilter = listFilter, sortOrder = sortOrder, manga = result).also {
+		val matchedIds = if (isLocal) result.mapTo(HashSet()) { it.id } else emptySet()
+		return SearchResults(
+			listFilter = listFilter, sortOrder = sortOrder, manga = result,
+			localTargets = localTargets.filter { it.manga.id in matchedIds },
+		).also {
 			if (!isLocal) cache.put(source, query, kind, it)
 		}
+	}
+
+	/** Recheck the same physical targets, not a fresh alias resolution by logical manga ID. */
+	internal suspend fun revalidateLocalResultIds(result: SearchResults, candidateIds: Set<Long>): Set<Long> {
+		check(source == LocalMangaSource)
+		return localRepository.revalidateNormalSearchTargets(
+			result.localTargets.filter { it.manga.id in candidateIds },
+		).mapTo(HashSet()) { it.manga.id }
 	}
 
 	private suspend fun MangaRepository.getFilter(query: String, kind: SearchKind): MangaListFilter? = when (kind) {
