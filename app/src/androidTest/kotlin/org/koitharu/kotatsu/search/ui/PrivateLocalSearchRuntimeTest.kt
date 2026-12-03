@@ -789,6 +789,71 @@ class PrivateLocalSearchRuntimeTest {
 		}
 	}
 
+	@Test fun normalLocalProjectionPreservesQuerySortAndWarmIndexAcrossResume(): Unit = runBlocking {
+		val fixtures = listOf(
+			remote(820_121L, "Zulu"), remote(820_122L, "Alpha"), remote(820_123L, "Middle"),
+		)
+		val copies = fixtures.map { fixture ->
+			favourite(fixture, FavouriteSpace.NORMAL)
+			download(fixture, FavouriteSpace.NORMAL)
+		}
+		val expected = copies.mapTo(HashSet()) { it.manga.id }
+		val filter = MangaListFilter(query = query)
+		val snapshot = index.getAll()
+		assertTrue(snapshot.map { it.manga.id }.containsAll(expected))
+		for (order in listOf(SortOrder.ALPHABETICAL, SortOrder.RELEVANCE, SortOrder.NEWEST)) {
+			val raw = local.getList(0, order, filter).map { it.id }
+			assertEquals("Fixture query must have only the authorized controls", expected, raw.toSet())
+			for (offset in listOf(-1, 0, 1, copies.size)) {
+				assertEquals("Normal projection preserves ordering and offset $order/$offset",
+					local.getList(offset, order, filter).map { it.id },
+					local.getNormalSearchList(offset, order, filter).map { it.id })
+			}
+		}
+		assertTrue(local.getNormalSearchList(0, SortOrder.RELEVANCE, MangaListFilter(query = query + " nonexistent")).isEmpty())
+		// Alternate comparable warm owning-layer calls. Report timings, not an invented latency threshold.
+		// This is a same-device raw owner vs authorized owner comparison, not a historical APK benchmark.
+		val rawNanos = ArrayList<Long>()
+		val authorizedNanos = ArrayList<Long>()
+		repeat(5) {
+			var start = System.nanoTime()
+			assertEquals(expected, local.getList(0, SortOrder.RELEVANCE, filter).map { it.id }.toSet())
+			rawNanos += System.nanoTime() - start
+			start = System.nanoTime()
+			assertEquals(expected, local.getNormalSearchList(0, SortOrder.RELEVANCE, filter).map { it.id }.toSet())
+			authorizedNanos += System.nanoTime() - start
+			assertSame("Warm owner query must retain the owning index snapshot", snapshot, index.getAll())
+		}
+		Log.i("PrivateLocalSearch", "warm Local owner nanos: raw=${rawNanos.joinToString()} authorized=${authorizedNanos.joinToString()}")
+		val active = newSearchViewModel()
+		try {
+			suspend fun completed(after: Long? = null) = withTimeout(20_000) {
+				active.renderSnapshots.first { state ->
+					(after == null || state.epoch != after) &&
+						active.renderEpochFor(state.items) == state.epoch &&
+						state.items.filterIsInstance<SearchResultsListModel>().any {
+							it.source == LocalMangaSource && it.list.map { item -> item.id }.toSet() == expected
+						}
+				}
+			}
+			val first = completed()
+			assertSame(snapshot, index.getAll())
+			val start = System.nanoTime()
+			withContext(Dispatchers.Main) {
+				active.setSearchActive(false)
+				active.setSearchActive(true)
+			}
+			completed(first.epoch)
+			Log.i("PrivateLocalSearch", "warm single-scope Local resume nanos: ${System.nanoTime() - start}")
+			// A full index rebuild retires cachedList. A resumed unchanged query must not
+			// rebuild or replace the already populated owning snapshot.
+			assertSame("Warm resume must not replace the Local index snapshot", snapshot, index.getAll())
+		} finally {
+			withContext(Dispatchers.Main) { active.setSearchActive(false) }
+			active.viewModelScope.coroutineContext[Job]?.cancelAndJoin()
+		}
+	}
+
 	@Test fun sharedConsumersPreserveTitleRefreshAndSimpleCandidateSemantics(): Unit = runBlocking {
 		val manager = lnManager.get()
 		val pluginId = query + "shared"
