@@ -1101,7 +1101,8 @@ class PrivateLocalSearchRuntimeTest {
 			val file = File(normalRoot, "page-$i")
 			assertTrue(allowed.file.copyRecursively(file))
 			val parsed = LocalMangaParser(file).getManga(withDetails = false)
-			val copy = parsed.copy(manga = parsed.manga.copy(title = "$query Page " + i.toString().padStart(3, '0')))
+			val title = "$query Page " + i.toString().padStart(3, '0') + if (i == 50) " omitfixture" else ""
+			val copy = parsed.copy(manga = parsed.manga.copy(title = title))
 			ids += copy.manga.id
 			index.put(copy)
 			expected += copy.manga.id
@@ -1112,7 +1113,7 @@ class PrivateLocalSearchRuntimeTest {
 		assertEquals(expected.take(100), first.first.map { it.manga.id })
 		assertTrue(first.second)
 		val excluded = helper.create(LocalMangaSource).normalLocalPrefix(
-			"$query -050", SearchKind.SIMPLE, filter, SortOrder.ALPHABETICAL, false, 1,
+			"$query -omitfixture", SearchKind.SIMPLE, filter, SortOrder.ALPHABETICAL, false, 1,
 		)
 		assertEquals(expected.filterIndexed { i, _ -> i != 50 }, excluded.first.map { it.manga.id })
 		assertFalse("Query exclusions must apply before the page boundary", excluded.second)
