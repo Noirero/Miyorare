@@ -131,10 +131,19 @@ class SearchV2Helper @AssistedInject constructor(
 		return value.takeIf { committed && valid() }
 	}
 
-	internal suspend fun normalLocalPrefix(filter: MangaListFilter, order: SortOrder?, novelScope: Boolean,
-		pages: Int): Pair<List<LocalManga>, Boolean> {
+	internal suspend fun normalLocalPrefix(query: String, kind: SearchKind, filter: MangaListFilter,
+		order: SortOrder?, novelScope: Boolean, pages: Int): Pair<List<LocalManga>, Boolean> {
 		check(source == LocalMangaSource)
-		return localRepository.getNormalSearchPrefix(order, filter, novelScope, pages)
+		val parsed = parseSearchQuery(query)
+		val effectiveKind = if (parsed.author != null) SearchKind.AUTHOR else kind
+		val policy = cache.capturePolicy()
+		return localRepository.getNormalSearchPrefix(order, filter, novelScope, pages) { candidates ->
+			val matches = candidates.map { it.manga }.toMutableList()
+			matches.postFilter(parsed, effectiveKind, policy.nsfwDisabled)
+			val ids = matches.mapTo(HashSet()) { it.id }
+			// Preserve the requested owning sort; filter before choosing the page prefix.
+			candidates.filter { it.manga.id in ids }
+		}
 	}
 
 	/** Recheck the same physical targets, not a fresh alias resolution by logical manga ID. */

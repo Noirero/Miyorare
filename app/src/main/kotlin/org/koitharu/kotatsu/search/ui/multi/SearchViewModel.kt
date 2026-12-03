@@ -808,7 +808,7 @@ class SearchViewModel @Inject constructor(
 		return runCatchingCancellable {
 			// Missing/invalid route data must never fall back to an unscoped catalog.
 			val filter = requireNotNull(localMoreFilter)
-			val (targets, more) = helper.normalLocalPrefix(filter, localMoreOrder, isNovelScope, localMorePages)
+			val (targets, more) = helper.normalLocalPrefix(query, kind, filter, localMoreOrder, isNovelScope, localMorePages)
 			val mapped = mangaListMapper.toNormalSearchGridModels(targets.map { it.manga }, MangaListMapper.NO_SAVED)
 			val allowed = helper.revalidateLocalTargetIds(targets)
 			SearchResultsListModel(0, LocalMangaSource, filter, localMoreOrder,

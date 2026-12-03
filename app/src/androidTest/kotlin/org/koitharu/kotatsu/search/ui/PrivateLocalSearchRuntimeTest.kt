@@ -1111,6 +1111,11 @@ class PrivateLocalSearchRuntimeTest {
 		val first = local.getNormalSearchPrefix(SortOrder.ALPHABETICAL, filter, false, 1)
 		assertEquals(expected.take(100), first.first.map { it.manga.id })
 		assertTrue(first.second)
+		val excluded = helper.create(LocalMangaSource).normalLocalPrefix(
+			"$query -050", SearchKind.SIMPLE, filter, SortOrder.ALPHABETICAL, false, 1,
+		)
+		assertEquals(expected.filterIndexed { i, _ -> i != 50 }, excluded.first.map { it.manga.id })
+		assertFalse("Query exclusions must apply before the page boundary", excluded.second)
 		val vm = withContext(Dispatchers.Main) {
 			SearchViewModel(
 				SavedStateHandle(mapOf(

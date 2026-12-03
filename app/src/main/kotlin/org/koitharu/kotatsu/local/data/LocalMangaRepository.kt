@@ -163,11 +163,13 @@ class LocalMangaRepository @Inject constructor(
 	 * rather than appending offsets from an obsolete membership/index snapshot.
 	 */
 	internal suspend fun getNormalSearchPrefix(order: SortOrder?, filter: MangaListFilter,
-		novelScope: Boolean, pages: Int): Pair<List<LocalManga>, Boolean> = withContext(Dispatchers.IO) {
+		novelScope: Boolean, pages: Int,
+		retain: (List<LocalManga>) -> List<LocalManga> = { it }): Pair<List<LocalManga>, Boolean> = withContext(Dispatchers.IO) {
 		val eligible = revalidateNormalSearchTargets(filteredLocalList(order, filter))
 			.filter { it.manga.isNovelContent == novelScope }
 		val limit = (pages.coerceAtLeast(1).toLong() * LOCAL_PAGE_SIZE).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
-		eligible.take(limit) to (eligible.size > limit)
+		val matching = retain(eligible)
+		matching.take(limit) to (matching.size > limit)
 	}
 
 	/**
