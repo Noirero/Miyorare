@@ -3,11 +3,12 @@ package org.koitharu.kotatsu.search.domain
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedFactory
 import dagger.assisted.AssistedInject
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import org.koitharu.kotatsu.core.model.LocalMangaSource
 import org.koitharu.kotatsu.core.model.isNsfw
 import org.koitharu.kotatsu.core.parser.MangaDataRepository
 import org.koitharu.kotatsu.core.parser.MangaRepository
-import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.util.ext.contains
 import org.koitharu.kotatsu.core.util.ext.printStackTraceDebug
 import org.koitharu.kotatsu.local.data.LocalMangaRepository
@@ -26,17 +27,25 @@ class SearchV2Helper @AssistedInject constructor(
 	@Assisted private val source: MangaSource,
 	private val mangaRepositoryFactory: MangaRepository.Factory,
 	private val dataRepository: MangaDataRepository,
-	private val settings: AppSettings,
 	private val cache: SearchResultCache,
 	private val localRepository: LocalMangaRepository,
 ) {
 
-	suspend operator fun invoke(query: String, kind: SearchKind): SearchResults? {
-		if (settings.isNsfwContentDisabled && source.isNsfw()) {
-			return null
-		}
+	suspend operator fun invoke(query: String, kind: SearchKind): SearchResults? =
+		search(query, kind, null, 0)
+
+	internal suspend fun searchOwned(query: String, kind: SearchKind, owner: SearchExecutionOwner, epoch: Long): SearchResults? =
+		search(query, kind, owner, epoch)
+
+	private suspend fun search(query: String, kind: SearchKind, owner: SearchExecutionOwner?, epoch: Long): SearchResults? {
+		val job = currentCoroutineContext()[Job]
+		val policy = cache.capturePolicy()
+		fun active(): Boolean = job?.isActive != false && (owner == null || owner.isCurrent(epoch))
+		if (!active() || (policy.nsfwDisabled && source.isNsfw())) return null
 		val isLocal = source == LocalMangaSource
-		if (!isLocal) cache.get(source, query, kind)?.let { return it }
+		if (!isLocal) cache.get(source, query, kind, policy)?.let {
+			return it.takeIf { active() && cache.isCurrent(policy) }
+		}
 
 		val parsed = parseSearchQuery(query)
 		val effectiveKind = if (parsed.author != null) SearchKind.AUTHOR else kind
@@ -44,23 +53,34 @@ class SearchV2Helper @AssistedInject constructor(
 		val listFilter = repository.getFilter(parsed.text, effectiveKind) ?: return null
 		val sortOrder = repository.getSortOrder(effectiveKind)
 		val localTargets = if (isLocal) localRepository.getNormalSearchTargets(0, sortOrder, listFilter) else emptyList()
+		if (!active() || !cache.isCurrent(policy)) return null
 		val list = if (isLocal) localTargets.map { it.manga } else repository.getList(0, sortOrder, listFilter)
 		if (list.isEmpty()) {
 			return null
 		}
 		val result = list.toMutableList()
-		result.postFilter(parsed, effectiveKind)
+		result.postFilter(parsed, effectiveKind, policy.nsfwDisabled)
 		result.sortByRelevance(parsed.text, effectiveKind)
 		if (result.isEmpty()) {
 			return null
 		}
 		val matchedIds = if (isLocal) result.mapTo(HashSet()) { it.id } else emptySet()
-		return SearchResults(
+		val value = SearchResults(
 			listFilter = listFilter, sortOrder = sortOrder, manga = result,
 			localTargets = localTargets.filter { it.manga.id in matchedIds },
-		).also {
-			if (!isLocal) cache.put(source, query, kind, it)
+		)
+		if (!active() || !cache.isCurrent(policy)) return null
+		if (isLocal) return value
+
+		// Lock ordering is execution owner -> cache. The cache never calls into an owner.
+		// Retiring this session and invalidating a policy serialize with the corresponding
+		// commit; neither a cancelled child nor an older policy may extend the entry TTL.
+		var committed = false
+		val commit = {
+			committed = cache.putIfCurrent(source, query, kind, policy, value) { job?.isActive != false }
 		}
+		if (owner == null) commit() else owner.publish(epoch, commit)
+		return value.takeIf { committed && active() && cache.isCurrent(policy) }
 	}
 
 	/** Recheck the same physical targets, not a fresh alias resolution by logical manga ID. */
@@ -99,8 +119,8 @@ class SearchV2Helper @AssistedInject constructor(
 		}
 	}
 
-	private fun MutableList<Manga>.postFilter(parsed: ParsedSearchQuery, kind: SearchKind) {
-		if (settings.isNsfwContentDisabled) {
+	private fun MutableList<Manga>.postFilter(parsed: ParsedSearchQuery, kind: SearchKind, nsfwDisabled: Boolean) {
+		if (nsfwDisabled) {
 			removeAll { it.isNsfw() }
 		}
 		when (kind) {

@@ -1,41 +1,44 @@
 package org.koitharu.kotatsu.search.domain
 
+import android.content.SharedPreferences
 import android.os.SystemClock
+import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.parsers.model.MangaSource
 import javax.inject.Inject
 import javax.inject.Singleton
 
-private const val SEARCH_CACHE_TTL_MS = 90_000L
-private const val SEARCH_CACHE_MAX_ENTRIES = 96
-
 @Singleton
-class SearchResultCache @Inject constructor() {
+class SearchResultCache @Inject constructor(settings: AppSettings) {
 
-	private data class Entry(
-		val createdAt: Long,
-		val result: SearchResults,
-	)
-
-	private val cache = LinkedHashMap<String, Entry>(SEARCH_CACHE_MAX_ENTRIES, 0.75f, true)
-
-	@Synchronized
-	fun get(source: MangaSource, query: String, kind: SearchKind): SearchResults? {
-		val key = key(source, query, kind)
-		val entry = cache[key] ?: return null
-		if (SystemClock.elapsedRealtime() - entry.createdAt > SEARCH_CACHE_TTL_MS) {
-			cache.remove(key)
-			return null
-		}
-		return entry.result
+	private val store = SearchCacheStore<String, SearchResults>(SystemClock::elapsedRealtime) {
+		settings.isNsfwContentDisabled
+	}
+	// SharedPreferences holds weak listener references. Keep this for the singleton lifetime.
+	private val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+		if (key == null || key == AppSettings.KEY_DISABLE_NSFW) store.policyChanged()
 	}
 
-	@Synchronized
-	fun put(source: MangaSource, query: String, kind: SearchKind, result: SearchResults) {
-		cache[key(source, query, kind)] = Entry(SystemClock.elapsedRealtime(), result)
-		while (cache.size > SEARCH_CACHE_MAX_ENTRIES) {
-			val oldestKey = cache.entries.firstOrNull()?.key ?: break
-			cache.remove(oldestKey)
-		}
+	init {
+		settings.subscribe(listener)
+	}
+
+	internal val policies = store.policies
+	internal fun capturePolicy(): SearchCachePolicy = store.capture()
+	internal fun isCurrent(policy: SearchCachePolicy): Boolean = store.isCurrent(policy)
+
+	internal fun get(source: MangaSource, query: String, kind: SearchKind, policy: SearchCachePolicy): SearchResults? =
+		store.get(key(source, query, kind), policy)
+
+	internal fun putIfCurrent(
+		source: MangaSource,
+		query: String,
+		kind: SearchKind,
+		policy: SearchCachePolicy,
+		result: SearchResults,
+		active: () -> Boolean,
+	): Boolean {
+		if (result.manga.isEmpty() || result.localTargets.isNotEmpty()) return false
+		return store.putIfCurrent(key(source, query, kind), policy, result, active)
 	}
 
 	private fun key(source: MangaSource, query: String, kind: SearchKind): String =

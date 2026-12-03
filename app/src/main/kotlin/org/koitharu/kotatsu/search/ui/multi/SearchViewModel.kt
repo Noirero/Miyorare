@@ -333,7 +333,7 @@ class SearchViewModel @Inject constructor(
 					val localJobs = listOf(
 						launch { upsertResult(epoch, searchFavorites()) },
 						launch { upsertResult(epoch, searchHistory()) },
-						launch { upsertResult(epoch, searchLocal()) },
+						launch { upsertResult(epoch, searchLocal(epoch)) },
 					)
 					if (localOnly.value) {
 						localJobs.joinAll()
@@ -393,7 +393,7 @@ class SearchViewModel @Inject constructor(
 							try {
 								semaphore.withPermit {
 									upsertResult(epoch,
-										searchSource(source, index, pinned, preferred, popularOrder, libraryIds),
+										searchSource(epoch, source, index, pinned, preferred, popularOrder, libraryIds),
 									)
 								}
 							} finally {
@@ -427,6 +427,7 @@ class SearchViewModel @Inject constructor(
 	}
 
 	private suspend fun searchSource(
+		epoch: Long,
 		source: MangaSource,
 		index: Int,
 		pinned: Set<MangaSource>,
@@ -434,7 +435,7 @@ class SearchViewModel @Inject constructor(
 		popularOrder: Map<MangaSource, Int>,
 		libraryIds: Set<Long>,
 	): SearchResultsListModel = runCatchingCancellable {
-		searchHelperFactory.create(source)(query, kind)
+		searchHelperFactory.create(source).searchOwned(query, kind, executionOwner, epoch)
 	}.fold(
 		onSuccess = { result ->
 			val uniqueManga = result?.manga
@@ -512,10 +513,10 @@ class SearchViewModel @Inject constructor(
 		onFailure = { null },
 	)
 
-	private suspend fun searchLocal(): SearchResultsListModel? {
+	private suspend fun searchLocal(epoch: Long): SearchResultsListModel? {
 		val helper = searchHelperFactory.create(LocalMangaSource)
 		return runCatchingCancellable {
-			helper(query, kind)
+			helper.searchOwned(query, kind, executionOwner, epoch)
 		}.fold(
 			onSuccess = { result ->
 				val scoped = result?.manga
