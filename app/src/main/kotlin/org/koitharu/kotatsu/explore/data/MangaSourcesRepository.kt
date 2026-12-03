@@ -91,6 +91,16 @@ class MangaSourcesRepository @Inject constructor(
 		return true
 	}
 
+	internal val tsukiSearchRevision: StateFlow<Long> = tsukiPluginManager?.searchRevision ?: MutableStateFlow(0L)
+	internal fun captureTsukiSearchRevision(): Long = tsukiSearchRevision.value
+	internal fun publishIfTsukiSearchRevisionCurrent(revision: Long, block: () -> Unit): Boolean {
+		val manager = tsukiPluginManager
+		if (manager != null) return manager.publishIfSearchRevisionCurrent(revision, block)
+		if (revision != 0L) return false
+		block()
+		return true
+	}
+
 	fun getEnabledSources(): List<MangaSource> {
 		return buildSortedSourceInfoList(getAllEnabledSources()).map { it.mangaSource }
 	}

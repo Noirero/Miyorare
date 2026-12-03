@@ -40,7 +40,7 @@ class KotatsuRuntimeManager @Inject constructor(
 	 * Emit the catalog again when enablement changes. Explore combines this stream with its own
 	 * filters, so a source switch becomes visible immediately without mutating source identity.
 	 */
-	val sources: Flow<List<KotatsuMangaSource>> = combine(sourceState, enabledSourceState) { catalog, _ -> catalog.sources }
+	val sources: Flow<List<KotatsuMangaSource>> = combine(sourceState, enabledSourceState, searchRevision) { catalog, _, _ -> catalog.sources }
 	val enabledSourceKeys: StateFlow<Set<String>> = enabledSourceState
 
 	@Volatile private var initialized = false

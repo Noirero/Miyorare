@@ -121,6 +121,7 @@ class SearchViewModel @Inject constructor(
 		val isolation: PrivateFavouritesIsolation.SearchRevision,
 		val lnRevision: Long?,
 		val kotatsuRevision: Long?,
+		val tsukiRevision: Long?,
 	)
 	private fun currentLnRevision(): Long? =
 		if (isNovelScope && !localOnly.value) sourcesRepository.captureLnSearchRevision() else null
@@ -128,8 +129,11 @@ class SearchViewModel @Inject constructor(
 	private fun currentKotatsuRevision(): Long? =
 		if (!isNovelScope && !localOnly.value) sourcesRepository.captureKotatsuSearchRevision() else null
 
+	private fun currentTsukiRevision(): Long? =
+		if (!isNovelScope && !localOnly.value) sourcesRepository.captureTsukiSearchRevision() else null
+
 	private fun captureVisibility() = VisibilityContext(
-		searchCache.capturePolicy(), PrivateFavouritesIsolation.searchRevision.value, currentLnRevision(), currentKotatsuRevision(),
+		searchCache.capturePolicy(), PrivateFavouritesIsolation.searchRevision.value, currentLnRevision(), currentKotatsuRevision(), currentTsukiRevision(),
 	)
 	@Volatile private var visibilityContext = captureVisibility()
 	private val renderEpochState = MutableStateFlow(0L)
@@ -142,6 +146,7 @@ class SearchViewModel @Inject constructor(
 			context.isolation == PrivateFavouritesIsolation.searchRevision.value &&
 			context.lnRevision == currentLnRevision() &&
 			context.kotatsuRevision == currentKotatsuRevision() &&
+			context.tsukiRevision == currentTsukiRevision() &&
 			searchCache.isCurrent(context.policy)
 	}
 
@@ -162,7 +167,9 @@ class SearchViewModel @Inject constructor(
 		}
 		when {
 			context.lnRevision != null -> sourcesRepository.publishIfLnSearchRevisionCurrent(context.lnRevision, guarded)
-			context.kotatsuRevision != null -> sourcesRepository.publishIfKotatsuSearchRevisionCurrent(context.kotatsuRevision, guarded)
+			context.kotatsuRevision != null && context.tsukiRevision != null -> sourcesRepository.publishIfKotatsuSearchRevisionCurrent(context.kotatsuRevision) {
+				sourcesRepository.publishIfTsukiSearchRevisionCurrent(context.tsukiRevision, guarded)
+			}
 			else -> guarded()
 		}
 		return published
@@ -271,7 +278,7 @@ class SearchViewModel @Inject constructor(
 		// Always dispatch collection to Main; never call the session owner inline while
 		// a policy owner is publishing a revision under its own lock.
 		viewModelScope.launch(Dispatchers.Main) {
-			combine(searchCache.policies, PrivateFavouritesIsolation.searchRevision, sourcesRepository.lnSearchRevision, sourcesRepository.kotatsuSearchRevision) { _, _, _, _ ->
+			combine(searchCache.policies, PrivateFavouritesIsolation.searchRevision, sourcesRepository.lnSearchRevision, sourcesRepository.kotatsuSearchRevision, sourcesRepository.tsukiSearchRevision) { _, _, _, _, _ ->
 				Unit
 			}.collect {
 				if (captureVisibility() != visibilityContext) doSearch()

@@ -20,7 +20,7 @@ internal class SourceRevisionCatalog<S> {
 
 	private val revisionState = MutableStateFlow(0L)
 	val revision = revisionState.asStateFlow()
-	private var tickets = emptyMap<String, Ticket<S>>()
+	private val tickets = LinkedHashMap<String, Ticket<S>>()
 
 	@Synchronized
 	fun reconcile(candidates: Map<String, Candidate<S>>) {
@@ -30,7 +30,8 @@ internal class SourceRevisionCatalog<S> {
 				?: Ticket(key, candidate.source, generation, candidate.runtimeIdentity)
 		}
 		if (next != tickets) {
-			tickets = next
+			tickets.clear()
+			tickets.putAll(next)
 			revisionState.value = generation
 		}
 	}
@@ -38,9 +39,29 @@ internal class SourceRevisionCatalog<S> {
 	@Synchronized
 	fun retire(key: String) {
 		if (key !in tickets) return
-		tickets = tickets - key
+		tickets.remove(key)
 		revisionState.value += 1
 	}
+
+	/** Lazy tracking does not change the provider epoch when eligibility is unchanged. */
+	@Synchronized
+	fun track(key: String, candidate: Candidate<S>): Ticket<S> {
+		val old = tickets[key]
+		if (old != null && old.runtimeIdentity == candidate.runtimeIdentity) return old
+		if (old != null) revisionState.value += 1
+		return Ticket(key, candidate.source, revisionState.value, candidate.runtimeIdentity).also {
+			tickets[key] = it
+		}
+	}
+
+	@Synchronized
+	fun invalidateWhere(affected: (S) -> Boolean) {
+		tickets.entries.removeAll { affected(it.value.source) }
+		revisionState.value += 1
+	}
+
+	@Synchronized
+	fun ownerChanged() { revisionState.value += 1 }
 
 	@Synchronized
 	fun retireAll() = reconcile(emptyMap())

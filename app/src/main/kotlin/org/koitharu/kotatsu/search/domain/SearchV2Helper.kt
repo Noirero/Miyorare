@@ -23,6 +23,8 @@ import org.koitharu.kotatsu.parsers.model.SortOrder
 import org.koitharu.kotatsu.parsers.util.almostEquals
 import org.koitharu.kotatsu.parsers.util.levenshteinDistance
 import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
+import org.koitharu.kotatsu.tsuki.TsukiPluginManager
+import org.koitharu.kotatsu.tsuki.model.TsukiSourceIdentity
 
 private const val MATCH_THRESHOLD_DEFAULT = 0.2f
 
@@ -34,15 +36,19 @@ class SearchV2Helper @AssistedInject constructor(
 	private val localRepository: LocalMangaRepository,
 	private val lnPluginManager: LnPluginManager,
 	private val kotatsuRuntimeManager: KotatsuRuntimeManager,
+	private val tsukiPluginManager: TsukiPluginManager,
 ) {
 
 	suspend operator fun invoke(query: String, kind: SearchKind): SearchResults? =
 		search(query, kind, null, 0)
 
+	internal suspend fun searchForMigration(query: String, kind: SearchKind): SearchResults? =
+		search(query, kind, null, 0, allowHiddenOfficial = true)
+
 	internal suspend fun searchOwned(query: String, kind: SearchKind, owner: SearchExecutionOwner, epoch: Long): SearchResults? =
 		search(query, kind, owner, epoch)
 
-	private suspend fun search(query: String, kind: SearchKind, owner: SearchExecutionOwner?, epoch: Long): SearchResults? {
+	private suspend fun search(query: String, kind: SearchKind, owner: SearchExecutionOwner?, epoch: Long, allowHiddenOfficial: Boolean = false): SearchResults? {
 		val job = currentCoroutineContext()[Job]
 		val policy = cache.capturePolicy()
 		fun active(): Boolean = job?.isActive != false && (owner == null || owner.isCurrent(epoch))
@@ -54,13 +60,18 @@ class SearchV2Helper @AssistedInject constructor(
 			val key = KotatsuMangaSource.sourceKeyOf(source.name) ?: return null
 			kotatsuRuntimeManager.captureSearchSource(key) ?: return null
 		} else null
-		val actualSource = lnTicket?.source ?: kotatsuTicket?.source ?: source
-		val revision = lnTicket?.generation ?: kotatsuTicket?.generation ?: 0L
+		val tsukiTicket = if (source.name.startsWith(TsukiSourceIdentity.PREFIX)) {
+			tsukiPluginManager.captureSearchSource(source.name, allowHiddenOfficial) ?: return null
+		} else null
+		val actualSource = lnTicket?.source ?: kotatsuTicket?.source ?: tsukiTicket?.source ?: source
+		val revision = lnTicket?.generation ?: kotatsuTicket?.generation ?: tsukiTicket?.generation ?: 0L
 		fun revisionCurrent() = (lnTicket == null || lnPluginManager.isSearchSourceCurrent(lnTicket)) &&
-			(kotatsuTicket == null || kotatsuRuntimeManager.isSearchSourceCurrent(kotatsuTicket))
+			(kotatsuTicket == null || kotatsuRuntimeManager.isSearchSourceCurrent(kotatsuTicket)) &&
+			(tsukiTicket == null || tsukiPluginManager.isSearchSourceCurrent(tsukiTicket))
 		fun withCurrentRevision(block: () -> Unit): Boolean = when {
 			lnTicket != null -> lnPluginManager.publishIfSearchSourceCurrent(lnTicket, block)
 			kotatsuTicket != null -> kotatsuRuntimeManager.publishIfSearchSourceCurrent(kotatsuTicket, block)
+			tsukiTicket != null -> tsukiPluginManager.publishIfSearchSourceCurrent(tsukiTicket, block)
 			else -> { block(); true }
 		}
 		fun valid() = active() && revisionCurrent() && cache.isCurrent(policy)

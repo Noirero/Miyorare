@@ -127,6 +127,15 @@ interface MangaRepository {
 				is TsukiMangaSource -> tsukiPluginManager.initialize()
 				is KotatsuMangaSource -> kotatsuRuntimeManager.initialize()
 			}
+			if (unwrapped is TsukiMangaSource) {
+				if (unwrapped.diagnosticTest) return checkNotNull(createRepository(unwrapped))
+				return synchronized(cache) {
+					cache[unwrapped]?.get()?.takeIf { cached ->
+						val old = cached.source as? TsukiMangaSource
+						old != null && !old.diagnosticTest && old.plugin == unwrapped.plugin && old.descriptor == unwrapped.descriptor
+					} ?: checkNotNull(createRepository(unwrapped)).also { cache[unwrapped] = WeakReference(it) }
+				}
+			}
 			if (unwrapped is LnMangaSource || unwrapped is KotatsuMangaSource) {
 				// The owning catalogs preserve wrapper identity only for the same executable source.
 				// Logical equality must not reuse a repository from an obsolete runtime.
@@ -203,7 +212,8 @@ interface MangaRepository {
 				lnPluginManager.initialize()
 				return ResolveMangaSource(source.name)
 			}
-			if (source is MissingMangaSource && source.name.startsWith(TsukiSourceIdentity.PREFIX)) {
+			if (source is TsukiMangaSource && source.diagnosticTest) return source
+			if (source.name.startsWith(TsukiSourceIdentity.PREFIX) && (source is MissingMangaSource || source is TsukiMangaSource)) {
 				// Metadata-only scan; this never opens a JAR or creates a class loader.
 				tsukiPluginManager.initialize()
 				return tsukiPluginManager.resolveSource(source.name) ?: source

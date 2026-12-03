@@ -5,6 +5,25 @@ import org.junit.Test
 
 class SourceRevisionCatalogTest {
 	@Test
+	fun lazyTrackingIsNotAProviderMutationAndRetiredGenerationCannotReturn() {
+		val catalog = SourceRevisionCatalog<String>()
+		catalog.ownerChanged()
+		val before = catalog.revision.value
+		val a = SourceRevisionCatalog.Candidate("a", 1L)
+		val b = SourceRevisionCatalog.Candidate("b", 1L)
+		val original = catalog.track("a", a)
+		val unaffected = catalog.track("b", b)
+		assertEquals(before, catalog.revision.value)
+		assertSame(original, catalog.track("a", a))
+		catalog.invalidateWhere { it == "a" }
+		val changed = catalog.track("a", a)
+		assertTrue(changed.generation > original.generation)
+		assertFalse(catalog.publishIfCurrent(original) { fail("Retired ticket committed") })
+		assertSame(unaffected, catalog.track("b", b))
+		assertFalse(catalog.publishIfRevisionCurrent(before) { fail("Retired snapshot published") })
+	}
+
+	@Test
 	fun replacementAndEligibilityAbaRetireOnlyAffectedTickets() {
 		val catalog = SourceRevisionCatalog<String>()
 		val a = SourceRevisionCatalog.Candidate("a", Any())
