@@ -26,6 +26,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.isVisible
 import androidx.core.view.updateLayoutParams
 import androidx.core.view.updatePadding
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.viewpager2.widget.ViewPager2
 import com.google.android.material.appbar.AppBarLayout
@@ -35,6 +36,7 @@ import com.google.android.material.snackbar.Snackbar
 import com.google.android.material.tabs.TabLayoutMediator
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -73,6 +75,7 @@ import org.koitharu.kotatsu.extensions.install.extensionInstallerMethodSummary
 import org.koitharu.kotatsu.extensions.install.extensionInstallerMethodTitle
 import org.koitharu.kotatsu.extensions.install.shizukuInstallerStatusText
 import org.koitharu.kotatsu.extensions.runtime.getExternalExtensionLanguageLabel
+import org.koitharu.kotatsu.extensions.runtime.getExternalExtensionLanguageFlag
 import org.koitharu.kotatsu.list.ui.adapter.ListHeaderClickListener
 import org.koitharu.kotatsu.list.ui.model.ListHeader
 import org.koitharu.kotatsu.lnreader.LnPluginManager
@@ -123,6 +126,7 @@ class SourcesCatalogActivity : BaseActivity<ActivitySourcesCatalogBinding>(),
 	lateinit var httpClient: OkHttpClient
 
 	private val viewModel by viewModels<SourcesCatalogViewModel>()
+	private var catalogActionJob: Job? = null
 	private val isExternalOnly by lazy(LazyThreadSafetyMode.NONE) {
 		intent?.getBooleanExtra(AppRouter.KEY_SOURCE_CATALOG_EXTERNAL_ONLY, false) == true
 	}
@@ -362,11 +366,19 @@ class SourcesCatalogActivity : BaseActivity<ActivitySourcesCatalogBinding>(),
 			awaitingUpdateAllRequests = false
 			Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
 		}
-		viewModel.onExtensionInstalled.observeEvent(this) { sourceName ->
-			val source = MangaSource(sourceName)
-			Snackbar.make(viewBinding.pager, R.string.extension_installed, Snackbar.LENGTH_LONG)
-				.setAction(R.string.action_open) { router.openList(source, null, null) }
-				.show()
+		viewModel.onExtensionInstalled.observeEvent(this) { notice ->
+			val snackbar = Snackbar.make(viewBinding.pager, R.string.extension_installed, Snackbar.LENGTH_LONG)
+			if (notice.canOpen) {
+				snackbar.setAction(R.string.action_open) {
+					val context = notice.context
+					if (context != null) {
+						openInstalledSource(context, null, CatalogSourceAction.OPEN)
+					} else {
+						notice.pluginSourceName?.let { router.openList(MangaSource(it), null, null) }
+					}
+				}
+			}
+			snackbar.show()
 		}
 		combine(
 			viewModel.appliedFilter,
@@ -494,20 +506,90 @@ class SourcesCatalogActivity : BaseActivity<ActivitySourcesCatalogBinding>(),
 	}
 
 	override fun onExtensionSettingsClick(item: SourceCatalogItem.Extension) {
-		val sourceName = item.sourceName ?: return
-		router.openSourceSettings(MangaSource(sourceName))
+		if (!item.isInstalled || item.isInProgress) return
+		val context = item.installedContext
+		if (context != null) openInstalledSource(context, null, CatalogSourceAction.SETTINGS)
+		else item.sourceName?.let { router.openSourceSettings(MangaSource(it)) }
 	}
 
 	override fun onExtensionItemClick(item: SourceCatalogItem.Extension) {
-		val sourceName = item.sourceName ?: return
-		router.openList(MangaSource(sourceName), null, null)
+		if (!item.isInstalled || item.isInProgress) return
+		val context = item.installedContext
+		if (context != null) openInstalledSource(context, null, CatalogSourceAction.OPEN)
+		else item.sourceName?.let { router.openList(MangaSource(it), null, null) }
 	}
 
 	override fun onExtensionLanguagesClick(item: SourceCatalogItem.Extension) {
-		if (!item.canPreviewLanguages || item.isInProgress) return
+		if (item.isInProgress) return
+		val context = item.installedContext
+		if (item.isInstalled && context != null) {
+			CatalogSourcesSheet.showInstalled(supportFragmentManager, context)
+			return
+		}
+		if (!item.canPreviewLanguages) return
 		val storeId = item.storeId ?: return
 		if (item.isPrivateMode != settings.isPrivateInstallEnabled) return
 		CatalogSourcesSheet.showPublished(supportFragmentManager, item.packageName, storeId, item.isPrivateMode)
+	}
+
+	/** Revalidate on every picker confirmation or row action. Only the exact ID crosses the UI boundary. */
+	internal fun openInstalledSource(context: CatalogInstalledContext, sourceId: Long?, action: CatalogSourceAction) {
+		catalogActionJob?.cancel()
+		catalogActionJob = lifecycleScope.launch {
+			val locale = viewModel.catalogLocale()
+			val state = viewModel.readInstalledSources(context)
+			if (!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) || supportFragmentManager.isStateSaved) return@launch
+			if (state !is CatalogInstalledState.Ready) {
+				if (state == CatalogInstalledState.Stale || sourceId != null) {
+					Toast.makeText(this@SourcesCatalogActivity, R.string.extension_catalog_context_changed, Toast.LENGTH_SHORT).show()
+				} else CatalogSourcesSheet.showInstalled(supportFragmentManager, context)
+				return@launch
+			}
+			if (!viewModel.isCatalogSnapshotCurrent(state) || (sourceId == null && locale != viewModel.catalogLocale())) {
+				Toast.makeText(this@SourcesCatalogActivity, R.string.extension_catalog_context_changed, Toast.LENGTH_SHORT).show()
+				return@launch
+			}
+			if (sourceId != null) {
+				val row = state.rows.singleOrNull { it.source.sourceId == sourceId }
+				if (row != null && (action == CatalogSourceAction.SETTINGS || row.canOpen)) {
+					routeCatalogSource(row, action)
+				} else Toast.makeText(this@SourcesCatalogActivity, R.string.extension_catalog_context_changed, Toast.LENGTH_SHORT).show()
+				return@launch
+			}
+			when (val selection = selectCatalogSource(state.rows.map { it.target() }, locale, action)) {
+				is CatalogSourceSelection.Direct -> {
+					val row = state.rows.single { it.source.sourceId == selection.id }
+					routeCatalogSource(row, action)
+				}
+				is CatalogSourceSelection.Picker -> {
+					val byId = state.rows.associateBy { it.source.sourceId }
+					val choices = (selection.preferredIds + selection.alternativeIds).mapNotNull(byId::get)
+					val labels = choices.map { row ->
+						val source = row.source
+						getExternalExtensionLanguageFlag(source.language) + " " + source.displayName + " · " +
+							source.languageDisplayName + " · ID " + source.sourceId
+					}.toTypedArray()
+					val title = if (locale != null && selection.preferredIds.isEmpty()) {
+						R.string.extension_catalog_no_language_match
+					} else if (action == CatalogSourceAction.SETTINGS) R.string.extension_catalog_choose_settings
+					else R.string.extension_catalog_choose_source
+					MaterialAlertDialogBuilder(this@SourcesCatalogActivity)
+						.setTitle(title)
+						.setItems(labels) { _, which -> openInstalledSource(context, choices[which].source.sourceId, action) }
+						.setNegativeButton(R.string.close, null)
+						.show()
+				}
+				CatalogSourceSelection.NoEligibleSource, CatalogSourceSelection.AmbiguousIdentity ->
+					CatalogSourcesSheet.showInstalled(supportFragmentManager, context)
+			}
+		}
+	}
+
+	private fun routeCatalogSource(row: CatalogInstalledRow, action: CatalogSourceAction) {
+		when (action) {
+			CatalogSourceAction.OPEN -> router.openList(row.source, null, null)
+			CatalogSourceAction.SETTINGS -> router.openSourceSettings(row.source)
+		}
 	}
 
 	override fun onExtensionWebsiteClick(item: SourceCatalogItem.Extension) {
@@ -1308,7 +1390,7 @@ class SourcesCatalogActivity : BaseActivity<ActivitySourcesCatalogBinding>(),
 			storeManager.setOwner(activeInstallerMode!!, packageName, activeInstallerStoreId!!)
 		}
 		if (installSucceeded && packageName != null && !wasBatch) {
-			viewModel.notifyExtensionInstalled(packageName)
+			viewModel.notifyExtensionInstalled(packageName, activeInstallerMode, activeInstallerStoreId)
 		}
 		removeDownloadedApk(activeInstallerFileName)
 		if (isCurrentInstaller) {

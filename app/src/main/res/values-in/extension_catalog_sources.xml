@@ -11,4 +11,30 @@
     <plurals name="extension_catalog_published_count">
         <item quantity="other">%d sumber dipublikasikan · hanya metadata repositori</item>
     </plurals>
+    <string name="extension_catalog_manage_sources_title">Kelola sumber</string>
+    <string name="extension_catalog_manage_unknown">Jumlah sumber tidak tersedia · Kelola sumber ›</string>
+    <string name="extension_catalog_sources_loading">Memuat sumber terpasang…</string>
+    <string name="extension_catalog_runtime_unavailable">Daftar sumber terpasang tidak tersedia. Segarkan Toko Ekstensi.</string>
+    <string name="extension_catalog_context_changed">Status ekstensi atau sumber berubah. Segarkan dan pilih kembali.</string>
+    <string name="extension_catalog_no_usable_sources">Tidak ada sumber katalog yang dapat digunakan</string>
+    <string name="extension_catalog_mode_private">Instalasi Privat</string>
+    <string name="extension_catalog_mode_system">Instalasi Sistem</string>
+    <string name="extension_catalog_enable_all">Aktifkan semua (%d)</string>
+    <string name="extension_catalog_disable_all">Nonaktifkan semua (%d)</string>
+    <string name="extension_catalog_bulk_scope">Berlaku untuk semua %d sumber dalam ekstensi ini, termasuk yang tersembunyi oleh pencarian.</string>
+    <string name="extension_catalog_blocked_hidden">Ekstensi disembunyikan</string>
+    <string name="extension_catalog_blocked_language">Bahasa dinonaktifkan secara global</string>
+    <string name="extension_catalog_blocked_individual">Sumber dinonaktifkan</string>
+    <string name="extension_catalog_choose_source">Pilih sumber untuk dibuka</string>
+    <string name="extension_catalog_choose_settings">Pilih pengaturan sumber</string>
+    <string name="extension_catalog_no_language_match">Tidak ada bahasa yang cocok · pilih sumber lain</string>
+    <string name="extension_catalog_open_accessibility">Buka %1$s (%2$s)</string>
+    <string name="extension_catalog_settings_accessibility">Pengaturan %1$s (%2$s)</string>
+    <string name="extension_catalog_toggle_accessibility">Aktifkan sumber %1$s (%2$s)</string>
+    <plurals name="extension_catalog_manage_sources">
+        <item quantity="other">%d sumber · Kelola sumber ›</item>
+    </plurals>
+    <plurals name="extension_catalog_runtime_count">
+        <item quantity="other">%1$d sumber · %2$d diaktifkan · %3$d aktif</item>
+    </plurals>
 </resources>

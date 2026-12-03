@@ -25,6 +25,9 @@ sealed interface SourceCatalogItem : ListModel {
 		val websiteUrls: List<String> = emptyList(),
 		/** Null is not applicable (e.g. LNReader); zero means published metadata unavailable. */
 		val publishedSourceCount: Int? = null,
+		/** Installed APK context, never inferred from a published row or icon representative. */
+		val installedContext: CatalogInstalledContext? = null,
+		val installedSourceCount: Int? = null,
 	) : SourceCatalogItem {
 
 		internal val isInstalled: Boolean

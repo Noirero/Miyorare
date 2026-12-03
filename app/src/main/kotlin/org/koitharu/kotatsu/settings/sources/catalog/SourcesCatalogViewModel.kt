@@ -2,7 +2,9 @@ package org.koitharu.kotatsu.settings.sources.catalog
 
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -32,6 +34,7 @@ import org.koitharu.kotatsu.extensions.runtime.getExternalExtensionLanguageLabel
 import org.koitharu.kotatsu.lnreader.model.langCode
 import org.koitharu.kotatsu.lnreader.model.languageLabel
 import org.koitharu.kotatsu.mihon.MihonExtensionLoader
+import org.koitharu.kotatsu.mihon.MihonExtensionManager
 import org.koitharu.kotatsu.parsers.model.ContentType
 import java.util.Comparator
 import java.util.EnumSet
@@ -49,6 +52,7 @@ class SourcesCatalogViewModel @Inject constructor(
 	private val kotatsuSourceMap: KotatsuSourceMap,
 	private val mangaDatabase: MangaDatabase,
 	private val lnPluginManager: LnPluginManager,
+	private val mihonExtensionManager: MihonExtensionManager,
 ) : BaseViewModel() {
 
 	private val appContext = context
@@ -78,8 +82,8 @@ class SourcesCatalogViewModel @Inject constructor(
 	val onOpenUninstall = MutableEventFlow<String>()
 	val onShowMessage = MutableEventFlow<Int>()
 
-	/** Source name of a freshly installed extension, so the caller can offer to open it. */
-	val onExtensionInstalled = MutableEventFlow<String>()
+	/** Successful installation remains independent of availability of a browse target. */
+	internal val onExtensionInstalled = MutableEventFlow<CatalogInstallNotice>()
 	val pages: StateFlow<List<ExtensionCatalogPage>> = combine(
 		storeManager.allStates,
 		activeStoreContentType,
@@ -145,6 +149,9 @@ class SourcesCatalogViewModel @Inject constructor(
 		storeManager.allStates,
 		activeStoreContentType,
 		isNsfwDisabled,
+		mihonExtensionManager.installedExtensions,
+		mihonExtensionManager.isLoading,
+		mihonExtensionManager.isReady,
 	) { args ->
 		val q = args[0] as String?
 		val f = args[1] as SourcesCatalogFilter
@@ -187,6 +194,108 @@ class SourcesCatalogViewModel @Inject constructor(
 		val sources = entry.catalogPublishedSources()
 		if (sources.isEmpty()) null else CatalogPublishedPreview(extensionDisplayName(entry.name), entry.versionName, sources)
 	}
+
+	/** Read the published runtime snapshot once; never force a scan per package/row. */
+	private fun catalogRuntimeIndex(): CatalogRuntimeIndex? {
+		if (!mihonExtensionManager.isReady.value || mihonExtensionManager.isLoading.value) return null
+		val generation = mihonExtensionManager.installedExtensions.value
+		val wrappers = mihonExtensionManager.getMihonMangaSources()
+		if (mihonExtensionManager.isLoading.value || mihonExtensionManager.installedExtensions.value !== generation) return null
+		return CatalogRuntimeIndex(generation, wrappers)
+	}
+
+	private fun isCatalogContextCurrent(context: CatalogInstalledContext): Boolean {
+		if ((context.mode == ExtensionInstallMode.SANDBOX) != settings.isPrivateInstallEnabled ||
+			context.media != activeStoreContentType.value || context.packageName in installingPackages.value
+		) return false
+		// Read the existing owner without triggering a new ownership inference/write.
+		val owner = storeManager.owner(context.mode, context.packageName)
+		if (owner?.id != context.ownerId) return false
+		return if (owner != null) owner.enabled && storeManager.contentType(owner.id) == context.media
+		else extensionPackageContentType(context.packageName) == context.media
+	}
+
+	internal fun observeInstalledSources(context: CatalogInstalledContext) = combine(
+		mihonExtensionManager.installedExtensions,
+		mihonExtensionManager.isLoading,
+		mihonExtensionManager.isReady,
+		repository.observeMihonSourceFilters(),
+		isNsfwDisabled,
+		isPrivateMode,
+		activeStoreContentType,
+		installingPackages,
+		storeManager.allStates,
+		refreshTrigger,
+		settings.observeAsFlow(AppSettings.KEY_MIHON_HIDDEN_PACKAGES) { mihonHiddenPackages },
+	) { _ -> readInstalledSources(context) }
+
+	/** Fresh metadata on IO at sheet admission and every explicit action, not a cached wrapper fallback. */
+	internal suspend fun readInstalledSources(context: CatalogInstalledContext): CatalogInstalledState = withContext(Dispatchers.IO) {
+		try {
+			if (!isCatalogContextCurrent(context)) return@withContext CatalogInstalledState.Stale
+			val local = mihonExtensionLoader.getInstalledExtensions(appContext, context.mode == ExtensionInstallMode.SANDBOX)
+				.singleOrNull { it.pkgName == context.packageName } ?: return@withContext CatalogInstalledState.Stale
+			val nsfwDisabled = settings.isNsfwContentDisabled
+			if (nsfwDisabled && local.isNsfw) return@withContext CatalogInstalledState.Stale
+			if (context.artifact == null || local.apkProvenance == null) return@withContext CatalogInstalledState.Unavailable
+			if (!context.matches(local)) return@withContext CatalogInstalledState.Stale
+			mihonExtensionManager.initialize()
+			val index = catalogRuntimeIndex() ?: return@withContext CatalogInstalledState.Loading
+			val sources = index.resolve(context) ?: return@withContext CatalogInstalledState.Unavailable
+			val disabled = settings.mihonDisabledSourceIds.toSet()
+			val hidden = settings.isMihonPackageHidden(context.packageName)
+			val filters = repository.observeMihonSourceFilters().first().associateBy { it.source.sourceId }
+			val rows = sources.filterNot { nsfwDisabled && it.isNsfw }.map { source ->
+				val entry = filters[source.sourceId]
+				if (entry == null || entry.source !== source) return@withContext CatalogInstalledState.Unavailable
+				CatalogInstalledRow(source, entry.isSourceEnabled, entry.isLanguageEnabled, hidden)
+			}
+			val state = CatalogInstalledState.Ready(
+				context, extensionDisplayName(local.appName), local.versionName,
+				storeManager.owner(context.mode, context.packageName)?.displayName,
+				rows, index.generation, disabled, hidden, nsfwDisabled,
+			)
+			if (local.apkProvenance.verifiedAt(local.apkPath) == null || !isCatalogSnapshotCurrent(state)) {
+				CatalogInstalledState.Stale
+			} else state
+		} catch (e: CancellationException) {
+			throw e
+		} catch (_: Exception) {
+			CatalogInstalledState.Unavailable
+		}
+	}
+
+	/** Last in-memory check before routing on the main thread; file verification is already on IO. */
+	internal fun isCatalogSnapshotCurrent(state: CatalogInstalledState.Ready): Boolean =
+		isCatalogContextCurrent(state.context) &&
+			mihonExtensionManager.isReady.value && !mihonExtensionManager.isLoading.value &&
+			mihonExtensionManager.installedExtensions.value === state.generation &&
+			settings.mihonDisabledSourceIds == state.disabledIds &&
+			settings.isMihonPackageHidden(state.context.packageName) == state.hidden &&
+			settings.isNsfwContentDisabled == state.nsfwDisabled &&
+			state.rows.all { mihonExtensionManager.getMihonMangaSourceById(it.source.sourceId) === it.source }
+
+	internal suspend fun changeInstalledSources(
+		context: CatalogInstalledContext,
+		expectedIds: Set<Long>,
+		sourceId: Long?,
+		enabled: Boolean,
+	): Boolean = withContext(Dispatchers.IO) {
+		try {
+			val state = readInstalledSources(context) as? CatalogInstalledState.Ready ?: return@withContext false
+			val ids = catalogMutationIds(expectedIds, state.rows.map { it.source.sourceId }, sourceId) ?: return@withContext false
+			if (!isCatalogSnapshotCurrent(state)) return@withContext false
+			// One existing atomic ID-preference write. No language tokens, package visibility or owner writes.
+			repository.setMihonSourcesEnabled(ids, enabled)
+			true
+		} catch (e: CancellationException) {
+			throw e
+		} catch (_: Exception) {
+			false
+		}
+	}
+
+	internal fun catalogLocale(): String? = appliedFilter.value.locale?.let(::getExternalExtensionLangCode)
 
 	fun selectPage(pageId: String) {
 		activePageId.value = pageId
@@ -383,23 +492,28 @@ class SourcesCatalogViewModel @Inject constructor(
 		)
 	}
 
-	/**
-	 * Resolves the source a just-installed extension provides and announces it. An extension with no
-	 * usable source (failed load, or a package whose sources are all filtered out) announces nothing.
-	 */
-	fun notifyExtensionInstalled(packageName: String) {
-		launchJob(Dispatchers.Default) {
-			val plugin = lnPluginManager.getById(packageName)
-			val sourceName = if (plugin != null) {
-				plugin.name
-			} else {
-				// The install finished a moment ago; the extension list may not have been re-read yet.
-				repository.reloadMihonSources()
-				repository.observeAllMihonSources().first()
-					.firstOrNull { it.pkgName == packageName }
-					?.name
+	/** Keep the installation success notice, but only offer Open for a currently valid destination. */
+	fun notifyExtensionInstalled(packageName: String, mode: ExtensionInstallMode? = null, ownerId: String? = null) {
+		launchJob(Dispatchers.IO) {
+			if (mode == null) {
+				val plugin = lnPluginManager.getById(packageName)
+				onExtensionInstalled.call(CatalogInstallNotice(pluginSourceName = plugin?.name, canOpen = plugin != null))
+				return@launchJob
 			}
-			onExtensionInstalled.call(sourceName ?: return@launchJob)
+			val notice = try {
+				repository.reloadMihonSources()
+				val media = ownerId?.let(storeManager::contentType) ?: extensionPackageContentType(packageName)
+				val local = mihonExtensionLoader.getInstalledExtensions(appContext, mode == ExtensionInstallMode.SANDBOX)
+					.singleOrNull { it.pkgName == packageName }
+				val context = local?.catalogContext(mode, ownerId, media)
+				val state = context?.let { readInstalledSources(it) } as? CatalogInstalledState.Ready
+				CatalogInstallNotice(context = context, canOpen = state?.rows?.any { it.canOpen } == true)
+			} catch (e: CancellationException) {
+				throw e
+			} catch (_: Exception) {
+				CatalogInstallNotice()
+			}
+			onExtensionInstalled.call(notice)
 		}
 	}
 
@@ -446,6 +560,7 @@ class SourcesCatalogViewModel @Inject constructor(
 			privateMode = mode == ExtensionInstallMode.SANDBOX,
 		)
 		val installedSourcesByPackage = allMihonSources.value.groupBy { it.pkgName }
+		val runtimeIndex = catalogRuntimeIndex()
 		val updates = ArrayList<SourceCatalogItem.Extension>()
 		val installedItems = ArrayList<SourceCatalogItem.Extension>()
 		for (local in installed) {
@@ -472,6 +587,8 @@ class SourcesCatalogViewModel @Inject constructor(
 			if (!installedExtensionMatchesLanguage(packageSources, local.lang, filter.locale)) continue
 			if (!matchesExtensionQuery(q, local.appName, local.pkgName)) continue
 			val ownerSuffix = owner?.displayName?.let { " • $it" }.orEmpty()
+			val installedContext = local.catalogContext(mode, owner?.id, activeStoreContentType.value)
+			val runtimeSources = runtimeIndex?.resolve(installedContext)?.filterNot { settings.isNsfwContentDisabled && it.isNsfw }
 			if (entry != null) {
 				updates += SourceCatalogItem.Extension(
 					packageName = entry.packageName,
@@ -488,22 +605,18 @@ class SourcesCatalogViewModel @Inject constructor(
 						externalRepoRepository.resolveIconUrl(it.indexUrl, entry.packageName)
 					},
 					sourceIconName = source?.name,
-					sourceName = source?.name,
 					storeId = owner.id,
 					isHidden = settings.isMihonPackageHidden(local.pkgName),
 					isPrivateMode = mode == ExtensionInstallMode.SANDBOX,
+					installedContext = installedContext,
+					installedSourceCount = runtimeSources?.size,
 				)
 			}
 			installedItems += SourceCatalogItem.Extension(
 				packageName = local.pkgName,
 				title = extensionDisplayName(local.appName),
 				subtitle = buildString {
-					appendInstalledSourceLanguages(
-						installedSourcesByPackage[local.pkgName],
-						local.lang,
-						appContext.getString(R.string.extension_sources),
-					)
-					append(" • ")
+					runtimeSources?.singleOrNull()?.let { append(getExternalExtensionLanguageDisplayName(it.language)).append(" • ") }
 					append(local.versionName)
 					if (local.isNsfw) append(" • 18+")
 					append(ownerSuffix)
@@ -518,10 +631,11 @@ class SourcesCatalogViewModel @Inject constructor(
 					externalRepoRepository.resolveIconUrl(it.indexUrl, local.pkgName)
 				},
 				sourceIconName = source?.name,
-				sourceName = source?.name,
 				storeId = owner?.id,
 				isHidden = settings.isMihonPackageHidden(local.pkgName),
 				isPrivateMode = mode == ExtensionInstallMode.SANDBOX,
+				installedContext = installedContext,
+				installedSourceCount = runtimeSources?.size,
 			)
 		}
 		// Novel plugins live in our own filesDir, so they are listed straight from the plugin manager
@@ -942,6 +1056,7 @@ class SourcesCatalogViewModel @Inject constructor(
 	): List<SourceCatalogItem.Extension> {
 		val privateMode = mode == ExtensionInstallMode.SANDBOX
 		val sourcesByPackage = allMihonSources.value.groupBy { it.pkgName }
+		val runtimeIndex = catalogRuntimeIndex()
 		val items = mihonExtensionLoader.getInstalledExtensions(appContext, privateMode)
 			.mapNotNull { local ->
 				val packageSources = sourcesByPackage[local.pkgName]
@@ -954,16 +1069,14 @@ class SourcesCatalogViewModel @Inject constructor(
 				val source = packageSources
 					?.firstOrNull { sameLanguageCode(it.language, local.lang) }
 					?: packageSources?.firstOrNull()
+				val installedContext = local.catalogContext(mode, owner.id, storeState.contentType)
+				val runtimeSources = runtimeIndex?.resolve(installedContext)?.filterNot { settings.isNsfwContentDisabled && it.isNsfw }
 				SourceCatalogItem.Extension(
 					packageName = local.pkgName,
 					title = extensionDisplayName(local.appName),
 					subtitle = buildString {
-						appendInstalledSourceLanguages(
-							sourcesByPackage[local.pkgName],
-							local.lang,
-							appContext.getString(R.string.extension_sources),
-						)
-						append(" • ").append(local.versionName)
+						runtimeSources?.singleOrNull()?.let { append(getExternalExtensionLanguageDisplayName(it.language)).append(" • ") }
+						append(local.versionName)
 						if (local.isNsfw) append(" • 18+")
 						append(" • ").append(owner.displayName)
 					},
@@ -972,10 +1085,11 @@ class SourcesCatalogViewModel @Inject constructor(
 					isInProgress = local.pkgName in installingPackages.value,
 					iconUrl = entry?.iconUrl ?: externalRepoRepository.resolveIconUrl(owner.indexUrl, local.pkgName),
 					sourceIconName = source?.name,
-					sourceName = source?.name,
 					storeId = owner.id,
 					isHidden = settings.isMihonPackageHidden(local.pkgName),
 					isPrivateMode = privateMode,
+					installedContext = installedContext,
+					installedSourceCount = runtimeSources?.size,
 				)
 			}.toMutableList()
 		for (source in lnPluginManager.getAll()) {
@@ -1112,23 +1226,6 @@ class SourcesCatalogViewModel @Inject constructor(
 		val pageId: String,
 		val items: List<ListModel>,
 	)
-}
-
-private fun StringBuilder.appendInstalledSourceLanguages(
-	sources: List<org.koitharu.kotatsu.mihon.model.MihonMangaSource>?,
-	fallbackLanguage: String,
-	sourcesLabel: String,
-) {
-	val languages = sources.orEmpty()
-		.map { it.language }
-		.distinctBy { it.lowercase() }
-		.map(::getExternalExtensionLanguageDisplayName)
-	if (languages.size > 1) {
-		append(sourcesLabel).append(":\n")
-		append(languages.joinToString("\n"))
-	} else {
-		append(languages.firstOrNull() ?: getExternalExtensionLanguageDisplayName(fallbackLanguage))
-	}
 }
 
 private val NON_FILTER_LANGUAGE_CODES = setOf("all", "mul", "other", "none", "und")

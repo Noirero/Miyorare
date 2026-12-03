@@ -53,30 +53,34 @@ fun sourceCatalogItemExtensionAD(
 		val isInstalled = item.isInstalled
 		// Preserve installed actions; install candidates can preview a known website without loading code.
 		val canPreviewLanguages = item.canPreviewLanguages
+		val canManageSources = isInstalled && item.installedContext != null
+		val canChooseSources = canPreviewLanguages || canManageSources
 		binding.imageViewMore.isVisible = isInstalled || item.canPreviewWebsite || canPreviewLanguages
 		val showPublishedSources = !isInstalled && item.publishedSourceCount != null
-		binding.textViewSources.isVisible = showPublishedSources
-		binding.sourceActionSpacer.isVisible = !showPublishedSources
-		if (showPublishedSources) {
-			val count = item.publishedSourceCount ?: 0
-			binding.textViewSources.text = if (canPreviewLanguages) {
-				context.resources.getQuantityString(R.plurals.extension_catalog_view_languages, count, count)
-			} else {
-				context.getString(R.string.extension_catalog_sources_unavailable)
+		binding.textViewSources.isVisible = canManageSources || showPublishedSources
+		binding.textViewSources.text = when {
+			canManageSources -> item.installedSourceCount?.let {
+				context.resources.getQuantityString(R.plurals.extension_catalog_manage_sources, it, it)
+			} ?: context.getString(R.string.extension_catalog_manage_unknown)
+			canPreviewLanguages -> (item.publishedSourceCount ?: 0).let {
+				context.resources.getQuantityString(R.plurals.extension_catalog_view_languages, it, it)
 			}
+			else -> context.getString(R.string.extension_catalog_sources_unavailable)
 		}
-		binding.textViewSources.setOnClickListener(if (canPreviewLanguages) {
+		binding.textViewSources.setOnClickListener(if (canChooseSources) {
 			View.OnClickListener { listener.onExtensionLanguagesClick(item) }
 		} else null)
-		binding.textViewSources.isEnabled = !isInProgress && canPreviewLanguages
-		binding.textViewSources.isClickable = canPreviewLanguages && !isInProgress
+		binding.textViewSources.isEnabled = !isInProgress && canChooseSources
+		binding.textViewSources.isClickable = canChooseSources && !isInProgress
+		binding.textViewSources.isFocusable = canChooseSources && !isInProgress
 		binding.imageViewMore.isEnabled = !isInProgress
 		binding.imageViewMore.setOnClickListener { anchor ->
 			val selectedItem = item
 			PopupMenu(context, anchor).apply {
 				if (selectedItem.isInstalled) {
-					if (selectedItem.sourceName != null) menu.add(0, 1, 0, R.string.settings)
-					menu.add(0, 2, 1, if (selectedItem.isHidden) R.string.unhide else R.string.hide)
+					if (selectedItem.installedContext != null) menu.add(0, 4, 0, R.string.extension_catalog_manage_sources_title)
+					if (selectedItem.sourceName != null || (selectedItem.installedSourceCount ?: 0) > 0) menu.add(0, 1, 1, R.string.settings)
+					menu.add(0, 2, 2, if (selectedItem.isHidden) R.string.unhide else R.string.hide)
 				} else {
 					if (selectedItem.canPreviewWebsite) menu.add(0, 3, 0, R.string.open_in_webview)
 					if (selectedItem.canPreviewLanguages) menu.add(0, 4, 1, R.string.extension_catalog_view_languages_title)
@@ -108,7 +112,7 @@ fun sourceCatalogItemExtensionAD(
 				ColorUtils.blendARGB(palette.surfaceContainerHighest, palette.onSurface, 0.08f)
 			} else palette.surfaceContainer
 			binding.root.backgroundTintList = ColorStateList.valueOf(cardSurface)
-			binding.textViewSources.setTextColor(if (canPreviewLanguages && !isInProgress) palette.primary else palette.onSurfaceVariant)
+			binding.textViewSources.setTextColor(if (canChooseSources && !isInProgress) palette.primary else palette.onSurfaceVariant)
 			binding.textViewTitle.setTextColor(palette.onSurface)
 			binding.textViewDescription.setTextColor(palette.onSurfaceVariant)
 			binding.textViewStatus.backgroundTintList = ColorStateList.valueOf(palette.primaryContainer)

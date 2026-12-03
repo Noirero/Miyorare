@@ -5,6 +5,11 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.SharedPreferences
+import android.content.res.Configuration
+import android.view.LayoutInflater
+import android.widget.LinearLayout
+import androidx.appcompat.view.ContextThemeWrapper
 import android.os.Handler
 import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
@@ -28,11 +33,20 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.model.MissingMangaSource
 import org.koitharu.kotatsu.core.model.isNovelSource
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.mihon.model.MihonLoadResult
 import org.koitharu.kotatsu.mihon.model.MihonApkProvenance
+import org.koitharu.kotatsu.explore.data.MangaSourcesRepository
+import org.koitharu.kotatsu.settings.sources.catalog.CatalogPublishedSource
+import org.koitharu.kotatsu.settings.sources.catalog.CatalogRowControls
+import org.koitharu.kotatsu.settings.sources.catalog.CatalogSourceAction
+import org.koitharu.kotatsu.settings.sources.catalog.CatalogSourcesAdapter
+import org.koitharu.kotatsu.settings.sources.catalog.catalogMutationIds
+import org.koitharu.kotatsu.settings.sources.catalog.displayRows
+import org.koitharu.kotatsu.databinding.SheetExtensionCatalogSourcesBinding
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.Executors
@@ -68,6 +82,94 @@ class MihonNovelIdentityRuntimeTest {
 			assertNull(MihonApkProvenance.capture(null))
 		} finally {
 			dir.deleteRecursively()
+		}
+	}
+
+	@Test
+	fun catalogBulkWritesOnlyExplicitValidatedSourceIds() {
+		val base = InstrumentationRegistry.getInstrumentation().targetContext
+		val prefix = "catalog_fixture_" + UUID.randomUUID()
+		val names = mutableSetOf<String>()
+		val context = object : ContextWrapper(base) {
+			override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences {
+				val isolated = prefix + "_" + name
+				names += isolated
+				return base.getSharedPreferences(isolated, mode)
+			}
+		}
+		try {
+			val settings = AppSettings(context)
+			val repository = MangaSourcesRepository(context, settings)
+			val unrelated = setOf("lang:id", "900")
+			settings.mihonDisabledSourceIds = unrelated
+			settings.mihonHiddenPackages = setOf("fixture")
+			settings.isNsfwContentDisabled = true
+			val all = setOf(11L, 12L, 13L)
+			val ids = checkNotNull(catalogMutationIds(all, all, null))
+			repository.setMihonSourcesEnabled(ids, false)
+			assertEquals(unrelated + setOf("11", "12", "13"), settings.mihonDisabledSourceIds)
+			repository.setMihonSourcesEnabled(checkNotNull(catalogMutationIds(all, all, 12L)), true)
+			assertEquals(unrelated + setOf("11", "13"), settings.mihonDisabledSourceIds)
+			repository.setMihonSourcesEnabled(ids, true)
+			assertEquals(unrelated, settings.mihonDisabledSourceIds)
+			assertEquals(setOf("fixture"), settings.mihonHiddenPackages)
+			assertTrue(settings.isNsfwContentDisabled)
+		} finally {
+			names.forEach { name ->
+				base.getSharedPreferences(name, Context.MODE_PRIVATE).edit().clear().commit()
+				base.deleteSharedPreferences(name)
+			}
+		}
+	}
+
+	@Test
+	fun catalogPublishedRowsAreReadOnlyAndInstalledActionsKeepExactId() {
+		val instrumentation = InstrumentationRegistry.getInstrumentation()
+		val base = instrumentation.targetContext
+		instrumentation.runOnMainSync {
+			for (dark in listOf(false, true)) {
+				for (large in listOf(false, true)) {
+					val config = Configuration(base.resources.configuration).apply {
+						uiMode = (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or
+							(if (dark) Configuration.UI_MODE_NIGHT_YES else Configuration.UI_MODE_NIGHT_NO)
+						fontScale = if (large) 1.5f else 1f
+						screenWidthDp = if (large) 320 else 411
+					}
+					val themed = ContextThemeWrapper(base.createConfigurationContext(config), R.style.Theme_Kotatsu)
+					val parent = LinearLayout(themed)
+					val sheet = SheetExtensionCatalogSourcesBinding.inflate(LayoutInflater.from(themed))
+					assertEquals(android.view.View.GONE, sheet.bulkActions.visibility)
+					val id = 1707768678643970514L
+					val source = CatalogPublishedSource(id, "Fixture", "id")
+					val actions = mutableListOf<Pair<Long, CatalogSourceAction>>()
+					val toggles = mutableListOf<Pair<Long, Boolean>>()
+					fun bind(controls: CatalogRowControls?): CatalogSourcesAdapter.Holder {
+						val adapter = CatalogSourcesAdapter({ selected, action -> actions += selected to action }, { selected, enabled -> toggles += selected to enabled })
+						adapter.submitList(displayRows(listOf(source to controls)))
+						return adapter.onCreateViewHolder(parent, 0).also { adapter.onBindViewHolder(it, 0) }
+					}
+					val preview = bind(null).binding
+					assertEquals(android.view.View.GONE, preview.rowActions.visibility)
+					assertFalse(preview.openSource.isEnabled)
+					assertFalse(preview.configureSource.isEnabled)
+					assertFalse(preview.sourceToggle.isEnabled)
+					assertTrue(actions.isEmpty() && toggles.isEmpty())
+					val installed = bind(CatalogRowControls(true, false, listOf(R.string.extension_catalog_blocked_language))).binding
+					assertEquals(android.view.View.VISIBLE, installed.rowActions.visibility)
+					assertEquals(android.view.View.VISIBLE, installed.blockedReason.visibility)
+					assertFalse(installed.openSource.isEnabled)
+					assertTrue(installed.configureSource.isEnabled)
+					assertTrue(installed.sourceToggle.isChecked)
+					assertEquals(if (large) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL, installed.root.orientation)
+					installed.configureSource.performClick()
+					installed.sourceToggle.performClick()
+					assertEquals(listOf(id to CatalogSourceAction.SETTINGS), actions)
+					assertEquals(listOf(id to false), toggles)
+					assertTrue(installed.sourceToggle.isChecked) // No optimistic preference state.
+					bind(CatalogRowControls(true, true, emptyList())).binding.openSource.performClick()
+					assertEquals(listOf(id to CatalogSourceAction.SETTINGS, id to CatalogSourceAction.OPEN), actions)
+				}
+			}
 		}
 	}
 
