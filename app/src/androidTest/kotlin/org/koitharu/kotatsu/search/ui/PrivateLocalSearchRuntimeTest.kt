@@ -422,6 +422,31 @@ class PrivateLocalSearchRuntimeTest {
 		ActivityScenario.launch<SearchActivity>(intent).use { scenario ->
 			var listener: ViewTreeObserver.OnPreDrawListener? = null
 			var scrollRequested = false
+			var lastFrame = ""
+			var loggedFrames = 0
+			fun describeRows(items: List<org.koitharu.kotatsu.list.ui.model.ListModel>): String =
+				items.joinToString(",") { item ->
+					when (item) {
+						is MangaListModel -> "${item.source.name}:${item.id}"
+						is SearchResultsListModel -> "${item.source.name}:[${item.list.joinToString(",") { it.id.toString() }}]"
+						else -> item.javaClass.simpleName
+					}
+				}
+			fun capture(activity: SearchActivity): String {
+				val vm = ViewModelProvider(activity)[SearchViewModel::class.java]
+				val recycler = activity.findViewById<RecyclerView>(R.id.recyclerView)
+				val adapter = recycler.adapter as SearchAdapter
+				val snapshot = vm.renderSnapshots.value
+				val position = adapter.items.indexOfFirst { it is MangaListModel && it.id == restricted.manga.id }
+				val holderShown = position >= 0 && recycler.findViewHolderForAdapterPosition(position)?.itemView?.isShown == true
+				return "queryMatches=${vm.query == query} localOnly=${vm.isLocalOnly} flat=${vm.flatView.value} " +
+					"loading=${vm.isLoading.value} snapshotEpoch=${snapshot.epoch} snapshotCurrent=${vm.isRenderEpochCurrent(snapshot.epoch)} " +
+					"snapshotRows=${describeRows(snapshot.items)} adapterEpoch=${vm.renderEpochFor(adapter.items)} " +
+					"adapterRows=${describeRows(adapter.items)} shown=${recycler.isShown} visibility=${recycler.visibility} " +
+					"pending=${recycler.hasPendingAdapterUpdates()} laidOut=${recycler.isLaidOut} focus=${recycler.hasWindowFocus()} " +
+					"children=${recycler.childCount} restrictedPosition=$position holderShown=$holderShown scrollRequested=$scrollRequested " +
+					"revision=${PrivateFavouritesIsolation.searchRevision.value}"
+			}
 			try {
 				scenario.onActivity { activity ->
 					val recycler = activity.findViewById<RecyclerView>(R.id.recyclerView)
@@ -429,6 +454,15 @@ class PrivateLocalSearchRuntimeTest {
 					// Registered after SearchActivity's own render guard. Inspect every prospective
 					// visible frame, not just the eventual ViewModel snapshot.
 					listener = ViewTreeObserver.OnPreDrawListener {
+						// Bounded synthetic-fixture telemetry. Do not grant visibility or force a draw.
+						if (loggedFrames < 20) {
+							val state = capture(activity)
+							if (state != lastFrame) {
+								lastFrame = state
+								loggedFrames++
+								Log.i("PrivateLocalSearch", "Activity frame: $state")
+							}
+						}
 						val models = adapter.items.filterIsInstance<MangaListModel>()
 						val shown = recycler.isShown
 						val normalPresent = models.any { it.id == allowed.manga.id }
@@ -452,13 +486,27 @@ class PrivateLocalSearchRuntimeTest {
 					}.also { recycler.viewTreeObserver.addOnPreDrawListener(it) }
 					recycler.postInvalidateOnAnimation()
 				}
-				assertTrue("The exception must first show an actual bound Private copy and retain the Normal control", ready.await(20, TimeUnit.SECONDS))
+				val positiveControl = ready.await(20, TimeUnit.SECONDS)
+				if (!positiveControl) {
+					// Capture the live Activity before ActivityScenario.close() destroys the failing UI.
+					scenario.onActivity { activity ->
+						Log.i("PrivateLocalSearch", "Activity positive-control timeout: ${capture(activity)}")
+					}
+					val ownerIds = local.getNormalSearchList(0, SortOrder.RELEVANCE, MangaListFilter(query = query)).map { it.id }
+					Log.i("PrivateLocalSearch", "Activity owner control: isolationDisabled=${db.getPrivateFavouritesDao().isIsolationDisabled()} " +
+						"expectedNormal=${allowed.manga.id} expectedPrivate=${restricted.manga.id} actual=$ownerIds")
+				}
+				assertTrue("The exception must first show an actual bound Private copy and retain the Normal control", positiveControl)
 				// Arm after the positive control: startup/index repair can advance revisions too.
 				transitionBaseline.set(PrivateFavouritesIsolation.searchRevision.value)
 				PrivateFavouritesIsolation.setDisabled(db, false)
 				assertFalse(db.getPrivateFavouritesDao().isIsolationDisabled())
 				scenario.onActivity { it.findViewById<RecyclerView>(R.id.recyclerView).postInvalidateOnAnimation() }
-				assertTrue("The authorized Normal frame must recover after re-enabling isolation", clean.await(20, TimeUnit.SECONDS))
+				val recovered = clean.await(20, TimeUnit.SECONDS)
+				if (!recovered) scenario.onActivity { activity ->
+					Log.i("PrivateLocalSearch", "Activity recovery timeout: ${capture(activity)}")
+				}
+				assertTrue("The authorized Normal frame must recover after re-enabling isolation", recovered)
 				assertNull(failure.get())
 			} finally {
 				scenario.onActivity { activity ->
