@@ -1,14 +1,16 @@
 package org.koitharu.kotatsu.search.ui.multi
 
+import androidx.annotation.MainThread
 import androidx.collection.ArraySet
 import androidx.collection.LongSet
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
-import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -32,6 +34,7 @@ import org.koitharu.kotatsu.core.nav.AppRouter
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.prefs.ListMode
 import org.koitharu.kotatsu.core.ui.BaseViewModel
+import org.koitharu.kotatsu.core.util.ext.call
 import org.koitharu.kotatsu.core.util.ext.printStackTraceDebug
 import org.koitharu.kotatsu.explore.data.MangaSourcesRepository
 import org.koitharu.kotatsu.favourites.domain.FavouritesRepository
@@ -47,6 +50,7 @@ import org.koitharu.kotatsu.parsers.model.MangaSource
 import org.koitharu.kotatsu.parsers.util.levenshteinDistance
 import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
 import org.koitharu.kotatsu.search.domain.LANGUAGE_LOCAL
+import org.koitharu.kotatsu.search.domain.SearchExecutionOwner
 import org.koitharu.kotatsu.search.domain.SearchKind
 import org.koitharu.kotatsu.search.domain.SearchSourceMode
 import org.koitharu.kotatsu.search.domain.SearchSourcePreferences
@@ -103,6 +107,7 @@ class SearchViewModel @Inject constructor(
 	val searchProgress: StateFlow<GlobalSearchProgress> = progressState
 
 	private var searchJob: Job? = null
+	private val executionOwner = SearchExecutionOwner()
 
 	val hasActiveFilters: StateFlow<Boolean> = combine(
 		sourceModeState,
@@ -239,9 +244,8 @@ class SearchViewModel @Inject constructor(
 		id == other.id && source.name == other.source.name && url == other.url &&
 			isNovelContent == isNovelScope
 
+	@MainThread
 	fun retry() {
-		searchJob?.cancel()
-		results.value = emptyList()
 		doSearch()
 	}
 
@@ -311,89 +315,115 @@ class SearchViewModel @Inject constructor(
 		}
 	}
 
+	@MainThread
 	private fun doSearch() {
-		val prevJob = searchJob
-		searchJob = launchLoadingJob(Dispatchers.Default) {
-			prevJob?.cancelAndJoin()
+		val epoch = executionOwner.begin {
+			results.value = emptyList()
 			progressState.value = GlobalSearchProgress()
+			availableLanguagesState.value = emptyList()
+			errorEvent.value = null
+			loadingCounter.value = 1
+		}
+		searchJob?.cancel()
+		searchJob = launchJob(Dispatchers.Default + SkipErrors) {
+			try {
+				executionOwner.run(epoch) {
+					// Local groups are independent. Publish each as soon as it completes instead of making
+					// History and Local wait behind a potentially large Favourites query.
+					val localJobs = listOf(
+						launch { upsertResult(epoch, searchFavorites()) },
+						launch { upsertResult(epoch, searchHistory()) },
+						launch { upsertResult(epoch, searchLocal()) },
+					)
+					if (localOnly.value) {
+						localJobs.joinAll()
+						return@run
+					}
 
-			// Local groups are independent. Publish each as soon as it completes instead of making
-			// History and Local wait behind a potentially large Favourites query.
-			val localJobs = listOf(
-				launch { upsertResult(searchFavorites()) },
-				launch { upsertResult(searchHistory()) },
-				launch { upsertResult(searchLocal()) },
-			)
-			if (localOnly.value) {
-				localJobs.joinAll()
-				return@launchLoadingJob
-			}
+					// Extension discovery is also independent from local DB/storage search. Starting it now removes
+					// the old serial startup bubble while retaining the exact same result sets and visibility rules.
+					val externalReady = async { sourcesRepository.ensureExternalSourcesReady() }
+					externalReady.await()
+					val allSources = sourcesRepository.getEnabledSources()
+						.filter { it.isNovelContentSource == isNovelScope }
+					refreshAvailableLanguages(epoch, allSources)
+					val pinned = sourcesRepository.getPinnedSources().toSet()
+					val preferred = preferredLanguagesState.value
+					val popularOrder = historyRepository.getPopularSources(POPULAR_SOURCE_LIMIT)
+						.withIndex().associate { (index, source) -> source to index }
+					val libraryIds = if (hideLibraryState.value) {
+						favouritesRepository.getAllManga().mapTo(HashSet()) { it.id }
+					} else {
+						emptySet()
+					}
 
-			// Extension discovery is also independent from local DB/storage search. Starting it now removes
-			// the old serial startup bubble while retaining the exact same result sets and visibility rules.
-			val externalReady = async { sourcesRepository.ensureExternalSourcesReady() }
-			externalReady.await()
-			val allSources = sourcesRepository.getEnabledSources()
-				.filter { it.isNovelContentSource == isNovelScope }
-			refreshAvailableLanguages(allSources)
-			val pinned = sourcesRepository.getPinnedSources().toSet()
-			val preferred = preferredLanguagesState.value
-			val popularOrder = historyRepository.getPopularSources(POPULAR_SOURCE_LIMIT)
-				.withIndex().associate { (index, source) -> source to index }
-			val libraryIds = if (hideLibraryState.value) {
-				favouritesRepository.getAllManga().mapTo(HashSet()) { it.id }
-			} else {
-				emptySet()
-			}
-
-			val scopedSources = when (sourceModeState.value) {
-				SearchSourceMode.PINNED_ONLY -> allSources.filter { it in pinned }
-				SearchSourceMode.PREFERRED_LANGUAGES -> allSources.filter {
-					it in pinned || it.matchesPreferredLanguage(preferred)
-				}
-				SearchSourceMode.ALL_SOURCES -> allSources
-			}.sortedWith(
-				compareBy<MangaSource>(
-					{ if (it in pinned) 0 else 1 },
-					{ if (it.matchesPreferredLanguage(preferred)) 0 else 1 },
-					{ popularOrder[it] ?: Int.MAX_VALUE },
-				),
-			)
-
-			progressState.value = GlobalSearchProgress(0, scopedSources.size)
-			for ((index, source) in scopedSources.withIndex()) {
-				upsertResult(
-					SearchResultsListModel(
-						titleResId = 0,
-						source = source,
-						listFilter = null,
-						sortOrder = null,
-						list = emptyList(),
-						error = null,
-						isLoading = true,
-						rank = sourceRank(source, index, pinned, preferred, popularOrder, null),
-					),
-				)
-			}
-
-			val semaphore = Semaphore(MAX_PARALLELISM)
-			val sourceJobs = scopedSources.mapIndexed { index, source ->
-				launch {
-					try {
-						semaphore.withPermit {
-							upsertResult(
-								searchSource(source, index, pinned, preferred, popularOrder, libraryIds),
-							)
+					val scopedSources = when (sourceModeState.value) {
+						SearchSourceMode.PINNED_ONLY -> allSources.filter { it in pinned }
+						SearchSourceMode.PREFERRED_LANGUAGES -> allSources.filter {
+							it in pinned || it.matchesPreferredLanguage(preferred)
 						}
-					} finally {
-						progressState.update { state ->
-							state.copy(completed = (state.completed + 1).coerceAtMost(state.total))
+						SearchSourceMode.ALL_SOURCES -> allSources
+					}.sortedWith(
+						compareBy<MangaSource>(
+							{ if (it in pinned) 0 else 1 },
+							{ if (it.matchesPreferredLanguage(preferred)) 0 else 1 },
+							{ popularOrder[it] ?: Int.MAX_VALUE },
+						),
+					)
+
+					executionOwner.publish(epoch) { progressState.value = GlobalSearchProgress(0, scopedSources.size) }
+					for ((index, source) in scopedSources.withIndex()) {
+						upsertResult(epoch,
+							SearchResultsListModel(
+								titleResId = 0,
+								source = source,
+								listFilter = null,
+								sortOrder = null,
+								list = emptyList(),
+								error = null,
+								isLoading = true,
+								rank = sourceRank(source, index, pinned, preferred, popularOrder, null),
+							),
+						)
+					}
+
+					val semaphore = Semaphore(MAX_PARALLELISM)
+					val sourceJobs = scopedSources.mapIndexed { index, source ->
+						launch {
+							try {
+								semaphore.withPermit {
+									upsertResult(epoch,
+										searchSource(source, index, pinned, preferred, popularOrder, libraryIds),
+									)
+								}
+							} finally {
+								if (isActive) executionOwner.publish(epoch) {
+									progressState.update { state ->
+										state.copy(completed = (state.completed + 1).coerceAtMost(state.total))
+									}
+								}
+							}
 						}
 					}
+					(localJobs + sourceJobs).joinAll()
 				}
+			} catch (cancelled: CancellationException) {
+				throw cancelled
+			} catch (error: Exception) {
+				executionOwner.publish(epoch) {
+					error.printStackTraceDebug()
+					errorEvent.call(error)
+				}
+			} finally {
+				executionOwner.publish(epoch) { loadingCounter.value = 0 }
 			}
-			(localJobs + sourceJobs).joinAll()
 		}
+	}
+
+	override fun onCleared() {
+		executionOwner.retire()
+		searchJob?.cancel()
+		super.onCleared()
 	}
 
 	private suspend fun searchSource(
@@ -538,19 +568,22 @@ class SearchViewModel @Inject constructor(
 		return pinnedRank * 10_000_000 + languageRank * 1_000_000 + relevance.coerceAtMost(999) * 1_000 + usageRank.coerceAtMost(999)
 	}
 
-	private fun refreshAvailableLanguages(sources: List<MangaSource>) {
-		availableLanguagesState.value = sources
+	private fun refreshAvailableLanguages(epoch: Long, sources: List<MangaSource>) {
+		val languages = sources
 			.map { it.searchLanguageCode() }
 			.filter { it != LANGUAGE_LOCAL }
 			.distinct()
 			.sorted()
+		executionOwner.publish(epoch) { availableLanguagesState.value = languages }
 	}
 
-	private fun upsertResult(item: SearchResultsListModel?) {
+	private fun upsertResult(epoch: Long, item: SearchResultsListModel?) {
 		if (item == null) return
-		results.update { current ->
-			val index = current.indexOfFirst { it.source == item.source && it.titleResId == item.titleResId }
-			if (index == -1) current + item else current.toMutableList().also { it[index] = item }
+		executionOwner.publish(epoch) {
+			results.update { current ->
+				val index = current.indexOfFirst { it.source == item.source && it.titleResId == item.titleResId }
+				if (index == -1) current + item else current.toMutableList().also { it[index] = item }
+			}
 		}
 	}
 
