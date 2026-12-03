@@ -325,7 +325,7 @@ class SearchViewModel @Inject constructor(
 			.filter { group -> !hasResultsOnly || group.list.isNotEmpty() || group.isLoading || group.error != null }
 			.sortedBy { it.rank }
 
-		val content: List<ListModel> = if (flat) {
+		val groupContent: List<ListModel> = if (flat) {
 			val manga = visibleGroups
 				.flatMap { it.list }
 				.distinctBy { item -> item.id to item.manga.title.trim().lowercase() }
@@ -335,16 +335,16 @@ class SearchViewModel @Inject constructor(
 			visibleGroups
 		}
 
-		val localMoreContent = if (isLocalMore) {
+		val content = if (isLocalMore) {
 			val group = groups.singleOrNull()
 			when {
 				group?.error != null -> listOf(ErrorState(group.error, R.drawable.ic_empty_common, true, R.string.retry, 0))
-				group?.hasMoreLocalTargets == true -> content + ButtonFooter(R.string.more)
-				else -> content
+				group?.hasMoreLocalTargets == true -> groupContent + ButtonFooter(R.string.more)
+				else -> groupContent
 			}
-		} else content
+		} else groupContent
 		val items = when {
-			localMoreContent.isEmpty() -> listOf(
+			content.isEmpty() -> listOf(
 				when {
 					loading -> LoadingState
 					else -> EmptyState(
@@ -355,8 +355,8 @@ class SearchViewModel @Inject constructor(
 					)
 				},
 			)
-			loading -> localMoreContent + LoadingFooter()
-			else -> localMoreContent
+			loading -> content + LoadingFooter()
+			else -> content
 		}
 		RenderSnapshot(epoch, items)
 	}.stateIn(viewModelScope + Dispatchers.Default, SharingStarted.Eagerly, RenderSnapshot(0L, listOf(LoadingState)))
