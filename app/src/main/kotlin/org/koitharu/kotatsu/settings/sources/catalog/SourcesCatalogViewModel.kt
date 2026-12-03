@@ -629,7 +629,7 @@ class SourcesCatalogViewModel @Inject constructor(
 			storeId = storeState.store.id,
 			action = SourceCatalogItem.Extension.Action.INSTALL,
 			isPrivateMode = false,
-			lnCatalog = available.filter { it.isLnPlugin },
+			catalog = available,
 		)
 		val recommendedPackages = recommended.mapTo(HashSet(recommended.size)) { it.packageName }
 		val installedItems = buildStoreInstalledItems(
@@ -683,6 +683,7 @@ class SourcesCatalogViewModel @Inject constructor(
 				iconUrl = iconUrl,
 				sourceIconName = source?.name,
 				storeId = storeState.store.id,
+				websiteUrls = entry.previewWebsiteUrls(),
 			)
 		}
 
@@ -738,7 +739,7 @@ class SourcesCatalogViewModel @Inject constructor(
 		storeId: String,
 		action: SourceCatalogItem.Extension.Action,
 		isPrivateMode: Boolean,
-		lnCatalog: List<ExternalExtensionRepoEntry>,
+		catalog: List<ExternalExtensionRepoEntry>,
 	): List<SourceCatalogItem.Extension> {
 		val sources = runCatching {
 			mangaDatabase.getMangaDao().findExternalSourcesInLibrary()
@@ -749,8 +750,9 @@ class SourcesCatalogViewModel @Inject constructor(
 		// below: the library stores the plugin id itself, which is exactly what the index is keyed by.
 		val wantedPlugins = sources.filter { it.startsWith(LN_SOURCE_PREFIX) }
 			.mapTo(HashSet()) { it.removePrefix(LN_SOURCE_PREFIX) }
-		for (entry in lnCatalog) {
-			if (entry.packageName !in wantedPlugins) continue
+		val catalogByPackage = catalog.associateBy { it.packageName }
+		for (entry in catalog) {
+			if (!entry.isLnPlugin || entry.packageName !in wantedPlugins) continue
 			if (lnPluginManager.isInstalled(entry.packageName)) continue
 			if (!matchesExtensionQuery(query, entry.name, entry.packageName)) continue
 			out += SourceCatalogItem.Extension(
@@ -762,6 +764,7 @@ class SourcesCatalogViewModel @Inject constructor(
 				iconUrl = entry.iconUrl,
 				storeId = storeId,
 				isPrivateMode = isPrivateMode,
+				websiteUrls = entry.previewWebsiteUrls(),
 			)
 		}
 		for ((pkg, displayName) in collectRecommendedExtensionRefs(sources, installedIds, installedPkgs, repoSourceIndex)) {
@@ -777,6 +780,7 @@ class SourcesCatalogViewModel @Inject constructor(
 				iconUrl = repoUrl?.takeIf { it.isNotBlank() }?.let { externalRepoRepository.resolveIconUrl(it, pkg) },
 				storeId = storeId,
 				isPrivateMode = isPrivateMode,
+				websiteUrls = catalogByPackage[pkg]?.previewWebsiteUrls().orEmpty(),
 			)
 		}
 		out.sortBy { it.title.lowercase() }
@@ -818,7 +822,7 @@ class SourcesCatalogViewModel @Inject constructor(
 			storeId = storeState.store.id,
 			action = SourceCatalogItem.Extension.Action.ENABLE,
 			isPrivateMode = true,
-			lnCatalog = available.filter { it.isLnPlugin },
+			catalog = available,
 		)
 		val recommendedPackages = recommended.mapTo(HashSet(recommended.size)) { it.packageName }
 		val installedItems = buildStoreInstalledItems(
@@ -881,6 +885,7 @@ class SourcesCatalogViewModel @Inject constructor(
 				sourceIconName = source?.name,
 				storeId = storeState.store.id,
 				isPrivateMode = true,
+				websiteUrls = entry.previewWebsiteUrls(),
 			)
 		}
 
@@ -1208,6 +1213,7 @@ private fun ExternalExtensionRepoEntry.toLnCatalogItem(
 	sourceName = sourceName,
 	storeId = storeId,
 	isHidden = isHidden,
+	websiteUrls = if (action == SourceCatalogItem.Extension.Action.INSTALL) previewWebsiteUrls() else emptyList(),
 )
 
 /**

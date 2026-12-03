@@ -503,6 +503,20 @@ class SourcesCatalogActivity : BaseActivity<ActivitySourcesCatalogBinding>(),
 		router.openList(MangaSource(sourceName), null, null)
 	}
 
+	override fun onExtensionWebsiteClick(item: SourceCatalogItem.Extension) {
+		if (!item.canPreviewWebsite || item.isInProgress) return
+		val urls = item.websiteUrls.mapNotNull(::validExtensionWebsiteUrl).distinct()
+		fun open(url: String) = router.openBrowser(url = url, source = null, title = item.title)
+		when (urls.size) {
+			0 -> return
+			1 -> open(urls.single())
+			else -> MaterialAlertDialogBuilder(this)
+				.setTitle(R.string.open_in_webview)
+				.setItems(urls.toTypedArray()) { _, which -> open(urls[which]) }
+				.show()
+		}
+	}
+
 	override fun onExtensionHideClick(item: SourceCatalogItem.Extension) {
 		viewModel.setExtensionHidden(item.packageName, !item.isHidden)
 	}
