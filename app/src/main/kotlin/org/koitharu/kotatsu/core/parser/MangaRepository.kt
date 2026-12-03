@@ -136,7 +136,7 @@ interface MangaRepository {
 					} ?: checkNotNull(createRepository(unwrapped)).also { cache[unwrapped] = WeakReference(it) }
 				}
 			}
-			if (unwrapped is LnMangaSource || unwrapped is KotatsuMangaSource) {
+			if (unwrapped is LnMangaSource || unwrapped is KotatsuMangaSource || unwrapped is MihonMangaSource) {
 				// The owning catalogs preserve wrapper identity only for the same executable source.
 				// Logical equality must not reuse a repository from an obsolete runtime.
 				return synchronized(cache) {
@@ -196,6 +196,10 @@ interface MangaRepository {
 		}
 
 		private fun resolveFreshSource(source: MangaSource): MangaSource {
+			if (source is MihonMangaSource) {
+				mihonExtensionManager.initialize()
+				return mihonExtensionManager.getMihonMangaSourceById(source.sourceId) ?: source
+			}
 			if (source is LnMangaSource) {
 				lnPluginManager.initialize()
 				// Keep existing offline metadata behavior for non-Search consumers.

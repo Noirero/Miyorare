@@ -887,12 +887,16 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 	/** Package names of extensions hidden from Explore. They remain in the extension manager. */
 	var mihonHiddenPackages: Set<String>
 		get() = prefs.getStringSet(KEY_MIHON_HIDDEN_PACKAGES, emptySet()).orEmpty()
-		set(value) = prefs.edit { putStringSet(KEY_MIHON_HIDDEN_PACKAGES, value) }
+		set(value) = org.koitharu.kotatsu.mihon.MihonExtensionManager.mutateSearchEligibility {
+			prefs.edit { putStringSet(KEY_MIHON_HIDDEN_PACKAGES, value) }
+		}
 
 	/** Mihon source ids disabled from Explore and source-wide searches, independently per source. */
 	var mihonDisabledSourceIds: Set<String>
 		get() = prefs.getStringSet(KEY_MIHON_DISABLED_SOURCE_IDS, emptySet()).orEmpty()
-		set(value) = prefs.edit { putStringSet(KEY_MIHON_DISABLED_SOURCE_IDS, value) }
+		set(value) = org.koitharu.kotatsu.mihon.MihonExtensionManager.mutateSearchEligibility {
+			prefs.edit { putStringSet(KEY_MIHON_DISABLED_SOURCE_IDS, value) }
+		}
 
 	/** LNReader plugin ids hidden from Explore. Mirrors [mihonHiddenPackages] for novel plugins. */
 	var lnHiddenPlugins: Set<String>

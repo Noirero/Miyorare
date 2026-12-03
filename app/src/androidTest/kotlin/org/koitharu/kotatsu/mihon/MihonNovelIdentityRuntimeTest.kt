@@ -162,6 +162,55 @@ class MihonNovelIdentityRuntimeTest {
 		}
 	}
 
+	@Test
+	fun searchTicketsFollowActualFacadePublicationAndEligibility() = runBlocking {
+		val context = FixtureContext(InstrumentationRegistry.getInstrumentation().targetContext)
+		val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+		try {
+			var hidden = emptySet<String>()
+			var disabled = emptySet<String>()
+			val catalog = MihonSearchCatalog({ hidden }, { disabled }, { false })
+			val identity = MihonNovelIdentityRegistry()
+			val results = AtomicReference<List<MihonLoadResult>>(listOf(novel(301L, "en", 302L to "id")))
+			val facade = createMihonExtensionFacade(
+				context, scope, { results.get() }, identity,
+				onSearchInvalidated = catalog::invalidate,
+				onSearchPublished = { catalog.publish(it, false) },
+			) {}
+			facade.loadExtensions()
+			val first = checkNotNull(catalog.capture("MIHON_301"))
+			val sibling = checkNotNull(catalog.capture("MIHON_302"))
+			catalog.mutateEligibility { disabled = setOf("301") }
+			assertNull(catalog.capture("MIHON_301"))
+			assertFalse(catalog.isCurrent(first))
+			assertTrue(catalog.isCurrent(sibling))
+			catalog.mutateEligibility { disabled = emptySet() }
+			val second = checkNotNull(catalog.capture("MIHON_301"))
+			assertTrue(second.generation > first.generation)
+			assertTrue(catalog.isCurrent(sibling))
+
+			results.set(listOf(novel(301L, "en", 302L to "id")))
+			facade.loadExtensions()
+			val replaced = checkNotNull(catalog.capture("MIHON_301"))
+			assertFalse(catalog.isCurrent(second))
+			assertTrue(replaced.source !== second.source)
+			var committed = false
+			assertFalse(catalog.publishIfCurrent(second) { committed = true })
+			assertFalse(committed)
+			facade.beginExternalMutation()
+			assertNull(catalog.capture("MIHON_301"))
+			facade.loadExtensions()
+			assertNull(catalog.capture("MIHON_301"))
+			facade.endExternalMutation()
+			results.set(listOf(MihonLoadResult.Untrusted("fixture.novelextension.en.source", "Fixture", 1L, "1.0")))
+			facade.loadExtensions()
+			assertNull(catalog.capture("MIHON_301"))
+			assertTrue(identity.contains(301L))
+		} finally {
+			scope.cancel()
+		}
+	}
+
 	private fun novel(id: Long, language: String, vararg siblings: Pair<Long, String>) =
 		MihonLoadResult.Success(
 			"fixture.novelextension.en.source", "Fixture", 1L, "1.0", 1.4, language, false,

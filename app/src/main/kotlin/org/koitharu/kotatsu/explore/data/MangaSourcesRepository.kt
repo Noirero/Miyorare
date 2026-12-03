@@ -71,6 +71,16 @@ class MangaSourcesRepository @Inject constructor(
 	private val usageRefresh = MutableStateFlow(0)
 	private val pinnedRefresh = MutableStateFlow(0)
 
+	internal val mihonSearchRevision: StateFlow<Long> = mihonExtensionManager?.searchRevision ?: MutableStateFlow(0L)
+	internal fun captureMihonSearchRevision(): Long = mihonExtensionManager?.captureSearchRevision() ?: 0L
+	internal fun publishIfMihonSearchRevisionCurrent(revision: Long, block: () -> Unit): Boolean {
+		val manager = mihonExtensionManager
+		if (manager != null) return manager.publishIfSearchRevisionCurrent(revision, block)
+		if (revision != 0L) return false
+		block()
+		return true
+	}
+
 	internal val lnSearchRevision: StateFlow<Long> = lnPluginManager?.searchRevision ?: MutableStateFlow(0L)
 	internal fun captureLnSearchRevision(): Long = lnPluginManager?.captureSearchRevision() ?: 0L
 	internal fun publishIfLnSearchRevisionCurrent(revision: Long, block: () -> Unit): Boolean {
@@ -284,13 +294,7 @@ class MangaSourcesRepository @Inject constructor(
 		val manager = mihonExtensionManager ?: return emptyList()
 		manager.initialize()
 		val hideNsfw = settings.isNsfwContentDisabled
-		val hiddenPackages = settings.mihonHiddenPackages
-		val disabledSourceIds = settings.mihonDisabledSourceIds
-		return manager.getMihonMangaSources()
-			.filterNot { hideNsfw && it.isNsfw }
-			.filterNot { it.pkgName in hiddenPackages }
-			.filterNot { it.sourceId.toString() in disabledSourceIds }
-			.filterNot { isLanguageDisabled(it.language, disabledSourceIds) }
+		return manager.getSearchSources().filterNot { hideNsfw && it.isNsfw }
 	}
 
 	/**

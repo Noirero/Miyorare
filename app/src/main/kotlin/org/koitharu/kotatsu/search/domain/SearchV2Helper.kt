@@ -14,6 +14,7 @@ import org.koitharu.kotatsu.core.util.ext.printStackTraceDebug
 import org.koitharu.kotatsu.kotatsu.model.KotatsuMangaSource
 import org.koitharu.kotatsu.kotatsu.runtime.KotatsuRuntimeManager
 import org.koitharu.kotatsu.lnreader.LnPluginManager
+import org.koitharu.kotatsu.mihon.MihonExtensionManager
 import org.koitharu.kotatsu.local.data.LocalMangaRepository
 import org.koitharu.kotatsu.local.domain.model.LocalManga
 import org.koitharu.kotatsu.parsers.model.Manga
@@ -37,6 +38,7 @@ class SearchV2Helper @AssistedInject constructor(
 	private val lnPluginManager: LnPluginManager,
 	private val kotatsuRuntimeManager: KotatsuRuntimeManager,
 	private val tsukiPluginManager: TsukiPluginManager,
+	private val mihonExtensionManager: MihonExtensionManager,
 ) {
 
 	suspend operator fun invoke(query: String, kind: SearchKind): SearchResults? =
@@ -63,15 +65,20 @@ class SearchV2Helper @AssistedInject constructor(
 		val tsukiTicket = if (source.name.startsWith(TsukiSourceIdentity.PREFIX)) {
 			tsukiPluginManager.captureSearchSource(source.name, allowHiddenOfficial) ?: return null
 		} else null
-		val actualSource = lnTicket?.source ?: kotatsuTicket?.source ?: tsukiTicket?.source ?: source
-		val revision = lnTicket?.generation ?: kotatsuTicket?.generation ?: tsukiTicket?.generation ?: 0L
+		val mihonTicket = if (source.name.startsWith("MIHON_")) {
+			mihonExtensionManager.captureSearchSource(source.name) ?: return null
+		} else null
+		val actualSource = lnTicket?.source ?: kotatsuTicket?.source ?: tsukiTicket?.source ?: mihonTicket?.source ?: source
+		val revision = lnTicket?.generation ?: kotatsuTicket?.generation ?: tsukiTicket?.generation ?: mihonTicket?.generation ?: 0L
 		fun revisionCurrent() = (lnTicket == null || lnPluginManager.isSearchSourceCurrent(lnTicket)) &&
 			(kotatsuTicket == null || kotatsuRuntimeManager.isSearchSourceCurrent(kotatsuTicket)) &&
-			(tsukiTicket == null || tsukiPluginManager.isSearchSourceCurrent(tsukiTicket))
+			(tsukiTicket == null || tsukiPluginManager.isSearchSourceCurrent(tsukiTicket)) &&
+			(mihonTicket == null || mihonExtensionManager.isSearchSourceCurrent(mihonTicket))
 		fun withCurrentRevision(block: () -> Unit): Boolean = when {
 			lnTicket != null -> lnPluginManager.publishIfSearchSourceCurrent(lnTicket, block)
 			kotatsuTicket != null -> kotatsuRuntimeManager.publishIfSearchSourceCurrent(kotatsuTicket, block)
 			tsukiTicket != null -> tsukiPluginManager.publishIfSearchSourceCurrent(tsukiTicket, block)
+			mihonTicket != null -> mihonExtensionManager.publishIfSearchSourceCurrent(mihonTicket, block)
 			else -> { block(); true }
 		}
 		fun valid() = active() && revisionCurrent() && cache.isCurrent(policy)
