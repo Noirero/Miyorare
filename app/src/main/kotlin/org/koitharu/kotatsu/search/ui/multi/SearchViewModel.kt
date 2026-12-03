@@ -32,6 +32,7 @@ import org.koitharu.kotatsu.core.model.isNovelContent
 import org.koitharu.kotatsu.core.model.isNovelContentSource
 import org.koitharu.kotatsu.core.model.isNsfw
 import org.koitharu.kotatsu.core.nav.AppRouter
+import org.koitharu.kotatsu.core.model.parcelable.ParcelableMangaListFilter
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.prefs.ListMode
 import org.koitharu.kotatsu.core.ui.BaseViewModel
@@ -43,6 +44,8 @@ import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
 import org.koitharu.kotatsu.history.data.HistoryRepository
 import org.koitharu.kotatsu.kotatsu.model.KotatsuMangaSource
 import org.koitharu.kotatsu.list.domain.MangaListMapper
+import org.koitharu.kotatsu.list.ui.model.ButtonFooter
+import org.koitharu.kotatsu.list.ui.model.ErrorState
 import org.koitharu.kotatsu.list.ui.model.EmptyState
 import org.koitharu.kotatsu.list.ui.model.ListModel
 import org.koitharu.kotatsu.list.ui.model.LoadingFooter
@@ -52,6 +55,7 @@ import org.koitharu.kotatsu.mihon.MihonExtensionManager
 import org.koitharu.kotatsu.mihon.MihonNovelIdentitySnapshot
 import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.parsers.model.MangaSource
+import org.koitharu.kotatsu.parsers.model.SortOrder
 import org.koitharu.kotatsu.parsers.util.levenshteinDistance
 import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
 import org.koitharu.kotatsu.search.domain.LANGUAGE_LOCAL
@@ -78,7 +82,7 @@ data class GlobalSearchProgress(val completed: Int = 0, val total: Int = 0)
 
 @HiltViewModel
 class SearchViewModel @Inject constructor(
-	savedStateHandle: SavedStateHandle,
+	private val savedStateHandle: SavedStateHandle,
 	private val mangaListMapper: MangaListMapper,
 	private val searchHelperFactory: SearchV2Helper.Factory,
 	private val sourcesRepository: MangaSourcesRepository,
@@ -91,7 +95,11 @@ class SearchViewModel @Inject constructor(
 
 	val query = savedStateHandle.get<String>(AppRouter.KEY_QUERY).orEmpty()
 	val kind = savedStateHandle.get<SearchKind>(AppRouter.KEY_KIND) ?: SearchKind.SIMPLE
-	private val isNovelScope = savedStateHandle.get<Boolean>(AppRouter.KEY_CATALOG_NOVEL_SCOPE) ?: settings.isGlobalSearchNovelScope
+	internal val isNovelScope = savedStateHandle.get<Boolean>(AppRouter.KEY_CATALOG_NOVEL_SCOPE) ?: settings.isGlobalSearchNovelScope
+	internal val isLocalMore = savedStateHandle.get<Boolean>(AppRouter.KEY_NORMAL_LOCAL_SEARCH) == true
+	private val localMoreFilter = savedStateHandle.get<ParcelableMangaListFilter>(AppRouter.KEY_FILTER)?.filter
+	private val localMoreOrder = savedStateHandle.get<SortOrder>(AppRouter.KEY_SORT_ORDER)
+	private var localMorePages = savedStateHandle.get<Int>("normal_local_pages")?.coerceAtLeast(1) ?: 1
 
 	private val sourceModeState = MutableStateFlow(
 		if (settings.isSearchPinnedOnly) SearchSourceMode.PINNED_ONLY else searchPreferences.globalMode,
@@ -104,13 +112,13 @@ class SearchViewModel @Inject constructor(
 	private val hasResultsOnlyState = MutableStateFlow(searchPreferences.globalHasResultsOnly)
 	val hasResultsOnly: StateFlow<Boolean> = hasResultsOnlyState
 
-	private val flatViewState = MutableStateFlow(searchPreferences.globalFlatView)
+	private val flatViewState = MutableStateFlow(isLocalMore || searchPreferences.globalFlatView)
 	val flatView: StateFlow<Boolean> = flatViewState
 
 	private val hideLibraryState = MutableStateFlow(searchPreferences.globalHideLibrary)
 	val hideLibrary: StateFlow<Boolean> = hideLibraryState
 
-	private val localOnly = MutableStateFlow(settings.isSearchLocalOnly)
+	private val localOnly = MutableStateFlow(isLocalMore || settings.isSearchLocalOnly)
 	private val results = MutableStateFlow<List<SearchResultsListModel>>(emptyList())
 	private val availableLanguagesState = MutableStateFlow<List<String>>(emptyList())
 	val availableLanguages: StateFlow<List<String>> = availableLanguagesState
@@ -327,8 +335,16 @@ class SearchViewModel @Inject constructor(
 			visibleGroups
 		}
 
+		val localMoreContent = if (isLocalMore) {
+			val group = groups.singleOrNull()
+			when {
+				group?.error != null -> listOf(ErrorState(group.error, R.drawable.ic_empty_common, true))
+				group?.hasMoreLocalTargets == true -> content + ButtonFooter(R.string.more)
+				else -> content
+			}
+		} else content
 		val items = when {
-			content.isEmpty() -> listOf(
+			localMoreContent.isEmpty() -> listOf(
 				when {
 					loading -> LoadingState
 					else -> EmptyState(
@@ -339,8 +355,8 @@ class SearchViewModel @Inject constructor(
 					)
 				},
 			)
-			loading -> content + LoadingFooter()
-			else -> content
+			loading -> localMoreContent + LoadingFooter()
+			else -> localMoreContent
 		}
 		RenderSnapshot(epoch, items)
 	}.stateIn(viewModelScope + Dispatchers.Default, SharingStarted.Eagerly, RenderSnapshot(0L, listOf(LoadingState)))
@@ -571,6 +587,10 @@ class SearchViewModel @Inject constructor(
 		searchJob = launchJob(Dispatchers.Default + SkipErrors) {
 			try {
 				executionOwner.run(epoch) {
+					if (isLocalMore) {
+						upsertResult(epoch, searchLocalMore())
+						return@run
+					}
 					// Local groups are independent. Publish each as soon as it completes instead of making
 					// History and Local wait behind a potentially large Favourites query.
 					val localJobs = listOf(
@@ -766,6 +786,31 @@ class SearchViewModel @Inject constructor(
 		},
 		onFailure = { null },
 	)
+
+	@MainThread
+	internal fun loadMoreLocal() {
+		if (!isLocalMore || loadingCounter.value != 0 || !hasCurrentVisibility() ||
+			results.value.singleOrNull()?.hasMoreLocalTargets != true || localMorePages == Int.MAX_VALUE) return
+		localMorePages++
+		savedStateHandle["normal_local_pages"] = localMorePages
+		doSearch(reuseRemote = true)
+	}
+
+	private suspend fun searchLocalMore(): SearchResultsListModel {
+		val helper = searchHelperFactory.create(LocalMangaSource)
+		return runCatchingCancellable {
+			// Missing/invalid route data must never fall back to an unscoped catalog.
+			val filter = requireNotNull(localMoreFilter)
+			val (targets, more) = helper.normalLocalPrefix(filter, localMoreOrder, isNovelScope, localMorePages)
+			val mapped = mangaListMapper.toNormalSearchGridModels(targets.map { it.manga }, MangaListMapper.NO_SAVED)
+			val allowed = helper.revalidateLocalTargetIds(targets)
+			SearchResultsListModel(0, LocalMangaSource, filter, localMoreOrder,
+				mapped.filter { it.id in allowed }, null, localTargets = targets.filter { it.manga.id in allowed },
+				hasMoreLocalTargets = more)
+		}.getOrElse { error ->
+			SearchResultsListModel(0, LocalMangaSource, localMoreFilter, localMoreOrder, emptyList(), error)
+		}
+	}
 
 	private suspend fun searchLocal(epoch: Long): SearchResultsListModel? {
 		val helper = searchHelperFactory.create(LocalMangaSource)

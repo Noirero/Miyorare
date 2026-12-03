@@ -26,6 +26,7 @@ data class SearchResultsListModel(
 	val isLoading: Boolean = false,
 	val rank: Int = Int.MAX_VALUE,
 	internal val localTargets: List<LocalManga> = emptyList(),
+	internal val hasMoreLocalTargets: Boolean = false,
 ) : ListModel {
 
 	fun getBaseTitle(context: Context): String =

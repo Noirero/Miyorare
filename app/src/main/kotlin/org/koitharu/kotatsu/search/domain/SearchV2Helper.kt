@@ -131,6 +131,12 @@ class SearchV2Helper @AssistedInject constructor(
 		return value.takeIf { committed && valid() }
 	}
 
+	internal suspend fun normalLocalPrefix(filter: MangaListFilter, order: SortOrder?, novelScope: Boolean,
+		pages: Int): Pair<List<LocalManga>, Boolean> {
+		check(source == LocalMangaSource)
+		return localRepository.getNormalSearchPrefix(order, filter, novelScope, pages)
+	}
+
 	/** Recheck the same physical targets, not a fresh alias resolution by logical manga ID. */
 	internal suspend fun revalidateLocalResultIds(result: SearchResults, candidateIds: Set<Long>): Set<Long> =
 		revalidateLocalTargetIds(result.localTargets.filter { it.manga.id in candidateIds })

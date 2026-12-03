@@ -20,6 +20,7 @@ import okio.Path.Companion.toOkioPath
 import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.core.model.LocalMangaSource
 import org.koitharu.kotatsu.core.model.isLocal
+import org.koitharu.kotatsu.core.model.isNovelContent
 import org.koitharu.kotatsu.core.model.isNovelSource
 import org.koitharu.kotatsu.core.model.isNsfw
 import org.koitharu.kotatsu.core.parser.MangaRepository
@@ -156,6 +157,18 @@ class LocalMangaRepository @Inject constructor(
 		withContext(Dispatchers.IO) {
 			pageTargets(revalidateNormalSearchTargets(filteredLocalList(order, filter)), offset)
 		}
+
+	/**
+	 * Search-origin More only. Recompute a prefix of the current authorized, typed projection
+	 * rather than appending offsets from an obsolete membership/index snapshot.
+	 */
+	internal suspend fun getNormalSearchPrefix(order: SortOrder?, filter: MangaListFilter,
+		novelScope: Boolean, pages: Int): Pair<List<LocalManga>, Boolean> = withContext(Dispatchers.IO) {
+		val eligible = revalidateNormalSearchTargets(filteredLocalList(order, filter))
+			.filter { it.manga.isNovelContent == novelScope }
+		val limit = (pages.coerceAtLeast(1).toLong() * LOCAL_PAGE_SIZE).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+		eligible.take(limit) to (eligible.size > limit)
+	}
 
 	/**
 	 * Recheck captured physical targets against current indexed identity and Normal authorization.

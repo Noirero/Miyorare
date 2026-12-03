@@ -31,6 +31,7 @@ import kotlinx.coroutines.launch
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.exceptions.resolve.SnackbarErrorObserver
 import org.koitharu.kotatsu.core.nav.router
+import org.koitharu.kotatsu.core.model.LocalMangaSource
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.ui.BaseActivity
 import org.koitharu.kotatsu.core.ui.list.ListSelectionController
@@ -102,7 +103,9 @@ class SearchActivity :
 				if (!viewModel.authorizeActionGroup(item)) return@launch
 				if (!canDispatchAction()) return@launch
 				viewModel.dispatchCurrentGroup(item) {
-					if (item.listFilter == null) {
+					if (item.source == LocalMangaSource) {
+						item.listFilter?.let { router.openLocalSearchResults(viewModel.query, viewModel.kind, viewModel.isNovelScope, it, item.sortOrder) }
+					} else if (item.listFilter == null) {
 						router.openSearch(item.source, viewModel.query)
 					} else {
 						router.openList(item.source, item.listFilter, item.sortOrder)
@@ -132,10 +135,12 @@ class SearchActivity :
 		}
 
 		setDisplayHomeAsUp(isEnabled = true, showUpAsClose = false)
-		supportActionBar?.setSubtitle(R.string.search_results)
-		addMenuProvider(SearchMenuProvider(this, viewModel))
+		supportActionBar?.setSubtitle(if (viewModel.isLocalMore) R.string.local_files else R.string.search_results)
+		if (viewModel.isLocalMore) {
+			(viewBinding.searchFilterChips.parent as View).isVisible = false
+		} else addMenuProvider(SearchMenuProvider(this, viewModel))
 		viewBinding.statusBarScrim.background = StatusBarScrim.drawable(this)
-		viewBinding.toolbar.setOnClickListener { showSearchQueryDialog() }
+		if (!viewModel.isLocalMore) viewBinding.toolbar.setOnClickListener { showSearchQueryDialog() }
 
 		viewBinding.chipSearchMode.setOnClickListener { showSourceModeDialog() }
 		viewBinding.chipLanguage.setOnClickListener { showLanguageDialog() }
@@ -460,6 +465,8 @@ class SearchActivity :
 	override fun onTagClick(manga: Manga, tag: MangaTag, view: View) {
 		val item = viewModel.findUnambiguousActionItem(manga) ?: return
 		withAuthorizedItem(item, view) {
+			// Never leave the scoped destination through an unscoped Local tag catalog.
+			if (viewModel.isLocalMore && tag.source == LocalMangaSource) return@withAuthorizedItem
 			selectOrDispatch(item) { router.openList(tag) }
 		}
 	}
@@ -481,7 +488,9 @@ class SearchActivity :
 	override fun onFilterClick(view: View?) = Unit
 	override fun onEmptyActionClick() = Unit
 	override fun onListHeaderClick(item: ListHeader, view: View) = Unit
-	override fun onFooterButtonClick() = Unit
+	override fun onFooterButtonClick() {
+		if (canDispatchAction()) viewModel.loadMoreLocal()
+	}
 	override fun onPrimaryButtonClick(tipView: TipView) = Unit
 	override fun onSecondaryButtonClick(tipView: TipView) = Unit
 
