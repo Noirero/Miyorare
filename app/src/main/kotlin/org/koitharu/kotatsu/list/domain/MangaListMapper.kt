@@ -13,6 +13,7 @@ import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.core.parser.MangaDataRepository
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.model.isNovelContent
+import org.koitharu.kotatsu.core.model.isNsfw
 import org.koitharu.kotatsu.core.prefs.ListMode
 import org.koitharu.kotatsu.core.prefs.ProgressIndicatorMode.CHAPTERS_READ
 import org.koitharu.kotatsu.core.prefs.MiyorareDesignStyle
@@ -104,6 +105,8 @@ class MangaListMapper @Inject constructor(
 			db.getHistoryDao().findByIds(it)
 		}.filter { it.space == FavouriteSpace.PRIVATE.dbValue }.mapTo(HashSet()) { it.mangaId } else emptySet()
 		val savedIds = if (options.isBadgeEnabled(SAVED)) localMangaIndex.normalSearchSavedIds(ids) else emptySet()
+		// HistoryDao's existing Normal visibility rule excludes any Private membership,
+		// including shared membership. Overrides and physical downloads have distinct authority.
 		val protectedReading = privateIds + privateHistory
 		val overrides = dataRepository.getOverrides()
 		val unread = getUnreadSnapshot(manga.filterNot { it.id in protectedReading }, ListMode.GRID, options, flags)
@@ -120,6 +123,8 @@ class MangaListMapper @Inject constructor(
 				unreadCount = if (protected) null else unread?.getUnreadCountOrNull(item.id),
 				chapterReadingProgress = if (protected) null else unread?.getProgress(item.id, settings.progressIndicatorMode),
 			).copy(isSaved = item.id in savedIds)
+		}.filter { row ->
+			!settings.isNsfwContentDisabled || (!row.manga.isNsfw() && !row.toMangaWithOverride().isNsfw())
 		}
 	}
 

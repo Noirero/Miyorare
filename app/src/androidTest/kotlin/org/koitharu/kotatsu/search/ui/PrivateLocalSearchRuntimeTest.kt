@@ -33,6 +33,7 @@ import org.koitharu.kotatsu.core.nav.AppRouter
 import org.koitharu.kotatsu.core.parser.MangaDataRepository
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.prefs.DownloadFormat
+import org.koitharu.kotatsu.core.prefs.ProgressIndicatorMode
 import org.koitharu.kotatsu.core.ui.model.MangaOverride
 import org.koitharu.kotatsu.history.data.HistoryEntity
 import org.koitharu.kotatsu.list.ui.model.MangaGridModel
@@ -53,6 +54,7 @@ import org.koitharu.kotatsu.local.data.index.LocalMangaIndexEntity
 import org.koitharu.kotatsu.local.data.input.LocalMangaParser
 import org.koitharu.kotatsu.local.data.output.LocalMangaOutput
 import org.koitharu.kotatsu.local.domain.model.LocalManga
+import org.koitharu.kotatsu.parsers.model.ContentRating
 import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.parsers.model.MangaListFilter
 import org.koitharu.kotatsu.parsers.model.SortOrder
@@ -361,32 +363,43 @@ class PrivateLocalSearchRuntimeTest {
 	@Test fun publicRemoteResultDoesNotExposePrivateDerivedMetadata() = runBlocking {
 		val normal = remote(820_061L, "Metadata normal")
 		val restricted = remote(820_062L, "Metadata restricted")
+		val shared = remote(820_063L, "Metadata shared")
+		val privateRead = remote(820_064L, "Private history without membership")
 		favourite(normal, FavouriteSpace.NORMAL)
 		favourite(restricted, FavouriteSpace.PRIVATE)
+		favourite(shared, FavouriteSpace.NORMAL)
+		favourite(shared, FavouriteSpace.PRIVATE)
+		data.storeManga(privateRead, replaceExisting = true)
 		download(normal, FavouriteSpace.NORMAL)
 		download(restricted, FavouriteSpace.PRIVATE)
+		download(shared, FavouriteSpace.PRIVATE)
 		val previousBadges = prefs.getStringSet(AppSettings.KEY_MANGA_LIST_BADGES, null)?.toSet()
+		val previousProgress = settings.progressIndicatorMode
+		val fixtures = listOf(normal, restricted, shared, privateRead)
 		try {
 			prefs.edit(commit = true) { putStringSet(AppSettings.KEY_MANGA_LIST_BADGES, setOf("1")) }
-			for (item in listOf(normal, restricted)) {
+			settings.progressIndicatorMode = ProgressIndicatorMode.PERCENT_READ
+			for (item in fixtures) {
 				data.setOverride(item, MangaOverride(coverUrl = "https://example.invalid/fixture", title = "Fixture override", contentRating = null))
 				db.getHistoryDao().upsert(HistoryEntity(
 					mangaId = item.id, createdAt = 1L, updatedAt = 1L, chapterId = item.chapters.orEmpty().single().id,
 					page = 1, scroll = 0f, percent = 0.5f, deletedAt = 0L, chaptersCount = 1,
-					space = if (item.id == normal.id) FavouriteSpace.NORMAL.dbValue else FavouriteSpace.PRIVATE.dbValue,
+					space = if (item.id == normal.id || item.id == shared.id) FavouriteSpace.NORMAL.dbValue else FavouriteSpace.PRIVATE.dbValue,
 				))
 			}
-			suspend fun projection() = mapper.toNormalSearchGridModels(listOf(normal, restricted))
+			suspend fun projection() = mapper.toNormalSearchGridModels(fixtures)
 				.filterIsInstance<MangaGridModel>().associateBy { it.id }
 			PrivateFavouritesIsolation.setDisabled(db, true)
 			val exception = projection().getValue(restricted.id)
 			assertTrue("Fixture must have a saved badge before isolation is enabled", exception.isSaved)
 			assertNotNull("Fixture must have an override", exception.override)
+			assertNotNull("Fixture must have reading progress", exception.progress)
 			PrivateFavouritesIsolation.setDisabled(db, false)
 			val safe = projection()
-			assertEquals(setOf(normal.id, restricted.id), safe.keys)
+			assertEquals(fixtures.mapTo(HashSet()) { it.id }, safe.keys)
 			assertTrue(safe.getValue(normal.id).isSaved)
 			assertNotNull(safe.getValue(normal.id).override)
+			assertNotNull("Authorized Normal progress remains available", safe.getValue(normal.id).progress)
 			val privateHit = safe.getValue(restricted.id)
 			assertEquals(restricted.title, privateHit.manga.title)
 			assertFalse(privateHit.isSaved)
@@ -394,7 +407,23 @@ class PrivateLocalSearchRuntimeTest {
 			assertNull(privateHit.progress)
 			assertNull(privateHit.unreadCount)
 			assertEquals(0, privateHit.counter)
+			assertNull("Private read-space is protected without membership", safe.getValue(privateRead.id).progress)
+			val sharedHit = safe.getValue(shared.id)
+			assertFalse("Shared membership alone is not proof of a Normal download", sharedHit.isSaved)
+			assertNotNull("Existing shared override authority is retained", sharedHit.override)
+			assertNull("Existing Normal History predicate excludes shared Private membership", sharedHit.progress)
+			download(shared, FavouriteSpace.NORMAL)
+			assertTrue("A separate authorized Normal copy must restore the Saved badge", projection().getValue(shared.id).isSaved)
+
+			// A remote item can be allowed by the provider and become restricted by a local rating override.
+			data.setOverride(normal, MangaOverride(coverUrl = null, title = null, contentRating = ContentRating.ADULT))
+			settings.isNsfwContentDisabled = true
+			assertFalse("The mapped Adult override must not reach the Normal search list", normal.id in projection())
+			settings.isNsfwContentDisabled = false
+			assertTrue("Permissive policy restores the eligible override result", normal.id in projection())
 		} finally {
+			settings.isNsfwContentDisabled = false
+			settings.progressIndicatorMode = previousProgress
 			prefs.edit(commit = true) { putStringSet(AppSettings.KEY_MANGA_LIST_BADGES, previousBadges) }
 		}
 	}
