@@ -1,11 +1,15 @@
 package org.miyorare.kotatsu.runtime;
 
 import android.content.Context;
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /** Dedicated runtime-pack fixture loaded from a separately installed APK by DexClassLoader. */
 public final class KotatsuRuntimeEntrypoint {
-    @SuppressWarnings("unused")
     private final Context context;
+    private final AtomicInteger policySearchCalls = new AtomicInteger();
 
     public KotatsuRuntimeEntrypoint(Context context) {
         this.context = context;
@@ -42,11 +46,26 @@ public final class KotatsuRuntimeEntrypoint {
     }
 
     public String catalogJson() {
-        return "[{\"key\":\"FIXTURE\",\"title\":\"Runtime Fixture\",\"locale\":\"en\",\"contentType\":\"MANGA\",\"broken\":false}]";
+        String type = context.getSharedPreferences("p2_runtime_fixture", Context.MODE_PRIVATE)
+                .getBoolean("hentai", false) ? "HENTAI" : "MANGA";
+        return "[{\"key\":\"FIXTURE\",\"title\":\"Runtime Fixture\",\"locale\":\"en\",\"contentType\":\"" + type + "\",\"broken\":false}]";
     }
 
-    public String getListJson(String source, int offset, String order, String filterJson) {
-        return "[]";
+    public String getListJson(String source, int offset, String order, String filterJson) throws JSONException {
+        String query = new JSONObject(filterJson).optString("query", "");
+        if (offset != 0 || !query.startsWith("p2policy-")) return "[]";
+        if (query.equals("p2policy-probe")) {
+            return new JSONArray().put(policyItem(820150L, "calls " + policySearchCalls.get(), "SAFE")).toString();
+        }
+        int count = policySearchCalls.incrementAndGet();
+        return new JSONArray()
+                .put(policyItem(820151L, query + " safe " + count, "SAFE"))
+                .put(policyItem(820152L, query + " adult " + count, "ADULT")).toString();
+    }
+
+    private JSONObject policyItem(long id, String title, String rating) throws JSONException {
+        return new JSONObject().put("id", id).put("title", title)
+                .put("url", "https://example.invalid/p2/" + id).put("contentRating", rating);
     }
 
     public String getDetailsJson(String source, String mangaJson) {
@@ -70,7 +89,7 @@ public final class KotatsuRuntimeEntrypoint {
     }
 
     public String filterCapabilitiesJson(String source) {
-        return "{\"isMultipleTagsSupported\":false,\"isTagsExclusionSupported\":false,\"isSearchSupported\":true,\"isSearchWithFiltersSupported\":false,\"isYearSupported\":false,\"isYearRangeSupported\":false,\"isOriginalLocaleSupported\":false,\"isAuthorSearchSupported\":false}";
+        return "{\"search\":true,\"isMultipleTagsSupported\":false,\"isTagsExclusionSupported\":false,\"isSearchSupported\":true,\"isSearchWithFiltersSupported\":false,\"isYearSupported\":false,\"isYearRangeSupported\":false,\"isOriginalLocaleSupported\":false,\"isAuthorSearchSupported\":false}";
     }
 
     public String filterOptionsJson(String source) {

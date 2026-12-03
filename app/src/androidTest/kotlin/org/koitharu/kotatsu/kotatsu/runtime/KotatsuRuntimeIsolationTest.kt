@@ -2,6 +2,18 @@ package org.koitharu.kotatsu.kotatsu.runtime
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import dagger.hilt.android.testing.HiltAndroidRule
+import dagger.hilt.android.testing.HiltAndroidTest
+import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Rule
+import org.koitharu.kotatsu.core.model.isNsfw
+import org.koitharu.kotatsu.core.prefs.AppSettings
+import org.koitharu.kotatsu.parsers.model.ContentRating
+import org.koitharu.kotatsu.search.domain.SearchKind
+import org.koitharu.kotatsu.search.domain.SearchV2Helper
+import javax.inject.Inject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -15,8 +27,13 @@ import java.io.File
 import java.io.FileInputStream
 import java.security.MessageDigest
 
+@HiltAndroidTest
 @RunWith(AndroidJUnit4::class)
 class KotatsuRuntimeIsolationTest {
+	@get:Rule val hiltRule = HiltAndroidRule(this)
+	@Inject lateinit var searchHelper: SearchV2Helper.Factory
+	@Inject lateinit var owningManager: KotatsuRuntimeManager
+	@Inject lateinit var settings: AppSettings
 
 	private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
 	private val targetContext get() = instrumentation.targetContext
@@ -143,6 +160,68 @@ class KotatsuRuntimeIsolationTest {
 		assertEquals("KOTATSU:FIXTURE", recovered.getAvailableSources().single().name)
 		assertTrue("Recovered previous slot must become current again", File(runtimeRoot, "current/runtime.apk").isFile)
 		assertFalse("Previous slot is consumed by rollback", previous.exists())
+	}
+
+	@Test
+	fun mixedSearchPolicyTransitionsAndSourceGateUseActualSignedRuntime(): Unit = runBlocking {
+		// Use the Hilt owning manager/factory/cache together; the other runtime ABI tests retain
+		// their isolated manually constructed managers.
+		hiltRule.inject()
+		val fixturePrefs = targetContext.getSharedPreferences("p2_runtime_fixture", android.content.Context.MODE_PRIVATE)
+		val previousPolicy = settings.isNsfwContentDisabled
+		val apk = runtimeFixture()
+		val query = "p2policy-" + System.nanoTime()
+		fun calls(): Int {
+			val probe = owningManager.runtime().getList("FIXTURE", 0, "POPULARITY",
+				JSONObject().put("query", "p2policy-probe").toString())
+			return JSONArray(probe).getJSONObject(0).getString("title").removePrefix("calls ").toInt()
+		}
+		try {
+			check(fixturePrefs.edit().putBoolean("hentai", false).commit())
+			settings.isNsfwContentDisabled = false
+			owningManager.install(apk, fixtureManifest(apk))
+			val source = owningManager.getAvailableSources().single()
+			owningManager.setSourceEnabled(source.sourceKey, true)
+			assertFalse(source.isNsfw())
+			val helper = searchHelper.create(source)
+			suspend fun verify(ratings: Set<ContentRating>, count: Int) {
+				repeat(2) {
+					val result = checkNotNull(helper(query, SearchKind.SIMPLE))
+					assertEquals(ratings, result.manga.mapNotNull { it.contentRating }.toSet())
+					assertEquals(ratings.size, result.manga.size)
+					assertEquals(count, calls())
+				}
+			}
+			verify(setOf(ContentRating.SAFE, ContentRating.ADULT), 1)
+			settings.isNsfwContentDisabled = true
+			verify(setOf(ContentRating.SAFE), 2)
+			settings.isNsfwContentDisabled = false
+			verify(setOf(ContentRating.SAFE, ContentRating.ADULT), 3)
+
+			// Same signed bytes/ID, different actual catalog metadata. Under the restrictive
+			// policy the source-level gate must reject before either parser call or generic reuse.
+			check(fixturePrefs.edit().putBoolean("hentai", true).commit())
+			settings.isNsfwContentDisabled = true
+			owningManager.install(apk, fixtureManifest(apk))
+			val restricted = owningManager.getAvailableSources().single()
+			assertEquals(source.name, restricted.name)
+			assertTrue(restricted.isNsfw())
+			assertTrue(owningManager.getEnabledSources().any { it.name == restricted.name })
+			assertTrue(helper(query, SearchKind.SIMPLE) == null)
+			assertEquals(0, calls())
+			settings.isNsfwContentDisabled = false
+			verify(setOf(ContentRating.SAFE, ContentRating.ADULT), 1)
+			settings.isNsfwContentDisabled = true
+			assertTrue(helper(query, SearchKind.SIMPLE) == null)
+			assertEquals(1, calls())
+		} finally {
+			settings.isNsfwContentDisabled = previousPolicy
+			fixturePrefs.edit().clear().commit()
+			// Retire this fixture's source before the existing cleanup removes its runtime files.
+			if (owningManager.getAvailableSources().any { it.sourceKey == "FIXTURE" }) {
+				owningManager.setSourceEnabled("FIXTURE", false)
+			}
+		}
 	}
 
 	private fun runtimeFixture(): File {
