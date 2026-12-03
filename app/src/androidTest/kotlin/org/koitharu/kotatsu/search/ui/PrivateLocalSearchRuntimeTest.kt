@@ -54,6 +54,7 @@ import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.parsers.model.MangaListFilter
 import org.koitharu.kotatsu.parsers.model.SortOrder
 import org.koitharu.kotatsu.search.domain.SearchKind
+import org.koitharu.kotatsu.search.domain.SearchResultCache
 import org.koitharu.kotatsu.search.domain.SearchSourcePreferences
 import org.koitharu.kotatsu.search.domain.SearchV2Helper
 import org.koitharu.kotatsu.search.ui.multi.SearchResultsListModel
@@ -79,6 +80,7 @@ class PrivateLocalSearchRuntimeTest {
 	@Inject lateinit var mapper: MangaListMapper
 	@Inject lateinit var helper: SearchV2Helper.Factory
 	@Inject lateinit var searchPrefs: SearchSourcePreferences
+	@Inject lateinit var searchCache: SearchResultCache
 
 	private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
 	private val prefs get() = PreferenceManager.getDefaultSharedPreferences(context)
@@ -313,24 +315,41 @@ class PrivateLocalSearchRuntimeTest {
 		PrivateFavouritesIsolation.setDisabled(db, true)
 		val vm = newSearchViewModel()
 		try {
-			val items = withTimeout(20_000) {
-				vm.list.first { groups ->
-					groups.filterIsInstance<SearchResultsListModel>().any { group ->
+			val initial = withTimeout(20_000) {
+				vm.renderSnapshots.first { snapshot ->
+					snapshot.items.filterIsInstance<SearchResultsListModel>().any { group ->
 						group.source == LocalMangaSource && group.list.map { it.id }.containsAll(both)
-					}
+					} && vm.renderEpochFor(snapshot.items) == snapshot.epoch
 				}
-			}.filterIsInstance<SearchResultsListModel>().single { it.source == LocalMangaSource }
+			}
+			val items = initial.items.filterIsInstance<SearchResultsListModel>().single { it.source == LocalMangaSource }
 				.list.filter { it.id in both }
+			val oldRender = requireNotNull(vm.renderEpochFor(initial.items))
 			assertEquals(both, vm.authorizeActionItems(items).map { it.id }.toSet())
 			PrivateFavouritesIsolation.setDisabled(db, false)
-			assertEquals("An action from a retained row must recheck actual isolation",
-				setOf(allowed.manga.id), vm.authorizeActionItems(items).map { it.id }.toSet())
-			assertTrue(vm.authorizeActionItems(items.filter { it.id == restricted.manga.id }).isEmpty())
-			// Even with the explicit exception enabled again, a removed index row is not a target.
-			// Do not require an old session to become authorized again after an ABA transition.
+			assertFalse("The old adapter generation must not remain renderable", vm.isRenderEpochCurrent(oldRender))
+			assertNull("Old rows must not be relabeled with a fresh epoch", vm.renderEpochFor(initial.items))
+			assertTrue("Obsolete action rows must be retired", vm.authorizeActionItems(items).isEmpty())
+			val fresh = withTimeout(20_000) {
+				vm.renderSnapshots.first { snapshot ->
+					snapshot.items.filterIsInstance<SearchResultsListModel>().any { group ->
+						group.source == LocalMangaSource && group.list.map { it.id }.toSet() == setOf(allowed.manga.id)
+					} && vm.renderEpochFor(snapshot.items) == snapshot.epoch
+				}
+			}.items.filterIsInstance<SearchResultsListModel>().single { it.source == LocalMangaSource }.list
+			assertEquals(setOf(allowed.manga.id), vm.authorizeActionItems(fresh).map { it.id }.toSet())
+
+			// A new authorized result under the explicit exception must still lose a deleted row.
 			PrivateFavouritesIsolation.setDisabled(db, true)
+			val exception = withTimeout(20_000) {
+				vm.renderSnapshots.first { snapshot ->
+					snapshot.items.filterIsInstance<SearchResultsListModel>().any { group ->
+						group.source == LocalMangaSource && group.list.map { it.id }.containsAll(both)
+					} && vm.renderEpochFor(snapshot.items) == snapshot.epoch
+				}
+			}.items.filterIsInstance<SearchResultsListModel>().single { it.source == LocalMangaSource }.list
 			db.getLocalMangaIndexDao().delete(restricted.manga.id)
-			assertEquals(setOf(allowed.manga.id), vm.authorizeActionItems(items).map { it.id }.toSet())
+			assertEquals(setOf(allowed.manga.id), vm.authorizeActionItems(exception).map { it.id }.toSet())
 		} finally {
 			vm.viewModelScope.coroutineContext[Job]?.cancelAndJoin()
 		}
@@ -362,7 +381,7 @@ class PrivateLocalSearchRuntimeTest {
 				AppRouter.KEY_KIND to SearchKind.SIMPLE,
 				AppRouter.KEY_CATALOG_NOVEL_SCOPE to false,
 			)),
-			mapper, helper, sources, history, favourites, settings, searchPrefs,
+			mapper, helper, sources, history, favourites, settings, searchPrefs, searchCache,
 		)
 	}
 

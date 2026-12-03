@@ -45,6 +45,13 @@ internal class SearchCacheStore<K, V>(
 	fun isCurrent(policy: SearchCachePolicy): Boolean = synchronizePolicy() == policy
 
 	@Synchronized
+	fun publishIfCurrent(policy: SearchCachePolicy, block: () -> Unit): Boolean {
+		if (synchronizePolicy() != policy) return false
+		block()
+		return true
+	}
+
+	@Synchronized
 	fun get(key: K, policy: SearchCachePolicy): V? {
 		if (synchronizePolicy() != policy) return null
 		val entry = entries[key] ?: return null

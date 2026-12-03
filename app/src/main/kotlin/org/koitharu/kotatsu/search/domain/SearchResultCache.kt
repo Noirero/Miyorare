@@ -25,6 +25,7 @@ class SearchResultCache @Inject constructor(settings: AppSettings) {
 	internal val policies = store.policies
 	internal fun capturePolicy(): SearchCachePolicy = store.capture()
 	internal fun isCurrent(policy: SearchCachePolicy): Boolean = store.isCurrent(policy)
+	internal fun publishIfCurrent(policy: SearchCachePolicy, block: () -> Unit): Boolean = store.publishIfCurrent(policy, block)
 
 	internal fun get(source: MangaSource, query: String, kind: SearchKind, policy: SearchCachePolicy): SearchResults? =
 		store.get(key(source, query, kind), policy)

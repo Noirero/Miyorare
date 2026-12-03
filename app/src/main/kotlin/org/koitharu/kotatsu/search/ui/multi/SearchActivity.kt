@@ -7,6 +7,7 @@ import android.view.Menu
 import android.view.MenuInflater
 import android.view.MenuItem
 import android.view.View
+import android.view.ViewTreeObserver
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.widget.FrameLayout
@@ -76,6 +77,9 @@ class SearchActivity :
 	private lateinit var selectionController: ListSelectionController
 	private var filterBadge: BadgeDrawable? = null
 	private var actionJob: Job? = null
+	private var renderGuard: ViewTreeObserver.OnPreDrawListener? = null
+	private var visibleRenderEpoch: Long? = null
+	private var committedRenderEpoch: Long? = null
 	// SelectionController deliberately tracks logical IDs. Search must retain the exact selected
 	// representation as well; a restored ID alone is not a physical/action authorization.
 	private val selectedActionTargets = LinkedHashMap<Long, MangaListModel>()
@@ -96,11 +100,13 @@ class SearchActivity :
 			actionJob?.cancel()
 			actionJob = lifecycleScope.launch {
 				if (!viewModel.authorizeActionGroup(item)) return@launch
-				if (!canDispatchAction() || !viewModel.isCurrentActionGroup(item)) return@launch
-				if (item.listFilter == null) {
-					router.openSearch(item.source, viewModel.query)
-				} else {
-					router.openList(item.source, item.listFilter, item.sortOrder)
+				if (!canDispatchAction()) return@launch
+				viewModel.dispatchCurrentGroup(item) {
+					if (item.listFilter == null) {
+						router.openSearch(item.source, viewModel.query)
+					} else {
+						router.openList(item.source, item.listFilter, item.sortOrder)
+					}
 				}
 			}
 		}
@@ -148,9 +154,69 @@ class SearchActivity :
 		viewModel.hideLibrary.observe(this) { viewBinding.chipHideLibrary.isChecked = it }
 		viewModel.searchProgress.observe(this, ::updateProgress)
 		viewModel.hasActiveFilters.observe(this, ::onActiveFiltersChanged)
-		viewModel.list.observe(this, adapter)
-		viewModel.list.observe(this, ::updateSearchSummary)
+		installRenderGuard(adapter)
+		viewModel.renderSnapshots.observe(this) { snapshot ->
+			val epoch = viewModel.renderEpochFor(snapshot.items)
+			if (epoch == null || epoch != snapshot.epoch) {
+				viewBinding.recyclerView.invalidate()
+				return@observe
+			}
+			adapter.setItems(snapshot.items, Runnable {
+				if (viewModel.isRenderEpochCurrent(epoch)) {
+					committedRenderEpoch = epoch
+					viewBinding.recyclerView.invalidate()
+				}
+			})
+			updateSearchSummary(snapshot.items)
+		}
 		viewModel.onError.observeEvent(this, SnackbarErrorObserver(viewBinding.recyclerView, null))
+	}
+
+	private fun installRenderGuard(adapter: SearchAdapter) {
+		val recycler = viewBinding.recyclerView
+		val originalAccessibility = recycler.importantForAccessibility
+		fun conceal() {
+			if (visibleRenderEpoch != null) {
+				visibleRenderEpoch = null
+				actionJob?.cancel()
+				contextActionTarget = null
+				selectionController.clear()
+				recycler.itemAnimator?.endAnimations()
+			}
+			recycler.visibility = View.INVISIBLE
+			recycler.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+			viewBinding.textViewSearchSummary.isVisible = false
+			viewBinding.textViewSearchProgress.isVisible = false
+			viewBinding.progressSearch.isVisible = false
+		}
+		conceal()
+		renderGuard = ViewTreeObserver.OnPreDrawListener {
+			val epoch = committedRenderEpoch
+			val current = epoch != null && viewModel.isRenderEpochCurrent(epoch)
+			if (!current || visibleRenderEpoch != epoch) {
+				conceal()
+				if (epoch != null && current && !recycler.hasPendingAdapterUpdates() &&
+					viewModel.renderEpochFor(adapter.items) == epoch) {
+					// Diff completion alone is not a render boundary. Drain disappearing holders
+					// and wait until the new list has actually reached the layout.
+					recycler.itemAnimator?.endAnimations()
+					visibleRenderEpoch = epoch
+					recycler.importantForAccessibility = originalAccessibility
+					recycler.visibility = View.VISIBLE
+					updateProgress(viewModel.searchProgress.value)
+					updateSearchSummary(viewModel.renderSnapshots.value.items)
+				}
+			}
+			true
+		}.also { viewBinding.root.viewTreeObserver.addOnPreDrawListener(it) }
+	}
+
+	override fun onDestroy() {
+		renderGuard?.let { guard ->
+			viewBinding.root.viewTreeObserver.takeIf { it.isAlive }?.removeOnPreDrawListener(guard)
+		}
+		renderGuard = null
+		super.onDestroy()
 	}
 
 	private fun applySearchChrome() {
@@ -174,7 +240,8 @@ class SearchActivity :
 
 	private fun updateSearchSummary(items: List<ListModel>) {
 		viewBinding.textViewSearchSummary.isVisible =
-			!viewModel.flatView.value && items.any { it is SearchResultsListModel }
+			visibleRenderEpoch?.let(viewModel::isRenderEpochCurrent) == true &&
+				!viewModel.flatView.value && items.any { it is SearchResultsListModel }
 	}
 
 	private fun showSearchQueryDialog() {
@@ -283,7 +350,8 @@ class SearchActivity :
 	}
 
 	private fun updateProgress(progress: GlobalSearchProgress) {
-		val searching = progress.total > 0 && progress.completed < progress.total
+		val searching = visibleRenderEpoch?.let(viewModel::isRenderEpochCurrent) == true &&
+			progress.total > 0 && progress.completed < progress.total
 		viewBinding.textViewSearchProgress.isVisible = searching
 		viewBinding.textViewSearchProgress.text = getString(
 			R.string.global_search_progress_count, progress.completed, progress.total,
@@ -336,14 +404,15 @@ class SearchActivity :
 		)
 	}
 
-	private fun canDispatchAction(): Boolean = lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+	private fun canDispatchAction(): Boolean = lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+		visibleRenderEpoch?.let(viewModel::isRenderEpochCurrent) == true
 
 	private fun withAuthorizedItem(item: MangaListModel, view: View, action: () -> Unit) {
 		actionJob?.cancel()
 		actionJob = lifecycleScope.launch {
 			if (viewModel.authorizeActionItems(listOf(item)).none { it === item }) return@launch
-			if (!canDispatchAction() || !view.isAttachedToWindow || !viewModel.isCurrentActionItem(item)) return@launch
-			action()
+			if (!canDispatchAction() || !view.isAttachedToWindow) return@launch
+			viewModel.dispatchCurrentItems(listOf(item), action)
 		}
 	}
 
@@ -395,9 +464,15 @@ class SearchActivity :
 		}
 	}
 
+	override fun onResume() {
+		super.onResume()
+		viewModel.setSearchActive(true)
+	}
+
 	override fun onPause() {
 		actionJob?.cancel()
 		contextActionTarget = null
+		viewModel.setSearchActive(false)
 		super.onPause()
 	}
 
@@ -457,11 +532,13 @@ class SearchActivity :
 			val authorized = viewModel.authorizeActionItems(captured).filter(viewModel::isCurrentActionItem)
 			if (!canDispatchAction() || authorized.isEmpty()) return@launch
 			val mangas = authorized.mapTo(LinkedHashSet()) { it.manga }
-			when (action) {
-				R.id.action_share -> ShareHelper(this@SearchActivity).shareMangaLinks(mangas)
-				R.id.action_favourite -> router.showFavoriteDialog(mangas)
-				R.id.action_save -> router.showDownloadDialog(mangas, viewBinding.recyclerView)
-				R.id.action_open_browser -> mangas.singleOrNull()?.let(router::openBrowser)
+			viewModel.dispatchCurrentItems(authorized) {
+				when (action) {
+					R.id.action_share -> ShareHelper(this@SearchActivity).shareMangaLinks(mangas)
+					R.id.action_favourite -> router.showFavoriteDialog(mangas)
+					R.id.action_save -> router.showDownloadDialog(mangas, viewBinding.recyclerView)
+					R.id.action_open_browser -> mangas.singleOrNull()?.let(router::openBrowser)
+				}
 			}
 		}
 		return true

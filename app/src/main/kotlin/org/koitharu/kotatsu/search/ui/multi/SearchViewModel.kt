@@ -15,6 +15,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.dropWhile
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -38,6 +40,7 @@ import org.koitharu.kotatsu.core.util.ext.call
 import org.koitharu.kotatsu.core.util.ext.printStackTraceDebug
 import org.koitharu.kotatsu.explore.data.MangaSourcesRepository
 import org.koitharu.kotatsu.favourites.domain.FavouritesRepository
+import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
 import org.koitharu.kotatsu.history.data.HistoryRepository
 import org.koitharu.kotatsu.list.domain.MangaListMapper
 import org.koitharu.kotatsu.list.ui.model.EmptyState
@@ -51,6 +54,8 @@ import org.koitharu.kotatsu.parsers.util.levenshteinDistance
 import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
 import org.koitharu.kotatsu.search.domain.LANGUAGE_LOCAL
 import org.koitharu.kotatsu.search.domain.SearchExecutionOwner
+import org.koitharu.kotatsu.search.domain.SearchCachePolicy
+import org.koitharu.kotatsu.search.domain.SearchResultCache
 import org.koitharu.kotatsu.search.domain.SearchKind
 import org.koitharu.kotatsu.search.domain.SearchSourceMode
 import org.koitharu.kotatsu.search.domain.SearchSourcePreferences
@@ -58,6 +63,7 @@ import org.koitharu.kotatsu.search.domain.SearchV2Helper
 import org.koitharu.kotatsu.search.domain.matchesPreferredLanguage
 import org.koitharu.kotatsu.search.domain.parseSearchQuery
 import org.koitharu.kotatsu.search.domain.searchLanguageCode
+import java.util.IdentityHashMap
 import javax.inject.Inject
 
 private const val MAX_PARALLELISM = 5
@@ -75,6 +81,7 @@ class SearchViewModel @Inject constructor(
 	private val favouritesRepository: FavouritesRepository,
 	private val settings: AppSettings,
 	private val searchPreferences: SearchSourcePreferences,
+	private val searchCache: SearchResultCache,
 ) : BaseViewModel() {
 
 	val query = savedStateHandle.get<String>(AppRouter.KEY_QUERY).orEmpty()
@@ -109,6 +116,81 @@ class SearchViewModel @Inject constructor(
 	private var searchJob: Job? = null
 	private val executionOwner = SearchExecutionOwner()
 
+	private data class VisibilityContext(
+		val policy: SearchCachePolicy,
+		val isolation: PrivateFavouritesIsolation.SearchRevision,
+	)
+	private fun captureVisibility() = VisibilityContext(searchCache.capturePolicy(), PrivateFavouritesIsolation.searchRevision.value)
+	@Volatile private var visibilityContext = captureVisibility()
+	private val renderEpochState = MutableStateFlow(0L)
+	private var searchActive = true
+	private var refreshOnResume = false
+
+	private fun hasCurrentVisibility(): Boolean {
+		val context = visibilityContext
+		return context.isolation.mutations == 0 &&
+			context.isolation == PrivateFavouritesIsolation.searchRevision.value &&
+			searchCache.isCurrent(context.policy)
+	}
+
+	// Owner -> cache policy -> isolation revision. None of the policy owners acquire the session lock.
+	private fun publishVisibility(block: () -> Unit): Boolean {
+		val context = visibilityContext
+		var published = false
+		searchCache.publishIfCurrent(context.policy) {
+			PrivateFavouritesIsolation.publishIfCurrent(context.isolation) {
+				if (visibilityContext == context) {
+					block()
+					published = true
+				}
+			}
+		}
+		return published
+	}
+
+	private fun publish(epoch: Long, block: () -> Unit) {
+		executionOwner.publish(epoch) { publishVisibility(block) }
+	}
+
+	internal fun isRenderEpochCurrent(epoch: Long): Boolean =
+		renderEpochState.value == epoch && hasCurrentVisibility()
+
+	internal fun renderEpochFor(items: List<ListModel>): Long? {
+		val epoch = renderEpochState.value
+		if (!isRenderEpochCurrent(epoch)) return null
+		val current = results.value
+		// The derived StateFlow can still hold a previous generation while combining flows.
+		// Do not relabel those rows with the current generation.
+		val liveRows = IdentityHashMap<ListModel, Boolean>()
+		val flat = items.any { it is MangaListModel }
+		for (group in current) {
+			liveRows[group] = true
+			if (flat) group.list.forEach { liveRows[it] = true }
+		}
+		if (items.any { (it is SearchResultsListModel || it is MangaListModel) && !liveRows.containsKey(it) }) return null
+		return epoch.takeIf(::isRenderEpochCurrent)
+	}
+
+	@MainThread
+	internal fun setSearchActive(active: Boolean) {
+		searchActive = active
+		if (active && (refreshOnResume || !hasCurrentVisibility())) doSearch()
+	}
+
+	@MainThread
+	internal fun dispatchCurrentItems(items: Collection<MangaListModel>, action: () -> Unit) {
+		publishVisibility {
+			if (items.isNotEmpty() && items.all(::isCurrentActionItem)) action()
+		}
+	}
+
+	@MainThread
+	internal fun dispatchCurrentGroup(group: SearchResultsListModel, action: () -> Unit) {
+		publishVisibility {
+			if (isCurrentActionGroup(group)) action()
+		}
+	}
+
 	val hasActiveFilters: StateFlow<Boolean> = combine(
 		sourceModeState,
 		localOnly,
@@ -119,12 +201,16 @@ class SearchViewModel @Inject constructor(
 		mode != SearchSourceMode.ALL_SOURCES || local || !hasResults || flat || hideLibrary
 	}.stateIn(viewModelScope + Dispatchers.Default, SharingStarted.Eagerly, false)
 
-	val list: StateFlow<List<ListModel>> = combine(
+	// A new generation must emit even when the list is structurally equal to an earlier one.
+	internal class RenderSnapshot(val epoch: Long, val items: List<ListModel>)
+
+	internal val renderSnapshots: StateFlow<RenderSnapshot> = combine(
 		results,
 		isLoading.dropWhile { !it },
 		hasResultsOnlyState,
 		flatViewState,
-	) { groups, loading, hasResultsOnly, flat ->
+		renderEpochState,
+	) { groups, loading, hasResultsOnly, flat, epoch ->
 		val visibleGroups = groups
 			.filter { group -> !hasResultsOnly || group.list.isNotEmpty() || group.isLoading || group.error != null }
 			.sortedBy { it.rank }
@@ -139,7 +225,7 @@ class SearchViewModel @Inject constructor(
 			visibleGroups
 		}
 
-		when {
+		val items = when {
 			content.isEmpty() -> listOf(
 				when {
 					loading -> LoadingState
@@ -154,10 +240,23 @@ class SearchViewModel @Inject constructor(
 			loading -> content + LoadingFooter()
 			else -> content
 		}
-	}.stateIn(viewModelScope + Dispatchers.Default, SharingStarted.Eagerly, listOf(LoadingState))
+		RenderSnapshot(epoch, items)
+	}.stateIn(viewModelScope + Dispatchers.Default, SharingStarted.Eagerly, RenderSnapshot(0L, listOf(LoadingState)))
+
+	val list: StateFlow<List<ListModel>> = renderSnapshots.map { it.items }
+		.stateIn(viewModelScope + Dispatchers.Default, SharingStarted.Eagerly, listOf(LoadingState))
 
 	init {
 		doSearch()
+		// Always dispatch collection to Main; never call the session owner inline while
+		// a policy owner is publishing a revision under its own lock.
+		viewModelScope.launch(Dispatchers.Main) {
+			combine(searchCache.policies, PrivateFavouritesIsolation.searchRevision) { policy, isolation ->
+				VisibilityContext(policy, isolation)
+			}.collect {
+				if (it != visibilityContext) doSearch()
+			}
+		}
 	}
 
 	fun getItems(ids: LongSet): Set<Manga> {
@@ -178,7 +277,7 @@ class SearchViewModel @Inject constructor(
 	 */
 	internal suspend fun authorizeActionItems(items: Collection<MangaListModel>): List<MangaListModel> =
 		withContext(Dispatchers.IO) {
-			if (items.isEmpty()) return@withContext emptyList()
+			if (items.isEmpty() || !hasCurrentVisibility()) return@withContext emptyList()
 			val snapshot = results.value
 			val accepted = ArrayList<Pair<SearchResultsListModel, MangaListModel>>()
 			for (group in snapshot) {
@@ -216,11 +315,11 @@ class SearchViewModel @Inject constructor(
 		}
 
 	internal fun isCurrentActionItem(item: MangaListModel): Boolean =
-		results.value.any { group -> group.list.any { it === item } } &&
+		hasCurrentVisibility() && results.value.any { group -> group.list.any { it === item } } &&
 			(!settings.isNsfwContentDisabled || (!item.manga.isNsfw() && !item.toMangaWithOverride().isNsfw()))
 
 	internal fun isCurrentActionGroup(group: SearchResultsListModel): Boolean =
-		results.value.any { it === group } &&
+		hasCurrentVisibility() && results.value.any { it === group } &&
 			(!settings.isNsfwContentDisabled || !group.source.isNsfw())
 
 	internal suspend fun authorizeActionGroup(group: SearchResultsListModel): Boolean {
@@ -317,14 +416,21 @@ class SearchViewModel @Inject constructor(
 
 	@MainThread
 	private fun doSearch() {
+		val context = captureVisibility()
+		val mayExecute = searchActive && context.isolation.mutations == 0
 		val epoch = executionOwner.begin {
+			// Retire the render generation before making a new session visible.
+			renderEpochState.value += 1
 			results.value = emptyList()
 			progressState.value = GlobalSearchProgress()
 			availableLanguagesState.value = emptyList()
 			errorEvent.value = null
-			loadingCounter.value = 1
+			visibilityContext = context
+			loadingCounter.value = if (mayExecute) 1 else 0
 		}
 		searchJob?.cancel()
+		refreshOnResume = !mayExecute
+		if (!mayExecute) return
 		searchJob = launchJob(Dispatchers.Default + SkipErrors) {
 			try {
 				executionOwner.run(epoch) {
@@ -371,7 +477,7 @@ class SearchViewModel @Inject constructor(
 						),
 					)
 
-					executionOwner.publish(epoch) { progressState.value = GlobalSearchProgress(0, scopedSources.size) }
+					publish(epoch) { progressState.value = GlobalSearchProgress(0, scopedSources.size) }
 					for ((index, source) in scopedSources.withIndex()) {
 						upsertResult(epoch,
 							SearchResultsListModel(
@@ -397,7 +503,7 @@ class SearchViewModel @Inject constructor(
 									)
 								}
 							} finally {
-								if (isActive) executionOwner.publish(epoch) {
+								if (isActive) publish(epoch) {
 									progressState.update { state ->
 										state.copy(completed = (state.completed + 1).coerceAtMost(state.total))
 									}
@@ -410,12 +516,12 @@ class SearchViewModel @Inject constructor(
 			} catch (cancelled: CancellationException) {
 				throw cancelled
 			} catch (error: Exception) {
-				executionOwner.publish(epoch) {
+				publish(epoch) {
 					error.printStackTraceDebug()
 					errorEvent.call(error)
 				}
 			} finally {
-				executionOwner.publish(epoch) { loadingCounter.value = 0 }
+				publish(epoch) { loadingCounter.value = 0 }
 			}
 		}
 	}
@@ -575,12 +681,12 @@ class SearchViewModel @Inject constructor(
 			.filter { it != LANGUAGE_LOCAL }
 			.distinct()
 			.sorted()
-		executionOwner.publish(epoch) { availableLanguagesState.value = languages }
+		publish(epoch) { availableLanguagesState.value = languages }
 	}
 
 	private fun upsertResult(epoch: Long, item: SearchResultsListModel?) {
 		if (item == null) return
-		executionOwner.publish(epoch) {
+		publish(epoch) {
 			results.update { current ->
 				val index = current.indexOfFirst { it.source == item.source && it.titleResId == item.titleResId }
 				if (index == -1) current + item else current.toMutableList().also { it[index] = item }
