@@ -23,6 +23,7 @@ import org.koitharu.kotatsu.core.model.isLocal
 import org.koitharu.kotatsu.core.parser.MangaDataRepository
 import org.koitharu.kotatsu.core.util.ext.printStackTraceDebug
 import org.koitharu.kotatsu.core.util.ext.toFileOrNull
+import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
 import org.koitharu.kotatsu.local.data.LocalMangaRepository
 import org.koitharu.kotatsu.local.data.LocalStorageManager
 import org.koitharu.kotatsu.local.data.input.LocalMangaParser
@@ -134,25 +135,27 @@ class LocalMangaIndex @Inject constructor(
 			}
 		}
 
-		db.withTransaction {
-			dao.clear()
-			// A file may be explicitly deleted while a long scan is still running. Do not resurrect
-			// an entry that the scanner saw before that deletion completed. The final swap writes only
-			// local_index rows; manga metadata has already been persisted above in bounded transactions.
-			for (manga in scanned.values) {
-				if (manga.file.exists()) {
-					dao.upsert(manga.toEntity())
+		PrivateFavouritesIsolation.withSearchVisibilityMutation {
+			db.withTransaction {
+				dao.clear()
+				// A file may be explicitly deleted while a long scan is still running. Do not resurrect
+				// an entry that the scanner saw before that deletion completed. The final swap writes only
+				// local_index rows; manga metadata has already been persisted above in bounded transactions.
+				for (manga in scanned.values) {
+					if (manga.file.exists()) {
+						dao.upsert(manga.toEntity())
+					}
 				}
+				// A readable copy always wins over a preserved path from unavailable storage. This prevents
+				// an ejected SD-card entry from replacing a valid internal-storage copy with the same manga id.
+				preserved.asSequence()
+					.filterNot { it.mangaId in scannedIds }
+					.forEach { dao.upsert(it) }
 			}
-			// A readable copy always wins over a preserved path from unavailable storage. This prevents
-			// an ejected SD-card entry from replacing a valid internal-storage copy with the same manga id.
-			preserved.asSequence()
-				.filterNot { it.mangaId in scannedIds }
-				.forEach { dao.upsert(it) }
+			currentVersion = VERSION
+			cachedList = null
+			_rebuildEvents.tryEmit(Unit)
 		}
-		currentVersion = VERSION
-		cachedList = null
-		_rebuildEvents.tryEmit(Unit)
 	}
 
 	/** A hint only: its contents and root must be verified by the caller. */
@@ -193,8 +196,10 @@ class LocalMangaIndex @Inject constructor(
 						removeDownloadAlias(mangaId)
 					}
 				} else if (dao.findPath(mangaId) == path) {
-					dao.delete(mangaId)
-					cachedList = null
+					PrivateFavouritesIsolation.withSearchVisibilityMutation {
+						dao.delete(mangaId)
+						cachedList = null
+					}
 				}
 			}
 		}
@@ -447,9 +452,11 @@ class LocalMangaIndex @Inject constructor(
 			val alias = DownloadPathAlias(localMangaId = localMangaId, path = normalizePath(file),
 				chapterIds = previous?.takeIf { it.localMangaId == localMangaId }?.chapterIds.orEmpty())
 			if (previous == alias) return@withLock
-			prefs.edit { putString(aliasKey(remoteMangaId), alias.serialize()) }
-			cachedList = null
-			_rebuildEvents.tryEmit(Unit)
+			PrivateFavouritesIsolation.withSearchVisibilityMutation {
+				prefs.edit { putString(aliasKey(remoteMangaId), alias.serialize()) }
+				cachedList = null
+				_rebuildEvents.tryEmit(Unit)
+			}
 		}
 	}
 
@@ -492,11 +499,13 @@ class LocalMangaIndex @Inject constructor(
 		}
 		val createdTarget = targetAlias == null
 		if (createdTarget) {
-			check(
-				prefs.edit().putString(aliasKey(newRemoteMangaId), migrationAlias.serialize()).commit(),
-			) { "Cannot persist downloaded identity migration preparation" }
-			cachedList = null
-			_rebuildEvents.tryEmit(Unit)
+			PrivateFavouritesIsolation.withSearchVisibilityMutation {
+				check(
+					prefs.edit().putString(aliasKey(newRemoteMangaId), migrationAlias.serialize()).commit(),
+				) { "Cannot persist downloaded identity migration preparation" }
+				cachedList = null
+				_rebuildEvents.tryEmit(Unit)
+			}
 		}
 		PreparedDownloadIdentityMove(
 			alias = migrationAlias,
@@ -512,11 +521,13 @@ class LocalMangaIndex @Inject constructor(
 	) = mutex.withLock {
 		if (move == null || !move.createdTargetAlias) return@withLock
 		if (readDownloadAlias(newRemoteMangaId) == move.alias) {
-			check(prefs.edit().remove(aliasKey(newRemoteMangaId)).commit()) {
-				"Cannot roll back downloaded identity migration preparation"
+			PrivateFavouritesIsolation.withSearchVisibilityMutation {
+				check(prefs.edit().remove(aliasKey(newRemoteMangaId)).commit()) {
+					"Cannot roll back downloaded identity migration preparation"
+				}
+				cachedList = null
+				_rebuildEvents.tryEmit(Unit)
 			}
-			cachedList = null
-			_rebuildEvents.tryEmit(Unit)
 		}
 	}
 
@@ -525,14 +536,16 @@ class LocalMangaIndex @Inject constructor(
 		move: PreparedDownloadIdentityMove?,
 	) = mutex.withLock {
 		if (move == null) return@withLock
-		if (move.sourceHadAlias && readDownloadAlias(oldRemoteMangaId) == move.sourceAlias) {
-			check(prefs.edit().remove(aliasKey(oldRemoteMangaId)).commit()) {
-				"Cannot finalize downloaded identity migration"
+		PrivateFavouritesIsolation.withSearchVisibilityMutation {
+			if (move.sourceHadAlias && readDownloadAlias(oldRemoteMangaId) == move.sourceAlias) {
+				check(prefs.edit().remove(aliasKey(oldRemoteMangaId)).commit()) {
+					"Cannot finalize downloaded identity migration"
+				}
 			}
+			// Room ownership is now committed even when the source used only a local_index row.
+			cachedList = null
+			_rebuildEvents.tryEmit(Unit)
 		}
-		// Room ownership is now committed even when the source used only a local_index row.
-		cachedList = null
-		_rebuildEvents.tryEmit(Unit)
 	}
 
 	/** Apply only redirects persisted by lossless migration, never ordinary title/filename relevance. */
@@ -562,10 +575,12 @@ class LocalMangaIndex @Inject constructor(
 		if (db.getLocalMangaIndexDao().findPath(manga.manga.id) == manga.file.path) {
 			return@withLock
 		}
-		db.withTransaction {
-			upsert(manga)
+		PrivateFavouritesIsolation.withSearchVisibilityMutation {
+			db.withTransaction {
+				upsert(manga)
+			}
+			cachedList = null
 		}
-		cachedList = null
 	}
 
 	/** Maintenance has already verified this identity. Keep remote metadata and other copies intact. */
@@ -574,9 +589,11 @@ class LocalMangaIndex @Inject constructor(
 		val dao = db.getLocalMangaIndexDao()
 		val previous = dao.findPath(mangaId)
 		if (previous == null) {
-			dao.upsert(LocalMangaIndexEntity(mangaId, path))
-			cachedList = null
-			_rebuildEvents.tryEmit(Unit)
+			PrivateFavouritesIsolation.withSearchVisibilityMutation {
+				dao.upsert(LocalMangaIndexEntity(mangaId, path))
+				cachedList = null
+				_rebuildEvents.tryEmit(Unit)
+			}
 		}
 	}
 
@@ -587,36 +604,40 @@ class LocalMangaIndex @Inject constructor(
 	 * index/alias cleanup is safe while a scan is in flight.
 	 */
 	suspend fun delete(mangaId: Long) {
-		db.getLocalMangaIndexDao().delete(mangaId)
-		val aliasKeys = prefs.all.asSequence()
-			.filter { (key, value) ->
-				key.startsWith(KEY_ALIAS_PREFIX) &&
-					(key == aliasKey(mangaId) || DownloadPathAlias.parse(value as? String)?.localMangaId == mangaId)
+		PrivateFavouritesIsolation.withSearchVisibilityMutation {
+			db.getLocalMangaIndexDao().delete(mangaId)
+			val aliasKeys = prefs.all.asSequence()
+				.filter { (key, value) ->
+					key.startsWith(KEY_ALIAS_PREFIX) &&
+						(key == aliasKey(mangaId) || DownloadPathAlias.parse(value as? String)?.localMangaId == mangaId)
+				}
+				.map { it.key }
+				.toList()
+			if (aliasKeys.isNotEmpty()) {
+				prefs.edit { aliasKeys.forEach(::remove) }
+				_rebuildEvents.tryEmit(Unit)
 			}
-			.map { it.key }
-			.toList()
-		if (aliasKeys.isNotEmpty()) {
-			prefs.edit { aliasKeys.forEach(::remove) }
-			_rebuildEvents.tryEmit(Unit)
+			cachedList = null
 		}
-		cachedList = null
 	}
 
 	/** Remove only aliases/index rows pointing at the confirmed deleted physical paths. */
 	internal suspend fun removeExactPaths(paths: Set<String>) {
-		val dao = db.getLocalMangaIndexDao()
-		for (path in paths) {
-			for (entry in dao.findEntriesUnderRoot(path, path + File.separator)) {
-				if (entry.path == path) dao.deleteIfPath(entry.mangaId, path)
+		PrivateFavouritesIsolation.withSearchVisibilityMutation {
+			val dao = db.getLocalMangaIndexDao()
+			for (path in paths) {
+				for (entry in dao.findEntriesUnderRoot(path, path + File.separator)) {
+					if (entry.path == path) dao.deleteIfPath(entry.mangaId, path)
+				}
 			}
+			val aliasKeys = prefs.all.asSequence()
+				.filter { (key, value) ->
+					key.startsWith(KEY_ALIAS_PREFIX) && DownloadPathAlias.parse(value as? String)?.path in paths
+				}.map { it.key }.toList()
+			if (aliasKeys.isNotEmpty()) prefs.edit { aliasKeys.forEach(::remove) }
+			cachedList = null
+			_rebuildEvents.tryEmit(Unit)
 		}
-		val aliasKeys = prefs.all.asSequence()
-			.filter { (key, value) ->
-				key.startsWith(KEY_ALIAS_PREFIX) && DownloadPathAlias.parse(value as? String)?.path in paths
-			}.map { it.key }.toList()
-		if (aliasKeys.isNotEmpty()) prefs.edit { aliasKeys.forEach(::remove) }
-		cachedList = null
-		_rebuildEvents.tryEmit(Unit)
 	}
 
 	suspend fun getAvailableTags(skipNsfw: Boolean): List<String> {
@@ -634,13 +655,9 @@ class LocalMangaIndex @Inject constructor(
 			val readableRoots = localStorageManager.getReadableDirs()
 			if (readableRoots.isEmpty()) return@withLock
 			val dao = db.getLocalMangaIndexDao()
-			var changed = false
-			for (entry in dao.findAllEntries()) {
+			val missingEntries = dao.findAllEntries().filter { entry ->
 				val file = File(entry.path)
-				if (readableRoots.any { root -> file.isInside(root) } && !file.exists()) {
-					dao.delete(entry.mangaId)
-					changed = true
-				}
+				readableRoots.any { root -> file.isInside(root) } && !file.exists()
 			}
 			val staleAliasKeys = prefs.all.asSequence()
 				.filter { (key, value) ->
@@ -651,13 +668,13 @@ class LocalMangaIndex @Inject constructor(
 				}
 				.map { it.key }
 				.toList()
-			if (staleAliasKeys.isNotEmpty()) {
-				prefs.edit { staleAliasKeys.forEach(::remove) }
-				changed = true
-			}
-			if (changed) {
-				cachedList = null
-				_rebuildEvents.tryEmit(Unit)
+			if (missingEntries.isNotEmpty() || staleAliasKeys.isNotEmpty()) {
+				PrivateFavouritesIsolation.withSearchVisibilityMutation {
+					for (entry in missingEntries) dao.deleteIfPath(entry.mangaId, entry.path)
+					if (staleAliasKeys.isNotEmpty()) prefs.edit { staleAliasKeys.forEach(::remove) }
+					cachedList = null
+					_rebuildEvents.tryEmit(Unit)
+				}
 			}
 		}
 	}
@@ -679,7 +696,7 @@ class LocalMangaIndex @Inject constructor(
 	private fun readDownloadAlias(mangaId: Long): DownloadPathAlias? =
 		DownloadPathAlias.parse(prefs.getString(aliasKey(mangaId), null))
 
-	private fun removeDownloadAlias(mangaId: Long) {
+	private suspend fun removeDownloadAlias(mangaId: Long) = PrivateFavouritesIsolation.withSearchVisibilityMutation {
 		prefs.edit { remove(aliasKey(mangaId)) }
 		cachedList = null
 		_rebuildEvents.tryEmit(Unit)

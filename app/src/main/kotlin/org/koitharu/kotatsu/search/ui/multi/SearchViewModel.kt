@@ -229,7 +229,7 @@ class SearchViewModel @Inject constructor(
 		if (!wasActive || refreshOnResume || !hasCurrentVisibility()) {
 			// Retain valid terminal remote outcomes (including empty/error), but never old
 			// authorization/ownership metadata. Only unfinished sources issue requests again.
-			doSearch(reuseRemote = hasCurrentDependencies())
+			doSearch(reuseRemote = true)
 		}
 	}
 
@@ -322,12 +322,17 @@ class SearchViewModel @Inject constructor(
 			combine(combine(searchCache.policies, PrivateFavouritesIsolation.searchRevision) { _, _ -> Unit }, sourcesRepository.mihonSearchRevision, sourcesRepository.lnSearchRevision, sourcesRepository.kotatsuSearchRevision, sourcesRepository.tsukiSearchRevision) { _, _, _, _, _ ->
 				Unit
 			}.collect {
-				if (captureVisibility() != visibilityContext) {
+				val current = captureVisibility()
+				// The current publication epoch is already invalid during a mutation. Wait for the
+				// owning operation to commit/finish before restarting; an index repair may be a
+				// child of this search and cancelling it here would repeatedly abort the repair.
+				if (current.isolation.mutations != 0 || current.policy.mutations != 0) return@collect
+				if (current != visibilityContext) {
 					// A superseded ViewModel cannot reclaim execution on a dependency event.
 					val token = executionToken
 					if (token != null && !executionOwner.isCurrent(token)) {
 						refreshOnResume = true
-					} else doSearch()
+					} else doSearch(reuseRemote = true)
 				}
 			}
 		}
@@ -494,7 +499,7 @@ class SearchViewModel @Inject constructor(
 		val context = captureVisibility()
 		val mayExecute = searchActive && context.isolation.mutations == 0 && context.policy.mutations == 0
 		val reset = {
-			if (!reuseRemote || context != visibilityContext) remoteOutcomes.clear()
+			if (!reuseRemote || context.copy(isolation = visibilityContext.isolation) != visibilityContext) remoteOutcomes.clear()
 			// Retire the render generation before making a new session visible.
 			renderEpochState.value += 1
 			results.value = emptyList()

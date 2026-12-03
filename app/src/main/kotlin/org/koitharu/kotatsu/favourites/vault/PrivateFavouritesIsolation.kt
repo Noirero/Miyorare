@@ -29,18 +29,31 @@ object PrivateFavouritesIsolation {
 	private val revisionState = MutableStateFlow(SearchRevision())
 	internal val searchRevision = revisionState.asStateFlow()
 
+	private fun beginSearchVisibilityMutation() = synchronized(revisionLock) {
+		val old = revisionState.value
+		revisionState.value = SearchRevision(old.generation + 1, old.mutations + 1)
+	}
+
+	private fun endSearchVisibilityMutation() = synchronized(revisionLock) {
+		val old = revisionState.value
+		revisionState.value = SearchRevision(old.generation + 1, old.mutations - 1)
+	}
+
 	internal suspend fun <T> withSearchVisibilityMutation(block: suspend () -> T): T {
-		synchronized(revisionLock) {
-			val old = revisionState.value
-			revisionState.value = SearchRevision(old.generation + 1, old.mutations + 1)
-		}
+		beginSearchVisibilityMutation()
 		return try {
 			block()
 		} finally {
-			synchronized(revisionLock) {
-				val old = revisionState.value
-				revisionState.value = SearchRevision(old.generation + 1, old.mutations - 1)
-			}
+			endSearchVisibilityMutation()
+		}
+	}
+
+	internal fun <T> withSearchVisibilityMutationSync(block: () -> T): T {
+		beginSearchVisibilityMutation()
+		return try {
+			block()
+		} finally {
+			endSearchVisibilityMutation()
 		}
 	}
 

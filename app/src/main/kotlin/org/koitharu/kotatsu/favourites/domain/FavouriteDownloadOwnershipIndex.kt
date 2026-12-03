@@ -10,6 +10,7 @@ import org.koitharu.kotatsu.core.db.entity.toEntity
 import org.koitharu.kotatsu.download.domain.DownloadDestinationStore
 import org.koitharu.kotatsu.favourites.data.FavouriteDownloadIndexEntity
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
+import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
 import org.koitharu.kotatsu.local.data.output.LocalMangaOutput
 import org.koitharu.kotatsu.local.domain.model.LocalManga
 import org.koitharu.kotatsu.sources.compat.ExhentaiChapterOwnership
@@ -55,20 +56,22 @@ class FavouriteDownloadOwnershipIndex @Inject constructor(
 		// historical folder can be visible from another scope and must not override the receipt.
 		val evidence = withContext(Dispatchers.IO) { ExhentaiChapterOwnership.inspectDestination(value.file) }
 		if ((evidence as? ExhentaiChapterOwnership.Evidence.Owned)?.receipt != null) return
-		db.withTransaction {
-			// BaseApp collects ownership and LocalMangaIndex independently. Either consumer can win
-			// the completion event, so persist a missing parent atomically with its ownership rows.
-			// Existing remote/local metadata must not be replaced by this secondary index writer.
-			if (value.manga.id !in db.getMangaDao()) {
-				val tags = value.manga.tags.toEntities()
-				db.getTagsDao().upsert(tags)
-				db.getMangaDao().upsert(value.manga.toEntity(), tags)
-			}
-			val dao = db.getFavouriteDownloadIndexDao()
-			val existingBySpace = dao.findEntries(listOf(value.manga.id)).associateBy { it.space }
-			val changed = entries.filter { entry -> existingBySpace[entry.space]?.path != entry.path }
-			if (changed.isNotEmpty()) {
-				dao.upsert(changed)
+		PrivateFavouritesIsolation.withSearchVisibilityMutation {
+			db.withTransaction {
+				// BaseApp collects ownership and LocalMangaIndex independently. Either consumer can win
+				// the completion event, so persist a missing parent atomically with its ownership rows.
+				// Existing remote/local metadata must not be replaced by this secondary index writer.
+				if (value.manga.id !in db.getMangaDao()) {
+					val tags = value.manga.tags.toEntities()
+					db.getTagsDao().upsert(tags)
+					db.getMangaDao().upsert(value.manga.toEntity(), tags)
+				}
+				val dao = db.getFavouriteDownloadIndexDao()
+				val existingBySpace = dao.findEntries(listOf(value.manga.id)).associateBy { it.space }
+				val changed = entries.filter { entry -> existingBySpace[entry.space]?.path != entry.path }
+				if (changed.isNotEmpty()) {
+					dao.upsert(changed)
+				}
 			}
 		}
 	}
@@ -102,7 +105,7 @@ class FavouriteDownloadOwnershipIndex @Inject constructor(
 	internal suspend fun pathsForManga(mangaId: Long): List<File> =
 		db.getFavouriteDownloadIndexDao().findEntries(listOf(mangaId)).map { File(it.path) }
 
-	suspend fun removePath(file: File) {
+	suspend fun removePath(file: File) = PrivateFavouritesIsolation.withSearchVisibilityMutation {
 		db.getFavouriteDownloadIndexDao().deleteByPath(file.canonicalOrAbsolute())
 	}
 
@@ -111,7 +114,7 @@ class FavouriteDownloadOwnershipIndex @Inject constructor(
 	 * pointing to its parent directory. Remove only the deleted gallery's rows,
 	 * not other galleries sharing the physical directory.
 	 */
-	suspend fun removeMangaPaths(mangaId: Long, files: Collection<File>) {
+	suspend fun removeMangaPaths(mangaId: Long, files: Collection<File>) = PrivateFavouritesIsolation.withSearchVisibilityMutation {
 		val paths = files.mapTo(HashSet()) { it.canonicalOrAbsolute() }
 		val dao = db.getFavouriteDownloadIndexDao()
 		for (entry in dao.findEntries(listOf(mangaId))) {

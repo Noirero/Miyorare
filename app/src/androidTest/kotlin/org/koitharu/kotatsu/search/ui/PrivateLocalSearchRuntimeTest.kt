@@ -365,6 +365,46 @@ class PrivateLocalSearchRuntimeTest {
 		}
 	}
 
+	@Test fun membershipAndIndexOwnersRetirePublishedLocalRows() = runBlocking {
+		val shared = remote(820_091L, "Membership change")
+		val control = remote(820_092L, "Index control")
+		favourite(shared, FavouriteSpace.NORMAL)
+		favourite(shared, FavouriteSpace.PRIVATE)
+		favourite(control, FavouriteSpace.NORMAL)
+		val normal = download(shared, FavouriteSpace.NORMAL)
+		val allowed = download(control, FavouriteSpace.NORMAL)
+		val vm = newSearchViewModel()
+		try {
+			suspend fun current(expected: Set<Long>) = withTimeout(20_000) {
+				vm.renderSnapshots.first { snapshot ->
+					val localIds = snapshot.items.filterIsInstance<SearchResultsListModel>()
+						.filter { it.source == LocalMangaSource }.flatMap { it.list }.map { it.id }.toSet()
+					localIds == expected && vm.renderEpochFor(snapshot.items) == snapshot.epoch
+				}
+			}
+			val both = current(setOf(normal.manga.id, allowed.manga.id))
+			val oldRows = both.items.filterIsInstance<SearchResultsListModel>()
+				.single { it.source == LocalMangaSource }.list
+			assertEquals(2, vm.authorizeActionItems(oldRows).size)
+			val undo = favourites.removeFromFavourites(listOf(shared.id), FavouriteSpace.NORMAL)
+			assertTrue(db.getPrivateFavouritesDao().isPrivateOnly(shared.id))
+			assertFalse(vm.isRenderEpochCurrent(both.epoch))
+			assertTrue(vm.authorizeActionItems(oldRows).isEmpty())
+			current(setOf(allowed.manga.id))
+			undo.reverse()
+			val restored = current(setOf(normal.manga.id, allowed.manga.id))
+			val restoredRows = restored.items.filterIsInstance<SearchResultsListModel>()
+				.single { it.source == LocalMangaSource }.list
+			index.delete(normal.manga.id)
+			assertFalse(vm.isRenderEpochCurrent(restored.epoch))
+			assertTrue(vm.authorizeActionItems(restoredRows).isEmpty())
+			current(setOf(allowed.manga.id))
+		} finally {
+			withContext(Dispatchers.Main) { vm.setSearchActive(false) }
+			vm.viewModelScope.coroutineContext[Job]?.cancelAndJoin()
+		}
+	}
+
 	@Test fun replacingSearchViewModelRetiresPreviousRenderAndActionsWithoutRetiringSuccessor() = runBlocking {
 		val normal = remote(820_071L, "Lifecycle normal")
 		favourite(normal, FavouriteSpace.NORMAL)
