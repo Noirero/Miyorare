@@ -164,7 +164,7 @@ class PrivateLocalSearchRuntimeTest {
 		Unit
 	}
 
-	@Test fun privateOnlyPhysicalCopyNeverPublishesOnColdOrWarmNormalSearch() = runBlocking {
+	@Test fun privateOnlyPhysicalCopyNeverPublishesOnColdOrWarmNormalSearch(): Unit = runBlocking {
 		val normal = remote(820_001L, "Normal")
 		val private = remote(820_002L, "Private")
 		favourite(normal, FavouriteSpace.NORMAL)
@@ -201,7 +201,7 @@ class PrivateLocalSearchRuntimeTest {
 		assertFalse("Owner projection must reject protected physical/canonical identity before pagination", ownerIds.any { it in restrictedIds })
 	}
 
-	@Test fun sharedMembershipDoesNotAuthorizeTheOtherPhysicalCopy() = runBlocking {
+	@Test fun sharedMembershipDoesNotAuthorizeTheOtherPhysicalCopy(): Unit = runBlocking {
 		val shared = remote(820_003L, "Shared")
 		favourite(shared, FavouriteSpace.NORMAL)
 		favourite(shared, FavouriteSpace.PRIVATE)
@@ -217,7 +217,7 @@ class PrivateLocalSearchRuntimeTest {
 		assertFalse("Shared Normal membership must not authorize the separate Private physical copy", restricted)
 	}
 
-	@Test fun nestedPrivateRootDoesNotInheritNormalVisibilityFromMissingOrInferredOwnership() = runBlocking {
+	@Test fun nestedPrivateRootDoesNotInheritNormalVisibilityFromMissingOrInferredOwnership(): Unit = runBlocking {
 		privateRoot = File(normalRoot, "downloads/private-destination").apply { check(mkdirs()) }.canonicalFile
 		prefs.edit(commit = true) {
 			putString(DownloadDestinationStore.KEY_PRIVATE_DOWNLOAD_ROOT, privateRoot.path)
@@ -242,7 +242,7 @@ class PrivateLocalSearchRuntimeTest {
 		assertFalse("Missing ownership is not authorization for a nested Private copy", restricted.manga.id in searchLocalIds(allowed.manga.id))
 	}
 
-	@Test fun sharedDestinationRequiresPositiveNormalOwnershipForDownloads() = runBlocking {
+	@Test fun sharedDestinationRequiresPositiveNormalOwnershipForDownloads(): Unit = runBlocking {
 		privateRoot = normalRoot
 		prefs.edit(commit = true) {
 			putString(DownloadDestinationStore.KEY_PRIVATE_DOWNLOAD_ROOT, normalRoot.path)
@@ -266,7 +266,7 @@ class PrivateLocalSearchRuntimeTest {
 		assertFalse(restricted.manga.id in searchLocalIds(allowed.manga.id))
 	}
 
-	@Test fun ambiguousCanonicalAliasesCannotHideProtectedIdentity() = runBlocking {
+	@Test fun ambiguousCanonicalAliasesCannotHideProtectedIdentity(): Unit = runBlocking {
 		val allowedRemote = remote(820_031L, "Normal control")
 		val normal = remote(820_032L, "Ambiguous")
 		val protected = remote(820_033L, "Private alias")
@@ -282,7 +282,7 @@ class PrivateLocalSearchRuntimeTest {
 		assertFalse("A protected alias cannot be discarded as an authorization decision", ambiguous.manga.id in searchLocalIds(allowed.manga.id))
 	}
 
-	@Test fun capturedLocalTargetsRecheckIsolationAndCurrentIndexIdentity() = runBlocking {
+	@Test fun capturedLocalTargetsRecheckIsolationAndCurrentIndexIdentity(): Unit = runBlocking {
 		val normal = remote(820_041L, "Retained normal")
 		val private = remote(820_042L, "Retained private")
 		favourite(normal, FavouriteSpace.NORMAL)
@@ -328,7 +328,7 @@ class PrivateLocalSearchRuntimeTest {
 		assertFalse("A stale owning list must not resurrect the removed row", restricted.manga.id in current)
 	}
 
-	@Test fun retainedLocalActionRechecksIsolationInSameViewModel() = runBlocking {
+	@Test fun retainedLocalActionRechecksIsolationInSameViewModel(): Unit = runBlocking {
 		val normal = remote(820_051L, "Action normal")
 		val private = remote(820_052L, "Action private")
 		favourite(normal, FavouriteSpace.NORMAL)
@@ -379,7 +379,7 @@ class PrivateLocalSearchRuntimeTest {
 		}
 	}
 
-	@Test fun activeSearchActivityConcealsRestrictedRowsBeforeDrawAfterIsolationReenabled() = runBlocking {
+	@Test fun activeSearchActivityConcealsRestrictedRowsBeforeDrawAfterIsolationReenabled(): Unit = runBlocking {
 		val normal = remote(820_101L, "Activity normal")
 		val private = remote(820_102L, "Activity private")
 		favourite(normal, FavouriteSpace.NORMAL)
@@ -454,7 +454,7 @@ class PrivateLocalSearchRuntimeTest {
 		}
 	}
 
-	@Test fun membershipAndIndexOwnersRetirePublishedLocalRows() = runBlocking {
+	@Test fun membershipAndIndexOwnersRetirePublishedLocalRows(): Unit = runBlocking {
 		val shared = remote(820_091L, "Membership change")
 		val control = remote(820_092L, "Index control")
 		favourite(shared, FavouriteSpace.NORMAL)
@@ -494,7 +494,7 @@ class PrivateLocalSearchRuntimeTest {
 		}
 	}
 
-	@Test fun replacingSearchViewModelRetiresPreviousRenderAndActionsWithoutRetiringSuccessor() = runBlocking {
+	@Test fun replacingSearchViewModelRetiresPreviousRenderAndActionsWithoutRetiringSuccessor(): Unit = runBlocking {
 		val normal = remote(820_071L, "Lifecycle normal")
 		favourite(normal, FavouriteSpace.NORMAL)
 		val allowed = download(normal, FavouriteSpace.NORMAL)
@@ -537,7 +537,7 @@ class PrivateLocalSearchRuntimeTest {
 		}
 	}
 
-	@Test fun publicRemoteResultDoesNotExposePrivateDerivedMetadata() = runBlocking {
+	@Test fun publicRemoteResultDoesNotExposePrivateDerivedMetadata(): Unit = runBlocking {
 		val normal = remote(820_061L, "Metadata normal")
 		val restricted = remote(820_062L, "Metadata restricted")
 		val shared = remote(820_063L, "Metadata shared")
@@ -605,7 +605,7 @@ class PrivateLocalSearchRuntimeTest {
 		}
 	}
 
-	@Test fun lnSameIdReplacementAndEligibilityCannotReuseObsoleteSearchCache() = runBlocking {
+	@Test fun lnSameIdReplacementAndEligibilityCannotReuseObsoleteSearchCache(): Unit = runBlocking {
 		val manager = lnManager.get()
 		val pluginId = query + "a"
 		val otherId = query + "b"
@@ -657,7 +657,7 @@ class PrivateLocalSearchRuntimeTest {
 		}
 	}
 
-	@Test fun owningNsfwPreferenceAbaRetiresCacheBeforeMainThreadListener() = runBlocking {
+	@Test fun owningNsfwPreferenceAbaRetiresCacheBeforeMainThreadListener(): Unit = runBlocking {
 		val fixture = remote(820_081L, "Policy")
 		val value = SearchResults(MangaListFilter(query = query), SortOrder.RELEVANCE, listOf(fixture))
 		withContext(Dispatchers.Main) {
@@ -686,7 +686,7 @@ class PrivateLocalSearchRuntimeTest {
 		}
 	}
 
-	@Test fun completedEmptyRemoteOutcomeSurvivesPauseWithoutAnotherProviderRequest() = runBlocking {
+	@Test fun completedEmptyRemoteOutcomeSurvivesPauseWithoutAnotherProviderRequest(): Unit = runBlocking {
 		val manager = lnManager.get()
 		val pluginId = query + "empty"
 		val previousMode = searchPrefs.globalMode
