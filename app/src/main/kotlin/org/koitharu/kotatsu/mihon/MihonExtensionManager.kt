@@ -38,6 +38,8 @@ class MihonExtensionManager @Inject constructor(
 
 		private val novelIdentity = MihonNovelIdentityRegistry()
 		internal val novelIdentityState: StateFlow<MihonNovelIdentitySnapshot> = novelIdentity.state
+		internal fun publishIfNovelIdentityCurrent(snapshot: MihonNovelIdentitySnapshot, block: () -> Unit): Boolean =
+			novelIdentity.publishIfCurrent(snapshot, block)
 
 		internal fun mutateSearchEligibility(block: () -> Unit) {
 			val manager = activeInstance

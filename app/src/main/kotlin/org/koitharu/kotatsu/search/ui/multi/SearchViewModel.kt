@@ -48,6 +48,8 @@ import org.koitharu.kotatsu.list.ui.model.ListModel
 import org.koitharu.kotatsu.list.ui.model.LoadingFooter
 import org.koitharu.kotatsu.list.ui.model.LoadingState
 import org.koitharu.kotatsu.list.ui.model.MangaListModel
+import org.koitharu.kotatsu.mihon.MihonExtensionManager
+import org.koitharu.kotatsu.mihon.MihonNovelIdentitySnapshot
 import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.parsers.model.MangaSource
 import org.koitharu.kotatsu.parsers.util.levenshteinDistance
@@ -124,6 +126,7 @@ class SearchViewModel @Inject constructor(
 	private data class VisibilityContext(
 		val policy: SearchCachePolicy,
 		val isolation: PrivateFavouritesIsolation.SearchRevision,
+		val identity: MihonNovelIdentitySnapshot,
 		val mihonRevision: Long?,
 		val lnRevision: Long?,
 		val kotatsuRevision: Long?,
@@ -142,7 +145,7 @@ class SearchViewModel @Inject constructor(
 		if (!isNovelScope && !localOnly.value) sourcesRepository.captureTsukiSearchRevision() else null
 
 	private fun captureVisibility() = VisibilityContext(
-		searchCache.capturePolicy(), PrivateFavouritesIsolation.searchRevision.value, currentMihonRevision(), currentLnRevision(), currentKotatsuRevision(), currentTsukiRevision(),
+		searchCache.capturePolicy(), PrivateFavouritesIsolation.searchRevision.value, MihonExtensionManager.novelIdentityState.value, currentMihonRevision(), currentLnRevision(), currentKotatsuRevision(), currentTsukiRevision(),
 	)
 	@Volatile private var visibilityContext = captureVisibility()
 	private val renderEpochState = MutableStateFlow(0L)
@@ -156,6 +159,7 @@ class SearchViewModel @Inject constructor(
 		val context = visibilityContext
 		return context.isolation.mutations == 0 &&
 			context.isolation == PrivateFavouritesIsolation.searchRevision.value &&
+			MihonExtensionManager.publishIfNovelIdentityCurrent(context.identity) {} &&
 			context.mihonRevision == currentMihonRevision() &&
 			context.lnRevision == currentLnRevision() &&
 			context.kotatsuRevision == currentKotatsuRevision() &&
@@ -163,16 +167,18 @@ class SearchViewModel @Inject constructor(
 			searchCache.isCurrent(context.policy)
 	}
 
-	// Owner -> provider revision -> cache policy -> isolation revision. Policy owners never acquire the session lock.
+	// Owner -> provider revision -> identity -> cache policy -> isolation revision. Policy owners never acquire the session lock.
 	private fun publishVisibility(block: () -> Unit): Boolean {
 		val context = visibilityContext
 		var published = false
 		val guarded = {
-			searchCache.publishIfCurrent(context.policy) {
-				PrivateFavouritesIsolation.publishIfCurrent(context.isolation) {
-					if (searchActive && visibilityContext == context) {
-						block()
-						published = true
+			MihonExtensionManager.publishIfNovelIdentityCurrent(context.identity) {
+				searchCache.publishIfCurrent(context.policy) {
+					PrivateFavouritesIsolation.publishIfCurrent(context.isolation) {
+						if (searchActive && visibilityContext == context) {
+							block()
+							published = true
+						}
 					}
 				}
 			}
@@ -319,7 +325,7 @@ class SearchViewModel @Inject constructor(
 		// Always dispatch collection to Main; never call the session owner inline while
 		// a policy owner is publishing a revision under its own lock.
 		viewModelScope.launch(Dispatchers.Main) {
-			combine(combine(searchCache.policies, PrivateFavouritesIsolation.searchRevision) { _, _ -> Unit }, sourcesRepository.mihonSearchRevision, sourcesRepository.lnSearchRevision, sourcesRepository.kotatsuSearchRevision, sourcesRepository.tsukiSearchRevision) { _, _, _, _, _ ->
+			combine(combine(searchCache.policies, PrivateFavouritesIsolation.searchRevision, MihonExtensionManager.novelIdentityState) { _, _, _ -> Unit }, sourcesRepository.mihonSearchRevision, sourcesRepository.lnSearchRevision, sourcesRepository.kotatsuSearchRevision, sourcesRepository.tsukiSearchRevision) { _, _, _, _, _ ->
 				Unit
 			}.collect {
 				val current = captureVisibility()
@@ -327,7 +333,7 @@ class SearchViewModel @Inject constructor(
 				// owning operation to commit/finish before restarting; an index repair may be a
 				// child of this search and cancelling it here would repeatedly abort the repair.
 				if (current.isolation.mutations != 0 || current.policy.mutations != 0) return@collect
-				if (current != visibilityContext) {
+				if (current != visibilityContext || current.identity !== visibilityContext.identity) {
 					// A superseded ViewModel cannot reclaim execution on a dependency event.
 					val token = executionToken
 					if (token != null && !executionOwner.isCurrent(token)) {
@@ -499,7 +505,7 @@ class SearchViewModel @Inject constructor(
 		val context = captureVisibility()
 		val mayExecute = searchActive && context.isolation.mutations == 0 && context.policy.mutations == 0
 		val reset = {
-			if (!reuseRemote || context.copy(isolation = visibilityContext.isolation) != visibilityContext) remoteOutcomes.clear()
+			if (!reuseRemote || context.copy(isolation = visibilityContext.isolation, identity = visibilityContext.identity) != visibilityContext) remoteOutcomes.clear()
 			// Retire the render generation before making a new session visible.
 			renderEpochState.value += 1
 			results.value = emptyList()
