@@ -127,6 +127,15 @@ interface MangaRepository {
 				is TsukiMangaSource -> tsukiPluginManager.initialize()
 				is KotatsuMangaSource -> kotatsuRuntimeManager.initialize()
 			}
+			if (unwrapped is LnMangaSource) {
+				// The owning catalog preserves wrapper identity only for unchanged plugins.
+				// Logical source equality must not reuse a repository from a replaced plugin.
+				return synchronized(cache) {
+					cache[unwrapped]?.get()?.takeIf { it.source === unwrapped } ?: checkNotNull(createRepository(unwrapped)).also {
+						cache[unwrapped] = WeakReference(it)
+					}
+				}
+			}
 			if (isExternalMissing) {
 				// Don't reuse a stale `EmptyMangaRepository`: it would throw forever. The
 				// lazy proxy is reusable across resolutions and self-heals once extensions
@@ -178,6 +187,12 @@ interface MangaRepository {
 		}
 
 		private fun resolveFreshSource(source: MangaSource): MangaSource {
+			if (source is LnMangaSource) {
+				lnPluginManager.initialize()
+				// Keep existing offline metadata behavior for non-Search consumers.
+				// Search itself requires an eligible owner ticket before calling the factory.
+				return lnPluginManager.getById(source.pluginId) ?: source
+			}
 			if (source is MissingMangaSource && source.name.startsWith("MIHON_")) {
 				mihonExtensionManager.initialize()
 				return ResolveMangaSource(source.name)

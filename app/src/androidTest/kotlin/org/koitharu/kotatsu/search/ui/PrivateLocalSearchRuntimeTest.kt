@@ -48,6 +48,7 @@ import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
 import org.koitharu.kotatsu.history.data.HistoryRepository
 import org.koitharu.kotatsu.list.domain.ListSortOrder
 import org.koitharu.kotatsu.list.domain.MangaListMapper
+import org.koitharu.kotatsu.lnreader.LnPluginManager
 import org.koitharu.kotatsu.local.data.LocalMangaRepository
 import org.koitharu.kotatsu.local.data.index.LocalMangaIndex
 import org.koitharu.kotatsu.local.data.index.LocalMangaIndexEntity
@@ -66,6 +67,7 @@ import org.koitharu.kotatsu.search.ui.multi.SearchResultsListModel
 import org.koitharu.kotatsu.search.ui.multi.SearchViewModel
 import java.io.File
 import javax.inject.Inject
+import javax.inject.Provider
 
 /** Synthetic archives through the real legacy Local index and global Search publication path. */
 @HiltAndroidTest
@@ -86,6 +88,7 @@ class PrivateLocalSearchRuntimeTest {
 	@Inject lateinit var helper: SearchV2Helper.Factory
 	@Inject lateinit var searchPrefs: SearchSourcePreferences
 	@Inject lateinit var searchCache: SearchResultCache
+	@Inject lateinit var lnManager: Provider<LnPluginManager>
 
 	private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
 	private val prefs get() = PreferenceManager.getDefaultSharedPreferences(context)
@@ -425,6 +428,58 @@ class PrivateLocalSearchRuntimeTest {
 			settings.isNsfwContentDisabled = false
 			settings.progressIndicatorMode = previousProgress
 			prefs.edit(commit = true) { putStringSet(AppSettings.KEY_MANGA_LIST_BADGES, previousBadges) }
+		}
+	}
+
+	@Test fun lnSameIdReplacementAndEligibilityCannotReuseObsoleteSearchCache() = runBlocking {
+		val manager = lnManager.get()
+		val pluginId = query + "a"
+		val otherId = query + "b"
+		val previousHidden = settings.lnHiddenPlugins.toSet()
+		fun code(id: String, label: String, name: String = id) = """
+			let calls = 0;
+			exports.default = {
+				id: "$id", name: "$name", site: "https://example.invalid", lang: "en", version: "1",
+				searchNovels: async function(query, page) {
+					return [{name: query + " $label " + (++calls), path: "/fixture", cover: ""}];
+				}
+			};
+		""".trimIndent()
+		suspend fun search(source: org.koitharu.kotatsu.parsers.model.MangaSource): String? =
+			helper.create(source)(query, SearchKind.SIMPLE)?.manga?.single()?.title
+		try {
+			manager.install(pluginId, code(pluginId, "old"))
+			manager.install(otherId, code(otherId, "unaffected"))
+			val original = requireNotNull(manager.getById(pluginId))
+			val other = requireNotNull(manager.getById(otherId))
+			val oldTicket = requireNotNull(manager.captureSearchSource(pluginId))
+			assertEquals("$query old 1", search(original))
+			assertEquals("$query old 1", search(original))
+			assertEquals("$query unaffected 1", search(other))
+			// Same ID, same manifest metadata, different executable code.
+			manager.install(pluginId, code(pluginId, "replacement"))
+			assertEquals(original.plugin, manager.getById(pluginId)?.plugin)
+			assertFalse(manager.isSearchSourceCurrent(oldTicket))
+			assertFalse(manager.publishIfSearchSourceCurrent(oldTicket) { error("Obsolete provider commit") })
+			assertEquals("$query replacement 1", search(original))
+			assertEquals("$query replacement 1", search(original))
+			assertEquals("Unchanged plugin must keep its raw cache entry", "$query unaffected 1", search(other))
+
+			withContext(Dispatchers.Main) { settings.lnHiddenPlugins = previousHidden + pluginId }
+			assertNull(manager.captureSearchSource(pluginId))
+			assertNull("Disabled source cannot serve a cached hit", search(original))
+			withContext(Dispatchers.Main) { settings.lnHiddenPlugins = previousHidden }
+			assertEquals("Re-enabled source requires a new validity ticket", "$query replacement 2", search(original))
+			manager.uninstall(pluginId)
+			assertNull(manager.getById(pluginId))
+			assertNull(search(original))
+			manager.install(pluginId, code(pluginId, "reinstalled", "New metadata"))
+			assertEquals("New metadata", manager.getById(pluginId)?.displayName)
+			assertEquals("$query reinstalled 1", search(original))
+		} finally {
+			withContext(Dispatchers.Main) { settings.lnHiddenPlugins = previousHidden }
+			manager.uninstall(pluginId)
+			manager.uninstall(otherId)
 		}
 	}
 

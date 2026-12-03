@@ -119,8 +119,14 @@ class SearchViewModel @Inject constructor(
 	private data class VisibilityContext(
 		val policy: SearchCachePolicy,
 		val isolation: PrivateFavouritesIsolation.SearchRevision,
+		val lnRevision: Long?,
 	)
-	private fun captureVisibility() = VisibilityContext(searchCache.capturePolicy(), PrivateFavouritesIsolation.searchRevision.value)
+	private fun currentLnRevision(): Long? =
+		if (isNovelScope && !localOnly.value) sourcesRepository.captureLnSearchRevision() else null
+
+	private fun captureVisibility() = VisibilityContext(
+		searchCache.capturePolicy(), PrivateFavouritesIsolation.searchRevision.value, currentLnRevision(),
+	)
 	@Volatile private var visibilityContext = captureVisibility()
 	private val renderEpochState = MutableStateFlow(0L)
 	private var searchActive = true
@@ -130,21 +136,27 @@ class SearchViewModel @Inject constructor(
 		val context = visibilityContext
 		return context.isolation.mutations == 0 &&
 			context.isolation == PrivateFavouritesIsolation.searchRevision.value &&
+			context.lnRevision == currentLnRevision() &&
 			searchCache.isCurrent(context.policy)
 	}
 
-	// Owner -> cache policy -> isolation revision. None of the policy owners acquire the session lock.
+	// Owner -> provider revision -> cache policy -> isolation revision. Policy owners never acquire the session lock.
 	private fun publishVisibility(block: () -> Unit): Boolean {
 		val context = visibilityContext
 		var published = false
-		searchCache.publishIfCurrent(context.policy) {
-			PrivateFavouritesIsolation.publishIfCurrent(context.isolation) {
-				if (visibilityContext == context) {
-					block()
-					published = true
+		val guarded = {
+			searchCache.publishIfCurrent(context.policy) {
+				PrivateFavouritesIsolation.publishIfCurrent(context.isolation) {
+					if (visibilityContext == context) {
+						block()
+						published = true
+					}
 				}
 			}
+			Unit
 		}
+		val revision = context.lnRevision
+		if (revision == null) guarded() else sourcesRepository.publishIfLnSearchRevisionCurrent(revision, guarded)
 		return published
 	}
 
@@ -251,10 +263,10 @@ class SearchViewModel @Inject constructor(
 		// Always dispatch collection to Main; never call the session owner inline while
 		// a policy owner is publishing a revision under its own lock.
 		viewModelScope.launch(Dispatchers.Main) {
-			combine(searchCache.policies, PrivateFavouritesIsolation.searchRevision) { policy, isolation ->
-				VisibilityContext(policy, isolation)
+			combine(searchCache.policies, PrivateFavouritesIsolation.searchRevision, sourcesRepository.lnSearchRevision) { _, _, _ ->
+				Unit
 			}.collect {
-				if (it != visibilityContext) doSearch()
+				if (captureVisibility() != visibilityContext) doSearch()
 			}
 		}
 	}

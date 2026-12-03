@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emitAll
@@ -69,6 +70,16 @@ class MangaSourcesRepository @Inject constructor(
 
 	private val usageRefresh = MutableStateFlow(0)
 	private val pinnedRefresh = MutableStateFlow(0)
+
+	internal val lnSearchRevision: StateFlow<Long> = lnPluginManager?.searchRevision ?: MutableStateFlow(0L)
+	internal fun captureLnSearchRevision(): Long = lnPluginManager?.captureSearchRevision() ?: 0L
+	internal fun publishIfLnSearchRevisionCurrent(revision: Long, block: () -> Unit): Boolean {
+		val manager = lnPluginManager
+		if (manager != null) return manager.publishIfSearchRevisionCurrent(revision, block)
+		if (revision != 0L) return false
+		block()
+		return true
+	}
 
 	fun getEnabledSources(): List<MangaSource> {
 		return buildSortedSourceInfoList(getAllEnabledSources()).map { it.mangaSource }
@@ -331,9 +342,7 @@ class MangaSourcesRepository @Inject constructor(
 	/** Novel plugins mixed straight into Explore alongside manga sources. */
 	fun getLnSources(): List<LnMangaSource> {
 		val manager = lnPluginManager ?: return emptyList()
-		manager.initialize()
-		val hidden = settings.lnHiddenPlugins
-		return manager.getAll().filterNot { it.pluginId in hidden }
+		return manager.getSearchSources()
 	}
 
 	fun observeLnSources(): Flow<List<LnMangaSource>> {

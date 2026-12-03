@@ -27,21 +27,22 @@ class SearchResultCache @Inject constructor(settings: AppSettings) {
 	internal fun isCurrent(policy: SearchCachePolicy): Boolean = store.isCurrent(policy)
 	internal fun publishIfCurrent(policy: SearchCachePolicy, block: () -> Unit): Boolean = store.publishIfCurrent(policy, block)
 
-	internal fun get(source: MangaSource, query: String, kind: SearchKind, policy: SearchCachePolicy): SearchResults? =
-		store.get(key(source, query, kind), policy)
+	internal fun get(source: MangaSource, query: String, kind: SearchKind, policy: SearchCachePolicy, revision: Long): SearchResults? =
+		store.get(key(source, query, kind, revision), policy)
 
 	internal fun putIfCurrent(
 		source: MangaSource,
 		query: String,
 		kind: SearchKind,
 		policy: SearchCachePolicy,
+		revision: Long,
 		result: SearchResults,
 		active: () -> Boolean,
 	): Boolean {
 		if (result.manga.isEmpty() || result.localTargets.isNotEmpty()) return false
-		return store.putIfCurrent(key(source, query, kind), policy, result, active)
+		return store.putIfCurrent(key(source, query, kind, revision), policy, result, active)
 	}
 
-	private fun key(source: MangaSource, query: String, kind: SearchKind): String =
-		"${source.name}\n${kind.name}\n${query.trim().lowercase()}"
+	private fun key(source: MangaSource, query: String, kind: SearchKind, revision: Long): String =
+		"${source.name}\n$revision\n${kind.name}\n${query.trim().lowercase()}"
 }
