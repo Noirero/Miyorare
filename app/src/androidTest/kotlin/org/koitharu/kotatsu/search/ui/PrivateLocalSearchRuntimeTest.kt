@@ -2,6 +2,7 @@ package org.koitharu.kotatsu.search.ui
 
 import android.content.Intent
 import android.graphics.Bitmap
+import android.net.Uri
 import android.util.Log
 import android.view.View
 import android.view.ViewGroup
@@ -9,6 +10,7 @@ import android.view.ViewTreeObserver
 import android.widget.TextView
 import androidx.core.content.edit
 import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import androidx.preference.PreferenceManager
 import androidx.recyclerview.widget.RecyclerView
@@ -23,6 +25,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -34,6 +37,9 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.SampleData
+import org.koitharu.kotatsu.alternatives.domain.AlternativeSearchEvent
+import org.koitharu.kotatsu.alternatives.domain.AlternativesUseCase
+import org.koitharu.kotatsu.alternatives.domain.MigrationGlobalSearchBridge
 import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.core.model.LocalMangaSource
 import org.koitharu.kotatsu.core.model.MissingMangaSource
@@ -64,11 +70,17 @@ import org.koitharu.kotatsu.local.data.index.LocalMangaIndexEntity
 import org.koitharu.kotatsu.local.data.input.LocalMangaParser
 import org.koitharu.kotatsu.local.data.output.LocalMangaOutput
 import org.koitharu.kotatsu.local.domain.model.LocalManga
+import org.koitharu.kotatsu.local.library.LocalContentType
+import org.koitharu.kotatsu.local.library.LocalReadingFilter
+import org.koitharu.kotatsu.local.library.SmartLocalLibrary
+import org.koitharu.kotatsu.local.ui.LocalListFragment
+import org.koitharu.kotatsu.local.ui.LocalListViewModel
 import org.koitharu.kotatsu.parsers.model.ContentRating
 import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.parsers.model.MangaListFilter
 import org.koitharu.kotatsu.parsers.model.SortOrder
 import org.koitharu.kotatsu.search.domain.SearchKind
+import org.koitharu.kotatsu.search.ui.MangaListActivity
 import org.koitharu.kotatsu.search.domain.SearchResultCache
 import org.koitharu.kotatsu.search.domain.SearchResults
 import org.koitharu.kotatsu.search.domain.SearchSourceMode
@@ -105,6 +117,9 @@ class PrivateLocalSearchRuntimeTest {
 	@Inject lateinit var searchPrefs: SearchSourcePreferences
 	@Inject lateinit var searchCache: SearchResultCache
 	@Inject lateinit var lnManager: Provider<LnPluginManager>
+	@Inject lateinit var alternatives: AlternativesUseCase
+	@Inject lateinit var migrationBridge: MigrationGlobalSearchBridge
+	@Inject lateinit var smartLocal: SmartLocalLibrary
 
 	private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
 	private val prefs get() = PreferenceManager.getDefaultSharedPreferences(context)
@@ -771,6 +786,114 @@ class PrivateLocalSearchRuntimeTest {
 			restoreFixture?.reverse()
 			restorePrevious?.reverse()
 			manager.uninstall(pluginId)
+		}
+	}
+
+	@Test fun sharedConsumersPreserveTitleRefreshAndSimpleCandidateSemantics(): Unit = runBlocking {
+		val manager = lnManager.get()
+		val pluginId = query + "shared"
+		val title = "$query exact"
+		try {
+			manager.install(pluginId, """
+				let searches = 0, details = 0;
+				exports.default = {
+					id: "$pluginId", name: "$pluginId", site: "https://example.invalid", lang: "en", version: "1",
+					searchNovels: async function(query, page) {
+						if (query.endsWith("probe")) return [{name: searches + ":" + details, path: "/probe", cover: ""}];
+						searches++;
+						return [{name: "$title", path: "/exact", cover: ""}, {name: "An unrelated story", path: "/other", cover: ""}];
+					},
+					parseNovel: async function(path) {
+						details++;
+						if (path !== "/exact") throw Error("Unexpected detail candidate " + path);
+						return {name: "$title", path: path, cover: "", chapters: [{name: "Chapter 1", path: "/chapter"}]};
+					}
+				};
+			""".trimIndent())
+			val source = requireNotNull(manager.getById(pluginId))
+			val events = alternatives.searchInstalledSourcesDirect(listOf(title), listOf(source)).toList()
+			assertNull(events.filterIsInstance<AlternativeSearchEvent.SourceFinished>().single().error)
+			val candidate = events.filterIsInstance<AlternativeSearchEvent.Result>().single().manga
+			assertEquals("/exact", candidate.url)
+			val simple = migrationBridge.search(source, title).getOrThrow()
+			assertEquals(setOf("/exact", "/other"), simple.map { it.url }.toSet())
+			assertTrue(simple.all { it.source.name == source.name })
+			val other = simple.single { it.url == "/other" }
+			assertNull(alternatives.refreshExactCandidate(title, source, other.id).getOrThrow())
+			val refreshed = requireNotNull(alternatives.refreshExactCandidate(title, source, candidate.id).getOrThrow())
+			assertEquals(candidate.id, refreshed.id)
+			assertEquals("/chapter", refreshed.chapters.orEmpty().single().url)
+			assertEquals("TITLE and SIMPLE must remain distinct while each compatible cache hit is reused",
+				"2:1", helper.create(source)(query + "probe", SearchKind.SIMPLE)?.manga?.single()?.title)
+		} finally {
+			manager.uninstall(pluginId)
+		}
+	}
+
+	@Test fun localMoreDestinationDoesNotExposeProtectedRegisteredCopy(): Unit = runBlocking {
+		val normal = remote(820_111L, "More normal")
+		val private = remote(820_112L, "More private")
+		favourite(normal, FavouriteSpace.NORMAL)
+		favourite(private, FavouriteSpace.PRIVATE)
+		val allowed = download(normal, FavouriteSpace.NORMAL)
+		val restricted = download(private, FavouriteSpace.PRIVATE)
+		// Smart Local only reads registered roots. Establish that the actual destination can
+		// encounter both physical copies; never infer a leak from the separate index alone.
+		val normalUri = Uri.fromFile(requireNotNull(allowed.file.parentFile).canonicalFile)
+		val privateUri = Uri.fromFile(requireNotNull(restricted.file.parentFile).canonicalFile)
+		val previousType = smartLocal.selectedContentType
+		val previousReading = smartLocal.readingFilter
+		var vm: SearchViewModel? = null
+		try {
+			smartLocal.addRoot(normalUri)
+			smartLocal.addRoot(privateUri)
+			smartLocal.setContentType(LocalContentType.MANGA)
+			smartLocal.setDisplayOptions(smartLocal.showExtensions, LocalReadingFilter.ALL, smartLocal.sort)
+			fun bookId(file: File): Long {
+				val canonical = file.canonicalFile
+				return smartLocal.state.value.books.single {
+					val path = Uri.parse(it.node.uri).path
+					path != null && File(path).canonicalFile == canonical
+				}.id
+			}
+			val allowedId = bookId(allowed.file)
+			val restrictedId = bookId(restricted.file)
+			assertNotEquals(allowedId, restrictedId)
+			assertTrue(db.getPrivateFavouritesDao().isPrivateOnly(private.id))
+			val active = newSearchViewModel()
+			vm = active
+			val group = withTimeout(20_000) {
+				active.renderSnapshots.first { snapshot ->
+					active.renderEpochFor(snapshot.items) == snapshot.epoch &&
+						snapshot.items.filterIsInstance<SearchResultsListModel>().any {
+							it.source == LocalMangaSource && it.list.any { item -> item.id == allowed.manga.id }
+						}
+				}.items.filterIsInstance<SearchResultsListModel>().single { it.source == LocalMangaSource }
+			}
+			assertFalse(group.list.any { it.id == restricted.manga.id })
+			assertTrue(active.authorizeActionGroup(group))
+			// This is the actual destination Intent constructor used by Search's More action.
+			// The separate Smart Local entrypoint is deliberately not redesigned by this test.
+			val intent = AppRouter.listIntent(context, group.source, group.listFilter, group.sortOrder, FavouriteSpace.NORMAL)
+			ActivityScenario.launch<MangaListActivity>(intent).use { scenario ->
+				lateinit var destination: LocalListViewModel
+				scenario.onActivity { activity ->
+					activity.supportFragmentManager.executePendingTransactions()
+					val fragment = activity.supportFragmentManager.findFragmentById(R.id.container) as LocalListFragment
+					destination = ViewModelProvider(fragment)[LocalListViewModel::class.java]
+				}
+				val displayed = withTimeout(20_000) {
+					destination.content.first { items -> items.filterIsInstance<MangaListModel>().any { it.id == allowedId } }
+				}.filterIsInstance<MangaListModel>().map { it.id }.toSet()
+				assertFalse("Search-origin Normal destination exposed the protected physical copy", restrictedId in displayed)
+			}
+		} finally {
+			withContext(Dispatchers.Main) { vm?.setSearchActive(false) }
+			vm?.viewModelScope?.coroutineContext?.get(Job)?.cancelAndJoin()
+			smartLocal.removeRoot(privateUri.toString())
+			smartLocal.removeRoot(normalUri.toString())
+			smartLocal.setContentType(previousType)
+			smartLocal.setDisplayOptions(smartLocal.showExtensions, previousReading, smartLocal.sort)
 		}
 	}
 
