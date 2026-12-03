@@ -61,6 +61,8 @@ import org.koitharu.kotatsu.parsers.model.MangaListFilter
 import org.koitharu.kotatsu.parsers.model.SortOrder
 import org.koitharu.kotatsu.search.domain.SearchKind
 import org.koitharu.kotatsu.search.domain.SearchResultCache
+import org.koitharu.kotatsu.search.domain.SearchResults
+import org.koitharu.kotatsu.search.domain.SearchSourceMode
 import org.koitharu.kotatsu.search.domain.SearchSourcePreferences
 import org.koitharu.kotatsu.search.domain.SearchV2Helper
 import org.koitharu.kotatsu.search.ui.multi.SearchResultsListModel
@@ -523,6 +525,96 @@ class PrivateLocalSearchRuntimeTest {
 		}
 	}
 
+	@Test fun owningNsfwPreferenceAbaRetiresCacheBeforeMainThreadListener() = runBlocking {
+		val fixture = remote(820_081L, "Policy")
+		val value = SearchResults(MangaListFilter(query = query), SortOrder.RELEVANCE, listOf(fixture))
+		withContext(Dispatchers.Main) {
+			settings.isNsfwContentDisabled = false
+			val before = searchCache.capturePolicy()
+			assertTrue(searchCache.putIfCurrent(fixture.source, query, SearchKind.SIMPLE, before, 0L, value) { true })
+			// Main cannot deliver preference callbacks until this block completes. A background
+			// A-B-A must nevertheless retire the captured policy before an old producer can write.
+			val failure = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
+			val writer = Thread {
+				try {
+					settings.isNsfwContentDisabled = true
+					settings.isNsfwContentDisabled = false
+				} catch (error: Throwable) {
+					failure.set(error)
+				}
+			}
+			writer.start()
+			writer.join(5_000)
+			assertFalse("Preference writer blocked", writer.isAlive)
+			assertNull(failure.get())
+			assertFalse(settings.isNsfwContentDisabled)
+			assertFalse(searchCache.isCurrent(before))
+			assertFalse(searchCache.putIfCurrent(fixture.source, query, SearchKind.SIMPLE, before, 0L, value) { true })
+			assertNull(searchCache.get(fixture.source, query, SearchKind.SIMPLE, searchCache.capturePolicy(), 0L))
+		}
+	}
+
+	@Test fun completedEmptyRemoteOutcomeSurvivesPauseWithoutAnotherProviderRequest() = runBlocking {
+		val manager = lnManager.get()
+		val pluginId = query + "empty"
+		val previousMode = searchPrefs.globalMode
+		val previousPinnedOnly = settings.isSearchPinnedOnly
+		val previousHasResults = searchPrefs.globalHasResultsOnly
+		var vm: SearchViewModel? = null
+		var restorePrevious: org.koitharu.kotatsu.core.ui.util.ReversibleHandle? = null
+		var restoreFixture: org.koitharu.kotatsu.core.ui.util.ReversibleHandle? = null
+		try {
+			manager.install(pluginId, """
+				let calls = 0;
+				exports.default = {
+					id: "$pluginId", name: "$pluginId", site: "https://example.invalid", lang: "en", version: "1",
+					searchNovels: async function(query, page) {
+						if (query.endsWith("probe")) return [{name: "calls " + calls, path: "/probe", cover: ""}];
+						calls++;
+						return calls == 1 ? [] : [{name: query + " unexpected retry", path: "/retry", cover: ""}];
+					}
+				};
+			""".trimIndent())
+			val source = requireNotNull(manager.getById(pluginId))
+			sources.ensureExternalSourcesReady()
+			restorePrevious = sources.setIsPinned(sources.getPinnedSources(), false)
+			restoreFixture = sources.setIsPinned(listOf(source), true)
+			settings.isSearchLocalOnly = false
+			settings.isSearchPinnedOnly = true
+			searchPrefs.globalMode = SearchSourceMode.PINNED_ONLY
+			searchPrefs.globalHasResultsOnly = false
+			val active = newSearchViewModel(novelScope = true)
+			vm = active
+			suspend fun completed(after: Long? = null) = withTimeout(20_000) {
+				active.renderSnapshots.first { snapshot ->
+					(after == null || snapshot.epoch != after) &&
+						active.renderEpochFor(snapshot.items) == snapshot.epoch &&
+						snapshot.items.filterIsInstance<SearchResultsListModel>().any { it.source.name == source.name && !it.isLoading }
+				}
+			}
+			val first = completed()
+			assertTrue(first.items.filterIsInstance<SearchResultsListModel>().single { it.source.name == source.name }.list.isEmpty())
+			withContext(Dispatchers.Main) {
+				active.setSearchActive(false)
+				active.setSearchActive(true)
+			}
+			val resumed = completed(first.epoch)
+			assertTrue(resumed.items.filterIsInstance<SearchResultsListModel>().single { it.source.name == source.name }.list.isEmpty())
+			val probe = helper.create(source)(query + "probe", SearchKind.SIMPLE)
+			assertEquals("calls 1", probe?.manga?.single()?.title)
+		} finally {
+			withContext(Dispatchers.Main) { vm?.setSearchActive(false) }
+			vm?.viewModelScope?.coroutineContext?.get(Job)?.cancelAndJoin()
+			settings.isSearchLocalOnly = true
+			settings.isSearchPinnedOnly = previousPinnedOnly
+			searchPrefs.globalMode = previousMode
+			searchPrefs.globalHasResultsOnly = previousHasResults
+			restoreFixture?.reverse()
+			restorePrevious?.reverse()
+			manager.uninstall(pluginId)
+		}
+	}
+
 	private suspend fun searchLocalIds(normalControl: Long): Set<Long> {
 		val vm = newSearchViewModel()
 		return try {
@@ -542,12 +634,12 @@ class PrivateLocalSearchRuntimeTest {
 		}
 	}
 
-	private suspend fun newSearchViewModel(): SearchViewModel = withContext(Dispatchers.Main) {
+	private suspend fun newSearchViewModel(novelScope: Boolean = false): SearchViewModel = withContext(Dispatchers.Main) {
 		SearchViewModel(
 			SavedStateHandle(mapOf(
 				AppRouter.KEY_QUERY to query,
 				AppRouter.KEY_KIND to SearchKind.SIMPLE,
-				AppRouter.KEY_CATALOG_NOVEL_SCOPE to false,
+				AppRouter.KEY_CATALOG_NOVEL_SCOPE to novelScope,
 			)),
 			mapper, helper, sources, history, favourites, settings, searchPrefs, searchCache,
 		)

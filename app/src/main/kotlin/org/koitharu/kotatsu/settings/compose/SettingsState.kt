@@ -10,6 +10,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.edit
 import androidx.preference.PreferenceManager
 import org.koitharu.kotatsu.core.prefs.ProgressIndicatorMode
+import org.koitharu.kotatsu.core.prefs.AppSettings
+import org.koitharu.kotatsu.search.domain.SearchResultCache
 
 /**
  * Compose state bound to a SharedPreferences key — the same prefs file `AppSettings` reads
@@ -40,12 +42,17 @@ fun rememberBooleanPref(key: String, defaultValue: Boolean): MutableState<Boolea
 					}
 					else -> defaultValue
 				}
-				prefs.edit { putBoolean(key, migratedValue) }
+				writeBooleanPreference(prefs, key, migratedValue)
 				migratedValue
 			}
 		},
-		write = { prefs, value -> prefs.edit { putBoolean(key, value) } },
+		write = { prefs, value -> writeBooleanPreference(prefs, key, value) },
 	)
+
+private fun writeBooleanPreference(prefs: SharedPreferences, key: String, value: Boolean) {
+	val write = { prefs.edit { putBoolean(key, value) } }
+	if (key == AppSettings.KEY_DISABLE_NSFW) SearchResultCache.mutatePolicy(write) else write()
+}
 
 @Composable
 fun rememberIntPref(key: String, defaultValue: Int): MutableState<Int> = rememberPrefValue(

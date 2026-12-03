@@ -4,7 +4,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-internal data class SearchCachePolicy(val nsfwDisabled: Boolean, val generation: Long)
+internal data class SearchCachePolicy(val nsfwDisabled: Boolean, val generation: Long, val mutations: Int = 0)
 
 /**
  * The same monitor protects observed policy invalidation, lookup and commit.
@@ -26,9 +26,9 @@ internal class SearchCacheStore<K, V>(
 		return policyState.value
 	}
 
-	private fun advancePolicy(disabled: Boolean) {
+	private fun advancePolicy(disabled: Boolean, mutations: Int = policyState.value.mutations) {
 		entries.clear()
-		policyState.value = SearchCachePolicy(disabled, policyState.value.generation + 1)
+		policyState.value = SearchCachePolicy(disabled, policyState.value.generation + 1, mutations)
 	}
 
 	@Synchronized
@@ -39,21 +39,32 @@ internal class SearchCacheStore<K, V>(
 	}
 
 	@Synchronized
+	fun beginPolicyMutation() {
+		advancePolicy(readPolicy(), policyState.value.mutations + 1)
+	}
+
+	@Synchronized
+	fun endPolicyMutation() {
+		check(policyState.value.mutations > 0)
+		advancePolicy(readPolicy(), policyState.value.mutations - 1)
+	}
+
+	@Synchronized
 	fun capture(): SearchCachePolicy = synchronizePolicy()
 
 	@Synchronized
-	fun isCurrent(policy: SearchCachePolicy): Boolean = synchronizePolicy() == policy
+	fun isCurrent(policy: SearchCachePolicy): Boolean = policy.mutations == 0 && synchronizePolicy() == policy
 
 	@Synchronized
 	fun publishIfCurrent(policy: SearchCachePolicy, block: () -> Unit): Boolean {
-		if (synchronizePolicy() != policy) return false
+		if (!isCurrent(policy)) return false
 		block()
 		return true
 	}
 
 	@Synchronized
 	fun get(key: K, policy: SearchCachePolicy): V? {
-		if (synchronizePolicy() != policy) return null
+		if (!isCurrent(policy)) return null
 		val entry = entries[key] ?: return null
 		if (clock() - entry.createdAt > 90_000L) {
 			entries.remove(key)
@@ -64,7 +75,7 @@ internal class SearchCacheStore<K, V>(
 
 	@Synchronized
 	fun putIfCurrent(key: K, policy: SearchCachePolicy, value: V, active: () -> Boolean): Boolean {
-		if (synchronizePolicy() != policy || !active()) return false
+		if (!isCurrent(policy) || !active()) return false
 		entries[key] = Entry(clock(), value)
 		while (entries.size > 96) entries.remove(entries.entries.first().key)
 		return true

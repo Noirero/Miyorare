@@ -49,6 +49,7 @@ import org.koitharu.kotatsu.parsers.util.nullIfEmpty
 import org.koitharu.kotatsu.reader.domain.ReaderColorFilter
 import org.koitharu.kotatsu.reader.domain.ReaderCustomTint
 import org.koitharu.kotatsu.reader.domain.ReaderTintBlendMode
+import org.koitharu.kotatsu.search.domain.SearchResultCache
 import java.io.File
 import java.net.Proxy
 import java.util.UUID
@@ -415,7 +416,10 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 
 	var isNsfwContentDisabled: Boolean
 		get() = prefs.getBoolean(KEY_DISABLE_NSFW, false)
-		set(value) = prefs.edit { putBoolean(KEY_DISABLE_NSFW, value) }
+		set(value) {
+			if (value == isNsfwContentDisabled) return
+			SearchResultCache.mutatePolicy { prefs.edit { putBoolean(KEY_DISABLE_NSFW, value) } }
+		}
 
 	var appLocales: LocaleListCompat
 		get() {
@@ -1401,8 +1405,10 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 	// NOTE: intentionally does NOT clear() existing prefs. A restore should merge the backed-up
 	// values over the current ones, not wipe everything first — clearing dropped local-only prefs
 	// (e.g. the per-install onboarding state) and sent the app back to the welcome screen.
-	fun upsertAll(m: Map<String, *>) = prefs.edit {
-		putAll(RestoredPreferencePolicy.filterNative(m))
+	fun upsertAll(m: Map<String, *>) {
+		val restored = RestoredPreferencePolicy.filterNative(m)
+		val write = { prefs.edit { putAll(restored) } }
+		if (KEY_DISABLE_NSFW in restored) SearchResultCache.mutatePolicy(write) else write()
 	}
 
 	private fun isBackgroundNetworkRestricted(): Boolean {

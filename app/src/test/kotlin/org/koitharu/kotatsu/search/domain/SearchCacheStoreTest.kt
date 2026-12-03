@@ -41,6 +41,29 @@ class SearchCacheStoreTest {
 		assertNull(store.get("title", b))
 	}
 
+	@Test fun owningMutationRejectsWorkBeforeCallbacksAndAcrossUnobservedAba() {
+		var disabled = false
+		val store = SearchCacheStore<String, String>({ 0L }) { disabled }
+		val original = store.capture()
+		assertTrue(store.putIfCurrent("title", original, "mixed") { true })
+		store.beginPolicyMutation()
+		val pending = store.capture()
+		assertFalse(store.isCurrent(pending))
+		assertFalse(store.publishIfCurrent(pending) { fail("Mutation in progress published") })
+		assertNull(store.get("title", pending))
+		assertFalse(store.putIfCurrent("title", pending, "invalid") { true })
+		disabled = true
+		store.endPolicyMutation()
+		store.beginPolicyMutation()
+		disabled = false
+		store.endPolicyMutation()
+		val current = store.capture()
+		assertEquals(original.nsfwDisabled, current.nsfwDisabled)
+		assertFalse(store.isCurrent(original))
+		assertFalse(store.putIfCurrent("title", original, "stale") { true })
+		assertTrue(store.putIfCurrent("title", current, "fresh") { true })
+	}
+
 	@Test fun ttlAndAccessOrderedCapacityAreUnchanged() {
 		var now = 0L
 		val store = SearchCacheStore<Int, String>({ now }) { false }

@@ -492,7 +492,7 @@ class SearchViewModel @Inject constructor(
 	@MainThread
 	private fun doSearch(reuseRemote: Boolean = false) {
 		val context = captureVisibility()
-		val mayExecute = searchActive && context.isolation.mutations == 0
+		val mayExecute = searchActive && context.isolation.mutations == 0 && context.policy.mutations == 0
 		val reset = {
 			if (!reuseRemote || context != visibilityContext) remoteOutcomes.clear()
 			// Retire the render generation before making a new session visible.

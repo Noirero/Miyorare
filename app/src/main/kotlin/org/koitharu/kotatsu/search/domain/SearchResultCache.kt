@@ -4,6 +4,7 @@ import android.content.SharedPreferences
 import android.os.SystemClock
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.parsers.model.MangaSource
+import java.util.WeakHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -20,6 +21,10 @@ class SearchResultCache @Inject constructor(settings: AppSettings) {
 
 	init {
 		settings.subscribe(listener)
+		synchronized(mutationLock) {
+			stores[this] = Unit
+			repeat(mutations) { store.beginPolicyMutation() }
+		}
 	}
 
 	internal val policies = store.policies
@@ -41,6 +46,28 @@ class SearchResultCache @Inject constructor(settings: AppSettings) {
 	): Boolean {
 		if (result.manga.isEmpty() || result.localTargets.isNotEmpty()) return false
 		return store.putIfCurrent(key(source, query, kind, revision), policy, result, active)
+	}
+
+	companion object {
+		private val mutationLock = Any()
+		private val stores = WeakHashMap<SearchResultCache, Unit>()
+		private var mutations = 0
+
+		/** Bracket the real preference write without holding the cache monitor during callbacks. */
+		internal fun mutatePolicy(block: () -> Unit) {
+			synchronized(mutationLock) {
+				mutations += 1
+				stores.keys.toList().forEach { it.store.beginPolicyMutation() }
+			}
+			try {
+				block()
+			} finally {
+				synchronized(mutationLock) {
+					mutations -= 1
+					stores.keys.toList().forEach { it.store.endPolicyMutation() }
+				}
+			}
+		}
 	}
 
 	private fun key(source: MangaSource, query: String, kind: SearchKind, revision: Long): String =
