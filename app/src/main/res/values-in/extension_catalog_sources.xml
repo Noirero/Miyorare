@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="extension_catalog_view_languages_title">Lihat bahasa</string>
+    <string name="extension_catalog_sources_unavailable">Daftar sumber publikasi tidak tersedia</string>
+    <string name="extension_catalog_search_languages">Cari sumber atau bahasa</string>
+    <string name="extension_catalog_preview_title">%1$s · %2$s</string>
+    <string name="extension_catalog_language_disambiguation">%1$s · ID %2$s</string>
+    <plurals name="extension_catalog_view_languages">
+        <item quantity="other">%d sumber · Lihat bahasa ›</item>
+    </plurals>
+    <plurals name="extension_catalog_published_count">
+        <item quantity="other">%d sumber dipublikasikan · hanya metadata repositori</item>
+    </plurals>
+</resources>

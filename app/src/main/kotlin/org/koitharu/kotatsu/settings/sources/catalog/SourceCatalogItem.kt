@@ -23,6 +23,8 @@ sealed interface SourceCatalogItem : ListModel {
 		/** True when the extension list is in private mode (controls icon layout). */
 		val isPrivateMode: Boolean = false,
 		val websiteUrls: List<String> = emptyList(),
+		/** Null is not applicable (e.g. LNReader); zero means published metadata unavailable. */
+		val publishedSourceCount: Int? = null,
 	) : SourceCatalogItem {
 
 		internal val isInstalled: Boolean
@@ -31,6 +33,9 @@ sealed interface SourceCatalogItem : ListModel {
 			} else {
 				action != Action.INSTALL
 			}
+
+		internal val canPreviewLanguages: Boolean
+			get() = !isInstalled && (publishedSourceCount ?: 0) > 0
 
 		internal val canPreviewWebsite: Boolean
 			get() = !isInstalled && websiteUrls.isNotEmpty()

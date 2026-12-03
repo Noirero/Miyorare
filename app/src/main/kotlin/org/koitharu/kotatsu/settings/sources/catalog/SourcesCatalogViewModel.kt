@@ -144,6 +144,7 @@ class SourcesCatalogViewModel @Inject constructor(
 		activePageId,
 		storeManager.allStates,
 		activeStoreContentType,
+		isNsfwDisabled,
 	) { args ->
 		val q = args[0] as String?
 		val f = args[1] as SourcesCatalogFilter
@@ -171,6 +172,20 @@ class SourcesCatalogViewModel @Inject constructor(
 		launchJob(Dispatchers.Default) {
 			storeManager.initialize()
 		}
+	}
+
+	/** Published metadata only: no install, loader, or runtime source lookup. */
+	internal fun observePublishedSources(packageName: String, storeId: String, privateMode: Boolean) = combine(
+		storeManager.allStates, isNsfwDisabled, isPrivateMode, activeStoreContentType, installingPackages,
+	) { states, nsfwDisabled, currentPrivateMode, media, inProgress ->
+		if (privateMode != currentPrivateMode || privateMode != settings.isPrivateInstallEnabled || packageName in inProgress) {
+			return@combine null
+		}
+		val entry = states.singleOrNull { it.store.id == storeId && it.contentType == media }
+			?.catalog?.singleOrNull { it.packageName == packageName } ?: return@combine null
+		if (entry.isLnPlugin || ((nsfwDisabled || settings.isNsfwContentDisabled) && entry.isNsfw != 0)) return@combine null
+		val sources = entry.catalogPublishedSources()
+		if (sources.isEmpty()) null else CatalogPublishedPreview(extensionDisplayName(entry.name), entry.versionName, sources)
 	}
 
 	fun selectPage(pageId: String) {
@@ -684,6 +699,7 @@ class SourcesCatalogViewModel @Inject constructor(
 				sourceIconName = source?.name,
 				storeId = storeState.store.id,
 				websiteUrls = entry.previewWebsiteUrls(),
+				publishedSourceCount = entry.catalogPublishedSources().size,
 			)
 		}
 
@@ -781,6 +797,9 @@ class SourcesCatalogViewModel @Inject constructor(
 				storeId = storeId,
 				isPrivateMode = isPrivateMode,
 				websiteUrls = catalogByPackage[pkg]?.previewWebsiteUrls().orEmpty(),
+				publishedSourceCount = catalogByPackage[pkg]
+					?.takeUnless { settings.isNsfwContentDisabled && it.isNsfw != 0 }
+					?.catalogPublishedSources()?.size ?: 0,
 			)
 		}
 		out.sortBy { it.title.lowercase() }
@@ -886,6 +905,7 @@ class SourcesCatalogViewModel @Inject constructor(
 				storeId = storeState.store.id,
 				isPrivateMode = true,
 				websiteUrls = entry.previewWebsiteUrls(),
+				publishedSourceCount = entry.catalogPublishedSources().size,
 			)
 		}
 

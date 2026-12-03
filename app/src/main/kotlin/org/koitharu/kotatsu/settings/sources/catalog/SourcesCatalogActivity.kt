@@ -503,6 +503,13 @@ class SourcesCatalogActivity : BaseActivity<ActivitySourcesCatalogBinding>(),
 		router.openList(MangaSource(sourceName), null, null)
 	}
 
+	override fun onExtensionLanguagesClick(item: SourceCatalogItem.Extension) {
+		if (!item.canPreviewLanguages || item.isInProgress) return
+		val storeId = item.storeId ?: return
+		if (item.isPrivateMode != settings.isPrivateInstallEnabled) return
+		CatalogSourcesSheet.showPublished(supportFragmentManager, item.packageName, storeId, item.isPrivateMode)
+	}
+
 	override fun onExtensionWebsiteClick(item: SourceCatalogItem.Extension) {
 		if (!item.canPreviewWebsite || item.isInProgress) return
 		val urls = item.websiteUrls.mapNotNull(::validExtensionWebsiteUrl).distinct()
