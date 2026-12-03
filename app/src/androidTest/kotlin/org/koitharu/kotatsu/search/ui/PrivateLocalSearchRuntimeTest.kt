@@ -1,11 +1,18 @@
 package org.koitharu.kotatsu.search.ui
 
+import android.content.Intent
 import android.graphics.Bitmap
 import android.util.Log
+import android.view.View
+import android.view.ViewGroup
+import android.view.ViewTreeObserver
+import android.widget.TextView
 import androidx.core.content.edit
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import androidx.preference.PreferenceManager
+import androidx.recyclerview.widget.RecyclerView
+import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.work.Configuration
@@ -25,6 +32,7 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.SampleData
 import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.core.model.LocalMangaSource
@@ -37,6 +45,7 @@ import org.koitharu.kotatsu.core.prefs.ProgressIndicatorMode
 import org.koitharu.kotatsu.core.ui.model.MangaOverride
 import org.koitharu.kotatsu.history.data.HistoryEntity
 import org.koitharu.kotatsu.list.ui.model.MangaGridModel
+import org.koitharu.kotatsu.list.ui.model.MangaListModel
 import org.koitharu.kotatsu.core.util.ext.MimeType
 import org.koitharu.kotatsu.download.domain.DownloadDestinationStore
 import org.koitharu.kotatsu.explore.data.MangaSourcesRepository
@@ -65,9 +74,14 @@ import org.koitharu.kotatsu.search.domain.SearchResults
 import org.koitharu.kotatsu.search.domain.SearchSourceMode
 import org.koitharu.kotatsu.search.domain.SearchSourcePreferences
 import org.koitharu.kotatsu.search.domain.SearchV2Helper
+import org.koitharu.kotatsu.search.ui.multi.SearchActivity
 import org.koitharu.kotatsu.search.ui.multi.SearchResultsListModel
 import org.koitharu.kotatsu.search.ui.multi.SearchViewModel
+import org.koitharu.kotatsu.search.ui.multi.adapter.SearchAdapter
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
 import javax.inject.Provider
 
@@ -362,6 +376,81 @@ class PrivateLocalSearchRuntimeTest {
 			assertEquals(setOf(allowed.manga.id), vm.authorizeActionItems(exception).map { it.id }.toSet())
 		} finally {
 			vm.viewModelScope.coroutineContext[Job]?.cancelAndJoin()
+		}
+	}
+
+	@Test fun activeSearchActivityConcealsRestrictedRowsBeforeDrawAfterIsolationReenabled() = runBlocking {
+		val normal = remote(820_101L, "Activity normal")
+		val private = remote(820_102L, "Activity private")
+		favourite(normal, FavouriteSpace.NORMAL)
+		favourite(private, FavouriteSpace.PRIVATE)
+		val allowed = download(normal, FavouriteSpace.NORMAL)
+		val restricted = download(private, FavouriteSpace.PRIVATE)
+		val restrictedIds = setOf(private.id, restricted.manga.id)
+		searchPrefs.globalFlatView = true
+		PrivateFavouritesIsolation.setDisabled(db, true)
+		val transitionBaseline = AtomicReference<PrivateFavouritesIsolation.SearchRevision?>(null)
+		val intent = Intent(context, SearchActivity::class.java)
+			.putExtra(AppRouter.KEY_QUERY, query)
+			.putExtra(AppRouter.KEY_KIND, SearchKind.SIMPLE)
+			.putExtra(AppRouter.KEY_CATALOG_NOVEL_SCOPE, false)
+		val ready = CountDownLatch(1)
+		val clean = CountDownLatch(1)
+		val failure = AtomicReference<String?>(null)
+
+		fun containsProtectedTitle(view: View): Boolean {
+			if (!view.isShown) return false
+			if (view is TextView && view.text.contains("$query Activity private", ignoreCase = true)) return true
+			return view is ViewGroup && (0 until view.childCount).any { containsProtectedTitle(view.getChildAt(it)) }
+		}
+
+		ActivityScenario.launch<SearchActivity>(intent).use { scenario ->
+			var listener: ViewTreeObserver.OnPreDrawListener? = null
+			var scrollRequested = false
+			try {
+				scenario.onActivity { activity ->
+					val recycler = activity.findViewById<RecyclerView>(R.id.recyclerView)
+					val adapter = recycler.adapter as SearchAdapter
+					// Registered after SearchActivity's own render guard. Inspect every prospective
+					// visible frame, not just the eventual ViewModel snapshot.
+					listener = ViewTreeObserver.OnPreDrawListener {
+						val models = adapter.items.filterIsInstance<MangaListModel>()
+						val shown = recycler.isShown
+						val normalPresent = models.any { it.id == allowed.manga.id }
+						val before = transitionBaseline.get()
+						if (before == null || PrivateFavouritesIsolation.searchRevision.value == before) {
+							val position = adapter.items.indexOfFirst { it is MangaListModel && it.id == restricted.manga.id }
+							if (shown && normalPresent && position >= 0 && !recycler.hasPendingAdapterUpdates()) {
+								if (recycler.findViewHolderForAdapterPosition(position)?.itemView?.isShown == true) {
+									ready.countDown()
+								} else if (!scrollRequested) {
+									scrollRequested = true
+									recycler.post { recycler.scrollToPosition(position) }
+								}
+							}
+						} else {
+							val protectedVisible = shown && (models.any { it.id in restrictedIds } || containsProtectedTitle(recycler))
+							if (protectedVisible) failure.compareAndSet(null, "Protected row or title survived the render boundary")
+							if (shown && normalPresent && !protectedVisible && !recycler.hasPendingAdapterUpdates()) clean.countDown()
+						}
+						true
+					}.also { recycler.viewTreeObserver.addOnPreDrawListener(it) }
+					recycler.postInvalidateOnAnimation()
+				}
+				assertTrue("The exception must first show an actual bound Private copy and retain the Normal control", ready.await(20, TimeUnit.SECONDS))
+				// Arm after the positive control: startup/index repair can advance revisions too.
+				transitionBaseline.set(PrivateFavouritesIsolation.searchRevision.value)
+				PrivateFavouritesIsolation.setDisabled(db, false)
+				assertFalse(db.getPrivateFavouritesDao().isIsolationDisabled())
+				scenario.onActivity { it.findViewById<RecyclerView>(R.id.recyclerView).postInvalidateOnAnimation() }
+				assertTrue("The authorized Normal frame must recover after re-enabling isolation", clean.await(20, TimeUnit.SECONDS))
+				assertNull(failure.get())
+			} finally {
+				scenario.onActivity { activity ->
+					val observer = activity.findViewById<RecyclerView>(R.id.recyclerView).viewTreeObserver
+					listener?.let { if (observer.isAlive) observer.removeOnPreDrawListener(it) }
+				}
+			}
 		}
 	}
 
