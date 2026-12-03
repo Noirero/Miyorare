@@ -100,13 +100,14 @@ class SearchV2Helper @AssistedInject constructor(
 		if (!valid()) return null
 		val list = if (isLocal) localTargets.map { it.manga } else repository.getList(0, sortOrder, listFilter)
 		if (list.isEmpty()) {
-			return null
+			// Only the owned session distinguishes a completed empty result from rejection.
+			return if (owner != null && !isLocal && valid()) SearchResults(listFilter, sortOrder, emptyList()) else null
 		}
 		val result = list.toMutableList()
 		result.postFilter(parsed, effectiveKind, policy.nsfwDisabled)
 		result.sortByRelevance(parsed.text, effectiveKind)
 		if (result.isEmpty()) {
-			return null
+			return if (owner != null && !isLocal && valid()) SearchResults(listFilter, sortOrder, emptyList()) else null
 		}
 		val matchedIds = if (isLocal) result.mapTo(HashSet()) { it.id } else emptySet()
 		val value = SearchResults(

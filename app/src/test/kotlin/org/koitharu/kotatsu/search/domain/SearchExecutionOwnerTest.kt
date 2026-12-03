@@ -10,6 +10,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -103,6 +104,18 @@ class SearchExecutionOwnerTest {
 			release.complete(Unit)
 			first.join()
 		}
+	}
+
+	@Test fun obsoleteRetryCannotResetOrReplaceReservedSuccessor() {
+		val owner = SearchExecutionOwner()
+		val first = owner.begin {}
+		val successor = owner.begin {}
+		assertNull(owner.restart(first) { error("Obsolete retry reset state") })
+		assertTrue(owner.isCurrent(successor))
+		val resumed = checkNotNull(owner.restart(successor) {})
+		assertFalse(owner.isCurrent(successor))
+		assertTrue(owner.isCurrent(resumed))
+		assertNull(owner.restart(successor) { error("Obsolete reserved token") })
 	}
 
 	@Test fun semanticAbaDoesNotRestoreOldPublicationOwnership() {

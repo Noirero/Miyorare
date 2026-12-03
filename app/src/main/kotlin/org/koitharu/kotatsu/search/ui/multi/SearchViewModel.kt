@@ -235,7 +235,7 @@ class SearchViewModel @Inject constructor(
 		if (!wasActive || refreshOnResume || !hasCurrentVisibility()) {
 			// Retain valid terminal remote outcomes (including empty/error), but never old
 			// authorization/ownership metadata. Only unfinished sources issue requests again.
-			doSearch(reuseRemote = true)
+			doSearch(reuseRemote = true, claimOwnership = true)
 		}
 	}
 
@@ -321,7 +321,7 @@ class SearchViewModel @Inject constructor(
 		.stateIn(viewModelScope + Dispatchers.Default, SharingStarted.Eagerly, listOf(LoadingState))
 
 	init {
-		doSearch()
+		doSearch(claimOwnership = true)
 		// Always dispatch collection to Main; never call the session owner inline while
 		// a policy owner is publishing a revision under its own lock.
 		viewModelScope.launch(Dispatchers.Main) {
@@ -501,7 +501,12 @@ class SearchViewModel @Inject constructor(
 	}
 
 	@MainThread
-	private fun doSearch(reuseRemote: Boolean = false) {
+	private fun doSearch(reuseRemote: Boolean = false, claimOwnership: Boolean = false) {
+		if (!searchActive) {
+			refreshOnResume = true
+			if (!reuseRemote) remoteOutcomes.clear()
+			return
+		}
 		val context = captureVisibility()
 		val mayExecute = searchActive && context.isolation.mutations == 0 && context.policy.mutations == 0
 		val reset = {
@@ -515,15 +520,17 @@ class SearchViewModel @Inject constructor(
 			visibilityContext = context
 			loadingCounter.value = if (mayExecute) 1 else 0
 		}
-		refreshOnResume = !mayExecute
-		if (!mayExecute) {
-			retireExecution()
-			reset()
+		val epoch = (if (claimOwnership) executionOwner.begin(reset)
+			else executionToken?.let { executionOwner.restart(it, reset) }) ?: run {
+			refreshOnResume = true
 			return
 		}
-		val epoch = executionOwner.begin(reset)
 		executionToken = epoch
+		refreshOnResume = !mayExecute
 		searchJob?.cancel()
+		// Keep the reserved ownership token while a mutation prevents execution.
+		// Its completion may restart this session, but cannot reclaim a successor.
+		if (!mayExecute) return
 		searchJob = launchJob(Dispatchers.Default + SkipErrors) {
 			try {
 				executionOwner.run(epoch) {
@@ -638,7 +645,7 @@ class SearchViewModel @Inject constructor(
 			searchHelperFactory.create(source).searchOwned(query, kind, executionOwner, epoch)
 		}.also { fetched ->
 			// Never extend the generic cache or mark a stale/cancelled session terminal.
-			if (kotlinx.coroutines.currentCoroutineContext().isActive) {
+			if (kotlinx.coroutines.currentCoroutineContext().isActive && (fetched.isFailure || fetched.getOrNull() != null)) {
 				publish(epoch) { remoteOutcomes[source.name] = fetched }
 			}
 		}
@@ -656,8 +663,8 @@ class SearchViewModel @Inject constructor(
 					source = source,
 					list = list,
 					error = null,
-					listFilter = result?.listFilter,
-					sortOrder = result?.sortOrder,
+					listFilter = result?.takeIf { it.manga.isNotEmpty() }?.listFilter,
+					sortOrder = result?.takeIf { it.manga.isNotEmpty() }?.sortOrder,
 					isLoading = false,
 					rank = sourceRank(source, index, pinned, preferred, popularOrder, uniqueManga.firstOrNull()),
 				)

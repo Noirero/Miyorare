@@ -427,6 +427,9 @@ class PrivateLocalSearchRuntimeTest {
 			val replacement = current(successor)
 			assertFalse(first.isRenderEpochCurrent(original.epoch))
 			assertTrue(first.authorizeActionItems(listOf(oldItem)).isEmpty())
+			withContext(Dispatchers.Main) { first.retry() }
+			assertTrue("An obsolete retry cannot replace the successor", successor.isRenderEpochCurrent(replacement.epoch))
+			assertFalse(first.isRenderEpochCurrent(original.epoch))
 			withContext(Dispatchers.Main) { first.setSearchActive(false) }
 			assertTrue("Retiring the old ViewModel cannot retire the successor", successor.isRenderEpochCurrent(replacement.epoch))
 			withContext(Dispatchers.Main) { successor.setSearchActive(false) }

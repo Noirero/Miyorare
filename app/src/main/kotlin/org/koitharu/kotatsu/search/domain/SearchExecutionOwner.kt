@@ -15,8 +15,14 @@ internal class SearchExecutionOwner {
 	private var epoch = 0L
 	private var currentJob: Job? = null
 
-	fun begin(reset: () -> Unit): Long {
+	fun begin(reset: () -> Unit): Long = checkNotNull(replace(null, reset))
+
+	/** Dependency changes and retries may replace only their own active session. */
+	fun restart(token: Long, reset: () -> Unit): Long? = replace(token, reset)
+
+	private fun replace(expected: Long?, reset: () -> Unit): Long? {
 		val (token, previous) = synchronized(publicationLock) {
+			if (expected != null && epoch != expected) return null
 			val old = currentJob
 			currentJob = null
 			val token = ++epoch
