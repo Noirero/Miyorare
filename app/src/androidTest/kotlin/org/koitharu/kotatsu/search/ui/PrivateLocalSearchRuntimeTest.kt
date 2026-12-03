@@ -9,6 +9,7 @@ import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import android.widget.TextView
 import androidx.core.content.edit
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -24,6 +25,7 @@ import dagger.hilt.android.testing.HiltAndroidTest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
@@ -43,6 +45,7 @@ import org.koitharu.kotatsu.alternatives.domain.MigrationGlobalSearchBridge
 import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.core.model.LocalMangaSource
 import org.koitharu.kotatsu.core.model.MissingMangaSource
+import org.koitharu.kotatsu.core.model.parcelable.ParcelableMangaListFilter
 import org.koitharu.kotatsu.core.nav.AppRouter
 import org.koitharu.kotatsu.core.parser.MangaDataRepository
 import org.koitharu.kotatsu.core.prefs.AppSettings
@@ -73,14 +76,11 @@ import org.koitharu.kotatsu.local.domain.model.LocalManga
 import org.koitharu.kotatsu.local.library.LocalContentType
 import org.koitharu.kotatsu.local.library.LocalReadingFilter
 import org.koitharu.kotatsu.local.library.SmartLocalLibrary
-import org.koitharu.kotatsu.local.ui.LocalListFragment
-import org.koitharu.kotatsu.local.ui.LocalListViewModel
 import org.koitharu.kotatsu.parsers.model.ContentRating
 import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.parsers.model.MangaListFilter
 import org.koitharu.kotatsu.parsers.model.SortOrder
 import org.koitharu.kotatsu.search.domain.SearchKind
-import org.koitharu.kotatsu.search.ui.MangaListActivity
 import org.koitharu.kotatsu.search.domain.SearchResultCache
 import org.koitharu.kotatsu.search.domain.SearchResults
 import org.koitharu.kotatsu.search.domain.SearchSourceMode
@@ -950,59 +950,133 @@ class PrivateLocalSearchRuntimeTest {
 		favourite(private, FavouriteSpace.PRIVATE)
 		val allowed = download(normal, FavouriteSpace.NORMAL)
 		val restricted = download(private, FavouriteSpace.PRIVATE)
-		// Smart Local only reads registered roots. Establish that the actual destination can
-		// encounter both physical copies; never infer a leak from the separate index alone.
 		val normalUri = Uri.fromFile(requireNotNull(allowed.file.parentFile).canonicalFile)
 		val privateUri = Uri.fromFile(requireNotNull(restricted.file.parentFile).canonicalFile)
 		val previousType = smartLocal.selectedContentType
 		val previousReading = smartLocal.readingFilter
-		var vm: SearchViewModel? = null
+		val instrumentation = InstrumentationRegistry.getInstrumentation()
+		var destination: SearchActivity? = null
+		var observer: ViewTreeObserver.OnPreDrawListener? = null
+		val staleFrame = AtomicReference<String?>(null)
 		try {
+			// Preserve the original failure's positive controls: both copies are registered
+			// in the standalone Smart Local owner. The fix must not remove either registration.
 			smartLocal.addRoot(normalUri)
 			smartLocal.addRoot(privateUri)
 			smartLocal.setContentType(LocalContentType.MANGA)
 			smartLocal.setDisplayOptions(smartLocal.showExtensions, LocalReadingFilter.ALL, smartLocal.sort)
-			fun bookId(file: File): Long {
-				val canonical = file.canonicalFile
-				return smartLocal.state.value.books.single {
-					val path = Uri.parse(it.node.uri).path
-					path != null && File(path).canonicalFile == canonical
-				}.id
-			}
-			val allowedId = bookId(allowed.file)
-			val restrictedId = bookId(restricted.file)
-			assertNotEquals(allowedId, restrictedId)
+			fun bookId(file: File): Long = smartLocal.state.value.books.single {
+				val path = Uri.parse(it.node.uri).path
+				path != null && File(path).canonicalFile == file.canonicalFile
+			}.id
+			val standaloneIds = setOf(bookId(allowed.file), bookId(restricted.file))
+			assertEquals(2, standaloneIds.size)
 			assertTrue(db.getPrivateFavouritesDao().isPrivateOnly(private.id))
-			val active = newSearchViewModel()
-			vm = active
-			val group = withTimeout(20_000) {
-				active.renderSnapshots.first { snapshot ->
-					active.renderEpochFor(snapshot.items) == snapshot.epoch &&
-						snapshot.items.filterIsInstance<SearchResultsListModel>().any {
-							it.source == LocalMangaSource && it.list.any { item -> item.id == allowed.manga.id }
+			val protectedIds = setOf(restricted.manga.id, private.id)
+			searchPrefs.globalFlatView = false
+			val origin = Intent(context, SearchActivity::class.java)
+				.putExtra(AppRouter.KEY_QUERY, query)
+				.putExtra(AppRouter.KEY_KIND, SearchKind.SIMPLE)
+				.putExtra(AppRouter.KEY_CATALOG_NOVEL_SCOPE, false)
+			ActivityScenario.launch<SearchActivity>(origin).use { scenario ->
+				val monitor = instrumentation.addMonitor(SearchActivity::class.java.name, null, false)
+				try {
+					var clicked = false
+					var sourceGroup: SearchResultsListModel? = null
+					withTimeout(20_000) {
+						while (!clicked) {
+							scenario.onActivity { activity ->
+								val vm = ViewModelProvider(activity)[SearchViewModel::class.java]
+								val recycler = activity.findViewById<RecyclerView>(R.id.recyclerView)
+								val adapter = recycler.adapter as SearchAdapter
+								val position = adapter.items.indexOfFirst { it is SearchResultsListModel && it.source == LocalMangaSource }
+								if (position >= 0 && recycler.isShown && !recycler.hasPendingAdapterUpdates() && vm.renderEpochFor(adapter.items) != null) {
+									val group = adapter.items[position] as SearchResultsListModel
+									if (group.list.any { it.id == allowed.manga.id }) {
+										assertFalse(group.list.any { it.id in protectedIds })
+										val button = recycler.findViewHolderForAdapterPosition(position)?.itemView?.findViewById<View>(R.id.button_more)
+										if (button?.isShown == true) {
+											sourceGroup = group
+											clicked = button.performClick()
+										} else recycler.scrollToPosition(position)
+									}
+								}
+							}
+							if (!clicked) delay(50)
 						}
-				}.items.filterIsInstance<SearchResultsListModel>().single { it.source == LocalMangaSource }
-			}
-			assertFalse(group.list.any { it.id == restricted.manga.id })
-			assertTrue(active.authorizeActionGroup(group))
-			// This is the actual destination Intent constructor used by Search's More action.
-			// The separate Smart Local entrypoint is deliberately not redesigned by this test.
-			val intent = AppRouter.listIntent(context, group.source, group.listFilter, group.sortOrder, FavouriteSpace.NORMAL)
-			ActivityScenario.launch<MangaListActivity>(intent).use { scenario ->
-				lateinit var destination: LocalListViewModel
-				scenario.onActivity { activity ->
-					activity.supportFragmentManager.executePendingTransactions()
-					val fragment = activity.supportFragmentManager.findFragmentById(R.id.container) as LocalListFragment
-					destination = ViewModelProvider(fragment)[LocalListViewModel::class.java]
+					}
+					val group = requireNotNull(sourceGroup)
+					val target = requireNotNull(instrumentation.waitForMonitorWithTimeout(monitor, 20_000) as? SearchActivity) {
+						"Local More must launch the scoped Search host, not Smart Local"
+					}
+					destination = target
+					assertTrue(target.intent.getBooleanExtra(AppRouter.KEY_NORMAL_LOCAL_SEARCH, false))
+					assertEquals(query, target.intent.getStringExtra(AppRouter.KEY_QUERY))
+					assertEquals(false, target.intent.getBooleanExtra(AppRouter.KEY_CATALOG_NOVEL_SCOPE, true))
+					@Suppress("DEPRECATION")
+					val filter = target.intent.getParcelableExtra<ParcelableMangaListFilter>(AppRouter.KEY_FILTER)?.filter
+					assertEquals(group.listFilter, filter)
+					@Suppress("DEPRECATION")
+					val order = target.intent.getSerializableExtra(AppRouter.KEY_SORT_ORDER)
+					assertEquals(group.sortOrder, order)
+					lateinit var vm: SearchViewModel
+					suspend fun awaitRendered(expected: Set<Long>): List<MangaListModel> = withTimeout(20_000) {
+						var result: List<MangaListModel>? = null
+						while (result == null) {
+							withContext(Dispatchers.Main) {
+								if (target.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+									vm = ViewModelProvider(target)[SearchViewModel::class.java]
+									val recycler = target.findViewById<RecyclerView>(R.id.recyclerView)
+									val adapter = recycler.adapter as SearchAdapter
+									val rows = adapter.items.filterIsInstance<MangaListModel>()
+									val bound = rows.all { row ->
+										val position = adapter.items.indexOfFirst { it === row }
+										recycler.findViewHolderForAdapterPosition(position)?.itemView?.isShown == true
+									}
+									if (recycler.isShown && !recycler.hasPendingAdapterUpdates() && vm.renderEpochFor(adapter.items) != null &&
+										rows.mapTo(HashSet()) { it.id } == expected && bound) result = rows
+								}
+							}
+							if (result == null) delay(50)
+						}
+						requireNotNull(result)
+					}
+					val normalRows = awaitRendered(setOf(allowed.manga.id))
+					assertTrue(vm.isLocalMore && vm.isLocalOnly)
+					assertEquals(listOf(allowed.manga.id), normalRows.map { it.id })
+					PrivateFavouritesIsolation.setDisabled(db, true)
+					val exceptionRows = awaitRendered(setOf(allowed.manga.id, restricted.manga.id))
+					val retained = exceptionRows.single { it.id == restricted.manga.id }
+					assertEquals(listOf(retained), vm.authorizeActionItems(listOf(retained)))
+					val before = PrivateFavouritesIsolation.searchRevision.value
+					withContext(Dispatchers.Main) {
+						val recycler = target.findViewById<RecyclerView>(R.id.recyclerView)
+						observer = ViewTreeObserver.OnPreDrawListener {
+							val rows = (recycler.adapter as SearchAdapter).items.filterIsInstance<MangaListModel>()
+							if (PrivateFavouritesIsolation.searchRevision.value != before && recycler.isShown && rows.any { it.id in protectedIds }) {
+								staleFrame.compareAndSet(null, "Protected destination row survived re-enabling isolation")
+							}
+							true
+						}.also { recycler.viewTreeObserver.addOnPreDrawListener(it) }
+					}
+					PrivateFavouritesIsolation.setDisabled(db, false)
+					awaitRendered(setOf(allowed.manga.id))
+					assertTrue(vm.authorizeActionItems(listOf(retained)).isEmpty())
+					assertNull(staleFrame.get())
+					assertTrue(smartLocal.state.value.books.map { it.id }.containsAll(standaloneIds))
+				} finally {
+					instrumentation.removeMonitor(monitor)
+					withContext(Dispatchers.Main) {
+						destination?.let { activity ->
+							val tree = activity.findViewById<RecyclerView>(R.id.recyclerView).viewTreeObserver
+							observer?.let { if (tree.isAlive) tree.removeOnPreDrawListener(it) }
+							activity.finish()
+						}
+					}
 				}
-				val displayed = withTimeout(20_000) {
-					destination.content.first { items -> items.filterIsInstance<MangaListModel>().any { it.id == allowedId } }
-				}.filterIsInstance<MangaListModel>().map { it.id }.toSet()
-				assertFalse("Search-origin Normal destination exposed the protected physical copy", restrictedId in displayed)
 			}
 		} finally {
-			withContext(Dispatchers.Main) { vm?.setSearchActive(false) }
-			vm?.viewModelScope?.coroutineContext?.get(Job)?.cancelAndJoin()
+			PrivateFavouritesIsolation.setDisabled(db, false)
 			smartLocal.removeRoot(privateUri.toString())
 			smartLocal.removeRoot(normalUri.toString())
 			smartLocal.setContentType(previousType)
