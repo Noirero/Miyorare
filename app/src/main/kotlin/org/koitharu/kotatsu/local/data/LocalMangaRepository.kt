@@ -150,7 +150,16 @@ class LocalMangaRepository @Inject constructor(
 	 */
 	internal suspend fun getNormalSearchList(offset: Int, order: SortOrder?, filter: MangaListFilter?): List<Manga> =
 		withContext(Dispatchers.IO) {
-			val candidates = filteredLocalList(order, filter)
+			page(revalidateNormalSearchTargets(filteredLocalList(order, filter)), offset)
+		}
+
+	/**
+	 * Recheck captured physical targets against current indexed identity and Normal authorization.
+	 * Does not discover storage or use a cached list as proof. The caller must still guard its
+	 * publication/action epoch: this is a snapshot decision, not a lease across suspensions.
+	 */
+	internal suspend fun revalidateNormalSearchTargets(candidates: Collection<LocalManga>): List<LocalManga> =
+		withContext(Dispatchers.IO) {
 			if (candidates.isEmpty()) return@withContext emptyList()
 			// Preserve lexical and resolved identity for ownership rows; unresolved paths are
 			// not authorization evidence. Use only the existing registered roots, not a scan.
@@ -159,12 +168,26 @@ class LocalMangaRepository @Inject constructor(
 					setOf(local.file.absoluteFile.normalize().path, canonical)
 				}
 			}
-			val eligible = database.withTransaction {
+			database.withTransaction {
+				// A retained LocalListQueryCache/LocalMangaIndex snapshot may outlive a committed
+				// index mutation. Exact Room rows, not a reconnect alias or stale cached list,
+				// must still bind each physical target. This check also applies to the exception.
+				val indexedPaths = candidates.map { it.manga.id }.distinct().chunked(500).flatMap {
+					database.getLocalMangaIndexDao().findEntries(it)
+				}.associate { it.mangaId to File(it.path).absoluteFile.normalize().path }
+				val hideNsfw = settings.isNsfwContentDisabled
+				val currentCandidates = candidates.filter { local ->
+					val indexed = indexedPaths[local.manga.id] ?: return@filter false
+					val samePath = indexed == local.file.absoluteFile.normalize().path ||
+						paths.getValue(local)?.contains(indexed) == true
+					samePath && (!hideNsfw || !local.manga.isNsfw())
+				}
+				if (currentCandidates.isEmpty()) return@withTransaction emptyList()
 				val privateDao = database.getPrivateFavouritesDao()
-				if (privateDao.isIsolationDisabled()) return@withTransaction candidates
+				if (privateDao.isIsolationDisabled()) return@withTransaction currentCandidates
 				val normalIds = database.getFavouritesDao().findMemberships().mapTo(HashSet()) { it.mangaId }
 				val privateOnly = privateDao.findAllActiveMangaIds().toSet() - normalIds
-				val canonicalIds = localMangaIndex.getCanonicalRemoteIds(candidates.map { it.manga.id })
+				val canonicalIds = localMangaIndex.getCanonicalRemoteIds(currentCandidates.map { it.manga.id })
 				// The display identity resolver deliberately drops ambiguous aliases. A missing
 				// canonical ID is therefore not proof that no protected alias points at this path.
 				val protectedAliases = localMangaIndex.getDownloadAliasPaths(privateOnly).values.toHashSet()
@@ -181,10 +204,10 @@ class LocalMangaRepository @Inject constructor(
 					val prefix = root.trimEnd(File.separatorChar)
 					return this == prefix || startsWith(prefix + File.separator)
 				}
-				val owners = paths.values.filterNotNull().flatten().distinct().chunked(500).flatMap {
+				val owners = currentCandidates.flatMap { paths.getValue(it).orEmpty() }.distinct().chunked(500).flatMap {
 					database.getFavouriteDownloadIndexDao().findEntriesByPaths(it)
 				}.groupBy { it.path }
-				candidates.filter { local ->
+				currentCandidates.filter { local ->
 					val id = local.manga.id
 					val pathVariants = paths.getValue(local) ?: return@filter false
 					val canonical = pathVariants.last()
@@ -206,7 +229,6 @@ class LocalMangaRepository @Inject constructor(
 						(!privateOwner || normalOwner) && (!sharedDownload || normalOwner)
 				}
 			}
-			page(eligible, offset)
 		}
 
 	private suspend fun filteredLocalList(order: SortOrder?, filter: MangaListFilter?): List<LocalManga> {

@@ -46,6 +46,7 @@ import org.koitharu.kotatsu.list.domain.ListSortOrder
 import org.koitharu.kotatsu.list.domain.MangaListMapper
 import org.koitharu.kotatsu.local.data.LocalMangaRepository
 import org.koitharu.kotatsu.local.data.index.LocalMangaIndex
+import org.koitharu.kotatsu.local.data.index.LocalMangaIndexEntity
 import org.koitharu.kotatsu.local.data.input.LocalMangaParser
 import org.koitharu.kotatsu.local.data.output.LocalMangaOutput
 import org.koitharu.kotatsu.local.domain.model.LocalManga
@@ -253,6 +254,43 @@ class PrivateLocalSearchRuntimeTest {
 		assertEquals(ambiguous.file.canonicalPath, index.getDownloadAliasPaths(listOf(protected.id))[protected.id])
 		assertNull("Fixture must exercise an ambiguous canonical identity", index.getCanonicalRemoteIds(listOf(ambiguous.manga.id))[ambiguous.manga.id])
 		assertFalse("A protected alias cannot be discarded as an authorization decision", ambiguous.manga.id in searchLocalIds(allowed.manga.id))
+	}
+
+	@Test fun capturedLocalTargetsRecheckIsolationAndCurrentIndexIdentity() = runBlocking {
+		val normal = remote(820_041L, "Retained normal")
+		val private = remote(820_042L, "Retained private")
+		favourite(normal, FavouriteSpace.NORMAL)
+		favourite(private, FavouriteSpace.PRIVATE)
+		val allowed = download(normal, FavouriteSpace.NORMAL)
+		val restricted = download(private, FavouriteSpace.PRIVATE)
+		val retained = listOf(allowed, restricted)
+		val both = retained.mapTo(HashSet()) { it.manga.id }
+		val normalOnly = setOf(allowed.manga.id)
+		val filter = MangaListFilter(query = query)
+		val dao = db.getLocalMangaIndexDao()
+
+		PrivateFavouritesIsolation.setDisabled(db, true)
+		assertEquals(both, local.revalidateNormalSearchTargets(retained).map { it.manga.id }.toSet())
+		assertTrue(local.getNormalSearchList(0, SortOrder.RELEVANCE, filter).map { it.id }.containsAll(both))
+		PrivateFavouritesIsolation.setDisabled(db, false)
+		assertEquals("The retained exception snapshot must not authorize the old Private target",
+			normalOnly, local.revalidateNormalSearchTargets(retained).map { it.manga.id }.toSet())
+
+		PrivateFavouritesIsolation.setDisabled(db, true)
+		assertEquals(both, local.revalidateNormalSearchTargets(retained).map { it.manga.id }.toSet())
+		// Model the interval after a Room path update but before an in-memory snapshot is discarded.
+		val changed = File(root, "changed-index-path").canonicalPath
+		dao.upsert(LocalMangaIndexEntity(restricted.manga.id, changed))
+		assertEquals(changed, dao.findPath(restricted.manga.id))
+		assertEquals("The old physical target must not survive an index path change",
+			normalOnly, local.revalidateNormalSearchTargets(retained).map { it.manga.id }.toSet())
+		dao.delete(restricted.manga.id)
+		assertNull(dao.findPath(restricted.manga.id))
+		assertEquals("The exception cannot resurrect a confirmed removed row",
+			normalOnly, local.revalidateNormalSearchTargets(retained).map { it.manga.id }.toSet())
+		val current = local.getNormalSearchList(0, SortOrder.RELEVANCE, filter).map { it.id }.toSet()
+		assertTrue("Normal control must remain available", allowed.manga.id in current)
+		assertFalse("A stale owning list must not resurrect the removed row", restricted.manga.id in current)
 	}
 
 	private suspend fun searchLocalIds(normalControl: Long): Set<Long> {
