@@ -754,6 +754,7 @@ class PrivateLocalSearchRuntimeTest {
 	@Test fun completedEmptyRemoteOutcomeSurvivesPauseWithoutAnotherProviderRequest(): Unit = runBlocking {
 		val manager = lnManager.get()
 		val pluginId = query + "empty"
+		val siblingId = query + "sibling"
 		val previousMode = searchPrefs.globalMode
 		val previousPinnedOnly = settings.isSearchPinnedOnly
 		val previousHasResults = searchPrefs.globalHasResultsOnly
@@ -793,11 +794,25 @@ class PrivateLocalSearchRuntimeTest {
 			}
 			val first = completed()
 			assertTrue(first.items.filterIsInstance<SearchResultsListModel>().single { it.source.name == source.name }.list.isEmpty())
+			val ticket = requireNotNull(manager.captureSearchSource(pluginId))
+			val revision = manager.captureSearchRevision()
+			manager.install(siblingId, """
+				exports.default = {id: "$siblingId", name: "$siblingId", site: "https://example.invalid", lang: "en", version: "1",
+					searchNovels: async function(query, page) { return []; }};
+			""".trimIndent())
+			assertTrue(manager.captureSearchRevision() > revision)
+			assertTrue(manager.isSearchSourceCurrent(ticket))
+			val siblingInstalled = completed(first.epoch)
+			assertTrue(siblingInstalled.items.filterIsInstance<SearchResultsListModel>().single { it.source.name == source.name }.list.isEmpty())
+			manager.uninstall(siblingId)
+			assertTrue(manager.isSearchSourceCurrent(ticket))
+			val siblingRemoved = completed(siblingInstalled.epoch)
+			assertTrue(siblingRemoved.items.filterIsInstance<SearchResultsListModel>().single { it.source.name == source.name }.list.isEmpty())
 			withContext(Dispatchers.Main) {
 				active.setSearchActive(false)
 				active.setSearchActive(true)
 			}
-			val resumed = completed(first.epoch)
+			val resumed = completed(siblingRemoved.epoch)
 			assertTrue(resumed.items.filterIsInstance<SearchResultsListModel>().single { it.source.name == source.name }.list.isEmpty())
 			withContext(Dispatchers.Main) { active.setHideLibrary(!previousHideLibrary) }
 			val filtered = completed(resumed.epoch)
@@ -835,6 +850,7 @@ class PrivateLocalSearchRuntimeTest {
 			searchPrefs.preferredLanguages = previousLanguages
 			restoreFixture?.reverse()
 			restorePrevious?.reverse()
+			manager.uninstall(siblingId)
 			manager.uninstall(pluginId)
 		}
 	}

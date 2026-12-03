@@ -27,6 +27,7 @@ import org.koitharu.kotatsu.mihon.model.MihonMangaSource
 import org.koitharu.kotatsu.parsers.model.MangaSource
 import org.koitharu.kotatsu.tsuki.TsukiPluginManager
 import org.koitharu.kotatsu.tsuki.model.TsukiMangaSource
+import org.koitharu.kotatsu.tsuki.model.TsukiSourceIdentity
 import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -109,6 +110,16 @@ class MangaSourcesRepository @Inject constructor(
 		if (revision != 0L) return false
 		block()
 		return true
+	}
+
+	/** Stable only while this exact executable source remains eligible; never a logical ID token. */
+	internal fun captureSearchSourceTicket(name: String): Any? = when {
+		name.startsWith("MIHON_") -> mihonExtensionManager?.captureSearchSource(name)
+		name.startsWith("LN_") -> lnPluginManager?.captureSearchSource(name.removePrefix("LN_"))
+		name.startsWith(KotatsuMangaSource.PREFIX) ->
+			KotatsuMangaSource.sourceKeyOf(name)?.let { kotatsuRuntimeManager?.captureSearchSource(it) }
+		name.startsWith(TsukiSourceIdentity.PREFIX) -> tsukiPluginManager?.captureSearchSource(name, false)
+		else -> null
 	}
 
 	fun getEnabledSources(): List<MangaSource> {

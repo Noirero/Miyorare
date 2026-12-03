@@ -134,11 +134,11 @@ class SearchViewModel @Inject constructor(
 
 	private data class RemoteValidity(
 		val policy: SearchCachePolicy,
-		val revision: Long,
+		val sourceTicket: Any,
 		val identity: MihonNovelIdentitySnapshot?,
 	) {
 		fun matches(other: RemoteValidity): Boolean =
-			policy == other.policy && revision == other.revision && identity === other.identity
+			policy == other.policy && sourceTicket === other.sourceTicket && identity === other.identity
 	}
 
 	private data class RemoteOutcome(val validity: RemoteValidity, val result: Result<SearchResults?>)
@@ -153,17 +153,18 @@ class SearchViewModel @Inject constructor(
 		val tsukiRevision: Long?,
 	)
 	// Remote payload validity is independent of presentation, Local membership and source selection.
-	// Provider-wide retirement is conservative where the owning provider only exposes its aggregate revision.
+	// Aggregate revisions still guard publication, but unaffected source tickets retain raw outcomes.
 	private fun VisibilityContext.remoteValidityFor(name: String): RemoteValidity? {
 		val mihon = name.startsWith("MIHON_")
-		val revision = when {
+		when {
 			mihon -> mihonRevision
 			name.startsWith("LN_") -> lnRevision
 			name.startsWith(KotatsuMangaSource.PREFIX) -> kotatsuRevision
 			name.startsWith(TsukiSourceIdentity.PREFIX) -> tsukiRevision
 			else -> null
 		} ?: return null
-		return RemoteValidity(policy, revision, identity.takeIf { mihon })
+		val ticket = sourcesRepository.captureSearchSourceTicket(name) ?: return null
+		return RemoteValidity(policy, ticket, identity.takeIf { mihon })
 	}
 
 	private fun currentMihonRevision(): Long? =
@@ -564,13 +565,10 @@ class SearchViewModel @Inject constructor(
 			if (!reuseRemote) {
 				remoteOutcomes.clear()
 			} else {
-				remoteOutcomes.entries.removeAll { (name, retained) ->
-					retained.validity.policy != context.policy ||
-						context.remoteValidityFor(name)?.let { !retained.validity.matches(it) } == true
-				}
+				remoteOutcomes.entries.removeAll { (_, retained) -> retained.validity.policy != context.policy }
 			}
-			// A Local-only context has no remote revision. Keep the stamps, but require a
-			// fresh matching provider revision before any reuse when remote search resumes.
+			// Check exact source tickets only on the worker, outside the execution-owner lock.
+			// Local-only searches do not initialize providers to validate dormant outcomes.
 			// Retire the render generation before making a new session visible.
 			renderEpochState.value += 1
 			results.value = emptyList()
@@ -709,6 +707,7 @@ class SearchViewModel @Inject constructor(
 		val retained = remoteOutcomes[source.name]?.takeIf {
 			validity != null && it.validity.matches(validity)
 		}
+		if (retained == null) publish(epoch) { remoteOutcomes.remove(source.name) }
 		val outcome = retained?.result ?: runCatchingCancellable {
 			searchHelperFactory.create(source).searchOwned(query, kind, executionOwner, epoch)
 		}.also { fetched ->
