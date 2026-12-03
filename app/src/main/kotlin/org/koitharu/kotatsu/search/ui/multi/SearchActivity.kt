@@ -168,6 +168,12 @@ class SearchActivity :
 			}
 			adapter.setItems(snapshot.items, Runnable {
 				if (viewModel.isRenderEpochCurrent(epoch)) {
+					// Equal-looking rows in a new epoch carry new authorization identities.
+					// DiffUtil may skip their binds; require a fresh holder before the render
+					// guard makes the new epoch actionable (including nested source rows).
+					if (committedRenderEpoch != epoch && adapter.items.any { it is MangaListModel || it is SearchResultsListModel }) {
+						adapter.notifyItemRangeChanged(0, adapter.itemCount)
+					}
 					committedRenderEpoch = epoch
 					viewBinding.recyclerView.invalidate()
 				}

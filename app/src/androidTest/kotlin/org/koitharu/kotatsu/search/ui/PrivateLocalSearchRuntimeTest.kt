@@ -20,14 +20,19 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.work.Configuration
 import androidx.work.WorkManager
+import com.hannesdorfmann.adapterdelegates4.dsl.AdapterDelegateViewBindingViewHolder
 import dagger.hilt.android.testing.HiltAndroidRule
 import dagger.hilt.android.testing.HiltAndroidTest
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -70,6 +75,7 @@ import org.koitharu.kotatsu.history.data.HistoryRepository
 import org.koitharu.kotatsu.list.domain.ListSortOrder
 import org.koitharu.kotatsu.list.domain.MangaListMapper
 import org.koitharu.kotatsu.lnreader.LnPluginManager
+import org.koitharu.kotatsu.lnreader.js.JsHost
 import org.koitharu.kotatsu.local.data.LocalMangaRepository
 import org.koitharu.kotatsu.local.data.index.LocalMangaIndex
 import org.koitharu.kotatsu.local.data.index.LocalMangaIndexEntity
@@ -83,12 +89,14 @@ import org.koitharu.kotatsu.parsers.model.ContentRating
 import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.parsers.model.MangaListFilter
 import org.koitharu.kotatsu.parsers.model.SortOrder
+import org.koitharu.kotatsu.search.domain.SearchExecutionOwner
 import org.koitharu.kotatsu.search.domain.SearchKind
 import org.koitharu.kotatsu.search.domain.SearchResultCache
 import org.koitharu.kotatsu.search.domain.SearchResults
 import org.koitharu.kotatsu.search.domain.SearchSourceMode
 import org.koitharu.kotatsu.search.domain.SearchSourcePreferences
 import org.koitharu.kotatsu.search.domain.SearchV2Helper
+import org.koitharu.kotatsu.search.ui.multi.GlobalSearchProgress
 import org.koitharu.kotatsu.search.ui.multi.SearchActivity
 import org.koitharu.kotatsu.search.ui.multi.SearchResultsListModel
 import org.koitharu.kotatsu.search.ui.multi.SearchViewModel
@@ -121,6 +129,7 @@ class PrivateLocalSearchRuntimeTest {
 	@Inject lateinit var searchPrefs: SearchSourcePreferences
 	@Inject lateinit var searchCache: SearchResultCache
 	@Inject lateinit var lnManager: Provider<LnPluginManager>
+	@Inject lateinit var jsHost: JsHost
 	@Inject lateinit var alternatives: AlternativesUseCase
 	@Inject lateinit var migrationBridge: MigrationGlobalSearchBridge
 	@Inject lateinit var smartLocal: SmartLocalLibrary
@@ -810,6 +819,175 @@ class PrivateLocalSearchRuntimeTest {
 			assertFalse(searchCache.isCurrent(before))
 			assertFalse(searchCache.putIfCurrent(fixture.source, query, SearchKind.SIMPLE, before, 0L, value) { true })
 			assertNull(searchCache.get(fixture.source, query, SearchKind.SIMPLE, searchCache.capturePolicy(), 0L))
+		}
+	}
+
+	@Test fun partialRemoteResumeRestoresBoundRowsBeforePredecessorDrain(): Unit = runBlocking {
+		val manager = lnManager.get()
+		val fastId = query + "fast"
+		val slowId = query + "slow"
+		val previousMode = searchPrefs.globalMode
+		val previousPinnedOnly = settings.isSearchPinnedOnly
+		val previousHasResults = searchPrefs.globalHasResultsOnly
+		val previousHideLibrary = searchPrefs.globalHideLibrary
+		var barrierJob: Job? = null
+		var restorePrevious: org.koitharu.kotatsu.core.ui.util.ReversibleHandle? = null
+		var restoreFixture: org.koitharu.kotatsu.core.ui.util.ReversibleHandle? = null
+		val entered = CompletableDeferred<Unit>()
+		val release = CompletableDeferred<Unit>()
+		val owner = SearchExecutionOwner.globalSearch
+		fun plugin(id: String, slow: Boolean) = """
+			let calls = 0;
+			const gates = [];
+			exports.default = {
+				id: "$id", name: "$id", site: "https://example.invalid", lang: "en", version: "1",
+				searchNovels: async function(q, page) {
+					if (q === "p2-probe") return calls;
+					if (q === "p2-release") {
+						while (gates.length) gates.pop()();
+						return calls;
+					}
+					calls++;
+					${if (slow) "await new Promise(resolve => gates.push(resolve));" else ""}
+					return [{name: q + " $id", path: "/result", cover: ""}];
+				}
+			};
+		""".trimIndent()
+		suspend fun calls(id: String): Int =
+			(jsHost.call(id, "searchNovels", listOf("p2-probe", 1)) as Number).toInt()
+		suspend fun waitForCalls(id: String, expected: Int) = withTimeout(20_000) {
+			while (calls(id) < expected) delay(20)
+		}
+		try {
+			manager.install(fastId, plugin(fastId, false))
+			manager.install(slowId, plugin(slowId, true))
+			val fast = requireNotNull(manager.getById(fastId))
+			val slow = requireNotNull(manager.getById(slowId))
+			sources.ensureExternalSourcesReady()
+			restorePrevious = sources.setIsPinned(sources.getPinnedSources(), false)
+			restoreFixture = sources.setIsPinned(listOf(fast, slow), true)
+			settings.isSearchLocalOnly = false
+			settings.isSearchPinnedOnly = true
+			searchPrefs.globalMode = SearchSourceMode.PINNED_ONLY
+			searchPrefs.globalHasResultsOnly = true
+			searchPrefs.globalHideLibrary = false
+			val intent = Intent(context, SearchActivity::class.java)
+				.putExtra(AppRouter.KEY_QUERY, query)
+				.putExtra(AppRouter.KEY_KIND, SearchKind.SIMPLE)
+				.putExtra(AppRouter.KEY_CATALOG_NOVEL_SCOPE, true)
+			val initialStart = System.nanoTime()
+			ActivityScenario.launch<SearchActivity>(intent).use { scenario ->
+				lateinit var vm: SearchViewModel
+				scenario.onActivity { vm = ViewModelProvider(it)[SearchViewModel::class.java] }
+				data class BoundRow(val epoch: Long, val model: MangaListModel)
+				// Use actual current holders, not only the submitted adapter list. A structurally
+				// equal new epoch can otherwise leave a holder bound to an obsolete action target.
+				suspend fun awaitBoundRow(after: Long? = null): BoundRow = withTimeout(20_000) {
+					var found: BoundRow? = null
+					while (found == null) {
+						scenario.onActivity { activity ->
+							val recycler = activity.findViewById<RecyclerView>(R.id.recyclerView)
+							val adapter = recycler.adapter as SearchAdapter
+							val epoch = vm.renderEpochFor(adapter.items) ?: return@onActivity
+							if (epoch == after || !recycler.isShown || recycler.hasPendingAdapterUpdates()) return@onActivity
+							val position = adapter.items.indexOfFirst {
+								it is SearchResultsListModel && it.source.name == fast.name && !it.isLoading && it.list.isNotEmpty()
+							}
+							if (position < 0) return@onActivity
+							val group = adapter.items[position] as SearchResultsListModel
+							val holder = recycler.findViewHolderForAdapterPosition(position)
+							if (holder == null) {
+								recycler.scrollToPosition(position)
+								return@onActivity
+							}
+							val groupHolder = holder as? AdapterDelegateViewBindingViewHolder<*, *> ?: return@onActivity
+							if (groupHolder.item !== group || !holder.itemView.isShown) return@onActivity
+							val nested = holder.itemView.findViewById<RecyclerView>(R.id.recyclerView)
+							val card = nested.findViewHolderForAdapterPosition(0) as? AdapterDelegateViewBindingViewHolder<*, *> ?: return@onActivity
+							val row = group.list.single()
+							if (card.item === row && card.itemView.isShown && !nested.hasPendingAdapterUpdates()) {
+								found = BoundRow(epoch, row)
+							}
+						}
+						if (found == null) delay(20)
+					}
+					checkNotNull(found)
+				}
+				try {
+					val initial = awaitBoundRow()
+					val initialNanos = System.nanoTime() - initialStart
+					waitForCalls(slowId, 1)
+					assertEquals(1, calls(fastId))
+					assertEquals(1, calls(slowId))
+					// Exercise the real SearchActivity pause/resume callbacks without depending on
+					// a remote Details page or network. The slow source is still unfinished.
+					scenario.moveToState(Lifecycle.State.STARTED)
+					assertFalse(vm.isRenderEpochCurrent(initial.epoch))
+					// Release the retired JS Promise. The independently controlled owner barrier
+					// models a child that has not drained, without overlapping two JS calls.
+					jsHost.call(slowId, "searchNovels", listOf("p2-release", 1))
+					val token = owner.begin {}
+					val blocked = launch(Dispatchers.Default, start = CoroutineStart.LAZY) {
+						owner.run(token) {
+							withContext(NonCancellable) {
+								entered.complete(Unit)
+								release.await()
+							}
+						}
+					}
+					barrierJob = blocked
+					owner.attach(token, blocked)
+					blocked.start()
+					withTimeout(20_000) { entered.await() }
+					val resumeStart = System.nanoTime()
+					scenario.moveToState(Lifecycle.State.RESUMED)
+					val restored = awaitBoundRow(initial.epoch)
+					val resumeNanos = System.nanoTime() - resumeStart
+					assertFalse("Predecessor must still hold the execution barrier", blocked.isCompleted)
+					assertEquals(initial.model.id, restored.model.id)
+					assertNotSame("Resume must reproject metadata, not relabel the old row", initial.model, restored.model)
+					assertTrue(vm.authorizeActionItems(listOf(initial.model)).isEmpty())
+					assertSame(restored.model, vm.authorizeActionItems(listOf(restored.model)).single())
+					var dispatched = false
+					withContext(Dispatchers.Main) {
+						vm.dispatchCurrentItems(listOf(restored.model)) { dispatched = true }
+					}
+					assertTrue("Current bound row must remain actionable", dispatched)
+					assertEquals(1, calls(fastId))
+					assertEquals("Unfinished parser must not start before drain", 1, calls(slowId))
+					assertEquals(GlobalSearchProgress(1, 2), vm.searchProgress.value)
+					Log.i("PrivateLocalSearch", "partial remote first/resume bound nanos: initial=$initialNanos resume=$resumeNanos; retained=1 pending=1")
+					release.complete(Unit)
+					withTimeout(20_000) { blocked.join() }
+					waitForCalls(slowId, 2)
+					jsHost.call(slowId, "searchNovels", listOf("p2-release", 1))
+					withTimeout(20_000) {
+						vm.renderSnapshots.first { snapshot ->
+							vm.renderEpochFor(snapshot.items) == snapshot.epoch &&
+								snapshot.items.filterIsInstance<SearchResultsListModel>()
+									.filter { !it.isLoading && it.list.isNotEmpty() }.map { it.source.name }.containsAll(listOf(fast.name, slow.name))
+						}
+					}
+					assertEquals("Completed source must not be searched again", 1, calls(fastId))
+					assertEquals("Only interrupted source resumes", 2, calls(slowId))
+				} finally {
+					release.complete(Unit)
+					barrierJob?.cancelAndJoin()
+				}
+			}
+		} finally {
+			release.complete(Unit)
+			barrierJob?.cancelAndJoin()
+			if (manager.isInstalled(slowId)) jsHost.call(slowId, "searchNovels", listOf("p2-release", 1))
+			settings.isSearchLocalOnly = true
+			settings.isSearchPinnedOnly = previousPinnedOnly
+			searchPrefs.globalMode = previousMode
+			searchPrefs.globalHasResultsOnly = previousHasResults
+			searchPrefs.globalHideLibrary = previousHideLibrary
+			restoreFixture?.reverse()
+			restorePrevious?.reverse()
+			if (manager.isInstalled(slowId)) manager.uninstall(slowId)
+			if (manager.isInstalled(fastId)) manager.uninstall(fastId)
 		}
 	}
 

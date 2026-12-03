@@ -10,6 +10,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -187,6 +189,7 @@ class SearchViewModel @Inject constructor(
 	private val renderEpochState = MutableStateFlow(0L)
 	@Volatile private var searchActive = true
 	private var refreshOnResume = false
+	@Volatile private var restoringRemoteOnResume = false
 
 	private fun hasCurrentVisibility(): Boolean =
 		searchActive && executionToken?.let(executionOwner::isCurrent) == true && hasCurrentDependencies()
@@ -241,12 +244,17 @@ class SearchViewModel @Inject constructor(
 	}
 
 	internal fun isRenderEpochCurrent(epoch: Long): Boolean =
-		renderEpochState.value == epoch && hasCurrentVisibility()
+		!restoringRemoteOnResume && renderEpochState.value == epoch && hasCurrentVisibility()
 
 	internal fun renderEpochFor(items: List<ListModel>): Long? {
 		val epoch = renderEpochState.value
 		if (!isRenderEpochCurrent(epoch)) return null
 		val current = results.value
+		// Combining results and epochs can briefly produce a reset-only snapshot after
+		// a valid row has been restored. Do not commit that loading flash on return.
+		if (!isLocalMore && current.any { it.list.isNotEmpty() } && items.none {
+			it is MangaListModel || (it is SearchResultsListModel && it.list.isNotEmpty())
+		}) return null
 		// The derived StateFlow can still hold a previous generation while combining flows.
 		// Do not relabel those rows with the current generation.
 		val liveRows = IdentityHashMap<ListModel, Boolean>()
@@ -271,7 +279,7 @@ class SearchViewModel @Inject constructor(
 		if (!wasActive || refreshOnResume || !hasCurrentVisibility()) {
 			// Retain valid terminal remote outcomes (including empty/error), but never old
 			// authorization/ownership metadata. Only unfinished sources issue requests again.
-			doSearch(reuseRemote = true, claimOwnership = true)
+			doSearch(reuseRemote = true, claimOwnership = true, resume = !wasActive)
 		}
 	}
 
@@ -554,7 +562,7 @@ class SearchViewModel @Inject constructor(
 	}
 
 	@MainThread
-	private fun doSearch(reuseRemote: Boolean = false, claimOwnership: Boolean = false) {
+	private fun doSearch(reuseRemote: Boolean = false, claimOwnership: Boolean = false, resume: Boolean = false) {
 		if (!searchActive) {
 			refreshOnResume = true
 			if (!reuseRemote) remoteOutcomes.clear()
@@ -562,6 +570,10 @@ class SearchViewModel @Inject constructor(
 		}
 		val context = captureVisibility()
 		val mayExecute = searchActive && context.isolation.mutations == 0 && context.policy.mutations == 0
+		// Ordinary Details/rotation return: the provider/policy context is unchanged, but
+		// derived metadata still needs a fresh projection. This is not a remote execution.
+		val restoreBeforeDrain = resume && reuseRemote && mayExecute && !localOnly.value &&
+			remoteOutcomes.isNotEmpty() && context == visibilityContext && context.identity === visibilityContext.identity
 		val reset = {
 			if (!reuseRemote) {
 				remoteOutcomes.clear()
@@ -570,6 +582,9 @@ class SearchViewModel @Inject constructor(
 			}
 			// Check exact source tickets only on the worker, outside the execution-owner lock.
 			// Local-only searches do not initialize providers to validate dormant outcomes.
+			// Keep the adapter concealed until the retained payload has been freshly projected.
+			// Never relabel the old Local/Private metadata with the new render generation.
+			restoringRemoteOnResume = restoreBeforeDrain
 			// Retire the render generation before making a new session visible.
 			renderEpochState.value += 1
 			results.value = emptyList()
@@ -592,7 +607,14 @@ class SearchViewModel @Inject constructor(
 		if (!mayExecute) return
 		searchJob = launchJob(Dispatchers.Default + SkipErrors) {
 			try {
+				// Rebuild only already-terminal remote outcomes before waiting for cancelled
+				// children to drain. No parser request or cache write occurs in this phase.
+				val resumed = if (restoreBeforeDrain) {
+					val plan = prepareRemotePlan(epoch)
+					plan to restoreRemoteResults(epoch, context, plan)
+				} else null
 				executionOwner.run(epoch) {
+					if (resumed != null && !hasCurrentDependencies()) return@run
 					if (isLocalMore) {
 						upsertResult(epoch, searchLocalMore())
 						return@run
@@ -609,60 +631,37 @@ class SearchViewModel @Inject constructor(
 						return@run
 					}
 
-					// Extension discovery is also independent from local DB/storage search. Starting it now removes
-					// the old serial startup bubble while retaining the exact same result sets and visibility rules.
-					val externalReady = async { sourcesRepository.ensureExternalSourcesReady() }
-					externalReady.await()
-					val allSources = sourcesRepository.getEnabledSources()
-						.filter { it.isNovelContentSource == isNovelScope }
-					refreshAvailableLanguages(epoch, allSources)
-					val pinned = sourcesRepository.getPinnedSources().toSet()
-					val preferred = preferredLanguagesState.value
-					val popularOrder = historyRepository.getPopularSources(POPULAR_SOURCE_LIMIT)
-						.withIndex().associate { (index, source) -> source to index }
-					val libraryIds = if (hideLibraryState.value) {
-						favouritesRepository.getAllManga().mapTo(HashSet()) { it.id }
-					} else {
-						emptySet()
-					}
-
-					val scopedSources = when (sourceModeState.value) {
-						SearchSourceMode.PINNED_ONLY -> allSources.filter { it in pinned }
-						SearchSourceMode.PREFERRED_LANGUAGES -> allSources.filter {
-							it in pinned || it.matchesPreferredLanguage(preferred)
-						}
-						SearchSourceMode.ALL_SOURCES -> allSources
-					}.sortedWith(
-						compareBy<MangaSource>(
-							{ if (it in pinned) 0 else 1 },
-							{ if (it.matchesPreferredLanguage(preferred)) 0 else 1 },
-							{ popularOrder[it] ?: Int.MAX_VALUE },
-						),
-					)
-
-					publish(epoch) { progressState.value = GlobalSearchProgress(0, scopedSources.size) }
-					for ((index, source) in scopedSources.withIndex()) {
-						upsertResult(epoch,
-							SearchResultsListModel(
-								titleResId = 0,
-								source = source,
-								listFilter = null,
-								sortOrder = null,
-								list = emptyList(),
-								error = null,
-								isLoading = true,
-								rank = sourceRank(source, index, pinned, preferred, popularOrder, null),
-							),
+					// Local queries still start before cold external discovery. A resumed plan
+					// already projected its valid terminal sources outside the remote drain barrier.
+					val plan = resumed?.first ?: prepareRemotePlan(epoch)
+					val restored = resumed?.second.orEmpty()
+					val pending = plan.scopedSources.withIndex().filterNot { it.index in restored }
+					val placeholders = pending.map { (index, source) ->
+						SearchResultsListModel(
+							titleResId = 0,
+							source = source,
+							listFilter = null,
+							sortOrder = null,
+							list = emptyList(),
+							error = null,
+							isLoading = true,
+							rank = sourceRank(source, index, plan.pinned, plan.preferred, plan.popularOrder, null),
 						)
+					}
+					publish(epoch) {
+						progressState.value = GlobalSearchProgress(restored.size, plan.scopedSources.size)
+						// Publish the placeholder batch once instead of acquiring every revision
+						// lock and copying the growing list for each source before starting requests.
+						mergeResults(placeholders)
 					}
 
 					val semaphore = Semaphore(MAX_PARALLELISM)
-					val sourceJobs = scopedSources.mapIndexed { index, source ->
+					val sourceJobs = pending.map { (index, source) ->
 						launch {
 							try {
 								semaphore.withPermit {
 									upsertResult(epoch,
-										searchSource(epoch, source, index, pinned, preferred, popularOrder, libraryIds),
+										searchSource(epoch, context, source, index, plan.pinned, plan.preferred, plan.popularOrder, plan.libraryIds),
 									)
 								}
 							} finally {
@@ -684,7 +683,10 @@ class SearchViewModel @Inject constructor(
 					errorEvent.call(error)
 				}
 			} finally {
-				publish(epoch) { loadingCounter.value = 0 }
+				publish(epoch) {
+					finishRemoteRestore()
+					loadingCounter.value = 0
+				}
 			}
 		}
 		searchJob?.let { executionOwner.attach(epoch, it) }
@@ -695,8 +697,82 @@ class SearchViewModel @Inject constructor(
 		super.onCleared()
 	}
 
+	private data class RemotePlan(
+		val scopedSources: List<MangaSource>,
+		val pinned: Set<MangaSource>,
+		val preferred: Set<String>,
+		val popularOrder: Map<MangaSource, Int>,
+		val libraryIds: Set<Long>,
+	)
+
+	private suspend fun prepareRemotePlan(epoch: Long): RemotePlan {
+		sourcesRepository.ensureExternalSourcesReady()
+		val allSources = sourcesRepository.getEnabledSources()
+			.filter { it.isNovelContentSource == isNovelScope }
+		refreshAvailableLanguages(epoch, allSources)
+		val pinned = sourcesRepository.getPinnedSources().toSet()
+		val preferred = preferredLanguagesState.value
+		val popularOrder = historyRepository.getPopularSources(POPULAR_SOURCE_LIMIT)
+			.withIndex().associate { (index, source) -> source to index }
+		val libraryIds = if (hideLibraryState.value) {
+			favouritesRepository.getAllManga().mapTo(HashSet()) { it.id }
+		} else {
+			emptySet()
+		}
+
+		val scopedSources = when (sourceModeState.value) {
+			SearchSourceMode.PINNED_ONLY -> allSources.filter { it in pinned }
+			SearchSourceMode.PREFERRED_LANGUAGES -> allSources.filter {
+				it in pinned || it.matchesPreferredLanguage(preferred)
+			}
+			SearchSourceMode.ALL_SOURCES -> allSources
+		}.sortedWith(
+			compareBy<MangaSource>(
+				{ if (it in pinned) 0 else 1 },
+				{ if (it.matchesPreferredLanguage(preferred)) 0 else 1 },
+				{ popularOrder[it] ?: Int.MAX_VALUE },
+			),
+		)
+
+		return RemotePlan(scopedSources, pinned, preferred, popularOrder, libraryIds)
+	}
+
+	private suspend fun restoreRemoteResults(epoch: Long, context: VisibilityContext, plan: RemotePlan): Set<Int> = coroutineScope {
+		val semaphore = Semaphore(MAX_PARALLELISM)
+		publish(epoch) { progressState.value = GlobalSearchProgress(0, plan.scopedSources.size) }
+		val restored = plan.scopedSources.mapIndexedNotNull { index, source ->
+			val retained = remoteOutcomes[source.name] ?: return@mapIndexedNotNull null
+			val validity = context.remoteValidityFor(source.name) ?: return@mapIndexedNotNull null
+			if (!retained.validity.matches(validity)) return@mapIndexedNotNull null
+			async {
+				semaphore.withPermit {
+					val group = projectRemoteOutcome(retained.result, source, index, plan.pinned, plan.preferred, plan.popularOrder, plan.libraryIds)
+					publish(epoch) {
+						mergeResults(listOf(group))
+						progressState.update { it.copy(completed = it.completed + 1) }
+						// Do not wait for every retained source's metadata before restoring a usable row.
+						if (group.list.isNotEmpty()) finishRemoteRestore()
+					}
+					index
+				}
+			}
+		}.awaitAll()
+		publish(epoch) { finishRemoteRestore() }
+		restored.toHashSet()
+	}
+
+	// Called under the publication guard. Force a new render snapshot even if all retained
+	// results are empty or no longer eligible. The old adapter epoch remains rejected.
+	private fun finishRemoteRestore() {
+		if (restoringRemoteOnResume) {
+			restoringRemoteOnResume = false
+			renderEpochState.value += 1
+		}
+	}
+
 	private suspend fun searchSource(
 		epoch: Long,
+		context: VisibilityContext,
 		source: MangaSource,
 		index: Int,
 		pinned: Set<MangaSource>,
@@ -704,7 +780,7 @@ class SearchViewModel @Inject constructor(
 		popularOrder: Map<MangaSource, Int>,
 		libraryIds: Set<Long>,
 	): SearchResultsListModel {
-		val validity = visibilityContext.remoteValidityFor(source.name)
+		val validity = context.remoteValidityFor(source.name)
 		val retained = remoteOutcomes[source.name]?.takeIf {
 			validity != null && it.validity.matches(validity)
 		}
@@ -717,41 +793,51 @@ class SearchViewModel @Inject constructor(
 				publish(epoch) { remoteOutcomes[source.name] = RemoteOutcome(validity, fetched) }
 			}
 		}
-		return outcome.fold(
-			onSuccess = { result ->
-				val uniqueManga = result?.manga
-					?.asSequence()
-					?.distinctBy { it.dedupeKey() }
-					?.filterNot { it.id in libraryIds }
-					?.toList()
-					.orEmpty()
-				val list = mangaListMapper.toNormalSearchGridModels(manga = uniqueManga)
-				SearchResultsListModel(
-					titleResId = 0,
-					source = source,
-					list = list,
-					error = null,
-					listFilter = result?.takeIf { it.manga.isNotEmpty() }?.listFilter,
-					sortOrder = result?.takeIf { it.manga.isNotEmpty() }?.sortOrder,
-					isLoading = false,
-					rank = sourceRank(source, index, pinned, preferred, popularOrder, uniqueManga.firstOrNull()),
-				)
-			},
-			onFailure = { error ->
-				error.printStackTraceDebug()
-				SearchResultsListModel(
-					titleResId = 0,
-					source = source,
-					listFilter = null,
-					sortOrder = null,
-					list = emptyList(),
-					error = error,
-					isLoading = false,
-					rank = sourceRank(source, index, pinned, preferred, popularOrder, null),
-				)
-			},
-		)
+		return projectRemoteOutcome(outcome, source, index, pinned, preferred, popularOrder, libraryIds)
 	}
+
+	private suspend fun projectRemoteOutcome(
+		outcome: Result<SearchResults?>,
+		source: MangaSource,
+		index: Int,
+		pinned: Set<MangaSource>,
+		preferred: Set<String>,
+		popularOrder: Map<MangaSource, Int>,
+		libraryIds: Set<Long>,
+	): SearchResultsListModel = outcome.fold(
+		onSuccess = { result ->
+			val uniqueManga = result?.manga
+				?.asSequence()
+				?.distinctBy { it.dedupeKey() }
+				?.filterNot { it.id in libraryIds }
+				?.toList()
+				.orEmpty()
+			val list = mangaListMapper.toNormalSearchGridModels(manga = uniqueManga)
+			SearchResultsListModel(
+				titleResId = 0,
+				source = source,
+				list = list,
+				error = null,
+				listFilter = result?.takeIf { it.manga.isNotEmpty() }?.listFilter,
+				sortOrder = result?.takeIf { it.manga.isNotEmpty() }?.sortOrder,
+				isLoading = false,
+				rank = sourceRank(source, index, pinned, preferred, popularOrder, uniqueManga.firstOrNull()),
+			)
+		},
+		onFailure = { error ->
+			error.printStackTraceDebug()
+			SearchResultsListModel(
+				titleResId = 0,
+				source = source,
+				listFilter = null,
+				sortOrder = null,
+				list = emptyList(),
+				error = error,
+				isLoading = false,
+				rank = sourceRank(source, index, pinned, preferred, popularOrder, null),
+			)
+		},
+	)
 
 	private suspend fun searchHistory(): SearchResultsListModel? = runCatchingCancellable {
 		historyRepository.search(query, kind, Int.MAX_VALUE)
@@ -885,10 +971,18 @@ class SearchViewModel @Inject constructor(
 
 	private fun upsertResult(epoch: Long, item: SearchResultsListModel?) {
 		if (item == null) return
-		publish(epoch) {
-			results.update { current ->
-				val index = current.indexOfFirst { it.source == item.source && it.titleResId == item.titleResId }
-				if (index == -1) current + item else current.toMutableList().also { it[index] = item }
+		publish(epoch) { mergeResults(listOf(item)) }
+	}
+
+	// Only called within a guarded publication. Preserve the existing source/title identity.
+	private fun mergeResults(items: List<SearchResultsListModel>) {
+		if (items.isEmpty()) return
+		results.update { current ->
+			current.toMutableList().also { next ->
+				for (item in items) {
+					val index = next.indexOfFirst { it.source == item.source && it.titleResId == item.titleResId }
+					if (index == -1) next.add(item) else next[index] = item
+				}
 			}
 		}
 	}
