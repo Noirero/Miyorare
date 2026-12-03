@@ -4,12 +4,16 @@ import android.content.Context;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /** Dedicated runtime-pack fixture loaded from a separately installed APK by DexClassLoader. */
 public final class KotatsuRuntimeEntrypoint {
     private final Context context;
     private final AtomicInteger policySearchCalls = new AtomicInteger();
+    private final CountDownLatch searchEntered = new CountDownLatch(1);
+    private final CountDownLatch releaseSearch = new CountDownLatch(1);
 
     public KotatsuRuntimeEntrypoint(Context context) {
         this.context = context;
@@ -51,13 +55,25 @@ public final class KotatsuRuntimeEntrypoint {
         return "[{\"key\":\"FIXTURE\",\"title\":\"Runtime Fixture\",\"locale\":\"en\",\"contentType\":\"" + type + "\",\"broken\":false}]";
     }
 
-    public String getListJson(String source, int offset, String order, String filterJson) throws JSONException {
+    public String getListJson(String source, int offset, String order, String filterJson) throws JSONException, InterruptedException {
         String query = new JSONObject(filterJson).optString("query", "");
         if (offset != 0 || !query.startsWith("p2policy-")) return "[]";
         if (query.equals("p2policy-probe")) {
             return new JSONArray().put(policyItem(820150L, "calls " + policySearchCalls.get(), "SAFE")).toString();
         }
+        if (query.equals("p2policy-await")) {
+            if (!searchEntered.await(15, TimeUnit.SECONDS)) throw new IllegalStateException("Fixture producer did not enter");
+            return "[]";
+        }
+        if (query.equals("p2policy-release")) {
+            releaseSearch.countDown();
+            return "[]";
+        }
         int count = policySearchCalls.incrementAndGet();
+        if (query.startsWith("p2policy-hold-")) {
+            searchEntered.countDown();
+            if (!releaseSearch.await(15, TimeUnit.SECONDS)) throw new IllegalStateException("Fixture producer was not released");
+        }
         return new JSONArray()
                 .put(policyItem(820151L, query + " safe " + count, "SAFE"))
                 .put(policyItem(820152L, query + " adult " + count, "ADULT")).toString();

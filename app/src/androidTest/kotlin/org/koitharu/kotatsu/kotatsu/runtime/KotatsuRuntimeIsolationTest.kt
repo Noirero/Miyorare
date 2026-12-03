@@ -4,14 +4,23 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import dagger.hilt.android.testing.HiltAndroidRule
 import dagger.hilt.android.testing.HiltAndroidTest
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Rule
 import org.koitharu.kotatsu.core.model.isNsfw
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.parsers.model.ContentRating
+import org.koitharu.kotatsu.search.domain.SearchExecutionOwner
 import org.koitharu.kotatsu.search.domain.SearchKind
+import org.koitharu.kotatsu.search.domain.SearchResultCache
+import org.koitharu.kotatsu.search.domain.SearchResults
 import org.koitharu.kotatsu.search.domain.SearchV2Helper
 import javax.inject.Inject
 import org.junit.After
@@ -26,6 +35,7 @@ import org.junit.runner.RunWith
 import java.io.File
 import java.io.FileInputStream
 import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicBoolean
 
 @HiltAndroidTest
 @RunWith(AndroidJUnit4::class)
@@ -34,6 +44,7 @@ class KotatsuRuntimeIsolationTest {
 	@Inject lateinit var searchHelper: SearchV2Helper.Factory
 	@Inject lateinit var owningManager: KotatsuRuntimeManager
 	@Inject lateinit var settings: AppSettings
+	@Inject lateinit var cache: SearchResultCache
 
 	private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
 	private val targetContext get() = instrumentation.targetContext
@@ -221,6 +232,89 @@ class KotatsuRuntimeIsolationTest {
 			if (owningManager.getAvailableSources().any { it.sourceKey == "FIXTURE" }) {
 				owningManager.setSourceEnabled("FIXTURE", false)
 			}
+		}
+	}
+
+	@Test
+	fun blockedActualParserCannotPublishAcrossReplacementPolicyAbaAndOwnerRetirement(): Unit = runBlocking {
+		hiltRule.inject()
+		val fixturePrefs = targetContext.getSharedPreferences("p2_runtime_fixture", android.content.Context.MODE_PRIVATE)
+		val previousPolicy = settings.isNsfwContentDisabled
+		val apk = runtimeFixture()
+		val query = "p2policy-hold-" + System.nanoTime()
+		val owner = SearchExecutionOwner()
+		fun signal(session: KotatsuRuntimeManager.Session, command: String) {
+			session.getList("FIXTURE", 0, "POPULARITY", JSONObject().put("query", "p2policy-$command").toString())
+		}
+		try {
+			check(fixturePrefs.edit().putBoolean("hentai", false).commit())
+			settings.isNsfwContentDisabled = false
+			owningManager.install(apk, fixtureManifest(apk))
+			val source = owningManager.getAvailableSources().single()
+			owningManager.setSourceEnabled(source.sourceKey, true)
+			val helper = searchHelper.create(source)
+			val oldRuntime = owningManager.runtime()
+			val oldTicket = requireNotNull(owningManager.captureSearchSource(source.sourceKey))
+			val policy = cache.capturePolicy()
+			val token = owner.begin {}
+			val obsoleteReturned = AtomicBoolean(false)
+			val oldJob = launch(Dispatchers.Default) {
+				owner.run(token) {
+					if (helper.searchOwned(query, SearchKind.SIMPLE, owner, token) != null) obsoleteReturned.set(true)
+				}
+			}
+			owner.attach(token, oldJob)
+			try {
+				// The fixture blocks the actual runtime invocation until explicitly released.
+				withContext(Dispatchers.IO) { signal(oldRuntime, "await") }
+				settings.isNsfwContentDisabled = true
+				settings.isNsfwContentDisabled = false
+				owningManager.install(apk, fixtureManifest(apk))
+				val freshRuntime = owningManager.runtime()
+				val freshTicket = requireNotNull(owningManager.captureSearchSource(source.sourceKey))
+				assertFalse(cache.isCurrent(policy))
+				assertFalse(owningManager.isSearchSourceCurrent(oldTicket))
+				assertTrue(cache.get(source, query, SearchKind.SIMPLE, cache.capturePolicy(), freshTicket.generation) == null)
+				val successor = requireNotNull(owner.restart(token) {})
+				val successorEntered = AtomicBoolean(false)
+				val fresh = async(start = CoroutineStart.UNDISPATCHED) {
+					var value: SearchResults? = null
+					owner.run(successor) {
+						successorEntered.set(true)
+						value = helper.searchOwned(query, SearchKind.SIMPLE, owner, successor)
+					}
+					value
+				}
+				owner.attach(successor, fresh)
+				try {
+					// UNDISPATCHED enters run() up to its first suspension, so this proves
+					// the successor cannot pass the old actual parser's drain barrier.
+					assertFalse(successorEntered.get())
+					withContext(Dispatchers.IO) {
+						signal(freshRuntime, "release")
+						signal(oldRuntime, "release")
+					}
+					withTimeout(20_000) { oldJob.join() }
+					val result = requireNotNull(withTimeout(20_000) { fresh.await() })
+					assertTrue(oldJob.isCancelled)
+					assertFalse(obsoleteReturned.get())
+					assertTrue(successorEntered.get())
+					assertEquals(setOf(ContentRating.SAFE, ContentRating.ADULT), result.manga.mapNotNull { it.contentRating }.toSet())
+					assertEquals(result, cache.get(source, query, SearchKind.SIMPLE, cache.capturePolicy(), freshTicket.generation))
+					assertFalse(owner.publish(token) { error("Obsolete owner published") })
+				} finally {
+					withContext(Dispatchers.IO) { signal(freshRuntime, "release") }
+					owner.retire(successor)
+				}
+			} finally {
+				withContext(Dispatchers.IO) { signal(oldRuntime, "release") }
+				owner.retire(token)
+				oldJob.join()
+			}
+		} finally {
+			settings.isNsfwContentDisabled = previousPolicy
+			fixturePrefs.edit().clear().commit()
+			if (owningManager.getAvailableSources().any { it.sourceKey == "FIXTURE" }) owningManager.setSourceEnabled("FIXTURE", false)
 		}
 	}
 
