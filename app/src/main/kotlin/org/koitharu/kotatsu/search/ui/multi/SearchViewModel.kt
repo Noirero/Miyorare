@@ -56,6 +56,7 @@ import org.koitharu.kotatsu.search.domain.LANGUAGE_LOCAL
 import org.koitharu.kotatsu.search.domain.SearchExecutionOwner
 import org.koitharu.kotatsu.search.domain.SearchCachePolicy
 import org.koitharu.kotatsu.search.domain.SearchResultCache
+import org.koitharu.kotatsu.search.domain.SearchResults
 import org.koitharu.kotatsu.search.domain.SearchKind
 import org.koitharu.kotatsu.search.domain.SearchSourceMode
 import org.koitharu.kotatsu.search.domain.SearchSourcePreferences
@@ -64,6 +65,7 @@ import org.koitharu.kotatsu.search.domain.matchesPreferredLanguage
 import org.koitharu.kotatsu.search.domain.parseSearchQuery
 import org.koitharu.kotatsu.search.domain.searchLanguageCode
 import java.util.IdentityHashMap
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 
 private const val MAX_PARALLELISM = 5
@@ -114,7 +116,10 @@ class SearchViewModel @Inject constructor(
 	val searchProgress: StateFlow<GlobalSearchProgress> = progressState
 
 	private var searchJob: Job? = null
-	private val executionOwner = SearchExecutionOwner()
+	private val executionOwner = SearchExecutionOwner.globalSearch
+	@Volatile private var executionToken: Long? = null
+	// Only raw terminal outcomes are retained. Rebuild all Local and derived metadata on resume.
+	private val remoteOutcomes = ConcurrentHashMap<String, Result<SearchResults?>>()
 
 	private data class VisibilityContext(
 		val policy: SearchCachePolicy,
@@ -141,10 +146,13 @@ class SearchViewModel @Inject constructor(
 	)
 	@Volatile private var visibilityContext = captureVisibility()
 	private val renderEpochState = MutableStateFlow(0L)
-	private var searchActive = true
+	@Volatile private var searchActive = true
 	private var refreshOnResume = false
 
-	private fun hasCurrentVisibility(): Boolean {
+	private fun hasCurrentVisibility(): Boolean =
+		searchActive && executionToken?.let(executionOwner::isCurrent) == true && hasCurrentDependencies()
+
+	private fun hasCurrentDependencies(): Boolean {
 		val context = visibilityContext
 		return context.isolation.mutations == 0 &&
 			context.isolation == PrivateFavouritesIsolation.searchRevision.value &&
@@ -162,7 +170,7 @@ class SearchViewModel @Inject constructor(
 		val guarded = {
 			searchCache.publishIfCurrent(context.policy) {
 				PrivateFavouritesIsolation.publishIfCurrent(context.isolation) {
-					if (visibilityContext == context) {
+					if (searchActive && visibilityContext == context) {
 						block()
 						published = true
 					}
@@ -211,21 +219,43 @@ class SearchViewModel @Inject constructor(
 
 	@MainThread
 	internal fun setSearchActive(active: Boolean) {
+		val wasActive = searchActive
 		searchActive = active
-		if (active && (refreshOnResume || !hasCurrentVisibility())) doSearch()
+		if (!active) {
+			retireExecution()
+			renderEpochState.value += 1
+			return
+		}
+		if (!wasActive || refreshOnResume || !hasCurrentVisibility()) {
+			// Retain valid terminal remote outcomes (including empty/error), but never old
+			// authorization/ownership metadata. Only unfinished sources issue requests again.
+			doSearch(reuseRemote = hasCurrentDependencies())
+		}
+	}
+
+	private fun retireExecution() {
+		executionToken?.let(executionOwner::retire)
+		executionToken = null
+		searchJob?.cancel()
 	}
 
 	@MainThread
 	internal fun dispatchCurrentItems(items: Collection<MangaListModel>, action: () -> Unit) {
-		publishVisibility {
-			if (items.isNotEmpty() && items.all(::isCurrentActionItem)) action()
+		val token = executionToken ?: return
+		executionOwner.publish(token) {
+			publishVisibility {
+				if (items.isNotEmpty() && items.all(::isCurrentActionItem)) action()
+			}
 		}
 	}
 
 	@MainThread
 	internal fun dispatchCurrentGroup(group: SearchResultsListModel, action: () -> Unit) {
-		publishVisibility {
-			if (isCurrentActionGroup(group)) action()
+		val token = executionToken ?: return
+		executionOwner.publish(token) {
+			publishVisibility {
+				if (isCurrentActionGroup(group)) action()
+			}
 		}
 	}
 
@@ -292,12 +322,19 @@ class SearchViewModel @Inject constructor(
 			combine(combine(searchCache.policies, PrivateFavouritesIsolation.searchRevision) { _, _ -> Unit }, sourcesRepository.mihonSearchRevision, sourcesRepository.lnSearchRevision, sourcesRepository.kotatsuSearchRevision, sourcesRepository.tsukiSearchRevision) { _, _, _, _, _ ->
 				Unit
 			}.collect {
-				if (captureVisibility() != visibilityContext) doSearch()
+				if (captureVisibility() != visibilityContext) {
+					// A superseded ViewModel cannot reclaim execution on a dependency event.
+					val token = executionToken
+					if (token != null && !executionOwner.isCurrent(token)) {
+						refreshOnResume = true
+					} else doSearch()
+				}
 			}
 		}
 	}
 
 	fun getItems(ids: LongSet): Set<Manga> {
+		if (!hasCurrentVisibility()) return emptySet()
 		val snapshot = results.value
 		val result = ArraySet<Manga>(ids.size)
 		snapshot.forEach { group ->
@@ -453,10 +490,11 @@ class SearchViewModel @Inject constructor(
 	}
 
 	@MainThread
-	private fun doSearch() {
+	private fun doSearch(reuseRemote: Boolean = false) {
 		val context = captureVisibility()
 		val mayExecute = searchActive && context.isolation.mutations == 0
-		val epoch = executionOwner.begin {
+		val reset = {
+			if (!reuseRemote || context != visibilityContext) remoteOutcomes.clear()
 			// Retire the render generation before making a new session visible.
 			renderEpochState.value += 1
 			results.value = emptyList()
@@ -466,9 +504,15 @@ class SearchViewModel @Inject constructor(
 			visibilityContext = context
 			loadingCounter.value = if (mayExecute) 1 else 0
 		}
-		searchJob?.cancel()
 		refreshOnResume = !mayExecute
-		if (!mayExecute) return
+		if (!mayExecute) {
+			retireExecution()
+			reset()
+			return
+		}
+		val epoch = executionOwner.begin(reset)
+		executionToken = epoch
+		searchJob?.cancel()
 		searchJob = launchJob(Dispatchers.Default + SkipErrors) {
 			try {
 				executionOwner.run(epoch) {
@@ -562,11 +606,11 @@ class SearchViewModel @Inject constructor(
 				publish(epoch) { loadingCounter.value = 0 }
 			}
 		}
+		searchJob?.let { executionOwner.attach(epoch, it) }
 	}
 
 	override fun onCleared() {
-		executionOwner.retire()
-		searchJob?.cancel()
+		retireExecution()
 		super.onCleared()
 	}
 
@@ -578,42 +622,50 @@ class SearchViewModel @Inject constructor(
 		preferred: Set<String>,
 		popularOrder: Map<MangaSource, Int>,
 		libraryIds: Set<Long>,
-	): SearchResultsListModel = runCatchingCancellable {
-		searchHelperFactory.create(source).searchOwned(query, kind, executionOwner, epoch)
-	}.fold(
-		onSuccess = { result ->
-			val uniqueManga = result?.manga
-				?.asSequence()
-				?.distinctBy { it.dedupeKey() }
-				?.filterNot { it.id in libraryIds }
-				?.toList()
-				.orEmpty()
-			val list = mangaListMapper.toNormalSearchGridModels(manga = uniqueManga)
-			SearchResultsListModel(
-				titleResId = 0,
-				source = source,
-				list = list,
-				error = null,
-				listFilter = result?.listFilter,
-				sortOrder = result?.sortOrder,
-				isLoading = false,
-				rank = sourceRank(source, index, pinned, preferred, popularOrder, uniqueManga.firstOrNull()),
-			)
-		},
-		onFailure = { error ->
-			error.printStackTraceDebug()
-			SearchResultsListModel(
-				titleResId = 0,
-				source = source,
-				listFilter = null,
-				sortOrder = null,
-				list = emptyList(),
-				error = error,
-				isLoading = false,
-				rank = sourceRank(source, index, pinned, preferred, popularOrder, null),
-			)
-		},
-	)
+	): SearchResultsListModel {
+		val outcome = remoteOutcomes[source.name] ?: runCatchingCancellable {
+			searchHelperFactory.create(source).searchOwned(query, kind, executionOwner, epoch)
+		}.also { fetched ->
+			// Never extend the generic cache or mark a stale/cancelled session terminal.
+			if (kotlinx.coroutines.currentCoroutineContext().isActive) {
+				publish(epoch) { remoteOutcomes[source.name] = fetched }
+			}
+		}
+		return outcome.fold(
+			onSuccess = { result ->
+				val uniqueManga = result?.manga
+					?.asSequence()
+					?.distinctBy { it.dedupeKey() }
+					?.filterNot { it.id in libraryIds }
+					?.toList()
+					.orEmpty()
+				val list = mangaListMapper.toNormalSearchGridModels(manga = uniqueManga)
+				SearchResultsListModel(
+					titleResId = 0,
+					source = source,
+					list = list,
+					error = null,
+					listFilter = result?.listFilter,
+					sortOrder = result?.sortOrder,
+					isLoading = false,
+					rank = sourceRank(source, index, pinned, preferred, popularOrder, uniqueManga.firstOrNull()),
+				)
+			},
+			onFailure = { error ->
+				error.printStackTraceDebug()
+				SearchResultsListModel(
+					titleResId = 0,
+					source = source,
+					listFilter = null,
+					sortOrder = null,
+					list = emptyList(),
+					error = error,
+					isLoading = false,
+					rank = sourceRank(source, index, pinned, preferred, popularOrder, null),
+				)
+			},
+		)
+	}
 
 	private suspend fun searchHistory(): SearchResultsListModel? = runCatchingCancellable {
 		historyRepository.search(query, kind, Int.MAX_VALUE)

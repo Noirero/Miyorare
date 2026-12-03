@@ -363,6 +363,46 @@ class PrivateLocalSearchRuntimeTest {
 		}
 	}
 
+	@Test fun replacingSearchViewModelRetiresPreviousRenderAndActionsWithoutRetiringSuccessor() = runBlocking {
+		val normal = remote(820_071L, "Lifecycle normal")
+		favourite(normal, FavouriteSpace.NORMAL)
+		val allowed = download(normal, FavouriteSpace.NORMAL)
+		val first = newSearchViewModel()
+		var second: SearchViewModel? = null
+		try {
+			suspend fun current(vm: SearchViewModel) = withTimeout(20_000) {
+				vm.renderSnapshots.first { snapshot ->
+					snapshot.items.filterIsInstance<SearchResultsListModel>().any { group ->
+						group.source == LocalMangaSource && group.list.any { it.id == allowed.manga.id }
+					} && vm.renderEpochFor(snapshot.items) == snapshot.epoch
+				}
+			}
+			val original = current(first)
+			val oldItem = original.items.filterIsInstance<SearchResultsListModel>()
+				.single { it.source == LocalMangaSource }.list.single { it.id == allowed.manga.id }
+			val successor = newSearchViewModel()
+			second = successor
+			val replacement = current(successor)
+			assertFalse(first.isRenderEpochCurrent(original.epoch))
+			assertTrue(first.authorizeActionItems(listOf(oldItem)).isEmpty())
+			withContext(Dispatchers.Main) { first.setSearchActive(false) }
+			assertTrue("Retiring the old ViewModel cannot retire the successor", successor.isRenderEpochCurrent(replacement.epoch))
+			withContext(Dispatchers.Main) { successor.setSearchActive(false) }
+			assertFalse(successor.isRenderEpochCurrent(replacement.epoch))
+			withContext(Dispatchers.Main) { successor.setSearchActive(true) }
+			val resumed = current(successor)
+			assertTrue(resumed.epoch != replacement.epoch)
+			assertTrue(successor.isRenderEpochCurrent(resumed.epoch))
+		} finally {
+			withContext(Dispatchers.Main) {
+				first.setSearchActive(false)
+				second?.setSearchActive(false)
+			}
+			first.viewModelScope.coroutineContext[Job]?.cancelAndJoin()
+			second?.viewModelScope?.coroutineContext?.get(Job)?.cancelAndJoin()
+		}
+	}
+
 	@Test fun publicRemoteResultDoesNotExposePrivateDerivedMetadata() = runBlocking {
 		val normal = remote(820_061L, "Metadata normal")
 		val restricted = remote(820_062L, "Metadata restricted")

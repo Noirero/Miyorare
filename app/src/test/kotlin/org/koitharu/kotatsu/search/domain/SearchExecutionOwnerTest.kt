@@ -59,6 +59,52 @@ class SearchExecutionOwnerTest {
 		}
 	}
 
+	@Test fun replacementCancelsAttachedJobAndObsoleteActivityCannotRetireNewOwner() = runBlocking {
+		val owner = SearchExecutionOwner()
+		val entered = CompletableDeferred<Unit>()
+		val release = CompletableDeferred<Unit>()
+		val drained = CompletableDeferred<Unit>()
+		val a = owner.begin {}
+		val first = launch {
+			owner.run(a) {
+				withContext(NonCancellable) {
+					entered.complete(Unit)
+					release.await()
+					drained.complete(Unit)
+				}
+			}
+		}
+		owner.attach(a, first)
+		try {
+			withTimeout(5_000) {
+				entered.await()
+				val b = owner.begin {}
+				assertTrue(first.isCancelled)
+				val started = CompletableDeferred<Boolean>()
+				val second = launch(start = CoroutineStart.UNDISPATCHED) {
+					owner.run(b) { started.complete(drained.isCompleted) }
+				}
+				owner.attach(b, second)
+				owner.retire(a)
+				assertTrue(owner.isCurrent(b))
+				assertFalse(second.isCancelled)
+				assertFalse(started.isCompleted)
+				assertFalse(owner.publish(a) { error("Obsolete Activity published") })
+				release.complete(Unit)
+				assertTrue(started.await())
+				joinAll(first, second)
+				val obsolete = launch(start = CoroutineStart.LAZY) { error("Obsolete job executed") }
+				owner.attach(a, obsolete)
+				assertTrue(obsolete.isCancelled)
+				owner.retire(b)
+				assertFalse(owner.isCurrent(b))
+			}
+		} finally {
+			release.complete(Unit)
+			first.join()
+		}
+	}
+
 	@Test fun semanticAbaDoesNotRestoreOldPublicationOwnership() {
 		var published = "initial"
 		val owner = SearchExecutionOwner()
