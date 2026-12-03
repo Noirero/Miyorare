@@ -69,11 +69,29 @@ class KotatsuRuntimeIsolationTest {
 	}
 
 	@Test
+	fun sameIdentityRuntimeReplacementPublishesFreshCatalog() {
+		val runtimeApk = runtimeFixture()
+		val manager = KotatsuRuntimeManager(targetContext)
+		manager.install(runtimeApk, fixtureManifest(runtimeApk))
+		val original = manager.getAvailableSources().single()
+		manager.setSourceEnabled(original.sourceKey, true)
+
+		// Even a reinstall of identical signed bytes creates a new executable session.
+		manager.install(runtimeApk, fixtureManifest(runtimeApk))
+		val replacement = manager.getAvailableSources().single()
+		assertEquals(original, replacement)
+		assertFalse("Logical identity must not retain the previous catalog object", original === replacement)
+		assertTrue(manager.resolveSource(original.name) === replacement)
+		assertTrue(manager.getEnabledSources().single() === replacement)
+	}
+
+	@Test
 	fun catalogMismatchIsRejectedBeforeReplacingCurrentRuntime() {
 		val runtimeApk = runtimeFixture()
 		val manager = KotatsuRuntimeManager(targetContext)
 		manager.install(runtimeApk, fixtureManifest(runtimeApk))
 		assertEquals(KotatsuRuntimeManager.RuntimeOrigin.CURRENT, manager.status().origin)
+		val original = manager.getAvailableSources().single()
 
 		val failure = runCatching {
 			manager.install(runtimeApk, fixtureManifest(runtimeApk, sourceCount = 2))
@@ -82,6 +100,7 @@ class KotatsuRuntimeIsolationTest {
 		assertNotNull("Catalog mismatch must reject the staged candidate", failure)
 		assertEquals(KotatsuRuntimeManager.RuntimeOrigin.CURRENT, manager.status().origin)
 		assertEquals("KOTATSU:FIXTURE", manager.getAvailableSources().single().name)
+		assertTrue("Rejected staging must retain the active catalog", manager.getAvailableSources().single() === original)
 		assertTrue(File(runtimeRoot, "current/runtime.apk").isFile)
 		assertFalse("Rejected staging slot must be removed", File(runtimeRoot, "staging.tmp").exists())
 	}

@@ -24,7 +24,10 @@ class KotatsuRuntimeManager @Inject constructor(
 	private val store = KotatsuRuntimePackStore(context)
 	private val verifier = KotatsuRuntimePackVerifier(context)
 	private val prefs = context.getSharedPreferences("kotatsu_runtime_sources", Context.MODE_PRIVATE)
-	private val sourceState = MutableStateFlow<List<KotatsuMangaSource>>(emptyList())
+	// Source equality is intentionally stable across runtime replacements. Use an
+	// identity-bearing snapshot so StateFlow cannot retain obsolete source metadata.
+	private class RuntimeCatalog(val sources: List<KotatsuMangaSource>)
+	private val sourceState = MutableStateFlow(RuntimeCatalog(emptyList()))
 	private val enabledSourceState = MutableStateFlow(
 		prefs.getStringSet(KEY_ENABLED, emptySet()).orEmpty().toSet(),
 	)
@@ -32,7 +35,7 @@ class KotatsuRuntimeManager @Inject constructor(
 	 * Emit the catalog again when enablement changes. Explore combines this stream with its own
 	 * filters, so a source switch becomes visible immediately without mutating source identity.
 	 */
-	val sources: Flow<List<KotatsuMangaSource>> = combine(sourceState, enabledSourceState) { sources, _ -> sources }
+	val sources: Flow<List<KotatsuMangaSource>> = combine(sourceState, enabledSourceState) { catalog, _ -> catalog.sources }
 	val enabledSourceKeys: StateFlow<Set<String>> = enabledSourceState
 
 	@Volatile private var initialized = false
@@ -73,7 +76,7 @@ class KotatsuRuntimeManager @Inject constructor(
 		}
 	}
 
-	fun getAvailableSources(): List<KotatsuMangaSource> { initialize(); return sourceState.value }
+	fun getAvailableSources(): List<KotatsuMangaSource> { initialize(); return sourceState.value.sources }
 
 	fun getEnabledSources(): List<KotatsuMangaSource> {
 		val enabled = enabledSourceState.value
@@ -116,7 +119,7 @@ class KotatsuRuntimeManager @Inject constructor(
 			origin = active?.origin,
 			packVersion = active?.manifest?.packVersion,
 			upstreamRevision = active?.manifest?.upstreamRevision,
-			sourceCount = sourceState.value.size,
+			sourceCount = sourceState.value.sources.size,
 		)
 	}
 
@@ -166,8 +169,9 @@ class KotatsuRuntimeManager @Inject constructor(
 	}
 
 	private fun publishSession(value: Session) {
+		val catalog = RuntimeCatalog(value.catalog())
 		session = value
-		sourceState.value = value.catalog()
+		sourceState.value = catalog
 	}
 
 	private fun openSession(file: File, manifest: KotatsuRuntimePackManifest, origin: RuntimeOrigin): Session {
