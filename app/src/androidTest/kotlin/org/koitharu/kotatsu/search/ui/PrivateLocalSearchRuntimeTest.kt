@@ -603,6 +603,8 @@ class PrivateLocalSearchRuntimeTest {
 		val previousMode = searchPrefs.globalMode
 		val previousPinnedOnly = settings.isSearchPinnedOnly
 		val previousHasResults = searchPrefs.globalHasResultsOnly
+		val previousHideLibrary = searchPrefs.globalHideLibrary
+		val previousLanguages = searchPrefs.preferredLanguages
 		var vm: SearchViewModel? = null
 		var restorePrevious: org.koitharu.kotatsu.core.ui.util.ReversibleHandle? = null
 		var restoreFixture: org.koitharu.kotatsu.core.ui.util.ReversibleHandle? = null
@@ -643,8 +645,31 @@ class PrivateLocalSearchRuntimeTest {
 			}
 			val resumed = completed(first.epoch)
 			assertTrue(resumed.items.filterIsInstance<SearchResultsListModel>().single { it.source.name == source.name }.list.isEmpty())
+			withContext(Dispatchers.Main) { active.setHideLibrary(!previousHideLibrary) }
+			val filtered = completed(resumed.epoch)
+			assertTrue(filtered.items.filterIsInstance<SearchResultsListModel>().single { it.source.name == source.name }.list.isEmpty())
+			withContext(Dispatchers.Main) {
+				active.setPreferredLanguages(if (previousLanguages == setOf("ja")) setOf("en") else setOf("ja"))
+			}
+			val reranked = completed(filtered.epoch)
+			assertTrue(reranked.items.filterIsInstance<SearchResultsListModel>().single { it.source.name == source.name }.list.isEmpty())
+			withContext(Dispatchers.Main) { active.setLocalOnly(true) }
+			val localSnapshot = withTimeout(20_000) {
+				active.renderSnapshots.first { snapshot ->
+					snapshot.epoch != reranked.epoch && active.renderEpochFor(snapshot.items) == snapshot.epoch &&
+						snapshot.items.filterIsInstance<SearchResultsListModel>().none { it.source.name == source.name }
+				}
+			}
+			withContext(Dispatchers.Main) { active.setLocalOnly(false) }
+			val remoteAgain = completed(localSnapshot.epoch)
+			assertTrue(remoteAgain.items.filterIsInstance<SearchResultsListModel>().single { it.source.name == source.name }.list.isEmpty())
 			val probe = helper.create(source)(query + "probe", SearchKind.SIMPLE)
 			assertEquals("calls 1", probe?.manga?.single()?.title)
+			// Explicit Retry remains distinct from filter changes and may execute a completed empty source.
+			withContext(Dispatchers.Main) { active.retry() }
+			val retried = completed(remoteAgain.epoch)
+			assertTrue(retried.items.filterIsInstance<SearchResultsListModel>().single { it.source.name == source.name }.list.isNotEmpty())
+			assertEquals("calls 2", helper.create(source)(query + "retryprobe", SearchKind.SIMPLE)?.manga?.single()?.title)
 		} finally {
 			withContext(Dispatchers.Main) { vm?.setSearchActive(false) }
 			vm?.viewModelScope?.coroutineContext?.get(Job)?.cancelAndJoin()
@@ -652,6 +677,8 @@ class PrivateLocalSearchRuntimeTest {
 			settings.isSearchPinnedOnly = previousPinnedOnly
 			searchPrefs.globalMode = previousMode
 			searchPrefs.globalHasResultsOnly = previousHasResults
+			searchPrefs.globalHideLibrary = previousHideLibrary
+			searchPrefs.preferredLanguages = previousLanguages
 			restoreFixture?.reverse()
 			restorePrevious?.reverse()
 			manager.uninstall(pluginId)

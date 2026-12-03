@@ -42,6 +42,7 @@ import org.koitharu.kotatsu.explore.data.MangaSourcesRepository
 import org.koitharu.kotatsu.favourites.domain.FavouritesRepository
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
 import org.koitharu.kotatsu.history.data.HistoryRepository
+import org.koitharu.kotatsu.kotatsu.model.KotatsuMangaSource
 import org.koitharu.kotatsu.list.domain.MangaListMapper
 import org.koitharu.kotatsu.list.ui.model.EmptyState
 import org.koitharu.kotatsu.list.ui.model.ListModel
@@ -66,6 +67,7 @@ import org.koitharu.kotatsu.search.domain.SearchV2Helper
 import org.koitharu.kotatsu.search.domain.matchesPreferredLanguage
 import org.koitharu.kotatsu.search.domain.parseSearchQuery
 import org.koitharu.kotatsu.search.domain.searchLanguageCode
+import org.koitharu.kotatsu.tsuki.model.TsukiSourceIdentity
 import java.util.IdentityHashMap
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
@@ -121,7 +123,18 @@ class SearchViewModel @Inject constructor(
 	private val executionOwner = SearchExecutionOwner.globalSearch
 	@Volatile private var executionToken: Long? = null
 	// Only raw terminal outcomes are retained. Rebuild all Local and derived metadata on resume.
-	private val remoteOutcomes = ConcurrentHashMap<String, Result<SearchResults?>>()
+	private val remoteOutcomes = ConcurrentHashMap<String, RemoteOutcome>()
+
+	private data class RemoteValidity(
+		val policy: SearchCachePolicy,
+		val revision: Long,
+		val identity: MihonNovelIdentitySnapshot?,
+	) {
+		fun matches(other: RemoteValidity): Boolean =
+			policy == other.policy && revision == other.revision && identity === other.identity
+	}
+
+	private data class RemoteOutcome(val validity: RemoteValidity, val result: Result<SearchResults?>)
 
 	private data class VisibilityContext(
 		val policy: SearchCachePolicy,
@@ -132,6 +145,20 @@ class SearchViewModel @Inject constructor(
 		val kotatsuRevision: Long?,
 		val tsukiRevision: Long?,
 	)
+	// Remote payload validity is independent of presentation, Local membership and source selection.
+	// Provider-wide retirement is conservative where the owning provider only exposes its aggregate revision.
+	private fun VisibilityContext.remoteValidityFor(name: String): RemoteValidity? {
+		val mihon = name.startsWith("MIHON_")
+		val revision = when {
+			mihon -> mihonRevision
+			name.startsWith("LN_") -> lnRevision
+			name.startsWith(KotatsuMangaSource.PREFIX) -> kotatsuRevision
+			name.startsWith(TsukiSourceIdentity.PREFIX) -> tsukiRevision
+			else -> null
+		} ?: return null
+		return RemoteValidity(policy, revision, identity.takeIf { mihon })
+	}
+
 	private fun currentMihonRevision(): Long? =
 		if (!localOnly.value) sourcesRepository.captureMihonSearchRevision() else null
 
@@ -449,7 +476,7 @@ class SearchViewModel @Inject constructor(
 		searchPreferences.globalMode = mode
 		settings.isSearchPinnedOnly = mode == SearchSourceMode.PINNED_ONLY
 		sourceModeState.value = mode
-		retry()
+		doSearch(reuseRemote = true)
 	}
 
 	fun setPreferredLanguages(languages: Set<String>) {
@@ -457,7 +484,7 @@ class SearchViewModel @Inject constructor(
 		if (preferredLanguagesState.value == normalized) return
 		searchPreferences.preferredLanguages = normalized
 		preferredLanguagesState.value = normalized
-		retry()
+		doSearch(reuseRemote = true)
 	}
 
 	fun setHasResultsOnly(value: Boolean) {
@@ -476,7 +503,7 @@ class SearchViewModel @Inject constructor(
 		if (hideLibraryState.value == value) return
 		searchPreferences.globalHideLibrary = value
 		hideLibraryState.value = value
-		retry()
+		doSearch(reuseRemote = true)
 	}
 
 	fun resetFilters() {
@@ -489,14 +516,14 @@ class SearchViewModel @Inject constructor(
 		flatViewState.value = false
 		hideLibraryState.value = false
 		localOnly.value = false
-		retry()
+		doSearch(reuseRemote = true)
 	}
 
 	fun setLocalOnly(value: Boolean) {
 		if (localOnly.value != value) {
 			settings.isSearchLocalOnly = value
 			localOnly.value = value
-			retry()
+			doSearch(reuseRemote = true)
 		}
 	}
 
@@ -510,7 +537,16 @@ class SearchViewModel @Inject constructor(
 		val context = captureVisibility()
 		val mayExecute = searchActive && context.isolation.mutations == 0 && context.policy.mutations == 0
 		val reset = {
-			if (!reuseRemote || context.copy(isolation = visibilityContext.isolation, identity = visibilityContext.identity) != visibilityContext) remoteOutcomes.clear()
+			if (!reuseRemote) {
+				remoteOutcomes.clear()
+			} else {
+				remoteOutcomes.entries.removeAll { (name, retained) ->
+					retained.validity.policy != context.policy ||
+						context.remoteValidityFor(name)?.let { !retained.validity.matches(it) } == true
+				}
+			}
+			// A Local-only context has no remote revision. Keep the stamps, but require a
+			// fresh matching provider revision before any reuse when remote search resumes.
 			// Retire the render generation before making a new session visible.
 			renderEpochState.value += 1
 			results.value = emptyList()
@@ -641,12 +677,16 @@ class SearchViewModel @Inject constructor(
 		popularOrder: Map<MangaSource, Int>,
 		libraryIds: Set<Long>,
 	): SearchResultsListModel {
-		val outcome = remoteOutcomes[source.name] ?: runCatchingCancellable {
+		val validity = visibilityContext.remoteValidityFor(source.name)
+		val retained = remoteOutcomes[source.name]?.takeIf {
+			validity != null && it.validity.matches(validity)
+		}
+		val outcome = retained?.result ?: runCatchingCancellable {
 			searchHelperFactory.create(source).searchOwned(query, kind, executionOwner, epoch)
 		}.also { fetched ->
 			// Never extend the generic cache or mark a stale/cancelled session terminal.
-			if (kotlinx.coroutines.currentCoroutineContext().isActive && (fetched.isFailure || fetched.getOrNull() != null)) {
-				publish(epoch) { remoteOutcomes[source.name] = fetched }
+			if (validity != null && kotlinx.coroutines.currentCoroutineContext().isActive && (fetched.isFailure || fetched.getOrNull() != null)) {
+				publish(epoch) { remoteOutcomes[source.name] = RemoteOutcome(validity, fetched) }
 			}
 		}
 		return outcome.fold(
