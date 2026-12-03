@@ -187,32 +187,46 @@ class KotatsuRuntimeIsolationTest {
 				JSONObject().put("query", "p2policy-probe").toString())
 			return JSONArray(probe).getJSONObject(0).getString("title").removePrefix("calls ").toInt()
 		}
+		// This test measures completed policy transitions, not concurrent invalidation.
+		// Android preference callbacks run synchronously for main-thread writes. The separate
+		// background ABA and blocked-parser regressions cover retiring concurrent producers.
+		suspend fun setPolicy(disabled: Boolean) = withContext(Dispatchers.Main) {
+			settings.isNsfwContentDisabled = disabled
+		}
 		try {
 			check(fixturePrefs.edit().putBoolean("hentai", false).commit())
-			settings.isNsfwContentDisabled = false
+			setPolicy(false)
 			owningManager.install(apk, fixtureManifest(apk))
 			val source = owningManager.getAvailableSources().single()
 			owningManager.setSourceEnabled(source.sourceKey, true)
 			assertFalse(source.isNsfw())
 			val helper = searchHelper.create(source)
 			suspend fun verify(ratings: Set<ContentRating>, count: Int) {
-				repeat(2) {
-					val result = checkNotNull(helper(query, SearchKind.SIMPLE))
+				repeat(2) { iteration ->
+					val before = cache.capturePolicy()
+					val ticket = requireNotNull(owningManager.captureSearchSource(source.sourceKey))
+					val result = checkNotNull(helper(query, SearchKind.SIMPLE)) {
+						"Stable-policy search returned null: expected=$ratings count=$count iteration=$iteration " +
+							"before=$before after=${cache.capturePolicy()} ticketCurrent=${owningManager.isSearchSourceCurrent(ticket)} " +
+							"sourceNsfw=${ticket.source.isNsfw()} parserCalls=${calls()}"
+					}
+					assertTrue("Policy must stay current during stable-policy exercise", cache.isCurrent(before))
+					assertTrue("Provider ticket must stay current during stable-policy exercise", owningManager.isSearchSourceCurrent(ticket))
 					assertEquals(ratings, result.manga.mapNotNull { it.contentRating }.toSet())
 					assertEquals(ratings.size, result.manga.size)
 					assertEquals(count, calls())
 				}
 			}
 			verify(setOf(ContentRating.SAFE, ContentRating.ADULT), 1)
-			settings.isNsfwContentDisabled = true
+			setPolicy(true)
 			verify(setOf(ContentRating.SAFE), 2)
-			settings.isNsfwContentDisabled = false
+			setPolicy(false)
 			verify(setOf(ContentRating.SAFE, ContentRating.ADULT), 3)
 
 			// Same signed bytes/ID, different actual catalog metadata. Under the restrictive
 			// policy the source-level gate must reject before either parser call or generic reuse.
 			check(fixturePrefs.edit().putBoolean("hentai", true).commit())
-			settings.isNsfwContentDisabled = true
+			setPolicy(true)
 			owningManager.install(apk, fixtureManifest(apk))
 			val restricted = owningManager.getAvailableSources().single()
 			assertEquals(source.name, restricted.name)
@@ -220,13 +234,13 @@ class KotatsuRuntimeIsolationTest {
 			assertTrue(owningManager.getEnabledSources().any { it.name == restricted.name })
 			assertTrue(helper(query, SearchKind.SIMPLE) == null)
 			assertEquals(0, calls())
-			settings.isNsfwContentDisabled = false
+			setPolicy(false)
 			verify(setOf(ContentRating.SAFE, ContentRating.ADULT), 1)
-			settings.isNsfwContentDisabled = true
+			setPolicy(true)
 			assertTrue(helper(query, SearchKind.SIMPLE) == null)
 			assertEquals(1, calls())
 		} finally {
-			settings.isNsfwContentDisabled = previousPolicy
+			setPolicy(previousPolicy)
 			fixturePrefs.edit().clear().commit()
 			// Retire this fixture's source before the existing cleanup removes its runtime files.
 			if (owningManager.getAvailableSources().any { it.sourceKey == "FIXTURE" }) {
