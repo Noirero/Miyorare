@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.plus
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -26,6 +27,7 @@ import org.koitharu.kotatsu.core.model.LocalMangaSource
 import org.koitharu.kotatsu.core.model.UnknownMangaSource
 import org.koitharu.kotatsu.core.model.isNovelContent
 import org.koitharu.kotatsu.core.model.isNovelContentSource
+import org.koitharu.kotatsu.core.model.isNsfw
 import org.koitharu.kotatsu.core.nav.AppRouter
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.prefs.ListMode
@@ -39,6 +41,7 @@ import org.koitharu.kotatsu.list.ui.model.EmptyState
 import org.koitharu.kotatsu.list.ui.model.ListModel
 import org.koitharu.kotatsu.list.ui.model.LoadingFooter
 import org.koitharu.kotatsu.list.ui.model.LoadingState
+import org.koitharu.kotatsu.list.ui.model.MangaListModel
 import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.parsers.model.MangaSource
 import org.koitharu.kotatsu.parsers.util.levenshteinDistance
@@ -162,6 +165,79 @@ class SearchViewModel @Inject constructor(
 		}
 		return result
 	}
+
+	/**
+	 * Use the exact bound row and its originating group. Stable manga ID equality cannot identify
+	 * a Local physical copy, and an old adapter row must not be resolved to a newer public row.
+	 * This is the immediate pre-dispatch snapshot check; it does not grant a policy lease.
+	 */
+	internal suspend fun authorizeActionItems(items: Collection<MangaListModel>): List<MangaListModel> =
+		withContext(Dispatchers.IO) {
+			if (items.isEmpty()) return@withContext emptyList()
+			val snapshot = results.value
+			val accepted = ArrayList<Pair<SearchResultsListModel, MangaListModel>>()
+			for (group in snapshot) {
+				val requested = group.list.filter { row -> items.any { it === row } }
+				if (requested.isEmpty()) continue
+				val allowed = runCatchingCancellable {
+					when {
+						group.source == LocalMangaSource -> {
+							val ids = requested.mapTo(HashSet()) { it.id }
+							val valid = searchHelperFactory.create(LocalMangaSource).revalidateLocalTargetIds(
+								group.localTargets.filter { it.manga.id in ids },
+							)
+							requested.filter { it.id in valid }
+						}
+						group.titleResId == R.string.favourites -> {
+							val current = favouritesRepository.search(query, kind, Int.MAX_VALUE)
+							requested.filter { row -> current.any { it.matchesActionIdentity(row.manga) } }
+						}
+						group.titleResId == R.string.history -> {
+							val current = historyRepository.search(query, kind, Int.MAX_VALUE)
+							requested.filter { row -> current.any { it.matchesActionIdentity(row.manga) } }
+						}
+						else -> if (sourcesRepository.getEnabledSources().any { it.name == group.source.name }) {
+							requested
+						} else {
+							emptyList()
+						}
+					}
+				}.getOrDefault(emptyList())
+				allowed.forEach { accepted += group to it }
+			}
+			accepted.filter { (group, row) ->
+				results.value.any { it === group } && isCurrentActionItem(row)
+			}.map { it.second }
+		}
+
+	internal fun isCurrentActionItem(item: MangaListModel): Boolean =
+		results.value.any { group -> group.list.any { it === item } } &&
+			(!settings.isNsfwContentDisabled || (!item.manga.isNsfw() && !item.toMangaWithOverride().isNsfw()))
+
+	internal fun isCurrentActionGroup(group: SearchResultsListModel): Boolean =
+		results.value.any { it === group } &&
+			(!settings.isNsfwContentDisabled || !group.source.isNsfw())
+
+	internal suspend fun authorizeActionGroup(group: SearchResultsListModel): Boolean {
+		if (!isCurrentActionGroup(group)) return false
+		val allowed = if (group.source == LocalMangaSource) {
+			authorizeActionItems(group.list).isNotEmpty()
+		} else if (group.source === UnknownMangaSource) {
+			false
+		} else withContext(Dispatchers.IO) {
+			runCatchingCancellable {
+				sourcesRepository.getEnabledSources().any { it.name == group.source.name }
+			}.getOrDefault(false)
+		}
+		return allowed && isCurrentActionGroup(group)
+	}
+
+	internal fun findUnambiguousActionItem(manga: Manga): MangaListModel? =
+		results.value.flatMap { it.list }.filter { it.manga.matchesActionIdentity(manga) }.singleOrNull()
+
+	private fun Manga.matchesActionIdentity(other: Manga): Boolean =
+		id == other.id && source.name == other.source.name && url == other.url &&
+			isNovelContent == isNovelScope
 
 	fun retry() {
 		searchJob?.cancel()
@@ -436,6 +512,7 @@ class SearchViewModel @Inject constructor(
 					listFilter = result.listFilter,
 					sortOrder = result.sortOrder,
 					rank = -100,
+					localTargets = result.localTargets.filter { it.manga.id in allowed },
 				)
 			},
 			onFailure = { null },

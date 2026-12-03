@@ -11,6 +11,7 @@ import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.util.ext.contains
 import org.koitharu.kotatsu.core.util.ext.printStackTraceDebug
 import org.koitharu.kotatsu.local.data.LocalMangaRepository
+import org.koitharu.kotatsu.local.domain.model.LocalManga
 import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.parsers.model.MangaListFilter
 import org.koitharu.kotatsu.parsers.model.MangaSource
@@ -63,11 +64,12 @@ class SearchV2Helper @AssistedInject constructor(
 	}
 
 	/** Recheck the same physical targets, not a fresh alias resolution by logical manga ID. */
-	internal suspend fun revalidateLocalResultIds(result: SearchResults, candidateIds: Set<Long>): Set<Long> {
+	internal suspend fun revalidateLocalResultIds(result: SearchResults, candidateIds: Set<Long>): Set<Long> =
+		revalidateLocalTargetIds(result.localTargets.filter { it.manga.id in candidateIds })
+
+	internal suspend fun revalidateLocalTargetIds(targets: Collection<LocalManga>): Set<Long> {
 		check(source == LocalMangaSource)
-		return localRepository.revalidateNormalSearchTargets(
-			result.localTargets.filter { it.manga.id in candidateIds },
-		).mapTo(HashSet()) { it.manga.id }
+		return localRepository.revalidateNormalSearchTargets(targets).mapTo(HashSet()) { it.manga.id }
 	}
 
 	private suspend fun MangaRepository.getFilter(query: String, kind: SearchKind): MangaListFilter? = when (kind) {

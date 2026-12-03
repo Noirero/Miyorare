@@ -302,17 +302,42 @@ class PrivateLocalSearchRuntimeTest {
 		assertFalse("A stale owning list must not resurrect the removed row", restricted.manga.id in current)
 	}
 
-	private suspend fun searchLocalIds(normalControl: Long): Set<Long> {
-		val vm = withContext(Dispatchers.Main) {
-			SearchViewModel(
-				SavedStateHandle(mapOf(
-					AppRouter.KEY_QUERY to query,
-					AppRouter.KEY_KIND to SearchKind.SIMPLE,
-					AppRouter.KEY_CATALOG_NOVEL_SCOPE to false,
-				)),
-				mapper, helper, sources, history, favourites, settings, searchPrefs,
-			)
+	@Test fun retainedLocalActionRechecksIsolationInSameViewModel() = runBlocking {
+		val normal = remote(820_051L, "Action normal")
+		val private = remote(820_052L, "Action private")
+		favourite(normal, FavouriteSpace.NORMAL)
+		favourite(private, FavouriteSpace.PRIVATE)
+		val allowed = download(normal, FavouriteSpace.NORMAL)
+		val restricted = download(private, FavouriteSpace.PRIVATE)
+		val both = setOf(allowed.manga.id, restricted.manga.id)
+		PrivateFavouritesIsolation.setDisabled(db, true)
+		val vm = newSearchViewModel()
+		try {
+			val items = withTimeout(20_000) {
+				vm.list.first { groups ->
+					groups.filterIsInstance<SearchResultsListModel>().any { group ->
+						group.source == LocalMangaSource && group.list.map { it.id }.containsAll(both)
+					}
+				}
+			}.filterIsInstance<SearchResultsListModel>().single { it.source == LocalMangaSource }
+				.list.filter { it.id in both }
+			assertEquals(both, vm.authorizeActionItems(items).map { it.id }.toSet())
+			PrivateFavouritesIsolation.setDisabled(db, false)
+			assertEquals("An action from a retained row must recheck actual isolation",
+				setOf(allowed.manga.id), vm.authorizeActionItems(items).map { it.id }.toSet())
+			assertTrue(vm.authorizeActionItems(items.filter { it.id == restricted.manga.id }).isEmpty())
+			// Even with the explicit exception enabled again, a removed index row is not a target.
+			// Do not require an old session to become authorized again after an ABA transition.
+			PrivateFavouritesIsolation.setDisabled(db, true)
+			db.getLocalMangaIndexDao().delete(restricted.manga.id)
+			assertEquals(setOf(allowed.manga.id), vm.authorizeActionItems(items).map { it.id }.toSet())
+		} finally {
+			vm.viewModelScope.coroutineContext[Job]?.cancelAndJoin()
 		}
+	}
+
+	private suspend fun searchLocalIds(normalControl: Long): Set<Long> {
+		val vm = newSearchViewModel()
 		return try {
 			// A missing allowed control is a fixture/harness failure, not a successful privacy test.
 			val models = withTimeout(20_000) {
@@ -328,6 +353,17 @@ class PrivateLocalSearchRuntimeTest {
 		} finally {
 			vm.viewModelScope.coroutineContext[Job]?.cancelAndJoin()
 		}
+	}
+
+	private suspend fun newSearchViewModel(): SearchViewModel = withContext(Dispatchers.Main) {
+		SearchViewModel(
+			SavedStateHandle(mapOf(
+				AppRouter.KEY_QUERY to query,
+				AppRouter.KEY_KIND to SearchKind.SIMPLE,
+				AppRouter.KEY_CATALOG_NOVEL_SCOPE to false,
+			)),
+			mapper, helper, sources, history, favourites, settings, searchPrefs,
+		)
 	}
 
 	private suspend fun favourite(manga: Manga, space: FavouriteSpace) {

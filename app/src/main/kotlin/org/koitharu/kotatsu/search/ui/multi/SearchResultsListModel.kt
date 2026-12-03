@@ -7,6 +7,7 @@ import org.koitharu.kotatsu.core.model.getTitle
 import org.koitharu.kotatsu.list.ui.ListModelDiffCallback
 import org.koitharu.kotatsu.list.ui.model.ListModel
 import org.koitharu.kotatsu.list.ui.model.MangaListModel
+import org.koitharu.kotatsu.local.domain.model.LocalManga
 import org.koitharu.kotatsu.parsers.model.MangaListFilter
 import org.koitharu.kotatsu.parsers.model.MangaSource
 import org.koitharu.kotatsu.parsers.model.SortOrder
@@ -24,6 +25,7 @@ data class SearchResultsListModel(
 	val error: Throwable?,
 	val isLoading: Boolean = false,
 	val rank: Int = Int.MAX_VALUE,
+	internal val localTargets: List<LocalManga> = emptyList(),
 ) : ListModel {
 
 	fun getBaseTitle(context: Context): String =

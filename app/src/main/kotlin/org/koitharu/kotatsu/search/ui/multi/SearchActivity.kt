@@ -17,12 +17,16 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.isVisible
 import androidx.core.view.updateLayoutParams
 import androidx.core.view.updatePadding
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
 import com.google.android.material.badge.BadgeDrawable
 import com.google.android.material.badge.BadgeUtils
 import com.google.android.material.color.MaterialColors
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.textfield.TextInputEditText
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.exceptions.resolve.SnackbarErrorObserver
 import org.koitharu.kotatsu.core.nav.router
@@ -71,6 +75,11 @@ class SearchActivity :
 	private val viewModel by viewModels<SearchViewModel>()
 	private lateinit var selectionController: ListSelectionController
 	private var filterBadge: BadgeDrawable? = null
+	private var actionJob: Job? = null
+	// SelectionController deliberately tracks logical IDs. Search must retain the exact selected
+	// representation as well; a restored ID alone is not a physical/action authorization.
+	private val selectedActionTargets = LinkedHashMap<Long, MangaListModel>()
+	private var contextActionTarget: MangaListModel? = null
 
 	override fun onCreate(savedInstanceState: Bundle?) {
 		super.onCreate(savedInstanceState)
@@ -84,10 +93,15 @@ class SearchActivity :
 		}
 
 		val itemClickListener = OnListItemClickListener<SearchResultsListModel> { item, _ ->
-			if (item.listFilter == null) {
-				router.openSearch(item.source, viewModel.query)
-			} else {
-				router.openList(item.source, item.listFilter, item.sortOrder)
+			actionJob?.cancel()
+			actionJob = lifecycleScope.launch {
+				if (!viewModel.authorizeActionGroup(item)) return@launch
+				if (!canDispatchAction() || !viewModel.isCurrentActionGroup(item)) return@launch
+				if (item.listFilter == null) {
+					router.openSearch(item.source, viewModel.query)
+				} else {
+					router.openList(item.source, item.listFilter, item.sortOrder)
+				}
 			}
 		}
 		val sizeResolver = DynamicItemSizeResolver(resources, this, settings, adjustWidth = true)
@@ -322,22 +336,69 @@ class SearchActivity :
 		)
 	}
 
-	override fun onItemClick(item: MangaListModel, view: View) {
-		if (!selectionController.onItemClick(item.id)) router.openDetails(item.toMangaWithOverride())
+	private fun canDispatchAction(): Boolean = lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+
+	private fun withAuthorizedItem(item: MangaListModel, view: View, action: () -> Unit) {
+		actionJob?.cancel()
+		actionJob = lifecycleScope.launch {
+			if (viewModel.authorizeActionItems(listOf(item)).none { it === item }) return@launch
+			if (!canDispatchAction() || !view.isAttachedToWindow || !viewModel.isCurrentActionItem(item)) return@launch
+			action()
+		}
 	}
 
-	override fun onItemLongClick(item: MangaListModel, view: View): Boolean =
-		selectionController.onItemLongClick(view, item.id)
+	private fun selectOrDispatch(item: MangaListModel, action: () -> Unit) {
+		selectedActionTargets[item.id] = item
+		if (!selectionController.onItemClick(item.id)) {
+			selectedActionTargets.remove(item.id)
+			action()
+		}
+	}
 
-	override fun onItemContextClick(item: MangaListModel, view: View): Boolean =
-		selectionController.onItemContextClick(view, item.id)
+	override fun onItemClick(item: MangaListModel, view: View) {
+		withAuthorizedItem(item, view) {
+			selectOrDispatch(item) { router.openDetails(item.toMangaWithOverride()) }
+		}
+	}
+
+	override fun onItemLongClick(item: MangaListModel, view: View): Boolean {
+		withAuthorizedItem(item, view) {
+			if (selectionController.useActionMode) selectedActionTargets[item.id] = item
+			else contextActionTarget = item
+			selectionController.onItemLongClick(view, item.id)
+		}
+		return true
+	}
+
+	override fun onItemContextClick(item: MangaListModel, view: View): Boolean {
+		withAuthorizedItem(item, view) {
+			contextActionTarget = item
+			selectionController.onItemContextClick(view, item.id)
+		}
+		return true
+	}
+
+	override fun onReadModelClick(item: MangaListModel, view: View) {
+		withAuthorizedItem(item, view) {
+			selectOrDispatch(item) { router.openReader(item.toMangaWithOverride()) }
+		}
+	}
 
 	override fun onReadClick(manga: Manga, view: View) {
-		if (!selectionController.onItemClick(manga.id)) router.openReader(manga)
+		viewModel.findUnambiguousActionItem(manga)?.let { onReadModelClick(it, view) }
 	}
 
 	override fun onTagClick(manga: Manga, tag: MangaTag, view: View) {
-		if (!selectionController.onItemClick(manga.id)) router.openList(tag)
+		val item = viewModel.findUnambiguousActionItem(manga) ?: return
+		withAuthorizedItem(item, view) {
+			selectOrDispatch(item) { router.openList(tag) }
+		}
+	}
+
+	override fun onPause() {
+		actionJob?.cancel()
+		contextActionTarget = null
+		super.onPause()
 	}
 
 	override fun onRetryClick(error: Throwable) = viewModel.retry()
@@ -350,6 +411,13 @@ class SearchActivity :
 	override fun onSecondaryButtonClick(tipView: TipView) = Unit
 
 	override fun onSelectionChanged(controller: ListSelectionController, count: Int) {
+		val ids = controller.snapshot()
+		selectedActionTargets.keys.retainAll(ids)
+		if (count > 0 && ids.any { it !in selectedActionTargets }) {
+			// An ID-only restored selection has lost its result/physical provenance.
+			controller.clear()
+			return
+		}
 		viewBinding.recyclerView.invalidateNestedItemDecorations()
 	}
 
@@ -373,30 +441,30 @@ class SearchActivity :
 	}
 
 	override fun onActionItemClicked(controller: ListSelectionController, mode: ActionMode?, item: MenuItem): Boolean {
-		return when (item.itemId) {
-			R.id.action_share -> {
-				ShareHelper(this).shareMangaLinks(collectSelectedItems())
-				mode?.finish()
-				true
-			}
-			R.id.action_favourite -> {
-				router.showFavoriteDialog(collectSelectedItems())
-				mode?.finish()
-				true
-			}
-			R.id.action_save -> {
-				router.showDownloadDialog(collectSelectedItems(), viewBinding.recyclerView)
-				mode?.finish()
-				true
-			}
-			R.id.action_open_browser -> {
-				collectSelectedItems().singleOrNull()?.let(router::openBrowser)
-				mode?.finish()
-				true
-			}
-			else -> false
+		val action = item.itemId
+		if (action != R.id.action_share && action != R.id.action_favourite &&
+			action != R.id.action_save && action != R.id.action_open_browser) return false
+		val ids = controller.snapshot()
+		val captured = if (mode == null) {
+			listOfNotNull(contextActionTarget?.takeIf { it.id in ids })
+		} else {
+			ids.mapNotNull { selectedActionTargets[it] }
 		}
+		contextActionTarget = null
+		mode?.finish()
+		actionJob?.cancel()
+		actionJob = lifecycleScope.launch {
+			val authorized = viewModel.authorizeActionItems(captured).filter(viewModel::isCurrentActionItem)
+			if (!canDispatchAction() || authorized.isEmpty()) return@launch
+			val mangas = authorized.mapTo(LinkedHashSet()) { it.manga }
+			when (action) {
+				R.id.action_share -> ShareHelper(this@SearchActivity).shareMangaLinks(mangas)
+				R.id.action_favourite -> router.showFavoriteDialog(mangas)
+				R.id.action_save -> router.showDownloadDialog(mangas, viewBinding.recyclerView)
+				R.id.action_open_browser -> mangas.singleOrNull()?.let(router::openBrowser)
+			}
+		}
+		return true
 	}
 
-	private fun collectSelectedItems(): Set<Manga> = viewModel.getItems(selectionController.peekCheckedIds())
 }

@@ -474,7 +474,7 @@ fun mangaGridItemAD(
 					.copy(title = displayTitle, useDarkReadingBadgeForeground = isNormalModernFavourites)
 					.let { if (localCinematic) it.copy(legacyCounter = item.counter, isLocalSource = true, languageLabel = null) else it },
 			) { view ->
-				clickListener.onReadClick(item.toMangaWithOverride(), view)
+				clickListener.onReadModelClick(item, view)
 			}
 			} finally {
 				if (tracingOverlayBind) android.os.Trace.endSection()
@@ -493,7 +493,7 @@ fun mangaGridItemAD(
 		binding.imageViewContinue.isVisible = item.showContinueReading && !effectiveCoverOverlay
 		if (item.showContinueReading && !effectiveCoverOverlay) {
 			binding.imageViewContinue.setOnClickListener { view ->
-				clickListener.onReadClick(item.toMangaWithOverride(), view)
+				clickListener.onReadModelClick(item, view)
 			}
 		} else {
 			binding.imageViewContinue.setOnClickListener(null)
