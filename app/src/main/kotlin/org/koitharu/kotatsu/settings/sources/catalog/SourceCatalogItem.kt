@@ -22,7 +22,18 @@ sealed interface SourceCatalogItem : ListModel {
 		val isHidden: Boolean = false,
 		/** True when the extension list is in private mode (controls icon layout). */
 		val isPrivateMode: Boolean = false,
+		val websiteUrls: List<String> = emptyList(),
 	) : SourceCatalogItem {
+
+		internal val isInstalled: Boolean
+			get() = if (isPrivateMode) {
+				action == Action.DISABLE || action == Action.UPDATE || action == Action.UNINSTALL
+			} else {
+				action != Action.INSTALL
+			}
+
+		internal val canPreviewWebsite: Boolean
+			get() = !isInstalled && websiteUrls.isNotEmpty()
 
 		enum class Action(
 			@DrawableRes val iconRes: Int,
