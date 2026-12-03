@@ -338,7 +338,7 @@ class SearchViewModel @Inject constructor(
 		val localMoreContent = if (isLocalMore) {
 			val group = groups.singleOrNull()
 			when {
-				group?.error != null -> listOf(ErrorState(group.error, R.drawable.ic_empty_common, true))
+				group?.error != null -> listOf(ErrorState(group.error, R.drawable.ic_empty_common, true, 0, 0))
 				group?.hasMoreLocalTargets == true -> content + ButtonFooter(R.string.more)
 				else -> content
 			}
@@ -489,6 +489,7 @@ class SearchViewModel @Inject constructor(
 	}
 
 	fun setSourceMode(mode: SearchSourceMode) {
+		if (isLocalMore) return
 		if (sourceModeState.value == mode) return
 		searchPreferences.globalMode = mode
 		settings.isSearchPinnedOnly = mode == SearchSourceMode.PINNED_ONLY
@@ -497,6 +498,7 @@ class SearchViewModel @Inject constructor(
 	}
 
 	fun setPreferredLanguages(languages: Set<String>) {
+		if (isLocalMore) return
 		val normalized = languages.ifEmpty { searchPreferences.defaultPreferredLanguages }
 		if (preferredLanguagesState.value == normalized) return
 		searchPreferences.preferredLanguages = normalized
@@ -505,18 +507,21 @@ class SearchViewModel @Inject constructor(
 	}
 
 	fun setHasResultsOnly(value: Boolean) {
+		if (isLocalMore) return
 		if (hasResultsOnlyState.value == value) return
 		searchPreferences.globalHasResultsOnly = value
 		hasResultsOnlyState.value = value
 	}
 
 	fun setFlatView(value: Boolean) {
+		if (isLocalMore) return
 		if (flatViewState.value == value) return
 		searchPreferences.globalFlatView = value
 		flatViewState.value = value
 	}
 
 	fun setHideLibrary(value: Boolean) {
+		if (isLocalMore) return
 		if (hideLibraryState.value == value) return
 		searchPreferences.globalHideLibrary = value
 		hideLibraryState.value = value
@@ -524,6 +529,7 @@ class SearchViewModel @Inject constructor(
 	}
 
 	fun resetFilters() {
+		if (isLocalMore) return
 		searchPreferences.resetGlobal()
 		settings.isSearchPinnedOnly = false
 		settings.isSearchLocalOnly = false
@@ -537,6 +543,7 @@ class SearchViewModel @Inject constructor(
 	}
 
 	fun setLocalOnly(value: Boolean) {
+		if (isLocalMore) return
 		if (localOnly.value != value) {
 			settings.isSearchLocalOnly = value
 			localOnly.value = value
