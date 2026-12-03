@@ -33,6 +33,9 @@ import org.koitharu.kotatsu.core.nav.AppRouter
 import org.koitharu.kotatsu.core.parser.MangaDataRepository
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.prefs.DownloadFormat
+import org.koitharu.kotatsu.core.ui.model.MangaOverride
+import org.koitharu.kotatsu.history.data.HistoryEntity
+import org.koitharu.kotatsu.list.ui.model.MangaGridModel
 import org.koitharu.kotatsu.core.util.ext.MimeType
 import org.koitharu.kotatsu.download.domain.DownloadDestinationStore
 import org.koitharu.kotatsu.explore.data.MangaSourcesRepository
@@ -352,6 +355,47 @@ class PrivateLocalSearchRuntimeTest {
 			assertEquals(setOf(allowed.manga.id), vm.authorizeActionItems(exception).map { it.id }.toSet())
 		} finally {
 			vm.viewModelScope.coroutineContext[Job]?.cancelAndJoin()
+		}
+	}
+
+	@Test fun publicRemoteResultDoesNotExposePrivateDerivedMetadata() = runBlocking {
+		val normal = remote(820_061L, "Metadata normal")
+		val restricted = remote(820_062L, "Metadata restricted")
+		favourite(normal, FavouriteSpace.NORMAL)
+		favourite(restricted, FavouriteSpace.PRIVATE)
+		download(normal, FavouriteSpace.NORMAL)
+		download(restricted, FavouriteSpace.PRIVATE)
+		val previousBadges = prefs.getStringSet(AppSettings.KEY_MANGA_LIST_BADGES, null)?.toSet()
+		try {
+			prefs.edit(commit = true) { putStringSet(AppSettings.KEY_MANGA_LIST_BADGES, setOf("1")) }
+			for (item in listOf(normal, restricted)) {
+				data.setOverride(item, MangaOverride(coverUrl = "https://example.invalid/fixture", title = "Fixture override", contentRating = null))
+				db.getHistoryDao().upsert(HistoryEntity(
+					mangaId = item.id, createdAt = 1L, updatedAt = 1L, chapterId = item.chapters.orEmpty().single().id,
+					page = 1, scroll = 0f, percent = 0.5f, deletedAt = 0L, chaptersCount = 1,
+					space = if (item.id == normal.id) FavouriteSpace.NORMAL.dbValue else FavouriteSpace.PRIVATE.dbValue,
+				))
+			}
+			suspend fun projection() = mapper.toNormalSearchGridModels(listOf(normal, restricted))
+				.filterIsInstance<MangaGridModel>().associateBy { it.id }
+			PrivateFavouritesIsolation.setDisabled(db, true)
+			val exception = projection().getValue(restricted.id)
+			assertTrue("Fixture must have a saved badge before isolation is enabled", exception.isSaved)
+			assertNotNull("Fixture must have an override", exception.override)
+			PrivateFavouritesIsolation.setDisabled(db, false)
+			val safe = projection()
+			assertEquals(setOf(normal.id, restricted.id), safe.keys)
+			assertTrue(safe.getValue(normal.id).isSaved)
+			assertNotNull(safe.getValue(normal.id).override)
+			val privateHit = safe.getValue(restricted.id)
+			assertEquals(restricted.title, privateHit.manga.title)
+			assertFalse(privateHit.isSaved)
+			assertNull(privateHit.override)
+			assertNull(privateHit.progress)
+			assertNull(privateHit.unreadCount)
+			assertEquals(0, privateHit.counter)
+		} finally {
+			prefs.edit(commit = true) { putStringSet(AppSettings.KEY_MANGA_LIST_BADGES, previousBadges) }
 		}
 	}
 

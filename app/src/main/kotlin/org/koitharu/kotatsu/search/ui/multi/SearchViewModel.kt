@@ -550,7 +550,7 @@ class SearchViewModel @Inject constructor(
 				?.filterNot { it.id in libraryIds }
 				?.toList()
 				.orEmpty()
-			val list = mangaListMapper.toListModelList(manga = uniqueManga, mode = ListMode.GRID)
+			val list = mangaListMapper.toNormalSearchGridModels(manga = uniqueManga)
 			SearchResultsListModel(
 				titleResId = 0,
 				source = source,
@@ -586,7 +586,7 @@ class SearchViewModel @Inject constructor(
 			if (result.isEmpty()) null else SearchResultsListModel(
 				titleResId = R.string.history,
 				source = UnknownMangaSource,
-				list = mangaListMapper.toListModelList(manga = result, mode = ListMode.GRID),
+				list = mangaListMapper.toNormalSearchGridModels(manga = result),
 				error = null,
 				listFilter = null,
 				sortOrder = null,
@@ -605,9 +605,8 @@ class SearchViewModel @Inject constructor(
 			if (result.isEmpty()) null else SearchResultsListModel(
 				titleResId = R.string.favourites,
 				source = UnknownMangaSource,
-				list = mangaListMapper.toListModelList(
+				list = mangaListMapper.toNormalSearchGridModels(
 					manga = result,
-					mode = ListMode.GRID,
 					flags = MangaListMapper.NO_FAVORITE,
 				),
 				error = null,
@@ -632,9 +631,8 @@ class SearchViewModel @Inject constructor(
 					?.toList()
 					.orEmpty()
 				if (result == null || scoped.isEmpty()) return@fold null
-				val mapped = mangaListMapper.toListModelList(
+				val mapped = mangaListMapper.toNormalSearchGridModels(
 					manga = scoped,
-					mode = ListMode.GRID,
 					flags = MangaListMapper.NO_SAVED,
 				)
 				// Mapping suspends for reading/favourite/override metadata. Recheck the original

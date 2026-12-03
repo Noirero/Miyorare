@@ -306,6 +306,39 @@ class LocalMangaIndex @Inject constructor(
 		return result
 	}
 
+	/**
+	 * Search badge projection only. Resolve exact persisted containers and re-use the owning
+	 * Normal Local authorization decision; an alias or owner row alone cannot grant visibility.
+	 * No full index hydration, storage discovery or file parsing.
+	 */
+	internal suspend fun normalSearchSavedIds(mangaIds: Collection<Long>): Set<Long> = withContext(Dispatchers.IO) {
+		if (mangaIds.isEmpty()) return@withContext emptySet()
+		val requested = mangaIds.toSet()
+		val aliases = requested.mapNotNull { id -> readDownloadAlias(id)?.let { id to it } }.toMap()
+		val dao = db.getLocalMangaIndexDao()
+		val owners = requested.chunked(INDEX_QUERY_CHUNK_SIZE).flatMap {
+			db.getFavouriteDownloadIndexDao().findEntries(it)
+		}
+		val paths = (owners.map { it.path } + aliases.values.map { it.path }).distinct()
+		val rows = ((requested + aliases.values.map { it.localMangaId }).chunked(INDEX_QUERY_CHUNK_SIZE).flatMap {
+			dao.findEntries(it)
+		} + paths.chunked(INDEX_QUERY_CHUNK_SIZE).flatMap { dao.findEntriesByPaths(it) })
+			.distinctBy { it.mangaId to it.path }
+		if (rows.isEmpty()) return@withContext emptySet()
+		val manga = mangaDataRepository.findMangaByIds(rows.map { it.mangaId }.distinct()).associateBy { it.id }
+		val candidates = rows.mapNotNull { row -> manga[row.mangaId]?.let { LocalManga(it, File(row.path)) } }
+		val authorized = localMangaRepositoryProvider.get().revalidateNormalSearchTargets(candidates)
+		val byId = authorized.associateBy { it.manga.id }
+		val byPath = authorized.groupBy { normalizePath(it.file) }
+		requested.filterTo(HashSet()) { id ->
+			id in byId || aliases[id]?.let { alias ->
+				byId[alias.localMangaId]?.let { normalizePath(it.file) == alias.path } == true
+			} == true || owners.any { owner ->
+				owner.mangaId == id && byPath[normalizePath(File(owner.path))].orEmpty().isNotEmpty()
+			}
+		}
+	}
+
 	suspend operator fun contains(mangaId: Long): Boolean {
 		return db.getLocalMangaIndexDao().findPath(mangaId) != null || readDownloadAlias(mangaId) != null
 	}
