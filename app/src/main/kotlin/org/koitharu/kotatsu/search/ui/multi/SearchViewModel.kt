@@ -120,12 +120,16 @@ class SearchViewModel @Inject constructor(
 		val policy: SearchCachePolicy,
 		val isolation: PrivateFavouritesIsolation.SearchRevision,
 		val lnRevision: Long?,
+		val kotatsuRevision: Long?,
 	)
 	private fun currentLnRevision(): Long? =
 		if (isNovelScope && !localOnly.value) sourcesRepository.captureLnSearchRevision() else null
 
+	private fun currentKotatsuRevision(): Long? =
+		if (!isNovelScope && !localOnly.value) sourcesRepository.captureKotatsuSearchRevision() else null
+
 	private fun captureVisibility() = VisibilityContext(
-		searchCache.capturePolicy(), PrivateFavouritesIsolation.searchRevision.value, currentLnRevision(),
+		searchCache.capturePolicy(), PrivateFavouritesIsolation.searchRevision.value, currentLnRevision(), currentKotatsuRevision(),
 	)
 	@Volatile private var visibilityContext = captureVisibility()
 	private val renderEpochState = MutableStateFlow(0L)
@@ -137,6 +141,7 @@ class SearchViewModel @Inject constructor(
 		return context.isolation.mutations == 0 &&
 			context.isolation == PrivateFavouritesIsolation.searchRevision.value &&
 			context.lnRevision == currentLnRevision() &&
+			context.kotatsuRevision == currentKotatsuRevision() &&
 			searchCache.isCurrent(context.policy)
 	}
 
@@ -155,8 +160,11 @@ class SearchViewModel @Inject constructor(
 			}
 			Unit
 		}
-		val revision = context.lnRevision
-		if (revision == null) guarded() else sourcesRepository.publishIfLnSearchRevisionCurrent(revision, guarded)
+		when {
+			context.lnRevision != null -> sourcesRepository.publishIfLnSearchRevisionCurrent(context.lnRevision, guarded)
+			context.kotatsuRevision != null -> sourcesRepository.publishIfKotatsuSearchRevisionCurrent(context.kotatsuRevision, guarded)
+			else -> guarded()
+		}
 		return published
 	}
 
@@ -263,7 +271,7 @@ class SearchViewModel @Inject constructor(
 		// Always dispatch collection to Main; never call the session owner inline while
 		// a policy owner is publishing a revision under its own lock.
 		viewModelScope.launch(Dispatchers.Main) {
-			combine(searchCache.policies, PrivateFavouritesIsolation.searchRevision, sourcesRepository.lnSearchRevision) { _, _, _ ->
+			combine(searchCache.policies, PrivateFavouritesIsolation.searchRevision, sourcesRepository.lnSearchRevision, sourcesRepository.kotatsuSearchRevision) { _, _, _, _ ->
 				Unit
 			}.collect {
 				if (captureVisibility() != visibilityContext) doSearch()

@@ -75,6 +75,7 @@ class KotatsuRuntimeIsolationTest {
 		manager.install(runtimeApk, fixtureManifest(runtimeApk))
 		val original = manager.getAvailableSources().single()
 		manager.setSourceEnabled(original.sourceKey, true)
+		val oldTicket = requireNotNull(manager.captureSearchSource(original.sourceKey))
 
 		// Even a reinstall of identical signed bytes creates a new executable session.
 		manager.install(runtimeApk, fixtureManifest(runtimeApk))
@@ -83,6 +84,21 @@ class KotatsuRuntimeIsolationTest {
 		assertFalse("Logical identity must not retain the previous catalog object", original === replacement)
 		assertTrue(manager.resolveSource(original.name) === replacement)
 		assertTrue(manager.getEnabledSources().single() === replacement)
+		val fresh = requireNotNull(manager.captureSearchSource(original.sourceKey))
+		assertTrue(fresh.generation > oldTicket.generation)
+		assertFalse(manager.isSearchSourceCurrent(oldTicket))
+		assertFalse(manager.publishIfSearchSourceCurrent(oldTicket) { error("Obsolete runtime published") })
+		assertTrue(manager.isSearchSourceCurrent(fresh))
+
+		manager.setSourceEnabled(original.sourceKey, false)
+		assertTrue(manager.captureSearchSource(original.sourceKey) == null)
+		manager.setSourceEnabled(original.sourceKey, true)
+		val enabledAgain = requireNotNull(manager.captureSearchSource(original.sourceKey))
+		assertTrue(enabledAgain.generation > fresh.generation)
+		assertFalse(manager.publishIfSearchSourceCurrent(fresh) { error("Retired eligibility published") })
+		manager.setSourceConfigValue(original.sourceKey, "fixture", "changed")
+		assertFalse(manager.isSearchSourceCurrent(enabledAgain))
+		assertTrue(requireNotNull(manager.captureSearchSource(original.sourceKey)).generation > enabledAgain.generation)
 	}
 
 	@Test
@@ -92,6 +108,8 @@ class KotatsuRuntimeIsolationTest {
 		manager.install(runtimeApk, fixtureManifest(runtimeApk))
 		assertEquals(KotatsuRuntimeManager.RuntimeOrigin.CURRENT, manager.status().origin)
 		val original = manager.getAvailableSources().single()
+		manager.setSourceEnabled(original.sourceKey, true)
+		val ticket = requireNotNull(manager.captureSearchSource(original.sourceKey))
 
 		val failure = runCatching {
 			manager.install(runtimeApk, fixtureManifest(runtimeApk, sourceCount = 2))
@@ -101,6 +119,7 @@ class KotatsuRuntimeIsolationTest {
 		assertEquals(KotatsuRuntimeManager.RuntimeOrigin.CURRENT, manager.status().origin)
 		assertEquals("KOTATSU:FIXTURE", manager.getAvailableSources().single().name)
 		assertTrue("Rejected staging must retain the active catalog", manager.getAvailableSources().single() === original)
+		assertTrue(manager.isSearchSourceCurrent(ticket))
 		assertTrue(File(runtimeRoot, "current/runtime.apk").isFile)
 		assertFalse("Rejected staging slot must be removed", File(runtimeRoot, "staging.tmp").exists())
 	}

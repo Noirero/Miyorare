@@ -81,6 +81,16 @@ class MangaSourcesRepository @Inject constructor(
 		return true
 	}
 
+	internal val kotatsuSearchRevision: StateFlow<Long> = kotatsuRuntimeManager?.searchRevision ?: MutableStateFlow(0L)
+	internal fun captureKotatsuSearchRevision(): Long = kotatsuSearchRevision.value
+	internal fun publishIfKotatsuSearchRevisionCurrent(revision: Long, block: () -> Unit): Boolean {
+		val manager = kotatsuRuntimeManager
+		if (manager != null) return manager.publishIfSearchRevisionCurrent(revision, block)
+		if (revision != 0L) return false
+		block()
+		return true
+	}
+
 	fun getEnabledSources(): List<MangaSource> {
 		return buildSortedSourceInfoList(getAllEnabledSources()).map { it.mangaSource }
 	}

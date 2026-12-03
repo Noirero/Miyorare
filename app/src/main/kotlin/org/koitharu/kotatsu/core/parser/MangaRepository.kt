@@ -127,9 +127,9 @@ interface MangaRepository {
 				is TsukiMangaSource -> tsukiPluginManager.initialize()
 				is KotatsuMangaSource -> kotatsuRuntimeManager.initialize()
 			}
-			if (unwrapped is LnMangaSource) {
-				// The owning catalog preserves wrapper identity only for unchanged plugins.
-				// Logical source equality must not reuse a repository from a replaced plugin.
+			if (unwrapped is LnMangaSource || unwrapped is KotatsuMangaSource) {
+				// The owning catalogs preserve wrapper identity only for the same executable source.
+				// Logical equality must not reuse a repository from an obsolete runtime.
 				return synchronized(cache) {
 					cache[unwrapped]?.get()?.takeIf { it.source === unwrapped } ?: checkNotNull(createRepository(unwrapped)).also {
 						cache[unwrapped] = WeakReference(it)
@@ -208,7 +208,7 @@ interface MangaRepository {
 				tsukiPluginManager.initialize()
 				return tsukiPluginManager.resolveSource(source.name) ?: source
 			}
-			if (source is MissingMangaSource && source.name.startsWith(KotatsuMangaSource.PREFIX)) {
+			if (source.name.startsWith(KotatsuMangaSource.PREFIX) && (source is MissingMangaSource || source is KotatsuMangaSource)) {
 				kotatsuRuntimeManager.initialize()
 				return kotatsuRuntimeManager.resolveSource(source.name) ?: source
 			}

@@ -11,6 +11,8 @@ import org.koitharu.kotatsu.core.parser.MangaDataRepository
 import org.koitharu.kotatsu.core.parser.MangaRepository
 import org.koitharu.kotatsu.core.util.ext.contains
 import org.koitharu.kotatsu.core.util.ext.printStackTraceDebug
+import org.koitharu.kotatsu.kotatsu.model.KotatsuMangaSource
+import org.koitharu.kotatsu.kotatsu.runtime.KotatsuRuntimeManager
 import org.koitharu.kotatsu.lnreader.LnPluginManager
 import org.koitharu.kotatsu.local.data.LocalMangaRepository
 import org.koitharu.kotatsu.local.domain.model.LocalManga
@@ -31,6 +33,7 @@ class SearchV2Helper @AssistedInject constructor(
 	private val cache: SearchResultCache,
 	private val localRepository: LocalMangaRepository,
 	private val lnPluginManager: LnPluginManager,
+	private val kotatsuRuntimeManager: KotatsuRuntimeManager,
 ) {
 
 	suspend operator fun invoke(query: String, kind: SearchKind): SearchResults? =
@@ -47,13 +50,19 @@ class SearchV2Helper @AssistedInject constructor(
 		val lnTicket = if (source.name.startsWith("LN_")) {
 			lnPluginManager.captureSearchSource(source.name.removePrefix("LN_")) ?: return null
 		} else null
-		val actualSource = lnTicket?.source ?: source
-		val revision = lnTicket?.generation ?: 0L
-		fun revisionCurrent() = lnTicket == null || lnPluginManager.isSearchSourceCurrent(lnTicket)
-		fun withCurrentRevision(block: () -> Unit): Boolean = if (lnTicket == null) {
-			block()
-			true
-		} else lnPluginManager.publishIfSearchSourceCurrent(lnTicket, block)
+		val kotatsuTicket = if (source.name.startsWith(KotatsuMangaSource.PREFIX)) {
+			val key = KotatsuMangaSource.sourceKeyOf(source.name) ?: return null
+			kotatsuRuntimeManager.captureSearchSource(key) ?: return null
+		} else null
+		val actualSource = lnTicket?.source ?: kotatsuTicket?.source ?: source
+		val revision = lnTicket?.generation ?: kotatsuTicket?.generation ?: 0L
+		fun revisionCurrent() = (lnTicket == null || lnPluginManager.isSearchSourceCurrent(lnTicket)) &&
+			(kotatsuTicket == null || kotatsuRuntimeManager.isSearchSourceCurrent(kotatsuTicket))
+		fun withCurrentRevision(block: () -> Unit): Boolean = when {
+			lnTicket != null -> lnPluginManager.publishIfSearchSourceCurrent(lnTicket, block)
+			kotatsuTicket != null -> kotatsuRuntimeManager.publishIfSearchSourceCurrent(kotatsuTicket, block)
+			else -> { block(); true }
+		}
 		fun valid() = active() && revisionCurrent() && cache.isCurrent(policy)
 		if (!valid() || (policy.nsfwDisabled && actualSource.isNsfw())) return null
 		val isLocal = actualSource == LocalMangaSource
