@@ -850,7 +850,7 @@ class PrivateLocalSearchRuntimeTest {
 			searchPrefs.preferredLanguages = previousLanguages
 			restoreFixture?.reverse()
 			restorePrevious?.reverse()
-			manager.uninstall(siblingId)
+			if (manager.isInstalled(siblingId)) manager.uninstall(siblingId)
 			manager.uninstall(pluginId)
 		}
 	}

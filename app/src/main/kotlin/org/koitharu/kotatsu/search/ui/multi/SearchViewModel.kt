@@ -163,7 +163,8 @@ class SearchViewModel @Inject constructor(
 			name.startsWith(TsukiSourceIdentity.PREFIX) -> tsukiRevision
 			else -> null
 		} ?: return null
-		val ticket = sourcesRepository.captureSearchSourceTicket(name) ?: return null
+		// A failed ticket probe cannot grant reuse. Let the normal helper report execution errors.
+		val ticket = runCatchingCancellable { sourcesRepository.captureSearchSourceTicket(name) }.getOrNull() ?: return null
 		return RemoteValidity(policy, ticket, identity.takeIf { mihon })
 	}
 
