@@ -53,6 +53,7 @@ import org.koitharu.kotatsu.core.prefs.DownloadFormat
 import org.koitharu.kotatsu.core.prefs.ProgressIndicatorMode
 import org.koitharu.kotatsu.core.ui.model.MangaOverride
 import org.koitharu.kotatsu.history.data.HistoryEntity
+import org.koitharu.kotatsu.list.ui.model.ButtonFooter
 import org.koitharu.kotatsu.list.ui.model.MangaGridModel
 import org.koitharu.kotatsu.list.ui.model.MangaListModel
 import org.koitharu.kotatsu.core.util.ext.MimeType
@@ -1081,6 +1082,72 @@ class PrivateLocalSearchRuntimeTest {
 			smartLocal.removeRoot(normalUri.toString())
 			smartLocal.setContentType(previousType)
 			smartLocal.setDisplayOptions(smartLocal.showExtensions, previousReading, smartLocal.sort)
+		}
+	}
+
+	@Test fun localMorePaginationRebuildsCurrentAuthorizedSortedPrefix(): Unit = runBlocking {
+		val normal = remote(820_131L, "Page 000")
+		val private = remote(820_132L, "Page protected")
+		favourite(normal, FavouriteSpace.NORMAL)
+		favourite(private, FavouriteSpace.PRIVATE)
+		val allowed = download(normal, FavouriteSpace.NORMAL)
+		val restricted = download(private, FavouriteSpace.PRIVATE)
+		val expected = ArrayList<Long>()
+		expected += allowed.manga.id
+		// Real copies in the ordinary Normal root, outside the shared download layout.
+		// Each parsed path has a distinct Local identity. Do not fake an index-only path.
+		for (i in 1..100) {
+			val file = File(normalRoot, "page-$i")
+			assertTrue(allowed.file.copyRecursively(file))
+			val parsed = LocalMangaParser(file).getManga(withDetails = false)
+			val copy = parsed.copy(manga = parsed.manga.copy(title = "$query Page " + i.toString().padStart(3, '0')))
+			ids += copy.manga.id
+			index.put(copy)
+			expected += copy.manga.id
+		}
+		assertEquals(101, expected.toSet().size)
+		val filter = MangaListFilter(query = query)
+		val first = local.getNormalSearchPrefix(SortOrder.ALPHABETICAL, filter, false, 1)
+		assertEquals(expected.take(100), first.first.map { it.manga.id })
+		assertTrue(first.second)
+		val vm = withContext(Dispatchers.Main) {
+			SearchViewModel(
+				SavedStateHandle(mapOf(
+					AppRouter.KEY_QUERY to query,
+					AppRouter.KEY_KIND to SearchKind.SIMPLE,
+					AppRouter.KEY_CATALOG_NOVEL_SCOPE to false,
+					AppRouter.KEY_NORMAL_LOCAL_SEARCH to true,
+					AppRouter.KEY_FILTER to ParcelableMangaListFilter(filter),
+					AppRouter.KEY_SORT_ORDER to SortOrder.ALPHABETICAL,
+				)),
+				mapper, helper, sources, history, favourites, settings, searchPrefs, searchCache,
+			)
+		}
+		try {
+			suspend fun completed(expectedIds: List<Long>, more: Boolean) = withTimeout(20_000) {
+				vm.renderSnapshots.first { snapshot ->
+					vm.renderEpochFor(snapshot.items) == snapshot.epoch &&
+					!vm.isLoading.value &&
+					snapshot.items.filterIsInstance<MangaListModel>().map { it.id } == expectedIds &&
+					snapshot.items.any { it is ButtonFooter } == more
+				}
+			}
+			val initial = completed(expected.take(100), true)
+			assertFalse(initial.items.filterIsInstance<MangaListModel>().any { it.id == restricted.manga.id })
+			withContext(Dispatchers.Main) { vm.loadMoreLocal() }
+			val expanded = completed(expected, false)
+			assertNotEquals(initial.epoch, expanded.epoch)
+			val retained = expanded.items.filterIsInstance<MangaListModel>().first()
+			withContext(Dispatchers.Main) { vm.setSearchActive(false) }
+			index.delete(allowed.manga.id)
+			withContext(Dispatchers.Main) { vm.setSearchActive(true) }
+			val resumed = completed(expected.drop(1), false)
+			assertNotEquals(expanded.epoch, resumed.epoch)
+			assertTrue(vm.authorizeActionItems(listOf(retained)).isEmpty())
+			assertFalse(resumed.items.filterIsInstance<MangaListModel>().any { it.id == restricted.manga.id })
+		} finally {
+			withContext(Dispatchers.Main) { vm.setSearchActive(false) }
+			vm.viewModelScope.coroutineContext[Job]?.cancelAndJoin()
 		}
 	}
 
