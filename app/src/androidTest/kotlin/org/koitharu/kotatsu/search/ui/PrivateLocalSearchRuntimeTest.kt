@@ -64,6 +64,7 @@ import org.koitharu.kotatsu.favourites.data.FavouriteDownloadIndexEntity
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.favourites.domain.FavouriteDownloadOwnershipIndex
 import org.koitharu.kotatsu.favourites.domain.FavouritesRepository
+import org.koitharu.kotatsu.favourites.domain.LegacyFavouriteDownloadReconciler
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
 import org.koitharu.kotatsu.history.data.HistoryRepository
 import org.koitharu.kotatsu.list.domain.ListSortOrder
@@ -110,6 +111,7 @@ class PrivateLocalSearchRuntimeTest {
 	@Inject lateinit var local: LocalMangaRepository
 	@Inject lateinit var index: LocalMangaIndex
 	@Inject lateinit var ownership: FavouriteDownloadOwnershipIndex
+	@Inject lateinit var legacyReconciler: Provider<LegacyFavouriteDownloadReconciler>
 	@Inject lateinit var destinations: DownloadDestinationStore
 	@Inject lateinit var favourites: FavouritesRepository
 	@Inject lateinit var history: HistoryRepository
@@ -281,6 +283,66 @@ class PrivateLocalSearchRuntimeTest {
 		assertTrue("Existing explicit exception still permits the unowned copy", restricted.manga.id in searchLocalIds(allowed.manga.id))
 		PrivateFavouritesIsolation.setDisabled(db, false)
 		assertFalse(restricted.manga.id in searchLocalIds(allowed.manga.id))
+	}
+
+	@Test fun legacySharedOwnershipRepairRetiresPublishedNormalSearchRows(): Unit = runBlocking {
+		// Actual startup repair, not a test-only direct DAO deletion. The historical duplicate
+		// rows are deliberate fixture input; the reconciler is the only mutation after publication.
+		privateRoot = normalRoot
+		prefs.edit(commit = true) {
+			putString(DownloadDestinationStore.KEY_PRIVATE_DOWNLOAD_ROOT, normalRoot.path)
+		}
+		assertEquals(normalRoot, destinations.effectiveRoot(FavouriteSpace.PRIVATE)?.canonicalFile)
+		val control = remote(820_161L, "Legacy Normal control")
+		val shared = remote(820_162L, "Legacy ambiguous ownership")
+		favourite(control, FavouriteSpace.NORMAL)
+		favourite(shared, FavouriteSpace.NORMAL)
+		favourite(shared, FavouriteSpace.PRIVATE)
+		val allowed = download(control, FavouriteSpace.NORMAL)
+		val candidate = download(shared, FavouriteSpace.NORMAL)
+		val dao = db.getFavouriteDownloadIndexDao()
+		dao.upsert(FavouriteDownloadIndexEntity(shared.id, FavouriteSpace.PRIVATE.dbValue, candidate.file.canonicalPath))
+		val beforeRows = dao.findEntries(listOf(shared.id))
+		assertEquals(setOf(FavouriteSpace.NORMAL.dbValue, FavouriteSpace.PRIVATE.dbValue), beforeRows.map { it.space }.toSet())
+		assertEquals(setOf(candidate.file.canonicalPath), beforeRows.map { it.path }.toSet())
+		val beforeIds = setOf(allowed.manga.id, candidate.manga.id)
+		assertEquals(beforeIds, local.revalidateNormalSearchTargets(listOf(allowed, candidate)).map { it.manga.id }.toSet())
+		val migrationPrefs = context.getSharedPreferences("legacy_favourite_download_reconcile", android.content.Context.MODE_PRIVATE)
+		val completeKey = "v3_all_spaces_complete"
+		val hadComplete = migrationPrefs.contains(completeKey)
+		val savedComplete = migrationPrefs.getBoolean(completeKey, false)
+		val vm = newSearchViewModel()
+		try {
+			suspend fun current(expected: Set<Long>) = withTimeout(20_000) {
+				vm.renderSnapshots.first { snapshot ->
+					val rows = snapshot.items.filterIsInstance<SearchResultsListModel>()
+						.filter { it.source == LocalMangaSource }.flatMap { it.list }
+					rows.map { it.id }.toSet() == expected && vm.renderEpochFor(snapshot.items) == snapshot.epoch
+				}
+			}
+			val published = current(beforeIds)
+			val retained = published.items.filterIsInstance<SearchResultsListModel>().single { it.source == LocalMangaSource }
+				.list.single { it.id == candidate.manga.id }
+			assertEquals(listOf(retained), vm.authorizeActionItems(listOf(retained)))
+			val revisionBefore = PrivateFavouritesIsolation.searchRevision.value
+			check(migrationPrefs.edit().remove(completeKey).commit())
+			legacyReconciler.get().reconcileOnce()
+			// Verify the actual repair committed and did not delete the files, before judging Search.
+			assertTrue("Legacy repair must remove both ambiguous ownership rows", dao.findEntries(listOf(shared.id)).isEmpty())
+			assertTrue(candidate.file.exists())
+			assertEquals(setOf(allowed.manga.id), local.revalidateNormalSearchTargets(listOf(allowed, candidate)).map { it.manga.id }.toSet())
+			val renderCurrent = vm.isRenderEpochCurrent(published.epoch)
+			Log.i("PrivateLocalSearch", "Legacy repair: revisionBefore=$revisionBefore revisionAfter=${PrivateFavouritesIsolation.searchRevision.value} renderCurrent=$renderCurrent")
+			assertTrue("The old physical action must be rejected after actual repair", vm.authorizeActionItems(listOf(retained)).isEmpty())
+			assertFalse("Committed ownership repair must retire the previous render epoch", renderCurrent)
+			current(setOf(allowed.manga.id))
+		} finally {
+			withContext(Dispatchers.Main) { vm.setSearchActive(false) }
+			vm.viewModelScope.coroutineContext[Job]?.cancelAndJoin()
+			check(migrationPrefs.edit().apply {
+				if (hadComplete) putBoolean(completeKey, savedComplete) else remove(completeKey)
+			}.commit())
+		}
 	}
 
 	@Test fun ambiguousCanonicalAliasesCannotHideProtectedIdentity(): Unit = runBlocking {
