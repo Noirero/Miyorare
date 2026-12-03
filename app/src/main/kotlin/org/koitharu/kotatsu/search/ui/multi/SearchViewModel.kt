@@ -338,7 +338,7 @@ class SearchViewModel @Inject constructor(
 		val localMoreContent = if (isLocalMore) {
 			val group = groups.singleOrNull()
 			when {
-				group?.error != null -> listOf(ErrorState(group.error, R.drawable.ic_empty_common, true, 0, 0))
+				group?.error != null -> listOf(ErrorState(group.error, R.drawable.ic_empty_common, true, R.string.retry, 0))
 				group?.hasMoreLocalTargets == true -> content + ButtonFooter(R.string.more)
 				else -> content
 			}

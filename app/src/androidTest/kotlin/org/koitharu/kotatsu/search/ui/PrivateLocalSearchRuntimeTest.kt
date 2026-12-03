@@ -54,6 +54,7 @@ import org.koitharu.kotatsu.core.prefs.ProgressIndicatorMode
 import org.koitharu.kotatsu.core.ui.model.MangaOverride
 import org.koitharu.kotatsu.history.data.HistoryEntity
 import org.koitharu.kotatsu.list.ui.model.ButtonFooter
+import org.koitharu.kotatsu.list.ui.model.LoadingFooter
 import org.koitharu.kotatsu.list.ui.model.MangaGridModel
 import org.koitharu.kotatsu.list.ui.model.MangaListModel
 import org.koitharu.kotatsu.core.util.ext.MimeType
@@ -1127,7 +1128,7 @@ class PrivateLocalSearchRuntimeTest {
 			suspend fun completed(expectedIds: List<Long>, more: Boolean) = withTimeout(20_000) {
 				vm.renderSnapshots.first { snapshot ->
 					vm.renderEpochFor(snapshot.items) == snapshot.epoch &&
-					!vm.isLoading.value &&
+					snapshot.items.none { it is LoadingFooter } &&
 					snapshot.items.filterIsInstance<MangaListModel>().map { it.id } == expectedIds &&
 					snapshot.items.any { it is ButtonFooter } == more
 				}
