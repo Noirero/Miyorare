@@ -755,6 +755,7 @@ class PrivateLocalSearchRuntimeTest {
 		val manager = lnManager.get()
 		val pluginId = query + "empty"
 		val siblingId = query + "sibling"
+		val failedId = query + "failed"
 		val previousMode = searchPrefs.globalMode
 		val previousPinnedOnly = settings.isSearchPinnedOnly
 		val previousHasResults = searchPrefs.globalHasResultsOnly
@@ -775,10 +776,24 @@ class PrivateLocalSearchRuntimeTest {
 					}
 				};
 			""".trimIndent())
+			manager.install(failedId, """
+				let calls = 0;
+				exports.default = {
+					id: "$failedId", name: "$failedId", site: "https://example.invalid", lang: "en", version: "1",
+					searchNovels: async function(query, page) {
+						if (query.endsWith("probe")) return [{name: "calls " + calls, path: "/probe", cover: ""}];
+						calls++;
+						if (calls == 1) throw Error("p2 synthetic terminal failure");
+						return [{name: query + " retry succeeded", path: "/retry", cover: ""}];
+					}
+				};
+			""".trimIndent())
 			val source = requireNotNull(manager.getById(pluginId))
+			val failedSource = requireNotNull(manager.getById(failedId))
+			val fixtureSources = setOf(source.name, failedSource.name)
 			sources.ensureExternalSourcesReady()
 			restorePrevious = sources.setIsPinned(sources.getPinnedSources(), false)
-			restoreFixture = sources.setIsPinned(listOf(source), true)
+			restoreFixture = sources.setIsPinned(listOf(source, failedSource), true)
 			settings.isSearchLocalOnly = false
 			settings.isSearchPinnedOnly = true
 			searchPrefs.globalMode = SearchSourceMode.PINNED_ONLY
@@ -789,10 +804,17 @@ class PrivateLocalSearchRuntimeTest {
 				active.renderSnapshots.first { snapshot ->
 					(after == null || snapshot.epoch != after) &&
 						active.renderEpochFor(snapshot.items) == snapshot.epoch &&
-						snapshot.items.filterIsInstance<SearchResultsListModel>().any { it.source.name == source.name && !it.isLoading }
+						snapshot.items.filterIsInstance<SearchResultsListModel>().filter { !it.isLoading && it.source.name in fixtureSources }
+							.mapTo(HashSet()) { it.source.name } == fixtureSources
 				}
 			}
+			fun assertRetainedFailure(snapshot: SearchViewModel.RenderSnapshot) {
+				val failed = snapshot.items.filterIsInstance<SearchResultsListModel>().single { it.source.name == failedSource.name }
+				assertTrue(failed.list.isEmpty())
+				assertTrue("Expected actual synthetic parser failure", failed.error?.message?.contains("p2 synthetic terminal failure") == true)
+			}
 			val first = completed()
+			assertRetainedFailure(first)
 			assertTrue(first.items.filterIsInstance<SearchResultsListModel>().single { it.source.name == source.name }.list.isEmpty())
 			val ticket = requireNotNull(manager.captureSearchSource(pluginId))
 			val revision = manager.captureSearchRevision()
@@ -804,41 +826,52 @@ class PrivateLocalSearchRuntimeTest {
 			assertTrue(manager.isSearchSourceCurrent(ticket))
 			val siblingInstalled = completed(first.epoch)
 			assertTrue(siblingInstalled.items.filterIsInstance<SearchResultsListModel>().single { it.source.name == source.name }.list.isEmpty())
+			assertRetainedFailure(siblingInstalled)
 			manager.uninstall(siblingId)
 			assertTrue(manager.isSearchSourceCurrent(ticket))
 			val siblingRemoved = completed(siblingInstalled.epoch)
 			assertTrue(siblingRemoved.items.filterIsInstance<SearchResultsListModel>().single { it.source.name == source.name }.list.isEmpty())
+			assertRetainedFailure(siblingRemoved)
 			withContext(Dispatchers.Main) {
 				active.setSearchActive(false)
 				active.setSearchActive(true)
 			}
 			val resumed = completed(siblingRemoved.epoch)
 			assertTrue(resumed.items.filterIsInstance<SearchResultsListModel>().single { it.source.name == source.name }.list.isEmpty())
+			assertRetainedFailure(resumed)
 			withContext(Dispatchers.Main) { active.setHideLibrary(!previousHideLibrary) }
 			val filtered = completed(resumed.epoch)
 			assertTrue(filtered.items.filterIsInstance<SearchResultsListModel>().single { it.source.name == source.name }.list.isEmpty())
+			assertRetainedFailure(filtered)
 			withContext(Dispatchers.Main) {
 				active.setPreferredLanguages(if (previousLanguages == setOf("ja")) setOf("en") else setOf("ja"))
 			}
 			val reranked = completed(filtered.epoch)
 			assertTrue(reranked.items.filterIsInstance<SearchResultsListModel>().single { it.source.name == source.name }.list.isEmpty())
+			assertRetainedFailure(reranked)
 			withContext(Dispatchers.Main) { active.setLocalOnly(true) }
 			val localSnapshot = withTimeout(20_000) {
 				active.renderSnapshots.first { snapshot ->
 					snapshot.epoch != reranked.epoch && active.renderEpochFor(snapshot.items) == snapshot.epoch &&
-						snapshot.items.filterIsInstance<SearchResultsListModel>().none { it.source.name == source.name }
+						snapshot.items.filterIsInstance<SearchResultsListModel>().none { it.source.name in fixtureSources }
 				}
 			}
 			withContext(Dispatchers.Main) { active.setLocalOnly(false) }
 			val remoteAgain = completed(localSnapshot.epoch)
 			assertTrue(remoteAgain.items.filterIsInstance<SearchResultsListModel>().single { it.source.name == source.name }.list.isEmpty())
+			assertRetainedFailure(remoteAgain)
 			val probe = helper.create(source)(query + "probe", SearchKind.SIMPLE)
 			assertEquals("calls 1", probe?.manga?.single()?.title)
+			assertEquals("calls 1", helper.create(failedSource)(query + "probe", SearchKind.SIMPLE)?.manga?.single()?.title)
 			// Explicit Retry remains distinct from filter changes and may execute a completed empty source.
 			withContext(Dispatchers.Main) { active.retry() }
 			val retried = completed(remoteAgain.epoch)
 			assertTrue(retried.items.filterIsInstance<SearchResultsListModel>().single { it.source.name == source.name }.list.isNotEmpty())
 			assertEquals("calls 2", helper.create(source)(query + "retryprobe", SearchKind.SIMPLE)?.manga?.single()?.title)
+			val recovered = retried.items.filterIsInstance<SearchResultsListModel>().single { it.source.name == failedSource.name }
+			assertNull(recovered.error)
+			assertTrue(recovered.list.isNotEmpty())
+			assertEquals("calls 2", helper.create(failedSource)(query + "retryprobe", SearchKind.SIMPLE)?.manga?.single()?.title)
 		} finally {
 			withContext(Dispatchers.Main) { vm?.setSearchActive(false) }
 			vm?.viewModelScope?.coroutineContext?.get(Job)?.cancelAndJoin()
@@ -851,6 +884,7 @@ class PrivateLocalSearchRuntimeTest {
 			restoreFixture?.reverse()
 			restorePrevious?.reverse()
 			if (manager.isInstalled(siblingId)) manager.uninstall(siblingId)
+			if (manager.isInstalled(failedId)) manager.uninstall(failedId)
 			manager.uninstall(pluginId)
 		}
 	}
