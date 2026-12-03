@@ -17,7 +17,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.dropWhile
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.joinAll
@@ -307,11 +306,13 @@ class SearchViewModel @Inject constructor(
 
 	internal val renderSnapshots: StateFlow<RenderSnapshot> = combine(
 		results,
-		isLoading.dropWhile { !it },
+		// A fast search may finish before collection starts. Never require observing a loading pulse.
+		loadingCounter,
 		hasResultsOnlyState,
 		flatViewState,
 		renderEpochState,
-	) { groups, loading, hasResultsOnly, flat, epoch ->
+	) { groups, loadingCount, hasResultsOnly, flat, epoch ->
+		val loading = loadingCount > 0
 		val visibleGroups = groups
 			.filter { group -> !hasResultsOnly || group.list.isNotEmpty() || group.isLoading || group.error != null }
 			.sortedBy { it.rank }
