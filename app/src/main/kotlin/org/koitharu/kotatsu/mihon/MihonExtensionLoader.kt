@@ -21,6 +21,7 @@ import kotlinx.coroutines.withContext
 import org.koitharu.kotatsu.mihon.compat.KotoInjektBridge
 import org.koitharu.kotatsu.mihon.model.MihonExtensionInfo
 import org.koitharu.kotatsu.mihon.model.MihonLoadResult
+import org.koitharu.kotatsu.mihon.model.MihonApkProvenance
 import eu.kanade.tachiyomi.util.lang.Hash
 import java.io.File
 import javax.inject.Inject
@@ -330,12 +331,13 @@ class MihonExtensionLoader @Inject constructor(
 		privateFiles.map { file ->
 			async {
 				if (file.canWrite()) file.setReadOnly()
+				val provenance = MihonApkProvenance.capture(file.absolutePath)
 				val pkgInfo = pkgManager.getPackageArchiveInfo(file.absolutePath, packageFlags)
 				if (pkgInfo == null || !isPackageAnExtension(pkgInfo)) {
 					return@async buildLoggedError(file.nameWithoutExtension, "Failed to read private extension APK")
 				}
 				pkgInfo.applicationInfo?.fixBasePaths(file.absolutePath)
-				loadExtension(context, pkgInfo, isShared = false)
+				loadExtension(context, pkgInfo, isShared = false, privateProvenance = provenance)
 			}
 		}.awaitAll()
 	}
@@ -376,10 +378,11 @@ class MihonExtensionLoader @Inject constructor(
 				?.filter { it.isFile && it.extension == PRIVATE_EXTENSION_EXT }
 				?.mapNotNull { file ->
 					if (file.canWrite()) file.setReadOnly()
+					val provenance = MihonApkProvenance.capture(file.absolutePath)
 					val pkgInfo = pkgManager.getPackageArchiveInfo(file.absolutePath, packageFlags) ?: return@mapNotNull null
 					pkgInfo.applicationInfo?.fixBasePaths(file.absolutePath)
 					if (!isPackageAnExtension(pkgInfo)) return@mapNotNull null
-					extractExtensionInfo(pkgInfo, pkgManager, isShared = false)
+					extractExtensionInfo(pkgInfo, pkgManager, isShared = false, privateProvenance = provenance)
 				}
 				.orEmpty()
 		} else {
@@ -389,8 +392,14 @@ class MihonExtensionLoader @Inject constructor(
 		}
 	}
 
-	private fun extractExtensionInfo(pkgInfo: PackageInfo, pkgManager: PackageManager, isShared: Boolean = true): MihonExtensionInfo? {
+	private fun extractExtensionInfo(
+		pkgInfo: PackageInfo,
+		pkgManager: PackageManager,
+		isShared: Boolean = true,
+		privateProvenance: MihonApkProvenance? = null,
+	): MihonExtensionInfo? {
 		val appInfo = pkgInfo.applicationInfo ?: return null
+		val provenance = if (isShared) MihonApkProvenance.capture(appInfo.sourceDir) else privateProvenance
 		val metaData = appInfo.metaData ?: return null
 		val versionName = pkgInfo.versionName ?: return null
 		val libVersion = readLibVersion(metaData, versionName) ?: return null
@@ -413,12 +422,19 @@ class MihonExtensionLoader @Inject constructor(
 			apkPath = appInfo.sourceDir ?: return null,
 			signatures = getSignatures(pkgInfo),
 			isShared = isShared,
+			apkProvenance = provenance?.verifiedAt(appInfo.sourceDir),
 		)
 	}
 
-	private fun loadExtension(context: Context, pkgInfo: PackageInfo, isShared: Boolean = true): MihonLoadResult {
+	private fun loadExtension(
+		context: Context,
+		pkgInfo: PackageInfo,
+		isShared: Boolean = true,
+		privateProvenance: MihonApkProvenance? = null,
+	): MihonLoadResult {
 		val appInfo = pkgInfo.applicationInfo
 			?: return buildLoggedError(pkgInfo.packageName, "No ApplicationInfo")
+		val provenance = if (isShared) MihonApkProvenance.capture(appInfo.sourceDir) else privateProvenance
 		val metaData = appInfo.metaData
 			?: return buildLoggedError(pkgInfo.packageName, "No manifest metadata")
 		val versionName = pkgInfo.versionName
@@ -487,6 +503,7 @@ class MihonExtensionLoader @Inject constructor(
 			isNsfw = readNsfwFlag(metaData),
 			sources = sources,
 			isShared = isShared,
+			apkProvenance = provenance?.verifiedAt(appInfo.sourceDir),
 		)
 	}
 
