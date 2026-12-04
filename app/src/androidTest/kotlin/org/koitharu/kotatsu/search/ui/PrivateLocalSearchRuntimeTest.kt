@@ -673,6 +673,23 @@ class PrivateLocalSearchRuntimeTest {
 		}
 	}
 
+	@Test fun historyProgressOnlyPreservesSearchRevision(): Unit = runBlocking {
+		val item = remote(820_084L, "History progress control")
+		val chapter = item.chapters.orEmpty().single().id
+		history.addOrUpdate(item, chapter, 0, 0, 0.25f, true, FavouriteSpace.NORMAL)
+		val before = PrivateFavouritesIsolation.searchRevision.value
+		history.addOrUpdate(item, chapter, 1, 0, 0.5f, true, FavouriteSpace.NORMAL)
+		assertEquals(before, PrivateFavouritesIsolation.searchRevision.value)
+		assertEquals(0.5f, db.getHistoryDao().find(item.id)?.percent ?: -1f, 0.001f)
+		history.addOrUpdate(item, chapter, 1, 0, 0.5f, true, FavouriteSpace.PRIVATE)
+		val changed = PrivateFavouritesIsolation.searchRevision.value
+		assertTrue(changed.generation > before.generation)
+		assertEquals(0, changed.mutations)
+		assertEquals(FavouriteSpace.PRIVATE.dbValue, db.getHistoryDao().find(item.id)?.space)
+		history.addOrUpdate(item, chapter, 2, 0, 0.75f, true, FavouriteSpace.PRIVATE)
+		assertEquals(changed, PrivateFavouritesIsolation.searchRevision.value)
+	}
+
 	@Test fun historyOnlySpaceChangeRetiresVisibleNormalSearch(): Unit = runBlocking {
 		val restricted = remote(820_081L, "History-only transition")
 		val control = remote(820_082L, "History normal control")
@@ -1458,7 +1475,10 @@ class PrivateLocalSearchRuntimeTest {
 						observer = ViewTreeObserver.OnPreDrawListener {
 							val rows = (recycler.adapter as SearchAdapter).items.filterIsInstance<MangaListModel>()
 							if (PrivateFavouritesIsolation.searchRevision.value != before && recycler.isShown && rows.any { it.id in protectedIds }) {
-								staleFrame.compareAndSet(null, "Protected destination row survived re-enabling isolation")
+								val snapshot = vm.renderSnapshots.value
+								if (staleFrame.compareAndSet(null, "Protected destination row survived re-enabling isolation")) {
+									Log.i("PrivateLocalSearch", "Local More stale frame: before=$before revision=${PrivateFavouritesIsolation.searchRevision.value} snapshotEpoch=${snapshot.epoch} current=${vm.isRenderEpochCurrent(snapshot.epoch)} adapterEpoch=${vm.renderEpochFor((recycler.adapter as SearchAdapter).items)} pending=${recycler.hasPendingAdapterUpdates()} rows=${rows.map { it.id }}")
+								}
 							}
 							true
 						}.also { recycler.viewTreeObserver.addOnPreDrawListener(it) }

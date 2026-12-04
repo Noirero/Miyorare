@@ -48,6 +48,22 @@ object PrivateFavouritesIsolation {
 		}
 	}
 
+	// Decide under the owning transaction, but keep the barrier until the transaction exits.
+	// The callback is used sequentially by the owning operation before changing visibility.
+	internal suspend fun <T> withConditionalSearchVisibilityMutation(block: suspend (() -> Unit) -> T): T {
+		var started = false
+		return try {
+			block {
+				if (!started) {
+					beginSearchVisibilityMutation()
+					started = true
+				}
+			}
+		} finally {
+			if (started) endSearchVisibilityMutation()
+		}
+	}
+
 	internal fun <T> withSearchVisibilityMutationSync(block: () -> T): T {
 		beginSearchVisibilityMutation()
 		return try {
