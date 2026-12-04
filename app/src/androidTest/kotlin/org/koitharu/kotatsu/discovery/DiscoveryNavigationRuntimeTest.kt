@@ -261,32 +261,6 @@ class DiscoveryNavigationRuntimeTest {
 				var readinessState = "not_sampled"
 				var inputReady = false
 				var focusRecoveryAttempted = false
-				var localRecoveryTaskId: Int? = null
-				var localCycleHandled = false
-				var localCycleStarted = false
-				val appWindow = "${app.packageName}/${MainActivity::class.java.name}"
-				// Read the actual dispatcher focus, not WindowManager's requested focus.
-				// Keep shell calls on the instrumentation thread, outside onActivity.
-				fun dispatcherFocus(phase: String): String? {
-					val dump = shell("dumpsys -t 1 input")
-					check(dump.contains("Input Dispatcher State:") && dump.contains("FocusedWindows:")) {
-						"InputDispatcher snapshot unavailable: $phase"
-					}
-					val focused = dump.substringAfter("FocusedWindows:").substringBefore("FocusRequests:")
-						.lineSequence().map { it.trim() }
-						.firstOrNull { it.startsWith("displayId=0, name='") }
-						?.substringAfter("name='")?.substringBefore("'")
-					val request = dump.substringAfter("FocusRequests:", "").lineSequence()
-						.firstOrNull { it.contains(appWindow) && it.contains("result=") }?.trim()
-					val windowInfo = dump.lineSequence().firstOrNull {
-						it.contains("name=") && it.contains(appWindow) &&
-							it.contains("inputConfig=") && !it.contains("ActivityRecordInputSink")
-					}?.trim()?.substringBefore(", applicationInfo")
-					Log.i("DiscoveryFocusDiag", "route=$route cycle_phase=$phase " +
-						"focused_window=$focused request=$request app_window=$windowInfo " +
-						"uptime_ms=${SystemClock.uptimeMillis()}")
-					return focused
-				}
 				try {
 					compose.waitUntil(10_000) {
 						scenario.onActivity { activity ->
@@ -297,75 +271,26 @@ class DiscoveryNavigationRuntimeTest {
 							val attached = decor.isAttachedToWindow && decor.windowToken != null
 							val visible = decor.isShown && bar?.isShown == true && bar.isLaidOut &&
 								bar.width > 0 && bar.height > 0
-							val sameWindow = !localCycleStarted ||
-								(activity.window === window && activity.taskId == localRecoveryTaskId)
-							inputReady = focused && resumed && attached && visible && sameWindow
+							inputReady = focused && resumed && attached && visible
 							readinessState = "focus=$focused resumed=$resumed attached=$attached visible=$visible"
-							if (localCycleStarted) readinessState += " same_window=$sameWindow"
-							if (!inputReady && !focusRecoveryAttempted && !focused && resumed && attached && visible &&
+							// Local uses the plain readiness gate; leave the existing Hub path unchanged.
+							if (route != "local" && !inputReady && !focusRecoveryAttempted && !focused && resumed && attached && visible &&
 								SystemClock.uptimeMillis() - readinessStart >= 2_000) {
 								focusRecoveryAttempted = true
 								Log.i("DiscoveryFocusDiag", "route=$route focus_recovery_attempt $readinessState " +
 									"uptime_ms=${SystemClock.uptimeMillis()}")
-								if (route == "local") {
-									localRecoveryTaskId = activity.taskId
-								} else {
-									// Keep the existing Hub readiness path unchanged.
-									runCatching {
-										activity.getSystemService(android.app.ActivityManager::class.java)
-											?.moveTaskToFront(activity.taskId, 0)
-									}.onFailure { Log.w("DiscoveryFocusDiag", "route=$route focus recovery unavailable", it) }
-								}
+								runCatching {
+									activity.getSystemService(android.app.ActivityManager::class.java)
+										?.moveTaskToFront(activity.taskId, 0)
+								}.onFailure { Log.w("DiscoveryFocusDiag", "route=$route focus recovery unavailable", it) }
 							}
-						}
-						val taskId = localRecoveryTaskId
-						if (taskId != null && !localCycleHandled) {
-							localCycleHandled = true
-							val before = dispatcherFocus("before_home")
-							if (before?.contains(appWindow) == true) {
-								// Focus arrived naturally between samples; this is not recovery evidence.
-								Log.i("DiscoveryFocusDiag", "route=$route cycle_not_exercised=dispatcher_already_focused")
-							} else {
-								val homePackage = shell("cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME")
-									.lineSequence().lastOrNull { it.contains('/') }?.substringBefore('/')?.trim()
-								check(!homePackage.isNullOrBlank() && homePackage != app.packageName) {
-									"Cannot resolve a separate Home activity for the focus experiment"
-								}
-								localCycleStarted = true
-								var awayVerified = false
-								try {
-									val result = shell("timeout 2s input keyevent KEYCODE_HOME; echo home_exit=$?")
-									check(result.lineSequence().any { it.trim() == "home_exit=0" }) {
-										"Home input failed: $result"
-									}
-									// Reserve the rest of the original 10 s readiness budget for the return.
-									val awayDeadline = minOf(readinessStart + 6_000, SystemClock.uptimeMillis() + 2_500)
-									while (SystemClock.uptimeMillis() < awayDeadline) {
-										val away = dispatcherFocus("home")
-										if (away?.contains("$homePackage/") == true) {
-											awayVerified = true
-											break
-										}
-										SystemClock.sleep(100)
-									}
-								} finally {
-									// Restore the same task once, even if the away phase is inconclusive.
-									checkNotNull(app.getSystemService(android.app.ActivityManager::class.java))
-										.moveTaskToFront(taskId, 0)
-									Log.i("DiscoveryFocusDiag", "route=$route cycle_return_requested task=$taskId away_verified=$awayVerified")
-								}
-								assertTrue("Home must receive actual dispatcher focus before returning", awayVerified)
-							}
-						}
-						if (localCycleStarted && inputReady) {
-							// Do not accept a recreated measurement window or a requested-but-undelivered focus.
-							inputReady = false
-							val returned = dispatcherFocus("returned")
-							inputReady = returned?.contains(appWindow) == true &&
-								SystemClock.uptimeMillis() - readinessStart <= 10_000
 						}
 						inputReady
 					}
+				} catch (timeout: ComposeTimeoutException) {
+					// Identify this pre-tap gate, not arbitrary Compose or navigation assertions.
+					Log.i("DiscoveryFocusDiag", "route=$route readiness_timeout=true input_ready=$inputReady $readinessState")
+					throw timeout
 				} finally {
 					Log.i("MiyorareNavMatched", "$prefix input_ready=$inputReady $readinessState wait_ms=${SystemClock.uptimeMillis() - readinessStart}")
 					Log.i("DiscoveryFocusDiag", "route=$route focus_recovery attempted=$focusRecoveryAttempted input_ready=$inputReady $readinessState")
