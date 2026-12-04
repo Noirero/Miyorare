@@ -91,6 +91,7 @@ class DownloadsSettingsFragment :
 
 	private var refreshJob: Job? = null
 	private val storageSummary = MutableStateFlow<String?>(null)
+	private val showDestinationWarning = MutableStateFlow(false)
 	private val directoryCount = MutableStateFlow(0)
 	private val pagesDirSummary = MutableStateFlow<String?>(null)
 	private val dozeAvailable = MutableStateFlow(false)
@@ -115,6 +116,7 @@ class DownloadsSettingsFragment :
 			MiyorareSettingsTheme("downloads") {
 				DownloadsScreen(
 					storageSummary = storageSummary.asStateFlow(),
+					showDestinationWarning = showDestinationWarning.asStateFlow(),
 					directoryCount = directoryCount.asStateFlow(),
 					pagesDirSummary = pagesDirSummary.asStateFlow(),
 					dozeAvailable = dozeAvailable.asStateFlow(),
@@ -150,7 +152,8 @@ class DownloadsSettingsFragment :
 
 	override fun onSharedPreferenceChanged(prefs: SharedPreferences?, key: String?) {
 		when (key) {
-			AppSettings.KEY_LOCAL_STORAGE,
+			null, AppSettings.KEY_LOCAL_STORAGE,
+			DownloadDestinationStore.KEY_PRIVATE_DOWNLOAD_ROOT,
 			AppSettings.KEY_LOCAL_MANGA_DIRS,
 			AppSettings.KEY_PAGES_SAVE_DIR -> refreshAsync()
 		}
@@ -160,10 +163,12 @@ class DownloadsSettingsFragment :
 		val owner = viewLifecycleOwnerLiveData.value ?: return
 		refreshJob?.cancel()
 		refreshJob = owner.lifecycleScope.launch {
-			val (storage, availability) = withContext(Dispatchers.IO) {
+			val (storage, availability, warning) = withContext(Dispatchers.IO) {
 				val root = destinationStore.effectiveRoot(FavouriteSpace.NORMAL)
-				root to downloadDestinationAvailability(root)
+				val privateRoot = destinationStore.effectiveRoot(FavouriteSpace.PRIVATE)
+				Triple(root, downloadDestinationAvailability(root), downloadDestinationsShareOrNest(root, privateRoot))
 			}
+			showDestinationWarning.value = warning
 			storageSummary.value = when (availability) {
 				DownloadDestinationAvailability.AVAILABLE ->
 					storageManager.getDirectoryDisplayName(checkNotNull(storage), isFullPath = true)
@@ -248,6 +253,7 @@ class DownloadsSettingsFragment :
 @Composable
 private fun DownloadsScreen(
 	storageSummary: StateFlow<String?>,
+	showDestinationWarning: StateFlow<Boolean>,
 	directoryCount: StateFlow<Int>,
 	pagesDirSummary: StateFlow<String?>,
 	dozeAvailable: StateFlow<Boolean>,
@@ -263,6 +269,7 @@ private fun DownloadsScreen(
 ) {
 	val ctx = LocalContext.current
 	val storage by storageSummary.collectAsState()
+	val destinationWarning by showDestinationWarning.collectAsState()
 	val dirCount by directoryCount.collectAsState()
 	val pagesDir by pagesDirSummary.collectAsState()
 	val showDoze by dozeAvailable.collectAsState()
@@ -324,6 +331,12 @@ private fun DownloadsScreen(
 						shape = pos.shape,
 					)
 				}
+			}
+			if (destinationWarning) {
+				PlainInfoSettingsItem(
+					text = stringResource(R.string.download_destination_detection_warning),
+					icon = R.drawable.ic_alert_outline,
+				)
 			}
 		}
 		item { DownloadStructureInfoItem(DownloadStructureInfo.DOWNLOADS) }

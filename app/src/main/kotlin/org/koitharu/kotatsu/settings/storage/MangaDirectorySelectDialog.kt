@@ -129,6 +129,7 @@ class MangaDirectorySelectDialog : ComposeAlertDialogFragment() {
 		val selectedSpace by viewModel.selectedSpace.collectAsState()
 		val privateUsesOwnRoot by viewModel.privateUsesOwnRoot.collectAsState()
 		val destinationsOverlap by viewModel.destinationsOverlap.collectAsState()
+		val showDestinationWarning by viewModel.showDestinationWarning.collectAsState()
 		val selectedItem = items.firstOrNull { it.isChecked }
 		val selectedRoot = selectedItem?.file
 
@@ -173,6 +174,14 @@ class MangaDirectorySelectDialog : ComposeAlertDialogFragment() {
 						text = stringResource(R.string.download_destination_same_warning),
 						style = MaterialTheme.typography.bodySmall,
 						color = MaterialTheme.colorScheme.error,
+						modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+					)
+				}
+				if (showDestinationWarning) {
+					Text(
+						text = stringResource(R.string.download_destination_detection_warning),
+						style = MaterialTheme.typography.bodySmall,
+						color = MaterialTheme.colorScheme.onSurfaceVariant,
 						modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
 					)
 				}

@@ -102,6 +102,49 @@ class DownloadDestinationSettingsTest {
 		}
 	}
 
+	@Test fun normalSettingsWarningTracksEffectiveRootsWithoutChangingDestinations() {
+		val context = InstrumentationRegistry.getInstrumentation().targetContext
+		val prefs = PreferenceManager.getDefaultSharedPreferences(context)
+		val normalKey = AppSettings.KEY_LOCAL_STORAGE
+		val privateKey = DownloadDestinationStore.KEY_PRIVATE_DOWNLOAD_ROOT
+		val previous = listOf(normalKey, privateKey).associateWith { prefs.getString(it, null) }
+		val fixture = File(context.cacheDir, "download-warning-${System.nanoTime()}")
+		val normal = File(fixture, "manga")
+		val separate = File(fixture, "manga-private")
+		val nested = File(normal, "private")
+		val warning = context.getString(R.string.download_destination_detection_warning)
+		val intent = Intent(context, SettingsActivity::class.java).setAction(AppRouter.ACTION_MANAGE_DOWNLOADS)
+		try {
+			check(nested.mkdirs())
+			check(separate.mkdirs())
+			prefs.edit(commit = true) {
+				putString(normalKey, normal.path)
+				putString(privateKey, normal.path)
+			}
+			ActivityScenario.launch<SettingsActivity>(intent).use {
+				awaitSummary(warning)
+				assertEquals(normal, destinations.effectiveRoot(FavouriteSpace.NORMAL))
+				assertEquals(normal, destinations.effectiveRoot(FavouriteSpace.PRIVATE))
+				prefs.edit(commit = true) { putString(privateKey, separate.path) }
+				val nodes = compose.onAllNodes(hasText(warning), useUnmergedTree = true)
+				compose.waitUntil(timeoutMillis = 10_000) { nodes.fetchSemanticsNodes().isEmpty() }
+				assertEquals(separate, destinations.effectiveRoot(FavouriteSpace.PRIVATE))
+				prefs.edit(commit = true) { putString(privateKey, nested.path) }
+				awaitSummary(warning)
+				assertEquals(nested, destinations.effectiveRoot(FavouriteSpace.PRIVATE))
+				prefs.edit(commit = true) { remove(privateKey) }
+				awaitSummary(warning)
+				assertEquals(normal, destinations.effectiveRoot(FavouriteSpace.PRIVATE))
+				assertEquals(null, destinations.configuredRoot(FavouriteSpace.PRIVATE))
+			}
+		} finally {
+			prefs.edit(commit = true) {
+				previous.forEach { (key, value) -> if (value == null) remove(key) else putString(key, value) }
+			}
+			fixture.deleteRecursively()
+		}
+	}
+
 	@Test fun privateSettingsOpensPrivateDestinationAndRefreshesWhenFollowingNormal() {
 		val context = InstrumentationRegistry.getInstrumentation().targetContext
 		val prefs = PreferenceManager.getDefaultSharedPreferences(context)
@@ -162,6 +205,7 @@ class DownloadDestinationSettingsTest {
 				assertTrue("Follow Normal must have a nonzero hit area", bounds.width > 0f && bounds.height > 0f)
 				followNormal.performTouchInput { click() }
 				awaitSummary(context.getString(R.string.download_destination_private_follows_normal))
+				awaitSummary(context.getString(R.string.download_destination_detection_warning))
 				compose.onNodeWithText(context.getString(R.string.download_destination_private_follows_normal))
 					.performScrollTo().assertIsDisplayed()
 				assertEquals(null, destinations.configuredRoot(FavouriteSpace.PRIVATE))
