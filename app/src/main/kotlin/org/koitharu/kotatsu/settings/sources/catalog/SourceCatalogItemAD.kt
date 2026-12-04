@@ -21,6 +21,7 @@ interface ExtensionActionListener {
 	fun onExtensionSettingsClick(item: SourceCatalogItem.Extension)
 	fun onExtensionItemClick(item: SourceCatalogItem.Extension)
 	fun onExtensionHideClick(item: SourceCatalogItem.Extension)
+	fun onExtensionWebsiteClick(item: SourceCatalogItem.Extension)
 }
 
 
@@ -45,27 +46,24 @@ fun sourceCatalogItemExtensionAD(
 		binding.imageViewAdd.isEnabled = !isInProgress
 		binding.imageViewAdd.alpha = if (isInProgress) 0.45f else 1f
 		binding.progressIcon.isVisible = isInProgress
-		// An enabled sandbox extension is as installed as a system one, so it gets the same
-		// settings + hide actions; only the INSTALL/ENABLE rows (nothing there yet) go without.
-		val isInstalled = if (isPrivateMode) {
-			item.action == SourceCatalogItem.Extension.Action.DISABLE ||
-				item.action == SourceCatalogItem.Extension.Action.UPDATE ||
-				item.action == SourceCatalogItem.Extension.Action.UNINSTALL
-		} else {
-			item.action != SourceCatalogItem.Extension.Action.INSTALL
-		}
-		// Keep the primary install/update/uninstall action visible, but place secondary
-		// settings and Explore visibility controls in one accessible overflow menu.
-		binding.imageViewMore.isVisible = isInstalled
+		val isInstalled = item.isInstalled
+		// Preserve installed actions; install candidates can preview a known website without loading code.
+		binding.imageViewMore.isVisible = isInstalled || item.canPreviewWebsite
 		binding.imageViewMore.isEnabled = !isInProgress
 		binding.imageViewMore.setOnClickListener { anchor ->
+			val selectedItem = item
 			PopupMenu(context, anchor).apply {
-				if (item.sourceName != null) menu.add(0, 1, 0, R.string.settings)
-				menu.add(0, 2, 1, if (item.isHidden) R.string.unhide else R.string.hide)
+				if (selectedItem.isInstalled) {
+					if (selectedItem.sourceName != null) menu.add(0, 1, 0, R.string.settings)
+					menu.add(0, 2, 1, if (selectedItem.isHidden) R.string.unhide else R.string.hide)
+				} else if (selectedItem.canPreviewWebsite) {
+					menu.add(0, 3, 0, R.string.open_in_webview)
+				}
 				setOnMenuItemClickListener { option ->
 					when (option.itemId) {
-						1 -> listener.onExtensionSettingsClick(item)
-						2 -> listener.onExtensionHideClick(item)
+						1 -> listener.onExtensionSettingsClick(selectedItem)
+						2 -> listener.onExtensionHideClick(selectedItem)
+						3 -> listener.onExtensionWebsiteClick(selectedItem)
 						else -> return@setOnMenuItemClickListener false
 					}
 					true
