@@ -207,7 +207,7 @@ class ExitEvents:
 
 
 def probe(events):
-    """Prove the stream, not a successful wait() alone, using three short-lived children."""
+    """Prove the stream, not a successful wait() alone, using short-lived children."""
     records = []
     simple = "import sys; sys.stdin.buffer.read(1); sys.exit(int(sys.argv[1]))"
     threaded = ("import os,sys,threading; sys.stdin.buffer.read(1); "
@@ -508,7 +508,8 @@ class ContractTests(unittest.TestCase):
             root.mkdir()
             dummy = root / "qemu-system-fixture"
             shutil.copy2(shutil.which("sleep"), dummy)
-            child = subprocess.Popen([str(dummy), "15"])
+            # Preserve the applet name for multicall coreutils; /proc/exe is still the copied fixture.
+            child = subprocess.Popen(["sleep", "15"], executable=str(dummy))
             try:
                 with patch.dict(os.environ, ANDROID_HOME=tmp):
                     candidates = qemu_candidates()
