@@ -262,7 +262,7 @@ class DownloadDestinationSettingsTest {
 		val warningBounds = warningNode.getUnclippedBoundsInRoot()
 		val folderBounds = compose.onNodeWithText(context.getString(R.string.manga_save_location))
 			.getUnclippedBoundsInRoot()
-		assertTrue("Expected nonempty layout bounds", folderBounds.height > 0.dp && warningBounds.height > 0.dp)
+		assertTrue("Expected nonempty layout bounds", folderBounds.bottom - folderBounds.top > 0.dp && warningBounds.bottom - warningBounds.top > 0.dp)
 		assertTrue("Warning must be below the folder row: $folderBounds / $warningBounds",
 			folderBounds.bottom <= warningBounds.top)
 	}
