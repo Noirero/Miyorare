@@ -9,5 +9,7 @@
     <string name="download_destination_same_warning">Normal dan Private menggunakan root yang sama. File unduhannya akan bercampur.</string>
     <string name="download_destination_unavailable">Tujuan ini sedang tidak tersedia. Miyorare tidak akan mengalihkan unduhannya ke ruang yang lain.</string>
     <string name="download_destination_root_hint">Pilih folder induk. Miyorare akan membuat atau menggunakan kembali folder downloads secara otomatis.</string>
-    <string name="download_destination_detection_warning">Folder unduhan Normal dan Private sama atau saling tumpang tindih. Gunakan folder terpisah agar unduhan lama lebih mudah dikenali, terutama setelah instalasi baru atau pemulihan cadangan.</string>
+    <string name="download_destination_detection_warning">Folder unduhan Normal dan Private sama atau bertingkat. Pisahkan folder agar unduhan lama lebih mudah dikenali setelah instalasi ulang atau pemulihan cadangan.</string>
+    <string name="download_destination_follow_warning">Private mengikuti folder Normal. Pisahkan folder agar unduhan lama lebih mudah dikenali setelah instalasi ulang atau pemulihan cadangan.</string>
+    <string name="download_destination_shared_detection_warning">Unduhan Normal dan Private bercampur di folder yang sama. Pisahkan folder agar unduhan lama lebih mudah dikenali setelah instalasi ulang atau pemulihan cadangan.</string>
 </resources>

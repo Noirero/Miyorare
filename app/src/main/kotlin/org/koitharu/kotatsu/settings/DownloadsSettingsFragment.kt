@@ -309,6 +309,14 @@ private fun DownloadsScreen(
 						onClick = onPickLocalStorage,
 					)
 				}
+				if (destinationWarning) {
+					item {
+						PlainInfoSettingsItem(
+							text = stringResource(R.string.download_destination_detection_warning),
+							icon = R.drawable.ic_alert_outline,
+						)
+					}
+				}
 				item { pos ->
 					ListSettingsItem(
 						title = stringResource(R.string.preferred_download_format),
@@ -331,12 +339,6 @@ private fun DownloadsScreen(
 						shape = pos.shape,
 					)
 				}
-			}
-			if (destinationWarning) {
-				PlainInfoSettingsItem(
-					text = stringResource(R.string.download_destination_detection_warning),
-					icon = R.drawable.ic_alert_outline,
-				)
 			}
 		}
 		item { DownloadStructureInfoItem(DownloadStructureInfo.DOWNLOADS) }

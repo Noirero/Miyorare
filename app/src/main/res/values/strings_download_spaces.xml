@@ -9,5 +9,7 @@
     <string name="download_destination_same_warning">Normal and Private use the same root. Their downloads will be mixed together.</string>
     <string name="download_destination_unavailable">This destination is currently unavailable. Miyorare will not redirect its downloads to the other space.</string>
     <string name="download_destination_root_hint">Choose the parent folder. Miyorare creates or reuses the downloads folder automatically.</string>
-    <string name="download_destination_detection_warning">Normal and Private download folders are shared or overlap. Use separate folders to help Miyorare recognize existing downloads, especially after a fresh installation or restoring a backup.</string>
+    <string name="download_destination_detection_warning">Normal and Private download folders are shared or nested. Use separate folders to help recognize existing downloads after reinstalling or restoring a backup.</string>
+    <string name="download_destination_follow_warning">Private follows the Normal folder. Use separate folders to help recognize existing downloads after reinstalling or restoring a backup.</string>
+    <string name="download_destination_shared_detection_warning">Normal and Private downloads are mixed in one folder. Use separate folders to help recognize existing downloads after reinstalling or restoring a backup.</string>
 </resources>

@@ -5,12 +5,14 @@ import android.view.WindowManager
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.unit.dp
 import androidx.core.content.edit
 import androidx.preference.PreferenceManager
 import androidx.test.core.app.ActivityScenario
@@ -123,6 +125,19 @@ class DownloadDestinationSettingsTest {
 			}
 			ActivityScenario.launch<SettingsActivity>(intent).use {
 				awaitSummary(warning)
+				assertWarningBelowFolder(warning)
+				val warningBounds = compose.onNodeWithText(warning).getUnclippedBoundsInRoot()
+				val formatBounds = compose.onNodeWithText(context.getString(R.string.preferred_download_format))
+					.getUnclippedBoundsInRoot()
+				assertTrue("Warning must end before the next settings row: $warningBounds / $formatBounds",
+					warningBounds.bottom <= formatBounds.top)
+				compose.onNodeWithText(context.getString(R.string.manga_save_location)).performScrollTo().performClick()
+				val sharedWarning = context.getString(R.string.download_destination_shared_detection_warning)
+				awaitSummary(sharedWarning)
+				compose.onNodeWithText(sharedWarning).performScrollTo().assertIsDisplayed()
+				compose.onNodeWithText(context.getString(R.string.download_destination_same_warning)).assertDoesNotExist()
+				compose.onNodeWithText(context.getString(android.R.string.cancel))
+					.performScrollTo().performClick()
 				assertEquals(normal, destinations.effectiveRoot(FavouriteSpace.NORMAL))
 				assertEquals(normal, destinations.effectiveRoot(FavouriteSpace.PRIVATE))
 				prefs.edit(commit = true) { putString(privateKey, separate.path) }
@@ -204,15 +219,24 @@ class DownloadDestinationSettingsTest {
 				val bounds = followNormal.fetchSemanticsNode().boundsInRoot
 				assertTrue("Follow Normal must have a nonzero hit area", bounds.width > 0f && bounds.height > 0f)
 				followNormal.performTouchInput { click() }
-				awaitSummary(context.getString(R.string.download_destination_private_follows_normal))
-				awaitSummary(context.getString(R.string.download_destination_detection_warning))
+				val followWarning = context.getString(R.string.download_destination_follow_warning)
+				awaitSummary(followWarning)
+				compose.onNodeWithText(followWarning).performScrollTo().assertIsDisplayed()
 				compose.onNodeWithText(context.getString(R.string.download_destination_private_follows_normal))
-					.performScrollTo().assertIsDisplayed()
+					.assertDoesNotExist()
 				assertEquals(null, destinations.configuredRoot(FavouriteSpace.PRIVATE))
 				assertEquals(normal, destinations.effectiveRoot(FavouriteSpace.PRIVATE))
 				compose.onNodeWithText(context.getString(android.R.string.cancel))
 					.performScrollTo().assertIsDisplayed().performTouchInput { click() }
 				awaitSummary(normalSummary)
+				val warning = context.getString(R.string.download_destination_detection_warning)
+				awaitSummary(warning)
+				assertWarningBelowFolder(warning)
+				val warningBounds = compose.onNodeWithText(warning).getUnclippedBoundsInRoot()
+				val nextBounds = compose.onNodeWithText(context.getString(R.string.private_favourites_include_backup))
+					.getUnclippedBoundsInRoot()
+				assertTrue("Private warning must end before the next settings row: $warningBounds / $nextBounds",
+					warningBounds.bottom <= nextBounds.top)
 				compose.onNodeWithText(privateSummary).assertDoesNotExist()
 				assertEquals(normal, destinations.effectiveRoot(FavouriteSpace.NORMAL))
 				assertEquals(normal, destinations.effectiveRoot(FavouriteSpace.PRIVATE))
@@ -228,6 +252,19 @@ class DownloadDestinationSettingsTest {
 			if (wasUnlocked) session.unlock() else session.lock()
 			fixture.deleteRecursively()
 		}
+	}
+
+	// Text presence is insufficient: the previous Box layout rendered both children at the same origin.
+	private fun assertWarningBelowFolder(warning: String) {
+		val context = InstrumentationRegistry.getInstrumentation().targetContext
+		val warningNode = compose.onNodeWithText(warning)
+		warningNode.performScrollTo().assertIsDisplayed()
+		val warningBounds = warningNode.getUnclippedBoundsInRoot()
+		val folderBounds = compose.onNodeWithText(context.getString(R.string.manga_save_location))
+			.getUnclippedBoundsInRoot()
+		assertTrue("Expected nonempty layout bounds", folderBounds.height > 0.dp && warningBounds.height > 0.dp)
+		assertTrue("Warning must be below the folder row: $folderBounds / $warningBounds",
+			folderBounds.bottom <= warningBounds.top)
 	}
 
 	private fun awaitSummary(expected: String) {

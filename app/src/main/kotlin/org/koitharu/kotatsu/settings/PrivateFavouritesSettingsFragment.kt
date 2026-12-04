@@ -587,12 +587,14 @@ internal fun PrivateFavouritesSettingsScreen(
 						onClick = onDownloadsDirectoryClick,
 					)
 				}
-			}
-			if (showDestinationWarning) {
-				PlainInfoSettingsItem(
-					text = stringResource(R.string.download_destination_detection_warning),
-					icon = R.drawable.ic_alert_outline,
-				)
+				if (showDestinationWarning) {
+					item {
+						PlainInfoSettingsItem(
+							text = stringResource(R.string.download_destination_detection_warning),
+							icon = R.drawable.ic_alert_outline,
+						)
+					}
+				}
 			}
 		}
 		item { Spacer(Modifier.height(8.dp).fillMaxWidth()) }
