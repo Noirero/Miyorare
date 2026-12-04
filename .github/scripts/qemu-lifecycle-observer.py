@@ -8,7 +8,6 @@ from pathlib import Path, PurePosixPath
 import re
 import select
 import signal
-import shutil
 import socket
 import struct
 import subprocess
@@ -507,16 +506,18 @@ class ContractTests(unittest.TestCase):
             root = Path(tmp) / "emulator"
             root.mkdir()
             dummy = root / "qemu-system-fixture"
-            shutil.copy2(shutil.which("sleep"), dummy)
-            # Preserve the applet name for multicall coreutils; /proc/exe is still the copied fixture.
-            child = subprocess.Popen(["sleep", "15"], executable=str(dummy))
+            # A native fixture avoids multicall coreutils dispatch by executable basename.
+            subprocess.run(["cc", "-x", "c", "-o", str(dummy), "-"],
+                           input="#include <unistd.h>\nint main(void) { for (;;) pause(); }\n",
+                           text=True, check=True)
+            child = subprocess.Popen([str(dummy)])
             try:
                 with patch.dict(os.environ, ANDROID_HOME=tmp):
                     candidates = qemu_candidates()
                     self.assertEqual([p["pid"] for p in candidates], [child.pid])
                     self.assertTrue(same_process(candidates[0], proc_stat(child.pid)))
                     child.terminate()
-                    child.wait(timeout=3)
+                    self.assertEqual(child.wait(timeout=3), -signal.SIGTERM)
                     self.assertEqual(qemu_candidates(), [])
             finally:
                 if child.poll() is None:
