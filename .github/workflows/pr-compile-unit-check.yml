@@ -198,12 +198,20 @@ jobs:
     if: needs.runtime-risk.outputs.run_runtime == 'true' && (github.event.pull_request.draft == false || contains(github.event.pull_request.labels.*.name, 'ci:runtime-required') || contains(github.event.pull_request.labels.*.name, 'ci:runtime-full') || contains(github.event.pull_request.labels.*.name, 'ci:user-issue') || contains(github.event.pull_request.labels.*.name, 'ci:theme'))
     needs: [compile-unit, runtime-risk]
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # Allow one full recovery after the normal runtime suite, without increasing test thresholds.
+    timeout-minutes: 90
     env:
       # Keep the compiler inside one bounded JVM; leave memory for the Android emulator.
       GRADLE_OPTS: -Dorg.gradle.jvmargs=-Xmx4096m -Dorg.gradle.project.kotlin.compiler.execution.strategy=in-process
 
     steps:
+      - name: Reserve time for Android evidence upload
+        shell: bash
+        run: |
+          # Account for APK build and emulator startup as well as both runtime attempts.
+          # Stop runtime work at minute 82, leaving time for termination and artifact upload.
+          echo "ANDROID_RUNTIME_DEADLINE_EPOCH=$(( $(date +%s) + 82 * 60 ))" >> "$GITHUB_ENV"
+
       - name: Checkout exact PR head
         uses: actions/checkout@v5
         with:
@@ -313,7 +321,17 @@ jobs:
           profile: pixel_2
           disable-animations: true
           emulator-options: -no-snapshot -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
-          script: bash .github/scripts/run-selected-android-runtime.sh
+          # A regular nonzero exit allows the always() evidence upload to run.
+          # Bound the entire existing command, not any individual assertion or recovery.
+          script: >-
+            bash -euc '
+            deadline=${ANDROID_RUNTIME_DEADLINE_EPOCH:?missing Android runtime deadline};
+            [[ "$deadline" =~ ^[0-9]+$ ]] || exit 1;
+            remaining=$(( deadline - $(date +%s) ));
+            if (( remaining <= 0 )); then echo "Android runtime time budget exhausted; preserving evidence upload time." >&2; exit 1; fi;
+            echo "Android runtime budget: ${remaining}s before evidence reserve";
+            exec timeout --kill-after=30s "${remaining}s" bash .github/scripts/run-selected-android-runtime.sh
+            '
 
       # A proof is published only after actual Android execution succeeds.
       # Never publish a reusable proof from an already reused run.

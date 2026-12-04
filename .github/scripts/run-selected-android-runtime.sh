@@ -19,6 +19,7 @@ if [[ "${1:-}" == --self-test ]]; then
   if reject_history_perf_class "$HISTORY_PERF_CLASS" 2>/dev/null; then exit 1; fi
   echo 'History benchmark exclusion guard: PASS'
   python3 .github/scripts/check-exhentai-external-race.py --self-test
+  python3 .github/scripts/check-discovery-focus-stall.py --self-test
   exit 0
 fi
 
@@ -121,7 +122,7 @@ fi
 
 if [[ -n "${RUNTIME_CLASSES:-}" ]]; then
   runtime_exit=0
-  bash .github/scripts/collect-android-runtime-diagnostics.sh \
+  DISCOVERY_FOCUS_RECOVERY=true bash .github/scripts/collect-android-runtime-diagnostics.sh \
     ./gradlew connectedDebugAndroidTest \
     --max-workers=4 \
     --no-daemon \
