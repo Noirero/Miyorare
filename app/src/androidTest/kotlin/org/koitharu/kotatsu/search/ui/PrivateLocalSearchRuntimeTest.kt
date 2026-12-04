@@ -673,6 +673,118 @@ class PrivateLocalSearchRuntimeTest {
 		}
 	}
 
+	@Test fun historyOnlySpaceChangeRetiresVisibleNormalSearch(): Unit = runBlocking {
+		val restricted = remote(820_081L, "History-only transition")
+		val control = remote(820_082L, "History normal control")
+		val allowed = remote(820_083L, "Normal favourite with private reading")
+		val previousProgress = settings.progressIndicatorMode
+		val dao = db.getHistoryDao()
+		try {
+			settings.progressIndicatorMode = ProgressIndicatorMode.PERCENT_READ
+			searchPrefs.globalFlatView = true
+			favourite(allowed, FavouriteSpace.NORMAL)
+			for (item in listOf(restricted, control, allowed)) {
+				data.storeManga(item, replaceExisting = true)
+				dao.upsert(HistoryEntity(
+					mangaId = item.id, createdAt = 1L, updatedAt = 1L,
+					chapterId = item.chapters.orEmpty().single().id, page = 1, scroll = 0f,
+					percent = 0.5f, deletedAt = 0L, chaptersCount = 1,
+					space = FavouriteSpace.NORMAL.dbValue,
+				))
+			}
+			assertEquals(setOf(restricted.id, control.id, allowed.id),
+				history.search(query, SearchKind.SIMPLE, Int.MAX_VALUE).mapTo(HashSet()) { it.id })
+			val intent = Intent(context, SearchActivity::class.java)
+				.putExtra(AppRouter.KEY_QUERY, query)
+				.putExtra(AppRouter.KEY_KIND, SearchKind.SIMPLE)
+				.putExtra(AppRouter.KEY_CATALOG_NOVEL_SCOPE, false)
+			ActivityScenario.launch<SearchActivity>(intent).use { scenario ->
+				lateinit var vm: SearchViewModel
+				scenario.onActivity { vm = ViewModelProvider(it)[SearchViewModel::class.java] }
+				// Require an actual bound Normal result and settled positive controls.
+				val oldRow = withTimeout(20_000) {
+					var bound: MangaGridModel? = null
+					while (bound == null) {
+						scenario.onActivity { activity ->
+							val recycler = activity.findViewById<RecyclerView>(R.id.recyclerView)
+							val adapter = recycler.adapter as SearchAdapter
+							if (vm.isLoading.value || vm.renderEpochFor(adapter.items) == null ||
+								!recycler.isShown || recycler.hasPendingAdapterUpdates()) return@onActivity
+							val rows = adapter.items.filterIsInstance<MangaGridModel>()
+							if (!listOf(restricted.id, control.id, allowed.id).all { id ->
+								rows.any { it.id == id && it.progress != null }
+							}) return@onActivity
+							val position = adapter.items.indexOfFirst { it is MangaGridModel && it.id == restricted.id }
+							val row = adapter.items[position] as MangaGridModel
+							val holder = recycler.findViewHolderForAdapterPosition(position)
+								as? AdapterDelegateViewBindingViewHolder<*, *>
+							if (holder == null) {
+								recycler.scrollToPosition(position)
+							} else if (holder.item === row && holder.itemView.isShown) {
+								bound = row
+							}
+						}
+						if (bound == null) delay(20)
+					}
+					checkNotNull(bound)
+				}
+				assertSame(oldRow, vm.authorizeActionItems(listOf(oldRow)).single())
+				val committed = java.util.concurrent.atomic.AtomicBoolean(false)
+				val observed = CountDownLatch(1)
+				val exposure = AtomicReference<String?>(null)
+				var listener: ViewTreeObserver.OnPreDrawListener? = null
+				try {
+					scenario.onActivity { activity ->
+						val recycler = activity.findViewById<RecyclerView>(R.id.recyclerView)
+						val adapter = recycler.adapter as SearchAdapter
+						listener = ViewTreeObserver.OnPreDrawListener {
+							if (committed.get() && recycler.isShown) {
+								val rows = adapter.items.filterIsInstance<MangaGridModel>()
+								val privateHistory = rows.any { it.id == restricted.id }
+								val staleReading = rows.any { it.id == allowed.id &&
+									(it.progress != null || it.unreadCount != null || it.counter != 0) }
+								if (privateHistory || staleReading) {
+									val message = "History-only transition: historyRow=$privateHistory privateDerivedMetadata=$staleReading"
+									exposure.compareAndSet(null, message)
+									Log.i("PrivateLocalSearch", message)
+									observed.countDown()
+								} else if (!recycler.hasPendingAdapterUpdates() &&
+									rows.any { it.id == control.id && it.progress != null } &&
+									rows.any { it.id == allowed.id } &&
+									vm.renderEpochFor(adapter.items) != null) {
+									observed.countDown()
+								}
+							}
+							true
+						}.also { recycler.viewTreeObserver.addOnPreDrawListener(it) }
+					}
+					// Same owning DAO write as context-aware reading; no other dependency mutation.
+					// Observe after both writes commit, without pause/resume or explicit search refresh.
+					dao.updateSpace(restricted.id, FavouriteSpace.PRIVATE.dbValue)
+					dao.updateSpace(allowed.id, FavouriteSpace.PRIVATE.dbValue)
+					committed.set(true)
+					assertEquals(FavouriteSpace.PRIVATE.dbValue, dao.find(restricted.id)?.space)
+					assertEquals(FavouriteSpace.PRIVATE.dbValue, dao.find(allowed.id)?.space)
+					assertEquals(setOf(control.id),
+						history.search(query, SearchKind.SIMPLE, Int.MAX_VALUE).mapTo(HashSet()) { it.id })
+					val fresh = mapper.toNormalSearchGridModels(listOf(allowed)).filterIsInstance<MangaGridModel>().single()
+					assertNull("Fresh authorized public projection must suppress Private reading progress", fresh.progress)
+					assertTrue("Old History action must be rejected by current ownership", vm.authorizeActionItems(listOf(oldRow)).isEmpty())
+					scenario.onActivity { it.findViewById<RecyclerView>(R.id.recyclerView).postInvalidateOnAnimation() }
+					assertTrue("Post-commit frame must retain authorized controls or expose the regression", observed.await(20, TimeUnit.SECONDS))
+					assertNull("No Private History row or derived reading metadata may remain visible after commit", exposure.get())
+				} finally {
+					scenario.onActivity { activity ->
+						val observer = activity.findViewById<RecyclerView>(R.id.recyclerView).viewTreeObserver
+						listener?.let { if (observer.isAlive) observer.removeOnPreDrawListener(it) }
+					}
+				}
+			}
+		} finally {
+			settings.progressIndicatorMode = previousProgress
+		}
+	}
+
 	@Test fun publicRemoteResultDoesNotExposePrivateDerivedMetadata(): Unit = runBlocking {
 		val normal = remote(820_061L, "Metadata normal")
 		val restricted = remote(820_062L, "Metadata restricted")

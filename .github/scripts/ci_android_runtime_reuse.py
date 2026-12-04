@@ -35,6 +35,7 @@ MACHINERY = frozenset({
     ".github/scripts/ci_android_runtime_reuse.py",
     ".github/scripts/test_ci_android_runtime_reuse.py",
     ".github/scripts/collect-android-runtime-diagnostics.sh",
+    ".github/scripts/qemu-lifecycle-observer.py",
     ".github/scripts/check-discovery-focus-stall.py",
 })
 EXECUTION_INPUTS = (
@@ -44,6 +45,7 @@ EXECUTION_INPUTS = (
     ".github/scripts/run-kotatsu-runtime-isolation-test.sh",
     ".github/scripts/check-migration-process-persistence.sh",
     ".github/scripts/collect-android-runtime-diagnostics.sh",
+    ".github/scripts/qemu-lifecycle-observer.py",
     ".github/scripts/check-discovery-focus-stall.py",
     ".github/scripts/collect-on-device-cover-evidence.sh",
 )
