@@ -14,6 +14,8 @@ sealed class MihonLoadResult {
 		val isNsfw: Boolean,
 		val sources: List<Source>,
 		val isShared: Boolean = true,
+		/** Null when the loaded artifact could not be identified; not a trust decision. */
+		val apkProvenance: MihonApkProvenance? = null,
 	) : MihonLoadResult() {
 		val catalogueSources: List<CatalogueSource>
 			get() = sources.filterIsInstance<CatalogueSource>()
@@ -46,4 +48,5 @@ data class MihonExtensionInfo(
 	/** SHA-256 of the APK signing certs, matched against a repo's signingKeyFingerprint to attribute it. */
 	val signatures: List<String> = emptyList(),
 	val isShared: Boolean = true,
+	val apkProvenance: MihonApkProvenance? = null,
 )
