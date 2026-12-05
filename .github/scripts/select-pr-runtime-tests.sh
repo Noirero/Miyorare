@@ -276,6 +276,9 @@ add_full_suite() {
   if [[ -f app/src/androidTest/kotlin/org/koitharu/kotatsu/search/ui/PrivateLocalSearchRuntimeTest.kt ]]; then
     add_class org.koitharu.kotatsu.search.ui.PrivateLocalSearchRuntimeTest
   fi
+  if [[ -f app/src/androidTest/kotlin/org/koitharu/kotatsu/search/ui/MihonExecutableSearchRuntimeTest.kt ]]; then
+    add_class org.koitharu.kotatsu.search.ui.MihonExecutableSearchRuntimeTest
+  fi
   if [[ -f app/src/androidTest/kotlin/org/koitharu/kotatsu/tsuki/TsukiSearchLifecycleRuntimeTest.kt ]]; then
     add_class org.koitharu.kotatsu.tsuki.TsukiSearchLifecycleRuntimeTest
   fi

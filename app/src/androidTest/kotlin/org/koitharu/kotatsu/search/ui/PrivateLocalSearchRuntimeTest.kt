@@ -101,8 +101,6 @@ import org.koitharu.kotatsu.search.ui.multi.SearchActivity
 import org.koitharu.kotatsu.search.ui.multi.SearchResultsListModel
 import org.koitharu.kotatsu.search.ui.multi.SearchViewModel
 import org.koitharu.kotatsu.search.ui.multi.adapter.SearchAdapter
-import org.koitharu.kotatsu.mihon.MihonExtensionLoader
-import org.koitharu.kotatsu.mihon.MihonExtensionManager
 import org.koitharu.kotatsu.tsuki.TsukiPluginManager
 import org.koitharu.kotatsu.tsuki.model.TsukiPluginProvider
 import org.koitharu.kotatsu.tsuki.model.TsukiSourceIdentity
@@ -141,7 +139,6 @@ class PrivateLocalSearchRuntimeTest {
 	@Inject lateinit var searchPrefs: SearchSourcePreferences
 	@Inject lateinit var searchCache: SearchResultCache
 	@Inject lateinit var lnManager: Provider<LnPluginManager>
-	@Inject lateinit var mihonManager: Provider<MihonExtensionManager>
 	@Inject lateinit var tsukiManager: Provider<TsukiPluginManager>
 	@Inject lateinit var tsukiRuntime: Provider<TsukiPluginRuntime>
 	@Inject lateinit var jsHost: JsHost
@@ -908,104 +905,6 @@ class PrivateLocalSearchRuntimeTest {
 					out.closeEntry()
 				}
 			}
-		}
-	}
-
-	@Test fun executableMihonReplacementAndEligibilityRetireSearchCache(): Unit = runBlocking {
-		val manager = mihonManager.get()
-		val packageName = "org.noirero.miyorare.p2fixture.extension.en.search"
-		val sourceId = 8_742_010_001L
-		val siblingId = 8_742_010_002L
-		val sourceName = "MIHON_$sourceId"
-		val target = File(MihonExtensionLoader.getPrivateExtensionDir(context), "$packageName.ext")
-		check(!target.exists()) { "Fixture must not replace an existing extension" }
-		check(manager.getMihonMangaSourceById(sourceId) == null)
-		val oldPrivate = settings.isPrivateInstallEnabled
-		val oldShizuku = settings.isShizukuInstallerEnabled
-		val oldAutoUpdate = settings.isAutoUpdateExtensionsEnabled
-		val oldHidden = settings.mihonHiddenPackages.toSet()
-		val oldDisabled = settings.mihonDisabledSourceIds.toSet()
-		val disabledWithoutFixture = oldDisabled - setOf(sourceId.toString(), siblingId.toString(), "lang:en")
-		val v1 = executableFixture("p2-provider-v1.apk")
-		val v2 = executableFixture("p2-provider-v2.apk")
-		val unsigned = executableFixture("p2-provider-unsigned.apk")
-		suspend fun search(source: org.koitharu.kotatsu.parsers.model.MangaSource): String? =
-			helper.create(source)(query, SearchKind.SIMPLE)?.manga?.single()?.title
-		suspend fun awaitTicket(version: Long) = withTimeout(20_000) {
-			var ticket: org.koitharu.kotatsu.search.domain.SourceRevisionCatalog.Ticket<org.koitharu.kotatsu.mihon.model.MihonMangaSource>? = null
-			while (ticket == null) {
-				if (!manager.isLoading.value && manager.installedExtensions.value.any {
-						it.pkgName == packageName && it.versionCode == version
-					}) {
-					ticket = manager.captureSearchSource(sourceName)
-				}
-				if (ticket == null) delay(20)
-			}
-			requireNotNull(ticket)
-		}
-		try {
-			withContext(Dispatchers.Main) {
-				settings.isPrivateInstallEnabled = true
-				settings.mihonHiddenPackages = oldHidden - packageName
-				settings.mihonDisabledSourceIds = disabledWithoutFixture
-			}
-			manager.loadExtensions()
-			assertNull(manager.captureSearchSource(sourceName))
-			assertTrue(MihonExtensionLoader.installPrivateExtensionFile(context, v1, expectedPackageName = packageName))
-			val first = awaitTicket(1L)
-			val sibling = requireNotNull(manager.captureSearchSource("MIHON_$siblingId"))
-			assertTrue(first.source.catalogueSource.javaClass.classLoader !== context.classLoader)
-			assertTrue(runCatching { context.classLoader.loadClass("org.miyorare.p2.fixture.MihonFixtureFactory") }.exceptionOrNull() is ClassNotFoundException)
-			assertEquals("$query v1 1", search(first.source))
-			assertEquals("$query v1 1", search(first.source))
-			assertTrue(manager.isSearchSourceCurrent(first))
-			assertEquals("$query v1 1", search(sibling.source))
-
-			withContext(Dispatchers.Main) { settings.mihonDisabledSourceIds = disabledWithoutFixture + sourceId.toString() }
-			assertNull(search(first.source))
-			assertFalse(manager.publishIfSearchSourceCurrent(first) { fail("Disabled Mihon ticket published") })
-			assertSame(sibling, manager.captureSearchSource("MIHON_$siblingId"))
-			assertEquals("$query v1 1", search(sibling.source))
-			withContext(Dispatchers.Main) { settings.mihonDisabledSourceIds = disabledWithoutFixture }
-			val restored = requireNotNull(manager.captureSearchSource(sourceName))
-			assertEquals("$query v1 2", search(first.source))
-
-			assertTrue(MihonExtensionLoader.installPrivateExtensionFile(context, v2, expectedPackageName = packageName))
-			val replacement = awaitTicket(2L)
-			assertEquals(first.source.name, replacement.source.name)
-			assertFalse(manager.isSearchSourceCurrent(restored))
-			assertFalse(manager.publishIfSearchSourceCurrent(restored) { fail("Replaced Mihon ticket published") })
-			assertEquals("$query v2 1", search(first.source))
-			assertEquals("$query v2 1", search(first.source))
-			assertTrue(manager.isSearchSourceCurrent(replacement))
-			withContext(Dispatchers.Main) { settings.mihonHiddenPackages = oldHidden + packageName }
-			assertNull(search(first.source))
-			assertFalse(manager.publishIfSearchSourceCurrent(replacement) { fail("Hidden Mihon package published") })
-			withContext(Dispatchers.Main) { settings.mihonHiddenPackages = oldHidden - packageName }
-			assertEquals("$query v2 2", search(first.source))
-			val installedBytes = target.readBytes()
-			assertFalse("Unsigned fixture must not replace the signed extension",
-				MihonExtensionLoader.installPrivateExtensionFile(context, unsigned, expectedPackageName = packageName))
-			assertArrayEquals(installedBytes, target.readBytes())
-			val afterReject = awaitTicket(2L)
-			assertTrue(search(afterReject.source)?.startsWith("$query v2 ") == true)
-			MihonExtensionLoader.uninstallPrivateExtension(context, packageName)
-			withTimeout(20_000) {
-				manager.installedExtensions.first { entries -> entries.none { it.pkgName == packageName } }
-			}
-			assertFalse(target.exists())
-			assertNull(search(first.source))
-			assertFalse(manager.publishIfSearchSourceCurrent(afterReject) { fail("Removed Mihon ticket published") })
-		} finally {
-			if (target.exists()) MihonExtensionLoader.uninstallPrivateExtension(context, packageName)
-			withContext(Dispatchers.Main) {
-				settings.mihonDisabledSourceIds = oldDisabled
-				settings.mihonHiddenPackages = oldHidden
-				settings.isPrivateInstallEnabled = oldPrivate
-				settings.isShizukuInstallerEnabled = oldShizuku
-				settings.isAutoUpdateExtensionsEnabled = oldAutoUpdate
-			}
-			manager.loadExtensions()
 		}
 	}
 
