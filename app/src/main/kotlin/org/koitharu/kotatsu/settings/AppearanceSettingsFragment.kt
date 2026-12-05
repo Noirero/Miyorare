@@ -8,22 +8,29 @@ import android.widget.Toast
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import android.view.LayoutInflater
+import android.view.Menu
 import android.view.View
 import android.view.ViewGroup
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -32,6 +39,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.lifecycleScope
 import androidx.preference.PreferenceManager
 import dagger.hilt.android.AndroidEntryPoint
@@ -43,6 +51,7 @@ import org.koitharu.kotatsu.core.ui.SplashThemeController
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.prefs.ColorScheme
 import org.koitharu.kotatsu.core.prefs.ListMode
+import org.koitharu.kotatsu.core.prefs.NavItem
 import org.koitharu.kotatsu.core.prefs.MiyorareAppearance
 import org.koitharu.kotatsu.core.prefs.MiyorareCustomBackgroundIntensity
 import org.koitharu.kotatsu.core.prefs.MiyorareDesignStyle
@@ -55,6 +64,7 @@ import org.koitharu.kotatsu.core.prefs.VisualEffectLevel
 import org.koitharu.kotatsu.core.prefs.VisualEffectPreferences
 import org.koitharu.kotatsu.core.ui.MiyorareCustomBackgroundStore
 import org.koitharu.kotatsu.core.ui.util.ActivityRecreationHandle
+import org.koitharu.kotatsu.core.ui.widgets.FloatingBottomNavigationView
 import org.koitharu.kotatsu.core.util.LocaleComparator
 import org.koitharu.kotatsu.core.util.ext.getLocalesConfig
 import org.koitharu.kotatsu.core.util.ext.sortedWithSafe
@@ -430,6 +440,8 @@ private fun AppearanceScreen(
     var mainFab by rememberBooleanPref(AppSettings.KEY_MAIN_FAB, true)
     var continuePosition by rememberStringPref(AppSettings.KEY_NAV_CONTINUE_POSITION, "RIGHT")
     var navLabels by rememberBooleanPref(AppSettings.KEY_NAV_LABELS, true)
+    var solidNavBackground by rememberBooleanPref(AppSettings.KEY_NAV_SOLID_BACKGROUND, false)
+    val legacyNavigation by rememberBooleanPref(AppSettings.KEY_NAV_LEGACY, false)
 
     SettingsScaffold {
         item {
@@ -887,6 +899,23 @@ private fun AppearanceScreen(
                     )
                 }
                 item { pos ->
+                    ListSettingsItem(
+                        title = stringResource(R.string.navigation_bar_background),
+                        entries = listOf(
+                            stringResource(R.string.navigation_bar_background_transparent),
+                            stringResource(R.string.navigation_bar_background_solid),
+                        ),
+                        entryValues = listOf("false", "true"),
+                        selectedValue = solidNavBackground.toString(),
+                        onValueChange = { solidNavBackground = it == "true" },
+                        icon = R.drawable.ic_appearance,
+                        shape = pos.shape,
+                    )
+                }
+                item { pos ->
+                    NavigationBackgroundPreview(solidNavBackground, legacyNavigation, navLabels, pos.shape)
+                }
+                item { pos ->
                     SwitchSettingsItem(
                         title = stringResource(R.string.show_labels_in_navbar),
                         checked = navLabels,
@@ -939,6 +968,43 @@ private fun AppearanceScreen(
             dismissLabel = stringResource(android.R.string.cancel),
             onConfirm = onResetAppearance,
             onDismiss = { showResetDialog = false },
+        )
+    }
+}
+
+/** Uses the real navbar renderer on a local sample backdrop, without app navigation or data. */
+@Composable
+private fun NavigationBackgroundPreview(solid: Boolean, legacy: Boolean, labels: Boolean, shape: Shape) {
+    val colors = MaterialTheme.colorScheme
+    Column {
+        Text(
+            text = stringResource(R.string.navigation_bar_background_preview),
+            style = MaterialTheme.typography.labelMedium,
+            color = colors.onSurfaceVariant,
+            modifier = Modifier.padding(start = 12.dp, top = 4.dp, bottom = 4.dp),
+        )
+        AndroidView(
+            factory = { context ->
+                FloatingBottomNavigationView(context).apply {
+                    val items = listOf(NavItem.FAVORITES, NavItem.DISCOVERY_HUB, NavItem.EXPLORE)
+                    for (item in items) {
+                        menu.add(Menu.NONE, item.id, Menu.NONE, item.title).setIcon(item.icon)
+                    }
+                    setComposeItems(items)
+                    selectedItemId = items.first().id
+                    setOnItemSelectedListener { false }
+                    setOnItemReselectedListener { }
+                    setOnItemLongClickListener { }
+                }
+            },
+            update = { bar ->
+                bar.setUseLegacyNavigation(legacy)
+                bar.setComposeLabeled(labels)
+                bar.solidBackground = solid
+            },
+            modifier = Modifier.fillMaxWidth().clip(shape).background(
+                Brush.horizontalGradient(listOf(colors.primary, colors.surface, colors.secondary)),
+            ),
         )
     }
 }
