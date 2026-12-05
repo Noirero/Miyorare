@@ -54,6 +54,11 @@ class FavouriteDisplayPreferences @Inject constructor(
 	)
 
 	private val prefs = PreferenceManager.getDefaultSharedPreferences(context)
+	// Normal Favorites presentation only; shared by Manga and Novel, never a Set selection.
+	private val mutableMenuSetCollapsed = MutableStateFlow(
+		runCatching { prefs.getBoolean(KEY_MENU_SET_COLLAPSED, false) }.getOrDefault(false),
+	)
+	val menuSetCollapsed: StateFlow<Boolean> = mutableMenuSetCollapsed.asStateFlow()
 	private val mutableState = MutableStateFlow(loadAll())
 	val state: StateFlow<Map<FavouriteContentType, Options>> = mutableState.asStateFlow()
 	private val mutableCategoryNavigationMode = MutableStateFlow(loadCategoryNavigationMode())
@@ -121,6 +126,12 @@ class FavouriteDisplayPreferences @Inject constructor(
 
 	fun setShowCategoryCounts(type: FavouriteContentType, value: Boolean) = update(type) {
 		copy(showCategoryCounts = value)
+	}
+
+	fun setMenuSetCollapsed(value: Boolean) {
+		if (mutableMenuSetCollapsed.value == value) return
+		prefs.edit { putBoolean(KEY_MENU_SET_COLLAPSED, value) }
+		mutableMenuSetCollapsed.value = value
 	}
 
 	fun setCategoryNavigationMode(value: FavouriteCategoryNavigationMode) {
@@ -308,6 +319,7 @@ class FavouriteDisplayPreferences @Inject constructor(
 		private const val KEY_SHOW_CONTINUE_READING = "show_continue_reading"
 		private const val KEY_SHOW_CATEGORY_TABS = "show_category_tabs"
 		private const val KEY_SHOW_CATEGORY_COUNTS = "show_category_counts"
+		internal const val KEY_MENU_SET_COLLAPSED = "favourites_normal_menu_set_collapsed"
 		private const val KEY_CATEGORY_NAVIGATION_MODE = "favourites_category_navigation_mode"
 		private const val KEY_HIDDEN_VIRTUAL_CATEGORY_IDS = "favourites_hidden_virtual_category_ids"
 	}

@@ -271,9 +271,19 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 				}
 			}
 		}
+		// Only Normal Favorites gains the presentation control. Do not route this preference through Set/category selection.
+		if (viewModel.favouriteSpace == FavouriteSpace.NORMAL) {
+			binding.buttonCategorySetCollapse.isVisible = true
+			binding.categoryNavigationRow.setMenuSetCollapsed(displayPreferences.menuSetCollapsed.value)
+			binding.buttonCategorySetCollapse.setOnClickListener {
+				displayPreferences.setMenuSetCollapsed(!displayPreferences.menuSetCollapsed.value)
+			}
+			displayPreferences.menuSetCollapsed.observe(viewLifecycleOwner) { collapsed ->
+				binding.categoryNavigationRow.setMenuSetCollapsed(collapsed, animate = true)
+			}
+		}
 		viewModel.activeSet.observe(viewLifecycleOwner) { set ->
-			binding.buttonCategorySet.text = set?.title.orEmpty()
-			binding.buttonCategorySet.contentDescription = getString(R.string.category_set_accessibility, set?.title.orEmpty())
+			binding.categoryNavigationRow.setActiveSetTitle(set?.title.orEmpty())
 		}
 
 		setupPrivateHub(binding)
@@ -589,6 +599,7 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 		}
 		binding.buttonCategoryPicker.isEnabled = !isActionModeActive
 		binding.buttonCategorySet.isEnabled = !isActionModeActive
+		binding.buttonCategorySetCollapse.isEnabled = !isActionModeActive
 		binding.buttonCategoryPicker.isClickable = canTap
 		binding.buttonCategoryPicker.isFocusable = canTap
 	}

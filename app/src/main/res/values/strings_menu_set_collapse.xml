@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="menu_set_collapse">Collapse Set selector</string>
+    <string name="menu_set_expand">Expand Set selector</string>
+</resources>
