@@ -1107,7 +1107,7 @@ class CategorySetsUiTest {
 				scenario.onActivity { types.setSelectedType(FavouriteContentType.NOVEL, space) }
 				await {
 					var ready = false
-					scenario.onActivity { activity -> ready = activity.findViewById<android.widget.CompoundButton>(R.id.button_content_novel)?.isChecked == true }
+					scenario.onActivity { activity -> ready = activity.findViewById<com.google.android.material.button.MaterialButton>(R.id.button_content_novel)?.isChecked == true }
 					ready
 				}
 				awaitChip(true)
