@@ -145,6 +145,8 @@ class PrivateLocalSearchRuntimeTest {
 	@Inject lateinit var alternatives: AlternativesUseCase
 	@Inject lateinit var migrationBridge: MigrationGlobalSearchBridge
 	@Inject lateinit var smartLocal: SmartLocalLibrary
+	@Inject lateinit var nativeBackup: Provider<org.koitharu.kotatsu.backup.local.data.LocalBackupRepository>
+	@Inject lateinit var privateBackupSecurity: Provider<org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSecurityStore>
 
 	private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
 	private val prefs get() = PreferenceManager.getDefaultSharedPreferences(context)
@@ -700,6 +702,125 @@ class PrivateLocalSearchRuntimeTest {
 		assertEquals(FavouriteSpace.PRIVATE.dbValue, db.getHistoryDao().find(item.id)?.space)
 		history.addOrUpdate(item, chapter, 2, 0, 0.75f, true, FavouriteSpace.PRIVATE)
 		assertEquals(changed, PrivateFavouritesIsolation.searchRevision.value)
+	}
+
+	/** Native restore is executed while the already-bound Normal History rows remain active. */
+	@Test fun nativePrivateRestoreRetiresVisibleHistory(): Unit = runBlocking {
+		val restricted = remote(860_001L, "Restore restricted")
+		val control = remote(860_002L, "Restore normal control")
+		val repository = nativeBackup.get()
+		val security = privateBackupSecurity.get()
+		val previousBackup = security.includePrivateInBackup
+		val previousProgress = settings.progressIndicatorMode
+		try {
+			settings.progressIndicatorMode = ProgressIndicatorMode.PERCENT_READ
+			searchPrefs.globalFlatView = true
+			favourite(restricted, FavouriteSpace.PRIVATE)
+			security.includePrivateInBackup = true
+			val bytes = java.io.ByteArrayOutputStream()
+			java.util.zip.ZipOutputStream(bytes).use { repository.createBackup(it, progress = null) }
+			val privateDao = db.getPrivateFavouritesDao()
+			privateDao.delete(restricted.id)
+			assertFalse("Fixture must start without active Private membership", privateDao.isPrivateOnly(restricted.id))
+			for (item in listOf(restricted, control)) {
+				data.storeManga(item, replaceExisting = true)
+				db.getHistoryDao().upsert(HistoryEntity(
+					mangaId = item.id, createdAt = 1L, updatedAt = 1L,
+					chapterId = item.chapters.orEmpty().single().id, page = 1, scroll = 0f,
+					percent = 0.5f, deletedAt = 0L, chaptersCount = 1,
+					space = FavouriteSpace.NORMAL.dbValue,
+				))
+			}
+			assertEquals(setOf(restricted.id, control.id),
+				history.search(query, SearchKind.SIMPLE, Int.MAX_VALUE).mapTo(HashSet()) { it.id })
+			val intent = Intent(context, SearchActivity::class.java)
+				.putExtra(AppRouter.KEY_QUERY, query)
+				.putExtra(AppRouter.KEY_KIND, SearchKind.SIMPLE)
+				.putExtra(AppRouter.KEY_CATALOG_NOVEL_SCOPE, false)
+			ActivityScenario.launch<SearchActivity>(intent).use { scenario ->
+				lateinit var vm: SearchViewModel
+				scenario.onActivity { vm = ViewModelProvider(it)[SearchViewModel::class.java] }
+				val oldRow = withTimeout(20_000) {
+					var bound: MangaGridModel? = null
+					while (bound == null) {
+						scenario.onActivity { activity ->
+							val recycler = activity.findViewById<RecyclerView>(R.id.recyclerView)
+							val adapter = recycler.adapter as SearchAdapter
+							if (vm.isLoading.value || vm.renderEpochFor(adapter.items) == null ||
+								!recycler.isShown || recycler.hasPendingAdapterUpdates()) return@onActivity
+							val rows = adapter.items.filterIsInstance<MangaGridModel>()
+							if (!listOf(restricted.id, control.id).all { id ->
+								rows.any { it.id == id && it.progress != null }
+							}) return@onActivity
+							val position = adapter.items.indexOfFirst { it is MangaGridModel && it.id == restricted.id }
+							val row = adapter.items[position] as MangaGridModel
+							val holder = recycler.findViewHolderForAdapterPosition(position)
+								as? AdapterDelegateViewBindingViewHolder<*, *>
+							if (holder == null) recycler.scrollToPosition(position)
+							else if (holder.item === row && holder.itemView.isShown) bound = row
+						}
+						if (bound == null) delay(20)
+					}
+					checkNotNull(bound)
+				}
+				assertSame(oldRow, vm.authorizeActionItems(listOf(oldRow)).single())
+				val committed = java.util.concurrent.atomic.AtomicBoolean(false)
+				val observed = CountDownLatch(1)
+				val exposure = AtomicReference<String?>(null)
+				var listener: ViewTreeObserver.OnPreDrawListener? = null
+				try {
+					scenario.onActivity { activity ->
+						val recycler = activity.findViewById<RecyclerView>(R.id.recyclerView)
+						val adapter = recycler.adapter as SearchAdapter
+						listener = ViewTreeObserver.OnPreDrawListener {
+							if (committed.get() && recycler.isShown) {
+								val rows = adapter.items.filterIsInstance<MangaGridModel>()
+								if (rows.any { it.id == restricted.id }) {
+									val message = "Native restore: restricted History row remains in visible adapter after commit"
+									exposure.compareAndSet(null, message)
+									observed.countDown()
+								} else if (!recycler.hasPendingAdapterUpdates() &&
+									rows.any { it.id == control.id && it.progress != null } &&
+									vm.renderEpochFor(adapter.items) != null) {
+									observed.countDown()
+								}
+							}
+							true
+						}.also { recycler.viewTreeObserver.addOnPreDrawListener(it) }
+					}
+					val revisionBefore = PrivateFavouritesIsolation.searchRevision.value
+					val restored = withContext(Dispatchers.IO) {
+						java.util.zip.ZipInputStream(bytes.toByteArray().inputStream()).use {
+							repository.restoreBackup(it, emptySet(), null, restorePrivateFavourites = true)
+						}
+					}
+					committed.set(true)
+					assertTrue("Native restore failed: " + restored.failures, restored.isAllSuccess)
+					assertTrue("Actual restore must commit Private-only membership", privateDao.isPrivateOnly(restricted.id))
+					assertEquals(setOf(control.id),
+						history.search(query, SearchKind.SIMPLE, Int.MAX_VALUE).mapTo(HashSet()) { it.id })
+					val staleAction = vm.authorizeActionItems(listOf(oldRow)).isNotEmpty()
+					scenario.onActivity { it.findViewById<RecyclerView>(R.id.recyclerView).postInvalidateOnAnimation() }
+					val frameObserved = observed.await(20, TimeUnit.SECONDS)
+					val diagnostic = "Native restore committed=true revisionBefore=" + revisionBefore +
+						" revisionAfter=" + PrivateFavouritesIsolation.searchRevision.value +
+						" staleAction=" + staleAction + " frameObserved=" + frameObserved +
+						" staleVisibleAdapter=" + (exposure.get() != null)
+					Log.i("PrivateLocalSearch", diagnostic)
+					assertTrue(diagnostic, frameObserved)
+					assertNull(diagnostic, exposure.get())
+					assertFalse(diagnostic, staleAction)
+				} finally {
+					scenario.onActivity { activity ->
+						val observer = activity.findViewById<RecyclerView>(R.id.recyclerView).viewTreeObserver
+						listener?.let { if (observer.isAlive) observer.removeOnPreDrawListener(it) }
+					}
+				}
+			}
+		} finally {
+			security.includePrivateInBackup = previousBackup
+			settings.progressIndicatorMode = previousProgress
+		}
 	}
 
 	@Test fun historyOnlySpaceChangeRetiresVisibleNormalSearch(): Unit = runBlocking {
