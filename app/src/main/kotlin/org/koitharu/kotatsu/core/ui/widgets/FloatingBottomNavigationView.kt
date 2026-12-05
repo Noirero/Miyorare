@@ -69,6 +69,7 @@ class FloatingBottomNavigationView @JvmOverloads constructor(
 	private val continueVisibleState = MutableStateFlow(false)
 	private val continueOnLeftState = MutableStateFlow(false)
 	private val legacyNavigationState = MutableStateFlow(false)
+	private val solidBackgroundState = MutableStateFlow(false)
 	private var continueClickListener: (() -> Unit)? = null
 	private var continueLongClickListener: (() -> Unit)? = null
 	private var itemLongClickListener: ((Int) -> Unit)? = null
@@ -114,6 +115,7 @@ class FloatingBottomNavigationView @JvmOverloads constructor(
 				val showContinue by continueVisibleState.collectAsState()
 				val continueOnLeft by continueOnLeftState.collectAsState()
 				val useLegacy by legacyNavigationState.collectAsState()
+				val solidBackground by solidBackgroundState.collectAsState()
 				// Normal navigation keeps the approved Favourites glass/geometry on every destination.
 				// selectedId still moves the active indicator; only the container style remains stable.
 				val emphasizeFavourites = !privateFavouritesHost
@@ -156,6 +158,7 @@ class FloatingBottomNavigationView @JvmOverloads constructor(
 							onItemLongClick = ::dispatchItemLongClick,
 							modifier = Modifier.fillMaxWidth(),
 							emphasizeFavourites = emphasizeFavourites,
+							solidBackground = solidBackground,
 							previewId = previewId,
 							indicatorMoving = indicatorMoving,
 							motionDecoration = motionDecoration,
@@ -176,6 +179,7 @@ class FloatingBottomNavigationView @JvmOverloads constructor(
 							showContinue = showContinue,
 							continueOnLeft = continueOnLeft,
 							emphasizeFavourites = emphasizeFavourites,
+							solidBackground = solidBackground,
 							onContinueClick = { continueClickListener?.invoke() },
 							onContinueLongClick = { continueLongClickListener?.invoke() },
 							previewId = previewId,
@@ -285,6 +289,11 @@ class FloatingBottomNavigationView @JvmOverloads constructor(
 	fun setOnItemLongClickListener(listener: ((Int) -> Unit)?) {
 		itemLongClickListener = listener
 	}
+
+	/** Presentation only; Private hosts retain their existing visual contract. */
+	internal var solidBackground: Boolean
+		get() = solidBackgroundState.value
+		set(value) { solidBackgroundState.value = value && !privateFavouritesHost }
 
 	fun setUseLegacyNavigation(value: Boolean) {
 		if (useLegacyNavigation == value) return

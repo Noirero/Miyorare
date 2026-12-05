@@ -57,6 +57,7 @@ import org.koitharu.kotatsu.discovery.domain.*
 import org.koitharu.kotatsu.discovery.ui.DiscoveryHubFragment
 import org.koitharu.kotatsu.main.ui.MainActivity
 import org.koitharu.kotatsu.settings.SettingsActivity
+import org.koitharu.kotatsu.settings.AppearanceSettingsFragment
 import org.koitharu.kotatsu.settings.nav.NavigationTransitionPreview
 import org.koitharu.kotatsu.settings.nav.NavigationTransitionSettingsFragment
 import org.koitharu.kotatsu.parsers.model.Manga
@@ -733,6 +734,58 @@ class DiscoveryNavigationRuntimeTest {
 				assertEquals(Lifecycle.State.RESUMED, active.single().lifecycle.currentState)
 				assertEquals(R.id.nav_discovery_hub, activity.bottomNav!!.selectedItemId)
 				assertEquals(0, fm.backStackEntryCount)
+			}
+		}
+	}
+
+	@Test fun navigationBackgroundSettingUpdatesPreviewAndPersistsWithoutChangingSelection() {
+		val raw = PreferenceManager.getDefaultSharedPreferences(app)
+		assertTrue(raw.edit().remove(AppSettings.KEY_NAV_SOLID_BACKGROUND)
+			.putBoolean(AppSettings.KEY_NAV_LEGACY, false).commit())
+		assertFalse(settings.isNavBackgroundSolid)
+		settings.setMiyorareDesignStyle(MiyorareDesignStyle.MODERN)
+		fun findBar(view: View): FloatingBottomNavigationView? {
+			if (view is FloatingBottomNavigationView) return view
+			if (view is ViewGroup) for (i in 0 until view.childCount) {
+				findBar(view.getChildAt(i))?.let { return it }
+			}
+			return null
+		}
+		ActivityScenario.launch<SettingsActivity>(Intent(app, SettingsActivity::class.java)).use { scenario ->
+			scenario.onActivity { it.openFragment(AppearanceSettingsFragment::class.java, null, false) }
+			val title = app.getString(R.string.navigation_bar_background)
+			compose.waitUntil(10000) { compose.onAllNodesWithText(title).fetchSemanticsNodes().isNotEmpty() }
+			compose.onNodeWithText(title).performScrollTo().performClick()
+			compose.onNodeWithText(app.getString(R.string.navigation_bar_background_solid)).performClick()
+			compose.waitUntil(5000) { settings.isNavBackgroundSolid }
+			compose.waitForIdle()
+			scenario.onActivity { activity ->
+				assertTrue(checkNotNull(findBar(activity.window.decorView)).solidBackground)
+			}
+		}
+		launch().use { scenario ->
+			lateinit var bar: FloatingBottomNavigationView
+			var selected = 0
+			scenario.onActivity { activity ->
+				bar = checkNotNull(activity.bottomNav as? FloatingBottomNavigationView)
+				selected = bar.selectedItemId
+				assertTrue(bar.solidBackground)
+			}
+			for (legacy in listOf(false, true)) {
+				assertTrue(raw.edit().putBoolean(AppSettings.KEY_NAV_LEGACY, legacy).commit())
+				compose.waitForIdle()
+				for (solid in listOf(false, true)) {
+					assertTrue(raw.edit().putBoolean(AppSettings.KEY_NAV_SOLID_BACKGROUND, solid).commit())
+					compose.waitUntil(5000) { bar.solidBackground == solid }
+					compose.waitForIdle()
+					scenario.onActivity { assertEquals(selected, bar.selectedItemId) }
+				}
+			}
+			scenario.recreate()
+			compose.waitForIdle()
+			scenario.onActivity { activity ->
+				assertTrue(checkNotNull(activity.bottomNav as? FloatingBottomNavigationView).solidBackground)
+				assertEquals(selected, activity.bottomNav!!.selectedItemId)
 			}
 		}
 	}
