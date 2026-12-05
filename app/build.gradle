@@ -325,7 +325,7 @@ dependencies {
 // Both revisions are debug-signed with the same test signer; the unsigned
 // release variant exercises the existing private-extension rejection path.
 def p2FixtureApks = rootProject.layout.projectDirectory.dir('p2-search-fixture/build/outputs/apk')
-def p2FixtureAssets = layout.buildDirectory.dir('generated/p2-search-fixture-assets')
+def p2FixtureAssets = layout.buildDirectory.dir('generated/p2-search-fixture-assets').get().asFile
 def prepareP2SearchFixtures = tasks.register('prepareP2SearchFixtures', Sync) {
 	dependsOn ':p2-search-fixture:assembleFirstDebug', ':p2-search-fixture:assembleSecondDebug',
 		':p2-search-fixture:assembleSecondRelease'
