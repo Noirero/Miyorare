@@ -40,6 +40,7 @@ import org.koitharu.kotatsu.list.ui.adapter.MangaListListener
 import org.koitharu.kotatsu.list.ui.adapter.TypedListSpacingDecoration
 import org.koitharu.kotatsu.list.ui.model.ListHeader
 import org.koitharu.kotatsu.list.ui.model.MangaListModel
+import org.koitharu.kotatsu.list.ui.model.QuickFilter
 import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.parsers.model.MangaTag
 import org.koitharu.kotatsu.tracker.ui.feed.adapter.FeedAdapter
@@ -105,6 +106,18 @@ class FeedFragment :
 				}
 			},
 		)
+		feedAdapter.addListListener { _, current ->
+			// A read notification can disappear while Unread is selected. Keep only visible
+			// selections after the adapter has committed the new query result.
+			if (current.any { it is QuickFilter }) {
+				selectionController?.let { controller ->
+					val selected = controller.snapshot()
+					val visible = current.filterIsInstance<FeedItem>().mapTo(HashSet()) { it.id }
+					val retained = selected.intersect(visible)
+					if (retained != selected) controller.replaceAll(retained)
+				}
+			}
+		}
 		val touchHelper = ItemTouchHelper(
 			FeedSwipeCallback(binding.recyclerView.context) { item, isToggle ->
 				when (resolveFeedSwipeDecision(isToggle, item.isUnread)) {
@@ -175,27 +188,30 @@ class FeedFragment :
 		item: MenuItem,
 	): Boolean = when (item.itemId) {
 		R.id.action_mark_read -> {
-			viewModel.markAsRead(controller.snapshot())
+			viewModel.markAsRead(visibleSelection(controller))
 			mode?.finish()
 			true
 		}
 		R.id.action_mark_unread -> {
-			viewModel.markAsUnread(controller.snapshot())
+			viewModel.markAsUnread(visibleSelection(controller))
 			mode?.finish()
 			true
 		}
 		R.id.action_remove -> {
-			viewModel.remove(controller.snapshot())
+			viewModel.remove(visibleSelection(controller))
 			mode?.finish()
 			true
 		}
 		R.id.action_select_all -> {
 			val ids = viewModel.content.value.mapNotNull { (it as? FeedItem)?.id }
-			controller.addAll(ids)
+			controller.replaceAll(ids)
 			true
 		}
 		else -> false
 	}
+
+	private fun visibleSelection(controller: ListSelectionController): Set<Long> =
+		controller.snapshot().intersect(viewModel.content.value.filterIsInstance<FeedItem>().mapTo(HashSet()) { it.id })
 
 	private fun updateSwipeAttachment() {
 		val attach = isSwipeEnabled && (selectionController?.count ?: 0) == 0
@@ -227,7 +243,11 @@ class FeedFragment :
 		arguments?.getInt(EXTRA_FAVOURITE_SPACE) ?: FavouriteSpace.NORMAL.dbValue,
 	) == FavouriteSpace.PRIVATE
 
-	override fun onFilterOptionClick(option: ListFilterOption) = viewModel.toggleFilterOption(option)
+	override fun onFilterOptionClick(option: ListFilterOption) {
+		// Changing the result set must not carry a previous bulk-action selection into it.
+		if (option == ListFilterOption.Macro.FEED_UNREAD) selectionController?.clear()
+		viewModel.toggleFilterOption(option)
+	}
 	override fun onRetryClick(error: Throwable) = Unit
 	override fun onFilterClick(view: View?) = Unit
 	override fun onEmptyActionClick() = Unit

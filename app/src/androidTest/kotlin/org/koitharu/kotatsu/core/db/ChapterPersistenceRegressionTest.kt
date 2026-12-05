@@ -93,6 +93,8 @@ import org.koitharu.kotatsu.tracker.domain.CheckNewChaptersUseCase
 import org.koitharu.kotatsu.tracker.domain.GetTracksUseCase
 import org.koitharu.kotatsu.tracker.domain.SmartUpdatePolicy
 import org.koitharu.kotatsu.tracker.domain.TrackingRepository
+import org.koitharu.kotatsu.tracker.domain.updateFeedReadState
+import org.koitharu.kotatsu.list.domain.ListFilterOption
 import org.koitharu.kotatsu.tracker.domain.model.MangaUpdates
 import java.io.File
 import java.io.FileOutputStream
@@ -248,6 +250,74 @@ class ChapterPersistenceRegressionTest {
 			assertNull(dao.findById(importedId))
 			assertEquals(101, repository.getNewChaptersCount(normal.id))
 			assertEquals(100, repository.getNewChaptersCount(privateManga.id))
+		} finally {
+			database.close()
+		}
+	}
+
+	@Test
+	fun feedUnreadFilterAppliesBeforeLimitAndPreservesSpacesAndAcknowledgement() = runBlocking {
+		val database = Room.inMemoryDatabaseBuilder(context, MangaDatabase::class.java).build()
+		try {
+			val normal = remoteDetails().copy(id = 9021L).toEntity().copy(isNsfw = false)
+			val privateManga = normal.copy(id = 9022L, url = normal.url + "-private", publicUrl = normal.publicUrl + "-private")
+			val nsfw = normal.copy(id = 9023L, url = normal.url + "-nsfw", publicUrl = normal.publicUrl + "-nsfw", isNsfw = true)
+			for (manga in listOf(normal, privateManga, nsfw)) {
+				database.getMangaDao().upsert(manga)
+				database.getTracksDao().upsert(TrackEntity(
+					mangaId = manga.id, lastChapterId = 12L, newChapters = 4,
+					lastCheckTime = 10L, lastChapterDate = 9L,
+					lastResult = TrackEntity.RESULT_HAS_UPDATE, lastError = null,
+				))
+			}
+			database.getFavouriteCategoriesDao().upsert(FavouriteCategoryEntity(
+				categoryId = 2, createdAt = 1L, sortKey = 0, title = "Private unread fixture", order = "NEWEST",
+				track = true, downloadNewChapters = false, isVisibleInLibrary = true, deletedAt = 0L,
+				space = FavouriteSpace.PRIVATE.dbValue,
+			))
+			database.getPrivateFavouritesDao().insert(PrivateFavouriteEntity(
+				mangaId = privateManga.id, categoryId = 2L, sortKey = 0, isPinned = false, createdAt = 1L, deletedAt = 0L,
+			))
+			val dao = database.getTrackLogsDao()
+			suspend fun insert(id: Long, mangaId: Long, time: Long, unread: Boolean) {
+				dao.insert(TrackLogEntity(id = id, mangaId = mangaId, chapters = "Chapter $id",
+					chapterIds = id.toString(), createdAt = time, isUnread = unread))
+			}
+			insert(1L, normal.id, 1L, true)
+			insert(2L, normal.id, 1L, true)
+			for (id in 100L..120L) insert(id, normal.id, id, false)
+			insert(3L, privateManga.id, 1L, true)
+			insert(4L, privateManga.id, 2L, false)
+			insert(5L, nsfw.id, 2L, true)
+
+			val unreadOnly = setOf<ListFilterOption>(ListFilterOption.Macro.FEED_UNREAD)
+			val safeUnread = unreadOnly + ListFilterOption.SFW
+			suspend fun normalIds(limit: Int, filters: Set<ListFilterOption>) =
+				dao.observeAll(limit, filters).first().map { it.trackLog.id }
+			suspend fun privateIds(filters: Set<ListFilterOption>) =
+				dao.observeAllPrivate(20, filters).first().map { it.trackLog.id }
+
+			assertEquals((101L..120L).reversed().toList(), normalIds(20, emptySet()))
+			assertEquals(listOf(5L, 2L, 1L), normalIds(20, unreadOnly))
+			assertEquals(listOf(2L), normalIds(1, safeUnread))
+			assertEquals(listOf(2L, 1L), normalIds(20, safeUnread))
+			assertEquals(listOf(4L, 3L), privateIds(emptySet()))
+			assertEquals(listOf(3L), privateIds(unreadOnly))
+			assertEquals(24, dao.count())
+			assertEquals(3, dao.observeUnreadCount().first())
+			assertEquals(4, database.getTracksDao().findNewChapters(normal.id))
+			assertNull(database.getHistoryDao().findIncludingDeleted(normal.id))
+
+			val undo = checkNotNull(database.updateFeedReadState(setOf(1L, 2L), read = true))
+			assertTrue(normalIds(20, safeUnread).isEmpty())
+			assertEquals(listOf(3L), privateIds(unreadOnly))
+			assertEquals(0, database.getTracksDao().findNewChapters(normal.id))
+			undo.reverse()
+			assertEquals(listOf(2L, 1L), normalIds(20, safeUnread))
+			assertEquals(4, database.getTracksDao().findNewChapters(normal.id))
+			assertEquals(3, dao.observeUnreadCount().first())
+			assertNull(database.getHistoryDao().findIncludingDeleted(normal.id))
+			assertEquals((101L..120L).reversed().toList(), normalIds(20, emptySet()))
 		} finally {
 			database.close()
 		}
