@@ -73,6 +73,8 @@ class MihonExecutableSearchRuntimeTest {
 		runCatching { WorkManager.getInstance(context) }.getOrElse {
 			WorkManager.initialize(context, Configuration.Builder().build())
 		}
+		// Select private mode before the isolated component creates its manager and observers.
+		settings.isPrivateInstallEnabled = true
 		hiltRule.inject()
 	}
 
@@ -136,14 +138,24 @@ class MihonExecutableSearchRuntimeTest {
 				settings.mihonHiddenPackages = oldHidden - packageName
 				settings.mihonDisabledSourceIds = disabledWithoutFixture
 			}
-			manager.loadExtensions()
+			// Complete the real one-time initialization before capturing a provider ticket.
+			// An explicit scan alone does not mark the runtime initialized; the repository
+			// factory would otherwise start another scan during the first search.
+			manager.initialize()
+			withTimeout(20_000) {
+				manager.isReady.first { it }
+				manager.isLoading.first { !it }
+			}
 			assertNull(manager.captureSearchSource(sourceName))
 			assertTrue(MihonExtensionLoader.installPrivateExtensionFile(context, v1, expectedPackageName = packageName))
 			val first = awaitTicket(1L)
 			val sibling = requireNotNull(manager.captureSearchSource("MIHON_$siblingId"))
 			assertTrue(first.source.catalogueSource.javaClass.classLoader !== context.classLoader)
 			assertTrue(runCatching { context.classLoader.loadClass("org.miyorare.p2.fixture.MihonFixtureFactory") }.exceptionOrNull() is ClassNotFoundException)
-			assertEquals("$query v1 1", search(first.source))
+			val initialResult = search(first.source)
+			assertTrue("Initial search retired the captured ticket; loading=${manager.isLoading.value}",
+				manager.isSearchSourceCurrent(first))
+			assertEquals("First eligible executable search", "$query v1 1", initialResult)
 			assertEquals("$query v1 1", search(first.source))
 			assertTrue(manager.isSearchSourceCurrent(first))
 			assertEquals("$query v1 1", search(sibling.source))
