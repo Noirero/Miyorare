@@ -1,0 +1,61 @@
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+
+plugins {
+	id 'com.android.application'
+}
+
+// Compile against the host's actual Mihon ABI, not a duplicate source API.
+evaluationDependsOn(':app')
+def hostCompile = project(':app').tasks.named('compileDebugKotlin')
+def hostClasses = files(hostCompile.flatMap { it.destinationDirectory })
+hostClasses.builtBy(hostCompile)
+
+android {
+	namespace = 'org.miyorare.p2.fixture'
+	compileSdk = 37
+	defaultConfig {
+		applicationId = 'org.noirero.miyorare.p2fixture.extension.en.search'
+		minSdk = 26
+		targetSdk = 37
+	}
+	flavorDimensions += 'revision'
+	productFlavors {
+		first {
+			dimension = 'revision'
+			versionCode = 1
+			versionName = '1.4.1'
+		}
+		second {
+			dimension = 'revision'
+			versionCode = 2
+			versionName = '1.4.2'
+		}
+	}
+	buildTypes {
+		debug { minifyEnabled = false }
+		release { minifyEnabled = false }
+	}
+	buildFeatures { buildConfig = true }
+	compileOptions {
+		sourceCompatibility JavaVersion.VERSION_11
+		targetCompatibility JavaVersion.VERSION_11
+	}
+}
+
+kotlin {
+	compilerOptions { jvmTarget = JvmTarget.JVM_11 }
+}
+
+// The child-first Mihon loader and the shared Tsuki ABI must resolve the host's
+// Kotlin/API classes. The executable archives must contain fixture code only.
+configurations.matching { it.name.endsWith('RuntimeClasspath') }.configureEach {
+	exclude group: 'org.jetbrains.kotlin'
+}
+dependencies {
+	compileOnly hostClasses
+	compileOnly libs.rxjava
+	compileOnly libs.kotlinx.serialization.json
+	compileOnly libs.kotlinx.coroutines.core
+	compileOnly libs.okhttp
+	compileOnly('com.github.UsagiApp:Tsuki:1.0.5') { transitive = false }
+}

@@ -101,6 +101,18 @@ import org.koitharu.kotatsu.search.ui.multi.SearchActivity
 import org.koitharu.kotatsu.search.ui.multi.SearchResultsListModel
 import org.koitharu.kotatsu.search.ui.multi.SearchViewModel
 import org.koitharu.kotatsu.search.ui.multi.adapter.SearchAdapter
+import org.koitharu.kotatsu.mihon.MihonExtensionLoader
+import org.koitharu.kotatsu.mihon.MihonExtensionManager
+import org.koitharu.kotatsu.tsuki.TsukiPluginManager
+import org.koitharu.kotatsu.tsuki.model.TsukiPluginProvider
+import org.koitharu.kotatsu.tsuki.model.TsukiSourceIdentity
+import org.koitharu.kotatsu.tsuki.model.TsukiPluginState
+import org.koitharu.kotatsu.tsuki.runtime.TsukiPluginRuntime
+import java.util.jar.Attributes
+import java.util.jar.JarEntry
+import java.util.jar.JarOutputStream
+import java.util.jar.Manifest
+import java.util.zip.ZipFile
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -129,6 +141,9 @@ class PrivateLocalSearchRuntimeTest {
 	@Inject lateinit var searchPrefs: SearchSourcePreferences
 	@Inject lateinit var searchCache: SearchResultCache
 	@Inject lateinit var lnManager: Provider<LnPluginManager>
+	@Inject lateinit var mihonManager: Provider<MihonExtensionManager>
+	@Inject lateinit var tsukiManager: Provider<TsukiPluginManager>
+	@Inject lateinit var tsukiRuntime: Provider<TsukiPluginRuntime>
 	@Inject lateinit var jsHost: JsHost
 	@Inject lateinit var alternatives: AlternativesUseCase
 	@Inject lateinit var migrationBridge: MigrationGlobalSearchBridge
@@ -867,6 +882,214 @@ class PrivateLocalSearchRuntimeTest {
 			settings.isNsfwContentDisabled = false
 			settings.progressIndicatorMode = previousProgress
 			prefs.edit(commit = true) { putStringSet(AppSettings.KEY_MANGA_LIST_BADGES, previousBadges) }
+		}
+	}
+
+	// The APKs are instrumentation assets, never linked into the host or test classpath.
+	private fun executableFixture(name: String): File = File(root, name).also { target ->
+		InstrumentationRegistry.getInstrumentation().context.assets.open(name).use { input ->
+			target.outputStream().use { input.copyTo(it) }
+		}
+		check(target.length() > 0)
+	}
+
+	private fun dexJar(apk: File, name: String): File = File(root, name).also { target ->
+		val manifest = Manifest().apply {
+			mainAttributes[Attributes.Name.MANIFEST_VERSION] = "1.0"
+			mainAttributes.putValue("Tsuki-Api-Version", "1.0.5")
+		}
+		ZipFile(apk).use { archive ->
+			val entries = archive.entries().toList().filter { it.name.matches(Regex("classes(\\d*)\\.dex")) }
+			check(entries.isNotEmpty()) { "Executable fixture APK must contain DEX code" }
+			JarOutputStream(target.outputStream(), manifest).use { out ->
+				for (entry in entries) {
+					out.putNextEntry(JarEntry(entry.name))
+					archive.getInputStream(entry).use { it.copyTo(out) }
+					out.closeEntry()
+				}
+			}
+		}
+	}
+
+	@Test fun executableMihonReplacementAndEligibilityRetireSearchCache(): Unit = runBlocking {
+		val manager = mihonManager.get()
+		val packageName = "org.noirero.miyorare.p2fixture.extension.en.search"
+		val sourceId = 8_742_010_001L
+		val siblingId = 8_742_010_002L
+		val sourceName = "MIHON_$sourceId"
+		val target = File(MihonExtensionLoader.getPrivateExtensionDir(context), "$packageName.ext")
+		check(!target.exists()) { "Fixture must not replace an existing extension" }
+		check(manager.getMihonMangaSourceById(sourceId) == null)
+		val oldPrivate = settings.isPrivateInstallEnabled
+		val oldShizuku = settings.isShizukuInstallerEnabled
+		val oldAutoUpdate = settings.isAutoUpdateExtensionsEnabled
+		val oldHidden = settings.mihonHiddenPackages.toSet()
+		val oldDisabled = settings.mihonDisabledSourceIds.toSet()
+		val disabledWithoutFixture = oldDisabled - setOf(sourceId.toString(), siblingId.toString(), "lang:en")
+		val v1 = executableFixture("p2-provider-v1.apk")
+		val v2 = executableFixture("p2-provider-v2.apk")
+		val unsigned = executableFixture("p2-provider-unsigned.apk")
+		suspend fun search(source: org.koitharu.kotatsu.parsers.model.MangaSource): String? =
+			helper.create(source)(query, SearchKind.SIMPLE)?.manga?.single()?.title
+		suspend fun awaitTicket(version: Long) = withTimeout(20_000) {
+			var ticket: org.koitharu.kotatsu.search.domain.SourceRevisionCatalog.Ticket<org.koitharu.kotatsu.mihon.model.MihonMangaSource>? = null
+			while (ticket == null) {
+				if (!manager.isLoading.value && manager.installedExtensions.value.any {
+						it.pkgName == packageName && it.versionCode == version
+					}) {
+					ticket = manager.captureSearchSource(sourceName)
+				}
+				if (ticket == null) delay(20)
+			}
+			requireNotNull(ticket)
+		}
+		try {
+			withContext(Dispatchers.Main) {
+				settings.isPrivateInstallEnabled = true
+				settings.mihonHiddenPackages = oldHidden - packageName
+				settings.mihonDisabledSourceIds = disabledWithoutFixture
+			}
+			manager.loadExtensions()
+			assertNull(manager.captureSearchSource(sourceName))
+			assertTrue(MihonExtensionLoader.installPrivateExtensionFile(context, v1, expectedPackageName = packageName))
+			val first = awaitTicket(1L)
+			val sibling = requireNotNull(manager.captureSearchSource("MIHON_$siblingId"))
+			assertTrue(first.source.catalogueSource.javaClass.classLoader !== context.classLoader)
+			assertTrue(runCatching { context.classLoader.loadClass("org.miyorare.p2.fixture.MihonFixtureFactory") }.exceptionOrNull() is ClassNotFoundException)
+			assertEquals("$query v1 1", search(first.source))
+			assertEquals("$query v1 1", search(first.source))
+			assertTrue(manager.isSearchSourceCurrent(first))
+			assertEquals("$query v1 1", search(sibling.source))
+
+			withContext(Dispatchers.Main) { settings.mihonDisabledSourceIds = disabledWithoutFixture + sourceId.toString() }
+			assertNull(search(first.source))
+			assertFalse(manager.publishIfSearchSourceCurrent(first) { fail("Disabled Mihon ticket published") })
+			assertSame(sibling, manager.captureSearchSource("MIHON_$siblingId"))
+			assertEquals("$query v1 1", search(sibling.source))
+			withContext(Dispatchers.Main) { settings.mihonDisabledSourceIds = disabledWithoutFixture }
+			val restored = requireNotNull(manager.captureSearchSource(sourceName))
+			assertEquals("$query v1 2", search(first.source))
+
+			assertTrue(MihonExtensionLoader.installPrivateExtensionFile(context, v2, expectedPackageName = packageName))
+			val replacement = awaitTicket(2L)
+			assertEquals(first.source.name, replacement.source.name)
+			assertFalse(manager.isSearchSourceCurrent(restored))
+			assertFalse(manager.publishIfSearchSourceCurrent(restored) { fail("Replaced Mihon ticket published") })
+			assertEquals("$query v2 1", search(first.source))
+			assertEquals("$query v2 1", search(first.source))
+			assertTrue(manager.isSearchSourceCurrent(replacement))
+			withContext(Dispatchers.Main) { settings.mihonHiddenPackages = oldHidden + packageName }
+			assertNull(search(first.source))
+			assertFalse(manager.publishIfSearchSourceCurrent(replacement) { fail("Hidden Mihon package published") })
+			withContext(Dispatchers.Main) { settings.mihonHiddenPackages = oldHidden - packageName }
+			assertEquals("$query v2 2", search(first.source))
+			val installedBytes = target.readBytes()
+			assertFalse("Unsigned fixture must not replace the signed extension",
+				MihonExtensionLoader.installPrivateExtensionFile(context, unsigned, expectedPackageName = packageName))
+			assertArrayEquals(installedBytes, target.readBytes())
+			val afterReject = awaitTicket(2L)
+			assertTrue(search(afterReject.source)?.startsWith("$query v2 ") == true)
+			MihonExtensionLoader.uninstallPrivateExtension(context, packageName)
+			withTimeout(20_000) {
+				manager.installedExtensions.first { entries -> entries.none { it.pkgName == packageName } }
+			}
+			assertFalse(target.exists())
+			assertNull(search(first.source))
+			assertFalse(manager.publishIfSearchSourceCurrent(afterReject) { fail("Removed Mihon ticket published") })
+		} finally {
+			if (target.exists()) MihonExtensionLoader.uninstallPrivateExtension(context, packageName)
+			withContext(Dispatchers.Main) {
+				settings.mihonDisabledSourceIds = oldDisabled
+				settings.mihonHiddenPackages = oldHidden
+				settings.isPrivateInstallEnabled = oldPrivate
+				settings.isShizukuInstallerEnabled = oldShizuku
+				settings.isAutoUpdateExtensionsEnabled = oldAutoUpdate
+			}
+			manager.loadExtensions()
+		}
+	}
+
+	@Test fun executableTsukiReplacementAndChecksumRejectionRetireSearchCache(): Unit = runBlocking {
+		val manager = tsukiManager.get()
+		val runtime = tsukiRuntime.get()
+		val provider = TsukiPluginProvider.CUSTOM
+		val pluginId = query + "tsuki"
+		val coldId = query + "cold"
+		val identity = TsukiSourceIdentity(provider, pluginId, "P2_SEARCH")
+		val sibling = TsukiSourceIdentity(provider, pluginId, "P2_SIBLING")
+		val coldIdentity = TsukiSourceIdentity(provider, coldId, "P2_SEARCH")
+		check(manager.findPlugin(provider, pluginId) == null)
+		check(manager.findPlugin(provider, coldId) == null)
+		val firstJar = dexJar(executableFixture("p2-provider-v1.apk"), "first.jar")
+		val secondJar = dexJar(executableFixture("p2-provider-v2.apk"), "second.jar")
+		fun install(id: String, jar: File, version: String) = manager.installLocalJar(
+			jar, TsukiPluginManager.InstallRequest(id, "P2 executable fixture", provider, "local://p2-fixture", version),
+		)
+		suspend fun search(source: org.koitharu.kotatsu.parsers.model.MangaSource): String? =
+			helper.create(source)(query, SearchKind.SIMPLE)?.manga?.single()?.title
+		try {
+			val installed = install(pluginId, firstJar, "1")
+			assertEquals(setOf("P2_SEARCH", "P2_SIBLING"), installed.sources.map { it.name }.toSet())
+			assertTrue(installed.enabledSourceNames.isEmpty())
+			assertNull(manager.captureSearchSource(identity.storedName, false))
+			manager.setSourceEnabled(identity, true)
+			manager.setSourceEnabled(sibling, true)
+			val first = requireNotNull(manager.captureSearchSource(identity.storedName, false))
+			val other = requireNotNull(manager.captureSearchSource(sibling.storedName, false))
+			assertEquals("$query v1 1", search(first.source))
+			assertEquals("$query v1 1", search(first.source))
+			assertEquals("$query v1 1", search(other.source))
+			val parser = requireNotNull(runtime.peekHandle(first.source)).parser
+			assertTrue(parser.javaClass.classLoader !== context.classLoader)
+			assertTrue(runCatching { context.classLoader.loadClass("tsuki.MangaParserFactoryKt") }.exceptionOrNull() is ClassNotFoundException)
+
+			manager.setSourceEnabled(identity, false)
+			assertNull(search(first.source))
+			assertFalse(manager.publishIfSearchSourceCurrent(first) { fail("Disabled Tsuki ticket published") })
+			assertSame(other, manager.captureSearchSource(sibling.storedName, false))
+			assertEquals("$query v1 1", search(other.source))
+			manager.setSourceEnabled(identity, true)
+			val restored = requireNotNull(manager.captureSearchSource(identity.storedName, false))
+			assertEquals("$query v1 2", search(first.source))
+
+			val updated = install(pluginId, secondJar, "2")
+			assertEquals(installed.enabledSourceNames + setOf("P2_SEARCH", "P2_SIBLING"), updated.enabledSourceNames)
+			assertNotEquals(installed.sha256, updated.sha256)
+			val replacement = requireNotNull(manager.captureSearchSource(identity.storedName, false))
+			assertEquals(first.source.name, replacement.source.name)
+			assertFalse(manager.publishIfSearchSourceCurrent(restored) { fail("Replaced Tsuki ticket published") })
+			assertEquals("$query v2 1", search(first.source))
+			assertEquals("$query v2 1", search(first.source))
+			assertNotSame(parser, requireNotNull(runtime.peekHandle(replacement.source)).parser)
+			manager.setEnabled(provider, pluginId, false)
+			assertNull(search(first.source))
+			assertFalse(manager.isSearchSourceCurrent(replacement))
+			manager.setEnabled(provider, pluginId, true)
+			assertEquals("$query v2 2", search(first.source))
+
+			// Verify the existing checksum boundary on a cold plugin, not a claim that
+			// every already-loaded parser rehashes its archive on each search.
+			val cold = install(coldId, firstJar, "1")
+			manager.setSourceEnabled(coldIdentity, true)
+			val coldTicket = requireNotNull(manager.captureSearchSource(coldIdentity.storedName, false))
+			val installedJar = requireNotNull(manager.pluginJar(cold))
+			val staged = File(installedJar.parentFile, "p2-fixture-tamper.jar")
+			secondJar.copyTo(staged)
+			assertTrue(staged.setReadOnly())
+			assertTrue(staged.renameTo(installedJar))
+			val failure = runCatching { search(coldTicket.source) }.exceptionOrNull()
+			assertTrue("Actual runtime must reject the changed checksum: $failure",
+				failure?.message.orEmpty().contains("checksum changed"))
+			assertEquals(TsukiPluginState.BROKEN, manager.findPlugin(provider, coldId)?.state)
+			assertFalse(manager.publishIfSearchSourceCurrent(coldTicket) { fail("Rejected Tsuki ticket published") })
+			assertNull(search(coldTicket.source))
+
+			manager.remove(provider, pluginId)
+			assertNull(search(first.source))
+			assertNull(manager.captureSearchSource(identity.storedName, false))
+		} finally {
+			manager.remove(provider, pluginId)
+			manager.remove(provider, coldId)
 		}
 	}
 
