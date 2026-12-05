@@ -7,8 +7,29 @@ plugins {
 // Compile against the host's actual Mihon ABI, not a duplicate source API.
 evaluationDependsOn(':app')
 def hostCompile = project(':app').tasks.named('compileDebugKotlin')
-def hostClasses = files(hostCompile.flatMap { it.destinationDirectory })
-hostClasses.builtBy(hostCompile)
+// AGP resolves local JAR artifacts on the Android compile classpath. Do not
+// package host classes into the APK: the external loader must link to the host.
+def hostAbiJar = tasks.register('prepareMihonHostAbiJar', Jar) {
+	dependsOn hostCompile
+	archiveFileName.set('mihon-host-abi.jar')
+	destinationDirectory.set(layout.buildDirectory.dir('generated/mihon-host-abi'))
+	from(hostCompile.flatMap { it.destinationDirectory }) {
+		include 'eu/kanade/tachiyomi/source/**'
+	}
+	preserveFileTimestamps = false
+	reproducibleFileOrder = true
+	doLast { task ->
+		new java.util.zip.ZipFile(task.archiveFile.get().asFile).withCloseable { archive ->
+			['Source', 'SourceFactory', 'CatalogueSource', 'model/FilterList', 'model/MangasPage', 'model/SManga'].each { name ->
+				if (archive.getEntry("eu/kanade/tachiyomi/source/${name}.class") == null) {
+					throw new GradleException("Compiled Mihon host ABI is missing ${name}.class")
+				}
+			}
+		}
+	}
+}
+def hostAbi = files(hostAbiJar.flatMap { it.archiveFile })
+hostAbi.builtBy(hostAbiJar)
 
 android {
 	namespace = 'org.miyorare.p2.fixture'
@@ -52,7 +73,7 @@ configurations.matching { it.name.endsWith('RuntimeClasspath') }.configureEach {
 	exclude group: 'org.jetbrains.kotlin'
 }
 dependencies {
-	compileOnly hostClasses
+	compileOnly hostAbi
 	compileOnly libs.rxjava
 	compileOnly libs.kotlinx.serialization.json
 	compileOnly libs.kotlinx.coroutines.core
