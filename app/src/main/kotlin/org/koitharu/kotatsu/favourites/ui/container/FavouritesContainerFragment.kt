@@ -271,16 +271,16 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 				}
 			}
 		}
-		// Only Normal Favorites gains the presentation control. Do not route this preference through Set/category selection.
-		if (viewModel.favouriteSpace == FavouriteSpace.NORMAL) {
-			binding.buttonCategorySetCollapse.isVisible = true
-			binding.categoryNavigationRow.setMenuSetCollapsed(displayPreferences.menuSetCollapsed.value)
-			binding.buttonCategorySetCollapse.setOnClickListener {
-				displayPreferences.setMenuSetCollapsed(!displayPreferences.menuSetCollapsed.value)
-			}
-			displayPreferences.menuSetCollapsed.observe(viewLifecycleOwner) { collapsed ->
-				binding.categoryNavigationRow.setMenuSetCollapsed(collapsed, animate = true)
-			}
+		// Bind presentation to the fragment's immutable workspace, never the active-space facade.
+		val space = viewModel.favouriteSpace
+		val menuSetCollapsed = displayPreferences.menuSetCollapsed(space)
+		binding.buttonCategorySetCollapse.isVisible = true
+		binding.categoryNavigationRow.setMenuSetCollapsed(menuSetCollapsed.value)
+		binding.buttonCategorySetCollapse.setOnClickListener {
+			displayPreferences.setMenuSetCollapsed(space, !menuSetCollapsed.value)
+		}
+		menuSetCollapsed.observe(viewLifecycleOwner) { collapsed ->
+			binding.categoryNavigationRow.setMenuSetCollapsed(collapsed, animate = true)
 		}
 		viewModel.activeSet.observe(viewLifecycleOwner) { set ->
 			binding.categoryNavigationRow.setActiveSetTitle(set?.title.orEmpty())

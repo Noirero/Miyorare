@@ -106,6 +106,7 @@ class CategorySetsUiTest {
 			context.getSharedPreferences("normal_favourite_category_memory", 0).edit().clear().commit()
 			context.getSharedPreferences("favourite_set_navigation", 0).edit().clear().commit()
 			types.removeCategories(types.novelCategoryIds.value)
+			for (space in FavouriteSpace.entries) display.setMenuSetCollapsed(space, false)
 			settings.isOnboardingCompleted = true
 			settings.setMiyorareDesignStyle(org.koitharu.kotatsu.core.prefs.MiyorareDesignStyle.MODERN)
 			display.setShowCategoryTabs(FavouriteContentType.MANGA, true)
@@ -918,7 +919,7 @@ class CategorySetsUiTest {
 		types.setLastCategoryId(FavouriteContentType.MANGA, category, space)
 		selection.select(second, space, FavouriteContentType.NOVEL)
 		val beforeMemberships = memberships()
-		display.setMenuSetCollapsed(false)
+		display.setMenuSetCollapsed(FavouriteSpace.NORMAL, false)
 		val prefs = androidx.preference.PreferenceManager.getDefaultSharedPreferences(context)
 		try {
 			ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java)).use { scenario ->
@@ -1026,7 +1027,7 @@ class CategorySetsUiTest {
 				assertEquals(beforeMemberships, memberships())
 			}
 		} finally {
-			display.setMenuSetCollapsed(false)
+			display.setMenuSetCollapsed(FavouriteSpace.NORMAL, false)
 		}
 	}
 
@@ -1053,11 +1054,92 @@ class CategorySetsUiTest {
 						assertNavigationGeometry(activity, tabs)
 						assertTrue(activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
 						assertTrue(activity.findViewById<android.view.View>(R.id.private_search).isShown)
-						assertFalse(activity.findViewById<android.view.View>(R.id.button_category_set_collapse).isShown)
+						assertTrue(activity.findViewById<android.view.View>(R.id.button_category_set_collapse).isShown)
 					}
 					captureSecureFixture("private-fixture-$type-tabs-$tabs", scenario)
 				}
 			}
+		}
+	}
+
+	@Test fun privateMenuSetCollapseIsIndependentAndKeepsTheSecureSetPicker() {
+		val normal = FavouriteSpace.NORMAL
+		val space = FavouriteSpace.PRIVATE
+		val privateSet = sets.getValue(space)[1]
+		val privateTitle = "PRIVATE_FIXTURE_SECOND"
+		runBlocking {
+			repository.renameSet(sets.getValue(normal)[0].setId, "NORMAL_ONLY", normal)
+			repository.renameSet(privateSet.setId, privateTitle, space)
+			repository.updateCategoryMemberships(listOf(manga), mapOf(categoryIds.getValue(space)[1][1] to true), space)
+		}
+		val novelCategory = categoryIds.getValue(space)[1][0]
+		types.setCategoryType(novelCategory, FavouriteContentType.NOVEL)
+		for (type in FavouriteContentType.entries) selection.select(privateSet, space, type)
+		val originalNormalMemberships = memberships(normal)
+		val originalPrivateMemberships = memberships(space)
+		val privateFile = File(context.noBackupFilesDir, FavouriteDisplayPreferences.PRIVATE_MENU_SET_FILE)
+		try {
+			display.setMenuSetCollapsed(normal, true)
+			assertFalse(display.menuSetCollapsed(space).value)
+			ActivityScenario.launch<FavouritesActivity>(Intent(context, FavouritesActivity::class.java).putExtra(EXTRA_FAVOURITE_SPACE, space.dbValue)).use { scenario ->
+				awaitWindowFocus(scenario)
+				fun awaitChip(collapsed: Boolean) = await {
+					var ready = false
+					scenario.onActivity { activity ->
+						val chip = activity.findViewById<android.widget.TextView>(R.id.button_category_set)
+						ready = chip?.isShown == true &&
+							chip.contentDescription == context.getString(R.string.category_set_accessibility, privateTitle) &&
+							chip.text.toString() == (if (collapsed) "" else privateTitle)
+					}
+					ready
+				}
+				awaitChip(false)
+				scenario.onActivity { activity ->
+					assertTrue(activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
+					assertTrue(activity.findViewById<android.view.View>(R.id.button_category_set_collapse).performClick())
+				}
+				awaitChip(true)
+				assertArrayEquals(byteArrayOf(1), privateFile.readBytes())
+				assertTrue(display.menuSetCollapsed(normal).value)
+				scenario.onActivity { display.setMenuSetCollapsed(normal, false) }
+				awaitChip(true)
+				assertFalse(display.menuSetCollapsed(normal).value)
+				scenario.onActivity { types.setSelectedType(FavouriteContentType.NOVEL, space) }
+				await {
+					var ready = false
+					scenario.onActivity { activity -> ready = activity.findViewById<android.widget.CompoundButton>(R.id.button_content_novel)?.isChecked == true }
+					ready
+				}
+				awaitChip(true)
+				scenario.onActivity { activity ->
+					assertTrue(activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
+					assertTrue(activity.findViewById<android.view.View>(R.id.button_category_set).performClick())
+				}
+				await { instrumentation.uiAutomation.rootInActiveWindow?.findAccessibilityNodeInfosByText(privateTitle)?.isNotEmpty() == true }
+				assertTrue(instrumentation.uiAutomation.rootInActiveWindow.findAccessibilityNodeInfosByText("NORMAL_ONLY").isEmpty())
+				tapNativeMenu(privateTitle)
+				awaitChip(true)
+				// Reconstruct the preferences from persistent storage; a fresh process reads these same files.
+				assertFalse(settings.getAllValues().containsKey(FavouriteDisplayPreferences.PRIVATE_MENU_SET_FILE))
+				// Native restore writes only default preferences, not the device-local Private file.
+				settings.upsertAll(mapOf(FavouriteDisplayPreferences.KEY_MENU_SET_COLLAPSED to false))
+				val restored = FavouriteDisplayPreferences(context, settings, types)
+				assertTrue(restored.menuSetCollapsed(space).value)
+				assertFalse(restored.menuSetCollapsed(normal).value)
+				scenario.onActivity { display.setMenuSetCollapsed(normal, true) }
+				awaitChip(true)
+				scenario.onActivity { activity ->
+					assertTrue(activity.findViewById<android.view.View>(R.id.button_category_set_collapse).performClick())
+					assertTrue(activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
+				}
+				awaitChip(false)
+				assertArrayEquals(byteArrayOf(0), privateFile.readBytes())
+				assertTrue(display.menuSetCollapsed(normal).value)
+				assertEquals(originalNormalMemberships, memberships(normal))
+				assertEquals(originalPrivateMemberships, memberships(space))
+			}
+		} finally {
+			for (workspace in FavouriteSpace.entries) display.setMenuSetCollapsed(workspace, false)
 		}
 	}
 
