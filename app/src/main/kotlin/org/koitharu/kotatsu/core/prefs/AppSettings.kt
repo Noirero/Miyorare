@@ -49,6 +49,7 @@ import org.koitharu.kotatsu.parsers.util.nullIfEmpty
 import org.koitharu.kotatsu.reader.domain.ReaderColorFilter
 import org.koitharu.kotatsu.reader.domain.ReaderCustomTint
 import org.koitharu.kotatsu.reader.domain.ReaderTintBlendMode
+import org.koitharu.kotatsu.search.domain.SearchResultCache
 import java.io.File
 import java.net.Proxy
 import java.util.UUID
@@ -415,7 +416,10 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 
 	var isNsfwContentDisabled: Boolean
 		get() = prefs.getBoolean(KEY_DISABLE_NSFW, false)
-		set(value) = prefs.edit { putBoolean(KEY_DISABLE_NSFW, value) }
+		set(value) {
+			if (value == isNsfwContentDisabled) return
+			SearchResultCache.mutatePolicy { prefs.edit { putBoolean(KEY_DISABLE_NSFW, value) } }
+		}
 
 	var appLocales: LocaleListCompat
 		get() {
@@ -887,12 +891,16 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 	/** Package names of extensions hidden from Explore. They remain in the extension manager. */
 	var mihonHiddenPackages: Set<String>
 		get() = prefs.getStringSet(KEY_MIHON_HIDDEN_PACKAGES, emptySet()).orEmpty()
-		set(value) = prefs.edit { putStringSet(KEY_MIHON_HIDDEN_PACKAGES, value) }
+		set(value) = org.koitharu.kotatsu.mihon.MihonExtensionManager.mutateSearchEligibility {
+			prefs.edit { putStringSet(KEY_MIHON_HIDDEN_PACKAGES, value) }
+		}
 
 	/** Mihon source ids disabled from Explore and source-wide searches, independently per source. */
 	var mihonDisabledSourceIds: Set<String>
 		get() = prefs.getStringSet(KEY_MIHON_DISABLED_SOURCE_IDS, emptySet()).orEmpty()
-		set(value) = prefs.edit { putStringSet(KEY_MIHON_DISABLED_SOURCE_IDS, value) }
+		set(value) = org.koitharu.kotatsu.mihon.MihonExtensionManager.mutateSearchEligibility {
+			prefs.edit { putStringSet(KEY_MIHON_DISABLED_SOURCE_IDS, value) }
+		}
 
 	/** LNReader plugin ids hidden from Explore. Mirrors [mihonHiddenPackages] for novel plugins. */
 	var lnHiddenPlugins: Set<String>
@@ -1397,8 +1405,10 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 	// NOTE: intentionally does NOT clear() existing prefs. A restore should merge the backed-up
 	// values over the current ones, not wipe everything first — clearing dropped local-only prefs
 	// (e.g. the per-install onboarding state) and sent the app back to the welcome screen.
-	fun upsertAll(m: Map<String, *>) = prefs.edit {
-		putAll(RestoredPreferencePolicy.filterNative(m))
+	fun upsertAll(m: Map<String, *>) {
+		val restored = RestoredPreferencePolicy.filterNative(m)
+		val write = { prefs.edit { putAll(restored) } }
+		if (KEY_DISABLE_NSFW in restored) SearchResultCache.mutatePolicy(write) else write()
 	}
 
 	private fun isBackgroundNetworkRestricted(): Boolean {

@@ -395,8 +395,14 @@ abstract class HistoryDao : MangaQueryBuilder.ConditionCallback {
 		updatedAt: Long,
 	): Int
 
+	// Direct ownership changes must retire Search visibility before the durable write.
+	suspend fun updateSpace(mangaId: Long, space: Int) =
+		PrivateFavouritesIsolation.withSearchVisibilityMutation {
+			updateSpaceRaw(mangaId, space)
+		}
+
 	@Query("UPDATE history SET space = :space WHERE manga_id = :mangaId")
-	abstract suspend fun updateSpace(mangaId: Long, space: Int)
+	protected abstract suspend fun updateSpaceRaw(mangaId: Long, space: Int)
 
 	suspend fun delete(mangaId: Long) = setDeletedAt(mangaId, System.currentTimeMillis())
 

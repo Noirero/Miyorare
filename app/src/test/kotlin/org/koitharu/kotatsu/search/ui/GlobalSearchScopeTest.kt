@@ -50,8 +50,13 @@ class GlobalSearchScopeTest {
 
 		assertTrue(search.contains(".filter{it.isNovelContentSource==isNovelScope}"))
 		assertTrue(search.contains(".filter{it.isNovelContent==isNovelScope}"))
-		assertTrue(search.contains("searchLocal():SearchResultsListModel?=runCatchingCancellable"))
-		assertTrue(search.contains("valscoped=result?.manga?.asSequence()?.filter{it.isNovelContent==isNovelScope}"))
+		// Check the Local function itself rather than its declaration style or formatting.
+		val local = search.substringAfter("privatesuspendfunsearchLocal(", "")
+			.substringBefore("privatefunsourceRank(")
+		assertTrue(local.isNotEmpty())
+		assertTrue(local.contains("searchHelperFactory.create(LocalMangaSource)"))
+		assertTrue(local.contains("runCatchingCancellable"))
+		assertTrue(local.contains("valscoped=result?.manga?.asSequence()?.filter{it.isNovelContent==isNovelScope}"))
 	}
 
 	@Test

@@ -13,11 +13,13 @@ import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.core.parser.MangaDataRepository
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.model.isNovelContent
+import org.koitharu.kotatsu.core.model.isNsfw
 import org.koitharu.kotatsu.core.prefs.ListMode
 import org.koitharu.kotatsu.core.prefs.ProgressIndicatorMode.CHAPTERS_READ
 import org.koitharu.kotatsu.core.prefs.MiyorareDesignStyle
 import org.koitharu.kotatsu.core.ui.model.MangaOverride
 import org.koitharu.kotatsu.core.ui.widgets.ChipsView
+import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.favourites.domain.FavouriteUnreadCounter
 import org.koitharu.kotatsu.favourites.domain.FavouritesRepository
 import org.koitharu.kotatsu.history.data.HistoryRepository
@@ -79,6 +81,50 @@ class MangaListMapper @Inject constructor(
 				unreadCount = unreadSnapshot?.getUnreadCountOrNull(it.id),
 				chapterReadingProgress = unreadSnapshot?.getProgress(it.id, settings.progressIndicatorMode),
 			)
+		}
+	}
+
+	/**
+	 * Search must not attach Private reading/override metadata to an otherwise public remote hit.
+	 * Keep the hit and use the existing Normal membership rule for shared overrides. Saved uses
+	 * the physical Local projection, rather than an unqualified index/alias membership check.
+	 */
+	internal suspend fun toNormalSearchGridModels(
+		manga: Collection<Manga>,
+		@Flags flags: Int = DEFAULTS,
+	): List<MangaListModel> {
+		if (manga.isEmpty()) return emptyList()
+		val options = getOptions(flags)
+		val privateDao = db.getPrivateFavouritesDao()
+		val isolated = !privateDao.isIsolationDisabled()
+		val privateIds = if (isolated) privateDao.findAllActiveMangaIds().toHashSet() else emptySet()
+		val normalIds = if (privateIds.isNotEmpty()) db.getFavouritesDao().findMemberships().mapTo(HashSet()) { it.mangaId } else emptySet()
+		val privateOnly = privateIds - normalIds
+		val ids = manga.map { it.id }.distinct()
+		val privateHistory = if (isolated) ids.chunked(500).flatMap {
+			db.getHistoryDao().findByIds(it)
+		}.filter { it.space == FavouriteSpace.PRIVATE.dbValue }.mapTo(HashSet()) { it.mangaId } else emptySet()
+		val savedIds = if (options.isBadgeEnabled(SAVED)) localMangaIndex.normalSearchSavedIds(ids) else emptySet()
+		// HistoryDao's existing Normal visibility rule excludes any Private membership,
+		// including shared membership. Overrides and physical downloads have distinct authority.
+		val protectedReading = privateIds + privateHistory
+		val overrides = dataRepository.getOverrides()
+		val unread = getUnreadSnapshot(manga.filterNot { it.id in protectedReading }, ListMode.GRID, options, flags)
+		return manga.map { item ->
+			val protected = item.id in protectedReading
+			val safeOptions = (options and SAVED.inv()).let {
+				if (protected) it and PROGRESS.inv() and COUNTER.inv() else it
+			}
+			toGridModel(
+				manga = item,
+				options = safeOptions,
+				override = overrides[item.id].takeUnless { item.id in privateOnly },
+				isTitleHidden = false,
+				unreadCount = if (protected) null else unread?.getUnreadCountOrNull(item.id),
+				chapterReadingProgress = if (protected) null else unread?.getProgress(item.id, settings.progressIndicatorMode),
+			).copy(isSaved = item.id in savedIds)
+		}.filter { row ->
+			!settings.isNsfwContentDisabled || (!row.manga.isNsfw() && !row.toMangaWithOverride().isNsfw())
 		}
 	}
 
