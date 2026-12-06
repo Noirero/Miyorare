@@ -66,12 +66,18 @@ class MangaSearchRepository @Inject constructor(
 			.sortedBy { it.title.levenshteinDistance(query) }
 	}
 
-	internal suspend fun filterNormalSuggestionManga(items: List<Manga>, hideNsfw: Boolean): List<Manga> {
-		val allowed = visibleLocalIds(items.filter { it.source == LocalMangaSource }.map { it.id })
-		return items.filter {
-			(!hideNsfw || !it.isNsfw()) && (it.source != LocalMangaSource || it.id in allowed)
+	internal suspend fun filterNormalSuggestionManga(items: List<Manga>, hideNsfw: Boolean): List<Manga> =
+		withContext(Dispatchers.IO) {
+			val candidates = items.filter { it.source == LocalMangaSource }.mapNotNull { manga ->
+				runCatching { LocalManga(manga) }.getOrNull()?.takeIf { it.file.exists() && it.file.canRead() }
+			}
+			// Authorize the actual item and path, not another object that shares its id.
+			val allowed = localRepository.get().revalidateNormalSearchTargets(candidates)
+			items.filter { manga ->
+				(!hideNsfw || !manga.isNsfw()) &&
+					(manga.source != LocalMangaSource || allowed.any { it.manga === manga })
+			}
 		}
-	}
 
 	suspend fun getGlobalHintSuggestion(query: String, limit: Int, hideNsfw: Boolean): List<String> {
 		if (query.isEmpty()) return emptyList()
@@ -119,7 +125,8 @@ class MangaSearchRepository @Inject constructor(
 				val manga = row.toManga()
 				val file = File(path.path)
 				// A replacement index path is not authority for an older physical URL.
-				if (!runCatching { manga.url.toUri().toFile().canonicalFile == file.canonicalFile }.getOrDefault(false)) {
+				if (!file.exists() || !file.canRead() ||
+					!runCatching { manga.url.toUri().toFile().canonicalFile == file.canonicalFile }.getOrDefault(false)) {
 					return@mapNotNull null
 				}
 				LocalManga(manga, file)
