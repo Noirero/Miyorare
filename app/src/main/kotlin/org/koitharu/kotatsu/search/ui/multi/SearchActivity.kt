@@ -1,5 +1,6 @@
 package org.koitharu.kotatsu.search.ui.multi
 
+import android.content.Intent
 import android.content.res.ColorStateList
 import android.os.Bundle
 import android.text.InputType
@@ -33,6 +34,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.exceptions.resolve.SnackbarErrorObserver
+import org.koitharu.kotatsu.core.nav.AppRouter
 import org.koitharu.kotatsu.core.nav.router
 import org.koitharu.kotatsu.core.model.LocalMangaSource
 import org.koitharu.kotatsu.core.prefs.AppSettings
@@ -93,6 +95,15 @@ class SearchActivity :
 		super.onCreate(savedInstanceState)
 		setContentView(ActivitySearchBinding.inflate(layoutInflater))
 		applySearchChrome()
+		// A derived suggestion is not an explicit draft. Do not return its text to
+		// an input that may no longer be authorized after a visibility change.
+		intent.getStringExtra(AppRouter.KEY_GLOBAL_SEARCH_INPUT_SESSION)?.let { session ->
+			setResult(RESULT_OK, Intent().putExtra(AppRouter.KEY_GLOBAL_SEARCH_INPUT_SESSION, session).apply {
+				if (intent.getBooleanExtra(AppRouter.KEY_GLOBAL_SEARCH_EXPLICIT_INPUT, false)) {
+					putExtra(AppRouter.KEY_QUERY, viewModel.query)
+				}
+			})
+		}
 		title = when (viewModel.kind) {
 			SearchKind.SIMPLE,
 			SearchKind.TITLE -> viewModel.query
@@ -390,9 +401,17 @@ class SearchActivity :
 		val query = value?.toString()?.trim().orEmpty()
 		if (query.isEmpty()) return false
 		if (query == viewModel.query) return true
-		router.openSearch(query, viewModel.kind, novelScope = viewModel.isNovelScope)
+		replaceSearchSession(query, viewModel.kind, explicitInput = true)
 		finish()
 		return true
+	}
+
+	internal fun replaceSearchSession(
+		query: String, kind: SearchKind,
+		explicitInput: Boolean = intent.getBooleanExtra(AppRouter.KEY_GLOBAL_SEARCH_EXPLICIT_INPUT, false),
+	) {
+		val session = intent.getStringExtra(AppRouter.KEY_GLOBAL_SEARCH_INPUT_SESSION)
+		router.openGlobalSearchSession(query, kind, viewModel.isNovelScope, session, explicitInput, forwardResult = session != null)
 	}
 
 	private fun showSourceModeDialog() {

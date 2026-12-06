@@ -2085,8 +2085,13 @@ class PrivateLocalSearchRuntimeTest {
 	}
 
 	@Test fun globalSuggestionsRejectPrivatePhysicalDownloads(): Unit = runBlocking {
-		val normal = download(remote(830_111L, "Normal physical suggestion"), FavouriteSpace.NORMAL)
-		val restricted = download(remote(830_112L, "Private physical suggestion"), FavouriteSpace.PRIVATE)
+		val normalRemote = remote(830_111L, "Normal physical suggestion")
+		val restrictedRemote = remote(830_112L, "Private physical suggestion")
+		// The download ownership index references the cached remote manga row.
+		// Store parents without granting either copy an independent Favourite admission.
+		for (item in listOf(normalRemote, restrictedRemote)) data.storeManga(item, replaceExisting = true)
+		val normal = download(normalRemote, FavouriteSpace.NORMAL)
+		val restricted = download(restrictedRemote, FavouriteSpace.PRIVATE)
 		for (item in listOf(normal.manga, restricted.manga)) {
 			db.getSuggestionDao().upsert(SuggestionEntity(item.id, 1f))
 		}
@@ -2096,8 +2101,11 @@ class PrivateLocalSearchRuntimeTest {
 	}
 
 	@Test fun globalSuggestionsRejectMetadataWhenLocalIndexPathChanges(): Unit = runBlocking {
-		val original = download(remote(830_113L, "Original physical suggestion"), FavouriteSpace.NORMAL)
-		val replacement = download(remote(830_114L, "Replacement physical suggestion"), FavouriteSpace.NORMAL)
+		val originalRemote = remote(830_113L, "Original physical suggestion")
+		val replacementRemote = remote(830_114L, "Replacement physical suggestion")
+		for (item in listOf(originalRemote, replacementRemote)) data.storeManga(item, replaceExisting = true)
+		val original = download(originalRemote, FavouriteSpace.NORMAL)
+		val replacement = download(replacementRemote, FavouriteSpace.NORMAL)
 		val metadata = original.manga.copy(
 			authors = setOf("$query Physical author"),
 			tags = setOf(MangaTag(title = "$query Physical tag", key = "$query-physical", source = LocalMangaSource)),
@@ -2128,6 +2136,38 @@ class PrivateLocalSearchRuntimeTest {
 			dao.upsert(LocalMangaIndexEntity(metadata.id, previousPath))
 		}
 		assertAdmission(true)
+	}
+
+	@Test fun globalSearchResultReturnsOnlyExplicitSessionKeyword() {
+		// Exercise the real Activity result payload. A cached hint/author/tag may
+		// become restricted while results are open; never echo derived text.
+		fun assertResult(session: String?, explicit: Boolean) {
+			val intent = Intent(context, SearchActivity::class.java)
+				.putExtra(AppRouter.KEY_QUERY, query)
+				.putExtra(AppRouter.KEY_KIND, SearchKind.SIMPLE)
+				.putExtra(AppRouter.KEY_CATALOG_NOVEL_SCOPE, false)
+				.apply {
+					if (session != null) {
+						putExtra(AppRouter.KEY_GLOBAL_SEARCH_INPUT_SESSION, session)
+						putExtra(AppRouter.KEY_GLOBAL_SEARCH_EXPLICIT_INPUT, explicit)
+					}
+				}
+			ActivityScenario.launchActivityForResult<SearchActivity>(intent).use { scenario ->
+				scenario.onActivity { it.finish() }
+				val result = scenario.result
+				if (session == null) {
+					assertEquals(android.app.Activity.RESULT_CANCELED, result.resultCode)
+					assertNull(result.resultData)
+				} else {
+					assertEquals(android.app.Activity.RESULT_OK, result.resultCode)
+					assertEquals(session, result.resultData?.getStringExtra(AppRouter.KEY_GLOBAL_SEARCH_INPUT_SESSION))
+					assertEquals(if (explicit) query else null, result.resultData?.getStringExtra(AppRouter.KEY_QUERY))
+				}
+			}
+		}
+		assertResult("explicit-$query", true)
+		assertResult("derived-$query", false)
+		assertResult(null, true)
 	}
 
 	@Test fun localOnlyEmptyStateReportsIntentionalLocalSearch(): Unit = runBlocking {

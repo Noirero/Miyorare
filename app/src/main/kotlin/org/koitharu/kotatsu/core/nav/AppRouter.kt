@@ -188,12 +188,28 @@ class AppRouter private constructor(
     fun openList(tag: MangaTag) = openList(tag.source, MangaListFilter(tags = setOf(tag)), null)
 
     fun openSearch(query: String, kind: SearchKind = SearchKind.SIMPLE, novelScope: Boolean? = null) {
-        startActivity(
-            Intent(contextOrNull() ?: return, SearchActivity::class.java)
-                .putExtra(KEY_QUERY, query)
-                .putExtra(KEY_KIND, kind)
-                .apply { novelScope?.let { putExtra(KEY_CATALOG_NOVEL_SCOPE, it) } },
-        )
+        openGlobalSearchSession(query, kind, novelScope)
+    }
+
+    // Only the originating global input owns the result channel. Replacements transfer
+    // that channel; contextual searches keep their ordinary independent navigation.
+    internal fun openGlobalSearchSession(
+        query: String, kind: SearchKind, novelScope: Boolean?,
+        inputSession: String? = null, explicitInput: Boolean = false,
+        forwardResult: Boolean = false, launch: ((Intent) -> Unit)? = null,
+    ) {
+        val intent = Intent(contextOrNull() ?: return, SearchActivity::class.java)
+            .putExtra(KEY_QUERY, query)
+            .putExtra(KEY_KIND, kind)
+            .apply {
+                novelScope?.let { putExtra(KEY_CATALOG_NOVEL_SCOPE, it) }
+                if (inputSession != null) {
+                    putExtra(KEY_GLOBAL_SEARCH_INPUT_SESSION, inputSession)
+                    putExtra(KEY_GLOBAL_SEARCH_EXPLICIT_INPUT, explicitInput)
+                    if (forwardResult) addFlags(Intent.FLAG_ACTIVITY_FORWARD_RESULT)
+                }
+            }
+        startActivity(intent, launch = launch)
     }
 
     internal fun openLocalSearchResults(query: String, kind: SearchKind, novelScope: Boolean, filter: MangaListFilter, order: SortOrder?) {
@@ -754,13 +770,17 @@ class AppRouter private constructor(
         )
     }
 
-    private fun startActivity(intent: Intent, options: Bundle? = null) {
+    private fun startActivity(intent: Intent, options: Bundle? = null, launch: ((Intent) -> Unit)? = null) {
         if (PerformanceDiagnostics.enabled && intent.component?.packageName == contextOrNull()?.packageName) {
             val trace = PerformanceDiagnostics.navigation(
                 fragment?.javaClass?.simpleName ?: activity?.javaClass?.simpleName ?: "unknown",
                 intent.component?.shortClassName?.substringAfterLast('.') ?: "Activity",
             )
             if (trace != null) intent.putExtra(PerformanceDiagnostics.TRACE_EXTRA, trace.id)
+        }
+        if (launch != null) {
+            launch(intent)
+            return
         }
         fragment?.also {
             if (it.host != null) {
@@ -846,6 +866,8 @@ class AppRouter private constructor(
 
     companion object {
         const val KEY_CATALOG_NOVEL_SCOPE = "catalog_novel_scope"
+        internal const val KEY_GLOBAL_SEARCH_INPUT_SESSION = "global_search_input_session"
+        internal const val KEY_GLOBAL_SEARCH_EXPLICIT_INPUT = "global_search_explicit_input"
         internal const val KEY_NORMAL_LOCAL_SEARCH = "normal_local_search"
 
         internal fun localSearchResultsIntent(context: Context, query: String, kind: SearchKind, novelScope: Boolean,

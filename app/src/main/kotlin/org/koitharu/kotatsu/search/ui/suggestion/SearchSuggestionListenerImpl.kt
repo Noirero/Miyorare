@@ -19,7 +19,7 @@ class SearchSuggestionListenerImpl(
 	private val router: AppRouter,
 	private val searchView: SearchView,
 	private val viewModel: SearchSuggestionViewModel,
-	private val initialNovelScope: () -> Boolean?,
+	private val openGlobalSearch: (String, SearchKind, Boolean) -> Unit,
 	private val dispatchSuggestion: (SearchSuggestionItem, () -> Unit) -> Unit,
 	private val dispatchManga: (Manga, () -> Unit) -> Unit,
 ) : SearchSuggestionListener {
@@ -55,7 +55,7 @@ class SearchSuggestionListenerImpl(
 			if (kind == SearchKind.SIMPLE && MangaLinkResolver.isValidLink(cleanQuery)) {
 				router.openDetails(cleanQuery.toUri())
 			} else {
-				router.openSearch(cleanQuery, kind, novelScope = initialNovelScope())
+				openGlobalSearch(cleanQuery, kind, remember)
 				if (remember && kind != SearchKind.TAG) {
 					viewModel.saveQuery(cleanQuery)
 				}
@@ -70,7 +70,7 @@ class SearchSuggestionListenerImpl(
 		if (item.tags.none { it.data === tag }) return
 		dispatchSuggestion(item) {
 			hideKeyboard()
-			router.openSearch(tag.title, SearchKind.TAG, novelScope = initialNovelScope())
+			openGlobalSearch(tag.title, SearchKind.TAG, false)
 		}
 	}
 

@@ -63,6 +63,7 @@ import org.koitharu.kotatsu.settings.about.whatsnew.traceWhatsNew
 import org.koitharu.kotatsu.main.ui.protect.AppProtectHelper
 import org.koitharu.kotatsu.browser.AdListUpdateService
 import org.koitharu.kotatsu.core.exceptions.resolve.SnackbarErrorObserver
+import org.koitharu.kotatsu.core.nav.AppRouter
 import org.koitharu.kotatsu.core.nav.router
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.prefs.MiyorareDesignStyle
@@ -131,6 +132,31 @@ class MainActivity : BaseActivity<ActivityMainBinding>(), AppBarOwner, BottomNav
 	private lateinit var fadingAppbarMediator: FadingAppbarMediator
 	private val overflowMenuProviders = mutableListOf<OverflowMenuProviderEntry>()
 	private var isSearchFullyShown = false
+	// One outstanding result channel per input owner. Closing the input revokes
+	// its permission to accept the reply, without admitting another concurrent launch.
+	private var globalInputSession: String? = null
+	private var globalInputAcceptsResult = false
+	private val globalSearchResult = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+		lifecycleScope.launch {
+			// The registry may deliver at STARTED, before SearchView restores its state.
+			withResumed {
+				val session = globalInputSession
+				val acceptsResult = globalInputAcceptsResult
+				globalInputSession = null
+				globalInputAcceptsResult = false
+				val data = result.data
+				if (result.resultCode == RESULT_OK && session != null && acceptsResult && data != null &&
+					data.getStringExtra(AppRouter.KEY_GLOBAL_SEARCH_INPUT_SESSION) == session &&
+					viewBinding.searchView.isShowing && !searchSuggestionViewModel.isFavouritesSearchScope
+				) {
+					data.getStringExtra(AppRouter.KEY_QUERY)?.let { query ->
+						viewBinding.searchView.setText(query)
+						searchSuggestionViewModel.onQueryChanged(query)
+					}
+				}
+			}
+		}
+	}
 	private var mainFabModeKey: String? = null
 	private val shrinkFabRunnable = Runnable { viewBinding.fab?.shrink() }
 	private var navSystemBarBottom: Int = 0
@@ -156,6 +182,8 @@ class MainActivity : BaseActivity<ActivityMainBinding>(), AppBarOwner, BottomNav
 			return
 		}
 		setContentView(ActivityMainBinding.inflate(layoutInflater))
+		globalInputSession = savedInstanceState?.getString(AppRouter.KEY_GLOBAL_SEARCH_INPUT_SESSION)
+		globalInputAcceptsResult = savedInstanceState?.getBoolean("global_search_input_accepts_result") == true
 		// Wire global search before destination fragments install inline handlers.
 		// SearchView.Behavior binds the anchored bar during layout only when it is
 		// not yet set up; early setup prevents it from replacing an inline owner.
@@ -369,6 +397,8 @@ class MainActivity : BaseActivity<ActivityMainBinding>(), AppBarOwner, BottomNav
 	}
 
 	override fun onSaveInstanceState(outState: Bundle) {
+		outState.putString(AppRouter.KEY_GLOBAL_SEARCH_INPUT_SESSION, globalInputSession)
+		outState.putBoolean("global_search_input_accepts_result", globalInputAcceptsResult)
 		if (::navigationDelegate.isInitialized) navigationDelegate.cancelTabDrag()
 		super.onSaveInstanceState(outState)
 	}
@@ -586,6 +616,7 @@ class MainActivity : BaseActivity<ActivityMainBinding>(), AppBarOwner, BottomNav
 		}
 		isSearchFullyShown = (newState == SearchView.TransitionState.SHOWN)
 		if (newState == SearchView.TransitionState.HIDDEN) {
+			globalInputAcceptsResult = false
 			suggestionActionJob?.cancel()
 			visibleSuggestion = null
 			searchSuggestionViewModel.refresh()
@@ -915,7 +946,15 @@ class MainActivity : BaseActivity<ActivityMainBinding>(), AppBarOwner, BottomNav
 
 		val listener = SearchSuggestionListenerImpl(
 			router, viewBinding.searchView, searchSuggestionViewModel,
-			initialNovelScope = { (navigationDelegate.primaryFragment as? ExploreFragment)?.globalSearchInitialNovelScope },
+			openGlobalSearch = { query, kind, explicit ->
+				if (globalInputSession == null) {
+					val session = java.util.UUID.randomUUID().toString()
+					globalInputSession = session
+					globalInputAcceptsResult = true
+					val scope = (navigationDelegate.primaryFragment as? ExploreFragment)?.globalSearchInitialNovelScope
+					router.openGlobalSearchSession(query, kind, scope, session, explicit, launch = { globalSearchResult.launch(it) })
+				}
+			},
 			dispatchSuggestion = ::dispatchSuggestion,
 			dispatchManga = { manga, action ->
 				val snapshot = visibleSuggestion

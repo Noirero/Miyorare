@@ -7,7 +7,6 @@ import android.view.MenuInflater
 import android.view.MenuItem
 import androidx.core.view.MenuProvider
 import org.koitharu.kotatsu.R
-import org.koitharu.kotatsu.core.nav.router
 import org.koitharu.kotatsu.search.domain.SearchKind
 
 class SearchMenuProvider(
@@ -47,11 +46,7 @@ class SearchMenuProvider(
 			else -> return false
 		}
 		if (newKind != viewModel.kind) {
-			activity.router.openSearch(
-				query = viewModel.query,
-				kind = newKind,
-				novelScope = viewModel.isNovelScope,
-			)
+			activity.replaceSearchSession(viewModel.query, newKind)
 			activity.overrideSearchKindTransition()
 			activity.finishAfterTransition()
 		}
