@@ -22,6 +22,9 @@ import org.koitharu.kotatsu.core.model.isNovelContentSource
 import org.koitharu.kotatsu.core.ui.BaseViewModel
 import org.koitharu.kotatsu.core.ui.widgets.ChipsView
 import org.koitharu.kotatsu.core.util.ext.printStackTraceDebug
+import org.koitharu.kotatsu.favourites.data.FavouriteSpace
+import org.koitharu.kotatsu.favourites.domain.FavouriteContentType
+import org.koitharu.kotatsu.favourites.domain.FavouriteContentTypeStore
 import org.koitharu.kotatsu.favourites.domain.FavouritesRepository
 import org.koitharu.kotatsu.favourites.ui.container.FavouritesContainerFragment
 import org.koitharu.kotatsu.parsers.model.MangaTag
@@ -46,6 +49,7 @@ class SearchSuggestionViewModel @Inject constructor(
 	private val repository: MangaSearchRepository,
 	private val favouritesRepository: FavouritesRepository,
 	private val settings: AppSettings,
+	private val contentTypeStore: FavouriteContentTypeStore,
 ) : BaseViewModel() {
 
 	private val query = MutableStateFlow("")
@@ -57,16 +61,14 @@ class SearchSuggestionViewModel @Inject constructor(
 		valueProducer = { isIncognitoModeEnabled },
 	)
 
-	val isNovelSearchScope: Boolean
-		get() = settings.isGlobalSearchNovelScope
-
 	val isFavouritesSearchScope: Boolean
 		get() = FavouritesContainerFragment.searchScopeActive.value
 
 	private val modeInvalidation = combine(
 		invalidationTrigger,
 		FavouritesContainerFragment.searchScopeActive,
-	) { _, favouritesOnly -> favouritesOnly }
+		contentTypeStore.selectedType(FavouriteSpace.NORMAL),
+	) { _, favouritesOnly, type -> favouritesOnly to type }
 
 	val suggestion: Flow<List<SearchSuggestionItem>> = combine(
 		query.debounce(DEBOUNCE_TIMEOUT),
@@ -75,8 +77,9 @@ class SearchSuggestionViewModel @Inject constructor(
 		modeInvalidation,
 		settings.observeAsFlow(AppSettings.KEY_GLOBAL_SEARCH_NOVEL_SCOPE) { isGlobalSearchNovelScope },
 	)
-	{ searchQuery, types, isQuickFilterEnabled, favouritesOnly, isNovelScope ->
-		SearchSuggestionRequest(searchQuery, types, isQuickFilterEnabled, isNovelScope, favouritesOnly)
+	{ searchQuery, types, isQuickFilterEnabled, (favouritesOnly, favouriteType), isNovelScope ->
+		val scopedNovel = if (favouritesOnly) favouriteType == FavouriteContentType.NOVEL else isNovelScope
+		SearchSuggestionRequest(searchQuery, types, isQuickFilterEnabled, scopedNovel, favouritesOnly)
 	}.mapLatest { request ->
 		buildSearchSuggestion(request)
 	}.distinctUntilChanged()
@@ -106,10 +109,6 @@ class SearchSuggestionViewModel @Inject constructor(
 			repository.deleteSearchQuery(query)
 			invalidationTrigger.value++
 		}
-	}
-
-	fun toggleSearchScope() {
-		settings.isGlobalSearchNovelScope = !settings.isGlobalSearchNovelScope
 	}
 
 	private suspend fun buildSearchSuggestion(

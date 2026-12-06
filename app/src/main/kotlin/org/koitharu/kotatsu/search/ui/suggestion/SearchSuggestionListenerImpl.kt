@@ -1,6 +1,8 @@
 package org.koitharu.kotatsu.search.ui.suggestion
 
+import android.content.Context
 import android.text.Editable
+import android.view.inputmethod.InputMethodManager
 import android.view.KeyEvent
 import android.widget.TextView
 import androidx.core.net.toUri
@@ -17,6 +19,7 @@ class SearchSuggestionListenerImpl(
 	private val router: AppRouter,
 	private val searchView: SearchView,
 	private val viewModel: SearchSuggestionViewModel,
+	private val initialNovelScope: () -> Boolean? = { null },
 ) : SearchSuggestionListener {
 
 	override fun onMangaClick(manga: Manga) {
@@ -33,22 +36,31 @@ class SearchSuggestionListenerImpl(
 				viewModel.onQueryChanged(cleanQuery)
 				return
 			}
+			hideKeyboard()
 			if (kind == SearchKind.SIMPLE && MangaLinkResolver.isValidLink(cleanQuery)) {
 				router.openDetails(cleanQuery.toUri())
 			} else {
-				router.openSearch(cleanQuery, kind)
+				router.openSearch(cleanQuery, kind, novelScope = initialNovelScope())
 				if (kind != SearchKind.TAG) {
 					viewModel.saveQuery(cleanQuery)
 				}
 			}
-			// Deliberately left open: coming back from the results lands on the search bar again.
+			// Keep the search input available on return, without leaving the IME open.
 		} else {
 			searchView.setText(cleanQuery)
 		}
 	}
 
 	override fun onTagClick(tag: MangaTag) {
-		router.openSearch(tag.title, SearchKind.TAG)
+		hideKeyboard()
+		router.openSearch(tag.title, SearchKind.TAG, novelScope = initialNovelScope())
+	}
+
+	private fun hideKeyboard() {
+		val input = searchView.editText
+		(input.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager)
+			?.hideSoftInputFromWindow(input.windowToken, 0)
+		input.clearFocus()
 	}
 
 	override fun onSourceClick(source: MangaSource) {

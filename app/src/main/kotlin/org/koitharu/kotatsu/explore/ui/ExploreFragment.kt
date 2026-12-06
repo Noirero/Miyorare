@@ -109,6 +109,10 @@ class ExploreFragment :
 	@Inject lateinit var visualEffectPreferences: VisualEffectPreferences
 
 	private val viewModel by viewModels<ExploreViewModel>()
+
+	/** Context for the global entry only; never changes the persisted manual search tab. */
+	internal val globalSearchInitialNovelScope: Boolean?
+		get() = viewBinding?.pager?.currentItem?.let { it == 1 }
 	private var sourceSelectionController: ListSelectionController? = null
 	private var manageBadge: BadgeDrawable? = null
 	private var tabsMediator: TabLayoutMediator? = null

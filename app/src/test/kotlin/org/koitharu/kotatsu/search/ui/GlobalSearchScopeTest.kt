@@ -7,17 +7,18 @@ import java.io.File
 class GlobalSearchScopeTest {
 
 	@Test
-	fun `scope toggle is highlighted inside the empty search hint`() {
+	fun `global input is neutral and content selection belongs to the results tabs`() {
 		val menu = resource("menu/opt_search_suggestion.xml")
 		val activity = source("main/ui/MainActivity.kt")
-
+		val results = source("search/ui/multi/SearchActivity.kt")
 		assertTrue(!menu.contains("""android:id="@+id/action_search_scope""""))
-		assertTrue(activity.contains("searchView.hint=SpannableString(hintText)"))
-		assertTrue(activity.contains(").uppercase()"))
-		assertTrue(activity.contains("editText.hintas?Spanned"))
-		assertTrue(activity.contains("searchSuggestionViewModel.toggleSearchScope()"))
-		assertTrue(activity.contains("Layout.getDesiredWidth(hint,0,scopeStart,textPaint)"))
-		assertTrue(activity.contains("event.x!inscopeStartX..scopeEndX"))
+		assertTrue(activity.contains("searchView.hint=getString(R.string.search)"))
+		assertTrue(!activity.contains("toggleSearchScope()"))
+		assertTrue(!activity.contains("ClickableSpan"))
+		assertTrue(activity.contains("globalSearchInitialNovelScope"))
+		assertTrue(results.contains("addTab(newTab().setText(R.string.content_type_manga))"))
+		assertTrue(results.contains("addTab(newTab().setText(R.string.content_type_novel))"))
+		assertTrue(results.contains("viewModel.selectScope(novel)"))
 	}
 
 	@Test
@@ -34,14 +35,17 @@ class GlobalSearchScopeTest {
 	}
 
 	@Test
-	fun `scope choice is persisted and refreshes suggestions`() {
+	fun `manual result choice is persisted independently of scoped favourites`() {
 		val settings = source("core/prefs/AppSettings.kt")
 		val suggestions = source("search/ui/suggestion/SearchSuggestionViewModel.kt")
-
+		val results = source("search/ui/multi/SearchViewModel.kt")
 		assertTrue(settings.contains("varisGlobalSearchNovelScope:Boolean"))
 		assertTrue(settings.contains("KEY_GLOBAL_SEARCH_NOVEL_SCOPE"))
-		assertTrue(suggestions.contains("observeAsFlow(AppSettings.KEY_GLOBAL_SEARCH_NOVEL_SCOPE)"))
-		assertTrue(suggestions.contains("settings.isGlobalSearchNovelScope=!settings.isGlobalSearchNovelScope"))
+		assertTrue(results.contains("settings.isGlobalSearchNovelScope=novel"))
+		assertTrue(results.contains("savedStateHandle[ACTIVE_SCOPE_KEY]=novel"))
+		assertTrue(suggestions.contains("contentTypeStore.selectedType(FavouriteSpace.NORMAL)"))
+		assertTrue(suggestions.contains("if(favouritesOnly)favouriteType==FavouriteContentType.NOVELelseisNovelScope"))
+		assertTrue(!suggestions.contains("settings.isGlobalSearchNovelScope="))
 	}
 
 	@Test

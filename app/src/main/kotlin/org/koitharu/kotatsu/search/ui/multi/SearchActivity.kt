@@ -223,6 +223,7 @@ class SearchActivity :
 				override fun onTabReselected(tab: TabLayout.Tab) = Unit
 			})
 			viewModel.activeScope.observe(this@SearchActivity) { novel ->
+				if (novel != viewModel.isNovelScope) return@observe
 				val position = if (novel) 1 else 0
 				if (selectedTabPosition != position) getTabAt(position)?.select()
 			}

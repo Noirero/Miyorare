@@ -39,7 +39,7 @@ internal fun MainActivity.releaseSharedSearchBarOwner(owner: Any) {
 	if (searchBar.getTag(R.id.shared_search_owner) !== owner) return
 	searchBar.setTag(R.id.shared_search_owner, null)
 	val searchView = findViewById<SearchView>(R.id.search_view) ?: return
-	searchBar.hint = getString(R.string.search_manga)
+	searchBar.hint = getString(R.string.search)
 	searchBar.setOnClickListener { searchView.show() }
 }
 

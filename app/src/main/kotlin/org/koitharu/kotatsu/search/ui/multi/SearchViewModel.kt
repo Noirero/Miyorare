@@ -85,7 +85,7 @@ internal data class SearchScrollKey(val source: String, val group: Int = 0, val 
 internal data class SearchScrollAnchor(val key: SearchScrollKey?, val position: Int, val offset: Int)
 
 internal fun ListModel.searchScrollKey(): SearchScrollKey? = when (this) {
-	is SearchResultsListModel -> SearchScrollKey(source.name, titleResId)
+	is SearchResultsListModel -> if (isLoading) null else SearchScrollKey(source.name, titleResId)
 	is MangaListModel -> SearchScrollKey(source.name, mangaId = id)
 	else -> null
 }
