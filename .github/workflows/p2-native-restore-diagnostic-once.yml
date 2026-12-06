@@ -1,0 +1,132 @@
+name: P2 native restore diagnostic (disposable)
+run-name: P2 native restore on Ubuntu 24.04
+
+on:
+  push:
+    branches: [diag/p2-native-restore-runner-20261206]
+    paths: ['.github/workflows/p2-native-restore-diagnostic-once.yml']
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: p2-native-restore-diagnostic-once-20261206
+  cancel-in-progress: false
+
+jobs:
+  diagnose:
+    # Only the first attempt of the reviewed fast-forward from the trusted base.
+    if: >-
+      github.repository == 'Noirero/Miyorare' &&
+      github.ref == 'refs/heads/diag/p2-native-restore-runner-20261206' &&
+      github.run_attempt == '1' &&
+      github.event.before == '5d9c81f4fca4903dae9f9378d9d06b09226e6e6e' &&
+      !github.event.forced && !github.event.deleted
+    runs-on: ubuntu-24.04
+    timeout-minutes: 70
+    env:
+      EXPECTED_SHA: 2a8371c3a77d6c83676cf493eae640fe6f644d5d
+      QEMU_EXPECTED_HEAD: 2a8371c3a77d6c83676cf493eae640fe6f644d5d
+      QEMU_BASE_SHA: 2efafed163fc122cd9a4e06bd40ba3338b8ddc56
+      QEMU_PR_NUMBER: '1125'
+      TEST_TARGET: org.koitharu.kotatsu.search.ui.PrivateLocalSearchRuntimeTest#nativePrivateRestoreRetiresVisibleHistory
+      GRADLE_OPTS: -Dorg.gradle.jvmargs=-Xmx4096m -Dorg.gradle.project.kotlin.compiler.execution.strategy=in-process
+
+    steps:
+      - name: Verify open isolated PR and exact head
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/p2-native-restore-evidence"
+          gh api repos/Noirero/Miyorare/pulls/1125 --jq '{state,draft,merged,head:{sha:.head.sha,ref:.head.ref,repo:.head.repo.full_name},base:{sha:.base.sha,ref:.base.ref,repo:.base.repo.full_name}}' > "$RUNNER_TEMP/p2-native-restore-evidence/pr.json"
+          jq -e --arg head "$EXPECTED_SHA" --arg base "$QEMU_BASE_SHA" '.state == "open" and .draft == true and .merged == false and .head.sha == $head and .head.ref == "diag/p2-native-restore-security" and .head.repo == "Noirero/Miyorare" and .base.sha == $base and .base.ref == "diag/p2-native-restore-base" and .base.repo == "Noirero/Miyorare"' "$RUNNER_TEMP/p2-native-restore-evidence/pr.json" >/dev/null
+          printf 'runner_sha=%s\nrun_id=%s\nattempt=%s\ntarget=%s\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$TEST_TARGET" > "$RUNNER_TEMP/p2-native-restore-evidence/invocation.txt"
+
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: 5d9c81f4fca4903dae9f9378d9d06b09226e6e6e
+          path: trusted
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: ${{ env.EXPECTED_SHA }}
+          path: candidate
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Validate immutable inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C trusted rev-parse HEAD)" = 5d9c81f4fca4903dae9f9378d9d06b09226e6e6e
+          test "$(git -C candidate rev-parse HEAD)" = "$EXPECTED_SHA"
+          test "$(git -C candidate rev-parse HEAD:.github/scripts/qemu-lifecycle-observer.py)" = b99924117274638983e8d11ffb6593f2b2d105ef
+          python3 trusted/.github/scripts/targeted-ci-diagnostics.py --self-test
+          cd candidate
+          python3 .github/scripts/qemu-lifecycle-observer.py --self-test
+          python3 ../trusted/.github/scripts/targeted-ci-diagnostics.py --validate-only --platform android --targets "$TEST_TARGET" --mode isolated --repeats 1 --expected-sha "$EXPECTED_SHA" --pr-number 1125
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c
+        with:
+          cache-read-only: true
+      - name: Build exact diagnostic APKs before emulator launch
+        working-directory: candidate
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest --max-workers=2 --no-daemon --stacktrace
+      - name: Enable KVM
+        run: sudo chmod 666 /dev/kvm
+      - name: Execute native restore once with passive host and guest capture
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_2
+          disable-animations: true
+          emulator-options: -no-snapshot -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          pre-emulator-launch-script: cd candidate && python3 .github/scripts/qemu-lifecycle-observer.py start "$RUNNER_TEMP/p2-native-restore-evidence/qemu"
+          script: >-
+            bash -euc '
+            cd candidate;
+            evidence="$RUNNER_TEMP/p2-native-restore-evidence";
+            test -s "$evidence/qemu/ready.json";
+            timeout 15s adb shell true;
+            timeout 15s adb shell getprop ro.build.fingerprint > "$evidence/android-fingerprint.txt";
+            "$ANDROID_HOME/emulator/emulator" -version > "$evidence/emulator-version.txt" 2>&1;
+            timeout 38m adb logcat -b all -v threadtime > "$evidence/device-logcat.txt" 2>&1 &
+            log_pid=$!;
+            trap "kill $log_pid 2>/dev/null || true; wait $log_pid 2>/dev/null || true" EXIT;
+            kill -0 "$log_pid";
+            date -u +%FT%TZ > "$evidence/qemu/runtime-start.txt";
+            rc=0;
+            timeout --kill-after=30s 35m python3 ../trusted/.github/scripts/targeted-ci-diagnostics.py --platform android --targets "$TEST_TARGET" --mode isolated --repeats 1 --expected-sha "$EXPECTED_SHA" --pr-number 1125 || rc=$?;
+            printf "%s\n" "$rc" > "$evidence/command-exit-status.txt";
+            timeout 10s adb devices -l > "$evidence/adb-after.txt" 2>&1 || true;
+            exit "$rc"
+            '
+      - name: Finalize passive evidence
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/p2-native-restore-evidence"
+          if test -f candidate/.github/scripts/qemu-lifecycle-observer.py; then
+            python3 candidate/.github/scripts/qemu-lifecycle-observer.py stop "$RUNNER_TEMP/p2-native-restore-evidence/qemu" || echo '::warning::Observer incomplete; retaining raw evidence.'
+          fi
+          timeout 10s sudo -n dmesg --ctime > "$RUNNER_TEMP/p2-native-restore-evidence/host-kernel.txt" 2>&1 || true
+      - name: Upload non-gating diagnostic evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: p2-native-restore-disposable-evidence
+          path: |
+            ${{ runner.temp }}/p2-native-restore-evidence/
+            candidate/diagnostics-evidence/
+          retention-days: 3
+          if-no-files-found: error
