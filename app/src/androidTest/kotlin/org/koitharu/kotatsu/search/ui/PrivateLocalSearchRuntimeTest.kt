@@ -101,6 +101,12 @@ import org.koitharu.kotatsu.search.ui.multi.SearchActivity
 import org.koitharu.kotatsu.search.ui.multi.SearchResultsListModel
 import org.koitharu.kotatsu.search.ui.multi.SearchViewModel
 import org.koitharu.kotatsu.search.ui.multi.adapter.SearchAdapter
+import org.koitharu.kotatsu.backup.local.data.model.MangaBackup
+import org.koitharu.kotatsu.sync.data.SyncSettings
+import org.koitharu.kotatsu.sync.data.model.SyncContent
+import org.koitharu.kotatsu.sync.data.model.SyncFavourite
+import org.koitharu.kotatsu.sync.data.model.SyncSnapshot
+import org.koitharu.kotatsu.sync.domain.GoogleDriveSyncRepository
 import org.koitharu.kotatsu.tsuki.TsukiPluginManager
 import org.koitharu.kotatsu.tsuki.model.TsukiPluginProvider
 import org.koitharu.kotatsu.tsuki.model.TsukiSourceIdentity
@@ -145,6 +151,8 @@ class PrivateLocalSearchRuntimeTest {
 	@Inject lateinit var alternatives: AlternativesUseCase
 	@Inject lateinit var migrationBridge: MigrationGlobalSearchBridge
 	@Inject lateinit var smartLocal: SmartLocalLibrary
+	@Inject lateinit var sync: GoogleDriveSyncRepository
+	@Inject lateinit var syncSettings: SyncSettings
 
 	private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
 	private val prefs get() = PreferenceManager.getDefaultSharedPreferences(context)
@@ -639,6 +647,101 @@ class PrivateLocalSearchRuntimeTest {
 		} finally {
 			withContext(Dispatchers.Main) { vm.setSearchActive(false) }
 			vm.viewModelScope.coroutineContext[Job]?.cancelAndJoin()
+		}
+	}
+
+	@Test fun driveSyncRemovalRejectsRetainedNormalSearchRow(): Unit = runBlocking {
+		val shared = remote(820_121L, "Drive membership")
+		val control = remote(820_122L, "Drive control")
+		favourite(shared, FavouriteSpace.NORMAL)
+		favourite(shared, FavouriteSpace.PRIVATE)
+		favourite(control, FavouriteSpace.NORMAL)
+		val restricted = download(shared, FavouriteSpace.NORMAL)
+		val allowed = download(control, FavouriteSpace.NORMAL)
+		val membership = db.getFavouritesDao().findAllForSync().single { it.mangaId == shared.id }
+		val previousDeletionSetting = syncSettings.isDeletionSyncDisabled
+		try {
+			syncSettings.isDeletionSyncDisabled = false
+			searchPrefs.globalFlatView = true
+			val snapshot = SyncSnapshot(
+				categorySets = sync.localCategorySets(),
+				categories = sync.localCategories(),
+				favourites = listOf(SyncFavourite(
+					membership.copy(deletedAt = membership.createdAt + 1),
+					MangaBackup(
+						id = shared.id, title = shared.title, url = shared.url, publicUrl = shared.publicUrl,
+						coverUrl = shared.coverUrl.orEmpty(), source = shared.source.name,
+					),
+				)),
+			)
+			val intent = Intent(context, SearchActivity::class.java)
+				.putExtra(AppRouter.KEY_QUERY, query)
+				.putExtra(AppRouter.KEY_KIND, SearchKind.SIMPLE)
+				.putExtra(AppRouter.KEY_CATALOG_NOVEL_SCOPE, false)
+			ActivityScenario.launch<SearchActivity>(intent).use { scenario ->
+				lateinit var vm: SearchViewModel
+				scenario.onActivity { vm = ViewModelProvider(it)[SearchViewModel::class.java] }
+				fun boundRows(recycler: RecyclerView): List<MangaListModel> =
+					(0 until recycler.childCount).mapNotNull { i ->
+						val child = recycler.getChildAt(i)
+						val holder = recycler.getChildViewHolder(child) as? AdapterDelegateViewBindingViewHolder<*, *>
+						(holder?.item as? MangaListModel)?.takeIf { child.isShown }
+					}
+				val oldRow = withTimeout(20_000) {
+					var row: MangaListModel? = null
+					while (row == null) {
+						scenario.onActivity { activity ->
+							val recycler = activity.findViewById<RecyclerView>(R.id.recyclerView)
+							val adapter = recycler.adapter as SearchAdapter
+							if (!recycler.hasPendingAdapterUpdates() && !vm.isLoading.value &&
+								vm.renderEpochFor(adapter.items) != null) {
+								val rows = boundRows(recycler)
+								if (rows.any { it.id == allowed.manga.id }) {
+									row = rows.firstOrNull { it.id == restricted.manga.id }
+								}
+							}
+						}
+						if (row == null) delay(20)
+					}
+					checkNotNull(row)
+				}
+				assertSame(oldRow, vm.authorizeActionItems(listOf(oldRow)).single())
+				val committed = java.util.concurrent.atomic.AtomicBoolean(false)
+				val firstFrame = CompletableDeferred<Set<Long>>()
+				var listener: ViewTreeObserver.OnPreDrawListener? = null
+				try {
+					scenario.onActivity { activity ->
+						val recycler = activity.findViewById<RecyclerView>(R.id.recyclerView)
+						listener = ViewTreeObserver.OnPreDrawListener {
+							if (committed.get() && !firstFrame.isCompleted) {
+								firstFrame.complete(boundRows(recycler).mapTo(HashSet()) { it.id })
+							}
+							true
+						}.also { recycler.viewTreeObserver.addOnPreDrawListener(it) }
+					}
+					sync.applyToDatabase(snapshot, false, setOf(SyncContent.FAVOURITES))
+					committed.set(true)
+					assertTrue("Sync must durably remove the last Normal membership",
+						db.getPrivateFavouritesDao().isPrivateOnly(shared.id))
+					val accepted = vm.authorizeActionItems(listOf(oldRow))
+					var dispatched = false
+					scenario.onActivity { activity ->
+						vm.dispatchCurrentItems(accepted) { dispatched = true }
+						activity.findViewById<RecyclerView>(R.id.recyclerView).postInvalidateOnAnimation()
+					}
+					val visible = withTimeout(20_000) { firstFrame.await() }
+					val restrictedVisible = restricted.manga.id in visible
+					assertTrue("Drive commit: restrictedVisible=$restrictedVisible accepted=${accepted.size} dispatched=$dispatched",
+						!restrictedVisible && accepted.isEmpty() && !dispatched)
+				} finally {
+					scenario.onActivity { activity ->
+						val observer = activity.findViewById<RecyclerView>(R.id.recyclerView).viewTreeObserver
+						listener?.let { if (observer.isAlive) observer.removeOnPreDrawListener(it) }
+					}
+				}
+			}
+		} finally {
+			syncSettings.isDeletionSyncDisabled = previousDeletionSetting
 		}
 	}
 
