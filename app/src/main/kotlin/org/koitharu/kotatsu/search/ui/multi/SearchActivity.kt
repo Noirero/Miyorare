@@ -20,6 +20,9 @@ import androidx.core.view.updateLayoutParams
 import androidx.core.view.updatePadding
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
+import com.google.android.material.tabs.TabLayout
 import com.google.android.material.badge.BadgeDrawable
 import com.google.android.material.badge.BadgeUtils
 import com.google.android.material.color.MaterialColors
@@ -81,6 +84,7 @@ class SearchActivity :
 	private var renderGuard: ViewTreeObserver.OnPreDrawListener? = null
 	private var visibleRenderEpoch: Long? = null
 	private var committedRenderEpoch: Long? = null
+	private var restoreScroll = true
 	// SelectionController deliberately tracks logical IDs. Search must retain the exact selected
 	// representation as well; a restored ID alone is not a physical/action authorization.
 	private val selectedActionTargets = LinkedHashMap<Long, MangaListModel>()
@@ -132,7 +136,17 @@ class SearchActivity :
 			setHasFixedSize(true)
 			addItemDecoration(TypedListSpacingDecoration(this@SearchActivity, true))
 			addItemDecoration(selectionDecoration)
+			if (!viewModel.isLocalMore) {
+				// The ViewModel keeps only in-memory logical anchors, not a persisted result list.
+				isSaveEnabled = false
+				addOnScrollListener(object : RecyclerView.OnScrollListener() {
+					override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
+						if (newState == RecyclerView.SCROLL_STATE_DRAGGING) restoreScroll = false
+					}
+				})
+			}
 		}
+		installContentTabs()
 
 		setDisplayHomeAsUp(isEnabled = true, showUpAsClose = false)
 		supportActionBar?.setSubtitle(if (viewModel.isLocalMore) R.string.local_files else R.string.search_results)
@@ -174,6 +188,7 @@ class SearchActivity :
 					if (committedRenderEpoch != epoch && adapter.items.any { it is MangaListModel || it is SearchResultsListModel }) {
 						adapter.notifyItemRangeChanged(0, adapter.itemCount)
 					}
+					restoreSectionScroll(adapter)
 					committedRenderEpoch = epoch
 					viewBinding.recyclerView.invalidate()
 				}
@@ -181,6 +196,77 @@ class SearchActivity :
 			updateSearchSummary(snapshot.items)
 		}
 		viewModel.onError.observeEvent(this, SnackbarErrorObserver(viewBinding.recyclerView, null))
+	}
+
+	private fun installContentTabs() {
+		with(viewBinding.searchContentTabs) {
+			isVisible = !viewModel.isLocalMore
+			if (viewModel.isLocalMore) return
+			addTab(newTab().setText(R.string.content_type_manga))
+			addTab(newTab().setText(R.string.content_type_novel))
+			getTabAt(if (viewModel.isNovelScope) 1 else 0)?.select()
+			addOnTabSelectedListener(object : TabLayout.OnTabSelectedListener {
+				override fun onTabSelected(tab: TabLayout.Tab) {
+					val novel = tab.position == 1
+					if (novel == viewModel.isNovelScope) return
+					rememberSectionScroll()
+					restoreScroll = true
+					actionJob?.cancel()
+					contextActionTarget = null
+					selectedActionTargets.clear()
+					selectionController.clear()
+					viewModel.selectScope(novel)
+					viewBinding.recyclerView.invalidate()
+				}
+
+				override fun onTabUnselected(tab: TabLayout.Tab) = Unit
+				override fun onTabReselected(tab: TabLayout.Tab) = Unit
+			})
+			viewModel.activeScope.observe(this@SearchActivity) { novel ->
+				val position = if (novel) 1 else 0
+				if (selectedTabPosition != position) getTabAt(position)?.select()
+			}
+		}
+	}
+
+	private fun rememberSectionScroll() {
+		if (viewModel.isLocalMore || restoreScroll || visibleRenderEpoch?.let(viewModel::isRenderEpochCurrent) != true) return
+		val recycler = viewBinding.recyclerView
+		val manager = recycler.layoutManager as? LinearLayoutManager ?: return
+		val adapter = recycler.adapter as? SearchAdapter ?: return
+		if (viewModel.renderEpochFor(adapter.items) != visibleRenderEpoch) return
+		val position = manager.findFirstVisibleItemPosition()
+		val row = manager.findViewByPosition(position) ?: return
+		val item = adapter.items.getOrNull(position) ?: return
+		viewModel.rememberScroll(SearchScrollAnchor(
+			item.searchScrollKey(), position, manager.getDecoratedTop(row) - recycler.paddingTop,
+		))
+	}
+
+	private fun restoreSectionScroll(adapter: SearchAdapter) {
+		if (viewModel.isLocalMore || !restoreScroll) return
+		val manager = viewBinding.recyclerView.layoutManager as? LinearLayoutManager ?: return
+		val anchor = viewModel.scrollAnchor()
+		if (anchor == null) {
+			manager.scrollToPositionWithOffset(0, 0)
+			restoreScroll = false
+			return
+		}
+		val items = adapter.items
+		val exact = if (anchor.key == null) -1 else items.indexOfFirst { it.searchScrollKey() == anchor.key }
+		if (exact >= 0) {
+			manager.scrollToPositionWithOffset(exact, anchor.offset)
+			restoreScroll = false
+		} else if (items.none { it is org.koitharu.kotatsu.list.ui.model.LoadingState ||
+				it is org.koitharu.kotatsu.list.ui.model.LoadingFooter ||
+				(it is SearchResultsListModel && it.isLoading) }) {
+			// A removed or no-longer-authorized row cannot be restored. Anchor only to the
+			// newly projected list, with the nearest surviving logical row or the top.
+			val fallback = items.indices.filter { items[it].searchScrollKey() != null }
+				.minByOrNull { kotlin.math.abs(it - anchor.position) } ?: 0
+			manager.scrollToPositionWithOffset(fallback, 0)
+			restoreScroll = false
+		}
 	}
 
 	private fun installRenderGuard(adapter: SearchAdapter) {
@@ -236,6 +322,8 @@ class SearchActivity :
 			toolbar.background = chrome.toolbarBackground()
 			toolbar.setTitleTextColor(chrome.onSurface)
 			toolbar.setSubtitleTextColor(chrome.muted)
+			searchContentTabs.setSelectedTabIndicatorColor(chrome.primary)
+			searchContentTabs.setTabTextColors(chrome.muted, chrome.primary)
 			chrome.styleChip(chipSearchMode)
 			chrome.styleChip(chipLanguage, emphasized = true)
 			chrome.styleChip(chipHasResults)
@@ -300,7 +388,7 @@ class SearchActivity :
 		val query = value?.toString()?.trim().orEmpty()
 		if (query.isEmpty()) return false
 		if (query == viewModel.query) return true
-		router.openSearch(query, viewModel.kind)
+		router.openSearch(query, viewModel.kind, novelScope = viewModel.isNovelScope)
 		finish()
 		return true
 	}
@@ -483,6 +571,8 @@ class SearchActivity :
 	}
 
 	override fun onPause() {
+		rememberSectionScroll()
+		restoreScroll = true
 		actionJob?.cancel()
 		contextActionTarget = null
 		viewModel.setSearchActive(false)

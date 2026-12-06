@@ -65,10 +65,10 @@ internal fun showDetailsTextActions(
 
 		add(
 			DialogAction(context.getString(R.string.search_everywhere)) {
-				settings.isGlobalSearchNovelScope = isNovel
 				router.openSearch(
 					query,
 					if (kind == DetailsTextActionKind.AUTHOR) SearchKind.AUTHOR else SearchKind.SIMPLE,
+					novelScope = isNovel,
 				)
 			},
 		)

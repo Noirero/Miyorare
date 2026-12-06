@@ -79,6 +79,16 @@ import javax.inject.Inject
 
 private const val MAX_PARALLELISM = 5
 private const val POPULAR_SOURCE_LIMIT = 100
+private const val ACTIVE_SCOPE_KEY = "global_search_active_scope"
+
+internal data class SearchScrollKey(val source: String, val group: Int = 0, val mangaId: Long? = null)
+internal data class SearchScrollAnchor(val key: SearchScrollKey?, val position: Int, val offset: Int)
+
+internal fun ListModel.searchScrollKey(): SearchScrollKey? = when (this) {
+	is SearchResultsListModel -> SearchScrollKey(source.name, titleResId)
+	is MangaListModel -> SearchScrollKey(source.name, mangaId = id)
+	else -> null
+}
 
 data class GlobalSearchProgress(val completed: Int = 0, val total: Int = 0)
 
@@ -97,7 +107,13 @@ class SearchViewModel @Inject constructor(
 
 	val query = savedStateHandle.get<String>(AppRouter.KEY_QUERY).orEmpty()
 	val kind = savedStateHandle.get<SearchKind>(AppRouter.KEY_KIND) ?: SearchKind.SIMPLE
-	internal val isNovelScope = savedStateHandle.get<Boolean>(AppRouter.KEY_CATALOG_NOVEL_SCOPE) ?: settings.isGlobalSearchNovelScope
+	private val activeScopeState = MutableStateFlow(
+		savedStateHandle.get<Boolean>(ACTIVE_SCOPE_KEY)
+			?: savedStateHandle.get<Boolean>(AppRouter.KEY_CATALOG_NOVEL_SCOPE)
+			?: settings.isGlobalSearchNovelScope,
+	)
+	internal val activeScope: StateFlow<Boolean> = activeScopeState
+	internal val isNovelScope: Boolean get() = activeScopeState.value
 	internal val isLocalMore = savedStateHandle.get<Boolean>(AppRouter.KEY_NORMAL_LOCAL_SEARCH) == true
 	private val localMoreFilter = savedStateHandle.get<ParcelableMangaListFilter>(AppRouter.KEY_FILTER)?.filter
 	private val localMoreOrder = savedStateHandle.get<SortOrder>(AppRouter.KEY_SORT_ORDER)
@@ -132,7 +148,20 @@ class SearchViewModel @Inject constructor(
 	private val executionOwner = SearchExecutionOwner.globalSearch
 	@Volatile private var executionToken: Long? = null
 	// Only raw terminal outcomes are retained. Rebuild all Local and derived metadata on resume.
-	private val remoteOutcomes = ConcurrentHashMap<String, RemoteOutcome>()
+	private val remoteOutcomesByScope = mapOf(
+		false to ConcurrentHashMap<String, RemoteOutcome>(),
+		true to ConcurrentHashMap<String, RemoteOutcome>(),
+	)
+	// Scroll anchors are session metadata only. Never save rows or authorization in SavedStateHandle.
+	private val scrollAnchors = HashMap<Boolean, SearchScrollAnchor>()
+
+	@MainThread
+	internal fun rememberScroll(anchor: SearchScrollAnchor) {
+		scrollAnchors[isNovelScope] = anchor
+	}
+
+	@MainThread
+	internal fun scrollAnchor(): SearchScrollAnchor? = scrollAnchors[isNovelScope]
 
 	private data class RemoteValidity(
 		val policy: SearchCachePolicy,
@@ -146,6 +175,7 @@ class SearchViewModel @Inject constructor(
 	private data class RemoteOutcome(val validity: RemoteValidity, val result: Result<SearchResults?>)
 
 	private data class VisibilityContext(
+		val isNovelScope: Boolean,
 		val policy: SearchCachePolicy,
 		val isolation: PrivateFavouritesIsolation.SearchRevision,
 		val identity: MihonNovelIdentitySnapshot,
@@ -173,17 +203,19 @@ class SearchViewModel @Inject constructor(
 	private fun currentMihonRevision(): Long? =
 		if (!localOnly.value) sourcesRepository.captureMihonSearchRevision() else null
 
-	private fun currentLnRevision(): Long? =
+	private fun currentLnRevision(isNovelScope: Boolean = this.isNovelScope): Long? =
 		if (isNovelScope && !localOnly.value) sourcesRepository.captureLnSearchRevision() else null
 
-	private fun currentKotatsuRevision(): Long? =
+	private fun currentKotatsuRevision(isNovelScope: Boolean = this.isNovelScope): Long? =
 		if (!isNovelScope && !localOnly.value) sourcesRepository.captureKotatsuSearchRevision() else null
 
-	private fun currentTsukiRevision(): Long? =
+	private fun currentTsukiRevision(isNovelScope: Boolean = this.isNovelScope): Long? =
 		if (!isNovelScope && !localOnly.value) sourcesRepository.captureTsukiSearchRevision() else null
 
-	private fun captureVisibility() = VisibilityContext(
-		searchCache.capturePolicy(), PrivateFavouritesIsolation.searchRevision.value, MihonExtensionManager.novelIdentityState.value, currentMihonRevision(), currentLnRevision(), currentKotatsuRevision(), currentTsukiRevision(),
+	private fun captureVisibility(isNovelScope: Boolean = this.isNovelScope) = VisibilityContext(
+		isNovelScope, searchCache.capturePolicy(), PrivateFavouritesIsolation.searchRevision.value,
+		MihonExtensionManager.novelIdentityState.value, currentMihonRevision(),
+		currentLnRevision(isNovelScope), currentKotatsuRevision(isNovelScope), currentTsukiRevision(isNovelScope),
 	)
 	@Volatile private var visibilityContext = captureVisibility()
 	private val renderEpochState = MutableStateFlow(0L)
@@ -196,7 +228,8 @@ class SearchViewModel @Inject constructor(
 
 	private fun hasCurrentDependencies(): Boolean {
 		val context = visibilityContext
-		return context.isolation.mutations == 0 &&
+		return context.isNovelScope == isNovelScope &&
+			context.isolation.mutations == 0 &&
 			context.isolation == PrivateFavouritesIsolation.searchRevision.value &&
 			MihonExtensionManager.publishIfNovelIdentityCurrent(context.identity) {} &&
 			context.mihonRevision == currentMihonRevision() &&
@@ -265,6 +298,17 @@ class SearchViewModel @Inject constructor(
 		}
 		if (items.any { (it is SearchResultsListModel || it is MangaListModel) && !liveRows.containsKey(it) }) return null
 		return epoch.takeIf(::isRenderEpochCurrent)
+	}
+
+	/** Only an intentional tab selection updates the last manual choice. */
+	@MainThread
+	internal fun selectScope(novel: Boolean) {
+		if (isLocalMore || !searchActive || novel == isNovelScope) return
+		doSearch(reuseRemote = true, claimOwnership = true, resume = true, scope = novel)
+		if (isNovelScope == novel) {
+			savedStateHandle[ACTIVE_SCOPE_KEY] = novel
+			settings.isGlobalSearchNovelScope = novel
+		}
 	}
 
 	@MainThread
@@ -375,6 +419,7 @@ class SearchViewModel @Inject constructor(
 		.stateIn(viewModelScope + Dispatchers.Default, SharingStarted.Eagerly, listOf(LoadingState))
 
 	init {
+		savedStateHandle[ACTIVE_SCOPE_KEY] = isNovelScope
 		doSearch(claimOwnership = true)
 		// Always dispatch collection to Main; never call the session owner inline while
 		// a policy owner is publishing a revision under its own lock.
@@ -562,23 +607,35 @@ class SearchViewModel @Inject constructor(
 	}
 
 	@MainThread
-	private fun doSearch(reuseRemote: Boolean = false, claimOwnership: Boolean = false, resume: Boolean = false) {
+	private fun doSearch(
+		reuseRemote: Boolean = false,
+		claimOwnership: Boolean = false,
+		resume: Boolean = false,
+		scope: Boolean = isNovelScope,
+	) {
+		val remoteOutcomes = remoteOutcomesByScope.getValue(scope)
 		if (!searchActive) {
 			refreshOnResume = true
 			if (!reuseRemote) remoteOutcomes.clear()
 			return
 		}
-		val context = captureVisibility()
+		val switchingScope = scope != isNovelScope
+		val context = captureVisibility(scope)
 		val mayExecute = searchActive && context.isolation.mutations == 0 && context.policy.mutations == 0
 		// Ordinary Details/rotation return: the provider/policy context is unchanged, but
 		// derived metadata still needs a fresh projection. This is not a remote execution.
 		val restoreBeforeDrain = resume && reuseRemote && mayExecute && !localOnly.value &&
-			remoteOutcomes.isNotEmpty() && context == visibilityContext && context.identity === visibilityContext.identity
+			remoteOutcomes.isNotEmpty() && (switchingScope ||
+				(context == visibilityContext && context.identity === visibilityContext.identity))
 		val reset = {
-			if (!reuseRemote) {
-				remoteOutcomes.clear()
-			} else {
-				remoteOutcomes.entries.removeAll { (_, retained) -> retained.validity.policy != context.policy }
+			if (!reuseRemote) remoteOutcomes.clear()
+			// Inactive sections do not execute. Retire obsolete policy/identity payloads in both
+			// sections without probing inactive providers; exact tickets are checked on revisit.
+			for (outcomes in remoteOutcomesByScope.values) {
+				outcomes.entries.removeAll { (_, retained) ->
+					retained.validity.policy != context.policy ||
+						(retained.validity.identity != null && retained.validity.identity !== context.identity)
+				}
 			}
 			// Check exact source tickets only on the worker, outside the execution-owner lock.
 			// Local-only searches do not initialize providers to validate dormant outcomes.
@@ -592,6 +649,7 @@ class SearchViewModel @Inject constructor(
 			availableLanguagesState.value = emptyList()
 			errorEvent.value = null
 			visibilityContext = context
+			activeScopeState.value = scope
 			loadingCounter.value = if (mayExecute) 1 else 0
 		}
 		val epoch = (if (claimOwnership) executionOwner.begin(reset)
@@ -610,7 +668,7 @@ class SearchViewModel @Inject constructor(
 				// Rebuild only already-terminal remote outcomes before waiting for cancelled
 				// children to drain. No parser request or cache write occurs in this phase.
 				val resumed = if (restoreBeforeDrain) {
-					val plan = prepareRemotePlan(epoch)
+					val plan = prepareRemotePlan(epoch, scope)
 					plan to restoreRemoteResults(epoch, context, plan)
 				} else null
 				executionOwner.run(epoch) {
@@ -622,9 +680,9 @@ class SearchViewModel @Inject constructor(
 					// Local groups are independent. Publish each as soon as it completes instead of making
 					// History and Local wait behind a potentially large Favourites query.
 					val localJobs = listOf(
-						launch { upsertResult(epoch, searchFavorites()) },
-						launch { upsertResult(epoch, searchHistory()) },
-						launch { upsertResult(epoch, searchLocal(epoch)) },
+						launch { upsertResult(epoch, searchFavorites(scope)) },
+						launch { upsertResult(epoch, searchHistory(scope)) },
+						launch { upsertResult(epoch, searchLocal(epoch, scope)) },
 					)
 					if (localOnly.value) {
 						localJobs.joinAll()
@@ -633,7 +691,7 @@ class SearchViewModel @Inject constructor(
 
 					// Local queries still start before cold external discovery. A resumed plan
 					// already projected its valid terminal sources outside the remote drain barrier.
-					val plan = resumed?.first ?: prepareRemotePlan(epoch)
+					val plan = resumed?.first ?: prepareRemotePlan(epoch, scope)
 					val restored = resumed?.second.orEmpty()
 					val pending = plan.scopedSources.withIndex().filterNot { it.index in restored }
 					val placeholders = pending.map { (index, source) ->
@@ -705,7 +763,7 @@ class SearchViewModel @Inject constructor(
 		val libraryIds: Set<Long>,
 	)
 
-	private suspend fun prepareRemotePlan(epoch: Long): RemotePlan {
+	private suspend fun prepareRemotePlan(epoch: Long, isNovelScope: Boolean): RemotePlan {
 		sourcesRepository.ensureExternalSourcesReady()
 		val allSources = sourcesRepository.getEnabledSources()
 			.filter { it.isNovelContentSource == isNovelScope }
@@ -741,12 +799,12 @@ class SearchViewModel @Inject constructor(
 		val semaphore = Semaphore(MAX_PARALLELISM)
 		publish(epoch) { progressState.value = GlobalSearchProgress(0, plan.scopedSources.size) }
 		val restored = plan.scopedSources.mapIndexedNotNull { index, source ->
-			val retained = remoteOutcomes[source.name] ?: return@mapIndexedNotNull null
+			val retained = remoteOutcomesByScope.getValue(context.isNovelScope)[source.name] ?: return@mapIndexedNotNull null
 			val validity = context.remoteValidityFor(source.name) ?: return@mapIndexedNotNull null
 			if (!retained.validity.matches(validity)) return@mapIndexedNotNull null
 			async {
 				semaphore.withPermit {
-					val group = projectRemoteOutcome(retained.result, source, index, plan.pinned, plan.preferred, plan.popularOrder, plan.libraryIds)
+					val group = projectRemoteOutcome(retained.result, source, index, plan.pinned, plan.preferred, plan.popularOrder, plan.libraryIds, context.isNovelScope)
 					publish(epoch) {
 						mergeResults(listOf(group))
 						progressState.update { it.copy(completed = it.completed + 1) }
@@ -781,6 +839,7 @@ class SearchViewModel @Inject constructor(
 		libraryIds: Set<Long>,
 	): SearchResultsListModel {
 		val validity = context.remoteValidityFor(source.name)
+		val remoteOutcomes = remoteOutcomesByScope.getValue(context.isNovelScope)
 		val retained = remoteOutcomes[source.name]?.takeIf {
 			validity != null && it.validity.matches(validity)
 		}
@@ -793,7 +852,7 @@ class SearchViewModel @Inject constructor(
 				publish(epoch) { remoteOutcomes[source.name] = RemoteOutcome(validity, fetched) }
 			}
 		}
-		return projectRemoteOutcome(outcome, source, index, pinned, preferred, popularOrder, libraryIds)
+		return projectRemoteOutcome(outcome, source, index, pinned, preferred, popularOrder, libraryIds, context.isNovelScope)
 	}
 
 	private suspend fun projectRemoteOutcome(
@@ -804,10 +863,12 @@ class SearchViewModel @Inject constructor(
 		preferred: Set<String>,
 		popularOrder: Map<MangaSource, Int>,
 		libraryIds: Set<Long>,
+		isNovelScope: Boolean,
 	): SearchResultsListModel = outcome.fold(
 		onSuccess = { result ->
 			val uniqueManga = result?.manga
 				?.asSequence()
+				?.filter { it.isNovelContent == isNovelScope }
 				?.distinctBy { it.dedupeKey() }
 				?.filterNot { it.id in libraryIds }
 				?.toList()
@@ -839,7 +900,7 @@ class SearchViewModel @Inject constructor(
 		},
 	)
 
-	private suspend fun searchHistory(): SearchResultsListModel? = runCatchingCancellable {
+	private suspend fun searchHistory(isNovelScope: Boolean): SearchResultsListModel? = runCatchingCancellable {
 		historyRepository.search(query, kind, Int.MAX_VALUE)
 			.filter { it.isNovelContent == isNovelScope }
 			.distinctBy { it.dedupeKey() }
@@ -858,7 +919,7 @@ class SearchViewModel @Inject constructor(
 		onFailure = { null },
 	)
 
-	private suspend fun searchFavorites(): SearchResultsListModel? = runCatchingCancellable {
+	private suspend fun searchFavorites(isNovelScope: Boolean): SearchResultsListModel? = runCatchingCancellable {
 		favouritesRepository.search(query, kind, Int.MAX_VALUE)
 			.filter { it.isNovelContent == isNovelScope }
 			.distinctBy { it.dedupeKey() }
@@ -905,7 +966,7 @@ class SearchViewModel @Inject constructor(
 		}
 	}
 
-	private suspend fun searchLocal(epoch: Long): SearchResultsListModel? {
+	private suspend fun searchLocal(epoch: Long, isNovelScope: Boolean): SearchResultsListModel? {
 		val helper = searchHelperFactory.create(LocalMangaSource)
 		return runCatchingCancellable {
 			helper.searchOwned(query, kind, executionOwner, epoch)

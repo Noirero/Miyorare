@@ -30,6 +30,13 @@
 
 		</FrameLayout>
 
+		<com.google.android.material.tabs.TabLayout
+			android:id="@+id/search_content_tabs"
+			android:layout_width="match_parent"
+			android:layout_height="wrap_content"
+			app:tabMode="fixed"
+			app:tabGravity="fill" />
+
 		<HorizontalScrollView
 			android:layout_width="match_parent"
 			android:layout_height="wrap_content"

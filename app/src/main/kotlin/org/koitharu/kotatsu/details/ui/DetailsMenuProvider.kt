@@ -159,8 +159,7 @@ class DetailsMenuProvider(
 			R.id.action_related -> {
 				// "Find similar" must follow the content type of the title that launched it. Without
 				// this, global search can inherit the last Novel/Manga scope used elsewhere in the app.
-				settings.isGlobalSearchNovelScope = manga.isNovelContent
-				router.openSearch(manga.title)
+				router.openSearch(manga.title, novelScope = manga.isNovelContent)
 			}
 
 			R.id.action_alternatives -> {

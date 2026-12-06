@@ -50,6 +50,7 @@ class SearchMenuProvider(
 			activity.router.openSearch(
 				query = viewModel.query,
 				kind = newKind,
+				novelScope = viewModel.isNovelScope,
 			)
 			activity.overrideSearchKindTransition()
 			activity.finishAfterTransition()

@@ -1838,6 +1838,114 @@ class PrivateLocalSearchRuntimeTest {
 		}
 	}
 
+	@Test fun unifiedTabsExecuteOnlyVisitedScopeAndRetainTerminalNovelOutcomes(): Unit = runBlocking {
+		val manager = lnManager.get()
+		val hitId = query + "tabhit"
+		val emptyId = query + "tabempty"
+		val previousMode = searchPrefs.globalMode
+		val previousPinned = settings.isSearchPinnedOnly
+		val previousHasResults = searchPrefs.globalHasResultsOnly
+		val previousHideLibrary = searchPrefs.globalHideLibrary
+		val previousScope = settings.isGlobalSearchNovelScope
+		var restorePrevious: org.koitharu.kotatsu.core.ui.util.ReversibleHandle? = null
+		var restoreFixture: org.koitharu.kotatsu.core.ui.util.ReversibleHandle? = null
+		fun plugin(id: String, empty: Boolean) = """
+			let calls = 0;
+			exports.default = {
+				id: "$id", name: "$id", site: "https://example.invalid", lang: "en", version: "1",
+				searchNovels: async function(q, page) {
+					if (q === "ugs-probe") return calls;
+					calls++;
+					return ${if (empty) "[]" else "[{name: q + ' result', path: '/result', cover: ''}]"};
+				}
+			};
+		""".trimIndent()
+		suspend fun calls(id: String): Int =
+			(jsHost.call(id, "searchNovels", listOf("ugs-probe", 1)) as Number).toInt()
+		try {
+			manager.install(hitId, plugin(hitId, false))
+			manager.install(emptyId, plugin(emptyId, true))
+			val hit = requireNotNull(manager.getById(hitId))
+			val empty = requireNotNull(manager.getById(emptyId))
+			val expected = setOf(hit.name, empty.name)
+			sources.ensureExternalSourcesReady()
+			restorePrevious = sources.setIsPinned(sources.getPinnedSources(), false)
+			restoreFixture = sources.setIsPinned(listOf(hit, empty), true)
+			settings.isSearchLocalOnly = false
+			settings.isSearchPinnedOnly = true
+			settings.isGlobalSearchNovelScope = true
+			searchPrefs.globalMode = SearchSourceMode.PINNED_ONLY
+			searchPrefs.globalHasResultsOnly = false
+			searchPrefs.globalHideLibrary = false
+			val intent = Intent(context, SearchActivity::class.java)
+				.putExtra(AppRouter.KEY_QUERY, query)
+				.putExtra(AppRouter.KEY_KIND, SearchKind.SIMPLE)
+				.putExtra(AppRouter.KEY_CATALOG_NOVEL_SCOPE, false)
+			ActivityScenario.launch<SearchActivity>(intent).use { scenario ->
+				lateinit var vm: SearchViewModel
+				scenario.onActivity { activity ->
+					vm = ViewModelProvider(activity)[SearchViewModel::class.java]
+					val tabs = activity.findViewById<com.google.android.material.tabs.TabLayout>(R.id.search_content_tabs)
+					assertEquals(2, tabs.tabCount)
+					assertEquals(0, tabs.selectedTabPosition)
+				}
+				suspend fun settled(novel: Boolean, after: Long? = null): SearchViewModel.RenderSnapshot =
+					withTimeout(20_000) {
+						vm.renderSnapshots.first { snapshot ->
+							val groups = snapshot.items.filterIsInstance<SearchResultsListModel>()
+							vm.isNovelScope == novel && (after == null || snapshot.epoch != after) &&
+								vm.renderEpochFor(snapshot.items) == snapshot.epoch &&
+								snapshot.items.none { it is org.koitharu.kotatsu.list.ui.model.LoadingState || it is LoadingFooter } &&
+								groups.none { it.isLoading } &&
+								(if (novel) groups.mapTo(HashSet()) { it.source.name }.containsAll(expected) else groups.none { it.source.name in expected })
+						}
+					}
+				fun select(position: Int) {
+					scenario.onActivity { activity ->
+						requireNotNull(activity.findViewById<com.google.android.material.tabs.TabLayout>(R.id.search_content_tabs)
+							.getTabAt(position)).select()
+					}
+				}
+				val first = settled(false)
+				assertTrue("Typed entry must not overwrite last manual choice", settings.isGlobalSearchNovelScope)
+				assertEquals(0, calls(hitId))
+				assertEquals(0, calls(emptyId))
+				select(1)
+				val novel = settled(true, first.epoch)
+				val oldRow = novel.items.filterIsInstance<SearchResultsListModel>().single { it.source.name == hit.name }.list.single()
+				assertEquals(1, calls(hitId))
+				assertEquals(1, calls(emptyId))
+				assertTrue(novel.items.filterIsInstance<SearchResultsListModel>().single { it.source.name == empty.name }.list.isEmpty())
+				select(0)
+				val manga = settled(false, novel.epoch)
+				assertFalse(settings.isGlobalSearchNovelScope)
+				assertFalse(vm.isRenderEpochCurrent(novel.epoch))
+				assertTrue(vm.authorizeActionItems(listOf(oldRow)).isEmpty())
+				select(1)
+				val restored = settled(true, manga.epoch)
+				val newRow = restored.items.filterIsInstance<SearchResultsListModel>().single { it.source.name == hit.name }.list.single()
+				assertEquals(oldRow.id, newRow.id)
+				assertNotSame(oldRow, newRow)
+				assertTrue(vm.authorizeActionItems(listOf(oldRow)).isEmpty())
+				assertSame(newRow, vm.authorizeActionItems(listOf(newRow)).single())
+				assertEquals("Completed hit must not execute on revisit", 1, calls(hitId))
+				assertEquals("Completed empty must not execute on revisit", 1, calls(emptyId))
+				assertTrue(settings.isGlobalSearchNovelScope)
+			}
+		} finally {
+			settings.isSearchLocalOnly = true
+			settings.isSearchPinnedOnly = previousPinned
+			settings.isGlobalSearchNovelScope = previousScope
+			searchPrefs.globalMode = previousMode
+			searchPrefs.globalHasResultsOnly = previousHasResults
+			searchPrefs.globalHideLibrary = previousHideLibrary
+			restoreFixture?.reverse()
+			restorePrevious?.reverse()
+			if (manager.isInstalled(hitId)) manager.uninstall(hitId)
+			if (manager.isInstalled(emptyId)) manager.uninstall(emptyId)
+		}
+	}
+
 	private suspend fun searchLocalIds(normalControl: Long): Set<Long> {
 		val vm = newSearchViewModel()
 		return try {
