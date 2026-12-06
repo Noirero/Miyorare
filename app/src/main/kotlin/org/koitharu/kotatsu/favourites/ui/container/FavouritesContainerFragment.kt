@@ -271,9 +271,19 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 				}
 			}
 		}
+		// Bind presentation to the fragment's immutable workspace, never the active-space facade.
+		val space = viewModel.favouriteSpace
+		val menuSetCollapsed = displayPreferences.menuSetCollapsed(space)
+		binding.buttonCategorySetCollapse.isVisible = true
+		binding.categoryNavigationRow.setMenuSetCollapsed(menuSetCollapsed.value)
+		binding.buttonCategorySetCollapse.setOnClickListener {
+			displayPreferences.setMenuSetCollapsed(space, !menuSetCollapsed.value)
+		}
+		menuSetCollapsed.observe(viewLifecycleOwner) { collapsed ->
+			binding.categoryNavigationRow.setMenuSetCollapsed(collapsed, animate = true)
+		}
 		viewModel.activeSet.observe(viewLifecycleOwner) { set ->
-			binding.buttonCategorySet.text = set?.title.orEmpty()
-			binding.buttonCategorySet.contentDescription = getString(R.string.category_set_accessibility, set?.title.orEmpty())
+			binding.categoryNavigationRow.setActiveSetTitle(set?.title.orEmpty())
 		}
 
 		setupPrivateHub(binding)
@@ -589,6 +599,7 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 		}
 		binding.buttonCategoryPicker.isEnabled = !isActionModeActive
 		binding.buttonCategorySet.isEnabled = !isActionModeActive
+		binding.buttonCategorySetCollapse.isEnabled = !isActionModeActive
 		binding.buttonCategoryPicker.isClickable = canTap
 		binding.buttonCategoryPicker.isFocusable = canTap
 	}
