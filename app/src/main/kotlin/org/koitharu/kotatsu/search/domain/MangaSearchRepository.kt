@@ -3,6 +3,8 @@ package org.koitharu.kotatsu.search.domain
 import android.app.SearchManager
 import android.content.Context
 import android.provider.SearchRecentSuggestions
+import androidx.core.net.toFile
+import androidx.core.net.toUri
 import dagger.Reusable
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
@@ -15,6 +17,13 @@ import org.koitharu.kotatsu.core.db.entity.toManga
 import org.koitharu.kotatsu.core.db.entity.toMangaTag
 import org.koitharu.kotatsu.core.db.entity.toMangaTagsList
 import org.koitharu.kotatsu.core.model.getTitle
+import org.koitharu.kotatsu.core.model.LocalMangaSource
+import org.koitharu.kotatsu.core.model.MangaSource as resolveMangaSource
+import org.koitharu.kotatsu.core.model.isNsfw
+import org.koitharu.kotatsu.local.data.LocalMangaRepository
+import org.koitharu.kotatsu.local.domain.model.LocalManga
+import java.io.File
+import javax.inject.Provider
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.explore.data.MangaSourcesRepository
 import org.koitharu.kotatsu.parsers.model.Manga
@@ -32,6 +41,7 @@ class MangaSearchRepository @Inject constructor(
 	@ApplicationContext private val context: Context,
 	private val recentSuggestions: SearchRecentSuggestions,
 	private val settings: AppSettings,
+	private val localRepository: Provider<LocalMangaRepository>,
 ) {
 
 	suspend fun getMangaSuggestion(query: String, limit: Int, source: MangaSource?): List<Manga> = when {
@@ -44,6 +54,78 @@ class MangaSearchRepository @Inject constructor(
 		it.toManga()
 	}.sortedBy { x ->
 		x.title.levenshteinDistance(query)
+	}
+
+	// Global-only queries keep the other suggestion and source-specific consumers unchanged.
+	// Filter physical Local ownership and current source policy before producing display text.
+	suspend fun getGlobalMangaSuggestion(query: String, limit: Int, hideNsfw: Boolean): List<Manga> {
+		val dao = db.getMangaDao()
+		val rows = if (query.isEmpty()) dao.findGlobalSuggestionTop(hideNsfw, limit)
+		else dao.findGlobalSuggestionTitles("%$query%", hideNsfw, limit)
+		return filterNormalSuggestionManga(rows.map { it.toManga() }, hideNsfw)
+			.sortedBy { it.title.levenshteinDistance(query) }
+	}
+
+	internal suspend fun filterNormalSuggestionManga(items: List<Manga>, hideNsfw: Boolean): List<Manga> {
+		val allowed = visibleLocalIds(items.filter { it.source == LocalMangaSource }.map { it.id })
+		return items.filter {
+			(!hideNsfw || !it.isNsfw()) && (it.source != LocalMangaSource || it.id in allowed)
+		}
+	}
+
+	suspend fun getGlobalHintSuggestion(query: String, limit: Int, hideNsfw: Boolean): List<String> {
+		if (query.isEmpty()) return emptyList()
+		return filterGlobalOwners(db.getMangaDao().findGlobalSuggestionHints("$query%", hideNsfw),
+			hideNsfw, { it.ownerId }, { it.ownerSource })
+			.map { it.value }.distinct().shuffled().take(limit)
+	}
+
+	suspend fun getGlobalAuthorsSuggestion(query: String, limit: Int, hideNsfw: Boolean): List<String> {
+		if (query.isEmpty()) return emptyList()
+		return filterGlobalOwners(db.getMangaDao().findGlobalSuggestionAuthors("$query%", hideNsfw),
+			hideNsfw, { it.ownerId }, { it.ownerSource })
+			.groupingBy { it.value }.eachCount().entries.sortedByDescending { it.value }
+			.take(limit).map { it.key }
+	}
+
+	suspend fun getGlobalTagsSuggestion(query: String, limit: Int, hideNsfw: Boolean): List<MangaTag> =
+		filterGlobalOwners(db.getMangaDao().findGlobalSuggestionTags("%$query%", hideNsfw),
+			hideNsfw, { it.ownerId }, { it.ownerSource })
+			.filter { !hideNsfw || !resolveMangaSource(it.tag.source).isNsfw() }
+			.groupBy { it.tag.title }.values.sortedByDescending { it.size }
+			.take(limit).map { it.first().tag.toMangaTag() }
+
+	private suspend fun <T> filterGlobalOwners(
+		items: List<T>,
+		hideNsfw: Boolean,
+		id: (T) -> Long,
+		source: (T) -> String,
+	): List<T> {
+		val allowed = visibleLocalIds(items.filter { source(it) == LocalMangaSource.name }.map(id))
+		val blockedSources = if (hideNsfw) items.map(source).distinct()
+			.filter { resolveMangaSource(it).isNsfw() }.toHashSet() else emptySet()
+		return items.filter {
+			source(it) !in blockedSources && (source(it) != LocalMangaSource.name || id(it) in allowed)
+		}
+	}
+
+	private suspend fun visibleLocalIds(ids: Collection<Long>): Set<Long> {
+		if (ids.isEmpty()) return emptySet()
+		// Resolve only the candidate IDs, without starting a storage scan.
+		val candidates = ids.distinct().chunked(500).flatMap { batch ->
+			val paths = db.getLocalMangaIndexDao().findEntries(batch).associateBy { it.mangaId }
+			db.getMangaDao().findByIds(batch).mapNotNull { row ->
+				val path = paths[row.manga.id] ?: return@mapNotNull null
+				val manga = row.toManga()
+				val file = File(path.path)
+				// A replacement index path is not authority for an older physical URL.
+				if (!runCatching { manga.url.toUri().toFile().canonicalFile == file.canonicalFile }.getOrDefault(false)) {
+					return@mapNotNull null
+				}
+				LocalManga(manga, file)
+			}
+		}
+		return localRepository.get().revalidateNormalSearchTargets(candidates).mapTo(HashSet()) { it.manga.id }
 	}
 
 	suspend fun getQuerySuggestion(

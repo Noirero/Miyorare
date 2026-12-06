@@ -2,6 +2,7 @@ package org.koitharu.kotatsu.core.db.dao
 
 import androidx.room.Dao
 import androidx.room.Delete
+import androidx.room.Embedded
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
@@ -14,6 +15,7 @@ import org.koitharu.kotatsu.core.db.entity.MangaTagsEntity
 import org.koitharu.kotatsu.core.db.entity.MangaWithTags
 import org.koitharu.kotatsu.core.db.entity.TagEntity
 import org.koitharu.kotatsu.details.data.ReleasePredictionManga
+import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
 
 data class LibrarySourceUsage(
 	val source: String,
@@ -38,8 +40,58 @@ data class MangaMigrationRef(
 	val sourceName: String,
 )
 
+// Global Search suggestions are a separate visibility boundary from source-specific
+// search, exports and recommendations. Keep the owner attached until policy filtering.
+data class GlobalSuggestionText(val ownerId: Long, val ownerSource: String, val value: String)
+data class GlobalSuggestionTag(val ownerId: Long, val ownerSource: String, @Embedded val tag: TagEntity)
+
+private const val GLOBAL_SUGGESTION_NORMAL_FAVOURITE =
+	"EXISTS(SELECT 1 FROM favourites f WHERE f.manga_id = manga.manga_id AND f.deleted_at = 0)"
+private const val GLOBAL_SUGGESTION_PRIVATE_FAVOURITE =
+	"EXISTS(SELECT 1 FROM private_favourites pf WHERE pf.manga_id = manga.manga_id AND pf.deleted_at = 0)"
+private const val GLOBAL_SUGGESTION_VISIBLE =
+	"(" + PrivateFavouritesIsolation.DISABLED_MARKER_EXISTS_SQL +
+		" OR " + GLOBAL_SUGGESTION_NORMAL_FAVOURITE +
+		" OR (NOT " + GLOBAL_SUGGESTION_PRIVATE_FAVOURITE +
+		" AND NOT EXISTS(SELECT 1 FROM history h WHERE h.manga_id = manga.manga_id AND h.deleted_at = 0 AND h.space = 1)))"
+private const val GLOBAL_SUGGESTION_LIBRARY =
+	"(" + GLOBAL_SUGGESTION_NORMAL_FAVOURITE +
+		" OR EXISTS(SELECT 1 FROM history h WHERE h.manga_id = manga.manga_id AND h.deleted_at = 0)" +
+		" OR (" + PrivateFavouritesIsolation.DISABLED_MARKER_EXISTS_SQL +
+		" AND " + GLOBAL_SUGGESTION_PRIVATE_FAVOURITE + "))"
+private const val GLOBAL_SUGGESTION_RATING =
+	"(:hideNsfw = 0 OR (manga.nsfw = 0 AND (manga.content_rating IS NULL OR manga.content_rating != 'ADULT')))"
+
 @Dao
 abstract class MangaDao {
+
+	@Transaction
+	@Query("SELECT manga.* FROM manga WHERE (manga.title LIKE :query OR manga.alt_title LIKE :query) AND " +
+		GLOBAL_SUGGESTION_LIBRARY + " AND " + GLOBAL_SUGGESTION_VISIBLE + " AND " + GLOBAL_SUGGESTION_RATING +
+		" ORDER BY manga.manga_id LIMIT :limit")
+	abstract suspend fun findGlobalSuggestionTitles(query: String, hideNsfw: Boolean, limit: Int): List<MangaWithTags>
+
+	@Transaction
+	@Query("SELECT manga.* FROM suggestions JOIN manga ON manga.manga_id = suggestions.manga_id WHERE " +
+		GLOBAL_SUGGESTION_VISIBLE + " AND " + GLOBAL_SUGGESTION_RATING + " ORDER BY relevance DESC LIMIT :limit")
+	abstract suspend fun findGlobalSuggestionTop(hideNsfw: Boolean, limit: Int): List<MangaWithTags>
+
+	@Query("SELECT manga.manga_id AS ownerId, manga.source AS ownerSource, manga.title AS value " +
+		"FROM suggestions JOIN manga ON manga.manga_id = suggestions.manga_id WHERE manga.title LIKE :query AND " +
+		GLOBAL_SUGGESTION_VISIBLE + " AND " + GLOBAL_SUGGESTION_RATING)
+	abstract suspend fun findGlobalSuggestionHints(query: String, hideNsfw: Boolean): List<GlobalSuggestionText>
+
+	@Query("SELECT manga.manga_id AS ownerId, manga.source AS ownerSource, manga.author AS value " +
+		"FROM manga WHERE manga.author LIKE :query AND " +
+		GLOBAL_SUGGESTION_VISIBLE + " AND " + GLOBAL_SUGGESTION_RATING)
+	abstract suspend fun findGlobalSuggestionAuthors(query: String, hideNsfw: Boolean): List<GlobalSuggestionText>
+
+	@Query("SELECT manga.manga_id AS ownerId, manga.source AS ownerSource, tags.* " +
+		"FROM manga JOIN manga_tags ON manga_tags.manga_id = manga.manga_id " +
+		"JOIN tags ON tags.tag_id = manga_tags.tag_id WHERE tags.title LIKE :query AND " +
+		GLOBAL_SUGGESTION_LIBRARY + " AND " + GLOBAL_SUGGESTION_VISIBLE + " AND " + GLOBAL_SUGGESTION_RATING)
+	abstract suspend fun findGlobalSuggestionTags(query: String, hideNsfw: Boolean): List<GlobalSuggestionTag>
+
 
 	@Transaction
 	@Query("SELECT * FROM manga WHERE manga_id = :id")

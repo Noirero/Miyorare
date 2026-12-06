@@ -90,6 +90,9 @@ import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.parsers.model.MangaListFilter
 import org.koitharu.kotatsu.parsers.model.SortOrder
 import org.koitharu.kotatsu.search.domain.SearchExecutionOwner
+import org.koitharu.kotatsu.search.domain.MangaSearchRepository
+import org.koitharu.kotatsu.suggestions.data.SuggestionEntity
+import org.koitharu.kotatsu.parsers.model.MangaTag
 import org.koitharu.kotatsu.search.domain.SearchKind
 import org.koitharu.kotatsu.search.domain.SearchResultCache
 import org.koitharu.kotatsu.search.domain.SearchResults
@@ -144,6 +147,7 @@ class PrivateLocalSearchRuntimeTest {
 	@Inject lateinit var helper: SearchV2Helper.Factory
 	@Inject lateinit var searchPrefs: SearchSourcePreferences
 	@Inject lateinit var searchCache: SearchResultCache
+	@Inject lateinit var suggestionRepository: MangaSearchRepository
 	@Inject lateinit var lnManager: Provider<LnPluginManager>
 	@Inject lateinit var tsukiManager: Provider<TsukiPluginManager>
 	@Inject lateinit var tsukiRuntime: Provider<TsukiPluginRuntime>
@@ -1963,6 +1967,69 @@ class PrivateLocalSearchRuntimeTest {
 		} finally {
 			vm.viewModelScope.coroutineContext[Job]?.cancelAndJoin()
 		}
+	}
+
+	@Test fun globalSuggestionsRespectHistoryOwnershipAndNsfw(): Unit = runBlocking {
+		val manga = remote(830_101L, "Manga control").copy(authors = setOf("$query Manga author"))
+		val novel = remote(830_102L, "Novel control").copy(
+			source = MissingMangaSource("LN_ugsfixture"), authors = setOf("$query Novel author"),
+		)
+		val restricted = remote(830_103L, "Restricted history").copy(
+			authors = setOf("$query Restricted author"),
+			tags = setOf(MangaTag(title = "$query Restricted tag", key = "$query-private", source = MissingMangaSource("P2_FIXTURE"))),
+		)
+		val adult = remote(830_104L, "Adult control").copy(
+			contentRating = ContentRating.ADULT, authors = setOf("$query Adult author"),
+		)
+		for (item in listOf(manga, novel, restricted, adult)) {
+			data.storeManga(item, replaceExisting = true)
+			db.getHistoryDao().upsert(HistoryEntity(
+				mangaId = item.id, createdAt = 1L, updatedAt = 1L,
+				chapterId = item.chapters.orEmpty().single().id, page = 1, scroll = 0f,
+				percent = 0.5f, deletedAt = 0L, chaptersCount = 1,
+				space = if (item === restricted) FavouriteSpace.PRIVATE.dbValue else FavouriteSpace.NORMAL.dbValue,
+			))
+			db.getSuggestionDao().upsert(SuggestionEntity(item.id, 1f))
+		}
+		suspend fun titles(hide: Boolean) = suggestionRepository.getGlobalMangaSuggestion(query, 30, hide).map { it.id }.toSet()
+		suspend fun top(hide: Boolean) = suggestionRepository.getGlobalMangaSuggestion("", 30, hide).map { it.id }.toSet()
+		suspend fun hints(hide: Boolean) = suggestionRepository.getGlobalHintSuggestion(query, 30, hide).toSet()
+		suspend fun authors(hide: Boolean) = suggestionRepository.getGlobalAuthorsSuggestion(query, 30, hide).toSet()
+		suspend fun restrictedTag() = suggestionRepository.getGlobalTagsSuggestion(query, 30, false)
+			.any { it.title.equals("$query Restricted tag", ignoreCase = true) }
+		assertEquals(setOf(manga.id, novel.id, adult.id), titles(false))
+		assertEquals(setOf(manga.id, novel.id, adult.id), top(false))
+		assertEquals(setOf(manga.id, novel.id), titles(true))
+		assertEquals(setOf(manga.id, novel.id), top(true))
+		assertEquals(setOf(manga.title, novel.title), hints(true))
+		assertFalse(restricted.title in hints(false))
+		assertTrue(novel.authors.single() in authors(false))
+		assertFalse(restricted.authors.single() in authors(false))
+		assertFalse(adult.authors.single() in authors(true))
+		assertFalse(restrictedTag())
+
+		PrivateFavouritesIsolation.setDisabled(db, true)
+		assertTrue(restricted.id in titles(false))
+		assertTrue(restricted.id in top(false))
+		assertTrue(restricted.title in hints(false))
+		assertTrue(restricted.authors.single() in authors(false))
+		assertTrue(restrictedTag())
+		PrivateFavouritesIsolation.setDisabled(db, false)
+		assertFalse(restricted.id in titles(false))
+		assertFalse(restricted.title in hints(false))
+		favourite(restricted, FavouriteSpace.NORMAL)
+		assertTrue("Independent Normal ownership keeps the title reachable", restricted.id in titles(false))
+	}
+
+	@Test fun globalSuggestionsRejectPrivatePhysicalDownloads(): Unit = runBlocking {
+		val normal = download(remote(830_111L, "Normal physical suggestion"), FavouriteSpace.NORMAL)
+		val restricted = download(remote(830_112L, "Private physical suggestion"), FavouriteSpace.PRIVATE)
+		for (item in listOf(normal.manga, restricted.manga)) {
+			db.getSuggestionDao().upsert(SuggestionEntity(item.id, 1f))
+		}
+		val ids = suggestionRepository.getGlobalMangaSuggestion("", 30, false).map { it.id }.toSet()
+		assertTrue(normal.manga.id in ids)
+		assertFalse(restricted.manga.id in ids)
 	}
 
 	private suspend fun newSearchViewModel(novelScope: Boolean = false): SearchViewModel = withContext(Dispatchers.Main) {
