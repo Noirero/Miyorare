@@ -14,6 +14,7 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import androidx.preference.PreferenceManager
+import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -2144,6 +2145,145 @@ class PrivateLocalSearchRuntimeTest {
 		} finally {
 			withContext(Dispatchers.Main) { active.setSearchActive(false) }
 			active.viewModelScope.coroutineContext[Job]?.cancelAndJoin()
+		}
+	}
+
+	// Reproduction probe: a late exact hit changes source rank above an already viewed
+	// row. Measure the bound viewport, not just the list's logical order.
+	@Test fun progressiveSourceRankingPreservesViewedLogicalRow(): Unit = runBlocking {
+		val manager = lnManager.get()
+		val fastIds = (1..4).map { query + "scrollfast" + it }
+		val slowId = query + "scrollslow"
+		val pluginIds = fastIds + slowId
+		val previousMode = searchPrefs.globalMode
+		val previousPinned = settings.isSearchPinnedOnly
+		val previousHasResults = searchPrefs.globalHasResultsOnly
+		val previousHideLibrary = searchPrefs.globalHideLibrary
+		var restorePrevious: org.koitharu.kotatsu.core.ui.util.ReversibleHandle? = null
+		var restoreFixture: org.koitharu.kotatsu.core.ui.util.ReversibleHandle? = null
+		fun plugin(id: String, slow: Boolean) = """
+			let calls = 0;
+			const gates = [];
+			exports.default = {
+				id: "$id", name: "$id", site: "https://example.invalid", lang: "en", version: "1",
+				searchNovels: async function(q, page) {
+					if (q === "ugs-scroll-probe") return calls;
+					if (q === "ugs-scroll-release") {
+						while (gates.length) gates.pop()();
+						return calls;
+					}
+					calls++;
+					${if (slow) "await new Promise(resolve => gates.push(resolve));" else ""}
+					return [{name: ${if (slow) "q" else "q + ' other title'"}, path: "/result", cover: ""}];
+				}
+			};
+		""".trimIndent()
+		suspend fun calls(id: String): Int =
+			(jsHost.call(id, "searchNovels", listOf("ugs-scroll-probe", 1)) as Number).toInt()
+		try {
+			for (id in pluginIds) manager.install(id, plugin(id, id == slowId))
+			val fixture = pluginIds.map { requireNotNull(manager.getById(it)) }
+			val fastNames = fixture.dropLast(1).mapTo(HashSet()) { it.name }
+			val slowName = fixture.last().name
+			sources.ensureExternalSourcesReady()
+			restorePrevious = sources.setIsPinned(sources.getPinnedSources(), false)
+			restoreFixture = sources.setIsPinned(fixture, true)
+			settings.isSearchLocalOnly = false
+			settings.isSearchPinnedOnly = true
+			searchPrefs.globalMode = SearchSourceMode.PINNED_ONLY
+			searchPrefs.globalHasResultsOnly = true
+			searchPrefs.globalHideLibrary = false
+			searchPrefs.globalFlatView = false
+			val intent = Intent(context, SearchActivity::class.java)
+				.putExtra(AppRouter.KEY_QUERY, query)
+				.putExtra(AppRouter.KEY_KIND, SearchKind.SIMPLE)
+				.putExtra(AppRouter.KEY_CATALOG_NOVEL_SCOPE, true)
+			ActivityScenario.launch<SearchActivity>(intent).use { scenario ->
+				lateinit var vm: SearchViewModel
+				scenario.onActivity { vm = ViewModelProvider(it)[SearchViewModel::class.java] }
+				withTimeout(20_000) {
+					vm.renderSnapshots.first { snapshot ->
+						val groups = snapshot.items.filterIsInstance<SearchResultsListModel>()
+						vm.renderEpochFor(snapshot.items) == snapshot.epoch &&
+							groups.count { it.source.name in fastNames && !it.isLoading && it.list.isNotEmpty() } == fastNames.size &&
+							groups.any { it.source.name == slowName && it.isLoading }
+					}
+					while (calls(slowId) == 0) delay(20)
+				}
+				data class Anchor(val source: String, val position: Int, val offset: Int)
+				var target: String? = null
+				var positioned = false
+				val before = withTimeout(20_000) {
+					var anchor: Anchor? = null
+					while (anchor == null) {
+						scenario.onActivity { activity ->
+							val recycler = activity.findViewById<RecyclerView>(R.id.recyclerView)
+							val adapter = recycler.adapter as SearchAdapter
+							val lm = recycler.layoutManager as LinearLayoutManager
+							if (!recycler.isShown || recycler.hasPendingAdapterUpdates() ||
+								vm.renderEpochFor(adapter.items) == null) return@onActivity
+							val fastRows = adapter.items.filterIsInstance<SearchResultsListModel>()
+								.filter { it.source.name in fastNames && !it.isLoading && it.list.isNotEmpty() }
+							if (fastRows.size != fastNames.size) return@onActivity
+							val name = target ?: fastRows[1].source.name.also { target = it }
+							val pos = adapter.items.indexOfFirst { it is SearchResultsListModel && it.source.name == name }
+							if (!positioned) {
+								assertTrue("The fixture needs an initially lower-ranked slow source",
+									adapter.items.indexOfFirst { it is SearchResultsListModel && it.source.name == slowName } > pos)
+								lm.scrollToPositionWithOffset(pos, 0)
+								positioned = true
+								return@onActivity
+							}
+							val row = lm.findViewByPosition(pos) ?: return@onActivity
+							if (lm.findFirstVisibleItemPosition() == pos) {
+								anchor = Anchor(name, pos, lm.getDecoratedTop(row) - recycler.paddingTop)
+							}
+						}
+						if (anchor == null) delay(20)
+					}
+					checkNotNull(anchor)
+				}
+				jsHost.call(slowId, "searchNovels", listOf("ugs-scroll-release", 1))
+				val after = withTimeout(20_000) {
+					var observed: Anchor? = null
+					while (observed == null) {
+						scenario.onActivity { activity ->
+							val recycler = activity.findViewById<RecyclerView>(R.id.recyclerView)
+							val adapter = recycler.adapter as SearchAdapter
+							val lm = recycler.layoutManager as LinearLayoutManager
+							if (!recycler.isShown || recycler.hasPendingAdapterUpdates() || recycler.isAnimating ||
+								vm.renderEpochFor(adapter.items) == null ||
+								vm.searchProgress.value != GlobalSearchProgress(5, 5)) return@onActivity
+							val pos = adapter.items.indexOfFirst { it is SearchResultsListModel && it.source.name == before.source }
+							val slowPos = adapter.items.indexOfFirst {
+								it is SearchResultsListModel && it.source.name == slowName && !it.isLoading && it.list.isNotEmpty()
+							}
+							if (slowPos < 0 || adapter.items.any { it is LoadingFooter || (it is SearchResultsListModel && it.isLoading) }) return@onActivity
+							assertTrue("Late result must move above the viewed group", slowPos < pos && pos > before.position)
+							val first = lm.findFirstVisibleItemPosition()
+							val row = lm.findViewByPosition(first) ?: return@onActivity
+							val group = adapter.items.getOrNull(first) as? SearchResultsListModel ?: return@onActivity
+							observed = Anchor(group.source.name, first, lm.getDecoratedTop(row) - recycler.paddingTop)
+						}
+						if (observed == null) delay(20)
+					}
+					checkNotNull(observed)
+				}
+				Log.i("PrivateLocalSearch", "progressive viewport: before=$before after=$after")
+				assertEquals("Viewed logical source must remain anchored", before.source, after.source)
+				assertTrue("Viewed row offset must remain stable", kotlin.math.abs(before.offset - after.offset) <= 2)
+				for (id in pluginIds) assertEquals("One request per fixture source", 1, calls(id))
+			}
+		} finally {
+			if (manager.isInstalled(slowId)) jsHost.call(slowId, "searchNovels", listOf("ugs-scroll-release", 1))
+			settings.isSearchLocalOnly = true
+			settings.isSearchPinnedOnly = previousPinned
+			searchPrefs.globalMode = previousMode
+			searchPrefs.globalHasResultsOnly = previousHasResults
+			searchPrefs.globalHideLibrary = previousHideLibrary
+			restoreFixture?.reverse()
+			restorePrevious?.reverse()
+			for (id in pluginIds) if (manager.isInstalled(id)) manager.uninstall(id)
 		}
 	}
 

@@ -5,6 +5,18 @@ import android.app.Instrumentation
 import android.content.Intent
 import android.os.Looper
 import android.widget.LinearLayout
+import android.os.SystemClock
+import android.view.View
+import android.view.ViewGroup
+import android.view.inputmethod.EditorInfo
+import android.view.inspector.WindowInspector
+import androidx.test.filters.SdkSuppress
+import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
+import androidx.test.runner.lifecycle.Stage
+import com.google.android.material.search.SearchView
+import com.google.android.material.textfield.TextInputEditText
+import org.koitharu.kotatsu.core.nav.AppRouter
+import org.koitharu.kotatsu.search.ui.multi.SearchActivity
 import androidx.appcompat.widget.AppCompatEditText
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
@@ -231,6 +243,95 @@ class DiscoverySearchBarOwnershipRuntimeTest {
 				val explore = activity.supportFragmentManager.findFragmentByTag(ExploreFragment::class.java.name) as ExploreFragment
 				explore.toggleSourceSearch()
 				assertEquals("", sourceSearchInput(activity).text.toString())
+			}
+		}
+	}
+
+	// Reproduction probe: the results activity replaces its immutable query session.
+	// The original global input must reflect the latest explicit query on return.
+	@SdkSuppress(minSdkVersion = 29)
+	@Test fun globalSearchKeywordFollowsReplacementSessionUntilInputCloses() {
+		val instrumentation = InstrumentationRegistry.getInstrumentation()
+		val monitor = ActivityLifecycleMonitorRegistry.getInstance()
+		val firstQuery = "ugs input first"
+		val secondQuery = "ugs input replacement"
+		settings.isSearchLocalOnly = true
+		settings.isIncognitoModeEnabled = true
+
+		fun <T : Any> awaitMain(description: String, probe: () -> T?): T {
+			val deadline = SystemClock.uptimeMillis() + 15_000L
+			do {
+				val result = AtomicReference<T?>()
+				instrumentation.runOnMainSync { result.set(probe()) }
+				result.get()?.let { return it }
+				SystemClock.sleep(25L)
+			} while (SystemClock.uptimeMillis() < deadline)
+			error("Timed out waiting for $description")
+		}
+		fun findInput(view: View): TextInputEditText? {
+			if (view is TextInputEditText && view.isShown) return view
+			if (view is ViewGroup) for (i in 0 until view.childCount) {
+				findInput(view.getChildAt(i))?.let { return it }
+			}
+			return null
+		}
+		fun resultActivity(query: String): SearchActivity? =
+			monitor.getActivitiesInStage(Stage.RESUMED).filterIsInstance<SearchActivity>()
+				.singleOrNull { it.intent.getStringExtra(AppRouter.KEY_QUERY) == query }
+
+		ActivityScenario.launch<MainActivity>(Intent(app, MainActivity::class.java)).use { scenario ->
+			lateinit var main: MainActivity
+			scenario.onActivity {
+				main = it
+				it.bottomNav!!.selectedItemId = R.id.nav_explore
+			}
+			instrumentation.waitForIdleSync()
+			scenario.onActivity { it.viewBinding.searchBar.performClick() }
+			try {
+				awaitMain("global input shown") {
+					main.takeIf { it.viewBinding.searchView.currentTransitionState == SearchView.TransitionState.SHOWN }
+				}
+				instrumentation.runOnMainSync {
+					main.viewBinding.searchView.setText(firstQuery)
+					main.viewBinding.searchView.editText.onEditorAction(EditorInfo.IME_ACTION_SEARCH)
+				}
+				val initial = awaitMain("first results") { resultActivity(firstQuery) }
+				instrumentation.runOnMainSync { initial.findViewById<View>(R.id.toolbar).performClick() }
+				val editor = awaitMain("results query dialog") {
+					WindowInspector.getGlobalWindowViews().mapNotNull { findInput(it) }
+						.singleOrNull { it.text?.toString() == firstQuery }
+				}
+				instrumentation.runOnMainSync {
+					editor.setText(secondQuery)
+					editor.onEditorAction(EditorInfo.IME_ACTION_SEARCH)
+				}
+				val replacement = awaitMain("replacement results") { resultActivity(secondQuery) }
+				instrumentation.runOnMainSync { replacement.finish() }
+				awaitMain("original input resumed") { main.takeIf { it in monitor.getActivitiesInStage(Stage.RESUMED) } }
+				instrumentation.runOnMainSync {
+					assertTrue(main.viewBinding.searchView.isShowing)
+					assertEquals("Returning from results must keep the current session keyword",
+						secondQuery, main.viewBinding.searchView.editText.text.toString())
+					main.viewBinding.searchView.hide()
+				}
+				awaitMain("global input closed") {
+					main.takeIf { it.viewBinding.searchView.currentTransitionState == SearchView.TransitionState.HIDDEN }
+				}
+				instrumentation.runOnMainSync { main.viewBinding.searchBar.performClick() }
+				awaitMain("global input reopened") {
+					main.takeIf { it.viewBinding.searchView.currentTransitionState == SearchView.TransitionState.SHOWN }
+				}
+				instrumentation.runOnMainSync {
+					assertEquals("", main.viewBinding.searchView.editText.text.toString())
+				}
+			} finally {
+				instrumentation.runOnMainSync {
+					for (stage in listOf(Stage.RESUMED, Stage.PAUSED, Stage.STOPPED)) {
+						monitor.getActivitiesInStage(stage).filterIsInstance<SearchActivity>()
+							.filter { it.intent.getStringExtra(AppRouter.KEY_QUERY) in setOf(firstQuery, secondQuery) }
+							.forEach { it.finish() }
+					}
+				}
 			}
 		}
 	}
