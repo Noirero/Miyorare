@@ -91,6 +91,7 @@ import org.koitharu.kotatsu.parsers.model.ContentRating
 import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.parsers.model.MangaListFilter
 import org.koitharu.kotatsu.parsers.model.SortOrder
+import org.koitharu.kotatsu.parsers.util.toTitleCase
 import org.koitharu.kotatsu.search.domain.SearchExecutionOwner
 import org.koitharu.kotatsu.search.domain.MangaSearchRepository
 import org.koitharu.kotatsu.suggestions.data.SuggestionEntity
@@ -2118,24 +2119,41 @@ class PrivateLocalSearchRuntimeTest {
 		assertTrue(replacement.file.canRead())
 		assertNotEquals(original.file.canonicalPath, replacement.file.canonicalPath)
 
-		suspend fun assertAdmission(expected: Boolean) {
-			assertEquals(expected, suggestionRepository.getGlobalMangaSuggestion("", 30, false).any { it.id == metadata.id })
-			assertEquals(expected, suggestionRepository.getGlobalMangaSuggestion(query, 30, false).any { it.id == metadata.id })
-			assertEquals(expected, metadata.title in suggestionRepository.getGlobalHintSuggestion(query, 30, false))
-			assertEquals(expected, metadata.authors.single() in suggestionRepository.getGlobalAuthorsSuggestion(query, 30, false))
-			assertEquals(expected, suggestionRepository.getGlobalTagsSuggestion(query, 30, false).any { it.title == metadata.tags.single().title })
+		val expectedTag = metadata.tags.single()
+		suspend fun assertAdmission(stage: String, expected: Boolean) {
+			assertEquals("$stage: recommendation", expected, suggestionRepository.getGlobalMangaSuggestion("", 30, false).any { it.id == metadata.id })
+			assertEquals("$stage: title", expected, suggestionRepository.getGlobalMangaSuggestion(query, 30, false).any { it.id == metadata.id })
+			assertEquals("$stage: hint", expected, metadata.title in suggestionRepository.getGlobalHintSuggestion(query, 30, false))
+			assertEquals("$stage: author", expected, metadata.authors.single() in suggestionRepository.getGlobalAuthorsSuggestion(query, 30, false))
+			// Keep the raw tag owner present even when physical authorization rejects it.
+			assertTrue("$stage: raw tag owner must remain a candidate",
+				db.getMangaDao().findGlobalSuggestionTags("%$query%", false).any {
+					it.ownerId == metadata.id && it.tag.key == expectedTag.key
+				})
+			// EntityMapping.toMangaTag normalizes display titles with toTitleCase.
+			// A raw case-sensitive label is not the identity of a returned tag.
+			val matchingTags = suggestionRepository.getGlobalTagsSuggestion(query, 30, false).filter {
+				it.key == expectedTag.key || it.title.equals(expectedTag.title, ignoreCase = true)
+			}
+			assertEquals("$stage: tag admission", expected, matchingTags.isNotEmpty())
+			if (expected) {
+				val tag = matchingTags.single()
+				assertEquals(expectedTag.key, tag.key)
+				assertEquals(expectedTag.source, tag.source)
+				assertEquals(expectedTag.title.toTitleCase(), tag.title)
+			}
 		}
 
-		assertAdmission(true)
+		assertAdmission("original path", true)
 		try {
 			// Model an indexed replacement with the same logical ID but a different readable file.
 			// The newly indexed path must not authorize metadata for the old physical copy.
 			dao.upsert(LocalMangaIndexEntity(metadata.id, replacement.file.canonicalPath))
-			assertAdmission(false)
+			assertAdmission("replacement path", false)
 		} finally {
 			dao.upsert(LocalMangaIndexEntity(metadata.id, previousPath))
 		}
-		assertAdmission(true)
+		assertAdmission("restored path", true)
 	}
 
 	@Test fun globalSearchResultReturnsOnlyExplicitSessionKeyword() {
