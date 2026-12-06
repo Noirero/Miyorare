@@ -157,7 +157,8 @@ class DiscoverySearchBarOwnershipRuntimeTest {
 			scenario.onActivity { it.bottomNav!!.selectedItemId = R.id.nav_history }
 			instrumentation.waitForIdleSync()
 			scenario.onActivity { activity ->
-				assertEquals(activity.getString(R.string.search), activity.viewBinding.searchBar.hint.toString())
+				// History retains its content-scoped inline hint; only global search is neutral.
+				assertEquals(activity.getString(R.string.search_manga), activity.viewBinding.searchBar.hint.toString())
 				activity.viewBinding.searchBar.performClick()
 				assertFalse(activity.viewBinding.searchView.isShowing)
 				assertEquals(activity.getString(R.string.close), activity.viewBinding.buttonSettings.contentDescription)
