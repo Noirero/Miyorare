@@ -101,6 +101,12 @@ import org.koitharu.kotatsu.search.ui.multi.SearchActivity
 import org.koitharu.kotatsu.search.ui.multi.SearchResultsListModel
 import org.koitharu.kotatsu.search.ui.multi.SearchViewModel
 import org.koitharu.kotatsu.search.ui.multi.adapter.SearchAdapter
+import org.koitharu.kotatsu.backup.local.data.model.MangaBackup
+import org.koitharu.kotatsu.sync.data.SyncSettings
+import org.koitharu.kotatsu.sync.data.model.SyncContent
+import org.koitharu.kotatsu.sync.data.model.SyncFavourite
+import org.koitharu.kotatsu.sync.data.model.SyncSnapshot
+import org.koitharu.kotatsu.sync.domain.GoogleDriveSyncRepository
 import org.koitharu.kotatsu.tsuki.TsukiPluginManager
 import org.koitharu.kotatsu.tsuki.model.TsukiPluginProvider
 import org.koitharu.kotatsu.tsuki.model.TsukiSourceIdentity
@@ -145,6 +151,10 @@ class PrivateLocalSearchRuntimeTest {
 	@Inject lateinit var alternatives: AlternativesUseCase
 	@Inject lateinit var migrationBridge: MigrationGlobalSearchBridge
 	@Inject lateinit var smartLocal: SmartLocalLibrary
+	@Inject lateinit var nativeBackup: Provider<org.koitharu.kotatsu.backup.local.data.LocalBackupRepository>
+	@Inject lateinit var privateBackupSecurity: Provider<org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSecurityStore>
+	@Inject lateinit var driveSync: Provider<GoogleDriveSyncRepository>
+	@Inject lateinit var driveSyncSettings: Provider<SyncSettings>
 
 	private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
 	private val prefs get() = PreferenceManager.getDefaultSharedPreferences(context)
@@ -700,6 +710,132 @@ class PrivateLocalSearchRuntimeTest {
 		assertEquals(FavouriteSpace.PRIVATE.dbValue, db.getHistoryDao().find(item.id)?.space)
 		history.addOrUpdate(item, chapter, 2, 0, 0.75f, true, FavouriteSpace.PRIVATE)
 		assertEquals(changed, PrivateFavouritesIsolation.searchRevision.value)
+	}
+
+	@Test fun nativeRestoreRetiresCapturedHistoryPublication(): Unit = runBlocking {
+		val restricted = remote(860_001L, "Restore restricted")
+		val control = remote(860_002L, "Restore control")
+		val repository = nativeBackup.get()
+		val security = privateBackupSecurity.get()
+		val previousBackup = security.includePrivateInBackup
+		val previousProgress = settings.progressIndicatorMode
+		try {
+			settings.progressIndicatorMode = ProgressIndicatorMode.PERCENT_READ
+			favourite(restricted, FavouriteSpace.PRIVATE)
+			security.includePrivateInBackup = true
+			val bytes = java.io.ByteArrayOutputStream()
+			java.util.zip.ZipOutputStream(bytes).use { repository.createBackup(it, progress = null) }
+			val privateDao = db.getPrivateFavouritesDao()
+			privateDao.delete(restricted.id)
+			assertFalse(privateDao.isPrivateOnly(restricted.id))
+			for (item in listOf(restricted, control)) {
+				data.storeManga(item, replaceExisting = true)
+				db.getHistoryDao().upsert(HistoryEntity(
+					mangaId = item.id, createdAt = 1L, updatedAt = 1L,
+					chapterId = item.chapters.orEmpty().single().id, page = 1, scroll = 0f,
+					percent = 0.5f, deletedAt = 0L, chaptersCount = 1,
+					space = FavouriteSpace.NORMAL.dbValue,
+				))
+			}
+			assertEquals(setOf(restricted.id, control.id), history.search(query, SearchKind.SIMPLE, Int.MAX_VALUE).map { it.id }.toSet())
+			assertOwningMutationRetiresPublication("Native restore", restricted.id, control.id,
+				{ it.titleResId == R.string.history }) {
+				val restored = java.util.zip.ZipInputStream(bytes.toByteArray().inputStream()).use {
+					repository.restoreBackup(it, emptySet(), null, restorePrivateFavourites = true)
+				}
+				assertTrue("Native restore failed: ${restored.failures}", restored.isAllSuccess)
+				assertTrue("Restore must commit Private-only membership", privateDao.isPrivateOnly(restricted.id))
+				assertEquals(setOf(control.id), history.search(query, SearchKind.SIMPLE, Int.MAX_VALUE).map { it.id }.toSet())
+			}
+		} finally {
+			security.includePrivateInBackup = previousBackup
+			settings.progressIndicatorMode = previousProgress
+		}
+	}
+
+	@Test fun driveSyncRetiresCapturedLocalPublication(): Unit = runBlocking {
+		val shared = remote(820_121L, "Drive membership")
+		val control = remote(820_122L, "Drive control")
+		favourite(shared, FavouriteSpace.NORMAL)
+		favourite(shared, FavouriteSpace.PRIVATE)
+		favourite(control, FavouriteSpace.NORMAL)
+		val restricted = download(shared, FavouriteSpace.NORMAL)
+		val allowed = download(control, FavouriteSpace.NORMAL)
+		val membership = db.getFavouritesDao().findAllForSync().single { it.mangaId == shared.id }
+		val sync = driveSync.get()
+		val syncSettings = driveSyncSettings.get()
+		val previousDeletionSetting = syncSettings.isDeletionSyncDisabled
+		try {
+			syncSettings.isDeletionSyncDisabled = false
+			val snapshot = SyncSnapshot(
+				categorySets = sync.localCategorySets(),
+				categories = sync.localCategories(),
+				favourites = listOf(SyncFavourite(
+					membership.copy(deletedAt = membership.createdAt + 1),
+					MangaBackup(id = shared.id, title = shared.title, url = shared.url,
+						publicUrl = shared.publicUrl, coverUrl = shared.coverUrl.orEmpty(), source = shared.source.name),
+				)),
+			)
+			assertFalse(db.getPrivateFavouritesDao().isPrivateOnly(shared.id))
+			assertEquals(setOf(restricted.manga.id, allowed.manga.id), local.revalidateNormalSearchTargets(listOf(restricted, allowed)).map { it.manga.id }.toSet())
+			assertOwningMutationRetiresPublication("Drive sync", restricted.manga.id, allowed.manga.id,
+				{ it.source == LocalMangaSource }) {
+				sync.applyToDatabase(snapshot, false, setOf(SyncContent.FAVOURITES))
+				assertTrue("Sync must commit Private-only membership", db.getPrivateFavouritesDao().isPrivateOnly(shared.id))
+				assertTrue("Visibility change must not delete the archive", restricted.file.exists())
+				assertEquals(setOf(allowed.manga.id), local.revalidateNormalSearchTargets(listOf(restricted, allowed)).map { it.manga.id }.toSet())
+			}
+		} finally {
+			syncSettings.isDeletionSyncDisabled = previousDeletionSetting
+		}
+	}
+
+	// Compose with the existing real-Activity pre-draw and metadata tests. Exercise the actual
+	// owning write and the same SearchViewModel guards without another graphics-heavy fixture.
+	private suspend fun assertOwningMutationRetiresPublication(
+		label: String,
+		restrictedId: Long,
+		controlId: Long,
+		matchesGroup: (SearchResultsListModel) -> Boolean,
+		mutate: suspend () -> Unit,
+	) {
+		val vm = newSearchViewModel()
+		try {
+			fun rows(snapshot: SearchViewModel.RenderSnapshot) = snapshot.items
+				.filterIsInstance<SearchResultsListModel>().filter(matchesGroup).flatMap { it.list }
+			suspend fun current(expected: Set<Long>) = withTimeout(20_000) {
+				vm.renderSnapshots.first { rows(it).map { row -> row.id }.toSet() == expected && vm.renderEpochFor(it.items) == it.epoch }
+			}
+			val both = setOf(restrictedId, controlId)
+			val captured = current(both)
+			val retained = rows(captured)
+			val authorized = vm.authorizeActionItems(retained)
+			assertEquals(both, authorized.map { it.id }.toSet())
+			var initialDispatch = false
+			withContext(Dispatchers.Main) { vm.dispatchCurrentItems(authorized) { initialDispatch = true } }
+			assertTrue("Initial captured rows must be dispatchable", initialDispatch)
+			val before = PrivateFavouritesIsolation.searchRevision.value
+			assertTrue(vm.isRenderEpochCurrent(captured.epoch))
+			assertTrue(PrivateFavouritesIsolation.publishIfCurrent(before) {})
+			mutate()
+			val after = PrivateFavouritesIsolation.searchRevision.value
+			val oldRender = vm.isRenderEpochCurrent(captured.epoch)
+			val relabeled = vm.renderEpochFor(captured.items) != null
+			val oldPublication = PrivateFavouritesIsolation.publishIfCurrent(before) {}
+			var dispatched = false
+			// Use the previously authorized rows to exercise the pre-authorized-action race.
+			withContext(Dispatchers.Main) { vm.dispatchCurrentItems(authorized) { dispatched = true } }
+			val staleActions = vm.authorizeActionItems(retained)
+			val diagnostic = "$label: before=$before after=$after oldRender=$oldRender relabeled=$relabeled oldPublication=$oldPublication dispatched=$dispatched staleActions=${staleActions.size}"
+			Log.i("PrivateLocalSearch", diagnostic)
+			assertTrue(diagnostic, after.generation > before.generation && after.mutations == 0 &&
+				!oldRender && !relabeled && !oldPublication && !dispatched && staleActions.isEmpty())
+			val fresh = rows(current(setOf(controlId)))
+			assertEquals(setOf(controlId), vm.authorizeActionItems(fresh).map { it.id }.toSet())
+		} finally {
+			withContext(Dispatchers.Main) { vm.setSearchActive(false) }
+			vm.viewModelScope.coroutineContext[Job]?.cancelAndJoin()
+		}
 	}
 
 	@Test fun historyOnlySpaceChangeRetiresVisibleNormalSearch(): Unit = runBlocking {
