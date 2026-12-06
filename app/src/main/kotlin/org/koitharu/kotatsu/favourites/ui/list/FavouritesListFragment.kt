@@ -487,6 +487,7 @@ class FavouritesListFragment : MangaListFragment() {
 			onTipClose = { viewModel.dismissScalingTip() },
 			gridVisualScaleProvider = { viewModel.gridScale.value },
 			normalFavouritesCardBorder = viewModel.favouriteSpace == FavouriteSpace.NORMAL,
+			favouritesSpace = viewModel.favouriteSpace,
 		).apply {
 			addDelegate(
 				ListItemType.LIBRARY_GROUP,

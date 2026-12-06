@@ -61,6 +61,9 @@ class MiyorareFavouritesHeaderLayout @JvmOverloads constructor(
 	private var originalAppBarBackground: Drawable? = null
 	private var originalSearchBackgroundTint: ColorStateList? = null
 	private var originalSearchForeground: Drawable? = null
+	private var originalSearchHintColors: ColorStateList? = null
+	private var originalSearchTextColors: ColorStateList? = null
+	private var originalSearchIcon: Drawable? = null
 	private var originalSearchElevation: Float? = null
 	private var originalSearchGeometry: SearchBarGeometry? = null
 	private var originalSearchRowGeometry: SearchRowGeometry? = null
@@ -219,6 +222,14 @@ class MiyorareFavouritesHeaderLayout @JvmOverloads constructor(
 		}
 
 		applyGlobalAppBarChrome(palette, privateFavourites, sharedNormalBackdrop)
+		if (privateFavourites) findViewById<android.widget.EditText>(R.id.private_search)?.apply {
+			val fill = palette.favouritesControlFill()
+			val foreground = favouritesControlForeground(fill)
+			backgroundTintList = ColorStateList.valueOf(fill)
+			setHintTextColor(foreground)
+			setTextColor(foreground)
+			compoundDrawableTintList = ColorStateList.valueOf(foreground)
+		}
 
 		val showToolbarHeading = usesLandscapeToolbarHeading()
 		val inlineTitle = findViewById<android.widget.TextView>(R.id.text_favourites_title)
@@ -664,6 +675,9 @@ class MiyorareFavouritesHeaderLayout @JvmOverloads constructor(
 			originalAppBarBackground = appBar.background
 			originalSearchBackgroundTint = searchBar?.backgroundTintList
 			originalSearchForeground = searchBar?.foreground
+			originalSearchHintColors = searchBar?.textView?.hintTextColors
+			originalSearchTextColors = searchBar?.textView?.textColors
+			originalSearchIcon = searchBar?.navigationIcon
 			originalSearchElevation = searchBar?.elevation
 			originalSearchGeometry = searchBar?.let {
 				SearchBarGeometry(
@@ -721,13 +735,18 @@ class MiyorareFavouritesHeaderLayout @JvmOverloads constructor(
 			)
 		}
 		appBar.elevation = 0f
-		if (privateFavourites) {
-			// Private keeps its exact pre-reskin chrome.
-			searchBar?.backgroundTintList = ColorStateList.valueOf(
-				ColorUtils.blendARGB(palette.surfaceContainerHigh, palette.primary, 0.12f),
-			)
-			return
+		searchBar?.apply {
+			val fill = palette.favouritesControlFill()
+			val foreground = favouritesControlForeground(fill)
+			backgroundTintList = ColorStateList.valueOf(fill)
+			textView.setHintTextColor(foreground)
+			textView.setTextColor(foreground)
+			originalSearchIcon?.constantState?.newDrawable(resources)?.mutate()?.let { icon ->
+				navigationIcon = icon
+				navigationIcon?.setTint(foreground)
+			}
 		}
+		if (privateFavourites) return
 
 		val density = resources.displayMetrics.density
 		fun dp(value: Float) = (value * density).roundToInt()
@@ -771,7 +790,6 @@ class MiyorareFavouritesHeaderLayout @JvmOverloads constructor(
 				layoutParams = layoutParams.apply { height = visualHeight }
 			}
 			minimumHeight = visualHeight
-			backgroundTintList = ColorStateList.valueOf(headerGlassFill)
 			foreground = createNormalGlassOutline(
 				glass = glass,
 				radius = dp(MiyorareFavouritesVisualSpec.SEARCH_RADIUS_DP).toFloat(),
@@ -811,6 +829,9 @@ class MiyorareFavouritesHeaderLayout @JvmOverloads constructor(
 		decoratedSearchBar?.apply {
 			backgroundTintList = originalSearchBackgroundTint
 			foreground = originalSearchForeground
+			originalSearchHintColors?.let { textView.setHintTextColor(it) }
+			originalSearchTextColors?.let { textView.setTextColor(it) }
+			navigationIcon = originalSearchIcon
 			originalSearchElevation?.let { elevation = it }
 			originalSearchGeometry?.let { geometry ->
 				layoutParams = layoutParams.apply {
@@ -869,6 +890,9 @@ class MiyorareFavouritesHeaderLayout @JvmOverloads constructor(
 		originalAppBarBackground = null
 		originalSearchBackgroundTint = null
 		originalSearchForeground = null
+		originalSearchHintColors = null
+		originalSearchTextColors = null
+		originalSearchIcon = null
 		originalSearchElevation = null
 		originalSearchGeometry = null
 		originalSearchRowGeometry = null

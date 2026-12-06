@@ -49,6 +49,9 @@ import org.koitharu.kotatsu.core.prefs.VisualEffectPreferences
 import org.koitharu.kotatsu.core.ui.BaseFragment
 import org.koitharu.kotatsu.core.ui.MiyorareVisualTokens
 import org.koitharu.kotatsu.core.ui.miyorareViewPalette
+import org.koitharu.kotatsu.core.ui.miyorareViewPaletteFromPreferences
+import org.koitharu.kotatsu.core.ui.favouritesControlFill
+import org.koitharu.kotatsu.core.ui.favouritesControlForeground
 import org.koitharu.kotatsu.core.ui.util.ActionModeListener
 import org.koitharu.kotatsu.core.ui.util.RecyclerViewOwner
 import org.koitharu.kotatsu.core.ui.util.ReversibleActionObserver
@@ -1003,6 +1006,14 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 			setPadding((20f * density).toInt(), 0, (20f * density).toInt(), 0)
 			setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.ic_search, 0, 0, 0)
 			compoundDrawablePadding = resources.getDimensionPixelOffset(R.dimen.margin_small)
+			context.miyorareViewPaletteFromPreferences(viewModel.favouriteSpace == FavouriteSpace.PRIVATE)?.let { palette ->
+				val fill = palette.favouritesControlFill()
+				val foreground = favouritesControlForeground(fill)
+				backgroundTintList = ColorStateList.valueOf(fill)
+				setTextColor(foreground)
+				setHintTextColor(foreground)
+				compoundDrawableTintList = ColorStateList.valueOf(foreground)
+			}
 			isGone = true
 			setText(searchQuery.value)
 			doAfterTextChanged { searchQuery.value = it?.toString().orEmpty() }

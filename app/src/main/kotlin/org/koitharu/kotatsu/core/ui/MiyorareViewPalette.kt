@@ -3,6 +3,8 @@ package org.koitharu.kotatsu.core.ui
 import android.content.Context
 import android.content.res.Configuration
 import android.content.res.Resources
+import android.graphics.Color
+import androidx.core.graphics.ColorUtils
 import androidx.compose.ui.graphics.toArgb
 import androidx.preference.PreferenceManager
 import org.koitharu.kotatsu.core.nav.AppRouter
@@ -58,6 +60,23 @@ data class MiyorareViewPalette(
 	val customBackgroundRevision: Int = 0,
 	val customAccentIdentity: Int? = null,
 )
+
+internal fun MiyorareViewPalette.favouritesControlFill(): Int {
+	val opaque = ColorUtils.setAlphaComponent(ColorUtils.blendARGB(surfaceContainerHigh, primary, 0.12f), 255)
+	val glass = ColorUtils.setAlphaComponent(opaque, 246)
+	// If neither foreground works over the whole range of artwork, use the solid theme surface.
+	return if (
+		ColorUtils.calculateContrast(Color.WHITE, ColorUtils.compositeColors(glass, Color.WHITE)) >= 4.5 ||
+		ColorUtils.calculateContrast(Color.BLACK, ColorUtils.compositeColors(glass, Color.BLACK)) >= 4.5
+	) glass else opaque
+}
+
+internal fun favouritesControlForeground(fill: Int): Int =
+	if (ColorUtils.calculateContrast(Color.WHITE, ColorUtils.compositeColors(fill, Color.WHITE)) >= 4.5) {
+		Color.WHITE
+	} else {
+		Color.BLACK
+	}
 
 /**
  * Hilt-backed View entry point. FOLLOW_NORMAL stays on the exact Normal palette path. Explicit

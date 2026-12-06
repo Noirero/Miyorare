@@ -1,6 +1,19 @@
 package org.koitharu.kotatsu.favourites.ui.sets
 
+import android.content.res.ColorStateList
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
 import android.os.Bundle
+import android.view.Gravity
+import android.view.LayoutInflater
+import android.view.ViewGroup
+import android.widget.AbsListView
+import android.widget.BaseAdapter
+import android.widget.CheckedTextView
+import android.widget.TextView
+import androidx.appcompat.widget.ListPopupWindow
+import androidx.core.graphics.ColorUtils
 import android.view.View
 import androidx.appcompat.widget.PopupMenu
 import androidx.compose.foundation.layout.Box
@@ -15,8 +28,13 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
 import androidx.fragment.app.FragmentManager
 import org.koitharu.kotatsu.R
+import org.koitharu.kotatsu.core.ui.MiyorareViewPalette
+import org.koitharu.kotatsu.core.ui.favouritesControlFill
+import org.koitharu.kotatsu.core.ui.favouritesControlForeground
+import org.koitharu.kotatsu.core.ui.miyorareViewPaletteFromPreferences
 import org.koitharu.kotatsu.favourites.data.*
 import org.koitharu.kotatsu.favourites.domain.FavouriteContentType
+import kotlin.math.roundToInt
 
 @Composable
 fun CategorySetSelector(
@@ -46,6 +64,13 @@ fun showCategorySetMenu(
 	space: FavouriteSpace, onSelect: (FavouriteCategorySetEntity) -> Unit,
 ) {
 	if (!anchor.isEnabled) return
+	val palette = anchor.context.miyorareViewPaletteFromPreferences(space == FavouriteSpace.PRIVATE)
+	if (palette != null) {
+		showModernCategorySetMenu(anchor, sets, activeId, palette, onSelect) { create ->
+			showCategorySets(manager, space, create)
+		}
+		return
+	}
 	PopupMenu(anchor.context, anchor).apply {
 		sets.forEachIndexed { index, set -> menu.add(0, index + 1, index, set.title).apply { isCheckable = true; isChecked = set.setId == activeId } }
 		menu.add(1, -1, sets.size, R.string.category_set_create)
@@ -57,6 +82,97 @@ fun showCategorySetMenu(
 		}
 		show()
 	}
+}
+
+private fun showModernCategorySetMenu(
+	anchor: View,
+	sets: List<FavouriteCategorySetEntity>,
+	activeId: Long?,
+	palette: MiyorareViewPalette,
+	onSelect: (FavouriteCategorySetEntity) -> Unit,
+	onManage: (Boolean) -> Unit,
+) {
+	val context = anchor.context
+	val inflater = LayoutInflater.from(context)
+	fun dp(value: Int) = (value * anchor.resources.displayMetrics.density).roundToInt()
+	val fill = palette.favouritesControlFill()
+	// Selected rows draw over the popup fill, so use an opaque tonal surface to avoid double blending.
+	val selectedFill = ColorUtils.setAlphaComponent(
+		ColorUtils.blendARGB(palette.surfaceContainerHigh, palette.primary, 0.30f), 255,
+	)
+	val divider = sets.size
+	val popup = ListPopupWindow(context).apply {
+		anchorView = anchor
+		isModal = true
+		setDropDownGravity(Gravity.START)
+		inputMethodMode = ListPopupWindow.INPUT_METHOD_NOT_NEEDED
+		setContentWidth(minOf(dp(280), anchor.rootView.width - dp(32)).coerceAtLeast(anchor.width))
+		setBackgroundDrawable(GradientDrawable().apply {
+			setColor(fill)
+			cornerRadius = dp(16).toFloat()
+			setStroke(dp(1), palette.outline)
+		})
+		setAdapter(object : BaseAdapter() {
+			override fun getCount() = sets.size + 3
+			override fun getItem(position: Int) = sets.getOrNull(position)
+			override fun getItemId(position: Int) = position.toLong()
+			override fun areAllItemsEnabled() = false
+			override fun isEnabled(position: Int) = position != divider
+			override fun getViewTypeCount() = 3
+			override fun getItemViewType(position: Int) = when {
+				position < divider -> 0
+				position == divider -> 1
+				else -> 2
+			}
+
+			override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+				if (position == divider) return (convertView ?: View(context)).apply {
+					layoutParams = AbsListView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1))
+					setBackgroundColor(palette.outline)
+					importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+				}
+				val set = getItem(position)
+				val active = set != null && set.setId == activeId
+				val rowFill = if (active) selectedFill else fill
+				val foreground = favouritesControlForeground(rowFill)
+				val layout = if (set != null) android.R.layout.simple_list_item_multiple_choice
+					else android.R.layout.simple_list_item_1
+				return ((convertView ?: inflater.inflate(layout, parent, false)) as TextView).apply {
+					minimumHeight = dp(48)
+					setPaddingRelative(dp(16), dp(8), dp(16), dp(8))
+					text = set?.title ?: context.getText(
+						if (position == divider + 1) R.string.category_set_create else R.string.category_set_manage,
+					)
+					setTextColor(foreground)
+					if (this is CheckedTextView) {
+						isChecked = active
+						checkMarkTintList = ColorStateList.valueOf(foreground)
+					}
+					background = RippleDrawable(
+						ColorStateList.valueOf(ColorUtils.setAlphaComponent(foreground, 36)),
+						GradientDrawable().apply {
+							setColor(if (active) selectedFill else Color.TRANSPARENT)
+							cornerRadius = dp(12).toFloat()
+						},
+						null,
+					)
+				}
+			}
+		})
+	}
+	popup.setOnItemClickListener { _, _, position, _ ->
+		popup.dismiss()
+		if (position < divider) onSelect(sets[position])
+		else if (position > divider) onManage(position == divider + 1)
+	}
+	val anchorListener = object : View.OnAttachStateChangeListener {
+		override fun onViewAttachedToWindow(view: View) = Unit
+		override fun onViewDetachedFromWindow(view: View) = popup.dismiss()
+	}
+	popup.setOnDismissListener { anchor.removeOnAttachStateChangeListener(anchorListener) }
+	anchor.addOnAttachStateChangeListener(anchorListener)
+	popup.show()
+	popup.listView?.divider = null
 }
 
 fun showCategorySets(

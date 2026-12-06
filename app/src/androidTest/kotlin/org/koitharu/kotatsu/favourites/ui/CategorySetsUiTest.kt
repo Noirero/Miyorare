@@ -1116,7 +1116,14 @@ class CategorySetsUiTest {
 					assertTrue(activity.findViewById<android.view.View>(R.id.button_category_set).performClick())
 				}
 				await { instrumentation.uiAutomation.rootInActiveWindow?.findAccessibilityNodeInfosByText(privateTitle)?.isNotEmpty() == true }
-				assertTrue(instrumentation.uiAutomation.rootInActiveWindow.findAccessibilityNodeInfosByText("NORMAL_ONLY").isEmpty())
+				val popupWindow = instrumentation.uiAutomation.rootInActiveWindow
+				assertTrue(popupWindow.findAccessibilityNodeInfosByText("NORMAL_ONLY").isEmpty())
+				val activeRow = popupWindow.findAccessibilityNodeInfosByText(privateTitle).first { it.text?.toString() == privateTitle }
+				assertTrue(activeRow.isCheckable)
+				assertTrue(activeRow.isChecked)
+				val manageTitle = context.getString(R.string.category_set_manage)
+				val manageRow = popupWindow.findAccessibilityNodeInfosByText(manageTitle).first { it.text?.toString() == manageTitle }
+				assertFalse(manageRow.isCheckable)
 				tapNativeMenu(privateTitle)
 				awaitChip(true)
 				// Reconstruct the preferences from persistent storage; a fresh process reads these same files.
