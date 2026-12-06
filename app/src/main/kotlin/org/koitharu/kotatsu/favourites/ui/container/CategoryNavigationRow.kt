@@ -14,8 +14,11 @@ import android.widget.TextView
 import androidx.core.view.AccessibilityDelegateCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.accessibility.AccessibilityNodeInfoCompat
+import androidx.preference.PreferenceManager
 import com.google.android.material.tabs.TabLayout
 import org.koitharu.kotatsu.R
+import org.koitharu.kotatsu.core.prefs.MiyorareAppearance
+import org.koitharu.kotatsu.core.prefs.MiyorareDesignStyle
 import kotlin.math.roundToInt
 
 /** Sizing and presentation only: the header remains the single visual owner of the navigation rail. */
@@ -29,6 +32,8 @@ class CategoryNavigationRow @JvmOverloads constructor(
 	private lateinit var tabs: TabLayout
 	private lateinit var stackIcon: Drawable
 	private lateinit var dropdownIcon: Drawable
+	private var compactModernSet = false
+	private var compactNormalSet = false
 	private var title = ""
 	private var collapsed = false
 	private var expandedPaddingStart = 0
@@ -42,6 +47,12 @@ class CategoryNavigationRow @JvmOverloads constructor(
 		chip = findViewById(R.id.button_category_set)
 		toggle = findViewById(R.id.button_category_set_collapse)
 		tabs = findViewById(R.id.tabs)
+		compactModernSet = PreferenceManager.getDefaultSharedPreferences(context)
+			.getString(MiyorareAppearance.KEY_DESIGN_STYLE, null) == MiyorareDesignStyle.MODERN.name
+		if (compactModernSet) {
+			val padding = (4 * resources.displayMetrics.density).roundToInt()
+			chip.setPaddingRelative(padding, chip.paddingTop, padding, chip.paddingBottom)
+		}
 		expandedPaddingStart = chip.paddingStart
 		expandedPaddingEnd = chip.paddingEnd
 		val size = (18 * resources.displayMetrics.density).toInt()
@@ -56,6 +67,22 @@ class CategoryNavigationRow @JvmOverloads constructor(
 			}
 		})
 		toggle.rotation = 90f
+	}
+
+	/** Compact Normal controls keep distinct click targets and the existing 48dp row height. */
+	fun applyCompactNormalSetGeometry() {
+		if (!compactModernSet || compactNormalSet) return
+		compactNormalSet = true
+		fun dp(value: Int) = (value * resources.displayMetrics.density).roundToInt()
+		chip.minWidth = dp(40)
+		chip.minimumWidth = dp(40)
+		chip.compoundDrawablePadding = dp(3)
+		chip.textSize = 14f
+		dropdownIcon.setBounds(0, 0, dp(14), dp(14))
+		chip.setCompoundDrawablesRelative(stackIcon, null, if (collapsed) null else dropdownIcon, null)
+		toggle.layoutParams = toggle.layoutParams.apply { width = dp(36) }
+		toggle.setPaddingRelative(dp(8), toggle.paddingTop, dp(8), toggle.paddingBottom)
+		requestLayout()
 	}
 
 	fun setActiveSetTitle(value: String) {
@@ -125,10 +152,15 @@ class CategoryNavigationRow @JvmOverloads constructor(
 	}
 
 	private fun expandedLimit(available: Int): Int {
-		val oldLimit = (available * 0.38f).toInt()
+		val fraction = when {
+			compactNormalSet -> 0.27f
+			compactModernSet -> 0.29f
+			else -> 0.38f
+		}
+		val oldLimit = (available * fraction).toInt()
 		if (toggle.visibility != View.VISIBLE) return oldLimit
 		// Bound the combined controls so long Set names cannot consume the category viewport.
-		return minOf(oldLimit, (available * 0.55f).roundToInt() - toggle.layoutParams.width)
+		return minOf(oldLimit, (available * (if (compactNormalSet) 0.40f else 0.55f)).roundToInt() - toggle.layoutParams.width)
 			.coerceAtLeast(chip.minWidth)
 	}
 
