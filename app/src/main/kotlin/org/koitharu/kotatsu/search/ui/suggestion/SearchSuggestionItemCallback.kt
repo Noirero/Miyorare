@@ -32,11 +32,11 @@ class SearchSuggestionItemCallback(
 
 	override fun onSwiped(viewHolder: RecyclerView.ViewHolder, direction: Int) {
 		val item = viewHolder.getItem(SearchSuggestionItem.RecentQuery::class.java) ?: return
-		listener.onRemoveQuery(item.query)
+		listener.onRemoveQuery(item)
 	}
 
 	interface SuggestionItemListener {
 
-		fun onRemoveQuery(query: String)
+		fun onRemoveQuery(item: SearchSuggestionItem.RecentQuery)
 	}
 }

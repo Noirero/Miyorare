@@ -12,6 +12,7 @@ sealed interface SearchSuggestionItem : ListModel {
 
 	data class MangaList(
 		val items: List<Manga>,
+		val showContentType: Boolean = true,
 	) : SearchSuggestionItem {
 
 		override fun areItemsTheSame(other: ListModel): Boolean {

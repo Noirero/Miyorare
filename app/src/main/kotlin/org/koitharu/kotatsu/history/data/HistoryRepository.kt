@@ -179,9 +179,8 @@ class HistoryRepository @Inject constructor(
 				val resolvedSpace = space ?: previous?.let { FavouriteSpace.fromDb(it.space) }
 					?: FavouriteSpace.NORMAL
 				val changeSpace = previous != null && previous.space != resolvedSpace.dbValue
-				val introducePrivate = resolvedSpace == FavouriteSpace.PRIVATE &&
-					(previous == null || previous.deletedAt != 0L)
-				if (changeSpace || introducePrivate) beginMutation()
+				// An active Normal history row is also a Global Search grant.
+				if (changeSpace || previous == null || previous.deletedAt != 0L) beginMutation()
 				addOrUpdateLocalLocked(
 					manga, chapterId, page, scroll, percent, resolvedSpace, changeSpace,
 				)
@@ -309,26 +308,26 @@ class HistoryRepository @Inject constructor(
 	}
 
 	suspend fun clear() {
-		db.getHistoryDao().clear()
+		PrivateFavouritesIsolation.withSearchVisibilityMutation { db.getHistoryDao().clear() }
 	}
 
-	suspend fun delete(manga: Manga) = db.withTransaction {
+	suspend fun delete(manga: Manga) = PrivateFavouritesIsolation.withSearchVisibilityTransaction(db) {
 		db.getHistoryDao().delete(manga.id)
 		mangaRepository.gcChaptersCache(setOf(manga.id))
 	}
 
-	suspend fun deleteAfter(minDate: Long) = db.withTransaction {
+	suspend fun deleteAfter(minDate: Long) = PrivateFavouritesIsolation.withSearchVisibilityTransaction(db) {
 		db.getHistoryDao().deleteAfter(minDate)
 		mangaRepository.gcChaptersCache()
 	}
 
-	suspend fun deleteNotFavorite() = db.withTransaction {
+	suspend fun deleteNotFavorite() = PrivateFavouritesIsolation.withSearchVisibilityTransaction(db) {
 		db.getHistoryDao().deleteNotFavorite()
 		mangaRepository.gcChaptersCache()
 	}
 
 	suspend fun delete(ids: Collection<Long>): ReversibleHandle {
-		db.withTransaction {
+		PrivateFavouritesIsolation.withSearchVisibilityTransaction(db) {
 			for (id in ids) db.getHistoryDao().delete(id)
 			mangaRepository.gcChaptersCache(ids)
 		}
@@ -336,7 +335,9 @@ class HistoryRepository @Inject constructor(
 	}
 
 	suspend fun deleteOrSwap(manga: Manga, alternative: Manga?) {
-		if (alternative == null || db.getMangaDao().update(alternative.toEntity()) <= 0) delete(manga)
+		PrivateFavouritesIsolation.withSearchVisibilityMutation {
+			if (alternative == null || db.getMangaDao().update(alternative.toEntity()) <= 0) delete(manga)
+		}
 	}
 
 	suspend fun getPopularTags(limit: Int): List<MangaTag> =
@@ -354,8 +355,16 @@ class HistoryRepository @Inject constructor(
 	}
 
 	private suspend fun recover(ids: Collection<Long>) {
-		db.withTransaction {
-			for (id in ids) db.getHistoryDao().recover(id)
+		// Keep the barrier through the outer transaction, including rollback/commit.
+		// Undoing either Normal or Private deletion changes Global Search admission.
+		PrivateFavouritesIsolation.withConditionalSearchVisibilityMutation { beginMutation ->
+			db.withTransaction {
+				val dao = db.getHistoryDao()
+				if (ids.chunked(500).any { batch ->
+						dao.findIncludingDeletedByIds(batch).any { it.deletedAt != 0L }
+					}) beginMutation()
+				for (id in ids) dao.recover(id)
+			}
 		}
 	}
 

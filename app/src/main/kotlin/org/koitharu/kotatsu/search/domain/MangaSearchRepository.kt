@@ -61,9 +61,12 @@ class MangaSearchRepository @Inject constructor(
 	suspend fun getGlobalMangaSuggestion(query: String, limit: Int, hideNsfw: Boolean): List<Manga> {
 		val dao = db.getMangaDao()
 		val rows = if (query.isEmpty()) dao.findGlobalSuggestionTop(hideNsfw, limit)
-		else dao.findGlobalSuggestionTitles("%$query%", hideNsfw, limit)
-		return filterNormalSuggestionManga(rows.map { it.toManga() }, hideNsfw)
-			.sortedBy { it.title.levenshteinDistance(query) }
+		else dao.findGlobalSuggestionTitles("%$query%", query, "$query%", hideNsfw, limit)
+		val eligible = filterNormalSuggestionManga(rows.map { it.toManga() }, hideNsfw)
+		// Preserve recommendation relevance for empty input; prefer exact matches before edit distance.
+		return if (query.isEmpty()) eligible else eligible.sortedWith(
+			compareBy<Manga>({ !it.title.equals(query, ignoreCase = true) }, { it.title.levenshteinDistance(query) }),
+		)
 	}
 
 	internal suspend fun filterNormalSuggestionManga(items: List<Manga>, hideNsfw: Boolean): List<Manga> =

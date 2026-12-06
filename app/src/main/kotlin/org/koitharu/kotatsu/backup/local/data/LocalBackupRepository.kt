@@ -65,6 +65,7 @@ import org.koitharu.kotatsu.favourites.data.FavouriteCategoryEntity
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.favourites.domain.FavouriteContentType
 import org.koitharu.kotatsu.favourites.domain.FavouriteContentTypeStore
+import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSecurityStore
 import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
 import org.koitharu.kotatsu.reader.data.TapGridSettings
@@ -753,7 +754,7 @@ class LocalBackupRepository @Inject constructor(
 	): CompositeResult {
 		if (batch.isEmpty()) return CompositeResult.EMPTY
 		val restored = runCatchingCancellable {
-			database.withTransaction {
+			PrivateFavouritesIsolation.withSearchVisibilityTransaction(database) {
 				val mangaById = LinkedHashMap<Long, MangaBackup>()
 				for (item in batch) {
 					requireNotNull(idMap[item.categoryId]) {
@@ -1299,7 +1300,7 @@ class LocalBackupRepository @Inject constructor(
 		var result = CompositeResult.EMPTY
 		for (batch in chunked(RESTORE_DB_BATCH_SIZE)) {
 			val batchRestore = runCatchingCancellable {
-				database.withTransaction {
+				PrivateFavouritesIsolation.withSearchVisibilityTransaction(database) {
 					val pendingManga = LinkedHashMap<Long, MangaBackup>()
 					for (item in batch) {
 						val manga = mangaOf(item)
@@ -1335,7 +1336,7 @@ class LocalBackupRepository @Inject constructor(
 					val manga = mangaOf(item)
 					val single = runCatchingCancellable {
 						validateIdentity(item, manga)
-						database.withTransaction {
+						PrivateFavouritesIsolation.withSearchVisibilityTransaction(database) {
 							if (manga.id !in restoredMangaIds) database.upsertMangaBackup(manga)
 							database.block(item)
 						}

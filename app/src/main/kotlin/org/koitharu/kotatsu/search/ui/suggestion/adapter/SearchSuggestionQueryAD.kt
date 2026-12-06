@@ -4,7 +4,6 @@ import android.view.View
 import com.hannesdorfmann.adapterdelegates4.dsl.adapterDelegateViewBinding
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.databinding.ItemSearchSuggestionQueryBinding
-import org.koitharu.kotatsu.search.domain.SearchKind
 import org.koitharu.kotatsu.search.ui.suggestion.SearchSuggestionListener
 import org.koitharu.kotatsu.search.ui.suggestion.model.SearchSuggestionItem
 
@@ -16,7 +15,7 @@ fun searchSuggestionQueryAD(
 	) {
 
 		val viewClickListener = View.OnClickListener { v ->
-			listener.onQueryClick(item.query, SearchKind.SIMPLE, v.id != R.id.button_complete)
+			listener.onQueryClick(item, v.id != R.id.button_complete)
 		}
 
 		binding.root.setOnClickListener(viewClickListener)

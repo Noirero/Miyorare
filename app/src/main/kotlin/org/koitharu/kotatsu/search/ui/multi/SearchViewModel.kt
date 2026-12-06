@@ -138,6 +138,7 @@ class SearchViewModel @Inject constructor(
 
 	private val localOnly = MutableStateFlow(isLocalMore || settings.isSearchLocalOnly)
 	private val results = MutableStateFlow<List<SearchResultsListModel>>(emptyList())
+	private val remotePlanState = MutableStateFlow(GlobalSearchRemotePlanState(GlobalSearchRemoteAvailability.UNKNOWN))
 	private val availableLanguagesState = MutableStateFlow<List<String>>(emptyList())
 	val availableLanguages: StateFlow<List<String>> = availableLanguagesState
 
@@ -364,17 +365,21 @@ class SearchViewModel @Inject constructor(
 	}.stateIn(viewModelScope + Dispatchers.Default, SharingStarted.Eagerly, false)
 
 	// A new generation must emit even when the list is structurally equal to an earlier one.
-	internal class RenderSnapshot(val epoch: Long, val items: List<ListModel>)
+	internal class RenderSnapshot(val epoch: Long, val items: List<ListModel>, val allRemoteFailed: Boolean = false)
 
 	internal val renderSnapshots: StateFlow<RenderSnapshot> = combine(
 		results,
 		// A fast search may finish before collection starts. Never require observing a loading pulse.
-		loadingCounter,
+		combine(loadingCounter, remotePlanState) { count, plan -> count to plan },
 		hasResultsOnlyState,
 		flatViewState,
 		renderEpochState,
-	) { groups, loadingCount, hasResultsOnly, flat, epoch ->
+	) { groups, loadState, hasResultsOnly, flat, epoch ->
+		val (loadingCount, plan) = loadState
 		val loading = loadingCount > 0
+		val allRemoteFailed = !isLocalMore && plan.allRemoteFailed(loading, groups.count {
+			it.source != LocalMangaSource && it.source !== UnknownMangaSource && !it.isLoading && it.error != null
+		})
 		val visibleGroups = groups
 			.filter { group -> !hasResultsOnly || group.list.isNotEmpty() || group.isLoading || group.error != null }
 			.sortedBy { it.rank }
@@ -404,7 +409,13 @@ class SearchViewModel @Inject constructor(
 					else -> EmptyState(
 						icon = R.drawable.ic_empty_common,
 						textPrimary = R.string.nothing_found,
-						textSecondary = R.string.text_search_holder_secondary,
+						textSecondary = if (isLocalMore) R.string.text_search_holder_secondary else when (plan.availability) {
+							GlobalSearchRemoteAvailability.LOCAL_ONLY -> R.string.global_search_empty_local_only
+							GlobalSearchRemoteAvailability.NO_ELIGIBLE_SOURCES -> R.string.global_search_empty_no_eligible
+							GlobalSearchRemoteAvailability.FILTERED_OUT -> R.string.global_search_empty_filtered
+							GlobalSearchRemoteAvailability.SELECTED -> R.string.text_search_holder_secondary
+							GlobalSearchRemoteAvailability.UNKNOWN, GlobalSearchRemoteAvailability.FAILED -> R.string.global_search_empty_incomplete
+						},
 						actionStringRes = 0,
 					)
 				},
@@ -412,7 +423,7 @@ class SearchViewModel @Inject constructor(
 			loading -> content + LoadingFooter()
 			else -> content
 		}
-		RenderSnapshot(epoch, items)
+		RenderSnapshot(epoch, items, allRemoteFailed)
 	}.stateIn(viewModelScope + Dispatchers.Default, SharingStarted.Eagerly, RenderSnapshot(0L, listOf(LoadingState)))
 
 	val list: StateFlow<List<ListModel>> = renderSnapshots.map { it.items }
@@ -644,6 +655,9 @@ class SearchViewModel @Inject constructor(
 			restoringRemoteOnResume = restoreBeforeDrain
 			// Retire the render generation before making a new session visible.
 			renderEpochState.value += 1
+			remotePlanState.value = GlobalSearchRemotePlanState(
+				if (localOnly.value) GlobalSearchRemoteAvailability.LOCAL_ONLY else GlobalSearchRemoteAvailability.UNKNOWN,
+			)
 			results.value = emptyList()
 			progressState.value = GlobalSearchProgress()
 			availableLanguagesState.value = emptyList()
@@ -737,6 +751,7 @@ class SearchViewModel @Inject constructor(
 				throw cancelled
 			} catch (error: Exception) {
 				publish(epoch) {
+					remotePlanState.value = GlobalSearchRemotePlanState(GlobalSearchRemoteAvailability.FAILED)
 					error.printStackTraceDebug()
 					errorEvent.call(error)
 				}
@@ -792,6 +807,9 @@ class SearchViewModel @Inject constructor(
 			),
 		)
 
+		publish(epoch) {
+			remotePlanState.value = GlobalSearchRemotePlanState.fromSources(allSources.size, scopedSources.size)
+		}
 		return RemotePlan(scopedSources, pinned, preferred, popularOrder, libraryIds)
 	}
 

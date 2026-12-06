@@ -832,4 +832,9 @@
     <string name="exhentai_presence_full_scan_summary">Periksa folder download aktif tanpa mengubah ownership download.</string>
     <string name="exhentai_presence_progress">Memeriksa %1$d dari %2$d entri</string>
     <string name="exhentai_presence_unavailable">Sebagian penyimpanan download tidak tersedia; status terakhir dipertahankan.</string>
+    <string name="global_search_empty_local_only">Mode Lokal Saja mencari koleksi dan file lokal tanpa sumber remote.</string>
+    <string name="global_search_empty_no_eligible">Tidak ada sumber remote yang memenuhi syarat untuk tab ini.</string>
+    <string name="global_search_empty_filtered">Tidak ada sumber remote yang sesuai dengan filter sumber saat ini.</string>
+    <string name="global_search_empty_incomplete">Pencarian tidak dapat diselesaikan. Coba lagi.</string>
+    <string name="global_search_all_remote_failed">Semua sumber remote gagal</string>
 </resources>

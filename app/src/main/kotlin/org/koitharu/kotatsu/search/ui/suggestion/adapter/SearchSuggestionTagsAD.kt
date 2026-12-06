@@ -14,7 +14,7 @@ fun searchSuggestionTagsAD(
 ) {
 
 	binding.chipsGenres.onChipClickListener = ChipsView.OnChipClickListener { _, data ->
-		listener.onTagClick(data as? MangaTag ?: return@OnChipClickListener)
+		listener.onTagClick(item, data as? MangaTag ?: return@OnChipClickListener)
 	}
 
 	bind {

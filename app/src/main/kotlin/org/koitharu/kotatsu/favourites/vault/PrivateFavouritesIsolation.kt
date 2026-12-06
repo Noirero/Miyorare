@@ -48,6 +48,10 @@ object PrivateFavouritesIsolation {
 		}
 	}
 
+	/** Retire publication before the owning write and keep the barrier through commit or rollback. */
+	internal suspend fun <T> withSearchVisibilityTransaction(database: MangaDatabase, block: suspend () -> T): T =
+		withSearchVisibilityMutation { database.withTransaction { block() } }
+
 	// Decide under the owning transaction, but keep the barrier until the transaction exits.
 	// The callback is used sequentially by the owning operation before changing visibility.
 	internal suspend fun <T> withConditionalSearchVisibilityMutation(block: suspend (() -> Unit) -> T): T {

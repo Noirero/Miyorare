@@ -3,19 +3,18 @@ package org.koitharu.kotatsu.search.ui.suggestion
 import android.text.TextWatcher
 import android.widget.TextView
 import org.koitharu.kotatsu.parsers.model.Manga
-import org.koitharu.kotatsu.parsers.model.MangaSource
 import org.koitharu.kotatsu.parsers.model.MangaTag
-import org.koitharu.kotatsu.search.domain.SearchKind
+import org.koitharu.kotatsu.search.ui.suggestion.model.SearchSuggestionItem
 
 interface SearchSuggestionListener : TextWatcher, TextView.OnEditorActionListener {
 
 	fun onMangaClick(manga: Manga)
 
-	fun onQueryClick(query: String, kind: SearchKind, submit: Boolean)
+	fun onQueryClick(item: SearchSuggestionItem, submit: Boolean)
 
-	fun onSourceClick(source: MangaSource)
+	fun onSourceClick(item: SearchSuggestionItem)
 
-	fun onSourceSettingsClick(source: MangaSource)
+	fun onSourceSettingsClick(item: SearchSuggestionItem.Source)
 
-	fun onTagClick(tag: MangaTag)
+	fun onTagClick(item: SearchSuggestionItem.Tags, tag: MangaTag)
 }

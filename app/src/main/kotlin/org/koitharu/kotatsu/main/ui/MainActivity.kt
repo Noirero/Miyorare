@@ -9,6 +9,8 @@ import android.os.Bundle
 import androidx.activity.result.contract.ActivityResultContracts
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import android.view.ViewGroup.MarginLayoutParams
 import android.widget.LinearLayout
 import androidx.activity.viewModels
@@ -47,10 +49,12 @@ import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.channels.trySendBlocking
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Job
+import androidx.recyclerview.widget.RecyclerView
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 import org.koitharu.kotatsu.R
@@ -100,6 +104,7 @@ import org.koitharu.kotatsu.search.ui.suggestion.SearchSuggestionListenerImpl
 import org.koitharu.kotatsu.search.ui.suggestion.SearchSuggestionMenuProvider
 import org.koitharu.kotatsu.search.ui.suggestion.SearchSuggestionViewModel
 import org.koitharu.kotatsu.search.ui.suggestion.adapter.SearchSuggestionAdapter
+import org.koitharu.kotatsu.search.ui.suggestion.model.SearchSuggestionItem
 import javax.inject.Inject
 
 @AndroidEntryPoint
@@ -118,6 +123,9 @@ class MainActivity : BaseActivity<ActivityMainBinding>(), AppBarOwner, BottomNav
 
 	private val viewModel by viewModels<MainViewModel>()
 	private val searchSuggestionViewModel by viewModels<SearchSuggestionViewModel>()
+	private var suggestionRenderGuard: ViewTreeObserver.OnPreDrawListener? = null
+	private var visibleSuggestion: SearchSuggestionViewModel.Snapshot? = null
+	private var suggestionActionJob: Job? = null
 	private lateinit var navigationDelegate: MainNavigationDelegate
 	private var pendingNormalFavouritesNavigation = false
 	private lateinit var fadingAppbarMediator: FadingAppbarMediator
@@ -271,6 +279,7 @@ class MainActivity : BaseActivity<ActivityMainBinding>(), AppBarOwner, BottomNav
 
 	override fun onResumeFragments() {
 		super.onResumeFragments()
+		searchSuggestionViewModel.refresh()
 		deliverPendingNormalFavouritesNavigation()
 		deliverDiscoveryRequest()
 		requestWhatsNew()
@@ -353,6 +362,8 @@ class MainActivity : BaseActivity<ActivityMainBinding>(), AppBarOwner, BottomNav
 	}
 
 	override fun onPause() {
+		suggestionActionJob?.cancel()
+		visibleSuggestion = null
 		if (::navigationDelegate.isInitialized) navigationDelegate.cancelTabDrag()
 		super.onPause()
 	}
@@ -363,6 +374,11 @@ class MainActivity : BaseActivity<ActivityMainBinding>(), AppBarOwner, BottomNav
 	}
 
 	override fun onDestroy() {
+		suggestionRenderGuard?.let { guard ->
+			viewBinding.root.viewTreeObserver.takeIf { it.isAlive }?.removeOnPreDrawListener(guard)
+		}
+		suggestionRenderGuard = null
+		visibleSuggestion = null
 		if (::navigationDelegate.isInitialized) {
 			viewBinding.container.removeCallbacks(exploreWarmupRunnable)
 			viewBinding.container.removeCallbacks(backgroundWarmupRunnable)
@@ -569,10 +585,19 @@ class MainActivity : BaseActivity<ActivityMainBinding>(), AppBarOwner, BottomNav
 			adjustSearchUI(isOpened)
 		}
 		isSearchFullyShown = (newState == SearchView.TransitionState.SHOWN)
+		if (newState == SearchView.TransitionState.HIDDEN) {
+			suggestionActionJob?.cancel()
+			visibleSuggestion = null
+			searchSuggestionViewModel.refresh()
+			if (!searchSuggestionViewModel.isFavouritesSearchScope) {
+				searchView.setText("")
+				searchSuggestionViewModel.onQueryChanged("")
+			}
+		}
 	}
 
-	override fun onRemoveQuery(query: String) {
-		searchSuggestionViewModel.deleteQuery(query)
+	override fun onRemoveQuery(item: SearchSuggestionItem.RecentQuery) {
+		dispatchSuggestion(item) { searchSuggestionViewModel.deleteQuery(item.query) }
 	}
 
 	override fun onSupportActionModeStarted(mode: ActionMode) {
@@ -856,35 +881,92 @@ class MainActivity : BaseActivity<ActivityMainBinding>(), AppBarOwner, BottomNav
 		viewBinding.recyclerViewSearch.setPadding(barsInsets.left, topGap, barsInsets.right, barsInsets.bottom)
 	}
 
-	private fun initSearch() {
-		val listener = SearchSuggestionListenerImpl(router, viewBinding.searchView, searchSuggestionViewModel) {
-			(navigationDelegate.primaryFragment as? ExploreFragment)?.globalSearchInitialNovelScope
+	private fun hasPendingSuggestionLayout(view: View): Boolean {
+		if (view is RecyclerView && view.hasPendingAdapterUpdates()) return true
+		if (view is ViewGroup) {
+			for (index in 0 until view.childCount) {
+				if (hasPendingSuggestionLayout(view.getChildAt(index))) return true
+			}
 		}
-		val adapter = SearchSuggestionAdapter(listener)
-		viewBinding.searchView.toolbar.addMenuProvider(
-			SearchSuggestionMenuProvider(this, searchSuggestionViewModel),
+		return false
+	}
+
+	private fun canDispatchSuggestion(snapshot: SearchSuggestionViewModel.Snapshot): Boolean =
+		visibleSuggestion === snapshot && isSearchFullyShown && viewBinding.recyclerViewSearch.isShown &&
+			!hasPendingSuggestionLayout(viewBinding.recyclerViewSearch) &&
+			lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+
+	private fun dispatchSuggestion(item: SearchSuggestionItem, action: () -> Unit) {
+		val snapshot = visibleSuggestion ?: return
+		if (canDispatchSuggestion(snapshot) && snapshot.items.any { it === item }) {
+			searchSuggestionViewModel.dispatchIfCurrent(snapshot, action)
+		}
+	}
+
+	private fun initSearch() {
+		val recycler = viewBinding.recyclerViewSearch
+		val originalAccessibility = recycler.importantForAccessibility
+		var committed: SearchSuggestionViewModel.Snapshot? = null
+		fun conceal() {
+			visibleSuggestion = null
+			recycler.visibility = View.INVISIBLE
+			recycler.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+		}
+
+		val listener = SearchSuggestionListenerImpl(
+			router, viewBinding.searchView, searchSuggestionViewModel,
+			initialNovelScope = { (navigationDelegate.primaryFragment as? ExploreFragment)?.globalSearchInitialNovelScope },
+			dispatchSuggestion = ::dispatchSuggestion,
+			dispatchManga = { manga, action ->
+				val snapshot = visibleSuggestion
+				if (snapshot != null && canDispatchSuggestion(snapshot)) {
+					suggestionActionJob?.cancel()
+					suggestionActionJob = lifecycleScope.launch {
+						if (searchSuggestionViewModel.authorizeManga(snapshot, manga) && canDispatchSuggestion(snapshot)) {
+							searchSuggestionViewModel.dispatchIfCurrent(snapshot, action)
+						}
+					}
+				}
+			},
 		)
+		val adapter = SearchSuggestionAdapter(listener).apply { items = emptyList() }
+		viewBinding.searchView.toolbar.addMenuProvider(SearchSuggestionMenuProvider(this, searchSuggestionViewModel))
 		viewBinding.searchView.editText.addTextChangedListener(listener)
-		viewBinding.recyclerViewSearch.adapter = adapter
+		recycler.adapter = adapter
+		recycler.itemAnimator = null
 		viewBinding.searchView.editText.setOnEditorActionListener(listener)
 		viewBinding.searchView.hint = getString(R.string.search)
+		conceal()
+		suggestionRenderGuard = ViewTreeObserver.OnPreDrawListener {
+			val snapshot = committed
+			if (snapshot == null || !viewBinding.searchView.isShowing || hasPendingSuggestionLayout(recycler) ||
+				!searchSuggestionViewModel.dispatchIfCurrent(snapshot) {
+					visibleSuggestion = snapshot
+					recycler.importantForAccessibility = originalAccessibility
+					recycler.visibility = View.VISIBLE
+				}) {
+				conceal()
+			}
+			true
+		}.also { viewBinding.root.viewTreeObserver.addOnPreDrawListener(it) }
 
 		viewBinding.searchView.observeState()
 			.map { it >= SearchView.TransitionState.SHOWING }
 			.distinctUntilChanged()
 			.flatMapLatest { isShowing ->
-				if (isShowing) {
-					searchSuggestionViewModel.suggestion
-				} else {
-					emptyFlow()
-				}
-			}.observe(this, adapter)
-		searchSuggestionViewModel.onError.observeEvent(
-			this,
-			SnackbarErrorObserver(viewBinding.recyclerViewSearch, null),
-		)
-		ItemTouchHelper(SearchSuggestionItemCallback(this))
-			.attachToRecyclerView(viewBinding.recyclerViewSearch)
+				if (isShowing) searchSuggestionViewModel.suggestion else flowOf(null)
+			}.observe(this) { snapshot ->
+				conceal()
+				suggestionActionJob?.cancel()
+				committed = snapshot?.takeIf(searchSuggestionViewModel::isCurrent)
+				// Synchronous row replacement removes obsolete async differ commits.
+				adapter.items = committed?.items.orEmpty()
+				@Suppress("NotifyDataSetChanged")
+				adapter.notifyDataSetChanged()
+				recycler.invalidate()
+			}
+		searchSuggestionViewModel.onError.observeEvent(this, SnackbarErrorObserver(recycler, null))
+		ItemTouchHelper(SearchSuggestionItemCallback(this)).attachToRecyclerView(recycler)
 	}
 
 	private fun setNavbarPinned(isPinned: Boolean) {

@@ -49,11 +49,25 @@ private const val GLOBAL_SUGGESTION_NORMAL_FAVOURITE =
 	"EXISTS(SELECT 1 FROM favourites f WHERE f.manga_id = manga.manga_id AND f.deleted_at = 0)"
 private const val GLOBAL_SUGGESTION_PRIVATE_FAVOURITE =
 	"EXISTS(SELECT 1 FROM private_favourites pf WHERE pf.manga_id = manga.manga_id AND pf.deleted_at = 0)"
+// A soft-deleted Private record is still recoverable and is not a grant of Normal visibility.
+private const val GLOBAL_SUGGESTION_PRIVATE_PROVENANCE =
+	"EXISTS(SELECT 1 FROM private_favourites pf WHERE pf.manga_id = manga.manga_id)"
+private const val GLOBAL_SUGGESTION_PRIVATE_HISTORY =
+	"EXISTS(SELECT 1 FROM history h WHERE h.manga_id = manga.manga_id AND h.space = 1)"
+private const val GLOBAL_SUGGESTION_NORMAL_HISTORY =
+	"EXISTS(SELECT 1 FROM history h WHERE h.manga_id = manga.manga_id AND h.space = 0 AND h.deleted_at = 0)"
+private const val GLOBAL_SUGGESTION_LOCAL_CANDIDATE = "manga.source = 'LOCAL'"
+// Cached remote metadata with no positive ownership is not a public grant.
+// LOCAL remains only a candidate until the repository checks the actual physical file.
+// The explicit isolation-disabled exception admits recorded Private ownership, not unowned cache.
 private const val GLOBAL_SUGGESTION_VISIBLE =
-	"(" + PrivateFavouritesIsolation.DISABLED_MARKER_EXISTS_SQL +
-		" OR " + GLOBAL_SUGGESTION_NORMAL_FAVOURITE +
-		" OR (NOT " + GLOBAL_SUGGESTION_PRIVATE_FAVOURITE +
-		" AND NOT EXISTS(SELECT 1 FROM history h WHERE h.manga_id = manga.manga_id AND h.deleted_at = 0 AND h.space = 1)))"
+	"(" + GLOBAL_SUGGESTION_NORMAL_FAVOURITE +
+		" OR (" + PrivateFavouritesIsolation.DISABLED_MARKER_EXISTS_SQL +
+		" AND (" + GLOBAL_SUGGESTION_PRIVATE_PROVENANCE + " OR " + GLOBAL_SUGGESTION_PRIVATE_HISTORY +
+		" OR " + GLOBAL_SUGGESTION_NORMAL_HISTORY + " OR " + GLOBAL_SUGGESTION_LOCAL_CANDIDATE + "))" +
+		" OR (NOT " + GLOBAL_SUGGESTION_PRIVATE_PROVENANCE +
+		" AND NOT " + GLOBAL_SUGGESTION_PRIVATE_HISTORY +
+		" AND (" + GLOBAL_SUGGESTION_NORMAL_HISTORY + " OR " + GLOBAL_SUGGESTION_LOCAL_CANDIDATE + ")))"
 private const val GLOBAL_SUGGESTION_LIBRARY =
 	"(" + GLOBAL_SUGGESTION_NORMAL_FAVOURITE +
 		" OR EXISTS(SELECT 1 FROM history h WHERE h.manga_id = manga.manga_id AND h.deleted_at = 0)" +
@@ -68,8 +82,12 @@ abstract class MangaDao {
 	@Transaction
 	@Query("SELECT manga.* FROM manga WHERE (manga.title LIKE :query OR manga.alt_title LIKE :query) AND " +
 		GLOBAL_SUGGESTION_LIBRARY + " AND " + GLOBAL_SUGGESTION_VISIBLE + " AND " + GLOBAL_SUGGESTION_RATING +
-		" ORDER BY manga.manga_id LIMIT :limit")
-	abstract suspend fun findGlobalSuggestionTitles(query: String, hideNsfw: Boolean, limit: Int): List<MangaWithTags>
+		" ORDER BY CASE WHEN manga.title = :exact COLLATE NOCASE THEN 0 " +
+		"WHEN manga.title LIKE :prefix THEN 1 ELSE 2 END, " +
+		"ABS(LENGTH(manga.title) - LENGTH(:exact)), manga.manga_id LIMIT :limit")
+	abstract suspend fun findGlobalSuggestionTitles(
+		query: String, exact: String, prefix: String, hideNsfw: Boolean, limit: Int,
+	): List<MangaWithTags>
 
 	@Transaction
 	@Query("SELECT manga.* FROM suggestions JOIN manga ON manga.manga_id = suggestions.manga_id WHERE " +

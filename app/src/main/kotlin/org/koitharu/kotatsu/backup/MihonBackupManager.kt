@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.core.content.edit
 import androidx.preference.PreferenceManager
 import androidx.room.withTransaction
+import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
 import dagger.hilt.android.qualifiers.ApplicationContext
 import eu.kanade.tachiyomi.source.model.SManga
 import kotlinx.coroutines.CancellationException
@@ -830,7 +831,7 @@ class MihonBackupManager @Inject constructor(
     val notesToApply = LinkedHashMap<Long, String>()
     var restoredTracking = 0
 
-    db.withTransaction {
+    PrivateFavouritesIsolation.withSearchVisibilityTransaction(db) {
       pending.flatMapTo(linkedSetOf()) { it.tags }
         .takeIf { it.isNotEmpty() }
         ?.let { db.getTagsDao().upsert(it.toList()) }

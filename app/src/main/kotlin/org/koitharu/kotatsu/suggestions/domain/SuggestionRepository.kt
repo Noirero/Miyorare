@@ -1,6 +1,5 @@
 package org.koitharu.kotatsu.suggestions.domain
 
-import androidx.room.withTransaction
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.map
@@ -11,6 +10,7 @@ import org.koitharu.kotatsu.core.db.entity.toManga
 import org.koitharu.kotatsu.core.db.entity.toMangaTagsList
 import org.koitharu.kotatsu.core.model.toMangaSources
 import org.koitharu.kotatsu.core.util.ext.mapItems
+import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
 import org.koitharu.kotatsu.list.domain.ListFilterOption
 import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.parsers.model.MangaSource
@@ -46,7 +46,7 @@ class SuggestionRepository @Inject constructor(
 	}
 
 	suspend fun clear() {
-		db.getSuggestionDao().deleteAll()
+		PrivateFavouritesIsolation.withSearchVisibilityMutation { db.getSuggestionDao().deleteAll() }
 	}
 
 	suspend fun getTopTags(limit: Int): List<MangaTag> {
@@ -60,7 +60,8 @@ class SuggestionRepository @Inject constructor(
 	}
 
 	suspend fun replace(suggestions: Iterable<MangaSuggestion>) {
-		db.withTransaction {
+		// The shared metadata and recommendation membership can change visible Global Search rows.
+		PrivateFavouritesIsolation.withSearchVisibilityTransaction(db) {
 			db.getSuggestionDao().deleteAll()
 			suggestions.forEach { (manga, relevance) ->
 				val tags = manga.tags.toEntities()

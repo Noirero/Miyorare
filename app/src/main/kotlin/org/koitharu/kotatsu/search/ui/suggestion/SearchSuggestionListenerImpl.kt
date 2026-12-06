@@ -10,23 +10,38 @@ import com.google.android.material.search.SearchView
 import org.koitharu.kotatsu.core.nav.AppRouter
 import org.koitharu.kotatsu.core.parser.MangaLinkResolver
 import org.koitharu.kotatsu.parsers.model.Manga
-import org.koitharu.kotatsu.parsers.model.MangaSource
 import org.koitharu.kotatsu.parsers.model.MangaTag
 import org.koitharu.kotatsu.search.domain.SearchKind
 import org.koitharu.kotatsu.search.domain.sanitizeSearchQuery
+import org.koitharu.kotatsu.search.ui.suggestion.model.SearchSuggestionItem
 
 class SearchSuggestionListenerImpl(
 	private val router: AppRouter,
 	private val searchView: SearchView,
 	private val viewModel: SearchSuggestionViewModel,
-	private val initialNovelScope: () -> Boolean? = { null },
+	private val initialNovelScope: () -> Boolean?,
+	private val dispatchSuggestion: (SearchSuggestionItem, () -> Unit) -> Unit,
+	private val dispatchManga: (Manga, () -> Unit) -> Unit,
 ) : SearchSuggestionListener {
 
 	override fun onMangaClick(manga: Manga) {
-		router.openDetails(manga)
+		dispatchManga(manga) { router.openDetails(manga) }
 	}
 
-	override fun onQueryClick(query: String, kind: SearchKind, submit: Boolean) {
+	override fun onQueryClick(item: SearchSuggestionItem, submit: Boolean) {
+		dispatchSuggestion(item) {
+			when (item) {
+				is SearchSuggestionItem.RecentQuery -> submitQuery(item.query, SearchKind.SIMPLE, submit, remember = true)
+				is SearchSuggestionItem.Hint -> submitQuery(item.query, SearchKind.SIMPLE, submit, remember = false)
+				is SearchSuggestionItem.Author -> submitQuery(item.name, SearchKind.AUTHOR, submit, remember = false)
+				else -> Unit
+			}
+		}
+	}
+
+	// Explicit typed/recent queries retain their existing history behavior. Derived
+	// suggestions have no durable visibility provenance, so do not persist them.
+	private fun submitQuery(query: String, kind: SearchKind, submit: Boolean, remember: Boolean) {
 		val cleanQuery = sanitizeSearchQuery(query)
 		if (submit && cleanQuery.isNotEmpty()) {
 			if (viewModel.isFavouritesSearchScope) {
@@ -41,7 +56,7 @@ class SearchSuggestionListenerImpl(
 				router.openDetails(cleanQuery.toUri())
 			} else {
 				router.openSearch(cleanQuery, kind, novelScope = initialNovelScope())
-				if (kind != SearchKind.TAG) {
+				if (remember && kind != SearchKind.TAG) {
 					viewModel.saveQuery(cleanQuery)
 				}
 			}
@@ -51,9 +66,12 @@ class SearchSuggestionListenerImpl(
 		}
 	}
 
-	override fun onTagClick(tag: MangaTag) {
-		hideKeyboard()
-		router.openSearch(tag.title, SearchKind.TAG, novelScope = initialNovelScope())
+	override fun onTagClick(item: SearchSuggestionItem.Tags, tag: MangaTag) {
+		if (item.tags.none { it.data === tag }) return
+		dispatchSuggestion(item) {
+			hideKeyboard()
+			router.openSearch(tag.title, SearchKind.TAG, novelScope = initialNovelScope())
+		}
 	}
 
 	private fun hideKeyboard() {
@@ -63,12 +81,18 @@ class SearchSuggestionListenerImpl(
 		input.clearFocus()
 	}
 
-	override fun onSourceClick(source: MangaSource) {
-		router.openList(source, null, null)
+	override fun onSourceClick(item: SearchSuggestionItem) {
+		dispatchSuggestion(item) {
+			when (item) {
+				is SearchSuggestionItem.Source -> router.openList(item.source, null, null)
+				is SearchSuggestionItem.SourceTip -> router.openList(item.source, null, null)
+				else -> Unit
+			}
+		}
 	}
 
-	override fun onSourceSettingsClick(source: MangaSource) {
-		router.openSourceSettings(source)
+	override fun onSourceSettingsClick(item: SearchSuggestionItem.Source) {
+		dispatchSuggestion(item) { router.openSourceSettings(item.source) }
 	}
 
 	override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
@@ -88,7 +112,7 @@ class SearchSuggestionListenerImpl(
 		if (query.isEmpty()) {
 			return false
 		}
-		onQueryClick(query, SearchKind.SIMPLE, true)
+		submitQuery(query, SearchKind.SIMPLE, true, remember = true)
 		return true
 	}
 }

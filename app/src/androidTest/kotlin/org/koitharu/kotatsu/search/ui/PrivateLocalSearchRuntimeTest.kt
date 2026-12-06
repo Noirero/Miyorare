@@ -59,6 +59,7 @@ import org.koitharu.kotatsu.core.prefs.ProgressIndicatorMode
 import org.koitharu.kotatsu.core.ui.model.MangaOverride
 import org.koitharu.kotatsu.history.data.HistoryEntity
 import org.koitharu.kotatsu.list.ui.model.ButtonFooter
+import org.koitharu.kotatsu.list.ui.model.EmptyState
 import org.koitharu.kotatsu.list.ui.model.LoadingFooter
 import org.koitharu.kotatsu.list.ui.model.MangaGridModel
 import org.koitharu.kotatsu.list.ui.model.MangaListModel
@@ -1991,6 +1992,10 @@ class PrivateLocalSearchRuntimeTest {
 			))
 			db.getSuggestionDao().upsert(SuggestionEntity(item.id, 1f))
 		}
+		val unowned = remote(830_105L, "Unowned cache").copy(authors = setOf("$query Unowned author"))
+		data.storeManga(unowned, replaceExisting = true)
+		db.getSuggestionDao().upsert(SuggestionEntity(unowned.id, 2f))
+
 		suspend fun titles(hide: Boolean) = suggestionRepository.getGlobalMangaSuggestion(query, 30, hide).map { it.id }.toSet()
 		suspend fun top(hide: Boolean) = suggestionRepository.getGlobalMangaSuggestion("", 30, hide).map { it.id }.toSet()
 		suspend fun hints(hide: Boolean) = suggestionRepository.getGlobalHintSuggestion(query, 30, hide).toSet()
@@ -2007,6 +2012,20 @@ class PrivateLocalSearchRuntimeTest {
 		assertFalse(restricted.authors.single() in authors(false))
 		assertFalse(adult.authors.single() in authors(true))
 		assertFalse(restrictedTag())
+		assertFalse(unowned.title in hints(false))
+		assertFalse(unowned.authors.single() in authors(false))
+
+		// Tombstones are not permission to expose cached private metadata.
+		history.delete(listOf(restricted.id))
+		assertFalse(restricted.id in top(false))
+		assertFalse(restricted.title in hints(false))
+		assertFalse(restricted.authors.single() in authors(false))
+		assertFalse(restrictedTag())
+		// Exercise direct DAO recovery here; repository undo also needs a lifecycle test.
+		db.getHistoryDao().recover(restricted.id)
+		assertFalse(restricted.id in top(false))
+		assertFalse(restricted.title in hints(false))
+		assertFalse(restricted.authors.single() in authors(false))
 
 		PrivateFavouritesIsolation.setDisabled(db, true)
 		assertTrue(restricted.id in titles(false))
@@ -2014,11 +2033,54 @@ class PrivateLocalSearchRuntimeTest {
 		assertTrue(restricted.title in hints(false))
 		assertTrue(restricted.authors.single() in authors(false))
 		assertTrue(restrictedTag())
+		assertFalse(unowned.id in top(false))
+		assertFalse(unowned.title in hints(false))
+		assertFalse(unowned.authors.single() in authors(false))
 		PrivateFavouritesIsolation.setDisabled(db, false)
 		assertFalse(restricted.id in titles(false))
 		assertFalse(restricted.title in hints(false))
+
+		// The test database is isolated by prepare()/cleanup(). GC must not turn retained
+		// private metadata or a stale recommendation row into positive ownership.
+		val beforeDelete = PrivateFavouritesIsolation.searchRevision.value
+		history.delete(listOf(restricted.id))
+		assertFalse(PrivateFavouritesIsolation.publishIfCurrent(beforeDelete) { error("Stale suggestion") })
+		db.getHistoryDao().gc(Long.MAX_VALUE)
+		assertNull(db.getHistoryDao().findIncludingDeleted(restricted.id))
+		assertNotNull(db.getMangaDao().find(restricted.id))
+		assertFalse(restricted.id in top(false))
+		assertFalse(restricted.title in hints(false))
+		assertFalse(restricted.authors.single() in authors(false))
+		assertFalse(restrictedTag())
 		favourite(restricted, FavouriteSpace.NORMAL)
 		assertTrue("Independent Normal ownership keeps the title reachable", restricted.id in titles(false))
+		assertTrue(restricted.id in top(false))
+		assertTrue(restricted.title in hints(false))
+		assertTrue(restricted.authors.single() in authors(false))
+		val beforeNormalDelete = PrivateFavouritesIsolation.searchRevision.value
+		history.delete(listOf(manga.id))
+		assertFalse(PrivateFavouritesIsolation.publishIfCurrent(beforeNormalDelete) { error("Stale Normal grant") })
+		assertFalse(manga.id in top(false))
+		assertFalse(manga.title in hints(false))
+		assertFalse(manga.authors.single() in authors(false))
+	}
+
+	@Test fun globalSuggestionExactMatchSurvivesCandidateLimit(): Unit = runBlocking {
+		for (index in 1..49) {
+			val item = remote(831_000L + index, "Extra $index")
+			data.storeManga(item, replaceExisting = true)
+			db.getHistoryDao().upsert(HistoryEntity(
+				item.id, 1L, 1L, item.chapters.orEmpty().single().id, 1, 0f, 0.5f, 0L, 1,
+			))
+		}
+		val exact = remote(831_050L, "Exact").copy(title = query)
+		data.storeManga(exact, replaceExisting = true)
+		db.getHistoryDao().upsert(HistoryEntity(
+			exact.id, 1L, 1L, exact.chapters.orEmpty().single().id, 1, 0f, 0.5f, 0L, 1,
+		))
+		val rows = suggestionRepository.getGlobalMangaSuggestion(query, 48, false)
+		assertEquals(exact.id, rows.first().id)
+		assertTrue(rows.size <= 48)
 	}
 
 	@Test fun globalSuggestionsRejectPrivatePhysicalDownloads(): Unit = runBlocking {
@@ -2030,6 +2092,59 @@ class PrivateLocalSearchRuntimeTest {
 		val ids = suggestionRepository.getGlobalMangaSuggestion("", 30, false).map { it.id }.toSet()
 		assertTrue(normal.manga.id in ids)
 		assertFalse(restricted.manga.id in ids)
+	}
+
+	@Test fun globalSuggestionsRejectMetadataWhenLocalIndexPathChanges(): Unit = runBlocking {
+		val original = download(remote(830_113L, "Original physical suggestion"), FavouriteSpace.NORMAL)
+		val replacement = download(remote(830_114L, "Replacement physical suggestion"), FavouriteSpace.NORMAL)
+		val metadata = original.manga.copy(
+			authors = setOf("$query Physical author"),
+			tags = setOf(MangaTag(title = "$query Physical tag", key = "$query-physical", source = LocalMangaSource)),
+		)
+		favourite(metadata, FavouriteSpace.NORMAL)
+		db.getSuggestionDao().upsert(SuggestionEntity(metadata.id, 1f))
+		val dao = db.getLocalMangaIndexDao()
+		val previousPath = requireNotNull(dao.findPath(metadata.id))
+		assertEquals(original.file.canonicalPath, File(previousPath).canonicalPath)
+		assertTrue(replacement.file.canRead())
+		assertNotEquals(original.file.canonicalPath, replacement.file.canonicalPath)
+
+		suspend fun assertAdmission(expected: Boolean) {
+			assertEquals(expected, suggestionRepository.getGlobalMangaSuggestion("", 30, false).any { it.id == metadata.id })
+			assertEquals(expected, suggestionRepository.getGlobalMangaSuggestion(query, 30, false).any { it.id == metadata.id })
+			assertEquals(expected, metadata.title in suggestionRepository.getGlobalHintSuggestion(query, 30, false))
+			assertEquals(expected, metadata.authors.single() in suggestionRepository.getGlobalAuthorsSuggestion(query, 30, false))
+			assertEquals(expected, suggestionRepository.getGlobalTagsSuggestion(query, 30, false).any { it.title == metadata.tags.single().title })
+		}
+
+		assertAdmission(true)
+		try {
+			// Model an indexed replacement with the same logical ID but a different readable file.
+			// The newly indexed path must not authorize metadata for the old physical copy.
+			dao.upsert(LocalMangaIndexEntity(metadata.id, replacement.file.canonicalPath))
+			assertAdmission(false)
+		} finally {
+			dao.upsert(LocalMangaIndexEntity(metadata.id, previousPath))
+		}
+		assertAdmission(true)
+	}
+
+	@Test fun localOnlyEmptyStateReportsIntentionalLocalSearch(): Unit = runBlocking {
+		assertTrue(settings.isSearchLocalOnly)
+		val active = newSearchViewModel()
+		try {
+			val snapshot = withTimeout(20_000) {
+				active.renderSnapshots.first { state ->
+					active.renderEpochFor(state.items) == state.epoch && state.items.singleOrNull() is EmptyState
+				}
+			}
+			assertEquals(R.string.global_search_empty_local_only, (snapshot.items.single() as EmptyState).textSecondary)
+			assertFalse(snapshot.allRemoteFailed)
+			assertEquals(GlobalSearchProgress(), active.searchProgress.value)
+		} finally {
+			withContext(Dispatchers.Main) { active.setSearchActive(false) }
+			active.viewModelScope.coroutineContext[Job]?.cancelAndJoin()
+		}
 	}
 
 	private suspend fun newSearchViewModel(novelScope: Boolean = false): SearchViewModel = withContext(Dispatchers.Main) {

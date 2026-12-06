@@ -44,7 +44,12 @@ class GlobalSearchScopeTest {
 		assertTrue(results.contains("settings.isGlobalSearchNovelScope=novel"))
 		assertTrue(results.contains("savedStateHandle[ACTIVE_SCOPE_KEY]=novel"))
 		assertTrue(suggestions.contains("contentTypeStore.selectedType(FavouriteSpace.NORMAL)"))
-		assertTrue(suggestions.contains("if(favouritesOnly)favouriteType==FavouriteContentType.NOVELelseisNovelScope"))
+		assertTrue(suggestions.contains("if(request.favouritesOnly)"))
+		assertTrue(suggestions.contains(".filter{it.isNovelContent==request.isNovelScope}"))
+		assertTrue(suggestions.contains("showContentType=false"))
+		assertTrue(suggestions.contains("repository.getGlobalMangaSuggestion(query,"))
+		assertTrue(!suggestions.contains("settings.isGlobalSearchNovelScope"))
+		assertTrue(!suggestions.contains("filter{it.isNovelContentSource==request.isNovelScope}"))
 		assertTrue(!suggestions.contains("settings.isGlobalSearchNovelScope="))
 	}
 

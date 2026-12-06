@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import androidx.core.content.edit
 import androidx.room.withTransaction
+import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.toList
@@ -354,9 +355,13 @@ class GoogleDriveSyncRepository @Inject constructor(
 		}
 		val cutoff = now - TOMBSTONE_TTL_MS
 		runCatchingCancellable {
-			database.getFavouritesDao().gc(cutoff)
-			database.getFavouriteCategoriesDao().gc(cutoff)
-			database.getHistoryDao().gc(cutoff)
+			// Keep the original GC transaction boundaries, but retire stale Search grants
+			// before the first tombstone can be removed (including category cascades).
+			PrivateFavouritesIsolation.withSearchVisibilityMutation {
+				database.getFavouritesDao().gc(cutoff)
+				database.getFavouriteCategoriesDao().gc(cutoff)
+				database.getHistoryDao().gc(cutoff)
+			}
 		}.onFailure { Log.w(TAG, "local tombstone gc failed", it) }
 	}
 
@@ -661,7 +666,7 @@ class GoogleDriveSyncRepository @Inject constructor(
 	) {
 		if (SyncContent.FAVOURITES in enabled) {
 			val typesToApply = LinkedHashMap<Long, FavouriteContentType>()
-			database.withTransaction {
+			PrivateFavouritesIsolation.withSearchVisibilityTransaction(database) {
 				val dao = database.getFavouriteCategorySetsDao()
 				// Re-read inside the write transaction: a local edit or a Private insert may have happened
 				// while Drive was in flight. Reserve those IDs and keep newer local category state.
@@ -717,7 +722,7 @@ class GoogleDriveSyncRepository @Inject constructor(
 			} else {
 				emptySet()
 			}
-			database.withTransaction {
+			PrivateFavouritesIsolation.withSearchVisibilityTransaction(database) {
 				for (entry in merged.history) {
 					if (entry.mangaId !in locallyDeletedHistory) {
 						upsertManga(entry.manga)

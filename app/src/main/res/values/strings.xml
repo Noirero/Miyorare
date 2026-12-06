@@ -1637,4 +1637,9 @@
     <string name="exhentai_presence_full_scan_summary">Check active download folders without changing download ownership.</string>
     <string name="exhentai_presence_progress">Checking %1$d of %2$d entries</string>
     <string name="exhentai_presence_unavailable">Some download storage is unavailable; last known status was preserved.</string>
+    <string name="global_search_empty_local_only">Local Only searches library and local files without remote sources.</string>
+    <string name="global_search_empty_no_eligible">No eligible remote sources are available for this tab.</string>
+    <string name="global_search_empty_filtered">No eligible remote sources match the current source filters.</string>
+    <string name="global_search_empty_incomplete">Search could not be completed. Try again.</string>
+    <string name="global_search_all_remote_failed">All remote sources failed</string>
 </resources>

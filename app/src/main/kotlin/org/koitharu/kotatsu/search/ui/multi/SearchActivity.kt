@@ -53,7 +53,6 @@ import org.koitharu.kotatsu.list.ui.MangaSelectionDecoration
 import org.koitharu.kotatsu.list.ui.adapter.MangaListListener
 import org.koitharu.kotatsu.list.ui.adapter.TypedListSpacingDecoration
 import org.koitharu.kotatsu.list.ui.model.ListHeader
-import org.koitharu.kotatsu.list.ui.model.ListModel
 import org.koitharu.kotatsu.list.ui.model.MangaListModel
 import org.koitharu.kotatsu.list.ui.size.DynamicItemSizeResolver
 import org.koitharu.kotatsu.parsers.model.Manga
@@ -168,7 +167,7 @@ class SearchActivity :
 		viewModel.hasResultsOnly.observe(this) { viewBinding.chipHasResults.isChecked = it }
 		viewModel.flatView.observe(this) {
 			viewBinding.chipFlatView.isChecked = it
-			updateSearchSummary(viewModel.list.value)
+			updateSearchSummary(viewModel.renderSnapshots.value)
 		}
 		viewModel.hideLibrary.observe(this) { viewBinding.chipHideLibrary.isChecked = it }
 		viewModel.searchProgress.observe(this, ::updateProgress)
@@ -193,7 +192,7 @@ class SearchActivity :
 					viewBinding.recyclerView.invalidate()
 				}
 			})
-			updateSearchSummary(snapshot.items)
+			updateSearchSummary(snapshot)
 		}
 		viewModel.onError.observeEvent(this, SnackbarErrorObserver(viewBinding.recyclerView, null))
 	}
@@ -302,7 +301,7 @@ class SearchActivity :
 					recycler.importantForAccessibility = originalAccessibility
 					recycler.visibility = View.VISIBLE
 					updateProgress(viewModel.searchProgress.value)
-					updateSearchSummary(viewModel.renderSnapshots.value.items)
+					updateSearchSummary(viewModel.renderSnapshots.value)
 				}
 			}
 			true
@@ -338,10 +337,12 @@ class SearchActivity :
 		}
 	}
 
-	private fun updateSearchSummary(items: List<ListModel>) {
-		viewBinding.textViewSearchSummary.isVisible =
-			visibleRenderEpoch?.let(viewModel::isRenderEpochCurrent) == true &&
-				!viewModel.flatView.value && items.any { it is SearchResultsListModel }
+	private fun updateSearchSummary(snapshot: SearchViewModel.RenderSnapshot) {
+		with(viewBinding.textViewSearchSummary) {
+			setText(if (snapshot.allRemoteFailed) R.string.global_search_all_remote_failed else R.string.global_search_by_source)
+			isVisible = visibleRenderEpoch == snapshot.epoch && viewModel.isRenderEpochCurrent(snapshot.epoch) &&
+				(snapshot.allRemoteFailed || (!viewModel.flatView.value && snapshot.items.any { it is SearchResultsListModel }))
+		}
 	}
 
 	private fun showSearchQueryDialog() {
