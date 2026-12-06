@@ -16,12 +16,12 @@ concurrency:
 
 jobs:
   diagnose:
-    # Only the first attempt of the reviewed fast-forward from the trusted base.
+    # Only the first attempt of the approved fast-forward from the previous runner.
     if: >-
       github.repository == 'Noirero/Miyorare' &&
       github.ref == 'refs/heads/diag/p2-native-restore-runner-20261206' &&
       github.run_attempt == '1' &&
-      github.event.before == '5d9c81f4fca4903dae9f9378d9d06b09226e6e6e' &&
+      github.event.before == '2c342653d87fc597a83b95ead842417892ffd2c4' &&
       !github.event.forced && !github.event.deleted
     runs-on: ubuntu-24.04
     timeout-minutes: 70
@@ -99,7 +99,6 @@ jobs:
             test -s "$evidence/qemu/ready.json";
             timeout 15s adb shell true;
             timeout 15s adb shell getprop ro.build.fingerprint > "$evidence/android-fingerprint.txt";
-            "$ANDROID_HOME/emulator/emulator" -version > "$evidence/emulator-version.txt" 2>&1;
             timeout 38m adb logcat -b all -v threadtime > "$evidence/device-logcat.txt" 2>&1 &
             log_pid=$!;
             trap "kill $log_pid 2>/dev/null || true; wait $log_pid 2>/dev/null || true" EXIT;
