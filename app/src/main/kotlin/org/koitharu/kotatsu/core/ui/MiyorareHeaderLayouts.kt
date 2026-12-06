@@ -223,7 +223,7 @@ class MiyorareFavouritesHeaderLayout @JvmOverloads constructor(
 
 		applyGlobalAppBarChrome(palette, privateFavourites, sharedNormalBackdrop)
 		if (privateFavourites) findViewById<android.widget.EditText>(R.id.private_search)?.apply {
-			val fill = palette.favouritesControlFill()
+			val fill = palette.favouritesControlFill(privateFavourites)
 			val foreground = favouritesControlForeground(fill)
 			backgroundTintList = ColorStateList.valueOf(fill)
 			setHintTextColor(foreground)
@@ -414,10 +414,14 @@ class MiyorareFavouritesHeaderLayout @JvmOverloads constructor(
 				setStroke(strokeWidth, ColorUtils.setAlphaComponent(palette.outlineVariant, 126))
 			}
 		} else {
-			createNormalGlassSurface(glass!!, surfaceRadius, density, selected = false)
+			GradientDrawable().apply {
+				cornerRadius = surfaceRadius
+				setColor(palette.favouritesControlFill(privateFavourites = false))
+				setStroke(strokeWidth, glass!!.border)
+			}
 		}
 		findViewById<android.widget.TextView>(R.id.button_category_set)?.apply {
-			val content = if (privateFavourites) palette.onSurfaceVariant else glass!!.contentMuted
+			val content = if (privateFavourites) palette.onSurfaceVariant else Color.WHITE
 			setTextColor(ColorStateList(
 				arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf()),
 				intArrayOf(ColorUtils.setAlphaComponent(content, 110), content),
@@ -549,9 +553,9 @@ class MiyorareFavouritesHeaderLayout @JvmOverloads constructor(
 			setPadding(0, 0, 0, 0)
 			elevation = 0f
 			(getChildAt(0) as? LinearLayout)?.apply {
-				showDividers = LinearLayout.SHOW_DIVIDER_MIDDLE
+				showDividers = LinearLayout.SHOW_DIVIDER_BEGINNING or LinearLayout.SHOW_DIVIDER_MIDDLE
 				dividerDrawable = GradientDrawable().apply {
-					setColor(ColorUtils.setAlphaComponent(glass.selectedBorder, 112))
+					setColor(ColorUtils.setAlphaComponent(Color.WHITE, 128))
 					setSize(dp(1f).coerceAtLeast(1), dp(20f))
 				}
 				dividerPadding = dp(7f)
@@ -736,7 +740,7 @@ class MiyorareFavouritesHeaderLayout @JvmOverloads constructor(
 		}
 		appBar.elevation = 0f
 		searchBar?.apply {
-			val fill = palette.favouritesControlFill()
+			val fill = palette.favouritesControlFill(privateFavourites)
 			val foreground = favouritesControlForeground(fill)
 			backgroundTintList = ColorStateList.valueOf(fill)
 			textView.setHintTextColor(foreground)

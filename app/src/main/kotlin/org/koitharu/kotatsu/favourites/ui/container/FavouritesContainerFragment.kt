@@ -276,6 +276,7 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 		}
 		// Bind presentation to the fragment's immutable workspace, never the active-space facade.
 		val space = viewModel.favouriteSpace
+		if (space == FavouriteSpace.NORMAL) binding.categoryNavigationRow.applyCompactNormalSetGeometry()
 		val menuSetCollapsed = displayPreferences.menuSetCollapsed(space)
 		binding.buttonCategorySetCollapse.isVisible = true
 		binding.categoryNavigationRow.setMenuSetCollapsed(menuSetCollapsed.value)
@@ -1007,7 +1008,7 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 			setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.ic_search, 0, 0, 0)
 			compoundDrawablePadding = resources.getDimensionPixelOffset(R.dimen.margin_small)
 			context.miyorareViewPaletteFromPreferences(viewModel.favouriteSpace == FavouriteSpace.PRIVATE)?.let { palette ->
-				val fill = palette.favouritesControlFill()
+				val fill = palette.favouritesControlFill(viewModel.favouriteSpace == FavouriteSpace.PRIVATE)
 				val foreground = favouritesControlForeground(fill)
 				backgroundTintList = ColorStateList.valueOf(fill)
 				setTextColor(foreground)

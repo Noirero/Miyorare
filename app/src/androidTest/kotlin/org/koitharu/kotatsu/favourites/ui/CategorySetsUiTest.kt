@@ -969,6 +969,8 @@ class CategorySetsUiTest {
 				}
 				scenario.onActivity { activity ->
 					val chip = activity.findViewById<android.widget.TextView>(R.id.button_category_set)
+					val toggle = activity.findViewById<android.view.View>(R.id.button_category_set_collapse)
+					assertTrue((chip.width + toggle.width) / activity.resources.displayMetrics.density <= 80f)
 					assertEquals(context.getString(R.string.category_set_accessibility, title), chip.contentDescription)
 					assertEquals(initialPage, activity.findViewById<ViewPager2>(R.id.pager).currentItem)
 					assertEquals(initialPage, activity.findViewById<com.google.android.material.tabs.TabLayout>(R.id.tabs).selectedTabPosition)
@@ -1010,6 +1012,17 @@ class CategorySetsUiTest {
 				scenario.onActivity { activity ->
 					assertTrue(activity.findViewById<android.view.View>(R.id.button_category_set).performClick())
 				}
+				await { instrumentation.uiAutomation.rootInActiveWindow?.findAccessibilityNodeInfosByText(title)?.isNotEmpty() == true }
+				val popupWindow = instrumentation.uiAutomation.rootInActiveWindow
+				val activeRow = popupWindow.findAccessibilityNodeInfosByText(title).first { it.text?.toString() == title }
+				assertTrue(activeRow.isCheckable)
+				assertTrue(activeRow.isChecked)
+				val bounds = android.graphics.Rect()
+				activeRow.getBoundsInScreen(bounds)
+				assertTrue(bounds.width() / context.resources.displayMetrics.density <= 200f)
+				val manageTitle = context.getString(R.string.category_set_manage)
+				val manageRow = popupWindow.findAccessibilityNodeInfosByText(manageTitle).first { it.text?.toString() == manageTitle }
+				assertFalse(manageRow.isCheckable)
 				tapNativeMenu("Second")
 				await {
 					var ready = false
