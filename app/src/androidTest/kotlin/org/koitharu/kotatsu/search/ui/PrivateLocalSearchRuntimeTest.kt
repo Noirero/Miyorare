@@ -1863,6 +1863,14 @@ class PrivateLocalSearchRuntimeTest {
 	}
 
 	@Test fun ordinaryDetailsRoundTripDoesNotDrawBlankSearchFrames(): Unit = runBlocking {
+		detailsRoundTrip(sceneGate = false)
+	}
+
+	@Test fun sceneTransitionGateWaitsForFreshAuthorizedSearchFrame(): Unit = runBlocking {
+		detailsRoundTrip(sceneGate = true)
+	}
+
+	private suspend fun detailsRoundTrip(sceneGate: Boolean) {
 		val manga = remote(820_141L, "Details transition control")
 		favourite(manga, FavouriteSpace.NORMAL)
 		val allowed = download(manga, FavouriteSpace.NORMAL)
@@ -1888,7 +1896,7 @@ class PrivateLocalSearchRuntimeTest {
 					adapter = recycler.adapter as SearchAdapter
 				}
 				data class BoundRow(val epoch: Long, val model: MangaListModel, val view: View)
-				fun currentBoundRow(after: Long? = null): BoundRow? {
+				fun currentBoundRow(after: Long? = null, scrollIfMissing: Boolean = true): BoundRow? {
 					if (!search.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) ||
 						!recycler.isShown || recycler.hasPendingAdapterUpdates()) return null
 					val epoch = vm.renderEpochFor(adapter.items) ?: return null
@@ -1900,7 +1908,7 @@ class PrivateLocalSearchRuntimeTest {
 					val group = adapter.items.getOrNull(position) as? SearchResultsListModel ?: return null
 					val holder = recycler.findViewHolderForAdapterPosition(position)
 					if (holder == null) {
-						recycler.scrollToPosition(position)
+						if (scrollIfMissing) recycler.scrollToPosition(position)
 						return null
 					}
 					val groupHolder = holder as? AdapterDelegateViewBindingViewHolder<*, *> ?: return null
@@ -1931,10 +1939,37 @@ class PrivateLocalSearchRuntimeTest {
 				var changedDependencyFrames = 0
 				var firstBlank: String? = null
 				val returnDrawn = CompletableDeferred<Unit>()
+				val freshGateDrawn = CompletableDeferred<Unit>()
+				val heldTransfers = ArrayList<android.app.SharedElementCallback.OnSharedElementsReadyListener>()
+				var gateRequested = false
+				var gateReleased = false
+				var gateCallbacks = 0
+				var unexpectedSharedElements = false
+				var gateReady = false
+				var gateEvidence = "not reached"
+				var gateRow: BoundRow? = null
+				// All gate state is confined to Main. Never use a result card as a shared element.
+				fun releaseSceneGate() {
+					if (!gateRequested || gateReleased) return
+					gateReleased = true
+					search.startPostponedEnterTransition()
+					val callbacks = heldTransfers.toList()
+					heldTransfers.clear()
+					for (callback in callbacks) {
+						if (details?.let { !it.isFinishing && !it.isDestroyed } == true) callback.onSharedElementsReady()
+					}
+					search.viewBinding.root.invalidate()
+				}
 				val observer = ViewTreeObserver.OnDrawListener {
 					if (phase != 0 && search.viewBinding.root.isShown && recycler.windowVisibility == View.VISIBLE &&
 						(phase == 2 || !search.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))) {
-						if (phase == 2) returnDrawn.complete(Unit)
+						if (phase == 2) {
+							returnDrawn.complete(Unit)
+							val fresh = gateRow
+							if (sceneGate && gateReleased && fresh != null && currentBoundRow(initial.epoch, scrollIfMissing = false)?.let {
+								it.epoch == fresh.epoch && it.model === fresh.model && it.view === fresh.view
+							} == true) freshGateDrawn.complete(Unit)
+						}
 						// A restrictive ownership/policy change may legitimately conceal old results.
 						if (PrivateFavouritesIsolation.searchRevision.value != revision || !searchCache.isCurrent(policy)) {
 							changedDependencyFrames++
@@ -1953,12 +1988,28 @@ class PrivateLocalSearchRuntimeTest {
 					}
 				}
 				try {
+					if (sceneGate) assertSame(initial.model, vm.authorizeActionItems(listOf(initial.model)).single())
 					withContext(Dispatchers.Main) {
 						search.viewBinding.root.viewTreeObserver.addOnDrawListener(observer)
 						phase = 1
 						val row = checkNotNull(currentBoundRow())
 						assertEquals(initial.epoch, row.epoch)
-						assertTrue("Bound control must be clickable", row.view.performClick())
+						if (sceneGate) {
+							// Diagnostic alternative to the ordinary click route; retain real owning-layer authorization.
+							assertSame(initial.model, row.model)
+							assertTrue(search.window.hasFeature(android.view.Window.FEATURE_ACTIVITY_TRANSITIONS))
+							var dispatched = false
+							vm.dispatchCurrentItems(listOf(row.model)) {
+								search.startActivity(
+									AppRouter.detailsIntent(search, row.model.toMangaWithOverride(), FavouriteSpace.NORMAL),
+									android.app.ActivityOptions.makeSceneTransitionAnimation(search).toBundle(),
+								)
+								dispatched = true
+							}
+							assertTrue("Scene route must use the current authorized row", dispatched)
+						} else {
+							assertTrue("Bound control must be clickable", row.view.performClick())
+						}
 					}
 					val opened = instrumentation.waitForMonitorWithTimeout(monitor, 20_000) as?
 						org.koitharu.kotatsu.details.ui.DetailsExpressiveActivity ?: error("The bound Search card did not open Details")
@@ -1972,9 +2023,53 @@ class PrivateLocalSearchRuntimeTest {
 					assertTrue(vm.authorizeActionItems(listOf(initial.model)).isEmpty())
 					withContext(Dispatchers.Main) {
 						phase = 2
-						opened.onBackPressedDispatcher.onBackPressed()
+						if (sceneGate) {
+							assertTrue(opened.window.hasFeature(android.view.Window.FEATURE_ACTIVITY_TRANSITIONS))
+							gateRequested = true
+							// Probe the platform handshake, not the app's system/predictive Back routing.
+							search.postponeEnterTransition()
+							opened.setEnterSharedElementCallback(object : android.app.SharedElementCallback() {
+								override fun onSharedElementsArrived(
+									sharedElementNames: MutableList<String>,
+									sharedElements: MutableList<View>,
+									listener: android.app.SharedElementCallback.OnSharedElementsReadyListener,
+								) {
+									gateCallbacks++
+									unexpectedSharedElements = unexpectedSharedElements || sharedElementNames.isNotEmpty() || sharedElements.isNotEmpty()
+									if (gateReleased) {
+										if (!opened.isFinishing && !opened.isDestroyed) listener.onSharedElementsReady()
+									} else heldTransfers.add(listener)
+								}
+							})
+							opened.setResult(android.app.Activity.RESULT_OK)
+							opened.finishAfterTransition()
+						} else {
+							opened.onBackPressedDispatcher.onBackPressed()
+						}
 					}
 					val restored = awaitBoundRow(initial.epoch)
+					if (sceneGate) {
+						// A fresh bound row is not a grant to resurrect the old execution or action.
+						assertNotSame(initial.model, restored.model)
+						assertTrue(vm.authorizeActionItems(listOf(initial.model)).isEmpty())
+						withTimeout(20_000) {
+							while (!withContext(Dispatchers.Main) { heldTransfers.isNotEmpty() || opened.isFinishing || opened.isDestroyed }) delay(20)
+						}
+						assertSame(restored.model, vm.authorizeActionItems(listOf(restored.model)).single())
+						withContext(Dispatchers.Main) {
+							val current = currentBoundRow(initial.epoch, scrollIfMissing = false)?.let {
+								it.epoch == restored.epoch && it.model === restored.model && it.view === restored.view
+							} == true
+							val alive = !opened.isFinishing && !opened.isDestroyed
+							val visible = alive && opened.window.decorView.isShown && opened.window.decorView.windowVisibility == View.VISIBLE
+							gateReady = current && visible && heldTransfers.size == 1 && gateCallbacks == 1 && !unexpectedSharedElements
+							gateEvidence = "freshBound=$current detailsAlive=$alive detailsVisible=$visible held=${heldTransfers.size} callbacks=$gateCallbacks unexpectedSharedElements=$unexpectedSharedElements"
+							gateRow = restored
+							Log.i("PrivateLocalSearch", "Scene gate before release: $gateEvidence")
+							releaseSceneGate()
+						}
+						withTimeout(20_000) { freshGateDrawn.await() }
+					}
 					withTimeout(20_000) { returnDrawn.await() }
 					assertEquals(allowed.manga.id, restored.model.id)
 					assertTrue(vm.authorizeActionItems(listOf(initial.model)).isEmpty())
@@ -1983,14 +2078,22 @@ class PrivateLocalSearchRuntimeTest {
 						phase = 0
 						val evidence = "Details round trip: outgoingFrames=$outgoingFrames outgoingBlank=$outgoingBlank " +
 							"returnFrames=$returnFrames returnBlank=$returnBlank changedDependencyFrames=$changedDependencyFrames " +
-							"firstBlank=$firstBlank"
+							"firstBlank=$firstBlank" + if (sceneGate) " sceneGateReady=$gateReady $gateEvidence" else ""
 						Log.i("PrivateLocalSearch", evidence)
 						assertTrue("No ordinary return draw was observed: $evidence", returnFrames > 0)
 						assertEquals("Fixture dependencies changed during the observation: $evidence", 0, changedDependencyFrames)
 						assertEquals(evidence, 0, outgoingBlank + returnBlank)
+						if (sceneGate) {
+							assertTrue("Scene gate did not hold Details until a fresh authorized binding: $evidence", gateReady)
+							assertTrue("No outgoing draw observed; outgoing continuity is inconclusive: $evidence", outgoingFrames > 0)
+						}
 					}
 				} finally {
-					withContext(Dispatchers.Main) {
+					withContext(NonCancellable + Dispatchers.Main) {
+						if (sceneGate) {
+							Log.i("PrivateLocalSearch", "Scene gate final: requested=$gateRequested released=$gateReleased callbacks=$gateCallbacks ready=$gateReady outgoingFrames=$outgoingFrames outgoingBlank=$outgoingBlank returnFrames=$returnFrames returnBlank=$returnBlank changedDependencyFrames=$changedDependencyFrames firstBlank=$firstBlank searchLifecycle=${search.lifecycle.currentState} detailsFinishing=${details?.isFinishing} detailsDestroyed=${details?.isDestroyed} $gateEvidence")
+							releaseSceneGate()
+						}
 						phase = 0
 						search.viewBinding.root.viewTreeObserver.takeIf { it.isAlive }?.removeOnDrawListener(observer)
 						details?.takeUnless { it.isFinishing || it.isDestroyed }?.finish()
