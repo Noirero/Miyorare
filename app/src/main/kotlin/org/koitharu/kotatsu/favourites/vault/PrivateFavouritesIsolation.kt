@@ -1,6 +1,8 @@
 package org.koitharu.kotatsu.favourites.vault
 
 import androidx.room.withTransaction
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import org.koitharu.kotatsu.core.db.MangaDatabase
 
 /**
@@ -20,9 +22,69 @@ object PrivateFavouritesIsolation {
 			"WHERE private_isolation_mode.category_id = -2147483000 " +
 			"AND private_isolation_mode.space = -1 AND private_isolation_mode.deleted_at = 0)"
 
+	// Search consumes this process-local transition barrier in addition to the durable SQL marker.
+	// It is not a replacement for the marker or a grant of visibility.
+	internal data class SearchRevision(val generation: Long = 0, val mutations: Int = 0)
+	private val revisionLock = Any()
+	private val revisionState = MutableStateFlow(SearchRevision())
+	internal val searchRevision = revisionState.asStateFlow()
+
+	private fun beginSearchVisibilityMutation() = synchronized(revisionLock) {
+		val old = revisionState.value
+		revisionState.value = SearchRevision(old.generation + 1, old.mutations + 1)
+	}
+
+	private fun endSearchVisibilityMutation() = synchronized(revisionLock) {
+		val old = revisionState.value
+		revisionState.value = SearchRevision(old.generation + 1, old.mutations - 1)
+	}
+
+	internal suspend fun <T> withSearchVisibilityMutation(block: suspend () -> T): T {
+		beginSearchVisibilityMutation()
+		return try {
+			block()
+		} finally {
+			endSearchVisibilityMutation()
+		}
+	}
+
+	// Decide under the owning transaction, but keep the barrier until the transaction exits.
+	// The callback is used sequentially by the owning operation before changing visibility.
+	internal suspend fun <T> withConditionalSearchVisibilityMutation(block: suspend (() -> Unit) -> T): T {
+		var started = false
+		return try {
+			block {
+				if (!started) {
+					beginSearchVisibilityMutation()
+					started = true
+				}
+			}
+		} finally {
+			if (started) endSearchVisibilityMutation()
+		}
+	}
+
+	internal fun <T> withSearchVisibilityMutationSync(block: () -> T): T {
+		beginSearchVisibilityMutation()
+		return try {
+			block()
+		} finally {
+			endSearchVisibilityMutation()
+		}
+	}
+
+	internal fun publishIfCurrent(revision: SearchRevision, block: () -> Unit): Boolean =
+		synchronized(revisionLock) {
+			if (revision.mutations != 0 || revisionState.value != revision) return@synchronized false
+			block()
+			true
+		}
+
 	suspend fun setDisabled(database: MangaDatabase, disabled: Boolean) {
-		database.withTransaction {
-			setDisabledInCurrentTransaction(database, disabled)
+		withSearchVisibilityMutation {
+			database.withTransaction {
+				setDisabledInCurrentTransaction(database, disabled)
+			}
 		}
 	}
 

@@ -3,6 +3,7 @@ package org.koitharu.kotatsu.local.data
 import android.net.Uri
 import androidx.core.net.toFile
 import androidx.core.net.toUri
+import androidx.room.withTransaction
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
@@ -16,8 +17,10 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okio.FileSystem
 import okio.Path.Companion.toOkioPath
+import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.core.model.LocalMangaSource
 import org.koitharu.kotatsu.core.model.isLocal
+import org.koitharu.kotatsu.core.model.isNovelContent
 import org.koitharu.kotatsu.core.model.isNovelSource
 import org.koitharu.kotatsu.core.model.isNsfw
 import org.koitharu.kotatsu.core.parser.MangaRepository
@@ -84,6 +87,7 @@ class LocalMangaRepository @Inject constructor(
 	private val favouritesRepository: FavouritesRepository,
 	private val downloadDestinationStore: DownloadDestinationStore,
 	private val favouriteDownloadOwnershipIndex: FavouriteDownloadOwnershipIndex,
+	private val database: MangaDatabase,
 ) : MangaRepository {
 
 	@Volatile
@@ -137,7 +141,116 @@ class LocalMangaRepository @Inject constructor(
 		},
 	)
 
-	override suspend fun getList(offset: Int, order: SortOrder?, filter: MangaListFilter?): List<Manga> {
+	override suspend fun getList(offset: Int, order: SortOrder?, filter: MangaListFilter?): List<Manga> =
+		page(filteredLocalList(order, filter), offset)
+
+	/**
+	 * Normal global search must not turn an unscoped maintenance index into a visibility grant.
+	 * Keep physical identity until after the owner projection, and paginate only eligible items.
+	 * This does not change raw index/maintenance reads or the separate Smart Local collection.
+	 */
+	internal suspend fun getNormalSearchList(offset: Int, order: SortOrder?, filter: MangaListFilter?): List<Manga> =
+		getNormalSearchTargets(offset, order, filter).unwrap()
+
+	/** Retain physical provenance until the last search publication/authorization boundary. */
+	internal suspend fun getNormalSearchTargets(offset: Int, order: SortOrder?, filter: MangaListFilter?): List<LocalManga> =
+		withContext(Dispatchers.IO) {
+			pageTargets(revalidateNormalSearchTargets(filteredLocalList(order, filter)), offset)
+		}
+
+	/**
+	 * Search-origin More only. Recompute a prefix of the current authorized, typed projection
+	 * rather than appending offsets from an obsolete membership/index snapshot.
+	 */
+	internal suspend fun getNormalSearchPrefix(order: SortOrder?, filter: MangaListFilter,
+		novelScope: Boolean, pages: Int,
+		retain: (List<LocalManga>) -> List<LocalManga> = { it }): Pair<List<LocalManga>, Boolean> = withContext(Dispatchers.IO) {
+		val eligible = revalidateNormalSearchTargets(filteredLocalList(order, filter))
+			.filter { it.manga.isNovelContent == novelScope }
+		val limit = (pages.coerceAtLeast(1).toLong() * LOCAL_PAGE_SIZE).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+		val matching = retain(eligible)
+		matching.take(limit) to (matching.size > limit)
+	}
+
+	/**
+	 * Recheck captured physical targets against current indexed identity and Normal authorization.
+	 * Does not discover storage or use a cached list as proof. The caller must still guard its
+	 * publication/action epoch: this is a snapshot decision, not a lease across suspensions.
+	 */
+	internal suspend fun revalidateNormalSearchTargets(candidates: Collection<LocalManga>): List<LocalManga> =
+		withContext(Dispatchers.IO) {
+			if (candidates.isEmpty()) return@withContext emptyList()
+			// Preserve lexical and resolved identity for ownership rows; unresolved paths are
+			// not authorization evidence. Use only the existing registered roots, not a scan.
+			val paths = candidates.associateWith { local ->
+				runCatching { local.file.canonicalPath }.getOrNull()?.let { canonical ->
+					setOf(local.file.absoluteFile.normalize().path, canonical)
+				}
+			}
+			database.withTransaction {
+				// A retained LocalListQueryCache/LocalMangaIndex snapshot may outlive a committed
+				// index mutation. Exact Room rows, not a reconnect alias or stale cached list,
+				// must still bind each physical target. This check also applies to the exception.
+				val indexedPaths = candidates.map { it.manga.id }.distinct().chunked(500).flatMap {
+					database.getLocalMangaIndexDao().findEntries(it)
+				}.associate { it.mangaId to File(it.path).absoluteFile.normalize().path }
+				val hideNsfw = settings.isNsfwContentDisabled
+				val currentCandidates = candidates.filter { local ->
+					val indexed = indexedPaths[local.manga.id] ?: return@filter false
+					val samePath = indexed == local.file.absoluteFile.normalize().path ||
+						paths.getValue(local)?.contains(indexed) == true
+					samePath && (!hideNsfw || !local.manga.isNsfw())
+				}
+				if (currentCandidates.isEmpty()) return@withTransaction emptyList()
+				val privateDao = database.getPrivateFavouritesDao()
+				if (privateDao.isIsolationDisabled()) return@withTransaction currentCandidates
+				val normalIds = database.getFavouritesDao().findMemberships().mapTo(HashSet()) { it.mangaId }
+				val privateOnly = privateDao.findAllActiveMangaIds().toSet() - normalIds
+				val canonicalIds = localMangaIndex.getCanonicalRemoteIds(currentCandidates.map { it.manga.id })
+				// The display identity resolver deliberately drops ambiguous aliases. A missing
+				// canonical ID is therefore not proof that no protected alias points at this path.
+				val protectedAliases = localMangaIndex.getDownloadAliasPaths(privateOnly).values.toHashSet()
+				val normalRoots = downloadDestinationStore.readableRoots(FavouriteSpace.NORMAL)
+					.map { runCatching { it.canonicalPath }.getOrNull() }
+				val privateRoots = downloadDestinationStore.readableRoots(FavouriteSpace.PRIVATE)
+					.map { runCatching { it.canonicalPath }.getOrNull() }
+				if (normalRoots.any { it == null } || privateRoots.any { it == null }) {
+					return@withTransaction emptyList()
+				}
+				val normalPaths = normalRoots.filterNotNull()
+				val privatePaths = privateRoots.filterNotNull()
+				fun String.isAtOrBelow(root: String): Boolean {
+					val prefix = root.trimEnd(File.separatorChar)
+					return this == prefix || startsWith(prefix + File.separator)
+				}
+				val owners = currentCandidates.flatMap { paths.getValue(it).orEmpty() }.distinct().chunked(500).flatMap {
+					database.getFavouriteDownloadIndexDao().findEntriesByPaths(it)
+				}.groupBy { it.path }
+				currentCandidates.filter { local ->
+					val id = local.manga.id
+					val pathVariants = paths.getValue(local) ?: return@filter false
+					val canonical = pathVariants.last()
+					val normalDepth = normalPaths.filter { canonical.isAtOrBelow(it) }.maxOfOrNull { it.length } ?: -1
+					val privateDepth = privatePaths.filter { canonical.isAtOrBelow(it) }.maxOfOrNull { it.length } ?: -1
+					// A nested Private destination must not gain Normal visibility from a
+					// broader Normal root or the legacy index's inferred rows for both spaces.
+					if (privateDepth > normalDepth) return@filter false
+					val physicalOwners = pathVariants.flatMap { owners[it].orEmpty() }
+					val normalOwner = physicalOwners.any { it.space == FavouriteSpace.NORMAL.dbValue }
+					val privateOwner = physicalOwners.any { it.space == FavouriteSpace.PRIVATE.dbValue }
+					val sharedDownload = normalDepth >= 0 && normalDepth == privateDepth &&
+						privatePaths.any { canonical.isAtOrBelow(File(it, LocalMangaOutput.DOWNLOADS_DIR_NAME).path) }
+					// An unowned download in a shared destination cannot establish its space.
+					// Ordinary Local imports outside the download layout keep their existing semantics.
+					id !in privateOnly && canonicalIds[id] !in privateOnly &&
+						pathVariants.none { it in protectedAliases } &&
+						physicalOwners.none { it.mangaId in privateOnly } &&
+						(!privateOwner || normalOwner) && (!sharedDownload || normalOwner)
+				}
+			}
+		}
+
+	private suspend fun filteredLocalList(order: SortOrder?, filter: MangaListFilter?): List<LocalManga> {
 		// A full Local list is the explicit filesystem-discovery boundary. After a scanner-version
 		// change, finish the one-time rebuild before exposing the first list instead of rendering a
 		// stale snapshot and patching it later. Favourites/Details use indexed lookup APIs and do not
@@ -159,10 +272,17 @@ class LocalMangaRepository @Inject constructor(
 				listQueryCache = LocalListQueryCache(sourceSnapshot, hideNsfw, order, filterKey, result)
 			}
 		}
+		return list
+	}
+
+	private fun page(list: List<LocalManga>, offset: Int): List<Manga> =
+		pageTargets(list, offset).unwrap()
+
+	private fun pageTargets(list: List<LocalManga>, offset: Int): List<LocalManga> {
 		val start = offset.coerceAtLeast(0)
 		if (start >= list.size) return emptyList()
 		val end = minOf(start + LOCAL_PAGE_SIZE, list.size)
-		return list.subList(start, end).unwrap()
+		return list.subList(start, end)
 	}
 
 	private fun buildFilteredList(
@@ -697,7 +817,10 @@ class LocalMangaRepository @Inject constructor(
 		return true
 	}
 
-	fun getRawListAsFlow(): Flow<LocalManga> = channelFlow {
+	fun getRawListAsFlow(
+		roots: Collection<File>? = null,
+		onUnavailable: (File) -> Unit = {},
+	): Flow<LocalManga> = channelFlow {
 		val queue = Channel<File>(FILE_SCAN_QUEUE_CAPACITY)
 		val dispatcher = Dispatchers.IO.limitedParallelism(MAX_PARALLELISM)
 		repeat(MAX_PARALLELISM) {
@@ -710,7 +833,7 @@ class LocalMangaRepository @Inject constructor(
 			}
 		}
 		try {
-			for (file in getAllFiles()) queue.send(file)
+			for (file in LocalDownloadScanner.scan(roots ?: storageManager.getReadableDirs(), onUnavailable)) queue.send(file)
 		} finally {
 			queue.close()
 		}
@@ -1010,8 +1133,6 @@ class LocalMangaRepository @Inject constructor(
 			filePath == rootPath || filePath.startsWith(rootPath + File.separator)
 		}
 	}
-
-	private suspend fun getAllFiles(): List<File> = LocalDownloadScanner.scan(storageManager.getReadableDirs())
 
 	private fun Collection<LocalManga>.unwrap(): List<Manga> = map { it.manga }
 

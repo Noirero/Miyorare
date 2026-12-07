@@ -96,6 +96,22 @@ class LocalStorageManager @Inject constructor(
 		getConfiguredStorageDirs()
 	}
 
+	/** Index maintenance must distinguish registration from current accessibility. */
+	internal suspend fun getIndexRoots(): LocalIndexRoots = runInterruptible(Dispatchers.IO) {
+		val applicationRoots = getApplicationStorageCandidates()
+		applicationRoots.forEach { if (!it.exists()) it.mkdirs() }
+		val configured = downloadDestinationStore.withDestinationMutationLock {
+			applicationRoots.addAll(settings.configuredMangaDirectories)
+			for (space in FavouriteSpace.entries) {
+				// This owner returns active and legacy paths even when their storage is offline.
+				applicationRoots.addAll(downloadDestinationStore.readableRoots(space))
+			}
+			applicationRoots.mapTo(LinkedHashSet()) { it.absoluteFile.normalize() }
+		}
+		val readable = configured.filterTo(LinkedHashSet()) { it.isDirectory && it.isReadable() }
+		LocalIndexRoots(configured, readable)
+	}
+
 	suspend fun getWriteableDirs(): List<File> = runInterruptible(Dispatchers.IO) {
 		getConfiguredStorageDirs()
 			.filter { it.isWriteable() }
@@ -179,13 +195,16 @@ class LocalStorageManager @Inject constructor(
 	}
 
 	@WorkerThread
-	private fun getAvailableStorageDirs(): MutableSet<File> {
+	private fun getApplicationStorageCandidates(): MutableSet<File> {
 		val result = LinkedHashSet<File>()
 		result += File(context.filesDir, DIR_NAME)
 		context.getExternalFilesDirs(DIR_NAME).filterNotNullTo(result)
-		result.retainAll { it.exists() || it.mkdirs() }
 		return result
 	}
+
+	@WorkerThread
+	private fun getAvailableStorageDirs(): MutableSet<File> =
+		getApplicationStorageCandidates().apply { retainAll { it.exists() || it.mkdirs() } }
 
 	@WorkerThread
 	private fun getFallbackStorageDir(): File? {
