@@ -94,36 +94,23 @@ class LocalMangaIndex @Inject constructor(
 	}
 
 	private suspend fun rebuildIndexLocked() = withContext(Dispatchers.IO) {
-		val configuredRoots = localStorageManager.getConfiguredDirs()
-		val readableRoots = localStorageManager.getReadableDirs().toSet()
-		val unavailableRoots = configuredRoots - readableRoots
+		val scanRoots = localStorageManager.getIndexRoots()
+		val failedRoots = HashSet<File>()
 		val dao = db.getLocalMangaIndexDao()
-
-		// Read preserved entries before scanning. The old index remains intact while filesystem work is
-		// running, so a slow SD/PDF scan no longer holds a Room transaction or exposes a half-built index.
-		val preserved = if (unavailableRoots.isEmpty()) {
-			emptyList()
-		} else {
-			dao.findAllEntries().filter { entry ->
-				val file = File(entry.path)
-				unavailableRoots.any { root -> file.isInside(root) }
-			}
-		}
 
 		val scanned = LinkedHashMap<Long, LocalManga>()
 		LocalPdfCache.withoutCoverRendering {
 			localMangaRepositoryProvider.get()
-				.getRawListAsFlow()
+				.getRawListAsFlow(scanRoots.readable) { failedRoots.add(it) }
 				.collect { manga ->
 					// When a configured root is nested inside another configured root, the ancestor
 					// scanner may surface the nested folder itself as a synthetic manga/container.
 					// The nested root is scanned independently, so discard that container here.
-					if (!manga.file.isConfiguredRootContainer(configuredRoots)) {
+					if (!manga.file.isConfiguredRootContainer(scanRoots.configured)) {
 						scanned[manga.manga.id] = manga
 					}
 				}
 		}
-		val scannedIds = scanned.keys
 
 		// Persist manga rows outside the index swap transaction. Calling MangaDataRepository.storeManga()
 		// from inside this transaction creates a nested Room transaction for every scanned item. On large
@@ -136,20 +123,27 @@ class LocalMangaIndex @Inject constructor(
 		}
 
 		PrivateFavouritesIsolation.withSearchVisibilityMutation {
+			val currentRoots = localStorageManager.getIndexRoots()
+			val preserveRoots = currentRoots.preservationRoots(scanRoots, failedRoots)
 			db.withTransaction {
+				// Read the live rows at the atomic swap, not before the scan: a concurrent
+				// confirmed deletion of an offline entry must not be resurrected.
+				val preserved = if (preserveRoots.isEmpty()) emptyList() else
+					dao.findAllEntries().filter { currentRoots.rootFor(File(it.path)) in preserveRoots }
 				dao.clear()
-				// A file may be explicitly deleted while a long scan is still running. Do not resurrect
-				// an entry that the scanner saw before that deletion completed. The final swap writes only
-				// local_index rows; manga metadata has already been persisted above in bounded transactions.
+				// Recheck existence and root availability before publishing scanned rows. Metadata
+				// remains outside this transaction to avoid nested Room transactions.
+				val insertedIds = HashSet<Long>()
 				for (manga in scanned.values) {
-					if (manga.file.exists()) {
+					if (manga.file.exists() && currentRoots.isReadablePath(manga.file)) {
 						dao.upsert(manga.toEntity())
+						insertedIds += manga.manga.id
 					}
 				}
-				// A readable copy always wins over a preserved path from unavailable storage. This prevents
-				// an ejected SD-card entry from replacing a valid internal-storage copy with the same manga id.
+				// A successfully inserted readable copy wins, not a scan result that disappeared
+				// before commit. An offline or failed scan is not confirmed deletion.
 				preserved.asSequence()
-					.filterNot { it.mangaId in scannedIds }
+					.filterNot { it.mangaId in insertedIds }
 					.forEach { dao.upsert(it) }
 			}
 			currentVersion = VERSION
@@ -187,17 +181,18 @@ class LocalMangaIndex @Inject constructor(
 			parsed.manga.id != alias.localMangaId -> null
 			else -> rekeyMigrationChapters(parsed, alias, mangaId)
 		}
-		if (result == null && file.isOnReadableRoot()) {
-			// A parse failure on reachable storage means the exact row/alias is stale. Unavailable SD
-			// roots are deliberately retained so temporarily ejected storage is never forgotten.
+		if (result == null) {
+			// Recheck accessibility at the cleanup boundary. An available ancestor is
+			// not evidence that a registered nested root is available.
 			mutex.withLock {
+				if (!file.isOnReadableRoot()) return@withLock
 				if (alias != null) {
 					if (readDownloadAlias(mangaId)?.path == path) {
 						removeDownloadAlias(mangaId)
 					}
 				} else if (dao.findPath(mangaId) == path) {
 					PrivateFavouritesIsolation.withSearchVisibilityMutation {
-						dao.delete(mangaId)
+						dao.deleteIfPath(mangaId, path)
 						cachedList = null
 					}
 				}
@@ -652,35 +647,50 @@ class LocalMangaIndex @Inject constructor(
 
 	private suspend fun pruneMissingReadableEntries() = withContext(Dispatchers.IO) {
 		mutex.withLock {
-			val readableRoots = localStorageManager.getReadableDirs()
-			if (readableRoots.isEmpty()) return@withLock
+			val roots = localStorageManager.getIndexRoots()
+			if (roots.readable.isEmpty()) return@withLock
 			val dao = db.getLocalMangaIndexDao()
 			val missingEntries = dao.findAllEntries().filter { entry ->
 				val file = File(entry.path)
-				readableRoots.any { root -> file.isInside(root) } && !file.exists()
+				roots.isReadablePath(file) && !file.exists()
 			}
 			val staleAliasKeys = prefs.all.asSequence()
 				.filter { (key, value) ->
 					if (!key.startsWith(KEY_ALIAS_PREFIX)) return@filter false
 					val alias = DownloadPathAlias.parse(value as? String) ?: return@filter true
 					val file = File(alias.path)
-					readableRoots.any { root -> file.isInside(root) } && !file.exists()
+					roots.isReadablePath(file) && !file.exists()
 				}
 				.map { it.key }
 				.toList()
 			if (missingEntries.isNotEmpty() || staleAliasKeys.isNotEmpty()) {
-				PrivateFavouritesIsolation.withSearchVisibilityMutation {
-					for (entry in missingEntries) dao.deleteIfPath(entry.mangaId, entry.path)
-					if (staleAliasKeys.isNotEmpty()) prefs.edit { staleAliasKeys.forEach(::remove) }
-					cachedList = null
-					_rebuildEvents.tryEmit(Unit)
+				// Refresh only at a potential destructive boundary, not on cached pagination.
+				val currentRoots = localStorageManager.getIndexRoots()
+				val confirmedEntries = missingEntries.filter { entry ->
+					val file = File(entry.path)
+					currentRoots.isReadablePath(file) && !file.exists()
+				}
+				val aliases = prefs.all
+				val confirmedAliasKeys = staleAliasKeys.filter { key ->
+					val value = aliases[key] ?: return@filter false
+					val alias = DownloadPathAlias.parse(value as? String) ?: return@filter true
+					val file = File(alias.path)
+					currentRoots.isReadablePath(file) && !file.exists()
+				}
+				if (confirmedEntries.isNotEmpty() || confirmedAliasKeys.isNotEmpty()) {
+					PrivateFavouritesIsolation.withSearchVisibilityMutation {
+						for (entry in confirmedEntries) dao.deleteIfPath(entry.mangaId, entry.path)
+						if (confirmedAliasKeys.isNotEmpty()) prefs.edit { confirmedAliasKeys.forEach(::remove) }
+						cachedList = null
+						_rebuildEvents.tryEmit(Unit)
+					}
 				}
 			}
 		}
 	}
 
 	private suspend fun File.isOnReadableRoot(): Boolean {
-		return localStorageManager.getReadableDirs().any { root -> isInside(root) }
+		return localStorageManager.getIndexRoots().isReadablePath(this)
 	}
 
 	private suspend fun upsert(manga: LocalManga) {

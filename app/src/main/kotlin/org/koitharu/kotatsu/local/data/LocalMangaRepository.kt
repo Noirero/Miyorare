@@ -817,7 +817,10 @@ class LocalMangaRepository @Inject constructor(
 		return true
 	}
 
-	fun getRawListAsFlow(): Flow<LocalManga> = channelFlow {
+	fun getRawListAsFlow(
+		roots: Collection<File>? = null,
+		onUnavailable: (File) -> Unit = {},
+	): Flow<LocalManga> = channelFlow {
 		val queue = Channel<File>(FILE_SCAN_QUEUE_CAPACITY)
 		val dispatcher = Dispatchers.IO.limitedParallelism(MAX_PARALLELISM)
 		repeat(MAX_PARALLELISM) {
@@ -830,7 +833,7 @@ class LocalMangaRepository @Inject constructor(
 			}
 		}
 		try {
-			for (file in getAllFiles()) queue.send(file)
+			for (file in LocalDownloadScanner.scan(roots ?: storageManager.getReadableDirs(), onUnavailable)) queue.send(file)
 		} finally {
 			queue.close()
 		}
@@ -1130,8 +1133,6 @@ class LocalMangaRepository @Inject constructor(
 			filePath == rootPath || filePath.startsWith(rootPath + File.separator)
 		}
 	}
-
-	private suspend fun getAllFiles(): List<File> = LocalDownloadScanner.scan(storageManager.getReadableDirs())
 
 	private fun Collection<LocalManga>.unwrap(): List<Manga> = map { it.manga }
 

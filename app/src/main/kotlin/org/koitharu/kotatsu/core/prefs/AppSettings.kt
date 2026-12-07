@@ -985,6 +985,10 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 	val isAdBlockEnabled: Boolean
 		get() = prefs.getBoolean(KEY_ADBLOCK, false)
 
+	/** Persisted registrations, including roots that cannot be read at the moment. */
+	internal val configuredMangaDirectories: Set<File>
+		get() = prefs.getStringSet(KEY_LOCAL_MANGA_DIRS, emptySet()).orEmpty().mapTo(LinkedHashSet()) { File(it) }
+
 	var userSpecifiedMangaDirectories: Set<File>
 		get() {
 			val set = prefs.getStringSet(KEY_LOCAL_MANGA_DIRS, emptySet()).orEmpty()

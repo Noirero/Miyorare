@@ -254,6 +254,59 @@ class PrivateLocalSearchRuntimeTest {
 		assertEquals(originalAlias, index.getDownloadAliasPaths(listOf(restricted.id)))
 	}
 
+	@Test fun unavailableNestedPrivateRootSurvivesLookupPruneAndConfirmedReconnectDeletion(): Unit = runBlocking {
+		privateRoot = File(normalRoot, "downloads/private-destination").apply { check(mkdirs()) }.canonicalFile
+		prefs.edit(commit = true) {
+			putString(DownloadDestinationStore.KEY_PRIVATE_DOWNLOAD_ROOT, privateRoot.path)
+		}
+		val normal = remote(820_171L, "Nested Normal control")
+		val restricted = remote(820_172L, "Nested offline Private")
+		favourite(normal, FavouriteSpace.NORMAL)
+		favourite(restricted, FavouriteSpace.PRIVATE)
+		val allowed = download(normal, FavouriteSpace.NORMAL)
+		val copy = download(restricted, FavouriteSpace.PRIVATE)
+		val dao = db.getLocalMangaIndexDao()
+		val originalPath = requireNotNull(dao.findPath(copy.manga.id))
+		val originalAlias = index.getDownloadAliasPaths(listOf(restricted.id))
+		assertEquals(copy.file.canonicalPath, originalAlias[restricted.id])
+		assertFalse(searchLocalIds(allowed.manga.id).any { it == restricted.id || it == copy.manga.id })
+		val unavailable = File(root, "nested-unavailable")
+		assertTrue(privateRoot.renameTo(unavailable))
+		try {
+			assertTrue(normalRoot.isDirectory)
+			assertFalse(privateRoot.exists())
+			assertNull(index.get(copy.manga.id, false))
+			assertNull(index.get(restricted.id, false))
+			assertEquals(originalPath, dao.findPath(copy.manga.id))
+			assertEquals(originalAlias, index.getDownloadAliasPaths(listOf(restricted.id)))
+			// Inserting another fixture invalidates the list; download() exercises cold-list pruning.
+			val control = remote(820_173L, "Fresh Normal control")
+			favourite(control, FavouriteSpace.NORMAL)
+			val fresh = download(control, FavouriteSpace.NORMAL)
+			assertEquals(originalPath, dao.findPath(copy.manga.id))
+			assertEquals(originalAlias, index.getDownloadAliasPaths(listOf(restricted.id)))
+			index.update()
+			assertEquals(originalPath, dao.findPath(copy.manga.id))
+			assertEquals(originalAlias, index.getDownloadAliasPaths(listOf(restricted.id)))
+			assertFalse(searchLocalIds(fresh.manga.id).any { it == restricted.id || it == copy.manga.id })
+		} finally {
+			check(unavailable.renameTo(privateRoot)) { "Could not restore the test-owned nested root" }
+		}
+		assertTrue(copy.file.exists())
+		index.update()
+		assertEquals(originalPath, dao.findPath(copy.manga.id))
+		assertEquals(originalAlias, index.getDownloadAliasPaths(listOf(restricted.id)))
+		assertFalse(searchLocalIds(allowed.manga.id).any { it == restricted.id || it == copy.manga.id })
+
+		// A confirmed deletion on readable storage must still retire the exact row and alias.
+		assertTrue(copy.file.deleteRecursively())
+		assertNull(index.get(copy.manga.id, false))
+		assertNull(index.get(restricted.id, false))
+		assertNull(dao.findPath(copy.manga.id))
+		assertTrue(index.getDownloadAliasPaths(listOf(restricted.id)).isEmpty())
+		assertTrue(allowed.manga.id in searchLocalIds(allowed.manga.id))
+	}
+
 	@Test fun privateOnlyPhysicalCopyNeverPublishesOnColdOrWarmNormalSearch(): Unit = runBlocking {
 		val normal = remote(820_001L, "Normal")
 		val private = remote(820_002L, "Private")
