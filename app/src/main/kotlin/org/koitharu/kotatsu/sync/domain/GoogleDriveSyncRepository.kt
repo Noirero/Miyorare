@@ -4,7 +4,6 @@ import android.content.Context
 import android.util.Log
 import androidx.core.content.edit
 import androidx.room.withTransaction
-import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.toList
@@ -35,6 +34,7 @@ import org.koitharu.kotatsu.sync.data.SyncSettings
 import org.koitharu.kotatsu.favourites.data.FavouriteCategorySetAssignmentEntity
 import org.koitharu.kotatsu.favourites.domain.FavouriteContentTypeStore
 import org.koitharu.kotatsu.favourites.domain.FavouriteContentType
+import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
 import org.koitharu.kotatsu.sync.data.model.SyncCategorySet
 import org.koitharu.kotatsu.sync.data.model.SyncCategory
 import org.koitharu.kotatsu.sync.data.model.SyncConfig
@@ -666,48 +666,55 @@ class GoogleDriveSyncRepository @Inject constructor(
 	) {
 		if (SyncContent.FAVOURITES in enabled) {
 			val typesToApply = LinkedHashMap<Long, FavouriteContentType>()
-			PrivateFavouritesIsolation.withSearchVisibilityTransaction(database) {
-				val dao = database.getFavouriteCategorySetsDao()
-				// Re-read inside the write transaction: a local edit or a Private insert may have happened
-				// while Drive was in flight. Reserve those IDs and keep newer local category state.
-				val preserveLocalDeletions = syncSettings.isDeletionSyncDisabled
-				val currentSets = localCategorySets()
-				val currentCategories = localCategories()
-				val locallyDeletedCategories = if (preserveLocalDeletions) currentCategories
-					.filter { it.deletedAt != 0L }.mapTo(HashSet()) { it.categoryId } else emptySet()
-				val locallyDeletedFavourites = if (preserveLocalDeletions) database.getFavouritesDao().findAllForSync()
-					.filter { it.deletedAt != 0L }.mapTo(HashSet()) { it.mangaId to it.categoryId } else emptySet()
-				val state = SyncMerger.mergeFavouriteState(
-					SyncSnapshot(categorySets = currentSets, categories = currentCategories), merged,
-					!preserveLocalDeletions, database.getFavouriteCategoriesDao().getAllIds().toHashSet(),
-				)
-				val locallyDeletedSetKeys = if (preserveLocalDeletions) currentSets.filter { it.deletedAt != 0L }.mapTo(HashSet()) { it.syncKey } else emptySet()
-				for (set in state.sets) {
-					val existing = dao.findSetByKey(set.syncKey, 0)
-					if (existing == null || (set.deletedAt == 0L && set.syncKey !in locallyDeletedSetKeys)) dao.upsert(set.toEntity(existing?.setId ?: 0))
-				}
-				for (category in state.categories) {
-					if (category.categoryId in locallyDeletedCategories) continue
-					var target = checkNotNull(dao.findSetByKey(category.setSyncKey, 0))
-					var updatedAt = category.updatedAt
-					if (category.deletedAt == 0L && target.deletedAt != 0L) {
-						target = checkNotNull(dao.getSets(0).firstOrNull())
-						updatedAt = maxOf(updatedAt, System.currentTimeMillis()) + 1
+			PrivateFavouritesIsolation.withConditionalSearchVisibilityMutation { beginMutation ->
+				database.withTransaction {
+					val dao = database.getFavouriteCategorySetsDao()
+					// Re-read inside the write transaction: a local edit or a Private insert may have happened
+					// while Drive was in flight. Reserve those IDs and keep newer local category state.
+					val preserveLocalDeletions = syncSettings.isDeletionSyncDisabled
+					val currentSets = localCategorySets()
+					val currentCategories = localCategories()
+					val locallyDeletedCategories = if (preserveLocalDeletions) currentCategories
+						.filter { it.deletedAt != 0L }.mapTo(HashSet()) { it.categoryId } else emptySet()
+					val currentFavourites = if (merged.favourites.isEmpty()) emptyMap() else database.getFavouritesDao()
+						.findAllForSync().associateBy { it.mangaId to it.categoryId }
+					val locallyDeletedFavourites = if (preserveLocalDeletions) currentFavourites.values
+						.filter { it.deletedAt != 0L }.mapTo(HashSet()) { it.mangaId to it.categoryId } else emptySet()
+					val state = SyncMerger.mergeFavouriteState(
+						SyncSnapshot(categorySets = currentSets, categories = currentCategories), merged,
+						!preserveLocalDeletions, database.getFavouriteCategoriesDao().getAllIds().toHashSet(),
+					)
+					val locallyDeletedSetKeys = if (preserveLocalDeletions) currentSets.filter { it.deletedAt != 0L }.mapTo(HashSet()) { it.syncKey } else emptySet()
+					for (set in state.sets) {
+						val existing = dao.findSetByKey(set.syncKey, 0)
+						if (existing == null || (set.deletedAt == 0L && set.syncKey !in locallyDeletedSetKeys)) dao.upsert(set.toEntity(existing?.setId ?: 0))
 					}
-					database.getFavouriteCategoriesDao().upsert(category.toEntity())
-					dao.assign(FavouriteCategorySetAssignmentEntity(category.categoryId.toLong(), target.setId, category.syncKey, updatedAt))
-					category.contentType?.let { type -> FavouriteContentType.entries.firstOrNull { it.name == type }?.let { typesToApply[category.categoryId.toLong()] = it } }
-				}
-				for (set in state.sets.filter { it.deletedAt != 0L }) {
-					val existing = dao.findSetByKey(set.syncKey, 0)
-					dao.upsert(set.toEntity(existing?.setId ?: 0))
-				}
-				val categoryIds = state.categories.mapTo(HashSet()) { it.categoryId.toLong() }
-				for (favourite in state.favourites) {
-					require(favourite.categoryId in categoryIds) { "Unmapped Normal sync membership" }
-					if (favourite.categoryId.toInt() !in locallyDeletedCategories && (favourite.mangaId to favourite.categoryId) !in locallyDeletedFavourites) {
-						upsertManga(favourite.manga)
-						database.getFavouritesDao().upsert(favourite.toEntity())
+					for (category in state.categories) {
+						if (category.categoryId in locallyDeletedCategories) continue
+						var target = checkNotNull(dao.findSetByKey(category.setSyncKey, 0))
+						var updatedAt = category.updatedAt
+						if (category.deletedAt == 0L && target.deletedAt != 0L) {
+							target = checkNotNull(dao.getSets(0).firstOrNull())
+							updatedAt = maxOf(updatedAt, System.currentTimeMillis()) + 1
+						}
+						database.getFavouriteCategoriesDao().upsert(category.toEntity())
+						dao.assign(FavouriteCategorySetAssignmentEntity(category.categoryId.toLong(), target.setId, category.syncKey, updatedAt))
+						category.contentType?.let { type -> FavouriteContentType.entries.firstOrNull { it.name == type }?.let { typesToApply[category.categoryId.toLong()] = it } }
+					}
+					for (set in state.sets.filter { it.deletedAt != 0L }) {
+						val existing = dao.findSetByKey(set.syncKey, 0)
+						dao.upsert(set.toEntity(existing?.setId ?: 0))
+					}
+					val categoryIds = state.categories.mapTo(HashSet()) { it.categoryId.toLong() }
+					for (favourite in state.favourites) {
+						require(favourite.categoryId in categoryIds) { "Unmapped Normal sync membership" }
+						if (favourite.categoryId.toInt() !in locallyDeletedCategories && (favourite.mangaId to favourite.categoryId) !in locallyDeletedFavourites) {
+							// Only a real membership transition needs a new Search visibility revision.
+							val wasActive = currentFavourites[favourite.mangaId to favourite.categoryId]?.deletedAt == 0L
+							if (wasActive != (favourite.deletedAt == 0L)) beginMutation()
+							upsertManga(favourite.manga)
+							database.getFavouritesDao().upsert(favourite.toEntity())
+						}
 					}
 				}
 			}

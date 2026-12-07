@@ -66,6 +66,7 @@ fun mangaGridItemAD(
 	localCinematic: Boolean = false,
 	normalFavouritesCardBorder: Boolean = false,
 	debugHistoryOverlayBypass: (() -> Boolean)? = null,
+	favouritesSpace: FavouriteSpace? = null,
 ) = adapterDelegateViewBinding<MangaGridModel, ListModel, ItemMangaGridBinding>(
 	{ inflater, parent -> ItemMangaGridBinding.inflate(inflater, parent, false) },
 ) {
@@ -172,9 +173,15 @@ fun mangaGridItemAD(
 		val r = 16f * density
 		cornerRadii = floatArrayOf(0f, 0f, 0f, 0f, r, r, r, r)
 	}
+	val favouritesTitlePalette = favouritesSpace?.let {
+		context.miyorareViewPaletteFromPreferences(it == FavouriteSpace.PRIVATE)
+	}
+	val favouritesTitleScrimColor = favouritesTitlePalette?.let {
+		ColorUtils.setAlphaComponent(ColorUtils.blendARGB(it.primary, Color.BLACK, 0.84f), 224)
+	}
 	val modernScrim = GradientDrawable(
 		GradientDrawable.Orientation.BOTTOM_TOP,
-		intArrayOf(
+		favouritesTitleScrimColor?.let { intArrayOf(it, it, it, Color.TRANSPARENT) } ?: intArrayOf(
 			ColorUtils.setAlphaComponent(modernScrimBase, 0xC8),
 			ColorUtils.setAlphaComponent(modernScrimBase, 0x68),
 			ColorUtils.setAlphaComponent(modernScrimBase, 0x08),
@@ -389,8 +396,14 @@ fun mangaGridItemAD(
 		}
 		val coverHeight = if (referenceHeight > 0) referenceHeight else coverWidth * 18 / 13
 		if (usesModernCover && coverHeight > 0) {
+			val usualHeight = (MiyorareFavouritesVisualSpec.MANGA_CARD_SCRIM_HEIGHT_DP * density).roundToInt()
+			val titleHeight = if (favouritesTitlePalette != null) {
+				// Keep both title lines over the dense part of the gradient at larger font scales.
+				maxOf(binding.textViewTitleOverlay.lineHeight, binding.favouriteCoverOverlays.titleView.lineHeight) * 3 +
+					(12 * density).roundToInt()
+			} else 0
 			binding.viewScrim.updateLayoutParams<FrameLayout.LayoutParams> {
-				height = minOf(coverHeight, (MiyorareFavouritesVisualSpec.MANGA_CARD_SCRIM_HEIGHT_DP * density).roundToInt())
+				height = minOf(coverHeight, maxOf(usualHeight, titleHeight))
 			}
 		}
 		binding.imageViewCover.exactImageSize = if (coverWidth > 0) {

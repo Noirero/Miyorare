@@ -49,6 +49,9 @@ import org.koitharu.kotatsu.core.prefs.VisualEffectPreferences
 import org.koitharu.kotatsu.core.ui.BaseFragment
 import org.koitharu.kotatsu.core.ui.MiyorareVisualTokens
 import org.koitharu.kotatsu.core.ui.miyorareViewPalette
+import org.koitharu.kotatsu.core.ui.miyorareViewPaletteFromPreferences
+import org.koitharu.kotatsu.core.ui.favouritesControlFill
+import org.koitharu.kotatsu.core.ui.favouritesControlForeground
 import org.koitharu.kotatsu.core.ui.util.ActionModeListener
 import org.koitharu.kotatsu.core.ui.util.RecyclerViewOwner
 import org.koitharu.kotatsu.core.ui.util.ReversibleActionObserver
@@ -271,9 +274,20 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 				}
 			}
 		}
+		// Bind presentation to the fragment's immutable workspace, never the active-space facade.
+		val space = viewModel.favouriteSpace
+		if (space == FavouriteSpace.NORMAL) binding.categoryNavigationRow.applyCompactNormalSetGeometry()
+		val menuSetCollapsed = displayPreferences.menuSetCollapsed(space)
+		binding.buttonCategorySetCollapse.isVisible = true
+		binding.categoryNavigationRow.setMenuSetCollapsed(menuSetCollapsed.value)
+		binding.buttonCategorySetCollapse.setOnClickListener {
+			displayPreferences.setMenuSetCollapsed(space, !menuSetCollapsed.value)
+		}
+		menuSetCollapsed.observe(viewLifecycleOwner) { collapsed ->
+			binding.categoryNavigationRow.setMenuSetCollapsed(collapsed, animate = true)
+		}
 		viewModel.activeSet.observe(viewLifecycleOwner) { set ->
-			binding.buttonCategorySet.text = set?.title.orEmpty()
-			binding.buttonCategorySet.contentDescription = getString(R.string.category_set_accessibility, set?.title.orEmpty())
+			binding.categoryNavigationRow.setActiveSetTitle(set?.title.orEmpty())
 		}
 
 		setupPrivateHub(binding)
@@ -589,6 +603,7 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 		}
 		binding.buttonCategoryPicker.isEnabled = !isActionModeActive
 		binding.buttonCategorySet.isEnabled = !isActionModeActive
+		binding.buttonCategorySetCollapse.isEnabled = !isActionModeActive
 		binding.buttonCategoryPicker.isClickable = canTap
 		binding.buttonCategoryPicker.isFocusable = canTap
 	}
@@ -992,6 +1007,14 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 			setPadding((20f * density).toInt(), 0, (20f * density).toInt(), 0)
 			setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.ic_search, 0, 0, 0)
 			compoundDrawablePadding = resources.getDimensionPixelOffset(R.dimen.margin_small)
+			context.miyorareViewPaletteFromPreferences(viewModel.favouriteSpace == FavouriteSpace.PRIVATE)?.let { palette ->
+				val fill = palette.favouritesControlFill(viewModel.favouriteSpace == FavouriteSpace.PRIVATE)
+				val foreground = favouritesControlForeground(fill)
+				backgroundTintList = ColorStateList.valueOf(fill)
+				setTextColor(foreground)
+				setHintTextColor(foreground)
+				compoundDrawableTintList = ColorStateList.valueOf(foreground)
+			}
 			isGone = true
 			setText(searchQuery.value)
 			doAfterTextChanged { searchQuery.value = it?.toString().orEmpty() }

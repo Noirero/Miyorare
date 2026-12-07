@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="navigation_bar_background">Latar bilah navigasi</string>
+    <string name="navigation_bar_background_transparent">Transparan</string>
+    <string name="navigation_bar_background_solid">Solid</string>
+    <string name="navigation_bar_background_preview">Pratinjau latar</string>
+</resources>

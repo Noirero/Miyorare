@@ -133,6 +133,7 @@ fun FloatingNavBar(
 	indicatorMoving: Boolean = false,
 	onTabBounds: (Int, Rect) -> Unit = { _, _ -> },
 	motionDecoration: Modifier = Modifier,
+	solidBackground: Boolean = false,
 ) {
 	if (items.isEmpty()) return
 	val context = LocalContext.current
@@ -359,7 +360,7 @@ fun FloatingNavBar(
 				.shadow(if (isMiyorareModern) if (emphasizeFavourites) 0.dp else 4.dp else 8.dp, barShape, clip = false)
 				.wrapContentWidth(),
 			shape = barShape,
-			color = if (normalFavouritesGlassBrush != null) Color.Transparent else Color(effectiveColors.container),
+			color = Color(navigationBackgroundColor(effectiveColors.container, normalFavouritesGlassBrush != null, solidBackground)),
 			contentColor = cs.onSurface,
 			border = barOutline,
 			glass = normalFavouritesGlassBrush,

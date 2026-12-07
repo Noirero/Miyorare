@@ -754,31 +754,38 @@ class LocalBackupRepository @Inject constructor(
 	): CompositeResult {
 		if (batch.isEmpty()) return CompositeResult.EMPTY
 		val restored = runCatchingCancellable {
-			PrivateFavouritesIsolation.withSearchVisibilityTransaction(database) {
-				val mangaById = LinkedHashMap<Long, MangaBackup>()
-				for (item in batch) {
-					requireNotNull(idMap[item.categoryId]) {
-						"Private backup favourite references unmapped category id=${item.categoryId}"
+			PrivateFavouritesIsolation.withConditionalSearchVisibilityMutation { beginMutation ->
+				database.withTransaction {
+					val mangaById = LinkedHashMap<Long, MangaBackup>()
+					for (item in batch) {
+						requireNotNull(idMap[item.categoryId]) {
+							"Private backup favourite references unmapped category id=${item.categoryId}"
+						}
+						requireMangaReference("PRIVATE_FAVOURITES", item.manga.id, item.mangaId)
+						val previous = mangaById.putIfAbsent(item.manga.id, item.manga)
+						require(previous == null || previous.source == item.manga.source) {
+							"Private backup contains conflicting manga snapshots for id=${item.manga.id}"
+						}
 					}
-					requireMangaReference("PRIVATE_FAVOURITES", item.manga.id, item.mangaId)
-					val previous = mangaById.putIfAbsent(item.manga.id, item.manga)
-					require(previous == null || previous.source == item.manga.source) {
-						"Private backup contains conflicting manga snapshots for id=${item.manga.id}"
+					val privateDao = database.getPrivateFavouritesDao()
+					// Decide under the write transaction and retire Search before restoring membership.
+					if (batch.any { idMap.getValue(it.categoryId) !in privateDao.findCategoriesIds(it.manga.id) }) {
+						beginMutation()
 					}
-				}
-				val existingSourceById = database.getMangaDao().findByIds(mangaById.keys)
-					.associate { it.manga.id to it.manga.source }
-				val inserted = HashSet<Long>()
-				for (item in batch) {
-					val categoryId = checkNotNull(idMap[item.categoryId])
-					if (inserted.add(item.manga.id)) {
-						database.upsertMangaBackup(item.manga, existingSourceById[item.manga.id])
-					}
-					database.getPrivateFavouritesDao().upsert(
-						item.toEntity().copy(mangaId = item.manga.id, categoryId = categoryId),
-					)
-					item.personalMetadata.forEach { annotation ->
-						database.getChapterPersonalDao().upsert(annotation.toEntity(item.manga.id))
+					val existingSourceById = database.getMangaDao().findByIds(mangaById.keys)
+						.associate { it.manga.id to it.manga.source }
+					val inserted = HashSet<Long>()
+					for (item in batch) {
+						val categoryId = checkNotNull(idMap[item.categoryId])
+						if (inserted.add(item.manga.id)) {
+							database.upsertMangaBackup(item.manga, existingSourceById[item.manga.id])
+						}
+						privateDao.upsert(
+							item.toEntity().copy(mangaId = item.manga.id, categoryId = categoryId),
+						)
+						item.personalMetadata.forEach { annotation ->
+							database.getChapterPersonalDao().upsert(annotation.toEntity(item.manga.id))
+						}
 					}
 				}
 			}

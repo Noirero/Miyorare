@@ -254,6 +254,14 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 	val isNavLabelsVisible: Boolean
 		get() = prefs.getBoolean(KEY_NAV_LABELS, true)
 
+	/** Missing or malformed restored preferences retain the existing navigation appearance. */
+	val isNavBackgroundSolid: Boolean
+		get() = try {
+			prefs.getBoolean(KEY_NAV_SOLID_BACKGROUND, false)
+		} catch (_: ClassCastException) {
+			false
+		}
+
 	val isNavBarPinned: Boolean
 		get() = prefs.getBoolean(KEY_NAV_PINNED, false)
 
@@ -977,6 +985,10 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 	val isAdBlockEnabled: Boolean
 		get() = prefs.getBoolean(KEY_ADBLOCK, false)
 
+	/** Persisted registrations, including roots that cannot be read at the moment. */
+	internal val configuredMangaDirectories: Set<File>
+		get() = prefs.getStringSet(KEY_LOCAL_MANGA_DIRS, emptySet()).orEmpty().mapTo(LinkedHashSet()) { File(it) }
+
 	var userSpecifiedMangaDirectories: Set<File>
 		get() {
 			val set = prefs.getStringSet(KEY_LOCAL_MANGA_DIRS, emptySet()).orEmpty()
@@ -1625,6 +1637,7 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		const val KEY_SCROBBLING_PROGRESS_SYNC = "scrobbling_progress_sync"
 		const val KEY_NAV_MAIN = "nav_main"
 		const val KEY_NAV_LABELS = "nav_labels"
+		const val KEY_NAV_SOLID_BACKGROUND = "nav_solid_background"
 		const val KEY_NAV_PINNED = "nav_pinned"
 		const val KEY_NAV_CONTINUE_POSITION = "nav_continue_position"
 		const val KEY_NAV_LEGACY = "nav_legacy"

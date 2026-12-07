@@ -178,6 +178,7 @@ class SettingsSearchHelper @Inject constructor(
                 addItem(NavigationTransitionPreferences.KEY_TRANSITION, R.string.navigation_screen_transition_title, breadcrumbs = motionCrumbs, fragmentClass = NavigationTransitionSettingsFragment::class.java, keywordRes = intArrayOf(R.string.navigation_transition_directional))
                 addItem(AppSettings.KEY_MAIN_FAB, R.string.main_screen_fab, R.string.main_screen_fab_summary, crumbs, AppearanceSettingsFragment::class.java)
                 addItem(AppSettings.KEY_NAV_LABELS, R.string.show_labels_in_navbar, breadcrumbs = crumbs, fragmentClass = AppearanceSettingsFragment::class.java)
+                addItem(AppSettings.KEY_NAV_SOLID_BACKGROUND, R.string.navigation_bar_background, breadcrumbs = crumbs, fragmentClass = AppearanceSettingsFragment::class.java, keywordRes = intArrayOf(R.string.navigation_bar_background_transparent, R.string.navigation_bar_background_solid))
                 val feedCrumbs = crumbs + ctx.getString(R.string.settings_feed)
                 addItem(AppSettings.KEY_FEED_SWIPE_GESTURES, R.string.feed_swipe_gestures, R.string.feed_swipe_gestures_summary, feedCrumbs, FeedAppearanceSettingsFragment::class.java)
                 addItem(AppSettings.KEY_FEED_COUNTER_DOT, R.string.feed_counter_dot, R.string.feed_counter_dot_summary, feedCrumbs, FeedAppearanceSettingsFragment::class.java)
