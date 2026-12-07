@@ -214,6 +214,46 @@ class PrivateLocalSearchRuntimeTest {
 		Unit
 	}
 
+	@Test fun temporarilyUnavailablePrivateRootPreservesIndexAndIsolationAcrossRebuild(): Unit = runBlocking {
+		val normal = remote(820_151L, "Available control")
+		val restricted = remote(820_152L, "Unavailable private")
+		favourite(normal, FavouriteSpace.NORMAL)
+		favourite(restricted, FavouriteSpace.PRIVATE)
+		val allowedCopy = download(normal, FavouriteSpace.NORMAL)
+		val privateCopy = download(restricted, FavouriteSpace.PRIVATE)
+		val dao = db.getLocalMangaIndexDao()
+		val originalPath = requireNotNull(dao.findPath(privateCopy.manga.id))
+		val originalAlias = index.getDownloadAliasPaths(listOf(restricted.id))
+		assertEquals(privateCopy.file.canonicalPath, originalAlias[restricted.id])
+		assertTrue(db.getPrivateFavouritesDao().isPrivateOnly(restricted.id))
+		val protectedIds = setOf(restricted.id, privateCopy.manga.id)
+		assertFalse(searchLocalIds(allowedCopy.manga.id).any { it in protectedIds })
+
+		// Only move the test-owned root; the configured destination remains unchanged.
+		val unavailable = File(root, "private-unavailable")
+		assertFalse(unavailable.exists())
+		assertTrue(privateRoot.renameTo(unavailable))
+		try {
+			assertFalse(privateRoot.exists())
+			assertEquals(privateRoot, destinations.effectiveRoot(FavouriteSpace.PRIVATE)?.canonicalFile)
+			index.update()
+			val retainedPath = dao.findPath(privateCopy.manga.id)
+			val retainedAlias = index.getDownloadAliasPaths(listOf(restricted.id))
+			assertFalse("Normal search must exclude the protected fixture while storage is unavailable",
+				searchLocalIds(allowedCopy.manga.id).any { it in protectedIds })
+			assertEquals("An unavailable configured root is not evidence of deletion", originalPath, retainedPath)
+			assertEquals("Unavailable storage must not discard the download alias", originalAlias, retainedAlias)
+		} finally {
+			check(unavailable.renameTo(privateRoot)) { "Could not restore the test-owned root" }
+		}
+		assertTrue(privateCopy.file.exists())
+		index.update()
+		assertFalse("Reconnect must preserve Normal isolation",
+			searchLocalIds(allowedCopy.manga.id).any { it in protectedIds })
+		assertEquals(originalPath, dao.findPath(privateCopy.manga.id))
+		assertEquals(originalAlias, index.getDownloadAliasPaths(listOf(restricted.id)))
+	}
+
 	@Test fun privateOnlyPhysicalCopyNeverPublishesOnColdOrWarmNormalSearch(): Unit = runBlocking {
 		val normal = remote(820_001L, "Normal")
 		val private = remote(820_002L, "Private")
@@ -1137,6 +1177,57 @@ class PrivateLocalSearchRuntimeTest {
 		} finally {
 			manager.remove(provider, pluginId)
 			manager.remove(provider, coldId)
+		}
+	}
+
+	@Test fun warmTsukiSearchCacheCannotSurviveRuntimeChecksumRevocation(): Unit = runBlocking {
+		val manager = tsukiManager.get()
+		val runtime = tsukiRuntime.get()
+		val provider = TsukiPluginProvider.CUSTOM
+		val pluginId = query + "warmtrust"
+		val evictionIds = (0 until 4).map { query + "warmevict" + it }
+		val fixtureIds = listOf(pluginId) + evictionIds
+		check(fixtureIds.all { manager.findPlugin(provider, it) == null })
+		val identity = TsukiSourceIdentity(provider, pluginId, "P2_SEARCH")
+		val firstJar = dexJar(executableFixture("p2-provider-v1.apk"), "warm-trust-v1.jar")
+		val secondJar = dexJar(executableFixture("p2-provider-v2.apk"), "warm-trust-v2.jar")
+		fun install(id: String) = manager.installLocalJar(
+			firstJar, TsukiPluginManager.InstallRequest(id, "P2 warm trust fixture", provider, "local://p2-fixture", "1"),
+		)
+		suspend fun search(source: org.koitharu.kotatsu.parsers.model.MangaSource): String? =
+			helper.create(source)(query, SearchKind.SIMPLE)?.manga?.single()?.title
+		try {
+			val installed = install(pluginId)
+			manager.setSourceEnabled(identity, true)
+			val ticket = requireNotNull(manager.captureSearchSource(identity.storedName, false))
+			assertEquals("$query v1 1", search(ticket.source))
+			assertEquals("$query v1 1", search(ticket.source))
+			assertNotNull(runtime.peekHandle(ticket.source))
+
+			// Evict the loader through the real four-entry runtime LRU, without
+			// retiring the search ticket or clearing its independent semantic cache.
+			for (id in evictionIds) assertTrue(runtime.rawSources(install(id)).isNotEmpty())
+			assertNull("Fixture loader must have been evicted", runtime.peekHandle(ticket.source))
+			assertTrue(manager.isSearchSourceCurrent(ticket))
+			assertEquals("Warm semantic result must still be present", "$query v1 1", search(ticket.source))
+			assertNull("A cache hit must not reload the evicted parser", runtime.peekHandle(ticket.source))
+
+			val installedJar = requireNotNull(manager.pluginJar(installed))
+			val staged = File(installedJar.parentFile, "p2-fixture-tamper.jar")
+			secondJar.copyTo(staged)
+			assertTrue(staged.setReadOnly())
+			assertTrue(staged.renameTo(installedJar))
+			val failure = runCatching { runtime.rawSources(installed) }.exceptionOrNull()
+			assertTrue("Runtime must actually reject the altered checksum: $failure",
+				failure?.message.orEmpty().contains("checksum changed"))
+			assertEquals(TsukiPluginState.BROKEN, manager.findPlugin(provider, pluginId)?.state)
+			assertNull(manager.captureSearchSource(identity.storedName, false))
+			assertFalse(manager.publishIfSearchSourceCurrent(ticket) { fail("Revoked Tsuki ticket published") })
+			assertNull("A previously warm result must not survive trust revocation", search(ticket.source))
+		} finally {
+			for (id in fixtureIds.reversed()) {
+				if (manager.findPlugin(provider, id) != null) manager.remove(provider, id)
+			}
 		}
 	}
 
