@@ -33,6 +33,15 @@ import com.google.android.material.R as materialR
 @RunWith(AndroidJUnit4::class)
 class ModernReaderSheetChromeProbeTest {
 
+    @Test fun touchLockPreservesWebtoonScaleAndBlocksScaleGestures() {
+        org.koitharu.kotatsu.reader.ui.ReaderTouchLockRuntimeChecks.webtoonScale()
+    }
+
+    @Test fun touchLockCancelsPendingTapGridCallbacks() {
+        org.koitharu.kotatsu.reader.ui.ReaderTouchLockRuntimeChecks.tapCancellation()
+    }
+
+
     @Test fun inflatedReaderSheetHostThemeDiffersFromModernCyanSemanticPalette() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val target = instrumentation.targetContext
