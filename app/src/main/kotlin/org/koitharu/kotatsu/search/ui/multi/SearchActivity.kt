@@ -185,6 +185,7 @@ class SearchActivity :
 
 	private fun installRenderGuard(adapter: SearchAdapter) {
 		val recycler = viewBinding.recyclerView
+		val transitionLoading = viewBinding.root.findViewById<View>(R.id.search_transition_loading)
 		val originalAccessibility = recycler.importantForAccessibility
 		fun conceal() {
 			if (visibleRenderEpoch != null) {
@@ -199,6 +200,9 @@ class SearchActivity :
 			viewBinding.textViewSearchSummary.isVisible = false
 			viewBinding.textViewSearchProgress.isVisible = false
 			viewBinding.progressSearch.isVisible = false
+			// A quarantined list cannot provide its own loading row. Keep a neutral,
+			// already-laid-out loading surface visible without admitting any old content.
+			transitionLoading.visibility = View.VISIBLE
 		}
 		conceal()
 		renderGuard = ViewTreeObserver.OnPreDrawListener {
@@ -214,6 +218,7 @@ class SearchActivity :
 					visibleRenderEpoch = epoch
 					recycler.importantForAccessibility = originalAccessibility
 					recycler.visibility = View.VISIBLE
+					transitionLoading.visibility = View.INVISIBLE
 					updateProgress(viewModel.searchProgress.value)
 					updateSearchSummary(viewModel.renderSnapshots.value.items)
 				}

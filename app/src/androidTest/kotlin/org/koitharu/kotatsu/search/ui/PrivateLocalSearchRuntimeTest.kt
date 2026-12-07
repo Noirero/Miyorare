@@ -1850,6 +1850,181 @@ class PrivateLocalSearchRuntimeTest {
 		}
 	}
 
+	@Test fun ordinaryDetailsRoundTripShowsSafeTransitionPresentation(): Unit = runBlocking {
+		val manga = remote(820_141L, "Details transition control")
+		favourite(manga, FavouriteSpace.NORMAL)
+		val allowed = download(manga, FavouriteSpace.NORMAL)
+		val intent = Intent(context, SearchActivity::class.java)
+			.putExtra(AppRouter.KEY_QUERY, query)
+			.putExtra(AppRouter.KEY_KIND, SearchKind.SIMPLE)
+			.putExtra(AppRouter.KEY_CATALOG_NOVEL_SCOPE, false)
+		val instrumentation = InstrumentationRegistry.getInstrumentation()
+		val monitor = instrumentation.addMonitor(
+			org.koitharu.kotatsu.details.ui.DetailsExpressiveActivity::class.java.name, null, false,
+		)
+		var details: org.koitharu.kotatsu.details.ui.DetailsExpressiveActivity? = null
+		try {
+			ActivityScenario.launch<SearchActivity>(intent).use { scenario ->
+				lateinit var search: SearchActivity
+				lateinit var vm: SearchViewModel
+				lateinit var recycler: RecyclerView
+				lateinit var adapter: SearchAdapter
+				lateinit var loading: View
+				lateinit var indicator: View
+				scenario.onActivity {
+					search = it
+					vm = ViewModelProvider(it)[SearchViewModel::class.java]
+					recycler = it.findViewById(R.id.recyclerView)
+					adapter = recycler.adapter as SearchAdapter
+					loading = it.findViewById(R.id.search_transition_loading)
+					indicator = (loading as ViewGroup).getChildAt(0)
+					assertTrue(indicator is com.google.android.material.loadingindicator.LoadingIndicator)
+				}
+				data class BoundRow(val epoch: Long, val model: MangaListModel, val view: View)
+				fun currentBoundRow(after: Long? = null, scrollIfMissing: Boolean = false): BoundRow? {
+					if (!search.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) ||
+						!recycler.isShown || recycler.hasPendingAdapterUpdates()) return null
+					val epoch = vm.renderEpochFor(adapter.items) ?: return null
+					if (epoch == after) return null
+					val position = adapter.items.indexOfFirst {
+						it is SearchResultsListModel && it.source == LocalMangaSource &&
+							it.list.any { row -> row.id == allowed.manga.id }
+					}
+					val group = adapter.items.getOrNull(position) as? SearchResultsListModel ?: return null
+					val holder = recycler.findViewHolderForAdapterPosition(position)
+					if (holder == null) {
+						if (scrollIfMissing) recycler.scrollToPosition(position)
+						return null
+					}
+					val groupHolder = holder as? AdapterDelegateViewBindingViewHolder<*, *> ?: return null
+					if (groupHolder.item !== group || !holder.itemView.isShown) return null
+					val nested = holder.itemView.findViewById<RecyclerView>(R.id.recyclerView)
+					if (nested.hasPendingAdapterUpdates()) return null
+					val cardPosition = group.list.indexOfFirst { it.id == allowed.manga.id }
+					val card = nested.findViewHolderForAdapterPosition(cardPosition) as? AdapterDelegateViewBindingViewHolder<*, *> ?: return null
+					val model = group.list[cardPosition]
+					return if (card.item === model && card.itemView.isShown) BoundRow(epoch, model, card.itemView) else null
+				}
+				suspend fun awaitBoundRow(after: Long? = null): BoundRow = withTimeout(20_000) {
+					var row: BoundRow? = null
+					while (row == null) {
+						row = withContext(Dispatchers.Main) { currentBoundRow(after, scrollIfMissing = after == null) }
+						if (row == null) delay(20)
+					}
+					checkNotNull(row)
+				}
+				val initial = awaitBoundRow()
+				assertSame(initial.model, vm.authorizeActionItems(listOf(initial.model)).single())
+				withContext(Dispatchers.Main) { assertFalse(loading.isShown) }
+				val revision = PrivateFavouritesIsolation.searchRevision.value
+				val policy = searchCache.capturePolicy()
+				var phase = 0 // Main-thread only: 1 = outgoing Details, 2 = returning to Search.
+				var outgoingFrames = 0
+				var returnFrames = 0
+				var outgoingConcealed = 0
+				var returnConcealed = 0
+				var outgoingCovered = 0
+				var returnCovered = 0
+				var uncoveredFrames = 0
+				var unsafeFrames = 0
+				var changedDependencyFrames = 0
+				var firstFailure: String? = null
+				val freshReturnDrawn = CompletableDeferred<Unit>()
+				val indicatorBounds = android.graphics.Rect()
+				val observer = ViewTreeObserver.OnDrawListener {
+					if (phase != 0 && search.viewBinding.root.isShown && recycler.windowVisibility == View.VISIBLE &&
+						(phase == 2 || !search.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))) {
+						if (phase == 1) outgoingFrames++ else returnFrames++
+						if (PrivateFavouritesIsolation.searchRevision.value != revision || !searchCache.isCurrent(policy)) {
+							changedDependencyFrames++
+						}
+						val loadingVisible = loading.isShown && indicator.isShown && indicator.alpha > 0f &&
+							indicator.isLaidOut && indicator.getGlobalVisibleRect(indicatorBounds) &&
+							!indicatorBounds.isEmpty
+						val metadataVisible = search.viewBinding.textViewSearchSummary.isShown ||
+							search.viewBinding.textViewSearchProgress.isShown || search.viewBinding.progressSearch.isShown
+						if (!recycler.isShown) {
+							// Retain the original concealment metric. A loading indicator is a distinct
+							// mitigated presentation, not evidence that the old result remained visible.
+							if (phase == 1) outgoingConcealed++ else returnConcealed++
+							if (loadingVisible) {
+								if (phase == 1) outgoingCovered++ else returnCovered++
+							} else uncoveredFrames++
+							if (metadataVisible || recycler.importantForAccessibility != View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS) {
+								unsafeFrames++
+							}
+						} else {
+							val oldRow = adapter.items.filterIsInstance<SearchResultsListModel>().any { group ->
+								group.list.any { it === initial.model }
+							}
+							if (loading.isShown || (oldRow && !vm.isRenderEpochCurrent(initial.epoch))) unsafeFrames++
+							if (phase == 2 && currentBoundRow(initial.epoch) != null) freshReturnDrawn.complete(Unit)
+						}
+						if (firstFailure == null && (unsafeFrames > 0 || uncoveredFrames > 0)) {
+							firstFailure = "phase=$phase lifecycle=${search.lifecycle.currentState} recycler=${recycler.visibility} " +
+								"loading=$loadingVisible metadata=$metadataVisible oldRenderCurrent=${vm.isRenderEpochCurrent(initial.epoch)}"
+						}
+					}
+				}
+				fun evidence() = "Details safe transition: outgoingFrames=$outgoingFrames outgoingConcealed=$outgoingConcealed " +
+					"outgoingCovered=$outgoingCovered returnFrames=$returnFrames returnConcealed=$returnConcealed " +
+					"returnCovered=$returnCovered uncoveredFrames=$uncoveredFrames unsafeFrames=$unsafeFrames " +
+					"changedDependencyFrames=$changedDependencyFrames freshReturnDrawn=${freshReturnDrawn.isCompleted} firstFailure=$firstFailure"
+				try {
+					withContext(Dispatchers.Main) {
+						search.viewBinding.root.viewTreeObserver.addOnDrawListener(observer)
+						phase = 1
+						val row = checkNotNull(currentBoundRow())
+						assertEquals(initial.epoch, row.epoch)
+						assertTrue("Bound control must be clickable", row.view.performClick())
+					}
+					val opened = instrumentation.waitForMonitorWithTimeout(monitor, 20_000) as?
+						org.koitharu.kotatsu.details.ui.DetailsExpressiveActivity ?: error("The bound Search card did not open Details")
+					details = opened
+					withTimeout(20_000) {
+						while (!withContext(Dispatchers.Main) {
+							opened.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && opened.hasWindowFocus()
+						}) delay(20)
+					}
+					assertFalse("Old render authorization must retire during Details", vm.isRenderEpochCurrent(initial.epoch))
+					assertTrue(vm.authorizeActionItems(listOf(initial.model)).isEmpty())
+					withContext(Dispatchers.Main) {
+						phase = 2
+						opened.onBackPressedDispatcher.onBackPressed()
+					}
+					val restored = awaitBoundRow(initial.epoch)
+					withTimeout(20_000) { freshReturnDrawn.await() }
+					assertNotSame(initial.model, restored.model)
+					assertEquals(allowed.manga.id, restored.model.id)
+					assertTrue(vm.authorizeActionItems(listOf(initial.model)).isEmpty())
+					assertSame(restored.model, vm.authorizeActionItems(listOf(restored.model)).single())
+					withContext(Dispatchers.Main) {
+						phase = 0
+						val observed = evidence()
+						assertTrue("No outgoing draw was observed: $observed", outgoingFrames > 0)
+						assertTrue("No ordinary return draw was observed: $observed", returnFrames > 0)
+						assertTrue("Quarantine was not exercised: $observed", outgoingConcealed + returnConcealed > 0)
+						assertEquals(observed, outgoingConcealed, outgoingCovered)
+						assertEquals(observed, returnConcealed, returnCovered)
+						assertEquals("Fixture dependencies changed during observation: $observed", 0, changedDependencyFrames)
+						assertEquals(observed, 0, uncoveredFrames + unsafeFrames)
+						assertFalse(loading.isShown)
+						assertSame(restored.model, checkNotNull(currentBoundRow(initial.epoch)).model)
+					}
+				} finally {
+					withContext(NonCancellable + Dispatchers.Main) {
+						Log.i("PrivateLocalSearch", evidence())
+						phase = 0
+						search.viewBinding.root.viewTreeObserver.takeIf { it.isAlive }?.removeOnDrawListener(observer)
+						details?.takeUnless { it.isFinishing || it.isDestroyed }?.finish()
+					}
+				}
+			}
+		} finally {
+			instrumentation.removeMonitor(monitor)
+		}
+	}
+
 	private suspend fun searchLocalIds(normalControl: Long): Set<Long> {
 		val vm = newSearchViewModel()
 		return try {
