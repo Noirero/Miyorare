@@ -1,0 +1,82 @@
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+
+plugins {
+	id 'com.android.application'
+}
+
+// Compile against the host's actual Mihon ABI, not a duplicate source API.
+evaluationDependsOn(':app')
+def hostCompile = project(':app').tasks.named('compileDebugKotlin')
+// AGP resolves local JAR artifacts on the Android compile classpath. Do not
+// package host classes into the APK: the external loader must link to the host.
+def hostAbiJar = tasks.register('prepareMihonHostAbiJar', Jar) {
+	dependsOn hostCompile
+	archiveFileName.set('mihon-host-abi.jar')
+	destinationDirectory.set(layout.buildDirectory.dir('generated/mihon-host-abi'))
+	from(hostCompile.flatMap { it.destinationDirectory }) {
+		include 'eu/kanade/tachiyomi/source/**'
+	}
+	preserveFileTimestamps = false
+	reproducibleFileOrder = true
+	doLast { task ->
+		new java.util.zip.ZipFile(task.archiveFile.get().asFile).withCloseable { archive ->
+			['Source', 'SourceFactory', 'CatalogueSource', 'model/FilterList', 'model/MangasPage', 'model/SManga'].each { name ->
+				if (archive.getEntry("eu/kanade/tachiyomi/source/${name}.class") == null) {
+					throw new GradleException("Compiled Mihon host ABI is missing ${name}.class")
+				}
+			}
+		}
+	}
+}
+def hostAbi = files(hostAbiJar.flatMap { it.archiveFile })
+hostAbi.builtBy(hostAbiJar)
+
+android {
+	namespace = 'org.miyorare.p2.fixture'
+	compileSdk = 37
+	defaultConfig {
+		applicationId = 'org.noirero.miyorare.p2fixture.extension.en.search'
+		minSdk = 26
+		targetSdk = 37
+	}
+	flavorDimensions += 'revision'
+	productFlavors {
+		first {
+			dimension = 'revision'
+			versionCode = 1
+			versionName = '1.4.1'
+		}
+		second {
+			dimension = 'revision'
+			versionCode = 2
+			versionName = '1.4.2'
+		}
+	}
+	buildTypes {
+		debug { minifyEnabled = false }
+		release { minifyEnabled = false }
+	}
+	buildFeatures { buildConfig = true }
+	compileOptions {
+		sourceCompatibility JavaVersion.VERSION_11
+		targetCompatibility JavaVersion.VERSION_11
+	}
+}
+
+kotlin {
+	compilerOptions { jvmTarget = JvmTarget.JVM_11 }
+}
+
+// The child-first Mihon loader and the shared Tsuki ABI must resolve the host's
+// Kotlin/API classes. The executable archives must contain fixture code only.
+configurations.matching { it.name.endsWith('RuntimeClasspath') }.configureEach {
+	exclude group: 'org.jetbrains.kotlin'
+}
+dependencies {
+	compileOnly hostAbi
+	compileOnly libs.rxjava
+	compileOnly libs.kotlinx.serialization.json
+	compileOnly libs.kotlinx.coroutines.core
+	compileOnly libs.okhttp
+	compileOnly('com.github.UsagiApp:Tsuki:1.0.5') { transitive = false }
+}

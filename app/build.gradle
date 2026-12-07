@@ -319,3 +319,35 @@ dependencies {
 	androidTestImplementation libs.hilt.android.testing
 	kspAndroidTest libs.hilt.android.compiler
 }
+
+
+// Executable provider fixtures are packaged only in instrumentation assets.
+// Both revisions are debug-signed with the same test signer; the unsigned
+// release variant exercises the existing private-extension rejection path.
+def p2FixtureApks = rootProject.layout.projectDirectory.dir('p2-search-fixture/build/outputs/apk')
+def p2FixtureAssets = layout.buildDirectory.dir('generated/p2-search-fixture-assets').get().asFile
+def prepareP2SearchFixtures = tasks.register('prepareP2SearchFixtures', Sync) {
+	dependsOn ':p2-search-fixture:assembleFirstDebug', ':p2-search-fixture:assembleSecondDebug',
+		':p2-search-fixture:assembleSecondRelease'
+	duplicatesStrategy = DuplicatesStrategy.FAIL
+	from(p2FixtureApks.dir('first/debug')) {
+		include '*.apk'
+		rename { 'p2-provider-v1.apk' }
+	}
+	from(p2FixtureApks.dir('second/debug')) {
+		include '*.apk'
+		rename { 'p2-provider-v2.apk' }
+	}
+	from(p2FixtureApks.dir('second/release')) {
+		include '*.apk'
+		rename { 'p2-provider-unsigned.apk' }
+	}
+	into(p2FixtureAssets)
+}
+android.sourceSets.androidTest.assets.srcDir(p2FixtureAssets)
+tasks.matching { task ->
+	task.name.matches(/merge.*AndroidTestAssets/) ||
+		(task.name.contains('AndroidTest') && task.name.toLowerCase(java.util.Locale.ROOT).contains('lint'))
+}.configureEach {
+	dependsOn prepareP2SearchFixtures
+}

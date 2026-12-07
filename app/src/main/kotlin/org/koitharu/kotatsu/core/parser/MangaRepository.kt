@@ -127,6 +127,24 @@ interface MangaRepository {
 				is TsukiMangaSource -> tsukiPluginManager.initialize()
 				is KotatsuMangaSource -> kotatsuRuntimeManager.initialize()
 			}
+			if (unwrapped is TsukiMangaSource) {
+				if (unwrapped.diagnosticTest) return checkNotNull(createRepository(unwrapped))
+				return synchronized(cache) {
+					cache[unwrapped]?.get()?.takeIf { cached ->
+						val old = cached.source as? TsukiMangaSource
+						old != null && !old.diagnosticTest && old.plugin == unwrapped.plugin && old.descriptor == unwrapped.descriptor
+					} ?: checkNotNull(createRepository(unwrapped)).also { cache[unwrapped] = WeakReference(it) }
+				}
+			}
+			if (unwrapped is LnMangaSource || unwrapped is KotatsuMangaSource || unwrapped is MihonMangaSource) {
+				// The owning catalogs preserve wrapper identity only for the same executable source.
+				// Logical equality must not reuse a repository from an obsolete runtime.
+				return synchronized(cache) {
+					cache[unwrapped]?.get()?.takeIf { it.source === unwrapped } ?: checkNotNull(createRepository(unwrapped)).also {
+						cache[unwrapped] = WeakReference(it)
+					}
+				}
+			}
 			if (isExternalMissing) {
 				// Don't reuse a stale `EmptyMangaRepository`: it would throw forever. The
 				// lazy proxy is reusable across resolutions and self-heals once extensions
@@ -178,6 +196,16 @@ interface MangaRepository {
 		}
 
 		private fun resolveFreshSource(source: MangaSource): MangaSource {
+			if (source is MihonMangaSource) {
+				mihonExtensionManager.initialize()
+				return mihonExtensionManager.getMihonMangaSourceById(source.sourceId) ?: source
+			}
+			if (source is LnMangaSource) {
+				lnPluginManager.initialize()
+				// Keep existing offline metadata behavior for non-Search consumers.
+				// Search itself requires an eligible owner ticket before calling the factory.
+				return lnPluginManager.getById(source.pluginId) ?: source
+			}
 			if (source is MissingMangaSource && source.name.startsWith("MIHON_")) {
 				mihonExtensionManager.initialize()
 				return ResolveMangaSource(source.name)
@@ -188,12 +216,13 @@ interface MangaRepository {
 				lnPluginManager.initialize()
 				return ResolveMangaSource(source.name)
 			}
-			if (source is MissingMangaSource && source.name.startsWith(TsukiSourceIdentity.PREFIX)) {
+			if (source is TsukiMangaSource && source.diagnosticTest) return source
+			if (source.name.startsWith(TsukiSourceIdentity.PREFIX) && (source is MissingMangaSource || source is TsukiMangaSource)) {
 				// Metadata-only scan; this never opens a JAR or creates a class loader.
 				tsukiPluginManager.initialize()
 				return tsukiPluginManager.resolveSource(source.name) ?: source
 			}
-			if (source is MissingMangaSource && source.name.startsWith(KotatsuMangaSource.PREFIX)) {
+			if (source.name.startsWith(KotatsuMangaSource.PREFIX) && (source is MissingMangaSource || source is KotatsuMangaSource)) {
 				kotatsuRuntimeManager.initialize()
 				return kotatsuRuntimeManager.resolveSource(source.name) ?: source
 			}

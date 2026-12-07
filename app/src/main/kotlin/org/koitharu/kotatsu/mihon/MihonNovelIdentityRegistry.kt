@@ -21,6 +21,14 @@ internal class MihonNovelIdentityRegistry(initialIds: Set<Long> = emptySet()) {
 
 	fun contains(sourceId: Long): Boolean = sourceId in prepared.knownNovelIds
 
+	// Search consumes the existing published identity, without changing classification authority.
+	@Synchronized
+	fun publishIfCurrent(snapshot: MihonNovelIdentitySnapshot, block: () -> Unit): Boolean {
+		if (_state.value !== snapshot || prepared != snapshot) return false
+		block()
+		return true
+	}
+
 	/** Seed before source resolution starts, without loading extensions. */
 	@Synchronized
 	fun restore(ids: Set<Long>) {
