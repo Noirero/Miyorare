@@ -747,6 +747,13 @@ class PrivateLocalSearchRuntimeTest {
 				assertTrue("Restore must commit Private-only membership", privateDao.isPrivateOnly(restricted.id))
 				assertEquals(setOf(control.id), history.search(query, SearchKind.SIMPLE, Int.MAX_VALUE).map { it.id }.toSet())
 			}
+			val unchanged = PrivateFavouritesIsolation.searchRevision.value
+			val repeated = java.util.zip.ZipInputStream(bytes.toByteArray().inputStream()).use {
+				repository.restoreBackup(it, emptySet(), null, restorePrivateFavourites = true)
+			}
+			assertTrue("Repeated native restore failed: ${repeated.failures}", repeated.isAllSuccess)
+			assertTrue(privateDao.isPrivateOnly(restricted.id))
+			assertEquals("Unchanged Private membership must preserve Search revision", unchanged, PrivateFavouritesIsolation.searchRevision.value)
 		} finally {
 			security.includePrivateInBackup = previousBackup
 			settings.progressIndicatorMode = previousProgress
@@ -785,6 +792,11 @@ class PrivateLocalSearchRuntimeTest {
 				assertTrue("Visibility change must not delete the archive", restricted.file.exists())
 				assertEquals(setOf(allowed.manga.id), local.revalidateNormalSearchTargets(listOf(restricted, allowed)).map { it.manga.id }.toSet())
 			}
+			val unchanged = PrivateFavouritesIsolation.searchRevision.value
+			sync.applyToDatabase(snapshot, false, setOf(SyncContent.FAVOURITES))
+			assertTrue(db.getPrivateFavouritesDao().isPrivateOnly(shared.id))
+			assertTrue(restricted.file.exists())
+			assertEquals("Unchanged Normal membership must preserve Search revision", unchanged, PrivateFavouritesIsolation.searchRevision.value)
 		} finally {
 			syncSettings.isDeletionSyncDisabled = previousDeletionSetting
 		}
