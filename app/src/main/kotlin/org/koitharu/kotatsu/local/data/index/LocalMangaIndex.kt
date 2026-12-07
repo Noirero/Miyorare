@@ -21,6 +21,7 @@ import org.koitharu.kotatsu.core.db.entity.MangaWithTags
 import org.koitharu.kotatsu.core.db.entity.toManga
 import org.koitharu.kotatsu.core.model.isLocal
 import org.koitharu.kotatsu.core.parser.MangaDataRepository
+import org.koitharu.kotatsu.core.util.ext.isReadable
 import org.koitharu.kotatsu.core.util.ext.printStackTraceDebug
 import org.koitharu.kotatsu.core.util.ext.toFileOrNull
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
@@ -170,11 +171,18 @@ class LocalMangaIndex @Inject constructor(
 			return null
 		}
 		val file = File(path)
-		val parsed = runCatchingCancellable {
-			LocalMangaParser(file).getManga(withDetails)
-		}.onFailure {
-			it.printStackTraceDebug()
-		}.getOrNull()
+		// The parser can synthesize title metadata from a missing path. An exact
+		// indexed lookup must only return a physically available container.
+		val (parsed, pathUnavailable) = withContext(Dispatchers.IO) {
+			if (!file.isReadable()) return@withContext null to true
+			val manga = runCatchingCancellable {
+				LocalMangaParser(file).getManga(withDetails)
+			}.onFailure {
+				it.printStackTraceDebug()
+			}.getOrNull()
+			val available = file.isReadable()
+			manga.takeIf { available } to !available
+		}
 		val result = when {
 			parsed == null -> null
 			alias == null -> parsed
@@ -186,6 +194,9 @@ class LocalMangaIndex @Inject constructor(
 			// not evidence that a registered nested root is available.
 			mutex.withLock {
 				if (!file.isOnReadableRoot()) return@withLock
+				// A temporarily unavailable file may have returned while we waited
+				// for maintenance. Do not remove its identity on that observation.
+				if (pathUnavailable && withContext(Dispatchers.IO) { file.exists() }) return@withLock
 				if (alias != null) {
 					if (readDownloadAlias(mangaId)?.path == path) {
 						removeDownloadAlias(mangaId)
