@@ -27,7 +27,6 @@ import org.koitharu.kotatsu.core.util.ext.mapItems
 import org.koitharu.kotatsu.core.util.ext.flattenLatest
 import org.koitharu.kotatsu.history.domain.model.MangaWithHistory
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
-import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
 import org.koitharu.kotatsu.list.domain.ListFilterOption
 import org.koitharu.kotatsu.list.domain.ListSortOrder
 import org.koitharu.kotatsu.list.domain.ReadingProgress
@@ -170,22 +169,11 @@ class HistoryRepository @Inject constructor(
 	) {
 		if (!force && shouldSkip(manga)) return
 		assert(manga.chapters != null)
-		// Decide against the row read inside this transaction, not a stale preflight read.
-		// Retire Search visibility before ownership changes, and retain the barrier
-		// until the outer Room transaction has committed or rolled back.
-		PrivateFavouritesIsolation.withConditionalSearchVisibilityMutation { beginMutation ->
-			db.withTransaction {
-				val previous = db.getHistoryDao().findIncludingDeleted(manga.id)
-				val resolvedSpace = space ?: previous?.let { FavouriteSpace.fromDb(it.space) }
-					?: FavouriteSpace.NORMAL
-				val changeSpace = previous != null && previous.space != resolvedSpace.dbValue
-				val introducePrivate = resolvedSpace == FavouriteSpace.PRIVATE &&
-					(previous == null || previous.deletedAt != 0L)
-				if (changeSpace || introducePrivate) beginMutation()
-				addOrUpdateLocalLocked(
-					manga, chapterId, page, scroll, percent, resolvedSpace, changeSpace,
-				)
-			}
+		db.withTransaction {
+			val resolvedSpace = space
+				?: db.getHistoryDao().findIncludingDeleted(manga.id)?.let { FavouriteSpace.fromDb(it.space) }
+				?: FavouriteSpace.NORMAL
+			addOrUpdateLocalLocked(manga, chapterId, page, scroll, percent, resolvedSpace)
 		}
 		// Source checks and tracker requests can involve network I/O. Keeping them outside Room's
 		// transaction prevents a slow source/tracker from holding the database writer and stalling UI.
@@ -229,7 +217,6 @@ class HistoryRepository @Inject constructor(
 		scroll: Int,
 		percent: Float,
 		space: FavouriteSpace,
-		changeSpace: Boolean = false,
 	) {
 		mangaRepository.storeManga(manga.copy(chapters = null), replaceExisting = true)
 		val branch = manga.chapters?.findById(chapterId)?.branch
@@ -271,9 +258,9 @@ class HistoryRepository @Inject constructor(
 				space = space.dbValue,
 			),
 		)
-		// Generic upserts preserve existing ownership. Tracking and implicit reads retain it;
-		// avoid a visibility mutation for ordinary progress-only updates.
-		if (changeSpace) historyDao.updateSpace(manga.id, space.dbValue)
+		// Generic History upserts preserve an existing ownership marker. Only a context-aware
+		// reading/tracking write may move a row between Normal and Private spaces.
+		historyDao.updateSpace(manga.id, space.dbValue)
 		val unreadLogs = db.getTrackLogsDao().findUnreadByManga(manga.id)
 		if (unreadLogs.isNotEmpty()) {
 			val allChapters = db.getChaptersDao().findAll(manga.id)

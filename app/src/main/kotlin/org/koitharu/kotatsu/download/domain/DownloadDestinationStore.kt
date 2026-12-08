@@ -6,7 +6,6 @@ import androidx.preference.PreferenceManager
 import dagger.hilt.android.qualifiers.ApplicationContext
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
-import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
 import org.koitharu.kotatsu.local.data.output.LocalMangaOutput
 import java.io.File
 import javax.inject.Inject
@@ -139,30 +138,28 @@ class DownloadDestinationStore @Inject constructor(
 			check(downloads.isDirectory || downloads.mkdirs()) { "Cannot create downloads directory under $root" }
 		}
 
-		PrivateFavouritesIsolation.withSearchVisibilityMutationSync {
-			withDestinationMutationLock {
-				val previousEffective = effectiveRoot(space)
-				if (previousEffective != null && !previousEffective.samePathAs(root)) {
-					rememberLegacyRoot(space, previousEffective)
-				}
-				if (root != null) {
-					// Keep custom roots in Local Storage's configured/readable set so downloads remain indexed
-					// after restart and legacy lookup can still find files without a special scanner.
-					settings.userSpecifiedMangaDirectories += root
-					forgetLegacyRoot(space, root)
-				}
-				when (space) {
-					FavouriteSpace.NORMAL -> settings.mangaStorageDir = root
-					FavouriteSpace.PRIVATE -> prefs.edit {
-						if (root == null) remove(KEY_PRIVATE_DOWNLOAD_ROOT) else putString(KEY_PRIVATE_DOWNLOAD_ROOT, root.path)
-					}
+		withDestinationMutationLock {
+			val previousEffective = effectiveRoot(space)
+			if (previousEffective != null && !previousEffective.samePathAs(root)) {
+				rememberLegacyRoot(space, previousEffective)
+			}
+			if (root != null) {
+				// Keep custom roots in Local Storage's configured/readable set so downloads remain indexed
+				// after restart and legacy lookup can still find files without a special scanner.
+				settings.userSpecifiedMangaDirectories += root
+				forgetLegacyRoot(space, root)
+			}
+			when (space) {
+				FavouriteSpace.NORMAL -> settings.mangaStorageDir = root
+				FavouriteSpace.PRIVATE -> prefs.edit {
+					if (root == null) remove(KEY_PRIVATE_DOWNLOAD_ROOT) else putString(KEY_PRIVATE_DOWNLOAD_ROOT, root.path)
 				}
 			}
 		}
 	}
 
 	/** Explicit removal from Manage folders means this path should no longer be used even as legacy. */
-	fun forgetRoot(root: File) = PrivateFavouritesIsolation.withSearchVisibilityMutationSync {
+	fun forgetRoot(root: File) {
 		forgetLegacyRoot(FavouriteSpace.NORMAL, root)
 		forgetLegacyRoot(FavouriteSpace.PRIVATE, root)
 	}

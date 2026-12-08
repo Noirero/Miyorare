@@ -18,9 +18,6 @@ interface LocalMangaIndexDao {
 	@Query("SELECT * FROM local_index WHERE manga_id IN (:mangaIds)")
 	suspend fun findEntries(mangaIds: Collection<Long>): List<LocalMangaIndexEntity>
 
-	@Query("SELECT * FROM local_index WHERE path IN (:paths)")
-	suspend fun findEntriesByPaths(paths: Collection<String>): List<LocalMangaIndexEntity>
-
 	@Query("SELECT * FROM local_index WHERE path = :rootPath OR instr(path, :childPrefix) = 1")
 	suspend fun findEntriesUnderRoot(rootPath: String, childPrefix: String): List<LocalMangaIndexEntity>
 
