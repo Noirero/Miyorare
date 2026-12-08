@@ -121,7 +121,12 @@ class GlobalSearchGeometryRuntimeTest {
                     try {
                         scenario.onActivity { activity ->
                             val segments = activity.findViewById<MaterialButtonToggleGroup>(R.id.search_content_type)
-                            assertTrue(segments.findViewById<View>(target).performClick())
+                            val button = segments.findViewById<View>(target)
+                            assertTrue("Target segment must be enabled and clickable", button.isEnabled && button.isClickable)
+                            // MaterialButton toggles its checked state before delegating to View.performClick().
+                            // The returned boolean only describes whether a click listener handled the event.
+                            button.performClick()
+                            assertEquals("Selected segment must change", target, segments.checkedButtonId)
                         }
                         assertTrue("Replacement search did not start", launched.await(10, TimeUnit.SECONDS))
                         val replacement = checkNotNull(captured.get())
