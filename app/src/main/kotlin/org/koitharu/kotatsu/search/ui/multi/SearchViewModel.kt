@@ -366,7 +366,15 @@ class SearchViewModel @Inject constructor(
 			val snapshot = visibleGroups()
 			val accepted = ArrayList<Pair<SearchResultsListModel, MangaListModel>>()
 			for (group in snapshot) {
-				val requested = group.list.filter { row -> items.any { it === row } }
+				// A bound row can be superseded by an equivalent row when its group is
+				// republished (e.g. the decoration pass). Re-resolving it inside a
+				// non-Local group is safe: action identity includes source and URL, and
+				// the per-group validation below still decides. Local rows keep exact
+				// instance semantics because stable identity cannot distinguish
+				// physical copies.
+				val requested = group.list.filter { row ->
+					items.any { it === row || (group.source != LocalMangaSource && it.manga.matchesActionIdentity(row.manga)) }
+				}
 				if (requested.isEmpty()) continue
 				val allowed = runCatchingCancellable {
 					when {

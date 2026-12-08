@@ -375,12 +375,12 @@ class SearchActivity :
 	private fun canDispatchAction(): Boolean = lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
 		submittedRenderEpoch?.let(viewModel::isRenderEpochCurrent) == true
 
-	private fun withAuthorizedItem(item: MangaListModel, view: View, action: () -> Unit) {
+	private fun withAuthorizedItem(item: MangaListModel, view: View, action: (MangaListModel) -> Unit) {
 		actionJob?.cancel()
 		actionJob = lifecycleScope.launch {
-			if (viewModel.authorizeActionItems(listOf(item)).none { it === item }) return@launch
+			val current = viewModel.authorizeActionItems(listOf(item)).firstOrNull() ?: return@launch
 			if (!canDispatchAction() || !view.isAttachedToWindow) return@launch
-			viewModel.dispatchCurrentItems(listOf(item), action)
+			viewModel.dispatchCurrentItems(listOf(current)) { action(current) }
 		}
 	}
 
@@ -393,31 +393,31 @@ class SearchActivity :
 	}
 
 	override fun onItemClick(item: MangaListModel, view: View) {
-		withAuthorizedItem(item, view) {
-			selectOrDispatch(item) { router.openDetails(item.toMangaWithOverride()) }
+		withAuthorizedItem(item, view) { current ->
+			selectOrDispatch(current) { router.openDetails(current.toMangaWithOverride()) }
 		}
 	}
 
 	override fun onItemLongClick(item: MangaListModel, view: View): Boolean {
-		withAuthorizedItem(item, view) {
-			if (selectionController.useActionMode) selectedActionTargets[item.id] = item
-			else contextActionTarget = item
-			selectionController.onItemLongClick(view, item.id)
+		withAuthorizedItem(item, view) { current ->
+			if (selectionController.useActionMode) selectedActionTargets[current.id] = current
+			else contextActionTarget = current
+			selectionController.onItemLongClick(view, current.id)
 		}
 		return true
 	}
 
 	override fun onItemContextClick(item: MangaListModel, view: View): Boolean {
-		withAuthorizedItem(item, view) {
-			contextActionTarget = item
-			selectionController.onItemContextClick(view, item.id)
+		withAuthorizedItem(item, view) { current ->
+			contextActionTarget = current
+			selectionController.onItemContextClick(view, current.id)
 		}
 		return true
 	}
 
 	override fun onReadModelClick(item: MangaListModel, view: View) {
-		withAuthorizedItem(item, view) {
-			selectOrDispatch(item) { router.openReader(item.toMangaWithOverride()) }
+		withAuthorizedItem(item, view) { current ->
+			selectOrDispatch(current) { router.openReader(current.toMangaWithOverride()) }
 		}
 	}
 
@@ -427,10 +427,10 @@ class SearchActivity :
 
 	override fun onTagClick(manga: Manga, tag: MangaTag, view: View) {
 		val item = viewModel.findUnambiguousActionItem(manga) ?: return
-		withAuthorizedItem(item, view) {
+		withAuthorizedItem(item, view) { current ->
 			// Never leave the scoped destination through an unscoped Local tag catalog.
 			if (viewModel.isLocalMore && tag.source == LocalMangaSource) return@withAuthorizedItem
-			selectOrDispatch(item) { router.openList(tag) }
+			selectOrDispatch(current) { router.openList(tag) }
 		}
 	}
 
