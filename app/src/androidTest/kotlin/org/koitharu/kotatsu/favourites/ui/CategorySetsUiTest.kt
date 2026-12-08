@@ -3,7 +3,6 @@ package org.koitharu.kotatsu.favourites.ui
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.os.Build
-import android.util.AtomicFile
 import android.view.ViewGroup
 import android.content.res.Configuration as AndroidConfiguration
 import androidx.recyclerview.widget.RecyclerView
@@ -36,7 +35,6 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.*
 import org.junit.Assert.*
-import org.koitharu.kotatsu.BuildConfig
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.SampleData
 import org.koitharu.kotatsu.core.db.MangaDatabase
@@ -65,10 +63,7 @@ import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSession
 import org.koitharu.kotatsu.list.domain.ListSortOrder
 import org.koitharu.kotatsu.local.data.output.LocalMangaOutput
 import org.koitharu.kotatsu.main.ui.MainActivity
-import org.koitharu.kotatsu.settings.about.whatsnew.ReleaseIdentity
-import org.koitharu.kotatsu.settings.about.whatsnew.WhatsNewStateStore
 import java.io.File
-import java.io.FileNotFoundException
 import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
 
@@ -88,10 +83,6 @@ class CategorySetsUiTest {
 	@Inject lateinit var destinations: DownloadDestinationStore
 	@Inject lateinit var privateSessionProvider: javax.inject.Provider<PrivateFavouritesSession>
 	@Inject lateinit var imageLoaderProvider: javax.inject.Provider<coil3.ImageLoader>
-	@Inject lateinit var whatsNewState: WhatsNewStateStore
-	private lateinit var whatsNewFile: AtomicFile
-	private var originalWhatsNewBytes: ByteArray? = null
-	private var whatsNewSnapshotTaken = false
 	private lateinit var privateSession: PrivateFavouritesSession
 	private val instrumentation = InstrumentationRegistry.getInstrumentation()
 	private val context get() = instrumentation.targetContext
@@ -105,23 +96,6 @@ class CategorySetsUiTest {
 		// ProcessLifecycle-backed Private session that must be created on main. Keep each on its
 		// owning thread instead of forcing the whole graph onto either side.
 		hilt.inject()
-		// Reinstalling the debug APK can make What's New eligible even with no prior
-		// acknowledgement. This suite tests Favourites, not startup presentation.
-		// Use the real state owner and restore its exact fixture bytes afterwards.
-		whatsNewFile = AtomicFile(File(context.noBackupFilesDir, "whats-new-state.json"))
-		synchronized(whatsNewState) {
-			originalWhatsNewBytes = try {
-				whatsNewFile.readFully()
-			} catch (error: FileNotFoundException) {
-				if (whatsNewFile.baseFile.exists()) throw error
-				null
-			}
-			whatsNewSnapshotTaken = true
-			val current = ReleaseIdentity(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE.toLong())
-			whatsNewFile.delete()
-			assertTrue(whatsNewState.write(current))
-			assertEquals(current, whatsNewState.read())
-		}
 		imageLoaderProvider.get()
 		instrumentation.runOnMainSync {
 			privateSession = privateSessionProvider.get()
@@ -159,26 +133,6 @@ class CategorySetsUiTest {
 		// Authenticate this test's Private fixture after seeding, before launching any workspace.
 		// Hilt components are per test; the production process lifecycle still owns relocking.
 		instrumentation.runOnMainSync { privateSession.unlock() }
-	}
-	@After fun restoreWhatsNewFixture() {
-		if (!whatsNewSnapshotTaken) return
-		synchronized(whatsNewState) {
-			val original = originalWhatsNewBytes
-			if (original == null) {
-				whatsNewFile.delete()
-				assertFalse(whatsNewFile.baseFile.exists())
-			} else {
-				val stream = whatsNewFile.startWrite()
-				try {
-					stream.write(original)
-					whatsNewFile.finishWrite(stream)
-				} catch (error: Throwable) {
-					whatsNewFile.failWrite(stream)
-					throw error
-				}
-				assertArrayEquals(original, whatsNewFile.readFully())
-			}
-		}
 	}
 	private fun launch(space: FavouriteSpace = FavouriteSpace.NORMAL) = ActivityScenario.launch<FavouriteCategoriesActivity>(Intent(context, FavouriteCategoriesActivity::class.java).putExtra(EXTRA_FAVOURITE_SPACE, space.dbValue)).also { awaitWindowFocus(it) }
 	private fun showPicker(scenario: ActivityScenario<FavouriteCategoriesActivity>, space: FavouriteSpace, multi: Boolean = false) {

@@ -196,10 +196,6 @@ class AppRouter private constructor(
         )
     }
 
-    internal fun openLocalSearchResults(query: String, kind: SearchKind, novelScope: Boolean, filter: MangaListFilter, order: SortOrder?) {
-        startActivity(localSearchResultsIntent(contextOrNull() ?: return, query, kind, novelScope, filter, order))
-    }
-
     fun openSearch(source: MangaSource, query: String) = openList(source, MangaListFilter(query = query), null)
 
     fun openDetails(manga: Manga) {
@@ -848,17 +844,6 @@ class AppRouter private constructor(
 
     companion object {
         const val KEY_CATALOG_NOVEL_SCOPE = "catalog_novel_scope"
-        internal const val KEY_NORMAL_LOCAL_SEARCH = "normal_local_search"
-
-        internal fun localSearchResultsIntent(context: Context, query: String, kind: SearchKind, novelScope: Boolean,
-            filter: MangaListFilter, order: SortOrder?): Intent = Intent(context, SearchActivity::class.java)
-            .putExtra(KEY_NORMAL_LOCAL_SEARCH, true)
-            .putExtra(KEY_QUERY, query)
-            .putExtra(KEY_KIND, kind)
-            .putExtra(KEY_CATALOG_NOVEL_SCOPE, novelScope)
-            .putExtra(KEY_FILTER, ParcelableMangaListFilter(filter))
-            .putExtra(EXTRA_FAVOURITE_SPACE, FavouriteSpace.NORMAL.dbValue)
-            .apply { order?.let { putExtra(KEY_SORT_ORDER, it) } }
 
 
         fun from(view: View): AppRouter? = runCatching {

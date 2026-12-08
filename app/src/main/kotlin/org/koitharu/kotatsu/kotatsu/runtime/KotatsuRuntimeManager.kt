@@ -10,7 +10,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.koitharu.kotatsu.core.exceptions.InteractiveActionRequiredException
 import org.koitharu.kotatsu.kotatsu.model.KotatsuMangaSource
-import org.koitharu.kotatsu.search.domain.SourceRevisionCatalog
 import java.io.File
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
@@ -25,14 +24,7 @@ class KotatsuRuntimeManager @Inject constructor(
 	private val store = KotatsuRuntimePackStore(context)
 	private val verifier = KotatsuRuntimePackVerifier(context)
 	private val prefs = context.getSharedPreferences("kotatsu_runtime_sources", Context.MODE_PRIVATE)
-	// Source equality is intentionally stable across runtime replacements. Use an
-	// identity-bearing snapshot so StateFlow cannot retain obsolete source metadata.
-	private class RuntimeCatalog(val sources: List<KotatsuMangaSource>)
-	private val sourceState = MutableStateFlow(RuntimeCatalog(emptyList()))
-	private val searchCatalog = SourceRevisionCatalog<KotatsuMangaSource>()
-	internal val searchRevision = searchCatalog.revision
-	// Only a successfully published, verified session can admit search work.
-	private var searchReady = false
+	private val sourceState = MutableStateFlow<List<KotatsuMangaSource>>(emptyList())
 	private val enabledSourceState = MutableStateFlow(
 		prefs.getStringSet(KEY_ENABLED, emptySet()).orEmpty().toSet(),
 	)
@@ -40,7 +32,7 @@ class KotatsuRuntimeManager @Inject constructor(
 	 * Emit the catalog again when enablement changes. Explore combines this stream with its own
 	 * filters, so a source switch becomes visible immediately without mutating source identity.
 	 */
-	val sources: Flow<List<KotatsuMangaSource>> = combine(sourceState, enabledSourceState, searchRevision) { catalog, _, _ -> catalog.sources }
+	val sources: Flow<List<KotatsuMangaSource>> = combine(sourceState, enabledSourceState) { sources, _ -> sources }
 	val enabledSourceKeys: StateFlow<Set<String>> = enabledSourceState
 
 	@Volatile private var initialized = false
@@ -81,35 +73,13 @@ class KotatsuRuntimeManager @Inject constructor(
 		}
 	}
 
-	fun getAvailableSources(): List<KotatsuMangaSource> { initialize(); return sourceState.value.sources }
+	fun getAvailableSources(): List<KotatsuMangaSource> { initialize(); return sourceState.value }
 
 	fun getEnabledSources(): List<KotatsuMangaSource> {
-		initialize()
-		return searchCatalog.sources()
-	}
-
-	internal fun captureSearchSource(key: String): SourceRevisionCatalog.Ticket<KotatsuMangaSource>? {
-		initialize()
-		return searchCatalog.capture(key)
-	}
-
-	internal fun isSearchSourceCurrent(ticket: SourceRevisionCatalog.Ticket<KotatsuMangaSource>): Boolean =
-		searchCatalog.isCurrent(ticket)
-
-	internal fun publishIfSearchSourceCurrent(ticket: SourceRevisionCatalog.Ticket<KotatsuMangaSource>, block: () -> Unit): Boolean =
-		searchCatalog.publishIfCurrent(ticket, block)
-
-	internal fun publishIfSearchRevisionCurrent(revision: Long, block: () -> Unit): Boolean =
-		searchCatalog.publishIfRevisionCurrent(revision, block)
-
-	// Called only under the manager mutation lock. No disk reads or parser calls under the catalog monitor.
-	private fun refreshSearchSources() {
-		val active = session
 		val enabled = enabledSourceState.value
-		searchCatalog.reconcile(if (!searchReady || active == null) emptyMap() else {
-			sourceState.value.sources.filter { it.sourceKey in enabled && !it.isBroken }
-				.associate { it.sourceKey to SourceRevisionCatalog.Candidate(it, active) }
-		})
+		// Keep disappeared keys in preferences: a temporary upstream removal must not erase the user's
+		// enablement choice. Only sources present in the active runtime are exposed to the app.
+		return getAvailableSources().filter { it.sourceKey in enabled && !it.isBroken }
 	}
 
 	fun resolveSource(storedName: String): KotatsuMangaSource? {
@@ -117,17 +87,13 @@ class KotatsuRuntimeManager @Inject constructor(
 		return getAvailableSources().firstOrNull { it.sourceKey == key }
 	}
 
-	@Synchronized
 	fun setSourceEnabled(sourceKey: String, enabled: Boolean) {
 		require(getAvailableSources().any { it.sourceKey == sourceKey }) { "Unknown Kotatsu source: $sourceKey" }
 		val values = enabledSourceState.value.toMutableSet()
 		if (enabled) values += sourceKey else values -= sourceKey
 		val snapshot = values.toSet()
-		if (snapshot == enabledSourceState.value) return
-		searchCatalog.retire(sourceKey)
 		prefs.edit().putStringSet(KEY_ENABLED, snapshot).apply()
 		enabledSourceState.value = snapshot
-		refreshSearchSources()
 	}
 
 	fun getSourceConfig(sourceKey: String): JSONObject {
@@ -135,18 +101,11 @@ class KotatsuRuntimeManager @Inject constructor(
 		return runtime().sourceConfig(sourceKey)
 	}
 
-	@Synchronized
 	fun setSourceConfigValue(sourceKey: String, key: String, value: Any?): JSONObject {
 		require(getAvailableSources().any { it.sourceKey == sourceKey }) { "Unknown Kotatsu source: $sourceKey" }
 		require(key.isNotBlank()) { "Kotatsu source config key is blank" }
 		val values = JSONObject().put(key, value ?: JSONObject.NULL)
-		searchCatalog.retire(sourceKey)
-		return try {
-			runtime().setSourceConfig(sourceKey, values.toString())
-		} finally {
-			// A failed setter may have partially changed configuration. Never revive the old ticket.
-			refreshSearchSources()
-		}
+		return runtime().setSourceConfig(sourceKey, values.toString())
 	}
 
 	fun status(): RuntimeStatus {
@@ -157,7 +116,7 @@ class KotatsuRuntimeManager @Inject constructor(
 			origin = active?.origin,
 			packVersion = active?.manifest?.packVersion,
 			upstreamRevision = active?.manifest?.upstreamRevision,
-			sourceCount = sourceState.value.sources.size,
+			sourceCount = sourceState.value.size,
 		)
 	}
 
@@ -175,12 +134,9 @@ class KotatsuRuntimeManager @Inject constructor(
 			// class loader is intentionally disposable; activation renames the APK and a fresh loader is
 			// created from the final current path afterwards.
 			openSession(staged.file, staged.manifest, RuntimeOrigin.CURRENT)
-			searchReady = false
-			searchCatalog.retireAll()
 			store.activateStaged()
 			activated = true
 			publishSession(openSession(store.currentFile, manifest, RuntimeOrigin.CURRENT))
-			initialized = true
 		} catch (error: Throwable) {
 			store.discardStaged()
 			if (activated) {
@@ -210,11 +166,8 @@ class KotatsuRuntimeManager @Inject constructor(
 	}
 
 	private fun publishSession(value: Session) {
-		val catalog = RuntimeCatalog(value.catalog())
 		session = value
-		sourceState.value = catalog
-		searchReady = true
-		refreshSearchSources()
+		sourceState.value = value.catalog()
 	}
 
 	private fun openSession(file: File, manifest: KotatsuRuntimePackManifest, origin: RuntimeOrigin): Session {
