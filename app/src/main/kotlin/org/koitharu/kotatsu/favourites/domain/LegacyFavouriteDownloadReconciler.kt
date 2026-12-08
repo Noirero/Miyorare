@@ -13,7 +13,6 @@ import org.koitharu.kotatsu.core.parser.MangaDataRepository
 import org.koitharu.kotatsu.download.domain.DownloadDestinationStore
 import org.koitharu.kotatsu.favourites.data.FavouriteDownloadIndexEntity
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
-import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
 import org.koitharu.kotatsu.local.data.ExhentaiDownloadedCopy
 import org.koitharu.kotatsu.local.data.LocalMangaRepository
 import org.koitharu.kotatsu.local.data.LocalStorageChanges
@@ -105,11 +104,9 @@ class LegacyFavouriteDownloadReconciler @Inject constructor(
 				} else localMangaRepository.findSavedMangaIndexedByTitle(remote, roots) ?: continue
 				// Persist verified ownership before publishing/marking completion, as DownloadWorker does.
 				// SharedFlow delivery alone does not guarantee its asynchronous index collector has committed.
-				PrivateFavouritesIsolation.withSearchVisibilityMutation {
-					database.getFavouriteDownloadIndexDao().upsert(listOf(
-						FavouriteDownloadIndexEntity(remote.id, space.dbValue, linked.file.canonicalPath),
-					))
-				}
+				database.getFavouriteDownloadIndexDao().upsert(listOf(
+					FavouriteDownloadIndexEntity(remote.id, space.dbValue, linked.file.canonicalPath),
+				))
 				// Publish the verified remote identity through the normal storage pipeline so both the Local
 				// index and favourite_download_index update and active Favorites screens invalidate naturally.
 				// Match the canonical alias path so the Local index cannot overwrite remote metadata.
@@ -131,18 +128,14 @@ class LegacyFavouriteDownloadReconciler @Inject constructor(
 				if (entries.size < 2 || entries.map { it.path }.distinct().size != 1) continue
 				val inNormal = mangaId in normalIds
 				val inPrivate = mangaId in privateIds
-				// Retire published Search visibility before changing either historical ownership row.
-				PrivateFavouritesIsolation.withSearchVisibilityMutation {
-					when {
-						inNormal && !inPrivate -> dao.delete(FavouriteSpace.PRIVATE.dbValue, mangaId)
-						inPrivate && !inNormal -> dao.delete(FavouriteSpace.NORMAL.dbValue, mangaId)
-						inNormal && inPrivate -> {
-							// Historical path-derived rows cannot tell which destination was selected. Keeping either
-							// would preserve the leak, so make the ambiguous state unknown until an explicit action.
-							dao.delete(FavouriteSpace.NORMAL.dbValue, mangaId)
-							dao.delete(FavouriteSpace.PRIVATE.dbValue, mangaId)
-						}
-						else -> Unit
+				when {
+					inNormal && !inPrivate -> dao.delete(FavouriteSpace.PRIVATE.dbValue, mangaId)
+					inPrivate && !inNormal -> dao.delete(FavouriteSpace.NORMAL.dbValue, mangaId)
+					inNormal && inPrivate -> {
+						// Historical path-derived rows cannot tell which destination was selected. Keeping either
+						// would preserve the leak, so make the ambiguous state unknown until an explicit action.
+						dao.delete(FavouriteSpace.NORMAL.dbValue, mangaId)
+						dao.delete(FavouriteSpace.PRIVATE.dbValue, mangaId)
 					}
 				}
 			}

@@ -92,7 +92,6 @@ import org.koitharu.kotatsu.download.domain.DownloadObservation
 import org.koitharu.kotatsu.download.domain.DownloadState
 import org.koitharu.kotatsu.favourites.data.FavouriteDownloadIndexEntity
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
-import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
 import org.koitharu.kotatsu.local.data.ExhentaiDownloadedCopy
 import org.koitharu.kotatsu.local.data.LocalMangaRepository
 import org.koitharu.kotatsu.local.data.LocalStorageCache
@@ -1170,15 +1169,13 @@ private suspend fun recordArtifactOwnership(
 		val dao = database.getFavouriteDownloadIndexDao()
 		val current = dao.findEntry(task.favouriteSpace.dbValue, mangaId)
 		if (current?.path != path) {
-			PrivateFavouritesIsolation.withSearchVisibilityMutation {
-				dao.upsert(
-					FavouriteDownloadIndexEntity(
-						mangaId = mangaId,
-						space = task.favouriteSpace.dbValue,
-						path = path,
-					),
-				)
-			}
+			dao.upsert(
+				FavouriteDownloadIndexEntity(
+					mangaId = mangaId,
+					space = task.favouriteSpace.dbValue,
+					path = path,
+				),
+			)
 		}
 	}.onFailure { error ->
 		// Preserve cancellation propagation for the extracted registration helper.
