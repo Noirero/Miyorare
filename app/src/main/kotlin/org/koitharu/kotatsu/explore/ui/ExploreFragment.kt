@@ -109,6 +109,9 @@ class ExploreFragment :
 	@Inject lateinit var visualEffectPreferences: VisualEffectPreferences
 
 	private val viewModel by viewModels<ExploreViewModel>()
+
+	internal val globalSearchNovelScope: Boolean?
+		get() = viewBinding?.pager?.currentItem?.let { it == 1 }
 	private var sourceSelectionController: ListSelectionController? = null
 	private var manageBadge: BadgeDrawable? = null
 	private var tabsMediator: TabLayoutMediator? = null

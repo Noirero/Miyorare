@@ -46,6 +46,10 @@ class SearchAdapter(
 		addDelegate(ListItemType.FOOTER_BUTTON, buttonFooterAD(listener))
 	}
 
+	internal fun clearForRenderEpoch() {
+		differ.submitList(null)
+	}
+
 	override fun getSectionText(context: Context, position: Int): CharSequence? {
 		return (items.getOrNull(position) as? SearchResultsListModel)?.getTitle(context)
 	}
