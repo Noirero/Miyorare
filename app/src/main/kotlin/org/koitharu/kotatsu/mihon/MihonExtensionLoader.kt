@@ -121,76 +121,82 @@ class MihonExtensionLoader @Inject constructor(
 			if (expectedPackageName != null && pkgInfo.packageName != expectedPackageName) return false
 			if (!isPackageAnExtensionStatic(pkgInfo)) return false
 
-			val targetDir = getPrivateExtensionDir(context)
-			val target = File(targetDir, "${pkgInfo.packageName}.$PRIVATE_EXTENSION_EXT")
-			val staged = File(targetDir, "${pkgInfo.packageName}.new")
-			val backup = File(targetDir, "${pkgInfo.packageName}.bak")
-			if (!target.exists() && backup.exists() && !backup.renameTo(target)) {
-				Log.e(TAG, "Failed to restore the previous private extension.")
-				return false
-			}
-			val currentPkgInfo = if (target.exists()) {
-				pkgManager.getPackageArchiveInfo(target.absolutePath, flags)
-			} else null
-
-			val newSignatures = getSignatures(pkgInfo)
-			if (newSignatures.isEmpty()) {
-				Log.e(TAG, "Extension to be installed is not signed.")
-				return false
-			}
-			if (currentPkgInfo != null && !replaceExistingProvider) {
-				if (PackageInfoCompat.getLongVersionCode(pkgInfo) < PackageInfoCompat.getLongVersionCode(currentPkgInfo)) {
-					Log.e(TAG, "Installed private extension version is higher. Downgrading is not allowed.")
+			val finishSearchMutation = MihonExtensionManager.beginSearchRuntimeMutation()
+			try {
+				val targetDir = getPrivateExtensionDir(context)
+				val target = File(targetDir, "${pkgInfo.packageName}.$PRIVATE_EXTENSION_EXT")
+				val staged = File(targetDir, "${pkgInfo.packageName}.new")
+				val backup = File(targetDir, "${pkgInfo.packageName}.bak")
+				if (!target.exists() && backup.exists() && !backup.renameTo(target)) {
+					Log.e(TAG, "Failed to restore the previous private extension.")
 					return false
 				}
-				val currentSignatures = getSignatures(currentPkgInfo)
-				if (!newSignatures.containsAll(currentSignatures)) {
-					Log.e(TAG, "Installed private extension signature does not match.")
+				val currentPkgInfo = if (target.exists()) {
+					pkgManager.getPackageArchiveInfo(target.absolutePath, flags)
+				} else null
+
+				val newSignatures = getSignatures(pkgInfo)
+				if (newSignatures.isEmpty()) {
+					Log.e(TAG, "Extension to be installed is not signed.")
 					return false
 				}
-			}
+				if (currentPkgInfo != null && !replaceExistingProvider) {
+					if (PackageInfoCompat.getLongVersionCode(pkgInfo) < PackageInfoCompat.getLongVersionCode(currentPkgInfo)) {
+						Log.e(TAG, "Installed private extension version is higher. Downgrading is not allowed.")
+						return false
+					}
+					val currentSignatures = getSignatures(currentPkgInfo)
+					if (!newSignatures.containsAll(currentSignatures)) {
+						Log.e(TAG, "Installed private extension signature does not match.")
+						return false
+					}
+				}
 
-			var currentPreserved = false
-			return try {
-				targetDir.mkdirs()
-				staged.delete()
-				backup.delete()
-				copyAndSetReadOnly(file, staged)
-				val stagedInfo = pkgManager.getPackageArchiveInfo(staged.absolutePath, flags)
-				if (
-					stagedInfo == null ||
-					stagedInfo.packageName != pkgInfo.packageName ||
-					!isPackageAnExtensionStatic(stagedInfo) ||
-					getSignatures(stagedInfo).isEmpty()
-				) {
-					throw IllegalArgumentException("Staged extension validation failed")
-				}
-				if (target.exists() && !target.renameTo(backup)) {
-					throw IllegalStateException("Failed to preserve installed extension")
-				}
-				currentPreserved = backup.exists()
-				if (!staged.renameTo(target)) {
-					throw IllegalStateException("Failed to activate staged extension")
-				}
-				target.setReadOnly()
-				backup.delete()
-				Log.i(TAG, "Private extension installed: ${pkgInfo.packageName}")
-				true
-			} catch (e: Exception) {
-				Log.e(TAG, "Failed to copy private extension file.", e)
-				if (currentPreserved) {
-					target.delete()
-					backup.renameTo(target)
+				var currentPreserved = false
+				return try {
+					targetDir.mkdirs()
+					staged.delete()
+					backup.delete()
+					copyAndSetReadOnly(file, staged)
+					val stagedInfo = pkgManager.getPackageArchiveInfo(staged.absolutePath, flags)
+					if (
+						stagedInfo == null ||
+						stagedInfo.packageName != pkgInfo.packageName ||
+						!isPackageAnExtensionStatic(stagedInfo) ||
+						getSignatures(stagedInfo).isEmpty()
+					) {
+						throw IllegalArgumentException("Staged extension validation failed")
+					}
+					if (target.exists() && !target.renameTo(backup)) {
+						throw IllegalStateException("Failed to preserve installed extension")
+					}
+					currentPreserved = backup.exists()
+					if (!staged.renameTo(target)) {
+						throw IllegalStateException("Failed to activate staged extension")
+					}
 					target.setReadOnly()
+					backup.delete()
+					Log.i(TAG, "Private extension installed: ${pkgInfo.packageName}")
+					true
+				} catch (e: Exception) {
+					Log.e(TAG, "Failed to copy private extension file.", e)
+					if (currentPreserved) {
+						target.delete()
+						backup.renameTo(target)
+						target.setReadOnly()
+					}
+					false
+				} finally {
+					staged.delete()
 				}
-				false
-			} finally {
-				staged.delete()
-			}
+			} finally { finishSearchMutation() }
 		}
 
 		fun uninstallPrivateExtension(context: Context, pkgName: String) {
-			File(getPrivateExtensionDir(context), "$pkgName.$PRIVATE_EXTENSION_EXT").delete()
+			val finishSearchMutation = MihonExtensionManager.beginSearchRuntimeMutation()
+			try {
+				File(getPrivateExtensionDir(context), "$pkgName.$PRIVATE_EXTENSION_EXT").delete()
+			} finally { finishSearchMutation() }
 		}
 
 		private fun copyAndSetReadOnly(source: File, target: File) {

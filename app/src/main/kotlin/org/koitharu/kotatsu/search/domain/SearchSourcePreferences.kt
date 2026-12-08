@@ -45,8 +45,12 @@ class SearchSourcePreferences @Inject constructor(
 		}
 
 	var globalMode: SearchSourceMode
-		get() = enumValue(KEY_GLOBAL_MODE, SearchSourceMode.ALL_SOURCES)
-		set(value) = putEnum(KEY_GLOBAL_MODE, value)
+		get() = when (enumValue(KEY_GLOBAL_MODE, SearchSourceMode.ALL_SOURCES)) {
+			SearchSourceMode.PINNED_ONLY -> SearchSourceMode.PINNED_ONLY
+			else -> SearchSourceMode.ALL_SOURCES
+		}
+		set(value) = putEnum(KEY_GLOBAL_MODE,
+			if (value == SearchSourceMode.PINNED_ONLY) value else SearchSourceMode.ALL_SOURCES)
 
 	var alternativeMode: SearchSourceMode
 		get() = enumValue(KEY_ALTERNATIVE_MODE, SearchSourceMode.PREFERRED_LANGUAGES)
@@ -71,7 +75,6 @@ class SearchSourcePreferences @Inject constructor(
 	fun resetGlobal() {
 		preferences.edit {
 			putString(KEY_GLOBAL_MODE, SearchSourceMode.ALL_SOURCES.name)
-			putStringSet(KEY_LANGUAGES, defaultPreferredLanguages)
 			putBoolean(KEY_GLOBAL_HAS_RESULTS, true)
 			putBoolean(KEY_GLOBAL_FLAT_VIEW, false)
 			putBoolean(KEY_GLOBAL_HIDE_LIBRARY, false)

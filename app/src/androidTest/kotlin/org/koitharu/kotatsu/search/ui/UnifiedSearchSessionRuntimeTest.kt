@@ -1,0 +1,1130 @@
+package org.koitharu.kotatsu.search.ui
+
+import android.content.Intent
+import android.graphics.Bitmap
+import android.util.Log
+import android.view.View
+import android.view.ViewTreeObserver
+import androidx.core.content.edit
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import androidx.preference.PreferenceManager
+import androidx.recyclerview.widget.RecyclerView
+import androidx.test.core.app.ActivityScenario
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.work.Configuration
+import androidx.work.WorkManager
+import com.hannesdorfmann.adapterdelegates4.dsl.AdapterDelegateViewBindingViewHolder
+import dagger.hilt.android.testing.HiltAndroidRule
+import dagger.hilt.android.testing.HiltAndroidTest
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import org.junit.After
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.koitharu.kotatsu.R
+import org.koitharu.kotatsu.SampleData
+import org.koitharu.kotatsu.core.db.MangaDatabase
+import org.koitharu.kotatsu.core.model.LocalMangaSource
+import org.koitharu.kotatsu.core.model.MissingMangaSource
+import org.koitharu.kotatsu.core.nav.AppRouter
+import org.koitharu.kotatsu.core.parser.MangaDataRepository
+import org.koitharu.kotatsu.core.prefs.AppSettings
+import org.koitharu.kotatsu.core.prefs.DownloadFormat
+import org.koitharu.kotatsu.core.prefs.ProgressIndicatorMode
+import org.koitharu.kotatsu.core.ui.model.MangaOverride
+import org.koitharu.kotatsu.history.data.HistoryEntity
+import org.koitharu.kotatsu.list.ui.model.MangaGridModel
+import org.koitharu.kotatsu.list.ui.model.MangaListModel
+import org.koitharu.kotatsu.core.util.ext.MimeType
+import org.koitharu.kotatsu.download.domain.DownloadDestinationStore
+import org.koitharu.kotatsu.details.ui.DetailsExpressiveActivity
+import org.koitharu.kotatsu.explore.data.MangaSourcesRepository
+import org.koitharu.kotatsu.favourites.data.FavouriteDownloadIndexEntity
+import org.koitharu.kotatsu.favourites.data.FavouriteSpace
+import org.koitharu.kotatsu.favourites.domain.FavouriteDownloadOwnershipIndex
+import org.koitharu.kotatsu.favourites.domain.FavouritesRepository
+import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
+import org.koitharu.kotatsu.history.data.HistoryRepository
+import org.koitharu.kotatsu.list.domain.ListSortOrder
+import org.koitharu.kotatsu.list.domain.MangaListMapper
+import org.koitharu.kotatsu.lnreader.LnPluginManager
+import org.koitharu.kotatsu.lnreader.js.JsHost
+import org.koitharu.kotatsu.local.data.LocalMangaRepository
+import org.koitharu.kotatsu.local.data.index.LocalMangaIndex
+import org.koitharu.kotatsu.local.data.input.LocalMangaParser
+import org.koitharu.kotatsu.local.data.output.LocalMangaOutput
+import org.koitharu.kotatsu.local.domain.model.LocalManga
+import org.koitharu.kotatsu.parsers.model.ContentRating
+import org.koitharu.kotatsu.parsers.model.Manga
+import org.koitharu.kotatsu.parsers.model.MangaListFilter
+import org.koitharu.kotatsu.parsers.model.SortOrder
+import org.koitharu.kotatsu.search.domain.SearchExecutionOwner
+import org.koitharu.kotatsu.search.domain.SearchKind
+import org.koitharu.kotatsu.search.domain.SearchResultCache
+import org.koitharu.kotatsu.search.domain.SearchResults
+import org.koitharu.kotatsu.search.domain.SearchSourceMode
+import org.koitharu.kotatsu.search.domain.SearchSourcePreferences
+import org.koitharu.kotatsu.search.domain.SearchV2Helper
+import org.koitharu.kotatsu.search.ui.multi.GlobalSearchProgress
+import org.koitharu.kotatsu.search.ui.multi.SearchActivity
+import org.koitharu.kotatsu.search.ui.multi.SearchResultsListModel
+import org.koitharu.kotatsu.search.ui.multi.SearchViewModel
+import org.koitharu.kotatsu.search.ui.multi.adapter.SearchAdapter
+import java.io.File
+import java.util.concurrent.atomic.AtomicReference
+import javax.inject.Inject
+import javax.inject.Provider
+
+/** Synthetic archives through the real legacy Local index and global Search publication path. */
+@HiltAndroidTest
+@RunWith(AndroidJUnit4::class)
+class UnifiedSearchSessionRuntimeTest {
+	@get:Rule val hiltRule = HiltAndroidRule(this)
+	@Inject lateinit var db: MangaDatabase
+	@Inject lateinit var settings: AppSettings
+	@Inject lateinit var data: MangaDataRepository
+	@Inject lateinit var local: LocalMangaRepository
+	@Inject lateinit var index: LocalMangaIndex
+	@Inject lateinit var ownership: FavouriteDownloadOwnershipIndex
+	@Inject lateinit var destinations: DownloadDestinationStore
+	@Inject lateinit var favourites: FavouritesRepository
+	@Inject lateinit var history: HistoryRepository
+	@Inject lateinit var sources: MangaSourcesRepository
+	@Inject lateinit var mapper: MangaListMapper
+	@Inject lateinit var helper: SearchV2Helper.Factory
+	@Inject lateinit var searchPrefs: SearchSourcePreferences
+	@Inject lateinit var searchCache: SearchResultCache
+	@Inject lateinit var lnManager: Provider<LnPluginManager>
+	@Inject lateinit var jsHost: JsHost
+
+	private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
+	private val prefs get() = PreferenceManager.getDefaultSharedPreferences(context)
+	private lateinit var root: File
+	private lateinit var normalRoot: File
+	private lateinit var privateRoot: File
+	private var savedNormalRoot: String? = null
+	private var savedPrivateRoot: String? = null
+	private var savedLocalOnly = false
+	private var savedFlat = false
+	private var savedNsfw = false
+	private val ids = HashSet<Long>()
+	private val query = "ugsownership" + System.nanoTime().toString().replace("-", "")
+
+	@Before fun prepare() = runBlocking {
+		runCatching { WorkManager.getInstance(context) }.getOrElse {
+			WorkManager.initialize(context, Configuration.Builder().build())
+		}
+		hiltRule.inject()
+		db.clearAllTables()
+		savedNormalRoot = prefs.getString(AppSettings.KEY_LOCAL_STORAGE, null)
+		savedPrivateRoot = prefs.getString(DownloadDestinationStore.KEY_PRIVATE_DOWNLOAD_ROOT, null)
+		savedLocalOnly = settings.isSearchLocalOnly
+		savedFlat = searchPrefs.globalFlatView
+		savedNsfw = settings.isNsfwContentDisabled
+		root = File(context.cacheDir, query).canonicalFile.apply { check(mkdirs()) }
+		normalRoot = File(root, "normal").apply { check(mkdirs()) }
+		privateRoot = File(root, "private").apply { check(mkdirs()) }
+		prefs.edit(commit = true) {
+			putString(AppSettings.KEY_LOCAL_STORAGE, normalRoot.path)
+			putString(DownloadDestinationStore.KEY_PRIVATE_DOWNLOAD_ROOT, privateRoot.path)
+		}
+		settings.isSearchLocalOnly = true
+		settings.isNsfwContentDisabled = false
+		searchPrefs.globalFlatView = false
+		PrivateFavouritesIsolation.setDisabled(db, false)
+		assertEquals(normalRoot, destinations.effectiveRoot(FavouriteSpace.NORMAL)?.canonicalFile)
+		assertEquals(privateRoot, destinations.effectiveRoot(FavouriteSpace.PRIVATE)?.canonicalFile)
+		// Complete the existing discovery boundary before inserting the test archives.
+		index.rebuildIfRequired()
+		Unit
+	}
+
+	@After fun cleanup() = runBlocking {
+		if (!::root.isInitialized) return@runBlocking
+		for (id in ids) index.delete(id)
+		PrivateFavouritesIsolation.setDisabled(db, false)
+		prefs.edit(commit = true) {
+			putString(AppSettings.KEY_LOCAL_STORAGE, savedNormalRoot)
+			putString(DownloadDestinationStore.KEY_PRIVATE_DOWNLOAD_ROOT, savedPrivateRoot)
+		}
+		settings.isSearchLocalOnly = savedLocalOnly
+		settings.isNsfwContentDisabled = savedNsfw
+		searchPrefs.globalFlatView = savedFlat
+		root.deleteRecursively()
+		db.clearAllTables()
+		Unit
+	}
+
+	@Test fun privateOnlyPhysicalCopyNeverPublishesOnColdOrWarmNormalSearch(): Unit = runBlocking {
+		val normal = remote(820_001L, "Normal")
+		val private = remote(820_002L, "Private")
+		favourite(normal, FavouriteSpace.NORMAL)
+		favourite(private, FavouriteSpace.PRIVATE)
+		val allowed = download(normal, FavouriteSpace.NORMAL)
+		val restricted = download(private, FavouriteSpace.PRIVATE)
+		val dao = db.getPrivateFavouritesDao()
+		assertTrue("Fixture must have protected canonical membership", dao.isPrivateOnly(private.id))
+		assertFalse("Fixture must have a distinct physical identity", restricted.manga.id == private.id)
+		assertFalse("Physical alias is not itself a Private favourite", dao.isPrivateOnly(restricted.manga.id))
+		assertTrue(favourites.search(query, SearchKind.SIMPLE, 100).any { it.id == normal.id })
+		assertFalse(favourites.search(query, SearchKind.SIMPLE, 100).any { it.id == private.id })
+		val rawIds = local.getList(0, SortOrder.RELEVANCE, MangaListFilter(query = query)).map { it.id }.toSet()
+		val cold = searchLocalIds(allowed.manga.id)
+		PrivateFavouritesIsolation.setDisabled(db, true)
+		assertTrue(dao.isIsolationDisabled())
+		val exception = searchLocalIds(allowed.manga.id)
+		PrivateFavouritesIsolation.setDisabled(db, false)
+		assertFalse(dao.isIsolationDisabled())
+		val warm = searchLocalIds(allowed.manga.id)
+		val restrictedIds = setOf(private.id, restricted.manga.id)
+		val rawRestricted = rawIds.any { it in restrictedIds }
+		val coldRestricted = cold.any { it in restrictedIds }
+		val exceptionRestricted = exception.any { it in restrictedIds }
+		val warmRestricted = warm.any { it in restrictedIds }
+		Log.i("PrivateLocalSearch", "private-only fixture: raw=$rawRestricted cold=$coldRestricted exception=$exceptionRestricted warm=$warmRestricted")
+		assertFalse(
+			"Protected Private physical/canonical identity reached normal Local search; raw=$rawRestricted cold=$coldRestricted warm=$warmRestricted",
+			coldRestricted || warmRestricted,
+		)
+		assertTrue("Explicit isolation-disabled policy must permit the formerly restricted copy", exceptionRestricted)
+		val ownerIds = local.getNormalSearchList(0, SortOrder.RELEVANCE, MangaListFilter(query = query)).map { it.id }
+		assertTrue("Owner projection must keep authorized Normal content", allowed.manga.id in ownerIds)
+		assertFalse("Owner projection must reject protected physical/canonical identity before pagination", ownerIds.any { it in restrictedIds })
+	}
+
+	@Test fun sharedMembershipDoesNotAuthorizeTheOtherPhysicalCopy(): Unit = runBlocking {
+		val shared = remote(820_003L, "Shared")
+		favourite(shared, FavouriteSpace.NORMAL)
+		favourite(shared, FavouriteSpace.PRIVATE)
+		val normal = download(shared, FavouriteSpace.NORMAL)
+		val private = download(shared, FavouriteSpace.PRIVATE)
+		assertNotEquals("Fixture must have distinct physical paths", normal.file.canonicalPath, private.file.canonicalPath)
+		assertNotEquals("Fixture must have distinct physical identities", normal.manga.id, private.manga.id)
+		assertFalse("Shared canonical membership is not Private-only", db.getPrivateFavouritesDao().isPrivateOnly(shared.id))
+		assertTrue(favourites.search(query, SearchKind.SIMPLE, 100).any { it.id == shared.id })
+		val visible = searchLocalIds(normal.manga.id)
+		val restricted = private.manga.id in visible
+		Log.i("PrivateLocalSearch", "shared fixture: normal=true privatePhysical=$restricted")
+		assertFalse("Shared Normal membership must not authorize the separate Private physical copy", restricted)
+	}
+
+	@Test fun nestedPrivateRootDoesNotInheritNormalVisibilityFromMissingOrInferredOwnership(): Unit = runBlocking {
+		privateRoot = File(normalRoot, "downloads/private-destination").apply { check(mkdirs()) }.canonicalFile
+		prefs.edit(commit = true) {
+			putString(DownloadDestinationStore.KEY_PRIVATE_DOWNLOAD_ROOT, privateRoot.path)
+		}
+		assertEquals(privateRoot, destinations.effectiveRoot(FavouriteSpace.PRIVATE)?.canonicalFile)
+		val allowedRemote = remote(820_011L, "Normal control")
+		val shared = remote(820_012L, "Nested shared")
+		favourite(allowedRemote, FavouriteSpace.NORMAL)
+		favourite(shared, FavouriteSpace.NORMAL)
+		favourite(shared, FavouriteSpace.PRIVATE)
+		val allowed = download(allowedRemote, FavouriteSpace.NORMAL)
+		val restricted = download(shared, FavouriteSpace.PRIVATE)
+		assertTrue(restricted.file.canonicalPath.startsWith(privateRoot.path + File.separator))
+		val dao = db.getFavouriteDownloadIndexDao()
+		// Explicitly exercise both a misleading inferred Normal row and missing ownership.
+		dao.upsert(FavouriteDownloadIndexEntity(restricted.manga.id, FavouriteSpace.NORMAL.dbValue, restricted.file.canonicalPath))
+		assertTrue(dao.findEntriesByPath(restricted.file.canonicalPath).any { it.space == FavouriteSpace.NORMAL.dbValue })
+		assertTrue(local.getList(0, SortOrder.RELEVANCE, MangaListFilter(query = query)).any { it.id == restricted.manga.id })
+		assertFalse("A broader Normal root is not authorization for a nested Private copy", restricted.manga.id in searchLocalIds(allowed.manga.id))
+		dao.deleteByPath(restricted.file.canonicalPath)
+		assertTrue(dao.findEntriesByPath(restricted.file.canonicalPath).isEmpty())
+		assertFalse("Missing ownership is not authorization for a nested Private copy", restricted.manga.id in searchLocalIds(allowed.manga.id))
+	}
+
+	@Test fun sharedDestinationRequiresPositiveNormalOwnershipForDownloads(): Unit = runBlocking {
+		privateRoot = normalRoot
+		prefs.edit(commit = true) {
+			putString(DownloadDestinationStore.KEY_PRIVATE_DOWNLOAD_ROOT, normalRoot.path)
+		}
+		assertEquals(normalRoot, destinations.effectiveRoot(FavouriteSpace.PRIVATE)?.canonicalFile)
+		val allowedRemote = remote(820_021L, "Normal control")
+		val ambiguous = remote(820_022L, "Unowned shared destination")
+		favourite(allowedRemote, FavouriteSpace.NORMAL)
+		favourite(ambiguous, FavouriteSpace.NORMAL)
+		favourite(ambiguous, FavouriteSpace.PRIVATE)
+		val allowed = download(allowedRemote, FavouriteSpace.NORMAL)
+		val restricted = download(ambiguous, FavouriteSpace.PRIVATE)
+		val dao = db.getFavouriteDownloadIndexDao()
+		dao.deleteByPath(restricted.file.canonicalPath)
+		assertTrue(dao.findEntriesByPath(restricted.file.canonicalPath).isEmpty())
+		assertTrue(local.getList(0, SortOrder.RELEVANCE, MangaListFilter(query = query)).any { it.id == restricted.manga.id })
+		assertFalse("Unknown space in a shared download destination must not publish", restricted.manga.id in searchLocalIds(allowed.manga.id))
+		PrivateFavouritesIsolation.setDisabled(db, true)
+		assertTrue("Existing explicit exception still permits the unowned copy", restricted.manga.id in searchLocalIds(allowed.manga.id))
+		PrivateFavouritesIsolation.setDisabled(db, false)
+		assertFalse(restricted.manga.id in searchLocalIds(allowed.manga.id))
+	}
+
+	@Test fun retainedLocalActionRechecksIsolationInSameViewModel(): Unit = runBlocking {
+		val normal = remote(820_051L, "Action normal")
+		val private = remote(820_052L, "Action private")
+		favourite(normal, FavouriteSpace.NORMAL)
+		favourite(private, FavouriteSpace.PRIVATE)
+		val allowed = download(normal, FavouriteSpace.NORMAL)
+		val restricted = download(private, FavouriteSpace.PRIVATE)
+		val both = setOf(allowed.manga.id, restricted.manga.id)
+		PrivateFavouritesIsolation.setDisabled(db, true)
+		val vm = newSearchViewModel()
+		try {
+			val initial = withTimeout(20_000) {
+				vm.renderSnapshots.first { snapshot ->
+					snapshot.items.filterIsInstance<SearchResultsListModel>().any { group ->
+						group.source == LocalMangaSource && group.list.map { it.id }.containsAll(both)
+					} && vm.isRenderEpochCurrent(snapshot.epoch)
+				}
+			}
+			val items = initial.items.filterIsInstance<SearchResultsListModel>().single { it.source == LocalMangaSource }
+				.list.filter { it.id in both }
+			val oldRender = initial.epoch
+			assertEquals(both, vm.authorizeActionItems(items).map { it.id }.toSet())
+			PrivateFavouritesIsolation.setDisabled(db, false)
+			assertTrue("A storage change must not restart the query", vm.isRenderEpochCurrent(oldRender))
+			assertFalse("Restricted Local row must not remain visible",
+				vm.currentRenderSnapshot().items.filterIsInstance<SearchResultsListModel>()
+					.any { group -> group.source == LocalMangaSource && group.list.any { it.id == restricted.manga.id } })
+			assertTrue("Obsolete action rows must be retired", vm.authorizeActionItems(items).isEmpty())
+			val fresh = withTimeout(20_000) {
+				vm.renderSnapshots.first { snapshot ->
+					snapshot.items.filterIsInstance<SearchResultsListModel>().any { group ->
+						group.source == LocalMangaSource && group.list.map { it.id }.toSet() == setOf(allowed.manga.id)
+					} && vm.isRenderEpochCurrent(snapshot.epoch)
+				}
+			}.items.filterIsInstance<SearchResultsListModel>().single { it.source == LocalMangaSource }.list
+			assertEquals(setOf(allowed.manga.id), vm.authorizeActionItems(fresh).map { it.id }.toSet())
+
+			// A new authorized result under the explicit exception must still lose a deleted row.
+			PrivateFavouritesIsolation.setDisabled(db, true)
+			val exception = withTimeout(20_000) {
+				vm.renderSnapshots.first { snapshot ->
+					snapshot.items.filterIsInstance<SearchResultsListModel>().any { group ->
+						group.source == LocalMangaSource && group.list.map { it.id }.containsAll(both)
+					} && vm.isRenderEpochCurrent(snapshot.epoch)
+				}
+			}.items.filterIsInstance<SearchResultsListModel>().single { it.source == LocalMangaSource }.list
+			db.getLocalMangaIndexDao().delete(restricted.manga.id)
+			assertEquals(setOf(allowed.manga.id), vm.authorizeActionItems(exception).map { it.id }.toSet())
+		} finally {
+			vm.viewModelScope.coroutineContext[Job]?.cancelAndJoin()
+		}
+	}
+
+	@Test fun publicRemoteResultDoesNotExposePrivateDerivedMetadata(): Unit = runBlocking {
+		val normal = remote(820_061L, "Metadata normal")
+		val restricted = remote(820_062L, "Metadata restricted")
+		val shared = remote(820_063L, "Metadata shared")
+		val privateRead = remote(820_064L, "Private history without membership")
+		favourite(normal, FavouriteSpace.NORMAL)
+		favourite(restricted, FavouriteSpace.PRIVATE)
+		favourite(shared, FavouriteSpace.NORMAL)
+		favourite(shared, FavouriteSpace.PRIVATE)
+		data.storeManga(privateRead, replaceExisting = true)
+		download(normal, FavouriteSpace.NORMAL)
+		download(restricted, FavouriteSpace.PRIVATE)
+		download(shared, FavouriteSpace.PRIVATE)
+		val previousBadges = prefs.getStringSet(AppSettings.KEY_MANGA_LIST_BADGES, null)?.toSet()
+		val previousProgress = settings.progressIndicatorMode
+		val fixtures = listOf(normal, restricted, shared, privateRead)
+		try {
+			prefs.edit(commit = true) { putStringSet(AppSettings.KEY_MANGA_LIST_BADGES, setOf("1")) }
+			settings.progressIndicatorMode = ProgressIndicatorMode.PERCENT_READ
+			for (item in fixtures) {
+				data.setOverride(item, MangaOverride(coverUrl = "https://example.invalid/fixture", title = "Fixture override", contentRating = null))
+				db.getHistoryDao().upsert(HistoryEntity(
+					mangaId = item.id, createdAt = 1L, updatedAt = 1L, chapterId = item.chapters.orEmpty().single().id,
+					page = 1, scroll = 0f, percent = 0.5f, deletedAt = 0L, chaptersCount = 1,
+					space = if (item.id == normal.id || item.id == shared.id) FavouriteSpace.NORMAL.dbValue else FavouriteSpace.PRIVATE.dbValue,
+				))
+			}
+			suspend fun projection() = mapper.toNormalSearchGridModels(fixtures)
+				.filterIsInstance<MangaGridModel>().associateBy { it.id }
+			PrivateFavouritesIsolation.setDisabled(db, true)
+			val exception = projection().getValue(restricted.id)
+			assertTrue("Fixture must have a saved badge before isolation is enabled", exception.isSaved)
+			assertNotNull("Fixture must have an override", exception.override)
+			assertNotNull("Fixture must have reading progress", exception.progress)
+			PrivateFavouritesIsolation.setDisabled(db, false)
+			val safe = projection()
+			assertEquals(fixtures.mapTo(HashSet()) { it.id }, safe.keys)
+			assertTrue(safe.getValue(normal.id).isSaved)
+			assertNotNull(safe.getValue(normal.id).override)
+			assertNotNull("Authorized Normal progress remains available", safe.getValue(normal.id).progress)
+			val privateHit = safe.getValue(restricted.id)
+			assertEquals(restricted.title, privateHit.manga.title)
+			assertFalse(privateHit.isSaved)
+			assertNull(privateHit.override)
+			assertNull(privateHit.progress)
+			assertNull(privateHit.unreadCount)
+			assertEquals(0, privateHit.counter)
+			assertNull("Private read-space is protected without membership", safe.getValue(privateRead.id).progress)
+			val sharedHit = safe.getValue(shared.id)
+			assertFalse("Shared membership alone is not proof of a Normal download", sharedHit.isSaved)
+			assertNotNull("Existing shared override authority is retained", sharedHit.override)
+			assertNull("Existing Normal History predicate excludes shared Private membership", sharedHit.progress)
+			download(shared, FavouriteSpace.NORMAL)
+			assertTrue("A separate authorized Normal copy must restore the Saved badge", projection().getValue(shared.id).isSaved)
+
+			// A remote item can be allowed by the provider and become restricted by a local rating override.
+			data.setOverride(normal, MangaOverride(coverUrl = null, title = null, contentRating = ContentRating.ADULT))
+			settings.isNsfwContentDisabled = true
+			assertFalse("The mapped Adult override must not reach the Normal search list", normal.id in projection())
+			settings.isNsfwContentDisabled = false
+			assertTrue("Permissive policy restores the eligible override result", normal.id in projection())
+		} finally {
+			settings.isNsfwContentDisabled = false
+			settings.progressIndicatorMode = previousProgress
+			prefs.edit(commit = true) { putStringSet(AppSettings.KEY_MANGA_LIST_BADGES, previousBadges) }
+		}
+	}
+	@Test fun lnSameIdReplacementAndEligibilityCannotReuseObsoleteSearchCache(): Unit = runBlocking {
+		val manager = lnManager.get()
+		val pluginId = query + "a"
+		val otherId = query + "b"
+		val previousHidden = settings.lnHiddenPlugins.toSet()
+		fun code(id: String, label: String, name: String = id) = """
+			let calls = 0;
+			exports.default = {
+				id: "$id", name: "$name", site: "https://example.invalid", lang: "en", version: "1",
+				searchNovels: async function(query, page) {
+					return [{name: query + " $label " + (++calls), path: "/fixture", cover: ""}];
+				}
+			};
+		""".trimIndent()
+		suspend fun search(source: org.koitharu.kotatsu.parsers.model.MangaSource): String? =
+			helper.create(source)(query, SearchKind.SIMPLE)?.manga?.single()?.title
+		try {
+			manager.install(pluginId, code(pluginId, "old"))
+			manager.install(otherId, code(otherId, "unaffected"))
+			val original = requireNotNull(manager.getById(pluginId))
+			val other = requireNotNull(manager.getById(otherId))
+			val oldTicket = requireNotNull(manager.captureSearchSource(pluginId))
+			assertEquals("$query old 1", search(original))
+			assertEquals("$query old 1", search(original))
+			assertEquals("$query unaffected 1", search(other))
+			// Same ID, same manifest metadata, different executable code.
+			manager.install(pluginId, code(pluginId, "replacement"))
+			assertEquals(original.plugin, manager.getById(pluginId)?.plugin)
+			assertFalse(manager.isSearchSourceCurrent(oldTicket))
+			assertFalse(manager.publishIfSearchSourceCurrent(oldTicket) { error("Obsolete provider commit") })
+			assertEquals("$query replacement 1", search(original))
+			assertEquals("$query replacement 1", search(original))
+			assertEquals("Unchanged plugin must keep its raw cache entry", "$query unaffected 1", search(other))
+
+			withContext(Dispatchers.Main) { settings.lnHiddenPlugins = previousHidden + pluginId }
+			assertNull(manager.captureSearchSource(pluginId))
+			assertNull("Disabled source cannot serve a cached hit", search(original))
+			withContext(Dispatchers.Main) { settings.lnHiddenPlugins = previousHidden }
+			assertEquals("Re-enabled source requires a new validity ticket", "$query replacement 2", search(original))
+			manager.uninstall(pluginId)
+			assertNull(manager.getById(pluginId))
+			assertNull(search(original))
+			manager.install(pluginId, code(pluginId, "reinstalled", "New metadata"))
+			assertEquals("New metadata", manager.getById(pluginId)?.displayName)
+			assertEquals("$query reinstalled 1", search(original))
+		} finally {
+			withContext(Dispatchers.Main) { settings.lnHiddenPlugins = previousHidden }
+			manager.uninstall(pluginId)
+			manager.uninstall(otherId)
+		}
+	}
+
+	@Test fun owningNsfwPreferenceAbaRetiresCacheBeforeMainThreadListener(): Unit = runBlocking {
+		val fixture = remote(820_081L, "Policy")
+		val value = SearchResults(MangaListFilter(query = query), SortOrder.RELEVANCE, listOf(fixture))
+		withContext(Dispatchers.Main) {
+			settings.isNsfwContentDisabled = false
+			val before = searchCache.capturePolicy()
+			assertTrue(searchCache.putIfCurrent(fixture.source, query, SearchKind.SIMPLE, before, 0L, value) { true })
+			// Main cannot deliver preference callbacks until this block completes. A background
+			// A-B-A must nevertheless retire the captured policy before an old producer can write.
+			val failure = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
+			val writer = Thread {
+				try {
+					settings.isNsfwContentDisabled = true
+					settings.isNsfwContentDisabled = false
+				} catch (error: Throwable) {
+					failure.set(error)
+				}
+			}
+			writer.start()
+			writer.join(5_000)
+			assertFalse("Preference writer blocked", writer.isAlive)
+			assertNull(failure.get())
+			assertFalse(settings.isNsfwContentDisabled)
+			assertFalse(searchCache.isCurrent(before))
+			assertFalse(searchCache.putIfCurrent(fixture.source, query, SearchKind.SIMPLE, before, 0L, value) { true })
+			assertNull(searchCache.get(fixture.source, query, SearchKind.SIMPLE, searchCache.capturePolicy(), 0L))
+		}
+	}
+
+	@Test fun allSourcesIgnoresLegacyLanguagePreferenceAndRendersTitleResults(): Unit = runBlocking {
+		val manager = lnManager.get()
+		val englishId = query + "english"
+		val japaneseId = query + "japanese"
+		val previousPinned = settings.isSearchPinnedOnly
+		val previousHasResults = searchPrefs.globalHasResultsOnly
+		val previousHideLibrary = searchPrefs.globalHideLibrary
+		val previousLanguages = searchPrefs.preferredLanguages
+		val previousAlternativeMode = searchPrefs.alternativeMode
+		val globalPrefs = context.getSharedPreferences("noirero_search_preferences", android.content.Context.MODE_PRIVATE)
+		val previousGlobalMode = globalPrefs.getString("global_mode", null)
+		try {
+			for ((id, language) in listOf(englishId to "en", japaneseId to "ja")) {
+				manager.install(id, """
+					exports.default = {
+						id: "$id", name: "$id", site: "https://example.invalid", lang: "$language", version: "1",
+						searchNovels: async function(q, page) {
+							return [{name: q, path: "/match", cover: ""},
+								{name: "XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX", path: "/unrelated", cover: ""}];
+						}
+					};
+				""".trimIndent())
+			}
+			settings.isSearchLocalOnly = false
+			settings.isSearchPinnedOnly = false
+			searchPrefs.globalHasResultsOnly = true
+			searchPrefs.globalHideLibrary = false
+			searchPrefs.preferredLanguages = setOf("en")
+			searchPrefs.alternativeMode = SearchSourceMode.PREFERRED_LANGUAGES
+			// Simulate an actual persisted legacy mode, rather than using the normalized setter.
+			globalPrefs.edit(commit = true) { putString("global_mode", SearchSourceMode.PREFERRED_LANGUAGES.name) }
+			assertEquals(SearchSourceMode.ALL_SOURCES, searchPrefs.globalMode)
+			val intent = Intent(context, SearchActivity::class.java)
+				.putExtra(AppRouter.KEY_QUERY, query)
+				.putExtra(AppRouter.KEY_KIND, SearchKind.TITLE)
+				.putExtra(AppRouter.KEY_CATALOG_NOVEL_SCOPE, true)
+			val expected = setOf("LN_$englishId", "LN_$japaneseId")
+			ActivityScenario.launch<SearchActivity>(intent).use { scenario ->
+				withTimeout(20_000) {
+					var shown = false
+					while (!shown) {
+						scenario.onActivity { activity ->
+							val vm = ViewModelProvider(activity)[SearchViewModel::class.java]
+							assertEquals(SearchSourceMode.ALL_SOURCES, vm.sourceMode.value)
+							val recycler = activity.findViewById<RecyclerView>(R.id.recyclerView)
+							val groups = (recycler.adapter as SearchAdapter).items.filterIsInstance<SearchResultsListModel>()
+								.filter { it.source.name in expected && !it.isLoading }
+							if (groups.mapTo(HashSet()) { it.source.name } == expected) {
+								assertTrue("Results must be visible", recycler.isShown)
+								assertTrue("Title search must retain both exact matches and exclude unrelated titles",
+									groups.all { it.list.map { row -> row.manga.title } == listOf(query) })
+								shown = true
+							}
+						}
+						if (!shown) delay(20)
+					}
+				}
+			}
+			searchPrefs.resetGlobal()
+			assertEquals(setOf("en"), searchPrefs.preferredLanguages)
+			assertEquals(SearchSourceMode.PREFERRED_LANGUAGES, searchPrefs.alternativeMode)
+		} finally {
+			settings.isSearchLocalOnly = true
+			settings.isSearchPinnedOnly = previousPinned
+			searchPrefs.globalHasResultsOnly = previousHasResults
+			searchPrefs.globalHideLibrary = previousHideLibrary
+			searchPrefs.preferredLanguages = previousLanguages
+			searchPrefs.alternativeMode = previousAlternativeMode
+			globalPrefs.edit(commit = true) { putString("global_mode", previousGlobalMode) }
+			for (id in listOf(englishId, japaneseId)) if (manager.isInstalled(id)) manager.uninstall(id)
+		}
+	}
+
+	@Test fun completedEmptyAndFailureSurviveTabRevisitWithoutAnotherProviderRequest(): Unit = runBlocking {
+		val manager = lnManager.get()
+		val pluginId = query + "empty"
+		val siblingId = query + "sibling"
+		val failedId = query + "failed"
+		val previousMode = searchPrefs.globalMode
+		val previousPinnedOnly = settings.isSearchPinnedOnly
+		val previousHasResults = searchPrefs.globalHasResultsOnly
+		val previousHideLibrary = searchPrefs.globalHideLibrary
+		val previousScope = settings.isGlobalSearchNovelScope
+		var vm: SearchViewModel? = null
+		var restorePrevious: org.koitharu.kotatsu.core.ui.util.ReversibleHandle? = null
+		var restoreFixture: org.koitharu.kotatsu.core.ui.util.ReversibleHandle? = null
+		try {
+			manager.install(pluginId, """
+				let calls = 0;
+				exports.default = {
+					id: "$pluginId", name: "$pluginId", site: "https://example.invalid", lang: "en", version: "1",
+					searchNovels: async function(query, page) {
+						if (query.endsWith("probe")) return [{name: "calls " + calls, path: "/probe", cover: ""}];
+						calls++;
+						return calls == 1 ? [] : [{name: query + " unexpected retry", path: "/retry", cover: ""}];
+					}
+				};
+			""".trimIndent())
+			manager.install(failedId, """
+				let calls = 0;
+				exports.default = {
+					id: "$failedId", name: "$failedId", site: "https://example.invalid", lang: "en", version: "1",
+					searchNovels: async function(query, page) {
+						if (query.endsWith("probe")) return [{name: "calls " + calls, path: "/probe", cover: ""}];
+						calls++;
+						if (calls == 1) throw Error("p2 synthetic terminal failure");
+						return [{name: query + " retry succeeded", path: "/retry", cover: ""}];
+					}
+				};
+			""".trimIndent())
+			val source = requireNotNull(manager.getById(pluginId))
+			val failedSource = requireNotNull(manager.getById(failedId))
+			val fixtureSources = setOf(source.name, failedSource.name)
+			sources.ensureExternalSourcesReady()
+			restorePrevious = sources.setIsPinned(sources.getPinnedSources(), false)
+			restoreFixture = sources.setIsPinned(listOf(source, failedSource), true)
+			settings.isSearchLocalOnly = false
+			settings.isSearchPinnedOnly = true
+			searchPrefs.globalMode = SearchSourceMode.PINNED_ONLY
+			searchPrefs.globalHasResultsOnly = false
+			val active = newSearchViewModel(novelScope = true)
+			vm = active
+			suspend fun completed(after: Long? = null) = withTimeout(20_000) {
+				active.renderSnapshots.first { snapshot ->
+					(after == null || snapshot.epoch != after) &&
+						active.isRenderEpochCurrent(snapshot.epoch) &&
+						snapshot.items.filterIsInstance<SearchResultsListModel>().filter { !it.isLoading && it.source.name in fixtureSources }
+							.mapTo(HashSet()) { it.source.name } == fixtureSources
+				}
+			}
+			fun assertRetainedFailure(snapshot: SearchViewModel.RenderSnapshot) {
+				val failed = snapshot.items.filterIsInstance<SearchResultsListModel>().single { it.source.name == failedSource.name }
+				assertTrue(failed.list.isEmpty())
+				assertTrue("Expected actual synthetic parser failure", failed.error?.message?.contains("p2 synthetic terminal failure") == true)
+			}
+			val first = completed()
+			assertRetainedFailure(first)
+			assertTrue(first.items.filterIsInstance<SearchResultsListModel>().single { it.source.name == source.name }.list.isEmpty())
+			val ticket = requireNotNull(manager.captureSearchSource(pluginId))
+			val revision = manager.captureSearchRevision()
+			manager.install(siblingId, """
+				exports.default = {id: "$siblingId", name: "$siblingId", site: "https://example.invalid", lang: "en", version: "1",
+					searchNovels: async function(query, page) { return []; }};
+			""".trimIndent())
+			assertTrue(manager.captureSearchRevision() > revision)
+			assertTrue(manager.isSearchSourceCurrent(ticket))
+			val siblingInstalled = completed().also { assertEquals(first.epoch, it.epoch) }
+			assertTrue(siblingInstalled.items.filterIsInstance<SearchResultsListModel>().single { it.source.name == source.name }.list.isEmpty())
+			assertRetainedFailure(siblingInstalled)
+			manager.uninstall(siblingId)
+			assertTrue(manager.isSearchSourceCurrent(ticket))
+			val siblingRemoved = completed().also { assertEquals(first.epoch, it.epoch) }
+			assertTrue(siblingRemoved.items.filterIsInstance<SearchResultsListModel>().single { it.source.name == source.name }.list.isEmpty())
+			assertRetainedFailure(siblingRemoved)
+			withContext(Dispatchers.Main) { active.setNovelScope(false) }
+			val manga = withTimeout(20_000) {
+				active.renderSnapshots.first { snapshot ->
+					snapshot.epoch != siblingRemoved.epoch && active.isRenderEpochCurrent(snapshot.epoch) &&
+						snapshot.items.filterIsInstance<SearchResultsListModel>().none { it.source.name in fixtureSources }
+				}
+			}
+			withContext(Dispatchers.Main) { active.setNovelScope(true) }
+			val resumed = completed(manga.epoch)
+			assertTrue(resumed.items.filterIsInstance<SearchResultsListModel>().single { it.source.name == source.name }.list.isEmpty())
+			assertRetainedFailure(resumed)
+			withContext(Dispatchers.Main) { active.setHideLibrary(!previousHideLibrary) }
+			val filtered = completed(resumed.epoch)
+			assertTrue(filtered.items.filterIsInstance<SearchResultsListModel>().single { it.source.name == source.name }.list.isEmpty())
+			assertRetainedFailure(filtered)
+			withContext(Dispatchers.Main) { active.setLocalOnly(true) }
+			val localSnapshot = withTimeout(20_000) {
+				active.renderSnapshots.first { snapshot ->
+					snapshot.epoch != filtered.epoch && active.isRenderEpochCurrent(snapshot.epoch) &&
+						snapshot.items.filterIsInstance<SearchResultsListModel>().none { it.source.name in fixtureSources }
+				}
+			}
+			withContext(Dispatchers.Main) { active.setLocalOnly(false) }
+			val remoteAgain = completed(localSnapshot.epoch)
+			assertTrue(remoteAgain.items.filterIsInstance<SearchResultsListModel>().single { it.source.name == source.name }.list.isEmpty())
+			assertRetainedFailure(remoteAgain)
+			val probe = helper.create(source)(query + "probe", SearchKind.SIMPLE)
+			assertEquals("calls 1", probe?.manga?.single()?.title)
+			assertEquals("calls 1", helper.create(failedSource)(query + "probe", SearchKind.SIMPLE)?.manga?.single()?.title)
+			// Explicit Retry remains distinct from filter changes and may execute a completed empty source.
+			withContext(Dispatchers.Main) { active.retry() }
+			val retried = completed(remoteAgain.epoch)
+			assertTrue(retried.items.filterIsInstance<SearchResultsListModel>().single { it.source.name == source.name }.list.isNotEmpty())
+			assertEquals("calls 2", helper.create(source)(query + "retryprobe", SearchKind.SIMPLE)?.manga?.single()?.title)
+			val recovered = retried.items.filterIsInstance<SearchResultsListModel>().single { it.source.name == failedSource.name }
+			assertNull(recovered.error)
+			assertTrue(recovered.list.isNotEmpty())
+			assertEquals("calls 2", helper.create(failedSource)(query + "retryprobe", SearchKind.SIMPLE)?.manga?.single()?.title)
+		} finally {
+			withContext(Dispatchers.Main) { vm?.setSearchActive(false) }
+			vm?.viewModelScope?.coroutineContext?.get(Job)?.cancelAndJoin()
+			settings.isSearchLocalOnly = true
+			settings.isSearchPinnedOnly = previousPinnedOnly
+			searchPrefs.globalMode = previousMode
+			searchPrefs.globalHasResultsOnly = previousHasResults
+			searchPrefs.globalHideLibrary = previousHideLibrary
+			settings.isGlobalSearchNovelScope = previousScope
+			restoreFixture?.reverse()
+			restorePrevious?.reverse()
+			if (manager.isInstalled(siblingId)) manager.uninstall(siblingId)
+			if (manager.isInstalled(failedId)) manager.uninstall(failedId)
+			manager.uninstall(pluginId)
+		}
+	}
+
+	@Test fun switchingDuringDrainKeepsTabsResponsiveAndResumesOnlyUnfinishedSources(): Unit = runBlocking {
+		val manager = lnManager.get()
+		val fastId = query + "fast"
+		val slowId = query + "slow"
+		val emptyId = query + "emptydrain"
+		val previousMode = searchPrefs.globalMode
+		val previousPinnedOnly = settings.isSearchPinnedOnly
+		val previousHasResults = searchPrefs.globalHasResultsOnly
+		val previousScope = settings.isGlobalSearchNovelScope
+		val owner = SearchExecutionOwner.globalSearch
+		val entered = CompletableDeferred<Unit>()
+		val release = CompletableDeferred<Unit>()
+		var barrier: Job? = null
+		var restorePrevious: org.koitharu.kotatsu.core.ui.util.ReversibleHandle? = null
+		var restoreFixture: org.koitharu.kotatsu.core.ui.util.ReversibleHandle? = null
+		fun plugin(id: String, slow: Boolean, empty: Boolean = false) = """
+			let calls = 0;
+			const id = "$id";
+			const gates = [];
+			exports.default = {
+				id: "$id", name: "$id", site: "https://example.invalid", lang: "en", version: "1",
+				searchNovels: async function(q, page) {
+					if (q === "ugs-probe") return calls;
+					if (q === "ugs-release") {
+						while (gates.length) gates.pop()();
+						return calls;
+					}
+					calls++;
+					${if (slow) "await new Promise(resolve => gates.push(resolve));" else ""}
+					return ${if (empty) "[]" else """[{name: q + " " + id, path: "/result", cover: ""}]"""};
+				}
+			};
+		""".trimIndent()
+		suspend fun calls(id: String): Int =
+			(jsHost.call(id, "searchNovels", listOf("ugs-probe", 1)) as Number).toInt()
+		suspend fun awaitCalls(id: String, expected: Int) = withTimeout(20_000) {
+			while (calls(id) < expected) delay(20)
+		}
+		try {
+			manager.install(fastId, plugin(fastId, false))
+			manager.install(slowId, plugin(slowId, true))
+			manager.install(emptyId, plugin(emptyId, false, true))
+			val fast = requireNotNull(manager.getById(fastId))
+			val slow = requireNotNull(manager.getById(slowId))
+			val empty = requireNotNull(manager.getById(emptyId))
+			sources.ensureExternalSourcesReady()
+			restorePrevious = sources.setIsPinned(sources.getPinnedSources(), false)
+			restoreFixture = sources.setIsPinned(listOf(fast, slow, empty), true)
+			settings.isSearchLocalOnly = false
+			settings.isSearchPinnedOnly = true
+			searchPrefs.globalMode = SearchSourceMode.PINNED_ONLY
+			searchPrefs.globalHasResultsOnly = false
+			val intent = Intent(context, SearchActivity::class.java)
+				.putExtra(AppRouter.KEY_QUERY, query)
+				.putExtra(AppRouter.KEY_KIND, SearchKind.SIMPLE)
+				.putExtra(AppRouter.KEY_CATALOG_NOVEL_SCOPE, true)
+			ActivityScenario.launch<SearchActivity>(intent).use { scenario ->
+				lateinit var vm: SearchViewModel
+				lateinit var original: SearchActivity
+				scenario.onActivity {
+					original = it
+					vm = ViewModelProvider(it)[SearchViewModel::class.java]
+				}
+				suspend fun awaitRetained(after: Long? = null) = withTimeout(20_000) {
+					vm.renderSnapshots.first { snapshot ->
+						(after == null || snapshot.epoch != after) &&
+							vm.isRenderEpochCurrent(snapshot.epoch) &&
+							snapshot.progress == GlobalSearchProgress(2, 3) &&
+							snapshot.items.filterIsInstance<SearchResultsListModel>().any {
+								it.source.name == fast.name && it.list.isNotEmpty() && !it.isLoading
+							}
+					}
+				}
+				try {
+					val initial = awaitRetained()
+					awaitCalls(slowId, 1)
+					assertEquals(1, calls(fastId))
+					assertEquals(1, calls(emptyId))
+					// Covering Search must not reset the valid partial session or its requests.
+					scenario.moveToState(Lifecycle.State.CREATED)
+					assertTrue("Covered session must retain its valid frame", vm.isRenderEpochCurrent(initial.epoch))
+					scenario.moveToState(Lifecycle.State.RESUMED)
+					assertTrue("Returning must preserve the current session", vm.isRenderEpochCurrent(initial.epoch))
+					assertEquals(GlobalSearchProgress(2, 3), vm.renderSnapshots.value.progress)
+					assertEquals(1, calls(fastId))
+					assertEquals(1, calls(emptyId))
+					assertEquals(1, calls(slowId))
+					// A superseding owner, unlike a covered Activity, must retire the old request.
+					scenario.moveToState(Lifecycle.State.STARTED)
+					val token = owner.begin {}
+					jsHost.call(slowId, "searchNovels", listOf("ugs-release", 1))
+					val blocked = launch(Dispatchers.Default, start = CoroutineStart.LAZY) {
+						owner.run(token) {
+							withContext(NonCancellable) {
+								entered.complete(Unit)
+								release.await()
+							}
+						}
+					}
+					barrier = blocked
+					owner.attach(token, blocked)
+					blocked.start()
+					withTimeout(20_000) { entered.await() }
+					scenario.moveToState(Lifecycle.State.RESUMED)
+					awaitRetained(initial.epoch)
+					scenario.onActivity { activity ->
+						assertSame(original, activity)
+						val manga = activity.findViewById<View>(R.id.button_search_manga)
+						val novel = activity.findViewById<View>(R.id.button_search_novel)
+						manga.performClick()
+						assertFalse(vm.isNovelScope)
+						assertTrue(manga.isEnabled && novel.isEnabled)
+						novel.performClick()
+						assertTrue(vm.isNovelScope)
+						assertTrue(manga.isEnabled && novel.isEnabled)
+					}
+					val restored = awaitRetained(initial.epoch)
+					assertFalse("Predecessor must still hold the barrier", blocked.isCompleted)
+					assertEquals(1, calls(fastId))
+					assertEquals(1, calls(emptyId))
+					assertEquals("No new remote request before drain", 1, calls(slowId))
+					// Check actual rendered visibility rather than only the view model.
+					withTimeout(20_000) {
+						var shown = false
+						while (!shown) {
+							scenario.onActivity { activity ->
+								val recycler = activity.findViewById<RecyclerView>(R.id.recyclerView)
+								val adapter = recycler.adapter as SearchAdapter
+								shown = recycler.isShown && adapter.items.any {
+									it is SearchResultsListModel && it.source.name == fast.name && it.list.isNotEmpty()
+								}
+							}
+							if (!shown) delay(20)
+						}
+					}
+					assertTrue(vm.isRenderEpochCurrent(restored.epoch))
+					release.complete(Unit)
+					withTimeout(20_000) { blocked.join() }
+					awaitCalls(slowId, 2)
+					jsHost.call(slowId, "searchNovels", listOf("ugs-release", 1))
+					withTimeout(20_000) {
+						vm.renderSnapshots.first {
+							vm.isRenderEpochCurrent(it.epoch) && it.progress == GlobalSearchProgress(3, 3) && !it.loading
+						}
+					}
+					assertEquals(1, calls(fastId))
+					assertEquals(1, calls(emptyId))
+					assertEquals(2, calls(slowId))
+				} finally {
+					release.complete(Unit)
+					barrier?.cancelAndJoin()
+					jsHost.call(slowId, "searchNovels", listOf("ugs-release", 1))
+				}
+			}
+		} finally {
+			release.complete(Unit)
+			barrier?.cancelAndJoin()
+			settings.isSearchLocalOnly = true
+			settings.isSearchPinnedOnly = previousPinnedOnly
+			settings.isGlobalSearchNovelScope = previousScope
+			searchPrefs.globalMode = previousMode
+			searchPrefs.globalHasResultsOnly = previousHasResults
+			restoreFixture?.reverse()
+			restorePrevious?.reverse()
+			for (id in listOf(fastId, slowId, emptyId)) if (manager.isInstalled(id)) manager.uninstall(id)
+		}
+	}
+
+	@Test fun coveredSearchRejectsObsoletePrivateVisibilityOnReturn(): Unit = runBlocking {
+		val normal = remote(820_093L, "Covered normal")
+		val private = remote(820_094L, "Covered private")
+		favourite(normal, FavouriteSpace.NORMAL)
+		favourite(private, FavouriteSpace.PRIVATE)
+		val allowed = download(normal, FavouriteSpace.NORMAL)
+		val restricted = download(private, FavouriteSpace.PRIVATE)
+		val both = setOf(allowed.manga.id, restricted.manga.id)
+		PrivateFavouritesIsolation.setDisabled(db, true)
+		val intent = Intent(context, SearchActivity::class.java)
+			.putExtra(AppRouter.KEY_QUERY, query)
+			.putExtra(AppRouter.KEY_KIND, SearchKind.SIMPLE)
+			.putExtra(AppRouter.KEY_CATALOG_NOVEL_SCOPE, false)
+		ActivityScenario.launch<SearchActivity>(intent).use { scenario ->
+			lateinit var vm: SearchViewModel
+			scenario.onActivity { vm = ViewModelProvider(it)[SearchViewModel::class.java] }
+			val initial = withTimeout(20_000) {
+				vm.renderSnapshots.first { snapshot ->
+					!snapshot.loading && vm.isRenderEpochCurrent(snapshot.epoch) &&
+						snapshot.items.filterIsInstance<SearchResultsListModel>().any { group ->
+							group.source == LocalMangaSource && group.list.map { it.id }.containsAll(both)
+						}
+				}
+			}
+			val oldRows = initial.items.filterIsInstance<SearchResultsListModel>()
+				.single { it.source == LocalMangaSource }.list.filter { it.id in both }
+			scenario.moveToState(Lifecycle.State.CREATED)
+			assertTrue(vm.isRenderEpochCurrent(initial.epoch))
+			PrivateFavouritesIsolation.setDisabled(db, false)
+			assertTrue("Isolation changes must not restart the entire query", vm.isRenderEpochCurrent(initial.epoch))
+			assertTrue(vm.authorizeActionItems(oldRows).isEmpty())
+			scenario.moveToState(Lifecycle.State.RESUMED)
+			val fresh = withTimeout(20_000) {
+				vm.renderSnapshots.first { snapshot ->
+					!snapshot.loading && snapshot.epoch == initial.epoch && vm.isRenderEpochCurrent(snapshot.epoch) &&
+						snapshot.items.filterIsInstance<SearchResultsListModel>().any { group ->
+							group.source == LocalMangaSource && group.list.map { it.id }.toSet() == setOf(allowed.manga.id)
+						}
+				}
+			}
+			val rows = fresh.items.filterIsInstance<SearchResultsListModel>().single { it.source == LocalMangaSource }.list
+			assertEquals(setOf(allowed.manga.id), vm.authorizeActionItems(rows).map { it.id }.toSet())
+			assertTrue(vm.authorizeActionItems(oldRows).isEmpty())
+			withTimeout(20_000) {
+				var rendered = false
+				while (!rendered) {
+					scenario.onActivity { activity ->
+						val recycler = activity.findViewById<RecyclerView>(R.id.recyclerView)
+						val groups = (recycler.adapter as SearchAdapter).items.filterIsInstance<SearchResultsListModel>()
+							.filter { it.source == LocalMangaSource }
+						if (recycler.isShown) {
+							assertFalse("Protected row must not be rendered after return",
+								groups.any { group -> group.list.any { it.id == restricted.manga.id } })
+							rendered = groups.any { group -> group.list.any { it.id == allowed.manga.id } }
+						}
+					}
+					if (!rendered) delay(20)
+				}
+			}
+		}
+	}
+
+	@Test fun unchangedDownloadOwnershipDoesNotRetireSearchVisibility(): Unit = runBlocking {
+		val manga = remote(820_091L, "Stable ownership")
+		favourite(manga, FavouriteSpace.NORMAL)
+		val copy = download(manga, FavouriteSpace.NORMAL)
+		val dao = db.getFavouriteDownloadIndexDao()
+		assertEquals(copy.file.canonicalPath, dao.findEntry(FavouriteSpace.NORMAL.dbValue, copy.manga.id)?.path)
+		val before = PrivateFavouritesIsolation.searchRevision.value
+		ownership.emit(copy)
+		assertEquals("Unchanged ownership must not retire Search visibility",
+			before, PrivateFavouritesIsolation.searchRevision.value)
+		ownership.removePath(copy.file)
+		val removed = PrivateFavouritesIsolation.searchRevision.value
+		assertNull(dao.findEntry(FavouriteSpace.NORMAL.dbValue, copy.manga.id))
+		ownership.emit(copy)
+		assertTrue("An actual ownership write must advance the revision",
+			PrivateFavouritesIsolation.searchRevision.value.generation > removed.generation)
+		assertEquals(copy.file.canonicalPath, dao.findEntry(FavouriteSpace.NORMAL.dbValue, copy.manga.id)?.path)
+	}
+
+	@Test fun ordinaryDetailsRoundTripRetainsCurrentSearchFrame(): Unit = runBlocking {
+		val manga = remote(820_092L, "Details return control")
+		favourite(manga, FavouriteSpace.NORMAL)
+		val allowed = download(manga, FavouriteSpace.NORMAL)
+		val intent = Intent(context, SearchActivity::class.java)
+			.putExtra(AppRouter.KEY_QUERY, query)
+			.putExtra(AppRouter.KEY_KIND, SearchKind.SIMPLE)
+			.putExtra(AppRouter.KEY_CATALOG_NOVEL_SCOPE, false)
+		val instrumentation = InstrumentationRegistry.getInstrumentation()
+		val monitor = instrumentation.addMonitor(DetailsExpressiveActivity::class.java.name, null, false)
+		var details: DetailsExpressiveActivity? = null
+		try {
+			ActivityScenario.launch<SearchActivity>(intent).use { scenario ->
+				lateinit var search: SearchActivity
+				lateinit var vm: SearchViewModel
+				lateinit var recycler: RecyclerView
+				lateinit var adapter: SearchAdapter
+				scenario.onActivity {
+					search = it
+					vm = ViewModelProvider(it)[SearchViewModel::class.java]
+					recycler = it.findViewById(R.id.recyclerView)
+					adapter = recycler.adapter as SearchAdapter
+				}
+				data class BoundRow(val epoch: Long, val model: MangaListModel, val view: View)
+				fun currentRow(): BoundRow? {
+					val snapshot = vm.renderSnapshots.value
+					if (snapshot.loading || !vm.isRenderEpochCurrent(snapshot.epoch) ||
+						!recycler.isShown || recycler.hasPendingAdapterUpdates()) return null
+					val position = adapter.items.indexOfFirst {
+						it is SearchResultsListModel && it.source == LocalMangaSource &&
+							it.list.any { row -> row.id == allowed.manga.id }
+					}
+					val group = adapter.items.getOrNull(position) as? SearchResultsListModel ?: return null
+					val holder = recycler.findViewHolderForAdapterPosition(position)
+					if (holder == null) {
+						recycler.scrollToPosition(position)
+						return null
+					}
+					val groupHolder = holder as? AdapterDelegateViewBindingViewHolder<*, *> ?: return null
+					if (groupHolder.item !== group || !holder.itemView.isShown) return null
+					val nested = holder.itemView.findViewById<RecyclerView>(R.id.recyclerView)
+					if (nested.hasPendingAdapterUpdates()) return null
+					val cardPosition = group.list.indexOfFirst { it.id == allowed.manga.id }
+					val card = nested.findViewHolderForAdapterPosition(cardPosition) as? AdapterDelegateViewBindingViewHolder<*, *> ?: return null
+					val model = group.list[cardPosition]
+					return if (card.item === model && card.itemView.isShown) BoundRow(snapshot.epoch, model, card.itemView) else null
+				}
+				suspend fun awaitRow(): BoundRow = withTimeout(20_000) {
+					var row: BoundRow? = null
+					while (row == null) {
+						row = withContext(Dispatchers.Main) { currentRow() }
+						if (row == null) delay(20)
+					}
+					checkNotNull(row)
+				}
+				val initial = awaitRow()
+				val revision = PrivateFavouritesIsolation.searchRevision.value
+				val policy = searchCache.capturePolicy()
+				var returning = false
+				var returnFrames = 0
+				var blankFrames = 0
+				var changedFrames = 0
+				val returnDraw = CompletableDeferred<Unit>()
+				val observer = ViewTreeObserver.OnDrawListener {
+					if (returning && search.viewBinding.root.isShown && recycler.windowVisibility == View.VISIBLE) {
+						returnFrames++
+						if (PrivateFavouritesIsolation.searchRevision.value != revision || !searchCache.isCurrent(policy)) {
+							changedFrames++
+						} else if (!recycler.isShown || !vm.isRenderEpochCurrent(initial.epoch) ||
+							adapter.items.filterIsInstance<SearchResultsListModel>().none { group -> group.list.any { it === initial.model } }) {
+							blankFrames++
+						}
+						returnDraw.complete(Unit)
+					}
+				}
+				try {
+					withContext(Dispatchers.Main) {
+						search.viewBinding.root.viewTreeObserver.addOnDrawListener(observer)
+						assertSame(initial.model, checkNotNull(currentRow()).model)
+						assertTrue("Bound Local card must open Details", initial.view.performClick())
+					}
+					val opened = instrumentation.waitForMonitorWithTimeout(monitor, 20_000) as? DetailsExpressiveActivity
+						?: error("The Search card did not open Details")
+					details = opened
+					withTimeout(20_000) {
+						while (!withContext(Dispatchers.Main) {
+							opened.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && opened.hasWindowFocus()
+						}) delay(20)
+					}
+					assertTrue("Ordinary Details must not retire a valid result frame", vm.isRenderEpochCurrent(initial.epoch))
+					withContext(Dispatchers.Main) {
+						returning = true
+						opened.onBackPressedDispatcher.onBackPressed()
+					}
+					withTimeout(20_000) { returnDraw.await() }
+					val restored = awaitRow()
+					withContext(Dispatchers.Main) {
+						returning = false
+						val evidence = "returnFrames=$returnFrames blankFrames=$blankFrames changedFrames=$changedFrames"
+						Log.i("UnifiedSearchSession", evidence)
+						assertTrue("No return frame was observed: $evidence", returnFrames > 0)
+						assertEquals("Controlled fixture changed visibility dependencies: $evidence", 0, changedFrames)
+						assertEquals("Valid results must not disappear on Details return: $evidence", 0, blankFrames)
+						assertEquals(initial.epoch, restored.epoch)
+						assertSame(initial.model, restored.model)
+					}
+				} finally {
+					withContext(NonCancellable + Dispatchers.Main) {
+						returning = false
+						search.viewBinding.root.viewTreeObserver.takeIf { it.isAlive }?.removeOnDrawListener(observer)
+						details?.takeUnless { it.isFinishing || it.isDestroyed }?.finish()
+					}
+				}
+			}
+		} finally {
+			instrumentation.removeMonitor(monitor)
+		}
+	}
+
+	private suspend fun searchLocalIds(normalControl: Long): Set<Long> {
+		val vm = newSearchViewModel()
+		return try {
+			// A missing allowed control is a fixture/harness failure, not a successful privacy test.
+			val models = withTimeout(20_000) {
+				vm.list.first { items ->
+					items.filterIsInstance<SearchResultsListModel>().any { group ->
+						group.source == LocalMangaSource && group.list.any { it.id == normalControl }
+					}
+				}
+			}
+			models.filterIsInstance<SearchResultsListModel>()
+				.filter { it.source == LocalMangaSource }
+				.flatMap { it.list }.mapTo(HashSet()) { it.id }
+		} finally {
+			vm.viewModelScope.coroutineContext[Job]?.cancelAndJoin()
+		}
+	}
+
+	private suspend fun newSearchViewModel(novelScope: Boolean = false): SearchViewModel = withContext(Dispatchers.Main) {
+		SearchViewModel(
+			SavedStateHandle(mapOf(
+				AppRouter.KEY_QUERY to query,
+				AppRouter.KEY_KIND to SearchKind.SIMPLE,
+				AppRouter.KEY_CATALOG_NOVEL_SCOPE to novelScope,
+			)),
+			mapper, helper, sources, history, favourites, settings, searchPrefs, searchCache,
+		).also { it.setSearchActive(true) }
+	}
+
+	private suspend fun favourite(manga: Manga, space: FavouriteSpace) {
+		data.storeManga(manga, replaceExisting = true)
+		val category = favourites.createCategory("UGS fixture ${manga.id}", ListSortOrder.NEWEST, false, false, true, space)
+		favourites.updateCategoryMemberships(listOf(manga), mapOf(category.id to true), space)
+	}
+
+	private fun remote(id: Long, suffix: String): Manga {
+		ids += id
+		val source = MissingMangaSource("P2_FIXTURE")
+		return SampleData.manga.copy(
+			id = id, title = "$query $suffix", altTitles = emptySet(), source = source,
+			url = "/p2/$id", contentRating = null, tags = emptySet(), coverUrl = null, largeCoverUrl = null,
+			chapters = listOf(SampleData.chapter.copy(
+				id = id * 10, title = "Chapter 1", number = 1f, scanlator = null, source = source,
+			)),
+		)
+	}
+
+	private suspend fun download(remote: Manga, space: FavouriteSpace): LocalManga {
+		val destination = if (space == FavouriteSpace.NORMAL) normalRoot else privateRoot
+		val image = File(root, "fixture.png")
+		val bitmap = Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888)
+		try { image.outputStream().use { assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) } }
+		finally { bitmap.recycle() }
+		val chapter = remote.chapters.orEmpty().single()
+		val output = LocalMangaOutput.getOrCreate(destination, remote, DownloadFormat.MULTIPLE_CBZ)
+		try {
+			output.addPage(IndexedValue(0, chapter), image, 0, MimeType("image/png"))
+			assertTrue(output.flushChapter(chapter))
+			output.finish()
+		} finally { output.close() }
+		val copy = LocalMangaParser(output.rootFile).getManga(withDetails = true)
+		ids += copy.manga.id
+		assertTrue(copy.file.exists())
+		index.put(copy)
+		ownership.emit(copy)
+		db.getFavouriteDownloadIndexDao().upsert(listOf(
+			FavouriteDownloadIndexEntity(remote.id, space.dbValue, copy.file.canonicalPath),
+		))
+		local.rememberDownloadedIdentity(remote, copy)
+		assertEquals(copy.file.canonicalPath, db.getFavouriteDownloadIndexDao().findEntry(space.dbValue, remote.id)?.path)
+		assertTrue(index.getAll().any { it.manga.id == copy.manga.id && it.file.canonicalFile == copy.file.canonicalFile })
+		return copy
+	}
+}
+

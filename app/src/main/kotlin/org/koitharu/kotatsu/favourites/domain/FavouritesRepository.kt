@@ -41,6 +41,7 @@ import org.koitharu.kotatsu.favourites.data.toFavouriteCategory
 import org.koitharu.kotatsu.favourites.data.toMangaList
 import org.koitharu.kotatsu.favourites.data.toPrivateMangaList
 import org.koitharu.kotatsu.favourites.domain.model.Cover
+import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
 import org.koitharu.kotatsu.list.domain.ListFilterOption
 import org.koitharu.kotatsu.list.domain.ListSortOrder
 import org.koitharu.kotatsu.parsers.model.Manga
@@ -338,11 +339,12 @@ class FavouritesRepository @Inject constructor(
 	}
 
 	/** The caller must explicitly choose destructive=true after the second confirmation. */
-	suspend fun deleteSet(id: Long, space: FavouriteSpace, moveTo: Long? = null, destructive: Boolean = false) = db.withTransaction {
+	suspend fun deleteSet(id: Long, space: FavouriteSpace, moveTo: Long? = null, destructive: Boolean = false) = PrivateFavouritesIsolation.withConditionalSearchVisibilityTransaction(db) { beginMutation ->
 		val entity = requireSet(id, space)
 		require(getSets(space).size > 1) { "Cannot delete the last Set" }
 		val categories = db.getFavouriteCategorySetsDao().getCategories(id, space.dbValue)
 		if (destructive) {
+			if (categories.isNotEmpty()) beginMutation()
 			removeCategories(categories.map { it.categoryId.toLong() })
 		} else {
 			require(moveTo != null && moveTo != id)
@@ -606,8 +608,9 @@ class FavouritesRepository @Inject constructor(
 			db.getPrivateFavouritesDao().isNewChaptersDownloadEnabled(mangaId)
 
 	/** Recheck the database scope atomically; a stale selection must never act on a hidden Set. */
-	suspend fun removeCategoriesInSet(ids: Collection<Long>, setId: Long, space: FavouriteSpace): List<Long> = db.withTransaction {
+	suspend fun removeCategoriesInSet(ids: Collection<Long>, setId: Long, space: FavouriteSpace): List<Long> = PrivateFavouritesIsolation.withConditionalSearchVisibilityTransaction(db) { beginMutation ->
 		val scoped = db.getFavouriteCategorySetsDao().getCategories(setId, space.dbValue).map { it.categoryId.toLong() }.filter { it in ids }
+		if (scoped.isNotEmpty()) beginMutation()
 		removeCategories(scoped)
 		scoped
 	}
@@ -619,7 +622,8 @@ class FavouritesRepository @Inject constructor(
 	}
 
 	suspend fun removeCategories(ids: Collection<Long>) {
-		db.withTransaction {
+		PrivateFavouritesIsolation.withConditionalSearchVisibilityTransaction(db) { beginMutation ->
+			if (ids.isNotEmpty()) beginMutation()
 			for (id in ids) {
 				val category = db.getFavouriteCategoriesDao().find(id.toInt())
 				if (category.space == FavouriteSpace.PRIVATE.dbValue) {
@@ -663,7 +667,7 @@ class FavouritesRepository @Inject constructor(
 		val mangaById = LinkedHashMap<Long, Manga>(mangas.size)
 		for (manga in mangas) mangaById[manga.id] = manga
 		val mangaIds = mangaById.keys.toList()
-		db.withTransaction {
+		PrivateFavouritesIsolation.withConditionalSearchVisibilityTransaction(db) { beginMutation ->
 			// Fail closed if a caller accidentally mixes Normal/Private category ids.
 			val validChanges = LinkedHashMap<Long, Boolean>()
 			for ((categoryId, checked) in changes) {
@@ -674,9 +678,10 @@ class FavouritesRepository @Inject constructor(
 				}
 				validChanges[categoryId] = checked
 			}
+			if (validChanges.isNotEmpty()) beginMutation()
 			val addedCategoryIds = validChanges.filterValues { it }.keys.toList()
 			val removedCategoryIds = validChanges.filterValues { !it }.keys.toList()
-
+	
 			if (addedCategoryIds.isNotEmpty()) {
 				// Metadata is category-independent. Persist it once per manga rather than once for every
 				// checked category.
@@ -704,7 +709,7 @@ class FavouritesRepository @Inject constructor(
 					db.getFavouritesDao().insert(rows)
 				}
 			}
-
+	
 			if (removedCategoryIds.isNotEmpty()) {
 				if (space == FavouriteSpace.PRIVATE) {
 					db.getPrivateFavouritesDao().delete(mangaIds, removedCategoryIds)
@@ -721,7 +726,7 @@ class FavouritesRepository @Inject constructor(
 		ids: Collection<Long>,
 		space: FavouriteSpace = FavouriteSpace.NORMAL,
 	): ReversibleHandle {
-		db.withTransaction {
+		PrivateFavouritesIsolation.withSearchVisibilityTransaction(db) {
 			for (id in ids) {
 				if (space == FavouriteSpace.PRIVATE) db.getPrivateFavouritesDao().delete(id)
 				else db.getFavouritesDao().delete(id)
@@ -742,7 +747,7 @@ class FavouritesRepository @Inject constructor(
 		db.getFavouriteCategoriesDao().getMostUpdatedCategories(limit).map { it.toFavouriteCategory() }
 
 	private suspend fun recoverToFavourites(ids: Collection<Long>, space: FavouriteSpace) {
-		db.withTransaction {
+		PrivateFavouritesIsolation.withSearchVisibilityTransaction(db) {
 			for (id in ids) {
 				if (space == FavouriteSpace.PRIVATE) db.getPrivateFavouritesDao().recover(id)
 				else db.getFavouritesDao().recover(id)
