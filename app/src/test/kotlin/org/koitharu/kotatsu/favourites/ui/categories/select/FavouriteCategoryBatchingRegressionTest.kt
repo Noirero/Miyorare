@@ -39,14 +39,14 @@ class FavouriteCategoryBatchingRegressionTest {
 			.substringAfter("suspendfunupdateCategoryMemberships(")
 			.substringBefore("suspendfunremoveFromFavourites(")
 
-		assertTrue(block.contains("db.withTransaction{"))
+		assertTrue(block.contains("PrivateFavouritesIsolation.withConditionalSearchVisibilityTransaction(db){"))
 		assertTrue(block.contains("getPrivateFavouritesDao().insert(rows)"))
 		assertTrue(block.contains("getFavouritesDao().insert(rows)"))
 		assertTrue(block.contains("delete(mangaIds,removedCategoryIds)"))
 		assertTrue(block.contains("getChaptersDao().gc(mangaIds)"))
 		assertTrue(
 			"category updates must not reopen a transaction per category",
-			block.split("db.withTransaction{").size - 1 == 1,
+			block.split("withConditionalSearchVisibilityTransaction(db){").size - 1 == 1,
 		)
 	}
 
