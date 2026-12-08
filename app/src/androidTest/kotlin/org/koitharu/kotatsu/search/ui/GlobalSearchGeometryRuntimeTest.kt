@@ -130,6 +130,10 @@ class GlobalSearchGeometryRuntimeTest {
                         }
                         assertTrue("Replacement search did not start", launched.await(10, TimeUnit.SECONDS))
                         val replacement = checkNotNull(captured.get())
+                        assertTrue(
+                            "Changing the result scope must not animate an Activity transition",
+                            (replacement.flags and Intent.FLAG_ACTIVITY_NO_ANIMATION) != 0,
+                        )
                         assertEquals(query, replacement.getStringExtra(AppRouter.KEY_QUERY))
                         @Suppress("DEPRECATION")
                         assertEquals(SearchKind.TITLE, replacement.getSerializableExtra(AppRouter.KEY_KIND))

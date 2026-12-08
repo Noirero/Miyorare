@@ -187,12 +187,20 @@ class AppRouter private constructor(
 
     fun openList(tag: MangaTag) = openList(tag.source, MangaListFilter(tags = setOf(tag)), null)
 
-    fun openSearch(query: String, kind: SearchKind = SearchKind.SIMPLE, novelScope: Boolean? = null) {
+    fun openSearch(
+        query: String,
+        kind: SearchKind = SearchKind.SIMPLE,
+        novelScope: Boolean? = null,
+        noAnimation: Boolean = false,
+    ) {
         startActivity(
             Intent(contextOrNull() ?: return, SearchActivity::class.java)
                 .putExtra(KEY_QUERY, query)
                 .putExtra(KEY_KIND, kind)
-                .apply { novelScope?.let { putExtra(KEY_CATALOG_NOVEL_SCOPE, it) } },
+                .apply {
+                    novelScope?.let { putExtra(KEY_CATALOG_NOVEL_SCOPE, it) }
+                    if (noAnimation) addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION)
+                },
         )
     }
 

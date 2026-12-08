@@ -185,7 +185,11 @@ class SearchActivity :
 			lifecycle.withResumed {
 				if (isFinishing) return@withResumed
 				if (rememberScope) settings.isGlobalSearchNovelScope = novelScope
-				router.openSearch(query, kind, novelScope)
+				// Scope tabs should feel like one page; keep ordinary query/kind navigation unchanged.
+				router.openSearch(
+					query, kind, novelScope,
+					noAnimation = novelScope != viewModel.isNovelScope,
+				)
 				afterLaunch()
 			}
 		}

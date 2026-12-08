@@ -55,7 +55,10 @@ class GlobalSearchScopeTest {
 		val activity = source("search/ui/multi/SearchActivity.kt")
 		assertTrue(activity.contains("if(rememberScope)settings.isGlobalSearchNovelScope=novelScope"))
 		assertTrue(activity.contains("replaceSearch(viewModel.query,viewModel.kind,novelScope,rememberScope=true)"))
-		assertTrue(activity.contains("router.openSearch(query,kind,novelScope)"))
+		assertTrue(activity.contains("router.openSearch(query,kind,novelScope,noAnimation=novelScope!=viewModel.isNovelScope,)"))
+		val router = source("core/nav/AppRouter.kt")
+		assertTrue(router.contains("noAnimation:Boolean=false,"))
+		assertTrue(router.contains("if(noAnimation)addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION)"))
 		assertTrue(!suggestions.contains("funtoggleSearchScope()"))
 		assertTrue(suggestions.contains("contextScope?:lastScope"))
 	}
