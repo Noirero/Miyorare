@@ -93,10 +93,25 @@ class GlobalSearchScopeTest {
 	fun `global results use unified Novel classification including Local`() {
 		val search = source("search/ui/multi/SearchViewModel.kt")
 
-		assertTrue(search.contains(".filter{it.isNovelContentSource==context.novelScope}"))
+		assertTrue(search.contains(".filter{it.isNovelContentSource==novelScope}"))
 		assertTrue(search.contains(".filter{it.isNovelContent==novelScope}"))
 		assertTrue(search.contains("searchLocal(epoch:Long,novelScope:Boolean):SearchResultsListModel?"))
 		assertTrue(search.contains("valscoped=result?.manga?.asSequence()?.filter{it.isNovelContent==novelScope}"))
+	}
+
+	@Test
+	fun `global search has no language filter and starts with a visible result list`() {
+		val activity = source("search/ui/multi/SearchActivity.kt")
+		val search = source("search/ui/multi/SearchViewModel.kt")
+		val layout = resource("layout/activity_search.xml")
+		assertTrue(!layout.contains("chip_language"))
+		assertTrue(!activity.contains("showLanguageDialog"))
+		assertTrue(!search.contains("preferredLanguages"))
+		assertTrue(!search.contains("matchesPreferredLanguage"))
+		assertTrue(activity.contains("listOf(SearchSourceMode.ALL_SOURCES,SearchSourceMode.PINNED_ONLY)"))
+		val recycler = layout.substringAfter("<org.koitharu.kotatsu.core.ui.list.fastscroll.FastScrollRecyclerView").substringBefore("/>")
+		assertTrue(recycler.contains("@id/recyclerView"))
+		assertTrue(!recycler.contains("android:visibility"))
 	}
 
 	@Test

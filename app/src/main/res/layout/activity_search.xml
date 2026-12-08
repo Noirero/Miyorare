@@ -107,14 +107,6 @@
 					android:text="@string/search_mode_all_sources" />
 
 				<com.google.android.material.chip.Chip
-					android:id="@+id/chip_language"
-					android:layout_width="wrap_content"
-					android:layout_height="wrap_content"
-					android:checkable="false"
-					android:text="@string/search_filter_language"
-					app:chipIcon="@drawable/ic_language" />
-
-				<com.google.android.material.chip.Chip
 					android:id="@+id/chip_has_results"
 					android:layout_width="wrap_content"
 					android:layout_height="wrap_content"
@@ -183,15 +175,7 @@
 		android:layout_width="match_parent"
 		android:layout_height="match_parent"
 		android:orientation="vertical"
-		android:visibility="invisible"
 		app:layoutManager="androidx.recyclerview.widget.LinearLayoutManager"
-		app:layout_behavior="com.google.android.material.appbar.AppBarLayout$ScrollingViewBehavior" />
-
-	<include
-		android:id="@+id/search_transition_loading"
-		layout="@layout/item_loading_state"
-		android:layout_width="match_parent"
-		android:layout_height="match_parent"
 		app:layout_behavior="com.google.android.material.appbar.AppBarLayout$ScrollingViewBehavior" />
 
 	<View

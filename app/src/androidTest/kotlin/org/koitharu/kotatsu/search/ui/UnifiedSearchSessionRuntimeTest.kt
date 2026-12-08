@@ -297,8 +297,10 @@ class UnifiedSearchSessionRuntimeTest {
 			val oldRender = initial.epoch
 			assertEquals(both, vm.authorizeActionItems(items).map { it.id }.toSet())
 			PrivateFavouritesIsolation.setDisabled(db, false)
-			assertFalse("The old adapter generation must not remain renderable", vm.isRenderEpochCurrent(oldRender))
-			assertFalse("Old rows must not remain actionable", vm.isRenderEpochCurrent(initial.epoch))
+			assertTrue("A storage change must not restart the query", vm.isRenderEpochCurrent(oldRender))
+			assertFalse("Restricted Local row must not remain visible",
+				vm.currentRenderSnapshot().items.filterIsInstance<SearchResultsListModel>()
+					.any { group -> group.source == LocalMangaSource && group.list.any { it.id == restricted.manga.id } })
 			assertTrue("Obsolete action rows must be retired", vm.authorizeActionItems(items).isEmpty())
 			val fresh = withTimeout(20_000) {
 				vm.renderSnapshots.first { snapshot ->
@@ -473,6 +475,79 @@ class UnifiedSearchSessionRuntimeTest {
 		}
 	}
 
+	@Test fun allSourcesIgnoresLegacyLanguagePreferenceAndRendersTitleResults(): Unit = runBlocking {
+		val manager = lnManager.get()
+		val englishId = query + "english"
+		val japaneseId = query + "japanese"
+		val previousPinned = settings.isSearchPinnedOnly
+		val previousHasResults = searchPrefs.globalHasResultsOnly
+		val previousHideLibrary = searchPrefs.globalHideLibrary
+		val previousLanguages = searchPrefs.preferredLanguages
+		val previousAlternativeMode = searchPrefs.alternativeMode
+		val globalPrefs = context.getSharedPreferences("noirero_search_preferences", android.content.Context.MODE_PRIVATE)
+		val previousGlobalMode = globalPrefs.getString("global_mode", null)
+		try {
+			for ((id, language) in listOf(englishId to "en", japaneseId to "ja")) {
+				manager.install(id, """
+					exports.default = {
+						id: "$id", name: "$id", site: "https://example.invalid", lang: "$language", version: "1",
+						searchNovels: async function(q, page) {
+							return [{name: q, path: "/match", cover: ""},
+								{name: "XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX", path: "/unrelated", cover: ""}];
+						}
+					};
+				""".trimIndent())
+			}
+			settings.isSearchLocalOnly = false
+			settings.isSearchPinnedOnly = false
+			searchPrefs.globalHasResultsOnly = true
+			searchPrefs.globalHideLibrary = false
+			searchPrefs.preferredLanguages = setOf("en")
+			searchPrefs.alternativeMode = SearchSourceMode.PREFERRED_LANGUAGES
+			// Simulate an actual persisted legacy mode, rather than using the normalized setter.
+			globalPrefs.edit(commit = true) { putString("global_mode", SearchSourceMode.PREFERRED_LANGUAGES.name) }
+			assertEquals(SearchSourceMode.ALL_SOURCES, searchPrefs.globalMode)
+			val intent = Intent(context, SearchActivity::class.java)
+				.putExtra(AppRouter.KEY_QUERY, query)
+				.putExtra(AppRouter.KEY_KIND, SearchKind.TITLE)
+				.putExtra(AppRouter.KEY_CATALOG_NOVEL_SCOPE, true)
+			val expected = setOf("LN_$englishId", "LN_$japaneseId")
+			ActivityScenario.launch<SearchActivity>(intent).use { scenario ->
+				withTimeout(20_000) {
+					var shown = false
+					while (!shown) {
+						scenario.onActivity { activity ->
+							val vm = ViewModelProvider(activity)[SearchViewModel::class.java]
+							assertEquals(SearchSourceMode.ALL_SOURCES, vm.sourceMode.value)
+							val recycler = activity.findViewById<RecyclerView>(R.id.recyclerView)
+							val groups = (recycler.adapter as SearchAdapter).items.filterIsInstance<SearchResultsListModel>()
+								.filter { it.source.name in expected && !it.isLoading }
+							if (groups.mapTo(HashSet()) { it.source.name } == expected) {
+								assertTrue("Results must be visible", recycler.isShown)
+								assertTrue("Title search must retain both exact matches and exclude unrelated titles",
+									groups.all { it.list.map { row -> row.manga.title } == listOf(query) })
+								shown = true
+							}
+						}
+						if (!shown) delay(20)
+					}
+				}
+			}
+			searchPrefs.resetGlobal()
+			assertEquals(setOf("en"), searchPrefs.preferredLanguages)
+			assertEquals(SearchSourceMode.PREFERRED_LANGUAGES, searchPrefs.alternativeMode)
+		} finally {
+			settings.isSearchLocalOnly = true
+			settings.isSearchPinnedOnly = previousPinned
+			searchPrefs.globalHasResultsOnly = previousHasResults
+			searchPrefs.globalHideLibrary = previousHideLibrary
+			searchPrefs.preferredLanguages = previousLanguages
+			searchPrefs.alternativeMode = previousAlternativeMode
+			globalPrefs.edit(commit = true) { putString("global_mode", previousGlobalMode) }
+			for (id in listOf(englishId, japaneseId)) if (manager.isInstalled(id)) manager.uninstall(id)
+		}
+	}
+
 	@Test fun completedEmptyAndFailureSurviveTabRevisitWithoutAnotherProviderRequest(): Unit = runBlocking {
 		val manager = lnManager.get()
 		val pluginId = query + "empty"
@@ -482,7 +557,6 @@ class UnifiedSearchSessionRuntimeTest {
 		val previousPinnedOnly = settings.isSearchPinnedOnly
 		val previousHasResults = searchPrefs.globalHasResultsOnly
 		val previousHideLibrary = searchPrefs.globalHideLibrary
-		val previousLanguages = searchPrefs.preferredLanguages
 		val previousScope = settings.isGlobalSearchNovelScope
 		var vm: SearchViewModel? = null
 		var restorePrevious: org.koitharu.kotatsu.core.ui.util.ReversibleHandle? = null
@@ -547,12 +621,12 @@ class UnifiedSearchSessionRuntimeTest {
 			""".trimIndent())
 			assertTrue(manager.captureSearchRevision() > revision)
 			assertTrue(manager.isSearchSourceCurrent(ticket))
-			val siblingInstalled = completed(first.epoch)
+			val siblingInstalled = completed().also { assertEquals(first.epoch, it.epoch) }
 			assertTrue(siblingInstalled.items.filterIsInstance<SearchResultsListModel>().single { it.source.name == source.name }.list.isEmpty())
 			assertRetainedFailure(siblingInstalled)
 			manager.uninstall(siblingId)
 			assertTrue(manager.isSearchSourceCurrent(ticket))
-			val siblingRemoved = completed(siblingInstalled.epoch)
+			val siblingRemoved = completed().also { assertEquals(first.epoch, it.epoch) }
 			assertTrue(siblingRemoved.items.filterIsInstance<SearchResultsListModel>().single { it.source.name == source.name }.list.isEmpty())
 			assertRetainedFailure(siblingRemoved)
 			withContext(Dispatchers.Main) { active.setNovelScope(false) }
@@ -570,16 +644,10 @@ class UnifiedSearchSessionRuntimeTest {
 			val filtered = completed(resumed.epoch)
 			assertTrue(filtered.items.filterIsInstance<SearchResultsListModel>().single { it.source.name == source.name }.list.isEmpty())
 			assertRetainedFailure(filtered)
-			withContext(Dispatchers.Main) {
-				active.setPreferredLanguages(if (previousLanguages == setOf("ja")) setOf("en") else setOf("ja"))
-			}
-			val reranked = completed(filtered.epoch)
-			assertTrue(reranked.items.filterIsInstance<SearchResultsListModel>().single { it.source.name == source.name }.list.isEmpty())
-			assertRetainedFailure(reranked)
 			withContext(Dispatchers.Main) { active.setLocalOnly(true) }
 			val localSnapshot = withTimeout(20_000) {
 				active.renderSnapshots.first { snapshot ->
-					snapshot.epoch != reranked.epoch && active.isRenderEpochCurrent(snapshot.epoch) &&
+					snapshot.epoch != filtered.epoch && active.isRenderEpochCurrent(snapshot.epoch) &&
 						snapshot.items.filterIsInstance<SearchResultsListModel>().none { it.source.name in fixtureSources }
 				}
 			}
@@ -607,7 +675,6 @@ class UnifiedSearchSessionRuntimeTest {
 			searchPrefs.globalMode = previousMode
 			searchPrefs.globalHasResultsOnly = previousHasResults
 			searchPrefs.globalHideLibrary = previousHideLibrary
-			searchPrefs.preferredLanguages = previousLanguages
 			settings.isGlobalSearchNovelScope = previousScope
 			restoreFixture?.reverse()
 			restorePrevious?.reverse()
@@ -814,12 +881,12 @@ class UnifiedSearchSessionRuntimeTest {
 			scenario.moveToState(Lifecycle.State.CREATED)
 			assertTrue(vm.isRenderEpochCurrent(initial.epoch))
 			PrivateFavouritesIsolation.setDisabled(db, false)
-			assertFalse("Covering Search must not lease obsolete authorization", vm.isRenderEpochCurrent(initial.epoch))
+			assertTrue("Isolation changes must not restart the entire query", vm.isRenderEpochCurrent(initial.epoch))
 			assertTrue(vm.authorizeActionItems(oldRows).isEmpty())
 			scenario.moveToState(Lifecycle.State.RESUMED)
 			val fresh = withTimeout(20_000) {
 				vm.renderSnapshots.first { snapshot ->
-					!snapshot.loading && snapshot.epoch != initial.epoch && vm.isRenderEpochCurrent(snapshot.epoch) &&
+					!snapshot.loading && snapshot.epoch == initial.epoch && vm.isRenderEpochCurrent(snapshot.epoch) &&
 						snapshot.items.filterIsInstance<SearchResultsListModel>().any { group ->
 							group.source == LocalMangaSource && group.list.map { it.id }.toSet() == setOf(allowed.manga.id)
 						}

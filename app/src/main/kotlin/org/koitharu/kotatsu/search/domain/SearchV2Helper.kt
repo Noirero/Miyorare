@@ -135,15 +135,14 @@ class SearchV2Helper @AssistedInject constructor(
 		// Lock ordering is execution owner -> provider revision -> cache. The cache never calls into an owner.
 		// Retiring this session and invalidating a policy serialize with the corresponding
 		// commit; neither a cancelled child nor an older policy may extend the entry TTL.
-		var committed = false
 		val commit = {
 			withCurrentRevision {
-				committed = cache.putIfCurrent(actualSource, query, kind, policy, revision, value) { job?.isActive != false }
+				cache.putIfCurrent(actualSource, query, kind, policy, revision, value) { job?.isActive != false }
 			}
 			Unit
 		}
 		if (owner == null) commit() else owner.publish(epoch, commit)
-		return value.takeIf { committed && valid() }
+		return value.takeIf { valid() }
 	}
 
 	internal suspend fun normalLocalPrefix(query: String, kind: SearchKind, filter: MangaListFilter,

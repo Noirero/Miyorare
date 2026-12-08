@@ -7,7 +7,6 @@ import android.view.Menu
 import android.view.MenuInflater
 import android.view.MenuItem
 import android.view.View
-import android.view.ViewTreeObserver
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.widget.FrameLayout
@@ -55,11 +54,9 @@ import org.koitharu.kotatsu.list.ui.model.MangaListModel
 import org.koitharu.kotatsu.list.ui.size.DynamicItemSizeResolver
 import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.parsers.model.MangaTag
-import org.koitharu.kotatsu.search.domain.LANGUAGE_OTHER
 import org.koitharu.kotatsu.search.domain.SearchKind
 import org.koitharu.kotatsu.search.domain.SearchSourceMode
 import org.koitharu.kotatsu.search.ui.multi.adapter.SearchAdapter
-import java.util.Locale
 import javax.inject.Inject
 import kotlin.math.roundToInt
 import androidx.appcompat.R as appcompatR
@@ -78,11 +75,8 @@ class SearchActivity :
 	private lateinit var selectionController: ListSelectionController
 	private var filterBadge: BadgeDrawable? = null
 	private var actionJob: Job? = null
-	private var renderGuard: ViewTreeObserver.OnPreDrawListener? = null
-	private var visibleRenderEpoch: Long? = null
-	private var committedRenderEpoch: Long? = null
 	private var submittedRenderEpoch: Long? = null
-	private var originalAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+	private var submittedSnapshot: SearchViewModel.RenderSnapshot? = null
 	internal var isReplacingSearch = false
 		private set
 	// SelectionController deliberately tracks logical IDs. Search must retain the exact selected
@@ -150,14 +144,12 @@ class SearchActivity :
 		bindContentType()
 
 		viewBinding.chipSearchMode.setOnClickListener { showSourceModeDialog() }
-		viewBinding.chipLanguage.setOnClickListener { showLanguageDialog() }
 		viewBinding.chipHasResults.setOnCheckedChangeListener { _, checked -> viewModel.setHasResultsOnly(checked) }
 		viewBinding.chipFlatView.setOnCheckedChangeListener { _, checked -> viewModel.setFlatView(checked) }
 		viewBinding.chipHideLibrary.setOnCheckedChangeListener { _, checked -> viewModel.setHideLibrary(checked) }
 		viewBinding.chipResetFilters.setOnClickListener { viewModel.resetFilters() }
 
 		viewModel.sourceMode.observe(this, ::updateSourceModeChip)
-		viewModel.preferredLanguages.observe(this) { updateLanguageChip(it) }
 		viewModel.hasResultsOnly.observe(this) { viewBinding.chipHasResults.isChecked = it }
 		viewModel.flatView.observe(this) {
 			viewBinding.chipFlatView.isChecked = it
@@ -165,30 +157,27 @@ class SearchActivity :
 		}
 		viewModel.hideLibrary.observe(this) { viewBinding.chipHideLibrary.isChecked = it }
 		viewModel.hasActiveFilters.observe(this, ::onActiveFiltersChanged)
-		installRenderGuard()
-		viewModel.renderSnapshots.observe(this) { snapshot ->
-			if (!viewModel.isRenderEpochCurrent(snapshot.epoch)) {
-				concealRender()
-				return@observe
-			}
-			if (submittedRenderEpoch != snapshot.epoch) {
-				concealRender()
-				submittedRenderEpoch = snapshot.epoch
-				committedRenderEpoch = null
-				// Clear the differ generation synchronously before admitting the new frame.
-				// This also forces a rebind of equal-looking rows with new action identities.
-				adapter.clearForRenderEpoch()
-			}
-			adapter.setItems(snapshot.items, Runnable {
-				if (submittedRenderEpoch == snapshot.epoch && viewModel.isRenderEpochCurrent(snapshot.epoch)) {
-					committedRenderEpoch = snapshot.epoch
-					viewBinding.recyclerView.invalidate()
-					updateSearchSummary(snapshot.items)
-					updateProgress(snapshot)
-				}
-			})
-		}
+		viewModel.renderSnapshots.observe(this, ::render)
 		viewModel.onError.observeEvent(this, SnackbarErrorObserver(viewBinding.recyclerView, null))
+	}
+
+	private fun render(value: SearchViewModel.RenderSnapshot) {
+		val snapshot = viewModel.currentRenderSnapshot(value)
+		if (!viewModel.isRenderEpochCurrent(snapshot.epoch)) return
+		val adapter = viewBinding.recyclerView.adapter as SearchAdapter
+		val previous = submittedSnapshot
+		if (submittedRenderEpoch != snapshot.epoch ||
+			(previous != null && (previous.policy != snapshot.policy || previous.isolation != snapshot.isolation) &&
+				adapter.items != snapshot.items)) {
+			// Replace invalidated rows in the same main-thread update; never hide the screen.
+			selectionController.clear()
+			adapter.clearForRenderEpoch()
+		}
+		submittedRenderEpoch = snapshot.epoch
+		submittedSnapshot = snapshot
+		if (previous?.items !== snapshot.items) adapter.setItems(snapshot.items)
+		updateSearchSummary(snapshot.items)
+		updateProgress(snapshot)
 	}
 
 	private fun bindContentType() {
@@ -199,9 +188,9 @@ class SearchActivity :
 				if (!checked || isReplacingSearch || viewModel.isLocalMore) return@addOnButtonCheckedListener
 				val novel = checkedId == R.id.button_search_novel
 				if (novel == viewModel.isNovelScope) return@addOnButtonCheckedListener
-				concealRender()
+				selectionController.clear()
+				(viewBinding.recyclerView.adapter as SearchAdapter).clearForRenderEpoch()
 				viewModel.setNovelScope(novel)
-				viewBinding.recyclerView.invalidate()
 			}
 		}
 	}
@@ -216,7 +205,6 @@ class SearchActivity :
 	) {
 		if (isReplacingSearch || isFinishing) return
 		isReplacingSearch = true
-		concealRender()
 		viewModel.setSearchActive(false)
 		try {
 			router.openSearch(query, kind, novelScope)
@@ -228,54 +216,6 @@ class SearchActivity :
 		}
 	}
 
-	private fun concealRender() {
-		val recycler = viewBinding.recyclerView
-		visibleRenderEpoch = null
-		actionJob?.cancel()
-		contextActionTarget = null
-		selectionController.clear()
-		recycler.itemAnimator?.endAnimations()
-		recycler.visibility = View.INVISIBLE
-		recycler.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-		viewBinding.textViewSearchSummary.isVisible = false
-		viewBinding.textViewSearchProgress.isVisible = false
-		viewBinding.progressSearch.isVisible = false
-		viewBinding.root.findViewById<View>(R.id.search_transition_loading).visibility = View.VISIBLE
-	}
-
-	private fun installRenderGuard() {
-		val recycler = viewBinding.recyclerView
-		originalAccessibility = recycler.importantForAccessibility
-		concealRender()
-		renderGuard = ViewTreeObserver.OnPreDrawListener {
-			val epoch = committedRenderEpoch
-			if (epoch == null || !viewModel.isRenderEpochCurrent(epoch)) {
-				if (visibleRenderEpoch != null) concealRender()
-			} else if (visibleRenderEpoch != epoch && !recycler.hasPendingAdapterUpdates()) {
-				// Once the current generation reaches layout, admit it. Do not require that
-				// its rows equal the latest StateFlow value: progressive results may be ahead.
-				visibleRenderEpoch = epoch
-				recycler.importantForAccessibility = originalAccessibility
-				recycler.visibility = View.VISIBLE
-				viewBinding.root.findViewById<View>(R.id.search_transition_loading).visibility = View.INVISIBLE
-				val snapshot = viewModel.renderSnapshots.value
-				if (snapshot.epoch == epoch) {
-					updateProgress(snapshot)
-					updateSearchSummary(snapshot.items)
-				}
-			}
-			true
-		}.also { viewBinding.root.viewTreeObserver.addOnPreDrawListener(it) }
-	}
-
-	override fun onDestroy() {
-		renderGuard?.let { guard ->
-			viewBinding.root.viewTreeObserver.takeIf { it.isAlive }?.removeOnPreDrawListener(guard)
-		}
-		renderGuard = null
-		super.onDestroy()
-	}
-
 	private fun applySearchChrome() {
 		val chrome = GlobalSearchChrome(viewBinding.root)
 		with(viewBinding) {
@@ -283,7 +223,6 @@ class SearchActivity :
 			toolbar.setTitleTextColor(chrome.onSurface)
 			toolbar.setSubtitleTextColor(chrome.muted)
 			chrome.styleChip(chipSearchMode)
-			chrome.styleChip(chipLanguage, emphasized = true)
 			chrome.styleChip(chipHasResults)
 			chrome.styleChip(chipFlatView)
 			chrome.styleChip(chipHideLibrary)
@@ -297,8 +236,7 @@ class SearchActivity :
 
 	private fun updateSearchSummary(items: List<ListModel>) {
 		viewBinding.textViewSearchSummary.isVisible =
-			visibleRenderEpoch?.let(viewModel::isRenderEpochCurrent) == true &&
-				!viewModel.flatView.value && items.any { it is SearchResultsListModel }
+			!viewModel.flatView.value && items.any { it is SearchResultsListModel }
 	}
 
 	private fun showSearchQueryDialog() {
@@ -351,7 +289,7 @@ class SearchActivity :
 	}
 
 	private fun showSourceModeDialog() {
-		val modes = SearchSourceMode.entries
+		val modes = listOf(SearchSourceMode.ALL_SOURCES, SearchSourceMode.PINNED_ONLY)
 		val labels = modes.map { mode -> getString(mode.labelRes()) }.toTypedArray()
 		val checked = modes.indexOf(viewModel.sourceMode.value)
 		MaterialAlertDialogBuilder(this)
@@ -364,49 +302,16 @@ class SearchActivity :
 			.show()
 	}
 
-	private fun showLanguageDialog() {
-		val languages = (viewModel.availableLanguages.value + viewModel.preferredLanguages.value)
-			.distinct()
-			.sorted()
-		if (languages.isEmpty()) return
-		val selected = viewModel.preferredLanguages.value.toMutableSet()
-		val labels = languages.map(::languageLabel).toTypedArray()
-		val checked = BooleanArray(languages.size) { languages[it] in selected }
-		MaterialAlertDialogBuilder(this)
-			.setTitle(R.string.search_filter_language)
-			.setMultiChoiceItems(labels, checked) { _, which, isChecked ->
-				if (isChecked) selected += languages[which] else selected -= languages[which]
-			}
-			.setNegativeButton(android.R.string.cancel, null)
-			.setPositiveButton(android.R.string.ok) { _, _ -> viewModel.setPreferredLanguages(selected) }
-			.show()
-	}
-
 	private fun updateSourceModeChip(mode: SearchSourceMode) {
 		viewBinding.chipSearchMode.setText(mode.labelRes())
 		viewBinding.chipSearchMode.chipIcon = ContextCompat.getDrawable(this, when (mode) {
 			SearchSourceMode.PINNED_ONLY -> R.drawable.ic_pin
-			SearchSourceMode.PREFERRED_LANGUAGES -> R.drawable.ic_language
-			SearchSourceMode.ALL_SOURCES -> R.drawable.ic_stacks
+			else -> R.drawable.ic_stacks
 		})
 	}
 
-	private fun updateLanguageChip(languages: Set<String>) {
-		val value = languages.sorted().joinToString(", ") { code ->
-			if (code == LANGUAGE_OTHER) getString(R.string.search_language_other) else code.uppercase(Locale.ROOT)
-		}
-		viewBinding.chipLanguage.text = getString(R.string.search_filter_language_value, value)
-	}
-
-	private fun languageLabel(code: String): String {
-		if (code == LANGUAGE_OTHER) return getString(R.string.search_language_other)
-		val locale = Locale.forLanguageTag(code)
-		val name = locale.getDisplayLanguage(Locale.getDefault()).ifBlank { code.uppercase(Locale.ROOT) }
-		return "$name (${code.uppercase(Locale.ROOT)})"
-	}
-
 	private fun updateProgress(snapshot: SearchViewModel.RenderSnapshot) {
-		val current = visibleRenderEpoch == snapshot.epoch && viewModel.isRenderEpochCurrent(snapshot.epoch)
+		val current = viewModel.isRenderEpochCurrent(snapshot.epoch)
 		val progress = snapshot.progress
 		val searching = current && snapshot.loading
 		viewBinding.textViewSearchProgress.isVisible = searching && progress.total > 0
@@ -429,8 +334,7 @@ class SearchActivity :
 
 	private fun SearchSourceMode.labelRes(): Int = when (this) {
 		SearchSourceMode.PINNED_ONLY -> R.string.search_mode_pinned
-		SearchSourceMode.PREFERRED_LANGUAGES -> R.string.search_mode_preferred_languages
-		SearchSourceMode.ALL_SOURCES -> R.string.search_mode_all_sources
+		else -> R.string.search_mode_all_sources
 	}
 
 	override fun onApplyWindowInsets(v: View, insets: WindowInsetsCompat): WindowInsetsCompat {
@@ -469,7 +373,7 @@ class SearchActivity :
 	}
 
 	private fun canDispatchAction(): Boolean = lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
-		visibleRenderEpoch?.let(viewModel::isRenderEpochCurrent) == true
+		submittedRenderEpoch?.let(viewModel::isRenderEpochCurrent) == true
 
 	private fun withAuthorizedItem(item: MangaListModel, view: View, action: () -> Unit) {
 		actionJob?.cancel()
@@ -534,9 +438,7 @@ class SearchActivity :
 		super.onResume()
 		isReplacingSearch = false
 		viewModel.setSearchActive(true)
-		// A covered session may have lost its owner or a visibility dependency.
-		// Retain a valid frame, but never reveal a retired generation on return.
-		if (visibleRenderEpoch?.let(viewModel::isRenderEpochCurrent) == false) concealRender()
+		render(viewModel.currentRenderSnapshot())
 	}
 
 	override fun onPause() {
@@ -547,7 +449,6 @@ class SearchActivity :
 		// Keep the selected scope's execution and committed frame, as on ordinary
 		// navigation. Actual replacement/finish and ViewModel cleanup retire it.
 		if (isFinishing || isReplacingSearch) {
-			concealRender()
 			viewModel.setSearchActive(false)
 		}
 		super.onPause()
