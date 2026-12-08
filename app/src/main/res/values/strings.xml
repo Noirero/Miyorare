@@ -1610,6 +1610,9 @@
     <string name="icon_use_pack">Use this pack</string>
     <string name="icon_model_other">Other packs</string>
     <string name="reader_tools">Tools</string>
+    <string name="reader_touch_lock">Touch lock</string>
+    <string name="reader_touch_lock_description">Scroll or swipe only</string>
+    <string name="reader_touch_unlock">Unlock reader controls</string>
     <string name="reader_advanced_options">Advanced reader options</string>
     <string name="exhentai_delete_shared_source_warning">ExHentai Main and ExHentai Gekko can share this CBZ. Deleting this file removes its offline availability for both sources. Other CBZ files and reading history are kept.</string>
     <string name="exhentai_delete_choose_target">Choose the CBZ to delete</string>

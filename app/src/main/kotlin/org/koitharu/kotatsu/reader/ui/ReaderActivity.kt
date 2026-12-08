@@ -11,6 +11,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.view.accessibility.AccessibilityManager
 import android.view.animation.AccelerateDecelerateInterpolator
 import androidx.activity.viewModels
 import androidx.appcompat.widget.PopupMenu
@@ -178,6 +179,7 @@ class ReaderActivity :
     private var isTouchCancelled = false
     private lateinit var readerManager: ReaderManager
     private val hideUiRunnable = Runnable { setUiIsVisible(false) }
+    private val hideTouchUnlockRunnable = Runnable { hideTouchUnlock() }
 
     private val activeEpubBookSettings: EpubBookSettingsStore.BookSettings?
         get() = viewModel.getMangaOrNull()?.takeIf { it.isEpub }?.let { epubBookSettingsStore.forBook(it.id) }
@@ -250,6 +252,7 @@ class ReaderActivity :
         setDisplayHomeAsUp(isEnabled = true, showUpAsClose = false)
         applyTranslucentReaderBars()
         touchHelper = TapGridDispatcher(viewBinding.root, this)
+        viewBinding.buttonTouchUnlock.setOnClickListener { setTouchLocked(false) }
         scrollTimer = scrollTimerFactory.create(resources, this, this)
         pageSaveHelper = pageSaveHelperFactory.create(this)
         controlDelegate = ReaderControlDelegate(resources, settings, tapGridSettings, this)
@@ -341,9 +344,12 @@ class ReaderActivity :
         viewModel.readerSettingsProducer.observe(this) {
             viewBinding.infoBar.applyColorScheme(isBlackOnWhite = it.background.isLight(this))
         }
-        viewModel.isZoomControlsEnabled.observe(this) {
+        combine(viewModel.isZoomControlsEnabled, viewModel.isTouchLocked) { enabled, locked ->
+            enabled && !locked
+        }.observe(this) {
             viewBinding.zoomControl.isVisible = it
         }
+        viewModel.isTouchLocked.observe(this) { renderTouchLock(it) }
         addMenuProvider(
             ReaderMenuProvider(
                 onOpenMenu = ::openMenu,
@@ -383,7 +389,17 @@ class ReaderActivity :
         idlingDetector.onUserInteraction()
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (viewModel.isTouchLocked.value) showTouchUnlock()
+    }
+
     override fun onPause() {
+        if (viewModel.isTouchLocked.value) {
+            touchHelper.cancelPendingGestures()
+            viewBinding.buttonTouchUnlock.removeCallbacks(hideTouchUnlockRunnable)
+            viewBinding.buttonTouchUnlock.isGone = true
+        }
         // Keep EPUB's pre-existing exact-offset lifecycle untouched.
         if (viewModel.getMangaOrNull()?.isNovelContent != true) {
             viewModel.saveCurrentState(readerManager.currentReader?.getCurrentState())
@@ -465,6 +481,7 @@ class ReaderActivity :
     }
 
     override fun onDestroy() {
+        viewBinding.buttonTouchUnlock.removeCallbacks(hideTouchUnlockRunnable)
         // Backgrounding the reader keeps speaking; leaving it does not. A rotation is neither.
         if (isFinishing) {
             tts.stop()
@@ -494,7 +511,9 @@ class ReaderActivity :
         // the right height instead of appearing at the bottom edge and jumping up afterwards.
         updateTimerPanelOffset(animate = false)
         updateScrollTimerButton()
-        (readerManager.currentReader as? EpubReaderFragment)?.setTtsPickMode(viewBinding.ttsControl.isVisible)
+        (readerManager.currentReader as? EpubReaderFragment)?.setTtsPickMode(
+            viewBinding.ttsControl.isVisible && !viewModel.isTouchLocked.value,
+        )
     }
 
     override fun onZoomIn() {
@@ -506,6 +525,7 @@ class ReaderActivity :
     }
 
     override fun onClick(v: View) {
+        if (viewModel.isTouchLocked.value) return
         when (v.id) {
             R.id.button_translate -> onTranslateClick()
             // One floating button for both: whichever of the two is running owns it.
@@ -524,6 +544,9 @@ class ReaderActivity :
             return
         }
         readerManager.isEpub = viewModel.getMangaOrNull()?.isEpub == true
+        if (viewModel.isTouchLocked.value && !viewModel.canTouchLock()) {
+            setTouchLocked(false)
+        }
         viewBinding.actionsView.setContentCapabilities(
             isLocal = viewModel.getMangaOrNull()?.source == org.koitharu.kotatsu.core.model.LocalMangaSource,
             isEpub = readerManager.isEpub,
@@ -618,6 +641,10 @@ class ReaderActivity :
 
     override fun onGridTouch(area: TapGridArea, horizontalFraction: Float): Boolean {
         if (!isReaderResumed()) return false
+        if (viewModel.isTouchLocked.value) {
+            showTouchUnlock()
+            return true
+        }
         return if (readerManager.isEpub) {
             if (epubPagedTapGesturesEnabled && epubReadingMode != EPUB_MODE_SCROLL) {
                 when {
@@ -635,6 +662,7 @@ class ReaderActivity :
     }
 
     override fun onGridLongTouch(area: TapGridArea): Boolean {
+        if (viewModel.isTouchLocked.value) return false
         val handled = !readerManager.isEpub && isReaderResumed() && controlDelegate.onGridLongTouch(area)
         // The finger is still down when the long-press action fires (e.g. the config sheet opens),
         // and the ongoing gesture keeps feeding the pager underneath — any drift after the
@@ -804,6 +832,10 @@ class ReaderActivity :
     }
 
     private fun setUiIsVisible(isUiVisible: Boolean) {
+        if (isUiVisible && viewModel.isTouchLocked.value) {
+            showTouchUnlock()
+            return
+        }
         if (viewBinding.appbarTop.isVisible != isUiVisible) {
             var isAnimated = false
             if (isAnimationsEnabled) {
@@ -843,6 +875,12 @@ class ReaderActivity :
         gestureInsets = insets.getInsets(WindowInsetsCompat.Type.systemGestures())
         val systemBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
         val tappableInsets = insets.getInsets(WindowInsetsCompat.Type.tappableElement())
+        val unlockMargin = resources.getDimensionPixelSize(R.dimen.screen_padding)
+        viewBinding.buttonTouchUnlock.updateLayoutParams<ViewGroup.MarginLayoutParams> {
+            leftMargin = maxOf(systemBars.left, gestureInsets.left, tappableInsets.left) + unlockMargin
+            rightMargin = maxOf(systemBars.right, gestureInsets.right, tappableInsets.right) + unlockMargin
+            bottomMargin = maxOf(systemBars.bottom, gestureInsets.bottom, tappableInsets.bottom) + unlockMargin
+        }
         viewBinding.toolbar.updateLayoutParams<ViewGroup.MarginLayoutParams> {
             topMargin = systemBars.top
             rightMargin = systemBars.right
@@ -896,8 +934,13 @@ class ReaderActivity :
     }
 
     override fun openMenu() {
+        if (viewModel.isTouchLocked.value) {
+            showTouchUnlock()
+            return
+        }
         val currentMode = readerManager.currentMode ?: return
         viewBinding.root.post {
+            if (viewModel.isTouchLocked.value) return@post
             viewModel.saveCurrentState(readerManager.currentReader?.getCurrentState())
             router.showReaderConfigSheet(currentMode)
         }
@@ -916,6 +959,54 @@ class ReaderActivity :
         return reader.isResumed && supportFragmentManager.fragments.lastOrNull() === reader
     }
 
+    override fun onTouchLockClick() {
+        if (viewModel.canTouchLock()) setTouchLocked(true)
+    }
+
+    private fun setTouchLocked(locked: Boolean) {
+        if (viewModel.isTouchLocked.value == locked) return
+        // Drop delayed tap/long-press callbacks from the previous interaction mode.
+        // Do not cancel the event stream delivered to the actual viewer or scroll timer.
+        touchHelper.cancelPendingGestures()
+        isTouchCancelled = false
+        viewModel.setTouchLocked(locked)
+    }
+
+    private fun renderTouchLock(locked: Boolean) {
+        if (locked) {
+            setUiIsVisible(false)
+            if (viewBinding.timerControl.isVisible) viewBinding.timerControl.isGone = true
+            // Hide controls, not their running jobs. Speech and automatic translation continue.
+            if (viewBinding.ttsControl.isVisible) viewBinding.ttsControl.isGone = true
+            showTouchUnlock()
+        } else {
+            hideTouchUnlock()
+        }
+        updateScrollTimerButton()
+    }
+
+    private fun showTouchUnlock() {
+        if (!viewModel.isTouchLocked.value) return
+        val button = viewBinding.buttonTouchUnlock
+        button.removeCallbacks(hideTouchUnlockRunnable)
+        button.isVisible = true
+        // Touch exploration must not lose the only accessible unlock action to a timeout.
+        if (getSystemService(AccessibilityManager::class.java)?.isTouchExplorationEnabled != true) {
+            button.postDelayed(hideTouchUnlockRunnable, TOUCH_UNLOCK_TIMEOUT_MS)
+        }
+    }
+
+    private fun hideTouchUnlock() {
+        val button = viewBinding.buttonTouchUnlock
+        button.removeCallbacks(hideTouchUnlockRunnable)
+        // A tap that began just before the timeout must still be able to unlock.
+        if (viewModel.isTouchLocked.value && button.isPressed && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+            button.postDelayed(hideTouchUnlockRunnable, TOUCH_UNLOCK_TIMEOUT_MS)
+        } else {
+            button.isGone = true
+        }
+    }
+
     override fun onBookmarkClick() {
         // Only buzz when adding a bookmark (not when removing one).
         if (viewModel.isBookmarkAdded.value != true) {
@@ -930,6 +1021,7 @@ class ReaderActivity :
     }
 
     override fun onScrollTimerClick(isLongClick: Boolean) {
+        if (viewModel.isTouchLocked.value) return
         viewBinding.ttsControl.hide()
         if (isLongClick) {
             scrollTimer.setActive(!scrollTimer.isActive.value)
@@ -939,6 +1031,7 @@ class ReaderActivity :
     }
 
     override fun onTextToSpeechClick() {
+        if (viewModel.isTouchLocked.value) return
         val reader = readerManager.currentReader as? EpubReaderFragment ?: return
         settings.isReaderTtsFabVisible = true
         viewBinding.timerControl.hide()
@@ -949,6 +1042,7 @@ class ReaderActivity :
     }
 
     override fun onTranslateClick() {
+        if (viewModel.isTouchLocked.value) return
         (readerManager.currentReader as? EpubReaderFragment)?.showTranslationDialog()
     }
 
@@ -1087,9 +1181,15 @@ class ReaderActivity :
     }
 
     private fun updateScrollTimerButton() {
-        viewBinding.buttonTranslate.isVisible = readerManager.isEpub &&
+        viewBinding.buttonTranslate.isVisible = readerManager.isEpub && !viewModel.isTouchLocked.value &&
             !viewBinding.timerControl.isVisible && !viewBinding.ttsControl.isVisible
         val button = viewBinding.buttonTimer ?: return
+        if (viewModel.isTouchLocked.value) {
+            button.animate().cancel()
+            button.alpha = 1f
+            button.isGone = true
+            return
+        }
         // The TTS face of the FAB is sticky: once speech has been started it stays offered on every
         // novel until it is explicitly stopped, so resuming it doesn't mean digging through the menu.
         val isTts = tts.isPlaying.value ||
@@ -1152,6 +1252,7 @@ class ReaderActivity :
     companion object {
 
         private const val TOAST_DURATION = 2000L
+        private const val TOUCH_UNLOCK_TIMEOUT_MS = 2_000L
         private const val FAB_FADE_DURATION = 200L
         // matches androidx.transition's default duration, so the panel and the toolbar move together
         private const val PANEL_SLIDE_DURATION = 300L

@@ -164,6 +164,8 @@ abstract class BasePageHolder<B : ViewBinding>(
 		super.onDestroy()
 	}
 
+	open fun onTouchLockChanged(locked: Boolean) = Unit
+
 	open fun onAttachedToWindow() = Unit
 
 	open fun onDetachedFromWindow() = Unit

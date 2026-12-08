@@ -101,6 +101,7 @@ import org.koitharu.kotatsu.R
 import dagger.hilt.android.EntryPointAccessors
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.koitharu.kotatsu.core.fonts.InstalledFontPack
+import org.koitharu.kotatsu.core.model.isNovelContent
 import org.koitharu.kotatsu.core.nav.AppRouter
 import org.koitharu.kotatsu.core.ui.BaseActivityEntryPoint
 import org.koitharu.kotatsu.core.nav.router
@@ -437,6 +438,12 @@ class ReaderConfigSheet : BaseAdaptiveSheet<SheetReaderConfigBinding>() {
                                             router.openReaderSettings()
                                             dismissAllowingStateLoss()
                                         },
+                                        onTouchLockClick = if (manga?.isNovelContent == false && callback != null) {
+                                            {
+                                                callback.onTouchLockClick()
+                                                dismissAllowingStateLoss()
+                                            }
+                                        } else null,
                                         modifier = Modifier,
                                     )
 
@@ -748,6 +755,18 @@ class ReaderConfigSheet : BaseAdaptiveSheet<SheetReaderConfigBinding>() {
                             modifier = Modifier.weight(1f).height(120.dp),
                             iconSize = 24.dp,
                             shape = CircleShape,
+                        )
+                    }
+                    if (callback != null) {
+                        ToolWideCard(
+                            icon = R.drawable.ic_lock,
+                            title = stringResource(R.string.reader_touch_lock),
+                            subtitle = stringResource(R.string.reader_touch_lock_description),
+                            onClick = {
+                                callback.onTouchLockClick()
+                                dismissAllowingStateLoss()
+                            },
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                         )
                     }
                 }
@@ -1637,6 +1656,7 @@ class ReaderConfigSheet : BaseAdaptiveSheet<SheetReaderConfigBinding>() {
         onColorFilterClick: () -> Unit,
         onBookmarkClick: () -> Unit,
         onSettingsClick: () -> Unit,
+        onTouchLockClick: (() -> Unit)?,
         modifier: Modifier = Modifier,
     ) {
         val rotationTitle = if (isAutoRotationEnabled) {
@@ -1650,7 +1670,7 @@ class ReaderConfigSheet : BaseAdaptiveSheet<SheetReaderConfigBinding>() {
             R.drawable.ic_screen_rotation
         }
 
-        // Three intrinsic-height rows rather than weighted, fill-height tiles.
+        // Intrinsic-height rows rather than weighted, fill-height tiles.
         // Only Manga calls this section. EPUB keeps its original settings layout.
         Column(
             modifier = modifier.fillMaxWidth(),
@@ -1715,6 +1735,15 @@ class ReaderConfigSheet : BaseAdaptiveSheet<SheetReaderConfigBinding>() {
                     contentDescription = stringResource(
                         if (isBookmarkAdded) R.string.bookmark_remove else R.string.bookmark_add,
                     ),
+                )
+            }
+            if (onTouchLockClick != null) {
+                ToolWideCard(
+                    icon = R.drawable.ic_lock,
+                    title = stringResource(R.string.reader_touch_lock),
+                    subtitle = stringResource(R.string.reader_touch_lock_description),
+                    onClick = onTouchLockClick,
+                    modifier = Modifier.fillMaxWidth(),
                 )
             }
         }
@@ -1993,6 +2022,8 @@ class ReaderConfigSheet : BaseAdaptiveSheet<SheetReaderConfigBinding>() {
         fun onTranslateClick()
 
         fun onBookmarkClick()
+
+        fun onTouchLockClick()
 
     }
 }

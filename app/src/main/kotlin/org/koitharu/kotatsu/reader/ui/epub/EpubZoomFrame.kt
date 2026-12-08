@@ -2,6 +2,7 @@ package org.koitharu.kotatsu.reader.ui.epub
 
 import android.animation.ValueAnimator
 import android.content.Context
+import android.os.SystemClock
 import android.util.AttributeSet
 import android.view.GestureDetector
 import android.view.MotionEvent
@@ -26,6 +27,27 @@ class EpubZoomFrame @JvmOverloads constructor(
 	private var isPanning = false
 	private var animator: ValueAnimator? = null
 
+	var isTouchLocked = false
+		set(value) {
+			if (field == value) return
+			field = value
+			if (value) {
+				// Cancelling a zoom-out must not run its end listener and reset the viewport.
+				animator?.removeAllListeners()
+				animator?.cancel()
+				animator = null
+			}
+			isPanning = false
+			val now = SystemClock.uptimeMillis()
+			val cancel = MotionEvent.obtain(now, now, MotionEvent.ACTION_CANCEL, 0f, 0f, 0)
+			try {
+				gestureDetector.onTouchEvent(cancel)
+				scaleDetector.onTouchEvent(cancel)
+			} finally {
+				cancel.recycle()
+			}
+		}
+
 	var isVerticalReadingMode = true
 		set(value) {
 			if (field == value) return
@@ -36,7 +58,7 @@ class EpubZoomFrame @JvmOverloads constructor(
 	override fun dispatchTouchEvent(event: MotionEvent): Boolean {
 		isPanning = false
 		gestureDetector.onTouchEvent(event)
-		scaleDetector.onTouchEvent(event)
+		if (!isTouchLocked) scaleDetector.onTouchEvent(event)
 		val handled = super.dispatchTouchEvent(event)
 		if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
 			isPanning = false
@@ -45,7 +67,7 @@ class EpubZoomFrame @JvmOverloads constructor(
 	}
 
 	override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
-		return scaleDetector.isInProgress ||
+		return (!isTouchLocked && scaleDetector.isInProgress) ||
 			event.pointerCount > 1 ||
 			isPanning
 	}
@@ -108,6 +130,7 @@ class EpubZoomFrame @JvmOverloads constructor(
 	}
 
 	private fun animateScaleTo(target: Float, focusX: Float, focusY: Float) {
+		if (isTouchLocked) return
 		val newScale = target.coerceIn(MIN_SCALE, MAX_SCALE)
 		animator?.cancel()
 		animator = ValueAnimator.ofFloat(zoomScale, newScale).apply {
@@ -123,11 +146,13 @@ class EpubZoomFrame @JvmOverloads constructor(
 
 	private inner class ScaleListener : ScaleGestureDetector.SimpleOnScaleGestureListener() {
 		override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
+			if (isTouchLocked) return false
 			animator?.cancel()
 			return true
 		}
 
 		override fun onScale(detector: ScaleGestureDetector): Boolean {
+			if (isTouchLocked) return false
 			setScale(zoomScale * detector.scaleFactor, detector.focusX, detector.focusY)
 			return true
 		}
@@ -137,6 +162,7 @@ class EpubZoomFrame @JvmOverloads constructor(
 		override fun onDown(e: MotionEvent): Boolean = true
 
 		override fun onDoubleTap(e: MotionEvent): Boolean {
+			if (isTouchLocked) return false
 			val target = if (zoomScale > MIN_SCALE) MIN_SCALE else DOUBLE_TAP_SCALE
 			animateScaleTo(target, e.x, e.y)
 			return true
@@ -148,7 +174,7 @@ class EpubZoomFrame @JvmOverloads constructor(
 			distanceX: Float,
 			distanceY: Float,
 		): Boolean {
-			if (zoomScale <= MIN_SCALE) return false
+			if (zoomScale <= MIN_SCALE || (isTouchLocked && e2.pointerCount > 1)) return false
 			isPanning = !isVerticalReadingMode || abs(distanceX) > abs(distanceY)
 			if (!isPanning) return false
 			panBy(distanceX, distanceY)

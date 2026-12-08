@@ -21,6 +21,15 @@ abstract class BaseReaderAdapter<H : BasePageHolder<*>>(
 ) : RecyclerView.Adapter<H>() {
 
 	private val differ = AsyncListDiffer(this, DiffCallback())
+	private val attachedHolders = mutableSetOf<H>()
+	private var touchLocked = false
+
+	fun setTouchLocked(locked: Boolean) {
+		if (touchLocked == locked) return
+		touchLocked = locked
+		// Update attached pages without rebinding or reloading their images.
+		attachedHolders.forEach { it.onTouchLockChanged(locked) }
+	}
 
 	val hasItems: Boolean
 		get() = itemCount != 0
@@ -30,10 +39,12 @@ abstract class BaseReaderAdapter<H : BasePageHolder<*>>(
 	}
 
 	override fun onBindViewHolder(holder: H, position: Int) {
+		holder.onTouchLockChanged(touchLocked)
 		holder.bind(differ.currentList[position])
 	}
 
 	override fun onViewRecycled(holder: H) {
+		attachedHolders.remove(holder)
 		holder.onRecycled()
 		holder.itemView.resetTransformations()
 		super.onViewRecycled(holder)
@@ -41,10 +52,14 @@ abstract class BaseReaderAdapter<H : BasePageHolder<*>>(
 
 	override fun onViewAttachedToWindow(holder: H) {
 		super.onViewAttachedToWindow(holder)
+		attachedHolders.add(holder)
+		// Cached holders can be reattached without a new bind.
+		holder.onTouchLockChanged(touchLocked)
 		holder.onAttachedToWindow()
 	}
 
 	override fun onViewDetachedFromWindow(holder: H) {
+		attachedHolders.remove(holder)
 		holder.onDetachedFromWindow()
 		super.onViewDetachedFromWindow(holder)
 	}

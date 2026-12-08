@@ -18,6 +18,7 @@ import android.os.SystemClock
 import android.text.Html
 import android.text.Layout
 import android.text.NoCopySpan
+import android.text.Selection
 import android.text.Spannable
 import android.text.SpannableString
 import android.text.SpannableStringBuilder
@@ -237,6 +238,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 	private var cachedCustomTypefaceStamp = Long.MIN_VALUE
 	private var ttsHighlightHost: TextView? = null
 	private var isTtsPickMode = false
+	private var activeTextSelectionMode: ActionMode? = null
 	private val ttsHighlightSpan = HighlightColorSpan(0)
 	private val translationOriginals = ConcurrentHashMap<Long, Spanned>()
 	private val inlineTranslations = ConcurrentHashMap<Long, List<InlineTranslation>>()
@@ -296,6 +298,21 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 	override fun onViewBindingCreated(binding: FragmentReaderEpubBinding, savedInstanceState: Bundle?) {
 		super.onViewBindingCreated(binding, savedInstanceState)
 		binding.root.post(::updateTopClearances)
+		binding.readerContainer.isTouchLocked = viewModel.isTouchLocked.value
+		viewModel.isTouchLocked.observe(viewLifecycleOwner) { locked ->
+			binding.readerContainer.isTouchLocked = locked
+			if (locked) {
+				isTtsPickMode = false
+				activeTextSelectionMode?.finish()
+				// Cancel text gestures already in flight, without rebinding text or changing the locator.
+				val recycler = verticalView ?: (pagerView?.getChildAt(0) as? RecyclerView)
+				if (recycler != null) {
+					for (i in 0 until recycler.childCount) {
+						(recycler.getChildAt(i) as? EpubSelectableTextView)?.cancelTouchInteraction()
+					}
+				}
+			}
+		}
 		settings.observeAsFlow(AppSettings.KEY_EPUB_THEME) { epubTheme }
 			.observe(viewLifecycleOwner) {
 				animateColors()
@@ -352,7 +369,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 
 	/** While the TTS panel is open, a tap picks the paragraph to read from. */
 	fun setTtsPickMode(value: Boolean) {
-		isTtsPickMode = value
+		isTtsPickMode = value && !viewModel.isTouchLocked.value
 	}
 
 	private fun startTtsAt(chapter: Int, offset: Int) {
@@ -1176,6 +1193,8 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 	}
 
 	override fun onDestroyView() {
+		activeTextSelectionMode?.finish()
+		activeTextSelectionMode = null
 		activity?.window?.let { window ->
 			val attributes = window.attributes
 			attributes.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
@@ -1914,7 +1933,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) setJustificationMode(1)
 	}
 
-	private fun createTextView(parent: ViewGroup, paged: Boolean): TextView = EpubSelectableTextView(parent.context).apply {
+	private fun createTextView(parent: ViewGroup, paged: Boolean): TextView = EpubSelectableTextView(parent.context, { viewModel.isTouchLocked.value }).apply {
 		layoutParams = if (paged) ViewGroup.LayoutParams(-1, -1) else ViewGroup.LayoutParams(-1, -2)
 		applyTextStyle(this, paged)
 		setTextIsSelectable(true)
@@ -2085,6 +2104,8 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 
 	private inner class TextSelectionCallback(private val textView: TextView) : ActionMode.Callback {
 		override fun onCreateActionMode(mode: ActionMode?, menu: Menu): Boolean {
+			if (viewModel.isTouchLocked.value) return false
+			activeTextSelectionMode = mode
 			textView.parent?.requestDisallowInterceptTouchEvent(true)
 			pagerView?.isUserInputEnabled = false
 			menu.add(Menu.NONE, ACTION_DICTIONARY, Menu.NONE, R.string.dictionary).setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
@@ -2094,8 +2115,10 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			menu.add(Menu.NONE, ACTION_REMOVE_HIGHLIGHT, Menu.NONE, R.string.remove_highlight_action).setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
 			return updateSelectionActions(menu)
 		}
-		override fun onPrepareActionMode(mode: ActionMode?, menu: Menu): Boolean = updateSelectionActions(menu)
+		override fun onPrepareActionMode(mode: ActionMode?, menu: Menu): Boolean =
+			!viewModel.isTouchLocked.value && updateSelectionActions(menu)
 		override fun onActionItemClicked(mode: ActionMode?, item: MenuItem): Boolean {
+			if (viewModel.isTouchLocked.value) return false
 			val selection = selectedText(textView) ?: return false
 			return when (item.itemId) {
 				ACTION_DICTIONARY -> { showDictionary(selection.text); mode?.finish(); true }
@@ -2107,6 +2130,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			}
 		}
 		override fun onDestroyActionMode(mode: ActionMode?) {
+			if (activeTextSelectionMode === mode) activeTextSelectionMode = null
 			textView.parent?.requestDisallowInterceptTouchEvent(false)
 			pagerView?.isUserInputEnabled = true
 		}
@@ -2185,12 +2209,21 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		val detector = GestureDetector(textView.context, object : GestureDetector.SimpleOnGestureListener() {
 			override fun onDown(e: MotionEvent): Boolean = true
 			override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+				if (viewModel.isTouchLocked.value || !textView.isAttachedToWindow) return false
 				val marker = findHighlightAt(textView, e) ?: return false
 				showHighlightDetails(marker.bookmarkId)
 				return true
 			}
 		})
 		textView.setOnTouchListener { _, event ->
+			// A cancellation must clear both link ownership and the pending highlight tap.
+			if (event.actionMasked == MotionEvent.ACTION_CANCEL) {
+				pressedLink = null
+				textView.parent?.requestDisallowInterceptTouchEvent(false)
+				detector.onTouchEvent(event)
+				return@setOnTouchListener isTtsPickMode
+			}
+			if (viewModel.isTouchLocked.value) return@setOnTouchListener false
 			if (isTtsPickMode) {
 				if (event.actionMasked == MotionEvent.ACTION_UP) startTtsAtTap(textView, event)
 				return@setOnTouchListener true
@@ -2206,7 +2239,6 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 					openLink(textView, link.url)
 					return@setOnTouchListener true
 				}
-				MotionEvent.ACTION_CANCEL -> { pressedLink = null; textView.parent?.requestDisallowInterceptTouchEvent(false) }
 			}
 			detector.onTouchEvent(event)
 			pressedLink != null
@@ -2680,7 +2712,10 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		override fun updateDrawState(tp: TextPaint) { tp.bgColor = color }
 	}
 
-	private class EpubSelectableTextView(context: Context) : AppCompatTextView(
+	internal class EpubSelectableTextView(
+		context: Context,
+		private val isTouchLocked: () -> Boolean,
+	) : AppCompatTextView(
 		ContextThemeWrapper(context, R.style.ThemeOverlay_Kotatsu_EpubSelectableText),
 	) {
 		private val selectionBackgroundColor = highlightColor
@@ -2697,6 +2732,27 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 				setTextSelectHandleLeft(createSelectionHandle()); setTextSelectHandleRight(createSelectionHandle()); setTextSelectHandle(createSelectionHandle())
 			}
 		}
+		// The recycler/pager must own the stream while locked, not the selectable text or its
+		// link/highlight/TTS listener. Keep text selectability, layout and spans unchanged.
+		override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+			if (isTouchLocked() && event.actionMasked != MotionEvent.ACTION_CANCEL) return false
+			return super.dispatchTouchEvent(event)
+		}
+
+		fun cancelTouchInteraction() {
+			cancelPendingInputEvents()
+			val now = SystemClock.uptimeMillis()
+			val cancel = MotionEvent.obtain(now, now, MotionEvent.ACTION_CANCEL, 0f, 0f, 0)
+			try {
+				super.dispatchTouchEvent(cancel)
+				doubleTapDetector.onTouchEvent(cancel)
+			} finally {
+				cancel.recycle()
+			}
+			suppressDoubleTap = false
+			(text as? Spannable)?.let(Selection::removeSelection)
+		}
+
 		override fun onTouchEvent(event: MotionEvent): Boolean {
 			doubleTapDetector.onTouchEvent(event)
 			if (suppressDoubleTap) {
