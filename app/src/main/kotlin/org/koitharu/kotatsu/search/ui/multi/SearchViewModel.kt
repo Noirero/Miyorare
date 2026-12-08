@@ -77,6 +77,10 @@ import java.util.IdentityHashMap
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 
+// Diagnostic-only scheduling probe. Never merge this temporary hook.
+@Volatile
+internal var searchResultsCollectionProbe: (suspend (List<SearchResultsListModel>) -> Unit)? = null
+
 private const val MAX_PARALLELISM = 5
 private const val POPULAR_SOURCE_LIMIT = 100
 
@@ -323,7 +327,12 @@ class SearchViewModel @Inject constructor(
 	internal class RenderSnapshot(val epoch: Long, val items: List<ListModel>)
 
 	internal val renderSnapshots: StateFlow<RenderSnapshot> = combine(
-		results,
+		kotlinx.coroutines.flow.flow {
+			results.collect { groups ->
+				emit(groups)
+				searchResultsCollectionProbe?.invoke(groups)
+			}
+		},
 		// A fast search may finish before collection starts. Never require observing a loading pulse.
 		loadingCounter,
 		hasResultsOnlyState,

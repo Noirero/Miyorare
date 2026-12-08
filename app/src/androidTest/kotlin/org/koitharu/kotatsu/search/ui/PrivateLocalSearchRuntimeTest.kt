@@ -1994,6 +1994,155 @@ class PrivateLocalSearchRuntimeTest {
 		}
 	}
 
+	@Test fun localOnlyFavouritesRestoreAfterBackground(): Unit = runBlocking {
+		verifyLocalOnlyFavouritesResume(controlledCollector = false)
+	}
+
+	@Test fun equalLocalResultsRestoreWhenCollectorSkipsReset(): Unit = runBlocking {
+		verifyLocalOnlyFavouritesResume(controlledCollector = true)
+	}
+
+	// A diagnostic-only scheduling control on the real SearchActivity/VM. The desired
+	// outcome is still a newly authorized, actually bound row, not a green reproduction
+	// of a stuck screen. This probe is not a delivery candidate.
+	private suspend fun verifyLocalOnlyFavouritesResume(controlledCollector: Boolean) {
+		val normal = remote(820_151L, "Resume normal control")
+		val restricted = remote(820_152L, "Resume private control")
+		favourite(normal, FavouriteSpace.NORMAL)
+		favourite(restricted, FavouriteSpace.PRIVATE)
+		assertTrue(settings.isSearchLocalOnly)
+		val entered = CompletableDeferred<List<SearchResultsListModel>>()
+		val release = CompletableDeferred<Unit>()
+		val previousProbe = org.koitharu.kotatsu.search.ui.multi.searchResultsCollectionProbe
+		check(previousProbe == null)
+		if (controlledCollector) {
+			org.koitharu.kotatsu.search.ui.multi.searchResultsCollectionProbe = { groups ->
+				if (groups.any { it.titleResId == R.string.favourites && it.list.any { row -> row.id == normal.id } } &&
+					entered.complete(groups)) release.await()
+			}
+		}
+		val intent = Intent(context, SearchActivity::class.java)
+			.putExtra(AppRouter.KEY_QUERY, query)
+			.putExtra(AppRouter.KEY_KIND, SearchKind.SIMPLE)
+			.putExtra(AppRouter.KEY_CATALOG_NOVEL_SCOPE, false)
+		try {
+			ActivityScenario.launch<SearchActivity>(intent).use { scenario ->
+				lateinit var vm: SearchViewModel
+				scenario.onActivity { vm = ViewModelProvider(it)[SearchViewModel::class.java] }
+				@Suppress("UNCHECKED_CAST")
+				val raw = SearchViewModel::class.java.getDeclaredField("results").apply { isAccessible = true }
+					.get(vm) as kotlinx.coroutines.flow.StateFlow<List<SearchResultsListModel>>
+				data class BoundRow(val epoch: Long, val model: MangaListModel)
+				fun localRow(groups: List<SearchResultsListModel>) =
+					groups.singleOrNull { it.titleResId == R.string.favourites }?.list?.singleOrNull { it.id == normal.id }
+				fun assertPrivateExcluded(groups: List<SearchResultsListModel>) {
+					assertFalse("Private-only fixture must not be published", groups.any { g -> g.list.any { it.id == restricted.id } })
+				}
+				var old: BoundRow? = null
+				var phase = "initial"
+				suspend fun report(stage: String) = withContext(Dispatchers.Main) {
+					val groups = raw.value
+					val row = localRow(groups)
+					val snapshot = vm.renderSnapshots.value
+					val projected = localRow(snapshot.items.filterIsInstance<SearchResultsListModel>())
+					Log.i("P2ResumeProbe", "stage=$stage controlled=$controlledCollector rawGroups=${groups.size} " +
+						"rawRows=${groups.sumOf { it.list.size }} rawNormal=${row != null} rawIsOld=${row != null && row === old?.model} " +
+						"projectedNormal=${projected != null} projectedIsRaw=${projected != null && projected === row} " +
+						"snapshotEpoch=${snapshot.epoch} epochCurrent=${vm.isRenderEpochCurrent(snapshot.epoch)} " +
+						"renderAccepted=${vm.renderEpochFor(snapshot.items) == snapshot.epoch} " +
+						"oldActionCurrent=${old?.let { vm.isCurrentActionItem(it.model) }}")
+				}
+				suspend fun awaitBound(after: Long? = null): BoundRow = withTimeout(20_000) {
+					var found: BoundRow? = null
+					while (found == null) {
+						scenario.onActivity { activity ->
+							assertSame("Background return must exercise the same ViewModel", vm, ViewModelProvider(activity)[SearchViewModel::class.java])
+							val recycler = activity.findViewById<RecyclerView>(R.id.recyclerView)
+							val adapter = recycler.adapter as SearchAdapter
+							val epoch = vm.renderEpochFor(adapter.items) ?: return@onActivity
+							if (epoch == after || !recycler.isShown || recycler.hasPendingAdapterUpdates() ||
+								activity.findViewById<View>(R.id.search_transition_loading).isShown) return@onActivity
+							val groups = adapter.items.filterIsInstance<SearchResultsListModel>()
+							assertPrivateExcluded(groups)
+							val row = localRow(groups) ?: return@onActivity
+							val position = adapter.items.indexOfFirst { it is SearchResultsListModel && it.titleResId == R.string.favourites }
+							if (position < 0) return@onActivity
+							val group = adapter.items[position] as SearchResultsListModel
+							val holder = recycler.findViewHolderForAdapterPosition(position)
+							if (holder == null) {
+								recycler.scrollToPosition(position)
+								return@onActivity
+							}
+							val groupHolder = holder as? AdapterDelegateViewBindingViewHolder<*, *> ?: return@onActivity
+							if (groupHolder.item !== group || !holder.itemView.isShown) return@onActivity
+							val nested = holder.itemView.findViewById<RecyclerView>(R.id.recyclerView)
+							val card = nested.findViewHolderForAdapterPosition(group.list.indexOfFirst { it === row }) as? AdapterDelegateViewBindingViewHolder<*, *> ?: return@onActivity
+							if (card.item === row && card.itemView.isShown && !nested.hasPendingAdapterUpdates()) found = BoundRow(epoch, row)
+						}
+						if (found == null) delay(20)
+					}
+					checkNotNull(found)
+				}
+				try {
+					val initial = awaitBound()
+					old = initial
+					val initialRaw = raw.value
+					assertSame(initial.model, localRow(initialRaw))
+					assertPrivateExcluded(initialRaw)
+					assertSame(initial.model, vm.authorizeActionItems(listOf(initial.model)).single())
+					if (controlledCollector) {
+						val held = withTimeout(20_000) { entered.await() }
+						assertSame("Collector must hold the original published row", initial.model, localRow(held))
+					}
+					report("initial-bound")
+					phase = "background"
+					scenario.moveToState(Lifecycle.State.CREATED)
+					assertFalse(vm.isRenderEpochCurrent(initial.epoch))
+					assertTrue(vm.authorizeActionItems(listOf(initial.model)).isEmpty())
+					report("retired")
+					phase = "resume-raw"
+					scenario.moveToState(Lifecycle.State.RESUMED)
+					val freshRaw = withTimeout(20_000) {
+						var groups = raw.value
+						while (localRow(groups).let { it == null || it === initial.model }) {
+							delay(20)
+							groups = raw.value
+						}
+						groups
+					}
+					val fresh = checkNotNull(localRow(freshRaw))
+					assertPrivateExcluded(freshRaw)
+					assertNotSame(initial.model, fresh)
+					assertTrue("Old row must remain unauthorized", vm.authorizeActionItems(listOf(initial.model)).isEmpty())
+					assertSame(fresh, vm.authorizeActionItems(listOf(fresh)).single())
+					if (controlledCollector) {
+						assertEquals("Equal-result precondition for StateFlow conflation", initialRaw, freshRaw)
+						withTimeout(20_000) {
+							vm.renderSnapshots.first { it.epoch != initial.epoch }
+						}
+						assertSame("The held collector must still contain the old row", initial.model,
+							localRow(vm.renderSnapshots.value.items.filterIsInstance<SearchResultsListModel>()))
+					}
+					report("fresh-raw-before-release")
+					release.complete(Unit)
+					phase = "resume-render"
+					val restored = awaitBound(initial.epoch)
+					assertSame(fresh, restored.model)
+					assertSame(restored.model, vm.authorizeActionItems(listOf(restored.model)).single())
+					assertTrue(vm.authorizeActionItems(listOf(initial.model)).isEmpty())
+					phase = "completed"
+					report("fresh-bound")
+				} finally {
+					release.complete(Unit)
+					withContext(NonCancellable) { report("final-$phase") }
+				}
+			}
+		} finally {
+			release.complete(Unit)
+			org.koitharu.kotatsu.search.ui.multi.searchResultsCollectionProbe = previousProbe
+		}
+	}
+
 	@Test fun ordinaryDetailsRoundTripShowsSafeTransitionPresentation(): Unit = runBlocking {
 		val manga = remote(820_141L, "Details transition control")
 		favourite(manga, FavouriteSpace.NORMAL)
