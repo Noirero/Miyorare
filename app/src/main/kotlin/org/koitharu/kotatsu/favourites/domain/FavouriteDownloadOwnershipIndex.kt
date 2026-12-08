@@ -56,22 +56,22 @@ class FavouriteDownloadOwnershipIndex @Inject constructor(
 		// historical folder can be visible from another scope and must not override the receipt.
 		val evidence = withContext(Dispatchers.IO) { ExhentaiChapterOwnership.inspectDestination(value.file) }
 		if ((evidence as? ExhentaiChapterOwnership.Evidence.Owned)?.receipt != null) return
-		PrivateFavouritesIsolation.withSearchVisibilityMutation {
-			db.withTransaction {
-				// BaseApp collects ownership and LocalMangaIndex independently. Either consumer can win
-				// the completion event, so persist a missing parent atomically with its ownership rows.
-				// Existing remote/local metadata must not be replaced by this secondary index writer.
-				if (value.manga.id !in db.getMangaDao()) {
-					val tags = value.manga.tags.toEntities()
-					db.getTagsDao().upsert(tags)
-					db.getMangaDao().upsert(value.manga.toEntity(), tags)
-				}
-				val dao = db.getFavouriteDownloadIndexDao()
-				val existingBySpace = dao.findEntries(listOf(value.manga.id)).associateBy { it.space }
-				val changed = entries.filter { entry -> existingBySpace[entry.space]?.path != entry.path }
-				if (changed.isNotEmpty()) {
-					dao.upsert(changed)
-				}
+		PrivateFavouritesIsolation.withConditionalSearchVisibilityTransaction(db) { beginMutation ->
+			// BaseApp collects ownership and LocalMangaIndex independently. Either consumer can win
+			// the completion event, so persist a missing parent atomically with its ownership rows.
+			// Existing remote/local metadata must not be replaced by this secondary index writer.
+			if (value.manga.id !in db.getMangaDao()) {
+				beginMutation()
+				val tags = value.manga.tags.toEntities()
+				db.getTagsDao().upsert(tags)
+				db.getMangaDao().upsert(value.manga.toEntity(), tags)
+			}
+			val dao = db.getFavouriteDownloadIndexDao()
+			val existingBySpace = dao.findEntries(listOf(value.manga.id)).associateBy { it.space }
+			val changed = entries.filter { entry -> existingBySpace[entry.space]?.path != entry.path }
+			if (changed.isNotEmpty()) {
+				beginMutation()
+				dao.upsert(changed)
 			}
 		}
 	}

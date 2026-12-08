@@ -4,6 +4,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.util.Log
 import android.view.View
+import android.view.ViewTreeObserver
 import androidx.core.content.edit
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.SavedStateHandle
@@ -16,6 +17,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.work.Configuration
 import androidx.work.WorkManager
+import com.hannesdorfmann.adapterdelegates4.dsl.AdapterDelegateViewBindingViewHolder
 import dagger.hilt.android.testing.HiltAndroidRule
 import dagger.hilt.android.testing.HiltAndroidTest
 import kotlinx.coroutines.CompletableDeferred
@@ -49,8 +51,10 @@ import org.koitharu.kotatsu.core.prefs.ProgressIndicatorMode
 import org.koitharu.kotatsu.core.ui.model.MangaOverride
 import org.koitharu.kotatsu.history.data.HistoryEntity
 import org.koitharu.kotatsu.list.ui.model.MangaGridModel
+import org.koitharu.kotatsu.list.ui.model.MangaListModel
 import org.koitharu.kotatsu.core.util.ext.MimeType
 import org.koitharu.kotatsu.download.domain.DownloadDestinationStore
+import org.koitharu.kotatsu.details.ui.DetailsExpressiveActivity
 import org.koitharu.kotatsu.explore.data.MangaSourcesRepository
 import org.koitharu.kotatsu.favourites.data.FavouriteDownloadIndexEntity
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
@@ -691,10 +695,19 @@ class UnifiedSearchSessionRuntimeTest {
 					awaitCalls(slowId, 1)
 					assertEquals(1, calls(fastId))
 					assertEquals(1, calls(emptyId))
-					// Retire real requests; inject a controlled non-cancellable predecessor.
+					// Covering Search must not reset the valid partial session or its requests.
+					scenario.moveToState(Lifecycle.State.CREATED)
+					assertTrue("Covered session must retain its valid frame", vm.isRenderEpochCurrent(initial.epoch))
+					scenario.moveToState(Lifecycle.State.RESUMED)
+					assertTrue("Returning must preserve the current session", vm.isRenderEpochCurrent(initial.epoch))
+					assertEquals(GlobalSearchProgress(2, 3), vm.renderSnapshots.value.progress)
+					assertEquals(1, calls(fastId))
+					assertEquals(1, calls(emptyId))
+					assertEquals(1, calls(slowId))
+					// A superseding owner, unlike a covered Activity, must retire the old request.
 					scenario.moveToState(Lifecycle.State.STARTED)
-					jsHost.call(slowId, "searchNovels", listOf("ugs-release", 1))
 					val token = owner.begin {}
+					jsHost.call(slowId, "searchNovels", listOf("ugs-release", 1))
 					val blocked = launch(Dispatchers.Default, start = CoroutineStart.LAZY) {
 						owner.run(token) {
 							withContext(NonCancellable) {
@@ -769,6 +782,206 @@ class UnifiedSearchSessionRuntimeTest {
 			restoreFixture?.reverse()
 			restorePrevious?.reverse()
 			for (id in listOf(fastId, slowId, emptyId)) if (manager.isInstalled(id)) manager.uninstall(id)
+		}
+	}
+
+	@Test fun coveredSearchRejectsObsoletePrivateVisibilityOnReturn(): Unit = runBlocking {
+		val normal = remote(820_093L, "Covered normal")
+		val private = remote(820_094L, "Covered private")
+		favourite(normal, FavouriteSpace.NORMAL)
+		favourite(private, FavouriteSpace.PRIVATE)
+		val allowed = download(normal, FavouriteSpace.NORMAL)
+		val restricted = download(private, FavouriteSpace.PRIVATE)
+		val both = setOf(allowed.manga.id, restricted.manga.id)
+		PrivateFavouritesIsolation.setDisabled(db, true)
+		val intent = Intent(context, SearchActivity::class.java)
+			.putExtra(AppRouter.KEY_QUERY, query)
+			.putExtra(AppRouter.KEY_KIND, SearchKind.SIMPLE)
+			.putExtra(AppRouter.KEY_CATALOG_NOVEL_SCOPE, false)
+		ActivityScenario.launch<SearchActivity>(intent).use { scenario ->
+			lateinit var vm: SearchViewModel
+			scenario.onActivity { vm = ViewModelProvider(it)[SearchViewModel::class.java] }
+			val initial = withTimeout(20_000) {
+				vm.renderSnapshots.first { snapshot ->
+					!snapshot.loading && vm.isRenderEpochCurrent(snapshot.epoch) &&
+						snapshot.items.filterIsInstance<SearchResultsListModel>().any { group ->
+							group.source == LocalMangaSource && group.list.map { it.id }.containsAll(both)
+						}
+				}
+			}
+			val oldRows = initial.items.filterIsInstance<SearchResultsListModel>()
+				.single { it.source == LocalMangaSource }.list.filter { it.id in both }
+			scenario.moveToState(Lifecycle.State.CREATED)
+			assertTrue(vm.isRenderEpochCurrent(initial.epoch))
+			PrivateFavouritesIsolation.setDisabled(db, false)
+			assertFalse("Covering Search must not lease obsolete authorization", vm.isRenderEpochCurrent(initial.epoch))
+			assertTrue(vm.authorizeActionItems(oldRows).isEmpty())
+			scenario.moveToState(Lifecycle.State.RESUMED)
+			val fresh = withTimeout(20_000) {
+				vm.renderSnapshots.first { snapshot ->
+					!snapshot.loading && snapshot.epoch != initial.epoch && vm.isRenderEpochCurrent(snapshot.epoch) &&
+						snapshot.items.filterIsInstance<SearchResultsListModel>().any { group ->
+							group.source == LocalMangaSource && group.list.map { it.id }.toSet() == setOf(allowed.manga.id)
+						}
+				}
+			}
+			val rows = fresh.items.filterIsInstance<SearchResultsListModel>().single { it.source == LocalMangaSource }.list
+			assertEquals(setOf(allowed.manga.id), vm.authorizeActionItems(rows).map { it.id }.toSet())
+			assertTrue(vm.authorizeActionItems(oldRows).isEmpty())
+			withTimeout(20_000) {
+				var rendered = false
+				while (!rendered) {
+					scenario.onActivity { activity ->
+						val recycler = activity.findViewById<RecyclerView>(R.id.recyclerView)
+						val groups = (recycler.adapter as SearchAdapter).items.filterIsInstance<SearchResultsListModel>()
+							.filter { it.source == LocalMangaSource }
+						if (recycler.isShown) {
+							assertFalse("Protected row must not be rendered after return",
+								groups.any { group -> group.list.any { it.id == restricted.manga.id } })
+							rendered = groups.any { group -> group.list.any { it.id == allowed.manga.id } }
+						}
+					}
+					if (!rendered) delay(20)
+				}
+			}
+		}
+	}
+
+	@Test fun unchangedDownloadOwnershipDoesNotRetireSearchVisibility(): Unit = runBlocking {
+		val manga = remote(820_091L, "Stable ownership")
+		favourite(manga, FavouriteSpace.NORMAL)
+		val copy = download(manga, FavouriteSpace.NORMAL)
+		val dao = db.getFavouriteDownloadIndexDao()
+		assertEquals(copy.file.canonicalPath, dao.findEntry(FavouriteSpace.NORMAL.dbValue, copy.manga.id)?.path)
+		val before = PrivateFavouritesIsolation.searchRevision.value
+		ownership.emit(copy)
+		assertEquals("Unchanged ownership must not retire Search visibility",
+			before, PrivateFavouritesIsolation.searchRevision.value)
+		ownership.removePath(copy.file)
+		val removed = PrivateFavouritesIsolation.searchRevision.value
+		assertNull(dao.findEntry(FavouriteSpace.NORMAL.dbValue, copy.manga.id))
+		ownership.emit(copy)
+		assertTrue("An actual ownership write must advance the revision",
+			PrivateFavouritesIsolation.searchRevision.value.generation > removed.generation)
+		assertEquals(copy.file.canonicalPath, dao.findEntry(FavouriteSpace.NORMAL.dbValue, copy.manga.id)?.path)
+	}
+
+	@Test fun ordinaryDetailsRoundTripRetainsCurrentSearchFrame(): Unit = runBlocking {
+		val manga = remote(820_092L, "Details return control")
+		favourite(manga, FavouriteSpace.NORMAL)
+		val allowed = download(manga, FavouriteSpace.NORMAL)
+		val intent = Intent(context, SearchActivity::class.java)
+			.putExtra(AppRouter.KEY_QUERY, query)
+			.putExtra(AppRouter.KEY_KIND, SearchKind.SIMPLE)
+			.putExtra(AppRouter.KEY_CATALOG_NOVEL_SCOPE, false)
+		val instrumentation = InstrumentationRegistry.getInstrumentation()
+		val monitor = instrumentation.addMonitor(DetailsExpressiveActivity::class.java.name, null, false)
+		var details: DetailsExpressiveActivity? = null
+		try {
+			ActivityScenario.launch<SearchActivity>(intent).use { scenario ->
+				lateinit var search: SearchActivity
+				lateinit var vm: SearchViewModel
+				lateinit var recycler: RecyclerView
+				lateinit var adapter: SearchAdapter
+				scenario.onActivity {
+					search = it
+					vm = ViewModelProvider(it)[SearchViewModel::class.java]
+					recycler = it.findViewById(R.id.recyclerView)
+					adapter = recycler.adapter as SearchAdapter
+				}
+				data class BoundRow(val epoch: Long, val model: MangaListModel, val view: View)
+				fun currentRow(): BoundRow? {
+					val snapshot = vm.renderSnapshots.value
+					if (snapshot.loading || !vm.isRenderEpochCurrent(snapshot.epoch) ||
+						!recycler.isShown || recycler.hasPendingAdapterUpdates()) return null
+					val position = adapter.items.indexOfFirst {
+						it is SearchResultsListModel && it.source == LocalMangaSource &&
+							it.list.any { row -> row.id == allowed.manga.id }
+					}
+					val group = adapter.items.getOrNull(position) as? SearchResultsListModel ?: return null
+					val holder = recycler.findViewHolderForAdapterPosition(position)
+					if (holder == null) {
+						recycler.scrollToPosition(position)
+						return null
+					}
+					val groupHolder = holder as? AdapterDelegateViewBindingViewHolder<*, *> ?: return null
+					if (groupHolder.item !== group || !holder.itemView.isShown) return null
+					val nested = holder.itemView.findViewById<RecyclerView>(R.id.recyclerView)
+					if (nested.hasPendingAdapterUpdates()) return null
+					val cardPosition = group.list.indexOfFirst { it.id == allowed.manga.id }
+					val card = nested.findViewHolderForAdapterPosition(cardPosition) as? AdapterDelegateViewBindingViewHolder<*, *> ?: return null
+					val model = group.list[cardPosition]
+					return if (card.item === model && card.itemView.isShown) BoundRow(snapshot.epoch, model, card.itemView) else null
+				}
+				suspend fun awaitRow(): BoundRow = withTimeout(20_000) {
+					var row: BoundRow? = null
+					while (row == null) {
+						row = withContext(Dispatchers.Main) { currentRow() }
+						if (row == null) delay(20)
+					}
+					checkNotNull(row)
+				}
+				val initial = awaitRow()
+				val revision = PrivateFavouritesIsolation.searchRevision.value
+				val policy = searchCache.capturePolicy()
+				var returning = false
+				var returnFrames = 0
+				var blankFrames = 0
+				var changedFrames = 0
+				val returnDraw = CompletableDeferred<Unit>()
+				val observer = ViewTreeObserver.OnDrawListener {
+					if (returning && search.viewBinding.root.isShown && recycler.windowVisibility == View.VISIBLE) {
+						returnFrames++
+						if (PrivateFavouritesIsolation.searchRevision.value != revision || !searchCache.isCurrent(policy)) {
+							changedFrames++
+						} else if (!recycler.isShown || !vm.isRenderEpochCurrent(initial.epoch) ||
+							adapter.items.filterIsInstance<SearchResultsListModel>().none { group -> group.list.any { it === initial.model } }) {
+							blankFrames++
+						}
+						returnDraw.complete(Unit)
+					}
+				}
+				try {
+					withContext(Dispatchers.Main) {
+						search.viewBinding.root.viewTreeObserver.addOnDrawListener(observer)
+						assertSame(initial.model, checkNotNull(currentRow()).model)
+						assertTrue("Bound Local card must open Details", initial.view.performClick())
+					}
+					val opened = instrumentation.waitForMonitorWithTimeout(monitor, 20_000) as? DetailsExpressiveActivity
+						?: error("The Search card did not open Details")
+					details = opened
+					withTimeout(20_000) {
+						while (!withContext(Dispatchers.Main) {
+							opened.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && opened.hasWindowFocus()
+						}) delay(20)
+					}
+					assertTrue("Ordinary Details must not retire a valid result frame", vm.isRenderEpochCurrent(initial.epoch))
+					withContext(Dispatchers.Main) {
+						returning = true
+						opened.onBackPressedDispatcher.onBackPressed()
+					}
+					withTimeout(20_000) { returnDraw.await() }
+					val restored = awaitRow()
+					withContext(Dispatchers.Main) {
+						returning = false
+						val evidence = "returnFrames=$returnFrames blankFrames=$blankFrames changedFrames=$changedFrames"
+						Log.i("UnifiedSearchSession", evidence)
+						assertTrue("No return frame was observed: $evidence", returnFrames > 0)
+						assertEquals("Controlled fixture changed visibility dependencies: $evidence", 0, changedFrames)
+						assertEquals("Valid results must not disappear on Details return: $evidence", 0, blankFrames)
+						assertEquals(initial.epoch, restored.epoch)
+						assertSame(initial.model, restored.model)
+					}
+				} finally {
+					withContext(NonCancellable + Dispatchers.Main) {
+						returning = false
+						search.viewBinding.root.viewTreeObserver.takeIf { it.isAlive }?.removeOnDrawListener(observer)
+						details?.takeUnless { it.isFinishing || it.isDestroyed }?.finish()
+					}
+				}
+			}
+		} finally {
+			instrumentation.removeMonitor(monitor)
 		}
 	}
 

@@ -126,6 +126,16 @@ class MangaSourcesRepository @Inject constructor(
 		return buildSortedSourceInfoList(getAllEnabledSources()).map { it.mangaSource }
 	}
 
+	/** Global Search admission is distinct from the ordinary Explore inventory. */
+	internal fun getSearchEnabledSources(): List<MangaSource> {
+		val mihon = mihonExtensionManager?.let { manager ->
+			manager.initialize()
+			manager.getSearchSources().filterNot { settings.isNsfwContentDisabled && it.isNsfw }
+		}.orEmpty()
+		val ln = lnPluginManager?.getSearchSources().orEmpty()
+		return buildSortedSourceInfoList(mihon + ln + getTsukiSources() + getKotatsuSources()).map { it.mangaSource }
+	}
+
 	/**
 	 * Inventory for the migration picker, not an executable migration pool.
 	 * Read installed extension/plugin registrations independently of Explore visibility,
@@ -305,7 +315,13 @@ class MangaSourcesRepository @Inject constructor(
 		val manager = mihonExtensionManager ?: return emptyList()
 		manager.initialize()
 		val hideNsfw = settings.isNsfwContentDisabled
-		return manager.getSearchSources().filterNot { hideNsfw && it.isNsfw }
+		val hiddenPackages = settings.mihonHiddenPackages
+		val disabledSourceIds = settings.mihonDisabledSourceIds
+		return manager.getMihonMangaSources()
+			.filterNot { hideNsfw && it.isNsfw }
+			.filterNot { it.pkgName in hiddenPackages }
+			.filterNot { it.sourceId.toString() in disabledSourceIds }
+			.filterNot { isLanguageDisabled(it.language, disabledSourceIds) }
 	}
 
 	/**
@@ -377,7 +393,9 @@ class MangaSourcesRepository @Inject constructor(
 	/** Novel plugins mixed straight into Explore alongside manga sources. */
 	fun getLnSources(): List<LnMangaSource> {
 		val manager = lnPluginManager ?: return emptyList()
-		return manager.getSearchSources()
+		manager.initialize()
+		val hidden = settings.lnHiddenPlugins
+		return manager.getAll().filterNot { it.pluginId in hidden }
 	}
 
 	fun observeLnSources(): Flow<List<LnMangaSource>> {

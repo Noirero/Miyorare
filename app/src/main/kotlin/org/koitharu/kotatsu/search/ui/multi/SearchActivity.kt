@@ -534,13 +534,22 @@ class SearchActivity :
 		super.onResume()
 		isReplacingSearch = false
 		viewModel.setSearchActive(true)
+		// A covered session may have lost its owner or a visibility dependency.
+		// Retain a valid frame, but never reveal a retired generation on return.
+		if (visibleRenderEpoch?.let(viewModel::isRenderEpochCurrent) == false) concealRender()
 	}
 
 	override fun onPause() {
 		actionJob?.cancel()
 		contextActionTarget = null
-		concealRender()
-		viewModel.setSearchActive(false)
+		selectionController.clear()
+		// Details, Reader and configuration changes do not end the search session.
+		// Keep the selected scope's execution and committed frame, as on ordinary
+		// navigation. Actual replacement/finish and ViewModel cleanup retire it.
+		if (isFinishing || isReplacingSearch) {
+			concealRender()
+			viewModel.setSearchActive(false)
+		}
 		super.onPause()
 	}
 

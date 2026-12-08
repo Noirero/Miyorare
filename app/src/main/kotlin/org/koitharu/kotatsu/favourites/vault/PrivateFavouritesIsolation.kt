@@ -64,6 +64,18 @@ object PrivateFavouritesIsolation {
 		}
 	}
 
+	internal suspend fun <T> withSearchVisibilityTransaction(
+		database: MangaDatabase,
+		block: suspend () -> T,
+	): T = withSearchVisibilityMutation { database.withTransaction { block() } }
+
+	internal suspend fun <T> withConditionalSearchVisibilityTransaction(
+		database: MangaDatabase,
+		block: suspend (() -> Unit) -> T,
+	): T = withConditionalSearchVisibilityMutation { begin ->
+		database.withTransaction { block(begin) }
+	}
+
 	internal fun <T> withSearchVisibilityMutationSync(block: () -> T): T {
 		beginSearchVisibilityMutation()
 		return try {
@@ -81,10 +93,8 @@ object PrivateFavouritesIsolation {
 		}
 
 	suspend fun setDisabled(database: MangaDatabase, disabled: Boolean) {
-		withSearchVisibilityMutation {
-			database.withTransaction {
-				setDisabledInCurrentTransaction(database, disabled)
-			}
+		withSearchVisibilityTransaction(database) {
+			setDisabledInCurrentTransaction(database, disabled)
 		}
 	}
 

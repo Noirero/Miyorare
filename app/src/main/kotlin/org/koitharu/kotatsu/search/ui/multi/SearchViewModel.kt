@@ -367,7 +367,8 @@ class SearchViewModel @Inject constructor(
 		.stateIn(viewModelScope + Dispatchers.Default, SharingStarted.Eagerly, listOf(LoadingState))
 
 	init {
-		// Execution starts on resume. Always dispatch collection to Main; never call the session owner inline while
+		// Execution starts on the first resume and survives ordinary covered navigation.
+		// Always dispatch collection to Main; never call the session owner inline while
 		// a policy owner is publishing a revision under its own lock.
 		viewModelScope.launch(Dispatchers.Main) {
 			combine(combine(searchCache.policies, PrivateFavouritesIsolation.searchRevision, MihonExtensionManager.novelIdentityState) { _, _, _ -> Unit }, sourcesRepository.mihonSearchRevision, sourcesRepository.lnSearchRevision, sourcesRepository.kotatsuSearchRevision, sourcesRepository.tsukiSearchRevision) { _, _, _, _, _ ->
@@ -431,7 +432,7 @@ class SearchViewModel @Inject constructor(
 							val current = historyRepository.search(query, kind, Int.MAX_VALUE)
 							requested.filter { row -> current.any { it.matchesActionIdentity(row.manga) } }
 						}
-						else -> if (sourcesRepository.getEnabledSources().any { it.name == group.source.name }) {
+						else -> if (sourcesRepository.getSearchEnabledSources().any { it.name == group.source.name }) {
 							requested
 						} else {
 							emptyList()
@@ -461,7 +462,7 @@ class SearchViewModel @Inject constructor(
 			false
 		} else withContext(Dispatchers.IO) {
 			runCatchingCancellable {
-				sourcesRepository.getEnabledSources().any { it.name == group.source.name }
+				sourcesRepository.getSearchEnabledSources().any { it.name == group.source.name }
 			}.getOrDefault(false)
 		}
 		return allowed && isCurrentActionGroup(group)
@@ -685,7 +686,7 @@ class SearchViewModel @Inject constructor(
 
 	private suspend fun prepareRemotePlan(epoch: Long, context: VisibilityContext): RemotePlan {
 		sourcesRepository.ensureExternalSourcesReady()
-		val allSources = sourcesRepository.getEnabledSources()
+		val allSources = sourcesRepository.getSearchEnabledSources()
 			.filter { it.isNovelContentSource == context.novelScope }
 			.filter { context.remoteValidityFor(it.name) != null }
 		refreshAvailableLanguages(epoch, allSources)

@@ -98,13 +98,11 @@ class MangaListMapper @Inject constructor(
 		val privateDao = db.getPrivateFavouritesDao()
 		val isolated = !privateDao.isIsolationDisabled()
 		val ids = manga.map { it.id }.distinct()
-		val privateIds = if (isolated) ids.chunked(500).flatMap {
-			privateDao.findActiveMangaIdsForSearch(it)
-		}.toHashSet() else emptySet()
-		val normalIds = privateIds.chunked(500).flatMap {
-			db.getFavouritesDao().findActiveMangaIdsForSearch(it)
-		}.toHashSet()
-		val privateOnly = privateIds - normalIds
+		val privateMemberships = if (isolated) ids.chunked(500).flatMap {
+			privateDao.findSearchMemberships(it)
+		} else emptyList()
+		val privateIds = privateMemberships.mapTo(HashSet()) { it.mangaId }
+		val privateOnly = privateMemberships.filterNot { it.hasNormalMembership }.mapTo(HashSet()) { it.mangaId }
 		val privateHistory = if (isolated) ids.chunked(500).flatMap {
 			db.getHistoryDao().findByIds(it)
 		}.filter { it.space == FavouriteSpace.PRIVATE.dbValue }.mapTo(HashSet()) { it.mangaId } else emptySet()
