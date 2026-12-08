@@ -4,7 +4,6 @@ import android.content.Context
 import android.content.SharedPreferences
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emitAll
@@ -27,7 +26,6 @@ import org.koitharu.kotatsu.mihon.model.MihonMangaSource
 import org.koitharu.kotatsu.parsers.model.MangaSource
 import org.koitharu.kotatsu.tsuki.TsukiPluginManager
 import org.koitharu.kotatsu.tsuki.model.TsukiMangaSource
-import org.koitharu.kotatsu.tsuki.model.TsukiSourceIdentity
 import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -71,56 +69,6 @@ class MangaSourcesRepository @Inject constructor(
 
 	private val usageRefresh = MutableStateFlow(0)
 	private val pinnedRefresh = MutableStateFlow(0)
-
-	internal val mihonSearchRevision: StateFlow<Long> = mihonExtensionManager?.searchRevision ?: MutableStateFlow(0L)
-	internal fun captureMihonSearchRevision(): Long = mihonExtensionManager?.captureSearchRevision() ?: 0L
-	internal fun publishIfMihonSearchRevisionCurrent(revision: Long, block: () -> Unit): Boolean {
-		val manager = mihonExtensionManager
-		if (manager != null) return manager.publishIfSearchRevisionCurrent(revision, block)
-		if (revision != 0L) return false
-		block()
-		return true
-	}
-
-	internal val lnSearchRevision: StateFlow<Long> = lnPluginManager?.searchRevision ?: MutableStateFlow(0L)
-	internal fun captureLnSearchRevision(): Long = lnPluginManager?.captureSearchRevision() ?: 0L
-	internal fun publishIfLnSearchRevisionCurrent(revision: Long, block: () -> Unit): Boolean {
-		val manager = lnPluginManager
-		if (manager != null) return manager.publishIfSearchRevisionCurrent(revision, block)
-		if (revision != 0L) return false
-		block()
-		return true
-	}
-
-	internal val kotatsuSearchRevision: StateFlow<Long> = kotatsuRuntimeManager?.searchRevision ?: MutableStateFlow(0L)
-	internal fun captureKotatsuSearchRevision(): Long = kotatsuSearchRevision.value
-	internal fun publishIfKotatsuSearchRevisionCurrent(revision: Long, block: () -> Unit): Boolean {
-		val manager = kotatsuRuntimeManager
-		if (manager != null) return manager.publishIfSearchRevisionCurrent(revision, block)
-		if (revision != 0L) return false
-		block()
-		return true
-	}
-
-	internal val tsukiSearchRevision: StateFlow<Long> = tsukiPluginManager?.searchRevision ?: MutableStateFlow(0L)
-	internal fun captureTsukiSearchRevision(): Long = tsukiSearchRevision.value
-	internal fun publishIfTsukiSearchRevisionCurrent(revision: Long, block: () -> Unit): Boolean {
-		val manager = tsukiPluginManager
-		if (manager != null) return manager.publishIfSearchRevisionCurrent(revision, block)
-		if (revision != 0L) return false
-		block()
-		return true
-	}
-
-	/** Stable only while this exact executable source remains eligible; never a logical ID token. */
-	internal fun captureSearchSourceTicket(name: String): Any? = when {
-		name.startsWith("MIHON_") -> mihonExtensionManager?.captureSearchSource(name)
-		name.startsWith("LN_") -> lnPluginManager?.captureSearchSource(name.removePrefix("LN_"))
-		name.startsWith(KotatsuMangaSource.PREFIX) ->
-			KotatsuMangaSource.sourceKeyOf(name)?.let { kotatsuRuntimeManager?.captureSearchSource(it) }
-		name.startsWith(TsukiSourceIdentity.PREFIX) -> tsukiPluginManager?.captureSearchSource(name, false)
-		else -> null
-	}
 
 	fun getEnabledSources(): List<MangaSource> {
 		return buildSortedSourceInfoList(getAllEnabledSources()).map { it.mangaSource }
@@ -305,7 +253,13 @@ class MangaSourcesRepository @Inject constructor(
 		val manager = mihonExtensionManager ?: return emptyList()
 		manager.initialize()
 		val hideNsfw = settings.isNsfwContentDisabled
-		return manager.getSearchSources().filterNot { hideNsfw && it.isNsfw }
+		val hiddenPackages = settings.mihonHiddenPackages
+		val disabledSourceIds = settings.mihonDisabledSourceIds
+		return manager.getMihonMangaSources()
+			.filterNot { hideNsfw && it.isNsfw }
+			.filterNot { it.pkgName in hiddenPackages }
+			.filterNot { it.sourceId.toString() in disabledSourceIds }
+			.filterNot { isLanguageDisabled(it.language, disabledSourceIds) }
 	}
 
 	/**
@@ -377,7 +331,9 @@ class MangaSourcesRepository @Inject constructor(
 	/** Novel plugins mixed straight into Explore alongside manga sources. */
 	fun getLnSources(): List<LnMangaSource> {
 		val manager = lnPluginManager ?: return emptyList()
-		return manager.getSearchSources()
+		manager.initialize()
+		val hidden = settings.lnHiddenPlugins
+		return manager.getAll().filterNot { it.pluginId in hidden }
 	}
 
 	fun observeLnSources(): Flow<List<LnMangaSource>> {

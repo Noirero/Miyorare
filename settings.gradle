@@ -22,5 +22,5 @@ dependencyResolutionManagement {
 	}
 }
 
-include ':app', ':kotatsu-runtime-fixture', ':kotatsu-runtime', ':p2-search-fixture'
+include ':app', ':kotatsu-runtime-fixture', ':kotatsu-runtime'
 rootProject.name = "Miyorare"

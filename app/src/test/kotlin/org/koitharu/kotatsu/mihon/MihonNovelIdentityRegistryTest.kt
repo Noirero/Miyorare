@@ -57,15 +57,4 @@ class MihonNovelIdentityRegistryTest {
 		registry.publish()
 		assertEquals(persisted, registry.state.value.knownNovelIds)
 	}
-	@Test fun obsoleteIdentitySnapshotCannotPublishAcrossPreparedOrCommittedChanges() {
-		val registry = MihonNovelIdentityRegistry()
-		val old = registry.state.value
-		assertTrue(registry.publishIfCurrent(old) {})
-		registry.prepare(listOf(42L to true), mapOf(42L to true)) {}
-		assertFalse(registry.publishIfCurrent(old) { error("Published while identity transition pending") })
-		registry.publish()
-		assertFalse(registry.publishIfCurrent(old) { error("Published obsolete identity") })
-		assertTrue(registry.publishIfCurrent(registry.state.value) {})
-	}
-
 }

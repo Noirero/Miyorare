@@ -17,6 +17,6 @@ class MigrationGlobalSearchBridge @Inject constructor(
 	private val searchHelperFactory: SearchV2Helper.Factory,
 ) {
 	suspend fun search(source: MangaSource, query: String): Result<List<Manga>> = runCatchingCancellable {
-		searchHelperFactory.create(source).searchForMigration(query.trim(), SearchKind.SIMPLE)?.manga.orEmpty()
+		searchHelperFactory.create(source)(query.trim(), SearchKind.SIMPLE)?.manga.orEmpty()
 	}
 }

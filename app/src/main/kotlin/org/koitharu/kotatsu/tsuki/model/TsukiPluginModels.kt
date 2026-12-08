@@ -71,8 +71,6 @@ data class TsukiPluginDescriptor(
 	val compatibilitySnapshotId: String? = null,
 	val compatibilityFarmCommit: String? = null,
 	val failureReason: String? = null,
-	/** Process-local executable installation identity; not persisted. */
-	val runtimeGeneration: Long = 0L,
 ) {
 	val storageKey: String
 		get() = "${provider.wireName.lowercase()}__$pluginId"
