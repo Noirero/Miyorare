@@ -14,15 +14,19 @@ import androidx.activity.viewModels
 import androidx.appcompat.view.ActionMode
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.children
 import androidx.core.view.isVisible
 import androidx.core.view.updateLayoutParams
 import androidx.core.view.updatePadding
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.withResumed
 import com.google.android.material.badge.BadgeDrawable
 import com.google.android.material.badge.BadgeUtils
 import com.google.android.material.color.MaterialColors
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.textfield.TextInputEditText
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.launch
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.exceptions.resolve.SnackbarErrorObserver
 import org.koitharu.kotatsu.core.nav.router
@@ -71,10 +75,13 @@ class SearchActivity :
 	private val viewModel by viewModels<SearchViewModel>()
 	private lateinit var selectionController: ListSelectionController
 	private var filterBadge: BadgeDrawable? = null
+	internal var isReplacingSearch = false
+		private set
 
 	override fun onCreate(savedInstanceState: Bundle?) {
 		super.onCreate(savedInstanceState)
 		setContentView(ActivitySearchBinding.inflate(layoutInflater))
+		viewModel.resumeAfterInterruptedReplacement()
 		applySearchChrome()
 		title = when (viewModel.kind) {
 			SearchKind.SIMPLE,
@@ -115,7 +122,8 @@ class SearchActivity :
 		supportActionBar?.setSubtitle(R.string.search_results)
 		addMenuProvider(SearchMenuProvider(this, viewModel))
 		viewBinding.statusBarScrim.background = StatusBarScrim.drawable(this)
-		viewBinding.toolbar.setOnClickListener { showSearchQueryDialog() }
+		viewBinding.toolbar.setOnClickListener { if (!isReplacingSearch) showSearchQueryDialog() }
+		bindContentType()
 
 		viewBinding.chipSearchMode.setOnClickListener { showSourceModeDialog() }
 		viewBinding.chipLanguage.setOnClickListener { showLanguageDialog() }
@@ -139,6 +147,50 @@ class SearchActivity :
 		viewModel.onError.observeEvent(this, SnackbarErrorObserver(viewBinding.recyclerView, null))
 	}
 
+	private fun bindContentType() {
+		with(viewBinding.searchContentType) {
+			check(if (viewModel.isNovelScope) R.id.button_search_novel else R.id.button_search_manga)
+			addOnButtonCheckedListener { _, checkedId, checked ->
+				if (!checked || isReplacingSearch) return@addOnButtonCheckedListener
+				val novelScope = checkedId == R.id.button_search_novel
+				if (novelScope != viewModel.isNovelScope) {
+					replaceSearch(viewModel.query, viewModel.kind, novelScope, rememberScope = true)
+				}
+			}
+		}
+	}
+
+	// Each replacement owns an immutable scope. Drain the current search before opening it.
+	internal fun replaceSearch(
+		query: String,
+		kind: SearchKind,
+		novelScope: Boolean,
+		rememberScope: Boolean = false,
+		afterLaunch: () -> Unit = { finish() },
+	) {
+		if (isReplacingSearch || isFinishing) return
+		isReplacingSearch = true
+		selectionController.clear()
+		// Do not render the previous scope's rows under the new segment.
+		viewBinding.recyclerView.visibility = View.INVISIBLE
+		viewBinding.textViewSearchSummary.isVisible = false
+		viewBinding.textViewSearchProgress.isVisible = false
+		viewBinding.progressSearch.isVisible = false
+		viewBinding.progressSearch.isIndeterminate = true
+		viewBinding.progressSearch.isVisible = true
+		viewBinding.searchContentType.children.forEach { it.isEnabled = false }
+		viewBinding.searchFilterChips.children.forEach { it.isEnabled = false }
+		lifecycleScope.launch {
+			viewModel.stopForReplacement()
+			lifecycle.withResumed {
+				if (isFinishing) return@withResumed
+				if (rememberScope) settings.isGlobalSearchNovelScope = novelScope
+				router.openSearch(query, kind, novelScope)
+				afterLaunch()
+			}
+		}
+	}
+
 	private fun applySearchChrome() {
 		val chrome = GlobalSearchChrome(viewBinding.root)
 		with(viewBinding) {
@@ -159,6 +211,7 @@ class SearchActivity :
 	}
 
 	private fun updateSearchSummary(items: List<ListModel>) {
+		if (isReplacingSearch) return
 		viewBinding.textViewSearchSummary.isVisible =
 			!viewModel.flatView.value && items.any { it is SearchResultsListModel }
 	}
@@ -208,8 +261,7 @@ class SearchActivity :
 		val query = value?.toString()?.trim().orEmpty()
 		if (query.isEmpty()) return false
 		if (query == viewModel.query) return true
-		router.openSearch(query, viewModel.kind)
-		finish()
+		replaceSearch(query, viewModel.kind, viewModel.isNovelScope)
 		return true
 	}
 
@@ -269,6 +321,7 @@ class SearchActivity :
 	}
 
 	private fun updateProgress(progress: GlobalSearchProgress) {
+		if (isReplacingSearch) return
 		val searching = progress.total > 0 && progress.completed < progress.total
 		viewBinding.textViewSearchProgress.isVisible = searching
 		viewBinding.textViewSearchProgress.text = getString(

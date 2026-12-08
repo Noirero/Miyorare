@@ -547,8 +547,7 @@ class AppRouter private constructor(
             actions = listOf(
                 DialogAction(context.getString(R.string.search_on_s, tag.source.getTitle(context))) { openList(tag) },
                 DialogAction(context.getString(R.string.search_everywhere)) {
-                    settings.isGlobalSearchNovelScope = tag.source.isNovelSource
-                    openSearch(tag.title, SearchKind.TAG)
+                    openSearch(tag.title, SearchKind.TAG, novelScope = tag.source.isNovelSource)
                 },
             ),
             dismissLabel = context.getString(R.string.close),
@@ -566,8 +565,7 @@ class AppRouter private constructor(
                     openList(source, MangaListFilter(author = author), null)
                 },
                 DialogAction(context.getString(R.string.search_everywhere)) {
-                    settings.isGlobalSearchNovelScope = source.isNovelSource
-                    openSearch(author, SearchKind.AUTHOR)
+                    openSearch(author, SearchKind.AUTHOR, novelScope = source.isNovelSource)
                 },
             ),
             dismissLabel = context.getString(R.string.close),

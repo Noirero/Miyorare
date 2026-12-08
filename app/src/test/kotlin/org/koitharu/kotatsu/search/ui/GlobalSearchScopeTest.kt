@@ -7,17 +7,28 @@ import java.io.File
 class GlobalSearchScopeTest {
 
 	@Test
-	fun `scope toggle is highlighted inside the empty search hint`() {
-		val menu = resource("menu/opt_search_suggestion.xml")
+	fun `global search has neutral input and two full width result segments`() {
 		val activity = source("main/ui/MainActivity.kt")
+		val ownership = source("main/ui/SharedSearchBarOwnership.kt")
+		val layouts = listOf(
+			"layout/activity_main.xml",
+			"layout-w600dp-land/activity_main.xml",
+			"layout-w840dp/activity_main.xml",
+		)
+		assertTrue(layouts.all { !resource(it).contains("@string/search_manga") && !resource(it).contains("@string/search_hint") })
+		assertTrue(activity.contains("searchView.hint=getString(R.string.search)"))
+		assertTrue(!activity.contains("toggleSearchScope()"))
+		assertTrue(ownership.contains("searchBar.hint=getString(R.string.search)"))
+		assertTrue(!resource("menu/opt_search_suggestion.xml").contains("action_search_scope"))
 
-		assertTrue(!menu.contains("""android:id="@+id/action_search_scope""""))
-		assertTrue(activity.contains("searchView.hint=SpannableString(hintText)"))
-		assertTrue(activity.contains(").uppercase()"))
-		assertTrue(activity.contains("editText.hintas?Spanned"))
-		assertTrue(activity.contains("searchSuggestionViewModel.toggleSearchScope()"))
-		assertTrue(activity.contains("Layout.getDesiredWidth(hint,0,scopeStart,textPaint)"))
-		assertTrue(activity.contains("event.x!inscopeStartX..scopeEndX"))
+		val result = resource("layout/activity_search.xml")
+		assertTrue(result.contains("MaterialButtonToggleGroup"))
+		assertTrue(result.contains("""android:id="@+id/search_content_type""""))
+		assertTrue(result.contains("""app:singleSelection="true""""))
+		assertTrue(result.contains("""app:selectionRequired="true""""))
+		assertTrue(result.contains("@string/content_type_manga"))
+		assertTrue(result.contains("@string/content_type_novel"))
+		assertTrue(Regex("""android:layout_weight="1"""").findAll(result).count() == 2)
 	}
 
 	@Test
@@ -41,7 +52,35 @@ class GlobalSearchScopeTest {
 		assertTrue(settings.contains("varisGlobalSearchNovelScope:Boolean"))
 		assertTrue(settings.contains("KEY_GLOBAL_SEARCH_NOVEL_SCOPE"))
 		assertTrue(suggestions.contains("observeAsFlow(AppSettings.KEY_GLOBAL_SEARCH_NOVEL_SCOPE)"))
-		assertTrue(suggestions.contains("settings.isGlobalSearchNovelScope=!settings.isGlobalSearchNovelScope"))
+		val activity = source("search/ui/multi/SearchActivity.kt")
+		assertTrue(activity.contains("if(rememberScope)settings.isGlobalSearchNovelScope=novelScope"))
+		assertTrue(activity.contains("replaceSearch(viewModel.query,viewModel.kind,novelScope,rememberScope=true)"))
+		assertTrue(activity.contains("router.openSearch(query,kind,novelScope)"))
+		assertTrue(!suggestions.contains("funtoggleSearchScope()"))
+		assertTrue(suggestions.contains("contextScope?:lastScope"))
+	}
+
+	@Test
+	fun `contextual entry and search continuation preserve scope without overwriting preference`() {
+		val activity = source("search/ui/multi/SearchActivity.kt")
+		val search = source("search/ui/multi/SearchViewModel.kt")
+		val menu = source("search/ui/multi/SearchMenuProvider.kt")
+		val main = source("main/ui/MainActivity.kt")
+		val listener = source("search/ui/suggestion/SearchSuggestionListenerImpl.kt")
+		val router = source("core/nav/AppRouter.kt")
+		val details = source("details/ui/DetailsContextActions.kt")
+		val detailsMenu = source("details/ui/DetailsMenuProvider.kt")
+
+		assertTrue(search.contains("savedStateHandle[AppRouter.KEY_CATALOG_NOVEL_SCOPE]=it"))
+		assertTrue(activity.contains("replaceSearch(query,viewModel.kind,viewModel.isNovelScope)"))
+		assertTrue(menu.contains("replaceSearch(viewModel.query,newKind,viewModel.isNovelScope)"))
+		assertTrue(main.contains("(navigationDelegate.primaryFragmentas?ExploreFragment)?.globalSearchNovelScope"))
+		assertTrue(listener.contains("router.openSearch(cleanQuery,kind,novelScope=initialNovelScope())"))
+		assertTrue(router.contains("novelScope=tag.source.isNovelSource"))
+		assertTrue(router.contains("novelScope=source.isNovelSource"))
+		assertTrue(details.contains("novelScope=isNovel"))
+		assertTrue(detailsMenu.contains("novelScope=manga.isNovelContent"))
+		assertTrue(listOf(router, details, detailsMenu).none { it.contains("settings.isGlobalSearchNovelScope=") })
 	}
 
 	@Test

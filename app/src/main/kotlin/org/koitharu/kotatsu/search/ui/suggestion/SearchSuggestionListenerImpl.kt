@@ -17,6 +17,7 @@ class SearchSuggestionListenerImpl(
 	private val router: AppRouter,
 	private val searchView: SearchView,
 	private val viewModel: SearchSuggestionViewModel,
+	private val initialNovelScope: () -> Boolean? = { null },
 ) : SearchSuggestionListener {
 
 	override fun onMangaClick(manga: Manga) {
@@ -36,7 +37,7 @@ class SearchSuggestionListenerImpl(
 			if (kind == SearchKind.SIMPLE && MangaLinkResolver.isValidLink(cleanQuery)) {
 				router.openDetails(cleanQuery.toUri())
 			} else {
-				router.openSearch(cleanQuery, kind)
+				router.openSearch(cleanQuery, kind, novelScope = initialNovelScope())
 				if (kind != SearchKind.TAG) {
 					viewModel.saveQuery(cleanQuery)
 				}
@@ -48,7 +49,7 @@ class SearchSuggestionListenerImpl(
 	}
 
 	override fun onTagClick(tag: MangaTag) {
-		router.openSearch(tag.title, SearchKind.TAG)
+		router.openSearch(tag.title, SearchKind.TAG, novelScope = initialNovelScope())
 	}
 
 	override fun onSourceClick(source: MangaSource) {

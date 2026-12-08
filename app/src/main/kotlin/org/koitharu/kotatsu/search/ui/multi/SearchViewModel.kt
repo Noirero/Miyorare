@@ -8,7 +8,6 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
-import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -72,7 +71,8 @@ class SearchViewModel @Inject constructor(
 
 	val query = savedStateHandle.get<String>(AppRouter.KEY_QUERY).orEmpty()
 	val kind = savedStateHandle.get<SearchKind>(AppRouter.KEY_KIND) ?: SearchKind.SIMPLE
-	private val isNovelScope = savedStateHandle.get<Boolean>(AppRouter.KEY_CATALOG_NOVEL_SCOPE) ?: settings.isGlobalSearchNovelScope
+	val isNovelScope = (savedStateHandle.get<Boolean>(AppRouter.KEY_CATALOG_NOVEL_SCOPE) ?: settings.isGlobalSearchNovelScope)
+		.also { savedStateHandle[AppRouter.KEY_CATALOG_NOVEL_SCOPE] = it }
 
 	private val sourceModeState = MutableStateFlow(
 		if (settings.isSearchPinnedOnly) SearchSourceMode.PINNED_ONLY else searchPreferences.globalMode,
@@ -99,7 +99,9 @@ class SearchViewModel @Inject constructor(
 	private val progressState = MutableStateFlow(GlobalSearchProgress())
 	val searchProgress: StateFlow<GlobalSearchProgress> = progressState
 
-	private var searchJob: Job? = null
+	// Retain unfinished predecessors until they drain, even when another retry is requested.
+	private val searchJobs = mutableListOf<Job>()
+	private var replacementPending = false
 
 	val hasActiveFilters: StateFlow<Boolean> = combine(
 		sourceModeState,
@@ -164,9 +166,25 @@ class SearchViewModel @Inject constructor(
 	}
 
 	fun retry() {
-		searchJob?.cancel()
+		if (replacementPending) return
+		searchJobs.forEach { it.cancel() }
 		results.value = emptyList()
 		doSearch()
+	}
+
+	/** Cancel and drain this screen before a new immutable search scope starts. */
+	internal suspend fun stopForReplacement() {
+		replacementPending = true
+		val pending = searchJobs.toList()
+		pending.forEach { it.cancel() }
+		pending.joinAll()
+	}
+
+	/** A configuration change may interrupt the Activity's replacement coroutine. */
+	internal fun resumeAfterInterruptedReplacement() {
+		if (!replacementPending) return
+		replacementPending = false
+		retry()
 	}
 
 	val isPinnedOnly: Boolean
@@ -236,9 +254,12 @@ class SearchViewModel @Inject constructor(
 	}
 
 	private fun doSearch() {
-		val prevJob = searchJob
-		searchJob = launchLoadingJob(Dispatchers.Default) {
-			prevJob?.cancelAndJoin()
+		searchJobs.removeAll { it.isCompleted }
+		val previousJobs = searchJobs.toList()
+		searchJobs += launchLoadingJob(Dispatchers.Default) {
+			previousJobs.joinAll()
+			// A cancelled predecessor may have published while it was draining.
+			if (previousJobs.isNotEmpty()) results.value = emptyList()
 			progressState.value = GlobalSearchProgress()
 
 			// Local groups are independent. Publish each as soon as it completes instead of making
