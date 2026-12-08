@@ -416,13 +416,30 @@ class SearchViewModel @Inject constructor(
 		isRenderEpochCurrent(frame.value.epoch) && visibleGroups().any { it === group } &&
 		(!settings.isNsfwContentDisabled || !group.source.isNsfw())
 
-	internal suspend fun authorizeActionGroup(group: SearchResultsListModel): Boolean {
-		if (!isCurrentActionGroup(group)) return false
-		return if (group.source == LocalMangaSource) {
-			authorizeActionItems(group.list).isNotEmpty()
-		} else if (group.source === UnknownMangaSource) false else withContext(Dispatchers.IO) {
-			frame.value.groups.any { it.visible(PrivateFavouritesIsolation.searchRevision.value) === group && it.remote?.isCurrent() == true } &&
-				isCurrentActionGroup(group)
+	internal suspend fun authorizeActionGroup(group: SearchResultsListModel): SearchResultsListModel? {
+		val current = resolveCurrentActionGroup(group) ?: return null
+		return if (current.source == LocalMangaSource) {
+			current.takeIf { authorizeActionItems(current.list).isNotEmpty() }
+		} else if (current.source === UnknownMangaSource) null else withContext(Dispatchers.IO) {
+			current.takeIf {
+				frame.value.groups.any { it.visible(PrivateFavouritesIsolation.searchRevision.value) === current && it.remote?.isCurrent() == true } &&
+					isCurrentActionGroup(current)
+			}
+		}
+	}
+
+	/**
+	 * A group model held by the adapter may have been superseded by a republication with an
+	 * equal merge identity (source + title resource). Re-resolve it to the current model so a
+	 * tap is not dropped only because the group was republished after the row was bound. All
+	 * validations then run against the resolved model. Local keeps exact-instance semantics:
+	 * an obsolete Local group must never be resolved to a newer one.
+	 */
+	private fun resolveCurrentActionGroup(group: SearchResultsListModel): SearchResultsListModel? {
+		if (isCurrentActionGroup(group)) return group
+		if (group.source == LocalMangaSource) return null
+		return visibleGroups().firstOrNull {
+			it.source == group.source && it.titleResId == group.titleResId && isCurrentActionGroup(it)
 		}
 	}
 

@@ -1,15 +1,21 @@
 package org.koitharu.kotatsu.search.domain
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** Session ownership is not part of a remote semantic cache key. */
-internal class SearchExecutionOwner {
+internal class SearchExecutionOwner(private val drainGraceMillis: Long = DRAIN_GRACE_MILLIS) {
 	private val publicationLock = Any()
 	private val executionLock = Mutex()
 	private var epoch = 0L
@@ -77,13 +83,28 @@ internal class SearchExecutionOwner {
 	suspend fun run(token: Long, block: suspend CoroutineScope.() -> Unit) {
 		executionLock.withLock {
 			if (!isCurrent(token)) return@withLock
-			currentCoroutineContext().ensureActive()
+			val context = currentCoroutineContext()
+			context.ensureActive()
 			// Hold the barrier until every child has actually drained, even on cancellation.
-			coroutineScope(block)
+			// The drain is bounded: a provider invocation that ignores cancellation must not
+			// wedge every later search for the rest of the process lifetime. A child abandoned
+			// this way stays fenced by the epoch checks in publish().
+			val execution = CoroutineScope(context + SupervisorJob(context[Job]))
+				.async { coroutineScope(block) }
+			try {
+				execution.await()
+			} catch (cancelled: CancellationException) {
+				withContext(NonCancellable) {
+					withTimeoutOrNull(drainGraceMillis) { execution.join() }
+				}
+				throw cancelled
+			}
 		}
 	}
 	/** Only Global Search Activities share this owner; other helper consumers retain their own policy. */
 	companion object {
+		private const val DRAIN_GRACE_MILLIS = 10_000L
+
 		val globalSearch = SearchExecutionOwner()
 	}
 }
