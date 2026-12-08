@@ -430,8 +430,10 @@ class ReaderViewModel @Inject constructor(
     private val touchLock = ReaderTouchLockSession()
     val isTouchLocked = touchLock.isLocked
 
+    fun canTouchLock(): Boolean = getMangaOrNull()?.let { it.isEpub || !it.isNovelContent } == true
+
     fun setTouchLocked(locked: Boolean) {
-        touchLock.setLocked(locked, getMangaOrNull()?.let { !it.isNovelContent && !it.isEpub } == true)
+        touchLock.setLocked(locked, canTouchLock())
     }
     val onPageSaved = MutableEventFlow<Collection<Uri>>()
     val onLoadingError = MutableEventFlow<Throwable>()

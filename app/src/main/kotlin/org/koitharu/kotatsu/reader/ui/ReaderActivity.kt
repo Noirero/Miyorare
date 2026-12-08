@@ -511,7 +511,9 @@ class ReaderActivity :
         // the right height instead of appearing at the bottom edge and jumping up afterwards.
         updateTimerPanelOffset(animate = false)
         updateScrollTimerButton()
-        (readerManager.currentReader as? EpubReaderFragment)?.setTtsPickMode(viewBinding.ttsControl.isVisible)
+        (readerManager.currentReader as? EpubReaderFragment)?.setTtsPickMode(
+            viewBinding.ttsControl.isVisible && !viewModel.isTouchLocked.value,
+        )
     }
 
     override fun onZoomIn() {
@@ -523,6 +525,7 @@ class ReaderActivity :
     }
 
     override fun onClick(v: View) {
+        if (viewModel.isTouchLocked.value) return
         when (v.id) {
             R.id.button_translate -> onTranslateClick()
             // One floating button for both: whichever of the two is running owns it.
@@ -541,9 +544,7 @@ class ReaderActivity :
             return
         }
         readerManager.isEpub = viewModel.getMangaOrNull()?.isEpub == true
-        if (viewModel.isTouchLocked.value &&
-            (readerManager.isEpub || viewModel.getMangaOrNull()?.isNovelContent != false)
-        ) {
+        if (viewModel.isTouchLocked.value && !viewModel.canTouchLock()) {
             setTouchLocked(false)
         }
         viewBinding.actionsView.setContentCapabilities(
@@ -959,9 +960,7 @@ class ReaderActivity :
     }
 
     override fun onTouchLockClick() {
-        if (!readerManager.isEpub && viewModel.getMangaOrNull()?.isNovelContent == false) {
-            setTouchLocked(true)
-        }
+        if (viewModel.canTouchLock()) setTouchLocked(true)
     }
 
     private fun setTouchLocked(locked: Boolean) {
@@ -977,6 +976,8 @@ class ReaderActivity :
         if (locked) {
             setUiIsVisible(false)
             if (viewBinding.timerControl.isVisible) viewBinding.timerControl.isGone = true
+            // Hide controls, not their running jobs. Speech and automatic translation continue.
+            if (viewBinding.ttsControl.isVisible) viewBinding.ttsControl.isGone = true
             showTouchUnlock()
         } else {
             hideTouchUnlock()
@@ -1020,6 +1021,7 @@ class ReaderActivity :
     }
 
     override fun onScrollTimerClick(isLongClick: Boolean) {
+        if (viewModel.isTouchLocked.value) return
         viewBinding.ttsControl.hide()
         if (isLongClick) {
             scrollTimer.setActive(!scrollTimer.isActive.value)
@@ -1029,6 +1031,7 @@ class ReaderActivity :
     }
 
     override fun onTextToSpeechClick() {
+        if (viewModel.isTouchLocked.value) return
         val reader = readerManager.currentReader as? EpubReaderFragment ?: return
         settings.isReaderTtsFabVisible = true
         viewBinding.timerControl.hide()
@@ -1039,6 +1042,7 @@ class ReaderActivity :
     }
 
     override fun onTranslateClick() {
+        if (viewModel.isTouchLocked.value) return
         (readerManager.currentReader as? EpubReaderFragment)?.showTranslationDialog()
     }
 
@@ -1177,7 +1181,7 @@ class ReaderActivity :
     }
 
     private fun updateScrollTimerButton() {
-        viewBinding.buttonTranslate.isVisible = readerManager.isEpub &&
+        viewBinding.buttonTranslate.isVisible = readerManager.isEpub && !viewModel.isTouchLocked.value &&
             !viewBinding.timerControl.isVisible && !viewBinding.ttsControl.isVisible
         val button = viewBinding.buttonTimer ?: return
         if (viewModel.isTouchLocked.value) {

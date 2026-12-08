@@ -37,6 +37,18 @@ class ModernReaderSheetChromeProbeTest {
         org.koitharu.kotatsu.reader.ui.ReaderTouchLockRuntimeChecks.webtoonScale()
     }
 
+    @Test fun novelTouchLockLeavesTextAndRestoresTouchDispatch() {
+        org.koitharu.kotatsu.reader.ui.ReaderTouchLockRuntimeChecks.epubTextTouchDispatch()
+    }
+
+    @Test fun novelTouchLockPreservesScrollAndPagedSwipes() {
+        org.koitharu.kotatsu.reader.ui.ReaderTouchLockRuntimeChecks.epubLockedScrollAndSwipe()
+    }
+
+    @Test fun novelTouchLockPreservesScaleAndRestoresPinch() {
+        org.koitharu.kotatsu.reader.ui.ReaderTouchLockRuntimeChecks.epubZoomLock()
+    }
+
     @Test fun touchLockCancelsPendingTapGridCallbacks() {
         org.koitharu.kotatsu.reader.ui.ReaderTouchLockRuntimeChecks.tapCancellation()
     }

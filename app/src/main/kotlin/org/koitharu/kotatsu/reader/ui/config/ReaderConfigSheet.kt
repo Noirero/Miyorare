@@ -757,6 +757,18 @@ class ReaderConfigSheet : BaseAdaptiveSheet<SheetReaderConfigBinding>() {
                             shape = CircleShape,
                         )
                     }
+                    if (callback != null) {
+                        ToolWideCard(
+                            icon = R.drawable.ic_lock,
+                            title = stringResource(R.string.reader_touch_lock),
+                            subtitle = stringResource(R.string.reader_touch_lock_description),
+                            onClick = {
+                                callback.onTouchLockClick()
+                                dismissAllowingStateLoss()
+                            },
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                        )
+                    }
                 }
                 if (publisherStyleEnabled) {
                     Text(
