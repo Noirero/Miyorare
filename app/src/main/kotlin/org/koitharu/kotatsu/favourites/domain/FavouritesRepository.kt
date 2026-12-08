@@ -41,6 +41,7 @@ import org.koitharu.kotatsu.favourites.data.toFavouriteCategory
 import org.koitharu.kotatsu.favourites.data.toMangaList
 import org.koitharu.kotatsu.favourites.data.toPrivateMangaList
 import org.koitharu.kotatsu.favourites.domain.model.Cover
+import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
 import org.koitharu.kotatsu.list.domain.ListFilterOption
 import org.koitharu.kotatsu.list.domain.ListSortOrder
 import org.koitharu.kotatsu.parsers.model.Manga
@@ -338,17 +339,19 @@ class FavouritesRepository @Inject constructor(
 	}
 
 	/** The caller must explicitly choose destructive=true after the second confirmation. */
-	suspend fun deleteSet(id: Long, space: FavouriteSpace, moveTo: Long? = null, destructive: Boolean = false) = db.withTransaction {
-		val entity = requireSet(id, space)
-		require(getSets(space).size > 1) { "Cannot delete the last Set" }
-		val categories = db.getFavouriteCategorySetsDao().getCategories(id, space.dbValue)
-		if (destructive) {
-			removeCategories(categories.map { it.categoryId.toLong() })
-		} else {
-			require(moveTo != null && moveTo != id)
-			moveCategoriesToSet(categories.map { it.categoryId.toLong() }, moveTo, space)
+	suspend fun deleteSet(id: Long, space: FavouriteSpace, moveTo: Long? = null, destructive: Boolean = false) = PrivateFavouritesIsolation.withSearchVisibilityMutation {
+		db.withTransaction {
+			val entity = requireSet(id, space)
+			require(getSets(space).size > 1) { "Cannot delete the last Set" }
+			val categories = db.getFavouriteCategorySetsDao().getCategories(id, space.dbValue)
+			if (destructive) {
+				removeCategories(categories.map { it.categoryId.toLong() })
+			} else {
+				require(moveTo != null && moveTo != id)
+				moveCategoriesToSet(categories.map { it.categoryId.toLong() }, moveTo, space)
+			}
+			db.getFavouriteCategorySetsDao().upsert(entity.copy(deletedAt = nextTimestamp(entity.updatedAt), updatedAt = nextTimestamp(entity.updatedAt)))
 		}
-		db.getFavouriteCategorySetsDao().upsert(entity.copy(deletedAt = nextTimestamp(entity.updatedAt), updatedAt = nextTimestamp(entity.updatedAt)))
 	}
 
 	suspend fun reorderCategories(ids: List<Long>, setId: Long, space: FavouriteSpace) = db.withTransaction {
@@ -606,10 +609,12 @@ class FavouritesRepository @Inject constructor(
 			db.getPrivateFavouritesDao().isNewChaptersDownloadEnabled(mangaId)
 
 	/** Recheck the database scope atomically; a stale selection must never act on a hidden Set. */
-	suspend fun removeCategoriesInSet(ids: Collection<Long>, setId: Long, space: FavouriteSpace): List<Long> = db.withTransaction {
-		val scoped = db.getFavouriteCategorySetsDao().getCategories(setId, space.dbValue).map { it.categoryId.toLong() }.filter { it in ids }
-		removeCategories(scoped)
-		scoped
+	suspend fun removeCategoriesInSet(ids: Collection<Long>, setId: Long, space: FavouriteSpace): List<Long> = PrivateFavouritesIsolation.withSearchVisibilityMutation {
+		db.withTransaction {
+			val scoped = db.getFavouriteCategorySetsDao().getCategories(setId, space.dbValue).map { it.categoryId.toLong() }.filter { it in ids }
+			removeCategories(scoped)
+			scoped
+		}
 	}
 
 	suspend fun setCategoriesVisibleInSet(ids: Collection<Long>, visible: Boolean, setId: Long, space: FavouriteSpace) = db.withTransaction {
@@ -619,17 +624,19 @@ class FavouritesRepository @Inject constructor(
 	}
 
 	suspend fun removeCategories(ids: Collection<Long>) {
-		db.withTransaction {
-			for (id in ids) {
-				val category = db.getFavouriteCategoriesDao().find(id.toInt())
-				if (category.space == FavouriteSpace.PRIVATE.dbValue) {
-					db.getPrivateFavouritesDao().deleteAll(id)
-				} else {
-					db.getFavouritesDao().deleteAll(id)
+		PrivateFavouritesIsolation.withSearchVisibilityMutation {
+			db.withTransaction {
+				for (id in ids) {
+					val category = db.getFavouriteCategoriesDao().find(id.toInt())
+					if (category.space == FavouriteSpace.PRIVATE.dbValue) {
+						db.getPrivateFavouritesDao().deleteAll(id)
+					} else {
+						db.getFavouritesDao().deleteAll(id)
+					}
+					db.getFavouriteCategoriesDao().delete(id)
 				}
-				db.getFavouriteCategoriesDao().delete(id)
+				db.getChaptersDao().gc()
 			}
-			db.getChaptersDao().gc()
 		}
 	}
 
@@ -663,56 +670,58 @@ class FavouritesRepository @Inject constructor(
 		val mangaById = LinkedHashMap<Long, Manga>(mangas.size)
 		for (manga in mangas) mangaById[manga.id] = manga
 		val mangaIds = mangaById.keys.toList()
-		db.withTransaction {
-			// Fail closed if a caller accidentally mixes Normal/Private category ids.
-			val validChanges = LinkedHashMap<Long, Boolean>()
-			for ((categoryId, checked) in changes) {
-				require(categoryId.toInt().toLong() == categoryId)
-				val category = db.getFavouriteCategoriesDao().findOrNull(categoryId.toInt()) ?: continue
-				check(category.space == space.dbValue) {
-					"Category $categoryId belongs to space ${category.space}, expected ${space.dbValue}"
-				}
-				validChanges[categoryId] = checked
-			}
-			val addedCategoryIds = validChanges.filterValues { it }.keys.toList()
-			val removedCategoryIds = validChanges.filterValues { !it }.keys.toList()
-
-			if (addedCategoryIds.isNotEmpty()) {
-				// Metadata is category-independent. Persist it once per manga rather than once for every
-				// checked category.
-				for (manga in mangaById.values) {
-					val tags = manga.tags.toEntities()
-					db.getTagsDao().upsert(tags)
-					db.getMangaDao().upsert(manga.toEntity(), tags)
-				}
-				val now = System.currentTimeMillis()
-				if (space == FavouriteSpace.PRIVATE) {
-					val rows = ArrayList<PrivateFavouriteEntity>(mangaIds.size * addedCategoryIds.size)
-					for (categoryId in addedCategoryIds) {
-						for (mangaId in mangaIds) {
-							rows += PrivateFavouriteEntity(mangaId, categoryId, 0, false, now, 0L)
-						}
+		PrivateFavouritesIsolation.withSearchVisibilityMutation {
+			db.withTransaction {
+				// Fail closed if a caller accidentally mixes Normal/Private category ids.
+				val validChanges = LinkedHashMap<Long, Boolean>()
+				for ((categoryId, checked) in changes) {
+					require(categoryId.toInt().toLong() == categoryId)
+					val category = db.getFavouriteCategoriesDao().findOrNull(categoryId.toInt()) ?: continue
+					check(category.space == space.dbValue) {
+						"Category $categoryId belongs to space ${category.space}, expected ${space.dbValue}"
 					}
-					db.getPrivateFavouritesDao().insert(rows)
-				} else {
-					val rows = ArrayList<FavouriteEntity>(mangaIds.size * addedCategoryIds.size)
-					for (categoryId in addedCategoryIds) {
-						for (mangaId in mangaIds) {
-							rows += FavouriteEntity(mangaId, categoryId, 0, false, now, 0L)
-						}
+					validChanges[categoryId] = checked
+				}
+				val addedCategoryIds = validChanges.filterValues { it }.keys.toList()
+				val removedCategoryIds = validChanges.filterValues { !it }.keys.toList()
+	
+				if (addedCategoryIds.isNotEmpty()) {
+					// Metadata is category-independent. Persist it once per manga rather than once for every
+					// checked category.
+					for (manga in mangaById.values) {
+						val tags = manga.tags.toEntities()
+						db.getTagsDao().upsert(tags)
+						db.getMangaDao().upsert(manga.toEntity(), tags)
 					}
-					db.getFavouritesDao().insert(rows)
+					val now = System.currentTimeMillis()
+					if (space == FavouriteSpace.PRIVATE) {
+						val rows = ArrayList<PrivateFavouriteEntity>(mangaIds.size * addedCategoryIds.size)
+						for (categoryId in addedCategoryIds) {
+							for (mangaId in mangaIds) {
+								rows += PrivateFavouriteEntity(mangaId, categoryId, 0, false, now, 0L)
+							}
+						}
+						db.getPrivateFavouritesDao().insert(rows)
+					} else {
+						val rows = ArrayList<FavouriteEntity>(mangaIds.size * addedCategoryIds.size)
+						for (categoryId in addedCategoryIds) {
+							for (mangaId in mangaIds) {
+								rows += FavouriteEntity(mangaId, categoryId, 0, false, now, 0L)
+							}
+						}
+						db.getFavouritesDao().insert(rows)
+					}
 				}
-			}
-
-			if (removedCategoryIds.isNotEmpty()) {
-				if (space == FavouriteSpace.PRIVATE) {
-					db.getPrivateFavouritesDao().delete(mangaIds, removedCategoryIds)
-				} else {
-					db.getFavouritesDao().delete(mangaIds, removedCategoryIds)
+	
+				if (removedCategoryIds.isNotEmpty()) {
+					if (space == FavouriteSpace.PRIVATE) {
+						db.getPrivateFavouritesDao().delete(mangaIds, removedCategoryIds)
+					} else {
+						db.getFavouritesDao().delete(mangaIds, removedCategoryIds)
+					}
+					// The old per-category path ran this once for every unchecked category.
+					db.getChaptersDao().gc(mangaIds)
 				}
-				// The old per-category path ran this once for every unchecked category.
-				db.getChaptersDao().gc(mangaIds)
 			}
 		}
 	}
@@ -721,14 +730,16 @@ class FavouritesRepository @Inject constructor(
 		ids: Collection<Long>,
 		space: FavouriteSpace = FavouriteSpace.NORMAL,
 	): ReversibleHandle {
-		db.withTransaction {
-			for (id in ids) {
-				if (space == FavouriteSpace.PRIVATE) db.getPrivateFavouritesDao().delete(id)
-				else db.getFavouritesDao().delete(id)
+		PrivateFavouritesIsolation.withSearchVisibilityMutation {
+			db.withTransaction {
+				for (id in ids) {
+					if (space == FavouriteSpace.PRIVATE) db.getPrivateFavouritesDao().delete(id)
+					else db.getFavouritesDao().delete(id)
+				}
+				// Only the changed titles can have become unreferenced. Avoid a full chapters-table GC on
+				// every single/batch favourites action, especially on large Private libraries.
+				db.getChaptersDao().gc(ids)
 			}
-			// Only the changed titles can have become unreferenced. Avoid a full chapters-table GC on
-			// every single/batch favourites action, especially on large Private libraries.
-			db.getChaptersDao().gc(ids)
 		}
 		return ReversibleHandle { recoverToFavourites(ids, space) }
 	}
@@ -742,10 +753,12 @@ class FavouritesRepository @Inject constructor(
 		db.getFavouriteCategoriesDao().getMostUpdatedCategories(limit).map { it.toFavouriteCategory() }
 
 	private suspend fun recoverToFavourites(ids: Collection<Long>, space: FavouriteSpace) {
-		db.withTransaction {
-			for (id in ids) {
-				if (space == FavouriteSpace.PRIVATE) db.getPrivateFavouritesDao().recover(id)
-				else db.getFavouritesDao().recover(id)
+		PrivateFavouritesIsolation.withSearchVisibilityMutation {
+			db.withTransaction {
+				for (id in ids) {
+					if (space == FavouriteSpace.PRIVATE) db.getPrivateFavouritesDao().recover(id)
+					else db.getFavouritesDao().recover(id)
+				}
 			}
 		}
 	}

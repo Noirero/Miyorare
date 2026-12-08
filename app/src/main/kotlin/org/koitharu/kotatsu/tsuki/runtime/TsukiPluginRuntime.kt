@@ -657,7 +657,8 @@ class TsukiPluginRuntime @Inject constructor(
 	): Boolean = left.sha256.equals(right.sha256, ignoreCase = true) &&
 		left.fileSize == right.fileSize &&
 		left.lastModified == right.lastModified &&
-		left.version == right.version
+		left.version == right.version &&
+		left.runtimeGeneration == right.runtimeGeneration
 
 	private fun markPluginBrokenSafely(plugin: TsukiPluginDescriptor, error: Throwable) {
 		synchronized(lock) { evictPluginLocked(plugin.storageKey) }

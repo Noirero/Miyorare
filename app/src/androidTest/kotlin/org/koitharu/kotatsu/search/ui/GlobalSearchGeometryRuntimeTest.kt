@@ -12,6 +12,7 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.lifecycle.ViewModelProvider
 import androidx.preference.PreferenceManager
 import androidx.recyclerview.widget.RecyclerView
 import androidx.test.core.app.ActivityScenario
@@ -46,10 +47,9 @@ import org.koitharu.kotatsu.parsers.model.MangaTag
 import org.koitharu.kotatsu.scrobbling.mangaupdates.ui.MangaUpdatesAuthActivity
 import org.koitharu.kotatsu.search.domain.SearchKind
 import org.koitharu.kotatsu.search.ui.multi.SearchActivity
+import org.koitharu.kotatsu.search.ui.multi.SearchViewModel
 import org.koitharu.kotatsu.search.ui.multi.SearchResultsListModel
 import org.koitharu.kotatsu.search.ui.multi.adapter.searchResultsAD
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
 import javax.inject.Provider
@@ -108,39 +108,54 @@ class GlobalSearchGeometryRuntimeTest {
                     // Change the preference independently so only a manual selection can restore it.
                     settings.isGlobalSearchNovelScope = initialNovel
                     val captured = AtomicReference<Intent?>(null)
-                    val launched = CountDownLatch(1)
+                    val before = AtomicReference<SearchActivity>()
+                    val beforeVm = AtomicReference<SearchViewModel>()
                     val monitor = object : Instrumentation.ActivityMonitor() {
                         override fun onStartActivity(intent: Intent): Instrumentation.ActivityResult? {
                             if (intent.component?.className != SearchActivity::class.java.name) return null
                             captured.set(Intent(intent))
-                            launched.countDown()
                             return Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null)
                         }
                     }
                     instrumentation.addMonitor(monitor)
                     try {
                         scenario.onActivity { activity ->
+                            before.set(activity)
+                            beforeVm.set(ViewModelProvider(activity)[SearchViewModel::class.java])
                             val segments = activity.findViewById<MaterialButtonToggleGroup>(R.id.search_content_type)
                             val button = segments.findViewById<View>(target)
                             assertTrue("Target segment must be enabled and clickable", button.isEnabled && button.isClickable)
-                            // MaterialButton toggles its checked state before delegating to View.performClick().
-                            // The returned boolean only describes whether a click listener handled the event.
                             button.performClick()
-                            assertEquals("Selected segment must change", target, segments.checkedButtonId)
+                            assertEquals(target, segments.checkedButtonId)
+                            assertEquals(!initialNovel, beforeVm.get().isNovelScope)
+                            val original = segments.findViewById<View>(initial)
+                            assertTrue("Both tabs remain interactive while searches change", original.isEnabled && original.isClickable)
+                            original.performClick()
+                            assertEquals(initial, segments.checkedButtonId)
+                            button.performClick()
+                            assertEquals(target, segments.checkedButtonId)
                         }
-                        assertTrue("Replacement search did not start", launched.await(10, TimeUnit.SECONDS))
-                        val replacement = checkNotNull(captured.get())
-                        assertTrue(
-                            "Changing the result scope must not animate an Activity transition",
-                            (replacement.flags and Intent.FLAG_ACTIVITY_NO_ANIMATION) != 0,
-                        )
-                        assertEquals(query, replacement.getStringExtra(AppRouter.KEY_QUERY))
-                        @Suppress("DEPRECATION")
-                        assertEquals(SearchKind.TITLE, replacement.getSerializableExtra(AppRouter.KEY_KIND))
-                        assertTrue(replacement.hasExtra(AppRouter.KEY_CATALOG_NOVEL_SCOPE))
-                        assertEquals(!initialNovel, replacement.getBooleanExtra(AppRouter.KEY_CATALOG_NOVEL_SCOPE, initialNovel))
-                        assertEquals(!initialNovel, settings.isGlobalSearchNovelScope)
-                        assertTrue(settings.isSearchLocalOnly)
+                        instrumentation.waitForIdleSync()
+                        scenario.onActivity { activity ->
+                            val vm = ViewModelProvider(activity)[SearchViewModel::class.java]
+                            assertTrue("Scope switch must preserve Activity instance", activity === before.get())
+                            assertTrue("Scope switch must preserve session ViewModel", vm === beforeVm.get())
+                            assertEquals(query, vm.query)
+                            assertEquals(SearchKind.TITLE, vm.kind)
+                            assertEquals(!initialNovel, vm.isNovelScope)
+                            assertEquals(!initialNovel, settings.isGlobalSearchNovelScope)
+                            assertTrue(settings.isSearchLocalOnly)
+                        }
+                        assertTrue("A tab switch must not launch a new SearchActivity", captured.get() == null)
+                        scenario.recreate()
+                        instrumentation.waitForIdleSync()
+                        scenario.onActivity { activity ->
+                            val vm = ViewModelProvider(activity)[SearchViewModel::class.java]
+                            assertEquals(!initialNovel, vm.isNovelScope)
+                            assertEquals(target, activity.findViewById<MaterialButtonToggleGroup>(R.id.search_content_type).checkedButtonId)
+                            assertEquals(query, vm.query)
+                            assertEquals(SearchKind.TITLE, vm.kind)
+                        }
                     } finally {
                         instrumentation.removeMonitor(monitor)
                     }

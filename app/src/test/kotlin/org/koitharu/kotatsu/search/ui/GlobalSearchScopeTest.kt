@@ -53,12 +53,15 @@ class GlobalSearchScopeTest {
 		assertTrue(settings.contains("KEY_GLOBAL_SEARCH_NOVEL_SCOPE"))
 		assertTrue(suggestions.contains("observeAsFlow(AppSettings.KEY_GLOBAL_SEARCH_NOVEL_SCOPE)"))
 		val activity = source("search/ui/multi/SearchActivity.kt")
-		assertTrue(activity.contains("if(rememberScope)settings.isGlobalSearchNovelScope=novelScope"))
-		assertTrue(activity.contains("replaceSearch(viewModel.query,viewModel.kind,novelScope,rememberScope=true)"))
-		assertTrue(activity.contains("router.openSearch(query,kind,novelScope,noAnimation=novelScope!=viewModel.isNovelScope,)"))
-		val router = source("core/nav/AppRouter.kt")
-		assertTrue(router.contains("noAnimation:Boolean=false,"))
-		assertTrue(router.contains("if(noAnimation)addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION)"))
+		val search = source("search/ui/multi/SearchViewModel.kt")
+		assertTrue(activity.contains("viewModel.setNovelScope(novel)"))
+		assertTrue(search.contains("settings.isGlobalSearchNovelScope=novel"))
+		assertTrue(search.contains("savedStateHandle[AppRouter.KEY_CATALOG_NOVEL_SCOPE]=novel"))
+		assertTrue(search.contains("doSearch(reuseRemote=true)"))
+		val tabs = activity.substringAfter("privatefunbindContentType()").substringBefore("internalfunreplaceSearch(")
+		assertTrue(!tabs.contains("router.openSearch("))
+		assertTrue(!tabs.contains("replaceSearch("))
+		assertTrue(!tabs.contains("isEnabled=false"))
 		assertTrue(!suggestions.contains("funtoggleSearchScope()"))
 		assertTrue(suggestions.contains("contextScope?:lastScope"))
 	}
@@ -90,10 +93,10 @@ class GlobalSearchScopeTest {
 	fun `global results use unified Novel classification including Local`() {
 		val search = source("search/ui/multi/SearchViewModel.kt")
 
-		assertTrue(search.contains(".filter{it.isNovelContentSource==isNovelScope}"))
-		assertTrue(search.contains(".filter{it.isNovelContent==isNovelScope}"))
-		assertTrue(search.contains("searchLocal():SearchResultsListModel?=runCatchingCancellable"))
-		assertTrue(search.contains("valscoped=result?.manga?.asSequence()?.filter{it.isNovelContent==isNovelScope}"))
+		assertTrue(search.contains(".filter{it.isNovelContentSource==context.novelScope}"))
+		assertTrue(search.contains(".filter{it.isNovelContent==novelScope}"))
+		assertTrue(search.contains("searchLocal(epoch:Long,novelScope:Boolean):SearchResultsListModel?"))
+		assertTrue(search.contains("valscoped=result?.manga?.asSequence()?.filter{it.isNovelContent==novelScope}"))
 	}
 
 	@Test

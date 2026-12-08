@@ -78,6 +78,9 @@ abstract class PrivateFavouritesDao : MangaQueryBuilder.ConditionCallback {
 	@Query("SELECT DISTINCT manga_id FROM private_favourites WHERE deleted_at = 0")
 	abstract suspend fun findAllActiveMangaIds(): List<Long>
 
+	@Query("SELECT DISTINCT manga_id FROM private_favourites WHERE deleted_at = 0 AND manga_id IN (:ids)")
+	abstract suspend fun findActiveMangaIdsForSearch(ids: Collection<Long>): List<Long>
+
 	/** Only ids that are still protected by the Private app-wide isolation boundary. */
 	@Query(
 		"SELECT DISTINCT manga_id FROM private_favourites WHERE deleted_at = 0 AND " +
