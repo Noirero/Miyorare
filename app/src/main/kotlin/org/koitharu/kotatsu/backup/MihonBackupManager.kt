@@ -213,7 +213,8 @@ class MihonBackupManager @Inject constructor(
     private val scan: BackupScan,
     val writeState: RestoreWriteState,
   ) {
-    val missingSources = missingSources.toMutableSet()
+    // The scan already deduplicates by source ID, not display name.
+    private val missingSources = missingSources.toList()
     val missingTrackers = missingTrackers.toMutableSet()
     val categoryTypes = LinkedHashMap<Long, FavouriteContentType>()
     var restoredMangaCount = 0
@@ -844,7 +845,21 @@ class MihonBackupManager @Inject constructor(
           mangaDao.upsert(item.manga, item.tags)
         } else {
           val mergedTags = (existing.tags + item.tags).distinctBy { it.id }
-          mangaDao.upsert(existing.manga, mergedTags)
+          val stored = existing.manga
+          val restored = item.manga
+          val sourceTitle = restored.sourceTitle
+          val merged = if (stored.sourceTitle.isNullOrBlank() &&
+            !sourceTitle.isNullOrBlank() &&
+            stored.source == restored.source &&
+            stored.url == restored.url &&
+            restored.source.startsWith("MIHON_") &&
+            (restored.source.removePrefix("MIHON_").toLongOrNull() ?: 0L) > 0L
+          ) {
+            stored.copy(sourceTitle = sourceTitle)
+          } else {
+            stored
+          }
+          mangaDao.upsert(merged, mergedTags)
         }
       }
 

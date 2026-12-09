@@ -10,6 +10,9 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import dagger.hilt.android.testing.HiltAndroidRule
 import dagger.hilt.android.testing.HiltAndroidTest
+import eu.kanade.tachiyomi.source.CatalogueSource
+import eu.kanade.tachiyomi.source.model.SChapter
+import eu.kanade.tachiyomi.source.model.SManga
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
@@ -24,6 +27,8 @@ import org.koitharu.kotatsu.backup.model.MihonBackup
 import org.koitharu.kotatsu.backup.model.MihonBackupPreference
 import org.koitharu.kotatsu.backup.model.MihonBackupManga
 import org.koitharu.kotatsu.backup.model.MihonBackupCategory
+import org.koitharu.kotatsu.backup.model.MihonBackupChapter
+import org.koitharu.kotatsu.backup.model.MihonBackupHistory
 import org.koitharu.kotatsu.backup.model.MihonBackupSourcePreferences
 import org.koitharu.kotatsu.backup.model.MihonBackupSource
 import org.koitharu.kotatsu.backup.model.MihonBackupTracking
@@ -34,10 +39,17 @@ import org.koitharu.kotatsu.core.prefs.RestoredPreferencePolicy
 import org.koitharu.kotatsu.core.prefs.SourceSettings
 import org.koitharu.kotatsu.core.util.ext.putAll
 import org.koitharu.kotatsu.mihon.model.mihonMangaId
+import org.koitharu.kotatsu.mihon.model.MihonLoadResult
+import org.koitharu.kotatsu.mihon.model.toManga
+import org.koitharu.kotatsu.mihon.model.toMangaChapter
+import org.koitharu.kotatsu.mihon.MihonNovelIdentityRegistry
+import org.koitharu.kotatsu.mihon.createMihonExtensionFacade
 import org.koitharu.kotatsu.mihon.MihonExtensionLoader
 import org.koitharu.kotatsu.mihon.MihonExtensionManager
 import org.koitharu.kotatsu.favourites.domain.FavouriteContentTypeStore
 import org.koitharu.kotatsu.settings.sources.catalog.ExtensionStoreRegistry
+import org.koitharu.kotatsu.settings.sources.catalog.RecommendedExtensionRef
+import org.koitharu.kotatsu.settings.sources.catalog.collectRecommendedExtensionRefs
 import java.util.zip.GZIPOutputStream
 import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.atomic.AtomicInteger
@@ -57,6 +69,8 @@ import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.bookmarks.data.BookmarkEntity
 import org.koitharu.kotatsu.core.db.entity.ChapterEntity
 import org.koitharu.kotatsu.core.db.entity.MangaEntity
+import org.koitharu.kotatsu.core.db.entity.toManga
+import org.koitharu.kotatsu.core.model.MissingMangaSource
 import org.koitharu.kotatsu.core.db.entity.MangaPrefsEntity
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.favourites.data.FavouriteCategoryEntity
@@ -326,6 +340,185 @@ class LocalBackupIdentityTest {
 		assertTrue(details.contains(context.getString(R.string.restore_report_tracking_counts, 0, 1)))
 	}
 
+
+	@Test
+	fun restoreMihonFixture_countsDistinctMissingIdsNotDisplayNames() = runTest {
+		val manager = mihonBackupManagerProvider.get()
+		val first = 910740000000001L
+		val second = 910740000000002L
+		val unnamed = 910740000000003L
+		val fixture = MihonBackup(
+			backupManga = listOf(first, second, first, unnamed).mapIndexed { index, id ->
+				MihonBackupManga(source = id, url = "/fixture/count/$index", title = "Count $index")
+			},
+			backupSources = listOf(
+				MihonBackupSource(name = "Shared fixture source", sourceId = first),
+				MihonBackupSource(name = "Shared fixture source", sourceId = second),
+			),
+		)
+		val options = MihonBackupManager.Options(
+			appSettings = false, sourceSettings = false, extensionRepoSettings = false, tracking = false,
+		)
+		val uri = writeReportingFixture(fixture)
+		try {
+			val expected = listOf(unnamed.toString(), "Shared fixture source", "Shared fixture source")
+			assertEquals(expected, manager.analyzeBackup(uri, options).missingSources)
+			val report = manager.restoreBackup(uri, options)
+			assertEquals(4, report.restoredMangaCount)
+			assertEquals(expected, report.missingSources)
+			val context = InstrumentationRegistry.getInstrumentation().targetContext
+			assertTrue(report.formatDetails(context).contains(
+				context.getString(R.string.restore_report_missing_source_count, 3),
+			))
+			assertFalse(report.formatDetails(context).contains("Shared fixture source"))
+			assertTrue(manager.analyzeBackup(uri, options.copy(libraryEntries = false)).missingSources.isEmpty())
+		} finally {
+			File(checkNotNull(uri.path)).delete()
+		}
+	}
+
+	@Test
+	fun restoreMihonFixture_fillsMissingSourceTitleOnlyForExactStoredIdentity() = runTest {
+		val manager = mihonBackupManagerProvider.get()
+		val dao = database.getMangaDao()
+		val sourceId = 910740000000011L
+		val sourceName = "MIHON_$sourceId"
+		val fixture = MihonBackup(
+			backupManga = (0..4).map { index ->
+				MihonBackupManga(source = sourceId, url = "/fixture/metadata/$index", title = "Original $index")
+			},
+		)
+		val options = MihonBackupManager.Options(
+			appSettings = false, sourceSettings = false, extensionRepoSettings = false, tracking = false,
+		)
+		val first = writeReportingFixture(fixture)
+		val second = writeReportingFixture(fixture.copy(
+			backupSources = listOf(MihonBackupSource(name = "Recovered fixture source", sourceId = sourceId)),
+			backupManga = fixture.backupManga.map { it.copy(title = "Incoming title") },
+		))
+		try {
+			manager.restoreBackup(first, options)
+			val ids = fixture.backupManga.map { mihonMangaId(sourceName, it.url) }
+			val original = dao.findByIds(ids).associate { it.manga.id to it.manga }
+			assertEquals(5, original.size)
+			assertTrue(original.values.all { it.sourceTitle == null })
+			// Exercise blank metadata, a known title, and mismatched identity at the same row ID.
+			dao.upsert(original.getValue(ids[1]).copy(sourceTitle = "  "))
+			dao.upsert(original.getValue(ids[2]).copy(sourceTitle = "Known source"))
+			dao.upsert(original.getValue(ids[3]).copy(source = "MIHON_910740000000012"))
+			dao.upsert(original.getValue(ids[4]).copy(url = "/fixture/different-url"))
+			val before = dao.findByIds(ids).associate { it.manga.id to it.manga }
+			manager.restoreBackup(second, options)
+			val after = dao.findByIds(ids).associate { it.manga.id to it.manga }
+			assertEquals(before.getValue(ids[0]).copy(sourceTitle = "Recovered fixture source"), after[ids[0]])
+			assertEquals(before.getValue(ids[1]).copy(sourceTitle = "Recovered fixture source"), after[ids[1]])
+			for (id in ids.drop(2)) {
+				assertEquals(before.getValue(id), after[id])
+			}
+		} finally {
+			File(checkNotNull(first.path)).delete()
+			File(checkNotNull(second.path)).delete()
+		}
+	}
+
+	@Test
+	fun restoreMihonFixture_reconnectsExactSourceIdentityWithSyntheticLoader() = runTest {
+		val manager = mihonBackupManagerProvider.get()
+		val sourceId = 910740000000021L
+		val otherId = 910740000000022L
+		val sourceName = "MIHON_$sourceId"
+		val displayName = "Recovery fixture"
+		val mangaUrl = "/fixture/recovery/manga"
+		val chapterUrl = "/fixture/recovery/chapter"
+		val packageName = "fixture.extension.en.recovery"
+		val fixture = MihonBackup(
+			backupManga = listOf(MihonBackupManga(
+				source = sourceId, url = mangaUrl, title = "Recovery title",
+				chapters = listOf(MihonBackupChapter(
+					url = chapterUrl, name = "Chapter 1", chapterNumber = 1f, read = true, lastPageRead = 5,
+				)),
+				history = listOf(MihonBackupHistory(url = chapterUrl, lastRead = 1000L)),
+			)),
+			backupSources = listOf(MihonBackupSource(name = displayName, sourceId = sourceId)),
+		)
+		val options = MihonBackupManager.Options(
+			appSettings = false, sourceSettings = false, extensionRepoSettings = false, tracking = false,
+		)
+		val context = InstrumentationRegistry.getInstrumentation().targetContext
+		var results: List<MihonLoadResult> = emptyList()
+		// Use the production facade with synthetic loader results, without installing an APK.
+		val facade = createMihonExtensionFacade(
+			context, backgroundScope, { results }, MihonNovelIdentityRegistry(),
+		) { }
+		fun loaded(idValue: Long) = MihonLoadResult.Success(
+			packageName, displayName, 1L, "1.0", 1.4, "en", false,
+			listOf(object : CatalogueSource {
+				override val id = idValue
+				override val name = displayName
+				override val lang = "en"
+			}),
+		)
+		val uri = writeReportingFixture(fixture)
+		try {
+			val report = manager.restoreBackup(uri, options)
+			assertEquals(listOf(displayName), report.missingSources)
+			val mangaId = mihonMangaId(sourceName, mangaUrl)
+			val dao = database.getMangaDao()
+			val stored = dao.findByIds(listOf(mangaId)).single()
+			val chapters = database.getChaptersDao().findAll(mangaId)
+			val chapter = chapters.single()
+			val history = checkNotNull(database.getHistoryDao().find(mangaId))
+			val categories = database.getFavouritesDao().findCategoriesIds(mangaId)
+			assertEquals(sourceName, stored.manga.source)
+			assertEquals(displayName, stored.manga.sourceTitle)
+			assertTrue(stored.toManga().source is MissingMangaSource)
+			assertEquals(sourceName, chapter.source)
+			assertEquals(chapter.chapterId, history.chapterId)
+			assertEquals(5, history.page)
+			assertTrue(categories.isNotEmpty())
+
+			val sourceNames = dao.findExternalSourcesInLibrary()
+			val index = mapOf(
+				sourceId to (packageName to displayName),
+				otherId to ("fixture.extension.en.other" to displayName),
+			)
+			assertEquals(
+				listOf(RecommendedExtensionRef(packageName, displayName)),
+				collectRecommendedExtensionRefs(sourceNames, emptySet(), emptySet(), index),
+			)
+			facade.loadExtensions()
+			assertNull(facade.getWrappedSourceByName(stored.manga.source))
+			results = listOf(loaded(otherId))
+			facade.loadExtensions()
+			assertNull(facade.getWrappedSourceByName(stored.manga.source))
+			results = listOf(MihonLoadResult.Untrusted(packageName, displayName, 1L, "1.0"))
+			facade.loadExtensions()
+			assertNull(facade.getWrappedSourceByName(stored.manga.source))
+			results = listOf(loaded(sourceId))
+			facade.loadExtensions()
+			val resolved = checkNotNull(facade.getWrappedSourceByName(stored.manga.source))
+			assertEquals(sourceId, resolved.sourceId)
+			val liveManga = SManga.create().apply {
+				url = mangaUrl
+				title = "Recovery title"
+			}.toManga(resolved)
+			val liveChapter = SChapter.create().apply {
+				url = chapterUrl
+				name = "Chapter 1"
+				chapter_number = 1f
+			}.toMangaChapter(resolved)
+			assertEquals(stored.manga.id, liveManga.id)
+			assertEquals(chapter.chapterId, liveChapter.id)
+			assertEquals(sourceName, liveManga.source.name)
+			assertTrue(collectRecommendedExtensionRefs(sourceNames, setOf(sourceId), setOf(packageName), index).isEmpty())
+			assertEquals(stored.manga, dao.findByIds(listOf(mangaId)).single().manga)
+			assertEquals(chapters, database.getChaptersDao().findAll(mangaId))
+			assertEquals(history, database.getHistoryDao().find(mangaId))
+			assertEquals(categories, database.getFavouritesDao().findCategoriesIds(mangaId))
+		} finally {
+			File(checkNotNull(uri.path)).delete()
+		}
+	}
 
 	private fun writeReportingFixture(backup: MihonBackup): Uri {
 		val context = InstrumentationRegistry.getInstrumentation().targetContext
