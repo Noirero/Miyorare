@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.flowOf
@@ -18,6 +19,7 @@ import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.prefs.observeAsFlow
 import org.koitharu.kotatsu.core.ui.BaseViewModel
+import org.koitharu.kotatsu.core.ui.widgets.ChipsView
 import org.koitharu.kotatsu.core.ui.util.ReversibleAction
 import org.koitharu.kotatsu.core.ui.util.ReversibleHandle
 import org.koitharu.kotatsu.core.util.ext.MutableEventFlow
@@ -32,6 +34,7 @@ import org.koitharu.kotatsu.list.domain.QuickFilterListener
 import org.koitharu.kotatsu.list.ui.model.EmptyState
 import org.koitharu.kotatsu.list.ui.model.ListHeader
 import org.koitharu.kotatsu.list.ui.model.ListModel
+import org.koitharu.kotatsu.list.ui.model.QuickFilter
 import org.koitharu.kotatsu.list.ui.model.LoadingState
 import org.koitharu.kotatsu.list.ui.model.TipModel
 import org.koitharu.kotatsu.list.ui.model.toErrorState
@@ -80,31 +83,40 @@ class FeedViewModel @Inject constructor(
 	@Suppress("USELESS_CAST")
 	val content = combine(
 		combine(limit, quickFilter.appliedOptions.combineWithSettings(), ::Pair)
-			.flatMapLatest { repository.observeTrackingLog(it.first, it.second, favouriteSpace) },
+			.flatMapLatest { (pageLimit, filters) ->
+				repository.observeTrackingLog(pageLimit, filters, favouriteSpace).map { filters to it }
+			},
 		combine(
 			settings.observeAsFlow(AppSettings.KEY_TIPS_CLOSED) { isTipEnabled(TIP_GESTURES) },
 			isSwipeGesturesEnabled,
 		) { tip, swipe -> tip && swipe },
 		expandedIds,
 		historyRepository.observeAll(),
-	) { list, isTipVisible, expanded, _ ->
-		// Read here rather than combined in: the query above already re-runs on every filter change, and
-		// a second input would render the chips one frame ahead of their results.
-		val filters = quickFilter.appliedOptions.value
+	) { (filters, list), isTipVisible, expanded, _ ->
+		// Render the selected state from the same query snapshot as the visible notifications.
+		val unreadOnly = ListFilterOption.Macro.FEED_UNREAD in filters
 		val result = ArrayList<ListModel>((list.size * 1.4).toInt().coerceAtLeast(3))
 		if (list.isNotEmpty() && isTipVisible) {
 			result += gesturesTip
 		}
-		quickFilter.filterItem(filters)?.let(result::add)
+		// The Feed-specific visibility control remains reachable even when optional category
+		// quick filters are disabled, and when the current query returns no rows.
+		val unreadChip = ChipsView.ChipModel(
+			titleResId = R.string.unread,
+			icon = R.drawable.ic_updated,
+			isChecked = unreadOnly,
+			data = ListFilterOption.Macro.FEED_UNREAD,
+		)
+		result += QuickFilter(listOf(unreadChip) + quickFilter.filterItem(filters)?.items.orEmpty())
+		isReady.set(list.isNotEmpty())
 		if (list.isEmpty()) {
 			result += EmptyState(
 				icon = R.drawable.ic_empty_feed,
-				textPrimary = R.string.text_feed_holder_primary,
-				textSecondary = R.string.text_feed_holder,
+				textPrimary = if (unreadOnly) R.string.feed_unread_empty else R.string.text_feed_holder_primary,
+				textSecondary = if (unreadOnly) R.string.feed_unread_empty_hint else R.string.text_feed_holder,
 				actionStringRes = 0,
 			)
 		} else {
-			isReady.set(true)
 			list.mapListTo(result, expanded)
 		}
 		result as List<ListModel>
