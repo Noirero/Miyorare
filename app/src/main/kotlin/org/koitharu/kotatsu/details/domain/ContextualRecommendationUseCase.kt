@@ -25,41 +25,60 @@ class ContextualRecommendationUseCase @Inject constructor(
 	private val mangaRepositoryFactory: MangaRepository.Factory,
 ) {
 
-	suspend operator fun invoke(seed: Manga): List<Manga> = runCatchingCancellable {
+	/**
+	 * Outcome of a genre-lane load. The lane UI must be able to tell "the source failed" apart
+	 * from "the source answered and there is simply nothing to recommend": both used to collapse
+	 * into the same empty list, so failures rendered exactly like an empty lane.
+	 */
+	sealed interface Outcome {
+		data class Loaded(val items: List<Manga>) : Outcome
+		data object Failed : Outcome
+	}
+
+	suspend operator fun invoke(seed: Manga): List<Manga> =
+		(loadOutcome(seed) as? Outcome.Loaded)?.items.orEmpty()
+
+	suspend fun loadOutcome(seed: Manga): Outcome = runCatchingCancellable {
 		load(seed)
 	}.onFailure {
 		it.printStackTraceDebug()
-	}.getOrElse { emptyList() }
+	}.getOrElse { return Outcome.Failed }
 
-	private suspend fun load(seed: Manga): List<Manga> {
-		if (seed.source == LocalMangaSource) return emptyList()
+	private suspend fun load(seed: Manga): Outcome {
+		if (seed.source == LocalMangaSource) return Outcome.Loaded(emptyList())
 		val repository = mangaRepositoryFactory.create(seed.source)
 		val candidates = LinkedHashMap<Long, Manga>()
+		var attemptedCalls = 0
+		var failedCalls = 0
 
-		withTimeoutOrNull(NATIVE_RELATED_TIMEOUT_MS) {
-			runCatchingCancellable { repository.getRelated(seed) }
-				.getOrElse { emptyList() }
-		}.orEmpty().forEach { manga ->
+		val relatedResult = withTimeoutOrNull(NATIVE_RELATED_TIMEOUT_MS) {
+			runCatchingCancellable { repository.getRelated(seed) }.getOrNull()
+		}
+		attemptedCalls++
+		if (relatedResult == null) failedCalls++
+		relatedResult.orEmpty().forEach { manga ->
 			if (manga.id != seed.id) candidates.putIfAbsent(manga.id, manga)
 		}
 
 		var ranked = ContextualRecommendationPolicy.rank(seed, candidates.values.toList())
 		if (ranked.size >= PREFERRED_RESULT_COUNT) {
-			return ranked.take(MAX_RESULTS)
+			return Outcome.Loaded(ranked.take(MAX_RESULTS))
 		}
 
 		val order = SortOrder.RELEVANCE.takeIf { it in repository.sortOrders } ?: repository.defaultSortOrder
 		for (keyword in ContextualRecommendationPolicy.tagKeywords(seed).take(MAX_CONTEXT_QUERIES)) {
-			val results = withTimeoutOrNull(CONTEXT_SEARCH_TIMEOUT_MS) {
+			val searchResult = withTimeoutOrNull(CONTEXT_SEARCH_TIMEOUT_MS) {
 				runCatchingCancellable {
 					repository.getList(
 						offset = 0,
 						order = order,
 						filter = MangaListFilter(query = keyword.value),
 					)
-				}.getOrElse { emptyList() }
-			}.orEmpty()
-			results.forEach { manga ->
+				}.getOrNull()
+			}
+			attemptedCalls++
+			if (searchResult == null) failedCalls++
+			searchResult.orEmpty().forEach { manga ->
 				if (manga.id != seed.id) candidates.putIfAbsent(manga.id, manga)
 			}
 			ranked = ContextualRecommendationPolicy.rank(seed, candidates.values.toList())
@@ -70,7 +89,11 @@ class ContextualRecommendationUseCase @Inject constructor(
 			enrichSparseCandidates(repository, candidates, seed)
 			ranked = ContextualRecommendationPolicy.rank(seed, candidates.values.toList())
 		}
-		return ranked.take(MAX_RESULTS)
+		// Every attempted source call failed or timed out: that is a failure, not an empty lane.
+		if (attemptedCalls > 0 && failedCalls == attemptedCalls && candidates.isEmpty()) {
+			return Outcome.Failed
+		}
+		return Outcome.Loaded(ranked.take(MAX_RESULTS))
 	}
 
 	/**

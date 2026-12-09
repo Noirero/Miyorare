@@ -157,6 +157,7 @@ class DetailsLoadUseCase @Inject constructor(
 					description = fastDescription,
 					cachedInitialized = cachedState.initialized,
 					cachedIsFresh = cachedState.fresh,
+					snapshotUpdatedAt = cachedState.updatedAt,
 					preferLocalBeforeCached = preferLocalBeforeInitialSnapshot,
 					deferLocalLookup = !preferLocalBeforeInitialSnapshot,
 				) {
@@ -169,6 +170,7 @@ class DetailsLoadUseCase @Inject constructor(
 					initialSavedManga = savedManga,
 					favouriteSpace = favouriteSpace,
 					cachedIsFresh = cachedState.fresh,
+					cachedUpdatedAt = cachedState.updatedAt,
 					trace = trace,
 					findSavedManga = lookup,
 					resolveFreshReaderLocal = if (chooseExhentaiFile != null &&
@@ -239,6 +241,7 @@ class DetailsLoadUseCase @Inject constructor(
 		initialSavedManga: LocalManga?,
 		favouriteSpace: FavouriteSpace?,
 		cachedIsFresh: Boolean,
+		cachedUpdatedAt: Long = 0L,
 		trace: DiagnosticsSession.Trace?,
 		findSavedManga: suspend () -> LocalManga?,
 		resolveFreshReaderLocal: (suspend (Manga) -> LocalManga?)?,
@@ -263,6 +266,7 @@ class DetailsLoadUseCase @Inject constructor(
 						override = override,
 						description = fastDescription,
 						isLoaded = true,
+						snapshotUpdatedAt = cachedUpdatedAt,
 					),
 				)
 			}
@@ -275,6 +279,7 @@ class DetailsLoadUseCase @Inject constructor(
 						override = override,
 						description = richDescription,
 						isLoaded = true,
+						snapshotUpdatedAt = cachedUpdatedAt,
 					),
 				)
 			}
@@ -368,6 +373,8 @@ class DetailsLoadUseCase @Inject constructor(
 				description = (manga.description ?: discoveredLocal?.manga?.description)
 					?.parseAsHtml(withImages = false),
 				isLoaded = true,
+				isSourceLoadFailed = true,
+				snapshotUpdatedAt = observedRefreshAt,
 			)
 			emit(fallback)
 			if (!discoveredLocal?.manga?.chapters.isNullOrEmpty()) {
@@ -375,6 +382,7 @@ class DetailsLoadUseCase @Inject constructor(
 			}
 		}
 		val remoteDetails = remoteResult.getOrThrow()
+		val refreshedAt = mangaDataRepository.getDetailsUpdatedAt(manga.id)
 		// A direct Reader launch may not have cached chapters. Resolve the picker before
 		// publishing the first chapter-complete snapshot, rather than loading remote pages.
 		val readerLocal = if (resolveFreshReaderLocal != null && initialSavedManga == null)
@@ -387,6 +395,7 @@ class DetailsLoadUseCase @Inject constructor(
 			override = override,
 			description = fastDescription,
 			isLoaded = true,
+			snapshotUpdatedAt = refreshedAt,
 		)
 		// Publish the committed source result immediately. Local/download enrichment was started in
 		// parallel and must never sit in front of a healthy source response.
@@ -402,6 +411,7 @@ class DetailsLoadUseCase @Inject constructor(
 				override = override,
 				description = fastDescription,
 				isLoaded = true,
+				snapshotUpdatedAt = refreshedAt,
 			)
 			emit(visibleDetails)
 		}
@@ -415,6 +425,7 @@ class DetailsLoadUseCase @Inject constructor(
 					override = override,
 					description = richDescription,
 					isLoaded = true,
+					snapshotUpdatedAt = refreshedAt,
 				),
 			)
 		}
@@ -465,7 +476,7 @@ class DetailsLoadUseCase @Inject constructor(
 		val initialized = mangaDataRepository.isChaptersInitialized(manga.id) || !manga.chapters.isNullOrEmpty()
 		val fresh = !force && initialized && updatedAt > 0L &&
 			System.currentTimeMillis() - updatedAt < DETAILS_FRESHNESS_MS
-		return CachedDetailsState(initialized = initialized, fresh = fresh)
+		return CachedDetailsState(initialized = initialized, fresh = fresh, updatedAt = updatedAt)
 	}
 
 
@@ -537,6 +548,7 @@ class DetailsLoadUseCase @Inject constructor(
 	private data class CachedDetailsState(
 		val initialized: Boolean,
 		val fresh: Boolean,
+		val updatedAt: Long = 0L,
 	)
 
 	private data class RefreshKey(
@@ -564,6 +576,7 @@ internal suspend fun FlowCollector<MangaDetails>.emitRemoteInitialSnapshot(
 	description: CharSequence?,
 	cachedInitialized: Boolean,
 	cachedIsFresh: Boolean,
+	snapshotUpdatedAt: Long = 0L,
 	preferLocalBeforeCached: Boolean = false,
 	deferLocalLookup: Boolean = false,
 	findSavedManga: suspend () -> LocalManga?,
@@ -581,6 +594,7 @@ internal suspend fun FlowCollector<MangaDetails>.emitRemoteInitialSnapshot(
 				override = override,
 				description = description,
 				isLoaded = cachedIsFresh,
+				snapshotUpdatedAt = snapshotUpdatedAt,
 			),
 		)
 		return savedManga
@@ -594,6 +608,7 @@ internal suspend fun FlowCollector<MangaDetails>.emitRemoteInitialSnapshot(
 				override = override,
 				description = description,
 				isLoaded = cachedIsFresh,
+				snapshotUpdatedAt = snapshotUpdatedAt,
 			),
 		)
 	}
@@ -608,6 +623,7 @@ internal suspend fun FlowCollector<MangaDetails>.emitRemoteInitialSnapshot(
 				override = override,
 				description = description,
 				isLoaded = cachedIsFresh,
+				snapshotUpdatedAt = snapshotUpdatedAt,
 			),
 		)
 	}

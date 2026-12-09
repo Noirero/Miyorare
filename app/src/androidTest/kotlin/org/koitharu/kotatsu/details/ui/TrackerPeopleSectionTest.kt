@@ -430,7 +430,7 @@ class TrackerPeopleSectionTest {
 					trackerRecommendations = DetailsPeopleUiState(providers = listOf(provider(TrackerResult.Empty(), TrackerResult.Empty()).copy(
 						recommendations = TrackerResult.Success(listOf(recommendation)),
 					))),
-					mangaUpdatesProgressFailed = false, genreRecommendations = emptyList(), expandedRelated = DetailsRelatedUiState(),
+					mangaUpdatesProgressFailed = false, genreRecommendations = GenreRecommendationsUiState(), expandedRelated = DetailsRelatedUiState(),
 					relatedDiscoveryEnabled = false, localSize = 0L, indexedLocalBook = null, sourceTitle = "Fixture source", imageLoader = loader,
 					coverUrl = null, backdropUrl = null, isBackdropEnabled = false, backdropBlurAmount = 0,
 					visualEffectLevel = VisualEffectLevel.LIGHT, style = DetailsUiMode.COMPACT, topInset = 0.dp, bottomContentPadding = 0.dp,

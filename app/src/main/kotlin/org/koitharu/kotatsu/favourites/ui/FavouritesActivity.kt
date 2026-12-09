@@ -6,6 +6,7 @@ import android.os.Bundle
 import android.util.TypedValue
 import android.view.View
 import android.view.WindowManager
+import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.core.graphics.ColorUtils
 import androidx.fragment.app.Fragment
@@ -340,6 +341,9 @@ class FavouritesActivity : FragmentContainerActivity(FavouritesListFragment::cla
 		window.decorView.visibility = View.INVISIBLE
 		if (privateReauthShowing) {
 			privateReauthShowing = false
+			// Re-auth was cancelled or dismissed: explain why this screen is closing instead of
+			// finishing silently and leaving the user on the previous screen without a reason.
+			Toast.makeText(this, R.string.private_favourites_reauth_cancelled, Toast.LENGTH_LONG).show()
 			finish()
 			return
 		}
