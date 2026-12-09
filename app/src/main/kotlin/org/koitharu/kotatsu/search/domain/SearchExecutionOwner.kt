@@ -89,8 +89,8 @@ internal class SearchExecutionOwner(private val drainGraceMillis: Long = DRAIN_G
 			// The drain is bounded: a provider invocation that ignores cancellation must not
 			// wedge every later search for the rest of the process lifetime. A child abandoned
 			// this way stays fenced by the epoch checks in publish().
-			val execution = CoroutineScope(context + SupervisorJob(context[Job]))
-				.async { coroutineScope(block) }
+			val supervisor = SupervisorJob(context[Job])
+			val execution = CoroutineScope(context + supervisor).async { coroutineScope(block) }
 			try {
 				execution.await()
 			} catch (cancelled: CancellationException) {
@@ -98,6 +98,10 @@ internal class SearchExecutionOwner(private val drainGraceMillis: Long = DRAIN_G
 					withTimeoutOrNull(drainGraceMillis) { execution.join() }
 				}
 				throw cancelled
+			} finally {
+				// A standalone supervisor never completes on its own; without this the
+				// caller's job would wait for it forever even after the execution drained.
+				supervisor.complete()
 			}
 		}
 	}
