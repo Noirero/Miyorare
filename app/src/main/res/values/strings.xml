@@ -1642,4 +1642,15 @@
     <string name="exhentai_presence_full_scan_summary">Check active download folders without changing download ownership.</string>
     <string name="exhentai_presence_progress">Checking %1$d of %2$d entries</string>
     <string name="exhentai_presence_unavailable">Some download storage is unavailable; last known status was preserved.</string>
+    <string name="private_favourites_reauth_cancelled">Private Favourites was locked because authentication was cancelled</string>
+    <string name="favourites_selection_navigation_paused">Category and Manga/Novel switching is paused while selecting. Close the selection to use them again.</string>
+    <string name="favourites_rescan_downloads">Rescan downloads</string>
+    <string name="favourites_downloaded_empty_message">Downloaded titles are matched from an index. If a downloaded title is missing here, rescan to rebuild the index.</string>
+    <string name="local_favourites_unreadable_folders">Folders that could not be read</string>
+    <string name="details_showing_downloaded_copy">Showing the downloaded copy — the source failed to load</string>
+    <string name="details_last_updated">Last updated %1$s</string>
+    <string name="chapter_download_already_active">This chapter is already being downloaded</string>
+    <string name="chapters_not_loaded_yet">Chapters are not loaded yet. Pull to refresh, then try again.</string>
+    <string name="chapters_empty_filtered">No chapters match the current filter or search</string>
+    <string name="details_recommendations_failed">Recommendations could not be loaded</string>
 </resources>
