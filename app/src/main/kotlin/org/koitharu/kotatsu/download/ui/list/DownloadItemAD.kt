@@ -360,7 +360,7 @@ fun downloadItemAD(
 	binding.buttonSkipAll.setOnClickListener(clickListener)
 	binding.buttonExpand.setOnClickListener(clickListener)
 	binding.buttonQueueInfo.setOnClickListener(clickListener)
-	binding.buttonChaptersRetry.setOnClickListener { currentItem?.let(listener::onChaptersRetryClick) }
+	binding.buttonChaptersRetry.setOnClickListener { listener.onChaptersRetryClick(item) }
 	itemView.setOnClickListener(clickListener)
 	itemView.setOnLongClickListener(clickListener)
 
