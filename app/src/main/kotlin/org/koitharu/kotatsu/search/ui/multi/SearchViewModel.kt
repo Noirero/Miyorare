@@ -35,6 +35,9 @@ import org.koitharu.kotatsu.core.ui.BaseViewModel
 import org.koitharu.kotatsu.core.util.ext.printStackTraceDebug
 import org.koitharu.kotatsu.explore.data.MangaSourcesRepository
 import org.koitharu.kotatsu.favourites.domain.FavouritesRepository
+import org.koitharu.kotatsu.favourites.domain.NormalLibraryMembership
+import org.koitharu.kotatsu.list.ui.model.ListHeader
+import kotlinx.coroutines.flow.flowOf
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
 import org.koitharu.kotatsu.history.data.HistoryRepository
 import org.koitharu.kotatsu.list.domain.MangaListMapper
@@ -108,6 +111,11 @@ class SearchViewModel @Inject constructor(
 	private val hideLibraryState = MutableStateFlow(searchPreferences.globalHideLibrary)
 	val hideLibrary: StateFlow<Boolean> = hideLibraryState
 
+	private val libraryMembership: StateFlow<NormalLibraryMembership?> =
+		(if (isLocalMore) flowOf(null) else favouritesRepository.observeNormalLibraryMembership())
+			.withErrorHandling()
+			.stateIn(viewModelScope + Dispatchers.Default, SharingStarted.Eagerly, null)
+
 	private val localOnly = MutableStateFlow(isLocalMore || settings.isSearchLocalOnly)
 	// One immutable frame per selected search run. Private metadata is a projection,
 	// not a condition for executing a provider or displaying its public results.
@@ -119,7 +127,40 @@ class SearchViewModel @Inject constructor(
 	) {
 		fun visible(revision: PrivateFavouritesIsolation.SearchRevision): SearchResultsListModel? =
 			if (isolation == null || (isolation == revision && revision.mutations == 0)) model else publicModel
+
+		// Preserve the exact row instances used by action authorization. Cache only this group's
+		// transient projection, never the provider outcome or generic search cache.
+		private var projectedFrom: SearchResultsListModel? = null
+		private var projectedMembership: NormalLibraryMembership? = null
+		private var projected: GroupProjection? = null
+
+		@Synchronized
+		fun project(
+			revision: PrivateFavouritesIsolation.SearchRevision,
+			hideLibrary: Boolean,
+			membership: NormalLibraryMembership?,
+		): GroupProjection? {
+			val eligible = visible(revision) ?: return null
+			if (!hideLibrary || remote == null || eligible.list.isEmpty()) return GroupProjection(eligible)
+			if (!remote.isCurrent()) return null
+			if (membership == null || membership.revision != revision || !membership.isCurrent) return null
+			if (projectedFrom === eligible && projectedMembership == membership) return projected
+			val hidden = eligible.list.filter { it.id in membership.ids }.mapTo(HashSet()) { it.id }
+			val result = GroupProjection(
+				if (hidden.isEmpty()) eligible else eligible.copy(list = eligible.list.filterNot { it.id in hidden }),
+				hidden,
+			)
+			projectedFrom = eligible
+			projectedMembership = membership
+			projected = result
+			return result
+		}
 	}
+
+	private data class GroupProjection(
+		val model: SearchResultsListModel,
+		val hiddenIds: Set<Long> = emptySet(),
+	)
 
 	private data class Frame(
 		val epoch: Long,
@@ -161,13 +202,25 @@ class SearchViewModel @Inject constructor(
 	private fun RemoteValidity.isCurrent(): Boolean =
 		remoteValidity(name)?.let(::matches) == true
 
-	private fun visibleGroups(
-		current: Frame = frame.value,
-		revision: PrivateFavouritesIsolation.SearchRevision = PrivateFavouritesIsolation.searchRevision.value,
-		policy: SearchCachePolicy = searchCache.capturePolicy(),
-	): List<SearchResultsListModel> =
+	private fun visibleProjections(
+		current: Frame,
+		revision: PrivateFavouritesIsolation.SearchRevision,
+		policy: SearchCachePolicy,
+		hide: Boolean,
+		membership: NormalLibraryMembership?,
+	): List<GroupProjection> =
 		if (current.policy != policy || policy.mutations != 0) emptyList()
-		else current.groups.mapNotNull { it.visible(revision) }
+		else current.groups.mapNotNull { it.project(revision, hide, membership) }
+
+	private fun visibleGroups(): List<SearchResultsListModel> = visibleProjections(
+		frame.value, PrivateFavouritesIsolation.searchRevision.value, searchCache.capturePolicy(),
+		!isLocalMore && hideLibraryState.value, libraryMembership.value,
+	).map { it.model }
+
+	private fun Group.isProjectedGroup(group: SearchResultsListModel): Boolean = project(
+		PrivateFavouritesIsolation.searchRevision.value, !isLocalMore && hideLibraryState.value,
+		libraryMembership.value,
+	)?.model === group
 
 	private data class LocalRowBridge(
 		val epoch: Long,
@@ -263,34 +316,63 @@ class SearchViewModel @Inject constructor(
 		val loading: Boolean,
 		val isolation: PrivateFavouritesIsolation.SearchRevision,
 		val policy: SearchCachePolicy,
+		val hideLibrary: Boolean,
+		val membership: NormalLibraryMembership?,
+		val hiddenCount: Int,
+		val frameIdentity: Any,
+		val hasResultsOnly: Boolean,
+		val flat: Boolean,
 	)
+
+	private data class Presentation(
+		val hasResultsOnly: Boolean,
+		val flat: Boolean,
+		val hide: Boolean,
+		val membership: NormalLibraryMembership?,
+	)
+
+	private val presentation = combine(hasResultsOnlyState, flatViewState, hideLibraryState, libraryMembership) { hasResults, flat, hide, membership ->
+		Presentation(hasResults, flat, !isLocalMore && hide, membership)
+	}
 
 	internal val renderSnapshots: StateFlow<RenderSnapshot> = combine(
 		frame,
-		hasResultsOnlyState,
-		flatViewState,
+		presentation,
 		PrivateFavouritesIsolation.searchRevision,
 		searchCache.policies,
-		::buildRenderSnapshot,
-	).stateIn(viewModelScope + Dispatchers.Default, SharingStarted.Eagerly, currentRenderSnapshot())
+	) { current, ui, isolation, policy ->
+		buildRenderSnapshot(current, ui, isolation, policy)
+	}.stateIn(viewModelScope + Dispatchers.Default, SharingStarted.Eagerly, currentRenderSnapshot())
 
 	internal fun currentRenderSnapshot(): RenderSnapshot = buildRenderSnapshot(
-		frame.value, hasResultsOnlyState.value, flatViewState.value,
+		frame.value, Presentation(hasResultsOnlyState.value, flatViewState.value,
+			!isLocalMore && hideLibraryState.value, libraryMembership.value),
 		PrivateFavouritesIsolation.searchRevision.value, searchCache.capturePolicy(),
 	)
 
+	internal fun isVisibilitySnapshotCurrent(snapshot: RenderSnapshot): Boolean =
+		snapshot.isolation == PrivateFavouritesIsolation.searchRevision.value &&
+			searchCache.isCurrent(snapshot.policy) && snapshot.epoch == frame.value.epoch &&
+			snapshot.hideLibrary == (!isLocalMore && hideLibraryState.value) &&
+			(!snapshot.hideLibrary || snapshot.membership == libraryMembership.value)
+
 	internal fun currentRenderSnapshot(snapshot: RenderSnapshot): RenderSnapshot =
-		if (snapshot.isolation == PrivateFavouritesIsolation.searchRevision.value &&
-			searchCache.isCurrent(snapshot.policy) && snapshot.epoch == frame.value.epoch) snapshot
+		if (isVisibilitySnapshotCurrent(snapshot) && snapshot.frameIdentity === frame.value &&
+			snapshot.hasResultsOnly == hasResultsOnlyState.value && snapshot.flat == flatViewState.value) snapshot
 		else currentRenderSnapshot()
 
 	private fun buildRenderSnapshot(
-		current: Frame, hasResultsOnly: Boolean, flat: Boolean,
+		current: Frame, ui: Presentation,
 		isolation: PrivateFavouritesIsolation.SearchRevision, policy: SearchCachePolicy,
 	): RenderSnapshot {
-		val groups = visibleGroups(current, isolation, policy)
+		val (hasResultsOnly, flat, hide, membership) = ui
+		val projections = visibleProjections(current, isolation, policy, hide, membership)
+		val groups = projections.map { it.model }
+		val hiddenCount = projections.flatMapTo(HashSet()) { it.hiddenIds }.size
 		recordLocalRowBridge(current.epoch, isolation.generation, groups.firstOrNull { it.source == LocalMangaSource })
-		val loading = current.loading || current.progress.completed < current.progress.total
+		val waitingForMembership = hide && (membership == null || membership.revision != isolation || !membership.isCurrent) &&
+			current.groups.any { it.remote != null && it.model.list.isNotEmpty() }
+		val loading = current.loading || current.progress.completed < current.progress.total || waitingForMembership
 		val visibleGroups = groups
 			.filter { group -> !hasResultsOnly || group.list.isNotEmpty() || group.isLoading || group.error != null }
 			.sortedBy { it.rank }
@@ -312,7 +394,10 @@ class SearchViewModel @Inject constructor(
 				group?.hasMoreLocalTargets == true -> groupContent + ButtonFooter(R.string.more)
 				else -> groupContent
 			}
-		} else groupContent
+		} else if (hiddenCount > 0) listOf(
+			ListHeader(textRes = R.plurals.discovery_library_hidden, quantity = hiddenCount,
+				buttonTextRes = R.string.show, payload = SHOW_LIBRARY, itemKey = SHOW_LIBRARY),
+		) + groupContent else groupContent
 		val items = when {
 			content.isEmpty() -> listOf(
 				when {
@@ -328,7 +413,8 @@ class SearchViewModel @Inject constructor(
 			loading -> content + LoadingFooter()
 			else -> content
 		}
-		return RenderSnapshot(current.epoch, items, current.progress, loading, isolation, policy)
+		return RenderSnapshot(current.epoch, items, current.progress, loading, isolation, policy,
+			hide, membership, hiddenCount, current, hasResultsOnly, flat)
 	}
 
 	val list: StateFlow<List<ListModel>> = renderSnapshots.map { it.items }
@@ -451,7 +537,7 @@ class SearchViewModel @Inject constructor(
 							val current = historyRepository.search(query, kind, Int.MAX_VALUE)
 							requested.filter { row -> current.any { it.matchesActionIdentity(row.manga) } }
 						}
-						else -> if (frame.value.groups.any { it.visible(PrivateFavouritesIsolation.searchRevision.value) === group && it.remote?.isCurrent() == true }) {
+						else -> if (frame.value.groups.any { it.isProjectedGroup(group) && it.remote?.isCurrent() == true }) {
 							requested
 						} else {
 							emptyList()
@@ -481,7 +567,7 @@ class SearchViewModel @Inject constructor(
 		} else if (current.source === UnknownMangaSource) null else withContext(Dispatchers.IO) {
 			current.takeIf {
 				val frameGroup = frame.value.groups.firstOrNull {
-					it.visible(PrivateFavouritesIsolation.searchRevision.value) === current
+					it.isProjectedGroup(current)
 				}
 				// A per-source group that is still loading has no outcome to protect yet:
 				// Show all may open the source's own list screen, which runs that source's
@@ -567,7 +653,7 @@ class SearchViewModel @Inject constructor(
 		if (hideLibraryState.value == value) return
 		searchPreferences.globalHideLibrary = value
 		hideLibraryState.value = value
-		doSearch(reuseRemote = true)
+		// This is a visibility-only change: pending providers and terminal outcomes keep ownership.
 	}
 
 	fun resetFilters() {
@@ -712,7 +798,6 @@ class SearchViewModel @Inject constructor(
 		val scopedSources: List<MangaSource>,
 		val pinned: Set<MangaSource>,
 		val popularOrder: Map<MangaSource, Int>,
-		val libraryIds: Set<Long>,
 	)
 
 	private suspend fun prepareRemotePlan(novelScope: Boolean): RemotePlan {
@@ -722,17 +807,12 @@ class SearchViewModel @Inject constructor(
 		val pinned = sourcesRepository.getPinnedSources().toSet()
 		val popularOrder = historyRepository.getPopularSources(POPULAR_SOURCE_LIMIT)
 			.withIndex().associate { (index, source) -> source to index }
-		val libraryIds = if (hideLibraryState.value) {
-			favouritesRepository.getAllManga().mapTo(HashSet()) { it.id }
-		} else {
-			emptySet()
-		}
 
 		val scopedSources = allSources
 			.filter { sourceModeState.value != SearchSourceMode.PINNED_ONLY || it in pinned }
 			.sortedWith(compareBy<MangaSource>({ if (it in pinned) 0 else 1 }, { popularOrder[it] ?: Int.MAX_VALUE }))
 
-		return RemotePlan(scopedSources, pinned, popularOrder, libraryIds)
+		return RemotePlan(scopedSources, pinned, popularOrder)
 	}
 
 	private suspend fun publishOutcome(
@@ -740,7 +820,7 @@ class SearchViewModel @Inject constructor(
 		outcome: Result<SearchResults?>, validity: RemoteValidity, complete: Int,
 	) {
 		val result = outcome.getOrNull()
-		val manga = result?.manga.orEmpty().distinctBy { it.dedupeKey() }.filterNot { it.id in plan.libraryIds }
+		val manga = result?.manga.orEmpty().distinctBy { it.dedupeKey() }
 		val rank = sourceRank(source, index, plan.pinned, plan.popularOrder, manga.firstOrNull())
 		val raw = SearchResultsListModel(
 			titleResId = 0, source = source,
@@ -919,4 +999,8 @@ class SearchViewModel @Inject constructor(
 	}
 
 	private fun Manga.dedupeKey(): Pair<Long, String> = id to title.trim().lowercase()
+
+	internal companion object {
+		const val SHOW_LIBRARY = "global_show_library"
+	}
 }

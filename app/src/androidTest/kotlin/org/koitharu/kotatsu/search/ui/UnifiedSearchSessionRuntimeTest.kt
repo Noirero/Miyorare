@@ -641,7 +641,15 @@ class UnifiedSearchSessionRuntimeTest {
 			assertTrue(resumed.items.filterIsInstance<SearchResultsListModel>().single { it.source.name == source.name }.list.isEmpty())
 			assertRetainedFailure(resumed)
 			withContext(Dispatchers.Main) { active.setHideLibrary(!previousHideLibrary) }
-			val filtered = completed(resumed.epoch)
+			val filtered = withTimeout(20_000) {
+				active.renderSnapshots.first { snapshot ->
+					snapshot.epoch == resumed.epoch && snapshot.hideLibrary == !previousHideLibrary &&
+						active.isRenderEpochCurrent(snapshot.epoch) &&
+						snapshot.items.filterIsInstance<SearchResultsListModel>().filter { !it.isLoading && it.source.name in fixtureSources }
+							.mapTo(HashSet()) { it.source.name } == fixtureSources
+				}
+			}
+			assertEquals("Visibility toggles must not restart the search owner", resumed.epoch, filtered.epoch)
 			assertTrue(filtered.items.filterIsInstance<SearchResultsListModel>().single { it.source.name == source.name }.list.isEmpty())
 			assertRetainedFailure(filtered)
 			withContext(Dispatchers.Main) { active.setLocalOnly(true) }

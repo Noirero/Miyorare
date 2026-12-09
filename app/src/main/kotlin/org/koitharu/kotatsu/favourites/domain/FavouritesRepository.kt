@@ -9,6 +9,8 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.onEach
@@ -244,6 +246,16 @@ class FavouritesRepository @Inject constructor(
 		} else {
 			db.getFavouritesDao().observeMangaCount().distinctUntilChanged()
 		}
+
+	/** Room observes all Normal membership writes. The transition revision also invalidates
+	 * a previous snapshot synchronously, before an isolation-sensitive transaction commits. */
+	internal fun observeNormalLibraryMembership(): Flow<NormalLibraryMembership?> =
+		PrivateFavouritesIsolation.searchRevision.flatMapLatest { revision ->
+			if (revision.mutations != 0) flowOf(null) else
+				db.getFavouritesDao().observeNormalLibraryIds().map { ids ->
+					NormalLibraryMembership(revision, ids.toSet()).takeIf { it.isCurrent }
+				}.onStart { emit(null) }
+		}.distinctUntilChanged()
 
 	fun observeFavouritesChanges(space: FavouriteSpace = FavouriteSpace.NORMAL): Flow<Unit> =
 		db.invalidationTracker.createFlow(

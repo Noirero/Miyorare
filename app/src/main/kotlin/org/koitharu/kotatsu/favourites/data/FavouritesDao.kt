@@ -38,6 +38,10 @@ abstract class FavouritesDao : MangaQueryBuilder.ConditionCallback {
 	@Query("SELECT * FROM favourites WHERE deleted_at = 0 GROUP BY manga_id ORDER BY created_at DESC")
 	abstract suspend fun findAll(): List<FavouriteManga>
 
+	/** Canonical active Normal membership, without loading category or manga metadata. */
+	@Query("SELECT DISTINCT manga_id FROM favourites WHERE deleted_at = 0")
+	abstract fun observeNormalLibraryIds(): Flow<List<Long>>
+
 	@Query(
 		"SELECT favourites.manga_id AS manga_id, favourites.category_id AS category_id, manga.source AS source " +
 			"FROM favourites INNER JOIN manga ON manga.manga_id = favourites.manga_id " +
