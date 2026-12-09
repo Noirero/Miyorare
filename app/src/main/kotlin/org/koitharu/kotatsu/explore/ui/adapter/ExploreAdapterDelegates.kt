@@ -258,6 +258,9 @@ fun exploreRecommendationItemAD(
 ) {
 
 	val preferences = PreferenceManager.getDefaultSharedPreferences(context.applicationContext)
+	(context.explicitPrivateViewPaletteFromPreferences() ?: context.miyorareViewPaletteFromPreferences())?.let {
+		binding.textViewHidden.setTextColor(it.onSurfaceVariant)
+	}
 	val adapter = BaseListAdapter<MangaCompactListModel>()
 		.addDelegate(ListItemType.MANGA_CAROUSEL, recommendationCarouselItemAD(itemClickListener))
 	with(binding.recyclerView) {

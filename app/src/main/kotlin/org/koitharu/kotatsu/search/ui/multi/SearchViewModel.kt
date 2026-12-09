@@ -471,9 +471,7 @@ class SearchViewModel @Inject constructor(
 			}
 		}
 		viewModelScope.launch(Dispatchers.Main) {
-			combine(sourcesRepository.mihonSearchRevision, sourcesRepository.lnSearchRevision,
-				sourcesRepository.kotatsuSearchRevision, sourcesRepository.tsukiSearchRevision,
-				MihonExtensionManager.novelIdentityState) { _, _, _, _, _ -> Unit }.collect {
+			sourceRevisions.collect {
 				val token = executionToken ?: return@collect
 				val snapshot = frame.value
 				val obsolete = withContext(Dispatchers.Default) {

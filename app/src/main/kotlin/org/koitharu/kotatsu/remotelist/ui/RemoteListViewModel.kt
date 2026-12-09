@@ -263,11 +263,6 @@ open class RemoteListViewModel @Inject constructor(
 		return projection.rows.takeIf { projection.frame === current && content.value === it && it.isCurrent }
 	}
 
-	internal val hasManualContinuation: Boolean
-		get() = discoveryEnabled && currentPaginationRows(page.value)?.let {
-			ButtonFooter(R.string.discovery_load_more) in it
-		} == true
-
 	fun loadNextPage(userDriven: Boolean = false, manual: Boolean = false) {
 		val current = page.value
 		if (!current.hasNext || current.error != null || current.loading ||

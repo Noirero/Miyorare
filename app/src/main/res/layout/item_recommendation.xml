@@ -7,6 +7,8 @@
     android:layout_marginStart="@dimen/list_spacing_normal_negative"
     android:layout_marginEnd="@dimen/list_spacing_normal_negative"
     android:layout_marginBottom="@dimen/margin_small"
+    android:clipChildren="false"
+    android:clipToPadding="false"
     android:orientation="vertical">
 
     <org.koitharu.kotatsu.core.ui.widgets.CarouselRecyclerView
@@ -26,5 +28,6 @@
         android:layout_height="wrap_content"
         android:paddingHorizontal="20dp"
         android:paddingVertical="12dp"
+        android:textAppearance="?textAppearanceBodyMedium"
         android:visibility="gone" />
 </LinearLayout>
