@@ -185,9 +185,6 @@ abstract class ChaptersPagesViewModel(
 
 	val onActionDone = MutableEventFlow<ReversibleAction>()
 	val onDownloadStarted = MutableEventFlow<Unit>()
-
-	/** Fired when a download tap was deduplicated because the chapters are already being downloaded. */
-	val onDownloadAlreadyActive = MutableEventFlow<Unit>()
 	val onMangaRemoved = MutableEventFlow<Manga>()
 	val onOpenChapterInBrowser = MutableEventFlow<String>()
 
@@ -798,18 +795,10 @@ abstract class ChaptersPagesViewModel(
 			val manga = requireManga()
 			val active = activeChapterDownloads.value
 			val effectiveChapterIds = when {
-				chaptersIds == null && active.isAll -> {
-					// Everything is already downloading: keep the dedupe guard, but do not let the
-					// tap vanish silently.
-					onDownloadAlreadyActive.call(Unit)
-					return@launchJob
-				}
+				chaptersIds == null && active.isAll -> return@launchJob
 				chaptersIds == null -> null
 				else -> chaptersIds.filterNot(active::contains).toSet().takeIf { it.isNotEmpty() }
-					?: run {
-						onDownloadAlreadyActive.call(Unit)
-						return@launchJob
-					}
+					?: return@launchJob
 			}
 			val task = DownloadTask(
 				mangaId = manga.id,
