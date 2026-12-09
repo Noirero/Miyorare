@@ -1,6 +1,5 @@
 package org.koitharu.kotatsu.favourites.vault
 
-import android.os.SystemClock
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
@@ -9,21 +8,13 @@ import kotlinx.coroutines.flow.asStateFlow
 import javax.inject.Inject
 import javax.inject.Singleton
 
-/**
- * In-memory unlock state. Process death always returns protected Private to locked. Backgrounding
- * locks it only after a 30 second grace period (owner decision, 2026-12-09): a brief trip to another
- * app (authenticator, chat reply) does not force a full re-auth, while a longer absence still locks.
- * The interval is measured with the monotonic clock so wall-clock changes cannot extend or shorten it.
- */
+/** In-memory unlock state. Process death or app backgrounding returns protected Private to locked. */
 @Singleton
 class PrivateFavouritesSession @Inject constructor(
 	private val security: PrivateFavouritesSecurityStore,
 ) : DefaultLifecycleObserver {
 	private val mutableUnlocked = MutableStateFlow(security.protection == PrivateFavouritesProtection.NONE)
 	val isUnlocked = mutableUnlocked.asStateFlow()
-
-	@Volatile
-	private var backgroundedAtElapsedRealtime: Long? = null
 
 	init {
 		ProcessLifecycleOwner.get().lifecycle.addObserver(this)
@@ -37,31 +28,11 @@ class PrivateFavouritesSession @Inject constructor(
 		mutableUnlocked.value = false
 	}
 
-	override fun onStart(owner: LifecycleOwner) {
-		if (security.protection == PrivateFavouritesProtection.NONE) {
-			unlock()
-			return
-		}
-		val backgroundedAt = backgroundedAtElapsedRealtime
-		backgroundedAtElapsedRealtime = null
-		if (backgroundedAt != null &&
-			SystemClock.elapsedRealtime() - backgroundedAt > BACKGROUND_GRACE_MS
-		) {
-			lock()
-		}
-	}
-
 	override fun onStop(owner: LifecycleOwner) {
 		if (security.protection == PrivateFavouritesProtection.NONE) {
 			unlock()
 		} else {
-			// Do not lock yet: onStart decides once the background duration is known, so a return
-			// within the grace period keeps the session unlocked.
-			backgroundedAtElapsedRealtime = SystemClock.elapsedRealtime()
+			lock()
 		}
-	}
-
-	private companion object {
-		const val BACKGROUND_GRACE_MS = 30_000L
 	}
 }
