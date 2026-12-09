@@ -55,7 +55,6 @@ import org.koitharu.kotatsu.settings.sources.catalog.StoreHealth
 import org.koitharu.kotatsu.settings.sources.catalog.isNewerThan
 import org.koitharu.kotatsu.suggestions.domain.SuggestionRepository
 import org.koitharu.kotatsu.list.domain.ListFilterOption
-import kotlinx.coroutines.flow.distinctUntilChangedBy
 import org.koitharu.kotatsu.tsuki.TsukiPluginManager
 import org.koitharu.kotatsu.tsuki.model.TsukiMangaSource
 import org.koitharu.kotatsu.tsuki.model.TsukiSourceIdentity
@@ -115,7 +114,7 @@ class ExploreViewModel @Inject constructor(
 	val headerContent: StateFlow<List<ListModel>> = getSuggestionFlow().map { recommendation ->
 		buildList(3) {
 			add(ExploreButtons)
-			if (recommendation != null && recommendation.isCurrent &&
+			if (recommendation != null && isCurrentRecommendation(recommendation) &&
 				(recommendation.manga.isNotEmpty() || recommendation.hiddenCount > 0)
 			) {
 				add(ListHeader(R.string.suggestions, R.string.more, R.id.nav_suggestions))
@@ -392,31 +391,41 @@ class ExploreViewModel @Inject constructor(
 		val candidates = settings.observeAsFlow(AppSettings.KEY_DISABLE_NSFW) { isNsfwContentDisabled }
 			.flatMapLatest { disabled ->
 				suggestionRepository.observeDiscovery(if (disabled) setOf(ListFilterOption.SFW) else emptySet())
+					.map { disabled to it }
 			}
+		// Keep the sampled IDs across unrelated revisions; use the newest eligible records.
+		var previousIds = emptySet<Long>()
+		var sampledIds = emptyList<Long>()
 		combine(
 			candidates,
 			settings.observeAsFlow(AppSettings.KEY_SUGGESTIONS_HIDE_LIBRARY) { isSuggestionsHideLibrary },
-		) { snapshot, hideLibrary ->
+		) { (disabled, snapshot), hideLibrary ->
 			if (snapshot == null || !snapshot.isCurrent) return@combine null
 			val eligible = snapshot.rows
 			val visible = if (hideLibrary) eligible.filterNot { it.inNormalLibrary } else eligible
-			Triple(snapshot.revision, visible.map { it.manga }, eligible.size - visible.size)
-		}.distinctUntilChangedBy { projection ->
-			projection?.let { Triple(it.first, it.second.mapTo(HashSet()) { manga -> manga.id }, it.third) }
-		}.map { projection ->
-			projection?.let {
-				RecommendationsItem(
-					it.second.shuffled().take(SUGGESTIONS_COUNT).toRecommendationList(),
-					it.third,
-					it.first.generation,
-				)
+			val byId = visible.associate { it.manga.id to it.manga }
+			if (byId.keys != previousIds) {
+				previousIds = byId.keys.toSet()
+				sampledIds = previousIds.shuffled().take(SUGGESTIONS_COUNT)
 			}
+			RecommendationsItem(
+				sampledIds.mapNotNull(byId::get).toRecommendationList(),
+				eligible.size - visible.size,
+				snapshot.revision.generation,
+				hideLibrary,
+				disabled,
+			).takeIf(::isCurrentRecommendation)
 		}.catch { emit(null) }
 	}
 
+	internal fun isCurrentRecommendation(item: RecommendationsItem): Boolean =
+		item.isCurrent && settings.isSuggestionsEnabled &&
+			item.hideLibrary == settings.isSuggestionsHideLibrary &&
+			item.nsfwDisabled == settings.isNsfwContentDisabled
+
 	internal fun canOpenSuggestion(manga: Manga): Boolean = headerContent.value
 		.filterIsInstance<RecommendationsItem>()
-		.any { it.isCurrent && it.manga.any { model -> model.manga === manga } }
+		.any { isCurrentRecommendation(it) && it.manga.any { model -> model.manga == manga } }
 
 	private fun List<Manga>.toRecommendationList() = map { manga ->
 		MangaCompactListModel(

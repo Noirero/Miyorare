@@ -8,6 +8,8 @@ data class RecommendationsItem(
 	val manga: List<MangaCompactListModel>,
 	val hiddenCount: Int = 0,
 	val visibilityGeneration: Long = PrivateFavouritesIsolation.searchRevision.value.generation,
+	val hideLibrary: Boolean = true,
+	val nsfwDisabled: Boolean = false,
 ) : ListModel {
 
 	internal val isCurrent: Boolean

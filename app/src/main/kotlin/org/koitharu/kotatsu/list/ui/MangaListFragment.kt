@@ -7,6 +7,7 @@ import android.view.MenuInflater
 import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
 import org.koitharu.kotatsu.list.ui.model.DiscoveryVisibilityList
 import androidx.annotation.CallSuper
@@ -95,14 +96,28 @@ abstract class MangaListFragment :
 	protected open val offersContinueReadingInSelection = false
 	protected open val guardsDiscoveryVisibility = false
 	private var submittedDiscoverySnapshot: DiscoveryVisibilityList? = null
+	private var displayedDiscoverySnapshot: DiscoveryVisibilityList? = null
+	private var discoveryPreDrawListener: ViewTreeObserver.OnPreDrawListener? = null
 
 	protected fun isDiscoveryActionCurrent(): Boolean =
-		!guardsDiscoveryVisibility || (submittedDiscoverySnapshot?.isCurrent == true &&
-			(viewModel.content.value as? DiscoveryVisibilityList)?.isCurrent == true)
+		!guardsDiscoveryVisibility || displayedDiscoverySnapshot?.let {
+			it.isCurrent && viewModel.content.value === it
+		} == true
+
+	protected fun isDiscoveryRowCurrent(item: MangaListModel): Boolean =
+		isDiscoveryActionCurrent() && (!guardsDiscoveryVisibility ||
+			displayedDiscoverySnapshot?.any { it == item } == true)
+
+	private fun isDiscoveryMangaCurrent(manga: Manga): Boolean =
+		isDiscoveryActionCurrent() && (!guardsDiscoveryVisibility ||
+			displayedDiscoverySnapshot?.filterIsInstance<MangaListModel>()?.any {
+				it.manga == manga || it.toMangaWithOverride() == manga
+			} == true)
 
 	private fun clearStaleDiscoverySnapshot(): Boolean {
-		if (submittedDiscoverySnapshot?.isCurrent != false) return false
+		if (submittedDiscoverySnapshot?.isCurrent != false && displayedDiscoverySnapshot?.isCurrent != false) return false
 		submittedDiscoverySnapshot = null
+		displayedDiscoverySnapshot = null
 		selectionController?.clear()
 		listAdapter?.clearForDiscoveryRevision()
 		return true
@@ -161,11 +176,14 @@ abstract class MangaListFragment :
 		if (guardsDiscoveryVisibility) {
 			binding.recyclerView.itemAnimator = null
 			PrivateFavouritesIsolation.searchRevision.observe(viewLifecycleOwner) {
-				clearStaleDiscoverySnapshot()
+				if (clearStaleDiscoverySnapshot()) submitDiscoveryContent(viewModel.content.value)
 			}
-			binding.recyclerView.viewTreeObserver.addOnPreDrawListener {
-				!clearStaleDiscoverySnapshot()
-			}
+			discoveryPreDrawListener = ViewTreeObserver.OnPreDrawListener {
+				if (!clearStaleDiscoverySnapshot()) true else {
+					submitDiscoveryContent(viewModel.content.value)
+					false
+				}
+			}.also(binding.recyclerView.viewTreeObserver::addOnPreDrawListener)
 		}
 		viewModel.content.observe(viewLifecycleOwner, ::onListChanged)
 		viewModel.onError.observeEvent(viewLifecycleOwner, SnackbarErrorObserver(binding.recyclerView, this))
@@ -186,7 +204,12 @@ abstract class MangaListFragment :
 	}
 
 	override fun onDestroyView() {
+		discoveryPreDrawListener?.let { listener ->
+			viewBinding?.recyclerView?.viewTreeObserver?.takeIf { it.isAlive }?.removeOnPreDrawListener(listener)
+		}
+		discoveryPreDrawListener = null
 		submittedDiscoverySnapshot = null
+		displayedDiscoverySnapshot = null
 		listAdapter = null
 		paginationListener = null
 		selectionController = null
@@ -196,7 +219,7 @@ abstract class MangaListFragment :
 	}
 
 	override fun onItemClick(item: MangaListModel, view: View) {
-		if (!isDiscoveryActionCurrent()) return
+		if (!isDiscoveryRowCurrent(item)) return
 		if (selectionController?.onItemClick(item.id) != true) {
 			val manga = item.toMangaWithOverride()
 			if ((activity as? MangaListActivity)?.showPreview(manga) != true) {
@@ -206,24 +229,24 @@ abstract class MangaListFragment :
 	}
 
 	override fun onItemLongClick(item: MangaListModel, view: View): Boolean {
-		if (!isDiscoveryActionCurrent()) return false
+		if (!isDiscoveryRowCurrent(item)) return false
 		return selectionController?.onItemLongClick(view, item.id) == true
 	}
 
 	override fun onItemContextClick(item: MangaListModel, view: View): Boolean {
-		if (!isDiscoveryActionCurrent()) return false
+		if (!isDiscoveryRowCurrent(item)) return false
 		return selectionController?.onItemContextClick(view, item.id) == true
 	}
 
 	override fun onReadClick(manga: Manga, view: View) {
-		if (!isDiscoveryActionCurrent()) return
+		if (!isDiscoveryMangaCurrent(manga)) return
 		if (selectionController?.onItemClick(manga.id) != true) {
 			router.openReader(manga)
 		}
 	}
 
 	override fun onTagClick(manga: Manga, tag: MangaTag, view: View) {
-		if (!isDiscoveryActionCurrent()) return
+		if (!isDiscoveryMangaCurrent(manga)) return
 		if (selectionController?.onItemClick(manga.id) != true) {
 			router.showTagDialog(tag)
 		}
@@ -235,19 +258,35 @@ abstract class MangaListFragment :
 		viewModel.onRefresh()
 	}
 
+	private fun submitDiscoveryContent(list: List<ListModel>) {
+		clearStaleDiscoverySnapshot()
+		val adapter = listAdapter ?: return
+		val snapshot = list as? DiscoveryVisibilityList
+		if (snapshot?.isCurrent == false || viewModel.content.value !== list) return
+		if (snapshot == null) {
+			displayedDiscoverySnapshot = null
+			selectionController?.clear()
+			adapter.clearForDiscoveryRevision()
+		} else if (displayedDiscoverySnapshot?.let { old ->
+			old.filterIsInstance<MangaListModel>().any { row ->
+				row.id in selectedItemsIds && snapshot.none { it == row }
+			}
+		} == true) selectionController?.clear()
+		submittedDiscoverySnapshot = snapshot
+		adapter.setItems(list) {
+			if (listAdapter !== adapter || submittedDiscoverySnapshot !== snapshot) return@setItems
+			if (clearStaleDiscoverySnapshot()) {
+				submitDiscoveryContent(viewModel.content.value)
+			} else {
+				displayedDiscoverySnapshot = snapshot
+				onListCommitted(list)
+			}
+		}
+	}
+
 	private suspend fun onListChanged(list: List<ListModel>) {
 		if (guardsDiscoveryVisibility) {
-			clearStaleDiscoverySnapshot()
-			val snapshot = list as? DiscoveryVisibilityList
-			if (snapshot?.isCurrent == false) return
-			submittedDiscoverySnapshot = snapshot
-			if (snapshot == null) {
-				selectionController?.clear()
-				listAdapter?.clearForDiscoveryRevision()
-			}
-			listAdapter?.setItems(list) {
-				if (!clearStaleDiscoverySnapshot()) onListCommitted(list)
-			}
+			submitDiscoveryContent(list)
 			return
 		}
 		PerformanceDiagnostics.measure("render", "adapter_emit", PerformanceDiagnostics.ownerTrace(this)) { listAdapter?.emit(list) }

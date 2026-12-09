@@ -55,13 +55,14 @@ class SuggestionsViewModel @Inject constructor(
 		combine(
 			quickFilter.appliedOptions,
 			settings.observeAsFlow(AppSettings.KEY_DISABLE_NSFW) { isNsfwContentDisabled },
-		) { filters, skipNsfw -> filters to if (skipNsfw) filters + ListFilterOption.SFW else filters }
-			.flatMapLatest { (selected, effective) ->
-				repository.observeDiscovery(effective).map { selected to it }
+		) { filters, skipNsfw -> filters to skipNsfw }
+			.flatMapLatest { (selected, skipNsfw) ->
+				val effective = if (skipNsfw) selected + ListFilterOption.SFW else selected
+				repository.observeDiscovery(effective).map { Triple(selected, skipNsfw, it) }
 			},
 		settings.observeAsFlow(AppSettings.KEY_SUGGESTIONS_HIDE_LIBRARY) { isSuggestionsHideLibrary },
 		observeListModeWithTriggers(),
-	) { (filters, candidates), hideLibrary, mode ->
+	) { (filters, skipNsfw, candidates), hideLibrary, mode ->
 		if (candidates == null || !candidates.isCurrent) return@combine listOf(LoadingState)
 		val libraryIds = candidates.rows.filter { it.inNormalLibrary }.mapTo(HashSet()) { it.manga.id }
 		// Resolve eligibility/metadata before counting hidden rows. Never disclose Private-only rows.
@@ -83,7 +84,12 @@ class SuggestionsViewModel @Inject constructor(
 			))
 			addAll(visible)
 		}
-		if (candidates.isCurrent) DiscoveryVisibilityList(candidates.revision, items) else listOf(LoadingState)
+		val snapshot = DiscoveryVisibilityList(candidates.revision, items) {
+			filters == quickFilter.appliedOptions.value &&
+				skipNsfw == settings.isNsfwContentDisabled &&
+				hideLibrary == settings.isSuggestionsHideLibrary
+		}
+		if (snapshot.isCurrent) snapshot else listOf(LoadingState)
 	}.onStart {
 		loadingCounter.increment()
 	}.onFirst {

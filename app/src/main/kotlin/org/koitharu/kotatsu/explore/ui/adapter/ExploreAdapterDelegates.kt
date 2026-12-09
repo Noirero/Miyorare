@@ -21,6 +21,7 @@ import com.google.android.material.carousel.MultiBrowseCarouselStrategy
 import com.google.android.material.color.MaterialColors
 import com.hannesdorfmann.adapterdelegates4.dsl.adapterDelegateViewBinding
 import org.koitharu.kotatsu.R
+import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.model.getTitle
 import org.koitharu.kotatsu.core.model.isExternalSource
 import org.koitharu.kotatsu.core.model.isNovelSource
@@ -269,7 +270,10 @@ fun exploreRecommendationItemAD(
 
 	bind {
 		val isSuggestionsVisible = preferences.getBoolean(PREF_EXPLORE_SUGGESTIONS_VISIBLE, true)
-		val show = isSuggestionsVisible && item.isCurrent
+		val show = isSuggestionsVisible && item.isCurrent &&
+			preferences.getBoolean(AppSettings.KEY_SUGGESTIONS, false) &&
+			preferences.getBoolean(AppSettings.KEY_SUGGESTIONS_HIDE_LIBRARY, true) == item.hideLibrary &&
+			preferences.getBoolean(AppSettings.KEY_DISABLE_NSFW, false) == item.nsfwDisabled
 		binding.root.isVisible = show
 		binding.recyclerView.isVisible = show && item.manga.isNotEmpty()
 		binding.textViewHidden.isVisible = show && item.manga.isEmpty() && item.hiddenCount > 0

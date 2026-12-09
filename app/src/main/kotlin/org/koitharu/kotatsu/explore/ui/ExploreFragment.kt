@@ -13,6 +13,11 @@ import android.view.MenuInflater
 import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewTreeObserver
+import org.koitharu.kotatsu.explore.ui.model.RecommendationsItem
+import org.koitharu.kotatsu.explore.ui.model.ExploreButtons
+import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
+import org.koitharu.kotatsu.list.ui.model.ListModel
 import android.view.inputmethod.InputMethodManager
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
@@ -119,6 +124,7 @@ class ExploreFragment :
 	private var sourceFilterDialogOpenPending = false
 	private var sourceSearchField: AppCompatEditText? = null
 	private var sourceSearchBackCallback: OnBackPressedCallback? = null
+	private var recommendationPreDrawListener: ViewTreeObserver.OnPreDrawListener? = null
 
 	/** Query of the live source-search session, or null when no session is active. The session
 	 * survives leaving Explore (e.g. opening a source's list) and ends only when the user closes
@@ -263,26 +269,28 @@ class ExploreFragment :
 			override fun handleOnBackPressed() = closeSourceSearch()
 		}.also { requireActivity().onBackPressedDispatcher.addCallback(viewLifecycleOwner, it) }
 		addMenuProvider(ExploreMenuProvider(router, viewModel, ::toggleSourceSearch, ::showSourceFilterDialog))
-		// Do not let an async adapter diff resurrect a carousel from an older visibility generation.
-		fun clearStaleRecommendations(): Boolean {
-			if (headerAdapter.items.filterIsInstance<org.koitharu.kotatsu.explore.ui.model.RecommendationsItem>()
-				.none { !it.isCurrent }) return false
-			headerAdapter.clearForDiscoveryRevision()
-			return true
+		// Guard both the displayed and pending header diff. Preserve the quick actions.
+		var submitted: List<ListModel> = emptyList()
+		fun isCurrent(rows: List<ListModel>) =
+			rows.filterIsInstance<RecommendationsItem>().all(viewModel::isCurrentRecommendation)
+		fun renderHeader(rows: List<ListModel>) {
+			if (!isCurrent(submitted) || !isCurrent(headerAdapter.items)) {
+				headerAdapter.clearForDiscoveryRevision()
+			}
+			submitted = if (isCurrent(rows)) rows else listOf(ExploreButtons)
+			headerAdapter.items = submitted
 		}
 		binding.header.recyclerViewHeader.itemAnimator = null
-		binding.header.recyclerViewHeader.viewTreeObserver.addOnPreDrawListener {
-			!clearStaleRecommendations()
-		}
-		org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation.searchRevision.observe(viewLifecycleOwner) {
-			clearStaleRecommendations()
-		}
-		viewModel.headerContent.observe(viewLifecycleOwner) { rows ->
-			clearStaleRecommendations()
-			if (rows.filterIsInstance<org.koitharu.kotatsu.explore.ui.model.RecommendationsItem>().all { it.isCurrent }) {
-				headerAdapter.items = rows
+		recommendationPreDrawListener = ViewTreeObserver.OnPreDrawListener {
+			if (isCurrent(submitted) && isCurrent(headerAdapter.items)) true else {
+				renderHeader(viewModel.headerContent.value)
+				false
 			}
+		}.also(binding.header.recyclerViewHeader.viewTreeObserver::addOnPreDrawListener)
+		PrivateFavouritesIsolation.searchRevision.observe(viewLifecycleOwner) {
+			if (!isCurrent(submitted) || !isCurrent(headerAdapter.items)) renderHeader(viewModel.headerContent.value)
 		}
+		viewModel.headerContent.observe(viewLifecycleOwner, ::renderHeader)
 		viewModel.contentFilter.observe(viewLifecycleOwner) { filter ->
 			val checkedId = when (filter) {
 				ExploreContentFilter.SFW -> R.id.button_content_filter_sfw
@@ -635,6 +643,10 @@ class ExploreFragment :
 	}
 
 	override fun onDestroyView() {
+		recommendationPreDrawListener?.let { listener ->
+			viewBinding?.header?.recyclerViewHeader?.viewTreeObserver?.takeIf { it.isAlive }?.removeOnPreDrawListener(listener)
+		}
+		recommendationPreDrawListener = null
 		closeSourceSearch()
 		sourceSearchBackCallback = null
 		actionModeDelegate.removeListener(this)
