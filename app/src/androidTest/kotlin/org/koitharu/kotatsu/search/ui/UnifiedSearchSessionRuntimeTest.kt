@@ -28,6 +28,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -55,6 +56,14 @@ import org.koitharu.kotatsu.list.ui.model.MangaListModel
 import org.koitharu.kotatsu.list.ui.model.ButtonFooter
 import org.koitharu.kotatsu.list.ui.model.DiscoveryVisibilityList
 import org.koitharu.kotatsu.list.ui.model.ListHeader
+import org.koitharu.kotatsu.list.ui.model.QuickFilter
+import org.koitharu.kotatsu.list.ui.model.EmptyState
+import org.koitharu.kotatsu.list.domain.ListFilterOption
+import org.koitharu.kotatsu.suggestions.domain.MangaSuggestion
+import org.koitharu.kotatsu.suggestions.domain.SuggestionRepository
+import org.koitharu.kotatsu.suggestions.domain.SuggestionsListQuickFilter
+import org.koitharu.kotatsu.suggestions.ui.SuggestionsViewModel
+import org.koitharu.kotatsu.suggestions.ui.SuggestionsWorker
 import org.koitharu.kotatsu.remotelist.ui.RemoteListFragment
 import org.koitharu.kotatsu.remotelist.ui.RemoteListViewModel
 import org.koitharu.kotatsu.core.util.ext.MimeType
@@ -118,6 +127,9 @@ class UnifiedSearchSessionRuntimeTest {
 	@Inject lateinit var searchCache: SearchResultCache
 	@Inject lateinit var lnManager: Provider<LnPluginManager>
 	@Inject lateinit var jsHost: JsHost
+	@Inject lateinit var suggestions: SuggestionRepository
+	@Inject lateinit var suggestionFilters: Provider<SuggestionsListQuickFilter>
+	@Inject lateinit var suggestionScheduler: Provider<SuggestionsWorker.Scheduler>
 
 	private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
 	private val prefs get() = PreferenceManager.getDefaultSharedPreferences(context)
@@ -697,6 +709,71 @@ class UnifiedSearchSessionRuntimeTest {
 		}
 	}
 
+	@Test fun suggestionsPreferenceAndShowProjectTheSameEligibleCandidates(): Unit = runBlocking {
+		val oldHide = prefs.getBoolean(AppSettings.KEY_SUGGESTIONS_HIDE_LIBRARY, true)
+		val hadHide = prefs.contains(AppSettings.KEY_SUGGESTIONS_HIDE_LIBRARY)
+		val oldQuick = prefs.getBoolean(AppSettings.KEY_QUICK_FILTER, true)
+		val hadQuick = prefs.contains(AppSettings.KEY_QUICK_FILTER)
+		var vm: SuggestionsViewModel? = null
+		try {
+			prefs.edit(commit = true) {
+				remove(AppSettings.KEY_SUGGESTIONS_HIDE_LIBRARY)
+				putBoolean(AppSettings.KEY_QUICK_FILTER, true)
+			}
+			assertTrue(settings.isSuggestionsHideLibrary)
+			val owned = remote(1075_001L, "owned suggestion")
+			val restricted = remote(1075_002L, "private suggestion")
+			val category = favourites.createCategory("1075 suggestion Normal", ListSortOrder.NEWEST, false, false, true, FavouriteSpace.NORMAL)
+			favourites.updateCategoryMemberships(listOf(owned), mapOf(category.id to true), FavouriteSpace.NORMAL)
+			favourite(restricted, FavouriteSpace.PRIVATE)
+			suggestions.replace(listOf(MangaSuggestion(owned, 1f), MangaSuggestion(restricted, 0.9f)))
+			val active = withContext(Dispatchers.Main) {
+				SuggestionsViewModel(suggestions, settings, mapper, suggestionFilters.get(),
+					suggestionScheduler.get(), data, MutableSharedFlow())
+			}
+			vm = active
+			fun List<org.koitharu.kotatsu.list.ui.model.ListModel>.mangaIds() =
+				filterIsInstance<MangaListModel>().map { it.id }
+			suspend fun await(predicate: (List<org.koitharu.kotatsu.list.ui.model.ListModel>) -> Boolean) = withTimeout(20_000) {
+				active.content.first { it is DiscoveryVisibilityList && it.isCurrent && predicate(it) }
+			}
+			val hidden = await { it.filterIsInstance<ListHeader>().any { row -> row.payload == SuggestionsViewModel.SHOW_LIBRARY } }
+			assertTrue(hidden.mangaIds().isEmpty())
+			assertTrue(hidden.none { it is EmptyState })
+			val chips = hidden.filterIsInstance<QuickFilter>().single().items
+			val hideChip = chips.indexOfFirst { it.data == ListFilterOption.NOT_FAVORITE }
+			assertTrue(hideChip > 0)
+			assertTrue(chips[hideChip - 1].data is ListFilterOption.State)
+			assertTrue(chips[hideChip].isChecked)
+			assertEquals(context.resources.getQuantityString(R.plurals.discovery_library_hidden, 1, 1),
+				hidden.filterIsInstance<ListHeader>().single().getText(context))
+			withContext(Dispatchers.Main) { active.toggleFilterOption(ListFilterOption.NOT_FAVORITE) }
+			val shown = await { it.mangaIds() == listOf(owned.id) }
+			assertFalse(settings.isSuggestionsHideLibrary)
+			assertFalse(shown.filterIsInstance<QuickFilter>().single().items.single { it.data == ListFilterOption.NOT_FAVORITE }.isChecked)
+			withContext(Dispatchers.Main) { settings.isSuggestionsHideLibrary = true }
+			await { it.mangaIds().isEmpty() && it.any { row -> row is ListHeader } }
+			withContext(Dispatchers.Main) {
+				prefs.edit(commit = true) { putBoolean(AppSettings.KEY_QUICK_FILTER, false) }
+			}
+			await { it.none { row -> row is QuickFilter } && it.any { row -> row is ListHeader } }
+			withContext(Dispatchers.Main) { active.showLibrary() }
+			await { it.mangaIds() == listOf(owned.id) && it.none { row -> row is QuickFilter || row is ListHeader } }
+			assertFalse(settings.isSuggestionsHideLibrary)
+			withContext(Dispatchers.Main) { settings.isSuggestionsHideLibrary = true }
+			await { it.mangaIds().isEmpty() && it.any { row -> row is ListHeader } }
+			favourites.updateCategoryMemberships(listOf(owned), mapOf(category.id to false), FavouriteSpace.NORMAL)
+			await { it.mangaIds() == listOf(owned.id) && it.none { row -> row is ListHeader } }
+			assertTrue(settings.isSuggestionsHideLibrary)
+		} finally {
+			vm?.viewModelScope?.coroutineContext?.get(Job)?.cancelAndJoin()
+			prefs.edit(commit = true) {
+				if (hadHide) putBoolean(AppSettings.KEY_SUGGESTIONS_HIDE_LIBRARY, oldHide) else remove(AppSettings.KEY_SUGGESTIONS_HIDE_LIBRARY)
+				if (hadQuick) putBoolean(AppSettings.KEY_QUICK_FILTER, oldQuick) else remove(AppSettings.KEY_QUICK_FILTER)
+			}
+		}
+	}
+
 	@Test fun hideLibraryReprojectsRetainedRemoteRowsWithoutProviderWork(): Unit = runBlocking {
 		val manager = lnManager.get()
 		val firstId = query + "owned"
@@ -781,6 +858,16 @@ class UnifiedSearchSessionRuntimeTest {
 			assertEquals(initial.epoch, shown.epoch)
 			assertEquals(1, (jsHost.call(firstId, "searchNovels", listOf("1075-probe", 1)) as Number).toInt())
 			assertEquals(1, (jsHost.call(alternativeId, "searchNovels", listOf("1075-probe", 1)) as Number).toInt())
+			withContext(Dispatchers.Main) { active.setFlatView(false) }
+			val beforeUninstall = awaitState { !it.flat && it.group(first.name)?.list?.size == 2 }
+			val staleRow = beforeUninstall.group(first.name)!!.list.first()
+			manager.uninstall(firstId)
+			assertFalse("Source revision must invalidate an already rendered frame", active.isVisibilitySnapshotCurrent(beforeUninstall))
+			val afterUninstall = active.currentRenderSnapshot()
+			assertEquals(initial.epoch, afterUninstall.epoch)
+			assertNull(afterUninstall.group(first.name))
+			assertNotNull(afterUninstall.group(alternative.name))
+			assertFalse(active.isCurrentActionItem(staleRow))
 		} finally {
 			withContext(Dispatchers.Main) { vm?.setSearchActive(false) }
 			vm?.viewModelScope?.coroutineContext?.get(Job)?.cancelAndJoin()

@@ -220,7 +220,7 @@ class SearchViewModel @Inject constructor(
 	): List<GroupProjection> =
 		if (current.policy != policy || policy.mutations != 0) emptyList()
 		else current.groups.mapNotNull { group ->
-			if (hide && group.remote?.isCurrent() == false && group.model.list.isNotEmpty()) null
+			if (group.remote?.isCurrent() == false) null
 			else group.project(revision, hide, membership)
 		}
 
@@ -333,8 +333,30 @@ class SearchViewModel @Inject constructor(
 		val membership: NormalLibraryMembership?,
 		val hiddenCount: Int,
 		val frameIdentity: Any,
+		val sourceRevision: SourceProjectionRevision,
 		val hasResultsOnly: Boolean,
 		val flat: Boolean,
+	)
+
+	internal data class SourceProjectionRevision(
+		val mihon: Long,
+		val ln: Long,
+		val kotatsu: Long,
+		val tsuki: Long,
+		val novelIdentity: MihonNovelIdentitySnapshot,
+	)
+
+	private fun currentSourceRevision() = SourceProjectionRevision(
+		sourcesRepository.mihonSearchRevision.value, sourcesRepository.lnSearchRevision.value,
+		sourcesRepository.kotatsuSearchRevision.value, sourcesRepository.tsukiSearchRevision.value,
+		MihonExtensionManager.novelIdentityState.value,
+	)
+
+	private val sourceRevisions = combine(
+		sourcesRepository.mihonSearchRevision, sourcesRepository.lnSearchRevision,
+		sourcesRepository.kotatsuSearchRevision, sourcesRepository.tsukiSearchRevision,
+		MihonExtensionManager.novelIdentityState,
+		::SourceProjectionRevision,
 	)
 
 	private data class Presentation(
@@ -353,19 +375,21 @@ class SearchViewModel @Inject constructor(
 		presentation,
 		PrivateFavouritesIsolation.searchRevision,
 		searchCache.policies,
-	) { current, ui, isolation, policy ->
-		buildRenderSnapshot(current, ui, isolation, policy)
+		sourceRevisions,
+	) { current, ui, isolation, policy, sourceRevision ->
+		buildRenderSnapshot(current, ui, isolation, policy, sourceRevision)
 	}.stateIn(viewModelScope + Dispatchers.Default, SharingStarted.Eagerly, currentRenderSnapshot())
 
 	internal fun currentRenderSnapshot(): RenderSnapshot = buildRenderSnapshot(
 		frame.value, Presentation(hasResultsOnlyState.value, flatViewState.value,
 			!isLocalMore && hideLibraryState.value, libraryMembership.value),
-		PrivateFavouritesIsolation.searchRevision.value, searchCache.capturePolicy(),
+		PrivateFavouritesIsolation.searchRevision.value, searchCache.capturePolicy(), currentSourceRevision(),
 	)
 
 	internal fun isVisibilitySnapshotCurrent(snapshot: RenderSnapshot): Boolean =
 		snapshot.isolation == PrivateFavouritesIsolation.searchRevision.value &&
 			searchCache.isCurrent(snapshot.policy) && snapshot.epoch == frame.value.epoch &&
+			(isLocalMore || snapshot.sourceRevision == currentSourceRevision()) &&
 			snapshot.hideLibrary == (!isLocalMore && hideLibraryState.value) &&
 			(!snapshot.hideLibrary || snapshot.membership == libraryMembership.value)
 
@@ -377,6 +401,7 @@ class SearchViewModel @Inject constructor(
 	private fun buildRenderSnapshot(
 		current: Frame, ui: Presentation,
 		isolation: PrivateFavouritesIsolation.SearchRevision, policy: SearchCachePolicy,
+		sourceRevision: SourceProjectionRevision,
 	): RenderSnapshot {
 		val (hasResultsOnly, flat, hide, membership) = ui
 		val projections = visibleProjections(current, isolation, policy, hide, membership)
@@ -428,7 +453,7 @@ class SearchViewModel @Inject constructor(
 			else -> content
 		}
 		return RenderSnapshot(current.epoch, items, current.progress, loading, isolation, policy,
-			hide, membership, hiddenCount, current, hasResultsOnly, flat)
+			hide, membership, hiddenCount, current, sourceRevision, hasResultsOnly, flat)
 	}
 
 	val list: StateFlow<List<ListModel>> = renderSnapshots.map { it.items }
@@ -452,10 +477,14 @@ class SearchViewModel @Inject constructor(
 				val token = executionToken ?: return@collect
 				val snapshot = frame.value
 				val obsolete = withContext(Dispatchers.Default) {
-					snapshot.groups.filter { it.remote?.isCurrent() == false }.toSet()
+					snapshot.groups.mapNotNull { it.remote?.takeUnless { validity -> validity.isCurrent() } }
 				}
 				if (obsolete.isNotEmpty()) publish(token) {
-					updateFrame(groups = frame.value.groups.filterNot { it in obsolete })
+					// Decoration may replace a Group while this scan is suspended. Retire
+					// the invalid executable ticket, not the old presentation object.
+					updateFrame(groups = frame.value.groups.filterNot { group ->
+						group.remote?.let { validity -> obsolete.any { it.name == validity.name && it.matches(validity) } } == true
+					})
 				}
 			}
 		}
@@ -594,14 +623,9 @@ class SearchViewModel @Inject constructor(
 				// search itself instead of waiting for its turn in the global search.
 				val stillLoading = frameGroup != null && frameGroup.remote == null &&
 					current.titleResId == 0 && current.isLoading
-				// The source changed after its outcome was published (extension updated,
-				// reinstalled or reconfigured), so the recorded outcome is no longer
-				// current. Show all only carries the source and its prepared filter to
-				// the source's own list screen, which fetches live data from the source
-				// as it is now; the frame-currency and NSFW checks still apply.
-				val staleOutcome = frameGroup?.remote != null &&
-					current.titleResId == 0 && !current.isLoading
-				(stillLoading || staleOutcome || frameGroup?.remote?.isCurrent() == true) &&
+				// A completed result can carry a source-specific prepared filter.
+				// Do not carry that filter across an executable-source replacement.
+				(stillLoading || frameGroup?.remote?.isCurrent() == true) &&
 					isCurrentActionGroup(current)
 			}
 		}

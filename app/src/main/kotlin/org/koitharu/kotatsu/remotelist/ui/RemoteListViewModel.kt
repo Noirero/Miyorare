@@ -124,6 +124,12 @@ open class RemoteListViewModel @Inject constructor(
 	)
 
 	private val page = MutableStateFlow(CatalogFrame(filterCoordinator.snapshot()))
+
+	// Only the projection of the current accumulated page may initiate continuation.
+	// Keeping this guard separate from row validity preserves already displayed rows
+	// while an ordinary append is being mapped.
+	private data class PaginationProjection(val frame: CatalogFrame, val rows: DiscoveryVisibilityList)
+	@Volatile private var paginationProjection: PaginationProjection? = null
 	private var requestGeneration = 0L
 	private var loadingJob: Job? = null
 	private var randomJob: Job? = null
@@ -171,10 +177,13 @@ open class RemoteListViewModel @Inject constructor(
 		val hidden = eligible.size - visible.size
 		// A visibility-only update must not cause a new page request just because a shorter
 		// RecyclerView now reaches the scroll threshold. Offer a manual continuation instead.
+		val loadedMembershipChanged = filter.hide && list.orEmpty().any { manga ->
+			(manga.id in membership.ids) != (current.membershipAtPublication?.ids?.contains(manga.id) == true)
+		}
 		val manualContinuation = current.hasNext && (
 			(hidden > 0 && visible.isEmpty()) ||
 			current.visibilityGeneration != filter.generation ||
-			(filter.hide && current.membershipAtPublication != membership)
+			loadedMembershipChanged
 		)
 		val items = buildList<ListModel> {
 			if (filter.hide) add(
@@ -209,7 +218,10 @@ open class RemoteListViewModel @Inject constructor(
 				visibility.value == filter && libraryMembership.value == membership &&
 				settings.isNsfwContentDisabled == nsfwDisabled
 		}
-		if (snapshot.isCurrent) snapshot else listOf(LoadingState)
+		if (snapshot.isCurrent) {
+			paginationProjection = PaginationProjection(current, snapshot)
+			snapshot
+		} else listOf(LoadingState)
 	}.stateIn(viewModelScope + Dispatchers.Default, SharingStarted.Lazily, listOf(LoadingState))
 
 	init {
@@ -246,9 +258,14 @@ open class RemoteListViewModel @Inject constructor(
 		loadList(filterCoordinator.snapshot(), append = !page.value.raw.isNullOrEmpty())
 	}
 
+	private fun currentPaginationRows(current: CatalogFrame): DiscoveryVisibilityList? {
+		val projection = paginationProjection ?: return null
+		return projection.rows.takeIf { projection.frame === current && content.value === it && it.isCurrent }
+	}
+
 	internal val hasManualContinuation: Boolean
-		get() = discoveryEnabled && (content.value as? DiscoveryVisibilityList)?.let { list ->
-			list.isCurrent && ButtonFooter(R.string.discovery_load_more) in list
+		get() = discoveryEnabled && currentPaginationRows(page.value)?.let {
+			ButtonFooter(R.string.discovery_load_more) in it
 		} == true
 
 	fun loadNextPage(userDriven: Boolean = false, manual: Boolean = false) {
@@ -256,13 +273,13 @@ open class RemoteListViewModel @Inject constructor(
 		if (!current.hasNext || current.error != null || current.loading ||
 			current.filter != filterCoordinator.snapshot()) return
 		if (discoveryEnabled) {
-			val snapshot = content.value as? DiscoveryVisibilityList ?: return
-			if (!snapshot.isCurrent) return
+			val snapshot = currentPaginationRows(current) ?: return
+			val manualAvailable = ButtonFooter(R.string.discovery_load_more) in snapshot
 			if (manual) {
-				if (!hasManualContinuation) return
+				if (!manualAvailable) return
 			} else {
 				if (snapshot.none { it is MangaListModel }) return
-				if (!userDriven && hasManualContinuation) return
+				if (!userDriven && manualAvailable) return
 			}
 		}
 		loadList(current.filter, append = true)

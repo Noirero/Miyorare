@@ -181,7 +181,7 @@ class SearchActivity :
 			(previous != null && (!viewModel.isVisibilitySnapshotCurrent(previous) ||
 				previous.hideLibrary != snapshot.hideLibrary ||
 				(previous.hideLibrary && previous.membership != snapshot.membership)) &&
-				adapter.items != snapshot.items)) {
+				(previous.items != snapshot.items || adapter.items != snapshot.items))) {
 			// Replace invalidated rows in the same main-thread update; never hide the screen.
 			selectionController.clear()
 			adapter.clearForRenderEpoch()

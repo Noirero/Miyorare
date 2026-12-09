@@ -11,6 +11,7 @@ import androidx.fragment.app.viewModels
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.RecyclerView
 import org.koitharu.kotatsu.list.ui.model.ListHeader
+import org.koitharu.kotatsu.list.ui.model.ButtonFooter
 import com.google.android.material.snackbar.Snackbar
 import dagger.hilt.android.AndroidEntryPoint
 import eu.kanade.tachiyomi.source.online.HttpSource
@@ -167,12 +168,13 @@ class RemoteListFragment : MangaListFragment(), FilterCoordinator.Owner {
         }
     }
 
-    override fun onFooterButtonClick() {
-        if (!isDiscoveryActionCurrent()) return
-        if (viewModel.hasManualContinuation) {
+    override fun onFooterButtonClick(item: ButtonFooter) {
+        if (!isDiscoveryActionCurrent() || item !in viewModel.content.value) return
+        if (item.textResId == R.string.discovery_load_more) {
             viewModel.loadNextPage(manual = true)
             return
         }
+        if (item.textResId != R.string.global_search) return
         val filter = filterCoordinator.snapshot().listFilter
         when {
             !filter.query.isNullOrEmpty() -> router.openSearch(filter.query.orEmpty(), SearchKind.SIMPLE)
