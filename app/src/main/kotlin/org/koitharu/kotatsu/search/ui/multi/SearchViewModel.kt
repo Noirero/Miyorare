@@ -169,6 +169,34 @@ class SearchViewModel @Inject constructor(
 		if (current.policy != policy || policy.mutations != 0) emptyList()
 		else current.groups.mapNotNull { it.visible(revision) }
 
+	private data class LocalRowBridge(
+		val epoch: Long,
+		val generation: Long,
+		val group: SearchResultsListModel,
+	)
+
+	@Volatile private var currentLocalRowBridge: LocalRowBridge? = null
+	@Volatile private var previousLocalRowBridge: LocalRowBridge? = null
+
+	// Rendering is the only place that knows which Local group the user is
+	// actually looking at, and under which private-visibility generation it was
+	// projected. Remember the latest rendered Local group and the one it
+	// replaced, so a tap on a just-superseded row can be recognised by instance
+	// instead of guessing from stable ids.
+	private fun recordLocalRowBridge(epoch: Long, generation: Long, group: SearchResultsListModel?) {
+		val current = currentLocalRowBridge
+		if (group == null) {
+			if (current != null && current.epoch == epoch) {
+				previousLocalRowBridge = current
+				currentLocalRowBridge = null
+			}
+			return
+		}
+		if (current?.group === group) return
+		if (current != null && current.epoch == epoch) previousLocalRowBridge = current
+		currentLocalRowBridge = LocalRowBridge(epoch, generation, group)
+	}
+
 	private fun publish(epoch: Long, block: () -> Unit) {
 		executionOwner.publish(epoch, block)
 	}
@@ -261,6 +289,7 @@ class SearchViewModel @Inject constructor(
 		isolation: PrivateFavouritesIsolation.SearchRevision, policy: SearchCachePolicy,
 	): RenderSnapshot {
 		val groups = visibleGroups(current, isolation, policy)
+		recordLocalRowBridge(current.epoch, isolation.generation, groups.firstOrNull { it.source == LocalMangaSource })
 		val loading = current.loading || current.progress.completed < current.progress.total
 		val visibleGroups = groups
 			.filter { group -> !hasResultsOnly || group.list.isNotEmpty() || group.isLoading || group.error != null }
@@ -364,6 +393,17 @@ class SearchViewModel @Inject constructor(
 		withContext(Dispatchers.IO) {
 			if (items.isEmpty() || !isRenderEpochCurrent(frame.value.epoch)) return@withContext emptyList()
 			val snapshot = visibleGroups()
+			// A superseded Local row may be re-resolved only when it was rendered
+			// in the Local group this search rendered immediately before the
+			// current one, under the same private-visibility generation. A
+			// republication caused by a visibility change therefore never
+			// resurrects rows captured under the old visibility, while a
+			// republication at unchanged visibility (a finished download
+			// reloading the Local group) still revives the tap.
+			val bridgeRows = previousLocalRowBridge?.takeIf {
+				it.epoch == frame.value.epoch &&
+					it.generation == PrivateFavouritesIsolation.searchRevision.value.generation
+			}?.group?.list
 			val accepted = ArrayList<Pair<SearchResultsListModel, MangaListModel>>()
 			for (group in snapshot) {
 				// A bound row can be superseded by an equivalent row when its group is
@@ -371,9 +411,27 @@ class SearchViewModel @Inject constructor(
 				// non-Local group is safe: action identity includes source and URL, and
 				// the per-group validation below still decides. Local rows keep exact
 				// instance semantics because stable identity cannot distinguish
-				// physical copies.
+				// physical copies — with one narrow exception: a Local row's URL is
+				// its physical file path, so a superseded Local row that was part
+				// of the immediately previous rendered Local group (see bridgeRows)
+				// may be re-resolved when exactly one current row carries the same
+				// id and path. The target revalidation below still decides.
+				val localUniqueKeys = if (group.source == LocalMangaSource) {
+					group.list.groupingBy { it.manga.id to it.manga.url }.eachCount()
+						.filterValues { it == 1 }.keys
+				} else {
+					emptySet()
+				}
 				val requested = group.list.filter { row ->
-					items.any { it === row || (group.source != LocalMangaSource && it.manga.matchesActionIdentity(row.manga)) }
+					items.any { tapped ->
+						tapped === row || if (group.source == LocalMangaSource) {
+							bridgeRows != null && bridgeRows.any { it === tapped } &&
+								tapped.manga.id == row.manga.id && tapped.manga.url == row.manga.url &&
+								(row.manga.id to row.manga.url) in localUniqueKeys
+						} else {
+							tapped.manga.matchesActionIdentity(row.manga)
+						}
+					}
 				}
 				if (requested.isEmpty()) continue
 				val allowed = runCatchingCancellable {
@@ -416,13 +474,45 @@ class SearchViewModel @Inject constructor(
 		isRenderEpochCurrent(frame.value.epoch) && visibleGroups().any { it === group } &&
 		(!settings.isNsfwContentDisabled || !group.source.isNsfw())
 
-	internal suspend fun authorizeActionGroup(group: SearchResultsListModel): Boolean {
-		if (!isCurrentActionGroup(group)) return false
-		return if (group.source == LocalMangaSource) {
-			authorizeActionItems(group.list).isNotEmpty()
-		} else if (group.source === UnknownMangaSource) false else withContext(Dispatchers.IO) {
-			frame.value.groups.any { it.visible(PrivateFavouritesIsolation.searchRevision.value) === group && it.remote?.isCurrent() == true } &&
-				isCurrentActionGroup(group)
+	internal suspend fun authorizeActionGroup(group: SearchResultsListModel): SearchResultsListModel? {
+		val current = resolveCurrentActionGroup(group) ?: return null
+		return if (current.source == LocalMangaSource) {
+			current.takeIf { authorizeActionItems(current.list).isNotEmpty() }
+		} else if (current.source === UnknownMangaSource) null else withContext(Dispatchers.IO) {
+			current.takeIf {
+				val frameGroup = frame.value.groups.firstOrNull {
+					it.visible(PrivateFavouritesIsolation.searchRevision.value) === current
+				}
+				// A per-source group that is still loading has no outcome to protect yet:
+				// Show all may open the source's own list screen, which runs that source's
+				// search itself instead of waiting for its turn in the global search.
+				val stillLoading = frameGroup != null && frameGroup.remote == null &&
+					current.titleResId == 0 && current.isLoading
+				// The source changed after its outcome was published (extension updated,
+				// reinstalled or reconfigured), so the recorded outcome is no longer
+				// current. Show all only carries the source and its prepared filter to
+				// the source's own list screen, which fetches live data from the source
+				// as it is now; the frame-currency and NSFW checks still apply.
+				val staleOutcome = frameGroup?.remote != null &&
+					current.titleResId == 0 && !current.isLoading
+				(stillLoading || staleOutcome || frameGroup?.remote?.isCurrent() == true) &&
+					isCurrentActionGroup(current)
+			}
+		}
+	}
+
+	/**
+	 * A group model held by the adapter may have been superseded by a republication with an
+	 * equal merge identity (source + title resource). Re-resolve it to the current model so a
+	 * tap is not dropped only because the group was republished after the row was bound. All
+	 * validations then run against the resolved model. Local keeps exact-instance semantics:
+	 * an obsolete Local group must never be resolved to a newer one.
+	 */
+	private fun resolveCurrentActionGroup(group: SearchResultsListModel): SearchResultsListModel? {
+		if (isCurrentActionGroup(group)) return group
+		if (group.source == LocalMangaSource) return null
+		return visibleGroups().firstOrNull {
+			it.source == group.source && it.titleResId == group.titleResId && isCurrentActionGroup(it)
 		}
 	}
 

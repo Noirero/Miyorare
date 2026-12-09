@@ -1,7 +1,10 @@
 package org.koitharu.kotatsu.search.domain
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
@@ -104,6 +107,31 @@ class SearchExecutionOwnerTest {
 			release.complete(Unit)
 			first.join()
 		}
+	}
+
+	@Test fun abandonedDrainReleasesTheBarrierForTheNextSession() = runBlocking {
+		val owner = SearchExecutionOwner(drainGraceMillis = 100)
+		val entered = CompletableDeferred<Unit>()
+		val neverDrains = CompletableDeferred<Unit>()
+		val detached = CoroutineScope(Job())
+		val a = owner.begin { }
+		val first = detached.launch {
+			owner.run(a) {
+				launch {
+					withContext(NonCancellable) {
+						entered.complete(Unit)
+						neverDrains.await()
+					}
+				}
+			}
+		}
+		entered.await()
+		val b = owner.begin { }
+		first.cancel()
+		var executed = false
+		withTimeout(5_000) { owner.run(b) { executed = true } }
+		assertTrue("A session whose predecessor never drains must still execute", executed)
+		detached.cancel()
 	}
 
 	@Test fun obsoleteRetryCannotResetOrReplaceReservedSuccessor() {

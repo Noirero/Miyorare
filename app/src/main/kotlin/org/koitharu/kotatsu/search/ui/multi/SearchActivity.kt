@@ -98,15 +98,15 @@ class SearchActivity :
 		val itemClickListener = OnListItemClickListener<SearchResultsListModel> { item, _ ->
 			actionJob?.cancel()
 			actionJob = lifecycleScope.launch {
-				if (!viewModel.authorizeActionGroup(item)) return@launch
+				val current = viewModel.authorizeActionGroup(item) ?: return@launch
 				if (!canDispatchAction()) return@launch
-				viewModel.dispatchCurrentGroup(item) {
-					if (item.source == LocalMangaSource) {
-						item.listFilter?.let { router.openLocalSearchResults(viewModel.query, viewModel.kind, viewModel.isNovelScope, it, item.sortOrder) }
-					} else if (item.listFilter == null) {
-						router.openSearch(item.source, viewModel.query)
+				viewModel.dispatchCurrentGroup(current) {
+					if (current.source == LocalMangaSource) {
+						current.listFilter?.let { router.openLocalSearchResults(viewModel.query, viewModel.kind, viewModel.isNovelScope, it, current.sortOrder) }
+					} else if (current.listFilter == null) {
+						router.openSearch(current.source, viewModel.query)
 					} else {
-						router.openList(item.source, item.listFilter, item.sortOrder)
+						router.openList(current.source, current.listFilter, current.sortOrder)
 					}
 				}
 			}
