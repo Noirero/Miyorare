@@ -46,4 +46,29 @@ class DownloadSizeResolver @Inject constructor(
 		)
 		return file.takeIf { match?.verified == true && match.local.file.canonicalFile == it }
 	}
+
+	/**
+	 * Fallback for when the strict task-based resolution above cannot run (the task record
+	 * is gone, e.g. legacy work or work already cleaned up). The size may only come from
+	 * this manga's own indexed copy in the same favourite space: the favourite-download
+	 * index entry must exist for exactly this (space, manga), its path must not be claimed
+	 * by any other manga or space, and the local copy found on disk must be that very
+	 * folder. Official Exhentai copies are excluded — they require the verified path above.
+	 */
+	internal suspend fun findFallbackSizeArtifact(
+		manga: Manga,
+		favouriteSpace: FavouriteSpace,
+	): File? {
+		if (ExhentaiDownloadedCopy.isOfficial(manga)) return null
+		val dao = database.getFavouriteDownloadIndexDao()
+		val entry = dao.findEntry(favouriteSpace.dbValue, manga.id) ?: return null
+		if (dao.findEntriesByPaths(listOf(entry.path)).any {
+				it.mangaId != manga.id || it.space != favouriteSpace.dbValue
+			}
+		) return null
+		val local = localMangaRepository.findSavedManga(manga, withDetails = false) ?: return null
+		if (local.manga.id != manga.id) return null
+		val file = File(entry.path)
+		return file.takeIf { local.file.canonicalFile == file.canonicalFile }
+	}
 }

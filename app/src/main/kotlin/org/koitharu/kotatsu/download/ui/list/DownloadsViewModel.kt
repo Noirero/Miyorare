@@ -121,8 +121,12 @@ class DownloadsViewModel @Inject constructor(
 	private val pendingUiActions = MutableStateFlow<Map<UUID, DownloadUiAction>>(emptyMap())
 	private val downloadSizes = DownloadSizeHydration<SizeRequest>(viewModelScope + Dispatchers.IO) { workId, request ->
 		runCatchingCancellable {
-			downloadSizeResolver.findSizeArtifact(workId, request.manga, request.task, request.committedPath, favouriteSpace)
-				?.let { file -> DiskUtil.getDirectorySize(file) }?.coerceAtLeast(0L) ?: 0L
+			// Only when the strict resolver cannot identify the size artifact (e.g. the task
+			// record is gone) may the size come from the manga's own indexed local copy.
+			val artifact = downloadSizeResolver.findSizeArtifact(
+				workId, request.manga, request.task, request.committedPath, favouriteSpace,
+			) ?: downloadSizeResolver.findFallbackSizeArtifact(request.manga, favouriteSpace)
+			artifact?.let { file -> DiskUtil.getDirectorySize(file) }?.coerceAtLeast(0L) ?: 0L
 		}.getOrDefault(0L)
 	}
 
