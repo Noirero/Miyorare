@@ -11,4 +11,10 @@
     <string name="download_performance_info">Balanced is recommended. Higher values may improve download speed on fast connections, but can increase RAM and CPU use and may trigger source rate limits.</string>
     <string name="download_performance_warning_moderate">This custom combination can allow up to %1$d page requests at once. It may use more resources or be limited by some sources.</string>
     <string name="download_performance_warning_high">Very high concurrency: this custom combination can allow up to %1$d page requests at once. Expect higher RAM/CPU use and a greater risk of source throttling or unstable downloads.</string>
+    <string name="download_performance_tree">Manga 1 — %2$d pages in parallel\nManga 2 — %2$d pages in parallel\n…\nManga %1$d — %2$d pages in parallel\nManga %3$d — queued…</string>
+    <string name="download_performance_explain_parallel">Parallel downloads — how many manga are downloaded at the same time. The next manga waits in the queue and starts by itself as soon as one finishes.</string>
+    <string name="download_performance_explain_pages">Parallel pages per download — how many pages of one manga are fetched at once. A higher number can be faster, but it puts more load on the phone and on the source.</string>
+    <string name="download_performance_explain_modes">Performance mode — Stable, Balanced and Fast are ready-made presets for both numbers. Move a slider yourself and the mode becomes Custom.</string>
+    <string name="download_performance_current">Your current settings: %1$d × %2$d — up to %4$d page requests at once; manga number %3$d and beyond queue.</string>
+    <string name="download_performance_advice">If downloads often fail or the app feels heavy, lower the numbers.</string>
 </resources>

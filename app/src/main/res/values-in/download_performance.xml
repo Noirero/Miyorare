@@ -11,4 +11,10 @@
     <string name="download_performance_info">Seimbang direkomendasikan. Nilai yang lebih tinggi dapat meningkatkan kecepatan pada koneksi cepat, tetapi dapat menambah penggunaan RAM dan CPU serta memicu pembatasan dari sumber.</string>
     <string name="download_performance_warning_moderate">Kombinasi kustom ini dapat mengizinkan hingga %1$d permintaan halaman sekaligus. Penggunaan sumber daya dapat meningkat atau beberapa sumber dapat membatasi koneksi.</string>
     <string name="download_performance_warning_high">Konkurensi sangat tinggi: kombinasi kustom ini dapat mengizinkan hingga %1$d permintaan halaman sekaligus. Penggunaan RAM/CPU akan lebih tinggi dan risiko pembatasan sumber atau unduhan tidak stabil juga meningkat.</string>
+    <string name="download_performance_tree">Manga 1 — %2$d halaman paralel\nManga 2 — %2$d halaman paralel\n…\nManga %1$d — %2$d halaman paralel\nManga %3$d — mengantre…</string>
+    <string name="download_performance_explain_parallel">Unduhan paralel — berapa manga yang diunduh bersamaan. Manga berikutnya mengantre dan mulai sendiri begitu ada unduhan yang selesai.</string>
+    <string name="download_performance_explain_pages">Halaman paralel per unduhan — berapa halaman dari satu manga yang diambil bersamaan. Angka yang lebih besar bisa lebih cepat, tapi lebih membebani HP dan sumbernya.</string>
+    <string name="download_performance_explain_modes">Mode performa — Stabil, Seimbang, dan Cepat adalah paket angka siap pakai untuk kedua angka itu. Geser slider sendiri dan mode berubah menjadi Kustom.</string>
+    <string name="download_performance_current">Pengaturanmu saat ini: %1$d × %2$d — hingga %4$d permintaan halaman sekaligus; manga ke-%3$d dan seterusnya mengantre.</string>
+    <string name="download_performance_advice">Kalau unduhan sering gagal atau aplikasi terasa berat, turunkan angkanya.</string>
 </resources>
