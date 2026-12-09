@@ -352,7 +352,6 @@ class DetailsExpressiveActivity :
 				showDetailsTextActions(
 					context = this,
 					router = router,
-					settings = settings,
 					manga = manga,
 					text = title,
 					kind = DetailsTextActionKind.TITLE,
@@ -367,7 +366,6 @@ class DetailsExpressiveActivity :
 				showDetailsTextActions(
 					context = this,
 					router = router,
-					settings = settings,
 					manga = manga,
 					text = author,
 					kind = DetailsTextActionKind.AUTHOR,

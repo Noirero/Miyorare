@@ -804,6 +804,9 @@
     <string name="chapter_download_rename_conflict">Nama file chapter itu sudah ada atau sedang diunduh. Pilih nama lain.</string>
     <string name="chapter_download_rename_failed">Nama file chapter tidak dapat diubah. Segarkan Detail Manga dan coba lagi.</string>
     <string name="reader_tools">Alat</string>
+    <string name="reader_touch_lock">Kunci sentuhan</string>
+    <string name="reader_touch_lock_description">Hanya gulir atau geser</string>
+    <string name="reader_touch_unlock">Buka kunci kontrol pembaca</string>
     <string name="reader_advanced_options">Opsi pembaca lanjutan</string>
     <string name="auto_double_foldable">Otomatis dua halaman di perangkat lipat</string>
     <string name="exhentai_delete_shared_source_warning">ExHentai Main dan ExHentai Gekko dapat memakai CBZ yang sama. Menghapus file ini menghilangkan ketersediaan offline file tersebut pada kedua source. File CBZ lain dan riwayat baca tetap disimpan.</string>

@@ -198,12 +198,20 @@ jobs:
     if: needs.runtime-risk.outputs.run_runtime == 'true' && (github.event.pull_request.draft == false || contains(github.event.pull_request.labels.*.name, 'ci:runtime-required') || contains(github.event.pull_request.labels.*.name, 'ci:runtime-full') || contains(github.event.pull_request.labels.*.name, 'ci:user-issue') || contains(github.event.pull_request.labels.*.name, 'ci:theme'))
     needs: [compile-unit, runtime-risk]
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # Allow one full recovery after the normal runtime suite, without increasing test thresholds.
+    timeout-minutes: 90
     env:
       # Keep the compiler inside one bounded JVM; leave memory for the Android emulator.
       GRADLE_OPTS: -Dorg.gradle.jvmargs=-Xmx4096m -Dorg.gradle.project.kotlin.compiler.execution.strategy=in-process
 
     steps:
+      - name: Reserve time for Android evidence upload
+        shell: bash
+        run: |
+          # Account for APK build and emulator startup as well as both runtime attempts.
+          # Stop runtime work at minute 82, leaving time for termination and artifact upload.
+          echo "ANDROID_RUNTIME_DEADLINE_EPOCH=$(( $(date +%s) + 82 * 60 ))" >> "$GITHUB_ENV"
+
       - name: Checkout exact PR head
         uses: actions/checkout@v5
         with:
@@ -306,6 +314,9 @@ jobs:
           RUNTIME_CLASSES: ${{ steps.runtime-plan.outputs.classes }}
           RUN_RUNTIME_ISOLATION: ${{ steps.runtime-plan.outputs.run_runtime_isolation }}
           RUN_MIGRATION_PERSISTENCE: ${{ steps.runtime-plan.outputs.run_migration_persistence }}
+          QEMU_EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          QEMU_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          QEMU_PR_NUMBER: ${{ github.event.pull_request.number }}
         with:
           api-level: 35
           target: google_apis
@@ -313,7 +324,27 @@ jobs:
           profile: pixel_2
           disable-animations: true
           emulator-options: -no-snapshot -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
-          script: bash .github/scripts/run-selected-android-runtime.sh
+          pre-emulator-launch-script: >-
+            python3 .github/scripts/qemu-lifecycle-observer.py start "$RUNNER_TEMP/qemu-observer"
+            || echo '::warning::QEMU observer readiness unavailable; retain existing runtime gate.'
+          # A regular nonzero exit allows the always() evidence upload to run.
+          # Bound the entire existing command, not any individual assertion or recovery.
+          script: >-
+            bash -euc '
+            deadline=${ANDROID_RUNTIME_DEADLINE_EPOCH:?missing Android runtime deadline};
+            [[ "$deadline" =~ ^[0-9]+$ ]] || exit 1;
+            remaining=$(( deadline - $(date +%s) ));
+            if (( remaining <= 0 )); then echo "Android runtime time budget exhausted; preserving evidence upload time." >&2; exit 1; fi;
+            echo "Android runtime budget: ${remaining}s before evidence reserve";
+            date -u +%FT%TZ > "$RUNNER_TEMP/qemu-observer/runtime-start.txt" 2>/dev/null || true;
+            exec timeout --kill-after=30s "${remaining}s" bash .github/scripts/run-selected-android-runtime.sh
+            '
+
+      - name: Finalize passive QEMU observer
+        if: always() && steps.android-proof.outputs.reuse != 'true'
+        shell: bash
+        run: |
+          python3 .github/scripts/qemu-lifecycle-observer.py stop "$RUNNER_TEMP/qemu-observer" || echo '::warning::QEMU observer finalization incomplete; preserve partial evidence.'
 
       # A proof is published only after actual Android execution succeeds.
       # Never publish a reusable proof from an already reused run.
@@ -348,6 +379,17 @@ jobs:
             app/build/reports/on-device-cover/
             app/build/reports/migration-process/
             app/build/reports/android-runtime-diagnostics/
+          if-no-files-found: warn
+          retention-days: 3
+
+      # Separate artifact: preserve the existing Android evidence path layout and gate.
+      - name: Upload QEMU lifecycle evidence (diagnostic only)
+        if: always() && steps.android-proof.outputs.reuse != 'true'
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: qemu-lifecycle-evidence
+          path: ${{ runner.temp }}/qemu-observer/
           if-no-files-found: warn
           retention-days: 3
 

@@ -1,9 +1,11 @@
 package org.koitharu.kotatsu.mihon
 
 import android.content.Context
+import android.content.SharedPreferences
 import dagger.hilt.android.qualifiers.ApplicationContext
 import eu.kanade.tachiyomi.source.CatalogueSource
 import eu.kanade.tachiyomi.source.Source
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -19,6 +21,7 @@ import org.koitharu.kotatsu.mihon.model.MihonLoadResult
 import org.koitharu.kotatsu.mihon.model.MihonMangaSource
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.prefs.observeAsFlow
+import org.koitharu.kotatsu.search.domain.SourceRevisionCatalog
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -33,6 +36,29 @@ class MihonExtensionManager @Inject constructor(
 		@Volatile
 		private var activeInstance: MihonExtensionManager? = null
 
+		private val novelIdentity = MihonNovelIdentityRegistry()
+		internal val novelIdentityState: StateFlow<MihonNovelIdentitySnapshot> = novelIdentity.state
+		internal fun publishIfNovelIdentityCurrent(snapshot: MihonNovelIdentitySnapshot, block: () -> Unit): Boolean =
+			novelIdentity.publishIfCurrent(snapshot, block)
+
+		internal fun mutateSearchEligibility(block: () -> Unit) {
+			val manager = activeInstance
+			if (manager == null) block() else manager.searchCatalog.mutateEligibility(block)
+		}
+
+		internal fun beginSearchRuntimeMutation(): () -> Unit {
+			val manager = activeInstance ?: return {}
+			manager.facade.beginExternalMutation()
+			return {
+				manager.facade.endExternalMutation()
+				manager.scope.launch { manager.loadExtensions() }
+			}
+		}
+
+		internal fun restoreNovelIdentity(prefs: SharedPreferences) {
+			novelIdentity.restore(AppSettings.readNovelSourceIds(prefs))
+		}
+
 		fun getById(sourceId: Long): MihonMangaSource? = activeInstance?.getMihonMangaSourceById(sourceId)
 
 		fun getByName(name: String): MihonMangaSource? = activeInstance?.getMihonMangaSourceByName(name)
@@ -42,48 +68,32 @@ class MihonExtensionManager @Inject constructor(
 		 * loading. Falls back to the remembered ids from the previous scan.
 		 */
 		fun isNovelSourceId(sourceId: Long): Boolean {
-			val instance = activeInstance ?: return false
-			instance.getMihonMangaSourceById(sourceId)?.let { return it.isNovel }
-			return sourceId in instance.knownNovelSourceIds
+			activeInstance?.getMihonMangaSourceById(sourceId)?.let { return it.isNovel }
+			return novelIdentity.contains(sourceId)
 		}
 	}
-
-	/** Snapshot of [AppSettings.novelSourceIds], refreshed after every extension scan. */
-	@Volatile
-	private var knownNovelSourceIds: Set<Long> = settings.novelSourceIds
 
 	private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 	private val refreshMutex = Mutex()
 
-	private val facade = ExternalExtensionManagerFacade<
-		MihonLoadResult,
-		MihonLoadResult.Success,
-		MihonLoadResult.Error,
-		Source,
-		CatalogueSource,
-		MihonMangaSource,
-	>(
+	private val searchCatalog = MihonSearchCatalog(
+		{ settings.mihonHiddenPackages },
+		{ settings.mihonDisabledSourceIds },
+		{ settings.isPrivateInstallEnabled },
+	)
+	private var scanPrivateMode = false
+
+	private val facade = createMihonExtensionFacade(
 		context = context,
 		scope = scope,
-		loadResults = { ctx -> loader.loadExtensions(ctx, settings.isPrivateInstallEnabled) },
-		successOf = { it as? MihonLoadResult.Success },
-		errorOf = { it as? MihonLoadResult.Error },
-		untrustedPackageNameOf = { (it as? MihonLoadResult.Untrusted)?.pkgName },
-		successSources = { it.sources },
-		successPackageName = { it.pkgName },
-		successIsNsfw = { it.isNsfw },
-		successCatalogueSources = { it.catalogueSources },
-		sourceId = { it.id },
-		asCatalogueSource = { it as? CatalogueSource },
-		catalogueSourceName = { it.name },
-		catalogueSourceLang = { it.lang },
-		buildWrappedSource = { catalogueSource, pkgName, isNsfw, hasLanguageSuffix ->
-			MihonMangaSource(catalogueSource, pkgName, isNsfw, hasLanguageSuffix)
+		loadResults = { ctx ->
+			scanPrivateMode = settings.isPrivateInstallEnabled
+			loader.loadExtensions(ctx, scanPrivateMode)
 		},
-		sourceNamePrefix = "MIHON_",
-		errorPackageName = { it.pkgName },
-		errorMessage = { it.message },
-		errorThrowable = { it.exception },
+		onSearchInvalidated = searchCatalog::invalidate,
+		onSearchPublished = { sources -> searchCatalog.publish(sources, scanPrivateMode) },
+		identity = novelIdentity,
+		persistNovelIds = { settings.novelSourceIds = it },
 	)
 
 	val installedExtensions: StateFlow<List<MihonLoadResult.Success>> = facade.installedExtensions
@@ -91,7 +101,29 @@ class MihonExtensionManager @Inject constructor(
 	val isLoading: StateFlow<Boolean> = facade.isLoading
 	val isReady: StateFlow<Boolean> = facade.isReady
 
+	internal val searchRevision = searchCatalog.revision
+	internal fun captureSearchRevision() = searchCatalog.captureRevision()
+	internal fun captureSearchSource(name: String) = searchCatalog.capture(name)
+	internal fun getSearchSources() = searchCatalog.sources()
+	internal fun isSearchSourceCurrent(ticket: SourceRevisionCatalog.Ticket<MihonMangaSource>) =
+		searchCatalog.isCurrent(ticket)
+	internal fun publishIfSearchSourceCurrent(ticket: SourceRevisionCatalog.Ticket<MihonMangaSource>, block: () -> Unit) =
+		searchCatalog.publishIfCurrent(ticket, block)
+	internal fun publishIfSearchRevisionCurrent(revision: Long, block: () -> Unit) =
+		searchCatalog.publishIfRevisionCurrent(revision, block)
+
+	private val searchPreferencesListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+		if (key == null || key == AppSettings.KEY_MIHON_HIDDEN_PACKAGES || key == AppSettings.KEY_MIHON_DISABLED_SOURCE_IDS) {
+			searchCatalog.policyChanged()
+		}
+		if (key == null || key == AppSettings.KEY_PRIVATE_INSTALLER) {
+			facade.invalidateSearchSources()
+		}
+	}
+
 	init {
+		settings.subscribe(searchPreferencesListener)
+		novelIdentity.restore(settings.novelSourceIds)
 		activeInstance = this
 		scope.launch {
 			settings.observeAsFlow(AppSettings.KEY_PRIVATE_INSTALLER) { isPrivateInstallEnabled }
@@ -109,15 +141,6 @@ class MihonExtensionManager @Inject constructor(
 	suspend fun loadExtensions() {
 		refreshMutex.withLock {
 			facade.loadExtensions()
-			rememberNovelSources()
-		}
-	}
-
-	private fun rememberNovelSources() {
-		val ids = facade.getWrappedSources().filter { it.isNovel }.mapTo(HashSet()) { it.sourceId }
-		knownNovelSourceIds = ids
-		if (settings.novelSourceIds != ids) {
-			settings.novelSourceIds = ids
 		}
 	}
 
@@ -161,3 +184,80 @@ class MihonExtensionManager @Inject constructor(
 
 	fun hasExtensions(): Boolean = facade.hasExtensions()
 }
+
+/** Both automatic/package and explicit loads use this same publication boundary. */
+internal fun createMihonExtensionFacade(
+	context: Context,
+	scope: CoroutineScope,
+	loadResults: suspend (Context) -> List<MihonLoadResult>,
+	identity: MihonNovelIdentityRegistry,
+	onSearchInvalidated: () -> Unit = {},
+	onSearchPublished: (Collection<MihonMangaSource>) -> Unit = {},
+	persistNovelIds: (Set<Long>) -> Unit,
+) = ExternalExtensionManagerFacade<
+	MihonLoadResult,
+	MihonLoadResult.Success,
+	MihonLoadResult.Error,
+	Source,
+	CatalogueSource,
+	MihonMangaSource,
+>(
+	context = context,
+	scope = scope,
+	loadResults = loadResults,
+	successOf = { it as? MihonLoadResult.Success },
+	errorOf = { it as? MihonLoadResult.Error },
+	untrustedPackageNameOf = { (it as? MihonLoadResult.Untrusted)?.pkgName },
+	successSources = { it.sources },
+	successPackageName = { it.pkgName },
+	successIsNsfw = { it.isNsfw },
+	successCatalogueSources = { it.catalogueSources },
+	sourceId = { it.id },
+	asCatalogueSource = { it as? CatalogueSource },
+	catalogueSourceName = { it.name },
+	catalogueSourceLang = { it.lang },
+	buildWrappedSource = { catalogueSource, pkgName, isNsfw, hasLanguageSuffix ->
+		MihonMangaSource(catalogueSource, pkgName, isNsfw, hasLanguageSuffix)
+	},
+	sourceNamePrefix = "MIHON_",
+	errorPackageName = { it.pkgName },
+	errorMessage = { it.message },
+	errorThrowable = { it.exception },
+	onSearchInvalidated = onSearchInvalidated,
+	onSearchPublished = { processed -> onSearchPublished(processed.wrappedSourceById.values) },
+	onBeforePublish = { processed ->
+		// Use every successful catalogue observation, including duplicate IDs hidden by the live map.
+		val unclassifiedIds = HashSet<Long>()
+		val observations = processed.successful.flatMap { extension ->
+			extension.catalogueSources.mapNotNull { source ->
+				val id = source.id
+				// A plugin can fail when exposing its classification. Do not turn that failure into
+				// Manga evidence or make the metadata recording step reject the whole scan.
+				val isNovel = try {
+					MihonMangaSource(source, extension.pkgName).isNovel
+				} catch (e: CancellationException) {
+					throw e
+				} catch (_: Exception) {
+					null
+				} catch (_: LinkageError) {
+					null
+				}
+				if (isNovel == null) {
+					unclassifiedIds += id
+					null
+				} else id to isNovel
+			}
+		}
+		// Processing uses the same catalogue order and last source per ID as the wrapped source map.
+		identity.prepare(observations, observations.toMap(), unclassifiedIds, persistNovelIds)
+		if (unclassifiedIds.isNotEmpty()) {
+			android.util.Log.w("MihonExtensionManager", "Content classification unavailable for ${unclassifiedIds.size} source IDs")
+		}
+	},
+	onAfterPublish = {
+		val conflicts = identity.publish()
+		if (conflicts > 0) {
+			android.util.Log.w("MihonExtensionManager", "Conflicting content identity observed for $conflicts source IDs; historical identity retained")
+		}
+	},
+)

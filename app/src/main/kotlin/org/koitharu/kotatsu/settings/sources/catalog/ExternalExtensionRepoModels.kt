@@ -10,6 +10,7 @@ import org.koitharu.kotatsu.extensions.runtime.getExternalExtensionLangCode
 import org.koitharu.kotatsu.mihon.model.ExternalRepoInfo
 import org.koitharu.kotatsu.mihon.model.MihonExtensionInfo
 import org.koitharu.kotatsu.mihon.model.MihonLoadResult
+import java.net.URI
 
 @Serializable
 data class ExternalExtensionRepoEntry(
@@ -27,6 +28,8 @@ data class ExternalExtensionRepoEntry(
 	@SerialName("iconUrl") val iconUrl: String? = null,
 	/** Set by novel-extension stores (Tsundoku's index). Manga repos omit it. */
 	@SerialName("isNovel") val isNovel: Boolean = false,
+	/** LNReader publishes the public website separately from the plugin download URL. */
+	@SerialName("site") val websiteUrl: String? = null,
 )
 
 /**
@@ -60,6 +63,7 @@ fun LnStoreEntry.toRepoEntry() = ExternalExtensionRepoEntry(
 	versionCode = 0L,
 	versionName = version,
 	iconUrl = iconUrl.takeIf { it.isNotEmpty() },
+	websiteUrl = site,
 )
 
 val ExternalExtensionRepoEntry.isLnPlugin: Boolean
@@ -176,7 +180,15 @@ internal fun NetworkExtensionStore.Extension.toRepoEntry(): ExternalExtensionRep
 		versionName = versionName,
 		// contentWarning replaced the old nsfw bool; MIXED/NSFW map to the existing nsfw flag.
 		isNsfw = if (contentWarning >= NetworkExtensionStore.ContentWarning.MIXED) 1 else 0,
-		sources = sources.map { ExternalExtensionRepoSource(id = it.id.toString(), name = it.name, lang = it.language) },
+		sources = sources.map {
+			ExternalExtensionRepoSource(
+				id = it.id.toString(),
+				name = it.name,
+				lang = it.language,
+				baseUrl = it.homeUrl,
+				mirrorUrls = it.mirrorUrls,
+			)
+		},
 		iconUrl = resources.iconUrl.ifBlank { null },
 		isNovel = isNovel,
 	)
@@ -241,7 +253,26 @@ data class ExternalExtensionRepoSource(
 	@SerialName("id") val id: String = "",
 	@SerialName("name") val name: String = "",
 	@SerialName("lang") val lang: String? = null,
+	@SerialName("baseUrl") @JsonNames("homeUrl") val baseUrl: String? = null,
+	@SerialName("mirrorUrls") val mirrorUrls: List<String>? = null,
 )
+
+/** Only public HTTP(S) navigation targets, never plugin/APK or repository download URLs. */
+internal fun validExtensionWebsiteUrl(value: String?): String? {
+	val candidate = value?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+	val uri = runCatching { URI(candidate) }.getOrNull() ?: return null
+	if (!uri.scheme.equals("https", ignoreCase = true) && !uri.scheme.equals("http", ignoreCase = true)) return null
+	if (uri.host.isNullOrBlank() || uri.rawUserInfo != null || uri.port !in -1..65535) return null
+	return uri.toASCIIString().replaceRange(0, uri.scheme.length, uri.scheme.lowercase())
+}
+
+internal fun ExternalExtensionRepoEntry.previewWebsiteUrls(): List<String> = buildList {
+	websiteUrl?.let(::add)
+	for (source in sources) {
+		source.baseUrl?.let(::add)
+		addAll(source.mirrorUrls.orEmpty())
+	}
+}.mapNotNull(::validExtensionWebsiteUrl).distinct()
 
 /**
  * A source-api ABI bump is an update even when the extension's own version code is unchanged.

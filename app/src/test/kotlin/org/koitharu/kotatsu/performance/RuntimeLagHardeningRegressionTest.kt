@@ -221,7 +221,10 @@ class RuntimeLagHardeningRegressionTest {
 		)
 		assertTrue(header.contains("funrefreshModernPresentation()=scheduleModernPresentation()"))
 		assertTrue(header.contains("applyNormalHeaderGeometry("))
-		assertTrue(header.contains("showDividers=LinearLayout.SHOW_DIVIDER_MIDDLE"))
+		assertTrue(
+			"Header must own both the Set-to-category separator and inter-category dividers",
+			header.contains("showDividers=LinearLayout.SHOW_DIVIDER_BEGINNINGorLinearLayout.SHOW_DIVIDER_MIDDLE"),
+		)
 		assertTrue(
 			"Normal tab configuration may style each tab, but must not restyle the whole header",
 			tabs.contains("if(privateFavourites)applyPrivateModernHeaderDensity(view)"),

@@ -274,6 +274,11 @@ add_full_suite() {
     add_class org.koitharu.kotatsu.search.ui.GlobalSearchGeometryRuntimeTest
   fi
 
+  # Exercise session retention, cancellation and visibility on the real Android runtime.
+  if [[ -f app/src/androidTest/kotlin/org/koitharu/kotatsu/search/ui/UnifiedSearchSessionRuntimeTest.kt ]]; then
+    add_class org.koitharu.kotatsu.search.ui.UnifiedSearchSessionRuntimeTest
+  fi
+
   # Enforce launcher widget palette compatibility on Android 15 when the test exists.
   if [[ -f app/src/androidTest/kotlin/org/koitharu/kotatsu/widget/common/ModernWidgetThemeRuntimeTest.kt ]]; then
     add_class org.koitharu.kotatsu.widget.common.ModernWidgetThemeRuntimeTest
@@ -294,6 +299,9 @@ add_full_suite() {
   fi
   add_verbose_diagnostics_suite
   add_exhentai_presence_migration_test
+  if [[ -f app/src/androidTest/kotlin/org/koitharu/kotatsu/mihon/MihonNovelIdentityRuntimeTest.kt ]]; then
+    add_class org.koitharu.kotatsu.mihon.MihonNovelIdentityRuntimeTest
+  fi
 
   RUN_RUNTIME_ISOLATION=true
   RUN_MIGRATION_PERSISTENCE=true

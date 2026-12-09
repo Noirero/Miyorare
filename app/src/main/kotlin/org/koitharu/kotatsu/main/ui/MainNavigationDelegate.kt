@@ -162,6 +162,11 @@ class MainNavigationDelegate(
 			floating.setComposeItems(settings.mainNavItems)
 			floating.setComposeLabeled(settings.isNavLabelsVisible)
 			floating.setUseLegacyNavigation(settings.isLegacyNavigationBar)
+			floating.solidBackground = settings.isNavBackgroundSolid
+			// Appearance changes must not rebuild menus or trigger tab selection.
+			settings.observe(AppSettings.KEY_NAV_SOLID_BACKGROUND)
+				.onEach { floating.solidBackground = settings.isNavBackgroundSolid }
+				.launchIn(lifecycleOwner.lifecycleScope)
 			floating.setOnItemLongClickListener { itemId ->
 				if (itemId == R.id.nav_favorites) openPrivateFavourites()
 			}

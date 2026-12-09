@@ -85,6 +85,10 @@ class WebtoonReaderFragment : BaseReaderFragment<FragmentReaderWebtoonBinding>()
 			}
 			setOnPullGestureListener(pullGestureListener)
 		}
+		binding.frame.isTouchLocked = viewModel.isTouchLocked.value
+		viewModel.isTouchLocked.observe(viewLifecycleOwner) {
+			binding.frame.isTouchLocked = it
+		}
 		viewModel.isWebtoonZoomEnabled.observe(viewLifecycleOwner) {
 			binding.frame.isZoomEnable = it
 		}

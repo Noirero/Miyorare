@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import org.json.JSONArray
 import org.json.JSONObject
+import org.koitharu.kotatsu.search.domain.SourceRevisionCatalog
 import org.koitharu.kotatsu.tsuki.model.TsukiCompatibilityStatus
 import org.koitharu.kotatsu.tsuki.model.TsukiMangaSource
 import org.koitharu.kotatsu.tsuki.model.TsukiPluginDescriptor
@@ -53,6 +54,57 @@ class TsukiPluginManager @Inject constructor(
 
 	private val state = MutableStateFlow<List<TsukiPluginDescriptor>>(emptyList())
 	val plugins: StateFlow<List<TsukiPluginDescriptor>> = state
+	private val searchCatalog = SourceRevisionCatalog<TsukiMangaSource>()
+	internal val searchRevision = searchCatalog.revision
+	private var runtimeGeneration = 0L
+	private val blockedSearchPlugins = ConcurrentHashMap.newKeySet<String>()
+
+	private data class SearchIdentity(val runtimeGeneration: Long, val sha256: String, val descriptor: TsukiSourceDescriptor, val enabled: Boolean)
+
+	internal fun captureSearchSource(name: String, allowHiddenOfficial: Boolean): SourceRevisionCatalog.Ticket<TsukiMangaSource>? = synchronized(this) {
+		val source = resolveSource(name) ?: return@synchronized null
+		if (source.plugin.storageKey in blockedSearchPlugins) return@synchronized null
+		if (pluginJar(source.plugin) == null) {
+			blockSearch(source.plugin.storageKey)
+			return@synchronized null
+		}
+		val official = source.plugin.provider == TsukiPluginProvider.MIYORARE &&
+			MiyorareOfficialSourcePacks.findByInstalledPluginId(source.pluginId) != null
+		if (!source.isEnabled && !(allowHiddenOfficial && official)) return@synchronized null
+		searchCatalog.track(source.name, SourceRevisionCatalog.Candidate(source, SearchIdentity(
+			source.plugin.runtimeGeneration, source.plugin.sha256, source.descriptor, source.isEnabled,
+		)))
+	}
+
+	internal fun isSearchSourceCurrent(ticket: SourceRevisionCatalog.Ticket<TsukiMangaSource>): Boolean = searchCatalog.isCurrent(ticket)
+	internal fun publishIfSearchSourceCurrent(ticket: SourceRevisionCatalog.Ticket<TsukiMangaSource>, block: () -> Unit): Boolean =
+		searchCatalog.publishIfCurrent(ticket, block)
+	internal fun publishIfSearchRevisionCurrent(revision: Long, block: () -> Unit): Boolean =
+		searchCatalog.publishIfRevisionCurrent(revision, block)
+
+	// The mutation lock serializes ticket capture with file/manifest changes.
+	private fun retirePluginSearch(key: String) {
+		searchCatalog.invalidateWhere { it.plugin.storageKey == key }
+	}
+
+	private fun retireDescriptorSearch(previous: TsukiPluginDescriptor, updated: TsukiPluginDescriptor) {
+		if (previous.state != updated.state || previous.compatibility != updated.compatibility) {
+			retirePluginSearch(previous.storageKey)
+			return
+		}
+		val changed = (previous.enabledSourceNames - updated.enabledSourceNames) + (updated.enabledSourceNames - previous.enabledSourceNames)
+		val oldSources = previous.sources.associateBy { it.name }
+		val newSources = updated.sources.associateBy { it.name }
+		searchCatalog.invalidateWhere {
+			it.plugin.storageKey == previous.storageKey &&
+				(it.descriptor.name in changed || oldSources[it.descriptor.name] != newSources[it.descriptor.name])
+		}
+	}
+
+	private fun blockSearch(key: String) {
+		blockedSearchPlugins.add(key)
+		retirePluginSearch(key)
+	}
 
 	/** Built only for plugins whose persisted source identities are actually resolved. */
 	private val sourceIndexes = ConcurrentHashMap<String, SourceIndex>()
@@ -106,7 +158,7 @@ class TsukiPluginManager @Inject constructor(
 	 */
 	fun getEnabledSources(): List<TsukiMangaSource> = getPlugins()
 		.asSequence()
-		.filter(::isUsablePlugin)
+		.filter { isUsablePlugin(it) && it.storageKey !in blockedSearchPlugins }
 		.flatMap { plugin ->
 			val enabled = plugin.enabledSourceNames
 			plugin.sources.asSequence()
@@ -225,23 +277,32 @@ class TsukiPluginManager @Inject constructor(
 				compatibilitySnapshotId = compatibilitySnapshotId,
 				compatibilityFarmCommit = compatibilityFarmCommit,
 			)
-			File(staging, FILE_MANIFEST).writeText(descriptor.toJson().toString())
-
-			synchronized(this) {
+			return synchronized(this) {
+				val current = state.value.firstOrNull { it.storageKey == descriptor.storageKey }
+				val installed = descriptor.copy(
+					state = current?.state?.takeUnless { it == TsukiPluginState.BROKEN } ?: TsukiPluginState.ENABLED,
+					enabledSourceNames = current?.enabledSourceNames.orEmpty().intersect(sourceNames),
+					runtimeGeneration = ++runtimeGeneration,
+				)
+				File(staging, FILE_MANIFEST).writeText(installed.toJson().toString())
+				retirePluginSearch(installed.storageKey)
+				val wasBlocked = !blockedSearchPlugins.add(installed.storageKey)
 				val backup = File(root, ".backup-${target.name}")
 				backup.deleteRecursively()
-				if (target.exists()) require(target.renameTo(backup)) { "Could not stage previous plugin for rollback" }
+				if (target.exists() && !target.renameTo(backup)) {
+					if (!wasBlocked) blockedSearchPlugins.remove(installed.storageKey)
+					error("Could not stage previous plugin for rollback")
+				}
 				if (!staging.renameTo(target)) {
-					if (backup.exists()) backup.renameTo(target)
+					if (backup.exists() && backup.renameTo(target) && !wasBlocked) blockedSearchPlugins.remove(installed.storageKey)
 					error("Could not install plugin")
 				}
 				backup.deleteRecursively()
-				sourceIndexes.remove(descriptor.storageKey)
-				publishState(
-					state.value.filterNot { it.provider == descriptor.provider && it.pluginId == descriptor.pluginId } + descriptor,
-				)
+				sourceIndexes.remove(installed.storageKey)
+				blockedSearchPlugins.remove(installed.storageKey)
+				publishState(state.value.filterNot { it.storageKey == installed.storageKey } + installed)
+				installed
 			}
-			return descriptor
 		} finally {
 			staging.deleteRecursively()
 		}
@@ -335,7 +396,11 @@ class TsukiPluginManager @Inject constructor(
 				state = TsukiPluginState.BROKEN,
 				failureReason = reason?.trim()?.take(MAX_FAILURE_REASON_CHARS)?.takeIf { it.isNotEmpty() },
 			)
-			writeManifest(dir, updated)
+			retireDescriptorSearch(current, updated)
+			try { writeManifest(dir, updated) } catch (error: Throwable) {
+				blockSearch(updated.storageKey)
+				throw error
+			}
 			sourceIndexes.remove(updated.storageKey)
 			publishState(
 				state.value.filterNot { it.provider == provider && it.pluginId == validatedId } + updated,
@@ -367,7 +432,11 @@ class TsukiPluginManager @Inject constructor(
 				sources = updatedSources,
 				enabledSourceNames = current.enabledSourceNames - identity.sourceName,
 			)
-			writeManifest(dir, updated)
+			retireDescriptorSearch(current, updated)
+			try { writeManifest(dir, updated) } catch (error: Throwable) {
+				blockSearch(updated.storageKey)
+				throw error
+			}
 			sourceIndexes.remove(updated.storageKey)
 			publishState(
 				state.value.filterNot { it.provider == identity.provider && it.pluginId == pluginId } + updated,
@@ -389,6 +458,7 @@ class TsukiPluginManager @Inject constructor(
 		initialize()
 		val validatedIds = pluginIds.map(::validatePluginId).distinct()
 		synchronized(this) {
+			validatedIds.forEach { retirePluginSearch("${provider.wireName.lowercase()}__$it") }
 			val staged = ArrayList<Pair<File, File>>(validatedIds.size)
 			try {
 				for (pluginId in validatedIds) {
@@ -402,6 +472,7 @@ class TsukiPluginManager @Inject constructor(
 			} catch (error: Throwable) {
 				staged.asReversed().forEach { (original, tombstone) ->
 					if (tombstone.exists() && !original.exists() && !tombstone.renameTo(original)) {
+						blockSearch(original.name)
 						Log.e(TAG, "Could not roll back plugin removal for ${original.name}")
 					}
 				}
@@ -411,6 +482,7 @@ class TsukiPluginManager @Inject constructor(
 			val idSet = validatedIds.toSet()
 			validatedIds.forEach { pluginId ->
 				sourceIndexes.remove("${provider.wireName.lowercase()}__$pluginId")
+				blockedSearchPlugins.remove("${provider.wireName.lowercase()}__$pluginId")
 			}
 			publishState(state.value.filterNot { it.provider == provider && it.pluginId in idSet })
 
@@ -442,6 +514,7 @@ class TsukiPluginManager @Inject constructor(
 	private fun publishState(plugins: List<TsukiPluginDescriptor>) {
 		val sorted = plugins.sortedBy { it.displayName.lowercase() }
 		state.value = sorted
+		searchCatalog.ownerChanged()
 		val activeKeys = sorted.asSequence().map { it.storageKey }.toSet()
 		sourceIndexes.keys.filterNot { it in activeKeys }.forEach { key -> sourceIndexes.remove(key) }
 	}
@@ -461,6 +534,7 @@ class TsukiPluginManager @Inject constructor(
 		updates: List<DescriptorUpdate>,
 	) {
 		if (updates.isEmpty()) return
+		updates.forEach { retireDescriptorSearch(it.previous, it.updated) }
 		val committed = ArrayList<DescriptorUpdate>(updates.size)
 		try {
 			for (update in updates) {
@@ -471,9 +545,12 @@ class TsukiPluginManager @Inject constructor(
 			committed.asReversed().forEach { update ->
 				runCatching { writeManifest(update.directory, update.previous) }
 					.onFailure { rollbackError ->
+						blockSearch(update.previous.storageKey)
 						Log.e(TAG, "Could not roll back plugin metadata for ${update.previous.pluginId}", rollbackError)
 					}
 			}
+			// The failing write itself may have been only partially rolled back.
+			updates.filterNot { it in committed }.forEach { blockSearch(it.previous.storageKey) }
 			throw error
 		}
 

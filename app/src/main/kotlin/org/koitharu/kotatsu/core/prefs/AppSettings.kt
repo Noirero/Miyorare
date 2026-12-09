@@ -49,6 +49,7 @@ import org.koitharu.kotatsu.parsers.util.nullIfEmpty
 import org.koitharu.kotatsu.reader.domain.ReaderColorFilter
 import org.koitharu.kotatsu.reader.domain.ReaderCustomTint
 import org.koitharu.kotatsu.reader.domain.ReaderTintBlendMode
+import org.koitharu.kotatsu.search.domain.SearchResultCache
 import java.io.File
 import java.net.Proxy
 import java.util.UUID
@@ -253,6 +254,14 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 	val isNavLabelsVisible: Boolean
 		get() = prefs.getBoolean(KEY_NAV_LABELS, true)
 
+	/** Missing or malformed restored preferences retain the existing navigation appearance. */
+	val isNavBackgroundSolid: Boolean
+		get() = try {
+			prefs.getBoolean(KEY_NAV_SOLID_BACKGROUND, false)
+		} catch (_: ClassCastException) {
+			false
+		}
+
 	val isNavBarPinned: Boolean
 		get() = prefs.getBoolean(KEY_NAV_PINNED, false)
 
@@ -415,7 +424,10 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 
 	var isNsfwContentDisabled: Boolean
 		get() = prefs.getBoolean(KEY_DISABLE_NSFW, false)
-		set(value) = prefs.edit { putBoolean(KEY_DISABLE_NSFW, value) }
+		set(value) {
+			if (value == isNsfwContentDisabled) return
+			SearchResultCache.mutatePolicy { prefs.edit { putBoolean(KEY_DISABLE_NSFW, value) } }
+		}
 
 	var appLocales: LocaleListCompat
 		get() {
@@ -766,17 +778,13 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 	}
 
 	/**
-	 * Ids of installed novel (text) extension sources, remembered from the last extension scan.
+	 * Historical ids of successfully observed novel (text) extension sources.
 	 * Loading extensions needs a classloader pass, so right after launch a novel already in the
 	 * library would otherwise look like a manga source and open in the image reader.
 	 */
 	var novelSourceIds: Set<Long>
-		get() = prefs.getStringSet(KEY_NOVEL_SOURCE_IDS, emptySet())
-			.orEmpty()
-			.mapNotNullToSet { it.toLongOrNull() }
-		set(value) = prefs.edit {
-			putStringSet(KEY_NOVEL_SOURCE_IDS, value.mapToSet { it.toString() })
-		}
+		get() = readNovelSourceIds(prefs)
+		set(value) = writeNovelSourceIds(prefs, value)
 
 	var isGlobalSearchNovelScope: Boolean
 		get() = prefs.getBoolean(KEY_GLOBAL_SEARCH_NOVEL_SCOPE, false)
@@ -891,12 +899,16 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 	/** Package names of extensions hidden from Explore. They remain in the extension manager. */
 	var mihonHiddenPackages: Set<String>
 		get() = prefs.getStringSet(KEY_MIHON_HIDDEN_PACKAGES, emptySet()).orEmpty()
-		set(value) = prefs.edit { putStringSet(KEY_MIHON_HIDDEN_PACKAGES, value) }
+		set(value) = org.koitharu.kotatsu.mihon.MihonExtensionManager.mutateSearchEligibility {
+			prefs.edit { putStringSet(KEY_MIHON_HIDDEN_PACKAGES, value) }
+		}
 
 	/** Mihon source ids disabled from Explore and source-wide searches, independently per source. */
 	var mihonDisabledSourceIds: Set<String>
 		get() = prefs.getStringSet(KEY_MIHON_DISABLED_SOURCE_IDS, emptySet()).orEmpty()
-		set(value) = prefs.edit { putStringSet(KEY_MIHON_DISABLED_SOURCE_IDS, value) }
+		set(value) = org.koitharu.kotatsu.mihon.MihonExtensionManager.mutateSearchEligibility {
+			prefs.edit { putStringSet(KEY_MIHON_DISABLED_SOURCE_IDS, value) }
+		}
 
 	/** LNReader plugin ids hidden from Explore. Mirrors [mihonHiddenPackages] for novel plugins. */
 	var lnHiddenPlugins: Set<String>
@@ -1401,8 +1413,10 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 	// NOTE: intentionally does NOT clear() existing prefs. A restore should merge the backed-up
 	// values over the current ones, not wipe everything first — clearing dropped local-only prefs
 	// (e.g. the per-install onboarding state) and sent the app back to the welcome screen.
-	fun upsertAll(m: Map<String, *>) = prefs.edit {
-		putAll(RestoredPreferencePolicy.filterNative(m))
+	fun upsertAll(m: Map<String, *>) {
+		val restored = RestoredPreferencePolicy.filterNative(m)
+		val write = { prefs.edit { putAll(restored) } }
+		if (KEY_DISABLE_NSFW in restored) SearchResultCache.mutatePolicy(write) else write()
 	}
 
 	private fun isBackgroundNetworkRestricted(): Boolean {
@@ -1619,6 +1633,7 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		const val KEY_SCROBBLING_PROGRESS_SYNC = "scrobbling_progress_sync"
 		const val KEY_NAV_MAIN = "nav_main"
 		const val KEY_NAV_LABELS = "nav_labels"
+		const val KEY_NAV_SOLID_BACKGROUND = "nav_solid_background"
 		const val KEY_NAV_PINNED = "nav_pinned"
 		const val KEY_NAV_CONTINUE_POSITION = "nav_continue_position"
 		const val KEY_NAV_LEGACY = "nav_legacy"
@@ -1665,6 +1680,13 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		const val KEY_EXHENTAI_FULL_TITLE = "exhentai_full_title"
 		const val KEY_MANGA_LIST_BADGES = "manga_list_badges"
 		const val KEY_NOVEL_SOURCE_IDS = "novel_source_ids"
+
+		internal fun readNovelSourceIds(prefs: SharedPreferences): Set<Long> =
+			prefs.getStringSet(KEY_NOVEL_SOURCE_IDS, emptySet()).orEmpty().mapNotNullToSet { it.toLongOrNull() }
+
+		internal fun writeNovelSourceIds(prefs: SharedPreferences, value: Set<Long>) = prefs.edit {
+			putStringSet(KEY_NOVEL_SOURCE_IDS, value.mapToSet { it.toString() })
+		}
 		const val KEY_GLOBAL_SEARCH_NOVEL_SCOPE = "global_search_novel_scope"
 		const val KEY_SEARCH_PINNED_ONLY = "search_pinned_only"
 		const val KEY_SEARCH_LOCAL_ONLY = "search_local_only"

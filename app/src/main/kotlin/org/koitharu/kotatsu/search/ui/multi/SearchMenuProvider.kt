@@ -7,7 +7,6 @@ import android.view.MenuInflater
 import android.view.MenuItem
 import androidx.core.view.MenuProvider
 import org.koitharu.kotatsu.R
-import org.koitharu.kotatsu.core.nav.router
 import org.koitharu.kotatsu.search.domain.SearchKind
 
 class SearchMenuProvider(
@@ -33,6 +32,7 @@ class SearchMenuProvider(
 	}
 
 	override fun onMenuItemSelected(menuItem: MenuItem): Boolean {
+		if (activity.isReplacingSearch) return true
 		if (menuItem.itemId == R.id.action_filter_local_only) {
 			menuItem.isChecked = !menuItem.isChecked
 			viewModel.setLocalOnly(menuItem.isChecked)
@@ -47,12 +47,10 @@ class SearchMenuProvider(
 			else -> return false
 		}
 		if (newKind != viewModel.kind) {
-			activity.router.openSearch(
-				query = viewModel.query,
-				kind = newKind,
-			)
-			activity.overrideSearchKindTransition()
-			activity.finishAfterTransition()
+			activity.replaceSearch(viewModel.query, newKind, viewModel.isNovelScope) {
+				activity.overrideSearchKindTransition()
+				activity.finishAfterTransition()
+			}
 		}
 		return true
 	}

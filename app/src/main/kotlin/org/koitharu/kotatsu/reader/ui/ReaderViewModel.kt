@@ -425,6 +425,16 @@ class ReaderViewModel @Inject constructor(
     }
 
     val readerMode = MutableStateFlow<ReaderMode?>(null)
+
+    // A reader-session interaction mode, not a book preference or saved reading position.
+    private val touchLock = ReaderTouchLockSession()
+    val isTouchLocked = touchLock.isLocked
+
+    fun canTouchLock(): Boolean = getMangaOrNull()?.let { it.isEpub || !it.isNovelContent } == true
+
+    fun setTouchLocked(locked: Boolean) {
+        touchLock.setLocked(locked, canTouchLock())
+    }
     val onPageSaved = MutableEventFlow<Collection<Uri>>()
     val onLoadingError = MutableEventFlow<Throwable>()
     val onShowToast = MutableEventFlow<Int>()

@@ -85,6 +85,7 @@ import org.koitharu.kotatsu.settings.compose.MiyorareSettingsTheme
 import org.koitharu.kotatsu.settings.compose.LocalPrivateSettingsThemeSnapshot
 import org.koitharu.kotatsu.settings.compose.SanctuaryRole
 import org.koitharu.kotatsu.settings.compose.rememberPrivateSanctuary
+import org.koitharu.kotatsu.settings.compose.PlainInfoSettingsItem
 import org.koitharu.kotatsu.settings.compose.SettingsGroup
 import org.koitharu.kotatsu.settings.compose.SettingsItem
 import org.koitharu.kotatsu.settings.compose.SettingsScaffold
@@ -112,6 +113,7 @@ class PrivateFavouritesSettingsFragment : BaseComposeSettingsFragment(R.string.p
 	private val screenshotsState = MutableStateFlow(false)
 	private val privatePagesDirState = MutableStateFlow<String?>(null)
 	private val downloadsDirState = MutableStateFlow<String?>(null)
+	private val showDestinationWarning = MutableStateFlow(false)
 	private var downloadsRefreshJob: Job? = null
 
 	private val pickPrivatePagesDirLauncher = OpenDocumentTreeHelper(this) {
@@ -136,6 +138,7 @@ class PrivateFavouritesSettingsFragment : BaseComposeSettingsFragment(R.string.p
 				}
 				val privatePagesDirectory by privatePagesDirState.collectAsState()
 				val downloadsDirectory by downloadsDirState.collectAsState()
+				val destinationWarning by showDestinationWarning.collectAsState()
 				PrivateFavouritesSettingsScreen(
 					protection = protection,
 					hasPin = hasPin,
@@ -144,6 +147,7 @@ class PrivateFavouritesSettingsFragment : BaseComposeSettingsFragment(R.string.p
 					privateTheme = privateTheme,
 					privatePagesDirectory = privatePagesDirectory,
 					downloadsDirectory = downloadsDirectory,
+					showDestinationWarning = destinationWarning,
 					onThemeClick = ::showThemeChooser,
 					onThemeSelect = ::changePrivateTheme,
 					onProtectionClick = ::showProtectionChooser,
@@ -190,10 +194,12 @@ class PrivateFavouritesSettingsFragment : BaseComposeSettingsFragment(R.string.p
 		val owner = viewLifecycleOwnerLiveData.value ?: return
 		downloadsRefreshJob?.cancel()
 		downloadsRefreshJob = owner.lifecycleScope.launch {
-			val (root, availability) = withContext(Dispatchers.IO) {
+			val (root, availability, warning) = withContext(Dispatchers.IO) {
 				val directory = destinationStore.effectiveRoot(FavouriteSpace.PRIVATE)
-				directory to downloadDestinationAvailability(directory)
+				val normalRoot = destinationStore.effectiveRoot(FavouriteSpace.NORMAL)
+				Triple(directory, downloadDestinationAvailability(directory), downloadDestinationsShareOrNest(normalRoot, directory))
 			}
+			showDestinationWarning.value = warning
 			downloadsDirState.value = when (availability) {
 				DownloadDestinationAvailability.AVAILABLE ->
 					storageManager.getDirectoryDisplayName(checkNotNull(root), isFullPath = true)
@@ -469,6 +475,7 @@ internal fun PrivateFavouritesSettingsScreen(
 	onPrivatePagesDirectoryClick: () -> Unit,
 	onDownloadsDirectoryClick: () -> Unit,
 	onDisablePrivate: () -> Unit,
+	showDestinationWarning: Boolean = false,
 ) {
 	val sanctuary = rememberPrivateSanctuary(LocalPrivateSettingsThemeSnapshot.current)
 	val protectionTitle = when (protection) {
@@ -579,6 +586,14 @@ internal fun PrivateFavouritesSettingsScreen(
 						shape = pos.shape,
 						onClick = onDownloadsDirectoryClick,
 					)
+				}
+				if (showDestinationWarning) {
+					item {
+						PlainInfoSettingsItem(
+							text = stringResource(R.string.download_destination_detection_warning),
+							icon = R.drawable.ic_alert_outline,
+						)
+					}
 				}
 			}
 		}

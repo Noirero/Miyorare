@@ -169,6 +169,19 @@ interface MangaRepository {
 			}
 		}
 
+		/** Search has already captured the executable owner's ticket. Do not resolve a
+		 * name-equal repository from a previous runtime, or change ordinary navigation. */
+		@AnyThread
+		internal fun createForSearch(source: MangaSource): MangaRepository {
+			val actual = unwrap(source)
+			if (actual !is MihonMangaSource && actual !is LnMangaSource &&
+				actual !is TsukiMangaSource && actual !is KotatsuMangaSource) return create(actual)
+			return synchronized(cache) {
+				cache[actual]?.get()?.takeIf { it.source === actual }
+					?: checkNotNull(createRepository(actual)).also { cache[actual] = WeakReference(it) }
+			}
+		}
+
 		private fun isRecoverableOptionalSource(source: MangaSource): Boolean =
 			source is TsukiMangaSource || source is KotatsuMangaSource
 

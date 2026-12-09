@@ -106,6 +106,7 @@ class CategorySetsUiTest {
 			context.getSharedPreferences("normal_favourite_category_memory", 0).edit().clear().commit()
 			context.getSharedPreferences("favourite_set_navigation", 0).edit().clear().commit()
 			types.removeCategories(types.novelCategoryIds.value)
+			for (space in FavouriteSpace.entries) display.setMenuSetCollapsed(space, false)
 			settings.isOnboardingCompleted = true
 			settings.setMiyorareDesignStyle(org.koitharu.kotatsu.core.prefs.MiyorareDesignStyle.MODERN)
 			display.setShowCategoryTabs(FavouriteContentType.MANGA, true)
@@ -646,10 +647,12 @@ class CategorySetsUiTest {
 				}))
 				container.get()!!.onActionModeStarted(mode)
 				assertFalse(activity.findViewById<android.view.View>(R.id.button_category_set).isEnabled)
+				assertFalse(activity.findViewById<android.view.View>(R.id.button_category_set_collapse).isEnabled)
 				assertFalse(activity.findViewById<android.view.View>(R.id.button_category_picker).isEnabled)
 				container.get()!!.onActionModeFinished(mode)
 				mode.finish()
 				assertTrue(activity.findViewById<android.view.View>(R.id.button_category_set).isEnabled)
+				assertTrue(activity.findViewById<android.view.View>(R.id.button_category_set_collapse).isEnabled)
 			}
 			assertEquals(setOf(first[0], first[1]), memberships())
 			scenario.onActivity { it.findViewById<android.view.View>(R.id.button_category_set).performClick() }
@@ -852,12 +855,17 @@ class CategorySetsUiTest {
 			// Populated Set: measure the actual navigation row at narrow, reference and landscape widths.
 			instrumentation.runOnMainSync { types.setSelectedType(FavouriteContentType.MANGA, space); selection.select(sets.getValue(space)[0], space, FavouriteContentType.MANGA) }
 			await { model.get().categories.value?.items?.count { it.id > 0 } == 80 }
+			await {
+				var ready = false
+				scenario.onActivity { ready = it.findViewById<android.widget.TextView>(R.id.button_category_set)?.text?.toString() == longName + " populated" }
+				ready
+			}
 			for (widthDp in listOf(320, 432, 720)) {
 				for (tabs in listOf(true, false)) {
 					instrumentation.runOnMainSync { display.setShowCategoryTabs(FavouriteContentType.MANGA, tabs) }
 					await { var ready = false; scenario.onActivity { ready = it.findViewById<android.view.View>(if (tabs) R.id.tabs else R.id.button_category_picker).isShown }; ready }
 					scenario.onActivity { activity ->
-						val row = activity.findViewById<android.view.ViewGroup>(R.id.category_navigation_row)
+						val row = activity.findViewById<org.koitharu.kotatsu.favourites.ui.container.CategoryNavigationRow>(R.id.category_navigation_row)
 						val originalWidth = row.width
 						val heightSpec = android.view.View.MeasureSpec.makeMeasureSpec(0, android.view.View.MeasureSpec.UNSPECIFIED)
 						val width = (widthDp * activity.resources.displayMetrics.density).toInt()
@@ -867,12 +875,172 @@ class CategorySetsUiTest {
 						val category = row.findViewById<android.view.View>(if (tabs) R.id.tabs else R.id.button_category_picker)
 						assertTrue(chip.right <= category.left)
 						assertTrue(category.width > chip.width)
+						val expandedWidth = category.width
+						val originalTextSize = chip.textSize
+						try {
+							chip.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, originalTextSize * 1.5f)
+							row.setMenuSetCollapsed(true)
+							row.measure(android.view.View.MeasureSpec.makeMeasureSpec(width, android.view.View.MeasureSpec.EXACTLY), heightSpec)
+							row.layout(0, 0, width, row.measuredHeight)
+							val toggle = row.findViewById<android.view.View>(R.id.button_category_set_collapse)
+							assertEquals(chip.minWidth, chip.width)
+							assertTrue(category.width > expandedWidth)
+							assertTrue(chip.right <= toggle.left && toggle.right <= category.left)
+							assertTrue(chip.text.isEmpty())
+							assertEquals(context.getString(R.string.category_set_accessibility, longName + " populated"), chip.contentDescription)
+							row.setMenuSetCollapsed(false)
+							row.measure(android.view.View.MeasureSpec.makeMeasureSpec(width, android.view.View.MeasureSpec.EXACTLY), heightSpec)
+							row.layout(0, 0, width, row.measuredHeight)
+							assertEquals(longName + " populated", chip.text.toString())
+							assertTrue(chip.right <= toggle.left && toggle.right <= category.left)
+						} finally {
+							row.setMenuSetCollapsed(false)
+							chip.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, originalTextSize)
+						}
 						row.measure(android.view.View.MeasureSpec.makeMeasureSpec(originalWidth, android.view.View.MeasureSpec.EXACTLY), heightSpec)
 						row.requestLayout()
 					}
 				}
 			}
 			capture("long-set-picker")
+		}
+	}
+
+	@Test fun normalMenuSetCollapsePreservesNavigationAndPersistsAcrossContentTypes() {
+		val space = FavouriteSpace.NORMAL
+		val first = sets.getValue(space)[0]
+		val second = sets.getValue(space)[1]
+		val category = categoryIds.getValue(space)[0][3]
+		val title = "A long Set title for the collapse regression"
+		runBlocking {
+			repository.renameSet(first.setId, title, space)
+			repository.updateCategoryMemberships(listOf(manga), mapOf(category to true))
+		}
+		types.setLastCategoryId(FavouriteContentType.MANGA, category, space)
+		selection.select(second, space, FavouriteContentType.NOVEL)
+		val beforeMemberships = memberships()
+		display.setMenuSetCollapsed(FavouriteSpace.NORMAL, false)
+		val prefs = androidx.preference.PreferenceManager.getDefaultSharedPreferences(context)
+		try {
+			ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java)).use { scenario ->
+				awaitWindowFocus(scenario)
+				fun chipText(expected: String) = await {
+					var ready = false
+					scenario.onActivity { activity ->
+						val chip = activity.findViewById<android.widget.TextView>(R.id.button_category_set)
+						ready = chip?.isShown == true && chip.text.toString() == expected
+					}
+					ready
+				}
+				chipText(title)
+				assertFalse(prefs.getBoolean(FavouriteDisplayPreferences.KEY_MENU_SET_COLLAPSED, false))
+				var initialWidth = 0
+				var initialPage = -1
+				await {
+					var ready = false
+					scenario.onActivity { activity ->
+						val tabs = activity.findViewById<com.google.android.material.tabs.TabLayout>(R.id.tabs)
+						val pager = activity.findViewById<ViewPager2>(R.id.pager)
+						val adapter = pager.adapter as? FavouritesContainerAdapter
+						ready = tabs.isShown && tabs.width > 0 && adapter != null &&
+							pager.currentItem < adapter.itemCount && adapter.getItem(pager.currentItem).id == category
+						if (ready) {
+							initialWidth = tabs.width
+							initialPage = pager.currentItem
+						}
+					}
+					ready
+				}
+				scenario.onActivity { activity ->
+					val toggle = activity.findViewById<android.view.View>(R.id.button_category_set_collapse)
+					assertTrue(toggle.isShown)
+					assertEquals(context.getString(R.string.menu_set_collapse), toggle.contentDescription)
+					assertTrue(toggle.performClick())
+				}
+				chipText("")
+				await {
+					var ready = false
+					scenario.onActivity { activity ->
+						val chip = activity.findViewById<android.widget.TextView>(R.id.button_category_set)
+						ready = chip.width == chip.minWidth &&
+							activity.findViewById<android.view.View>(R.id.tabs).width > initialWidth
+					}
+					ready
+				}
+				scenario.onActivity { activity ->
+					val chip = activity.findViewById<android.widget.TextView>(R.id.button_category_set)
+					val toggle = activity.findViewById<android.view.View>(R.id.button_category_set_collapse)
+					assertTrue((chip.width + toggle.width) / activity.resources.displayMetrics.density <= 80f)
+					assertEquals(context.getString(R.string.category_set_accessibility, title), chip.contentDescription)
+					assertEquals(initialPage, activity.findViewById<ViewPager2>(R.id.pager).currentItem)
+					assertEquals(initialPage, activity.findViewById<com.google.android.material.tabs.TabLayout>(R.id.tabs).selectedTabPosition)
+				}
+				assertEquals(category, types.getLastCategoryId(FavouriteContentType.MANGA, space))
+				assertEquals(beforeMemberships, memberships())
+				assertTrue(prefs.getBoolean(FavouriteDisplayPreferences.KEY_MENU_SET_COLLAPSED, false))
+
+				// The same presentation preference follows both shelves without changing their Set selection.
+				scenario.onActivity { types.setSelectedType(FavouriteContentType.NOVEL, space) }
+				await {
+					var ready = false
+					scenario.onActivity { activity ->
+						val chip = activity.findViewById<android.widget.TextView>(R.id.button_category_set)
+						ready = chip.text.isEmpty() && chip.contentDescription == context.getString(R.string.category_set_accessibility, "Second")
+					}
+					ready
+				}
+				scenario.onActivity { types.setSelectedType(FavouriteContentType.MANGA, space) }
+				await {
+					var ready = false
+					scenario.onActivity { activity ->
+						val chip = activity.findViewById<android.widget.TextView>(R.id.button_category_set)
+						ready = chip.text.isEmpty() && chip.contentDescription == context.getString(R.string.category_set_accessibility, title)
+					}
+					ready
+				}
+				scenario.recreate()
+				awaitWindowFocus(scenario)
+				chipText("")
+				await {
+					var ready = false
+					scenario.onActivity { activity ->
+						val chip = activity.findViewById<android.widget.TextView>(R.id.button_category_set)
+						ready = chip?.contentDescription == context.getString(R.string.category_set_accessibility, title) && chip.width == chip.minWidth
+					}
+					ready
+				}
+				scenario.onActivity { activity ->
+					assertTrue(activity.findViewById<android.view.View>(R.id.button_category_set).performClick())
+				}
+				await { instrumentation.uiAutomation.rootInActiveWindow?.findAccessibilityNodeInfosByText(title)?.isNotEmpty() == true }
+				val popupWindow = instrumentation.uiAutomation.rootInActiveWindow
+				val activeRow = popupWindow.findAccessibilityNodeInfosByText(title).first { it.text?.toString() == title }
+				assertTrue(activeRow.isCheckable)
+				assertTrue(activeRow.isChecked)
+				val bounds = android.graphics.Rect()
+				activeRow.getBoundsInScreen(bounds)
+				assertTrue(bounds.width() / context.resources.displayMetrics.density <= 200f)
+				val manageTitle = context.getString(R.string.category_set_manage)
+				val manageRow = popupWindow.findAccessibilityNodeInfosByText(manageTitle).first { it.text?.toString() == manageTitle }
+				assertFalse(manageRow.isCheckable)
+				tapNativeMenu("Second")
+				await {
+					var ready = false
+					scenario.onActivity { activity ->
+						val chip = activity.findViewById<android.widget.TextView>(R.id.button_category_set)
+						ready = chip.text.isEmpty() && chip.contentDescription == context.getString(R.string.category_set_accessibility, "Second")
+					}
+					ready
+				}
+				scenario.onActivity { activity ->
+					assertTrue(activity.findViewById<android.view.View>(R.id.button_category_set_collapse).performClick())
+				}
+				chipText("Second")
+				assertFalse(prefs.getBoolean(FavouriteDisplayPreferences.KEY_MENU_SET_COLLAPSED, true))
+				assertEquals(beforeMemberships, memberships())
+			}
+		} finally {
+			display.setMenuSetCollapsed(FavouriteSpace.NORMAL, false)
 		}
 	}
 
@@ -899,10 +1067,99 @@ class CategorySetsUiTest {
 						assertNavigationGeometry(activity, tabs)
 						assertTrue(activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
 						assertTrue(activity.findViewById<android.view.View>(R.id.private_search).isShown)
+						assertTrue(activity.findViewById<android.view.View>(R.id.button_category_set_collapse).isShown)
 					}
 					captureSecureFixture("private-fixture-$type-tabs-$tabs", scenario)
 				}
 			}
+		}
+	}
+
+	@Test fun privateMenuSetCollapseIsIndependentAndKeepsTheSecureSetPicker() {
+		val normal = FavouriteSpace.NORMAL
+		val space = FavouriteSpace.PRIVATE
+		val privateSet = sets.getValue(space)[1]
+		val privateTitle = "PRIVATE_FIXTURE_SECOND"
+		runBlocking {
+			repository.renameSet(sets.getValue(normal)[0].setId, "NORMAL_ONLY", normal)
+			repository.renameSet(privateSet.setId, privateTitle, space)
+			repository.updateCategoryMemberships(listOf(manga), mapOf(categoryIds.getValue(space)[1][1] to true), space)
+		}
+		val novelCategory = categoryIds.getValue(space)[1][0]
+		types.setCategoryType(novelCategory, FavouriteContentType.NOVEL)
+		for (type in FavouriteContentType.entries) selection.select(privateSet, space, type)
+		val originalNormalMemberships = memberships(normal)
+		val originalPrivateMemberships = memberships(space)
+		val privateFile = File(context.noBackupFilesDir, FavouriteDisplayPreferences.PRIVATE_MENU_SET_FILE)
+		try {
+			display.setMenuSetCollapsed(normal, true)
+			assertFalse(display.menuSetCollapsed(space).value)
+			ActivityScenario.launch<FavouritesActivity>(Intent(context, FavouritesActivity::class.java).putExtra(EXTRA_FAVOURITE_SPACE, space.dbValue)).use { scenario ->
+				awaitWindowFocus(scenario)
+				fun awaitChip(collapsed: Boolean) = await {
+					var ready = false
+					scenario.onActivity { activity ->
+						val chip = activity.findViewById<android.widget.TextView>(R.id.button_category_set)
+						ready = chip?.isShown == true &&
+							chip.contentDescription == context.getString(R.string.category_set_accessibility, privateTitle) &&
+							chip.text.toString() == (if (collapsed) "" else privateTitle)
+					}
+					ready
+				}
+				awaitChip(false)
+				scenario.onActivity { activity ->
+					assertTrue(activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
+					assertTrue(activity.findViewById<android.view.View>(R.id.button_category_set_collapse).performClick())
+				}
+				awaitChip(true)
+				assertArrayEquals(byteArrayOf(1), privateFile.readBytes())
+				assertTrue(display.menuSetCollapsed(normal).value)
+				scenario.onActivity { display.setMenuSetCollapsed(normal, false) }
+				awaitChip(true)
+				assertFalse(display.menuSetCollapsed(normal).value)
+				scenario.onActivity { types.setSelectedType(FavouriteContentType.NOVEL, space) }
+				await {
+					var ready = false
+					scenario.onActivity { activity -> ready = activity.findViewById<com.google.android.material.button.MaterialButton>(R.id.button_content_novel)?.isChecked == true }
+					ready
+				}
+				awaitChip(true)
+				scenario.onActivity { activity ->
+					assertTrue(activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
+					assertTrue(activity.findViewById<android.view.View>(R.id.button_category_set).performClick())
+				}
+				await { instrumentation.uiAutomation.rootInActiveWindow?.findAccessibilityNodeInfosByText(privateTitle)?.isNotEmpty() == true }
+				val popupWindow = instrumentation.uiAutomation.rootInActiveWindow
+				assertTrue(popupWindow.findAccessibilityNodeInfosByText("NORMAL_ONLY").isEmpty())
+				val activeRow = popupWindow.findAccessibilityNodeInfosByText(privateTitle).first { it.text?.toString() == privateTitle }
+				assertTrue(activeRow.isCheckable)
+				assertTrue(activeRow.isChecked)
+				val manageTitle = context.getString(R.string.category_set_manage)
+				val manageRow = popupWindow.findAccessibilityNodeInfosByText(manageTitle).first { it.text?.toString() == manageTitle }
+				assertFalse(manageRow.isCheckable)
+				tapNativeMenu(privateTitle)
+				awaitChip(true)
+				// Reconstruct the preferences from persistent storage; a fresh process reads these same files.
+				assertFalse(settings.getAllValues().containsKey(FavouriteDisplayPreferences.PRIVATE_MENU_SET_FILE))
+				// Native restore writes only default preferences, not the device-local Private file.
+				settings.upsertAll(mapOf(FavouriteDisplayPreferences.KEY_MENU_SET_COLLAPSED to false))
+				val restored = FavouriteDisplayPreferences(context, settings, types)
+				assertTrue(restored.menuSetCollapsed(space).value)
+				assertFalse(restored.menuSetCollapsed(normal).value)
+				scenario.onActivity { display.setMenuSetCollapsed(normal, true) }
+				awaitChip(true)
+				scenario.onActivity { activity ->
+					assertTrue(activity.findViewById<android.view.View>(R.id.button_category_set_collapse).performClick())
+					assertTrue(activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
+				}
+				awaitChip(false)
+				assertArrayEquals(byteArrayOf(0), privateFile.readBytes())
+				assertTrue(display.menuSetCollapsed(normal).value)
+				assertEquals(originalNormalMemberships, memberships(normal))
+				assertEquals(originalPrivateMemberships, memberships(space))
+			}
+		} finally {
+			for (workspace in FavouriteSpace.entries) display.setMenuSetCollapsed(workspace, false)
 		}
 	}
 

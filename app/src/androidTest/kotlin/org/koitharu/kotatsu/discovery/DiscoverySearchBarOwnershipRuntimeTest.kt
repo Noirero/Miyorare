@@ -170,6 +170,8 @@ class DiscoverySearchBarOwnershipRuntimeTest {
 			scenario.onActivity { it.bottomNav!!.selectedItemId = R.id.nav_explore }
 			instrumentation.waitForIdleSync()
 			scenario.onActivity { activity ->
+				assertEquals(activity.getString(R.string.search), activity.viewBinding.searchBar.hint.toString())
+				assertEquals(activity.getString(R.string.search), activity.viewBinding.searchView.editText.hint.toString())
 				activity.viewBinding.searchBar.performClick()
 				assertTrue(activity.viewBinding.searchView.isShowing)
 				activity.viewBinding.searchView.hide()
