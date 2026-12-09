@@ -41,6 +41,7 @@ import org.koitharu.kotatsu.core.util.ext.textAndVisible
 import org.koitharu.kotatsu.databinding.ItemDownloadBinding
 import org.koitharu.kotatsu.download.domain.DownloadPhase
 import org.koitharu.kotatsu.download.ui.list.chapters.DownloadChapter
+import org.koitharu.kotatsu.download.ui.list.chapters.DownloadChaptersState
 import org.koitharu.kotatsu.download.ui.list.chapters.downloadChapterAD
 import org.koitharu.kotatsu.favourites.data.EXTRA_FAVOURITE_SPACE
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
@@ -316,6 +317,7 @@ fun downloadItemAD(
 		binding.textViewStatus.setText(statusRes)
 		binding.progressBar.isEnabled = false
 		binding.textViewDetails.isVisible = false
+		binding.buttonQueueInfo.isVisible = false
 		binding.buttonCancel.isVisible = false
 		binding.buttonResume.isVisible = false
 		binding.buttonSkip.isVisible = false
@@ -327,11 +329,18 @@ fun downloadItemAD(
 		override fun onClick(v: View) {
 			when (v.id) {
 				R.id.button_cancel -> listener.onCancelClick(item)
-				R.id.button_resume -> listener.onResumeClick(item)
+				R.id.button_resume -> if (
+					item.workState == WorkInfo.State.FAILED || item.workState == WorkInfo.State.CANCELLED
+				) {
+					listener.onRetryClick(item)
+				} else {
+					listener.onResumeClick(item)
+				}
 				R.id.button_skip -> listener.onSkipClick(item)
 				R.id.button_skip_all -> listener.onSkipAllClick(item)
 				R.id.button_pause -> listener.onPauseClick(item)
 				R.id.button_expand -> listener.onExpandClick(item)
+				R.id.button_queue_info -> listener.onQueueInfoClick(item)
 				else -> listener.onItemClick(item, v)
 			}
 		}
@@ -350,6 +359,8 @@ fun downloadItemAD(
 	binding.buttonSkip.setOnClickListener(clickListener)
 	binding.buttonSkipAll.setOnClickListener(clickListener)
 	binding.buttonExpand.setOnClickListener(clickListener)
+	binding.buttonQueueInfo.setOnClickListener(clickListener)
+	binding.buttonChaptersRetry.setOnClickListener { listener.onChaptersRetryClick(item) }
 	itemView.setOnClickListener(clickListener)
 	itemView.setOnLongClickListener(clickListener)
 
@@ -380,6 +391,7 @@ fun downloadItemAD(
 		secondarySourceName = null
 		chaptersJob?.cancel()
 		chaptersJob = null
+		binding.layoutChaptersError.isVisible = false
 	}
 
 	bind { payloads ->
@@ -409,9 +421,18 @@ fun downloadItemAD(
 			if (chaptersJob == null || payloads.isEmpty()) {
 				chaptersJob?.cancel()
 				chaptersJob = lifecycleOwner.lifecycleScope.launch(start = CoroutineStart.UNDISPATCHED) {
-					item.chapters.collect { chapters ->
-						chaptersAdapter.emit(chapters)
-						scrollToCurrentChapter()
+					item.chapters.collect { state ->
+						when (state) {
+							DownloadChaptersState.Loading ->
+								binding.layoutChaptersError.isVisible = false
+							DownloadChaptersState.Failed ->
+								binding.layoutChaptersError.isVisible = true
+							is DownloadChaptersState.Loaded -> {
+								binding.layoutChaptersError.isVisible = false
+								chaptersAdapter.emit(state.chapters)
+								scrollToCurrentChapter()
+							}
+						}
 					}
 				}
 			} else if (ListModelDiffCallback.PAYLOAD_CHECKED_CHANGED in payloads) {
@@ -422,6 +443,7 @@ fun downloadItemAD(
 		} else {
 			chaptersJob?.cancel()
 			chaptersJob = null
+			binding.layoutChaptersError.isVisible = false
 		}
 		binding.buttonExpand.isChecked = item.isExpanded
 		binding.buttonExpand.setContentDescriptionAndTooltip(if (item.isExpanded) R.string.collapse else R.string.expand)
@@ -454,6 +476,7 @@ fun downloadItemAD(
 				binding.progressBar.isEnabled = true
 				binding.textViewPercent.isVisible = false
 				binding.textViewDetails.isVisible = false
+				binding.buttonQueueInfo.isVisible = true
 				binding.buttonCancel.isVisible = true
 				binding.buttonResume.isVisible = false
 				binding.buttonSkip.isVisible = false
@@ -509,6 +532,7 @@ fun downloadItemAD(
 				binding.textViewDetails.textAndVisible = detailsParts
 					.takeIf { it.isNotEmpty() }
 					?.joinToString("   •   ")
+				binding.buttonQueueInfo.isVisible = false
 				binding.buttonCancel.isVisible = true
 				binding.buttonResume.isVisible = item.canResume
 				binding.buttonResume.setText(if (item.error == null) R.string.resume else R.string.retry)
@@ -538,6 +562,7 @@ fun downloadItemAD(
 				} else {
 					binding.textViewDetails.isVisible = false
 				}
+				binding.buttonQueueInfo.isVisible = false
 				binding.buttonCancel.isVisible = false
 				binding.buttonResume.isVisible = false
 				binding.buttonSkip.isVisible = false
@@ -565,8 +590,10 @@ fun downloadItemAD(
 					}
 				}
 				binding.textViewDetails.textAndVisible = failureMeta.takeIf { it.isNotEmpty() }
+				binding.buttonQueueInfo.isVisible = false
 				binding.buttonCancel.isVisible = false
-				binding.buttonResume.isVisible = false
+				binding.buttonResume.isVisible = item.canRetry
+				binding.buttonResume.setText(R.string.retry)
 				binding.buttonSkip.isVisible = false
 				binding.buttonSkipAll.isVisible = false
 				binding.buttonPause.isVisible = false
@@ -581,8 +608,10 @@ fun downloadItemAD(
 				// A cancelled job may have published N/N immediately before cancellation/finalization.
 				// Do not present the same completion-looking fraction as a successful download.
 				binding.textViewDetails.isVisible = false
+				binding.buttonQueueInfo.isVisible = false
 				binding.buttonCancel.isVisible = false
-				binding.buttonResume.isVisible = false
+				binding.buttonResume.isVisible = item.canRetry
+				binding.buttonResume.setText(R.string.retry)
 				binding.buttonSkip.isVisible = false
 				binding.buttonSkipAll.isVisible = false
 				binding.buttonPause.isVisible = false

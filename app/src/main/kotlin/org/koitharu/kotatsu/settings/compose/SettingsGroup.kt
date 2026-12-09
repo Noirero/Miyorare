@@ -68,6 +68,7 @@ fun SettingsGroup(
 	title: String? = null,
 	titleIcon: Int? = null,
 	titleColor: Color? = null,
+	titleAction: (@Composable () -> Unit)? = null,
 	// Opt-in connected rows for compact management screens. Default Modern cards are unchanged.
 	connectedModernRows: Boolean = false,
 	headingDecoration: Boolean = false,
@@ -110,6 +111,30 @@ fun SettingsGroup(
 						Spacer(Modifier.width(10.dp))
 						Box(Modifier.width(44.dp).height(1.dp).background(resolvedTitleColor.copy(alpha = 0.40f)))
 					}
+					titleAction?.invoke()
+				}
+			} else if (titleAction != null) {
+				Row(
+					modifier = Modifier.padding(
+						start = 12.dp,
+						end = 4.dp,
+						top = if (modern) MiyorareVisualTokens.SPACING_L_DP.dp else 12.dp,
+						bottom = MiyorareVisualTokens.SPACING_S_DP.dp,
+					),
+					verticalAlignment = Alignment.CenterVertically,
+				) {
+					Text(
+						text = if (modern) title else title.uppercase(),
+						style = MaterialTheme.typography.labelMedium,
+						fontWeight = FontWeight.SemiBold,
+						color = if (modern) {
+							resolvedTitleColor
+						} else {
+							MaterialTheme.colorScheme.primary
+						},
+						modifier = Modifier.weight(1f),
+					)
+					titleAction()
 				}
 			} else {
 				Text(

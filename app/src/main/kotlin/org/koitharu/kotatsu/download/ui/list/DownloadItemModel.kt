@@ -10,7 +10,7 @@ import androidx.work.WorkInfo
 import kotlinx.coroutines.flow.StateFlow
 import org.koitharu.kotatsu.core.util.ext.getThemeColor
 import org.koitharu.kotatsu.download.domain.DownloadPhase
-import org.koitharu.kotatsu.download.ui.list.chapters.DownloadChapter
+import org.koitharu.kotatsu.download.ui.list.chapters.DownloadChaptersState
 import org.koitharu.kotatsu.list.ui.ListModelDiffCallback
 import org.koitharu.kotatsu.list.ui.model.ListModel
 import org.koitharu.kotatsu.parsers.model.Manga
@@ -19,6 +19,9 @@ import java.util.UUID
 import androidx.appcompat.R as appcompatR
 
 enum class DownloadUiAction { PAUSING, RESUMING, CANCELLING }
+
+/** Why a queued (ENQUEUED/BLOCKED) download is still waiting, as far as the work data proves. */
+enum class DownloadQueueReason { NONE, WAITING_FOR_SLOT, WAITING_FOR_WIFI, UNKNOWN }
 
 data class DownloadItemModel(
 	val id: UUID,
@@ -40,17 +43,21 @@ data class DownloadItemModel(
 	val chaptersDownloaded: Int,
 	val downloadSizeBytes: Long,
 	val isExpanded: Boolean,
-	val chapters: StateFlow<List<DownloadChapter>?>,
+	val chapters: StateFlow<DownloadChaptersState>,
 	val uiAction: DownloadUiAction? = null,
 	val workIds: Set<UUID> = setOf(id),
 	val groupCanPause: Boolean? = null,
 	val groupCanResume: Boolean? = null,
+	val groupCanRetry: Boolean? = null,
+	val queueReason: DownloadQueueReason = DownloadQueueReason.NONE,
+	val allowMeteredNetwork: Boolean = true,
 ) : ListModel, Comparable<DownloadItemModel> {
 	val selectionId: Long get() = manga?.id ?: id.mostSignificantBits
 	val percent: Float get() = if (max > 0) progress / max.toFloat() else 0f
 	val hasEta: Boolean get() = uiAction == null && workState == WorkInfo.State.RUNNING && !isPaused && !isFinalizing && phase == DownloadPhase.DOWNLOADING && !isIndeterminate && eta > 0L
 	val canPause: Boolean get() = groupCanPause ?: (uiAction == null && workState == WorkInfo.State.RUNNING && !isPaused && !isFinalizing && error == null)
 	val canResume: Boolean get() = groupCanResume ?: (uiAction == null && workState == WorkInfo.State.RUNNING && isPaused)
+	val canRetry: Boolean get() = groupCanRetry ?: (uiAction == null && manga != null && (workState == WorkInfo.State.FAILED || workState == WorkInfo.State.CANCELLED))
 	val canCancel: Boolean get() = uiAction != DownloadUiAction.CANCELLING && !workState.isFinished
 	fun getEtaString(): CharSequence? = if (hasEta) DateUtils.getRelativeTimeSpanString(eta, System.currentTimeMillis(), DateUtils.SECOND_IN_MILLIS) else null
 	fun getErrorMessage(context: Context): CharSequence? = if (error != null) buildSpannedString { bold { color(context.getThemeColor(appcompatR.attr.colorError, Color.RED)) { append(error) } } } else null
@@ -77,4 +84,5 @@ internal fun DownloadItemModel.withGroupRuntimeState(
 	isStuck = stateMembers.any { it.isStuck },
 	groupCanPause = members.any { it.canPause },
 	groupCanResume = members.any { it.canResume },
+	groupCanRetry = members.any { it.canRetry },
 )

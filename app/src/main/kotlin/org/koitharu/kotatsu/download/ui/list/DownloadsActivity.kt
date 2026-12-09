@@ -42,6 +42,7 @@ import org.koitharu.kotatsu.core.ui.util.ReversibleActionObserver
 import org.koitharu.kotatsu.core.util.ext.observe
 import org.koitharu.kotatsu.core.util.ext.observeEvent
 import org.koitharu.kotatsu.databinding.ActivityDownloadsBinding
+import org.koitharu.kotatsu.download.ui.worker.DownloadPerformanceSettings
 import org.koitharu.kotatsu.download.ui.worker.DownloadWorker
 import org.koitharu.kotatsu.favourites.data.EXTRA_FAVOURITE_SPACE
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
@@ -56,6 +57,7 @@ class DownloadsActivity : BaseActivity<ActivityDownloadsBinding>(), DownloadItem
 
 	@Inject lateinit var coil: ImageLoader
 	@Inject lateinit var scheduler: DownloadWorker.Scheduler
+	@Inject lateinit var performanceSettings: DownloadPerformanceSettings
 	@Inject lateinit var settings: AppSettings
 	@Inject lateinit var visualEffectPreferences: VisualEffectPreferences
 
@@ -182,7 +184,9 @@ class DownloadsActivity : BaseActivity<ActivityDownloadsBinding>(), DownloadItem
 	}
 
 	private fun renderModernDownloadsHeader(models: List<ListModel>) {
-		if (models.any { it is LoadingState }) {
+		if (models.any { it is LoadingState } || models.none { it is DownloadItemModel }) {
+			// Nothing to summarise: the list's own empty state already says there are
+			// no downloads; showing the summary card too would repeat the same sentence.
 			viewBinding.modernDownloadsSummary.isVisible = false
 			return
 		}
@@ -242,6 +246,26 @@ class DownloadsActivity : BaseActivity<ActivityDownloadsBinding>(), DownloadItem
 	override fun onCancelClick(item: DownloadItemModel) = viewModel.cancel(item)
 	override fun onPauseClick(item: DownloadItemModel) = viewModel.pause(item)
 	override fun onResumeClick(item: DownloadItemModel) = viewModel.resume(item)
+	override fun onRetryClick(item: DownloadItemModel) = viewModel.retry(item)
+
+	override fun onChaptersRetryClick(item: DownloadItemModel) = viewModel.retryChapters(item)
+
+	override fun onQueueInfoClick(item: DownloadItemModel) {
+		val builder = MaterialAlertDialogBuilder(this)
+			.setTitle(R.string.download_queue_reason_title)
+			.setPositiveButton(R.string.download_queue_understood, null)
+		when (item.queueReason) {
+			DownloadQueueReason.WAITING_FOR_WIFI -> builder
+				.setMessage(R.string.download_queue_reason_wifi)
+				.setNegativeButton(R.string.download_queue_open_settings) { _, _ ->
+					router.openDownloadsSetting()
+				}
+			DownloadQueueReason.WAITING_FOR_SLOT -> builder
+				.setMessage(getString(R.string.download_queue_reason_slot, performanceSettings.parallelSourceLimit))
+			else -> builder.setMessage(R.string.download_queue_reason_generic)
+		}
+		builder.show()
+	}
 	override fun onSkipClick(item: DownloadItemModel) { item.workIds.forEach(scheduler::skip) }
 	override fun onSkipAllClick(item: DownloadItemModel) { item.workIds.forEach(scheduler::skipAll) }
 	override fun onSelectionChanged(controller: ListSelectionController, count: Int) { viewBinding.recyclerView.invalidateItemDecorations() }

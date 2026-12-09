@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="download_queue_reason_title">Why is this download queued?</string>
+    <string name="download_queue_reason_slot">Your simultaneous download limit is %1$d and all of them are currently running. This download will start by itself as soon as one finishes — there is nothing you need to do.</string>
+    <string name="download_queue_reason_wifi">This download is waiting for Wi-Fi because the \"download over Wi-Fi only\" option is on. Connect to Wi-Fi, or turn that option off to allow mobile data.</string>
+    <string name="download_queue_reason_generic">This download is still queued. It will start by itself when its turn comes.</string>
+    <string name="download_queue_understood">Got it</string>
+    <string name="download_queue_open_settings">Open Settings</string>
+    <string name="download_queue_info_cd">Why is this queued</string>
+    <string name="download_chapters_load_failed">Could not load the chapter list.</string>
+</resources>

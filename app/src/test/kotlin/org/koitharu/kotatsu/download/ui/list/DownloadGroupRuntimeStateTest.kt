@@ -7,6 +7,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.koitharu.kotatsu.download.domain.DownloadPhase
+import org.koitharu.kotatsu.download.ui.list.chapters.DownloadChaptersState
 import java.time.Instant
 import java.util.UUID
 
@@ -97,6 +98,6 @@ class DownloadGroupRuntimeStateTest {
 		phase = DownloadPhase.DOWNLOADING, phaseChapter = 1, requestedChapters = 1, retryAttempt = 0,
 		manga = null, error = null, max = 10, progress = 5, eta = 123L, isStuck = false,
 		timestamp = Instant.EPOCH, chaptersDownloaded = 0, downloadSizeBytes = 0L, isExpanded = false,
-		chapters = MutableStateFlow(null),
+		chapters = MutableStateFlow(DownloadChaptersState.Loading),
 	)
 }
