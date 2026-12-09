@@ -153,10 +153,8 @@ class FavouritesContainerViewModel @Inject constructor(
 			},
 			showAll = showAll,
 			includeDownloaded = DOWNLOADED_FAVOURITES_CATEGORY_ID !in hiddenVirtualCategoryIds,
-			// The Local shelf exists for novels too: local EPUB folders are parsed by the same
-			// filesystem shelf (see LocalFavouritesRepository), so the category is no longer
-			// manga-only.
-			includeLocal = LOCAL_FAVOURITES_CATEGORY_ID !in hiddenVirtualCategoryIds,
+			includeLocal = type != FavouriteContentType.NOVEL &&
+				LOCAL_FAVOURITES_CATEGORY_ID !in hiddenVirtualCategoryIds,
 			includePrivateInProgress = favouriteSpace == FavouriteSpace.PRIVATE &&
 				PRIVATE_IN_PROGRESS_CATEGORY_ID !in hiddenVirtualCategoryIds,
 			includePrivateCompleted = favouriteSpace == FavouriteSpace.PRIVATE &&
