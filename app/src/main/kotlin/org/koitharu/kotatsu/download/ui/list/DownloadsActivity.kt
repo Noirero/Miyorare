@@ -248,6 +248,8 @@ class DownloadsActivity : BaseActivity<ActivityDownloadsBinding>(), DownloadItem
 	override fun onResumeClick(item: DownloadItemModel) = viewModel.resume(item)
 	override fun onRetryClick(item: DownloadItemModel) = viewModel.retry(item)
 
+	override fun onChaptersRetryClick(item: DownloadItemModel) = viewModel.retryChapters(item)
+
 	override fun onQueueInfoClick(item: DownloadItemModel) {
 		val builder = MaterialAlertDialogBuilder(this)
 			.setTitle(R.string.download_queue_reason_title)

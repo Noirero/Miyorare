@@ -14,6 +14,8 @@ interface DownloadItemListener : OnListItemClickListener<DownloadItemModel> {
 
 	fun onQueueInfoClick(item: DownloadItemModel)
 
+	fun onChaptersRetryClick(item: DownloadItemModel)
+
 	fun onSkipClick(item: DownloadItemModel)
 
 	fun onSkipAllClick(item: DownloadItemModel)

@@ -50,6 +50,7 @@ import org.koitharu.kotatsu.local.data.ExhentaiDownloadedCopy
 import org.koitharu.kotatsu.download.ui.worker.EXHENTAI_COMMITTED_PATH
 import java.io.File
 import org.koitharu.kotatsu.download.ui.list.chapters.DownloadChapter
+import org.koitharu.kotatsu.download.ui.list.chapters.DownloadChaptersState
 import org.koitharu.kotatsu.download.ui.worker.DownloadPerformanceSettings
 import org.koitharu.kotatsu.download.ui.worker.DownloadTask
 import org.koitharu.kotatsu.download.ui.worker.DownloadWorker
@@ -115,7 +116,8 @@ class DownloadsViewModel @Inject constructor(
 	private val cacheMutex = Mutex()
 	private val expanded = MutableStateFlow(emptySet<Long>())
 	private val chaptersCache = ArrayMap<Long, ChaptersCacheEntry>()
-	private val emptyChapters = MutableStateFlow<List<DownloadChapter>?>(null)
+	private val emptyChapters = MutableStateFlow<DownloadChaptersState>(DownloadChaptersState.Loading)
+	private val chaptersRetryNonce = MutableStateFlow(0)
 	private val pendingUiActions = MutableStateFlow<Map<UUID, DownloadUiAction>>(emptyMap())
 	private val downloadSizes = DownloadSizeHydration<SizeRequest>(viewModelScope + Dispatchers.IO) { workId, request ->
 		runCatchingCancellable {
@@ -198,7 +200,7 @@ class DownloadsViewModel @Inject constructor(
 	 * One visible row represents one manga from one source. Chapter-specific jobs stay preserved in
 	 * workIds so controls and history remain exact while duplicate cards collapse into one group.
 	 */
-	private val works = combine(rawWorks, expanded) { list, expandedIds ->
+	private val works = combine(rawWorks, expanded, chaptersRetryNonce) { list, expandedIds, _ ->
 		list?.groupForDisplay(expandedIds)
 	}.stateIn(viewModelScope + Dispatchers.Default, SharingStarted.Eagerly, null)
 
@@ -469,6 +471,13 @@ class DownloadsViewModel @Inject constructor(
 		it.selectionId
 	}
 
+	/** Drop the cached chapter flow so the expanded area reloads its metadata from scratch. */
+	fun retryChapters(item: DownloadItemModel) {
+		val mangaId = item.manga?.id ?: return
+		synchronized(chaptersCache) { chaptersCache.remove(mangaId) }
+		chaptersRetryNonce.update { it + 1 }
+	}
+
 	fun expandCollapse(item: DownloadItemModel) {
 		expanded.update {
 			if (item.selectionId in it) {
@@ -635,7 +644,7 @@ class DownloadsViewModel @Inject constructor(
 	private fun groupedChaptersFlow(
 		manga: Manga,
 		workIds: Set<UUID>,
-	): StateFlow<List<DownloadChapter>?> = synchronized(chaptersCache) {
+	): StateFlow<DownloadChaptersState> = synchronized(chaptersCache) {
 		val cached = chaptersCache[manga.id]
 		if (cached != null && cached.workIds == workIds) {
 			cached.flow
@@ -759,7 +768,7 @@ class DownloadsViewModel @Inject constructor(
 	private fun observeChapters(
 		manga: Manga,
 		workIds: Set<UUID>,
-	): StateFlow<List<DownloadChapter>?> = flow {
+	): StateFlow<DownloadChaptersState> = flow {
 		val tasks = workIds.mapNotNull { workScheduler.getTask(it) }
 		val chapterIds: Set<Long>? = when {
 			tasks.isEmpty() || tasks.any { it.chaptersIds == null } -> null
@@ -772,17 +781,19 @@ class DownloadsViewModel @Inject constructor(
 		val roots = tasks.mapNotNull { it.destination }.distinctBy { root ->
 			runCatching { root.canonicalPath }.getOrDefault(root.absolutePath)
 		}
-		// Resolve chapter metadata once for the whole manga/source group.
-		val chapters = resolveDownloadChapterMetadata(
-			manga = manga,
-			requestedIds = chapterIds,
-			findStored = { mangaDataRepository.findMangaById(it, withChapters = true) },
-			loadRemote = ::tryLoad,
-		) ?: return@flow
-		// The existing compatibility matcher needs these chapters before comparing remote ids.
-		val chapterManga = manga.copy(chapters = chapters)
 
-		suspend fun mapChapters(): List<DownloadChapter> {
+		suspend fun loadChapters(): DownloadChaptersState {
+			// Resolve chapter metadata for the whole manga/source group. A null result is a
+			// real load failure (nothing stored and the remote source unreachable): surface it
+			// as an explicit state instead of never emitting and leaving the area blank.
+			val chapters = resolveDownloadChapterMetadata(
+				manga = manga,
+				requestedIds = chapterIds,
+				findStored = { mangaDataRepository.findMangaById(it, withChapters = true) },
+				loadRemote = ::tryLoad,
+			) ?: return DownloadChaptersState.Failed
+			// The existing compatibility matcher needs these chapters before comparing remote ids.
+			val chapterManga = manga.copy(chapters = chapters)
 			val localChapterIds = LinkedHashSet<Long>()
 			if (roots.isEmpty()) {
 				localMangaRepository.findSavedManga(chapterManga)?.manga?.chapters
@@ -794,7 +805,7 @@ class DownloadsViewModel @Inject constructor(
 				}
 			}
 			val size = chapterIds?.size ?: chapters.size
-			return chapters.mapNotNullTo(ArrayList(size)) {
+			val mapped = chapters.mapNotNullTo(ArrayList<DownloadChapter>(size)) {
 				if (chapterIds == null || it.id in chapterIds) {
 					DownloadChapter(
 						number = it.numberString(),
@@ -805,14 +816,15 @@ class DownloadsViewModel @Inject constructor(
 					null
 				}
 			}
+			return DownloadChaptersState.Loaded(mapped)
 		}
 		observeDownloadChapterInvalidations(localStorageChanges, manga.id, roots).collect {
-			emit(mapChapters())
+			emit(loadChapters())
 		}
 	}.stateIn(
 		viewModelScope + Dispatchers.Default,
 		SharingStarted.WhileSubscribed(stopTimeoutMillis = 5_000L),
-		null,
+		DownloadChaptersState.Loading,
 	)
 
 	private suspend fun tryLoad(manga: Manga) = runCatchingCancellable {
@@ -826,7 +838,7 @@ class DownloadsViewModel @Inject constructor(
 
 	private data class ChaptersCacheEntry(
 		val workIds: Set<UUID>,
-		val flow: StateFlow<List<DownloadChapter>?>,
+		val flow: StateFlow<DownloadChaptersState>,
 	)
 
 	private data class DownloadMembershipVisibility(

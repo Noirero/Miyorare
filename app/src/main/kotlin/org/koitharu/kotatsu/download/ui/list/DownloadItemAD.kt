@@ -41,6 +41,7 @@ import org.koitharu.kotatsu.core.util.ext.textAndVisible
 import org.koitharu.kotatsu.databinding.ItemDownloadBinding
 import org.koitharu.kotatsu.download.domain.DownloadPhase
 import org.koitharu.kotatsu.download.ui.list.chapters.DownloadChapter
+import org.koitharu.kotatsu.download.ui.list.chapters.DownloadChaptersState
 import org.koitharu.kotatsu.download.ui.list.chapters.downloadChapterAD
 import org.koitharu.kotatsu.favourites.data.EXTRA_FAVOURITE_SPACE
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
@@ -359,6 +360,7 @@ fun downloadItemAD(
 	binding.buttonSkipAll.setOnClickListener(clickListener)
 	binding.buttonExpand.setOnClickListener(clickListener)
 	binding.buttonQueueInfo.setOnClickListener(clickListener)
+	binding.buttonChaptersRetry.setOnClickListener { currentItem?.let(listener::onChaptersRetryClick) }
 	itemView.setOnClickListener(clickListener)
 	itemView.setOnLongClickListener(clickListener)
 
@@ -389,6 +391,7 @@ fun downloadItemAD(
 		secondarySourceName = null
 		chaptersJob?.cancel()
 		chaptersJob = null
+		binding.layoutChaptersError.isVisible = false
 	}
 
 	bind { payloads ->
@@ -418,9 +421,18 @@ fun downloadItemAD(
 			if (chaptersJob == null || payloads.isEmpty()) {
 				chaptersJob?.cancel()
 				chaptersJob = lifecycleOwner.lifecycleScope.launch(start = CoroutineStart.UNDISPATCHED) {
-					item.chapters.collect { chapters ->
-						chaptersAdapter.emit(chapters)
-						scrollToCurrentChapter()
+					item.chapters.collect { state ->
+						when (state) {
+							DownloadChaptersState.Loading ->
+								binding.layoutChaptersError.isVisible = false
+							DownloadChaptersState.Failed ->
+								binding.layoutChaptersError.isVisible = true
+							is DownloadChaptersState.Loaded -> {
+								binding.layoutChaptersError.isVisible = false
+								chaptersAdapter.emit(state.chapters)
+								scrollToCurrentChapter()
+							}
+						}
 					}
 				}
 			} else if (ListModelDiffCallback.PAYLOAD_CHECKED_CHANGED in payloads) {
@@ -431,6 +443,7 @@ fun downloadItemAD(
 		} else {
 			chaptersJob?.cancel()
 			chaptersJob = null
+			binding.layoutChaptersError.isVisible = false
 		}
 		binding.buttonExpand.isChecked = item.isExpanded
 		binding.buttonExpand.setContentDescriptionAndTooltip(if (item.isExpanded) R.string.collapse else R.string.expand)

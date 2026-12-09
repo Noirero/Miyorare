@@ -97,6 +97,34 @@
 			app:trackColor="?colorSurfaceContainerLowest"
 			tools:progress="25" />
 
+		
+		<LinearLayout
+			android:id="@+id/layout_chapters_error"
+			android:layout_width="0dp"
+			android:layout_height="wrap_content"
+			android:layout_marginStart="14dp"
+			android:layout_marginTop="6dp"
+			android:layout_marginEnd="14dp"
+			android:gravity="center_vertical"
+			android:orientation="horizontal"
+			android:visibility="gone"
+			app:layout_constraintEnd_toEndOf="parent"
+			app:layout_constraintStart_toStartOf="parent"
+			app:layout_constraintTop_toBottomOf="@id/progressBar">
+			<TextView
+				android:layout_width="0dp"
+				android:layout_height="wrap_content"
+				android:layout_weight="1"
+				android:text="@string/download_chapters_load_failed"
+				android:textAppearance="?attr/textAppearanceBodySmall" />
+			<TextView
+				android:id="@+id/button_chapters_retry"
+				style="@style/Widget.Miyori.TextButton"
+				android:layout_width="wrap_content"
+				android:layout_height="wrap_content"
+				android:text="@string/retry" />
+		</LinearLayout>
+
 		<org.koitharu.kotatsu.core.ui.widgets.NestedRecyclerView
 			android:id="@+id/recyclerView_chapters"
 			android:layout_width="0dp"
@@ -118,7 +146,7 @@
 			app:layoutManager="androidx.recyclerview.widget.LinearLayoutManager"
 			app:layout_constraintEnd_toEndOf="parent"
 			app:layout_constraintStart_toStartOf="parent"
-			app:layout_constraintTop_toBottomOf="@id/progressBar"
+			app:layout_constraintTop_toBottomOf="@id/layout_chapters_error"
 			app:maxHeight="240dp"
 			tools:listitem="@layout/item_chapter_download"
 			tools:visibility="visible" />

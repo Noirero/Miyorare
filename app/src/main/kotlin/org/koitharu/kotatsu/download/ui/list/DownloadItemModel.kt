@@ -10,7 +10,7 @@ import androidx.work.WorkInfo
 import kotlinx.coroutines.flow.StateFlow
 import org.koitharu.kotatsu.core.util.ext.getThemeColor
 import org.koitharu.kotatsu.download.domain.DownloadPhase
-import org.koitharu.kotatsu.download.ui.list.chapters.DownloadChapter
+import org.koitharu.kotatsu.download.ui.list.chapters.DownloadChaptersState
 import org.koitharu.kotatsu.list.ui.ListModelDiffCallback
 import org.koitharu.kotatsu.list.ui.model.ListModel
 import org.koitharu.kotatsu.parsers.model.Manga
@@ -43,7 +43,7 @@ data class DownloadItemModel(
 	val chaptersDownloaded: Int,
 	val downloadSizeBytes: Long,
 	val isExpanded: Boolean,
-	val chapters: StateFlow<List<DownloadChapter>?>,
+	val chapters: StateFlow<DownloadChaptersState>,
 	val uiAction: DownloadUiAction? = null,
 	val workIds: Set<UUID> = setOf(id),
 	val groupCanPause: Boolean? = null,
