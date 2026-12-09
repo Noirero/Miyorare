@@ -169,6 +169,34 @@ class SearchViewModel @Inject constructor(
 		if (current.policy != policy || policy.mutations != 0) emptyList()
 		else current.groups.mapNotNull { it.visible(revision) }
 
+	private data class LocalRowBridge(
+		val epoch: Long,
+		val generation: Long,
+		val group: SearchResultsListModel,
+	)
+
+	@Volatile private var currentLocalRowBridge: LocalRowBridge? = null
+	@Volatile private var previousLocalRowBridge: LocalRowBridge? = null
+
+	// Rendering is the only place that knows which Local group the user is
+	// actually looking at, and under which private-visibility generation it was
+	// projected. Remember the latest rendered Local group and the one it
+	// replaced, so a tap on a just-superseded row can be recognised by instance
+	// instead of guessing from stable ids.
+	private fun recordLocalRowBridge(epoch: Long, generation: Long, group: SearchResultsListModel?) {
+		val current = currentLocalRowBridge
+		if (group == null) {
+			if (current != null && current.epoch == epoch) {
+				previousLocalRowBridge = current
+				currentLocalRowBridge = null
+			}
+			return
+		}
+		if (current?.group === group) return
+		if (current != null && current.epoch == epoch) previousLocalRowBridge = current
+		currentLocalRowBridge = LocalRowBridge(epoch, generation, group)
+	}
+
 	private fun publish(epoch: Long, block: () -> Unit) {
 		executionOwner.publish(epoch, block)
 	}
@@ -261,6 +289,7 @@ class SearchViewModel @Inject constructor(
 		isolation: PrivateFavouritesIsolation.SearchRevision, policy: SearchCachePolicy,
 	): RenderSnapshot {
 		val groups = visibleGroups(current, isolation, policy)
+		recordLocalRowBridge(current.epoch, isolation.generation, groups.firstOrNull { it.source == LocalMangaSource })
 		val loading = current.loading || current.progress.completed < current.progress.total
 		val visibleGroups = groups
 			.filter { group -> !hasResultsOnly || group.list.isNotEmpty() || group.isLoading || group.error != null }
@@ -364,6 +393,17 @@ class SearchViewModel @Inject constructor(
 		withContext(Dispatchers.IO) {
 			if (items.isEmpty() || !isRenderEpochCurrent(frame.value.epoch)) return@withContext emptyList()
 			val snapshot = visibleGroups()
+			// A superseded Local row may be re-resolved only when it was rendered
+			// in the Local group this search rendered immediately before the
+			// current one, under the same private-visibility generation. A
+			// republication caused by a visibility change therefore never
+			// resurrects rows captured under the old visibility, while a
+			// republication at unchanged visibility (a finished download
+			// reloading the Local group) still revives the tap.
+			val bridgeRows = previousLocalRowBridge?.takeIf {
+				it.epoch == frame.value.epoch &&
+					it.generation == PrivateFavouritesIsolation.searchRevision.value.generation
+			}?.group?.list
 			val accepted = ArrayList<Pair<SearchResultsListModel, MangaListModel>>()
 			for (group in snapshot) {
 				// A bound row can be superseded by an equivalent row when its group is
@@ -372,9 +412,10 @@ class SearchViewModel @Inject constructor(
 				// the per-group validation below still decides. Local rows keep exact
 				// instance semantics because stable identity cannot distinguish
 				// physical copies — with one narrow exception: a Local row's URL is
-				// its physical file path, so a superseded Local row may be re-resolved
-				// when exactly one current row carries the same id and path. The
-				// target revalidation below still decides.
+				// its physical file path, so a superseded Local row that was part
+				// of the immediately previous rendered Local group (see bridgeRows)
+				// may be re-resolved when exactly one current row carries the same
+				// id and path. The target revalidation below still decides.
 				val localUniqueKeys = if (group.source == LocalMangaSource) {
 					group.list.groupingBy { it.manga.id to it.manga.url }.eachCount()
 						.filterValues { it == 1 }.keys
@@ -384,7 +425,8 @@ class SearchViewModel @Inject constructor(
 				val requested = group.list.filter { row ->
 					items.any { tapped ->
 						tapped === row || if (group.source == LocalMangaSource) {
-							tapped.manga.id == row.manga.id && tapped.manga.url == row.manga.url &&
+							bridgeRows != null && bridgeRows.any { it === tapped } &&
+								tapped.manga.id == row.manga.id && tapped.manga.url == row.manga.url &&
 								(row.manga.id to row.manga.url) in localUniqueKeys
 						} else {
 							tapped.manga.matchesActionIdentity(row.manga)
