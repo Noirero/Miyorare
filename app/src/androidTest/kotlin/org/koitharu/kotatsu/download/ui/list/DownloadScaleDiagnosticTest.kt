@@ -38,6 +38,7 @@ import org.koitharu.kotatsu.core.parser.MangaDataRepository
 import org.koitharu.kotatsu.core.parser.MangaRepository
 import org.koitharu.kotatsu.core.prefs.DownloadFormat
 import org.koitharu.kotatsu.download.domain.DownloadState
+import org.koitharu.kotatsu.download.ui.worker.DownloadPerformanceSettings
 import org.koitharu.kotatsu.download.ui.worker.DownloadTask
 import org.koitharu.kotatsu.download.ui.worker.DownloadWorker
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
@@ -71,6 +72,7 @@ class DownloadScaleDiagnosticTest {
 	@Inject lateinit var deleteLocal: DeleteLocalMangaUseCase
 	@Inject lateinit var favourites: FavouritesRepository
 	@Inject lateinit var sizeResolver: DownloadSizeResolver
+	@Inject lateinit var performanceSettings: DownloadPerformanceSettings
 	@Inject @LocalStorageChanges lateinit var changes: MutableSharedFlow<LocalManga?>
 
 	@Test fun oneGroup() = measure(1)
@@ -137,7 +139,7 @@ class DownloadScaleDiagnosticTest {
 			repeat(4) { sample ->
 				val vmStarted = SystemClock.elapsedRealtimeNanos()
 				val vm = DownloadsViewModel(SavedStateHandle(), scheduler, data, repositories,
-					changes, local, deleteLocal, favourites, sizeResolver)
+					changes, local, deleteLocal, favourites, sizeResolver, performanceSettings)
 				try {
 					withTimeout(60_000) {
 						val first = vm.items.first { rows ->

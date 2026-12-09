@@ -48,6 +48,7 @@ import org.koitharu.kotatsu.download.ui.list.observeDownloadChapterInvalidations
 import org.koitharu.kotatsu.download.ui.list.DownloadItemModel
 import org.koitharu.kotatsu.download.ui.list.DownloadRemovalFeedback
 import org.koitharu.kotatsu.download.ui.list.DownloadsViewModel
+import org.koitharu.kotatsu.download.ui.worker.DownloadPerformanceSettings
 import org.koitharu.kotatsu.download.ui.worker.DownloadTask
 import org.koitharu.kotatsu.download.ui.worker.DownloadWorker
 import org.koitharu.kotatsu.download.ui.worker.EXHENTAI_COMMITTED_PATH
@@ -91,6 +92,7 @@ class DownloadMaintenanceRegressionTest {
 	@Inject lateinit var schedulerProvider: Provider<DownloadWorker.Scheduler>
 	@Inject lateinit var mangaRepositories: MangaRepository.Factory
 	@Inject lateinit var sizeResolver: DownloadSizeResolver
+	@Inject lateinit var performanceSettings: DownloadPerformanceSettings
 	@Inject lateinit var maintenance: DownloadMaintenanceUseCase
 	@Inject lateinit var exhentaiPresenceDiscovery: ExhentaiPresenceDiscovery
 	@Inject lateinit var destinationStore: DownloadDestinationStore
@@ -166,7 +168,7 @@ class DownloadMaintenanceRegressionTest {
 		val wm = WorkManager.getInstance(context)
 		val owner = db.getFavouriteDownloadIndexDao()
 		val vm = DownloadsViewModel(SavedStateHandle(), scheduler, data, mangaRepositories,
-			events, local, deleteLocal, favourites, sizeResolver)
+			events, local, deleteLocal, favourites, sizeResolver, performanceSettings)
 		val fixtures = (812401L..812403L).associate { gid ->
 			val manga = galleryFixture(gid)
 			val destination = folder("removal-$gid")
@@ -268,7 +270,7 @@ class DownloadMaintenanceRegressionTest {
 		val ids = setOf(normal.id, privateCopy.id, active.id) + duplicateIds
 		val owner = db.getFavouriteDownloadIndexDao()
 		val vm = DownloadsViewModel(SavedStateHandle(), scheduler, data, mangaRepositories,
-			events, local, deleteLocal, favourites, sizeResolver)
+			events, local, deleteLocal, favourites, sizeResolver, performanceSettings)
 		try {
 			val selected = writeGalleryFixture(manga, false, byteArrayOf(11, 12),
 				receipt = ExhentaiChapterOwnership.Receipt(FavouriteSpace.NORMAL, normal.id))
