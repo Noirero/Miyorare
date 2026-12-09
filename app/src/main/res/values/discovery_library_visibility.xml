@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <plurals name="discovery_library_hidden">
+        <item quantity="one">%d library result hidden</item>
+        <item quantity="other">%d library results hidden</item>
+    </plurals>
+    <string name="discovery_hide_library_on">Hide library on</string>
+    <string name="discovery_hide_library_turn_off">Turn off</string>
+    <string name="discovery_load_more">Load more</string>
+</resources>

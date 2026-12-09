@@ -28,6 +28,13 @@
 		tools:visible="true" />
 
 	<item
+		android:id="@+id/action_catalog_hide_library"
+		android:orderInCategory="42"
+		android:checkable="true"
+		android:title="@string/search_filter_hide_library"
+		app:showAsAction="never" />
+
+	<item
 		android:id="@+id/action_source_settings"
 		android:icon="@drawable/ic_settings"
 		android:orderInCategory="50"

@@ -1,18 +1,33 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Explore "Suggestions" block: a Material 3 multi-browse carousel of cover posters
-     (CarouselLayoutManager + MultiBrowseCarouselStrategy are set in code). -->
-<org.koitharu.kotatsu.core.ui.widgets.CarouselRecyclerView
-	xmlns:android="http://schemas.android.com/apk/res/android"
-	xmlns:tools="http://schemas.android.com/tools"
-	android:id="@+id/recyclerView"
-	android:layout_width="match_parent"
-	android:layout_height="184dp"
-	android:layout_marginStart="@dimen/list_spacing_normal_negative"
-	android:layout_marginEnd="@dimen/list_spacing_normal_negative"
-	android:layout_marginBottom="@dimen/margin_small"
-	android:clipChildren="false"
-	android:clipToPadding="false"
-	android:nestedScrollingEnabled="false"
-	android:orientation="horizontal"
-	android:paddingHorizontal="20dp"
-	tools:listitem="@layout/item_manga_carousel" />
+<!-- Explore Suggestions carousel; the existing eye controls both covers and filtered-empty state. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:layout_marginStart="@dimen/list_spacing_normal_negative"
+    android:layout_marginEnd="@dimen/list_spacing_normal_negative"
+    android:layout_marginBottom="@dimen/margin_small"
+    android:clipChildren="false"
+    android:clipToPadding="false"
+    android:orientation="vertical">
+
+    <org.koitharu.kotatsu.core.ui.widgets.CarouselRecyclerView
+        android:id="@+id/recyclerView"
+        android:layout_width="match_parent"
+        android:layout_height="184dp"
+        android:clipChildren="false"
+        android:clipToPadding="false"
+        android:nestedScrollingEnabled="false"
+        android:orientation="horizontal"
+        android:paddingHorizontal="20dp"
+        tools:listitem="@layout/item_manga_carousel" />
+
+    <TextView
+        android:id="@+id/textViewHidden"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:paddingHorizontal="20dp"
+        android:paddingVertical="12dp"
+        android:textAppearance="?textAppearanceBodyMedium"
+        android:visibility="gone" />
+</LinearLayout>

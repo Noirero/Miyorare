@@ -1,6 +1,12 @@
 package org.koitharu.kotatsu.suggestions.ui
 
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.map
+import org.koitharu.kotatsu.list.domain.ListFilterOption
+import org.koitharu.kotatsu.list.ui.model.DiscoveryVisibilityList
+import org.koitharu.kotatsu.list.ui.model.ListHeader
+import org.koitharu.kotatsu.list.ui.model.ListModel
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.SharingStarted
@@ -31,7 +37,7 @@ import kotlinx.coroutines.flow.SharedFlow
 @HiltViewModel
 class SuggestionsViewModel @Inject constructor(
 	repository: SuggestionRepository,
-	settings: AppSettings,
+	private val settings: AppSettings,
 	private val mangaListMapper: MangaListMapper,
 	private val quickFilter: SuggestionsListQuickFilter,
 	private val suggestionsScheduler: SuggestionsWorker.Scheduler,
@@ -42,40 +48,47 @@ class SuggestionsViewModel @Inject constructor(
 	override val listMode = settings.observeAsFlow(AppSettings.KEY_LIST_MODE_SUGGESTIONS) { suggestionsListMode }
 		.stateIn(viewModelScope + Dispatchers.Default, SharingStarted.Eagerly, settings.suggestionsListMode)
 
-	override val content = combine(
-		quickFilter.appliedOptions.combineWithSettings().flatMapLatest { repository.observeAll(0, it) },
+	override val content: StateFlow<List<ListModel>> = combine(
+		combine(
+			quickFilter.appliedOptions,
+			settings.observeAsFlow(AppSettings.KEY_DISABLE_NSFW) { isNsfwContentDisabled },
+		) { filters, skipNsfw -> filters to skipNsfw }
+			.flatMapLatest { (selected, skipNsfw) ->
+				val effective = if (skipNsfw) selected + ListFilterOption.SFW else selected
+				repository.observeDiscovery(effective).map { Triple(selected, skipNsfw, it) }
+			},
+		settings.observeAsFlow(AppSettings.KEY_SUGGESTIONS_HIDE_LIBRARY) { isSuggestionsHideLibrary },
 		observeListModeWithTriggers(),
-	) { list, mode ->
-		// Read here rather than combined in: the query above already re-runs on every filter change, and
-		// a second input would render the chips one frame ahead of their results.
-		val filters = quickFilter.appliedOptions.value
-		when {
-			list.isEmpty() -> if (filters.isEmpty()) {
-				listOf(
-					EmptyState(
-						icon = R.drawable.ic_empty_common,
-						textPrimary = R.string.nothing_found,
-						textSecondary = R.string.text_suggestion_holder,
-						actionStringRes = 0,
-					),
-				)
-			} else {
-				listOfNotNull(
-					quickFilter.filterItem(filters),
-					EmptyState(
-						icon = R.drawable.ic_empty_common,
-						textPrimary = R.string.nothing_found,
-						textSecondary = R.string.text_empty_holder_secondary_filtered,
-						actionStringRes = 0,
-					),
-				)
-			}
-
-			else -> buildList(list.size + 1) {
-				quickFilter.filterItem(filters)?.let(::add)
-				mangaListMapper.toListModelList(this, list, mode)
-			}
+	) { (filters, skipNsfw, candidates), hideLibrary, mode ->
+		if (candidates == null || !candidates.isCurrent) return@combine listOf(LoadingState)
+		val libraryIds = candidates.rows.filter { it.inNormalLibrary }.mapTo(HashSet()) { it.manga.id }
+		// Resolve eligibility/metadata before counting hidden rows. Never disclose Private-only rows.
+		val eligible = mangaListMapper.toNormalDiscoveryModels(candidates.rows.map { it.manga }, mode)
+		val visible = if (hideLibrary) eligible.filterNot { it.id in libraryIds } else eligible
+		val hidden = eligible.size - visible.size
+		val items = buildList<ListModel> {
+			quickFilter.filterItem(filters, hideLibrary)?.let(::add)
+			if (hidden > 0) add(ListHeader(
+				textRes = R.plurals.discovery_library_hidden,
+				quantity = hidden,
+				buttonTextRes = R.string.show,
+				payload = SHOW_LIBRARY,
+				itemKey = SHOW_LIBRARY,
+			))
+			if (visible.isEmpty() && hidden == 0) add(EmptyState(
+				icon = R.drawable.ic_empty_common,
+				textPrimary = R.string.nothing_found,
+				textSecondary = if (filters.isEmpty()) R.string.text_suggestion_holder else R.string.text_empty_holder_secondary_filtered,
+				actionStringRes = 0,
+			))
+			addAll(visible)
 		}
+		val snapshot = DiscoveryVisibilityList(candidates.revision, items) {
+			filters == quickFilter.appliedOptions.value &&
+				skipNsfw == settings.isNsfwContentDisabled &&
+				hideLibrary == settings.isSuggestionsHideLibrary
+		}
+		if (snapshot.isCurrent) snapshot else listOf(LoadingState)
 	}.onStart {
 		loadingCounter.increment()
 	}.onFirst {
@@ -87,6 +100,14 @@ class SuggestionsViewModel @Inject constructor(
 	override fun onRefresh() = Unit
 
 	override fun onRetry() = Unit
+
+	fun showLibrary() {
+		settings.isSuggestionsHideLibrary = false
+	}
+
+	internal companion object {
+		const val SHOW_LIBRARY = "suggestions_show_library"
+	}
 
 	fun updateSuggestions() {
 		launchJob(Dispatchers.Default) {

@@ -21,6 +21,7 @@ import com.google.android.material.carousel.MultiBrowseCarouselStrategy
 import com.google.android.material.color.MaterialColors
 import com.hannesdorfmann.adapterdelegates4.dsl.adapterDelegateViewBinding
 import org.koitharu.kotatsu.R
+import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.model.getTitle
 import org.koitharu.kotatsu.core.model.isExternalSource
 import org.koitharu.kotatsu.core.model.isNovelSource
@@ -257,7 +258,9 @@ fun exploreRecommendationItemAD(
 ) {
 
 	val preferences = PreferenceManager.getDefaultSharedPreferences(context.applicationContext)
-	val expandedHeight = binding.root.layoutParams.height
+	(context.explicitPrivateViewPaletteFromPreferences() ?: context.miyorareViewPaletteFromPreferences())?.let {
+		binding.textViewHidden.setTextColor(it.onSurfaceVariant)
+	}
 	val adapter = BaseListAdapter<MangaCompactListModel>()
 		.addDelegate(ListItemType.MANGA_CAROUSEL, recommendationCarouselItemAD(itemClickListener))
 	with(binding.recyclerView) {
@@ -270,11 +273,17 @@ fun exploreRecommendationItemAD(
 
 	bind {
 		val isSuggestionsVisible = preferences.getBoolean(PREF_EXPLORE_SUGGESTIONS_VISIBLE, true)
-		binding.root.updateLayoutParams<ViewGroup.LayoutParams> {
-			height = if (isSuggestionsVisible) expandedHeight else 0
-		}
-		binding.root.isVisible = isSuggestionsVisible
-		adapter.items = if (isSuggestionsVisible) item.manga else emptyList()
+		val show = isSuggestionsVisible && item.isCurrent &&
+			preferences.getBoolean(AppSettings.KEY_SUGGESTIONS, false) &&
+			preferences.getBoolean(AppSettings.KEY_SUGGESTIONS_HIDE_LIBRARY, true) == item.hideLibrary &&
+			preferences.getBoolean(AppSettings.KEY_DISABLE_NSFW, false) == item.nsfwDisabled
+		binding.root.isVisible = show
+		binding.recyclerView.isVisible = show && item.manga.isNotEmpty()
+		binding.textViewHidden.isVisible = show && item.manga.isEmpty() && item.hiddenCount > 0
+		binding.textViewHidden.text = context.resources.getQuantityString(
+			R.plurals.discovery_library_hidden, item.hiddenCount, item.hiddenCount,
+		)
+		adapter.items = if (show) item.manga else emptyList()
 	}
 }
 

@@ -92,6 +92,13 @@ class MangaListMapper @Inject constructor(
 	internal suspend fun toNormalSearchGridModels(
 		manga: Collection<Manga>,
 		@Flags flags: Int = DEFAULTS,
+	): List<MangaListModel> = toNormalDiscoveryModels(manga, ListMode.GRID, flags)
+
+	/** Same Normal-safe metadata authority, without changing the caller's display mode. */
+	internal suspend fun toNormalDiscoveryModels(
+		manga: Collection<Manga>,
+		mode: ListMode,
+		@Flags flags: Int = DEFAULTS,
 	): List<MangaListModel> {
 		if (manga.isEmpty()) return emptyList()
 		val options = getOptions(flags)
@@ -111,20 +118,26 @@ class MangaListMapper @Inject constructor(
 		// including shared membership. Overrides and physical downloads have distinct authority.
 		val protectedReading = privateIds + privateHistory
 		val overrides = dataRepository.getOverrides()
-		val unread = getUnreadSnapshot(manga.filterNot { it.id in protectedReading }, ListMode.GRID, options, flags)
+		val unread = getUnreadSnapshot(manga.filterNot { it.id in protectedReading }, mode, options, flags)
 		return manga.map { item ->
 			val protected = item.id in protectedReading
 			val safeOptions = (options and SAVED.inv()).let {
 				if (protected) it and PROGRESS.inv() and COUNTER.inv() else it
 			}
-			toGridModel(
+			val row = toListModelImpl(
 				manga = item,
+				mode = mode,
 				options = safeOptions,
 				override = overrides[item.id].takeUnless { item.id in privateOnly },
-				isTitleHidden = false,
 				unreadCount = if (protected) null else unread?.getUnreadCountOrNull(item.id),
 				chapterReadingProgress = if (protected) null else unread?.getProgress(item.id, settings.progressIndicatorMode),
-			).copy(isSaved = item.id in savedIds)
+			)
+			when (row) {
+				is MangaGridModel -> row.copy(isSaved = item.id in savedIds)
+				is MangaDetailedListModel -> row.copy(isSaved = item.id in savedIds)
+				is MangaCompactListModel -> row
+				else -> row
+			}
 		}.filter { row ->
 			!settings.isNsfwContentDisabled || (!row.manga.isNsfw() && !row.toMangaWithOverride().isNsfw())
 		}

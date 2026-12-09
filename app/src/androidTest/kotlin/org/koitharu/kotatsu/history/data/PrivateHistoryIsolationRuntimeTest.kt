@@ -88,6 +88,33 @@ class PrivateHistoryIsolationRuntimeTest {
 	}
 
 	@Test
+	fun suggestionProjectionCountsNormalOnceAndDoesNotExposePrivateOnly() = runBlocking {
+		val manga = SampleData.manga
+		val normal = favouritesRepository.createCategory("Suggestions normal", ListSortOrder.NEWEST,
+			isTrackerEnabled = false, isNewChaptersDownloadEnabled = false, isVisibleOnShelf = true,
+			space = FavouriteSpace.NORMAL)
+		val second = favouritesRepository.createCategory("Suggestions second", ListSortOrder.NEWEST,
+			isTrackerEnabled = false, isNewChaptersDownloadEnabled = false, isVisibleOnShelf = true,
+			space = FavouriteSpace.NORMAL)
+		val privateCategory = favouritesRepository.createCategory("Suggestions private", ListSortOrder.NEWEST,
+			isTrackerEnabled = false, isNewChaptersDownloadEnabled = false, isVisibleOnShelf = true,
+			space = FavouriteSpace.PRIVATE)
+		favouritesRepository.updateCategoryMemberships(listOf(manga), mapOf(normal.id to true, second.id to true), FavouriteSpace.NORMAL)
+		favouritesRepository.updateCategoryMemberships(listOf(manga), mapOf(privateCategory.id to true), FavouriteSpace.PRIVATE)
+		val dao = database.getSuggestionDao()
+		dao.upsert(org.koitharu.kotatsu.suggestions.data.SuggestionEntity(manga.id, 1f))
+		val initial = dao.observeDiscovery(emptySet()).first()
+		assertEquals(1, initial.size)
+		assertTrue(initial.single().inNormalLibrary)
+		favouritesRepository.updateCategoryMemberships(listOf(manga), mapOf(normal.id to false), FavouriteSpace.NORMAL)
+		assertTrue(dao.observeDiscovery(emptySet()).first().single().inNormalLibrary)
+		favouritesRepository.updateCategoryMemberships(listOf(manga), mapOf(second.id to false), FavouriteSpace.NORMAL)
+		assertTrue(dao.observeDiscovery(emptySet()).first().isEmpty())
+		favouritesRepository.updateCategoryMemberships(listOf(manga), mapOf(privateCategory.id to false), FavouriteSpace.PRIVATE)
+		assertFalse(dao.observeDiscovery(emptySet()).first().single().inNormalLibrary)
+	}
+
+	@Test
 	fun migration50To51DefaultsExistingHistoryToNormalSpace() {
 		val context = InstrumentationRegistry.getInstrumentation().targetContext
 		val name = "private-history-space-migration"

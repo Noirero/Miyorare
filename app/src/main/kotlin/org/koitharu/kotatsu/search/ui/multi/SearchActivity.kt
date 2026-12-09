@@ -7,6 +7,7 @@ import android.view.Menu
 import android.view.MenuInflater
 import android.view.MenuItem
 import android.view.View
+import android.view.ViewTreeObserver
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.widget.FrameLayout
@@ -77,6 +78,7 @@ class SearchActivity :
 	private var actionJob: Job? = null
 	private var submittedRenderEpoch: Long? = null
 	private var submittedSnapshot: SearchViewModel.RenderSnapshot? = null
+	private var visibilityPreDraw: ViewTreeObserver.OnPreDrawListener? = null
 	internal var isReplacingSearch = false
 		private set
 	// SelectionController deliberately tracks logical IDs. Search must retain the exact selected
@@ -103,10 +105,9 @@ class SearchActivity :
 				viewModel.dispatchCurrentGroup(current) {
 					if (current.source == LocalMangaSource) {
 						current.listFilter?.let { router.openLocalSearchResults(viewModel.query, viewModel.kind, viewModel.isNovelScope, it, current.sortOrder) }
-					} else if (current.listFilter == null) {
-						router.openSearch(current.source, viewModel.query)
 					} else {
-						router.openList(current.source, current.listFilter, current.sortOrder)
+						router.openRemoteSearchResults(current.source, viewModel.query, current.listFilter,
+							current.sortOrder, viewModel.hideLibrary.value)
 					}
 				}
 			}
@@ -157,6 +158,16 @@ class SearchActivity :
 		}
 		viewModel.hideLibrary.observe(this) { viewBinding.chipHideLibrary.isChecked = it }
 		viewModel.hasActiveFilters.observe(this, ::onActiveFiltersChanged)
+		visibilityPreDraw = ViewTreeObserver.OnPreDrawListener {
+			val old = submittedSnapshot
+			if (old == null || viewModel.isVisibilitySnapshotCurrent(old)) true else {
+				val now = viewModel.currentRenderSnapshot()
+				if (!viewModel.isRenderEpochCurrent(now.epoch)) true else {
+					render(now)
+					false
+				}
+			}
+		}.also(viewBinding.recyclerView.viewTreeObserver::addOnPreDrawListener)
 		viewModel.renderSnapshots.observe(this, ::render)
 		viewModel.onError.observeEvent(this, SnackbarErrorObserver(viewBinding.recyclerView, null))
 	}
@@ -167,8 +178,10 @@ class SearchActivity :
 		val adapter = viewBinding.recyclerView.adapter as SearchAdapter
 		val previous = submittedSnapshot
 		if (submittedRenderEpoch != snapshot.epoch ||
-			(previous != null && (previous.policy != snapshot.policy || previous.isolation != snapshot.isolation) &&
-				adapter.items != snapshot.items)) {
+			(previous != null && (!viewModel.isVisibilitySnapshotCurrent(previous) ||
+				previous.hideLibrary != snapshot.hideLibrary ||
+				(previous.hideLibrary && previous.membership != snapshot.membership)) &&
+				(previous.items != snapshot.items || adapter.items != snapshot.items))) {
 			// Replace invalidated rows in the same main-thread update; never hide the screen.
 			selectionController.clear()
 			adapter.clearForRenderEpoch()
@@ -441,6 +454,14 @@ class SearchActivity :
 		render(viewModel.currentRenderSnapshot())
 	}
 
+	override fun onDestroy() {
+		visibilityPreDraw?.let { listener ->
+			viewBinding.recyclerView.viewTreeObserver.takeIf { it.isAlive }?.removeOnPreDrawListener(listener)
+		}
+		visibilityPreDraw = null
+		super.onDestroy()
+	}
+
 	override fun onPause() {
 		actionJob?.cancel()
 		contextActionTarget = null
@@ -458,7 +479,12 @@ class SearchActivity :
 	override fun onFilterOptionClick(option: ListFilterOption) = Unit
 	override fun onFilterClick(view: View?) = Unit
 	override fun onEmptyActionClick() = Unit
-	override fun onListHeaderClick(item: ListHeader, view: View) = Unit
+	override fun onListHeaderClick(item: ListHeader, view: View) {
+		if (item.payload != SearchViewModel.SHOW_LIBRARY || !canDispatchAction()) return
+		val snapshot = submittedSnapshot ?: return
+		if (snapshot.hideLibrary && viewModel.isVisibilitySnapshotCurrent(snapshot) &&
+			snapshot.items.any { it == item }) viewModel.setHideLibrary(false)
+	}
 	override fun onFooterButtonClick() {
 		if (canDispatchAction()) viewModel.loadMoreLocal()
 	}

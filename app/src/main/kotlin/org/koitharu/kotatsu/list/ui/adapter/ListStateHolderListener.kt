@@ -1,5 +1,7 @@
 package org.koitharu.kotatsu.list.ui.adapter
 
+import org.koitharu.kotatsu.list.ui.model.ButtonFooter
+
 interface ListStateHolderListener {
 
 	fun onRetryClick(error: Throwable)
@@ -9,4 +11,6 @@ interface ListStateHolderListener {
 	fun onEmptyActionClick()
 
 	fun onFooterButtonClick() = Unit
+
+	fun onFooterButtonClick(item: ButtonFooter) = onFooterButtonClick()
 }

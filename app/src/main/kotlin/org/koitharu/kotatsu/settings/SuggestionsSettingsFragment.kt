@@ -115,6 +115,7 @@ private fun SuggestionsScreen(
 	var enabled by rememberBooleanPref(AppSettings.KEY_SUGGESTIONS, false)
 	var wifiOnly by rememberBooleanPref(AppSettings.KEY_SUGGESTIONS_WIFI_ONLY, false)
 	var notifications by rememberBooleanPref(AppSettings.KEY_SUGGESTIONS_NOTIFICATIONS, false)
+	var hideLibrary by rememberBooleanPref(AppSettings.KEY_SUGGESTIONS_HIDE_LIBRARY, true)
 	var excludeTags by rememberStringPref(AppSettings.KEY_SUGGESTIONS_EXCLUDE_TAGS, "")
 	var excludeNsfw by rememberBooleanPref(AppSettings.KEY_SUGGESTIONS_EXCLUDE_NSFW, false)
 	var excludeNovels by rememberBooleanPref(AppSettings.KEY_SUGGESTIONS_EXCLUDE_NOVELS, true)
@@ -153,6 +154,15 @@ private fun SuggestionsScreen(
 						icon = R.drawable.ic_notification,
 						shape = pos.shape,
 						enabled = enabled,
+					)
+				}
+				item { pos ->
+					SwitchSettingsItem(
+						title = stringResource(R.string.search_filter_hide_library),
+						checked = hideLibrary,
+						onCheckedChange = { hideLibrary = it },
+						icon = R.drawable.ic_heart_off,
+						shape = pos.shape,
 					)
 				}
 				item { pos ->
