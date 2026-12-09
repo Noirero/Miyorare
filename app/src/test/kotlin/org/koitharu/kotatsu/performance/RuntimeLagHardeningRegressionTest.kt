@@ -735,9 +735,9 @@ class RuntimeLagHardeningRegressionTest {
 		val layout = source("res/layout/activity_downloads.xml")
 
 		val expandedGate = item.indexOf("if(item.isExpanded){")
-		val chapterCollect = item.indexOf("item.chapters.collect{chapters->")
+		val chapterCollect = item.indexOf("item.chapters.collect{state->")
 		assertTrue(expandedGate >= 0 && chapterCollect > expandedGate)
-		assertTrue(item.contains("else{chaptersJob?.cancel()chaptersJob=null}"))
+		assertTrue(item.contains("else{chaptersJob?.cancel()chaptersJob=nullbinding.layoutChaptersError.isVisible=false}"))
 		assertTrue(item.contains("binding.buttonExpand.isGone=false"))
 		assertFalse(item.contains("binding.buttonExpand.isGone=chapters.isNullOrEmpty()"))
 
