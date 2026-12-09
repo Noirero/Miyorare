@@ -7,6 +7,8 @@ import android.view.MenuInflater
 import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
+import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
+import org.koitharu.kotatsu.list.ui.model.DiscoveryVisibilityList
 import androidx.annotation.CallSuper
 import androidx.appcompat.view.ActionMode
 import androidx.collection.ArraySet
@@ -91,6 +93,20 @@ abstract class MangaListFragment :
 	open val isSwipeRefreshEnabled = true
 	protected open val paginationOffset = 4
 	protected open val offersContinueReadingInSelection = false
+	protected open val guardsDiscoveryVisibility = false
+	private var submittedDiscoverySnapshot: DiscoveryVisibilityList? = null
+
+	protected fun isDiscoveryActionCurrent(): Boolean =
+		!guardsDiscoveryVisibility || (submittedDiscoverySnapshot?.isCurrent == true &&
+			(viewModel.content.value as? DiscoveryVisibilityList)?.isCurrent == true)
+
+	private fun clearStaleDiscoverySnapshot(): Boolean {
+		if (submittedDiscoverySnapshot?.isCurrent != false) return false
+		submittedDiscoverySnapshot = null
+		selectionController?.clear()
+		listAdapter?.clearForDiscoveryRevision()
+		return true
+	}
 
 	protected abstract val viewModel: MangaListViewModel
 
@@ -142,6 +158,15 @@ abstract class MangaListFragment :
 		viewModel.gridScale.observe(viewLifecycleOwner, ::onGridScaleChanged)
 		viewModel.gridColumns.observe(viewLifecycleOwner, ::onGridColumnsChanged)
 		viewModel.isLoading.observe(viewLifecycleOwner, ::onLoadingStateChanged)
+		if (guardsDiscoveryVisibility) {
+			binding.recyclerView.itemAnimator = null
+			PrivateFavouritesIsolation.searchRevision.observe(viewLifecycleOwner) {
+				clearStaleDiscoverySnapshot()
+			}
+			binding.recyclerView.viewTreeObserver.addOnPreDrawListener {
+				!clearStaleDiscoverySnapshot()
+			}
+		}
 		viewModel.content.observe(viewLifecycleOwner, ::onListChanged)
 		viewModel.onError.observeEvent(viewLifecycleOwner, SnackbarErrorObserver(binding.recyclerView, this))
 		viewModel.onActionDone.observeEvent(viewLifecycleOwner, ReversibleActionObserver(binding.recyclerView))
@@ -161,6 +186,7 @@ abstract class MangaListFragment :
 	}
 
 	override fun onDestroyView() {
+		submittedDiscoverySnapshot = null
 		listAdapter = null
 		paginationListener = null
 		selectionController = null
@@ -170,6 +196,7 @@ abstract class MangaListFragment :
 	}
 
 	override fun onItemClick(item: MangaListModel, view: View) {
+		if (!isDiscoveryActionCurrent()) return
 		if (selectionController?.onItemClick(item.id) != true) {
 			val manga = item.toMangaWithOverride()
 			if ((activity as? MangaListActivity)?.showPreview(manga) != true) {
@@ -179,20 +206,24 @@ abstract class MangaListFragment :
 	}
 
 	override fun onItemLongClick(item: MangaListModel, view: View): Boolean {
+		if (!isDiscoveryActionCurrent()) return false
 		return selectionController?.onItemLongClick(view, item.id) == true
 	}
 
 	override fun onItemContextClick(item: MangaListModel, view: View): Boolean {
+		if (!isDiscoveryActionCurrent()) return false
 		return selectionController?.onItemContextClick(view, item.id) == true
 	}
 
 	override fun onReadClick(manga: Manga, view: View) {
+		if (!isDiscoveryActionCurrent()) return
 		if (selectionController?.onItemClick(manga.id) != true) {
 			router.openReader(manga)
 		}
 	}
 
 	override fun onTagClick(manga: Manga, tag: MangaTag, view: View) {
+		if (!isDiscoveryActionCurrent()) return
 		if (selectionController?.onItemClick(manga.id) != true) {
 			router.showTagDialog(tag)
 		}
@@ -205,7 +236,25 @@ abstract class MangaListFragment :
 	}
 
 	private suspend fun onListChanged(list: List<ListModel>) {
+		if (guardsDiscoveryVisibility) {
+			clearStaleDiscoverySnapshot()
+			val snapshot = list as? DiscoveryVisibilityList
+			if (snapshot?.isCurrent == false) return
+			submittedDiscoverySnapshot = snapshot
+			if (snapshot == null) {
+				selectionController?.clear()
+				listAdapter?.clearForDiscoveryRevision()
+			}
+			listAdapter?.setItems(list) {
+				if (!clearStaleDiscoverySnapshot()) onListCommitted(list)
+			}
+			return
+		}
 		PerformanceDiagnostics.measure("render", "adapter_emit", PerformanceDiagnostics.ownerTrace(this)) { listAdapter?.emit(list) }
+		onListCommitted(list)
+	}
+
+	private fun onListCommitted(list: List<ListModel>) {
 		PerformanceDiagnostics.milestone(this, "adapter_ready")
 		if (offersContinueReadingInSelection && selectionController?.count == 1) {
 			selectionController?.invalidateActionMode()
@@ -355,6 +404,7 @@ abstract class MangaListFragment :
 	}
 
 	override fun onActionItemClicked(controller: ListSelectionController, mode: ActionMode?, item: MenuItem): Boolean {
+		if (!isDiscoveryActionCurrent()) return false
 		return when (item.itemId) {
 			R.id.action_select_all -> {
 				val ids = listAdapter?.items?.mapNotNull {

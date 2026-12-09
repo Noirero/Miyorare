@@ -8,9 +8,12 @@ import androidx.room.Query
 import androidx.room.RawQuery
 import androidx.room.Transaction
 import androidx.room.Update
+import androidx.sqlite.db.SimpleSQLiteQuery
 import androidx.sqlite.db.SupportSQLiteQuery
 import kotlinx.coroutines.flow.Flow
 import org.koitharu.kotatsu.core.db.MangaQueryBuilder
+import org.koitharu.kotatsu.core.db.entity.MangaEntity
+import org.koitharu.kotatsu.core.db.entity.MangaTagsEntity
 import org.koitharu.kotatsu.core.db.entity.MangaWithTags
 import org.koitharu.kotatsu.core.db.entity.TagEntity
 import org.koitharu.kotatsu.favourites.data.FavouriteCategoryEntity
@@ -120,6 +123,26 @@ abstract class SuggestionDao : MangaQueryBuilder.ConditionCallback {
 		],
 	)
 	protected abstract fun observeAllImpl(query: SupportSQLiteQuery): Flow<List<SuggestionWithManga>>
+
+	/** Keep the existing eligibility predicate; count membership once even for multiple categories. */
+	fun observeDiscovery(filterOptions: Collection<ListFilterOption>): Flow<List<SuggestionDiscoveryRow>> {
+		val query = MangaQueryBuilder("suggestions", this)
+			.where(PRIVATE_SAFE_CONDITION)
+			.filters(filterOptions)
+			.orderBy("relevance DESC")
+			.build()
+		return observeDiscoveryImpl(SimpleSQLiteQuery(query.sql.replaceFirst(
+			"SELECT * FROM ",
+			"SELECT suggestions.*, EXISTS(SELECT 1 FROM favourites f WHERE f.manga_id = suggestions.manga_id AND f.deleted_at = 0) AS in_normal_library FROM ",
+		)))
+	}
+
+	@Transaction
+	@RawQuery(observedEntities = [
+		SuggestionEntity::class, MangaEntity::class, MangaTagsEntity::class,
+		FavouriteEntity::class, PrivateFavouriteEntity::class, FavouriteCategoryEntity::class,
+	])
+	protected abstract fun observeDiscoveryImpl(query: SupportSQLiteQuery): Flow<List<SuggestionDiscoveryRow>>
 
 	override fun getCondition(option: ListFilterOption): String? = when (option) {
 		ListFilterOption.Macro.NSFW -> "(SELECT nsfw FROM manga WHERE manga.manga_id = suggestions.manga_id) = 1"

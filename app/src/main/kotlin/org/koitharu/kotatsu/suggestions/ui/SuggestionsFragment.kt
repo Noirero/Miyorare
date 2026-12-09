@@ -4,6 +4,8 @@ import android.os.Bundle
 import android.view.Menu
 import android.view.MenuInflater
 import android.view.MenuItem
+import android.view.View
+import org.koitharu.kotatsu.list.ui.model.ListHeader
 import androidx.core.view.MenuProvider
 import androidx.fragment.app.viewModels
 import com.google.android.material.snackbar.Snackbar
@@ -18,6 +20,13 @@ class SuggestionsFragment : MangaListFragment() {
 
 	override val viewModel by viewModels<SuggestionsViewModel>()
 	override val isSwipeRefreshEnabled = false
+	override val guardsDiscoveryVisibility = true
+
+	override fun onListHeaderClick(item: ListHeader, view: View) {
+		if (item.payload == SuggestionsViewModel.SHOW_LIBRARY && isDiscoveryActionCurrent()) {
+			viewModel.showLibrary()
+		}
+	}
 
 	override fun onViewBindingCreated(binding: FragmentListBinding, savedInstanceState: Bundle?) {
 		super.onViewBindingCreated(binding, savedInstanceState)

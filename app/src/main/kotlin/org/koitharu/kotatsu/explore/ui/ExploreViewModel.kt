@@ -54,6 +54,8 @@ import org.koitharu.kotatsu.settings.sources.catalog.ExtensionStoreManager
 import org.koitharu.kotatsu.settings.sources.catalog.StoreHealth
 import org.koitharu.kotatsu.settings.sources.catalog.isNewerThan
 import org.koitharu.kotatsu.suggestions.domain.SuggestionRepository
+import org.koitharu.kotatsu.list.domain.ListFilterOption
+import kotlinx.coroutines.flow.distinctUntilChangedBy
 import org.koitharu.kotatsu.tsuki.TsukiPluginManager
 import org.koitharu.kotatsu.tsuki.model.TsukiMangaSource
 import org.koitharu.kotatsu.tsuki.model.TsukiSourceIdentity
@@ -113,9 +115,11 @@ class ExploreViewModel @Inject constructor(
 	val headerContent: StateFlow<List<ListModel>> = getSuggestionFlow().map { recommendation ->
 		buildList(3) {
 			add(ExploreButtons)
-			if (recommendation.isNotEmpty()) {
+			if (recommendation != null && recommendation.isCurrent &&
+				(recommendation.manga.isNotEmpty() || recommendation.hiddenCount > 0)
+			) {
 				add(ListHeader(R.string.suggestions, R.string.more, R.id.nav_suggestions))
-				add(RecommendationsItem(recommendation.toRecommendationList()))
+				add(recommendation)
 			}
 		}
 	}.withErrorHandling()
@@ -384,15 +388,35 @@ class ExploreViewModel @Inject constructor(
 	}
 
 	private fun getSuggestionFlow() = isSuggestionsEnabled.flatMapLatest { isEnabled ->
-		if (isEnabled) {
-			// Observe the suggestions reactively so the carousel refreshes in place when suggestions
-			// are regenerated (e.g. from the Suggestions screen) instead of staying stale until restart.
-			suggestionRepository.observeRandomList(SUGGESTIONS_COUNT)
-				.catch { emit(emptyList()) }
-		} else {
-			flowOf(emptyList())
-		}
+		if (!isEnabled) return@flatMapLatest flowOf(null)
+		val candidates = settings.observeAsFlow(AppSettings.KEY_DISABLE_NSFW) { isNsfwContentDisabled }
+			.flatMapLatest { disabled ->
+				suggestionRepository.observeDiscovery(if (disabled) setOf(ListFilterOption.SFW) else emptySet())
+			}
+		combine(
+			candidates,
+			settings.observeAsFlow(AppSettings.KEY_SUGGESTIONS_HIDE_LIBRARY) { isSuggestionsHideLibrary },
+		) { snapshot, hideLibrary ->
+			if (snapshot == null || !snapshot.isCurrent) return@combine null
+			val eligible = snapshot.rows
+			val visible = if (hideLibrary) eligible.filterNot { it.inNormalLibrary } else eligible
+			Triple(snapshot.revision, visible.map { it.manga }, eligible.size - visible.size)
+		}.distinctUntilChangedBy { projection ->
+			projection?.let { Triple(it.first, it.second.mapTo(HashSet()) { manga -> manga.id }, it.third) }
+		}.map { projection ->
+			projection?.let {
+				RecommendationsItem(
+					it.second.shuffled().take(SUGGESTIONS_COUNT).toRecommendationList(),
+					it.third,
+					it.first.generation,
+				)
+			}
+		}.catch { emit(null) }
 	}
+
+	internal fun canOpenSuggestion(manga: Manga): Boolean = headerContent.value
+		.filterIsInstance<RecommendationsItem>()
+		.any { it.isCurrent && it.manga.any { model -> model.manga === manga } }
 
 	private fun List<Manga>.toRecommendationList() = map { manga ->
 		MangaCompactListModel(

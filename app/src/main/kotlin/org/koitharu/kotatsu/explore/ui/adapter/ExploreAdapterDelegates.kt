@@ -257,7 +257,6 @@ fun exploreRecommendationItemAD(
 ) {
 
 	val preferences = PreferenceManager.getDefaultSharedPreferences(context.applicationContext)
-	val expandedHeight = binding.root.layoutParams.height
 	val adapter = BaseListAdapter<MangaCompactListModel>()
 		.addDelegate(ListItemType.MANGA_CAROUSEL, recommendationCarouselItemAD(itemClickListener))
 	with(binding.recyclerView) {
@@ -270,11 +269,14 @@ fun exploreRecommendationItemAD(
 
 	bind {
 		val isSuggestionsVisible = preferences.getBoolean(PREF_EXPLORE_SUGGESTIONS_VISIBLE, true)
-		binding.root.updateLayoutParams<ViewGroup.LayoutParams> {
-			height = if (isSuggestionsVisible) expandedHeight else 0
-		}
-		binding.root.isVisible = isSuggestionsVisible
-		adapter.items = if (isSuggestionsVisible) item.manga else emptyList()
+		val show = isSuggestionsVisible && item.isCurrent
+		binding.root.isVisible = show
+		binding.recyclerView.isVisible = show && item.manga.isNotEmpty()
+		binding.textViewHidden.isVisible = show && item.manga.isEmpty() && item.hiddenCount > 0
+		binding.textViewHidden.text = context.resources.getQuantityString(
+			R.plurals.discovery_library_hidden, item.hiddenCount, item.hiddenCount,
+		)
+		adapter.items = if (show) item.manga else emptyList()
 	}
 }
 

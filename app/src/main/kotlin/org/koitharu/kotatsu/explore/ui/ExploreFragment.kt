@@ -205,7 +205,7 @@ class ExploreFragment :
 		val headerAdapter = ExploreAdapter(
 			this,
 			this,
-			mangaClickListener = { manga, _ -> router.openDetails(manga) },
+			mangaClickListener = { manga, _ -> if (viewModel.canOpenSuggestion(manga)) router.openDetails(manga) },
 			onTipClose = { viewModel.dismissLanguageTip() },
 		)
 		with(header.recyclerViewHeader) {
@@ -263,7 +263,26 @@ class ExploreFragment :
 			override fun handleOnBackPressed() = closeSourceSearch()
 		}.also { requireActivity().onBackPressedDispatcher.addCallback(viewLifecycleOwner, it) }
 		addMenuProvider(ExploreMenuProvider(router, viewModel, ::toggleSourceSearch, ::showSourceFilterDialog))
-		viewModel.headerContent.observe(viewLifecycleOwner, headerAdapter)
+		// Do not let an async adapter diff resurrect a carousel from an older visibility generation.
+		fun clearStaleRecommendations(): Boolean {
+			if (headerAdapter.items.filterIsInstance<org.koitharu.kotatsu.explore.ui.model.RecommendationsItem>()
+				.none { !it.isCurrent }) return false
+			headerAdapter.clearForDiscoveryRevision()
+			return true
+		}
+		binding.header.recyclerViewHeader.itemAnimator = null
+		binding.header.recyclerViewHeader.viewTreeObserver.addOnPreDrawListener {
+			!clearStaleRecommendations()
+		}
+		org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation.searchRevision.observe(viewLifecycleOwner) {
+			clearStaleRecommendations()
+		}
+		viewModel.headerContent.observe(viewLifecycleOwner) { rows ->
+			clearStaleRecommendations()
+			if (rows.filterIsInstance<org.koitharu.kotatsu.explore.ui.model.RecommendationsItem>().all { it.isCurrent }) {
+				headerAdapter.items = rows
+			}
+		}
 		viewModel.contentFilter.observe(viewLifecycleOwner) { filter ->
 			val checkedId = when (filter) {
 				ExploreContentFilter.SFW -> R.id.button_content_filter_sfw

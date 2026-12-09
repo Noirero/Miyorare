@@ -2,6 +2,10 @@ package org.koitharu.kotatsu.suggestions.domain
 
 import androidx.room.withTransaction
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.onStart
+import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
 import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.map
 import org.koitharu.kotatsu.core.db.MangaDatabase
@@ -44,6 +48,21 @@ class SuggestionRepository @Inject constructor(
 			.distinctUntilChangedBy { list -> list.mapTo(HashSet(list.size)) { it.id } }
 			.map { it.shuffled().take(limit) }
 	}
+
+	/** Visibility changes invalidate old frames before a fresh transactional read. */
+	internal fun observeDiscovery(filterOptions: Set<ListFilterOption>): Flow<SuggestionCandidates?> =
+		PrivateFavouritesIsolation.searchRevision.flatMapLatest { revision ->
+			if (revision.mutations != 0) {
+				flowOf(null)
+			} else {
+				db.getSuggestionDao().observeDiscovery(filterOptions).map { rows ->
+					SuggestionCandidates(
+						revision,
+						rows.map { SuggestionCandidate(it.manga.toManga(emptySet(), null), it.inNormalLibrary) },
+					).takeIf { it.isCurrent }
+				}.onStart { emit(null) }
+			}
+		}
 
 	suspend fun clear() {
 		db.getSuggestionDao().deleteAll()
