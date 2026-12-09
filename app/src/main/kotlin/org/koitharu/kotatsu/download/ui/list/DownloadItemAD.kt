@@ -316,6 +316,7 @@ fun downloadItemAD(
 		binding.textViewStatus.setText(statusRes)
 		binding.progressBar.isEnabled = false
 		binding.textViewDetails.isVisible = false
+		binding.buttonQueueInfo.isVisible = false
 		binding.buttonCancel.isVisible = false
 		binding.buttonResume.isVisible = false
 		binding.buttonSkip.isVisible = false
@@ -338,6 +339,7 @@ fun downloadItemAD(
 				R.id.button_skip_all -> listener.onSkipAllClick(item)
 				R.id.button_pause -> listener.onPauseClick(item)
 				R.id.button_expand -> listener.onExpandClick(item)
+				R.id.button_queue_info -> listener.onQueueInfoClick(item)
 				else -> listener.onItemClick(item, v)
 			}
 		}
@@ -356,6 +358,7 @@ fun downloadItemAD(
 	binding.buttonSkip.setOnClickListener(clickListener)
 	binding.buttonSkipAll.setOnClickListener(clickListener)
 	binding.buttonExpand.setOnClickListener(clickListener)
+	binding.buttonQueueInfo.setOnClickListener(clickListener)
 	itemView.setOnClickListener(clickListener)
 	itemView.setOnLongClickListener(clickListener)
 
@@ -460,6 +463,7 @@ fun downloadItemAD(
 				binding.progressBar.isEnabled = true
 				binding.textViewPercent.isVisible = false
 				binding.textViewDetails.isVisible = false
+				binding.buttonQueueInfo.isVisible = true
 				binding.buttonCancel.isVisible = true
 				binding.buttonResume.isVisible = false
 				binding.buttonSkip.isVisible = false
@@ -515,6 +519,7 @@ fun downloadItemAD(
 				binding.textViewDetails.textAndVisible = detailsParts
 					.takeIf { it.isNotEmpty() }
 					?.joinToString("   •   ")
+				binding.buttonQueueInfo.isVisible = false
 				binding.buttonCancel.isVisible = true
 				binding.buttonResume.isVisible = item.canResume
 				binding.buttonResume.setText(if (item.error == null) R.string.resume else R.string.retry)
@@ -544,6 +549,7 @@ fun downloadItemAD(
 				} else {
 					binding.textViewDetails.isVisible = false
 				}
+				binding.buttonQueueInfo.isVisible = false
 				binding.buttonCancel.isVisible = false
 				binding.buttonResume.isVisible = false
 				binding.buttonSkip.isVisible = false
@@ -571,6 +577,7 @@ fun downloadItemAD(
 					}
 				}
 				binding.textViewDetails.textAndVisible = failureMeta.takeIf { it.isNotEmpty() }
+				binding.buttonQueueInfo.isVisible = false
 				binding.buttonCancel.isVisible = false
 				binding.buttonResume.isVisible = item.canRetry
 				binding.buttonResume.setText(R.string.retry)
@@ -588,6 +595,7 @@ fun downloadItemAD(
 				// A cancelled job may have published N/N immediately before cancellation/finalization.
 				// Do not present the same completion-looking fraction as a successful download.
 				binding.textViewDetails.isVisible = false
+				binding.buttonQueueInfo.isVisible = false
 				binding.buttonCancel.isVisible = false
 				binding.buttonResume.isVisible = item.canRetry
 				binding.buttonResume.setText(R.string.retry)

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="download_queue_reason_title">Kenapa unduhan ini mengantre?</string>
+    <string name="download_queue_reason_slot">Batas unduhan bersamaanmu %1$d dan semuanya sedang berjalan. Unduhan ini akan mulai sendiri begitu ada yang selesai — tidak perlu kamu lakukan apa-apa.</string>
+    <string name="download_queue_reason_wifi">Unduhan ini menunggu Wi-Fi, karena pilihan \"unduh hanya lewat Wi-Fi\" sedang menyala. Sambungkan ke Wi-Fi, atau matikan pilihan itu supaya bisa memakai data seluler.</string>
+    <string name="download_queue_reason_generic">Unduhan ini masih mengantre. Ia akan mulai sendiri begitu gilirannya tiba.</string>
+    <string name="download_queue_understood">Mengerti</string>
+    <string name="download_queue_open_settings">Buka Pengaturan</string>
+    <string name="download_queue_info_cd">Kenapa mengantre</string>
+</resources>

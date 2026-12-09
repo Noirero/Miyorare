@@ -50,6 +50,7 @@ import org.koitharu.kotatsu.local.data.ExhentaiDownloadedCopy
 import org.koitharu.kotatsu.download.ui.worker.EXHENTAI_COMMITTED_PATH
 import java.io.File
 import org.koitharu.kotatsu.download.ui.list.chapters.DownloadChapter
+import org.koitharu.kotatsu.download.ui.worker.DownloadPerformanceSettings
 import org.koitharu.kotatsu.download.ui.worker.DownloadTask
 import org.koitharu.kotatsu.download.ui.worker.DownloadWorker
 import org.koitharu.kotatsu.favourites.data.EXTRA_FAVOURITE_SPACE
@@ -88,6 +89,7 @@ class DownloadsViewModel @Inject constructor(
 	private val deleteLocalManga: DeleteLocalMangaUseCase,
 	private val favouritesRepository: FavouritesRepository,
 	private val downloadSizeResolver: DownloadSizeResolver,
+	private val performanceSettings: DownloadPerformanceSettings,
 ) : BaseViewModel() {
 
 	private val favouriteSpace = FavouriteSpace.fromArgument(
@@ -528,7 +530,31 @@ class DownloadsViewModel @Inject constructor(
 		downloadSizes.replaceRequests(buildMap {
 			for ((row, request) in rows) if (request != null) put(row.id, request)
 		})
-		return rows.map { it.first }.sortedByDescending { it.timestamp }
+		val runningCount = rows.count { it.first.workState == WorkInfo.State.RUNNING }
+		val slotLimit = performanceSettings.parallelSourceLimit
+		return rows.map { it.first.withQueueReason(runningCount, slotLimit) }
+			.sortedByDescending { it.timestamp }
+	}
+
+	/**
+	 * Explain a queued row only as far as its work data proves: a BLOCKED work whose task
+	 * forbids metered connections is waiting for an unmetered (Wi-Fi) network, and a queued
+	 * row behind a full set of running jobs is waiting for a free parallel slot. Anything
+	 * else stays UNKNOWN so the UI never invents a cause.
+	 */
+	private fun DownloadItemModel.withQueueReason(
+		runningCount: Int,
+		slotLimit: Int,
+	): DownloadItemModel {
+		val reason = when {
+			workState != WorkInfo.State.ENQUEUED && workState != WorkInfo.State.BLOCKED ->
+				DownloadQueueReason.NONE
+			workState == WorkInfo.State.BLOCKED && !allowMeteredNetwork ->
+				DownloadQueueReason.WAITING_FOR_WIFI
+			runningCount >= slotLimit -> DownloadQueueReason.WAITING_FOR_SLOT
+			else -> DownloadQueueReason.UNKNOWN
+		}
+		return if (reason == queueReason) this else copy(queueReason = reason)
 	}
 
 	private fun List<DownloadItemModel>.groupForDisplay(
@@ -582,6 +608,13 @@ class DownloadsViewModel @Inject constructor(
 				// Size must come from the members that own the visible state. In particular, an
 				// active row must not borrow the directory size of an older completed sibling.
 				downloadSizeBytes = stateMembers.maxOfOrNull { it.downloadSizeBytes } ?: 0L,
+				queueReason = when {
+					stateMembers.any { it.queueReason == DownloadQueueReason.WAITING_FOR_WIFI } ->
+						DownloadQueueReason.WAITING_FOR_WIFI
+					stateMembers.any { it.queueReason == DownloadQueueReason.WAITING_FOR_SLOT } ->
+						DownloadQueueReason.WAITING_FOR_SLOT
+					else -> representative.queueReason
+				},
 				isExpanded = representative.selectionId in expandedIds,
 				chapters = groupedChaptersFlow(manga, workIds),
 				uiAction = stateMembers.firstNotNullOfOrNull { it.uiAction },
@@ -685,6 +718,7 @@ class DownloadsViewModel @Inject constructor(
 			isStuck = DownloadState.isStuck(workData),
 			timestamp = DownloadState.getTimestamp(workData),
 			chaptersDownloaded = DownloadState.getDownloadedChapters(workData),
+			allowMeteredNetwork = task?.allowMeteredNetwork ?: true,
 			downloadSizeBytes = 0L,
 			isExpanded = false,
 			chapters = emptyChapters,

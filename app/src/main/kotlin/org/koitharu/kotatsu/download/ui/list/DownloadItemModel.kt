@@ -20,6 +20,9 @@ import androidx.appcompat.R as appcompatR
 
 enum class DownloadUiAction { PAUSING, RESUMING, CANCELLING }
 
+/** Why a queued (ENQUEUED/BLOCKED) download is still waiting, as far as the work data proves. */
+enum class DownloadQueueReason { NONE, WAITING_FOR_SLOT, WAITING_FOR_WIFI, UNKNOWN }
+
 data class DownloadItemModel(
 	val id: UUID,
 	val workState: WorkInfo.State,
@@ -46,6 +49,8 @@ data class DownloadItemModel(
 	val groupCanPause: Boolean? = null,
 	val groupCanResume: Boolean? = null,
 	val groupCanRetry: Boolean? = null,
+	val queueReason: DownloadQueueReason = DownloadQueueReason.NONE,
+	val allowMeteredNetwork: Boolean = true,
 ) : ListModel, Comparable<DownloadItemModel> {
 	val selectionId: Long get() = manga?.id ?: id.mostSignificantBits
 	val percent: Float get() = if (max > 0) progress / max.toFloat() else 0f
