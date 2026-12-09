@@ -514,10 +514,10 @@ class FavouritesListFragment : MangaListFragment() {
 	}
 
 	override fun onEmptyActionClick() {
-		if (viewModel.isSimilarTitleScanActive) {
-			viewModel.exitSimilarTitleScanMode()
-		} else {
-			viewModel.clearFilter()
+		when {
+			viewModel.isSimilarTitleScanActive -> viewModel.exitSimilarTitleScanMode()
+			viewModel.isDownloadedShelfCategory -> viewModel.rescanDownloadedShelf()
+			else -> viewModel.clearFilter()
 		}
 	}
 
@@ -665,7 +665,11 @@ class FavouritesListFragment : MangaListFragment() {
 							Toast.makeText(requireContext(), R.string.favourites_selection_unavailable, Toast.LENGTH_SHORT).show()
 							return@launch
 						} ?: return@launch
-					if (isResumed && !isHidden) controller.replaceAll(ids)
+					if (isResumed && !isHidden) {
+						controller.replaceAll(ids)
+					} else if (isAdded) {
+						Toast.makeText(requireContext(), R.string.favourites_selection_unavailable, Toast.LENGTH_SHORT).show()
+					}
 				}
 				true
 			}
@@ -740,7 +744,14 @@ class FavouritesListFragment : MangaListFragment() {
 		}
 		viewLifecycleScope.launch {
 			val result = runCatchingCancellable { viewModel.resolveSelectedManga(ids, loaded) }
-			if (!isResumed || isHidden || selectedItemsIds != ids) return@launch
+			if (!isResumed || isHidden || selectedItemsIds != ids) {
+				// The guard still drops the stale action, but the user must be told their tap did
+				// not take effect instead of the action vanishing without a trace.
+				if (isAdded) {
+					Toast.makeText(requireContext(), R.string.favourites_selection_unavailable, Toast.LENGTH_SHORT).show()
+				}
+				return@launch
+			}
 			val items = result.getOrNull()
 			if (items == null) {
 				Toast.makeText(requireContext(), R.string.favourites_selection_unavailable, Toast.LENGTH_SHORT).show()
