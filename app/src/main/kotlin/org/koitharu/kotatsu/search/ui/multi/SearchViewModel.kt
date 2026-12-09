@@ -371,9 +371,25 @@ class SearchViewModel @Inject constructor(
 				// non-Local group is safe: action identity includes source and URL, and
 				// the per-group validation below still decides. Local rows keep exact
 				// instance semantics because stable identity cannot distinguish
-				// physical copies.
+				// physical copies — with one narrow exception: a Local row's URL is
+				// its physical file path, so a superseded Local row may be re-resolved
+				// when exactly one current row carries the same id and path. The
+				// target revalidation below still decides.
+				val localUniqueKeys = if (group.source == LocalMangaSource) {
+					group.list.groupingBy { it.manga.id to it.manga.url }.eachCount()
+						.filterValues { it == 1 }.keys
+				} else {
+					emptySet()
+				}
 				val requested = group.list.filter { row ->
-					items.any { it === row || (group.source != LocalMangaSource && it.manga.matchesActionIdentity(row.manga)) }
+					items.any { tapped ->
+						tapped === row || if (group.source == LocalMangaSource) {
+							tapped.manga.id == row.manga.id && tapped.manga.url == row.manga.url &&
+								(row.manga.id to row.manga.url) in localUniqueKeys
+						} else {
+							tapped.manga.matchesActionIdentity(row.manga)
+						}
+					}
 				}
 				if (requested.isEmpty()) continue
 				val allowed = runCatchingCancellable {
@@ -430,7 +446,15 @@ class SearchViewModel @Inject constructor(
 				// search itself instead of waiting for its turn in the global search.
 				val stillLoading = frameGroup != null && frameGroup.remote == null &&
 					current.titleResId == 0 && current.isLoading
-				(stillLoading || frameGroup?.remote?.isCurrent() == true) && isCurrentActionGroup(current)
+				// The source changed after its outcome was published (extension updated,
+				// reinstalled or reconfigured), so the recorded outcome is no longer
+				// current. Show all only carries the source and its prepared filter to
+				// the source's own list screen, which fetches live data from the source
+				// as it is now; the frame-currency and NSFW checks still apply.
+				val staleOutcome = frameGroup?.remote != null &&
+					current.titleResId == 0 && !current.isLoading
+				(stillLoading || staleOutcome || frameGroup?.remote?.isCurrent() == true) &&
+					isCurrentActionGroup(current)
 			}
 		}
 	}
