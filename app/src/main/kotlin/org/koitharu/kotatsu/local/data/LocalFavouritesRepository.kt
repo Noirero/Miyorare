@@ -5,6 +5,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.joinAll
@@ -39,7 +40,9 @@ import javax.inject.Singleton
  * destination is readable but has no Local folder. Private keeps the previous membership-based
  * Local projection in that same no-folder case. An unavailable active destination never falls back
  * to another storage root, so an ejected SD card cannot expose the other space's Local library.
- * EPUB remains excluded from the filesystem-backed manga shelf.
+ * EPUB folders are supported as novel content on this shelf (the parser builds a novel from
+ * them); folders that fail to parse are counted per space and surfaced by the Local shelf UI
+ * instead of vanishing silently.
  */
 @Singleton
 class LocalFavouritesRepository @Inject constructor(
@@ -51,6 +54,15 @@ class LocalFavouritesRepository @Inject constructor(
 
 	private val mutex = Mutex()
 	private val rawItems = FavouriteSpace.entries.associateWith { MutableStateFlow<List<Manga>>(emptyList()) }
+
+	/**
+	 * Count of folders skipped by the last full refresh of each space because they could not be
+	 * parsed. Count only: folder names/paths are never published, so nothing about one space's
+	 * files can leak into the other space through this signal.
+	 */
+	private val skippedFolderCounts = FavouriteSpace.entries.associateWith { MutableStateFlow(0) }
+
+	fun skippedFolderCount(space: FavouriteSpace): StateFlow<Int> = skippedFolderCounts.getValue(space)
 	private val snapshotInitializedSpaces = HashSet<FavouriteSpace>()
 	private val initializedSpaces = HashSet<FavouriteSpace>()
 
@@ -159,6 +171,7 @@ class LocalFavouritesRepository @Inject constructor(
 			findMangaFolders(scanRoots).sortedWith(compareBy(AlphanumComparator()) { it.name })
 		}
 		if (mangaFolders.isEmpty()) {
+			skippedFolderCounts.getValue(space).value = 0
 			publish(space, emptyList())
 			initializedSpaces += space
 			snapshotInitializedSpaces += space
@@ -196,7 +209,9 @@ class LocalFavouritesRepository @Inject constructor(
 			}
 
 			var nextPublishSize = 1
+			var skipped = 0
 			for (manga in results) {
+				if (manga == null) skipped++
 				manga?.let(parsed::add)
 				if (publishProgressively && parsed.size >= nextPublishSize) {
 					publish(space, parsed)
@@ -208,6 +223,7 @@ class LocalFavouritesRepository @Inject constructor(
 				}
 			}
 		}
+		skippedFolderCounts.getValue(space).value = skipped
 		publish(space, parsed)
 		initializedSpaces += space
 		snapshotInitializedSpaces += space
@@ -265,7 +281,7 @@ class LocalFavouritesRepository @Inject constructor(
 		for (file in listFiles().orEmpty()) {
 			if (!file.isFile) continue
 			when {
-				file.extension.equals("epub", ignoreCase = true) -> return false
+				file.extension.equals("epub", ignoreCase = true) -> hasSupportedChapter = true
 				file.extension.equals("cbz", ignoreCase = true) ||
 					file.extension.equals("zip", ignoreCase = true) ||
 					file.extension.equals("pdf", ignoreCase = true) -> hasSupportedChapter = true
