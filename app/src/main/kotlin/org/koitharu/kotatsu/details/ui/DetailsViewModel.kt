@@ -24,6 +24,7 @@ import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.transformLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.plus
@@ -113,6 +114,13 @@ import java.time.ZoneId
 import org.koitharu.kotatsu.details.data.ChapterPersonalRepository
 import org.koitharu.kotatsu.details.data.ChapterProgressRepository
 import org.koitharu.kotatsu.details.ui.model.ChapterRange
+
+/** Genre recommendation lane state: loading and failure are distinct from a genuinely empty result. */
+data class GenreRecommendationsUiState(
+	val items: List<MangaListModel> = emptyList(),
+	val isLoading: Boolean = false,
+	val hasFailed: Boolean = false,
+)
 
 data class DetailsRelatedUiState(
 	val groups: List<RelatedMangaGroup> = emptyList(),
@@ -237,6 +245,7 @@ class DetailsViewModel @Inject constructor(
 	val expandedRelated = _expandedRelated.asStateFlow()
 	private val genreRecommendationsVisible = MutableStateFlow(false)
 	private val genreRecommendationsActive = MutableStateFlow(true)
+	private val genreRecommendationsRetryTrigger = MutableStateFlow(0)
 	val relatedDiscoveryEnabled = settings.observeAsFlow(
 		key = AppSettings.KEY_RELATED_MANGA,
 		valueProducer = { isRelatedMangaEnabled },
@@ -583,21 +592,44 @@ class DetailsViewModel @Inject constructor(
 	// Contextual/genre recommendations are independent from Related Titles. They begin with visibility
 	// disabled in the ViewModel, so a persisted closed eye never triggers source/network work before
 	// Compose has restored the user's preference. mapLatest cancels the in-flight load when hidden.
-	val genreRecommendations: StateFlow<List<MangaListModel>> = combine(
+	val genreRecommendations: StateFlow<GenreRecommendationsUiState> = combine(
 		mangaDetails,
 		genreRecommendationsVisible,
 		genreRecommendationsActive,
-	) { details, visible, active -> Triple(details, visible, active) }
-		.mapLatest { (details, visible, active) ->
-			if (details != null && details.isLoaded && visible && active && !isSmartLocal) {
-				mangaListMapper.toListModelList(
-					manga = contextualRecommendationUseCase(details.toManga()),
-					mode = ListMode.GRID,
-				)
+		genreRecommendationsRetryTrigger,
+	) { details, visible, active, retry -> GenreRecommendationRequest(details, visible, active, retry) }
+		.transformLatest { request ->
+			val details = request.details
+			if (details != null && details.isLoaded && request.visible && request.active && !isSmartLocal) {
+				emit(GenreRecommendationsUiState(isLoading = true))
+				when (val outcome = contextualRecommendationUseCase.loadOutcome(details.toManga())) {
+					is ContextualRecommendationUseCase.Outcome.Loaded -> emit(
+						GenreRecommendationsUiState(
+							items = mangaListMapper.toListModelList(
+								manga = outcome.items,
+								mode = ListMode.GRID,
+							),
+						),
+					)
+					ContextualRecommendationUseCase.Outcome.Failed -> emit(
+						GenreRecommendationsUiState(hasFailed = true),
+					)
+				}
 			} else {
-				emptyList()
+				emit(GenreRecommendationsUiState())
 			}
-		}.stateIn(viewModelScope + Dispatchers.Default, SharingStarted.Lazily, emptyList())
+		}.stateIn(viewModelScope + Dispatchers.Default, SharingStarted.Lazily, GenreRecommendationsUiState())
+
+	private data class GenreRecommendationRequest(
+		val details: MangaDetails?,
+		val visible: Boolean,
+		val active: Boolean,
+		val retry: Int,
+	)
+
+	fun retryGenreRecommendations() {
+		genreRecommendationsRetryTrigger.value += 1
+	}
 
 	val tags = manga.mapLatest {
 		mangaListMapper.mapTags(it?.tags.orEmpty())
