@@ -181,6 +181,7 @@ class LocalFavouritesRepository @Inject constructor(
 		val parsed = ArrayList<Manga>(mangaFolders.size)
 		val publishProgressively = rawItems.getValue(space).value.isEmpty()
 		val dispatcher = Dispatchers.IO.limitedParallelism(LOCAL_PARSE_PARALLELISM)
+		var skipped = 0
 		coroutineScope {
 			val folders = Channel<File>(LOCAL_PARSE_QUEUE_CAPACITY)
 			val results = Channel<Manga?>(LOCAL_PARSE_QUEUE_CAPACITY)
@@ -209,7 +210,6 @@ class LocalFavouritesRepository @Inject constructor(
 			}
 
 			var nextPublishSize = 1
-			var skipped = 0
 			for (manga in results) {
 				if (manga == null) skipped++
 				manga?.let(parsed::add)
