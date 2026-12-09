@@ -1,5 +1,6 @@
 package org.koitharu.kotatsu.favourites.ui.list
 
+import android.os.SystemClock
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -46,6 +47,7 @@ import org.koitharu.kotatsu.core.prefs.observeAsFlow
 import org.koitharu.kotatsu.core.ui.util.ReversibleAction
 import org.koitharu.kotatsu.core.util.ext.call
 import org.koitharu.kotatsu.core.util.ext.flattenLatest
+import org.koitharu.kotatsu.core.util.ext.printStackTraceDebug
 import org.koitharu.kotatsu.details.data.DetailsNavigationCache
 import org.koitharu.kotatsu.favourites.data.EXTRA_FAVOURITE_SPACE
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
@@ -95,11 +97,16 @@ import org.koitharu.kotatsu.local.data.LocalStorageChanges
 import org.koitharu.kotatsu.local.data.index.LocalMangaIndex
 import org.koitharu.kotatsu.local.domain.model.LocalManga
 import org.koitharu.kotatsu.parsers.model.Manga
+import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
 
 // Keep the first render light, then grow in larger chunks as the user moves through a large library.
 // RecyclerView still virtualizes rows; these values only control how many list models/query rows are
 // exposed per pagination step. Avoid a hard database ceiling so 6k+ libraries remain fully reachable.
 private const val PAGE_SIZE = 64
+private const val DOWNLOADED_REINDEX_THROTTLE_MS = 5 * 60_000L
+
+@Volatile
+private var lastDownloadedReindexAtElapsedRealtime = 0L
 private const val PAGINATION_MEDIUM_THRESHOLD = 512
 private const val PAGINATION_LARGE_THRESHOLD = 2048
 private const val DATABASE_WINDOW_INITIAL = PAGE_SIZE
@@ -155,6 +162,9 @@ class FavouritesListViewModel @Inject constructor(
 		}.stateIn(viewModelScope, SharingStarted.Eagerly, null) else MutableStateFlow(emptyList())
 
 	private val isDownloadedShelf = categoryId == DOWNLOADED_FAVOURITES_CATEGORY_ID
+
+	/** True when this page is the virtual Downloaded shelf; used by the fragment's empty-state action. */
+	val isDownloadedShelfCategory: Boolean get() = isDownloadedShelf
 	private val usesIndexedDownloadedShelf = isDownloadedShelf && favouriteSpace == FavouriteSpace.NORMAL
 	private val isLocalShelf = categoryId == LOCAL_FAVOURITES_CATEGORY_ID
 	private val usesSpaceScopedDownloadStatus = !isLocalShelf
@@ -212,6 +222,7 @@ class FavouritesListViewModel @Inject constructor(
 	)
 
 	init {
+		if (isDownloadedShelf) onDownloadedShelfOpened()
 		viewModelScope.launch(Dispatchers.Default) {
 			libraryGroupsRepository.repairInvalidGroups(favouriteSpace)
 		}
@@ -519,7 +530,7 @@ class FavouritesListViewModel @Inject constructor(
 	}.distinctUntilChanged().onEach {
 		isPaginationReady.set(true)
 	}.catch {
-		emit(listOf(it.toErrorState(canRetry = false)))
+		emit(listOf(it.toErrorState(canRetry = true)))
 	}.let(listWorkScope::whileActive)
 		.stateIn(viewModelScope + Dispatchers.Default, SharingStarted.Eagerly, listOf(LoadingState))
 
@@ -535,7 +546,30 @@ class FavouritesListViewModel @Inject constructor(
 		refreshTrigger.value = Any()
 	}
 
-	override fun onRetry() = Unit
+	override fun onRetry() = onRefresh()
+
+	/**
+	 * Downloaded shelf entries come from the persisted favourite_download_index, never from a
+	 * filesystem scan during list rendering. If an index row was lost, the downloaded file is
+	 * invisible here even though it still exists on disk. Opening the shelf is a deliberate user
+	 * action, so it may trigger the existing index maintenance (throttled process-wide); the
+	 * empty state's action forces the same maintenance without the throttle.
+	 */
+	fun onDownloadedShelfOpened() {
+		val now = SystemClock.elapsedRealtime()
+		if (now - lastDownloadedReindexAtElapsedRealtime < DOWNLOADED_REINDEX_THROTTLE_MS) return
+		lastDownloadedReindexAtElapsedRealtime = now
+		rescanDownloadedShelf()
+	}
+
+	fun rescanDownloadedShelf() {
+		lastDownloadedReindexAtElapsedRealtime = SystemClock.elapsedRealtime()
+		viewModelScope.launch(Dispatchers.IO) {
+			runCatchingCancellable { localMangaIndex.rebuildIfRequired() }
+				.onFailure { it.printStackTraceDebug() }
+			onRefresh()
+		}
+	}
 
 	override fun setFilterOption(option: ListFilterOption, isApplied: Boolean) {
 		if (option is ListFilterOption.Source) {
@@ -1338,6 +1372,13 @@ class FavouritesListViewModel @Inject constructor(
 			textPrimary = R.string.nothing_found,
 			textSecondary = R.string.text_empty_holder_secondary_filtered,
 			actionStringRes = R.string.reset_filter,
+		)
+	} else if (isDownloadedShelf) {
+		EmptyState(
+			icon = R.drawable.ic_empty_favourites,
+			textPrimary = R.string.text_empty_holder_primary,
+			textSecondary = R.string.favourites_downloaded_empty_message,
+			actionStringRes = R.string.favourites_rescan_downloads,
 		)
 	} else {
 		EmptyState(
