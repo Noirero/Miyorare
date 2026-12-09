@@ -182,7 +182,9 @@ class DownloadsActivity : BaseActivity<ActivityDownloadsBinding>(), DownloadItem
 	}
 
 	private fun renderModernDownloadsHeader(models: List<ListModel>) {
-		if (models.any { it is LoadingState }) {
+		if (models.any { it is LoadingState } || models.none { it is DownloadItemModel }) {
+			// Nothing to summarise: the list's own empty state already says there are
+			// no downloads; showing the summary card too would repeat the same sentence.
 			viewBinding.modernDownloadsSummary.isVisible = false
 			return
 		}
