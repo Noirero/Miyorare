@@ -148,16 +148,10 @@ internal fun ReadFab(
 			) {
 				Row(
 					modifier = Modifier
-						.clickable(enabled = enabled || (!isChaptersLoading && !historyInfo.isValid)) {
+						.clickable(enabled = enabled) {
 							haptic(HapticEffect.CLICK)
 							expanded = false
-							if (enabled) {
-								actions.onReadClick()
-							} else {
-								// Invalid (not loading): the dimmed button used to swallow taps. Explain
-								// why reading is unavailable instead of leaving a dead main button.
-								actions.onReadUnavailableClick(historyInfo.isChapterMissing)
-							}
+							actions.onReadClick()
 						}
 						.fillMaxHeight()
 						.weight(1f)
