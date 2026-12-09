@@ -119,10 +119,11 @@
 				android:textAppearance="?attr/textAppearanceBodySmall" />
 			<TextView
 				android:id="@+id/button_chapters_retry"
-				style="@style/Widget.Miyori.TextButton"
 				android:layout_width="wrap_content"
 				android:layout_height="wrap_content"
-				android:text="@string/retry" />
+				android:text="@string/retry"
+				android:textAppearance="?attr/textAppearanceLabelLarge"
+				android:textColor="?attr/colorPrimary" />
 		</LinearLayout>
 
 		<org.koitharu.kotatsu.core.ui.widgets.NestedRecyclerView
