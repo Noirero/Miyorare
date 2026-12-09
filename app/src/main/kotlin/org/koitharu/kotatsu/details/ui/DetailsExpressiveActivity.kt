@@ -275,6 +275,9 @@ class DetailsExpressiveActivity :
 		viewModel.onDownloadStarted
 			.filterNot { router.isChapterPagesSheetShown() }
 			.observeEvent(this, DownloadStartedObserver(viewBinding.composeView))
+		viewModel.onDownloadAlreadyActive.observeEvent(this) {
+			Snackbar.make(viewBinding.composeView, R.string.chapter_download_already_active, Snackbar.LENGTH_SHORT).show()
+		}
 		viewModel.chapters.observe(this, PrefetchObserver(this))
 	}
 
@@ -388,6 +391,14 @@ class DetailsExpressiveActivity :
 			onRelatedDiscoveryRequested = viewModel::requestExpandedRelated,
 			onGenreRecommendationsVisibilityChanged = viewModel::setGenreRecommendationsVisible,
 			onReadClick = { openReader(isIncognitoMode = false) },
+			onReadUnavailableClick = { isChapterMissing ->
+				Snackbar.make(
+					viewBinding.composeView,
+					if (isChapterMissing) R.string.chapter_is_missing else R.string.chapters_not_loaded_yet,
+					Snackbar.LENGTH_SHORT,
+				).show()
+			},
+			onGenreRecommendationsRetry = viewModel::retryGenreRecommendations,
 			onIncognitoClick = { openReader(isIncognitoMode = true) },
 			onForgetHistoryClick = { viewModel.removeFromHistory() },
 			onChaptersClick = { router.showChapterPagesSheet() },
@@ -470,6 +481,7 @@ class DetailsExpressiveActivity :
 				val privateContent by privateContentStateFlow.collectAsState()
 				val privateUnlocked by privateFavouritesSession.isUnlocked.collectAsState()
 				val genreRecommendations by viewModel.genreRecommendations.collectAsState()
+				val chaptersEmptyReason by viewModel.emptyReason.collectAsState()
 				val expandedRelated by viewModel.expandedRelated.collectAsState()
 				val localSize by viewModel.localSize.collectAsState()
 				val indexedBook by viewModel.indexedLocalBook.collectAsState()
@@ -502,6 +514,7 @@ class DetailsExpressiveActivity :
 					trackerRecommendations = if (privateContent == PrivateContentState.NORMAL && !history.isIncognitoMode) trackerRecommendations else DetailsPeopleUiState(),
 					mangaUpdatesProgressFailed = privateContent == PrivateContentState.NORMAL && !history.isIncognitoMode && mangaUpdatesProgressFailed,
 					genreRecommendations = genreRecommendations,
+					chaptersEmptyReason = chaptersEmptyReason,
 					expandedRelated = expandedRelated,
 					relatedDiscoveryEnabled = viewModel.isRelatedDiscoveryEnabled,
 					localSize = localSize,
