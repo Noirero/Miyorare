@@ -277,9 +277,10 @@ abstract class ChaptersPagesViewModel(
 		chapterListOptions,
 		selectedBranch.combine(selectedScanlator) { branch, scanlator -> branch to scanlator },
 		defaultChapterBranch,
-	) { options, branchAndScanlator, defaultBranch ->
+		chaptersQuery,
+	) { options, branchAndScanlator, defaultBranch, query ->
 		val (branch, scanlator) = branchAndScanlator
-		options.hasStatusFilter || branch != defaultBranch || scanlator != null
+		options.hasStatusFilter || branch != defaultBranch || scanlator != null || query.isNotBlank()
 	}.stateIn(viewModelScope + Dispatchers.Default, SharingStarted.Eagerly, false)
 
 	val newChaptersCount = mangaDetails
@@ -578,6 +579,7 @@ abstract class ChaptersPagesViewModel(
 			)
 		selectedBranch.value = defaultChapterBranch.value
 		selectedScanlator.value = null
+		chaptersQuery.value = ""
 	}
 
 	private inline fun updateChapterOptions(transform: ChapterListOptions.() -> ChapterListOptions) {
