@@ -835,4 +835,15 @@
     <string name="exhentai_presence_full_scan_summary">Periksa folder download aktif tanpa mengubah ownership download.</string>
     <string name="exhentai_presence_progress">Memeriksa %1$d dari %2$d entri</string>
     <string name="exhentai_presence_unavailable">Sebagian penyimpanan download tidak tersedia; status terakhir dipertahankan.</string>
+    <string name="private_favourites_reauth_cancelled">Favorit Privat terkunci karena autentikasi dibatalkan</string>
+    <string name="favourites_selection_navigation_paused">Ganti kategori dan Manga/Novel dijeda selama memilih. Tutup mode seleksi untuk menggunakannya lagi.</string>
+    <string name="favourites_rescan_downloads">Pindai ulang unduhan</string>
+    <string name="favourites_downloaded_empty_message">Judul unduhan dicocokkan dari sebuah index. Kalau ada judul unduhan yang hilang di sini, pindai ulang untuk membangun index-nya lagi.</string>
+    <string name="local_favourites_unreadable_folders">Folder yang tidak dapat dibaca</string>
+    <string name="details_showing_downloaded_copy">Menampilkan salinan unduhan — source gagal dimuat</string>
+    <string name="details_last_updated">Terakhir diperbarui %1$s</string>
+    <string name="chapter_download_already_active">Chapter ini sudah sedang diunduh</string>
+    <string name="chapters_not_loaded_yet">Chapter belum dimuat. Tarik untuk menyegarkan, lalu coba lagi.</string>
+    <string name="chapters_empty_filtered">Tidak ada chapter yang cocok dengan filter atau pencarian saat ini</string>
+    <string name="details_recommendations_failed">Rekomendasi tidak dapat dimuat</string>
 </resources>
