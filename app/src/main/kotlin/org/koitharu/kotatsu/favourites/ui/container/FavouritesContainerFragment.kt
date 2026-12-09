@@ -32,7 +32,6 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import androidx.viewpager2.widget.ViewPager2
 import com.google.android.material.appbar.AppBarLayout
-import com.google.android.material.snackbar.Snackbar
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.search.SearchBar
 import com.google.android.material.search.SearchView
@@ -468,9 +467,6 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 		viewBinding?.run {
 			buttonContentManga.isEnabled = false
 			buttonContentNovel.isEnabled = false
-			// The locks themselves stay (a selection is only valid within one list), but the user
-			// must be told why the category and Manga/Novel controls stopped responding.
-			Snackbar.make(root, R.string.favourites_selection_navigation_paused, Snackbar.LENGTH_LONG).show()
 		}
 	}
 
