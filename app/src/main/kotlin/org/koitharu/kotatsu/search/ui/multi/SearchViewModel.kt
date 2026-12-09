@@ -422,8 +422,15 @@ class SearchViewModel @Inject constructor(
 			current.takeIf { authorizeActionItems(current.list).isNotEmpty() }
 		} else if (current.source === UnknownMangaSource) null else withContext(Dispatchers.IO) {
 			current.takeIf {
-				frame.value.groups.any { it.visible(PrivateFavouritesIsolation.searchRevision.value) === current && it.remote?.isCurrent() == true } &&
-					isCurrentActionGroup(current)
+				val frameGroup = frame.value.groups.firstOrNull {
+					it.visible(PrivateFavouritesIsolation.searchRevision.value) === current
+				}
+				// A per-source group that is still loading has no outcome to protect yet:
+				// Show all may open the source's own list screen, which runs that source's
+				// search itself instead of waiting for its turn in the global search.
+				val stillLoading = frameGroup != null && frameGroup.remote == null &&
+					current.titleResId == 0 && current.isLoading
+				(stillLoading || frameGroup?.remote?.isCurrent() == true) && isCurrentActionGroup(current)
 			}
 		}
 	}
