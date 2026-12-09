@@ -80,7 +80,6 @@ import org.koitharu.kotatsu.details.ui.model.ChapterListItem
 import org.koitharu.kotatsu.details.ui.model.ChapterRange
 import org.koitharu.kotatsu.details.ui.model.HistoryInfo
 import org.koitharu.kotatsu.details.ui.pager.ChapterOptionsTab
-import org.koitharu.kotatsu.details.ui.pager.EmptyMangaReason
 import org.koitharu.kotatsu.details.ui.related.RelatedKeywordCarousel
 import org.koitharu.kotatsu.list.ui.model.MangaListModel
 import org.koitharu.kotatsu.parsers.model.Manga
@@ -140,8 +139,6 @@ class DetailsExpressiveActions(
 	val onChaptersMarkRead: (Set<Long>) -> Unit = {},
 	val onChaptersMarkUnread: (Set<Long>) -> Unit = {},
 	val onReleasePredictionClick: () -> Unit = {},
-	val onGenreRecommendationsRetry: () -> Unit = {},
-	val onReadUnavailableClick: (isChapterMissing: Boolean) -> Unit = {},
 )
 
 /** Complements the current selection within the same chapter scope as Select All. */
@@ -175,7 +172,7 @@ fun DetailsExpressiveScreen(
 	trackerPeople: DetailsPeopleUiState,
 	trackerRecommendations: DetailsPeopleUiState,
 	mangaUpdatesProgressFailed: Boolean,
-	genreRecommendations: GenreRecommendationsUiState,
+	genreRecommendations: List<MangaListModel>,
 	expandedRelated: DetailsRelatedUiState,
 	relatedDiscoveryEnabled: Boolean,
 	localSize: Long,
@@ -190,7 +187,6 @@ fun DetailsExpressiveScreen(
 	style: DetailsUiMode,
 	topInset: Dp,
 	bottomContentPadding: Dp,
-	chaptersEmptyReason: EmptyMangaReason? = null,
 	onScroll: (Int) -> Unit,
 	coverForChapter: suspend (MangaChapter) -> ByteArray? = { null },
 	galleryMemoryKey: suspend (MangaChapter) -> String? = { null },
@@ -461,31 +457,6 @@ fun DetailsExpressiveScreen(
 						}
 					}
 
-					if (details.isSourceLoadFailed) {
-						item(contentType = "source-load-failed") {
-							Text(
-								stringResource(R.string.details_showing_downloaded_copy),
-								style = MaterialTheme.typography.bodySmall,
-								color = scheme.onSurfaceVariant,
-								modifier = Modifier.padding(horizontal = SCREEN_PADDING, vertical = 4.dp),
-							)
-						}
-					}
-
-					if (details.snapshotUpdatedAt > 0L && !details.isLocal) {
-						item(contentType = "details-last-updated") {
-							Text(
-								stringResource(
-									R.string.details_last_updated,
-									java.text.DateFormat.getDateTimeInstance().format(java.util.Date(details.snapshotUpdatedAt)),
-								),
-								style = MaterialTheme.typography.bodySmall,
-								color = scheme.onSurfaceVariant,
-								modifier = Modifier.padding(horizontal = SCREEN_PADDING, vertical = 4.dp),
-							)
-						}
-					}
-
 					if (details.isLoaded || historyInfo.totalChapters > 0 || chapters.isNotEmpty()) {
 						item(contentType = "chapters-header") {
 							InlineChapterHeader(
@@ -591,36 +562,6 @@ fun DetailsExpressiveScreen(
 								)
 							}
 						}
-						if (chaptersExpanded && chapters.isEmpty() && chapterNotesQuery.isNullOrBlank() && details.isLoaded) {
-							item(contentType = "chapters-empty") {
-								when {
-									isChapterFilterActive -> Column(
-										modifier = Modifier.padding(horizontal = SCREEN_PADDING, vertical = 8.dp),
-									) {
-										Text(
-											stringResource(R.string.chapters_empty_filtered),
-											style = MaterialTheme.typography.bodyMedium,
-											color = scheme.onSurfaceVariant,
-										)
-										TextButton(onClick = actions.onChapterOptionsResetClick) {
-											Text(stringResource(R.string.reset_filter))
-										}
-									}
-									chaptersEmptyReason != null -> Text(
-										stringResource(chaptersEmptyReason.msgResId),
-										style = MaterialTheme.typography.bodyMedium,
-										color = scheme.onSurfaceVariant,
-										modifier = Modifier.padding(horizontal = SCREEN_PADDING, vertical = 8.dp),
-									)
-									else -> Text(
-										stringResource(R.string.no_chapters_in_manga),
-										style = MaterialTheme.typography.bodyMedium,
-										color = scheme.onSurfaceVariant,
-										modifier = Modifier.padding(horizontal = SCREEN_PADDING, vertical = 8.dp),
-									)
-								}
-							}
-						}
 					}
 
 					if (!managed) item(key = "tracker-people", contentType = "tracker-people") {
@@ -705,37 +646,13 @@ fun DetailsExpressiveScreen(
 						}
 					}
 
-					if (!managed && showGenreRecommendations) {
-						when {
-							genreRecommendations.items.isNotEmpty() -> {
-								item(key = "genre-recommendations", contentType = "genre-recommendations") {
-									GenreRecommendationSection(
-										items = genreRecommendations.items,
-										imageLoader = imageLoader,
-										onItemClick = actions.onRelatedClick,
-									)
-								}
-							}
-							genreRecommendations.isLoading -> {
-								item(key = "genre-recommendations-loading", contentType = "genre-recommendations-loading") {
-									RelatedDiscoveryLoading()
-								}
-							}
-							genreRecommendations.hasFailed -> {
-								item(key = "genre-recommendations-failed", contentType = "genre-recommendations-failed") {
-									Column(
-										modifier = Modifier.fillMaxWidth().padding(horizontal = SCREEN_PADDING, vertical = 8.dp),
-										horizontalAlignment = Alignment.CenterHorizontally,
-									) {
-										Text(
-											stringResource(R.string.details_recommendations_failed),
-											style = MaterialTheme.typography.bodyMedium,
-											color = scheme.onSurfaceVariant,
-										)
-										RelatedDiscoveryRetry(actions.onGenreRecommendationsRetry)
-									}
-								}
-							}
+					if (!managed && showGenreRecommendations && genreRecommendations.isNotEmpty()) {
+						item(key = "genre-recommendations", contentType = "genre-recommendations") {
+							GenreRecommendationSection(
+								items = genreRecommendations,
+								imageLoader = imageLoader,
+								onItemClick = actions.onRelatedClick,
+							)
 						}
 					}
 
