@@ -327,7 +327,13 @@ fun downloadItemAD(
 		override fun onClick(v: View) {
 			when (v.id) {
 				R.id.button_cancel -> listener.onCancelClick(item)
-				R.id.button_resume -> listener.onResumeClick(item)
+				R.id.button_resume -> if (
+					item.workState == WorkInfo.State.FAILED || item.workState == WorkInfo.State.CANCELLED
+				) {
+					listener.onRetryClick(item)
+				} else {
+					listener.onResumeClick(item)
+				}
 				R.id.button_skip -> listener.onSkipClick(item)
 				R.id.button_skip_all -> listener.onSkipAllClick(item)
 				R.id.button_pause -> listener.onPauseClick(item)
@@ -566,7 +572,8 @@ fun downloadItemAD(
 				}
 				binding.textViewDetails.textAndVisible = failureMeta.takeIf { it.isNotEmpty() }
 				binding.buttonCancel.isVisible = false
-				binding.buttonResume.isVisible = false
+				binding.buttonResume.isVisible = item.canRetry
+				binding.buttonResume.setText(R.string.retry)
 				binding.buttonSkip.isVisible = false
 				binding.buttonSkipAll.isVisible = false
 				binding.buttonPause.isVisible = false
@@ -582,7 +589,8 @@ fun downloadItemAD(
 				// Do not present the same completion-looking fraction as a successful download.
 				binding.textViewDetails.isVisible = false
 				binding.buttonCancel.isVisible = false
-				binding.buttonResume.isVisible = false
+				binding.buttonResume.isVisible = item.canRetry
+				binding.buttonResume.setText(R.string.retry)
 				binding.buttonSkip.isVisible = false
 				binding.buttonSkipAll.isVisible = false
 				binding.buttonPause.isVisible = false

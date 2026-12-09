@@ -340,6 +340,34 @@ class DownloadsViewModel @Inject constructor(
 		targets.forEach(workScheduler::resume)
 	}
 
+	fun retry(item: DownloadItemModel) {
+		if (item.manga == null) return
+		val targets = rawWorks.value.orEmpty()
+			.filter {
+				it.id in item.workIds &&
+					(it.workState == WorkInfo.State.FAILED || it.workState == WorkInfo.State.CANCELLED)
+			}
+		if (targets.isEmpty()) return
+		launchJob(Dispatchers.IO) {
+			val tasks = ArrayList<Pair<Manga, DownloadTask>>(targets.size)
+			val rescheduledIds = ArrayList<UUID>(targets.size)
+			for (target in targets) {
+				val manga = target.manga ?: continue
+				val task = workScheduler.getTask(target.id) ?: continue
+				// Only restart a task that provably belongs to this row's manga and space.
+				if (task.mangaId != manga.id || task.favouriteSpace != favouriteSpace) continue
+				tasks += manga to task
+				rescheduledIds += target.id
+			}
+			if (tasks.isEmpty()) return@launchJob
+			// Schedule first, then remove the finished records: the fresh work reuses the
+			// same unique work name, and deleting the old ids afterwards keeps the failed
+			// cards from lingering next to the new attempt.
+			workScheduler.schedule(tasks)
+			workScheduler.delete(rescheduledIds)
+		}
+	}
+
 	fun resumeAll() {
 		val targets = rawWorks.value.orEmpty().filter { it.isInActiveSection() && it.canResume }.map { it.id }
 		if (targets.isEmpty()) return

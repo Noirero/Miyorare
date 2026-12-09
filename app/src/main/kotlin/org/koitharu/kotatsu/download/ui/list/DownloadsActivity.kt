@@ -244,6 +244,7 @@ class DownloadsActivity : BaseActivity<ActivityDownloadsBinding>(), DownloadItem
 	override fun onCancelClick(item: DownloadItemModel) = viewModel.cancel(item)
 	override fun onPauseClick(item: DownloadItemModel) = viewModel.pause(item)
 	override fun onResumeClick(item: DownloadItemModel) = viewModel.resume(item)
+	override fun onRetryClick(item: DownloadItemModel) = viewModel.retry(item)
 	override fun onSkipClick(item: DownloadItemModel) { item.workIds.forEach(scheduler::skip) }
 	override fun onSkipAllClick(item: DownloadItemModel) { item.workIds.forEach(scheduler::skipAll) }
 	override fun onSelectionChanged(controller: ListSelectionController, count: Int) { viewBinding.recyclerView.invalidateItemDecorations() }
