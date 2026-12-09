@@ -135,7 +135,7 @@ class MangaListMapper @Inject constructor(
 			when (row) {
 				is MangaGridModel -> row.copy(isSaved = item.id in savedIds)
 				is MangaDetailedListModel -> row.copy(isSaved = item.id in savedIds)
-				is MangaCompactListModel -> row.copy(isSaved = item.id in savedIds)
+				is MangaCompactListModel -> row
 				else -> row
 			}
 		}.filter { row ->

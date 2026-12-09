@@ -105,10 +105,9 @@ class SearchActivity :
 				viewModel.dispatchCurrentGroup(current) {
 					if (current.source == LocalMangaSource) {
 						current.listFilter?.let { router.openLocalSearchResults(viewModel.query, viewModel.kind, viewModel.isNovelScope, it, current.sortOrder) }
-					} else if (current.listFilter == null) {
-						router.openSearch(current.source, viewModel.query)
 					} else {
-						router.openList(current.source, current.listFilter, current.sortOrder)
+						router.openRemoteSearchResults(current.source, viewModel.query, current.listFilter,
+							current.sortOrder, viewModel.hideLibrary.value)
 					}
 				}
 			}
@@ -161,10 +160,12 @@ class SearchActivity :
 		viewModel.hasActiveFilters.observe(this, ::onActiveFiltersChanged)
 		visibilityPreDraw = ViewTreeObserver.OnPreDrawListener {
 			val old = submittedSnapshot
-			if (old == null || !viewModel.isRenderEpochCurrent(viewModel.currentRenderSnapshot().epoch) ||
-				viewModel.isVisibilitySnapshotCurrent(old)) true else {
-				render(viewModel.currentRenderSnapshot())
-				false
+			if (old == null || viewModel.isVisibilitySnapshotCurrent(old)) true else {
+				val now = viewModel.currentRenderSnapshot()
+				if (!viewModel.isRenderEpochCurrent(now.epoch)) true else {
+					render(now)
+					false
+				}
 			}
 		}.also(viewBinding.recyclerView.viewTreeObserver::addOnPreDrawListener)
 		viewModel.renderSnapshots.observe(this, ::render)

@@ -5,6 +5,19 @@ import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import eu.kanade.tachiyomi.network.HttpException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.distinctUntilChanged
+import org.koitharu.kotatsu.core.model.isNsfw
+import org.koitharu.kotatsu.core.prefs.observeAsFlow
+import org.koitharu.kotatsu.favourites.domain.FavouritesRepository
+import org.koitharu.kotatsu.favourites.domain.NormalLibraryMembership
+import org.koitharu.kotatsu.list.ui.model.DiscoveryVisibilityList
+import org.koitharu.kotatsu.list.ui.model.ListHeader
+import org.koitharu.kotatsu.list.ui.model.MangaListModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
@@ -46,7 +59,6 @@ import org.koitharu.kotatsu.local.data.LocalStorageChanges
 import org.koitharu.kotatsu.local.domain.model.LocalManga
 import org.koitharu.kotatsu.mihon.MihonFilterMapper
 import org.koitharu.kotatsu.parsers.model.Manga
-import org.koitharu.kotatsu.parsers.util.sizeOrZero
 import org.koitharu.kotatsu.tsuki.TsukiPluginManager
 import org.jsoup.HttpStatusException
 import java.net.HttpURLConnection
@@ -56,14 +68,15 @@ private const val FILTER_MIN_INTERVAL = 250L
 
 @HiltViewModel
 open class RemoteListViewModel @Inject constructor(
-	savedStateHandle: SavedStateHandle,
+	private val savedStateHandle: SavedStateHandle,
 	mangaRepositoryFactory: MangaRepository.Factory,
 	final override val filterCoordinator: FilterCoordinator,
-	settings: AppSettings,
+	private val settings: AppSettings,
 	protected val mangaListMapper: MangaListMapper,
 	private val exploreRepository: ExploreRepository,
 	sourcesRepository: MangaSourcesRepository,
 	mangaDataRepository: MangaDataRepository,
+	favouritesRepository: FavouritesRepository,
 	@LocalStorageChanges localStorageChanges: SharedFlow<LocalManga?>
 ) : MangaListViewModel(settings, mangaDataRepository, localStorageChanges), FilterCoordinator.Owner {
 
@@ -81,51 +94,142 @@ open class RemoteListViewModel @Inject constructor(
 	val onBrokenSortFallback = MutableEventFlow<Unit>()
 
 	protected val repository = mangaRepositoryFactory.create(source)
-	private val mangaList = MutableStateFlow<List<Manga>?>(null)
-	private val hasNextPage = MutableStateFlow(false)
-	private val listError = MutableStateFlow<Throwable?>(null)
+	internal val discoveryEnabled = savedStateHandle.get<Boolean>(RemoteListFragment.ARG_DISCOVERY_CATALOG) != false &&
+		savedStateHandle.get<Boolean>(RemoteListFragment.ARG_DIAGNOSTIC) != true
+
+	private data class Visibility(val hide: Boolean, val generation: Long = 0)
+	private val visibility = MutableStateFlow(Visibility(
+		discoveryEnabled && savedStateHandle.get<Boolean>(RemoteListFragment.ARG_HIDE_LIBRARY) == true,
+	))
+	internal val hideLibraryEnabled: Boolean get() = visibility.value.hide
+	internal val hideLibrary: StateFlow<Boolean> = visibility
+		.map { it.hide }
+		.stateIn(viewModelScope, SharingStarted.Eagerly, hideLibraryEnabled)
+
+	private val libraryMembership: StateFlow<NormalLibraryMembership?> =
+		(if (discoveryEnabled) favouritesRepository.observeNormalLibraryMembership() else flowOf(null))
+			.withErrorHandling()
+			.stateIn(viewModelScope + Dispatchers.Default, SharingStarted.Eagerly, null)
+
+	/** Raw accumulated results own provider offsets and continuation, never the displayed subset. */
+	private data class CatalogFrame(
+		val filter: FilterCoordinator.Snapshot,
+		val raw: List<Manga>? = null,
+		val hasNext: Boolean = false,
+		val error: Throwable? = null,
+		val loading: Boolean = false,
+		val listingGeneration: Long = 0,
+		val visibilityGeneration: Long = 0,
+		val membershipAtPublication: NormalLibraryMembership? = null,
+	)
+
+	private val page = MutableStateFlow(CatalogFrame(filterCoordinator.snapshot()))
+	private var requestGeneration = 0L
 	private var loadingJob: Job? = null
 	private var randomJob: Job? = null
 
-	override val content = combine(
-		mangaList.map { it?.skipNsfwIfNeeded() },
-		observeListModeWithTriggers(),
-		listError,
-		hasNextPage,
-	) { list, mode, error, hasNext ->
-		buildList(list?.size?.plus(2) ?: 2) {
-			when {
-				list.isNullOrEmpty() && error != null -> add(
-					error.toErrorState(
-						canRetry = true,
-						secondaryAction = if (error.getCauseUrl().isNullOrEmpty()) 0 else R.string.open_in_browser,
-					),
-				)
+	internal fun setHideLibrary(value: Boolean) {
+		if (!discoveryEnabled || value == visibility.value.hide) return
+		savedStateHandle[RemoteListFragment.ARG_HIDE_LIBRARY] = value
+		visibility.value = Visibility(value, visibility.value.generation + 1)
+	}
 
+	override val content: StateFlow<List<ListModel>> = combine(
+		page,
+		observeListModeWithTriggers(),
+		visibility,
+		libraryMembership,
+		settings.observeAsFlow(AppSettings.KEY_DISABLE_NSFW) { isNsfwContentDisabled },
+	) { current, mode, filter, membership, nsfwDisabled ->
+		if (current.filter != filterCoordinator.snapshot()) return@combine listOf(LoadingState)
+		val list = current.raw?.let { raw -> if (nsfwDisabled) raw.filterNot { it.isNsfw() } else raw }
+		if (!discoveryEnabled) {
+			// Preserve diagnostic and non-Normal catalog rendering.
+			return@combine buildList<ListModel> {
+				when {
+					list.isNullOrEmpty() && current.error != null -> add(current.error.toErrorState(
+						canRetry = true,
+						secondaryAction = if (current.error.getCauseUrl().isNullOrEmpty()) 0 else R.string.open_in_browser,
+					))
+					list == null -> add(LoadingState)
+					list.isEmpty() -> add(createEmptyState(filterCoordinator.isFilterApplied))
+					else -> {
+						mapMangaList(this, list, mode)
+						when {
+							current.error != null -> add(current.error.toErrorFooter())
+							current.hasNext -> add(LoadingFooter())
+							else -> getFooter()?.let(::add)
+						}
+					}
+				}
+				onBuildList(this)
+			}
+		}
+		if (membership == null || !membership.isCurrent) return@combine listOf(LoadingState)
+		val eligible = mangaListMapper.toNormalDiscoveryModels(list.orEmpty(), mode)
+		val visible = if (filter.hide) eligible.filterNot { it.id in membership.ids } else eligible
+		val hidden = eligible.size - visible.size
+		// A visibility-only update must not cause a new page request just because a shorter
+		// RecyclerView now reaches the scroll threshold. Offer a manual continuation instead.
+		val manualContinuation = current.hasNext && (
+			(hidden > 0 && visible.isEmpty()) ||
+			current.visibilityGeneration != filter.generation ||
+			(filter.hide && current.membershipAtPublication != membership)
+		)
+		val items = buildList<ListModel> {
+			if (filter.hide) add(
+				if (hidden > 0) ListHeader(textRes = R.plurals.discovery_library_hidden, quantity = hidden,
+					buttonTextRes = R.string.show, payload = SHOW_LIBRARY, itemKey = SHOW_LIBRARY)
+				else ListHeader(R.string.discovery_hide_library_on, R.string.discovery_hide_library_turn_off,
+					SHOW_LIBRARY, itemKey = SHOW_LIBRARY),
+			)
+			when {
+				list.isNullOrEmpty() && current.error != null -> add(current.error.toErrorState(
+					canRetry = true,
+					secondaryAction = if (current.error.getCauseUrl().isNullOrEmpty()) 0 else R.string.open_in_browser,
+				))
 				list == null -> add(LoadingState)
-				list.isEmpty() -> add(createEmptyState(canResetFilter = filterCoordinator.isFilterApplied))
+				eligible.isEmpty() -> add(createEmptyState(filterCoordinator.isFilterApplied))
 				else -> {
-					mapMangaList(this, list, mode)
+					addAll(visible)
 					when {
-						error != null -> add(error.toErrorFooter())
-						hasNext -> add(LoadingFooter())
-						else -> getFooter()?.let(::add)
+						current.error != null -> add(current.error.toErrorFooter())
+						current.loading -> add(LoadingFooter())
+						manualContinuation -> add(ButtonFooter(R.string.discovery_load_more))
+						current.hasNext -> add(LoadingFooter())
+						visible.isNotEmpty() -> getFooter()?.let(::add)
 					}
 				}
 			}
 			onBuildList(this)
 		}
+		val snapshot = DiscoveryVisibilityList(membership.revision, items) {
+			current.filter == filterCoordinator.snapshot() &&
+				current.listingGeneration == page.value.listingGeneration &&
+				visibility.value == filter && libraryMembership.value == membership &&
+				settings.isNsfwContentDisabled == nsfwDisabled
+		}
+		if (snapshot.isCurrent) snapshot else listOf(LoadingState)
 	}.stateIn(viewModelScope + Dispatchers.Default, SharingStarted.Lazily, listOf(LoadingState))
 
 	init {
 		filterCoordinator.observe()
+			.distinctUntilChanged()
+			.onEach { filterState ->
+				// Retire the obsolete listing before debounce, including an A -> B -> A change.
+				if (page.value.filter != filterState) {
+					requestGeneration++
+					loadingJob?.cancel()
+					page.value = CatalogFrame(filterState, listingGeneration = requestGeneration)
+				}
+			}
 			.debounce(FILTER_MIN_INTERVAL)
 			.onEach { filterState ->
 				loadingJob?.cancelAndJoin()
-				mangaList.value = null
-				loadList(filterState, false)
+				loadingJob = null
+				if (filterState == filterCoordinator.snapshot()) loadList(filterState, false)
 			}.catch { error ->
-				listError.value = error
+				page.value = page.value.copy(error = error, loading = false)
 			}.launchIn(viewModelScope)
 
 		launchJob(Dispatchers.Default) {
@@ -139,13 +243,29 @@ open class RemoteListViewModel @Inject constructor(
 	}
 
 	override fun onRetry() {
-		loadList(filterCoordinator.snapshot(), append = !mangaList.value.isNullOrEmpty())
+		loadList(filterCoordinator.snapshot(), append = !page.value.raw.isNullOrEmpty())
 	}
 
-	fun loadNextPage() {
-		if (hasNextPage.value && listError.value == null) {
-			loadList(filterCoordinator.snapshot(), append = true)
+	internal val hasManualContinuation: Boolean
+		get() = discoveryEnabled && (content.value as? DiscoveryVisibilityList)?.let { list ->
+			list.isCurrent && ButtonFooter(R.string.discovery_load_more) in list
+		} == true
+
+	fun loadNextPage(userDriven: Boolean = false, manual: Boolean = false) {
+		val current = page.value
+		if (!current.hasNext || current.error != null || current.loading ||
+			current.filter != filterCoordinator.snapshot()) return
+		if (discoveryEnabled) {
+			val snapshot = content.value as? DiscoveryVisibilityList ?: return
+			if (!snapshot.isCurrent) return
+			if (manual) {
+				if (!hasManualContinuation) return
+			} else {
+				if (snapshot.none { it is MangaListModel }) return
+				if (!userDriven && hasManualContinuation) return
+			}
 		}
+		loadList(current.filter, append = true)
 	}
 
 	/**
@@ -159,45 +279,56 @@ open class RemoteListViewModel @Inject constructor(
 	}
 
 	protected fun loadList(filterState: FilterCoordinator.Snapshot, append: Boolean): Job {
-		loadingJob?.let {
-			if (it.isActive) return it
-		}
-		return launchLoadingJob(Dispatchers.Default) {
+		loadingJob?.let { if (it.isActive) return it }
+		val previous = page.value.takeIf { it.filter == filterState }
+			?: CatalogFrame(filterState, listingGeneration = requestGeneration)
+		val token = ++requestGeneration
+		page.value = previous.copy(error = null, loading = true)
+		val job = launchLoadingJob(Dispatchers.Main.immediate, start = CoroutineStart.LAZY) {
 			try {
-				listError.value = null
-				val list = repository.getList(
-					offset = if (append) mangaList.value.sizeOrZero() else 0,
-					order = filterState.sortOrder,
-					filter = filterState.listFilter,
+				val list = withContext(Dispatchers.Default) {
+					repository.getList(
+						offset = if (append) previous.raw.orEmpty().size else 0,
+						order = filterState.sortOrder,
+						filter = filterState.listFilter,
+					)
+				}
+				ensureActive()
+				if (token != requestGeneration || filterState != filterCoordinator.snapshot()) return@launchLoadingJob
+				val prevList = previous.raw.orEmpty()
+				val next = if (append) (prevList + list).distinctById() else list.distinctById()
+				page.value = CatalogFrame(
+					filter = filterState,
+					raw = next,
+					hasNext = if (append) prevList != next else list.size > prevList.size || previous.hasNext,
+					listingGeneration = if (append) previous.listingGeneration else token,
+					visibilityGeneration = visibility.value.generation,
+					membershipAtPublication = libraryMembership.value,
 				)
-				val prevList = mangaList.value.orEmpty()
-				if (!append) {
-					mangaList.value = list.distinctById()
-				} else if (list.isNotEmpty()) {
-					mangaList.value = (prevList + list).distinctById()
-				}
-				hasNextPage.value = if (append) {
-					prevList != mangaList.value
-				} else {
-					list.size > prevList.size || hasNextPage.value
-				}
 			} catch (e: CancellationException) {
 				throw e
 			} catch (e: Throwable) {
+				if (token != requestGeneration || filterState != filterCoordinator.snapshot()) return@launchLoadingJob
 				e.printStackTraceDebug()
 				if (filterState.hasSourceSort() && e.isNotFound()) {
+					page.value = previous.copy(hasNext = false, loading = false)
 					filterCoordinator.resetSourceSort()
 					onBrokenSortFallback.call(Unit)
-					hasNextPage.value = false
 					return@launchLoadingJob
 				}
-				listError.value = e
-				if (!mangaList.value.isNullOrEmpty()) {
-					errorEvent.call(e)
-				}
-				hasNextPage.value = false
+				page.value = previous.copy(error = e, hasNext = false, loading = false)
+				if (!previous.raw.isNullOrEmpty()) errorEvent.call(e)
+			} finally {
+				if (token == requestGeneration && page.value.loading) page.value = page.value.copy(loading = false)
 			}
-		}.also { loadingJob = it }
+		}
+		loadingJob = job
+		job.start()
+		return job
+	}
+
+	internal companion object {
+		const val SHOW_LIBRARY = "catalog_show_library"
 	}
 
 	protected open fun createEmptyState(canResetFilter: Boolean) = EmptyState(

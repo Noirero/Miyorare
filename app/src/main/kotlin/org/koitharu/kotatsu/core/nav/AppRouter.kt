@@ -149,6 +149,16 @@ class AppRouter private constructor(
     fun openSourceFilters(source: MangaSource) =
         openSourceCatalog(source, null, null, showFilters = true)
 
+    /** Only Global Search's Show all route supplies an explicit catalog visibility state. */
+    fun openRemoteSearchResults(
+        source: MangaSource,
+        query: String,
+        filter: MangaListFilter?,
+        sortOrder: SortOrder?,
+        hideLibrary: Boolean,
+    ) = openSourceCatalog(source, filter ?: MangaListFilter(query = query),
+        if (filter == null) null else sortOrder, hideLibrary = hideLibrary)
+
     private fun openSourceCatalog(
         source: MangaSource,
         filter: MangaListFilter?,
@@ -157,6 +167,7 @@ class AppRouter private constructor(
         transientSort: Boolean = false,
         showFilters: Boolean = false,
         diagnosticTest: Boolean = false,
+        hideLibrary: Boolean? = null,
     ) {
         val context = contextOrNull() ?: return
         // The extension is not installed, so the list could only ever show an
@@ -177,6 +188,9 @@ class AppRouter private constructor(
             return
         }
         val intent = listIntent(context, source, filter, sortOrder, resolveFavouriteSpace(), diagnosticTest)
+        if (hideLibrary != null && source.unwrap() != org.koitharu.kotatsu.core.model.LocalMangaSource) {
+            intent.putExtra(KEY_CATALOG_HIDE_LIBRARY, hideLibrary)
+        }
         if (overview && source.unwrap() != org.koitharu.kotatsu.core.model.LocalMangaSource) {
             intent.setClass(context, SourceOverviewActivity::class.java)
         }
@@ -1077,6 +1091,7 @@ class AppRouter private constructor(
         const val KEY_SOURCE_CATALOG_AUTO_MIGRATE = "source_catalog_auto_migrate"
         const val KEY_SOURCE = "source"
         const val KEY_DIAGNOSTIC_TEST = "diagnostic_test"
+        const val KEY_CATALOG_HIDE_LIBRARY = "catalog_hide_library"
         const val KEY_SCROLL_TO_LANGUAGE = "scroll_to_language"
         const val KEY_AUTO_DOWNLOAD = "auto_download"
         const val KEY_TAB = "tab"
