@@ -24,10 +24,6 @@ data class MangaDetails(
     private val override: MangaOverride?,
     val description: CharSequence?,
     val isLoaded: Boolean,
-    /** True when this snapshot is the downloaded/local fallback because the source failed to load. */
-    val isSourceLoadFailed: Boolean = false,
-    /** Room details-snapshot timestamp (millis) this state was built from; 0 when unknown/local. */
-    val snapshotUpdatedAt: Long = 0L,
 ) {
 
     constructor(manga: Manga) : this(
