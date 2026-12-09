@@ -211,7 +211,7 @@ class ExploreFragment :
 		val headerAdapter = ExploreAdapter(
 			this,
 			this,
-			mangaClickListener = { manga, _ -> if (viewModel.canOpenSuggestion(manga)) router.openDetails(manga) },
+			mangaClickListener = { manga, _ -> viewModel.resolveSuggestion(manga)?.let { router.openDetails(it) } },
 			onTipClose = { viewModel.dismissLanguageTip() },
 		)
 		with(header.recyclerViewHeader) {

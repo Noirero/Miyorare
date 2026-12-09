@@ -423,9 +423,12 @@ class ExploreViewModel @Inject constructor(
 			item.hideLibrary == settings.isSuggestionsHideLibrary &&
 			item.nsfwDisabled == settings.isNsfwContentDisabled
 
-	internal fun canOpenSuggestion(manga: Manga): Boolean = headerContent.value
+	internal fun resolveSuggestion(manga: Manga): Manga? = headerContent.value
 		.filterIsInstance<RecommendationsItem>()
-		.any { isCurrentRecommendation(it) && it.manga.any { model -> model.manga == manga } }
+		.filter(::isCurrentRecommendation)
+		.flatMap { it.manga }
+		.map { it.manga }
+		.singleOrNull { it.id == manga.id && it.source.name == manga.source.name && it.url == manga.url }
 
 	private fun List<Manga>.toRecommendationList() = map { manga ->
 		MangaCompactListModel(

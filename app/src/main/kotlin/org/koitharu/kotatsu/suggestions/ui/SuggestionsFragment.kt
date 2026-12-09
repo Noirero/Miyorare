@@ -23,7 +23,7 @@ class SuggestionsFragment : MangaListFragment() {
 	override val guardsDiscoveryVisibility = true
 
 	override fun onListHeaderClick(item: ListHeader, view: View) {
-		if (item.payload == SuggestionsViewModel.SHOW_LIBRARY && isDiscoveryActionCurrent()) {
+		if (item.payload == SuggestionsViewModel.SHOW_LIBRARY && isDiscoveryActionCurrent() && viewModel.content.value.any { it == item }) {
 			viewModel.showLibrary()
 		}
 	}

@@ -124,9 +124,18 @@ class SearchViewModel @Inject constructor(
 		val publicModel: SearchResultsListModel? = null,
 		val isolation: PrivateFavouritesIsolation.SearchRevision? = null,
 		val remote: RemoteValidity? = null,
+		val rawModel: SearchResultsListModel? = null,
 	) {
-		fun visible(revision: PrivateFavouritesIsolation.SearchRevision): SearchResultsListModel? =
-			if (isolation == null || (isolation == revision && revision.mutations == 0)) model else publicModel
+		private val awaitingSafety = rawModel?.takeIf {
+			remote?.policy?.nsfwDisabled == true && it.list.isNotEmpty()
+		}?.copy(list = emptyList(), isLoading = true)
+
+		fun visible(revision: PrivateFavouritesIsolation.SearchRevision): SearchResultsListModel? {
+			if (awaitingSafety != null && (isolation != revision || revision.mutations != 0)) {
+				return awaitingSafety
+			}
+			return if (isolation == null || (isolation == revision && revision.mutations == 0)) model else publicModel
+		}
 
 		// Preserve the exact row instances used by action authorization. Cache only this group's
 		// transient projection, never the provider outcome or generic search cache.
@@ -142,7 +151,6 @@ class SearchViewModel @Inject constructor(
 		): GroupProjection? {
 			val eligible = visible(revision) ?: return null
 			if (!hideLibrary || remote == null || eligible.list.isEmpty()) return GroupProjection(eligible)
-			if (!remote.isCurrent()) return null
 			if (membership == null || membership.revision != revision || !membership.isCurrent) return null
 			if (projectedFrom === eligible && projectedMembership == membership) return projected
 			val hidden = eligible.list.filter { it.id in membership.ids }.mapTo(HashSet()) { it.id }
@@ -178,6 +186,7 @@ class SearchViewModel @Inject constructor(
 
 	private var searchJob: Job? = null
 	private var projectionJob: Job? = null
+	private var remoteProjectionJob: Job? = null
 	private val executionOwner = SearchExecutionOwner.globalSearch
 	@Volatile private var executionToken: Long? = null
 	@Volatile private var searchActive = false
@@ -210,7 +219,10 @@ class SearchViewModel @Inject constructor(
 		membership: NormalLibraryMembership?,
 	): List<GroupProjection> =
 		if (current.policy != policy || policy.mutations != 0) emptyList()
-		else current.groups.mapNotNull { it.project(revision, hide, membership) }
+		else current.groups.mapNotNull { group ->
+			if (hide && group.remote?.isCurrent() == false && group.model.list.isNotEmpty()) null
+			else group.project(revision, hide, membership)
+		}
 
 	private fun visibleGroups(): List<SearchResultsListModel> = visibleProjections(
 		frame.value, PrivateFavouritesIsolation.searchRevision.value, searchCache.capturePolicy(),
@@ -284,6 +296,7 @@ class SearchViewModel @Inject constructor(
 		executionToken = null
 		searchJob?.cancel()
 		projectionJob?.cancel()
+		remoteProjectionJob?.cancel()
 	}
 
 	@MainThread
@@ -372,7 +385,8 @@ class SearchViewModel @Inject constructor(
 		recordLocalRowBridge(current.epoch, isolation.generation, groups.firstOrNull { it.source == LocalMangaSource })
 		val waitingForMembership = hide && (membership == null || membership.revision != isolation || !membership.isCurrent) &&
 			current.groups.any { it.remote != null && it.model.list.isNotEmpty() }
-		val loading = current.loading || current.progress.completed < current.progress.total || waitingForMembership
+		val loading = current.loading || current.progress.completed < current.progress.total || waitingForMembership ||
+			groups.any { it.isLoading }
 		val visibleGroups = groups
 			.filter { group -> !hasResultsOnly || group.list.isNotEmpty() || group.isLoading || group.error != null }
 			.sortedBy { it.rank }
@@ -453,6 +467,7 @@ class SearchViewModel @Inject constructor(
 				val token = executionToken ?: return@collect
 				if (current.mutations == 0 && searchActive && executionOwner.isCurrent(token)) {
 					refreshProjections(token, isNovelScope)
+					refreshRemoteProjections(token, current)
 				}
 			}
 		}
@@ -515,7 +530,11 @@ class SearchViewModel @Inject constructor(
 								tapped.manga.id == row.manga.id && tapped.manga.url == row.manga.url &&
 								(row.manga.id to row.manga.url) in localUniqueKeys
 						} else {
-							tapped.manga.matchesActionIdentity(row.manga)
+							// A superseded hidden remote hit must not be revived as a different
+							// group's intentionally visible Favourites/History representation.
+							(!hideLibraryState.value || libraryMembership.value?.let {
+								it.isCurrent && tapped.id !in it.ids
+							} == true) && tapped.manga.matchesActionIdentity(row.manga)
 						}
 					}
 				}
@@ -558,6 +577,7 @@ class SearchViewModel @Inject constructor(
 
 	internal fun isCurrentActionGroup(group: SearchResultsListModel): Boolean =
 		isRenderEpochCurrent(frame.value.epoch) && visibleGroups().any { it === group } &&
+		(!hideLibraryState.value || !hasResultsOnlyState.value || group.list.isNotEmpty() || group.isLoading || group.error != null) &&
 		(!settings.isNsfwContentDisabled || !group.source.isNsfw())
 
 	internal suspend fun authorizeActionGroup(group: SearchResultsListModel): SearchResultsListModel? {
@@ -696,6 +716,7 @@ class SearchViewModel @Inject constructor(
 		executionToken = epoch
 		searchJob?.cancel()
 		projectionJob?.cancel()
+		remoteProjectionJob?.cancel()
 		// Local work never waits for a cancelled remote provider to drain.
 		refreshProjections(epoch, novelScope)
 		if (local) return
@@ -830,29 +851,60 @@ class SearchViewModel @Inject constructor(
 				isTitleOverCover = settings.isTitleOverCover, isGridSpacingIncreased = settings.isGridSpacingIncreased) },
 			error = outcome.exceptionOrNull(), rank = rank,
 		)
-		// An ordinary public title must not wait for library badges. Respect the
-		// current rating policy, including local rating overrides when restricted.
-		val revision = PrivateFavouritesIsolation.searchRevision.value
-		val mapped = if (validity.policy.nsfwDisabled) {
-			runCatchingCancellable { mangaListMapper.toNormalSearchGridModels(manga) }.getOrElse {
-				if (complete != 0) discardRemote(epoch, source)
-				return
-			}
-		} else null
-		val public = if (mapped != null) raw.copy(list = raw.list.filter { row -> mapped.any { it.id == row.id } }) else raw
 		if (!validity.isCurrent()) {
 			if (complete != 0) discardRemote(epoch, source)
 			return
 		}
-		publish(epoch) { mergeResults(listOf(Group(public, public, remote = validity)), complete) }
-		if (manga.isEmpty() || revision.mutations != 0) return
-		val decorated = mapped ?: runCatchingCancellable {
-			mangaListMapper.toNormalSearchGridModels(manga)
-		}.getOrElse { return }
+		// Keep raw results independently of the visibility projection. When rating overrides
+		// need a fresh Normal-safe read, publish only a loading header until that read completes.
+		val public = if (validity.policy.nsfwDisabled && manga.isNotEmpty()) {
+			raw.copy(list = emptyList(), isLoading = true)
+		} else raw
+		publish(epoch) { mergeResults(listOf(Group(public, public, remote = validity, rawModel = raw)), complete) }
+		if (manga.isNotEmpty()) projectRemoteGroup(epoch, raw, validity, PrivateFavouritesIsolation.searchRevision.value)
+	}
+
+	private fun refreshRemoteProjections(epoch: Long, revision: PrivateFavouritesIsolation.SearchRevision) {
+		remoteProjectionJob?.cancel()
+		if (revision.mutations != 0) return
+		val groups = frame.value.groups.filter { it.rawModel?.list?.isNotEmpty() == true && it.isolation != revision }
+		remoteProjectionJob = launchJob(Dispatchers.Default) {
+			// Local membership or Private transitions never re-execute the provider. Limit
+			// decoration work independently of the provider execution/drain semaphore.
+			coroutineScope {
+				val permits = Semaphore(2)
+				for (group in groups) launch {
+					permits.withPermit {
+						val raw = group.rawModel ?: return@withPermit
+						val validity = group.remote ?: return@withPermit
+						projectRemoteGroup(epoch, raw, validity, revision)
+					}
+				}
+			}
+		}
+	}
+
+	private suspend fun projectRemoteGroup(
+		epoch: Long,
+		raw: SearchResultsListModel,
+		validity: RemoteValidity,
+		revision: PrivateFavouritesIsolation.SearchRevision,
+	) {
+		if (revision.mutations != 0 || PrivateFavouritesIsolation.searchRevision.value != revision ||
+			!executionOwner.isCurrent(epoch) || !validity.isCurrent()) return
+		val mapped = runCatchingCancellable { mangaListMapper.toNormalSearchGridModels(raw.list.map { it.manga }) }
+		val decorated = mapped.getOrNull()
+		if (decorated == null && !validity.policy.nsfwDisabled) return
+		val public = if (decorated == null) raw.copy(list = emptyList(), error = mapped.exceptionOrNull())
+		else if (validity.policy.nsfwDisabled) {
+			raw.copy(list = raw.list.filter { row -> decorated.any { it.manga === row.manga } })
+		} else raw
 		if (!validity.isCurrent()) return
 		publish(epoch) {
 			PrivateFavouritesIsolation.publishIfCurrent(revision) {
-				mergeResults(listOf(Group(public.copy(list = decorated), public, revision, validity)))
+				if (validity.isCurrent() && frame.value.groups.any { it.rawModel === raw && it.remote == validity }) {
+					mergeResults(listOf(Group(public.copy(list = decorated.orEmpty()), public, revision, validity, raw)))
+				}
 			}
 		}
 	}

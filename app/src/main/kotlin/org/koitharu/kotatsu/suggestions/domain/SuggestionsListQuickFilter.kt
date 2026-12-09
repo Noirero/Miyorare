@@ -37,6 +37,7 @@ class SuggestionsListQuickFilter @Inject constructor(
 			icon = R.drawable.ic_heart_off,
 			isChecked = hideLibrary,
 			data = hideOption,
+			isAlwaysCheckable = true,
 		))
 		return QuickFilter(chips)
 	}

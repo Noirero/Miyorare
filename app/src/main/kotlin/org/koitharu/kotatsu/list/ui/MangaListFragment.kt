@@ -104,15 +104,26 @@ abstract class MangaListFragment :
 			it.isCurrent && viewModel.content.value === it
 		} == true
 
-	protected fun isDiscoveryRowCurrent(item: MangaListModel): Boolean =
-		isDiscoveryActionCurrent() && (!guardsDiscoveryVisibility ||
-			displayedDiscoverySnapshot?.any { it == item } == true)
+	private fun Manga.matchesDiscoveryIdentity(other: Manga): Boolean =
+		id == other.id && source.name == other.source.name && url == other.url
 
-	private fun isDiscoveryMangaCurrent(manga: Manga): Boolean =
-		isDiscoveryActionCurrent() && (!guardsDiscoveryVisibility ||
-			displayedDiscoverySnapshot?.filterIsInstance<MangaListModel>()?.any {
-				it.manga == manga || it.toMangaWithOverride() == manga
-			} == true)
+	private fun currentDiscoveryRow(item: MangaListModel): MangaListModel? {
+		if (!guardsDiscoveryVisibility) return item
+		if (!isDiscoveryActionCurrent()) return null
+		return displayedDiscoverySnapshot?.filterIsInstance<MangaListModel>()?.singleOrNull {
+			it == item && it.manga.matchesDiscoveryIdentity(item.manga)
+		}
+	}
+
+	protected fun isDiscoveryRowCurrent(item: MangaListModel): Boolean = currentDiscoveryRow(item) != null
+
+	private fun currentDiscoveryManga(manga: Manga): Manga? {
+		if (!guardsDiscoveryVisibility) return manga
+		if (!isDiscoveryActionCurrent()) return null
+		return displayedDiscoverySnapshot?.filterIsInstance<MangaListModel>()?.singleOrNull {
+			it.manga.matchesDiscoveryIdentity(manga) || it.toMangaWithOverride().matchesDiscoveryIdentity(manga)
+		}?.toMangaWithOverride()
+	}
 
 	private fun clearStaleDiscoverySnapshot(): Boolean {
 		if (submittedDiscoverySnapshot?.isCurrent != false && displayedDiscoverySnapshot?.isCurrent != false) return false
@@ -219,9 +230,9 @@ abstract class MangaListFragment :
 	}
 
 	override fun onItemClick(item: MangaListModel, view: View) {
-		if (!isDiscoveryRowCurrent(item)) return
-		if (selectionController?.onItemClick(item.id) != true) {
-			val manga = item.toMangaWithOverride()
+		val current = currentDiscoveryRow(item) ?: return
+		if (selectionController?.onItemClick(current.id) != true) {
+			val manga = current.toMangaWithOverride()
 			if ((activity as? MangaListActivity)?.showPreview(manga) != true) {
 				router.openDetails(manga)
 			}
@@ -239,15 +250,16 @@ abstract class MangaListFragment :
 	}
 
 	override fun onReadClick(manga: Manga, view: View) {
-		if (!isDiscoveryMangaCurrent(manga)) return
-		if (selectionController?.onItemClick(manga.id) != true) {
-			router.openReader(manga)
+		val current = currentDiscoveryManga(manga) ?: return
+		if (selectionController?.onItemClick(current.id) != true) {
+			router.openReader(current)
 		}
 	}
 
 	override fun onTagClick(manga: Manga, tag: MangaTag, view: View) {
-		if (!isDiscoveryMangaCurrent(manga)) return
-		if (selectionController?.onItemClick(manga.id) != true) {
+		val current = currentDiscoveryManga(manga) ?: return
+		if (guardsDiscoveryVisibility && tag !in current.tags) return
+		if (selectionController?.onItemClick(current.id) != true) {
 			router.showTagDialog(tag)
 		}
 	}

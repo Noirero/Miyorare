@@ -1,7 +1,5 @@
 package org.koitharu.kotatsu.suggestions.ui
 
-import android.content.Context
-import dagger.hilt.android.qualifiers.ApplicationContext
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.map
@@ -40,7 +38,6 @@ import kotlinx.coroutines.flow.SharedFlow
 class SuggestionsViewModel @Inject constructor(
 	repository: SuggestionRepository,
 	private val settings: AppSettings,
-	@ApplicationContext private val context: Context,
 	private val mangaListMapper: MangaListMapper,
 	private val quickFilter: SuggestionsListQuickFilter,
 	private val suggestionsScheduler: SuggestionsWorker.Scheduler,
@@ -72,9 +69,11 @@ class SuggestionsViewModel @Inject constructor(
 		val items = buildList<ListModel> {
 			quickFilter.filterItem(filters, hideLibrary)?.let(::add)
 			if (hidden > 0) add(ListHeader(
-				context.resources.getQuantityString(R.plurals.discovery_library_hidden, hidden, hidden),
-				R.string.show,
-				SHOW_LIBRARY,
+				textRes = R.plurals.discovery_library_hidden,
+				quantity = hidden,
+				buttonTextRes = R.string.show,
+				payload = SHOW_LIBRARY,
+				itemKey = SHOW_LIBRARY,
 			))
 			if (visible.isEmpty() && hidden == 0) add(EmptyState(
 				icon = R.drawable.ic_empty_common,

@@ -186,6 +186,7 @@ class ChipsView @JvmOverloads constructor(
 		val isCheckedIconVisible: Boolean = true,
 		val isIconOnly: Boolean = false,
 		val data: Any? = null,
+		val isAlwaysCheckable: Boolean = false,
 	)
 
 	private inner class DataChip(context: Context) : Chip(context) {
@@ -267,9 +268,9 @@ class ChipsView @JvmOverloads constructor(
 			}
 			applyIconOnlyStyle(model.isIconOnly)
 			isClickable = onChipClickListener != null
-			if (model.isChecked) {
+			if (model.isChecked || model.isAlwaysCheckable) {
 				isCheckable = true
-				isChecked = true
+				isChecked = model.isChecked
 			} else {
 				isChecked = false
 				isCheckable = false

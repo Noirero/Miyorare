@@ -184,7 +184,7 @@ open class RemoteListViewModel @Inject constructor(
 					SHOW_LIBRARY, itemKey = SHOW_LIBRARY),
 			)
 			when {
-				list.isNullOrEmpty() && current.error != null -> add(current.error.toErrorState(
+				eligible.isEmpty() && current.error != null -> add(current.error.toErrorState(
 					canRetry = true,
 					secondaryAction = if (current.error.getCauseUrl().isNullOrEmpty()) 0 else R.string.open_in_browser,
 				))

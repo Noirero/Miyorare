@@ -52,6 +52,11 @@ import org.koitharu.kotatsu.core.ui.model.MangaOverride
 import org.koitharu.kotatsu.history.data.HistoryEntity
 import org.koitharu.kotatsu.list.ui.model.MangaGridModel
 import org.koitharu.kotatsu.list.ui.model.MangaListModel
+import org.koitharu.kotatsu.list.ui.model.ButtonFooter
+import org.koitharu.kotatsu.list.ui.model.DiscoveryVisibilityList
+import org.koitharu.kotatsu.list.ui.model.ListHeader
+import org.koitharu.kotatsu.remotelist.ui.RemoteListFragment
+import org.koitharu.kotatsu.remotelist.ui.RemoteListViewModel
 import org.koitharu.kotatsu.core.util.ext.MimeType
 import org.koitharu.kotatsu.download.domain.DownloadDestinationStore
 import org.koitharu.kotatsu.details.ui.DetailsExpressiveActivity
@@ -689,6 +694,179 @@ class UnifiedSearchSessionRuntimeTest {
 			if (manager.isInstalled(siblingId)) manager.uninstall(siblingId)
 			if (manager.isInstalled(failedId)) manager.uninstall(failedId)
 			manager.uninstall(pluginId)
+		}
+	}
+
+	@Test fun hideLibraryReprojectsRetainedRemoteRowsWithoutProviderWork(): Unit = runBlocking {
+		val manager = lnManager.get()
+		val firstId = query + "owned"
+		val alternativeId = query + "alternative"
+		val oldMode = searchPrefs.globalMode
+		val oldPinned = settings.isSearchPinnedOnly
+		val oldHasResults = searchPrefs.globalHasResultsOnly
+		val oldHide = searchPrefs.globalHideLibrary
+		val oldScope = settings.isGlobalSearchNovelScope
+		var vm: SearchViewModel? = null
+		var restorePins: org.koitharu.kotatsu.core.ui.util.ReversibleHandle? = null
+		var restoreFixture: org.koitharu.kotatsu.core.ui.util.ReversibleHandle? = null
+		fun plugin(id: String, includePrivate: Boolean) = """
+			let calls = 0;
+			exports.default = {
+				id: "$id", name: "$id", site: "https://example.invalid", lang: "en", version: "1",
+				searchNovels: async function(q, page) {
+					if (q === "1075-probe") return calls;
+					calls++;
+					return [{name: q + " same title", path: "/owned", cover: ""}${if (includePrivate) """, {name: q + " private title", path: "/private", cover: ""}""" else ""}];
+				}
+			};
+		""".trimIndent()
+		try {
+			manager.install(firstId, plugin(firstId, true))
+			manager.install(alternativeId, plugin(alternativeId, false))
+			val first = requireNotNull(manager.getById(firstId))
+			val alternative = requireNotNull(manager.getById(alternativeId))
+			sources.ensureExternalSourcesReady()
+			restorePins = sources.setIsPinned(sources.getPinnedSources(), false)
+			restoreFixture = sources.setIsPinned(listOf(first, alternative), true)
+			settings.isSearchLocalOnly = false
+			settings.isSearchPinnedOnly = true
+			searchPrefs.globalMode = SearchSourceMode.PINNED_ONLY
+			searchPrefs.globalHasResultsOnly = false
+			searchPrefs.globalHideLibrary = false
+			val active = newSearchViewModel(novelScope = true)
+			vm = active
+			fun SearchViewModel.RenderSnapshot.group(name: String) =
+				items.filterIsInstance<SearchResultsListModel>().firstOrNull { it.source.name == name }
+			suspend fun awaitState(predicate: (SearchViewModel.RenderSnapshot) -> Boolean) = withTimeout(20_000) {
+				active.renderSnapshots.first { active.isRenderEpochCurrent(it.epoch) && !it.loading && predicate(it) }
+			}
+			val initial = awaitState { it.group(first.name)?.list?.size == 2 && it.group(alternative.name)?.list?.size == 1 }
+			val owned = initial.group(first.name)!!.list.single { it.manga.url.endsWith("/owned") }
+			val privateRow = initial.group(first.name)!!.list.single { it.id != owned.id }
+			val alternate = initial.group(alternative.name)!!.list.single()
+			assertNotEquals(owned.id, alternate.id)
+			assertEquals(owned.manga.title, alternate.manga.title)
+			val firstCategory = favourites.createCategory("1075 Normal", ListSortOrder.NEWEST, false, false, true, FavouriteSpace.NORMAL)
+			val secondCategory = favourites.createCategory("1075 Normal second", ListSortOrder.NEWEST, false, false, true, FavouriteSpace.NORMAL)
+			favourites.updateCategoryMemberships(listOf(owned.manga), mapOf(firstCategory.id to true, secondCategory.id to true), FavouriteSpace.NORMAL)
+			favourite(privateRow.manga, FavouriteSpace.PRIVATE)
+			withContext(Dispatchers.Main) { active.setHideLibrary(true) }
+			val hidden = awaitState {
+				it.hideLibrary && it.hiddenCount == 1 &&
+					it.group(first.name)?.list?.map { row -> row.id } == listOf(privateRow.id) &&
+					it.group(alternative.name)?.list?.singleOrNull()?.id == alternate.id &&
+					it.items.filterIsInstance<SearchResultsListModel>().any { group -> group.titleResId == R.string.favourites && group.list.any { row -> row.id == owned.id } }
+			}
+			assertEquals(initial.epoch, hidden.epoch)
+			assertTrue(active.authorizeActionItems(listOf(owned)).isEmpty())
+			assertFalse((hidden.group(first.name)!!.list.single() as MangaGridModel).isFavorite)
+			assertEquals(1, (jsHost.call(firstId, "searchNovels", listOf("1075-probe", 1)) as Number).toInt())
+			assertEquals(1, (jsHost.call(alternativeId, "searchNovels", listOf("1075-probe", 1)) as Number).toInt())
+			favourites.updateCategoryMemberships(listOf(owned.manga), mapOf(firstCategory.id to false), FavouriteSpace.NORMAL)
+			awaitState { it.hideLibrary && it.membership?.isCurrent == true && it.hiddenCount == 1 }
+			favourites.updateCategoryMemberships(listOf(owned.manga), mapOf(secondCategory.id to false), FavouriteSpace.NORMAL)
+			val restored = awaitState { it.hideLibrary && it.hiddenCount == 0 && it.group(first.name)?.list?.size == 2 }
+			assertEquals(initial.epoch, restored.epoch)
+			favourites.updateCategoryMemberships(listOf(owned.manga), mapOf(firstCategory.id to true), FavouriteSpace.NORMAL)
+			awaitState { it.hideLibrary && it.hiddenCount == 1 }
+			withContext(Dispatchers.Main) { active.setFlatView(true) }
+			val flat = awaitState { it.flat && it.hiddenCount == 1 }
+			assertTrue(flat.items.filterIsInstance<MangaListModel>().any { it.id == alternate.id })
+			withContext(Dispatchers.Main) {
+				active.setHideLibrary(false)
+				active.setHideLibrary(true)
+				active.setHideLibrary(false)
+			}
+			val shown = awaitState { !it.hideLibrary && it.hiddenCount == 0 }
+			assertEquals(initial.epoch, shown.epoch)
+			assertEquals(1, (jsHost.call(firstId, "searchNovels", listOf("1075-probe", 1)) as Number).toInt())
+			assertEquals(1, (jsHost.call(alternativeId, "searchNovels", listOf("1075-probe", 1)) as Number).toInt())
+		} finally {
+			withContext(Dispatchers.Main) { vm?.setSearchActive(false) }
+			vm?.viewModelScope?.coroutineContext?.get(Job)?.cancelAndJoin()
+			settings.isSearchLocalOnly = true
+			settings.isSearchPinnedOnly = oldPinned
+			searchPrefs.globalMode = oldMode
+			searchPrefs.globalHasResultsOnly = oldHasResults
+			searchPrefs.globalHideLibrary = oldHide
+			settings.isGlobalSearchNovelScope = oldScope
+			restoreFixture?.reverse()
+			restorePins?.reverse()
+			if (manager.isInstalled(alternativeId)) manager.uninstall(alternativeId)
+			if (manager.isInstalled(firstId)) manager.uninstall(firstId)
+		}
+	}
+
+	@Test fun filteredEmptyCatalogContinuesFromRawOffsetAndRetainsSessionOnlyState(): Unit = runBlocking {
+		val manager = lnManager.get()
+		val pluginId = query + "catalog"
+		val oldHide = searchPrefs.globalHideLibrary
+		try {
+			manager.install(pluginId, """
+				let pages = [];
+				exports.default = {
+					id: "$pluginId", name: "$pluginId", site: "https://example.invalid", lang: "en", version: "1",
+					popularNovels: async function(page, options) { return []; },
+					searchNovels: async function(q, page) {
+						if (q === "1075-probe") return pages.join(",");
+						if (q === "1075-reset") { pages = []; return []; }
+						pages.push(page);
+						if (page === 1) return [{name: q + " owned", path: "/owned", cover: ""}];
+						if (page === 2) return [{name: q + " next", path: "/next", cover: ""}];
+						return [];
+					}
+				};
+			""".trimIndent())
+			val source = requireNotNull(manager.getById(pluginId))
+			sources.ensureExternalSourcesReady()
+			val owned = requireNotNull(helper.create(source)(query, SearchKind.SIMPLE)).manga.single()
+			favourite(owned, FavouriteSpace.NORMAL)
+			jsHost.call(pluginId, "searchNovels", listOf("1075-reset", 1))
+			searchPrefs.globalHideLibrary = false
+			val intent = AppRouter.listIntent(context, source, MangaListFilter(query = query), SortOrder.RELEVANCE)
+				.putExtra(AppRouter.KEY_CATALOG_HIDE_LIBRARY, true)
+			ActivityScenario.launch<MangaListActivity>(intent).use { scenario ->
+				lateinit var vm: RemoteListViewModel
+				fun bind() {
+					scenario.onActivity { activity ->
+						val fragment = activity.supportFragmentManager.findFragmentById(R.id.container) as RemoteListFragment
+						vm = ViewModelProvider(fragment)[RemoteListViewModel::class.java]
+					}
+				}
+				bind()
+				suspend fun awaitContent(predicate: (List<org.koitharu.kotatsu.list.ui.model.ListModel>) -> Boolean) = withTimeout(20_000) {
+					vm.content.first { it is DiscoveryVisibilityList && it.isCurrent && predicate(it) }
+				}
+				val hidden = awaitContent { ButtonFooter(R.string.discovery_load_more) in it && it.none { row -> row is MangaListModel } }
+				assertTrue(vm.hideLibraryEnabled)
+				assertTrue(hidden.filterIsInstance<ListHeader>().any { it.buttonTextRes == R.string.show })
+				assertEquals("1", jsHost.call(pluginId, "searchNovels", listOf("1075-probe", 1)))
+				withContext(Dispatchers.Main) { vm.setHideLibrary(false) }
+				awaitContent { it.filterIsInstance<MangaListModel>().any { row -> row.id == owned.id } }
+				assertEquals("1", jsHost.call(pluginId, "searchNovels", listOf("1075-probe", 1)))
+				withContext(Dispatchers.Main) { vm.setHideLibrary(true) }
+				awaitContent { ButtonFooter(R.string.discovery_load_more) in it && it.none { row -> row is MangaListModel } }
+				withContext(Dispatchers.Main) { vm.loadNextPage(manual = true) }
+				awaitContent { it.filterIsInstance<MangaListModel>().any { row -> row.manga.url.endsWith("/next") } }
+				val pages = jsHost.call(pluginId, "searchNovels", listOf("1075-probe", 1)).toString().split(",")
+				assertEquals(listOf("1", "2"), pages.take(2))
+				assertEquals(pages.distinct(), pages)
+				scenario.recreate()
+				bind()
+				assertTrue(vm.hideLibraryEnabled)
+				withContext(Dispatchers.Main) { vm.filterCoordinator.reset() }
+				assertTrue(vm.hideLibraryEnabled)
+				assertFalse(searchPrefs.globalHideLibrary)
+			}
+			ActivityScenario.launch<MangaListActivity>(AppRouter.listIntent(context, source, null, null)).use { scenario ->
+				scenario.onActivity { activity ->
+					val fragment = activity.supportFragmentManager.findFragmentById(R.id.container) as RemoteListFragment
+					assertFalse(ViewModelProvider(fragment)[RemoteListViewModel::class.java].hideLibraryEnabled)
+				}
+			}
+		} finally {
+			searchPrefs.globalHideLibrary = oldHide
+			if (manager.isInstalled(pluginId)) manager.uninstall(pluginId)
 		}
 	}
 
