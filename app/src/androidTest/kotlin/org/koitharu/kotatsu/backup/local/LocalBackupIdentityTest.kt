@@ -361,7 +361,7 @@ class LocalBackupIdentityTest {
 		)
 		val uri = writeReportingFixture(fixture)
 		try {
-			val expected = listOf(unnamed.toString(), "Shared fixture source", "Shared fixture source")
+			val expected = listOf(unnamed.toString(), "Shared fixture source ($first)", "Shared fixture source ($second)")
 			assertEquals(expected, manager.analyzeBackup(uri, options).missingSources)
 			val report = manager.restoreBackup(uri, options)
 			assertEquals(4, report.restoredMangaCount)
@@ -392,6 +392,9 @@ class LocalBackupIdentityTest {
 			appSettings = false, sourceSettings = false, extensionRepoSettings = false, tracking = false,
 		)
 		val first = writeReportingFixture(fixture)
+		val blank = writeReportingFixture(fixture.copy(
+			backupSources = listOf(MihonBackupSource(name = "  ", sourceId = sourceId)),
+		))
 		val second = writeReportingFixture(fixture.copy(
 			backupSources = listOf(MihonBackupSource(name = "Recovered fixture source", sourceId = sourceId)),
 			backupManga = fixture.backupManga.map { it.copy(title = "Incoming title") },
@@ -407,7 +410,13 @@ class LocalBackupIdentityTest {
 			dao.upsert(original.getValue(ids[2]).copy(sourceTitle = "Known source"))
 			dao.upsert(original.getValue(ids[3]).copy(source = "MIHON_910740000000012"))
 			dao.upsert(original.getValue(ids[4]).copy(url = "/fixture/different-url"))
+			// Also verify the existing cache/recovery fields survive the metadata-only update.
+			dao.upsertWithCacheState(original.getValue(ids[0]).copy(
+				detailsUpdatedAt = 1234L, chaptersInitialized = true,
+			))
 			val before = dao.findByIds(ids).associate { it.manga.id to it.manga }
+			manager.restoreBackup(blank, options)
+			assertEquals(before, dao.findByIds(ids).associate { it.manga.id to it.manga })
 			manager.restoreBackup(second, options)
 			val after = dao.findByIds(ids).associate { it.manga.id to it.manga }
 			assertEquals(before.getValue(ids[0]).copy(sourceTitle = "Recovered fixture source"), after[ids[0]])
@@ -417,7 +426,53 @@ class LocalBackupIdentityTest {
 			}
 		} finally {
 			File(checkNotNull(first.path)).delete()
+			File(checkNotNull(blank.path)).delete()
 			File(checkNotNull(second.path)).delete()
+		}
+	}
+
+	@Test
+	fun restoreMihonFixture_keepsRecoveredTitleAcrossCollidingRowsInSameBatch() = runTest {
+		val manager = mihonBackupManagerProvider.get()
+		val dao = database.getMangaDao()
+		val sourceId = 910740000000031L
+		val sourceName = "MIHON_$sourceId"
+		val original = MihonBackupManga(source = sourceId, url = "/fixture/metadata/Aa", title = "Original")
+		val collision = original.copy(url = "/fixture/metadata/BB", title = "Different title")
+		val mangaId = mihonMangaId(sourceName, original.url)
+		// The Java string hash has known collisions. Exercise the real persisted ID function.
+		assertFalse(original.url == collision.url)
+		assertEquals(mangaId, mihonMangaId(sourceName, collision.url))
+		val options = MihonBackupManager.Options(
+			appSettings = false, sourceSettings = false, extensionRepoSettings = false, tracking = false,
+		)
+		val seed = writeReportingFixture(MihonBackup(backupManga = listOf(original)))
+		try {
+			manager.restoreBackup(seed, options, MihonRestoreTarget.PRIVATE)
+			val before = dao.findByIds(listOf(mangaId)).single().manga
+			assertNull(before.sourceTitle)
+			val categories = database.getPrivateFavouritesDao().findCategoriesIds(mangaId)
+			assertTrue(categories.isNotEmpty())
+			assertTrue(database.getFavouritesDao().findCategoriesIds(mangaId).isEmpty())
+			for (rows in listOf(listOf(original, collision), listOf(collision, original))) {
+				dao.upsert(before)
+				val uri = writeReportingFixture(MihonBackup(
+					backupManga = rows,
+					backupSources = listOf(MihonBackupSource(name = "Recovered source", sourceId = sourceId)),
+				))
+				try {
+					manager.restoreBackup(uri, options, MihonRestoreTarget.PRIVATE)
+					assertEquals(before.copy(sourceTitle = "Recovered source"),
+						dao.findByIds(listOf(mangaId)).single().manga)
+					assertEquals(categories, database.getPrivateFavouritesDao().findCategoriesIds(mangaId))
+					assertTrue(database.getFavouritesDao().findCategoriesIds(mangaId).isEmpty())
+					assertFalse(sourceName in dao.findExternalSourcesInLibrary())
+				} finally {
+					File(checkNotNull(uri.path)).delete()
+				}
+			}
+		} finally {
+			File(checkNotNull(seed.path)).delete()
 		}
 	}
 
@@ -471,7 +526,9 @@ class LocalBackupIdentityTest {
 			val categories = database.getFavouritesDao().findCategoriesIds(mangaId)
 			assertEquals(sourceName, stored.manga.source)
 			assertEquals(displayName, stored.manga.sourceTitle)
-			assertTrue(stored.toManga().source is MissingMangaSource)
+			val missing = stored.toManga().source as MissingMangaSource
+			assertEquals(sourceName, missing.name)
+			assertEquals(displayName, missing.cachedTitle)
 			assertEquals(sourceName, chapter.source)
 			assertEquals(chapter.chapterId, history.chapterId)
 			assertEquals(5, history.page)
@@ -491,12 +548,16 @@ class LocalBackupIdentityTest {
 			results = listOf(loaded(otherId))
 			facade.loadExtensions()
 			assertNull(facade.getWrappedSourceByName(stored.manga.source))
-			results = listOf(MihonLoadResult.Untrusted(packageName, displayName, 1L, "1.0"))
-			facade.loadExtensions()
-			assertNull(facade.getWrappedSourceByName(stored.manga.source))
 			results = listOf(loaded(sourceId))
 			facade.loadExtensions()
-			val resolved = checkNotNull(facade.getWrappedSourceByName(stored.manga.source))
+			assertEquals(sourceId, facade.getWrappedSourceByName(missing.name)?.sourceId)
+			// A formerly available source must disappear when its loader result becomes untrusted.
+			results = listOf(MihonLoadResult.Untrusted(packageName, displayName, 1L, "1.0"))
+			facade.loadExtensions()
+			assertNull(facade.getWrappedSourceByName(missing.name))
+			results = listOf(loaded(sourceId))
+			facade.loadExtensions()
+			val resolved = checkNotNull(facade.getWrappedSourceByName(missing.name))
 			assertEquals(sourceId, resolved.sourceId)
 			val liveManga = SManga.create().apply {
 				url = mangaUrl

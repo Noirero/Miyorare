@@ -452,11 +452,15 @@ class MihonBackupManager @Inject constructor(
   ): RestoreAccumulator {
     val sourceTitles = scan.sources.associate { it.sourceId to it.name }
     val missingSources = if (options.libraryEntries) {
-      scan.sourceIds.asSequence()
+      val missingById = scan.sourceIds.asSequence()
         .filter { it > 0L }
         .filter { mihonExtensionManager.getMihonMangaSourceById(it) == null }
-        .map { sourceId -> sourceTitles[sourceId].orEmpty().ifBlank { sourceId.toString() } }
-        .toList()
+        .associateWith { sourceId -> sourceTitles[sourceId].orEmpty().ifBlank { sourceId.toString() } }
+      // The install prompt also consumes these labels. Disambiguate only repeated names.
+      val labelCounts = missingById.values.groupingBy { it }.eachCount()
+      missingById.map { (sourceId, label) ->
+        if (labelCounts.getValue(label) > 1) "$label ($sourceId)" else label
+      }
     } else {
       emptyList()
     }
@@ -838,7 +842,7 @@ class MihonBackupManager @Inject constructor(
 
       val mangaDao = db.getMangaDao()
       val ids = pending.map { it.manga.id }
-      val existingById = mangaDao.findByIds(ids).associateBy { it.manga.id }
+      val existingById = mangaDao.findByIds(ids).associateBy { it.manga.id }.toMutableMap()
       pending.forEach { item ->
         val existing = existingById[item.manga.id]
         if (existing == null) {
@@ -860,6 +864,8 @@ class MihonBackupManager @Inject constructor(
             stored
           }
           mangaDao.upsert(merged, mergedTags)
+          // A later colliding row in this batch must not undo the verified title repair.
+          if (merged !== stored) existingById[stored.id] = existing.copy(manga = merged)
         }
       }
 
