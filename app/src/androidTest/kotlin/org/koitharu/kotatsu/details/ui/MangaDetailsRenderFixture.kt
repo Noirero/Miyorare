@@ -10,6 +10,7 @@ import android.graphics.Shader
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
+import android.util.Log
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -19,8 +20,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.toPixelMap
@@ -65,6 +69,7 @@ import org.koitharu.kotatsu.settings.appearance.StyleGallery
 internal object MangaDetailsRenderFixture {
     private const val OUTPUT_FOLDER = "Download/miyorare-details-visual-fixture/"
     private const val SCREEN = "material-render-fixture"
+    private const val TRACE_TAG = "DetailsRenderFixture"
     private val effects = VisualEffectLevel.BALANCED
 
     private data class Variant(val style: MangaDetailsVisualStyle, val dark: Boolean) {
@@ -124,28 +129,30 @@ internal object MangaDetailsRenderFixture {
             compose.onNodeWithText(context.getString(R.string.manga_details_style_sample_favourite)).assertHasNoClickAction()
             compose.onNodeWithText(context.getString(R.string.manga_details_style_sample_chapter, 1)).assertHasNoClickAction()
             // Evidence capture only for the dark variant. Rendering and the
-            // foreground assertions above still cover all 22 variants; the
-            // full set of preview plus Details captures repeatedly killed the
-            // CI emulator (software rendering) through cumulative load.
+            // foreground assertions above still cover all 22 variants.
             if (frame.dark) capture(compose, context, "preview-${frame.name}")
         }
     }
 
-    // One style per test (light + dark) in a bounded 320x568dp viewport,
-    // with one evidence capture per variant. Full-screen refined-material
-    // rendering plus two captures per variant repeatedly killed the CI
-    // emulator (software rendering) through cumulative load across styles,
-    // even though individual styles pass. Backdrop, scroll, and assertions
-    // are unchanged; only evidence captures are reduced.
+    // One style per test (light + dark) in a bounded 320x568dp viewport.
+    // Atelier and Obsidian have also lost the emulator in isolated runs, so
+    // trace the actual render and capture phases without changing assertions,
+    // viewport, or evidence capture count. The native cause is still unknown.
     fun captureDetails(compose: ComposeContentTestRule, context: Context, style: MangaDetailsVisualStyle) {
         val selectedVariants = variants.filter { it.style == style }
+        trace(style.id, "artwork-create-begin")
         val file = createArtwork(context)
+        trace(style.id, "artwork-create-end")
         val art = Uri.fromFile(file).toString()
         val decoded = AtomicBoolean(false)
         val loader = ImageLoader.Builder(context).components {
             add(Interceptor { chain ->
                 if (chain.request.data.toString() != art) throw IOException("Fixture accepts only local artwork")
-                chain.proceed().also { if (it is coil3.request.SuccessResult) decoded.set(true) }
+                chain.proceed().also {
+                    if (it is coil3.request.SuccessResult && decoded.compareAndSet(false, true)) {
+                        trace(style.id, "artwork-decoded")
+                    }
+                }
             })
         }.build()
         val title = "The Paper Observatory"
@@ -162,13 +169,25 @@ internal object MangaDetailsRenderFixture {
         val actions = DetailsTrackerForegroundContrastFixture.noopActions()
         val variant = mutableStateOf(selectedVariants.first())
         try {
+            trace(variant.value.name, "set-content-begin")
             compose.setContent {
                 val selected = variant.value
                 val colors = theme(selected.dark)
+                val firstCommit = remember(selected) { AtomicBoolean(false) }
+                val firstDraw = remember(selected) { AtomicBoolean(false) }
+                SideEffect {
+                    if (firstCommit.compareAndSet(false, true)) trace(selected.name, "composition-committed")
+                }
                 MaterialTheme(colorScheme = colors.colorScheme) {
                     CompositionLocalProvider(LocalMiyorareVisualPalette provides colors.visualPalette) {
                         MangaDetailsMaterialTheme(selected.style) {
-                            Box(Modifier.size(320.dp, 568.dp).testTag(SCREEN)) {
+                            Box(Modifier.size(320.dp, 568.dp).testTag(SCREEN).drawWithContent {
+                                val logDraw = firstDraw.compareAndSet(false, true)
+                                if (logDraw) trace(selected.name, "draw-record-begin size=${size.width}x${size.height}")
+                                drawContent()
+                                // Recording draw commands is not proof of GPU completion.
+                                if (logDraw) trace(selected.name, "draw-record-end")
+                            }) {
                                 DetailsExpressiveScreen(
                                     details = details,
                                     note = null, tags = emptyList(),
@@ -189,16 +208,24 @@ internal object MangaDetailsRenderFixture {
                     }
                 }
             }
+            trace(variant.value.name, "set-content-end")
+            trace(style.id, "await-artwork-begin")
             compose.waitUntil(10_000) { decoded.get() }
+            trace(style.id, "await-artwork-end")
             for (frame in selectedVariants) {
+                trace(frame.name, "select-variant-begin")
                 compose.runOnIdle { variant.value = frame }
+                trace(frame.name, "scroll-hero-begin")
                 val list = compose.onAllNodes(hasScrollAction()).onFirst()
                 list.performScrollToIndex(0)
                 compose.onNodeWithText(title, useUnmergedTree = true).assertIsDisplayed()
+                trace(frame.name, "hero-visible")
                 capture(compose, context, "details-${frame.name}")
+                trace(frame.name, "scroll-chapters-begin")
                 list.performScrollToKey("chapter-range:${group.key}")
                 compose.onNodeWithText(title, useUnmergedTree = true).assertIsNotDisplayed()
                 compose.onNodeWithText("Fixture chapter 1", useUnmergedTree = true).assertIsDisplayed()
+                trace(frame.name, "chapters-visible")
                 // No second evidence capture after scrolling: chapter rows are
                 // still rendered and asserted for every variant. This halves
                 // Details captures from 44 to 22 across the style tests.
@@ -221,12 +248,21 @@ internal object MangaDetailsRenderFixture {
         assertTrue("Expected preview foreground for $text", found)
     }
 
+    // The existing runtime collector streams logcat even if the device disappears.
+    // Log only synthetic fixture identifiers and phases, never user data.
+    private fun trace(name: String, phase: String) {
+        Log.i(TRACE_TAG, "$name phase=$phase")
+    }
+
     private fun capture(compose: ComposeContentTestRule, context: Context, name: String) {
+        trace(name, "capture-begin")
         val bitmap = compose.onNodeWithTag(SCREEN).captureToImage().asAndroidBitmap()
         try {
+            trace(name, "capture-readback size=${bitmap.width}x${bitmap.height}")
             writeEvidence(context, "$name.jpg", "image/jpeg") { stream ->
                 check(bitmap.compress(Bitmap.CompressFormat.JPEG, 92, stream))
             }
+            trace(name, "capture-written")
         } finally {
             bitmap.recycle()
         }

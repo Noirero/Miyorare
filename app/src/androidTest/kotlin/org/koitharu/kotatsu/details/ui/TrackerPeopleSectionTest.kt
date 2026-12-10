@@ -264,11 +264,9 @@ class TrackerPeopleSectionTest {
     @Test fun allMaterialsRenderTheIllustrativePreviewInLightAndDarkWithoutActions() =
         MangaDetailsRenderFixture.capturePreviews(compose, context)
 
-    // Split per style: one test rendering all 22 variants repeatedly killed
-    // the CI emulator (software rendering) through cumulative load, although
-    // individual styles pass. Each test covers light + dark of one style and
-    // the fixture keeps one evidence capture per variant. Coverage of all
-    // 11 styles / 22 variants and the render assertions are unchanged.
+    // Keep each style in its own test to attribute failures independently.
+    // Both modes and the existing render assertions remain covered; isolated
+    // emulator failures are not evidence of cumulative suite load alone.
     @Test fun classicMaterialRendersThroughTheSharedDetailsScreen() =
         MangaDetailsRenderFixture.captureDetails(compose, context, MangaDetailsVisualStyle.CLASSIC)
 
