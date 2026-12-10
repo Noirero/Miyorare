@@ -117,12 +117,14 @@ class DownloadMaintenanceUseCase @Inject constructor(
 				// both deletion paths are skipped (fail-closed); staging is only inventoried
 				// for the unaccounted-bytes report.
 				val destinationRoots = rootsBySpace.values.flatten().distinctBy { it.canonicalPath }
+				val downloadAreas = destinationRoots.map { File(it, LocalMangaOutput.DOWNLOADS_DIR_NAME) }
 				val activeTasks = activeDownloadTasks()
 				val nowMs = System.currentTimeMillis()
 				val sweep = if (activeTasks == null) {
 					DownloadStagingSweep.sweep(
 						containers = files,
 						destinationRoots = destinationRoots,
+						downloadAreas = downloadAreas,
 						protectedContainerPaths = emptySet(),
 						protectedSourcePaths = emptySet(),
 						nowMs = nowMs,
@@ -148,13 +150,14 @@ class DownloadMaintenanceUseCase @Inject constructor(
 					DownloadStagingSweep.sweep(
 						containers = files,
 						destinationRoots = destinationRoots,
+						downloadAreas = downloadAreas,
 						protectedContainerPaths = protectedContainerPaths,
 						protectedSourcePaths = protectedSourcePaths,
 						nowMs = nowMs,
 					)
 				}
 				sweptStagingFiles = sweep.sweptFiles
-				unaccountedBytes += sweep.remainingStagingBytes
+				unaccountedBytes += sweep.remainingStaleStagingBytes
 				DownloadStagingSweep.pruneResumeCacheIfActiveKnown(
 					context.cacheDir,
 					activeTasks?.mapTo(HashSet()) { it.mangaId },
@@ -204,7 +207,7 @@ class DownloadMaintenanceUseCase @Inject constructor(
 					if (result.reason == DownloadMaintenanceReason.UNSUPPORTED_ARTIFACT &&
 						result.status == DownloadMaintenanceStatus.UNRESOLVED) emptyContainers += path
 					items += result.copy(isPrivate = isPrivate)
-					unaccountedBytes += DownloadStagingSweep.unaccountedBytesOf(file, result.status)
+					unaccountedBytes += DownloadStagingSweep.unaccountedBytesOf(file, result.status, downloadAreas, sweep.remainingStaleStagingPaths)
 					mutableState.value = mutableState.value.copy(scanned = position + 1)
 				}
 				phase(DownloadMaintenancePhase.FINALIZING)
@@ -465,7 +468,12 @@ internal object DownloadStagingSweep {
 	private const val RESUME_CACHE_DIR = "download-resume"
 	private val duplicateChapterName = Regex(""".+ \(\d+\)\.(cbz|zip|epub)$""", RegexOption.IGNORE_CASE)
 
-	data class SweepResult(val sweptFiles: Int, val remainingStagingBytes: Long)
+	data class SweepResult(
+		val sweptFiles: Int,
+		/** Stale staging bytes left in a downloads tree; counted as unaccounted. */
+		val remainingStaleStagingBytes: Long,
+		val remainingStaleStagingPaths: Set<String>,
+	)
 
 	/**
 	 * Collect staging from every location the download writers create it: inside a
@@ -477,6 +485,7 @@ internal object DownloadStagingSweep {
 	fun sweep(
 		containers: List<File>,
 		destinationRoots: List<File>,
+		downloadAreas: List<File>,
 		protectedContainerPaths: Set<String>,
 		protectedSourcePaths: Set<String>,
 		nowMs: Long,
@@ -511,15 +520,20 @@ internal object DownloadStagingSweep {
 		}
 		var swept = 0
 		var remainingBytes = 0L
+		val remainingPaths = HashSet<String>()
 		for (file in staging.values) {
 			val stale = nowMs - file.lastModified() > STALE_STAGING_MS
 			if (deleteStale && stale && !isProtected(file, protectedContainerPaths, protectedSourcePaths) && file.delete()) {
 				swept++
-			} else {
+			} else if (stale && downloadAreas.any { file.inside(it) }) {
+				// Stale staging is unaccounted wherever it remains in a downloads
+				// tree, including an active container the sweep must not touch.
+				// Fresh staging may still be written and is not counted.
 				remainingBytes += file.length()
+				remainingPaths += file.canonicalPath
 			}
 		}
-		return SweepResult(swept, remainingBytes)
+		return SweepResult(swept, remainingBytes, remainingPaths)
 	}
 
 	private fun isProtected(file: File, protectedContainerPaths: Set<String>, protectedSourcePaths: Set<String>): Boolean {
@@ -563,15 +577,24 @@ internal object DownloadStagingSweep {
 	}
 
 	/**
-	 * Bytes no recorded download accounts for: whole containers that could not be
-	 * verified as a recorded download, plus duplicate-suffixed chapter files inside
-	 * verified containers. Local/imported content is not counted. Report only.
+	 * Bytes no recorded download accounts for inside a destination downloads
+	 * tree: whole containers that could not be verified, plus duplicate-
+	 * suffixed chapter files inside verified containers. Stale staging is
+	 * accounted separately by [sweep] and excluded here, so no byte is counted
+	 * twice. Containers outside the downloads trees (local/imported content)
+	 * are not counted. Report only.
 	 */
-	fun unaccountedBytesOf(container: File, status: DownloadMaintenanceStatus): Long {
+	fun unaccountedBytesOf(
+		container: File,
+		status: DownloadMaintenanceStatus,
+		downloadAreas: List<File>,
+		countedStagingPaths: Set<String>,
+	): Long {
+		if (downloadAreas.none { container.strictlyInside(it) }) return 0L
 		return when (status) {
 			DownloadMaintenanceStatus.UNRESOLVED,
 			DownloadMaintenanceStatus.AMBIGUOUS,
-			DownloadMaintenanceStatus.FAILED -> containerSize(container)
+			DownloadMaintenanceStatus.FAILED -> containerSize(container, countedStagingPaths)
 			DownloadMaintenanceStatus.HEALTHY,
 			DownloadMaintenanceStatus.REPAIRED,
 			DownloadMaintenanceStatus.NO_CHANGE_REQUIRED -> duplicateChapterBytes(container)
@@ -586,11 +609,17 @@ internal object DownloadStagingSweep {
 		} ?: 0L
 	}
 
-	private fun containerSize(container: File): Long {
+	private fun containerSize(container: File, excludedPaths: Set<String>): Long {
+		if (container.canonicalPath in excludedPaths) return 0L
 		if (container.isFile) return container.length()
 		if (!container.isDirectory) return 0L
-		return container.walkTopDown().sumOf { if (it.isFile) it.length() else 0L }
+		return container.walkTopDown().sumOf { file ->
+			if (file.isFile && file.canonicalPath !in excludedPaths) file.length() else 0L
+		}
 	}
+
+	private fun File.strictlyInside(root: File): Boolean =
+		canonicalPath.startsWith(root.canonicalPath.trimEnd(File.separatorChar) + File.separator)
 }
 
 /** A download container location carried by a backup, resolved against current roots. */

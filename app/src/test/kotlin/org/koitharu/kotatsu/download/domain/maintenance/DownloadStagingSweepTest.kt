@@ -35,13 +35,14 @@ class DownloadStagingSweepTest {
 		val result = DownloadStagingSweep.sweep(
 			containers = listOf(manga, active),
 			destinationRoots = listOf(temp.root),
+			downloadAreas = listOf(temp.root),
 			protectedContainerPaths = setOf(active.canonicalPath),
 			protectedSourcePaths = emptySet(),
 			nowMs = now,
 		)
 
 		assertEquals(1, result.sweptFiles)
-		assertEquals(120L, result.remainingStagingBytes)
+		assertEquals(70L, result.remainingStaleStagingBytes)
 		assertFalse(stale.exists())
 		assertTrue(fresh.exists())
 		assertTrue(chapter.exists())
@@ -76,13 +77,14 @@ class DownloadStagingSweepTest {
 		val result = DownloadStagingSweep.sweep(
 			containers = emptyList(),
 			destinationRoots = listOf(root),
+			downloadAreas = listOf(File(root, "downloads")),
 			protectedContainerPaths = setOf(File(source, "Active.cbz").canonicalPath),
 			protectedSourcePaths = setOf(source.canonicalPath),
 			nowMs = now,
 		)
 
 		assertEquals(stale.size, result.sweptFiles)
-		assertEquals(63L, result.remainingStagingBytes)
+		assertEquals(43L, result.remainingStaleStagingBytes)
 		stale.forEach { assertFalse(it.exists()) }
 		assertTrue(fresh.exists())
 		assertTrue(activeStaging.exists())
@@ -99,6 +101,7 @@ class DownloadStagingSweepTest {
 		val result = DownloadStagingSweep.sweep(
 			containers = emptyList(),
 			destinationRoots = listOf(root),
+			downloadAreas = listOf(File(root, "downloads")),
 			protectedContainerPaths = emptySet(),
 			protectedSourcePaths = emptySet(),
 			nowMs = now,
@@ -106,7 +109,7 @@ class DownloadStagingSweepTest {
 		)
 
 		assertEquals(0, result.sweptFiles)
-		assertEquals(30L, result.remainingStagingBytes)
+		assertEquals(30L, result.remainingStaleStagingBytes)
 		assertTrue(stale.exists())
 	}
 
@@ -138,21 +141,77 @@ class DownloadStagingSweepTest {
 	}
 
 	@Test
-	fun `unaccounted bytes count unverified containers and duplicate chapters only`() {
-		val manga = temp.newFolder("Manga A")
+	fun `unaccounted bytes count unverified containers and duplicate chapters only in downloads`() {
+		val downloads = temp.newFolder("downloads")
+		val manga = File(downloads, "Manga A").apply { mkdirs() }
 		file(manga, "Chapter 1.cbz", 500, ageMs = day)
 		file(manga, "Chapter 1 (1).cbz", 300, ageMs = day)
 		assertEquals(
 			300L,
-			DownloadStagingSweep.unaccountedBytesOf(manga, DownloadMaintenanceStatus.HEALTHY),
+			DownloadStagingSweep.unaccountedBytesOf(
+				manga, DownloadMaintenanceStatus.HEALTHY, listOf(downloads), emptySet(),
+			),
 		)
 		assertEquals(
 			800L,
-			DownloadStagingSweep.unaccountedBytesOf(manga, DownloadMaintenanceStatus.UNRESOLVED),
+			DownloadStagingSweep.unaccountedBytesOf(
+				manga, DownloadMaintenanceStatus.UNRESOLVED, listOf(downloads), emptySet(),
+			),
 		)
 		assertEquals(
 			0L,
-			DownloadStagingSweep.unaccountedBytesOf(manga, DownloadMaintenanceStatus.UNAVAILABLE_STORAGE),
+			DownloadStagingSweep.unaccountedBytesOf(
+				manga, DownloadMaintenanceStatus.UNAVAILABLE_STORAGE, listOf(downloads), emptySet(),
+			),
 		)
+
+		val local = temp.newFolder("local")
+		file(local, "Chapter 1.cbz", 500, ageMs = day)
+		file(local, "Chapter 1 (1).cbz", 300, ageMs = day)
+		assertEquals(
+			0L,
+			DownloadStagingSweep.unaccountedBytesOf(
+				local, DownloadMaintenanceStatus.HEALTHY, listOf(downloads), emptySet(),
+			),
+		)
+		assertEquals(
+			0L,
+			DownloadStagingSweep.unaccountedBytesOf(
+				local, DownloadMaintenanceStatus.UNRESOLVED, listOf(downloads), emptySet(),
+			),
+		)
+	}
+
+	@Test
+	fun `stale staging in an unverified or active container is counted exactly once`() {
+		val root = temp.newFolder("root")
+		val downloads = File(root, "downloads").apply { mkdirs() }
+		val container = File(downloads, "Unresolved").apply { mkdirs() }
+		file(container, "Chapter 1.cbz", 500, ageMs = day)
+		file(container, "Chapter 1 (1).cbz", 300, ageMs = day)
+		file(container, "Chapter 2.cbz.tmp", 100, ageMs = 2 * day)
+		file(container, "Chapter 3.cbz.tmp", 40, ageMs = 60_000L)
+
+		val sweep = DownloadStagingSweep.sweep(
+			containers = listOf(container),
+			destinationRoots = listOf(root),
+			downloadAreas = listOf(downloads),
+			protectedContainerPaths = setOf(container.canonicalPath),
+			protectedSourcePaths = emptySet(),
+			nowMs = now,
+		)
+		assertEquals(0, sweep.sweptFiles)
+		assertEquals(100L, sweep.remainingStaleStagingBytes)
+
+		val containerBytes = DownloadStagingSweep.unaccountedBytesOf(
+			container,
+			DownloadMaintenanceStatus.UNRESOLVED,
+			listOf(downloads),
+			sweep.remainingStaleStagingPaths,
+		)
+		// 500 + 300 duplicate + 40 fresh staging; the 100 stale staging bytes are
+		// added once from the sweep result, for 940 total and no double count.
+		assertEquals(840L, containerBytes)
+		assertEquals(940L, containerBytes + sweep.remainingStaleStagingBytes)
 	}
 }

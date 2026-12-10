@@ -19,7 +19,13 @@ data class DownloadMaintenanceItem(
 
 data class DownloadMaintenanceResult(
 	val items: List<DownloadMaintenanceItem>,
-	/** Bytes under the download roots that no recorded download accounts for. Report only. */
+	/**
+	 * Bytes in a destination downloads tree that no recorded download accounts
+	 * for: unverified containers, duplicate chapter copies, and stale staging
+	 * files remaining after the sweep (including in active containers). Fresh
+	 * staging and content outside the downloads trees are not counted. Each
+	 * byte is counted at most once. Report only.
+	 */
 	val unaccountedBytes: Long = 0L,
 	/** Stale staging files removed by the sweep during this run. */
 	val sweptStagingFiles: Int = 0,
