@@ -9,13 +9,15 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
-import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.plus
@@ -65,9 +67,22 @@ class FavoriteDialogViewModel @Inject constructor(
 	val searchQuery = MutableStateFlow("")
 	val sets = favouritesRepository.observeSets(favouriteSpace)
 		.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
-	val activeSet = setSelection.observe(favouriteSpace, flowOf(contentType))
-		.onEach { searchQuery.value = "" }
-		.stateIn(viewModelScope, SharingStarted.Eagerly, null)
+	private val selectedSet = MutableStateFlow<org.koitharu.kotatsu.favourites.data.FavouriteCategorySetEntity?>(null)
+
+	/**
+	 * The Set viewed in this dialog. It is local to the dialog: seeded from the global
+	 * selection, and [selectSet] changes it without touching the global selection.
+	 */
+	val activeSet: StateFlow<org.koitharu.kotatsu.favourites.data.FavouriteCategorySetEntity?> = selectedSet.asStateFlow()
+
+	init {
+		launchJob {
+			selectedSet.value = savedStateHandle.get<Long>(DIALOG_SET_ID)
+				?.let { favouritesRepository.resolveSet(it, favouriteSpace) }
+				?: setSelection.observe(favouriteSpace, flowOf(contentType)).first()
+		}
+	}
+
 	private val activeCategoryIds = activeSet.filterNotNull().flatMapLatest {
 		favouritesRepository.observeCategoriesInSet(it.setId, favouriteSpace).map { categories -> it.setId to categories }
 	}.stateIn(viewModelScope, SharingStarted.Eagerly, null)
@@ -76,7 +91,8 @@ class FavoriteDialogViewModel @Inject constructor(
 	fun selectSet(set: org.koitharu.kotatsu.favourites.data.FavouriteCategorySetEntity) {
 		if (isSaving.value) return
 		searchQuery.value = ""
-		setSelection.select(set, favouriteSpace, contentType)
+		savedStateHandle[DIALOG_SET_ID] = set.setId
+		selectedSet.value = set
 	}
 	fun getPage(setId: Long): Int = savedStateHandle["set_page:$setId"] ?: 0
 	fun rememberPage(setId: Long, page: Int) { if (searchQuery.value.isBlank()) savedStateHandle["set_page:$setId"] = page }
@@ -119,6 +135,40 @@ class FavoriteDialogViewModel @Inject constructor(
 			)
 		}
 	}.stateIn(viewModelScope + Dispatchers.Default, SharingStarted.Eagerly, listOf(LoadingState))
+
+	/** Saved memberships of the selected manga in Sets other than the one being viewed. */
+	val otherSetMemberships: StateFlow<List<OtherSetMembership>> = combine(
+		savedContent,
+		activeCategoryIds,
+		sets.flatMapLatest { setList ->
+			if (setList.isEmpty()) {
+				flowOf(emptyMap())
+			} else {
+				combine(setList.map { set ->
+					favouritesRepository.observeCategoriesInSet(set.setId, favouriteSpace)
+						.map { categories -> set to categories }
+				}) { pairs ->
+					buildMap {
+						for ((set, categories) in pairs) {
+							for (category in categories) put(category.id, set)
+						}
+					}
+				}
+			}
+		},
+	) { saved, scoped, setByCategory ->
+		if (scoped == null) {
+			emptyList()
+		} else {
+			val viewedIds = scoped.second.mapTo(HashSet()) { it.id }
+			saved.filterIsInstance<MangaCategoryItem>()
+				.filter { it.checkedState != MaterialCheckBox.STATE_UNCHECKED && it.category.id !in viewedIds }
+				.mapNotNull { item ->
+					setByCategory[item.category.id]?.let { OtherSetMembership(item.category.title, it.title) }
+				}
+				.distinct()
+		}
+	}.stateIn(viewModelScope + Dispatchers.Default, SharingStarted.Eagerly, emptyList())
 
 	fun setChecked(categoryId: Long, isChecked: Boolean) {
 		if (isSaving.value) return
@@ -239,5 +289,8 @@ class FavoriteDialogViewModel @Inject constructor(
 
 	private companion object {
 		const val CATEGORY_MEMORY_PREFS = "normal_favourite_category_memory"
+		const val DIALOG_SET_ID = "dialog_set_id"
 	}
 }
+
+data class OtherSetMembership(val categoryTitle: String, val setTitle: String)

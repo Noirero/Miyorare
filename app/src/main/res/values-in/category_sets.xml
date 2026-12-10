@@ -23,6 +23,9 @@
 	<string name="category_set_accessibility">Set kategori: %1$s</string>
 	<string name="category_set_manage_subtitle">Atur, ubah nama, atau hapus set koleksi kamu.</string>
 	<string name="category_set_active">Set aktif</string>
+	<string name="category_set_set_active">Jadikan Set aktif</string>
+	<string name="category_set_also_in">Juga ada di: %1$s</string>
+	<string name="category_set_category_breakdown">%1$d Manga · %2$d Novel</string>
 	<string name="category_set_no_categories">Tidak ada kategori</string>
 	<string name="category_set_create_new">Buat Set Baru</string>
 	<string name="category_set_rename_action">Ubah nama</string>
@@ -33,4 +36,23 @@
 		<item quantity="one">%d kategori</item>
 		<item quantity="other">%d kategori</item>
 	</plurals>
+	<plurals name="category_action_moved">
+		<item quantity="one">%d kategori dipindahkan</item>
+		<item quantity="other">%d kategori dipindahkan</item>
+	</plurals>
+	<plurals name="category_action_removed">
+		<item quantity="one">%d kategori dihapus</item>
+		<item quantity="other">%d kategori dihapus</item>
+	</plurals>
+	<plurals name="category_action_shown">
+		<item quantity="one">%d kategori ditampilkan</item>
+		<item quantity="other">%d kategori ditampilkan</item>
+	</plurals>
+	<plurals name="category_action_hidden">
+		<item quantity="one">%d kategori disembunyikan</item>
+		<item quantity="other">%d kategori disembunyikan</item>
+	</plurals>
+	<string name="category_action_order_saved">Urutan kategori disimpan</string>
+	<string name="category_set_move_needs_another">Buat Set lain dulu untuk memindahkan kategori ke sana</string>
+	<string name="category_set_impact_error">Tidak dapat memuat detail Set ini</string>
 </resources>

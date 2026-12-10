@@ -112,12 +112,15 @@ class CategorySetsDialog : BottomSheetDialogFragment() {
 		var destructive by rememberSaveable { mutableStateOf(false) }
 		var targetId by rememberSaveable { mutableStateOf<Long?>(null) }
 		var impact by remember { mutableStateOf<Pair<Int, Int>?>(null) }
-		LaunchedEffect(deleteId, sets) {
+		var impactError by remember { mutableStateOf(false) }
+		var impactRetry by remember { mutableStateOf(0) }
+		LaunchedEffect(deleteId, sets, impactRetry) {
 			impact = null
+			impactError = false
 			deleteId?.let { id ->
 				try { impact = viewModel.impact(id) }
 				catch (error: kotlinx.coroutines.CancellationException) { throw error }
-				catch (error: Exception) { Toast.makeText(requireContext(), error.getDisplayMessage(resources), Toast.LENGTH_LONG).show() }
+				catch (error: Exception) { impactError = true }
 			}
 		}
 		val hostView = LocalView.current
@@ -129,7 +132,7 @@ class CategorySetsDialog : BottomSheetDialogFragment() {
 		LaunchedEffect(rows, dragging, pending) { if (!dragging && !pending) reorder.order = rows }
 		LaunchedEffect(rows, revealCreated) {
 			if (revealCreated) {
-				val index = rows.indexOfFirst { it.isActive && it.set.title == name.trim() }
+				val index = rows.indexOfFirst { it.set.title == name.trim() }
 				if (index >= 0) { list.animateScrollToItem(index); revealCreated = false }
 			}
 		}
@@ -290,8 +293,13 @@ class CategorySetsDialog : BottomSheetDialogFragment() {
 										color = MaterialTheme.colorScheme.onSurface,
 									)
 									Text(
-										if (row.categoryCount == 0) stringResource(R.string.category_set_no_categories)
-										else pluralStringResource(R.plurals.category_set_category_count, row.categoryCount, row.categoryCount),
+										when {
+											row.categoryCount == 0 -> stringResource(R.string.category_set_no_categories)
+											row.mangaCount > 0 && row.novelCount > 0 -> stringResource(
+												R.string.category_set_category_breakdown, row.mangaCount, row.novelCount,
+											)
+											else -> pluralStringResource(R.plurals.category_set_category_count, row.categoryCount, row.categoryCount)
+										},
 										style = MaterialTheme.typography.bodyMedium,
 										color = MaterialTheme.colorScheme.onSurfaceVariant,
 									)
@@ -334,6 +342,9 @@ class CategorySetsDialog : BottomSheetDialogFragment() {
 										)
 									}
 									DropdownMenu(expanded = overflow && enabled, onDismissRequest = { overflow = false }) {
+										if (!row.isActive) {
+											DropdownMenuItem(text = { Text(stringResource(R.string.category_set_set_active)) }, modifier = Modifier.testTag("set-activate:${set.setId}"), onClick = { overflow = false; viewModel.setActive(set) })
+										}
 										DropdownMenuItem(text = { Text(stringResource(R.string.category_set_rename_action)) }, modifier = Modifier.testTag("set-rename:${set.setId}"), onClick = { overflow = false; editId = set.setId; name = set.title; editing = true })
 										DropdownMenuItem(text = { Text(stringResource(R.string.category_set_manage_categories)) }, modifier = Modifier.testTag("set-categories:${set.setId}"), onClick = {
 											overflow = false
@@ -436,7 +447,14 @@ class CategorySetsDialog : BottomSheetDialogFragment() {
 			text = {
 				Column {
 					val counts = impact
-					if (counts == null) CircularProgressIndicator() else Text(stringResource(if (destructive) R.string.category_set_destructive_confirm else R.string.category_set_delete_confirm, deletedSet.title, counts.first, counts.second))
+					when {
+						counts != null -> Text(stringResource(if (destructive) R.string.category_set_destructive_confirm else R.string.category_set_delete_confirm, deletedSet.title, counts.first, counts.second))
+						impactError -> {
+							Text(stringResource(R.string.category_set_impact_error))
+							TextButton(onClick = { impactRetry++ }) { Text(stringResource(R.string.retry)) }
+						}
+						else -> CircularProgressIndicator()
+					}
 					if (!destructive) {
 						Text(stringResource(R.string.category_set_target))
 						LazyColumn(Modifier.heightIn(max = 180.dp)) {

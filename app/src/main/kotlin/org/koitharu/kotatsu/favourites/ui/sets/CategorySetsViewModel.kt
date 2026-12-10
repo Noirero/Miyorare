@@ -21,7 +21,7 @@ class CategorySetsViewModel @Inject constructor(
 	savedState: SavedStateHandle,
 	private val repository: FavouritesRepository,
 	private val selection: FavouriteSetSelectionStore,
-	contentTypes: FavouriteContentTypeStore,
+	private val contentTypes: FavouriteContentTypeStore,
 ) : BaseViewModel() {
 	val space = FavouriteSpace.fromArgument(savedState[EXTRA_FAVOURITE_SPACE] ?: 0)
 	// Keep the context from which management opened, including after configuration recreation.
@@ -30,8 +30,23 @@ class CategorySetsViewModel @Inject constructor(
 	val sets = repository.observeSets(space).withErrorHandling()
 		.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 	private val activeSet = selection.observe(space, flowOf(contentType))
-	val rows = combine(sets, repository.observeSetCategoryCounts(space), activeSet) { sets, counts, active ->
-		sets.map { CategorySetRow(it, counts[it.setId] ?: 0, it.setId == active.setId) }
+	val rows = combine(
+		sets,
+		repository.observeSetCategoryIds(space),
+		contentTypes.novelCategoryIds,
+		activeSet,
+	) { sets, idsBySet, novelIds, active ->
+		sets.map { set ->
+			val ids = idsBySet[set.setId].orEmpty()
+			val novelCount = ids.count { it in novelIds }
+			CategorySetRow(
+				set = set,
+				categoryCount = ids.size,
+				mangaCount = ids.size - novelCount,
+				novelCount = novelCount,
+				isActive = set.setId == active.setId,
+			)
+		}
 	}.withErrorHandling().stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 	private var mutation: Job? = null
 
@@ -50,9 +65,12 @@ class CategorySetsViewModel @Inject constructor(
 	}
 
 	fun save(id: Long?, title: String, onSaved: () -> Unit) = mutate(onSaved) {
-		if (id == null) selection.select(repository.createSet(title, space), space, contentType)
+		// Creating a Set must not activate it; the active marker stays where it was.
+		if (id == null) repository.createSet(title, space)
 		else repository.renameSet(id, title, space)
 	}
+
+	fun setActive(set: FavouriteCategorySetEntity) = selection.select(set, space, contentType)
 
 	fun reorder(ids: List<Long>, onComplete: () -> Unit) {
 		if (!mutate(onFinished = onComplete) { repository.reorderSets(ids, space) }) onComplete()
@@ -64,8 +82,19 @@ class CategorySetsViewModel @Inject constructor(
 	}
 
 	fun delete(id: Long, target: Long?, destructive: Boolean, onDeleted: () -> Unit) = mutate(onDeleted) {
+		val wasActive = activeSet.first().setId == id
 		repository.deleteSet(id, space, target, destructive)
+		// Land on the chosen move target instead of the store's first-Set repair fallback.
+		if (wasActive && !destructive && target != null) {
+			selection.select(repository.resolveSet(target, space), space, contentType)
+		}
 	}
 }
 
-data class CategorySetRow(val set: FavouriteCategorySetEntity, val categoryCount: Int, val isActive: Boolean)
+data class CategorySetRow(
+	val set: FavouriteCategorySetEntity,
+	val categoryCount: Int,
+	val mangaCount: Int,
+	val novelCount: Int,
+	val isActive: Boolean,
+)

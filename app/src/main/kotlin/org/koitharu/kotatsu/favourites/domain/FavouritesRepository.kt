@@ -286,6 +286,10 @@ class FavouritesRepository @Inject constructor(
 		db.getFavouriteCategorySetsDao().observeCategoryCounts(space.dbValue)
 			.map { counts -> counts.associate { it.setId to it.categoryCount } }.distinctUntilChanged()
 
+	fun observeSetCategoryIds(space: FavouriteSpace): Flow<Map<Long, List<Long>>> =
+		db.getFavouriteCategorySetsDao().observeCategoryIds(space.dbValue)
+			.map { rows -> rows.groupBy({ it.setId }, { it.categoryId }) }.distinctUntilChanged()
+
 	suspend fun resolveSet(id: Long?, space: FavouriteSpace): FavouriteCategorySetEntity {
 		val sets = getSets(space)
 		return sets.firstOrNull { it.setId == id } ?: checkNotNull(sets.firstOrNull()) { "Missing Favourite Set" }
@@ -334,11 +338,13 @@ class FavouritesRepository @Inject constructor(
 	}
 
 	/** Moving is an assignment update; category rows and membership rows are never recreated. */
-	suspend fun moveCategoriesToSet(ids: Collection<Long>, targetId: Long, space: FavouriteSpace, sourceSetId: Long? = null) = db.withTransaction {
+	/** Returns how many categories actually moved; ones already in the target are skipped. */
+	suspend fun moveCategoriesToSet(ids: Collection<Long>, targetId: Long, space: FavouriteSpace, sourceSetId: Long? = null): Int = db.withTransaction {
 		requireSet(targetId, space)
 		val dao = db.getFavouriteCategorySetsDao()
 		val targetCategories = dao.getCategories(targetId, space.dbValue)
 		var position = (targetCategories.maxOfOrNull { it.sortKey } ?: -1) + 1
+		var moved = 0
 		for (id in ids.distinct()) {
 			val category = db.getFavouriteCategoriesDao().find(id.toInt())
 			require(category.space == space.dbValue)
@@ -347,7 +353,9 @@ class FavouritesRepository @Inject constructor(
 			// Legacy duplicate rows are retained. Moving must not merge or delete them either.
 			db.getFavouriteCategoriesDao().updateSortKey(id, position++)
 			dao.assign(assignment.copy(setId = targetId, updatedAt = nextTimestamp(checkNotNull(dao.getAssignment(id)).updatedAt)))
+			moved++
 		}
+		moved
 	}
 
 	/** The caller must explicitly choose destructive=true after the second confirmation. */

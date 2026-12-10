@@ -402,7 +402,14 @@ class CategorySetsUiTest {
 			compose.onNodeWithText(context.getString(R.string.save)).performClick()
 			await { runBlocking { repository.getSets(normal).size == 3 } }
 			val third = runBlocking { repository.getSets(normal).first { it.title == "Third" } }
+			// Creating a Set must not activate it: the previously active Set stays selected.
+			awaitSelected("set-row:${first.setId}")
+			compose.onNodeWithTag("set-row:${first.setId}").assertIsSelected()
+			// The explicit "Set as active" menu item is the way to activate it.
+			compose.onNodeWithTag("set-overflow:${third.setId}").performScrollTo().performClick()
+			compose.onNodeWithTag("set-activate:${third.setId}").performClick()
 			awaitSelected("set-row:${third.setId}")
+			compose.onNodeWithTag("set-row:${third.setId}").assertIsSelected()
 			compose.onNodeWithTag("set-overflow:${third.setId}").performScrollTo().performClick()
 			compose.onNodeWithTag("set-rename:${third.setId}").performClick()
 			compose.onNodeWithText(context.getString(R.string.category_set_name)).performTextReplacement("Archive")
@@ -500,7 +507,7 @@ class CategorySetsUiTest {
 		val mangaCategory = categoryIds.getValue(space).first()[3]
 		val novelCategory = categoryIds.getValue(space)[1][6]
 		types.setCategoryType(novelCategory, FavouriteContentType.NOVEL)
-		selection.select(sets.getValue(space)[1], space, FavouriteContentType.NOVEL)
+		selection.select(sets.getValue(space)[0], space, FavouriteContentType.MANGA)
 		types.setLastCategoryId(FavouriteContentType.MANGA, mangaCategory, space)
 		types.setLastCategoryId(FavouriteContentType.NOVEL, novelCategory, space)
 		display.setVirtualCategoryVisible(space, FavouriteContentType.MANGA, LOCAL_FAVOURITES_CATEGORY_ID, false)
@@ -521,9 +528,17 @@ class CategorySetsUiTest {
 				}
 
 				awaitCategory(mangaCategory)
-				scenario.onActivity { types.setSelectedType(FavouriteContentType.NOVEL, space) }
+				// The Set selection is unified per space now: switching types keeps the Set,
+				// so the test selects the other Set explicitly, as a user would.
+				scenario.onActivity {
+					types.setSelectedType(FavouriteContentType.NOVEL, space)
+					selection.select(sets.getValue(space)[1], space, FavouriteContentType.NOVEL)
+				}
 				awaitCategory(novelCategory)
-				scenario.onActivity { types.setSelectedType(FavouriteContentType.MANGA, space) }
+				scenario.onActivity {
+					types.setSelectedType(FavouriteContentType.MANGA, space)
+					selection.select(sets.getValue(space)[0], space, FavouriteContentType.MANGA)
+				}
 				awaitCategory(mangaCategory)
 				assertEquals(novelCategory, types.getLastCategoryId(FavouriteContentType.NOVEL, space))
 			}
@@ -677,7 +692,8 @@ class CategorySetsUiTest {
 			await { compose.onAllNodesWithTag("set-row:${second.setId}").fetchSemanticsNodes().isNotEmpty() }
 			compose.onNodeWithTag("set-row:${second.setId}").assertIsSelected()
 			compose.onNodeWithTag("set-row:${first.setId}").assertIsNotSelected()
-			compose.onNodeWithText(context.resources.getQuantityString(R.plurals.category_set_category_count, 15, 15)).assertIsDisplayed()
+			// The second Set holds 14 Manga categories and 1 Novel category: breakdown, not a mixed total.
+			compose.onNodeWithText(context.getString(R.string.category_set_category_breakdown, 14, 1)).assertIsDisplayed()
 			compose.onNodeWithText("NORMAL_ONLY_SECRET").assertDoesNotExist()
 			scenario.onActivity { activity ->
 				val sheet = activity.supportFragmentManager.findFragmentByTag("category_sets") as org.koitharu.kotatsu.favourites.ui.sets.CategorySetsDialog
@@ -700,7 +716,9 @@ class CategorySetsUiTest {
 				routed
 			}
 			assertEquals(normal.setId, runBlocking { selection.observe(FavouriteSpace.NORMAL, kotlinx.coroutines.flow.flowOf(FavouriteContentType.MANGA)).first().setId })
-			assertEquals(first.setId, runBlocking { selection.observe(space, kotlinx.coroutines.flow.flowOf(FavouriteContentType.MANGA)).first().setId })
+			// Opening the categories screen for a Set scopes that screen only; the global
+			// selection still points at the Set chosen before (second).
+			assertEquals(second.setId, runBlocking { selection.observe(space, kotlinx.coroutines.flow.flowOf(FavouriteContentType.MANGA)).first().setId })
 			instrumentation.runOnMainSync {
 				ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED).filterIsInstance<FavouriteCategoriesActivity>().filter { it.intent.hasExtra(EXTRA_FAVOURITE_SET_ID) }.forEach { it.finish() }
 			}
@@ -909,7 +927,6 @@ class CategorySetsUiTest {
 	@Test fun normalMenuSetCollapsePreservesNavigationAndPersistsAcrossContentTypes() {
 		val space = FavouriteSpace.NORMAL
 		val first = sets.getValue(space)[0]
-		val second = sets.getValue(space)[1]
 		val category = categoryIds.getValue(space)[0][3]
 		val title = "A long Set title for the collapse regression"
 		runBlocking {
@@ -917,7 +934,6 @@ class CategorySetsUiTest {
 			repository.updateCategoryMemberships(listOf(manga), mapOf(category to true))
 		}
 		types.setLastCategoryId(FavouriteContentType.MANGA, category, space)
-		selection.select(second, space, FavouriteContentType.NOVEL)
 		val beforeMemberships = memberships()
 		display.setMenuSetCollapsed(FavouriteSpace.NORMAL, false)
 		val prefs = androidx.preference.PreferenceManager.getDefaultSharedPreferences(context)
@@ -985,7 +1001,7 @@ class CategorySetsUiTest {
 					var ready = false
 					scenario.onActivity { activity ->
 						val chip = activity.findViewById<android.widget.TextView>(R.id.button_category_set)
-						ready = chip.text.isEmpty() && chip.contentDescription == context.getString(R.string.category_set_accessibility, "Second")
+						ready = chip.text.isEmpty() && chip.contentDescription == context.getString(R.string.category_set_accessibility, title)
 					}
 					ready
 				}

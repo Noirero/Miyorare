@@ -192,7 +192,7 @@ class CategorySetsRuntimeTest {
 		assertNotNull(database.getFavouriteCategorySetsDao().getAssignment(a)) // durable identity tombstone
 	}
 
-	@Test fun lastActiveSetIsIndependentAndRepairsDeletedSelection() = runBlocking {
+	@Test fun lastActiveSetIsUnifiedPerSpaceAndRepairsDeletedSelection() = runBlocking {
 		val first = main()
 		val second = repository.createSet("Second", normal)
 		val secret = repository.createSet("Secret", privateSpace)
@@ -200,12 +200,19 @@ class CategorySetsRuntimeTest {
 		selection.select(first, normal, FavouriteContentType.NOVEL)
 		selection.select(secret, privateSpace, FavouriteContentType.MANGA)
 		fun type(type: FavouriteContentType) = flowOf(type)
-		assertEquals(second.setId, selection.observe(normal, type(FavouriteContentType.MANGA)).first().setId)
+		// One selection per space, shared by both content types: the last write wins.
+		assertEquals(first.setId, selection.observe(normal, type(FavouriteContentType.MANGA)).first().setId)
 		assertEquals(first.setId, selection.observe(normal, type(FavouriteContentType.NOVEL)).first().setId)
 		assertEquals(secret.setId, selection.observe(privateSpace, type(FavouriteContentType.MANGA)).first().setId)
+		val prefs = InstrumentationRegistry.getInstrumentation().targetContext.getSharedPreferences("favourite_set_navigation", 0)
+		assertEquals(first.syncKey, prefs.getString("0", null))
+		// Legacy migration: with no unified value, the per-type MANGA key wins and is copied over.
+		prefs.edit().remove("0").putString("0:MANGA", second.syncKey).commit()
+		assertEquals(second.setId, selection.observe(normal, type(FavouriteContentType.MANGA)).first().setId)
+		assertEquals(second.syncKey, prefs.getString("0", null))
 		repository.deleteSet(second.setId, normal, first.setId)
 		assertEquals(first.setId, selection.observe(normal, type(FavouriteContentType.MANGA)).first().setId)
-		assertEquals(first.syncKey, InstrumentationRegistry.getInstrumentation().targetContext.getSharedPreferences("favourite_set_navigation", 0).getString("0:MANGA", null))
+		assertEquals(first.syncKey, prefs.getString("0", null))
 	}
 
 	@Test fun crossSpaceAssignmentsAndMembershipsFailClosed() = runBlocking {
