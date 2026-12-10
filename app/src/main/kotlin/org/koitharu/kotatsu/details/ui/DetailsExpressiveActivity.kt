@@ -13,6 +13,7 @@ import android.widget.EditText
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.getValue
@@ -510,6 +511,8 @@ class DetailsExpressiveActivity :
 					isManga = inScopeManga,
 				)
 				MangaDetailsMaterialTheme(visualStyle) {
+					val material = LocalMangaDetailsMaterial.current
+					SideEffect { viewBinding.appbar.showDetailsMaterial(material) }
 					DetailsExpressiveScreen(
 						details = details,
 						isExhentaiDownloaded = exhentaiDownloaded,

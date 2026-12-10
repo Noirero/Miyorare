@@ -513,6 +513,15 @@ private fun GenreTagChip(
 		)
 	}
 
+	if (warningColor == null && LocalMangaDetailsMaterial.current != null) {
+		DetailsMaterialSurface(
+			modifier = modifier, shape = chipShape, color = MaterialTheme.colorScheme.surface,
+			role = DetailsMaterialRole.RANGE, onClick = { if (mangaTag != null) onTagClick(mangaTag) },
+			content = chipContent,
+		)
+		return
+	}
+
 	if (!palette.isModern) {
 		Surface(
 			modifier = modifier,
@@ -658,6 +667,15 @@ internal fun TagToggleChip(
 					.rotate(if (expanded) 180f else 0f),
 			)
 		}
+	}
+
+	if (LocalMangaDetailsMaterial.current != null) {
+		DetailsMaterialSurface(
+			modifier = modifier, shape = chipShape, color = MaterialTheme.colorScheme.surface,
+			role = DetailsMaterialRole.RANGE, onClick = onClick,
+			content = chipContent,
+		)
+		return
 	}
 
 	if (!palette.isModern) {

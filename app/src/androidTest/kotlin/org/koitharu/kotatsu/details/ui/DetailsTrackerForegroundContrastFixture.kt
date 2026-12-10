@@ -146,7 +146,7 @@ internal object DetailsTrackerForegroundContrastFixture {
             }
         }
 
-    private fun noopActions() = DetailsExpressiveActions(
+    internal fun noopActions() = DetailsExpressiveActions(
         onTagClick = {}, onCoverClick = {}, onScrobblingMore = {}, onScrobblingCardClick = {},
         onFavoriteClick = {}, onFavoriteLongClick = {}, onTitleClick = {}, onAuthorClick = {},
         onRelatedMore = {}, onRelatedClick = {}, onRelatedMangaClick = {}, onRelatedKeywordMore = { _, _ -> },

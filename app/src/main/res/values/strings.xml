@@ -1681,4 +1681,8 @@
     <string name="manga_details_style_atelier">Atelier — Collector’s Edition</string>
     <string name="manga_details_style_bloom">Bloom — Organic Expressive</string>
     <string name="manga_details_style_sample_favourite">Favourite</string>
+    <string name="manga_details_style_classic_description">Original appearance</string>
+    <string name="manga_details_style_sample_stats">32 chapters · 53 min</string>
+    <string name="manga_details_style_sample_range">1–16 · 0/16 read</string>
+    <string name="manga_details_style_sample_author">Mira Vale</string>
 </resources>

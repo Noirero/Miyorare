@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.performSemanticsAction
@@ -74,7 +73,6 @@ import org.koitharu.kotatsu.details.ui.model.ChapterListItem
 import org.koitharu.kotatsu.details.ui.model.HistoryInfo
 import org.koitharu.kotatsu.details.ui.pager.filterChapterSearch
 import org.koitharu.kotatsu.scrobbling.common.domain.model.*
-import org.koitharu.kotatsu.settings.appearance.MangaDetailsVisualSample
 import java.io.IOException
 
 /** Real Compose semantics with a portrait loader that can never reach the network. */
@@ -263,36 +261,11 @@ class TrackerPeopleSectionTest {
     }
 
 
-    @Test fun allMaterialsRenderTheIllustrativePreviewInLightAndDarkWithoutActions() {
-        val dark = mutableStateOf(false)
-        val style = mutableStateOf(MangaDetailsVisualStyle.CLASSIC)
-        compose.setContent {
-            val colors = miyorareThemeColors(
-                preset = MiyorareThemePreset.MIYORARE,
-                customAccent = MiyorareAppearance.DEFAULT_CUSTOM_ACCENT,
-                darkTheme = dark.value,
-                amoled = false,
-                effectLevel = VisualEffectLevel.BALANCED,
-            )
-            MaterialTheme(colorScheme = colors.colorScheme) {
-                CompositionLocalProvider(LocalMiyorareVisualPalette provides colors.visualPalette) {
-                    MangaDetailsMaterialTheme(style.value) {
-                        MangaDetailsVisualSample(centered = false)
-                    }
-                }
-            }
-        }
-        for (mode in listOf(false, true)) for (material in MangaDetailsVisualStyle.entries) {
-            compose.runOnIdle {
-                dark.value = mode
-                style.value = material
-            }
-            compose.onNodeWithText(context.getString(R.string.manga_details_style_sample_title)).assertExists()
-            compose.onNodeWithText(context.getString(R.string.read)).assertHasNoClickAction()
-            compose.onNodeWithText(context.getString(R.string.manga_details_style_sample_favourite)).assertHasNoClickAction()
-            compose.onNodeWithText(context.getString(R.string.manga_details_style_sample_chapter, 1)).assertHasNoClickAction()
-        }
-    }
+    @Test fun allMaterialsRenderTheIllustrativePreviewInLightAndDarkWithoutActions() =
+        MangaDetailsRenderFixture.capturePreviews(compose, context)
+
+    @Test fun allMaterialsRenderThroughTheSharedDetailsScreen() =
+        MangaDetailsRenderFixture.captureDetails(compose, context)
 
     @Test fun compactHeroEyeShowsSourceAndCompressesStatus() =
         verifySourceStatusInteraction(centered = false, compactExpanded = false, width = 220)

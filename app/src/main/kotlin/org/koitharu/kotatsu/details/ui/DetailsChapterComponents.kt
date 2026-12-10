@@ -351,7 +351,8 @@ private fun HeroSourceCard(
 				Icon(
 					painter = painterResource(if (visible) R.drawable.ic_visibility else R.drawable.ic_visibility_off),
 					contentDescription = stringResource(if (visible) R.string.details_hide_source else R.string.details_show_source),
-					tint = if (palette.isModern) palette.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
+					tint = LocalMangaDetailsMaterial.current?.accent
+						?: if (palette.isModern) palette.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
 					modifier = Modifier.size(if (palette.isModern) 18.dp else 17.dp)
 						.testTag(if (visible) "hero-source-eye-open" else "hero-source-eye-off"),
 				)
@@ -359,8 +360,9 @@ private fun HeroSourceCard(
 		}
 	}
 
-	if (!palette.isModern) {
+	if (!palette.isModern || LocalMangaDetailsMaterial.current != null) {
 		DetailsMaterialSurface(
+			role = DetailsMaterialRole.METADATA,
 			shape = shape,
 			color = MaterialTheme.colorScheme.surfaceContainerHigh,
 			border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
@@ -463,7 +465,7 @@ private fun HeroStatusCard(
 	modifier: Modifier = Modifier,
 ) {
 	val palette = LocalMiyorareVisualPalette.current
-	val statusColor = if (palette.isModern) {
+	val statusColor = LocalMangaDetailsMaterial.current?.accent ?: if (palette.isModern) {
 		if (palette.effectLevel == VisualEffectLevel.LIGHT) palette.primary else accent
 	} else {
 		accent
@@ -561,8 +563,9 @@ private fun HeroStatusCard(
 		}
 	}
 
-	if (!palette.isModern) {
+	if (!palette.isModern || LocalMangaDetailsMaterial.current != null) {
 		DetailsMaterialSurface(
+			role = DetailsMaterialRole.METADATA,
 			shape = shape,
 			color = MaterialTheme.colorScheme.surfaceContainerHigh,
 			border = BorderStroke(0.9.dp, accent.copy(alpha = 0.34f)),
@@ -906,7 +909,7 @@ internal fun PrimaryDetailsActions(
 				)
 				.clip(controlShape)
 				.background(readBrush)
-				.detailsMaterialDecoration(material)
+				.detailsMaterialDecoration(material, role = DetailsMaterialRole.CONTROL)
 				.border(
 					if (palette.isModern) 1.dp else 0.dp,
 					if (palette.isModern) {

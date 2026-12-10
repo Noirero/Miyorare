@@ -863,4 +863,8 @@
     <string name="manga_details_style_sample_genres">Petualangan · Fantasi</string>
     <string name="manga_details_style_sample_chapter">Bab %1$s</string>
     <string name="manga_details_style_sample_favourite">Favorit</string>
+    <string name="manga_details_style_classic_description">Tampilan asli</string>
+    <string name="manga_details_style_sample_stats">32 bab · 53 menit</string>
+    <string name="manga_details_style_sample_range">1–16 · 0/16 dibaca</string>
+    <string name="manga_details_style_sample_author">Mira Vale</string>
 </resources>
