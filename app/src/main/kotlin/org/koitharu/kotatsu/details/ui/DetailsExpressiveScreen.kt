@@ -1167,14 +1167,7 @@ private fun ExpressiveBackdrop(
 	} else {
 		1f
 	}
-	val chroma = remember(material?.style) {
-		when (material?.style) {
-			MangaDetailsVisualStyle.MANGA_INK, MangaDetailsVisualStyle.TITANIUM -> 0f
-			MangaDetailsVisualStyle.OBSIDIAN -> 0.40f
-			MangaDetailsVisualStyle.ATELIER -> 0.55f
-			else -> 1f
-		}
-	}
+	val chroma = material?.artworkSaturation ?: 1f
 	val artworkTint = remember(chroma) {
 		if (chroma == 1f) null else ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(chroma) })
 	}
@@ -1201,6 +1194,7 @@ private fun ExpressiveBackdrop(
 			model = request,
 			imageLoader = imageLoader,
 			contentDescription = null,
+			alignment = if (material?.style == MangaDetailsVisualStyle.CINEMATIC) Alignment.TopCenter else Alignment.Center,
 			contentScale = ContentScale.Crop,
 			colorFilter = artworkTint,
 			modifier = Modifier

@@ -25,15 +25,16 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertHasNoClickAction
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasScrollAction
-import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.ComposeContentTestRule
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performScrollToIndex
-import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.unit.dp
 import coil3.ImageLoader
 import coil3.intercept.Interceptor
@@ -134,16 +135,17 @@ internal object MangaDetailsRenderFixture {
                 chain.proceed().also { if (it is coil3.request.SuccessResult) decoded.set(true) }
             })
         }.build()
-        val chapters = (1..3).map { number ->
+        val title = "The Paper Observatory"
+        val chapters = (1..16).map { number ->
             ChapterListItem(SampleData.chapter.copy(id = number.toLong(), number = number.toFloat(),
                 title = "Fixture chapter $number"), ChapterListItem.FLAG_UNREAD)
         }
         val details = MangaDetails(
-            SampleData.mangaDetails.copy(title = "The Paper Observatory", source = MangaSource("MIHON_424242"),
+            SampleData.mangaDetails.copy(title = title, source = MangaSource("MIHON_424242"),
                 chapters = chapters.map { it.chapter }),
             null, null, "A mapmaker follows the stars to a forgotten observatory.", true,
         )
-        val group = ChapterRange("fixture-group", 1L, 3f, chapters, expanded = true)
+        val group = ChapterRange("fixture-group", 1L, chapters.size.toFloat(), chapters, expanded = true)
         val actions = DetailsTrackerForegroundContrastFixture.noopActions()
         val variant = mutableStateOf(variants.first())
         try {
@@ -179,8 +181,11 @@ internal object MangaDetailsRenderFixture {
                 compose.runOnIdle { variant.value = frame }
                 val list = compose.onAllNodes(hasScrollAction()).onFirst()
                 list.performScrollToIndex(0)
+                compose.onNodeWithText(title, useUnmergedTree = true).assertIsDisplayed()
                 capture(compose, context, "details-${frame.name}")
-                list.performScrollToNode(hasText(checkNotNull(group.numberLabel)))
+                list.performScrollToKey("chapter-range:${group.key}")
+                compose.onNodeWithText(title, useUnmergedTree = true).assertIsNotDisplayed()
+                compose.onNodeWithText("Fixture chapter 1", useUnmergedTree = true).assertIsDisplayed()
                 capture(compose, context, "chapters-${frame.name}")
             }
         } finally {

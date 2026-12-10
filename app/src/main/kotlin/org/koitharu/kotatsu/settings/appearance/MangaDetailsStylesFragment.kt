@@ -47,6 +47,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -59,6 +60,7 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.launch
@@ -69,6 +71,7 @@ import org.koitharu.kotatsu.core.prefs.MangaDetailsVisualStyle
 import org.koitharu.kotatsu.details.ui.DetailsMaterialRole
 import org.koitharu.kotatsu.details.ui.DetailsArtworkForeground
 import org.koitharu.kotatsu.details.ui.artworkScrim
+import org.koitharu.kotatsu.details.ui.artworkSaturation
 import org.koitharu.kotatsu.details.ui.DetailsMaterialSurface
 import org.koitharu.kotatsu.details.ui.LocalMangaDetailsMaterial
 import org.koitharu.kotatsu.details.ui.MangaDetailsMaterialTheme
@@ -294,7 +297,7 @@ private fun StyleThumbnail(style: MangaDetailsVisualStyle, modifier: Modifier, c
 			modifier.aspectRatio(0.69f).clip(RoundedCornerShape(5.dp)).clearAndSetSemantics {}
 				.background(scheme.background),
 		) {
-			SampleArtwork(Modifier.matchParentSize())
+			SampleArtwork(Modifier.matchParentSize(), material?.artworkSaturation ?: 1f)
 			Box(Modifier.matchParentSize().background(
 				material?.artworkScrim() ?: Brush.verticalGradient(listOf(
 					scheme.background.copy(alpha = 0.44f), scheme.background,
@@ -322,23 +325,43 @@ private fun StyleThumbnail(style: MangaDetailsVisualStyle, modifier: Modifier, c
 					MiniPanel(Modifier.weight(1f), DetailsMaterialRole.RANGE)
 					Box(Modifier.weight(1f).height(3.dp).clip(RoundedCornerShape(2.dp)).background(scheme.primary))
 				}
-				MiniPanel(Modifier.fillMaxWidth(), DetailsMaterialRole.RANGE, height = 7.dp)
+				MiniPanel(Modifier.fillMaxWidth(), DetailsMaterialRole.RANGE, height = 7.dp) {
+					Column(Modifier.padding(horizontal = 2.dp), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+						SampleLine(Modifier.fillMaxWidth(0.42f), height = 1.dp)
+						SampleLine(Modifier.fillMaxWidth(0.8f), height = 1.dp)
+					}
+				}
 				MiniPanel(Modifier.fillMaxWidth(), DetailsMaterialRole.RANGE)
-				repeat(2) { MiniPanel(Modifier.fillMaxWidth(), DetailsMaterialRole.CHAPTER) }
+				repeat(2) {
+					MiniPanel(Modifier.fillMaxWidth(), DetailsMaterialRole.CHAPTER, height = 4.dp) {
+						Row(Modifier.fillMaxWidth().padding(horizontal = 2.dp),
+							horizontalArrangement = Arrangement.SpaceBetween) {
+							SampleLine(Modifier.fillMaxWidth(0.42f), height = 1.dp)
+							SampleLine(Modifier.width(2.dp), height = 1.dp)
+						}
+					}
+				}
 			}
 		}
 	}
 }
 
 @Composable
-private fun MiniPanel(modifier: Modifier, role: DetailsMaterialRole, height: androidx.compose.ui.unit.Dp = 3.dp) {
+private fun MiniPanel(
+	modifier: Modifier,
+	role: DetailsMaterialRole,
+	height: Dp = 3.dp,
+	content: @Composable () -> Unit = {},
+) {
 	DetailsMaterialSurface(modifier.height(height), RoundedCornerShape(2.dp),
-		color = MaterialTheme.colorScheme.surfaceContainerHigh, role = role) {}
+		color = MaterialTheme.colorScheme.surfaceContainerHigh, role = role) {
+		Box(contentAlignment = Alignment.Center) { content() }
+	}
 }
 
 @Composable
-private fun SampleLine(modifier: Modifier) {
-	Box(modifier.height(2.dp).clip(RoundedCornerShape(2.dp)).background(MaterialTheme.colorScheme.onSurfaceVariant))
+private fun SampleLine(modifier: Modifier, height: Dp = 2.dp) {
+	Box(modifier.height(height).clip(RoundedCornerShape(2.dp)).background(MaterialTheme.colorScheme.onSurfaceVariant))
 }
 
 @Composable
@@ -346,7 +369,7 @@ internal fun MangaDetailsVisualSample(centered: Boolean, modifier: Modifier = Mo
 	val material = LocalMangaDetailsMaterial.current
 	val scheme = MaterialTheme.colorScheme
 	Box(modifier.fillMaxWidth().clip(MaterialTheme.shapes.large).background(scheme.background)) {
-		SampleArtwork(Modifier.matchParentSize())
+		SampleArtwork(Modifier.matchParentSize(), material?.artworkSaturation ?: 1f)
 		Box(Modifier.matchParentSize().background(
 			material?.artworkScrim() ?: Brush.verticalGradient(
 				0f to scheme.background.copy(alpha = 0.76f), 0.50f to scheme.background,
@@ -473,12 +496,16 @@ private fun SampleCover(modifier: Modifier) {
 
 /** App-owned illustrative landscape. No loader or production action participates in rendering. */
 @Composable
-internal fun SampleArtwork(modifier: Modifier) {
+internal fun SampleArtwork(modifier: Modifier, saturation: Float = 1f) {
 	Canvas(modifier) {
 		val w = size.width
 		val h = size.height
-		drawRect(Brush.verticalGradient(listOf(Color(0xFF28365D), Color(0xFF925A89), Color(0xFFF2AD85))))
-		drawCircle(Color(0xFFFFE1AF), radius = w.coerceAtMost(h) * 0.18f, center = Offset(w * 0.67f, h * 0.27f))
+		fun shade(color: Color): Color {
+			val gray = color.red * 0.213f + color.green * 0.715f + color.blue * 0.072f
+			return lerp(Color(gray, gray, gray), color, saturation)
+		}
+		drawRect(Brush.verticalGradient(listOf(shade(Color(0xFF28365D)), shade(Color(0xFF925A89)), shade(Color(0xFFF2AD85)))))
+		drawCircle(shade(Color(0xFFFFE1AF)), radius = w.coerceAtMost(h) * 0.18f, center = Offset(w * 0.67f, h * 0.27f))
 		drawPath(Path().apply {
 			moveTo(0f, h * 0.66f)
 			lineTo(w * 0.27f, h * 0.42f)
@@ -488,9 +515,10 @@ internal fun SampleArtwork(modifier: Modifier) {
 			lineTo(w, h)
 			lineTo(0f, h)
 			close()
-		}, Color(0xFF433D68))
-		drawRect(Color(0xFF222B4B), Offset(w * 0.55f, h * 0.66f), Size(w * 0.22f, h * 0.21f))
-		drawOval(Color(0xFF222B4B), Offset(w * 0.52f, h * 0.57f), Size(w * 0.28f, h * 0.18f))
-		drawLine(Color(0xFFFAD8A9), Offset(w * 0.64f, h * 0.73f), Offset(w * 0.64f, h * 0.81f), w * 0.025f)
+		}, shade(Color(0xFF433D68)))
+		val observatory = shade(Color(0xFF222B4B))
+		drawRect(observatory, Offset(w * 0.55f, h * 0.66f), Size(w * 0.22f, h * 0.21f))
+		drawOval(observatory, Offset(w * 0.52f, h * 0.57f), Size(w * 0.28f, h * 0.18f))
+		drawLine(shade(Color(0xFFFAD8A9)), Offset(w * 0.64f, h * 0.73f), Offset(w * 0.64f, h * 0.81f), w * 0.025f)
 	}
 }
