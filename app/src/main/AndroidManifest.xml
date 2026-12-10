@@ -313,6 +313,12 @@
 			android:label="@string/discord" />
 
 		<service
+			android:name=".local.data.input.OreoPdfService"
+			android:exported="false"
+			android:isolatedProcess="true"
+			android:process=":pdf_compat" />
+
+		<service
 			android:name="androidx.work.impl.foreground.SystemForegroundService"
 			android:foregroundServiceType="dataSync"
 			tools:node="merge" />
