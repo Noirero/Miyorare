@@ -396,7 +396,7 @@ class DownloadMaintenanceRegressionTest {
 		val dao = db.getFavouriteDownloadIndexDao()
 		val normal = FavouriteSpace.NORMAL
 		val privateSpace = FavouriteSpace.PRIVATE
-		val sizeResolver = DownloadSizeResolver(db, local)
+		val sizeResolver = DownloadSizeResolver(db, local, destinationStore)
 		val request = UUID.randomUUID()
 		val normalTask = sizeTask(manga, normal)
 		val privateTask = sizeTask(manga, privateSpace)
@@ -427,7 +427,7 @@ class DownloadMaintenanceRegressionTest {
 		db.getFavouriteDownloadIndexDao().upsert(
 			FavouriteDownloadIndexEntity(manga.id, space.dbValue, fileB.canonicalPath),
 		)
-		val sizeResolver = DownloadSizeResolver(db, local)
+		val sizeResolver = DownloadSizeResolver(db, local, destinationStore)
 		val task = sizeTask(manga, space, separateCopy = true)
 		assertEquals(fileA.canonicalFile, sizeResolver.findSizeArtifact(requestA, manga, task, fileA.path, space))
 		assertEquals(fileB.canonicalFile, sizeResolver.findSizeArtifact(requestB, manga, task, fileB.path, space))

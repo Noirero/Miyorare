@@ -1,6 +1,7 @@
 package org.koitharu.kotatsu.download.ui.list
 
 import org.koitharu.kotatsu.core.db.MangaDatabase
+import org.koitharu.kotatsu.download.domain.DownloadDestinationStore
 import org.koitharu.kotatsu.download.ui.worker.DownloadTask
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.local.data.ExhentaiDownloadedCopy
@@ -14,6 +15,7 @@ import javax.inject.Inject
 class DownloadSizeResolver @Inject constructor(
 	private val database: MangaDatabase,
 	private val localMangaRepository: LocalMangaRepository,
+	private val destinations: DownloadDestinationStore,
 ) {
 
 	internal suspend fun findSizeArtifact(
@@ -75,28 +77,86 @@ class DownloadSizeResolver @Inject constructor(
 
 	/**
 	 * Presence of the recorded container, for the "folder moved or missing" state.
-	 * Absence is only claimed when the ownership row exists, its path lies inside the
-	 * task destination, that destination is readable, and the file is gone. Anything
-	 * else (no row, unreadable/unmounted storage, path outside the destination) is
-	 * UNKNOWN — unavailable storage is never evidence of deletion.
+	 * A recorded ownership/index path that is confirmed absent on readable
+	 * storage is missing even when the download task or its destination is no
+	 * longer known. Unreadable or unmounted storage is never evidence of
+	 * deletion, so those cases stay UNKNOWN.
 	 */
 	internal suspend fun filePresence(
 		manga: Manga,
 		task: DownloadTask?,
 		favouriteSpace: FavouriteSpace,
 	): DownloadFilePresence {
-		val root = task?.destination ?: return DownloadFilePresence.UNKNOWN
-		if (task.mangaId != manga.id || task.favouriteSpace != favouriteSpace) {
+		if (task != null && (task.mangaId != manga.id || task.favouriteSpace != favouriteSpace)) {
 			return DownloadFilePresence.UNKNOWN
 		}
-		val entry = database.getFavouriteDownloadIndexDao()
-			.findEntry(favouriteSpace.dbValue, manga.id) ?: return DownloadFilePresence.UNKNOWN
-		val file = File(entry.path)
-		if (file.exists()) return DownloadFilePresence.PRESENT
-		if (!root.isDirectory || !root.canRead()) return DownloadFilePresence.UNKNOWN
-		val downloads = File(root, LocalMangaOutput.DOWNLOADS_DIR_NAME).canonicalFile.path
-		val path = file.canonicalFile.path
-		if (!path.startsWith(downloads + File.separator)) return DownloadFilePresence.UNKNOWN
-		return DownloadFilePresence.MISSING_OR_MOVED
+		val knownRoots = (destinations.readableRoots(favouriteSpace) + listOfNotNull(task?.destination))
+			.distinctBy { it.canonicalPath }
+		val recordedPaths = ArrayList<File>()
+		database.getFavouriteDownloadIndexDao().findEntry(favouriteSpace.dbValue, manga.id)?.let {
+			recordedPaths += File(it.path)
+		}
+		database.getLocalMangaIndexDao().findPath(manga.id)?.let { path ->
+			val file = File(path)
+			// A local-index row can also describe imported content. Only use it as
+			// download evidence when it lies in a known destination or in a
+			// downloads tree; ownership rows above need no such restriction.
+			if (knownRoots.any { file.inside(it) } || file.hasDownloadsSegment()) {
+				recordedPaths += file
+			}
+		}
+		return DownloadFilePresencePolicy.evaluate(recordedPaths, knownRoots)
 	}
+}
+
+/** Pure presence policy; see [DownloadSizeResolver.filePresence]. */
+internal object DownloadFilePresencePolicy {
+
+	fun evaluate(recordedPaths: List<File>, knownDownloadRoots: List<File>): DownloadFilePresence {
+		val recorded = recordedPaths.map { it.canonicalFile }.distinctBy { it.path }
+		if (recorded.isEmpty()) return DownloadFilePresence.UNKNOWN
+		if (recorded.any { it.exists() }) return DownloadFilePresence.PRESENT
+		for (path in recorded) {
+			if (knownDownloadRoots.any { root -> path.inside(root) && root.isReadableStorage() }) {
+				return DownloadFilePresence.MISSING_OR_MOVED
+			}
+			val downloadsDir = path.downloadsAncestor()
+			if (downloadsDir != null && downloadsDir.isReadableNonEmptyDirectory()) {
+				return DownloadFilePresence.MISSING_OR_MOVED
+			}
+			// Legacy layout without a downloads segment: a readable, non-empty
+			// ancestor proves the storage is mounted. An empty mountpoint proves
+			// nothing, so it deliberately stays UNKNOWN.
+			var ancestor = path.parentFile
+			repeat(3) {
+				val current = ancestor ?: return@repeat
+				if (current.pathSegments().size >= 2 && current.isReadableNonEmptyDirectory()) {
+					return DownloadFilePresence.MISSING_OR_MOVED
+				}
+				ancestor = current.parentFile
+			}
+		}
+		return DownloadFilePresence.UNKNOWN
+	}
+}
+
+private fun File.inside(root: File): Boolean =
+	canonicalPath == root.canonicalPath || canonicalPath.startsWith(root.canonicalPath.trimEnd(File.separatorChar) + File.separator)
+
+private fun File.isReadableStorage(): Boolean =
+	isDirectory && canRead() && (!list().isNullOrEmpty() || File(this, LocalMangaOutput.DOWNLOADS_DIR_NAME).isDirectory)
+
+private fun File.isReadableNonEmptyDirectory(): Boolean =
+	isDirectory && canRead() && !list().isNullOrEmpty()
+
+private fun File.pathSegments(): List<String> = canonicalPath.split(File.separatorChar).filter { it.isNotEmpty() }
+
+private fun File.hasDownloadsSegment(): Boolean =
+	pathSegments().any { it == LocalMangaOutput.DOWNLOADS_DIR_NAME }
+
+private fun File.downloadsAncestor(): File? {
+	val segments = pathSegments()
+	val index = segments.indexOf(LocalMangaOutput.DOWNLOADS_DIR_NAME)
+	if (index < 1) return null
+	return File(File.separator + segments.take(index + 1).joinToString(File.separator))
 }
