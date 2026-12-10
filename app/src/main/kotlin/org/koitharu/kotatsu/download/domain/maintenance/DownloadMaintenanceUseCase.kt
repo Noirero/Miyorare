@@ -65,9 +65,17 @@ class DownloadMaintenanceUseCase @Inject constructor(
 	private val mutableState = MutableStateFlow(DownloadMaintenanceState())
 	val state = mutableState.asStateFlow()
 
-	/** Concurrent callers share the same observable run; cancellation leaves atomic commits intact. */
+	/**
+	 * Concurrent plain triggers share the same observable run. A run carrying
+	 * backup hints instead waits for the current run to finish, so restore
+	 * hints are never silently dropped. Cancellation leaves atomic commits intact.
+	 */
 	suspend fun run(hints: List<DownloadPathHint> = emptyList()) {
-		if (!mutex.tryLock()) return
+		if (hints.isEmpty()) {
+			if (!mutex.tryLock()) return
+		} else {
+			mutex.lock()
+		}
 		val items = ArrayList<DownloadMaintenanceItem>()
 		var unaccountedBytes = 0L
 		var sweptStagingFiles = 0
@@ -152,8 +160,9 @@ class DownloadMaintenanceUseCase @Inject constructor(
 					activeTasks?.mapTo(HashSet()) { it.mangaId },
 					nowMs,
 				)
-				// Backup path hints are primary candidates only: the folder must exist
-				// inside a readable root, and identity is still proven by verify() below.
+				// Backup path hints are candidates only: the folder must exist inside
+				// a readable root, and verify() must prove identity exactly as for a
+				// discovered folder. A hint is never durable identity (knownPaths).
 				val scannedPaths = mutableFiles.mapTo(HashSet()) { it.canonicalPath }
 				for (hint in hints) {
 					val manga = byId[hint.mangaId] ?: continue
@@ -164,7 +173,6 @@ class DownloadMaintenanceUseCase @Inject constructor(
 						scannedPaths += file.canonicalPath
 					}
 					expected.getOrPut(file.canonicalPath) { ArrayList() }.add(manga)
-					remember(hint.mangaId, file.canonicalPath)
 				}
 				val duplicateIds = expected.flatMap { (path, mangas) -> mangas.map { it.id to path } }
 					.groupBy({ it.first }, { it.second }).filterValues { it.distinct().size > 1 }.keys

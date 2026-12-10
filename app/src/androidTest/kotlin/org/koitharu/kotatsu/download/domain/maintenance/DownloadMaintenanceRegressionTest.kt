@@ -606,6 +606,46 @@ class DownloadMaintenanceRegressionTest {
 		assertEquals(1, maintenance.state.value.result!!.items.count { it.path == folder.path })
 	}
 
+	@Test fun backupHintDoesNotOverrideStoredIdentityOfAnotherManga() = runBlocking {
+		val hinted = remote()
+		val actualChapter = hinted.chapters!!.single().copy(id = 102, url = "https://example.invalid/chapter/other")
+		val actual = hinted.copy(id = 950_011L, title = "Other", chapters = listOf(actualChapter))
+		ids += actual.id
+		data.storeManga(hinted, replaceExisting = true, detailsFetched = true)
+		data.storeManga(actual, replaceExisting = true, detailsFetched = true)
+		val folder = folder("downloads/Source (EN)/Other")
+		chapterFile(folder, "Chapter 1.cbz")
+		val stored = MangaIndex(null).apply {
+			setMangaInfo(actual)
+			addChapter(IndexedValue(0, actualChapter), "Chapter 1.cbz")
+		}
+		File(folder, "index.json").writeText(stored.toString())
+
+		maintenance.run(listOf(DownloadPathHint(hinted.id, FavouriteSpace.NORMAL, folder)))
+
+		assertNull(db.getFavouriteDownloadIndexDao().findEntry(FavouriteSpace.NORMAL.dbValue, hinted.id))
+		assertEquals(
+			folder.canonicalPath,
+			db.getFavouriteDownloadIndexDao().findEntry(FavouriteSpace.NORMAL.dbValue, actual.id)?.path,
+		)
+	}
+
+	@Test fun restoreHintWaitsForRunningMaintenanceInsteadOfBeingDropped() = runBlocking {
+		val remote = remote()
+		data.storeManga(remote, replaceExisting = true, detailsFetched = true)
+		val folder = folder("downloads/RestoredElsewhere")
+		chapterFile(folder, "Chapter 1.cbz")
+		val first = async(start = CoroutineStart.UNDISPATCHED) { maintenance.run() }
+		val second = async(start = CoroutineStart.UNDISPATCHED) {
+			maintenance.run(listOf(DownloadPathHint(remote.id, FavouriteSpace.NORMAL, folder)))
+		}
+		first.await(); second.await()
+		assertEquals(
+			folder.canonicalPath,
+			db.getFavouriteDownloadIndexDao().findEntry(FavouriteSpace.NORMAL.dbValue, remote.id)?.path,
+		)
+	}
+
 	@Test fun novelPerChapterEpubKeepsEmbeddedIdentityWithoutDirectorySidecar() = runBlocking {
 		val source = MissingMangaSource("LN_MAINTENANCE_TEST")
 		val remote = remote().let { it.copy(source = source, chapters = it.chapters!!.map { ch -> ch.copy(source = source) }) }
