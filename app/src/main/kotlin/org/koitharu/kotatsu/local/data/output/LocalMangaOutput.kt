@@ -286,6 +286,29 @@ sealed class LocalMangaOutput(
 		}
 
 		/**
+		 * Container paths a new or resumed download for [manga] may occupy under [root],
+		 * including suffixed copies in the current source directory. This is only a
+		 * protection hint for maintenance: paths are not opened, created, or treated
+		 * as identity proof, and a container that does not exist yet is included so
+		 * staging beside a first download can be recognised as active.
+		 */
+		internal fun expectedDownloadContainerPaths(root: File, manga: Manga): List<File> {
+			val downloads = File(root, DOWNLOADS_DIR_NAME)
+			val current = getSourceDirectory(if (manga.source.isNovelSource) File(downloads, NOVEL_DIR_NAME) else downloads, manga)
+			val parents = linkedSetOf(current).apply { addAll(legacySourceDirectories(root, manga)) }
+			val bases = setOf(manga.title.toReadableFileName(), manga.title.toLegacyReadableFileName(), manga.title.toFileNameSafe())
+			return parents.flatMapIndexed { parentIndex, parent ->
+				val maxSuffix = if (parentIndex == 0) 127 else 0
+				bases.flatMap { base ->
+					(0..maxSuffix).flatMap { suffix ->
+						val name = if (suffix == 0) base else base + "_" + suffix
+						listOf(File(parent, name), File(parent, "$name.cbz"), File(parent, "$name.epub"))
+					}
+				}
+			}.distinctBy { it.canonicalPath }
+		}
+
+		/**
 		 * Returns a readable source directory, e.g. `Doujindesu (ID)` or `BatCave (EN)`.
 		 * Mihon/Keiyoushi and Tsuki/Usagi both use this layout for new downloads. Verified aliases use
 		 * one canonical display name only after their provider identity has matched the explicit alias
