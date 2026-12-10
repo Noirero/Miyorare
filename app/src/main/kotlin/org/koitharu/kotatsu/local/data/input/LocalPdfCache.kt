@@ -163,7 +163,7 @@ object LocalPdfCache {
         expectedSize: Long,
         expectedModified: Long,
     ): List<File> {
-        val pageCount = PdfRenderer(ParcelFileDescriptor.dup(descriptor.fileDescriptor)).use { renderer ->
+        val pageCount = withBorrowedDescriptor(descriptor) { renderer ->
             if (renderer.pageCount <= 0) throw IOException("PDF has no pages")
             renderer.pageCount
         }
@@ -263,12 +263,24 @@ object LocalPdfCache {
 		}
 	}
 
+	// PdfRenderer assumes ownership only after its constructor succeeds.
+	private inline fun <T> withBorrowedDescriptor(descriptor: ParcelFileDescriptor, block: (PdfRenderer) -> T): T =
+		ParcelFileDescriptor.dup(descriptor.fileDescriptor).use { nativeRenderer(it).use(block) }
+
+	private fun nativeRenderer(descriptor: ParcelFileDescriptor): PdfRenderer = try {
+		PdfRenderer(descriptor)
+	} catch (e: SecurityException) {
+		throw IOException("This PDF uses password protection or unsupported security", e)
+	} catch (e: IOException) {
+		throw IOException("This PDF is damaged or cannot be opened", e)
+	}
+
 	private inline fun <T> openRenderer(pdf: File, block: (PdfRenderer) -> T): T {
 		if (!pdf.isFile || !pdf.canRead()) {
 			throw IOException("Cannot read PDF: $pdf")
 		}
 		return ParcelFileDescriptor.open(pdf, ParcelFileDescriptor.MODE_READ_ONLY).use { descriptor ->
-			PdfRenderer(descriptor).use(block)
+			nativeRenderer(descriptor).use(block)
 		}
 	}
 
@@ -304,7 +316,7 @@ object LocalPdfCache {
         val descriptor = context.contentResolver.openFileDescriptor(uri, "r")
             ?: throw IOException("Cannot reopen PDF document")
         return descriptor.use {
-            PdfRenderer(ParcelFileDescriptor.dup(it.fileDescriptor)).use(block)
+            withBorrowedDescriptor(it, block)
         }
     }
 

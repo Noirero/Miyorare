@@ -43,6 +43,7 @@ import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 import javax.inject.Inject
 import javax.inject.Provider
@@ -61,6 +62,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.koitharu.kotatsu.core.db.MangaDatabase
+import org.koitharu.kotatsu.local.data.input.LocalPdfCache
 import org.koitharu.kotatsu.local.data.LocalStorageCache
 import org.koitharu.kotatsu.local.data.PageCache
 import org.koitharu.kotatsu.local.data.LocalRoutingMangaRepository
@@ -525,6 +527,66 @@ class SmartLocalCoverPipelineTest {
         assertTrue(org.koitharu.kotatsu.local.data.input.LocalPdfCache.materializePage(page).length() > 0)
     }
 
+    @Test fun nativePdfCorpusOpensFromFolderAndOwnedCopyWithoutEagerRendering() = runBlocking {
+        val assets = InstrumentationRegistry.getInstrumentation().context.assets
+        ZipInputStream(assets.open("pdf/native-reader-fixtures.zip")).use { zip ->
+            while (true) {
+                val name = zip.nextEntry?.name ?: break
+                val bytes = zip.readBytes()
+                putChunked(name, bytes)
+                val uri = DocumentsContract.buildDocumentUriUsingTree(Uri.parse(rootUri), name)
+                if (name in setOf("encrypted.pdf", "damaged.pdf")) {
+                    val error = runCatching { library.importPdf(uri) }.exceptionOrNull()
+                    assertTrue("$name should fail with a readable error: $error", error is IOException && !error.message.isNullOrBlank())
+                    assertFalse(File(context.noBackupFilesDir, "Imported PDFs/$name").exists())
+                    continue
+                }
+                val expectedPages = when (name) {
+                    "long.pdf" -> 2001
+                    "mixed.pdf" -> 9
+                    else -> 7
+                }
+                library.scan(selectedRoots = setOf(rootUri))
+                val start = android.os.SystemClock.elapsedRealtime()
+                library.importPdf(uri)
+                val importMs = android.os.SystemClock.elapsedRealtime() - start
+                val books = library.state.value.books.filter { it.node.name == name }
+                assertEquals(2, books.size)
+                val copy = books.single { it.rootUri != rootUri }
+                assertArrayEquals(bytes, File(Uri.parse(copy.node.uri).path!!).readBytes())
+                for (book in books) {
+                    val chapter = book.toManga(false, true).chapters!!.single()
+                    val opened = android.os.SystemClock.elapsedRealtime()
+                    val pages = library.pages(chapter)
+                    assertEquals(expectedPages, pages.size)
+                    val openMs = android.os.SystemClock.elapsedRealtime() - opened
+                    val targets = pages.map { File(Uri.parse(it.url).path!!) }
+                    val directory = targets.first().parentFile!!
+                    readerPageDirectories += directory
+                    fun rendered() = directory.listFiles().orEmpty().filter { it.name.startsWith("page_") && it.isFile }
+                    assertTrue(rendered().isEmpty())
+                    val elapsed = mutableListOf<Long>()
+                    for (index in listOf(0, 1, targets.lastIndex, 0)) {
+                        val begin = android.os.SystemClock.elapsedRealtime()
+                        assertTrue(LocalPdfCache.materializePage(targets[index]).length() > 0)
+                        elapsed += android.os.SystemClock.elapsedRealtime() - begin
+                    }
+                    assertEquals(3, rendered().size)
+                    val warm = android.os.SystemClock.elapsedRealtime()
+                    assertEquals(pages.first().url, library.pages(chapter).first().url)
+                    val warmMs = android.os.SystemClock.elapsedRealtime() - warm
+                    if (name == "long.pdf") android.util.Log.i("OnDeviceCacheProbe",
+                        "REPORT pdf-original-pages " + JSONObject().put("pageCount", expectedPages)
+                            .put("ownedCopy", book.id == copy.id).put("sourceBytes", bytes.size)
+                            .put("importMs", importMs).put("openMs", openMs).put("warmOpenMs", warmMs)
+                            .put("pageTurnAndSeekMs", JSONArray(elapsed)).put("renderedPages", rendered().size)
+                            .put("renderedBytes", rendered().sumOf { it.length() })
+                            .put("processPssKiB", android.os.Debug.getPss()))
+                }
+            }
+        }
+    }
+
     @Test fun seekableSafPdfOpensReaderWithoutCopyingDocument() = runBlocking {
         put("direct.pdf", pdf(Color.GREEN))
         library.scan()
@@ -546,16 +608,7 @@ class SmartLocalCoverPipelineTest {
         // chunks to the existing SAF fixture provider, avoiding Binder transaction limits.
         val name = "raster-reader.pdf"
         val raster = rasterPdf(18)
-        var offset = 0
-        while (offset < raster.size) {
-            val end = minOf(offset + 256 * 1024, raster.size)
-            call("fixture-put-chunk", name, Bundle().apply {
-                putByteArray("bytes", raster.copyOfRange(offset, end))
-                putBoolean("first", offset == 0)
-                putBoolean("last", end == raster.size)
-            })
-            offset = end
-        }
+        putChunked(name, raster)
         library.scan()
         val book = library.state.value.books.single()
         val root = LocalDocuments(context).root(rootUri)
@@ -1655,6 +1708,19 @@ class SmartLocalCoverPipelineTest {
             .bufferedReader().use { it.readText() }
         check(!output.contains("Error:")) { output }
     }
+    private fun putChunked(name: String, bytes: ByteArray) {
+        var offset = 0
+        while (offset < bytes.size) {
+            val end = minOf(offset + 256 * 1024, bytes.size)
+            call("fixture-put-chunk", name, Bundle().apply {
+                putByteArray("bytes", bytes.copyOfRange(offset, end))
+                putBoolean("first", offset == 0)
+                putBoolean("last", end == bytes.size)
+            })
+            offset = end
+        }
+    }
+
     private fun put(name: String, bytes: ByteArray, padding: Int = 0) = call("fixture-put", name,
         Bundle().apply { putByteArray("bytes", bytes); putInt("padding", padding) })
     private fun pdf(color: Int): ByteArray {

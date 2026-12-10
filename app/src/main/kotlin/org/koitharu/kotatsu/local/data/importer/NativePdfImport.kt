@@ -31,7 +31,7 @@ internal object NativePdfImport {
 		val staging = File.createTempFile(".pdf-", ".importing", directory)
 		try {
 			val length = if (uri.scheme == ContentResolver.SCHEME_CONTENT) {
-				resolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+				resolver.query(uri, null, null, null, null)?.use { cursor ->
 					val index = cursor.getColumnIndex(OpenableColumns.SIZE)
 					if (index >= 0 && cursor.moveToFirst() && !cursor.isNull(index)) cursor.getLong(index) else null
 				}
@@ -40,13 +40,7 @@ internal object NativePdfImport {
 				staging.sink().buffer().use { it.writeAllCancellable(source) }
 			}
 			if (length != null && length >= 0 && staging.length() != length) throw IOException("Incomplete PDF copy")
-			try {
-				LocalPdfCache.validateDocument(staging)
-			} catch (e: SecurityException) {
-				throw IOException("Password-protected PDFs cannot be opened", e)
-			} catch (e: IOException) {
-				throw IOException("This PDF is damaged or cannot be opened", e)
-			}
+			LocalPdfCache.validateDocument(staging)
 			publish(staging, destination)
 			return destination
 		} finally {
