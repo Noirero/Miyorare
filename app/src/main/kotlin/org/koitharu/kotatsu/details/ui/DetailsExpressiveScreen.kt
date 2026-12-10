@@ -318,17 +318,16 @@ fun DetailsExpressiveScreen(
 				},
 			)
 		} else Modifier
+		val screenBackground = if (material == null) {
+			Modifier.background(if (palette.isModern) Color.Transparent else screenSurface)
+		} else {
+			Modifier.background(material.background.copy(alpha = if (palette.adaptiveCustomBackground) 0.82f else 1f))
+		}
 		Box(
 			modifier = Modifier
 				.fillMaxSize()
 				.then(gallerySwipe)
-				.background(
-					when {
-						material != null -> material.background.copy(alpha = if (palette.adaptiveCustomBackground) 0.82f else 1f)
-						palette.isModern -> Color.Transparent
-						else -> screenSurface
-					},
-				),
+				.then(screenBackground),
 		) {
 			if (isBackdropEnabled && backdropUrl != null) {
 				ExpressiveBackdrop(

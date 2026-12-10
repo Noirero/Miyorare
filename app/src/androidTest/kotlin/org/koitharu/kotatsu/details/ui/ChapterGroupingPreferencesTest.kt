@@ -6,15 +6,10 @@ import android.content.SharedPreferences
 import androidx.core.content.edit
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.koitharu.kotatsu.core.prefs.AppSettings
-import org.koitharu.kotatsu.core.prefs.DetailsUiMode
-import org.koitharu.kotatsu.core.prefs.MangaDetailsVisualStyle
 import org.koitharu.kotatsu.details.ui.pager.ChapterGroupingMode
 import org.koitharu.kotatsu.details.ui.pager.ChapterListOptionsStore
 import org.koitharu.kotatsu.details.ui.pager.ChapterSortMode
@@ -50,56 +45,6 @@ class ChapterGroupingPreferencesTest {
 		assertEquals(ChapterGroupingMode.OFF, store().getDefault(FavouriteSpace.PRIVATE, false).groupingMode)
 		assertEquals(ChapterGroupingMode.AUTOMATIC, store().getDefault(FavouriteSpace.NORMAL, true).groupingMode)
 		assertEquals(ChapterGroupingMode.AUTOMATIC, store().getDefault(FavouriteSpace.PRIVATE, true).groupingMode)
-	}
-
-	@Test fun mangaMaterialPersistsSeparatelyFromLayoutModeAndColour() = runBlocking {
-		val settings = AppSettings(context)
-		settings.detailsUiMode = DetailsUiMode.EXPRESSIVE
-		settings.setTheme(androidx.appcompat.app.AppCompatDelegate.MODE_NIGHT_YES)
-		val colorScheme = settings.colorScheme
-		assertEquals(MangaDetailsVisualStyle.CLASSIC, settings.observeMangaDetailsVisualStyle().first())
-		for (style in MangaDetailsVisualStyle.entries) {
-			assertTrue(settings.saveMangaDetailsVisualStyle(style))
-			val recreated = AppSettings(context)
-			assertEquals(style, recreated.observeMangaDetailsVisualStyle().first())
-			assertEquals(DetailsUiMode.EXPRESSIVE, recreated.detailsUiMode)
-			assertEquals(androidx.appcompat.app.AppCompatDelegate.MODE_NIGHT_YES, recreated.theme)
-			assertEquals(colorScheme, recreated.colorScheme)
-		}
-		settings.upsertAll(mapOf("manga_details_visual_style" to "future-style"))
-		assertEquals(MangaDetailsVisualStyle.CLASSIC, settings.observeMangaDetailsVisualStyle().first())
-		assertEquals("future-style", settings.getAllValues()["manga_details_visual_style"])
-		settings.upsertAll(mapOf(AppSettings.KEY_DETAILS_UI to DetailsUiMode.COMPACT.name))
-		assertEquals("future-style", settings.getAllValues()["manga_details_visual_style"])
-	}
-
-	@Test fun aFailedMaterialWriteLeavesThePreviouslyAppliedStyle() = runBlocking {
-		val original = AppSettings(context)
-		assertTrue(original.saveMangaDetailsVisualStyle(MangaDetailsVisualStyle.ROYAL))
-		val failingPrefs = object : SharedPreferences by prefs {
-			override fun edit(): SharedPreferences.Editor {
-				val editor = prefs.edit()
-				return object : SharedPreferences.Editor by editor {
-					override fun putString(key: String?, value: String?): SharedPreferences.Editor {
-						editor.putString(key, value)
-						return this
-					}
-
-					override fun commit(): Boolean {
-						// Model SharedPreferences publishing memory before the write reports failure.
-						editor.apply()
-						return false
-					}
-				}
-			}
-		}
-		val failingContext = object : ContextWrapper(context) {
-			override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences = failingPrefs
-		}
-		val settings = AppSettings(failingContext)
-		assertFalse(settings.saveMangaDetailsVisualStyle(MangaDetailsVisualStyle.ATELIER))
-		assertEquals(MangaDetailsVisualStyle.ROYAL, settings.observeMangaDetailsVisualStyle().first())
-		assertEquals("royal", settings.getAllValues()["manga_details_visual_style"])
 	}
 
 	@Test fun existingV1OptionsSurviveUpgradeAndUnknownGroupingFallsBackSafely() {

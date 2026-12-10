@@ -1,5 +1,9 @@
 package org.koitharu.kotatsu.details.ui
 
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.SharedPreferences
+import androidx.appcompat.app.AppCompatDelegate
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
@@ -41,8 +45,11 @@ import androidx.test.platform.app.InstrumentationRegistry
 import coil3.ImageLoader
 import coil3.intercept.Interceptor
 import coil3.request.ImageResult
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import android.content.res.Configuration
 import android.graphics.Canvas
@@ -51,12 +58,14 @@ import androidx.core.graphics.ColorUtils
 import android.graphics.Bitmap
 import android.graphics.Color
 import java.io.ByteArrayOutputStream
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import org.junit.Rule
 import org.junit.Test
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.SampleData
+import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.prefs.DetailsUiMode
 import org.koitharu.kotatsu.core.prefs.VisualEffectLevel
 import org.koitharu.kotatsu.details.data.ChapterPersonalMetadata
@@ -80,6 +89,71 @@ class TrackerPeopleSectionTest {
 	private val service = ScrobblerService.ANILIST
 
 	@After fun closeLoader() { loader.shutdown() }
+
+	private fun withIsolatedMaterialPreferences(
+		verify: suspend (Context, SharedPreferences) -> Unit,
+	) = runBlocking {
+		val name = "manga_material_test_${UUID.randomUUID()}"
+		val prefs = context.getSharedPreferences(name, Context.MODE_PRIVATE)
+		val isolatedContext = object : ContextWrapper(context) {
+			override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences = prefs
+		}
+		try {
+			verify(isolatedContext, prefs)
+		} finally {
+			context.deleteSharedPreferences(name)
+		}
+	}
+
+	@Test fun mangaMaterialPersistsSeparatelyFromLayoutModeAndColour() = withIsolatedMaterialPreferences { isolatedContext, _ ->
+		val settings = AppSettings(isolatedContext)
+		settings.detailsUiMode = DetailsUiMode.EXPRESSIVE
+		settings.setTheme(AppCompatDelegate.MODE_NIGHT_YES)
+		val colorScheme = settings.colorScheme
+		assertEquals(MangaDetailsVisualStyle.CLASSIC, settings.observeMangaDetailsVisualStyle().first())
+		for (style in MangaDetailsVisualStyle.entries) {
+			assertTrue(settings.saveMangaDetailsVisualStyle(style))
+			val recreated = AppSettings(isolatedContext)
+			assertEquals(style, recreated.observeMangaDetailsVisualStyle().first())
+			assertEquals(DetailsUiMode.EXPRESSIVE, recreated.detailsUiMode)
+			assertEquals(AppCompatDelegate.MODE_NIGHT_YES, recreated.theme)
+			assertEquals(colorScheme, recreated.colorScheme)
+		}
+		settings.upsertAll(mapOf("manga_details_visual_style" to "future-style"))
+		assertEquals(MangaDetailsVisualStyle.CLASSIC, settings.observeMangaDetailsVisualStyle().first())
+		assertEquals("future-style", settings.getAllValues()["manga_details_visual_style"])
+		settings.upsertAll(mapOf(AppSettings.KEY_DETAILS_UI to DetailsUiMode.COMPACT.name))
+		assertEquals("future-style", settings.getAllValues()["manga_details_visual_style"])
+	}
+
+	@Test fun aFailedMaterialWriteLeavesThePreviouslyAppliedStyle() = withIsolatedMaterialPreferences { isolatedContext, prefs ->
+		val original = AppSettings(isolatedContext)
+		assertTrue(original.saveMangaDetailsVisualStyle(MangaDetailsVisualStyle.ROYAL))
+		val failingPrefs = object : SharedPreferences by prefs {
+			override fun edit(): SharedPreferences.Editor {
+				val editor = prefs.edit()
+				return object : SharedPreferences.Editor by editor {
+					override fun putString(key: String?, value: String?): SharedPreferences.Editor {
+						editor.putString(key, value)
+						return this
+					}
+
+					override fun commit(): Boolean {
+						// SharedPreferences can publish memory before reporting a disk-write failure.
+						editor.apply()
+						return false
+					}
+				}
+			}
+		}
+		val failingContext = object : ContextWrapper(isolatedContext) {
+			override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences = failingPrefs
+		}
+		val settings = AppSettings(failingContext)
+		assertFalse(settings.saveMangaDetailsVisualStyle(MangaDetailsVisualStyle.ATELIER))
+		assertEquals(MangaDetailsVisualStyle.ROYAL, settings.observeMangaDetailsVisualStyle().first())
+		assertEquals("royal", settings.getAllValues()["manga_details_visual_style"])
+	}
 
     // Selected by the existing Details Android 15 runtime suite; unlike a new standalone test
     // class these checks are guaranteed to execute under the current CI selector.
