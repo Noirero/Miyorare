@@ -65,7 +65,12 @@ class CategorySetsViewModel @Inject constructor(
 	}
 
 	fun delete(id: Long, target: Long?, destructive: Boolean, onDeleted: () -> Unit) = mutate(onDeleted) {
+		val wasActive = activeSet.first().setId == id
 		repository.deleteSet(id, space, target, destructive)
+		// Land on the chosen move target instead of the store's first-Set repair fallback.
+		if (wasActive && !destructive && target != null) {
+			selection.select(repository.resolveSet(target, space), space, contentType)
+		}
 	}
 }
 
