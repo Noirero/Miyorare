@@ -109,6 +109,7 @@ class FavoriteDialog : ComposeAlertDialogFragment() {
 		val isSaving by viewModel.isSaving.collectAsState()
 		val sets by viewModel.sets.collectAsState()
 		val activeSet by viewModel.activeSet.collectAsState()
+		val otherMemberships by viewModel.otherSetMemberships.collectAsState()
 		val query by viewModel.searchQuery.collectAsState()
 		val title = remember { viewModel.manga.joinToStringWithLimit(context, 92) { it.title } }
 		var showHeader by rememberSaveable { mutableStateOf(false) }
@@ -147,6 +148,18 @@ class FavoriteDialog : ComposeAlertDialogFragment() {
 						Column {
 							key(activeSet?.setId, query) { CategoryContent(content, !isSaving, pageSize) }
 						}
+					}
+					if (otherMemberships.isNotEmpty()) {
+						Spacer(Modifier.height(8.dp))
+						Text(
+							text = stringResource(
+								R.string.category_set_also_in,
+								otherMemberships.joinToString { "${it.categoryTitle} (${it.setTitle})" },
+							),
+							style = MaterialTheme.typography.bodySmall,
+							color = MaterialTheme.colorScheme.onSurfaceVariant,
+							modifier = Modifier.fillMaxWidth(),
+						)
 					}
 					Spacer(Modifier.height(12.dp))
 					ActionRow(isSaving)

@@ -24,6 +24,7 @@
 	<string name="category_set_manage_subtitle">Atur, ubah nama, atau hapus set koleksi kamu.</string>
 	<string name="category_set_active">Set aktif</string>
 	<string name="category_set_set_active">Jadikan Set aktif</string>
+	<string name="category_set_also_in">Juga ada di: %1$s</string>
 	<string name="category_set_no_categories">Tidak ada kategori</string>
 	<string name="category_set_create_new">Buat Set Baru</string>
 	<string name="category_set_rename_action">Ubah nama</string>
