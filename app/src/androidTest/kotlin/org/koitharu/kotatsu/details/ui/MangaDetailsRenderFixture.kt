@@ -13,6 +13,7 @@ import android.provider.MediaStore
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.LocalContentColor
@@ -126,8 +127,11 @@ internal object MangaDetailsRenderFixture {
         }
     }
 
-    // One style per test (light + dark): rendering all 22 variants with 44 full-screen
-    // captures in a single test repeatedly killed the CI emulator mid-run.
+    // One style per test (light + dark). Keep the Details fixture in a bounded
+    // 320x568dp viewport: full-screen refined-material rendering plus capture
+    // repeatedly killed the CI emulator, even for the first single-style test.
+    // This is an isolation experiment for render/capture area; backdrop,
+    // MediaStore evidence, scroll, and assertions remain unchanged.
     fun captureDetails(compose: ComposeContentTestRule, context: Context, style: MangaDetailsVisualStyle) {
         val selectedVariants = variants.filter { it.style == style }
         val file = createArtwork(context)
@@ -159,7 +163,7 @@ internal object MangaDetailsRenderFixture {
                 MaterialTheme(colorScheme = colors.colorScheme) {
                     CompositionLocalProvider(LocalMiyorareVisualPalette provides colors.visualPalette) {
                         MangaDetailsMaterialTheme(selected.style) {
-                            Box(Modifier.fillMaxSize().testTag(SCREEN)) {
+                            Box(Modifier.size(320.dp, 568.dp).testTag(SCREEN)) {
                                 DetailsExpressiveScreen(
                                     details = details,
                                     note = null, tags = emptyList(),
