@@ -112,12 +112,15 @@ class CategorySetsDialog : BottomSheetDialogFragment() {
 		var destructive by rememberSaveable { mutableStateOf(false) }
 		var targetId by rememberSaveable { mutableStateOf<Long?>(null) }
 		var impact by remember { mutableStateOf<Pair<Int, Int>?>(null) }
-		LaunchedEffect(deleteId, sets) {
+		var impactError by remember { mutableStateOf(false) }
+		var impactRetry by remember { mutableStateOf(0) }
+		LaunchedEffect(deleteId, sets, impactRetry) {
 			impact = null
+			impactError = false
 			deleteId?.let { id ->
 				try { impact = viewModel.impact(id) }
 				catch (error: kotlinx.coroutines.CancellationException) { throw error }
-				catch (error: Exception) { Toast.makeText(requireContext(), error.getDisplayMessage(resources), Toast.LENGTH_LONG).show() }
+				catch (error: Exception) { impactError = true }
 			}
 		}
 		val hostView = LocalView.current
@@ -444,7 +447,14 @@ class CategorySetsDialog : BottomSheetDialogFragment() {
 			text = {
 				Column {
 					val counts = impact
-					if (counts == null) CircularProgressIndicator() else Text(stringResource(if (destructive) R.string.category_set_destructive_confirm else R.string.category_set_delete_confirm, deletedSet.title, counts.first, counts.second))
+					when {
+						counts != null -> Text(stringResource(if (destructive) R.string.category_set_destructive_confirm else R.string.category_set_delete_confirm, deletedSet.title, counts.first, counts.second))
+						impactError -> {
+							Text(stringResource(R.string.category_set_impact_error))
+							TextButton(onClick = { impactRetry++ }) { Text(stringResource(R.string.retry)) }
+						}
+						else -> CircularProgressIndicator()
+					}
 					if (!destructive) {
 						Text(stringResource(R.string.category_set_target))
 						LazyColumn(Modifier.heightIn(max = 180.dp)) {
