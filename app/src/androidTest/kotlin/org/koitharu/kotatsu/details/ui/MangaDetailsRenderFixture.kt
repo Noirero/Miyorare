@@ -8,11 +8,6 @@ import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Shader
 import android.net.Uri
-import android.os.Handler
-import android.os.HandlerThread
-import android.os.ParcelFileDescriptor
-import android.view.FrameMetrics
-import android.view.Window
 import android.os.Build
 import android.provider.MediaStore
 import androidx.compose.foundation.background
@@ -28,10 +23,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.toPixelMap
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
-import androidx.test.platform.app.InstrumentationRegistry
-import org.koitharu.kotatsu.core.util.ext.findActivity
 import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotDisplayed
@@ -145,11 +137,10 @@ internal object MangaDetailsRenderFixture {
             })
         }.build()
         val title = "The Paper Observatory"
-        val longChapters = (1..160).map { number ->
+        val chapters = (1..16).map { number ->
             ChapterListItem(SampleData.chapter.copy(id = number.toLong(), number = number.toFloat(),
                 title = "Fixture chapter $number"), ChapterListItem.FLAG_UNREAD)
         }
-        val chapters = longChapters.take(16)
         val details = MangaDetails(
             SampleData.mangaDetails.copy(title = title, source = MangaSource("MIHON_424242"),
                 chapters = chapters.map { it.chapter }),
@@ -158,14 +149,8 @@ internal object MangaDetailsRenderFixture {
         val group = ChapterRange("fixture-group", 1L, chapters.size.toFloat(), chapters, expanded = true)
         val actions = DetailsTrackerForegroundContrastFixture.noopActions()
         val variant = mutableStateOf(variants.first())
-        val scrolling = mutableStateOf(false)
-        val longGroup = group.copy(chapters = longChapters, end = longChapters.size.toFloat())
-        lateinit var window: Window
         try {
             compose.setContent {
-                val view = LocalView.current
-                androidx.compose.runtime.SideEffect { window = checkNotNull(view.context.findActivity()).window }
-                val activeGroup = if (scrolling.value) longGroup else group
                 val selected = variant.value
                 val colors = theme(selected.dark)
                 MaterialTheme(colorScheme = colors.colorScheme) {
@@ -176,7 +161,7 @@ internal object MangaDetailsRenderFixture {
                                     details = details,
                                     note = null, tags = emptyList(),
                                     historyInfo = HistoryInfo(chapters.size, -2, null, false, false, true, null),
-                                    chapters = activeGroup.chapters, chapterReleasePrediction = null, chapterRanges = listOf(activeGroup),
+                                    chapters = chapters, chapterReleasePrediction = null, chapterRanges = listOf(group),
                                     isChapterFilterActive = false, isLoading = false,
                                     favouriteCount = 0, favouriteLabel = null, scrobblings = emptyList(),
                                     trackerPeople = DetailsPeopleUiState(), trackerRecommendations = DetailsPeopleUiState(),
@@ -204,50 +189,9 @@ internal object MangaDetailsRenderFixture {
                 compose.onNodeWithText("Fixture chapter 1", useUnmergedTree = true).assertIsDisplayed()
                 capture(compose, context, "chapters-${frame.name}")
             }
-            if (Build.VERSION.SDK_INT >= 29) {
-                compose.runOnIdle { scrolling.value = true }
-                val samples = listOf(MangaDetailsVisualStyle.CLASSIC, MangaDetailsVisualStyle.AURORA,
-                    MangaDetailsVisualStyle.MANGA_INK, MangaDetailsVisualStyle.ATELIER, MangaDetailsVisualStyle.OBSIDIAN)
-                val csv = StringBuilder("style,pass,total_ns,draw_ns,dropped_reports\n")
-                for ((pass, order) in listOf(samples, samples.reversed()).withIndex()) for (style in order) {
-                    compose.runOnIdle { variant.value = Variant(style, true) }
-                    compose.onAllNodes(hasScrollAction()).onFirst().performScrollToKey("chapter-range:${group.key}")
-                    compose.waitForIdle()
-                    recordScroll(window, compose, style.id, pass, csv)
-                }
-                writeEvidence(context, "chapter-scroll.csv", "text/csv") { it.write(csv.toString().toByteArray()) }
-            }
         } finally {
             loader.shutdown()
             file.delete()
-        }
-    }
-
-    /** Sample hardware-rendered window frames during identical real input on a warmed, local chapter list. */
-    @androidx.annotation.RequiresApi(29)
-    private fun recordScroll(window: Window, compose: ComposeContentTestRule, style: String, pass: Int, csv: StringBuilder) {
-        val instrumentation = InstrumentationRegistry.getInstrumentation()
-        val worker = HandlerThread("details-scroll-frames").apply { start() }
-        val listener = Window.OnFrameMetricsAvailableListener { _, metrics, dropped ->
-            val total = metrics.getMetric(FrameMetrics.TOTAL_DURATION)
-            if (total > 0) csv.appendLine("$style,$pass,$total,${metrics.getMetric(FrameMetrics.DRAW_DURATION)},$dropped")
-        }
-        val command = compose.runOnIdle {
-            val rect = android.graphics.Rect()
-            window.decorView.getWindowVisibleDisplayFrame(rect)
-            val x = rect.centerX()
-            "input swipe $x ${rect.top + rect.height() * 3 / 4} $x ${rect.top + rect.height() / 3} 480"
-        }
-        try {
-            compose.runOnIdle { window.addOnFrameMetricsAvailableListener(listener, Handler(worker.looper)) }
-            repeat(2) {
-                ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand(command)).use { it.readBytes() }
-                compose.waitForIdle()
-            }
-        } finally {
-            instrumentation.runOnMainSync { window.removeOnFrameMetricsAvailableListener(listener) }
-            worker.quitSafely()
-            worker.join()
         }
     }
 
