@@ -34,6 +34,7 @@ import org.koitharu.kotatsu.backup.local.data.model.BackupIndex
 import org.koitharu.kotatsu.backup.local.data.model.BackupPrimitive
 import org.koitharu.kotatsu.backup.local.data.model.BookmarkBackup
 import org.koitharu.kotatsu.backup.local.data.model.CategorySetBackup
+import org.koitharu.kotatsu.backup.local.data.model.DownloadPathHintBackup
 import org.koitharu.kotatsu.favourites.data.FavouriteCategorySetAssignmentEntity
 import org.koitharu.kotatsu.favourites.domain.CategorySetIdentity
 import org.koitharu.kotatsu.favourites.data.FavouriteCategorySetEntity
@@ -58,6 +59,10 @@ import org.koitharu.kotatsu.backup.local.domain.BackupSection
 import org.koitharu.kotatsu.backup.local.domain.CustomCoverCodec
 import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.core.prefs.AppSettings
+import org.koitharu.kotatsu.download.domain.DownloadDestinationStore
+import org.koitharu.kotatsu.download.domain.maintenance.DownloadMaintenanceUseCase
+import org.koitharu.kotatsu.download.domain.maintenance.DownloadPathHint
+import java.io.File
 import org.koitharu.kotatsu.core.prefs.SourceSettings
 import org.koitharu.kotatsu.core.util.CompositeResult
 import org.koitharu.kotatsu.core.util.progress.Progress
@@ -95,6 +100,8 @@ class LocalBackupRepository @Inject constructor(
 	private val libraryGroupBackupCodec: LibraryGroupBackupCodec,
 	private val privateFavouritesSecurity: PrivateFavouritesSecurityStore,
 	private val favouriteContentTypeStore: FavouriteContentTypeStore,
+	private val downloadDestinations: DownloadDestinationStore,
+	private val downloadMaintenance: DownloadMaintenanceUseCase,
 ) {
 
 	private val json = Json {
@@ -237,6 +244,7 @@ class LocalBackupRepository @Inject constructor(
 			progress?.emit(commonProgress)
 			commonProgress++
 		}
+		output.writeDownloadPathHints(includePrivateFavourites)
 		// Private metadata is never mixed into the legacy sections. When opt-in is off this ZIP has
 		// no private entry at all, so even category names cannot leak into a routine local backup.
 		if (includePrivateFavourites) {
@@ -277,6 +285,7 @@ class LocalBackupRepository @Inject constructor(
 		var entry = input.nextEntry
 		var result = CompositeResult.EMPTY
 		var privateFavouritesEntrySeen = false
+		var downloadPathHints = emptyList<DownloadPathHintBackup>()
 		val restoredMangaIds = HashSet<Long>()
 		val normalCategoryIdMap = HashMap<Long, Long>()
 		while (entry != null) {
@@ -311,6 +320,14 @@ class LocalBackupRepository @Inject constructor(
 					diagnostics.writeState.markWriteAttempt()
 					result += restoreReaderAchievements(input)
 				}
+				input.closeEntry()
+				entry = input.nextEntry
+				continue
+			}
+			if (entry.name.equals(DOWNLOAD_PATHS_ENTRY, ignoreCase = true)) {
+				downloadPathHints = runCatchingCancellable {
+					input.readJsonArray<DownloadPathHintBackup>(serializer()).toList()
+				}.getOrDefault(emptyList())
 				input.closeEntry()
 				entry = input.nextEntry
 				continue
@@ -452,6 +469,19 @@ class LocalBackupRepository @Inject constructor(
 		}
 		if (restorePrivateFavourites && !privateFavouritesEntrySeen) {
 			result += CompositeResult.failure(IllegalStateException("Private favourites payload is missing from this backup"))
+		}
+		if (downloadPathHints.isNotEmpty() &&
+			(BackupSection.FAVOURITES in sections || restorePrivateFavourites)
+		) {
+			// Hints only seed maintenance candidates; a folder is marked downloaded
+			// solely after maintenance verifies it exists and belongs to the manga.
+			val resolved = resolveDownloadPathHints(downloadPathHints, restorePrivateFavourites)
+			if (resolved.isNotEmpty()) {
+				diagnostics.writeState.markWriteAttempt()
+				result += CompositeResult.EMPTY + runCatchingCancellable {
+					downloadMaintenance.run(resolved)
+				}
+			}
 		}
 		if (BackupSection.CATEGORIES in sections) {
 			diagnostics.writeState.markWriteAttempt()
@@ -1440,12 +1470,61 @@ class LocalBackupRepository @Inject constructor(
 		return out
 	}
 
+	private suspend fun ZipOutputStream.writeDownloadPathHints(includePrivate: Boolean) {
+		val spaces = if (includePrivate) FavouriteSpace.entries else listOf(FavouriteSpace.NORMAL)
+		val hints = ArrayList<DownloadPathHintBackup>()
+		for (space in spaces) {
+			val roots = downloadDestinations.readableRoots(space)
+			for (entry in database.getFavouriteDownloadIndexDao().findEntries(space.dbValue)) {
+				val path = File(entry.path).canonicalPath
+				val root = roots.firstOrNull { path.startsWith(it.canonicalPath + File.separator) }
+					?: continue
+				hints += DownloadPathHintBackup(
+					mangaId = entry.mangaId,
+					space = space.dbValue,
+					relativePath = path.removePrefix(root.canonicalPath + File.separator),
+				)
+			}
+		}
+		if (hints.isEmpty()) return
+		putNextEntry(ZipEntry(DOWNLOAD_PATHS_ENTRY))
+		try {
+			json.encodeToStream(serializer<List<DownloadPathHintBackup>>(), hints, this)
+		} finally {
+			closeEntry()
+			flush()
+		}
+	}
+
+	private fun resolveDownloadPathHints(
+		hints: List<DownloadPathHintBackup>,
+		includePrivate: Boolean,
+	): List<DownloadPathHint> {
+		val resolved = ArrayList<DownloadPathHint>()
+		for (hint in hints) {
+			val space = FavouriteSpace.fromDb(hint.space)
+			if (space == FavouriteSpace.PRIVATE && !includePrivate) continue
+			val relative = File(hint.relativePath)
+			if (relative.isAbsolute || hint.relativePath.split('/', '\\').any { it == ".." }) continue
+			for (root in downloadDestinations.readableRoots(space)) {
+				val candidate = File(root, hint.relativePath).canonicalFile
+				if (!candidate.path.startsWith(root.canonicalPath + File.separator)) continue
+				if (candidate.exists()) {
+					resolved += DownloadPathHint(hint.mangaId, space, candidate)
+					break
+				}
+			}
+		}
+		return resolved
+	}
+
 	companion object {
 		internal const val MIYORARE_METADATA_ENTRY = "miyorare_metadata"
 		internal const val READER_JOURNEY_ENTRY = "reader_journey"
 		internal const val READER_ACHIEVEMENTS_ENTRY = "reader_journey_achievements"
 		internal const val CATEGORY_SETS_ENTRY = "category_sets"
 		internal const val PRIVATE_FAVOURITES_ENTRY = "private_favourites"
+		internal const val DOWNLOAD_PATHS_ENTRY = "download_paths"
 		private const val BACKUP_DB_BATCH_SIZE = 256
 		private const val RESTORE_DB_BATCH_SIZE = 256
 	}

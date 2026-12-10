@@ -65,7 +65,7 @@ class DownloadMaintenanceUseCase @Inject constructor(
 	val state = mutableState.asStateFlow()
 
 	/** Concurrent callers share the same observable run; cancellation leaves atomic commits intact. */
-	suspend fun run() {
+	suspend fun run(hints: List<DownloadPathHint> = emptyList()) {
 		if (!mutex.tryLock()) return
 		val items = ArrayList<DownloadMaintenanceItem>()
 		var unaccountedBytes = 0L
@@ -82,6 +82,7 @@ class DownloadMaintenanceUseCase @Inject constructor(
 					items += DownloadMaintenanceItem(root.path, DownloadMaintenanceStatus.UNAVAILABLE_STORAGE, DownloadMaintenanceReason.STORAGE_UNAVAILABLE,
 						isPrivate = rootsBySpace[ FavouriteSpace.PRIVATE ].orEmpty().any { it.canonicalPath == root.canonicalPath })
 				}
+				val mutableFiles = files.toMutableList()
 				mutableState.value = mutableState.value.copy(total = files.size)
 				// Sweep stale staging litter and age out the resume cache. Downloads that are
 				// still active or paused are never touched: their containers are skipped and
@@ -116,11 +117,25 @@ class DownloadMaintenanceUseCase @Inject constructor(
 						expected.getOrPut(file.canonicalPath) { ArrayList() }.add(manga)
 					}
 				}
+				// Backup path hints are primary candidates only: the folder must exist
+				// inside a readable root, and identity is still proven by verify() below.
+				val scannedPaths = mutableFiles.mapTo(HashSet()) { it.canonicalPath }
+				for (hint in hints) {
+					val manga = byId[hint.mangaId] ?: continue
+					val file = hint.file.canonicalFile
+					if (!file.exists() || roots.none { file.inside(it) }) continue
+					if (file.canonicalPath !in scannedPaths) {
+						mutableFiles.add(file)
+						scannedPaths += file.canonicalPath
+					}
+					expected.getOrPut(file.canonicalPath) { ArrayList() }.add(manga)
+					remember(hint.mangaId, file.canonicalPath)
+				}
 				val duplicateIds = expected.flatMap { (path, mangas) -> mangas.map { it.id to path } }
 					.groupBy({ it.first }, { it.second }).filterValues { it.distinct().size > 1 }.keys
 				val emptyContainers = HashSet<String>()
 				var verificationComplete = true
-				for ((position, file) in files.withIndex()) {
+				for ((position, file) in mutableFiles.withIndex()) {
 					currentCoroutineContext().ensureActive()
 					phase(DownloadMaintenancePhase.VERIFYING)
 					val path = file.canonicalPath
@@ -151,7 +166,7 @@ class DownloadMaintenanceUseCase @Inject constructor(
 				}
 				phase(DownloadMaintenancePhase.FINALIZING)
 				if (scanComplete && verificationComplete) {
-					reconcileMissingDownloads(files, rootsBySpace, emptyContainers)
+					reconcileMissingDownloads(mutableFiles, rootsBySpace, emptyContainers)
 				}
 				// A completed scan must invalidate cards even when no verified artifact changed.
 				// The event is also used by the existing Favorites index-backed refresh pipeline.
@@ -479,3 +494,10 @@ internal object DownloadStagingSweep {
 		return container.walkTopDown().sumOf { if (it.isFile) it.length() else 0L }
 	}
 }
+
+/** A download container location carried by a backup, resolved against current roots. */
+data class DownloadPathHint(
+	val mangaId: Long,
+	val space: FavouriteSpace,
+	val file: File,
+)
