@@ -499,6 +499,32 @@ class SmartLocalCoverPipelineTest {
         }
     }
 
+    @Test fun singlePdfImportPreservesBytesAndSurvivesProviderAndIndexRecreation() = runBlocking {
+        val name = "one.pdf"
+        val bytes = pdf(Color.GREEN)
+        put(name, bytes)
+        val uri = DocumentsContract.buildDocumentUriUsingTree(Uri.parse(rootUri), name)
+        library.importPdf(uri)
+        val imported = library.state.value.books.single { it.rootUri != rootUri }
+        val copy = File(Uri.parse(imported.node.uri).path!!)
+        assertArrayEquals(bytes, copy.readBytes())
+        put(name, pdf(Color.RED))
+        assertTrue(runCatching { library.importPdf(uri) }.exceptionOrNull() is IOException)
+        assertArrayEquals(bytes, copy.readBytes())
+        put("damaged.pdf", byteArrayOf(1, 2, 3))
+        val damaged = DocumentsContract.buildDocumentUriUsingTree(Uri.parse(rootUri), "damaged.pdf")
+        assertTrue(runCatching { library.importPdf(damaged) }.isFailure)
+        assertEquals(listOf(name), copy.parentFile!!.list()!!.toList())
+        call("fixture-reset")
+        owners()
+        val reopened = library.book(imported.id)!!
+        val pages = library.pages(reopened.toManga(false, true).chapters!!.single())
+        val page = File(Uri.parse(pages.single().url).path!!)
+        readerPageDirectories += page.parentFile!!
+        assertFalse(page.exists())
+        assertTrue(org.koitharu.kotatsu.local.data.input.LocalPdfCache.materializePage(page).length() > 0)
+    }
+
     @Test fun seekableSafPdfOpensReaderWithoutCopyingDocument() = runBlocking {
         put("direct.pdf", pdf(Color.GREEN))
         library.scan()
@@ -1689,6 +1715,7 @@ class SmartLocalCoverPipelineTest {
     private class FixtureContext(base: Context) : ContextWrapper(base) {
         val storage = File(base.cacheDir, "derived-cover-test-${UUID.randomUUID()}").apply { mkdirs() }
         private val suffix = storage.name
+        override fun getNoBackupFilesDir() = File(storage, "no-backup").apply { mkdirs() }
         override fun getFilesDir() = File(storage, "files").apply { mkdirs() }
         override fun getCacheDir() = File(storage, "cache").apply { mkdirs() }
         override fun getExternalCacheDir() = cacheDir

@@ -7,6 +7,7 @@ import androidx.core.view.MenuProvider
 import org.koitharu.kotatsu.R
 
 class LocalListMenuProvider(
+	private val onPdfClick: () -> Unit,
 	private val onImportClick: Function0<Unit>,
 	private val onRefreshClick: Function0<Unit>,
 	private val onFoldersClick: () -> Unit,
@@ -28,6 +29,7 @@ class LocalListMenuProvider(
 	}
 
 	override fun onMenuItemSelected(menuItem: MenuItem): Boolean = when (menuItem.itemId) {
+		R.id.action_import_pdf -> { onPdfClick(); true }
 		R.id.action_import -> { onImportClick(); true }
 		R.id.action_refresh -> { onRefreshClick(); true }
 		R.id.action_directories -> { onFoldersClick(); true }

@@ -52,6 +52,11 @@ object LocalPdfCache {
 	suspend fun <T> withoutCoverRendering(block: suspend () -> T): T =
 		withContext(coverRenderingSuppressed.asContextElement(true)) { block() }
 
+	/** Read the native page tree once, without rasterizing pages or creating cache entries. */
+	internal fun validateDocument(file: File) = withRenderPermit {
+		openRenderer(file) { if (it.pageCount <= 0) throw IOException("PDF has no readable pages") }
+	}
+
 	fun renderCover(pdf: File): File? = runCatching {
 		val outputDir = cacheDirFor(pdf)
 		val coverFile = File(outputDir, COVER_FILE_NAME)
