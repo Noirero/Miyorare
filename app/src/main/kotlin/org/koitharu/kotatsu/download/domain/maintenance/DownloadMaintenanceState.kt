@@ -17,7 +17,13 @@ data class DownloadMaintenanceItem(
 	val isPrivate: Boolean = false,
 )
 
-data class DownloadMaintenanceResult(val items: List<DownloadMaintenanceItem>) {
+data class DownloadMaintenanceResult(
+	val items: List<DownloadMaintenanceItem>,
+	/** Bytes under the download roots that no recorded download accounts for. Report only. */
+	val unaccountedBytes: Long = 0L,
+	/** Stale staging files removed by the sweep during this run. */
+	val sweptStagingFiles: Int = 0,
+) {
 	val checked: Int get() = items.count { it.path.isNotEmpty() && it.status != DownloadMaintenanceStatus.UNAVAILABLE_STORAGE }
 	val repaired: Int get() = items.count { it.status == DownloadMaintenanceStatus.REPAIRED }
 	val healthy: Int get() = items.count { it.status == DownloadMaintenanceStatus.HEALTHY || it.status == DownloadMaintenanceStatus.NO_CHANGE_REQUIRED }
