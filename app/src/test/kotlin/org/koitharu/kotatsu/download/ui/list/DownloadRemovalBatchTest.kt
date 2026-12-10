@@ -21,7 +21,7 @@ class DownloadRemovalBatchTest {
 				else -> DownloadRemovalOutcome.ACTIVE
 			}
 		}
-		assertEquals(initial.copy(removed = 1, active = 2, keptNotRecorded = 1, missing = 1), result)
+		assertEquals(initial.copy(removed = 1, active = 2, ambiguous = 1, missing = 1), result)
 	}
 
 	@Test fun preservesCommittedOutcomeAndStopsOnUnexpectedFailure() = runBlocking {
@@ -48,15 +48,16 @@ class DownloadRemovalBatchTest {
 	}
 
 	@Test fun reportsKeptReasonsSeparately() = runBlocking {
-		val result = processDownloadRemoval(listOf(1, 2, 3), initial) {
+		val result = processDownloadRemoval(listOf(1, 2, 3, 4), initial) {
 			when (it) {
 				1 -> throw UnverifiedDownloadRemovalException(reason = DownloadRemovalKeptReason.SHARED_WITH_OTHER_SPACE)
 				2 -> throw UnverifiedDownloadRemovalException(reason = DownloadRemovalKeptReason.OUTSIDE_DESTINATION)
+				3 -> throw UnverifiedDownloadRemovalException(reason = DownloadRemovalKeptReason.NOT_RECORDED)
 				else -> throw UnverifiedDownloadRemovalException()
 			}
 		}
 		assertEquals(
-			initial.copy(keptShared = 1, keptOutsideDestination = 1, keptNotRecorded = 1),
+			initial.copy(keptShared = 1, keptOutsideDestination = 1, keptNotRecorded = 1, ambiguous = 1),
 			result,
 		)
 	}

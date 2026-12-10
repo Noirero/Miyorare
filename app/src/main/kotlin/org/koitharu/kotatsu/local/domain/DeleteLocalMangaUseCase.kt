@@ -52,7 +52,7 @@ internal enum class DownloadRemovalKeptReason {
 internal class UnverifiedDownloadRemovalException(
 	message: String = "Cannot verify ownership of the selected download. Files were kept.",
 	val missing: Boolean = false,
-	val reason: DownloadRemovalKeptReason = DownloadRemovalKeptReason.NOT_RECORDED,
+	val reason: DownloadRemovalKeptReason? = null,
 ) : IOException(message)
 
 /**
@@ -134,7 +134,10 @@ class DeleteLocalMangaUseCase @Inject constructor(
 		require(EhentaiSourceFamily.supportsTitleMatchedDownloads(remote.source.name) &&
 			!ExhentaiDownloadedCopy.isOfficial(remote))
 		val row = database.getFavouriteDownloadIndexDao().findEntry(space.dbValue, remote.id)
-			?: throw UnverifiedDownloadRemovalException("A title-only ExHentai match cannot be deleted. Files were kept.")
+			?: throw UnverifiedDownloadRemovalException(
+			"A title-only ExHentai match cannot be deleted. Files were kept.",
+			reason = DownloadRemovalKeptReason.NOT_RECORDED,
+		)
 		val owned = File(row.path).canonicalFile
 		val expected = expectedFile.canonicalFile
 		if (owned != expected && !(owned.isDirectory && expected.parentFile == owned)) {
@@ -496,7 +499,10 @@ class DeleteLocalMangaUseCase @Inject constructor(
 		mangaLock.withLock(lockedManga) {
 			val entry = database.getFavouriteDownloadIndexDao()
 				.findEntry(space.dbValue, remoteManga.id)
-				?: throw UnverifiedDownloadRemovalException("Cannot verify this download's file ownership. Files were kept.")
+				?: throw UnverifiedDownloadRemovalException(
+				"Cannot verify this download's file ownership. Files were kept.",
+				reason = DownloadRemovalKeptReason.NOT_RECORDED,
+			)
 			val file = File(entry.path).canonicalFile
 			if (!isInsideDownloadRoot(selectedRoot, file)) {
 				throw UnverifiedDownloadRemovalException("The selected download is outside its original folder. Files were kept.", reason = DownloadRemovalKeptReason.OUTSIDE_DESTINATION)

@@ -59,7 +59,12 @@ internal suspend fun <T> processDownloadRemoval(
 					result.copy(keptShared = result.keptShared + 1)
 				e.reason == DownloadRemovalKeptReason.OUTSIDE_DESTINATION ->
 					result.copy(keptOutsideDestination = result.keptOutsideDestination + 1)
-				else -> result.copy(keptNotRecorded = result.keptNotRecorded + 1)
+				e.reason == DownloadRemovalKeptReason.NOT_RECORDED ->
+					result.copy(keptNotRecorded = result.keptNotRecorded + 1)
+				// No explicit kept reason: ownership could not be verified at all
+				// (e.g. duplicate jobs claiming one file), which stays ambiguous
+				// rather than being reported as not recorded.
+				else -> result.copy(ambiguous = result.ambiguous + 1)
 			}
 			continue
 		} catch (e: Exception) {
