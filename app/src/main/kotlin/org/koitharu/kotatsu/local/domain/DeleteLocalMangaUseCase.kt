@@ -41,10 +41,18 @@ import kotlinx.coroutines.withContext
 import java.security.MessageDigest
 import javax.inject.Inject
 
+/** Why a fail-closed removal kept the files. Feedback only; the refusal logic is unchanged. */
+internal enum class DownloadRemovalKeptReason {
+	SHARED_WITH_OTHER_SPACE,
+	OUTSIDE_DESTINATION,
+	NOT_RECORDED,
+}
+
 /** Rejection before any file or index mutation. */
 internal class UnverifiedDownloadRemovalException(
 	message: String = "Cannot verify ownership of the selected download. Files were kept.",
 	val missing: Boolean = false,
+	val reason: DownloadRemovalKeptReason = DownloadRemovalKeptReason.NOT_RECORDED,
 ) : IOException(message)
 
 /**
@@ -133,7 +141,7 @@ class DeleteLocalMangaUseCase @Inject constructor(
 			throw UnverifiedDownloadRemovalException("The selected file is not the source-owned download. Files were kept.")
 		}
 		if (downloadDestinationStore.readableRoots(space).none { isInsideDownloadRoot(it, owned) }) {
-			throw UnverifiedDownloadRemovalException("The source-owned download is outside its configured storage. Files were kept.")
+			throw UnverifiedDownloadRemovalException("The source-owned download is outside its configured storage. Files were kept.", reason = DownloadRemovalKeptReason.OUTSIDE_DESTINATION)
 		}
 		val archive = if (owned.isDirectory) {
 			owned.listFiles { file -> file.isFile && file.extension.equals("cbz", ignoreCase = true) }
@@ -147,13 +155,13 @@ class DeleteLocalMangaUseCase @Inject constructor(
 			listOf(owned.path, archive.canonicalPath),
 		)
 		if (owners.any { it.mangaId != remote.id || it.space != space.dbValue }) {
-			throw UnverifiedDownloadRemovalException("Another source or space owns this file. Files were kept.")
+			throw UnverifiedDownloadRemovalException("Another source or space owns this file. Files were kept.", reason = DownloadRemovalKeptReason.SHARED_WITH_OTHER_SPACE)
 		}
 		val otherSpace = if (space == FavouriteSpace.NORMAL) FavouriteSpace.PRIVATE else FavouriteSpace.NORMAL
 		if (favouritesRepository.isFavorite(remote.id, otherSpace) &&
 			downloadDestinationStore.readableRoots(otherSpace).any { isInsideDownloadRoot(it, owned) }
 		) {
-			throw UnverifiedDownloadRemovalException("The file may belong to both favourite spaces. Files were kept.")
+			throw UnverifiedDownloadRemovalException("The file may belong to both favourite spaces. Files were kept.", reason = DownloadRemovalKeptReason.SHARED_WITH_OTHER_SPACE)
 		}
 	}
 
@@ -491,7 +499,7 @@ class DeleteLocalMangaUseCase @Inject constructor(
 				?: throw UnverifiedDownloadRemovalException("Cannot verify this download's file ownership. Files were kept.")
 			val file = File(entry.path).canonicalFile
 			if (!isInsideDownloadRoot(selectedRoot, file)) {
-				throw UnverifiedDownloadRemovalException("The selected download is outside its original folder. Files were kept.")
+				throw UnverifiedDownloadRemovalException("The selected download is outside its original folder. Files were kept.", reason = DownloadRemovalKeptReason.OUTSIDE_DESTINATION)
 			}
 			if (!file.exists()) {
 				throw UnverifiedDownloadRemovalException(
@@ -523,7 +531,7 @@ class DeleteLocalMangaUseCase @Inject constructor(
 			}
 			val owners = database.getFavouriteDownloadIndexDao().findEntriesByPath(entry.path)
 			if (owners.any { it.mangaId != remoteManga.id || it.space != space.dbValue }) {
-				throw UnverifiedDownloadRemovalException("This file is shared with another library space. Files were kept.")
+				throw UnverifiedDownloadRemovalException("This file is shared with another library space. Files were kept.", reason = DownloadRemovalKeptReason.SHARED_WITH_OTHER_SPACE)
 			}
 			// A missing older ownership row must not make a shared Normal/Private root safe.
 			val otherSpace = if (space == FavouriteSpace.NORMAL) FavouriteSpace.PRIVATE else FavouriteSpace.NORMAL
@@ -536,10 +544,10 @@ class DeleteLocalMangaUseCase @Inject constructor(
 			// Even if an older index stored a non-canonical spelling of the same path,
 			// do not delete a file explicitly owned by the other library space.
 			if (otherEntry != null && File(otherEntry.path).canonicalFile == file) {
-				throw UnverifiedDownloadRemovalException("This file is owned by another library space. Files were kept.")
+				throw UnverifiedDownloadRemovalException("This file is owned by another library space. Files were kept.", reason = DownloadRemovalKeptReason.SHARED_WITH_OTHER_SPACE)
 			}
 			if (otherOwnsManga && otherCanSeeFile && otherEntry == null) {
-				throw UnverifiedDownloadRemovalException("This file could belong to both Normal and Private. Files were kept.")
+				throw UnverifiedDownloadRemovalException("This file could belong to both Normal and Private. Files were kept.", reason = DownloadRemovalKeptReason.SHARED_WITH_OTHER_SPACE)
 			}
 			val local = LocalMangaParser.getOrNull(file)?.getManga(withDetails = false)
 				?: throw UnverifiedDownloadRemovalException("Cannot verify the selected downloaded file. Files were kept.")

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="downloads_remove_unverified">Penghapusan aman tidak dapat diverifikasi: %1$d. Gunakan hapus dari daftar saja untuk membersihkan riwayat tanpa menghapus berkas.</string>
+    <string name="downloads_remove_missing_file">Berkas hilang atau tidak tersedia: %1$d. Periksa folder unduhan asalnya.</string>
+    <string name="downloads_remove_failed">Penghapusan gagal: %1$d. Periksa akses penyimpanan dan riwayat tersisa sebelum mencoba lagi.</string>
+    <string name="downloads_remove_not_attempted">Tidak dicoba sesudah kegagalan: %1$d.</string>
+    <string name="downloads_remove_kept_shared">Tetap di daftar, berkas ditahan — juga dipakai ruang pustaka lain: %1$d</string>
+    <string name="downloads_remove_kept_outside">Tetap di daftar, berkas ditahan — berada di luar folder tujuan unduhan ini: %1$d</string>
+    <string name="downloads_remove_kept_unrecorded">Tetap di daftar, berkas ditahan — tidak tercatat sebagai milik unduhan ini: %1$d</string>
+</resources>
