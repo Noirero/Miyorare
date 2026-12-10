@@ -53,4 +53,5 @@
 		<item quantity="other">%d categories hidden</item>
 	</plurals>
 	<string name="category_action_order_saved">Category order saved</string>
+	<string name="category_set_move_needs_another">Create another Set first to move categories there</string>
 </resources>

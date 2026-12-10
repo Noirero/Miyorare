@@ -3,6 +3,7 @@ package org.koitharu.kotatsu.favourites.ui.categories
 import android.view.Menu
 import android.view.MenuInflater
 import android.view.MenuItem
+import android.widget.Toast
 import androidx.appcompat.view.ActionMode
 import androidx.recyclerview.widget.RecyclerView
 import org.koitharu.kotatsu.R
@@ -66,11 +67,17 @@ class CategoriesSelectionCallback(
 
 			R.id.action_move_set -> {
 				val targets = viewModel.sets.value.filterNot { it.setId == viewModel.activeSet.value?.setId }
-				val ids = controller.snapshot()
-				com.google.android.material.dialog.MaterialAlertDialogBuilder(recyclerView.context)
-					.setTitle(R.string.category_set_move).setItems(targets.map { it.title }.toTypedArray()) { _, index ->
-						viewModel.moveCategories(ids, targets[index].setId); mode?.finish()
-					}.show()
+				if (targets.isEmpty()) {
+					// No destination exists yet; explain instead of opening an empty picker.
+					// The selection stays active so the user can pick another action.
+					Toast.makeText(recyclerView.context, R.string.category_set_move_needs_another, Toast.LENGTH_LONG).show()
+				} else {
+					val ids = controller.snapshot()
+					com.google.android.material.dialog.MaterialAlertDialogBuilder(recyclerView.context)
+						.setTitle(R.string.category_set_move).setItems(targets.map { it.title }.toTypedArray()) { _, index ->
+							viewModel.moveCategories(ids, targets[index].setId); mode?.finish()
+						}.show()
+				}
 				true
 			}
 
