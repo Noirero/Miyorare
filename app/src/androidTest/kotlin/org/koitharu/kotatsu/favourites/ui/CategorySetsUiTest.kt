@@ -500,7 +500,7 @@ class CategorySetsUiTest {
 		val mangaCategory = categoryIds.getValue(space).first()[3]
 		val novelCategory = categoryIds.getValue(space)[1][6]
 		types.setCategoryType(novelCategory, FavouriteContentType.NOVEL)
-		selection.select(sets.getValue(space)[1], space, FavouriteContentType.NOVEL)
+		selection.select(sets.getValue(space)[0], space, FavouriteContentType.MANGA)
 		types.setLastCategoryId(FavouriteContentType.MANGA, mangaCategory, space)
 		types.setLastCategoryId(FavouriteContentType.NOVEL, novelCategory, space)
 		display.setVirtualCategoryVisible(space, FavouriteContentType.MANGA, LOCAL_FAVOURITES_CATEGORY_ID, false)
@@ -521,9 +521,17 @@ class CategorySetsUiTest {
 				}
 
 				awaitCategory(mangaCategory)
-				scenario.onActivity { types.setSelectedType(FavouriteContentType.NOVEL, space) }
+				// The Set selection is unified per space now: switching types keeps the Set,
+				// so the test selects the other Set explicitly, as a user would.
+				scenario.onActivity {
+					types.setSelectedType(FavouriteContentType.NOVEL, space)
+					selection.select(sets.getValue(space)[1], space, FavouriteContentType.NOVEL)
+				}
 				awaitCategory(novelCategory)
-				scenario.onActivity { types.setSelectedType(FavouriteContentType.MANGA, space) }
+				scenario.onActivity {
+					types.setSelectedType(FavouriteContentType.MANGA, space)
+					selection.select(sets.getValue(space)[0], space, FavouriteContentType.MANGA)
+				}
 				awaitCategory(mangaCategory)
 				assertEquals(novelCategory, types.getLastCategoryId(FavouriteContentType.NOVEL, space))
 			}
@@ -909,7 +917,6 @@ class CategorySetsUiTest {
 	@Test fun normalMenuSetCollapsePreservesNavigationAndPersistsAcrossContentTypes() {
 		val space = FavouriteSpace.NORMAL
 		val first = sets.getValue(space)[0]
-		val second = sets.getValue(space)[1]
 		val category = categoryIds.getValue(space)[0][3]
 		val title = "A long Set title for the collapse regression"
 		runBlocking {
@@ -917,7 +924,6 @@ class CategorySetsUiTest {
 			repository.updateCategoryMemberships(listOf(manga), mapOf(category to true))
 		}
 		types.setLastCategoryId(FavouriteContentType.MANGA, category, space)
-		selection.select(second, space, FavouriteContentType.NOVEL)
 		val beforeMemberships = memberships()
 		display.setMenuSetCollapsed(FavouriteSpace.NORMAL, false)
 		val prefs = androidx.preference.PreferenceManager.getDefaultSharedPreferences(context)
@@ -985,7 +991,7 @@ class CategorySetsUiTest {
 					var ready = false
 					scenario.onActivity { activity ->
 						val chip = activity.findViewById<android.widget.TextView>(R.id.button_category_set)
-						ready = chip.text.isEmpty() && chip.contentDescription == context.getString(R.string.category_set_accessibility, "Second")
+						ready = chip.text.isEmpty() && chip.contentDescription == context.getString(R.string.category_set_accessibility, title)
 					}
 					ready
 				}
