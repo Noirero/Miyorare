@@ -15,15 +15,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.Dp
@@ -50,9 +47,10 @@ internal data class MangaDetailsMaterial(
 	val dark: Boolean,
 ) {
 	fun shape(fallback: Shape): Shape = when (style) {
-		MangaDetailsVisualStyle.MANGA_INK -> RoundedCornerShape(11.dp)
+		MangaDetailsVisualStyle.MANGA_INK -> CutCornerShape(7.dp, 3.dp, 7.dp, 3.dp)
 		MangaDetailsVisualStyle.NEXUS -> CutCornerShape(8.dp)
-		MangaDetailsVisualStyle.ATELIER, MangaDetailsVisualStyle.ROYAL -> RoundedCornerShape(13.dp)
+		MangaDetailsVisualStyle.ROYAL -> CutCornerShape(6.dp)
+		MangaDetailsVisualStyle.ATELIER -> RoundedCornerShape(6.dp, 12.dp, 12.dp, 6.dp)
 		MangaDetailsVisualStyle.BLOOM -> RoundedCornerShape(26.dp, 18.dp, 26.dp, 18.dp)
 		else -> fallback
 	}
@@ -87,11 +85,11 @@ private fun materialColors(style: MangaDetailsVisualStyle, dark: Boolean): Mater
 			MaterialColors(Color(0xFFEBE8E5), Color(0xFFF6F4F0), Color(0xFF96918D), Color(0xFFBBB4AE)),
 		)
 		MangaDetailsVisualStyle.CINEMATIC -> pair(
-			MaterialColors(Color(0xFF1D1425), Color(0xFF302238), Color(0xFFB083AD), Color(0xFFD66391)),
+			MaterialColors(Color(0xFF191326), Color(0xFF211B30), Color(0xFFB083AD), Color(0xFFD66391)),
 			MaterialColors(Color(0xFFF6E7E9), Color(0xFFFFF1F4), Color(0xFFB87993), Color(0xFFE78DA6)),
 		)
 		MangaDetailsVisualStyle.MANGA_INK -> pair(
-			MaterialColors(Color(0xFF111111), Color(0xFF1B1B1B), Color(0xFFECE6DA), Color(0xFFECE6DA)),
+			MaterialColors(Color(0xFF111111), Color(0xFF101010), Color(0xFFECE6DA), Color(0xFFECE6DA)),
 			MaterialColors(Color(0xFFEDE8D9), Color(0xFFF9F5E8), Color(0xFF26221D), Color(0xFF413832)),
 		)
 		MangaDetailsVisualStyle.NEXUS -> pair(
@@ -99,11 +97,11 @@ private fun materialColors(style: MangaDetailsVisualStyle, dark: Boolean): Mater
 			MaterialColors(Color(0xFFE2F4F8), Color(0xFFF0FAFD), Color(0xFF127C94), Color(0xFF299ABC)),
 		)
 		MangaDetailsVisualStyle.ROYAL -> pair(
-			MaterialColors(Color(0xFF161327), Color(0xFF242033), Color(0xFFC9A75F), Color(0xFFE4C986)),
+			MaterialColors(Color(0xFF161327), Color(0xFF191A2A), Color(0xFFC9A75F), Color(0xFFE4C986)),
 			MaterialColors(Color(0xFFF2E8D5), Color(0xFFFFF7E5), Color(0xFF94743A), Color(0xFFC09C58)),
 		)
 		MangaDetailsVisualStyle.ATELIER -> pair(
-			MaterialColors(Color(0xFF21160F), Color(0xFF34231A), Color(0xFFC79868), Color(0xFFB27462)),
+			MaterialColors(Color(0xFF21160F), Color(0xFF39251C), Color(0xFFC79868), Color(0xFFB27462)),
 			MaterialColors(Color(0xFFEEE0C8), Color(0xFFFFF1DA), Color(0xFF956542), Color(0xFFAD6254)),
 		)
 		MangaDetailsVisualStyle.BLOOM -> pair(
@@ -233,6 +231,7 @@ internal fun DetailsMaterialSurface(
 	val fill = when {
 		material == null -> color
 		highlighted -> material.selected
+		material.style == MangaDetailsVisualStyle.CINEMATIC -> material.surface.copy(alpha = if (compact) 0.90f else 0.83f)
 		role == DetailsMaterialRole.METADATA -> lerp(material.surface, material.background, 0.24f)
 		else -> material.surface
 	}
@@ -245,7 +244,7 @@ internal fun DetailsMaterialSurface(
 		else -> 0.dp
 	}
 	val body: @Composable () -> Unit = {
-		if (role == DetailsMaterialRole.CHAPTER) {
+		if (role == DetailsMaterialRole.CHAPTER && material?.refined != true) {
 			content()
 		} else {
 			Box(Modifier.detailsMaterialDecoration(material, role = role), propagateMinConstraints = true) {
@@ -286,11 +285,16 @@ internal fun MangaDetailsMaterial.artworkScrim(): Brush {
 		// reading surface before reaching the chapter list.
 		val tint = lerp(background, decoration, if (dark) 0.12f else 0.08f)
 		return Brush.verticalGradient(
-			0f to tint.copy(alpha = if (dark) 0.69f else 0.56f),
-			0.15f to background.copy(alpha = if (dark) 0.73f else 0.61f),
-			0.38f to background.copy(alpha = 0.88f),
-			0.64f to background,
+			0f to tint.copy(alpha = if (dark) 0.60f else 0.56f),
+			0.20f to background.copy(alpha = if (dark) 0.57f else 0.62f),
+			0.55f to background.copy(alpha = 0.78f),
+			1f to background.copy(alpha = 0.90f),
 		)
+	}
+	if (style == MangaDetailsVisualStyle.MANGA_INK || style == MangaDetailsVisualStyle.ATELIER) {
+		// Leave the top illustration visible and blend it into the paper or binding below the hero.
+		return Brush.verticalGradient(0f to background.copy(alpha = if (dark) 0.54f else 0.66f),
+			0.30f to background.copy(alpha = 0.81f), 0.64f to background, 1f to background)
 	}
 	val center = when (style) {
 		MangaDetailsVisualStyle.SIGNATURE, MangaDetailsVisualStyle.AURORA -> 0.34f
@@ -310,13 +314,17 @@ internal fun MangaDetailsMaterial.artworkScrim(): Brush {
 	)
 }
 
-/** Canvas-only treatments, cached per role and size. Repeated rows use one shallow gradient. */
+private val MangaDetailsMaterial.refined: Boolean
+	get() = style != MangaDetailsVisualStyle.CLASSIC && style != MangaDetailsVisualStyle.SIGNATURE &&
+		style != MangaDetailsVisualStyle.TITANIUM
+
 internal fun Modifier.detailsMaterialDecoration(
 	material: MangaDetailsMaterial?,
 	hero: Boolean = false,
 	role: DetailsMaterialRole = if (hero) DetailsMaterialRole.HERO else DetailsMaterialRole.PANEL,
 ): Modifier {
 	if (material == null) return this
+	if (material.refined) return refinedMaterialDecoration(material, role)
 	return drawWithCache {
 		val w = size.width.coerceAtLeast(1f)
 		val h = if (role == DetailsMaterialRole.HERO) min(size.height, 600.dp.toPx()).coerceAtLeast(1f)
@@ -340,44 +348,13 @@ internal fun Modifier.detailsMaterialDecoration(
 			)
 			onDrawBehind { drawRect(edgeLight, size = area) }
 		} else {
-			val brush = when (style) {
-				MangaDetailsVisualStyle.SIGNATURE -> Brush.linearGradient(
-					0f to rim(0.39f), 0.24f to sheen(0.11f), 0.48f to transparent,
-					0.76f to shadow(0.16f), 1f to sheen(0.39f), end = Offset(w, h),
-				)
-				MangaDetailsVisualStyle.AURORA -> Brush.linearGradient(
-					0f to sheen(0.32f), 0.16f to transparent, 0.42f to rim(0.10f),
-					0.78f to transparent, 1f to rim(0.48f), end = Offset(w * 0.86f, h),
-				)
-				MangaDetailsVisualStyle.TITANIUM -> Brush.linearGradient(
-					0f to rim(0.30f), 0.22f to shadow(0.16f), 0.46f to transparent,
-					0.58f to sheen(0.34f), 0.68f to transparent, 1f to shadow(0.24f), end = Offset(w, h * 0.8f),
-				)
-				MangaDetailsVisualStyle.OBSIDIAN -> Brush.verticalGradient(
-					0f to sheen(0.26f), 0.14f to sheen(0.04f), 0.65f to transparent, 1f to shadow(0.38f), endY = h,
-				)
-				MangaDetailsVisualStyle.CINEMATIC -> Brush.radialGradient(
-					listOf(sheen(0.36f), rim(0.12f), transparent), Offset(w * 0.82f, h * 0.06f), max(w, h) * 0.79f,
-				)
-				MangaDetailsVisualStyle.MANGA_INK -> Brush.linearGradient(
-					0f to rim(0.21f), 0.17f to transparent, 0.81f to transparent, 1f to rim(0.21f), end = Offset(w, h),
-				)
-				MangaDetailsVisualStyle.NEXUS -> Brush.radialGradient(
-					listOf(rim(0.30f), transparent), Offset(w * 0.98f, h * 0.90f), max(w, h) * 0.64f,
-				)
-				MangaDetailsVisualStyle.ROYAL -> Brush.linearGradient(
-					0f to sheen(0.27f), 0.16f to transparent, 0.76f to transparent,
-					0.93f to shadow(0.19f), 1f to rim(0.26f), end = Offset(w, h),
-				)
-				MangaDetailsVisualStyle.ATELIER -> Brush.horizontalGradient(
-					0f to shadow(0.36f), 0.05f to rim(0.23f), 0.22f to transparent,
-					0.86f to transparent, 1f to sheen(0.31f), endX = w,
-				)
-				MangaDetailsVisualStyle.BLOOM -> Brush.radialGradient(
-					listOf(sheen(0.52f), rim(0.12f), transparent), Offset(w * 0.99f, h * 0.06f), max(w, h) * 0.84f,
-				)
-				MangaDetailsVisualStyle.CLASSIC -> error("Classic uses host decoration")
-			}
+			val brush = if (style == MangaDetailsVisualStyle.SIGNATURE) Brush.linearGradient(
+				0f to rim(0.39f), 0.24f to sheen(0.11f), 0.48f to transparent,
+				0.76f to shadow(0.16f), 1f to sheen(0.39f), end = Offset(w, h),
+			) else Brush.linearGradient(
+				0f to rim(0.30f), 0.22f to shadow(0.16f), 0.46f to transparent,
+				0.58f to sheen(0.34f), 0.68f to transparent, 1f to shadow(0.24f), end = Offset(w, h * 0.8f),
+			)
 			val backdrop = role == DetailsMaterialRole.HERO
 			val broad = backdrop || role == DetailsMaterialRole.PANEL
 			val ribbon = if (style == MangaDetailsVisualStyle.SIGNATURE) Path().apply {
@@ -387,73 +364,15 @@ internal fun Modifier.detailsMaterialDecoration(
 				lineTo(0f, 0f)
 				close()
 			} else null
-			val prism = if (style == MangaDetailsVisualStyle.AURORA) {
-				Brush.linearGradient(
-					0f to rim(0.33f), 0.42f to transparent, 0.76f to sheen(0.34f), 1f to rim(0.46f),
-					end = Offset(w, h),
-				)
-			} else null
-			val facet = if (prism != null) Path().apply {
-				moveTo(w * 0.60f, h)
-				lineTo(w * 0.83f, h * 0.16f)
-				lineTo(w, h * 0.39f)
-				lineTo(w, h)
-				close()
-			} else null
-			val circuit = if (style == MangaDetailsVisualStyle.NEXUS) Path().apply {
-				moveTo(w * 0.02f, h * 0.44f)
-				lineTo(w * 0.02f, h * 0.17f)
-				lineTo(w * 0.09f, h * 0.06f)
-				lineTo(w * 0.30f, h * 0.06f)
-				moveTo(w * 0.60f, h * 0.95f)
-				lineTo(w * 0.89f, h * 0.95f)
-				lineTo(w * 0.97f, h * 0.78f)
-			} else null
-			val corner = min(18.dp.toPx(), min(w, h) * 0.32f)
-			val filigree = if (style == MangaDetailsVisualStyle.ROYAL || style == MangaDetailsVisualStyle.ATELIER) Path().apply {
-				moveTo(corner * 0.24f, corner)
-				quadraticBezierTo(corner * 0.10f, corner * 0.17f, corner, corner * 0.24f)
-				quadraticBezierTo(corner * 0.82f, corner * 0.67f, corner * 0.42f, corner * 0.43f)
-			} else null
-			val inkPanel = if (backdrop && style == MangaDetailsVisualStyle.MANGA_INK) Path().apply {
-				moveTo(0f, h * 0.15f)
-				lineTo(w * 0.42f, 0f)
-				lineTo(w, 0f)
-				lineTo(w, h * 0.14f)
-				lineTo(w * 0.63f, h * 0.25f)
-				lineTo(w * 0.28f, h * 0.20f)
-				lineTo(0f, h * 0.32f)
-				close()
-			} else null
-			val bindingRibbon = if (backdrop && style == MangaDetailsVisualStyle.ATELIER) Path().apply {
-				moveTo(w * 0.90f, 0f)
-				lineTo(w * 0.96f, 0f)
-				lineTo(w * 0.96f, h * 0.20f)
-				lineTo(w * 0.93f, h * 0.18f)
-				lineTo(w * 0.90f, h * 0.20f)
-				close()
-			} else null
-			val bloomWave = if (style == MangaDetailsVisualStyle.BLOOM) Path().apply {
-				moveTo(0f, h * 0.50f)
-				cubicTo(w * 0.26f, h * 0.74f, w * 0.22f, h * 0.90f, w * 0.54f, h * 0.80f)
-				cubicTo(w * 0.74f, h * 0.73f, w * 0.86f, h * 0.48f, w, h * 0.56f)
-				lineTo(w, h)
-				lineTo(0f, h)
-				close()
-			} else null
 			val step = 3.dp.toPx()
 			val stepCount = min(if (broad) 42 else 14, (w / step).toInt())
 			val line = 0.8.dp.toPx()
 			onDrawBehind {
-				if (!(backdrop && style == MangaDetailsVisualStyle.CINEMATIC)) drawRect(brush, size = area)
+				drawRect(brush, size = area)
 				when (style) {
 					MangaDetailsVisualStyle.SIGNATURE -> {
 						drawPath(checkNotNull(ribbon), rim(0.19f))
 						drawLine(sheen(0.64f), Offset(w * 0.64f, h - line), Offset(w * 0.93f, h - line), line)
-					}
-					MangaDetailsVisualStyle.AURORA -> {
-						drawPath(checkNotNull(facet), checkNotNull(prism))
-						drawLine(rim(0.33f), Offset(w * 0.60f, h), Offset(w * 0.83f, h * 0.16f), line)
 					}
 					MangaDetailsVisualStyle.TITANIUM -> {
 						for (i in 0 until stepCount) {
@@ -463,63 +382,7 @@ internal fun Modifier.detailsMaterialDecoration(
 						}
 						drawLine(rim(0.64f), Offset(w * 0.09f, line), Offset(w * 0.91f, line), line)
 					}
-					MangaDetailsVisualStyle.OBSIDIAN -> {
-						drawRoundRect(sheen(0.25f), Offset(line * 2, line * 2),
-							Size((w - line * 4).coerceAtLeast(1f), (h - line * 4).coerceAtLeast(1f)),
-							cornerRadius = CornerRadius(corner), style = Stroke(line))
-					}
-					MangaDetailsVisualStyle.CINEMATIC -> {
-						if (!backdrop) drawLine(sheen(0.38f), Offset(w * 0.55f, h - line), Offset(w * 0.95f, h - line), line)
-					}
-					MangaDetailsVisualStyle.MANGA_INK -> {
-						if (inkPanel != null) {
-							drawPath(inkPanel, rim(0.10f))
-							drawPath(inkPanel, rim(0.48f), style = Stroke(line))
-						}
-						for (row in 0..(if (broad) 5 else 2)) for (column in 0..(7 - row)) {
-							drawCircle(rim(0.46f), step * (0.10f + row * 0.020f),
-								Offset(w - (column + 1) * step * 1.35f, h - (row + 1) * step * 1.35f))
-						}
-						for (i in 0..(if (broad) 7 else 3)) {
-							drawLine(rim(0.50f), Offset(w * (0.71f + i * 0.033f), 0f),
-								Offset(w, h * (0.10f + i * 0.021f)), line * (1 + i % 2))
-						}
-					}
-					MangaDetailsVisualStyle.NEXUS -> {
-						drawPath(checkNotNull(circuit), rim(0.65f), style = Stroke(line))
-						drawCircle(rim(0.75f), line * 2, Offset(w * 0.30f, h * 0.06f))
-					}
-					MangaDetailsVisualStyle.ROYAL -> {
-						val ornament = checkNotNull(filigree)
-						drawPath(ornament, rim(0.72f), style = Stroke(line))
-						if (broad) rotate(180f, pivot = Offset(w / 2, h / 2)) {
-							drawPath(ornament, rim(0.72f), style = Stroke(line))
-						}
-						drawLine(rim(0.52f), Offset(corner, corner * 0.24f), Offset(w * 0.72f, corner * 0.24f), line)
-						drawCircle(sheen(0.83f), line * 2, Offset(w * 0.82f, corner * 0.24f))
-					}
-					MangaDetailsVisualStyle.ATELIER -> {
-						drawPath(checkNotNull(filigree), sheen(0.60f), style = Stroke(line))
-						if (bindingRibbon != null) {
-							drawPath(bindingRibbon, shadow(0.63f))
-							drawPath(bindingRibbon, rim(0.72f), style = Stroke(line))
-						}
-						drawLine(rim(0.50f), Offset(step * 2, h * 0.08f), Offset(step * 2, h * 0.93f), line)
-						for (i in 1..min(stepCount, (h / step * 0.78f).toInt())) {
-							val y = h * 0.11f + i * step
-							drawLine(rim(0.59f), Offset(step, y), Offset(step * 1.55f, y + line), line)
-						}
-						for (i in 0 until (if (broad) stepCount else 0)) {
-							val x = w - (i + 1) * step
-							val y = h * (0.84f + (i * 13 % 17) * 0.008f)
-							drawLine(rim(0.39f), Offset(x, y), Offset(x + line, y - line), line * 0.75f)
-						}
-					}
-					MangaDetailsVisualStyle.BLOOM -> {
-						drawOval(sheen(0.27f), Offset(w * 0.70f, -h * 0.36f), Size(w * 0.48f, h * 0.93f))
-						drawPath(checkNotNull(bloomWave), rim(0.26f))
-					}
-					MangaDetailsVisualStyle.CLASSIC -> Unit
+					else -> Unit
 				}
 			}
 		}

@@ -73,6 +73,7 @@ import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
 import org.koitharu.kotatsu.R
+import org.koitharu.kotatsu.core.prefs.MangaDetailsVisualStyle
 import org.koitharu.kotatsu.core.model.getTitle
 import org.koitharu.kotatsu.core.model.isLocal
 import org.koitharu.kotatsu.core.model.titleResId
@@ -1072,6 +1073,9 @@ internal fun InlineChapterHeader(
 		pluralStringResource(R.plurals.chapters, safeTotal, safeTotal)
 	}
 	val toolbarAccent = accent
+	val manageSurface = LocalMangaDetailsMaterial.current?.takeIf { it.style == MangaDetailsVisualStyle.AURORA }
+	val manageBackground = if (manageSurface == null) Modifier else
+		Modifier.background(manageSurface.surface, RoundedCornerShape(8.dp))
 	Spacer(Modifier.height(if (palette.isModern) 6.dp else 8.dp))
 	Column(
 		modifier = Modifier
@@ -1096,7 +1100,7 @@ internal fun InlineChapterHeader(
 				color = toolbarAccent,
 				fontWeight = FontWeight.SemiBold,
 				maxLines = 1,
-				modifier = Modifier
+				modifier = manageBackground
 					.clickable(onClick = onManage)
 					.padding(horizontal = 4.dp, vertical = 6.dp),
 			)

@@ -33,6 +33,25 @@ class MangaDetailsMaterialTest {
 	}
 
 	@Test
+	fun firstEligibleContentWaitsForItsOwnMembershipAndPreferenceInEitherOrder() {
+		val selected = MangaDetailsVisualStyle.MANGA_INK
+		val classic = MangaDetailsVisualStyle.CLASSIC
+		val checking = DetailsMembership(12)
+		val normal = DetailsMembership(12, PrivateContentState.NORMAL, pending = false)
+		val inaccessible = DetailsMembership(12, PrivateContentState.UNKNOWN, pending = false)
+		val privateItem = DetailsMembership(12, PrivateContentState.PRIVATE, pending = false)
+		assertNull(checking.presentationStyle(12, true, selected, false))
+		assertNull(normal.presentationStyle(12, true, null, false))
+		assertNull(normal.presentationStyle(13, true, selected, false))
+		assertEquals(selected, normal.presentationStyle(12, true, selected, false))
+		assertEquals(classic, checking.presentationStyle(12, true, classic, false))
+		assertEquals(classic, checking.presentationStyle(12, true, selected, true))
+		assertEquals(classic, normal.presentationStyle(12, false, selected, false))
+		assertEquals(classic, inaccessible.presentationStyle(12, true, selected, false))
+		assertEquals(classic, privateItem.presentationStyle(12, true, selected, false))
+	}
+
+	@Test
 	fun allStylesResolveBothModesAndKeepReadableSolidColorRoles() {
 		val neutral = listOf(Color.Black, Color.White, Color(0xFF767676), Color(0xFF3542E8))
 		val effects = VisualEffectLevel.BALANCED

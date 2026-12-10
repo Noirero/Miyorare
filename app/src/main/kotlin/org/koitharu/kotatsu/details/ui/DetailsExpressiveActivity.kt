@@ -75,7 +75,6 @@ import org.koitharu.kotatsu.details.domain.FavouriteReleasePredictionsUseCase
 import org.koitharu.kotatsu.core.model.isLocal
 import org.koitharu.kotatsu.core.model.isNovelContent
 import org.koitharu.kotatsu.core.prefs.MangaDetailsVisualStyle
-import org.koitharu.kotatsu.core.prefs.forContent
 import org.koitharu.kotatsu.local.data.isEpub
 import org.koitharu.kotatsu.details.ui.prediction.ChapterReleasePredictionRoute
 import org.koitharu.kotatsu.details.ui.model.ChapterListItem
@@ -141,12 +140,6 @@ class DetailsExpressiveActivity :
 		}
 	}
 
-	private enum class PrivateContentState {
-		UNKNOWN,
-		NORMAL,
-		PRIVATE,
-	}
-
 	/**
 	 * Tri-state membership prevents a resolved deep-link from briefly clearing FLAG_SECURE while its
 	 * Private/Normal classification is still being refreshed. UNKNOWN is secure-only; only PRIVATE
@@ -154,27 +147,33 @@ class DetailsExpressiveActivity :
 	 */
 	private val privateContentStateFlow by lazy {
 		combine(
-			viewModel.manga,
+			// Membership depends on the manga ID and database invalidations. Metadata refreshes
+			// for the same ID must not send a second, spurious UNKNOWN through the presentation.
+			viewModel.manga.map { it?.id }.distinctUntilChanged(),
 			merge(
 				favouritesRepository.observeFavouritesChanges(FavouriteSpace.PRIVATE),
 				favouritesRepository.observeFavouritesChanges(FavouriteSpace.NORMAL),
 			),
-		) { manga, _ -> manga }
-			.transformLatest { manga ->
-				emit(PrivateContentState.UNKNOWN)
-				if (manga == null) return@transformLatest
+		) { id, _ -> id }
+			.transformLatest { id ->
+				emit(DetailsMembership(id))
+				if (id == null) return@transformLatest
 				val isPrivate = runCatchingCancellable {
-					database.getPrivateFavouritesDao().isPrivateOnly(manga.id)
-				}.getOrNull() ?: return@transformLatest
-				emit(if (isPrivate) PrivateContentState.PRIVATE else PrivateContentState.NORMAL)
+					database.getPrivateFavouritesDao().isPrivateOnly(id)
+				}.getOrNull()
+				emit(DetailsMembership(id, when (isPrivate) {
+					true -> PrivateContentState.PRIVATE
+					false -> PrivateContentState.NORMAL
+					null -> PrivateContentState.UNKNOWN
+				}, pending = false))
 			}
 			.distinctUntilChanged()
-			.stateIn(lifecycleScope, SharingStarted.Eagerly, PrivateContentState.UNKNOWN)
+			.stateIn(lifecycleScope, SharingStarted.Eagerly, DetailsMembership(null))
 	}
 
 	private val privateVaultContentFlow by lazy {
 		privateContentStateFlow
-			.map { it == PrivateContentState.PRIVATE }
+			.map { it.state == PrivateContentState.PRIVATE }
 			.distinctUntilChanged()
 	}
 
@@ -260,7 +259,7 @@ class DetailsExpressiveActivity :
 			)
 		viewModel.onMangaRemoved.observeEvent(this) { finishAfterTransition() }
 		viewModel.onTrackerRecommendationNavigation.observeEvent(this) { event ->
-			if (!viewModel.isRecommendationNavigationCurrent(event) || privateContentStateFlow.value != PrivateContentState.NORMAL) return@observeEvent
+			if (!viewModel.isRecommendationNavigationCurrent(event) || privateContentStateFlow.value.state != PrivateContentState.NORMAL) return@observeEvent
 			when {
 				event.providerUrl != null -> router.openBrowser(event.providerUrl, source = null, title = event.recommendation.title)
 				event.selected != null -> router.openDetails(event.selected)
@@ -331,7 +330,7 @@ class DetailsExpressiveActivity :
 
 	override fun onProvideAssistContent(outContent: AssistContent) {
 		super.onProvideAssistContent(outContent)
-		if (privateContentStateFlow.value != PrivateContentState.NORMAL ||
+		if (privateContentStateFlow.value.state != PrivateContentState.NORMAL ||
 			window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0
 		) return
 		viewModel.getMangaOrNull()?.publicUrl?.toUriOrNull()?.let { outContent.webUri = it }
@@ -344,7 +343,7 @@ class DetailsExpressiveActivity :
 		privateContentStateFlow,
 		snapshotFlow { predictionCalendarVisible.value },
 	) { state, predictionVisible ->
-		state != PrivateContentState.NORMAL || (predictionVisible && viewModel.favouriteSpace == FavouriteSpace.PRIVATE)
+		state.state != PrivateContentState.NORMAL || (predictionVisible && viewModel.favouriteSpace == FavouriteSpace.PRIVATE)
 	}
 		.distinctUntilChanged()
 
@@ -473,18 +472,13 @@ class DetailsExpressiveActivity :
 				val downloadedFilterAvailable by viewModel.isDownloadedFilterAvailable.collectAsState()
 				val chapterFilterActive by viewModel.isChapterFilterActive.collectAsState()
 				val loading by viewModel.isLoading.collectAsState()
-				if (PerformanceDiagnostics.enabled && details != null) {
-					androidx.compose.runtime.SideEffect {
-						PerformanceDiagnostics.milestone(this@DetailsExpressiveActivity, "content_composed")
-						PerformanceDiagnostics.drawn(this@DetailsExpressiveActivity, viewBinding.composeView, meaningful = true)
-					}
-				}
 				val favs by viewModel.favouriteCategories.collectAsState()
 				val scrob by viewModel.scrobblingInfo.collectAsState()
 				val trackerPeople by viewModel.trackerPeople.collectAsState()
 				val trackerRecommendations by viewModel.trackerRecommendations.collectAsState()
 				val mangaUpdatesProgressFailed by viewModel.mangaUpdatesProgressFailed.collectAsState()
-				val privateContent by privateContentStateFlow.collectAsState()
+				val membership by privateContentStateFlow.collectAsState()
+				val privateContent = membership.state
 				val privateUnlocked by privateFavouritesSession.isUnlocked.collectAsState()
 				val genreRecommendations by viewModel.genreRecommendations.collectAsState()
 				val chaptersEmptyReason by viewModel.emptyReason.collectAsState()
@@ -501,18 +495,29 @@ class DetailsExpressiveActivity :
 				val backdropBlurAmount by rememberDetailsBackdropBlurPref(AppSettings.KEY_DETAILS_BACKDROP_BLUR_AMOUNT, 2)
 
 				val styleChanges = remember(settings) { settings.observeMangaDetailsVisualStyle() }
-				val appliedMaterial by styleChanges.collectAsState(MangaDetailsVisualStyle.CLASSIC)
+				val appliedMaterial by styleChanges.collectAsState(initial = null)
 				val inScopeManga = remember(details) {
 					details?.toManga()?.let { !it.isNovelContent && !it.isEpub } == true
 				}
-				val visualStyle = appliedMaterial.forContent(
-					isNormal = privateContent == PrivateContentState.NORMAL &&
-						viewModel.favouriteSpace == FavouriteSpace.NORMAL,
-					isManga = inScopeManga,
+				val presented = remember(details?.id) { mutableStateOf(false) }
+				val visualStyle = membership.presentationStyle(
+					detailsId = details?.id, inScope = inScopeManga && viewModel.favouriteSpace == FavouriteSpace.NORMAL,
+					applied = appliedMaterial, alreadyPresented = presented.value,
 				)
-				MangaDetailsMaterialTheme(visualStyle) {
+				MangaDetailsMaterialTheme(visualStyle ?: MangaDetailsVisualStyle.CLASSIC) {
 					val material = LocalMangaDetailsMaterial.current
 					SideEffect { viewBinding.appbar.showDetailsMaterial(material) }
+					if (visualStyle == null) {
+						LoadingHero()
+						return@MangaDetailsMaterialTheme
+					}
+					if (details != null && !presented.value) SideEffect { presented.value = true }
+					if (PerformanceDiagnostics.enabled && details != null) {
+						androidx.compose.runtime.SideEffect {
+							PerformanceDiagnostics.milestone(this@DetailsExpressiveActivity, "content_composed")
+							PerformanceDiagnostics.drawn(this@DetailsExpressiveActivity, viewBinding.composeView, meaningful = true)
+						}
+					}
 					DetailsExpressiveScreen(
 						details = details,
 						isExhentaiDownloaded = exhentaiDownloaded,
@@ -618,7 +623,7 @@ class DetailsExpressiveActivity :
 	}
 
 	internal fun canShowExhentaiFileDetails(): Boolean {
-		val state = privateContentStateFlow.value
+		val state = privateContentStateFlow.value.state
 		if (state == PrivateContentState.UNKNOWN) return false
 		val protected = state == PrivateContentState.PRIVATE ||
 			viewModel.favouriteSpace == FavouriteSpace.PRIVATE
