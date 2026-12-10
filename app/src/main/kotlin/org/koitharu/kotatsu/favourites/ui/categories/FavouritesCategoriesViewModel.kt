@@ -10,10 +10,10 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.filterNotNull
-import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.plus
 import org.koitharu.kotatsu.R
@@ -50,7 +50,7 @@ import javax.inject.Inject
 
 @HiltViewModel
 class FavouritesCategoriesViewModel @Inject constructor(
-	savedStateHandle: SavedStateHandle,
+	private val savedStateHandle: SavedStateHandle,
 	private val repository: FavouritesRepository,
 	private val settings: AppSettings,
 	private val contentTypeStore: FavouriteContentTypeStore,
@@ -61,21 +61,36 @@ class FavouritesCategoriesViewModel @Inject constructor(
 	val favouriteSpace: FavouriteSpace = FavouriteSpace.fromArgument(
 		savedStateHandle[EXTRA_FAVOURITE_SPACE] ?: FavouriteSpace.NORMAL.dbValue,
 	)
+	private val scopedSet = MutableStateFlow<org.koitharu.kotatsu.favourites.data.FavouriteCategorySetEntity?>(null)
 	init {
 		savedStateHandle.get<String>(EXTRA_FAVOURITE_CONTENT_TYPE)
 			?.let { contentTypeStore.setSelectedType(FavouriteContentType.valueOf(it), favouriteSpace) }
+		// A Set argument scopes this screen only; it must not change the global selection.
+		savedStateHandle.get<Long>(EXTRA_FAVOURITE_SET_ID)?.let { id ->
+			launchJob(Dispatchers.IO) { scopedSet.value = repository.resolveSet(id, favouriteSpace) }
+		}
 	}
 	private val selectedType = contentTypeStore.selectedType(favouriteSpace)
 	val selectedContentType: FavouriteContentType
 		get() = selectedType.value
 
 	val sets = repository.observeSets(favouriteSpace).stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
-	val activeSet = setSelection.observe(favouriteSpace, selectedType).onStart {
-		savedStateHandle.remove<Long>(EXTRA_FAVOURITE_SET_ID)?.let { id ->
-			setSelection.select(repository.resolveSet(id, favouriteSpace), favouriteSpace, selectedType.value)
-		}
-	}.stateIn(viewModelScope, SharingStarted.Eagerly, null)
-	fun selectSet(set: org.koitharu.kotatsu.favourites.data.FavouriteCategorySetEntity) = setSelection.select(set, favouriteSpace, selectedType.value)
+
+	/**
+	 * The Set this screen works on: content and operations are scoped to it. It follows the
+	 * global selection unless the screen was opened for a specific Set; [selectSet] is the only
+	 * action here that also changes the global selection, because it is an explicit user choice.
+	 */
+	val activeSet: StateFlow<org.koitharu.kotatsu.favourites.data.FavouriteCategorySetEntity?> = combine(
+		setSelection.observe(favouriteSpace, selectedType),
+		scopedSet,
+	) { global, scoped -> scoped ?: global }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+	fun selectSet(set: org.koitharu.kotatsu.favourites.data.FavouriteCategorySetEntity) {
+		scopedSet.value = set
+		savedStateHandle[EXTRA_FAVOURITE_SET_ID] = set.setId
+		setSelection.select(set, favouriteSpace, selectedType.value)
+	}
 	fun moveCategories(ids: Set<Long>, setId: Long) {
 		val visible = visibleIds(ids)
 		val sourceId = activeSet.value?.setId ?: return

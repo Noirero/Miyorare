@@ -715,7 +715,9 @@ class CategorySetsUiTest {
 				routed
 			}
 			assertEquals(normal.setId, runBlocking { selection.observe(FavouriteSpace.NORMAL, kotlinx.coroutines.flow.flowOf(FavouriteContentType.MANGA)).first().setId })
-			assertEquals(first.setId, runBlocking { selection.observe(space, kotlinx.coroutines.flow.flowOf(FavouriteContentType.MANGA)).first().setId })
+			// Opening the categories screen for a Set scopes that screen only; the global
+			// selection still points at the Set chosen before (second).
+			assertEquals(second.setId, runBlocking { selection.observe(space, kotlinx.coroutines.flow.flowOf(FavouriteContentType.MANGA)).first().setId })
 			instrumentation.runOnMainSync {
 				ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED).filterIsInstance<FavouriteCategoriesActivity>().filter { it.intent.hasExtra(EXTRA_FAVOURITE_SET_ID) }.forEach { it.finish() }
 			}
