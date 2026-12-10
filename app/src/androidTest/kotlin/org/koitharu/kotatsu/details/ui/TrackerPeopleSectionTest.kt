@@ -264,8 +264,40 @@ class TrackerPeopleSectionTest {
     @Test fun allMaterialsRenderTheIllustrativePreviewInLightAndDarkWithoutActions() =
         MangaDetailsRenderFixture.capturePreviews(compose, context)
 
-    @Test fun allMaterialsRenderThroughTheSharedDetailsScreen() =
-        MangaDetailsRenderFixture.captureDetails(compose, context)
+    // Split per style: one test rendering all 22 variants (44 full-screen captures)
+    // repeatedly killed the CI emulator; each test now covers light + dark of one style.
+    @Test fun classicMaterialRendersThroughTheSharedDetailsScreen() =
+        MangaDetailsRenderFixture.captureDetails(compose, context, MangaDetailsVisualStyle.CLASSIC)
+
+    @Test fun signatureMaterialRendersThroughTheSharedDetailsScreen() =
+        MangaDetailsRenderFixture.captureDetails(compose, context, MangaDetailsVisualStyle.SIGNATURE)
+
+    @Test fun auroraMaterialRendersThroughTheSharedDetailsScreen() =
+        MangaDetailsRenderFixture.captureDetails(compose, context, MangaDetailsVisualStyle.AURORA)
+
+    @Test fun titaniumMaterialRendersThroughTheSharedDetailsScreen() =
+        MangaDetailsRenderFixture.captureDetails(compose, context, MangaDetailsVisualStyle.TITANIUM)
+
+    @Test fun obsidianMaterialRendersThroughTheSharedDetailsScreen() =
+        MangaDetailsRenderFixture.captureDetails(compose, context, MangaDetailsVisualStyle.OBSIDIAN)
+
+    @Test fun cinematicMaterialRendersThroughTheSharedDetailsScreen() =
+        MangaDetailsRenderFixture.captureDetails(compose, context, MangaDetailsVisualStyle.CINEMATIC)
+
+    @Test fun mangaInkMaterialRendersThroughTheSharedDetailsScreen() =
+        MangaDetailsRenderFixture.captureDetails(compose, context, MangaDetailsVisualStyle.MANGA_INK)
+
+    @Test fun nexusMaterialRendersThroughTheSharedDetailsScreen() =
+        MangaDetailsRenderFixture.captureDetails(compose, context, MangaDetailsVisualStyle.NEXUS)
+
+    @Test fun royalMaterialRendersThroughTheSharedDetailsScreen() =
+        MangaDetailsRenderFixture.captureDetails(compose, context, MangaDetailsVisualStyle.ROYAL)
+
+    @Test fun atelierMaterialRendersThroughTheSharedDetailsScreen() =
+        MangaDetailsRenderFixture.captureDetails(compose, context, MangaDetailsVisualStyle.ATELIER)
+
+    @Test fun bloomMaterialRendersThroughTheSharedDetailsScreen() =
+        MangaDetailsRenderFixture.captureDetails(compose, context, MangaDetailsVisualStyle.BLOOM)
 
     @Test fun compactHeroEyeShowsSourceAndCompressesStatus() =
         verifySourceStatusInteraction(centered = false, compactExpanded = false, width = 220)

@@ -126,7 +126,10 @@ internal object MangaDetailsRenderFixture {
         }
     }
 
-    fun captureDetails(compose: ComposeContentTestRule, context: Context) {
+    // One style per test (light + dark): rendering all 22 variants with 44 full-screen
+    // captures in a single test repeatedly killed the CI emulator mid-run.
+    fun captureDetails(compose: ComposeContentTestRule, context: Context, style: MangaDetailsVisualStyle) {
+        val selectedVariants = variants.filter { it.style == style }
         val file = createArtwork(context)
         val art = Uri.fromFile(file).toString()
         val decoded = AtomicBoolean(false)
@@ -148,7 +151,7 @@ internal object MangaDetailsRenderFixture {
         )
         val group = ChapterRange("fixture-group", 1L, chapters.size.toFloat(), chapters, expanded = true)
         val actions = DetailsTrackerForegroundContrastFixture.noopActions()
-        val variant = mutableStateOf(variants.first())
+        val variant = mutableStateOf(selectedVariants.first())
         try {
             compose.setContent {
                 val selected = variant.value
@@ -178,7 +181,7 @@ internal object MangaDetailsRenderFixture {
                 }
             }
             compose.waitUntil(10_000) { decoded.get() }
-            for (frame in variants) {
+            for (frame in selectedVariants) {
                 compose.runOnIdle { variant.value = frame }
                 val list = compose.onAllNodes(hasScrollAction()).onFirst()
                 list.performScrollToIndex(0)
