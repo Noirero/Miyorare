@@ -7,4 +7,6 @@
     <string name="downloads_remove_kept_shared">Kept in the list, files kept — also used by the other library space: %1$d</string>
     <string name="downloads_remove_kept_outside">Kept in the list, files kept — outside this download's destination folder: %1$d</string>
     <string name="downloads_remove_kept_unrecorded">Kept in the list, files kept — not recorded as belonging to this download: %1$d</string>
+    <string name="downloads_file_missing_or_moved">Folder moved or missing</string>
+    <string name="downloads_file_missing_or_moved_detail">The recorded download folder was not found. It may have been moved or deleted.</string>
 </resources>

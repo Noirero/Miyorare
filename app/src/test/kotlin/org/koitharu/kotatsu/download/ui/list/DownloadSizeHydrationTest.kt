@@ -22,7 +22,7 @@ class DownloadSizeHydrationTest {
 		val file = folder.newFile().apply { writeText("old") }
 		val id = UUID.randomUUID()
 		var lookups = 0
-		val hydration = DownloadSizeHydration<File>(backgroundScope) { _, candidate ->
+		val hydration = DownloadSizeHydration<File, Long>(backgroundScope) { _, candidate ->
 			lookups++
 			candidate.length()
 		}
@@ -49,7 +49,7 @@ class DownloadSizeHydrationTest {
 		val releaseOld = CompletableDeferred<Unit>()
 		val releaseFresh = CompletableDeferred<Unit>()
 		var calls = 0
-		val hydration = DownloadSizeHydration<String>(backgroundScope) { _, _ ->
+		val hydration = DownloadSizeHydration<String, Long>(backgroundScope) { _, _ ->
 			if (++calls == 1) {
 				started.complete(Unit)
 				releaseOld.await()

@@ -23,6 +23,9 @@ enum class DownloadUiAction { PAUSING, RESUMING, CANCELLING }
 /** Why a queued (ENQUEUED/BLOCKED) download is still waiting, as far as the work data proves. */
 enum class DownloadQueueReason { NONE, WAITING_FOR_SLOT, WAITING_FOR_WIFI, UNKNOWN }
 
+/** Whether the recorded download container is still where the index says it is. */
+enum class DownloadFilePresence { UNKNOWN, PRESENT, MISSING_OR_MOVED }
+
 data class DownloadItemModel(
 	val id: UUID,
 	val workState: WorkInfo.State,
@@ -51,6 +54,7 @@ data class DownloadItemModel(
 	val groupCanRetry: Boolean? = null,
 	val queueReason: DownloadQueueReason = DownloadQueueReason.NONE,
 	val allowMeteredNetwork: Boolean = true,
+	val filePresence: DownloadFilePresence = DownloadFilePresence.UNKNOWN,
 ) : ListModel, Comparable<DownloadItemModel> {
 	val selectionId: Long get() = manga?.id ?: id.mostSignificantBits
 	val percent: Float get() = if (max > 0) progress / max.toFloat() else 0f

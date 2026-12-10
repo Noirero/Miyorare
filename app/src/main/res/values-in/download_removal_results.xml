@@ -7,4 +7,6 @@
     <string name="downloads_remove_kept_shared">Tetap di daftar, berkas ditahan — juga dipakai ruang pustaka lain: %1$d</string>
     <string name="downloads_remove_kept_outside">Tetap di daftar, berkas ditahan — berada di luar folder tujuan unduhan ini: %1$d</string>
     <string name="downloads_remove_kept_unrecorded">Tetap di daftar, berkas ditahan — tidak tercatat sebagai milik unduhan ini: %1$d</string>
+    <string name="downloads_file_missing_or_moved">Folder berpindah atau hilang</string>
+    <string name="downloads_file_missing_or_moved_detail">Folder unduhan tercatat tidak ditemukan. Folder mungkin dipindahkan atau dihapus.</string>
 </resources>
