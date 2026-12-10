@@ -92,6 +92,16 @@ class FavouriteCategoriesActivity :
 
 		viewModel.content.observe(this, ::onCategoriesChanged)
 		viewModel.onError.observeEvent(this, SnackbarErrorObserver(viewBinding.recyclerView, null))
+		viewModel.onFeedback.observeEvent(this) { feedback ->
+			val text = if (feedback.isQuantity) {
+				resources.getQuantityString(feedback.textRes, feedback.count, feedback.count)
+			} else {
+				getString(feedback.textRes)
+			}
+			com.google.android.material.snackbar.Snackbar.make(
+				viewBinding.recyclerView, text, com.google.android.material.snackbar.Snackbar.LENGTH_SHORT,
+			).show()
+		}
 	}
 
 	override fun onApplyWindowInsets(

@@ -22,6 +22,8 @@ import org.koitharu.kotatsu.core.model.isNovelContentSource
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.prefs.observeAsFlow
 import org.koitharu.kotatsu.core.ui.BaseViewModel
+import org.koitharu.kotatsu.core.util.ext.MutableEventFlow
+import org.koitharu.kotatsu.core.util.ext.call
 import org.koitharu.kotatsu.core.util.ext.requireValue
 import org.koitharu.kotatsu.favourites.data.EXTRA_FAVOURITE_CONTENT_TYPE
 import org.koitharu.kotatsu.favourites.data.EXTRA_FAVOURITE_SET_ID
@@ -91,10 +93,15 @@ class FavouritesCategoriesViewModel @Inject constructor(
 		savedStateHandle[EXTRA_FAVOURITE_SET_ID] = set.setId
 		setSelection.select(set, favouriteSpace, selectedType.value)
 	}
+	val onFeedback = MutableEventFlow<CategoryActionFeedback>()
+
 	fun moveCategories(ids: Set<Long>, setId: Long) {
 		val visible = visibleIds(ids)
 		val sourceId = activeSet.value?.setId ?: return
-		launchJob(Dispatchers.IO) { repository.moveCategoriesToSet(visible, setId, favouriteSpace, sourceId) }
+		launchJob(Dispatchers.IO) {
+			val moved = repository.moveCategoriesToSet(visible, setId, favouriteSpace, sourceId)
+			onFeedback.call(CategoryActionFeedback(R.plurals.category_action_moved, moved, isQuantity = true))
+		}
 	}
 	private fun visibleIds(ids: Collection<Long>): Set<Long> = content.value.filterIsInstance<CategoryListModel>()
 		.map { it.category.id }.filterTo(HashSet()) { it in ids }
@@ -160,6 +167,9 @@ class FavouritesCategoriesViewModel @Inject constructor(
 		launchJob(Dispatchers.Default) {
 			val removed = repository.removeCategoriesInSet(visible, setId, favouriteSpace)
 			contentTypeStore.removeCategories(removed)
+			if (removed.isNotEmpty()) {
+				onFeedback.call(CategoryActionFeedback(R.plurals.category_action_removed, removed.size, isQuantity = true))
+			}
 		}
 	}
 
@@ -186,7 +196,10 @@ class FavouritesCategoriesViewModel @Inject constructor(
 			val ids = snapshot.mapNotNullTo(ArrayList(snapshot.size)) {
 				(it as? CategoryListModel)?.category?.id
 			}
-			if (ids.isNotEmpty()) repository.reorderCategories(ids, setId, favouriteSpace)
+			if (ids.isNotEmpty()) {
+				repository.reorderCategories(ids, setId, favouriteSpace)
+				onFeedback.call(CategoryActionFeedback(R.string.category_action_order_saved, 0, isQuantity = false))
+			}
 		}
 	}
 
@@ -195,6 +208,10 @@ class FavouritesCategoriesViewModel @Inject constructor(
 		val setId = activeSet.value?.setId ?: return
 		launchJob(Dispatchers.Default) {
 			repository.setCategoriesVisibleInSet(visible, isVisible, setId, favouriteSpace)
+			if (visible.isNotEmpty()) {
+				val message = if (isVisible) R.plurals.category_action_shown else R.plurals.category_action_hidden
+				onFeedback.call(CategoryActionFeedback(message, visible.size, isQuantity = true))
+			}
 		}
 	}
 
@@ -290,3 +307,5 @@ class FavouritesCategoriesViewModel @Inject constructor(
 		val hiddenVirtualCategoryIds: Set<Long>,
 	)
 }
+
+class CategoryActionFeedback(val textRes: Int, val count: Int, val isQuantity: Boolean)

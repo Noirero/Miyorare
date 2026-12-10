@@ -40,6 +40,12 @@ class CategoriesSelectionCallback(
 		}
 		menu.findItem(R.id.action_show)?.isVisible = canShow
 		menu.findItem(R.id.action_hide)?.isVisible = canHide
+		// Until the working Set is loaded the actions would silently no-op; disable them instead.
+		val isSetLoaded = viewModel.activeSet.value != null
+		menu.findItem(R.id.action_show)?.isEnabled = isSetLoaded
+		menu.findItem(R.id.action_hide)?.isEnabled = isSetLoaded
+		menu.findItem(R.id.action_move_set)?.isEnabled = isSetLoaded
+		menu.findItem(R.id.action_remove)?.isEnabled = isSetLoaded
 		mode?.title = controller.count.toString()
 		return true
 	}

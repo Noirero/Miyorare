@@ -36,4 +36,21 @@
 		<item quantity="one">%d kategori</item>
 		<item quantity="other">%d kategori</item>
 	</plurals>
+	<plurals name="category_action_moved">
+		<item quantity="one">%d kategori dipindahkan</item>
+		<item quantity="other">%d kategori dipindahkan</item>
+	</plurals>
+	<plurals name="category_action_removed">
+		<item quantity="one">%d kategori dihapus</item>
+		<item quantity="other">%d kategori dihapus</item>
+	</plurals>
+	<plurals name="category_action_shown">
+		<item quantity="one">%d kategori ditampilkan</item>
+		<item quantity="other">%d kategori ditampilkan</item>
+	</plurals>
+	<plurals name="category_action_hidden">
+		<item quantity="one">%d kategori disembunyikan</item>
+		<item quantity="other">%d kategori disembunyikan</item>
+	</plurals>
+	<string name="category_action_order_saved">Urutan kategori disimpan</string>
 </resources>

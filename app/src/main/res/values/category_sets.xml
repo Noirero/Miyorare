@@ -36,4 +36,21 @@
 		<item quantity="one">%d category</item>
 		<item quantity="other">%d categories</item>
 	</plurals>
+	<plurals name="category_action_moved">
+		<item quantity="one">%d category moved</item>
+		<item quantity="other">%d categories moved</item>
+	</plurals>
+	<plurals name="category_action_removed">
+		<item quantity="one">%d category removed</item>
+		<item quantity="other">%d categories removed</item>
+	</plurals>
+	<plurals name="category_action_shown">
+		<item quantity="one">%d category shown</item>
+		<item quantity="other">%d categories shown</item>
+	</plurals>
+	<plurals name="category_action_hidden">
+		<item quantity="one">%d category hidden</item>
+		<item quantity="other">%d categories hidden</item>
+	</plurals>
+	<string name="category_action_order_saved">Category order saved</string>
 </resources>
