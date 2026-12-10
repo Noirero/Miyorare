@@ -129,7 +129,7 @@ class CategorySetsDialog : BottomSheetDialogFragment() {
 		LaunchedEffect(rows, dragging, pending) { if (!dragging && !pending) reorder.order = rows }
 		LaunchedEffect(rows, revealCreated) {
 			if (revealCreated) {
-				val index = rows.indexOfFirst { it.isActive && it.set.title == name.trim() }
+				val index = rows.indexOfFirst { it.set.title == name.trim() }
 				if (index >= 0) { list.animateScrollToItem(index); revealCreated = false }
 			}
 		}

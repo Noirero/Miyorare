@@ -50,7 +50,8 @@ class CategorySetsViewModel @Inject constructor(
 	}
 
 	fun save(id: Long?, title: String, onSaved: () -> Unit) = mutate(onSaved) {
-		if (id == null) selection.select(repository.createSet(title, space), space, contentType)
+		// Creating a Set must not activate it; the active marker stays where it was.
+		if (id == null) repository.createSet(title, space)
 		else repository.renameSet(id, title, space)
 	}
 
