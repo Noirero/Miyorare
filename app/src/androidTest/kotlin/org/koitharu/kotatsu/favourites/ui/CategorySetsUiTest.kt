@@ -405,6 +405,11 @@ class CategorySetsUiTest {
 			// Creating a Set must not activate it: the previously active Set stays selected.
 			awaitSelected("set-row:${first.setId}")
 			compose.onNodeWithTag("set-row:${first.setId}").assertIsSelected()
+			// The explicit "Set as active" menu item is the way to activate it.
+			compose.onNodeWithTag("set-overflow:${third.setId}").performScrollTo().performClick()
+			compose.onNodeWithTag("set-activate:${third.setId}").performClick()
+			awaitSelected("set-row:${third.setId}")
+			compose.onNodeWithTag("set-row:${third.setId}").assertIsSelected()
 			compose.onNodeWithTag("set-overflow:${third.setId}").performScrollTo().performClick()
 			compose.onNodeWithTag("set-rename:${third.setId}").performClick()
 			compose.onNodeWithText(context.getString(R.string.category_set_name)).performTextReplacement("Archive")
@@ -412,8 +417,8 @@ class CategorySetsUiTest {
 			compose.onNodeWithText(context.getString(R.string.save)).performClick()
 			await { runBlocking { repository.getSets(normal).any { it.syncKey == third.syncKey && it.title == "Archive" } } }
 			compose.onNodeWithText(context.getString(R.string.category_set_no_categories)).assertIsDisplayed()
-			awaitSelected("set-row:${first.setId}")
-			compose.onNodeWithTag("set-row:${first.setId}").assertIsSelected()
+			awaitSelected("set-row:${third.setId}")
+			compose.onNodeWithTag("set-row:${third.setId}").assertIsSelected()
 			val beforeDrag = memberships()
 			val destination = compose.onNodeWithTag("set-row:${second.setId}").fetchSemanticsNode().boundsInRoot.center.y
 			val handle = compose.onNodeWithTag("set-drag:${third.setId}").fetchSemanticsNode().boundsInRoot.center.y
@@ -429,8 +434,8 @@ class CategorySetsUiTest {
 			} finally { compose.mainClock.autoAdvance = true }
 			await { runBlocking { repository.getSets(normal)[1].syncKey == third.syncKey } }
 			assertEquals(beforeDrag, memberships())
-			awaitSelected("set-row:${first.setId}")
-			compose.onNodeWithTag("set-row:${first.setId}").assertIsSelected()
+			awaitSelected("set-row:${third.setId}")
+			compose.onNodeWithTag("set-row:${third.setId}").assertIsSelected()
 			val upActions = compose.onNodeWithTag("set-row:${third.setId}").fetchSemanticsNode().config[SemanticsActions.CustomActions]
 			compose.runOnIdle { assertTrue(upActions.single { it.label == context.getString(R.string.category_set_up) }.action()) }
 			await { runBlocking { repository.getSets(normal).first().setId == third.setId } }

@@ -334,6 +334,9 @@ class CategorySetsDialog : BottomSheetDialogFragment() {
 										)
 									}
 									DropdownMenu(expanded = overflow && enabled, onDismissRequest = { overflow = false }) {
+										if (!row.isActive) {
+											DropdownMenuItem(text = { Text(stringResource(R.string.category_set_set_active)) }, modifier = Modifier.testTag("set-activate:${set.setId}"), onClick = { overflow = false; viewModel.setActive(set) })
+										}
 										DropdownMenuItem(text = { Text(stringResource(R.string.category_set_rename_action)) }, modifier = Modifier.testTag("set-rename:${set.setId}"), onClick = { overflow = false; editId = set.setId; name = set.title; editing = true })
 										DropdownMenuItem(text = { Text(stringResource(R.string.category_set_manage_categories)) }, modifier = Modifier.testTag("set-categories:${set.setId}"), onClick = {
 											overflow = false

@@ -23,6 +23,7 @@
 	<string name="category_set_accessibility">Category set: %1$s</string>
 	<string name="category_set_manage_subtitle">Arrange, rename, or delete your collection sets.</string>
 	<string name="category_set_active">Active Set</string>
+	<string name="category_set_set_active">Set as active</string>
 	<string name="category_set_no_categories">No categories</string>
 	<string name="category_set_create_new">Create New Set</string>
 	<string name="category_set_rename_action">Rename</string>

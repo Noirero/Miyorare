@@ -55,6 +55,8 @@ class CategorySetsViewModel @Inject constructor(
 		else repository.renameSet(id, title, space)
 	}
 
+	fun setActive(set: FavouriteCategorySetEntity) = selection.select(set, space, contentType)
+
 	fun reorder(ids: List<Long>, onComplete: () -> Unit) {
 		if (!mutate(onFinished = onComplete) { repository.reorderSets(ids, space) }) onComplete()
 	}
