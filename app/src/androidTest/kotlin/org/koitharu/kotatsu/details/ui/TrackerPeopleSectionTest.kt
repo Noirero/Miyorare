@@ -266,7 +266,11 @@ class TrackerPeopleSectionTest {
 
     // Split per style: one test rendering all 22 variants (44 full-screen captures)
     // repeatedly killed the CI emulator; each test now covers light + dark of one style.
-    @Test fun classicMaterialRendersThroughTheSharedDetailsScreen() =
+    // Isolation experiment: the aaa/aab prefixes make Classic (host renderer, no
+    // refined decoration) run immediately before Atelier, which died first in CI.
+    // If Classic dies, the shared fixture/screen/capture path is implicated; if only
+    // Atelier dies, the refined Atelier decoration is. Coverage is unchanged.
+    @Test fun aaaClassicMaterialRendersThroughTheSharedDetailsScreen() =
         MangaDetailsRenderFixture.captureDetails(compose, context, MangaDetailsVisualStyle.CLASSIC)
 
     @Test fun signatureMaterialRendersThroughTheSharedDetailsScreen() =
@@ -293,7 +297,7 @@ class TrackerPeopleSectionTest {
     @Test fun royalMaterialRendersThroughTheSharedDetailsScreen() =
         MangaDetailsRenderFixture.captureDetails(compose, context, MangaDetailsVisualStyle.ROYAL)
 
-    @Test fun atelierMaterialRendersThroughTheSharedDetailsScreen() =
+    @Test fun aabAtelierMaterialRendersThroughTheSharedDetailsScreen() =
         MangaDetailsRenderFixture.captureDetails(compose, context, MangaDetailsVisualStyle.ATELIER)
 
     @Test fun bloomMaterialRendersThroughTheSharedDetailsScreen() =
