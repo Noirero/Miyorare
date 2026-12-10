@@ -14,6 +14,7 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -71,6 +72,10 @@ import org.koitharu.kotatsu.databinding.ActivityDetailsExpressiveBinding
 import org.koitharu.kotatsu.details.service.MangaPrefetchService
 import org.koitharu.kotatsu.details.domain.FavouriteReleasePredictionsUseCase
 import org.koitharu.kotatsu.core.model.isLocal
+import org.koitharu.kotatsu.core.model.isNovelContent
+import org.koitharu.kotatsu.core.prefs.MangaDetailsVisualStyle
+import org.koitharu.kotatsu.core.prefs.forContent
+import org.koitharu.kotatsu.local.data.isEpub
 import org.koitharu.kotatsu.details.ui.prediction.ChapterReleasePredictionRoute
 import org.koitharu.kotatsu.details.ui.model.ChapterListItem
 import org.koitharu.kotatsu.details.ui.pager.ChapterOptionsSheet
@@ -494,50 +499,62 @@ class DetailsExpressiveActivity :
 				val isBackdropEnabled by rememberBooleanPref(AppSettings.KEY_DETAILS_BACKDROP, true)
 				val backdropBlurAmount by rememberDetailsBackdropBlurPref(AppSettings.KEY_DETAILS_BACKDROP_BLUR_AMOUNT, 2)
 
-				DetailsExpressiveScreen(
-					details = details,
-					isExhentaiDownloaded = exhentaiDownloaded,
-					exhentaiPresentChapterId = exhentaiPresentChapter?.takeIf { it.first == details?.id }?.second,
-					note = mangaNote.value,
-					tags = tags,
-					historyInfo = history,
-					chapters = chapters,
-					chapterRanges = chapterPresentation.ranges,
-					chapterReleasePrediction = chapterReleaseOrigin?.prediction,
-					chapterNotesQuery = chapterNotesQuery,
-					isChapterFilterActive = chapterFilterActive,
-					isLoading = loading,
-					favouriteCount = favs.size,
-					favouriteLabel = favLabel,
-					scrobblings = scrob,
-					trackerPeople = if (privateContent == PrivateContentState.NORMAL && !history.isIncognitoMode) trackerPeople else DetailsPeopleUiState(),
-					trackerRecommendations = if (privateContent == PrivateContentState.NORMAL && !history.isIncognitoMode) trackerRecommendations else DetailsPeopleUiState(),
-					mangaUpdatesProgressFailed = privateContent == PrivateContentState.NORMAL && !history.isIncognitoMode && mangaUpdatesProgressFailed,
-					genreRecommendations = genreRecommendations,
-					chaptersEmptyReason = chaptersEmptyReason,
-					expandedRelated = expandedRelated,
-					relatedDiscoveryEnabled = viewModel.isRelatedDiscoveryEnabled,
-					localSize = localSize,
-					indexedLocalBook = indexedBook,
-					sourceTitle = srcTitle,
-					imageLoader = coil,
-					coverUrl = coverUrl,
-					backdropUrl = backdropUrl,
-					isBackdropEnabled = isBackdropEnabled,
-					backdropBlurAmount = backdropBlurAmount,
-					visualEffectLevel = visualEffectLevel,
-					style = settings.detailsUiMode,
-					topInset = with(density) { topInset.intValue.toDp() },
-					bottomContentPadding = with(density) { bottomInset.intValue.toDp() },
-					onScroll = ::onContentScroll,
-					coverForChapter = { chapter ->
-						smartLocalLibrary.chapterGalleryThumbnail(chapter)
-					},
-					galleryMemoryKey = { chapter ->
-						smartLocalLibrary.chapterGalleryMemoryKey(chapter)
-					},
-					actions = actions,
+				val styleChanges = remember(settings) { settings.observeMangaDetailsVisualStyle() }
+				val appliedMaterial by styleChanges.collectAsState(MangaDetailsVisualStyle.CLASSIC)
+				val inScopeManga = remember(details) {
+					details?.toManga()?.let { !it.isNovelContent && !it.isEpub } == true
+				}
+				val visualStyle = appliedMaterial.forContent(
+					isNormal = privateContent == PrivateContentState.NORMAL &&
+						viewModel.favouriteSpace == FavouriteSpace.NORMAL,
+					isManga = inScopeManga,
 				)
+				MangaDetailsMaterialTheme(visualStyle) {
+					DetailsExpressiveScreen(
+						details = details,
+						isExhentaiDownloaded = exhentaiDownloaded,
+						exhentaiPresentChapterId = exhentaiPresentChapter?.takeIf { it.first == details?.id }?.second,
+						note = mangaNote.value,
+						tags = tags,
+						historyInfo = history,
+						chapters = chapters,
+						chapterRanges = chapterPresentation.ranges,
+						chapterReleasePrediction = chapterReleaseOrigin?.prediction,
+						chapterNotesQuery = chapterNotesQuery,
+						isChapterFilterActive = chapterFilterActive,
+						isLoading = loading,
+						favouriteCount = favs.size,
+						favouriteLabel = favLabel,
+						scrobblings = scrob,
+						trackerPeople = if (privateContent == PrivateContentState.NORMAL && !history.isIncognitoMode) trackerPeople else DetailsPeopleUiState(),
+						trackerRecommendations = if (privateContent == PrivateContentState.NORMAL && !history.isIncognitoMode) trackerRecommendations else DetailsPeopleUiState(),
+						mangaUpdatesProgressFailed = privateContent == PrivateContentState.NORMAL && !history.isIncognitoMode && mangaUpdatesProgressFailed,
+						genreRecommendations = genreRecommendations,
+						chaptersEmptyReason = chaptersEmptyReason,
+						expandedRelated = expandedRelated,
+						relatedDiscoveryEnabled = viewModel.isRelatedDiscoveryEnabled,
+						localSize = localSize,
+						indexedLocalBook = indexedBook,
+						sourceTitle = srcTitle,
+						imageLoader = coil,
+						coverUrl = coverUrl,
+						backdropUrl = backdropUrl,
+						isBackdropEnabled = isBackdropEnabled,
+						backdropBlurAmount = backdropBlurAmount,
+						visualEffectLevel = visualEffectLevel,
+						style = settings.detailsUiMode,
+						topInset = with(density) { topInset.intValue.toDp() },
+						bottomContentPadding = with(density) { bottomInset.intValue.toDp() },
+						onScroll = ::onContentScroll,
+						coverForChapter = { chapter ->
+							smartLocalLibrary.chapterGalleryThumbnail(chapter)
+						},
+						galleryMemoryKey = { chapter ->
+							smartLocalLibrary.chapterGalleryMemoryKey(chapter)
+						},
+						actions = actions,
+					)
+				}
 
 				val predictionSpace = if (privateContent == PrivateContentState.PRIVATE) FavouriteSpace.PRIVATE else viewModel.favouriteSpace
 				if (predictionCalendarVisible.value && privateContent != PrivateContentState.UNKNOWN) {

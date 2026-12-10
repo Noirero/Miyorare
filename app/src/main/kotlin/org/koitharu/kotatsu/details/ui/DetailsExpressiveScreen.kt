@@ -243,7 +243,8 @@ fun DetailsExpressiveScreen(
 		CompositionLocalProvider(LocalContentColor provides scheme.onSurface) {
 		val palette = LocalMiyorareVisualPalette.current
 		val lightMode = scheme.background.luminance() >= 0.5f
-		val accentColor = if (palette.isModern && palette.adaptiveCustomBackground) {
+		val material = LocalMangaDetailsMaterial.current
+		val accentColor = material?.accent ?: if (palette.isModern && palette.adaptiveCustomBackground) {
 			// Custom wallpaper colors should be unmistakable on Details without sacrificing contrast.
 			if (lightMode) {
 				when (palette.effectLevel) {
@@ -321,7 +322,13 @@ fun DetailsExpressiveScreen(
 			modifier = Modifier
 				.fillMaxSize()
 				.then(gallerySwipe)
-				.background(if (palette.isModern) Color.Transparent else screenSurface),
+				.background(
+					when {
+						material != null -> material.background.copy(alpha = if (palette.adaptiveCustomBackground) 0.82f else 1f)
+						palette.isModern -> Color.Transparent
+						else -> screenSurface
+					},
+				),
 		) {
 			if (isBackdropEnabled && backdropUrl != null) {
 				ExpressiveBackdrop(
@@ -331,6 +338,10 @@ fun DetailsExpressiveScreen(
 					surface = screenSurface,
 					blurAmount = backdropBlurAmount,
 				)
+			}
+
+			if (material != null) {
+				Box(Modifier.matchParentSize().detailsMaterialDecoration(material, hero = true))
 			}
 
 			if (galleryAvailable && gallerySelected) {

@@ -1653,4 +1653,32 @@
     <string name="chapters_not_loaded_yet">Chapters are not loaded yet. Pull to refresh, then try again.</string>
     <string name="chapters_empty_filtered">No chapters match the current filter or search</string>
     <string name="details_recommendations_failed">Recommendations could not be loaded</string>
+
+    <string name="manga_details_styles">Manga Details Style</string>
+    <string name="manga_details_styles_browse">Browse 11 styles</string>
+    <string name="manga_details_styles_instruction">Choose a style to preview. Apply it when you’re ready.</string>
+    <string name="manga_details_style_applied">Applied</string>
+    <string name="manga_details_style_dark">Dark</string>
+    <string name="manga_details_style_light">Light</string>
+    <string name="manga_details_style_use">Use this style</string>
+    <string name="manga_details_style_saving">Saving…</string>
+    <string name="manga_details_style_save_error">The style could not be saved. Your previous style is still applied.</string>
+    <string name="manga_details_style_sample_description">Illustrative Manga Details preview with sample content.</string>
+    <string name="manga_details_style_sample_title">The Paper Observatory</string>
+    <string name="manga_details_style_sample_status">Ongoing</string>
+    <string name="manga_details_style_sample_story">A young mapmaker follows the stars to a forgotten observatory.</string>
+    <string name="manga_details_style_sample_genres">Adventure · Fantasy</string>
+    <string name="manga_details_style_sample_chapter">Chapter %1$s</string>
+    <string name="manga_details_style_classic">Classic</string>
+    <string name="manga_details_style_signature">Signature — Ambient Glass</string>
+    <string name="manga_details_style_aurora">Aurora — Prism Glass</string>
+    <string name="manga_details_style_titanium">Titanium — Metallic Depth</string>
+    <string name="manga_details_style_obsidian">Obsidian — Sculpted Surface</string>
+    <string name="manga_details_style_cinematic">Cinematic — Immersive Artwork</string>
+    <string name="manga_details_style_manga_ink">Manga Ink — Japanese Editorial</string>
+    <string name="manga_details_style_nexus">Nexus — Cyber Interface</string>
+    <string name="manga_details_style_royal">Royal — Luxury Edition</string>
+    <string name="manga_details_style_atelier">Atelier — Collector’s Edition</string>
+    <string name="manga_details_style_bloom">Bloom — Organic Expressive</string>
+    <string name="manga_details_style_sample_favourite">Favourite</string>
 </resources>

@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.performSemanticsAction
@@ -12,6 +13,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import org.koitharu.kotatsu.core.model.MangaSource
+import org.koitharu.kotatsu.core.prefs.MangaDetailsVisualStyle
 import org.koitharu.kotatsu.core.prefs.MiyorareAppearance
 import org.koitharu.kotatsu.core.prefs.MiyorareThemePreset
 import org.koitharu.kotatsu.core.ui.LocalMiyorareVisualPalette
@@ -63,6 +65,7 @@ import org.koitharu.kotatsu.details.ui.model.ChapterListItem
 import org.koitharu.kotatsu.details.ui.model.HistoryInfo
 import org.koitharu.kotatsu.details.ui.pager.filterChapterSearch
 import org.koitharu.kotatsu.scrobbling.common.domain.model.*
+import org.koitharu.kotatsu.settings.appearance.MangaDetailsVisualSample
 import java.io.IOException
 
 /** Real Compose semantics with a portrait loader that can never reach the network. */
@@ -186,6 +189,37 @@ class TrackerPeopleSectionTest {
     }
 
 
+    @Test fun allMaterialsRenderTheIllustrativePreviewInLightAndDarkWithoutActions() {
+        val dark = mutableStateOf(false)
+        val style = mutableStateOf(MangaDetailsVisualStyle.CLASSIC)
+        compose.setContent {
+            val colors = miyorareThemeColors(
+                preset = MiyorareThemePreset.MIYORARE,
+                customAccent = MiyorareAppearance.DEFAULT_CUSTOM_ACCENT,
+                darkTheme = dark.value,
+                amoled = false,
+                effectLevel = VisualEffectLevel.BALANCED,
+            )
+            MaterialTheme(colorScheme = colors.colorScheme) {
+                CompositionLocalProvider(LocalMiyorareVisualPalette provides colors.visualPalette) {
+                    MangaDetailsMaterialTheme(style.value) {
+                        MangaDetailsVisualSample(centered = false)
+                    }
+                }
+            }
+        }
+        for (mode in listOf(false, true)) for (material in MangaDetailsVisualStyle.entries) {
+            compose.runOnIdle {
+                dark.value = mode
+                style.value = material
+            }
+            compose.onNodeWithText(context.getString(R.string.manga_details_style_sample_title)).assertExists()
+            compose.onNodeWithText(context.getString(R.string.read)).assertHasNoClickAction()
+            compose.onNodeWithText(context.getString(R.string.manga_details_style_sample_favourite)).assertHasNoClickAction()
+            compose.onNodeWithText(context.getString(R.string.manga_details_style_sample_chapter, 1)).assertHasNoClickAction()
+        }
+    }
+
     @Test fun compactHeroEyeShowsSourceAndCompressesStatus() =
         verifySourceStatusInteraction(centered = false, compactExpanded = false, width = 220)
 
@@ -195,7 +229,20 @@ class TrackerPeopleSectionTest {
     @Test fun expandedCompactHeroEyeShowsSourceAndCompressesStatus() =
         verifySourceStatusInteraction(centered = false, compactExpanded = true, width = 220)
 
-    private fun verifySourceStatusInteraction(centered: Boolean, compactExpanded: Boolean, width: Int) {
+    @Test fun darkMaterialsPreserveHeroSourceMaskingAndReveal() =
+        verifySourceStatusInteraction(
+            centered = false, compactExpanded = false, width = 220,
+            initialMaterial = MangaDetailsVisualStyle.MANGA_INK,
+            nextMaterial = MangaDetailsVisualStyle.ATELIER,
+        )
+
+    private fun verifySourceStatusInteraction(
+        centered: Boolean,
+        compactExpanded: Boolean,
+        width: Int,
+        initialMaterial: MangaDetailsVisualStyle = MangaDetailsVisualStyle.CLASSIC,
+        nextMaterial: MangaDetailsVisualStyle? = null,
+    ) {
         val sourceName = "Komik manga indonesia"
         val renderedStatus = "Masih lanjut"
         val manga = SampleData.mangaDetails.copy(
@@ -211,22 +258,25 @@ class TrackerPeopleSectionTest {
             effectLevel = VisualEffectLevel.LIGHT,
         )
         val mangaState = mutableStateOf(manga)
+        val material = mutableStateOf(initialMaterial)
         var sourceNavigations = 0
         compose.setContent {
             MaterialTheme(colorScheme = colors.colorScheme) {
                 CompositionLocalProvider(LocalMiyorareVisualPalette provides colors.visualPalette) {
-                    Box(androidx.compose.ui.Modifier.width(width.dp)) {
-                        HeroSourceStatusRow(
-                            manga = mangaState.value,
-                            sourceTitle = sourceName,
-                            imageLoader = loader,
-                            status = renderedStatus,
-                            showActiveRelease = true,
-                            accent = colors.colorScheme.primary,
-                            centered = centered,
-                            compactExpanded = compactExpanded,
-                            onSourceClick = { sourceNavigations++ },
-                        )
+                    MangaDetailsMaterialTheme(material.value) {
+                        Box(androidx.compose.ui.Modifier.width(width.dp)) {
+                            HeroSourceStatusRow(
+                                manga = mangaState.value,
+                                sourceTitle = sourceName,
+                                imageLoader = loader,
+                                status = renderedStatus,
+                                showActiveRelease = true,
+                                accent = colors.colorScheme.primary,
+                                centered = centered,
+                                compactExpanded = compactExpanded,
+                                onSourceClick = { sourceNavigations++ },
+                            )
+                        }
                     }
                 }
             }
@@ -256,6 +306,10 @@ class TrackerPeopleSectionTest {
         }
 
         assertHiddenWithNormalStatus()
+        if (nextMaterial != null) {
+            compose.runOnIdle { material.value = nextMaterial }
+            assertHiddenWithNormalStatus()
+        }
         val normalSourceWidth = sourceContent.fetchSemanticsNode().boundsInRoot.width
         val normalStatusWidth = statusCard.fetchSemanticsNode().boundsInRoot.width
 

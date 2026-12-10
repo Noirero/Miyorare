@@ -1,0 +1,62 @@
+package org.koitharu.kotatsu.details.ui
+
+import androidx.compose.ui.graphics.Color
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.koitharu.kotatsu.core.prefs.MangaDetailsVisualStyle
+import org.koitharu.kotatsu.core.prefs.VisualEffectLevel
+import org.koitharu.kotatsu.core.prefs.forContent
+
+class MangaDetailsMaterialTest {
+	@Test
+	fun storedIdsAreStableAndFutureValuesUseClassic() {
+		val ids = listOf("classic", "signature", "aurora", "titanium", "obsidian", "cinematic",
+			"manga_ink", "nexus", "royal", "atelier", "bloom")
+		assertEquals(ids, MangaDetailsVisualStyle.entries.map { it.id })
+		for (style in MangaDetailsVisualStyle.entries) {
+			assertEquals(style, MangaDetailsVisualStyle.fromStoredValue(style.id))
+		}
+		for (unknown in listOf(null, "future-material", "COMPACT", 3)) {
+			assertEquals(MangaDetailsVisualStyle.CLASSIC, MangaDetailsVisualStyle.fromStoredValue(unknown))
+		}
+	}
+
+	@Test
+	fun privateUnknownAndNonMangaContentKeepTheExistingRenderer() {
+		val style = MangaDetailsVisualStyle.AURORA
+		assertEquals(style, style.forContent(isNormal = true, isManga = true))
+		assertEquals(MangaDetailsVisualStyle.CLASSIC, style.forContent(isNormal = false, isManga = true))
+		assertEquals(MangaDetailsVisualStyle.CLASSIC, style.forContent(isNormal = true, isManga = false))
+	}
+
+	@Test
+	fun allStylesResolveBothModesAndKeepReadableSolidColorRoles() {
+		val neutral = listOf(Color.Black, Color.White, Color(0xFF767676), Color(0xFF3542E8))
+		val effects = VisualEffectLevel.BALANCED
+		for (dark in listOf(false, true)) {
+			assertNull(resolveMangaDetailsMaterial(MangaDetailsVisualStyle.CLASSIC, dark, Color.Red, effects))
+			val surfaces = MangaDetailsVisualStyle.entries.drop(1).map { style ->
+				for (themeAccent in neutral) {
+					val p = requireNotNull(resolveMangaDetailsMaterial(style, dark, themeAccent, effects))
+					assertTrue("$style foreground", detailsContrast(p.ink, p.surface) >= 4.5f)
+					assertTrue("$style selected foreground", detailsContrast(p.ink, p.selected) >= 4.5f)
+					assertTrue("$style theme accent", detailsContrast(p.accent, p.surface) >= 4.5f)
+					assertTrue("$style Read label", detailsContrast(p.onAccent, p.accent) >= 4.5f)
+				}
+				requireNotNull(resolveMangaDetailsMaterial(style, dark, Color.Red, effects)).surface
+			}
+			assertEquals(10, surfaces.toSet().size)
+		}
+		for (style in MangaDetailsVisualStyle.entries.drop(1)) {
+			val dark = requireNotNull(resolveMangaDetailsMaterial(style, true, Color.Cyan, effects))
+			val light = requireNotNull(resolveMangaDetailsMaterial(style, false, Color.Cyan, effects))
+			val amoled = requireNotNull(resolveMangaDetailsMaterial(style, true, Color.Cyan, effects, amoled = true))
+			assertNotEquals(dark.surface, light.surface)
+			assertEquals(Color.Black, amoled.background)
+			assertEquals(dark.surface, amoled.surface)
+		}
+	}
+}

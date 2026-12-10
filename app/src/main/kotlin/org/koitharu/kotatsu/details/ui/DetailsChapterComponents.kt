@@ -360,7 +360,7 @@ private fun HeroSourceCard(
 	}
 
 	if (!palette.isModern) {
-		Surface(
+		DetailsMaterialSurface(
 			shape = shape,
 			color = MaterialTheme.colorScheme.surfaceContainerHigh,
 			border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
@@ -562,7 +562,7 @@ private fun HeroStatusCard(
 	}
 
 	if (!palette.isModern) {
-		Surface(
+		DetailsMaterialSurface(
 			shape = shape,
 			color = MaterialTheme.colorScheme.surfaceContainerHigh,
 			border = BorderStroke(0.9.dp, accent.copy(alpha = 0.34f)),
@@ -751,6 +751,7 @@ internal fun PrimaryDetailsActions(
 	onReadClick: () -> Unit,
 ) {
 	val palette = LocalMiyorareVisualPalette.current
+	val material = LocalMangaDetailsMaterial.current
 	val isChaptersLoading = isLoading && (historyInfo.totalChapters <= 0 || historyInfo.isChapterMissing)
 	val readEnabled = !isChaptersLoading && historyInfo.isValid
 	val readLabel = when {
@@ -759,14 +760,15 @@ internal fun PrimaryDetailsActions(
 		else -> stringResource(R.string.read)
 	}
 	val readContainer = if (readEnabled) accent else accent.copy(alpha = 0.38f)
-	val readContent = if (palette.isModern) {
+	val readContent = material?.onAccent ?: if (palette.isModern) {
 		palette.onButton
 	} else if (accent.luminanceIsLight()) {
 		Color.Black
 	} else {
 		Color.White
 	}
-	val controlShape = RoundedCornerShape(MiyorareVisualTokens.RADIUS_CONTROL_DP.dp)
+	val defaultShape = RoundedCornerShape(MiyorareVisualTokens.RADIUS_CONTROL_DP.dp)
+	val controlShape = material?.shape(defaultShape) ?: defaultShape
 	val readGradientAlpha = if (!readEnabled) {
 		0.52f
 	} else {
@@ -784,7 +786,9 @@ internal fun PrimaryDetailsActions(
 		horizontalArrangement = Arrangement.spacedBy(10.dp),
 		verticalAlignment = Alignment.CenterVertically,
 	) {
-		Surface(
+		DetailsMaterialSurface(
+			role = DetailsMaterialRole.CONTROL,
+			highlighted = isFavourite,
 			shape = controlShape,
 			color = if (palette.isModern) {
 				if (isFavourite) {
@@ -848,7 +852,7 @@ internal fun PrimaryDetailsActions(
 			}
 		}
 
-		val readShadow = if (palette.isModern && readEnabled) {
+		val readShadow = if (material == null && palette.isModern && readEnabled) {
 			when (palette.effectLevel) {
 				VisualEffectLevel.LIGHT -> 2.dp
 				VisualEffectLevel.BALANCED -> 7.dp
@@ -857,7 +861,9 @@ internal fun PrimaryDetailsActions(
 		} else {
 			0.dp
 		}
-		val readBrush = if (palette.isModern) {
+		val readBrush = if (material != null) {
+			Brush.horizontalGradient(listOf(readContainer, readContainer))
+		} else if (palette.isModern) {
 			when (palette.effectLevel) {
 				VisualEffectLevel.LIGHT -> Brush.horizontalGradient(
 					0f to palette.primary.copy(alpha = readGradientAlpha),
@@ -900,6 +906,7 @@ internal fun PrimaryDetailsActions(
 				)
 				.clip(controlShape)
 				.background(readBrush)
+				.detailsMaterialDecoration(material)
 				.border(
 					if (palette.isModern) 1.dp else 0.dp,
 					if (palette.isModern) {
@@ -1094,7 +1101,8 @@ internal fun InlineChapterHeader(
 		if (!expanded) return@Column
 		if (palette.isModern) {
 			Spacer(Modifier.height(2.dp))
-			Surface(
+			DetailsMaterialSurface(
+				role = DetailsMaterialRole.CONTROL,
 				shape = RoundedCornerShape(MiyorareVisualTokens.RADIUS_CONTROL_DP.dp),
 				color = when (palette.effectLevel) {
 					VisualEffectLevel.LIGHT -> MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.64f)
@@ -1371,7 +1379,9 @@ internal fun InlineChapterCard(
 		null
 	}
 
-	Surface(
+	DetailsMaterialSurface(
+		role = DetailsMaterialRole.CHAPTER,
+		highlighted = isSelected || item.isCurrent,
 		shape = RoundedCornerShape(MiyorareVisualTokens.RADIUS_CARD_DP.dp),
 		color = rowColor,
 		border = border,

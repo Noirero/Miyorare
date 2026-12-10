@@ -11,6 +11,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.core.content.res.use
 import org.koitharu.kotatsu.core.prefs.MiyorareModernPaletteSource
+import org.koitharu.kotatsu.core.prefs.ColorScheme as AppColorScheme
 import androidx.appcompat.R as appcompatR
 import com.google.android.material.R as materialR
 
@@ -28,7 +29,10 @@ fun Context.resolveMiyorareClassicDerivedColorScheme(
 ): ColorScheme? {
 	val classicScheme = paletteSource.classicScheme ?: return null
 	if (!paletteSource.isAvailable()) return null
+	return resolveClassicPaletteForMode(classicScheme, darkTheme)
+}
 
+internal fun Context.resolveClassicPaletteForMode(classicScheme: AppColorScheme, darkTheme: Boolean): ColorScheme {
 	val nightMode = if (darkTheme) Configuration.UI_MODE_NIGHT_YES else Configuration.UI_MODE_NIGHT_NO
 	val configuration = Configuration(resources.configuration).apply {
 		uiMode = (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or nightMode

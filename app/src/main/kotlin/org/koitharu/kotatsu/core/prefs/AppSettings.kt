@@ -18,9 +18,12 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import eu.kanade.tachiyomi.util.lang.Hash
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -61,6 +64,7 @@ import javax.inject.Singleton
 class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 
 	private val prefs = PreferenceManager.getDefaultSharedPreferences(context)
+	private val mangaDetailsStyleLock = Any()
 	// Serialize active download-root publication with confirmed physical removal.
 	internal val downloadDestinationMutationLock = Any()
 	private val discordCredentials = context.getSharedPreferences("miyorare_discord_credentials", Context.MODE_PRIVATE)
@@ -708,6 +712,32 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		set(value) = prefs.edit { putEnumValue(KEY_PROGRESS_INDICATORS, value) }
 
 	val exhentaiFullTitle: Boolean get() = prefs.getBoolean(KEY_EXHENTAI_FULL_TITLE, false)
+
+	/** A material choice is independent of the existing layout and global theme keys. */
+	internal fun observeMangaDetailsVisualStyle(): Flow<MangaDetailsVisualStyle> =
+		observe(KEY_MANGA_DETAILS_VISUAL_STYLE).map {
+			synchronized(mangaDetailsStyleLock) {
+				MangaDetailsVisualStyle.fromStoredValue(prefs.all[KEY_MANGA_DETAILS_VISUAL_STYLE])
+			}
+		}.distinctUntilChanged().flowOn(Dispatchers.IO)
+
+	internal suspend fun saveMangaDetailsVisualStyle(style: MangaDetailsVisualStyle): Boolean =
+		withContext(Dispatchers.IO) {
+			synchronized(mangaDetailsStyleLock) {
+				val key = KEY_MANGA_DETAILS_VISUAL_STYLE
+				val previous = prefs.all[key]
+				if (previous == style.id) return@synchronized true
+				val saved = prefs.edit().putString(key, style.id).commit()
+				if (!saved) {
+					// A failed commit still updates SharedPreferences in memory. Restore the
+					// previous raw value before preference observers can publish the selection.
+					prefs.edit {
+						if (previous == null) remove(key) else putAll(mapOf(key to previous))
+					}
+				}
+				saved
+			}
+		}
 
 	var detailsUiMode: DetailsUiMode
 		get() = prefs.getEnumValue(KEY_DETAILS_UI, COMPACT)
@@ -1412,14 +1442,20 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		.onStart { emit(null) }
 		.flowOn(Dispatchers.IO)
 
-	fun getAllValues(): Map<String, *> = prefs.all
+	fun getAllValues(): Map<String, *> = synchronized(mangaDetailsStyleLock) { prefs.all }
 
 	// NOTE: intentionally does NOT clear() existing prefs. A restore should merge the backed-up
 	// values over the current ones, not wipe everything first — clearing dropped local-only prefs
 	// (e.g. the per-install onboarding state) and sent the app back to the welcome screen.
 	fun upsertAll(m: Map<String, *>) {
 		val restored = RestoredPreferencePolicy.filterNative(m)
-		val write = { prefs.edit { putAll(restored) } }
+		val write = {
+			if (KEY_MANGA_DETAILS_VISUAL_STYLE in restored) {
+				synchronized(mangaDetailsStyleLock) { prefs.edit { putAll(restored) } }
+			} else {
+				prefs.edit { putAll(restored) }
+			}
+		}
 		if (KEY_DISABLE_NSFW in restored) SearchResultCache.mutatePolicy(write) else write()
 	}
 
@@ -1576,6 +1612,7 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		const val KEY_HISTORY_GROUPING = "history_grouping"
 		const val KEY_UPDATED_GROUPING = "updated_grouping"
 		const val KEY_PROGRESS_INDICATORS = "reading_indicator_enabled"
+		private const val KEY_MANGA_DETAILS_VISUAL_STYLE = "manga_details_visual_style"
 		const val KEY_DETAILS_UI = "details_ui"
 		const val KEY_REVERSE_CHAPTERS = "reverse_chapters"
 		const val KEY_GRID_VIEW_CHAPTERS = "grid_view_chapters"

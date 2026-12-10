@@ -209,7 +209,7 @@ private fun formatDescriptionMarkdown(text: String) = buildAnnotatedString {
 @Composable
 private fun GenreGlassSection(content: @Composable ColumnScope.() -> Unit) {
 	val palette = LocalMiyorareVisualPalette.current
-	if (!palette.isModern) {
+	if (!palette.isModern || LocalMangaDetailsMaterial.current != null) {
 		SectionCard(content = content)
 		return
 	}
