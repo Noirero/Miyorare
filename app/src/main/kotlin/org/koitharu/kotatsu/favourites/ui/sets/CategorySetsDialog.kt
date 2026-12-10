@@ -290,8 +290,13 @@ class CategorySetsDialog : BottomSheetDialogFragment() {
 										color = MaterialTheme.colorScheme.onSurface,
 									)
 									Text(
-										if (row.categoryCount == 0) stringResource(R.string.category_set_no_categories)
-										else pluralStringResource(R.plurals.category_set_category_count, row.categoryCount, row.categoryCount),
+										when {
+											row.categoryCount == 0 -> stringResource(R.string.category_set_no_categories)
+											row.mangaCount > 0 && row.novelCount > 0 -> stringResource(
+												R.string.category_set_category_breakdown, row.mangaCount, row.novelCount,
+											)
+											else -> pluralStringResource(R.plurals.category_set_category_count, row.categoryCount, row.categoryCount)
+										},
 										style = MaterialTheme.typography.bodyMedium,
 										color = MaterialTheme.colorScheme.onSurfaceVariant,
 									)

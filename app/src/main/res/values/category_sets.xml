@@ -25,6 +25,7 @@
 	<string name="category_set_active">Active Set</string>
 	<string name="category_set_set_active">Set as active</string>
 	<string name="category_set_also_in">Also in: %1$s</string>
+	<string name="category_set_category_breakdown">%1$d Manga · %2$d Novel</string>
 	<string name="category_set_no_categories">No categories</string>
 	<string name="category_set_create_new">Create New Set</string>
 	<string name="category_set_rename_action">Rename</string>

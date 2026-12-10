@@ -286,6 +286,10 @@ class FavouritesRepository @Inject constructor(
 		db.getFavouriteCategorySetsDao().observeCategoryCounts(space.dbValue)
 			.map { counts -> counts.associate { it.setId to it.categoryCount } }.distinctUntilChanged()
 
+	fun observeSetCategoryIds(space: FavouriteSpace): Flow<Map<Long, List<Long>>> =
+		db.getFavouriteCategorySetsDao().observeCategoryIds(space.dbValue)
+			.map { rows -> rows.groupBy({ it.setId }, { it.categoryId }) }.distinctUntilChanged()
+
 	suspend fun resolveSet(id: Long?, space: FavouriteSpace): FavouriteCategorySetEntity {
 		val sets = getSets(space)
 		return sets.firstOrNull { it.setId == id } ?: checkNotNull(sets.firstOrNull()) { "Missing Favourite Set" }

@@ -692,7 +692,8 @@ class CategorySetsUiTest {
 			await { compose.onAllNodesWithTag("set-row:${second.setId}").fetchSemanticsNodes().isNotEmpty() }
 			compose.onNodeWithTag("set-row:${second.setId}").assertIsSelected()
 			compose.onNodeWithTag("set-row:${first.setId}").assertIsNotSelected()
-			compose.onNodeWithText(context.resources.getQuantityString(R.plurals.category_set_category_count, 15, 15)).assertIsDisplayed()
+			// The second Set holds 14 Manga categories and 1 Novel category: breakdown, not a mixed total.
+			compose.onNodeWithText(context.getString(R.string.category_set_category_breakdown, 14, 1)).assertIsDisplayed()
 			compose.onNodeWithText("NORMAL_ONLY_SECRET").assertDoesNotExist()
 			scenario.onActivity { activity ->
 				val sheet = activity.supportFragmentManager.findFragmentByTag("category_sets") as org.koitharu.kotatsu.favourites.ui.sets.CategorySetsDialog
