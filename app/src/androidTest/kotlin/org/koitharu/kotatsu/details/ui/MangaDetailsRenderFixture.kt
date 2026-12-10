@@ -123,15 +123,20 @@ internal object MangaDetailsRenderFixture {
             compose.onNodeWithText(context.getString(R.string.read)).assertHasNoClickAction()
             compose.onNodeWithText(context.getString(R.string.manga_details_style_sample_favourite)).assertHasNoClickAction()
             compose.onNodeWithText(context.getString(R.string.manga_details_style_sample_chapter, 1)).assertHasNoClickAction()
-            capture(compose, context, "preview-${frame.name}")
+            // Evidence capture only for the dark variant. Rendering and the
+            // foreground assertions above still cover all 22 variants; the
+            // full set of preview plus Details captures repeatedly killed the
+            // CI emulator (software rendering) through cumulative load.
+            if (frame.dark) capture(compose, context, "preview-${frame.name}")
         }
     }
 
-    // One style per test (light + dark). Keep the Details fixture in a bounded
-    // 320x568dp viewport: full-screen refined-material rendering plus capture
-    // repeatedly killed the CI emulator, even for the first single-style test.
-    // This is an isolation experiment for render/capture area; backdrop,
-    // MediaStore evidence, scroll, and assertions remain unchanged.
+    // One style per test (light + dark) in a bounded 320x568dp viewport,
+    // with one evidence capture per variant. Full-screen refined-material
+    // rendering plus two captures per variant repeatedly killed the CI
+    // emulator (software rendering) through cumulative load across styles,
+    // even though individual styles pass. Backdrop, scroll, and assertions
+    // are unchanged; only evidence captures are reduced.
     fun captureDetails(compose: ComposeContentTestRule, context: Context, style: MangaDetailsVisualStyle) {
         val selectedVariants = variants.filter { it.style == style }
         val file = createArtwork(context)
@@ -194,7 +199,9 @@ internal object MangaDetailsRenderFixture {
                 list.performScrollToKey("chapter-range:${group.key}")
                 compose.onNodeWithText(title, useUnmergedTree = true).assertIsNotDisplayed()
                 compose.onNodeWithText("Fixture chapter 1", useUnmergedTree = true).assertIsDisplayed()
-                capture(compose, context, "chapters-${frame.name}")
+                // No second evidence capture after scrolling: chapter rows are
+                // still rendered and asserted for every variant. This halves
+                // Details captures from 44 to 22 across the style tests.
             }
         } finally {
             loader.shutdown()
