@@ -69,6 +69,8 @@ sealed class LocalMangaOutput(
 		const val DOWNLOADS_DIR_NAME = "downloads"
 		const val NOVEL_DIR_NAME = "00.Novel"
 		const val SUFFIX_TMP = ".tmp"
+		/** 255-byte filesystem component limit minus room for ".cbz"/"_1" suffixes. */
+		const val MAX_CONTAINER_NAME_BYTES = 240
 		private val mutex = Mutex()
 		private val invalidFileNameChars = Regex("[\\/:*?\"<>]")
 		private val repeatedWhitespace = Regex("\\s+")
@@ -168,7 +170,11 @@ sealed class LocalMangaOutput(
 			val rootPath = root.canonicalFile.toPath()
 			val downloads = File(root, DOWNLOADS_DIR_NAME)
 			val source = getSourceDirectory(downloads, manga)
-			val names = setOf(manga.title.toReadableFileName(), ExhentaiTitlePolicy.legacyFolderTitle(manga.title).toReadableFileName())
+			val names = setOf(
+				manga.title.toReadableFileName(), manga.title.toLegacyReadableFileName(),
+				ExhentaiTitlePolicy.legacyFolderTitle(manga.title).toReadableFileName(),
+				ExhentaiTitlePolicy.legacyFolderTitle(manga.title).toLegacyReadableFileName(),
+			)
 			val parents = linkedSetOf(source).apply {
 				// Details/Reader may have the persisted source key but no live Tsuki directory metadata.
 				// A pre-receipt archive then has no verified index hint to recover its physical path.
@@ -269,7 +275,7 @@ sealed class LocalMangaOutput(
 			val downloads = File(root, DOWNLOADS_DIR_NAME)
 			val current = getSourceDirectory(if (manga.source.isNovelSource) File(downloads, NOVEL_DIR_NAME) else downloads, manga)
 			val parents = linkedSetOf(current).apply { addAll(legacySourceDirectories(root, manga)) }
-			val bases = setOf(manga.title.toReadableFileName(), manga.title.toFileNameSafe())
+			val bases = setOf(manga.title.toReadableFileName(), manga.title.toLegacyReadableFileName(), manga.title.toFileNameSafe())
 			return parents.flatMap { parent ->
 				directoryCache.getOrPut(parent.canonicalPath) { parent.listFiles().orEmpty().toList() }.filter { file ->
 					val stem = if (file.isDirectory) file.name else file.nameWithoutExtension
@@ -325,8 +331,8 @@ sealed class LocalMangaOutput(
 
 		private fun getLegacySourceDirectories(root: File, manga: Manga): List<File> {
 			val source = manga.source.unwrap() as? MihonMangaSource ?: return listOf(root)
-			val rawName = source.displayName.toReadableFileName()
-			val baseName = mihonSourceBaseName(source.displayName, source.language).toReadableFileName()
+			val rawName = source.displayName.toLegacyReadableFileName()
+			val baseName = mihonSourceBaseName(source.displayName, source.language).toLegacyReadableFileName()
 			return linkedSetOf(rawName, baseName).map { File(root, it) }
 		}
 
@@ -337,7 +343,7 @@ sealed class LocalMangaOutput(
 				.replace(Regex("[_\\s]+${Regex.escape(language)}[_\\s]*$", RegexOption.IGNORE_CASE), "")
 				.trim(' ', '_')
 			val name = if (language.isNotEmpty()) "$displayName ($language)" else displayName
-			return File(root, name.toReadableFileName())
+			return File(root, name.toLegacyReadableFileName())
 		}
 
 		private suspend fun getImpl(
@@ -350,71 +356,131 @@ sealed class LocalMangaOutput(
 			recoverReplacement: Boolean = true,
 		): LocalMangaOutput? {
 			mutex.withLock {
-				var i = 0
-				val baseName = lookupTitle.toReadableFileName()
-				val isNovel = manga.source.isNovelSource
-				while (true) {
-					val fileName = if (i == 0) baseName else baseName + "_$i"
-					val dir = File(root, fileName)
-					val zip = File(root, "$fileName.cbz")
-					val epub = File(root, "$fileName.epub")
-					if (recoverReplacement) recoverInterruptedRootReplacement(zip)
-					i++
-					if (isNovel) {
-						return when {
-							dir.isDirectory -> {
-								if (canWriteTo(dir, manga) || canAdoptDirectory(dir)) {
-									LocalNovelDirOutput(dir, manga)
-								} else {
-									continue
-								}
-							}
+				// New downloads use the bounded, non-hidden name. Containers written before the
+				// bound existed keep their full (possibly dot-prefixed) name and stay readable:
+				// they are looked up, never created. Same-title folders are still shared.
+				val baseNames = linkedSetOf(lookupTitle.toReadableFileName(), lookupTitle.toLegacyReadableFileName())
+				for (baseName in baseNames) {
+					getImplForBaseName(root, manga, baseName, onlyIfExists = true, format, prepareForDownload, recoverReplacement)
+						?.let { return it }
+				}
+				if (onlyIfExists) return null
+				return getImplForBaseName(
+					root, manga, baseNames.first(), onlyIfExists = false, format, prepareForDownload, recoverReplacement,
+				)
+			}
+		}
 
-							epub.isFile -> if (canWriteTo(epub, manga)) {
-								LocalNovelEpubOutput(epub, manga)
-							} else {
-								continue
-							}
-
-							onlyIfExists -> null
-							else -> LocalNovelDirOutput(dir, manga)
-						}
-					}
+		private suspend fun getImplForBaseName(
+			root: File,
+			manga: Manga,
+			baseName: String,
+			onlyIfExists: Boolean,
+			format: DownloadFormat,
+			prepareForDownload: Boolean,
+			recoverReplacement: Boolean,
+		): LocalMangaOutput? {
+			var i = 0
+			val isNovel = manga.source.isNovelSource
+			while (true) {
+				val fileName = if (i == 0) baseName else baseName + "_$i"
+				val dir = File(root, fileName)
+				val zip = File(root, "$fileName.cbz")
+				val epub = File(root, "$fileName.epub")
+				if (recoverReplacement) recoverInterruptedRootReplacement(zip)
+				i++
+				if (isNovel) {
 					return when {
 						dir.isDirectory -> {
 							if (canWriteTo(dir, manga) || canAdoptDirectory(dir)) {
-								LocalMangaDirOutput(dir, manga, prepareForDownload)
+								LocalNovelDirOutput(dir, manga)
 							} else {
 								continue
 							}
 						}
 
-						zip.isFile -> if (canWriteTo(zip, manga)) {
-							LocalMangaZipOutput(zip, manga)
+						epub.isFile -> if (canWriteTo(epub, manga)) {
+							LocalNovelEpubOutput(epub, manga)
 						} else {
 							continue
 						}
 
-						!onlyIfExists -> when (format) {
-							DownloadFormat.AUTOMATIC -> null
-							DownloadFormat.SINGLE_CBZ -> LocalMangaZipOutput(zip, manga)
-							DownloadFormat.MULTIPLE_CBZ -> LocalMangaDirOutput(dir, manga, prepareForDownload)
-						}
-
-						else -> null
+						onlyIfExists -> null
+						else -> LocalNovelDirOutput(dir, manga)
 					}
+				}
+				return when {
+					dir.isDirectory -> {
+						if (canWriteTo(dir, manga) || canAdoptDirectory(dir)) {
+							LocalMangaDirOutput(dir, manga, prepareForDownload)
+						} else {
+							continue
+						}
+					}
+
+					zip.isFile -> if (canWriteTo(zip, manga)) {
+						LocalMangaZipOutput(zip, manga)
+					} else {
+						continue
+					}
+
+					!onlyIfExists -> when (format) {
+						DownloadFormat.AUTOMATIC -> null
+						DownloadFormat.SINGLE_CBZ -> LocalMangaZipOutput(zip, manga)
+						DownloadFormat.MULTIPLE_CBZ -> LocalMangaDirOutput(dir, manga, prepareForDownload)
+					}
+
+					else -> null
 				}
 			}
 		}
 
-		private fun String.toReadableFileName(): String {
-			return Normalizer.normalize(this, Normalizer.Form.NFC)
+		/**
+		 * Name for newly created download containers. Plainly truncated to a filesystem-safe
+		 * byte budget (no ellipsis, no hash) and never dot-prefixed, so long titles download
+		 * instead of failing folder creation and new folders are never hidden from scanners.
+		 */
+		internal fun String.toReadableFileName(): String {
+			return truncateToByteBudget(sanitizeFileName(stripLeadingDots = true))
+		}
+
+		/** Pre-bound name form, used only to find containers written by older versions. */
+		internal fun String.toLegacyReadableFileName(): String {
+			return sanitizeFileName(stripLeadingDots = false)
+		}
+
+		private fun String.sanitizeFileName(stripLeadingDots: Boolean): String {
+			val sanitized = Normalizer.normalize(this, Normalizer.Form.NFC)
 				.replace("|", " _ ")
 				.replace(invalidFileNameChars, "_")
 				.replace(repeatedWhitespace, " ")
 				.trim()
 				.trimEnd('.')
+				.trim()
+			return (if (stripLeadingDots) sanitized.trimStart('.').trim() else sanitized)
 				.ifEmpty { "Untitled" }
+		}
+
+		internal fun truncateToByteBudget(name: String, maxBytes: Int = MAX_CONTAINER_NAME_BYTES): String {
+			if (name.toByteArray(Charsets.UTF_8).size <= maxBytes) return name
+			val result = StringBuilder()
+			var bytes = 0
+			var index = 0
+			while (index < name.length) {
+				val codePoint = name.codePointAt(index)
+				val charCount = Character.charCount(codePoint)
+				val byteCount = when {
+					codePoint < 0x80 -> 1
+					codePoint < 0x800 -> 2
+					codePoint < 0x10000 -> 3
+					else -> 4
+				}
+				if (bytes + byteCount > maxBytes) break
+				result.append(name, index, index + charCount)
+				bytes += byteCount
+				index += charCount
+			}
+			return result.toString().trimEnd(' ', '.').ifEmpty { "Untitled" }
 		}
 
 		private fun canAdoptDirectory(dir: File): Boolean {
