@@ -131,7 +131,9 @@ class KotoNetworkHelper(
 		// final network-request stage. Network interceptors run again for redirects, so cookies are
 		// looked up against the actual destination URL (including image/CDN hosts) instead of the
 		// source base URL. Only Cookie is changed; Referer, User-Agent and extension-specific headers
-		// remain untouched. If both sides provide the same cookie name, the live WebView value wins.
+		// remain untouched. A Cookie header the extension set explicitly wins per name (including
+		// extensions that use CookieJar.NO_COOKIES and build their own header); WebView cookies only
+		// fill in names that are not already present.
 		addNetworkInterceptor { chain ->
 			val request = chain.request()
 			val webViewCookies = androidCookieJar.get(request.url)
@@ -160,17 +162,18 @@ class KotoNetworkHelper(
 	override fun defaultUserAgentProvider(): String = userAgentProvider()
 }
 
-private fun mergeCookieHeaders(existingHeader: String?, webViewCookies: List<Cookie>): String {
-	val webViewCookieNames = webViewCookies.asSequence().mapTo(HashSet()) { it.name }
-	val preservedExistingCookies = existingHeader
+internal fun mergeCookieHeaders(existingHeader: String?, webViewCookies: List<Cookie>): String {
+	val existingCookies = existingHeader
 		.orEmpty()
 		.split(';')
 		.map(String::trim)
-		.filter { cookie ->
-			cookie.isNotEmpty() && cookie.substringBefore('=').trim() !in webViewCookieNames
-		}
-	val currentWebViewCookies = webViewCookies.map { cookie -> "${cookie.name}=${cookie.value}" }
-	return (preservedExistingCookies + currentWebViewCookies).joinToString("; ")
+		.filter { it.isNotEmpty() }
+	val existingCookieNames = existingCookies.asSequence()
+		.mapTo(HashSet()) { it.substringBefore('=').trim() }
+	val additionalWebViewCookies = webViewCookies
+		.filter { cookie -> cookie.name !in existingCookieNames }
+		.map { cookie -> "${cookie.name}=${cookie.value}" }
+	return (existingCookies + additionalWebViewCookies).joinToString("; ")
 }
 
 @Singleton
