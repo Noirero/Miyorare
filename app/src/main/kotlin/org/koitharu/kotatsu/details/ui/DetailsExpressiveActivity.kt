@@ -41,7 +41,6 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNot
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.transformLatest
 import kotlinx.coroutines.Dispatchers
@@ -53,6 +52,9 @@ import org.koitharu.kotatsu.core.diagnostics.PerformanceDiagnostics
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.model.getTitle
 import org.koitharu.kotatsu.core.db.MangaDatabase
+import org.koitharu.kotatsu.core.db.TABLE_FAVOURITES
+import org.koitharu.kotatsu.core.db.TABLE_FAVOURITE_CATEGORIES
+import org.koitharu.kotatsu.core.db.TABLE_PRIVATE_FAVOURITES
 import org.koitharu.kotatsu.core.model.parcelable.ParcelableManga
 import org.koitharu.kotatsu.core.nav.AppRouter
 import org.koitharu.kotatsu.core.nav.ReaderIntent
@@ -88,7 +90,6 @@ import org.koitharu.kotatsu.details.ui.pager.ChaptersPagesViewModel
 import org.koitharu.kotatsu.download.ui.worker.DownloadStartedObserver
 import org.koitharu.kotatsu.favourites.data.EXTRA_FAVOURITE_SPACE
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
-import org.koitharu.kotatsu.favourites.domain.FavouritesRepository
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSession
 import org.koitharu.kotatsu.favourites.ui.categories.select.FavoriteDialog
 import org.koitharu.kotatsu.main.ui.protect.ProtectActivity
@@ -119,7 +120,6 @@ class DetailsExpressiveActivity :
 	@Inject lateinit var shortcutManager: AppShortcutManager
 	@Inject lateinit var visualEffectPreferences: VisualEffectPreferences
 	@Inject lateinit var privateFavouritesSession: PrivateFavouritesSession
-	@Inject lateinit var favouritesRepository: FavouritesRepository
 	@Inject lateinit var favouriteReleasePredictions: FavouriteReleasePredictionsUseCase
 
 	private val viewModel: DetailsViewModel by viewModels()
@@ -151,12 +151,12 @@ class DetailsExpressiveActivity :
 	 */
 	private val privateContentStateFlow by lazy {
 		combine(
-			// Membership depends on the manga ID and database invalidations. Metadata refreshes
-			// for the same ID must not send a second, spurious UNKNOWN through the presentation.
-			viewModel.manga.map { it?.id }.distinctUntilChanged(),
-			merge(
-				favouritesRepository.observeFavouritesChanges(FavouriteSpace.PRIVATE),
-				favouritesRepository.observeFavouritesChanges(FavouriteSpace.NORMAL),
+			// Classify the same ID the renderer already owns, without waiting for its derived Manga.
+			// One Room subscription covers every table read by isPrivateOnly, including isolation mode.
+			viewModel.mangaDetails.map { it?.id }.distinctUntilChanged(),
+			database.invalidationTracker.createFlow(
+				TABLE_PRIVATE_FAVOURITES, TABLE_FAVOURITES, TABLE_FAVOURITE_CATEGORIES,
+				emitInitialState = true,
 			),
 		) { id, _ -> id }
 			.transformLatest { id ->
@@ -422,6 +422,11 @@ class DetailsExpressiveActivity :
 	override fun isPrivateVaultContent(): Flow<Boolean> = privateVaultContentFlow
 
 	private fun setupContent() {
+		// Start required resolution before composition; neither changes the privacy admission rule.
+		val membershipState = privateContentStateFlow
+		val styleState = settings.observeMangaDetailsVisualStyle().stateIn(
+			lifecycleScope, SharingStarted.Eagerly, settings.currentMangaDetailsVisualStyleOrNull(),
+		)
 		val actions = DetailsExpressiveActions(
 			onCoverClick = { manga ->
 				val url = viewModel.coverUrl.value ?: return@DetailsExpressiveActions
@@ -549,7 +554,7 @@ class DetailsExpressiveActivity :
 				val trackerPeople by viewModel.trackerPeople.collectAsState()
 				val trackerRecommendations by viewModel.trackerRecommendations.collectAsState()
 				val mangaUpdatesProgressFailed by viewModel.mangaUpdatesProgressFailed.collectAsState()
-				val membership by privateContentStateFlow.collectAsState()
+				val membership by membershipState.collectAsState()
 				val privateContent = membership.state
 				val privateUnlocked by privateFavouritesSession.isUnlocked.collectAsState()
 				val genreRecommendations by viewModel.genreRecommendations.collectAsState()
@@ -566,8 +571,7 @@ class DetailsExpressiveActivity :
 				val isBackdropEnabled by rememberBooleanPref(AppSettings.KEY_DETAILS_BACKDROP, true)
 				val backdropBlurAmount by rememberDetailsBackdropBlurPref(AppSettings.KEY_DETAILS_BACKDROP_BLUR_AMOUNT, 2)
 
-				val styleChanges = remember(settings) { settings.observeMangaDetailsVisualStyle() }
-				val appliedMaterial by styleChanges.collectAsState(initial = null)
+				val appliedMaterial by styleState.collectAsState()
 				val inScopeManga = remember(details) {
 					details?.toManga()?.let { !it.isNovelContent && !it.isEpub } == true
 				}

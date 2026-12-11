@@ -44,11 +44,15 @@ import androidx.test.platform.app.InstrumentationRegistry
 import coil3.ImageLoader
 import coil3.intercept.Interceptor
 import coil3.request.ImageResult
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import android.content.res.Configuration
 import android.graphics.Canvas
@@ -59,6 +63,8 @@ import android.graphics.Color
 import java.io.ByteArrayOutputStream
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import org.junit.Rule
 import org.junit.Test
@@ -109,15 +115,19 @@ class TrackerPeopleSectionTest {
 		settings.setTheme(AppCompatDelegate.MODE_NIGHT_YES)
 		val colorScheme = settings.colorScheme
 		assertEquals(MangaDetailsVisualStyle.CLASSIC, settings.observeMangaDetailsVisualStyle().first())
+		assertEquals(MangaDetailsVisualStyle.CLASSIC, settings.currentMangaDetailsVisualStyleOrNull())
 		for (style in MangaDetailsVisualStyle.entries) {
 			assertTrue(settings.saveMangaDetailsVisualStyle(style))
+			assertEquals(style, settings.currentMangaDetailsVisualStyleOrNull())
 			val recreated = AppSettings(isolatedContext)
+			assertEquals(style, recreated.currentMangaDetailsVisualStyleOrNull())
 			assertEquals(style, recreated.observeMangaDetailsVisualStyle().first())
 			assertEquals(DetailsUiMode.EXPRESSIVE, recreated.detailsUiMode)
 			assertEquals(AppCompatDelegate.MODE_NIGHT_YES, recreated.theme)
 			assertEquals(colorScheme, recreated.colorScheme)
 		}
 		settings.upsertAll(mapOf("manga_details_visual_style" to "future-style"))
+		assertEquals(MangaDetailsVisualStyle.CLASSIC, settings.currentMangaDetailsVisualStyleOrNull())
 		assertEquals(MangaDetailsVisualStyle.CLASSIC, settings.observeMangaDetailsVisualStyle().first())
 		assertEquals("future-style", settings.getAllValues()["manga_details_visual_style"])
 		settings.upsertAll(mapOf(AppSettings.KEY_DETAILS_UI to DetailsUiMode.COMPACT.name))
@@ -127,6 +137,8 @@ class TrackerPeopleSectionTest {
 	@Test fun aFailedMaterialWriteLeavesThePreviouslyAppliedStyle() = withIsolatedMaterialPreferences { isolatedContext, prefs ->
 		val original = AppSettings(isolatedContext)
 		assertTrue(original.saveMangaDetailsVisualStyle(MangaDetailsVisualStyle.ROYAL))
+		val commitStarted = CountDownLatch(1)
+		val finishCommit = CountDownLatch(1)
 		val failingPrefs = object : SharedPreferences by prefs {
 			override fun edit(): SharedPreferences.Editor {
 				val editor = prefs.edit()
@@ -139,6 +151,8 @@ class TrackerPeopleSectionTest {
 					override fun commit(): Boolean {
 						// SharedPreferences can publish memory before reporting a disk-write failure.
 						editor.apply()
+						commitStarted.countDown()
+						check(finishCommit.await(10, TimeUnit.SECONDS)) { "Fixture did not release commit" }
 						return false
 					}
 				}
@@ -148,7 +162,19 @@ class TrackerPeopleSectionTest {
 			override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences = failingPrefs
 		}
 		val settings = AppSettings(failingContext)
-		assertFalse(settings.saveMangaDetailsVisualStyle(MangaDetailsVisualStyle.ATELIER))
+		coroutineScope {
+			val save = async(Dispatchers.IO) { settings.saveMangaDetailsVisualStyle(MangaDetailsVisualStyle.ATELIER) }
+			try {
+				assertTrue("Write did not start", commitStarted.await(5, TimeUnit.SECONDS))
+				// The editor has changed memory, but the write is not committed. Entry must not block
+				// on disk or publish the unconfirmed material.
+				assertNull(settings.currentMangaDetailsVisualStyleOrNull())
+			} finally {
+				finishCommit.countDown()
+			}
+			assertFalse(save.await())
+		}
+		assertEquals(MangaDetailsVisualStyle.ROYAL, settings.currentMangaDetailsVisualStyleOrNull())
 		assertEquals(MangaDetailsVisualStyle.ROYAL, settings.observeMangaDetailsVisualStyle().first())
 		assertEquals("royal", settings.getAllValues()["manga_details_visual_style"])
 	}
