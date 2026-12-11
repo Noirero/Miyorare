@@ -563,6 +563,24 @@ class CategorySetsUiTest {
 				}
 				awaitCategory(mangaCategory)
 				assertEquals(novelCategory, types.getLastCategoryId(FavouriteContentType.NOVEL, space))
+				// Pure Set switch with the type fixed (owner scenario): Novel in the first
+				// Set has no Novel category and falls back to All favourites, then the
+				// second Set restores the remembered Novel category. Switching back to
+				// the first Set must not overwrite that memory with the fallback page,
+				// and returning to the second Set must restore the category again.
+				scenario.onActivity { types.setSelectedType(FavouriteContentType.NOVEL, space) }
+				awaitCategory(FavouritesListFragment.NO_ID)
+				scenario.onActivity { it.findViewById<android.view.View>(R.id.button_category_set).performClick() }
+				tapNativeMenu("Second")
+				awaitCategory(novelCategory)
+				scenario.onActivity { it.findViewById<android.view.View>(R.id.button_category_set).performClick() }
+				tapNativeMenu("Utama")
+				awaitCategory(FavouritesListFragment.NO_ID)
+				assertEquals(novelCategory, types.getLastCategoryId(FavouriteContentType.NOVEL, space))
+				scenario.onActivity { it.findViewById<android.view.View>(R.id.button_category_set).performClick() }
+				tapNativeMenu("Second")
+				awaitCategory(novelCategory)
+				assertEquals(novelCategory, types.getLastCategoryId(FavouriteContentType.NOVEL, space))
 			}
 		} finally {
 			display.setVirtualCategoryVisible(space, FavouriteContentType.MANGA, LOCAL_FAVOURITES_CATEGORY_ID, true)
