@@ -135,7 +135,7 @@ internal class FavouritesContainerAdapter(
 			// monopolize the main thread and cause input-dispatch ANRs. Suppress those granular adapter
 			// callbacks above and publish one stable-id-aware refresh only after the differ has committed.
 			if (pagerStructureChanged) {
-				notifyDataSetChanged()
+				runProgrammaticPageChange { notifyDataSetChanged() }
 			}
 			if (activeCategoryRemoved && value.isNotEmpty()) {
 				val allIndex = value.indexOfFirst { it.id == FavouritesListFragment.NO_ID }

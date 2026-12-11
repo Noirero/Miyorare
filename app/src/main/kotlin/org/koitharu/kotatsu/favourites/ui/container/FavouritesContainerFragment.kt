@@ -111,6 +111,8 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 	private var isActionModeActive = false
 	private var displayedContentType: FavouriteContentType? = null
 	private var pendingCategoryRestore: PendingCategoryRestore? = null
+	private var observedSetId: Long? = null
+	private var deletedCategoryIds = emptySet<Long>()
 	private var lastCommittedTabs: FavouriteTabs? = null
 	private var programmaticPageChangeDepth = 0
 	private val listWorkOwner = FavouritesListWorkOwner()
@@ -196,7 +198,9 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 					)
 				}
 			}
-			if (pendingCategoryRestore.isCancelledByPageSelection(programmaticPageChangeDepth > 0)) {
+			if (programmaticPageChangeDepth > 0) return
+			if (lastCommittedTabs?.setId != viewModel.activeSet.value?.setId) return
+			if (pendingCategoryRestore.isCancelledByPageSelection(programmatic = false)) {
 				// The user chose a category on the fallback page of a Set without the
 				// remembered one: that choice wins over the retained restore.
 				pendingCategoryRestore = null
@@ -315,23 +319,19 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 		}
 		viewModel.activeSet.observe(viewLifecycleOwner) { set ->
 			binding.categoryNavigationRow.setActiveSetTitle(set?.title.orEmpty())
-			// A combined content-type and Set change can bind the pending restore
-			// to the previous Set before this selection propagates. Follow the
-			// active Set so its tabs can complete the restore instead of being
-			// rejected as another Set's list forever. A restore already bound to
-			// this Set (for example by the Set menu) is left untouched, so late
-			// tab lists from the Set being left still cannot consume it.
-			val setId = set?.setId
-			val pending = pendingCategoryRestore
-			if (setId != null && pending != null && pending.setId != setId) {
-				val retargeted = pending.retargetedTo(setId)
-				pendingCategoryRestore = retargeted
-				// The target Set's tabs may already have committed (and been
-				// rejected) before this selection arrived; identical re-emissions
-				// are suppressed upstream, so resolve against them now.
-				lastCommittedTabs
-					?.takeIf { it.setId == setId && it.type == retargeted.type }
+			set?.setId?.let { setId ->
+				val changed = observedSetId != setId
+				observeSetIdentity(setId)
+				lastCommittedTabs?.takeIf { changed && it.setId == setId }
 					?.let(::onCategoriesCommitted)
+			}
+		}
+		viewModel.deletedCategoryIds.observe(viewLifecycleOwner) { ids ->
+			deletedCategoryIds = ids
+			contentTypeStore.forgetDeletedCategories(viewModel.favouriteSpace, ids)
+			if (pendingCategoryRestore?.categoryId in ids) {
+				pendingCategoryRestore = null
+				rememberCurrentCategory()
 			}
 		}
 
@@ -604,6 +604,20 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 		}
 	}
 
+	private fun observeSetIdentity(setId: Long) {
+		val previous = observedSetId
+		if (previous == setId) return
+		observedSetId = setId
+		val type = contentTypeStore.selectedType.value
+		val pending = pendingCategoryRestore
+		if (pending != null && pending.type == type) {
+			pendingCategoryRestore = pending.retargetedTo(setId)
+		} else if (previous != null) {
+			pendingCategoryRestore = contentTypeStore.getLastCategoryId(type, viewModel.favouriteSpace)
+				?.let { PendingCategoryRestore(type, setId, it) }
+		}
+	}
+
 	private fun onCategoriesCommitted(tabs: FavouriteTabs) {
 		val binding = viewBinding ?: return
 		if (tabs.type != contentTypeStore.selectedType.value) return
@@ -612,6 +626,9 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 		categories = value
 		lastCommittedTabs = tabs
 		activity?.invalidateOptionsMenu()
+		val activeId = viewModel.activeSet.value?.setId ?: return
+		observeSetIdentity(activeId)
+		if (tabs.setId != activeId) return
 		val pending = pendingCategoryRestore
 		when (val decision = resolveCategoryRestore(pending, tabs)) {
 			is CategoryRestoreDecision.Restore -> if (value.isNotEmpty()) {
@@ -624,7 +641,12 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 				// and keep the restore (and the remembered category) for a return to
 				// a Set that contains it.
 				pendingCategoryRestore = decision.pending
-				clampPagerIntoRange(binding, value)
+				val allIndex = value.indexOfFirst { it.id == FavouritesListFragment.NO_ID }
+				if (pending?.targetCommitted == false && allIndex >= 0) {
+					runProgrammaticPageChange { binding.pager.setCurrentItem(allIndex, false) }
+				} else {
+					clampPagerIntoRange(binding, value)
+				}
 			}
 			CategoryRestoreDecision.KeepPending -> {
 				// A tab list from another Set (or type) committed late: it must not
@@ -921,6 +943,7 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 		if (!displayPreferences.categoryNavigationMode.value.allowsTap) return
 		val binding = viewBinding ?: return
 		val options = displayPreferences.current(contentTypeStore.selectedType.value)
+		val menuTabs = lastCommittedTabs ?: return
 		PopupMenu(requireContext(), binding.buttonCategoryPicker).apply {
 			categories.forEachIndexed { index, item ->
 				val title = requireContext().systemFavouriteCategoryLabel(item.id) ?: item.title ?: getString(R.string.all_favourites)
@@ -934,7 +957,15 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 			menu.findItem(binding.pager.currentItem + MENU_CATEGORY_ID_OFFSET)?.isChecked = true
 			setOnMenuItemClickListener { menuItem ->
 				val index = menuItem.itemId - MENU_CATEGORY_ID_OFFSET
-				if (index !in categories.indices) return@setOnMenuItemClickListener false
+				val item = menuTabs.items.getOrNull(index) ?: return@setOnMenuItemClickListener false
+				if (menuTabs.setId != viewModel.activeSet.value?.setId ||
+					menuTabs.type != contentTypeStore.selectedType.value ||
+					lastCommittedTabs?.setId != menuTabs.setId || lastCommittedTabs?.type != menuTabs.type ||
+					categories.getOrNull(index)?.id != item.id || item.id in deletedCategoryIds ||
+					pendingCategoryRestore?.let { it.setId != menuTabs.setId || it.type != menuTabs.type } == true
+				) return@setOnMenuItemClickListener false
+				pendingCategoryRestore = null
+				contentTypeStore.setLastCategoryId(menuTabs.type, item.id, viewModel.favouriteSpace)
 				binding.pager.setCurrentItem(index, false)
 				updateCategoryPickerLabel(options)
 				true
@@ -977,7 +1008,9 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 	private fun rememberCurrentCategory() {
 		if (pendingCategoryRestore != null) return
 		val type = displayedContentType ?: return
+		if (lastCommittedTabs?.setId != viewModel.activeSet.value?.setId) return
 		val category = currentCategory() ?: return
+		if (category.id in deletedCategoryIds) return
 		contentTypeStore.setLastCategoryId(type, category.id, viewModel.favouriteSpace)
 	}
 

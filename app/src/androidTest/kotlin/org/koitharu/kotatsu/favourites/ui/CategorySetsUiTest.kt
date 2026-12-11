@@ -671,6 +671,115 @@ class CategorySetsUiTest {
 		}
 	}
 
+	@Test fun fallbackUsesAllFromEitherShelfAndBothTypes() {
+		val space = FavouriteSpace.NORMAL
+		val (setA, setB) = sets.getValue(space)
+		val ids = categoryIds.getValue(space)
+		val categories = mapOf(FavouriteContentType.MANGA to ids[0][0], FavouriteContentType.NOVEL to ids[0][1])
+		types.setCategoryType(ids[0][1], FavouriteContentType.NOVEL)
+		types.setCategoryType(ids[1][1], FavouriteContentType.NOVEL)
+		for (target in FavouriteContentType.entries) {
+			val other = FavouriteContentType.entries.single { it != target }
+			val remembered = categories.getValue(target)
+			val markerB = if (target == FavouriteContentType.NOVEL) ids[1][1] else ids[1][0]
+			for (shelf in listOf(LOCAL_FAVOURITES_CATEGORY_ID, DOWNLOADED_FAVOURITES_CATEGORY_ID)) {
+				for (type in FavouriteContentType.entries) display.setVirtualCategoryVisible(space, type, shelf, true)
+				selection.select(setA, space, target)
+				types.setSelectedType(target, space)
+				types.setLastCategoryId(target, remembered, space)
+				types.setLastCategoryId(other, shelf, space)
+				ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java)).use { scenario ->
+					awaitPagerCategory(scenario, remembered, remembered)
+					scenario.onActivity { types.setSelectedType(other, space) }
+					awaitPagerCategory(scenario, shelf, categories.getValue(other))
+					switchSet(scenario, setB)
+					awaitPagerCategory(scenario, shelf, if (other == FavouriteContentType.NOVEL) ids[1][1] else ids[1][0])
+					scenario.onActivity { types.setSelectedType(target, space) }
+					awaitPagerCategory(scenario, FavouritesListFragment.NO_ID, markerB)
+					assertEquals(remembered, types.getLastCategoryId(target, space))
+					switchSet(scenario, setA)
+					awaitPagerCategory(scenario, remembered, remembered)
+				}
+			}
+		}
+	}
+
+	private fun switchSet(scenario: ActivityScenario<MainActivity>, set: FavouriteCategorySetEntity) {
+		scenario.onActivity { it.findViewById<android.view.View>(R.id.button_category_set).performClick() }
+		tapNativeMenu(set.title)
+	}
+
+	private fun awaitPagerCategory(scenario: ActivityScenario<MainActivity>, expected: Long, marker: Long) = await {
+		var matched = false
+		scenario.onActivity { activity ->
+			val container = descendants(activity.supportFragmentManager.fragments)
+				.filterIsInstance<FavouritesContainerFragment>().firstOrNull()
+			val pager = container?.view?.findViewById<ViewPager2>(R.id.pager)
+			val adapter = pager?.adapter as? FavouritesContainerAdapter
+			if (pager != null && adapter != null && pager.currentItem in 0 until adapter.itemCount) {
+				matched = adapter.getItem(pager.currentItem).id == expected &&
+					(0 until adapter.itemCount).any { adapter.getItem(it).id == marker }
+			}
+		}
+		matched
+	}
+
+	@Test fun globalManagementSwitchesPreserveMemoryUntilExplicitReselectionOrDeletion() {
+		val space = FavouriteSpace.NORMAL
+		val type = FavouriteContentType.NOVEL
+		val (setA, setB) = sets.getValue(space)
+		val ids = categoryIds.getValue(space)
+		val remembered = ids[0][0]
+		val markerB = ids[1][0]
+		val markerA = ids[0][1]
+		types.setCategoryType(markerA, type)
+		val all = FavouritesListFragment.NO_ID
+		types.setCategoryType(remembered, type)
+		types.setCategoryType(markerB, type)
+		types.setSelectedType(type, space)
+		types.setLastCategoryId(type, remembered, space)
+		val previousMode = display.categoryNavigationMode.value
+		val previousCounts = display.current(type).showCategoryCounts
+		display.setCategoryNavigationMode(FavouriteCategoryNavigationMode.TAP)
+		display.setShowCategoryCounts(type, false)
+		try {
+			ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java)).use { scenario ->
+				awaitPagerCategory(scenario, remembered, remembered)
+				for (useSetManager in listOf(true, false)) {
+					scenario.onActivity { activity ->
+						val models = ViewModelProvider(activity)
+						if (useSetManager) models[org.koitharu.kotatsu.favourites.ui.sets.CategorySetsViewModel::class.java].setActive(setB)
+						else models[org.koitharu.kotatsu.favourites.ui.categories.FavouritesCategoriesViewModel::class.java].selectSet(setB)
+					}
+					awaitPagerCategory(scenario, all, markerB)
+					assertEquals(remembered, types.getLastCategoryId(type, space))
+					switchSet(scenario, setA)
+					awaitPagerCategory(scenario, remembered, remembered)
+				}
+				switchSet(scenario, setB)
+				awaitPagerCategory(scenario, all, markerB)
+				scenario.onActivity { it.findViewById<android.view.View>(R.id.button_category_picker).performClick() }
+				tapNativeMenu(context.getString(R.string.all_favourites))
+				assertEquals(all, types.getLastCategoryId(type, space))
+				switchSet(scenario, setA)
+				awaitPagerCategory(scenario, all, remembered)
+				scenario.onActivity { it.findViewById<android.view.View>(R.id.button_category_picker).performClick() }
+				tapNativeMenu("U 000")
+				awaitPagerCategory(scenario, remembered, remembered)
+				switchSet(scenario, setB)
+				awaitPagerCategory(scenario, all, markerB)
+				runBlocking { repository.removeCategoriesInSet(listOf(remembered), setA.setId, space) }
+				await { types.getLastCategoryId(type, space) == all }
+				switchSet(scenario, setA)
+				awaitPagerCategory(scenario, all, markerA)
+				assertEquals(all, types.getLastCategoryId(type, space))
+			}
+		} finally {
+			display.setCategoryNavigationMode(previousMode)
+			display.setShowCategoryCounts(type, previousCounts)
+		}
+	}
+
 	@Test fun normalDownloadedBadgeRefreshKeepsTheLastPrivateCategory() {
 		val normal = FavouriteSpace.NORMAL
 		val privateSpace = FavouriteSpace.PRIVATE

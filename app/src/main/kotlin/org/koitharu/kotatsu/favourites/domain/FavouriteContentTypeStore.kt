@@ -80,6 +80,14 @@ class FavouriteContentTypeStore @Inject constructor(
 		prefs.edit { putLong(key, categoryId) }
 	}
 
+	fun forgetDeletedCategories(space: FavouriteSpace, deletedIds: Set<Long>) {
+		prefs.edit {
+			for (type in FavouriteContentType.values()) {
+				if (getLastCategoryId(type, space) in deletedIds) remove(lastCategoryKey(type, space))
+			}
+		}
+	}
+
 	fun isCategoryForType(categoryId: Long, type: FavouriteContentType): Boolean {
 		val isNovel = categoryId in _novelCategoryIds.value
 		return if (type == FavouriteContentType.NOVEL) isNovel else !isNovel

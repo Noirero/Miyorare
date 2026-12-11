@@ -77,6 +77,9 @@ class FavouritesContainerViewModel @Inject constructor(
 		savedStateHandle[EXTRA_FAVOURITE_SPACE] ?: FavouriteSpace.NORMAL.dbValue,
 	)
 
+	val deletedCategoryIds = favouritesRepository.observeDeletedCategoryIds(favouriteSpace)
+		.map { it.toSet() }.distinctUntilChanged()
+
 	val sets = favouritesRepository.observeSets(favouriteSpace).stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 	private val selectedSet = setSelection.observeSelection(favouriteSpace, contentTypeStore.selectedType(favouriteSpace))
 		.stateIn(viewModelScope, SharingStarted.Eagerly, null)
