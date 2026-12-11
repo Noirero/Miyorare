@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.collection.arraySetOf
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.parsers.util.ellipsize
+import java.text.Normalizer
 import java.util.UUID
 
 
@@ -42,6 +43,57 @@ fun String.transliterate(skipMissing: Boolean): String {
 fun String.toFileNameSafe(): String = this.transliterate(false)
 	.replace(Regex("[^a-z0-9_\\-]", arraySetOf(RegexOption.IGNORE_CASE)), " ")
 	.replace(Regex("\\s+"), "_")
+
+/** 255-byte filesystem component limit minus room for ".cbz"/"_1" suffixes. */
+const val MAX_CONTAINER_NAME_BYTES = 240
+
+private val invalidContainerFileNameChars = Regex("[\\/:*?\"<>]")
+private val repeatedContainerWhitespace = Regex("\\s+")
+
+/**
+ * Name for newly created download containers. Plainly truncated to a filesystem-safe
+ * byte budget (no ellipsis, no hash) and never dot-prefixed, so long titles download
+ * instead of failing folder creation and new folders are never hidden from scanners.
+ * Read-side title matching must derive the same bounded form; see
+ * EhentaiLegacyDownloadResolver.titleKeys.
+ */
+fun String.toBoundedContainerFileName(): String =
+	truncateToUtf8ByteBudget(sanitizeContainerFileName(stripLeadingDots = true))
+
+/** Sanitized container name without the byte bound; legacy lookup candidates only. */
+fun String.sanitizeContainerFileName(stripLeadingDots: Boolean): String {
+	val sanitized = Normalizer.normalize(this, Normalizer.Form.NFC)
+		.replace("|", " _ ")
+		.replace(invalidContainerFileNameChars, "_")
+		.replace(repeatedContainerWhitespace, " ")
+		.trim()
+		.trimEnd('.')
+		.trim()
+	return (if (stripLeadingDots) sanitized.trimStart('.').trim() else sanitized)
+		.ifEmpty { "Untitled" }
+}
+
+fun String.truncateToUtf8ByteBudget(maxBytes: Int = MAX_CONTAINER_NAME_BYTES): String {
+	if (toByteArray(Charsets.UTF_8).size <= maxBytes) return this
+	val result = StringBuilder()
+	var bytes = 0
+	var index = 0
+	while (index < length) {
+		val codePoint = codePointAt(index)
+		val charCount = Character.charCount(codePoint)
+		val byteCount = when {
+			codePoint < 0x80 -> 1
+			codePoint < 0x800 -> 2
+			codePoint < 0x10000 -> 3
+			else -> 4
+		}
+		if (bytes + byteCount > maxBytes) break
+		result.append(this, index, index + charCount)
+		bytes += byteCount
+		index += charCount
+	}
+	return result.toString().trimEnd(' ', '.').ifEmpty { "Untitled" }
+}
 
 fun CharSequence.sanitize(): CharSequence {
 	return filterNot { c -> c.isReplacement() }

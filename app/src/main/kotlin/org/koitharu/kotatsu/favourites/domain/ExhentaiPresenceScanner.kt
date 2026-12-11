@@ -20,7 +20,10 @@ internal class ExhentaiPresenceScanner(recognizedSourceFolders: Set<String>) {
         val cachedContainers: Map<String, ContainerCache> = emptyMap(),
     ) {
         fun hasDownloaded(title: String): Boolean = candidatesFor(title).isNotEmpty()
-        fun candidatesFor(title: String): List<String> = candidatesByTitle[titleKey(title)].orEmpty()
+        fun candidatesFor(title: String): List<String> =
+            EhentaiLegacyDownloadResolver.titleKeys(title)
+                .flatMap { candidatesByTitle[it].orEmpty() }
+                .distinct()
     }
 
     data class ContainerCache(val modifiedAt: Long, val candidates: List<String>)

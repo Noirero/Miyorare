@@ -8,7 +8,10 @@ import okio.Closeable
 import org.koitharu.kotatsu.core.model.isNovelSource
 import org.koitharu.kotatsu.core.model.unwrap
 import org.koitharu.kotatsu.core.prefs.DownloadFormat
+import org.koitharu.kotatsu.core.util.ext.sanitizeContainerFileName
+import org.koitharu.kotatsu.core.util.ext.toBoundedContainerFileName
 import org.koitharu.kotatsu.core.util.ext.toFileNameSafe
+import org.koitharu.kotatsu.core.util.ext.truncateToUtf8ByteBudget
 import org.koitharu.kotatsu.core.util.ext.MimeType
 import org.koitharu.kotatsu.core.util.ext.printStackTraceDebug
 import org.koitharu.kotatsu.local.data.input.LocalMangaParser
@@ -23,7 +26,6 @@ import org.koitharu.kotatsu.sources.compat.ExhentaiTitlePolicy
 import org.koitharu.kotatsu.sources.compat.VerifiedSourceAliases
 import org.koitharu.kotatsu.tsuki.model.TsukiMangaSource
 import java.io.File
-import java.text.Normalizer
 import java.util.Locale
 
 sealed class LocalMangaOutput(
@@ -69,11 +71,8 @@ sealed class LocalMangaOutput(
 		const val DOWNLOADS_DIR_NAME = "downloads"
 		const val NOVEL_DIR_NAME = "00.Novel"
 		const val SUFFIX_TMP = ".tmp"
-		/** 255-byte filesystem component limit minus room for ".cbz"/"_1" suffixes. */
-		const val MAX_CONTAINER_NAME_BYTES = 240
+		const val MAX_CONTAINER_NAME_BYTES = org.koitharu.kotatsu.core.util.ext.MAX_CONTAINER_NAME_BYTES
 		private val mutex = Mutex()
-		private val invalidFileNameChars = Regex("[\\/:*?\"<>]")
-		private val repeatedWhitespace = Regex("\\s+")
 
 		suspend fun getOrCreate(
 			root: File,
@@ -458,53 +457,14 @@ sealed class LocalMangaOutput(
 			}
 		}
 
-		/**
-		 * Name for newly created download containers. Plainly truncated to a filesystem-safe
-		 * byte budget (no ellipsis, no hash) and never dot-prefixed, so long titles download
-		 * instead of failing folder creation and new folders are never hidden from scanners.
-		 */
-		internal fun String.toReadableFileName(): String {
-			return truncateToByteBudget(sanitizeFileName(stripLeadingDots = true))
-		}
+		internal fun String.toReadableFileName(): String = toBoundedContainerFileName()
 
 		/** Pre-bound name form, used only to find containers written by older versions. */
-		internal fun String.toLegacyReadableFileName(): String {
-			return sanitizeFileName(stripLeadingDots = false)
-		}
+		internal fun String.toLegacyReadableFileName(): String =
+			sanitizeContainerFileName(stripLeadingDots = false)
 
-		private fun String.sanitizeFileName(stripLeadingDots: Boolean): String {
-			val sanitized = Normalizer.normalize(this, Normalizer.Form.NFC)
-				.replace("|", " _ ")
-				.replace(invalidFileNameChars, "_")
-				.replace(repeatedWhitespace, " ")
-				.trim()
-				.trimEnd('.')
-				.trim()
-			return (if (stripLeadingDots) sanitized.trimStart('.').trim() else sanitized)
-				.ifEmpty { "Untitled" }
-		}
-
-		internal fun truncateToByteBudget(name: String, maxBytes: Int = MAX_CONTAINER_NAME_BYTES): String {
-			if (name.toByteArray(Charsets.UTF_8).size <= maxBytes) return name
-			val result = StringBuilder()
-			var bytes = 0
-			var index = 0
-			while (index < name.length) {
-				val codePoint = name.codePointAt(index)
-				val charCount = Character.charCount(codePoint)
-				val byteCount = when {
-					codePoint < 0x80 -> 1
-					codePoint < 0x800 -> 2
-					codePoint < 0x10000 -> 3
-					else -> 4
-				}
-				if (bytes + byteCount > maxBytes) break
-				result.append(name, index, index + charCount)
-				bytes += byteCount
-				index += charCount
-			}
-			return result.toString().trimEnd(' ', '.').ifEmpty { "Untitled" }
-		}
+		internal fun truncateToByteBudget(name: String, maxBytes: Int = MAX_CONTAINER_NAME_BYTES): String =
+			name.truncateToUtf8ByteBudget(maxBytes)
 
 		private fun canAdoptDirectory(dir: File): Boolean {
 			return !File(dir, ENTRY_NAME_INDEX).exists()
