@@ -49,6 +49,7 @@ import org.koitharu.kotatsu.core.util.ext.call
 import org.koitharu.kotatsu.core.util.ext.flattenLatest
 import org.koitharu.kotatsu.core.util.ext.printStackTraceDebug
 import org.koitharu.kotatsu.details.data.DetailsNavigationCache
+import org.koitharu.kotatsu.download.domain.maintenance.DownloadMaintenanceUseCase
 import org.koitharu.kotatsu.favourites.data.EXTRA_FAVOURITE_SPACE
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.favourites.domain.DOWNLOADED_FAVOURITES_CATEGORY_ID
@@ -148,6 +149,7 @@ class FavouritesListViewModel @Inject constructor(
 	private val libraryGroupsRepository: LibraryGroupsRepository,
 	private val libraryDuplicateScanUseCase: LibraryDuplicateScanUseCase,
 	private val setSelection: org.koitharu.kotatsu.favourites.domain.FavouriteSetSelectionStore,
+	private val downloadMaintenance: DownloadMaintenanceUseCase,
 ) : MangaListViewModel(settings, mangaDataRepository, localStorageChanges), QuickFilterListener {
 
 	val categoryId: Long = savedStateHandle[AppRouter.KEY_ID] ?: NO_ID
@@ -552,8 +554,12 @@ class FavouritesListViewModel @Inject constructor(
 	 * Downloaded shelf entries come from the persisted favourite_download_index, never from a
 	 * filesystem scan during list rendering. If an index row was lost, the downloaded file is
 	 * invisible here even though it still exists on disk. Opening the shelf is a deliberate user
-	 * action, so it may trigger the existing index maintenance (throttled process-wide); the
-	 * empty state's action forces the same maintenance without the throttle.
+	 * action, so it may trigger maintenance (throttled process-wide); the empty state's action
+	 * forces the same maintenance without the throttle. The shelf rescan runs the full download
+	 * maintenance — ownership repair and missing-folder reconciliation, the same work as the
+	 * Settings action — plus the local index rebuild, so both "rescans" have the same power.
+	 * A folder deleted in a file manager is therefore noticed here; a renamed folder is still
+	 * treated as missing plus rediscovery, exactly as before.
 	 */
 	fun onDownloadedShelfOpened() {
 		val now = SystemClock.elapsedRealtime()
@@ -565,7 +571,10 @@ class FavouritesListViewModel @Inject constructor(
 	fun rescanDownloadedShelf() {
 		lastDownloadedReindexAtElapsedRealtime = SystemClock.elapsedRealtime()
 		viewModelScope.launch(Dispatchers.IO) {
-			runCatchingCancellable { localMangaIndex.rebuildIfRequired() }
+			runCatchingCancellable {
+				downloadMaintenance.run()
+				localMangaIndex.rebuildIfRequired()
+			}
 				.onFailure { it.printStackTraceDebug() }
 			onRefresh()
 		}

@@ -5,6 +5,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.fail
 import org.junit.Test
+import org.koitharu.kotatsu.local.domain.DownloadRemovalKeptReason
 import org.koitharu.kotatsu.local.domain.UnverifiedDownloadRemovalException
 import java.io.IOException
 
@@ -44,5 +45,20 @@ class DownloadRemovalBatchTest {
 		} catch (expected: CancellationException) {
 			assertEquals("cancel", expected.message)
 		}
+	}
+
+	@Test fun reportsKeptReasonsSeparately() = runBlocking {
+		val result = processDownloadRemoval(listOf(1, 2, 3, 4), initial) {
+			when (it) {
+				1 -> throw UnverifiedDownloadRemovalException(reason = DownloadRemovalKeptReason.SHARED_WITH_OTHER_SPACE)
+				2 -> throw UnverifiedDownloadRemovalException(reason = DownloadRemovalKeptReason.OUTSIDE_DESTINATION)
+				3 -> throw UnverifiedDownloadRemovalException(reason = DownloadRemovalKeptReason.NOT_RECORDED)
+				else -> throw UnverifiedDownloadRemovalException()
+			}
+		}
+		assertEquals(
+			initial.copy(keptShared = 1, keptOutsideDestination = 1, keptNotRecorded = 1, ambiguous = 1),
+			result,
+		)
 	}
 }
