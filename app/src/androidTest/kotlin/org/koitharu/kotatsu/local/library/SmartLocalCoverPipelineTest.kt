@@ -2,7 +2,9 @@ package org.koitharu.kotatsu.local.library
 
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.Intent
 import android.content.SharedPreferences
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
@@ -11,9 +13,12 @@ import android.graphics.drawable.Animatable
 import android.graphics.drawable.AnimatedImageDrawable
 import android.graphics.pdf.PdfDocument
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Debug
 import android.os.ParcelFileDescriptor
+import android.os.Process
+import android.os.SystemClock
 import android.provider.DocumentsContract
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -1428,6 +1433,25 @@ class SmartLocalCoverPipelineTest {
         android.util.Log.i("SmartLocalCoverSurvey", "SYNTHETIC mixed350 coldNs=$coldNanos bytes=${report.storage.bytes} median=${report.storage.medianEntryBytes} p90=${report.storage.p90EntryBytes} p95=${report.storage.p95EntryBytes} projected100=${report.storage.projectedP95Bytes(100)} projected350=${report.storage.projectedP95Bytes(350)} projected1000=${report.storage.projectedP95Bytes(1000)}")
     }
 
+    @Test fun folderOwnershipRejectsAnAccessibleSiblingOutsideTheSelectedTree() {
+        put("selected/inside.pdf", pdf(Color.RED))
+        put("outside.pdf", pdf(Color.BLUE))
+        fixtureGrant(false, "selected")
+        try {
+            val documents = LocalDocuments(context)
+            val outer = documents.root(rootUri)
+            val selected = documents.root(DocumentsContract.buildTreeDocumentUri(provider.authority, "selected").toString())
+            val outside = documents.children(outer, outer).single { it.name == "outside.pdf" }
+            val inside = documents.children(selected, selected).single()
+
+            assertTrue(documents.exists(outer, outside))
+            assertTrue(documents.exists(selected, inside))
+            assertFalse(documents.exists(selected, outside))
+        } finally {
+            fixtureGrant(true, "selected")
+        }
+    }
+
     @Test fun revokedProviderPermissionFailsColdWithoutPublicationOrReaderArtifacts() = runBlocking {
         put("book.pdf", pdf(Color.RED)); library.scan()
         val book = library.state.value.books.single()
@@ -1700,13 +1724,30 @@ class SmartLocalCoverPipelineTest {
     private fun contentFiles() = File(context.cacheDir, "smart-local-content").listFiles().orEmpty().toList()
     private fun metrics() = call("fixture-counts")!!
     private fun call(method: String, arg: String? = null, bundle: Bundle? = null) = resolver.call(Uri.parse(rootUri), method, arg, bundle)
-    private fun fixtureGrant(revoke: Boolean) {
+    private fun fixtureGrant(revoke: Boolean, documentId: String = "root") {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val component = "${instrumentation.context.packageName}/${CoverFixtureGrantActivity::class.java.name}"
-        val command = "am start -W -n $component --es recipient ${context.packageName} --ez revoke $revoke"
+        val uri = DocumentsContract.buildTreeDocumentUri(provider.authority, documentId)
+        fun hasReadGrant() = context.checkUriPermission(uri, Process.myPid(), Process.myUid(),
+            Intent.FLAG_GRANT_READ_URI_PERMISSION) == PackageManager.PERMISSION_GRANTED
+
+        // On Oreo the grant activity finishes without drawing, so am start -W can wait
+        // indefinitely after the grant has already changed. Wait for the grant itself.
+        val oreo = Build.VERSION.SDK_INT <= Build.VERSION_CODES.O_MR1
+        if (oreo && hasReadGrant() == !revoke) return
+        val waitForWindow = if (oreo) "" else " -W"
+        val command = "am start$waitForWindow -n $component --es recipient ${context.packageName} " +
+            "--es documentId $documentId --ez revoke $revoke"
         val output = ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand(command))
             .bufferedReader().use { it.readText() }
         check(!output.contains("Error:")) { output }
+        if (oreo) {
+            val deadline = SystemClock.uptimeMillis() + TimeUnit.SECONDS.toMillis(15)
+            while (hasReadGrant() == revoke) {
+                check(SystemClock.uptimeMillis() < deadline) { "Fixture grant did not change (revoke=$revoke): $output" }
+                SystemClock.sleep(30)
+            }
+        }
     }
     private fun putChunked(name: String, bytes: ByteArray) {
         var offset = 0

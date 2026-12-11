@@ -13,7 +13,9 @@ public class CoverFixtureGrantActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        Uri tree = DocumentsContract.buildTreeDocumentUri("org.noirero.miyorare.test.cover-fixtures", "root");
+        String documentId = getIntent().getStringExtra("documentId");
+        Uri tree = DocumentsContract.buildTreeDocumentUri("org.noirero.miyorare.test.cover-fixtures",
+            documentId == null ? "root" : documentId);
         if (getIntent().getBooleanExtra("revoke", false)) {
             revokeUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION);
         } else {
