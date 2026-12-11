@@ -271,6 +271,10 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 								"created=${pagerAdapter?.diagnosticCreationCount ?: 0}",
 						)
 					}
+					// A pure Set switch restores like a type switch: rememberCurrentCategory()
+					// above saved the current category, and the pending restore keeps the
+					// fallback page of a Set without that category from overwriting it.
+					pendingCategoryRestore = contentTypeStore.selectedType.value
 					viewModel.selectSet(set)
 				}
 			}
