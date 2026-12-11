@@ -34,6 +34,7 @@ internal class FavouritesContainerAdapter(
 	private val fragment: Fragment,
 	private val showCategoryCounts: () -> Boolean,
 	private val onListCommitted: (FavouriteTabs) -> Unit,
+	private val runProgrammaticPageChange: (() -> Unit) -> Unit,
 ) : FragmentStateAdapter(fragment), FlowCollector<FavouriteTabs> {
 
 	private val favouriteSpace = FavouriteSpace.fromArgument(
@@ -139,7 +140,9 @@ internal class FavouritesContainerAdapter(
 			if (activeCategoryRemoved && value.isNotEmpty()) {
 				val allIndex = value.indexOfFirst { it.id == FavouritesListFragment.NO_ID }
 				val nearestVisibleIndex = previousIndex.coerceIn(0, value.lastIndex)
-				pager?.setCurrentItem(if (allIndex >= 0) allIndex else nearestVisibleIndex, false)
+				runProgrammaticPageChange {
+					pager?.setCurrentItem(if (allIndex >= 0) allIndex else nearestVisibleIndex, false)
+				}
 			}
 			// Count-only changes never alter ViewPager structure/content. Update the attached badge and
 			// its reserved space directly, avoiding any TabLayoutMediator rebuild for live count updates.

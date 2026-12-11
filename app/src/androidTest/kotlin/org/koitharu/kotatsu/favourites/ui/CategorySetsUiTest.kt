@@ -521,6 +521,13 @@ class CategorySetsUiTest {
 		selection.select(sets.getValue(space)[0], space, FavouriteContentType.MANGA)
 		types.setLastCategoryId(FavouriteContentType.MANGA, mangaCategory, space)
 		types.setLastCategoryId(FavouriteContentType.NOVEL, novelCategory, space)
+		// Mirror the device library: the remembered Novel category holds a real item
+		// (non-zero count, so count emissions keep flowing) and the Novel system
+		// shelves are all visible next to it.
+		runBlocking { repository.updateCategoryMemberships(listOf(manga), mapOf(novelCategory to true), space) }
+		settings.isAllFavouritesVisible = true
+		display.setVirtualCategoryVisible(space, FavouriteContentType.NOVEL, DOWNLOADED_FAVOURITES_CATEGORY_ID, true)
+		display.setVirtualCategoryVisible(space, FavouriteContentType.NOVEL, LOCAL_FAVOURITES_CATEGORY_ID, true)
 		display.setVirtualCategoryVisible(space, FavouriteContentType.MANGA, LOCAL_FAVOURITES_CATEGORY_ID, false)
 
 		try {
@@ -573,12 +580,50 @@ class CategorySetsUiTest {
 				scenario.onActivity { it.findViewById<android.view.View>(R.id.button_category_set).performClick() }
 				tapNativeMenu("Second")
 				awaitCategory(novelCategory)
+				// Change the Novel category's membership immediately before switching
+				// Sets, without awaiting the resulting count emission: on device a
+				// late emission from the Set being left could commit after the tap
+				// and must not consume the restore bound for the target Set. The
+				// deterministic commit ordering is covered by
+				// CategoryRestoreDecisionTest; this keeps the device shape (real
+				// item, live counts) in the UI sequence.
+				runBlocking { repository.updateCategoryMemberships(listOf(otherManga), mapOf(novelCategory to true), space) }
 				scenario.onActivity { it.findViewById<android.view.View>(R.id.button_category_set).performClick() }
 				tapNativeMenu("Utama")
 				awaitCategory(FavouritesListFragment.NO_ID)
 				assertEquals(novelCategory, types.getLastCategoryId(FavouriteContentType.NOVEL, space))
 				scenario.onActivity { it.findViewById<android.view.View>(R.id.button_category_set).performClick() }
 				tapNativeMenu("Second")
+				awaitCategory(novelCategory)
+				assertEquals(novelCategory, types.getLastCategoryId(FavouriteContentType.NOVEL, space))
+				// Manual navigation on the fallback page wins over the retained
+				// restore: choosing the Downloaded shelf in the Set without the
+				// Novel category is remembered, and returning to the other Set
+				// restores that shelf instead of the Novel category.
+				fun selectCategoryTab(categoryId: Long) {
+					scenario.onActivity { activity ->
+						val container = descendants(activity.supportFragmentManager.fragments)
+							.filterIsInstance<FavouritesContainerFragment>().first()
+						val pager = checkNotNull(container.view?.findViewById<ViewPager2>(R.id.pager))
+						val adapter = pager.adapter as FavouritesContainerAdapter
+						val index = (0 until adapter.itemCount).first { adapter.getItem(it).id == categoryId }
+						pager.setCurrentItem(index, false)
+					}
+				}
+				scenario.onActivity { it.findViewById<android.view.View>(R.id.button_category_set).performClick() }
+				tapNativeMenu("Utama")
+				awaitCategory(FavouritesListFragment.NO_ID)
+				assertEquals(novelCategory, types.getLastCategoryId(FavouriteContentType.NOVEL, space))
+				selectCategoryTab(DOWNLOADED_FAVOURITES_CATEGORY_ID)
+				awaitCategory(DOWNLOADED_FAVOURITES_CATEGORY_ID)
+				assertEquals(
+					DOWNLOADED_FAVOURITES_CATEGORY_ID,
+					types.getLastCategoryId(FavouriteContentType.NOVEL, space),
+				)
+				scenario.onActivity { it.findViewById<android.view.View>(R.id.button_category_set).performClick() }
+				tapNativeMenu("Second")
+				awaitCategory(DOWNLOADED_FAVOURITES_CATEGORY_ID)
+				selectCategoryTab(novelCategory)
 				awaitCategory(novelCategory)
 				assertEquals(novelCategory, types.getLastCategoryId(FavouriteContentType.NOVEL, space))
 			}
