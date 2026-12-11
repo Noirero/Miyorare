@@ -1073,7 +1073,13 @@ internal fun InlineChapterHeader(
 		pluralStringResource(R.plurals.chapters, safeTotal, safeTotal)
 	}
 	val toolbarAccent = accent
-	val manageSurface = LocalMangaDetailsMaterial.current?.takeIf { it.style == MangaDetailsVisualStyle.AURORA }
+	val manageSurface = LocalMangaDetailsMaterial.current?.takeIf {
+		when (it.style) {
+			MangaDetailsVisualStyle.AURORA, MangaDetailsVisualStyle.BLOOM,
+			MangaDetailsVisualStyle.CINEMATIC, MangaDetailsVisualStyle.NEXUS -> true
+			else -> false
+		}
+	}
 	val manageBackground = if (manageSurface == null) Modifier else
 		Modifier.background(manageSurface.surface, RoundedCornerShape(8.dp))
 	Spacer(Modifier.height(if (palette.isModern) 6.dp else 8.dp))

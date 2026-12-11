@@ -1,6 +1,7 @@
 package org.koitharu.kotatsu.details.ui
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
@@ -76,6 +77,25 @@ class MangaDetailsMaterialTest {
 			assertNotEquals(dark.surface, light.surface)
 			assertEquals(Color.Black, amoled.background)
 			assertEquals(dark.surface, amoled.surface)
+		}
+	}
+
+	@Test
+	fun refinedAccentsRemainReadableOnRepresentativeTintedSurfaces() {
+		val accents = listOf(Color(0xFF21876D), Color.Black, Color.White, Color(0xFF767676))
+		for (style in MangaDetailsVisualStyle.entries.filter {
+			it != MangaDetailsVisualStyle.CLASSIC && it != MangaDetailsVisualStyle.SIGNATURE &&
+				it != MangaDetailsVisualStyle.TITANIUM
+		}) for (dark in listOf(false, true)) for (accent in accents) {
+			val material = requireNotNull(resolveMangaDetailsMaterial(style, dark, accent, VisualEffectLevel.FULL))
+			val backings = listOf(
+				material.background,
+				material.edge.copy(alpha = 0.24f).compositeOver(material.surface),
+				material.decoration.copy(alpha = 0.24f).compositeOver(material.surface),
+			)
+			for (backing in backings) {
+				assertTrue("$style $dark accent on tinted material", detailsContrast(material.accent, backing) >= 4.5f)
+			}
 		}
 	}
 }

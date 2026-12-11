@@ -2,13 +2,13 @@ package org.koitharu.kotatsu.details.ui
 
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PointMode
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.lerp
@@ -39,13 +39,16 @@ internal fun Modifier.refinedMaterialDecoration(m: MangaDetailsMaterial, role: D
 	// Only a single cached shader or a short rule on repeated rows. Preserve their state and icon contrast.
 	if (row) {
 		val gloss = when (m.style) {
-			MangaDetailsVisualStyle.AURORA -> Brush.linearGradient(0f to edge(0.28f), 0.34f to clear,
-				0.8f to tint(0.10f), 1f to tint(0.35f), end = Offset(w, h))
-			MangaDetailsVisualStyle.OBSIDIAN -> Brush.verticalGradient(0f to edge(0.34f), 0.13f to clear,
-				0.76f to clear, 1f to Color.Black.copy(alpha = 0.20f * strength))
-			MangaDetailsVisualStyle.ATELIER -> Brush.horizontalGradient(0f to edge(0.46f), 0.045f to clear,
-				0.87f to clear, 1f to tint(0.17f))
-			MangaDetailsVisualStyle.BLOOM -> Brush.horizontalGradient(listOf(tint(0.22f), clear, edge(0.27f)))
+			MangaDetailsVisualStyle.AURORA -> Brush.linearGradient(0f to edge(0.36f), 0.18f to clear,
+				0.79f to clear, 1f to tint(0.31f), end = Offset(w, h))
+			MangaDetailsVisualStyle.OBSIDIAN -> Brush.verticalGradient(
+				0f to Color.White.copy(alpha = strength * if (m.dark) 0.10f else 0.78f),
+				0.26f to clear, 0.69f to clear,
+				1f to Color.Black.copy(alpha = strength * if (m.dark) 0.24f else 0.11f))
+			MangaDetailsVisualStyle.ATELIER -> Brush.horizontalGradient(
+				0f to Color.Black.copy(alpha = strength * if (m.dark) 0.30f else 0.09f),
+				0.035f to edge(0.32f), 0.09f to clear, 0.83f to clear, 1f to tint(0.15f))
+			MangaDetailsVisualStyle.BLOOM -> Brush.horizontalGradient(listOf(tint(0.12f), clear, edge(0.15f)))
 			else -> null
 		}
 		onDrawBehind {
@@ -59,30 +62,44 @@ internal fun Modifier.refinedMaterialDecoration(m: MangaDetailsMaterial, role: D
 		}
 	} else when (m.style) {
 		MangaDetailsVisualStyle.AURORA -> {
-			// Soft spectral caustics around a clear core. Their spread follows the optical area of each surface.
-			val radius = if (hero) w * 0.91f else w * 0.59f
-			val ice = Brush.radialGradient(listOf(edge(0.51f), edge(0.13f), clear),
-				point(if (panel) 0.92f else 0.07f, if (hero) 0.22f else 0.82f), radius)
-			val pearl = Brush.radialGradient(listOf(tint(0.56f), tint(0.12f), clear),
-				point(if (panel) 0.1f else 0.96f, if (hero) 0.08f else 0.11f), radius * 0.92f)
-			val fringe = Brush.linearGradient(0f to edge(0.67f), 0.33f to clear,
-				0.65f to Color(0xFFFFC4D6).copy(alpha = 0.26f * strength), 1f to tint(0.63f), end = Offset(w, h))
+			// Concentrate spectral light along the rim; the center stays quiet for text.
+			val radius = min(w, h) * if (hero) 1.45f else 0.92f
+			val ice = Brush.radialGradient(listOf(edge(0.47f), edge(0.15f), clear),
+				point(0.03f, if (hero) 0.12f else 0.04f), radius)
+			val pearl = Brush.radialGradient(listOf(tint(0.48f), tint(0.11f), clear),
+				point(0.98f, if (hero) 0.24f else 0.97f), radius * 0.94f)
+			val lens = Path().apply {
+				moveTo(w, h * 0.40f)
+				cubicTo(w * 0.96f, h * 0.87f, w * 0.83f, h * 0.93f, w * 0.66f, h)
+				lineTo(w, h)
+				close()
+			}
+			val refraction = Brush.radialGradient(
+				0f to tint(0.48f), 0.32f to edge(0.38f), 0.72f to edge(0.08f), 1f to clear,
+				center = point(1f, 1f), radius = min(w, h) * 0.84f)
+			val fringe = Brush.linearGradient(0f to edge(0.73f), 0.38f to clear,
+				0.72f to Color(0xFFFFC4D6).copy(alpha = 0.24f * strength),
+				1f to tint(0.76f), end = Offset(w, h))
 			onDrawBehind {
 				drawRect(ice)
 				drawRect(pearl)
+				if (panel) drawPath(lens, refraction)
 				if (!hero) drawLine(fringe, Offset(unit, h - line), Offset(w - unit, h - line), line * 1.5f)
 			}
 		}
 		MangaDetailsVisualStyle.OBSIDIAN -> {
-			val relief = Brush.verticalGradient(0f to edge(if (hero) 0.18f else 0.46f), 0.10f to edge(0.13f),
-				0.34f to clear, 0.70f to clear, 1f to Color.Black.copy(alpha = strength * if (hero) 0.16f else 0.32f))
-			val rim = Brush.linearGradient(listOf(m.ink.copy(alpha = 0.24f * strength), clear,
-				Color.Black.copy(alpha = 0.54f * strength)), end = Offset(w * 0.33f, h))
-			val inset = line * 2
-			val interior = Size((w - 2 * inset).coerceAtLeast(0f), (h - 2 * inset).coerceAtLeast(0f))
+			// A broad diffuse light and soft edge shadow rather than a shiny inset stroke.
+			val topLight = Color.White.copy(alpha = strength * if (m.dark) 0.13f else 0.82f)
+			val shade = Color.Black.copy(alpha = strength * if (m.dark) 0.29f else 0.13f)
+			val relief = Brush.verticalGradient(
+				0f to topLight, 0.19f to topLight.copy(alpha = topLight.alpha * 0.33f),
+				0.37f to clear, 0.68f to clear, 1f to shade)
+			val ambient = Brush.radialGradient(listOf(
+				Color.White.copy(alpha = strength * if (m.dark) 0.065f else 0.32f), clear),
+				point(0.13f, 0.14f), min(w, h) * 1.20f)
 			onDrawBehind {
 				drawRect(relief)
-				if (!hero) drawRoundRect(rim, Offset(inset, inset), interior, CornerRadius(unit), style = Stroke(line * 1.5f))
+				if (hero || panel) drawRect(ambient)
 			}
 		}
 		MangaDetailsVisualStyle.CINEMATIC -> {
@@ -109,16 +126,17 @@ internal fun Modifier.refinedMaterialDecoration(m: MangaDetailsMaterial, role: D
 				hatch.close()
 			}
 			val pitch = if (hero) 4.dp.toPx() else 2.6.dp.toPx()
-			val count = min(if (hero) 19 else if (panel) 9 else 4, (w / pitch).toInt())
+			val count = min(if (hero) 19 else if (panel) 13 else 4, (min(w, h) / pitch).toInt())
 			for (y in 0 until count) for (x in 0 until count - y) {
-				val cx = (x + 0.5f + (y % 2) * 0.5f) * pitch
+				val inset = (x + 0.5f + (y % 2) * 0.5f) * pitch
+				val cx = if (hero) inset else w - inset
 				val cy = h - (y + 0.5f) * pitch
-				val r = pitch * 0.32f * (count - x - y) / count
+				val r = pitch * 0.36f * (count - x - y) / count
 				dots.addOval(Rect(cx - r, cy - r, cx + r, cy + r))
 			}
 			onDrawBehind {
 				drawPath(hatch, edge(if (hero) 0.72f else 0.43f))
-				drawPath(dots, edge(if (hero) 0.76f else 0.58f))
+				drawPath(dots, edge(if (hero) 0.79f else if (panel) 0.68f else 0.50f))
 				if (panel) drawLine(edge(0.68f), Offset(unit, h - line * 2), Offset(w * 0.82f, h - line), line * 1.5f)
 			}
 		}
@@ -140,18 +158,23 @@ internal fun Modifier.refinedMaterialDecoration(m: MangaDetailsMaterial, role: D
 				if (panel || hero) for (i in 0..2) {
 					val x = w - unit * (2.0f + i * 0.34f)
 					drawLine(tint(0.85f), Offset(x, line * 3), Offset(x - line * 2, line * 6), line)
+					val lowerX = w - unit * (1.55f + i * 0.32f)
+					drawLine(edge(0.56f), Offset(lowerX, h - line * 6), Offset(lowerX - line * 2, h - line * 3), line)
 				}
 			}
 		}
 		MangaDetailsVisualStyle.ROYAL -> {
-			val silk = Brush.linearGradient(0f to tint(0.26f), 0.24f to clear, 0.64f to clear,
-				1f to edge(0.21f), end = Offset(w, h * 0.53f))
+			val silk = Brush.linearGradient(0f to tint(0.20f), 0.22f to clear,
+				0.52f to Color.White.copy(alpha = strength * if (m.dark) 0.035f else 0.32f),
+				0.74f to clear, 1f to edge(0.18f), end = Offset(w, h * 0.53f))
 			val gilt = Brush.horizontalGradient(listOf(edge(0.31f), tint(0.93f), edge(0.31f)))
 			val tooling = Path().apply {
 				moveTo(unit * 0.2f, unit * 1.43f)
 				quadraticBezierTo(unit * 0.2f, unit * 0.24f, unit * 1.42f, unit * 0.21f)
 				quadraticBezierTo(unit * 0.9f, unit * 0.89f, unit * 0.50f, unit * 0.55f)
 				quadraticBezierTo(unit * 0.69f, unit * 0.41f, unit * 0.85f, unit * 0.48f)
+				moveTo(unit * 0.37f, unit * 1.07f)
+				quadraticBezierTo(unit * 0.95f, unit * 0.37f, unit * 1.62f, unit * 0.37f)
 			}
 			onDrawBehind {
 				drawRect(silk)
@@ -164,30 +187,51 @@ internal fun Modifier.refinedMaterialDecoration(m: MangaDetailsMaterial, role: D
 			}
 		}
 		MangaDetailsVisualStyle.ATELIER -> {
-			val leather = Brush.horizontalGradient(0f to Color.Black.copy(alpha = 0.40f * strength),
-				0.025f to edge(0.47f), 0.052f to tint(0.20f), 0.14f to clear,
-				0.79f to clear, 1f to edge(0.34f))
-			val grain = Path()
-			val count = if (hero) 172 else if (panel) 68 else 18
-			for (i in 1..count) {
-				val x = ((i * 127 % 239) / 239f) * w
-				val y = ((i * 173 % 251) / 251f) * h
-				grain.moveTo(x, y)
-				grain.lineTo(x + line * (1 + i % 4), y + line * (i % 3 - 1))
+			// The page/binding has a quiet center and warmer, worn edges. Use two
+			// bounded point batches for the grain rather than hundreds of stroked subpaths.
+			val binding = Brush.horizontalGradient(
+				0f to Color.Black.copy(alpha = strength * if (m.dark) 0.45f else 0.12f),
+				0.018f to edge(0.45f), 0.044f to tint(0.18f), 0.10f to clear,
+				0.82f to clear, 1f to edge(0.29f))
+			val age = Brush.radialGradient(listOf(clear, clear, tint(if (m.dark) 0.13f else 0.20f)),
+				center = point(0.50f, 0.46f), radius = w.coerceAtLeast(h) * 0.72f)
+			val count = if (hero) 320 else if (panel) 144 else 28
+			val pores = List(count) { i ->
+				point(((i * 127 + 19) % 397) / 397f, ((i * 173 + 41) % 401) / 401f)
+			}
+			val flecks = List(count) { i ->
+				point(((i * 139 + 73) % 409) / 409f, ((i * 197 + 11) % 419) / 419f)
+			}
+			val tooling = Path().apply {
+				moveTo(unit * 0.26f, unit * 1.35f)
+				cubicTo(unit * 0.28f, unit * 0.45f, unit * 0.95f, unit * 0.20f, unit * 1.42f, unit * 0.22f)
+				quadraticBezierTo(unit * 1.12f, unit * 0.80f, unit * 0.60f, unit * 0.67f)
+				quadraticBezierTo(unit * 0.89f, unit * 0.30f, unit * 1.13f, unit * 0.45f)
+				moveTo(unit * 0.41f, unit * 1.12f)
+				quadraticBezierTo(unit * 0.80f, unit * 0.87f, unit * 1.18f, unit * 0.98f)
 			}
 			val ribbon = Path().apply {
-				val x = w - unit * 1.8f
+				val x = w - unit * 1.20f
 				moveTo(x, 0f)
-				lineTo(x + unit, 0f)
-				lineTo(x + unit, unit * 2.6f)
-				lineTo(x + unit * 0.5f, unit * 2.15f)
-				lineTo(x, unit * 2.6f)
+				lineTo(x + unit * 0.65f, 0f)
+				lineTo(x + unit * 0.65f, unit * 2.35f)
+				lineTo(x + unit * 0.325f, unit * 2.02f)
+				lineTo(x, unit * 2.35f)
 				close()
 			}
 			onDrawBehind {
-				drawRect(leather)
-				drawPath(grain, edge(if (m.dark) 0.29f else 0.36f), style = Stroke(line * 0.76f))
-				drawLine(edge(0.61f), Offset(unit * 0.52f, 0f), Offset(unit * 0.52f, h), line)
+				drawRect(binding)
+				if (hero || panel) drawRect(age)
+				drawPoints(pores, PointMode.Points,
+					(if (m.dark) Color.Black else m.edge).copy(alpha = strength * if (m.dark) 0.37f else 0.22f),
+					strokeWidth = line * 0.92f, cap = StrokeCap.Round)
+				drawPoints(flecks, PointMode.Points, edge(if (m.dark) 0.20f else 0.17f),
+					strokeWidth = line * 0.67f, cap = StrokeCap.Round)
+				if (hero || panel) {
+					drawLine(edge(0.53f), Offset(unit * 0.52f, 0f), Offset(unit * 0.52f, h), line)
+					drawPath(tooling, edge(0.77f), style = Stroke(line * 0.80f))
+					rotate(180f, pivot = center) { drawPath(tooling, edge(0.77f), style = Stroke(line * 0.80f)) }
+				}
 				if (hero) {
 					drawPath(ribbon, lerp(m.surface, Color(0xFF752F2D), 0.72f))
 					drawPath(ribbon, edge(0.74f), style = Stroke(line))
@@ -195,16 +239,19 @@ internal fun Modifier.refinedMaterialDecoration(m: MangaDetailsMaterial, role: D
 			}
 		}
 		MangaDetailsVisualStyle.BLOOM -> {
+			// Layer a translucent contour at the perimeter instead of filling
+			// a large solid wedge behind labels and repeating it on every card.
 			val petals = Path().apply {
-				moveTo(w, if (hero) 0f else h * 0.12f)
-				cubicTo(w * 0.88f, h * 0.14f, w * 0.95f, h * 0.38f, w * 0.80f, h * 0.51f)
-				cubicTo(w * 0.67f, h * 0.65f, w * 0.94f, h * 0.63f, w, h * 0.85f)
+				moveTo(w, h * 0.09f)
+				cubicTo(w * 0.91f, h * 0.18f, w * 0.96f, h * 0.44f, w * 0.85f, h * 0.61f)
+				cubicTo(w * 0.81f, h * 0.77f, w * 0.94f, h * 0.89f, w, h)
 				close()
 			}
-			val lilac = Brush.radialGradient(listOf(edge(0.64f), clear),
-				point(if (hero) 0f else 0.14f, if (hero) 0.20f else 1.30f), w * 0.74f)
-			val rose = Brush.linearGradient(listOf(tint(0.16f), tint(0.62f),
-				Color(0xFFF5B68E).copy(alpha = 0.44f * strength)), end = Offset(w, h))
+			val lilac = Brush.radialGradient(listOf(edge(if (hero) 0.38f else 0.25f), edge(0.10f), clear),
+				point(if (hero) 0.08f else 0.16f, if (hero) 0.13f else 1.12f), w * 0.63f)
+			val rose = Brush.horizontalGradient(
+				0f to clear, 0.82f to clear, 0.93f to tint(0.21f),
+				1f to Color(0xFFF5B68E).copy(alpha = 0.29f * strength))
 			onDrawBehind {
 				drawRect(lilac)
 				if (hero || panel) drawPath(petals, rose)

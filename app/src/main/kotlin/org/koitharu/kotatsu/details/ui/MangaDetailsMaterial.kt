@@ -21,6 +21,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.Dp
@@ -121,7 +122,13 @@ internal fun resolveMangaDetailsMaterial(
 	if (style == MangaDetailsVisualStyle.CLASSIC) return null
 	val colors = materialColors(style, dark)
 	val ink = readableInk(colors.surface)
-	val accent = ensureDetailsContrast(themeAccent, colors.surface, ink)
+	val accentSurfaces = if (style == MangaDetailsVisualStyle.SIGNATURE ||
+		style == MangaDetailsVisualStyle.TITANIUM) listOf(colors.surface) else listOf(
+		colors.surface, colors.backdrop,
+		colors.edge.copy(alpha = 0.24f).compositeOver(colors.surface),
+		colors.ornament.copy(alpha = 0.24f).compositeOver(colors.surface),
+	)
+	val accent = ensureDetailsContrast(themeAccent, accentSurfaces, ink)
 	return MangaDetailsMaterial(
 		style = style,
 		background = if (dark && amoled) Color.Black else colors.backdrop,
@@ -147,14 +154,15 @@ internal fun detailsContrast(first: Color, second: Color): Float {
 private fun readableInk(background: Color): Color =
 	if (detailsContrast(Color.White, background) >= detailsContrast(Color.Black, background)) Color.White else Color.Black
 
-private fun ensureDetailsContrast(color: Color, surface: Color, towards: Color): Color {
+private fun ensureDetailsContrast(color: Color, surfaces: List<Color>, towards: Color): Color {
+	fun readable(candidate: Color) = surfaces.all { detailsContrast(candidate, it) >= 4.5f }
 	val opaque = color.copy(alpha = 1f)
-	if (detailsContrast(opaque, surface) >= 4.5f) return opaque
+	if (readable(opaque)) return opaque
 	var low = 0f
 	var high = 1f
 	repeat(8) {
 		val mix = (low + high) / 2f
-		if (detailsContrast(lerp(opaque, towards, mix), surface) >= 4.5f) high = mix else low = mix
+		if (readable(lerp(opaque, towards, mix))) high = mix else low = mix
 	}
 	return lerp(opaque, towards, high)
 }
@@ -219,6 +227,10 @@ internal fun DetailsMaterialSurface(
 	val stroke = when {
 		material == null -> border
 		highlighted -> BorderStroke(2.dp, material.accent)
+		material.style == MangaDetailsVisualStyle.OBSIDIAN -> BorderStroke(
+			if (compact) 0.65.dp else 0.8.dp,
+			material.edge.copy(alpha = if (material.dark) 0.49f else 0.31f),
+		)
 		compact && material.style == MangaDetailsVisualStyle.MANGA_INK ->
 			BorderStroke(1.dp, material.edge.copy(alpha = if (material.dark) 0.77f else 0.65f))
 		compact -> BorderStroke(0.85.dp, Brush.linearGradient(
@@ -239,7 +251,7 @@ internal fun DetailsMaterialSurface(
 	val shadow = when {
 		material == null -> shadowElevation
 		material.effectLevel == VisualEffectLevel.LIGHT || compact -> 0.dp
-		material.style == MangaDetailsVisualStyle.OBSIDIAN -> 5.dp
+		material.style == MangaDetailsVisualStyle.OBSIDIAN -> if (role == DetailsMaterialRole.PANEL || role == DetailsMaterialRole.COVER) 3.dp else 1.dp
 		role == DetailsMaterialRole.COVER -> 3.dp
 		else -> 0.dp
 	}
@@ -285,10 +297,11 @@ internal fun MangaDetailsMaterial.artworkScrim(): Brush {
 		// reading surface before reaching the chapter list.
 		val tint = lerp(background, decoration, if (dark) 0.12f else 0.08f)
 		return Brush.verticalGradient(
-			0f to tint.copy(alpha = if (dark) 0.60f else 0.56f),
-			0.20f to background.copy(alpha = if (dark) 0.57f else 0.62f),
-			0.55f to background.copy(alpha = 0.78f),
-			1f to background.copy(alpha = 0.90f),
+			0f to tint.copy(alpha = if (dark) 0.52f else 0.50f),
+			0.20f to background.copy(alpha = if (dark) 0.59f else 0.63f),
+			0.46f to background.copy(alpha = 0.80f),
+			0.76f to background.copy(alpha = 0.96f),
+			1f to background,
 		)
 	}
 	if (style == MangaDetailsVisualStyle.MANGA_INK || style == MangaDetailsVisualStyle.ATELIER) {
