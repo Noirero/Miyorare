@@ -285,11 +285,17 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 					// being left cannot consume it and the fallback page of a Set without
 					// the category cannot overwrite it.
 					val type = contentTypeStore.selectedType.value
-					pendingCategoryRestore = PendingCategoryRestore(
-						type = type,
-						setId = set.setId,
-						categoryId = contentTypeStore.getLastCategoryId(type, viewModel.favouriteSpace),
-					)
+					// No remembered category yet means there is nothing to restore
+					// or protect, so no pending restore is started.
+					pendingCategoryRestore = contentTypeStore
+						.getLastCategoryId(type, viewModel.favouriteSpace)
+						?.let { categoryId ->
+							PendingCategoryRestore(
+								type = type,
+								setId = set.setId,
+								categoryId = categoryId,
+							)
+						}
 					viewModel.selectSet(set)
 				}
 			}
@@ -526,11 +532,17 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 			// intermediate tab list (new type, previous Set) must not consume the
 			// restore. Without one, bind to the active Set; before the first
 			// selection is known the first committed tab list is the target.
-			pendingCategoryRestore = PendingCategoryRestore(
-				type = type,
-				setId = pendingCategoryRestore?.setId ?: viewModel.activeSet.value?.setId,
-				categoryId = contentTypeStore.getLastCategoryId(type, viewModel.favouriteSpace),
-			)
+			// A type with no remembered category yet has nothing to restore or
+			// protect, so no pending restore is started for it.
+			pendingCategoryRestore = contentTypeStore
+				.getLastCategoryId(type, viewModel.favouriteSpace)
+				?.let { categoryId ->
+					PendingCategoryRestore(
+						type = type,
+						setId = pendingCategoryRestore?.setId ?: viewModel.activeSet.value?.setId,
+						categoryId = categoryId,
+					)
+				}
 		}
 		val checkedId = if (type == FavouriteContentType.NOVEL) {
 			R.id.button_content_novel
