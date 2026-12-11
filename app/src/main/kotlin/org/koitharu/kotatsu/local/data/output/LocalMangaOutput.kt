@@ -72,6 +72,9 @@ sealed class LocalMangaOutput(
 		const val NOVEL_DIR_NAME = "00.Novel"
 		const val SUFFIX_TMP = ".tmp"
 		const val MAX_CONTAINER_NAME_BYTES = org.koitharu.kotatsu.core.util.ext.MAX_CONTAINER_NAME_BYTES
+
+		/** Filesystem limit for a single path component, in UTF-8 bytes. */
+		const val MAX_FILE_NAME_BYTES = 255
 		private val mutex = Mutex()
 
 		suspend fun getOrCreate(
@@ -196,10 +199,15 @@ sealed class LocalMangaOutput(
 					}.orEmpty().toList()
 				} else names.flatMap { name -> listOf(File(parent, name), File(parent, "$name.cbz")) }
 			}
-			return candidates.filter { file ->
+			// Legacy candidates keep their full pre-bound name, which can exceed the
+		// 255-byte filesystem component limit for very long titles. Such a name
+		// cannot exist on disk, and canonicalizing it throws "File name too long"
+		// on Android instead of simply missing. Only existing candidates (whose
+		// components necessarily fit) may be canonicalized.
+			return candidates.filter { it.exists() }.filter { file ->
 				val canonical = file.canonicalFile
 				canonical.parentFile == file.parentFile?.canonicalFile && canonical.toPath() != rootPath &&
-					canonical.toPath().startsWith(rootPath) && file.exists()
+					canonical.toPath().startsWith(rootPath)
 			}.distinctBy { it.canonicalFile }
 		}
 
@@ -301,7 +309,12 @@ sealed class LocalMangaOutput(
 				bases.flatMap { base ->
 					(0..maxSuffix).flatMap { suffix ->
 						val name = if (suffix == 0) base else base + "_" + suffix
-						listOf(File(parent, name), File(parent, "$name.cbz"), File(parent, "$name.epub"))
+						// Names over the 255-byte component limit cannot exist and
+						// canonicalizing them throws on Android; the bounded base
+						// variants always fit and keep first-download protection.
+						listOf(name, "$name.cbz", "$name.epub")
+							.filter { it.toByteArray(Charsets.UTF_8).size <= MAX_FILE_NAME_BYTES }
+							.map { File(parent, it) }
 					}
 				}
 			}.distinctBy { it.canonicalPath }
