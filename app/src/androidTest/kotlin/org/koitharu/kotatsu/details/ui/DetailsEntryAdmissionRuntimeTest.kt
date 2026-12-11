@@ -214,7 +214,7 @@ class DetailsEntryAdmissionRuntimeTest {
                         // Remove only the category created by this synthetic fixture.
                         database.openHelper.writableDatabase.execSQL(
                             "DELETE FROM favourite_categories WHERE category_id = ? AND title = ?",
-                            arrayOf(it, FIXTURE_TITLE),
+                            arrayOf<Any>(it, FIXTURE_TITLE),
                         )
                     }
                 }
