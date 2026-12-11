@@ -42,7 +42,6 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNot
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.flow.transformLatest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
@@ -150,29 +149,25 @@ class DetailsExpressiveActivity :
 	 * is treated as an actual vault item and may trigger authentication.
 	 */
 	private val privateContentStateFlow by lazy {
-		combine(
-			// Classify the same ID the renderer already owns, without waiting for its derived Manga.
-			// One Room subscription covers every table read by isPrivateOnly, including isolation mode.
-			viewModel.mangaDetails.map { it?.id }.distinctUntilChanged(),
-			database.invalidationTracker.createFlow(
+		// Use the canonical route only to schedule a fresh lookup, not to grant Normal admission.
+		val navigationId = intent.data
+			?.takeIf { it.isHierarchical && it.scheme == "kotatsu" && it.path?.trim('/') == "manga" }
+			?.getQueryParameter("id")?.toLongOrNull()?.takeIf { it != 0L }
+		startDetailsMembershipResolution(
+			scope = lifecycleScope,
+			navigationId = navigationId,
+			invalidations = database.invalidationTracker.createFlow(
 				TABLE_PRIVATE_FAVOURITES, TABLE_FAVOURITES, TABLE_FAVOURITE_CATEGORIES,
 				emitInitialState = true,
 			),
-		) { id, _ -> id }
-			.transformLatest { id ->
-				emit(DetailsMembership(id))
-				if (id == null) return@transformLatest
-				val isPrivate = runCatchingCancellable {
+			resolvePrivateOnly = { id ->
+				runCatchingCancellable {
 					database.getPrivateFavouritesDao().isPrivateOnly(id)
 				}.getOrNull()
-				emit(DetailsMembership(id, when (isPrivate) {
-					true -> PrivateContentState.PRIVATE
-					false -> PrivateContentState.NORMAL
-					null -> PrivateContentState.UNKNOWN
-				}, pending = false))
-			}
-			.distinctUntilChanged()
-			.stateIn(lifecycleScope, SharingStarted.Eagerly, DetailsMembership(null))
+			},
+			details = { viewModel.mangaDetails },
+			detailsId = { it?.id },
+		)
 	}
 
 	private val privateVaultContentFlow by lazy {
