@@ -2,6 +2,7 @@ package org.koitharu.kotatsu.download.ui.list
 
 import kotlinx.coroutines.CancellationException
 import org.koitharu.kotatsu.core.util.ext.printStackTraceDebug
+import org.koitharu.kotatsu.local.domain.DownloadRemovalKeptReason
 import org.koitharu.kotatsu.local.domain.UnverifiedDownloadRemovalException
 
 internal data class DownloadRemovalFeedback(
@@ -13,6 +14,9 @@ internal data class DownloadRemovalFeedback(
 	val missing: Int = 0,
 	val failed: Int = 0,
 	val notAttempted: Int = 0,
+	val keptShared: Int = 0,
+	val keptOutsideDestination: Int = 0,
+	val keptNotRecorded: Int = 0,
 )
 
 internal data class DownloadRemovalSelection(
@@ -47,7 +51,22 @@ internal suspend fun <T> processDownloadRemoval(
 		} catch (e: CancellationException) {
 			throw e
 		} catch (e: UnverifiedDownloadRemovalException) {
-			if (e.missing) DownloadRemovalOutcome.MISSING else DownloadRemovalOutcome.AMBIGUOUS
+			// Kept in the list with files kept; the reason is reported, not hidden
+			// behind a generic "could not verify" count.
+			result = when {
+				e.missing -> result.copy(missing = result.missing + 1)
+				e.reason == DownloadRemovalKeptReason.SHARED_WITH_OTHER_SPACE ->
+					result.copy(keptShared = result.keptShared + 1)
+				e.reason == DownloadRemovalKeptReason.OUTSIDE_DESTINATION ->
+					result.copy(keptOutsideDestination = result.keptOutsideDestination + 1)
+				e.reason == DownloadRemovalKeptReason.NOT_RECORDED ->
+					result.copy(keptNotRecorded = result.keptNotRecorded + 1)
+				// No explicit kept reason: ownership could not be verified at all
+				// (e.g. duplicate jobs claiming one file), which stays ambiguous
+				// rather than being reported as not recorded.
+				else -> result.copy(ambiguous = result.ambiguous + 1)
+			}
+			continue
 		} catch (e: Exception) {
 			e.printStackTraceDebug()
 			DownloadRemovalOutcome.FAILED

@@ -119,15 +119,20 @@ class DownloadsViewModel @Inject constructor(
 	private val emptyChapters = MutableStateFlow<DownloadChaptersState>(DownloadChaptersState.Loading)
 	private val chaptersRetryNonce = MutableStateFlow(0)
 	private val pendingUiActions = MutableStateFlow<Map<UUID, DownloadUiAction>>(emptyMap())
-	private val downloadSizes = DownloadSizeHydration<SizeRequest>(viewModelScope + Dispatchers.IO) { workId, request ->
+	private val downloadSizes = DownloadSizeHydration<SizeRequest, DownloadSizeResult>(
+		viewModelScope + Dispatchers.IO,
+	) { workId, request ->
 		runCatchingCancellable {
 			// Only when the strict resolver cannot identify the size artifact (e.g. the task
 			// record is gone) may the size come from the manga's own indexed local copy.
 			val artifact = downloadSizeResolver.findSizeArtifact(
 				workId, request.manga, request.task, request.committedPath, favouriteSpace,
 			) ?: downloadSizeResolver.findFallbackSizeArtifact(request.manga, favouriteSpace)
-			artifact?.let { file -> DiskUtil.getDirectorySize(file) }?.coerceAtLeast(0L) ?: 0L
-		}.getOrDefault(0L)
+			DownloadSizeResult(
+				sizeBytes = artifact?.let { file -> DiskUtil.getDirectorySize(file) }?.coerceAtLeast(0L) ?: 0L,
+				presence = downloadSizeResolver.filePresence(request.manga, request.task, favouriteSpace),
+			)
+		}.getOrDefault(DownloadSizeResult(0L, DownloadFilePresence.UNKNOWN))
 	}
 
 	/**
@@ -187,15 +192,22 @@ class DownloadsViewModel @Inject constructor(
 	 */
 	private val rawWorks = combine(baseWorks, pendingUiActions, downloadSizes.sizes) { list, actions, sizes ->
 		list?.map { item ->
-			val hydratedSize = if (
+			val hydrated = if (
 				item.workState == WorkInfo.State.SUCCEEDED ||
 				(item.workState == WorkInfo.State.RUNNING && item.isPaused)
 			) {
-				sizes[item.id] ?: 0L
+				sizes[item.id]
 			} else {
-				0L
+				null
 			}
-			item.copy(downloadSizeBytes = hydratedSize)
+			item.copy(
+				downloadSizeBytes = hydrated?.sizeBytes ?: 0L,
+				filePresence = if (item.workState == WorkInfo.State.SUCCEEDED) {
+					hydrated?.presence ?: DownloadFilePresence.UNKNOWN
+				} else {
+					DownloadFilePresence.UNKNOWN
+				},
+			)
 				.applyUiAction(actions[item.id])
 		}
 	}.stateIn(viewModelScope + Dispatchers.Default, SharingStarted.Eagerly, null)
@@ -621,6 +633,14 @@ class DownloadsViewModel @Inject constructor(
 				// Size must come from the members that own the visible state. In particular, an
 				// active row must not borrow the directory size of an older completed sibling.
 				downloadSizeBytes = stateMembers.maxOfOrNull { it.downloadSizeBytes } ?: 0L,
+				filePresence = when {
+					stateMembers.any { it.filePresence == DownloadFilePresence.PRESENT } ->
+						DownloadFilePresence.PRESENT
+					stateMembers.isNotEmpty() &&
+						stateMembers.all { it.filePresence == DownloadFilePresence.MISSING_OR_MOVED } ->
+						DownloadFilePresence.MISSING_OR_MOVED
+					else -> DownloadFilePresence.UNKNOWN
+				},
 				queueReason = when {
 					stateMembers.any { it.queueReason == DownloadQueueReason.WAITING_FOR_WIFI } ->
 						DownloadQueueReason.WAITING_FOR_WIFI
@@ -740,6 +760,8 @@ class DownloadsViewModel @Inject constructor(
 	}
 
 	private data class SizeRequest(val manga: Manga, val task: DownloadTask?, val committedPath: String?)
+
+private data class DownloadSizeResult(val sizeBytes: Long, val presence: DownloadFilePresence)
 
 	private fun emptyStateList() = listOf(
 		EmptyState(

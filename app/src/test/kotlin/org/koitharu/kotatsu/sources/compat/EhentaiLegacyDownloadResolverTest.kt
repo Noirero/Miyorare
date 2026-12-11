@@ -5,6 +5,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.koitharu.kotatsu.core.util.ext.toBoundedContainerFileName
 import java.io.File
 import java.nio.file.Files
 
@@ -170,6 +171,31 @@ class EhentaiLegacyDownloadResolverTest {
 					downloadedTitle = "Gallery [English]",
 					downloadedUrl = mangaDir.toURI().toString(),
 				),
+			)
+		}
+	}
+
+	@Test
+	fun `bounded container name of a very long title matches its full title`() {
+		val title = "[STANKY (Kaedeko, yozo)] Kendoubu Shushou de Osananajimi no Bijin de Tsuyoi " +
+			"Boku no Kanojo ga, Charao ni Assari Otosareru Wake ga Nai\uFF5CThere's No Way My " +
+			"Childhood Friend, Who's Both My Girlfriend and a Gorgeous, Strong Kendo Captain, " +
+			"Would Fall So Easily for Some Fuckboy [English] [Crystallized] [Digital]"
+		val bounded = title.toBoundedContainerFileName()
+		assertTrue(bounded.toByteArray(Charsets.UTF_8).size <= 240)
+		assertTrue(EhentaiLegacyDownloadResolver.titlesMatch(title, bounded))
+		assertTrue(EhentaiLegacyDownloadResolver.titlesMatch(title, bounded + "_1"))
+		withTempRoot { root ->
+			val mangaDir = legacyMangaDirectory(root, "ExHentai (OTHER)", bounded)
+			val chapters = EhentaiLegacyDownloadResolver.findTitleMatchedChapters(root, title)
+			assertEquals(
+				listOf(File(mangaDir, "Chapter.cbz").canonicalFile),
+				chapters.map { it.canonicalFile },
+			)
+			val choices = EhentaiLegacyDownloadResolver.findReadChoiceCandidates(root, title)
+			assertEquals(
+				listOf(File(mangaDir, "Chapter.cbz").canonicalFile),
+				choices.map { it.canonicalFile },
 			)
 		}
 	}

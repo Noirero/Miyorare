@@ -2,7 +2,7 @@
 <resources>
     <string name="download_maintenance_title">Check &amp; repair downloads</string>
     <string name="download_maintenance_description">Check current and older downloads and repair compatibility and indexes without deleting files.</string>
-    <string name="download_maintenance_reassurance">Files are never deleted or moved. Ambiguous items are left untouched.</string>
+    <string name="download_maintenance_reassurance">Download files are never deleted or moved. Only stale temporary staging files older than a day are cleaned up. Ambiguous items are left untouched.</string>
     <string name="download_maintenance_preparing">Preparing…</string>
     <string name="download_maintenance_scanning">Scanning storage…</string>
     <string name="download_maintenance_identifying">Identifying downloads…</string>
@@ -33,4 +33,5 @@
     <string name="download_maintenance_storage_changed">Storage changed during verification. No replacement index was installed; try again.</string>
     <string name="download_maintenance_cancelled">The check was interrupted. Completed atomic repairs remain valid.</string>
     <string name="download_maintenance_io_error">The item could not be processed. Check storage access and try again.</string>
+    <string name="download_maintenance_unaccounted">Unrecorded download files: %1$s</string>
 </resources>

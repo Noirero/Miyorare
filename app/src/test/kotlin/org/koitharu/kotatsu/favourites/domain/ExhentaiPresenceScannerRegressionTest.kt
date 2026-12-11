@@ -3,6 +3,7 @@ package org.koitharu.kotatsu.favourites.domain
 import java.io.File
 import java.nio.file.Files
 import org.junit.Test
+import org.koitharu.kotatsu.core.util.ext.toBoundedContainerFileName
 
 internal class ExhentaiPresenceScannerRegressionTest {
     @Test fun normalizedLegacyFolderTitleMatchesTaggedGalleryTitle() {
@@ -16,6 +17,28 @@ internal class ExhentaiPresenceScannerRegressionTest {
             check(scan.availability == ExhentaiPresenceScanner.Availability.AVAILABLE)
             check(scan.snapshot.candidatesFor("[Artist] My Manga (C99)") == listOf(chapter.canonicalPath))
             check(scan.snapshot.candidatesFor("Unrelated Gallery").isEmpty())
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test fun boundedLongTitleFolderIsPresentForFullTitle() {
+        val root = Files.createTempDirectory("exhentai-bounded-title").toFile()
+        try {
+            val title = "[STANKY (Kaedeko, yozo)] Kendoubu Shushou de Osananajimi no Bijin de Tsuyoi " +
+                "Boku no Kanojo ga, Charao ni Assari Otosareru Wake ga Nai\uFF5CThere's No Way My " +
+                "Childhood Friend, Who's Both My Girlfriend and a Gorgeous, Strong Kendo Captain, " +
+                "Would Fall So Easily for Some Fuckboy [English] [Crystallized] [Digital]"
+            val bounded = title.toBoundedContainerFileName()
+            check(bounded.toByteArray(Charsets.UTF_8).size <= 240)
+            val chapter = File(root, "downloads/ExHentai (OTHER)/$bounded/Chapter.cbz")
+            check(chapter.parentFile!!.mkdirs())
+            chapter.writeText("CBZ contents need not be readable")
+            val scanner = ExhentaiPresenceScanner(setOf("ExHentai (OTHER)"))
+            val scan = scanner.scan(root)
+            check(scan.availability == ExhentaiPresenceScanner.Availability.AVAILABLE)
+            check(scan.snapshot.hasDownloaded(title))
+            check(scan.snapshot.candidatesFor(title) == listOf(chapter.canonicalPath))
         } finally {
             root.deleteRecursively()
         }
