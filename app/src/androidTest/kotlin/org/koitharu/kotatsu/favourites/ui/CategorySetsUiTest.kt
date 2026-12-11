@@ -168,6 +168,17 @@ class CategorySetsUiTest {
 		compose.onNodeWithText(title, useUnmergedTree = true).performClick()
 	}
 	private fun pages(): List<Int> = Regex("\\d+").findAll(compose.onNodeWithTag("category-pages").fetchSemanticsNode().config[SemanticsProperties.ContentDescription].joinToString()).map { it.value.toInt() }.toList()
+	private fun awaitPages(first: Int, last: Int) {
+		var observed: List<Int>? = null
+		try {
+			await {
+				observed = runCatching { pages() }.getOrNull()
+				observed == listOf(first, last)
+			}
+		} catch (error: ComposeTimeoutException) {
+			throw AssertionError("Category pages did not become [$first, $last]: observed=$observed", error)
+		}
+	}
 	private fun memberships(space: FavouriteSpace = FavouriteSpace.NORMAL) = runBlocking { repository.getCategoriesIds(manga.id, space) }
 	private fun awaitSelected(tag: String) = await {
 		compose.onAllNodesWithTag(tag).fetchSemanticsNodes().singleOrNull()?.let {
@@ -243,7 +254,7 @@ class CategorySetsUiTest {
 			checkbox(second[0]).performClick()
 			assertTrue(memberships().isEmpty())
 			choose("Utama", "Second")
-			await { pages().first() == 2 && pages().last() == count }
+			awaitPages(2, count)
 			compose.onNodeWithTag("category-pages").performTouchInput { swipeRight() }
 			await { pages().first() == 1 }
 			checkbox(first[0]).assertIsOn()
