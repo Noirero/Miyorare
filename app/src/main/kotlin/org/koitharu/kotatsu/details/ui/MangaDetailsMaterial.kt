@@ -148,7 +148,7 @@ internal fun resolveMangaDetailsMaterial(
 			)
 			if (dark) backings + listOf(
 				// At most one of the two dark hero fields can be at its peak.
-				colors.decoration.copy(alpha = 0.06f).compositeOver(
+				colors.ornament.copy(alpha = 0.06f).compositeOver(
 					colors.edge.copy(alpha = 0.26f).compositeOver(colors.backdrop)),
 				peach.copy(alpha = 0.26f).compositeOver(
 					colors.edge.copy(alpha = 0.06f).compositeOver(colors.backdrop)),
