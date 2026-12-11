@@ -58,7 +58,7 @@ private val repeatedContainerWhitespace = Regex("\\s+")
  * EhentaiLegacyDownloadResolver.titleKeys.
  */
 fun String.toBoundedContainerFileName(): String =
-	truncateToUtf8ByteBudget(sanitizeContainerFileName(stripLeadingDots = true))
+	sanitizeContainerFileName(stripLeadingDots = true).truncateToUtf8ByteBudget()
 
 /** Sanitized container name without the byte bound; legacy lookup candidates only. */
 fun String.sanitizeContainerFileName(stripLeadingDots: Boolean): String {
