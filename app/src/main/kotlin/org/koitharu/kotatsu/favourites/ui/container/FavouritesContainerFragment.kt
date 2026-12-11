@@ -536,10 +536,17 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 		val restoreType = pendingCategoryRestore
 		if (restoreType == tabs.type && value.isNotEmpty()) {
 			val categoryId = contentTypeStore.getLastCategoryId(restoreType, viewModel.favouriteSpace)
-			val target = value.indexOfFirst { it.id == categoryId }.takeIf { it >= 0 } ?: 0
-			binding.pager.setCurrentItem(target, false)
-			contentTypeStore.setLastCategoryId(restoreType, value[target].id, viewModel.favouriteSpace)
-			pendingCategoryRestore = null
+			val target = value.indexOfFirst { it.id == categoryId }
+			if (target >= 0) {
+				binding.pager.setCurrentItem(target, false)
+				contentTypeStore.setLastCategoryId(restoreType, value[target].id, viewModel.favouriteSpace)
+				pendingCategoryRestore = null
+			} else if (binding.pager.currentItem >= value.size) {
+				// The remembered category is not in this tab list yet: it may belong to a
+				// Set whose tabs have not committed. Keep the restore pending and keep the
+				// remembered category instead of overwriting it with a fallback page.
+				binding.pager.setCurrentItem(0, false)
+			}
 		} else if (restoreType == null && value.isNotEmpty()) {
 			if (binding.pager.currentItem >= value.size) binding.pager.setCurrentItem(0, false)
 			rememberCurrentCategory()

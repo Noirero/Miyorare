@@ -514,17 +514,28 @@ class CategorySetsUiTest {
 
 		try {
 			ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java)).use { scenario ->
-				fun awaitCategory(expected: Long) = await {
+				fun awaitCategory(expected: Long) {
 					var selected: Long? = null
-					scenario.onActivity { activity ->
-						val container = descendants(activity.supportFragmentManager.fragments)
-							.filterIsInstance<FavouritesContainerFragment>().firstOrNull()
-						val pager = container?.view?.findViewById<ViewPager2>(R.id.pager)
-						if (container != null && pager != null) {
-							selected = (container.childFragmentManager.findCurrentPagerFragment(pager) as? FavouritesListFragment)?.categoryId
+					try {
+						await {
+							scenario.onActivity { activity ->
+								val container = descendants(activity.supportFragmentManager.fragments)
+									.filterIsInstance<FavouritesContainerFragment>().firstOrNull()
+								val pager = container?.view?.findViewById<ViewPager2>(R.id.pager)
+								if (container != null && pager != null) {
+									selected = (container.childFragmentManager.findCurrentPagerFragment(pager) as? FavouritesListFragment)?.categoryId
+								}
+							}
+							selected == expected
 						}
+					} catch (error: ComposeTimeoutException) {
+						throw AssertionError(
+							"Category $expected was not restored: selected=$selected, " +
+								"lastManga=${types.getLastCategoryId(FavouriteContentType.MANGA, space)}, " +
+								"lastNovel=${types.getLastCategoryId(FavouriteContentType.NOVEL, space)}",
+							error,
+						)
 					}
-					selected == expected
 				}
 
 				awaitCategory(mangaCategory)
