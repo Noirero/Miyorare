@@ -115,19 +115,33 @@ class MangaDetailsMaterialTest {
 			val material = requireNotNull(resolveMangaDetailsMaterial(style, dark, accent, effect))
 			val panel = material.surface.copy(alpha = 0.80f).compositeOver(if (dark) Color.White else Color.Black)
 			val backings = when (style) {
-				MangaDetailsVisualStyle.OBSIDIAN -> listOf(Color.White.copy(alpha = 0.18f).compositeOver(material.surface))
-				MangaDetailsVisualStyle.CINEMATIC -> listOf(panel, material.decoration.copy(alpha = 0.12f).compositeOver(panel))
+				MangaDetailsVisualStyle.OBSIDIAN -> listOf(Color.White.copy(alpha = 0.22f).compositeOver(material.surface))
+				MangaDetailsVisualStyle.CINEMATIC -> listOf(panel, material.decoration.copy(alpha = if (dark) 0.12f else 0.22f).compositeOver(panel))
 				MangaDetailsVisualStyle.NEXUS -> listOf(material.edge.copy(alpha = 0.32f).compositeOver(material.surface))
-				MangaDetailsVisualStyle.BLOOM -> listOf(
-					Color(0xFFF5B68E).copy(alpha = 0.20f).compositeOver(material.surface),
-					Color(0xFFF5B68E).copy(alpha = 0.20f).compositeOver(material.background),
-					material.edge.copy(alpha = 0.23f).compositeOver(material.background),
-				)
+				MangaDetailsVisualStyle.BLOOM -> {
+					val peach = Color(0xFFF5B68E)
+					val samples = listOf(
+						peach.copy(alpha = 0.20f).compositeOver(material.surface),
+						peach.copy(alpha = 0.20f).compositeOver(material.background),
+						material.edge.copy(alpha = 0.23f).compositeOver(material.background),
+					)
+					if (dark) samples + listOf(
+						material.decoration.copy(alpha = 0.06f).compositeOver(
+							material.edge.copy(alpha = 0.26f).compositeOver(material.background)),
+						peach.copy(alpha = 0.26f).compositeOver(
+							material.edge.copy(alpha = 0.06f).compositeOver(material.background)),
+					) else samples
+				}
 				else -> listOf(material.surface, material.decoration.copy(alpha = 0.24f).compositeOver(material.surface))
 			}
 			for (backing in backings) {
 				assertTrue("$style $dark $effect foreground", detailsContrast(material.ink, backing) >= 4.5f)
 				assertTrue("$style $dark $effect accent", detailsContrast(material.accent, backing) >= 4.5f)
+				if ((style == MangaDetailsVisualStyle.OBSIDIAN && dark) ||
+					(style == MangaDetailsVisualStyle.CINEMATIC && !dark) ||
+					(style == MangaDetailsVisualStyle.BLOOM && dark)) {
+					assertTrue("$style $dark $effect muted foreground", detailsContrast(material.mutedInk, backing) >= 4.5f)
+				}
 			}
 			assertTrue("$style $dark selected foreground", detailsContrast(material.ink, material.selected) >= 4.5f)
 			assertTrue("$style $dark Read foreground", detailsContrast(material.onAccent, material.accent) >= 4.5f)

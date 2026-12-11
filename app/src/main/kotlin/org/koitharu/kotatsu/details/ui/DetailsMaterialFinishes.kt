@@ -90,16 +90,16 @@ internal fun Modifier.refinedMaterialDecoration(m: MangaDetailsMaterial, role: D
 		MangaDetailsVisualStyle.OBSIDIAN -> {
 			// A broad diffuse light and soft edge shadow rather than a shiny inset stroke.
 			val sculptedDark = m.dark && (hero || panel)
-			val topLight = Color.White.copy(alpha = strength * if (sculptedDark) 0.14f else if (m.dark) 0.13f else 0.82f)
-			val shade = Color.Black.copy(alpha = strength * if (sculptedDark) 0.36f else if (m.dark) 0.29f else 0.13f)
+			val topLight = Color.White.copy(alpha = strength * if (sculptedDark) 0.19f else if (m.dark) 0.13f else 0.82f)
+			val shade = Color.Black.copy(alpha = strength * if (sculptedDark) 0.43f else if (m.dark) 0.29f else 0.13f)
 			val relief = if (sculptedDark) Brush.linearGradient(
-				0f to topLight, 0.16f to topLight.copy(alpha = topLight.alpha * 0.43f),
-				0.40f to clear, 0.66f to clear, 1f to shade, end = Offset(w * 0.55f, h),
+				0f to topLight, 0.16f to topLight.copy(alpha = topLight.alpha * 0.48f),
+				0.36f to clear, 0.61f to clear, 1f to shade, end = Offset(w * 0.55f, h),
 			) else Brush.verticalGradient(
 				0f to topLight, 0.19f to topLight.copy(alpha = topLight.alpha * 0.33f),
 				0.37f to clear, 0.68f to clear, 1f to shade)
 			val ambient = Brush.radialGradient(listOf(
-				Color.White.copy(alpha = strength * if (sculptedDark) 0.045f else if (m.dark) 0.065f else 0.32f), clear),
+				Color.White.copy(alpha = strength * if (sculptedDark) 0.035f else if (m.dark) 0.065f else 0.32f), clear),
 				if (sculptedDark) point(0.03f, 0.07f) else point(0.13f, 0.14f),
 				min(w, h) * if (sculptedDark) 0.90f else 1.20f)
 			onDrawBehind {
@@ -116,6 +116,10 @@ internal fun Modifier.refinedMaterialDecoration(m: MangaDetailsMaterial, role: D
 			val lighting = when {
 				hero -> Brush.radialGradient(listOf(tint(0.12f), tint(0.045f), clear),
 					point(0.94f, 0.04f), w * 0.82f)
+				role == DetailsMaterialRole.PANEL && !m.dark -> Brush.linearGradient(
+					0f to Color.White.copy(alpha = 0.40f * strength), 0.24f to clear,
+					0.68f to clear, 1f to tint(0.22f), end = Offset(w * 0.72f, h),
+				)
 				role == DetailsMaterialRole.PANEL -> Brush.linearGradient(
 					0f to tint(0.12f), 0.28f to clear, 0.62f to clear,
 					1f to m.background.copy(alpha = strength * if (m.dark) 0.34f else 0.14f),
@@ -272,9 +276,11 @@ internal fun Modifier.refinedMaterialDecoration(m: MangaDetailsMaterial, role: D
 			}
 		}
 		MangaDetailsVisualStyle.BLOOM -> {
-			// Two flowing lobes belong to the page, not to every card. Major
-			// surfaces pick up their soft light without repeating a cutout.
-			val upper = if (hero) Path().apply {
+			// Keep the light-mode contours. On the dark backdrop, two overlapping
+			// soft color fields replace the visibly hard edge of the filled lobes.
+			// Both use the existing two-draw budget; chapter decoration is unchanged.
+			val softDark = hero && m.dark
+			val upper = if (hero && !softDark) Path().apply {
 				moveTo(0f, 0f)
 				lineTo(w, 0f)
 				lineTo(w, h * 0.18f)
@@ -282,7 +288,7 @@ internal fun Modifier.refinedMaterialDecoration(m: MangaDetailsMaterial, role: D
 				cubicTo(w * 0.29f, h * 0.23f, w * 0.17f, h * 0.31f, 0f, h * 0.24f)
 				close()
 			} else null
-			val lower = if (hero) Path().apply {
+			val lower = if (hero && !softDark) Path().apply {
 				moveTo(0f, h * 0.91f)
 				cubicTo(w * 0.19f, h * 0.67f, w * 0.38f, h * 0.88f, w * 0.57f, h * 0.72f)
 				cubicTo(w * 0.76f, h * 0.57f, w * 0.89f, h * 0.61f, w, h * 0.54f)
@@ -291,18 +297,31 @@ internal fun Modifier.refinedMaterialDecoration(m: MangaDetailsMaterial, role: D
 				close()
 			} else null
 			val peach = Color(0xFFF5B68E).copy(alpha = strength * 0.20f)
-			val flow = Brush.linearGradient(
+			// The opposite-corner centers are far enough apart that at least one
+			// field is in its low-alpha tail where they overlap, at any aspect ratio.
+			val radius = min(w, h) * 1.15f
+			val flow = if (softDark) Brush.radialGradient(
+				0f to edge(0.26f), 0.26f to edge(0.18f), 0.52f to edge(0.06f), 1f to clear,
+				center = point(0.06f, 0.91f), radius = radius,
+			) else Brush.linearGradient(
 				0f to edge(if (hero) 0.23f else 0.19f), 0.32f to clear,
 				0.62f to tint(0.075f), 1f to peach, end = Offset(w, h),
 			)
-			val warm = if (hero) Brush.linearGradient(
+			val warm = if (softDark) Brush.radialGradient(
+				0f to Color(0xFFF5B68E).copy(alpha = strength * 0.26f),
+				0.28f to tint(0.18f), 0.52f to tint(0.06f), 1f to clear,
+				center = point(0.94f, 0.07f), radius = radius,
+			) else if (hero) Brush.linearGradient(
 				0f to clear, 0.28f to tint(0.12f), 0.71f to tint(0.18f),
 				1f to peach, end = Offset(w, h),
 			) else null
 			val lilac = if (hero || role == DetailsMaterialRole.PANEL) null else Brush.radialGradient(
 				listOf(edge(0.25f), edge(0.10f), clear), point(0.16f, 1.12f), w * 0.63f)
 			onDrawBehind {
-				if (upper != null && lower != null && warm != null) {
+				if (softDark && warm != null) {
+					drawRect(flow)
+					drawRect(warm)
+				} else if (upper != null && lower != null && warm != null) {
 					drawPath(upper, flow)
 					drawPath(lower, warm)
 				} else if (lilac != null) {
