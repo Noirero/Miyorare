@@ -289,14 +289,27 @@ class DetailsEntryAdmissionRuntimeTest {
             val fields = line.substringAfter("event=public_content_pre_draw ").split(' ')
                 .associate { it.substringBefore('=') to it.substringAfter('=').toLong() }
             assertEquals(TIMING_FIELDS, fields.keys)
-            val end = fields.getValue("public_draw_ms")
+            assertEquals(2L, fields.getValue("v"))
+            val end = fields.getValue("pdraw")
             assertTrue(end in 0L..10_000L)
-            assertTrue(fields.values.all { it in -1L..end })
-            assertTrue(fields.getValue("activity_ms") >= 0L)
-            assertTrue(fields.getValue("ready_ms") >= fields.getValue("activity_ms"))
-            assertTrue(fields.getValue("details_ms") >= 0L)
-            assertTrue(fields.getValue("content_ms") >= fields.getValue("details_ms"))
-            assertTrue(fields.getValue("content_draw_ms") >= fields.getValue("content_ms"))
+            assertTrue(fields.filterKeys { it != "v" && it != "qcount" }.values.all { it in -1L..end })
+            assertTrue(fields.getValue("act") >= 0L)
+            assertTrue(fields.getValue("ready") >= fields.getValue("act"))
+            assertTrue(fields.getValue("data") >= 0L)
+            assertTrue(fields.getValue("content") >= fields.getValue("data"))
+            assertTrue(fields.getValue("cdraw") >= fields.getValue("content"))
+            // An admitted synthetic entry must have observed its actual lookup, not a different subject.
+            assertTrue(fields.getValue("qcount") in 1L..9_999L)
+            val queryStart = fields.getValue("qstart")
+            val queryEnd = fields.getValue("qend")
+            assertTrue(queryStart >= 0L)
+            assertTrue(queryEnd == -1L || queryEnd >= queryStart)
+            val gateWait = fields.getValue("gwait")
+            if (gateWait >= 0L) {
+                assertTrue(fields.getValue("gate") >= 0L)
+                assertTrue(gateWait >= fields.getValue("gate"))
+            }
+            assertTrue(listOf("swait", "mwait", "rwait").all { fields.getValue(it) <= gateWait })
             // Only numeric fields from the admitted sample; no content metadata.
             Log.i(TAG, "case=" + label + " " + fields.entries.joinToString(" ") { it.key + "=" + it.value })
         }
@@ -369,7 +382,8 @@ class DetailsEntryAdmissionRuntimeTest {
         const val FIXTURE_SOURCE = "DETAILS_ENTRY_FIXTURE"
         const val FIXTURE_TITLE = "Synthetic Details Entry"
         const val STYLE_KEY = "manga_details_visual_style"
-        val TIMING_FIELDS = setOf("activity_ms", "ready_ms", "compose_ms", "details_ms",
-            "style_ms", "membership_ms", "gate_ms", "content_ms", "draw_ms", "content_draw_ms", "public_draw_ms")
+        val TIMING_FIELDS = setOf("v", "act", "ready", "cmp", "data", "loaded", "style", "mem", "gate",
+            "content", "draw", "cdraw", "pdraw", "dwait", "gwait", "swait", "mwait", "rwait",
+            "qstart", "qend", "qcount")
     }
 }

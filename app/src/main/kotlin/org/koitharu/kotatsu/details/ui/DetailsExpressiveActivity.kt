@@ -36,6 +36,7 @@ import com.google.android.material.snackbar.Snackbar
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -149,6 +150,8 @@ class DetailsExpressiveActivity :
 	 * is treated as an actual vault item and may trigger authentication.
 	 */
 	private val privateContentStateFlow by lazy {
+		// Capture the Activity-owned opt-in probe before entering the lookup dispatcher.
+		val timing = entryTiming
 		// Use the canonical route only to schedule a fresh lookup, not to grant Normal admission.
 		val navigationId = intent.data
 			?.takeIf { it.isHierarchical && it.scheme == "kotatsu" && it.path?.trim('/') == "manga" }
@@ -161,9 +164,12 @@ class DetailsExpressiveActivity :
 				emitInitialState = true,
 			),
 			resolvePrivateOnly = { id ->
-				runCatchingCancellable {
+				val lookup = timing?.beginMembershipLookup(id)
+				val result = runCatchingCancellable {
 					database.getPrivateFavouritesDao().isPrivateOnly(id)
 				}.getOrNull()
+				if (lookup != null) timing?.finishMembershipLookup(lookup)
+				result
 			},
 			details = { viewModel.mangaDetails },
 			detailsId = { it?.id },
@@ -222,7 +228,7 @@ class DetailsExpressiveActivity :
 			visualEffectPreferences.level.observe(this, ::applyModernDetailsBackground)
 		}
 		mangaNote.value = loadNote()
-		setupContent()
+		val styleState = setupContent()
 		setupSwipeRefresh()
 
 		menuProvider = DetailsMenuProvider(
@@ -298,10 +304,10 @@ class DetailsExpressiveActivity :
 		}
 		viewModel.chapters.observe(this, PrefetchObserver(this))
 		entryTiming?.activityReady()
-		observeEntryPreDraw()
+		observeEntryPreDraw(styleState)
 	}
 
-	private fun observeEntryPreDraw() {
+	private fun observeEntryPreDraw(styleState: StateFlow<MangaDetailsVisualStyle?>) {
 		val timing = entryTiming ?: return
 		val view = viewBinding.composeView
 		val listener = ViewTreeObserver.OnPreDrawListener {
@@ -333,9 +339,14 @@ class DetailsExpressiveActivity :
 				incognito = incognito,
 				secure = window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0,
 			)
-			timing.preDraw(allowExport && view.isShown)?.let { sample ->
-				PerformanceDiagnostics.captureDetailsEntry(timing.recording, sample)
-				stopEntryTiming()
+			if (view.isShown) {
+				// Compare the latest source values with the last applied composition.
+				val sourceReady = details != null && membership.mangaId == details.id &&
+					!membership.pending && membership.state == PrivateContentState.NORMAL && styleState.value != null
+				timing.preDraw(allowExport, subject = details?.id, sourceReady = sourceReady)?.let { sample ->
+					PerformanceDiagnostics.captureDetailsEntry(timing.recording, sample)
+					stopEntryTiming()
+				}
 			}
 			true
 		}
@@ -344,6 +355,7 @@ class DetailsExpressiveActivity :
 	}
 
 	private fun stopEntryTiming() {
+		entryTiming?.close()
 		entryTimingListener?.let { listener ->
 			val observer = viewBinding.composeView.viewTreeObserver
 			if (observer.isAlive) observer.removeOnPreDrawListener(listener)
@@ -416,7 +428,7 @@ class DetailsExpressiveActivity :
 
 	override fun isPrivateVaultContent(): Flow<Boolean> = privateVaultContentFlow
 
-	private fun setupContent() {
+	private fun setupContent(): StateFlow<MangaDetailsVisualStyle?> {
 		// Start required resolution before composition; neither changes the privacy admission rule.
 		val membershipState = privateContentStateFlow
 		val styleState = settings.observeMangaDetailsVisualStyle().stateIn(
@@ -588,6 +600,7 @@ class DetailsExpressiveActivity :
 						styleReady = appliedMaterial != null,
 						membershipReady = id != null && membership.mangaId == id && !membership.pending,
 						contentComposed = id != null && visualStyle != null,
+						detailsLoaded = details?.isLoaded == true,
 					)
 				}
 				MangaDetailsMaterialTheme(visualStyle ?: MangaDetailsVisualStyle.CLASSIC) {
@@ -706,6 +719,7 @@ class DetailsExpressiveActivity :
 				}
 			}
 		}
+		return styleState
 	}
 
 	internal fun canShowExhentaiFileDetails(): Boolean {
