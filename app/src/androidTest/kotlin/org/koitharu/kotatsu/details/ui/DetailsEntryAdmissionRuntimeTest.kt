@@ -19,8 +19,11 @@ import androidx.work.WorkManager
 import dagger.hilt.android.testing.HiltAndroidRule
 import dagger.hilt.android.testing.HiltAndroidTest
 import dagger.hilt.android.testing.HiltTestApplication
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -32,6 +35,7 @@ import org.koitharu.kotatsu.core.diagnostics.PerformanceDiagnostics
 import org.koitharu.kotatsu.core.diagnostics.PerformanceLifecycle
 import org.koitharu.kotatsu.core.model.MissingMangaSource
 import org.koitharu.kotatsu.core.nav.AppRouter
+import org.koitharu.kotatsu.core.network.BaseHttpClient
 import org.koitharu.kotatsu.core.parser.MangaDataRepository
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.prefs.DetailsUiMode
@@ -50,6 +54,7 @@ import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.parsers.model.MangaChapter
 import java.util.IdentityHashMap
 import javax.inject.Inject
+import javax.inject.Provider
 
 /**
  * Exercise the real Activity, Room membership, production screenshot policy and opt-in exporter.
@@ -68,6 +73,7 @@ class DetailsEntryAdmissionRuntimeTest {
     @Inject lateinit var performanceLifecycle: PerformanceLifecycle
     @Inject lateinit var privateSecurity: PrivateFavouritesSecurityStore
     @Inject lateinit var privateSession: PrivateFavouritesSession
+    @Inject @BaseHttpClient lateinit var baseHttpClient: Provider<OkHttpClient>
 
     private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
     private val app get() = ApplicationProvider.getApplicationContext<Application>()
@@ -89,6 +95,8 @@ class DetailsEntryAdmissionRuntimeTest {
             app.registerActivityLifecycleCallbacks(observer)
             registered = true
         }
+        // Match PrivateSanctuaryHostRuntimeTest: initialize the real HTTP singleton off main.
+        runBlocking { withContext(Dispatchers.IO) { baseHttpClient.get() } }
     }
 
     @After fun tearDown() {
