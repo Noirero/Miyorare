@@ -671,6 +671,59 @@ class CategorySetsUiTest {
 		}
 	}
 
+	@Test fun implicitSaveBetweenTypeObserverAndTabCommitKeepsDestinationPreferenceEmpty() {
+		val space = FavouriteSpace.NORMAL
+		val ids = categoryIds.getValue(space).first()
+		types.setCategoryType(ids[1], FavouriteContentType.NOVEL)
+		fun pagerOf(activity: MainActivity): ViewPager2 = descendants(activity.supportFragmentManager.fragments)
+			.filterIsInstance<FavouritesContainerFragment>().first().requireView().findViewById(R.id.pager)
+		val prefs = context.getSharedPreferences("favourite_content_types", 0)
+		for (source in FavouriteContentType.entries) {
+			val target = FavouriteContentType.entries.single { it != source }
+			val sourceCategory = if (source == FavouriteContentType.MANGA) ids[0] else ids[1]
+			val targetCategory = if (target == FavouriteContentType.MANGA) ids[0] else ids[1]
+			for (sourcePage in listOf(LOCAL_FAVOURITES_CATEGORY_ID, DOWNLOADED_FAVOURITES_CATEGORY_ID, sourceCategory)) {
+				display.setVirtualCategoryVisible(space, source, LOCAL_FAVOURITES_CATEGORY_ID, true)
+				display.setVirtualCategoryVisible(space, source, DOWNLOADED_FAVOURITES_CATEGORY_ID, true)
+				types.setSelectedType(source, space)
+				types.setLastCategoryId(source, sourcePage, space)
+				prefs.edit().remove("last_category_${target.name.lowercase()}").apply()
+				ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java)).use { scenario ->
+					awaitPagerCategory(scenario, sourcePage, sourceCategory)
+					scenario.onActivity { activity ->
+						val container = descendants(activity.supportFragmentManager.fragments)
+							.filterIsInstance<FavouritesContainerFragment>().first()
+						// Deliver the type observer and the dropdown's implicit save in one main-loop turn.
+						types.setSelectedType(target, space)
+						container.onContentTypeChanged(target)
+						assertNull(types.getLastCategoryId(target, space))
+						val oldPager = pagerOf(activity)
+						assertEquals(sourcePage, (oldPager.adapter as FavouritesContainerAdapter).getItem(oldPager.currentItem).id)
+						container.rememberCurrentCategory()
+						assertNull(types.getLastCategoryId(target, space))
+					}
+					await {
+						var applied = false
+						scenario.onActivity { activity ->
+							val pager = pagerOf(activity)
+							val adapter = pager.adapter as? FavouritesContainerAdapter
+							applied = adapter != null && (0 until adapter.itemCount).any { adapter.getItem(it).id == targetCategory }
+						}
+						applied
+					}
+					scenario.onActivity { activity ->
+						val pager = pagerOf(activity)
+						val adapter = pager.adapter as FavouritesContainerAdapter
+						// Make a real page transition even if both ordinary categories occupy the same index.
+						pager.setCurrentItem((0 until adapter.itemCount).first { adapter.getItem(it).id == 0L }, false)
+						pager.setCurrentItem((0 until adapter.itemCount).first { adapter.getItem(it).id == targetCategory }, false)
+					}
+					await { types.getLastCategoryId(target, space) == targetCategory }
+				}
+			}
+		}
+	}
+
 	@Test fun fallbackUsesAllFromEitherShelfAndBothTypes() {
 		val space = FavouriteSpace.NORMAL
 		val (setA, setB) = sets.getValue(space)

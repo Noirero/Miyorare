@@ -544,7 +544,7 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 		}
 	}
 
-	private fun onContentTypeChanged(type: FavouriteContentType) {
+	internal fun onContentTypeChanged(type: FavouriteContentType) {
 		if (displayedContentType != type) {
 			displayedContentType = type
 			// Keep the Set an in-flight restore is already heading to: the active Set
@@ -620,7 +620,10 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 
 	private fun onCategoriesCommitted(tabs: FavouriteTabs) {
 		val binding = viewBinding ?: return
-		if (tabs.type != contentTypeStore.selectedType.value) return
+		if (tabs.type != contentTypeStore.selectedType.value) {
+			lastCommittedTabs = null
+			return
+		}
 		if (displayedContentType != tabs.type) onContentTypeChanged(tabs.type)
 		val value = tabs.items
 		categories = value
@@ -1005,13 +1008,16 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 		}
 	}
 
-	private fun rememberCurrentCategory() {
+	internal fun rememberCurrentCategory() {
 		if (pendingCategoryRestore != null) return
-		val type = displayedContentType ?: return
-		if (lastCommittedTabs?.setId != viewModel.activeSet.value?.setId) return
-		val category = currentCategory() ?: return
+		val tabs = lastCommittedTabs ?: return
+		if (tabs.type != displayedContentType || tabs.type != contentTypeStore.selectedType.value ||
+			tabs.setId != viewModel.activeSet.value?.setId
+		) return
+		val position = viewBinding?.pager?.currentItem ?: return
+		val category = tabs.items.getOrNull(position) ?: return
 		if (category.id in deletedCategoryIds) return
-		contentTypeStore.setLastCategoryId(type, category.id, viewModel.favouriteSpace)
+		contentTypeStore.setLastCategoryId(tabs.type, category.id, viewModel.favouriteSpace)
 	}
 
 	private fun currentFavouritesList(): FavouritesListFragment? =
