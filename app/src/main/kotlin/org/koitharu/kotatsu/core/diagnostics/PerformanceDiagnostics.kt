@@ -101,6 +101,14 @@ internal object PerformanceDiagnostics {
 		value.captureDiagnostic(tag, event, null, fields)
 	}
 
+	/** One opt-in debug entry sample, already admitted by the current public Details window. */
+	fun captureDetailsEntry(recording: String, sample: DetailsEntryTiming.Sample) {
+		if (!BuildConfig.DEBUG) return
+		session?.takeIf { it.id == recording }?.captureDiagnostic(
+			"DetailsEntry", "public_content_pre_draw", null, sample.fields(),
+		)
+	}
+
 	fun cover(
 		recording: String, holder: Long, event: CoverEvent, accepted: Boolean,
 		pending: Boolean, pendingMs: Long, stroke: Boolean, glowEligible: Boolean,

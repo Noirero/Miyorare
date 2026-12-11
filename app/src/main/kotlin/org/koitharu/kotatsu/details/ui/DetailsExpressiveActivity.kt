@@ -5,9 +5,11 @@ import android.app.assist.AssistContent
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.os.SystemClock
 import android.text.InputType
 import android.view.Gravity
 import android.view.View
+import android.view.ViewTreeObserver
 import android.view.WindowManager
 import android.widget.EditText
 import android.widget.Toast
@@ -45,6 +47,8 @@ import kotlinx.coroutines.flow.transformLatest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
+import org.koitharu.kotatsu.BuildConfig
+import org.koitharu.kotatsu.core.diagnostics.DetailsEntryTiming
 import org.koitharu.kotatsu.core.diagnostics.PerformanceDiagnostics
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.model.getTitle
@@ -188,6 +192,11 @@ class DetailsExpressiveActivity :
 
 	private var contentAtTop = true
 
+	// Debug-only observation; never part of the rendering or privacy decisions.
+	private var entryTiming: DetailsEntryTiming? = null
+	private var entryTimingListener: ViewTreeObserver.OnPreDrawListener? = null
+	private var entryTimingSubject: Long? = null
+
 	override fun onCreate(savedInstanceState: Bundle?) {
 		// Keep the first frame protected. ScreenshotPolicyHelper becomes the sole owner of clearing it
 		// once both the global policy and this screen's Private-only classification are known.
@@ -196,7 +205,16 @@ class DetailsExpressiveActivity :
 			val trace = PerformanceDiagnostics.trace(intent.getStringExtra(PerformanceDiagnostics.TRACE_EXTRA))
 				?: PerformanceDiagnostics.navigation("system", "DetailsExpressiveActivity")
 			PerformanceDiagnostics.bind(this, trace)
-			if (trace != null) intent.putExtra(PerformanceDiagnostics.TRACE_EXTRA, trace.id)
+			if (trace != null) {
+				intent.putExtra(PerformanceDiagnostics.TRACE_EXTRA, trace.id)
+				if (BuildConfig.DEBUG) {
+					PerformanceDiagnostics.recordingId()?.takeIf {
+						PerformanceDiagnostics.trace(trace.id) === trace
+					}?.let { recording ->
+						entryTiming = DetailsEntryTiming(recording, trace.started, SystemClock::elapsedRealtimeNanos)
+					}
+				}
+			}
 		}
 		super.onCreate(savedInstanceState)
 		setContentView(ActivityDetailsExpressiveBinding.inflate(layoutInflater))
@@ -284,8 +302,61 @@ class DetailsExpressiveActivity :
 			Snackbar.make(viewBinding.composeView, R.string.chapter_download_already_active, Snackbar.LENGTH_SHORT).show()
 		}
 		viewModel.chapters.observe(this, PrefetchObserver(this))
+		entryTiming?.activityReady()
+		observeEntryPreDraw()
 	}
 
+	private fun observeEntryPreDraw() {
+		val timing = entryTiming ?: return
+		val view = viewBinding.composeView
+		val listener = ViewTreeObserver.OnPreDrawListener {
+			if (timing.expired() || PerformanceDiagnostics.recordingId() != timing.recording) {
+				stopEntryTiming()
+				return@OnPreDrawListener true
+			}
+			val membership = privateContentStateFlow.value
+			val details = viewModel.mangaDetails.value
+			val manga = details?.toManga()
+			val incognito = settings.isIncognitoModeEnabled || viewModel.historyInfo.value.isIncognitoMode
+			val normalSpace = viewModel.favouriteSpace == FavouriteSpace.NORMAL
+			val safeManga = manga != null && manga.contentRating == ContentRating.SAFE &&
+				!manga.isNovelContent && !manga.isEpub
+			// Discard rather than publishing timings from an explicitly excluded entry.
+			if (!normalSpace || incognito || membership.state == PrivateContentState.PRIVATE ||
+				(!membership.pending && membership.state == PrivateContentState.UNKNOWN) ||
+				(manga != null && !safeManga) ||
+				(entryTimingSubject != null && details?.id != entryTimingSubject)
+			) {
+				stopEntryTiming()
+				return@OnPreDrawListener true
+			}
+			val allowExport = DetailsEntryTiming.canExport(
+				normalSpace = normalSpace,
+				confirmedNormal = !membership.pending && membership.state == PrivateContentState.NORMAL,
+				matchingSubject = details != null && membership.mangaId == details.id && entryTimingSubject == details.id,
+				safeManga = safeManga,
+				incognito = incognito,
+				secure = window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0,
+			)
+			timing.preDraw(allowExport && view.isShown)?.let { sample ->
+				PerformanceDiagnostics.captureDetailsEntry(timing.recording, sample)
+				stopEntryTiming()
+			}
+			true
+		}
+		entryTimingListener = listener
+		view.viewTreeObserver.addOnPreDrawListener(listener)
+	}
+
+	private fun stopEntryTiming() {
+		entryTimingListener?.let { listener ->
+			val observer = viewBinding.composeView.viewTreeObserver
+			if (observer.isAlive) observer.removeOnPreDrawListener(listener)
+		}
+		entryTimingListener = null
+		entryTiming = null
+		entryTimingSubject = null
+	}
 
 	private fun applyModernDetailsBackground(level: VisualEffectLevel) {
 		val palette = miyorareViewPalette(settings, level)
@@ -319,6 +390,7 @@ class DetailsExpressiveActivity :
 	}
 
 	override fun onStop() {
+		stopEntryTiming()
 		// A suspended/locked Private session must not leave a physical CBZ path in a dialog.
 		exhentaiDeleteDialog?.dismiss()
 		viewModel.pauseExpandedRelated()
@@ -504,6 +576,21 @@ class DetailsExpressiveActivity :
 					detailsId = details?.id, inScope = inScopeManga && viewModel.favouriteSpace == FavouriteSpace.NORMAL,
 					applied = appliedMaterial, alreadyPresented = presented.value,
 				)
+				if (entryTiming != null) SideEffect {
+					val timing = entryTiming ?: return@SideEffect
+					val id = details?.id
+					if (entryTimingSubject != null && id != entryTimingSubject) {
+						stopEntryTiming()
+						return@SideEffect
+					}
+					if (id != null) entryTimingSubject = id
+					timing.composition(
+						hasDetails = id != null,
+						styleReady = appliedMaterial != null,
+						membershipReady = id != null && membership.mangaId == id && !membership.pending,
+						contentComposed = id != null && visualStyle != null,
+					)
+				}
 				MangaDetailsMaterialTheme(visualStyle ?: MangaDetailsVisualStyle.CLASSIC) {
 					val material = LocalMangaDetailsMaterial.current
 					SideEffect { viewBinding.appbar.showDetailsMaterial(material) }
