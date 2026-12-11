@@ -534,6 +534,7 @@ class CategorySetsUiTest {
 			ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java)).use { scenario ->
 				fun awaitCategory(expected: Long) {
 					var selected: Long? = null
+					var tabIds: List<Long> = emptyList()
 					try {
 						await {
 							scenario.onActivity { activity ->
@@ -542,13 +543,16 @@ class CategorySetsUiTest {
 								val pager = container?.view?.findViewById<ViewPager2>(R.id.pager)
 								if (container != null && pager != null) {
 									selected = (container.childFragmentManager.findCurrentPagerFragment(pager) as? FavouritesListFragment)?.categoryId
+									tabIds = (pager.adapter as? FavouritesContainerAdapter)?.let { adapter ->
+										(0 until adapter.itemCount).map { adapter.getItem(it).id }
+									}.orEmpty()
 								}
 							}
 							selected == expected
 						}
 					} catch (error: ComposeTimeoutException) {
 						throw AssertionError(
-							"Category $expected was not restored: selected=$selected, " +
+							"Category $expected was not restored: selected=$selected, tabs=$tabIds, " +
 								"lastManga=${types.getLastCategoryId(FavouriteContentType.MANGA, space)}, " +
 								"lastNovel=${types.getLastCategoryId(FavouriteContentType.NOVEL, space)}",
 							error,
@@ -601,12 +605,47 @@ class CategorySetsUiTest {
 				// Novel category is remembered, and returning to the other Set
 				// restores that shelf instead of the Novel category.
 				fun selectCategoryTab(categoryId: Long) {
+					// Wait for the tab itself, not just the selected category: after
+					// switching back to the second Set, awaitCategory(Downloaded) can
+					// return while the first Set's tabs are still committed, because
+					// Downloaded is the selected category on both sides of the switch.
+					// The target tab is guaranteed once the target Set's tabs commit,
+					// which is also when its pending restore has resolved.
+					var selected: Long? = null
+					var tabIds: List<Long> = emptyList()
+					try {
+						await {
+							scenario.onActivity { activity ->
+								val container = descendants(activity.supportFragmentManager.fragments)
+									.filterIsInstance<FavouritesContainerFragment>().firstOrNull()
+								val pager = container?.view?.findViewById<ViewPager2>(R.id.pager)
+								if (container != null && pager != null) {
+									selected = (container.childFragmentManager.findCurrentPagerFragment(pager) as? FavouritesListFragment)?.categoryId
+									tabIds = (pager.adapter as? FavouritesContainerAdapter)?.let { adapter ->
+										(0 until adapter.itemCount).map { adapter.getItem(it).id }
+									}.orEmpty()
+								}
+							}
+							categoryId in tabIds
+						}
+					} catch (error: ComposeTimeoutException) {
+						throw AssertionError(
+							"Category tab $categoryId did not appear: selected=$selected, tabs=$tabIds, " +
+								"lastManga=${types.getLastCategoryId(FavouriteContentType.MANGA, space)}, " +
+								"lastNovel=${types.getLastCategoryId(FavouriteContentType.NOVEL, space)}",
+							error,
+						)
+					}
 					scenario.onActivity { activity ->
 						val container = descendants(activity.supportFragmentManager.fragments)
 							.filterIsInstance<FavouritesContainerFragment>().first()
 						val pager = checkNotNull(container.view?.findViewById<ViewPager2>(R.id.pager))
 						val adapter = pager.adapter as FavouritesContainerAdapter
-						val index = (0 until adapter.itemCount).first { adapter.getItem(it).id == categoryId }
+						val index = (0 until adapter.itemCount).firstOrNull { adapter.getItem(it).id == categoryId }
+							?: error(
+								"Category tab $categoryId disappeared after appearing: " +
+									"tabs=${(0 until adapter.itemCount).map { adapter.getItem(it).id }}",
+							)
 						pager.setCurrentItem(index, false)
 					}
 				}
@@ -1310,9 +1349,20 @@ class CategorySetsUiTest {
 	}
 
 	private fun tapNativeMenu(title: String) {
-		await { instrumentation.uiAutomation.rootInActiveWindow?.findAccessibilityNodeInfosByText(title)?.any { it.text?.toString() == title } == true }
-		val node = instrumentation.uiAutomation.rootInActiveWindow.findAccessibilityNodeInfosByText(title).first { it.text?.toString() == title }
-		val bounds = android.graphics.Rect().also(node::getBoundsInScreen)
+		// Capture the node inside the await: re-querying after it returns can
+		// race the menu window being replaced and find no matching item.
+		var node: android.view.accessibility.AccessibilityNodeInfo? = null
+		try {
+			await {
+				node = instrumentation.uiAutomation.rootInActiveWindow
+					?.findAccessibilityNodeInfosByText(title)
+					?.firstOrNull { it.text?.toString() == title }
+				node != null
+			}
+		} catch (error: ComposeTimeoutException) {
+			throw AssertionError("Native menu item '$title' did not appear", error)
+		}
+		val bounds = android.graphics.Rect().also(checkNotNull(node)::getBoundsInScreen)
 		assertFalse("Native menu item must be on screen", bounds.isEmpty)
 		val downTime = android.os.SystemClock.uptimeMillis()
 		for (action in listOf(android.view.MotionEvent.ACTION_DOWN, android.view.MotionEvent.ACTION_UP)) {
