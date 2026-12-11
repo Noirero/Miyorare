@@ -94,11 +94,11 @@ private fun materialColors(style: MangaDetailsVisualStyle, dark: Boolean): Mater
 			MaterialColors(Color(0xFFEDE8D9), Color(0xFFF9F5E8), Color(0xFF26221D), Color(0xFF413832)),
 		)
 		MangaDetailsVisualStyle.NEXUS -> pair(
-			MaterialColors(Color(0xFF061923), Color(0xFF0D2935), Color(0xFF3CCFDC), Color(0xFF2BAAC6)),
+			MaterialColors(Color(0xFF04151F), Color(0xFF0A2330), Color(0xFF51E1EB), Color(0xFF2BAAC6)),
 			MaterialColors(Color(0xFFE2F4F8), Color(0xFFF0FAFD), Color(0xFF127C94), Color(0xFF299ABC)),
 		)
 		MangaDetailsVisualStyle.ROYAL -> pair(
-			MaterialColors(Color(0xFF161327), Color(0xFF191A2A), Color(0xFFC9A75F), Color(0xFFE4C986)),
+			MaterialColors(Color(0xFF161327), Color(0xFF191A2A), Color(0xFFE0BA72), Color(0xFFF6D99B)),
 			MaterialColors(Color(0xFFF2E8D5), Color(0xFFFFF7E5), Color(0xFF94743A), Color(0xFFC09C58)),
 		)
 		MangaDetailsVisualStyle.ATELIER -> pair(
@@ -106,7 +106,7 @@ private fun materialColors(style: MangaDetailsVisualStyle, dark: Boolean): Mater
 			MaterialColors(Color(0xFFEEE0C8), Color(0xFFFFF1DA), Color(0xFF956542), Color(0xFFAD6254)),
 		)
 		MangaDetailsVisualStyle.BLOOM -> pair(
-			MaterialColors(Color(0xFF1E2141), Color(0xFF2D3554), Color(0xFFADB5E8), Color(0xFFD690BC)),
+			MaterialColors(Color(0xFF20274D), Color(0xFF29365D), Color(0xFFADB9F1), Color(0xFFDD91BE)),
 			MaterialColors(Color(0xFFEAE8F9), Color(0xFFF8F1FD), Color(0xFF8C83B1), Color(0xFFBC88B6)),
 		)
 	}
@@ -128,7 +128,25 @@ internal fun resolveMangaDetailsMaterial(
 		colors.edge.copy(alpha = 0.24f).compositeOver(colors.surface),
 		colors.ornament.copy(alpha = 0.24f).compositeOver(colors.surface),
 	)
-	val accent = ensureDetailsContrast(themeAccent, accentSurfaces, ink)
+	// Include representative peaks introduced by the refined major surfaces.
+	// These are solid/composite checks, not a substitute for rendered contrast.
+	val refinedBackings = when {
+		style == MangaDetailsVisualStyle.OBSIDIAN && dark ->
+			listOf(Color.White.copy(alpha = 0.18f).compositeOver(colors.surface))
+		style == MangaDetailsVisualStyle.CINEMATIC -> {
+			val panel = colors.surface.copy(alpha = 0.80f).compositeOver(if (dark) Color.White else Color.Black)
+			listOf(panel, colors.ornament.copy(alpha = 0.12f).compositeOver(panel))
+		}
+		style == MangaDetailsVisualStyle.NEXUS && dark ->
+			listOf(colors.edge.copy(alpha = 0.32f).compositeOver(colors.surface))
+		style == MangaDetailsVisualStyle.BLOOM -> listOf(
+			Color(0xFFF5B68E).copy(alpha = 0.20f).compositeOver(colors.surface),
+			Color(0xFFF5B68E).copy(alpha = 0.20f).compositeOver(colors.backdrop),
+			colors.edge.copy(alpha = 0.23f).compositeOver(colors.backdrop),
+		)
+		else -> emptyList()
+	}
+	val accent = ensureDetailsContrast(themeAccent, accentSurfaces + refinedBackings, ink)
 	return MangaDetailsMaterial(
 		style = style,
 		background = if (dark && amoled) Color.Black else colors.backdrop,
@@ -227,6 +245,30 @@ internal fun DetailsMaterialSurface(
 	val stroke = when {
 		material == null -> border
 		highlighted -> BorderStroke(2.dp, material.accent)
+		material.dark && (role == DetailsMaterialRole.PANEL || role == DetailsMaterialRole.COVER) &&
+			material.style == MangaDetailsVisualStyle.OBSIDIAN -> BorderStroke(0.8.dp, Brush.linearGradient(
+				0f to material.edge.copy(alpha = 0.86f),
+				0.34f to material.edge.copy(alpha = 0.34f),
+				0.72f to material.edge.copy(alpha = 0.25f),
+				1f to material.decoration.copy(alpha = 0.52f),
+			))
+		material.dark && role == DetailsMaterialRole.PANEL && material.style == MangaDetailsVisualStyle.NEXUS ->
+			BorderStroke(1.dp, Brush.linearGradient(listOf(
+				material.edge, material.edge.copy(alpha = 0.60f), material.decoration.copy(alpha = 0.95f),
+			)))
+		material.dark && role == DetailsMaterialRole.PANEL && material.style == MangaDetailsVisualStyle.ROYAL ->
+			BorderStroke(1.dp, Brush.linearGradient(
+				0f to material.decoration, 0.25f to material.edge.copy(alpha = 0.74f),
+				0.55f to material.edge.copy(alpha = 0.48f),
+				0.82f to material.decoration, 1f to material.edge.copy(alpha = 0.88f),
+			))
+		material.style == MangaDetailsVisualStyle.CINEMATIC && role == DetailsMaterialRole.PANEL ->
+			BorderStroke(1.dp, Brush.linearGradient(
+				0f to material.decoration.copy(alpha = 0.78f),
+				0.32f to material.edge.copy(alpha = 0.35f),
+				0.76f to material.edge.copy(alpha = 0.42f),
+				1f to material.decoration.copy(alpha = 0.88f),
+			))
 		material.style == MangaDetailsVisualStyle.OBSIDIAN -> BorderStroke(
 			if (compact) 0.65.dp else 0.8.dp,
 			material.edge.copy(alpha = if (material.dark) 0.49f else 0.31f),
@@ -243,7 +285,11 @@ internal fun DetailsMaterialSurface(
 	val fill = when {
 		material == null -> color
 		highlighted -> material.selected
-		material.style == MangaDetailsVisualStyle.CINEMATIC -> material.surface.copy(alpha = if (compact) 0.90f else 0.83f)
+		material.style == MangaDetailsVisualStyle.CINEMATIC -> material.surface.copy(alpha = when {
+			compact -> 0.90f
+			role == DetailsMaterialRole.PANEL -> 0.80f
+			else -> 0.83f
+		})
 		role == DetailsMaterialRole.METADATA -> lerp(material.surface, material.background, 0.24f)
 		else -> material.surface
 	}
@@ -297,10 +343,10 @@ internal fun MangaDetailsMaterial.artworkScrim(): Brush {
 		// reading surface before reaching the chapter list.
 		val tint = lerp(background, decoration, if (dark) 0.12f else 0.08f)
 		return Brush.verticalGradient(
-			0f to tint.copy(alpha = if (dark) 0.52f else 0.50f),
-			0.20f to background.copy(alpha = if (dark) 0.59f else 0.63f),
-			0.46f to background.copy(alpha = 0.80f),
-			0.76f to background.copy(alpha = 0.96f),
+			0f to tint.copy(alpha = if (dark) 0.56f else 0.54f),
+			0.20f to background.copy(alpha = if (dark) 0.65f else 0.68f),
+			0.46f to background.copy(alpha = 0.84f),
+			0.76f to background.copy(alpha = 0.98f),
 			1f to background,
 		)
 	}

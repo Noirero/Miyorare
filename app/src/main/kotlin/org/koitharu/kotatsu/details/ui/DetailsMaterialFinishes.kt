@@ -89,26 +89,44 @@ internal fun Modifier.refinedMaterialDecoration(m: MangaDetailsMaterial, role: D
 		}
 		MangaDetailsVisualStyle.OBSIDIAN -> {
 			// A broad diffuse light and soft edge shadow rather than a shiny inset stroke.
-			val topLight = Color.White.copy(alpha = strength * if (m.dark) 0.13f else 0.82f)
-			val shade = Color.Black.copy(alpha = strength * if (m.dark) 0.29f else 0.13f)
-			val relief = Brush.verticalGradient(
+			val sculptedDark = m.dark && (hero || panel)
+			val topLight = Color.White.copy(alpha = strength * if (sculptedDark) 0.14f else if (m.dark) 0.13f else 0.82f)
+			val shade = Color.Black.copy(alpha = strength * if (sculptedDark) 0.36f else if (m.dark) 0.29f else 0.13f)
+			val relief = if (sculptedDark) Brush.linearGradient(
+				0f to topLight, 0.16f to topLight.copy(alpha = topLight.alpha * 0.43f),
+				0.40f to clear, 0.66f to clear, 1f to shade, end = Offset(w * 0.55f, h),
+			) else Brush.verticalGradient(
 				0f to topLight, 0.19f to topLight.copy(alpha = topLight.alpha * 0.33f),
 				0.37f to clear, 0.68f to clear, 1f to shade)
 			val ambient = Brush.radialGradient(listOf(
-				Color.White.copy(alpha = strength * if (m.dark) 0.065f else 0.32f), clear),
-				point(0.13f, 0.14f), min(w, h) * 1.20f)
+				Color.White.copy(alpha = strength * if (sculptedDark) 0.045f else if (m.dark) 0.065f else 0.32f), clear),
+				if (sculptedDark) point(0.03f, 0.07f) else point(0.13f, 0.14f),
+				min(w, h) * if (sculptedDark) 0.90f else 1.20f)
 			onDrawBehind {
 				drawRect(relief)
 				if (hero || panel) drawRect(ambient)
 			}
 		}
 		MangaDetailsVisualStyle.CINEMATIC -> {
+			// Preserve the actual artwork and let reflected light distinguish major
+			// editorial surfaces from the quiet controls and chapter rows.
 			val vignette = Brush.radialGradient(0f to clear, 0.63f to clear,
 				1f to m.background.copy(alpha = 0.48f * strength), center = point(0.48f, 0.29f),
 				radius = if (hero) h.coerceAtLeast(w) * 0.86f else w * 0.67f)
-			val reflected = Brush.horizontalGradient(listOf(clear, tint(0.56f), clear))
+			val lighting = when {
+				hero -> Brush.radialGradient(listOf(tint(0.12f), tint(0.045f), clear),
+					point(0.94f, 0.04f), w * 0.82f)
+				role == DetailsMaterialRole.PANEL -> Brush.linearGradient(
+					0f to tint(0.12f), 0.28f to clear, 0.62f to clear,
+					1f to m.background.copy(alpha = strength * if (m.dark) 0.34f else 0.14f),
+					end = Offset(w * 0.72f, h),
+				)
+				else -> null
+			}
+			val reflected = Brush.horizontalGradient(listOf(clear, tint(0.68f), clear))
 			onDrawBehind {
 				drawRect(vignette)
+				if (lighting != null) drawRect(lighting)
 				if (panel) drawLine(reflected, Offset(0f, h - line), Offset(w, h - line), line)
 			}
 		}
@@ -149,12 +167,23 @@ internal fun Modifier.refinedMaterialDecoration(m: MangaDetailsMaterial, role: D
 				moveTo(w - unit * 3.2f, h - line * 3)
 				lineTo(w - unit, h - line * 3)
 				lineTo(w - line * 3, h - unit)
+				if (m.dark && (hero || panel)) {
+					// Short parallel circuit runs stay within the panel gutters.
+					moveTo(line * 6, unit * 1.65f)
+					lineTo(line * 6, unit * 1.15f)
+					lineTo(unit * 1.25f, line * 6)
+					lineTo(min(w * 0.38f, unit * 3.9f), line * 6)
+					moveTo(w - unit * 4.0f, h - line * 6)
+					lineTo(w - unit * 1.25f, h - line * 6)
+					lineTo(w - line * 6, h - unit * 1.15f)
+				}
 			}
-			val glow = Brush.radialGradient(listOf(edge(0.37f), clear),
+			val darkPanel = m.dark && (hero || panel)
+			val glow = Brush.radialGradient(listOf(edge(if (darkPanel) 0.32f else 0.37f), clear),
 				point(if (hero) 0.03f else 1f, if (hero) 0.38f else 1f), if (hero) w * 0.74f else w * 0.35f)
 			onDrawBehind {
 				drawRect(glow)
-				drawPath(trace, edge(0.81f), style = Stroke(line))
+				drawPath(trace, edge(if (darkPanel) 0.94f else 0.81f), style = Stroke(line))
 				if (panel || hero) for (i in 0..2) {
 					val x = w - unit * (2.0f + i * 0.34f)
 					drawLine(tint(0.85f), Offset(x, line * 3), Offset(x - line * 2, line * 6), line)
@@ -167,7 +196,10 @@ internal fun Modifier.refinedMaterialDecoration(m: MangaDetailsMaterial, role: D
 			val silk = Brush.linearGradient(0f to tint(0.20f), 0.22f to clear,
 				0.52f to Color.White.copy(alpha = strength * if (m.dark) 0.035f else 0.32f),
 				0.74f to clear, 1f to edge(0.18f), end = Offset(w, h * 0.53f))
-			val gilt = Brush.horizontalGradient(listOf(edge(0.31f), tint(0.93f), edge(0.31f)))
+			val gilt = if (m.dark && (hero || panel)) Brush.horizontalGradient(
+				0f to edge(0.52f), 0.20f to tint(0.96f), 0.39f to edge(0.48f),
+				0.68f to tint(0.94f), 1f to edge(0.64f),
+			) else Brush.horizontalGradient(listOf(edge(0.31f), tint(0.93f), edge(0.31f)))
 			val tooling = Path().apply {
 				moveTo(unit * 0.2f, unit * 1.43f)
 				quadraticBezierTo(unit * 0.2f, unit * 0.24f, unit * 1.42f, unit * 0.21f)
@@ -180,8 +212,9 @@ internal fun Modifier.refinedMaterialDecoration(m: MangaDetailsMaterial, role: D
 				drawRect(silk)
 				drawLine(gilt, Offset(unit, line * 3), Offset(w - unit, line * 3), line)
 				if (hero || panel) {
-					drawPath(tooling, edge(0.85f), style = Stroke(line))
-					rotate(180f, pivot = center) { drawPath(tooling, edge(0.85f), style = Stroke(line)) }
+					val ornament = if (m.dark) tint(0.95f) else edge(0.85f)
+					drawPath(tooling, ornament, style = Stroke(line))
+					rotate(180f, pivot = center) { drawPath(tooling, ornament, style = Stroke(line)) }
 					drawLine(gilt, Offset(unit, h - line * 3), Offset(w - unit, h - line * 3), line)
 				}
 			}
@@ -239,22 +272,44 @@ internal fun Modifier.refinedMaterialDecoration(m: MangaDetailsMaterial, role: D
 			}
 		}
 		MangaDetailsVisualStyle.BLOOM -> {
-			// Layer a translucent contour at the perimeter instead of filling
-			// a large solid wedge behind labels and repeating it on every card.
-			val petals = Path().apply {
-				moveTo(w, h * 0.09f)
-				cubicTo(w * 0.91f, h * 0.18f, w * 0.96f, h * 0.44f, w * 0.85f, h * 0.61f)
-				cubicTo(w * 0.81f, h * 0.77f, w * 0.94f, h * 0.89f, w, h)
+			// Two flowing lobes belong to the page, not to every card. Major
+			// surfaces pick up their soft light without repeating a cutout.
+			val upper = if (hero) Path().apply {
+				moveTo(0f, 0f)
+				lineTo(w, 0f)
+				lineTo(w, h * 0.18f)
+				cubicTo(w * 0.78f, h * 0.33f, w * 0.72f, h * 0.03f, w * 0.48f, h * 0.14f)
+				cubicTo(w * 0.29f, h * 0.23f, w * 0.17f, h * 0.31f, 0f, h * 0.24f)
 				close()
-			}
-			val lilac = Brush.radialGradient(listOf(edge(if (hero) 0.38f else 0.25f), edge(0.10f), clear),
-				point(if (hero) 0.08f else 0.16f, if (hero) 0.13f else 1.12f), w * 0.63f)
-			val rose = Brush.horizontalGradient(
-				0f to clear, 0.82f to clear, 0.93f to tint(0.21f),
-				1f to Color(0xFFF5B68E).copy(alpha = 0.29f * strength))
+			} else null
+			val lower = if (hero) Path().apply {
+				moveTo(0f, h * 0.91f)
+				cubicTo(w * 0.19f, h * 0.67f, w * 0.38f, h * 0.88f, w * 0.57f, h * 0.72f)
+				cubicTo(w * 0.76f, h * 0.57f, w * 0.89f, h * 0.61f, w, h * 0.54f)
+				lineTo(w, h)
+				lineTo(0f, h)
+				close()
+			} else null
+			val peach = Color(0xFFF5B68E).copy(alpha = strength * 0.20f)
+			val flow = Brush.linearGradient(
+				0f to edge(if (hero) 0.23f else 0.19f), 0.32f to clear,
+				0.62f to tint(0.075f), 1f to peach, end = Offset(w, h),
+			)
+			val warm = if (hero) Brush.linearGradient(
+				0f to clear, 0.28f to tint(0.12f), 0.71f to tint(0.18f),
+				1f to peach, end = Offset(w, h),
+			) else null
+			val lilac = if (hero || role == DetailsMaterialRole.PANEL) null else Brush.radialGradient(
+				listOf(edge(0.25f), edge(0.10f), clear), point(0.16f, 1.12f), w * 0.63f)
 			onDrawBehind {
-				drawRect(lilac)
-				if (hero || panel) drawPath(petals, rose)
+				if (upper != null && lower != null && warm != null) {
+					drawPath(upper, flow)
+					drawPath(lower, warm)
+				} else if (lilac != null) {
+					drawRect(lilac)
+				} else {
+					drawRect(flow)
+				}
 			}
 		}
 		else -> onDrawBehind {}

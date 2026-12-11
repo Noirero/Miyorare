@@ -98,4 +98,39 @@ class MangaDetailsMaterialTest {
 			}
 		}
 	}
+
+	@Test
+	fun refinedMajorSurfacesKeepRepresentativeContrast() {
+		val cases = listOf(
+			MangaDetailsVisualStyle.OBSIDIAN to true,
+			MangaDetailsVisualStyle.CINEMATIC to false,
+			MangaDetailsVisualStyle.CINEMATIC to true,
+			MangaDetailsVisualStyle.NEXUS to true,
+			MangaDetailsVisualStyle.ROYAL to true,
+			MangaDetailsVisualStyle.BLOOM to false,
+			MangaDetailsVisualStyle.BLOOM to true,
+		)
+		val accents = listOf(Color(0xFF21876D), Color.Black, Color.White, Color(0xFF767676), Color(0xFF3542E8))
+		for ((style, dark) in cases) for (effect in VisualEffectLevel.entries) for (accent in accents) {
+			val material = requireNotNull(resolveMangaDetailsMaterial(style, dark, accent, effect))
+			val panel = material.surface.copy(alpha = 0.80f).compositeOver(if (dark) Color.White else Color.Black)
+			val backings = when (style) {
+				MangaDetailsVisualStyle.OBSIDIAN -> listOf(Color.White.copy(alpha = 0.18f).compositeOver(material.surface))
+				MangaDetailsVisualStyle.CINEMATIC -> listOf(panel, material.decoration.copy(alpha = 0.12f).compositeOver(panel))
+				MangaDetailsVisualStyle.NEXUS -> listOf(material.edge.copy(alpha = 0.32f).compositeOver(material.surface))
+				MangaDetailsVisualStyle.BLOOM -> listOf(
+					Color(0xFFF5B68E).copy(alpha = 0.20f).compositeOver(material.surface),
+					Color(0xFFF5B68E).copy(alpha = 0.20f).compositeOver(material.background),
+					material.edge.copy(alpha = 0.23f).compositeOver(material.background),
+				)
+				else -> listOf(material.surface, material.decoration.copy(alpha = 0.24f).compositeOver(material.surface))
+			}
+			for (backing in backings) {
+				assertTrue("$style $dark $effect foreground", detailsContrast(material.ink, backing) >= 4.5f)
+				assertTrue("$style $dark $effect accent", detailsContrast(material.accent, backing) >= 4.5f)
+			}
+			assertTrue("$style $dark selected foreground", detailsContrast(material.ink, material.selected) >= 4.5f)
+			assertTrue("$style $dark Read foreground", detailsContrast(material.onAccent, material.accent) >= 4.5f)
+		}
+	}
 }
