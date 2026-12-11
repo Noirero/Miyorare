@@ -111,6 +111,7 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 	private var isActionModeActive = false
 	private var displayedContentType: FavouriteContentType? = null
 	private var pendingCategoryRestore: PendingCategoryRestore? = null
+	private var lastCommittedTabs: FavouriteTabs? = null
 	private var programmaticPageChangeDepth = 0
 	private val listWorkOwner = FavouritesListWorkOwner()
 	internal var isTabPreviewVisible = false
@@ -314,6 +315,24 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 		}
 		viewModel.activeSet.observe(viewLifecycleOwner) { set ->
 			binding.categoryNavigationRow.setActiveSetTitle(set?.title.orEmpty())
+			// A combined content-type and Set change can bind the pending restore
+			// to the previous Set before this selection propagates. Follow the
+			// active Set so its tabs can complete the restore instead of being
+			// rejected as another Set's list forever. A restore already bound to
+			// this Set (for example by the Set menu) is left untouched, so late
+			// tab lists from the Set being left still cannot consume it.
+			val setId = set?.setId
+			val pending = pendingCategoryRestore
+			if (setId != null && pending != null && pending.setId != setId) {
+				val retargeted = pending.retargetedTo(setId)
+				pendingCategoryRestore = retargeted
+				// The target Set's tabs may already have committed (and been
+				// rejected) before this selection arrived; identical re-emissions
+				// are suppressed upstream, so resolve against them now.
+				lastCommittedTabs
+					?.takeIf { it.setId == setId && it.type == retargeted.type }
+					?.let(::onCategoriesCommitted)
+			}
 		}
 
 		setupPrivateHub(binding)
@@ -422,6 +441,7 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 		searchBackCallback = null
 		pagerAdapter = null
 		categories = emptyList()
+		lastCommittedTabs = null
 		displayedContentType = null
 		isActionModeActive = false
 		searchScopeActive.value = false
@@ -590,6 +610,7 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 		if (displayedContentType != tabs.type) onContentTypeChanged(tabs.type)
 		val value = tabs.items
 		categories = value
+		lastCommittedTabs = tabs
 		activity?.invalidateOptionsMenu()
 		val pending = pendingCategoryRestore
 		when (val decision = resolveCategoryRestore(pending, tabs)) {

@@ -61,6 +61,22 @@ internal fun resolveCategoryRestore(
 }
 
 /**
+ * Follow an active-Set change that happened after this restore was bound.
+ *
+ * A combined content-type and Set change can bind the restore to the previous
+ * Set: the type observer runs before the asynchronous active-Set selection
+ * propagates. When the active Set then changes, the restore must follow it,
+ * or the target Set's tabs are rejected as another Set's list forever and the
+ * pager stays on the fallback page with the memory intact. Retargeting only
+ * on an actual active-Set change keeps a restore already bound to its target
+ * (for example by the Set menu) rejecting late tab lists from the Set being
+ * left. The target has not committed yet under its new identity, so the
+ * fallback marker resets.
+ */
+internal fun PendingCategoryRestore.retargetedTo(setId: Long): PendingCategoryRestore =
+	if (this.setId == setId) this else copy(setId = setId, targetCommitted = false)
+
+/**
  * Whether a page selection is the user choosing a category while a restore is
  * retained on a fallback page. Such a choice cancels the pending restore and is
  * remembered normally. Programmatic selections (restore, clamp, removed-category

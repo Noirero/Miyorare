@@ -77,6 +77,44 @@ class CategoryRestoreDecisionTest {
 	}
 
 	@Test
+	fun `pending bound to the previous Set follows the active Set change`() {
+		// Combined content-type and Set change: the type observer binds the
+		// restore to the previous Set before the active-Set selection
+		// propagates, and the previous Set's tabs commit without the category.
+		val boundToPrevious = PendingCategoryRestore(novel, setA, remembered)
+		val fallback = resolveCategoryRestore(boundToPrevious, tabs(setA, 0L, -1L, -2L))
+		assertTrue(fallback is CategoryRestoreDecision.KeepPendingOnFallback)
+		val retained = (fallback as CategoryRestoreDecision.KeepPendingOnFallback).pending
+		assertTrue(retained.targetCommitted)
+		// The target Set's tabs commit while the restore is still bound to the
+		// previous Set: without following the active Set they are rejected
+		// forever, leaving the pager on All favourites with the memory intact.
+		assertEquals(
+			CategoryRestoreDecision.KeepPending,
+			resolveCategoryRestore(retained, tabs(setB, 0L, -1L, -2L, remembered)),
+		)
+		// The active Set changes to the target: the restore follows it, the
+		// fallback marker resets, and the already-committed target tabs (or
+		// their next emission) restore the remembered category.
+		val retargeted = retained.retargetedTo(setB)
+		assertEquals(setB, retargeted.setId)
+		assertFalse(retargeted.targetCommitted)
+		assertEquals(remembered, retargeted.categoryId)
+		assertEquals(
+			CategoryRestoreDecision.Restore(3),
+			resolveCategoryRestore(retargeted, tabs(setB, 0L, -1L, -2L, remembered)),
+		)
+		// A restore already bound to its target is untouched by retargeting,
+		// so late tabs from the Set being left still cannot consume it.
+		val bound = PendingCategoryRestore(novel, setB, remembered, targetCommitted = true)
+		assertEquals(bound, bound.retargetedTo(setB))
+		assertEquals(
+			CategoryRestoreDecision.KeepPending,
+			resolveCategoryRestore(bound, tabs(setA, 0L, -1L, -2L, remembered)),
+		)
+	}
+
+	@Test
 	fun `manual selection on the fallback page cancels the retained restore`() {
 		val retained = PendingCategoryRestore(novel, setB, remembered, targetCommitted = true)
 		assertTrue(retained.isCancelledByPageSelection(programmatic = false))
