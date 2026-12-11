@@ -12,11 +12,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import android.text.format.Formatter
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.res.stringResource
@@ -65,6 +67,13 @@ internal fun DownloadMaintenanceSettingsItem(stateFlow: StateFlow<DownloadMainte
 			state.result?.let { result ->
 				Text(stringResource(R.string.download_maintenance_checked, result.checked), style = MaterialTheme.typography.titleSmall)
 				Text(stringResource(R.string.download_maintenance_summary, result.repaired, result.healthy, result.attention, result.failed), style = MaterialTheme.typography.bodySmall)
+				Text(
+					stringResource(
+						R.string.download_maintenance_unaccounted,
+						Formatter.formatShortFileSize(LocalContext.current, result.unaccountedBytes),
+					),
+					style = MaterialTheme.typography.bodySmall,
+				)
 				TextButton(onClick = { showDetails = true }) { Text(stringResource(R.string.download_maintenance_details)) }
 			}
 			Text(stringResource(R.string.download_maintenance_reassurance), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
