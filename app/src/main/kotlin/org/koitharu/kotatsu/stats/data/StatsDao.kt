@@ -92,7 +92,7 @@ abstract class StatsDao {
 		)
 		if (favouriteCategories.isNotEmpty()) {
 			val ids = favouriteCategories.joinToString(",")
-			conditions.add("stats.manga_id IN (SELECT manga_id FROM favourites WHERE category_id IN ($ids))")
+			conditions.add("stats.manga_id IN (SELECT manga_id FROM favourites WHERE deleted_at = 0 AND category_id IN ($ids))")
 		}
 		return conditions.joinToString(separator = " AND ")
 	}
