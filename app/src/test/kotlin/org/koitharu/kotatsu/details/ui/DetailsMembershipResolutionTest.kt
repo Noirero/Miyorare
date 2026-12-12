@@ -15,6 +15,31 @@ import org.koitharu.kotatsu.core.prefs.MangaDetailsVisualStyle
 class DetailsMembershipResolutionTest {
 
 	@Test
+	fun cachedReopenWithLookupReadyDuringInitializationSelectsNexusOnFirstPresentation() = runTest {
+		val style = MangaDetailsVisualStyle.NEXUS
+		var lookups = 0
+		repeat(2) { visit ->
+			val actual = MutableStateFlow(12L)
+			val membership = startDetailsMembershipResolution(
+				scope = backgroundScope,
+				navigationId = actual.value,
+				invalidations = MutableStateFlow(Unit),
+				resolvePrivateOnly = { lookups++; false },
+				details = {
+					// Let the scheduled lookup finish during synchronous ViewModel initialization.
+					runCurrent()
+					actual
+				},
+				detailsId = { it },
+				lookupDispatcher = StandardTestDispatcher(testScheduler),
+			)
+			// Before running another collector turn, the UI must choose Nexus directly.
+			assertEquals(style, membership.value.presentationStyle(actual.value, true, style, false))
+			assertEquals(visit + 1, lookups)
+		}
+	}
+
+	@Test
 	fun navigationHintResolvesBeforeDetailsWithoutDuplicateLookupOnMatch() = runTest {
 		val actual = MutableStateFlow<Long?>(null)
 		val calls = mutableListOf<Long>()

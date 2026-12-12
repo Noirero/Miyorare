@@ -218,6 +218,8 @@ class DetailsExpressiveActivity :
 			}
 		}
 		super.onCreate(savedInstanceState)
+		// Schedule the fresh lookup before loadNote() initializes the ViewModel or the view is inflated.
+		val membershipState = privateContentStateFlow
 		setContentView(ActivityDetailsExpressiveBinding.inflate(layoutInflater))
 		WindowCompat.setDecorFitsSystemWindows(window, false)
 		isDarkTheme = ColorUtils.calculateLuminance(getThemeColor(android.R.attr.colorBackground)) <= 0.5
@@ -228,7 +230,7 @@ class DetailsExpressiveActivity :
 			visualEffectPreferences.level.observe(this, ::applyModernDetailsBackground)
 		}
 		mangaNote.value = loadNote()
-		val styleState = setupContent()
+		val styleState = setupContent(membershipState)
 		setupSwipeRefresh()
 
 		menuProvider = DetailsMenuProvider(
@@ -428,9 +430,7 @@ class DetailsExpressiveActivity :
 
 	override fun isPrivateVaultContent(): Flow<Boolean> = privateVaultContentFlow
 
-	private fun setupContent(): StateFlow<MangaDetailsVisualStyle?> {
-		// Start required resolution before composition; neither changes the privacy admission rule.
-		val membershipState = privateContentStateFlow
+	private fun setupContent(membershipState: StateFlow<DetailsMembership>): StateFlow<MangaDetailsVisualStyle?> {
 		val styleState = settings.observeMangaDetailsVisualStyle().stateIn(
 			lifecycleScope, SharingStarted.Eagerly, settings.currentMangaDetailsVisualStyleOrNull(),
 		)
