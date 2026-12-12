@@ -141,7 +141,7 @@ class KotoNetworkHelper(
 				chain.proceed(request)
 			} else {
 				val currentCookieHeader = request.header("Cookie")
-				val mergedCookieHeader = mergeCookieHeaders(currentCookieHeader, webViewCookies)
+				val mergedCookieHeader = mergeCookieHeaders(currentCookieHeader, webViewCookies, request.url.host)
 				if (mergedCookieHeader == currentCookieHeader) {
 					chain.proceed(request)
 				} else {
@@ -162,7 +162,11 @@ class KotoNetworkHelper(
 	override fun defaultUserAgentProvider(): String = userAgentProvider()
 }
 
-internal fun mergeCookieHeaders(existingHeader: String?, webViewCookies: List<Cookie>): String {
+internal fun mergeCookieHeaders(
+	existingHeader: String?,
+	webViewCookies: List<Cookie>,
+	host: String? = null,
+): String {
 	val existingCookies = existingHeader
 		.orEmpty()
 		.split(';')
@@ -172,8 +176,30 @@ internal fun mergeCookieHeaders(existingHeader: String?, webViewCookies: List<Co
 		.mapTo(HashSet()) { it.substringBefore('=').trim() }
 	val additionalWebViewCookies = webViewCookies
 		.filter { cookie -> cookie.name !in existingCookieNames }
+		.filterNot { cookie -> isBlockingEhentaiCookie(host, cookie) }
 		.map { cookie -> "${cookie.name}=${cookie.value}" }
 	return (existingCookies + additionalWebViewCookies).joinToString("; ")
+}
+
+/**
+ * Opening ExHentai without a valid session makes the site plant blocking cookies
+ * (igneous=mystery, the "yay" panda cookie, empty/guest ipb_* values). Those values are
+ * persisted in the shared WebView cookie store and were then merged into E-Hentai
+ * extension requests, which made e-hentai.org return an empty catalog until app data
+ * was cleared. Never forward them: igneous is an exhentai.org-only cookie, yay is never
+ * a legitimate session cookie, and empty/guest ipb_* values are not a login. Valid
+ * ipb_* values and a real igneous on exhentai.org still pass through unchanged.
+ */
+internal fun isBlockingEhentaiCookie(host: String?, cookie: Cookie): Boolean {
+	val normalizedHost = host?.lowercase() ?: return false
+	if (normalizedHost != "e-hentai.org" && normalizedHost != "exhentai.org") return false
+	val value = cookie.value.trim()
+	return when (cookie.name.lowercase()) {
+		"yay" -> true
+		"igneous" -> normalizedHost == "e-hentai.org" || value.isEmpty() || value == "mystery"
+		"ipb_member_id", "ipb_pass_hash" -> value.isEmpty() || value == "0"
+		else -> false
+	}
 }
 
 @Singleton
