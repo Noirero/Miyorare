@@ -63,6 +63,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.launch
@@ -197,6 +198,9 @@ private fun MangaDetailsStylesScreen(settings: AppSettings) {
 	}
 }
 
+internal fun styleGridColumns(width: Dp, fontScale: Float): Int =
+	if (width >= 330.dp && fontScale < 1.25f) 2 else 1
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun StyleGallery(applied: MangaDetailsVisualStyle, centered: Boolean, onPreview: (MangaDetailsVisualStyle) -> Unit) {
@@ -217,7 +221,7 @@ internal fun StyleGallery(applied: MangaDetailsVisualStyle, centered: Boolean, o
 			)
 		}
 		BoxWithConstraints {
-			val columns = if (maxWidth >= 330.dp && LocalDensity.current.fontScale < 1.25f) 2 else 1
+			val columns = styleGridColumns(maxWidth, LocalDensity.current.fontScale)
 			val cardWidth = if (columns == 2) (maxWidth - 12.dp) / 2 else maxWidth
 			FlowRow(
 				modifier = Modifier.fillMaxWidth(),
