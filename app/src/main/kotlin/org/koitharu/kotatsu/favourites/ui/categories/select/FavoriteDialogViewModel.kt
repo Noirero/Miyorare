@@ -197,15 +197,6 @@ class FavoriteDialogViewModel @Inject constructor(
 			for (categoryId in restored) put(categoryId, true)
 			putAll(pending)
 		}
-		val rememberedAfterSave = if (isSingleNormalFavourite) {
-			restored.toMutableSet().apply {
-				for ((categoryId, isChecked) in pending) {
-					if (isChecked) add(categoryId) else remove(categoryId)
-				}
-			}.toSet()
-		} else {
-			emptySet()
-		}
 		launchJob(Dispatchers.Default) {
 			try {
 				favouritesRepository.updateCategoryMemberships(
@@ -214,7 +205,10 @@ class FavoriteDialogViewModel @Inject constructor(
 					space = favouriteSpace,
 				)
 				if (isSingleNormalFavourite) {
-					rememberCategories(manga.single().id, rememberedAfterSave)
+					val mangaId = manga.single().id
+					val active = favouritesRepository.getCategoriesIds(mangaId, favouriteSpace)
+					val remembered = active.filterTo(LinkedHashSet()) { contentTypeStore.isCategoryForType(it, contentType) }
+					rememberCategories(mangaId, remembered)
 				}
 				withContext(Dispatchers.Main.immediate) {
 					pendingChanges.value = emptyMap()
