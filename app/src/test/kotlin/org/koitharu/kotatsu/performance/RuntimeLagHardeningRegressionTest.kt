@@ -804,9 +804,13 @@ class RuntimeLagHardeningRegressionTest {
 		assertTrue(viewModel.contains(").onStart{emit(Unit)}"))
 		assertTrue(
 			viewModel.contains(
-				"dashboardInvalidations.collectLatest{yearInReview.value=repository.getYearInReview(LocalDate.now().year)}",
+				"dashboardInvalidations.collectLatest{yearReviewMutex.withLock{yearInReview.value=repository.getYearInReview(LocalDate.now().year)}}",
 			),
 		)
+		val clearBlock = viewModel.substringAfter("funclearStats(){")
+		assertTrue(clearBlock.contains("yearReviewMutex.withLock{repository.clearStats()"))
+		assertTrue(clearBlock.indexOf("yearInReview.value=repository.getYearInReview(year)") in
+			1 until clearBlock.indexOf("onActionDone.call("))
 		assertTrue(
 			"Year in Review should refresh from real data invalidations, not period/category/scope toggles",
 			initBlock.split("getYearInReview(").size - 1 == 1,
