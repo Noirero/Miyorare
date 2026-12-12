@@ -1,5 +1,7 @@
 package org.koitharu.kotatsu.details.ui
 
+import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -13,6 +15,52 @@ import org.koitharu.kotatsu.core.prefs.MangaDetailsVisualStyle
 
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class DetailsMembershipResolutionTest {
+
+	private class QueuedDispatcher : CoroutineDispatcher() {
+		private val queue = ArrayDeque<Runnable>()
+		override fun dispatch(context: CoroutineContext, block: Runnable) { queue.addLast(block) }
+		fun drain() {
+			while (queue.isNotEmpty()) queue.removeFirst().run()
+		}
+	}
+
+	@Test
+	fun replacementWhileMainIsBusyRejectsOldNormalProof() = runTest {
+		val worker = QueuedDispatcher()
+		val actual = MutableStateFlow<Long?>(12L)
+		val old = CompletableDeferred<Boolean?>()
+		val replacement = CompletableDeferred<Boolean?>()
+		val membership = startDetailsMembershipResolution(
+			backgroundScope, 12L, MutableStateFlow(Unit),
+			{ if (it == 12L) old.await() else replacement.await() }, { actual }, { it }, worker,
+		)
+		worker.drain()
+		actual.value = 13L
+		old.complete(false)
+		worker.drain()
+		assertEquals(DetailsMembership(13L), membership.value)
+		replacement.complete(true)
+		worker.drain()
+		assertEquals(DetailsMembership(13L, PrivateContentState.PRIVATE, false), membership.value)
+	}
+
+	@Test
+	fun firstRendererUsesCompletedMatchingLookupWhileActivityIsStillSettingUp() = runTest {
+		val worker = QueuedDispatcher()
+		val actual = MutableStateFlow<Long?>(12L)
+		val answer = CompletableDeferred<Boolean?>()
+		val membership = startDetailsMembershipResolution(
+			scope = backgroundScope, navigationId = 12L, invalidations = MutableStateFlow(Unit),
+			resolvePrivateOnly = { answer.await() }, details = { actual }, detailsId = { it },
+			lookupDispatcher = worker,
+		)
+		val style = MangaDetailsVisualStyle.NEXUS
+		worker.drain()
+		assertNull(membership.value.presentationStyle(12L, true, style, false))
+		answer.complete(false)
+		worker.drain()
+		assertEquals(style, membership.value.presentationStyle(12L, true, style, false))
+	}
 
 	@Test
 	fun cachedReopenWithLookupReadyDuringInitializationSelectsNexusOnFirstPresentation() = runTest {

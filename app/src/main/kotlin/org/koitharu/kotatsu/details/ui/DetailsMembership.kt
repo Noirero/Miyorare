@@ -3,16 +3,17 @@ package org.koitharu.kotatsu.details.ui
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.flow.transformLatest
-import kotlinx.coroutines.plus
+import kotlinx.coroutines.launch
 import org.koitharu.kotatsu.core.prefs.MangaDetailsVisualStyle
 import org.koitharu.kotatsu.core.prefs.forContent
 
@@ -39,14 +40,15 @@ internal data class DetailsMembership(
 	}
 }
 
-// Identity rather than ID equality prevents a retired request from authorizing a later subject.
-private class MembershipSubject(val id: Long?)
+// A new object for each subject prevents an old A lookup from admitting a later A entry.
+private class MembershipSubject(val id: Long?) {
+	var result = DetailsMembership(id)
+}
 
 /**
  * Overlap the fresh membership lookup with Details initialization. The navigation ID is only a
  * lookup hint, never admission evidence. Keep observing database invalidations for this Activity.
  */
-@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 internal fun <T> startDetailsMembershipResolution(
 	scope: CoroutineScope,
 	navigationId: Long?,
@@ -56,35 +58,59 @@ internal fun <T> startDetailsMembershipResolution(
 	detailsId: (T) -> Long?,
 	lookupDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ): StateFlow<DetailsMembership> {
-	val initial = MembershipSubject(navigationId)
-	val subjects = MutableStateFlow(initial)
-	val resolved = combine(subjects, invalidations) { subject, _ -> subject }
-		.transformLatest { subject ->
-			emit(subject to DetailsMembership(subject.id))
-			val id = subject.id ?: return@transformLatest
+	val subjects = MutableStateFlow(MembershipSubject(navigationId))
+	val visible = MutableStateFlow(DetailsMembership(null))
+	val lock = Any()
+	var bound: MembershipSubject? = null
+	var actualState: StateFlow<T>? = null
+
+	// Called under lock. Only the actual Details ID can bind a lookup.
+	fun bind(id: Long?) {
+		if (id != null || bound != null) {
+			val current = subjects.value
+			if (bound === current && current.id == id) return
+			val next = if (current.id == id) current else MembershipSubject(id)
+			bound = next
+			visible.value = next.result
+			subjects.value = next
+		}
+	}
+
+	fun publish(subject: MembershipSubject, result: DetailsMembership) = synchronized(lock) {
+		actualState?.let { bind(detailsId(it.value)) }
+		if (subjects.value === subject) {
+			subject.result = result
+			if (bound === subject) visible.value = result
+		}
+	}
+
+	scope.launch(lookupDispatcher) {
+		combine(subjects, invalidations) { subject, _ -> subject }.collectLatest { subject ->
+			publish(subject, DetailsMembership(subject.id))
+			val id = subject.id ?: return@collectLatest
 			val state = when (resolvePrivateOnly(id)) {
 				true -> PrivateContentState.PRIVATE
 				false -> PrivateContentState.NORMAL
 				null -> PrivateContentState.UNKNOWN
 			}
-			emit(subject to DetailsMembership(id, state, pending = false))
+			currentCoroutineContext().ensureActive()
+			publish(subject, DetailsMembership(id, state, pending = false))
 		}
-		.distinctUntilChanged()
-		.stateIn(scope + lookupDispatcher, SharingStarted.Eagerly, initial to DetailsMembership(navigationId))
-
-	// Only access the ViewModel after scheduling the lookup. Bind publication to its actual ID.
-	val actual = details()
-	var hasBoundSubject = false
-	fun bind(id: Long?): MembershipSubject? {
-		if (id == null && !hasBoundSubject) return null
-		hasBoundSubject = true
-		val current = subjects.value
-		return if (current.id == id) current else MembershipSubject(id).also { subjects.value = it }
 	}
-	fun matched(subject: MembershipSubject?, result: Pair<MembershipSubject, DetailsMembership>): DetailsMembership =
-		if (subject != null && subject === result.first) result.second else DetailsMembership(subject?.id)
 
-	val initialSubject = bind(detailsId(actual.value))
-	return combine(actual.map(detailsId).distinctUntilChanged().map(::bind), resolved, ::matched)
-		.stateIn(scope, SharingStarted.Eagerly, matched(initialSubject, resolved.value))
+	val actual = details()
+	synchronized(lock) {
+		actualState = actual
+		bind(detailsId(actual.value))
+	}
+	scope.launch {
+		actual.map(detailsId).distinctUntilChanged().collect { observed ->
+			synchronized(lock) {
+				val latest = detailsId(actual.value)
+				if (observed != latest) bind(null) // Retire the token even if the ID changed back.
+				bind(latest)
+			}
+		}
+	}
+	return visible.asStateFlow()
 }
