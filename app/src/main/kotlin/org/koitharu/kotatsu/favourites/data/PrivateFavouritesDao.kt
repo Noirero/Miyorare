@@ -215,6 +215,16 @@ abstract class PrivateFavouritesDao : MangaQueryBuilder.ConditionCallback {
 	@Query("SELECT DISTINCT category_id FROM private_favourites WHERE manga_id = :mangaId AND deleted_at = 0 ORDER BY created_at ASC")
 	abstract suspend fun findCategoriesIds(mangaId: Long): List<Long>
 
+	@Query("UPDATE private_favourites SET deleted_at = :removedAt WHERE manga_id = :mangaId AND deleted_at = 0")
+	abstract suspend fun markActiveRemoved(mangaId: Long, removedAt: Long)
+
+	@Query(
+		"UPDATE private_favourites SET deleted_at = 0 WHERE manga_id = :mangaId AND deleted_at = :removedAt " +
+			"AND category_id IN (:categoryIds) AND category_id IN " +
+			"(SELECT category_id FROM favourite_categories WHERE deleted_at = 0 AND space = 1)",
+	)
+	abstract suspend fun undoRemoval(mangaId: Long, categoryIds: List<Long>, removedAt: Long)
+
 	@Query("SELECT COUNT(category_id) FROM private_favourites WHERE manga_id = :mangaId AND deleted_at = 0")
 	abstract suspend fun findCategoriesCount(mangaId: Long): Int
 
