@@ -5,8 +5,12 @@ import android.app.Application
 import android.os.Bundle
 import android.os.SystemClock
 import android.util.Log
+import android.view.KeyEvent
 import android.view.ViewTreeObserver
 import android.view.WindowManager
+import androidx.appcompat.widget.Toolbar
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.lifecycle.ViewModelProvider
@@ -30,6 +34,7 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.koitharu.kotatsu.BuildConfig
+import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.core.diagnostics.PerformanceDiagnostics
 import org.koitharu.kotatsu.core.diagnostics.PerformanceLifecycle
@@ -112,6 +117,52 @@ class DetailsEntryAdmissionRuntimeTest {
     @Test fun safePublicEntryPublishesOncePerVisit() = withFixture {
         visit("safe-first", it, ContentRating.SAFE, false, Expected.ONE)
         visit("safe-reopen", it, ContentRating.SAFE, false, Expected.ONE)
+    }
+
+    @Test fun liveStyleDraftRequiresApplyOnTheActualDetailsPage() = withFixture { manga ->
+        val classic = MangaDetailsVisualStyle.CLASSIC
+        val label = app.getString(classic.title).substringBefore(" — ")
+        val cancel = app.getString(android.R.string.cancel)
+        val intent = AppRouter.detailsIntent(app, manga, FavouriteSpace.NORMAL)
+        ActivityScenario.launch<DetailsExpressiveActivity>(intent).use { scenario ->
+            fun draftClassic() {
+                compose.waitUntil(15_000) {
+                    compose.onAllNodesWithText(FIXTURE_TITLE).fetchSemanticsNodes().isNotEmpty()
+                }
+                scenario.onActivity { activity ->
+                    val toolbar = activity.findViewById<Toolbar>(R.id.toolbar)
+                    assertTrue(toolbar.showOverflowMenu())
+                }
+                instrumentation.waitForIdleSync()
+                scenario.onActivity { activity ->
+                    val toolbar = activity.findViewById<Toolbar>(R.id.toolbar)
+                    assertTrue(toolbar.menu.findItem(R.id.action_details_style).isVisible)
+                    assertTrue(toolbar.menu.performIdentifierAction(R.id.action_details_style, 0))
+                    toolbar.dismissPopupMenus()
+                }
+                compose.waitUntil(10_000) {
+                    compose.onAllNodesWithText(cancel).fetchSemanticsNodes().isNotEmpty()
+                }
+                compose.onNodeWithText(label).performClick()
+                assertEquals(MangaDetailsVisualStyle.NEXUS, runBlocking { settings.observeMangaDetailsVisualStyle().first() })
+            }
+            fun awaitClosed() {
+                compose.waitUntil(10_000) {
+                    compose.onAllNodesWithText(cancel).fetchSemanticsNodes().isEmpty()
+                }
+                assertTrue(compose.onAllNodesWithText(FIXTURE_TITLE).fetchSemanticsNodes().isNotEmpty())
+            }
+            draftClassic()
+            compose.onNodeWithText(cancel).performClick()
+            awaitClosed()
+            draftClassic()
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            awaitClosed()
+            draftClassic()
+            compose.onNodeWithText(app.getString(R.string.apply)).performClick()
+            awaitClosed()
+            assertEquals(classic, runBlocking { settings.observeMangaDetailsVisualStyle().first() })
+        }
     }
 
     @Test fun unratedEntryDoesNotPublish() = withFixture(rating = null) {
