@@ -328,6 +328,12 @@ private fun DownloadsScreen(
 						shape = pos.shape,
 					)
 				}
+				item {
+					PlainInfoSettingsItem(
+						text = stringResource(R.string.preferred_download_format_summary),
+						icon = R.drawable.ic_info_outline,
+					)
+				}
 				item { pos ->
 					ListSettingsItem(
 						title = stringResource(R.string.download_over_cellular),

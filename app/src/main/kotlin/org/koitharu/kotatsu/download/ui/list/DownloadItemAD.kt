@@ -99,6 +99,7 @@ fun downloadItemAD(
 	var lastModernVisualState: WorkInfo.State? = null
 	var lastModernVisualPaused = false
 	var lastModernVisualHasError = false
+	var lastModernVisualPresence: DownloadFilePresence? = null
 	val primaryMarquee = if (isModernDownloads) DownloadMetadataMarquee(binding.textViewMetaPrimary, lifecycleOwner) else null
 	val secondaryMarquee = if (isModernDownloads) DownloadMetadataMarquee(binding.textViewMetaSecondary, lifecycleOwner) else null
 	var primarySourceName: String? = null
@@ -182,7 +183,8 @@ fun downloadItemAD(
 			lastModernVisualId == item.id &&
 			lastModernVisualState == item.workState &&
 			lastModernVisualPaused == item.isPaused &&
-			lastModernVisualHasError == hasError
+			lastModernVisualHasError == hasError &&
+			lastModernVisualPresence == item.filePresence
 		) {
 			return
 		}
@@ -190,6 +192,7 @@ fun downloadItemAD(
 		lastModernVisualState = item.workState
 		lastModernVisualPaused = item.isPaused
 		lastModernVisualHasError = hasError
+		lastModernVisualPresence = item.filePresence
 
 		// Download state owns the main semantic colour. A paused job stays paused-coloured even when
 		// an error message is present; the error is rendered separately instead of replacing state.
@@ -197,6 +200,7 @@ fun downloadItemAD(
 			item.workState == WorkInfo.State.RUNNING && item.isPaused -> modernPrimary
 			item.workState == WorkInfo.State.RUNNING && hasError -> modernError
 			item.workState == WorkInfo.State.RUNNING -> modernSecondary
+			item.workState == WorkInfo.State.SUCCEEDED && item.filePresence == DownloadFilePresence.MISSING_OR_MOVED -> modernError
 			item.workState == WorkInfo.State.SUCCEEDED -> modernSecondary
 			item.workState == WorkInfo.State.FAILED || item.workState == WorkInfo.State.CANCELLED -> modernError
 			else -> modernOnSurfaceVariant
@@ -235,6 +239,7 @@ fun downloadItemAD(
 		val statusIcon = when {
 			item.workState == WorkInfo.State.RUNNING && item.isPaused -> R.drawable.ic_action_pause
 			item.workState == WorkInfo.State.RUNNING -> R.drawable.ic_downloading
+			item.workState == WorkInfo.State.SUCCEEDED && item.filePresence == DownloadFilePresence.MISSING_OR_MOVED -> R.drawable.ic_alert_outline
 			item.workState == WorkInfo.State.SUCCEEDED -> R.drawable.ic_check
 			item.workState == WorkInfo.State.FAILED || item.workState == WorkInfo.State.CANCELLED -> R.drawable.ic_cancel_multiple
 			else -> R.drawable.ic_downloading
@@ -542,13 +547,24 @@ fun downloadItemAD(
 			}
 
 			WorkInfo.State.SUCCEEDED -> {
-				binding.textViewStatus.setText(R.string.download_complete)
+				binding.textViewStatus.setText(
+					if (item.filePresence == DownloadFilePresence.MISSING_OR_MOVED) {
+						R.string.downloads_file_missing_or_moved
+					} else {
+						R.string.download_complete
+					},
+				)
 				binding.progressBar.isIndeterminate = false
 				binding.progressBar.isVisible = false
 				binding.progressBar.isEnabled = true
 				binding.textViewPercent.isVisible = false
-				if (item.chaptersDownloaded > 0 || item.max > 0) {
-					val parts = ArrayList<CharSequence>(2)
+				if (item.filePresence == DownloadFilePresence.MISSING_OR_MOVED ||
+					item.chaptersDownloaded > 0 || item.max > 0
+				) {
+					val parts = ArrayList<CharSequence>(3)
+					if (item.filePresence == DownloadFilePresence.MISSING_OR_MOVED) {
+						parts += context.getString(R.string.downloads_file_missing_or_moved_detail)
+					}
 					if (item.chaptersDownloaded > 0) {
 						parts += context.resources.getQuantityStringSafe(
 							R.plurals.chapters,
@@ -680,7 +696,11 @@ fun downloadItemAD(
 					showModernMetadata(
 						primary = chapterText,
 						secondary = sourceTitle,
-						tertiary = sizeText,
+						tertiary = if (item.filePresence == DownloadFilePresence.MISSING_OR_MOVED) {
+							context.getString(R.string.downloads_file_missing_or_moved)
+						} else {
+							sizeText
+						},
 						tertiaryIcon = R.drawable.ic_storage,
 						primaryIcon = R.drawable.ic_chapter_stack,
 						secondaryIcon = R.drawable.ic_manga_source,

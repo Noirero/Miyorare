@@ -50,6 +50,7 @@ import org.koitharu.kotatsu.core.ui.widgets.IconsView
 import org.koitharu.kotatsu.core.util.ext.MimeType
 import org.koitharu.kotatsu.details.data.DetailsNavigationCache
 import org.koitharu.kotatsu.download.domain.DownloadDestinationStore
+import org.koitharu.kotatsu.download.domain.maintenance.DownloadMaintenanceUseCase
 import org.koitharu.kotatsu.favourites.data.FavouriteDownloadIndexEntity
 import org.koitharu.kotatsu.favourites.data.FavouriteEntity
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
@@ -88,6 +89,7 @@ class DownloadedLocalStateTest {
 	@Inject lateinit var deleteLocal: DeleteLocalMangaUseCase
 	@Inject lateinit var ownership: FavouriteDownloadOwnershipIndex
 	@Inject lateinit var destinations: DownloadDestinationStore
+	@Inject lateinit var downloadMaintenance: DownloadMaintenanceUseCase
 	@Inject lateinit var classifier: DownloadedContentClassifier
 	@Inject lateinit var reconciler: LegacyFavouriteDownloadReconciler
 	@Inject lateinit var repository: FavouritesRepository
@@ -570,7 +572,7 @@ class DownloadedLocalStateTest {
 			vm = FavouritesListViewModel(
 				SavedStateHandle(mapOf(AppRouter.KEY_ID to categoryId)), repository, mapper, markAsRead, filters,
 				settings, data, events, search, contentType, display, index, classifier, unread, sources,
-				detailsCache, downloadedSort, groups, duplicates, setSelection,
+				detailsCache, downloadedSort, groups, duplicates, setSelection, downloadMaintenance,
 			)
 			viewModels.put("favourites", vm)
 			// Mirror the visible Fragment: list production is suspended until its UI is active.

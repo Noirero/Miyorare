@@ -2,7 +2,7 @@
 <resources>
     <string name="download_maintenance_title">Periksa &amp; perbaiki unduhan</string>
     <string name="download_maintenance_description">Periksa unduhan lama dan baru, perbaiki kompatibilitas serta indeks yang bermasalah tanpa menghapus file.</string>
-    <string name="download_maintenance_reassurance">File tidak dihapus atau dipindahkan. Item ambigu dibiarkan utuh.</string>
+    <string name="download_maintenance_reassurance">Berkas unduhan tidak pernah dihapus atau dipindahkan. Hanya berkas panggung sementara basi yang berumur lebih dari sehari yang dibersihkan. Item ambigu dibiarkan utuh.</string>
     <string name="download_maintenance_preparing">Menyiapkan…</string>
     <string name="download_maintenance_scanning">Memindai penyimpanan…</string>
     <string name="download_maintenance_identifying">Mengidentifikasi unduhan…</string>
@@ -33,4 +33,5 @@
     <string name="download_maintenance_storage_changed">Penyimpanan berubah saat pemeriksaan. Indeks pengganti tidak dipasang; coba lagi.</string>
     <string name="download_maintenance_cancelled">Pemeriksaan terputus. Perbaikan atomik yang selesai tetap berlaku.</string>
     <string name="download_maintenance_io_error">Item gagal diproses. Periksa akses penyimpanan lalu coba lagi.</string>
+    <string name="download_maintenance_unaccounted">Berkas unduhan tak tercatat: %1$s</string>
 </resources>

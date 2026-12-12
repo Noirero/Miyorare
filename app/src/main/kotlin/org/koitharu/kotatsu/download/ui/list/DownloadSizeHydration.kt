@@ -8,9 +8,9 @@ import kotlinx.coroutines.launch
 import java.util.UUID
 
 /** Owns the latest eligible request snapshot independently of WorkManager emissions. */
-internal class DownloadSizeHydration<T : Any>(
+internal class DownloadSizeHydration<T : Any, R : Any>(
 	scope: CoroutineScope,
-	private val resolve: suspend (UUID, T) -> Long,
+	private val resolve: suspend (UUID, T) -> R,
 ) {
 
 	private class Request<T>(val input: T)
@@ -19,7 +19,7 @@ internal class DownloadSizeHydration<T : Any>(
 	private val signal = Channel<Unit>(Channel.CONFLATED)
 	private val requests = LinkedHashMap<UUID, Request<T>>()
 	private val pending = LinkedHashMap<UUID, Request<T>>()
-	private val mutableSizes = MutableStateFlow<Map<UUID, Long>>(emptyMap())
+	private val mutableSizes = MutableStateFlow<Map<UUID, R>>(emptyMap())
 	val sizes = mutableSizes.asStateFlow()
 
 	init {
