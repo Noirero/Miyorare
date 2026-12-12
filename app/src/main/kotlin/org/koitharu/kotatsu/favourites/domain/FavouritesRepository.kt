@@ -749,16 +749,35 @@ class FavouritesRepository @Inject constructor(
 		ids: Collection<Long>,
 		space: FavouriteSpace = FavouriteSpace.NORMAL,
 	): ReversibleHandle {
-		PrivateFavouritesIsolation.withSearchVisibilityTransaction(db) {
-			for (id in ids) {
-				if (space == FavouriteSpace.PRIVATE) db.getPrivateFavouritesDao().delete(id)
-				else db.getFavouritesDao().delete(id)
+		val removed = LinkedHashMap<Long, Set<Long>>()
+		val removedAt = PrivateFavouritesIsolation.withSearchVisibilityTransaction(db) {
+			val timestamp = System.currentTimeMillis()
+			for (id in ids.distinct()) {
+				val categories = getCategoriesIds(id, space)
+				if (categories.isEmpty()) continue
+				removed[id] = categories
+				if (space == FavouriteSpace.PRIVATE) db.getPrivateFavouritesDao().markActiveRemoved(id, timestamp)
+				else db.getFavouritesDao().markActiveRemoved(id, timestamp)
 			}
 			// Only the changed titles can have become unreferenced. Avoid a full chapters-table GC on
 			// every single/batch favourites action, especially on large Private libraries.
 			db.getChaptersDao().gc(ids)
+			timestamp
 		}
-		return ReversibleHandle { recoverToFavourites(ids, space) }
+		return ReversibleHandle {
+			PrivateFavouritesIsolation.withSearchVisibilityTransaction(db) {
+				val restoredAt = System.currentTimeMillis()
+				for ((id, categories) in removed) {
+					for (chunk in categories.chunked(500)) {
+						if (space == FavouriteSpace.PRIVATE) {
+							db.getPrivateFavouritesDao().undoRemoval(id, chunk, removedAt)
+						} else {
+							db.getFavouritesDao().undoRemoval(id, chunk, removedAt, restoredAt)
+						}
+					}
+				}
+			}
+		}
 	}
 
 	private fun observeOrder(categoryId: Long): Flow<ListSortOrder> = observeCategory(categoryId)
@@ -768,15 +787,6 @@ class FavouritesRepository @Inject constructor(
 
 	suspend fun getMostUpdatedCategories(limit: Int): List<FavouriteCategory> =
 		db.getFavouriteCategoriesDao().getMostUpdatedCategories(limit).map { it.toFavouriteCategory() }
-
-	private suspend fun recoverToFavourites(ids: Collection<Long>, space: FavouriteSpace) {
-		PrivateFavouritesIsolation.withSearchVisibilityTransaction(db) {
-			for (id in ids) {
-				if (space == FavouriteSpace.PRIVATE) db.getPrivateFavouritesDao().recover(id)
-				else db.getFavouritesDao().recover(id)
-			}
-		}
-	}
 
 	/** Actual Private membership is retained even when app-wide isolation is disabled. */
 	private companion object {
