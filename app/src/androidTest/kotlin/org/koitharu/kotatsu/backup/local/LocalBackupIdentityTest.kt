@@ -79,6 +79,7 @@ import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.favourites.data.PrivateFavouriteEntity
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSecurityStore
 import org.koitharu.kotatsu.history.data.HistoryEntity
+import org.koitharu.kotatsu.stats.data.StatsEntity
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.zip.ZipEntry
@@ -1236,6 +1237,44 @@ class LocalBackupIdentityTest {
 			offFile.delete()
 			backupFile.delete()
 		}
+	}
+
+	@Test
+	fun statisticsRestoreCountsMissingHistoryWithoutCreatingParents() = runTest {
+		val titles = (1L..2L).map { id -> manga(id, "Title $id", "/$id") }
+		suspend fun seedHistory(title: MangaEntity) {
+			database.getMangaDao().upsert(title, emptyList())
+			database.getHistoryDao().upsert(HistoryEntity(title.id, 1, 1, 1, 0, 0f, 0f, 0, 1))
+		}
+		for (title in titles) {
+			seedHistory(title)
+			database.getStatsDao().upsert(StatsEntity(title.id, 1000, 600000, 5, 1))
+		}
+		val backup = ByteArrayOutputStream()
+		ZipOutputStream(backup).use { repository.createBackup(it, null, setOf(BackupSection.HISTORY, BackupSection.STATS)) }
+		for (parents in 0..2) {
+			database.clearAllTables()
+			for (title in titles.take(parents)) seedHistory(title)
+			val diagnostics = LocalBackupRepository.RestoreDiagnostics()
+			val result = ZipInputStream(backup.toByteArray().inputStream()).use {
+				repository.restoreBackup(it, setOf(BackupSection.STATS), null, diagnostics = diagnostics)
+			}
+			assertTrue(result.failures.toString(), result.isAllSuccess)
+			assertEquals((2 - parents).toLong(), diagnostics.skippedStatsSessions)
+			for ((index, title) in titles.withIndex()) {
+				assertEquals(index < parents, database.getHistoryDao().find(title.id) != null)
+				val sessions = database.getStatsDao().findAll(title.id)
+				assertEquals(if (index < parents) listOf(1000L) else emptyList(), sessions.map { it.startedAt })
+			}
+		}
+		database.clearAllTables()
+		val diagnostics = LocalBackupRepository.RestoreDiagnostics()
+		ZipInputStream(backup.toByteArray().inputStream()).use {
+			val result = repository.restoreBackup(it, setOf(BackupSection.HISTORY, BackupSection.STATS), null, diagnostics = diagnostics)
+			assertTrue(result.failures.toString(), result.isAllSuccess)
+		}
+		assertEquals(0L, diagnostics.skippedStatsSessions)
+		for (title in titles) assertEquals(1, database.getStatsDao().findAll(title.id).size)
 	}
 
 	@Test
