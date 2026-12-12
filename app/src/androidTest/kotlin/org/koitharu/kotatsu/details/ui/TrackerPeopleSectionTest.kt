@@ -29,6 +29,9 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipe
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollAction
@@ -110,6 +113,32 @@ class TrackerPeopleSectionTest {
 		compose.runOnIdle { assertEquals(target, draft.value); assertTrue(writes.isEmpty()) }
 		compose.onNodeWithText(context.getString(R.string.apply)).performClick()
 		compose.runOnIdle { assertEquals(listOf(target.id), writes); assertTrue(closed) }
+	}
+
+	@Test fun livePickerDragSettlesOrCancelsDraftWithoutSaving() {
+		val applied = MangaDetailsVisualStyle.CLASSIC
+		val visible = mutableStateOf(true)
+		var saves = 0
+		compose.setContent {
+			if (visible.value) {
+				val draft = androidx.compose.runtime.remember { mutableStateOf(applied) }
+				LiveDetailsStyleSheet(applied, draft.value, false, { draft.value = it },
+					{ visible.value = false }, { saves++; true })
+			}
+		}
+		val grid = compose.onNode(hasScrollAction())
+		grid.performTouchInput { swipe(center, center + Offset(0f, height / 3f), 400) }
+		val target = context.getString(MangaDetailsVisualStyle.BLOOM.title).substringBefore(" — ")
+		grid.performScrollToNode(hasText(target))
+		compose.onNodeWithText(target).performClick()
+		val handle = compose.onNodeWithTag("liveStyleHandle")
+		handle.performTouchInput { swipe(center, center + Offset(0f, height / 2f), 400) }
+		handle.assertIsDisplayed()
+		handle.performTouchInput { swipe(center, center + Offset(0f, height / 2f), 40) }
+		handle.assertIsDisplayed()
+		val gridHeight = grid.fetchSemanticsNode().size.height
+		handle.performTouchInput { swipe(center, center + Offset(0f, gridHeight + height.toFloat()), 350) }
+		compose.runOnIdle { assertFalse(visible.value); assertEquals(0, saves) }
 	}
 
 	@After fun closeLoader() { loader.shutdown() }
