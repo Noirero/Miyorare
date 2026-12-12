@@ -301,6 +301,28 @@ class CategorySetsUiTest {
 		}
 	}
 
+	@Test fun savingAnExistingFavouriteRemembersUnchangedCategoriesAcrossSets() {
+		val normal = FavouriteSpace.NORMAL
+		val a = categoryIds.getValue(normal)[0][0]
+		val b = categoryIds.getValue(normal)[1][0]
+		val memory = context.getSharedPreferences("normal_favourite_category_memory", 0)
+		runBlocking { repository.updateCategoryMemberships(listOf(manga), mapOf(a to true)) }
+		launch().use { scenario ->
+			showPicker(scenario, normal)
+			checkbox(a).assertIsOn()
+			compose.onNodeWithText(context.getString(android.R.string.ok)).performClick()
+			closed(scenario)
+			assertEquals(setOf(a.toString()), memory.getStringSet(manga.id.toString(), null))
+			showPicker(scenario, normal)
+			choose("Second", "Utama")
+			await { compose.onAllNodesWithTag("category-checkbox:$b", true).fetchSemanticsNodes().isNotEmpty() }
+			checkbox(b).performClick()
+			compose.onNodeWithText(context.getString(android.R.string.ok)).performClick()
+			closed(scenario)
+			assertEquals(setOf(a.toString(), b.toString()), memory.getStringSet(manga.id.toString(), null))
+		}
+	}
+
 	@Test fun searchHeaderAndMultiSelectIndeterminateRemainSetScoped() {
 		val space = FavouriteSpace.NORMAL
 		val first = categoryIds.getValue(space)[0][0]
