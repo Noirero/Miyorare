@@ -31,7 +31,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -111,30 +110,21 @@ internal fun MangaDetailsStyleEntry(settings: AppSettings, onOpen: () -> Unit) {
 	val applied by choices.collectAsState(MangaDetailsVisualStyle.CLASSIC)
 	val centered = detailsLayoutIsCentered()
 	val sampleDescription = stringResource(R.string.manga_details_style_sample_description)
-	Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-		Surface(
-			onClick = onOpen,
-			modifier = Modifier.fillMaxWidth(),
-			shape = MaterialTheme.shapes.large,
-			color = MaterialTheme.colorScheme.surfaceContainer,
-		) {
-			Row(Modifier.padding(14.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
-				StyleThumbnail(applied, Modifier.width(62.dp), centered)
-				Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-					Text(stringResource(R.string.manga_details_styles), style = MaterialTheme.typography.titleMedium)
-					Text(stringResource(applied.title), style = MaterialTheme.typography.bodyMedium)
-					Text(stringResource(R.string.manga_details_styles_browse), style = MaterialTheme.typography.labelMedium,
-						color = MaterialTheme.colorScheme.primary)
+	Surface(modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large,
+		color = MaterialTheme.colorScheme.surfaceContainer) {
+		Column {
+			Surface(onClick = onOpen, color = MaterialTheme.colorScheme.surfaceContainer) {
+				Row(Modifier.padding(14.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+					StyleThumbnail(applied, Modifier.width(62.dp), centered)
+					Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+						Text(stringResource(R.string.manga_details_styles), style = MaterialTheme.typography.titleMedium)
+						Text(stringResource(applied.title), style = MaterialTheme.typography.bodyMedium)
+						Text(stringResource(R.string.manga_details_styles_browse), style = MaterialTheme.typography.labelMedium,
+							color = MaterialTheme.colorScheme.primary)
+					}
 				}
 			}
-		}
-		Surface(
-			modifier = Modifier.fillMaxWidth(),
-			shape = MaterialTheme.shapes.large,
-			color = MaterialTheme.colorScheme.surface,
-			contentColor = MaterialTheme.colorScheme.onSurface,
-		) {
-			Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+			Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
 				Text(stringResource(R.string.manga_details_style_current_preview), style = MaterialTheme.typography.titleSmall)
 				MangaDetailsMaterialTheme(applied) {
 					MangaDetailsVisualSample(
@@ -188,7 +178,6 @@ private fun MangaDetailsStylesScreen(settings: AppSettings) {
 					saving = saving,
 					saveFailed = saveFailed,
 					onModeChange = { previewDark = it },
-					onBack = ::closePreview,
 					onApply = {
 						if (!saving) {
 							saving = true
@@ -265,7 +254,7 @@ internal fun StyleGallery(applied: MangaDetailsVisualStyle, centered: Boolean, o
 							}
 							if (isApplied) {
 								Surface(
-									modifier = Modifier.align(Alignment.TopStart).size(17.dp),
+									modifier = Modifier.align(Alignment.TopEnd).size(17.dp),
 									shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.primaryContainer,
 								) {
 									Icon(painterResource(R.drawable.ic_check), null, Modifier.padding(2.dp),
@@ -288,12 +277,11 @@ private fun StylePreview(
 	saving: Boolean,
 	saveFailed: Boolean,
 	onModeChange: (Boolean) -> Unit,
-	onBack: () -> Unit,
 	onApply: () -> Unit,
 ) {
 	val sampleDescription = stringResource(R.string.manga_details_style_sample_description)
 	Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-		TextButton(onClick = onBack, enabled = !saving) { Text(stringResource(R.string.back)) }
+
 		Surface(
 			modifier = Modifier.fillMaxWidth(),
 			shape = MaterialTheme.shapes.medium,
@@ -336,7 +324,7 @@ private fun detailsLayoutIsCentered(): Boolean {
 }
 
 @Composable
-private fun StyleThumbnail(style: MangaDetailsVisualStyle, modifier: Modifier, centered: Boolean) {
+internal fun StyleThumbnail(style: MangaDetailsVisualStyle, modifier: Modifier, centered: Boolean) {
 	MangaDetailsMaterialTheme(style) {
 		// Scale the representative hero rather than the entire Details page. Keep the cover,
 		// action and metadata surfaces recognizable at card size.

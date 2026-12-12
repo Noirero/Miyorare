@@ -18,6 +18,7 @@ import androidx.activity.viewModels
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -191,6 +192,16 @@ class DetailsExpressiveActivity :
 		pendingPrivateFavourite = null
 	}
 
+	private var pickerSubject by mutableStateOf<Long?>(null)
+	private fun eligibleStyleSubject(): Long? {
+		val details = viewModel.mangaDetails.value ?: return null
+		val membership = privateContentStateFlow.value
+		val manga = details.toManga()
+		return details.id.takeIf { membership.mangaId == it && !membership.pending &&
+			membership.state == PrivateContentState.NORMAL && viewModel.favouriteSpace == FavouriteSpace.NORMAL &&
+			!manga.isNovelContent && !manga.isEpub }
+	}
+
 	private var contentAtTop = true
 
 	// Debug-only observation; never part of the rendering or privacy decisions.
@@ -238,6 +249,8 @@ class DetailsExpressiveActivity :
 			viewModel = viewModel,
 			snackbarHost = viewBinding.composeView,
 			appShortcutManager = shortcutManager,
+			canPickStyle = { eligibleStyleSubject() != null },
+			openStylePicker = { pickerSubject = eligibleStyleSubject() },
 			onNoteClick = ::showNoteDialog,
 		)
 		addMenuProvider(menuProvider)
@@ -399,6 +412,7 @@ class DetailsExpressiveActivity :
 	}
 
 	override fun onStop() {
+		pickerSubject = null
 		stopEntryTiming()
 		// A suspended/locked Private session must not leave a physical CBZ path in a dialog.
 		exhentaiDeleteDialog?.dismiss()
@@ -582,10 +596,22 @@ class DetailsExpressiveActivity :
 				val inScopeManga = remember(details) {
 					details?.toManga()?.let { !it.isNovelContent && !it.isEpub } == true
 				}
+				val subject = pickerSubject
+				val eligible = subject != null && subject == details?.id && subject == membership.mangaId &&
+					!membership.pending && membership.state == PrivateContentState.NORMAL && inScopeManga &&
+					viewModel.favouriteSpace == FavouriteSpace.NORMAL && appliedMaterial != null
+				var draft by remember(subject, appliedMaterial) { mutableStateOf(appliedMaterial) }
+				if (subject != null && !eligible) SideEffect { pickerSubject = null }
+				if (eligible) {
+					LiveDetailsStyleSheet(requireNotNull(appliedMaterial), requireNotNull(draft),
+						centered = settings.detailsUiMode == org.koitharu.kotatsu.core.prefs.DetailsUiMode.EXPRESSIVE,
+						onSelect = { draft = it }, onClose = { pickerSubject = null },
+						save = { style -> eligibleStyleSubject() == subject && settings.saveMangaDetailsVisualStyle(style) })
+				}
 				val presented = remember(details?.id) { mutableStateOf(false) }
 				val visualStyle = membership.presentationStyle(
 					detailsId = details?.id, inScope = inScopeManga && viewModel.favouriteSpace == FavouriteSpace.NORMAL,
-					applied = appliedMaterial, alreadyPresented = presented.value,
+					applied = if (eligible) draft else appliedMaterial, alreadyPresented = presented.value,
 				)
 				if (entryTiming != null) SideEffect {
 					val timing = entryTiming ?: return@SideEffect

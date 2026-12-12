@@ -92,6 +92,26 @@ class TrackerPeopleSectionTest {
 	}.build()
 	private val service = ScrobblerService.ANILIST
 
+	@Test fun livePickerKeepsSelectionLocalUntilApply() {
+		val style = org.koitharu.kotatsu.core.prefs.MangaDetailsVisualStyle.CLASSIC
+		val draft = mutableStateOf(style)
+		val writes = mutableListOf<String>()
+		var closed = false
+		compose.setContent {
+			LiveDetailsStyleSheet(style, draft.value, false, { draft.value = it }, { closed = true }) {
+				writes += it.id
+				true
+			}
+		}
+		val target = org.koitharu.kotatsu.core.prefs.MangaDetailsVisualStyle.BLOOM
+		val name = context.getString(target.title).substringBefore(" — ")
+		compose.onNode(hasScrollAction()).performScrollToNode(hasText(name))
+		compose.onNodeWithText(name).performClick()
+		compose.runOnIdle { assertEquals(target, draft.value); assertTrue(writes.isEmpty()) }
+		compose.onNodeWithText(context.getString(R.string.apply)).performClick()
+		compose.runOnIdle { assertEquals(listOf(target.id), writes); assertTrue(closed) }
+	}
+
 	@After fun closeLoader() { loader.shutdown() }
 
 	private fun withIsolatedMaterialPreferences(
