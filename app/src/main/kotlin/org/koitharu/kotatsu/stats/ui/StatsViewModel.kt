@@ -8,6 +8,8 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.model.FavouriteCategory
 import org.koitharu.kotatsu.core.prefs.AppSettings
@@ -67,6 +69,7 @@ class StatsViewModel @Inject constructor(
 	val yearInReview = MutableStateFlow(
 		YearInReview(year = LocalDate.now().year),
 	)
+	private val yearReviewMutex = Mutex()
 
 	private val membershipChanges = merge(
 		favouritesRepository.observeFavouritesChanges(FavouriteSpace.NORMAL),
@@ -107,7 +110,9 @@ class StatsViewModel @Inject constructor(
 		}
 		launchJob(Dispatchers.Default) {
 			dashboardInvalidations.collectLatest {
-				yearInReview.value = repository.getYearInReview(LocalDate.now().year)
+				yearReviewMutex.withLock {
+					yearInReview.value = repository.getYearInReview(LocalDate.now().year)
+				}
 			}
 		}
 	}
@@ -160,7 +165,12 @@ class StatsViewModel @Inject constructor(
 
 	fun clearStats() {
 		launchLoadingJob(Dispatchers.Default) {
-			repository.clearStats()
+			yearReviewMutex.withLock {
+				repository.clearStats()
+				val year = LocalDate.now().year
+				yearInReview.value = YearInReview(year = year)
+				yearInReview.value = repository.getYearInReview(year)
+			}
 			stats.value = ReadingStats(
 				period = period.value,
 				scope = scope.value,
