@@ -323,7 +323,7 @@ jobs:
           arch: x86_64
           profile: pixel_2
           disable-animations: true
-          emulator-options: -no-snapshot -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          emulator-options: -no-snapshot -no-window -gpu swiftshader -noaudio -no-boot-anim -camera-back none
           pre-emulator-launch-script: >-
             python3 .github/scripts/qemu-lifecycle-observer.py start "$RUNNER_TEMP/qemu-observer"
             || echo '::warning::QEMU observer readiness unavailable; retain existing runtime gate.'
