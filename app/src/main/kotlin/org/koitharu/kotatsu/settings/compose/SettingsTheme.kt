@@ -46,6 +46,8 @@ import org.koitharu.kotatsu.core.ui.MiyorareVisualTokens
 import org.koitharu.kotatsu.core.ui.LocalMiyorareVisualPalette
 import org.koitharu.kotatsu.core.ui.classicMiyorareVisualPalette
 import org.koitharu.kotatsu.core.ui.resolveMiyorareClassicDerivedColorScheme
+import org.koitharu.kotatsu.core.ui.resolveClassicPaletteForMode
+import org.koitharu.kotatsu.core.prefs.ColorScheme as AppColorScheme
 import org.koitharu.kotatsu.core.ui.resolveMiyorareThemeColors
 import org.koitharu.kotatsu.core.util.ext.findActivity
 import org.koitharu.kotatsu.favourites.data.EXTRA_FAVOURITE_SPACE
@@ -195,9 +197,20 @@ fun MiyorareSettingsTheme(categoryKey: String, content: @Composable () -> Unit) 
 
 @Composable
 fun MiyorareTheme(content: @Composable () -> Unit) {
+	MiyorareTheme(darkOverride = null, content = content)
+}
+
+@Composable
+internal fun MiyorareThemePreview(dark: Boolean, content: @Composable () -> Unit) {
+	MiyorareTheme(darkOverride = dark, content = content)
+}
+
+@Composable
+private fun MiyorareTheme(darkOverride: Boolean?, content: @Composable () -> Unit) {
 	val ctx = LocalContext.current
-	val isDark = (LocalConfiguration.current.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
-		Configuration.UI_MODE_NIGHT_YES
+	val configuration = LocalConfiguration.current
+	val isDark = darkOverride ?: ((configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+		Configuration.UI_MODE_NIGHT_YES)
 
 	val designStyleValue by rememberStringPref(
 		MiyorareAppearance.KEY_DESIGN_STYLE,
@@ -309,7 +322,16 @@ fun MiyorareTheme(content: @Composable () -> Unit) {
 			)
 		}
 	} else null
-	val fallbackScheme = modernColors?.colorScheme ?: remember(ctx, isDark) { composeColorSchemeFromTheme(ctx, isDark) }
+	val previewClassic = if (modernColors == null && darkOverride != null) {
+		val storedScheme by rememberStringPref(AppSettings.KEY_COLOR_THEME, AppColorScheme.default.name)
+		remember(ctx, configuration, storedScheme, isDark) {
+			val classicScheme = AppColorScheme.getAvailableList().firstOrNull { it.name == storedScheme }
+				?: AppColorScheme.default
+			ctx.resolveClassicPaletteForMode(classicScheme, isDark)
+		}
+	} else null
+	val fallbackScheme = modernColors?.colorScheme ?: previewClassic
+		?: remember(ctx, isDark) { composeColorSchemeFromTheme(ctx, isDark) }
 	// Match the authored Private palette used by the existing View chrome, not just its hue.
 	val scheme = if (privateSpec != null && modernColors != null) {
 		val spec = privateSpec

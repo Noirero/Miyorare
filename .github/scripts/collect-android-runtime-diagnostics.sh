@@ -78,6 +78,7 @@ collect_runtime_diagnostics() {
     # Synthetic UI captures survive AGP uninstall via MediaStore Downloads.
     timeout 20s adb pull /sdcard/Download/miyorare-category-sets-ui "$runtime_report_dir/category-sets-ui"
     timeout 20s adb pull /sdcard/Download/miyorare-navigation-motion "$runtime_report_dir/navigation-motion"
+    timeout 20s adb pull /sdcard/Download/miyorare-details-visual-fixture "$runtime_report_dir/details-visual-fixture"
     timeout 10s sudo -n dmesg --ctime > "$runtime_report_dir/host-kernel.txt" 2>&1
 }
 trap 'runtime_exit_status=$?; collect_runtime_diagnostics' EXIT

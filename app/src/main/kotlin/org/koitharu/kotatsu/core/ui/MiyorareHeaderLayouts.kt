@@ -17,6 +17,8 @@ import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.LinearLayout
 import androidx.appcompat.widget.ActionMenuView
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.toArgb
 import androidx.core.graphics.ColorUtils
 import androidx.core.view.isVisible
 import com.google.android.material.appbar.AppBarLayout
@@ -27,6 +29,8 @@ import com.google.android.material.search.SearchBar
 import com.google.android.material.tabs.TabLayout
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.util.ext.findActivity
+import org.koitharu.kotatsu.core.prefs.MangaDetailsVisualStyle
+import org.koitharu.kotatsu.details.ui.MangaDetailsMaterial
 import org.koitharu.kotatsu.favourites.data.EXTRA_FAVOURITE_SPACE
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import kotlin.math.roundToInt
@@ -910,6 +914,62 @@ class MiyorareDetailsHeaderAppBarLayout @JvmOverloads constructor(
 	defStyleAttr: Int = com.google.android.material.R.attr.appBarLayoutStyle,
 ) : AppBarLayout(context, attrs, defStyleAttr) {
 
+	private var detailsMaterial: MangaDetailsMaterial? = null
+	private data class HostChrome(val drawable: Drawable?, val padding: androidx.core.graphics.Insets)
+	private val hostBackgrounds = mutableMapOf<View, HostChrome>()
+
+	internal fun showDetailsMaterial(material: MangaDetailsMaterial?) {
+		if (detailsMaterial == material) return
+		detailsMaterial = material
+		if (material == null) {
+			restoreHostBackgrounds()
+		} else {
+			findViewById<MaterialToolbar>(R.id.toolbar)?.let(::applyMaterialChrome)
+			// ActionMenuView may be attached only after menu inflation.
+			post { findViewById<MaterialToolbar>(R.id.toolbar)?.let(::applyMaterialChrome) }
+		}
+	}
+
+	private fun restoreHostBackgrounds() {
+		for ((view, chrome) in hostBackgrounds) {
+			view.background = chrome.drawable
+			val padding = chrome.padding
+			view.setPadding(padding.left, padding.top, padding.right, padding.bottom)
+		}
+		hostBackgrounds.clear()
+	}
+
+	private fun applyMaterialChrome(toolbar: MaterialToolbar) {
+		val material = detailsMaterial ?: return
+		val density = resources.displayMetrics.density
+		val (roundness, orientation) = when (material.style) {
+			MangaDetailsVisualStyle.AURORA, MangaDetailsVisualStyle.BLOOM -> 22f to GradientDrawable.Orientation.TL_BR
+			MangaDetailsVisualStyle.MANGA_INK, MangaDetailsVisualStyle.NEXUS -> 8f to GradientDrawable.Orientation.LEFT_RIGHT
+			MangaDetailsVisualStyle.ROYAL, MangaDetailsVisualStyle.ATELIER -> 12f to GradientDrawable.Orientation.LEFT_RIGHT
+			MangaDetailsVisualStyle.TITANIUM -> 16f to GradientDrawable.Orientation.BL_TR
+			else -> 18f to GradientDrawable.Orientation.TOP_BOTTOM
+		}
+		val glint = lerp(material.surface, material.decoration, if (material.dark) 0.17f else 0.20f)
+		val colors = intArrayOf(glint.toArgb(), material.surface.toArgb(), lerp(material.surface, material.edge, 0.13f).toArgb())
+		for (index in 0 until toolbar.childCount) {
+			val child = toolbar.getChildAt(index)
+			if (child !is ImageButton && child !is ActionMenuView) continue
+			val padding = hostBackgrounds.getOrPut(child) {
+				HostChrome(child.background, androidx.core.graphics.Insets.of(
+					child.paddingLeft, child.paddingTop, child.paddingRight, child.paddingBottom,
+				))
+			}.padding
+			val background = GradientDrawable(orientation, colors).apply {
+				cornerRadius = density * roundness
+				setStroke(density.roundToInt().coerceAtLeast(1), material.edge.toArgb())
+			}
+			child.background = if (child is ImageButton) RippleDrawable(
+				ColorStateList.valueOf(material.accent.copy(alpha = 0.22f).toArgb()), background, null,
+			) else background
+			child.setPadding(padding.left, padding.top, padding.right, padding.bottom)
+		}
+	}
+
 	override fun onAttachedToWindow() {
 		super.onAttachedToWindow()
 		post(::applyModernPresentation)
@@ -923,7 +983,11 @@ class MiyorareDetailsHeaderAppBarLayout @JvmOverloads constructor(
 	}
 
 	private fun applyModernPresentation() {
-		val palette = context.miyorareViewPaletteFromPreferences() ?: return
+		val palette = context.miyorareViewPaletteFromPreferences()
+		if (palette == null) {
+			findViewById<MaterialToolbar>(R.id.toolbar)?.let(::applyMaterialChrome)
+			return
+		}
 		val density = resources.displayMetrics.density
 		fun dp(value: Float) = (value * density).roundToInt()
 
@@ -942,7 +1006,11 @@ class MiyorareDetailsHeaderAppBarLayout @JvmOverloads constructor(
 			for (index in 0 until menu.size()) {
 				menu.getItem(index).icon?.setTint(palette.onSurface)
 			}
-			post { applyFloatingDetailsToolbar(this, palette, density) }
+			post {
+				restoreHostBackgrounds()
+				applyFloatingDetailsToolbar(this, palette, density)
+				applyMaterialChrome(this)
+			}
 		}
 	}
 

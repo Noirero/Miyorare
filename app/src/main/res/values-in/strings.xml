@@ -846,4 +846,26 @@
     <string name="chapters_not_loaded_yet">Chapter belum dimuat. Tarik untuk menyegarkan, lalu coba lagi.</string>
     <string name="chapters_empty_filtered">Tidak ada chapter yang cocok dengan filter atau pencarian saat ini</string>
     <string name="details_recommendations_failed">Rekomendasi tidak dapat dimuat</string>
+
+    <string name="manga_details_styles">Gaya Detail Manga</string>
+    <string name="manga_details_styles_browse">Lihat 11 gaya</string>
+    <string name="manga_details_style_current_preview">Pratinjau saat ini</string>
+    <string name="manga_details_styles_instruction">Pilih gaya untuk melihat pratinjau, lalu terapkan saat siap.</string>
+    <string name="manga_details_style_applied">Diterapkan</string>
+    <string name="manga_details_style_dark">Gelap</string>
+    <string name="manga_details_style_light">Terang</string>
+    <string name="manga_details_style_use">Gunakan gaya ini</string>
+    <string name="manga_details_style_saving">Menyimpan…</string>
+    <string name="manga_details_style_save_error">Gaya gagal disimpan. Gaya sebelumnya masih diterapkan.</string>
+    <string name="manga_details_style_sample_description">Pratinjau ilustratif Detail Manga dengan konten contoh.</string>
+    <string name="manga_details_style_sample_title">Observatorium Kertas</string>
+    <string name="manga_details_style_sample_status">Berlanjut</string>
+    <string name="manga_details_style_sample_story">Seorang pembuat peta muda mengikuti bintang menuju observatorium yang terlupakan.</string>
+    <string name="manga_details_style_sample_genres">Petualangan · Fantasi</string>
+    <string name="manga_details_style_sample_chapter">Bab %1$s</string>
+    <string name="manga_details_style_sample_favourite">Favorit</string>
+    <string name="manga_details_style_classic_description">Tampilan asli</string>
+    <string name="manga_details_style_sample_stats">32 bab · 53 menit</string>
+    <string name="manga_details_style_sample_range">1–16 · 0/16 dibaca</string>
+    <string name="manga_details_style_sample_author">Mira Vale</string>
 </resources>

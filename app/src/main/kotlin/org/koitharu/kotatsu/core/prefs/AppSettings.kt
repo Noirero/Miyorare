@@ -17,10 +17,16 @@ import androidx.preference.PreferenceManager
 import dagger.hilt.android.qualifiers.ApplicationContext
 import eu.kanade.tachiyomi.util.lang.Hash
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -54,6 +60,8 @@ import java.io.File
 import java.net.Proxy
 import java.util.UUID
 import java.util.EnumSet
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -61,6 +69,7 @@ import javax.inject.Singleton
 class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 
 	private val prefs = PreferenceManager.getDefaultSharedPreferences(context)
+	private val mangaDetailsStyleLock = ReentrantLock()
 	// Serialize active download-root publication with confirmed physical removal.
 	internal val downloadDestinationMutationLock = Any()
 	private val discordCredentials = context.getSharedPreferences("miyorare_discord_credentials", Context.MODE_PRIVATE)
@@ -708,6 +717,54 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		set(value) = prefs.edit { putEnumValue(KEY_PROGRESS_INDICATORS, value) }
 
 	val exhentaiFullTitle: Boolean get() = prefs.getBoolean(KEY_EXHENTAI_FULL_TITLE, false)
+
+	/** AppSettings has already loaded these preferences. Never wait on a style write at entry. */
+	internal fun currentMangaDetailsVisualStyleOrNull(): MangaDetailsVisualStyle? {
+		if (!mangaDetailsStyleLock.tryLock()) return null
+		return try {
+			readMangaDetailsVisualStyle()
+		} finally {
+			mangaDetailsStyleLock.unlock()
+		}
+	}
+
+	private fun readMangaDetailsVisualStyle(): MangaDetailsVisualStyle =
+		MangaDetailsVisualStyle.fromStoredValue(try {
+			prefs.getString(KEY_MANGA_DETAILS_VISUAL_STYLE, null)
+		} catch (_: ClassCastException) {
+			null
+		})
+
+	/** Subscribe before the initial read so a concurrent apply cannot fall between them. */
+	internal fun observeMangaDetailsVisualStyle(): Flow<MangaDetailsVisualStyle> =
+		callbackFlow {
+			val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+				if (key == null || key == KEY_MANGA_DETAILS_VISUAL_STYLE) trySend(Unit)
+			}
+			prefs.registerOnSharedPreferenceChangeListener(listener)
+			trySend(Unit)
+			awaitClose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+		}.conflate().map {
+			mangaDetailsStyleLock.withLock { readMangaDetailsVisualStyle() }
+		}.distinctUntilChanged().flowOn(Dispatchers.IO)
+
+	internal suspend fun saveMangaDetailsVisualStyle(style: MangaDetailsVisualStyle): Boolean =
+		withContext(Dispatchers.IO) {
+			mangaDetailsStyleLock.withLock {
+				val key = KEY_MANGA_DETAILS_VISUAL_STYLE
+				val previous = prefs.all[key]
+				if (previous == style.id) return@withLock true
+				val saved = prefs.edit().putString(key, style.id).commit()
+				if (!saved) {
+					// A failed commit still updates SharedPreferences in memory. Restore the
+					// previous raw value before preference observers can publish the selection.
+					prefs.edit {
+						if (previous == null) remove(key) else putAll(mapOf(key to previous))
+					}
+				}
+				saved
+			}
+		}
 
 	var detailsUiMode: DetailsUiMode
 		get() = prefs.getEnumValue(KEY_DETAILS_UI, COMPACT)
@@ -1412,14 +1469,20 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		.onStart { emit(null) }
 		.flowOn(Dispatchers.IO)
 
-	fun getAllValues(): Map<String, *> = prefs.all
+	fun getAllValues(): Map<String, *> = mangaDetailsStyleLock.withLock { prefs.all }
 
 	// NOTE: intentionally does NOT clear() existing prefs. A restore should merge the backed-up
 	// values over the current ones, not wipe everything first — clearing dropped local-only prefs
 	// (e.g. the per-install onboarding state) and sent the app back to the welcome screen.
 	fun upsertAll(m: Map<String, *>) {
 		val restored = RestoredPreferencePolicy.filterNative(m)
-		val write = { prefs.edit { putAll(restored) } }
+		val write = {
+			if (KEY_MANGA_DETAILS_VISUAL_STYLE in restored) {
+				mangaDetailsStyleLock.withLock { prefs.edit { putAll(restored) } }
+			} else {
+				prefs.edit { putAll(restored) }
+			}
+		}
 		if (KEY_DISABLE_NSFW in restored) SearchResultCache.mutatePolicy(write) else write()
 	}
 
@@ -1576,6 +1639,7 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		const val KEY_HISTORY_GROUPING = "history_grouping"
 		const val KEY_UPDATED_GROUPING = "updated_grouping"
 		const val KEY_PROGRESS_INDICATORS = "reading_indicator_enabled"
+		private const val KEY_MANGA_DETAILS_VISUAL_STYLE = "manga_details_visual_style"
 		const val KEY_DETAILS_UI = "details_ui"
 		const val KEY_REVERSE_CHAPTERS = "reverse_chapters"
 		const val KEY_GRID_VIEW_CHAPTERS = "grid_view_chapters"

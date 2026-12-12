@@ -58,6 +58,7 @@ import org.koitharu.kotatsu.settings.search.SettingsSearchFragment
 import org.koitharu.kotatsu.settings.search.SettingsSearchViewModel
 import org.koitharu.kotatsu.settings.sources.ExtensionsSettingsFragment
 import org.koitharu.kotatsu.settings.sources.SourceSettingsFragment
+import org.koitharu.kotatsu.settings.appearance.MangaDetailsStylesFragment
 import org.koitharu.kotatsu.settings.sources.migration.BrokenSourcesMigrationFragment
 import org.koitharu.kotatsu.settings.tracker.TrackerSettingsFragment
 import org.koitharu.kotatsu.sync.ui.SyncSettingsFragment
@@ -233,6 +234,10 @@ class SettingsActivity :
 
     override fun onSupportNavigateUp(): Boolean {
         val current = supportFragmentManager.findFragmentById(R.id.container)
+        if (current is MangaDetailsStylesFragment && !supportFragmentManager.isStateSaved) {
+            onBackPressedDispatcher.onBackPressed()
+            return true
+        }
         if ((current as? BrokenSourcesMigrationFragment)?.navigateBackWithinSource() == true) return true
         return super.onSupportNavigateUp()
     }
