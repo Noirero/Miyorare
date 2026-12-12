@@ -114,6 +114,90 @@ class MergeCookieHeadersTest {
 		assertEquals("igneous=mystery; yay=louder; cf_clearance=xyz", result)
 	}
 
+	@Test
+	fun `stored cookies are never added to e-hentai requests`() {
+		// Any stored name, not only the previously guarded ones: the planted cookie that
+		// empties E-Hentai catalogs after opening ExHentai was not one of the guarded names.
+		val result = mergeCookieHeaders(
+			existingHeader = "nw=1",
+			webViewCookies = listOf(
+				cookie("uconfig", "planted-value"),
+				cookie("sk", "planted-value"),
+				cookie("ipb_member_id", "12345"),
+				cookie("cf_clearance", "xyz"),
+			),
+			host = "e-hentai.org",
+		)
+
+		assertEquals("nw=1", result)
+	}
+
+	@Test
+	fun `jar copied header is dropped on e-hentai keeping only nw`() {
+		// No explicit header: OkHttp's BridgeInterceptor copies the cookie jar into the
+		// Cookie header before the network interceptor, so the header equals the stored set.
+		val result = mergeCookieHeaders(
+			existingHeader = "uconfig=planted-value; igneous=mystery; nw=1",
+			webViewCookies = listOf(
+				cookie("uconfig", "planted-value"),
+				cookie("igneous", "mystery"),
+				cookie("nw", "1"),
+			),
+			host = "e-hentai.org",
+		)
+
+		assertEquals("nw=1", result)
+	}
+
+	@Test
+	fun `e-hentai request without explicit header sends no stored cookies`() {
+		assertEquals(
+			"",
+			mergeCookieHeaders(
+				existingHeader = null,
+				webViewCookies = listOf(cookie("uconfig", "planted-value")),
+				host = "e-hentai.org",
+			),
+		)
+		assertEquals(
+			"nw=1",
+			mergeCookieHeaders(
+				existingHeader = null,
+				webViewCookies = listOf(
+					cookie("uconfig", "planted-value"),
+					cookie("nw", "1"),
+				),
+				host = "e-hentai.org",
+			),
+		)
+	}
+
+	@Test
+	fun `explicit e-hentai login header is preserved`() {
+		val result = mergeCookieHeaders(
+			existingHeader = "nw=1; ipb_member_id=12345; ipb_pass_hash=hash",
+			webViewCookies = listOf(cookie("uconfig", "planted-value")),
+			host = "e-hentai.org",
+		)
+
+		assertEquals("nw=1; ipb_member_id=12345; ipb_pass_hash=hash", result)
+	}
+
+	@Test
+	fun `blocking cookies already in exhentai header are stripped`() {
+		val result = mergeCookieHeaders(
+			existingHeader = "igneous=mystery; yay=louder; nw=1",
+			webViewCookies = listOf(
+				cookie("igneous", "mystery"),
+				cookie("yay", "louder"),
+				cookie("nw", "1"),
+			),
+			host = "exhentai.org",
+		)
+
+		assertEquals("nw=1", result)
+	}
+
 	private fun cookie(name: String, value: String): Cookie = Cookie.Builder()
 		.name(name)
 		.value(value)
