@@ -186,6 +186,10 @@ private class PersistentCookieJar(context: Context) : CookieJar {
 	override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
 		val editor = prefs.edit()
 		for (cookie in cookies) {
+			// Do not persist or sync the blocking cookies an unauthenticated ExHentai
+			// visit plants (igneous=mystery, yay); they poison later E-Hentai requests
+			// through the shared WebView cookie store until app data is cleared.
+			if (isBlockingEhentaiCookie(cookie)) continue
 			val key = "${cookie.domain}|${cookie.path}|${cookie.name}"
 			if (cookie.expiresAt <= System.currentTimeMillis()) {
 				editor.remove(key)
@@ -207,7 +211,11 @@ private class PersistentCookieJar(context: Context) : CookieJar {
 			val domain = key.substringBefore('|')
 			val base = runCatching { HttpUrl.Builder().scheme("https").host(domain.removePrefix(".")).build() }.getOrNull() ?: continue
 			val cookie = Cookie.parse(base, encoded) ?: continue
-			if (cookie.expiresAt <= now) expired += key else if (cookie.matches(url)) result += cookie
+			if (cookie.expiresAt <= now || isBlockingEhentaiCookie(cookie)) {
+				expired += key
+			} else if (cookie.matches(url)) {
+				result += cookie
+			}
 		}
 		if (expired.isNotEmpty()) prefs.edit().also { edit -> expired.forEach(edit::remove) }.apply()
 
@@ -220,6 +228,7 @@ private class PersistentCookieJar(context: Context) : CookieJar {
 				val name = pair.substringBefore('=', "").trim()
 				val value = pair.substringAfter('=', "").trim()
 				if (name.isEmpty()) continue
+				if (isBlockingEhentaiCookie(url.host, name, value)) continue
 				val browserCookie = runCatching {
 					Cookie.Builder().name(name).value(value).hostOnlyDomain(url.host).path("/").build()
 				}.getOrNull() ?: continue
@@ -228,6 +237,21 @@ private class PersistentCookieJar(context: Context) : CookieJar {
 			}
 		}
 		return result
+	}
+}
+
+private fun isBlockingEhentaiCookie(cookie: Cookie): Boolean =
+	isBlockingEhentaiCookie(cookie.domain, cookie.name, cookie.value)
+
+private fun isBlockingEhentaiCookie(host: String, name: String, value: String): Boolean {
+	val normalizedHost = host.lowercase().removePrefix(".")
+	if (normalizedHost != "e-hentai.org" && normalizedHost != "exhentai.org") return false
+	val trimmed = value.trim()
+	return when (name.lowercase()) {
+		"yay" -> true
+		"igneous" -> normalizedHost == "e-hentai.org" || trimmed.isEmpty() || trimmed == "mystery"
+		"ipb_member_id", "ipb_pass_hash" -> trimmed.isEmpty() || trimmed == "0"
+		else -> false
 	}
 }
 
