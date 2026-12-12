@@ -75,6 +75,8 @@ import org.koitharu.kotatsu.favourites.domain.FavouriteListLoadingMode
 import org.koitharu.kotatsu.parsers.util.names
 import org.koitharu.kotatsu.parsers.util.toTitleCase
 import org.koitharu.kotatsu.settings.appearance.PreviewSettingsFragment
+import org.koitharu.kotatsu.settings.appearance.MangaDetailsStyleEntry
+import org.koitharu.kotatsu.settings.appearance.MangaDetailsStylesFragment
 import org.koitharu.kotatsu.settings.compose.ActionSettingsItem
 import org.koitharu.kotatsu.settings.compose.BaseComposeSettingsFragment
 import org.koitharu.kotatsu.settings.compose.ColorSchemePickerRow
@@ -158,6 +160,14 @@ class AppearanceSettingsFragment : BaseComposeSettingsFragment(R.string.settings
         setContent {
             MiyorareSettingsTheme("appearance") {
                 AppearanceScreen(
+                    appSettings = settings,
+                    onOpenMangaDetailsStyles = {
+                        (activity as? SettingsActivity)?.openFragment(
+                            MangaDetailsStylesFragment::class.java,
+                            null,
+                            isFromRoot = false,
+                        )
+                    },
                     onOpenDetailsAppearance = {
                         (activity as? SettingsActivity)?.openFragment(
                             PreviewSettingsFragment::class.java,
@@ -299,6 +309,8 @@ class AppearanceSettingsFragment : BaseComposeSettingsFragment(R.string.settings
 
 @Composable
 private fun AppearanceScreen(
+    appSettings: AppSettings,
+    onOpenMangaDetailsStyles: () -> Unit,
     onOpenDetailsAppearance: () -> Unit,
     onOpenNavConfig: () -> Unit,
     onOpenNavigationTransition: () -> Unit,
@@ -676,6 +688,10 @@ private fun AppearanceScreen(
                     shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp),
                 )
             }
+        }
+        item { Spacer(Modifier.height(8.dp).fillMaxWidth()) }
+        item {
+            MangaDetailsStyleEntry(appSettings, onOpenMangaDetailsStyles)
         }
         item { Spacer(Modifier.height(8.dp).fillMaxWidth()) }
         item {

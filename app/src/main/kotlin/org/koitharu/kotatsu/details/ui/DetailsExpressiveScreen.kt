@@ -50,6 +50,8 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
@@ -68,6 +70,7 @@ import kotlinx.coroutines.withContext
 import org.koitharu.kotatsu.local.data.canRenameStandaloneChapterFile
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.prefs.AppSettings
+import org.koitharu.kotatsu.core.prefs.MangaDetailsVisualStyle
 import org.koitharu.kotatsu.core.prefs.DetailsUiMode
 import org.koitharu.kotatsu.core.prefs.VisualEffectLevel
 import org.koitharu.kotatsu.core.ui.LocalMiyorareVisualPalette
@@ -243,7 +246,8 @@ fun DetailsExpressiveScreen(
 		CompositionLocalProvider(LocalContentColor provides scheme.onSurface) {
 		val palette = LocalMiyorareVisualPalette.current
 		val lightMode = scheme.background.luminance() >= 0.5f
-		val accentColor = if (palette.isModern && palette.adaptiveCustomBackground) {
+		val material = LocalMangaDetailsMaterial.current
+		val accentColor = material?.accent ?: if (palette.isModern && palette.adaptiveCustomBackground) {
 			// Custom wallpaper colors should be unmistakable on Details without sacrificing contrast.
 			if (lightMode) {
 				when (palette.effectLevel) {
@@ -317,11 +321,16 @@ fun DetailsExpressiveScreen(
 				},
 			)
 		} else Modifier
+		val screenBackground = if (material == null) {
+			Modifier.background(if (palette.isModern) Color.Transparent else screenSurface)
+		} else {
+			Modifier.background(material.background.copy(alpha = if (palette.adaptiveCustomBackground) 0.82f else 1f))
+		}
 		Box(
 			modifier = Modifier
 				.fillMaxSize()
 				.then(gallerySwipe)
-				.background(if (palette.isModern) Color.Transparent else screenSurface),
+				.then(screenBackground),
 		) {
 			if (isBackdropEnabled && backdropUrl != null) {
 				ExpressiveBackdrop(
@@ -330,7 +339,12 @@ fun DetailsExpressiveScreen(
 					imageLoader = imageLoader,
 					surface = screenSurface,
 					blurAmount = backdropBlurAmount,
+					material = material,
 				)
+			}
+
+			if (material != null) {
+				Box(Modifier.matchParentSize().detailsMaterialDecoration(material, hero = true))
 			}
 
 			if (galleryAvailable && gallerySelected) {
@@ -942,6 +956,7 @@ private fun ExpressiveBackdrop(
 	imageLoader: ImageLoader,
 	surface: Color,
 	blurAmount: Int,
+	material: MangaDetailsMaterial?,
 ) {
 	val context = LocalContext.current
 	val palette = LocalMiyorareVisualPalette.current
@@ -1152,7 +1167,12 @@ private fun ExpressiveBackdrop(
 	} else {
 		1f
 	}
+	val chroma = material?.artworkSaturation ?: 1f
+	val artworkTint = remember(chroma) {
+		if (chroma == 1f) null else ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(chroma) })
+	}
 	val overlayBrush = remember(
+		material,
 		upperTint,
 		middleTint,
 		lowerTint,
@@ -1162,7 +1182,7 @@ private fun ExpressiveBackdrop(
 		lowerAlpha,
 		bottomAlpha,
 	) {
-		Brush.verticalGradient(
+		material?.artworkScrim() ?: Brush.verticalGradient(
 			0f to upperTint.copy(alpha = topAlpha),
 			0.34f to middleTint.copy(alpha = middleAlpha),
 			0.70f to lowerTint.copy(alpha = lowerAlpha),
@@ -1174,7 +1194,9 @@ private fun ExpressiveBackdrop(
 			model = request,
 			imageLoader = imageLoader,
 			contentDescription = null,
+			alignment = if (material?.style == MangaDetailsVisualStyle.CINEMATIC) Alignment.TopCenter else Alignment.Center,
 			contentScale = ContentScale.Crop,
+			colorFilter = artworkTint,
 			modifier = Modifier
 				.fillMaxSize()
 				.graphicsLayer {

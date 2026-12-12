@@ -114,7 +114,7 @@ internal fun SectionCard(
 	} else {
 		Color.Transparent
 	}
-	Surface(
+	DetailsMaterialSurface(
 		shape = shape,
 		color = modernCardColor,
 		border = if (palette.isModern) {

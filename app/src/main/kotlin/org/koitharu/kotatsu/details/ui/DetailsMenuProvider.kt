@@ -39,6 +39,8 @@ class DetailsMenuProvider(
 	private val viewModel: DetailsViewModel,
 	private val snackbarHost: View,
 	private val appShortcutManager: AppShortcutManager,
+	private val canPickStyle: () -> Boolean = { false },
+	private val openStylePicker: () -> Unit = {},
 	private val onNoteClick: (() -> Unit)? = null,
 ) : MenuProvider, ActivityResultCallback<ActivityResult> {
 
@@ -68,6 +70,7 @@ class DetailsMenuProvider(
 
 	override fun onPrepareMenu(menu: Menu) {
 		val manga = viewModel.manga.value
+		menu.findItem(R.id.action_details_style).isVisible = canPickStyle()
 		val managed = viewModel.isSmartLocal
 		menu.findItem(R.id.action_share).isVisible = manga != null && AppRouter.isShareSupported(manga)
 		menu.findItem(R.id.action_save).isVisible = manga?.source != null && manga.source != LocalMangaSource
@@ -105,6 +108,7 @@ class DetailsMenuProvider(
 			R.id.action_alternatives, R.id.action_export_epub,
 		)) return false
 		when (menuItem.itemId) {
+			R.id.action_details_style -> if (canPickStyle()) openStylePicker()
 			R.id.action_share -> {
 				router.showShareDialog(manga)
 			}

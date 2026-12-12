@@ -1,5 +1,9 @@
 package org.koitharu.kotatsu.details.ui
 
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.SharedPreferences
+import androidx.appcompat.app.AppCompatDelegate
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
@@ -12,6 +16,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import org.koitharu.kotatsu.core.model.MangaSource
+import org.koitharu.kotatsu.core.prefs.MangaDetailsVisualStyle
 import org.koitharu.kotatsu.core.prefs.MiyorareAppearance
 import org.koitharu.kotatsu.core.prefs.MiyorareThemePreset
 import org.koitharu.kotatsu.core.ui.LocalMiyorareVisualPalette
@@ -24,6 +29,9 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipe
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollAction
@@ -39,8 +47,15 @@ import androidx.test.platform.app.InstrumentationRegistry
 import coil3.ImageLoader
 import coil3.intercept.Interceptor
 import coil3.request.ImageResult
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import android.content.res.Configuration
 import android.graphics.Canvas
@@ -49,12 +64,16 @@ import androidx.core.graphics.ColorUtils
 import android.graphics.Bitmap
 import android.graphics.Color
 import java.io.ByteArrayOutputStream
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import org.junit.Rule
 import org.junit.Test
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.SampleData
+import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.prefs.DetailsUiMode
 import org.koitharu.kotatsu.core.prefs.VisualEffectLevel
 import org.koitharu.kotatsu.details.data.ChapterPersonalMetadata
@@ -76,7 +95,138 @@ class TrackerPeopleSectionTest {
 	}.build()
 	private val service = ScrobblerService.ANILIST
 
+	@Test fun livePickerKeepsSelectionLocalUntilApply() {
+		val style = org.koitharu.kotatsu.core.prefs.MangaDetailsVisualStyle.CLASSIC
+		val draft = mutableStateOf(style)
+		val writes = mutableListOf<String>()
+		var closed = false
+		compose.setContent {
+			LiveDetailsStyleSheet(style, draft.value, false, { draft.value = it }, { closed = true }) {
+				writes += it.id
+				true
+			}
+		}
+		val target = org.koitharu.kotatsu.core.prefs.MangaDetailsVisualStyle.BLOOM
+		val name = context.getString(target.title).substringBefore(" — ")
+		compose.onNode(hasScrollAction()).performScrollToNode(hasText(name))
+		compose.onNodeWithText(name).performClick()
+		compose.runOnIdle { assertEquals(target, draft.value); assertTrue(writes.isEmpty()) }
+		compose.onNodeWithText(context.getString(R.string.apply)).performClick()
+		compose.runOnIdle { assertEquals(listOf(target.id), writes); assertTrue(closed) }
+	}
+
+	@Test fun livePickerDragSettlesOrCancelsDraftWithoutSaving() {
+		val applied = MangaDetailsVisualStyle.CLASSIC
+		val visible = mutableStateOf(true)
+		var saves = 0
+		compose.setContent {
+			if (visible.value) {
+				val draft = androidx.compose.runtime.remember { mutableStateOf(applied) }
+				LiveDetailsStyleSheet(applied, draft.value, false, { draft.value = it },
+					{ visible.value = false }, { saves++; true })
+			}
+		}
+		val grid = compose.onNode(hasScrollAction())
+		grid.performTouchInput { swipe(center, center + Offset(0f, height / 3f), 400) }
+		val target = context.getString(MangaDetailsVisualStyle.BLOOM.title).substringBefore(" — ")
+		grid.performScrollToNode(hasText(target))
+		compose.onNodeWithText(target).performClick()
+		val handle = compose.onNodeWithTag("liveStyleHandle")
+		handle.performTouchInput { swipe(center, center + Offset(0f, height / 2f), 400) }
+		handle.assertIsDisplayed()
+		handle.performTouchInput { swipe(center, center + Offset(0f, height / 2f), 40) }
+		handle.assertIsDisplayed()
+		val gridHeight = grid.fetchSemanticsNode().size.height
+		handle.performTouchInput { swipe(center, center + Offset(0f, gridHeight + height.toFloat()), 350) }
+		compose.runOnIdle { assertFalse(visible.value); assertEquals(0, saves) }
+	}
+
 	@After fun closeLoader() { loader.shutdown() }
+
+	private fun withIsolatedMaterialPreferences(
+		verify: suspend (Context, SharedPreferences) -> Unit,
+	) = runBlocking {
+		val name = "manga_material_test_${UUID.randomUUID()}"
+		val prefs = context.getSharedPreferences(name, Context.MODE_PRIVATE)
+		val isolatedContext = object : ContextWrapper(context) {
+			override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences = prefs
+		}
+		try {
+			verify(isolatedContext, prefs)
+		} finally {
+			context.deleteSharedPreferences(name)
+		}
+	}
+
+	@Test fun mangaMaterialPersistsSeparatelyFromLayoutModeAndColour() = withIsolatedMaterialPreferences { isolatedContext, _ ->
+		val settings = AppSettings(isolatedContext)
+		settings.detailsUiMode = DetailsUiMode.EXPRESSIVE
+		settings.setTheme(AppCompatDelegate.MODE_NIGHT_YES)
+		val colorScheme = settings.colorScheme
+		assertEquals(MangaDetailsVisualStyle.CLASSIC, settings.observeMangaDetailsVisualStyle().first())
+		assertEquals(MangaDetailsVisualStyle.CLASSIC, settings.currentMangaDetailsVisualStyleOrNull())
+		for (style in MangaDetailsVisualStyle.entries) {
+			assertTrue(settings.saveMangaDetailsVisualStyle(style))
+			assertEquals(style, settings.currentMangaDetailsVisualStyleOrNull())
+			val recreated = AppSettings(isolatedContext)
+			assertEquals(style, recreated.currentMangaDetailsVisualStyleOrNull())
+			assertEquals(style, recreated.observeMangaDetailsVisualStyle().first())
+			assertEquals(DetailsUiMode.EXPRESSIVE, recreated.detailsUiMode)
+			assertEquals(AppCompatDelegate.MODE_NIGHT_YES, recreated.theme)
+			assertEquals(colorScheme, recreated.colorScheme)
+		}
+		settings.upsertAll(mapOf("manga_details_visual_style" to "future-style"))
+		assertEquals(MangaDetailsVisualStyle.CLASSIC, settings.currentMangaDetailsVisualStyleOrNull())
+		assertEquals(MangaDetailsVisualStyle.CLASSIC, settings.observeMangaDetailsVisualStyle().first())
+		assertEquals("future-style", settings.getAllValues()["manga_details_visual_style"])
+		settings.upsertAll(mapOf(AppSettings.KEY_DETAILS_UI to DetailsUiMode.COMPACT.name))
+		assertEquals("future-style", settings.getAllValues()["manga_details_visual_style"])
+	}
+
+	@Test fun aFailedMaterialWriteLeavesThePreviouslyAppliedStyle() = withIsolatedMaterialPreferences { isolatedContext, prefs ->
+		val original = AppSettings(isolatedContext)
+		assertTrue(original.saveMangaDetailsVisualStyle(MangaDetailsVisualStyle.ROYAL))
+		val commitStarted = CountDownLatch(1)
+		val finishCommit = CountDownLatch(1)
+		val failingPrefs = object : SharedPreferences by prefs {
+			override fun edit(): SharedPreferences.Editor {
+				val editor = prefs.edit()
+				return object : SharedPreferences.Editor by editor {
+					override fun putString(key: String?, value: String?): SharedPreferences.Editor {
+						editor.putString(key, value)
+						return this
+					}
+
+					override fun commit(): Boolean {
+						// SharedPreferences can publish memory before reporting a disk-write failure.
+						editor.apply()
+						commitStarted.countDown()
+						check(finishCommit.await(10, TimeUnit.SECONDS)) { "Fixture did not release commit" }
+						return false
+					}
+				}
+			}
+		}
+		val failingContext = object : ContextWrapper(isolatedContext) {
+			override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences = failingPrefs
+		}
+		val settings = AppSettings(failingContext)
+		coroutineScope {
+			val save = async(Dispatchers.IO) { settings.saveMangaDetailsVisualStyle(MangaDetailsVisualStyle.ATELIER) }
+			try {
+				assertTrue("Write did not start", commitStarted.await(5, TimeUnit.SECONDS))
+				// The editor has changed memory, but the write is not committed. Entry must not block
+				// on disk or publish the unconfirmed material.
+				assertNull(settings.currentMangaDetailsVisualStyleOrNull())
+			} finally {
+				finishCommit.countDown()
+			}
+			assertFalse(save.await())
+		}
+		assertEquals(MangaDetailsVisualStyle.ROYAL, settings.currentMangaDetailsVisualStyleOrNull())
+		assertEquals(MangaDetailsVisualStyle.ROYAL, settings.observeMangaDetailsVisualStyle().first())
+		assertEquals("royal", settings.getAllValues()["manga_details_visual_style"])
+	}
 
     // Selected by the existing Details Android 15 runtime suite; unlike a new standalone test
     // class these checks are guaranteed to execute under the current CI selector.
@@ -186,6 +336,45 @@ class TrackerPeopleSectionTest {
     }
 
 
+    @Test fun allMaterialsRenderTheIllustrativePreviewInLightAndDarkWithoutActions() =
+        MangaDetailsRenderFixture.capturePreviews(compose, context)
+
+    // Keep each style in its own test to attribute failures independently.
+    // Both modes and the existing render assertions remain covered; isolated
+    // emulator failures are not evidence of cumulative suite load alone.
+    @Test fun classicMaterialRendersThroughTheSharedDetailsScreen() =
+        MangaDetailsRenderFixture.captureDetails(compose, context, MangaDetailsVisualStyle.CLASSIC)
+
+    @Test fun signatureMaterialRendersThroughTheSharedDetailsScreen() =
+        MangaDetailsRenderFixture.captureDetails(compose, context, MangaDetailsVisualStyle.SIGNATURE)
+
+    @Test fun auroraMaterialRendersThroughTheSharedDetailsScreen() =
+        MangaDetailsRenderFixture.captureDetails(compose, context, MangaDetailsVisualStyle.AURORA)
+
+    @Test fun titaniumMaterialRendersThroughTheSharedDetailsScreen() =
+        MangaDetailsRenderFixture.captureDetails(compose, context, MangaDetailsVisualStyle.TITANIUM)
+
+    @Test fun obsidianMaterialRendersThroughTheSharedDetailsScreen() =
+        MangaDetailsRenderFixture.captureDetails(compose, context, MangaDetailsVisualStyle.OBSIDIAN)
+
+    @Test fun cinematicMaterialRendersThroughTheSharedDetailsScreen() =
+        MangaDetailsRenderFixture.captureDetails(compose, context, MangaDetailsVisualStyle.CINEMATIC)
+
+    @Test fun mangaInkMaterialRendersThroughTheSharedDetailsScreen() =
+        MangaDetailsRenderFixture.captureDetails(compose, context, MangaDetailsVisualStyle.MANGA_INK)
+
+    @Test fun nexusMaterialRendersThroughTheSharedDetailsScreen() =
+        MangaDetailsRenderFixture.captureDetails(compose, context, MangaDetailsVisualStyle.NEXUS)
+
+    @Test fun royalMaterialRendersThroughTheSharedDetailsScreen() =
+        MangaDetailsRenderFixture.captureDetails(compose, context, MangaDetailsVisualStyle.ROYAL)
+
+    @Test fun atelierMaterialRendersThroughTheSharedDetailsScreen() =
+        MangaDetailsRenderFixture.captureDetails(compose, context, MangaDetailsVisualStyle.ATELIER)
+
+    @Test fun bloomMaterialRendersThroughTheSharedDetailsScreen() =
+        MangaDetailsRenderFixture.captureDetails(compose, context, MangaDetailsVisualStyle.BLOOM)
+
     @Test fun compactHeroEyeShowsSourceAndCompressesStatus() =
         verifySourceStatusInteraction(centered = false, compactExpanded = false, width = 220)
 
@@ -195,7 +384,20 @@ class TrackerPeopleSectionTest {
     @Test fun expandedCompactHeroEyeShowsSourceAndCompressesStatus() =
         verifySourceStatusInteraction(centered = false, compactExpanded = true, width = 220)
 
-    private fun verifySourceStatusInteraction(centered: Boolean, compactExpanded: Boolean, width: Int) {
+    @Test fun darkMaterialsPreserveHeroSourceMaskingAndReveal() =
+        verifySourceStatusInteraction(
+            centered = false, compactExpanded = false, width = 220,
+            initialMaterial = MangaDetailsVisualStyle.MANGA_INK,
+            nextMaterial = MangaDetailsVisualStyle.ATELIER,
+        )
+
+    private fun verifySourceStatusInteraction(
+        centered: Boolean,
+        compactExpanded: Boolean,
+        width: Int,
+        initialMaterial: MangaDetailsVisualStyle = MangaDetailsVisualStyle.CLASSIC,
+        nextMaterial: MangaDetailsVisualStyle? = null,
+    ) {
         val sourceName = "Komik manga indonesia"
         val renderedStatus = "Masih lanjut"
         val manga = SampleData.mangaDetails.copy(
@@ -211,22 +413,25 @@ class TrackerPeopleSectionTest {
             effectLevel = VisualEffectLevel.LIGHT,
         )
         val mangaState = mutableStateOf(manga)
+        val material = mutableStateOf(initialMaterial)
         var sourceNavigations = 0
         compose.setContent {
             MaterialTheme(colorScheme = colors.colorScheme) {
                 CompositionLocalProvider(LocalMiyorareVisualPalette provides colors.visualPalette) {
-                    Box(androidx.compose.ui.Modifier.width(width.dp)) {
-                        HeroSourceStatusRow(
-                            manga = mangaState.value,
-                            sourceTitle = sourceName,
-                            imageLoader = loader,
-                            status = renderedStatus,
-                            showActiveRelease = true,
-                            accent = colors.colorScheme.primary,
-                            centered = centered,
-                            compactExpanded = compactExpanded,
-                            onSourceClick = { sourceNavigations++ },
-                        )
+                    MangaDetailsMaterialTheme(material.value) {
+                        Box(androidx.compose.ui.Modifier.width(width.dp)) {
+                            HeroSourceStatusRow(
+                                manga = mangaState.value,
+                                sourceTitle = sourceName,
+                                imageLoader = loader,
+                                status = renderedStatus,
+                                showActiveRelease = true,
+                                accent = colors.colorScheme.primary,
+                                centered = centered,
+                                compactExpanded = compactExpanded,
+                                onSourceClick = { sourceNavigations++ },
+                            )
+                        }
                     }
                 }
             }
@@ -256,6 +461,10 @@ class TrackerPeopleSectionTest {
         }
 
         assertHiddenWithNormalStatus()
+        if (nextMaterial != null) {
+            compose.runOnIdle { material.value = nextMaterial }
+            assertHiddenWithNormalStatus()
+        }
         val normalSourceWidth = sourceContent.fetchSemanticsNode().boundsInRoot.width
         val normalStatusWidth = statusCard.fetchSemanticsNode().boundsInRoot.width
 
