@@ -333,18 +333,18 @@ abstract class FavouritesDao : MangaQueryBuilder.ConditionCallback {
 
 	suspend fun delete(mangaId: Long) = setDeletedAt(
 		mangaId = mangaId,
-		deletedAt = System.currentTimeMillis(),
+		deletedAt = FavouriteMembershipTime.next(),
 	)
 
 	suspend fun delete(mangaId: Long, categoryId: Long) = setDeletedAt(
 		categoryId = categoryId,
 		mangaId = mangaId,
-		deletedAt = System.currentTimeMillis(),
+		deletedAt = FavouriteMembershipTime.next(),
 	)
 
 	suspend fun deleteAll(categoryId: Long) = setDeletedAtAll(
 		categoryId = categoryId,
-		deletedAt = System.currentTimeMillis(),
+		deletedAt = FavouriteMembershipTime.next(),
 	)
 
 	suspend fun delete(mangaIds: Collection<Long>, categoryIds: Collection<Long>) {
@@ -352,7 +352,7 @@ abstract class FavouritesDao : MangaQueryBuilder.ConditionCallback {
 		setDeletedAt(
 			mangaIds = mangaIds,
 			categoryIds = categoryIds,
-			deletedAt = System.currentTimeMillis(),
+			deletedAt = FavouriteMembershipTime.next(),
 		)
 	}
 

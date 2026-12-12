@@ -320,12 +320,12 @@ abstract class PrivateFavouritesDao : MangaQueryBuilder.ConditionCallback {
 	@Upsert
 	abstract suspend fun upsert(entity: PrivateFavouriteEntity)
 
-	suspend fun delete(mangaId: Long) = setDeletedAt(mangaId, System.currentTimeMillis())
-	suspend fun delete(mangaId: Long, categoryId: Long) = setDeletedAt(categoryId, mangaId, System.currentTimeMillis())
-	suspend fun deleteAll(categoryId: Long) = setDeletedAtAll(categoryId, System.currentTimeMillis())
+	suspend fun delete(mangaId: Long) = setDeletedAt(mangaId, FavouriteMembershipTime.next())
+	suspend fun delete(mangaId: Long, categoryId: Long) = setDeletedAt(categoryId, mangaId, FavouriteMembershipTime.next())
+	suspend fun deleteAll(categoryId: Long) = setDeletedAtAll(categoryId, FavouriteMembershipTime.next())
 	suspend fun delete(mangaIds: Collection<Long>, categoryIds: Collection<Long>) {
 		if (mangaIds.isEmpty() || categoryIds.isEmpty()) return
-		setDeletedAt(mangaIds, categoryIds, System.currentTimeMillis())
+		setDeletedAt(mangaIds, categoryIds, FavouriteMembershipTime.next())
 	}
 	suspend fun recover(mangaId: Long) = setDeletedAt(mangaId, 0L)
 	suspend fun recover(categoryId: Long, mangaId: Long) = setDeletedAt(categoryId, mangaId, 0L)
