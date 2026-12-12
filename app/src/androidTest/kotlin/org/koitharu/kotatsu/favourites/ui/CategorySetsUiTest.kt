@@ -168,6 +168,17 @@ class CategorySetsUiTest {
 		compose.onNodeWithText(title, useUnmergedTree = true).performClick()
 	}
 	private fun pages(): List<Int> = Regex("\\d+").findAll(compose.onNodeWithTag("category-pages").fetchSemanticsNode().config[SemanticsProperties.ContentDescription].joinToString()).map { it.value.toInt() }.toList()
+	private fun awaitPages(first: Int, last: Int) {
+		var observed: List<Int>? = null
+		try {
+			await {
+				observed = runCatching { pages() }.getOrNull()
+				observed == listOf(first, last)
+			}
+		} catch (error: ComposeTimeoutException) {
+			throw AssertionError("Category pages did not become [$first, $last]: observed=$observed", error)
+		}
+	}
 	private fun memberships(space: FavouriteSpace = FavouriteSpace.NORMAL) = runBlocking { repository.getCategoriesIds(manga.id, space) }
 	private fun awaitSelected(tag: String) = await {
 		compose.onAllNodesWithTag(tag).fetchSemanticsNodes().singleOrNull()?.let {
@@ -243,7 +254,7 @@ class CategorySetsUiTest {
 			checkbox(second[0]).performClick()
 			assertTrue(memberships().isEmpty())
 			choose("Utama", "Second")
-			await { pages().first() == 2 && pages().last() == count }
+			awaitPages(2, count)
 			compose.onNodeWithTag("category-pages").performTouchInput { swipeRight() }
 			await { pages().first() == 1 }
 			checkbox(first[0]).assertIsOn()
@@ -510,21 +521,43 @@ class CategorySetsUiTest {
 		selection.select(sets.getValue(space)[0], space, FavouriteContentType.MANGA)
 		types.setLastCategoryId(FavouriteContentType.MANGA, mangaCategory, space)
 		types.setLastCategoryId(FavouriteContentType.NOVEL, novelCategory, space)
+		// Mirror the device library: the remembered Novel category holds a real item
+		// (non-zero count, so count emissions keep flowing) and the Novel system
+		// shelves are all visible next to it.
+		runBlocking { repository.updateCategoryMemberships(listOf(manga), mapOf(novelCategory to true), space) }
+		settings.isAllFavouritesVisible = true
+		display.setVirtualCategoryVisible(space, FavouriteContentType.NOVEL, DOWNLOADED_FAVOURITES_CATEGORY_ID, true)
+		display.setVirtualCategoryVisible(space, FavouriteContentType.NOVEL, LOCAL_FAVOURITES_CATEGORY_ID, true)
 		display.setVirtualCategoryVisible(space, FavouriteContentType.MANGA, LOCAL_FAVOURITES_CATEGORY_ID, false)
 
 		try {
 			ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java)).use { scenario ->
-				fun awaitCategory(expected: Long) = await {
+				fun awaitCategory(expected: Long) {
 					var selected: Long? = null
-					scenario.onActivity { activity ->
-						val container = descendants(activity.supportFragmentManager.fragments)
-							.filterIsInstance<FavouritesContainerFragment>().firstOrNull()
-						val pager = container?.view?.findViewById<ViewPager2>(R.id.pager)
-						if (container != null && pager != null) {
-							selected = (container.childFragmentManager.findCurrentPagerFragment(pager) as? FavouritesListFragment)?.categoryId
+					var tabIds: List<Long> = emptyList()
+					try {
+						await {
+							scenario.onActivity { activity ->
+								val container = descendants(activity.supportFragmentManager.fragments)
+									.filterIsInstance<FavouritesContainerFragment>().firstOrNull()
+								val pager = container?.view?.findViewById<ViewPager2>(R.id.pager)
+								if (container != null && pager != null) {
+									selected = (container.childFragmentManager.findCurrentPagerFragment(pager) as? FavouritesListFragment)?.categoryId
+									tabIds = (pager.adapter as? FavouritesContainerAdapter)?.let { adapter ->
+										(0 until adapter.itemCount).map { adapter.getItem(it).id }
+									}.orEmpty()
+								}
+							}
+							selected == expected
 						}
+					} catch (error: ComposeTimeoutException) {
+						throw AssertionError(
+							"Category $expected was not restored: selected=$selected, tabs=$tabIds, " +
+								"lastManga=${types.getLastCategoryId(FavouriteContentType.MANGA, space)}, " +
+								"lastNovel=${types.getLastCategoryId(FavouriteContentType.NOVEL, space)}",
+							error,
+						)
 					}
-					selected == expected
 				}
 
 				awaitCategory(mangaCategory)
@@ -541,9 +574,262 @@ class CategorySetsUiTest {
 				}
 				awaitCategory(mangaCategory)
 				assertEquals(novelCategory, types.getLastCategoryId(FavouriteContentType.NOVEL, space))
+				// Pure Set switch with the type fixed (owner scenario): Novel in the first
+				// Set has no Novel category and falls back to All favourites, then the
+				// second Set restores the remembered Novel category. Switching back to
+				// the first Set must not overwrite that memory with the fallback page,
+				// and returning to the second Set must restore the category again.
+				scenario.onActivity { types.setSelectedType(FavouriteContentType.NOVEL, space) }
+				awaitCategory(FavouritesListFragment.NO_ID)
+				scenario.onActivity { it.findViewById<android.view.View>(R.id.button_category_set).performClick() }
+				tapNativeMenu("Second")
+				awaitCategory(novelCategory)
+				// Change the Novel category's membership immediately before switching
+				// Sets, without awaiting the resulting count emission: on device a
+				// late emission from the Set being left could commit after the tap
+				// and must not consume the restore bound for the target Set. The
+				// deterministic commit ordering is covered by
+				// CategoryRestoreDecisionTest; this keeps the device shape (real
+				// item, live counts) in the UI sequence.
+				runBlocking { repository.updateCategoryMemberships(listOf(otherManga), mapOf(novelCategory to true), space) }
+				scenario.onActivity { it.findViewById<android.view.View>(R.id.button_category_set).performClick() }
+				tapNativeMenu("Utama")
+				awaitCategory(FavouritesListFragment.NO_ID)
+				assertEquals(novelCategory, types.getLastCategoryId(FavouriteContentType.NOVEL, space))
+				scenario.onActivity { it.findViewById<android.view.View>(R.id.button_category_set).performClick() }
+				tapNativeMenu("Second")
+				awaitCategory(novelCategory)
+				assertEquals(novelCategory, types.getLastCategoryId(FavouriteContentType.NOVEL, space))
+				// Manual navigation on the fallback page wins over the retained
+				// restore: choosing the Downloaded shelf in the Set without the
+				// Novel category is remembered, and returning to the other Set
+				// restores that shelf instead of the Novel category.
+				fun selectCategoryTab(categoryId: Long) {
+					// Wait for the tab itself, not just the selected category: after
+					// switching back to the second Set, awaitCategory(Downloaded) can
+					// return while the first Set's tabs are still committed, because
+					// Downloaded is the selected category on both sides of the switch.
+					// The target tab is guaranteed once the target Set's tabs commit,
+					// which is also when its pending restore has resolved.
+					var selected: Long? = null
+					var tabIds: List<Long> = emptyList()
+					try {
+						await {
+							scenario.onActivity { activity ->
+								val container = descendants(activity.supportFragmentManager.fragments)
+									.filterIsInstance<FavouritesContainerFragment>().firstOrNull()
+								val pager = container?.view?.findViewById<ViewPager2>(R.id.pager)
+								if (container != null && pager != null) {
+									selected = (container.childFragmentManager.findCurrentPagerFragment(pager) as? FavouritesListFragment)?.categoryId
+									tabIds = (pager.adapter as? FavouritesContainerAdapter)?.let { adapter ->
+										(0 until adapter.itemCount).map { adapter.getItem(it).id }
+									}.orEmpty()
+								}
+							}
+							categoryId in tabIds
+						}
+					} catch (error: ComposeTimeoutException) {
+						throw AssertionError(
+							"Category tab $categoryId did not appear: selected=$selected, tabs=$tabIds, " +
+								"lastManga=${types.getLastCategoryId(FavouriteContentType.MANGA, space)}, " +
+								"lastNovel=${types.getLastCategoryId(FavouriteContentType.NOVEL, space)}",
+							error,
+						)
+					}
+					scenario.onActivity { activity ->
+						val container = descendants(activity.supportFragmentManager.fragments)
+							.filterIsInstance<FavouritesContainerFragment>().first()
+						val pager = checkNotNull(container.view?.findViewById<ViewPager2>(R.id.pager))
+						val adapter = pager.adapter as FavouritesContainerAdapter
+						val index = (0 until adapter.itemCount).firstOrNull { adapter.getItem(it).id == categoryId }
+							?: error(
+								"Category tab $categoryId disappeared after appearing: " +
+									"tabs=${(0 until adapter.itemCount).map { adapter.getItem(it).id }}",
+							)
+						pager.setCurrentItem(index, false)
+					}
+				}
+				scenario.onActivity { it.findViewById<android.view.View>(R.id.button_category_set).performClick() }
+				tapNativeMenu("Utama")
+				awaitCategory(FavouritesListFragment.NO_ID)
+				assertEquals(novelCategory, types.getLastCategoryId(FavouriteContentType.NOVEL, space))
+				selectCategoryTab(DOWNLOADED_FAVOURITES_CATEGORY_ID)
+				awaitCategory(DOWNLOADED_FAVOURITES_CATEGORY_ID)
+				assertEquals(
+					DOWNLOADED_FAVOURITES_CATEGORY_ID,
+					types.getLastCategoryId(FavouriteContentType.NOVEL, space),
+				)
+				scenario.onActivity { it.findViewById<android.view.View>(R.id.button_category_set).performClick() }
+				tapNativeMenu("Second")
+				awaitCategory(DOWNLOADED_FAVOURITES_CATEGORY_ID)
+				selectCategoryTab(novelCategory)
+				awaitCategory(novelCategory)
+				assertEquals(novelCategory, types.getLastCategoryId(FavouriteContentType.NOVEL, space))
 			}
 		} finally {
 			display.setVirtualCategoryVisible(space, FavouriteContentType.MANGA, LOCAL_FAVOURITES_CATEGORY_ID, true)
+		}
+	}
+
+	@Test fun implicitSaveBetweenTypeObserverAndTabCommitKeepsDestinationPreferenceEmpty() {
+		val space = FavouriteSpace.NORMAL
+		val ids = categoryIds.getValue(space).first()
+		types.setCategoryType(ids[1], FavouriteContentType.NOVEL)
+		fun pagerOf(activity: MainActivity): ViewPager2 = descendants(activity.supportFragmentManager.fragments)
+			.filterIsInstance<FavouritesContainerFragment>().first().requireView().findViewById(R.id.pager)
+		val prefs = context.getSharedPreferences("favourite_content_types", 0)
+		for (source in FavouriteContentType.entries) {
+			val target = FavouriteContentType.entries.single { it != source }
+			val sourceCategory = if (source == FavouriteContentType.MANGA) ids[0] else ids[1]
+			val targetCategory = if (target == FavouriteContentType.MANGA) ids[0] else ids[1]
+			for (sourcePage in listOf(LOCAL_FAVOURITES_CATEGORY_ID, DOWNLOADED_FAVOURITES_CATEGORY_ID, sourceCategory)) {
+				display.setVirtualCategoryVisible(space, source, LOCAL_FAVOURITES_CATEGORY_ID, true)
+				display.setVirtualCategoryVisible(space, source, DOWNLOADED_FAVOURITES_CATEGORY_ID, true)
+				types.setSelectedType(source, space)
+				types.setLastCategoryId(source, sourcePage, space)
+				prefs.edit().remove("last_category_${target.name.lowercase()}").apply()
+				ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java)).use { scenario ->
+					awaitPagerCategory(scenario, sourcePage, sourceCategory)
+					scenario.onActivity { activity ->
+						val container = descendants(activity.supportFragmentManager.fragments)
+							.filterIsInstance<FavouritesContainerFragment>().first()
+						// Deliver the type observer and the dropdown's implicit save in one main-loop turn.
+						types.setSelectedType(target, space)
+						container.onContentTypeChanged(target)
+						assertNull(types.getLastCategoryId(target, space))
+						val oldPager = pagerOf(activity)
+						assertEquals(sourcePage, (oldPager.adapter as FavouritesContainerAdapter).getItem(oldPager.currentItem).id)
+						container.rememberCurrentCategory()
+						assertNull(types.getLastCategoryId(target, space))
+					}
+					await {
+						var applied = false
+						scenario.onActivity { activity ->
+							val pager = pagerOf(activity)
+							val adapter = pager.adapter as? FavouritesContainerAdapter
+							applied = adapter != null && (0 until adapter.itemCount).any { adapter.getItem(it).id == targetCategory }
+						}
+						applied
+					}
+					scenario.onActivity { activity ->
+						val pager = pagerOf(activity)
+						val adapter = pager.adapter as FavouritesContainerAdapter
+						// Make a real page transition even if both ordinary categories occupy the same index.
+						pager.setCurrentItem((0 until adapter.itemCount).first { adapter.getItem(it).id == 0L }, false)
+						pager.setCurrentItem((0 until adapter.itemCount).first { adapter.getItem(it).id == targetCategory }, false)
+					}
+					await { types.getLastCategoryId(target, space) == targetCategory }
+				}
+			}
+		}
+	}
+
+	@Test fun fallbackUsesAllFromEitherShelfAndBothTypes() {
+		val space = FavouriteSpace.NORMAL
+		val (setA, setB) = sets.getValue(space)
+		val ids = categoryIds.getValue(space)
+		val categories = mapOf(FavouriteContentType.MANGA to ids[0][0], FavouriteContentType.NOVEL to ids[0][1])
+		types.setCategoryType(ids[0][1], FavouriteContentType.NOVEL)
+		types.setCategoryType(ids[1][1], FavouriteContentType.NOVEL)
+		for (target in FavouriteContentType.entries) {
+			val other = FavouriteContentType.entries.single { it != target }
+			val remembered = categories.getValue(target)
+			val markerB = if (target == FavouriteContentType.NOVEL) ids[1][1] else ids[1][0]
+			for (shelf in listOf(LOCAL_FAVOURITES_CATEGORY_ID, DOWNLOADED_FAVOURITES_CATEGORY_ID)) {
+				for (type in FavouriteContentType.entries) display.setVirtualCategoryVisible(space, type, shelf, true)
+				selection.select(setA, space, target)
+				types.setSelectedType(target, space)
+				types.setLastCategoryId(target, remembered, space)
+				types.setLastCategoryId(other, shelf, space)
+				ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java)).use { scenario ->
+					awaitPagerCategory(scenario, remembered, remembered)
+					scenario.onActivity { types.setSelectedType(other, space) }
+					awaitPagerCategory(scenario, shelf, categories.getValue(other))
+					switchSet(scenario, setB)
+					awaitPagerCategory(scenario, shelf, if (other == FavouriteContentType.NOVEL) ids[1][1] else ids[1][0])
+					scenario.onActivity { types.setSelectedType(target, space) }
+					awaitPagerCategory(scenario, FavouritesListFragment.NO_ID, markerB)
+					assertEquals(remembered, types.getLastCategoryId(target, space))
+					switchSet(scenario, setA)
+					awaitPagerCategory(scenario, remembered, remembered)
+				}
+			}
+		}
+	}
+
+	private fun switchSet(scenario: ActivityScenario<MainActivity>, set: FavouriteCategorySetEntity) {
+		scenario.onActivity { it.findViewById<android.view.View>(R.id.button_category_set).performClick() }
+		tapNativeMenu(set.title)
+	}
+
+	private fun awaitPagerCategory(scenario: ActivityScenario<MainActivity>, expected: Long, marker: Long) = await {
+		var matched = false
+		scenario.onActivity { activity ->
+			val container = descendants(activity.supportFragmentManager.fragments)
+				.filterIsInstance<FavouritesContainerFragment>().firstOrNull()
+			val pager = container?.view?.findViewById<ViewPager2>(R.id.pager)
+			val adapter = pager?.adapter as? FavouritesContainerAdapter
+			if (pager != null && adapter != null && pager.currentItem in 0 until adapter.itemCount) {
+				matched = adapter.getItem(pager.currentItem).id == expected &&
+					(0 until adapter.itemCount).any { adapter.getItem(it).id == marker }
+			}
+		}
+		matched
+	}
+
+	@Test fun globalManagementSwitchesPreserveMemoryUntilExplicitReselectionOrDeletion() {
+		val space = FavouriteSpace.NORMAL
+		val type = FavouriteContentType.NOVEL
+		val (setA, setB) = sets.getValue(space)
+		val ids = categoryIds.getValue(space)
+		val remembered = ids[0][0]
+		val markerB = ids[1][0]
+		val markerA = ids[0][1]
+		types.setCategoryType(markerA, type)
+		val all = FavouritesListFragment.NO_ID
+		types.setCategoryType(remembered, type)
+		types.setCategoryType(markerB, type)
+		types.setSelectedType(type, space)
+		types.setLastCategoryId(type, remembered, space)
+		val previousMode = display.categoryNavigationMode.value
+		val previousCounts = display.current(type).showCategoryCounts
+		display.setCategoryNavigationMode(FavouriteCategoryNavigationMode.TAP)
+		display.setShowCategoryCounts(type, false)
+		try {
+			ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java)).use { scenario ->
+				awaitPagerCategory(scenario, remembered, remembered)
+				for (useSetManager in listOf(true, false)) {
+					scenario.onActivity { activity ->
+						val models = ViewModelProvider(activity)
+						if (useSetManager) models[org.koitharu.kotatsu.favourites.ui.sets.CategorySetsViewModel::class.java].setActive(setB)
+						else models[org.koitharu.kotatsu.favourites.ui.categories.FavouritesCategoriesViewModel::class.java].selectSet(setB)
+					}
+					awaitPagerCategory(scenario, all, markerB)
+					assertEquals(remembered, types.getLastCategoryId(type, space))
+					switchSet(scenario, setA)
+					awaitPagerCategory(scenario, remembered, remembered)
+				}
+				switchSet(scenario, setB)
+				awaitPagerCategory(scenario, all, markerB)
+				scenario.onActivity { it.findViewById<android.view.View>(R.id.button_category_picker).performClick() }
+				tapNativeMenu(context.getString(R.string.all_favourites))
+				assertEquals(all, types.getLastCategoryId(type, space))
+				switchSet(scenario, setA)
+				awaitPagerCategory(scenario, all, remembered)
+				scenario.onActivity { it.findViewById<android.view.View>(R.id.button_category_picker).performClick() }
+				tapNativeMenu("U 000")
+				awaitPagerCategory(scenario, remembered, remembered)
+				switchSet(scenario, setB)
+				awaitPagerCategory(scenario, all, markerB)
+				runBlocking { repository.removeCategoriesInSet(listOf(remembered), setA.setId, space) }
+				await { types.getLastCategoryId(type, space) == all }
+				switchSet(scenario, setA)
+				awaitPagerCategory(scenario, all, markerA)
+				assertEquals(all, types.getLastCategoryId(type, space))
+			}
+		} finally {
+			display.setCategoryNavigationMode(previousMode)
+			display.setShowCategoryCounts(type, previousCounts)
 		}
 	}
 
@@ -1225,9 +1511,20 @@ class CategorySetsUiTest {
 	}
 
 	private fun tapNativeMenu(title: String) {
-		await { instrumentation.uiAutomation.rootInActiveWindow?.findAccessibilityNodeInfosByText(title)?.any { it.text?.toString() == title } == true }
-		val node = instrumentation.uiAutomation.rootInActiveWindow.findAccessibilityNodeInfosByText(title).first { it.text?.toString() == title }
-		val bounds = android.graphics.Rect().also(node::getBoundsInScreen)
+		// Capture the node inside the await: re-querying after it returns can
+		// race the menu window being replaced and find no matching item.
+		var node: android.view.accessibility.AccessibilityNodeInfo? = null
+		try {
+			await {
+				node = instrumentation.uiAutomation.rootInActiveWindow
+					?.findAccessibilityNodeInfosByText(title)
+					?.firstOrNull { it.text?.toString() == title }
+				node != null
+			}
+		} catch (error: ComposeTimeoutException) {
+			throw AssertionError("Native menu item '$title' did not appear", error)
+		}
+		val bounds = android.graphics.Rect().also(checkNotNull(node)::getBoundsInScreen)
 		assertFalse("Native menu item must be on screen", bounds.isEmpty)
 		val downTime = android.os.SystemClock.uptimeMillis()
 		for (action in listOf(android.view.MotionEvent.ACTION_DOWN, android.view.MotionEvent.ACTION_UP)) {
