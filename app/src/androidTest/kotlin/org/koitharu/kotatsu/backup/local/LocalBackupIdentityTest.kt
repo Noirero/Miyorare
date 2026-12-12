@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.SharedPreferences
 import android.net.Uri
+import androidx.lifecycle.ViewModelStore
 import androidx.preference.PreferenceManager
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -18,6 +19,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.protobuf.ProtoBuf
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.backup.MihonBackupManager
@@ -47,6 +51,8 @@ import org.koitharu.kotatsu.mihon.createMihonExtensionFacade
 import org.koitharu.kotatsu.mihon.MihonExtensionLoader
 import org.koitharu.kotatsu.mihon.MihonExtensionManager
 import org.koitharu.kotatsu.favourites.domain.FavouriteContentTypeStore
+import org.koitharu.kotatsu.favourites.domain.FavouritesRepository
+import org.koitharu.kotatsu.readerjourney.domain.ReaderProfileStore
 import org.koitharu.kotatsu.settings.sources.catalog.ExtensionStoreRegistry
 import org.koitharu.kotatsu.settings.sources.catalog.RecommendedExtensionRef
 import org.koitharu.kotatsu.settings.sources.catalog.collectRecommendedExtensionRefs
@@ -80,6 +86,8 @@ import org.koitharu.kotatsu.favourites.data.PrivateFavouriteEntity
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSecurityStore
 import org.koitharu.kotatsu.history.data.HistoryEntity
 import org.koitharu.kotatsu.stats.data.StatsEntity
+import org.koitharu.kotatsu.stats.data.StatsRepository
+import org.koitharu.kotatsu.stats.ui.StatsViewModel
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.zip.ZipEntry
@@ -120,6 +128,10 @@ class LocalBackupIdentityTest {
 
 	@Inject
 	lateinit var favouriteContentTypeStore: FavouriteContentTypeStore
+
+	@Inject lateinit var statsProvider: Provider<StatsRepository>
+	@Inject lateinit var profileStore: ReaderProfileStore
+	@Inject lateinit var favourites: FavouritesRepository
 
 	@Before
 	fun setUp() {
@@ -1236,6 +1248,43 @@ class LocalBackupIdentityTest {
 			privateSecurity.includePrivateInBackup = false
 			offFile.delete()
 			backupFile.delete()
+		}
+	}
+
+	@Test
+	fun clearingStatsAlsoEmptiesTheRetainedJourneyReview() = runBlocking<Unit> {
+		val title = manga(1L, "Reading session", "/1")
+		database.getMangaDao().upsert(title, emptyList())
+		database.getHistoryDao().upsert(HistoryEntity(title.id, 1, 1, 1, 0, 0f, 0f, 0, 1))
+		database.getStatsDao().upsert(StatsEntity(title.id, System.currentTimeMillis(), 600_000L, 5, 1))
+		val instrumentation = InstrumentationRegistry.getInstrumentation()
+		val hosts = ViewModelStore()
+		fun host(key: String): StatsViewModel {
+			lateinit var vm: StatsViewModel
+			instrumentation.runOnMainSync {
+				vm = StatsViewModel(statsProvider.get(), appSettings, profileStore, favourites)
+				hosts.put(key, vm)
+			}
+			return vm
+		}
+		try {
+			withTimeout(15_000) {
+				val tab = host("journey")
+				val activity = host("history-stats")
+				for (vm in listOf(tab, activity)) {
+					vm.yearInReview.first { it.totalDuration == 600_000L }
+					vm.stats.first { it.totalDuration == 600_000L }
+				}
+				activity.clearStats()
+				activity.onActionDone.first { it != null }
+				assertTrue(tab.yearInReview.value.isEmpty)
+				assertTrue(activity.yearInReview.value.isEmpty)
+				assertTrue(database.getStatsDao().findAll(title.id).isEmpty())
+				tab.stats.first { it.isEmpty }
+				activity.stats.first { it.isEmpty }
+			}
+		} finally {
+			instrumentation.runOnMainSync { hosts.clear() }
 		}
 	}
 
