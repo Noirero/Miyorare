@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -108,19 +109,40 @@ class MangaDetailsStylesFragment : BaseComposeSettingsFragment(R.string.manga_de
 internal fun MangaDetailsStyleEntry(settings: AppSettings, onOpen: () -> Unit) {
 	val choices = remember(settings) { settings.observeMangaDetailsVisualStyle() }
 	val applied by choices.collectAsState(MangaDetailsVisualStyle.CLASSIC)
-	Surface(
-		onClick = onOpen,
-		modifier = Modifier.fillMaxWidth(),
-		shape = MaterialTheme.shapes.large,
-		color = MaterialTheme.colorScheme.surfaceContainer,
-	) {
-		Row(Modifier.padding(14.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
-			StyleThumbnail(applied, Modifier.width(62.dp), detailsLayoutIsCentered())
-			Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-				Text(stringResource(R.string.manga_details_styles), style = MaterialTheme.typography.titleMedium)
-				Text(stringResource(applied.title), style = MaterialTheme.typography.bodyMedium)
-				Text(stringResource(R.string.manga_details_styles_browse), style = MaterialTheme.typography.labelMedium,
-					color = MaterialTheme.colorScheme.primary)
+	val centered = detailsLayoutIsCentered()
+	val sampleDescription = stringResource(R.string.manga_details_style_sample_description)
+	Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+		Surface(
+			onClick = onOpen,
+			modifier = Modifier.fillMaxWidth(),
+			shape = MaterialTheme.shapes.large,
+			color = MaterialTheme.colorScheme.surfaceContainer,
+		) {
+			Row(Modifier.padding(14.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+				StyleThumbnail(applied, Modifier.width(62.dp), centered)
+				Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+					Text(stringResource(R.string.manga_details_styles), style = MaterialTheme.typography.titleMedium)
+					Text(stringResource(applied.title), style = MaterialTheme.typography.bodyMedium)
+					Text(stringResource(R.string.manga_details_styles_browse), style = MaterialTheme.typography.labelMedium,
+						color = MaterialTheme.colorScheme.primary)
+				}
+			}
+		}
+		Surface(
+			modifier = Modifier.fillMaxWidth(),
+			shape = MaterialTheme.shapes.large,
+			color = MaterialTheme.colorScheme.surface,
+			contentColor = MaterialTheme.colorScheme.onSurface,
+		) {
+			Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+				Text(stringResource(R.string.manga_details_style_current_preview), style = MaterialTheme.typography.titleSmall)
+				MangaDetailsMaterialTheme(applied) {
+					MangaDetailsVisualSample(
+						centered = centered,
+						modifier = Modifier.clearAndSetSemantics { contentDescription = sampleDescription },
+						summaryOnly = true,
+					)
+				}
 			}
 		}
 	}
@@ -191,8 +213,20 @@ private fun MangaDetailsStylesScreen(settings: AppSettings) {
 internal fun StyleGallery(applied: MangaDetailsVisualStyle, centered: Boolean, onPreview: (MangaDetailsVisualStyle) -> Unit) {
 	val appliedLabel = stringResource(R.string.manga_details_style_applied)
 	Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-		Text(stringResource(R.string.manga_details_styles_instruction), style = MaterialTheme.typography.bodyMedium,
-			color = MaterialTheme.colorScheme.onBackground)
+		// Settings can be transparent over a wallpaper. Give the instruction a semantic
+		// foreground/background pair instead of relying on the host's onBackground.
+		Surface(
+			modifier = Modifier.fillMaxWidth(),
+			shape = MaterialTheme.shapes.medium,
+			color = MaterialTheme.colorScheme.surface,
+			contentColor = MaterialTheme.colorScheme.onSurface,
+		) {
+			Text(
+				stringResource(R.string.manga_details_styles_instruction),
+				modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+				style = MaterialTheme.typography.bodyMedium,
+			)
+		}
 		BoxWithConstraints {
 			val columns = if (maxWidth >= 330.dp && LocalDensity.current.fontScale < 1.25f) 2 else 1
 			val cardWidth = if (columns == 2) (maxWidth - 12.dp) / 2 else maxWidth
@@ -222,7 +256,7 @@ internal fun StyleGallery(applied: MangaDetailsVisualStyle, centered: Boolean, o
 								horizontalArrangement = Arrangement.spacedBy(8.dp),
 								verticalAlignment = Alignment.CenterVertically,
 							) {
-								StyleThumbnail(style, Modifier.width(46.dp), centered)
+								StyleThumbnail(style, Modifier.width(50.dp), centered)
 								Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
 									Text(styleName, style = MaterialTheme.typography.titleSmall)
 									Text(description, style = MaterialTheme.typography.bodySmall,
@@ -260,7 +294,17 @@ private fun StylePreview(
 	val sampleDescription = stringResource(R.string.manga_details_style_sample_description)
 	Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
 		TextButton(onClick = onBack, enabled = !saving) { Text(stringResource(R.string.back)) }
-		Text(stringResource(style.title), style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.onBackground)
+		Surface(
+			modifier = Modifier.fillMaxWidth(),
+			shape = MaterialTheme.shapes.medium,
+			color = MaterialTheme.colorScheme.surface,
+			contentColor = MaterialTheme.colorScheme.onSurface,
+		) {
+			Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+				Text(stringResource(style.title), style = MaterialTheme.typography.headlineSmall)
+				Text(sampleDescription, style = MaterialTheme.typography.bodySmall)
+			}
+		}
 		Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
 			FilterChip(selected = dark, onClick = { onModeChange(true) }, enabled = !saving,
 				label = { Text(stringResource(R.string.manga_details_style_dark)) })
@@ -294,16 +338,20 @@ private fun detailsLayoutIsCentered(): Boolean {
 @Composable
 private fun StyleThumbnail(style: MangaDetailsVisualStyle, modifier: Modifier, centered: Boolean) {
 	MangaDetailsMaterialTheme(style) {
-		// Measure the local sample in Details coordinates so type, strokes and artwork scale together.
+		// Scale the representative hero rather than the entire Details page. Keep the cover,
+		// action and metadata surfaces recognizable at card size.
 		Layout(
 			modifier = modifier.aspectRatio(0.69f).clip(RoundedCornerShape(5.dp)).clearAndSetSemantics {}
 				.background(MaterialTheme.colorScheme.background),
-			content = { MangaDetailsVisualSample(centered = centered, thumbnail = true) },
+			content = { MangaDetailsVisualSample(centered = centered, summaryOnly = true) },
 		) { children, bounds ->
 			val sample = children.single().measure(Constraints.fixedWidth(264.dp.roundToPx()))
 			val scale = minOf(bounds.maxWidth.toFloat() / sample.width, bounds.maxHeight.toFloat() / sample.height)
 			layout(bounds.maxWidth, bounds.maxHeight) {
-				sample.placeWithLayer(((bounds.maxWidth - sample.width * scale) / 2).toInt(), 0) {
+				sample.placeWithLayer(
+					((bounds.maxWidth - sample.width * scale) / 2).toInt(),
+					((bounds.maxHeight - sample.height * scale) / 2).toInt(),
+				) {
 					transformOrigin = TransformOrigin(0f, 0f)
 					scaleX = scale
 					scaleY = scale
@@ -314,16 +362,23 @@ private fun StyleThumbnail(style: MangaDetailsVisualStyle, modifier: Modifier, c
 }
 
 @Composable
-internal fun MangaDetailsVisualSample(centered: Boolean, modifier: Modifier = Modifier, thumbnail: Boolean = false) {
+internal fun MangaDetailsVisualSample(centered: Boolean, modifier: Modifier = Modifier, summaryOnly: Boolean = false) {
 	val material = LocalMangaDetailsMaterial.current
 	val scheme = MaterialTheme.colorScheme
 	Box(modifier.fillMaxWidth().clip(MaterialTheme.shapes.large).background(scheme.background)) {
-		SampleArtwork(Modifier.matchParentSize(), material?.artworkSaturation ?: 1f)
-		Box(Modifier.matchParentSize().background(
-			material?.artworkScrim() ?: Brush.verticalGradient(
-				0f to scheme.background.copy(alpha = 0.76f), 0.50f to scheme.background,
-			),
-		).detailsMaterialDecoration(material, hero = true))
+		// Like the live Details backdrop, the illustrative artwork belongs to the upper
+		// viewport. Do not stretch it through every chapter or flatten the material finish.
+		Box(Modifier.matchParentSize()) {
+			Box(Modifier.fillMaxWidth().height(if (centered) 420.dp else 320.dp)) {
+				SampleArtwork(Modifier.matchParentSize(), material?.artworkSaturation ?: 1f)
+				Box(Modifier.matchParentSize().background(
+					material?.artworkScrim() ?: Brush.verticalGradient(
+						0f to scheme.background.copy(alpha = 0.76f), 0.50f to scheme.background,
+					),
+				))
+			}
+		}
+		Box(Modifier.matchParentSize().detailsMaterialDecoration(material, hero = true))
 		DetailsArtworkForeground {
 			Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
 				Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -333,7 +388,7 @@ internal fun MangaDetailsVisualSample(centered: Boolean, modifier: Modifier = Mo
 				if (centered) {
 					SampleCover(Modifier.size(77.dp, 105.dp).align(Alignment.CenterHorizontally))
 					SampleTitle(true)
-					SampleMetadata()
+					SampleMetadata(centered = true)
 				} else {
 					Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
 						SampleCover(Modifier.size(84.dp, 116.dp))
@@ -362,22 +417,27 @@ internal fun MangaDetailsVisualSample(centered: Boolean, modifier: Modifier = Mo
 					color = scheme.surfaceContainerHigh, role = DetailsMaterialRole.METADATA) {
 					SampleIconText(R.drawable.ic_book_page, stringResource(R.string.manga_details_style_sample_stats))
 				}
-				SamplePanel(stringResource(R.string.description), stringResource(R.string.manga_details_style_sample_story))
-				if (!thumbnail) SamplePanel(stringResource(R.string.genres), stringResource(R.string.manga_details_style_sample_genres))
-				Text(stringResource(R.string.chapters), style = MaterialTheme.typography.titleSmall)
-				if (!thumbnail) SampleIcons(R.drawable.ic_filter_funnel, R.drawable.ic_sort, R.drawable.ic_book_page, R.drawable.ic_more_vert)
-				DetailsMaterialSurface(Modifier.fillMaxWidth(), MaterialTheme.shapes.medium,
-					color = scheme.surfaceContainerHigh, role = DetailsMaterialRole.RANGE) {
-					SampleIconText(R.drawable.ic_expand_more, stringResource(R.string.manga_details_style_sample_range))
-				}
-				for (chapter in 1..(if (thumbnail) 1 else 2)) {
+				if (!summaryOnly) {
+					SamplePanel(stringResource(R.string.description), stringResource(R.string.manga_details_style_sample_story))
+					SamplePanel(stringResource(R.string.genres), stringResource(R.string.manga_details_style_sample_genres))
+					Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+						Text(stringResource(R.string.chapters), style = MaterialTheme.typography.titleSmall)
+						Text(stringResource(R.string.manage), style = MaterialTheme.typography.labelMedium)
+					}
+					SampleIcons(R.drawable.ic_filter_funnel, R.drawable.ic_sort, R.drawable.ic_book_page, R.drawable.ic_more_vert)
 					DetailsMaterialSurface(Modifier.fillMaxWidth(), MaterialTheme.shapes.medium,
-						color = scheme.surfaceContainerHigh, role = DetailsMaterialRole.CHAPTER) {
-						Row(Modifier.fillMaxWidth().padding(8.dp), horizontalArrangement = Arrangement.spacedBy(7.dp),
-							verticalAlignment = Alignment.CenterVertically) {
-							Text(stringResource(R.string.manga_details_style_sample_chapter, chapter),
-								Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-							Icon(painterResource(R.drawable.ic_download), null, Modifier.size(14.dp))
+						color = scheme.surfaceContainerHigh, role = DetailsMaterialRole.RANGE) {
+						SampleIconText(R.drawable.ic_expand_more, stringResource(R.string.manga_details_style_sample_range))
+					}
+					for (chapter in 1..2) {
+						DetailsMaterialSurface(Modifier.fillMaxWidth(), MaterialTheme.shapes.medium,
+							color = scheme.surfaceContainerHigh, role = DetailsMaterialRole.CHAPTER) {
+							Row(Modifier.fillMaxWidth().padding(8.dp), horizontalArrangement = Arrangement.spacedBy(7.dp),
+								verticalAlignment = Alignment.CenterVertically) {
+								Text(stringResource(R.string.manga_details_style_sample_chapter, chapter),
+									Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+								Icon(painterResource(R.drawable.ic_download), null, Modifier.size(14.dp))
+							}
 						}
 					}
 				}
@@ -396,8 +456,12 @@ private fun SampleTitle(centered: Boolean) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SampleMetadata() {
-	FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+private fun SampleMetadata(centered: Boolean = false) {
+	FlowRow(
+		Modifier.fillMaxWidth(),
+		horizontalArrangement = Arrangement.spacedBy(5.dp, if (centered) Alignment.CenterHorizontally else Alignment.Start),
+		verticalArrangement = Arrangement.spacedBy(5.dp),
+	) {
 		SamplePanel(stringResource(R.string.details_source), "…", role = DetailsMaterialRole.METADATA)
 		SamplePanel(stringResource(R.string.status), stringResource(R.string.manga_details_style_sample_status), role = DetailsMaterialRole.METADATA)
 	}
@@ -439,7 +503,7 @@ private fun SampleIconText(@DrawableRes icon: Int, text: String) {
 private fun SampleCover(modifier: Modifier) {
 	DetailsMaterialSurface(modifier, RoundedCornerShape(6.dp), color = MaterialTheme.colorScheme.surfaceVariant,
 		role = DetailsMaterialRole.COVER) {
-		SampleArtwork(Modifier.fillMaxWidth().aspectRatio(0.67f))
+		SampleArtwork(Modifier.fillMaxSize())
 	}
 }
 
@@ -451,10 +515,21 @@ internal fun SampleArtwork(modifier: Modifier, saturation: Float = 1f) {
 		val h = size.height
 		fun shade(color: Color): Color {
 			val gray = color.red * 0.213f + color.green * 0.715f + color.blue * 0.072f
-			return lerp(Color(gray, gray, gray), color, saturation)
+			return lerp(Color(gray, gray, gray, alpha = color.alpha), color, saturation)
 		}
-		drawRect(Brush.verticalGradient(listOf(shade(Color(0xFF28365D)), shade(Color(0xFF925A89)), shade(Color(0xFFF2AD85)))))
-		drawCircle(shade(Color(0xFFFFE1AF)), radius = w.coerceAtMost(h) * 0.18f, center = Offset(w * 0.67f, h * 0.27f))
+		drawRect(Brush.verticalGradient(
+			0f to shade(Color(0xFF243353)),
+			0.46f to shade(Color(0xFF8C588B)),
+			0.78f to shade(Color(0xFFF2AD85)),
+			1f to shade(Color(0xFFEBB08A)),
+		))
+		val unit = w.coerceAtMost(h)
+		val moon = Offset(w * 0.67f, h * 0.27f)
+		drawCircle(shade(Color(0x30FFE1AF)), radius = unit * 0.25f, center = moon)
+		drawCircle(shade(Color(0xFFFFE1AF)), radius = unit * 0.17f, center = moon)
+		for (star in listOf(Offset(0.18f, 0.15f), Offset(0.34f, 0.24f), Offset(0.88f, 0.12f), Offset(0.08f, 0.36f))) {
+			drawCircle(shade(Color(0xFFFFE7C7)), radius = unit * 0.009f, center = Offset(w * star.x, h * star.y))
+		}
 		drawPath(Path().apply {
 			moveTo(0f, h * 0.66f)
 			lineTo(w * 0.27f, h * 0.42f)
@@ -464,10 +539,28 @@ internal fun SampleArtwork(modifier: Modifier, saturation: Float = 1f) {
 			lineTo(w, h)
 			lineTo(0f, h)
 			close()
-		}, shade(Color(0xFF433D68)))
+		}, shade(Color(0xFF605578)))
+		drawPath(Path().apply {
+			moveTo(0f, h * 0.76f)
+			quadraticBezierTo(w * 0.28f, h * 0.58f, w * 0.54f, h * 0.76f)
+			quadraticBezierTo(w * 0.77f, h * 0.60f, w, h * 0.78f)
+			lineTo(w, h)
+			lineTo(0f, h)
+			close()
+		}, shade(Color(0xFF393D61)))
 		val observatory = shade(Color(0xFF222B4B))
-		drawRect(observatory, Offset(w * 0.55f, h * 0.66f), Size(w * 0.22f, h * 0.21f))
-		drawOval(observatory, Offset(w * 0.52f, h * 0.57f), Size(w * 0.28f, h * 0.18f))
-		drawLine(shade(Color(0xFFFAD8A9)), Offset(w * 0.64f, h * 0.73f), Offset(w * 0.64f, h * 0.81f), w * 0.025f)
+		drawRect(observatory, Offset(w * 0.46f, h * 0.65f), Size(w * 0.34f, h * 0.22f))
+		drawOval(observatory, Offset(w * 0.43f, h * 0.54f), Size(w * 0.40f, h * 0.22f))
+		drawRect(shade(Color(0xFF514565)), Offset(w * 0.43f, h * 0.68f), Size(w * 0.40f, h * 0.025f))
+		for (x in listOf(0.51f, 0.63f, 0.75f)) {
+			drawRect(shade(Color(0xFFFFD39B)), Offset(w * x, h * 0.75f), Size(w * 0.035f, h * 0.065f))
+		}
+		drawPath(Path().apply {
+			moveTo(w * 0.63f, h * 0.87f)
+			lineTo(w * 0.69f, h * 0.87f)
+			lineTo(w * 0.88f, h)
+			lineTo(w * 0.35f, h)
+			close()
+		}, shade(Color(0xFF736284)))
 	}
 }

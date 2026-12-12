@@ -849,6 +849,7 @@
 
     <string name="manga_details_styles">Gaya Detail Manga</string>
     <string name="manga_details_styles_browse">Lihat 11 gaya</string>
+    <string name="manga_details_style_current_preview">Pratinjau saat ini</string>
     <string name="manga_details_styles_instruction">Pilih gaya untuk melihat pratinjau, lalu terapkan saat siap.</string>
     <string name="manga_details_style_applied">Diterapkan</string>
     <string name="manga_details_style_dark">Gelap</string>

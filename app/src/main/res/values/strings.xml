@@ -1656,6 +1656,7 @@
 
     <string name="manga_details_styles">Manga Details Style</string>
     <string name="manga_details_styles_browse">Browse 11 styles</string>
+    <string name="manga_details_style_current_preview">Current preview</string>
     <string name="manga_details_styles_instruction">Choose a style to preview. Apply it when you’re ready.</string>
     <string name="manga_details_style_applied">Applied</string>
     <string name="manga_details_style_dark">Dark</string>

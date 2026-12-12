@@ -89,6 +89,8 @@ internal object MangaDetailsRenderFixture {
     fun capturePreviews(compose: ComposeContentTestRule, context: Context) {
         val variant = mutableStateOf<Variant?>(null)
         val galleryDark = mutableStateOf(false)
+        val contrastBackdrop = mutableStateOf(false)
+        val summaryOnly = mutableStateOf(false)
         compose.setContent {
             val selected = variant.value
             val colors = theme(selected?.dark ?: galleryDark.value)
@@ -98,13 +100,15 @@ internal object MangaDetailsRenderFixture {
                 CompositionLocalProvider(LocalContentColor provides outer.colorScheme.onBackground) {
                     MaterialTheme(colorScheme = colors.colorScheme) {
                         CompositionLocalProvider(LocalMiyorareVisualPalette provides colors.visualPalette) {
-                            Box(Modifier.fillMaxSize().background(colors.colorScheme.background).testTag(SCREEN)) {
+                            Box(Modifier.fillMaxSize().background(
+                                if (selected == null && contrastBackdrop.value) Color.Magenta else colors.colorScheme.background,
+                            ).testTag(SCREEN)) {
                                 Box(Modifier.verticalScroll(rememberScrollState())) {
                                     if (selected == null) {
                                         StyleGallery(MangaDetailsVisualStyle.CLASSIC, centered = false) {}
                                     } else {
                                         MangaDetailsMaterialTheme(selected.style) {
-                                            MangaDetailsVisualSample(centered = false)
+                                            MangaDetailsVisualSample(centered = false, summaryOnly = summaryOnly.value)
                                         }
                                     }
                                 }
@@ -115,16 +119,36 @@ internal object MangaDetailsRenderFixture {
             }
         }
         for (dark in listOf(false, true)) {
-            compose.runOnIdle { galleryDark.value = dark }
-            assertVisibleForeground(compose, context.getString(R.string.manga_details_styles_instruction), theme(dark).colorScheme.onBackground)
+            compose.runOnIdle {
+                galleryDark.value = dark
+                contrastBackdrop.value = true
+            }
+            val scheme = theme(dark).colorScheme
+            val instruction = context.getString(R.string.manga_details_styles_instruction)
+            assertTrue("Gallery instruction contrast must be readable", detailsContrast(scheme.onSurface, scheme.surface) >= 4.5f)
+            assertVisibleColor(compose, instruction, scheme.onSurface)
+            // A contrasting backdrop must not leak into the instruction's text surface.
+            assertVisibleColor(compose, instruction, scheme.surface)
+            compose.runOnIdle { contrastBackdrop.value = false }
             capture(compose, context, "gallery-${if (dark) "dark" else "light"}")
         }
+        // The Appearance summary uses the same renderer but must remain illustrative.
+        compose.runOnIdle {
+            variant.value = Variant(MangaDetailsVisualStyle.NEXUS, true)
+            summaryOnly.value = true
+        }
+        compose.onNodeWithText(context.getString(R.string.manga_details_style_sample_title)).assertIsDisplayed()
+        compose.onNodeWithText(context.getString(R.string.read)).assertHasNoClickAction()
+        compose.onNodeWithText(context.getString(R.string.chapters)).assertDoesNotExist()
         for (frame in variants) {
-            compose.runOnIdle { variant.value = frame }
+            compose.runOnIdle {
+                summaryOnly.value = false
+                variant.value = frame
+            }
             val scheme = theme(frame.dark).colorScheme
             val expected = resolveMangaDetailsMaterial(frame.style, frame.dark, scheme.primary, effects)?.ink ?: scheme.onBackground
-            assertVisibleForeground(compose, context.getString(R.string.manga_details_style_sample_title), expected)
-            assertVisibleForeground(compose, context.getString(R.string.chapters), expected)
+            assertVisibleColor(compose, context.getString(R.string.manga_details_style_sample_title), expected)
+            assertVisibleColor(compose, context.getString(R.string.chapters), expected)
             compose.onNodeWithText(context.getString(R.string.read)).assertHasNoClickAction()
             compose.onNodeWithText(context.getString(R.string.manga_details_style_sample_favourite)).assertHasNoClickAction()
             compose.onNodeWithText(context.getString(R.string.manga_details_style_sample_chapter, 1)).assertHasNoClickAction()
@@ -236,7 +260,7 @@ internal object MangaDetailsRenderFixture {
         }
     }
 
-    private fun assertVisibleForeground(compose: ComposeContentTestRule, text: String, expected: Color) {
+    private fun assertVisibleColor(compose: ComposeContentTestRule, text: String, expected: Color) {
         val bitmap = compose.onNodeWithText(text, useUnmergedTree = true).captureToImage().toPixelMap()
         val found = (0 until bitmap.height).any { y ->
             (0 until bitmap.width).any { x ->
@@ -245,7 +269,7 @@ internal object MangaDetailsRenderFixture {
                     abs(pixel.blue - expected.blue) < 0.04f
             }
         }
-        assertTrue("Expected preview foreground for $text", found)
+        assertTrue("Expected rendered color for $text", found)
     }
 
     // The existing runtime collector streams logcat even if the device disappears.
