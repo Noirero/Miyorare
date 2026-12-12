@@ -125,9 +125,14 @@ class RestoreService : BaseBackupRestoreService() {
 					}
 				}
 				progressUpdateJob.cancelAndJoin()
-				val warning = diagnostics.unsupportedSections.takeIf { it > 0 }?.let {
-					getString(R.string.restore_report_unsupported_sections, it)
-				}
+				val warning = listOfNotNull(
+					diagnostics.unsupportedSections.takeIf { it > 0 }?.let {
+						getString(R.string.restore_report_unsupported_sections, it)
+					},
+					diagnostics.skippedStatsSessions.takeIf { it > 0 }?.let {
+						getString(R.string.restore_report_skipped_sessions, it)
+					},
+				).joinToString("\n").takeIf { it.isNotEmpty() }
 				val failureDetails = if (!result.isAllSuccess) {
 					if (!result.isAllFailed) getString(R.string.data_restored_with_errors)
 					else diagnostics.writeState.interruptionMessageRes?.let { getString(it) }
