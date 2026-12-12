@@ -46,6 +46,9 @@ abstract class FavouriteCategoriesDao {
 	@Query("SELECT * FROM favourite_categories WHERE category_id = :id AND deleted_at = 0")
 	abstract fun observe(id: Long): Flow<FavouriteCategoryEntity?>
 
+	@Query("SELECT category_id FROM favourite_categories WHERE space = :space AND deleted_at != 0")
+	abstract fun observeDeletedIds(space: Int): Flow<List<Long>>
+
 	@Insert(onConflict = OnConflictStrategy.ABORT)
 	abstract suspend fun insert(category: FavouriteCategoryEntity): Long
 

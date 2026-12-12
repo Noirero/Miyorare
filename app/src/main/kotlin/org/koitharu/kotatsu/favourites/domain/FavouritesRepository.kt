@@ -403,6 +403,9 @@ class FavouritesRepository @Inject constructor(
 
 	private fun nextTimestamp(previous: Long): Long = maxOf(previous + 1, System.currentTimeMillis())
 
+	fun observeDeletedCategoryIds(space: FavouriteSpace): Flow<List<Long>> =
+		db.getFavouriteCategoriesDao().observeDeletedIds(space.dbValue)
+
 	fun observeCategories(space: FavouriteSpace = FavouriteSpace.NORMAL): Flow<List<FavouriteCategory>> {
 		val source = if (space == FavouriteSpace.PRIVATE) {
 			db.getFavouriteCategoriesDao().observeAllInSpace(space.dbValue)
