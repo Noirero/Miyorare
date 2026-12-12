@@ -320,6 +320,15 @@ class CategorySetsUiTest {
 			compose.onNodeWithText(context.getString(android.R.string.ok)).performClick()
 			closed(scenario)
 			assertEquals(setOf(a.toString(), b.toString()), memory.getStringSet(manga.id.toString(), null))
+			showPicker(scenario, normal)
+			checkbox(a).performClick()
+			choose("Second", "Utama")
+			await { compose.onAllNodesWithTag("category-checkbox:$b", true).fetchSemanticsNodes().isNotEmpty() }
+			checkbox(b).performClick()
+			compose.onNodeWithText(context.getString(android.R.string.ok)).performClick()
+			closed(scenario)
+			assertTrue(memberships().isEmpty())
+			assertTrue(memory.getStringSet(manga.id.toString(), null).isNullOrEmpty())
 		}
 	}
 
