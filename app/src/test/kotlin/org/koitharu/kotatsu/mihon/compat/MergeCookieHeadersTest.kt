@@ -57,6 +57,63 @@ class MergeCookieHeadersTest {
 		)
 	}
 
+	@Test
+	fun `blocking exhentai cookies are not merged into e-hentai requests`() {
+		val result = mergeCookieHeaders(
+			existingHeader = "uconfig=prn_n-xl_other; nw=1",
+			webViewCookies = listOf(
+				cookie("igneous", "mystery"),
+				cookie("yay", "louder"),
+				cookie("ipb_member_id", "0"),
+				cookie("ipb_pass_hash", ""),
+			),
+			host = "e-hentai.org",
+		)
+
+		assertEquals("uconfig=prn_n-xl_other; nw=1", result)
+	}
+
+	@Test
+	fun `igneous is never merged into e-hentai even with a real value`() {
+		val result = mergeCookieHeaders(
+			existingHeader = "nw=1",
+			webViewCookies = listOf(cookie("igneous", "real-value")),
+			host = "e-hentai.org",
+		)
+
+		assertEquals("nw=1", result)
+	}
+
+	@Test
+	fun `valid exhentai session cookies still pass through`() {
+		val result = mergeCookieHeaders(
+			existingHeader = "nw=1",
+			webViewCookies = listOf(
+				cookie("igneous", "real-value"),
+				cookie("ipb_member_id", "12345"),
+				cookie("ipb_pass_hash", "hash"),
+			),
+			host = "exhentai.org",
+		)
+
+		assertEquals("nw=1; igneous=real-value; ipb_member_id=12345; ipb_pass_hash=hash", result)
+	}
+
+	@Test
+	fun `blocking cookie names are untouched on other hosts`() {
+		val result = mergeCookieHeaders(
+			existingHeader = null,
+			webViewCookies = listOf(
+				cookie("igneous", "mystery"),
+				cookie("yay", "louder"),
+				cookie("cf_clearance", "xyz"),
+			),
+			host = "example.org",
+		)
+
+		assertEquals("igneous=mystery; yay=louder; cf_clearance=xyz", result)
+	}
+
 	private fun cookie(name: String, value: String): Cookie = Cookie.Builder()
 		.name(name)
 		.value(value)
