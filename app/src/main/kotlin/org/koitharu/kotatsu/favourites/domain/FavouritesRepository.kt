@@ -36,6 +36,7 @@ import org.koitharu.kotatsu.favourites.data.FavouriteEntity
 import org.koitharu.kotatsu.favourites.data.FavouriteSearchEntry
 import org.koitharu.kotatsu.favourites.data.PRIVATE_ISOLATION_DISABLED
 import org.koitharu.kotatsu.favourites.data.FavouriteMembership
+import org.koitharu.kotatsu.favourites.data.FavouriteMembershipTime
 import org.koitharu.kotatsu.favourites.data.FavouriteSourceCount
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.favourites.data.PrivateFavouriteEntity
@@ -713,7 +714,7 @@ class FavouritesRepository @Inject constructor(
 					db.getTagsDao().upsert(tags)
 					db.getMangaDao().upsert(manga.toEntity(), tags)
 				}
-				val now = System.currentTimeMillis()
+				val now = FavouriteMembershipTime.next()
 				if (space == FavouriteSpace.PRIVATE) {
 					val rows = ArrayList<PrivateFavouriteEntity>(mangaIds.size * addedCategoryIds.size)
 					for (categoryId in addedCategoryIds) {
@@ -751,7 +752,7 @@ class FavouritesRepository @Inject constructor(
 	): ReversibleHandle {
 		val removed = LinkedHashMap<Long, Set<Long>>()
 		val removedAt = PrivateFavouritesIsolation.withSearchVisibilityTransaction(db) {
-			val timestamp = System.currentTimeMillis()
+			val timestamp = FavouriteMembershipTime.next()
 			for (id in ids.distinct()) {
 				val categories = getCategoriesIds(id, space)
 				if (categories.isEmpty()) continue
@@ -766,7 +767,7 @@ class FavouritesRepository @Inject constructor(
 		}
 		return ReversibleHandle {
 			PrivateFavouritesIsolation.withSearchVisibilityTransaction(db) {
-				val restoredAt = System.currentTimeMillis()
+				val restoredAt = FavouriteMembershipTime.next()
 				for ((id, categories) in removed) {
 					for (chunk in categories.chunked(500)) {
 						if (space == FavouriteSpace.PRIVATE) {
