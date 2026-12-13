@@ -2,6 +2,7 @@ package org.koitharu.kotatsu.download.ui.dialog
 
 import android.os.Bundle
 import android.view.View
+import android.widget.Toast
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.clickable
@@ -78,6 +79,9 @@ class DownloadDialogFragment : ComposeAlertDialogFragment() {
 	override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
 		super.onViewCreated(view, savedInstanceState)
 		viewModel.onScheduled.observeEvent(viewLifecycleOwner, this::onDownloadScheduled)
+		viewModel.onNoMatchingChapters.observeEvent(viewLifecycleOwner) {
+			Toast.makeText(requireContext(), R.string.download_no_matching_chapters, Toast.LENGTH_LONG).show()
+		}
 		viewModel.onError.observeEvent(viewLifecycleOwner, this::onError)
 	}
 

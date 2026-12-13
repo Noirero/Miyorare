@@ -78,6 +78,7 @@ class DownloadDialogViewModel @Inject constructor(
 		}
 	}
 	val onScheduled = MutableEventFlow<Boolean>()
+	val onNoMatchingChapters = MutableEventFlow<Unit>()
 	val defaultFormat = MutableStateFlow<DownloadFormat?>(null)
 	val availableDestinations = MutableStateFlow(listOf(defaultDestination()))
 	val chaptersSelectOptions = MutableStateFlow(
@@ -115,22 +116,31 @@ class DownloadDialogViewModel @Inject constructor(
 	) {
 		val allowDiagnosticExport = !settings.isIncognitoModeEnabled
 		launchLoadingJob(Dispatchers.Default) {
+			val selection = if (officialGallery != null && separateCopy) {
+				chaptersSelectOptions.value.wholeManga
+			} else {
+				chaptersMacro
+			}
+			val selected = selection.selectForDownload(mangaDetails.get())
+			if (selected.isEmpty()) {
+				onNoMatchingChapters.call(Unit)
+				return@launchLoadingJob
+			}
 			val space = resolveFavouriteSpace()
 			val configuredRoot = destinationStore.effectiveRoot(space)
 			val selectedRoot = destination?.file ?: configuredRoot
 			if (selectedRoot != null && !selectedRoot.isWriteable()) {
 				throw kotlin.io.AccessDeniedException(selectedRoot)
 			}
-			val tasks = mangaDetails.get().map { m ->
+			val tasks = selected.map { (m, chapterIds) ->
 				val isOfficialExhentai = officialGallery != null && EhentaiSourceFamily.isOfficialSource(m.source.name)
 				val selectedFormat = if (isOfficialExhentai) format ?: settings.preferredDownloadFormat else format
 				val separate = isOfficialExhentai && separateCopy
-				val chapters = checkNotNull(m.chapters) { "Manga \"${m.title}\" cannot be loaded" }
 				m to DownloadTask(
 					mangaId = m.id,
 					isPaused = !startNow,
 					isSilent = false,
-					chaptersIds = if (separate) null else chaptersMacro.getChaptersIds(m.id, chapters)?.toLongArray(),
+					chaptersIds = chapterIds?.toLongArray(),
 					destination = selectedRoot,
 					format = if (m.isNovelContent) null else selectedFormat,
 					allowMeteredNetwork = allowMetered,
