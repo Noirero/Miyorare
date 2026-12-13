@@ -112,6 +112,7 @@ internal class LibraryGroupReaderNavigationController private constructor(
 			uiState.currentPage <= 0
 		}
 		if (!atBoundary || !canSwitchChapterBy(delta)) return false
+		if (activity.hasRemainingWebtoonContent(delta, uiState.chapter.id, uiState.currentPage)) return false
 		if (!switchChapterBy(delta)) viewModel.switchChapterBy(if (delta > 0) 1 else -1)
 		return true
 	}

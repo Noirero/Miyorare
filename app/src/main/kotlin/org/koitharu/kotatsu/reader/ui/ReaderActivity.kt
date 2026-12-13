@@ -925,6 +925,11 @@ class ReaderActivity :
             .build()
     }
 
+    internal fun hasRemainingWebtoonContent(delta: Int, chapterId: Long, page: Int): Boolean {
+        val reader = readerManager.currentReader as? org.koitharu.kotatsu.reader.ui.pager.webtoon.WebtoonReaderFragment
+        return reader?.hasRemainingContent(delta, chapterId, page) == true
+    }
+
     override fun switchPageBy(delta: Int) {
         readerManager.currentReader?.switchPageBy(delta)
     }
