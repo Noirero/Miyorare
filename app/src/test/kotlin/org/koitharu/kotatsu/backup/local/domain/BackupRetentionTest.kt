@@ -38,4 +38,21 @@ class BackupRetentionTest {
 		val cancelled = CancellationException()
 		assertSame(cancelled, runCatching { trimBackups(1, 2, { files }) { throw cancelled } }.exceptionOrNull())
 	}
+
+	@Test fun ownershipRequiresTheSameTreeDocumentAndName() {
+		val name = "miyorare_20250101-1200.bk.zip"
+		val key = backupReceiptKey("tree/A/document/1", name)
+		assertNotEquals(key, backupReceiptKey("tree/B/document/1", name))
+		assertNotEquals(key, backupReceiptKey("tree/A/document/2", name))
+		assertNotEquals(key, backupReceiptKey("tree/A/document/1", "notes_20250101-1200.txt"))
+		assertNull(BackupUtils.parseBackupDateTime("notes_20250101-1200.txt"))
+		assertNull(BackupUtils.parseBackupDateTime("miyorare_20250231-1200.bk.zip"))
+		assertNotNull(BackupUtils.parseBackupDateTime(name))
+	}
+
+	@Test fun replacedDocumentDoesNotMatchOriginalReceipt() {
+		val sha = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+		assertTrue(matchesBackupReceipt("abc".byteInputStream(), sha))
+		assertFalse(matchesBackupReceipt("xyz".byteInputStream(), sha))
+	}
 }
