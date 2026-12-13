@@ -152,18 +152,18 @@ class ScrobblingSelectorSheet :
 	}
 
 	override fun onItemClick(item: ScrobblerManga, view: View) {
-		viewModel.selectItem(item.id)
+		viewModel.selectItem(item)
 	}
 
 	override fun onRetryClick(error: Throwable) {
 		if (ExceptionResolver.canResolve(error)) {
 			viewLifecycleScope.launch {
 				if (exceptionResolver.resolve(error)) {
-					viewModel.retry()
+					viewModel.retry(error)
 				}
 			}
 		} else {
-			viewModel.retry()
+			viewModel.retry(error)
 		}
 	}
 
