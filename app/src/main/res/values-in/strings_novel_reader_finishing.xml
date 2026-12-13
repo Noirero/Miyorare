@@ -9,6 +9,8 @@
     <string name="epub_align_center">Tengah</string>
     <string name="epub_theme_sepia">Sepia</string>
     <string name="epub_translate_selection">Terjemahkan pilihan</string>
+    <string name="epub_original_required">Perlu teks asli</string>
+    <string name="epub_select_original_hint">Pilih teks asli saja untuk menyorot atau menerjemahkannya. Jangan sertakan teks terjemahan.</string>
     <string name="epub_translate_paragraph">Terjemahkan paragraf</string>
     <string name="epub_translate_translating_selection">Menerjemahkan pilihan…</string>
     <string name="epub_translate_translating_paragraph">Menerjemahkan paragraf…</string>

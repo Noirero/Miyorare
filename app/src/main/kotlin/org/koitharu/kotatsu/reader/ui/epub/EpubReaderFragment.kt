@@ -2113,6 +2113,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			menu.add(Menu.NONE, ACTION_TRANSLATE_PARAGRAPH, Menu.NONE, R.string.epub_translate_paragraph).setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER)
 			menu.add(Menu.NONE, ACTION_HIGHLIGHT, Menu.NONE, R.string.highlight).setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
 			menu.add(Menu.NONE, ACTION_REMOVE_HIGHLIGHT, Menu.NONE, R.string.remove_highlight_action).setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
+			menu.add(Menu.NONE, ACTION_MAPPING_HELP, Menu.NONE, R.string.epub_original_required).setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
 			return updateSelectionActions(menu)
 		}
 		override fun onPrepareActionMode(mode: ActionMode?, menu: Menu): Boolean =
@@ -2121,6 +2122,10 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			if (viewModel.isTouchLocked.value) return false
 			val selection = selectedText(textView) ?: return false
 			return when (item.itemId) {
+				ACTION_MAPPING_HELP -> {
+					Toast.makeText(requireContext(), R.string.epub_select_original_hint, Toast.LENGTH_LONG).show()
+					true
+				}
 				ACTION_DICTIONARY -> { showDictionary(selection.text); mode?.finish(); true }
 				ACTION_TRANSLATE_SELECTION -> { showInlineTranslationDialog(selection, paragraph = false); mode?.finish(); true }
 				ACTION_TRANSLATE_PARAGRAPH -> { showInlineTranslationDialog(selection, paragraph = true); mode?.finish(); true }
@@ -2142,6 +2147,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			menu.findItem(ACTION_TRANSLATE_PARAGRAPH)?.isVisible = selection?.sourceMapped == true
 			menu.findItem(ACTION_HIGHLIGHT)?.isVisible = selection?.sourceMapped == true && highlight == null
 			menu.findItem(ACTION_REMOVE_HIGHLIGHT)?.isVisible = highlight != null
+			menu.findItem(ACTION_MAPPING_HELP)?.isVisible = selection?.sourceMapped == false
 			return true
 		}
 	}
@@ -2170,6 +2176,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 	}
 
 	private fun addHighlight(selection: SelectedText) {
+		if (!selection.sourceMapped) return
 		val manga = viewModel.getMangaOrNull() ?: return
 		val chapter = chapters.getOrNull(selection.chapter) ?: return
 		if (highlights.any { it.chapterId == chapter.id && it.epubHighlight?.let { h -> h.start == selection.start && h.end == selection.end } == true }) return
@@ -2974,6 +2981,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		private const val ACTION_REMOVE_HIGHLIGHT = 0x455003
 		private const val ACTION_TRANSLATE_SELECTION = 0x455004
 		private const val ACTION_TRANSLATE_PARAGRAPH = 0x455005
+		private const val ACTION_MAPPING_HELP = 0x455006
 		private const val HIGHLIGHT_ALPHA = 0x66
 		private const val DEFAULT_HIGHLIGHT_COLOR = 0x66FFD54F
 		private const val DICTIONARY_URL = "https://api.dictionaryapi.dev/api/v2/entries/en"

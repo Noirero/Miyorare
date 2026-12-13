@@ -9,6 +9,8 @@
     <string name="epub_align_center">Center</string>
     <string name="epub_theme_sepia">Sepia</string>
     <string name="epub_translate_selection">Translate selection</string>
+    <string name="epub_original_required">Original text required</string>
+    <string name="epub_select_original_hint">Select only the original text to highlight or translate it. Leave the translation outside the selection.</string>
     <string name="epub_translate_paragraph">Translate paragraph</string>
     <string name="epub_translate_translating_selection">Translating selection…</string>
     <string name="epub_translate_translating_paragraph">Translating paragraph…</string>

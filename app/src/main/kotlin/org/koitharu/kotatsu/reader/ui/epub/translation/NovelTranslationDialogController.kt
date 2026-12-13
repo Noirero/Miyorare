@@ -19,9 +19,13 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.textfield.TextInputEditText
 import com.google.android.material.textfield.TextInputLayout
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import org.koitharu.kotatsu.R
+import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
 
 /** Selection returned to the reader. Presentation mode is intentionally not part of cache identity. */
 data class NovelTranslationSelection(
@@ -312,13 +316,14 @@ class NovelTranslationDialogController(
 		contextSwitch.setOnCheckedChangeListener { _, checked -> settings.contextAware = checked }
 
 		advancedButton.setOnClickListener {
-			autoMangaId?.let { id ->
-				val wasEnabled = settings.isAutoTranslateEnabled(id)
-				settings.setAutoTranslateEnabled(id, false)
-				if (wasEnabled) onAutoTranslateChanged(false)
-				updateAutoUi()
-			}
-			showAiSettings(continueToTranslate = false, onDismiss = {
+			showAiSettings(continueToTranslate = false, onSettingsChanged = {
+				autoMangaId?.let { id ->
+					if (settings.isAutoTranslateEnabled(id)) {
+						settings.setAutoTranslateEnabled(id, false)
+						onAutoTranslateChanged(false)
+					}
+					updateAutoUi()
+				}
 				// Advanced settings writes the same preference used by the compact toggle.
 				contextSwitch.isChecked = settings.contextAware
 				updateServiceUi()
@@ -502,7 +507,7 @@ class NovelTranslationDialogController(
 
 	private fun showAiSettings(
 		continueToTranslate: Boolean,
-		onDismiss: () -> Unit = {},
+		onSettingsChanged: () -> Unit = {},
 		pendingDisplayMode: NovelTranslationDisplayMode = if (settings.bilingual) {
 			NovelTranslationDisplayMode.BILINGUAL
 		} else {
@@ -611,47 +616,84 @@ class NovelTranslationDialogController(
 		}
 		applyProviderUi(initialProvider)
 
-		fun saveFields(): NovelAiProvider {
+		fun draft(): NovelAiTranslationConfiguration? {
 			val provider = selectedProvider()
-			settings.provider = provider
-			settings.setModel(provider, modelInput.text?.toString().orEmpty())
-			settings.setBaseUrlOverride(provider, baseInput.text?.toString().orEmpty())
-			if (provider.protocol != NovelAiProtocol.DEEPL) {
-				settings.style = styles[styleSpinner.selectedItemPosition.coerceIn(styles.indices)]
-				settings.contextAware = contextSwitch.isChecked
+			val baseUrl = baseInput.text?.toString().orEmpty().trim()
+			val config = NovelAiTranslationConfiguration(
+				provider = provider,
+				model = modelInput.text?.toString().orEmpty().trim(),
+				baseUrlOverride = baseUrl.trimEnd('/'),
+				deeplFreeApi = deeplSwitch.isChecked,
+			)
+			val endpoint = config.resolvedBaseUrl.toHttpUrlOrNull()
+			if (endpoint == null || endpoint.username.isNotEmpty() || endpoint.password.isNotEmpty() ||
+				(baseUrl.isNotEmpty() && config.baseUrlOverride.isEmpty())
+			) {
+				Toast.makeText(context, R.string.novel_translation_base_url_required, Toast.LENGTH_LONG).show()
+				return null
 			}
-			settings.deeplFreeApi = deeplSwitch.isChecked
-			keyInput.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { secrets.put(provider, it) }
-			return provider
+			// Never send a stored key to a different origin entered in the dialog.
+			val saved = config.copy(
+				baseUrlOverride = settings.baseUrlOverride(provider).trim().trimEnd('/'),
+				deeplFreeApi = settings.deeplFreeApi,
+			).resolvedBaseUrl.toHttpUrlOrNull()
+			if (keyInput.text.isNullOrBlank() && secrets.has(provider) &&
+				(saved == null || saved.scheme != endpoint.scheme || saved.host != endpoint.host || saved.port != endpoint.port)
+			) {
+				Toast.makeText(context, R.string.novel_translation_key_new_endpoint, Toast.LENGTH_LONG).show()
+				return null
+			}
+			return config
 		}
 
+		fun enteredKey() = keyInput.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+		val dialog = MaterialAlertDialogBuilder(context)
+			.setTitle(R.string.novel_translation_ai_setup)
+			.setView(scroll)
+			.setNegativeButton(android.R.string.cancel, null)
+			.setNeutralButton(R.string.novel_translation_clear_key, null)
+			.setPositiveButton(R.string.novel_translation_save, null)
+			.create()
+		var discovery: Job? = null
+		dialog.setOnDismissListener {
+			discovery?.cancel()
+			keyInput.text?.clear()
+		}
 		loadModels.setOnClickListener {
-			val provider = saveFields()
+			val config = draft() ?: return@setOnClickListener
+			val provider = config.provider
 			if (!provider.supportsModelDiscovery) {
 				Toast.makeText(context, R.string.novel_translation_model_empty, Toast.LENGTH_LONG).show()
 				return@setOnClickListener
 			}
-			if (!secrets.has(provider)) {
+			val key = enteredKey() ?: secrets.get(provider)
+			if (key == null) {
 				Toast.makeText(context, R.string.novel_translation_ai_setup_required, Toast.LENGTH_LONG).show()
 				return@setOnClickListener
 			}
-			if (settings.resolvedBaseUrl(provider).isBlank()) {
-				Toast.makeText(context, R.string.novel_translation_base_url_required, Toast.LENGTH_LONG).show()
-				return@setOnClickListener
-			}
 			providerSpinner.isEnabled = false
+			baseInput.isEnabled = false
+			keyInput.isEnabled = false
+			dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_NEUTRAL).isEnabled = false
 			loadModels.isEnabled = false
 			loadModels.setText(R.string.novel_translation_model_loading)
-			fragment.viewLifecycleOwner.lifecycleScope.launch {
-				val result = runCatching { NovelAiTranslationEngine(httpClient, settings, secrets).listModels() }
+			discovery = fragment.viewLifecycleOwner.lifecycleScope.launch {
+				val result = runCatchingCancellable {
+					NovelAiTranslationEngine(httpClient, settings, secrets).listModels(config, key)
+				}
+				if (!isActive || !dialog.isShowing) return@launch
 				providerSpinner.isEnabled = true
+				baseInput.isEnabled = true
+				keyInput.isEnabled = true
+				dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_NEUTRAL).isEnabled = true
 				loadModels.setText(R.string.novel_translation_model_discover)
 				loadModels.isEnabled = provider.supportsModelDiscovery
 				val models = result.getOrNull().orEmpty()
 				if (models.isEmpty()) {
 					Toast.makeText(
 						context,
-						result.exceptionOrNull()?.localizedMessage ?: context.getString(R.string.novel_translation_model_empty),
+						(result.exceptionOrNull() as? NovelTranslationException)?.localizedMessage
+							?: context.getString(R.string.novel_translation_model_empty),
 						Toast.LENGTH_LONG,
 					).show()
 				} else {
@@ -664,36 +706,33 @@ class NovelTranslationDialogController(
 			}
 		}
 
-		val dialog = MaterialAlertDialogBuilder(context)
-			.setTitle(R.string.novel_translation_ai_setup)
-			.setView(scroll)
-			.setNegativeButton(android.R.string.cancel, null)
-			.setNeutralButton(R.string.novel_translation_clear_key, null)
-			.setPositiveButton(R.string.novel_translation_save, null)
-			.create()
-		dialog.setOnDismissListener { onDismiss() }
 		dialog.setOnShowListener {
 			dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
 				val provider = selectedProvider()
 				secrets.clear(provider)
 				keyInput.text?.clear()
 				keyInput.hint = null
+				onSettingsChanged()
 				Toast.makeText(context, R.string.novel_translation_key_cleared, Toast.LENGTH_SHORT).show()
 			}
 			dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-				val provider = saveFields()
-				if (!secrets.has(provider)) {
+				val config = draft() ?: return@setOnClickListener
+				val key = enteredKey()
+				val model = if (config.provider == NovelAiProvider.GEMINI) config.model.removePrefix("models/") else config.model
+				if ((key == null && !secrets.has(config.provider)) ||
+					(config.provider.protocol != NovelAiProtocol.DEEPL && model.isBlank())
+				) {
 					Toast.makeText(context, R.string.novel_translation_ai_setup_required, Toast.LENGTH_LONG).show()
 					return@setOnClickListener
 				}
-				if (settings.resolvedBaseUrl(provider).isBlank()) {
-					Toast.makeText(context, R.string.novel_translation_base_url_required, Toast.LENGTH_LONG).show()
+				if (key != null && runCatching { secrets.put(config.provider, key) }.isFailure) {
+					Toast.makeText(context, R.string.novel_translation_key_save_failed, Toast.LENGTH_LONG).show()
 					return@setOnClickListener
 				}
-				if (provider.protocol != NovelAiProtocol.DEEPL && settings.model(provider).isBlank()) {
-					Toast.makeText(context, R.string.novel_translation_ai_setup_required, Toast.LENGTH_LONG).show()
-					return@setOnClickListener
-				}
+				settings.saveAiSettings(
+					config, styles[styleSpinner.selectedItemPosition.coerceIn(styles.indices)], contextSwitch.isChecked,
+				)
+				onSettingsChanged()
 				dialog.dismiss()
 				if (continueToTranslate) dispatchTranslation(NovelTranslationEngineKind.AI, pendingDisplayMode)
 			}
