@@ -226,6 +226,24 @@ internal fun MigrationManualSearchScreen(
 					}
 				}
 			}
+			if (sourceFilter == null && !state.searching) {
+				val groups = state.groups.values
+				val failed = groups.count { it.failed }
+				val empty = groups.all { it.manga.isEmpty() }
+				if (failed > 0) {
+					item {
+						val message = when {
+							failed == groups.size -> R.string.migration_surface_all_failed
+							empty -> R.string.migration_surface_partial_empty
+							else -> R.string.migration_surface_partial_results
+						}
+						Text(stringResource(message), style = MaterialTheme.typography.bodySmall,
+							color = MaterialTheme.colorScheme.error)
+					}
+				} else if (empty) {
+					item { Text(stringResource(R.string.migration_surface_no_candidates_yet), style = MaterialTheme.typography.bodySmall) }
+				}
+			}
 			for (source in state.sources.filter { source ->
 				sourceFilter == source.name ||
 					(sourceFilter == null && state.groups[source.name]?.manga?.isNotEmpty() == true)
@@ -269,9 +287,6 @@ internal fun MigrationManualSearchScreen(
 						}
 					}
 				}
-			}
-			if (!state.searching && state.groups.values.all { it.manga.isEmpty() }) {
-				item { Text(stringResource(R.string.migration_surface_no_candidates_yet), style = MaterialTheme.typography.bodySmall) }
 			}
 		}
 		Surface(tonalElevation = 3.dp, color = MaterialTheme.colorScheme.surfaceContainer) {
