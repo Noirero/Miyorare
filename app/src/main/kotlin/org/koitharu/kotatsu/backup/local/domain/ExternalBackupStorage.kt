@@ -56,25 +56,16 @@ class ExternalBackupStorage @Inject constructor(
 	}
 
 	@CheckResult
-	suspend fun delete(victim: BackupFile): Boolean = runInterruptible(Dispatchers.IO) {
-		val df = DocumentFile.fromSingleUri(context, victim.uri)
+	private suspend fun delete(uri: Uri): Boolean = runInterruptible(Dispatchers.IO) {
+		val df = DocumentFile.fromSingleUri(context, uri)
 		df != null && df.delete()
 	}
 
 	suspend fun getLastBackupDate(): Date? = listOrNull()?.maxOfOrNull { it.dateTime }
 
-	suspend fun trim(maxCount: Int): Boolean {
-		if (maxCount == Int.MAX_VALUE) return false
-		val list = listOrNull() ?: return false
-		if (list.size <= maxCount) return false
-		var result = false
-		for (i in maxCount until list.size) {
-			if (delete(list[i])) {
-				result = true
-			}
-		}
-		return result
-	}
+	suspend fun trim(maxCount: Int, saved: Uri): BackupRetention = trimBackups(
+		maxCount, saved, { listOrNull()?.map { it.uri } }, ::delete,
+	)
 
 	@Blocking
 	private fun getRootOrThrow(): DocumentFile {
