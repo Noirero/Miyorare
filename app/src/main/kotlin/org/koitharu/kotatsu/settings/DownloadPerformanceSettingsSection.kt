@@ -1,10 +1,15 @@
 package org.koitharu.kotatsu.settings
 
 import androidx.compose.foundation.layout.Column
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.download.ui.worker.DownloadPerformanceSettings
@@ -72,8 +77,21 @@ internal fun DownloadPerformanceSettingsSection() {
 	)
 	val modeValues = remember { DownloadPerformanceMode.entries.map { it.name } }
 
+	var showPerformanceInfo by remember { mutableStateOf(false) }
+
 	Column {
-		SettingsGroup(title = stringResource(R.string.download_performance)) {
+		SettingsGroup(
+			title = stringResource(R.string.download_performance),
+			titleAction = {
+				IconButton(onClick = { showPerformanceInfo = true }) {
+					Icon(
+						painter = painterResource(R.drawable.ic_info_outline),
+						contentDescription = stringResource(R.string.download_performance),
+						tint = MaterialTheme.colorScheme.onSurfaceVariant,
+					)
+				}
+			},
+		) {
 			item { pos ->
 				ListSettingsItem(
 					title = stringResource(R.string.download_performance_mode),
@@ -129,6 +147,14 @@ internal fun DownloadPerformanceSettingsSection() {
 			text = stringResource(R.string.download_performance_info),
 			icon = R.drawable.ic_info_outline,
 		)
+
+		if (showPerformanceInfo) {
+			DownloadPerformanceInfoSheet(
+				parallelDownloads = parallelDownloads,
+				parallelPages = parallelPages,
+				onDismiss = { showPerformanceInfo = false },
+			)
+		}
 
 		if (mode == DownloadPerformanceMode.CUSTOM) {
 			val possibleRequests = parallelPages * parallelDownloads

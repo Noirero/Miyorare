@@ -106,4 +106,5 @@
 		android:visible="false"
 		app:showAsAction="never" />
 
+	<item android:id="@+id/action_details_style" android:title="@string/manga_details_styles" android:visible="false" />
 </menu>

@@ -65,6 +65,8 @@ import org.koitharu.kotatsu.parsers.model.MangaListFilter
 import org.koitharu.kotatsu.parsers.model.MangaSource
 import org.koitharu.kotatsu.parsers.model.SortOrder
 import org.koitharu.kotatsu.remotelist.ui.RemoteListFragment
+import org.koitharu.kotatsu.favourites.data.EXTRA_FAVOURITE_SPACE
+import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.tsuki.TsukiPluginManager
 import org.koitharu.kotatsu.tsuki.model.TsukiMangaSource
 import kotlin.math.roundToInt
@@ -98,6 +100,13 @@ class MangaListActivity :
 	// Original (attr-defined) expanded height of the collapsing toolbar, captured before growing
 	// it to make room for the language subtitle line.
 	private var expandedBaseHeight = -1
+	private val isNormalDiscoveryCatalog: Boolean
+		get() = intent.getIntExtra(EXTRA_FAVOURITE_SPACE, FavouriteSpace.NORMAL.dbValue) == FavouriteSpace.NORMAL.dbValue &&
+			!isDiagnosticTest
+
+	private val initialHideLibrary: Boolean
+		get() = isNormalDiscoveryCatalog && intent.getBooleanExtra(AppRouter.KEY_CATALOG_HIDE_LIBRARY, false)
+
 	private val isShelfSession: Boolean
 		get() = intent.getBooleanExtra(SourceOverviewActivity.EXTRA_TRANSIENT_SORT, false)
 
@@ -294,11 +303,14 @@ class MangaListActivity :
 	 */
 	private fun reloadList(newSource: MangaSource) {
 		val shelf = if (isShelfSession) findFilterOwner()?.filterCoordinator?.snapshot() else null
+		val hideLibrary = (findFilterOwner() as? RemoteListFragment)?.hideLibraryEnabled ?: initialHideLibrary
 		supportFragmentManager.commit {
 			setReorderingAllowed(true)
 			val fragment = RemoteListFragment.newInstance(
 				newSource,
 				(newSource as? TsukiMangaSource)?.diagnosticTest == true,
+				initialHideLibrary = hideLibrary,
+				discoveryCatalog = isNormalDiscoveryCatalog,
 			)
 			replace(R.id.container, fragment)
 			if (shelf != null) runOnCommit { restoreShelfSession(fragment.filterCoordinator, shelf) }
@@ -377,6 +389,8 @@ class MangaListActivity :
 					RemoteListFragment.newInstance(
 						source,
 						(source as? TsukiMangaSource)?.diagnosticTest == true,
+						initialHideLibrary = initialHideLibrary,
+						discoveryCatalog = isNormalDiscoveryCatalog,
 					)
 				}
 				replace(R.id.container, fragment)

@@ -2,6 +2,8 @@ package org.koitharu.kotatsu.core.db
 
 import android.os.SystemClock
 import android.content.Intent
+import android.content.ContextWrapper
+import android.content.SharedPreferences
 import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.mutableStateOf
@@ -60,21 +62,41 @@ import org.koitharu.kotatsu.core.db.migrations.Migration46To47
 import org.koitharu.kotatsu.core.model.LocalMangaSource
 import org.koitharu.kotatsu.core.model.parcelable.ParcelableManga
 import org.koitharu.kotatsu.local.data.LegacyChapterDownloadCompat
+import org.koitharu.kotatsu.local.data.importer.importArchive
 import org.koitharu.kotatsu.local.data.input.LocalMangaParser
 import org.koitharu.kotatsu.local.data.output.LocalMangaOutput
 import org.koitharu.kotatsu.local.domain.model.LocalManga
 import org.koitharu.kotatsu.core.nav.AppRouter
 import org.koitharu.kotatsu.core.nav.MangaIntent
 import org.koitharu.kotatsu.core.os.AppShortcutManager
+import org.koitharu.kotatsu.core.os.NetworkState
+import org.koitharu.kotatsu.favourites.data.FavouriteCategoryEntity
 import org.koitharu.kotatsu.favourites.data.FavouriteDownloadIndexEntity
+import org.koitharu.kotatsu.favourites.data.FavouriteEntity
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
+import org.koitharu.kotatsu.favourites.data.PrivateFavouriteEntity
 import org.koitharu.kotatsu.favourites.domain.FavouriteDownloadOwnershipIndex
 import org.koitharu.kotatsu.core.parser.MangaDataRepository
 import org.koitharu.kotatsu.core.parser.MangaLinkResolver
+import org.koitharu.kotatsu.core.parser.MangaRepository
+import org.koitharu.kotatsu.core.parser.SourceHealthRepository
+import org.koitharu.kotatsu.details.domain.ProgressUpdateUseCase
+import org.koitharu.kotatsu.history.data.HistoryLocalObserver
+import org.koitharu.kotatsu.history.data.HistoryRepository
+import org.koitharu.kotatsu.local.data.LocalMangaRepository
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.download.domain.DownloadDestinationStore
 import org.koitharu.kotatsu.details.ui.pager.ChapterSortDirectionTestFixture
 import org.koitharu.kotatsu.details.ui.pager.ChapterSortMode
+import org.koitharu.kotatsu.tracker.data.TrackEntity
+import org.koitharu.kotatsu.tracker.data.TrackLogEntity
+import org.koitharu.kotatsu.tracker.domain.CheckNewChaptersUseCase
+import org.koitharu.kotatsu.tracker.domain.GetTracksUseCase
+import org.koitharu.kotatsu.tracker.domain.SmartUpdatePolicy
+import org.koitharu.kotatsu.tracker.domain.TrackingRepository
+import org.koitharu.kotatsu.tracker.domain.updateFeedReadState
+import org.koitharu.kotatsu.list.domain.ListFilterOption
+import org.koitharu.kotatsu.tracker.domain.model.MangaUpdates
 import java.io.File
 import java.io.FileOutputStream
 import java.util.zip.ZipEntry
@@ -96,6 +118,10 @@ class ChapterPersistenceRegressionTest {
 	@get:Rule val hiltRule = HiltAndroidRule(this)
 	@javax.inject.Inject lateinit var imageLoaderProvider: Provider<coil3.ImageLoader>
 	@javax.inject.Inject lateinit var chapterSortFixture: Provider<ChapterSortDirectionTestFixture>
+	@javax.inject.Inject lateinit var trackerMangaFactory: Provider<MangaRepository.Factory>
+	@javax.inject.Inject lateinit var trackerLocalRepository: Provider<LocalMangaRepository>
+	@javax.inject.Inject lateinit var trackerHistoryObserver: Provider<HistoryLocalObserver>
+	@javax.inject.Inject lateinit var trackerNetworkState: Provider<NetworkState>
 
 	private val context = InstrumentationRegistry.getInstrumentation().targetContext
 
@@ -125,6 +151,210 @@ class ChapterPersistenceRegressionTest {
             org.koitharu.kotatsu.core.nav.ReaderIntent.EXTRA_HISTORY_RESUME, false,
         ))
     }
+
+	@Test
+	fun queuedTrackerSnapshotDoesNotRepublishAChapterAlreadyRecordedByDetails() = runBlocking {
+		assertQueuedTrackerUpdates(workerChapterIds = listOf(10L, 11L), expectedWorkerChapterIds = emptyList())
+	}
+
+	@Test
+	fun queuedTrackerSnapshotPublishesOnlyChaptersAddedAfterDetails() = runBlocking {
+		assertQueuedTrackerUpdates(workerChapterIds = listOf(10L, 11L, 12L), expectedWorkerChapterIds = listOf(12L))
+	}
+
+	@Test
+	fun queuedTrackerSnapshotDoesNotRecreateRemovedTracker() = runBlocking {
+		assertQueuedTrackerUpdates(
+			workerChapterIds = listOf(10L, 11L, 12L),
+			expectedWorkerChapterIds = emptyList(),
+			removeTrackBeforeWorker = true,
+		)
+	}
+
+	@Test
+	fun feedRemovalRollsBackTheSelectionAndUndoPreservesReusedIds() = runBlocking {
+		withDatabase { database ->
+			val repository = TrackingRepository(
+				database, AppSettings(context), ProgressUpdateUseCase(
+					trackerMangaFactory.get(), database, trackerLocalRepository.get(), trackerNetworkState.get(),
+				),
+			)
+			val manga = remoteDetails()
+			database.getMangaDao().upsert(manga.toEntity())
+			val dao = database.getTrackLogsDao()
+			fun row(id: Long, text: String) = TrackLogEntity(id, manga.id, text, "$id", 10L, isUnread = id != 1L)
+			for (id in 1L..3L) dao.insert(row(id, "entry $id"))
+			val sql = database.openHelper.writableDatabase
+			sql.execSQL("CREATE TRIGGER fail_second BEFORE DELETE ON track_logs WHEN OLD.id = 2 BEGIN SELECT RAISE(ABORT, 'test failure'); END")
+			val selection = linkedSetOf(1L, 99L, 2L)
+			val failure = runCatching { repository.removeLogs(selection) }.exceptionOrNull()
+			assertTrue(failure is android.database.sqlite.SQLiteException)
+			assertEquals(listOf(1L, 2L, 3L), dao.findAllForManga(manga.id).map { it.id })
+			sql.execSQL("DROP TRIGGER fail_second")
+			val undo = checkNotNull(repository.removeLogs(selection))
+			assertEquals(listOf(3L), dao.findAllForManga(manga.id).map { it.id })
+			assertNull(repository.removeLogs(selection))
+			dao.insert(row(2, "replacement"))
+			undo.reverse()
+			assertEquals(false, dao.findById(1)?.isUnread)
+			assertEquals("replacement", dao.findById(2)?.chapters)
+			assertEquals("entry 3", dao.findById(3)?.chapters)
+			assertNull(dao.findById(99))
+		}
+	}
+
+	@Test
+	fun trackerWritesBoundFeedAcrossSpacesWithoutChangingAcknowledgementOrImportPaths() = runBlocking {
+		val database = Room.inMemoryDatabaseBuilder(context, MangaDatabase::class.java).build()
+		try {
+			val repository = TrackingRepository(
+				database, AppSettings(context), ProgressUpdateUseCase(
+					trackerMangaFactory.get(), database, trackerLocalRepository.get(), trackerNetworkState.get(),
+				),
+			)
+			val normal = remoteDetails().copy(id = 9011L)
+			val privateManga = normal.copy(id = 9012L, url = normal.url + "-private", publicUrl = normal.publicUrl + "-private")
+			val template = requireNotNull(normal.chapters).first()
+			val dao = database.getTrackLogsDao()
+			database.getMangaDao().upsert(normal.toEntity())
+			database.getMangaDao().upsert(privateManga.toEntity())
+			database.getFavouriteCategoriesDao().upsert(FavouriteCategoryEntity(
+				categoryId = 2, createdAt = 1L, sortKey = 0, title = "Private retention fixture", order = "NEWEST",
+				track = true, downloadNewChapters = false, isVisibleInLibrary = true, deletedAt = 0L,
+				space = FavouriteSpace.PRIVATE.dbValue,
+			))
+			database.getPrivateFavouritesDao().insert(PrivateFavouriteEntity(
+				mangaId = privateManga.id, categoryId = 2L, sortKey = 0, isPinned = false, createdAt = 1L, deletedAt = 0L,
+			))
+
+			fun chapter(id: Long) = template.copy(id = id, branch = null, title = "Chapter $id")
+			suspend fun save(id: Long) {
+				val manga = if (id % 2L == 0L) privateManga else normal
+				val chapter = chapter(id)
+				repository.saveUpdates(MangaUpdates.Success(manga.copy(chapters = listOf(chapter)), null, listOf(chapter), true))
+			}
+			suspend fun allLogs() = (dao.findAllForManga(normal.id) + dao.findAllForManga(privateManga.id))
+				.sortedWith(compareBy<TrackLogEntity> { it.createdAt }.thenBy { it.id })
+			val expected = ArrayList<TrackLogEntity>()
+			for (id in 1L..200L) {
+				save(id)
+				val mangaId = if (id % 2L == 0L) privateManga.id else normal.id
+				val inserted = dao.findAllForManga(mangaId).single { it.chapterIds == id.toString() }
+				if (id % 7L == 0L) dao.markLogAsRead(inserted.id)
+				expected += checkNotNull(dao.findById(inserted.id))
+				val retained = expected.sortedWith(compareBy<TrackLogEntity> { it.createdAt }.thenBy { it.id }).takeLast(120)
+				assertEquals("Physical retention after tracker write $id", retained.map { it.id }, allLogs().map { it.id })
+			}
+			val retained = allLogs()
+			assertEquals(120, retained.size)
+			assertTrue(retained.all { it.isUnread == (it.chapterIds.toLong() % 7L != 0L) })
+			assertEquals(100, repository.getNewChaptersCount(normal.id))
+			assertEquals(100, repository.getNewChaptersCount(privateManga.id))
+			assertNull(database.getHistoryDao().findIncludingDeleted(normal.id))
+			assertNull(database.getHistoryDao().findIncludingDeleted(privateManga.id))
+
+			val normalRows = retained.filter { it.mangaId == normal.id }
+			val privateRows = retained.filter { it.mangaId == privateManga.id }
+			assertEquals(normalRows.map { it.id }.reversed(), dao.observeAll(200, emptySet()).first().map { it.trackLog.id })
+			assertEquals(privateRows.map { it.id }.reversed(), dao.observeAllPrivate(200, emptySet()).first().map { it.trackLog.id })
+			assertEquals(normalRows.size, dao.count())
+			assertEquals(normalRows.count { it.isUnread }, repository.observeUnreadUpdatesCount().first())
+
+			// Generic insertion (used by import/sync/migration) and removal Undo are not tracker writes.
+			val importedId = dao.insert(TrackLogEntity(
+				mangaId = normal.id, chapters = "Imported entry", chapterIds = "999", createdAt = 1L, isUnread = false,
+			))
+			assertEquals(121, allLogs().size)
+			val undo = checkNotNull(repository.removeLog(importedId))
+			assertNull(dao.findById(importedId))
+			undo.reverse()
+			assertEquals(121, allLogs().size)
+			assertEquals(false, dao.findById(importedId)?.isUnread)
+			val beforeNoUpdate = allLogs().map { it.id }
+			val details = normal.copy(chapters = listOf(chapter(199L)))
+			repository.saveUpdates(MangaUpdates.Success(details, null, emptyList(), true))
+			repository.saveUpdates(MangaUpdates.Success(details, null, listOf(chapter(199L)), false))
+			repository.saveUpdates(MangaUpdates.Failure(details, null))
+			assertEquals(beforeNoUpdate, allLogs().map { it.id })
+			assertEquals(100, repository.getNewChaptersCount(normal.id))
+
+			save(201L)
+			assertEquals(120, allLogs().size)
+			assertNull(dao.findById(importedId))
+			assertEquals(101, repository.getNewChaptersCount(normal.id))
+			assertEquals(100, repository.getNewChaptersCount(privateManga.id))
+		} finally {
+			database.close()
+		}
+	}
+
+	@Test
+	fun feedUnreadFilterAppliesBeforeLimitAndPreservesSpacesAndAcknowledgement() = runBlocking {
+		val database = Room.inMemoryDatabaseBuilder(context, MangaDatabase::class.java).build()
+		try {
+			val normal = remoteDetails().copy(id = 9021L).toEntity().copy(isNsfw = false)
+			val privateManga = normal.copy(id = 9022L, url = normal.url + "-private", publicUrl = normal.publicUrl + "-private")
+			val nsfw = normal.copy(id = 9023L, url = normal.url + "-nsfw", publicUrl = normal.publicUrl + "-nsfw", isNsfw = true)
+			for (manga in listOf(normal, privateManga, nsfw)) {
+				database.getMangaDao().upsert(manga)
+				database.getTracksDao().upsert(TrackEntity(
+					mangaId = manga.id, lastChapterId = 12L, newChapters = 4,
+					lastCheckTime = 10L, lastChapterDate = 9L,
+					lastResult = TrackEntity.RESULT_HAS_UPDATE, lastError = null,
+				))
+			}
+			database.getFavouriteCategoriesDao().upsert(FavouriteCategoryEntity(
+				categoryId = 2, createdAt = 1L, sortKey = 0, title = "Private unread fixture", order = "NEWEST",
+				track = true, downloadNewChapters = false, isVisibleInLibrary = true, deletedAt = 0L,
+				space = FavouriteSpace.PRIVATE.dbValue,
+			))
+			database.getPrivateFavouritesDao().insert(PrivateFavouriteEntity(
+				mangaId = privateManga.id, categoryId = 2L, sortKey = 0, isPinned = false, createdAt = 1L, deletedAt = 0L,
+			))
+			val dao = database.getTrackLogsDao()
+			suspend fun insert(id: Long, mangaId: Long, time: Long, unread: Boolean) {
+				dao.insert(TrackLogEntity(id = id, mangaId = mangaId, chapters = "Chapter $id",
+					chapterIds = id.toString(), createdAt = time, isUnread = unread))
+			}
+			insert(1L, normal.id, 1L, true)
+			insert(2L, normal.id, 1L, true)
+			for (id in 100L..120L) insert(id, normal.id, id, false)
+			insert(3L, privateManga.id, 1L, true)
+			insert(4L, privateManga.id, 2L, false)
+			insert(5L, nsfw.id, 2L, true)
+
+			val unreadOnly = setOf<ListFilterOption>(ListFilterOption.Macro.FEED_UNREAD)
+			val safeUnread = unreadOnly + ListFilterOption.SFW
+			suspend fun normalIds(limit: Int, filters: Set<ListFilterOption>) =
+				dao.observeAll(limit, filters).first().map { it.trackLog.id }
+			suspend fun privateIds(filters: Set<ListFilterOption>) =
+				dao.observeAllPrivate(20, filters).first().map { it.trackLog.id }
+
+			assertEquals((101L..120L).reversed().toList(), normalIds(20, emptySet()))
+			assertEquals(listOf(5L, 2L, 1L), normalIds(20, unreadOnly))
+			assertEquals(listOf(2L), normalIds(1, safeUnread))
+			assertEquals(listOf(2L, 1L), normalIds(20, safeUnread))
+			assertEquals(listOf(4L, 3L), privateIds(emptySet()))
+			assertEquals(listOf(3L), privateIds(unreadOnly))
+			assertEquals(24, dao.count())
+			assertEquals(3, dao.observeUnreadCount().first())
+			assertEquals(4, database.getTracksDao().findNewChapters(normal.id))
+			assertNull(database.getHistoryDao().findIncludingDeleted(normal.id))
+
+			val undo = checkNotNull(database.updateFeedReadState(setOf(1L, 2L), read = true))
+			assertTrue(normalIds(20, safeUnread).isEmpty())
+			assertEquals(listOf(3L), privateIds(unreadOnly))
+			assertEquals(0, database.getTracksDao().findNewChapters(normal.id))
+			undo.reverse()
+			assertEquals(listOf(2L, 1L), normalIds(20, safeUnread))
+			assertEquals(4, database.getTracksDao().findNewChapters(normal.id))
+			assertEquals(3, dao.observeUnreadCount().first())
+			assertNull(database.getHistoryDao().findIncludingDeleted(normal.id))
+			assertEquals((101L..120L).reversed().toList(), normalIds(20, emptySet()))
+		} finally {
+			database.close()
+		}
+	}
 
 	@Test
 	fun chapterProgressDurabilityAcrossDatabaseReopen() {
@@ -1423,6 +1653,29 @@ class ChapterPersistenceRegressionTest {
 	}
 
 	@Test
+	fun stagedArchiveUsesThePublishedBookIdentityAndCover() = runTest {
+		val directory = java.nio.file.Files.createTempDirectory(context.cacheDir.toPath(), "import-").toFile()
+		try {
+			val staged = importArchive(directory, "[Author] Book.cbz") { file, destination ->
+				ZipOutputStream(file.outputStream()).use { zip ->
+					zip.putNextEntry(ZipEntry("chapter/page.webp"))
+					zip.write(byteArrayOf(1, 2, 3))
+				}
+				LocalMangaParser(destination.toUri(), stagedArchive = file).getManga(withDetails = true)
+			}
+			val reopened = LocalMangaParser(staged.file).getManga(withDetails = true)
+			assertEquals("Book", staged.manga.title)
+			assertEquals(reopened.manga.id, staged.manga.id)
+			assertEquals(reopened.manga.url, staged.manga.url)
+			assertNotNull(staged.manga.coverUrl)
+			assertEquals(reopened.manga.coverUrl, staged.manga.coverUrl)
+			assertEquals(reopened.manga.chapters!!.single().url, staged.manga.chapters!!.single().url)
+		} finally {
+			directory.deleteRecursively()
+		}
+	}
+
+	@Test
 	fun flatSidecarFreeCbzPagesAreDiscoveredInNaturalOrder() = runTest {
 		val cbz = File(context.cacheDir, "local-reader-regression.cbz")
 		try {
@@ -1835,6 +2088,95 @@ class ChapterPersistenceRegressionTest {
 				collector.cancel()
 				emissions.close()
 			}
+		}
+	}
+
+	private suspend fun assertQueuedTrackerUpdates(
+		workerChapterIds: List<Long>,
+		expectedWorkerChapterIds: List<Long>,
+		removeTrackBeforeWorker: Boolean = false,
+	) {
+		val preferences = HashMap<String, SharedPreferences>()
+		val isolatedContext = object : ContextWrapper(context) {
+			override fun getSharedPreferences(name: String, mode: Int): SharedPreferences =
+				preferences.getOrPut(name) { super.getSharedPreferences("tracker-snapshot-$name", mode) }
+		}
+		try {
+			val database = Room.inMemoryDatabaseBuilder(context, MangaDatabase::class.java).build()
+			try {
+				val settings = AppSettings(isolatedContext)
+				check(PreferenceManager.getDefaultSharedPreferences(isolatedContext).edit()
+					.putBoolean(AppSettings.KEY_TRACKER_ENABLED, true)
+					.putStringSet(AppSettings.KEY_TRACK_SOURCES, setOf(AppSettings.TRACK_FAVOURITES))
+					.putStringSet(AppSettings.KEY_TRACKER_SMART_UPDATE, emptySet())
+					.commit())
+				val mangaData = createRepository(database)
+				val factory = trackerMangaFactory.get()
+				val local = trackerLocalRepository.get()
+				val progress = ProgressUpdateUseCase(factory, database, local, trackerNetworkState.get())
+				val repository = TrackingRepository(database, settings, progress)
+				val history = HistoryRepository(
+					database, settings, emptySet(), mangaData, trackerHistoryObserver.get(),
+					unusedProvider("CheckNewChaptersUseCase"),
+				)
+				val sourceHealth = SourceHealthRepository(isolatedContext)
+				val checkNewChapters = CheckNewChaptersUseCase(
+					repository, history, factory, local, settings, mangaData, sourceHealth,
+				)
+				val manga = remoteDetails()
+				val template = requireNotNull(manga.chapters).first()
+				fun chapters(ids: List<Long>) = ids.map { template.copy(id = it, branch = null) }
+				database.getMangaDao().upsert(manga.toEntity())
+				database.getFavouriteCategoriesDao().upsert(FavouriteCategoryEntity(
+					categoryId = 1, createdAt = 1L, sortKey = 0, title = "Tracker fixture", order = "NEWEST",
+					track = true, downloadNewChapters = false, isVisibleInLibrary = true, deletedAt = 0L,
+				))
+				database.getFavouritesDao().insert(FavouriteEntity(
+					mangaId = manga.id, categoryId = 1L, sortKey = 0, isPinned = false, createdAt = 1L, deletedAt = 0L,
+				))
+				database.getTracksDao().upsert(TrackEntity(
+					mangaId = manga.id, lastChapterId = 10L, newChapters = 0, lastCheckTime = 1L,
+					lastChapterDate = 1L, lastResult = TrackEntity.RESULT_NO_UPDATE, lastError = null,
+				))
+				val queued = GetTracksUseCase(repository, SmartUpdatePolicy(sourceHealth))(Int.MAX_VALUE).single()
+				assertEquals(10L, queued.lastChapterId)
+
+				// Details commits chapter 11 before the worker processes the already selected snapshot.
+				val detailsUpdate = checkNewChapters(manga.copy(chapters = chapters(listOf(10L, 11L)))) as MangaUpdates.Success
+				assertEquals(listOf(11L), detailsUpdate.newChapters.map { it.id })
+				assertEquals(11L, repository.getTrackOrNull(manga)?.lastChapterId)
+				assertEquals(1, repository.getNewChaptersCount(manga.id))
+
+				if (removeTrackBeforeWorker) {
+					database.getTracksDao().delete(manga.id)
+					val workerUpdate = checkNewChapters(queued.copy(
+						manga = queued.manga.copy(chapters = chapters(workerChapterIds)),
+					))
+					assertTrue(workerUpdate is MangaUpdates.Failure)
+					assertNull(repository.getTrackOrNull(manga))
+					assertEquals(listOf("11"), database.getTrackLogsDao().findAllForManga(manga.id).map { it.chapterIds })
+					return
+				}
+
+				// Attach the source's chapter response to the queued manga to keep this test offline.
+				val workerUpdate = checkNewChapters(queued.copy(
+					manga = queued.manga.copy(chapters = chapters(workerChapterIds)),
+				)) as MangaUpdates.Success
+				val expectedEvents = listOf(11L) + expectedWorkerChapterIds
+				val logs = database.getTrackLogsDao().findAllForManga(manga.id)
+				assertEquals(
+					"Persisted Feed chapter IDs and chapter counter after the queued worker check",
+					expectedEvents.map { it.toString() } to expectedEvents.size,
+					logs.map { it.chapterIds } to repository.getNewChaptersCount(manga.id),
+				)
+				assertTrue(logs.all { it.isUnread })
+				assertEquals(expectedEvents.size, repository.observeUnreadUpdatesCount().first())
+				assertEquals(expectedWorkerChapterIds, workerUpdate.newChapters.map { it.id })
+			} finally {
+				database.close()
+			}
+		} finally {
+			preferences.values.forEach { it.edit().clear().commit() }
 		}
 	}
 

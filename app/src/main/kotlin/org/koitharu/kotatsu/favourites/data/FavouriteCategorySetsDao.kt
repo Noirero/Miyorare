@@ -12,6 +12,10 @@ interface FavouriteCategorySetsDao {
 	@Query("SELECT s.set_id AS setId, COUNT(c.category_id) AS categoryCount FROM favourite_category_sets s LEFT JOIN favourite_category_set_assignments a ON a.set_id = s.set_id LEFT JOIN favourite_categories c ON c.category_id = a.category_id AND c.space = :space AND c.deleted_at = 0 WHERE s.space = :space AND s.deleted_at = 0 GROUP BY s.set_id")
 	fun observeCategoryCounts(space: Int): Flow<List<CategorySetCategoryCount>>
 
+	/** Live category IDs per Set, so management can break the count down by content type. */
+	@Query("SELECT s.set_id AS setId, c.category_id AS categoryId FROM favourite_category_sets s INNER JOIN favourite_category_set_assignments a ON a.set_id = s.set_id INNER JOIN favourite_categories c ON c.category_id = a.category_id AND c.space = :space AND c.deleted_at = 0 WHERE s.space = :space AND s.deleted_at = 0")
+	fun observeCategoryIds(space: Int): Flow<List<CategorySetCategoryId>>
+
 	@Query("SELECT * FROM favourite_category_sets WHERE space = :space AND deleted_at = 0 ORDER BY sort_key, sync_key")
 	fun observeSets(space: Int): Flow<List<FavouriteCategorySetEntity>>
 
@@ -53,3 +57,5 @@ interface FavouriteCategorySetsDao {
 }
 
 data class CategorySetCategoryCount(val setId: Long, val categoryCount: Int)
+
+data class CategorySetCategoryId(val setId: Long, val categoryId: Long)

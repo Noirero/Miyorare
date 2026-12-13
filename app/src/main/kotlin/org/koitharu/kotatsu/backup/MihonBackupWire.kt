@@ -55,7 +55,11 @@ internal object MihonBackupWire {
 	 * Walks the protobuf without retaining previous fields. [onMessage] is invoked only for
 	 * length-delimited fields; unknown scalar fields are skipped according to their wire type.
 	 */
-	suspend fun forEachMessage(input: InputStream, onMessage: suspend (fieldNumber: Int, payload: ByteArray) -> Unit) {
+	suspend fun forEachMessage(
+		input: InputStream,
+		onSkippedScalar: (() -> Unit)? = null,
+		onMessage: suspend (fieldNumber: Int, payload: ByteArray) -> Unit,
+	) {
 		while (true) {
 			val key = readVarintOrNull(input) ?: return
 			val fieldNumber = (key ushr 3).toInt()
@@ -71,9 +75,18 @@ internal object MihonBackupWire {
 					readFully(input, payload)
 					onMessage(fieldNumber, payload)
 				}
-				WIRE_VARINT -> readVarint(input)
-				WIRE_FIXED64 -> skipFully(input, 8)
-				WIRE_FIXED32 -> skipFully(input, 4)
+				WIRE_VARINT -> {
+					readVarint(input)
+					onSkippedScalar?.invoke()
+				}
+				WIRE_FIXED64 -> {
+					skipFully(input, 8)
+					onSkippedScalar?.invoke()
+				}
+				WIRE_FIXED32 -> {
+					skipFully(input, 4)
+					onSkippedScalar?.invoke()
+				}
 				else -> throw IOException("Unsupported protobuf wire type $wireType for field $fieldNumber")
 			}
 		}

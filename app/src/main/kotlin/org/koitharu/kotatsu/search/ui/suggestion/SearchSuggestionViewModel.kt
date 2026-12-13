@@ -49,6 +49,7 @@ class SearchSuggestionViewModel @Inject constructor(
 ) : BaseViewModel() {
 
 	private val query = MutableStateFlow("")
+	private val originScope = MutableStateFlow<Boolean?>(null)
 	private val invalidationTrigger = MutableStateFlow(0)
 
 	val isIncognitoModeEnabled = settings.observeAsStateFlow(
@@ -56,9 +57,6 @@ class SearchSuggestionViewModel @Inject constructor(
 		key = AppSettings.KEY_INCOGNITO_MODE,
 		valueProducer = { isIncognitoModeEnabled },
 	)
-
-	val isNovelSearchScope: Boolean
-		get() = settings.isGlobalSearchNovelScope
 
 	val isFavouritesSearchScope: Boolean
 		get() = FavouritesContainerFragment.searchScopeActive.value
@@ -73,15 +71,23 @@ class SearchSuggestionViewModel @Inject constructor(
 		settings.observeAsFlow(AppSettings.KEY_SEARCH_SUGGESTION_TYPES) { searchSuggestionTypes },
 		settings.observeAsFlow(AppSettings.KEY_QUICK_FILTER) { isQuickFilterEnabled },
 		modeInvalidation,
-		settings.observeAsFlow(AppSettings.KEY_GLOBAL_SEARCH_NOVEL_SCOPE) { isGlobalSearchNovelScope },
+		combine(
+			settings.observeAsFlow(AppSettings.KEY_GLOBAL_SEARCH_NOVEL_SCOPE) { isGlobalSearchNovelScope },
+			originScope,
+		) { lastScope, contextScope -> lastScope to contextScope },
 	)
-	{ searchQuery, types, isQuickFilterEnabled, favouritesOnly, isNovelScope ->
+	{ searchQuery, types, isQuickFilterEnabled, favouritesOnly, (lastScope, contextScope) ->
+		val isNovelScope = if (favouritesOnly) lastScope else contextScope ?: lastScope
 		SearchSuggestionRequest(searchQuery, types, isQuickFilterEnabled, isNovelScope, favouritesOnly)
 	}.mapLatest { request ->
 		buildSearchSuggestion(request)
 	}.distinctUntilChanged()
 		.withErrorHandling()
 		.flowOn(Dispatchers.Default)
+
+	internal fun setOriginScope(novelScope: Boolean?) {
+		originScope.value = novelScope
+	}
 
 	fun onQueryChanged(newQuery: String) {
 		query.value = newQuery
@@ -106,10 +112,6 @@ class SearchSuggestionViewModel @Inject constructor(
 			repository.deleteSearchQuery(query)
 			invalidationTrigger.value++
 		}
-	}
-
-	fun toggleSearchScope() {
-		settings.isGlobalSearchNovelScope = !settings.isGlobalSearchNovelScope
 	}
 
 	private suspend fun buildSearchSuggestion(

@@ -1,11 +1,14 @@
 package org.koitharu.kotatsu.download.domain.maintenance
 
+import android.content.Context
 import androidx.room.withTransaction
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
@@ -17,6 +20,8 @@ import org.koitharu.kotatsu.core.model.isLocal
 import org.koitharu.kotatsu.core.parser.MangaDataRepository
 import org.koitharu.kotatsu.core.parser.MangaRepository
 import org.koitharu.kotatsu.download.domain.DownloadDestinationStore
+import org.koitharu.kotatsu.download.ui.worker.DownloadTask
+import org.koitharu.kotatsu.download.ui.worker.DownloadWorker
 import org.koitharu.kotatsu.favourites.data.FavouriteDownloadIndexEntity
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.favourites.domain.FavouritesRepository
@@ -43,6 +48,8 @@ import javax.inject.Singleton
 /** Explicit maintenance boundary. No filesystem scans are added to list rendering or badge paths. */
 @Singleton
 class DownloadMaintenanceUseCase @Inject constructor(
+	@ApplicationContext private val context: Context,
+	private val workScheduler: DownloadWorker.Scheduler,
 	private val storage: LocalStorageManager,
 	private val destinations: DownloadDestinationStore,
 	private val database: MangaDatabase,
@@ -58,10 +65,20 @@ class DownloadMaintenanceUseCase @Inject constructor(
 	private val mutableState = MutableStateFlow(DownloadMaintenanceState())
 	val state = mutableState.asStateFlow()
 
-	/** Concurrent callers share the same observable run; cancellation leaves atomic commits intact. */
-	suspend fun run() {
-		if (!mutex.tryLock()) return
+	/**
+	 * Concurrent plain triggers share the same observable run. A run carrying
+	 * backup hints instead waits for the current run to finish, so restore
+	 * hints are never silently dropped. Cancellation leaves atomic commits intact.
+	 */
+	suspend fun run(hints: List<DownloadPathHint> = emptyList()) {
+		if (hints.isEmpty()) {
+			if (!mutex.tryLock()) return
+		} else {
+			mutex.lock()
+		}
 		val items = ArrayList<DownloadMaintenanceItem>()
+		var unaccountedBytes = 0L
+		var sweptStagingFiles = 0
 		mutableState.value = DownloadMaintenanceState(running = true)
 		try {
 			withContext(Dispatchers.IO) {
@@ -74,6 +91,7 @@ class DownloadMaintenanceUseCase @Inject constructor(
 					items += DownloadMaintenanceItem(root.path, DownloadMaintenanceStatus.UNAVAILABLE_STORAGE, DownloadMaintenanceReason.STORAGE_UNAVAILABLE,
 						isPrivate = rootsBySpace[ FavouriteSpace.PRIVATE ].orEmpty().any { it.canonicalPath == root.canonicalPath })
 				}
+				val mutableFiles = files.toMutableList()
 				mutableState.value = mutableState.value.copy(total = files.size)
 				phase(DownloadMaintenancePhase.IDENTIFYING)
 				val memberships = FavouriteSpace.entries.associateWith { space -> favourites.getAllManga(space).mapTo(HashSet()) { it.id } }
@@ -94,11 +112,76 @@ class DownloadMaintenanceUseCase @Inject constructor(
 						expected.getOrPut(file.canonicalPath) { ArrayList() }.add(manga)
 					}
 				}
+				// Sweep stale staging litter and age out the resume cache. Downloads that are
+				// still active or paused are never touched. If active work cannot be read,
+				// both deletion paths are skipped (fail-closed); staging is only inventoried
+				// for the unaccounted-bytes report.
+				val destinationRoots = rootsBySpace.values.flatten().distinctBy { it.canonicalPath }
+				val downloadAreas = destinationRoots.map { File(it, LocalMangaOutput.DOWNLOADS_DIR_NAME) }
+				val activeTasks = activeDownloadTasks()
+				val nowMs = System.currentTimeMillis()
+				val sweep = if (activeTasks == null) {
+					DownloadStagingSweep.sweep(
+						containers = files,
+						destinationRoots = destinationRoots,
+						downloadAreas = downloadAreas,
+						protectedContainerPaths = emptySet(),
+						protectedSourcePaths = emptySet(),
+						nowMs = nowMs,
+						deleteStale = false,
+					)
+				} else {
+					val activeIds = activeTasks.mapTo(HashSet()) { it.mangaId }
+					val protectedContainerPaths = HashSet<String>()
+					knownPaths.forEach { (path, ids) -> if (ids.any { it in activeIds }) protectedContainerPaths += path }
+					expected.forEach { (path, mangas) -> if (mangas.any { it.id in activeIds }) protectedContainerPaths += path }
+					val protectedSourcePaths = HashSet<String>()
+					for (task in activeTasks) {
+						val manga = byId[task.mangaId] ?: continue
+						val taskRoots = task.destination?.let { listOf(it) } ?: rootsBySpace[task.favouriteSpace].orEmpty()
+						for (root in taskRoots) {
+							val expectedPaths = LocalMangaOutput.expectedDownloadContainerPaths(root, manga)
+							expectedPaths.forEach { protectedContainerPaths += it.canonicalPath }
+							if (ExhentaiDownloadedCopy.isOfficial(manga)) {
+								expectedPaths.mapNotNullTo(protectedSourcePaths) { it.parentFile?.canonicalPath }
+							}
+						}
+					}
+					DownloadStagingSweep.sweep(
+						containers = files,
+						destinationRoots = destinationRoots,
+						downloadAreas = downloadAreas,
+						protectedContainerPaths = protectedContainerPaths,
+						protectedSourcePaths = protectedSourcePaths,
+						nowMs = nowMs,
+					)
+				}
+				sweptStagingFiles = sweep.sweptFiles
+				unaccountedBytes += sweep.remainingStaleStagingBytes
+				DownloadStagingSweep.pruneResumeCacheIfActiveKnown(
+					context.cacheDir,
+					activeTasks?.mapTo(HashSet()) { it.mangaId },
+					nowMs,
+				)
+				// Backup path hints are candidates only: the folder must exist inside
+				// a readable root, and verify() must prove identity exactly as for a
+				// discovered folder. A hint is never durable identity (knownPaths).
+				val scannedPaths = mutableFiles.mapTo(HashSet()) { it.canonicalPath }
+				for (hint in hints) {
+					val manga = byId[hint.mangaId] ?: continue
+					val file = hint.file.canonicalFile
+					if (!file.exists() || roots.none { file.inside(it) }) continue
+					if (file.canonicalPath !in scannedPaths) {
+						mutableFiles.add(file)
+						scannedPaths += file.canonicalPath
+					}
+					expected.getOrPut(file.canonicalPath) { ArrayList() }.add(manga)
+				}
 				val duplicateIds = expected.flatMap { (path, mangas) -> mangas.map { it.id to path } }
 					.groupBy({ it.first }, { it.second }).filterValues { it.distinct().size > 1 }.keys
 				val emptyContainers = HashSet<String>()
 				var verificationComplete = true
-				for ((position, file) in files.withIndex()) {
+				for ((position, file) in mutableFiles.withIndex()) {
 					currentCoroutineContext().ensureActive()
 					phase(DownloadMaintenancePhase.VERIFYING)
 					val path = file.canonicalPath
@@ -124,11 +207,12 @@ class DownloadMaintenanceUseCase @Inject constructor(
 					if (result.reason == DownloadMaintenanceReason.UNSUPPORTED_ARTIFACT &&
 						result.status == DownloadMaintenanceStatus.UNRESOLVED) emptyContainers += path
 					items += result.copy(isPrivate = isPrivate)
+					unaccountedBytes += DownloadStagingSweep.unaccountedBytesOf(file, result.status, downloadAreas, sweep.remainingStaleStagingPaths)
 					mutableState.value = mutableState.value.copy(scanned = position + 1)
 				}
 				phase(DownloadMaintenancePhase.FINALIZING)
 				if (scanComplete && verificationComplete) {
-					reconcileMissingDownloads(files, rootsBySpace, emptyContainers)
+					reconcileMissingDownloads(mutableFiles, rootsBySpace, emptyContainers)
 				}
 				// A completed scan must invalidate cards even when no verified artifact changed.
 				// The event is also used by the existing Favorites index-backed refresh pipeline.
@@ -141,7 +225,7 @@ class DownloadMaintenanceUseCase @Inject constructor(
 			error.printStackTraceDebug()
 			items += DownloadMaintenanceItem("", DownloadMaintenanceStatus.FAILED, DownloadMaintenanceReason.IO_ERROR)
 		} finally {
-			mutableState.value = mutableState.value.copy(running = false, phase = DownloadMaintenancePhase.COMPLETED, result = DownloadMaintenanceResult(items.toList()))
+			mutableState.value = mutableState.value.copy(running = false, phase = DownloadMaintenancePhase.COMPLETED, result = DownloadMaintenanceResult(items.toList(), unaccountedBytes, sweptStagingFiles))
 			mutex.unlock()
 		}
 	}
@@ -328,6 +412,22 @@ class DownloadMaintenanceUseCase @Inject constructor(
 	private fun phase(phase: DownloadMaintenancePhase) { mutableState.value = mutableState.value.copy(phase = phase) }
 	private fun snapshot(file: File): List<Triple<String, Long, Long>> = file.listFiles()?.map { Triple(it.name, it.length(), it.lastModified()) }?.sortedBy { it.first } ?: throw AccessDeniedException(file)
 
+
+	/**
+	 * Unfinished download tasks, or null when an active job cannot be identified.
+	 * Null is fail-closed for every deletion path that depends on active work.
+	 */
+	private suspend fun activeDownloadTasks(): List<DownloadTask>? {
+		val works = runCatchingCancellable { workScheduler.observeWorks().first() }.getOrNull() ?: return null
+		val tasks = ArrayList<DownloadTask>()
+		for (work in works) {
+			if (work.state.isFinished) continue
+			val task = workScheduler.getTask(work.id) ?: return null
+			tasks += task
+		}
+		return tasks
+	}
+
 	internal companion object {
 		fun sameSource(a: String, b: String): Boolean = a == b ||
 			VerifiedSourceAliases.canonicalize(StoredSourceIdentity.direct(a)).canonicalId == VerifiedSourceAliases.canonicalize(StoredSourceIdentity.direct(b)).canonicalId
@@ -354,3 +454,177 @@ internal object DownloadMaintenanceAbsence {
 		return matching.isNotEmpty() && matching.all { it.isDirectory && it.canRead() }
 	}
 }
+
+
+/**
+ * Stale staging-file sweep, resume-cache ageing, and unaccounted-bytes accounting for
+ * download maintenance. Only staging files older than [STALE_STAGING_MS] are removed,
+ * and staging belonging to active/paused downloads is skipped outright.
+ */
+internal object DownloadStagingSweep {
+
+	const val STALE_STAGING_MS = 24L * 60L * 60L * 1_000L
+	const val RESUME_CACHE_TTL_MS = 7L * 24L * 60L * 60L * 1_000L
+	private const val RESUME_CACHE_DIR = "download-resume"
+	private val duplicateChapterName = Regex(""".+ \(\d+\)\.(cbz|zip|epub)$""", RegexOption.IGNORE_CASE)
+
+	data class SweepResult(
+		val sweptFiles: Int,
+		/** Stale staging bytes left in a downloads tree; counted as unaccounted. */
+		val remainingStaleStagingBytes: Long,
+		val remainingStaleStagingPaths: Set<String>,
+	)
+
+	/**
+	 * Collect staging from every location the download writers create it: inside a
+	 * title folder, beside a single-file container in its source folder, in hidden
+	 * title folders, in the novel tree, and in the legacy layouts under a
+	 * destination root. Configured local-library folders outside the destination
+	 * roots are never swept. [deleteStale] is false when active work is unknown.
+	 */
+	fun sweep(
+		containers: List<File>,
+		destinationRoots: List<File>,
+		downloadAreas: List<File>,
+		protectedContainerPaths: Set<String>,
+		protectedSourcePaths: Set<String>,
+		nowMs: Long,
+		deleteStale: Boolean = true,
+	): SweepResult {
+		val staging = LinkedHashMap<String, File>()
+		fun collect(file: File) {
+			if (!file.isFile || !isStagingFile(file.name)) return
+			if (destinationRoots.none { file.inside(it) }) return
+			staging[file.canonicalPath] = file.canonicalFile
+		}
+		fun collectTree(root: File, maxDepth: Int) {
+			if (!root.isDirectory) return
+			root.walkTopDown().maxDepth(maxDepth).forEach(::collect)
+		}
+		for (root in destinationRoots) {
+			collectTree(File(root, LocalMangaOutput.DOWNLOADS_DIR_NAME), maxDepth = 4)
+			root.listFiles()?.forEach { child ->
+				when {
+					child.isFile -> collect(child)
+					child.isDirectory && child.name == LocalMangaOutput.NOVEL_DIR_NAME -> collectTree(child, maxDepth = 3)
+					child.isDirectory && child.name != LocalMangaOutput.DOWNLOADS_DIR_NAME &&
+						!child.name.equals("local", ignoreCase = true) &&
+						!child.name.equals("lokal", ignoreCase = true) -> collectTree(child, maxDepth = 2)
+				}
+			}
+		}
+		for (container in containers) {
+			if (destinationRoots.none { container.inside(it) }) continue
+			val directory = if (container.isDirectory) container else container.parentFile
+			directory?.listFiles()?.forEach(::collect)
+		}
+		var swept = 0
+		var remainingBytes = 0L
+		val remainingPaths = HashSet<String>()
+		for (file in staging.values) {
+			val stale = nowMs - file.lastModified() > STALE_STAGING_MS
+			if (deleteStale && stale && !isProtected(file, protectedContainerPaths, protectedSourcePaths) && file.delete()) {
+				swept++
+			} else if (stale && downloadAreas.any { file.inside(it) }) {
+				// Stale staging is unaccounted wherever it remains in a downloads
+				// tree, including an active container the sweep must not touch.
+				// Fresh staging may still be written and is not counted.
+				remainingBytes += file.length()
+				remainingPaths += file.canonicalPath
+			}
+		}
+		return SweepResult(swept, remainingBytes, remainingPaths)
+	}
+
+	private fun isProtected(file: File, protectedContainerPaths: Set<String>, protectedSourcePaths: Set<String>): Boolean {
+		val parent = file.parentFile ?: return false
+		val parentPath = parent.canonicalPath
+		if (parentPath in protectedContainerPaths) return true
+		val containerName = file.name.removeSuffix(".tmp").removeSuffix(".bak")
+		if (File(parent, containerName).canonicalPath in protectedContainerPaths) return true
+		return file.name.startsWith(".miyorare-exhentai-") && parentPath in protectedSourcePaths
+	}
+
+	fun isStagingFile(name: String): Boolean {
+		val lower = name.lowercase()
+		return lower.endsWith(".cbz.tmp") || lower.endsWith(".epub.tmp") || lower.endsWith(".bak.tmp")
+	}
+
+	/**
+	 * Age out the resume cache only when active downloads are known. A null
+	 * [activeMangaIds] means the active-work read failed, so nothing is pruned.
+	 */
+	fun pruneResumeCacheIfActiveKnown(cacheDir: File, activeMangaIds: Set<Long>?, nowMs: Long): Boolean {
+		if (activeMangaIds == null) return false
+		pruneResumeCache(cacheDir, activeMangaIds, nowMs)
+		return true
+	}
+
+	/** Age out resume-cache files; directories of active downloads are left alone. */
+	fun pruneResumeCache(cacheDir: File, activeMangaIds: Set<Long>, nowMs: Long) {
+		val root = File(cacheDir, RESUME_CACHE_DIR)
+		if (!root.isDirectory) return
+		val cutoff = nowMs - RESUME_CACHE_TTL_MS
+		root.listFiles()?.forEach { mangaDir ->
+			if (mangaDir.name.toLongOrNull() in activeMangaIds) return@forEach
+			mangaDir.walkBottomUp().forEach { file ->
+				when {
+					file.isFile && file.lastModified() < cutoff -> file.delete()
+					file.isDirectory && file != root && file.list()?.isEmpty() == true -> file.delete()
+				}
+			}
+		}
+	}
+
+	/**
+	 * Bytes no recorded download accounts for inside a destination downloads
+	 * tree: whole containers that could not be verified, plus duplicate-
+	 * suffixed chapter files inside verified containers. Stale staging is
+	 * accounted separately by [sweep] and excluded here, so no byte is counted
+	 * twice. Containers outside the downloads trees (local/imported content)
+	 * are not counted. Report only.
+	 */
+	fun unaccountedBytesOf(
+		container: File,
+		status: DownloadMaintenanceStatus,
+		downloadAreas: List<File>,
+		countedStagingPaths: Set<String>,
+	): Long {
+		if (downloadAreas.none { container.strictlyInside(it) }) return 0L
+		return when (status) {
+			DownloadMaintenanceStatus.UNRESOLVED,
+			DownloadMaintenanceStatus.AMBIGUOUS,
+			DownloadMaintenanceStatus.FAILED -> containerSize(container, countedStagingPaths)
+			DownloadMaintenanceStatus.HEALTHY,
+			DownloadMaintenanceStatus.REPAIRED,
+			DownloadMaintenanceStatus.NO_CHANGE_REQUIRED -> duplicateChapterBytes(container)
+			DownloadMaintenanceStatus.UNAVAILABLE_STORAGE -> 0L
+		}
+	}
+
+	private fun duplicateChapterBytes(container: File): Long {
+		if (!container.isDirectory) return 0L
+		return container.listFiles()?.sumOf { child ->
+			if (child.isFile && duplicateChapterName.matches(child.name)) child.length() else 0L
+		} ?: 0L
+	}
+
+	private fun containerSize(container: File, excludedPaths: Set<String>): Long {
+		if (container.canonicalPath in excludedPaths) return 0L
+		if (container.isFile) return container.length()
+		if (!container.isDirectory) return 0L
+		return container.walkTopDown().sumOf { file ->
+			if (file.isFile && file.canonicalPath !in excludedPaths) file.length() else 0L
+		}
+	}
+
+	private fun File.strictlyInside(root: File): Boolean =
+		canonicalPath.startsWith(root.canonicalPath.trimEnd(File.separatorChar) + File.separator)
+}
+
+/** A download container location carried by a backup, resolved against current roots. */
+data class DownloadPathHint(
+	val mangaId: Long,
+	val space: FavouriteSpace,
+	val file: File,
+)

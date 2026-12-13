@@ -149,6 +149,16 @@ class AppRouter private constructor(
     fun openSourceFilters(source: MangaSource) =
         openSourceCatalog(source, null, null, showFilters = true)
 
+    /** Only Global Search's Show all route supplies an explicit catalog visibility state. */
+    fun openRemoteSearchResults(
+        source: MangaSource,
+        query: String,
+        filter: MangaListFilter?,
+        sortOrder: SortOrder?,
+        hideLibrary: Boolean,
+    ) = openSourceCatalog(source, filter ?: MangaListFilter(query = query),
+        if (filter == null) null else sortOrder, hideLibrary = hideLibrary)
+
     private fun openSourceCatalog(
         source: MangaSource,
         filter: MangaListFilter?,
@@ -157,6 +167,7 @@ class AppRouter private constructor(
         transientSort: Boolean = false,
         showFilters: Boolean = false,
         diagnosticTest: Boolean = false,
+        hideLibrary: Boolean? = null,
     ) {
         val context = contextOrNull() ?: return
         // The extension is not installed, so the list could only ever show an
@@ -177,6 +188,9 @@ class AppRouter private constructor(
             return
         }
         val intent = listIntent(context, source, filter, sortOrder, resolveFavouriteSpace(), diagnosticTest)
+        if (hideLibrary != null && source.unwrap() != org.koitharu.kotatsu.core.model.LocalMangaSource) {
+            intent.putExtra(KEY_CATALOG_HIDE_LIBRARY, hideLibrary)
+        }
         if (overview && source.unwrap() != org.koitharu.kotatsu.core.model.LocalMangaSource) {
             intent.setClass(context, SourceOverviewActivity::class.java)
         }
@@ -187,13 +201,21 @@ class AppRouter private constructor(
 
     fun openList(tag: MangaTag) = openList(tag.source, MangaListFilter(tags = setOf(tag)), null)
 
-    fun openSearch(query: String, kind: SearchKind = SearchKind.SIMPLE, novelScope: Boolean? = null) {
+    fun openSearch(
+        query: String,
+        kind: SearchKind = SearchKind.SIMPLE,
+        novelScope: Boolean? = null,
+    ) {
         startActivity(
             Intent(contextOrNull() ?: return, SearchActivity::class.java)
                 .putExtra(KEY_QUERY, query)
                 .putExtra(KEY_KIND, kind)
                 .apply { novelScope?.let { putExtra(KEY_CATALOG_NOVEL_SCOPE, it) } },
         )
+    }
+
+    internal fun openLocalSearchResults(query: String, kind: SearchKind, novelScope: Boolean, filter: MangaListFilter, order: SortOrder?) {
+        startActivity(localSearchResultsIntent(contextOrNull() ?: return, query, kind, novelScope, filter, order))
     }
 
     fun openSearch(source: MangaSource, query: String) = openList(source, MangaListFilter(query = query), null)
@@ -547,8 +569,7 @@ class AppRouter private constructor(
             actions = listOf(
                 DialogAction(context.getString(R.string.search_on_s, tag.source.getTitle(context))) { openList(tag) },
                 DialogAction(context.getString(R.string.search_everywhere)) {
-                    settings.isGlobalSearchNovelScope = tag.source.isNovelSource
-                    openSearch(tag.title, SearchKind.TAG)
+                    openSearch(tag.title, SearchKind.TAG, novelScope = tag.source.isNovelSource)
                 },
             ),
             dismissLabel = context.getString(R.string.close),
@@ -566,8 +587,7 @@ class AppRouter private constructor(
                     openList(source, MangaListFilter(author = author), null)
                 },
                 DialogAction(context.getString(R.string.search_everywhere)) {
-                    settings.isGlobalSearchNovelScope = source.isNovelSource
-                    openSearch(author, SearchKind.AUTHOR)
+                    openSearch(author, SearchKind.AUTHOR, novelScope = source.isNovelSource)
                 },
             ),
             dismissLabel = context.getString(R.string.close),
@@ -846,6 +866,19 @@ class AppRouter private constructor(
         const val KEY_CATALOG_NOVEL_SCOPE = "catalog_novel_scope"
 
 
+        internal const val KEY_NORMAL_LOCAL_SEARCH = "normal_local_search"
+
+        internal fun localSearchResultsIntent(context: Context, query: String, kind: SearchKind, novelScope: Boolean,
+            filter: MangaListFilter, order: SortOrder?): Intent = Intent(context, SearchActivity::class.java)
+            .putExtra(KEY_NORMAL_LOCAL_SEARCH, true)
+            .putExtra(KEY_QUERY, query)
+            .putExtra(KEY_KIND, kind)
+            .putExtra(KEY_CATALOG_NOVEL_SCOPE, novelScope)
+            .putExtra(KEY_FILTER, ParcelableMangaListFilter(filter))
+            .putExtra(EXTRA_FAVOURITE_SPACE, FavouriteSpace.NORMAL.dbValue)
+            .apply { order?.let { putExtra(KEY_SORT_ORDER, it) } }
+
+
         fun from(view: View): AppRouter? = runCatching {
             AppRouter(view.findFragment())
         }.getOrElse {
@@ -1058,6 +1091,7 @@ class AppRouter private constructor(
         const val KEY_SOURCE_CATALOG_AUTO_MIGRATE = "source_catalog_auto_migrate"
         const val KEY_SOURCE = "source"
         const val KEY_DIAGNOSTIC_TEST = "diagnostic_test"
+        const val KEY_CATALOG_HIDE_LIBRARY = "catalog_hide_library"
         const val KEY_SCROLL_TO_LANGUAGE = "scroll_to_language"
         const val KEY_AUTO_DOWNLOAD = "auto_download"
         const val KEY_TAB = "tab"

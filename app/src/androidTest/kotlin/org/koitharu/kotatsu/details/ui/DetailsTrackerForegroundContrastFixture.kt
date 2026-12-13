@@ -102,7 +102,7 @@ internal object DetailsTrackerForegroundContrastFixture {
                             trackerPeople = DetailsPeopleUiState(providers = listOf(provider)),
                             trackerRecommendations = DetailsPeopleUiState(providers = listOf(provider)),
                             mangaUpdatesProgressFailed = false,
-                            genreRecommendations = emptyList(), expandedRelated = DetailsRelatedUiState(),
+                            genreRecommendations = GenreRecommendationsUiState(), expandedRelated = DetailsRelatedUiState(),
                             relatedDiscoveryEnabled = false, localSize = 0L, indexedLocalBook = null,
                             sourceTitle = "Contrast source", imageLoader = loader,
                             coverUrl = null, backdropUrl = null, isBackdropEnabled = false,
@@ -146,7 +146,7 @@ internal object DetailsTrackerForegroundContrastFixture {
             }
         }
 
-    private fun noopActions() = DetailsExpressiveActions(
+    internal fun noopActions() = DetailsExpressiveActions(
         onTagClick = {}, onCoverClick = {}, onScrobblingMore = {}, onScrobblingCardClick = {},
         onFavoriteClick = {}, onFavoriteLongClick = {}, onTitleClick = {}, onAuthorClick = {},
         onRelatedMore = {}, onRelatedClick = {}, onRelatedMangaClick = {}, onRelatedKeywordMore = { _, _ -> },

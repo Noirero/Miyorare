@@ -38,6 +38,10 @@ abstract class FavouritesDao : MangaQueryBuilder.ConditionCallback {
 	@Query("SELECT * FROM favourites WHERE deleted_at = 0 GROUP BY manga_id ORDER BY created_at DESC")
 	abstract suspend fun findAll(): List<FavouriteManga>
 
+	/** Canonical active Normal membership, without loading category or manga metadata. */
+	@Query("SELECT DISTINCT manga_id FROM favourites WHERE deleted_at = 0")
+	abstract fun observeNormalLibraryIds(): Flow<List<Long>>
+
 	@Query(
 		"SELECT favourites.manga_id AS manga_id, favourites.category_id AS category_id, manga.source AS source " +
 			"FROM favourites INNER JOIN manga ON manga.manga_id = favourites.manga_id " +
@@ -273,6 +277,18 @@ abstract class FavouritesDao : MangaQueryBuilder.ConditionCallback {
 	@Query("SELECT DISTINCT category_id FROM favourites WHERE manga_id = :mangaId AND deleted_at = 0 ORDER BY favourites.created_at ASC")
 	abstract suspend fun findCategoriesIds(mangaId: Long): List<Long>
 
+	@Query("UPDATE favourites SET deleted_at = :removedAt WHERE manga_id = :mangaId AND deleted_at = 0")
+	abstract suspend fun markActiveRemoved(mangaId: Long, removedAt: Long)
+
+	@Query(
+		// Normal sync compares max(created_at, deleted_at); the restored row must win over its own tombstone.
+		"UPDATE favourites SET deleted_at = 0, created_at = MAX(created_at, :restoredAt, :removedAt + 1) " +
+			"WHERE manga_id = :mangaId AND deleted_at = :removedAt " +
+			"AND category_id IN (:categoryIds) AND category_id IN " +
+			"(SELECT category_id FROM favourite_categories WHERE deleted_at = 0 AND space = 0)",
+	)
+	abstract suspend fun undoRemoval(mangaId: Long, categoryIds: List<Long>, removedAt: Long, restoredAt: Long)
+
 	@Query("SELECT COUNT(category_id) FROM favourites WHERE manga_id = :mangaId AND deleted_at = 0")
 	abstract suspend fun findCategoriesCount(mangaId: Long): Int
 
@@ -317,18 +333,18 @@ abstract class FavouritesDao : MangaQueryBuilder.ConditionCallback {
 
 	suspend fun delete(mangaId: Long) = setDeletedAt(
 		mangaId = mangaId,
-		deletedAt = System.currentTimeMillis(),
+		deletedAt = FavouriteMembershipTime.next(),
 	)
 
 	suspend fun delete(mangaId: Long, categoryId: Long) = setDeletedAt(
 		categoryId = categoryId,
 		mangaId = mangaId,
-		deletedAt = System.currentTimeMillis(),
+		deletedAt = FavouriteMembershipTime.next(),
 	)
 
 	suspend fun deleteAll(categoryId: Long) = setDeletedAtAll(
 		categoryId = categoryId,
-		deletedAt = System.currentTimeMillis(),
+		deletedAt = FavouriteMembershipTime.next(),
 	)
 
 	suspend fun delete(mangaIds: Collection<Long>, categoryIds: Collection<Long>) {
@@ -336,7 +352,7 @@ abstract class FavouritesDao : MangaQueryBuilder.ConditionCallback {
 		setDeletedAt(
 			mangaIds = mangaIds,
 			categoryIds = categoryIds,
-			deletedAt = System.currentTimeMillis(),
+			deletedAt = FavouriteMembershipTime.next(),
 		)
 	}
 

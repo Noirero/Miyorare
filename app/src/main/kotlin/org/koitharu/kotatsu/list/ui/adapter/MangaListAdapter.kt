@@ -1,6 +1,7 @@
 package org.koitharu.kotatsu.list.ui.adapter
 
 import org.koitharu.kotatsu.core.ui.BaseListAdapter
+import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.core.ui.list.OnListItemClickListener
 import org.koitharu.kotatsu.list.ui.model.ListModel
 import org.koitharu.kotatsu.list.ui.model.MangaListModel
@@ -24,6 +25,7 @@ open class MangaListAdapter(
 	normalFavouritesCardBorder: Boolean = false,
 	headerRowClickable: Boolean = false,
 	debugHistoryOverlayBypass: (() -> Boolean)? = null,
+	favouritesSpace: FavouriteSpace? = null,
 ) : BaseListAdapter<ListModel>() {
 
 	init {
@@ -40,7 +42,7 @@ open class MangaListAdapter(
 			else mangaListDetailedItemAD(listener, titleClickListener, coverContext))
 		addDelegate(
 			ListItemType.MANGA_GRID,
-			mangaGridItemAD(sizeResolver, listener, titleClickListener, gridVisualScaleProvider, coverContext, localCinematic, normalFavouritesCardBorder, debugHistoryOverlayBypass),
+			mangaGridItemAD(sizeResolver, listener, titleClickListener, gridVisualScaleProvider, coverContext, localCinematic, normalFavouritesCardBorder, debugHistoryOverlayBypass, favouritesSpace),
 		)
 		addDelegate(ListItemType.FOOTER_LOADING, loadingFooterAD())
 		addDelegate(ListItemType.STATE_LOADING, loadingStateAD())

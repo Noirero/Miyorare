@@ -18,7 +18,8 @@ class ExploreUiRestoreRegressionTest {
 
 		assertTrue(viewModel.contains("getSuggestionFlow().map{recommendation->"))
 		assertTrue(viewModel.contains("ListHeader(R.string.suggestions,R.string.more,R.id.nav_suggestions)"))
-		assertTrue(viewModel.contains("RecommendationsItem(recommendation.toRecommendationList())"))
+		assertTrue(viewModel.contains("recommendation.manga.isNotEmpty()||recommendation.hiddenCount>0"))
+		assertTrue(viewModel.contains("add(recommendation)"))
 
 		assertTrue(adapter.contains("valpinned=filteredSources.filter{it.source.isPinned}"))
 		assertTrue(adapter.contains("valsources=filteredSources.filterNot{it.source.isPinned}"))

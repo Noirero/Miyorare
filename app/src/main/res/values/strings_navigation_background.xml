@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="navigation_bar_background">Navigation bar background</string>
+    <string name="navigation_bar_background_transparent">Transparent</string>
+    <string name="navigation_bar_background_solid">Solid</string>
+    <string name="navigation_bar_background_preview">Background preview</string>
+</resources>

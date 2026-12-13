@@ -1,7 +1,5 @@
 package org.koitharu.kotatsu.image.ui
 
-import android.Manifest
-import android.os.Build
 import android.view.Menu
 import android.view.MenuInflater
 import android.view.MenuItem
@@ -19,14 +17,6 @@ class ImageMenuProvider(
 	private val snackbarHost: View,
 	private val viewModel: ImageViewModel,
 ) : MenuProvider {
-
-	private val permissionLauncher = activity.registerForActivityResult(
-		ActivityResultContracts.RequestPermission(),
-	) { isGranted ->
-		if (isGranted) {
-			saveImage()
-		}
-	}
 
 	private val saveLauncher = activity.registerForActivityResult(
 		ActivityResultContracts.CreateDocument("image/png"),
@@ -51,14 +41,6 @@ class ImageMenuProvider(
 
 	/** Trigger the save flow directly (e.g. from a button rather than a menu item). */
 	fun requestSave() {
-		if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-			permissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
-		} else {
-			saveImage()
-		}
-	}
-
-	private fun saveImage() {
 		val name = activity.intent.data?.let {
 			if (it.isZipUri()) {
 				it.fragment

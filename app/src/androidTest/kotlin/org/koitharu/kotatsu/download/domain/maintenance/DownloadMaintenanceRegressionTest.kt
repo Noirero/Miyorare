@@ -48,6 +48,7 @@ import org.koitharu.kotatsu.download.ui.list.observeDownloadChapterInvalidations
 import org.koitharu.kotatsu.download.ui.list.DownloadItemModel
 import org.koitharu.kotatsu.download.ui.list.DownloadRemovalFeedback
 import org.koitharu.kotatsu.download.ui.list.DownloadsViewModel
+import org.koitharu.kotatsu.download.ui.worker.DownloadPerformanceSettings
 import org.koitharu.kotatsu.download.ui.worker.DownloadTask
 import org.koitharu.kotatsu.download.ui.worker.DownloadWorker
 import org.koitharu.kotatsu.download.ui.worker.EXHENTAI_COMMITTED_PATH
@@ -91,6 +92,7 @@ class DownloadMaintenanceRegressionTest {
 	@Inject lateinit var schedulerProvider: Provider<DownloadWorker.Scheduler>
 	@Inject lateinit var mangaRepositories: MangaRepository.Factory
 	@Inject lateinit var sizeResolver: DownloadSizeResolver
+	@Inject lateinit var performanceSettings: DownloadPerformanceSettings
 	@Inject lateinit var maintenance: DownloadMaintenanceUseCase
 	@Inject lateinit var exhentaiPresenceDiscovery: ExhentaiPresenceDiscovery
 	@Inject lateinit var destinationStore: DownloadDestinationStore
@@ -166,7 +168,7 @@ class DownloadMaintenanceRegressionTest {
 		val wm = WorkManager.getInstance(context)
 		val owner = db.getFavouriteDownloadIndexDao()
 		val vm = DownloadsViewModel(SavedStateHandle(), scheduler, data, mangaRepositories,
-			events, local, deleteLocal, favourites, sizeResolver)
+			events, local, deleteLocal, favourites, sizeResolver, performanceSettings)
 		val fixtures = (812401L..812403L).associate { gid ->
 			val manga = galleryFixture(gid)
 			val destination = folder("removal-$gid")
@@ -268,7 +270,7 @@ class DownloadMaintenanceRegressionTest {
 		val ids = setOf(normal.id, privateCopy.id, active.id) + duplicateIds
 		val owner = db.getFavouriteDownloadIndexDao()
 		val vm = DownloadsViewModel(SavedStateHandle(), scheduler, data, mangaRepositories,
-			events, local, deleteLocal, favourites, sizeResolver)
+			events, local, deleteLocal, favourites, sizeResolver, performanceSettings)
 		try {
 			val selected = writeGalleryFixture(manga, false, byteArrayOf(11, 12),
 				receipt = ExhentaiChapterOwnership.Receipt(FavouriteSpace.NORMAL, normal.id))
@@ -394,7 +396,7 @@ class DownloadMaintenanceRegressionTest {
 		val dao = db.getFavouriteDownloadIndexDao()
 		val normal = FavouriteSpace.NORMAL
 		val privateSpace = FavouriteSpace.PRIVATE
-		val sizeResolver = DownloadSizeResolver(db, local)
+		val sizeResolver = DownloadSizeResolver(db, local, destinationStore)
 		val request = UUID.randomUUID()
 		val normalTask = sizeTask(manga, normal)
 		val privateTask = sizeTask(manga, privateSpace)
@@ -425,7 +427,7 @@ class DownloadMaintenanceRegressionTest {
 		db.getFavouriteDownloadIndexDao().upsert(
 			FavouriteDownloadIndexEntity(manga.id, space.dbValue, fileB.canonicalPath),
 		)
-		val sizeResolver = DownloadSizeResolver(db, local)
+		val sizeResolver = DownloadSizeResolver(db, local, destinationStore)
 		val task = sizeTask(manga, space, separateCopy = true)
 		assertEquals(fileA.canonicalFile, sizeResolver.findSizeArtifact(requestA, manga, task, fileA.path, space))
 		assertEquals(fileB.canonicalFile, sizeResolver.findSizeArtifact(requestB, manga, task, fileB.path, space))
@@ -602,6 +604,46 @@ class DownloadMaintenanceRegressionTest {
 		assertFalse(maintenance.state.value.running)
 		assertEquals(1, db.getFavouriteDownloadIndexDao().findEntries(listOf(remote.id)).size)
 		assertEquals(1, maintenance.state.value.result!!.items.count { it.path == folder.path })
+	}
+
+	@Test fun backupHintDoesNotOverrideStoredIdentityOfAnotherManga() = runBlocking {
+		val hinted = remote()
+		val actualChapter = hinted.chapters!!.single().copy(id = 102, url = "https://example.invalid/chapter/other")
+		val actual = hinted.copy(id = 950_011L, title = "Other", chapters = listOf(actualChapter))
+		ids += actual.id
+		data.storeManga(hinted, replaceExisting = true, detailsFetched = true)
+		data.storeManga(actual, replaceExisting = true, detailsFetched = true)
+		val folder = folder("downloads/Source (EN)/Other")
+		chapterFile(folder, "Chapter 1.cbz")
+		val stored = MangaIndex(null).apply {
+			setMangaInfo(actual)
+			addChapter(IndexedValue(0, actualChapter), "Chapter 1.cbz")
+		}
+		File(folder, "index.json").writeText(stored.toString())
+
+		maintenance.run(listOf(DownloadPathHint(hinted.id, FavouriteSpace.NORMAL, folder)))
+
+		assertNull(db.getFavouriteDownloadIndexDao().findEntry(FavouriteSpace.NORMAL.dbValue, hinted.id))
+		assertEquals(
+			folder.canonicalPath,
+			db.getFavouriteDownloadIndexDao().findEntry(FavouriteSpace.NORMAL.dbValue, actual.id)?.path,
+		)
+	}
+
+	@Test fun restoreHintWaitsForRunningMaintenanceInsteadOfBeingDropped() = runBlocking {
+		val remote = remote()
+		data.storeManga(remote, replaceExisting = true, detailsFetched = true)
+		val folder = folder("downloads/RestoredElsewhere")
+		chapterFile(folder, "Chapter 1.cbz")
+		val first = async(start = CoroutineStart.UNDISPATCHED) { maintenance.run() }
+		val second = async(start = CoroutineStart.UNDISPATCHED) {
+			maintenance.run(listOf(DownloadPathHint(remote.id, FavouriteSpace.NORMAL, folder)))
+		}
+		first.await(); second.await()
+		assertEquals(
+			folder.canonicalPath,
+			db.getFavouriteDownloadIndexDao().findEntry(FavouriteSpace.NORMAL.dbValue, remote.id)?.path,
+		)
 	}
 
 	@Test fun novelPerChapterEpubKeepsEmbeddedIdentityWithoutDirectorySidecar() = runBlocking {

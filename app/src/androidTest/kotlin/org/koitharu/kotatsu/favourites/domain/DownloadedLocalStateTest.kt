@@ -39,6 +39,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.SampleData
+import org.koitharu.kotatsu.backup.local.domain.CustomCoverCodec
 import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.core.model.MissingMangaSource
 import org.koitharu.kotatsu.core.nav.AppRouter
@@ -48,12 +49,18 @@ import org.koitharu.kotatsu.core.prefs.DownloadFormat
 import org.koitharu.kotatsu.core.prefs.ListMode
 import org.koitharu.kotatsu.core.ui.widgets.IconsView
 import org.koitharu.kotatsu.core.util.ext.MimeType
+import org.koitharu.kotatsu.details.data.ChapterProgressRepository
 import org.koitharu.kotatsu.details.data.DetailsNavigationCache
+import org.koitharu.kotatsu.details.domain.DetailsLoadUseCase
 import org.koitharu.kotatsu.download.domain.DownloadDestinationStore
+import org.koitharu.kotatsu.download.domain.maintenance.DownloadMaintenanceUseCase
 import org.koitharu.kotatsu.favourites.data.FavouriteDownloadIndexEntity
 import org.koitharu.kotatsu.favourites.data.FavouriteEntity
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.favourites.groups.domain.LibraryGroupsRepository
+import org.koitharu.kotatsu.favourites.groups.tracking.LibraryGroupTrackingRepository
+import org.koitharu.kotatsu.favourites.groups.ui.LibraryGroupDetailsViewModel
+import org.koitharu.kotatsu.favourites.ui.FavouritesActivity
 import org.koitharu.kotatsu.favourites.ui.container.FavouritesContainerFragment
 import org.koitharu.kotatsu.favourites.ui.list.FavouritesListViewModel
 import org.koitharu.kotatsu.history.domain.MarkAsReadUseCase
@@ -88,6 +95,7 @@ class DownloadedLocalStateTest {
 	@Inject lateinit var deleteLocal: DeleteLocalMangaUseCase
 	@Inject lateinit var ownership: FavouriteDownloadOwnershipIndex
 	@Inject lateinit var destinations: DownloadDestinationStore
+	@Inject lateinit var downloadMaintenance: DownloadMaintenanceUseCase
 	@Inject lateinit var classifier: DownloadedContentClassifier
 	@Inject lateinit var reconciler: LegacyFavouriteDownloadReconciler
 	@Inject lateinit var repository: FavouritesRepository
@@ -103,6 +111,10 @@ class DownloadedLocalStateTest {
 	@Inject lateinit var detailsCache: DetailsNavigationCache
 	@Inject lateinit var downloadedSort: DownloadedFavouritesSortPreferences
 	@Inject lateinit var groups: LibraryGroupsRepository
+	@Inject lateinit var detailsLoad: DetailsLoadUseCase
+	@Inject lateinit var covers: CustomCoverCodec
+	@Inject lateinit var tracking: LibraryGroupTrackingRepository
+	@Inject lateinit var progress: ChapterProgressRepository
 	@Inject lateinit var setSelection: FavouriteSetSelectionStore
 	@Inject lateinit var duplicates: LibraryDuplicateScanUseCase
 	@Inject @LocalStorageChanges lateinit var events: MutableSharedFlow<LocalManga?>
@@ -500,6 +512,37 @@ class DownloadedLocalStateTest {
 		assertEquals(listOf(privateTitle.id), repository.getDownloadedEntries(FavouriteSpace.PRIVATE).map { it.mangaId })
 	}
 
+	@Test fun groupDetailsKeepsHiddenPlacementSelectedFromTheList() = runBlocking {
+		val a = repository.createCategory("A", ListSortOrder.NEWEST, false, false, true)
+		val b = repository.createCategory("B", ListSortOrder.NEWEST, false, false, false)
+		val members = listOf(remote(810_031L), remote(810_032L))
+		repository.updateCategoryMemberships(members, mapOf(a.id to true))
+		for (member in members) data.storeManga(member, replaceExisting = true)
+		val list = favouritesViewModel()
+		val groupId = list.createLibraryGroup("Pair", members.map { it.id })
+		val both = setOf(a.id, b.id)
+		val choices = list.getLibraryGroupPlacementCategories().map { it.id }
+		list.setLibraryGroupCategories(groupId, choices.filter { it in both })
+		assertEquals(both, groups.getGroup(groupId)?.categoryIds)
+
+		lateinit var details: LibraryGroupDetailsViewModel
+		instrumentation.runOnMainSync {
+			details = LibraryGroupDetailsViewModel(
+				SavedStateHandle(mapOf(FavouritesActivity.EXTRA_LIBRARY_GROUP_ID to groupId)),
+				groups, repository, data, detailsLoad, covers, db, tracking, progress,
+			)
+			viewModels.put("group", details)
+		}
+		val loaded = withTimeout(10_000) { details.state.first { !it.isLoading } }
+		val checked = checkNotNull(loaded.group) { loaded.error.orEmpty() }.categoryIds
+		// Confirm the initial checkboxes without editing them.
+		details.setCategoryPlacement(details.getPlacementCategories().map { it.id }.filter { it in checked })
+		assertEquals(both, groups.getGroup(groupId)?.categoryIds)
+		details.setCategoryPlacement(emptyList())
+		assertEquals(emptySet<Long>(), groups.getGroup(groupId)?.categoryIds)
+		for (member in members) assertEquals(setOf(a.id), repository.getCategoriesIds(member.id))
+	}
+
 	@Test fun selectAllInSimilarTitleScanMatchesTheCurrentSearch() = runBlocking {
 		val first = remote(810_021L).copy(title = "Same Story", description = "Translated edition")
 		val second = remote(810_022L).copy(
@@ -570,7 +613,7 @@ class DownloadedLocalStateTest {
 			vm = FavouritesListViewModel(
 				SavedStateHandle(mapOf(AppRouter.KEY_ID to categoryId)), repository, mapper, markAsRead, filters,
 				settings, data, events, search, contentType, display, index, classifier, unread, sources,
-				detailsCache, downloadedSort, groups, duplicates, setSelection,
+				detailsCache, downloadedSort, groups, duplicates, setSelection, downloadMaintenance,
 			)
 			viewModels.put("favourites", vm)
 			// Mirror the visible Fragment: list production is suspended until its UI is active.

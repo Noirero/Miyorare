@@ -22,6 +22,7 @@ import com.hannesdorfmann.adapterdelegates4.AdapterDelegatesManager
 import com.hannesdorfmann.adapterdelegates4.ListDelegationAdapter
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.databinding.DialogCheckboxBinding
+import org.koitharu.kotatsu.databinding.DialogChoiceHeadingBinding
 import org.koitharu.kotatsu.databinding.ViewDialogAutocompleteBinding
 import com.google.android.material.R as materialR
 
@@ -44,6 +45,14 @@ fun <B : AlertDialog.Builder> B.setCheckbox(
     binding.checkbox.isChecked = isChecked
     binding.checkbox.setOnCheckedChangeListener(onCheckedChangeListener)
     setView(binding.root)
+}
+
+fun MaterialAlertDialogBuilder.setChoiceHeading(title: CharSequence, @StringRes instructions: Int) = apply {
+    val binding = DialogChoiceHeadingBinding.inflate(LayoutInflater.from(context))
+    binding.title.text = title
+    androidx.core.view.ViewCompat.setAccessibilityHeading(binding.title, true)
+    binding.instructions.setText(instructions)
+    setCustomTitle(binding.root)
 }
 
 fun <B : AlertDialog.Builder, T> B.setRecyclerViewList(

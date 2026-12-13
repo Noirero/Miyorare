@@ -24,6 +24,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.backup.local.data.LocalBackupRepository
+import org.koitharu.kotatsu.backup.local.domain.BackupRetention
 import org.koitharu.kotatsu.backup.local.domain.BackupUtils
 import org.koitharu.kotatsu.backup.local.domain.ExternalBackupStorage
 import org.koitharu.kotatsu.backup.local.ui.BaseBackupRestoreService
@@ -71,8 +72,8 @@ class PeriodicalBackupWorker @AssistedInject constructor(
 			return Result.failure()
 		}
 		tempFile.delete()
-		externalBackupStorage.trim(settings.periodicalBackupMaxCount)
-		postCompletionNotification(outputUri)
+		val retention = externalBackupStorage.trim(settings.periodicalBackupMaxCount, outputUri)
+		postCompletionNotification(outputUri, retention)
 		return Result.success()
 	}
 
@@ -104,11 +105,17 @@ class PeriodicalBackupWorker @AssistedInject constructor(
 			.build()
 	}
 
-	private fun postCompletionNotification(uri: Uri) {
+	private fun postCompletionNotification(uri: Uri, retention: BackupRetention) {
 		if (!applicationContext.checkNotificationPermission(BaseBackupRestoreService.CHANNEL_ID)) return
+		val message = when (retention) {
+			BackupRetention.COMPLETE -> uri.lastPathSegment
+			BackupRetention.INCOMPLETE -> applicationContext.getString(R.string.backup_cleanup_incomplete)
+			BackupRetention.UNVERIFIED -> applicationContext.getString(R.string.backup_cleanup_unverified)
+		}
 		val notification = NotificationCompat.Builder(applicationContext, BaseBackupRestoreService.CHANNEL_ID)
 			.setContentTitle(applicationContext.getString(R.string.backup_saved))
-			.setContentText(uri.lastPathSegment)
+			.setContentText(message)
+			.setStyle(NotificationCompat.BigTextStyle().bigText(message))
 			.setSmallIcon(R.drawable.general_notification)
 			.setPriority(NotificationCompat.PRIORITY_DEFAULT)
 			.setSilent(true)

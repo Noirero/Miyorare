@@ -24,6 +24,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -61,7 +62,9 @@ internal fun CoverCard(
 ) {
 	val ctx = LocalContext.current
 	val palette = LocalMiyorareVisualPalette.current
-	val shape = RoundedCornerShape(corner)
+	val material = LocalMangaDetailsMaterial.current
+	val fallbackShape = RoundedCornerShape(corner)
+	val shape = material?.shape(fallbackShape) ?: fallbackShape
 	val glowElevation = if (palette.isModern) {
 		when (palette.effectLevel) {
 			VisualEffectLevel.LIGHT -> 2.dp
@@ -101,7 +104,11 @@ internal fun CoverCard(
 	Surface(
 		shape = shape,
 		color = MaterialTheme.colorScheme.surfaceVariant,
-		border = if (palette.isModern) {
+		border = if (material != null) {
+			BorderStroke(1.5.dp, Brush.linearGradient(
+				listOf(material.edge, material.edge.copy(alpha = 0.38f), material.decoration),
+			))
+		} else if (palette.isModern) {
 			BorderStroke(
 				if (palette.effectLevel == VisualEffectLevel.FULL) 1.15.dp else 1.dp,
 				palette.primary.copy(alpha = coverBorderAlpha),
@@ -116,8 +123,9 @@ internal fun CoverCard(
 				elevation = glowElevation,
 				shape = shape,
 				clip = false,
-				ambientColor = palette.primary.copy(alpha = coverAmbientAlpha),
-				spotColor = androidx.compose.ui.graphics.lerp(palette.primary, palette.secondary, 0.32f).copy(alpha = coverSpotAlpha),
+				ambientColor = (material?.edge ?: palette.primary).copy(alpha = coverAmbientAlpha),
+				spotColor = (material?.decoration ?: androidx.compose.ui.graphics.lerp(palette.primary, palette.secondary, 0.32f))
+					.copy(alpha = coverSpotAlpha),
 			)
 		} else {
 			modifier

@@ -21,7 +21,9 @@ import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.favourites.data.*
 import org.koitharu.kotatsu.favourites.domain.*
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSecurityStore
+import org.koitharu.kotatsu.history.data.HistoryEntity
 import org.koitharu.kotatsu.list.domain.ListSortOrder
+import org.koitharu.kotatsu.stats.data.StatsEntity
 import org.koitharu.kotatsu.sync.data.SyncSettings
 import org.koitharu.kotatsu.sync.data.model.*
 import org.koitharu.kotatsu.sync.domain.GoogleDriveSyncRepository
@@ -69,6 +71,34 @@ class CategorySetsRuntimeTest {
 	}
 	private suspend fun members(vararg ids: Long, space: FavouriteSpace = normal) = repository.updateCategoryMemberships(listOf(manga), ids.associateWith { true }, space)
 	private suspend fun ids(set: FavouriteCategorySetEntity) = repository.observeCategoriesInSet(set.setId, FavouriteSpace.fromDb(set.space)).first().map { it.id }
+
+	@Test fun undoRestoresOnlyThisRemovalAndStatisticsUseActiveMemberships() = runBlocking {
+		val a = category("A", main())
+		val b = category("B", repository.createSet("Second", normal))
+		members(a, b)
+		val dao = database.getFavouritesDao()
+		repository.updateCategoryMemberships(listOf(manga), mapOf(b to false))
+		val oldB = dao.findAllForSync().single { it.categoryId == b }
+		val undo = repository.removeFromFavourites(setOf(manga.id))
+		assertTrue(repository.getCategoriesIds(manga.id).isEmpty())
+		undo.reverse()
+		assertEquals(setOf(a), repository.getCategoriesIds(manga.id))
+		assertEquals(oldB, dao.findAllForSync().single { it.categoryId == b })
+
+		database.getHistoryDao().insert(HistoryEntity(manga.id, 1, 1, 1, 0, 0f, 0f, 0, 1))
+		val stats = database.getStatsDao()
+		stats.upsert(StatsEntity(manga.id, 1000, 600000, 10, 1))
+		assertEquals(0L, stats.getSessions(0, setOf(b)).sumOf { it.duration })
+		assertEquals(600000L, stats.getSessions(0, setOf(a)).sumOf { it.duration })
+		assertEquals(600000L, stats.getSessions(0, setOf(a, b)).sumOf { it.duration })
+
+		val superseded = repository.removeFromFavourites(setOf(manga.id))
+		val removed = dao.findAllForSync().single { it.categoryId == a }
+		val newer = removed.copy(deletedAt = removed.deletedAt + 1000)
+		dao.insert(newer)
+		superseded.reverse()
+		assertEquals(newer, dao.findAllForSync().single { it.categoryId == a })
+	}
 
 	@Test fun managementCategoryCountsIncludeBothTypesAndHiddenCategoriesWithinOneSpace() = runBlocking {
 		val first = main()
@@ -192,7 +222,7 @@ class CategorySetsRuntimeTest {
 		assertNotNull(database.getFavouriteCategorySetsDao().getAssignment(a)) // durable identity tombstone
 	}
 
-	@Test fun lastActiveSetIsIndependentAndRepairsDeletedSelection() = runBlocking {
+	@Test fun lastActiveSetIsUnifiedPerSpaceAndRepairsDeletedSelection() = runBlocking {
 		val first = main()
 		val second = repository.createSet("Second", normal)
 		val secret = repository.createSet("Secret", privateSpace)
@@ -200,12 +230,19 @@ class CategorySetsRuntimeTest {
 		selection.select(first, normal, FavouriteContentType.NOVEL)
 		selection.select(secret, privateSpace, FavouriteContentType.MANGA)
 		fun type(type: FavouriteContentType) = flowOf(type)
-		assertEquals(second.setId, selection.observe(normal, type(FavouriteContentType.MANGA)).first().setId)
+		// One selection per space, shared by both content types: the last write wins.
+		assertEquals(first.setId, selection.observe(normal, type(FavouriteContentType.MANGA)).first().setId)
 		assertEquals(first.setId, selection.observe(normal, type(FavouriteContentType.NOVEL)).first().setId)
 		assertEquals(secret.setId, selection.observe(privateSpace, type(FavouriteContentType.MANGA)).first().setId)
+		val prefs = InstrumentationRegistry.getInstrumentation().targetContext.getSharedPreferences("favourite_set_navigation", 0)
+		assertEquals(first.syncKey, prefs.getString("0", null))
+		// Legacy migration: with no unified value, the per-type MANGA key wins and is copied over.
+		prefs.edit().remove("0").putString("0:MANGA", second.syncKey).commit()
+		assertEquals(second.setId, selection.observe(normal, type(FavouriteContentType.MANGA)).first().setId)
+		assertEquals(second.syncKey, prefs.getString("0", null))
 		repository.deleteSet(second.setId, normal, first.setId)
 		assertEquals(first.setId, selection.observe(normal, type(FavouriteContentType.MANGA)).first().setId)
-		assertEquals(first.syncKey, InstrumentationRegistry.getInstrumentation().targetContext.getSharedPreferences("favourite_set_navigation", 0).getString("0:MANGA", null))
+		assertEquals(first.syncKey, prefs.getString("0", null))
 	}
 
 	@Test fun crossSpaceAssignmentsAndMembershipsFailClosed() = runBlocking {

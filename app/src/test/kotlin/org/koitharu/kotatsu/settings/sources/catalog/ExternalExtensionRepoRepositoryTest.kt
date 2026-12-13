@@ -180,7 +180,65 @@ class ExternalExtensionRepoRepositoryTest {
 		apkPath = "/example.apk",
 	)
 
+	@Test
+	fun `padded legacy and novel arrays keep their own decoders`() = kotlinx.coroutines.runBlocking {
+		val prefix = " \t\r\n"
+		val legacy = """[{"name":"M","pkg":"example.m","apk":"m.apk","code":1,"version":"1"}]"""
+		val novel = """[{"id":"ln","name":"LN","url":"https://example.com/a.js"}]"""
+		for ((payload, expected) in listOf(legacy to "example.m", novel to "ln")) {
+			val client = clientReturning { if (it.endsWith("repo.json")) null else prefix + payload }
+			val result = ExternalExtensionRepoRepository(client).validateStore("https://example.com/index.min.json")
+			assertEquals(expected, result.catalog.single().packageName)
+		}
+	}
+
+	@Test
+	fun `padded store preserves signing key and reads gzipped child list`() = kotlinx.coroutines.runBlocking {
+		val child = java.io.ByteArrayOutputStream()
+		java.util.zip.GZIPOutputStream(child).use {
+			it.write("\r\n  ".encodeToByteArray())
+			it.write("""{"extensions":[{"packageName":"example.child"}]}""".encodeToByteArray())
+		}
+		val client = binaryClient { path ->
+			when (path) {
+				"/index.pb" -> ("\n\t" +
+					"""{"name":"S","signingKey":"abc123","extensionListUrl":"https://example.com/list"}""").encodeToByteArray()
+				"/list" -> child.toByteArray()
+				else -> null
+			}
+		}
+		val result = ExternalExtensionRepoRepository(client).validateStore("https://example.com/index.pb")
+		assertEquals("abc123", result.store.fingerprint)
+		assertEquals("example.child", result.catalog.single().packageName)
+	}
+
+	@Test
+	fun `protobuf tag followed by a JSON delimiter length stays binary`() = kotlinx.coroutines.runBlocking {
+		for (size in listOf(91, 123)) {
+			val name = "a".repeat(size)
+			val bytes = byteArrayOf(10, size.toByte()) + name.encodeToByteArray() + byteArrayOf(26, 1, 75)
+			val client = binaryClient { if (it == "/index.pb") bytes else null }
+			val result = ExternalExtensionRepoRepository(client).validateStore("https://example.com/index.pb")
+			assertEquals(name, result.store.name)
+			assertEquals("K", result.store.fingerprint)
+		}
+	}
+
+	@Test
+	fun `truncated padded JSON is not an empty catalog`() {
+		val client = clientReturning { "\n[" }
+		val result = runCatching {
+			kotlinx.coroutines.runBlocking {
+				ExternalExtensionRepoRepository(client).validateStore("https://example.com/index.pb")
+			}
+		}
+		assertTrue(result.isFailure)
+	}
+
 	private fun clientReturning(body: (String) -> String?): OkHttpClient =
+		binaryClient { body(it)?.encodeToByteArray() }
+
+	private fun binaryClient(body: (String) -> ByteArray?): OkHttpClient =
 		OkHttpClient.Builder()
 			.addInterceptor { chain ->
 				val request = chain.request()
@@ -190,7 +248,7 @@ class ExternalExtensionRepoRepositoryTest {
 					.protocol(Protocol.HTTP_1_1)
 					.code(if (responseBody == null) 404 else 200)
 					.message(if (responseBody == null) "Not Found" else "OK")
-					.body((responseBody ?: "").toResponseBody())
+					.body((responseBody ?: byteArrayOf()).toResponseBody())
 					.build()
 			}
 			.build()

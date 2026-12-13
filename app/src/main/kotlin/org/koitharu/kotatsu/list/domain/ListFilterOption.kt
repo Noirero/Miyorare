@@ -54,6 +54,7 @@ sealed interface ListFilterOption {
 		NEW_CHAPTERS(R.string.new_chapters, R.drawable.ic_updated),
 		FAVORITE(R.string.favourites, R.drawable.ic_heart_outline),
 		NSFW(R.string.nsfw, R.drawable.ic_nsfw),
+		FEED_UNREAD(R.string.unread, R.drawable.ic_updated),
 		;
 
 		override val titleText: CharSequence?

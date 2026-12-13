@@ -23,6 +23,10 @@ abstract class BaseReaderFragment<B : ViewBinding> : BaseFragment<B>(), ZoomCont
 	override fun onViewBindingCreated(binding: B, savedInstanceState: Bundle?) {
 		super.onViewBindingCreated(binding, savedInstanceState)
 		readerAdapter = onCreateAdapter()
+		readerAdapter?.let { adapter ->
+			adapter.setTouchLocked(viewModel.isTouchLocked.value)
+			viewModel.isTouchLocked.observe(viewLifecycleOwner) { adapter.setTouchLocked(it) }
+		}
 
 		viewModel.content.observe(viewLifecycleOwner) {
 			// Determine which state to use for restoring position:

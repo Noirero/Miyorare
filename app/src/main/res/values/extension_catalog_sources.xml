@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="extension_catalog_view_languages_title">View languages</string>
+    <string name="extension_catalog_sources_unavailable">Published source list unavailable</string>
+    <string name="extension_catalog_search_languages">Search sources or languages</string>
+    <string name="extension_catalog_preview_title">%1$s · %2$s</string>
+    <string name="extension_catalog_language_disambiguation">%1$s · ID %2$s</string>
+    <plurals name="extension_catalog_view_languages">
+        <item quantity="one">%d source · View languages ›</item>
+        <item quantity="other">%d sources · View languages ›</item>
+    </plurals>
+    <plurals name="extension_catalog_published_count">
+        <item quantity="one">%d published source · repository metadata only</item>
+        <item quantity="other">%d published sources · repository metadata only</item>
+    </plurals>
+    <string name="extension_catalog_manage_sources_title">Manage sources</string>
+    <string name="extension_catalog_manage_unknown">Source count unavailable · Manage sources ›</string>
+    <string name="extension_catalog_sources_loading">Loading installed sources…</string>
+    <string name="extension_catalog_runtime_unavailable">Installed source list unavailable. Refresh the Extension Store.</string>
+    <string name="extension_catalog_context_changed">Extension or source state changed. Refresh and select again.</string>
+    <string name="extension_catalog_no_usable_sources">No usable catalogue sources</string>
+    <string name="extension_catalog_mode_private">Private installation</string>
+    <string name="extension_catalog_mode_system">System installation</string>
+    <string name="extension_catalog_enable_all">Enable all (%d)</string>
+    <string name="extension_catalog_disable_all">Disable all (%d)</string>
+    <string name="extension_catalog_bulk_scope">Applies to all %d sources in this extension, including those hidden by search.</string>
+    <string name="extension_catalog_blocked_hidden">Package hidden</string>
+    <string name="extension_catalog_blocked_language">Language disabled globally</string>
+    <string name="extension_catalog_blocked_individual">Source disabled</string>
+    <string name="extension_catalog_choose_source">Choose source to open</string>
+    <string name="extension_catalog_choose_settings">Choose source settings</string>
+    <string name="extension_catalog_no_language_match">No matching language · choose another source</string>
+    <string name="extension_catalog_open_accessibility">Open %1$s (%2$s)</string>
+    <string name="extension_catalog_settings_accessibility">Settings for %1$s (%2$s)</string>
+    <string name="extension_catalog_toggle_accessibility">Enable source %1$s (%2$s)</string>
+    <plurals name="extension_catalog_manage_sources">
+        <item quantity="one">%d source · Manage sources ›</item>
+        <item quantity="other">%d sources · Manage sources ›</item>
+    </plurals>
+    <plurals name="extension_catalog_runtime_count">
+        <item quantity="one">%1$d source · %2$d enabled · %3$d active</item>
+        <item quantity="other">%1$d sources · %2$d enabled · %3$d active</item>
+    </plurals>
+</resources>

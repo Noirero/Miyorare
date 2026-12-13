@@ -250,9 +250,11 @@ fun registerExternalExtensionPackageObserver(
 	context: Context,
 	scope: CoroutineScope,
 	onPackageChanged: suspend () -> Unit,
+	onBeforePackageChanged: () -> Unit = {},
 ): BroadcastReceiver {
 	val receiver = object : BroadcastReceiver() {
 		override fun onReceive(context: Context?, intent: Intent?) {
+			onBeforePackageChanged()
 			scope.launch { onPackageChanged() }
 		}
 	}
@@ -353,6 +355,8 @@ fun <ResultT, SuccessT, ErrorT, SourceT, CatalogueSourceT : SourceT, WrappedSour
 class ExternalExtensionManagerRuntime<ResultT, SuccessT, ErrorT, SourceT, WrappedSourceT>(
 	private val context: Context,
 	private val scope: CoroutineScope,
+	private val onSearchInvalidated: () -> Unit = {},
+	private val onSearchPublished: (ProcessedExternalExtensions<SuccessT, ErrorT, SourceT, WrappedSourceT>) -> Unit = {},
 ) {
 	private val _installedExtensions = MutableStateFlow<List<SuccessT>>(emptyList())
 	val installedExtensions: StateFlow<List<SuccessT>> = _installedExtensions.asStateFlow()
@@ -378,6 +382,26 @@ class ExternalExtensionManagerRuntime<ResultT, SuccessT, ErrorT, SourceT, Wrappe
 	@Volatile
 	private var isInitialized = false
 	private val loadMutex = Mutex()
+	private val searchMutationLock = Any()
+	private var searchMutationEpoch = 0L
+	private var publishedSearchEpoch = -1L
+	private var externalMutations = 0
+
+	fun invalidateSearchSources() = synchronized(searchMutationLock) {
+		searchMutationEpoch += 1
+		onSearchInvalidated()
+	}
+
+	fun beginExternalMutation() = synchronized(searchMutationLock) {
+		externalMutations += 1
+		invalidateSearchSources()
+	}
+
+	fun endExternalMutation() = synchronized(searchMutationLock) {
+		check(externalMutations > 0)
+		externalMutations -= 1
+		invalidateSearchSources()
+	}
 
 	@Synchronized
 	fun initialize(loadAction: suspend () -> Unit) {
@@ -389,6 +413,8 @@ class ExternalExtensionManagerRuntime<ResultT, SuccessT, ErrorT, SourceT, Wrappe
 
 	suspend fun loadExtensions(
 		loadResults: suspend (Context) -> List<ResultT>,
+		onBeforePublish: (ProcessedExternalExtensions<SuccessT, ErrorT, SourceT, WrappedSourceT>) -> Unit = {},
+		onAfterPublish: () -> Unit = {},
 		processResults: (List<ResultT>) -> ProcessedExternalExtensions<SuccessT, ErrorT, SourceT, WrappedSourceT>,
 	) {
 		// Package-added/replaced broadcasts can arrive together. StateFlow is not a lock; use an
@@ -396,21 +422,40 @@ class ExternalExtensionManagerRuntime<ResultT, SuccessT, ErrorT, SourceT, Wrappe
 		// When one is already running, wait it out rather than returning: callers treat this as
 		// "sources are ready afterwards", and returning early left them reading an empty cache —
 		// which is what made extension icons fall back to the generic placeholder at random.
+		val requestedEpoch = synchronized(searchMutationLock) { searchMutationEpoch }
 		if (!loadMutex.tryLock()) {
-			loadMutex.withLock { }
-			return
+			loadMutex.lock()
+			// Coalesce a duplicate scan, but not a package event that arrived during that scan.
+			if (synchronized(searchMutationLock) { publishedSearchEpoch >= requestedEpoch }) {
+				loadMutex.unlock()
+				return
+			}
 		}
 		_isLoading.value = true
 		try {
+			val scanEpoch = synchronized(searchMutationLock) {
+				// This loader recreates the executable objects of every source on a full scan.
+				onSearchInvalidated()
+				searchMutationEpoch
+			}
 			val processed = processResults(loadResults(context))
 			val newSourceCache = LinkedHashMap<Long, SourceT>(processed.sourceById.size)
 			val newWrappedSourceCache = LinkedHashMap<Long, WrappedSourceT>(processed.wrappedSourceById.size)
 			newSourceCache.putAll(processed.sourceById)
 			newWrappedSourceCache.putAll(processed.wrappedSourceById)
+			// Keep metadata recording and its publication within the same scan lock as the source maps.
+			onBeforePublish(processed)
 			sourceCache = newSourceCache
 			wrappedSourceCache = newWrappedSourceCache
 			_installedExtensions.value = processed.successful
 			_failedExtensions.value = processed.failed
+			onAfterPublish()
+			synchronized(searchMutationLock) {
+				if (externalMutations == 0 && scanEpoch == searchMutationEpoch) {
+					onSearchPublished(processed)
+					publishedSearchEpoch = scanEpoch
+				}
+			}
 			_isReady.value = true
 		} finally {
 			_isLoading.value = false
@@ -426,7 +471,7 @@ class ExternalExtensionManagerRuntime<ResultT, SuccessT, ErrorT, SourceT, Wrappe
 
 	private fun registerPackageObserver(loadAction: suspend () -> Unit) {
 		if (isPackageObserverRegistered) return
-		registerExternalExtensionPackageObserver(context, scope, loadAction)
+		registerExternalExtensionPackageObserver(context, scope, loadAction, ::invalidateSearchSources)
 		isPackageObserverRegistered = true
 	}
 }
@@ -451,8 +496,16 @@ class ExternalExtensionManagerFacade<ResultT, SuccessT, ErrorT, SourceT, Catalog
 	private val errorPackageName: (ErrorT) -> String,
 	private val errorMessage: (ErrorT) -> String,
 	private val errorThrowable: (ErrorT) -> Throwable? = { null },
+	private val onBeforePublish: (ProcessedExternalExtensions<SuccessT, ErrorT, SourceT, WrappedSourceT>) -> Unit = {},
+	private val onAfterPublish: () -> Unit = {},
+	onSearchInvalidated: () -> Unit = {},
+	onSearchPublished: (ProcessedExternalExtensions<SuccessT, ErrorT, SourceT, WrappedSourceT>) -> Unit = {},
 ) {
-	private val runtime = ExternalExtensionManagerRuntime<ResultT, SuccessT, ErrorT, SourceT, WrappedSourceT>(context, scope)
+	private val runtime = ExternalExtensionManagerRuntime<ResultT, SuccessT, ErrorT, SourceT, WrappedSourceT>(context, scope, onSearchInvalidated, onSearchPublished)
+
+	internal fun invalidateSearchSources() = runtime.invalidateSearchSources()
+	internal fun beginExternalMutation() = runtime.beginExternalMutation()
+	internal fun endExternalMutation() = runtime.endExternalMutation()
 
 	val installedExtensions: StateFlow<List<SuccessT>> = runtime.installedExtensions
 	val failedExtensions: StateFlow<List<ErrorT>> = runtime.failedExtensions
@@ -464,7 +517,7 @@ class ExternalExtensionManagerFacade<ResultT, SuccessT, ErrorT, SourceT, Catalog
 	}
 
 	suspend fun loadExtensions() {
-		runtime.loadExtensions(loadResults) { results ->
+		runtime.loadExtensions(loadResults, onBeforePublish, onAfterPublish) { results ->
 			processExternalExtensionResults(
 				results = results,
 				successOf = successOf,

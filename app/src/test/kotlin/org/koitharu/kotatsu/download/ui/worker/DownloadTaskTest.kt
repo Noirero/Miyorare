@@ -3,6 +3,7 @@ package org.koitharu.kotatsu.download.ui.worker
 import androidx.work.Data
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 import org.koitharu.kotatsu.core.prefs.DownloadFormat
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
@@ -45,6 +46,9 @@ class DownloadTaskTest {
 	@Test
 	fun `existing work data defaults to ordinary download behavior`() {
 		val legacy = DownloadTask(Data.Builder().putLong("manga_id", 42L).build())
+		assertNull(legacy.chaptersIds)
+		assertNull(DownloadTask(Data.Builder().putLongArray("chapters", longArrayOf()).build()).chaptersIds)
+		assertNull(DownloadTask(task(chapters = null).toData()).chaptersIds)
 		assertEquals(false, legacy.appendGalleryIdToChapterFile)
 		assertEquals(false, legacy.downloadSeparateCopy)
 		assertEquals(false, legacy.allowDiagnosticExport)

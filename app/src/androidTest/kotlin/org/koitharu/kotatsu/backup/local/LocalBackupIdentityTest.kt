@@ -1,22 +1,41 @@
 package org.koitharu.kotatsu.backup.local
 
+import android.content.ContentResolver
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.SharedPreferences
 import android.net.Uri
+import androidx.lifecycle.ViewModelStore
 import androidx.preference.PreferenceManager
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import dagger.hilt.android.testing.HiltAndroidRule
 import dagger.hilt.android.testing.HiltAndroidTest
+import eu.kanade.tachiyomi.source.CatalogueSource
+import eu.kanade.tachiyomi.source.model.SChapter
+import eu.kanade.tachiyomi.source.model.SManga
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.protobuf.ProtoBuf
+import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.backup.MihonBackupManager
+import org.koitharu.kotatsu.backup.RestoreWriteState
 import org.koitharu.kotatsu.backup.MihonRestoreTarget
 import org.koitharu.kotatsu.backup.model.MihonBackup
 import org.koitharu.kotatsu.backup.model.MihonBackupPreference
 import org.koitharu.kotatsu.backup.model.MihonBackupManga
 import org.koitharu.kotatsu.backup.model.MihonBackupCategory
+import org.koitharu.kotatsu.backup.model.MihonBackupChapter
+import org.koitharu.kotatsu.backup.model.MihonBackupHistory
 import org.koitharu.kotatsu.backup.model.MihonBackupSourcePreferences
+import org.koitharu.kotatsu.backup.model.MihonBackupSource
+import org.koitharu.kotatsu.backup.model.MihonBackupTracking
 import org.koitharu.kotatsu.backup.model.MihonBooleanPreferenceValue
 import org.koitharu.kotatsu.backup.model.MihonIntPreferenceValue
 import org.koitharu.kotatsu.backup.model.MihonStringPreferenceValue
@@ -24,6 +43,19 @@ import org.koitharu.kotatsu.core.prefs.RestoredPreferencePolicy
 import org.koitharu.kotatsu.core.prefs.SourceSettings
 import org.koitharu.kotatsu.core.util.ext.putAll
 import org.koitharu.kotatsu.mihon.model.mihonMangaId
+import org.koitharu.kotatsu.mihon.model.MihonLoadResult
+import org.koitharu.kotatsu.mihon.model.toManga
+import org.koitharu.kotatsu.mihon.model.toMangaChapter
+import org.koitharu.kotatsu.mihon.MihonNovelIdentityRegistry
+import org.koitharu.kotatsu.mihon.createMihonExtensionFacade
+import org.koitharu.kotatsu.mihon.MihonExtensionLoader
+import org.koitharu.kotatsu.mihon.MihonExtensionManager
+import org.koitharu.kotatsu.favourites.domain.FavouriteContentTypeStore
+import org.koitharu.kotatsu.favourites.domain.FavouritesRepository
+import org.koitharu.kotatsu.readerjourney.domain.ReaderProfileStore
+import org.koitharu.kotatsu.settings.sources.catalog.ExtensionStoreRegistry
+import org.koitharu.kotatsu.settings.sources.catalog.RecommendedExtensionRef
+import org.koitharu.kotatsu.settings.sources.catalog.collectRecommendedExtensionRefs
 import java.util.zip.GZIPOutputStream
 import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.atomic.AtomicInteger
@@ -43,6 +75,8 @@ import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.bookmarks.data.BookmarkEntity
 import org.koitharu.kotatsu.core.db.entity.ChapterEntity
 import org.koitharu.kotatsu.core.db.entity.MangaEntity
+import org.koitharu.kotatsu.core.db.entity.toManga
+import org.koitharu.kotatsu.core.model.MissingMangaSource
 import org.koitharu.kotatsu.core.db.entity.MangaPrefsEntity
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.favourites.data.FavouriteCategoryEntity
@@ -51,6 +85,9 @@ import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.favourites.data.PrivateFavouriteEntity
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSecurityStore
 import org.koitharu.kotatsu.history.data.HistoryEntity
+import org.koitharu.kotatsu.stats.data.StatsEntity
+import org.koitharu.kotatsu.stats.data.StatsRepository
+import org.koitharu.kotatsu.stats.ui.StatsViewModel
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.zip.ZipEntry
@@ -77,12 +114,517 @@ class LocalBackupIdentityTest {
 	@Inject
 	lateinit var privateSecurity: PrivateFavouritesSecurityStore
 
+	@Inject
+	lateinit var appSettings: AppSettings
+
+	@Inject
+	lateinit var mihonExtensionManager: MihonExtensionManager
+
+	@Inject
+	lateinit var mihonExtensionLoader: MihonExtensionLoader
+
+	@Inject
+	lateinit var extensionStoreRegistry: ExtensionStoreRegistry
+
+	@Inject
+	lateinit var favouriteContentTypeStore: FavouriteContentTypeStore
+
+	@Inject lateinit var statsProvider: Provider<StatsRepository>
+	@Inject lateinit var profileStore: ReaderProfileStore
+	@Inject lateinit var favourites: FavouritesRepository
+
 	@Before
 	fun setUp() {
 		hiltRule.inject()
 		database.clearAllTables()
 		privateSecurity.includePrivateInBackup = false
 	}
+
+	@Test
+	fun restoreMihonFixture_missingTrackerDiagnostics() = runTest {
+		val backupManager = mihonBackupManagerProvider.get()
+		val fixture = reportingFixture(
+			trackerItems = listOf(
+				1 to 2,
+				99 to 2,
+			),
+		)
+		val uri = writeReportingFixture(fixture)
+		try {
+			val analysis = backupManager.analyzeBackup(uri)
+			assertTrue(99 in analysis.missingTrackers)
+
+			val report = backupManager.restoreBackup(uri)
+			assertTrue(99 in report.missingTrackers)
+			assertEquals(1, report.restoredTrackingCount)
+			assertTrue(report.hasCompatibilityWarnings)
+			assertEquals(0L, report.unsupportedTopLevelFields)
+		} finally {
+			File(checkNotNull(uri.path)).delete()
+		}
+	}
+
+	@Test
+	fun restoreMihonFixture_countsUnknownFieldsOnceAndPreservesManga() = runTest {
+		val backupManager = mihonBackupManagerProvider.get()
+		val context = InstrumentationRegistry.getInstrumentation().targetContext
+		val file = File.createTempFile("mihon_unknown_", ".tachibk", context.cacheDir)
+		try {
+			val bytes = ProtoBuf.encodeToByteArray(MihonBackup.serializer(), reportingFixture(emptyList()))
+			GZIPOutputStream(file.outputStream()).use { sink ->
+				sink.write(bytes)
+				sink.write(byteArrayOf(80, 1, 82, 1, 42, 82, 0))
+			}
+			val report = backupManager.restoreBackup(Uri.fromFile(file))
+			assertEquals(3L, report.unsupportedTopLevelFields)
+			assertEquals(1, report.restoredMangaCount)
+			assertTrue(report.hasCompatibilityWarnings)
+			val mangaId = mihonMangaId("MIHON_123", "https://fixture.example/manga/1")
+			assertTrue(database.getFavouritesDao().findCategoriesIds(mangaId).isNotEmpty())
+			val restored = database.getMangaDao().findByIds(listOf(mangaId)).single().manga
+			assertEquals("MIHON_123", restored.source)
+			assertEquals("Fixture Source", restored.sourceTitle)
+			assertEquals(listOf("Fixture Source"), report.missingSources)
+			val details = report.formatDetails(context)
+			assertTrue(details.contains(context.getString(R.string.restore_report_missing_source_count, 1)))
+			assertFalse(details.contains("Fixture Source"))
+			assertFalse(details.contains("Report fixture"))
+			assertFalse(details.contains("https://fixture.example"))
+		} finally {
+			file.delete()
+		}
+	}
+
+	@Test
+	fun restoreMihonFixture_reportsOptionalDecodeFailuresOnlyWhenSelected() = runTest {
+		val backupManager = mihonBackupManagerProvider.get()
+		val context = InstrumentationRegistry.getInstrumentation().targetContext
+		val file = File.createTempFile("mihon_optional_", ".tachibk", context.cacheDir)
+		try {
+			GZIPOutputStream(file.outputStream()).use { sink ->
+				sink.write(ProtoBuf.encodeToByteArray(MihonBackup.serializer(), reportingFixture(emptyList())))
+				// Empty required-field messages for app prefs (104), source prefs (105), and repos (106).
+				sink.write(byteArrayOf(0xc2.toByte(), 6, 0, 0xca.toByte(), 6, 0, 0xd2.toByte(), 6, 0))
+			}
+			val report = backupManager.restoreBackup(Uri.fromFile(file))
+			assertEquals(1, report.undecodedAppPreferences)
+			assertEquals(1, report.undecodedSourcePreferences)
+			assertEquals(1, report.undecodedExtensionRepos)
+			assertEquals(1, report.restoredMangaCount)
+			assertEquals(0L, report.unsupportedTopLevelFields)
+			val unselected = backupManager.restoreBackup(Uri.fromFile(file), MihonBackupManager.Options(
+				appSettings = false, sourceSettings = false, extensionRepoSettings = false,
+			))
+			assertEquals(0, unselected.undecodedAppPreferences)
+			assertEquals(0, unselected.undecodedSourcePreferences)
+			assertEquals(0, unselected.undecodedExtensionRepos)
+			assertEquals(0L, unselected.unsupportedTopLevelFields)
+		} finally {
+			file.delete()
+		}
+	}
+
+	@Test
+	fun restoreMihonFixture_writeEvidenceSeparatesMalformedScanFromCommittedRestore() = runTest {
+		val backupManager = mihonBackupManagerProvider.get()
+		val context = InstrumentationRegistry.getInstrumentation().targetContext
+		val file = File.createTempFile("mihon_malformed_", ".tachibk", context.cacheDir)
+		try {
+			file.writeBytes(byteArrayOf(10, 4, 1))
+			val invalidState = RestoreWriteState()
+			val failure = runCatching { backupManager.restoreBackup(Uri.fromFile(file), writeState = invalidState) }
+			assertTrue(failure.isFailure)
+			assertNull(invalidState.interruptionMessageRes)
+			val validState = RestoreWriteState()
+			GZIPOutputStream(file.outputStream()).use { it.write(ProtoBuf.encodeToByteArray(MihonBackup.serializer(), reportingFixture(emptyList()))) }
+			backupManager.restoreBackup(Uri.fromFile(file), writeState = validState)
+			assertEquals(R.string.restore_report_partial_committed, validState.interruptionMessageRes)
+		} finally {
+			file.delete()
+		}
+	}
+
+	// Use a test-only ContextWrapper, not a production transaction hook. The manager accesses
+	// manga_notes from applyBatchUiState only after its Room batch transaction returns.
+	private fun reportingManager(context: Context) = MihonBackupManager(
+		context, database, appSettings, mihonExtensionManager, mihonExtensionLoader,
+		extensionStoreRegistry, favouriteContentTypeStore,
+	)
+
+	@Test
+	fun restoreMihonFixture_postBatchFailureAndCancellationRetainCommittedRows() = runTest {
+		val context = InstrumentationRegistry.getInstrumentation().targetContext
+		// No category memberships: category preparation cannot set the committed evidence.
+		// 65 records force a 64-record batch, followed by a record that must not be restored.
+		val manga = (0..64).map { index ->
+			MihonBackupManga(
+				source = 123,
+				url = "https://fixture.example/interrupted/$index",
+				title = "Interrupted fixture $index",
+				favorite = false,
+				notes = if (index == 0) "Synthetic note" else "",
+			)
+		}
+		val ids = manga.map { mihonMangaId("MIHON_123", it.url) }
+		val uri = writeReportingFixture(MihonBackup(backupManga = manga))
+		try {
+			for (cancel in listOf(false, true)) {
+				database.clearAllTables()
+				val state = RestoreWriteState()
+				val calls = AtomicInteger()
+				val options = MihonBackupManager.Options(
+					appSettings = false, sourceSettings = false, extensionRepoSettings = false,
+				)
+				fun managerAtNotesBoundary(interrupt: () -> Nothing) = reportingManager(
+					object : ContextWrapper(context) {
+						override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences {
+							if (name == "manga_notes") {
+								calls.incrementAndGet()
+								interrupt()
+							}
+							return super.getSharedPreferences(name, mode)
+						}
+					},
+				)
+				val failure = if (cancel) {
+					val cancellation = CancellationException("Synthetic post-batch cancellation")
+					lateinit var operation: Deferred<MihonBackupManager.RestoreReport>
+					val manager = managerAtNotesBoundary {
+						operation.cancel(cancellation)
+						throw cancellation
+					}
+					operation = async(start = CoroutineStart.LAZY) {
+						manager.restoreBackup(uri, options, writeState = state)
+					}
+					runCatching { operation.await() }.also { assertTrue(operation.isCancelled) }
+				} else {
+					val expected = IllegalStateException("Synthetic post-batch failure")
+					val manager = managerAtNotesBoundary { throw expected }
+					runCatching { manager.restoreBackup(uri, options, writeState = state) }.also {
+						assertTrue(it.exceptionOrNull() === expected)
+					}
+				}
+				assertTrue(failure.isFailure)
+				assertEquals(cancel, failure.exceptionOrNull() is CancellationException)
+				assertEquals(1, calls.get())
+				assertEquals(R.string.restore_report_partial_committed, state.interruptionMessageRes)
+				assertTrue(database.getFavouriteCategoriesDao().findAll().isEmpty())
+				assertEquals(ids.take(64).toSet(), database.getMangaDao().findByIds(ids).map { it.manga.id }.toSet())
+			}
+		} finally {
+			File(checkNotNull(uri.path)).delete()
+		}
+	}
+
+	@Test
+	fun restoreMihonFixture_cancellationDuringScanHasNoPartialWarning() = runTest {
+		val context = InstrumentationRegistry.getInstrumentation().targetContext
+		val cancellation = CancellationException("Synthetic cancellation before writes")
+		val manager = reportingManager(object : ContextWrapper(context) {
+			override fun getContentResolver(): ContentResolver = throw cancellation
+		})
+		val state = RestoreWriteState()
+		val uri = writeReportingFixture(reportingFixture(emptyList()))
+		try {
+			val result = runCatching { manager.restoreBackup(uri, writeState = state) }
+			assertTrue(result.exceptionOrNull() === cancellation)
+			assertNull(state.interruptionMessageRes)
+			assertTrue(database.getFavouriteCategoriesDao().findAll().isEmpty())
+			assertTrue(database.getMangaDao().findByIds(listOf(
+				mihonMangaId("MIHON_123", "https://fixture.example/manga/1"),
+			)).isEmpty())
+		} finally {
+			File(checkNotNull(uri.path)).delete()
+		}
+	}
+
+	@Test
+	fun restoreReportFormattingUsesCountsInsteadOfForeignPayloads() {
+		val context = InstrumentationRegistry.getInstrumentation().targetContext
+		val clean = MihonBackupManager.RestoreReport(1, 0, emptyList(), emptyList())
+		assertTrue(!clean.hasCompatibilityWarnings)
+		val sourceSentinel = "PRIVATE_SOURCE_SENTINEL"
+		val report = clean.copy(missingSources = listOf(sourceSentinel), missingTrackers = listOf(99),
+			unsupportedTopLevelFields = 2, undecodedSourcePreferences = 1)
+		assertTrue(report.hasCompatibilityWarnings)
+		val details = report.formatDetails(context)
+		assertTrue(!details.contains(sourceSentinel))
+		assertTrue(details.contains(context.getString(R.string.restore_report_unsupported_fields, 2L)))
+		assertTrue(details.contains(context.getString(R.string.restore_report_tracking_counts, 0, 1)))
+	}
+
+
+	@Test
+	fun restoreMihonFixture_countsDistinctMissingIdsNotDisplayNames() = runTest {
+		val manager = mihonBackupManagerProvider.get()
+		val first = 910740000000001L
+		val second = 910740000000002L
+		val unnamed = 910740000000003L
+		val fixture = MihonBackup(
+			backupManga = listOf(first, second, first, unnamed).mapIndexed { index, id ->
+				MihonBackupManga(source = id, url = "/fixture/count/$index", title = "Count $index")
+			},
+			backupSources = listOf(
+				MihonBackupSource(name = "Shared fixture source", sourceId = first),
+				MihonBackupSource(name = "Shared fixture source", sourceId = second),
+			),
+		)
+		val options = MihonBackupManager.Options(
+			appSettings = false, sourceSettings = false, extensionRepoSettings = false, tracking = false,
+		)
+		val uri = writeReportingFixture(fixture)
+		try {
+			val expected = listOf(unnamed.toString(), "Shared fixture source ($first)", "Shared fixture source ($second)")
+			assertEquals(expected, manager.analyzeBackup(uri, options).missingSources)
+			val report = manager.restoreBackup(uri, options)
+			assertEquals(4, report.restoredMangaCount)
+			assertEquals(expected, report.missingSources)
+			val context = InstrumentationRegistry.getInstrumentation().targetContext
+			assertTrue(report.formatDetails(context).contains(
+				context.getString(R.string.restore_report_missing_source_count, 3),
+			))
+			assertFalse(report.formatDetails(context).contains("Shared fixture source"))
+			assertTrue(manager.analyzeBackup(uri, options.copy(libraryEntries = false)).missingSources.isEmpty())
+		} finally {
+			File(checkNotNull(uri.path)).delete()
+		}
+	}
+
+	@Test
+	fun restoreMihonFixture_fillsMissingSourceTitleOnlyForExactStoredIdentity() = runTest {
+		val manager = mihonBackupManagerProvider.get()
+		val dao = database.getMangaDao()
+		val sourceId = 910740000000011L
+		val sourceName = "MIHON_$sourceId"
+		val fixture = MihonBackup(
+			backupManga = (0..4).map { index ->
+				MihonBackupManga(source = sourceId, url = "/fixture/metadata/$index", title = "Original $index")
+			},
+		)
+		val options = MihonBackupManager.Options(
+			appSettings = false, sourceSettings = false, extensionRepoSettings = false, tracking = false,
+		)
+		val first = writeReportingFixture(fixture)
+		val blank = writeReportingFixture(fixture.copy(
+			backupSources = listOf(MihonBackupSource(name = "  ", sourceId = sourceId)),
+		))
+		val second = writeReportingFixture(fixture.copy(
+			backupSources = listOf(MihonBackupSource(name = "Recovered fixture source", sourceId = sourceId)),
+			backupManga = fixture.backupManga.map { it.copy(title = "Incoming title") },
+		))
+		try {
+			manager.restoreBackup(first, options)
+			val ids = fixture.backupManga.map { mihonMangaId(sourceName, it.url) }
+			val original = dao.findByIds(ids).associate { it.manga.id to it.manga }
+			assertEquals(5, original.size)
+			assertTrue(original.values.all { it.sourceTitle == null })
+			// Exercise blank metadata, a known title, and mismatched identity at the same row ID.
+			dao.upsert(original.getValue(ids[1]).copy(sourceTitle = "  "))
+			dao.upsert(original.getValue(ids[2]).copy(sourceTitle = "Known source"))
+			dao.upsert(original.getValue(ids[3]).copy(source = "MIHON_910740000000012"))
+			dao.upsert(original.getValue(ids[4]).copy(url = "/fixture/different-url"))
+			// Also verify the existing cache/recovery fields survive the metadata-only update.
+			dao.upsertWithCacheState(original.getValue(ids[0]).copy(
+				detailsUpdatedAt = 1234L, chaptersInitialized = true,
+			))
+			val before = dao.findByIds(ids).associate { it.manga.id to it.manga }
+			manager.restoreBackup(blank, options)
+			assertEquals(before, dao.findByIds(ids).associate { it.manga.id to it.manga })
+			manager.restoreBackup(second, options)
+			val after = dao.findByIds(ids).associate { it.manga.id to it.manga }
+			assertEquals(before.getValue(ids[0]).copy(sourceTitle = "Recovered fixture source"), after[ids[0]])
+			assertEquals(before.getValue(ids[1]).copy(sourceTitle = "Recovered fixture source"), after[ids[1]])
+			for (id in ids.drop(2)) {
+				assertEquals(before.getValue(id), after[id])
+			}
+		} finally {
+			File(checkNotNull(first.path)).delete()
+			File(checkNotNull(blank.path)).delete()
+			File(checkNotNull(second.path)).delete()
+		}
+	}
+
+	@Test
+	fun restoreMihonFixture_keepsRecoveredTitleAcrossCollidingRowsInSameBatch() = runTest {
+		val manager = mihonBackupManagerProvider.get()
+		val dao = database.getMangaDao()
+		val sourceId = 910740000000031L
+		val sourceName = "MIHON_$sourceId"
+		val original = MihonBackupManga(source = sourceId, url = "/fixture/metadata/Aa", title = "Original")
+		val collision = original.copy(url = "/fixture/metadata/BB", title = "Different title")
+		val mangaId = mihonMangaId(sourceName, original.url)
+		// The Java string hash has known collisions. Exercise the real persisted ID function.
+		assertFalse(original.url == collision.url)
+		assertEquals(mangaId, mihonMangaId(sourceName, collision.url))
+		val options = MihonBackupManager.Options(
+			appSettings = false, sourceSettings = false, extensionRepoSettings = false, tracking = false,
+		)
+		val seed = writeReportingFixture(MihonBackup(backupManga = listOf(original)))
+		try {
+			manager.restoreBackup(seed, options, MihonRestoreTarget.PRIVATE)
+			val before = dao.findByIds(listOf(mangaId)).single().manga
+			assertNull(before.sourceTitle)
+			val categories = database.getPrivateFavouritesDao().findCategoriesIds(mangaId)
+			assertTrue(categories.isNotEmpty())
+			assertTrue(database.getFavouritesDao().findCategoriesIds(mangaId).isEmpty())
+			for (rows in listOf(listOf(original, collision), listOf(collision, original))) {
+				dao.upsert(before)
+				val uri = writeReportingFixture(MihonBackup(
+					backupManga = rows,
+					backupSources = listOf(MihonBackupSource(name = "Recovered source", sourceId = sourceId)),
+				))
+				try {
+					manager.restoreBackup(uri, options, MihonRestoreTarget.PRIVATE)
+					assertEquals(before.copy(sourceTitle = "Recovered source"),
+						dao.findByIds(listOf(mangaId)).single().manga)
+					assertEquals(categories, database.getPrivateFavouritesDao().findCategoriesIds(mangaId))
+					assertTrue(database.getFavouritesDao().findCategoriesIds(mangaId).isEmpty())
+					assertFalse(sourceName in dao.findExternalSourcesInLibrary())
+				} finally {
+					File(checkNotNull(uri.path)).delete()
+				}
+			}
+		} finally {
+			File(checkNotNull(seed.path)).delete()
+		}
+	}
+
+	@Test
+	fun restoreMihonFixture_reconnectsExactSourceIdentityWithSyntheticLoader() = runTest {
+		val manager = mihonBackupManagerProvider.get()
+		val sourceId = 910740000000021L
+		val otherId = 910740000000022L
+		val sourceName = "MIHON_$sourceId"
+		val displayName = "Recovery fixture"
+		val mangaUrl = "/fixture/recovery/manga"
+		val chapterUrl = "/fixture/recovery/chapter"
+		val packageName = "fixture.extension.en.recovery"
+		val fixture = MihonBackup(
+			backupManga = listOf(MihonBackupManga(
+				source = sourceId, url = mangaUrl, title = "Recovery title",
+				chapters = listOf(MihonBackupChapter(
+					url = chapterUrl, name = "Chapter 1", chapterNumber = 1f, read = true, lastPageRead = 5,
+				)),
+				history = listOf(MihonBackupHistory(url = chapterUrl, lastRead = 1000L)),
+			)),
+			backupSources = listOf(MihonBackupSource(name = displayName, sourceId = sourceId)),
+		)
+		val options = MihonBackupManager.Options(
+			appSettings = false, sourceSettings = false, extensionRepoSettings = false, tracking = false,
+		)
+		val context = InstrumentationRegistry.getInstrumentation().targetContext
+		var results: List<MihonLoadResult> = emptyList()
+		// Use the production facade with synthetic loader results, without installing an APK.
+		val facade = createMihonExtensionFacade(
+			context, backgroundScope, { results }, MihonNovelIdentityRegistry(),
+		) { }
+		fun loaded(idValue: Long) = MihonLoadResult.Success(
+			packageName, displayName, 1L, "1.0", 1.4, "en", false,
+			listOf(object : CatalogueSource {
+				override val id = idValue
+				override val name = displayName
+				override val lang = "en"
+			}),
+		)
+		val uri = writeReportingFixture(fixture)
+		try {
+			val report = manager.restoreBackup(uri, options)
+			assertEquals(listOf(displayName), report.missingSources)
+			val mangaId = mihonMangaId(sourceName, mangaUrl)
+			val dao = database.getMangaDao()
+			val stored = dao.findByIds(listOf(mangaId)).single()
+			val chapters = database.getChaptersDao().findAll(mangaId)
+			val chapter = chapters.single()
+			val history = checkNotNull(database.getHistoryDao().find(mangaId))
+			val categories = database.getFavouritesDao().findCategoriesIds(mangaId)
+			assertEquals(sourceName, stored.manga.source)
+			assertEquals(displayName, stored.manga.sourceTitle)
+			val missing = stored.toManga().source as MissingMangaSource
+			assertEquals(sourceName, missing.name)
+			assertEquals(displayName, missing.cachedTitle)
+			assertEquals(sourceName, chapter.source)
+			assertEquals(chapter.chapterId, history.chapterId)
+			assertEquals(5, history.page)
+			assertTrue(categories.isNotEmpty())
+
+			val sourceNames = dao.findExternalSourcesInLibrary()
+			val index = mapOf(
+				sourceId to (packageName to displayName),
+				otherId to ("fixture.extension.en.other" to displayName),
+			)
+			assertEquals(
+				listOf(RecommendedExtensionRef(packageName, displayName)),
+				collectRecommendedExtensionRefs(sourceNames, emptySet(), emptySet(), index),
+			)
+			facade.loadExtensions()
+			assertNull(facade.getWrappedSourceByName(stored.manga.source))
+			results = listOf(loaded(otherId))
+			facade.loadExtensions()
+			assertNull(facade.getWrappedSourceByName(stored.manga.source))
+			results = listOf(loaded(sourceId))
+			facade.loadExtensions()
+			assertEquals(sourceId, facade.getWrappedSourceByName(missing.name)?.sourceId)
+			// A formerly available source must disappear when its loader result becomes untrusted.
+			results = listOf(MihonLoadResult.Untrusted(packageName, displayName, 1L, "1.0"))
+			facade.loadExtensions()
+			assertNull(facade.getWrappedSourceByName(missing.name))
+			results = listOf(loaded(sourceId))
+			facade.loadExtensions()
+			val resolved = checkNotNull(facade.getWrappedSourceByName(missing.name))
+			assertEquals(sourceId, resolved.sourceId)
+			val liveManga = SManga.create().apply {
+				url = mangaUrl
+				title = "Recovery title"
+			}.toManga(resolved)
+			val liveChapter = SChapter.create().apply {
+				url = chapterUrl
+				name = "Chapter 1"
+				chapter_number = 1f
+			}.toMangaChapter(resolved)
+			assertEquals(stored.manga.id, liveManga.id)
+			assertEquals(chapter.chapterId, liveChapter.id)
+			assertEquals(sourceName, liveManga.source.name)
+			assertTrue(collectRecommendedExtensionRefs(sourceNames, setOf(sourceId), setOf(packageName), index).isEmpty())
+			assertEquals(stored.manga, dao.findByIds(listOf(mangaId)).single().manga)
+			assertEquals(chapters, database.getChaptersDao().findAll(mangaId))
+			assertEquals(history, database.getHistoryDao().find(mangaId))
+			assertEquals(categories, database.getFavouritesDao().findCategoriesIds(mangaId))
+		} finally {
+			File(checkNotNull(uri.path)).delete()
+		}
+	}
+
+	private fun writeReportingFixture(backup: MihonBackup): Uri {
+		val context = InstrumentationRegistry.getInstrumentation().targetContext
+		val file = File.createTempFile("mihon_report_", ".tachibk", context.cacheDir)
+		GZIPOutputStream(file.outputStream()).use {
+			it.write(ProtoBuf.encodeToByteArray(MihonBackup.serializer(), backup))
+		}
+		return Uri.fromFile(file)
+	}
+
+	private fun reportingFixture(trackerItems: List<Pair<Int, Int>>): MihonBackup = MihonBackup(
+		backupManga = listOf(MihonBackupManga(
+			source = 123,
+			url = "https://fixture.example/manga/1",
+			title = "Report fixture",
+			favorite = true,
+			categories = listOf(1),
+			tracking = trackerItems.mapIndexed { index, (syncId, status) ->
+				MihonBackupTracking(
+					syncId = syncId,
+					libraryId = (100 + index).toLong(),
+					mediaId = (200 + index).toLong(),
+					status = status,
+					score = 8f,
+					lastChapterRead = 1f,
+					title = "Report fixture",
+				)
+			},
+		)),
+		backupCategories = listOf(MihonBackupCategory(name = "Report fixture", id = 1, order = 0)),
+		backupSources = listOf(MihonBackupSource(name = "Fixture Source", sourceId = 123)),
+	)
 
 	@Test
 	fun rawIntegerCollisionAndTargetedRepairUseRealSharedPreferences() {
@@ -707,6 +1249,195 @@ class LocalBackupIdentityTest {
 			offFile.delete()
 			backupFile.delete()
 		}
+	}
+
+	@Test
+	fun clearingStatsAlsoEmptiesTheRetainedJourneyReview() = runBlocking<Unit> {
+		val title = manga(1L, "Reading session", "/1")
+		database.getMangaDao().upsert(title, emptyList())
+		database.getHistoryDao().upsert(HistoryEntity(title.id, 1, 1, 1, 0, 0f, 0f, 0, 1))
+		database.getStatsDao().upsert(StatsEntity(title.id, System.currentTimeMillis(), 600_000L, 5, 1))
+		val instrumentation = InstrumentationRegistry.getInstrumentation()
+		val hosts = ViewModelStore()
+		fun host(key: String): StatsViewModel {
+			lateinit var vm: StatsViewModel
+			instrumentation.runOnMainSync {
+				vm = StatsViewModel(statsProvider.get(), appSettings, profileStore, favourites)
+				hosts.put(key, vm)
+			}
+			return vm
+		}
+		try {
+			withTimeout(15_000) {
+				val tab = host("journey")
+				val activity = host("history-stats")
+				for (vm in listOf(tab, activity)) {
+					vm.yearInReview.first { it.totalDuration == 600_000L }
+					vm.stats.first { it.totalDuration == 600_000L }
+				}
+				activity.clearStats()
+				activity.onActionDone.first { it != null }
+				assertTrue(tab.yearInReview.value.isEmpty)
+				assertTrue(activity.yearInReview.value.isEmpty)
+				assertTrue(database.getStatsDao().findAll(title.id).isEmpty())
+				tab.stats.first { it.isEmpty }
+				activity.stats.first { it.isEmpty }
+			}
+		} finally {
+			instrumentation.runOnMainSync { hosts.clear() }
+		}
+	}
+
+	@Test
+	fun statisticsRestoreCountsMissingHistoryWithoutCreatingParents() = runTest {
+		val titles = (1L..2L).map { id -> manga(id, "Title $id", "/$id") }
+		suspend fun seedHistory(title: MangaEntity) {
+			database.getMangaDao().upsert(title, emptyList())
+			database.getHistoryDao().upsert(HistoryEntity(title.id, 1, 1, 1, 0, 0f, 0f, 0, 1))
+		}
+		for (title in titles) {
+			seedHistory(title)
+			database.getStatsDao().upsert(StatsEntity(title.id, 1000, 600000, 5, 1))
+		}
+		val backup = ByteArrayOutputStream()
+		ZipOutputStream(backup).use { repository.createBackup(it, null, setOf(BackupSection.HISTORY, BackupSection.STATS)) }
+		for (parents in 0..2) {
+			database.clearAllTables()
+			for (title in titles.take(parents)) seedHistory(title)
+			val diagnostics = LocalBackupRepository.RestoreDiagnostics()
+			val result = ZipInputStream(backup.toByteArray().inputStream()).use {
+				repository.restoreBackup(it, setOf(BackupSection.STATS), null, diagnostics = diagnostics)
+			}
+			assertTrue(result.failures.toString(), result.isAllSuccess)
+			assertEquals((2 - parents).toLong(), diagnostics.skippedStatsSessions)
+			for ((index, title) in titles.withIndex()) {
+				assertEquals(index < parents, database.getHistoryDao().find(title.id) != null)
+				val sessions = database.getStatsDao().findAll(title.id)
+				assertEquals(if (index < parents) listOf(1000L) else emptyList(), sessions.map { it.startedAt })
+			}
+		}
+		database.clearAllTables()
+		val diagnostics = LocalBackupRepository.RestoreDiagnostics()
+		ZipInputStream(backup.toByteArray().inputStream()).use {
+			val result = repository.restoreBackup(it, setOf(BackupSection.HISTORY, BackupSection.STATS), null, diagnostics = diagnostics)
+			assertTrue(result.failures.toString(), result.isAllSuccess)
+		}
+		assertEquals(0L, diagnostics.skippedStatsSessions)
+		for (title in titles) assertEquals(1, database.getStatsDao().findAll(title.id).size)
+	}
+
+	@Test
+	fun nativeCleanRestoreHasNoCompatibilityWarning() = runTest {
+		val category = FavouriteCategoryEntity(0, 1234L, 0, "Clean restore fixture", "ALPHABETIC", false, false, true, 0L)
+		database.getFavouriteCategoriesDao().insert(category)
+		val exported = ByteArrayOutputStream()
+		ZipOutputStream(exported).use { repository.createBackup(it, null) }
+		database.clearAllTables()
+		val diagnostics = LocalBackupRepository.RestoreDiagnostics()
+		val result = ZipInputStream(exported.toByteArray().inputStream()).use {
+			repository.restoreBackup(it, setOf(BackupSection.INDEX, BackupSection.CATEGORIES), null, diagnostics = diagnostics)
+		}
+		assertTrue(result.isAllSuccess)
+		assertEquals(0L, diagnostics.unsupportedSections)
+		assertTrue(database.getFavouriteCategoriesDao().findAll().any { it.title == category.title })
+	}
+
+	@Test
+	fun nativeRestoreReportsUnknownSectionsWithoutFlaggingIntentionalExclusions() = runTest {
+		val category = FavouriteCategoryEntity(0, 1234L, 0, "Compatibility fixture", "ALPHABETIC", false, false, true, 0L)
+		database.getFavouriteCategoriesDao().insert(category)
+		val exported = ByteArrayOutputStream()
+		ZipOutputStream(exported).use { repository.createBackup(it, null) }
+		database.clearAllTables()
+		val bytes = ByteArrayOutputStream()
+		ZipOutputStream(bytes).use { output ->
+			ZipInputStream(exported.toByteArray().inputStream()).use { input ->
+				while (true) {
+					val entry = input.nextEntry ?: break
+					if (entry.name == BackupSection.CATEGORIES.entryName) {
+						output.putNextEntry(ZipEntry(entry.name))
+						input.copyTo(output)
+						output.closeEntry()
+					}
+					input.closeEntry()
+				}
+			}
+			for ((name, content) in listOf(
+				"foreign_section" to "[]",
+				"miyorare_metadata" to "{}",
+				"private_favourites" to "[]",
+				"history" to "[]",
+				"index" to "[]",
+			)) {
+				output.putNextEntry(ZipEntry(name))
+				output.write(content.toByteArray())
+				output.closeEntry()
+			}
+		}
+		val diagnostics = LocalBackupRepository.RestoreDiagnostics()
+		val result = ZipInputStream(bytes.toByteArray().inputStream()).use {
+			repository.restoreBackup(it, setOf(BackupSection.INDEX, BackupSection.CATEGORIES), null, diagnostics = diagnostics)
+		}
+		assertTrue(result.isAllSuccess)
+		assertEquals(1L, diagnostics.unsupportedSections)
+		assertTrue(database.getFavouriteCategoriesDao().findAll().any { it.title == category.title })
+	}
+
+	@Test
+	fun nativeLateFailureRetainsCommittedCategoriesAndReportsUncertainty() = runTest {
+		val category = FavouriteCategoryEntity(
+			categoryId = 0,
+			createdAt = 1234L,
+			sortKey = 0,
+			title = "Late failure fixture",
+			order = "ALPHABETIC",
+			track = false,
+			downloadNewChapters = false,
+			isVisibleInLibrary = true,
+			deletedAt = 0,
+			space = FavouriteSpace.NORMAL.dbValue,
+		)
+		database.getFavouriteCategoriesDao().insert(category)
+		val bytes = ByteArrayOutputStream()
+		ZipOutputStream(bytes).use { repository.createBackup(it, null) }
+		for (cancel in listOf(false, true)) {
+			database.clearAllTables()
+			val diagnostics = LocalBackupRepository.RestoreDiagnostics()
+			val failure = runCatching {
+				ZipInputStream(bytes.toByteArray().inputStream()).use {
+					repository.restoreBackup(it, setOf(BackupSection.CATEGORIES), null, diagnostics = diagnostics) { section, processed ->
+						if (section == BackupSection.CATEGORIES && processed > 0 && database.getFavouriteCategoriesDao().findAll().any { it.title == category.title }) {
+							if (cancel) throw CancellationException("Synthetic cancellation after commit")
+							error("Synthetic late failure")
+						}
+					}
+				}
+			}
+			assertTrue(failure.isFailure)
+			assertEquals(cancel, failure.exceptionOrNull() is CancellationException)
+			assertTrue(database.getFavouriteCategoriesDao().findAll().any { it.title == category.title })
+			assertEquals(org.koitharu.kotatsu.R.string.restore_report_partial_possible, diagnostics.writeState.interruptionMessageRes)
+		}
+	}
+
+	@Test
+	fun nativeCancellationBeforeWritesHasNoPartialDataWarning() = runTest {
+		val bytes = ByteArrayOutputStream()
+		ZipOutputStream(bytes).use { output ->
+			output.putNextEntry(ZipEntry(BackupSection.CATEGORIES.entryName))
+			output.write("[]".toByteArray())
+			output.closeEntry()
+		}
+		val diagnostics = LocalBackupRepository.RestoreDiagnostics()
+		val result = runCatching {
+			ZipInputStream(bytes.toByteArray().inputStream()).use {
+				repository.restoreBackup(it, setOf(BackupSection.CATEGORIES), null, diagnostics = diagnostics) { _, _ ->
+					throw CancellationException("Synthetic cancellation before writes")
+				}
+			}
+		}
+		assertTrue(result.exceptionOrNull() is CancellationException)
+		assertNull(diagnostics.writeState.interruptionMessageRes)
 	}
 
 	@Test

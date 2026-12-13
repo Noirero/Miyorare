@@ -425,6 +425,16 @@ class ReaderViewModel @Inject constructor(
     }
 
     val readerMode = MutableStateFlow<ReaderMode?>(null)
+
+    // A reader-session interaction mode, not a book preference or saved reading position.
+    private val touchLock = ReaderTouchLockSession()
+    val isTouchLocked = touchLock.isLocked
+
+    fun canTouchLock(): Boolean = getMangaOrNull()?.let { it.isEpub || !it.isNovelContent } == true
+
+    fun setTouchLocked(locked: Boolean) {
+        touchLock.setLocked(locked, canTouchLock())
+    }
     val onPageSaved = MutableEventFlow<Collection<Uri>>()
     val onLoadingError = MutableEventFlow<Throwable>()
     val onShowToast = MutableEventFlow<Int>()
@@ -641,26 +651,48 @@ class ReaderViewModel @Inject constructor(
         }?.toMangaPage()
     }
 
-    fun switchChapter(id: Long, page: Int, scroll: Int = 0, resume: Boolean = false) {
+    internal val emptyChapter = MutableEventFlow<ChapterRetry>()
+    private var chapterRequest = 0L
+
+    internal fun canRetryChapter(request: ChapterRetry) =
+        request.isCurrent(chapterRequest, getCurrentState()?.chapterId) && mutableExhentaiFileChange.value == null
+
+    internal fun retryChapter(request: ChapterRetry) {
+        if (canRetryChapter(request)) {
+            switchChapter(request.target, request.page, request.scroll, request.resume, request.peek)
+        }
+    }
+
+    fun switchChapter(id: Long, page: Int, scroll: Int = 0, resume: Boolean = false, peek: Boolean? = null) {
         if (mutableExhentaiFileChange.value != null) return
+        val epub = getMangaOrNull()?.isEpub == true
+        if (epub) peek?.let(::setPeekMode)
+        val request = ChapterRetry(++chapterRequest, getCurrentState()?.chapterId, id, page, scroll, resume, peek)
         val prevJob = loadingJob
         loadingJob = launchLoadingJob(Dispatchers.Default) {
             prevJob?.cancelAndJoin()
             if (!chaptersLoader.loadSingleChapter(id)) {
+                ensureActive()
+                if (getMangaOrNull()?.isEpub != true) emptyChapter.call(request)
                 return@launchLoadingJob
             }
             val requested = if (resume) chapterResumeState(id) else ReaderState(id, page, scroll)
             if (mutableExhentaiFileChange.value != null) return@launchLoadingJob
             val newState = clampChapterPosition(requested)
+            val loaded = ReaderContent(chaptersLoader.snapshot(), newState)
             // Opening a chapter explicitly starts a new visit, including reopening this chapter.
-            visitAcknowledgement.reset()
-            content.value = ReaderContent(chaptersLoader.snapshot(), newState)
-            saveCurrentState(newState)
+            kotlinx.coroutines.withContext(Dispatchers.Main.immediate) {
+                if (!epub) peek?.let(::setPeekMode)
+                visitAcknowledgement.reset()
+                content.value = loaded
+                saveCurrentState(newState)
+            }
         }
     }
 
     fun switchChapterBy(delta: Int) {
         if (mutableExhentaiFileChange.value != null) return
+        val serial = ++chapterRequest
         val prevJob = loadingJob
         loadingJob = launchLoadingJob(Dispatchers.Default) {
             prevJob?.cancelAndJoin()
@@ -677,6 +709,11 @@ class ReaderViewModel @Inject constructor(
                 prevState.chapterId
             }
             if (!chaptersLoader.loadSingleChapter(newChapterId)) {
+                ensureActive()
+                if (getMangaOrNull()?.isEpub != true) {
+                    emptyChapter.call(ChapterRetry(serial, prevState.chapterId, newChapterId, prevState.page,
+                        prevState.scroll, delta != 0, null))
+                }
                 return@launchLoadingJob
             }
             val newState = clampChapterPosition(if (delta == 0) prevState else chapterResumeState(newChapterId))

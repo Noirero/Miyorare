@@ -185,6 +185,9 @@ abstract class ChaptersPagesViewModel(
 
 	val onActionDone = MutableEventFlow<ReversibleAction>()
 	val onDownloadStarted = MutableEventFlow<Unit>()
+
+	/** Fired when a download tap was deduplicated because the chapters are already being downloaded. */
+	val onDownloadAlreadyActive = MutableEventFlow<Unit>()
 	val onMangaRemoved = MutableEventFlow<Manga>()
 	val onOpenChapterInBrowser = MutableEventFlow<String>()
 
@@ -274,9 +277,10 @@ abstract class ChaptersPagesViewModel(
 		chapterListOptions,
 		selectedBranch.combine(selectedScanlator) { branch, scanlator -> branch to scanlator },
 		defaultChapterBranch,
-	) { options, branchAndScanlator, defaultBranch ->
+		chaptersQuery,
+	) { options, branchAndScanlator, defaultBranch, query ->
 		val (branch, scanlator) = branchAndScanlator
-		options.hasStatusFilter || branch != defaultBranch || scanlator != null
+		options.hasStatusFilter || branch != defaultBranch || scanlator != null || query.isNotBlank()
 	}.stateIn(viewModelScope + Dispatchers.Default, SharingStarted.Eagerly, false)
 
 	val newChaptersCount = mangaDetails
@@ -575,6 +579,7 @@ abstract class ChaptersPagesViewModel(
 			)
 		selectedBranch.value = defaultChapterBranch.value
 		selectedScanlator.value = null
+		chaptersQuery.value = ""
 	}
 
 	private inline fun updateChapterOptions(transform: ChapterListOptions.() -> ChapterListOptions) {
@@ -795,10 +800,18 @@ abstract class ChaptersPagesViewModel(
 			val manga = requireManga()
 			val active = activeChapterDownloads.value
 			val effectiveChapterIds = when {
-				chaptersIds == null && active.isAll -> return@launchJob
+				chaptersIds == null && active.isAll -> {
+					// Everything is already downloading: keep the dedupe guard, but do not let the
+					// tap vanish silently.
+					onDownloadAlreadyActive.call(Unit)
+					return@launchJob
+				}
 				chaptersIds == null -> null
 				else -> chaptersIds.filterNot(active::contains).toSet().takeIf { it.isNotEmpty() }
-					?: return@launchJob
+					?: run {
+						onDownloadAlreadyActive.call(Unit)
+						return@launchJob
+					}
 			}
 			val task = DownloadTask(
 				mangaId = manga.id,

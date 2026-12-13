@@ -1,6 +1,7 @@
 package org.koitharu.kotatsu.favourites.domain
 
 import android.content.Context
+import android.util.AtomicFile
 import androidx.core.content.edit
 import androidx.preference.PreferenceManager
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -12,6 +13,8 @@ import kotlinx.coroutines.flow.map
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.prefs.ListMode
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
+import java.io.File
+import java.io.IOException
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -54,6 +57,14 @@ class FavouriteDisplayPreferences @Inject constructor(
 	)
 
 	private val prefs = PreferenceManager.getDefaultSharedPreferences(context)
+	// Keep Private layout out of both settings/source export and Android backup/transfer.
+	private val privateMenuSetFile = AtomicFile(File(context.noBackupFilesDir, PRIVATE_MENU_SET_FILE))
+	private val menuSetStates = mapOf(
+		FavouriteSpace.NORMAL to MutableStateFlow(runCatching { prefs.getBoolean(KEY_MENU_SET_COLLAPSED, false) }.getOrDefault(false)),
+		FavouriteSpace.PRIVATE to MutableStateFlow(readPrivateMenuSetCollapsed() ?: false),
+	)
+
+	fun menuSetCollapsed(space: FavouriteSpace): StateFlow<Boolean> = menuSetStates.getValue(space).asStateFlow()
 	private val mutableState = MutableStateFlow(loadAll())
 	val state: StateFlow<Map<FavouriteContentType, Options>> = mutableState.asStateFlow()
 	private val mutableCategoryNavigationMode = MutableStateFlow(loadCategoryNavigationMode())
@@ -121,6 +132,42 @@ class FavouriteDisplayPreferences @Inject constructor(
 
 	fun setShowCategoryCounts(type: FavouriteContentType, value: Boolean) = update(type) {
 		copy(showCategoryCounts = value)
+	}
+
+	fun setMenuSetCollapsed(space: FavouriteSpace, value: Boolean) {
+		val state = menuSetStates.getValue(space)
+		if (state.value == value) return
+		when (space) {
+			FavouriteSpace.NORMAL -> prefs.edit { putBoolean(KEY_MENU_SET_COLLAPSED, value) }
+			FavouriteSpace.PRIVATE -> if (!writePrivateMenuSetCollapsed(value)) return
+		}
+		state.value = value
+	}
+
+	private fun readPrivateMenuSetCollapsed(): Boolean? = try {
+		when (privateMenuSetFile.readFully().singleOrNull()?.toInt()) {
+			0 -> false
+			1 -> true
+			else -> null
+		}
+	} catch (_: IOException) {
+		null
+	}
+
+	private fun writePrivateMenuSetCollapsed(value: Boolean): Boolean {
+		val output = try {
+			privateMenuSetFile.startWrite()
+		} catch (_: IOException) {
+			return false
+		}
+		return try {
+			output.write(if (value) 1 else 0)
+			privateMenuSetFile.finishWrite(output)
+			readPrivateMenuSetCollapsed() == value
+		} catch (_: IOException) {
+			privateMenuSetFile.failWrite(output)
+			false
+		}
 	}
 
 	fun setCategoryNavigationMode(value: FavouriteCategoryNavigationMode) {
@@ -308,6 +355,8 @@ class FavouriteDisplayPreferences @Inject constructor(
 		private const val KEY_SHOW_CONTINUE_READING = "show_continue_reading"
 		private const val KEY_SHOW_CATEGORY_TABS = "show_category_tabs"
 		private const val KEY_SHOW_CATEGORY_COUNTS = "show_category_counts"
+		internal const val KEY_MENU_SET_COLLAPSED = "favourites_normal_menu_set_collapsed"
+		internal const val PRIVATE_MENU_SET_FILE = "miyorare_private_menu_set_layout"
 		private const val KEY_CATEGORY_NAVIGATION_MODE = "favourites_category_navigation_mode"
 		private const val KEY_HIDDEN_VIRTUAL_CATEGORY_IDS = "favourites_hidden_virtual_category_ids"
 	}

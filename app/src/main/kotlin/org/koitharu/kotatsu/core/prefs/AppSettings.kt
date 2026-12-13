@@ -17,10 +17,16 @@ import androidx.preference.PreferenceManager
 import dagger.hilt.android.qualifiers.ApplicationContext
 import eu.kanade.tachiyomi.util.lang.Hash
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -49,10 +55,13 @@ import org.koitharu.kotatsu.parsers.util.nullIfEmpty
 import org.koitharu.kotatsu.reader.domain.ReaderColorFilter
 import org.koitharu.kotatsu.reader.domain.ReaderCustomTint
 import org.koitharu.kotatsu.reader.domain.ReaderTintBlendMode
+import org.koitharu.kotatsu.search.domain.SearchResultCache
 import java.io.File
 import java.net.Proxy
 import java.util.UUID
 import java.util.EnumSet
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -60,6 +69,7 @@ import javax.inject.Singleton
 class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 
 	private val prefs = PreferenceManager.getDefaultSharedPreferences(context)
+	private val mangaDetailsStyleLock = ReentrantLock()
 	// Serialize active download-root publication with confirmed physical removal.
 	internal val downloadDestinationMutationLock = Any()
 	private val discordCredentials = context.getSharedPreferences("miyorare_discord_credentials", Context.MODE_PRIVATE)
@@ -253,6 +263,14 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 	val isNavLabelsVisible: Boolean
 		get() = prefs.getBoolean(KEY_NAV_LABELS, true)
 
+	/** Missing or malformed restored preferences retain the existing navigation appearance. */
+	val isNavBackgroundSolid: Boolean
+		get() = try {
+			prefs.getBoolean(KEY_NAV_SOLID_BACKGROUND, false)
+		} catch (_: ClassCastException) {
+			false
+		}
+
 	val isNavBarPinned: Boolean
 		get() = prefs.getBoolean(KEY_NAV_PINNED, false)
 
@@ -415,7 +433,10 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 
 	var isNsfwContentDisabled: Boolean
 		get() = prefs.getBoolean(KEY_DISABLE_NSFW, false)
-		set(value) = prefs.edit { putBoolean(KEY_DISABLE_NSFW, value) }
+		set(value) {
+			if (value == isNsfwContentDisabled) return
+			SearchResultCache.mutatePolicy { prefs.edit { putBoolean(KEY_DISABLE_NSFW, value) } }
+		}
 
 	var appLocales: LocaleListCompat
 		get() {
@@ -697,6 +718,54 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 
 	val exhentaiFullTitle: Boolean get() = prefs.getBoolean(KEY_EXHENTAI_FULL_TITLE, false)
 
+	/** AppSettings has already loaded these preferences. Never wait on a style write at entry. */
+	internal fun currentMangaDetailsVisualStyleOrNull(): MangaDetailsVisualStyle? {
+		if (!mangaDetailsStyleLock.tryLock()) return null
+		return try {
+			readMangaDetailsVisualStyle()
+		} finally {
+			mangaDetailsStyleLock.unlock()
+		}
+	}
+
+	private fun readMangaDetailsVisualStyle(): MangaDetailsVisualStyle =
+		MangaDetailsVisualStyle.fromStoredValue(try {
+			prefs.getString(KEY_MANGA_DETAILS_VISUAL_STYLE, null)
+		} catch (_: ClassCastException) {
+			null
+		})
+
+	/** Subscribe before the initial read so a concurrent apply cannot fall between them. */
+	internal fun observeMangaDetailsVisualStyle(): Flow<MangaDetailsVisualStyle> =
+		callbackFlow {
+			val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+				if (key == null || key == KEY_MANGA_DETAILS_VISUAL_STYLE) trySend(Unit)
+			}
+			prefs.registerOnSharedPreferenceChangeListener(listener)
+			trySend(Unit)
+			awaitClose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+		}.conflate().map {
+			mangaDetailsStyleLock.withLock { readMangaDetailsVisualStyle() }
+		}.distinctUntilChanged().flowOn(Dispatchers.IO)
+
+	internal suspend fun saveMangaDetailsVisualStyle(style: MangaDetailsVisualStyle): Boolean =
+		withContext(Dispatchers.IO) {
+			mangaDetailsStyleLock.withLock {
+				val key = KEY_MANGA_DETAILS_VISUAL_STYLE
+				val previous = prefs.all[key]
+				if (previous == style.id) return@withLock true
+				val saved = prefs.edit().putString(key, style.id).commit()
+				if (!saved) {
+					// A failed commit still updates SharedPreferences in memory. Restore the
+					// previous raw value before preference observers can publish the selection.
+					prefs.edit {
+						if (previous == null) remove(key) else putAll(mapOf(key to previous))
+					}
+				}
+				saved
+			}
+		}
+
 	var detailsUiMode: DetailsUiMode
 		get() = prefs.getEnumValue(KEY_DETAILS_UI, COMPACT)
 		set(value) = prefs.edit { putEnumValue(KEY_DETAILS_UI, value) }
@@ -766,17 +835,13 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 	}
 
 	/**
-	 * Ids of installed novel (text) extension sources, remembered from the last extension scan.
+	 * Historical ids of successfully observed novel (text) extension sources.
 	 * Loading extensions needs a classloader pass, so right after launch a novel already in the
 	 * library would otherwise look like a manga source and open in the image reader.
 	 */
 	var novelSourceIds: Set<Long>
-		get() = prefs.getStringSet(KEY_NOVEL_SOURCE_IDS, emptySet())
-			.orEmpty()
-			.mapNotNullToSet { it.toLongOrNull() }
-		set(value) = prefs.edit {
-			putStringSet(KEY_NOVEL_SOURCE_IDS, value.mapToSet { it.toString() })
-		}
+		get() = readNovelSourceIds(prefs)
+		set(value) = writeNovelSourceIds(prefs, value)
 
 	var isGlobalSearchNovelScope: Boolean
 		get() = prefs.getBoolean(KEY_GLOBAL_SEARCH_NOVEL_SCOPE, false)
@@ -891,12 +956,16 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 	/** Package names of extensions hidden from Explore. They remain in the extension manager. */
 	var mihonHiddenPackages: Set<String>
 		get() = prefs.getStringSet(KEY_MIHON_HIDDEN_PACKAGES, emptySet()).orEmpty()
-		set(value) = prefs.edit { putStringSet(KEY_MIHON_HIDDEN_PACKAGES, value) }
+		set(value) = org.koitharu.kotatsu.mihon.MihonExtensionManager.mutateSearchEligibility {
+			prefs.edit { putStringSet(KEY_MIHON_HIDDEN_PACKAGES, value) }
+		}
 
 	/** Mihon source ids disabled from Explore and source-wide searches, independently per source. */
 	var mihonDisabledSourceIds: Set<String>
 		get() = prefs.getStringSet(KEY_MIHON_DISABLED_SOURCE_IDS, emptySet()).orEmpty()
-		set(value) = prefs.edit { putStringSet(KEY_MIHON_DISABLED_SOURCE_IDS, value) }
+		set(value) = org.koitharu.kotatsu.mihon.MihonExtensionManager.mutateSearchEligibility {
+			prefs.edit { putStringSet(KEY_MIHON_DISABLED_SOURCE_IDS, value) }
+		}
 
 	/** LNReader plugin ids hidden from Explore. Mirrors [mihonHiddenPackages] for novel plugins. */
 	var lnHiddenPlugins: Set<String>
@@ -1011,6 +1080,10 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 	var isSuggestionsEnabled: Boolean
 		get() = prefs.getBoolean(KEY_SUGGESTIONS, false)
 		set(value) = prefs.edit { putBoolean(KEY_SUGGESTIONS, value) }
+
+	var isSuggestionsHideLibrary: Boolean
+		get() = prefs.getBoolean(KEY_SUGGESTIONS_HIDE_LIBRARY, true)
+		set(value) = prefs.edit { putBoolean(KEY_SUGGESTIONS_HIDE_LIBRARY, value) }
 
 	val isSuggestionsWiFiOnly: Boolean
 		get() = prefs.getBoolean(KEY_SUGGESTIONS_WIFI_ONLY, false)
@@ -1396,13 +1469,21 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		.onStart { emit(null) }
 		.flowOn(Dispatchers.IO)
 
-	fun getAllValues(): Map<String, *> = prefs.all
+	fun getAllValues(): Map<String, *> = mangaDetailsStyleLock.withLock { prefs.all }
 
 	// NOTE: intentionally does NOT clear() existing prefs. A restore should merge the backed-up
 	// values over the current ones, not wipe everything first — clearing dropped local-only prefs
 	// (e.g. the per-install onboarding state) and sent the app back to the welcome screen.
-	fun upsertAll(m: Map<String, *>) = prefs.edit {
-		putAll(RestoredPreferencePolicy.filterNative(m))
+	fun upsertAll(m: Map<String, *>) {
+		val restored = RestoredPreferencePolicy.filterNative(m)
+		val write = {
+			if (KEY_MANGA_DETAILS_VISUAL_STYLE in restored) {
+				mangaDetailsStyleLock.withLock { prefs.edit { putAll(restored) } }
+			} else {
+				prefs.edit { putAll(restored) }
+			}
+		}
+		if (KEY_DISABLE_NSFW in restored) SearchResultCache.mutatePolicy(write) else write()
 	}
 
 	private fun isBackgroundNetworkRestricted(): Boolean {
@@ -1558,6 +1639,7 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		const val KEY_HISTORY_GROUPING = "history_grouping"
 		const val KEY_UPDATED_GROUPING = "updated_grouping"
 		const val KEY_PROGRESS_INDICATORS = "reading_indicator_enabled"
+		private const val KEY_MANGA_DETAILS_VISUAL_STYLE = "manga_details_visual_style"
 		const val KEY_DETAILS_UI = "details_ui"
 		const val KEY_REVERSE_CHAPTERS = "reverse_chapters"
 		const val KEY_GRID_VIEW_CHAPTERS = "grid_view_chapters"
@@ -1565,6 +1647,7 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		const val KEY_PAGES_NUMBERS = "pages_numbers"
 		const val KEY_SCREENSHOTS_POLICY = "screenshots_policy"
 		const val KEY_SUGGESTIONS = "suggestions"
+		const val KEY_SUGGESTIONS_HIDE_LIBRARY = "suggestions_hide_library"
 		const val KEY_SUGGESTIONS_WIFI_ONLY = "suggestions_wifi"
 		const val KEY_SUGGESTIONS_EXCLUDE_NSFW = "suggestions_exclude_nsfw"
 		const val KEY_SUGGESTIONS_EXCLUDE_NOVELS = "suggestions_exclude_novels"
@@ -1619,6 +1702,7 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		const val KEY_SCROBBLING_PROGRESS_SYNC = "scrobbling_progress_sync"
 		const val KEY_NAV_MAIN = "nav_main"
 		const val KEY_NAV_LABELS = "nav_labels"
+		const val KEY_NAV_SOLID_BACKGROUND = "nav_solid_background"
 		const val KEY_NAV_PINNED = "nav_pinned"
 		const val KEY_NAV_CONTINUE_POSITION = "nav_continue_position"
 		const val KEY_NAV_LEGACY = "nav_legacy"
@@ -1665,6 +1749,13 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		const val KEY_EXHENTAI_FULL_TITLE = "exhentai_full_title"
 		const val KEY_MANGA_LIST_BADGES = "manga_list_badges"
 		const val KEY_NOVEL_SOURCE_IDS = "novel_source_ids"
+
+		internal fun readNovelSourceIds(prefs: SharedPreferences): Set<Long> =
+			prefs.getStringSet(KEY_NOVEL_SOURCE_IDS, emptySet()).orEmpty().mapNotNullToSet { it.toLongOrNull() }
+
+		internal fun writeNovelSourceIds(prefs: SharedPreferences, value: Set<Long>) = prefs.edit {
+			putStringSet(KEY_NOVEL_SOURCE_IDS, value.mapToSet { it.toString() })
+		}
 		const val KEY_GLOBAL_SEARCH_NOVEL_SCOPE = "global_search_novel_scope"
 		const val KEY_SEARCH_PINNED_ONLY = "search_pinned_only"
 		const val KEY_SEARCH_LOCAL_ONLY = "search_local_only"

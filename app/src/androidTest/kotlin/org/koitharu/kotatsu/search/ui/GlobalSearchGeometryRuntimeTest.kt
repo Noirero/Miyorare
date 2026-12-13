@@ -1,5 +1,8 @@
 package org.koitharu.kotatsu.search.ui
 
+import android.app.Activity
+import android.app.Instrumentation
+import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Rect
 import android.util.Log
@@ -9,13 +12,17 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.lifecycle.ViewModelProvider
 import androidx.preference.PreferenceManager
 import androidx.recyclerview.widget.RecyclerView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.google.android.material.button.MaterialButtonToggleGroup
 import com.hannesdorfmann.adapterdelegates4.ListDelegationAdapter
 import dagger.hilt.android.testing.HiltAndroidRule
 import dagger.hilt.android.testing.HiltAndroidTest
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -25,6 +32,7 @@ import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.SampleData
 import org.koitharu.kotatsu.core.model.LocalMangaSource
 import org.koitharu.kotatsu.core.model.UnknownMangaSource
+import org.koitharu.kotatsu.core.nav.AppRouter
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.prefs.MiyorareAppearance
 import org.koitharu.kotatsu.core.prefs.MiyorareDesignStyle
@@ -37,8 +45,12 @@ import org.koitharu.kotatsu.list.ui.size.DynamicItemSizeResolver
 import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.parsers.model.MangaTag
 import org.koitharu.kotatsu.scrobbling.mangaupdates.ui.MangaUpdatesAuthActivity
+import org.koitharu.kotatsu.search.domain.SearchKind
+import org.koitharu.kotatsu.search.ui.multi.SearchActivity
+import org.koitharu.kotatsu.search.ui.multi.SearchViewModel
 import org.koitharu.kotatsu.search.ui.multi.SearchResultsListModel
 import org.koitharu.kotatsu.search.ui.multi.adapter.searchResultsAD
+import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
 import javax.inject.Provider
 import kotlin.math.abs
@@ -57,6 +69,105 @@ class GlobalSearchGeometryRuntimeTest {
     @Before fun setUp() {
         hiltRule.inject()
         imageLoaderProvider.get()
+    }
+
+    @Test fun resultSegmentsKeepExplicitScopeAcrossRecreationAndRouteTheSameQuery() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val prefs = PreferenceManager.getDefaultSharedPreferences(context)
+        val keys = listOf(AppSettings.KEY_GLOBAL_SEARCH_NOVEL_SCOPE, AppSettings.KEY_SEARCH_LOCAL_ONLY)
+        val previous = keys.associateWith { key -> prefs.all[key] }
+        try {
+            settings.isSearchLocalOnly = true
+            for (initialNovel in listOf(false, true)) {
+                // Contextual entry must not replace the last manual scope.
+                settings.isGlobalSearchNovelScope = !initialNovel
+                val query = "scope regression fixture"
+                val intent = Intent(context, SearchActivity::class.java)
+                    .putExtra(AppRouter.KEY_QUERY, query)
+                    .putExtra(AppRouter.KEY_KIND, SearchKind.TITLE)
+                    .putExtra(AppRouter.KEY_CATALOG_NOVEL_SCOPE, initialNovel)
+                ActivityScenario.launch<SearchActivity>(intent).use { scenario ->
+                    val initial = if (initialNovel) R.id.button_search_novel else R.id.button_search_manga
+                    val target = if (initialNovel) R.id.button_search_manga else R.id.button_search_novel
+                    fun assertInitialScope(activity: SearchActivity) {
+                        val segments = activity.findViewById<MaterialButtonToggleGroup>(R.id.search_content_type)
+                        assertEquals(initial, segments.checkedButtonId)
+                        assertEquals(!initialNovel, settings.isGlobalSearchNovelScope)
+                        val manga = segments.findViewById<View>(R.id.button_search_manga)
+                        val novel = segments.findViewById<View>(R.id.button_search_novel)
+                        assertTrue(manga.width > 0 && novel.width > 0)
+                        assertTrue("Equal segment widths", abs(manga.width - novel.width) <= 1)
+                    }
+                    instrumentation.waitForIdleSync()
+                    scenario.onActivity(::assertInitialScope)
+                    scenario.recreate()
+                    instrumentation.waitForIdleSync()
+                    scenario.onActivity(::assertInitialScope)
+
+                    // Change the preference independently so only a manual selection can restore it.
+                    settings.isGlobalSearchNovelScope = initialNovel
+                    val captured = AtomicReference<Intent?>(null)
+                    val before = AtomicReference<SearchActivity>()
+                    val beforeVm = AtomicReference<SearchViewModel>()
+                    val monitor = object : Instrumentation.ActivityMonitor() {
+                        override fun onStartActivity(intent: Intent): Instrumentation.ActivityResult? {
+                            if (intent.component?.className != SearchActivity::class.java.name) return null
+                            captured.set(Intent(intent))
+                            return Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null)
+                        }
+                    }
+                    instrumentation.addMonitor(monitor)
+                    try {
+                        scenario.onActivity { activity ->
+                            before.set(activity)
+                            beforeVm.set(ViewModelProvider(activity)[SearchViewModel::class.java])
+                            val segments = activity.findViewById<MaterialButtonToggleGroup>(R.id.search_content_type)
+                            val button = segments.findViewById<View>(target)
+                            assertTrue("Target segment must be enabled and clickable", button.isEnabled && button.isClickable)
+                            button.performClick()
+                            assertEquals(target, segments.checkedButtonId)
+                            assertEquals(!initialNovel, beforeVm.get().isNovelScope)
+                            val original = segments.findViewById<View>(initial)
+                            assertTrue("Both tabs remain interactive while searches change", original.isEnabled && original.isClickable)
+                            original.performClick()
+                            assertEquals(initial, segments.checkedButtonId)
+                            button.performClick()
+                            assertEquals(target, segments.checkedButtonId)
+                        }
+                        instrumentation.waitForIdleSync()
+                        scenario.onActivity { activity ->
+                            val vm = ViewModelProvider(activity)[SearchViewModel::class.java]
+                            assertTrue("Scope switch must preserve Activity instance", activity === before.get())
+                            assertTrue("Scope switch must preserve session ViewModel", vm === beforeVm.get())
+                            assertEquals(query, vm.query)
+                            assertEquals(SearchKind.TITLE, vm.kind)
+                            assertEquals(!initialNovel, vm.isNovelScope)
+                            assertEquals(!initialNovel, settings.isGlobalSearchNovelScope)
+                            assertTrue(settings.isSearchLocalOnly)
+                        }
+                        assertTrue("A tab switch must not launch a new SearchActivity", captured.get() == null)
+                        scenario.recreate()
+                        instrumentation.waitForIdleSync()
+                        scenario.onActivity { activity ->
+                            val vm = ViewModelProvider(activity)[SearchViewModel::class.java]
+                            assertEquals(!initialNovel, vm.isNovelScope)
+                            assertEquals(target, activity.findViewById<MaterialButtonToggleGroup>(R.id.search_content_type).checkedButtonId)
+                            assertEquals(query, vm.query)
+                            assertEquals(SearchKind.TITLE, vm.kind)
+                        }
+                    } finally {
+                        instrumentation.removeMonitor(monitor)
+                    }
+                }
+            }
+        } finally {
+            prefs.edit().apply {
+                previous.forEach { (key, value) ->
+                    if (value is Boolean) putBoolean(key, value) else remove(key)
+                }
+            }.commit()
+        }
     }
 
     @Test fun narrowHeadersKeepMetadataAndActionsReadable() = withRows { row, width, scale, bind ->

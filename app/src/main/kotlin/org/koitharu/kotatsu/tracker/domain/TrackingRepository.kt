@@ -29,6 +29,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 
 private const val NO_ID = 0L
+// Existing global Feed retention limit, shared by tracker writes and maintenance cleanup.
 private const val MAX_LOG_SIZE = 120
 
 @Reusable
@@ -123,11 +124,27 @@ class TrackingRepository @Inject constructor(
 	suspend fun getLogsCount() = db.getTrackLogsDao().count()
 	suspend fun clearLogs() = db.getTrackLogsDao().clear()
 
-	suspend fun removeLog(id: Long): ReversibleHandle? {
+	suspend fun removeLog(id: Long): ReversibleHandle? = removeLogs(setOf(id))
+
+	suspend fun removeLogs(ids: Set<Long>): ReversibleHandle? {
+		if (ids.isEmpty()) return null
 		val dao = db.getTrackLogsDao()
-		val entity = dao.findById(id) ?: return null
-		dao.delete(id)
-		return ReversibleHandle { dao.insert(entity) }
+		val removed = db.withTransaction {
+			ids.mapNotNull { id ->
+				val row = dao.findById(id) ?: return@mapNotNull null
+				dao.delete(id)
+				row
+			}
+		}
+		if (removed.isEmpty()) return null
+		return ReversibleHandle {
+			db.withTransaction {
+				for (row in removed) {
+					// Import can reuse an ID before Undo; never replace a newer notification.
+					if (dao.findById(row.id) == null && row.mangaId in db.getMangaDao()) dao.insert(row)
+				}
+			}
+		}
 	}
 
 	/** Explicit Feed acknowledgement: only selected notification IDs, never reading history. */
@@ -164,7 +181,10 @@ class TrackingRepository @Inject constructor(
 					createdAt = System.currentTimeMillis(),
 					isUnread = true,
 				)
-				db.getTrackLogsDao().insert(logEntity)
+				db.getTrackLogsDao().run {
+					insert(logEntity)
+					trim(MAX_LOG_SIZE)
+				}
 			}
 		}
 	}

@@ -1,0 +1,50 @@
+name: QEMU observer contract
+
+on:
+  pull_request:
+    branches: [Amain2]
+    types: [opened, synchronize, reopened]
+    paths:
+      - '.github/scripts/qemu-lifecycle-observer.py'
+      - '.github/scripts/ci_android_runtime_reuse.py'
+      - '.github/workflows/pr-compile-unit-check.yml'
+      - '.github/workflows/qemu-observer-contract.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  host-contract:
+    name: QEMU observer host contract (diagnostic)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      QEMU_EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+      QEMU_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      QEMU_PR_NUMBER: ${{ github.event.pull_request.number }}
+    steps:
+      - name: Checkout exact PR head
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Validate pure observer and scope-proof contracts
+        run: |
+          python3 .github/scripts/qemu-lifecycle-observer.py --self-test
+          python3 -m unittest discover -s .github/scripts -p 'test_ci_android_runtime_reuse.py'
+      - name: Start passive observer and probe host capabilities
+        run: python3 .github/scripts/qemu-lifecycle-observer.py start "$RUNNER_TEMP/qemu-observer"
+      - name: Stop observer across a step boundary
+        if: always()
+        run: python3 .github/scripts/qemu-lifecycle-observer.py stop "$RUNNER_TEMP/qemu-observer"
+      - name: Verify exit event capture and cgroup capability
+        run: python3 .github/scripts/qemu-lifecycle-observer.py check "$RUNNER_TEMP/qemu-observer"
+      - name: Preserve host contract evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qemu-observer-contract-evidence
+          path: ${{ runner.temp }}/qemu-observer/
+          if-no-files-found: warn
+          retention-days: 3

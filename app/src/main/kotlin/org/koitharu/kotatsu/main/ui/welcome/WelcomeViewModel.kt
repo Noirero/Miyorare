@@ -4,10 +4,12 @@ import android.content.Intent
 import android.net.Uri
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collect
 import org.koitharu.kotatsu.backup.MihonBackupManager
 import org.koitharu.kotatsu.backup.MihonBackupManager.RestoreReport
+import org.koitharu.kotatsu.backup.RestoreWriteState
 import org.koitharu.kotatsu.core.prefs.ColorScheme
 import org.koitharu.kotatsu.core.prefs.MiyorareAdaptivePalette
 import org.koitharu.kotatsu.core.prefs.MiyorareAppearance
@@ -27,6 +29,7 @@ import javax.inject.Inject
 data class RestoreBackupResult(
 	val report: RestoreReport?,
 	val error: Throwable?,
+	val interruptionMessageRes: Int? = null,
 )
 
 @HiltViewModel
@@ -130,13 +133,16 @@ class WelcomeViewModel @Inject constructor(
 
 	fun restoreBackup(uri: Uri) {
 		launchLoadingJob(Dispatchers.Default) {
+			val writeState = RestoreWriteState()
 			val result = runCatching {
-				backupManager.restoreBackup(uri, MihonBackupManager.Options())
+				backupManager.restoreBackup(uri, MihonBackupManager.Options(), writeState = writeState)
 			}
+			(result.exceptionOrNull() as? CancellationException)?.let { throw it }
 			onBackupRestored.call(
 				RestoreBackupResult(
 					report = result.getOrNull(),
 					error = result.exceptionOrNull(),
+					interruptionMessageRes = if (result.isFailure) writeState.interruptionMessageRes else null,
 				),
 			)
 		}

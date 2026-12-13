@@ -57,6 +57,7 @@ import org.koitharu.kotatsu.discovery.domain.*
 import org.koitharu.kotatsu.discovery.ui.DiscoveryHubFragment
 import org.koitharu.kotatsu.main.ui.MainActivity
 import org.koitharu.kotatsu.settings.SettingsActivity
+import org.koitharu.kotatsu.settings.AppearanceSettingsFragment
 import org.koitharu.kotatsu.settings.nav.NavigationTransitionPreview
 import org.koitharu.kotatsu.settings.nav.NavigationTransitionSettingsFragment
 import org.koitharu.kotatsu.parsers.model.Manga
@@ -272,12 +273,9 @@ class DiscoveryNavigationRuntimeTest {
 							val visible = decor.isShown && bar?.isShown == true && bar.isLaidOut &&
 								bar.width > 0 && bar.height > 0
 							inputReady = focused && resumed && attached && visible
-							// One bounded recovery for the proven environment stall: WindowManager has already
-							// selected this window, but input focus was never delivered (resumed, attached and
-							// visible all true, focus false). Re-activating the task is the same action a user
-							// takes from Recents. It runs only here in readiness, never during the measured
-							// taps, and the gate still requires genuine system-delivered focus afterwards.
-							if (!inputReady && !focusRecoveryAttempted && !focused && resumed && attached && visible &&
+							readinessState = "focus=$focused resumed=$resumed attached=$attached visible=$visible"
+							// Local uses the plain readiness gate; leave the existing Hub path unchanged.
+							if (route != "local" && !inputReady && !focusRecoveryAttempted && !focused && resumed && attached && visible &&
 								SystemClock.uptimeMillis() - readinessStart >= 2_000) {
 								focusRecoveryAttempted = true
 								Log.i("DiscoveryFocusDiag", "route=$route focus_recovery_attempt $readinessState " +
@@ -287,10 +285,13 @@ class DiscoveryNavigationRuntimeTest {
 										?.moveTaskToFront(activity.taskId, 0)
 								}.onFailure { Log.w("DiscoveryFocusDiag", "route=$route focus recovery unavailable", it) }
 							}
-							readinessState = "focus=$focused resumed=$resumed attached=$attached visible=$visible"
 						}
 						inputReady
 					}
+				} catch (timeout: ComposeTimeoutException) {
+					// Identify this pre-tap gate, not arbitrary Compose or navigation assertions.
+					Log.i("DiscoveryFocusDiag", "route=$route readiness_timeout=true input_ready=$inputReady $readinessState")
+					throw timeout
 				} finally {
 					Log.i("MiyorareNavMatched", "$prefix input_ready=$inputReady $readinessState wait_ms=${SystemClock.uptimeMillis() - readinessStart}")
 					Log.i("DiscoveryFocusDiag", "route=$route focus_recovery attempted=$focusRecoveryAttempted input_ready=$inputReady $readinessState")
@@ -733,6 +734,58 @@ class DiscoveryNavigationRuntimeTest {
 				assertEquals(Lifecycle.State.RESUMED, active.single().lifecycle.currentState)
 				assertEquals(R.id.nav_discovery_hub, activity.bottomNav!!.selectedItemId)
 				assertEquals(0, fm.backStackEntryCount)
+			}
+		}
+	}
+
+	@Test fun navigationBackgroundSettingUpdatesPreviewAndPersistsWithoutChangingSelection() {
+		val raw = PreferenceManager.getDefaultSharedPreferences(app)
+		assertTrue(raw.edit().remove(AppSettings.KEY_NAV_SOLID_BACKGROUND)
+			.putBoolean(AppSettings.KEY_NAV_LEGACY, false).commit())
+		assertFalse(settings.isNavBackgroundSolid)
+		settings.setMiyorareDesignStyle(MiyorareDesignStyle.MODERN)
+		fun findBar(view: View): FloatingBottomNavigationView? {
+			if (view is FloatingBottomNavigationView) return view
+			if (view is ViewGroup) for (i in 0 until view.childCount) {
+				findBar(view.getChildAt(i))?.let { return it }
+			}
+			return null
+		}
+		ActivityScenario.launch<SettingsActivity>(Intent(app, SettingsActivity::class.java)).use { scenario ->
+			scenario.onActivity { it.openFragment(AppearanceSettingsFragment::class.java, null, false) }
+			val title = app.getString(R.string.navigation_bar_background)
+			compose.waitUntil(10000) { compose.onAllNodesWithText(title).fetchSemanticsNodes().isNotEmpty() }
+			compose.onNodeWithText(title).performScrollTo().performClick()
+			compose.onNodeWithText(app.getString(R.string.navigation_bar_background_solid)).performClick()
+			compose.waitUntil(5000) { settings.isNavBackgroundSolid }
+			compose.waitForIdle()
+			scenario.onActivity { activity ->
+				assertTrue(checkNotNull(findBar(activity.window.decorView)).solidBackground)
+			}
+		}
+		launch().use { scenario ->
+			lateinit var bar: FloatingBottomNavigationView
+			var selected = 0
+			scenario.onActivity { activity ->
+				bar = checkNotNull(activity.bottomNav as? FloatingBottomNavigationView)
+				selected = bar.selectedItemId
+				assertTrue(bar.solidBackground)
+			}
+			for (legacy in listOf(false, true)) {
+				assertTrue(raw.edit().putBoolean(AppSettings.KEY_NAV_LEGACY, legacy).commit())
+				compose.waitForIdle()
+				for (solid in listOf(false, true)) {
+					assertTrue(raw.edit().putBoolean(AppSettings.KEY_NAV_SOLID_BACKGROUND, solid).commit())
+					compose.waitUntil(5000) { bar.solidBackground == solid }
+					compose.waitForIdle()
+					scenario.onActivity { assertEquals(selected, bar.selectedItemId) }
+				}
+			}
+			scenario.recreate()
+			compose.waitForIdle()
+			scenario.onActivity { activity ->
+				assertTrue(checkNotNull(activity.bottomNav as? FloatingBottomNavigationView).solidBackground)
+				assertEquals(selected, activity.bottomNav!!.selectedItemId)
 			}
 		}
 	}

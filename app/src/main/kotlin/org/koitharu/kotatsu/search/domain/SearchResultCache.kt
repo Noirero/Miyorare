@@ -1,43 +1,75 @@
 package org.koitharu.kotatsu.search.domain
 
+import android.content.SharedPreferences
 import android.os.SystemClock
+import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.parsers.model.MangaSource
+import java.util.WeakHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 
-private const val SEARCH_CACHE_TTL_MS = 90_000L
-private const val SEARCH_CACHE_MAX_ENTRIES = 96
-
 @Singleton
-class SearchResultCache @Inject constructor() {
+class SearchResultCache @Inject constructor(settings: AppSettings) {
 
-	private data class Entry(
-		val createdAt: Long,
-		val result: SearchResults,
-	)
-
-	private val cache = LinkedHashMap<String, Entry>(SEARCH_CACHE_MAX_ENTRIES, 0.75f, true)
-
-	@Synchronized
-	fun get(source: MangaSource, query: String, kind: SearchKind): SearchResults? {
-		val key = key(source, query, kind)
-		val entry = cache[key] ?: return null
-		if (SystemClock.elapsedRealtime() - entry.createdAt > SEARCH_CACHE_TTL_MS) {
-			cache.remove(key)
-			return null
-		}
-		return entry.result
+	private val store = SearchCacheStore<String, SearchResults>(SystemClock::elapsedRealtime) {
+		settings.isNsfwContentDisabled
+	}
+	// SharedPreferences holds weak listener references. Keep this for the singleton lifetime.
+	private val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+		if (key == null || key == AppSettings.KEY_DISABLE_NSFW) store.policyChanged()
 	}
 
-	@Synchronized
-	fun put(source: MangaSource, query: String, kind: SearchKind, result: SearchResults) {
-		cache[key(source, query, kind)] = Entry(SystemClock.elapsedRealtime(), result)
-		while (cache.size > SEARCH_CACHE_MAX_ENTRIES) {
-			val oldestKey = cache.entries.firstOrNull()?.key ?: break
-			cache.remove(oldestKey)
+	init {
+		settings.subscribe(listener)
+		synchronized(mutationLock) {
+			stores[this] = Unit
+			repeat(mutations) { store.beginPolicyMutation() }
 		}
 	}
 
-	private fun key(source: MangaSource, query: String, kind: SearchKind): String =
-		"${source.name}\n${kind.name}\n${query.trim().lowercase()}"
+	internal val policies = store.policies
+	internal fun capturePolicy(): SearchCachePolicy = store.capture()
+	internal fun isCurrent(policy: SearchCachePolicy): Boolean = store.isCurrent(policy)
+	internal fun publishIfCurrent(policy: SearchCachePolicy, block: () -> Unit): Boolean = store.publishIfCurrent(policy, block)
+
+	internal fun get(source: MangaSource, query: String, kind: SearchKind, policy: SearchCachePolicy, revision: Long): SearchResults? =
+		store.get(key(source, query, kind, revision), policy)
+
+	internal fun putIfCurrent(
+		source: MangaSource,
+		query: String,
+		kind: SearchKind,
+		policy: SearchCachePolicy,
+		revision: Long,
+		result: SearchResults,
+		active: () -> Boolean,
+	): Boolean {
+		if (result.manga.isEmpty() || result.localTargets.isNotEmpty()) return false
+		return store.putIfCurrent(key(source, query, kind, revision), policy, result, active)
+	}
+
+	companion object {
+		private val mutationLock = Any()
+		private val stores = WeakHashMap<SearchResultCache, Unit>()
+		private var mutations = 0
+
+		/** Bracket the real preference write without holding the cache monitor during callbacks. */
+		internal fun mutatePolicy(block: () -> Unit) {
+			synchronized(mutationLock) {
+				mutations += 1
+				stores.keys.toList().forEach { it.store.beginPolicyMutation() }
+			}
+			try {
+				block()
+			} finally {
+				synchronized(mutationLock) {
+					mutations -= 1
+					stores.keys.toList().forEach { it.store.endPolicyMutation() }
+				}
+			}
+		}
+	}
+
+	private fun key(source: MangaSource, query: String, kind: SearchKind, revision: Long): String =
+		"${source.name}\n$revision\n${kind.name}\n${query.trim().lowercase()}"
 }

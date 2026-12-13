@@ -221,7 +221,10 @@ class RuntimeLagHardeningRegressionTest {
 		)
 		assertTrue(header.contains("funrefreshModernPresentation()=scheduleModernPresentation()"))
 		assertTrue(header.contains("applyNormalHeaderGeometry("))
-		assertTrue(header.contains("showDividers=LinearLayout.SHOW_DIVIDER_MIDDLE"))
+		assertTrue(
+			"Header must own both the Set-to-category separator and inter-category dividers",
+			header.contains("showDividers=LinearLayout.SHOW_DIVIDER_BEGINNINGorLinearLayout.SHOW_DIVIDER_MIDDLE"),
+		)
 		assertTrue(
 			"Normal tab configuration may style each tab, but must not restyle the whole header",
 			tabs.contains("if(privateFavourites)applyPrivateModernHeaderDensity(view)"),
@@ -732,9 +735,9 @@ class RuntimeLagHardeningRegressionTest {
 		val layout = source("res/layout/activity_downloads.xml")
 
 		val expandedGate = item.indexOf("if(item.isExpanded){")
-		val chapterCollect = item.indexOf("item.chapters.collect{chapters->")
+		val chapterCollect = item.indexOf("item.chapters.collect{state->")
 		assertTrue(expandedGate >= 0 && chapterCollect > expandedGate)
-		assertTrue(item.contains("else{chaptersJob?.cancel()chaptersJob=null}"))
+		assertTrue(item.contains("else{chaptersJob?.cancel()chaptersJob=nullbinding.layoutChaptersError.isVisible=false}"))
 		assertTrue(item.contains("binding.buttonExpand.isGone=false"))
 		assertFalse(item.contains("binding.buttonExpand.isGone=chapters.isNullOrEmpty()"))
 
@@ -796,17 +799,23 @@ class RuntimeLagHardeningRegressionTest {
 	fun `year in review does not recompute for every dashboard filter change`() {
 		val viewModel = source("kotlin/org/koitharu/kotatsu/stats/ui/StatsViewModel.kt")
 			.replace(Regex("\\s+"), "")
+		val repository = source("kotlin/org/koitharu/kotatsu/stats/data/StatsRepository.kt")
+			.replace(Regex("\\s+"), "")
 		val initBlock = viewModel.substringAfter("init{").substringBefore("funtoggleCategory")
 
 		assertTrue(viewModel.contains(").onStart{emit(Unit)}"))
-		assertTrue(
-			viewModel.contains(
-				"dashboardInvalidations.collectLatest{yearInReview.value=repository.getYearInReview(LocalDate.now().year)}",
-			),
-		)
+		assertTrue(viewModel.contains("dashboardInvalidations.collectLatest{repository.refreshYearInReview()}"))
+		assertTrue(repository.contains("refreshYearInReview()=yearReviewMutex.withLock{currentReview.value=getYearInReview("))
+		val clear = repository.substringAfter("funclearStats()=yearReviewMutex.withLock{", "")
+			.substringBefore("funobserveReaderJourneyChanges")
+		val reset = clear.indexOf("currentReview.value=YearInReview(")
+		assertTrue(clear.indexOf("db.getStatsDao().clear()") in 0 until reset)
+		assertTrue(clear.indexOf("clearVersion.value++") in (reset + 1) until clear.indexOf("currentReview.value=getYearInReview("))
+		val clearBlock = viewModel.substringAfter("funclearStats(){")
+		assertTrue(clearBlock.indexOf("repository.clearStats()") in 1 until clearBlock.indexOf("onActionDone.call("))
 		assertTrue(
 			"Year in Review should refresh from real data invalidations, not period/category/scope toggles",
-			initBlock.split("getYearInReview(").size - 1 == 1,
+			initBlock.split("refreshYearInReview(").size - 1 == 1 && !initBlock.contains("getYearInReview("),
 		)
 	}
 

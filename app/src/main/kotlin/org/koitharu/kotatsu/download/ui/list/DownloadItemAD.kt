@@ -41,6 +41,7 @@ import org.koitharu.kotatsu.core.util.ext.textAndVisible
 import org.koitharu.kotatsu.databinding.ItemDownloadBinding
 import org.koitharu.kotatsu.download.domain.DownloadPhase
 import org.koitharu.kotatsu.download.ui.list.chapters.DownloadChapter
+import org.koitharu.kotatsu.download.ui.list.chapters.DownloadChaptersState
 import org.koitharu.kotatsu.download.ui.list.chapters.downloadChapterAD
 import org.koitharu.kotatsu.favourites.data.EXTRA_FAVOURITE_SPACE
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
@@ -98,6 +99,7 @@ fun downloadItemAD(
 	var lastModernVisualState: WorkInfo.State? = null
 	var lastModernVisualPaused = false
 	var lastModernVisualHasError = false
+	var lastModernVisualPresence: DownloadFilePresence? = null
 	val primaryMarquee = if (isModernDownloads) DownloadMetadataMarquee(binding.textViewMetaPrimary, lifecycleOwner) else null
 	val secondaryMarquee = if (isModernDownloads) DownloadMetadataMarquee(binding.textViewMetaSecondary, lifecycleOwner) else null
 	var primarySourceName: String? = null
@@ -181,7 +183,8 @@ fun downloadItemAD(
 			lastModernVisualId == item.id &&
 			lastModernVisualState == item.workState &&
 			lastModernVisualPaused == item.isPaused &&
-			lastModernVisualHasError == hasError
+			lastModernVisualHasError == hasError &&
+			lastModernVisualPresence == item.filePresence
 		) {
 			return
 		}
@@ -189,6 +192,7 @@ fun downloadItemAD(
 		lastModernVisualState = item.workState
 		lastModernVisualPaused = item.isPaused
 		lastModernVisualHasError = hasError
+		lastModernVisualPresence = item.filePresence
 
 		// Download state owns the main semantic colour. A paused job stays paused-coloured even when
 		// an error message is present; the error is rendered separately instead of replacing state.
@@ -196,6 +200,7 @@ fun downloadItemAD(
 			item.workState == WorkInfo.State.RUNNING && item.isPaused -> modernPrimary
 			item.workState == WorkInfo.State.RUNNING && hasError -> modernError
 			item.workState == WorkInfo.State.RUNNING -> modernSecondary
+			item.workState == WorkInfo.State.SUCCEEDED && item.filePresence == DownloadFilePresence.MISSING_OR_MOVED -> modernError
 			item.workState == WorkInfo.State.SUCCEEDED -> modernSecondary
 			item.workState == WorkInfo.State.FAILED || item.workState == WorkInfo.State.CANCELLED -> modernError
 			else -> modernOnSurfaceVariant
@@ -234,6 +239,7 @@ fun downloadItemAD(
 		val statusIcon = when {
 			item.workState == WorkInfo.State.RUNNING && item.isPaused -> R.drawable.ic_action_pause
 			item.workState == WorkInfo.State.RUNNING -> R.drawable.ic_downloading
+			item.workState == WorkInfo.State.SUCCEEDED && item.filePresence == DownloadFilePresence.MISSING_OR_MOVED -> R.drawable.ic_alert_outline
 			item.workState == WorkInfo.State.SUCCEEDED -> R.drawable.ic_check
 			item.workState == WorkInfo.State.FAILED || item.workState == WorkInfo.State.CANCELLED -> R.drawable.ic_cancel_multiple
 			else -> R.drawable.ic_downloading
@@ -316,6 +322,7 @@ fun downloadItemAD(
 		binding.textViewStatus.setText(statusRes)
 		binding.progressBar.isEnabled = false
 		binding.textViewDetails.isVisible = false
+		binding.buttonQueueInfo.isVisible = false
 		binding.buttonCancel.isVisible = false
 		binding.buttonResume.isVisible = false
 		binding.buttonSkip.isVisible = false
@@ -327,11 +334,18 @@ fun downloadItemAD(
 		override fun onClick(v: View) {
 			when (v.id) {
 				R.id.button_cancel -> listener.onCancelClick(item)
-				R.id.button_resume -> listener.onResumeClick(item)
+				R.id.button_resume -> if (
+					item.workState == WorkInfo.State.FAILED || item.workState == WorkInfo.State.CANCELLED
+				) {
+					listener.onRetryClick(item)
+				} else {
+					listener.onResumeClick(item)
+				}
 				R.id.button_skip -> listener.onSkipClick(item)
 				R.id.button_skip_all -> listener.onSkipAllClick(item)
 				R.id.button_pause -> listener.onPauseClick(item)
 				R.id.button_expand -> listener.onExpandClick(item)
+				R.id.button_queue_info -> listener.onQueueInfoClick(item)
 				else -> listener.onItemClick(item, v)
 			}
 		}
@@ -350,6 +364,8 @@ fun downloadItemAD(
 	binding.buttonSkip.setOnClickListener(clickListener)
 	binding.buttonSkipAll.setOnClickListener(clickListener)
 	binding.buttonExpand.setOnClickListener(clickListener)
+	binding.buttonQueueInfo.setOnClickListener(clickListener)
+	binding.buttonChaptersRetry.setOnClickListener { listener.onChaptersRetryClick(item) }
 	itemView.setOnClickListener(clickListener)
 	itemView.setOnLongClickListener(clickListener)
 
@@ -380,6 +396,7 @@ fun downloadItemAD(
 		secondarySourceName = null
 		chaptersJob?.cancel()
 		chaptersJob = null
+		binding.layoutChaptersError.isVisible = false
 	}
 
 	bind { payloads ->
@@ -409,9 +426,18 @@ fun downloadItemAD(
 			if (chaptersJob == null || payloads.isEmpty()) {
 				chaptersJob?.cancel()
 				chaptersJob = lifecycleOwner.lifecycleScope.launch(start = CoroutineStart.UNDISPATCHED) {
-					item.chapters.collect { chapters ->
-						chaptersAdapter.emit(chapters)
-						scrollToCurrentChapter()
+					item.chapters.collect { state ->
+						when (state) {
+							DownloadChaptersState.Loading ->
+								binding.layoutChaptersError.isVisible = false
+							DownloadChaptersState.Failed ->
+								binding.layoutChaptersError.isVisible = true
+							is DownloadChaptersState.Loaded -> {
+								binding.layoutChaptersError.isVisible = false
+								chaptersAdapter.emit(state.chapters)
+								scrollToCurrentChapter()
+							}
+						}
 					}
 				}
 			} else if (ListModelDiffCallback.PAYLOAD_CHECKED_CHANGED in payloads) {
@@ -422,6 +448,7 @@ fun downloadItemAD(
 		} else {
 			chaptersJob?.cancel()
 			chaptersJob = null
+			binding.layoutChaptersError.isVisible = false
 		}
 		binding.buttonExpand.isChecked = item.isExpanded
 		binding.buttonExpand.setContentDescriptionAndTooltip(if (item.isExpanded) R.string.collapse else R.string.expand)
@@ -454,6 +481,7 @@ fun downloadItemAD(
 				binding.progressBar.isEnabled = true
 				binding.textViewPercent.isVisible = false
 				binding.textViewDetails.isVisible = false
+				binding.buttonQueueInfo.isVisible = true
 				binding.buttonCancel.isVisible = true
 				binding.buttonResume.isVisible = false
 				binding.buttonSkip.isVisible = false
@@ -509,6 +537,7 @@ fun downloadItemAD(
 				binding.textViewDetails.textAndVisible = detailsParts
 					.takeIf { it.isNotEmpty() }
 					?.joinToString("   •   ")
+				binding.buttonQueueInfo.isVisible = false
 				binding.buttonCancel.isVisible = true
 				binding.buttonResume.isVisible = item.canResume
 				binding.buttonResume.setText(if (item.error == null) R.string.resume else R.string.retry)
@@ -518,13 +547,24 @@ fun downloadItemAD(
 			}
 
 			WorkInfo.State.SUCCEEDED -> {
-				binding.textViewStatus.setText(R.string.download_complete)
+				binding.textViewStatus.setText(
+					if (item.filePresence == DownloadFilePresence.MISSING_OR_MOVED) {
+						R.string.downloads_file_missing_or_moved
+					} else {
+						R.string.download_complete
+					},
+				)
 				binding.progressBar.isIndeterminate = false
 				binding.progressBar.isVisible = false
 				binding.progressBar.isEnabled = true
 				binding.textViewPercent.isVisible = false
-				if (item.chaptersDownloaded > 0 || item.max > 0) {
-					val parts = ArrayList<CharSequence>(2)
+				if (item.filePresence == DownloadFilePresence.MISSING_OR_MOVED ||
+					item.chaptersDownloaded > 0 || item.max > 0
+				) {
+					val parts = ArrayList<CharSequence>(3)
+					if (item.filePresence == DownloadFilePresence.MISSING_OR_MOVED) {
+						parts += context.getString(R.string.downloads_file_missing_or_moved_detail)
+					}
 					if (item.chaptersDownloaded > 0) {
 						parts += context.resources.getQuantityStringSafe(
 							R.plurals.chapters,
@@ -538,6 +578,7 @@ fun downloadItemAD(
 				} else {
 					binding.textViewDetails.isVisible = false
 				}
+				binding.buttonQueueInfo.isVisible = false
 				binding.buttonCancel.isVisible = false
 				binding.buttonResume.isVisible = false
 				binding.buttonSkip.isVisible = false
@@ -565,8 +606,10 @@ fun downloadItemAD(
 					}
 				}
 				binding.textViewDetails.textAndVisible = failureMeta.takeIf { it.isNotEmpty() }
+				binding.buttonQueueInfo.isVisible = false
 				binding.buttonCancel.isVisible = false
-				binding.buttonResume.isVisible = false
+				binding.buttonResume.isVisible = item.canRetry
+				binding.buttonResume.setText(R.string.retry)
 				binding.buttonSkip.isVisible = false
 				binding.buttonSkipAll.isVisible = false
 				binding.buttonPause.isVisible = false
@@ -581,8 +624,10 @@ fun downloadItemAD(
 				// A cancelled job may have published N/N immediately before cancellation/finalization.
 				// Do not present the same completion-looking fraction as a successful download.
 				binding.textViewDetails.isVisible = false
+				binding.buttonQueueInfo.isVisible = false
 				binding.buttonCancel.isVisible = false
-				binding.buttonResume.isVisible = false
+				binding.buttonResume.isVisible = item.canRetry
+				binding.buttonResume.setText(R.string.retry)
 				binding.buttonSkip.isVisible = false
 				binding.buttonSkipAll.isVisible = false
 				binding.buttonPause.isVisible = false
@@ -651,7 +696,11 @@ fun downloadItemAD(
 					showModernMetadata(
 						primary = chapterText,
 						secondary = sourceTitle,
-						tertiary = sizeText,
+						tertiary = if (item.filePresence == DownloadFilePresence.MISSING_OR_MOVED) {
+							context.getString(R.string.downloads_file_missing_or_moved)
+						} else {
+							sizeText
+						},
 						tertiaryIcon = R.drawable.ic_storage,
 						primaryIcon = R.drawable.ic_chapter_stack,
 						secondaryIcon = R.drawable.ic_manga_source,

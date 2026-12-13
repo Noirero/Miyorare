@@ -10,5 +10,8 @@ interface MangaDetailsClickListener : OnListItemClickListener<MangaListModel> {
 
 	fun onReadClick(manga: Manga, view: View)
 
+	// Preserve the bound representation for consumers that must authorize its origin.
+	fun onReadModelClick(item: MangaListModel, view: View) = onReadClick(item.toMangaWithOverride(), view)
+
 	fun onTagClick(manga: Manga, tag: MangaTag, view: View)
 }

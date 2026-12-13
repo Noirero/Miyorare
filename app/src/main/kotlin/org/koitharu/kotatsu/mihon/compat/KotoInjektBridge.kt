@@ -131,7 +131,9 @@ class KotoNetworkHelper(
 		// final network-request stage. Network interceptors run again for redirects, so cookies are
 		// looked up against the actual destination URL (including image/CDN hosts) instead of the
 		// source base URL. Only Cookie is changed; Referer, User-Agent and extension-specific headers
-		// remain untouched. If both sides provide the same cookie name, the live WebView value wins.
+		// remain untouched. A Cookie header the extension set explicitly wins per name (including
+		// extensions that use CookieJar.NO_COOKIES and build their own header); WebView cookies only
+		// fill in names that are not already present.
 		addNetworkInterceptor { chain ->
 			val request = chain.request()
 			val webViewCookies = androidCookieJar.get(request.url)
@@ -139,15 +141,17 @@ class KotoNetworkHelper(
 				chain.proceed(request)
 			} else {
 				val currentCookieHeader = request.header("Cookie")
-				val mergedCookieHeader = mergeCookieHeaders(currentCookieHeader, webViewCookies)
+				val mergedCookieHeader = mergeCookieHeaders(currentCookieHeader, webViewCookies, request.url.host)
 				if (mergedCookieHeader == currentCookieHeader) {
 					chain.proceed(request)
 				} else {
-					chain.proceed(
-						request.newBuilder()
-							.header("Cookie", mergedCookieHeader)
-							.build(),
-					)
+					val builder = request.newBuilder()
+					if (mergedCookieHeader.isEmpty()) {
+						builder.removeHeader("Cookie")
+					} else {
+						builder.header("Cookie", mergedCookieHeader)
+					}
+					chain.proceed(builder.build())
 				}
 			}
 		}
@@ -160,17 +164,85 @@ class KotoNetworkHelper(
 	override fun defaultUserAgentProvider(): String = userAgentProvider()
 }
 
-private fun mergeCookieHeaders(existingHeader: String?, webViewCookies: List<Cookie>): String {
-	val webViewCookieNames = webViewCookies.asSequence().mapTo(HashSet()) { it.name }
-	val preservedExistingCookies = existingHeader
+internal fun mergeCookieHeaders(
+	existingHeader: String?,
+	webViewCookies: List<Cookie>,
+	host: String? = null,
+): String {
+	val existingCookies = existingHeader
 		.orEmpty()
 		.split(';')
 		.map(String::trim)
-		.filter { cookie ->
-			cookie.isNotEmpty() && cookie.substringBefore('=').trim() !in webViewCookieNames
+		.filter { it.isNotEmpty() }
+	val normalizedHost = host?.lowercase()
+	if (normalizedHost == "e-hentai.org") {
+		// Host-scoped isolation, proven necessary on device: opening ExHentai once plants a
+		// cookie in the shared WebView store that persistently empties E-Hentai catalogs;
+		// clearing the source cookies restores them, and a name-based guard (yay /
+		// igneous=mystery / empty ipb_*) did not. The exact planted name is not observable
+		// from the app, so no stored cookie is ever added to an e-hentai.org request: only
+		// the extension's own explicit header is sent. Login still works through the
+		// extension's ipb_member_id/ipb_pass_hash preference fields, which are part of that
+		// explicit header. Trade-off: a WebView-earned session or cf_clearance for
+		// e-hentai.org is not carried into extension requests.
+		val storedPairs = webViewCookies.mapTo(HashSet()) { "${it.name}=${it.value}" }
+		val bridgeAdded = existingCookies.isNotEmpty() && existingCookies.toSet() == storedPairs
+		if (existingCookies.isEmpty() || bridgeAdded) {
+			// No explicit header: OkHttp's BridgeInterceptor copies the whole cookie jar
+			// into the Cookie header before this network interceptor runs, which is how the
+			// planted cookie bypassed the previous merge-only guard. Drop the jar copy,
+			// keeping only the content-warning bypass the catalog needs.
+			return if ("nw=1" in storedPairs || "nw=1" in existingCookies) "nw=1" else ""
 		}
-	val currentWebViewCookies = webViewCookies.map { cookie -> "${cookie.name}=${cookie.value}" }
-	return (preservedExistingCookies + currentWebViewCookies).joinToString("; ")
+		return existingCookies
+			.filterNot { pair ->
+				isBlockingEhentaiCookie(
+					normalizedHost,
+					pair.substringBefore('=').trim(),
+					pair.substringAfter('=', "").trim(),
+				)
+			}
+			.joinToString("; ")
+	}
+	// Other hosts (including exhentai.org, where a stored session is legitimate): strip
+	// blocking values even when they already sit in the header via the cookie jar, then
+	// let stored cookies fill in names the explicit header does not carry.
+	val preservedExisting = existingCookies.filterNot { pair ->
+		isBlockingEhentaiCookie(
+			normalizedHost,
+			pair.substringBefore('=').trim(),
+			pair.substringAfter('=', "").trim(),
+		)
+	}
+	val existingCookieNames = preservedExisting.asSequence()
+		.mapTo(HashSet()) { it.substringBefore('=').trim() }
+	val additionalWebViewCookies = webViewCookies
+		.filter { cookie -> cookie.name !in existingCookieNames }
+		.filterNot { cookie -> isBlockingEhentaiCookie(host, cookie) }
+		.map { cookie -> "${cookie.name}=${cookie.value}" }
+	return (preservedExisting + additionalWebViewCookies).joinToString("; ")
+}
+
+/**
+ * Blocking values an unauthenticated ExHentai visit can plant: igneous is an
+ * exhentai.org-only cookie, yay is never a legitimate session cookie, and empty/guest
+ * ipb_* values are not a login. Valid ipb_* values and a real igneous on exhentai.org
+ * still pass through unchanged. This name guard alone was proven insufficient for
+ * e-hentai.org on device, which is why that host is isolated above instead.
+ */
+internal fun isBlockingEhentaiCookie(host: String?, cookie: Cookie): Boolean =
+	isBlockingEhentaiCookie(host, cookie.name, cookie.value)
+
+internal fun isBlockingEhentaiCookie(host: String?, name: String, value: String): Boolean {
+	val normalizedHost = host?.lowercase() ?: return false
+	if (normalizedHost != "e-hentai.org" && normalizedHost != "exhentai.org") return false
+	val trimmed = value.trim()
+	return when (name.lowercase()) {
+		"yay" -> true
+		"igneous" -> normalizedHost == "e-hentai.org" || trimmed.isEmpty() || trimmed == "mystery"
+		"ipb_member_id", "ipb_pass_hash" -> trimmed.isEmpty() || trimmed == "0"
+		else -> false
+	}
 }
 
 @Singleton

@@ -31,7 +31,11 @@ class ExternalExtensionStoreDecodeTest {
 					versionName = "1.5.3",
 					contentWarning = NetworkExtensionStore.ContentWarning.NSFW,
 					sources = listOf(
-						NetworkExtensionStore.Source(id = 42L, name = "Cool", language = "en"),
+						NetworkExtensionStore.Source(
+							id = 42L, name = "Cool", language = "en",
+							homeUrl = "https://cool.example",
+							mirrorUrls = listOf("https://mirror.example"),
+						),
 					),
 				),
 			),
@@ -45,6 +49,8 @@ class ExternalExtensionStoreDecodeTest {
 		assertEquals("Sample", decoded.name)
 		assertEquals("deadbeef", decoded.signingKey)
 		assertEquals(1, decoded.extensionList!!.extensions.size)
+		assertEquals(listOf("https://cool.example", "https://mirror.example"),
+			decoded.extensionList!!.extensions.single().toRepoEntry().previewWebsiteUrls())
 	}
 
 	@Test
@@ -73,13 +79,53 @@ class ExternalExtensionStoreDecodeTest {
 			{"name":"S","badgeLabel":"S","signingKey":"k","extensionList":{"extensions":[
 			{"name":"X","packageName":"p","resources":{"apkUrl":"https://a/x.apk","iconUrl":"https://a/x.png"},
 			"extensionLib":"1.4","versionCode":1,"versionName":"1.4.0","contentWarning":"CONTENT_WARNING_MIXED",
-			"sources":[{"id":7,"name":"X","language":"fr"}]}]}}
+			"sources":[{"id":7,"name":"X","language":"fr","homeUrl":"https://x.example","mirrorUrls":["https://mirror.example"]}]}]}}
 		""".trimIndent()
 		val store = json.decodeFromString<NetworkExtensionStore>(body)
 		val entry = store.extensionList!!.extensions.first().toRepoEntry()
 		assertEquals("p", entry.packageName)
 		assertEquals(1, entry.isNsfw) // MIXED
 		assertEquals("fr", entry.lang)
+		assertEquals(listOf("https://x.example", "https://mirror.example"), entry.previewWebsiteUrls())
+	}
+
+	@Test
+	fun `legacy source baseUrl and homeUrl alias decode without requiring website metadata`() {
+		val entry = json.decodeFromString<ExternalExtensionRepoEntry>("""{
+			"name":"X","pkg":"p","apk":"x.apk","code":1,"version":"1.0",
+			"sources":[{"id":"1","name":"A","baseUrl":"https://a.example"},
+			{"id":"2","name":"B","homeUrl":"https://b.example"},
+			{"id":"3","name":"Missing"}]
+		}""".trimIndent())
+		assertEquals(listOf("https://a.example", "https://b.example"), entry.previewWebsiteUrls())
+		assertEquals(emptyList<String>(), entry.copy(sources = emptyList()).previewWebsiteUrls())
+	}
+
+	@Test
+	fun `LNReader website is not its plugin download URL`() {
+		val entry = json.decodeFromString<LnStoreEntry>("""{
+			"id":"novel","name":"Novel","site":"https://novel.example",
+			"url":"https://repo.example/plugin.js"
+		}""".trimIndent()).toRepoEntry()
+		assertEquals(listOf("https://novel.example"), entry.previewWebsiteUrls())
+		assertEquals(emptyList<String>(), entry.copy(websiteUrl = null).previewWebsiteUrls())
+	}
+
+	@Test
+	fun `preview accepts distinct HTTP websites and rejects malformed or privileged schemes`() {
+		val invalid = listOf(null, "", "relative/path", "//example.org", "javascript:alert(1)",
+			"file:///data/local/tmp", "content://example/path", "intent://example", "data:text/html,x",
+			"https://", "https://user:password@example.org", "https://example.org:65536",
+			"https://example.org\\@evil.example", "https://example.org/path with space")
+		invalid.forEach { assertNull("Unexpected URL: $it", validExtensionWebsiteUrl(it)) }
+		assertEquals("http://example.org", validExtensionWebsiteUrl("http://example.org"))
+		assertEquals("https://example.org/path", validExtensionWebsiteUrl(" HTTPS://example.org/path "))
+		val entry = sampleStore.extensionList!!.extensions.single().toRepoEntry()
+			.copy(sources = listOf(
+				ExternalExtensionRepoSource(baseUrl = "https://one.example", mirrorUrls = listOf("https://one.example", "file:///tmp")),
+				ExternalExtensionRepoSource(baseUrl = "https://two.example"),
+			))
+		assertEquals(listOf("https://one.example", "https://two.example"), entry.previewWebsiteUrls())
 	}
 
 	@Test

@@ -7,7 +7,6 @@ import org.koitharu.kotatsu.core.model.getTitle
 import org.koitharu.kotatsu.core.model.isLocal
 import org.koitharu.kotatsu.core.model.isNovelContent
 import org.koitharu.kotatsu.core.nav.AppRouter
-import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.ui.dialog.DialogAction
 import org.koitharu.kotatsu.core.ui.dialog.showActionChoiceDialog
 import org.koitharu.kotatsu.core.util.ext.copyToClipboard
@@ -24,7 +23,6 @@ internal enum class DetailsTextActionKind {
 internal fun showDetailsTextActions(
 	context: Context,
 	router: AppRouter,
-	settings: AppSettings,
 	manga: Manga,
 	text: String,
 	kind: DetailsTextActionKind,
@@ -65,10 +63,10 @@ internal fun showDetailsTextActions(
 
 		add(
 			DialogAction(context.getString(R.string.search_everywhere)) {
-				settings.isGlobalSearchNovelScope = isNovel
 				router.openSearch(
 					query,
 					if (kind == DetailsTextActionKind.AUTHOR) SearchKind.AUTHOR else SearchKind.SIMPLE,
+					novelScope = isNovel,
 				)
 			},
 		)

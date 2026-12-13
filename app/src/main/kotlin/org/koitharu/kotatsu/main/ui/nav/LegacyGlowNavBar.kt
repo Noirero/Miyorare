@@ -73,6 +73,7 @@ fun LegacyGlowNavBar(
 	indicatorMoving: Boolean = false,
 	onTabBounds: (Int, Rect) -> Unit = { _, _ -> },
 	motionDecoration: Modifier = Modifier,
+	solidBackground: Boolean = false,
 ) {
 	val visibleItems = items.take(MAX_LEGACY_ITEMS)
 	if (visibleItems.isEmpty()) return
@@ -205,7 +206,7 @@ fun LegacyGlowNavBar(
 		NavigationMotionSurface(
 			modifier = Modifier.fillMaxWidth(),
 			shape = barShape,
-			color = if (favouritesGlass != null) Color.Transparent else barContainer,
+			color = Color(navigationBackgroundColor(barContainer.toArgb(), favouritesGlass != null, solidBackground)),
 			contentColor = MaterialTheme.colorScheme.onSurface,
 			border = BorderStroke(
 				1.dp,

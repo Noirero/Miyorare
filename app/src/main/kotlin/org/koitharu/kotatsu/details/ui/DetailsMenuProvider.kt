@@ -15,7 +15,6 @@ import androidx.core.view.MenuProvider
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.snackbar.Snackbar
-import dagger.hilt.android.EntryPointAccessors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -26,11 +25,9 @@ import org.koitharu.kotatsu.core.model.LocalMangaSource
 import org.koitharu.kotatsu.core.model.isNovelContent
 import org.koitharu.kotatsu.core.model.unwrap
 import org.koitharu.kotatsu.core.nav.AppRouter
-import org.koitharu.kotatsu.core.nav.AppRouterEntryPoint
 import org.koitharu.kotatsu.core.nav.ReaderIntent
 import org.koitharu.kotatsu.core.nav.router
 import org.koitharu.kotatsu.core.os.AppShortcutManager
-import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.ui.dialog.buildAlertDialog
 import org.koitharu.kotatsu.core.util.ext.isHttpUrl
 import org.koitharu.kotatsu.core.util.ext.toFileNameSafe
@@ -42,6 +39,8 @@ class DetailsMenuProvider(
 	private val viewModel: DetailsViewModel,
 	private val snackbarHost: View,
 	private val appShortcutManager: AppShortcutManager,
+	private val canPickStyle: () -> Boolean = { false },
+	private val openStylePicker: () -> Unit = {},
 	private val onNoteClick: (() -> Unit)? = null,
 ) : MenuProvider, ActivityResultCallback<ActivityResult> {
 
@@ -65,16 +64,13 @@ class DetailsMenuProvider(
 	private val router: AppRouter
 		get() = activity.router
 
-	private val settings: AppSettings by lazy {
-		EntryPointAccessors.fromApplication<AppRouterEntryPoint>(activity.applicationContext).settings
-	}
-
 	override fun onCreateMenu(menu: Menu, menuInflater: MenuInflater) {
 		menuInflater.inflate(R.menu.opt_details, menu)
 	}
 
 	override fun onPrepareMenu(menu: Menu) {
 		val manga = viewModel.manga.value
+		menu.findItem(R.id.action_details_style).isVisible = canPickStyle()
 		val managed = viewModel.isSmartLocal
 		menu.findItem(R.id.action_share).isVisible = manga != null && AppRouter.isShareSupported(manga)
 		menu.findItem(R.id.action_save).isVisible = manga?.source != null && manga.source != LocalMangaSource
@@ -112,6 +108,7 @@ class DetailsMenuProvider(
 			R.id.action_alternatives, R.id.action_export_epub,
 		)) return false
 		when (menuItem.itemId) {
+			R.id.action_details_style -> if (canPickStyle()) openStylePicker()
 			R.id.action_share -> {
 				router.showShareDialog(manga)
 			}
@@ -159,8 +156,7 @@ class DetailsMenuProvider(
 			R.id.action_related -> {
 				// "Find similar" must follow the content type of the title that launched it. Without
 				// this, global search can inherit the last Novel/Manga scope used elsewhere in the app.
-				settings.isGlobalSearchNovelScope = manga.isNovelContent
-				router.openSearch(manga.title)
+				router.openSearch(manga.title, novelScope = manga.isNovelContent)
 			}
 
 			R.id.action_alternatives -> {

@@ -40,6 +40,8 @@ import org.koitharu.kotatsu.core.ui.MiyorareFavouritesVisualSpec
 import org.koitharu.kotatsu.core.ui.MiyorareVisualTokens
 import org.koitharu.kotatsu.core.ui.miyorareViewPaletteFromPreferences
 import org.koitharu.kotatsu.core.ui.neonGlass
+import org.koitharu.kotatsu.core.ui.normalFavouritesSelectedFill
+import org.koitharu.kotatsu.core.ui.normalFavouritesControlAccent
 import org.koitharu.kotatsu.core.ui.util.PopupMenuMediator
 import org.koitharu.kotatsu.core.util.ext.getEnumValue
 import org.koitharu.kotatsu.core.util.ext.getThemeColor
@@ -232,21 +234,15 @@ internal class FavouritesTabConfigurationStrategy(
 	/**
 	 * Normal + Modern uses one material owner for the category row: MiyorareFavouritesHeaderLayout.
 	 * Tabs contribute only state on top of that rail. Unselected tabs are fully transparent; the
-	 * selected tab gets a lightweight translucent overlay with no stroke, glow, or separator.
+	 * selected tab gets a distinct tonal overlay with no additional stroke or glow.
 	 */
 	private fun createNormalModernSelectedOverlay(context: Context): Drawable {
 		val density = context.resources.displayMetrics.density
-		val glass = context.miyorareViewPaletteFromPreferences()?.neonGlass()
+		val palette = context.miyorareViewPaletteFromPreferences()
+		val glass = palette?.neonGlass()
 		val primary = context.getThemeColor(appcompatR.attr.colorPrimary, Color.WHITE)
-		val selectedFillColor = if (glass != null) {
-			ColorUtils.setAlphaComponent(
-				glass.selectedSurface,
-				(Color.alpha(glass.selectedSurface) *
-					MiyorareFavouritesVisualSpec.CATEGORY_SELECTED_SURFACE_ALPHA_FACTOR).roundToInt(),
-			)
-		} else {
-			ColorUtils.setAlphaComponent(primary, 48)
-		}
+		val selectedFillColor = palette?.normalFavouritesSelectedFill()
+			?: ColorUtils.setAlphaComponent(primary, 48)
 		val selectedOverlay = MaterialShapeDrawable(
 			ShapeAppearanceModel.builder()
 				.setAllCornerSizes(MiyorareVisualTokens.RADIUS_SMALL_DP * density)
@@ -276,7 +272,11 @@ internal class FavouritesTabConfigurationStrategy(
 	private fun createSystemTitle(context: Context, title: CharSequence, style: SystemStyle): CharSequence {
 		val icon = ContextCompat.getDrawable(context, style.iconRes)?.let { drawable ->
 			DrawableCompat.wrap(drawable.mutate()).also {
-				DrawableCompat.setTint(it, context.getThemeColor(style.accentAttr, Color.GRAY))
+				val palette = if (modern && !privateFavourites) context.miyorareViewPaletteFromPreferences() else null
+				val tint = if (palette != null) {
+					if (style.iconRes == R.drawable.ic_heart_outline) palette.normalFavouritesControlAccent() else Color.WHITE
+				} else context.getThemeColor(style.accentAttr, Color.GRAY)
+				DrawableCompat.setTint(it, tint)
 				val size = ((if (modern) 13f else 16f) * context.resources.displayMetrics.density).roundToInt()
 				it.setBounds(0, 0, size, size)
 			}

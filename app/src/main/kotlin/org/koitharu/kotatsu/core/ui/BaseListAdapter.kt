@@ -24,6 +24,11 @@ open class BaseListAdapter<T : ListModel> : AsyncListDifferDelegationAdapter<T>(
 		setItems(value.orEmpty(), ContinuationResumeRunnable(cont))
 	}
 
+	/** Synchronous invalidation of pending async diffs at a visibility boundary. */
+	internal fun clearForDiscoveryRevision() {
+		differ.submitList(null)
+	}
+
 	fun addDelegate(type: ListItemType, delegate: AdapterDelegate<List<T>>): BaseListAdapter<T> {
 		delegatesManager.addDelegate(type.ordinal, delegate)
 		return this

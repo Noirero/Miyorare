@@ -40,6 +40,7 @@ import org.koitharu.kotatsu.list.domain.MangaListMapper
 import org.koitharu.kotatsu.list.ui.MangaListViewModel
 import org.koitharu.kotatsu.list.ui.model.EmptyState
 import org.koitharu.kotatsu.list.ui.model.ListModel
+import org.koitharu.kotatsu.list.ui.model.ListHeader
 import org.koitharu.kotatsu.list.ui.model.LoadingState
 import org.koitharu.kotatsu.list.ui.model.MangaCompactListModel
 import org.koitharu.kotatsu.list.ui.model.MangaDetailedListModel
@@ -118,13 +119,19 @@ class LocalFavouritesListViewModel @Inject constructor(
 
 	private val pagingState = combine(pinnedIds, limit) { pinned, pageLimit -> pinned to pageLimit }
 
-	override val content = combine(
+	private val localItemsWithSkipped = combine(
 		localFavouritesRepository.items(favouriteSpace),
+		localFavouritesRepository.skippedFolderCount(favouriteSpace),
+	) { items, skipped -> items to skipped }
+
+	override val content = combine(
+		localItemsWithSkipped,
 		observeListModeWithTriggers(),
 		searchQuery,
 		pagingState,
 		displayOptions,
-	) { items, mode, query, paging, display ->
+	) { itemsWithSkipped, mode, query, paging, display ->
+		val (items, skippedFolders) = itemsWithSkipped
 		val (pinned, pageLimit) = paging
 		val searched = searchMatcher.filter(items.skipNsfwIfNeeded(), query)
 		val pinnedSet = pinned.toHashSet()
@@ -141,7 +148,16 @@ class LocalFavouritesListViewModel @Inject constructor(
 			}
 		}
 		if (ordered.isEmpty()) {
-			listOf(
+			listOfNotNull(
+				if (skippedFolders > 0) {
+					ListHeader(
+						textRes = R.string.local_favourites_unreadable_folders,
+						badge = skippedFolders.toString(),
+						buttonStyle = ListHeader.ButtonStyle.NOTICE,
+					)
+				} else {
+					null
+				},
 				EmptyState(
 					icon = R.drawable.ic_empty_favourites,
 					textPrimary = if (query.isBlank()) {
@@ -177,6 +193,16 @@ class LocalFavouritesListViewModel @Inject constructor(
 					mode = mode,
 					flags = MangaListMapper.NO_FAVORITE or MangaListMapper.NO_PROGRESS or MangaListMapper.NO_COUNTER,
 				)
+				if (skippedFolders > 0) {
+					result.add(
+						0,
+						ListHeader(
+							textRes = R.string.local_favourites_unreadable_folders,
+							badge = skippedFolders.toString(),
+							buttonStyle = ListHeader.ButtonStyle.NOTICE,
+						),
+					)
+				}
 				for (i in result.indices) {
 					val model = result[i]
 					if (model !is MangaListModel) continue

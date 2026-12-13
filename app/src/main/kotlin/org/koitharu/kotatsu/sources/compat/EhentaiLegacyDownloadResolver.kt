@@ -5,6 +5,7 @@ import java.net.URI
 import java.text.Normalizer
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import org.koitharu.kotatsu.core.util.ext.toBoundedContainerFileName
 
 /**
  * Read-only compatibility bridge for legacy E-Hentai downloads.
@@ -185,16 +186,29 @@ internal object EhentaiLegacyDownloadResolver {
 		return titlesMatch(remoteTitle, downloadedTitle) || titlesMatch(remoteTitle, mangaDirectory.name)
 	}
 
+	/**
+	 * Every normalized key a remote title may be stored under on disk: the full title and
+	 * the bounded container name new downloads are written with (plain truncation to the
+	 * 240-byte budget, including the pre-upgrade legacy-folder title form). Without the
+	 * bounded forms, a very long title's own download folder never matches its title.
+	 * Exact bounded names only, never free prefixes: two titles sharing the first
+	 * 240 bytes still collide, so callers keep their ambiguity and gallery-id checks.
+	 */
+	internal fun titleKeys(remoteTitle: String): Set<String> = linkedSetOf(
+		normalizedTitle(remoteTitle),
+		normalizedTitle(remoteTitle.toBoundedContainerFileName()),
+		normalizedTitle(ExhentaiTitlePolicy.legacyFolderTitle(remoteTitle).toBoundedContainerFileName()),
+	).filterTo(LinkedHashSet()) { it.isNotEmpty() }
+
 	internal fun titlesMatch(remoteTitle: String, legacyTitle: String): Boolean {
-		val remote = normalizedTitle(remoteTitle)
-		if (remote.isEmpty()) return false
-		val legacy = normalizedTitle(legacyTitle)
-		if (remote == legacy) return true
+		val remoteKeys = titleKeys(remoteTitle)
+		if (remoteKeys.isEmpty()) return false
+		if (normalizedTitle(legacyTitle) in remoteKeys) return true
 
 		// LocalMangaOutput can append `_1`, `_2`, ... when two physical directories would otherwise
 		// collide. Accept the suffix only as candidate evidence; ambiguity is handled by the caller.
 		val withoutDuplicateSuffix = legacyTitle.replace(duplicateDirectorySuffix, "")
-		return remote == normalizedTitle(withoutDuplicateSuffix)
+		return normalizedTitle(withoutDuplicateSuffix) in remoteKeys
 	}
 
 	internal fun isLegacySourceDirectoryName(name: String): Boolean =
@@ -219,8 +233,8 @@ internal object EhentaiLegacyDownloadResolver {
 		.lowercase(Locale.ROOT)
 
 	private fun indexedTitleCandidates(sourceDirectory: File, remoteTitle: String): List<File> {
-		val lookup = normalizedTitle(remoteTitle)
-		if (lookup.isEmpty()) return emptyList()
+		val lookups = titleKeys(remoteTitle)
+		if (lookups.isEmpty()) return emptyList()
 
 		val key = sourceDirectory.stablePath()
 		val now = System.currentTimeMillis()
@@ -237,7 +251,7 @@ internal object EhentaiLegacyDownloadResolver {
 				sourceDirectoryIndexCache[key] = it
 			}
 		}
-		return index.byTitle[lookup].orEmpty()
+		return lookups.flatMap { index.byTitle[it].orEmpty() }.distinctBy { it.stablePath() }
 	}
 
 	private fun buildSourceDirectoryIndex(

@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="preferred_download_format_summary">Hanya berlaku untuk unduhan baru. Unduhan yang sudah ada tetap memakai formatnya sekarang.</string>
+</resources>

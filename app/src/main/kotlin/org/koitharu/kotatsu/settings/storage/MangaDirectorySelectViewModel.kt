@@ -15,6 +15,7 @@ import org.koitharu.kotatsu.download.domain.DownloadDestinationStore
 import org.koitharu.kotatsu.favourites.data.EXTRA_FAVOURITE_SPACE
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.local.data.LocalStorageManager
+import org.koitharu.kotatsu.settings.downloadDestinationsShareOrNest
 import javax.inject.Inject
 
 @HiltViewModel
@@ -30,6 +31,7 @@ class MangaDirectorySelectViewModel @Inject constructor(
 	)
 	val privateUsesOwnRoot = MutableStateFlow(destinationStore.privateUsesOwnRoot())
 	val destinationsOverlap = MutableStateFlow(destinationStore.rootsOverlap())
+	val showDestinationWarning = MutableStateFlow(false)
 	val onDismissDialog = MutableEventFlow<Unit>()
 	val onPickDirectory = MutableEventFlow<Unit>()
 	private var refreshJob: Job? = null
@@ -136,5 +138,9 @@ class MangaDirectorySelectViewModel @Inject constructor(
 	private fun refreshFlags() {
 		privateUsesOwnRoot.value = destinationStore.privateUsesOwnRoot()
 		destinationsOverlap.value = destinationStore.rootsOverlap()
+		showDestinationWarning.value = downloadDestinationsShareOrNest(
+			destinationStore.effectiveRoot(FavouriteSpace.NORMAL),
+			destinationStore.effectiveRoot(FavouriteSpace.PRIVATE),
+		)
 	}
 }

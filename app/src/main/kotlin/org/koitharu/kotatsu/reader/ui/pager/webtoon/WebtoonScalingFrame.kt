@@ -56,6 +56,17 @@ class WebtoonScalingFrame @JvmOverloads constructor(
 	private var animator: ValueAnimator? = null
 	private var pendingScroll = 0
 
+	// Unlike isZoomEnable, locking gestures must not reset the current scale.
+	var isTouchLocked = false
+		set(value) {
+			if (field == value) return
+			field = value
+			if (value) {
+				animator?.cancel()
+				animator = null
+			}
+		}
+
 	var isZoomEnable = false
 		set(value) {
 			field = value
@@ -94,7 +105,7 @@ class WebtoonScalingFrame @JvmOverloads constructor(
 			ev.offsetLocation(halfWidth - ev.x + targetHitRect.width() / 3, 0f)
 		}
 
-		return consumed || scaleDetector.isInProgress || super.dispatchTouchEvent(ev)
+		return consumed || (!isTouchLocked && scaleDetector.isInProgress) || super.dispatchTouchEvent(ev)
 	}
 
 	override fun onGenericMotionEvent(event: MotionEvent): Boolean {
@@ -253,11 +264,13 @@ class WebtoonScalingFrame @JvmOverloads constructor(
 	}
 
 	override fun onScale(detector: ScaleGestureDetector): Boolean {
+		if (isTouchLocked) return false
 		val newScale = (scale * detector.scaleFactor).coerceIn(MIN_SCALE, MAX_SCALE)
 		return scaleChild(newScale, detector.focusX, detector.focusY)
 	}
 
 	override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
+		if (isTouchLocked) return false
 		animator?.cancel()
 		animator = null
 		return true
@@ -307,12 +320,16 @@ class WebtoonScalingFrame @JvmOverloads constructor(
 		}
 
 		override fun onDoubleTap(e: MotionEvent): Boolean {
+			if (isTouchLocked) return false
 			val newScale = if (scale != 1f) 1f else MAX_SCALE * 0.8f
-			ValueAnimator.ofFloat(scale, newScale).run {
+			val focusX = e.x
+			val focusY = e.y
+			animator?.cancel()
+			animator = ValueAnimator.ofFloat(scale, newScale).apply {
 				interpolator = AccelerateDecelerateInterpolator()
 				duration = context.getAnimationDuration(R.integer.config_defaultAnimTime)
 				addUpdateListener {
-					scaleChild(it.animatedValue as Float, e.x, e.y)
+					scaleChild(it.animatedValue as Float, focusX, focusY)
 				}
 				start()
 			}

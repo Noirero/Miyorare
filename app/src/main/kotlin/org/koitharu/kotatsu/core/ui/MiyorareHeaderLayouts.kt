@@ -17,6 +17,8 @@ import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.LinearLayout
 import androidx.appcompat.widget.ActionMenuView
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.toArgb
 import androidx.core.graphics.ColorUtils
 import androidx.core.view.isVisible
 import com.google.android.material.appbar.AppBarLayout
@@ -27,6 +29,8 @@ import com.google.android.material.search.SearchBar
 import com.google.android.material.tabs.TabLayout
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.util.ext.findActivity
+import org.koitharu.kotatsu.core.prefs.MangaDetailsVisualStyle
+import org.koitharu.kotatsu.details.ui.MangaDetailsMaterial
 import org.koitharu.kotatsu.favourites.data.EXTRA_FAVOURITE_SPACE
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import kotlin.math.roundToInt
@@ -61,6 +65,9 @@ class MiyorareFavouritesHeaderLayout @JvmOverloads constructor(
 	private var originalAppBarBackground: Drawable? = null
 	private var originalSearchBackgroundTint: ColorStateList? = null
 	private var originalSearchForeground: Drawable? = null
+	private var originalSearchHintColors: ColorStateList? = null
+	private var originalSearchTextColors: ColorStateList? = null
+	private var originalSearchIcon: Drawable? = null
 	private var originalSearchElevation: Float? = null
 	private var originalSearchGeometry: SearchBarGeometry? = null
 	private var originalSearchRowGeometry: SearchRowGeometry? = null
@@ -219,6 +226,14 @@ class MiyorareFavouritesHeaderLayout @JvmOverloads constructor(
 		}
 
 		applyGlobalAppBarChrome(palette, privateFavourites, sharedNormalBackdrop)
+		if (privateFavourites) findViewById<android.widget.EditText>(R.id.private_search)?.apply {
+			val fill = palette.favouritesControlFill(privateFavourites)
+			val foreground = favouritesControlForeground(fill)
+			backgroundTintList = ColorStateList.valueOf(fill)
+			setHintTextColor(foreground)
+			setTextColor(foreground)
+			compoundDrawableTintList = ColorStateList.valueOf(foreground)
+		}
 
 		val showToolbarHeading = usesLandscapeToolbarHeading()
 		val inlineTitle = findViewById<android.widget.TextView>(R.id.text_favourites_title)
@@ -403,10 +418,14 @@ class MiyorareFavouritesHeaderLayout @JvmOverloads constructor(
 				setStroke(strokeWidth, ColorUtils.setAlphaComponent(palette.outlineVariant, 126))
 			}
 		} else {
-			createNormalGlassSurface(glass!!, surfaceRadius, density, selected = false)
+			GradientDrawable().apply {
+				cornerRadius = surfaceRadius
+				setColor(palette.favouritesControlFill(privateFavourites = false))
+				setStroke(strokeWidth, glass!!.border)
+			}
 		}
 		findViewById<android.widget.TextView>(R.id.button_category_set)?.apply {
-			val content = if (privateFavourites) palette.onSurfaceVariant else glass!!.contentMuted
+			val content = if (privateFavourites) palette.onSurfaceVariant else Color.WHITE
 			setTextColor(ColorStateList(
 				arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf()),
 				intArrayOf(ColorUtils.setAlphaComponent(content, 110), content),
@@ -538,9 +557,9 @@ class MiyorareFavouritesHeaderLayout @JvmOverloads constructor(
 			setPadding(0, 0, 0, 0)
 			elevation = 0f
 			(getChildAt(0) as? LinearLayout)?.apply {
-				showDividers = LinearLayout.SHOW_DIVIDER_MIDDLE
+				showDividers = LinearLayout.SHOW_DIVIDER_BEGINNING or LinearLayout.SHOW_DIVIDER_MIDDLE
 				dividerDrawable = GradientDrawable().apply {
-					setColor(ColorUtils.setAlphaComponent(glass.selectedBorder, 112))
+					setColor(ColorUtils.setAlphaComponent(Color.WHITE, 128))
 					setSize(dp(1f).coerceAtLeast(1), dp(20f))
 				}
 				dividerPadding = dp(7f)
@@ -664,6 +683,9 @@ class MiyorareFavouritesHeaderLayout @JvmOverloads constructor(
 			originalAppBarBackground = appBar.background
 			originalSearchBackgroundTint = searchBar?.backgroundTintList
 			originalSearchForeground = searchBar?.foreground
+			originalSearchHintColors = searchBar?.textView?.hintTextColors
+			originalSearchTextColors = searchBar?.textView?.textColors
+			originalSearchIcon = searchBar?.navigationIcon
 			originalSearchElevation = searchBar?.elevation
 			originalSearchGeometry = searchBar?.let {
 				SearchBarGeometry(
@@ -721,13 +743,18 @@ class MiyorareFavouritesHeaderLayout @JvmOverloads constructor(
 			)
 		}
 		appBar.elevation = 0f
-		if (privateFavourites) {
-			// Private keeps its exact pre-reskin chrome.
-			searchBar?.backgroundTintList = ColorStateList.valueOf(
-				ColorUtils.blendARGB(palette.surfaceContainerHigh, palette.primary, 0.12f),
-			)
-			return
+		searchBar?.apply {
+			val fill = palette.favouritesControlFill(privateFavourites)
+			val foreground = favouritesControlForeground(fill)
+			backgroundTintList = ColorStateList.valueOf(fill)
+			textView.setHintTextColor(foreground)
+			textView.setTextColor(foreground)
+			originalSearchIcon?.constantState?.newDrawable(resources)?.mutate()?.let { icon ->
+				navigationIcon = icon
+				navigationIcon?.setTint(foreground)
+			}
 		}
+		if (privateFavourites) return
 
 		val density = resources.displayMetrics.density
 		fun dp(value: Float) = (value * density).roundToInt()
@@ -771,7 +798,6 @@ class MiyorareFavouritesHeaderLayout @JvmOverloads constructor(
 				layoutParams = layoutParams.apply { height = visualHeight }
 			}
 			minimumHeight = visualHeight
-			backgroundTintList = ColorStateList.valueOf(headerGlassFill)
 			foreground = createNormalGlassOutline(
 				glass = glass,
 				radius = dp(MiyorareFavouritesVisualSpec.SEARCH_RADIUS_DP).toFloat(),
@@ -811,6 +837,9 @@ class MiyorareFavouritesHeaderLayout @JvmOverloads constructor(
 		decoratedSearchBar?.apply {
 			backgroundTintList = originalSearchBackgroundTint
 			foreground = originalSearchForeground
+			originalSearchHintColors?.let { textView.setHintTextColor(it) }
+			originalSearchTextColors?.let { textView.setTextColor(it) }
+			navigationIcon = originalSearchIcon
 			originalSearchElevation?.let { elevation = it }
 			originalSearchGeometry?.let { geometry ->
 				layoutParams = layoutParams.apply {
@@ -869,6 +898,9 @@ class MiyorareFavouritesHeaderLayout @JvmOverloads constructor(
 		originalAppBarBackground = null
 		originalSearchBackgroundTint = null
 		originalSearchForeground = null
+		originalSearchHintColors = null
+		originalSearchTextColors = null
+		originalSearchIcon = null
 		originalSearchElevation = null
 		originalSearchGeometry = null
 		originalSearchRowGeometry = null
@@ -881,6 +913,62 @@ class MiyorareDetailsHeaderAppBarLayout @JvmOverloads constructor(
 	attrs: AttributeSet? = null,
 	defStyleAttr: Int = com.google.android.material.R.attr.appBarLayoutStyle,
 ) : AppBarLayout(context, attrs, defStyleAttr) {
+
+	private var detailsMaterial: MangaDetailsMaterial? = null
+	private data class HostChrome(val drawable: Drawable?, val padding: androidx.core.graphics.Insets)
+	private val hostBackgrounds = mutableMapOf<View, HostChrome>()
+
+	internal fun showDetailsMaterial(material: MangaDetailsMaterial?) {
+		if (detailsMaterial == material) return
+		detailsMaterial = material
+		if (material == null) {
+			restoreHostBackgrounds()
+		} else {
+			findViewById<MaterialToolbar>(R.id.toolbar)?.let(::applyMaterialChrome)
+			// ActionMenuView may be attached only after menu inflation.
+			post { findViewById<MaterialToolbar>(R.id.toolbar)?.let(::applyMaterialChrome) }
+		}
+	}
+
+	private fun restoreHostBackgrounds() {
+		for ((view, chrome) in hostBackgrounds) {
+			view.background = chrome.drawable
+			val padding = chrome.padding
+			view.setPadding(padding.left, padding.top, padding.right, padding.bottom)
+		}
+		hostBackgrounds.clear()
+	}
+
+	private fun applyMaterialChrome(toolbar: MaterialToolbar) {
+		val material = detailsMaterial ?: return
+		val density = resources.displayMetrics.density
+		val (roundness, orientation) = when (material.style) {
+			MangaDetailsVisualStyle.AURORA, MangaDetailsVisualStyle.BLOOM -> 22f to GradientDrawable.Orientation.TL_BR
+			MangaDetailsVisualStyle.MANGA_INK, MangaDetailsVisualStyle.NEXUS -> 8f to GradientDrawable.Orientation.LEFT_RIGHT
+			MangaDetailsVisualStyle.ROYAL, MangaDetailsVisualStyle.ATELIER -> 12f to GradientDrawable.Orientation.LEFT_RIGHT
+			MangaDetailsVisualStyle.TITANIUM -> 16f to GradientDrawable.Orientation.BL_TR
+			else -> 18f to GradientDrawable.Orientation.TOP_BOTTOM
+		}
+		val glint = lerp(material.surface, material.decoration, if (material.dark) 0.17f else 0.20f)
+		val colors = intArrayOf(glint.toArgb(), material.surface.toArgb(), lerp(material.surface, material.edge, 0.13f).toArgb())
+		for (index in 0 until toolbar.childCount) {
+			val child = toolbar.getChildAt(index)
+			if (child !is ImageButton && child !is ActionMenuView) continue
+			val padding = hostBackgrounds.getOrPut(child) {
+				HostChrome(child.background, androidx.core.graphics.Insets.of(
+					child.paddingLeft, child.paddingTop, child.paddingRight, child.paddingBottom,
+				))
+			}.padding
+			val background = GradientDrawable(orientation, colors).apply {
+				cornerRadius = density * roundness
+				setStroke(density.roundToInt().coerceAtLeast(1), material.edge.toArgb())
+			}
+			child.background = if (child is ImageButton) RippleDrawable(
+				ColorStateList.valueOf(material.accent.copy(alpha = 0.22f).toArgb()), background, null,
+			) else background
+			child.setPadding(padding.left, padding.top, padding.right, padding.bottom)
+		}
+	}
 
 	override fun onAttachedToWindow() {
 		super.onAttachedToWindow()
@@ -895,7 +983,11 @@ class MiyorareDetailsHeaderAppBarLayout @JvmOverloads constructor(
 	}
 
 	private fun applyModernPresentation() {
-		val palette = context.miyorareViewPaletteFromPreferences() ?: return
+		val palette = context.miyorareViewPaletteFromPreferences()
+		if (palette == null) {
+			findViewById<MaterialToolbar>(R.id.toolbar)?.let(::applyMaterialChrome)
+			return
+		}
 		val density = resources.displayMetrics.density
 		fun dp(value: Float) = (value * density).roundToInt()
 
@@ -914,7 +1006,11 @@ class MiyorareDetailsHeaderAppBarLayout @JvmOverloads constructor(
 			for (index in 0 until menu.size()) {
 				menu.getItem(index).icon?.setTint(palette.onSurface)
 			}
-			post { applyFloatingDetailsToolbar(this, palette, density) }
+			post {
+				restoreHostBackgrounds()
+				applyFloatingDetailsToolbar(this, palette, density)
+				applyMaterialChrome(this)
+			}
 		}
 	}
 

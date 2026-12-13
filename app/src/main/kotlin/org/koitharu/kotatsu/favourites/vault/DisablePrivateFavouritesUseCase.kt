@@ -29,18 +29,20 @@ class DisablePrivateFavouritesUseCase @Inject constructor(
 		// choice made in Private settings; MOVE_TO_NORMAL no longer needs a separate Private payload.
 		val includePrivateInBackup =
 			destination == DisablePrivateFavouritesDestination.KEEP_PRIVATE && security.includePrivateInBackup
-		database.withTransaction {
-			when (destination) {
-				DisablePrivateFavouritesDestination.KEEP_PRIVATE -> {
-					// Keep every Private membership/category/group exactly where it is. The database marker
-					// is consumed by global History/Search/Stats/Sync/etc. privacy filters, making these rows
-					// behave like Normal content outside the Private workspace without moving them.
-					PrivateFavouritesIsolation.setDisabledInCurrentTransaction(database, disabled = true)
-				}
+		PrivateFavouritesIsolation.withSearchVisibilityMutation {
+			database.withTransaction {
+				when (destination) {
+					DisablePrivateFavouritesDestination.KEEP_PRIVATE -> {
+						// Keep every Private membership/category/group exactly where it is. The database marker
+						// is consumed by global History/Search/Stats/Sync/etc. privacy filters, making these rows
+						// behave like Normal content outside the Private workspace without moving them.
+						PrivateFavouritesIsolation.setDisabledInCurrentTransaction(database, disabled = true)
+					}
 
-				DisablePrivateFavouritesDestination.MOVE_TO_NORMAL -> {
-					PrivateFavouritesIsolation.setDisabledInCurrentTransaction(database, disabled = false)
-					movePrivateCollectionToNormal()
+					DisablePrivateFavouritesDestination.MOVE_TO_NORMAL -> {
+						PrivateFavouritesIsolation.setDisabledInCurrentTransaction(database, disabled = false)
+						movePrivateCollectionToNormal()
+					}
 				}
 			}
 		}

@@ -38,9 +38,7 @@ import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.channelFlow
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.take
-import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -58,7 +56,6 @@ import org.koitharu.kotatsu.core.util.ext.asArrayList
 import org.koitharu.kotatsu.core.util.ext.awaitUniqueWorkInfoByName
 import org.koitharu.kotatsu.core.util.ext.awaitWorkInfosByTag
 import org.koitharu.kotatsu.core.util.ext.checkNotificationPermission
-import org.koitharu.kotatsu.core.util.ext.flatten
 import org.koitharu.kotatsu.core.util.ext.getQuantityStringSafe
 import org.koitharu.kotatsu.core.util.ext.mangaSourceExtra
 import org.koitharu.kotatsu.core.util.ext.printStackTraceDebug
@@ -111,7 +108,7 @@ class SuggestionsWorker @AssistedInject constructor(
 			suggestionRepository.clear()
 			return Result.success()
 		}
-		val count = doWorkImpl()
+		val count = doWorkImpl() ?: return Result.failure()
 		val outputData = workDataOf(DATA_COUNT to count)
 		return Result.success(outputData)
 	}
@@ -177,7 +174,7 @@ class SuggestionsWorker @AssistedInject constructor(
 		}
 	}
 
-	private suspend fun doWorkImpl(): Int {
+	private suspend fun doWorkImpl(): Int? {
 		val seed = (
 			historyRepository.getList(0, 20) +
 				favouritesRepository.getLastManga(20)
@@ -190,7 +187,7 @@ class SuggestionsWorker @AssistedInject constructor(
 		val tags = seed.flatMap { it.tags.map { x -> x.title } }.takeMostFrequent(10)
 
 		val semaphore = Semaphore(MAX_PARALLELISM)
-		val producer = channelFlow {
+		val producer = channelFlow<List<Manga>?> {
 			for (it in sources) {
 				if (it.isNsfw() && appSettings.isNsfwContentDisabled) {
 					continue
@@ -202,15 +199,29 @@ class SuggestionsWorker @AssistedInject constructor(
 				}
 			}
 		}
-		val rankedSuggestions = producer
-			.flatten()
-			.take(MAX_RAW_RESULTS)
+		val candidates = producer.collectSuggestionPages(MAX_RAW_RESULTS)
+		if (candidates == null) {
+			if (!appSettings.isSuggestionsEnabled) {
+				suggestionRepository.clear()
+			} else {
+				val blocked = TagsBlacklist(appSettings.suggestionsTagsBlacklist, TAG_EQ_THRESHOLD)
+				val hideAdult = appSettings.isSuggestionsExcludeNsfw || appSettings.isNsfwContentDisabled
+				val hideNovels = appSettings.isSuggestionsExcludeNovels
+				val enabledSources = sources.mapTo(HashSet()) { it.name }
+				suggestionRepository.removeExcluded { manga ->
+					manga.source.name !in enabledSources || manga in blocked ||
+						(hideAdult && manga.isNsfw()) || (hideNovels && manga.source.isNovelSource)
+				}
+			}
+			return null
+		}
+		val rankedSuggestions = candidates
 			.map { manga ->
 				MangaSuggestion(
 					manga = manga,
 					relevance = computeRelevance(manga.tags, tags),
 				)
-			}.toList()
+			}
 			.sortedByDescending { it.relevance }
 			.take(MAX_RESULTS)
 		// A remote result can have the same stable id as a title already stored only in the Private
@@ -278,7 +289,7 @@ class SuggestionsWorker @AssistedInject constructor(
 		source: MangaSource,
 		tags: List<String>,
 		blacklist: TagsBlacklist,
-	): List<Manga> = runCatchingCancellable {
+	): List<Manga>? = runCatchingCancellable {
 		val repository = mangaRepositoryFactory.create(source)
 		val availableOrders = repository.sortOrders
 		val order = preferredSortOrders.first { it in availableOrders }
@@ -305,7 +316,7 @@ class SuggestionsWorker @AssistedInject constructor(
 			captchaHandler.handle(e, tryAutoResolve = false).let { Unit }
 		}
 		e.printStackTraceDebug()
-	}.getOrDefault(emptyList())
+	}.getOrNull()
 
 	@RequiresPermission(Manifest.permission.POST_NOTIFICATIONS)
 	private suspend fun showNotification(manga: Manga) {
@@ -454,10 +465,8 @@ class SuggestionsWorker @AssistedInject constructor(
 				.any { !it.state.isFinished }
 		}
 
-		suspend fun startNow() {
-			if (workManager.awaitWorkInfosByTag(TAG_ONESHOT).any { !it.state.isFinished }) {
-				return
-			}
+		suspend fun startNow(): java.util.UUID {
+			workManager.awaitWorkInfosByTag(TAG_ONESHOT).firstOrNull { !it.state.isFinished }?.let { return it.id }
 			val constraints = Constraints.Builder()
 				.setRequiredNetworkType(NetworkType.CONNECTED)
 				.build()
@@ -467,6 +476,12 @@ class SuggestionsWorker @AssistedInject constructor(
 				.setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
 				.build()
 			workManager.enqueue(request).await()
+			return request.id
+		}
+
+		suspend fun updateFailed(): Boolean {
+			val result = workManager.getWorkInfoByIdFlow(startNow()).first { it?.state?.isFinished == true }
+			return result?.state == androidx.work.WorkInfo.State.FAILED
 		}
 
 		private fun createConstraints() = Constraints.Builder()

@@ -1,6 +1,7 @@
 package org.koitharu.kotatsu.lnreader
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.util.Log
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -10,6 +11,7 @@ import kotlinx.coroutines.sync.withLock
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONArray
 import org.json.JSONObject
+import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.lnreader.js.JsHost
 import org.koitharu.kotatsu.lnreader.model.LnMangaSource
 import org.koitharu.kotatsu.lnreader.model.LnPlugin
@@ -32,6 +34,7 @@ import javax.inject.Singleton
 class LnPluginManager @Inject constructor(
 	@ApplicationContext private val context: Context,
 	private val jsHost: JsHost,
+	private val settings: AppSettings,
 ) {
 
 	private val loadMutex = Mutex()
@@ -43,6 +46,27 @@ class LnPluginManager @Inject constructor(
 	private val state = MutableStateFlow<List<LnMangaSource>>(emptyList())
 
 	val sources: StateFlow<List<LnMangaSource>> = state
+	private val searchCatalog = LnSearchCatalog { settings.lnHiddenPlugins }
+	internal val searchRevision = searchCatalog.revision
+	private val visibilityListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+		if (key == null || key == AppSettings.KEY_LN_HIDDEN_PLUGINS) searchCatalog.hiddenChanged()
+	}
+
+	internal fun captureSearchSource(pluginId: String): LnSearchCatalog.Ticket? {
+		initialize()
+		return searchCatalog.capture(pluginId)
+	}
+
+	internal fun isSearchSourceCurrent(ticket: LnSearchCatalog.Ticket): Boolean = searchCatalog.isCurrent(ticket)
+	internal fun publishIfSearchSourceCurrent(ticket: LnSearchCatalog.Ticket, block: () -> Unit): Boolean =
+		searchCatalog.publishIfCurrent(ticket, block)
+	internal fun captureSearchRevision(): Long = searchCatalog.captureRevision()
+	internal fun publishIfSearchRevisionCurrent(revision: Long, block: () -> Unit): Boolean =
+		searchCatalog.publishIfRevisionCurrent(revision, block)
+	internal fun getSearchSources(): List<LnMangaSource> {
+		initialize()
+		return searchCatalog.eligibleSources()
+	}
 
 	private val root: File
 		get() = File(context.filesDir, DIR_PLUGINS)
@@ -52,6 +76,7 @@ class LnPluginManager @Inject constructor(
 
 	init {
 		activeInstance = this
+		settings.subscribe(visibilityListener)
 	}
 
 	/**
@@ -61,29 +86,41 @@ class LnPluginManager @Inject constructor(
 	 * longer matches disk) fall back to the per-plugin manifest scan once and immediately regenerate
 	 * the catalog for subsequent starts.
 	 */
+	@Synchronized
 	fun initialize() {
 		if (isInitialized) return
+		val cached = readCatalog()?.takeIf(::isCatalogCurrent)
+		if (cached != null) {
+			publishCatalog(cached)
+		} else {
+			scan()
+		}
 		isInitialized = true
-		state.value = readCatalog()?.takeIf(::isCatalogCurrent) ?: scan()
 	}
 
-	private fun scan(): List<LnMangaSource> {
+	private fun publishCatalog(sources: List<LnMangaSource>, completedPlugin: String? = null) {
+		searchCatalog.publish(sources, completedPlugin)
+		// This flow retains its logical-identity semantics for existing catalog consumers.
+		// Exact metadata reads and Search revisions use the authoritative catalog instead.
+		state.value = searchCatalog.allSources()
+	}
+
+	private fun scan(completedPlugin: String? = null): List<LnMangaSource> {
 		val result = root.listFiles { file: File -> file.isDirectory }
 			?.mapNotNull { dir -> readPlugin(dir)?.let(::LnMangaSource) }
 			?.sortedBy { it.displayName.lowercase() }
 			.orEmpty()
-		state.value = result
 		writeCatalog(result)
+		publishCatalog(result, completedPlugin)
 		return result
 	}
 
-	fun getAll(): List<LnMangaSource> = state.value
+	fun getAll(): List<LnMangaSource> = searchCatalog.allSources()
 
-	fun getById(pluginId: String): LnMangaSource? = state.value.find { it.pluginId == pluginId }
+	fun getById(pluginId: String): LnMangaSource? = getAll().find { it.pluginId == pluginId }
 
 	/** Loads [pluginId]'s code into the JS realm if it is not there yet. Safe to call repeatedly. */
 	suspend fun ensureLoaded(pluginId: String) {
-		if (pluginId in loaded) return
 		loadMutex.withLock {
 			if (pluginId in loaded) return
 			val code = codeFile(pluginId).takeIf { it.isFile }?.readText()
@@ -108,17 +145,19 @@ class LnPluginManager @Inject constructor(
 		lang: String = "",
 		storeId: String? = null,
 	): LnPlugin {
-		val reported = LnPlugin.fromJson(jsHost.install(pluginId, rawCode))
-		val metadata = reported.copy(
-			iconUrl = reported.iconUrl.ifEmpty { iconUrl },
-			lang = reported.lang.ifEmpty { lang },
-			storeId = storeId,
-		)
-		loadMutex.withLock {
+		initialize()
+		return loadMutex.withLock {
+			// Invalidate before the JS realm changes, not after a name-equal catalog emission.
+			// A failed/partial replacement stays ineligible for Search until a successful publication.
+			searchCatalog.retire(pluginId)
+			val reported = LnPlugin.fromJson(jsHost.install(pluginId, rawCode))
+			val metadata = reported.copy(
+				iconUrl = reported.iconUrl.ifEmpty { iconUrl },
+				lang = reported.lang.ifEmpty { lang },
+				storeId = storeId,
+			)
 			val dir = File(root, pluginId)
 			dir.mkdirs()
-			// Stage then rename, like MihonExtensionLoader.installPrivateExtensionFile, so an
-			// interrupted write cannot leave a half-truncated plugin behind.
 			val staged = File(dir, "$FILE_CODE.new")
 			staged.writeText(rawCode)
 			if (!staged.renameTo(codeFile(pluginId))) {
@@ -127,18 +166,20 @@ class LnPluginManager @Inject constructor(
 			}
 			File(dir, FILE_MANIFEST).writeText(metadata.toJson().toString())
 			loaded.add(pluginId)
+			scan(pluginId)
+			metadata
 		}
-		scan()
-		return metadata
 	}
 
 	suspend fun uninstall(pluginId: String) {
+		initialize()
 		loadMutex.withLock {
+			searchCatalog.retire(pluginId)
 			loaded.remove(pluginId)
-			File(root, pluginId).deleteRecursively()
+			check(File(root, pluginId).deleteRecursively()) { "Could not remove plugin $pluginId" }
+			jsHost.uninstall(pluginId)
+			scan(pluginId)
 		}
-		jsHost.uninstall(pluginId)
-		scan()
 	}
 
 	fun isInstalled(pluginId: String): Boolean = codeFile(pluginId).isFile

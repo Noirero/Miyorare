@@ -130,6 +130,20 @@ open class PageHolder(
 		)
 	}
 
+	private var zoomBeforeTouchLock: Boolean? = null
+
+	override fun onTouchLockChanged(locked: Boolean) {
+		// The pinned SSIV fork gates double tap and pinch with isZoomEnabled.
+		// Keep pan and the current scale/center intact for reading and swiping.
+		if (locked) {
+			if (zoomBeforeTouchLock == null) zoomBeforeTouchLock = ssiv.isZoomEnabled
+			ssiv.isZoomEnabled = false
+		} else {
+			zoomBeforeTouchLock?.let { ssiv.isZoomEnabled = it }
+			zoomBeforeTouchLock = null
+		}
+	}
+
 	override fun onZoomIn() {
 		scaleBy(1.2f)
 	}

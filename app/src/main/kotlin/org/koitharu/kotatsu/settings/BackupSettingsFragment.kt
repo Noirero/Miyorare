@@ -38,6 +38,7 @@ import org.koitharu.kotatsu.backup.MihonBackupManager
 import org.koitharu.kotatsu.backup.MihonBackupManager.Options
 import org.koitharu.kotatsu.backup.MihonBackupManager.RestoreReport
 import org.koitharu.kotatsu.backup.MihonRestoreTarget
+import org.koitharu.kotatsu.backup.RestoreWriteState
 import org.koitharu.kotatsu.backup.local.domain.BackupUtils
 import org.koitharu.kotatsu.backup.local.ui.backup.BackupService
 import org.koitharu.kotatsu.backup.local.ui.periodical.PeriodicalBackupSettingsFragment
@@ -45,6 +46,7 @@ import org.koitharu.kotatsu.backup.local.ui.restore.RestoreDialogFragment
 import org.koitharu.kotatsu.core.ui.dialog.buildAlertDialog
 import org.koitharu.kotatsu.core.util.ext.checkNotificationPermission
 import org.koitharu.kotatsu.core.util.ext.observeEvent
+import org.koitharu.kotatsu.core.util.ext.printStackTraceDebug
 import org.koitharu.kotatsu.core.util.ext.processLifecycleScope
 import org.koitharu.kotatsu.core.util.progress.Progress
 import org.koitharu.kotatsu.kotatsumigration.domain.KotatsuMigrationManager
@@ -261,42 +263,43 @@ class BackupSettingsFragment : BaseComposeSettingsFragment(R.string.backup_resto
 			R.string.backup_operation_restoring,
 		)
 		processLifecycleScope.launch(Dispatchers.Main.immediate) {
-			var restoreReport: RestoreReport? = null
-			try {
+			val writeState = RestoreWriteState()
+			val report = try {
 				BackupOperationTracker.updateStage(
 					BackupOperationTracker.Kind.MIHON_RESTORE,
 					R.string.backup_operation_restoring,
 					Progress(0, 0),
 				)
-				// The target is handled inside MihonBackupManager's single Room transaction. A Private
-				// restore never stages or commits memberships/categories in the Normal workspace.
-				restoreReport = backupManager.restoreBackup(uri, options, target)
-				val report = restoreReport
-				BackupOperationTracker.success(
-					BackupOperationTracker.Kind.MIHON_RESTORE,
-					report?.let {
-						buildString {
-						append(appContext.getString(R.string.backup_operation_restored_count, it.restoredMangaCount))
-						if (it.restoredSettingsCount > 0 || it.skippedSettingsCount > 0) {
-							append('\n')
-							append(appContext.getString(R.string.restore_report_app_settings, it.restoredSettingsCount, it.skippedSettingsCount))
-						}
-					}
-					},
-				)
-				report?.let {
-					val activeActivity = activity?.takeIf {
-						!it.isFinishing && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
-					}
-					activeActivity?.showExtensionInstallPromptDialog(it.missingSources)
-					showRestoreNotification(appContext, it)
-				}
+				// Restore is batched. Private membership/category writes stay in the Private workspace.
+				backupManager.restoreBackup(uri, options, target, writeState)
 			} catch (e: CancellationException) {
-				// The restore is process-scoped; leaving this Settings screen does not cancel it.
-				BackupOperationTracker.cancelled(BackupOperationTracker.Kind.MIHON_RESTORE)
+				BackupOperationTracker.cancelled(
+					BackupOperationTracker.Kind.MIHON_RESTORE,
+					writeState.interruptionMessageRes?.let(appContext::getString),
+				)
+				return@launch
 			} catch (e: Throwable) {
-				BackupOperationTracker.failed(BackupOperationTracker.Kind.MIHON_RESTORE, e)
+				val details = writeState.interruptionMessageRes?.let(appContext::getString)
+				BackupOperationTracker.failed(BackupOperationTracker.Kind.MIHON_RESTORE, e, details)
+				if (details != null) {
+					runCatching {
+						showRestoreNotification(appContext, appContext.getString(R.string.backup_operation_failed_title), details)
+					}.onFailure { it.printStackTraceDebug() }
+				}
+				return@launch
 			}
+			BackupOperationTracker.success(
+				BackupOperationTracker.Kind.MIHON_RESTORE,
+				report.formatDetails(appContext),
+			)
+			// Result delivery must not turn a completed restore into a failed restore.
+			runCatching {
+				val activeActivity = activity?.takeIf {
+					!it.isFinishing && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+				}
+				activeActivity?.showExtensionInstallPromptDialog(report.missingSources)
+			}.onFailure { it.printStackTraceDebug() }
+			runCatching { showRestoreNotification(appContext, report) }.onFailure { it.printStackTraceDebug() }
 		}
 	}
 
@@ -313,7 +316,7 @@ class BackupSettingsFragment : BaseComposeSettingsFragment(R.string.backup_resto
 			append(
 				getString(
 					when (state.outcome) {
-						BackupOperationTracker.Outcome.SUCCESS -> R.string.backup_operation_success_message
+						BackupOperationTracker.Outcome.SUCCESS -> if (state.kind.isRestore) R.string.restore_report_operation_completed else R.string.backup_operation_success_message
 						BackupOperationTracker.Outcome.CANCELLED -> R.string.backup_operation_cancelled_message
 						BackupOperationTracker.Outcome.FAILED -> R.string.backup_operation_failed_message
 					},
@@ -353,6 +356,11 @@ class BackupSettingsFragment : BaseComposeSettingsFragment(R.string.backup_resto
 	}
 
 	private fun showRestoreNotification(ctx: Context, report: RestoreReport) {
+		val title = ctx.getString(if (report.hasCompatibilityWarnings) R.string.restore_report_completed_with_warnings else R.string.restore_report_completed)
+		showRestoreNotification(ctx, title, report.formatDetails(ctx))
+	}
+
+	private fun showRestoreNotification(ctx: Context, title: String, details: String) {
 		val manager = NotificationManagerCompat.from(ctx)
 		val channel = NotificationChannelCompat.Builder(
 			RESTORE_CHANNEL_ID,
@@ -364,20 +372,9 @@ class BackupSettingsFragment : BaseComposeSettingsFragment(R.string.backup_resto
 		manager.createNotificationChannel(channel)
 		if (!ctx.checkNotificationPermission(RESTORE_CHANNEL_ID)) return
 
-		val details = buildString {
-			append(ctx.getString(R.string.restore_report_restored_simple, report.restoredMangaCount))
-			if (report.restoredSettingsCount > 0 || report.skippedSettingsCount > 0) {
-				append('\n')
-				append(ctx.getString(R.string.restore_report_app_settings, report.restoredSettingsCount, report.skippedSettingsCount))
-			}
-			if (report.missingSources.isNotEmpty()) {
-				append('\n')
-				append(report.missingSources.joinToString())
-			}
-		}
 		val notification = NotificationCompat.Builder(ctx, RESTORE_CHANNEL_ID)
 			.setSmallIcon(R.drawable.general_notification)
-			.setContentTitle(ctx.getString(R.string.data_restored_success))
+			.setContentTitle(title)
 			.setContentText(details)
 			.setStyle(NotificationCompat.BigTextStyle().bigText(details))
 			.setAutoCancel(true)

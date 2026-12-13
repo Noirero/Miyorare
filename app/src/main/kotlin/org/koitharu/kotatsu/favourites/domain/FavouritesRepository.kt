@@ -9,6 +9,8 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.onEach
@@ -34,6 +36,7 @@ import org.koitharu.kotatsu.favourites.data.FavouriteEntity
 import org.koitharu.kotatsu.favourites.data.FavouriteSearchEntry
 import org.koitharu.kotatsu.favourites.data.PRIVATE_ISOLATION_DISABLED
 import org.koitharu.kotatsu.favourites.data.FavouriteMembership
+import org.koitharu.kotatsu.favourites.data.FavouriteMembershipTime
 import org.koitharu.kotatsu.favourites.data.FavouriteSourceCount
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.favourites.data.PrivateFavouriteEntity
@@ -41,6 +44,7 @@ import org.koitharu.kotatsu.favourites.data.toFavouriteCategory
 import org.koitharu.kotatsu.favourites.data.toMangaList
 import org.koitharu.kotatsu.favourites.data.toPrivateMangaList
 import org.koitharu.kotatsu.favourites.domain.model.Cover
+import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
 import org.koitharu.kotatsu.list.domain.ListFilterOption
 import org.koitharu.kotatsu.list.domain.ListSortOrder
 import org.koitharu.kotatsu.parsers.model.Manga
@@ -244,6 +248,16 @@ class FavouritesRepository @Inject constructor(
 			db.getFavouritesDao().observeMangaCount().distinctUntilChanged()
 		}
 
+	/** Room observes all Normal membership writes. The transition revision also invalidates
+	 * a previous snapshot synchronously, before an isolation-sensitive transaction commits. */
+	internal fun observeNormalLibraryMembership(): Flow<NormalLibraryMembership?> =
+		PrivateFavouritesIsolation.searchRevision.flatMapLatest { revision ->
+			if (revision.mutations != 0) flowOf(null) else
+				db.getFavouritesDao().observeNormalLibraryIds().map { ids ->
+					NormalLibraryMembership(revision, ids.toSet()).takeIf { it.isCurrent }
+				}.onStart { emit(null) }
+		}.distinctUntilChanged()
+
 	fun observeFavouritesChanges(space: FavouriteSpace = FavouriteSpace.NORMAL): Flow<Unit> =
 		db.invalidationTracker.createFlow(
 			if (space == FavouriteSpace.PRIVATE) TABLE_PRIVATE_FAVOURITES else TABLE_FAVOURITES,
@@ -272,6 +286,10 @@ class FavouritesRepository @Inject constructor(
 	fun observeSetCategoryCounts(space: FavouriteSpace): Flow<Map<Long, Int>> =
 		db.getFavouriteCategorySetsDao().observeCategoryCounts(space.dbValue)
 			.map { counts -> counts.associate { it.setId to it.categoryCount } }.distinctUntilChanged()
+
+	fun observeSetCategoryIds(space: FavouriteSpace): Flow<Map<Long, List<Long>>> =
+		db.getFavouriteCategorySetsDao().observeCategoryIds(space.dbValue)
+			.map { rows -> rows.groupBy({ it.setId }, { it.categoryId }) }.distinctUntilChanged()
 
 	suspend fun resolveSet(id: Long?, space: FavouriteSpace): FavouriteCategorySetEntity {
 		val sets = getSets(space)
@@ -321,11 +339,13 @@ class FavouritesRepository @Inject constructor(
 	}
 
 	/** Moving is an assignment update; category rows and membership rows are never recreated. */
-	suspend fun moveCategoriesToSet(ids: Collection<Long>, targetId: Long, space: FavouriteSpace, sourceSetId: Long? = null) = db.withTransaction {
+	/** Returns how many categories actually moved; ones already in the target are skipped. */
+	suspend fun moveCategoriesToSet(ids: Collection<Long>, targetId: Long, space: FavouriteSpace, sourceSetId: Long? = null): Int = db.withTransaction {
 		requireSet(targetId, space)
 		val dao = db.getFavouriteCategorySetsDao()
 		val targetCategories = dao.getCategories(targetId, space.dbValue)
 		var position = (targetCategories.maxOfOrNull { it.sortKey } ?: -1) + 1
+		var moved = 0
 		for (id in ids.distinct()) {
 			val category = db.getFavouriteCategoriesDao().find(id.toInt())
 			require(category.space == space.dbValue)
@@ -334,15 +354,18 @@ class FavouritesRepository @Inject constructor(
 			// Legacy duplicate rows are retained. Moving must not merge or delete them either.
 			db.getFavouriteCategoriesDao().updateSortKey(id, position++)
 			dao.assign(assignment.copy(setId = targetId, updatedAt = nextTimestamp(checkNotNull(dao.getAssignment(id)).updatedAt)))
+			moved++
 		}
+		moved
 	}
 
 	/** The caller must explicitly choose destructive=true after the second confirmation. */
-	suspend fun deleteSet(id: Long, space: FavouriteSpace, moveTo: Long? = null, destructive: Boolean = false) = db.withTransaction {
+	suspend fun deleteSet(id: Long, space: FavouriteSpace, moveTo: Long? = null, destructive: Boolean = false) = PrivateFavouritesIsolation.withConditionalSearchVisibilityTransaction(db) { beginMutation ->
 		val entity = requireSet(id, space)
 		require(getSets(space).size > 1) { "Cannot delete the last Set" }
 		val categories = db.getFavouriteCategorySetsDao().getCategories(id, space.dbValue)
 		if (destructive) {
+			if (categories.isNotEmpty()) beginMutation()
 			removeCategories(categories.map { it.categoryId.toLong() })
 		} else {
 			require(moveTo != null && moveTo != id)
@@ -380,6 +403,9 @@ class FavouritesRepository @Inject constructor(
 	}
 
 	private fun nextTimestamp(previous: Long): Long = maxOf(previous + 1, System.currentTimeMillis())
+
+	fun observeDeletedCategoryIds(space: FavouriteSpace): Flow<List<Long>> =
+		db.getFavouriteCategoriesDao().observeDeletedIds(space.dbValue)
 
 	fun observeCategories(space: FavouriteSpace = FavouriteSpace.NORMAL): Flow<List<FavouriteCategory>> {
 		val source = if (space == FavouriteSpace.PRIVATE) {
@@ -606,8 +632,9 @@ class FavouritesRepository @Inject constructor(
 			db.getPrivateFavouritesDao().isNewChaptersDownloadEnabled(mangaId)
 
 	/** Recheck the database scope atomically; a stale selection must never act on a hidden Set. */
-	suspend fun removeCategoriesInSet(ids: Collection<Long>, setId: Long, space: FavouriteSpace): List<Long> = db.withTransaction {
+	suspend fun removeCategoriesInSet(ids: Collection<Long>, setId: Long, space: FavouriteSpace): List<Long> = PrivateFavouritesIsolation.withConditionalSearchVisibilityTransaction(db) { beginMutation ->
 		val scoped = db.getFavouriteCategorySetsDao().getCategories(setId, space.dbValue).map { it.categoryId.toLong() }.filter { it in ids }
+		if (scoped.isNotEmpty()) beginMutation()
 		removeCategories(scoped)
 		scoped
 	}
@@ -619,7 +646,8 @@ class FavouritesRepository @Inject constructor(
 	}
 
 	suspend fun removeCategories(ids: Collection<Long>) {
-		db.withTransaction {
+		PrivateFavouritesIsolation.withConditionalSearchVisibilityTransaction(db) { beginMutation ->
+			if (ids.isNotEmpty()) beginMutation()
 			for (id in ids) {
 				val category = db.getFavouriteCategoriesDao().find(id.toInt())
 				if (category.space == FavouriteSpace.PRIVATE.dbValue) {
@@ -663,7 +691,7 @@ class FavouritesRepository @Inject constructor(
 		val mangaById = LinkedHashMap<Long, Manga>(mangas.size)
 		for (manga in mangas) mangaById[manga.id] = manga
 		val mangaIds = mangaById.keys.toList()
-		db.withTransaction {
+		PrivateFavouritesIsolation.withConditionalSearchVisibilityTransaction(db) { beginMutation ->
 			// Fail closed if a caller accidentally mixes Normal/Private category ids.
 			val validChanges = LinkedHashMap<Long, Boolean>()
 			for ((categoryId, checked) in changes) {
@@ -674,9 +702,10 @@ class FavouritesRepository @Inject constructor(
 				}
 				validChanges[categoryId] = checked
 			}
+			if (validChanges.isNotEmpty()) beginMutation()
 			val addedCategoryIds = validChanges.filterValues { it }.keys.toList()
 			val removedCategoryIds = validChanges.filterValues { !it }.keys.toList()
-
+	
 			if (addedCategoryIds.isNotEmpty()) {
 				// Metadata is category-independent. Persist it once per manga rather than once for every
 				// checked category.
@@ -685,7 +714,7 @@ class FavouritesRepository @Inject constructor(
 					db.getTagsDao().upsert(tags)
 					db.getMangaDao().upsert(manga.toEntity(), tags)
 				}
-				val now = System.currentTimeMillis()
+				val now = FavouriteMembershipTime.next()
 				if (space == FavouriteSpace.PRIVATE) {
 					val rows = ArrayList<PrivateFavouriteEntity>(mangaIds.size * addedCategoryIds.size)
 					for (categoryId in addedCategoryIds) {
@@ -704,7 +733,7 @@ class FavouritesRepository @Inject constructor(
 					db.getFavouritesDao().insert(rows)
 				}
 			}
-
+	
 			if (removedCategoryIds.isNotEmpty()) {
 				if (space == FavouriteSpace.PRIVATE) {
 					db.getPrivateFavouritesDao().delete(mangaIds, removedCategoryIds)
@@ -721,16 +750,35 @@ class FavouritesRepository @Inject constructor(
 		ids: Collection<Long>,
 		space: FavouriteSpace = FavouriteSpace.NORMAL,
 	): ReversibleHandle {
-		db.withTransaction {
-			for (id in ids) {
-				if (space == FavouriteSpace.PRIVATE) db.getPrivateFavouritesDao().delete(id)
-				else db.getFavouritesDao().delete(id)
+		val removed = LinkedHashMap<Long, Set<Long>>()
+		val removedAt = PrivateFavouritesIsolation.withSearchVisibilityTransaction(db) {
+			val timestamp = FavouriteMembershipTime.next()
+			for (id in ids.distinct()) {
+				val categories = getCategoriesIds(id, space)
+				if (categories.isEmpty()) continue
+				removed[id] = categories
+				if (space == FavouriteSpace.PRIVATE) db.getPrivateFavouritesDao().markActiveRemoved(id, timestamp)
+				else db.getFavouritesDao().markActiveRemoved(id, timestamp)
 			}
 			// Only the changed titles can have become unreferenced. Avoid a full chapters-table GC on
 			// every single/batch favourites action, especially on large Private libraries.
 			db.getChaptersDao().gc(ids)
+			timestamp
 		}
-		return ReversibleHandle { recoverToFavourites(ids, space) }
+		return ReversibleHandle {
+			PrivateFavouritesIsolation.withSearchVisibilityTransaction(db) {
+				val restoredAt = FavouriteMembershipTime.next()
+				for ((id, categories) in removed) {
+					for (chunk in categories.chunked(500)) {
+						if (space == FavouriteSpace.PRIVATE) {
+							db.getPrivateFavouritesDao().undoRemoval(id, chunk, removedAt)
+						} else {
+							db.getFavouritesDao().undoRemoval(id, chunk, removedAt, restoredAt)
+						}
+					}
+				}
+			}
+		}
 	}
 
 	private fun observeOrder(categoryId: Long): Flow<ListSortOrder> = observeCategory(categoryId)
@@ -740,15 +788,6 @@ class FavouritesRepository @Inject constructor(
 
 	suspend fun getMostUpdatedCategories(limit: Int): List<FavouriteCategory> =
 		db.getFavouriteCategoriesDao().getMostUpdatedCategories(limit).map { it.toFavouriteCategory() }
-
-	private suspend fun recoverToFavourites(ids: Collection<Long>, space: FavouriteSpace) {
-		db.withTransaction {
-			for (id in ids) {
-				if (space == FavouriteSpace.PRIVATE) db.getPrivateFavouritesDao().recover(id)
-				else db.getFavouritesDao().recover(id)
-			}
-		}
-	}
 
 	/** Actual Private membership is retained even when app-wide isolation is disabled. */
 	private companion object {

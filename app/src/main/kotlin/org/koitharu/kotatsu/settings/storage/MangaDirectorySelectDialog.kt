@@ -129,6 +129,7 @@ class MangaDirectorySelectDialog : ComposeAlertDialogFragment() {
 		val selectedSpace by viewModel.selectedSpace.collectAsState()
 		val privateUsesOwnRoot by viewModel.privateUsesOwnRoot.collectAsState()
 		val destinationsOverlap by viewModel.destinationsOverlap.collectAsState()
+		val showDestinationWarning by viewModel.showDestinationWarning.collectAsState()
 		val selectedItem = items.firstOrNull { it.isChecked }
 		val selectedRoot = selectedItem?.file
 
@@ -160,19 +161,21 @@ class MangaDirectorySelectDialog : ComposeAlertDialogFragment() {
 					selected = selectedSpace == FavouriteSpace.PRIVATE,
 					onClick = { viewModel.selectSpace(FavouriteSpace.PRIVATE) },
 				)
-				if (selectedSpace == FavouriteSpace.PRIVATE && !privateUsesOwnRoot) {
-					Text(
-						text = stringResource(R.string.download_destination_private_follows_normal),
-						style = MaterialTheme.typography.bodySmall,
-						color = MaterialTheme.colorScheme.onSurfaceVariant,
-						modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-					)
+				// One contextual message: distinguish inherited, explicitly shared and nested roots.
+				val warningRes = when {
+					selectedSpace == FavouriteSpace.PRIVATE && !privateUsesOwnRoot ->
+						if (showDestinationWarning) R.string.download_destination_follow_warning
+						else R.string.download_destination_private_follows_normal
+					destinationsOverlap -> R.string.download_destination_shared_detection_warning
+					showDestinationWarning -> R.string.download_destination_detection_warning
+					else -> null
 				}
-				if (destinationsOverlap) {
+				if (warningRes != null) {
 					Text(
-						text = stringResource(R.string.download_destination_same_warning),
+						text = stringResource(warningRes),
 						style = MaterialTheme.typography.bodySmall,
-						color = MaterialTheme.colorScheme.error,
+						color = if (destinationsOverlap) MaterialTheme.colorScheme.error
+						else MaterialTheme.colorScheme.onSurfaceVariant,
 						modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
 					)
 				}

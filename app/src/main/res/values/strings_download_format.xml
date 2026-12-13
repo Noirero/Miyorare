@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="preferred_download_format_summary">Applies to new downloads only. Existing downloads keep their current format.</string>
+</resources>

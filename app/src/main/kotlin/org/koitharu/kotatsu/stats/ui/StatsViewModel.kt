@@ -27,8 +27,6 @@ import org.koitharu.kotatsu.stats.domain.ReadingStats
 import org.koitharu.kotatsu.stats.domain.StatsContentScope
 import org.koitharu.kotatsu.stats.domain.StatsMatureMode
 import org.koitharu.kotatsu.stats.domain.StatsPeriod
-import org.koitharu.kotatsu.stats.domain.YearInReview
-import java.time.LocalDate
 import javax.inject.Inject
 
 @HiltViewModel
@@ -64,9 +62,7 @@ class StatsViewModel @Inject constructor(
 		),
 	)
 
-	val yearInReview = MutableStateFlow(
-		YearInReview(year = LocalDate.now().year),
-	)
+	val yearInReview = repository.yearInReview
 
 	private val membershipChanges = merge(
 		favouritesRepository.observeFavouritesChanges(FavouriteSpace.NORMAL),
@@ -94,8 +90,10 @@ class StatsViewModel @Inject constructor(
 				)
 			}.combine(dashboardInvalidations) { query, _ ->
 				query
-			}.collectLatest { query ->
-				stats.value = withLoading {
+			}.combine(repository.statsClearVersion) { query, version ->
+				query to version
+			}.collectLatest { (query, version) ->
+				val snapshot = withLoading {
 					repository.getStatsSnapshot(
 						period = query.period,
 						categories = query.categories,
@@ -103,11 +101,12 @@ class StatsViewModel @Inject constructor(
 						matureMode = query.matureMode,
 					)
 				}
+				if (version == repository.statsClearVersion.value) stats.value = snapshot
 			}
 		}
 		launchJob(Dispatchers.Default) {
 			dashboardInvalidations.collectLatest {
-				yearInReview.value = repository.getYearInReview(LocalDate.now().year)
+				repository.refreshYearInReview()
 			}
 		}
 	}
@@ -161,11 +160,6 @@ class StatsViewModel @Inject constructor(
 	fun clearStats() {
 		launchLoadingJob(Dispatchers.Default) {
 			repository.clearStats()
-			stats.value = ReadingStats(
-				period = period.value,
-				scope = scope.value,
-				matureMode = matureMode.value,
-			)
 			onActionDone.call(ReversibleAction(R.string.stats_cleared, null))
 		}
 	}

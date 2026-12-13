@@ -240,7 +240,8 @@ class LibraryGroupDetailsViewModel @Inject constructor(
 	}
 
 	suspend fun getPlacementCategories(): List<FavouriteCategory> = withContext(Dispatchers.Default) {
-		favouritesRepository.observeCategoriesForLibrary(favouriteSpace).first()
+		// Saving replaces all placements, including active categories hidden from the shelf.
+		favouritesRepository.observeCategories(favouriteSpace).first()
 	}
 
 	suspend fun setCategoryPlacement(categoryIds: Collection<Long>) = withContext(Dispatchers.Default) {

@@ -3,9 +3,19 @@ package org.koitharu.kotatsu.favourites.ui.categories.select
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.koitharu.kotatsu.favourites.data.FavouriteMembershipTime
 import java.io.File
 
 class FavouriteCategoryBatchingRegressionTest {
+
+	@Test
+	fun `later edits cannot reuse the timestamp of an outstanding removal`() {
+		val now = System.currentTimeMillis()
+		val removal = FavouriteMembershipTime.next(now)
+		val readdition = FavouriteMembershipTime.next(now)
+		val nextRemoval = FavouriteMembershipTime.next(now - 1)
+		assertTrue(removal < readdition && readdition < nextRemoval)
+	}
 
 	@Test
 	fun `single favourite picker starts interactive without destructive reopen flow`() {
@@ -39,14 +49,14 @@ class FavouriteCategoryBatchingRegressionTest {
 			.substringAfter("suspendfunupdateCategoryMemberships(")
 			.substringBefore("suspendfunremoveFromFavourites(")
 
-		assertTrue(block.contains("db.withTransaction{"))
+		assertTrue(block.contains("PrivateFavouritesIsolation.withConditionalSearchVisibilityTransaction(db){"))
 		assertTrue(block.contains("getPrivateFavouritesDao().insert(rows)"))
 		assertTrue(block.contains("getFavouritesDao().insert(rows)"))
 		assertTrue(block.contains("delete(mangaIds,removedCategoryIds)"))
 		assertTrue(block.contains("getChaptersDao().gc(mangaIds)"))
 		assertTrue(
 			"category updates must not reopen a transaction per category",
-			block.split("db.withTransaction{").size - 1 == 1,
+			block.split("withConditionalSearchVisibilityTransaction(db){").size - 1 == 1,
 		)
 	}
 

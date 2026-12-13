@@ -50,6 +50,8 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
@@ -68,6 +70,7 @@ import kotlinx.coroutines.withContext
 import org.koitharu.kotatsu.local.data.canRenameStandaloneChapterFile
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.prefs.AppSettings
+import org.koitharu.kotatsu.core.prefs.MangaDetailsVisualStyle
 import org.koitharu.kotatsu.core.prefs.DetailsUiMode
 import org.koitharu.kotatsu.core.prefs.VisualEffectLevel
 import org.koitharu.kotatsu.core.ui.LocalMiyorareVisualPalette
@@ -80,6 +83,7 @@ import org.koitharu.kotatsu.details.ui.model.ChapterListItem
 import org.koitharu.kotatsu.details.ui.model.ChapterRange
 import org.koitharu.kotatsu.details.ui.model.HistoryInfo
 import org.koitharu.kotatsu.details.ui.pager.ChapterOptionsTab
+import org.koitharu.kotatsu.details.ui.pager.EmptyMangaReason
 import org.koitharu.kotatsu.details.ui.related.RelatedKeywordCarousel
 import org.koitharu.kotatsu.list.ui.model.MangaListModel
 import org.koitharu.kotatsu.parsers.model.Manga
@@ -139,6 +143,8 @@ class DetailsExpressiveActions(
 	val onChaptersMarkRead: (Set<Long>) -> Unit = {},
 	val onChaptersMarkUnread: (Set<Long>) -> Unit = {},
 	val onReleasePredictionClick: () -> Unit = {},
+	val onGenreRecommendationsRetry: () -> Unit = {},
+	val onReadUnavailableClick: (isChapterMissing: Boolean) -> Unit = {},
 )
 
 /** Complements the current selection within the same chapter scope as Select All. */
@@ -172,7 +178,7 @@ fun DetailsExpressiveScreen(
 	trackerPeople: DetailsPeopleUiState,
 	trackerRecommendations: DetailsPeopleUiState,
 	mangaUpdatesProgressFailed: Boolean,
-	genreRecommendations: List<MangaListModel>,
+	genreRecommendations: GenreRecommendationsUiState,
 	expandedRelated: DetailsRelatedUiState,
 	relatedDiscoveryEnabled: Boolean,
 	localSize: Long,
@@ -187,6 +193,7 @@ fun DetailsExpressiveScreen(
 	style: DetailsUiMode,
 	topInset: Dp,
 	bottomContentPadding: Dp,
+	chaptersEmptyReason: EmptyMangaReason? = null,
 	onScroll: (Int) -> Unit,
 	coverForChapter: suspend (MangaChapter) -> ByteArray? = { null },
 	galleryMemoryKey: suspend (MangaChapter) -> String? = { null },
@@ -239,7 +246,8 @@ fun DetailsExpressiveScreen(
 		CompositionLocalProvider(LocalContentColor provides scheme.onSurface) {
 		val palette = LocalMiyorareVisualPalette.current
 		val lightMode = scheme.background.luminance() >= 0.5f
-		val accentColor = if (palette.isModern && palette.adaptiveCustomBackground) {
+		val material = LocalMangaDetailsMaterial.current
+		val accentColor = material?.accent ?: if (palette.isModern && palette.adaptiveCustomBackground) {
 			// Custom wallpaper colors should be unmistakable on Details without sacrificing contrast.
 			if (lightMode) {
 				when (palette.effectLevel) {
@@ -313,11 +321,16 @@ fun DetailsExpressiveScreen(
 				},
 			)
 		} else Modifier
+		val screenBackground = if (material == null) {
+			Modifier.background(if (palette.isModern) Color.Transparent else screenSurface)
+		} else {
+			Modifier.background(material.background.copy(alpha = if (palette.adaptiveCustomBackground) 0.82f else 1f))
+		}
 		Box(
 			modifier = Modifier
 				.fillMaxSize()
 				.then(gallerySwipe)
-				.background(if (palette.isModern) Color.Transparent else screenSurface),
+				.then(screenBackground),
 		) {
 			if (isBackdropEnabled && backdropUrl != null) {
 				ExpressiveBackdrop(
@@ -326,7 +339,12 @@ fun DetailsExpressiveScreen(
 					imageLoader = imageLoader,
 					surface = screenSurface,
 					blurAmount = backdropBlurAmount,
+					material = material,
 				)
+			}
+
+			if (material != null) {
+				Box(Modifier.matchParentSize().detailsMaterialDecoration(material, hero = true))
 			}
 
 			if (galleryAvailable && gallerySelected) {
@@ -457,6 +475,31 @@ fun DetailsExpressiveScreen(
 						}
 					}
 
+					if (details.isSourceLoadFailed) {
+						item(contentType = "source-load-failed") {
+							Text(
+								stringResource(R.string.details_showing_downloaded_copy),
+								style = MaterialTheme.typography.bodySmall,
+								color = scheme.onSurfaceVariant,
+								modifier = Modifier.padding(horizontal = SCREEN_PADDING, vertical = 4.dp),
+							)
+						}
+					}
+
+					if (details.snapshotUpdatedAt > 0L && !details.isLocal) {
+						item(contentType = "details-last-updated") {
+							Text(
+								stringResource(
+									R.string.details_last_updated,
+									java.text.DateFormat.getDateTimeInstance().format(java.util.Date(details.snapshotUpdatedAt)),
+								),
+								style = MaterialTheme.typography.bodySmall,
+								color = scheme.onSurfaceVariant,
+								modifier = Modifier.padding(horizontal = SCREEN_PADDING, vertical = 4.dp),
+							)
+						}
+					}
+
 					if (details.isLoaded || historyInfo.totalChapters > 0 || chapters.isNotEmpty()) {
 						item(contentType = "chapters-header") {
 							InlineChapterHeader(
@@ -562,6 +605,36 @@ fun DetailsExpressiveScreen(
 								)
 							}
 						}
+						if (chaptersExpanded && chapters.isEmpty() && chapterNotesQuery.isNullOrBlank() && details.isLoaded) {
+							item(contentType = "chapters-empty") {
+								when {
+									isChapterFilterActive -> Column(
+										modifier = Modifier.padding(horizontal = SCREEN_PADDING, vertical = 8.dp),
+									) {
+										Text(
+											stringResource(R.string.chapters_empty_filtered),
+											style = MaterialTheme.typography.bodyMedium,
+											color = scheme.onSurfaceVariant,
+										)
+										TextButton(onClick = actions.onChapterOptionsResetClick) {
+											Text(stringResource(R.string.reset_filter))
+										}
+									}
+									chaptersEmptyReason != null -> Text(
+										stringResource(chaptersEmptyReason.msgResId),
+										style = MaterialTheme.typography.bodyMedium,
+										color = scheme.onSurfaceVariant,
+										modifier = Modifier.padding(horizontal = SCREEN_PADDING, vertical = 8.dp),
+									)
+									else -> Text(
+										stringResource(R.string.no_chapters_in_manga),
+										style = MaterialTheme.typography.bodyMedium,
+										color = scheme.onSurfaceVariant,
+										modifier = Modifier.padding(horizontal = SCREEN_PADDING, vertical = 8.dp),
+									)
+								}
+							}
+						}
 					}
 
 					if (!managed) item(key = "tracker-people", contentType = "tracker-people") {
@@ -646,13 +719,37 @@ fun DetailsExpressiveScreen(
 						}
 					}
 
-					if (!managed && showGenreRecommendations && genreRecommendations.isNotEmpty()) {
-						item(key = "genre-recommendations", contentType = "genre-recommendations") {
-							GenreRecommendationSection(
-								items = genreRecommendations,
-								imageLoader = imageLoader,
-								onItemClick = actions.onRelatedClick,
-							)
+					if (!managed && showGenreRecommendations) {
+						when {
+							genreRecommendations.items.isNotEmpty() -> {
+								item(key = "genre-recommendations", contentType = "genre-recommendations") {
+									GenreRecommendationSection(
+										items = genreRecommendations.items,
+										imageLoader = imageLoader,
+										onItemClick = actions.onRelatedClick,
+									)
+								}
+							}
+							genreRecommendations.isLoading -> {
+								item(key = "genre-recommendations-loading", contentType = "genre-recommendations-loading") {
+									RelatedDiscoveryLoading()
+								}
+							}
+							genreRecommendations.hasFailed -> {
+								item(key = "genre-recommendations-failed", contentType = "genre-recommendations-failed") {
+									Column(
+										modifier = Modifier.fillMaxWidth().padding(horizontal = SCREEN_PADDING, vertical = 8.dp),
+										horizontalAlignment = Alignment.CenterHorizontally,
+									) {
+										Text(
+											stringResource(R.string.details_recommendations_failed),
+											style = MaterialTheme.typography.bodyMedium,
+											color = scheme.onSurfaceVariant,
+										)
+										RelatedDiscoveryRetry(actions.onGenreRecommendationsRetry)
+									}
+								}
+							}
 						}
 					}
 
@@ -859,6 +956,7 @@ private fun ExpressiveBackdrop(
 	imageLoader: ImageLoader,
 	surface: Color,
 	blurAmount: Int,
+	material: MangaDetailsMaterial?,
 ) {
 	val context = LocalContext.current
 	val palette = LocalMiyorareVisualPalette.current
@@ -1069,7 +1167,12 @@ private fun ExpressiveBackdrop(
 	} else {
 		1f
 	}
+	val chroma = material?.artworkSaturation ?: 1f
+	val artworkTint = remember(chroma) {
+		if (chroma == 1f) null else ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(chroma) })
+	}
 	val overlayBrush = remember(
+		material,
 		upperTint,
 		middleTint,
 		lowerTint,
@@ -1079,7 +1182,7 @@ private fun ExpressiveBackdrop(
 		lowerAlpha,
 		bottomAlpha,
 	) {
-		Brush.verticalGradient(
+		material?.artworkScrim() ?: Brush.verticalGradient(
 			0f to upperTint.copy(alpha = topAlpha),
 			0.34f to middleTint.copy(alpha = middleAlpha),
 			0.70f to lowerTint.copy(alpha = lowerAlpha),
@@ -1091,7 +1194,9 @@ private fun ExpressiveBackdrop(
 			model = request,
 			imageLoader = imageLoader,
 			contentDescription = null,
+			alignment = if (material?.style == MangaDetailsVisualStyle.CINEMATIC) Alignment.TopCenter else Alignment.Center,
 			contentScale = ContentScale.Crop,
+			colorFilter = artworkTint,
 			modifier = Modifier
 				.fillMaxSize()
 				.graphicsLayer {

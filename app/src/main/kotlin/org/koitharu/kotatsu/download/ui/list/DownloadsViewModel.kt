@@ -50,6 +50,8 @@ import org.koitharu.kotatsu.local.data.ExhentaiDownloadedCopy
 import org.koitharu.kotatsu.download.ui.worker.EXHENTAI_COMMITTED_PATH
 import java.io.File
 import org.koitharu.kotatsu.download.ui.list.chapters.DownloadChapter
+import org.koitharu.kotatsu.download.ui.list.chapters.DownloadChaptersState
+import org.koitharu.kotatsu.download.ui.worker.DownloadPerformanceSettings
 import org.koitharu.kotatsu.download.ui.worker.DownloadTask
 import org.koitharu.kotatsu.download.ui.worker.DownloadWorker
 import org.koitharu.kotatsu.favourites.data.EXTRA_FAVOURITE_SPACE
@@ -88,6 +90,7 @@ class DownloadsViewModel @Inject constructor(
 	private val deleteLocalManga: DeleteLocalMangaUseCase,
 	private val favouritesRepository: FavouritesRepository,
 	private val downloadSizeResolver: DownloadSizeResolver,
+	private val performanceSettings: DownloadPerformanceSettings,
 ) : BaseViewModel() {
 
 	private val favouriteSpace = FavouriteSpace.fromArgument(
@@ -113,13 +116,23 @@ class DownloadsViewModel @Inject constructor(
 	private val cacheMutex = Mutex()
 	private val expanded = MutableStateFlow(emptySet<Long>())
 	private val chaptersCache = ArrayMap<Long, ChaptersCacheEntry>()
-	private val emptyChapters = MutableStateFlow<List<DownloadChapter>?>(null)
+	private val emptyChapters = MutableStateFlow<DownloadChaptersState>(DownloadChaptersState.Loading)
+	private val chaptersRetryNonce = MutableStateFlow(0)
 	private val pendingUiActions = MutableStateFlow<Map<UUID, DownloadUiAction>>(emptyMap())
-	private val downloadSizes = DownloadSizeHydration<SizeRequest>(viewModelScope + Dispatchers.IO) { workId, request ->
+	private val downloadSizes = DownloadSizeHydration<SizeRequest, DownloadSizeResult>(
+		viewModelScope + Dispatchers.IO,
+	) { workId, request ->
 		runCatchingCancellable {
-			downloadSizeResolver.findSizeArtifact(workId, request.manga, request.task, request.committedPath, favouriteSpace)
-				?.let { file -> DiskUtil.getDirectorySize(file) }?.coerceAtLeast(0L) ?: 0L
-		}.getOrDefault(0L)
+			// Only when the strict resolver cannot identify the size artifact (e.g. the task
+			// record is gone) may the size come from the manga's own indexed local copy.
+			val artifact = downloadSizeResolver.findSizeArtifact(
+				workId, request.manga, request.task, request.committedPath, favouriteSpace,
+			) ?: downloadSizeResolver.findFallbackSizeArtifact(request.manga, favouriteSpace)
+			DownloadSizeResult(
+				sizeBytes = artifact?.let { file -> DiskUtil.getDirectorySize(file) }?.coerceAtLeast(0L) ?: 0L,
+				presence = downloadSizeResolver.filePresence(request.manga, request.task, favouriteSpace),
+			)
+		}.getOrDefault(DownloadSizeResult(0L, DownloadFilePresence.UNKNOWN))
 	}
 
 	/**
@@ -179,15 +192,22 @@ class DownloadsViewModel @Inject constructor(
 	 */
 	private val rawWorks = combine(baseWorks, pendingUiActions, downloadSizes.sizes) { list, actions, sizes ->
 		list?.map { item ->
-			val hydratedSize = if (
+			val hydrated = if (
 				item.workState == WorkInfo.State.SUCCEEDED ||
 				(item.workState == WorkInfo.State.RUNNING && item.isPaused)
 			) {
-				sizes[item.id] ?: 0L
+				sizes[item.id]
 			} else {
-				0L
+				null
 			}
-			item.copy(downloadSizeBytes = hydratedSize)
+			item.copy(
+				downloadSizeBytes = hydrated?.sizeBytes ?: 0L,
+				filePresence = if (item.workState == WorkInfo.State.SUCCEEDED) {
+					hydrated?.presence ?: DownloadFilePresence.UNKNOWN
+				} else {
+					DownloadFilePresence.UNKNOWN
+				},
+			)
 				.applyUiAction(actions[item.id])
 		}
 	}.stateIn(viewModelScope + Dispatchers.Default, SharingStarted.Eagerly, null)
@@ -196,7 +216,7 @@ class DownloadsViewModel @Inject constructor(
 	 * One visible row represents one manga from one source. Chapter-specific jobs stay preserved in
 	 * workIds so controls and history remain exact while duplicate cards collapse into one group.
 	 */
-	private val works = combine(rawWorks, expanded) { list, expandedIds ->
+	private val works = combine(rawWorks, expanded, chaptersRetryNonce) { list, expandedIds, _ ->
 		list?.groupForDisplay(expandedIds)
 	}.stateIn(viewModelScope + Dispatchers.Default, SharingStarted.Eagerly, null)
 
@@ -340,6 +360,34 @@ class DownloadsViewModel @Inject constructor(
 		targets.forEach(workScheduler::resume)
 	}
 
+	fun retry(item: DownloadItemModel) {
+		if (item.manga == null) return
+		val targets = rawWorks.value.orEmpty()
+			.filter {
+				it.id in item.workIds &&
+					(it.workState == WorkInfo.State.FAILED || it.workState == WorkInfo.State.CANCELLED)
+			}
+		if (targets.isEmpty()) return
+		launchJob(Dispatchers.IO) {
+			val tasks = ArrayList<Pair<Manga, DownloadTask>>(targets.size)
+			val rescheduledIds = ArrayList<UUID>(targets.size)
+			for (target in targets) {
+				val manga = target.manga ?: continue
+				val task = workScheduler.getTask(target.id) ?: continue
+				// Only restart a task that provably belongs to this row's manga and space.
+				if (task.mangaId != manga.id || task.favouriteSpace != favouriteSpace) continue
+				tasks += manga to task
+				rescheduledIds += target.id
+			}
+			if (tasks.isEmpty()) return@launchJob
+			// Schedule first, then remove the finished records: the fresh work reuses the
+			// same unique work name, and deleting the old ids afterwards keeps the failed
+			// cards from lingering next to the new attempt.
+			workScheduler.schedule(tasks)
+			workScheduler.delete(rescheduledIds)
+		}
+	}
+
 	fun resumeAll() {
 		val targets = rawWorks.value.orEmpty().filter { it.isInActiveSection() && it.canResume }.map { it.id }
 		if (targets.isEmpty()) return
@@ -439,6 +487,13 @@ class DownloadsViewModel @Inject constructor(
 		it.selectionId
 	}
 
+	/** Drop the cached chapter flow so the expanded area reloads its metadata from scratch. */
+	fun retryChapters(item: DownloadItemModel) {
+		val mangaId = item.manga?.id ?: return
+		synchronized(chaptersCache) { chaptersCache.remove(mangaId) }
+		chaptersRetryNonce.update { it + 1 }
+	}
+
 	fun expandCollapse(item: DownloadItemModel) {
 		expanded.update {
 			if (item.selectionId in it) {
@@ -500,7 +555,31 @@ class DownloadsViewModel @Inject constructor(
 		downloadSizes.replaceRequests(buildMap {
 			for ((row, request) in rows) if (request != null) put(row.id, request)
 		})
-		return rows.map { it.first }.sortedByDescending { it.timestamp }
+		val runningCount = rows.count { it.first.workState == WorkInfo.State.RUNNING }
+		val slotLimit = performanceSettings.parallelSourceLimit
+		return rows.map { it.first.withQueueReason(runningCount, slotLimit) }
+			.sortedByDescending { it.timestamp }
+	}
+
+	/**
+	 * Explain a queued row only as far as its work data proves: a BLOCKED work whose task
+	 * forbids metered connections is waiting for an unmetered (Wi-Fi) network, and a queued
+	 * row behind a full set of running jobs is waiting for a free parallel slot. Anything
+	 * else stays UNKNOWN so the UI never invents a cause.
+	 */
+	private fun DownloadItemModel.withQueueReason(
+		runningCount: Int,
+		slotLimit: Int,
+	): DownloadItemModel {
+		val reason = when {
+			workState != WorkInfo.State.ENQUEUED && workState != WorkInfo.State.BLOCKED ->
+				DownloadQueueReason.NONE
+			workState == WorkInfo.State.BLOCKED && !allowMeteredNetwork ->
+				DownloadQueueReason.WAITING_FOR_WIFI
+			runningCount >= slotLimit -> DownloadQueueReason.WAITING_FOR_SLOT
+			else -> DownloadQueueReason.UNKNOWN
+		}
+		return if (reason == queueReason) this else copy(queueReason = reason)
 	}
 
 	private fun List<DownloadItemModel>.groupForDisplay(
@@ -554,6 +633,21 @@ class DownloadsViewModel @Inject constructor(
 				// Size must come from the members that own the visible state. In particular, an
 				// active row must not borrow the directory size of an older completed sibling.
 				downloadSizeBytes = stateMembers.maxOfOrNull { it.downloadSizeBytes } ?: 0L,
+				filePresence = when {
+					stateMembers.any { it.filePresence == DownloadFilePresence.PRESENT } ->
+						DownloadFilePresence.PRESENT
+					stateMembers.isNotEmpty() &&
+						stateMembers.all { it.filePresence == DownloadFilePresence.MISSING_OR_MOVED } ->
+						DownloadFilePresence.MISSING_OR_MOVED
+					else -> DownloadFilePresence.UNKNOWN
+				},
+				queueReason = when {
+					stateMembers.any { it.queueReason == DownloadQueueReason.WAITING_FOR_WIFI } ->
+						DownloadQueueReason.WAITING_FOR_WIFI
+					stateMembers.any { it.queueReason == DownloadQueueReason.WAITING_FOR_SLOT } ->
+						DownloadQueueReason.WAITING_FOR_SLOT
+					else -> representative.queueReason
+				},
 				isExpanded = representative.selectionId in expandedIds,
 				chapters = groupedChaptersFlow(manga, workIds),
 				uiAction = stateMembers.firstNotNullOfOrNull { it.uiAction },
@@ -574,7 +668,7 @@ class DownloadsViewModel @Inject constructor(
 	private fun groupedChaptersFlow(
 		manga: Manga,
 		workIds: Set<UUID>,
-	): StateFlow<List<DownloadChapter>?> = synchronized(chaptersCache) {
+	): StateFlow<DownloadChaptersState> = synchronized(chaptersCache) {
 		val cached = chaptersCache[manga.id]
 		if (cached != null && cached.workIds == workIds) {
 			cached.flow
@@ -657,6 +751,7 @@ class DownloadsViewModel @Inject constructor(
 			isStuck = DownloadState.isStuck(workData),
 			timestamp = DownloadState.getTimestamp(workData),
 			chaptersDownloaded = DownloadState.getDownloadedChapters(workData),
+			allowMeteredNetwork = task?.allowMeteredNetwork ?: true,
 			downloadSizeBytes = 0L,
 			isExpanded = false,
 			chapters = emptyChapters,
@@ -665,6 +760,8 @@ class DownloadsViewModel @Inject constructor(
 	}
 
 	private data class SizeRequest(val manga: Manga, val task: DownloadTask?, val committedPath: String?)
+
+private data class DownloadSizeResult(val sizeBytes: Long, val presence: DownloadFilePresence)
 
 	private fun emptyStateList() = listOf(
 		EmptyState(
@@ -697,7 +794,7 @@ class DownloadsViewModel @Inject constructor(
 	private fun observeChapters(
 		manga: Manga,
 		workIds: Set<UUID>,
-	): StateFlow<List<DownloadChapter>?> = flow {
+	): StateFlow<DownloadChaptersState> = flow {
 		val tasks = workIds.mapNotNull { workScheduler.getTask(it) }
 		val chapterIds: Set<Long>? = when {
 			tasks.isEmpty() || tasks.any { it.chaptersIds == null } -> null
@@ -710,17 +807,19 @@ class DownloadsViewModel @Inject constructor(
 		val roots = tasks.mapNotNull { it.destination }.distinctBy { root ->
 			runCatching { root.canonicalPath }.getOrDefault(root.absolutePath)
 		}
-		// Resolve chapter metadata once for the whole manga/source group.
-		val chapters = resolveDownloadChapterMetadata(
-			manga = manga,
-			requestedIds = chapterIds,
-			findStored = { mangaDataRepository.findMangaById(it, withChapters = true) },
-			loadRemote = ::tryLoad,
-		) ?: return@flow
-		// The existing compatibility matcher needs these chapters before comparing remote ids.
-		val chapterManga = manga.copy(chapters = chapters)
 
-		suspend fun mapChapters(): List<DownloadChapter> {
+		suspend fun loadChapters(): DownloadChaptersState {
+			// Resolve chapter metadata for the whole manga/source group. A null result is a
+			// real load failure (nothing stored and the remote source unreachable): surface it
+			// as an explicit state instead of never emitting and leaving the area blank.
+			val chapters = resolveDownloadChapterMetadata(
+				manga = manga,
+				requestedIds = chapterIds,
+				findStored = { mangaDataRepository.findMangaById(it, withChapters = true) },
+				loadRemote = ::tryLoad,
+			) ?: return DownloadChaptersState.Failed
+			// The existing compatibility matcher needs these chapters before comparing remote ids.
+			val chapterManga = manga.copy(chapters = chapters)
 			val localChapterIds = LinkedHashSet<Long>()
 			if (roots.isEmpty()) {
 				localMangaRepository.findSavedManga(chapterManga)?.manga?.chapters
@@ -732,7 +831,7 @@ class DownloadsViewModel @Inject constructor(
 				}
 			}
 			val size = chapterIds?.size ?: chapters.size
-			return chapters.mapNotNullTo(ArrayList(size)) {
+			val mapped = chapters.mapNotNullTo(ArrayList<DownloadChapter>(size)) {
 				if (chapterIds == null || it.id in chapterIds) {
 					DownloadChapter(
 						number = it.numberString(),
@@ -743,14 +842,15 @@ class DownloadsViewModel @Inject constructor(
 					null
 				}
 			}
+			return DownloadChaptersState.Loaded(mapped)
 		}
 		observeDownloadChapterInvalidations(localStorageChanges, manga.id, roots).collect {
-			emit(mapChapters())
+			emit(loadChapters())
 		}
 	}.stateIn(
 		viewModelScope + Dispatchers.Default,
 		SharingStarted.WhileSubscribed(stopTimeoutMillis = 5_000L),
-		null,
+		DownloadChaptersState.Loading,
 	)
 
 	private suspend fun tryLoad(manga: Manga) = runCatchingCancellable {
@@ -764,7 +864,7 @@ class DownloadsViewModel @Inject constructor(
 
 	private data class ChaptersCacheEntry(
 		val workIds: Set<UUID>,
-		val flow: StateFlow<List<DownloadChapter>?>,
+		val flow: StateFlow<DownloadChaptersState>,
 	)
 
 	private data class DownloadMembershipVisibility(

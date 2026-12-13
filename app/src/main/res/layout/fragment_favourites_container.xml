@@ -197,6 +197,19 @@
 					android:drawablePadding="4dp"
 					tools:text="Second" />
 
+				<ImageButton
+					android:id="@+id/button_category_set_collapse"
+					android:layout_width="48dp"
+					android:layout_height="48dp"
+					android:background="?attr/selectableItemBackground"
+					android:contentDescription="@string/menu_set_collapse"
+					android:focusable="true"
+					android:padding="12dp"
+					android:scaleType="centerInside"
+					android:src="@drawable/ic_expand_more"
+					android:tint="?attr/colorOnSurfaceVariant"
+					android:visibility="gone" />
+
 				<com.google.android.material.tabs.TabLayout
 					android:id="@+id/tabs"
 					android:layout_width="0dp"

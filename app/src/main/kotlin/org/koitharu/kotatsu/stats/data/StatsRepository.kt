@@ -1,11 +1,17 @@
 package org.koitharu.kotatsu.stats.data
 
 import androidx.room.withTransaction
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.core.db.entity.MangaWithTags
 import org.koitharu.kotatsu.core.db.entity.toManga
@@ -36,12 +42,25 @@ import java.util.NavigableMap
 import java.util.TreeMap
 import java.util.TreeSet
 import javax.inject.Inject
+import javax.inject.Singleton
 
+@Singleton
 class StatsRepository @Inject constructor(
 	private val settings: AppSettings,
 	private val db: MangaDatabase,
 	private val achievementRepository: ReaderAchievementRepository,
 ) {
+
+	// The retained Journey tab and Stats activity share one annual snapshot and publication lock.
+	private val yearReviewMutex = Mutex()
+	private val currentReview = MutableStateFlow(YearInReview(LocalDate.now().year))
+	val yearInReview = currentReview.asStateFlow()
+	private val clearVersion = MutableStateFlow(0L)
+	val statsClearVersion = clearVersion.asStateFlow()
+
+	suspend fun refreshYearInReview() = yearReviewMutex.withLock {
+		currentReview.value = getYearInReview(LocalDate.now().year)
+	}
 
 	/**
 	 * Build the entire dashboard from one coherent set of local sessions.
@@ -455,8 +474,14 @@ class StatsRepository @Inject constructor(
 		return map
 	}
 
-	suspend fun clearStats() {
-		db.getStatsDao().clear()
+	suspend fun clearStats() = yearReviewMutex.withLock {
+		// Once the delete starts, closing the initiating screen must not lose its invalidation.
+		withContext(NonCancellable) {
+			db.getStatsDao().clear()
+			currentReview.value = YearInReview(LocalDate.now().year)
+			clearVersion.value++
+		}
+		currentReview.value = getYearInReview(LocalDate.now().year)
 	}
 
 	/**

@@ -9,6 +9,9 @@ import androidx.appcompat.view.ActionMode
 import androidx.core.view.MenuProvider
 import androidx.fragment.app.viewModels
 import androidx.lifecycle.lifecycleScope
+import androidx.recyclerview.widget.RecyclerView
+import org.koitharu.kotatsu.list.ui.model.ListHeader
+import org.koitharu.kotatsu.list.ui.model.ButtonFooter
 import com.google.android.material.snackbar.Snackbar
 import dagger.hilt.android.AndroidEntryPoint
 import eu.kanade.tachiyomi.source.online.HttpSource
@@ -55,6 +58,8 @@ class RemoteListFragment : MangaListFragment(), FilterCoordinator.Owner {
     lateinit var tsukiRuntimeProvider: Provider<TsukiPluginRuntime>
 
     override val viewModel by viewModels<RemoteListViewModel>()
+    override val guardsDiscoveryVisibility: Boolean get() = viewModel.discoveryEnabled
+    internal val hideLibraryEnabled: Boolean get() = viewModel.hideLibraryEnabled
 
     override val filterCoordinator: FilterCoordinator
         get() = viewModel.filterCoordinator
@@ -89,6 +94,7 @@ class RemoteListFragment : MangaListFragment(), FilterCoordinator.Owner {
         addMenuProvider(RemoteListMenuProvider())
         addMenuProvider(MangaSearchMenuProvider(filterCoordinator, viewModel, activity))
         viewModel.isRandomLoading.observe(viewLifecycleOwner, MenuInvalidator(requireActivity()))
+        viewModel.hideLibrary.observe(viewLifecycleOwner, MenuInvalidator(requireActivity()))
         viewModel.onOpenManga.observeEvent(viewLifecycleOwner) {
             pauseSourcePackListWorkForDetails()
             router.openDetails(it)
@@ -103,6 +109,7 @@ class RemoteListFragment : MangaListFragment(), FilterCoordinator.Owner {
     }
 
     override fun onItemClick(item: MangaListModel, view: View) {
+        if (!isDiscoveryRowCurrent(item)) return
         pauseSourcePackListWorkForDetails()
         super.onItemClick(item, view)
     }
@@ -115,7 +122,14 @@ class RemoteListFragment : MangaListFragment(), FilterCoordinator.Owner {
     }
 
     override fun onScrolledToEnd() {
-        viewModel.loadNextPage()
+        if (!isDiscoveryActionCurrent()) return
+        val scrolling = viewBinding?.recyclerView?.scrollState?.let { it != RecyclerView.SCROLL_STATE_IDLE } == true
+        viewModel.loadNextPage(userDriven = scrolling)
+    }
+
+    override fun onListHeaderClick(item: ListHeader, view: View) {
+        if (item.payload == RemoteListViewModel.SHOW_LIBRARY && isDiscoveryActionCurrent() &&
+            viewModel.content.value.any { it == item }) viewModel.setHideLibrary(false)
     }
 
     override fun onCreateActionMode(
@@ -132,6 +146,7 @@ class RemoteListFragment : MangaListFragment(), FilterCoordinator.Owner {
         mode: ActionMode?,
         item: MenuItem,
     ): Boolean {
+        if (!isDiscoveryActionCurrent()) return false
         if (item.itemId == R.id.action_favourite) {
             val itemsSnapshot = selectedItems
             if (itemsSnapshot.isEmpty()) return false
@@ -153,7 +168,13 @@ class RemoteListFragment : MangaListFragment(), FilterCoordinator.Owner {
         }
     }
 
-    override fun onFooterButtonClick() {
+    override fun onFooterButtonClick(item: ButtonFooter) {
+        if (!isDiscoveryActionCurrent() || item !in viewModel.content.value) return
+        if (item.textResId == R.string.discovery_load_more) {
+            viewModel.loadNextPage(manual = true)
+            return
+        }
+        if (item.textResId != R.string.global_search) return
         val filter = filterCoordinator.snapshot().listFilter
         when {
             !filter.query.isNullOrEmpty() -> router.openSearch(filter.query.orEmpty(), SearchKind.SIMPLE)
@@ -240,13 +261,18 @@ class RemoteListFragment : MangaListFragment(), FilterCoordinator.Owner {
         override fun onCreateMenu(menu: Menu, menuInflater: MenuInflater) {
             menuInflater.inflate(R.menu.opt_list_remote, menu)
             if (menu.findItem(R.id.action_browser) == null) {
-                menu.add(Menu.NONE, R.id.action_browser, 40, R.string.open_in_browser)
+                menu.add(Menu.NONE, R.id.action_browser, 45, R.string.open_in_browser)
                     .setIcon(R.drawable.ic_open_external)
                     .setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER)
             }
         }
 
         override fun onMenuItemSelected(menuItem: MenuItem): Boolean = when (menuItem.itemId) {
+            R.id.action_catalog_hide_library -> {
+                viewModel.setHideLibrary(!viewModel.hideLibraryEnabled)
+                true
+            }
+
             R.id.action_browser -> {
                 openInBrowser(sourceWebViewUrl, authenticationMode = true, sourceHomeMode = true)
                 true
@@ -277,6 +303,10 @@ class RemoteListFragment : MangaListFragment(), FilterCoordinator.Owner {
 
         override fun onPrepareMenu(menu: Menu) {
             super.onPrepareMenu(menu)
+            menu.findItem(R.id.action_catalog_hide_library)?.apply {
+                isVisible = viewModel.discoveryEnabled
+                isChecked = viewModel.hideLibraryEnabled
+            }
             menu.findItem(R.id.action_random)?.isEnabled = !viewModel.isRandomLoading.value
             menu.findItem(R.id.action_filter)?.isVisible = canUseSourceFilters
             menu.findItem(R.id.action_browser)?.isVisible = sourceWebViewUrl != null
@@ -288,10 +318,19 @@ class RemoteListFragment : MangaListFragment(), FilterCoordinator.Owner {
 
         const val ARG_SOURCE = "provider"
         const val ARG_DIAGNOSTIC = "diagnostic_test"
+        const val ARG_DISCOVERY_CATALOG = "discovery_catalog"
+        const val ARG_HIDE_LIBRARY = "catalog_hide_library"
 
-        fun newInstance(source: MangaSource, diagnosticTest: Boolean = false) = RemoteListFragment().withArgs(2) {
+        fun newInstance(
+            source: MangaSource,
+            diagnosticTest: Boolean = false,
+            initialHideLibrary: Boolean = false,
+            discoveryCatalog: Boolean = true,
+        ) = RemoteListFragment().withArgs(4) {
             putString(ARG_SOURCE, source.name)
             if (diagnosticTest) putBoolean(ARG_DIAGNOSTIC, true)
+            putBoolean(ARG_DISCOVERY_CATALOG, discoveryCatalog)
+            putBoolean(ARG_HIDE_LIBRARY, initialHideLibrary)
         }
     }
 }

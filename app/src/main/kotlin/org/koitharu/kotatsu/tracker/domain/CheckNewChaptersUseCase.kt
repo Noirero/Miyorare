@@ -51,7 +51,10 @@ class CheckNewChaptersUseCase @Inject constructor(
 	}
 
 	suspend operator fun invoke(track: MangaTracking): MangaUpdates = mutex.withLock(track.manga.id) {
-		invokeImpl(track)
+		// A queued worker snapshot may predate a Details or reader update under this same lock.
+		val current = repository.getTrackOrNull(track.manga)
+			?: return@withLock MangaUpdates.Failure(manga = track.manga, error = null)
+		invokeImpl(current)
 	}
 
 	suspend operator fun invoke(manga: Manga, currentChapterId: Long) = mutex.withLock(manga.id) {

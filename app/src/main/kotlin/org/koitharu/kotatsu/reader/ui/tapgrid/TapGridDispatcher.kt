@@ -1,5 +1,6 @@
 package org.koitharu.kotatsu.reader.ui.tapgrid
 
+import android.os.SystemClock
 import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.View
@@ -26,6 +27,17 @@ class TapGridDispatcher(
 			isDispatching = listener.onProcessTouch(event.rawX.toInt(), event.rawY.toInt())
 		}
 		detector.onTouchEvent(event)
+	}
+
+	fun cancelPendingGestures() {
+		isDispatching = false
+		val now = SystemClock.uptimeMillis()
+		val cancel = MotionEvent.obtain(now, now, MotionEvent.ACTION_CANCEL, 0f, 0f, 0)
+		try {
+			detector.onTouchEvent(cancel)
+		} finally {
+			cancel.recycle()
+		}
 	}
 
 	override fun onSingleTapConfirmed(event: MotionEvent): Boolean {

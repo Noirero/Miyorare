@@ -12,7 +12,7 @@ fun buttonFooterAD(
 ) {
 
 	binding.button.setOnClickListener {
-		listener.onFooterButtonClick()
+		listener.onFooterButtonClick(item)
 	}
 
 	bind {

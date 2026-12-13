@@ -44,6 +44,7 @@ import org.koitharu.kotatsu.favourites.domain.ExhentaiPresenceLifecycleObserver
 import org.koitharu.kotatsu.local.data.LocalStorageChanges
 import org.koitharu.kotatsu.local.data.index.LocalMangaIndex
 import org.koitharu.kotatsu.local.domain.model.LocalManga
+import org.koitharu.kotatsu.mihon.MihonExtensionManager
 import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
 import org.koitharu.kotatsu.parsers.util.suspendlazy.getOrNull
 import org.koitharu.kotatsu.settings.sources.catalog.EXTENSION_APK_PREFIX
@@ -171,6 +172,9 @@ open class BaseApp : Application(), Configuration.Provider {
 		if (!RestoredPreferencePolicy.repairAutoUpdateExtensions(PreferenceManager.getDefaultSharedPreferences(base))) {
 			android.util.Log.w("BaseApp", "Could not persist restored preference repair; will retry on next startup")
 		}
+		// Restore classification metadata before providers, Hilt consumers, or activities resolve sources.
+		// This reads the existing preference only; it does not start an extension scan.
+		MihonExtensionManager.restoreNovelIdentity(PreferenceManager.getDefaultSharedPreferences(base))
 		initAcra {
 			buildConfigClass = BuildConfig::class.java
 			reportFormat = StringFormat.JSON
