@@ -62,6 +62,7 @@ import org.koitharu.kotatsu.core.db.migrations.Migration46To47
 import org.koitharu.kotatsu.core.model.LocalMangaSource
 import org.koitharu.kotatsu.core.model.parcelable.ParcelableManga
 import org.koitharu.kotatsu.local.data.LegacyChapterDownloadCompat
+import org.koitharu.kotatsu.local.data.importer.importArchive
 import org.koitharu.kotatsu.local.data.input.LocalMangaParser
 import org.koitharu.kotatsu.local.data.output.LocalMangaOutput
 import org.koitharu.kotatsu.local.domain.model.LocalManga
@@ -1617,6 +1618,29 @@ class ChapterPersistenceRegressionTest {
 		assertEquals(remoteChapter.id, linkedChapter.id)
 		assertEquals(localUrl, linkedChapter.url)
 		assertEquals(LocalMangaSource, linkedChapter.source)
+	}
+
+	@Test
+	fun stagedArchiveUsesThePublishedBookIdentityAndCover() = runTest {
+		val directory = java.nio.file.Files.createTempDirectory(context.cacheDir.toPath(), "import-").toFile()
+		try {
+			val staged = importArchive(directory, "[Author] Book.cbz") { file, destination ->
+				ZipOutputStream(file.outputStream()).use { zip ->
+					zip.putNextEntry(ZipEntry("chapter/page.webp"))
+					zip.write(byteArrayOf(1, 2, 3))
+				}
+				LocalMangaParser(destination.toUri(), stagedArchive = file).getManga(withDetails = true)
+			}
+			val reopened = LocalMangaParser(staged.file).getManga(withDetails = true)
+			assertEquals("Book", staged.manga.title)
+			assertEquals(reopened.manga.id, staged.manga.id)
+			assertEquals(reopened.manga.url, staged.manga.url)
+			assertNotNull(staged.manga.coverUrl)
+			assertEquals(reopened.manga.coverUrl, staged.manga.coverUrl)
+			assertEquals(reopened.manga.chapters!!.single().url, staged.manga.chapters!!.single().url)
+		} finally {
+			directory.deleteRecursively()
+		}
 	}
 
 	@Test

@@ -114,11 +114,13 @@ class SingleMangaImporter @Inject constructor(
 		val dest = when {
 			hasPdfExtension(name) -> importPdfAsCbz(uri, name)
 			hasEpubExtension(name) -> importEpubAtomically(uri, name)
-			else -> File(getOutputDir(), name).also { outputFile ->
-				if (outputFile.isDirectory && outputFile.listFiles()?.isEmpty() == true && !outputFile.delete()) {
-					throw IOException("Cannot remove empty import directory: $outputFile")
+			else -> return@withContext importArchive(getOutputDir(), name) { staging, destination ->
+				copyUriToFile(uri, staging)
+				val parsed = LocalMangaParser(Uri.fromFile(destination), stagedArchive = staging).getManga(withDetails = true)
+				if (parsed.manga.chapters.isNullOrEmpty()) {
+					throw UnsupportedFileException("Archive has no chapters: $name")
 				}
-				copyUriToFile(uri, outputFile)
+				parsed.copy(manga = parsed.manga.copy(chapters = null))
 			}
 		}
 		LocalMangaParser(dest).getManga(withDetails = false)
