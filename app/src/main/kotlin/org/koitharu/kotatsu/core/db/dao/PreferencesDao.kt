@@ -81,6 +81,9 @@ abstract class PreferencesDao {
 	)
 	abstract suspend fun getOverridesIncludingPrivate(): List<MangaPrefsEntity>
 
+	@Query("SELECT EXISTS(SELECT 1 FROM preferences WHERE cover_override = :url)")
+	abstract suspend fun referencesCover(url: String): Boolean
+
 	@Query("UPDATE preferences SET author_override = :author, artist_override = :artist, description_override = :description WHERE manga_id = :mangaId")
 	abstract suspend fun updateExtendedOverrides(mangaId: Long, author: String?, artist: String?, description: String?)
 
