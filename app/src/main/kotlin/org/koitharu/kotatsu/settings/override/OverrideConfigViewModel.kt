@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.core.net.toUri
 import androidx.core.text.parseAsHtml
 import androidx.lifecycle.SavedStateHandle
+import androidx.room.withTransaction
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
@@ -33,11 +34,9 @@ import org.koitharu.kotatsu.core.util.ext.toFileOrNull
 import org.koitharu.kotatsu.core.util.ext.toMimeTypeOrNull
 import org.koitharu.kotatsu.core.util.ext.toUriOrNull
 import org.koitharu.kotatsu.parsers.model.Manga
-import org.koitharu.kotatsu.parsers.util.md5
 import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
 import org.koitharu.kotatsu.scrobbling.common.domain.Scrobbler
 import org.koitharu.kotatsu.scrobbling.common.domain.model.ScrobblerService
-import java.io.File
 import javax.inject.Inject
 
 private const val DIR_COVERS = "covers"
@@ -177,29 +176,26 @@ class OverrideConfigViewModel @Inject constructor(
 		val cacheDir = context.getExternalFilesDir(DIR_COVERS) ?: return this
 		val cr = context.contentResolver
 		val ext = cr.getType(uri)?.toMimeTypeOrNull()?.let { MimeTypes.getExtension(it) }
-		val fileName = buildString {
-			append(this@cachedFile.md5())
-			if (!ext.isNullOrEmpty()) {
-				append('.')
-				append(ext)
-			}
-		}
 		return withContext(Dispatchers.IO) {
-			val dest = File(cacheDir, fileName)
-			cr.openSource(uri).use { source ->
-				dest.sink().buffer().use { sink -> sink.writeAll(source) }
+			copyEditorCover(cacheDir, manga.id, ext) { dest ->
+				cr.openSource(uri).use { source ->
+					dest.sink().buffer().use { sink -> sink.writeAll(source) }
+				}
 			}
-			dest
 		}.toUri().toString()
 	}
 
 	private suspend fun deleteStaleCachedCover(oldCover: String?, newCover: String?) {
 		if (oldCover.isNullOrEmpty() || oldCover == newCover) return
 		withContext(Dispatchers.IO) {
-			runCatching {
-				val cacheDir = context.getExternalFilesDir(DIR_COVERS)?.canonicalFile ?: return@runCatching
-				val file = oldCover.toUriOrNull()?.toFileOrNull()?.canonicalFile ?: return@runCatching
-				if (file.parentFile?.canonicalPath == cacheDir.canonicalPath) file.delete()
+			runCatchingCancellable {
+				val cacheDir = context.getExternalFilesDir(DIR_COVERS) ?: return@runCatchingCancellable
+				val file = oldCover.toUriOrNull()?.toFileOrNull() ?: return@runCatchingCancellable
+				if (!file.isEditorCover(cacheDir, manga.id)) return@runCatchingCancellable
+				// Migration can copy an override, including its file URL, to another title.
+				database.withTransaction {
+					if (!database.getPreferencesDao().referencesCover(oldCover)) file.delete()
+				}
 			}
 		}
 	}
