@@ -5,6 +5,9 @@
     <string name="migration_surface_search_title">Cari judul pengganti</string>
     <string name="migration_surface_search_again">Cari ulang</string>
     <string name="migration_surface_source_failed">Pencarian source ini gagal. Coba lagi.</string>
+    <string name="migration_surface_all_failed">Pencarian gagal di semua sumber. Periksa koneksi dan cari lagi.</string>
+    <string name="migration_surface_partial_empty">Tidak ada kecocokan di sumber yang merespons. Sebagian sumber gagal.</string>
+    <string name="migration_surface_partial_results">Sebagian sumber gagal. Hasil pencarian belum lengkap.</string>
     <string name="migration_surface_no_candidate">Tidak ada kandidat</string>
     <string name="migration_surface_no_candidates_yet">Belum ada kandidat yang ditemukan.</string>
     <string name="migration_surface_use_candidate">Gunakan kandidat</string>
