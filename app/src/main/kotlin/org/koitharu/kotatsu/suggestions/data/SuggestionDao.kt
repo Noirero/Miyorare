@@ -103,6 +103,9 @@ abstract class SuggestionDao : MangaQueryBuilder.ConditionCallback {
 	@Update
 	abstract suspend fun update(entity: SuggestionEntity): Int
 
+	@Query("DELETE FROM suggestions WHERE manga_id IN (:ids)")
+	abstract suspend fun deleteExcluded(ids: List<Long>)
+
 	@Query("DELETE FROM suggestions")
 	abstract suspend fun deleteAll()
 

@@ -3,6 +3,8 @@ package org.koitharu.kotatsu.suggestions.ui
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.map
+import org.koitharu.kotatsu.core.util.ext.MutableEventFlow
+import org.koitharu.kotatsu.core.util.ext.call
 import org.koitharu.kotatsu.list.domain.ListFilterOption
 import org.koitharu.kotatsu.list.ui.model.DiscoveryVisibilityList
 import org.koitharu.kotatsu.list.ui.model.ListHeader
@@ -109,9 +111,13 @@ class SuggestionsViewModel @Inject constructor(
 		const val SHOW_LIBRARY = "suggestions_show_library"
 	}
 
+	val updateFailed = MutableEventFlow<Unit>()
+	private var updateJob: kotlinx.coroutines.Job? = null
+
 	fun updateSuggestions() {
-		launchJob(Dispatchers.Default) {
-			suggestionsScheduler.startNow()
+		if (updateJob?.isActive == true) return
+		updateJob = launchJob(Dispatchers.Default) {
+			if (suggestionsScheduler.updateFailed()) updateFailed.call(Unit)
 		}
 	}
 }

@@ -13,6 +13,7 @@ import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.nav.router
 import org.koitharu.kotatsu.core.ui.list.ListSelectionController
 import org.koitharu.kotatsu.core.util.ext.addMenuProvider
+import org.koitharu.kotatsu.core.util.ext.observeEvent
 import org.koitharu.kotatsu.databinding.FragmentListBinding
 import org.koitharu.kotatsu.list.ui.MangaListFragment
 
@@ -31,6 +32,10 @@ class SuggestionsFragment : MangaListFragment() {
 	override fun onViewBindingCreated(binding: FragmentListBinding, savedInstanceState: Bundle?) {
 		super.onViewBindingCreated(binding, savedInstanceState)
 		addMenuProvider(SuggestionMenuProvider())
+		viewModel.updateFailed.observeEvent(viewLifecycleOwner) {
+			Snackbar.make(binding.recyclerView, R.string.suggestions_update_failed, Snackbar.LENGTH_LONG)
+				.setAction(R.string.retry) { viewModel.updateSuggestions() }.show()
+		}
 	}
 
 	override fun onScrolledToEnd() = Unit

@@ -319,6 +319,7 @@
     <string name="haptic_feedback">Haptic feedback</string>
     <string name="haptic_feedback_summary">Vibrate on taps, toggles, sliders and gestures</string>
     <string name="suggestions_updating">Suggestions updating</string>
+    <string name="suggestions_update_failed">Could not update suggestions. Try again later.</string>
     <string name="suggestions_excluded_genres">Exclude genres</string>
     <string name="suggestions_excluded_genres_summary">Specify genres that you do not want to see in the suggestions</string>
     <string name="text_delete_local_manga_batch">Delete selected items from device permanently?</string>
