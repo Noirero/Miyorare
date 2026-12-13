@@ -171,6 +171,38 @@ class ChapterPersistenceRegressionTest {
 	}
 
 	@Test
+	fun feedRemovalRollsBackTheSelectionAndUndoPreservesReusedIds() = runBlocking {
+		withDatabase { database ->
+			val repository = TrackingRepository(
+				database, AppSettings(context), ProgressUpdateUseCase(
+					trackerMangaFactory.get(), database, trackerLocalRepository.get(), trackerNetworkState.get(),
+				),
+			)
+			val manga = remoteDetails()
+			database.getMangaDao().upsert(manga.toEntity())
+			val dao = database.getTrackLogsDao()
+			fun row(id: Long, text: String) = TrackLogEntity(id, manga.id, text, "$id", 10L, isUnread = id != 1L)
+			for (id in 1L..3L) dao.insert(row(id, "entry $id"))
+			val sql = database.openHelper.writableDatabase
+			sql.execSQL("CREATE TRIGGER fail_second BEFORE DELETE ON track_logs WHEN OLD.id = 2 BEGIN SELECT RAISE(ABORT, 'test failure'); END")
+			val selection = linkedSetOf(1L, 99L, 2L)
+			val failure = runCatching { repository.removeLogs(selection) }.exceptionOrNull()
+			assertTrue(failure is android.database.sqlite.SQLiteException)
+			assertEquals(listOf(1L, 2L, 3L), dao.findAllForManga(manga.id).map { it.id })
+			sql.execSQL("DROP TRIGGER fail_second")
+			val undo = checkNotNull(repository.removeLogs(selection))
+			assertEquals(listOf(3L), dao.findAllForManga(manga.id).map { it.id })
+			assertNull(repository.removeLogs(selection))
+			dao.insert(row(2, "replacement"))
+			undo.reverse()
+			assertEquals(false, dao.findById(1)?.isUnread)
+			assertEquals("replacement", dao.findById(2)?.chapters)
+			assertEquals("entry 3", dao.findById(3)?.chapters)
+			assertNull(dao.findById(99))
+		}
+	}
+
+	@Test
 	fun trackerWritesBoundFeedAcrossSpacesWithoutChangingAcknowledgementOrImportPaths() = runBlocking {
 		val database = Room.inMemoryDatabaseBuilder(context, MangaDatabase::class.java).build()
 		try {
