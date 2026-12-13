@@ -260,6 +260,7 @@
     <string name="chapters_grid_view">Grid view</string>
     <string name="sign_in">Sign in</string>
     <string name="auth_required">Sign in to view this content</string>
+    <string name="source_sign_in_unavailable">This source requires sign-in, which is unavailable here.</string>
     <string name="next">Next</string>
     <string name="confirm">Confirm</string>
     <string name="text_clear_search_history_prompt">Remove all recent search queries permanently?</string>
