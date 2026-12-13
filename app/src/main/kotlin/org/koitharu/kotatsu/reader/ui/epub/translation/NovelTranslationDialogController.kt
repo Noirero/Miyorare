@@ -632,12 +632,12 @@ class NovelTranslationDialogController(
 				Toast.makeText(context, R.string.novel_translation_base_url_required, Toast.LENGTH_LONG).show()
 				return null
 			}
-			// Never send a stored key to a different origin entered in the dialog.
+			// Require explicit input on origin changes, even if the key store is temporarily unavailable.
 			val saved = config.copy(
 				baseUrlOverride = settings.baseUrlOverride(provider).trim().trimEnd('/'),
 				deeplFreeApi = settings.deeplFreeApi,
 			).resolvedBaseUrl.toHttpUrlOrNull()
-			if (keyInput.text.isNullOrBlank() && secrets.has(provider) &&
+			if (keyInput.text.isNullOrBlank() &&
 				(saved == null || saved.scheme != endpoint.scheme || saved.host != endpoint.host || saved.port != endpoint.port)
 			) {
 				Toast.makeText(context, R.string.novel_translation_key_new_endpoint, Toast.LENGTH_LONG).show()
