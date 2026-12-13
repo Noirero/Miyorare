@@ -137,6 +137,7 @@
     <string name="clear_feed">Bersihkan umpan</string>
     <string name="check_for_new_chapters">Periksa bab baru</string>
     <string name="auth_required">Masuk untuk melihat konten ini</string>
+    <string name="source_sign_in_unavailable">Sumber ini mewajibkan login, tetapi login tidak tersedia di sini.</string>
     <string name="next">Selanjutnya</string>
     <string name="confirm">Konfirmasi</string>
     <string name="text_clear_search_history_prompt">Hapus semua kueri pencarian baru-baru ini secara permanen\?</string>
