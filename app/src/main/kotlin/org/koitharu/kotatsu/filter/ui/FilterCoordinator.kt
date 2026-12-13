@@ -486,7 +486,7 @@ class FilterCoordinator @Inject constructor(
         )
     }
 
-    fun deleteSavedFilter(id: Int) = coroutineScope.launch {
+    fun deleteSavedFilter(id: String) = coroutineScope.launch {
         savedFiltersRepository.delete(repository.source, id)
     }
 

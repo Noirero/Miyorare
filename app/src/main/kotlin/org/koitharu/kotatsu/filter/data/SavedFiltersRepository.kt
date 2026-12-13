@@ -34,18 +34,19 @@ class SavedFiltersRepository @Inject constructor(
         .flowOn(Dispatchers.Default)
 
     suspend fun getAll(source: MangaSource): List<PersistableFilter> = withContext(Dispatchers.Default) {
-        val prefs = getPrefs(source)
-        val keys = prefs.all.keys.filter { it.startsWith(FILTER_PREFIX) }
-        keys.mapNotNull { key ->
-            val value = prefs.getString(key, null) ?: return@mapNotNull null
+        readFilters(getPrefs(source))
+    }
+
+    private fun readFilters(prefs: SharedPreferences): List<PersistableFilter> =
+        prefs.all.mapNotNull { (key, value) ->
+            if (!key.startsWith(FILTER_PREFIX) || value !is String) return@mapNotNull null
             try {
-                Json.decodeFromString(value)
+                Json.decodeFromString<PersistableFilter>(value).copy(id = key.removePrefix(FILTER_PREFIX))
             } catch (e: SerializationException) {
                 e.printStackTraceDebug()
                 null
             }
         }
-    }
 
     suspend fun save(
         source: MangaSource,
@@ -59,22 +60,22 @@ class SavedFiltersRepository @Inject constructor(
             filter = filter,
             sortOrder = sortOrder,
         )
-        persist(persistableFilter)
-        persistableFilter
-    }
-
-    suspend fun delete(source: MangaSource, id: Int) = withContext(Dispatchers.Default) {
         val prefs = getPrefs(source)
-        prefs.edit(commit = true) {
-            remove(key(id))
+        synchronized(writeLock) {
+            // The dialog's list may not have observed a previous save yet.
+            readFilters(prefs).firstOrNull { it.name.equals(name, ignoreCase = true) } ?: run {
+                prefs.edit(commit = true) {
+                    putString(FILTER_PREFIX + persistableFilter.id, Json.encodeToString(persistableFilter))
+                }
+                persistableFilter
+            }
         }
     }
 
-    private fun persist(persistableFilter: PersistableFilter) {
-        val prefs = getPrefs(persistableFilter.source)
-        val json = Json.encodeToString(persistableFilter)
-        prefs.edit(commit = true) {
-            putString(key(persistableFilter.id), json)
+    suspend fun delete(source: MangaSource, id: String) = withContext(Dispatchers.Default) {
+        val prefs = getPrefs(source)
+        synchronized(writeLock) {
+            prefs.edit(commit = true) { remove(FILTER_PREFIX + id) }
         }
     }
 
@@ -87,6 +88,6 @@ class SavedFiltersRepository @Inject constructor(
 
         const val FILTER_PREFIX = "__pf_"
 
-        fun key(id: Int) = FILTER_PREFIX + id
+        val writeLock = Any()
     }
 }
