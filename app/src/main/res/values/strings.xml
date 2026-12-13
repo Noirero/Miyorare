@@ -76,6 +76,7 @@
     <string name="save_page">Save page</string>
     <string name="page_saved">Page saved</string>
     <string name="pages_saved">Pages saved</string>
+    <string name="page_batch_stopped">Saved %1$d of %2$d. Stopped at item %3$d after an error.</string>
     <string name="share_image">Share image</string>
     <string name="_import">Import</string>
     <string name="delete">Delete</string>
