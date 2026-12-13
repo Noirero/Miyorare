@@ -65,6 +65,7 @@ import org.koitharu.kotatsu.core.ui.MiyorareHeaderShapeDrawable
 import org.koitharu.kotatsu.core.ui.MiyorareMenuEntry
 import org.koitharu.kotatsu.core.ui.MiyorarePopupPlacement
 import org.koitharu.kotatsu.core.ui.MiyorareVisualTokens
+import org.koitharu.kotatsu.core.ui.dialog.setChoiceHeading
 import org.koitharu.kotatsu.core.ui.showMiyorareGlassMenu
 import org.koitharu.kotatsu.core.ui.list.ListSelectionController
 import org.koitharu.kotatsu.core.ui.miyorareViewPaletteFromPreferences
@@ -1288,8 +1289,7 @@ class FavouritesListFragment : MangaListFragment() {
 			}
 			val checked = BooleanArray(categories.size) { index -> categories[index].id in group.categoryIds }
 			MaterialAlertDialogBuilder(requireContext())
-				.setTitle(R.string.library_group_placement)
-				.setMessage(R.string.library_group_placement_summary)
+				.setChoiceHeading(getString(R.string.library_group_placement), R.string.library_group_placement_summary)
 				.setMultiChoiceItems(
 					categories.map { it.title }.toTypedArray(),
 					checked,

@@ -36,6 +36,7 @@ import org.koitharu.kotatsu.core.nav.AppRouter
 import org.koitharu.kotatsu.core.nav.ReaderIntent
 import org.koitharu.kotatsu.core.nav.router
 import org.koitharu.kotatsu.core.ui.BaseFragment
+import org.koitharu.kotatsu.core.ui.dialog.setChoiceHeading
 import org.koitharu.kotatsu.core.util.ext.tryLaunch
 import org.koitharu.kotatsu.databinding.FragmentLibraryGroupDetailsBinding
 import org.koitharu.kotatsu.parsers.model.MangaChapter
@@ -399,8 +400,7 @@ class LibraryGroupDetailsFragment : BaseFragment<FragmentLibraryGroupDetailsBind
 			val group = viewModel.state.value.group ?: return@launch
 			val checked = BooleanArray(categories.size) { index -> categories[index].id in group.categoryIds }
 			MaterialAlertDialogBuilder(requireContext())
-				.setTitle(R.string.library_group_placement)
-				.setMessage(R.string.library_group_placement_summary)
+				.setChoiceHeading(getString(R.string.library_group_placement), R.string.library_group_placement_summary)
 				.setMultiChoiceItems(categories.map { it.title }.toTypedArray(), checked) { _, which, isChecked ->
 					if (which in checked.indices) checked[which] = isChecked
 				}
