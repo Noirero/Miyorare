@@ -187,6 +187,20 @@ class NovelTranslationSettings(context: Context) {
 		get() = prefs.getBoolean(KEY_DEEPL_FREE, true)
 		set(value) = prefs.edit().putBoolean(KEY_DEEPL_FREE, value).apply()
 
+	internal fun saveAiSettings(config: NovelAiTranslationConfiguration, style: NovelTranslationStyle, contextAware: Boolean) {
+		prefs.edit().apply {
+			putString(KEY_PROVIDER, config.provider.id)
+			putString(providerKey(KEY_MODEL_PREFIX, config.provider), config.model)
+			putString(providerKey(KEY_BASE_URL_PREFIX, config.provider), config.baseUrlOverride)
+			if (config.provider.protocol == NovelAiProtocol.DEEPL) {
+				putBoolean(KEY_DEEPL_FREE, config.deeplFreeApi)
+			} else {
+				putString(KEY_STYLE, style.id)
+				putBoolean(KEY_CONTEXT_AWARE, contextAware)
+			}
+		}.apply()
+	}
+
 	fun resolvedBaseUrl(provider: NovelAiProvider = this.provider): String {
 		val override = baseUrlOverride(provider).trim().trimEnd('/')
 		return if (override.isNotEmpty()) override else provider.defaultBaseUrl.trimEnd('/')

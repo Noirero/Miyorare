@@ -178,9 +178,12 @@ class NovelAiTranslationEngine(
 
 	override suspend fun listModels(): List<String> {
 		val config = currentConfiguration()
+		return listModels(config, secrets.get(config.provider) ?: return emptyList())
+	}
+
+	internal suspend fun listModels(config: NovelAiTranslationConfiguration, apiKey: String): List<String> {
 		val provider = config.provider
 		if (!provider.supportsModelDiscovery || provider.protocol != NovelAiProtocol.OPENAI_COMPATIBLE) return emptyList()
-		val apiKey = secrets.get(provider) ?: return emptyList()
 		val baseUrl = config.resolvedBaseUrl
 		if (baseUrl.isBlank()) return emptyList()
 		val response = client.newCall(
