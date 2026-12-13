@@ -76,13 +76,34 @@ class ExternalExtensionRepoRepository @Inject constructor(
 		return parseEntries(url, bytes, forceRefresh, cacheOnly, depth)
 	}
 
+	// Protobuf field 1 starts with LF (0x0a). Its length can even equal '[' or '{'.
+	// Confirm a whitespace-prefixed JSON document without stripping bytes from binary input.
+	private fun indexMarker(bytes: ByteArray): Byte? {
+		val first = bytes.firstOrNull() ?: return null
+		val start = bytes.indexOfFirst { it.toInt() !in 9..10 && it.toInt() != 13 && it.toInt() != 32 }
+		if (start <= 0) return first
+		val marker = bytes[start]
+		if (marker != OPEN_BRACKET && marker != OPEN_BRACE) return first
+		return try {
+			json.parseToJsonElement(bytes.decodeToString(throwOnInvalidSequence = true))
+			marker
+		} catch (error: Exception) {
+			if (error !is IllegalArgumentException && error !is java.nio.charset.CharacterCodingException) throw error
+			// Reject malformed padded JSON unless the complete input is a binary index.
+			if (runCatching { protoBuf.decodeFromByteArray<NetworkExtensionStore>(bytes) }.isFailure &&
+				runCatching { protoBuf.decodeFromByteArray<NetworkExtensionStore.ExtensionList>(bytes) }.isFailure
+			) throw error
+			first
+		}
+	}
+
 	private fun parseEntries(
 		url: String,
 		bytes: ByteArray,
 		forceRefresh: Boolean,
 		cacheOnly: Boolean,
 		depth: Int,
-	): List<ExternalExtensionRepoEntry> = when (bytes.firstOrNull()) {
+	): List<ExternalExtensionRepoEntry> = when (indexMarker(bytes)) {
 			OPEN_BRACKET -> {
 				val text = bytes.decodeToString()
 				// A '[' body is either a legacy Mihon index or an LNReader plugin index. The shapes are
@@ -165,7 +186,7 @@ class ExternalExtensionRepoRepository @Inject constructor(
 		val listUrl = store.extensionListUrl?.takeIf { it.isNotBlank() } ?: return emptyList()
 		if (depth > MAX_INDEX_HOPS) return emptyList()
 		val bytes = fetchBytes(listUrl, forceRefresh, cacheOnly) ?: return emptyList()
-		val list = when (bytes.firstOrNull()) {
+		val list = when (indexMarker(bytes)) {
 			OPEN_BRACE -> json.decodeFromString<NetworkExtensionStore.ExtensionList>(bytes.decodeToString())
 			null -> null
 			else -> protoBuf.decodeFromByteArray<NetworkExtensionStore.ExtensionList>(bytes)
@@ -209,7 +230,7 @@ class ExternalExtensionRepoRepository @Inject constructor(
 	}
 
 	private fun parseIndexRepoInfo(repoUrl: String, bytes: ByteArray): ExternalRepoInfo? {
-		val store = when (bytes.firstOrNull()) {
+		val store = when (indexMarker(bytes)) {
 			OPEN_BRACE -> {
 				val text = bytes.decodeToString()
 				parseRepoInfo(repoUrl, text)?.let { return it }
