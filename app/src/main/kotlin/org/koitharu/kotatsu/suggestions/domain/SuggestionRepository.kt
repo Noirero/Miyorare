@@ -64,6 +64,14 @@ class SuggestionRepository @Inject constructor(
 			}
 		}
 
+	internal suspend fun removeExcluded(excluded: (Manga) -> Boolean) {
+		db.withTransaction {
+			val dao = db.getSuggestionDao()
+			val ids = dao.getTopManga(Int.MAX_VALUE).map { it.toManga() }.filter(excluded).map { it.id }
+			for (batch in ids.chunked(500)) dao.deleteExcluded(batch)
+		}
+	}
+
 	suspend fun clear() {
 		db.getSuggestionDao().deleteAll()
 	}
