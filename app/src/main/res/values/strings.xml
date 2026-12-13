@@ -265,6 +265,8 @@
     <string name="text_clear_search_history_prompt">Remove all recent search queries permanently?</string>
     <string name="welcome">Welcome</string>
     <string name="backup_saved">Backup saved</string>
+    <string name="backup_cleanup_incomplete">Some older backups could not be removed. Check the backup folder.</string>
+    <string name="backup_cleanup_unverified">Could not check the backup folder. It may contain more backups than the limit.</string>
     <string name="tracker_warning">Some devices have different system behavior, which may break background tasks.</string>
     <string name="queued">Queued</string>
     <string name="chapter_is_missing">The chapter is missing</string>
