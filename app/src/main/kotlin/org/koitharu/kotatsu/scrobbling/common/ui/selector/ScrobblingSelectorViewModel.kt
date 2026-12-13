@@ -9,11 +9,11 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.plus
+import kotlinx.coroutines.withContext
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.core.exceptions.resolve.ExceptionResolver
@@ -65,19 +65,23 @@ class ScrobblingSelectorViewModel internal constructor(
 			.map { AssociationSnapshot(it?.targetId) }
 	} else flowOf(null)).stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
-	val selectedScrobblerIndex = MutableStateFlow(0)
+	private val serviceIndex = MutableStateFlow(0)
+	val selectedScrobblerIndex = serviceIndex.asStateFlow()
 
 	/** Linking a novel should not open on a page of comics, including Local EPUB books. */
 	val selectedTypeIndex = MutableStateFlow(
 		if (manga.isNovelContent) ScrobblerMangaType.NOVEL.ordinal else ScrobblerMangaType.MANGA.ordinal,
 	)
 
-	private val scrobblerMangaList = MutableStateFlow<List<ScrobblerManga>>(emptyList())
-	private val hasNextPage = MutableStateFlow(true)
-	private val listError = MutableStateFlow<Throwable?>(null)
+	private data class Page(
+		val items: List<ScrobblerManga> = emptyList(),
+		val hasNext: Boolean = true,
+		val error: Throwable? = null,
+	)
+
+	private val page = MutableStateFlow(Page())
 	private var loadingJob: Job? = null
 	private var doneJob: Job? = null
-	private var initJob: Job? = null
 
 	private val currentScrobbler: Scrobbler
 		get() = availableScrobblers[selectedScrobblerIndex.requireValue()]
@@ -85,112 +89,89 @@ class ScrobblingSelectorViewModel internal constructor(
 	private val currentType: ScrobblerMangaType
 		get() = ScrobblerMangaType.entries[selectedTypeIndex.requireValue()]
 
-	val content: StateFlow<List<ListModel>> = combine(
-		scrobblerMangaList,
-		listError,
-		hasNextPage,
-	) { list, error, isHasNextPage ->
-		if (list.isNotEmpty()) {
-			if (isHasNextPage) {
-				list + LoadingFooter()
-			} else {
-				list
-			}
-		} else {
-			listOf(
-				when {
-					error != null -> errorHint(error)
-					isHasNextPage -> LoadingFooter()
-					else -> emptyResultsHint()
-				},
-			)
+	val content: StateFlow<List<ListModel>> = page.map { (items, hasNext, error) ->
+		when {
+			error != null -> items + errorHint(error)
+			hasNext -> items + LoadingFooter()
+			items.isEmpty() -> listOf(emptyResultsHint())
+			else -> items
 		}
-	}.stateIn(viewModelScope + Dispatchers.Default, SharingStarted.Eagerly, listOf(LoadingState))
+	}.stateIn(viewModelScope, SharingStarted.Eagerly, listOf(LoadingState))
 
-	val selectedItemId = MutableStateFlow(NO_ID)
+	private val selection = MutableStateFlow(NO_ID)
+	val selectedItemId = selection.asStateFlow()
 	val onClose = MutableEventFlow<Unit>()
-	private val searchQuery = MutableStateFlow(manga.title)
+	private var searchQuery = manga.title
 
 	val isEmpty: Boolean
-		get() = scrobblerMangaList.value.isEmpty()
+		get() = page.value.items.isEmpty()
 
 	init {
 		initialize()
 	}
 
 	fun search(query: String) {
-		loadingJob?.cancel()
-		searchQuery.value = query
-		loadList(append = false)
+		if (doneJob?.isActive == true) return
+		searchQuery = query
+		initialize(restoreLink = false)
 	}
 
-	fun selectItem(id: Long) {
-		if (doneJob?.isActive == true) {
-			return
-		}
-		selectedItemId.value = id
+	fun selectItem(item: ScrobblerManga) {
+		if (doneJob?.isActive == true || item !in page.value.items) return
+		selection.value = item.id
 	}
 
 	fun loadNextPage() {
-		if (scrobblerMangaList.value.isNotEmpty() && hasNextPage.value) {
-			loadList(append = true)
-		}
+		if (!isEmpty && page.value.hasNext) loadList()
 	}
 
-	fun retry() {
+	fun retry(error: Throwable) {
+		if (page.value.error === error) loadList()
+	}
+
+	private fun initialize(restoreLink: Boolean = true) {
 		loadingJob?.cancel()
-		hasNextPage.value = true
-		scrobblerMangaList.value = emptyList()
-		loadList(append = false)
+		selection.value = NO_ID
+		page.value = Page()
+		loadList(restoreLink)
 	}
 
-	private fun loadList(append: Boolean) {
-		if (loadingJob?.isActive == true) {
-			return
-		}
-		loadingJob = launchJob(Dispatchers.Default) {
-			listError.value = null
+	private fun loadList(restoreLink: Boolean = false) {
+		if (loadingJob?.isActive == true || availableScrobblers.isEmpty()) return
+		val service = currentScrobbler
+		val type = currentType
+		val query = searchQuery
+		val items = page.value.items
+		page.value = Page(items)
+		// Publish on Main. Cancelling this one job also cancels any pending association lookup.
+		loadingJob = launchJob {
 			if (isPrivateOnly()) {
-				// Never send the Private title/query to a tracker. Keep the selector in a stable empty
-				// state instead of leaving an endless loading footer behind.
-				scrobblerMangaList.value = emptyList()
-				hasNextPage.value = false
+				if (restoreLink) selection.value = service.getLocalScrobblingInfoOrNull(manga.id)?.targetId ?: NO_ID
+				page.value = Page(hasNext = false)
 				return@launchJob
 			}
-			val offset = if (append) scrobblerMangaList.value.size else 0
+			if (restoreLink) {
+				selection.value = runCatchingCancellable {
+					withContext(Dispatchers.Default) { service.getScrobblingInfoOrNull(manga.id)?.targetId }
+				}.onFailure { it.printStackTraceDebug() }.getOrNull() ?: NO_ID
+			}
 			val result = runCatchingCancellable {
-				// Re-check at the actual outbound boundary in case membership changed after the job began.
-				if (isPrivateOnly()) {
-					emptyList()
-				} else {
-					currentScrobbler.findManga(
-						checkNotNull(searchQuery.value),
-						offset,
-						currentType,
-					)
+				withContext(Dispatchers.Default) {
+					if (isPrivateOnly()) null else service.findManga(query, items.size, type)
 				}
 			}
-			// A request that legitimately started while Normal may finish after the manga became
-			// Private-only. Discard that response so tracker results cannot remain visible in the vault.
 			if (isPrivateOnly()) {
-				scrobblerMangaList.value = emptyList()
-				hasNextPage.value = false
+				page.value = Page(hasNext = false)
 				return@launchJob
 			}
-			result.onSuccess { list ->
-				val newList = (if (append) {
-					scrobblerMangaList.value + list
-				} else {
-					list
-				}).distinctBy { x -> x.id }
-				val changed = newList != scrobblerMangaList.value
-				scrobblerMangaList.value = newList
-				hasNextPage.value = changed && newList.isNotEmpty()
-			}.onFailure { error ->
+			page.value = result.fold({ list ->
+				if (list == null) return@fold Page(hasNext = false)
+				val merged = (items + list).distinctBy { it.id }
+				Page(merged, hasNext = merged.size > items.size)
+			}, { error ->
 				error.printStackTraceDebug()
-				hasNextPage.value = false
-				listError.value = error
-			}
+				Page(items, hasNext = false, error = error)
+			})
 		}
 	}
 
@@ -203,7 +184,8 @@ class ScrobblingSelectorViewModel internal constructor(
 			onClose.call(Unit)
 			return
 		}
-		val mangaUpdates = currentScrobbler as? MangaUpdatesScrobbler
+		val service = currentScrobbler
+		val mangaUpdates = service as? MangaUpdatesScrobbler
 		val association = if (mangaUpdates != null) mangaUpdatesAssociation.value ?: return else null
 		val edit = mangaUpdates?.captureEdit(manga.id, targetId)
 		if (mangaUpdates != null && edit == null) return
@@ -225,14 +207,14 @@ class ScrobblingSelectorViewModel internal constructor(
 			val canPushProgress = if (mangaUpdates != null && edit != null) {
 				mangaUpdates.linkManga(edit, fallbackStatus, checkNotNull(association).targetId)
 			} else {
-				currentScrobbler.linkManga(manga.id, targetId, fallbackStatus)
+				service.linkManga(manga.id, targetId, fallbackStatus)
 			}
 			// A tracker that is already ahead of local history keeps its count; progress sync pulls it
 			// back into the app instead of the app pushing it backwards.
 			if (history != null && canPushProgress && !isPrivateOnly()) {
 				if (mangaUpdates != null && edit != null) {
 					mangaUpdates.scrobble(edit, manga, history.chapterId)
-				} else currentScrobbler.scrobble(
+				} else service.scrobble(
 					manga = manga,
 					chapterId = history.chapterId,
 				)
@@ -243,40 +225,16 @@ class ScrobblingSelectorViewModel internal constructor(
 
 	fun setScrobblerIndex(index: Int) {
 		if (index == selectedScrobblerIndex.value || index !in availableScrobblers.indices) return
-		selectedScrobblerIndex.value = index
+		if (doneJob?.isActive == true) return
+		serviceIndex.value = index
 		initialize()
 	}
 
 	fun setTypeIndex(index: Int) {
 		if (index == selectedTypeIndex.value || index !in ScrobblerMangaType.entries.indices) return
+		if (doneJob?.isActive == true) return
 		selectedTypeIndex.value = index
 		initialize()
-	}
-
-	private fun initialize() {
-		initJob?.cancel()
-		loadingJob?.cancel()
-		hasNextPage.value = true
-		scrobblerMangaList.value = emptyList()
-		initJob = launchJob(Dispatchers.Default) {
-			if (isPrivateOnly()) {
-				// getScrobblingInfoOrNull is local-only for Private content; keeping the target id lets an
-				// existing link remain identifiable/unlinkable without fetching tracker metadata.
-				currentScrobbler.getScrobblingInfoOrNull(manga.id)?.let { info ->
-					selectedItemId.value = info.targetId
-				}
-				hasNextPage.value = false
-				return@launchJob
-			}
-			try {
-				val info = currentScrobbler.getScrobblingInfoOrNull(manga.id)
-				if (info != null) {
-					selectedItemId.value = info.targetId
-				}
-			} finally {
-				loadList(append = false)
-			}
-		}
 	}
 
 	private suspend fun isPrivateOnly(): Boolean {
