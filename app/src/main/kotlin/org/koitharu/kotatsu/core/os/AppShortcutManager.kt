@@ -61,6 +61,7 @@ class AppShortcutManager @Inject constructor(
 		Size(ShortcutManagerCompat.getIconMaxWidth(context), ShortcutManagerCompat.getIconMaxHeight(context))
 	}
 	private var shortcutsUpdateJob: Job? = null
+	private val dynamic = DynamicShortcutPublication { settings.isDynamicShortcutsEnabled }
 
 	init {
 		settings.subscribe(this)
@@ -127,6 +128,7 @@ class AppShortcutManager @Inject constructor(
 	}
 
 	private suspend fun updateShortcutsImpl() = runCatchingCancellable {
+		val generation = dynamic.generation
 		val maxShortcuts = ShortcutManagerCompat.getMaxShortcutCountPerActivity(context).coerceAtLeast(5)
 		val mangas = historyRepository.getList(0, maxShortcuts).filter { it.title.isNotEmpty() }
 		val candidates = ArrayList<Pair<Long, ShortcutInfoCompat>>(mangas.size)
@@ -139,7 +141,7 @@ class AppShortcutManager @Inject constructor(
 		for ((mangaId, shortcut) in candidates) {
 			if (!isPrivateOnly(mangaId)) shortcuts += shortcut
 		}
-		ShortcutManagerCompat.setDynamicShortcuts(context, shortcuts)
+		dynamic.publish(generation) { ShortcutManagerCompat.setDynamicShortcuts(context, shortcuts) }
 	}.onFailure {
 		it.printStackTraceDebug()
 	}
@@ -182,7 +184,7 @@ class AppShortcutManager @Inject constructor(
 		database.getPrivateFavouritesDao().isPrivateOnly(mangaId)
 	}.getOrDefault(true)
 
-	private fun clearShortcuts() {
+	private fun clearShortcuts() = dynamic.clear {
 		try {
 			ShortcutManagerCompat.removeAllDynamicShortcuts(context)
 		} catch (_: IllegalStateException) {
