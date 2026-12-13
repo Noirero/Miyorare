@@ -313,6 +313,14 @@ class ReaderActivity :
         settings.observeAsFlow(AppSettings.KEY_EPUB_READING_MODE) { epubReadingMode }.observe(this) {
             if (readerManager.isEpub) viewBinding.actionsView.setSliderReversed(epubReadingMode == EPUB_MODE_PAGED_RTL)
         }
+        viewModel.emptyChapter.observeEvent(this) { request ->
+            if (viewModel.canRetryChapter(request)) {
+                Snackbar.make(viewBinding.container, R.string.reader_empty_chapter, Snackbar.LENGTH_LONG)
+                    .setAnchorView(viewBinding.toolbarDocked)
+                    .setAction(R.string.retry) { viewModel.retryChapter(request) }
+                    .show()
+            }
+        }
         viewModel.onPageSaved.observeEvent(this, PagesSavedObserver(viewBinding.container))
         viewModel.uiState.zipWithPrevious().observe(this, this::onUiStateChanged)
         combine(
@@ -749,7 +757,8 @@ class ReaderActivity :
         lifecycleScope.launch(Dispatchers.Default) {
             val pages = viewModel.content.value.pages
             val index = pages.indexOfFirst { it.chapterId == page.chapterId && it.id == page.id }
-            if (index != -1) {
+            val guard = requiresBookmarkGuard(isPeekPreferred, viewModel.getCurrentState()?.chapterId, page.chapterId)
+            if (index != -1 && !guard) {
                 withContext(Dispatchers.Main) {
                     readerManager.currentReader?.switchPageTo(index, true)
                 }
@@ -769,23 +778,19 @@ class ReaderActivity :
         lifecycleScope.launch {
             when (viewModel.getChapterOpenMode(chapterId)) {
                 ChaptersPagesViewModel.ChapterOpenMode.NORMAL -> {
-                    viewModel.setPeekMode(false)
-                    viewModel.switchChapter(chapterId, page, scroll, resume = resume)
+                    viewModel.switchChapter(chapterId, page, scroll, resume = resume, peek = false)
                 }
 
                 ChaptersPagesViewModel.ChapterOpenMode.ASK -> if (isPeekPreferred) {
-                    viewModel.setPeekMode(true)
-                    viewModel.switchChapter(chapterId, page, scroll, resume = resume)
+                    viewModel.switchChapter(chapterId, page, scroll, resume = resume, peek = true)
                 } else {
                     showChapterJumpDialog(
                         activity = this@ReaderActivity,
                         onPeek = {
-                            viewModel.setPeekMode(true)
-                            viewModel.switchChapter(chapterId, page, scroll, resume = resume)
+                            viewModel.switchChapter(chapterId, page, scroll, resume = resume, peek = true)
                         },
                         onMoveProgress = {
-                            viewModel.setPeekMode(false)
-                            viewModel.switchChapter(chapterId, page, scroll, resume = resume)
+                            viewModel.switchChapter(chapterId, page, scroll, resume = resume, peek = false)
                         },
                         onDisable = { viewModel.disableChapterJumpDialog() },
                     )
