@@ -2,6 +2,7 @@ package org.koitharu.kotatsu.reader.ui.tts
 
 import android.content.Context
 import android.media.AudioAttributes
+import android.os.Handler
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
@@ -29,12 +30,14 @@ class ReaderTts @Inject constructor(
 	@ApplicationContext private val context: Context,
 	private val settings: AppSettings,
 	private val epubBookSettingsStore: EpubBookSettingsStore,
-) : TextToSpeech.OnInitListener {
+) {
 
 	/** A sentence of the current chapter: [start] until [end] are offsets into the chapter text. */
 	data class Position(val chapter: Int, val index: Int, val start: Int, val end: Int)
 
 	private var tts: TextToSpeech? = null
+	private var initializing: Any? = null
+	private val main = Handler(context.mainLooper)
 	private var isInitialized = false
 	private var chunks: List<Sentence> = emptyList()
 	private var text: String = ""
@@ -133,6 +136,7 @@ class ReaderTts @Inject constructor(
 		}
 		chapter = index
 		text = chapterText
+		pendingPlayFrom = null
 		// Break sentences with the same locale that will be used for speech. This matters for scripts
 		// such as Japanese, Korean and Chinese where device-locale punctuation rules can be wrong.
 		chunks = splitSentences(chapterText, guessLocale(chapterText) ?: Locale.getDefault())
@@ -140,7 +144,7 @@ class ReaderTts @Inject constructor(
 	}
 
 	/** Starts (or restarts) playback from the sentence containing [fromOffset] in the chapter text. */
-	fun play(fromOffset: Int = _position.value?.start ?: 0) {
+	fun play(fromOffset: Int = pendingPlayFrom?.let { chunks.getOrNull(it)?.start } ?: _position.value?.start ?: 0) {
 		val index = chunks.indexOfFirst { fromOffset < it.end }.coerceAtLeast(0)
 		if (!isInitialized) {
 			pendingPlayFrom = index
@@ -151,6 +155,7 @@ class ReaderTts @Inject constructor(
 	}
 
 	fun pause() {
+		pendingPlayFrom = null
 		tts?.stop()
 		_isPlaying.value = false
 	}
@@ -173,6 +178,7 @@ class ReaderTts @Inject constructor(
 	}
 
 	fun stop() {
+		initializing = null
 		tts?.stop()
 		tts?.shutdown()
 		tts = null
@@ -208,10 +214,12 @@ class ReaderTts @Inject constructor(
 		}
 	}
 
-	override fun onInit(status: Int) {
+	private fun onInit(status: Int) {
 		if (status != TextToSpeech.SUCCESS) {
+			val failed = tts
+			tts = null
 			isInitialized = false
-			pendingPlayFrom = null
+			failed?.shutdown()
 			return
 		}
 		isInitialized = true
@@ -233,7 +241,16 @@ class ReaderTts @Inject constructor(
 
 	private fun ensureEngine() {
 		if (tts == null) {
-			tts = TextToSpeech(context, this)
+			val attempt = Any()
+			initializing = attempt
+			tts = TextToSpeech(context) { status ->
+				// Android can report failure before the constructor returns.
+				main.post {
+					if (initializing !== attempt) return@post
+					initializing = null
+					onInit(status)
+				}
+			}
 		}
 	}
 
