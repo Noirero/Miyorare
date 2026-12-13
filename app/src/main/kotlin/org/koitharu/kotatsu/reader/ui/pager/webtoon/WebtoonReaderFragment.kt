@@ -196,9 +196,25 @@ class WebtoonReaderFragment : BaseReaderFragment<FragmentReaderWebtoonBinding>()
 		viewBinding?.frame?.onZoomOut()
 	}
 
+	internal fun hasRemainingContent(delta: Int, chapterId: Long, page: Int): Boolean {
+		val rv = viewBinding?.recyclerView ?: return true
+		for (i in 0 until rv.childCount) {
+			val child = rv.getChildAt(i) as? WebtoonFrameLayout ?: continue
+			val item = readerAdapter?.getItemOrNull(rv.getChildAdapterPosition(child)) ?: continue
+			if (item.chapterId != chapterId || item.index != page) continue
+			val image = child.target
+			if (image.isShown && !image.isReady) return true
+			return hasPageRemainder(delta, child.top, child.bottom, rv.height, image.getScroll(), image.getScrollRange())
+		}
+		return true
+	}
+
 	override fun switchPageBy(delta: Int) {
 		with(requireViewBinding().recyclerView) {
-			if (!canScrollVertically(delta)) {
+			val edge = getChildAt(if (delta > 0) 0 else childCount - 1) as? WebtoonFrameLayout
+			val inner = edge?.target
+			val hasInnerScroll = inner != null && if (delta > 0) inner.getScroll() < inner.getScrollRange() else inner.getScroll() > 0
+			if (!hasInnerScroll && !canScrollVertically(delta)) {
 				hapticFeedback(HapticEffect.REJECT)
 			}
 			if (isAnimationEnabled()) {
@@ -316,3 +332,6 @@ class WebtoonReaderFragment : BaseReaderFragment<FragmentReaderWebtoonBinding>()
 		}
 	}
 }
+
+internal fun hasPageRemainder(delta: Int, top: Int, bottom: Int, height: Int, offset: Int, range: Int): Boolean =
+	if (delta > 0) bottom > height || offset < range else top < 0 || offset > 0

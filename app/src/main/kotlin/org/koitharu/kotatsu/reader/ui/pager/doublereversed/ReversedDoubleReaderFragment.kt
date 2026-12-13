@@ -6,6 +6,8 @@ import org.koitharu.kotatsu.reader.ui.pager.doublepage.DoubleReaderFragment
 
 class ReversedDoubleReaderFragment : DoubleReaderFragment() {
 
+	override val isReversed = true
+
 	override fun switchPageBy(delta: Int) {
 		super.switchPageBy(-delta)
 	}
