@@ -591,6 +591,7 @@
     <string name="original_language">Bahasa asli</string>
     <string name="year">Tahun</string>
     <string name="pages_saved">Halaman disimpan</string>
+    <string name="page_batch_stopped">%1$d dari %2$d tersimpan. Berhenti karena gagal di urutan ke-%3$d.</string>
     <string name="no_fix_required">Perbaikan tidak diperlukan untuk \"%s\"</string>
     <string name="save_manga">Simpan manga</string>
     <string name="portrait">Potret</string>
