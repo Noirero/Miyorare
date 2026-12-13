@@ -8,12 +8,15 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
 import okio.ByteString.Companion.toByteString
+import okio.buffer
+import okio.sink
+import okio.source
 import org.jetbrains.annotations.Blocking
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.util.ext.printStackTraceDebug
 import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
 import java.io.File
-import java.security.DigestOutputStream
+import java.security.DigestInputStream
 import java.security.MessageDigest
 import java.util.Date
 import javax.inject.Inject
@@ -49,9 +52,10 @@ class ExternalBackupStorage @Inject constructor(
 		) { "Cannot create target backup file" }
 		val fingerprint = try {
 			val digest = MessageDigest.getInstance("SHA-256")
-			val stream = checkNotNull(context.contentResolver.openOutputStream(out.uri, "wt"))
-			DigestOutputStream(stream.buffered(), digest).use { sink ->
-				file.inputStream().use { it.copyTo(sink) }
+			checkNotNull(context.contentResolver.openOutputStream(out.uri, "wt")).sink().buffer().use { sink ->
+				DigestInputStream(file.inputStream(), digest).source().buffer().use { src ->
+					sink.writeAll(src)
+				}
 			}
 			digest.digest().toByteString().hex()
 		} catch (e: Throwable) {
