@@ -1,64 +1,108 @@
-## Miyorare v1.4.30
+## Miyorare v1.4.31
 
-New navigation effects, a redesigned Private settings experience, improved source management, and a version-aware What’s New archive. This update also improves search, storage isolation and restoration reliability.
+Try 11 looks for Manga Details, lock the reader controls while you scroll and filter Feed by unread notifications. This update also protects existing books during import and checks backup files before cleanup.
 
 ### ✨ What's New
 
-- **Four navigation motions** — Choose Classic Glide, Elastic Glide, Fluid Lens or Refract Glass for the selected navigation indicator. Preview the motion in Settings; Refract Glass requires Android 13 or newer and hardware rendering support.
-- **Eight screen transitions** — Choose Directional Slide, Flip 3D, Cube 3D, Crossfade, Zoom, Card Stack, Vertical Slide or Curtain Reveal independently of indicator motion. Preview your choice before applying it to main-tab navigation.
-- **Private Sanctuary V2** — Private Favourites settings gain a dedicated visual treatment, theme-matched artwork and clearer appearance, protection and privacy sections on supported themes.
-- **Private download folder** — View the effective download destination and choose a folder directly from Private Favourites settings, including unavailable or read-only storage feedback.
-- **Collapsible Favourites heading** — Collapse the heading in Modern Normal Favourites to make more room for covers; use the reveal control to restore it.
-- **What’s New dossier** — An official upgrade introduces a version-aware showcase with selected highlights, safe shortcuts where available, and a full release dossier. Previously acknowledged versions do not become new updates merely because the same version is rebuilt.
-- **Offline release history** — Browse bilingual current and previous official release highlights offline in the archive, covering the latest ten releases in this package. Older releases remain available through GitHub.
+- **11 Manga Details styles** — Preview a style on the manga you’re viewing or browse the gallery in Appearance. Your choice applies to manga in the Normal library. Private titles and novels keep Classic.
+- **Touch lock** — Lock the controls while reading manga or EPUB books. You can still swipe or scroll. Tap the screen to reveal the unlock button.
+- **Explore extension sources** — Check available languages and preview listed websites before installing. For installed extensions, search for individual sources, change their settings or switch them on and off.
+- **Unread notifications** — Turn on Unread in Feed to see only pending notifications. Turn it off to see the full list again.
+- **Navigation bar background** — Preview a solid or transparent background for the navigation bar in Appearance.
 
 ### 🚀 Improvements
 
-- **Refined Global Search** — Source headings adapt to available width, with clearer status placement, recognizable source icons and theme-aware surfaces.
-- **Progressive Source Overview** — Pending shelves show theme-aware skeleton placeholders and reveal their content as it becomes available. Animation respects the supported presentation and lifecycle.
-- **UMA source management** — Filter UMA sources by language, see site icons when verified metadata is available, and open Browse or per-source Settings independently of the enable switch. Existing plugin and content restrictions still apply.
-- **Source Pack actions** — Miyorare Source Pack rows offer separate Browse, Settings and enable controls, retaining source eligibility and broken-source diagnostic restrictions.
-- **Consistent Private themes** — Explore controls and source rows follow the active Private palette, and the Sanctuary protection artwork blends into its card surface.
-- **Consistent release information** — The in-app changelog and published release notes use the same bilingual release content for official builds.
+- **More control over Sets** — Collapse the Set selector to make room for covers. Creating a Set no longer switches your active Set. Choose Set as active when you’re ready to switch.
+- **Clearer chapter lists** — Details tells you when it’s showing a downloaded copy after a source fails. You can distinguish chapters that are still loading from a list with no matches for your search or filters.
+- **Why a download is waiting** — Check whether a download is waiting for Wi-Fi or a free slot. Download settings explain how many titles and pages can load at once and warn when Normal and Private folders overlap.
+- **Find missing downloads** — Rescan from the Downloaded shelf if a title is missing. Downloads flags missing folders and explains why shared files or files with uncertain ownership were kept during removal.
+- **More detail after a restore** — See warnings about missing sources, unsupported records and skipped reading sessions. When restoring statistics, you can include History if the backup contains it.
+- **Search results that follow your choices** — Search checks that results still match the active search and source settings before showing them or opening a title. Valid results from other sources can stay available while one source refreshes.
+- **Retry an empty chapter** — If you switch to a manga chapter that returns no pages, the current chapter stays open. Use Retry to load the intended chapter again.
+- **Library filters** — When Hide library is active, you can turn it off from the results. Use Load more when filtering leaves too few items to scroll.
+- **Category choices** — Check manga and novel counts for each category. Choosing a different Set in the favourites dialog leaves the active library Set in place.
+- **Download storage** — Maintenance reports unrecorded files and checks for active or paused downloads before cleaning up old temporary files. New download folders use shorter names for unusually long titles.
+- **Saving images** — Use the system file picker to save an image from the viewer. If a batch of pages stops saving, the message shows how many were saved and where the operation stopped.
+- **Clearer errors** — Migration search distinguishes incomplete results from a search with no matches. Failed update checks offer a retry, and sources that cannot open sign-in explain why you cannot continue.
+- **Manage all sources in an extension** — Enable or disable the sources of an installed extension together. The action includes sources hidden by the current search.
+- **Local search** — Search rechecks which files belong in the Normal library when downloads and Private titles share storage. It also checks whether a local file is still available before opening it.
 
 ### 🐞 Fixes
 
-- **Active download destination isolation** — ExHentai local lookups, downloaded badges and filters respect the active storage roots for the relevant space. Historical roots no longer qualify as active merely because they were used before. Shared destinations retain explicit ownership boundaries.
-- **Archive-specific reading state** — Keep selected or changed CBZ content separate from foreign chapter identity and avoid carrying stale reading progress or bookmarks into a different content version. File-choice metadata is excluded from backups and sensitive interactions respect Private vault state.
-- **Navigation and layout stability** — Preserve the Favourites header and page geometry during interactive tab previews and restore directional effects correctly between tabs. Onboarding page transitions also handle directional navigation more consistently.
-- **Safer restored preferences** — Validate restored preference types, ignore unsupported imported values and recover malformed extension auto-update preferences without treating them as valid settings.
-- **Keyboard search in Source Overview** — Fix submitting search from the keyboard in Source Overview.
+- **Safer backup cleanup** — Scheduled cleanup checks a document’s identity and contents before deleting it. You’ll see a warning if older backups could not be removed or the folder could not be verified.
+- **Protect existing local books** — An interrupted or invalid CBZ or ZIP import no longer replaces an existing book of the same name. Long file names keep their extensions during ZIP export.
+- **Page turns in manga** — Right-to-left double-page reading advances one spread at a time with animations off. In a library group, a page turn now checks for more of a tall Webtoon image before changing chapters.
+- **Bookmarks and reading progress** — Opening a bookmark in another chapter now follows the same reading progress rules even when the chapter has already loaded in the background.
+- **Download only selected chapters** — Batch downloads respect your chapter selection and tell you when no chapters match.
+- **Keep suggestions on connection errors** — If every source request fails, eligible suggestions stay on screen. A manual refresh lets you try again.
+- **Extension catalogs** — Valid JSON catalogs now load even when they start with spaces, tabs or blank lines.
+- **Undo in Favourites** — Undo restores the category memberships removed by that action and respects newer changes. Editing a group keeps its placements in hidden categories.
+- **Novel translation** — Translation changes stay in the draft until saved. Switching to a different server origin requires a new API key. When selecting text, the reader explains how to leave out the translation.
+- **Chapters sharing a spread** — In right-to-left double-page mode, opening the menu on a spread that spans two chapters keeps the slider and the saved position on the same chapter.
+- **Feed selections** — Changing the Unread filter clears the old selection. Removing a batch of notifications gives you one Undo action for the batch.
+- **Reading statistics** — Clearing reading sessions refreshes the yearly review across open statistics screens. The streak widget counts consecutive local calendar days across week boundaries.
+- **Saved filters and shortcuts** — Distinct filter names no longer overwrite each other when their internal identifiers collide. A disabled History shortcut stays hidden after shortcuts refresh.
+- **Source sessions** — Mihon extensions can use their own sign-in cookies without saved browser cookies overriding them. Blocking cookies from an unsuccessful ExHentai visit no longer interfere with later E-Hentai requests.
+- **Tracker search** — Selecting a match or retrying a tracker search now uses the current query, even if an older search finishes later.
+- **Private Favourites** — Returning within the 30-second grace period keeps the session open. If you cancel reauthentication, Private Favourites locks and explains what happened.
+- **Custom covers** — A failed cover request can be retried on a later visit. Editing a custom cover now uses a separate copy of the image.
+- **Reading pauses** — Time away from the reader no longer counts toward the current page timer. The reader releases a text-to-speech engine that fails to start.
+- **Temporarily unavailable storage** — If storage is temporarily unavailable, a rescan keeps indexed downloads from that location.
+- **Selection dialogs** — Tracker metadata choices remain visible alongside the instructions for choosing which fields to use.
+- **Chapter search** — Resetting chapter filters now clears the search text as well.
 
 <details>
 <summary><strong>🇮🇩 Bahasa Indonesia</strong></summary>
 
-Efek navigasi baru, pengalaman pengaturan Private yang diperbarui, pengelolaan sumber yang lebih baik, serta arsip Yang Baru sesuai versi. Pembaruan ini juga meningkatkan pencarian, isolasi penyimpanan, dan keandalan restore.
+Coba 11 gaya Detail Manga, kunci kontrol Reader saat menggulir, dan saring notifikasi yang belum dibaca di Feed. Pembaruan ini juga melindungi buku yang sudah ada saat impor dan memeriksa berkas cadangan sebelum pembersihan.
 
 ### ✨ Yang Baru
 
-- **Empat gerakan navigasi** — Pilih Classic Glide, Elastic Glide, Fluid Lens, atau Refract Glass untuk indikator navigasi terpilih. Lihat pratinjau gerakannya di Pengaturan; Refract Glass memerlukan Android 13 atau lebih baru dan dukungan rendering hardware.
-- **Delapan transisi layar** — Pilih Directional Slide, Flip 3D, Cube 3D, Crossfade, Zoom, Card Stack, Vertical Slide, atau Curtain Reveal secara terpisah dari gerakan indikator. Lihat pratinjau pilihan sebelum menerapkannya pada navigasi tab utama.
-- **Private Sanctuary V2** — Pengaturan Private Favourites mendapat tampilan khusus, artwork sesuai tema, serta bagian tampilan, perlindungan dan privasi yang lebih jelas pada tema yang didukung.
-- **Folder unduhan Private** — Lihat tujuan unduhan yang berlaku dan pilih folder langsung dari pengaturan Private Favourites, termasuk informasi penyimpanan yang tidak tersedia atau hanya bisa dibaca.
-- **Judul Favourites bisa dilipat** — Lipat judul pada Favourites Normal bergaya Modern agar tersedia lebih banyak ruang untuk cover; gunakan kontrol tampilkan kembali untuk memulihkannya.
-- **Dossier Yang Baru** — Pembaruan resmi memperkenalkan etalase sesuai versi dengan sorotan terpilih, pintasan aman jika tersedia, serta dossier rilis lengkap. Versi yang sudah diakui tidak dianggap pembaruan baru hanya karena versi yang sama dibangun ulang.
-- **Riwayat rilis offline** — Jelajahi sorotan rilis resmi saat ini dan sebelumnya dalam dua bahasa secara offline di arsip, mencakup sepuluh rilis terakhir dalam paket ini. Rilis yang lebih lama tetap tersedia melalui GitHub.
+- **11 gaya Detail Manga** — Pratinjau gaya langsung pada manga yang sedang dibuka atau jelajahi galeri di Tampilan. Pilihan ini berlaku untuk manga di ruang Normal. Judul di ruang Private dan novel tetap memakai Classic.
+- **Kunci sentuhan** — Kunci kontrol saat membaca manga atau buku EPUB. Kamu tetap bisa mengusap atau menggulir. Ketuk layar untuk menampilkan tombol buka kunci.
+- **Jelajahi sumber ekstensi** — Periksa bahasa yang tersedia dan lihat pratinjau situs yang tercantum sebelum memasang ekstensi. Setelah terpasang, cari sumber tertentu, ubah pengaturannya, atau aktifkan dan nonaktifkan sumber.
+- **Notifikasi belum dibaca** — Aktifkan filter Belum Dibaca di Feed untuk melihat notifikasi yang belum dibaca saja. Nonaktifkan filter untuk kembali ke daftar lengkap.
+- **Latar bilah navigasi** — Lihat pratinjau latar solid atau transparan untuk bilah navigasi di Tampilan.
 
 ### 🚀 Peningkatan
 
-- **Global Search lebih rapi** — Judul sumber menyesuaikan ruang yang tersedia, dengan posisi status lebih jelas, ikon sumber yang mudah dikenali, serta tampilan sesuai tema.
-- **Ringkasan sumber progresif** — Rak yang masih dimuat menampilkan placeholder skeleton sesuai tema dan menampilkan konten saat tersedia. Animasi mengikuti tampilan yang didukung serta lifecycle layar.
-- **Pengelolaan sumber UMA** — Filter sumber UMA menurut bahasa, lihat ikon situs saat metadata terverifikasi tersedia, dan buka Browse atau Settings per sumber secara terpisah dari sakelar aktif. Pembatasan plugin dan konten tetap berlaku.
-- **Aksi Source Pack** — Baris Miyorare Source Pack menyediakan kontrol Browse, Settings, dan aktif/nonaktif yang terpisah, dengan tetap mempertahankan syarat kelayakan sumber dan pembatasan diagnostik sumber bermasalah.
-- **Tema Private lebih konsisten** — Kontrol Explore dan baris sumber mengikuti palet Private aktif, serta artwork perlindungan Sanctuary menyatu dengan permukaan kartu.
-- **Informasi rilis konsisten** — Changelog dalam aplikasi dan release notes yang diterbitkan menggunakan konten rilis bilingual yang sama untuk build resmi.
+- **Kontrol Set Favorit** — Ciutkan pemilih Set agar tersedia lebih banyak ruang untuk sampul. Membuat Set baru tidak lagi mengganti Set aktif. Pilih Jadikan aktif saat ingin beralih.
+- **Daftar bab lebih jelas** — Detail memberi tahu ketika salinan unduhan ditampilkan karena sumber gagal dimuat. Kamu bisa membedakan bab yang masih dimuat dari daftar yang kosong karena pencarian atau filter.
+- **Alasan unduhan mengantre** — Periksa apakah unduhan menunggu Wi-Fi atau giliran. Pengaturan unduhan menjelaskan jumlah judul dan halaman yang bisa diunduh bersamaan serta memperingatkan jika folder Normal dan Private bertumpang tindih.
+- **Temukan unduhan yang hilang** — Pindai ulang dari rak Terunduh jika ada judul yang tidak muncul. Daftar Unduhan menandai folder yang hilang dan menjelaskan mengapa berkas bersama atau berkas yang belum jelas kepemilikannya dipertahankan saat penghapusan.
+- **Laporan pemulihan lebih rinci** — Lihat peringatan tentang sumber yang hilang, catatan yang tidak didukung, dan sesi baca yang dilewati. Saat memulihkan statistik, kamu bisa menyertakan Riwayat jika tersedia di cadangan.
+- **Hasil pencarian sesuai pilihan** — Pencarian memeriksa apakah hasil masih sesuai dengan pencarian dan pengaturan sumber yang aktif sebelum menampilkan hasil atau membuka judul. Hasil yang masih sesuai dari sumber lain dapat tetap tersedia saat satu sumber dimuat ulang.
+- **Coba lagi saat bab kosong** — Jika bab manga tujuan tidak mengembalikan halaman, bab saat ini tetap terbuka. Pilih Coba Lagi untuk memuat ulang bab tujuan.
+- **Filter pustaka** — Saat Sembunyikan pustaka aktif, kamu bisa menonaktifkannya dari hasil. Gunakan Muat lebih banyak jika hasil filter terlalu sedikit untuk digulir.
+- **Pilihan kategori** — Periksa jumlah manga dan novel di setiap kategori. Memilih Set lain di dialog Favorit tidak mengganti Set yang aktif di pustaka.
+- **Penyimpanan unduhan** — Pemeliharaan melaporkan berkas yang tidak tercatat dan memeriksa unduhan aktif atau dijeda sebelum membersihkan berkas sementara lama. Folder unduhan baru memakai nama lebih pendek untuk judul yang sangat panjang.
+- **Menyimpan gambar** — Gunakan pemilih berkas sistem untuk menyimpan gambar dari penampil. Jika penyimpanan beberapa halaman terhenti, pesan menunjukkan jumlah halaman yang tersimpan dan posisi saat proses terhenti.
+- **Pesan kesalahan lebih jelas** — Pencarian migrasi membedakan hasil yang belum lengkap dari pencarian tanpa kecocokan. Pemeriksaan pembaruan yang gagal bisa diulang. Jika proses masuk tidak tersedia, sumber memberi tahu mengapa kamu tidak bisa melanjutkan.
+- **Kelola semua sumber dalam satu ekstensi** — Aktifkan atau nonaktifkan sumber dari satu ekstensi terpasang sekaligus. Tindakan ini juga mencakup sumber yang tersembunyi oleh pencarian saat ini.
+- **Pencarian lokal** — Saat unduhan dan judul Private berbagi penyimpanan, pencarian memeriksa kembali berkas mana yang termasuk pustaka Normal. Ketersediaan berkas lokal juga diperiksa kembali sebelum dibuka.
 
 ### 🐞 Perbaikan
 
-- **Isolasi tujuan unduhan aktif** — Pencarian lokal ExHentai, badge unduhan, dan filter mengikuti root penyimpanan aktif untuk ruang terkait. Root lama tidak dianggap aktif hanya karena pernah digunakan. Tujuan bersama tetap memiliki batas kepemilikan yang eksplisit.
-- **Status baca sesuai arsip** — Pisahkan konten CBZ terpilih atau yang berubah dari identitas chapter lain dan hindari membawa progres baca atau bookmark lama ke versi konten yang berbeda. Metadata pilihan file dikecualikan dari backup dan interaksi sensitif mengikuti status vault Private.
-- **Navigasi dan layout lebih stabil** — Pertahankan judul Favourites dan geometri halaman selama pratinjau tab interaktif, serta pulihkan efek arah antar-tab dengan benar. Transisi halaman onboarding juga menangani navigasi arah secara lebih konsisten.
-- **Preferensi hasil restore lebih aman** — Validasi tipe preferensi hasil restore, abaikan nilai impor yang tidak didukung, dan pulihkan preferensi pembaruan otomatis ekstensi yang rusak tanpa menganggapnya sebagai pengaturan valid.
-- **Pencarian keyboard di Ringkasan Sumber** — Perbaiki pengiriman pencarian lewat keyboard di Ringkasan Sumber.
+- **Pembersihan cadangan lebih aman** — Pembersihan terjadwal memeriksa identitas dan isi dokumen sebelum menghapusnya. Peringatan muncul jika cadangan lama gagal dihapus atau folder tidak dapat diperiksa.
+- **Lindungi buku lokal yang sudah ada** — Impor CBZ atau ZIP yang terputus atau tidak valid tidak lagi menimpa buku dengan nama yang sama. Nama berkas panjang tetap memiliki ekstensi saat diekspor ke ZIP.
+- **Perpindahan halaman manga** — Saat animasi mati, tombol maju di mode dua halaman kanan ke kiri kini berpindah tepat satu pasangan. Di grup pustaka, Reader memeriksa sisa gambar Webtoon yang panjang sebelum berpindah bab.
+- **Markah dan progres baca** — Membuka markah di bab lain kini mengikuti aturan progres baca yang sama meskipun bab tujuan sudah dimuat di latar belakang.
+- **Unduh hanya bab pilihan** — Unduhan massal mengikuti pilihan bab dan memberi tahu jika tidak ada bab yang cocok.
+- **Saran tetap tersedia saat koneksi bermasalah** — Jika semua permintaan ke sumber gagal, saran yang masih memenuhi pengaturanmu tetap tersedia. Saat menyegarkan secara manual, kamu bisa mencoba lagi.
+- **Katalog ekstensi** — Katalog JSON yang valid kini bisa dimuat meski diawali spasi, tab, atau baris kosong.
+- **Urungkan di Favorit** — Tombol Urungkan memulihkan keanggotaan kategori yang dihapus oleh tindakan tersebut dan menghormati perubahan yang lebih baru. Mengedit grup tetap mempertahankan penempatannya di kategori tersembunyi.
+- **Terjemahan novel** — Perubahan pengaturan terjemahan tetap berupa draf sampai disimpan. Beralih ke alamat asal server yang berbeda memerlukan kunci API baru. Saat memilih teks, Reader menjelaskan cara mengecualikan terjemahan.
+- **Dua bab dalam satu tampilan** — Dalam mode dua halaman kanan ke kiri, membuka menu saat dua bab tampil berdampingan kini menjaga penggeser dan posisi tersimpan tetap mengacu ke bab yang sama.
+- **Pilihan di Feed** — Mengubah filter Belum Dibaca menghapus pilihan lama. Setelah menghapus beberapa notifikasi sekaligus, gunakan satu tindakan Urungkan untuk memulihkan kelompok itu.
+- **Statistik membaca** — Menghapus sesi baca memperbarui ringkasan tahunan di layar statistik yang terbuka. Widget rentetan membaca menghitung hari berturut-turut menurut kalender lokal meski berganti minggu.
+- **Filter tersimpan dan pintasan** — Nama filter yang berbeda tidak lagi saling menimpa ketika pengenal internalnya bertabrakan. Pintasan Riwayat yang dinonaktifkan tetap tersembunyi setelah pintasan diperbarui.
+- **Sesi sumber** — Ekstensi Mihon dapat memakai cookie masuk sendiri tanpa ditimpa cookie peramban yang tersimpan. Cookie pemblokir dari kunjungan ExHentai yang gagal tidak lagi mengganggu permintaan E-Hentai berikutnya.
+- **Pencarian pelacak** — Memilih hasil atau mengulangi pencarian pelacak kini mengikuti kueri aktif meski pencarian lama selesai belakangan.
+- **Favorit Private** — Kembali dalam masa tenggang 30 detik membuat sesi tetap terbuka. Jika kamu membatalkan autentikasi ulang, Favorit Private terkunci dan menampilkan alasannya.
+- **Sampul kustom** — Permintaan sampul yang gagal bisa diulang saat kamu kembali. Pengeditan sampul kustom kini menggunakan salinan gambar terpisah.
+- **Jeda membaca** — Waktu saat Reader tidak aktif tidak lagi dihitung oleh pengatur waktu halaman. Reader melepaskan mesin pembaca teks yang gagal dimulai.
+- **Penyimpanan yang sementara tidak tersedia** — Jika penyimpanan sementara tidak tersedia, pemindaian ulang mempertahankan catatan unduhan dari lokasi itu.
+- **Dialog pilihan** — Pilihan metadata pelacak tetap terlihat bersama petunjuk untuk memilih kolom yang akan digunakan.
+- **Pencarian bab** — Mengatur ulang filter bab kini juga menghapus teks pencarian.
 
 </details>
