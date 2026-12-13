@@ -38,9 +38,9 @@ class AppUpdateActivity : BaseActivity<ActivityAppUpdateBinding>() {
 	override fun onCreate(savedInstanceState: Bundle?) {
 		super.onCreate(savedInstanceState)
 		setContentView(ActivityAppUpdateBinding.inflate(layoutInflater))
-		viewModel.nextVersion.observe(this, ::onNextVersionChanged)
+		combine(viewModel.nextVersion, viewModel.checkResult, ::Pair)
+			.observe(this, ::onNextVersionChanged)
 		viewBinding.buttonCancel.setOnClickListener { finishAfterTransition() }
-		viewBinding.buttonUpdate.setOnClickListener { doUpdate() }
 		combine(viewModel.isLoading, viewModel.downloadProgress, ::Pair)
 			.observe(this, ::onProgressChanged)
 		viewModel.onError.observeEvent(this, ::onError)
@@ -72,12 +72,24 @@ class AppUpdateActivity : BaseActivity<ActivityAppUpdateBinding>() {
 		return insets.consumeAllSystemBarsInsets()
 	}
 
-	private suspend fun onNextVersionChanged(version: AppVersion?) {
-		viewBinding.buttonUpdate.isEnabled = version != null && !viewModel.isLoading.value
+	private suspend fun onNextVersionChanged(value: Pair<AppVersion?, Result<Unit>?>) {
+		val (version, check) = value
+		val button = viewBinding.buttonUpdate
+		updateButtonEnabled()
 		if (version == null) {
-			viewBinding.textViewContent.setText(R.string.loading_)
+			viewBinding.textViewTitle.setText(R.string.check_for_updates)
+			viewBinding.textViewContent.text = when {
+				check == null -> getString(R.string.loading_)
+				check.isFailure -> check.exceptionOrNull()!!.getDisplayMessage(resources)
+				else -> getString(R.string.no_update_available)
+			}
+			button.setText(if (check?.isFailure == true) R.string.try_again else R.string.check_for_updates)
+			button.setOnClickListener { viewModel.checkForUpdate() }
 			return
 		}
+		viewBinding.textViewTitle.setText(R.string.app_update_available)
+		button.setText(R.string.update)
+		button.setOnClickListener { if (viewModel.nextVersion.value != null) doUpdate() }
 		// Launched straight from the home-screen prompt: start the same in-app download path.
 		if (intent?.getBooleanExtra(AppRouter.KEY_AUTO_DOWNLOAD, false) == true && !isAutoDownloadStarted) {
 			isAutoDownloadStarted = true
@@ -117,7 +129,12 @@ class AppUpdateActivity : BaseActivity<ActivityAppUpdateBinding>() {
 		if (downloadProgress >= 0f) {
 			indicator.setProgressCompat((indicator.max * downloadProgress).toInt(), true)
 		}
-		viewBinding.buttonUpdate.isEnabled = !isLoading && viewModel.nextVersion.value != null
+		updateButtonEnabled()
+	}
+
+	private fun updateButtonEnabled() {
+		viewBinding.buttonUpdate.isEnabled = !viewModel.isLoading.value &&
+			(viewModel.nextVersion.value != null || viewModel.checkResult.value != null)
 	}
 
 	private fun onError(e: Throwable) {
