@@ -30,15 +30,18 @@ object BackupUtils {
 	}
 
 	fun parseBackupDateTime(fileName: String): Date? = try {
-		val token = fileName.substringAfterLast('_').substringBefore('.')
-		dateTimeFormat.parse(token)
+		val token = fileName.substringAfterLast('_').removeSuffix(FILE_EXTENSION)
+		if (fileName.endsWith(FILE_EXTENSION) && token.matches(Regex("[0-9]{8}-[0-9]{4}"))) {
+			dateTimeFormat.apply { isLenient = false }.parse(token)
+		} else null
 	} catch (_: ParseException) {
 		null
 	}
 
+	internal fun filePrefix(context: Context) = context.getString(R.string.app_name).replace(' ', '_').lowercase(Locale.ROOT) + "_"
+
 	fun generateFileName(context: Context): String = buildString {
-		append(context.getString(R.string.app_name).replace(' ', '_').lowercase(Locale.ROOT))
-		append('_')
+		append(filePrefix(context))
 		append(dateTimeFormat.format(Date()))
 		append(FILE_EXTENSION)
 	}
