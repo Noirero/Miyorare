@@ -34,6 +34,11 @@
     <string name="restore_report_optional_decode_counts">Data opsional tidak dapat dibaca: preferensi aplikasi %1$d, preferensi sumber %2$d, repositori ekstensi %3$d</string>
     <string name="restore_report_nested_limit">Laporan ini tidak mencakup semua field bersarang yang tidak didukung.</string>
     <string name="restore_report_unsupported_sections">Bagian cadangan tidak dikenali: %1$d</string>
+    <string name="restore_stats_include_history">Tanpa Riwayat, hanya sesi untuk judul yang sudah ada di riwayat yang dapat dipulihkan. Sertakan riwayat baca jika tersedia dalam cadangan ini?</string>
+    <string name="restore_include_history">Sertakan Riwayat</string>
+    <string name="restore_selected_sections">Pakai pilihan saya</string>
+    <string name="restore_stats_without_history">Cadangan ini tidak memiliki bagian Riwayat. Hanya sesi untuk judul yang sudah ada di riwayat yang dapat dipulihkan.</string>
+    <string name="restore_report_skipped_sessions">Sesi baca yang dilewati karena riwayatnya tidak ada: %1$d</string>
     <string name="restore_report_partial_committed">Sebagian perubahan database telah disimpan sebelum proses berakhir.</string>
     <string name="restore_report_partial_possible">Sebagian data mungkin telah dipulihkan sebelum proses berakhir.</string>
 </resources>

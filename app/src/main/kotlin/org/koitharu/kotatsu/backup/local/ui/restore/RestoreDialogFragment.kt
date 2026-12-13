@@ -17,12 +17,17 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -34,6 +39,7 @@ import androidx.fragment.app.viewModels
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import dagger.hilt.android.AndroidEntryPoint
 import org.koitharu.kotatsu.R
+import org.koitharu.kotatsu.backup.local.domain.BackupSection
 import org.koitharu.kotatsu.core.nav.AppRouter
 import org.koitharu.kotatsu.core.ui.ComposeAlertDialogFragment
 import org.koitharu.kotatsu.core.ui.dialog.ExpressiveDialogCard
@@ -65,6 +71,9 @@ class RestoreDialogFragment : ComposeAlertDialogFragment() {
 	override fun Content() {
 		val isLoading by viewModel.isLoading.collectAsState()
 		val entries by viewModel.availableEntries.collectAsState()
+		val needsHistory = entries.any { it.section == BackupSection.STATS && it.isChecked } &&
+			entries.none { it.section == BackupSection.HISTORY && it.isChecked }
+		var confirmWithoutHistory by rememberSaveable { mutableStateOf(false) }
 		val backupDate by viewModel.backupDate.collectAsState()
 		val hasPrivateFavourites by viewModel.hasPrivateFavourites.collectAsState()
 		val restorePrivateFavourites by viewModel.restorePrivateFavourites.collectAsState()
@@ -118,17 +127,40 @@ class RestoreDialogFragment : ComposeAlertDialogFragment() {
 				primary = true,
 				enabled = !isLoading && (entries.any { it.isChecked } || restorePrivateFavourites),
 			) {
-				val ctx = context ?: return@ExpressivePillButton
-				val started = startRestoreService()
-				Toast.makeText(
-					ctx,
-					if (started) R.string.restoring_backup else R.string.error_occurred,
-					Toast.LENGTH_SHORT,
-				).show()
-				dismiss()
+				val selected = viewModel.getCheckedSections()
+				if (needsHistory) {
+					confirmWithoutHistory = true
+				} else {
+					startRestore(selected)
+				}
 			}
 			Spacer(Modifier.size(8.dp))
 			ExpressiveDialogTextButton(text = stringResource(android.R.string.cancel)) { dismiss() }
+		}
+		if (confirmWithoutHistory && needsHistory) {
+			val hasHistory = entries.any { it.section == BackupSection.HISTORY }
+			AlertDialog(
+				onDismissRequest = { confirmWithoutHistory = false },
+				title = { Text(stringResource(R.string.reading_stats)) },
+				text = {
+					Column {
+						Text(stringResource(if (hasHistory) R.string.restore_stats_include_history else R.string.restore_stats_without_history))
+						if (hasHistory) {
+							TextButton(onClick = { startRestore(viewModel.getCheckedSections() + BackupSection.HISTORY) }) {
+								Text(stringResource(R.string.restore_include_history))
+							}
+						}
+					}
+				},
+				dismissButton = {
+					TextButton(onClick = { confirmWithoutHistory = false }) { Text(stringResource(android.R.string.cancel)) }
+				},
+				confirmButton = {
+					TextButton(onClick = { startRestore(viewModel.getCheckedSections()) }) {
+						Text(stringResource(R.string.restore_selected_sections))
+					}
+				},
+			)
 		}
 	}
 
@@ -176,13 +208,13 @@ class RestoreDialogFragment : ComposeAlertDialogFragment() {
 		}
 	}
 
-	private fun startRestoreService(): Boolean {
-		return RestoreService.start(
-			context = context ?: return false,
-			uri = viewModel.uri ?: return false,
-			sections = viewModel.getCheckedSections(),
-			restorePrivateFavourites = viewModel.shouldRestorePrivateFavourites(),
-		)
+	private fun startRestore(selected: Set<BackupSection>) {
+		val ctx = context ?: return
+		val started = viewModel.uri?.let { uri ->
+			RestoreService.start(ctx, uri, selected, viewModel.shouldRestorePrivateFavourites())
+		} == true
+		Toast.makeText(ctx, if (started) R.string.restoring_backup else R.string.error_occurred, Toast.LENGTH_SHORT).show()
+		dismiss()
 	}
 
 	private fun onError(e: Throwable) {
