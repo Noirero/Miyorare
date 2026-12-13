@@ -1692,4 +1692,5 @@
     <string name="manga_details_style_sample_stats">32 chapters · 53 min</string>
     <string name="manga_details_style_sample_range">1–16 · 0/16 read</string>
     <string name="manga_details_style_sample_author">Mira Vale</string>
+    <string name="reader_empty_chapter">No pages were found in this chapter.</string>
 </resources>
