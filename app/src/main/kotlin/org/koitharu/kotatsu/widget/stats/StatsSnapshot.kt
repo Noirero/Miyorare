@@ -1,8 +1,9 @@
 package org.koitharu.kotatsu.widget.stats
 
+import androidx.room.withTransaction
 import org.koitharu.kotatsu.core.db.MangaDatabase
-import java.util.Calendar
-import java.util.concurrent.TimeUnit
+import java.time.Instant
+import java.time.ZoneId
 
 data class StatsSnapshot(
 	val todayMillis: Long,
@@ -11,98 +12,54 @@ data class StatsSnapshot(
 	val dailyMillis: LongArray,
 	val todayBucket: Int,
 ) {
-	val hasAny: Boolean get() = weekMillis > 0 || todayMillis > 0
+	val hasAny: Boolean get() = weekMillis > 0 || streakDays >= 2
 }
 
-suspend fun MangaDatabase.loadStatsSnapshot(): StatsSnapshot {
+suspend fun MangaDatabase.loadStatsSnapshot(): StatsSnapshot = withTransaction {
 	val dao = getStatsDao()
-	val now = System.currentTimeMillis()
-	val startOfToday = startOfDayMillis(now)
-	val startOfWeek = startOfWeekMillis(now)
-	val weekEntries = dao.getDurationEntriesIntersecting(startOfWeek)
-
-	// Layout: daily[0] = Monday … daily[6] = Sunday of the current ISO week.
-	val daily = LongArray(7)
-	for (entry in weekEntries) {
-		addEntryDurationByDay(daily, startOfWeek, entry.startedAt, entry.duration, now)
+	val week = ReadingWeek(System.currentTimeMillis(), ZoneId.systemDefault())
+	for (entry in dao.getDurationEntriesIntersecting(week.start)) {
+		week.add(entry.startedAt, entry.duration)
 	}
-	val weekMillis = daily.sum()
-	val todayBucket = ((startOfToday - startOfWeek) / TimeUnit.DAYS.toMillis(1))
-		.toInt().coerceIn(0, 6)
-	val todayMillis = daily[todayBucket]
-	val streak = computeStreak(daily, todayBucket)
-	return StatsSnapshot(
-		todayMillis = todayMillis,
-		weekMillis = weekMillis,
-		streakDays = streak,
-		dailyMillis = daily,
-		todayBucket = todayBucket,
-	)
+	week.snapshot(dao::getSessionStarts)
 }
 
-private fun addEntryDurationByDay(
-	daily: LongArray,
-	startOfWeek: Long,
-	startedAt: Long,
-	duration: Long,
-	now: Long,
-) {
-	val dayMs = TimeUnit.DAYS.toMillis(1)
-	val entryEnd = (startedAt + duration).coerceAtMost(now)
-	var cursor = startedAt.coerceAtLeast(startOfWeek)
-	while (cursor < entryEnd) {
-		val bucket = ((cursor - startOfWeek) / dayMs).toInt()
-		if (bucket !in daily.indices) {
-			break
+internal class ReadingWeek(private val now: Long, private val zone: ZoneId) {
+	private val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+	private val todayBucket = today.dayOfWeek.value - 1
+	private val daily = LongArray(7)
+	private val boundaries = LongArray(8) {
+		today.plusDays((it - todayBucket).toLong()).atStartOfDay(zone).toInstant().toEpochMilli()
+	}
+	val start: Long get() = boundaries.first()
+
+	fun add(startedAt: Long, duration: Long) {
+		if (duration <= 0 || startedAt >= now) return
+		val end = minOf(startedAt, Long.MAX_VALUE - duration) + duration
+		for (day in 0..todayBucket) {
+			val from = maxOf(startedAt, boundaries[day])
+			val until = minOf(end, now, boundaries[day + 1])
+			if (until > from) daily[day] += until - from
 		}
-		val nextDay = startOfWeek + (bucket + 1) * dayMs
-		val partEnd = entryEnd.coerceAtMost(nextDay)
-		daily[bucket] += partEnd - cursor
-		cursor = partEnd
 	}
-}
 
-/**
- * Counts consecutive days with reading, ending at [todayBucket]. If today hasn't started
- * yet, we step back to yesterday so a streak isn't broken just because the user hasn't
- * read this morning.
- */
-private fun computeStreak(daily: LongArray, todayBucket: Int): Int {
-	if (daily.isEmpty()) return 0
-	var start = todayBucket.coerceIn(0, daily.size - 1)
-	if (daily[start] == 0L && start > 0) {
-		start--
+	// Streaks use session start dates, not the days a long session overlaps.
+	suspend fun snapshot(starts: suspend (Long, Long) -> List<Long>): StatsSnapshot {
+		var day = today
+		var until = now + 1
+		var streak = 0
+		while (true) {
+			val first = day.minusDays(27)
+			val from = first.atStartOfDay(zone).toInstant().toEpochMilli()
+			val dates = starts(from, until).mapTo(HashSet()) { Instant.ofEpochMilli(it).atZone(zone).toLocalDate() }
+			if (day == today && day !in dates) day = day.minusDays(1)
+			while (day in dates) {
+				streak++
+				day = day.minusDays(1)
+			}
+			if (day >= first) break
+			until = from
+		}
+		return StatsSnapshot(daily[todayBucket], daily.sum(), streak, daily, todayBucket)
 	}
-	var streak = 0
-	for (i in start downTo 0) {
-		if (daily[i] > 0) streak++ else break
-	}
-	return streak
-}
-
-private fun startOfDayMillis(now: Long): Long {
-	val cal = Calendar.getInstance()
-	cal.timeInMillis = now
-	cal.set(Calendar.HOUR_OF_DAY, 0)
-	cal.set(Calendar.MINUTE, 0)
-	cal.set(Calendar.SECOND, 0)
-	cal.set(Calendar.MILLISECOND, 0)
-	return cal.timeInMillis
-}
-
-/**
- * Returns the millis at the start of Monday for the week containing [now]. We force
- * Monday regardless of locale so the chart layout is consistent.
- */
-private fun startOfWeekMillis(now: Long): Long {
-	val cal = Calendar.getInstance()
-	cal.timeInMillis = now
-	cal.set(Calendar.HOUR_OF_DAY, 0)
-	cal.set(Calendar.MINUTE, 0)
-	cal.set(Calendar.SECOND, 0)
-	cal.set(Calendar.MILLISECOND, 0)
-	// Calendar weekdays: SUN=1, MON=2 … SAT=7. We want SUN→6, MON→0, TUE→1, …, SAT→5.
-	val daysFromMonday = (cal.get(Calendar.DAY_OF_WEEK) + 5) % 7
-	cal.add(Calendar.DAY_OF_YEAR, -daysFromMonday)
-	return cal.timeInMillis
 }

@@ -80,6 +80,16 @@ abstract class StatsDao {
 	@RawQuery
 	protected abstract suspend fun getSessionsImpl(query: SupportSQLiteQuery): List<StatsEntity>
 
+	suspend fun getSessionStarts(fromDate: Long, untilDate: Long): List<Long> {
+		val where = whereClause(fromDate, emptySet())
+		return getSessionStartsImpl(
+			SimpleSQLiteQuery("SELECT stats.started_at FROM stats WHERE $where AND stats.started_at < ?", arrayOf(untilDate)),
+		)
+	}
+
+	@RawQuery
+	protected abstract suspend fun getSessionStartsImpl(query: SupportSQLiteQuery): List<Long>
+
 	/** Shared by all statistics screens; Private joins them only in the explicit unisolated mode. */
 	private fun whereClause(fromDate: Long, favouriteCategories: Set<Long>): String {
 		val conditions = ArrayList<String>(4)
