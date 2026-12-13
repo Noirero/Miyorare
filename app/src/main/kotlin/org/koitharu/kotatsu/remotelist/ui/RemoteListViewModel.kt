@@ -212,7 +212,7 @@ open class RemoteListViewModel @Inject constructor(
 			}
 			onBuildList(this)
 		}
-		val snapshot = DiscoveryVisibilityList(membership.revision, items) {
+		val snapshot = DiscoveryVisibilityList(membership.revision, items, listingGeneration = current.listingGeneration) {
 			current.filter == filterCoordinator.snapshot() &&
 				current.listingGeneration == page.value.listingGeneration &&
 				visibility.value == filter && libraryMembership.value == membership &&
