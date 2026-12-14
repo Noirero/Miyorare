@@ -12,6 +12,10 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.koitharu.kotatsu.SampleData
+import org.koitharu.kotatsu.core.model.isNovelSource
+import org.koitharu.kotatsu.lnreader.model.LnMangaSource
+import org.koitharu.kotatsu.lnreader.model.LnPlugin
+import org.koitharu.kotatsu.parsers.model.MangaSource
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
 import org.koitharu.kotatsu.list.ui.model.DiscoveryVisibilityList
 import org.koitharu.kotatsu.list.ui.model.ListHeader
@@ -35,6 +39,31 @@ class CatalogViewportTest {
             fixture.viewport.capture(current)
             fixture.show(0)
             fixture.restore(rows(hidden = setOf(2L, 3L, 61L)), 62L)
+            fixture.viewport.detach()
+        }
+    }
+
+    @Test
+    fun novelCatalogRestoresTheTitleAndFallsBackWhenHidden() = onMain {
+        val novel = LnMangaSource(
+            LnPlugin(
+                id = "viewport", name = "Novel", site = "https://example.invalid", lang = "en",
+                version = "1", iconUrl = "", imageRequestInit = null, filters = "{}",
+                pluginSettings = null, hasParsePage = true, hasResolveUrl = false,
+            ),
+        )
+        assertTrue(novel.isNovelSource)
+        for (columns in listOf(1, 3)) {
+            val fixture = Fixture(columns)
+            val original = rows(source = novel)
+            fixture.open(original)
+            fixture.viewport.capture(original)
+            fixture.show(0)
+            val refreshed = rows(hidden = setOf(1L, 2L), source = novel)
+            fixture.restore(refreshed, 61L)
+            fixture.viewport.capture(refreshed)
+            fixture.show(0)
+            fixture.restore(rows(hidden = setOf(1L, 2L, 61L), source = novel), 62L)
             fixture.viewport.detach()
         }
     }
@@ -74,10 +103,14 @@ class CatalogViewportTest {
         task.get()
     }
 
-    private fun rows(hidden: Set<Long> = emptySet(), generation: Long = 1L) = DiscoveryVisibilityList(
+    private fun rows(
+        hidden: Set<Long> = emptySet(),
+        generation: Long = 1L,
+        source: MangaSource = SampleData.manga.source,
+    ) = DiscoveryVisibilityList(
         PrivateFavouritesIsolation.searchRevision.value,
         listOf(ListHeader("Catalog")) + (1L..120L).filterNot { it in hidden }.map {
-            MangaCompactListModel(SampleData.manga.copy(id = it), null, "", 0)
+            MangaCompactListModel(SampleData.manga.copy(id = it, source = source), null, "", 0)
         },
         generation,
     )
