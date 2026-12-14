@@ -178,11 +178,8 @@ class WebtoonReaderFragment : BaseReaderFragment<FragmentReaderWebtoonBinding>()
 		val currentItem = recyclerView.findCurrentPagePosition()
 		val adapter = recyclerView.adapter as? BaseReaderAdapter<*>
 		val page = adapter?.getItemOrNull(currentItem) ?: return@run null
-		ReaderState(
-			chapterId = page.chapterId,
-			page = page.index,
-			scroll = (recyclerView.findViewHolderForAdapterPosition(currentItem) as? WebtoonHolder)?.getScrollY() ?: 0,
-		)
+		val holder = recyclerView.findViewHolderForAdapterPosition(currentItem) as? WebtoonHolder
+		holder?.stateForSave(page)
 	}
 
 	override fun onZoomIn() {

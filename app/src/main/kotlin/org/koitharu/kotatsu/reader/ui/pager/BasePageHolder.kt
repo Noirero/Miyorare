@@ -71,6 +71,10 @@ abstract class BasePageHolder<B : ViewBinding>(
 	val context: Context
 		get() = itemView.context
 
+	// Track what is attached to SSIV, even when a newer load state is waiting for the UI thread.
+	protected var imagePage: ReaderPage? = null
+		private set
+
 	var boundData: ReaderPage? = null
 		private set
 
@@ -150,6 +154,7 @@ abstract class BasePageHolder<B : ViewBinding>(
 			return
 		}
 		settings.applyBitmapConfig(ssiv)
+		imagePage = boundData
 		ssiv.setImage(state.source)
 	}
 
@@ -207,6 +212,7 @@ abstract class BasePageHolder<B : ViewBinding>(
 		afterCrop = null
 		viewModel.onRecycle()
 		clearAnimation()
+		imagePage = null
 		ssiv.recycle()
 	}
 
@@ -297,6 +303,7 @@ abstract class BasePageHolder<B : ViewBinding>(
 					clearAnimation()
 					settings.applyBitmapConfig(ssiv)
 					afterCrop = state.previousCrop?.takeIf { ssiv.isReady }?.let { captureCropPosition(it, state.crop) }
+					imagePage = boundData
 					ssiv.setImage(state.source)
 				}
 			}
@@ -306,6 +313,7 @@ abstract class BasePageHolder<B : ViewBinding>(
 				showProgress(state.progress)
 				if (state.preview != null && ssiv.getState() == null) {
 					settings.applyBitmapConfig(ssiv)
+					imagePage = null
 					ssiv.setImage(state.preview)
 				}
 			}
@@ -329,6 +337,7 @@ abstract class BasePageHolder<B : ViewBinding>(
 	private fun showAnimatedImage(state: PageState.Loaded) {
 		val uri = (state.source as? ImageSource.Uri)?.uri ?: return
 		clearAnimation()
+		imagePage = null
 		ssiv.recycle()
 		ssiv.isGone = true
 		animatedImageView.isVisible = true

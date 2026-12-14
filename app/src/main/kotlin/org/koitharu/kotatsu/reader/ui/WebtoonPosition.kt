@@ -16,6 +16,12 @@ internal class PendingWebtoonScroll {
 		target = state
 	}
 
+	// Lifecycle snapshots can repeat before the image becomes ready. Only rendering consumes the request.
+	fun snapshot(id: Long, chapter: Long, index: Int, measured: Int?): ReaderState? {
+		if (measured != null) return ReaderState(chapter, index, measured)
+		return target?.takeIf { imageId == id && it.chapterId == chapter && it.page == index }
+	}
+
 	fun clear() {
 		imageId = null
 		target = null
