@@ -125,8 +125,13 @@ abstract class MangaListFragment :
 		}?.toMangaWithOverride()
 	}
 
+	internal open fun beforeDiscoveryClear(rows: DiscoveryVisibilityList) = Unit
+
+	internal open fun beforeDiscoveryDraw(rows: DiscoveryVisibilityList): Boolean = true
+
 	private fun clearStaleDiscoverySnapshot(): Boolean {
 		if (submittedDiscoverySnapshot?.isCurrent != false && displayedDiscoverySnapshot?.isCurrent != false) return false
+		displayedDiscoverySnapshot?.let(::beforeDiscoveryClear)
 		submittedDiscoverySnapshot = null
 		displayedDiscoverySnapshot = null
 		selectionController?.clear()
@@ -190,9 +195,12 @@ abstract class MangaListFragment :
 				if (clearStaleDiscoverySnapshot()) submitDiscoveryContent(viewModel.content.value)
 			}
 			discoveryPreDrawListener = ViewTreeObserver.OnPreDrawListener {
-				if (!clearStaleDiscoverySnapshot()) true else {
+				if (clearStaleDiscoverySnapshot()) {
 					submitDiscoveryContent(viewModel.content.value)
 					false
+				} else {
+					val rows = displayedDiscoverySnapshot
+					rows == null || rows !== viewModel.content.value || beforeDiscoveryDraw(rows)
 				}
 			}.also(binding.recyclerView.viewTreeObserver::addOnPreDrawListener)
 		}
@@ -276,6 +284,7 @@ abstract class MangaListFragment :
 		val snapshot = list as? DiscoveryVisibilityList
 		if (snapshot?.isCurrent == false || viewModel.content.value !== list) return
 		if (snapshot == null) {
+			displayedDiscoverySnapshot?.let(::beforeDiscoveryClear)
 			displayedDiscoverySnapshot = null
 			selectionController?.clear()
 			adapter.clearForDiscoveryRevision()
