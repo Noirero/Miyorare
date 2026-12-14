@@ -58,6 +58,7 @@ import org.koitharu.kotatsu.parsers.model.MangaTag
 import org.koitharu.kotatsu.search.domain.SearchKind
 import org.koitharu.kotatsu.search.domain.SearchSourceMode
 import org.koitharu.kotatsu.search.ui.multi.adapter.SearchAdapter
+import org.koitharu.kotatsu.remotelist.ui.CatalogViewport
 import javax.inject.Inject
 import kotlin.math.roundToInt
 import androidx.appcompat.R as appcompatR
@@ -76,6 +77,8 @@ class SearchActivity :
 	private lateinit var selectionController: ListSelectionController
 	private var filterBadge: BadgeDrawable? = null
 	private var actionJob: Job? = null
+	private var viewport: CatalogViewport? = null
+	private var committed: SearchViewModel.RenderSnapshot? = null
 	private var submittedRenderEpoch: Long? = null
 	private var submittedSnapshot: SearchViewModel.RenderSnapshot? = null
 	private var visibilityPreDraw: ViewTreeObserver.OnPreDrawListener? = null
@@ -135,6 +138,11 @@ class SearchActivity :
 			addItemDecoration(selectionDecoration)
 		}
 
+		if (!viewModel.isLocalMore) {
+			viewport = CatalogViewport(viewBinding.recyclerView) { row ->
+				(row as? SearchResultsListModel)?.let { CatalogViewport.Group(it.source.name to it.titleResId, it.list) }
+			}
+		}
 		setDisplayHomeAsUp(isEnabled = true, showUpAsClose = false)
 		supportActionBar?.setSubtitle(if (viewModel.isLocalMore) R.string.local_files else R.string.search_results)
 		if (viewModel.isLocalMore) {
@@ -160,7 +168,13 @@ class SearchActivity :
 		viewModel.hasActiveFilters.observe(this, ::onActiveFiltersChanged)
 		visibilityPreDraw = ViewTreeObserver.OnPreDrawListener {
 			val old = submittedSnapshot
-			if (old == null || viewModel.isVisibilitySnapshotCurrent(old)) true else {
+			if (old == null) true else if (viewModel.isVisibilitySnapshotCurrent(old)) {
+				if (committed?.items !== old.items || old.isolation.mutations != 0 ||
+					!viewModel.isRenderEpochCurrent(old.epoch)) true
+				else viewport?.beforeDraw(old.items, old.epoch, old.loading) {
+					viewModel.isVisibilitySnapshotCurrent(old)
+				} ?: true
+			} else {
 				val now = viewModel.currentRenderSnapshot()
 				if (!viewModel.isRenderEpochCurrent(now.epoch)) true else {
 					render(now)
@@ -177,18 +191,28 @@ class SearchActivity :
 		if (!viewModel.isRenderEpochCurrent(snapshot.epoch)) return
 		val adapter = viewBinding.recyclerView.adapter as SearchAdapter
 		val previous = submittedSnapshot
-		if (submittedRenderEpoch != snapshot.epoch ||
+		val sameListing = previous != null && previous.epoch == snapshot.epoch &&
+			previous.flat == snapshot.flat && previous.hasResultsOnly == snapshot.hasResultsOnly
+		if (!sameListing) viewport?.cancel()
+		val clearing = submittedRenderEpoch != snapshot.epoch ||
 			(previous != null && (!viewModel.isVisibilitySnapshotCurrent(previous) ||
 				previous.hideLibrary != snapshot.hideLibrary ||
 				(previous.hideLibrary && previous.membership != snapshot.membership)) &&
-				(previous.items != snapshot.items || adapter.items != snapshot.items))) {
+				(previous.items != snapshot.items || adapter.items != snapshot.items))
+		if (clearing) {
+			if (sameListing) committed?.let { viewport?.capture(it.items, it.epoch) }
+			committed = null
 			// Replace invalidated rows in the same main-thread update; never hide the screen.
 			selectionController.clear()
 			adapter.clearForRenderEpoch()
 		}
 		submittedRenderEpoch = snapshot.epoch
 		submittedSnapshot = snapshot
-		if (previous?.items !== snapshot.items) adapter.setItems(snapshot.items)
+		if (clearing || previous?.items !== snapshot.items) {
+			adapter.setItems(snapshot.items) {
+				if (submittedSnapshot?.items === snapshot.items) committed = snapshot
+			}
+		}
 		updateSearchSummary(snapshot.items)
 		updateProgress(snapshot)
 	}
@@ -202,6 +226,8 @@ class SearchActivity :
 				val novel = checkedId == R.id.button_search_novel
 				if (novel == viewModel.isNovelScope) return@addOnButtonCheckedListener
 				selectionController.clear()
+				viewport?.cancel()
+				committed = null
 				(viewBinding.recyclerView.adapter as SearchAdapter).clearForRenderEpoch()
 				viewModel.setNovelScope(novel)
 			}
@@ -407,7 +433,12 @@ class SearchActivity :
 
 	override fun onItemClick(item: MangaListModel, view: View) {
 		withAuthorizedItem(item, view) { current ->
-			selectOrDispatch(current) { router.openDetails(current.toMangaWithOverride()) }
+			selectOrDispatch(current) {
+				val group = committed?.items?.filterIsInstance<SearchResultsListModel>()
+					?.firstOrNull { result -> result.list.any { it === item } }
+				viewport?.opening(current.id, group?.let { it.source.name to it.titleResId })
+				router.openDetails(current.toMangaWithOverride())
+			}
 		}
 	}
 
@@ -458,6 +489,9 @@ class SearchActivity :
 		visibilityPreDraw?.let { listener ->
 			viewBinding.recyclerView.viewTreeObserver.takeIf { it.isAlive }?.removeOnPreDrawListener(listener)
 		}
+		viewport?.detach()
+		viewport = null
+		committed = null
 		visibilityPreDraw = null
 		super.onDestroy()
 	}

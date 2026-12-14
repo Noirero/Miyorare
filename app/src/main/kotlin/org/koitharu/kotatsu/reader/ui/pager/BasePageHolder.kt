@@ -24,6 +24,7 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.koitharu.kotatsu.BuildConfig
 import org.koitharu.kotatsu.R
@@ -73,6 +74,7 @@ abstract class BasePageHolder<B : ViewBinding>(
 		private set
 
 	private var isProgressPending = false
+	private val animation = PageAnimation()
 	private var animatedLoadJob: Job? = null
 
 	init {
@@ -119,7 +121,6 @@ abstract class BasePageHolder<B : ViewBinding>(
 	fun reloadImage() {
 		val state = viewModel.state.value as? PageState.Shown ?: return
 		if (state.isAnimatedImage) {
-			showAnimatedImage(state.source)
 			return
 		}
 		settings.applyBitmapConfig(ssiv)
@@ -128,6 +129,7 @@ abstract class BasePageHolder<B : ViewBinding>(
 
 	fun bind(data: ReaderPage) {
 		if (boundData?.id != data.id) {
+			clearAnimation()
 			clearUpscale()
 		}
 		boundData = data
@@ -147,6 +149,7 @@ abstract class BasePageHolder<B : ViewBinding>(
 
 	override fun onResume() {
 		super.onResume()
+		animation.resume(animatedImageView.drawable as? Animatable)
 		ssiv.applyDownSampling(isForeground = true)
 		if (viewModel.state.value is PageState.Error && !viewModel.isLoading()) {
 			boundData?.let { viewModel.retry(it.toMangaPage(), isFromUser = false) }
@@ -154,7 +157,7 @@ abstract class BasePageHolder<B : ViewBinding>(
 	}
 
 	override fun onPause() {
-		(animatedImageView.drawable as? Animatable)?.stop()
+		animation.pause(animatedImageView.drawable as? Animatable)
 		super.onPause()
 		ssiv.applyDownSampling(isForeground = false)
 	}
@@ -175,12 +178,7 @@ abstract class BasePageHolder<B : ViewBinding>(
 		hideProgress()
 		clearUpscale()
 		viewModel.onRecycle()
-		animatedLoadJob?.cancel()
-		animatedLoadJob = null
-		(animatedImageView.drawable as? Animatable)?.stop()
-		animatedImageView.setImageDrawable(null)
-		animatedImageView.isGone = true
-		ssiv.isVisible = true
+		clearAnimation()
 		ssiv.recycle()
 	}
 
@@ -266,13 +264,9 @@ abstract class BasePageHolder<B : ViewBinding>(
 				bindingInfo.textViewStatus.setText(R.string.preparing_)
 				bindingInfo.textViewStatus.isVisible = true
 				if (state.isAnimatedImage) {
-					showAnimatedImage(state.source)
+					showAnimatedImage(state)
 				} else {
-					animatedLoadJob?.cancel()
-					(animatedImageView.drawable as? Animatable)?.stop()
-					animatedImageView.setImageDrawable(null)
-					animatedImageView.isGone = true
-					ssiv.isVisible = true
+					clearAnimation()
 					settings.applyBitmapConfig(ssiv)
 					ssiv.setImage(state.source)
 				}
@@ -291,30 +285,39 @@ abstract class BasePageHolder<B : ViewBinding>(
 		}
 	}
 
-	private fun showAnimatedImage(source: ImageSource) {
-		val uri = (source as? ImageSource.Uri)?.uri ?: return
+	private fun clearAnimation() {
 		animatedLoadJob?.cancel()
+		animatedLoadJob = null
+		animation.clear(animatedImageView.drawable as? Animatable)
+		animatedImageView.setImageDrawable(null)
+		animatedImageView.isGone = true
+		ssiv.isVisible = true
+	}
+
+	private fun showAnimatedImage(state: PageState.Loaded) {
+		val uri = (state.source as? ImageSource.Uri)?.uri ?: return
+		clearAnimation()
 		ssiv.recycle()
 		ssiv.isGone = true
 		animatedImageView.isVisible = true
 		animatedLoadJob = lifecycleScope.launch(Dispatchers.Main) {
-			try {
-				val drawable = loader.loadAnimatedDrawable(uri) ?: error("Cannot decode animated image")
-				animatedImageView.setImageDrawable(drawable)
-				(drawable as? Animatable)?.start()
-				bindingInfo.textViewStatus.isVisible = false
-				viewModel.onImageLoaded()
+			val drawable = try {
+				loader.loadAnimatedDrawable(uri)
 			} catch (e: CancellationException) {
 				throw e
-			} catch (e: Throwable) {
-				animatedImageView.setImageDrawable(null)
-				animatedImageView.isGone = true
-				ssiv.isVisible = true
-				settings.applyBitmapConfig(ssiv)
-				ssiv.setImage(source)
-				bindingInfo.textViewStatus.isVisible = false
-				viewModel.onImageLoaded()
+			} catch (_: Exception) {
+				null
 			}
+			if (!isActive || viewModel.state.value !== state) return@launch
+			if (drawable !is Animatable) {
+				// Let the static Loaded branch install the source. Only SSIV can confirm success.
+				viewModel.state.compareAndSet(state, state.copy(isAnimatedImage = false))
+				return@launch
+			}
+			animatedImageView.setImageDrawable(drawable)
+			animation.attach(drawable, isResumed())
+			bindingInfo.textViewStatus.isVisible = false
+			viewModel.onImageLoaded()
 		}
 	}
 

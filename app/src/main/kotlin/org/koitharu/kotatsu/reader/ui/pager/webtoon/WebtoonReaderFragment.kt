@@ -8,6 +8,7 @@ import android.view.ViewGroup.MarginLayoutParams
 import android.view.animation.DecelerateInterpolator
 import android.widget.TextView
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.doOnPreDraw
 import androidx.core.view.updateLayoutParams
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.snackbar.Snackbar
@@ -47,6 +48,8 @@ class WebtoonReaderFragment : BaseReaderFragment<FragmentReaderWebtoonBinding>()
 	private val libraryGroupNavigationController by lazy(LazyThreadSafetyMode.NONE) {
 		(activity as? ReaderActivity)?.let { LibraryGroupReaderNavigationController.from(it) }
 	}
+	private var jumpGeneration = 0L
+	private var selectedPage: ReaderPage? = null
 	private val pageScrollListener = object : WebtoonRecyclerView.OnWebtoonScrollListener {
 		override fun onScrollChanged(
 			recyclerView: WebtoonRecyclerView,
@@ -54,7 +57,8 @@ class WebtoonReaderFragment : BaseReaderFragment<FragmentReaderWebtoonBinding>()
 			firstVisiblePosition: Int,
 			lastVisiblePosition: Int,
 		) {
-			viewModel.onCurrentPageChanged(firstVisiblePosition, lastVisiblePosition)
+			val position = (firstVisiblePosition + lastVisiblePosition) / 2
+			updatePosition(recyclerView, position, firstVisiblePosition, lastVisiblePosition)
 		}
 	}
 	private val pullGestureListener = object : WebtoonRecyclerView.OnPullGestureListener {
@@ -160,14 +164,7 @@ class WebtoonReaderFragment : BaseReaderFragment<FragmentReaderWebtoonBinding>()
 			}
 			setItems.join()
 			if (position != -1) {
-				with(requireViewBinding().recyclerView) {
-					firstVisibleItemPosition = position
-					post {
-						(findViewHolderForAdapterPosition(position) as? WebtoonHolder)
-							?.restoreScroll(pendingState.scroll)
-					}
-				}
-				viewModel.onCurrentPageChanged(position, position)
+				moveTo(position, pages[position], pendingState)
 			} else {
 				Snackbar.make(requireView(), R.string.not_found_404, Snackbar.LENGTH_SHORT)
 					.show()
@@ -226,7 +223,44 @@ class WebtoonReaderFragment : BaseReaderFragment<FragmentReaderWebtoonBinding>()
 	}
 
 	override fun switchPageTo(position: Int, smooth: Boolean) {
-		requireViewBinding().recyclerView.firstVisibleItemPosition = position
+		val page = readerAdapter?.getItemOrNull(position) ?: return
+		moveTo(position, page, null)
+	}
+
+	private fun moveTo(position: Int, page: ReaderPage, restore: ReaderState?) {
+		val rv = requireViewBinding().recyclerView
+		val generation = ++jumpGeneration
+		rv.stopScroll()
+		rv.firstVisibleItemPosition = position
+		rv.doOnPreDraw {
+			if (generation != jumpGeneration || viewBinding?.recyclerView !== rv) return@doOnPreDraw
+			if (readerAdapter?.getItemOrNull(position) != page) return@doOnPreDraw
+			val holder = rv.findViewHolderForAdapterPosition(position) as? WebtoonHolder ?: return@doOnPreDraw
+			if (holder.boundData != page) return@doOnPreDraw
+			if (restore != null) holder.restoreScroll(page, restore)
+			rv.resetPageRange()
+			updatePosition(rv, position, position, position, restore?.scroll)
+		}
+	}
+
+	private fun updatePosition(rv: RecyclerView, position: Int, first: Int, last: Int, restored: Int? = null) {
+		val page = readerAdapter?.getItemOrNull(position) ?: return
+		selectedPage = page
+		val holder = rv.findViewHolderForAdapterPosition(position) as? WebtoonHolder
+		val offset = restored ?: holder?.takeIf { it.boundData == page }?.readyScroll()
+		viewModel.onCurrentPageChanged(first, last, page, offset)
+	}
+
+	internal fun bookmarkState(): ReaderState? {
+		val rv = viewBinding?.recyclerView ?: return null
+		val target = selectedPage ?: return getCurrentState()
+		for (i in 0 until rv.childCount) {
+			val holder = rv.getChildViewHolder(rv.getChildAt(i)) as? WebtoonHolder ?: continue
+			if (holder.boundData == target && holder.bindingAdapterPosition != RecyclerView.NO_POSITION) {
+				return ReaderState(target.chapterId, target.index, holder.getScrollY())
+			}
+		}
+		return getCurrentState()
 	}
 
 	override fun scrollBy(delta: Int, smooth: Boolean): Boolean {
