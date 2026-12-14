@@ -15,6 +15,8 @@ sealed class PageState {
 		val source: ImageSource,
 		val isConverted: Boolean,
 		val isAnimatedImage: Boolean = false,
+		val crop: PageCrop = PageCrop(false),
+		val previousCrop: PageCrop? = null,
 	) : PageState()
 
 	class Converting() : PageState()
@@ -23,6 +25,7 @@ sealed class PageState {
 		val source: ImageSource,
 		val isConverted: Boolean,
 		val isAnimatedImage: Boolean = false,
+		val crop: PageCrop = PageCrop(false),
 	) : PageState()
 
 	data class Error(

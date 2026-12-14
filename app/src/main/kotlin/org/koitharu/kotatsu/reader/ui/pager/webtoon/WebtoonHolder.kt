@@ -1,6 +1,7 @@
 package org.koitharu.kotatsu.reader.ui.pager.webtoon
 
 import android.view.View
+import org.koitharu.kotatsu.reader.ui.pager.vm.PageCrop
 import org.koitharu.kotatsu.reader.ui.PendingWebtoonScroll
 import org.koitharu.kotatsu.reader.ui.ReaderState
 import org.koitharu.kotatsu.reader.ui.pager.ReaderPage
@@ -47,10 +48,20 @@ class WebtoonHolder(
 		bindingInfo.progressBar.setVisibilityAfterHide(View.GONE)
 	}
 
-	override fun onReady() {
+	override fun captureCropPosition(old: PageCrop, next: PageCrop): () -> Unit {
+		val scroll = getScrollY()
+		val scale = ssiv.scale
+		return { ssiv.scrollTo(old.scrollAfterCrop(scroll, scale, ssiv.minScale, next)) }
+	}
+
+	override fun applyShownSettings() {
 		org.koitharu.kotatsu.reader.domain.ReaderCustomTint.applyToImage(binding.ssiv, settings.colorFilter) {
 			binding.ssiv.colorFilter = it
 		}
+	}
+
+	override fun onPageReady() {
+		applyShownSettings()
 		with(binding.ssiv) {
 			scrollTo(pending.take() ?: if (itemView.top < 0) getScrollRange() else 0)
 		}
