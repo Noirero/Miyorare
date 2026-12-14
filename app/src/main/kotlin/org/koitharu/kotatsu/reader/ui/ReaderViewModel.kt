@@ -725,7 +725,12 @@ class ReaderViewModel @Inject constructor(
     }
 
     @MainThread
-    fun onCurrentPageChanged(lowerPos: Int, upperPos: Int) {
+    fun onCurrentPageChanged(
+        lowerPos: Int,
+        upperPos: Int,
+        webtoonPage: ReaderPage? = null,
+        offset: Int? = null,
+    ) {
         if (mutableExhentaiFileChange.value != null) return
         val prevJob = stateChangeJob
         val pages = content.value.pages // capture immediately
@@ -737,8 +742,10 @@ class ReaderViewModel @Inject constructor(
             }
             val centerPos = (lowerPos + upperPos) / 2
             pages.getOrNull(centerPos)?.let { page ->
+                if (webtoonPage != null && webtoonPage != page) return@launchJob
                 readingState.update { cs ->
-                    cs?.copy(chapterId = page.chapterId, page = page.index)
+                    if (webtoonPage != null) cs?.atWebtoonPage(page.chapterId, page.index, offset)
+                    else cs?.copy(chapterId = page.chapterId, page = page.index)
                 }
             }
             notifyStateChanged()
@@ -762,7 +769,7 @@ class ReaderViewModel @Inject constructor(
         }
     }
 
-    fun toggleBookmark() {
+    fun toggleBookmark(visible: ReaderState? = null) {
         if (mutableExhentaiFileChange.value != null) return
         if (bookmarkJob?.isActive == true) {
             return
@@ -770,7 +777,9 @@ class ReaderViewModel @Inject constructor(
         bookmarkJob = launchJob(Dispatchers.Default) {
             loadingJob?.join()
             if (mutableExhentaiFileChange.value != null) return@launchJob
-            val state = checkNotNull(getCurrentState())
+            val state = visible ?: checkNotNull(getCurrentState())
+            val snapshot = content.value.pages.find { it.chapterId == state.chapterId && it.index == state.page }
+            if (visible != null && snapshot == null) return@launchJob
             val manga = requireManga()
             val existingBookmark = currentBookmark(manga, state, readerBookmarks.value)
             if (existingBookmark != null) {
@@ -783,7 +792,7 @@ class ReaderViewModel @Inject constructor(
                 onShowToast.call(R.string.bookmark_removed)
             } else {
                 val isEpub = manga.isEpub
-                val page = getCurrentPage()
+                val page = snapshot?.toMangaPage()
                 val bookmark = Bookmark(
                     manga = manga,
                     pageId = if (isEpub) {

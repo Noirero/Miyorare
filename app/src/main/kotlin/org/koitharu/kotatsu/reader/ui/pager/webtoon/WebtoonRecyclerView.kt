@@ -146,6 +146,10 @@ class WebtoonRecyclerView @JvmOverloads constructor(
 		onPageScrollListeners.add(listener)
 	}
 
+	internal fun resetPageRange() {
+		scrollDispatcher.reset()
+	}
+
 	private fun notifyScrollChanged(dy: Int) {
 		val listeners = onPageScrollListeners
 		if (listeners.isEmpty()) {
@@ -197,6 +201,11 @@ class WebtoonRecyclerView @JvmOverloads constructor(
 
 		private var firstPos = NO_POSITION
 		private var lastPos = NO_POSITION
+
+		fun reset() {
+			firstPos = NO_POSITION
+			lastPos = NO_POSITION
+		}
 
 		fun dispatchScroll(rv: WebtoonRecyclerView, dy: Int) {
 			val lm = rv.layoutManager as? LinearLayoutManager
