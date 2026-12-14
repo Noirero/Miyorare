@@ -48,4 +48,26 @@ class WebtoonPositionTest {
 		pending.clear()
 		assertNull(pending.take())
 	}
+
+	@Test
+	fun leavingBeforeDecodeKeepsTheRestoreForPauseDestroyAndRendering() {
+		pending.request(5L, original)
+		repeat(2) {
+			assertEquals(original, pending.snapshot(5L, 10L, 7, null))
+		}
+		assertEquals(1200, pending.take())
+		assertEquals(original.copy(scroll = 450), pending.snapshot(5L, 10L, 7, 450))
+		assertEquals(original.copy(scroll = 0), pending.snapshot(5L, 10L, 7, 0))
+	}
+
+	@Test
+	fun snapshotRejectsOtherImagesChaptersAndPagesAndPrefersMeasuredZero() {
+		pending.request(5L, original)
+		assertNull(pending.snapshot(6L, 10L, 7, null))
+		assertNull(pending.snapshot(5L, 11L, 7, null))
+		assertNull(pending.snapshot(5L, 10L, 8, null))
+		assertEquals(original.copy(scroll = 0), pending.snapshot(5L, 10L, 7, 0))
+		pending.clear()
+		assertNull(pending.snapshot(5L, 10L, 7, null))
+	}
 }
