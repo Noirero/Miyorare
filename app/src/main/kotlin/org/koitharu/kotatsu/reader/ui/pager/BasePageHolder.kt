@@ -41,6 +41,7 @@ import org.koitharu.kotatsu.reader.domain.PageLoader
 import org.koitharu.kotatsu.reader.domain.UpscaleEffect
 import org.koitharu.kotatsu.reader.ui.config.ReaderSettings
 import org.koitharu.kotatsu.reader.ui.pager.vm.PageState
+import org.koitharu.kotatsu.reader.ui.pager.vm.PageCrop
 import org.koitharu.kotatsu.reader.ui.pager.vm.PageViewModel
 import org.koitharu.kotatsu.reader.ui.pager.webtoon.WebtoonHolder
 
@@ -72,6 +73,30 @@ abstract class BasePageHolder<B : ViewBinding>(
 
 	var boundData: ReaderPage? = null
 		private set
+
+	private var afterCrop: (() -> Unit)? = null
+
+	protected open fun captureCropPosition(old: PageCrop, next: PageCrop): (() -> Unit)? {
+		val center = ssiv.getCenter() ?: return null
+		val scale = ssiv.scale
+		val x = old.translateX(center.x, next)
+		val y = old.translateY(center.y, next)
+		return {
+			ssiv.setScaleAndCenter(scale, android.graphics.PointF(
+				x.coerceIn(0f, ssiv.sWidth.toFloat()), y.coerceIn(0f, ssiv.sHeight.toFloat()),
+			))
+		}
+	}
+
+	final override fun onReady() {
+		onPageReady()
+		afterCrop?.invoke()
+		afterCrop = null
+	}
+
+	protected abstract fun onPageReady()
+
+	protected open fun applyShownSettings() = onPageReady()
 
 	private var isProgressPending = false
 	private val animation = PageAnimation()
@@ -108,10 +133,11 @@ abstract class BasePageHolder<B : ViewBinding>(
 			// Animated pages are rendered by Coil, not SSIV. Do not run the static bitmap path too.
 			clearUpscale()
 		} else {
+			val recropping = state is PageState.Shown && viewModel.refreshCrop(state)
 			if (settings.applyBitmapConfig(ssiv)) {
-				reloadImage()
-			} else if (state is PageState.Shown) {
-				onReady()
+				if (!recropping) reloadImage()
+			} else if (state is PageState.Shown && !recropping) {
+				applyShownSettings()
 			}
 			ssiv.applyDownSampling(isResumed())
 			applyUpscale()
@@ -128,6 +154,7 @@ abstract class BasePageHolder<B : ViewBinding>(
 	}
 
 	fun bind(data: ReaderPage) {
+		afterCrop = null
 		if (boundData?.id != data.id) {
 			clearAnimation()
 			clearUpscale()
@@ -177,6 +204,7 @@ abstract class BasePageHolder<B : ViewBinding>(
 	open fun onRecycled() {
 		hideProgress()
 		clearUpscale()
+		afterCrop = null
 		viewModel.onRecycle()
 		clearAnimation()
 		ssiv.recycle()
@@ -268,6 +296,7 @@ abstract class BasePageHolder<B : ViewBinding>(
 				} else {
 					clearAnimation()
 					settings.applyBitmapConfig(ssiv)
+					afterCrop = state.previousCrop?.takeIf { ssiv.isReady }?.let { captureCropPosition(it, state.crop) }
 					ssiv.setImage(state.source)
 				}
 			}
@@ -281,7 +310,10 @@ abstract class BasePageHolder<B : ViewBinding>(
 				}
 			}
 
-			is PageState.Shown -> ssiv.post { applyUpscale() }
+			is PageState.Shown -> {
+				if (viewModel.state.value === state) viewModel.refreshCrop(state)
+				ssiv.post { applyUpscale() }
+			}
 		}
 	}
 
