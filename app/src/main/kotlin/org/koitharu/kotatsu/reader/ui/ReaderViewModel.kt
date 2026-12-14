@@ -659,15 +659,18 @@ class ReaderViewModel @Inject constructor(
 
     internal fun retryChapter(request: ChapterRetry) {
         if (canRetryChapter(request)) {
-            switchChapter(request.target, request.page, request.scroll, request.resume, request.peek)
+            switchChapter(request.target, request.page, request.scroll, request.resume, request.peek, request.bookmarkImageId)
         }
     }
 
-    fun switchChapter(id: Long, page: Int, scroll: Int = 0, resume: Boolean = false, peek: Boolean? = null) {
+    fun switchChapter(
+        id: Long, page: Int, scroll: Int = 0, resume: Boolean = false, peek: Boolean? = null,
+        bookmarkImageId: Long? = null,
+    ) {
         if (mutableExhentaiFileChange.value != null) return
         val epub = getMangaOrNull()?.isEpub == true
         if (epub) peek?.let(::setPeekMode)
-        val request = ChapterRetry(++chapterRequest, getCurrentState()?.chapterId, id, page, scroll, resume, peek)
+        val request = ChapterRetry(++chapterRequest, getCurrentState()?.chapterId, id, page, scroll, resume, peek, bookmarkImageId)
         val prevJob = loadingJob
         loadingJob = launchLoadingJob(Dispatchers.Default) {
             prevJob?.cancelAndJoin()
@@ -678,8 +681,13 @@ class ReaderViewModel @Inject constructor(
             }
             val requested = if (resume) chapterResumeState(id) else ReaderState(id, page, scroll)
             if (mutableExhentaiFileChange.value != null) return@launchLoadingJob
-            val newState = clampChapterPosition(requested)
-            val loaded = ReaderContent(chaptersLoader.snapshot(), newState)
+            val clamped = clampChapterPosition(requested)
+            val pages = chaptersLoader.snapshot()
+            val newState = if (bookmarkImageId == null) clamped else {
+                val image = pages.firstOrNull { it.chapterId == id && it.index == page }
+                clamped.copy(scroll = request.bookmarkScroll(image?.id))
+            }
+            val loaded = ReaderContent(pages, newState)
             // Opening a chapter explicitly starts a new visit, including reopening this chapter.
             kotlinx.coroutines.withContext(Dispatchers.Main.immediate) {
                 if (!epub) peek?.let(::setPeekMode)

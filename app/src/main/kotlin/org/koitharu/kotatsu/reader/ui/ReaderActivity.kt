@@ -98,6 +98,7 @@ import org.koitharu.kotatsu.reader.ui.epub.EpubReaderFragment
 import org.koitharu.kotatsu.reader.ui.tts.ReaderTts
 import org.koitharu.kotatsu.reader.ui.tts.ReaderTtsService
 import org.koitharu.kotatsu.reader.ui.pager.ReaderPage
+import org.koitharu.kotatsu.reader.ui.pager.webtoon.WebtoonReaderFragment
 import org.koitharu.kotatsu.reader.ui.pager.ReaderUiState
 import org.koitharu.kotatsu.reader.ui.tapgrid.TapGridDispatcher
 import org.koitharu.kotatsu.settings.compose.MiyorareTheme
@@ -737,6 +738,7 @@ class ReaderActivity :
     }
 
     override fun onBookmarkSelected(bookmark: Bookmark): Boolean {
+        val reader = readerManager.currentReader
         return if (bookmark.epubHighlight != null) {
             // epub highlights keep the exact character offset in `page`; scroll is only a coarse permille
             jumpToChapter(
@@ -745,6 +747,12 @@ class ReaderActivity :
                 scroll = ReaderState.encodeEpubOffset(bookmark.page),
                 isPeekPreferred = true,
             )
+            true
+        } else if (!readerManager.isEpub && reader is WebtoonReaderFragment) {
+            val target = WebtoonBookmark(bookmark.pageId, ReaderState(bookmark.chapterId, bookmark.page, bookmark.scroll))
+            target.navigate(viewModel.getCurrentState()?.chapterId, reader::openLoadedBookmark) { state ->
+                jumpToChapter(state.chapterId, state.page, state.scroll, isPeekPreferred = true, bookmarkImageId = target.imageId)
+            }
             true
         } else {
             onPageSelectedImpl(ReaderPage(bookmark.toMangaPage(), bookmark.page, bookmark.chapterId), isPeekPreferred = true)
@@ -774,23 +782,30 @@ class ReaderActivity :
      * as usual, jumps away from the saved progress either peek (keeping history untouched) or
      * ask the user. [isPeekPreferred] (bookmarks) resolves ambiguous jumps to a silent peek.
      */
-    private fun jumpToChapter(chapterId: Long, page: Int, scroll: Int, isPeekPreferred: Boolean, resume: Boolean = false) {
+    private fun jumpToChapter(
+        chapterId: Long, page: Int, scroll: Int, isPeekPreferred: Boolean,
+        resume: Boolean = false, bookmarkImageId: Long? = null,
+    ) {
+        fun openChapter(peek: Boolean) {
+            viewModel.switchChapter(chapterId, page, scroll, resume = resume, peek = peek, bookmarkImageId = bookmarkImageId)
+        }
+
         lifecycleScope.launch {
             when (viewModel.getChapterOpenMode(chapterId)) {
                 ChaptersPagesViewModel.ChapterOpenMode.NORMAL -> {
-                    viewModel.switchChapter(chapterId, page, scroll, resume = resume, peek = false)
+                    openChapter(peek = false)
                 }
 
                 ChaptersPagesViewModel.ChapterOpenMode.ASK -> if (isPeekPreferred) {
-                    viewModel.switchChapter(chapterId, page, scroll, resume = resume, peek = true)
+                    openChapter(peek = true)
                 } else {
                     showChapterJumpDialog(
                         activity = this@ReaderActivity,
                         onPeek = {
-                            viewModel.switchChapter(chapterId, page, scroll, resume = resume, peek = true)
+                            openChapter(peek = true)
                         },
                         onMoveProgress = {
-                            viewModel.switchChapter(chapterId, page, scroll, resume = resume, peek = false)
+                            openChapter(peek = false)
                         },
                         onDisable = { viewModel.disableChapterJumpDialog() },
                     )
