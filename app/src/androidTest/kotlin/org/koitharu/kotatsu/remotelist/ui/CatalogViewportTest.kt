@@ -97,6 +97,55 @@ class CatalogViewportTest {
         fixture.viewport.detach()
     }
 
+    @Test
+    fun flatSearchWaitsForTheOriginalTitleDuringPartialPublication() = onMain {
+        val fixture = Fixture(1)
+        val original = rows()
+        fixture.open(original)
+        fixture.viewport.capture(original, 42L)
+        fixture.show(0)
+        val partial = rows(hidden = setOf(61L))
+        fixture.show(partial.size)
+        assertTrue(fixture.viewport.beforeDraw(partial, 42L, true) { true })
+        fixture.show(original.size)
+        assertFalse(fixture.viewport.beforeDraw(original, 42L, false) { true })
+        fixture.measureAndLayout()
+        assertTrue(fixture.viewport.beforeDraw(original, 42L, false) { true })
+        fixture.assertOffset(61)
+        fixture.viewport.detach()
+    }
+
+    @Test
+    fun groupedSearchRestoresBothAxesAndPrefersTheOriginalSource() = onMain {
+        val titles = rows().filterIsInstance<MangaCompactListModel>().take(20)
+        val groups = (0..30).map { ListHeader(it.toString()) }
+        val fixture = Fixture(1, nested = true)
+        val viewport = CatalogViewport(fixture.list) { row ->
+            CatalogViewport.Group("source" to groups.indexOf(row), titles)
+        }
+        fixture.show(groups.size)
+        fixture.layout.scrollToPositionWithOffset(16, -24)
+        fixture.measureAndLayout()
+        fun inner(row: Int) = (fixture.layout.findViewByPosition(row) as RecyclerView)
+            .layoutManager as LinearLayoutManager
+        inner(16).scrollToPositionWithOffset(9, -17)
+        fixture.measureAndLayout()
+        viewport.opening(10L, "source" to 16)
+        viewport.capture(groups, 7L)
+        fixture.show(0)
+        val remaining = groups.drop(2)
+        fixture.show(remaining.size)
+        repeat(2) {
+            assertFalse(viewport.beforeDraw(remaining, 7L, false) { true })
+            fixture.measureAndLayout()
+        }
+        assertTrue(viewport.beforeDraw(remaining, 7L, false) { true })
+        fixture.assertOffset(14)
+        assertEquals(-17, checkNotNull(inner(14).findViewByPosition(9)).left)
+        viewport.detach()
+        fixture.viewport.detach()
+    }
+
     private fun onMain(block: () -> Unit) {
         val task = FutureTask<Unit> { block() }
         instrumentation.runOnMainSync(task)
@@ -115,7 +164,7 @@ class CatalogViewportTest {
         generation,
     )
 
-    private inner class Fixture(columns: Int) {
+    private inner class Fixture(columns: Int, nested: Boolean = false) {
         val list = RecyclerView(instrumentation.targetContext)
         val layout = if (columns == 1) LinearLayoutManager(list.context) else GridLayoutManager(list.context, columns)
         val viewport = CatalogViewport(list)
@@ -128,7 +177,19 @@ class CatalogViewportTest {
             list.adapter = object : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
                 override fun getItemCount() = count
                 override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
-                    val view = View(parent.context)
+                    val view = if (!nested) View(parent.context) else RecyclerView(parent.context).apply {
+                        id = org.koitharu.kotatsu.R.id.recyclerView
+                        layoutManager = LinearLayoutManager(context, RecyclerView.HORIZONTAL, false)
+                        adapter = object : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
+                            override fun getItemCount() = 20
+                            override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
+                                val card = View(parent.context)
+                                card.layoutParams = RecyclerView.LayoutParams(100, 100)
+                                return object : RecyclerView.ViewHolder(card) {}
+                            }
+                            override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) = Unit
+                        }
+                    }
                     view.layoutParams = RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 100)
                     return object : RecyclerView.ViewHolder(view) {}
                 }
@@ -161,12 +222,12 @@ class CatalogViewportTest {
             assertOffset(rows.indexOfFirst { (it as? MangaCompactListModel)?.id == id })
         }
 
-        private fun assertOffset(position: Int) {
+        fun assertOffset(position: Int) {
             val child = checkNotNull(layout.findViewByPosition(position))
             assertEquals(-24, layout.getDecoratedTop(child) - list.paddingTop)
         }
 
-        private fun measureAndLayout() {
+        fun measureAndLayout() {
             val size = View.MeasureSpec.makeMeasureSpec(600, View.MeasureSpec.EXACTLY)
             list.measure(size, size)
             list.layout(0, 0, 600, 600)
