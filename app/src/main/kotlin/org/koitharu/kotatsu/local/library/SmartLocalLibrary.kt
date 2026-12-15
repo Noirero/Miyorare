@@ -30,6 +30,8 @@ import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
 import org.koitharu.kotatsu.parsers.util.longHashCode
 import org.koitharu.kotatsu.core.util.AlphanumComparator
 import org.koitharu.kotatsu.core.util.ext.toZipUri
+import org.koitharu.kotatsu.core.util.ext.resolveName
+import org.koitharu.kotatsu.local.data.importer.NativePdfImport
 import org.koitharu.kotatsu.local.data.input.EpubParser
 import org.koitharu.kotatsu.local.data.input.LocalMangaParser
 import org.koitharu.kotatsu.local.data.localPhysicalRemovalMutex
@@ -91,6 +93,11 @@ class SmartLocalLibrary @Inject constructor(
     }
 
     suspend fun addRoot(uri: Uri) = withContext(Dispatchers.IO) {
+        registerRoot(uri)
+        scan()
+    }
+
+    private suspend fun registerRoot(uri: Uri) {
         initialize()
         val selected = documents.root(uri.toString())
         check(selected.directory) { "Choose a folder" }
@@ -112,7 +119,20 @@ class SmartLocalLibrary @Inject constructor(
             saveRoots(roots)
             publishLocked(state.value.copy(roots = roots))
         }
-        scan()
+    }
+
+    suspend fun importPdf(uri: Uri) = withContext(Dispatchers.IO) {
+        require(uri.scheme == "content") { "Select a PDF document" }
+        val name = context.contentResolver.resolveName(uri) ?: throw java.io.IOException("PDF name unavailable")
+        val directory = File(context.noBackupFilesDir, "Imported PDFs")
+        check(directory.mkdirs() || directory.isDirectory) { "Cannot create the PDF import folder" }
+        val root = Uri.fromFile(directory)
+        initialize()
+        // Register the recoverable destination before publication. A refresh after interruption
+        // will discover any complete import, while the scanner ignores hidden staging files.
+        if (state.value.roots.none { it.uri == root.toString() }) registerRoot(root)
+        NativePdfImport.copy(context.contentResolver, uri, directory, name)
+        scan(selectedRoots = setOf(root.toString()))
     }
 
     suspend fun removeRoot(uri: String) = withContext(Dispatchers.IO) {

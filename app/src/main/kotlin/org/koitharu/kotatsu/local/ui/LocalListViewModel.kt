@@ -148,6 +148,10 @@ class LocalListViewModel @Inject constructor(
 		}
 	}
 	val resumeIntent = MutableEventFlow<ReaderIntent>()
+	fun importPdf(uri: Uri) {
+		launchLoadingJob(Dispatchers.IO) { library.importPdf(uri) }
+	}
+
 	fun addFolder(uri: Uri) {
 		if (folderJob?.isActive == true || refreshJob?.isActive == true) return
 		folderJob = launchLoadingJob(Dispatchers.IO) { library.addRoot(uri); scanCompleted.call(library.state.value.diagnoses.isEmpty()) }

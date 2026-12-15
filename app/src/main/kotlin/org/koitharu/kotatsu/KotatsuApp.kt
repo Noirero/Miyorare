@@ -26,7 +26,7 @@ class KotatsuApp : BaseApp() {
 
 	override fun onCreate() {
 		super.onCreate()
-		if (ACRA.isACRASenderServiceProcess()) return
+		if (isIsolatedPdfWorker || ACRA.isACRASenderServiceProcess()) return
 
 		// Reading ApplicationExitInfo (and especially an ANR trace) can touch disk and return a large
 		// payload. Never do it on the main thread: diagnostics must not make startup jank or create a

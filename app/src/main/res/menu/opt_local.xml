@@ -11,6 +11,12 @@
 		app:showAsAction="ifRoom" />
 
 	<item
+		android:id="@+id/action_import_pdf"
+		android:orderInCategory="10"
+		android:title="@string/import_pdf"
+		app:showAsAction="never" />
+
+	<item
 		android:id="@+id/action_refresh"
 		android:icon="@drawable/ic_refresh"
 		android:orderInCategory="-5"

@@ -1,5 +1,6 @@
 package org.koitharu.kotatsu.local.ui
 
+import androidx.activity.result.contract.ActivityResultContracts
 import android.os.Bundle
 import android.content.Intent
 import androidx.core.content.FileProvider
@@ -47,6 +48,9 @@ class LocalListFragment : MangaListFragment(), FilterCoordinator.Owner {
 		pendingMoveIds = emptySet()
 		if (uri != null && selected.isNotEmpty()) viewModel.moveSelected(selected, uri)
 	}
+	private val pdfPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+		uri?.let(viewModel::importPdf)
+	}
 	private val folderPicker = OpenDocumentTreeHelper(this) { uri ->
 		uri?.let {
 			scanProgressSnackbar?.dismiss()
@@ -67,6 +71,7 @@ class LocalListFragment : MangaListFragment(), FilterCoordinator.Owner {
 		addMenuProvider(
 			LocalListMenuProvider(
 				onImportClick = ::addFolder,
+				onPdfClick = { pdfPicker.tryLaunch(arrayOf("application/pdf")) },
 				onRefreshClick = viewModel::onRefresh,
 				onFoldersClick = ::showFolderManager,
 				onFiltersClick = ::showFilters,

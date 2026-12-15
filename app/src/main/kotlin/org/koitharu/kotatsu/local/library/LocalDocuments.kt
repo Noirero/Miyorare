@@ -3,6 +3,7 @@ package org.koitharu.kotatsu.local.library
 import android.content.ContentResolver
 import android.content.Context
 import android.net.Uri
+import android.os.Build
 import android.os.CancellationSignal
 import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
@@ -94,7 +95,30 @@ class LocalDocuments @Inject constructor(@ApplicationContext private val context
             if (r.authority != c.authority) return false
             // Outside scanner traversal (for example destructive actions), keep the stricter
             // provider-backed ownership check and fail closed.
-            DocumentsContract.isChildDocument(resolver, r, c)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                DocumentsContract.isChildDocument(resolver, r, c)
+            } else {
+                containsWithTreeQuery(r, c)
+            }
+        }
+    }
+
+    private fun containsWithTreeQuery(root: Uri, child: Uri): Boolean {
+        if (!DocumentsContract.isTreeUri(root)) return false
+        return try {
+            // A tree document query enforces its own tree grant on Android 8 and 9.
+            // Verify the grant belongs to this root before looking up a child through it.
+            if (DocumentsContract.getTreeDocumentId(root) != DocumentsContract.getDocumentId(root)) return false
+            val childId = DocumentsContract.getDocumentId(child)
+            val scopedChild = DocumentsContract.buildDocumentUriUsingTree(root, childId)
+            resolver.query(scopedChild, arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID),
+                null, null, null)?.use { cursor ->
+                cursor.moveToFirst() && cursor.getString(0) == childId
+            } == true
+        } catch (_: SecurityException) {
+            false
+        } catch (_: IllegalArgumentException) {
+            false
         }
     }
 
