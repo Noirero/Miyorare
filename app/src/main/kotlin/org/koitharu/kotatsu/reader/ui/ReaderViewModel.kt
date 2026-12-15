@@ -685,6 +685,8 @@ class ReaderViewModel @Inject constructor(
         return PdfRoute(id, url, text, !text && reading.mode == org.koitharu.kotatsu.local.library.PdfMode.REFLOW)
     }
 
+    internal suspend fun pdfSearch() = pdfLibrary.pdfSearch(requireNotNull(getMangaOrNull()).id)
+
     suspend fun pdfText(url: String, index: Int) = pdfLibrary.pdfText(url, index)
 
     fun showOriginalPdfPage(id: Long, page: Int) {

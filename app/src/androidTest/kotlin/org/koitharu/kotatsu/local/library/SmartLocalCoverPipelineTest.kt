@@ -532,6 +532,36 @@ class SmartLocalCoverPipelineTest {
         assertTrue(org.koitharu.kotatsu.local.data.input.LocalPdfCache.materializePage(page).length() > 0)
     }
 
+    @Test fun pdfSearchTraversesTextAndHybridChaptersWithoutChangingShelf() = runBlocking {
+        if (android.os.Build.VERSION.SDK_INT < 35) return@runBlocking
+        val root = File(context.noBackupFilesDir, "Search")
+        val directory = File(root, "Book").apply { mkdirs() }
+        val assets = InstrumentationRegistry.getInstrumentation().context.assets
+        ZipInputStream(assets.open("pdf/native-reader-fixtures.zip")).use { zip ->
+            while (true) {
+                val entry = zip.nextEntry ?: break
+                val index = listOf("novel.pdf", "scan.pdf", "hybrid.pdf").indexOf(entry.name)
+                if (index >= 0) File(directory, "chapter-$index.pdf").writeBytes(zip.readBytes())
+            }
+        }
+        library.addRoot(Uri.fromFile(root))
+        val book = library.state.value.books.single { it.node.name == "Book" }
+        assertEquals(3, book.chapters.size)
+        val search = library.pdfSearch(book.id)
+        val result = search.read("visitor", PdfCursor())
+        assertEquals(14, result.matches.size)
+        assertEquals(setOf(book.chapters.first().id, book.chapters.last().id),
+            result.matches.map { it.chapterId }.toSet())
+        assertEquals((0..6).toList(), result.matches.take(7).map { it.page })
+        assertTrue(result.matches.all { it.snippet.contains("visitor") })
+        assertTrue(search.read("no-such-word", PdfCursor()).matches.isEmpty())
+        assertEquals(book, library.book(book.id))
+        val hit = result.matches.first()
+        search.validate(hit)
+        assertTrue(File(directory, "chapter-0.pdf").delete())
+        assertTrue(runCatching { search.validate(hit) }.isFailure)
+    }
+
     @Test fun nativePdfCorpusOpensFromFolderAndOwnedCopyWithoutEagerRendering() = runBlocking {
         val assets = InstrumentationRegistry.getInstrumentation().context.assets
         ZipInputStream(assets.open("pdf/native-reader-fixtures.zip")).use { zip ->

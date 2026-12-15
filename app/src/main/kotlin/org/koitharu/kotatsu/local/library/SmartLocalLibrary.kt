@@ -893,6 +893,12 @@ class SmartLocalLibrary @Inject constructor(
         saved.pdfReading to (committed?.pdfKind ?: PdfKind.UNKNOWN)
     }
 
+    internal suspend fun pdfSearch(id: Long): PdfBookSearch {
+        val source = requireNotNull(book(id))
+        require(source.hasPdf)
+        return PdfBookSearch(this, documents, contentReader, source)
+    }
+
     suspend fun pdfText(url: String, page: Int): String? = withContext(Dispatchers.IO) {
         val (book, chapter) = requireChapter(url)
         require(chapter.isPdf)
