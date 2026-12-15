@@ -2,6 +2,7 @@ package org.koitharu.kotatsu.search.ui
 
 import android.content.Intent
 import android.graphics.Bitmap
+import android.net.Uri
 import android.util.Log
 import android.view.View
 import android.view.ViewTreeObserver
@@ -11,6 +12,7 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import androidx.preference.PreferenceManager
+import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -48,9 +50,11 @@ import org.koitharu.kotatsu.core.nav.AppRouter
 import org.koitharu.kotatsu.core.parser.MangaDataRepository
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.prefs.DownloadFormat
+import org.koitharu.kotatsu.core.prefs.ListMode
 import org.koitharu.kotatsu.core.prefs.ProgressIndicatorMode
 import org.koitharu.kotatsu.core.ui.model.MangaOverride
 import org.koitharu.kotatsu.history.data.HistoryEntity
+import org.koitharu.kotatsu.list.ui.adapter.MangaListAdapter
 import org.koitharu.kotatsu.list.ui.model.MangaGridModel
 import org.koitharu.kotatsu.list.ui.model.MangaListModel
 import org.koitharu.kotatsu.list.ui.model.ButtonFooter
@@ -68,6 +72,7 @@ import org.koitharu.kotatsu.remotelist.ui.RemoteListFragment
 import org.koitharu.kotatsu.remotelist.ui.RemoteListViewModel
 import org.koitharu.kotatsu.core.util.ext.MimeType
 import org.koitharu.kotatsu.download.domain.DownloadDestinationStore
+import org.koitharu.kotatsu.download.ui.worker.persistDownloadOwner
 import org.koitharu.kotatsu.details.ui.DetailsExpressiveActivity
 import org.koitharu.kotatsu.explore.data.MangaSourcesRepository
 import org.koitharu.kotatsu.favourites.data.FavouriteDownloadIndexEntity
@@ -1185,6 +1190,169 @@ class UnifiedSearchSessionRuntimeTest {
 				}
 			}
 		}
+	}
+
+	@Test fun normalDownloadUpdatesVisibleCardAndUncertainOwnershipClearsBeforeRedraw(): Unit = runBlocking {
+		val manager = lnManager.get()
+		val pluginId = query + "download"
+		val oldMode = settings.listMode
+		val oldBadges = prefs.getStringSet(AppSettings.KEY_MANGA_LIST_BADGES, null)?.toSet()
+		try {
+			settings.listMode = ListMode.GRID
+			prefs.edit(commit = true) { putStringSet(AppSettings.KEY_MANGA_LIST_BADGES, setOf("1")) }
+			manager.install(pluginId, """
+				let pages = [];
+				exports.default = {
+					id: "$pluginId", name: "$pluginId", site: "https://example.invalid", lang: "en", version: "1",
+					popularNovels: async function(page, options) { return []; },
+					searchNovels: async function(q, page) {
+						if (q === "pages") return pages.join(",");
+						pages.push(page);
+						let rows = [];
+						if (page === 1) for (let i = 0; i < 96; i++) rows.push({name: q + i, path: "/book/" + i, cover: ""});
+						return rows;
+					}
+				};
+			""".trimIndent())
+			val source = requireNotNull(manager.getById(pluginId))
+			sources.ensureExternalSourcesReady()
+			val intent = AppRouter.listIntent(context, source, MangaListFilter(query = query), SortOrder.RELEVANCE)
+				.putExtra(AppRouter.KEY_CATALOG_HIDE_LIBRARY, false)
+			ActivityScenario.launch<MangaListActivity>(intent).use { scenario ->
+				lateinit var fragment: RemoteListFragment
+				lateinit var list: RecyclerView
+				lateinit var adapter: MangaListAdapter
+				scenario.onActivity { activity ->
+					fragment = activity.supportFragmentManager.findFragmentById(R.id.container) as RemoteListFragment
+					list = fragment.requireView().findViewById(R.id.recyclerView)
+					adapter = list.adapter as MangaListAdapter
+				}
+				suspend fun awaitUi(ready: () -> Boolean) = withTimeout(20_000) {
+					while (!withContext(Dispatchers.Main) { ready() }) delay(16)
+				}
+				val position = 36
+				awaitUi { adapter.items.getOrNull(position) is MangaGridModel && !list.isLayoutRequested }
+				val layout = withContext(Dispatchers.Main) { list.layoutManager as LinearLayoutManager }
+				withContext(Dispatchers.Main) { layout.scrollToPositionWithOffset(position, -17) }
+				awaitUi { layout.findViewByPosition(position) != null && !list.isLayoutRequested }
+				fun offset() = layout.findViewByPosition(position)?.let { layout.getDecoratedTop(it) - list.paddingTop }
+				var cleared = false
+				val (before, top) = withContext(Dispatchers.Main) {
+					adapter.addListListener { _, rows -> if (rows.none { it is MangaListModel }) cleared = true }
+					(adapter.items[position] as MangaGridModel) to checkNotNull(offset())
+				}
+				assertFalse(before.isSaved)
+				val revision = PrivateFavouritesIsolation.searchRevision.value
+				val copy = newDownloadCopy(before.manga, 820_095L)
+				// The UI need not win the storage-event race. Only the post-commit signal runs here.
+				persistDownloadOwner(db, before.id, FavouriteSpace.NORMAL, copy.file, strict = true)
+				local.rememberDownloadedIdentity(before.manga, copy)
+				index.emit(copy)
+				ownership.emit(copy)
+				assertEquals(revision, PrivateFavouritesIsolation.searchRevision.value)
+				awaitUi { (adapter.items.getOrNull(position) as? MangaGridModel)?.isSaved == true && !list.isLayoutRequested }
+				withContext(Dispatchers.Main) {
+					assertFalse("Even a transient empty submission retires the covers", cleared)
+					assertEquals(before.id, (adapter.items[position] as MangaGridModel).id)
+					assertEquals(top, checkNotNull(offset()))
+					assertFalse(fragment.onItemLongClick(before, list))
+				}
+				// Hold a real ownership change open so a fast re-query cannot mask a stale draw.
+				PrivateFavouritesIsolation.withSearchVisibilityMutation {
+					ownership.removePath(copy.file)
+					awaitUi { cleared && adapter.items.none { it is MangaListModel } }
+					withContext(Dispatchers.Main) { assertFalse(fragment.onItemLongClick(before, list)) }
+				}
+				awaitUi { (adapter.items.getOrNull(position) as? MangaGridModel)?.id == before.id && offset() == top }
+				assertEquals("1", jsHost.call(pluginId, "searchNovels", listOf("pages", 1)))
+			}
+		} finally {
+			settings.listMode = oldMode
+			prefs.edit(commit = true) { putStringSet(AppSettings.KEY_MANGA_LIST_BADGES, oldBadges) }
+			if (manager.isInstalled(pluginId)) manager.uninstall(pluginId)
+		}
+	}
+
+	@Test fun ownershipReplacementAndPrivateMembershipStillRetireSnapshots(): Unit = runBlocking {
+		val manga = remote(820_096L, "Normal owner")
+		val copy = newDownloadCopy(manga, manga.id)
+		val snapshot = DiscoveryVisibilityList(PrivateFavouritesIsolation.searchRevision.value, emptyList())
+		persistDownloadOwner(db, manga.id, FavouriteSpace.NORMAL, copy.file, strict = true)
+		index.emit(copy)
+		assertTrue(snapshot.isCurrent)
+		assertTrue(manga.id in index.normalSearchSavedIds(listOf(manga.id)))
+		persistDownloadOwner(db, manga.id, FavouriteSpace.NORMAL, File(normalRoot, "moved"), strict = true)
+		assertFalse(snapshot.isCurrent)
+
+		val protected = remote(820_097L, "Protected owner")
+		favourite(protected, FavouriteSpace.PRIVATE)
+		val current = DiscoveryVisibilityList(PrivateFavouritesIsolation.searchRevision.value, emptyList())
+		persistDownloadOwner(db, protected.id, FavouriteSpace.NORMAL, File(normalRoot, "other"), strict = true)
+		assertFalse(current.isCurrent)
+	}
+
+	@Test fun ownershipFirstRefreshesSearchAndSuggestionsWithoutRetiringTheirRows(): Unit = runBlocking {
+		val manga = remote(820_098L, "Added copy")
+		favourite(manga, FavouriteSpace.NORMAL)
+		suggestions.replace(listOf(MangaSuggestion(manga, 1f)))
+		val copy = newDownloadCopy(manga, 820_099L)
+		val oldMode = settings.suggestionsListMode
+		val oldHide = settings.isSuggestionsHideLibrary
+		val oldBadges = prefs.getStringSet(AppSettings.KEY_MANGA_LIST_BADGES, null)?.toSet()
+		var search: SearchViewModel? = null
+		var suggested: SuggestionsViewModel? = null
+		try {
+			settings.suggestionsListMode = ListMode.GRID
+			settings.isSuggestionsHideLibrary = false
+			prefs.edit(commit = true) { putStringSet(AppSettings.KEY_MANGA_LIST_BADGES, setOf("1")) }
+			val vm = newSearchViewModel()
+			search = vm
+			val cards = withContext(Dispatchers.Main) {
+				SuggestionsViewModel(suggestions, settings, mapper, suggestionFilters.get(),
+					suggestionScheduler.get(), data, MutableSharedFlow())
+			}
+			suggested = cards
+			suspend fun searchResult(saved: Boolean) = withTimeout(20_000) {
+				vm.renderSnapshots.first { snapshot ->
+					snapshot.items.filterIsInstance<SearchResultsListModel>().any { group ->
+						group.titleResId == R.string.favourites && group.list.any {
+							it is MangaGridModel && it.id == manga.id && it.isSaved == saved
+						}
+					}
+				}
+			}
+			suspend fun suggestion(saved: Boolean) = withTimeout(20_000) {
+				cards.content.first { rows ->
+					rows is DiscoveryVisibilityList && rows.isCurrent && rows.any {
+						it is MangaGridModel && it.id == manga.id && it.isSaved == saved
+					}
+				} as DiscoveryVisibilityList
+			}
+			val before = searchResult(false)
+			val original = suggestion(false)
+			persistDownloadOwner(db, manga.id, FavouriteSpace.NORMAL, copy.file, strict = true)
+			local.rememberDownloadedIdentity(manga, copy)
+			ownership.emit(copy)
+			index.emit(copy)
+			assertTrue(original.isCurrent)
+			assertEquals(original.revision, suggestion(true).revision)
+			assertEquals(before.epoch, searchResult(true).epoch)
+			assertTrue(vm.isVisibilitySnapshotCurrent(before))
+		} finally {
+			search?.viewModelScope?.coroutineContext?.get(Job)?.cancelAndJoin()
+			suggested?.viewModelScope?.coroutineContext?.get(Job)?.cancelAndJoin()
+			settings.suggestionsListMode = oldMode
+			settings.isSuggestionsHideLibrary = oldHide
+			prefs.edit(commit = true) { putStringSet(AppSettings.KEY_MANGA_LIST_BADGES, oldBadges) }
+		}
+	}
+
+	private suspend fun newDownloadCopy(remote: Manga, physicalId: Long): LocalManga {
+		data.storeManga(remote, replaceExisting = true)
+		ids += remote.id
+		ids += physicalId
+		val file = File(normalRoot, "downloads/book-$physicalId").apply { check(mkdirs()) }
+		return LocalManga(remote.copy(id = physicalId, source = LocalMangaSource, url = Uri.fromFile(file).toString()), file)
 	}
 
 	@Test fun unchangedDownloadOwnershipDoesNotRetireSearchVisibility(): Unit = runBlocking {

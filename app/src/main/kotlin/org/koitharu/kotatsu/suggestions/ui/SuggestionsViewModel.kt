@@ -63,7 +63,7 @@ class SuggestionsViewModel @Inject constructor(
 				repository.observeDiscovery(effective).map { Triple(selected, skipNsfw, generation to it) }
 			},
 		settings.observeAsFlow(AppSettings.KEY_SUGGESTIONS_HIDE_LIBRARY) { isSuggestionsHideLibrary },
-		observeListModeWithTriggers(),
+		observeListModeWithTriggers(normalDiscovery = true),
 	) { (filters, skipNsfw, projection), hideLibrary, mode ->
 		val (generation, candidates) = projection
 		if (candidates == null || !candidates.isCurrent) return@combine listOf(LoadingState)

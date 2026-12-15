@@ -92,6 +92,7 @@ import org.koitharu.kotatsu.download.domain.DownloadObservation
 import org.koitharu.kotatsu.download.domain.DownloadState
 import org.koitharu.kotatsu.favourites.data.FavouriteDownloadIndexEntity
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
+import org.koitharu.kotatsu.favourites.domain.normalDownloadOwnersForAddition
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
 import org.koitharu.kotatsu.local.data.ExhentaiDownloadedCopy
 import org.koitharu.kotatsu.local.data.LocalMangaRepository
@@ -1164,20 +1165,27 @@ private suspend fun recordArtifactOwnership(
 	task: DownloadTask,
 	file: File,
 	strict: Boolean,
+) = persistDownloadOwner(database, mangaId, task.favouriteSpace, file, strict)
+
+internal suspend fun persistDownloadOwner(
+	database: MangaDatabase,
+	mangaId: Long,
+	space: FavouriteSpace,
+	file: File,
+	strict: Boolean,
 ) {
 	val result = runCatching {
-		val path = runCatching { file.canonicalPath }.getOrDefault(file.absolutePath)
+		val canonical = runCatching { file.canonicalPath }.getOrNull()
+		val path = canonical ?: file.absolutePath
 		val dao = database.getFavouriteDownloadIndexDao()
-		val current = dao.findEntry(task.favouriteSpace.dbValue, mangaId)
-		if (current?.path != path) {
-			PrivateFavouritesIsolation.withSearchVisibilityMutation {
-				dao.upsert(
-					FavouriteDownloadIndexEntity(
-						mangaId = mangaId,
-						space = task.favouriteSpace.dbValue,
-						path = path,
-					),
-				)
+		PrivateFavouritesIsolation.withConditionalSearchVisibilityTransaction(database) { beginMutation ->
+			val current = dao.findEntry(space.dbValue, mangaId)
+			if (current?.path != path) {
+				if (current != null || space != FavouriteSpace.NORMAL || canonical == null ||
+					database.normalDownloadOwnersForAddition(mangaId, path)?.isEmpty() != true) {
+					beginMutation()
+				}
+				dao.upsert(FavouriteDownloadIndexEntity(mangaId, space.dbValue, path))
 			}
 		}
 	}.onFailure { error ->
