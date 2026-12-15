@@ -2,6 +2,9 @@
 
 package org.koitharu.kotatsu.details.ui
 
+import org.koitharu.kotatsu.local.library.LocalContentType
+import org.koitharu.kotatsu.local.library.PdfMode
+import org.koitharu.kotatsu.local.library.PdfKind
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -183,6 +186,7 @@ fun DetailsExpressiveScreen(
 	relatedDiscoveryEnabled: Boolean,
 	localSize: Long,
 	indexedLocalBook: org.koitharu.kotatsu.local.library.LocalBook?,
+    onPdfOptions: (Long, LocalContentType?, PdfMode) -> Unit = { _, _, _ -> },
 	sourceTitle: String?,
 	imageLoader: ImageLoader,
 	coverUrl: String?,
@@ -405,6 +409,7 @@ fun DetailsExpressiveScreen(
 					if (managed) item(contentType = "on-device-capability") {
 						androidx.compose.foundation.layout.Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp)) {
 							indexedLocalBook?.let { book ->
+                                if (book.hasPdf) PdfOptions(book, onPdfOptions)
 								Text(stringResource(if (book.contentType == org.koitharu.kotatsu.local.library.LocalContentType.NOVEL)
 									R.string.smart_local_novel_details else R.string.smart_local_manga_details),
 									style = MaterialTheme.typography.labelLarge)
@@ -1213,3 +1218,40 @@ private fun ExpressiveBackdrop(
 	}
 }
 
+
+@androidx.compose.runtime.Composable
+private fun PdfOptions(
+    book: org.koitharu.kotatsu.local.library.LocalBook,
+    save: (Long, LocalContentType?, PdfMode) -> Unit,
+) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val options = book.pdfReading
+    val kinds = book.chapters.mapNotNull { it.pdfKind }.distinct()
+    val label = when {
+        kinds.size > 1 -> R.string.pdf_mixed
+        kinds.singleOrNull() == PdfKind.TEXT -> R.string.pdf_text
+        kinds.singleOrNull() == PdfKind.IMAGE -> R.string.pdf_image
+        kinds.singleOrNull() == PdfKind.HYBRID -> R.string.pdf_mixed
+        else -> R.string.pdf_unknown
+    }
+    Text(stringResource(label))
+    val shelves = context.resources.getStringArray(R.array.pdf_shelves)
+    val modes = context.resources.getStringArray(R.array.pdf_modes)
+    val selected = (options.manualShelf?.ordinal ?: -1) + 1
+    TextButton(onClick = {
+        com.google.android.material.dialog.MaterialAlertDialogBuilder(context)
+            .setTitle(R.string.pdf_shelf)
+            .setSingleChoiceItems(shelves, selected) { dialog, index ->
+                save(book.id, LocalContentType.entries.getOrNull(index - 1), options.mode)
+                dialog.dismiss()
+            }.show()
+    }) { Text(stringResource(R.string.pdf_shelf) + " · " + shelves[selected]) }
+    TextButton(onClick = {
+        com.google.android.material.dialog.MaterialAlertDialogBuilder(context)
+            .setTitle(R.string.pdf_reader)
+            .setSingleChoiceItems(modes, options.mode.ordinal) { dialog, index ->
+                save(book.id, options.manualShelf, PdfMode.entries[index])
+                dialog.dismiss()
+            }.show()
+    }) { Text(stringResource(R.string.pdf_reader) + " · " + modes[options.mode.ordinal]) }
+}

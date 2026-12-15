@@ -328,7 +328,8 @@ class LocalListFragment : MangaListFragment(), FilterCoordinator.Owner {
 
 	private fun showFilters() {
 		val options = arrayOf(getString(R.string.smart_local_reading_filter),
-			getString(R.string.smart_local_extensions), getString(R.string.smart_local_restore))
+			getString(R.string.smart_local_extensions), getString(R.string.smart_local_restore),
+            getString(R.string.pdf_filter_format))
 		MaterialAlertDialogBuilder(requireContext(), R.style.ThemeOverlay_Miyorare_SmartLocalDialog).setTitle(R.string.filter).setItems(options) { _, index ->
 			when (index) {
 				0 -> MaterialAlertDialogBuilder(requireContext(), R.style.ThemeOverlay_Miyorare_SmartLocalDialog).setTitle(options[0])
@@ -341,6 +342,12 @@ class LocalListFragment : MangaListFragment(), FilterCoordinator.Owner {
 						viewModel.updateOptions(choice == 1, viewModel.library.readingFilter, viewModel.library.sort); dialog.dismiss()
 					}.setNegativeButton(android.R.string.cancel, null).show()
 				2 -> viewModel.requestExclusions()
+                3 -> MaterialAlertDialogBuilder(requireContext()).setTitle(options[3])
+                    .setSingleChoiceItems(arrayOf(getString(R.string.pdf_all_formats), "PDF"),
+                        if (viewModel.pdfOnly) 1 else 0) { dialog, choice ->
+                        viewModel.filterPdf(choice == 1)
+                        dialog.dismiss()
+                    }.show()
 			}
 		}.setNegativeButton(android.R.string.cancel, null).show()
 	}

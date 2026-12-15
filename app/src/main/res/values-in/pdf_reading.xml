@@ -1,0 +1,17 @@
+<resources>
+    <string name="pdf_filter_format">Format berkas</string>
+    <string name="pdf_all_formats">Semua format</string>
+    <string name="pdf_text">PDF · Teks</string>
+    <string name="pdf_image">PDF · Gambar</string>
+    <string name="pdf_mixed">PDF · Campuran</string>
+    <string name="pdf_unknown">PDF · Jenis belum diketahui</string>
+    <string name="pdf_shelf">Rak buku</string>
+    <string name="pdf_reader">Mode baca</string>
+    <string name="pdf_switch_text">Bab ini dibuka dalam mode teks mengalir</string>
+    <string name="pdf_switch_image">Bab ini dibuka dalam mode halaman asli</string>
+    <string name="pdf_unavailable">Teks mengalir tidak tersedia untuk bab ini. Halaman asli ditampilkan.</string>
+    <string name="pdf_unsafe_page">Sebagian isi halaman ini mungkin hilang dalam mode teks. Buka halaman asli untuk melihat seluruh isinya.</string>
+    <string-array name="pdf_shelves"><item>Otomatis</item><item>Manga</item><item>Novel</item></string-array>
+    <string-array name="pdf_modes"><item>Otomatis</item><item>Halaman asli</item><item>Teks mengalir</item></string-array>
+    <string name="pdf_original">Buka halaman asli</string>
+</resources>

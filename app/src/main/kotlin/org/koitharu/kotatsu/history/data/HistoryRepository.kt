@@ -408,7 +408,7 @@ internal fun historyContentSectionPredicate(
 	val clean = "substr($noFragment, 1, instr($noFragment || '?', '?') - 1)"
 	val localNovel = "(manga.source = 'LOCAL' AND (" +
 		"$path LIKE '%/00.novel/%' OR $path LIKE '00.novel/%' OR " +
-		"$clean LIKE '%/00.novel' OR $clean LIKE '%.epub'))"
+		"$clean LIKE '%/00.novel' OR $clean LIKE '%.epub' OR $clean LIKE 'smart-local://manga/%/novel.pdf'))"
 	val novel = "($novelSource OR $localNovel)"
 	return if (section == MangaNovelSection.NOVEL) novel else "NOT $novel"
 }

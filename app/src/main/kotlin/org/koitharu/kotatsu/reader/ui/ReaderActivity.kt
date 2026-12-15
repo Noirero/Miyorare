@@ -183,7 +183,7 @@ class ReaderActivity :
     private val hideTouchUnlockRunnable = Runnable { hideTouchUnlock() }
 
     private val activeEpubBookSettings: EpubBookSettingsStore.BookSettings?
-        get() = viewModel.getMangaOrNull()?.takeIf { it.isEpub }?.let { epubBookSettingsStore.forBook(it.id) }
+        get() = viewModel.getMangaOrNull()?.takeIf { it.isEpub || displayedPdf?.text == true }?.let { epubBookSettingsStore.forBook(it.id) }
 
     private val epubReadingMode: String
         get() = activeEpubBookSettings?.readingMode ?: settings.epubReadingMode
@@ -310,7 +310,21 @@ class ReaderActivity :
                 onResolved = null,
             ),
         )
-        viewModel.readerMode.observe(this, Lifecycle.State.STARTED, this::onInitReader)
+        combine(viewModel.readerMode, viewModel.pdfRoute) { mode, route -> mode to route }
+            .observe(this, Lifecycle.State.STARTED) { (mode, route) ->
+                val previous = displayedPdf
+                displayedPdf = route
+                if (route != null && previous?.chapterId != route.chapterId) {
+                    val message = when {
+                        route.unavailable -> R.string.pdf_unavailable
+                        previous == null || previous.text == route.text -> null
+                        route.text -> R.string.pdf_switch_text
+                        else -> R.string.pdf_switch_image
+                    }
+                    if (message != null) android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_LONG).show()
+                }
+                onInitReader(mode)
+            }
         settings.observeAsFlow(AppSettings.KEY_EPUB_READING_MODE) { epubReadingMode }.observe(this) {
             if (readerManager.isEpub) viewBinding.actionsView.setSliderReversed(epubReadingMode == EPUB_MODE_PAGED_RTL)
         }
@@ -364,7 +378,7 @@ class ReaderActivity :
                 onOpenMenu = ::openMenu,
                 onSearchBook = ::openEpubSearch,
                 onShowUpscalePreview = ::showUpscalePreview,
-                isEpub = { readerManager.isEpub },
+                isEpub = { readerManager.isEpub && displayedPdf == null },
                 isUpscaleActive = { UpscaleEffect.activePages.value.isNotEmpty() },
                 isLandscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE,
             ),
@@ -548,11 +562,19 @@ class ReaderActivity :
         }
     }
 
+    private var displayedPdf: ReaderViewModel.PdfRoute? = null
+
     private fun onInitReader(mode: ReaderMode?) {
         if (mode == null) {
             return
         }
-        readerManager.isEpub = viewModel.getMangaOrNull()?.isEpub == true
+        val previousText = readerManager.isEpub
+        val pdf = displayedPdf
+        if (pdf == null) {
+            readerManager.isEpub = viewModel.getMangaOrNull()?.isEpub == true
+        } else {
+            readerManager.isEpub = pdf.text
+        }
         if (viewModel.isTouchLocked.value && !viewModel.canTouchLock()) {
             setTouchLocked(false)
         }
@@ -565,7 +587,7 @@ class ReaderActivity :
         }
         viewBinding.timerControl.setEpubReader(readerManager.isEpub)
         updateScrollTimerButton()
-        if (readerManager.currentMode != mode) {
+        if (previousText != readerManager.isEpub || readerManager.currentMode != mode) {
             readerManager.replace(mode)
         }
         invalidateOptionsMenu()
@@ -1211,7 +1233,7 @@ class ReaderActivity :
     }
 
     private fun updateScrollTimerButton() {
-        viewBinding.buttonTranslate.isVisible = readerManager.isEpub && !viewModel.isTouchLocked.value &&
+        viewBinding.buttonTranslate.isVisible = displayedPdf == null && readerManager.isEpub && !viewModel.isTouchLocked.value &&
             !viewBinding.timerControl.isVisible && !viewBinding.ttsControl.isVisible
         val button = viewBinding.buttonTimer ?: return
         if (viewModel.isTouchLocked.value) {

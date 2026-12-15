@@ -19,7 +19,8 @@ val MangaSource.isNovelContentSource: Boolean
 fun String.isNovelContentPath(): Boolean {
 	val normalized = replace('\\', '/')
 	val clean = normalized.substringBefore('#').substringBefore('?')
-	return normalized.contains("/00.Novel/", ignoreCase = true) ||
+	return (clean.startsWith("smart-local://manga/") && clean.endsWith("/novel.pdf")) ||
+		normalized.contains("/00.Novel/", ignoreCase = true) ||
 		normalized.startsWith("00.Novel/", ignoreCase = true) ||
 		clean.endsWith("/00.Novel", ignoreCase = true) ||
 		clean.endsWith(".epub", ignoreCase = true)

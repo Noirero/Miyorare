@@ -163,7 +163,15 @@ class LocalListViewModel @Inject constructor(
 	fun confirmFolder(issue: LocalDiagnosis, node: LocalTreeScanner.Node) {
 		launchLoadingJob(Dispatchers.IO) { library.confirmManga(issue.rootUri, node) }
 	}
-	fun updateOptions(extensions: Boolean, filter: LocalReadingFilter, order: LocalLibrarySort) {
+	var pdfOnly = false
+        private set
+
+    fun filterPdf(enabled: Boolean) {
+        pdfOnly = enabled
+        revision.value++
+    }
+
+    fun updateOptions(extensions: Boolean, filter: LocalReadingFilter, order: LocalLibrarySort) {
 		launchLoadingJob(Dispatchers.IO) { library.setDisplayOptions(extensions, filter, order); revision.value++ }
 	}
 	fun requestExclusions() { launchJob(Dispatchers.IO) { exclusions.call(library.excluded()) } }
@@ -315,6 +323,7 @@ class LocalListViewModel @Inject constructor(
 		val selectedGroup = activeGroup.value
 		val booksByKey = snapshot.books.associateBy { it.id }
 		val manga = library.list(query, type).filter { item ->
+			if (pdfOnly && booksByKey[item.id]?.hasPdf != true) return@filter false
 			selectedGroup == null || booksByKey[item.id]?.let { book ->
 				LocalGroupVisibility.visible(selectedGroup, groups, book.node.key)
 			} == true

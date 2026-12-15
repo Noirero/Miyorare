@@ -558,6 +558,33 @@ class SmartLocalCoverPipelineTest {
                 val books = library.state.value.books.filter { it.node.name == name }
                 assertEquals(2, books.size)
                 val copy = books.single { it.rootUri != rootUri }
+                val folderBook = books.single { it.rootUri == rootUri }
+                org.junit.Assert.assertNull(folderBook.chapters.single().pdfKind)
+                if (android.os.Build.VERSION.SDK_INT >= 35) {
+                    val expected = when (name) {
+                        "novel.pdf" -> PdfKind.TEXT
+                        "hybrid.pdf", "mixed.pdf" -> PdfKind.HYBRID
+                        "scan.pdf" -> PdfKind.IMAGE
+                        else -> null
+                    }
+                    val url = folderBook.chapters.single().url
+                    val kind = library.inspectPdf(url).second
+                    if (expected != null) assertEquals(name, expected, kind)
+                    assertEquals(name, kind, copy.chapters.single().pdfKind)
+                    if (kind == PdfKind.TEXT && name == "novel.pdf") {
+                        assertTrue(library.pdfText(url, 0).orEmpty().contains("visitor"))
+                        library.setPdfOptions(folderBook.id, LocalContentType.MANGA, PdfMode.ORIGINAL)
+                        val saved = library.inspectPdf(url).first
+                        assertEquals(LocalContentType.MANGA, saved.shelf)
+                        assertFalse(saved.useText(kind))
+                        val current = requireNotNull(library.book(folderBook.id))
+                        val restored = current.toJson().toLocalBook()
+                        assertEquals(saved, restored.pdfReading)
+                        assertEquals(kind, restored.chapters.single().pdfKind)
+                        assertEquals(current.id, restored.id)
+                        assertEquals(folderBook.id, current.id)
+                    }
+                }
                 assertArrayEquals(bytes, File(Uri.parse(copy.node.uri).path!!).readBytes())
                 for (book in books) {
                     val chapter = book.toManga(false, true).chapters!!.single()
