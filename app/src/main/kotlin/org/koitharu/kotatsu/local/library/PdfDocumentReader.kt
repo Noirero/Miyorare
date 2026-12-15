@@ -48,16 +48,30 @@ internal object PdfDocumentReader {
             val mask = Paint().apply { color = Color.WHITE }
             val sx = width.toFloat() / page.width.coerceAtLeast(1)
             val sy = height.toFloat() / page.height.coerceAtLeast(1)
-            for (part in parts) {
-                for (area in part.bounds) {
-                    canvas.drawRect(area.left * sx - 2, area.top * sy - 2,
-                        area.right * sx + 2, area.bottom * sy + 2, mask)
+            fun maskText(area: android.graphics.RectF) {
+                canvas.drawRect(area.left * sx - 2, area.top * sy - 2,
+                    area.right * sx + 2, area.bottom * sy + 2, mask)
+            }
+            for (part in parts) part.bounds.forEach(::maskText)
+            val pixels = IntArray(width * height)
+            fun hasUncoveredInk(): Boolean {
+                preview.getPixels(pixels, 0, width, 0, 0, width, height)
+                val visible = pixels.count { minOf(Color.red(it), Color.green(it), Color.blue(it)) < 210 }
+                return visible > pixels.size / 500
+            }
+            if (!hasUncoveredInk()) return text to false
+            // Android may expose a text block without its layout rectangles. Obtain
+            // line geometry independently before treating the remaining ink as an image.
+            for (line in text.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(64)) {
+                for (match in page.searchText(line.take(512))) match.bounds.forEach(::maskText)
+            }
+            if (hasUncoveredInk() && text.length <= 512) {
+                val words = text.splitToSequence(' ', '\n', '\r', '\t').filter { it.length >= 2 }
+                for (word in words.distinct().take(32)) {
+                    for (match in page.searchText(word)) match.bounds.forEach(::maskText)
                 }
             }
-            val pixels = IntArray(width * height)
-            preview.getPixels(pixels, 0, width, 0, 0, width, height)
-            val visible = pixels.count { minOf(Color.red(it), Color.green(it), Color.blue(it)) < 210 }
-            return text to (visible > pixels.size / 500)
+            return text to hasUncoveredInk()
         } finally {
             preview.recycle()
         }
