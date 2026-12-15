@@ -2,6 +2,8 @@
     <string name="import_pdf">Impor PDF</string>
     <string name="pdf_format">PDF</string>
     <string name="pdf_on_device">PDF • Di perangkat</string>
+    <string name="pdf_kind_on_device">%1$s • Di perangkat</string>
+    <string name="pdf_automatic_value">%1$s (%2$s)</string>
     <string name="pdf_file_info">Informasi berkas</string>
     <string name="pdf_shelf_selected">Rak: %1$s</string>
     <string name="pdf_reader_selected">Cara baca: %1$s</string>

@@ -1,10 +1,12 @@
 <resources>
     <string name="pdf_format">PDF</string>
     <string name="pdf_on_device">PDF • On-device</string>
+    <string name="pdf_kind_on_device">%1$s • On-device</string>
+    <string name="pdf_automatic_value">%1$s (%2$s)</string>
     <string name="pdf_file_info">File information</string>
     <string name="pdf_shelf_selected">Shelf: %1$s</string>
     <string name="pdf_reader_selected">Reading mode: %1$s</string>
-    <string name="pdf_search_book">Search in book</string>
+    <string name="pdf_search_book">Search book</string>
     <string name="pdf_search_hint">Enter text to find</string>
     <string name="pdf_no_results">No matches found</string>
     <string name="pdf_error_damaged">This PDF is damaged or cannot be opened.</string>
