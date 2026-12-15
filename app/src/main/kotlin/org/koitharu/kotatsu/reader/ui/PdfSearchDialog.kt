@@ -10,6 +10,7 @@ import android.widget.ListView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
+import androidx.core.widget.doAfterTextChanged
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.CancellationException
@@ -127,8 +128,7 @@ internal class PdfSearchDialog(
         }
 
         fun load(advance: Boolean, backwards: Boolean = false) {
-            val initial = if (backwards) prior.lastOrNull() else cursor
-            if (initial == null) return
+            val initial = (if (backwards) prior.lastOrNull() else cursor) ?: return
             start {
                 val source = search ?: model.pdfSearch().also { search = it }
                 var position = initial
@@ -158,6 +158,19 @@ internal class PdfSearchDialog(
             }
         }
 
+        input.doAfterTextChanged {
+            if (query.isNotEmpty() && it.toString().trim() != query) {
+                work?.cancel()
+                search = null
+                hits.clear()
+                prior.clear()
+                cursor = null
+                query = ""
+                selected = -1
+                hasText = false
+                render()
+            }
+        }
         status.setOnClickListener { load(false) }
         submit.setOnClickListener {
             val term = input.text.toString().trim()
