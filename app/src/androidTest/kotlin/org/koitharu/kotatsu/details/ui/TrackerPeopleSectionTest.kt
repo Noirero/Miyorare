@@ -8,6 +8,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.test.assertHasClickAction
+import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -81,6 +85,13 @@ import org.koitharu.kotatsu.details.data.MangaDetails
 import org.koitharu.kotatsu.details.ui.model.ChapterListItem
 import org.koitharu.kotatsu.details.ui.model.HistoryInfo
 import org.koitharu.kotatsu.details.ui.pager.filterChapterSearch
+import org.koitharu.kotatsu.local.library.LocalBook
+import org.koitharu.kotatsu.local.library.LocalChapter
+import org.koitharu.kotatsu.local.library.LocalContentType
+import org.koitharu.kotatsu.local.library.LocalTreeScanner.Node
+import org.koitharu.kotatsu.local.library.PdfKind
+import org.koitharu.kotatsu.local.library.PdfMode
+import org.koitharu.kotatsu.local.library.PdfReading
 import org.koitharu.kotatsu.scrobbling.common.domain.model.*
 import java.io.IOException
 
@@ -507,6 +518,92 @@ class TrackerPeopleSectionTest {
         compose.runOnIdle { mangaState.value = mangaState.value.copy(id = manga.id + 1) }
         assertHiddenWithNormalStatus()
     }
+
+	@Test fun pdfDetailsWrapInOrderAndUpdateAutomaticAndManualLabels() {
+		val config = Configuration(context.resources.configuration).apply { setLocale(java.util.Locale.forLanguageTag("id")) }
+		val localized = android.view.ContextThemeWrapper(context.createConfigurationContext(config), R.style.Theme_Kotatsu)
+		val text = pdfBook(PdfKind.TEXT)
+		val book = mutableStateOf(text)
+		var infoClicks = 0
+		compose.setContent {
+			CompositionLocalProvider(LocalContext provides localized, LocalConfiguration provides config) {
+				MaterialTheme(colorScheme = androidx.compose.material3.darkColorScheme()) {
+					Box(androidx.compose.ui.Modifier.width(280.dp)) {
+						PdfOptions(book.value, MaterialTheme.colorScheme.primary, centered = true,
+							save = { _, _, _ -> error("Displaying options must not save them") },
+							onFileInfo = { infoClicks++ })
+					}
+				}
+			}
+		}
+		val source = "PDF · Teks • Di perangkat"
+		compose.onNodeWithText(source).assertIsDisplayed().assertHasNoClickAction()
+		compose.onNodeWithText("PDF • Di perangkat").assertDoesNotExist()
+		val labels = listOf("Rak: Otomatis (Novel)", "Cara baca: Otomatis (Teks mengalir)", "Informasi berkas")
+		val rows = labels.map { label ->
+			assertTextOverflow(compose.onNodeWithText(label, useUnmergedTree = true), false)
+			compose.onNodeWithText(label).assertIsDisplayed().assertHasClickAction().fetchSemanticsNode().boundsInRoot
+		}
+		assertTrue(rows.zipWithNext().all { (first, second) -> first.bottom <= second.top })
+		compose.onNodeWithText("Informasi berkas").performClick()
+		compose.runOnIdle {
+			assertEquals(1, infoClicks)
+			book.value = text.copy(pdfReading = PdfReading(manualShelf = LocalContentType.MANGA, mode = PdfMode.ORIGINAL))
+		}
+		compose.onNodeWithText("Rak: Manga").assertIsDisplayed()
+		compose.onNodeWithText("Cara baca: Halaman asli").assertIsDisplayed()
+		compose.onNodeWithText(source).assertIsDisplayed()
+	}
+
+	@Test fun pdfDetailsShowOneReaderPredictionOnlyWhenAllChaptersAgree() {
+		val config = Configuration(context.resources.configuration).apply { setLocale(java.util.Locale.US) }
+		val localized = android.view.ContextThemeWrapper(context.createConfigurationContext(config), R.style.Theme_Kotatsu)
+		val book = mutableStateOf(pdfBook(PdfKind.HYBRID))
+		compose.setContent {
+			CompositionLocalProvider(LocalContext provides localized, LocalConfiguration provides config) {
+				MaterialTheme {
+					PdfOptions(book.value, MaterialTheme.colorScheme.primary, centered = false,
+						save = { _, _, _ -> error("Unexpected write") }, onFileInfo = {})
+				}
+			}
+		}
+		compose.onNodeWithText("PDF · Mixed • On-device").assertHasNoClickAction()
+		compose.onNodeWithText("Shelf: Automatic (Manga)").assertHasClickAction()
+		compose.onNodeWithText("Reading mode: Automatic (Original pages)").assertHasClickAction()
+		compose.onNodeWithText("File information").assertHasClickAction()
+		compose.runOnIdle { book.value = pdfBook(PdfKind.IMAGE) }
+		compose.onNodeWithText("PDF · Image • On-device").assertIsDisplayed()
+		compose.runOnIdle { book.value = pdfBook(PdfKind.TEXT, PdfKind.IMAGE) }
+		compose.onNodeWithText("PDF · Mixed • On-device").assertIsDisplayed()
+		compose.onNodeWithText("Shelf: Automatic (Novel)").assertIsDisplayed()
+		compose.onNodeWithText("Reading mode: Automatic").assertIsDisplayed()
+		compose.runOnIdle { book.value = pdfBook(PdfKind.TEXT, null) }
+		compose.onNodeWithText("Reading mode: Automatic").assertIsDisplayed()
+		compose.runOnIdle { book.value = pdfBook(PdfKind.TEXT) }
+		compose.onNodeWithText("Reading mode: Automatic (Flowing text)").assertIsDisplayed()
+		compose.runOnIdle {
+			book.value = book.value.copy(pdfReading = PdfReading(manualShelf = LocalContentType.NOVEL, mode = PdfMode.REFLOW))
+		}
+		compose.onNodeWithText("Shelf: Novel").assertIsDisplayed()
+		compose.onNodeWithText("Reading mode: Flowing text").assertIsDisplayed()
+		compose.runOnIdle { book.value = pdfBook(PdfKind.UNKNOWN) }
+		compose.onNodeWithText("PDF · Undetermined • On-device").assertIsDisplayed()
+		compose.onNodeWithText("Reading mode: Automatic").assertIsDisplayed()
+	}
+
+	private fun pdfBook(vararg kinds: PdfKind?): LocalBook {
+		val chapters = kinds.mapIndexed { index, kind ->
+			val node = Node("$index", "file:///books/$index.pdf", "$index.pdf", false, 10L, 1L)
+			LocalChapter(node, emptyList(), pdfKind = kind)
+		}
+		val bookNode = chapters.singleOrNull()?.node ?: Node("books", "file:///books", "books", true, 0L, 1L)
+		return LocalBook(
+			rootUri = "file:///", node = bookNode, chapters = chapters, sidecars = emptyList(),
+			title = null, authors = emptySet(), description = null, cover = null,
+			ignored = 0, addedAt = 1L, scannedAt = 1L, newChapters = 0,
+			pdfReading = PdfReading().observe(kinds.first() ?: PdfKind.UNKNOWN),
+		)
+	}
 
     private fun assertTextOverflow(node: SemanticsNodeInteraction, expected: Boolean) {
         val results = mutableListOf<TextLayoutResult>()
