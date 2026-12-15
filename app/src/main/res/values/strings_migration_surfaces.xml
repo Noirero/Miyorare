@@ -5,6 +5,9 @@
     <string name="migration_surface_search_title">Search for a replacement title</string>
     <string name="migration_surface_search_again">Search again</string>
     <string name="migration_surface_source_failed">Could not search this source. Try again.</string>
+    <string name="migration_surface_all_failed">All sources failed. Check your connection and search again.</string>
+    <string name="migration_surface_partial_empty">No matches in the sources that responded. Some sources failed.</string>
+    <string name="migration_surface_partial_results">Some sources failed. Results are incomplete.</string>
     <string name="migration_surface_no_candidate">No matches</string>
     <string name="migration_surface_no_candidates_yet">No matches found yet.</string>
     <string name="migration_surface_use_candidate">Use this replacement</string>

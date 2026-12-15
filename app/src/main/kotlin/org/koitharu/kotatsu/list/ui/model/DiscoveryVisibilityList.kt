@@ -6,6 +6,8 @@ import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
 internal class DiscoveryVisibilityList(
 	val revision: PrivateFavouritesIsolation.SearchRevision,
 	private val rows: List<ListModel>,
+	// Scoped to one source ViewModel. Changes on query/filter/sort replacement, never on append.
+	internal val listingGeneration: Long? = null,
 	private val current: () -> Boolean = { true },
 ) : List<ListModel> by rows {
 	val isCurrent: Boolean

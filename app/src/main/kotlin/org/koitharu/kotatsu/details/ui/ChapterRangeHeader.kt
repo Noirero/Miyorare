@@ -14,7 +14,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -37,7 +36,8 @@ internal fun InlineChapterRangeHeader(range: ChapterRange, accent: Color, onClic
 	val palette = LocalMiyorareVisualPalette.current
 	val read = range.readCount
 	val state = stringResource(if (range.expanded) R.string.collapse else R.string.expand)
-	Surface(
+	DetailsMaterialSurface(
+		role = DetailsMaterialRole.RANGE,
 		onClick = onClick,
 		shape = RoundedCornerShape(MiyorareVisualTokens.RADIUS_CONTROL_DP.dp),
 		color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = if (palette.isModern) 0.82f else 1f),

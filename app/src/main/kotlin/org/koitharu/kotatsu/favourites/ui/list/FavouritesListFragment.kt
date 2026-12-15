@@ -10,6 +10,7 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
+import android.os.SystemClock
 import android.util.Log
 import android.text.InputType
 import android.view.Menu
@@ -34,6 +35,7 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import androidx.viewpager2.widget.ViewPager2
 import coil3.request.ImageRequest
+import coil3.request.SuccessResult
 import coil3.size.Size
 import com.google.android.material.bottomsheet.BottomSheetBehavior
 import com.google.android.material.bottomsheet.BottomSheetDialog
@@ -65,6 +67,7 @@ import org.koitharu.kotatsu.core.ui.MiyorareHeaderShapeDrawable
 import org.koitharu.kotatsu.core.ui.MiyorareMenuEntry
 import org.koitharu.kotatsu.core.ui.MiyorarePopupPlacement
 import org.koitharu.kotatsu.core.ui.MiyorareVisualTokens
+import org.koitharu.kotatsu.core.ui.dialog.setChoiceHeading
 import org.koitharu.kotatsu.core.ui.showMiyorareGlassMenu
 import org.koitharu.kotatsu.core.ui.list.ListSelectionController
 import org.koitharu.kotatsu.core.ui.miyorareViewPaletteFromPreferences
@@ -126,7 +129,7 @@ class FavouritesListFragment : MangaListFragment() {
 	override val paginationOffset = 32
 
 	private val coverPrefetchSemaphore = Semaphore(2)
-	private val prefetchedCovers = LinkedHashSet<String>()
+	private val coverPrefetchHistory = CoverPrefetchHistory(MAX_REMEMBERED_COVERS, SystemClock::elapsedRealtime)
 	private var coverPrefetchJob: Job? = null
 	private var pendingCoverPrefetchItems: List<ListModel>? = null
 	private val coverPrefetchRunnable = Runnable {
@@ -452,23 +455,14 @@ class FavouritesListFragment : MangaListFragment() {
 				for (candidate in candidates) {
 					launch {
 						coverPrefetchSemaphore.withPermit {
-							if (!prefetchedCovers.add(candidate.key)) return@withPermit
-							var completed = false
-							try {
+							coverPrefetchHistory.attempt(candidate.key) {
 								val request = ImageRequest.Builder(requireContext())
 									.data(candidate.coverUrl)
 									.size(size)
 									.mangaExtra(candidate.item.manga)
 									.stableMangaCoverKey(candidate.item.manga, candidate.coverUrl)
 									.build()
-								runCatchingCancellable { coil.execute(request) }
-								completed = true
-							} finally {
-								// A cancelled active request should be eligible again in the newest batch.
-								if (!completed) prefetchedCovers.remove(candidate.key)
-							}
-							while (prefetchedCovers.size > MAX_REMEMBERED_COVERS) {
-								prefetchedCovers.remove(prefetchedCovers.first())
+								runCatchingCancellable { coil.execute(request) }.getOrNull() is SuccessResult
 							}
 						}
 					}
@@ -1288,8 +1282,7 @@ class FavouritesListFragment : MangaListFragment() {
 			}
 			val checked = BooleanArray(categories.size) { index -> categories[index].id in group.categoryIds }
 			MaterialAlertDialogBuilder(requireContext())
-				.setTitle(R.string.library_group_placement)
-				.setMessage(R.string.library_group_placement_summary)
+				.setChoiceHeading(getString(R.string.library_group_placement), R.string.library_group_placement_summary)
 				.setMultiChoiceItems(
 					categories.map { it.title }.toTypedArray(),
 					checked,

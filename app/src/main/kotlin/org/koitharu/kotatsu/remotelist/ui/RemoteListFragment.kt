@@ -10,6 +10,8 @@ import androidx.core.view.MenuProvider
 import androidx.fragment.app.viewModels
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.RecyclerView
+import org.koitharu.kotatsu.core.ui.list.fastscroll.FastScroller
+import org.koitharu.kotatsu.list.ui.model.DiscoveryVisibilityList
 import org.koitharu.kotatsu.list.ui.model.ListHeader
 import org.koitharu.kotatsu.list.ui.model.ButtonFooter
 import com.google.android.material.snackbar.Snackbar
@@ -89,8 +91,29 @@ class RemoteListFragment : MangaListFragment(), FilterCoordinator.Owner {
             else -> null
         }
 
+    private var viewport: CatalogViewport? = null
+
+    internal override fun beforeDiscoveryClear(rows: DiscoveryVisibilityList) {
+        viewport?.capture(rows)
+    }
+
+    internal override fun beforeDiscoveryDraw(rows: DiscoveryVisibilityList): Boolean =
+        viewport?.beforeDraw(rows) ?: true
+
+    override fun onFastScrollStart(fastScroller: FastScroller) {
+        viewport?.cancel()
+        super.onFastScrollStart(fastScroller)
+    }
+
+    override fun onDestroyView() {
+        viewport?.detach()
+        viewport = null
+        super.onDestroyView()
+    }
+
     override fun onViewBindingCreated(binding: FragmentListBinding, savedInstanceState: Bundle?) {
         super.onViewBindingCreated(binding, savedInstanceState)
+        if (guardsDiscoveryVisibility) viewport = CatalogViewport(binding.recyclerView)
         addMenuProvider(RemoteListMenuProvider())
         addMenuProvider(MangaSearchMenuProvider(filterCoordinator, viewModel, activity))
         viewModel.isRandomLoading.observe(viewLifecycleOwner, MenuInvalidator(requireActivity()))
@@ -111,6 +134,7 @@ class RemoteListFragment : MangaListFragment(), FilterCoordinator.Owner {
     override fun onItemClick(item: MangaListModel, view: View) {
         if (!isDiscoveryRowCurrent(item)) return
         pauseSourcePackListWorkForDetails()
+        viewport?.opening(item.id)
         super.onItemClick(item, view)
     }
 

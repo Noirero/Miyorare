@@ -3,6 +3,8 @@ package org.koitharu.kotatsu.suggestions.ui
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.map
+import org.koitharu.kotatsu.core.util.ext.MutableEventFlow
+import org.koitharu.kotatsu.core.util.ext.call
 import org.koitharu.kotatsu.list.domain.ListFilterOption
 import org.koitharu.kotatsu.list.ui.model.DiscoveryVisibilityList
 import org.koitharu.kotatsu.list.ui.model.ListHeader
@@ -48,18 +50,22 @@ class SuggestionsViewModel @Inject constructor(
 	override val listMode = settings.observeAsFlow(AppSettings.KEY_LIST_MODE_SUGGESTIONS) { suggestionsListMode }
 		.stateIn(viewModelScope + Dispatchers.Default, SharingStarted.Eagerly, settings.suggestionsListMode)
 
+	private val filterGeneration = java.util.concurrent.atomic.AtomicLong()
+
 	override val content: StateFlow<List<ListModel>> = combine(
 		combine(
 			quickFilter.appliedOptions,
 			settings.observeAsFlow(AppSettings.KEY_DISABLE_NSFW) { isNsfwContentDisabled },
 		) { filters, skipNsfw -> filters to skipNsfw }
 			.flatMapLatest { (selected, skipNsfw) ->
+				val generation = filterGeneration.incrementAndGet()
 				val effective = if (skipNsfw) selected + ListFilterOption.SFW else selected
-				repository.observeDiscovery(effective).map { Triple(selected, skipNsfw, it) }
+				repository.observeDiscovery(effective).map { Triple(selected, skipNsfw, generation to it) }
 			},
 		settings.observeAsFlow(AppSettings.KEY_SUGGESTIONS_HIDE_LIBRARY) { isSuggestionsHideLibrary },
 		observeListModeWithTriggers(),
-	) { (filters, skipNsfw, candidates), hideLibrary, mode ->
+	) { (filters, skipNsfw, projection), hideLibrary, mode ->
+		val (generation, candidates) = projection
 		if (candidates == null || !candidates.isCurrent) return@combine listOf(LoadingState)
 		val libraryIds = candidates.rows.filter { it.inNormalLibrary }.mapTo(HashSet()) { it.manga.id }
 		// Resolve eligibility/metadata before counting hidden rows. Never disclose Private-only rows.
@@ -83,7 +89,7 @@ class SuggestionsViewModel @Inject constructor(
 			))
 			addAll(visible)
 		}
-		val snapshot = DiscoveryVisibilityList(candidates.revision, items) {
+		val snapshot = DiscoveryVisibilityList(candidates.revision, items, generation) {
 			filters == quickFilter.appliedOptions.value &&
 				skipNsfw == settings.isNsfwContentDisabled &&
 				hideLibrary == settings.isSuggestionsHideLibrary
@@ -109,9 +115,13 @@ class SuggestionsViewModel @Inject constructor(
 		const val SHOW_LIBRARY = "suggestions_show_library"
 	}
 
+	val updateFailed = MutableEventFlow<Unit>()
+	private var updateJob: kotlinx.coroutines.Job? = null
+
 	fun updateSuggestions() {
-		launchJob(Dispatchers.Default) {
-			suggestionsScheduler.startNow()
+		if (updateJob?.isActive == true) return
+		updateJob = launchJob(Dispatchers.Default) {
+			if (suggestionsScheduler.updateFailed()) updateFailed.call(Unit)
 		}
 	}
 }

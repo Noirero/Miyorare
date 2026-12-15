@@ -17,6 +17,7 @@ import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.flow.filterNotNull
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.ui.BaseActivity
+import org.koitharu.kotatsu.core.ui.dialog.setChoiceHeading
 import org.koitharu.kotatsu.core.ui.model.MangaOverride
 import org.koitharu.kotatsu.core.util.ext.consumeAll
 import org.koitharu.kotatsu.core.util.ext.getDisplayMessage
@@ -192,13 +193,13 @@ class OverrideConfigActivity : BaseActivity<ActivityOverrideEditBinding>(), View
 			"${getString(field.labelRes)}\n${field.value.toMetadataPreview()}"
 		}.toTypedArray()
 		MaterialAlertDialogBuilder(this)
-			.setTitle(
+			.setChoiceHeading(
 				getString(
 					R.string.tracker_metadata_preview_title,
 					getString(candidate.service.titleResId),
 				),
+				R.string.tracker_metadata_preview_message,
 			)
-			.setMessage(R.string.tracker_metadata_preview_message)
 			.setMultiChoiceItems(labels, checked) { _, which, isChecked ->
 				if (which in checked.indices) checked[which] = isChecked
 			}

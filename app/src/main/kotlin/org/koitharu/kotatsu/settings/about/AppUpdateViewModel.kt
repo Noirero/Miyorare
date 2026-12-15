@@ -11,6 +11,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.koitharu.kotatsu.BuildConfig
@@ -20,6 +21,7 @@ import org.koitharu.kotatsu.core.ui.BaseViewModel
 import org.koitharu.kotatsu.core.util.ext.MutableEventFlow
 import org.koitharu.kotatsu.core.util.ext.call
 import org.koitharu.kotatsu.core.util.ext.requireValue
+import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
 import java.io.File
 import java.io.IOException
 import javax.inject.Inject
@@ -34,6 +36,8 @@ class AppUpdateViewModel @Inject constructor(
 ) : BaseViewModel() {
 
 	val nextVersion = repository.observeAvailableUpdate()
+	private val check = MutableStateFlow<Result<Unit>?>(Result.success(Unit))
+	val checkResult = check.asStateFlow()
 	val downloadProgress = MutableStateFlow(-1f)
 	val installIntent = MutableStateFlow<Intent?>(null)
 	val onDownloadDone = MutableEventFlow<Intent>()
@@ -41,9 +45,16 @@ class AppUpdateViewModel @Inject constructor(
 	private var downloadJob: Job? = null
 
 	init {
-		if (nextVersion.value == null) {
-			launchLoadingJob(Dispatchers.Default) {
-				repository.fetchUpdate()
+		checkForUpdate()
+	}
+
+	fun checkForUpdate() {
+		if (nextVersion.value != null || check.value == null) return
+		check.value = null
+		launchLoadingJob {
+			check.value = runCatchingCancellable {
+				repository.fetchUpdateOrThrow()
+				Unit
 			}
 		}
 	}

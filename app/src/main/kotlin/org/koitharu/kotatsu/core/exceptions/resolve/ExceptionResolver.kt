@@ -27,13 +27,10 @@ import org.koitharu.kotatsu.core.ui.dialog.buildAlertDialog
 import org.koitharu.kotatsu.core.util.ext.isHttpUrl
 import org.koitharu.kotatsu.core.util.ext.restartApplication
 import org.koitharu.kotatsu.details.ui.pager.EmptyMangaReason
-import org.koitharu.kotatsu.parsers.exception.AuthRequiredException
 import org.koitharu.kotatsu.parsers.exception.NotFoundException
 import org.koitharu.kotatsu.parsers.model.Manga
-import org.koitharu.kotatsu.parsers.model.MangaSource
 import org.koitharu.kotatsu.scrobbling.common.domain.ScrobblerAuthRequiredException
 import org.koitharu.kotatsu.scrobbling.common.ui.ScrobblerAuthHelper
-import org.koitharu.kotatsu.settings.sources.auth.SourceAuthActivity
 import java.security.cert.CertPathValidatorException
 import javax.inject.Inject
 import javax.inject.Provider
@@ -52,9 +49,6 @@ class ExceptionResolver private constructor(
     private val browserActionContract = host.registerForActivityResult(BrowserActivity.Contract()) {
         handleActivityResult(BrowserActivity.TAG, it)
     }
-    private val sourceAuthContract = host.registerForActivityResult(SourceAuthActivity.Contract()) {
-        handleActivityResult(SourceAuthActivity.TAG, it)
-    }
     private val cloudflareContract = host.registerForActivityResult(CloudFlareActivity.Contract()) {
         handleActivityResult(CloudFlareActivity.TAG, it)
     }
@@ -66,7 +60,6 @@ class ExceptionResolver private constructor(
     suspend fun resolve(e: Throwable): Boolean = host.lifecycleScope.async {
         when (e) {
             is CloudFlareProtectedException -> resolveCF(e)
-            is AuthRequiredException -> resolveAuthException(e.source)
             is SSLException,
             is CertPathValidatorException -> {
                 showSslErrorDialog()
@@ -126,11 +119,6 @@ class ExceptionResolver private constructor(
     private suspend fun resolveCF(e: CloudFlareProtectedException): Boolean = suspendCoroutine { cont ->
         continuations[CloudFlareActivity.TAG] = cont
         cloudflareContract.launch(e)
-    }
-
-    private suspend fun resolveAuthException(source: MangaSource): Boolean = suspendCoroutine { cont ->
-        continuations[SourceAuthActivity.TAG] = cont
-        sourceAuthContract.launch(source)
     }
 
     private fun openInBrowser(url: String) {
@@ -229,8 +217,7 @@ class ExceptionResolver private constructor(
         @StringRes
         fun getResolveStringId(e: Throwable) = when (e) {
             is CloudFlareProtectedException -> R.string.captcha_solve
-            is ScrobblerAuthRequiredException,
-            is AuthRequiredException -> R.string.sign_in
+            is ScrobblerAuthRequiredException -> R.string.sign_in
 
             is NotFoundException -> if (e.url.isHttpUrl()) R.string.open_in_browser else 0
             is UnsupportedSourceException -> if (e.manga != null) R.string.alternatives else 0

@@ -77,6 +77,9 @@ class FavouritesContainerViewModel @Inject constructor(
 		savedStateHandle[EXTRA_FAVOURITE_SPACE] ?: FavouriteSpace.NORMAL.dbValue,
 	)
 
+	val deletedCategoryIds = favouritesRepository.observeDeletedCategoryIds(favouriteSpace)
+		.map { it.toSet() }.distinctUntilChanged()
+
 	val sets = favouritesRepository.observeSets(favouriteSpace).stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 	private val selectedSet = setSelection.observeSelection(favouriteSpace, contentTypeStore.selectedType(favouriteSpace))
 		.stateIn(viewModelScope, SharingStarted.Eagerly, null)
@@ -114,11 +117,11 @@ class FavouritesContainerViewModel @Inject constructor(
 
 	private val categoriesStateFlow = selectedSet.filterNotNull().flatMapLatest { selection ->
 		favouritesRepository.observeCategoriesForLibrary(selection.set.setId, favouriteSpace)
-			.map { ScopedCategories(selection.type, it) }
+			.map { ScopedCategories(selection.type, selection.set.setId, it) }
 	}
 		.withErrorHandling()
 		.distinctUntilChanged { old, new ->
-			old.type == new.type && old.items.size == new.items.size && old.items.indices.all { index ->
+			old.type == new.type && old.setId == new.setId && old.items.size == new.items.size && old.items.indices.all { index ->
 				old.items[index].id == new.items[index].id && old.items[index].title == new.items[index].title
 			}
 		}
@@ -147,6 +150,7 @@ class FavouritesContainerViewModel @Inject constructor(
 		val hiddenVirtualCategoryIds = hiddenBySpace[favouriteSpace]?.get(type).orEmpty()
 		CategoryStructure(
 			type = type,
+			setId = scope.setId,
 			categories = scope.items.filter { category ->
 				val isNovel = category.id in novelCategoryIds
 				if (type == FavouriteContentType.NOVEL) isNovel else !isNovel
@@ -229,6 +233,7 @@ class FavouritesContainerViewModel @Inject constructor(
 		val counts = snapshot.takeIf { it.key == expectedKey }
 		FavouriteTabs(
 			type = structure.type,
+			setId = structure.setId,
 			items = structure.categories.toUi(
 				showAll = structure.showAll,
 				allCount = counts?.allCount ?: 0,
@@ -450,7 +455,7 @@ class FavouritesContainerViewModel @Inject constructor(
 		else -> null
 	}
 
-	private data class ScopedCategories(val type: FavouriteContentType, val items: List<FavouriteCategory>)
+	private data class ScopedCategories(val type: FavouriteContentType, val setId: Long, val items: List<FavouriteCategory>)
 
 	private data class ContentTypeState(
 		val type: FavouriteContentType,
@@ -459,6 +464,7 @@ class FavouritesContainerViewModel @Inject constructor(
 
 	private data class CategoryStructure(
 		val type: FavouriteContentType,
+		val setId: Long,
 		val categories: List<FavouriteCategory>,
 		val showAll: Boolean,
 		val includeDownloaded: Boolean,

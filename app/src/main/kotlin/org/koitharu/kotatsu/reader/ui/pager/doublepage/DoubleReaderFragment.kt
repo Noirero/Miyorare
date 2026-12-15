@@ -120,7 +120,8 @@ open class DoubleReaderFragment : BaseReaderFragment<FragmentReaderDoubleBinding
 
 	override fun switchPageBy(delta: Int) {
 		if (delta.absoluteValue > 1 || !isAnimationEnabled()) {
-			switchPageTo(getCurrentItem() + delta + delta, false)
+			val current = getCurrentItem()
+			if (current >= 0) scrollToPhysical(relativeSpread(current, delta))
 			return
 		}
 		val rv = viewBinding?.recyclerView ?: return
@@ -128,7 +129,10 @@ open class DoubleReaderFragment : BaseReaderFragment<FragmentReaderDoubleBinding
 		rv.smoothScrollBy(distance, 0, AccelerateDecelerateInterpolator())
 	}
 
-	override fun switchPageTo(position: Int, smooth: Boolean) {
+	override fun switchPageTo(position: Int, smooth: Boolean) = scrollToPhysical(position)
+
+	private fun scrollToPhysical(position: Int) {
+		if (position !in 0 until (readerAdapter?.itemCount ?: 0)) return
 		val lm = viewBinding?.recyclerView?.layoutManager as? LinearLayoutManager ?: return
 		val targetPosition = position.toPagePosition()
 		lm.scrollToPositionWithOffset(targetPosition, 0)
@@ -136,13 +140,17 @@ open class DoubleReaderFragment : BaseReaderFragment<FragmentReaderDoubleBinding
 
 	override fun getCurrentState(): ReaderState? = viewBinding?.run {
 		val adapter = recyclerView.adapter as? BaseReaderAdapter<*>
-		val page = adapter?.getItemOrNull(getCurrentItem()) ?: return@run null
+		val first = getCurrentItem()
+		if (first < 0) return@run null
+		val page = adapter?.getItemOrNull(spreadAnchor(first, adapter.itemCount, isReversed)) ?: return@run null
 		ReaderState(
 			chapterId = page.chapterId,
 			page = page.index,
 			scroll = 0,
 		)
 	}
+
+	protected open val isReversed: Boolean = false
 
 	protected open fun notifyPageChanged(lowerPos: Int, upperPos: Int) {
 		viewModel.onCurrentPageChanged(lowerPos, upperPos)
@@ -205,3 +213,8 @@ open class DoubleReaderFragment : BaseReaderFragment<FragmentReaderDoubleBinding
 		}
 	}
 }
+
+internal fun spreadAnchor(first: Int, count: Int, reversed: Boolean): Int =
+	if (reversed && first + 1 < count) first + 1 else first
+
+internal fun relativeSpread(current: Int, physicalDelta: Int): Int = current + 2 * physicalDelta

@@ -3,6 +3,7 @@ package org.koitharu.kotatsu.reader.ui
 import android.content.res.Resources
 import android.os.SystemClock
 import android.view.MotionEvent
+import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.lifecycleScope
 import dagger.assisted.Assisted
@@ -59,11 +60,16 @@ class ScrollTimer @AssistedInject constructor(
 	private var isTouchDown = MutableStateFlow(false)
 	private val isRunning = MutableStateFlow(false)
 	private val maxStepPx = resources.resolveDp(MAX_STEP_DP)
+	private val dwell = PageDwell()
 
 	val isActive: StateFlow<Boolean>
 		get() = isRunning
 
 	init {
+		// The next tick may not run until after the activity has resumed.
+		lifecycleOwner.lifecycle.addObserver(object : DefaultLifecycleObserver {
+			override fun onPause(owner: LifecycleOwner) = dwell.pause(SystemClock.elapsedRealtime())
+		})
 		settings.observeAsFlow(AppSettings.KEY_READER_AUTOSCROLL_SPEED) {
 			readerAutoscrollSpeed
 		}.flowOn(Dispatchers.Default)
@@ -124,7 +130,7 @@ class ScrollTimer @AssistedInject constructor(
 			// stepPx is fractional; carry the leftover between ticks so a sub-pixel step still
 			// scrolls at the right average rate on every screen density.
 			var pixelCarry = 0f
-			var lastProgressAt = SystemClock.elapsedRealtime()
+			dwell.reset(if (listener.isReaderResumed()) SystemClock.elapsedRealtime() else null)
 			while (isActive) {
 				if (isPaused()) {
 					speedFactor = (speedFactor - SPEED_FACTOR_DELTA).coerceAtLeast(0f)
@@ -136,12 +142,13 @@ class ScrollTimer @AssistedInject constructor(
 				} else if (speedFactor == 0f) {
 					delayUntilResumed()
 					// The pause is not dwell time on the page, so don't let it count.
-					lastProgressAt = SystemClock.elapsedRealtime()
+					dwell.reset()
 					continue
 				} else {
 					delay((delayMs * (1f + speedFactor * 2)).toLong())
 				}
 				if (!listener.isReaderResumed()) {
+					dwell.pause(SystemClock.elapsedRealtime())
 					continue
 				}
 				pixelCarry += stepPx
@@ -156,10 +163,10 @@ class ScrollTimer @AssistedInject constructor(
 				// stayed up for 6-7s.
 				val now = SystemClock.elapsedRealtime()
 				if (didScroll) {
-					lastProgressAt = now
-				} else if (now - lastProgressAt >= pageSwitchDelay) {
+					dwell.reset(now)
+				} else if (dwell.elapsed(now) >= pageSwitchDelay) {
 					listener.switchPageBy(1)
-					lastProgressAt = SystemClock.elapsedRealtime()
+					dwell.reset(SystemClock.elapsedRealtime())
 				}
 			}
 		}

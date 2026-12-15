@@ -97,10 +97,12 @@ class WebtoonImageView @JvmOverloads constructor(
 	}
 
 	override fun onDownSamplingChanged() {
+		val previousScroll = scrollPos
 		super.onDownSamplingChanged()
 		if (isReady) {
 			adjustScale()
 			onImageEventListener.onReady()
+			scrollTo(previousScroll)
 		}
 	}
 

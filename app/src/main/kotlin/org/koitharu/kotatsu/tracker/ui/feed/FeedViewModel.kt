@@ -21,7 +21,6 @@ import org.koitharu.kotatsu.core.prefs.observeAsFlow
 import org.koitharu.kotatsu.core.ui.BaseViewModel
 import org.koitharu.kotatsu.core.ui.widgets.ChipsView
 import org.koitharu.kotatsu.core.ui.util.ReversibleAction
-import org.koitharu.kotatsu.core.ui.util.ReversibleHandle
 import org.koitharu.kotatsu.core.util.ext.MutableEventFlow
 import org.koitharu.kotatsu.core.util.ext.groupByDateBucket
 import org.koitharu.kotatsu.core.util.ext.call
@@ -175,21 +174,12 @@ class FeedViewModel @Inject constructor(
 
 	fun remove(ids: Set<Long>) {
 		launchJob(Dispatchers.Default) {
-			val handles = ids.mapNotNull { repository.removeLog(it) }
-			if (handles.isEmpty()) return@launchJob
-			onActionDone.call(
-				ReversibleAction(R.string.feed_entry_removed, ReversibleHandle { handles.forEach { it.reverse() } }),
-			)
-		}
-	}
-
-
-	fun remove(item: FeedItem) {
-		launchJob(Dispatchers.Default) {
-			val handle = repository.removeLog(item.id) ?: return@launchJob
+			val handle = repository.removeLogs(ids) ?: return@launchJob
 			onActionDone.call(ReversibleAction(R.string.feed_entry_removed, handle))
 		}
 	}
+
+	fun remove(item: FeedItem) = remove(setOf(item.id))
 
 	fun dismissGesturesTip() {
 		settings.closeTip(TIP_GESTURES)

@@ -105,10 +105,13 @@ class FavoriteDialog : ComposeAlertDialogFragment() {
 	@Composable
 	override fun Content() {
 		val context = LocalContext.current
-		val content by viewModel.content.collectAsState()
+		val dialogContent by viewModel.content.collectAsState()
 		val isSaving by viewModel.isSaving.collectAsState()
 		val sets by viewModel.sets.collectAsState()
 		val activeSet by viewModel.activeSet.collectAsState()
+		// Content is tagged with its Set; until the tag matches the viewed Set, show loading
+		// instead of composing the previous Set's categories under the new Set's identity.
+		val content = if (dialogContent.setId == activeSet?.setId) dialogContent.items else listOf(LoadingState)
 		val otherMemberships by viewModel.otherSetMemberships.collectAsState()
 		val query by viewModel.searchQuery.collectAsState()
 		val title = remember { viewModel.manga.joinToStringWithLimit(context, 92) { it.title } }
@@ -146,7 +149,7 @@ class FavoriteDialog : ComposeAlertDialogFragment() {
 						val categoryCount = content.count { it is MangaCategoryItem }
 						val pageSize = calculatePageSize(maxHeight.value.toInt(), categoryCount)
 						Column {
-							key(activeSet?.setId, query) { CategoryContent(content, !isSaving, pageSize) }
+							key(activeSet?.setId, query) { CategoryContent(content, !isSaving, pageSize, activeSet?.setId ?: 0L) }
 						}
 					}
 					if (otherMemberships.isNotEmpty()) {
@@ -236,7 +239,7 @@ class FavoriteDialog : ComposeAlertDialogFragment() {
 	}
 
 	@Composable
-	private fun CategoryContent(content: List<Any>, enabled: Boolean, pageSize: Int) {
+	private fun CategoryContent(content: List<Any>, enabled: Boolean, pageSize: Int, setId: Long) {
 		val categories = content.filterIsInstance<MangaCategoryItem>()
 		when {
 			content.any { it is LoadingState } -> Box(
@@ -252,15 +255,14 @@ class FavoriteDialog : ComposeAlertDialogFragment() {
 					modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
 				)
 			}
-			categories.isNotEmpty() -> CategoryPages(categories, enabled, pageSize)
+			categories.isNotEmpty() -> CategoryPages(categories, enabled, pageSize, setId)
 			else -> Text(stringResource(R.string.category_set_empty), modifier = Modifier.padding(vertical = 24.dp))
 		}
 	}
 
 	@Composable
-	private fun CategoryPages(categories: List<MangaCategoryItem>, enabled: Boolean, pageSize: Int) {
+	private fun CategoryPages(categories: List<MangaCategoryItem>, enabled: Boolean, pageSize: Int, setId: Long) {
 		val pages = remember(categories, pageSize) { categories.chunked(pageSize) }
-		val setId = viewModel.activeSet.value?.setId ?: 0L
 		val pagerState = rememberPagerState(initialPage = viewModel.getPage(setId).coerceIn(0, pages.lastIndex), pageCount = { pages.size })
 		LaunchedEffect(pagerState, setId) { snapshotFlow { pagerState.currentPage }.collect { viewModel.rememberPage(setId, it) } }
 		val firstPageSize = minOf(pageSize, categories.size)

@@ -73,6 +73,7 @@ import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
 import org.koitharu.kotatsu.R
+import org.koitharu.kotatsu.core.prefs.MangaDetailsVisualStyle
 import org.koitharu.kotatsu.core.model.getTitle
 import org.koitharu.kotatsu.core.model.isLocal
 import org.koitharu.kotatsu.core.model.titleResId
@@ -351,7 +352,8 @@ private fun HeroSourceCard(
 				Icon(
 					painter = painterResource(if (visible) R.drawable.ic_visibility else R.drawable.ic_visibility_off),
 					contentDescription = stringResource(if (visible) R.string.details_hide_source else R.string.details_show_source),
-					tint = if (palette.isModern) palette.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
+					tint = LocalMangaDetailsMaterial.current?.accent
+						?: if (palette.isModern) palette.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
 					modifier = Modifier.size(if (palette.isModern) 18.dp else 17.dp)
 						.testTag(if (visible) "hero-source-eye-open" else "hero-source-eye-off"),
 				)
@@ -359,8 +361,9 @@ private fun HeroSourceCard(
 		}
 	}
 
-	if (!palette.isModern) {
-		Surface(
+	if (!palette.isModern || LocalMangaDetailsMaterial.current != null) {
+		DetailsMaterialSurface(
+			role = DetailsMaterialRole.METADATA,
 			shape = shape,
 			color = MaterialTheme.colorScheme.surfaceContainerHigh,
 			border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
@@ -463,7 +466,7 @@ private fun HeroStatusCard(
 	modifier: Modifier = Modifier,
 ) {
 	val palette = LocalMiyorareVisualPalette.current
-	val statusColor = if (palette.isModern) {
+	val statusColor = LocalMangaDetailsMaterial.current?.accent ?: if (palette.isModern) {
 		if (palette.effectLevel == VisualEffectLevel.LIGHT) palette.primary else accent
 	} else {
 		accent
@@ -561,8 +564,9 @@ private fun HeroStatusCard(
 		}
 	}
 
-	if (!palette.isModern) {
-		Surface(
+	if (!palette.isModern || LocalMangaDetailsMaterial.current != null) {
+		DetailsMaterialSurface(
+			role = DetailsMaterialRole.METADATA,
 			shape = shape,
 			color = MaterialTheme.colorScheme.surfaceContainerHigh,
 			border = BorderStroke(0.9.dp, accent.copy(alpha = 0.34f)),
@@ -751,6 +755,7 @@ internal fun PrimaryDetailsActions(
 	onReadClick: () -> Unit,
 ) {
 	val palette = LocalMiyorareVisualPalette.current
+	val material = LocalMangaDetailsMaterial.current
 	val isChaptersLoading = isLoading && (historyInfo.totalChapters <= 0 || historyInfo.isChapterMissing)
 	val readEnabled = !isChaptersLoading && historyInfo.isValid
 	val readLabel = when {
@@ -759,14 +764,15 @@ internal fun PrimaryDetailsActions(
 		else -> stringResource(R.string.read)
 	}
 	val readContainer = if (readEnabled) accent else accent.copy(alpha = 0.38f)
-	val readContent = if (palette.isModern) {
+	val readContent = material?.onAccent ?: if (palette.isModern) {
 		palette.onButton
 	} else if (accent.luminanceIsLight()) {
 		Color.Black
 	} else {
 		Color.White
 	}
-	val controlShape = RoundedCornerShape(MiyorareVisualTokens.RADIUS_CONTROL_DP.dp)
+	val defaultShape = RoundedCornerShape(MiyorareVisualTokens.RADIUS_CONTROL_DP.dp)
+	val controlShape = material?.shape(defaultShape) ?: defaultShape
 	val readGradientAlpha = if (!readEnabled) {
 		0.52f
 	} else {
@@ -784,7 +790,9 @@ internal fun PrimaryDetailsActions(
 		horizontalArrangement = Arrangement.spacedBy(10.dp),
 		verticalAlignment = Alignment.CenterVertically,
 	) {
-		Surface(
+		DetailsMaterialSurface(
+			role = DetailsMaterialRole.CONTROL,
+			highlighted = isFavourite,
 			shape = controlShape,
 			color = if (palette.isModern) {
 				if (isFavourite) {
@@ -848,7 +856,7 @@ internal fun PrimaryDetailsActions(
 			}
 		}
 
-		val readShadow = if (palette.isModern && readEnabled) {
+		val readShadow = if (material == null && palette.isModern && readEnabled) {
 			when (palette.effectLevel) {
 				VisualEffectLevel.LIGHT -> 2.dp
 				VisualEffectLevel.BALANCED -> 7.dp
@@ -857,7 +865,9 @@ internal fun PrimaryDetailsActions(
 		} else {
 			0.dp
 		}
-		val readBrush = if (palette.isModern) {
+		val readBrush = if (material != null) {
+			Brush.horizontalGradient(listOf(readContainer, readContainer))
+		} else if (palette.isModern) {
 			when (palette.effectLevel) {
 				VisualEffectLevel.LIGHT -> Brush.horizontalGradient(
 					0f to palette.primary.copy(alpha = readGradientAlpha),
@@ -900,6 +910,7 @@ internal fun PrimaryDetailsActions(
 				)
 				.clip(controlShape)
 				.background(readBrush)
+				.detailsMaterialDecoration(material, role = DetailsMaterialRole.CONTROL)
 				.border(
 					if (palette.isModern) 1.dp else 0.dp,
 					if (palette.isModern) {
@@ -1062,6 +1073,15 @@ internal fun InlineChapterHeader(
 		pluralStringResource(R.plurals.chapters, safeTotal, safeTotal)
 	}
 	val toolbarAccent = accent
+	val manageSurface = LocalMangaDetailsMaterial.current?.takeIf {
+		when (it.style) {
+			MangaDetailsVisualStyle.AURORA, MangaDetailsVisualStyle.BLOOM,
+			MangaDetailsVisualStyle.CINEMATIC, MangaDetailsVisualStyle.NEXUS -> true
+			else -> false
+		}
+	}
+	val manageBackground = if (manageSurface == null) Modifier else
+		Modifier.background(manageSurface.surface, RoundedCornerShape(8.dp))
 	Spacer(Modifier.height(if (palette.isModern) 6.dp else 8.dp))
 	Column(
 		modifier = Modifier
@@ -1086,7 +1106,7 @@ internal fun InlineChapterHeader(
 				color = toolbarAccent,
 				fontWeight = FontWeight.SemiBold,
 				maxLines = 1,
-				modifier = Modifier
+				modifier = manageBackground
 					.clickable(onClick = onManage)
 					.padding(horizontal = 4.dp, vertical = 6.dp),
 			)
@@ -1094,7 +1114,8 @@ internal fun InlineChapterHeader(
 		if (!expanded) return@Column
 		if (palette.isModern) {
 			Spacer(Modifier.height(2.dp))
-			Surface(
+			DetailsMaterialSurface(
+				role = DetailsMaterialRole.CONTROL,
 				shape = RoundedCornerShape(MiyorareVisualTokens.RADIUS_CONTROL_DP.dp),
 				color = when (palette.effectLevel) {
 					VisualEffectLevel.LIGHT -> MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.64f)
@@ -1371,7 +1392,9 @@ internal fun InlineChapterCard(
 		null
 	}
 
-	Surface(
+	DetailsMaterialSurface(
+		role = DetailsMaterialRole.CHAPTER,
+		highlighted = isSelected || item.isCurrent,
 		shape = RoundedCornerShape(MiyorareVisualTokens.RADIUS_CARD_DP.dp),
 		color = rowColor,
 		border = border,

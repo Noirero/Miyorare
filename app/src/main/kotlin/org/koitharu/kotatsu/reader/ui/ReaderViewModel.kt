@@ -651,26 +651,56 @@ class ReaderViewModel @Inject constructor(
         }?.toMangaPage()
     }
 
-    fun switchChapter(id: Long, page: Int, scroll: Int = 0, resume: Boolean = false) {
+    internal val emptyChapter = MutableEventFlow<ChapterRetry>()
+    private var chapterRequest = 0L
+
+    internal fun canRetryChapter(request: ChapterRetry) =
+        request.isCurrent(chapterRequest, getCurrentState()?.chapterId) && mutableExhentaiFileChange.value == null
+
+    internal fun retryChapter(request: ChapterRetry) {
+        if (canRetryChapter(request)) {
+            switchChapter(request.target, request.page, request.scroll, request.resume, request.peek, request.bookmarkImageId)
+        }
+    }
+
+    fun switchChapter(
+        id: Long, page: Int, scroll: Int = 0, resume: Boolean = false, peek: Boolean? = null,
+        bookmarkImageId: Long? = null,
+    ) {
         if (mutableExhentaiFileChange.value != null) return
+        val epub = getMangaOrNull()?.isEpub == true
+        if (epub) peek?.let(::setPeekMode)
+        val request = ChapterRetry(++chapterRequest, getCurrentState()?.chapterId, id, page, scroll, resume, peek, bookmarkImageId)
         val prevJob = loadingJob
         loadingJob = launchLoadingJob(Dispatchers.Default) {
             prevJob?.cancelAndJoin()
             if (!chaptersLoader.loadSingleChapter(id)) {
+                ensureActive()
+                if (getMangaOrNull()?.isEpub != true) emptyChapter.call(request)
                 return@launchLoadingJob
             }
             val requested = if (resume) chapterResumeState(id) else ReaderState(id, page, scroll)
             if (mutableExhentaiFileChange.value != null) return@launchLoadingJob
-            val newState = clampChapterPosition(requested)
+            val clamped = clampChapterPosition(requested)
+            val pages = chaptersLoader.snapshot()
+            val newState = if (bookmarkImageId == null) clamped else {
+                val image = pages.firstOrNull { it.chapterId == id && it.index == page }
+                clamped.copy(scroll = request.bookmarkScroll(image?.id))
+            }
+            val loaded = ReaderContent(pages, newState)
             // Opening a chapter explicitly starts a new visit, including reopening this chapter.
-            visitAcknowledgement.reset()
-            content.value = ReaderContent(chaptersLoader.snapshot(), newState)
-            saveCurrentState(newState)
+            kotlinx.coroutines.withContext(Dispatchers.Main.immediate) {
+                if (!epub) peek?.let(::setPeekMode)
+                visitAcknowledgement.reset()
+                content.value = loaded
+                saveCurrentState(newState)
+            }
         }
     }
 
     fun switchChapterBy(delta: Int) {
         if (mutableExhentaiFileChange.value != null) return
+        val serial = ++chapterRequest
         val prevJob = loadingJob
         loadingJob = launchLoadingJob(Dispatchers.Default) {
             prevJob?.cancelAndJoin()
@@ -687,6 +717,11 @@ class ReaderViewModel @Inject constructor(
                 prevState.chapterId
             }
             if (!chaptersLoader.loadSingleChapter(newChapterId)) {
+                ensureActive()
+                if (getMangaOrNull()?.isEpub != true) {
+                    emptyChapter.call(ChapterRetry(serial, prevState.chapterId, newChapterId, prevState.page,
+                        prevState.scroll, delta != 0, null))
+                }
                 return@launchLoadingJob
             }
             val newState = clampChapterPosition(if (delta == 0) prevState else chapterResumeState(newChapterId))
@@ -698,7 +733,12 @@ class ReaderViewModel @Inject constructor(
     }
 
     @MainThread
-    fun onCurrentPageChanged(lowerPos: Int, upperPos: Int) {
+    fun onCurrentPageChanged(
+        lowerPos: Int,
+        upperPos: Int,
+        webtoonPage: ReaderPage? = null,
+        offset: Int? = null,
+    ) {
         if (mutableExhentaiFileChange.value != null) return
         val prevJob = stateChangeJob
         val pages = content.value.pages // capture immediately
@@ -710,8 +750,10 @@ class ReaderViewModel @Inject constructor(
             }
             val centerPos = (lowerPos + upperPos) / 2
             pages.getOrNull(centerPos)?.let { page ->
+                if (webtoonPage != null && webtoonPage != page) return@launchJob
                 readingState.update { cs ->
-                    cs?.copy(chapterId = page.chapterId, page = page.index)
+                    if (webtoonPage != null) cs?.atWebtoonPage(page.chapterId, page.index, offset)
+                    else cs?.copy(chapterId = page.chapterId, page = page.index)
                 }
             }
             notifyStateChanged()
@@ -735,7 +777,7 @@ class ReaderViewModel @Inject constructor(
         }
     }
 
-    fun toggleBookmark() {
+    fun toggleBookmark(visible: ReaderState? = null) {
         if (mutableExhentaiFileChange.value != null) return
         if (bookmarkJob?.isActive == true) {
             return
@@ -743,7 +785,9 @@ class ReaderViewModel @Inject constructor(
         bookmarkJob = launchJob(Dispatchers.Default) {
             loadingJob?.join()
             if (mutableExhentaiFileChange.value != null) return@launchJob
-            val state = checkNotNull(getCurrentState())
+            val state = visible ?: checkNotNull(getCurrentState())
+            val snapshot = content.value.pages.find { it.chapterId == state.chapterId && it.index == state.page }
+            if (visible != null && snapshot == null) return@launchJob
             val manga = requireManga()
             val existingBookmark = currentBookmark(manga, state, readerBookmarks.value)
             if (existingBookmark != null) {
@@ -756,7 +800,7 @@ class ReaderViewModel @Inject constructor(
                 onShowToast.call(R.string.bookmark_removed)
             } else {
                 val isEpub = manga.isEpub
-                val page = getCurrentPage()
+                val page = snapshot?.toMangaPage()
                 val bookmark = Bookmark(
                     manga = manga,
                     pageId = if (isEpub) {

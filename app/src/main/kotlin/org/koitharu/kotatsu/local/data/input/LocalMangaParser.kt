@@ -61,6 +61,8 @@ class LocalMangaParser(
 	private val uri: Uri,
 	private val ignoreDirectoryIndex: Boolean = false,
 	private val ignoreArchiveIndex: Boolean = false,
+	// Import reads staged bytes but derives identity, metadata and cover URLs from the final path.
+	private val stagedArchive: File? = null,
 ) {
 
 	constructor(
@@ -91,7 +93,10 @@ class LocalMangaParser(
 			}
 			return@runInterruptible getEpubManga(epubFiles, withDetails)
 		}
-		(uri.resolveFsAndPath()).use { (fileSystem, rootPath) ->
+		val input = if (stagedArchive == null) uri.resolveFsAndPath() else {
+			FsAndPath(FileSystem.SYSTEM.openZip(stagedArchive.toOkioPath()), Path.DIRECTORY_SEPARATOR.toPath(), true)
+		}
+		input.use { (fileSystem, rootPath) ->
 			// Details' read-only legacy CBZ lookup must never adopt another gallery's index identity.
 			val index = if (ignoreArchiveIndex || (ignoreDirectoryIndex && rootFile.isDirectory)) {
 				null
@@ -513,7 +518,7 @@ class LocalMangaParser(
 	private fun Uri.child(path: Path, resolve: Boolean): Uri {
 		val file = fileFromPath()
 		val builder = buildUpon()
-		val isZip = isZipUri() || file.isZipArchive
+		val isZip = isZipUri() || file.isZipArchive || (stagedArchive != null && this == uri)
 		if (isZip) {
 			builder.scheme(URI_SCHEME_ZIP)
 		}

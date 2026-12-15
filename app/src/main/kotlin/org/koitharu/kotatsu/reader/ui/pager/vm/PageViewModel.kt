@@ -44,7 +44,7 @@ class PageViewModel(
 
 	private val scope = loader.loaderScope + Dispatchers.Main.immediate
 	private var job: Job? = null
-	private var cachedBounds: Rect? = null
+	private var cropJob: Job? = null
 
 	val state = MutableStateFlow<PageState>(PageState.Empty)
 
@@ -53,6 +53,7 @@ class PageViewModel(
 	fun isLoading() = job?.isActive == true
 
 	fun onBind(page: MangaPage) {
+		cropJob?.cancel()
 		val prevJob = job
 		job = scope.launch(Dispatchers.Default) {
 			prevJob?.cancelAndJoin()
@@ -61,6 +62,7 @@ class PageViewModel(
 	}
 
 	fun retry(page: MangaPage, isFromUser: Boolean) {
+		cropJob?.cancel()
 		val prevJob = job
 		job = scope.launch {
 			prevJob?.cancelAndJoin()
@@ -84,7 +86,7 @@ class PageViewModel(
 	fun onRecycle() {
 		diagnosticLoad = null
 		state.value = PageState.Empty
-		cachedBounds = null
+		cropJob?.cancel()
 		job?.cancel()
 	}
 
@@ -92,7 +94,7 @@ class PageViewModel(
 		val diagnostic = diagnosticLoad
 		val before = state.getAndUpdate { currentState ->
 			if (currentState is PageState.Loaded) {
-				PageState.Shown(currentState.source, currentState.isConverted, currentState.isAnimatedImage)
+				PageState.Shown(currentState.source, currentState.isConverted, currentState.isAnimatedImage, currentState.crop)
 			} else {
 				currentState
 			}
@@ -119,18 +121,14 @@ class PageViewModel(
 	}
 
 	private fun tryConvert(uri: Uri, e: Exception) {
+		cropJob?.cancel()
 		val prevJob = job
 		job = scope.launch(Dispatchers.Default) {
 			prevJob?.join()
 			state.value = PageState.Converting()
 			try {
 				val newUri = loader.convertBimap(uri)
-				cachedBounds = if (settingsProducer.value.isPagesCropEnabled(isWebtoon)) {
-					loader.getTrimmedBounds(newUri)
-				} else {
-					null
-				}
-				state.value = PageState.Loaded(newUri.toImageSource(cachedBounds), isConverted = true)
+				state.value = prepare(newUri, converted = true, animated = false)
 			} catch (ce: CancellationException) {
 				throw ce
 			} catch (e2: Throwable) {
@@ -158,16 +156,7 @@ class PageViewModel(
 			progressObserver.cancelAndJoin()
 			previewJob.cancel()
 			val isAnimatedImage = loader.isAnimatedImage(uri)
-			cachedBounds = if (!isAnimatedImage && settingsProducer.value.isPagesCropEnabled(isWebtoon)) {
-				loader.getTrimmedBounds(uri)
-			} else {
-				null
-			}
-			state.value = PageState.Loaded(
-				source = uri.toImageSource(cachedBounds),
-				isConverted = false,
-				isAnimatedImage = isAnimatedImage,
-			)
+			state.value = prepare(uri, converted = false, animated = isAnimatedImage)
 		} catch (e: CancellationException) {
 			throw e
 		} catch (e: Throwable) {
@@ -193,6 +182,30 @@ class PageViewModel(
 			}
 		}
 		}.launchIn(scope)
+
+	private suspend fun prepare(uri: Uri, converted: Boolean, animated: Boolean): PageState.Loaded {
+		val enabled = !animated && settingsProducer.value.isPagesCropEnabled(isWebtoon)
+		val bounds = if (enabled) loader.getTrimmedBounds(uri) else null
+		return PageState.Loaded(
+			uri.toImageSource(bounds), converted, animated,
+			PageCrop(enabled, bounds?.left ?: 0, bounds?.top ?: 0),
+		)
+	}
+
+	// The shown image stays on screen during detection. Never publish against another binding.
+	fun refreshCrop(shown: PageState.Shown): Boolean {
+		cropJob?.cancel()
+		val enabled = settingsProducer.value.isPagesCropEnabled(isWebtoon)
+		if (!shown.crop.needsUpdate(enabled, shown.isAnimatedImage)) return false
+		val uri = (shown.source as? ImageSource.Uri)?.uri ?: return false
+		cropJob = scope.launch {
+			val next = withContext(Dispatchers.Default) { prepare(uri, shown.isConverted, false) }
+			if (state.value === shown && next.crop.enabled == settingsProducer.value.isPagesCropEnabled(isWebtoon)) {
+				state.compareAndSet(shown, next.copy(previousCrop = shown.crop))
+			}
+		}
+		return true
+	}
 
 	private fun Uri.toImageSource(bounds: Rect?): ImageSource {
 		val source = ImageSource.uri(this)

@@ -276,6 +276,8 @@ class LocalBackupRepository @Inject constructor(
 		val writeState = RestoreWriteState()
 		var unsupportedSections: Long = 0
 			internal set
+		var skippedStatsSessions: Long = 0
+			internal set
 	}
 
 	suspend fun restoreBackup(
@@ -441,7 +443,15 @@ class LocalBackupRepository @Inject constructor(
 						getScrobblingDao().upsert(it.toEntity())
 					}
 
-					BackupSection.STATS -> input.readJsonArray<StatsBackup>(serializer()).restoreToDb(onBatchProcessed = { count -> reportProcessed(count) }) {
+					BackupSection.STATS -> input.readJsonArray<StatsBackup>(serializer()).restoreToDb(
+						onBatchProcessed = { count -> reportProcessed(count) },
+						filterBatch = { batch ->
+							val parents = getHistoryDao().findIncludingDeletedByIds(batch.map { it.mangaId }.distinct())
+								.mapTo(HashSet()) { it.mangaId }
+							batch.filter { it.mangaId in parents }
+						},
+						onSkipped = { diagnostics.skippedStatsSessions += it },
+					) {
 						getStatsDao().upsert(it.toEntity())
 					}
 
@@ -1408,24 +1418,27 @@ class LocalBackupRepository @Inject constructor(
 
 	private suspend fun <T> Sequence<T>.restoreToDb(
 		onBatchProcessed: suspend (Int) -> Unit = {},
+		filterBatch: suspend MangaDatabase.(List<T>) -> List<T> = { it },
+		onSkipped: (Int) -> Unit = {},
 		block: suspend MangaDatabase.(T) -> Unit,
 	): CompositeResult {
 		var result = CompositeResult.EMPTY
-		for (batch in chunked(RESTORE_DB_BATCH_SIZE)) {
-			val batchRestore = runCatchingCancellable {
-				database.withTransaction {
-					for (item in batch) {
-						database.block(item)
-					}
-				}
+		suspend fun restoreBatch(batch: List<T>) = runCatchingCancellable {
+			database.withTransaction {
+				val eligible = database.filterBatch(batch)
+				for (item in eligible) database.block(item)
+				eligible.size
 			}
-			if (batchRestore.isSuccess) {
-				result += CompositeResult.success(batch.size)
+		}
+		for (batch in chunked(RESTORE_DB_BATCH_SIZE)) {
+			val count = restoreBatch(batch).getOrNull()
+			if (count != null) {
+				result += CompositeResult.success(count)
+				onSkipped(batch.size - count)
 			} else {
 				for (item in batch) {
-					result += runCatchingCancellable {
-						database.withTransaction { database.block(item) }
-					}
+					val row = restoreBatch(listOf(item))
+					if (row.getOrNull() == 0) onSkipped(1) else result += row
 				}
 			}
 			onBatchProcessed(batch.size)

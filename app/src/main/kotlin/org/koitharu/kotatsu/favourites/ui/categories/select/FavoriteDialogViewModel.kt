@@ -118,8 +118,17 @@ class FavoriteDialogViewModel @Inject constructor(
 	}.withErrorHandling()
 		.stateIn(viewModelScope + Dispatchers.Default, SharingStarted.Eagerly, listOf(LoadingState))
 
+	/**
+	 * Dialog content tagged with the Set it belongs to, in a single flow. The UI must never
+	 * compose one Set's categories under another Set's identity: [activeSet] updates
+	 * synchronously while this combine runs on [Dispatchers.Default], so without the tag a
+	 * stale list could be composed under the new Set and its page count would clamp (and
+	 * then overwrite) that Set's remembered page.
+	 */
 	val content = combine(savedContent, pendingChanges, activeCategoryIds, searchQuery, activeSet) { saved, pending, scoped, query, set ->
-		if (scoped == null || scoped.first != set?.setId) return@combine listOf(LoadingState)
+		if (scoped == null || scoped.first != set?.setId) {
+			return@combine FavoriteDialogContent(set?.setId, listOf(LoadingState))
+		}
 		val ids = scoped.second.mapTo(HashSet()) { it.id }
 		saved.filter { model ->
 			model !is MangaCategoryItem || (model.category.id in ids && model.category.title.contains(query.trim(), ignoreCase = true))
@@ -133,8 +142,12 @@ class FavoriteDialogViewModel @Inject constructor(
 					MaterialCheckBox.STATE_UNCHECKED
 				},
 			)
-		}
-	}.stateIn(viewModelScope + Dispatchers.Default, SharingStarted.Eagerly, listOf(LoadingState))
+		}.let { FavoriteDialogContent(set?.setId, it) }
+	}.stateIn(
+		viewModelScope + Dispatchers.Default,
+		SharingStarted.Eagerly,
+		FavoriteDialogContent(null, listOf(LoadingState)),
+	)
 
 	/** Saved memberships of the selected manga in Sets other than the one being viewed. */
 	val otherSetMemberships: StateFlow<List<OtherSetMembership>> = combine(
@@ -184,15 +197,6 @@ class FavoriteDialogViewModel @Inject constructor(
 			for (categoryId in restored) put(categoryId, true)
 			putAll(pending)
 		}
-		val rememberedAfterSave = if (isSingleNormalFavourite) {
-			restored.toMutableSet().apply {
-				for ((categoryId, isChecked) in pending) {
-					if (isChecked) add(categoryId) else remove(categoryId)
-				}
-			}.toSet()
-		} else {
-			emptySet()
-		}
 		launchJob(Dispatchers.Default) {
 			try {
 				favouritesRepository.updateCategoryMemberships(
@@ -201,7 +205,10 @@ class FavoriteDialogViewModel @Inject constructor(
 					space = favouriteSpace,
 				)
 				if (isSingleNormalFavourite) {
-					rememberCategories(manga.single().id, rememberedAfterSave)
+					val mangaId = manga.single().id
+					val active = favouritesRepository.getCategoriesIds(mangaId, favouriteSpace)
+					val remembered = active.filterTo(LinkedHashSet()) { contentTypeStore.isCategoryForType(it, contentType) }
+					rememberCategories(mangaId, remembered)
 				}
 				withContext(Dispatchers.Main.immediate) {
 					pendingChanges.value = emptyMap()
@@ -294,3 +301,5 @@ class FavoriteDialogViewModel @Inject constructor(
 }
 
 data class OtherSetMembership(val categoryTitle: String, val setTitle: String)
+
+data class FavoriteDialogContent(val setId: Long?, val items: List<ListModel>)

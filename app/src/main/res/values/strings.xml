@@ -76,6 +76,7 @@
     <string name="save_page">Save page</string>
     <string name="page_saved">Page saved</string>
     <string name="pages_saved">Pages saved</string>
+    <string name="page_batch_stopped">Saved %1$d of %2$d. Stopped at item %3$d after an error.</string>
     <string name="share_image">Share image</string>
     <string name="_import">Import</string>
     <string name="delete">Delete</string>
@@ -260,11 +261,14 @@
     <string name="chapters_grid_view">Grid view</string>
     <string name="sign_in">Sign in</string>
     <string name="auth_required">Sign in to view this content</string>
+    <string name="source_sign_in_unavailable">This source requires sign-in, which is unavailable here.</string>
     <string name="next">Next</string>
     <string name="confirm">Confirm</string>
     <string name="text_clear_search_history_prompt">Remove all recent search queries permanently?</string>
     <string name="welcome">Welcome</string>
     <string name="backup_saved">Backup saved</string>
+    <string name="backup_cleanup_incomplete">Some older backups could not be removed. Check the backup folder.</string>
+    <string name="backup_cleanup_unverified">Could not check the backup folder. It may contain more backups than the limit.</string>
     <string name="tracker_warning">Some devices have different system behavior, which may break background tasks.</string>
     <string name="queued">Queued</string>
     <string name="chapter_is_missing">The chapter is missing</string>
@@ -315,6 +319,7 @@
     <string name="haptic_feedback">Haptic feedback</string>
     <string name="haptic_feedback_summary">Vibrate on taps, toggles, sliders and gestures</string>
     <string name="suggestions_updating">Suggestions updating</string>
+    <string name="suggestions_update_failed">Could not update suggestions. Try again later.</string>
     <string name="suggestions_excluded_genres">Exclude genres</string>
     <string name="suggestions_excluded_genres_summary">Specify genres that you do not want to see in the suggestions</string>
     <string name="text_delete_local_manga_batch">Delete selected items from device permanently?</string>
@@ -640,6 +645,7 @@
     <string name="show_pages_numbers_summary">Show page numbers in bottom corner</string>
     <string name="download_option_all_chapters">All chapters with translation %s</string>
     <string name="download_option_whole_manga">The whole manga</string>
+    <string name="download_no_matching_chapters">No chapters to download for this selection</string>
     <string name="download_option_first_n_chapters">First %s</string>
     <string name="download_option_next_unread_n_chapters">Next unread %s</string>
     <string name="download_option_all_unread">All unread chapters</string>
@@ -1654,4 +1660,38 @@
     <string name="chapters_not_loaded_yet">Chapters are not loaded yet. Pull to refresh, then try again.</string>
     <string name="chapters_empty_filtered">No chapters match the current filter or search</string>
     <string name="details_recommendations_failed">Recommendations could not be loaded</string>
+
+    <string name="manga_details_styles">Manga Details Style</string>
+    <string name="manga_details_styles_browse">Browse 11 styles</string>
+    <string name="manga_details_style_current_preview">Current preview</string>
+    <string name="manga_details_styles_instruction">Choose a style to preview. Apply it when you’re ready.</string>
+    <string name="manga_details_style_applied">Applied</string>
+    <string name="manga_details_style_dark">Dark</string>
+    <string name="manga_details_style_light">Light</string>
+    <string name="manga_details_style_use">Use this style</string>
+    <string name="manga_details_style_saving">Saving…</string>
+    <string name="manga_details_style_save_error">The style could not be saved. Your previous style is still applied.</string>
+    <string name="manga_details_style_sample_description">Illustrative Manga Details preview with sample content.</string>
+    <string name="manga_details_style_sample_title">The Paper Observatory</string>
+    <string name="manga_details_style_sample_status">Ongoing</string>
+    <string name="manga_details_style_sample_story">A young mapmaker follows the stars to a forgotten observatory.</string>
+    <string name="manga_details_style_sample_genres">Adventure · Fantasy</string>
+    <string name="manga_details_style_sample_chapter">Chapter %1$s</string>
+    <string name="manga_details_style_classic">Classic</string>
+    <string name="manga_details_style_signature">Signature — Ambient Glass</string>
+    <string name="manga_details_style_aurora">Aurora — Prism Glass</string>
+    <string name="manga_details_style_titanium">Titanium — Metallic Depth</string>
+    <string name="manga_details_style_obsidian">Obsidian — Sculpted Surface</string>
+    <string name="manga_details_style_cinematic">Cinematic — Immersive Artwork</string>
+    <string name="manga_details_style_manga_ink">Manga Ink — Japanese Editorial</string>
+    <string name="manga_details_style_nexus">Nexus — Cyber Interface</string>
+    <string name="manga_details_style_royal">Royal — Luxury Edition</string>
+    <string name="manga_details_style_atelier">Atelier — Collector’s Edition</string>
+    <string name="manga_details_style_bloom">Bloom — Organic Expressive</string>
+    <string name="manga_details_style_sample_favourite">Favourite</string>
+    <string name="manga_details_style_classic_description">Original appearance</string>
+    <string name="manga_details_style_sample_stats">32 chapters · 53 min</string>
+    <string name="manga_details_style_sample_range">1–16 · 0/16 read</string>
+    <string name="manga_details_style_sample_author">Mira Vale</string>
+    <string name="reader_empty_chapter">No pages were found in this chapter.</string>
 </resources>

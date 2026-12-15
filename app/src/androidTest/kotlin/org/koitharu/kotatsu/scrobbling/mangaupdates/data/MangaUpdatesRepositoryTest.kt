@@ -33,8 +33,11 @@ import org.koitharu.kotatsu.core.nav.AppRouter
 import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.core.model.LocalMangaSource
 import org.koitharu.kotatsu.scrobbling.common.data.ScrobblingEntity
+import org.koitharu.kotatsu.scrobbling.common.data.ScrobblerRepository
+import org.koitharu.kotatsu.scrobbling.common.domain.Scrobbler
 import org.koitharu.kotatsu.scrobbling.common.domain.model.*
 import org.koitharu.kotatsu.scrobbling.common.ui.selector.ScrobblingSelectorViewModel
+import org.koitharu.kotatsu.scrobbling.common.ui.selector.model.ScrobblerHint
 import org.koitharu.kotatsu.scrobbling.mangaupdates.domain.MangaUpdatesScrobbler
 import java.io.IOException
 import java.util.Collections
@@ -563,6 +566,86 @@ class MangaUpdatesRepositoryTest {
 		assertEquals(expected.rating, persisted.rating, 0f)
 	}
 
+	@Test fun selectorRetriesTheFailedPageAndNeverLinksAnotherServicesSelection() = runBlocking {
+		manga()
+		val repo = repository()
+		val links = Collections.synchronizedList(mutableListOf<Pair<ScrobblerService, Long>>())
+		val linked = CompletableDeferred<Unit>()
+		fun tracker(service: ScrobblerService): Scrobbler {
+			val backend = object : ScrobblerRepository by repo {
+				var failFirst = true
+				var failAppend = true
+				override suspend fun findManga(query: String, offset: Int, type: ScrobblerMangaType): List<ScrobblerManga> {
+					if (query == "new" && offset == 0 && failFirst) {
+						failFirst = false
+						throw IOException("first page")
+					}
+					if (offset == 1 && failAppend) {
+						failAppend = false
+						throw IOException("next page")
+					}
+					return listOf(ScrobblerManga(target + offset, "$service:$query", null, null, "", false))
+				}
+				override suspend fun createRate(mangaId: Long, scrobblerMangaId: Long): Boolean {
+					links.add(service to scrobblerMangaId)
+					linked.complete(Unit)
+					return true
+				}
+			}
+			return object : Scrobbler(db, service, backend, mangaRepositoryFactory) {}
+		}
+		val store = ViewModelStore()
+		val vm = withContext(Dispatchers.Main) {
+			ScrobblingSelectorViewModel(
+				SavedStateHandle(mapOf(AppRouter.KEY_MANGA to ParcelableManga(selectorManga()))),
+				linkedSetOf(tracker(ScrobblerService.ANILIST), tracker(ScrobblerService.MAL)),
+				readHistory = { null }, database = db,
+			).also { store.put("selector", it) }
+		}
+		try {
+			withTimeout(10_000) {
+				suspend fun row(name: String) = vm.content.first { list ->
+					list.any { it is ScrobblerManga && it.name == name }
+				}.filterIsInstance<ScrobblerManga>().first()
+				val original = row("ANILIST:Source title")
+				withContext(Dispatchers.Main) { vm.selectItem(original); vm.search("new") }
+				val first = vm.content.first { it.singleOrNull() is ScrobblerHint }.single() as ScrobblerHint
+				assertEquals(-1L, vm.selectedItemId.value)
+				withContext(Dispatchers.Main) { vm.retry(checkNotNull(first.error)) }
+				val result = row("ANILIST:new")
+				withContext(Dispatchers.Main) { vm.selectItem(result); vm.loadNextPage() }
+				val failed = vm.content.first { it.size == 2 && it.last() is ScrobblerHint }
+				assertEquals(result, failed.first())
+				withContext(Dispatchers.Main) { vm.retry(checkNotNull((failed.last() as ScrobblerHint).error)) }
+				vm.content.first { it.filterIsInstance<ScrobblerManga>().size == 2 }
+				assertEquals(target, vm.selectedItemId.value)
+				withContext(Dispatchers.Main) { vm.setScrobblerIndex(1) }
+				val second = vm.content.first { it.singleOrNull() is ScrobblerHint }.single() as ScrobblerHint
+				withContext(Dispatchers.Main) { vm.retry(checkNotNull(second.error)) }
+				val other = row("MAL:new")
+				withContext(Dispatchers.Main) {
+					vm.selectItem(result)
+					assertEquals(-1L, vm.selectedItemId.value)
+					vm.onDoneClick()
+					assertTrue(links.isEmpty())
+					vm.selectItem(other)
+					vm.onDoneClick()
+				}
+				linked.await()
+			}
+		} finally {
+			withContext(Dispatchers.Main) { store.clear() }
+			vm.viewModelScope.coroutineContext[Job]?.join()
+		}
+		assertEquals(listOf(ScrobblerService.MAL to target), links)
+	}
+
+	private fun selectorManga() = Manga(
+		id = 41, title = "Source title", altTitles = emptySet(), url = "file:///fixture-41.cbz", publicUrl = "file:///fixture-41.cbz",
+		rating = 0f, contentRating = null, coverUrl = null, largeCoverUrl = null, description = null, tags = emptySet(),
+		state = null, authors = emptySet(), chapters = null, source = LocalMangaSource,
+	)
+
 	private suspend fun selectorLink(
 		initialTarget: Long?, whilePaused: suspend () -> Unit, expectedTarget: Long?, stale: Boolean,
 		remoteExists: Boolean = true, allowReads: Boolean = false,
@@ -571,11 +654,7 @@ class MangaUpdatesRepositoryTest {
 		val repo = repository(); manga()
 		if (initialTarget != null) replaceSelectorAssociation(initialTarget)
 		if (!remoteExists) { transport.remote = null; transport.rating = null }
-		val sourceManga = Manga(
-			id = 41, title = "Source title", altTitles = emptySet(), url = "file:///fixture-41.cbz", publicUrl = "file:///fixture-41.cbz",
-			rating = 0f, contentRating = null, coverUrl = null, largeCoverUrl = null, description = null, tags = emptySet(),
-			state = null, authors = emptySet(), chapters = null, source = LocalMangaSource,
-		)
+		val sourceManga = selectorManga()
 		val enteredHistory = CompletableDeferred<Unit>()
 		val resumeHistory = CompletableDeferred<Unit>()
 		val observedLoading = CompletableDeferred<Unit>()
@@ -594,12 +673,14 @@ class MangaUpdatesRepositoryTest {
 		}
 		var completed: Deferred<Boolean>? = null
 		try {
-			withTimeout(5000) {
+			val clicked = withTimeout(5000) {
 				assertEquals(initialTarget, selector.mangaUpdatesAssociation.first { it != null }!!.targetId)
 				val readyContent = selector.content.first { items ->
 					items.any { it is ScrobblerManga && it.id == target }
 				}
-				if (expectedName != null) assertEquals(expectedName, readyContent.filterIsInstance<ScrobblerManga>().single { it.id == target }.name)
+				val result = readyContent.filterIsInstance<ScrobblerManga>().single { it.id == target }
+				if (expectedName != null) assertEquals(expectedName, result.name)
+				result
 			}
 			val finish = async(start = CoroutineStart.UNDISPATCHED) {
 				selector.isLoading.first { it }
@@ -607,7 +688,7 @@ class MangaUpdatesRepositoryTest {
 				selector.isLoading.first { !it }
 			}
 			completed = finish
-			withContext(Dispatchers.Main) { selector.selectItem(target); selector.onDoneClick() }
+			withContext(Dispatchers.Main) { selector.selectItem(clicked); selector.onDoneClick() }
 			withTimeout(5000) { enteredHistory.await(); observedLoading.await() }
 			whilePaused()
 			val before = db.getScrobblingDao().find(6, 41)

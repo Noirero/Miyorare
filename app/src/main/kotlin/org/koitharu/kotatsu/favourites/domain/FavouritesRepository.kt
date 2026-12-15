@@ -36,6 +36,7 @@ import org.koitharu.kotatsu.favourites.data.FavouriteEntity
 import org.koitharu.kotatsu.favourites.data.FavouriteSearchEntry
 import org.koitharu.kotatsu.favourites.data.PRIVATE_ISOLATION_DISABLED
 import org.koitharu.kotatsu.favourites.data.FavouriteMembership
+import org.koitharu.kotatsu.favourites.data.FavouriteMembershipTime
 import org.koitharu.kotatsu.favourites.data.FavouriteSourceCount
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.favourites.data.PrivateFavouriteEntity
@@ -403,6 +404,9 @@ class FavouritesRepository @Inject constructor(
 
 	private fun nextTimestamp(previous: Long): Long = maxOf(previous + 1, System.currentTimeMillis())
 
+	fun observeDeletedCategoryIds(space: FavouriteSpace): Flow<List<Long>> =
+		db.getFavouriteCategoriesDao().observeDeletedIds(space.dbValue)
+
 	fun observeCategories(space: FavouriteSpace = FavouriteSpace.NORMAL): Flow<List<FavouriteCategory>> {
 		val source = if (space == FavouriteSpace.PRIVATE) {
 			db.getFavouriteCategoriesDao().observeAllInSpace(space.dbValue)
@@ -710,7 +714,7 @@ class FavouritesRepository @Inject constructor(
 					db.getTagsDao().upsert(tags)
 					db.getMangaDao().upsert(manga.toEntity(), tags)
 				}
-				val now = System.currentTimeMillis()
+				val now = FavouriteMembershipTime.next()
 				if (space == FavouriteSpace.PRIVATE) {
 					val rows = ArrayList<PrivateFavouriteEntity>(mangaIds.size * addedCategoryIds.size)
 					for (categoryId in addedCategoryIds) {
@@ -746,16 +750,35 @@ class FavouritesRepository @Inject constructor(
 		ids: Collection<Long>,
 		space: FavouriteSpace = FavouriteSpace.NORMAL,
 	): ReversibleHandle {
-		PrivateFavouritesIsolation.withSearchVisibilityTransaction(db) {
-			for (id in ids) {
-				if (space == FavouriteSpace.PRIVATE) db.getPrivateFavouritesDao().delete(id)
-				else db.getFavouritesDao().delete(id)
+		val removed = LinkedHashMap<Long, Set<Long>>()
+		val removedAt = PrivateFavouritesIsolation.withSearchVisibilityTransaction(db) {
+			val timestamp = FavouriteMembershipTime.next()
+			for (id in ids.distinct()) {
+				val categories = getCategoriesIds(id, space)
+				if (categories.isEmpty()) continue
+				removed[id] = categories
+				if (space == FavouriteSpace.PRIVATE) db.getPrivateFavouritesDao().markActiveRemoved(id, timestamp)
+				else db.getFavouritesDao().markActiveRemoved(id, timestamp)
 			}
 			// Only the changed titles can have become unreferenced. Avoid a full chapters-table GC on
 			// every single/batch favourites action, especially on large Private libraries.
 			db.getChaptersDao().gc(ids)
+			timestamp
 		}
-		return ReversibleHandle { recoverToFavourites(ids, space) }
+		return ReversibleHandle {
+			PrivateFavouritesIsolation.withSearchVisibilityTransaction(db) {
+				val restoredAt = FavouriteMembershipTime.next()
+				for ((id, categories) in removed) {
+					for (chunk in categories.chunked(500)) {
+						if (space == FavouriteSpace.PRIVATE) {
+							db.getPrivateFavouritesDao().undoRemoval(id, chunk, removedAt)
+						} else {
+							db.getFavouritesDao().undoRemoval(id, chunk, removedAt, restoredAt)
+						}
+					}
+				}
+			}
+		}
 	}
 
 	private fun observeOrder(categoryId: Long): Flow<ListSortOrder> = observeCategory(categoryId)
@@ -765,15 +788,6 @@ class FavouritesRepository @Inject constructor(
 
 	suspend fun getMostUpdatedCategories(limit: Int): List<FavouriteCategory> =
 		db.getFavouriteCategoriesDao().getMostUpdatedCategories(limit).map { it.toFavouriteCategory() }
-
-	private suspend fun recoverToFavourites(ids: Collection<Long>, space: FavouriteSpace) {
-		PrivateFavouritesIsolation.withSearchVisibilityTransaction(db) {
-			for (id in ids) {
-				if (space == FavouriteSpace.PRIVATE) db.getPrivateFavouritesDao().recover(id)
-				else db.getFavouritesDao().recover(id)
-			}
-		}
-	}
 
 	/** Actual Private membership is retained even when app-wide isolation is disabled. */
 	private companion object {

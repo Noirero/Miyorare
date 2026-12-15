@@ -26,6 +26,7 @@ import okio.buffer
 import okio.openZip
 import okio.sink
 import okio.source
+import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.LocalizedAppContext
 import org.koitharu.kotatsu.core.image.BitmapDecoderCompat
 import org.koitharu.kotatsu.core.os.OpenDocumentTreeHelper
@@ -81,10 +82,11 @@ class PageSaveHelper @AssistedInject constructor(
 		val pageLoader = getPageLoader()
 		val pageUrl = pageLoader.getPageUrl(task.page).toUri()
 		val pageUri = pageLoader.loadPage(task.page, force = false)
-		val proposedName = task.getFileBaseName() + "." + getPageExtension(pageUrl, pageUri)
-		val destination = File(checkNotNull(context.getExternalFilesDir(TEMP_DIR)), proposedName)
-		copyImpl(pageUri, destination.toUri())
-		return destination
+		val extension = getPageExtension(pageUrl, pageUri)
+		val directory = checkNotNull(context.getExternalFilesDir(TEMP_DIR))
+		return savePickerPage(directory, task.getFileBaseName(), extension) { destination ->
+			copyImpl(pageUri, destination.toUri())
+		}
 	}
 
 	private suspend fun saveImpl(task: Task): Uri {
@@ -110,8 +112,10 @@ class PageSaveHelper @AssistedInject constructor(
 			DocumentFile.fromTreeUri(context, pickDirectoryRequest.launchAndAwait(defaultUri))
 		} ?: throw IOException("Cannot get destination directory")
 
-		val result = ArrayList<Uri>(tasks.size)
-		for (task in tasks) {
+		return savePageBatch(tasks, { saved, cause ->
+			val message = context.getString(R.string.page_batch_stopped, saved.size, tasks.size, saved.size + 1)
+			PageBatchException(saved, message, cause)
+		}) { task ->
 			val pageUrl = pageLoader.getPageUrl(task.page).toUri()
 			val pageUri = pageLoader.loadPage(task.page, force = false)
 			val proposedName = task.getFileBaseName()
@@ -121,10 +125,12 @@ class PageSaveHelper @AssistedInject constructor(
 			}
 			val destination = destinationDir.createFile(mime.toString(), proposedName)
 			copyImpl(pageUri, destination?.uri ?: throw IOException("Cannot create destination file"))
-			result.add(destination.uri)
+			destination.uri
 		}
-		return result
 	}
+
+	private class PageBatchException(val saved: List<Uri>, message: String, cause: Exception) :
+		IOException(message, cause)
 
 	private suspend fun getPageExtension(url: Uri, fileUri: Uri): String {
 		val name = requireNotNull(

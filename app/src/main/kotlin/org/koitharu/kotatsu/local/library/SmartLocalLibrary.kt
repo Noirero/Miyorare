@@ -714,7 +714,7 @@ class SmartLocalLibrary @Inject constructor(
                             currentCoroutineContext().ensureActive()
                             check(!node.directory && documents.contains(root, node)) { "Export source is outside selected root" }
                             val safeFolder = folder.replace(Regex("[^a-zA-Z0-9._ -]"), "_").take(60).ifBlank { "files" }
-                            val safeName = node.name.replace(Regex("[^a-zA-Z0-9._ -]"), "_").take(100).ifBlank { "file" }
+                            val safeName = localExportName(node.name)
                             zip.putNextEntry(ZipEntry("$safeFolder/$index-$safeName"))
                             documents.input(node).use { input ->
                                 val buffer = ByteArray(32 * 1024)
@@ -950,3 +950,13 @@ class SmartLocalLibrary @Inject constructor(
     private inline fun <reified T : Enum<T>> enumValue(value: String?, default: T): T = enumValues<T>().firstOrNull { it.name == value } ?: default
 }
 
+internal fun localExportName(name: String): String {
+    val safe = name.replace(Regex("[^a-zA-Z0-9._ -]"), "_")
+    val limit = 100
+    if (safe.length <= limit) return safe.ifBlank { "file" }
+    val suffix = safe.substringAfterLast('.', "")
+    if (suffix.isEmpty() || suffix.length >= limit - 1 || !suffix.all { it.isLetterOrDigit() }) {
+        return safe.take(limit).ifBlank { "file" }
+    }
+    return safe.take(limit - suffix.length - 1) + "." + suffix
+}

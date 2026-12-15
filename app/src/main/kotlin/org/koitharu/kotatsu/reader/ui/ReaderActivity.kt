@@ -98,6 +98,7 @@ import org.koitharu.kotatsu.reader.ui.epub.EpubReaderFragment
 import org.koitharu.kotatsu.reader.ui.tts.ReaderTts
 import org.koitharu.kotatsu.reader.ui.tts.ReaderTtsService
 import org.koitharu.kotatsu.reader.ui.pager.ReaderPage
+import org.koitharu.kotatsu.reader.ui.pager.webtoon.WebtoonReaderFragment
 import org.koitharu.kotatsu.reader.ui.pager.ReaderUiState
 import org.koitharu.kotatsu.reader.ui.tapgrid.TapGridDispatcher
 import org.koitharu.kotatsu.settings.compose.MiyorareTheme
@@ -312,6 +313,14 @@ class ReaderActivity :
         viewModel.readerMode.observe(this, Lifecycle.State.STARTED, this::onInitReader)
         settings.observeAsFlow(AppSettings.KEY_EPUB_READING_MODE) { epubReadingMode }.observe(this) {
             if (readerManager.isEpub) viewBinding.actionsView.setSliderReversed(epubReadingMode == EPUB_MODE_PAGED_RTL)
+        }
+        viewModel.emptyChapter.observeEvent(this) { request ->
+            if (viewModel.canRetryChapter(request)) {
+                Snackbar.make(viewBinding.container, R.string.reader_empty_chapter, Snackbar.LENGTH_LONG)
+                    .setAnchorView(viewBinding.toolbarDocked)
+                    .setAction(R.string.retry) { viewModel.retryChapter(request) }
+                    .show()
+            }
         }
         viewModel.onPageSaved.observeEvent(this, PagesSavedObserver(viewBinding.container))
         viewModel.uiState.zipWithPrevious().observe(this, this::onUiStateChanged)
@@ -729,6 +738,7 @@ class ReaderActivity :
     }
 
     override fun onBookmarkSelected(bookmark: Bookmark): Boolean {
+        val reader = readerManager.currentReader
         return if (bookmark.epubHighlight != null) {
             // epub highlights keep the exact character offset in `page`; scroll is only a coarse permille
             jumpToChapter(
@@ -737,6 +747,12 @@ class ReaderActivity :
                 scroll = ReaderState.encodeEpubOffset(bookmark.page),
                 isPeekPreferred = true,
             )
+            true
+        } else if (!readerManager.isEpub && reader is WebtoonReaderFragment) {
+            val target = WebtoonBookmark(bookmark.pageId, ReaderState(bookmark.chapterId, bookmark.page, bookmark.scroll))
+            target.navigate(viewModel.getCurrentState()?.chapterId, reader::openLoadedBookmark) { state ->
+                jumpToChapter(state.chapterId, state.page, state.scroll, isPeekPreferred = true, bookmarkImageId = target.imageId)
+            }
             true
         } else {
             onPageSelectedImpl(ReaderPage(bookmark.toMangaPage(), bookmark.page, bookmark.chapterId), isPeekPreferred = true)
@@ -749,7 +765,8 @@ class ReaderActivity :
         lifecycleScope.launch(Dispatchers.Default) {
             val pages = viewModel.content.value.pages
             val index = pages.indexOfFirst { it.chapterId == page.chapterId && it.id == page.id }
-            if (index != -1) {
+            val guard = requiresBookmarkGuard(isPeekPreferred, viewModel.getCurrentState()?.chapterId, page.chapterId)
+            if (index != -1 && !guard) {
                 withContext(Dispatchers.Main) {
                     readerManager.currentReader?.switchPageTo(index, true)
                 }
@@ -765,27 +782,30 @@ class ReaderActivity :
      * as usual, jumps away from the saved progress either peek (keeping history untouched) or
      * ask the user. [isPeekPreferred] (bookmarks) resolves ambiguous jumps to a silent peek.
      */
-    private fun jumpToChapter(chapterId: Long, page: Int, scroll: Int, isPeekPreferred: Boolean, resume: Boolean = false) {
+    private fun jumpToChapter(
+        chapterId: Long, page: Int, scroll: Int, isPeekPreferred: Boolean,
+        resume: Boolean = false, bookmarkImageId: Long? = null,
+    ) {
+        fun openChapter(peek: Boolean) {
+            viewModel.switchChapter(chapterId, page, scroll, resume = resume, peek = peek, bookmarkImageId = bookmarkImageId)
+        }
+
         lifecycleScope.launch {
             when (viewModel.getChapterOpenMode(chapterId)) {
                 ChaptersPagesViewModel.ChapterOpenMode.NORMAL -> {
-                    viewModel.setPeekMode(false)
-                    viewModel.switchChapter(chapterId, page, scroll, resume = resume)
+                    openChapter(peek = false)
                 }
 
                 ChaptersPagesViewModel.ChapterOpenMode.ASK -> if (isPeekPreferred) {
-                    viewModel.setPeekMode(true)
-                    viewModel.switchChapter(chapterId, page, scroll, resume = resume)
+                    openChapter(peek = true)
                 } else {
                     showChapterJumpDialog(
                         activity = this@ReaderActivity,
                         onPeek = {
-                            viewModel.setPeekMode(true)
-                            viewModel.switchChapter(chapterId, page, scroll, resume = resume)
+                            openChapter(peek = true)
                         },
                         onMoveProgress = {
-                            viewModel.setPeekMode(false)
-                            viewModel.switchChapter(chapterId, page, scroll, resume = resume)
+                            openChapter(peek = false)
                         },
                         onDisable = { viewModel.disableChapterJumpDialog() },
                     )
@@ -925,6 +945,11 @@ class ReaderActivity :
             .build()
     }
 
+    internal fun hasRemainingWebtoonContent(delta: Int, chapterId: Long, page: Int): Boolean {
+        val reader = readerManager.currentReader as? org.koitharu.kotatsu.reader.ui.pager.webtoon.WebtoonReaderFragment
+        return reader?.hasRemainingContent(delta, chapterId, page) == true
+    }
+
     override fun switchPageBy(delta: Int) {
         readerManager.currentReader?.switchPageBy(delta)
     }
@@ -1012,7 +1037,12 @@ class ReaderActivity :
         if (viewModel.isBookmarkAdded.value != true) {
             viewBinding.actionsView.hapticFeedback(HapticEffect.CONFIRM)
         }
-        viewModel.toggleBookmark()
+        val reader = readerManager.currentReader as? org.koitharu.kotatsu.reader.ui.pager.webtoon.WebtoonReaderFragment
+        if (reader != null) {
+            viewModel.toggleBookmark(reader.bookmarkState() ?: return)
+        } else {
+            viewModel.toggleBookmark()
+        }
     }
 
     override fun onSavePageClick() {
