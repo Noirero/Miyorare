@@ -135,6 +135,7 @@ class SmartLocalLibrary @Inject constructor(
         scan(selectedRoots = setOf(root.toString()))
         state.value.books.firstOrNull { it.node.uri == Uri.fromFile(imported).toString() }
             ?.chapters?.singleOrNull()?.let { inspectPdf(it.url) }
+        Unit
     }
 
     suspend fun removeRoot(uri: String) = withContext(Dispatchers.IO) {
@@ -792,7 +793,7 @@ class SmartLocalLibrary @Inject constructor(
         var book = book(id) ?: return@withContext null
         if (book.chapters.singleOrNull()?.isPdf == true) {
             inspectPdf(book.chapters.single().url)
-            book = book(id) ?: return@withContext null
+            book = this@SmartLocalLibrary.book(id) ?: return@withContext null
         }
         if (book.chapters.size == 1 && !book.chapters.single().node.directory) {
             val metadata = runCatchingCancellable { contentReader.metadata(documents.root(book.rootUri), book.chapters.single()) }.getOrNull()
@@ -862,18 +863,34 @@ class SmartLocalLibrary @Inject constructor(
         val (book, chapter) = requireChapter(url)
         require(chapter.isPdf)
         val context = currentCoroutineContext()
-        val kind = chapter.pdfKind ?: runCatchingCancellable {
-            contentReader.withPdf(documents.root(book.rootUri), chapter.node) {
+        val root = documents.root(book.rootUri)
+        val source = runCatchingCancellable { documents.stat(root, chapter.node) }.getOrNull()
+            ?: return@withContext book.pdfReading to PdfKind.UNKNOWN
+        val same = chapter.node.samePdfRevision(source)
+        val cached = chapter.pdfKind.takeIf { same }
+        if (cached != null && book.pdfReading.detectedShelf != null) return@withContext book.pdfReading to cached
+        val kind = cached ?: runCatchingCancellable {
+            contentReader.withPdf(root, source) {
                 PdfDocumentReader.inspect(it, context)
             }
         }.getOrNull() ?: return@withContext book.pdfReading to PdfKind.UNKNOWN
+        val verified = documents.stat(root, source)
+        if (source.size != verified.size || source.modified != verified.modified || source.key != verified.key) {
+            return@withContext book.pdfReading to PdfKind.UNKNOWN
+        }
         val saved = changePdf(book.id) { current ->
             val match = current.chapters.first { it.id == chapter.id }
-            check(match.node === chapter.node || match.node.samePdfRevision(chapter.node))
-            current.copy(pdfReading = current.pdfReading.observe(kind),
-                chapters = current.chapters.map { if (it.id == chapter.id) it.copy(pdfKind = kind) else it })
+            if (match.node !== chapter.node && !match.node.samePdfRevision(chapter.node)) return@changePdf current
+            val changed = chapter.pdfKind != null && !same &&
+                (source.size != chapter.node.size || source.modified != chapter.node.modified)
+            val reading = if (changed) current.pdfReading.copy(detectedShelf = null) else current.pdfReading
+            current.copy(pdfReading = reading.observe(kind),
+                chapters = current.chapters.map {
+                    if (it.id == chapter.id) it.copy(node = source, pdfKind = kind) else it
+                })
         }
-        saved.pdfReading to kind
+        val committed = saved.chapters.firstOrNull { it.id == chapter.id }
+        saved.pdfReading to (committed?.pdfKind ?: PdfKind.UNKNOWN)
     }
 
     suspend fun pdfText(url: String, page: Int): String? = withContext(Dispatchers.IO) {

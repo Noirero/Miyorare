@@ -13,4 +13,5 @@
     <string name="pdf_unsafe_page">This page needs its original layout. Open the original page to see all content.</string>
     <string-array name="pdf_shelves"><item>Automatic</item><item>Manga</item><item>Novel</item></string-array>
     <string-array name="pdf_modes"><item>Automatic</item><item>Original pages</item><item>Flowing text</item></string-array>
+    <string name="pdf_original">Open original page</string>
 </resources>

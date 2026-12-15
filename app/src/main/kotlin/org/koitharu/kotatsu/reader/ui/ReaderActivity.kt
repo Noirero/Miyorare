@@ -378,7 +378,7 @@ class ReaderActivity :
                 onOpenMenu = ::openMenu,
                 onSearchBook = ::openEpubSearch,
                 onShowUpscalePreview = ::showUpscalePreview,
-                isEpub = { readerManager.isEpub },
+                isEpub = { readerManager.isEpub && displayedPdf == null },
                 isUpscaleActive = { UpscaleEffect.activePages.value.isNotEmpty() },
                 isLandscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE,
             ),

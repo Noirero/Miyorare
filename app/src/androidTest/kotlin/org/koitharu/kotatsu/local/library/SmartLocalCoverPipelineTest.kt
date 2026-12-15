@@ -577,6 +577,12 @@ class SmartLocalCoverPipelineTest {
                         val saved = library.inspectPdf(url).first
                         assertEquals(LocalContentType.MANGA, saved.shelf)
                         assertFalse(saved.useText(kind))
+                        val current = requireNotNull(library.book(folderBook.id))
+                        val restored = current.toJson().toLocalBook()
+                        assertEquals(saved, restored.pdfReading)
+                        assertEquals(kind, restored.chapters.single().pdfKind)
+                        assertEquals(current.id, restored.id)
+                        assertEquals(folderBook.id, current.id)
                     }
                 }
                 assertArrayEquals(bytes, File(Uri.parse(copy.node.uri).path!!).readBytes())
