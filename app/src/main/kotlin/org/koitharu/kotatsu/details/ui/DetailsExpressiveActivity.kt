@@ -583,6 +583,7 @@ class DetailsExpressiveActivity :
 				val expandedRelated by viewModel.expandedRelated.collectAsState()
 				val localSize by viewModel.localSize.collectAsState()
 				val indexedBook by viewModel.indexedLocalBook.collectAsState()
+                val localSnapshot by smartLocalLibrary.state.collectAsState()
 				val srcTitle by viewModel.cachedSourceTitle.collectAsState()
 				val coverUrl by viewModel.coverUrl.collectAsState()
 				val backdropUrl by viewModel.backdropUrl.collectAsState()
@@ -667,7 +668,10 @@ class DetailsExpressiveActivity :
 						expandedRelated = expandedRelated,
 						relatedDiscoveryEnabled = viewModel.isRelatedDiscoveryEnabled,
 						localSize = localSize,
-						indexedLocalBook = indexedBook,
+						indexedLocalBook = indexedBook?.let { indexed -> localSnapshot.books.find { it.id == indexed.id } },
+                        onPdfOptions = { id, shelf, mode ->
+                            lifecycleScope.launch { smartLocalLibrary.setPdfOptions(id, shelf, mode) }
+                        },
 						sourceTitle = srcTitle,
 						imageLoader = coil,
 						coverUrl = coverUrl,

@@ -193,6 +193,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 	lateinit var epubBookSettingsStore: EpubBookSettingsStore
 
 	private var chapters: List<NativeChapter> = emptyList()
+    private var pdfChapterId: Long? = null
 	private val chapterDividerPaint = Paint(Paint.ANTI_ALIAS_FLAG)
 	private val chapterDividerDecoration = object : RecyclerView.ItemDecoration() {
 		override fun onDrawOver(canvas: Canvas, parent: RecyclerView, state: RecyclerView.State) {
@@ -485,6 +486,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 	}
 
 	fun showTranslationDialog() {
+        if (pdfChapterId != null) return
 		if (chapters.isEmpty()) return
 		val chapter = chapters.getOrNull(currentLocator().chapter) ?: return
 		val mangaId = bookSettingsMangaId.takeIf { it > 0L } ?: viewModel.getMangaOrNull()?.id
@@ -522,6 +524,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 	}
 
 	private fun maybeAutoTranslateCurrentChapter(chapterIndex: Int) {
+        if (pdfChapterId != null) return
 		val readerActive = lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
 		if (!isAdded || translationJob?.isActive == true) return
 		val mangaId = bookSettingsMangaId.takeIf { it > 0L } ?: viewModel.getMangaOrNull()?.id ?: return
@@ -1288,7 +1291,22 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		val manga = viewModel.getMangaOrNull() ?: return
 		attachBookSettings(manga.id)
 		val state = pendingState ?: viewModel.getCurrentState() ?: return
-		observeHighlights(manga)
+		val pdf = viewModel.pdfRoute.value
+        if (pdf != null) {
+            if (!pdf.text || pdf.chapterId != state.chapterId || pages.none { it.chapterId == state.chapterId }) return
+            if (pdfChapterId != state.chapterId) {
+                hasRenderedContent = false
+                pdfChapterId = state.chapterId
+                paginationKey = ""
+                chapterContent?.close()
+                chapterContent = PdfContent(pdf.url)
+                chapters = pages.filter { it.chapterId == state.chapterId }.map { page ->
+                    NativeChapter(state.chapterId, (page.index + 1).toString(), page.index.toString())
+                }
+            }
+        } else {
+            observeHighlights(manga)
+        }
 		val mangaChapters = manga.chapters.orEmpty()
 		if (mangaChapters.isEmpty()) return
 		setChapterLoading(true)
@@ -1305,7 +1323,8 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 				}
 			}
 			if (chapters.isEmpty()) return
-			val chapter = chapters.indexOfFirst { it.id == state.chapterId }.takeIf { it >= 0 } ?: return
+			val chapter = if (pdf != null) state.page.coerceIn(chapters.indices)
+            else chapters.indexOfFirst { it.id == state.chapterId }.takeIf { it >= 0 } ?: return
 			withContext(Dispatchers.IO) {
 				if (isRemoteContent) {
 					ensureChapterLoadedForDisplay(chapter)
@@ -1319,7 +1338,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			}
 			val offset = ReaderState.decodeEpubOffset(state.scroll)
 				?: (chapters[chapter].text.length.toLong() * state.scroll.coerceIn(0, 1000) / 1000).toInt()
-			renderMode(Locator(chapter, offset), state.page.takeIf { isPagedMode })
+			renderMode(Locator(chapter, offset), state.page.takeIf { isPagedMode && pdf == null })
 			hasRenderedContent = true
 		} finally {
 			setChapterLoading(false)
@@ -1390,7 +1409,16 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		return PreparedBook(items, HybridContentSource(archives, repository, source))
 	}
 
-	private val isRemoteContent: Boolean get() = (chapterContent as? HybridContentSource)?.hasRemote == true
+	private val isRemoteContent: Boolean get() = pdfChapterId != null || (chapterContent as? HybridContentSource)?.hasRemote == true
+
+    private inner class PdfContent(private val chapterUrl: String) : ChapterContent {
+        override fun loadHtml(url: String): String = runBlocking {
+            viewModel.pdfText(chapterUrl, url.toInt()).orEmpty()
+        }
+        override fun imageData(chapterUrl: String, source: String): Any? = null
+        override fun resolveExternalLink(chapterUrl: String, href: String): String? = null
+        override fun close() = Unit
+    }
 
 	private suspend fun ensureChaptersLoadedBackground(range: IntRange) {
 		for (index in range) {
@@ -1418,7 +1446,12 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		synchronized(chapter) {
 			if (chapter.content != null) return true
 			val raw = runCatching { chapterContent?.loadHtml(chapter.url) }.getOrNull()
-			if (raw.isNullOrBlank()) return false
+			if (pdfChapterId != null) {
+                chapter.content = SpannedString(raw?.takeIf { it.isNotBlank() }
+                    ?: getString(R.string.pdf_unsafe_page))
+                return true
+            }
+            if (raw.isNullOrBlank()) return false
 			val parsed = runCatching { parseChapter(chapter, raw) }.getOrNull() ?: return false
 			chapter.content = parsed
 			chapter.readingUnits = estimateReadingUnits(parsed)
@@ -2418,7 +2451,11 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		val firstChapterPage = if (pagerView != null) pages.indexOfFirst { it.chapter == locator.chapter }.coerceAtLeast(0) else 0
 		val page = globalPage - firstChapterPage
 		val pageCount = if (pagerView != null) pages.count { it.chapter == locator.chapter } else 0
-		viewModel.onEpubProgressChanged(chapter.id, locator.offset, chapterPm, chapter.readingUnits, page, pageCount)
+		if (pdfChapterId != null) {
+            viewModel.recordPdfPosition(ReaderState(chapter.id, locator.chapter, ReaderState.encodeEpubOffset(locator.offset)))
+        } else {
+            viewModel.onEpubProgressChanged(chapter.id, locator.offset, chapterPm, chapter.readingUnits, page, pageCount)
+        }
 		schedulePersistentProgress()
 	}
 
@@ -2449,15 +2486,28 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		val chapter = chapters[locator.chapter]
 		val firstChapterPage = pagerView?.let { pages.indexOfFirst { page -> page.chapter == locator.chapter } } ?: 0
 		val page = pagerView?.currentItem?.minus(firstChapterPage)?.coerceAtLeast(0) ?: 0
-		return ReaderState(chapter.id, page, ReaderState.encodeEpubOffset(locator.offset))
+		return ReaderState(chapter.id, if (pdfChapterId != null) locator.chapter else page, ReaderState.encodeEpubOffset(locator.offset))
 	}
 
 	override fun switchPageBy(delta: Int) {
+        if (pdfChapterId != null && chapters.isNotEmpty()) {
+            val pager = pagerView
+            if (pager != null && pager.currentItem + delta !in pages.indices) {
+                val destination = currentLocator().chapter + delta
+                if (destination in chapters.indices) goTo(Locator(destination, 0))
+                else viewModel.switchChapterBy(delta)
+                return
+            }
+        }
 		pagerView?.let { it.setCurrentItem((it.currentItem + delta).coerceIn(0, pages.lastIndex), isAnimationEnabled()); return }
 		verticalView?.smoothScrollBy(0, (verticalView?.height ?: 0) * 9 / 10 * delta)
 	}
 
 	override fun switchPageTo(position: Int, smooth: Boolean) {
+        if (pdfChapterId != null && chapters.isNotEmpty()) {
+            goTo(Locator(position.coerceIn(chapters.indices), 0), smooth)
+            return
+        }
 		pagerView?.let {
 			val chapter = pages.getOrNull(it.currentItem)?.chapter ?: return
 			val first = pages.indexOfFirst { page -> page.chapter == chapter }.coerceAtLeast(0)

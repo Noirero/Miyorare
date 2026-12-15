@@ -128,6 +128,7 @@ class ReaderViewModel @Inject constructor(
     settings: AppSettings,
     private val pageLoader: PageLoader,
     private val chaptersLoader: ChaptersLoader,
+    private val pdfLibrary: org.koitharu.kotatsu.local.library.SmartLocalLibrary,
     private val appShortcutManager: AppShortcutManager,
     private val detailsLoadUseCase: DetailsLoadUseCase,
     private val historyUpdateUseCase: HistoryUpdateUseCase,
@@ -375,7 +376,7 @@ class ReaderViewModel @Inject constructor(
     private fun enqueueChapterProgress(state: ReaderState) {
         if (mutableExhentaiFileChange.value != null) return
         if (isPeekMode.value || isIncognitoMode.value != false) return
-        val manga = getMangaOrNull()?.takeUnless { it.isNovelContent } ?: return
+        val manga = getMangaOrNull()?.takeUnless { it.isNovelContent && pdfUrl(state.chapterId) == null } ?: return
         val chapter = chaptersLoader.peekChapter(state.chapterId) ?: return
         // Only the displayed chapter may create a visited record: a preloaded chapter alone
         // never invokes this function and pages must actually be loaded.
@@ -395,7 +396,7 @@ class ReaderViewModel @Inject constructor(
     }
 
     private fun clampChapterPosition(requested: ReaderState): ReaderState {
-        if (getMangaOrNull()?.isNovelContent == true) return requested
+        if (getMangaOrNull()?.isNovelContent == true && pdfUrl(requested.chapterId) == null) return requested
         val count = chaptersLoader.getPagesCount(requested.chapterId)
         return if (count > 0 && requested.page >= count) requested.copy(page = count - 1, scroll = 0)
         else requested
@@ -409,7 +410,7 @@ class ReaderViewModel @Inject constructor(
         ) {
             return ReaderState(chapterId, 0, 0)
         }
-        if (manga.isNovelContent) return ReaderState(chapterId, 0, 0)
+        if (manga.isNovelContent && pdfUrl(chapterId) == null) return ReaderState(chapterId, 0, 0)
         val chapter = chaptersLoader.peekChapter(chapterId) ?: return ReaderState(chapterId, 0, 0)
         val sourceChapters = mangaDetails.value?.sourceManga?.chapters.orEmpty()
         val key = resolveChapterPersonalKey(chapter, sourceChapters)
@@ -602,6 +603,7 @@ class ReaderViewModel @Inject constructor(
 
     fun saveCurrentState(state: ReaderState? = null) {
         if (mutableExhentaiFileChange.value != null) return
+        if (state != null && pdfRoute.value?.let { it.chapterId != state.chapterId } == true) return
         // Ignore a late Fragment callback from the version just replaced.
         if (state != null && hasPinnedExhentaiVersion &&
             content.value.pages.none { it.chapterId == state.chapterId }
@@ -663,6 +665,29 @@ class ReaderViewModel @Inject constructor(
         }
     }
 
+    data class PdfRoute(val chapterId: Long, val url: String, val text: Boolean, val unavailable: Boolean)
+
+    val pdfRoute = MutableStateFlow<PdfRoute?>(null)
+
+    private fun pdfUrl(id: Long): String? = chaptersLoader.peekChapter(id)?.url?.takeIf {
+        it.startsWith("smart-local://chapter/") && it.endsWith(".pdf", ignoreCase = true)
+    }
+
+    private suspend fun resolvePdf(id: Long): PdfRoute? {
+        val url = pdfUrl(id) ?: return null
+        val (reading, kind) = pdfLibrary.inspectPdf(url)
+        val text = reading.useText(kind)
+        return PdfRoute(id, url, text, !text && reading.mode == org.koitharu.kotatsu.local.library.PdfMode.REFLOW)
+    }
+
+    suspend fun pdfText(url: String, index: Int) = pdfLibrary.pdfText(url, index)
+
+    fun recordPdfPosition(state: ReaderState) {
+        if (pdfRoute.value?.chapterId != state.chapterId) return
+        readingState.value = state
+        notifyStateChanged()
+    }
+
     fun switchChapter(
         id: Long, page: Int, scroll: Int = 0, resume: Boolean = false, peek: Boolean? = null,
         bookmarkImageId: Long? = null,
@@ -687,11 +712,14 @@ class ReaderViewModel @Inject constructor(
                 val image = pages.firstOrNull { it.chapterId == id && it.index == page }
                 clamped.copy(scroll = request.bookmarkScroll(image?.id))
             }
+            val route = resolvePdf(id)
+            ensureActive()
             val loaded = ReaderContent(pages, newState)
             // Opening a chapter explicitly starts a new visit, including reopening this chapter.
             kotlinx.coroutines.withContext(Dispatchers.Main.immediate) {
                 if (!epub) peek?.let(::setPeekMode)
                 visitAcknowledgement.reset()
+                pdfRoute.value = route
                 content.value = loaded
                 saveCurrentState(newState)
             }
@@ -726,6 +754,9 @@ class ReaderViewModel @Inject constructor(
             }
             val newState = clampChapterPosition(if (delta == 0) prevState else chapterResumeState(newChapterId))
             if (mutableExhentaiFileChange.value != null) return@launchLoadingJob
+            val route = resolvePdf(newChapterId)
+            ensureActive()
+            pdfRoute.value = route
             if (delta != 0) visitAcknowledgement.reset()
             content.value = ReaderContent(chaptersLoader.snapshot(), newState)
             saveCurrentState(newState)
@@ -762,6 +793,7 @@ class ReaderViewModel @Inject constructor(
                 return@launchJob
             }
             ensureActive()
+            if (pdfRoute.value != null) return@launchJob
             val autoLoadAllowed = readerMode.value != ReaderMode.WEBTOON || !isWebtoonPullGestureEnabled.value
             if (autoLoadAllowed) {
                 if (upperPos >= pages.lastIndex - BOUNDS_PAGE_OFFSET) {
@@ -950,6 +982,7 @@ class ReaderViewModel @Inject constructor(
                             }.getOrDefault(settings.defaultReaderMode)
                             val branch = chaptersLoader.peekChapter(newState.chapterId)?.branch
                             selectedBranch.value = branch
+                            pdfRoute.value = resolvePdf(newState.chapterId)
                             readerMode.value = mode
                             try {
                                 if (!chaptersLoader.loadSingleChapter(newState.chapterId)) {

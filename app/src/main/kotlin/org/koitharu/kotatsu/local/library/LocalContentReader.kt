@@ -405,6 +405,22 @@ open class LocalContentReader @Inject constructor(
         null
     }
 
+    internal suspend fun <T> withPdf(root: Node, node: Node, read: (ParcelFileDescriptor) -> T): T {
+        val direct = try {
+            documents.withReadDescriptor(root, node, { descriptor -> Result.success(read(descriptor)) })
+        } catch (_: IllegalArgumentException) {
+            null // A pipe cannot be used as a seekable PDF descriptor.
+        }
+        if (direct != null) return direct.getOrThrow()
+        currentCoroutineContext().ensureActive()
+        val file = materialize(root, node)
+        try {
+            return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use(read)
+        } finally {
+            withContext(NonCancellable) { releaseMaterialized(file) }
+        }
+    }
+
     private suspend fun pdfCover(root: Node, node: Node): ByteArray? {
         val direct = try {
             documents.withReadDescriptor(root, node, ::renderPdfCover, onOpened = { elapsed ->

@@ -1,0 +1,16 @@
+<resources>
+    <string name="pdf_filter_format">File format</string>
+    <string name="pdf_all_formats">All formats</string>
+    <string name="pdf_text">PDF · Text</string>
+    <string name="pdf_image">PDF · Image</string>
+    <string name="pdf_mixed">PDF · Mixed</string>
+    <string name="pdf_unknown">PDF · Undetermined</string>
+    <string name="pdf_shelf">Library shelf</string>
+    <string name="pdf_reader">Reading mode</string>
+    <string name="pdf_switch_text">Opening this chapter as flowing text</string>
+    <string name="pdf_switch_image">Opening this chapter with original pages</string>
+    <string name="pdf_unavailable">Flowing text is unavailable for this chapter. Showing original pages.</string>
+    <string name="pdf_unsafe_page">This page needs its original layout. Open the original page to see all content.</string>
+    <string-array name="pdf_shelves"><item>Automatic</item><item>Manga</item><item>Novel</item></string-array>
+    <string-array name="pdf_modes"><item>Automatic</item><item>Original pages</item><item>Flowing text</item></string-array>
+</resources>
