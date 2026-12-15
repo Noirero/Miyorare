@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.onStart
@@ -26,6 +27,7 @@ import org.koitharu.kotatsu.list.domain.ListFilterOption
 import org.koitharu.kotatsu.list.ui.model.ListModel
 import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.local.data.LocalStorageChanges
+import org.koitharu.kotatsu.local.data.index.LocalMangaIndex
 import org.koitharu.kotatsu.local.domain.model.LocalManga
 
 abstract class MangaListViewModel(
@@ -70,13 +72,14 @@ abstract class MangaListViewModel(
 		}
 	}
 
-	protected fun observeListModeWithTriggers(): Flow<ListMode> = combine(
+	protected fun observeListModeWithTriggers(normalDiscovery: Boolean = false): Flow<ListMode> = combine(
 		listMode,
 		merge(
 			mangaDataRepository.observeOverridesTrigger(emitInitialState = true),
 			mangaDataRepository.observeFavoritesTrigger(emitInitialState = true),
 			// Completion emits a concrete LocalManga; remap covers as well as broad invalidations.
 			localStorageChanges.onStart { emit(null) },
+			if (normalDiscovery) LocalMangaIndex.normalDownloadAdditions else emptyFlow(),
 		),
 		settings.observeChanges().filter { key ->
 			key == AppSettings.KEY_PROGRESS_INDICATORS

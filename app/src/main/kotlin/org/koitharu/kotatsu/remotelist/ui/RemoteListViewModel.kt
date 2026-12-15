@@ -142,7 +142,7 @@ open class RemoteListViewModel @Inject constructor(
 
 	override val content: StateFlow<List<ListModel>> = combine(
 		page,
-		observeListModeWithTriggers(),
+		observeListModeWithTriggers(normalDiscovery = discoveryEnabled),
 		visibility,
 		libraryMembership,
 		settings.observeAsFlow(AppSettings.KEY_DISABLE_NSFW) { isNsfwContentDisabled },

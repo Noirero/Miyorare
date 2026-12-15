@@ -36,7 +36,8 @@ class FavouriteDownloadOwnershipIndex @Inject constructor(
 	override suspend fun emit(value: LocalManga?) {
 		if (value == null) return
 		if (!downloadDestinationStore.privateUsesOwnRoot() || downloadDestinationStore.rootsOverlap()) return
-		val path = value.file.canonicalOrAbsolute()
+		val canonical = runCatching { value.file.canonicalPath }.getOrNull()
+		val path = canonical ?: value.file.absolutePath
 		val entries = FavouriteSpace.entries.mapNotNull { space ->
 			val ownsPath = downloadDestinationStore.readableRoots(space).any { destination ->
 				value.file.isInside(File(destination, LocalMangaOutput.DOWNLOADS_DIR_NAME))
@@ -60,19 +61,25 @@ class FavouriteDownloadOwnershipIndex @Inject constructor(
 			// BaseApp collects ownership and LocalMangaIndex independently. Either consumer can win
 			// the completion event, so persist a missing parent atomically with its ownership rows.
 			// Existing remote/local metadata must not be replaced by this secondary index writer.
-			if (value.manga.id !in db.getMangaDao()) {
-				beginMutation()
+			val id = value.manga.id
+			val dao = db.getFavouriteDownloadIndexDao()
+			val existingBySpace = dao.findEntries(listOf(id)).associateBy { it.space }
+			val changed = entries.filter { entry -> existingBySpace[entry.space]?.path != entry.path }
+			val missingParent = id !in db.getMangaDao()
+			if (missingParent || changed.isNotEmpty()) {
+				// A dedicated root may also record the physical Local id after the worker
+				// recorded the remote id. Never infer a safe addition from the root alone.
+				val additive = canonical != null && existingBySpace.isEmpty() &&
+					changed.singleOrNull()?.space == FavouriteSpace.NORMAL.dbValue &&
+					db.normalDownloadOwnersForAddition(id, path, allowIndexedCopy = true)?.size == 1
+				if (!additive) beginMutation()
+			}
+			if (missingParent) {
 				val tags = value.manga.tags.toEntities()
 				db.getTagsDao().upsert(tags)
 				db.getMangaDao().upsert(value.manga.toEntity(), tags)
 			}
-			val dao = db.getFavouriteDownloadIndexDao()
-			val existingBySpace = dao.findEntries(listOf(value.manga.id)).associateBy { it.space }
-			val changed = entries.filter { entry -> existingBySpace[entry.space]?.path != entry.path }
-			if (changed.isNotEmpty()) {
-				beginMutation()
-				dao.upsert(changed)
-			}
+			if (changed.isNotEmpty()) dao.upsert(changed)
 		}
 	}
 
@@ -129,4 +136,27 @@ class FavouriteDownloadOwnershipIndex @Inject constructor(
 	}
 
 	private fun File.canonicalOrAbsolute(): String = runCatching { canonicalPath }.getOrDefault(absolutePath)
+}
+
+/**
+ * Called inside the same Room transaction as the write. Null means that a previously
+ * visible target could be affected. An empty set is valid only for the worker's first
+ * explicit Normal owner. A later writer needs that owner's exact path as evidence.
+ * This is a test for retaining existing rows, never authorization to show a new one.
+ */
+internal suspend fun MangaDatabase.normalDownloadOwnersForAddition(
+	id: Long,
+	path: String,
+	allowIndexedCopy: Boolean = false,
+): Set<Long>? {
+	val local = getLocalMangaIndexDao()
+	val indexed = local.findPath(id)
+	if (indexed != null && (!allowIndexedCopy || indexed != path)) return null
+	if (local.findEntriesByPaths(listOf(path)).any { it.mangaId != id }) return null
+	val dao = getFavouriteDownloadIndexDao()
+	val owners = dao.findEntriesByPath(path).mapTo(mutableSetOf()) { it.mangaId }
+	val ids = owners + id
+	if (ids.size > 2 || ids.any { getPrivateFavouritesDao().findCategoriesCount(it) != 0 }) return null
+	if (dao.findEntries(ids).any { it.space != FavouriteSpace.NORMAL.dbValue || it.path != path }) return null
+	return owners
 }

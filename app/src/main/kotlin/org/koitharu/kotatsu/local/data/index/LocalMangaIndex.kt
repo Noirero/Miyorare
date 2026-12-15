@@ -11,18 +11,23 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.core.db.entity.MangaWithTags
+import org.koitharu.kotatsu.core.db.entity.toEntity
 import org.koitharu.kotatsu.core.db.entity.toManga
 import org.koitharu.kotatsu.core.model.isLocal
 import org.koitharu.kotatsu.core.parser.MangaDataRepository
 import org.koitharu.kotatsu.core.util.ext.printStackTraceDebug
 import org.koitharu.kotatsu.core.util.ext.toFileOrNull
+import org.koitharu.kotatsu.favourites.domain.normalDownloadOwnersForAddition
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
 import org.koitharu.kotatsu.local.data.LocalMangaRepository
 import org.koitharu.kotatsu.local.data.LocalStorageManager
@@ -449,10 +454,15 @@ class LocalMangaIndex @Inject constructor(
 		if (remoteMangaId == localMangaId) return
 		mutex.withLock {
 			val previous = readDownloadAlias(remoteMangaId)
-			val alias = DownloadPathAlias(localMangaId = localMangaId, path = normalizePath(file),
+			val canonical = runCatching { file.canonicalPath }.getOrNull()
+			val alias = DownloadPathAlias(localMangaId = localMangaId, path = canonical ?: file.absolutePath,
 				chapterIds = previous?.takeIf { it.localMangaId == localMangaId }?.chapterIds.orEmpty())
 			if (previous == alias) return@withLock
-			PrivateFavouritesIsolation.withSearchVisibilityMutation {
+			PrivateFavouritesIsolation.withConditionalSearchVisibilityTransaction(db) { beginMutation ->
+				if (previous != null || canonical == null ||
+					db.normalDownloadOwnersForAddition(localMangaId, canonical) != setOf(remoteMangaId)) {
+					beginMutation()
+				}
 				prefs.edit { putString(aliasKey(remoteMangaId), alias.serialize()) }
 				cachedList = null
 				_rebuildEvents.tryEmit(Unit)
@@ -564,7 +574,7 @@ class LocalMangaIndex @Inject constructor(
 		}))
 
 
-	suspend fun put(manga: LocalManga) = mutex.withLock {
+	suspend fun put(manga: LocalManga): Unit = mutex.withLock {
 		val alias = readDownloadAlias(manga.manga.id)
 		if (alias?.path == manga.file.path) {
 			return@withLock
@@ -572,15 +582,36 @@ class LocalMangaIndex @Inject constructor(
 		if (alias != null) {
 			removeDownloadAlias(manga.manga.id)
 		}
-		if (db.getLocalMangaIndexDao().findPath(manga.manga.id) == manga.file.path) {
-			return@withLock
-		}
-		PrivateFavouritesIsolation.withSearchVisibilityMutation {
-			db.withTransaction {
-				upsert(manga)
-			}
+		val id = manga.manga.id
+		val path = manga.file.path
+		if (db.getLocalMangaIndexDao().findPath(id) == path) return@withLock
+		val canonical = runCatching { manga.file.canonicalPath }.getOrNull()
+		val addition = PrivateFavouritesIsolation.withConditionalSearchVisibilityTransaction(db) { beginMutation ->
+			val additive = alias == null && canonical == path && isNewNormalCopy(manga)
+			if (!additive) beginMutation()
+			upsert(manga)
 			cachedList = null
+			additive
 		}
+		// The storage event also reaches the UI independently, potentially before this commit.
+		if (addition) _normalDownloadAdditions.update { it + 1 }
+	}
+
+	private suspend fun isNewNormalCopy(local: LocalManga): Boolean {
+		val manga = local.manga
+		if (!manga.isLocal) return false
+		val path = local.file.path
+		val owners = db.normalDownloadOwnersForAddition(manga.id, path) ?: return false
+		if (owners.isEmpty()) return false
+		for (id in owners) {
+			if (id == manga.id) continue
+			val alias = readDownloadAlias(id) ?: return false
+			if (alias.localMangaId != manga.id || alias.path != path) return false
+		}
+		// storeManga preserves a colliding remote row. A change to existing Local
+		// metadata (including rating) still needs the visibility barrier.
+		val existing = db.getMangaDao().find(manga.id)?.manga
+		return existing == null || existing.source != manga.source.name || existing == manga.toEntity()
 	}
 
 	/** Maintenance has already verified this identity. Keep remote metadata and other copies intact. */
@@ -721,6 +752,9 @@ class LocalMangaIndex @Inject constructor(
 	private fun isUpdateRequired() = currentVersion < VERSION
 
 	companion object {
+
+		private val _normalDownloadAdditions = MutableStateFlow(0L)
+		internal val normalDownloadAdditions = _normalDownloadAdditions.asStateFlow()
 
 		private val _rebuildEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
 		val rebuildEvents: SharedFlow<Unit> = _rebuildEvents.asSharedFlow()

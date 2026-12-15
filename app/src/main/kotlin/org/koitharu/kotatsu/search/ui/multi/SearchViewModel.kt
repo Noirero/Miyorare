@@ -39,6 +39,7 @@ import org.koitharu.kotatsu.favourites.domain.NormalLibraryMembership
 import org.koitharu.kotatsu.list.ui.model.ListHeader
 import kotlinx.coroutines.flow.flowOf
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
+import org.koitharu.kotatsu.local.data.index.LocalMangaIndex
 import org.koitharu.kotatsu.history.data.HistoryRepository
 import org.koitharu.kotatsu.list.domain.MangaListMapper
 import org.koitharu.kotatsu.list.ui.model.ButtonFooter
@@ -487,14 +488,18 @@ class SearchViewModel @Inject constructor(
 			}
 		}
 		viewModelScope.launch(Dispatchers.Main) {
-			var previous = PrivateFavouritesIsolation.searchRevision.value
-			PrivateFavouritesIsolation.searchRevision.collect { current ->
-				if (current == previous) return@collect
-				previous = current
+			val isolation = PrivateFavouritesIsolation.searchRevision
+			val additions = LocalMangaIndex.normalDownloadAdditions
+			var previous = isolation.value to additions.value
+			combine(isolation, additions) { revision, downloads -> revision to downloads }.collect { next ->
+				if (next == previous) return@collect
+				val (current, downloads) = next
+				val added = downloads != previous.second
+				previous = next
 				val token = executionToken ?: return@collect
 				if (current.mutations == 0 && searchActive && executionOwner.isCurrent(token)) {
 					refreshProjections(token, isNovelScope)
-					refreshRemoteProjections(token, current)
+					refreshRemoteProjections(token, current, added)
 				}
 			}
 		}
@@ -886,10 +891,16 @@ class SearchViewModel @Inject constructor(
 		if (manga.isNotEmpty()) projectRemoteGroup(epoch, raw, validity, PrivateFavouritesIsolation.searchRevision.value)
 	}
 
-	private fun refreshRemoteProjections(epoch: Long, revision: PrivateFavouritesIsolation.SearchRevision) {
+	private fun refreshRemoteProjections(
+		epoch: Long,
+		revision: PrivateFavouritesIsolation.SearchRevision,
+		downloadAdded: Boolean,
+	) {
 		remoteProjectionJob?.cancel()
 		if (revision.mutations != 0) return
-		val groups = frame.value.groups.filter { it.rawModel?.list?.isNotEmpty() == true && it.isolation != revision }
+		val groups = frame.value.groups.filter {
+			it.rawModel?.list?.isNotEmpty() == true && (downloadAdded || it.isolation != revision)
+		}
 		remoteProjectionJob = launchJob(Dispatchers.Default) {
 			// Local membership or Private transitions never re-execute the provider. Limit
 			// decoration work independently of the provider execution/drain semaphore.
@@ -914,6 +925,8 @@ class SearchViewModel @Inject constructor(
 	) {
 		if (revision.mutations != 0 || PrivateFavouritesIsolation.searchRevision.value != revision ||
 			!executionOwner.isCurrent(epoch) || !validity.isCurrent()) return
+		// An in-flight provider decoration can finish after a post-commit badge refresh.
+		val downloads = LocalMangaIndex.normalDownloadAdditions.value
 		val mapped = runCatchingCancellable { mangaListMapper.toNormalSearchGridModels(raw.list.map { it.manga }) }
 		val decorated = mapped.getOrNull()
 		if (decorated == null && !validity.policy.nsfwDisabled) return
@@ -924,7 +937,8 @@ class SearchViewModel @Inject constructor(
 		if (!validity.isCurrent()) return
 		publish(epoch) {
 			PrivateFavouritesIsolation.publishIfCurrent(revision) {
-				if (validity.isCurrent() && frame.value.groups.any { it.rawModel === raw && it.remote == validity }) {
+				if (downloads == LocalMangaIndex.normalDownloadAdditions.value &&
+					validity.isCurrent() && frame.value.groups.any { it.rawModel === raw && it.remote == validity }) {
 					mergeResults(listOf(Group(public.copy(list = decorated.orEmpty()), public, revision, validity, raw)))
 				}
 			}
