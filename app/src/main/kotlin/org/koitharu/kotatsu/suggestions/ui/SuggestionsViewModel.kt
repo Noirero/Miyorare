@@ -14,6 +14,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
@@ -89,13 +90,14 @@ class SuggestionsViewModel @Inject constructor(
 			))
 			addAll(visible)
 		}
-		val snapshot = DiscoveryVisibilityList(candidates.revision, items, generation) {
+		val snapshot = DiscoveryVisibilityList(candidates.revision, items, generation, candidates.edit, hideLibrary) {
 			filters == quickFilter.appliedOptions.value &&
 				skipNsfw == settings.isNsfwContentDisabled &&
 				hideLibrary == settings.isSuggestionsHideLibrary
 		}
-		if (snapshot.isCurrent) snapshot else listOf(LoadingState)
-	}.onStart {
+		if (!snapshot.visibilityValid) return@combine listOf(LoadingState)
+		snapshot.takeIf { it.isCurrent }
+	}.filterNotNull().onStart {
 		loadingCounter.increment()
 	}.onFirst {
 		loadingCounter.decrement()

@@ -104,6 +104,9 @@ data class MangaDetails(
 
     fun toManga() = mergedManga
 
+    internal fun screenSnapshot(): MangaDetails =
+        if (isLocal || localManga == null) this else copy(localManga = null)
+
     fun withOverride(override: MangaOverride?) = copy(override = override)
 
     fun withMergedBranches() = copy(

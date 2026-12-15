@@ -9,8 +9,6 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.flowOf
-import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.onEach
@@ -251,11 +249,10 @@ class FavouritesRepository @Inject constructor(
 	/** Room observes all Normal membership writes. The transition revision also invalidates
 	 * a previous snapshot synchronously, before an isolation-sensitive transaction commits. */
 	internal fun observeNormalLibraryMembership(): Flow<NormalLibraryMembership?> =
-		PrivateFavouritesIsolation.searchRevision.flatMapLatest { revision ->
-			if (revision.mutations != 0) flowOf(null) else
-				db.getFavouritesDao().observeNormalLibraryIds().map { ids ->
-					NormalLibraryMembership(revision, ids.toSet()).takeIf { it.isCurrent }
-				}.onStart { emit(null) }
+		PrivateFavouritesIsolation.observeDiscovery { revision, edit ->
+			db.getFavouritesDao().observeNormalLibraryIds().map { ids ->
+				NormalLibraryMembership(revision, ids.toSet(), edit).takeIf { it.isCurrent }
+			}
 		}.distinctUntilChanged()
 
 	fun observeFavouritesChanges(space: FavouriteSpace = FavouriteSpace.NORMAL): Flow<Unit> =
@@ -365,8 +362,7 @@ class FavouritesRepository @Inject constructor(
 		require(getSets(space).size > 1) { "Cannot delete the last Set" }
 		val categories = db.getFavouriteCategorySetsDao().getCategories(id, space.dbValue)
 		if (destructive) {
-			if (categories.isNotEmpty()) beginMutation()
-			removeCategories(categories.map { it.categoryId.toLong() })
+			removeCategoriesLocked(categories.map { it.categoryId.toLong() }, beginMutation)
 		} else {
 			require(moveTo != null && moveTo != id)
 			moveCategoriesToSet(categories.map { it.categoryId.toLong() }, moveTo, space)
@@ -634,8 +630,7 @@ class FavouritesRepository @Inject constructor(
 	/** Recheck the database scope atomically; a stale selection must never act on a hidden Set. */
 	suspend fun removeCategoriesInSet(ids: Collection<Long>, setId: Long, space: FavouriteSpace): List<Long> = PrivateFavouritesIsolation.withConditionalSearchVisibilityTransaction(db) { beginMutation ->
 		val scoped = db.getFavouriteCategorySetsDao().getCategories(setId, space.dbValue).map { it.categoryId.toLong() }.filter { it in ids }
-		if (scoped.isNotEmpty()) beginMutation()
-		removeCategories(scoped)
+		removeCategoriesLocked(scoped, beginMutation)
 		scoped
 	}
 
@@ -647,18 +642,39 @@ class FavouritesRepository @Inject constructor(
 
 	suspend fun removeCategories(ids: Collection<Long>) {
 		PrivateFavouritesIsolation.withConditionalSearchVisibilityTransaction(db) { beginMutation ->
-			if (ids.isNotEmpty()) beginMutation()
-			for (id in ids) {
-				val category = db.getFavouriteCategoriesDao().find(id.toInt())
-				if (category.space == FavouriteSpace.PRIVATE.dbValue) {
-					db.getPrivateFavouritesDao().deleteAll(id)
-				} else {
-					db.getFavouritesDao().deleteAll(id)
-				}
-				db.getFavouriteCategoriesDao().delete(id)
-			}
-			db.getChaptersDao().gc()
+			removeCategoriesLocked(ids, beginMutation)
 		}
+	}
+
+	private suspend fun removeCategoriesLocked(ids: Collection<Long>, mutation: PrivateFavouritesIsolation.TransactionMutation) {
+		for (id in ids) {
+			val category = db.getFavouriteCategoriesDao().find(id.toInt())
+			if (category.space == FavouriteSpace.PRIVATE.dbValue) {
+				mutation()
+				db.getPrivateFavouritesDao().deleteAll(id)
+			} else {
+				if (category.space != FavouriteSpace.NORMAL.dbValue || db.getFavouritesDao().hasPrivateMembers(id)) {
+					mutation()
+				} else mutation.normalEdit()
+				db.getFavouritesDao().deleteAll(id)
+			}
+			db.getFavouriteCategoriesDao().delete(id)
+		}
+		db.getChaptersDao().gc()
+	}
+
+	// Removing Normal membership can make an override or a physical alias Private-only.
+	// Check the whole batch under the writer transaction, including undo after intervening edits.
+	private suspend fun beginMembershipEdit(
+		mutation: PrivateFavouritesIsolation.TransactionMutation,
+		space: FavouriteSpace,
+		ids: Collection<Long>,
+	) {
+		if (ids.isEmpty()) return
+		val sensitive = space != FavouriteSpace.NORMAL || ids.chunked(500).any {
+			db.getPrivateFavouritesDao().findSearchMemberships(it).isNotEmpty()
+		}
+		if (sensitive) mutation() else mutation.normalEdit()
 	}
 
 	suspend fun setCategoryOrder(id: Long, order: ListSortOrder) {
@@ -702,7 +718,7 @@ class FavouritesRepository @Inject constructor(
 				}
 				validChanges[categoryId] = checked
 			}
-			if (validChanges.isNotEmpty()) beginMutation()
+			if (validChanges.isNotEmpty()) beginMembershipEdit(beginMutation, space, mangaIds)
 			val addedCategoryIds = validChanges.filterValues { it }.keys.toList()
 			val removedCategoryIds = validChanges.filterValues { !it }.keys.toList()
 	
@@ -751,7 +767,8 @@ class FavouritesRepository @Inject constructor(
 		space: FavouriteSpace = FavouriteSpace.NORMAL,
 	): ReversibleHandle {
 		val removed = LinkedHashMap<Long, Set<Long>>()
-		val removedAt = PrivateFavouritesIsolation.withSearchVisibilityTransaction(db) {
+		val removedAt = PrivateFavouritesIsolation.withConditionalSearchVisibilityTransaction(db) { mutation ->
+			beginMembershipEdit(mutation, space, ids)
 			val timestamp = FavouriteMembershipTime.next()
 			for (id in ids.distinct()) {
 				val categories = getCategoriesIds(id, space)
@@ -766,7 +783,8 @@ class FavouritesRepository @Inject constructor(
 			timestamp
 		}
 		return ReversibleHandle {
-			PrivateFavouritesIsolation.withSearchVisibilityTransaction(db) {
+			PrivateFavouritesIsolation.withConditionalSearchVisibilityTransaction(db) { mutation ->
+				beginMembershipEdit(mutation, space, removed.keys)
 				val restoredAt = FavouriteMembershipTime.next()
 				for ((id, categories) in removed) {
 					for (chunk in categories.chunked(500)) {

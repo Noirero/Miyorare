@@ -177,17 +177,17 @@ internal fun detailsPullRefreshAllowed(gallerySelected: Boolean, firstItem: Int,
 	!gallerySelected && firstItem == 0 && firstOffset == 0
 
 @Composable
-fun DetailsExpressiveScreen(
+internal fun DetailsExpressiveScreen(
 	details: MangaDetails?,
-	isExhentaiDownloaded: Boolean = false,
-	exhentaiPresentChapterId: Long? = null,
+	downloadDetails: () -> MangaDetails? = { details },
+	isExhentaiDownloaded: () -> Boolean = { false },
+	exhentaiPresentChapterId: () -> Long? = { null },
 	note: String?,
 	tags: List<ChipsView.ChipModel>,
 	historyInfo: HistoryInfo,
-	chapters: List<ChapterListItem>,
+	chapterPresentation: () -> ChapterListPresentation,
 	chapterReleasePrediction: NextChapterReleasePrediction?,
 	chapterNotesQuery: String? = null,
-	chapterRanges: List<ChapterRange> = emptyList(),
 	isChapterFilterActive: Boolean,
 	isLoading: Boolean,
 	favouriteCount: Int,
@@ -199,7 +199,7 @@ fun DetailsExpressiveScreen(
 	genreRecommendations: GenreRecommendationsUiState,
 	expandedRelated: DetailsRelatedUiState,
 	relatedDiscoveryEnabled: Boolean,
-	localSize: Long,
+	localSize: () -> Long,
 	indexedLocalBook: LocalBook?,
     onPdfOptions: (Long, LocalContentType?, PdfMode) -> Unit = { _, _, _ -> },
 	sourceTitle: String?,
@@ -232,10 +232,6 @@ fun DetailsExpressiveScreen(
 	var creatorOverflow by remember(manga?.id) { mutableStateOf(false) }
 	var noteChapter by remember(manga?.id) { mutableStateOf<ChapterListItem?>(null) }
 	var selectedChapterIds by remember(manga?.id) { mutableStateOf(emptySet<Long>()) }
-	val selectableChapterIds = remember(chapters) { chapters.mapTo(LinkedHashSet<Long>()) { it.chapter.id } }
-	LaunchedEffect(selectableChapterIds) {
-		selectedChapterIds = selectedChapterIds.intersect(selectableChapterIds)
-	}
 	BackHandler(enabled = chapterNotesQuery != null && selectedChapterIds.isEmpty(), onBack = actions.onChapterNotesSearchExit)
 	BackHandler(enabled = selectedChapterIds.isNotEmpty()) { selectedChapterIds = emptySet() }
 	val onChapterTap: (ChapterListItem) -> Unit = { chapter ->
@@ -369,7 +365,7 @@ fun DetailsExpressiveScreen(
 
 			if (galleryAvailable && gallerySelected) {
 				LocalChapterGallery(
-					chapters = chapters,
+					chapters = chapterPresentation().chapters,
 					mangaTitle = visibleTitle,
 					topPadding = topInset,
 					bottomPadding = bottomContentPadding,
@@ -384,6 +380,9 @@ fun DetailsExpressiveScreen(
 				modifier = Modifier.fillMaxSize(),
 				horizontalAlignment = Alignment.CenterHorizontally,
 			) {
+				// Read download state in the lazy content, outside the Activity and screen composition.
+				val (chapters, chapterRanges) = chapterPresentation()
+				val exhentaiPresentChapterId = exhentaiPresentChapterId()
 				item(contentType = "top-spacer") {
 					Spacer(Modifier.height(topInset + topContentSpacing))
 				}
@@ -412,7 +411,7 @@ fun DetailsExpressiveScreen(
 					}
 
 					// Keep a manga-level fallback when no visible chapter can represent presence safely.
-					if (isExhentaiDownloaded && (!chaptersExpanded || chapters.none {
+					if (isExhentaiDownloaded() && (!chaptersExpanded || chapters.none {
 						it.isDownloaded || it.chapter.id == exhentaiPresentChapterId
 					})) item(contentType = "exhentai-presence") {
 						Box(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp),
@@ -777,6 +776,7 @@ fun DetailsExpressiveScreen(
 						}
 					}
 
+					val localSize = localSize()
 					if (localSize > 0L) {
 						item(contentType = "local-size") {
 							LocalSizeRow(size = localSize, manga = manga, onClick = actions.onLocalClick)
@@ -790,11 +790,17 @@ fun DetailsExpressiveScreen(
 			}
 
 			if (selectedChapterIds.isNotEmpty() && !gallerySelected) {
+				val chapters = chapterPresentation().chapters
+				val selectableChapterIds = remember(chapters) { chapters.mapTo(LinkedHashSet<Long>()) { it.chapter.id } }
+				LaunchedEffect(selectableChapterIds) {
+					selectedChapterIds = selectedChapterIds.intersect(selectableChapterIds)
+				}
 				val selectedChapter = selectedChapterIds.singleOrNull()?.let { id ->
 					chapters.singleOrNull { it.chapter.id == id }
 				}
-				val renameFile = selectedChapter?.let { details?.renameableChapterFile(it) }
-				val renameRoot = details?.local?.file
+				val live = downloadDetails()
+				val renameFile = selectedChapter?.let { live?.renameableChapterFile(it) }
+				val renameRoot = live?.local?.file
 				val canRename = key(renameRoot, renameFile) {
 					produceState(false, renameRoot, renameFile) {
 						if (renameRoot != null && renameFile != null) {

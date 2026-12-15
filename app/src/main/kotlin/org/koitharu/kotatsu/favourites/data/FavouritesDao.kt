@@ -43,6 +43,12 @@ abstract class FavouritesDao : MangaQueryBuilder.ConditionCallback {
 	abstract fun observeNormalLibraryIds(): Flow<List<Long>>
 
 	@Query(
+		"SELECT EXISTS(SELECT 1 FROM favourites f JOIN private_favourites p ON p.manga_id = f.manga_id " +
+			"WHERE f.category_id = :categoryId AND f.deleted_at = 0 AND p.deleted_at = 0)",
+	)
+	abstract suspend fun hasPrivateMembers(categoryId: Long): Boolean
+
+	@Query(
 		"SELECT favourites.manga_id AS manga_id, favourites.category_id AS category_id, manga.source AS source " +
 			"FROM favourites INNER JOIN manga ON manga.manga_id = favourites.manga_id " +
 			"WHERE favourites.deleted_at = 0",

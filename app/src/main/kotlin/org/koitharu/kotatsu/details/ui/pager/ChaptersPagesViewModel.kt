@@ -797,7 +797,8 @@ abstract class ChaptersPagesViewModel(
 		if (getMangaOrNull()?.source == LocalMangaSource) return
 		val allowDiagnosticExport = allowsDownloadDiagnosticExport()
 		launchJob(Dispatchers.Default) {
-			val manga = requireManga()
+			// The scheduler persists this chapter list to Room. Never feed Local URLs back as source chapters.
+			val manga = mangaDetails.requireValue().screenSnapshot().toManga()
 			val active = activeChapterDownloads.value
 			val effectiveChapterIds = when {
 				chaptersIds == null && active.isAll -> {
@@ -1011,11 +1012,11 @@ abstract class ChaptersPagesViewModel(
 					downloadDestinationStore.isVisibleInActiveExhentaiDestination(favouriteSpace, local.file))) {
 				return
 			}
-			// Removing a downloaded copy must not tear down an online Reader session. The active pages
-			// remain valid; only the local/download markers need to disappear. Truly local content still
-			// follows its index-rebuild reload path so replaced/deleted files are re-resolved safely.
-			if (this is ReaderViewModel && !current.isLocal) {
-				mangaDetails.value = current.copy(localManga = null)
+			// Online chapters survive removal. Versioned galleries may need another physical copy.
+			if (!current.isLocal && (this is ReaderViewModel || !activeExhentai)) {
+				mangaDetails.update { latest ->
+					if (latest?.id == current.id && latest.local === local) latest.copy(localManga = null) else latest
+				}
 				return
 			}
 			if (this is ReaderViewModel) {
@@ -1030,7 +1031,15 @@ abstract class ChaptersPagesViewModel(
 		// Do not pre-filter by Local id: sidecar-free downloads can have a different physical Local id.
 		val updated = interactor.updateLocal(current, downloadedManga) ?: return
 		if (updated === current) return
-		mangaDetails.value = if (isScanlatorsMerged.value) updated.withMergedBranches() else updated
+		val resolved = if (isScanlatorsMerged.value) updated.withMergedBranches() else updated
+		mangaDetails.update { latest ->
+			when {
+				latest === current -> resolved
+				latest?.id == current.id && !current.isLocal && !latest.isLocal && latest.local === current.local ->
+					latest.copy(localManga = resolved.local)
+				else -> latest
+			}
+		}
 		// A normal download only enriches a remote title with an on-device copy. Updating Details is
 		// enough; reloading Reader would blank the current content and refetch the chapter. Local-source
 		// file changes still reload because their chapter/page URLs can genuinely have changed.

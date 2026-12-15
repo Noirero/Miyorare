@@ -60,6 +60,7 @@ import org.koitharu.kotatsu.list.ui.model.MangaListModel
 import org.koitharu.kotatsu.list.ui.model.ButtonFooter
 import org.koitharu.kotatsu.list.ui.model.DiscoveryVisibilityList
 import org.koitharu.kotatsu.list.ui.model.ListHeader
+import org.koitharu.kotatsu.list.ui.model.LoadingState
 import org.koitharu.kotatsu.list.ui.model.QuickFilter
 import org.koitharu.kotatsu.list.ui.model.EmptyState
 import org.koitharu.kotatsu.list.domain.ListFilterOption
@@ -1189,6 +1190,115 @@ class UnifiedSearchSessionRuntimeTest {
 					if (!rendered) delay(20)
 				}
 			}
+		}
+	}
+
+	@Test fun normalFavouriteEditsKeepTheGridAndRetireOldActions(): Unit = runBlocking {
+		val manager = lnManager.get()
+		val pluginId = query + "favourites"
+		val oldMode = settings.listMode
+		val oldBadges = prefs.getStringSet(AppSettings.KEY_MANGA_LIST_BADGES, null)?.toSet()
+		try {
+			settings.listMode = ListMode.GRID
+			prefs.edit(commit = true) { putStringSet(AppSettings.KEY_MANGA_LIST_BADGES, setOf("4")) }
+			val first = favourites.createCategory("First", ListSortOrder.NEWEST, false, false, true, FavouriteSpace.NORMAL)
+			val second = favourites.createCategory("Second", ListSortOrder.NEWEST, false, false, true, FavouriteSpace.NORMAL)
+			manager.install(pluginId, """
+				let pages = [];
+				exports.default = {
+					id: "$pluginId", name: "$pluginId", site: "https://example.invalid", lang: "en", version: "1",
+					popularNovels: async function(page, options) { return []; },
+					searchNovels: async function(q, page) {
+						if (q === "pages") return pages.join(",");
+						pages.push(page);
+						let rows = [];
+						if (page === 1) for (let i = 0; i < 96; i++) rows.push({name: q + i, path: "/book/" + i, cover: ""});
+						return rows;
+					}
+				};
+			""".trimIndent())
+			val source = requireNotNull(manager.getById(pluginId))
+			sources.ensureExternalSourcesReady()
+			val intent = AppRouter.listIntent(context, source, MangaListFilter(query = query), SortOrder.RELEVANCE)
+				.putExtra(AppRouter.KEY_CATALOG_HIDE_LIBRARY, false)
+			ActivityScenario.launch<MangaListActivity>(intent).use { scenario ->
+				lateinit var fragment: RemoteListFragment
+				lateinit var vm: RemoteListViewModel
+				lateinit var list: RecyclerView
+				lateinit var adapter: MangaListAdapter
+				scenario.onActivity { activity ->
+					fragment = activity.supportFragmentManager.findFragmentById(R.id.container) as RemoteListFragment
+					vm = ViewModelProvider(fragment)[RemoteListViewModel::class.java]
+					list = fragment.requireView().findViewById(R.id.recyclerView)
+					adapter = list.adapter as MangaListAdapter
+				}
+				suspend fun awaitUi(ready: () -> Boolean) = withTimeout(20_000) {
+					while (!withContext(Dispatchers.Main) { ready() }) delay(16)
+				}
+				val position = 36
+				awaitUi { adapter.items.getOrNull(position) is MangaGridModel && !list.isLayoutRequested }
+				val layout = withContext(Dispatchers.Main) { list.layoutManager as LinearLayoutManager }
+				withContext(Dispatchers.Main) { layout.scrollToPositionWithOffset(position, -17) }
+				fun offset() = layout.findViewByPosition(position)?.let { layout.getDecoratedTop(it) - list.paddingTop }
+				awaitUi { offset() != null && !list.isLayoutRequested }
+				var cleared = false
+				val (before, top) = withContext(Dispatchers.Main) {
+					adapter.addListListener { _, rows -> if (rows.none { it is MangaListModel }) cleared = true }
+					adapter.items.drop(position).take(2).filterIsInstance<MangaGridModel>() to checkNotNull(offset())
+				}
+				assertEquals(2, before.size)
+				assertTrue(before.none { it.isFavorite })
+				val titles = before.map { it.manga }
+				val original = vm.content.value as DiscoveryVisibilityList
+				val loading = launch(start = CoroutineStart.UNDISPATCHED) { vm.content.first { LoadingState in it } }
+				try {
+					suspend fun awaitBadges(expected: Boolean) = awaitUi {
+						(vm.content.value as? DiscoveryVisibilityList)?.isCurrent == true &&
+							before.indices.all { index ->
+								val row = adapter.items.getOrNull(position + index) as? MangaGridModel
+								row?.id == before[index].id && row.isFavorite == expected
+							} && !list.isLayoutRequested
+					}
+					favourites.updateCategoryMemberships(titles, mapOf(first.id to true))
+					awaitBadges(true)
+					assertTrue(original.visibilityValid)
+					assertFalse(original.isCurrent)
+					withContext(Dispatchers.Main) { assertFalse(fragment.onItemLongClick(before.first(), list)) }
+					favourites.updateCategoryMemberships(titles, mapOf(first.id to false, second.id to true))
+					awaitBadges(true)
+					val undo = favourites.removeFromFavourites(titles.map { it.id })
+					awaitBadges(false)
+					undo.reverse()
+					awaitBadges(true)
+					favourites.removeCategories(listOf(second.id))
+					awaitBadges(false)
+					withContext(Dispatchers.Main) {
+						assertFalse(cleared)
+						assertEquals(top, checkNotNull(offset()))
+					}
+					assertFalse("No intermediate loading state", loading.isCompleted)
+					assertEquals(original.revision, PrivateFavouritesIsolation.searchRevision.value)
+					assertEquals("1", jsHost.call(pluginId, "searchNovels", listOf("pages", 1)))
+				} finally {
+					loading.cancelAndJoin()
+				}
+				withContext(Dispatchers.Main) { vm.setHideLibrary(true) }
+				awaitUi { adapter.items.firstOrNull() is ListHeader && !list.isLayoutRequested }
+				withContext(Dispatchers.Main) { cleared = false }
+				favourites.updateCategoryMemberships(titles.take(1), mapOf(first.id to true))
+				awaitUi { adapter.items.none { it is MangaGridModel && it.id == titles.first().id } &&
+					adapter.items.any { it is MangaGridModel && it.id == titles.last().id } }
+				withContext(Dispatchers.Main) { assertFalse(cleared) }
+				favourite(titles.first(), FavouriteSpace.PRIVATE)
+				val shared = withTimeout(20_000) { vm.content.first { it is DiscoveryVisibilityList && it.isCurrent } }
+				favourites.removeFromFavourites(listOf(titles.first().id))
+				assertFalse((shared as DiscoveryVisibilityList).visibilityValid)
+				assertTrue(db.getPrivateFavouritesDao().isPrivateOnly(titles.first().id))
+			}
+		} finally {
+			settings.listMode = oldMode
+			prefs.edit(commit = true) { putStringSet(AppSettings.KEY_MANGA_LIST_BADGES, oldBadges) }
+			if (manager.isInstalled(pluginId)) manager.uninstall(pluginId)
 		}
 	}
 
