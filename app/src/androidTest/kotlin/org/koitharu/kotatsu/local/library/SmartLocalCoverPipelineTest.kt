@@ -539,7 +539,8 @@ class SmartLocalCoverPipelineTest {
             "<< /Type /Pages /Count 2 /Kids [3 0 R 4 0 R] /MediaBox [0 0 300 300] >>",
             "<< /Type /Page /Parent 2 0 R /Resources << >> /Annots [5 0 R 6 0 R] >>",
             "<< /Type /Page /Parent 2 0 R /Resources << >> >>",
-            "<< /Type /Annot /Subtype /Link /Rect [10 10 100 40] /Dest [4 0 R /Fit] >>",
+            // Exercise the explicit GoTo action and coordinates exposed by PdfRenderer.
+            "<< /Type /Annot /Subtype /Link /Rect [10 10 100 40] /A << /S /GoTo /D [4 0 R /XYZ 10 280 1] >> >>",
             "<< /Type /Annot /Subtype /Link /Rect [10 50 100 80] /A << /S /URI /URI (https://example.invalid/) >> >>",
         )
         val pdf = buildString {
