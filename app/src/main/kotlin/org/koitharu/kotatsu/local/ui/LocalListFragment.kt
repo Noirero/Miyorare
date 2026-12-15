@@ -162,7 +162,12 @@ class LocalListFragment : MangaListFragment(), FilterCoordinator.Owner {
 	override fun onPrepareActionMode(controller: ListSelectionController, mode: ActionMode?, menu: Menu): Boolean {
 		val result = super.onPrepareActionMode(controller, mode, menu)
 		menu.findItem(R.id.action_share)?.isVisible = false
-		menu.findItem(R.id.action_smart_local_info)?.isVisible = selectedItemsIds.size == 1
+		menu.findItem(R.id.action_smart_local_info)?.apply {
+			val id = selectedItemsIds.singleOrNull()
+			isVisible = id != null
+			val pdf = id != null && viewModel.library.state.value.books.firstOrNull { it.id == id }?.hasPdf == true
+			setTitle(if (pdf) R.string.pdf_file_info else R.string.smart_local_information)
+		}
 		return result
 	}
 
@@ -343,7 +348,7 @@ class LocalListFragment : MangaListFragment(), FilterCoordinator.Owner {
 					}.setNegativeButton(android.R.string.cancel, null).show()
 				2 -> viewModel.requestExclusions()
                 3 -> MaterialAlertDialogBuilder(requireContext()).setTitle(options[3])
-                    .setSingleChoiceItems(arrayOf(getString(R.string.pdf_all_formats), "PDF"),
+                    .setSingleChoiceItems(arrayOf(getString(R.string.pdf_all_formats), getString(R.string.pdf_format)),
                         if (viewModel.pdfOnly) 1 else 0) { dialog, choice ->
                         viewModel.filterPdf(choice == 1)
                         dialog.dismiss()
@@ -411,8 +416,10 @@ class LocalListFragment : MangaListFragment(), FilterCoordinator.Owner {
 	}
 
 	private fun showInformation(book: LocalBook) {
-		MaterialAlertDialogBuilder(requireContext(), R.style.ThemeOverlay_Miyorare_SmartLocalDialog).setTitle(R.string.smart_local_information)
-			.setMessage(getString(R.string.smart_local_information_message_localized, book.node.uri,
+		val location = if (book.hasPdf) book.node.name + "\n" + book.node.uri else book.node.uri
+		MaterialAlertDialogBuilder(requireContext(), R.style.ThemeOverlay_Miyorare_SmartLocalDialog)
+			.setTitle(if (book.hasPdf) R.string.pdf_file_info else R.string.smart_local_information)
+			.setMessage(getString(R.string.smart_local_information_message_localized, location,
 				resources.getQuantityString(R.plurals.smart_local_chapters, book.chapters.size, book.chapters.size),
 				android.text.format.Formatter.formatFileSize(requireContext(), book.size),
 				java.text.DateFormat.getDateTimeInstance().format(java.util.Date(book.scannedAt)),

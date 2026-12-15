@@ -9,6 +9,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Rect
+import android.graphics.Typeface
 import android.graphics.drawable.Animatable
 import android.graphics.drawable.AnimatedImageDrawable
 import android.graphics.pdf.PdfDocument
@@ -20,6 +21,7 @@ import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.os.SystemClock
 import android.provider.DocumentsContract
+import android.text.style.StyleSpan
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -66,6 +68,7 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.local.data.input.LocalPdfCache
 import org.koitharu.kotatsu.local.data.LocalStorageCache
@@ -75,6 +78,7 @@ import org.koitharu.kotatsu.core.image.BitmapDecoderCompat
 import org.koitharu.kotatsu.core.image.MiyorareImageDiskCache
 import org.koitharu.kotatsu.core.parser.MangaDataRepository
 import org.koitharu.kotatsu.core.util.ext.mangaExtra
+import org.koitharu.kotatsu.core.util.ext.getDisplayMessage
 import org.koitharu.kotatsu.core.util.ext.toZipUri
 import org.koitharu.kotatsu.core.util.ext.stableMangaCoverKey
 import org.koitharu.kotatsu.local.library.LocalTreeScanner.Node
@@ -83,6 +87,7 @@ import org.koitharu.kotatsu.parsers.model.MangaChapter
 import org.koitharu.kotatsu.parsers.model.MangaPage
 import org.koitharu.kotatsu.core.model.LocalMangaSource
 import org.koitharu.kotatsu.reader.domain.PageLoader
+import org.koitharu.kotatsu.reader.ui.pdfResultLabel
 import org.koitharu.kotatsu.scrobbling.mangaupdates.ui.MangaUpdatesAuthActivity
 
 /** Executes real ImageRequests, domain owners, SAF copies, PdfRenderer, and encoded thumbnails. */
@@ -563,6 +568,16 @@ class SmartLocalCoverPipelineTest {
         assertTrue(library.pdfDestinations(chapter.url, 2).isEmpty())
     }
 
+    @Test fun pdfPreviewHighlightsOnlyMatchesInTheSnippet() {
+        val heading = "Buku · 3"
+        val snippet = "📖 BuKu dan buku."
+        val label = pdfResultLabel(heading, snippet, "buku")
+        assertEquals("$heading\n$snippet", label.toString())
+        val spans = label.getSpans(0, label.length, StyleSpan::class.java).sortedBy(label::getSpanStart)
+        assertEquals(listOf(heading.length + 4, heading.length + 13), spans.map(label::getSpanStart))
+        assertTrue(spans.all { it.style == Typeface.BOLD && label.getSpanEnd(it) - label.getSpanStart(it) == 4 })
+    }
+
     @Test fun pdfSearchTraversesTextAndHybridChaptersWithoutChangingShelf() = runBlocking {
         if (android.os.Build.VERSION.SDK_INT < 35) return@runBlocking
         val root = File(context.noBackupFilesDir, "Search")
@@ -604,6 +619,8 @@ class SmartLocalCoverPipelineTest {
                 if (name in setOf("encrypted.pdf", "damaged.pdf")) {
                     val error = runCatching { library.importPdf(uri) }.exceptionOrNull()
                     assertTrue("$name should fail with a readable error: $error", error is IOException && !error.message.isNullOrBlank())
+                    val message = if (name == "encrypted.pdf") R.string.pdf_error_protected else R.string.pdf_error_damaged
+                    assertEquals(context.getString(message), requireNotNull(error).getDisplayMessage(context.resources))
                     assertFalse(File(context.noBackupFilesDir, "Imported PDFs/$name").exists())
                     continue
                 }

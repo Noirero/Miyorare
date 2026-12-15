@@ -5,6 +5,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import java.text.BreakIterator
+import java.util.Locale
 
 internal data class PdfCursor(val chapter: Int = 0, val page: Int = 0, val offset: Int = 0)
 internal data class PdfMatch(val chapterId: Long, val title: String, val page: Int, val offset: Int, val snippet: String)
@@ -19,6 +21,19 @@ internal fun pdfMatches(text: String, query: String, start: Int): Sequence<Int> 
         yield(index)
         from = index + query.length
     }
+}
+
+private val pdfWhitespace = Regex("\\s+")
+
+internal fun String.pdfPreviewText(): String = replace(pdfWhitespace, " ").trim()
+
+/** Expand the preview only. The reader still navigates to the original UTF-16 offset. */
+internal fun pdfSnippet(text: String, offset: Int, length: Int, words: BreakIterator): String {
+    val left = (offset - 36).coerceAtLeast(0)
+    val right = (offset + length + 60).coerceAtMost(text.length)
+    val start = if (words.isBoundary(left)) left else words.preceding(left)
+    val end = if (words.isBoundary(right)) right else words.following(right)
+    return text.substring(start, end).pdfPreviewText()
 }
 
 internal class PdfBookSearch(
@@ -47,6 +62,7 @@ internal class PdfBookSearch(
         require(query.isNotBlank() && Build.VERSION.SDK_INT >= 35)
         val context = currentCoroutineContext()
         val results = ArrayList<PdfMatch>()
+        val words = BreakIterator.getWordInstance(Locale.ROOT)
         var hasText = false
         var remaining = 24
         for (index in cursor.chapter until chapters.size) {
@@ -63,13 +79,12 @@ internal class PdfBookSearch(
                         val text = renderer.openPage(page).use { it.textContents.joinToString("\n") { part -> part.text } }
                         hasText = hasText || text.isNotBlank()
                         val start = if (index == cursor.chapter && page == first) cursor.offset else 0
+                        words.setText(text)
                         for (offset in pdfMatches(text, query, start)) {
                             context.ensureActive()
                             if (results.size == 40) return@open PdfCursor(index, page, offset)
-                            val left = (offset - 36).coerceAtLeast(0)
-                            val right = (offset + query.length + 60).coerceAtMost(text.length)
                             results += PdfMatch(chapter.id, title, page, offset,
-                                text.substring(left, right).replace(Regex("\\s+"), " ").trim())
+                                pdfSnippet(text, offset, query.length, words))
                         }
                     }
                     null

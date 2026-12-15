@@ -40,6 +40,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.plus
 import org.koitharu.kotatsu.R
+import org.koitharu.kotatsu.local.ui.withoutPdfSuffix
 import org.koitharu.kotatsu.bookmarks.domain.Bookmark
 import org.koitharu.kotatsu.bookmarks.domain.BookmarksRepository
 import org.koitharu.kotatsu.core.exceptions.EmptyMangaException
@@ -1182,7 +1183,9 @@ class ReaderViewModel @Inject constructor(
             else -> EPUB_SLIDER_MAX + 1
         }
         val newState = ReaderUiState(
-            mangaName = m.displayTitle(titleSettings.exhentaiFullTitle),
+            mangaName = m.displayTitle(titleSettings.exhentaiFullTitle).let { title ->
+                if (pdfRoute.value?.chapterId == chapter.id && m.allChapters.size == 1) title.withoutPdfSuffix() else title
+            },
             chapter = chapter,
             chapterIndex = chapterIndex,
             chaptersTotal = m.chapters[chapter.branch].sizeOrZero(),

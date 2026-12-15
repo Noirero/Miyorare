@@ -182,6 +182,18 @@ private fun mapDisplayMessage(msg: String?, resources: Resources): String? = whe
     msg.contains(MSG_NO_SPACE_LEFT) -> resources.getString(R.string.error_no_space_left)
     msg.contains(IMAGE_FORMAT_NOT_SUPPORTED) -> resources.getString(R.string.error_corrupted_file)
     msg == MSG_CONNECTION_RESET -> resources.getString(R.string.error_connection_reset)
+    // Keep the original PDF diagnostics and causes intact for logs and error reports.
+    msg == "This PDF uses password protection or unsupported security" ||
+        msg == "Password-protected or encrypted PDFs are not supported" -> resources.getString(R.string.pdf_error_protected)
+    msg == "This PDF is damaged or cannot be opened" || msg == "Android could not read this PDF" ||
+        msg == "PDF has no readable pages" || msg == "PDF has no pages" ||
+        msg.startsWith("PDF has no pages: ") || msg.startsWith("Cannot read PDF: ") ||
+        msg == "Cannot reopen PDF document" -> resources.getString(R.string.pdf_error_damaged)
+    msg == "Select a PDF file" || msg == "Select a PDF document" -> resources.getString(R.string.pdf_error_select)
+    msg == "PDF name unavailable" || msg == "Cannot create the PDF import folder" ||
+        msg == "Invalid import name" -> resources.getString(R.string.pdf_error_import)
+    msg == "Incomplete PDF copy" -> resources.getString(R.string.pdf_error_incomplete)
+    msg == "An imported book already has this name" -> resources.getString(R.string.pdf_error_duplicate)
     msg == FILTER_MULTIPLE_GENRES_NOT_SUPPORTED -> resources.getString(R.string.error_multiple_genres_not_supported)
     msg == FILTER_MULTIPLE_STATES_NOT_SUPPORTED -> resources.getString(R.string.error_multiple_states_not_supported)
     msg == SEARCH_NOT_SUPPORTED -> resources.getString(R.string.error_search_not_supported)

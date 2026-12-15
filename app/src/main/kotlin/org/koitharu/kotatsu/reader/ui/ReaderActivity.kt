@@ -378,6 +378,7 @@ class ReaderActivity :
                 onOpenMenu = ::openMenu,
                 onPdfLinks = ::openPdfLinks,
                 canShowPdfLinks = { displayedPdf != null && Build.VERSION.SDK_INT >= 35 },
+                searchTitle = { if (displayedPdf != null) R.string.pdf_search_book else R.string.epub_search_book },
                 onSearchBook = ::openBookSearch,
                 onShowUpscalePreview = ::showUpscalePreview,
                 canSearchBook = { readerManager.isEpub || displayedPdf != null },

@@ -20,6 +20,7 @@ data class MangaDetailedListModel(
 	val isLocalSource: Boolean = false,
 	val languageLabel: String? = null,
 	val showContinueReading: Boolean = false,
+	internal override val localDisplayTitle: String? = null,
 ) : MangaListModel() {
 
 	override fun getChangePayload(previousState: ListModel): Any? = when {

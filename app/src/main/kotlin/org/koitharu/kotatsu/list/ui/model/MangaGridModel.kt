@@ -28,6 +28,7 @@ data class MangaGridModel(
 	val unreadCount: Int? = null,
 	/** Unknown only until Favourites has resolved this card's reading metadata. */
 	val readingMetadataPending: Boolean = false,
+	internal override val localDisplayTitle: String? = null,
 ) : MangaListModel() {
 
 	override fun getChangePayload(previousState: ListModel): Any? = when {

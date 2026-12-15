@@ -20,6 +20,7 @@ sealed class MangaListModel : ListModel {
 	abstract val override: MangaOverride?
 	abstract val manga: Manga
 	abstract val counter: Int
+	internal abstract val localDisplayTitle: String?
 
 	val id: Long
 		get() = manga.id
@@ -28,6 +29,7 @@ sealed class MangaListModel : ListModel {
 		get() = override?.title.ifNullOrEmpty { manga.title }
 
 	internal fun displayTitle(context: Context): String {
+		localDisplayTitle?.let { return it }
 		val custom = override?.title?.takeIf { it.isNotEmpty() }
 		if (custom != null) return custom
 		if (!EhentaiSourceFamily.isOfficialSource(source.name) ||
@@ -45,7 +47,7 @@ sealed class MangaListModel : ListModel {
 
 	open fun getSummary(context: Context): CharSequence = buildSpannedString {
 		bold {
-			append(if (EhentaiSourceFamily.isOfficialSource(source.name)) displayTitle(context) else manga.title)
+			append(if (localDisplayTitle != null || EhentaiSourceFamily.isOfficialSource(source.name)) displayTitle(context) else manga.title)
 		}
 		appendLine()
 		if (manga.tags.isNotEmpty()) {
