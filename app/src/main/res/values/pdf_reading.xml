@@ -22,4 +22,8 @@
     <string name="pdf_no_text">No searchable text layer found.</string>
     <string name="pdf_match_count">%1$d matches</string>
     <string name="pdf_search_changed">The PDF changed or could not be read. Reopen the book and try again.</string>
+    <string name="pdf_page_links">Links on this PDF page</string>
+    <string name="pdf_links_from">Links from page %1$d</string>
+    <string name="pdf_link_target">Go to page %1$d</string>
+    <string name="pdf_no_links">No internal links on this page. Use the page slider to navigate.</string>
 </resources>

@@ -376,6 +376,8 @@ class ReaderActivity :
         addMenuProvider(
             ReaderMenuProvider(
                 onOpenMenu = ::openMenu,
+                onPdfLinks = ::openPdfLinks,
+                canShowPdfLinks = { displayedPdf != null && Build.VERSION.SDK_INT >= 35 },
                 onSearchBook = ::openBookSearch,
                 onShowUpscalePreview = ::showUpscalePreview,
                 canSearchBook = { readerManager.isEpub || displayedPdf != null },
@@ -495,6 +497,9 @@ class ReaderActivity :
     }
 
     override fun onStop() {
+        linkJob?.cancel()
+        linkDialog?.dismiss()
+        linkDialog = null
         pdfSearchDialog?.clear()
         pdfSearchDialog = null
         exhentaiChoiceDialog?.dismiss()
@@ -1101,6 +1106,41 @@ class ReaderActivity :
     }
 
 	private var pdfSearchDialog: PdfSearchDialog? = null
+
+    private var linkJob: kotlinx.coroutines.Job? = null
+    private var linkDialog: android.app.Dialog? = null
+
+    private fun openPdfLinks() {
+        val route = displayedPdf ?: return
+        val page = viewModel.getCurrentState()?.takeIf { it.chapterId == route.chapterId }?.page ?: return
+        fun stillCurrent() = displayedPdf == route && viewModel.getCurrentState()?.page == page &&
+            lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+        linkJob?.cancel()
+        linkDialog?.dismiss()
+        linkJob = lifecycleScope.launch {
+            val targets = try {
+                viewModel.pdfDestinations(route, page)
+            } catch (cancel: kotlinx.coroutines.CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                if (stillCurrent()) Snackbar.make(viewBinding.container, R.string.pdf_search_changed, Snackbar.LENGTH_LONG).show()
+                return@launch
+            }
+            if (!stillCurrent()) return@launch
+            if (targets.isEmpty()) {
+                Snackbar.make(viewBinding.container, R.string.pdf_no_links, Snackbar.LENGTH_LONG).show()
+                return@launch
+            }
+            val labels = targets.map { getString(R.string.pdf_link_target, it + 1) }.toTypedArray()
+            linkDialog = com.google.android.material.dialog.MaterialAlertDialogBuilder(this@ReaderActivity)
+                .setTitle(getString(R.string.pdf_links_from, page + 1))
+                .setItems(labels) { _, index ->
+                    if (stillCurrent()) readerManager.currentReader?.switchPageTo(targets[index], false)
+                }
+                .setNegativeButton(android.R.string.cancel, null)
+                .show()
+        }
+    }
 
     private fun openBookSearch() {
         if (displayedPdf != null) {

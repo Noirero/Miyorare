@@ -77,6 +77,18 @@ internal object PdfDocumentReader {
         }
     }
 
+    fun destinations(descriptor: ParcelFileDescriptor, index: Int): List<Int> {
+        if (Build.VERSION.SDK_INT < 35) return emptyList()
+        return open(descriptor) { renderer ->
+            if (index !in 0 until renderer.pageCount) return@open emptyList()
+            renderer.openPage(index).use { page ->
+                page.getGotoLinks().map { it.destination.pageNumber }
+                    .filter { it in 0 until renderer.pageCount && it != index }
+                    .distinct()
+            }
+        }
+    }
+
     fun readPage(descriptor: ParcelFileDescriptor, index: Int): String? {
         if (Build.VERSION.SDK_INT < 35) return null
         return open(descriptor) { renderer ->

@@ -899,6 +899,16 @@ class SmartLocalLibrary @Inject constructor(
         return PdfBookSearch(this, documents, contentReader, source)
     }
 
+    internal suspend fun pdfDestinations(url: String, page: Int): List<Int> = withContext(Dispatchers.IO) {
+        val (book, chapter) = requireChapter(url)
+        require(chapter.isPdf)
+        val root = documents.root(book.rootUri)
+        val source = documents.stat(root, chapter.node)
+        check(source.key == chapter.node.key && source.size == chapter.node.size &&
+            source.modified == chapter.node.modified)
+        contentReader.withPdf(root, source) { PdfDocumentReader.destinations(it, page) }
+    }
+
     suspend fun pdfText(url: String, page: Int): String? = withContext(Dispatchers.IO) {
         val (book, chapter) = requireChapter(url)
         require(chapter.isPdf)

@@ -8,6 +8,8 @@ import org.koitharu.kotatsu.R
 
 class ReaderMenuProvider(
 	private val onOpenMenu: () -> Unit,
+	private val onPdfLinks: () -> Unit,
+	private val canShowPdfLinks: () -> Boolean,
 	private val onSearchBook: () -> Unit,
 	private val onShowUpscalePreview: () -> Unit,
 	private val canSearchBook: () -> Boolean,
@@ -21,12 +23,18 @@ class ReaderMenuProvider(
 	}
 
 	override fun onPrepareMenu(menu: Menu) {
+		menu.findItem(R.id.action_pdf_links)?.isVisible = canShowPdfLinks()
 		menu.findItem(R.id.action_epub_search)?.isVisible = canSearchBook()
 		menu.findItem(R.id.action_upscale_preview)?.isVisible = isUpscaleActive()
 	}
 
 	override fun onMenuItemSelected(menuItem: MenuItem): Boolean {
 		return when (menuItem.itemId) {
+			R.id.action_pdf_links -> {
+				onPdfLinks()
+				true
+			}
+
 			R.id.action_epub_search -> {
 				onSearchBook()
 				true
