@@ -376,9 +376,9 @@ class ReaderActivity :
         addMenuProvider(
             ReaderMenuProvider(
                 onOpenMenu = ::openMenu,
-                onSearchBook = ::openEpubSearch,
+                onSearchBook = ::openBookSearch,
                 onShowUpscalePreview = ::showUpscalePreview,
-                isEpub = { readerManager.isEpub && displayedPdf == null },
+                canSearchBook = { readerManager.isEpub || displayedPdf != null },
                 isUpscaleActive = { UpscaleEffect.activePages.value.isNotEmpty() },
                 isLandscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE,
             ),
@@ -495,6 +495,8 @@ class ReaderActivity :
     }
 
     override fun onStop() {
+        pdfSearchDialog?.clear()
+        pdfSearchDialog = null
         exhentaiChoiceDialog?.dismiss()
         // A Reader opened from Private must not keep a physical-file deletion path
         // visible once the owning process/vault stops.
@@ -1098,7 +1100,23 @@ class ReaderActivity :
         (readerManager.currentReader as? EpubReaderFragment)?.showTranslationDialog()
     }
 
-	private fun openEpubSearch() {
+	private var pdfSearchDialog: PdfSearchDialog? = null
+
+    private fun openBookSearch() {
+        if (displayedPdf != null) {
+            val dialog = pdfSearchDialog ?: PdfSearchDialog(this, viewModel) { hit ->
+                val state = viewModel.getCurrentState()
+                val reader = readerManager.currentReader
+                if (state?.chapterId == hit.chapterId && reader != null) {
+                    if (reader is EpubReaderFragment) reader.openPdfMatch(hit.page, hit.offset)
+                    else reader.switchPageTo(hit.page, false)
+                } else {
+                    jumpToChapter(hit.chapterId, hit.page, ReaderState.encodeEpubOffset(hit.offset), isPeekPreferred = true)
+                }
+            }.also { pdfSearchDialog = it }
+            dialog.show()
+            return
+        }
 		(readerManager.currentReader as? EpubReaderFragment)?.showBookSearch()
 	}
 

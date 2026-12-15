@@ -14,4 +14,12 @@
     <string-array name="pdf_shelves"><item>Otomatis</item><item>Manga</item><item>Novel</item></string-array>
     <string-array name="pdf_modes"><item>Otomatis</item><item>Halaman asli</item><item>Teks mengalir</item></string-array>
     <string name="pdf_original">Buka halaman asli</string>
+    <string name="pdf_search_unsupported">Pencarian PDF memerlukan Android 15 atau lebih baru.</string>
+    <string name="pdf_previous">Sebelumnya</string>
+    <string name="pdf_next">Berikutnya</string>
+    <string name="pdf_match">%1$s · Halaman %2$d\n%3$s</string>
+    <string name="pdf_more_results">%1$d hasil · Muat lagi</string>
+    <string name="pdf_no_text">Lapisan teks yang dapat dicari tidak ditemukan.</string>
+    <string name="pdf_match_count">%1$d hasil</string>
+    <string name="pdf_search_changed">PDF berubah atau tidak dapat dibaca. Buka kembali buku lalu coba lagi.</string>
 </resources>

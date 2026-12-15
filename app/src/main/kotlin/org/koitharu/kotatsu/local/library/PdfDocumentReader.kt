@@ -87,7 +87,7 @@ internal object PdfDocumentReader {
         }
     }
 
-    private fun <T> open(source: ParcelFileDescriptor, block: (PdfRenderer) -> T): T {
+    internal fun <T> open(source: ParcelFileDescriptor, block: (PdfRenderer) -> T): T {
         val duplicate = ParcelFileDescriptor.dup(source.fileDescriptor)
         val renderer = try {
             PdfRenderer(duplicate)

@@ -14,4 +14,12 @@
     <string-array name="pdf_shelves"><item>Automatic</item><item>Manga</item><item>Novel</item></string-array>
     <string-array name="pdf_modes"><item>Automatic</item><item>Original pages</item><item>Flowing text</item></string-array>
     <string name="pdf_original">Open original page</string>
+    <string name="pdf_search_unsupported">Search in PDFs requires Android 15 or later.</string>
+    <string name="pdf_previous">Previous</string>
+    <string name="pdf_next">Next</string>
+    <string name="pdf_match">%1$s · Page %2$d\n%3$s</string>
+    <string name="pdf_more_results">%1$d matches · Load more</string>
+    <string name="pdf_no_text">No searchable text layer found.</string>
+    <string name="pdf_match_count">%1$d matches</string>
+    <string name="pdf_search_changed">The PDF changed or could not be read. Reopen the book and try again.</string>
 </resources>

@@ -2580,7 +2580,16 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 	override fun onZoomIn() { viewBinding?.readerContainer?.zoomIn() }
 	override fun onZoomOut() { viewBinding?.readerContainer?.zoomOut() }
 
-	fun showBookSearch() {
+	fun openPdfMatch(page: Int, offset: Int) {
+        val owner = pdfChapterId ?: return
+        if (page !in chapters.indices) return
+        viewLifecycleOwner.lifecycleScope.launch {
+            val ready = withContext(Dispatchers.IO) { ensureChapterLoadedForDisplay(page) }
+            if (ready && owner == pdfChapterId) goTo(Locator(page, offset).clamped())
+        }
+    }
+
+    fun showBookSearch() {
 		val input = TextInputEditText(requireContext()).apply { setSingleLine() }
 		val field = TextInputLayout(requireContext()).apply {
 			hint = getString(R.string.epub_search_hint)
