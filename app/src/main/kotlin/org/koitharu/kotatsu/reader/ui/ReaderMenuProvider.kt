@@ -13,6 +13,7 @@ class ReaderMenuProvider(
 	private val onSearchBook: () -> Unit,
 	private val onShowUpscalePreview: () -> Unit,
 	private val canSearchBook: () -> Boolean,
+	private val searchTitle: () -> Int,
 	private val isUpscaleActive: () -> Boolean,
 	private val isLandscape: Boolean,
 ) : MenuProvider {
@@ -24,7 +25,10 @@ class ReaderMenuProvider(
 
 	override fun onPrepareMenu(menu: Menu) {
 		menu.findItem(R.id.action_pdf_links)?.isVisible = canShowPdfLinks()
-		menu.findItem(R.id.action_epub_search)?.isVisible = canSearchBook()
+		menu.findItem(R.id.action_epub_search)?.apply {
+			setTitle(searchTitle())
+			isVisible = canSearchBook()
+		}
 		menu.findItem(R.id.action_upscale_preview)?.isVisible = isUpscaleActive()
 	}
 

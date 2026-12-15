@@ -296,7 +296,8 @@ class LocalListViewModel @Inject constructor(
 					val subtitle = if (chapter == null) context.getString(R.string.chapter_is_missing)
 						else if (book.isNovel) context.getString(R.string.smart_local_resume_novel, label, progress)
 						else context.getString(R.string.smart_local_resume_manga, label, history.page + 1)
-					result += SmartLocalResumeModel(book.toManga(library.showExtensions), subtitle, progress)
+					val manga = book.toManga(library.showExtensions)
+					result += SmartLocalResumeModel(manga, subtitle, progress, book.displayBookTitle(manga.title))
 				}
 			}
 		}
@@ -341,10 +342,11 @@ class LocalListViewModel @Inject constructor(
 				context.resources.getQuantityString(R.plurals.smart_local_chapters, book.chapters.size, book.chapters.size),
 				context.resources.getQuantityString(R.plurals.smart_local_unread_chapters, unread, unread),
 			)
+			val displayTitle = book.displayBookTitle(model.title).takeIf { it != model.title }
 			result += when (model) {
-				is MangaCompactListModel -> model.copy(subtitle = status, counter = book.chapters.size, isSaved = true)
-				is MangaDetailedListModel -> model.copy(subtitle = status, counter = book.chapters.size, isSaved = true)
-				is MangaGridModel -> model.copy(counter = book.chapters.size, isSaved = true)
+				is MangaCompactListModel -> model.copy(localDisplayTitle = displayTitle, subtitle = status, counter = book.chapters.size, isSaved = true)
+				is MangaDetailedListModel -> model.copy(localDisplayTitle = displayTitle, subtitle = status, counter = book.chapters.size, isSaved = true)
+				is MangaGridModel -> model.copy(localDisplayTitle = displayTitle, counter = book.chapters.size, isSaved = true)
 				else -> model
 			}
 		}

@@ -17,11 +17,11 @@ fun smartLocalResumeAD(listener: MangaListListener) =
 		binding.root.setOnClickListener { listener.onSmartLocalResume(item.manga) }
 		bind {
 			binding.imageViewCover.setImageAsync(item.manga.coverUrl, item.manga)
-			binding.textViewTitle.text = item.manga.title
+			binding.textViewTitle.text = item.displayTitle
 			binding.textViewSubtitle.text = item.subtitle
 			binding.progress.progress = item.progress
 			binding.textViewProgress.text = NumberFormat.getPercentInstance().format(item.progress / 100.0)
-			binding.root.contentDescription = context.getString(R.string.smart_local_resume_description, item.manga.title, item.subtitle)
+			binding.root.contentDescription = context.getString(R.string.smart_local_resume_description, item.displayTitle, item.subtitle)
 		}
 	}
 

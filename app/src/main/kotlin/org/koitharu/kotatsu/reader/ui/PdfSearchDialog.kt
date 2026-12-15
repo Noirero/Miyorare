@@ -10,6 +10,8 @@ import android.widget.ListView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
+import androidx.core.text.bold
+import androidx.core.text.buildSpannedString
 import androidx.core.widget.doAfterTextChanged
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
@@ -20,6 +22,19 @@ import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.local.library.PdfBookSearch
 import org.koitharu.kotatsu.local.library.PdfCursor
 import org.koitharu.kotatsu.local.library.PdfMatch
+import org.koitharu.kotatsu.local.library.pdfMatches
+import org.koitharu.kotatsu.local.library.pdfPreviewText
+
+internal fun pdfResultLabel(heading: String, snippet: String, term: String) = buildSpannedString {
+    appendLine(heading)
+    var from = 0
+    for (index in pdfMatches(snippet, term, 0)) {
+        append(snippet, from, index)
+        from = index + term.length
+        bold { append(snippet, index, from) }
+    }
+    append(snippet, from, snippet.length)
+}
 
 /** All query state belongs to this visible reader. Only explicit actions start a scan. */
 internal class PdfSearchDialog(
@@ -58,7 +73,7 @@ internal class PdfSearchDialog(
         if (dialog != null) return
         val input = EditText(host).apply {
             setSingleLine()
-            hint = host.getString(R.string.epub_search_hint)
+            hint = host.getString(R.string.pdf_search_hint)
             imeOptions = EditorInfo.IME_ACTION_SEARCH or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
             importantForAutofill = android.view.View.IMPORTANT_FOR_AUTOFILL_NO
             filters = arrayOf(InputFilter.LengthFilter(256))
@@ -66,7 +81,7 @@ internal class PdfSearchDialog(
             setSelection(length())
         }
         val status = android.widget.Button(host)
-        val adapter = ArrayAdapter<String>(host, android.R.layout.simple_list_item_1)
+        val adapter = ArrayAdapter<CharSequence>(host, android.R.layout.simple_list_item_1)
         val list = ListView(host).apply { this.adapter = adapter }
         val body = LinearLayout(host).apply {
             orientation = LinearLayout.VERTICAL
@@ -77,7 +92,7 @@ internal class PdfSearchDialog(
             addView(list, LinearLayout.LayoutParams(-1, (resources.displayMetrics.density * 260).toInt()))
         }
         val window = MaterialAlertDialogBuilder(host)
-            .setTitle(R.string.epub_search_book).setView(body)
+            .setTitle(R.string.pdf_search_book).setView(body)
             .setPositiveButton(R.string.search, null)
             .setNegativeButton(R.string.pdf_previous, null)
             .setNeutralButton(R.string.pdf_next, null)
@@ -89,7 +104,10 @@ internal class PdfSearchDialog(
 
         fun render() {
             adapter.clear()
-            adapter.addAll(hits.map { host.getString(R.string.pdf_match, it.title, it.page + 1, it.snippet) })
+            val term = query.pdfPreviewText()
+            adapter.addAll(hits.map { hit ->
+                pdfResultLabel(host.getString(R.string.pdf_match, hit.title, hit.page + 1), hit.snippet, term)
+            })
             previous.isEnabled = selected > 0 || prior.isNotEmpty()
             next.isEnabled = selected + 1 < hits.size || cursor != null
             status.isEnabled = cursor != null
@@ -98,7 +116,7 @@ internal class PdfSearchDialog(
                 query.isEmpty() -> ""
                 cursor != null -> host.getString(R.string.pdf_more_results, hits.size)
                 !hasText -> host.getString(R.string.pdf_no_text)
-                hits.isEmpty() -> host.getString(R.string.epub_no_search_results)
+                hits.isEmpty() -> host.getString(R.string.pdf_no_results)
                 else -> host.getString(R.string.pdf_match_count, hits.size)
             }
             if (selected in hits.indices) list.setSelection(selected)
