@@ -31,6 +31,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.geometry.Offset
@@ -80,6 +81,7 @@ import org.koitharu.kotatsu.SampleData
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.prefs.DetailsUiMode
 import org.koitharu.kotatsu.core.prefs.VisualEffectLevel
+import org.koitharu.kotatsu.core.ui.widgets.ChipsView
 import org.koitharu.kotatsu.details.data.ChapterPersonalMetadata
 import org.koitharu.kotatsu.details.data.MangaDetails
 import org.koitharu.kotatsu.details.ui.model.ChapterListItem
@@ -92,6 +94,7 @@ import org.koitharu.kotatsu.local.library.LocalTreeScanner.Node
 import org.koitharu.kotatsu.local.library.PdfKind
 import org.koitharu.kotatsu.local.library.PdfMode
 import org.koitharu.kotatsu.local.library.PdfReading
+import org.koitharu.kotatsu.parsers.model.MangaTag
 import org.koitharu.kotatsu.scrobbling.common.domain.model.*
 import java.io.IOException
 
@@ -518,6 +521,70 @@ class TrackerPeopleSectionTest {
         compose.runOnIdle { mangaState.value = mangaState.value.copy(id = manga.id + 1) }
         assertHiddenWithNormalStatus()
     }
+
+	private val previewGenres = listOf("Drama", "Adult", "Seinen", "Harem", "Mature", "Smut")
+
+	private fun showGenres(titles: List<String>, onClick: (MangaTag) -> Unit = {}) {
+		val source = MangaSource("MIHON_424242")
+		val tags = titles.map { title ->
+			ChipsView.ChipModel(
+				title = title,
+				tint = if (title == "Adult") R.color.warning else 0,
+				data = MangaTag(title = title, key = title.lowercase(), source = source),
+			)
+		}
+		compose.setContent {
+			MaterialTheme {
+				Box(androidx.compose.ui.Modifier.width(300.dp)) {
+					TagsSection(tags, MaterialTheme.colorScheme.primary, onClick)
+				}
+			}
+		}
+	}
+
+	@Test fun sixGenresShowEveryChipWithoutExpansionControls() {
+		var clicked: MangaTag? = null
+		showGenres(previewGenres) { clicked = it }
+		previewGenres.forEach { compose.onNodeWithText(it).assertIsDisplayed().assertHasClickAction() }
+		compose.onNodeWithText(context.getString(R.string.expand)).assertDoesNotExist()
+		compose.onNodeWithText(context.getString(R.string.details_show_all)).assertDoesNotExist()
+		compose.onAllNodesWithText(context.getString(R.string.collapse)).assertCountEquals(0)
+		compose.onNodeWithText("Adult").performClick()
+		compose.runOnIdle { assertEquals("adult", clicked?.key) }
+	}
+
+	@Test fun expandingAndCollapsingGenresKeepsVisibleChipsInPlace() {
+		val extra = listOf("Action", "Comedy")
+		showGenres(previewGenres + extra)
+		val expand = context.getString(R.string.expand)
+		val showAll = context.getString(R.string.details_show_all)
+		val collapse = context.getString(R.string.collapse)
+		fun bounds(label: String) = compose.onNodeWithText(label)
+			.assertIsDisplayed().assertHasClickAction().fetchSemanticsNode().boundsInRoot
+
+		val initial = previewGenres.map(::bounds)
+		assertTrue(initial.first().top < initial.last().top)
+		val toggle = bounds(expand)
+		compose.onNodeWithText(showAll).assertIsDisplayed().assertHasClickAction()
+		extra.forEach { compose.onNodeWithText(it).assertDoesNotExist() }
+
+		compose.onNodeWithText(expand).performClick()
+		extra.forEach { compose.onNodeWithText(it).assertIsDisplayed().assertHasClickAction() }
+		assertEquals(initial, previewGenres.map(::bounds))
+		compose.onAllNodesWithText(collapse).assertCountEquals(2)
+		compose.onAllNodesWithText(collapse)[1].performClick()
+		assertEquals(initial, previewGenres.map(::bounds))
+		assertEquals(toggle, bounds(expand))
+		extra.forEach { compose.onNodeWithText(it).assertDoesNotExist() }
+
+		compose.onNodeWithText(showAll).performClick()
+		assertEquals(initial, previewGenres.map(::bounds))
+		extra.forEach { compose.onNodeWithText(it).assertIsDisplayed() }
+		compose.onAllNodesWithText(collapse)[0].performClick()
+		assertEquals(initial, previewGenres.map(::bounds))
+		assertEquals(toggle, bounds(expand))
+		extra.forEach { compose.onNodeWithText(it).assertDoesNotExist() }
+	}
 
 	@Test fun pdfDetailsWrapInOrderAndUpdateAutomaticAndManualLabels() {
 		val config = Configuration(context.resources.configuration).apply { setLocale(java.util.Locale.forLanguageTag("id")) }
