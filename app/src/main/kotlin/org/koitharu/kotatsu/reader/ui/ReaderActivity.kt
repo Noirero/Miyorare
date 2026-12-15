@@ -569,7 +569,12 @@ class ReaderActivity :
             return
         }
         val previousText = readerManager.isEpub
-        readerManager.isEpub = displayedPdf?.text ?: (viewModel.getMangaOrNull()?.isEpub == true)
+        val pdf = displayedPdf
+        if (pdf == null) {
+            readerManager.isEpub = viewModel.getMangaOrNull()?.isEpub == true
+        } else {
+            readerManager.isEpub = pdf.text
+        }
         if (viewModel.isTouchLocked.value && !viewModel.canTouchLock()) {
             setTouchLocked(false)
         }
