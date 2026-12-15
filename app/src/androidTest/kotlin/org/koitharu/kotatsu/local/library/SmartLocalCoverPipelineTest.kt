@@ -532,6 +532,36 @@ class SmartLocalCoverPipelineTest {
         assertTrue(org.koitharu.kotatsu.local.data.input.LocalPdfCache.materializePage(page).length() > 0)
     }
 
+    @Test fun internalPdfLinksStayOnTheCurrentDocumentAndUseOriginalPageIndices() = runBlocking {
+        if (android.os.Build.VERSION.SDK_INT < 35) return@runBlocking
+        val objects = listOf(
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Count 2 /Kids [3 0 R 4 0 R] /MediaBox [0 0 300 300] >>",
+            "<< /Type /Page /Parent 2 0 R /Resources << >> /Annots [5 0 R 6 0 R] >>",
+            "<< /Type /Page /Parent 2 0 R /Resources << >> >>",
+            "<< /Type /Annot /Subtype /Link /Rect [10 10 100 40] /Dest [4 0 R /Fit] >>",
+            "<< /Type /Annot /Subtype /Link /Rect [10 50 100 80] /A << /S /URI /URI (https://example.invalid/) >> >>",
+        )
+        val pdf = buildString {
+            append("%PDF-1.4\n")
+            val offsets = objects.mapIndexed { index, body ->
+                val offset = length
+                append("${index + 1} 0 obj\n$body\nendobj\n")
+                offset
+            }
+            val xref = length
+            append("xref\n0 ${objects.size + 1}\n0000000000 65535 f \n")
+            for (offset in offsets) append(offset.toString().padStart(10, '0') + " 00000 n \n")
+            append("trailer\n<< /Size ${objects.size + 1} /Root 1 0 R >>\nstartxref\n$xref\n%%EOF\n")
+        }
+        put("links.pdf", pdf.toByteArray(Charsets.US_ASCII))
+        library.scan()
+        val chapter = library.state.value.books.single().chapters.single()
+        assertEquals(listOf(1), library.pdfDestinations(chapter.url, 0))
+        assertTrue(library.pdfDestinations(chapter.url, 1).isEmpty())
+        assertTrue(library.pdfDestinations(chapter.url, 2).isEmpty())
+    }
+
     @Test fun pdfSearchTraversesTextAndHybridChaptersWithoutChangingShelf() = runBlocking {
         if (android.os.Build.VERSION.SDK_INT < 35) return@runBlocking
         val root = File(context.noBackupFilesDir, "Search")

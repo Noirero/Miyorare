@@ -687,6 +687,9 @@ class ReaderViewModel @Inject constructor(
 
     internal suspend fun pdfSearch() = pdfLibrary.pdfSearch(requireNotNull(getMangaOrNull()).id)
 
+    internal suspend fun pdfDestinations(route: PdfRoute, page: Int) =
+        pdfLibrary.pdfDestinations(route.url, page)
+
     suspend fun pdfText(url: String, index: Int) = pdfLibrary.pdfText(url, index)
 
     fun showOriginalPdfPage(id: Long, page: Int) {

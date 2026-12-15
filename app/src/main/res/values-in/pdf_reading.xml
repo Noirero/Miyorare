@@ -22,4 +22,8 @@
     <string name="pdf_no_text">Lapisan teks yang dapat dicari tidak ditemukan.</string>
     <string name="pdf_match_count">%1$d hasil</string>
     <string name="pdf_search_changed">PDF berubah atau tidak dapat dibaca. Buka kembali buku lalu coba lagi.</string>
+    <string name="pdf_page_links">Tautan di halaman PDF ini</string>
+    <string name="pdf_links_from">Tautan dari halaman %1$d</string>
+    <string name="pdf_link_target">Buka halaman %1$d</string>
+    <string name="pdf_no_links">Tidak ada tautan internal di halaman ini. Gunakan penggeser halaman untuk berpindah.</string>
 </resources>
