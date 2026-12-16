@@ -592,6 +592,33 @@ class TrackerPeopleSectionTest {
 		extra.forEach { compose.onNodeWithText(it).assertDoesNotExist() }
 	}
 
+	@Test fun longGenreLabelIsEllipsizedUntilExpandedAndAgainAfterCollapse() {
+		val title = "Psychological"
+		var clicked: MangaTag? = null
+		showGenres(listOf("Drama", "Ecchi", title, "Romance")) { clicked = it }
+
+		fun labelLayout(): TextLayoutResult {
+			val results = mutableListOf<TextLayoutResult>()
+			compose.onNodeWithText(title, useUnmergedTree = true)
+				.assertIsDisplayed()
+				.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(results) }
+			return results.single()
+		}
+
+		assertTrue(labelLayout().isLineEllipsized(0))
+		compose.onNodeWithText(title).performClick()
+		compose.runOnIdle { assertEquals("psychological", clicked?.key) }
+
+		compose.onNodeWithText(context.getString(R.string.expand)).performClick()
+		val expanded = labelLayout()
+		assertEquals(1, expanded.lineCount)
+		assertFalse(expanded.isLineEllipsized(0))
+		assertFalse(expanded.hasVisualOverflow)
+
+		compose.onAllNodesWithText(context.getString(R.string.collapse))[0].performClick()
+		assertTrue(labelLayout().isLineEllipsized(0))
+	}
+
 	@Test fun warningAndRegularGenreChipsAlignInCollapsedAndExpandedRows() {
 		val titles = listOf("Drama", "Ecchi", "Psychological", "Romance", "Action", "Adult")
 		val tags = genreTags(titles)
