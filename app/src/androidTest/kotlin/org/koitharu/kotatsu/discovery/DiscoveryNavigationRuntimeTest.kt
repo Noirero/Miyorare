@@ -14,6 +14,7 @@ import android.widget.FrameLayout
 import android.widget.TextView
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.button.MaterialButton
+import com.google.android.material.loadingindicator.LoadingIndicator
 import androidx.compose.ui.geometry.Rect as SlotRect
 import android.graphics.Rect
 import android.os.SystemClock
@@ -1051,9 +1052,16 @@ class DiscoveryNavigationRuntimeTest {
 					found
 				}
 			}
+			fun assertIdleIndicator(list: RecyclerView) {
+				val refresh = list.parent as ViewGroup
+				val indicator = (0 until refresh.childCount).map { refresh.getChildAt(it) }
+					.filterIsInstance<LoadingIndicator>().single()
+				assertEquals(View.INVISIBLE, indicator.visibility)
+			}
 			fun showOverview() {
 				awaitList(R.id.smart_local_overview_list) { it.findViewById<View>(R.id.button_manage_folders) != null }
 				withLocal { local ->
+					assertIdleIndicator(local.recyclerView!!)
 					val overview = local.localContentModel().overview.value
 					assertTrue(overview.first() is SmartLocalSummaryModel)
 					assertTrue(overview.none { it is SmartLocalPanelModel || it is SmartLocalCollectionHeaderModel ||
@@ -1067,6 +1075,7 @@ class DiscoveryNavigationRuntimeTest {
 			fun openPanel() {
 				compose.onNodeWithText(app.getString(R.string.smart_local_open_collection)).assertIsDisplayed().performClick()
 				awaitList(R.id.recyclerView) { it.findViewById<View>(R.id.editText_search) != null }
+				withLocal { assertIdleIndicator(it.recyclerView!!) }
 			}
 			showOverview()
 			val pager = compose.onNodeWithTag("local_files_pager")

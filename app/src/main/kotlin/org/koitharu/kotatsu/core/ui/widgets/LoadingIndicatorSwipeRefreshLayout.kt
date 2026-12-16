@@ -27,10 +27,9 @@ class LoadingIndicatorSwipeRefreshLayout @JvmOverloads constructor(
 		null,
 		com.google.android.material.R.attr.loadingIndicatorStyle,
 	).apply {
-		// Always VISIBLE in the hierarchy; hidden via alpha so we never call
-		// requestLayout() inside dispatchDraw(), which Android can silently drop.
 		alpha = 0f
 	}
+	private var pauseIdleIndicator = false
 
 	// When true, syncIndicator() keeps the indicator hidden even if the native circle
 	// is still marked VISIBLE (i.e. stuck after a cancelled drag). Reset when a new
@@ -43,7 +42,7 @@ class LoadingIndicatorSwipeRefreshLayout @JvmOverloads constructor(
 	private val forceHideRunnable = Runnable {
 		if (!isRefreshing) {
 			forcedHidden = true
-			indicator.alpha = 0f
+			setIndicatorShown(false)
 		}
 	}
 
@@ -75,6 +74,12 @@ class LoadingIndicatorSwipeRefreshLayout @JvmOverloads constructor(
 	/** Tints the Material 3 loading indicator (the native circle is hidden, so [setColorSchemeColors] is a no-op here). */
 	fun setIndicatorColor(@ColorInt color: Int) {
 		indicator.setIndicatorColor(color)
+	}
+
+	/** Avoid forwarding an alpha-zero animator's frame invalidations through a Compose AndroidView. */
+	internal fun pauseIndicatorWhenIdle() {
+		pauseIdleIndicator = true
+		syncIndicator()
 	}
 
 	override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -149,16 +154,19 @@ class LoadingIndicatorSwipeRefreshLayout @JvmOverloads constructor(
 
 		// If we've force-hidden after a cancelled drag, stay hidden until the next
 		// drag starts — even if the native circle is still lingering as VISIBLE.
-		if (forcedHidden && !isRefreshing) {
-			indicator.alpha = 0f
-			return
-		}
-
-		val shouldShow = isRefreshing || circle.isVisible
-		// Use alpha (not visibility) — safe to call inside dispatchDraw().
-		indicator.alpha = if (shouldShow) 1f else 0f
+		val shouldShow = isRefreshing || (!forcedHidden && circle.isVisible)
+		setIndicatorShown(shouldShow)
 		if (shouldShow) {
 			indicator.translationY = circle.y + (circle.height - indicator.height) / 2f
 		}
+	}
+
+	private fun setIndicatorShown(shown: Boolean) {
+		if (pauseIdleIndicator) {
+			// INVISIBLE stops the Material animator and retains the measured size during dispatchDraw.
+			val target = if (shown) VISIBLE else INVISIBLE
+			if (indicator.visibility != target) indicator.visibility = target
+		}
+		indicator.alpha = if (shown) 1f else 0f
 	}
 }

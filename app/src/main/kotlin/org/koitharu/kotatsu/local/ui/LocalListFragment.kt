@@ -148,6 +148,7 @@ class LocalListFragment : MangaListFragment(), FilterCoordinator.Owner {
 		// Keep the original list, selection controller and book navigation on the collection page.
 		val collection = binding.swipeRefreshLayout
 		binding.root.removeView(collection)
+		collection.pauseIndicatorWhenIdle()
 		val background = ContextCompat.getColor(requireContext(), R.color.smart_local_ink)
 		binding.recyclerView.setBackgroundColor(background)
 		val main = FragmentListBinding.inflate(layoutInflater, binding.root, false)
@@ -166,6 +167,7 @@ class LocalListFragment : MangaListFragment(), FilterCoordinator.Owner {
 			adapter = rows
 		}
 		main.swipeRefreshLayout.id = R.id.smart_local_overview_refresh
+		main.swipeRefreshLayout.pauseIndicatorWhenIdle()
 		main.swipeRefreshLayout.setOnRefreshListener(viewModel::onRefresh)
 		viewModel.overview.observe(viewLifecycleOwner, rows)
 
