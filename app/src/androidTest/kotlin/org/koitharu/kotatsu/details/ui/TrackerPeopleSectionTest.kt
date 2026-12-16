@@ -524,15 +524,19 @@ class TrackerPeopleSectionTest {
 
 	private val previewGenres = listOf("Drama", "Adult", "Seinen", "Harem", "Mature", "Smut")
 
-	private fun showGenres(titles: List<String>, onClick: (MangaTag) -> Unit = {}) {
+	private fun genreTags(titles: List<String>): List<ChipsView.ChipModel> {
 		val source = MangaSource("MIHON_424242")
-		val tags = titles.map { title ->
+		return titles.map { title ->
 			ChipsView.ChipModel(
 				title = title,
-				tint = if (title == "Adult") R.color.warning else 0,
+				tint = if (title == "Adult" || title == "Ecchi") R.color.warning else 0,
 				data = MangaTag(title = title, key = title.lowercase(), source = source),
 			)
 		}
+	}
+
+	private fun showGenres(titles: List<String>, onClick: (MangaTag) -> Unit = {}) {
+		val tags = genreTags(titles)
 		compose.setContent {
 			MaterialTheme {
 				Box(androidx.compose.ui.Modifier.width(300.dp)) {
@@ -542,18 +546,18 @@ class TrackerPeopleSectionTest {
 		}
 	}
 
-	@Test fun sixGenresShowEveryChipWithoutExpansionControls() {
+	@Test fun sixGenresShowEveryChipAndBothExpansionControls() {
 		var clicked: MangaTag? = null
 		showGenres(previewGenres) { clicked = it }
 		previewGenres.forEach { compose.onNodeWithText(it).assertIsDisplayed().assertHasClickAction() }
-		compose.onNodeWithText(context.getString(R.string.expand)).assertDoesNotExist()
-		compose.onNodeWithText(context.getString(R.string.details_show_all)).assertDoesNotExist()
+		compose.onNodeWithText(context.getString(R.string.expand)).assertIsDisplayed().assertHasClickAction()
+		compose.onNodeWithText(context.getString(R.string.details_show_all)).assertIsDisplayed().assertHasClickAction()
 		compose.onAllNodesWithText(context.getString(R.string.collapse)).assertCountEquals(0)
 		compose.onNodeWithText("Adult").performClick()
 		compose.runOnIdle { assertEquals("adult", clicked?.key) }
 	}
 
-	@Test fun expandingAndCollapsingGenresKeepsVisibleChipsInPlace() {
+	@Test fun bothGenreControlsRestoreTheFourChipFirstRowAfterWrapping() {
 		val extra = listOf("Action", "Comedy")
 		showGenres(previewGenres + extra)
 		val expand = context.getString(R.string.expand)
@@ -563,14 +567,16 @@ class TrackerPeopleSectionTest {
 			.assertIsDisplayed().assertHasClickAction().fetchSemanticsNode().boundsInRoot
 
 		val initial = previewGenres.map(::bounds)
-		assertTrue(initial.first().top < initial.last().top)
+		assertTrue(initial.take(4).all { it.top == initial.first().top })
+		assertTrue(initial.drop(4).all { it.top > initial.first().top })
 		val toggle = bounds(expand)
 		compose.onNodeWithText(showAll).assertIsDisplayed().assertHasClickAction()
 		extra.forEach { compose.onNodeWithText(it).assertDoesNotExist() }
 
 		compose.onNodeWithText(expand).performClick()
 		extra.forEach { compose.onNodeWithText(it).assertIsDisplayed().assertHasClickAction() }
-		assertEquals(initial, previewGenres.map(::bounds))
+		val expanded = previewGenres.map(::bounds)
+		assertTrue(expanded[3].top > expanded.first().top)
 		compose.onAllNodesWithText(collapse).assertCountEquals(2)
 		compose.onAllNodesWithText(collapse)[1].performClick()
 		assertEquals(initial, previewGenres.map(::bounds))
@@ -578,12 +584,50 @@ class TrackerPeopleSectionTest {
 		extra.forEach { compose.onNodeWithText(it).assertDoesNotExist() }
 
 		compose.onNodeWithText(showAll).performClick()
-		assertEquals(initial, previewGenres.map(::bounds))
+		assertEquals(expanded, previewGenres.map(::bounds))
 		extra.forEach { compose.onNodeWithText(it).assertIsDisplayed() }
 		compose.onAllNodesWithText(collapse)[0].performClick()
 		assertEquals(initial, previewGenres.map(::bounds))
 		assertEquals(toggle, bounds(expand))
 		extra.forEach { compose.onNodeWithText(it).assertDoesNotExist() }
+	}
+
+	@Test fun warningAndRegularGenreChipsAlignInCollapsedAndExpandedRows() {
+		val titles = listOf("Drama", "Ecchi", "Psychological", "Romance", "Action", "Adult")
+		val tags = genreTags(titles)
+		val colors = miyorareThemeColors(
+			preset = MiyorareThemePreset.MIYORARE,
+			customAccent = MiyorareAppearance.DEFAULT_CUSTOM_ACCENT,
+			darkTheme = true,
+			amoled = false,
+			effectLevel = VisualEffectLevel.FULL,
+		)
+		var clicked: MangaTag? = null
+		compose.setContent {
+			MaterialTheme(colorScheme = colors.colorScheme) {
+				CompositionLocalProvider(LocalMiyorareVisualPalette provides colors.visualPalette) {
+					MangaDetailsMaterialTheme(MangaDetailsVisualStyle.NEXUS) {
+						TagsSection(tags, MaterialTheme.colorScheme.primary) { clicked = it }
+					}
+				}
+			}
+		}
+		fun assertAligned(row: List<String>) {
+			val bounds = row.map {
+				compose.onNodeWithText(it).assertIsDisplayed().assertHasClickAction().fetchSemanticsNode().boundsInRoot
+			}
+			bounds.zipWithNext().forEach { (left, right) ->
+				assertTrue(left.right <= right.left)
+				assertEquals(left.top, right.top, 0f)
+				assertEquals(left.height, right.height, 0f)
+			}
+		}
+		assertAligned(titles.take(4))
+		assertAligned(titles.drop(4))
+		compose.onNodeWithText(context.getString(R.string.expand)).performClick()
+		assertAligned(titles.take(2))
+		compose.onNodeWithText("Ecchi").performClick()
+		compose.runOnIdle { assertTrue(clicked === tags[1].data) }
 	}
 
 	@Test fun pdfDetailsWrapInOrderAndUpdateAutomaticAndManualLabels() {
