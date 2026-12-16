@@ -32,6 +32,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -44,7 +46,9 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -368,8 +372,17 @@ private fun GenreGlassSection(content: @Composable ColumnScope.() -> Unit) {
 internal fun TagsSection(tags: List<ChipsView.ChipModel>, accent: Color, onTagClick: (MangaTag) -> Unit) {
 	if (tags.isEmpty()) return
 	val collapsedTags = tags.take(6)
-	val canExpand = tags.size > collapsedTags.size
-	var expanded by rememberSaveable(canExpand) { mutableStateOf(false) }
+	val hasHiddenTags = tags.size > collapsedTags.size
+	// Only collapsed chips report ellipsis. The full labels must not hide Collapse.
+	val ellipsized = remember { mutableStateMapOf<Int, Boolean>() }
+	val canExpand = hasHiddenTags || collapsedTags.indices.any { ellipsized[it] == true }
+	var rowWidth by remember { mutableIntStateOf(0) }
+	var expanded by if (hasHiddenTags) {
+		rememberSaveable { mutableStateOf(false) }
+	} else {
+		// Recheck the collapsed labels when the available space or font scale changes.
+		remember(collapsedTags, rowWidth, LocalDensity.current) { mutableStateOf(false) }
+	}
 	val actionColor = accent
 
 	GenreGlassSection {
@@ -412,6 +425,7 @@ internal fun TagsSection(tags: List<ChipsView.ChipModel>, accent: Color, onTagCl
 		Column(
 			modifier = Modifier
 				.fillMaxWidth()
+				.onSizeChanged { rowWidth = it.width }
 				.animateContentSize(),
 			verticalArrangement = Arrangement.spacedBy(6.dp),
 		) {
@@ -437,32 +451,35 @@ internal fun TagsSection(tags: List<ChipsView.ChipModel>, accent: Color, onTagCl
 					}
 				}
 			} else {
+				val firstRow = collapsedTags.take(4)
 				Row(
 					modifier = Modifier.fillMaxWidth(),
 					horizontalArrangement = Arrangement.spacedBy(5.dp),
 					verticalAlignment = Alignment.CenterVertically,
 				) {
-					collapsedTags.take(4).forEach { tag ->
+					firstRow.forEachIndexed { index, tag ->
 						GenreTagChip(
 							tag = tag,
 							actionColor = actionColor,
 							onTagClick = onTagClick,
 							modifier = Modifier.weight(1f, fill = false),
+							onEllipsisChange = { ellipsized[index] = it },
 						)
 					}
 				}
-				val remainingTags = collapsedTags.drop(4)
-				if (remainingTags.isNotEmpty()) {
+				val remainingTags = collapsedTags.drop(firstRow.size)
+				if (remainingTags.isNotEmpty() || canExpand) {
 					FlowRow(
 						modifier = Modifier.fillMaxWidth(),
 						horizontalArrangement = Arrangement.spacedBy(5.dp),
 						verticalArrangement = Arrangement.spacedBy(7.dp),
 					) {
-						remainingTags.forEach { tag ->
+						remainingTags.forEachIndexed { index, tag ->
 							GenreTagChip(
 								tag = tag,
 								actionColor = actionColor,
 								onTagClick = onTagClick,
+								onEllipsisChange = { ellipsized[firstRow.size + index] = it },
 							)
 						}
 						if (canExpand) {
@@ -488,6 +505,7 @@ private fun GenreTagChip(
 	actionColor: Color,
 	onTagClick: (MangaTag) -> Unit,
 	modifier: Modifier = Modifier,
+	onEllipsisChange: ((Boolean) -> Unit)? = null,
 ) {
 	val palette = LocalMiyorareVisualPalette.current
 	val mangaTag = tag.data as? MangaTag
@@ -516,6 +534,7 @@ private fun GenreTagChip(
 			},
 			maxLines = 1,
 			overflow = TextOverflow.Ellipsis,
+			onTextLayout = { onEllipsisChange?.invoke(it.isLineEllipsized(0)) },
 			modifier = Modifier.padding(
 				horizontal = if (palette.isModern) 8.dp else 14.dp,
 				vertical = if (palette.isModern) 5.dp else 8.dp,
