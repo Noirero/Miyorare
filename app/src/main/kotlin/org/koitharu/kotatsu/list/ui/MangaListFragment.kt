@@ -130,7 +130,7 @@ abstract class MangaListFragment :
 	internal open fun beforeDiscoveryDraw(rows: DiscoveryVisibilityList): Boolean = true
 
 	private fun clearStaleDiscoverySnapshot(): Boolean {
-		if (submittedDiscoverySnapshot?.isCurrent != false && displayedDiscoverySnapshot?.isCurrent != false) return false
+		if (submittedDiscoverySnapshot?.visibilityValid != false && displayedDiscoverySnapshot?.visibilityValid != false) return false
 		displayedDiscoverySnapshot?.let(::beforeDiscoveryClear)
 		submittedDiscoverySnapshot = null
 		displayedDiscoverySnapshot = null
@@ -194,13 +194,18 @@ abstract class MangaListFragment :
 			PrivateFavouritesIsolation.searchRevision.observe(viewLifecycleOwner) {
 				if (clearStaleDiscoverySnapshot()) submitDiscoveryContent(viewModel.content.value)
 			}
+			PrivateFavouritesIsolation.normalEdits.observe(viewLifecycleOwner) { edit ->
+				if (displayedDiscoverySnapshot?.edit != edit) selectionController?.clear()
+			}
 			discoveryPreDrawListener = ViewTreeObserver.OnPreDrawListener {
 				if (clearStaleDiscoverySnapshot()) {
 					submitDiscoveryContent(viewModel.content.value)
 					false
 				} else {
 					val rows = displayedDiscoverySnapshot
-					rows == null || rows !== viewModel.content.value || beforeDiscoveryDraw(rows)
+					// A filtered grid must not draw a newly hidden row while its diff is pending.
+					if (rows?.hideLibrary == true && !rows.isCurrent && binding.recyclerView.isShown) false
+					else rows == null || rows !== viewModel.content.value || beforeDiscoveryDraw(rows)
 				}
 			}.also(binding.recyclerView.viewTreeObserver::addOnPreDrawListener)
 		}
@@ -289,7 +294,7 @@ abstract class MangaListFragment :
 			selectionController?.clear()
 			adapter.clearForDiscoveryRevision()
 		} else if (displayedDiscoverySnapshot?.let { old ->
-			old.filterIsInstance<MangaListModel>().any { row ->
+			!old.isCurrent || old.filterIsInstance<MangaListModel>().any { row ->
 				row.id in selectedItemsIds && snapshot.none { it == row }
 			}
 		} == true) selectionController?.clear()

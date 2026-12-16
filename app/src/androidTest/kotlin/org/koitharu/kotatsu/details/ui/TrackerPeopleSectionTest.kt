@@ -952,7 +952,8 @@ class TrackerPeopleSectionTest {
 				DetailsExpressiveScreen(
 					details = MangaDetails(SampleData.mangaDetails.copy(source = remoteSource, chapters = listOf(chapter)), null, null, "Fixture description", true),
 					note = null, tags = emptyList(), historyInfo = HistoryInfo(1, -2, null, false, false, true, null),
-					chapters = rows.filterChapterSearch("", query.value), chapterReleasePrediction = null, chapterNotesQuery = query.value,
+					chapterPresentation = { ChapterListPresentation(rows.filterChapterSearch("", query.value)) },
+					chapterReleasePrediction = null, chapterNotesQuery = query.value,
 					isChapterFilterActive = false, isLoading = false, favouriteCount = 0, favouriteLabel = null, scrobblings = emptyList(),
 					trackerPeople = DetailsPeopleUiState(providers = listOf(provider(
 						TrackerResult.Success(listOf(TrackerPerson("531", "Preserved character", null, listOf("MAIN")))),
@@ -962,7 +963,7 @@ class TrackerPeopleSectionTest {
 						recommendations = TrackerResult.Success(listOf(recommendation)),
 					))),
 					mangaUpdatesProgressFailed = false, genreRecommendations = GenreRecommendationsUiState(), expandedRelated = DetailsRelatedUiState(),
-					relatedDiscoveryEnabled = false, localSize = 0L, indexedLocalBook = null, sourceTitle = "Fixture source", imageLoader = loader,
+					relatedDiscoveryEnabled = false, localSize = { 0L }, indexedLocalBook = null, sourceTitle = "Fixture source", imageLoader = loader,
 					coverUrl = null, backdropUrl = null, isBackdropEnabled = false, backdropBlurAmount = 0,
 					visualEffectLevel = VisualEffectLevel.LIGHT, style = DetailsUiMode.COMPACT, topInset = 0.dp, bottomContentPadding = 0.dp,
 					onScroll = {}, actions = actions,

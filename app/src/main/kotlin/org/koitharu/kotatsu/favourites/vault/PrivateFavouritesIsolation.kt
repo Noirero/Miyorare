@@ -1,8 +1,14 @@
 package org.koitharu.kotatsu.favourites.vault
 
 import androidx.room.withTransaction
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.flow.update
 import org.koitharu.kotatsu.core.db.MangaDatabase
 
 /**
@@ -28,6 +34,18 @@ object PrivateFavouritesIsolation {
 	private val revisionLock = Any()
 	private val revisionState = MutableStateFlow(SearchRevision())
 	internal val searchRevision = revisionState.asStateFlow()
+
+	// An ordinary Normal edit retires actions, not the proof that existing cards are public.
+	private val editState = MutableStateFlow(SearchRevision())
+	internal val normalEdits = editState.asStateFlow()
+
+	internal fun <T : Any> observeDiscovery(
+		read: (SearchRevision, SearchRevision) -> Flow<T?>,
+	): Flow<T?> = searchRevision.flatMapLatest { revision ->
+		if (revision.mutations != 0) flowOf(null) else normalEdits.flatMapLatest { edit ->
+			if (edit.mutations != 0) emptyFlow() else read(revision, edit)
+		}.onStart { emit(null) }
+	}
 
 	private fun beginSearchVisibilityMutation() = synchronized(revisionLock) {
 		val old = revisionState.value
@@ -69,11 +87,32 @@ object PrivateFavouritesIsolation {
 		block: suspend () -> T,
 	): T = withSearchVisibilityMutation { database.withTransaction { block() } }
 
+	internal class TransactionMutation(private val begin: () -> Unit) {
+		private var editing = false
+
+		operator fun invoke() = begin()
+
+		fun normalEdit() {
+			if (editing) return
+			editing = true
+			editState.update { SearchRevision(it.generation + 1, it.mutations + 1) }
+		}
+
+		fun finish() {
+			if (editing) editState.update { SearchRevision(it.generation + 1, it.mutations - 1) }
+		}
+	}
+
 	internal suspend fun <T> withConditionalSearchVisibilityTransaction(
 		database: MangaDatabase,
-		block: suspend (() -> Unit) -> T,
+		block: suspend (TransactionMutation) -> T,
 	): T = withConditionalSearchVisibilityMutation { begin ->
-		database.withTransaction { block(begin) }
+		val mutation = TransactionMutation(begin)
+		try {
+			database.withTransaction { block(mutation) }
+		} finally {
+			mutation.finish()
+		}
 	}
 
 	internal fun <T> withSearchVisibilityMutationSync(block: () -> T): T {

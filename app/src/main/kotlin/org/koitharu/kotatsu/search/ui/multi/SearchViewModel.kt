@@ -490,16 +490,19 @@ class SearchViewModel @Inject constructor(
 		viewModelScope.launch(Dispatchers.Main) {
 			val isolation = PrivateFavouritesIsolation.searchRevision
 			val additions = LocalMangaIndex.normalDownloadAdditions
-			var previous = isolation.value to additions.value
-			combine(isolation, additions) { revision, downloads -> revision to downloads }.collect { next ->
+			val edits = PrivateFavouritesIsolation.normalEdits
+			var previous = Triple(isolation.value, additions.value, edits.value)
+			combine(isolation, additions, edits) { revision, downloads, edit -> Triple(revision, downloads, edit) }.collect { next ->
 				if (next == previous) return@collect
-				val (current, downloads) = next
-				val added = downloads != previous.second
+				val (current, downloads, edit) = next
+				if (edit.mutations != 0) return@collect
+				val edited = edit != previous.third
+				val redecorate = edited || downloads != previous.second
 				previous = next
 				val token = executionToken ?: return@collect
 				if (current.mutations == 0 && searchActive && executionOwner.isCurrent(token)) {
-					refreshProjections(token, isNovelScope)
-					refreshRemoteProjections(token, current, added)
+					refreshProjections(token, isNovelScope, edited)
+					refreshRemoteProjections(token, current, redecorate)
 				}
 			}
 		}
@@ -800,26 +803,35 @@ class SearchViewModel @Inject constructor(
 		searchJob?.let { executionOwner.attach(epoch, it) }
 	}
 
-	private fun refreshProjections(epoch: Long, novelScope: Boolean) {
+	private fun refreshProjections(epoch: Long, novelScope: Boolean, edited: Boolean = false) {
 		projectionJob?.cancel()
 		val revision = PrivateFavouritesIsolation.searchRevision.value
+		val edit = PrivateFavouritesIsolation.normalEdits.value
 		if (revision.mutations != 0) return
-		publish(epoch) { updateFrame(localLoading = true) }
+		if (!edited) publish(epoch) { updateFrame(localLoading = true) }
 		projectionJob = launchJob(Dispatchers.Default) {
 			try {
 				// Independent groups publish as they complete. A cold filesystem scan is
 				// not a prerequisite for favourites, history or remote search.
 				coroutineScope {
-					val searches: List<suspend () -> SearchResultsListModel?> =
-						if (isLocalMore) listOf({ searchLocalMore(novelScope) })
-						else listOf({ searchFavorites(novelScope) }, { searchHistory(novelScope) }, { searchLocal(epoch, novelScope) })
-					for (search in searches) launch {
-						val model = runCatchingCancellable { search() }.getOrNull() ?: return@launch
+					fun project(favourites: Boolean = false, search: suspend () -> SearchResultsListModel?) = launch {
+						val model = runCatchingCancellable { search() }.getOrNull()
 						if (isActive) publish(epoch) {
 							PrivateFavouritesIsolation.publishIfCurrent(revision) {
-								mergeResults(listOf(Group(model, isolation = revision)))
+								if (edit != PrivateFavouritesIsolation.normalEdits.value) return@publishIfCurrent
+								if (model != null) mergeResults(listOf(Group(model, isolation = revision)))
+								else if (favourites) {
+									// The last matching favourite can disappear without an isolation change.
+									updateFrame(groups = frame.value.groups.filterNot { it.model.titleResId == R.string.favourites })
+								}
 							}
 						}
+					}
+					if (isLocalMore) project { searchLocalMore(novelScope) }
+					else {
+						project(favourites = true) { searchFavorites(novelScope) }
+						project { searchHistory(novelScope) }
+						project { searchLocal(epoch, novelScope) }
 					}
 				}
 			} finally {
@@ -894,12 +906,12 @@ class SearchViewModel @Inject constructor(
 	private fun refreshRemoteProjections(
 		epoch: Long,
 		revision: PrivateFavouritesIsolation.SearchRevision,
-		downloadAdded: Boolean,
+		redecorate: Boolean,
 	) {
 		remoteProjectionJob?.cancel()
 		if (revision.mutations != 0) return
 		val groups = frame.value.groups.filter {
-			it.rawModel?.list?.isNotEmpty() == true && (downloadAdded || it.isolation != revision)
+			it.rawModel?.list?.isNotEmpty() == true && (redecorate || it.isolation != revision)
 		}
 		remoteProjectionJob = launchJob(Dispatchers.Default) {
 			// Local membership or Private transitions never re-execute the provider. Limit
@@ -927,6 +939,7 @@ class SearchViewModel @Inject constructor(
 			!executionOwner.isCurrent(epoch) || !validity.isCurrent()) return
 		// An in-flight provider decoration can finish after a post-commit badge refresh.
 		val downloads = LocalMangaIndex.normalDownloadAdditions.value
+		val edit = PrivateFavouritesIsolation.normalEdits.value
 		val mapped = runCatchingCancellable { mangaListMapper.toNormalSearchGridModels(raw.list.map { it.manga }) }
 		val decorated = mapped.getOrNull()
 		if (decorated == null && !validity.policy.nsfwDisabled) return
@@ -937,7 +950,7 @@ class SearchViewModel @Inject constructor(
 		if (!validity.isCurrent()) return
 		publish(epoch) {
 			PrivateFavouritesIsolation.publishIfCurrent(revision) {
-				if (downloads == LocalMangaIndex.normalDownloadAdditions.value &&
+				if (downloads == LocalMangaIndex.normalDownloadAdditions.value && edit == PrivateFavouritesIsolation.normalEdits.value &&
 					validity.isCurrent() && frame.value.groups.any { it.rawModel === raw && it.remote == validity }) {
 					mergeResults(listOf(Group(public.copy(list = decorated.orEmpty()), public, revision, validity, raw)))
 				}

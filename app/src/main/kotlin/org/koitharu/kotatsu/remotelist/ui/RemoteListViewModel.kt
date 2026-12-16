@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
@@ -212,17 +213,20 @@ open class RemoteListViewModel @Inject constructor(
 			}
 			onBuildList(this)
 		}
-		val snapshot = DiscoveryVisibilityList(membership.revision, items, listingGeneration = current.listingGeneration) {
+		val snapshot = DiscoveryVisibilityList(
+			membership.revision, items, current.listingGeneration, membership.edit, filter.hide,
+			membershipCurrent = { libraryMembership.value == membership },
+		) {
 			current.filter == filterCoordinator.snapshot() &&
 				current.listingGeneration == page.value.listingGeneration &&
-				visibility.value == filter && libraryMembership.value == membership &&
-				settings.isNsfwContentDisabled == nsfwDisabled
+				visibility.value == filter && settings.isNsfwContentDisabled == nsfwDisabled
 		}
-		if (snapshot.isCurrent) {
-			paginationProjection = PaginationProjection(current, snapshot)
-			snapshot
-		} else listOf(LoadingState)
-	}.stateIn(viewModelScope + Dispatchers.Default, SharingStarted.Lazily, listOf(LoadingState))
+		// A newer Normal edit will remap this page. Never publish a stale mapping or a spinner for it.
+		if (!snapshot.visibilityValid) return@combine listOf(LoadingState)
+		if (!snapshot.isCurrent) return@combine null
+		paginationProjection = PaginationProjection(current, snapshot)
+		snapshot
+	}.filterNotNull().stateIn(viewModelScope + Dispatchers.Default, SharingStarted.Lazily, listOf(LoadingState))
 
 	init {
 		filterCoordinator.observe()

@@ -28,6 +28,7 @@ import com.google.android.material.textfield.TextInputEditText
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.exceptions.resolve.SnackbarErrorObserver
 import org.koitharu.kotatsu.core.nav.router
@@ -88,6 +89,7 @@ class SearchActivity :
 	// representation as well; a restored ID alone is not a physical/action authorization.
 	private val selectedActionTargets = LinkedHashMap<Long, MangaListModel>()
 	private var contextActionTarget: MangaListModel? = null
+	private var actionEdit = PrivateFavouritesIsolation.normalEdits.value
 
 	override fun onCreate(savedInstanceState: Bundle?) {
 		super.onCreate(savedInstanceState)
@@ -183,6 +185,14 @@ class SearchActivity :
 			}
 		}.also(viewBinding.recyclerView.viewTreeObserver::addOnPreDrawListener)
 		viewModel.renderSnapshots.observe(this, ::render)
+		PrivateFavouritesIsolation.normalEdits.observe(this) { edit ->
+			if (actionEdit != edit) {
+				actionEdit = edit
+				actionJob?.cancel()
+				contextActionTarget = null
+				selectionController.clear()
+			}
+		}
 		viewModel.onError.observeEvent(this, SnackbarErrorObserver(viewBinding.recyclerView, null))
 	}
 
@@ -412,6 +422,8 @@ class SearchActivity :
 	}
 
 	private fun canDispatchAction(): Boolean = lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+		actionEdit.mutations == 0 && actionEdit == PrivateFavouritesIsolation.normalEdits.value &&
+		(submittedSnapshot?.membership?.edit ?: actionEdit) == actionEdit &&
 		submittedRenderEpoch?.let(viewModel::isRenderEpochCurrent) == true
 
 	private fun withAuthorizedItem(item: MangaListModel, view: View, action: (MangaListModel) -> Unit) {

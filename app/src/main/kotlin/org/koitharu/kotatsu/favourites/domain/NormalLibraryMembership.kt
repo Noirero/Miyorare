@@ -6,6 +6,7 @@ import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
 internal data class NormalLibraryMembership(
 	val revision: PrivateFavouritesIsolation.SearchRevision,
 	val ids: Set<Long>,
+	val edit: PrivateFavouritesIsolation.SearchRevision,
 ) {
 	val isCurrent: Boolean
 		get() = revision.mutations == 0 && PrivateFavouritesIsolation.searchRevision.value == revision

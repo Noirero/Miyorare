@@ -7,6 +7,7 @@ internal data class SuggestionCandidate(val manga: Manga, val inNormalLibrary: B
 
 internal data class SuggestionCandidates(
 	val revision: PrivateFavouritesIsolation.SearchRevision,
+	val edit: PrivateFavouritesIsolation.SearchRevision,
 	val rows: List<SuggestionCandidate>,
 ) {
 	val isCurrent: Boolean
