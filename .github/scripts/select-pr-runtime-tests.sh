@@ -303,6 +303,39 @@ add_full_suite() {
     add_class org.koitharu.kotatsu.mihon.MihonNovelIdentityRuntimeTest
   fi
 
+  # Keep these in the full inventory only. A source change must cover its own tests.
+  add_class org.koitharu.kotatsu.bookmarks.domain.ChapterSwipeBookmarkRuntimeTest
+  add_class org.koitharu.kotatsu.core.cache.ChapterPageMetadataCacheTest
+  add_class org.koitharu.kotatsu.core.db.BookmarkOriginMigrationTest
+  add_class org.koitharu.kotatsu.core.db.ChapterProgressMigrationTest
+  add_class org.koitharu.kotatsu.core.db.MangaDatabaseTest
+  add_class org.koitharu.kotatsu.core.os.AppShortcutManagerTest
+  add_class org.koitharu.kotatsu.core.ui.SplashThemeResourcesTest
+  add_class org.koitharu.kotatsu.core.ui.widgets.SlidingBottomNavigationViewTest
+  add_class org.koitharu.kotatsu.core.util.ext.PreferencesFlowTest
+  add_class org.koitharu.kotatsu.core.util.ext.ZipUriReservedCharactersTest
+  add_class org.koitharu.kotatsu.details.data.ChapterProgressRuntimeTest
+  add_class org.koitharu.kotatsu.details.ui.ChapterGroupingPreferencesTest
+  add_class org.koitharu.kotatsu.details.ui.ChapterPersonalIdentityRegressionTest
+  add_class org.koitharu.kotatsu.details.ui.ChapterRangeHeaderContrastTest
+  add_class org.koitharu.kotatsu.details.ui.DetailsEntryAdmissionRuntimeTest
+  add_class org.koitharu.kotatsu.discovery.DiscoveryResponsiveUiTest
+  add_class org.koitharu.kotatsu.discovery.MALCatalogDetailsUiTest
+  add_class org.koitharu.kotatsu.explore.ui.ExplorePrivatePaletteRuntimeTest
+  add_class org.koitharu.kotatsu.favourites.ui.SystemFavouriteCategoryLabelTest
+  add_class org.koitharu.kotatsu.filter.data.SavedFiltersRepositoryTest
+  add_class org.koitharu.kotatsu.history.data.HistoryContentSectionRuntimeTest
+  add_class org.koitharu.kotatsu.image.ui.CoverBorderRequestTokenTest
+  add_class org.koitharu.kotatsu.local.data.output.DownloadedNovelRoundTripProbeTest
+  add_class org.koitharu.kotatsu.local.library.LocalBulkPersistenceTest
+  add_class org.koitharu.kotatsu.remotelist.ui.CatalogViewportTest
+  add_class org.koitharu.kotatsu.settings.PrivateSanctuaryHostRuntimeTest
+  add_class org.koitharu.kotatsu.settings.PrivateSanctuaryRuntimeTest
+  add_class org.koitharu.kotatsu.settings.about.AboutProjectCommunityTest
+  add_class org.koitharu.kotatsu.settings.appearance.MangaDetailsPreviewNavigationTest
+  add_class org.koitharu.kotatsu.settings.backup.AppBackupAgentTest
+  add_class org.koitharu.kotatsu.tracker.domain.FeedNotificationReadStateRuntimeTest
+
   RUN_RUNTIME_ISOLATION=true
   RUN_MIGRATION_PERSISTENCE=true
   MAPPED=true
@@ -392,6 +425,19 @@ emit_plan() {
   printf 'run_migration_persistence=%s\n' "$RUN_MIGRATION_PERSISTENCE"
 }
 
+changed_tests_covered() {
+  local path
+  local -a tests=()
+  for path in "$@"; do
+    case "$path" in
+      app/src/androidTest/*.kt|app/src/androidTest/*.java) tests+=("$path") ;;
+    esac
+  done
+  if ((${#tests[@]})); then
+    emit_plan targeted | python3 .github/scripts/check_android_runtime_inventory.py "${tests[@]}"
+  fi
+}
+
 plan_from_paths() {
   local full="$1"; shift
   CLASSES=()
@@ -402,6 +448,7 @@ plan_from_paths() {
 
   if [[ "$full" == true ]]; then
     add_full_suite
+    emit_plan full | python3 .github/scripts/check_android_runtime_inventory.py || return 1
     emit_plan full
     return 0
   fi
@@ -419,6 +466,7 @@ plan_from_paths() {
     echo "ci:runtime-required has no targeted runtime mapping for this diff; add a mapping or use ci:runtime-full." >&2
     return 3
   fi
+  changed_tests_covered "$@" || return 2
   emit_plan targeted
 }
 
@@ -459,7 +507,7 @@ classify_paths() {
     printf 'run_runtime=true\nfull=true\n'
   elif [[ "$has_runtime" == false ]]; then
     printf 'run_runtime=false\nfull=false\n'
-  elif [[ "$full" == true ]]; then
+  elif [[ "$full" == true ]] || ! changed_tests_covered "$@"; then
     printf 'run_runtime=true\nfull=true\n'
   else
     printf 'run_runtime=true\nfull=false\n'
@@ -737,6 +785,7 @@ self_test() {
 }
 
 if [[ "$SELF_TEST" == true ]]; then
+  python3 -B .github/scripts/test_android_runtime_inventory.py
   self_test
   exit 0
 fi
