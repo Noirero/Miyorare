@@ -22,4 +22,7 @@
 	<item name="tag_epub_selectable_text" type="id" />
 	<item name="tag_library_group_navigation_controller" type="id" />
 	<item name="tag_favourites_cover_pending" type="id" />
+	<item name="smart_local_pager" type="id" />
+	<item name="smart_local_overview_list" type="id" />
+	<item name="smart_local_overview_refresh" type="id" />
 </resources>

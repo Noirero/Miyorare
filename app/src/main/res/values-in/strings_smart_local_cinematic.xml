@@ -6,4 +6,5 @@
  <string name="smart_local_archive_folders">Folder</string>
  <string name="smart_local_archive_titles">Judul</string>
  <string name="smart_local_archive_chapters">Bab</string>
+ <string name="smart_local_open_collection">Lihat koleksi</string>
 </resources>

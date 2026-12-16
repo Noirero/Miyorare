@@ -9,7 +9,11 @@ import org.koitharu.kotatsu.core.ui.widgets.FloatingBottomNavigationView
 import org.koitharu.kotatsu.core.ui.widgets.DirectionalSlidePresentation
 import org.koitharu.kotatsu.core.ui.widgets.InteractiveTabSlidePresentation
 import org.koitharu.kotatsu.core.ui.widgets.TabSlideFrame
+import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.TextView
+import androidx.recyclerview.widget.RecyclerView
+import com.google.android.material.button.MaterialButton
 import androidx.compose.ui.geometry.Rect as SlotRect
 import android.graphics.Rect
 import android.os.SystemClock
@@ -31,6 +35,13 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
+import org.koitharu.kotatsu.core.model.LocalMangaSource
+import org.koitharu.kotatsu.list.ui.adapter.ListItemType
+import org.koitharu.kotatsu.list.ui.model.MangaCompactListModel
+import org.koitharu.kotatsu.list.ui.model.MangaListModel
+import org.koitharu.kotatsu.list.ui.model.SmartLocalSummaryModel
+import org.koitharu.kotatsu.local.library.LocalContentType
+import org.koitharu.kotatsu.local.library.LocalLibrarySort
 import org.koitharu.kotatsu.local.ui.LocalListFragment
 import org.koitharu.kotatsu.local.ui.LocalListViewModel
 import org.koitharu.kotatsu.list.ui.model.SmartLocalPanelModel
@@ -1015,6 +1026,122 @@ class DiscoveryNavigationRuntimeTest {
 					content.any { it is SmartLocalCollectionHeaderModel }
 			}
 			ready
+		}
+	}
+
+	@Test fun localCollectionKeepsControlsAcrossPagesAndRoutesTheSelectedBook() {
+		settings.setMiyorareDesignStyle(MiyorareDesignStyle.MODERN)
+		settings.listMode = ListMode.GRID
+		PreferenceManager.getDefaultSharedPreferences(app).edit().putBoolean(AppSettings.KEY_NAV_LEGACY, false).commit()
+		launch().use { scenario ->
+			compose.onNodeWithContentDescription(app.getString(NavItem.LOCAL.navTitle)).performClick()
+			assertLocalContentReady(scenario)
+			fun withLocal(block: (LocalListFragment) -> Unit) {
+				scenario.onActivity { activity ->
+					block(activity.supportFragmentManager.fragments.filterIsInstance<LocalListFragment>().single())
+				}
+			}
+			fun awaitList(id: Int, ready: (RecyclerView) -> Boolean) {
+				compose.waitUntil(10_000) {
+					var found = false
+					withLocal { local ->
+						val list = local.recyclerView
+						found = list != null && list.id == id && list.isLaidOut && ready(list)
+					}
+					found
+				}
+			}
+			fun showOverview() {
+				awaitList(R.id.smart_local_overview_list) { it.findViewById<View>(R.id.button_manage_folders) != null }
+				withLocal { local ->
+					val overview = local.localContentModel().overview.value
+					assertTrue(overview.first() is SmartLocalSummaryModel)
+					assertTrue(overview.none { it is SmartLocalPanelModel || it is SmartLocalCollectionHeaderModel ||
+						it is MangaListModel })
+					for (id in listOf(R.id.chip_all, R.id.chip_manga, R.id.chip_novel, R.id.editText_search,
+						R.id.button_filter, R.id.button_sort, R.id.button_grid, R.id.button_list)) {
+						assertNull(local.recyclerView!!.findViewById<View>(id))
+					}
+				}
+			}
+			fun openPanel() {
+				compose.onNodeWithText(app.getString(R.string.smart_local_open_collection)).assertIsDisplayed().performClick()
+				awaitList(R.id.recyclerView) { it.findViewById<View>(R.id.editText_search) != null }
+			}
+			showOverview()
+			val pager = compose.onNodeWithTag("local_files_pager")
+			pager.performTouchInput { swipeLeft() }
+			awaitList(R.id.recyclerView) { it.findViewById<View>(R.id.editText_search) != null }
+			pager.performTouchInput { swipeRight() }
+			showOverview()
+			openPanel()
+			val query = "Local panel fixture"
+			lateinit var model: LocalListViewModel
+			withLocal { local ->
+				model = local.localContentModel()
+				val rows = model.content.value
+				assertTrue(rows[0] is SmartLocalPanelModel)
+				assertTrue(rows[1] is SmartLocalCollectionHeaderModel)
+				assertTrue(rows.none { it is SmartLocalSummaryModel })
+				val controls = local.recyclerView!!.findViewHolderForAdapterPosition(0)!!.itemView
+				assertNull(controls.findViewById<View>(R.id.button_manage_folders))
+				assertNotNull(controls.findViewById<View>(R.id.chip_all))
+				assertNotNull(controls.findViewById<View>(R.id.chip_novel))
+				assertNotNull(controls.findViewById<View>(R.id.button_filter))
+				assertEquals(app.resources.getStringArray(R.array.smart_local_sorts)[LocalLibrarySort.TITLE_ASC.ordinal],
+					controls.findViewById<TextView>(R.id.button_sort).text.toString())
+			}
+			val originalType = model.library.selectedContentType
+			try {
+				withLocal { it.recyclerView!!.findViewById<View>(R.id.chip_manga).performClick() }
+				compose.waitUntil(10_000) {
+					(model.content.value.first() as SmartLocalPanelModel).contentType == LocalContentType.MANGA
+				}
+				withLocal { it.recyclerView!!.findViewById<EditText>(R.id.editText_search).setText(query) }
+				assertLocalContentReady(scenario, query)
+				withLocal { it.recyclerView!!.scrollToPosition(1) }
+				awaitList(R.id.recyclerView) { it.findViewById<MaterialButton>(R.id.button_grid)?.isChecked == true }
+				withLocal { it.recyclerView!!.findViewById<View>(R.id.button_list).performClick() }
+				compose.waitUntil(10_000) { model.content.value[1] == SmartLocalCollectionHeaderModel(ListMode.LIST) }
+				withLocal { it.recyclerView!!.scrollToPosition(0) }
+				compose.onNodeWithText(app.getString(R.string.back)).assertIsDisplayed().performClick()
+				showOverview()
+				openPanel()
+				withLocal { local ->
+					val list = local.recyclerView!!
+					assertTrue(list.findViewById<MaterialButton>(R.id.chip_manga).isChecked)
+					assertEquals(query, list.findViewById<EditText>(R.id.editText_search).text.toString())
+					list.scrollToPosition(1)
+				}
+				awaitList(R.id.recyclerView) { it.findViewById<MaterialButton>(R.id.button_list)?.isChecked == true }
+				val manga = org.koitharu.kotatsu.SampleData.manga.copy(
+					title = query, source = LocalMangaSource, url = "file:///local-panel.cbz", coverUrl = null,
+				)
+				// Supply a deterministic local row without requesting a device folder or scanning storage.
+				model.content.value = model.content.value.take(2) + MangaCompactListModel(
+					manga = manga, override = null, subtitle = "", counter = 1, isLocalSource = true,
+				)
+				awaitList(R.id.recyclerView) { list ->
+					val adapter = list.adapter
+					adapter != null && adapter.itemCount > 2 && adapter.getItemViewType(2) == ListItemType.MANGA_LIST.ordinal
+				}
+				withLocal { it.recyclerView!!.scrollToPosition(2) }
+				awaitList(R.id.recyclerView) { it.findViewHolderForAdapterPosition(2) != null }
+				interceptNavigation(org.koitharu.kotatsu.details.ui.DetailsExpressiveActivity::class.java) { captured ->
+					withLocal { assertTrue(it.recyclerView!!.findViewHolderForAdapterPosition(2)!!.itemView.performClick()) }
+					compose.waitUntil(5_000) { captured.get() != null }
+					val actual = androidx.core.content.IntentCompat.getParcelableExtra(
+						captured.get()!!, org.koitharu.kotatsu.core.nav.AppRouter.KEY_MANGA,
+						org.koitharu.kotatsu.core.model.parcelable.ParcelableManga::class.java,
+					)!!.manga
+					assertEquals(manga.id, actual.id)
+					assertEquals(manga.source, actual.source)
+					assertEquals(manga.url, actual.url)
+				}
+			} finally {
+				model.setContentType(originalType)
+				compose.waitUntil(10_000) { model.library.selectedContentType == originalType }
+			}
 		}
 	}
 

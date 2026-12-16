@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+ xmlns:app="http://schemas.android.com/apk/res-auto" android:layout_width="match_parent"
+ android:layout_height="wrap_content" android:orientation="vertical" android:paddingHorizontal="12dp" android:paddingTop="16dp" android:paddingBottom="12dp" android:background="@color/smart_local_ink">
+ <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+  android:padding="18dp" android:orientation="vertical" android:background="@drawable/bg_smart_local_archive_hero">
+ <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+  android:text="@string/smart_local_archive_eyebrow" android:textColor="@color/smart_local_accent_text"
+  android:textAllCaps="true" android:letterSpacing="0.18" android:textSize="11sp" android:paddingTop="8dp"/>
+ <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+  android:text="@string/smart_local_archive_title" android:textColor="@color/smart_local_cream"
+  android:textSize="28sp" android:textStyle="bold" android:layout_marginTop="3dp"/>
+ <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+  android:text="@string/smart_local_archive_subtitle" android:textColor="@color/smart_local_muted"
+  android:textSize="13sp" android:layout_marginTop="4dp" android:layout_marginBottom="14dp"/>
+ <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+  android:orientation="horizontal" android:gravity="center_vertical">
+  <TextView android:id="@+id/textView_summary" android:layout_width="0dp" android:layout_weight="1"
+   android:layout_height="wrap_content" android:visibility="gone"/>
+  <com.google.android.material.button.MaterialButton android:id="@+id/button_manage_folders"
+   style="@style/Widget.Material3.Button.OutlinedButton" android:layout_width="match_parent"
+   android:layout_height="wrap_content" android:minHeight="48dp" app:cornerRadius="18dp"
+   app:strokeColor="@color/smart_local_edge" android:textColor="@color/smart_local_accent_text"
+   android:text="@string/smart_local_manage_folders"/>
+ </LinearLayout>
+ <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+  android:orientation="horizontal" android:layout_marginTop="12dp" android:baselineAligned="false">
+  <LinearLayout android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
+   android:minHeight="90dp" android:padding="12dp" android:orientation="vertical"
+   android:background="@drawable/bg_smart_local_archive_stat">
+   <TextView android:id="@+id/textView_folder_count" android:layout_width="match_parent"
+    android:layout_height="wrap_content" android:textColor="@color/smart_local_accent_text"
+    android:textSize="24sp" android:textStyle="bold"/>
+   <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+    android:text="@string/smart_local_archive_folders" android:textSize="12sp"
+    android:textColor="@color/smart_local_muted"/>
+  </LinearLayout>
+  <LinearLayout android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
+   android:minHeight="90dp" android:layout_marginStart="8dp" android:padding="12dp"
+   android:orientation="vertical" android:background="@drawable/bg_smart_local_cinematic_card">
+   <TextView android:id="@+id/textView_title_count" android:layout_width="match_parent"
+    android:layout_height="wrap_content" android:textColor="@color/smart_local_accent_text"
+    android:textSize="24sp" android:textStyle="bold"/>
+   <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+    android:text="@string/smart_local_archive_titles" android:textSize="12sp"
+    android:textColor="@color/smart_local_muted"/>
+  </LinearLayout>
+  <LinearLayout android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
+   android:minHeight="90dp" android:layout_marginStart="8dp" android:padding="12dp"
+   android:orientation="vertical" android:background="@drawable/bg_smart_local_cinematic_card">
+   <TextView android:id="@+id/textView_chapter_count" android:layout_width="match_parent"
+    android:layout_height="wrap_content" android:textColor="@color/smart_local_accent_text"
+    android:textSize="24sp" android:textStyle="bold"/>
+   <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+    android:text="@string/smart_local_archive_chapters" android:textSize="12sp"
+    android:textColor="@color/smart_local_muted"/>
+  </LinearLayout>
+ </LinearLayout>
+ </LinearLayout>
+</LinearLayout>
