@@ -6,10 +6,12 @@ import android.content.SharedPreferences
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.assertIsDisplayed
@@ -47,6 +49,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
 import coil3.ImageLoader
@@ -552,21 +555,104 @@ class TrackerPeopleSectionTest {
 		compose.onAllNodesWithText(context.getString(R.string.collapse)).assertCountEquals(0)
 	}
 
+	private fun assertGenreControls() {
+		compose.onNodeWithText(context.getString(R.string.expand)).assertIsDisplayed().assertHasClickAction()
+		compose.onNodeWithText(context.getString(R.string.details_show_all)).assertIsDisplayed().assertHasClickAction()
+	}
+
+	private fun genreLabelLayout(title: String): TextLayoutResult {
+		val results = mutableListOf<TextLayoutResult>()
+		compose.onNodeWithText(title, useUnmergedTree = true)
+			.assertIsDisplayed()
+			.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(results) }
+		return results.single()
+	}
+
+	private fun assertFullGenreLabel(title: String) {
+		val layout = genreLabelLayout(title)
+		assertEquals(1, layout.lineCount)
+		assertFalse(layout.isLineEllipsized(0))
+		assertEquals(title.length, layout.getLineEnd(0, visibleEnd = true))
+		assertFalse(layout.didOverflowHeight)
+		// Semantics can rebuild the paragraph at the parent's max width. Check the actual line instead.
+		assertTrue(layout.getLineLeft(0) >= 0f)
+		assertTrue(layout.getLineRight(0) <= layout.size.width)
+	}
+
 	@Test fun singleGenreIsClickableWithoutExpansionControls() {
 		var clicked: MangaTag? = null
 		showGenres(listOf("Ai generated")) { clicked = it }
+		assertFullGenreLabel("Ai generated")
 		assertNoGenreControls()
 		compose.onNodeWithText("Ai generated").assertIsDisplayed().assertHasClickAction().performClick()
 		compose.runOnIdle { assertEquals("ai generated", clicked?.key) }
 	}
 
-	@Test fun sixGenresShowEveryChipWithoutExpansionControls() {
+	@Test fun fourVisibleGenresCanExpandToRevealTruncatedLabels() {
+		val titles = listOf("Bald", "Ai generated", "Sole female", "Mosaic censorship")
+		showGenres(titles)
+		titles.forEach { compose.onNodeWithText(it).assertIsDisplayed().assertHasClickAction() }
+		titles.drop(1).forEach { assertTrue(genreLabelLayout(it).isLineEllipsized(0)) }
+		assertGenreControls()
+
+		compose.onNodeWithText(context.getString(R.string.expand)).performClick()
+		titles.forEach(::assertFullGenreLabel)
+		compose.onAllNodesWithText(context.getString(R.string.collapse)).assertCountEquals(2)
+		compose.onAllNodesWithText(context.getString(R.string.collapse))[0].performClick()
+		titles.drop(1).forEach { assertTrue(genreLabelLayout(it).isLineEllipsized(0)) }
+		assertGenreControls()
+	}
+
+	@Test fun sixVisibleGenresOnlyNeedControlsWhileLabelsAreTruncated() {
 		var clicked: MangaTag? = null
-		showGenres(previewGenres) { clicked = it }
+		val tags = genreTags(previewGenres)
+		val width = mutableStateOf(300.dp)
+		val fontScale = mutableStateOf(1f)
+		compose.setContent {
+			val density = Density(LocalDensity.current.density, fontScale.value)
+			CompositionLocalProvider(LocalDensity provides density) {
+				MaterialTheme {
+					Box(androidx.compose.ui.Modifier.requiredWidth(width.value)) {
+						TagsSection(tags, MaterialTheme.colorScheme.primary) { clicked = it }
+					}
+				}
+			}
+		}
 		previewGenres.forEach { compose.onNodeWithText(it).assertIsDisplayed().assertHasClickAction() }
+		assertTrue(genreLabelLayout("Seinen").isLineEllipsized(0))
+		assertGenreControls()
+		compose.onNodeWithText("Adult").performClick()
+		compose.runOnIdle {
+			assertEquals("adult", clicked?.key)
+			clicked = null
+			width.value = 420.dp
+		}
+
+		previewGenres.forEach { compose.onNodeWithText(it).assertIsDisplayed().assertHasClickAction() }
+		previewGenres.forEach(::assertFullGenreLabel)
 		assertNoGenreControls()
 		compose.onNodeWithText("Adult").performClick()
 		compose.runOnIdle { assertEquals("adult", clicked?.key) }
+
+		compose.runOnIdle { fontScale.value = 1.8f }
+		assertTrue(genreLabelLayout("Seinen").isLineEllipsized(0))
+		assertGenreControls()
+		compose.onNodeWithText(context.getString(R.string.details_show_all)).performClick()
+		assertFullGenreLabel("Seinen")
+		compose.runOnIdle { fontScale.value = 1f }
+		previewGenres.forEach(::assertFullGenreLabel)
+		assertNoGenreControls()
+	}
+
+	@Test fun hiddenGenreNeedsControlsEvenWhenAllVisibleLabelsFit() {
+		val titles = listOf("A", "B", "C", "D", "E", "F", "G")
+		showGenres(titles)
+		titles.take(6).forEach(::assertFullGenreLabel)
+		compose.onNodeWithText("G").assertDoesNotExist()
+		assertGenreControls()
+		compose.onNodeWithText(context.getString(R.string.expand)).performClick()
+		assertFullGenreLabel("G")
+		compose.onAllNodesWithText(context.getString(R.string.collapse)).assertCountEquals(2)
 	}
 
 	@Test fun bothGenreControlsRestoreTheFourChipFirstRowAfterWrapping() {
@@ -609,30 +695,15 @@ class TrackerPeopleSectionTest {
 		var clicked: MangaTag? = null
 		showGenres(listOf("Drama", "Ecchi", title, "Romance", "Action", "Adult", "Comedy")) { clicked = it }
 
-		fun labelLayout(): TextLayoutResult {
-			val results = mutableListOf<TextLayoutResult>()
-			compose.onNodeWithText(title, useUnmergedTree = true)
-				.assertIsDisplayed()
-				.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(results) }
-			return results.single()
-		}
-
-		assertTrue(labelLayout().isLineEllipsized(0))
+		assertTrue(genreLabelLayout(title).isLineEllipsized(0))
 		compose.onNodeWithText(title).performClick()
 		compose.runOnIdle { assertEquals("psychological", clicked?.key) }
 
 		compose.onNodeWithText(context.getString(R.string.expand)).performClick()
-		val expanded = labelLayout()
-		assertEquals(1, expanded.lineCount)
-		assertFalse(expanded.isLineEllipsized(0))
-		assertEquals(title.length, expanded.getLineEnd(0, visibleEnd = true))
-		assertFalse(expanded.didOverflowHeight)
-		// Semantics can rebuild the paragraph at the parent's max width. Check the actual line instead.
-		assertTrue(expanded.getLineLeft(0) >= 0f)
-		assertTrue(expanded.getLineRight(0) <= expanded.size.width)
+		assertFullGenreLabel(title)
 
 		compose.onAllNodesWithText(context.getString(R.string.collapse))[0].performClick()
-		assertTrue(labelLayout().isLineEllipsized(0))
+		assertTrue(genreLabelLayout(title).isLineEllipsized(0))
 	}
 
 	@Test fun warningAndRegularGenreChipsAlignInCollapsedAndExpandedRows() {
