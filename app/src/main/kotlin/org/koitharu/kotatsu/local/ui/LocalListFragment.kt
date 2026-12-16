@@ -12,21 +12,39 @@ import android.view.MenuInflater
 import android.view.MenuItem
 import android.view.View
 import androidx.appcompat.view.ActionMode
+import androidx.compose.runtime.collectAsState
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.fragment.app.viewModels
+import androidx.lifecycle.Lifecycle
+import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.snackbar.Snackbar
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.model.LocalMangaSource
 import org.koitharu.kotatsu.core.nav.router
 import org.koitharu.kotatsu.core.os.OpenDocumentTreeHelper
+import org.koitharu.kotatsu.core.ui.BaseListAdapter
+import org.koitharu.kotatsu.core.ui.list.FitHeightLinearLayoutManager
 import org.koitharu.kotatsu.core.ui.list.ListSelectionController
+import org.koitharu.kotatsu.core.util.ext.observe
 import org.koitharu.kotatsu.core.util.ext.addMenuProvider
 import org.koitharu.kotatsu.core.util.ext.observeEvent
 import org.koitharu.kotatsu.core.util.ext.tryLaunch
 import org.koitharu.kotatsu.databinding.FragmentListBinding
 import org.koitharu.kotatsu.filter.ui.FilterCoordinator
 import org.koitharu.kotatsu.list.ui.MangaListFragment
+import org.koitharu.kotatsu.list.ui.adapter.ListItemType
 import org.koitharu.kotatsu.list.ui.adapter.MangaListAdapter
+import org.koitharu.kotatsu.list.ui.adapter.TypedListSpacingDecoration
+import org.koitharu.kotatsu.list.ui.adapter.listHeaderAD
+import org.koitharu.kotatsu.list.ui.adapter.loadingStateAD
+import org.koitharu.kotatsu.list.ui.adapter.smartLocalGroupRowAD
+import org.koitharu.kotatsu.list.ui.adapter.smartLocalResumeAD
+import org.koitharu.kotatsu.list.ui.adapter.smartLocalSummaryAD
+import org.koitharu.kotatsu.list.ui.model.ListModel
 import org.koitharu.kotatsu.list.ui.size.DynamicItemSizeResolver
 import org.koitharu.kotatsu.list.ui.model.ListHeader
 import org.koitharu.kotatsu.local.library.*
@@ -41,6 +59,13 @@ class LocalListFragment : MangaListFragment(), FilterCoordinator.Owner {
 		sizeResolver = DynamicItemSizeResolver(resources, viewLifecycleOwner, settings, adjustWidth = false),
 		localCinematic = true,
 	)
+	private var overview: FragmentListBinding? = null
+	private var collectionVisible = false
+	private var openCollection: (() -> Unit)? = null
+
+	override val recyclerView: RecyclerView?
+		get() = if (collectionVisible) super.recyclerView else overview?.recyclerView
+
 	private var scanProgressSnackbar: Snackbar? = null
 	private var pendingMoveIds: Set<Long> = emptySet()
 	private val moveFolderPicker = OpenDocumentTreeHelper(this) { uri ->
@@ -66,15 +91,17 @@ class LocalListFragment : MangaListFragment(), FilterCoordinator.Owner {
 
 	override fun onViewBindingCreated(binding: FragmentListBinding, savedInstanceState: Bundle?) {
 		super.onViewBindingCreated(binding, savedInstanceState)
-		// On-device-only surface: no global theme or shared list style is modified.
-		binding.recyclerView.setBackgroundColor(ContextCompat.getColor(requireContext(), R.color.smart_local_ink))
+		setupPages(binding)
 		addMenuProvider(
 			LocalListMenuProvider(
 				onImportClick = ::addFolder,
 				onPdfClick = { pdfPicker.tryLaunch(arrayOf("application/pdf")) },
 				onRefreshClick = viewModel::onRefresh,
 				onFoldersClick = ::showFolderManager,
-				onFiltersClick = ::showFilters,
+				onFiltersClick = {
+					openCollection?.invoke()
+					showFilters()
+				},
 				onRestoreClick = viewModel::requestExclusions,
 				onCacheClick = viewModel::requestCoverCacheReport,
 			),
@@ -117,7 +144,78 @@ class LocalListFragment : MangaListFragment(), FilterCoordinator.Owner {
 		}
 	}
 
+	private fun setupPages(binding: FragmentListBinding) {
+		// Keep the original list, selection controller and book navigation on the collection page.
+		val collection = binding.swipeRefreshLayout
+		binding.root.removeView(collection)
+		collection.pauseIndicatorWhenIdle()
+		val background = ContextCompat.getColor(requireContext(), R.color.smart_local_ink)
+		binding.recyclerView.setBackgroundColor(background)
+		val main = FragmentListBinding.inflate(layoutInflater, binding.root, false)
+		overview = main
+		val rows = BaseListAdapter<ListModel>()
+			.addDelegate(ListItemType.STATE_LOADING, loadingStateAD())
+			.addDelegate(ListItemType.SMART_LOCAL_PANEL, smartLocalSummaryAD(this))
+			.addDelegate(ListItemType.HEADER, listHeaderAD(this, localCinematic = true))
+			.addDelegate(ListItemType.SMART_LOCAL_RESUME, smartLocalResumeAD(this))
+			.addDelegate(ListItemType.SMART_LOCAL_GROUP_ROW, smartLocalGroupRowAD(this))
+		with(main.recyclerView) {
+			id = R.id.smart_local_overview_list
+			setBackgroundColor(background)
+			layoutManager = FitHeightLinearLayoutManager(context)
+			addItemDecoration(TypedListSpacingDecoration(context, false))
+			adapter = rows
+		}
+		main.swipeRefreshLayout.id = R.id.smart_local_overview_refresh
+		main.swipeRefreshLayout.pauseIndicatorWhenIdle()
+		main.swipeRefreshLayout.setOnRefreshListener(viewModel::onRefresh)
+		viewModel.overview.observe(viewLifecycleOwner, rows)
+
+		val lifecycleState = viewLifecycleOwner.lifecycle.currentStateFlow
+		binding.root.addView(ComposeView(requireContext()).apply {
+			id = R.id.smart_local_pager
+			setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+			setContent {
+				LocalFilesPager(
+					overview = main.root,
+					collection = collection,
+					resumed = lifecycleState.collectAsState().value == Lifecycle.State.RESUMED,
+					onOpenAction = { openCollection = it },
+					onPageSettled = { showingCollection ->
+						if (collectionVisible && !showingCollection) {
+							clearListSelection()
+							if (collection.hasFocus()) {
+								ViewCompat.getWindowInsetsController(collection)?.hide(WindowInsetsCompat.Type.ime())
+								collection.clearFocus()
+							}
+						}
+						collectionVisible = showingCollection
+					},
+				)
+			}
+		})
+	}
+
+	override fun onApplyWindowInsets(v: View, insets: WindowInsetsCompat): WindowInsetsCompat {
+		val remaining = super.onApplyWindowInsets(v, insets)
+		viewBinding?.recyclerView?.run {
+			overview?.recyclerView?.setPadding(paddingLeft, paddingTop, paddingRight, paddingBottom)
+		}
+		return remaining
+	}
+
+	override fun onLoadingStateChanged(isLoading: Boolean) {
+		super.onLoadingStateChanged(isLoading)
+		overview?.swipeRefreshLayout?.run {
+			isEnabled = isRefreshing || isSwipeRefreshEnabled && !isLoading
+			if (!isLoading) isRefreshing = false
+		}
+	}
+
 	override fun onDestroyView() {
+		overview = null
+		collectionVisible = false
+		openCollection = null
 		scanProgressSnackbar?.dismiss()
 		scanProgressSnackbar = null
 		super.onDestroyView()
@@ -126,7 +224,7 @@ class LocalListFragment : MangaListFragment(), FilterCoordinator.Owner {
 	override fun onEmptyActionClick() = addFolder()
 	override fun onFilterClick(view: View?) = showFilters()
 	override fun onSmartLocalQueryChanged(query: String) = viewModel.setLocalQuery(query)
-	override fun onSmartLocalGroupSelected(name: String) = viewModel.setGroupFilter(name)
+	override fun onSmartLocalGroupSelected(name: String) = showGroupCollection(name)
 	override fun onSmartLocalFilterClick(view: View) = showFilters()
 	override fun onSmartLocalTypeChanged(type: LocalContentType?) = viewModel.setContentType(type)
 	override fun onSmartLocalResume(manga: org.koitharu.kotatsu.parsers.model.Manga) = viewModel.resume(manga)
@@ -141,7 +239,7 @@ class LocalListFragment : MangaListFragment(), FilterCoordinator.Owner {
 			LocalLibraryAction.Restore -> viewModel.requestExclusions()
 			LocalLibraryAction.Groups -> showGroups()
 			LocalLibraryAction.ToggleGroups -> viewModel.toggleGroups()
-			is LocalLibraryAction.GroupCard -> viewModel.setGroupFilter(action.name)
+			is LocalLibraryAction.GroupCard -> showGroupCollection(action.name)
 			is LocalLibraryAction.Acknowledge -> viewModel.acknowledgeDiscoveries(action.ids)
 			is LocalLibraryAction.Diagnosis -> showDiagnosis(action.issue)
 			is List<*> -> {
@@ -271,18 +369,23 @@ class LocalListFragment : MangaListFragment(), FilterCoordinator.Owner {
 			}.setNegativeButton(android.R.string.cancel, null).show()
 	}
 
+	private fun showGroupCollection(name: String?) {
+		viewModel.setGroupFilter(name)
+		openCollection?.invoke()
+	}
+
 	private fun showGroups() {
 		val groups = viewModel.library.groups()
 		val names = groups.keys.sorted()
 		val labels = arrayOf(getString(R.string.smart_local_all_groups)) + names.map { it + " (" + (groups[it]?.size ?: 0) + ")" }
 		MaterialAlertDialogBuilder(requireContext(), R.style.ThemeOverlay_Miyorare_SmartLocalDialog)
 			.setTitle(R.string.smart_local_manage_groups).setItems(labels) { _, index ->
-				if (index == 0) viewModel.setGroupFilter(null) else {
+				if (index == 0) showGroupCollection(null) else {
 					val name = names[index - 1]
 					MaterialAlertDialogBuilder(requireContext(), R.style.ThemeOverlay_Miyorare_SmartLocalDialog)
 						.setTitle(name).setItems(arrayOf(getString(R.string.smart_local_show_group), getString(R.string.smart_local_rename_group), getString(R.string.smart_local_delete_group))) { _, choice ->
 							when (choice) {
-								0 -> viewModel.setGroupFilter(name)
+								0 -> showGroupCollection(name)
 								1 -> showRenameGroup(name)
 								else -> {
 									MaterialAlertDialogBuilder(requireContext(), R.style.ThemeOverlay_Miyorare_SmartLocalDialog)

@@ -2,12 +2,6 @@
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
  xmlns:app="http://schemas.android.com/apk/res-auto" android:layout_width="match_parent"
  android:layout_height="wrap_content" android:orientation="vertical">
- <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:gravity="center_vertical">
-  <TextView android:id="@+id/textView_summary" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:textAppearance="?textAppearanceTitleSmall" android:textColor="@color/smart_local_cream" />
-  <com.google.android.material.button.MaterialButton android:id="@+id/button_manage_folders"
-   style="@style/Widget.Material3.Button.OutlinedButton" android:layout_width="wrap_content" android:layout_height="wrap_content"
-   android:layout_marginStart="8dp" android:minHeight="48dp" android:minWidth="48dp" android:maxWidth="168dp" android:text="@string/smart_local_manage_folders" android:textColor="@color/smart_local_accent_text" app:strokeColor="@color/smart_local_edge" />
- </LinearLayout>
  <com.google.android.material.button.MaterialButtonToggleGroup android:layout_width="match_parent" android:layout_height="wrap_content"
   app:singleSelection="true" app:selectionRequired="true">
   <com.google.android.material.button.MaterialButton android:id="@+id/chip_all" style="@style/Widget.Material3.Button.OutlinedButton"
