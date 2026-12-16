@@ -613,7 +613,11 @@ class TrackerPeopleSectionTest {
 		val expanded = labelLayout()
 		assertEquals(1, expanded.lineCount)
 		assertFalse(expanded.isLineEllipsized(0))
-		assertFalse(expanded.hasVisualOverflow)
+		assertEquals(title.length, expanded.getLineEnd(0, visibleEnd = true))
+		assertFalse(expanded.didOverflowHeight)
+		// Semantics can rebuild the paragraph at the parent's max width. Check the actual line instead.
+		assertTrue(expanded.getLineLeft(0) >= 0f)
+		assertTrue(expanded.getLineRight(0) <= expanded.size.width)
 
 		compose.onAllNodesWithText(context.getString(R.string.collapse))[0].performClick()
 		assertTrue(labelLayout().isLineEllipsized(0))
