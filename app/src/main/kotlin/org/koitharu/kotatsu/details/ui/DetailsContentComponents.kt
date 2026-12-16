@@ -1,5 +1,6 @@
 package org.koitharu.kotatsu.details.ui
 
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -16,12 +17,15 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -358,17 +362,15 @@ private fun GenreGlassSection(content: @Composable ColumnScope.() -> Unit) {
 	}
 }
 
-private const val COLLAPSED_GENRE_COUNT = 6
-
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 @Suppress("DEPRECATION")
 internal fun TagsSection(tags: List<ChipsView.ChipModel>, accent: Color, onTagClick: (MangaTag) -> Unit) {
 	if (tags.isEmpty()) return
 	var expanded by rememberSaveable { mutableStateOf(false) }
-	val canExpand = tags.size > COLLAPSED_GENRE_COUNT
-	val visibleTags = if (canExpand && !expanded) tags.take(COLLAPSED_GENRE_COUNT) else tags
-	val toggle = { expanded = !expanded }
+	val palette = LocalMiyorareVisualPalette.current
+	val actionColor = accent
+	val collapsedTags = tags.take(6)
 
 	GenreGlassSection {
 		Row(
@@ -382,46 +384,91 @@ internal fun TagsSection(tags: List<ChipsView.ChipModel>, accent: Color, onTagCl
 				color = MaterialTheme.colorScheme.onSurface,
 				modifier = Modifier.weight(1f),
 			)
-			if (canExpand) {
-				Row(
-					modifier = Modifier.clickable(onClick = toggle),
-					verticalAlignment = Alignment.CenterVertically,
-					horizontalArrangement = Arrangement.spacedBy(6.dp),
-				) {
-					Text(
-						text = stringResource(if (expanded) R.string.collapse else R.string.details_show_all),
-						style = MaterialTheme.typography.labelLarge,
-						fontWeight = FontWeight.SemiBold,
-						color = accent,
-					)
-					Icon(
-						painter = painterResource(R.drawable.ic_chevron_right),
-						contentDescription = null,
-						tint = accent,
-						modifier = Modifier
-							.size(14.dp)
-							.rotate(if (expanded) 90f else 0f),
-					)
-				}
+			Row(
+				modifier = Modifier.clickable { expanded = !expanded },
+				verticalAlignment = Alignment.CenterVertically,
+				horizontalArrangement = Arrangement.spacedBy(6.dp),
+			) {
+				Text(
+					text = if (expanded) stringResource(R.string.collapse) else stringResource(R.string.details_show_all),
+					style = MaterialTheme.typography.labelLarge,
+					fontWeight = FontWeight.SemiBold,
+					color = actionColor,
+				)
+				Icon(
+					painter = painterResource(R.drawable.ic_chevron_right),
+					contentDescription = null,
+					tint = actionColor,
+					modifier = Modifier
+						.size(14.dp)
+						.rotate(if (expanded) 90f else 0f),
+				)
 			}
 		}
 		Spacer(Modifier.height(8.dp))
 
-		FlowRow(
-			modifier = Modifier.fillMaxWidth(),
-			horizontalArrangement = Arrangement.spacedBy(5.dp),
-			verticalArrangement = Arrangement.spacedBy(7.dp),
+		Column(
+			modifier = Modifier
+				.fillMaxWidth()
+				.animateContentSize(),
+			verticalArrangement = Arrangement.spacedBy(6.dp),
 		) {
-			visibleTags.forEach { tag ->
-				GenreTagChip(tag = tag, actionColor = accent, onTagClick = onTagClick)
-			}
-			if (canExpand) {
-				TagToggleChip(
-					text = stringResource(if (expanded) R.string.collapse else R.string.expand),
-					accent = accent,
-					expanded = expanded,
-					onClick = toggle,
-				)
+			if (expanded) {
+				FlowRow(
+					modifier = Modifier.fillMaxWidth(),
+					horizontalArrangement = Arrangement.spacedBy(5.dp),
+					verticalArrangement = Arrangement.spacedBy(7.dp),
+				) {
+					tags.forEach { tag ->
+						GenreTagChip(
+							tag = tag,
+							actionColor = actionColor,
+							onTagClick = onTagClick,
+						)
+					}
+					TagToggleChip(
+						text = stringResource(R.string.collapse),
+						accent = accent,
+						expanded = true,
+					) {
+						expanded = false
+					}
+				}
+			} else {
+				Row(
+					modifier = Modifier.fillMaxWidth(),
+					horizontalArrangement = Arrangement.spacedBy(5.dp),
+					verticalAlignment = Alignment.CenterVertically,
+				) {
+					collapsedTags.take(4).forEach { tag ->
+						GenreTagChip(
+							tag = tag,
+							actionColor = actionColor,
+							onTagClick = onTagClick,
+							modifier = Modifier.weight(1f, fill = false),
+						)
+					}
+				}
+				FlowRow(
+					modifier = Modifier.fillMaxWidth(),
+					horizontalArrangement = Arrangement.spacedBy(5.dp),
+					verticalArrangement = Arrangement.spacedBy(7.dp),
+				) {
+					collapsedTags.drop(4).forEach { tag ->
+						GenreTagChip(
+							tag = tag,
+							actionColor = actionColor,
+							onTagClick = onTagClick,
+						)
+					}
+					TagToggleChip(
+						text = stringResource(R.string.expand),
+						accent = accent,
+						expanded = false,
+					) {
+						expanded = true
+					}
+				}
 			}
 		}
 	}
@@ -469,7 +516,8 @@ private fun GenreTagChip(
 		)
 	}
 
-	if (warningColor == null && LocalMangaDetailsMaterial.current != null) {
+	val hasMaterial = LocalMangaDetailsMaterial.current != null
+	if (warningColor == null && hasMaterial) {
 		DetailsMaterialSurface(
 			modifier = modifier, shape = chipShape, color = MaterialTheme.colorScheme.surface,
 			role = DetailsMaterialRole.RANGE, onClick = { if (mangaTag != null) onTagClick(mangaTag) },
@@ -553,8 +601,12 @@ private fun GenreTagChip(
 		)
 	}
 
+	// Match the clickable material surface's vertical inset without widening short warning chips.
+	val alignedModifier = if (hasMaterial) {
+		modifier.heightIn(min = LocalMinimumInteractiveComponentSize.current).wrapContentHeight()
+	} else modifier
 	Box(
-		modifier = modifier
+		modifier = alignedModifier
 			.shadow(
 				elevation = glowElevation,
 				shape = chipShape,
