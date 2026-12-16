@@ -546,13 +546,25 @@ class TrackerPeopleSectionTest {
 		}
 	}
 
-	@Test fun sixGenresShowEveryChipAndBothExpansionControls() {
+	private fun assertNoGenreControls() {
+		compose.onNodeWithText(context.getString(R.string.expand)).assertDoesNotExist()
+		compose.onNodeWithText(context.getString(R.string.details_show_all)).assertDoesNotExist()
+		compose.onAllNodesWithText(context.getString(R.string.collapse)).assertCountEquals(0)
+	}
+
+	@Test fun singleGenreIsClickableWithoutExpansionControls() {
+		var clicked: MangaTag? = null
+		showGenres(listOf("Ai generated")) { clicked = it }
+		assertNoGenreControls()
+		compose.onNodeWithText("Ai generated").assertIsDisplayed().assertHasClickAction().performClick()
+		compose.runOnIdle { assertEquals("ai generated", clicked?.key) }
+	}
+
+	@Test fun sixGenresShowEveryChipWithoutExpansionControls() {
 		var clicked: MangaTag? = null
 		showGenres(previewGenres) { clicked = it }
 		previewGenres.forEach { compose.onNodeWithText(it).assertIsDisplayed().assertHasClickAction() }
-		compose.onNodeWithText(context.getString(R.string.expand)).assertIsDisplayed().assertHasClickAction()
-		compose.onNodeWithText(context.getString(R.string.details_show_all)).assertIsDisplayed().assertHasClickAction()
-		compose.onAllNodesWithText(context.getString(R.string.collapse)).assertCountEquals(0)
+		assertNoGenreControls()
 		compose.onNodeWithText("Adult").performClick()
 		compose.runOnIdle { assertEquals("adult", clicked?.key) }
 	}
@@ -595,7 +607,7 @@ class TrackerPeopleSectionTest {
 	@Test fun longGenreLabelIsEllipsizedUntilExpandedAndAgainAfterCollapse() {
 		val title = "Psychological"
 		var clicked: MangaTag? = null
-		showGenres(listOf("Drama", "Ecchi", title, "Romance")) { clicked = it }
+		showGenres(listOf("Drama", "Ecchi", title, "Romance", "Action", "Adult", "Comedy")) { clicked = it }
 
 		fun labelLayout(): TextLayoutResult {
 			val results = mutableListOf<TextLayoutResult>()
@@ -625,7 +637,7 @@ class TrackerPeopleSectionTest {
 
 	@Test fun warningAndRegularGenreChipsAlignInCollapsedAndExpandedRows() {
 		val titles = listOf("Drama", "Ecchi", "Psychological", "Romance", "Action", "Adult")
-		val tags = genreTags(titles)
+		val tags = genreTags(titles + "Comedy")
 		val colors = miyorareThemeColors(
 			preset = MiyorareThemePreset.MIYORARE,
 			customAccent = MiyorareAppearance.DEFAULT_CUSTOM_ACCENT,

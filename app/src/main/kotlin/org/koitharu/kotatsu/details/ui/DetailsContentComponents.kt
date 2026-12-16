@@ -367,10 +367,10 @@ private fun GenreGlassSection(content: @Composable ColumnScope.() -> Unit) {
 @Suppress("DEPRECATION")
 internal fun TagsSection(tags: List<ChipsView.ChipModel>, accent: Color, onTagClick: (MangaTag) -> Unit) {
 	if (tags.isEmpty()) return
-	var expanded by rememberSaveable { mutableStateOf(false) }
-	val palette = LocalMiyorareVisualPalette.current
-	val actionColor = accent
 	val collapsedTags = tags.take(6)
+	val canExpand = tags.size > collapsedTags.size
+	var expanded by rememberSaveable(canExpand) { mutableStateOf(false) }
+	val actionColor = accent
 
 	GenreGlassSection {
 		Row(
@@ -384,25 +384,27 @@ internal fun TagsSection(tags: List<ChipsView.ChipModel>, accent: Color, onTagCl
 				color = MaterialTheme.colorScheme.onSurface,
 				modifier = Modifier.weight(1f),
 			)
-			Row(
-				modifier = Modifier.clickable { expanded = !expanded },
-				verticalAlignment = Alignment.CenterVertically,
-				horizontalArrangement = Arrangement.spacedBy(6.dp),
-			) {
-				Text(
-					text = if (expanded) stringResource(R.string.collapse) else stringResource(R.string.details_show_all),
-					style = MaterialTheme.typography.labelLarge,
-					fontWeight = FontWeight.SemiBold,
-					color = actionColor,
-				)
-				Icon(
-					painter = painterResource(R.drawable.ic_chevron_right),
-					contentDescription = null,
-					tint = actionColor,
-					modifier = Modifier
-						.size(14.dp)
-						.rotate(if (expanded) 90f else 0f),
-				)
+			if (canExpand) {
+				Row(
+					modifier = Modifier.clickable { expanded = !expanded },
+					verticalAlignment = Alignment.CenterVertically,
+					horizontalArrangement = Arrangement.spacedBy(6.dp),
+				) {
+					Text(
+						text = if (expanded) stringResource(R.string.collapse) else stringResource(R.string.details_show_all),
+						style = MaterialTheme.typography.labelLarge,
+						fontWeight = FontWeight.SemiBold,
+						color = actionColor,
+					)
+					Icon(
+						painter = painterResource(R.drawable.ic_chevron_right),
+						contentDescription = null,
+						tint = actionColor,
+						modifier = Modifier
+							.size(14.dp)
+							.rotate(if (expanded) 90f else 0f),
+					)
+				}
 			}
 		}
 		Spacer(Modifier.height(8.dp))
@@ -413,7 +415,7 @@ internal fun TagsSection(tags: List<ChipsView.ChipModel>, accent: Color, onTagCl
 				.animateContentSize(),
 			verticalArrangement = Arrangement.spacedBy(6.dp),
 		) {
-			if (expanded) {
+			if (canExpand && expanded) {
 				FlowRow(
 					modifier = Modifier.fillMaxWidth(),
 					horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -449,24 +451,29 @@ internal fun TagsSection(tags: List<ChipsView.ChipModel>, accent: Color, onTagCl
 						)
 					}
 				}
-				FlowRow(
-					modifier = Modifier.fillMaxWidth(),
-					horizontalArrangement = Arrangement.spacedBy(5.dp),
-					verticalArrangement = Arrangement.spacedBy(7.dp),
-				) {
-					collapsedTags.drop(4).forEach { tag ->
-						GenreTagChip(
-							tag = tag,
-							actionColor = actionColor,
-							onTagClick = onTagClick,
-						)
-					}
-					TagToggleChip(
-						text = stringResource(R.string.expand),
-						accent = accent,
-						expanded = false,
+				val remainingTags = collapsedTags.drop(4)
+				if (remainingTags.isNotEmpty()) {
+					FlowRow(
+						modifier = Modifier.fillMaxWidth(),
+						horizontalArrangement = Arrangement.spacedBy(5.dp),
+						verticalArrangement = Arrangement.spacedBy(7.dp),
 					) {
-						expanded = true
+						remainingTags.forEach { tag ->
+							GenreTagChip(
+								tag = tag,
+								actionColor = actionColor,
+								onTagClick = onTagClick,
+							)
+						}
+						if (canExpand) {
+							TagToggleChip(
+								text = stringResource(R.string.expand),
+								accent = accent,
+								expanded = false,
+							) {
+								expanded = true
+							}
+						}
 					}
 				}
 			}
