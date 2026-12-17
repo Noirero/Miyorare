@@ -30,6 +30,8 @@ import androidx.core.view.isVisible
 import androidx.core.widget.doAfterTextChanged
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.viewModels
+import androidx.lifecycle.lifecycleScope
+import androidx.preference.PreferenceManager
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import androidx.viewpager2.widget.ViewPager2
@@ -76,6 +78,8 @@ import org.koitharu.kotatsu.favourites.domain.FavouriteContentTypeStore
 import org.koitharu.kotatsu.favourites.domain.FavouriteDisplayPreferences
 import org.koitharu.kotatsu.favourites.domain.FavouriteHeaderScrollMode
 import org.koitharu.kotatsu.favourites.domain.FavouriteHeadingPreferences
+import org.koitharu.kotatsu.favourites.domain.FavouriteTitleLoop
+import org.koitharu.kotatsu.favourites.domain.FavouriteTitleMotion
 import org.koitharu.kotatsu.favourites.domain.FavouriteTitleVisit
 import org.koitharu.kotatsu.favourites.domain.DOWNLOADED_FAVOURITES_CATEGORY_ID
 import kotlinx.coroutines.flow.filterNotNull
@@ -120,6 +124,8 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 	private var lastCommittedTabs: FavouriteTabs? = null
 	private var programmaticPageChangeDepth = 0
 	private var titlePreDraw: OneShotPreDrawListener? = null
+	private var stopTitleLoop: (() -> Unit)? = null
+	private var titleTransitioning: (() -> Boolean)? = null
 	private val listWorkOwner = FavouritesListWorkOwner()
 	internal var isTabPreviewVisible = false
 		private set
@@ -433,6 +439,7 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 
 	override fun onDestroyView() {
 		stopTitleMotion()
+		titleTransitioning = null
 		isTabPreviewVisible = false
 		listWorkOwner.onDestroyView()
 		updateListWorkActivity()
@@ -483,6 +490,7 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 		if (isHidden) return
 		searchScopeActive.value = true
 		attachTabsToAppBar()
+		startTitleLoop()
 		installFavouriteSearchHandler()
 		onContentTypeChanged(contentTypeStore.selectedType.value)
 		if (searchSessionActive.value) {
@@ -507,6 +515,7 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 			restoreGlobalSearchHandler()
 		} else {
 			attachTabsToAppBar()
+			startTitleLoop()
 			installFavouriteSearchHandler()
 			onContentTypeChanged(contentTypeStore.selectedType.value)
 			if (searchSessionActive.value) {
@@ -1168,7 +1177,25 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 		return edit
 	}
 
+	private fun startTitleLoop() {
+		if (stopTitleLoop != null || !isResumed || isHidden) return
+		val binding = viewBinding ?: return
+		val prefs = PreferenceManager.getDefaultSharedPreferences(requireContext())
+		val repeat = FavouriteTitleLoop.requested(
+			enabled = prefs.getBoolean(FavouriteTitleMotion.REPEAT_KEY, false),
+			space = viewModel.favouriteSpace,
+			modern = settings.miyorareDesignStyle == MiyorareDesignStyle.MODERN,
+		)
+		if (!repeat) return
+		stopTitleLoop = binding.layoutCategoryHeader.repeatTitleWhileVisible(viewLifecycleOwner.lifecycleScope) {
+			isResumed && !isHidden && !isTabPreviewVisible && titleTransitioning?.invoke() != true &&
+				binding.root.animation?.hasEnded() != false
+		}
+	}
+
 	internal fun onTitleVisit(visit: FavouriteTitleVisit, transitioning: () -> Boolean) {
+		titleTransitioning = transitioning
+		if (stopTitleLoop != null) return
 		// The first transaction may commit before this fragment has a view. Use the host
 		// tree, which also contains the reparented AppBar and the landscape title.
 		val host = (activity as? AppBarOwner)?.appBar ?: return
@@ -1177,7 +1204,7 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 		titlePreDraw = host.doOnPreDraw {
 			titlePreDraw = null
 			val binding = viewBinding ?: return@doOnPreDraw
-			if (isHidden || isTabPreviewVisible) return@doOnPreDraw
+			if (stopTitleLoop != null || isHidden || isTabPreviewVisible) return@doOnPreDraw
 			val header = binding.layoutCategoryHeader
 			if (!isResumed || !host.hasWindowFocus()) {
 				// Focus posts the final Modern presentation on cold start. Wait for its
@@ -1193,6 +1220,8 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 	}
 
 	private fun stopTitleMotion() {
+		stopTitleLoop?.invoke()
+		stopTitleLoop = null
 		titlePreDraw?.removeListener()
 		titlePreDraw = null
 		viewBinding?.layoutCategoryHeader?.stopTitleMotion()

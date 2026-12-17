@@ -17,5 +17,6 @@
 	<string name="favourites_title_choose">Choose an animation</string>
 	<string name="favourites_title_applied">In use</string>
 	<string name="favourites_title_default">Default</string>
+	<string name="favourites_title_repeat">Repeat</string>
 	<string name="favourites_title_apply">Apply</string>
 </resources>

@@ -1,6 +1,7 @@
 package org.koitharu.kotatsu.settings.appearance
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.graphics.Typeface
 import android.view.Gravity
 import android.widget.FrameLayout
@@ -19,12 +20,14 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -73,11 +76,16 @@ internal val FavouriteTitleMotion.labelRes: Int
 
 @Composable
 internal fun FavouritesTitlePicker(
-	saved: FavouriteTitleMotion,
-	onApply: (FavouriteTitleMotion) -> Unit,
+	preferences: SharedPreferences,
 	onDismiss: () -> Unit,
 ) {
+	val saved = remember(preferences) {
+		FavouriteTitleMotion.resolve(preferences.getString(FavouriteTitleMotion.KEY, null))
+	}
 	var draft by rememberSaveable { mutableStateOf(saved) }
+	var repeatEnabled by rememberSaveable {
+		mutableStateOf(preferences.getBoolean(FavouriteTitleMotion.REPEAT_KEY, false))
+	}
 	var sample by remember { mutableStateOf<TitleSample?>(null) }
 	val context = LocalContext.current
 	var enabled by remember { mutableStateOf(context.titleMotionEnabled()) }
@@ -107,10 +115,13 @@ internal fun FavouritesTitlePicker(
 			tonalElevation = 6.dp,
 		) {
 			BoxWithConstraints {
-				val compact = maxHeight < 400.dp
+				val compact = maxHeight < 480.dp
+				val showTitle = maxHeight >= 360.dp
 				val gap = if (compact) 4.dp else 12.dp
 				Column(Modifier.padding(horizontal = 16.dp, vertical = gap), Arrangement.spacedBy(gap)) {
-					Text(stringResource(R.string.favourites_title_animation), style = styles.titleLarge)
+					if (showTitle) {
+						Text(stringResource(R.string.favourites_title_animation), style = styles.titleLarge)
+					}
 					Surface(shape = shape, color = colors.surfaceContainerHigh) {
 						Column(Modifier.padding(horizontal = 10.dp, vertical = gap)) {
 							Row(verticalAlignment = Alignment.CenterVertically) {
@@ -161,11 +172,29 @@ internal fun FavouritesTitlePicker(
 							}
 						}
 					}
+					Row(
+						Modifier.fillMaxWidth()
+							.toggleable(repeatEnabled, role = Role.Switch) { repeatEnabled = it }
+							.heightIn(min = 48.dp).padding(horizontal = 12.dp),
+						verticalAlignment = Alignment.CenterVertically,
+					) {
+						Text(stringResource(R.string.favourites_title_repeat), Modifier.weight(1f))
+						Switch(checked = repeatEnabled, onCheckedChange = null)
+					}
 					Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
 						OutlinedButton(onClick = onDismiss, modifier = Modifier.weight(1f)) {
 							Text(stringResource(android.R.string.cancel))
 						}
-						Button(onClick = { onApply(draft) }, modifier = Modifier.weight(1.5f)) {
+						Button(
+							onClick = {
+								preferences.edit()
+									.putString(FavouriteTitleMotion.KEY, draft.id)
+									.putBoolean(FavouriteTitleMotion.REPEAT_KEY, repeatEnabled)
+									.apply()
+								onDismiss()
+							},
+							modifier = Modifier.weight(1.5f),
+						) {
 							Text(stringResource(R.string.favourites_title_apply))
 						}
 					}

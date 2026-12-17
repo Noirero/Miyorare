@@ -1,5 +1,6 @@
 package org.koitharu.kotatsu.core.ui
 
+import android.animation.ValueAnimator
 import android.content.Context
 import android.content.res.ColorStateList
 import android.content.res.Configuration
@@ -13,6 +14,7 @@ import android.util.AttributeSet
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.LinearLayout
@@ -28,6 +30,7 @@ import com.google.android.material.button.MaterialButton
 import com.google.android.material.button.MaterialButtonToggleGroup
 import com.google.android.material.search.SearchBar
 import com.google.android.material.tabs.TabLayout
+import kotlinx.coroutines.CoroutineScope
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.util.ext.findActivity
 import org.koitharu.kotatsu.core.prefs.MangaDetailsVisualStyle
@@ -35,6 +38,7 @@ import org.koitharu.kotatsu.details.ui.MangaDetailsMaterial
 import org.koitharu.kotatsu.favourites.data.EXTRA_FAVOURITE_SPACE
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.favourites.domain.FavouriteHeadingPreferences
+import org.koitharu.kotatsu.favourites.domain.FavouriteTitleLoop
 import org.koitharu.kotatsu.favourites.domain.FavouriteTitleMotion
 import org.koitharu.kotatsu.favourites.domain.FavouriteTitleVisit
 import kotlin.math.roundToInt
@@ -124,18 +128,55 @@ class MiyorareFavouritesHeaderLayout @JvmOverloads constructor(
 
 	internal val awaitingPresentation: Boolean get() = modernPresentationPosted
 
-	internal fun playTitleOnEntry(visit: FavouriteTitleVisit, space: FavouriteSpace) {
-		if (parent !is AppBarLayout || isPrivateFavouritesHost()) return
+	private fun titleTarget(): Pair<FavouritesTitleView, ViewGroup>? {
+		if (parent !is AppBarLayout || isPrivateFavouritesHost()) return null
 		val landscape = usesLandscapeToolbarHeading()
 		val stage = if (landscape) rootView.findViewById<ViewGroup>(R.id.landscape_favourites_copy)
 			else this
 		val title = stage?.findViewById<FavouritesTitleView>(
 			if (landscape) R.id.text_landscape_favourites_title else R.id.text_favourites_title,
-		) ?: return
+		) ?: return null
+		return title to stage
+	}
+
+	internal fun playTitleOnEntry(visit: FavouriteTitleVisit, space: FavouriteSpace) {
+		val (title, stage) = titleTarget() ?: return
 		val modern = context.miyorareViewPaletteFromPreferences() != null
 		if (!visit.consume(space, modern, title.isShown && !FavouriteHeadingPreferences.isCollapsed(context))) return
 		playingTitle = title
 		title.play(stage)
+	}
+
+	/** Observe existing draws, including app bar scrolling, without requesting idle frames. */
+	internal fun repeatTitleWhileVisible(scope: CoroutineScope, active: () -> Boolean): (() -> Unit)? {
+		val host = parent as? AppBarLayout ?: return null
+		val (title, stage) = titleTarget() ?: return null
+		val loop = FavouriteTitleLoop(
+			scope,
+			eligible = {
+				parent === host && !awaitingPresentation && active() && host.hasWindowFocus() &&
+					title.motion.canPlay(ValueAnimator.areAnimatorsEnabled()) && title.visibleIn(stage)
+			},
+			playOnce = {
+				playingTitle = title
+				title.playCycle(stage)
+			},
+		)
+		val draw = ViewTreeObserver.OnPreDrawListener {
+			loop.sync()
+			true
+		}
+		val focus = ViewTreeObserver.OnWindowFocusChangeListener { focused ->
+			if (focused) host.invalidate() else loop.stop()
+		}
+		host.viewTreeObserver.addOnPreDrawListener(draw)
+		host.viewTreeObserver.addOnWindowFocusChangeListener(focus)
+		host.invalidate()
+		return {
+			loop.stop()
+			host.viewTreeObserver.removeOnPreDrawListener(draw)
+			host.viewTreeObserver.removeOnWindowFocusChangeListener(focus)
+		}
 	}
 
 	internal fun stopTitleMotion() {

@@ -17,5 +17,6 @@
 	<string name="favourites_title_choose">Pilih animasi</string>
 	<string name="favourites_title_applied">Dipakai</string>
 	<string name="favourites_title_default">Bawaan</string>
+	<string name="favourites_title_repeat">Putar berulang</string>
 	<string name="favourites_title_apply">Pakai</string>
 </resources>

@@ -9,11 +9,14 @@ import android.util.AttributeSet
 import android.view.View
 import android.view.ViewGroup
 import android.view.animation.LinearInterpolator
+import androidx.core.animation.doOnCancel
 import androidx.core.animation.doOnEnd
 import com.google.android.material.textview.MaterialTextView
+import kotlinx.coroutines.suspendCancellableCoroutine
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.util.ext.isAnimationsEnabled
 import org.koitharu.kotatsu.favourites.domain.FavouriteTitleMotion
+import kotlin.coroutines.resume
 import kotlin.math.roundToInt
 
 internal fun Context.titleMotionEnabled() = isAnimationsEnabled && ValueAnimator.areAnimatorsEnabled()
@@ -66,10 +69,21 @@ class FavouritesTitleView @JvmOverloads constructor(
 		return FavouritesTitleFrame(this, stage, textLayout, icon, underline)
 	}
 
-	internal fun play(stage: ViewGroup) {
+	internal suspend fun playCycle(stage: ViewGroup): Boolean {
+		val timer = play(stage) ?: return false
+		if (!timer.isStarted) return false
+		return suspendCancellableCoroutine { continuation ->
+			var completed = true
+			timer.doOnCancel { completed = false }
+			timer.doOnEnd { continuation.resume(completed) }
+			continuation.invokeOnCancellation { timer.cancel() }
+		}
+	}
+
+	internal fun play(stage: ViewGroup): ValueAnimator? {
 		stopMotion()
-		if (!motion.canPlay(context.titleMotionEnabled()) || !visibleIn(stage)) return
-		val frame = frame(stage) ?: return
+		if (!motion.canPlay(context.titleMotionEnabled()) || !visibleIn(stage)) return null
+		val frame = frame(stage) ?: return null
 		val textLayout = layout
 		val timer = ValueAnimator.ofFloat(0f, 1f).apply {
 			duration = motion.durationMs
@@ -92,6 +106,7 @@ class FavouritesTitleView @JvmOverloads constructor(
 		stage.overlay.add(frame)
 		invalidate()
 		timer.start()
+		return timer
 	}
 
 	internal fun stopMotion() {
@@ -103,7 +118,7 @@ class FavouritesTitleView @JvmOverloads constructor(
 		super.onDetachedFromWindow()
 	}
 
-	private fun visibleIn(stage: ViewGroup) =
+	internal fun visibleIn(stage: ViewGroup) =
 		isAttachedToWindow && windowVisibility == View.VISIBLE && isShown && stage.alpha > 0f &&
 			alpha > 0f && getGlobalVisibleRect(visible) && !visible.isEmpty
 
