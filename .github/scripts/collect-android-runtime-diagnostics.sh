@@ -89,6 +89,11 @@ discovery_recovery=false
 discovery_archive="$runtime_report_dir/discovery-focus"
 runtime_results=app/build/outputs/androidTest-results/connected
 runtime_html=app/build/reports/androidTests/connected
+if [[ "${DISCOVERY_FOCUS_RECOVERY:-false}" != true ]]; then
+    echo preflight > "$runtime_report_dir/phase.txt" || true
+else
+    echo main > "$runtime_report_dir/phase.txt" || true
+fi
 if [[ "${DISCOVERY_FOCUS_RECOVERY:-false}" == true && ",${RUNTIME_CLASSES:-}," == *",$discovery_class,"* ]]; then
     for arg in "$@"; do
         if [[ "$arg" == "-Pandroid.testInstrumentationRunnerArguments.class=${RUNTIME_CLASSES:-}" ]]; then
@@ -177,6 +182,9 @@ elif (( runtime_exit_status != 0 )) && is_incomplete_offline_run "$runtime_repor
     printf '%s\n' "Detected incomplete Android run caused by device offline; retrying the exact runtime command once." \
         | tee "$runtime_report_dir/retry.txt"
     if wait_for_android_device; then
+        # Keep the first JUnit evidence before Gradle replaces it during transport recovery.
+        mkdir -p "$runtime_report_dir/offline-xml" &&
+            find "$runtime_results" -name 'TEST-*.xml' -exec cp {} "$runtime_report_dir/offline-xml/" \; || true
         stop_runtime_logcat
         start_runtime_logcat "$runtime_report_dir/device-logcat-retry.txt"
         if run_runtime_command "$runtime_report_dir/runtime-command-attempt-2.txt" "$@"; then
