@@ -94,6 +94,7 @@ jobs:
         run: |
           python3 -m unittest discover -s .github/scripts -p 'test_ci_exact_head_reuse.py'
           python3 -m unittest discover -s .github/scripts -p 'test_ci_android_runtime_reuse.py'
+          python3 -m unittest discover -s .github/scripts -p 'test_android_runtime_report.py'
           python3 -m unittest discover -s .github/scripts -p 'test_prewarm_jitpack_parsers.py'
           python3 -m unittest discover -s .github/scripts -p 'test_miyori_status.py'
 
@@ -283,6 +284,7 @@ jobs:
         run: python3 .github/scripts/ci_android_runtime_reuse.py
 
       - name: Build runtime APKs before booting the emulator
+        id: runtime-build
         if: steps.android-proof.outputs.reuse != 'true'
         env:
           RUN_RUNTIME_ISOLATION: ${{ steps.runtime-plan.outputs.run_runtime_isolation }}
@@ -308,6 +310,7 @@ jobs:
           fi
 
       - name: Run selected Android 15 runtime validation
+        id: runtime-tests
         if: steps.android-proof.outputs.reuse != 'true'
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         env:
@@ -337,7 +340,8 @@ jobs:
             if (( remaining <= 0 )); then echo "Android runtime time budget exhausted; preserving evidence upload time." >&2; exit 1; fi;
             echo "Android runtime budget: ${remaining}s before evidence reserve";
             date -u +%FT%TZ > "$RUNNER_TEMP/qemu-observer/runtime-start.txt" 2>/dev/null || true;
-            exec timeout --kill-after=30s "${remaining}s" bash .github/scripts/run-selected-android-runtime.sh
+            timeout --kill-after=30s "${remaining}s" bash .github/scripts/run-selected-android-runtime.sh ||
+            { status=$?; echo "$status" > "$RUNNER_TEMP/android-runtime-exit" || true; exit "$status"; }
             '
 
       - name: Finalize passive QEMU observer
@@ -403,3 +407,18 @@ jobs:
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           retention-days: 3
+
+      # Outside the emulator deadline so a killed instrumentation run can still be reported.
+      - name: Summarize Android runtime failure
+        if: failure()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          RUNTIME_CLASSES: ${{ steps.runtime-plan.outputs.classes }}
+          BUILD_OUTCOME: ${{ steps.runtime-build.outcome }}
+          RUNTIME_OUTCOME: ${{ steps.runtime-tests.outcome }}
+        run: |
+          timeout 120s python3 .github/scripts/android_runtime_report.py ||
+            echo '## Android runtime failure — evidence unavailable (UNKNOWN)' >> "$GITHUB_STEP_SUMMARY"
