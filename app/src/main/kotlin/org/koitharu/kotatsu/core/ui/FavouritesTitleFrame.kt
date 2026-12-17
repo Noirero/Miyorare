@@ -33,7 +33,7 @@ internal class FavouritesTitleFrame(
 ) : ColorDrawable() {
 	var ms = 0f
 	private val motion = title.motion
-	private val density = title.resources.displayMetrics.density
+	private val pixelsPerDp = title.resources.displayMetrics.density
 	private val foreground = title.currentTextColor
 	private val savedPaint = TextPaint().apply { set(textLayout.paint) }
 	private val w = (title.width - title.compoundPaddingLeft - title.compoundPaddingRight).toFloat()
@@ -49,8 +49,8 @@ internal class FavouritesTitleFrame(
 	private val origin = Rect(0, 0, title.width, title.height).also { stage.offsetDescendantRectToMyCoords(title, it) }
 	private val x = (origin.left + title.compoundPaddingLeft).toFloat()
 	private val y = origin.top.toFloat()
-	private val left = minOf(0f, heartX - size / 2) - density * 4
-	private val right = maxOf(w, heartX + size / 2) + density * 4
+	private val left = minOf(0f, heartX - size / 2) - pixelsPerDp * 4
+	private val right = maxOf(w, heartX + size / 2) + pixelsPerDp * 4
 	private val lift = min(h * 0.23f, y + textLayout.getLineBaseline(0) - title.textSize * 0.74f).coerceAtLeast(0f)
 	private val pink = Color.rgb(255, 138, 189)
 	private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -68,7 +68,7 @@ internal class FavouritesTitleFrame(
 		else -> null
 	}
 	private val wave = if (motion == FavouriteTitleMotion.WAVE) titleClusters(textLayout) else emptyList()
-	private val page = if (motion == FavouriteTitleMotion.PAGE_TURN) TitlePage(left, right, h, density, heart) else null
+	private val page = if (motion == FavouriteTitleMotion.PAGE_TURN) TitlePage(left, right, h, pixelsPerDp, heart) else null
 
 	init {
 		// Allow the top padding and horizontal margins, but never draw over the subtitle or chevron.
@@ -122,11 +122,11 @@ internal class FavouritesTitleFrame(
 	private fun sweepX() = (w + 1.4f * band) * ShineHeart.sweep(ms) - 0.7f * band
 
 	/** Draw the shaped layout itself, including its native spacing, bidi runs and line breaks. */
-	private fun Canvas.letters(dx: Float = 0f, dy: Float = 0f, color: Int = foreground, shineAt: Float = Float.NaN) {
+	private fun Canvas.letters(dx: Float = 0f, dy: Float = 0f, textColor: Int = foreground, shineAt: Float = Float.NaN) {
 		textLayout.paint.apply {
 			set(savedPaint)
-			this.color = color
-			if (color != foreground) clearShadowLayer()
+			color = textColor
+			if (textColor != foreground) clearShadowLayer()
 			if (!shineAt.isNaN()) {
 				shineMatrix.setTranslate(shineAt - dx, h / 2 - textY)
 				shine.setLocalMatrix(shineMatrix)
@@ -163,8 +163,8 @@ internal class FavouritesTitleFrame(
 			for (i in 0..2) withSave {
 				clipRect(left, i * h / 3, right, (i + 1) * h / 3)
 				val dx = if (i == 1) -shift else shift
-				letters(dx * 0.5f, color = pink)
-				letters(dx * 1.35f, color = Color.rgb(166, 119, 248))
+				letters(dx * 0.5f, textColor = pink)
+				letters(dx * 1.35f, textColor = Color.rgb(166, 119, 248))
 				letters(dx, shineAt = sweepX())
 			}
 		}
@@ -207,7 +207,7 @@ internal class FavouritesTitleFrame(
 		drawPath(path, paint)
 		paint.color = pink
 		paint.alpha = (230 * opacity).roundToInt()
-		paint.strokeWidth = density
+		paint.strokeWidth = pixelsPerDp
 		drawLine(edge, 0f, edge + slant, h, paint)
 	}
 
@@ -242,7 +242,7 @@ internal class FavouritesTitleFrame(
 		paint.color = line.color
 		paint.alpha = (200 * (1f - p) * strength).roundToInt()
 		paint.style = Paint.Style.STROKE
-		paint.strokeWidth = density * 1.4f * (1f - p / 2)
+		paint.strokeWidth = pixelsPerDp * 1.4f * (1f - p / 2)
 		drawCircle(heartX, heartY, size * TitleTiming.ringRadius(p), paint)
 		paint.style = Paint.Style.FILL
 	}
@@ -253,7 +253,7 @@ internal class FavouritesTitleFrame(
 		val paper = page ?: return
 		withSave {
 			if (paper.draw(this, ms)) {
-				letters(color = Color.rgb(95, 28, 62))
+				letters(textColor = Color.rgb(95, 28, 62))
 				paper.printHeart(this, heartX, heartY, size)
 			}
 		}
@@ -273,7 +273,7 @@ internal class FavouritesTitleFrame(
 				paint.strokeWidth = h * (0.03f + 0.01f * (i % 3))
 				paint.alpha = ((115 + i * 17 % 76) * opacity).roundToInt()
 				drawLine(left, y0, tip, y0 - h * 0.14f, paint)
-				if (i % 6 == 0) drawCircle(tip + size * 0.26f, y0 - h * 0.13f, density * (1f + i % 4), paint)
+				if (i % 6 == 0) drawCircle(tip + size * 0.26f, y0 - h * 0.13f, pixelsPerDp * (1f + i % 4), paint)
 			}
 		}
 		letters()
