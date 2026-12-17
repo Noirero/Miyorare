@@ -244,6 +244,8 @@ class FavouritesTitleNavigationTest {
 						workspace.childFragmentManager.executePendingTransactions()
 						val title = activity.findViewById<TextView>(R.id.text_favourites_title)
 						assertTrue(title.isShown)
+						assertTrue("Private title must keep its original paint", title.paint.shader == null)
+						assertTrue("Private title must not acquire the Normal heart", title.compoundDrawablesRelative[2] == null)
 						assertTrue(title.performClick())
 					}
 					await("Private title should return to Normal Favourites", 4_000) {

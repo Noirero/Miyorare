@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<string name="favourites_title_animation">Animasi judul Favourites</string>
+	<string name="favourites_title_shine">01 · Kilau + Denyut Hati</string>
+	<string name="favourites_title_off">Nonaktif</string>
+	<string name="favourites_title_preview">Pratinjau</string>
+	<string name="favourites_title_replay">Putar ulang</string>
+	<string name="favourites_title_choose">Pilih animasi</string>
+	<string name="favourites_title_applied">Dipakai</string>
+	<string name="favourites_title_default">Bawaan</string>
+	<string name="favourites_title_apply">Pakai</string>
+</resources>

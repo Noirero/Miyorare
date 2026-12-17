@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<string name="favourites_title_animation">Favourites title animation</string>
+	<string name="favourites_title_shine">01 · Shine + Heartbeat</string>
+	<string name="favourites_title_off">Off</string>
+	<string name="favourites_title_preview">Preview</string>
+	<string name="favourites_title_replay">Replay</string>
+	<string name="favourites_title_choose">Choose an animation</string>
+	<string name="favourites_title_applied">In use</string>
+	<string name="favourites_title_default">Default</string>
+	<string name="favourites_title_apply">Apply</string>
+</resources>

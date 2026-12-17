@@ -21,6 +21,7 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.toArgb
 import androidx.core.graphics.ColorUtils
 import androidx.core.view.isVisible
+import androidx.preference.PreferenceManager
 import com.google.android.material.appbar.AppBarLayout
 import com.google.android.material.appbar.MaterialToolbar
 import com.google.android.material.button.MaterialButton
@@ -33,6 +34,9 @@ import org.koitharu.kotatsu.core.prefs.MangaDetailsVisualStyle
 import org.koitharu.kotatsu.details.ui.MangaDetailsMaterial
 import org.koitharu.kotatsu.favourites.data.EXTRA_FAVOURITE_SPACE
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
+import org.koitharu.kotatsu.favourites.domain.FavouriteHeadingPreferences
+import org.koitharu.kotatsu.favourites.domain.FavouriteTitleMotion
+import org.koitharu.kotatsu.favourites.domain.FavouriteTitleVisit
 import kotlin.math.roundToInt
 
 /** Locked automatic header policy for Miyorare Modern. There is deliberately no user selector. */
@@ -58,6 +62,7 @@ class MiyorareFavouritesHeaderLayout @JvmOverloads constructor(
 ) : LinearLayout(context, attrs, defStyleAttr) {
 
 	private val headingControls = FavouritesHeadingControls(this)
+	private var titlePlayer: FavouritesTitlePlayer? = null
 	private var applyingModernBackground = false
 	private var modernPresentationPosted = false
 	private var decoratedAppBar: AppBarLayout? = null
@@ -117,6 +122,28 @@ class MiyorareFavouritesHeaderLayout @JvmOverloads constructor(
 	 */
 	fun refreshModernPresentation() = scheduleModernPresentation()
 
+	internal val awaitingPresentation: Boolean get() = modernPresentationPosted
+
+	internal fun playTitleOnEntry(visit: FavouriteTitleVisit, space: FavouriteSpace) {
+		if (parent !is AppBarLayout || isPrivateFavouritesHost()) return
+		val landscape = usesLandscapeToolbarHeading()
+		val stage = if (landscape) rootView.findViewById<ViewGroup>(R.id.landscape_favourites_copy)
+			else findViewById<ViewGroup>(R.id.favourites_heading_copy)
+		val title = stage?.findViewById<android.widget.TextView>(
+			if (landscape) R.id.text_landscape_favourites_title else R.id.text_favourites_title,
+		) ?: return
+		val modern = context.miyorareViewPaletteFromPreferences() != null
+		if (!visit.consume(space, modern, title.isShown && !FavouriteHeadingPreferences.isCollapsed(context))) return
+		val prefs = PreferenceManager.getDefaultSharedPreferences(context)
+		val motion = FavouriteTitleMotion.resolve(prefs.getString(FavouriteTitleMotion.KEY, null))
+		val player = titlePlayer ?: FavouritesTitlePlayer().also { titlePlayer = it }
+		player.play(motion, title, stage)
+	}
+
+	internal fun stopTitleMotion() {
+		titlePlayer?.stop()
+	}
+
 	private fun scheduleModernPresentation() {
 		if (!isAttachedToWindow || modernPresentationPosted) return
 		modernPresentationPosted = true
@@ -150,6 +177,7 @@ class MiyorareFavouritesHeaderLayout @JvmOverloads constructor(
 	}
 
 	override fun onDetachedFromWindow() {
+		stopTitleMotion()
 		headingControls.detach()
 		restoreGlobalAppBarChrome()
 		super.onDetachedFromWindow()
@@ -193,6 +221,7 @@ class MiyorareFavouritesHeaderLayout @JvmOverloads constructor(
 	}
 
 	private fun applyModernPresentation() {
+		stopTitleMotion()
 		val privateFavourites = isPrivateFavouritesHost()
 		val sharedNormalBackdrop = usesSharedNormalFavouritesBackdrop(privateFavourites)
 		val palette = context.miyorareViewPaletteFromPreferences(privateFavourites)
@@ -260,13 +289,7 @@ class MiyorareFavouritesHeaderLayout @JvmOverloads constructor(
 				// Keep the heart attached to the title instead of placing it at the far edge of a
 				// match-parent TextView.
 				layoutParams = layoutParams.apply { width = ViewGroup.LayoutParams.WRAP_CONTENT }
-				val heart = context.getDrawable(R.drawable.ic_heart_outline)?.mutate()?.apply {
-					setTint(glass!!.selectedBorder)
-					val size = dp(MiyorareFavouritesVisualSpec.TITLE_HEART_DP)
-					setBounds(0, 0, size, size)
-				}
-				setCompoundDrawablesRelative(null, null, heart, null)
-				compoundDrawablePadding = dp(MiyorareFavouritesVisualSpec.TITLE_HEART_GAP_DP)
+				bindFavouritesHeart(glass!!.selectedBorder)
 			}
 		}
 		val inlineSubtitle = findViewById<android.widget.TextView>(R.id.text_favourites_subtitle)
