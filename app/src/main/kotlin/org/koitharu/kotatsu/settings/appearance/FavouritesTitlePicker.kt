@@ -14,10 +14,11 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -47,11 +48,9 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.graphics.ColorUtils
-import com.google.android.material.textview.MaterialTextView
 import org.koitharu.kotatsu.R
-import org.koitharu.kotatsu.core.ui.FavouritesTitlePlayer
+import org.koitharu.kotatsu.core.ui.FavouritesTitleView
 import org.koitharu.kotatsu.core.ui.MiyorareFavouritesVisualSpec
-import org.koitharu.kotatsu.core.ui.bindFavouritesHeart
 import org.koitharu.kotatsu.core.ui.miyorareViewPaletteFromPreferences
 import org.koitharu.kotatsu.core.ui.neonGlass
 import org.koitharu.kotatsu.core.ui.titleMotionEnabled
@@ -60,6 +59,15 @@ import org.koitharu.kotatsu.favourites.domain.FavouriteTitleMotion
 internal val FavouriteTitleMotion.labelRes: Int
 	get() = when (this) {
 		FavouriteTitleMotion.SHINE_HEART -> R.string.favourites_title_shine
+		FavouriteTitleMotion.SHINE_GLITCH -> R.string.favourites_title_glitch
+		FavouriteTitleMotion.HEART_TRACE -> R.string.favourites_title_trace
+		FavouriteTitleMotion.UNDERLINE -> R.string.favourites_title_underline
+		FavouriteTitleMotion.CURTAIN -> R.string.favourites_title_curtain
+		FavouriteTitleMotion.WAVE -> R.string.favourites_title_wave
+		FavouriteTitleMotion.RIPPLE -> R.string.favourites_title_ripple
+		FavouriteTitleMotion.PAGE_TURN -> R.string.favourites_title_page_turn
+		FavouriteTitleMotion.INK -> R.string.favourites_title_ink
+		FavouriteTitleMotion.RIBBON -> R.string.favourites_title_ribbon
 		FavouriteTitleMotion.OFF -> R.string.favourites_title_off
 	}
 
@@ -77,14 +85,15 @@ internal fun FavouritesTitlePicker(
 		val scale = coroutineContext[MotionDurationScale]
 		snapshotFlow { scale?.scaleFactor ?: 1f }.collect {
 			enabled = it > 0f && context.titleMotionEnabled()
-			if (!enabled) sample?.player?.stop()
+			if (!enabled) sample?.title?.stopMotion()
 		}
 	}
 
 	fun preview(option: FavouriteTitleMotion) {
 		draft = option
 		sample?.apply {
-			if (option.canPlay(enabled)) player.play(option, title, this) else player.stop()
+			title.motion = option
+			if (option.canPlay(enabled)) title.play(this) else title.stopMotion()
 		}
 	}
 
@@ -117,15 +126,17 @@ internal fun FavouritesTitlePicker(
 							val accent = colors.primary.toArgb()
 							AndroidView(
 								factory = { TitleSample(it, accent).also { view -> sample = view } },
+								update = { it.title.motion = draft },
 								modifier = Modifier.fillMaxWidth().clip(shape).heightIn(min = if (compact) 48.dp else 68.dp),
 							)
 						}
 					}
 					if (!compact) Text(stringResource(R.string.favourites_title_choose), style = styles.titleSmall)
-					Column(
-						Modifier.weight(1f, fill = false).clip(shape).verticalScroll(rememberScrollState()).selectableGroup(),
+					LazyColumn(
+						Modifier.weight(1f, fill = false).clip(shape).selectableGroup(),
+						state = rememberLazyListState(initialFirstVisibleItemIndex = saved.ordinal),
 					) {
-						for (option in FavouriteTitleMotion.entries) {
+						items(FavouriteTitleMotion.entries, key = { it.id }) { option ->
 							val selected = draft == option
 							Row(
 								Modifier.fillMaxWidth()
@@ -165,8 +176,7 @@ internal fun FavouritesTitlePicker(
 }
 
 private class TitleSample(context: Context, accent: Int) : FrameLayout(context) {
-	val player = FavouritesTitlePlayer()
-	val title = MaterialTextView(context)
+	val title = FavouritesTitleView(context)
 
 	init {
 		val glass = context.miyorareViewPaletteFromPreferences()?.neonGlass()
@@ -186,10 +196,5 @@ private class TitleSample(context: Context, accent: Int) : FrameLayout(context) 
 			bindFavouritesHeart(glass?.selectedBorder ?: android.graphics.Color.WHITE)
 		}
 		addView(title, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER_VERTICAL or Gravity.START))
-	}
-
-	override fun onDetachedFromWindow() {
-		player.stop()
-		super.onDetachedFromWindow()
 	}
 }

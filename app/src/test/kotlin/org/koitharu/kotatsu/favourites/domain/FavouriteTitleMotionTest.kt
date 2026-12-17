@@ -78,4 +78,68 @@ class FavouriteTitleMotionTest {
 		check((611..800).all { scale(it) < scale(it - 1) })
 		check(scale(800) == 1f && scale(801) == 1f)
 	}
+
+	@Test
+	fun everyChoiceHasStableStorageAndRespectsReducedMotion() {
+		val ids = listOf("01", "02", "03", "04", "05", "06", "07", "08", "09", "10", "off")
+		val times = listOf(800L, 640L, 870L, 970L, 790L, 800L, 870L, 1080L, 1100L, 850L, 0L)
+		check(FavouriteTitleMotion.entries.map { it.id } == ids)
+		for ((i, choice) in FavouriteTitleMotion.entries.withIndex()) {
+			check(FavouriteTitleMotion.resolve(ids[i]) == choice)
+			check(choice.durationMs == times[i])
+			check(!choice.canPlay(false))
+			check(choice.canPlay(true) == (i != ids.lastIndex))
+			check(choice.keepsUnderline == (choice.id == "04"))
+		}
+	}
+
+	@Test
+	fun underlineKeepsItsEndpointWhileTheHeartAndTitleReturnTogether() = with(TitleTiming) {
+		check(approach(0f) == 0f && approach(170f) == 1f)
+		check(line(170f) == 0f && line(440f) == 0.75f && line(710f) == 1f)
+		check(kotlin.math.abs(underlineScale(170f) - 0.41f) < 0.0001f)
+		check(underlineScale(170f) == underlineScale(710f))
+		check(underlineOffset(440f) == 0.03f && underlineOffset(710f) == 0.04f)
+		check(home(840f) == 0.5f && underlineOffset(840f) == 0.02f)
+		check(line(970f) == 1f && underlineOffset(970f) == 0f && underlineScale(970f) == 1f)
+	}
+
+	@Test
+	fun twoPulsesAndRingsHaveIndependentEndsAndTheRibbonRebounds() = with(TitleTiming) {
+		check(ripple(35f) == 0f && ripple(162.5f) == 1f && ripple(290f) == 0f)
+		check(ripple(340f) == 0f && ripple(467.5f) == 0.82f && ripple(595f) == 0f)
+		check(ring(35f, 35) == 0f && ring(565f, 35) == 1f)
+		check(ring(595f, 340) in 0.48f..0.49f && ring(870f, 340) == 1f)
+		check(ringRadius(0f) == 0.48f && kotlin.math.abs(ringRadius(1f) - 1.41f) < 0.0001f)
+		check(drop(25f) == 0f && drop(355f) == 1f)
+		check(tilt(205f) == 0f && tilt(370f) == 2.7f && tilt(657.5f) == -2.05f)
+		check(morph(420f) == 0f && morph(850f) == 1f && tilt(850f) == 0f)
+	}
+
+	@Test
+	fun wavePreservesVisualOrderAndFinishesForShortAndLongTitles() = with(TitleTiming) {
+		check(wave(35f, 0, 10) == 0f && wave(215f, 0, 10) == 0.23f)
+		check(wave(80f, 1, 10) == 0f && wave(260f, 1, 10) == 0.23f)
+		check(wave(440f, 9, 10) == 0f && wave(620f, 9, 10) == 0.23f)
+		for (count in listOf(1, 7, 10, 12, 20)) {
+			val starts = (0 until count).map { i ->
+				check(wave(800f, i, count) == 0f)
+				(0..800).first { wave(it.toFloat(), i, count) > 0f }
+			}
+			check(starts == starts.sorted())
+		}
+	}
+
+	@Test
+	fun glitchTraceCurtainPaperAndInkRespectPhaseLimits() = with(TitleTiming) {
+		check(glitch(470f) == 0f && glitch(555f) == 0.04f && glitch(640f) == 0f)
+		check(trace(30f) == 0f && trace(680f) == 1f && traceGlow(870f) == 0f)
+		check(traceLift(380f) == 0.22f && traceLift(730f) == 0f)
+		check(curtainOpacity(0f) == 0f && curtainOpacity(65f) == 1f && curtainOpacity(790f) == 0f)
+		check(curtain(65f) == 0f && curtain(765f) == 1f)
+		check(paperIn(10f) == 0f && paperIn(240f) == 1f)
+		check(turn(290f) == 0f && turn(685f) == 0.5f && turn(1080f) == 1f)
+		check(ink(20f) == 0f && ink(580f) == 1f)
+		check(inkOpacity(630f) == 1f && inkOpacity(1100f) == 0f)
+	}
 }

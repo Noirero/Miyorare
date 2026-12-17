@@ -62,7 +62,7 @@ class MiyorareFavouritesHeaderLayout @JvmOverloads constructor(
 ) : LinearLayout(context, attrs, defStyleAttr) {
 
 	private val headingControls = FavouritesHeadingControls(this)
-	private var titlePlayer: FavouritesTitlePlayer? = null
+	private var playingTitle: FavouritesTitleView? = null
 	private var applyingModernBackground = false
 	private var modernPresentationPosted = false
 	private var decoratedAppBar: AppBarLayout? = null
@@ -128,20 +128,24 @@ class MiyorareFavouritesHeaderLayout @JvmOverloads constructor(
 		if (parent !is AppBarLayout || isPrivateFavouritesHost()) return
 		val landscape = usesLandscapeToolbarHeading()
 		val stage = if (landscape) rootView.findViewById<ViewGroup>(R.id.landscape_favourites_copy)
-			else findViewById<ViewGroup>(R.id.favourites_heading_copy)
-		val title = stage?.findViewById<android.widget.TextView>(
+			else this
+		val title = stage?.findViewById<FavouritesTitleView>(
 			if (landscape) R.id.text_landscape_favourites_title else R.id.text_favourites_title,
 		) ?: return
 		val modern = context.miyorareViewPaletteFromPreferences() != null
 		if (!visit.consume(space, modern, title.isShown && !FavouriteHeadingPreferences.isCollapsed(context))) return
-		val prefs = PreferenceManager.getDefaultSharedPreferences(context)
-		val motion = FavouriteTitleMotion.resolve(prefs.getString(FavouriteTitleMotion.KEY, null))
-		val player = titlePlayer ?: FavouritesTitlePlayer().also { titlePlayer = it }
-		player.play(motion, title, stage)
+		playingTitle = title
+		title.play(stage)
 	}
 
 	internal fun stopTitleMotion() {
-		titlePlayer?.stop()
+		playingTitle?.stopMotion()
+		playingTitle = null
+	}
+
+	private fun selectedTitleMotion(): FavouriteTitleMotion {
+		val prefs = PreferenceManager.getDefaultSharedPreferences(context)
+		return FavouriteTitleMotion.resolve(prefs.getString(FavouriteTitleMotion.KEY, null))
 	}
 
 	private fun scheduleModernPresentation() {
@@ -265,8 +269,8 @@ class MiyorareFavouritesHeaderLayout @JvmOverloads constructor(
 		}
 
 		val showToolbarHeading = usesLandscapeToolbarHeading()
-		val inlineTitle = findViewById<android.widget.TextView>(R.id.text_favourites_title)
-		val toolbarTitle = rootView.findViewById<android.widget.TextView>(R.id.text_landscape_favourites_title)
+		val inlineTitle = findViewById<FavouritesTitleView>(R.id.text_favourites_title)
+		val toolbarTitle = rootView.findViewById<FavouritesTitleView>(R.id.text_landscape_favourites_title)
 		for (titleView in listOfNotNull(inlineTitle, toolbarTitle)) titleView.apply {
 			isVisible = titleView !== inlineTitle || !showToolbarHeading
 			if (privateFavourites) setText(R.string.private_favourites)
@@ -290,6 +294,7 @@ class MiyorareFavouritesHeaderLayout @JvmOverloads constructor(
 				// match-parent TextView.
 				layoutParams = layoutParams.apply { width = ViewGroup.LayoutParams.WRAP_CONTENT }
 				bindFavouritesHeart(glass!!.selectedBorder)
+				motion = selectedTitleMotion()
 			}
 		}
 		val inlineSubtitle = findViewById<android.widget.TextView>(R.id.text_favourites_subtitle)

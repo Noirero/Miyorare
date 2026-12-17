@@ -75,6 +75,7 @@ import org.koitharu.kotatsu.favourites.domain.FavouriteContentType
 import org.koitharu.kotatsu.favourites.domain.FavouriteContentTypeStore
 import org.koitharu.kotatsu.favourites.domain.FavouriteDisplayPreferences
 import org.koitharu.kotatsu.favourites.domain.FavouriteHeaderScrollMode
+import org.koitharu.kotatsu.favourites.domain.FavouriteHeadingPreferences
 import org.koitharu.kotatsu.favourites.domain.FavouriteTitleVisit
 import org.koitharu.kotatsu.favourites.domain.DOWNLOADED_FAVOURITES_CATEGORY_ID
 import kotlinx.coroutines.flow.filterNotNull
@@ -1172,6 +1173,7 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 		// tree, which also contains the reparented AppBar and the landscape title.
 		val host = (activity as? AppBarOwner)?.appBar ?: return
 		titlePreDraw?.removeListener()
+		if (FavouriteHeadingPreferences.isCollapsed(host.context)) return
 		titlePreDraw = host.doOnPreDraw {
 			titlePreDraw = null
 			val binding = viewBinding ?: return@doOnPreDraw
