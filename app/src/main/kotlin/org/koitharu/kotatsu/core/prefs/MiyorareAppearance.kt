@@ -14,6 +14,29 @@ enum class MiyorareFavouritesCardBorderStyle(
 	DEFAULT(R.string.miyorare_favourites_border_default, hasStroke = true, hasGlow = true),
 	THIN(R.string.miyorare_favourites_border_thin, hasStroke = true, hasGlow = false),
 	NONE(R.string.miyorare_favourites_border_none, hasStroke = false, hasGlow = false),
+	BOLD(R.string.miyorare_favourites_border_bold, hasStroke = true, hasGlow = false),
+	GRADIENT(R.string.miyorare_favourites_border_gradient, hasStroke = true, hasGlow = false),
+	CORNER(R.string.miyorare_favourites_border_corner, hasStroke = true, hasGlow = false),
+	BEVEL(R.string.miyorare_favourites_border_bevel, hasStroke = true, hasGlow = false),
+	FILIGREE(R.string.miyorare_favourites_border_filigree, hasStroke = true, hasGlow = false),
+	SHADOWBOX(R.string.miyorare_favourites_border_shadowbox, hasStroke = true, hasGlow = false),
+	KINTSUGI(R.string.miyorare_favourites_border_kintsugi, hasStroke = true, hasGlow = false),
+	KINTSUGI_ATELIER(R.string.miyorare_favourites_border_kintsugi_atelier, hasStroke = true, hasGlow = false),
+	LACQUER_TRACE(R.string.miyorare_favourites_border_lacquer_trace, hasStroke = true, hasGlow = false);
+
+	val customRim: Boolean
+		get() = when (this) {
+			DEFAULT, THIN, NONE, BOLD -> false
+			else -> true
+		}
+
+	// Before these choices existed, unrecognised IDs resolved to Default on non-grid rows.
+	val outsideBookGrid: MiyorareFavouritesCardBorderStyle
+		get() = if (this == THIN || this == NONE) this else DEFAULT
+
+	companion object {
+		fun resolve(name: String?) = entries.firstOrNull { it.name == name } ?: DEFAULT
+	}
 }
 
 /** Icon chrome for Settings; custom action is deliberately not a persisted mode. */

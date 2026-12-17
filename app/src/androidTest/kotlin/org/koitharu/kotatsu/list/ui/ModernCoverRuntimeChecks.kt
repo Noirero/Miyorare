@@ -4,22 +4,30 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Rect
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.view.ContextThemeWrapper
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.TextView
+import androidx.core.graphics.ColorUtils
 import androidx.core.view.children
 import androidx.core.view.isVisible
 import androidx.preference.PreferenceManager
+import coil3.request.ErrorResult
+import coil3.request.ImageRequest
 import com.hannesdorfmann.adapterdelegates4.ListDelegationAdapter
 import org.junit.Assert.*
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.SampleData
 import org.koitharu.kotatsu.core.model.LocalMangaSource
 import org.koitharu.kotatsu.core.model.UnknownMangaSource
+import org.koitharu.kotatsu.core.model.isNovelContent
 import org.koitharu.kotatsu.core.prefs.MiyorareAppearance
 import org.koitharu.kotatsu.core.prefs.MiyorareDesignStyle
 import org.koitharu.kotatsu.core.prefs.ProgressIndicatorMode
@@ -28,7 +36,12 @@ import org.koitharu.kotatsu.history.ui.util.ReadingProgressView
 import org.koitharu.kotatsu.favourites.data.EXTRA_FAVOURITE_SPACE
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.favourites.groups.ui.checkGroupCoverAdapters
+import org.koitharu.kotatsu.image.ui.CoverBorderRequestToken
+import org.koitharu.kotatsu.image.ui.CoverImageView
+import org.koitharu.kotatsu.image.ui.coverBorderRequestTokenKey
 import org.koitharu.kotatsu.list.domain.ReadingProgress
+import org.koitharu.kotatsu.list.ui.adapter.BorderColors
+import org.koitharu.kotatsu.list.ui.adapter.CoverRimDrawable
 import org.koitharu.kotatsu.list.ui.adapter.MangaDetailsClickListener
 import org.koitharu.kotatsu.list.ui.adapter.mangaGridItemAD
 import org.koitharu.kotatsu.list.ui.model.MangaGridModel
@@ -39,6 +52,7 @@ import org.koitharu.kotatsu.list.ui.size.ItemSizeResolver
 import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.parsers.model.MangaTag
 import kotlin.math.roundToInt
+import org.koitharu.kotatsu.core.prefs.MiyorareFavouritesCardBorderStyle as Border
 
 internal object ModernCoverRuntimeChecks {
 	fun projectionAndRecycling(context: Context) {
@@ -141,7 +155,11 @@ internal object ModernCoverRuntimeChecks {
 		val preferences = PreferenceManager.getDefaultSharedPreferences(themed)
 		val oldStyle = preferences.getString(MiyorareAppearance.KEY_DESIGN_STYLE, null)
 		val oldIntent = Intent(activity.intent)
+		val key = MiyorareAppearance.KEY_FAVOURITES_CARD_BORDER_STYLE
+		val oldBorder = preferences.getString(key, null)
 		try {
+			preferences.edit().putString(key, Border.KINTSUGI_ATELIER.name).apply()
+			checkGroupCoverAdapters(themed)
 			for (style in MiyorareDesignStyle.entries) {
 				preferences.edit().putString(MiyorareAppearance.KEY_DESIGN_STYLE, style.name).commit()
 				for (space in FavouriteSpace.entries) for (overCover in listOf(false, true)) {
@@ -177,6 +195,18 @@ internal object ModernCoverRuntimeChecks {
 						}
 					}
 					val collection = boundCard(themed, ModernCoverContext.COLLECTION, value.copy(unreadCount = 115))
+					if (!modern || space == FavouriteSpace.PRIVATE) {
+						val excluded = gridAdapter(themed, ModernCoverContext.COLLECTION, normal = true)
+						excluded.items = listOf(value)
+						val holder = excluded.createViewHolder(FrameLayout(themed), excluded.getItemViewType(0))
+						excluded.bindViewHolder(holder, 0)
+						layout(holder.itemView)
+						val actual = holder.itemView.findViewById<CoverImageView>(R.id.imageView_cover)
+						val baseline = collection.findViewById<CoverImageView>(R.id.imageView_cover)
+						assertEquals(baseline.strokeWidth, actual.strokeWidth, 0f)
+						assertEquals(baseline.strokeColor?.defaultColor, actual.strokeColor?.defaultColor)
+						assertNull(holder.itemView.getTag(R.id.tag_favourites_cover_pending))
+					}
 					assertEquals(modern, collection.findViewById<View>(R.id.favourite_cover_overlays).isVisible)
 					if (modern) {
 						assertTrue(collection.findViewById<com.google.android.material.imageview.ShapeableImageView>(R.id.imageView_cover).strokeWidth > newCover.strokeWidth)
@@ -196,12 +226,141 @@ internal object ModernCoverRuntimeChecks {
 					}
 				}
 			}
+			activity.intent.putExtra(EXTRA_FAVOURITE_SPACE, FavouriteSpace.NORMAL.dbValue)
+			preferences.edit().putString(MiyorareAppearance.KEY_DESIGN_STYLE, MiyorareDesignStyle.MODERN.name).apply()
+			checkBookGridBorders(themed)
+			checkRimPixels()
 		} finally {
 			activity.intent = oldIntent
 			preferences.edit().apply {
+				putString(key, oldBorder)
 				if (oldStyle == null) remove(MiyorareAppearance.KEY_DESIGN_STYLE) else putString(MiyorareAppearance.KEY_DESIGN_STYLE, oldStyle)
 			}.commit()
 		}
+	}
+
+	// Reuse one real holder across both content types, changes of style and late Coil callbacks.
+	private fun checkBookGridBorders(context: Context) {
+		val preferences = PreferenceManager.getDefaultSharedPreferences(context)
+		val key = MiyorareAppearance.KEY_FAVOURITES_CARD_BORDER_STYLE
+		val density = context.resources.displayMetrics.density
+		val adapter = gridAdapter(context, ModernCoverContext.COLLECTION, normal = true)
+		val base = model().manga.copy(source = LocalMangaSource)
+		val manga = model().copy(manga = base.copy(url = "file:///sample.cbz"))
+		val novel = model().copy(manga = base.copy(url = "file:///sample.epub"))
+		assertFalse(manga.manga.isNovelContent)
+		assertTrue(novel.manga.isNovelContent)
+		adapter.items = listOf(manga)
+		val holder = adapter.createViewHolder(FrameLayout(context), adapter.getItemViewType(0))
+		val image = holder.itemView.findViewById<CoverImageView>(R.id.imageView_cover)
+		fun bind(style: Border, value: MangaGridModel) {
+			preferences.edit().putString(key, style.name).apply()
+			adapter.items = listOf(value)
+			adapter.bindViewHolder(holder, 0)
+			layout(holder.itemView, 112, 200)
+		}
+		bind(Border.NONE, manga)
+		val bitmap = Bitmap.createBitmap(image.width, image.height, Bitmap.Config.ARGB_8888)
+		val canvas = Canvas(bitmap)
+		val pixels = IntArray(image.width * image.height)
+		fun fingerprint(): Int {
+			assertEquals(bitmap.width, image.width)
+			assertEquals(bitmap.height, image.height)
+			// Hold the artwork constant so the pixels include exactly the view's border and overlay.
+			image.setImageDrawable(ColorDrawable(Color.DKGRAY))
+			bitmap.eraseColor(Color.TRANSPARENT)
+			image.draw(canvas)
+			bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+			return pixels.contentHashCode()
+		}
+		val bare = fingerprint()
+		val samples = mutableMapOf<Border, Int>()
+		for (style in Border.entries) {
+			val expectedWidth = when (style) {
+				Border.DEFAULT, Border.THIN -> density
+				Border.BOLD -> density * 2f
+				else -> 0f
+			}
+			for (book in listOf(manga, novel)) {
+				bind(style, book)
+				assertEquals(style.name, expectedWidth, image.strokeWidth, 0f)
+				val sample = fingerprint()
+				assertEquals(style.name, style == Border.NONE, sample == bare)
+				if (book === manga) samples[style] = sample else assertEquals(style.name, samples[style], sample)
+				adapter.onViewRecycled(holder)
+				assertEquals("No recycled rim: $style", bare, fingerprint())
+			}
+		}
+		// Default and Thin share the crisp 1dp edge. Only the outer decoration adds a halo.
+		assertEquals(samples[Border.DEFAULT], samples[Border.THIN])
+		assertEquals(11, samples.values.distinct().size)
+
+		fun start(style: Border, url: String): ImageRequest {
+			bind(style, manga.copy(manga = manga.manga.copy(coverUrl = url)))
+			val token = CoverBorderRequestToken(checkNotNull(image.coverBorderBindingIdentity))
+			val request = ImageRequest.Builder(context).data(url).apply {
+				extras[coverBorderRequestTokenKey] = token
+			}.build()
+			image.onStart(request)
+			assertEquals(true, holder.itemView.getTag(R.id.tag_favourites_cover_pending))
+			assertEquals(bare, fingerprint())
+			return request
+		}
+		fun fail(request: ImageRequest) {
+			image.onError(request, ErrorResult(null, request, IllegalStateException("test decode failure")))
+		}
+		val first = start(Border.FILIGREE, "file:///a.jpg")
+		adapter.onViewRecycled(holder)
+		val second = start(Border.BOLD, "file:///b.jpg")
+		val current = start(Border.LACQUER_TRACE, "file:///a.jpg")
+		fail(first)
+		image.onCancel(second)
+		assertEquals(true, holder.itemView.getTag(R.id.tag_favourites_cover_pending))
+		assertEquals(bare, fingerprint())
+		fail(current)
+		assertEquals(false, holder.itemView.getTag(R.id.tag_favourites_cover_pending))
+		assertEquals(samples[Border.LACQUER_TRACE], fingerprint())
+		val retry = start(Border.GRADIENT, "file:///a.jpg")
+		image.onCancel(retry)
+		assertEquals(samples[Border.GRADIENT], fingerprint())
+		val pending = start(Border.KINTSUGI, "file:///b.jpg")
+		adapter.onViewRecycled(holder)
+		fail(pending)
+		assertEquals(bare, fingerprint())
+		bind(Border.NONE, novel)
+		assertEquals(bare, fingerprint())
+		bitmap.recycle()
+	}
+
+	private fun checkRimPixels() {
+		val bitmap = Bitmap.createBitmap(288, 344, Bitmap.Config.ARGB_8888)
+		val canvas = Canvas(bitmap)
+		val pixels = IntArray(bitmap.width * bitmap.height)
+		for (background in listOf(Color.WHITE, Color.DKGRAY, Color.BLACK)) {
+			val neutral = BorderColors(background, background, background)
+			assertEquals(background, neutral.originalStroke.defaultColor)
+			assertTrue(ColorUtils.calculateContrast(neutral.edge, background) >= 3.0)
+			val colors = BorderColors(Color.CYAN, Color.MAGENTA, background)
+			val signatures = mutableSetOf<Int>()
+			for (style in Border.entries.filter { it.customRim }) {
+				val rim = CoverRimDrawable(style, colors, 2f)
+				for (width in listOf(100, 288)) {
+					val height = width * 344 / 288
+					rim.setBounds(0, 0, width, height)
+					bitmap.eraseColor(Color.TRANSPARENT)
+					rim.draw(canvas)
+					assertEquals(Color.TRANSPARENT, bitmap.getPixel(width / 2, height / 2))
+					assertEquals(style.name, style == Border.CORNER, bitmap.getPixel(width / 2, 0) == Color.TRANSPARENT)
+					bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+					assertTrue("Empty $style", pixels.any { it != Color.TRANSPARENT })
+					assertTrue("Indistinct $style", signatures.add(pixels.contentHashCode()))
+					if (style == Border.KINTSUGI || style == Border.KINTSUGI_ATELIER || style == Border.LACQUER_TRACE) {
+						assertTrue("Missing metal in $style", pixels.any { Color.red(it) > 175 && Color.red(it) > Color.blue(it) + 28 })
+					}
+				}
+			}
+		}
+		bitmap.recycle()
 	}
 
 	private fun assertModernProgress(card: ViewGroup, progress: ReadingProgressView) {
@@ -222,17 +381,24 @@ internal object ModernCoverRuntimeChecks {
 		}
 	}
 
+	private fun gridAdapter(context: Context, host: ModernCoverContext, normal: Boolean = false) =
+		ListDelegationAdapter(mangaGridItemAD(
+			resolver(context), listener, coverContext = host, normalFavouritesCardBorder = normal,
+		))
+
+	private fun resolver(context: Context) = object : ItemSizeResolver {
+		override val cellWidth = (194 * context.resources.displayMetrics.density).roundToInt()
+		override fun attachToView(view: View, textView: TextView?, progressView: ReadingProgressView?) = Unit
+	}
+
+	private val listener = object : MangaDetailsClickListener {
+		override fun onReadClick(manga: Manga, view: View) = Unit
+		override fun onTagClick(manga: Manga, tag: MangaTag, view: View) = Unit
+		override fun onItemClick(item: MangaListModel, view: View) = Unit
+	}
+
 	private fun boundCard(context: Context, host: ModernCoverContext, value: MangaGridModel): ViewGroup {
-		val resolver = object : ItemSizeResolver {
-			override val cellWidth = (194 * context.resources.displayMetrics.density).roundToInt()
-			override fun attachToView(view: View, textView: TextView?, progressView: ReadingProgressView?) = Unit
-		}
-		val listener = object : MangaDetailsClickListener {
-			override fun onReadClick(manga: Manga, view: View) = Unit
-			override fun onTagClick(manga: Manga, tag: MangaTag, view: View) = Unit
-			override fun onItemClick(item: MangaListModel, view: View) = Unit
-		}
-		val adapter = ListDelegationAdapter(mangaGridItemAD(resolver, listener, coverContext = host))
+		val adapter = gridAdapter(context, host)
 		adapter.items = listOf(value)
 		val holder = adapter.createViewHolder(FrameLayout(context), adapter.getItemViewType(0))
 		adapter.bindViewHolder(holder, 0)

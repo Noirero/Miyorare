@@ -518,6 +518,11 @@ class ChapterPersistenceRegressionTest {
 	}
 
 	@Test
+	fun favouritesBorderPickerPersistsOnlyAppliedStyles() {
+		org.koitharu.kotatsu.settings.appearance.checkFavouritesBorderPicker(context)
+	}
+
+	@Test
 	fun modernCoverAdapterSeparatesBorderAndUsesModernProgress() {
 		// HiltTestApplication omits BaseApp's background warm-up; use the existing fixture pattern.
 		imageLoaderProvider.get()

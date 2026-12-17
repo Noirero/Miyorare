@@ -9,7 +9,22 @@ import org.koitharu.kotatsu.list.ui.model.ModernCoverContext
 
 class ModernCoverBoundaryRegressionTest {
 	@Test fun favouritesBorderStyleHasStableDefaultAndNoGlowAlternatives() {
-		assertEquals(listOf("DEFAULT", "THIN", "NONE"), MiyorareFavouritesCardBorderStyle.entries.map { it.name })
+		val styles = MiyorareFavouritesCardBorderStyle.entries
+		assertEquals(
+			listOf("DEFAULT", "THIN", "NONE", "BOLD", "GRADIENT", "CORNER", "BEVEL", "FILIGREE",
+				"SHADOWBOX", "KINTSUGI", "KINTSUGI_ATELIER", "LACQUER_TRACE"),
+			styles.map { it.name },
+		)
+		assertEquals(12, styles.map { it.titleResId }.distinct().size)
+		assertSame(styles.first(), MiyorareFavouritesCardBorderStyle.resolve(null))
+		assertSame(styles.first(), MiyorareFavouritesCardBorderStyle.resolve("unknown"))
+		for (style in styles) {
+			assertSame(style, MiyorareFavouritesCardBorderStyle.resolve(style.name))
+			assertEquals(style == MiyorareFavouritesCardBorderStyle.DEFAULT, style.hasGlow)
+			assertEquals(style != MiyorareFavouritesCardBorderStyle.NONE, style.hasStroke)
+			assertEquals(style.ordinal >= 4, style.customRim)
+			assertSame(if (style.ordinal < 3) style else styles.first(), style.outsideBookGrid)
+		}
 		assertTrue(MiyorareFavouritesCardBorderStyle.DEFAULT.hasStroke)
 		assertTrue(MiyorareFavouritesCardBorderStyle.DEFAULT.hasGlow)
 		assertTrue(MiyorareFavouritesCardBorderStyle.THIN.hasStroke)
@@ -18,11 +33,24 @@ class ModernCoverBoundaryRegressionTest {
 		assertFalse(MiyorareFavouritesCardBorderStyle.NONE.hasGlow)
 		val grid = source("list/ui/adapter/MangaGridItemAD.kt")
 		val favourites = source("favourites/ui/list/FavouritesListFragment.kt")
-		assertTrue(grid.contains("isNormalModernFavourites && normalFavouritesCardBorder && !normalBorderStyle.hasStroke -> 0f"))
+		val renderer = source("list/ui/adapter/FavouritesCoverBorder.kt")
+		assertTrue(grid.contains("val isNormalModernFavourites = hasCollectionBorder && !isPrivateFavouritesHost"))
+		assertTrue(grid.contains("val coverBorderState = if (isNormalModernFavourites && normalFavouritesCardBorder)"))
+		assertTrue(grid.contains("coverBorder?.show(normalBorderStyle, ready = !hidden)"))
+		assertTrue(renderer.contains("!ready || !style.hasStroke || style.customRim -> 0f"))
+		assertTrue(renderer.contains("if (ready && style.customRim && rim == null)"))
+		for (path in listOf("list/ui/adapter/MangaListItemAD.kt", "list/ui/adapter/MangaListDetailedItemAD.kt",
+			"favourites/groups/ui/LibraryGroupAD.kt", "favourites/groups/ui/LibraryGroupGridAD.kt")) {
+			val delegate = source(path)
+			assertFalse(path, delegate.contains("FavouritesCoverBorder"))
+			assertFalse(path, delegate.contains("KEY_FAVOURITES_CARD_BORDER_STYLE"))
+		}
 		assertTrue(source("list/ui/adapter/MangaListAdapter.kt").contains("normalFavouritesCardBorder: Boolean = false"))
 		assertTrue(favourites.contains("normalFavouritesCardBorder = viewModel.favouriteSpace == FavouriteSpace.NORMAL"))
 		assertFalse(source("favourites/ui/list/LocalFavouritesListFragment.kt").contains("normalFavouritesCardBorder ="))
 		assertTrue(favourites.contains("shouldDrawGlow = borderStyle.hasGlow"))
+		assertTrue(favourites.contains("otherRowsGlow = borderStyle.outsideBookGrid.hasGlow"))
+		assertTrue(favourites.contains("ListItemType.MANGA_GRID.ordinal"))
 	}
 
 	@Test fun overlayAndBorderHaveIndependentHostPolicies() {

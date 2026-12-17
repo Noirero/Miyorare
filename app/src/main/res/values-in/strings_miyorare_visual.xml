@@ -8,6 +8,15 @@
 	<string name="miyorare_favourites_border_default">Default (glow)</string>
 	<string name="miyorare_favourites_border_thin">Tipis</string>
 	<string name="miyorare_favourites_border_none">Tanpa border</string>
+	<string name="miyorare_favourites_border_bold">Tebal</string>
+	<string name="miyorare_favourites_border_gradient">Gradasi</string>
+	<string name="miyorare_favourites_border_corner">Sudut</string>
+	<string name="miyorare_favourites_border_bevel">Bevel</string>
+	<string name="miyorare_favourites_border_filigree">Filigree</string>
+	<string name="miyorare_favourites_border_shadowbox">Shadowbox</string>
+	<string name="miyorare_favourites_border_kintsugi">Kintsugi</string>
+	<string name="miyorare_favourites_border_kintsugi_atelier">Kintsugi Atelier</string>
+	<string name="miyorare_favourites_border_lacquer_trace">Lacquer Trace</string>
 	<string name="miyorare_appearance_group">Tema tampilan</string>
 	<string name="miyorare_design_style">Gaya desain</string>
 	<string name="miyorare_settings_icon_style">Gaya ikon Pengaturan</string>
