@@ -1,12 +1,16 @@
 package org.koitharu.kotatsu.discovery
 
+import android.view.inputmethod.InputMethodManager
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.ui.focus.FocusManager
-import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.platform.ViewRootForTest
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.test.platform.app.InstrumentationRegistry
 import coil3.ImageLoader
 import eu.kanade.tachiyomi.source.CatalogueSource
@@ -153,9 +157,7 @@ class DiscoveryCatalogUiTest {
 		val resolution = mutableStateOf(CatalogResolutionState(visible = true))
 		var selected: CatalogSearchScope? = null
 		var opened = false
-		lateinit var focusManager: FocusManager
 		compose.setContent {
-			focusManager = LocalFocusManager.current
 			MaterialTheme {
 				CatalogReadingSourceSheet(
 					resolution = resolution.value,
@@ -175,11 +177,25 @@ class DiscoveryCatalogUiTest {
 				)
 			}
 		}
-		compose.onNodeWithTag("catalog_scope_source_query").performScrollTo().performTextInput("no-such-source")
-		compose.onNodeWithTag("catalog_scope_source_query").performTextClearance()
-		// End text editing before checking rows: clearing text does not clear focus,
-		// and the keyboard can otherwise reduce the modal sheet's visible viewport.
-		compose.runOnIdle { focusManager.clearFocus() }
+		val query = compose.onNodeWithTag("catalog_scope_source_query")
+		query.performScrollTo().performTextInput("no-such-source")
+		query.performTextClearance()
+		// The editor lives in the sheet's dialog, which has its own focus owner and IME insets.
+		val sheet = query.fetchSemanticsNode().root as ViewRootForTest
+		compose.runOnIdle {
+			val view = sheet.view
+			view.clearFocus()
+			view.context.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(view.windowToken, 0)
+		}
+		fun sheetReady() = sheet.view.hasWindowFocus() && !sheet.hasPendingMeasureOrLayout &&
+			ViewCompat.getRootWindowInsets(sheet.view)?.isVisible(WindowInsetsCompat.Type.ime()) == false
+		compose.waitUntil(5_000) { compose.runOnUiThread { sheetReady() } }
+		// A scroll inside the LazyColumn cannot expose the portion below a half-expanded sheet.
+		val expand = SemanticsMatcher.keyIsDefined(SemanticsActions.Expand) and
+			hasAnyAncestor(hasTestTag("catalog_source_sheet"))
+		if (compose.onAllNodes(expand, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()) {
+			compose.onNode(expand, useUnmergedTree = true).performSemanticsAction(SemanticsActions.Expand)
+		}
 		val list = compose.onNodeWithTag("catalog_scope_picker")
 		list.performScrollToKey(pinned.name)
 		compose.onNodeWithText(context.getString(R.string.hub_scope_pinned_section, 1)).assertExists()
@@ -197,15 +213,32 @@ class DiscoveryCatalogUiTest {
 			hasText(context.getString(R.string.explore_source_origin_gekkoushi)) and hasAnyAncestor(selectedRow),
 			useUnmergedTree = true,
 		).assertExists()
-		compose.onNode(selectedRow).performScrollTo().performClick()
-		compose.onNode(
+		compose.onNode(selectedRow).performScrollTo()
+		// Re-resolve the keyed row across frames. Lazy layout can dispose a node after scrolling.
+		val clickableRow = selectedRow and isEnabled() and hasClickAction()
+		var previous: Pair<Int, Rect>? = null
+		compose.waitUntil(5_000) {
+			val row = compose.onAllNodes(clickableRow).fetchSemanticsNodes().singleOrNull()
+			val current = compose.runOnUiThread {
+				if (row != null && row.root === sheet && sheetReady() && !row.boundsInWindow.isEmpty) {
+					row.id to row.boundsInWindow
+				} else null
+			}
+			val stable = current != null && current == previous
+			previous = current
+			stable && compose.onNode(clickableRow).isDisplayed()
+		}
+		compose.onNode(clickableRow).performClick()
+		val scopeLabel = compose.onNode(
 			hasText(context.getString(
 				R.string.hub_scope_source_with_origin,
 				descriptor.title,
 				context.getString(R.string.explore_source_origin_gekkoushi),
 			)) and hasAnyAncestor(hasTestTag("catalog_source_scope")),
 			useUnmergedTree = true,
-		).assertIsDisplayed()
+		)
+		compose.waitUntil(5_000) { scopeLabel.isDisplayed() }
+		scopeLabel.assertIsDisplayed()
 		compose.runOnIdle {
 			assertEquals(CatalogSearchScope.Single(source.name), selected)
 			assertFalse(opened)
