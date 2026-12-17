@@ -14,10 +14,11 @@ import org.koitharu.kotatsu.image.ui.CoverImageView
 import org.koitharu.kotatsu.list.ui.model.ListModel
 import org.koitharu.kotatsu.list.ui.size.ItemSizeResolver
 
-fun libraryGroupGridAD(
+internal fun libraryGroupGridAD(
 	sizeResolver: ItemSizeResolver,
 	onManage: (LibraryGroup, View) -> Unit,
 	onLongClick: (LibraryGroup, View) -> Boolean,
+	covers: LibraryGroupCoverActions,
 ) = adapterDelegateViewBinding<LibraryGroupGridModel, ListModel, ItemLibraryGroupGridBinding>(
 	{ inflater, parent -> ItemLibraryGroupGridBinding.inflate(inflater, parent, false) },
 ) {
@@ -39,6 +40,8 @@ fun libraryGroupGridAD(
 		binding.imageViewCover4,
 	)
 
+	val preview = LibraryGroupCoverBinding(itemView, binding.imageViewCustom, covers)
+	onViewRecycled { preview.clear() }
 	bind {
 		binding.textViewTitle.text = item.title
 		binding.textViewSubtitle.text = context.resources.getQuantityString(
@@ -48,9 +51,12 @@ fun libraryGroupGridAD(
 		)
 		binding.imageViewPin.isVisible = item.isPinned
 
+		val paging = preview.bind(item.group)
 		val customCover = item.group.coverUrl
+		if (customCover == null && binding.imageViewCustom.isVisible) binding.imageViewCustom.disposeImage()
 		binding.imageViewCustom.isVisible = customCover != null
-		binding.layoutCollage.isVisible = customCover == null
+		binding.layoutCollage.isVisible = !paging && customCover == null
+		if (paging) return@bind
 		if (customCover != null) {
 			binding.imageViewCustom.setImageAsync(customCover, manga = null)
 		} else {
