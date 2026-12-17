@@ -27,6 +27,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -72,6 +73,9 @@ import org.koitharu.kotatsu.core.util.ext.toList
 import org.koitharu.kotatsu.core.util.ext.tryLaunch
 import org.koitharu.kotatsu.favourites.domain.FavouriteHeaderScrollMode
 import org.koitharu.kotatsu.favourites.domain.FavouriteListLoadingMode
+import org.koitharu.kotatsu.favourites.domain.FavouriteTitleMotion
+import org.koitharu.kotatsu.settings.appearance.FavouritesTitlePicker
+import org.koitharu.kotatsu.settings.appearance.labelRes
 import org.koitharu.kotatsu.parsers.util.names
 import org.koitharu.kotatsu.parsers.util.toTitleCase
 import org.koitharu.kotatsu.settings.appearance.PreviewSettingsFragment
@@ -435,6 +439,9 @@ private fun AppearanceScreen(
     var quickFilter by rememberBooleanPref(AppSettings.KEY_QUICK_FILTER, true)
     var readingIndicator by rememberReadingIndicatorPref(AppSettings.KEY_PROGRESS_INDICATORS)
     var mangaListBadges by rememberStringSetPref(AppSettings.KEY_MANGA_LIST_BADGES, emptySet())
+    var showTitlePicker by rememberSaveable { mutableStateOf(false) }
+    var titleMotionId by rememberStringPref(FavouriteTitleMotion.KEY, FavouriteTitleMotion.default.id)
+    val titleMotion = FavouriteTitleMotion.resolve(titleMotionId)
     var favouriteScrollMode by rememberStringPref(
         FavouriteHeaderScrollMode.KEY_PREFERENCE,
         FavouriteHeaderScrollMode.SCROLL_AWAY.name,
@@ -753,6 +760,15 @@ private fun AppearanceScreen(
                     )
                 }
                 item { pos ->
+                    NavigationSettingsItem(
+                        title = stringResource(R.string.favourites_title_animation),
+                        subtitle = stringResource(titleMotion.labelRes),
+                        onClick = { showTitlePicker = true },
+                        icon = R.drawable.ic_heart_outline,
+                        shape = pos.shape,
+                    )
+                }
+                item { pos ->
                     ListSettingsItem(
                         title = stringResource(R.string.favourites_scroll_mode),
                         entries = favouriteScrollEntries,
@@ -976,6 +992,16 @@ private fun AppearanceScreen(
         item { Spacer(Modifier.height(24.dp).fillMaxWidth()) }
     }
 
+    if (showTitlePicker) {
+        FavouritesTitlePicker(
+            saved = titleMotion,
+            onApply = {
+                titleMotionId = it.id
+                showTitlePicker = false
+            },
+            onDismiss = { showTitlePicker = false },
+        )
+    }
     if (showResetDialog) {
         ConfirmDialog(
             title = stringResource(R.string.miyorare_reset_appearance),

@@ -58,6 +58,7 @@ import org.koitharu.kotatsu.core.util.ext.setContentDescriptionAndTooltip
 import org.koitharu.kotatsu.core.util.ext.smoothScrollToTop
 import org.koitharu.kotatsu.databinding.NavigationRailFabBinding
 import org.koitharu.kotatsu.explore.ui.ExploreFragment
+import org.koitharu.kotatsu.favourites.domain.FavouriteTitleVisit
 import org.koitharu.kotatsu.favourites.ui.container.FavouritesContainerFragment
 import org.koitharu.kotatsu.history.ui.HistoryListFragment
 import org.koitharu.kotatsu.local.ui.LocalListFragment
@@ -79,6 +80,7 @@ class MainNavigationDelegate(
 	NavigationBarView.OnItemReselectedListener, View.OnClickListener {
 
 	private val listeners = LinkedList<OnFragmentChangedListener>()
+	private val titleVisit = FavouriteTitleVisit()
 	private val interactiveSlide = InteractiveTabSlidePresentation()
 	private var previewFavourites: FavouritesContainerFragment? = null
 	private var previewHeader: PreviewHeader? = null
@@ -179,6 +181,7 @@ class MainNavigationDelegate(
 		observeSettings(lifecycleOwner)
 		val fragment = primaryFragment
 		if (fragment != null && navBar.menu.findItem(getItemId(fragment))?.isVisible == true) {
+			titleVisit.commit(fragment is FavouritesContainerFragment, restored = true)
 			normalizeFragmentLifecycles(fragment)
 			onFragmentChanged(fragment, fromUser = false)
 			val itemId = getItemId(fragment)
@@ -556,6 +559,13 @@ class MainNavigationDelegate(
 			shownFragment.view?.let { PerformanceDiagnostics.drawn(shownFragment, it) }
 			val shown = primaryFragment ?: shownFragment
 			onFragmentChanged(shown, fromUser = true)
+			// Preview, reselection and onResume synchronization never commit a new visit.
+			val entering = titleVisit.commit(shown is FavouritesContainerFragment)
+			if (entering && shown is FavouritesContainerFragment) {
+				shown.onTitleVisit(titleVisit) {
+					slidePresentation.isRunning || interactiveSlide.isActive
+				}
+			}
 		}
 		// A direct user selection is accepted synchronously so a later gesture cannot read a stale primary tab.
 		// Programmatic, restore and back paths retain their existing transaction policy.

@@ -2,12 +2,16 @@ package org.koitharu.kotatsu.favourites.ui
 
 import android.app.Activity
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Rect
 import android.os.Looper
 import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.widget.FrameLayout
 import android.widget.TextView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ProcessLifecycleOwner
@@ -40,9 +44,12 @@ import org.koitharu.kotatsu.core.network.BaseHttpClient
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.prefs.MiyorareDesignStyle
 import org.koitharu.kotatsu.core.prefs.NavItem
+import org.koitharu.kotatsu.core.ui.FavouritesTitleView
+import org.koitharu.kotatsu.core.ui.titleClusters
 import org.koitharu.kotatsu.favourites.data.EXTRA_FAVOURITE_SPACE
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.favourites.domain.FavouriteHeadingPreferences
+import org.koitharu.kotatsu.favourites.domain.FavouriteTitleMotion
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesProtection
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSecurityStore
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSession
@@ -212,6 +219,8 @@ class FavouritesTitleNavigationTest {
 					activity.supportFragmentManager.executePendingTransactions()
 					val title = activity.findViewById<TextView>(R.id.text_favourites_title)
 					assertTrue(title.isShown)
+					assertTrue(title is FavouritesTitleView)
+					assertTitleFrames(activity)
 					title.performClick()
 				}
 				assertTrue(instrumentation.checkMonitorHit(monitor, 1))
@@ -219,6 +228,55 @@ class FavouritesTitleNavigationTest {
 		} finally {
 			instrumentation.removeMonitor(monitor)
 		}
+	}
+
+	/** Exercise the real renderer independently of emulator animation scale and wall-clock timing. */
+	private fun assertTitleFrames(activity: MainActivity) {
+		val stage = FrameLayout(activity)
+		val title = FavouritesTitleView(activity).apply {
+			text = "Favourites"
+			setTextColor(Color.WHITE)
+			textSize = 24f
+			bindFavouritesHeart(Color.MAGENTA)
+		}
+		stage.addView(title, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT))
+		fun measure() {
+			val spec = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+			stage.measure(spec, spec)
+			stage.layout(0, 0, stage.measuredWidth, stage.measuredHeight)
+		}
+		measure()
+		val first = Bitmap.createBitmap(stage.width, stage.height, Bitmap.Config.ARGB_8888)
+		val sample = Bitmap.createBitmap(stage.width, stage.height, Bitmap.Config.ARGB_8888)
+		val peaks = listOf(610f, 555f, 380f, 440f, 410f, 215f, 163f, 685f, 580f, 370f)
+		for ((i, option) in FavouriteTitleMotion.entries.filter { it != FavouriteTitleMotion.OFF }.withIndex()) {
+			title.motion = option
+			val frame = checkNotNull(title.frame(stage))
+			first.eraseColor(Color.TRANSPARENT)
+			sample.eraseColor(Color.TRANSPARENT)
+			frame.draw(Canvas(first))
+			frame.ms = peaks[i]
+			frame.draw(Canvas(sample))
+			assertFalse("Variant ${option.id} did not change at ${peaks[i]} ms", first.sameAs(sample))
+			assertTrue(title.paint.shader == null)
+			assertEquals(first.width, title.width)
+			assertEquals(first.height, title.height)
+		}
+		first.eraseColor(Color.TRANSPARENT)
+		sample.eraseColor(Color.TRANSPARENT)
+		title.motion = FavouriteTitleMotion.OFF
+		title.draw(Canvas(first))
+		title.motion = FavouriteTitleMotion.UNDERLINE
+		title.draw(Canvas(sample))
+		assertFalse("Static 04 must retain its underline", first.sameAs(sample))
+		title.text = "A\u0301B"
+		measure()
+		assertEquals(2, titleClusters(checkNotNull(title.layout)).size)
+		title.text = "אבג"
+		measure()
+		val rtl = titleClusters(checkNotNull(title.layout))
+		assertEquals(3, rtl.size)
+		assertTrue(rtl.zipWithNext().all { (a, b) -> a.left < b.left })
 	}
 
 	@Test fun privateTitleReturnsToNormalFavouritesNotPreviousMainTab() {
@@ -275,6 +333,8 @@ class FavouritesTitleNavigationTest {
 						workspace.childFragmentManager.executePendingTransactions()
 						val title = activity.findViewById<TextView>(R.id.text_favourites_title)
 						assertTrue(title.isShown)
+						assertTrue("Private title must keep its original paint", title.paint.shader == null)
+						assertTrue("Private title must not acquire the Normal heart", title.compoundDrawablesRelative[2] == null)
 						assertTrue(title.performClick())
 					}
 					await("Private title should return to Normal Favourites", 4_000) {

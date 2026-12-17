@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<string name="favourites_title_animation">Animasi judul Favourites</string>
+	<string name="favourites_title_shine">01 · Kilau + Denyut Hati</string>
+	<string name="favourites_title_glitch">02 · Kilau + Glitch</string>
+	<string name="favourites_title_trace">03 · Garis Hati</string>
+	<string name="favourites_title_underline">04 · Garis Bawah</string>
+	<string name="favourites_title_curtain">05 · Tirai Diagonal</string>
+	<string name="favourites_title_wave">06 · Gelombang Huruf</string>
+	<string name="favourites_title_ripple">07 · Riak Hati</string>
+	<string name="favourites_title_page_turn">08 · Halaman Berbalik</string>
+	<string name="favourites_title_ink">09 · Jejak Tinta</string>
+	<string name="favourites_title_ribbon">10 · Pita Jadi Hati</string>
+	<string name="favourites_title_off">Nonaktif</string>
+	<string name="favourites_title_preview">Pratinjau</string>
+	<string name="favourites_title_replay">Putar ulang</string>
+	<string name="favourites_title_choose">Pilih animasi</string>
+	<string name="favourites_title_applied">Dipakai</string>
+	<string name="favourites_title_default">Bawaan</string>
+	<string name="favourites_title_apply">Pakai</string>
+</resources>
