@@ -6,6 +6,7 @@ import android.graphics.Rect
 import android.os.Looper
 import android.os.SystemClock
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.TextView
 import androidx.lifecycle.Lifecycle
@@ -21,6 +22,11 @@ import androidx.work.Configuration
 import androidx.work.WorkManager
 import dagger.hilt.android.testing.HiltAndroidRule
 import dagger.hilt.android.testing.HiltAndroidTest
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.android.awaitFrame
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import org.junit.Assert.assertTrue
 import org.junit.Assert.assertEquals
@@ -92,31 +98,61 @@ class FavouritesTitleNavigationTest {
 
 	@Test fun headingCollapsePersistsAndChevronDoesNotSelectContent() {
 		ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java)).use { scenario ->
-			scenario.onActivity { activity ->
-				activity.bottomNav?.selectedItemId = R.id.nav_favorites
-				activity.supportFragmentManager.executePendingTransactions()
+			// Off-main onActivity waits for the entire queue to idle. The chevron can auto-hide
+			// in that interval, so observe and act on the same frame of the current activity.
+			fun await(
+				message: String,
+				ready: (MainActivity) -> Boolean,
+				act: (MainActivity) -> Unit = {},
+			) = runBlocking {
+				val reached = withTimeoutOrNull(8_000) {
+					withContext(Dispatchers.Main) {
+						var done = false
+						while (!done) {
+							awaitFrame()
+							scenario.onActivity { activity ->
+								if (activity.lifecycle.currentState == Lifecycle.State.RESUMED &&
+									activity.hasWindowFocus() && ready(activity)
+								) {
+									act(activity)
+									done = true
+								}
+							}
+						}
+						true
+					}
+				}
+				check(reached == true) { message }
 			}
-			fun await(message: String, condition: (MainActivity) -> Boolean) {
-				val deadline = SystemClock.uptimeMillis() + 8_000
-				do {
-					var ready = false
-					scenario.onActivity { ready = condition(it) }
-					if (ready) return
-					SystemClock.sleep(40)
-				} while (SystemClock.uptimeMillis() < deadline)
-				error(message)
+			fun MainActivity.controlReady(id: Int, description: Int, faded: Boolean = false): Boolean {
+				val button = findViewById<View>(id) ?: return false
+				return button.isShown && button.isEnabled && button.hasOnClickListeners() &&
+					button.isLaidOut && button.width > 0 && button.getGlobalVisibleRect(Rect()) &&
+					button.contentDescription == getString(description) &&
+					(if (faded) button.alpha == 0f else button.alpha > .99f)
 			}
-			await("Expanded control must be visible") {
-				it.findViewById<View>(R.id.button_favourites_heading_hide)?.let { v -> v.isShown && v.alpha > .99f } == true
+			fun MainActivity.expanded(): Boolean {
+				val copy = findViewById<View>(R.id.favourites_heading_copy) ?: return false
+				return copy.isShown && copy.alpha > .99f && copy.height > 0 &&
+					copy.layoutParams.height == ViewGroup.LayoutParams.WRAP_CONTENT &&
+					controlReady(R.id.button_favourites_heading_hide, R.string.favourites_heading_hide)
 			}
-			scenario.onActivity { activity ->
-				activity.findViewById<View>(R.id.button_favourites_heading_hide).performClick()
+			var selected = false
+			await("Expanded control must be visible", { activity ->
+				val nav = activity.bottomNav ?: return@await false
+				if (!selected && nav.isLaidOut) {
+					nav.selectedItemId = R.id.nav_favorites
+					activity.supportFragmentManager.executePendingTransactions()
+					selected = true
+				}
+				selected && nav.selectedItemId == R.id.nav_favorites && activity.expanded()
+			}) { activity ->
+				assertTrue(activity.findViewById<View>(R.id.button_favourites_heading_hide).performClick())
 			}
-			await("Collapsed heading and visible reveal control") {
+			await("Collapsed heading and visible reveal control", {
 				!it.findViewById<View>(R.id.favourites_heading_copy).isShown &&
-					it.findViewById<View>(R.id.button_favourites_heading_show).alpha > .99f
-			}
-			scenario.onActivity { activity ->
+					it.controlReady(R.id.button_favourites_heading_show, R.string.favourites_heading_show)
+			}) { activity ->
 				assertTrue(FavouriteHeadingPreferences.isCollapsed(activity))
 				val group = activity.findViewById<MaterialButtonToggleGroup>(R.id.toggle_content_type)
 				val show = activity.findViewById<View>(R.id.button_favourites_heading_show)
@@ -138,37 +174,32 @@ class FavouritesTitleNavigationTest {
 				assertEquals(R.id.button_content_manga, group.checkedButtonId)
 				assertTrue(FavouriteHeadingPreferences.isCollapsed(activity))
 			}
-			await("Chevron must fade without removing its touch target") {
-				val control = it.findViewById<View>(R.id.button_favourites_heading_show)
-				control.isShown && control.alpha == 0f && control.width > 0
-			}
-			scenario.onActivity { activity ->
+			await("Chevron must fade without removing its touch target", {
+				it.controlReady(R.id.button_favourites_heading_show, R.string.favourites_heading_reveal_control, faded = true)
+			}) { activity ->
 				val control = activity.findViewById<View>(R.id.button_favourites_heading_show)
-				control.performClick()
+				assertTrue(control.performClick())
 				assertTrue(FavouriteHeadingPreferences.isCollapsed(activity))
 			}
-			await("First click reveals only") {
-				it.findViewById<View>(R.id.button_favourites_heading_show).alpha > .99f
+			await("First click reveals only", {
+				it.controlReady(R.id.button_favourites_heading_show, R.string.favourites_heading_show)
+			}) { activity ->
+				assertTrue(FavouriteHeadingPreferences.isCollapsed(activity))
+				assertTrue(activity.findViewById<View>(R.id.button_favourites_heading_show).performClick())
 			}
-			scenario.onActivity { activity ->
-				activity.findViewById<View>(R.id.button_favourites_heading_show).performClick()
-			}
-			await("Second click expands the heading") {
-				it.findViewById<View>(R.id.favourites_heading_copy).let { v -> v.isShown && v.alpha > .99f }
-			}
-			scenario.onActivity { activity ->
+			await("Second click expands the heading", { it.expanded() }) { activity ->
 				assertFalse(FavouriteHeadingPreferences.isCollapsed(activity))
-				activity.findViewById<View>(R.id.button_favourites_heading_hide).performClick()
+				assertTrue(activity.findViewById<View>(R.id.button_favourites_heading_hide).performClick())
 			}
-			await("Collapsed before recreation") {
-				!it.findViewById<View>(R.id.favourites_heading_copy).isShown
-			}
+			await("Collapsed before recreation", {
+				!it.findViewById<View>(R.id.favourites_heading_copy).isShown && FavouriteHeadingPreferences.isCollapsed(it)
+			})
 			scenario.recreate()
-			await("Collapsed preference survives recreation") {
+			await("Collapsed preference survives recreation", {
 				it.findViewById<View>(R.id.favourites_heading_copy)?.isShown == false &&
 					it.findViewById<View>(R.id.button_favourites_heading_show)?.isShown == true &&
 					FavouriteHeadingPreferences.isCollapsed(it)
-			}
+			})
 		}
 	}
 
