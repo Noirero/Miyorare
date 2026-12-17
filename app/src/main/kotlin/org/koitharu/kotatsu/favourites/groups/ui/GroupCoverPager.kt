@@ -3,6 +3,7 @@ package org.koitharu.kotatsu.favourites.groups.ui
 import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Outline
 import android.graphics.Paint
 import android.graphics.drawable.Drawable
@@ -24,12 +25,15 @@ import coil3.request.ImageRequest
 import coil3.size.Scale
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.model.MangaSource
+import org.koitharu.kotatsu.core.util.ext.getThemeColor
 import org.koitharu.kotatsu.core.util.ext.mangaSourceExtra
 import org.koitharu.kotatsu.favourites.groups.domain.LibraryGroupMember
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlin.math.sign
+import androidx.appcompat.R as appcompatR
+import com.google.android.material.R as materialR
 
 /** A finite, circular member preview. The caller owns ordering, navigation and group policy. */
 internal class GroupCoverPager(
@@ -47,6 +51,12 @@ internal class GroupCoverPager(
 		strokeWidth = resources.displayMetrics.density * if (compact) 1f else 1.5f
 	}
 	private val allLabel = resources.getString(R.string.all_short)
+	private val panelColors = GroupPanelColors(
+		context.getThemeColor(materialR.attr.colorSurface, Color.BLACK),
+		context.getThemeColor(materialR.attr.colorSurfaceInverse, Color.BLACK),
+		context.getThemeColor(appcompatR.attr.colorPrimary, Color.WHITE),
+		context.getThemeColor(materialR.attr.colorPrimaryInverse, Color.WHITE),
+	)
 	private var countLabel = ""
 	private var members = emptyList<LibraryGroupMember>()
 	private var total = 0
@@ -99,7 +109,9 @@ internal class GroupCoverPager(
 
 	private fun prepare() {
 		if (!isAttachedToWindow || width == 0 || height == 0 || current == null) return
-		artwork = GroupCoverArtwork(width.toFloat(), height.toFloat(), compact, members, allLabel, countLabel)
+		// The 48 dp row already displays the full plural beside the cover and in its accessible name.
+		val count = if (compact) String.format(resources.configuration.locales[0], "%d", total) else countLabel
+		artwork = GroupCoverArtwork(width.toFloat(), height.toFloat(), compact, members, allLabel, count, panelColors)
 		current?.load()
 		invalidate()
 	}
@@ -202,6 +214,7 @@ internal class GroupCoverPager(
 		current?.draw(canvas, art, x)
 		if (offset != 0f) adjacent?.draw(canvas, art, x + direction * offset.sign * width)
 		art.drawIndicator(canvas, activePage)
+		border.color = art.accent(activePage)
 		val inset = border.strokeWidth / 2
 		canvas.drawRoundRect(inset, inset, width - inset, height - inset, radius - inset, radius - inset, border)
 	}

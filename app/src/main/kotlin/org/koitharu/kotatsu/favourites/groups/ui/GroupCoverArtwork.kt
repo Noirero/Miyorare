@@ -4,22 +4,46 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.Shader
 import android.graphics.Typeface
 import android.text.StaticLayout
 import android.text.TextPaint
 import android.text.TextUtils
+import androidx.core.graphics.ColorUtils
 import androidx.core.graphics.withTranslation
 import org.koitharu.kotatsu.favourites.groups.domain.LibraryGroupMember
 
-/** The cover, All and indicator share one footprint. No thumbnail requests are needed for All. */
+/** Use the theme's dark surface in either mode, including when the normal surface is light. */
+internal class GroupPanelColors(surface: Int, inverseSurface: Int, primary: Int, inversePrimary: Int) {
+	private val useInverse = ColorUtils.calculateLuminance(surface) > ColorUtils.calculateLuminance(inverseSurface)
+	private val base = if (useInverse) inverseSurface else surface
+	private val tint = if (useInverse) inversePrimary else primary
+	val background = ColorUtils.blendARGB(base, tint, .08f).let {
+		val opaque = ColorUtils.setAlphaComponent(it, 255)
+		if (ColorUtils.calculateLuminance(opaque) <= .10) opaque else ColorUtils.blendARGB(opaque, Color.BLACK, .7f)
+	}
+	val accent = legible(tint)
+	val secondary = legible(ColorUtils.blendARGB(background, Color.WHITE, .74f))
+
+	private fun legible(color: Int): Int {
+		for (step in 0..10) {
+			val candidate = ColorUtils.blendARGB(ColorUtils.setAlphaComponent(color, 255), Color.WHITE, step / 10f)
+			if (ColorUtils.calculateContrast(candidate, background) >= 4.5) return candidate
+		}
+		return Color.WHITE
+	}
+}
+
+/** The cover, All and indicator share one footprint. All uses only strokes and text. */
 internal class GroupCoverArtwork(
 	private val width: Float,
 	private val height: Float,
 	private val compact: Boolean,
 	members: List<LibraryGroupMember>,
 	private val all: String,
-	count: String,
+	private val count: String,
+	private val panel: GroupPanelColors,
 ) {
 	private val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
 		typeface = Typeface.DEFAULT_BOLD
@@ -28,7 +52,14 @@ internal class GroupCoverArtwork(
 		val title = member.displayTitle.trimStart()
 		if (title.isEmpty()) "?" else title.substring(0, title.offsetByCodePoints(0, 1)).uppercase()
 	}
-	private val countLabel = "$count  ›"
+	private val ringX = width * .5f
+	private val ringY = height * if (compact) .255f else .38f
+	private val radius = width * if (compact) .19f else .15f
+	private val chevron = Path().apply {
+		moveTo(ringX - .16f * radius, ringY - .38f * radius)
+		lineTo(ringX + .22f * radius, ringY)
+		lineTo(ringX - .16f * radius, ringY + .38f * radius)
+	}
 	private val dot = width * if (compact) .076f else .037f
 	private val dotY = height * if (compact) .87f else .925f
 	private val pageCount = members.size + 1
@@ -68,28 +99,25 @@ internal class GroupCoverArtwork(
 	}
 
 	fun drawAll(canvas: Canvas) {
-		canvas.drawColor(0xFF380C1C.toInt())
-		if (!compact) {
-			val shown = minOf(3, initials.size)
-			for (i in 0 until shown) {
-				val x = .5f + (i - (shown - 1) / 2f) * .195f
-				val y = .125f + i * .033f
-				val left = (x - .19f) * width
-				val top = y * height
-				val radius = width * .05f
-				paint.color = BOOKS[i]
-				canvas.drawRoundRect(left, top, left + .38f * width, top + .38f * height, radius, radius, paint)
-				paint.style = Paint.Style.STROKE
-				paint.strokeWidth = width * .007f
-				paint.color = 0x66FFFFFF
-				canvas.drawRoundRect(left, top, left + .38f * width, top + .38f * height, radius, radius, paint)
-				paint.style = Paint.Style.FILL
-				label(canvas, initials[i], x, y + .19f, .15f, Color.WHITE, .34f)
-			}
-			label(canvas, countLabel, .5f, .82f, .082f, 0xFFFF6591.toInt())
+		canvas.drawColor(panel.background)
+		paint.color = panel.accent
+		paint.style = Paint.Style.STROKE
+		paint.strokeWidth = width * if (compact) .031f else .012f
+		canvas.drawCircle(ringX, ringY, radius, paint)
+		paint.strokeWidth = width * if (compact) .039f else .018f
+		paint.strokeCap = Paint.Cap.ROUND
+		paint.strokeJoin = Paint.Join.ROUND
+		canvas.drawPath(chevron, paint)
+		paint.style = Paint.Style.FILL
+		if (compact) {
+			label(canvas, count, .5f, .62f, .26f, Color.WHITE)
+		} else {
+			label(canvas, all, .5f, .565f, .135f, Color.WHITE)
+			label(canvas, count, .5f, .67f, .094f, panel.secondary)
 		}
-		label(canvas, all, .5f, if (compact) .41f else .71f, if (compact) .32f else .19f, Color.WHITE)
 	}
+
+	fun accent(active: Int): Int = if (active == pageCount - 1) panel.accent else ACCENT
 
 	fun drawIndicator(canvas: Canvas, active: Int) {
 		val gap = dot
@@ -100,7 +128,7 @@ internal class GroupCoverArtwork(
 		for (i in 0 until pageCount) {
 			val selected = i == active
 			val right = x + if (selected) 1.8f * dot else dot
-			paint.color = if (selected) ACCENT else 0xFFD3C9CE.toInt()
+			paint.color = if (selected) accent(active) else 0xFFD3C9CE.toInt()
 			canvas.drawRoundRect(x, dotY - dot / 2, right, dotY + dot / 2, dot, dot, paint)
 			x = right + gap
 		}
@@ -121,6 +149,5 @@ internal class GroupCoverArtwork(
 		const val ACCENT = 0xFFFF2D68.toInt()
 		private val PURPLE = intArrayOf(0xFF7C37EB.toInt(), 0xFFAB2889.toInt(), 0xFF300A19.toInt())
 		private val BLUE = intArrayOf(0xFF0E7087.toInt(), 0xFF184FA4.toInt(), 0xFF08112F.toInt())
-		private val BOOKS = intArrayOf(0xFF7937ED.toInt(), 0xFF0E7188.toInt(), 0xFFAF5005.toInt())
 	}
 }

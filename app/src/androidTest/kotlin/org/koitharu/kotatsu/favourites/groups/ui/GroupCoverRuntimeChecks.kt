@@ -4,6 +4,8 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Path
 import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
@@ -11,6 +13,7 @@ import android.view.ViewGroup
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.FrameLayout
 import android.widget.TextView
+import androidx.core.graphics.ColorUtils
 import androidx.core.view.descendants
 import androidx.core.view.isVisible
 import coil3.ImageLoader
@@ -30,7 +33,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.math.roundToInt
 
 // Deliberately not sorted by ID. This is the order supplied by Members / Manage order.
-private val members = listOf(91L, 7L, 32L, 16L, 49L).mapIndexed { position, id ->
+private val members = listOf(91L, 7L, 32L, 16L, 49L, 75L).mapIndexed { position, id ->
 	LibraryGroupMember(id, position, "Sample $id", "test://$id", false, null, "TEST")
 }
 
@@ -90,14 +93,49 @@ internal class GroupCoverFixture(context: Context) {
 		assertEquals(index, pager.activePage)
 		assertTrue(pager.contentDescription.toString().endsWith("${index + 1} / $pages"))
 		val bitmap = Bitmap.createBitmap(pager.width, pager.height, Bitmap.Config.ARGB_8888)
-		pager.draw(Canvas(bitmap))
+		val isAll = index == pages - 1
+		val labels = mutableListOf<String>()
+		var ring: Int? = null
+		var arrow: Int? = null
+		val canvas = object : Canvas(bitmap) {
+			override fun drawCircle(cx: Float, cy: Float, radius: Float, paint: Paint) {
+				if (paint.style == Paint.Style.STROKE) ring = paint.color
+				super.drawCircle(cx, cy, radius, paint)
+			}
+
+			override fun drawPath(path: Path, paint: Paint) {
+				if (paint.style == Paint.Style.STROKE) arrow = paint.color
+				super.drawPath(path, paint)
+			}
+
+			override fun drawText(text: String, x: Float, y: Float, paint: Paint) {
+				labels.add(text)
+				super.drawText(text, x, y, paint)
+			}
+		}
+		pager.draw(canvas)
+		if (isAll) {
+			val resources = pager.resources
+			val all = resources.getString(R.string.all_short)
+			val total = if (compact) 1 else members.size
+			val count = resources.getQuantityString(R.plurals.library_group_members, total, total)
+			val number = String.format(resources.configuration.locales[0], "%d", total)
+			assertEquals(if (compact) listOf(number) else listOf(all, count), labels)
+			assertEquals("$all, $count, $pages / $pages", pager.contentDescription.toString())
+			val background = bitmap.getPixel(bitmap.width / 6, bitmap.height / 2)
+			assertTrue(ColorUtils.calculateLuminance(background) <= .10)
+			assertNotNull(ring)
+			assertEquals(ring, arrow)
+			assertTrue(ColorUtils.calculateContrast(requireNotNull(ring), background) >= 4.5)
+		}
 		// Check the rendered row, not just the selected index. The active run must be elongated.
 		val y = (bitmap.height * if (compact) .87f else .925f).toInt()
 		val dots = mutableListOf<MutableList<Int>>()
 		var gap = true
 		for (x in 0 until bitmap.width) {
 			val color = bitmap.getPixel(x, y)
-			val dot = Color.red(color) > 175 && x in bitmap.width / 4..3 * bitmap.width / 4
+			val lit = if (isAll) ColorUtils.calculateLuminance(color) > .14 else Color.red(color) > 175
+			val dot = lit && x in bitmap.width / 4..3 * bitmap.width / 4
 			if (dot) {
 				if (gap) dots.add(mutableListOf())
 				dots.last().add(color)
@@ -105,7 +143,9 @@ internal class GroupCoverFixture(context: Context) {
 			gap = !dot
 		}
 		assertEquals(pages, dots.size)
-		assertEquals(index, dots.indexOfFirst { GroupCoverArtwork.ACCENT in it })
+		val activeTint = if (isAll) requireNotNull(ring) else GroupCoverArtwork.ACCENT
+		assertTrue(activeTint in dots[index])
+		assertEquals(index, dots.indices.maxBy { dots[it].size })
 		assertTrue(dots[index].size > dots.filterIndexed { i, _ -> i != index }.maxOf { it.size })
 		if (index < pages - 1) {
 			val start = if (compact) bitmap.height / 6 else bitmap.height * 7 / 10
@@ -116,6 +156,21 @@ internal class GroupCoverFixture(context: Context) {
 			})
 		}
 		bitmap.recycle()
+	}
+
+	fun assertPanelContrast() {
+		val light = GroupPanelColors(Color.WHITE, 0xFF302E33.toInt(), 0xFF51366C.toInt(), 0xFFDBB9F9.toInt())
+		val dark = GroupPanelColors(0xFF0F1717.toInt(), Color.WHITE, 0xFF83E1D9.toInt(), 0xFF00554F.toInt())
+		val dimAccent = GroupPanelColors(Color.BLACK, Color.WHITE, 0xFF101322.toInt(), Color.WHITE)
+		assertNotEquals(light.background, dark.background)
+		assertEquals(0xFFDBB9F9.toInt(), light.accent)
+		assertEquals(0xFF83E1D9.toInt(), dark.accent)
+		for (palette in listOf(light, dark, dimAccent)) {
+			assertTrue(ColorUtils.calculateLuminance(palette.background) <= .10)
+			for (text in listOf(Color.WHITE, palette.accent, palette.secondary)) {
+				assertTrue(ColorUtils.calculateContrast(text, palette.background) >= 4.5)
+			}
+		}
 	}
 
 	fun previous() {

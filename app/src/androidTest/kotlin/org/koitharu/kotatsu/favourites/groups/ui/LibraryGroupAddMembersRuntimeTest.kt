@@ -92,6 +92,7 @@ class LibraryGroupAddMembersRuntimeTest {
             fun swipe(forward: Boolean) = compose.runOnIdle {
                 if (forward) fixture.gesture(.9f, .1f) else fixture.gesture(.1f, .9f)
             }
+            fixture.assertPanelContrast()
             page(0, 91L)
             assertEquals(listOf("test://91"), fixture.requests.toList())
             compose.runOnIdle {
@@ -102,7 +103,7 @@ class LibraryGroupAddMembersRuntimeTest {
             swipe(false)
             page(4, null)
             compose.runOnIdle {
-                val count = context.resources.getQuantityString(R.plurals.library_group_members, 5, 5)
+                val count = context.resources.getQuantityString(R.plurals.library_group_members, 6, 6)
                 assertTrue(fixture.pager.contentDescription.toString().contains(count))
                 fixture.tap()
             }
@@ -123,7 +124,8 @@ class LibraryGroupAddMembersRuntimeTest {
             page(3, 16L)
             assertEquals(listOf(91L, 7L, 32L, 16L), fixture.opened)
             assertEquals(1, fixture.groups)
-            assertTrue("The fifth member is never requested", "test://49" !in fixture.requests)
+            assertTrue("Members beyond four are never requested",
+                fixture.requests.none { it == "test://49" || it == "test://75" })
         } finally {
             fixture.dispose()
         }
@@ -150,6 +152,7 @@ class LibraryGroupAddMembersRuntimeTest {
             }
             assertEquals(listOf(91L), fixture.opened)
             assertEquals(1, fixture.groups)
+            assertEquals(listOf("test://91"), fixture.requests.toList())
         } finally {
             fixture.dispose()
         }
