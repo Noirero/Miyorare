@@ -1,5 +1,9 @@
 package org.koitharu.kotatsu.favourites.domain
 
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import org.junit.Test
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 
@@ -61,6 +65,118 @@ class FavouriteTitleMotionTest {
 			check(!option.canPlay(true))
 			check(!option.canPlay(false))
 		}
+	}
+
+	@Test
+	fun repeatIsOptInAndNeverReplacesPrivateOrClassic() {
+		for (space in FavouriteSpace.entries) {
+			for (modern in listOf(false, true)) {
+				check(!FavouriteTitleLoop.requested(false, space, modern))
+				check(FavouriteTitleLoop.requested(true, space, modern) == (space == FavouriteSpace.NORMAL && modern))
+			}
+		}
+		val visit = FavouriteTitleVisit()
+		repeat(2) {
+			check(visit.commit(true))
+			check(visit.consume(FavouriteSpace.NORMAL, true, true))
+			check(!visit.consume(FavouriteSpace.NORMAL, true, true))
+			visit.commit(false)
+		}
+	}
+
+	@Test
+	fun repeatWaitsFiveSecondsAfterEachActualCompletion() = runTest {
+		val starts = mutableListOf<Long>()
+		val loop = FavouriteTitleLoop(this, { true }) {
+			starts += testScheduler.currentTime
+			delay(if (starts.size == 1) 1_300L else 640L)
+			true
+		}
+		repeat(20) { loop.sync() }
+		advanceTimeBy(6_299)
+		runCurrent()
+		check(starts == listOf(0L))
+		advanceTimeBy(1)
+		runCurrent()
+		check(starts == listOf(0L, 6_300L))
+		advanceTimeBy(5_640)
+		runCurrent()
+		check(starts == listOf(0L, 6_300L, 11_940L))
+		loop.stop()
+	}
+
+	@Test
+	fun hiddenTitleOrInactiveTabCancelsBothPlaybackAndWaitWithoutBacklog() = runTest {
+		var active = true
+		var visible = true
+		var playing = false
+		var starts = 0
+		val loop = FavouriteTitleLoop(this, { active && visible }) {
+			check(!playing)
+			starts++
+			playing = true
+			try {
+				delay(800)
+				true
+			} finally {
+				playing = false
+			}
+		}
+		fun draw() {
+			repeat(4) { loop.sync() }
+			runCurrent()
+		}
+		draw()
+		check(playing && starts == 1)
+		advanceTimeBy(400)
+		visible = false
+		draw()
+		check(!playing)
+		advanceTimeBy(20_000)
+		visible = true
+		draw()
+		check(playing && starts == 2)
+		advanceTimeBy(1_000)
+		check(!playing)
+		active = false
+		draw()
+		advanceTimeBy(20_000)
+		check(starts == 2)
+		active = true
+		draw()
+		check(playing && starts == 3)
+		advanceTimeBy(5_799)
+		draw()
+		check(!playing && starts == 3)
+		loop.stop()
+		advanceTimeBy(10_000)
+		check(starts == 3)
+	}
+
+	@Test
+	fun offAndReducedMotionCannotStartOrResumeAWaitingLoop() = runTest {
+		var motion = FavouriteTitleMotion.OFF
+		var animationsEnabled = true
+		var starts = 0
+		val loop = FavouriteTitleLoop(this, { motion.canPlay(animationsEnabled) }) {
+			starts++
+			true
+		}
+		loop.sync()
+		advanceTimeBy(10_000)
+		motion = FavouriteTitleMotion.SHINE_HEART
+		animationsEnabled = false
+		loop.sync()
+		advanceTimeBy(10_000)
+		check(starts == 0)
+		animationsEnabled = true
+		loop.sync()
+		runCurrent()
+		check(starts == 1)
+		animationsEnabled = false // also recheck when the delay expires without a redraw
+		advanceTimeBy(10_000)
+		check(starts == 1)
+		loop.stop()
 	}
 
 	@Test

@@ -1,6 +1,7 @@
 package org.koitharu.kotatsu.favourites.ui
 
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -13,6 +14,19 @@ import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.TextView
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isSelectable
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.runComposeUiTest
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.test.core.app.ActivityScenario
@@ -55,6 +69,8 @@ import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSecurityStore
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSession
 import org.koitharu.kotatsu.main.ui.MainActivity
 import org.koitharu.kotatsu.main.ui.protect.ProtectActivity
+import org.koitharu.kotatsu.settings.appearance.FavouritesTitlePicker
+import java.io.File
 import javax.inject.Inject
 import javax.inject.Provider
 
@@ -227,6 +243,61 @@ class FavouritesTitleNavigationTest {
 			}
 		} finally {
 			instrumentation.removeMonitor(monitor)
+		}
+		assertTitlePickerPersistence()
+	}
+
+	@OptIn(ExperimentalTestApi::class)
+	private fun assertTitlePickerPersistence() {
+		val app = context
+		val name = "test_favourites_title_picker"
+		val prefs = app.getSharedPreferences(name, Context.MODE_PRIVATE)
+		val motion = FavouriteTitleMotion.KEY
+		val repeat = FavouriteTitleMotion.REPEAT_KEY
+		try {
+			// Existing installation with a saved variant and no repeat preference.
+			check(prefs.edit().clear().putString(motion, "02").commit())
+			runComposeUiTest {
+				val open = mutableStateOf(true)
+				setContent {
+					MaterialTheme {
+						if (open.value) FavouritesTitlePicker(prefs) { open.value = false }
+					}
+				}
+				fun switch() = onNodeWithText(app.getString(R.string.favourites_title_repeat)).assertIsDisplayed()
+				fun option(label: Int) = onNode(hasText(app.getString(label)) and isSelectable())
+				fun dismiss(label: Int) {
+					onNodeWithText(app.getString(label)).assertIsDisplayed()
+						.performSemanticsAction(SemanticsActions.OnClick)
+					waitForIdle()
+					check(!open.value)
+				}
+				switch().assertIsOff().performSemanticsAction(SemanticsActions.OnClick)
+				option(R.string.favourites_title_trace).performSemanticsAction(SemanticsActions.OnClick)
+				switch().assertIsOn()
+				dismiss(android.R.string.cancel)
+				check(!prefs.contains(repeat) && prefs.getString(motion, null) == "02")
+
+				runOnIdle { open.value = true }
+				switch().assertIsOff().performSemanticsAction(SemanticsActions.OnClick)
+				option(R.string.favourites_title_glitch).assertIsSelected()
+				option(R.string.favourites_title_trace).performSemanticsAction(SemanticsActions.OnClick)
+				dismiss(R.string.favourites_title_apply)
+				check(prefs.getBoolean(repeat, false) && prefs.getString(motion, null) == "03")
+
+				runOnIdle { open.value = true }
+				switch().assertIsOn().performSemanticsAction(SemanticsActions.OnClick)
+				option(R.string.favourites_title_trace).assertIsSelected()
+				dismiss(android.R.string.cancel)
+				check(prefs.getBoolean(repeat, false))
+			}
+			// Drain pending apply() writes and inspect disk independently of the in-process cache.
+			check(prefs.edit().commit())
+			val xml = File(app.dataDir, "shared_prefs/$name.xml").readText()
+			check("<boolean name=\"$repeat\" value=\"true\"" in xml)
+			check("""<string name="$motion">03</string>""" in xml)
+		} finally {
+			app.deleteSharedPreferences(name)
 		}
 	}
 

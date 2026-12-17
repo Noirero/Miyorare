@@ -1,5 +1,9 @@
 package org.koitharu.kotatsu.favourites.domain
 
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import kotlin.math.PI
 import kotlin.math.sin
@@ -24,6 +28,7 @@ internal enum class FavouriteTitleMotion(val id: String, val durationMs: Long) {
 
 	companion object {
 		const val KEY = "favourites_title_animation"
+		const val REPEAT_KEY = "favourites_title_repeat"
 		val default = SHINE_HEART
 
 		fun resolve(id: String?): FavouriteTitleMotion =
@@ -47,6 +52,35 @@ internal class FavouriteTitleVisit {
 		if (!pending) return false
 		pending = false
 		return space == FavouriteSpace.NORMAL && modern && visible
+	}
+}
+
+/** One job owns both the current animation and the quiet interval after its actual end. */
+internal class FavouriteTitleLoop(
+	private val scope: CoroutineScope,
+	private val eligible: () -> Boolean,
+	private val playOnce: suspend () -> Boolean,
+) {
+	private var job: Job? = null
+
+	fun sync() {
+		if (!eligible()) {
+			stop()
+		} else if (job?.isActive != true) {
+			job = scope.launch {
+				while (eligible() && playOnce()) delay(5_000L)
+			}
+		}
+	}
+
+	fun stop() {
+		job?.cancel()
+		job = null
+	}
+
+	companion object {
+		fun requested(enabled: Boolean, space: FavouriteSpace, modern: Boolean) =
+			enabled && space == FavouriteSpace.NORMAL && modern
 	}
 }
 

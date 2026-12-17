@@ -440,7 +440,7 @@ private fun AppearanceScreen(
     var readingIndicator by rememberReadingIndicatorPref(AppSettings.KEY_PROGRESS_INDICATORS)
     var mangaListBadges by rememberStringSetPref(AppSettings.KEY_MANGA_LIST_BADGES, emptySet())
     var showTitlePicker by rememberSaveable { mutableStateOf(false) }
-    var titleMotionId by rememberStringPref(FavouriteTitleMotion.KEY, FavouriteTitleMotion.default.id)
+    val titleMotionId by rememberStringPref(FavouriteTitleMotion.KEY, FavouriteTitleMotion.default.id)
     val titleMotion = FavouriteTitleMotion.resolve(titleMotionId)
     var favouriteScrollMode by rememberStringPref(
         FavouriteHeaderScrollMode.KEY_PREFERENCE,
@@ -994,11 +994,7 @@ private fun AppearanceScreen(
 
     if (showTitlePicker) {
         FavouritesTitlePicker(
-            saved = titleMotion,
-            onApply = {
-                titleMotionId = it.id
-                showTitlePicker = false
-            },
+            preferences = PreferenceManager.getDefaultSharedPreferences(ctx),
             onDismiss = { showTitlePicker = false },
         )
     }
