@@ -27,6 +27,7 @@ import org.koitharu.kotatsu.core.ui.MiyorareFavouritesVisualSpec
 import org.koitharu.kotatsu.history.ui.util.ReadingProgressView
 import org.koitharu.kotatsu.favourites.data.EXTRA_FAVOURITE_SPACE
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
+import org.koitharu.kotatsu.favourites.groups.ui.checkGroupCoverAdapters
 import org.koitharu.kotatsu.list.domain.ReadingProgress
 import org.koitharu.kotatsu.list.ui.adapter.MangaDetailsClickListener
 import org.koitharu.kotatsu.list.ui.adapter.mangaGridItemAD
@@ -136,6 +137,7 @@ internal object ModernCoverRuntimeChecks {
 
 	fun actualAdapterGatingAndProgress(activity: Activity) {
 		val themed = ContextThemeWrapper(activity, R.style.Theme_Kotatsu)
+		checkGroupCoverAdapters(themed)
 		val preferences = PreferenceManager.getDefaultSharedPreferences(themed)
 		val oldStyle = preferences.getString(MiyorareAppearance.KEY_DESIGN_STYLE, null)
 		val oldIntent = Intent(activity.intent)

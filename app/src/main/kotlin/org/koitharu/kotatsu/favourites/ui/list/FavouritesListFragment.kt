@@ -91,6 +91,7 @@ import org.koitharu.kotatsu.favourites.domain.PrivateTransferDestination
 import org.koitharu.kotatsu.favourites.domain.PrivateTransferResult
 import org.koitharu.kotatsu.favourites.domain.TransferFavouritesToPrivateUseCase
 import org.koitharu.kotatsu.favourites.groups.domain.LibraryGroup
+import org.koitharu.kotatsu.favourites.groups.ui.LibraryGroupCoverActions
 import org.koitharu.kotatsu.favourites.groups.ui.LibraryGroupManageAdapter
 import org.koitharu.kotatsu.favourites.groups.ui.LibraryGroupManageItem
 import org.koitharu.kotatsu.favourites.groups.ui.libraryGroupAD
@@ -473,6 +474,12 @@ class FavouritesListFragment : MangaListFragment() {
 
 	override fun onCreateAdapter(): MangaListAdapter {
 		val sizeResolver = DynamicItemSizeResolver(resources, viewLifecycleOwner, settings, adjustWidth = false)
+		val covers = LibraryGroupCoverActions(
+			style = settings.miyorareDesignStyle,
+			space = viewModel.favouriteSpace,
+			selecting = { selectedItemsIds.isNotEmpty() },
+			openMember = { mangaId -> router.openDetails(mangaId) },
+		)
 		return MangaListAdapter(
 			listener = this,
 			coverContext = ModernCoverContext.COLLECTION,
@@ -485,11 +492,11 @@ class FavouritesListFragment : MangaListFragment() {
 		).apply {
 			addDelegate(
 				ListItemType.LIBRARY_GROUP,
-				libraryGroupAD(::onLibraryGroupManage, ::onLibraryGroupLongClick),
+				libraryGroupAD(::onLibraryGroupManage, ::onLibraryGroupLongClick, covers),
 			)
 			addDelegate(
 				ListItemType.LIBRARY_GROUP_GRID,
-				libraryGroupGridAD(sizeResolver, ::onLibraryGroupManage, ::onLibraryGroupLongClick),
+				libraryGroupGridAD(sizeResolver, ::onLibraryGroupManage, ::onLibraryGroupLongClick, covers),
 			)
 		}
 	}
