@@ -74,6 +74,7 @@ import org.koitharu.kotatsu.core.util.ext.tryLaunch
 import org.koitharu.kotatsu.favourites.domain.FavouriteHeaderScrollMode
 import org.koitharu.kotatsu.favourites.domain.FavouriteListLoadingMode
 import org.koitharu.kotatsu.favourites.domain.FavouriteTitleMotion
+import org.koitharu.kotatsu.settings.appearance.FavouritesBorderPicker
 import org.koitharu.kotatsu.settings.appearance.FavouritesTitlePicker
 import org.koitharu.kotatsu.settings.appearance.labelRes
 import org.koitharu.kotatsu.parsers.util.names
@@ -333,8 +334,7 @@ private fun AppearanceScreen(
     val themeValues = remember { ctx.resources.getStringArray(R.array.values_theme).toList() }
     val visualEffectEntries = remember { VisualEffectLevel.entries.map { ctx.getString(it.titleResId) } }
     val visualEffectValues = remember { VisualEffectLevel.entries.map { it.name } }
-    val borderStyleEntries = remember { MiyorareFavouritesCardBorderStyle.entries.map { ctx.getString(it.titleResId) } }
-    val borderStyleValues = remember { MiyorareFavouritesCardBorderStyle.entries.map { it.name } }
+    var showBorderPicker by rememberSaveable { mutableStateOf(false) }
     val designStyleEntries = remember { MiyorareDesignStyle.entries.map { ctx.getString(it.titleResId) } }
     val designStyleValues = remember { MiyorareDesignStyle.entries.map { it.name } }
     val iconStyleEntries = remember { MiyorareSettingsIconStyle.entries.map { ctx.getString(it.titleResId) } }
@@ -369,7 +369,7 @@ private fun AppearanceScreen(
     var theme by rememberStringPref(AppSettings.KEY_THEME, "-1")
     var amoled by rememberBooleanPref(AppSettings.KEY_THEME_AMOLED, false)
     var visualEffects by rememberStringPref(VisualEffectPreferences.KEY_LEVEL, VisualEffectLevel.BALANCED.name)
-    var favouritesBorderStyle by rememberStringPref(
+    val favouritesBorderStyle by rememberStringPref(
         MiyorareAppearance.KEY_FAVOURITES_CARD_BORDER_STYLE,
         MiyorareFavouritesCardBorderStyle.DEFAULT.name,
     )
@@ -630,12 +630,10 @@ private fun AppearanceScreen(
                         )
                     }
                     item { pos ->
-                        MiyorareChoiceSettingsItem(
+                        ActionSettingsItem(
                             title = stringResource(R.string.miyorare_favourites_border_style),
-                            entries = borderStyleEntries,
-                            entryValues = borderStyleValues,
-                            selectedValue = favouritesBorderStyle,
-                            onValueChange = { favouritesBorderStyle = it },
+                            subtitle = stringResource(MiyorareFavouritesCardBorderStyle.resolve(favouritesBorderStyle).titleResId),
+                            onClick = { showBorderPicker = true },
                             icon = R.drawable.ic_grid,
                             shape = pos.shape,
                         )
@@ -992,6 +990,12 @@ private fun AppearanceScreen(
         item { Spacer(Modifier.height(24.dp).fillMaxWidth()) }
     }
 
+    if (showBorderPicker) {
+        FavouritesBorderPicker(
+            preferences = PreferenceManager.getDefaultSharedPreferences(ctx),
+            onDismiss = { showBorderPicker = false },
+        )
+    }
     if (showTitlePicker) {
         FavouritesTitlePicker(
             preferences = PreferenceManager.getDefaultSharedPreferences(ctx),

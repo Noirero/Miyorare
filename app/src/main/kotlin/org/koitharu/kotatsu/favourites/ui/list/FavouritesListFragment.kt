@@ -98,6 +98,7 @@ import org.koitharu.kotatsu.favourites.groups.ui.libraryGroupAD
 import org.koitharu.kotatsu.favourites.groups.ui.libraryGroupGridAD
 import org.koitharu.kotatsu.list.ui.MangaListFragment
 import org.koitharu.kotatsu.list.ui.adapter.ListItemType
+import org.koitharu.kotatsu.list.ui.adapter.configureCoverGlow
 import org.koitharu.kotatsu.list.ui.model.ModernCoverContext
 import org.koitharu.kotatsu.list.ui.adapter.MangaListAdapter
 import org.koitharu.kotatsu.list.ui.config.ListConfigSection
@@ -1498,6 +1499,7 @@ class FavouritesListFragment : MangaListFragment() {
 		private var shouldDrawFill = true
 		private var shouldDrawStroke = true
 		private var shouldDrawGlow = false
+		private var otherRowsGlow = false
 
 		fun update(level: VisualEffectLevel, surface: Int, primary: Int, tertiary: Int) {
 			val fillFraction = when (level) {
@@ -1519,6 +1521,7 @@ class FavouritesListFragment : MangaListFragment() {
 			shouldDrawFill = true
 			shouldDrawStroke = level != VisualEffectLevel.LIGHT
 			shouldDrawGlow = false
+			otherRowsGlow = false
 			radius = MiyorareVisualTokens.RADIUS_CARD_DP * density
 		}
 
@@ -1528,26 +1531,13 @@ class FavouritesListFragment : MangaListFragment() {
 			borderStyle: MiyorareFavouritesCardBorderStyle,
 		) {
 			val glass = palette.neonGlass()
-			glowPaint.color = glass.cardGlow
-			glowPaint.strokeWidth = density * when (level) {
-				VisualEffectLevel.LIGHT -> 2.6f
-				VisualEffectLevel.BALANCED -> 4.6f
-				VisualEffectLevel.FULL -> 6.6f
-			}
-			midGlowPaint.color = ColorUtils.setAlphaComponent(
-				glass.borderStrong,
-				(Color.alpha(glass.borderStrong) * 0.34f).roundToInt().coerceIn(0, 255),
-			)
-			midGlowPaint.strokeWidth = density * when (level) {
-				VisualEffectLevel.LIGHT -> 1.1f
-				VisualEffectLevel.BALANCED -> 1.8f
-				VisualEffectLevel.FULL -> 2.3f
-			}
+			configureCoverGlow(glowPaint, midGlowPaint, glass, level, density)
 			// MangaGridItemAD owns the crisp cover border. The RecyclerView decoration contributes
 			// only the soft halo, avoiding a second fill + stroke pass over every visible card.
 			shouldDrawFill = false
 			shouldDrawStroke = false
 			shouldDrawGlow = borderStyle.hasGlow
+			otherRowsGlow = borderStyle.outsideBookGrid.hasGlow
 			radius = MiyorareFavouritesVisualSpec.MANGA_CARD_RADIUS_DP * density
 		}
 
@@ -1573,20 +1563,19 @@ class FavouritesListFragment : MangaListFragment() {
 		}
 
 		override fun onDrawOver(canvas: Canvas, parent: RecyclerView, state: RecyclerView.State) {
-			if (!shouldDrawStroke && !shouldDrawGlow) return
+			if (!shouldDrawStroke && !shouldDrawGlow && !otherRowsGlow) return
 			for (index in 0 until parent.childCount) {
 				val child = parent.getChildAt(index)
-				if (
-					child.id == R.id.empty_view ||
-					child.height < minCardHeight ||
-					child.findViewById<View>(R.id.chips_tags) != null
-				) continue
-				if (shouldDrawGlow) {
+				if (child.id == R.id.empty_view || child.height < minCardHeight) continue
 				val viewType = parent.getChildViewHolder(child).itemViewType
-				if (viewType == ListItemType.STATE_LOADING.ordinal ||
-					viewType == ListItemType.FOOTER_LOADING.ordinal ||
-					child.getTag(R.id.tag_favourites_cover_pending) == true
-				) continue
+				val glow = if (viewType == ListItemType.MANGA_GRID.ordinal) shouldDrawGlow else otherRowsGlow
+				if (!glow && !shouldDrawStroke) continue
+				if (child.findViewById<View>(R.id.chips_tags) != null) continue
+				if (glow) {
+					if (viewType == ListItemType.STATE_LOADING.ordinal ||
+						viewType == ListItemType.FOOTER_LOADING.ordinal ||
+						child.getTag(R.id.tag_favourites_cover_pending) == true
+					) continue
 					bounds.set(
 						child.left + glowInset + child.translationX,
 						child.top + glowInset + child.translationY,
