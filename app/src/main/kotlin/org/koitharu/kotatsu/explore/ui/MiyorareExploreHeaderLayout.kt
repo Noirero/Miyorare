@@ -25,7 +25,7 @@ import kotlin.math.roundToInt
  * Preset-aware Semi/Clean presentation shell for Explore's compact browsing controls.
  *
  * Classic remains visually untouched. Source view mode is intentionally kept out of this header and
- * lives in Explore's overflow menu, leaving Manga / Novel / Extensions and content filters as the
+ * lives next to Sources, leaving Manga / Novel / Extensions and content filters as the
  * primary visible controls.
  */
 class MiyorareExploreHeaderLayout @JvmOverloads constructor(
@@ -65,12 +65,6 @@ class MiyorareExploreHeaderLayout @JvmOverloads constructor(
 		elevation = 0f
 		val glass = palette.neonGlass()
 
-		styleContentFilter(
-			findViewById(R.id.toggle_source_view),
-			glass = glass,
-			radius = radius.roundToInt(),
-			strokeWidth = strokeWidth,
-		)
 		styleContentFilter(
 			findViewById(R.id.toggle_content_filter),
 			glass = glass,

@@ -4,6 +4,7 @@ import android.content.Context
 import android.view.View
 import androidx.appcompat.widget.PopupMenu
 import androidx.recyclerview.widget.RecyclerView
+import org.koitharu.kotatsu.core.prefs.ListMode
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.model.getLanguageCode
 import org.koitharu.kotatsu.core.model.getTitle
@@ -75,6 +76,18 @@ class ExploreAdapter(
 	private var hostContext: Context? = null
 	private var selectedOrigin = ExploreSourceOriginFilter.ALL
 	private var selectedLanguage: String? = null
+	var sourceMode = ListMode.GRID
+		set(value) {
+			if (field == value) return
+			field = value
+			refreshSourceSections()
+		}
+	var modeEnabled = true
+		set(value) {
+			if (field == value) return
+			field = value
+			refreshSourceSections()
+		}
 	var sourcesExpanded = true
 		set(value) {
 			if (field == value) return
@@ -137,7 +150,7 @@ class ExploreAdapter(
 		)
 		addDelegate(
 			ListItemType.EXPLORE_SOURCE_FILTERS,
-			exploreSourceFiltersAD(::showOriginFilterMenu, ::showLanguageFilterMenu, listener::onClick),
+			exploreSourceFiltersAD(::showOriginFilterMenu, ::showLanguageFilterMenu, listener::onClick, listener::onSourceModeSelected),
 		)
 		addDelegate(ListItemType.HEADER, exploreListHeaderAD(headerClickListener))
 		addDelegate(ListItemType.EXPLORE_SOURCE_LIST, exploreSourceListItemAD(clickListener))
@@ -233,6 +246,7 @@ class ExploreAdapter(
 		val expanded = sourcesExpanded || isSearchingSources
 		val header = ExploreSourceFiltersItem(
 			selectedOrigin, selectedLanguage, expanded, isSearchingSources, allSources.isNotEmpty(),
+			mode = sourceMode, modeEnabled = modeEnabled,
 		)
 		if (!expanded) return listOf(header)
 		if (allSources.isEmpty()) return listOf(header) + items

@@ -250,7 +250,7 @@ class SettingsSearchHelper @Inject constructor(
             }
             group(sectionCrumbs, R.string.sources_section_display) { crumbs ->
                 addItem(AppSettings.KEY_SOURCES_ORDER, R.string.sort_order, breadcrumbs = crumbs, fragmentClass = ExtensionsSettingsFragment::class.java)
-                addItem(AppSettings.KEY_SOURCES_GRID, R.string.show_in_grid_view, breadcrumbs = crumbs, fragmentClass = ExtensionsSettingsFragment::class.java)
+                addItem(AppSettings.KEY_EXPLORE_SOURCE_MODE, R.string.miyorare_display_mode, breadcrumbs = crumbs, fragmentClass = ExtensionsSettingsFragment::class.java)
             }
             group(sectionCrumbs, R.string.sources_section_privacy) { crumbs ->
                 addItem(AppSettings.KEY_DISABLE_NSFW, R.string.disable_nsfw, R.string.disable_nsfw_summary, crumbs, ExtensionsSettingsFragment::class.java)

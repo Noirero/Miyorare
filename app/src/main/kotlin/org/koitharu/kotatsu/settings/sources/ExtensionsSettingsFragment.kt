@@ -25,6 +25,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import dagger.hilt.android.AndroidEntryPoint
+import org.koitharu.kotatsu.core.prefs.ListMode
+import org.koitharu.kotatsu.explore.ui.exploreLabel
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.nav.router
 import org.koitharu.kotatsu.core.prefs.AppSettings
@@ -254,7 +256,11 @@ private fun ExtensionsScreen(
 	}
 
 	var sortOrder by rememberStringPref(AppSettings.KEY_SOURCES_ORDER, SourcesSortOrder.ALPHABETIC.name)
-	var grid by rememberBooleanPref(AppSettings.KEY_SOURCES_GRID, true)
+	val legacyGrid by rememberBooleanPref(AppSettings.KEY_SOURCES_GRID, true)
+	var sourceMode by rememberStringPref(
+		AppSettings.KEY_EXPLORE_SOURCE_MODE,
+		if (legacyGrid) ListMode.GRID.name else ListMode.DETAILED_LIST.name,
+	)
 	var noNsfw by rememberBooleanPref(AppSettings.KEY_DISABLE_NSFW, false)
 	var incognitoNsfw by rememberStringPref(AppSettings.KEY_INCOGNITO_NSFW, "ASK")
 	var autoUpdateExtensions by rememberBooleanPref(AppSettings.KEY_AUTO_UPDATE_EXTENSIONS, false)
@@ -384,10 +390,12 @@ private fun ExtensionsScreen(
 					)
 				}
 				item { pos ->
-					SwitchSettingsItem(
-						title = stringResource(R.string.show_in_grid_view),
-						checked = grid,
-						onCheckedChange = { grid = it },
+					ListSettingsItem(
+						title = stringResource(R.string.miyorare_display_mode),
+						entries = ListMode.entries.map { ctx.getString(it.exploreLabel) },
+						entryValues = ListMode.entries.map { it.name },
+						selectedValue = sourceMode,
+						onValueChange = { sourceMode = it },
 						icon = R.drawable.ic_grid,
 						shape = pos.shape,
 					)

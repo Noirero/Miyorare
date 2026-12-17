@@ -2,4 +2,5 @@
 <resources>
 	<string name="explore_expanded">Terbuka</string>
 	<string name="explore_collapsed">Tertutup</string>
+	<string name="cover_only">Hanya sampul</string>
 </resources>

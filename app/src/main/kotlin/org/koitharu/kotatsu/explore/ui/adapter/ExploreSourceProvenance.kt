@@ -1,6 +1,7 @@
 package org.koitharu.kotatsu.explore.ui.adapter
 
 import androidx.annotation.StringRes
+import org.koitharu.kotatsu.core.prefs.ListMode
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.model.unwrap
 import org.koitharu.kotatsu.explore.ui.model.MangaSourceItem
@@ -43,6 +44,8 @@ data class ExploreSourceFiltersItem(
 	val expanded: Boolean = true,
 	val searching: Boolean = false,
 	val hasSources: Boolean = true,
+	val mode: ListMode = ListMode.GRID,
+	val modeEnabled: Boolean = true,
 ) : ListModel {
 	override fun areItemsTheSame(other: ListModel): Boolean = other is ExploreSourceFiltersItem
 }

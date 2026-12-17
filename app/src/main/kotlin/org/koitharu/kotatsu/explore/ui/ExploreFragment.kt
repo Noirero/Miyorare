@@ -14,6 +14,7 @@ import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
+import org.koitharu.kotatsu.core.prefs.ListMode
 import org.koitharu.kotatsu.explore.ui.model.RecommendationsItem
 import org.koitharu.kotatsu.explore.ui.model.ExploreButtons
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
@@ -220,13 +221,6 @@ class ExploreFragment :
 			addItemDecoration(TypedListSpacingDecoration(context, false))
 		}
 		header.buttonManage.setOnClickListener { router.openSourcesCatalog(isExternalOnly = true) }
-		header.toggleSourceView.addOnButtonCheckedListener { _, checkedId, isChecked ->
-			if (!isChecked) return@addOnButtonCheckedListener
-			when (checkedId) {
-				R.id.button_source_view_modern -> viewModel.setSourcesGridMode(true)
-				R.id.button_source_view_list -> viewModel.setSourcesGridMode(false)
-			}
-		}
 		header.buttonContentFilterNsfw.isVisible = viewModel.isNsfwVisible.value
 		header.toggleContentFilter.addOnButtonCheckedListener { _, checkedId, isChecked ->
 			if (!isChecked) return@addOnButtonCheckedListener
@@ -316,13 +310,6 @@ class ExploreFragment :
 		viewModel.onError.observeEvent(viewLifecycleOwner, SnackbarErrorObserver(binding.pager, this))
 		viewModel.onOpenManga.observeEvent(viewLifecycleOwner, ::onOpenManga)
 		viewModel.onActionDone.observeEvent(viewLifecycleOwner, ReversibleActionObserver(binding.pager))
-		viewModel.isGrid.observe(viewLifecycleOwner) { isGrid ->
-			val checkedId = if (isGrid) R.id.button_source_view_modern else R.id.button_source_view_list
-			if (header.toggleSourceView.checkedButtonId != checkedId) {
-				header.toggleSourceView.check(checkedId)
-			}
-			pages.forEach { it?.applyLayoutManager(isGrid) }
-		}
 		viewModel.onShowSuggestionsTip.observeEvent(viewLifecycleOwner) {
 			showSuggestionsTip()
 		}
@@ -354,7 +341,7 @@ class ExploreFragment :
 			addItemDecoration(TypedListSpacingDecoration(context, false))
 			checkNotNull(sourceSelectionController).attachToRecyclerView(this)
 			isNestedScrollingEnabled = true
-			applyLayoutManager(viewModel.isGrid.value)
+			applyLayoutManager(viewModel.sourceMode.value.usesGrid)
 			applyExplorePageInsets(this)
 			addOnScrollListener(object : RecyclerView.OnScrollListener() {
 				override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
@@ -377,6 +364,10 @@ class ExploreFragment :
 		}
 		adapter.sourcesExpanded = settings.isExploreSourcesExpanded
 		adapter.setSourceQuery(sourceSearchSessionQuery.orEmpty())
+		viewModel.sourceMode.observe(viewLifecycleOwner) { mode ->
+			adapter.sourceMode = mode
+			recyclerView.applyLayoutManager(mode.usesGrid)
+		}
 		viewModel.sources.observe(viewLifecycleOwner) { content ->
 			adapter.submitSourceItems(content[isNovel])
 		}
@@ -666,14 +657,14 @@ class ExploreFragment :
 	override fun onActionModeStarted(mode: ActionMode) {
 		viewBinding?.pager?.isUserInputEnabled = false
 		viewBinding?.header?.tabsKind?.setTabsEnabled(false)
-		viewBinding?.header?.toggleSourceView?.isEnabled = false
+		pages.forEach { (it?.adapter as? ExploreAdapter)?.modeEnabled = false }
 		viewBinding?.header?.toggleContentFilter?.isEnabled = false
 	}
 
 	override fun onActionModeFinished(mode: ActionMode) {
 		viewBinding?.pager?.isUserInputEnabled = true
 		viewBinding?.header?.tabsKind?.setTabsEnabled(true)
-		viewBinding?.header?.toggleSourceView?.isEnabled = true
+		pages.forEach { (it?.adapter as? ExploreAdapter)?.modeEnabled = true }
 		viewBinding?.header?.toggleContentFilter?.isEnabled = true
 	}
 
@@ -1007,6 +998,10 @@ class ExploreFragment :
 
 	private fun normalizeSourceLanguage(language: String): String {
 		return getExternalExtensionLangCode(language).ifBlank { "other" }.lowercase(Locale.ROOT)
+	}
+
+	override fun onSourceModeSelected(mode: ListMode) {
+		settings.exploreSourceMode = mode
 	}
 
 	override fun onClick(v: View) {

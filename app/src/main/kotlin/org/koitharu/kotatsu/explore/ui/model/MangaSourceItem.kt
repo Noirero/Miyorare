@@ -1,12 +1,13 @@
 package org.koitharu.kotatsu.explore.ui.model
 
+import org.koitharu.kotatsu.core.prefs.ListMode
 import org.koitharu.kotatsu.core.model.MangaSourceInfo
 import org.koitharu.kotatsu.list.ui.model.ListModel
 import org.koitharu.kotatsu.parsers.util.longHashCode
 
 data class MangaSourceItem(
 	val source: MangaSourceInfo,
-	val isGrid: Boolean,
+	val mode: ListMode,
 	val summary: String? = null,
 	val isMiyorareSource: Boolean = false,
 ) : ListModel {

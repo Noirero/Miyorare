@@ -10,6 +10,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.koitharu.kotatsu.core.prefs.ListMode
 import org.koitharu.kotatsu.core.model.LocalMangaSource
 import org.koitharu.kotatsu.core.model.MangaSourceInfo
 import org.koitharu.kotatsu.core.prefs.AppSettings
@@ -68,12 +69,13 @@ class ExplorePrivatePaletteRuntimeTest {
 						adapter.sourcesExpanded = settings.isExploreSourcesExpanded
 					}
 					override fun onRetryClick(error: Throwable) = Unit
+					override fun onSourceModeSelected(mode: ListMode) = Unit
 					override fun onEmptyActionClick() = Unit
 					override fun onListHeaderClick(item: ListHeader, view: View) = Unit
 				}
 				adapter = ExploreAdapter(listener, { _, _ -> }, { _, _ -> }, {})
 				host.adapter = adapter
-				val pinned = MangaSourceItem(MangaSourceInfo(LocalMangaSource, true, true), isGrid = true)
+				val pinned = MangaSourceItem(MangaSourceInfo(LocalMangaSource, true, true), mode = ListMode.GRID)
 				val rows = listOf(pinned)
 				fun row(index: Int): View {
 					val holder = adapter.createViewHolder(host, adapter.getItemViewType(index))
@@ -110,6 +112,57 @@ class ExplorePrivatePaletteRuntimeTest {
 	}
 
 	@Test
+	fun sourceModesRestoreLegacyChoicesAndBindAllFourLayouts() {
+		val instrumentation = InstrumentationRegistry.getInstrumentation()
+		val context = instrumentation.targetContext
+		val prefs = PreferenceManager.getDefaultSharedPreferences(context)
+		val oldKey = AppSettings.KEY_SOURCES_GRID
+		val newKey = AppSettings.KEY_EXPLORE_SOURCE_MODE
+		val saved = prefs.all
+		try {
+			prefs.edit().remove(newKey).putBoolean(oldKey, false).commit()
+			val settings = AppSettings(context)
+			assertEquals(ListMode.DETAILED_LIST, settings.exploreSourceMode)
+			prefs.edit().putBoolean(oldKey, true).commit()
+			assertEquals(ListMode.GRID, settings.exploreSourceMode)
+			instrumentation.runOnMainSync {
+				val parent = FrameLayout(ContextThemeWrapper(context, R.style.Theme_Kotatsu))
+				val source = MangaSourceInfo(LocalMangaSource, true, true)
+				for (mode in ListMode.entries) {
+					settings.exploreSourceMode = mode
+					assertEquals(mode, AppSettings(context).exploreSourceMode)
+					val adapter = BaseListAdapter<ListModel>()
+						.addDelegate(ListItemType.EXPLORE_SOURCE_GRID,
+							org.koitharu.kotatsu.explore.ui.adapter.exploreSourceGridItemAD { _, _ -> })
+						.addDelegate(ListItemType.EXPLORE_SOURCE_LIST,
+							org.koitharu.kotatsu.explore.ui.adapter.exploreSourceListItemAD { _, _ -> })
+					adapter.items = listOf(MangaSourceItem(source, mode, "Summary"))
+					val type = adapter.getItemViewType(0)
+					val grid = mode == ListMode.GRID || mode == ListMode.COVER_ONLY
+					assertEquals((if (grid) ListItemType.EXPLORE_SOURCE_GRID else ListItemType.EXPLORE_SOURCE_LIST).ordinal, type)
+					val holder = adapter.createViewHolder(parent, type)
+					adapter.bindViewHolder(holder, 0)
+					val row = holder.itemView
+					val title = row.findViewById<android.widget.TextView>(R.id.textView_title)
+					assertEquals(mode != ListMode.COVER_ONLY, title.visibility == View.VISIBLE)
+					assertEquals(View.VISIBLE, row.findViewById<View>(R.id.imageView_icon).visibility)
+					if (mode == ListMode.COVER_ONLY) assertEquals(title.text.toString(), row.contentDescription)
+					if (!grid) {
+						val summary = row.findViewById<android.widget.TextView>(R.id.textView_subtitle)
+						assertEquals(mode == ListMode.DETAILED_LIST, summary.visibility == View.VISIBLE)
+						if (mode == ListMode.DETAILED_LIST) assertEquals("Summary", summary.text.toString())
+					}
+				}
+			}
+		} finally {
+			prefs.edit().apply {
+				if (oldKey in saved) putBoolean(oldKey, saved[oldKey] as Boolean) else remove(oldKey)
+				putString(newKey, saved[newKey] as? String)
+			}.commit()
+		}
+	}
+
+	@Test
 	fun headerAndRowsUseAllSixPrivatePalettesAndRestoreNormalAndClassic() {
 		val context = InstrumentationRegistry.getInstrumentation().targetContext
 		val prefs = PreferenceManager.getDefaultSharedPreferences(context)
@@ -124,8 +177,7 @@ class ExplorePrivatePaletteRuntimeTest {
 					fun colors(): List<Int?> {
 						// Reinflate and recreate holders as PrivateWorkspace does when returning from Settings.
 						val header = LayoutInflater.from(themed).inflate(R.layout.layout_explore_header, null)
-						val headerColors = listOf(R.id.button_source_view_modern, R.id.button_source_view_list,
-							R.id.button_content_filter_all, R.id.button_content_filter_sfw, R.id.button_content_filter_nsfw).flatMap { id ->
+						val headerColors = listOf(R.id.button_content_filter_all, R.id.button_content_filter_sfw, R.id.button_content_filter_nsfw).flatMap { id ->
 							val button = header.findViewById<MaterialButton>(id)
 							val checked = intArrayOf(android.R.attr.state_checked, android.R.attr.state_enabled)
 							listOf(button.backgroundTintList?.getColorForState(checked, 0),
@@ -151,6 +203,8 @@ class ExplorePrivatePaletteRuntimeTest {
 							suggestions.findViewById<MaterialButton>(R.id.button_more).currentTextColor,
 							suggestions.findViewById<MaterialButton>(R.id.button_visibility).iconTint?.defaultColor,
 							filters.findViewById<MaterialButton>(R.id.button_origin).strokeColor?.defaultColor,
+							filters.findViewById<android.widget.ImageButton>(R.id.source_mode).imageTintList?.defaultColor,
+							filters.findViewById<android.widget.TextView>(R.id.textView_title).currentTextColor,
 						)
 					}
 					activity.intent.putExtra(EXTRA_FAVOURITE_SPACE, FavouriteSpace.NORMAL.dbValue)
@@ -166,8 +220,8 @@ class ExplorePrivatePaletteRuntimeTest {
 						assertEquals(themed.miyorareViewPaletteFromPreferences(privateFavourites = true), actual)
 						val glass = actual.neonGlass()
 						val rendered = colors()
-						assertEquals(List(5) { listOf(glass.selectedSurface, glass.selectedBorder) }.flatten() +
-							listOf(actual.surfaceContainerHigh, actual.primary, actual.primary, actual.outlineVariant), rendered)
+						assertEquals(List(3) { listOf(glass.selectedSurface, glass.selectedBorder) }.flatten() +
+							listOf(actual.surfaceContainerHigh, actual.primary, actual.primary, actual.outlineVariant, actual.primary, actual.onSurface), rendered)
 						allPrivateColors.add(rendered)
 						activity.intent.putExtra(EXTRA_FAVOURITE_SPACE, FavouriteSpace.NORMAL.dbValue)
 						assertNull(themed.explicitPrivateViewPaletteFromPreferences())
