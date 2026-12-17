@@ -75,6 +75,12 @@ class ExploreAdapter(
 	private var hostContext: Context? = null
 	private var selectedOrigin = ExploreSourceOriginFilter.ALL
 	private var selectedLanguage: String? = null
+	var sourcesExpanded = true
+		set(value) {
+			if (field == value) return
+			field = value
+			refreshSourceSections()
+		}
 	private var sourceQuery = ""
 	private val isSearchingSources get() = sourceQuery.isNotEmpty()
 	var onSourceItemsCommitted: (() -> Unit)? = null
@@ -131,7 +137,7 @@ class ExploreAdapter(
 		)
 		addDelegate(
 			ListItemType.EXPLORE_SOURCE_FILTERS,
-			exploreSourceFiltersAD(::showOriginFilterMenu, ::showLanguageFilterMenu),
+			exploreSourceFiltersAD(::showOriginFilterMenu, ::showLanguageFilterMenu, listener::onClick),
 		)
 		addDelegate(ListItemType.HEADER, exploreListHeaderAD(headerClickListener))
 		addDelegate(ListItemType.EXPLORE_SOURCE_LIST, exploreSourceListItemAD(clickListener))
@@ -223,7 +229,13 @@ class ExploreAdapter(
 	private fun buildDisplayedItems(items: List<ListModel>): List<ListModel> {
 		val context = hostContext ?: return items
 		val allSources = items.filterIsInstance<MangaSourceItem>()
-		if (allSources.isEmpty()) return items
+		// Search opens the projection only. Never reset the saved parent or its child accordions.
+		val expanded = sourcesExpanded || isSearchingSources
+		val header = ExploreSourceFiltersItem(
+			selectedOrigin, selectedLanguage, expanded, isSearchingSources, allSources.isNotEmpty(),
+		)
+		if (!expanded) return listOf(header)
+		if (allSources.isEmpty()) return listOf(header) + items
 
 		if (selectedOrigin != ExploreSourceOriginFilter.ALL &&
 			allSources.none { it.exploreSourceOrigin().matches(selectedOrigin) }
@@ -267,7 +279,7 @@ class ExploreAdapter(
 		val trailingItems = items.filterNot { item -> item is MangaSourceItem || item is ListHeader }
 
 		return buildList(items.size + 18) {
-			add(ExploreSourceFiltersItem(selectedOrigin, selectedLanguage))
+			add(header.copy(origin = selectedOrigin, language = selectedLanguage))
 			if (isSearchingSources && filteredSources.isEmpty()) {
 				add(EmptyState(R.drawable.ic_empty_common, R.string.nothing_found, 0, 0))
 				return@buildList

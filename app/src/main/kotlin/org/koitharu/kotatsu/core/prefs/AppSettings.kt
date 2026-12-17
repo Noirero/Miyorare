@@ -927,6 +927,10 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		get() = prefs.getEnumValue(KEY_SOURCES_ORDER, SourcesSortOrder.ALPHABETIC)
 		set(value) = prefs.edit { putEnumValue(KEY_SOURCES_ORDER, value) }
 
+	var isExploreSourcesExpanded: Boolean
+		get() = prefs.getBoolean(KEY_EXPLORE_SOURCES_EXPANDED, true)
+		set(value) = prefs.edit { putBoolean(KEY_EXPLORE_SOURCES_EXPANDED, value) }
+
 	var isSourcesGridMode: Boolean
 		get() = prefs.getBoolean(KEY_SOURCES_GRID, true)
 		set(value) = prefs.edit { putBoolean(KEY_SOURCES_GRID, value) }
@@ -1680,6 +1684,7 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		const val KEY_WEBTOON_PULL_GESTURE = "webtoon_pull_gesture"
 		const val KEY_PREFETCH_CONTENT = "prefetch_content"
 		const val KEY_APP_LOCALE = "app_locale"
+		const val KEY_EXPLORE_SOURCES_EXPANDED = "explore_sources_expanded"
 		const val KEY_SOURCES_GRID = "sources_grid"
 		const val KEY_TIPS_CLOSED = "tips_closed"
 		const val KEY_SSL_BYPASS = "ssl_bypass"

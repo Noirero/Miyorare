@@ -40,6 +40,9 @@ enum class ExploreSourceOriginFilter {
 data class ExploreSourceFiltersItem(
 	val origin: ExploreSourceOriginFilter,
 	val language: String?,
+	val expanded: Boolean = true,
+	val searching: Boolean = false,
+	val hasSources: Boolean = true,
 ) : ListModel {
 	override fun areItemsTheSame(other: ListModel): Boolean = other is ExploreSourceFiltersItem
 }

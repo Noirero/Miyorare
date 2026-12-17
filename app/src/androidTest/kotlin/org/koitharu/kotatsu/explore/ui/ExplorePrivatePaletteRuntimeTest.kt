@@ -4,6 +4,18 @@ import android.view.ContextThemeWrapper
 import android.view.LayoutInflater
 import android.view.View
 import android.widget.FrameLayout
+import androidx.recyclerview.widget.RecyclerView
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.koitharu.kotatsu.core.model.LocalMangaSource
+import org.koitharu.kotatsu.core.model.MangaSourceInfo
+import org.koitharu.kotatsu.core.prefs.AppSettings
+import org.koitharu.kotatsu.explore.ui.adapter.ExploreAdapter
+import org.koitharu.kotatsu.explore.ui.adapter.ExploreListEventListener
+import org.koitharu.kotatsu.explore.ui.model.MangaSourceItem
 import androidx.activity.ComponentActivity
 import androidx.preference.PreferenceManager
 import androidx.test.core.app.ActivityScenario
@@ -36,6 +48,66 @@ import org.koitharu.kotatsu.list.ui.model.ListModel
 
 /** Synthetic host and real header/delegate Views; no Private data, session mutation or security bypass. */
 class ExplorePrivatePaletteRuntimeTest {
+
+	@Test
+	fun sourcesRememberCollapseAndSearchTemporarilyRevealsPinnedResults() = runBlocking {
+		val context = InstrumentationRegistry.getInstrumentation().targetContext
+		val prefs = PreferenceManager.getDefaultSharedPreferences(context)
+		val key = AppSettings.KEY_EXPLORE_SOURCES_EXPANDED
+		val saved = prefs.all[key] as? Boolean
+		try {
+			prefs.edit().remove(key).commit()
+			withContext(Dispatchers.Main) {
+				val settings = AppSettings(context)
+				assertTrue(settings.isExploreSourcesExpanded)
+				val host = RecyclerView(ContextThemeWrapper(context, R.style.Theme_Kotatsu))
+				lateinit var adapter: ExploreAdapter
+				val listener = object : ExploreListEventListener {
+					override fun onClick(v: View) {
+						settings.isExploreSourcesExpanded = !settings.isExploreSourcesExpanded
+						adapter.sourcesExpanded = settings.isExploreSourcesExpanded
+					}
+					override fun onRetryClick(error: Throwable) = Unit
+					override fun onEmptyActionClick() = Unit
+					override fun onListHeaderClick(item: ListHeader, view: View) = Unit
+				}
+				adapter = ExploreAdapter(listener, { _, _ -> }, { _, _ -> }, {})
+				host.adapter = adapter
+				val pinned = MangaSourceItem(MangaSourceInfo(LocalMangaSource, true, true), isGrid = true)
+				val rows = listOf(pinned)
+				fun row(index: Int): View {
+					val holder = adapter.createViewHolder(host, adapter.getItemViewType(index))
+					adapter.bindViewHolder(holder, index)
+					return holder.itemView
+				}
+				adapter.emit(rows)
+				assertTrue(pinned in adapter.items)
+				row(1).performClick()
+				adapter.emit(rows)
+				assertFalse(pinned in adapter.items)
+				row(0).findViewById<View>(R.id.textView_title).performClick()
+				adapter.emit(rows)
+				assertFalse(AppSettings(context).isExploreSourcesExpanded)
+				assertEquals(1, adapter.items.size)
+				assertEquals(View.GONE, row(0).findViewById<View>(R.id.source_filters).visibility)
+				adapter.setSourceQuery(context.getString(R.string.local_storage))
+				adapter.emit(rows)
+				assertTrue(pinned in adapter.items)
+				assertFalse(settings.isExploreSourcesExpanded)
+				adapter.setSourceQuery("")
+				adapter.emit(rows)
+				assertEquals(1, adapter.items.size)
+				row(0).findViewById<View>(R.id.textView_title).performClick()
+				adapter.emit(rows)
+				assertTrue(AppSettings(context).isExploreSourcesExpanded)
+				assertEquals(2, adapter.items.size)
+				assertFalse(pinned in adapter.items)
+				host.adapter = null
+			}
+		} finally {
+			if (saved == null) prefs.edit().remove(key).commit() else prefs.edit().putBoolean(key, saved).commit()
+		}
+	}
 
 	@Test
 	fun headerAndRowsUseAllSixPrivatePalettesAndRestoreNormalAndClassic() {

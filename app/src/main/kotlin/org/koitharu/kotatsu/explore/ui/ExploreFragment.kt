@@ -375,6 +375,7 @@ class ExploreFragment :
 				}
 			}
 		}
+		adapter.sourcesExpanded = settings.isExploreSourcesExpanded
 		adapter.setSourceQuery(sourceSearchSessionQuery.orEmpty())
 		viewModel.sources.observe(viewLifecycleOwner) { content ->
 			adapter.submitSourceItems(content[isNovel])
@@ -1010,6 +1011,11 @@ class ExploreFragment :
 
 	override fun onClick(v: View) {
 		when (v.id) {
+			R.id.textView_title -> {
+				val expanded = !settings.isExploreSourcesExpanded
+				settings.isExploreSourcesExpanded = expanded
+				pages.forEach { (it?.adapter as? ExploreAdapter)?.sourcesExpanded = expanded }
+			}
 			R.id.button_local -> router.openList(LocalMangaSource, null, null)
 			R.id.button_bookmarks -> router.openBookmarks()
 			R.id.button_downloads -> router.openDownloads()

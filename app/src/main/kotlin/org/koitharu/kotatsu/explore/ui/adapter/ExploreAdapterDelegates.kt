@@ -102,9 +102,11 @@ fun exploreButtonsAD(
 fun exploreSourceFiltersAD(
 	onOriginClick: (View) -> Unit,
 	onLanguageClick: (View) -> Unit,
+	onToggle: (View) -> Unit = {},
 ) = adapterDelegateViewBinding<ExploreSourceFiltersItem, ListModel, ItemExploreSourceFiltersBinding>(
 	{ layoutInflater, parent -> ItemExploreSourceFiltersBinding.inflate(layoutInflater, parent, false) },
 ) {
+	binding.textViewTitle.setOnClickListener { onToggle(it) }
 	binding.buttonOrigin.setOnClickListener { view -> onOriginClick(view) }
 	binding.buttonLanguage.setOnClickListener { view -> onLanguageClick(view) }
 	context.explicitPrivateViewPaletteFromPreferences()?.let { palette ->
@@ -117,6 +119,16 @@ fun exploreSourceFiltersAD(
 		}
 	}
 	bind {
+		binding.sourceFilters.isVisible = item.expanded && item.hasSources
+		binding.textViewTitle.apply {
+			isEnabled = !item.searching
+			val chevron = if (item.expanded) R.drawable.ic_expand_more else R.drawable.ic_chevron_right
+			setCompoundDrawablesRelativeWithIntrinsicBounds(0, 0, chevron, 0)
+			compoundDrawablesRelative[2]?.mutate()?.setTint(currentTextColor)
+			androidx.core.view.ViewCompat.setStateDescription(
+				this, context.getString(if (item.expanded) R.string.explore_expanded else R.string.explore_collapsed),
+			)
+		}
 		val origin = context.getString(item.origin.titleRes())
 		binding.buttonOrigin.text = "${context.getString(R.string.explore_source_origin_filter)}: $origin"
 		val language = item.language?.let(::buildExploreLanguageLabel)
