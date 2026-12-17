@@ -393,9 +393,7 @@ class ExploreViewModel @Inject constructor(
 				suggestionRepository.observeDiscovery(if (disabled) setOf(ListFilterOption.SFW) else emptySet())
 					.map { disabled to it }
 			}
-		// Keep the sampled IDs across unrelated revisions; use the newest eligible records.
-		var previousIds = emptySet<Long>()
-		var sampledIds = emptyList<Long>()
+		val sampler = ExploreSuggestionSampler()
 		combine(
 			candidates,
 			settings.observeAsFlow(AppSettings.KEY_SUGGESTIONS_HIDE_LIBRARY) { isSuggestionsHideLibrary },
@@ -403,13 +401,8 @@ class ExploreViewModel @Inject constructor(
 			if (snapshot == null || !snapshot.isCurrent) return@combine null
 			val eligible = snapshot.rows
 			val visible = if (hideLibrary) eligible.filterNot { it.inNormalLibrary } else eligible
-			val byId = visible.associate { it.manga.id to it.manga }
-			if (byId.keys != previousIds) {
-				previousIds = byId.keys.toSet()
-				sampledIds = previousIds.shuffled().take(SUGGESTIONS_COUNT)
-			}
 			RecommendationsItem(
-				sampledIds.mapNotNull(byId::get).toRecommendationList(),
+				sampler.select(visible).toRecommendationList(),
 				eligible.size - visible.size,
 				snapshot.revision.generation,
 				hideLibrary,
@@ -458,7 +451,6 @@ class ExploreViewModel @Inject constructor(
 		private const val MIYORARE_MARKER = "miyorare"
 		private const val SOURCE_PRESENTATION_CACHE_LIMIT = 512
 		private const val TIP_LANGUAGES = "languages_note"
-		private const val SUGGESTIONS_COUNT = 8
 		private const val NO_ACTION_STRING_RES = 0
 
 		private val loadingSources = ExploreSources(listOf(LoadingState), listOf(LoadingState))

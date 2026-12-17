@@ -52,7 +52,9 @@ class SuggestionRepository @Inject constructor(
 			db.getSuggestionDao().observeDiscovery(filterOptions).map { rows ->
 				SuggestionCandidates(
 					revision, edit,
-					rows.map { SuggestionCandidate(it.manga.toManga(emptySet(), null), it.inNormalLibrary) },
+					rows.map {
+						SuggestionCandidate(it.manga.toManga(emptySet(), null), it.inNormalLibrary, it.suggestion.relevance)
+					},
 				).takeIf { it.isCurrent }
 			}
 		}
