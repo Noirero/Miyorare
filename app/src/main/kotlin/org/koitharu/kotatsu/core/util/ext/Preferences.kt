@@ -6,6 +6,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flow
@@ -32,6 +33,7 @@ fun SharedPreferences.observeChanges(): Flow<String?> = callbackFlow {
 	// Keep that callback constant-time: record each distinct pending key and wake a background drain.
 	// Repeated writes to the same key can be coalesced because collectors read the latest preference
 	// value, while different keys must not be conflated or dropped.
+	// A rendezvous output keeps the backlog here so only the background drain waits for a collector.
 	val pendingKeys = LinkedHashSet<String?>()
 	val drainSignal = Channel<Unit>(Channel.CONFLATED)
 	val drainJob = launch(Dispatchers.Default) {
@@ -60,7 +62,7 @@ fun SharedPreferences.observeChanges(): Flow<String?> = callbackFlow {
 		drainSignal.close()
 		drainJob.cancel()
 	}
-}
+}.buffer(Channel.RENDEZVOUS)
 
 fun <T> SharedPreferences.observe(key: String, valueProducer: suspend () -> T): Flow<T> = flow {
 	emit(valueProducer())
