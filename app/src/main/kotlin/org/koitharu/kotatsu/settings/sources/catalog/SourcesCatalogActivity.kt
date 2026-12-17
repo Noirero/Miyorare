@@ -87,6 +87,7 @@ import rikka.shizuku.Shizuku
 import java.io.File
 import java.io.IOException
 import java.util.Locale
+import java.util.UUID
 import javax.inject.Inject
 
 /** Prefix of the extension apks cached in [android.content.Context.getCacheDir] while installing. */
@@ -137,7 +138,7 @@ class SourcesCatalogActivity : BaseActivity<ActivitySourcesCatalogBinding>(),
 	private val pendingInstallQueue = ArrayDeque<SourcesCatalogViewModel.InstallRequest>()
 	private val pendingDownloadedInstalls = ArrayDeque<Long>()
 	private val downloadRequestsById = HashMap<Long, PendingDownload>()
-	private val cancelledDownloadIds = HashSet<Long>()
+	private val manualDownloads by lazy { ManualExtensionDownloads(lifecycleScope, ::processInstallQueue) }
 	private var nextDownloadId = 1L
 	private var activeInstallerPackage: String? = null
 	private var activeInstallerFileName: String? = null
@@ -203,6 +204,7 @@ class SourcesCatalogActivity : BaseActivity<ActivitySourcesCatalogBinding>(),
 				viewModel.clearExtensionInProgress(pending?.packageName)
 				removeDownloadedApk(pending?.fileName)
 				downloadRequestsById.remove(replacementDownloadId)
+				manualDownloads.finish(replacementDownloadId)
 				pending?.packageName?.let { recordBatchResult(it, false) }
 			}
 			processDownloadedInstallerQueue()
@@ -466,6 +468,7 @@ class SourcesCatalogActivity : BaseActivity<ActivitySourcesCatalogBinding>(),
 	}
 
 	override fun onDestroy() {
+		cancelPendingInstalls(recordAsFailed = true)
 		runCatching { Shizuku.removeRequestPermissionResultListener(shizukuPermissionListener) }
 		super.onDestroy()
 	}
@@ -1004,17 +1007,22 @@ class SourcesCatalogActivity : BaseActivity<ActivitySourcesCatalogBinding>(),
 	}
 
 	private fun processInstallQueue() {
-		val next = pendingInstallQueue.firstOrNull() ?: return
-		if (
-			!next.isNovelPlugin &&
-			next.mode == ExtensionInstallMode.SYSTEM &&
-			installerPreferences.method == ExtensionInstallerMethod.SYSTEM &&
-			!canInstallPackages()
-		) {
-			requestInstallPackagesPermission()
-			return
+		while (true) {
+			val next = pendingInstallQueue.firstOrNull() ?: return
+			if (!next.isNovelPlugin && !manualDownloads.canStart) return
+			if (
+				!next.isNovelPlugin &&
+				next.mode == ExtensionInstallMode.SYSTEM &&
+				installerPreferences.method == ExtensionInstallerMethod.SYSTEM &&
+				!canInstallPackages()
+			) {
+				requestInstallPackagesPermission()
+				return
+			}
+			downloadAndInstallExtension(pendingInstallQueue.removeFirst())
+			// Novel plugins keep their existing download/install path and completion-driven advance.
+			if (next.isNovelPlugin) return
 		}
-		downloadAndInstallExtension(pendingInstallQueue.removeFirst())
 	}
 
 	private fun downloadAndInstallExtension(requestModel: SourcesCatalogViewModel.InstallRequest) {
@@ -1023,7 +1031,9 @@ class SourcesCatalogActivity : BaseActivity<ActivitySourcesCatalogBinding>(),
 			return
 		}
 		val downloadId = nextDownloadId++
-		val fileName = "$EXTENSION_APK_PREFIX${requestModel.packageName}.apk"
+		// A cancelled request may still be unwinding IO when the same package is queued again.
+		val fileName = "$EXTENSION_APK_PREFIX${requestModel.packageName}_${UUID.randomUUID()}.apk"
+		val call = httpClient.newCall(Request.Builder().url(requestModel.url).get().build())
 		downloadRequestsById[downloadId] = PendingDownload(
 			packageName = requestModel.packageName,
 			fileName = fileName,
@@ -1034,25 +1044,22 @@ class SourcesCatalogActivity : BaseActivity<ActivitySourcesCatalogBinding>(),
 		if (updateBatch?.pendingPackages?.contains(requestModel.packageName) != true) {
 			Toast.makeText(this, R.string.download_started, Toast.LENGTH_SHORT).show()
 		}
-		lifecycleScope.launch {
-			val result = runCatching {
-				withContext(Dispatchers.IO) { downloadApk(requestModel.url, fileName) }
-			}
-			if (cancelledDownloadIds.remove(downloadId)) {
-				removeDownloadedApk(fileName)
-				return@launch
-			}
-			if (result.isSuccess) {
+		manualDownloads.start(
+			id = downloadId,
+			cancelDownload = call::cancel,
+			cleanup = { removeDownloadedApk(fileName) },
+			download = { withContext(Dispatchers.IO) { downloadExtensionApk(call, File(cacheDir, fileName)) } },
+			onReady = {
 				pendingDownloadedInstalls += downloadId
 				processDownloadedInstallerQueue()
-			} else {
+			},
+			onFailure = {
 				val pending = downloadRequestsById.remove(downloadId)
 				viewModel.clearExtensionInProgress(pending?.packageName)
 				pending?.packageName?.let { recordBatchResult(it, false) }
-				Toast.makeText(this@SourcesCatalogActivity, R.string.extension_download_failed, Toast.LENGTH_LONG).show()
-			}
-		}
-		processInstallQueue()
+				Toast.makeText(this, R.string.extension_download_failed, Toast.LENGTH_LONG).show()
+			},
+		)
 	}
 
 	private fun installNovelPlugin(requestModel: SourcesCatalogViewModel.InstallRequest) {
@@ -1090,23 +1097,6 @@ class SourcesCatalogActivity : BaseActivity<ActivitySourcesCatalogBinding>(),
 		}
 	}
 
-	private fun downloadApk(url: String, fileName: String) {
-		val destination = File(cacheDir, fileName)
-		val tmp = File(cacheDir, "$fileName.tmp")
-		try {
-			val request = Request.Builder().url(url).get().build()
-			httpClient.newCall(request).execute().use { response ->
-				if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
-				response.body.byteStream().use { input ->
-					tmp.outputStream().buffered().use { output -> input.copyTo(output) }
-				}
-			}
-			if (!tmp.renameTo(destination)) tmp.copyTo(destination, overwrite = true)
-		} finally {
-			tmp.delete()
-		}
-	}
-
 	private fun installDownloadedApk(downloadId: Long) {
 		val pendingDownload = downloadRequestsById.remove(downloadId)
 		val apkFile = getDownloadedApkFile(pendingDownload?.fileName)
@@ -1122,6 +1112,7 @@ class SourcesCatalogActivity : BaseActivity<ActivitySourcesCatalogBinding>(),
 		) {
 			viewModel.clearExtensionInProgress(pendingDownload?.packageName)
 			removeDownloadedApk(pendingDownload?.fileName)
+			manualDownloads.finish(downloadId)
 			pendingDownload?.packageName?.let { recordBatchResult(it, false) }
 			Toast.makeText(this, R.string.shizuku_invalid_package, Toast.LENGTH_LONG).show()
 			processDownloadedInstallerQueue()
@@ -1351,6 +1342,7 @@ class SourcesCatalogActivity : BaseActivity<ActivitySourcesCatalogBinding>(),
 			val pending = downloadId?.let(downloadRequestsById::remove)
 			viewModel.clearExtensionInProgress(pending?.packageName)
 			removeDownloadedApk(pending?.fileName)
+			downloadId?.let(manualDownloads::finish)
 			pending?.packageName?.let { recordBatchResult(it, false) }
 			Toast.makeText(this, R.string.operation_not_supported, Toast.LENGTH_SHORT).show()
 		}
@@ -1400,6 +1392,7 @@ class SourcesCatalogActivity : BaseActivity<ActivitySourcesCatalogBinding>(),
 			activeInstallerStoreId = null
 			activeInstallerMode = null
 		}
+		manualDownloads.finish(downloadId)
 		if (packageName != null) recordBatchResult(packageName, installSucceeded)
 		if (refresh && !wasBatch) viewModel.refresh()
 	}
@@ -1429,14 +1422,14 @@ class SourcesCatalogActivity : BaseActivity<ActivitySourcesCatalogBinding>(),
 		while (pendingInstallQueue.isNotEmpty()) {
 			packages += pendingInstallQueue.removeFirst().packageName
 		}
-		for ((downloadId, pending) in downloadRequestsById) {
-			cancelledDownloadIds += downloadId
-			packages += pending.packageName
-			removeDownloadedApk(pending.fileName)
-		}
+		val cancelled = downloadRequestsById.toMap()
+		packages += cancelled.values.map { it.packageName }
 		downloadRequestsById.clear()
 		pendingDownloadedInstalls.clear()
+		pendingReplacementDownloadId = null
 		isInstallerQueuePaused = false
+		// Clear both queues before cancellation can release a slot and pump the request queue.
+		cancelled.keys.forEach(manualDownloads::cancel)
 		for (packageName in packages) {
 			viewModel.clearExtensionInProgress(packageName)
 			if (recordAsFailed) recordBatchResult(packageName, false)
