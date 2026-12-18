@@ -25,6 +25,8 @@
 		android:layout_height="48dp"
 		android:layout_margin="4dp"
 		android:gravity="center"
+		android:includeFontPadding="false"
+		android:elevation="2dp"
 		android:textSize="26sp"
 		android:importantForAccessibility="no" />
 </FrameLayout>

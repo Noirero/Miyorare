@@ -216,7 +216,10 @@ class ExploreFragment :
 		val header = binding.header
 		if (arguments?.getInt(EXTRA_FAVOURITE_SPACE) != FavouriteSpace.PRIVATE.dbValue) {
 			header.bindContinue(viewLifecycleOwner, viewModel, settings) { router.openDetails(it) }
-			showcase = ShowcasePanel(binding, viewLifecycleOwner, viewModel, imageLoader, requireActivity().onBackPressedDispatcher) {
+			showcase = ShowcasePanel(
+				binding, viewLifecycleOwner, viewModel.showcaseData, viewModel::isCurrentShowcase,
+				imageLoader, requireActivity().onBackPressedDispatcher,
+			) {
 				router.openDetails(it)
 			}
 		}
@@ -524,7 +527,6 @@ class ExploreFragment :
 	override fun onHiddenChanged(hidden: Boolean) {
 		super.onHiddenChanged(hidden)
 		if (hidden) {
-			showcase?.hide()
 			suspendSourceSearch()
 		} else {
 			restoreSourceSearch()

@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -50,6 +51,7 @@ import coil3.ImageLoader
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import org.koitharu.kotatsu.R
+import org.koitharu.kotatsu.core.ui.semanticContrastRatio
 import org.koitharu.kotatsu.core.util.ext.mangaSourceExtra
 import org.koitharu.kotatsu.core.util.ext.stableMangaCoverKey
 import org.koitharu.kotatsu.explore.domain.Showcase
@@ -63,17 +65,25 @@ internal fun ShowcaseScreen(
 	open: (Manga) -> Unit,
 ) {
 	val colors = MaterialTheme.colorScheme
-	Box(Modifier.fillMaxSize().background(colors.background), contentAlignment = Alignment.Center) {
-		when {
-			data == null -> CircularProgressIndicator()
-			data.top.isEmpty() -> Text(stringResource(R.string.showcase_empty), Modifier.padding(24.dp))
-			else -> ShowcaseRows(data, loader, open)
+	Surface(color = colors.background, contentColor = colors.onBackground) {
+		Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+			when {
+				data == null -> CircularProgressIndicator()
+				data.top.isEmpty() -> Text(stringResource(R.string.showcase_empty), Modifier.padding(24.dp))
+				else -> ShowcaseRows(data, loader, open)
+			}
 		}
 	}
 }
 
 @Composable
 private fun ShowcaseRows(data: Showcase, loader: ImageLoader, open: (Manga) -> Unit) {
+	val colors = MaterialTheme.colorScheme
+	val actionColor = if (semanticContrastRatio(colors.primary, colors.background) >= 4.5f) {
+		colors.primary
+	} else {
+		colors.onBackground
+	}
 	val genres = remember(data) { ShowcaseGenre.entries.filter { it in data.groups } }
 	var filter by remember(genres) { mutableStateOf<ShowcaseGenre?>(null) }
 	val rows = remember(data, filter) {
@@ -91,7 +101,7 @@ private fun ShowcaseRows(data: Showcase, loader: ImageLoader, open: (Manga) -> U
 	if (full != null) {
 		Column(Modifier.fillMaxSize()) {
 			TextButton(onClick = { expanded = null }) {
-				Text("‹  " + sectionName(full.first))
+				Text("‹  " + sectionName(full.first), color = actionColor)
 			}
 			LazyVerticalGrid(
 				columns = GridCells.Adaptive(108.dp),
@@ -134,7 +144,7 @@ private fun ShowcaseRows(data: Showcase, loader: ImageLoader, open: (Manga) -> U
 			) {
 				Text(sectionName(genre), Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleMedium)
 				TextButton(onClick = { expanded = genre?.name ?: "taste" }) {
-					Text(stringResource(R.string.showcase_all))
+					Text(stringResource(R.string.showcase_all), color = actionColor)
 				}
 			}
 			LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -166,7 +176,9 @@ private fun TopPicks(titles: List<Manga>, loader: ImageLoader, open: (Manga) -> 
 				.background(MaterialTheme.colorScheme.surfaceContainerHigh).clickable { open(manga) },
 		) {
 			ShowcaseImage(manga, loader, Modifier.matchParentSize(), large = true)
-			Box(Modifier.matchParentSize().background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.9f)))))
+			Box(Modifier.matchParentSize().background(Brush.verticalGradient(
+				0f to Color.Transparent, 0.55f to Color.Black.copy(alpha = 0.62f), 1f to Color.Black.copy(alpha = 0.9f),
+			)))
 			Text(
 				manga.title, Modifier.align(Alignment.BottomStart).padding(18.dp),
 				style = MaterialTheme.typography.titleLarge, color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis,

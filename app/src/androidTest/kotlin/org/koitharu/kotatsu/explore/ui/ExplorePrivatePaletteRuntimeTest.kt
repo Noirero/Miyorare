@@ -19,6 +19,7 @@ import org.koitharu.kotatsu.explore.ui.adapter.ExploreAdapter
 import org.koitharu.kotatsu.explore.ui.adapter.ExploreListEventListener
 import org.koitharu.kotatsu.explore.ui.model.MangaSourceItem
 import androidx.activity.ComponentActivity
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.preference.PreferenceManager
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -61,8 +62,26 @@ import javax.inject.Provider
 @HiltAndroidTest
 class ExplorePrivatePaletteRuntimeTest {
 
-	@get:Rule val hiltRule = HiltAndroidRule(this)
+	@get:Rule(order = 0) val hiltRule = HiltAndroidRule(this)
+	@get:Rule(order = 1) val compose = createEmptyComposeRule()
 	@Inject lateinit var imageLoaderProvider: Provider<coil3.ImageLoader>
+
+	@Test
+	fun showcaseHeadingsFollowLightDarkAndAmoledThemes() {
+		hiltRule.inject()
+		compose.checkShowcaseHeadings(imageLoaderProvider.get())
+	}
+
+	@Test
+	fun showcaseKeepsContentAndScrollAcrossDetailAndTabLifecycles() {
+		hiltRule.inject()
+		compose.checkShowcaseContinuity(imageLoaderProvider.get())
+	}
+
+	@Test
+	fun showcaseRailPaintsTheActiveAccentInBothDirections() {
+		checkShowcaseRailColors()
+	}
 
 	@Test
 	fun sourcesRememberCollapseAndSearchTemporarilyRevealsPinnedResults() = runBlocking {
