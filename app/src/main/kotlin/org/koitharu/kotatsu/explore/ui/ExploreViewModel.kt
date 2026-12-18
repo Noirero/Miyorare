@@ -3,6 +3,8 @@ package org.koitharu.kotatsu.explore.ui
 import android.content.Context
 import androidx.collection.LongSet
 import androidx.lifecycle.viewModelScope
+import org.koitharu.kotatsu.explore.domain.ContinueShelf
+import org.koitharu.kotatsu.explore.domain.ExploreContinue
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
@@ -67,6 +69,7 @@ class ExploreViewModel @Inject constructor(
 	private val settings: AppSettings,
 	private val suggestionRepository: SuggestionRepository,
 	private val exploreRepository: ExploreRepository,
+	continueReading: ExploreContinue,
 	private val sourcesRepository: MangaSourcesRepository,
 	private val shortcutManager: AppShortcutManager,
 	private val mihonExtensionLoader: MihonExtensionLoader,
@@ -74,6 +77,12 @@ class ExploreViewModel @Inject constructor(
 	private val contentPreferences: ExploreContentPreferences,
 	private val tsukiPluginManager: TsukiPluginManager,
 ) : BaseViewModel() {
+
+	internal val continueShelf = continueReading.observe().withErrorHandling()
+		.stateIn(viewModelScope, SharingStarted.WhileSubscribed(replayExpirationMillis = 0), null)
+
+	internal fun isCurrentContinue(shelf: ContinueShelf) =
+		settings.isExploreContinueEnabled && shelf.visibility.current(settings, contentPreferences)
 
 	val sourceMode = settings.observeAsStateFlow(
 		key = AppSettings.KEY_EXPLORE_SOURCE_MODE,

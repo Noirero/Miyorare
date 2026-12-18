@@ -397,6 +397,7 @@ class SettingsSearchHelper @Inject constructor(
             addItem("suggestions_screen", R.string.suggestions, breadcrumbs = sectionCrumbs, fragmentClass = SuggestionsSettingsFragment::class.java)
             val suggestionCrumbs = sectionCrumbs + ctx.getString(R.string.suggestions)
             addItem(AppSettings.KEY_SUGGESTIONS, R.string.suggestions_enable, breadcrumbs = suggestionCrumbs, fragmentClass = SuggestionsSettingsFragment::class.java)
+            addItem(AppSettings.KEY_EXPLORE_CONTINUE, R.string.explore_continue_setting, breadcrumbs = suggestionCrumbs, fragmentClass = SuggestionsSettingsFragment::class.java)
             addItem(AppSettings.KEY_SUGGESTIONS_WIFI_ONLY, R.string.only_using_wifi, R.string.suggestions_wifi_only_summary, suggestionCrumbs, SuggestionsSettingsFragment::class.java)
             addItem(AppSettings.KEY_SUGGESTIONS_NOTIFICATIONS, R.string.notifications_enable, R.string.suggestions_notifications_summary, suggestionCrumbs, SuggestionsSettingsFragment::class.java)
             addItem(AppSettings.KEY_SUGGESTIONS_EXCLUDE_TAGS, R.string.suggestions_excluded_genres, R.string.suggestions_excluded_genres_summary, suggestionCrumbs, SuggestionsSettingsFragment::class.java)

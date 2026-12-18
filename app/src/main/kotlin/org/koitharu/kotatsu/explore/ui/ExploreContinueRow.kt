@@ -1,0 +1,138 @@
+package org.koitharu.kotatsu.explore.ui
+
+import android.view.LayoutInflater
+import android.view.ViewGroup
+import android.view.ViewTreeObserver
+import androidx.core.view.isVisible
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.recyclerview.widget.GridLayoutManager
+import androidx.recyclerview.widget.RecyclerView
+import com.google.android.material.bottomsheet.BottomSheetDialog
+import com.google.android.material.carousel.CarouselLayoutManager
+import com.google.android.material.carousel.MultiBrowseCarouselStrategy
+import org.koitharu.kotatsu.R
+import org.koitharu.kotatsu.core.prefs.AppSettings
+import org.koitharu.kotatsu.core.util.ext.observe
+import org.koitharu.kotatsu.databinding.ItemMangaCarouselBinding
+import org.koitharu.kotatsu.databinding.LayoutExploreHeaderBinding
+import org.koitharu.kotatsu.explore.domain.ContinueCard
+import org.koitharu.kotatsu.explore.domain.ContinueShelf
+import org.koitharu.kotatsu.parsers.model.Manga
+import kotlin.math.roundToInt
+
+internal fun LayoutExploreHeaderBinding.bindContinue(
+	owner: LifecycleOwner,
+	model: ExploreViewModel,
+	settings: AppSettings,
+	open: (Manga) -> Unit,
+) {
+	val context = root.context
+	var shelf: ContinueShelf? = null
+	var more: BottomSheetDialog? = null
+	fun openCard(card: ContinueCard) {
+		val current = shelf?.takeIf(model::isCurrentContinue) ?: return
+		if (card !in current.cards) return
+		more?.dismiss()
+		open(card.manga)
+	}
+
+	continueCards.layoutManager = CarouselLayoutManager(MultiBrowseCarouselStrategy())
+	continueCards.itemAnimator = null
+	continueHeader.textViewTitle.setText(R.string.explore_continue)
+	continueHeader.buttonMore.setText(R.string.more)
+	continueHeader.buttonMore.isVisible = true
+	continueHeader.buttonVisibility.isVisible = true
+	fun render() {
+		val cards = shelf?.cards.orEmpty()
+		val show = settings.isExploreContinueVisible
+		continueSection.isVisible = cards.isNotEmpty()
+		continueCards.isVisible = show
+		continueCards.adapter = if (show && cards.isNotEmpty()) ContinueAdapter(cards.take(12), false, ::openCard) else null
+		continueHeader.buttonVisibility.apply {
+			setIconResource(if (show) R.drawable.ic_eye else R.drawable.ic_eye_off)
+			contentDescription = context.getString(if (show) R.string.hide else R.string.show)
+		}
+	}
+	continueHeader.buttonVisibility.setOnClickListener {
+		settings.isExploreContinueVisible = !settings.isExploreContinueVisible
+		render()
+	}
+	continueHeader.buttonMore.setOnClickListener {
+		val current = shelf?.takeIf(model::isCurrentContinue) ?: return@setOnClickListener
+		val dialog = BottomSheetDialog(context)
+		val grid = RecyclerView(dialog.context).apply {
+			val columns = (resources.configuration.screenWidthDp / 122).coerceAtLeast(1)
+			layoutManager = GridLayoutManager(context, columns)
+			adapter = ContinueAdapter(current.cards, true, ::openCard)
+		}
+		more = dialog
+		dialog.setTitle(R.string.explore_continue)
+		dialog.setContentView(grid)
+		dialog.setOnDismissListener { if (more === dialog) more = null }
+		dialog.show()
+	}
+
+	// Drop obsolete cards before drawing, including the separate window opened by More.
+	fun clear() {
+		more?.dismiss()
+		shelf = null
+		continueCards.adapter = null
+		continueSection.isVisible = false
+	}
+	val guard = ViewTreeObserver.OnPreDrawListener {
+		if (shelf?.let(model::isCurrentContinue) == false) clear()
+		true
+	}
+	root.viewTreeObserver.addOnPreDrawListener(guard)
+	owner.lifecycle.addObserver(object : DefaultLifecycleObserver {
+		override fun onStop(owner: LifecycleOwner) = clear()
+		override fun onDestroy(owner: LifecycleOwner) {
+			if (root.viewTreeObserver.isAlive) root.viewTreeObserver.removeOnPreDrawListener(guard)
+		}
+	})
+	model.continueShelf.observe(owner, Lifecycle.State.STARTED) { value ->
+		val current = value?.takeIf(model::isCurrentContinue)
+		if (shelf != current) {
+			more?.dismiss()
+			shelf = current
+			render()
+		}
+	}
+}
+
+private class ContinueAdapter(
+	private val cards: List<ContinueCard>,
+	private val grid: Boolean,
+	private val open: (ContinueCard) -> Unit,
+) : RecyclerView.Adapter<ContinueAdapter.Holder>() {
+	class Holder(val binding: ItemMangaCarouselBinding) : RecyclerView.ViewHolder(binding.root)
+
+	override fun getItemCount() = cards.size
+
+	override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
+		val binding = ItemMangaCarouselBinding.inflate(LayoutInflater.from(parent.context), parent, false)
+		if (grid) binding.root.layoutParams.height = (206 * parent.resources.displayMetrics.density).roundToInt()
+		binding.progressView.isVisible = false
+		binding.iconsView.isVisible = false
+		binding.badge.isVisible = true
+		binding.continueProgress.isVisible = true
+		return Holder(binding)
+	}
+
+	override fun onBindViewHolder(holder: Holder, position: Int) = with(holder.binding) {
+		val card = cards[position]
+		val context = root.context
+		textViewTitle.text = card.manga.title
+		imageViewCover.setImageAsync(card.manga.coverUrl, card.manga.source)
+		badge.number = card.unread
+		badge.contentDescription = context.getString(R.string.explore_continue_unread, card.unread)
+		continueProgress.text = when {
+			!card.chapter.isNullOrBlank() -> context.getString(R.string.explore_continue_last, card.chapter)
+			card.progress != null -> context.getString(R.string.explore_continue_percent, (card.progress * 100).toInt())
+			else -> context.getString(R.string.explore_continue_new)
+		}
+		root.setOnClickListener { open(card) }
+	}
+}

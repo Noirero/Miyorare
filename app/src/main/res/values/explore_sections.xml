@@ -2,4 +2,10 @@
 <resources>
 	<string name="explore_expanded">Expanded</string>
 	<string name="explore_collapsed">Collapsed</string>
+	<string name="explore_continue">Continue</string>
+	<string name="explore_continue_setting">Show Continue in Explore</string>
+	<string name="explore_continue_new">Not started</string>
+	<string name="explore_continue_last">Last read: %1$s</string>
+	<string name="explore_continue_percent">%1$d%% read</string>
+	<string name="explore_continue_unread">%1$d unread chapters</string>
 </resources>

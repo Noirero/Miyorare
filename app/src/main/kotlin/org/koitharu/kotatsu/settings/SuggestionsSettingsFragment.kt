@@ -112,6 +112,7 @@ class SuggestionsSettingsFragment :
 private fun SuggestionsScreen(
 	tagsProvider: TagsAutoCompleteProvider,
 ) {
+	var showContinue by rememberBooleanPref(AppSettings.KEY_EXPLORE_CONTINUE, true)
 	var enabled by rememberBooleanPref(AppSettings.KEY_SUGGESTIONS, false)
 	var wifiOnly by rememberBooleanPref(AppSettings.KEY_SUGGESTIONS_WIFI_ONLY, false)
 	var notifications by rememberBooleanPref(AppSettings.KEY_SUGGESTIONS_NOTIFICATIONS, false)
@@ -131,6 +132,15 @@ private fun SuggestionsScreen(
 						checked = enabled,
 						onCheckedChange = { enabled = it },
 						icon = R.drawable.ic_suggestion,
+						shape = pos.shape,
+					)
+				}
+				item { pos ->
+					SwitchSettingsItem(
+						title = stringResource(R.string.explore_continue_setting),
+						checked = showContinue,
+						onCheckedChange = { showContinue = it },
+						icon = R.drawable.ic_history,
 						shape = pos.shape,
 					)
 				}

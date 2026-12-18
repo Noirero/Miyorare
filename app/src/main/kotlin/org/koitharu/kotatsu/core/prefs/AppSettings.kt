@@ -1083,6 +1083,13 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 	val preferredDownloadFormat: DownloadFormat
 		get() = prefs.getEnumValue(KEY_DOWNLOADS_FORMAT, DownloadFormat.AUTOMATIC)
 
+	val isExploreContinueEnabled: Boolean
+		get() = prefs.getBoolean(KEY_EXPLORE_CONTINUE, true)
+
+	var isExploreContinueVisible: Boolean
+		get() = prefs.getBoolean("explore_continue_visible", true)
+		set(value) = prefs.edit { putBoolean("explore_continue_visible", value) }
+
 	var isSuggestionsEnabled: Boolean
 		get() = prefs.getBoolean(KEY_SUGGESTIONS, false)
 		set(value) = prefs.edit { putBoolean(KEY_SUGGESTIONS, value) }
@@ -1652,6 +1659,7 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		const val KEY_INCOGNITO_NSFW = "incognito_nsfw"
 		const val KEY_PAGES_NUMBERS = "pages_numbers"
 		const val KEY_SCREENSHOTS_POLICY = "screenshots_policy"
+		const val KEY_EXPLORE_CONTINUE = "explore_continue_enabled"
 		const val KEY_SUGGESTIONS = "suggestions"
 		const val KEY_SUGGESTIONS_HIDE_LIBRARY = "suggestions_hide_library"
 		const val KEY_SUGGESTIONS_WIFI_ONLY = "suggestions_wifi"

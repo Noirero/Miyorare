@@ -3,4 +3,10 @@
 	<string name="explore_expanded">Terbuka</string>
 	<string name="explore_collapsed">Tertutup</string>
 	<string name="cover_only">Hanya sampul</string>
+	<string name="explore_continue">Lanjutkan</string>
+	<string name="explore_continue_setting">Tampilkan Lanjutkan di Explore</string>
+	<string name="explore_continue_new">Belum dibaca</string>
+	<string name="explore_continue_last">Terakhir: %1$s</string>
+	<string name="explore_continue_percent">%1$d%% terbaca</string>
+	<string name="explore_continue_unread">%1$d bab belum dibaca</string>
 </resources>

@@ -130,4 +130,25 @@
 		android:orientation="vertical"
 		tools:listitem="@layout/item_explore_buttons" />
 
+	<LinearLayout
+		android:id="@+id/continue_section"
+		android:layout_width="match_parent"
+		android:layout_height="wrap_content"
+		android:orientation="vertical"
+		android:visibility="gone">
+
+		<include
+			android:id="@+id/continue_header"
+			layout="@layout/item_explore_suggestions_header" />
+
+		<org.koitharu.kotatsu.core.ui.widgets.CarouselRecyclerView
+			android:id="@+id/continue_cards"
+			android:layout_width="match_parent"
+			android:layout_height="206dp"
+			android:clipToPadding="false"
+			android:nestedScrollingEnabled="false"
+			android:orientation="horizontal"
+			android:paddingHorizontal="20dp" />
+	</LinearLayout>
+
 </org.koitharu.kotatsu.explore.ui.MiyorareExploreHeaderLayout>
