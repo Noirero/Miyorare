@@ -149,7 +149,7 @@ fun exploreSourceFiltersAD(
 		binding.sourceFilters.isVisible = item.expanded && item.hasSources
 		binding.textViewTitle.apply {
 			isEnabled = !item.searching
-			val chevron = if (item.expanded) R.drawable.ic_expand_more else R.drawable.ic_chevron_right
+			val chevron = if (item.expanded) R.drawable.ic_sources_expanded else R.drawable.ic_sources_collapsed
 			setCompoundDrawablesRelativeWithIntrinsicBounds(0, 0, chevron, 0)
 			compoundDrawablesRelative[2]?.mutate()?.setTint(currentTextColor)
 			androidx.core.view.ViewCompat.setStateDescription(

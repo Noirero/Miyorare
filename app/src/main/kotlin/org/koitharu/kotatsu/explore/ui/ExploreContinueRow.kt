@@ -1,8 +1,10 @@
 package org.koitharu.kotatsu.explore.ui
 
+import android.content.res.ColorStateList
 import android.view.LayoutInflater
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
+import androidx.core.graphics.ColorUtils
 import androidx.core.view.isVisible
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.Lifecycle
@@ -14,6 +16,8 @@ import com.google.android.material.carousel.CarouselLayoutManager
 import com.google.android.material.carousel.MultiBrowseCarouselStrategy
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.prefs.AppSettings
+import org.koitharu.kotatsu.core.ui.MiyorareViewPalette
+import org.koitharu.kotatsu.core.ui.miyorareViewPaletteFromPreferences
 import org.koitharu.kotatsu.core.util.ext.observe
 import org.koitharu.kotatsu.databinding.ItemMangaCarouselBinding
 import org.koitharu.kotatsu.databinding.LayoutExploreHeaderBinding
@@ -40,6 +44,13 @@ internal fun LayoutExploreHeaderBinding.bindContinue(
 
 	continueCards.layoutManager = CarouselLayoutManager(MultiBrowseCarouselStrategy())
 	continueCards.itemAnimator = null
+	val palette = context.miyorareViewPaletteFromPreferences()
+	palette?.let {
+		continueHeader.textViewTitle.setTextColor(it.onSurface)
+		val action = if (ColorUtils.calculateContrast(it.primary, it.surface) >= 4.5) it.primary else it.onSurface
+		continueHeader.buttonMore.setTextColor(action)
+		continueHeader.buttonVisibility.iconTint = ColorStateList.valueOf(action)
+	}
 	continueHeader.textViewTitle.setText(R.string.explore_continue)
 	continueHeader.buttonMore.setText(R.string.more)
 	continueHeader.buttonMore.isVisible = true
@@ -49,7 +60,7 @@ internal fun LayoutExploreHeaderBinding.bindContinue(
 		val show = settings.isExploreContinueVisible
 		continueSection.isVisible = cards.isNotEmpty()
 		continueCards.isVisible = show
-		continueCards.adapter = if (show && cards.isNotEmpty()) ContinueAdapter(cards.take(12), false, ::openCard) else null
+		continueCards.adapter = if (show && cards.isNotEmpty()) ContinueAdapter(cards.take(12), false, palette, ::openCard) else null
 		continueHeader.buttonVisibility.apply {
 			setIconResource(if (show) R.drawable.ic_eye else R.drawable.ic_eye_off)
 			contentDescription = context.getString(if (show) R.string.hide else R.string.show)
@@ -65,7 +76,7 @@ internal fun LayoutExploreHeaderBinding.bindContinue(
 		val grid = RecyclerView(dialog.context).apply {
 			val columns = (resources.configuration.screenWidthDp / 122).coerceAtLeast(1)
 			layoutManager = GridLayoutManager(context, columns)
-			adapter = ContinueAdapter(current.cards, true, ::openCard)
+			adapter = ContinueAdapter(current.cards, true, null, ::openCard)
 		}
 		more = dialog
 		dialog.setTitle(R.string.explore_continue)
@@ -105,6 +116,7 @@ internal fun LayoutExploreHeaderBinding.bindContinue(
 private class ContinueAdapter(
 	private val cards: List<ContinueCard>,
 	private val grid: Boolean,
+	private val palette: MiyorareViewPalette?,
 	private val open: (ContinueCard) -> Unit,
 ) : RecyclerView.Adapter<ContinueAdapter.Holder>() {
 	class Holder(val binding: ItemMangaCarouselBinding) : RecyclerView.ViewHolder(binding.root)
@@ -114,6 +126,11 @@ private class ContinueAdapter(
 	override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
 		val binding = ItemMangaCarouselBinding.inflate(LayoutInflater.from(parent.context), parent, false)
 		if (grid) binding.root.layoutParams.height = (206 * parent.resources.displayMetrics.density).roundToInt()
+		// The More sheet uses its own Material surface and the matching XML text colors.
+		palette?.let {
+			binding.textViewTitle.setTextColor(it.onSurface)
+			binding.continueProgress.setTextColor(it.onSurfaceVariant)
+		}
 		binding.progressView.isVisible = false
 		binding.iconsView.isVisible = false
 		binding.badge.isVisible = true
