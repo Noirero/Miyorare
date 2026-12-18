@@ -4,6 +4,7 @@ import android.view.ContextThemeWrapper
 import android.view.LayoutInflater
 import android.view.View
 import android.widget.FrameLayout
+import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
@@ -20,11 +21,16 @@ import org.koitharu.kotatsu.explore.ui.model.MangaSourceItem
 import androidx.activity.ComponentActivity
 import androidx.preference.PreferenceManager
 import androidx.test.core.app.ActivityScenario
+import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.google.android.material.button.MaterialButton
+import dagger.hilt.android.testing.HiltAndroidRule
+import dagger.hilt.android.testing.HiltAndroidTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Rule
 import org.junit.Test
+import org.junit.runner.RunWith
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.prefs.MiyorareAppearance
 import org.koitharu.kotatsu.core.prefs.MiyorareDesignStyle
@@ -46,9 +52,17 @@ import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.list.ui.adapter.ListItemType
 import org.koitharu.kotatsu.list.ui.model.ListHeader
 import org.koitharu.kotatsu.list.ui.model.ListModel
+import org.koitharu.kotatsu.scrobbling.mangaupdates.ui.MangaUpdatesAuthActivity
+import javax.inject.Inject
+import javax.inject.Provider
 
 /** Synthetic host and real header/delegate Views; no Private data, session mutation or security bypass. */
+@RunWith(AndroidJUnit4::class)
+@HiltAndroidTest
 class ExplorePrivatePaletteRuntimeTest {
+
+	@get:Rule val hiltRule = HiltAndroidRule(this)
+	@Inject lateinit var imageLoaderProvider: Provider<coil3.ImageLoader>
 
 	@Test
 	fun sourcesRememberCollapseAndSearchTemporarilyRevealsPinnedResults() = runBlocking {
@@ -62,6 +76,7 @@ class ExplorePrivatePaletteRuntimeTest {
 				val settings = AppSettings(context)
 				assertTrue(settings.isExploreSourcesExpanded)
 				val host = RecyclerView(ContextThemeWrapper(context, R.style.Theme_Kotatsu))
+				host.layoutManager = LinearLayoutManager(host.context)
 				lateinit var adapter: ExploreAdapter
 				val listener = object : ExploreListEventListener {
 					override fun onClick(v: View) {
@@ -113,8 +128,10 @@ class ExplorePrivatePaletteRuntimeTest {
 
 	@Test
 	fun sourceModesRestoreLegacyChoicesAndBindAllFourLayouts() {
-		val instrumentation = InstrumentationRegistry.getInstrumentation()
-		val context = instrumentation.targetContext
+		hiltRule.inject()
+		// Initialize Coil off the main thread before binding the Hilt-backed source icons.
+		imageLoaderProvider.get()
+		val context = InstrumentationRegistry.getInstrumentation().targetContext
 		val prefs = PreferenceManager.getDefaultSharedPreferences(context)
 		val oldKey = AppSettings.KEY_SOURCES_GRID
 		val newKey = AppSettings.KEY_EXPLORE_SOURCE_MODE
@@ -125,32 +142,34 @@ class ExplorePrivatePaletteRuntimeTest {
 			assertEquals(ListMode.DETAILED_LIST, settings.exploreSourceMode)
 			prefs.edit().putBoolean(oldKey, true).commit()
 			assertEquals(ListMode.GRID, settings.exploreSourceMode)
-			instrumentation.runOnMainSync {
-				val parent = FrameLayout(ContextThemeWrapper(context, R.style.Theme_Kotatsu))
-				val source = MangaSourceInfo(LocalMangaSource, true, true)
-				for (mode in ListMode.entries) {
-					settings.exploreSourceMode = mode
-					assertEquals(mode, AppSettings(context).exploreSourceMode)
-					val adapter = BaseListAdapter<ListModel>()
-						.addDelegate(ListItemType.EXPLORE_SOURCE_GRID,
-							org.koitharu.kotatsu.explore.ui.adapter.exploreSourceGridItemAD { _, _ -> })
-						.addDelegate(ListItemType.EXPLORE_SOURCE_LIST,
-							org.koitharu.kotatsu.explore.ui.adapter.exploreSourceListItemAD { _, _ -> })
-					adapter.items = listOf(MangaSourceItem(source, mode, "Summary"))
-					val type = adapter.getItemViewType(0)
-					val grid = mode == ListMode.GRID || mode == ListMode.COVER_ONLY
-					assertEquals((if (grid) ListItemType.EXPLORE_SOURCE_GRID else ListItemType.EXPLORE_SOURCE_LIST).ordinal, type)
-					val holder = adapter.createViewHolder(parent, type)
-					adapter.bindViewHolder(holder, 0)
-					val row = holder.itemView
-					val title = row.findViewById<android.widget.TextView>(R.id.textView_title)
-					assertEquals(mode != ListMode.COVER_ONLY, title.visibility == View.VISIBLE)
-					assertEquals(View.VISIBLE, row.findViewById<View>(R.id.imageView_icon).visibility)
-					if (mode == ListMode.COVER_ONLY) assertEquals(title.text.toString(), row.contentDescription)
-					if (!grid) {
-						val summary = row.findViewById<android.widget.TextView>(R.id.textView_subtitle)
-						assertEquals(mode == ListMode.DETAILED_LIST, summary.visibility == View.VISIBLE)
-						if (mode == ListMode.DETAILED_LIST) assertEquals("Summary", summary.text.toString())
+			ActivityScenario.launch(MangaUpdatesAuthActivity::class.java).use { scenario ->
+				scenario.onActivity { activity ->
+					val parent = FrameLayout(ContextThemeWrapper(activity, R.style.Theme_Kotatsu))
+					val source = MangaSourceInfo(LocalMangaSource, true, true)
+					for (mode in ListMode.entries) {
+						settings.exploreSourceMode = mode
+						assertEquals(mode, AppSettings(context).exploreSourceMode)
+						val adapter = BaseListAdapter<ListModel>()
+							.addDelegate(ListItemType.EXPLORE_SOURCE_GRID,
+								org.koitharu.kotatsu.explore.ui.adapter.exploreSourceGridItemAD { _, _ -> })
+							.addDelegate(ListItemType.EXPLORE_SOURCE_LIST,
+								org.koitharu.kotatsu.explore.ui.adapter.exploreSourceListItemAD { _, _ -> })
+						adapter.items = listOf(MangaSourceItem(source, mode, "Summary"))
+						val type = adapter.getItemViewType(0)
+						val grid = mode == ListMode.GRID || mode == ListMode.COVER_ONLY
+						assertEquals((if (grid) ListItemType.EXPLORE_SOURCE_GRID else ListItemType.EXPLORE_SOURCE_LIST).ordinal, type)
+						val holder = adapter.createViewHolder(parent, type)
+						adapter.bindViewHolder(holder, 0)
+						val row = holder.itemView
+						val title = row.findViewById<android.widget.TextView>(R.id.textView_title)
+						assertEquals(mode != ListMode.COVER_ONLY, title.visibility == View.VISIBLE)
+						assertEquals(View.VISIBLE, row.findViewById<View>(R.id.imageView_icon).visibility)
+						if (mode == ListMode.COVER_ONLY) assertEquals(title.text.toString(), row.contentDescription)
+						if (!grid) {
+							val summary = row.findViewById<android.widget.TextView>(R.id.textView_subtitle)
+							assertEquals(mode == ListMode.DETAILED_LIST, summary.visibility == View.VISIBLE)
+							if (mode == ListMode.DETAILED_LIST) assertEquals("Summary", summary.text.toString())
+						}
 					}
 				}
 			}
