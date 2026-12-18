@@ -8,12 +8,30 @@ import org.koitharu.kotatsu.explore.ui.adapter.ExploreSourceFamily
 import org.koitharu.kotatsu.explore.ui.adapter.ExploreSourceOrigin
 import org.koitharu.kotatsu.explore.ui.adapter.ExploreSourceOriginFilter
 import org.koitharu.kotatsu.explore.ui.adapter.family
+import org.koitharu.kotatsu.explore.ui.adapter.formatExploreSourceDetails
 import org.koitharu.kotatsu.explore.ui.adapter.formatExploreSourceListSummary
 import org.koitharu.kotatsu.explore.ui.adapter.matches
 import org.koitharu.kotatsu.explore.ui.adapter.toExploreSourceOrigin
 import org.koitharu.kotatsu.tsuki.model.TsukiPluginProvider
 
 class ExploreSourceProvenanceTest {
+
+	@Test
+	fun detailsKeepLanguageAndVersionWithoutRepeatingProviderBadges() {
+		for (provider in TsukiPluginProvider.entries) {
+			val origin = provider.toExploreSourceOrigin()
+			val name = provider.wireName
+			assertEquals("Indonesia • 1.2.3", formatExploreSourceDetails(origin, "Indonesia • $name • 1.2.3"))
+			assertEquals("Indonesia", formatExploreSourceDetails(origin, "Indonesia • $name"))
+			assertEquals("1.2.3", formatExploreSourceDetails(origin, "$name • 1.2.3"))
+			assertEquals(null, formatExploreSourceDetails(origin, name))
+		}
+		assertEquals("English • v2", formatExploreSourceDetails(ExploreSourceOrigin.EXTENSION_STORE, "English • v2 • Repo"))
+		assertEquals("ID • 9", formatExploreSourceDetails(ExploreSourceOrigin.LNREADER, "ID • 9"))
+		assertEquals("EN", formatExploreSourceDetails(ExploreSourceOrigin.CUSTOM_PLUGIN, "EN • Kotatsu Runtime"))
+		assertEquals(null, formatExploreSourceDetails(ExploreSourceOrigin.CUSTOM_PLUGIN, null))
+	}
+
 
 	@Test
 	fun `tsuki providers keep their real provenance`() {

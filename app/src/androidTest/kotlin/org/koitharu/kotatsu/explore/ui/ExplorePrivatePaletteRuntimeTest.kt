@@ -200,7 +200,29 @@ class ExplorePrivatePaletteRuntimeTest {
 						if (!grid) {
 							val summary = row.findViewById<android.widget.TextView>(R.id.textView_subtitle)
 							assertEquals(mode == ListMode.DETAILED_LIST, summary.visibility == View.VISIBLE)
-							if (mode == ListMode.DETAILED_LIST) assertEquals("Summary", summary.text.toString())
+							if (mode == ListMode.DETAILED_LIST) {
+								assertEquals("Summary", summary.text.toString())
+								val large = ContextThemeWrapper(activity, R.style.Theme_Kotatsu).apply {
+									applyOverrideConfiguration(android.content.res.Configuration().apply { fontScale = 1.5f })
+								}
+								val largeAdapter = BaseListAdapter<ListModel>().addDelegate(
+									ListItemType.EXPLORE_SOURCE_LIST,
+									org.koitharu.kotatsu.explore.ui.adapter.exploreSourceListItemAD { _, _ -> },
+								)
+								largeAdapter.items = listOf(MangaSourceItem(source, mode, "Indonesia • CUSTOM • 1.2.3"))
+								val largeHolder = largeAdapter.createViewHolder(FrameLayout(large), type)
+								largeAdapter.bindViewHolder(largeHolder, 0)
+								val view = largeHolder.itemView
+								val width = (320 * large.resources.displayMetrics.density).toInt()
+								view.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+									View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+								view.layout(0, 0, width, view.measuredHeight)
+								val text = view.findViewById<android.widget.TextView>(R.id.textView_subtitle)
+								assertEquals("Indonesia • 1.2.3", text.text.toString())
+								assertTrue(text.lineCount in 1..2)
+								assertEquals(0, text.layout.getEllipsisCount(text.lineCount - 1))
+								assertEquals(View.VISIBLE, view.findViewById<View>(R.id.textView_origin).visibility)
+							}
 						}
 					}
 				}

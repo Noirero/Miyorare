@@ -23,6 +23,7 @@ import org.koitharu.kotatsu.explore.data.ExploreContentState
 import org.koitharu.kotatsu.favourites.domain.FavouriteUnreadCounter
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
 import org.koitharu.kotatsu.parsers.model.Manga
+import org.koitharu.kotatsu.parsers.model.MangaSource
 import javax.inject.Inject
 
 internal data class ContinueCard(
@@ -38,8 +39,11 @@ internal data class ExploreVisibility(
 	val overrides: Map<String, ExploreContentClass>,
 	val disableNsfw: Boolean,
 ) {
-	fun allows(manga: Manga, content: ExploreContentPreferences): Boolean {
-		val adult = manga.isNsfw() || content.classify(manga.source, overrides) == ExploreContentClass.NSFW
+	fun allows(manga: Manga, content: ExploreContentPreferences): Boolean =
+		allows(manga.source, manga.isNsfw(), content)
+
+	fun allows(source: MangaSource, nsfw: Boolean, content: ExploreContentPreferences): Boolean {
+		val adult = nsfw || content.classify(source, overrides) == ExploreContentClass.NSFW
 		if (adult && (disableNsfw || !state.isNsfwVisible)) return false
 		return when (state.filter) {
 			ExploreContentFilter.ALL -> true

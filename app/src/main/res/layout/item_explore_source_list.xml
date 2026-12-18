@@ -53,7 +53,7 @@
 			android:layout_height="wrap_content"
 			android:layout_marginTop="1dp"
 			android:ellipsize="end"
-			android:singleLine="true"
+			android:maxLines="2"
 			android:textAppearance="?attr/textAppearanceBodySmall"
 			tools:text="Indonesia" />
 
@@ -67,6 +67,7 @@
 		android:background="@drawable/bg_extension_store_kind"
 		android:ellipsize="end"
 		android:maxLines="1"
+		android:maxEms="7"
 		android:paddingStart="8dp"
 		android:paddingTop="4dp"
 		android:paddingEnd="8dp"

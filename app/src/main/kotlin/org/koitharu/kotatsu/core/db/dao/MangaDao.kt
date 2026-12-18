@@ -39,6 +39,14 @@ data class MangaMigrationRef(
 	val sourceName: String,
 )
 
+data class ShowcaseTasteTag(
+	val title: String,
+	val source: String,
+	val nsfw: Boolean,
+	val contentRating: String?,
+	val frequency: Int,
+)
+
 data class ExploreTrack(
 	@Embedded val manga: MangaEntity,
 	val lastCheck: Long,
@@ -87,16 +95,18 @@ abstract class MangaDao {
 
 	@Query(
 		"""
-		SELECT tags.title FROM manga_tags mt JOIN tags ON tags.tag_id = mt.tag_id
+		SELECT tags.title, m.source, m.nsfw, m.content_rating AS contentRating, COUNT(*) AS frequency
+		FROM manga_tags mt JOIN tags ON tags.tag_id = mt.tag_id
 		JOIN manga m ON m.manga_id = mt.manga_id
-		WHERE (NOT :safeOnly OR m.nsfw = 0) AND (
+		WHERE (
 			EXISTS (SELECT 1 FROM favourites f WHERE f.manga_id = mt.manga_id AND f.deleted_at = 0)
 			OR (EXISTS (SELECT 1 FROM history h WHERE h.manga_id = mt.manga_id AND h.deleted_at = 0 AND h.space = 0)
 				AND NOT EXISTS (SELECT 1 FROM private_favourites pf WHERE pf.manga_id = mt.manga_id AND pf.deleted_at = 0))
 		)
+		GROUP BY tags.title, m.source, m.nsfw, m.content_rating
 		""",
 	)
-	abstract suspend fun findShowcaseTasteTags(safeOnly: Boolean): List<String>
+	abstract suspend fun findShowcaseTasteTags(): List<ShowcaseTasteTag>
 
 	@Transaction
 	@Query("SELECT * FROM manga WHERE manga_id = :id")

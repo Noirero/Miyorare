@@ -61,6 +61,10 @@ import org.koitharu.kotatsu.explore.data.ExploreContentPreferences
 import org.koitharu.kotatsu.explore.data.ExploreContentState
 import org.koitharu.kotatsu.explore.domain.ExploreContinue
 import org.koitharu.kotatsu.explore.domain.ExploreVisibility
+import org.koitharu.kotatsu.explore.domain.MangaShowcase
+import org.koitharu.kotatsu.explore.domain.ShowcaseOptions
+import org.koitharu.kotatsu.explore.data.ExploreContentClass
+import org.koitharu.kotatsu.core.db.entity.TagEntity
 import org.koitharu.kotatsu.favourites.domain.FavouriteUnreadCounter
 import org.koitharu.kotatsu.core.db.entity.toEntity
 import org.koitharu.kotatsu.core.db.migrations.Migration45To46
@@ -226,6 +230,37 @@ class ChapterPersistenceRegressionTest {
 			}
 		} finally {
 			prefs.edit().clear().commit()
+		}
+	}
+
+	@Test
+	fun sfwShowcaseFiltersSourceIdentityBeforeRankingTasteAndSelectingCards() = runBlocking {
+		withDatabase { db ->
+			val showcase = MangaShowcase(db, AppSettings(context), ExploreContentPreferences(context))
+			suspend fun manga(id: Long, source: String) {
+				val tag = TagEntity(id, "Drama", "drama", source, false)
+				db.getTagsDao().upsert(listOf(tag))
+				db.getMangaDao().upsert(
+					remoteDetails().toEntity().copy(id = id, source = source, isNsfw = false, contentRating = null),
+					listOf(tag),
+				)
+				db.getTracksDao().upsert(TrackEntity(id, 1L, 0, 1L, 1L, TrackEntity.RESULT_NO_UPDATE, null))
+			}
+			manga(65101L, "restricted")
+			manga(65102L, "ordinary")
+			db.getHistoryDao().upsert(HistoryEntity(65101L, 1L, 1L, 1L, 0, 0f, 0.25f, 0L, 1, 0))
+			suspend fun load(filter: ExploreContentFilter) = showcase.load(ShowcaseOptions(
+				ExploreVisibility(0L, ExploreContentState(filter, true),
+					mapOf("source:restricted" to ExploreContentClass.NSFW), false),
+				suggestions = false, hideLibrary = false, excludeAdult = false, excludedTags = emptySet(),
+			))
+			val sfw = load(ExploreContentFilter.SFW)
+			assertEquals(listOf(65102L), sfw.top.map { it.id })
+			assertTrue(sfw.taste.isEmpty())
+			assertEquals(setOf(65101L, 65102L), load(ExploreContentFilter.ALL).taste.map { it.id }.toSet())
+			assertEquals(listOf(65101L), load(ExploreContentFilter.NSFW).taste.map { it.id })
+			db.getHistoryDao().upsert(HistoryEntity(65102L, 1L, 1L, 1L, 0, 0f, 0.25f, 0L, 1, 0))
+			assertEquals(listOf(65102L), load(ExploreContentFilter.SFW).taste.map { it.id })
 		}
 	}
 
