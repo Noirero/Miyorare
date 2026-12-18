@@ -27,6 +27,21 @@ enum class ExploreSourceOrigin {
 	CUSTOM_PLUGIN,
 }
 
+/** Details uses the cached summary. The provider already has its own badge. */
+internal fun formatExploreSourceDetails(origin: ExploreSourceOrigin, summary: String?): String? {
+	val fields = summary?.split(" • ")?.map { it.trim() }?.filter { it.isNotEmpty() } ?: return null
+	val details = when (origin) {
+		ExploreSourceOrigin.EXTENSION_STORE -> fields.take(2) // language, version, optional repository
+		ExploreSourceOrigin.LNREADER -> fields
+		else -> fields.filterNot { field ->
+			field == "Kotatsu Runtime" || TsukiPluginProvider.entries.any {
+				it.toExploreSourceOrigin() == origin && field == it.wireName
+			}
+		}
+	}
+	return details.joinToString(" • ").ifBlank { null }
+}
+
 enum class ExploreSourceOriginFilter {
 	ALL,
 	MIYORARE_PACKS,

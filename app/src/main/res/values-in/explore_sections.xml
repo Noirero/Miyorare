@@ -4,6 +4,7 @@
 	<string name="explore_collapsed">Tertutup</string>
 	<string name="cover_only">Hanya sampul</string>
 	<string name="explore_continue">Lanjutkan</string>
+	<string name="explore_continue_more">Lihat semua</string>
 	<string name="explore_continue_setting">Tampilkan Lanjutkan di Explore</string>
 	<string name="explore_continue_new">Belum dibaca</string>
 	<string name="explore_continue_last">Terakhir: %1$s</string>

@@ -23,6 +23,7 @@ import org.koitharu.kotatsu.explore.data.ExploreContentState
 import org.koitharu.kotatsu.favourites.domain.FavouriteUnreadCounter
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
 import org.koitharu.kotatsu.parsers.model.Manga
+import org.koitharu.kotatsu.parsers.model.MangaSource
 import javax.inject.Inject
 
 internal data class ContinueCard(
@@ -38,8 +39,11 @@ internal data class ExploreVisibility(
 	val overrides: Map<String, ExploreContentClass>,
 	val disableNsfw: Boolean,
 ) {
-	fun allows(manga: Manga, content: ExploreContentPreferences): Boolean {
-		val adult = manga.isNsfw() || content.classify(manga.source, overrides) == ExploreContentClass.NSFW
+	fun allows(manga: Manga, content: ExploreContentPreferences): Boolean =
+		allows(manga.source, manga.isNsfw(), content)
+
+	fun allows(source: MangaSource, nsfw: Boolean, content: ExploreContentPreferences): Boolean {
+		val adult = nsfw || content.classify(source, overrides) == ExploreContentClass.NSFW
 		if (adult && (disableNsfw || !state.isNsfwVisible)) return false
 		return when (state.filter) {
 			ExploreContentFilter.ALL -> true
@@ -75,7 +79,10 @@ class ExploreContinue @Inject constructor(
 					)
 					combine(
 						changes,
-						settings.observeChanges().filter { it?.startsWith("chapter_read_overrides_") == true }
+						settings.observeChanges().filter {
+							it == AppSettings.KEY_TRACK_SOURCES || it == AppSettings.KEY_TRACKER_ENABLED ||
+								it?.startsWith("chapter_read_overrides_") == true
+						}
 							.onStart { emit(null) },
 						settings.observeAsFlow(AppSettings.KEY_DISABLE_NSFW) { isNsfwContentDisabled },
 						content.contentState,
@@ -93,7 +100,13 @@ class ExploreContinue @Inject constructor(
 	// Keep the track order. The Feed's new-chapter counter is not the user's unread count.
 	internal suspend fun read(visibility: ExploreVisibility): List<ContinueCard> {
 		val result = mutableListOf<ContinueCard>()
-		val tracks = db.getMangaDao().findExploreTracks()
+		if (!settings.isTrackerEnabled) return emptyList()
+		// Smart-update skips control network checks, not which titles the user follows.
+		val sources = settings.trackSources
+		val tracks = db.getMangaDao().findExploreTracks(
+			trackHistory = AppSettings.TRACK_HISTORY in sources,
+			trackFavourites = AppSettings.TRACK_FAVOURITES in sources,
+		)
 		for (batch in tracks.chunked(32)) {
 			val candidates = batch.mapNotNull { row ->
 				val manga = row.manga.toManga(emptySet(), null)

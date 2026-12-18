@@ -19,9 +19,10 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
@@ -31,10 +32,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -62,6 +60,7 @@ import org.koitharu.kotatsu.parsers.model.Manga
 internal fun ShowcaseScreen(
 	data: Showcase?,
 	loader: ImageLoader,
+	navigation: ShowcaseNavigation = remember { ShowcaseNavigation() },
 	open: (Manga) -> Unit,
 ) {
 	val colors = MaterialTheme.colorScheme
@@ -70,22 +69,27 @@ internal fun ShowcaseScreen(
 			when {
 				data == null -> CircularProgressIndicator()
 				data.top.isEmpty() -> Text(stringResource(R.string.showcase_empty), Modifier.padding(24.dp))
-				else -> ShowcaseRows(data, loader, open)
+				else -> ShowcaseRows(data, loader, navigation, open)
 			}
 		}
 	}
 }
 
 @Composable
-private fun ShowcaseRows(data: Showcase, loader: ImageLoader, open: (Manga) -> Unit) {
+private fun ShowcaseRows(
+	data: Showcase,
+	loader: ImageLoader,
+	navigation: ShowcaseNavigation,
+	open: (Manga) -> Unit,
+) {
 	val colors = MaterialTheme.colorScheme
 	val actionColor = if (semanticContrastRatio(colors.primary, colors.background) >= 4.5f) {
 		colors.primary
 	} else {
 		colors.onBackground
 	}
-	val genres = remember(data) { ShowcaseGenre.entries.filter { it in data.groups } }
-	var filter by remember(genres) { mutableStateOf<ShowcaseGenre?>(null) }
+	val genres = remember(data) { ShowcaseGenre.entries.filter { !data.groups[it].isNullOrEmpty() } }
+	val filter = navigation.genre
 	val rows = remember(data, filter) {
 		val subset = filter?.let { data.groups[it]?.mapTo(hashSetOf()) { manga -> manga.id } }
 		buildList<Pair<ShowcaseGenre?, List<Manga>>> {
@@ -96,15 +100,23 @@ private fun ShowcaseRows(data: Showcase, loader: ImageLoader, open: (Manga) -> U
 			}
 		}
 	}
-	var expanded by remember(rows) { mutableStateOf<String?>(null) }
-	val full = rows.firstOrNull { (it.first?.name ?: "taste") == expanded }
+	val expanded = navigation.expanded
+	val full = rows.firstOrNull { (it.first?.name ?: ShowcaseNavigation.TASTE) == expanded }
 	if (full != null) {
+		val slot = "full:$expanded"
+		val keys = remember(full.second) { full.second.map { it.id.toString() } }
+		val grid = remember(slot, keys) {
+			val (index, offset) = navigation.position(slot, keys)
+			LazyGridState(index, offset)
+		}
+		navigation.track(slot, keys, grid) { grid.firstVisibleItemIndex to grid.firstVisibleItemScrollOffset }
 		Column(Modifier.fillMaxSize()) {
-			TextButton(onClick = { expanded = null }) {
+			TextButton(onClick = { navigation.back() }) {
 				Text("‹  " + sectionName(full.first), color = actionColor)
 			}
 			LazyVerticalGrid(
 				columns = GridCells.Adaptive(108.dp),
+				state = grid,
 				contentPadding = PaddingValues(16.dp),
 				horizontalArrangement = Arrangement.spacedBy(12.dp),
 				verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -114,8 +126,14 @@ private fun ShowcaseRows(data: Showcase, loader: ImageLoader, open: (Manga) -> U
 		}
 		return
 	}
+	val sections = buildList {
+		add("picks")
+		if (genres.isNotEmpty()) add("genres")
+		rows.forEach { add(it.first?.name ?: ShowcaseNavigation.TASTE) }
+	}
 	LazyColumn(
 		Modifier.fillMaxSize(),
+		state = navigation.listState("main:$filter", sections),
 		verticalArrangement = Arrangement.spacedBy(12.dp),
 		contentPadding = PaddingValues(vertical = 12.dp),
 	) {
@@ -125,30 +143,40 @@ private fun ShowcaseRows(data: Showcase, loader: ImageLoader, open: (Manga) -> U
 				Modifier.padding(horizontal = 16.dp).semantics { heading() },
 				style = MaterialTheme.typography.titleLarge,
 			)
-			TopPicks(data.top, loader, open)
+			TopPicks(data.top, loader, navigation, open)
 		}
 		if (genres.isNotEmpty()) item("genres") {
-			LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+			LazyRow(
+				state = navigation.listState("chips", listOf("all") + genres.map { it.name }),
+				contentPadding = PaddingValues(horizontal = 16.dp),
+				horizontalArrangement = Arrangement.spacedBy(8.dp),
+			) {
 				item {
-					FilterChip(filter == null, { filter = null }, { Text(stringResource(R.string.explore_content_filter_all)) })
+					FilterChip(filter == null, { navigation.select(null) }, { Text(stringResource(R.string.explore_content_filter_all)) })
 				}
 				items(genres) { genre ->
-					FilterChip(filter == genre, { filter = genre }, { Text(stringResource(genre.label)) })
+					FilterChip(filter == genre, { navigation.select(genre) }, { Text(stringResource(genre.label)) })
 				}
 			}
 		}
-		items(rows, key = { it.first?.name ?: "taste" }) { (genre, titles) ->
+		items(rows, key = { it.first?.name ?: ShowcaseNavigation.TASTE }) { (genre, titles) ->
+			val row = genre?.name ?: ShowcaseNavigation.TASTE
 			Row(
 				Modifier.fillMaxWidth().padding(start = 16.dp, end = 6.dp),
 				verticalAlignment = Alignment.CenterVertically,
 			) {
 				Text(sectionName(genre), Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleMedium)
-				TextButton(onClick = { expanded = genre?.name ?: "taste" }) {
+				TextButton(onClick = { navigation.expand(row) }) {
 					Text(stringResource(R.string.showcase_all), color = actionColor)
 				}
 			}
-			LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-				items(titles.take(12), key = { it.id }) { Poster(it, loader, open, Modifier.width(112.dp)) }
+			val preview = titles.take(12)
+			LazyRow(
+				state = navigation.listState("row:$row", preview.map { it.id.toString() }),
+				contentPadding = PaddingValues(horizontal = 16.dp),
+				horizontalArrangement = Arrangement.spacedBy(12.dp),
+			) {
+				items(preview, key = { it.id }) { Poster(it, loader, open, Modifier.width(112.dp)) }
 			}
 		}
 	}
@@ -162,8 +190,17 @@ private fun sectionName(genre: ShowcaseGenre?): String {
 }
 
 @Composable
-private fun TopPicks(titles: List<Manga>, loader: ImageLoader, open: (Manga) -> Unit) {
-	val pager = rememberPagerState(pageCount = { titles.size })
+private fun TopPicks(
+	titles: List<Manga>,
+	loader: ImageLoader,
+	navigation: ShowcaseNavigation,
+	open: (Manga) -> Unit,
+) {
+	val keys = titles.map { it.id.toString() }
+	val pager = remember(keys) {
+		PagerState(currentPage = navigation.position("banner", keys).first, pageCount = { keys.size })
+	}
+	navigation.track("banner", keys, pager) { pager.currentPage to 0 }
 	HorizontalPager(
 		state = pager,
 		contentPadding = PaddingValues(horizontal = 16.dp),

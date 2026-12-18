@@ -370,12 +370,11 @@ fun exploreSourceListItemAD(
 
 	bind {
 		val origin = item.exploreSourceOrigin()
-		val compactSummary = item.summary.toCompactExploreSourceSummary()
 		val isExternal = item.source.mangaSource.isExternalSource()
 		binding.textViewTitle.text = item.source.getTitle(context)
 		binding.textViewTitle.drawableStart = if (item.source.isPinned) iconPinned else null
-		binding.textViewSubtitle.text = formatExploreSourceListSummary(origin, item.summary, compactSummary)
 		val details = item.mode == ListMode.DETAILED_LIST
+		binding.textViewSubtitle.text = if (details) formatExploreSourceDetails(origin, item.summary) else null
 		binding.textViewSubtitle.isVisible = details && !binding.textViewSubtitle.text.isNullOrBlank()
 		binding.textViewOrigin.isVisible = details
 		binding.textViewOrigin.bindExploreSourceOriginBadge(origin)
