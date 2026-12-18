@@ -50,6 +50,8 @@ internal class ShowcasePanel(
 	private val isCurrent: (Showcase) -> Boolean,
 	loader: ImageLoader,
 	dispatcher: OnBackPressedDispatcher,
+	private val navigation: ShowcaseNavigation = ShowcaseNavigation(),
+	private val onEntered: () -> Unit = {},
 	open: (Manga) -> Unit,
 ) : DefaultLifecycleObserver {
 	private val root = binding.root
@@ -71,7 +73,9 @@ internal class ShowcasePanel(
 	private var source: ItemExploreRailBinding? = null
 	private var overlay: ItemExploreRailBinding? = null
 	private val back = object : OnBackPressedCallback(false) {
-		override fun handleOnBackPressed() = close()
+		override fun handleOnBackPressed() {
+			if (!navigation.back()) settle(false)
+		}
 	}
 	private val guard = ViewTreeObserver.OnPreDrawListener {
 		if (data?.let(isCurrent) == false) {
@@ -92,7 +96,7 @@ internal class ShowcasePanel(
 			setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
 			setContent {
 				if (visible) MiyorareTheme {
-					ShowcaseScreen(data, loader) { manga ->
+					ShowcaseScreen(data, loader, navigation) { manga ->
 						val current = data
 						if (back.isEnabled && current != null && isCurrent(current)) open(manga)
 					}
@@ -104,9 +108,10 @@ internal class ShowcasePanel(
 		// still clear the screen, and closing the panel or destroying the view cancels the read.
 		active.flatMapLatest { if (it) updates else flowOf(null) }
 			.observe(owner) { value ->
-				data = value?.takeIf(isCurrent)
+				data = value?.takeIf(isCurrent)?.also(navigation::reconcile)
 				binding.showcaseContent.isInvisible = data == null && !active.value
 			}
+		if (navigation.opened) finish(true)
 	}
 
 	fun applyInsets(insets: Insets) {
@@ -309,12 +314,11 @@ internal class ShowcasePanel(
 		binding.layoutContent.isInvisible = show
 		active.value = show
 		visible = show
+		val entering = show && !navigation.opened
+		navigation.commit(show)
 		showing = show
 		back.isEnabled = resumed && show
-	}
-
-	fun close() {
-		if (active.value) settle(false)
+		if (entering) onEntered()
 	}
 
 	// MainNavigationDelegate caps a hidden tab at STARTED. It must not own another tab's Back.

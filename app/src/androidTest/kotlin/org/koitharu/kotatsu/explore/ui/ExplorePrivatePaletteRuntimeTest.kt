@@ -86,6 +86,12 @@ class ExplorePrivatePaletteRuntimeTest {
 	}
 
 	@Test
+	fun showcaseRetainsAnchorsThroughRecreationRemovalAndReopening() {
+		hiltRule.inject()
+		compose.checkShowcaseAnchors(imageLoaderProvider.get())
+	}
+
+	@Test
 	fun showcaseRailPaintsTheActiveAccentInBothDirections() {
 		checkShowcaseRailColors()
 	}

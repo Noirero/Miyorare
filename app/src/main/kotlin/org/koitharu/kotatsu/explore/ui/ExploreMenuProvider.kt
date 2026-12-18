@@ -12,14 +12,17 @@ class ExploreMenuProvider(
 	private val viewModel: ExploreViewModel,
 	private val onSourceSearchClick: () -> Unit,
 	private val onSourceFilterClick: () -> Unit,
+	private val inShowcase: () -> Boolean,
 ) : MenuProvider {
 
 	override fun onCreateMenu(menu: Menu, menuInflater: MenuInflater) {
 		menuInflater.inflate(R.menu.opt_explore, menu)
+		menu.findItem(R.id.action_source_search)?.isVisible = !inShowcase()
 		menu.findItem(R.id.action_show_nsfw_sources)?.isChecked = viewModel.isNsfwVisible.value
 	}
 
 	override fun onPrepareMenu(menu: Menu) {
+		menu.findItem(R.id.action_source_search)?.isVisible = !inShowcase()
 		menu.findItem(R.id.action_show_nsfw_sources)?.isChecked = viewModel.isNsfwVisible.value
 	}
 

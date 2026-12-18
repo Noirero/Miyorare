@@ -118,6 +118,17 @@ class ExploreFragment :
 	@Inject lateinit var imageLoader: coil3.ImageLoader
 
 	private var showcase: ShowcasePanel? = null
+	private lateinit var showcaseNavigation: ShowcaseNavigation
+
+	override fun onCreate(savedInstanceState: Bundle?) {
+		super.onCreate(savedInstanceState)
+		showcaseNavigation = ShowcaseNavigation(savedInstanceState?.getBundle("explore.showcase"))
+	}
+
+	override fun onSaveInstanceState(outState: Bundle) {
+		super.onSaveInstanceState(outState)
+		outState.putBundle("explore.showcase", showcaseNavigation.save())
+	}
 
 	private val viewModel by viewModels<ExploreViewModel>()
 
@@ -220,7 +231,10 @@ class ExploreFragment :
 			) { router.openDetails(it) }
 			showcase = ShowcasePanel(
 				binding, viewLifecycleOwner, viewModel.showcaseData, viewModel::isCurrentShowcase,
-				imageLoader, requireActivity().onBackPressedDispatcher,
+				imageLoader, requireActivity().onBackPressedDispatcher, showcaseNavigation,
+				onEntered = {
+					if (sourceSearchSessionQuery?.isBlank() == true) closeSourceSearch()
+				},
 			) {
 				router.openDetails(it)
 			}
@@ -278,7 +292,9 @@ class ExploreFragment :
 		sourceSearchBackCallback = object : OnBackPressedCallback(false) {
 			override fun handleOnBackPressed() = closeSourceSearch()
 		}.also { requireActivity().onBackPressedDispatcher.addCallback(viewLifecycleOwner, it) }
-		addMenuProvider(ExploreMenuProvider(router, viewModel, ::toggleSourceSearch, ::showSourceFilterDialog))
+		addMenuProvider(ExploreMenuProvider(router, viewModel, ::toggleSourceSearch, ::showSourceFilterDialog) {
+			showcaseNavigation.opened
+		})
 		// Guard both the displayed and pending header diff. Preserve the quick actions.
 		var submitted: List<ListModel> = emptyList()
 		fun isCurrent(rows: List<ListModel>) =
@@ -391,7 +407,7 @@ class ExploreFragment :
 	}
 
 	internal fun toggleSourceSearch() {
-		showcase?.close()
+		if (showcaseNavigation.opened) return
 		if (sourceSearchSessionQuery != null) {
 			closeSourceSearch()
 			return

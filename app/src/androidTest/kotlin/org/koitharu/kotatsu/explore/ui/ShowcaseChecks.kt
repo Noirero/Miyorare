@@ -9,6 +9,7 @@ import android.view.View
 import android.widget.FrameLayout
 import androidx.activity.OnBackPressedDispatcher
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.ComposeView
@@ -16,7 +17,9 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.ComposeTestRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performScrollToIndex
@@ -26,6 +29,7 @@ import androidx.core.graphics.ColorUtils
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
+import androidx.test.platform.app.InstrumentationRegistry
 import coil3.ImageLoader
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.flow
@@ -105,7 +109,7 @@ internal fun ComposeTestRule.checkShowcaseHeadings(loader: ImageLoader) {
 }
 
 // Local coordinates avoid injecting input into a different window during emulator transitions.
-private fun ItemExploreRailBinding.dragThumb(returning: Boolean, shortBy: Int = 0) {
+internal fun ItemExploreRailBinding.dragThumb(returning: Boolean, shortBy: Int = 0) {
 	val start = railThumb.left + railThumb.width / 2f
 	val end = root.width - start + if (returning) shortBy else -shortBy
 	val now = SystemClock.uptimeMillis()
@@ -126,6 +130,7 @@ internal fun ComposeTestRule.checkShowcaseContinuity(loader: ImageLoader) {
 	val data = sampleShowcase()
 	val tab = Fragment(R.layout.fragment_explore)
 	val dispatcher = OnBackPressedDispatcher()
+	val navigation = ShowcaseNavigation()
 	var subscriptions = 0
 	var opened: String? = null
 	val updates = flow<Showcase?> {
@@ -144,7 +149,7 @@ internal fun ComposeTestRule.checkShowcaseContinuity(loader: ImageLoader) {
 		scenario.onActivity { host ->
 			host.supportFragmentManager.beginTransaction().add(android.R.id.content, tab).commitNow()
 			binding = FragmentExploreBinding.bind(tab.requireView())
-			val panel = ShowcasePanel(binding, tab.viewLifecycleOwner, updates, { true }, loader, dispatcher) {
+			val panel = ShowcasePanel(binding, tab.viewLifecycleOwner, updates, { true }, loader, dispatcher, navigation) {
 				opened = it.title
 			}
 			entry = ItemExploreRailBinding.inflate(host.layoutInflater, binding.pagerContainer, false)
@@ -177,6 +182,30 @@ internal fun ComposeTestRule.checkShowcaseContinuity(loader: ImageLoader) {
 		}
 		assertEquals(before, position(), 0f)
 		onNodeWithText("Book DRAMA").assertIsDisplayed()
+		runOnIdle { navigation.expand(ShowcaseGenre.DRAMA.name) }
+		onNodeWithText("‹  ", substring = true).assertIsDisplayed()
+		scenario.onActivity { dispatcher.onBackPressed() }
+		assertEquals(before, position(), 0f)
+		runOnIdle {
+			assertTrue(navigation.opened)
+			navigation.select(ShowcaseGenre.DRAMA)
+			navigation.expand(ShowcaseGenre.DRAMA.name)
+		}
+		onNodeWithText("‹  ", substring = true).performSemanticsAction(SemanticsActions.OnClick)
+		runOnIdle {
+			assertEquals(null, navigation.expanded)
+			assertEquals(ShowcaseGenre.DRAMA, navigation.genre)
+			navigation.expand(ShowcaseGenre.DRAMA.name)
+		}
+		scenario.onActivity {
+			dispatcher.onBackPressed()
+			assertEquals(null, navigation.expanded)
+			assertEquals(ShowcaseGenre.DRAMA, navigation.genre)
+			dispatcher.onBackPressed()
+			assertEquals(null, navigation.genre)
+			assertTrue(navigation.opened)
+		}
+		assertEquals(before, position(), 0f)
 		scenario.onActivity {
 			assertEquals(1, subscriptions)
 			binding.showcaseReturn.dragThumb(returning = true, shortBy = 1)
@@ -218,5 +247,79 @@ internal fun checkShowcaseRailColors() {
 			track.draw(canvas)
 			assertEquals(background, sample(34))
 		}
+	}
+}
+
+internal fun ComposeTestRule.checkShowcaseAnchors(loader: ImageLoader) {
+	val sample = sampleShowcase().copy(taste = emptyList())
+	val genre = ShowcaseGenre.DRAMA
+	val books = (1L..60L).map { sample.top.single().copy(id = it, title = "Drama $it") }
+	val data = mutableStateOf(sample.copy(groups = sample.groups + (genre to books)))
+	val nav = mutableStateOf(ShowcaseNavigation().apply {
+		commit(true)
+		select(genre)
+		expand(genre.name)
+	})
+	val slot = "full:" + genre.name
+	ActivityScenario.launch(MangaUpdatesAuthActivity::class.java).use { scenario ->
+		scenario.onActivity { host ->
+			host.addContentView(ComposeView(host).apply {
+				setContent { key(nav.value) { ShowcaseScreen(data.value, loader, nav.value) {} } }
+			}, FrameLayout.LayoutParams(-1, -1))
+		}
+		showcaseList().performScrollToIndex(24)
+		val ids = books.map { it.id.toString() }
+		val before = runOnIdle { nav.value.position(slot, ids) }
+		assertTrue(before.first > 0)
+		runOnIdle { nav.value = ShowcaseNavigation(nav.value.save()) }
+		runOnIdle {
+			val restored = nav.value
+			assertTrue(restored.opened)
+			assertEquals(genre, restored.genre)
+			assertEquals(genre.name, restored.expanded)
+			assertEquals(before, restored.position(slot, ids))
+			val remaining = books.filterIndexed { index, _ -> index != before.first }
+			val updated = data.value.copy(groups = sample.groups + (genre to remaining))
+			restored.reconcile(updated)
+			assertEquals(genre, restored.genre)
+			assertEquals(genre.name, restored.expanded)
+			val keys = remaining.map { it.id.toString() }
+			assertEquals(ids[before.first + 1], keys[restored.position(slot, keys).first])
+			data.value = updated
+		}
+		runOnIdle {
+			val state = nav.value
+			assertEquals(before, state.position(slot, data.value.groups.getValue(genre).map { it.id.toString() }))
+			state.back()
+		}
+		showcaseList().performScrollToIndex(2)
+		onNode(
+			hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.HorizontalScrollAxisRange) and
+				hasAnyDescendant(hasText("Drama 1")),
+		).performScrollToIndex(4)
+		val preview = data.value.groups.getValue(genre).take(12).map { it.id.toString() }
+		val horizontal = runOnIdle { nav.value.position("row:DRAMA", preview) }
+		assertTrue(horizontal.first > 0)
+		runOnIdle { nav.value.expand(genre.name) }
+		runOnIdle {
+			val state = nav.value
+			assertEquals(before, state.position(slot, data.value.groups.getValue(genre).map { it.id.toString() }))
+			state.back()
+		}
+		runOnIdle {
+			val state = nav.value
+			assertEquals(horizontal, state.position("row:DRAMA", preview))
+			state.reconcile(sample.copy(groups = sample.groups - genre))
+			assertEquals(null, state.genre)
+			assertEquals(null, state.expanded)
+			assertTrue(state.opened)
+			state.expand(ShowcaseNavigation.TASTE)
+			data.value = sample.copy(groups = emptyMap(), top = emptyList(), taste = emptyList())
+			state.reconcile(data.value)
+			assertTrue(state.opened)
+			assertEquals(null, state.expanded)
+		}
+		onNodeWithText(InstrumentationRegistry.getInstrumentation().targetContext.getString(R.string.showcase_empty))
+			.assertIsDisplayed()
 	}
 }

@@ -4,7 +4,9 @@ import android.app.Activity
 import android.app.Instrumentation
 import android.content.Intent
 import android.os.Looper
+import android.view.View
 import android.widget.LinearLayout
+import androidx.recyclerview.widget.RecyclerView
 import androidx.appcompat.widget.AppCompatEditText
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
@@ -41,7 +43,10 @@ import org.koitharu.kotatsu.discovery.domain.*
 import org.koitharu.kotatsu.discovery.ui.CatalogArguments
 import org.koitharu.kotatsu.discovery.ui.CatalogScreenMode
 import org.koitharu.kotatsu.discovery.ui.TrackerCatalogActivity
+import org.koitharu.kotatsu.databinding.FragmentExploreBinding
+import org.koitharu.kotatsu.databinding.ItemExploreRailBinding
 import org.koitharu.kotatsu.explore.ui.ExploreFragment
+import org.koitharu.kotatsu.explore.ui.dragThumb
 import org.koitharu.kotatsu.main.ui.MainActivity
 import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.scrobbling.common.domain.model.ScrobblerService
@@ -232,6 +237,64 @@ class DiscoverySearchBarOwnershipRuntimeTest {
 				assertTrue(activity.viewBinding.searchBar.isShown)
 				val explore = activity.supportFragmentManager.findFragmentByTag(ExploreFragment::class.java.name) as ExploreFragment
 				explore.toggleSourceSearch()
+				assertEquals("", sourceSearchInput(activity).text.toString())
+			}
+		}
+	}
+
+	@Test fun emptySearchEndsOnlyOnCompletedShowcaseEntryAndRecreationKeepsThePanel() {
+		settings.isExploreSourcesExpanded = false
+		fun MainActivity.explore() =
+			supportFragmentManager.findFragmentByTag(ExploreFragment::class.java.name) as ExploreFragment
+		fun MainActivity.binding() = FragmentExploreBinding.bind(explore().requireView())
+		fun MainActivity.entry(): ItemExploreRailBinding? {
+			val pager = binding().pager
+			val page = (pager.getChildAt(0) as RecyclerView)
+				.findViewHolderForAdapterPosition(pager.currentItem)?.itemView ?: return null
+			val list = page.findViewById<RecyclerView>(R.id.recyclerView)
+			val row = list.findViewHolderForAdapterPosition(1)?.itemView ?: return null
+			return if (row.isLaidOut && row.findViewById<View>(R.id.rail_thumb) != null) {
+				ItemExploreRailBinding.bind(row)
+			} else null
+		}
+		ActivityScenario.launch<MainActivity>(Intent(app, MainActivity::class.java)).use { scenario ->
+			fun awaitView(condition: MainActivity.() -> Boolean) {
+				compose.waitUntil(5_000) {
+					var ready = false
+					scenario.onActivity { ready = it.condition() }
+					ready
+				}
+			}
+			scenario.onActivity { it.bottomNav!!.selectedItemId = R.id.nav_explore }
+			InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+			scenario.onActivity { it.explore().toggleSourceSearch() }
+			awaitView { entry() != null }
+			scenario.onActivity { activity ->
+				assertEquals("", sourceSearchInput(activity).text.toString())
+				activity.entry()!!.dragThumb(returning = false, shortBy = 1)
+			}
+			awaitView { binding().showcasePanel.visibility == View.INVISIBLE && entry() != null }
+			scenario.onActivity { activity ->
+				assertEquals("", sourceSearchInput(activity).text.toString())
+				activity.entry()!!.dragThumb(returning = false)
+				assertEquals(View.INVISIBLE, activity.binding().layoutContent.visibility)
+				assertTrue(activity.viewBinding.searchBar.isShown)
+				activity.explore().toggleSourceSearch()
+				assertTrue(activity.viewBinding.searchBar.isShown)
+				assertEquals(View.VISIBLE, activity.binding().showcasePanel.visibility)
+			}
+			scenario.recreate()
+			scenario.onActivity { activity ->
+				assertEquals(R.id.nav_explore, activity.bottomNav!!.selectedItemId)
+				assertEquals(View.VISIBLE, activity.binding().showcasePanel.visibility)
+				assertEquals(View.INVISIBLE, activity.binding().layoutContent.visibility)
+				activity.onBackPressedDispatcher.onBackPressed()
+			}
+			awaitView { binding().showcasePanel.visibility == View.INVISIBLE }
+			scenario.onActivity { activity ->
+				assertEquals(R.id.nav_explore, activity.bottomNav!!.selectedItemId)
+				assertEquals(View.VISIBLE, activity.binding().layoutContent.visibility)
+				activity.explore().toggleSourceSearch()
 				assertEquals("", sourceSearchInput(activity).text.toString())
 			}
 		}
