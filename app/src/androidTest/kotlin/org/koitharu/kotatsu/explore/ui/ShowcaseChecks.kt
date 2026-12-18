@@ -1,5 +1,6 @@
 package org.koitharu.kotatsu.explore.ui
 
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -21,7 +22,11 @@ import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.ComposeTestRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeUp
+import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.text.TextLayoutResult
@@ -52,6 +57,9 @@ import org.koitharu.kotatsu.explore.domain.ExploreVisibility
 import org.koitharu.kotatsu.explore.domain.Showcase
 import org.koitharu.kotatsu.explore.domain.ShowcaseGenre
 import org.koitharu.kotatsu.explore.domain.ShowcaseOptions
+import org.koitharu.kotatsu.explore.domain.GenrePicks
+import org.koitharu.kotatsu.explore.domain.PickResult
+import java.util.Locale
 import org.koitharu.kotatsu.scrobbling.mangaupdates.ui.MangaUpdatesAuthActivity
 
 private fun sampleShowcase(): Showcase {
@@ -84,7 +92,7 @@ internal fun ComposeTestRule.checkShowcaseHeadings(loader: ImageLoader) {
 			labels = mapOf(
 				0 to host.getString(R.string.showcase_top),
 				2 to host.getString(R.string.showcase_taste),
-				3 to "👻 " + host.getString(R.string.showcase_trending, host.getString(R.string.showcase_horror)),
+				3 to "👻 " + host.getString(R.string.showcase_picks, host.getString(R.string.showcase_horror)),
 			)
 			val view = ComposeView(host).apply {
 				setContent {
@@ -297,7 +305,7 @@ internal fun ComposeTestRule.checkShowcaseAnchors(loader: ImageLoader) {
 			hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.HorizontalScrollAxisRange) and
 				hasAnyDescendant(hasText("Drama 1")),
 		).performScrollToIndex(4)
-		val preview = data.value.groups.getValue(genre).take(12).map { it.id.toString() }
+		val preview = data.value.groups.getValue(genre).take(8).map { it.id.toString() }
 		val horizontal = runOnIdle { nav.value.position("row:DRAMA", preview) }
 		assertTrue(horizontal.first > 0)
 		runOnIdle { nav.value.expand(genre.name) }
@@ -321,5 +329,76 @@ internal fun ComposeTestRule.checkShowcaseAnchors(loader: ImageLoader) {
 		}
 		onNodeWithText(InstrumentationRegistry.getInstrumentation().targetContext.getString(R.string.showcase_empty))
 			.assertIsDisplayed()
+	}
+}
+
+internal fun ComposeTestRule.checkGenrePicks(loader: ImageLoader) {
+	val sample = sampleShowcase()
+	val genre = ShowcaseGenre.DRAMA
+	val local = sample.groups.getValue(genre).single()
+	val remote = local.copy(id = local.id + 1, title = "Remote drama")
+	val nav = ShowcaseNavigation().apply { commit(true); expand(genre.name) }
+	var calls = 0
+	var elapsed = SystemClock.elapsedRealtime()
+	val shelf = GenrePicks(listOf(LocalMangaSource), { elapsed }) { _, offset ->
+		calls++
+		when {
+			calls == 1 -> error("offline")
+			offset == 0 -> PickResult(listOf(remote))
+			else -> PickResult(emptyList())
+		}
+	}
+	val data = sample.copy(picks = mapOf(genre to shelf))
+	ActivityScenario.launch(MangaUpdatesAuthActivity::class.java).use { scenario ->
+		lateinit var host: MangaUpdatesAuthActivity
+		scenario.onActivity {
+			host = it
+			for (lang in listOf("id", "en")) {
+				val config = Configuration(it.resources.configuration).apply { setLocale(Locale.forLanguageTag(lang)) }
+				val localized = it.createConfigurationContext(config)
+				for (row in ShowcaseGenre.entries) {
+					val name = localized.getString(row.label)
+					assertEquals(
+						if (lang == "id") "Pilihan $name" else "$name Picks",
+						localized.getString(R.string.showcase_picks, name),
+					)
+				}
+			}
+			host.addContentView(ComposeView(host).apply {
+				setContent { ShowcaseScreen(data, loader, nav) {} }
+			}, FrameLayout.LayoutParams(-1, -1))
+		}
+		val info = host.getString(R.string.showcase_sources_explanation)
+		val end = host.getString(R.string.showcase_sources_end)
+		val retry = host.getString(R.string.showcase_retry)
+		onNodeWithText(local.title).assertIsDisplayed()
+		onNodeWithText(host.getString(R.string.local_storage), useUnmergedTree = true).assertIsDisplayed()
+		onNodeWithText(info).assertDoesNotExist()
+		onNodeWithContentDescription(host.getString(R.string.showcase_sources_info))
+			.performSemanticsAction(SemanticsActions.OnClick)
+		onNodeWithText(info).assertIsDisplayed()
+		onNodeWithText(host.getString(R.string.close)).performSemanticsAction(SemanticsActions.OnClick)
+		onNodeWithText(info).assertDoesNotExist()
+		runOnIdle { assertEquals(0, calls) }
+		showcaseList().performTouchInput { swipeUp() }
+		onNodeWithText(host.getString(R.string.showcase_source_one)).assertIsDisplayed()
+		onNodeWithText(end).assertDoesNotExist()
+		onNodeWithText(local.title).assertIsDisplayed()
+		onNodeWithText(retry).performSemanticsAction(SemanticsActions.OnClick)
+		onNodeWithText(remote.title).assertIsDisplayed()
+		onNodeWithText(host.getString(R.string.showcase_refresh_in, 30)).assertIsDisplayed()
+		onNodeWithText(retry).assertDoesNotExist()
+		showcaseList().performTouchInput { swipeDown() }
+		runOnIdle { assertEquals(2, calls) }
+		showcaseList().performTouchInput { swipeUp() }
+		onNodeWithText(end).assertIsDisplayed()
+		runOnIdle {
+			assertEquals(3, calls)
+			elapsed += 30 * 60_000L
+		}
+		showcaseList().performTouchInput { swipeDown() }
+		runOnIdle { assertEquals(4, calls) }
+		onNodeWithText(end).assertDoesNotExist()
+		onNodeWithText(remote.title).assertIsDisplayed()
 	}
 }

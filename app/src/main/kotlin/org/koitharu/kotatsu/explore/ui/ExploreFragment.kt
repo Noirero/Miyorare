@@ -233,6 +233,8 @@ class ExploreFragment :
 				binding, viewLifecycleOwner, viewModel.showcaseData, viewModel::isCurrentShowcase,
 				imageLoader, requireActivity().onBackPressedDispatcher, showcaseNavigation,
 				onEntered = {
+					viewModel.preferredPicksLanguage.value =
+						(pages[binding.pager.currentItem]?.adapter as? ExploreAdapter)?.selectedLanguage
 					if (sourceSearchSessionQuery?.isBlank() == true) closeSourceSearch()
 				},
 			) {

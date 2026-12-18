@@ -50,6 +50,8 @@ import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.ui.semanticContrastRatio
+import org.koitharu.kotatsu.core.model.getTitle
+import org.koitharu.kotatsu.explore.domain.PICKS_PREVIEW
 import org.koitharu.kotatsu.core.util.ext.mangaSourceExtra
 import org.koitharu.kotatsu.core.util.ext.stableMangaCoverKey
 import org.koitharu.kotatsu.explore.domain.Showcase
@@ -91,17 +93,22 @@ private fun ShowcaseRows(
 	val genres = remember(data) { ShowcaseGenre.entries.filter { !data.groups[it].isNullOrEmpty() } }
 	val filter = navigation.genre
 	val rows = remember(data, filter) {
-		val subset = filter?.let { data.groups[it]?.mapTo(hashSetOf()) { manga -> manga.id } }
+		val subset = filter?.let { data.tasteGroups[it]?.mapTo(hashSetOf()) { manga -> manga.id } }
 		buildList<Pair<ShowcaseGenre?, List<Manga>>> {
 			val taste = if (subset == null) data.taste else data.taste.filter { it.id in subset }
 			if (taste.isNotEmpty()) add(null to taste)
-			for (genre in genres.sortedByDescending { it.trending }) {
+			for (genre in genres.sortedByDescending { it.priorityRow }) {
 				if (filter == null || filter == genre) add(genre to data.groups.getValue(genre))
 			}
 		}
 	}
 	val expanded = navigation.expanded
 	val full = rows.firstOrNull { (it.first?.name ?: ShowcaseNavigation.TASTE) == expanded }
+	if (full != null && full.first != null) {
+		val genre = requireNotNull(full.first)
+		GenrePicksList(genre, full.second, data.picks[genre], navigation, loader, actionColor, open)
+		return
+	}
 	if (full != null) {
 		val slot = "full:$expanded"
 		val keys = remember(full.second) { full.second.map { it.id.toString() } }
@@ -170,7 +177,9 @@ private fun ShowcaseRows(
 					Text(stringResource(R.string.showcase_all), color = actionColor)
 				}
 			}
-			val preview = titles.take(12)
+			val preview = if (genre == null) titles.take(12) else {
+				data.picks[genre]?.state?.value?.preview(titles) ?: titles.take(PICKS_PREVIEW)
+			}
 			LazyRow(
 				state = navigation.listState("row:$row", preview.map { it.id.toString() }),
 				contentPadding = PaddingValues(horizontal = 16.dp),
@@ -183,10 +192,10 @@ private fun ShowcaseRows(
 }
 
 @Composable
-private fun sectionName(genre: ShowcaseGenre?): String {
+internal fun sectionName(genre: ShowcaseGenre?): String {
 	if (genre == null) return stringResource(R.string.showcase_taste)
 	val label = stringResource(genre.label)
-	return genre.symbol + " " + if (genre.trending) stringResource(R.string.showcase_trending, label) else label
+	return genre.symbol + " " + stringResource(R.string.showcase_picks, label)
 }
 
 @Composable
@@ -231,7 +240,9 @@ private fun TopPicks(
 }
 
 @Composable
-private fun Poster(manga: Manga, loader: ImageLoader, open: (Manga) -> Unit, modifier: Modifier) {
+internal fun Poster(
+	manga: Manga, loader: ImageLoader, open: (Manga) -> Unit, modifier: Modifier, showSource: Boolean = false,
+) {
 	Column(modifier.clip(RoundedCornerShape(12.dp)).clickable { open(manga) }) {
 		ShowcaseImage(
 			manga, loader,
@@ -241,6 +252,10 @@ private fun Poster(manga: Manga, loader: ImageLoader, open: (Manga) -> Unit, mod
 		Text(
 			manga.title, Modifier.padding(top = 6.dp, start = 3.dp), style = MaterialTheme.typography.labelMedium,
 			maxLines = 2, overflow = TextOverflow.Ellipsis,
+		)
+		if (showSource) Text(
+			manga.source.getTitle(LocalContext.current), Modifier.padding(start = 3.dp, top = 2.dp),
+			style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis,
 		)
 	}
 }

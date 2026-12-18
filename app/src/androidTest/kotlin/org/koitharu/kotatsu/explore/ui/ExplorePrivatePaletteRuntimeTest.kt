@@ -74,6 +74,12 @@ class ExplorePrivatePaletteRuntimeTest {
 	}
 
 	@Test
+	fun genrePicksExplainSourcesAndRetryWithoutDroppingLocalTitles() {
+		hiltRule.inject()
+		compose.checkGenrePicks(imageLoaderProvider.get())
+	}
+
+	@Test
 	fun showcaseHeadingsFollowLightDarkAndAmoledThemes() {
 		hiltRule.inject()
 		compose.checkShowcaseHeadings(imageLoaderProvider.get())

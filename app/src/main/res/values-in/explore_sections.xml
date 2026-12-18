@@ -16,7 +16,16 @@
 	<string name="showcase_top">⭐ Pilihan Utama</string>
 	<string name="showcase_taste">✨ Seleramu</string>
 	<string name="showcase_all">Lihat semua</string>
-	<string name="showcase_trending">Sedang Ramai: %1$s</string>
+	<string name="showcase_picks">Pilihan %1$s</string>
+	<string name="showcase_sources">Dari %1$d sumber teratasmu</string>
+	<string name="showcase_sources_start">Dari sumber teratasmu</string>
+	<string name="showcase_sources_info">Tentang sumber ini</string>
+	<string name="showcase_sources_explanation">Sumber yang disematkan didahulukan, lalu sumber yang paling sering kamu baca. Gulir ke bawah untuk memuat dari sumber lain. Extension tanpa daftar populer untuk genre ini dilewati.</string>
+	<string name="showcase_sources_end">Sudah semua sumber</string>
+	<string name="showcase_refresh_in">Bisa refresh lagi dalam %1$d menit</string>
+	<string name="showcase_retry">Muat ulang</string>
+	<string name="showcase_refresh_minute">Bisa refresh lagi dalam 1 menit</string>
+	<string name="showcase_source_one">Dari 1 sumber teratasmu</string>
 	<string name="showcase_empty">Belum ada manga untuk filter ini.</string>
 	<string name="showcase_action">Aksi</string>
 	<string name="showcase_adventure">Petualangan</string>
