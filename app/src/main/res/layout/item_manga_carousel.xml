@@ -82,6 +82,18 @@
 			android:textColor="?attr/colorOnSurface"
 			tools:text="@tools:sample/lorem" />
 
+		<TextView
+			android:id="@+id/continue_progress"
+			android:layout_width="match_parent"
+			android:layout_height="wrap_content"
+			android:ellipsize="end"
+			android:maxLines="1"
+			android:paddingStart="8dp"
+			android:paddingEnd="4dp"
+			android:textAppearance="?attr/textAppearanceLabelSmall"
+			android:textColor="?attr/colorOnSurfaceVariant"
+			android:visibility="gone" />
+
 	</LinearLayout>
 
 </com.google.android.material.carousel.MaskableFrameLayout>

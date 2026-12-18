@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<string name="explore_expanded">Expanded</string>
+	<string name="explore_collapsed">Collapsed</string>
+	<string name="explore_continue">Continue</string>
+	<string name="explore_continue_setting">Show Continue in Explore</string>
+	<string name="explore_continue_new">Not started</string>
+	<string name="explore_continue_last">Last read: %1$s</string>
+	<string name="explore_continue_percent">%1$d%% read</string>
+	<string name="explore_continue_unread">%1$d unread chapters</string>
+	<string name="showcase_open">Slide to Manga Showcase</string>
+	<string name="showcase_return">Slide back to Explore</string>
+	<string name="showcase_title">Manga Showcase</string>
+	<string name="showcase_top">⭐ Top Picks</string>
+	<string name="showcase_taste">✨ Your Taste</string>
+	<string name="showcase_all">See all</string>
+	<string name="showcase_trending">Trending in %1$s</string>
+	<string name="showcase_empty">No manga available for these filters yet.</string>
+	<string name="showcase_action">Action</string>
+	<string name="showcase_adventure">Adventure</string>
+	<string name="showcase_comedy">Comedy</string>
+	<string name="showcase_fantasy">Fantasy</string>
+	<string name="showcase_horror">Horror</string>
+	<string name="showcase_psychological">Psychological</string>
+	<string name="showcase_drama">Drama</string>
+	<string name="showcase_romance">Romance</string>
+	<string name="showcase_mystery">Mystery</string>
+	<string name="showcase_thriller">Thriller</string>
+	<string name="showcase_scifi">Sci-Fi</string>
+	<string name="showcase_slice">Slice of Life</string>
+	<string name="showcase_sports">Sports</string>
+	<string name="showcase_supernatural">Supernatural</string>
+	<string name="showcase_history">Historical</string>
+	<string name="showcase_martial">Martial Arts</string>
+	<string name="showcase_school">School Life</string>
+	<string name="showcase_isekai">Isekai</string>
+</resources>

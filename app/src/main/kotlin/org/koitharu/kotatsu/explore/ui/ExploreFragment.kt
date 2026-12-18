@@ -14,9 +14,12 @@ import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
+import org.koitharu.kotatsu.core.prefs.ListMode
 import org.koitharu.kotatsu.explore.ui.model.RecommendationsItem
 import org.koitharu.kotatsu.explore.ui.model.ExploreButtons
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
+import org.koitharu.kotatsu.favourites.data.EXTRA_FAVOURITE_SPACE
+import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.list.ui.model.ListModel
 import android.view.inputmethod.InputMethodManager
 import android.widget.HorizontalScrollView
@@ -112,6 +115,9 @@ class ExploreFragment :
 
 	@Inject lateinit var settings: AppSettings
 	@Inject lateinit var visualEffectPreferences: VisualEffectPreferences
+	@Inject lateinit var imageLoader: coil3.ImageLoader
+
+	private var showcase: ShowcasePanel? = null
 
 	private val viewModel by viewModels<ExploreViewModel>()
 
@@ -208,6 +214,12 @@ class ExploreFragment :
 			callback = this,
 		)
 		val header = binding.header
+		if (arguments?.getInt(EXTRA_FAVOURITE_SPACE) != FavouriteSpace.PRIVATE.dbValue) {
+			header.bindContinue(viewLifecycleOwner, viewModel, settings) { router.openDetails(it) }
+			showcase = ShowcasePanel(binding, viewLifecycleOwner, viewModel, imageLoader, requireActivity().onBackPressedDispatcher) {
+				router.openDetails(it)
+			}
+		}
 		val headerAdapter = ExploreAdapter(
 			this,
 			this,
@@ -220,13 +232,6 @@ class ExploreFragment :
 			addItemDecoration(TypedListSpacingDecoration(context, false))
 		}
 		header.buttonManage.setOnClickListener { router.openSourcesCatalog(isExternalOnly = true) }
-		header.toggleSourceView.addOnButtonCheckedListener { _, checkedId, isChecked ->
-			if (!isChecked) return@addOnButtonCheckedListener
-			when (checkedId) {
-				R.id.button_source_view_modern -> viewModel.setSourcesGridMode(true)
-				R.id.button_source_view_list -> viewModel.setSourcesGridMode(false)
-			}
-		}
 		header.buttonContentFilterNsfw.isVisible = viewModel.isNsfwVisible.value
 		header.toggleContentFilter.addOnButtonCheckedListener { _, checkedId, isChecked ->
 			if (!isChecked) return@addOnButtonCheckedListener
@@ -316,13 +321,6 @@ class ExploreFragment :
 		viewModel.onError.observeEvent(viewLifecycleOwner, SnackbarErrorObserver(binding.pager, this))
 		viewModel.onOpenManga.observeEvent(viewLifecycleOwner, ::onOpenManga)
 		viewModel.onActionDone.observeEvent(viewLifecycleOwner, ReversibleActionObserver(binding.pager))
-		viewModel.isGrid.observe(viewLifecycleOwner) { isGrid ->
-			val checkedId = if (isGrid) R.id.button_source_view_modern else R.id.button_source_view_list
-			if (header.toggleSourceView.checkedButtonId != checkedId) {
-				header.toggleSourceView.check(checkedId)
-			}
-			pages.forEach { it?.applyLayoutManager(isGrid) }
-		}
 		viewModel.onShowSuggestionsTip.observeEvent(viewLifecycleOwner) {
 			showSuggestionsTip()
 		}
@@ -339,6 +337,7 @@ class ExploreFragment :
 			this,
 			this,
 			mangaClickListener = { manga, _ -> router.openDetails(manga) },
+			bindRail = showcase?.let { it::bindEntry },
 			onTipClose = { viewModel.dismissLanguageTip() },
 		)
 		with(recyclerView) {
@@ -354,7 +353,7 @@ class ExploreFragment :
 			addItemDecoration(TypedListSpacingDecoration(context, false))
 			checkNotNull(sourceSelectionController).attachToRecyclerView(this)
 			isNestedScrollingEnabled = true
-			applyLayoutManager(viewModel.isGrid.value)
+			applyLayoutManager(viewModel.sourceMode.value.usesGrid)
 			applyExplorePageInsets(this)
 			addOnScrollListener(object : RecyclerView.OnScrollListener() {
 				override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
@@ -375,13 +374,19 @@ class ExploreFragment :
 				}
 			}
 		}
+		adapter.sourcesExpanded = settings.isExploreSourcesExpanded
 		adapter.setSourceQuery(sourceSearchSessionQuery.orEmpty())
+		viewModel.sourceMode.observe(viewLifecycleOwner) { mode ->
+			adapter.sourceMode = mode
+			recyclerView.applyLayoutManager(mode.usesGrid)
+		}
 		viewModel.sources.observe(viewLifecycleOwner) { content ->
 			adapter.submitSourceItems(content[isNovel])
 		}
 	}
 
 	internal fun toggleSourceSearch() {
+		showcase?.close()
 		if (sourceSearchSessionQuery != null) {
 			closeSourceSearch()
 			return
@@ -519,6 +524,7 @@ class ExploreFragment :
 	override fun onHiddenChanged(hidden: Boolean) {
 		super.onHiddenChanged(hidden)
 		if (hidden) {
+			showcase?.hide()
 			suspendSourceSearch()
 		} else {
 			restoreSourceSearch()
@@ -626,6 +632,7 @@ class ExploreFragment :
 	override fun onApplyWindowInsets(v: View, insets: WindowInsetsCompat): WindowInsetsCompat {
 		barsInsets = insets.systemBarsInsets
 		val basePadding = v.resources.getDimensionPixelOffset(R.dimen.list_spacing_normal)
+		showcase?.applyInsets(barsInsets)
 		viewBinding?.layoutContent?.setPadding(
 			/* left = */ barsInsets.left + basePadding,
 			/* top = */ basePadding,
@@ -643,6 +650,7 @@ class ExploreFragment :
 	}
 
 	override fun onDestroyView() {
+		showcase = null
 		recommendationPreDrawListener?.let { listener ->
 			viewBinding?.header?.recyclerViewHeader?.viewTreeObserver?.takeIf { it.isAlive }?.removeOnPreDrawListener(listener)
 		}
@@ -665,14 +673,14 @@ class ExploreFragment :
 	override fun onActionModeStarted(mode: ActionMode) {
 		viewBinding?.pager?.isUserInputEnabled = false
 		viewBinding?.header?.tabsKind?.setTabsEnabled(false)
-		viewBinding?.header?.toggleSourceView?.isEnabled = false
+		pages.forEach { (it?.adapter as? ExploreAdapter)?.modeEnabled = false }
 		viewBinding?.header?.toggleContentFilter?.isEnabled = false
 	}
 
 	override fun onActionModeFinished(mode: ActionMode) {
 		viewBinding?.pager?.isUserInputEnabled = true
 		viewBinding?.header?.tabsKind?.setTabsEnabled(true)
-		viewBinding?.header?.toggleSourceView?.isEnabled = true
+		pages.forEach { (it?.adapter as? ExploreAdapter)?.modeEnabled = true }
 		viewBinding?.header?.toggleContentFilter?.isEnabled = true
 	}
 
@@ -1008,8 +1016,17 @@ class ExploreFragment :
 		return getExternalExtensionLangCode(language).ifBlank { "other" }.lowercase(Locale.ROOT)
 	}
 
+	override fun onSourceModeSelected(mode: ListMode) {
+		settings.exploreSourceMode = mode
+	}
+
 	override fun onClick(v: View) {
 		when (v.id) {
+			R.id.textView_title -> {
+				val expanded = !settings.isExploreSourcesExpanded
+				settings.isExploreSourcesExpanded = expanded
+				pages.forEach { (it?.adapter as? ExploreAdapter)?.sourcesExpanded = expanded }
+			}
 			R.id.button_local -> router.openList(LocalMangaSource, null, null)
 			R.id.button_bookmarks -> router.openBookmarks()
 			R.id.button_downloads -> router.openDownloads()

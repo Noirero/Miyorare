@@ -1,6 +1,7 @@
 package org.koitharu.kotatsu.core.db.dao
 
 import androidx.room.Dao
+import androidx.room.Embedded
 import androidx.room.Delete
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
@@ -38,8 +39,63 @@ data class MangaMigrationRef(
 	val sourceName: String,
 )
 
+data class ExploreTrack(
+	@Embedded val manga: MangaEntity,
+	val lastCheck: Long,
+	val chapter: String?,
+	val progress: Float?,
+)
+
 @Dao
 abstract class MangaDao {
+
+	// A retained tracker log alone is not a follow. Do not project Private history into Explore.
+	@Query(
+		"""
+		SELECT m.*, t.last_check_time AS lastCheck, c.name AS chapter, h.percent AS progress
+		FROM tracks t JOIN manga m ON m.manga_id = t.manga_id
+		LEFT JOIN history h ON h.manga_id = m.manga_id AND h.deleted_at = 0
+		LEFT JOIN chapters c ON c.manga_id = m.manga_id AND c.chapter_id = h.chapter_id
+		WHERE (h.space IS NULL OR h.space = 0)
+			AND (h.manga_id IS NOT NULL OR EXISTS (
+				SELECT 1 FROM favourites f WHERE f.manga_id = m.manga_id AND f.deleted_at = 0
+			))
+			AND (NOT EXISTS (SELECT 1 FROM private_favourites pf WHERE pf.manga_id = m.manga_id AND pf.deleted_at = 0)
+				OR EXISTS (SELECT 1 FROM favourites f WHERE f.manga_id = m.manga_id AND f.deleted_at = 0)
+				OR EXISTS (SELECT 1 FROM favourite_categories WHERE category_id = -2147483000 AND space = -1 AND deleted_at = 0))
+		ORDER BY t.last_check_time DESC, m.manga_id DESC
+		""",
+	)
+	abstract suspend fun findExploreTracks(): List<ExploreTrack>
+
+	@Transaction
+	@Query(
+		"""
+		SELECT m.* FROM manga m
+		LEFT JOIN suggestions s ON s.manga_id = m.manga_id
+		LEFT JOIN tracks t ON t.manga_id = m.manga_id
+		WHERE (t.manga_id IS NOT NULL OR (:suggestions AND s.manga_id IS NOT NULL AND
+			(NOT :hideLibrary OR NOT EXISTS (SELECT 1 FROM favourites f WHERE f.manga_id = m.manga_id AND f.deleted_at = 0))))
+		AND (NOT EXISTS (SELECT 1 FROM private_favourites pf WHERE pf.manga_id = m.manga_id AND pf.deleted_at = 0)
+			OR EXISTS (SELECT 1 FROM favourites f WHERE f.manga_id = m.manga_id AND f.deleted_at = 0)
+			OR EXISTS (SELECT 1 FROM favourite_categories WHERE category_id = -2147483000 AND space = -1 AND deleted_at = 0))
+		ORDER BY CASE WHEN :suggestions THEN s.relevance END DESC, t.last_chapter_date DESC, m.manga_id DESC
+		""",
+	)
+	abstract suspend fun findShowcaseManga(suggestions: Boolean, hideLibrary: Boolean): List<MangaWithTags>
+
+	@Query(
+		"""
+		SELECT tags.title FROM manga_tags mt JOIN tags ON tags.tag_id = mt.tag_id
+		JOIN manga m ON m.manga_id = mt.manga_id
+		WHERE (NOT :safeOnly OR m.nsfw = 0) AND (
+			EXISTS (SELECT 1 FROM favourites f WHERE f.manga_id = mt.manga_id AND f.deleted_at = 0)
+			OR (EXISTS (SELECT 1 FROM history h WHERE h.manga_id = mt.manga_id AND h.deleted_at = 0 AND h.space = 0)
+				AND NOT EXISTS (SELECT 1 FROM private_favourites pf WHERE pf.manga_id = mt.manga_id AND pf.deleted_at = 0))
+		)
+		""",
+	)
+	abstract suspend fun findShowcaseTasteTags(safeOnly: Boolean): List<String>
 
 	@Transaction
 	@Query("SELECT * FROM manga WHERE manga_id = :id")

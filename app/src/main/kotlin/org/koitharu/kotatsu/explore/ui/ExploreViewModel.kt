@@ -3,6 +3,10 @@ package org.koitharu.kotatsu.explore.ui
 import android.content.Context
 import androidx.collection.LongSet
 import androidx.lifecycle.viewModelScope
+import org.koitharu.kotatsu.explore.domain.ContinueShelf
+import org.koitharu.kotatsu.explore.domain.ExploreContinue
+import org.koitharu.kotatsu.explore.domain.MangaShowcase
+import org.koitharu.kotatsu.explore.domain.Showcase
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
@@ -18,6 +22,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.plus
+import org.koitharu.kotatsu.core.prefs.ListMode
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.model.MangaSourceInfo
 import org.koitharu.kotatsu.core.model.getSummary
@@ -66,6 +71,8 @@ class ExploreViewModel @Inject constructor(
 	private val settings: AppSettings,
 	private val suggestionRepository: SuggestionRepository,
 	private val exploreRepository: ExploreRepository,
+	continueReading: ExploreContinue,
+	private val showcase: MangaShowcase,
 	private val sourcesRepository: MangaSourcesRepository,
 	private val shortcutManager: AppShortcutManager,
 	private val mihonExtensionLoader: MihonExtensionLoader,
@@ -74,10 +81,19 @@ class ExploreViewModel @Inject constructor(
 	private val tsukiPluginManager: TsukiPluginManager,
 ) : BaseViewModel() {
 
-	val isGrid = settings.observeAsStateFlow(
-		key = AppSettings.KEY_SOURCES_GRID,
+	internal val showcaseData = showcase.observe().withErrorHandling()
+	internal fun isCurrentShowcase(data: Showcase) = showcase.current(data)
+
+	internal val continueShelf = continueReading.observe().withErrorHandling()
+		.stateIn(viewModelScope, SharingStarted.WhileSubscribed(replayExpirationMillis = 0), null)
+
+	internal fun isCurrentContinue(shelf: ContinueShelf) =
+		settings.isExploreContinueEnabled && shelf.visibility.current(settings, contentPreferences)
+
+	val sourceMode = settings.observeAsStateFlow(
+		key = AppSettings.KEY_EXPLORE_SOURCE_MODE,
 		scope = viewModelScope + Dispatchers.IO,
-		valueProducer = { isSourcesGridMode },
+		valueProducer = { exploreSourceMode },
 	)
 
 	val contentFilter: StateFlow<ExploreContentFilter> = contentPreferences.filter
@@ -177,12 +193,6 @@ class ExploreViewModel @Inject constructor(
 		}
 	}
 
-	fun setSourcesGridMode(isGrid: Boolean) {
-		if (settings.isSourcesGridMode != isGrid) {
-			settings.isSourcesGridMode = isGrid
-		}
-	}
-
 	fun setContentFilter(filter: ExploreContentFilter) {
 		contentPreferences.setFilter(filter)
 	}
@@ -276,16 +286,16 @@ class ExploreViewModel @Inject constructor(
 	private fun createSourcesFlow() = combine(
 		sourcesRepository.observeEnabledSources(),
 		sourcesRepository.observeMihonLoadingState(),
-		isGrid,
+		sourceMode,
 		contentState,
 		contentPreferences.overrides,
-	) { allSources, isExtensionsLoading, isGrid, contentState, contentOverrides ->
+	) { allSources, isExtensionsLoading, sourceMode, contentState, contentOverrides ->
 		val (contentFilter, isNsfwVisible) = contentState
 		ExploreSources(
 			manga = buildSourcesPage(
 				allSources,
 				isExtensionsLoading,
-				isGrid,
+				sourceMode,
 				contentFilter,
 				isNsfwVisible,
 				contentOverrides,
@@ -294,7 +304,7 @@ class ExploreViewModel @Inject constructor(
 			novel = buildSourcesPage(
 				allSources,
 				isExtensionsLoading,
-				isGrid,
+				sourceMode,
 				contentFilter,
 				isNsfwVisible,
 				contentOverrides,
@@ -306,7 +316,7 @@ class ExploreViewModel @Inject constructor(
 	private fun buildSourcesPage(
 		sources: List<MangaSourceInfo>,
 		isExtensionsLoading: Boolean,
-		isGrid: Boolean,
+		sourceMode: ListMode,
 		contentFilter: ExploreContentFilter,
 		isNsfwVisible: Boolean,
 		contentOverrides: Map<String, ExploreContentClass>,
@@ -332,7 +342,7 @@ class ExploreViewModel @Inject constructor(
 				// Keep this layer flat. ExploreAdapter owns the visual hierarchy:
 				// language filter -> pinned -> Miyorare -> third-party -> language groups.
 				// A pinned source therefore has a single rendered position.
-				filteredShown.mapTo(result) { toSourceItem(it, isGrid) }
+				filteredShown.mapTo(result) { toSourceItem(it, sourceMode) }
 			}
 
 			isExtensionsLoading -> result += LoadingState
@@ -358,7 +368,7 @@ class ExploreViewModel @Inject constructor(
 		return result
 	}
 
-	private fun toSourceItem(source: MangaSourceInfo, isGrid: Boolean): MangaSourceItem {
+	private fun toSourceItem(source: MangaSourceInfo, sourceMode: ListMode): MangaSourceItem {
 		val key = SourcePresentationKey(source.name, System.identityHashCode(source.mangaSource))
 		val presentation = synchronized(sourcePresentationCache) {
 			sourcePresentationCache[key] ?: run {
@@ -374,7 +384,7 @@ class ExploreViewModel @Inject constructor(
 		}
 		return MangaSourceItem(
 			source = source,
-			isGrid = isGrid,
+			mode = sourceMode,
 			summary = presentation.summary,
 			isMiyorareSource = presentation.isMiyorareSource,
 		)

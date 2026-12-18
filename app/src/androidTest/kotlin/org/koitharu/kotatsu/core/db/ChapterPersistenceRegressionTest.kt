@@ -56,6 +56,12 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.koitharu.kotatsu.SampleData
+import org.koitharu.kotatsu.explore.data.ExploreContentFilter
+import org.koitharu.kotatsu.explore.data.ExploreContentPreferences
+import org.koitharu.kotatsu.explore.data.ExploreContentState
+import org.koitharu.kotatsu.explore.domain.ExploreContinue
+import org.koitharu.kotatsu.explore.domain.ExploreVisibility
+import org.koitharu.kotatsu.favourites.domain.FavouriteUnreadCounter
 import org.koitharu.kotatsu.core.db.entity.toEntity
 import org.koitharu.kotatsu.core.db.migrations.Migration45To46
 import org.koitharu.kotatsu.core.db.migrations.Migration46To47
@@ -151,6 +157,39 @@ class ChapterPersistenceRegressionTest {
             org.koitharu.kotatsu.core.nav.ReaderIntent.EXTRA_HISTORY_RESUME, false,
         ))
     }
+
+	@Test
+	fun exploreContinueUsesUnreadChaptersAndLastCheckWithoutAcknowledgingFeed() = runBlocking {
+		withDatabase { db ->
+			val settings = AppSettings(context)
+			val reading = ExploreContinue(db, settings, ExploreContentPreferences(context), FavouriteUnreadCounter(db, settings))
+			val visibility = ExploreVisibility(0L, ExploreContentState(ExploreContentFilter.ALL, true), emptyMap(), false)
+			assertTrue(reading.read(visibility).isEmpty())
+			suspend fun seed(id: Long, lastCheck: Long, count: Int, space: Int = 0) {
+				val manga = remoteDetails().copy(id = id)
+				db.getMangaDao().upsert(manga.toEntity())
+				val first = requireNotNull(manga.chapters).first()
+				val chapters = List(count) { index ->
+					first.copy(id = index + 1L, title = "Chapter " + (index + 1), url = "chapter/$index")
+				}
+				db.getChaptersDao().replaceAll(id, chapters.withIndex().toEntities(id))
+				db.getHistoryDao().upsert(HistoryEntity(id, 1L, 1L, 1L, 0, 0f, 0.25f, 0L, count, space))
+				db.getTracksDao().upsert(TrackEntity(id, 1L, 9, lastCheck, 1L, TrackEntity.RESULT_NO_UPDATE, null))
+			}
+			seed(65001, 10, 3)
+			seed(65002, 100, 1)
+			seed(65003, 20, 2)
+			seed(65004, 110, 4, FavouriteSpace.PRIVATE.dbValue)
+			seed(65005, 20, 3)
+			val cards = reading.read(visibility)
+			assertEquals(listOf(65005L, 65003L, 65001L), cards.map { it.manga.id })
+			assertEquals(listOf(2, 1, 2), cards.map { it.unread })
+			assertEquals("Chapter 1", cards.first().chapter)
+			assertEquals(9, db.getTracksDao().findNewChapters(65002))
+			db.getTracksDao().clear()
+			assertTrue(reading.read(visibility).isEmpty())
+		}
+	}
 
 	@Test
 	fun queuedTrackerSnapshotDoesNotRepublishAChapterAlreadyRecordedByDetails() = runBlocking {

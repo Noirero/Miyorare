@@ -1,6 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Explore controls: Manga / Novel / Extensions share one segmented rail. The persistent
-     Modern/List mode and the All/SFW/NSFW filter stay visible directly below it. -->
+<!-- Explore controls: Manga / Novel / Extensions share one segmented rail. -->
 <org.koitharu.kotatsu.explore.ui.MiyorareExploreHeaderLayout
 	xmlns:android="http://schemas.android.com/apk/res/android"
 	xmlns:app="http://schemas.android.com/apk/res-auto"
@@ -72,66 +71,6 @@
 
 	</LinearLayout>
 
-	<LinearLayout
-		android:layout_width="match_parent"
-		android:layout_height="wrap_content"
-		android:layout_marginStart="16dp"
-		android:layout_marginEnd="16dp"
-		android:layout_marginBottom="4dp"
-		android:gravity="center_vertical"
-		android:orientation="horizontal">
-
-		<TextView
-			android:layout_width="0dp"
-			android:layout_height="wrap_content"
-			android:layout_weight="1"
-			android:ellipsize="end"
-			android:singleLine="true"
-			android:text="@string/miyorare_display_mode"
-			android:textAppearance="?textAppearanceLabelLarge" />
-
-		<com.google.android.material.button.MaterialButtonToggleGroup
-			android:id="@+id/toggle_source_view"
-			android:layout_width="wrap_content"
-			android:layout_height="wrap_content"
-			app:checkedButton="@id/button_source_view_modern"
-			app:selectionRequired="true"
-			app:singleSelection="true">
-
-			<com.google.android.material.button.MaterialButton
-				android:id="@+id/button_source_view_modern"
-				style="?attr/materialButtonOutlinedStyle"
-				android:layout_width="wrap_content"
-				android:layout_height="44dp"
-				android:insetTop="0dp"
-				android:insetBottom="0dp"
-				android:minHeight="44dp"
-				android:minWidth="76dp"
-				android:paddingStart="12dp"
-				android:paddingEnd="12dp"
-				android:text="@string/explore_view_modern"
-				android:textAllCaps="false"
-				android:textAppearance="?textAppearanceLabelLarge" />
-
-			<com.google.android.material.button.MaterialButton
-				android:id="@+id/button_source_view_list"
-				style="?attr/materialButtonOutlinedStyle"
-				android:layout_width="wrap_content"
-				android:layout_height="44dp"
-				android:insetTop="0dp"
-				android:insetBottom="0dp"
-				android:minHeight="44dp"
-				android:minWidth="72dp"
-				android:paddingStart="12dp"
-				android:paddingEnd="12dp"
-				android:text="@string/explore_view_list"
-				android:textAllCaps="false"
-				android:textAppearance="?textAppearanceLabelLarge" />
-
-		</com.google.android.material.button.MaterialButtonToggleGroup>
-
-	</LinearLayout>
-
 	<com.google.android.material.button.MaterialButtonToggleGroup
 		android:id="@+id/toggle_content_filter"
 		android:layout_width="match_parent"
@@ -190,5 +129,26 @@
 		android:nestedScrollingEnabled="false"
 		android:orientation="vertical"
 		tools:listitem="@layout/item_explore_buttons" />
+
+	<LinearLayout
+		android:id="@+id/continue_section"
+		android:layout_width="match_parent"
+		android:layout_height="wrap_content"
+		android:orientation="vertical"
+		android:visibility="gone">
+
+		<include
+			android:id="@+id/continue_header"
+			layout="@layout/item_explore_suggestions_header" />
+
+		<org.koitharu.kotatsu.core.ui.widgets.CarouselRecyclerView
+			android:id="@+id/continue_cards"
+			android:layout_width="match_parent"
+			android:layout_height="206dp"
+			android:clipToPadding="false"
+			android:nestedScrollingEnabled="false"
+			android:orientation="horizontal"
+			android:paddingHorizontal="20dp" />
+	</LinearLayout>
 
 </org.koitharu.kotatsu.explore.ui.MiyorareExploreHeaderLayout>

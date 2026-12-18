@@ -4,6 +4,7 @@ import eu.kanade.tachiyomi.source.CatalogueSource
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Test
+import org.koitharu.kotatsu.core.prefs.ListMode
 import org.koitharu.kotatsu.core.model.MangaSourceInfo
 import org.koitharu.kotatsu.explore.ui.model.MangaSourceItem
 import org.koitharu.kotatsu.mihon.model.MihonMangaSource
@@ -18,8 +19,8 @@ class MihonExploreSourceIdentityTest {
 		assertEquals("MIHON_101", english.name)
 		assertEquals("MIHON_102", russian.name)
 		assertNotEquals(
-			MangaSourceItem(MangaSourceInfo(english, true, false), isGrid = true).id,
-			MangaSourceItem(MangaSourceInfo(russian, true, false), isGrid = true).id,
+			MangaSourceItem(MangaSourceInfo(english, true, false), mode = ListMode.GRID).id,
+			MangaSourceItem(MangaSourceInfo(russian, true, false), mode = ListMode.GRID).id,
 		)
 	}
 

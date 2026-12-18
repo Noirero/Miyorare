@@ -1,6 +1,10 @@
 package org.koitharu.kotatsu.explore.ui.adapter
 
 import android.content.Context
+import androidx.appcompat.widget.PopupMenu
+import org.koitharu.kotatsu.explore.ui.exploreIcon
+import org.koitharu.kotatsu.explore.ui.exploreLabel
+import org.koitharu.kotatsu.explore.ui.usesGrid
 import android.content.res.ColorStateList
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
@@ -20,6 +24,7 @@ import com.google.android.material.carousel.CarouselLayoutManager
 import com.google.android.material.carousel.MultiBrowseCarouselStrategy
 import com.google.android.material.color.MaterialColors
 import com.hannesdorfmann.adapterdelegates4.dsl.adapterDelegateViewBinding
+import org.koitharu.kotatsu.core.prefs.ListMode
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.model.getTitle
@@ -102,13 +107,31 @@ fun exploreButtonsAD(
 fun exploreSourceFiltersAD(
 	onOriginClick: (View) -> Unit,
 	onLanguageClick: (View) -> Unit,
+	onToggle: (View) -> Unit = {},
+	onSelectMode: (ListMode) -> Unit = {},
 ) = adapterDelegateViewBinding<ExploreSourceFiltersItem, ListModel, ItemExploreSourceFiltersBinding>(
 	{ layoutInflater, parent -> ItemExploreSourceFiltersBinding.inflate(layoutInflater, parent, false) },
 ) {
+	binding.textViewTitle.setOnClickListener { onToggle(it) }
+	binding.sourceMode.setOnClickListener { anchor ->
+		val active = item.mode
+		PopupMenu(context, anchor).apply {
+			for (mode in ListMode.entries) {
+				menu.add(1, mode.ordinal + 1, mode.ordinal, mode.exploreLabel).isChecked = mode == active
+			}
+			menu.setGroupCheckable(1, true, true)
+			setOnMenuItemClickListener {
+				onSelectMode(ListMode.entries[it.itemId - 1])
+				true
+			}
+			show()
+		}
+	}
 	binding.buttonOrigin.setOnClickListener { view -> onOriginClick(view) }
 	binding.buttonLanguage.setOnClickListener { view -> onLanguageClick(view) }
 	context.explicitPrivateViewPaletteFromPreferences()?.let { palette ->
 		binding.textViewTitle.setTextColor(palette.onSurface)
+		binding.sourceMode.imageTintList = ColorStateList.valueOf(palette.primary)
 		for (button in listOf(binding.buttonOrigin, binding.buttonLanguage)) {
 			button.setTextColor(palette.onSurfaceVariant)
 			button.iconTint = ColorStateList.valueOf(palette.onSurfaceVariant)
@@ -117,6 +140,22 @@ fun exploreSourceFiltersAD(
 		}
 	}
 	bind {
+		binding.sourceMode.apply {
+			isVisible = item.expanded
+			isEnabled = item.modeEnabled
+			setImageResource(item.mode.exploreIcon)
+			contentDescription = context.getString(R.string.miyorare_display_mode) + ", " + context.getString(item.mode.exploreLabel)
+		}
+		binding.sourceFilters.isVisible = item.expanded && item.hasSources
+		binding.textViewTitle.apply {
+			isEnabled = !item.searching
+			val chevron = if (item.expanded) R.drawable.ic_expand_more else R.drawable.ic_chevron_right
+			setCompoundDrawablesRelativeWithIntrinsicBounds(0, 0, chevron, 0)
+			compoundDrawablesRelative[2]?.mutate()?.setTint(currentTextColor)
+			androidx.core.view.ViewCompat.setStateDescription(
+				this, context.getString(if (item.expanded) R.string.explore_expanded else R.string.explore_collapsed),
+			)
+		}
 		val origin = context.getString(item.origin.titleRes())
 		binding.buttonOrigin.text = "${context.getString(R.string.explore_source_origin_filter)}: $origin"
 		val language = item.language?.let(::buildExploreLanguageLabel)
@@ -320,7 +359,7 @@ fun exploreSourceListItemAD(
 			false,
 		)
 	},
-	on = { item, _, _ -> item is MangaSourceItem && !item.isGrid },
+	on = { item, _, _ -> item is MangaSourceItem && !item.mode.usesGrid },
 ) {
 
 	AdapterDelegateClickListenerAdapter(this, listener).attach(itemView)
@@ -336,6 +375,9 @@ fun exploreSourceListItemAD(
 		binding.textViewTitle.text = item.source.getTitle(context)
 		binding.textViewTitle.drawableStart = if (item.source.isPinned) iconPinned else null
 		binding.textViewSubtitle.text = formatExploreSourceListSummary(origin, item.summary, compactSummary)
+		val details = item.mode == ListMode.DETAILED_LIST
+		binding.textViewSubtitle.isVisible = details && !binding.textViewSubtitle.text.isNullOrBlank()
+		binding.textViewOrigin.isVisible = details
 		binding.textViewOrigin.bindExploreSourceOriginBadge(origin)
 		binding.imageViewIcon.applyExternalSourceStyle(isExternal)
 		binding.applyModernResolvedPalette(modernPalette, isExternal, preserveOriginIdentity = privatePalette != null)
@@ -358,7 +400,7 @@ fun exploreSourceGridItemAD(
 			false,
 		)
 	},
-	on = { item, _, _ -> item is MangaSourceItem && item.isGrid },
+	on = { item, _, _ -> item is MangaSourceItem && item.mode.usesGrid },
 ) {
 
 	AdapterDelegateClickListenerAdapter(this, listener).attach(itemView)
@@ -391,6 +433,10 @@ fun exploreSourceGridItemAD(
 				append(originLabel)
 			},
 		)
+		val iconsOnly = item.mode == ListMode.COVER_ONLY
+		binding.textViewTitle.isVisible = !iconsOnly
+		binding.textViewOrigin.isVisible = !iconsOnly
+		itemView.contentDescription = title.takeIf { iconsOnly }
 		binding.textViewTitle.text = title
 		binding.textViewTitle.drawableStart = if (item.source.isPinned) iconPinned else null
 		binding.textViewOrigin.bindExploreSourceOriginBadge(origin)

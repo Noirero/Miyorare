@@ -4,14 +4,33 @@ import android.view.ContextThemeWrapper
 import android.view.LayoutInflater
 import android.view.View
 import android.widget.FrameLayout
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.koitharu.kotatsu.core.prefs.ListMode
+import org.koitharu.kotatsu.core.model.LocalMangaSource
+import org.koitharu.kotatsu.core.model.MangaSourceInfo
+import org.koitharu.kotatsu.core.prefs.AppSettings
+import org.koitharu.kotatsu.explore.ui.adapter.ExploreAdapter
+import org.koitharu.kotatsu.explore.ui.adapter.ExploreListEventListener
+import org.koitharu.kotatsu.explore.ui.model.MangaSourceItem
 import androidx.activity.ComponentActivity
 import androidx.preference.PreferenceManager
 import androidx.test.core.app.ActivityScenario
+import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.google.android.material.button.MaterialButton
+import dagger.hilt.android.testing.HiltAndroidRule
+import dagger.hilt.android.testing.HiltAndroidTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Rule
 import org.junit.Test
+import org.junit.runner.RunWith
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.prefs.MiyorareAppearance
 import org.koitharu.kotatsu.core.prefs.MiyorareDesignStyle
@@ -33,9 +52,134 @@ import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.list.ui.adapter.ListItemType
 import org.koitharu.kotatsu.list.ui.model.ListHeader
 import org.koitharu.kotatsu.list.ui.model.ListModel
+import org.koitharu.kotatsu.scrobbling.mangaupdates.ui.MangaUpdatesAuthActivity
+import javax.inject.Inject
+import javax.inject.Provider
 
 /** Synthetic host and real header/delegate Views; no Private data, session mutation or security bypass. */
+@RunWith(AndroidJUnit4::class)
+@HiltAndroidTest
 class ExplorePrivatePaletteRuntimeTest {
+
+	@get:Rule val hiltRule = HiltAndroidRule(this)
+	@Inject lateinit var imageLoaderProvider: Provider<coil3.ImageLoader>
+
+	@Test
+	fun sourcesRememberCollapseAndSearchTemporarilyRevealsPinnedResults() = runBlocking {
+		val context = InstrumentationRegistry.getInstrumentation().targetContext
+		val prefs = PreferenceManager.getDefaultSharedPreferences(context)
+		val key = AppSettings.KEY_EXPLORE_SOURCES_EXPANDED
+		val saved = prefs.all[key] as? Boolean
+		try {
+			prefs.edit().remove(key).commit()
+			withContext(Dispatchers.Main) {
+				val settings = AppSettings(context)
+				assertTrue(settings.isExploreSourcesExpanded)
+				val host = RecyclerView(ContextThemeWrapper(context, R.style.Theme_Kotatsu))
+				host.layoutManager = LinearLayoutManager(host.context)
+				lateinit var adapter: ExploreAdapter
+				val listener = object : ExploreListEventListener {
+					override fun onClick(v: View) {
+						settings.isExploreSourcesExpanded = !settings.isExploreSourcesExpanded
+						adapter.sourcesExpanded = settings.isExploreSourcesExpanded
+					}
+					override fun onRetryClick(error: Throwable) = Unit
+					override fun onSourceModeSelected(mode: ListMode) = Unit
+					override fun onEmptyActionClick() = Unit
+					override fun onListHeaderClick(item: ListHeader, view: View) = Unit
+				}
+				adapter = ExploreAdapter(listener, { _, _ -> }, { _, _ -> }, {})
+				host.adapter = adapter
+				val pinned = MangaSourceItem(MangaSourceInfo(LocalMangaSource, true, true), mode = ListMode.GRID)
+				val rows = listOf(pinned)
+				fun row(index: Int): View {
+					val holder = adapter.createViewHolder(host, adapter.getItemViewType(index))
+					adapter.bindViewHolder(holder, index)
+					return holder.itemView
+				}
+				adapter.emit(rows)
+				assertTrue(pinned in adapter.items)
+				row(1).performClick()
+				adapter.emit(rows)
+				assertFalse(pinned in adapter.items)
+				row(0).findViewById<View>(R.id.textView_title).performClick()
+				adapter.emit(rows)
+				assertFalse(AppSettings(context).isExploreSourcesExpanded)
+				assertEquals(1, adapter.items.size)
+				assertEquals(View.GONE, row(0).findViewById<View>(R.id.source_filters).visibility)
+				adapter.setSourceQuery(context.getString(R.string.local_storage))
+				adapter.emit(rows)
+				assertTrue(pinned in adapter.items)
+				assertFalse(settings.isExploreSourcesExpanded)
+				adapter.setSourceQuery("")
+				adapter.emit(rows)
+				assertEquals(1, adapter.items.size)
+				row(0).findViewById<View>(R.id.textView_title).performClick()
+				adapter.emit(rows)
+				assertTrue(AppSettings(context).isExploreSourcesExpanded)
+				assertEquals(2, adapter.items.size)
+				assertFalse(pinned in adapter.items)
+				host.adapter = null
+			}
+		} finally {
+			if (saved == null) prefs.edit().remove(key).commit() else prefs.edit().putBoolean(key, saved).commit()
+		}
+	}
+
+	@Test
+	fun sourceModesRestoreLegacyChoicesAndBindAllFourLayouts() {
+		hiltRule.inject()
+		// Initialize Coil off the main thread before binding the Hilt-backed source icons.
+		imageLoaderProvider.get()
+		val context = InstrumentationRegistry.getInstrumentation().targetContext
+		val prefs = PreferenceManager.getDefaultSharedPreferences(context)
+		val oldKey = AppSettings.KEY_SOURCES_GRID
+		val newKey = AppSettings.KEY_EXPLORE_SOURCE_MODE
+		val saved = prefs.all
+		try {
+			prefs.edit().remove(newKey).putBoolean(oldKey, false).commit()
+			val settings = AppSettings(context)
+			assertEquals(ListMode.DETAILED_LIST, settings.exploreSourceMode)
+			prefs.edit().putBoolean(oldKey, true).commit()
+			assertEquals(ListMode.GRID, settings.exploreSourceMode)
+			ActivityScenario.launch(MangaUpdatesAuthActivity::class.java).use { scenario ->
+				scenario.onActivity { activity ->
+					val parent = FrameLayout(ContextThemeWrapper(activity, R.style.Theme_Kotatsu))
+					val source = MangaSourceInfo(LocalMangaSource, true, true)
+					for (mode in ListMode.entries) {
+						settings.exploreSourceMode = mode
+						assertEquals(mode, AppSettings(context).exploreSourceMode)
+						val adapter = BaseListAdapter<ListModel>()
+							.addDelegate(ListItemType.EXPLORE_SOURCE_GRID,
+								org.koitharu.kotatsu.explore.ui.adapter.exploreSourceGridItemAD { _, _ -> })
+							.addDelegate(ListItemType.EXPLORE_SOURCE_LIST,
+								org.koitharu.kotatsu.explore.ui.adapter.exploreSourceListItemAD { _, _ -> })
+						adapter.items = listOf(MangaSourceItem(source, mode, "Summary"))
+						val type = adapter.getItemViewType(0)
+						val grid = mode == ListMode.GRID || mode == ListMode.COVER_ONLY
+						assertEquals((if (grid) ListItemType.EXPLORE_SOURCE_GRID else ListItemType.EXPLORE_SOURCE_LIST).ordinal, type)
+						val holder = adapter.createViewHolder(parent, type)
+						adapter.bindViewHolder(holder, 0)
+						val row = holder.itemView
+						val title = row.findViewById<android.widget.TextView>(R.id.textView_title)
+						assertEquals(mode != ListMode.COVER_ONLY, title.visibility == View.VISIBLE)
+						assertEquals(View.VISIBLE, row.findViewById<View>(R.id.imageView_icon).visibility)
+						if (mode == ListMode.COVER_ONLY) assertEquals(title.text.toString(), row.contentDescription)
+						if (!grid) {
+							val summary = row.findViewById<android.widget.TextView>(R.id.textView_subtitle)
+							assertEquals(mode == ListMode.DETAILED_LIST, summary.visibility == View.VISIBLE)
+							if (mode == ListMode.DETAILED_LIST) assertEquals("Summary", summary.text.toString())
+						}
+					}
+				}
+			}
+		} finally {
+			prefs.edit().apply {
+				if (oldKey in saved) putBoolean(oldKey, saved[oldKey] as Boolean) else remove(oldKey)
+				putString(newKey, saved[newKey] as? String)
+			}.commit()
+		}
+	}
 
 	@Test
 	fun headerAndRowsUseAllSixPrivatePalettesAndRestoreNormalAndClassic() {
@@ -52,8 +196,7 @@ class ExplorePrivatePaletteRuntimeTest {
 					fun colors(): List<Int?> {
 						// Reinflate and recreate holders as PrivateWorkspace does when returning from Settings.
 						val header = LayoutInflater.from(themed).inflate(R.layout.layout_explore_header, null)
-						val headerColors = listOf(R.id.button_source_view_modern, R.id.button_source_view_list,
-							R.id.button_content_filter_all, R.id.button_content_filter_sfw, R.id.button_content_filter_nsfw).flatMap { id ->
+						val headerColors = listOf(R.id.button_content_filter_all, R.id.button_content_filter_sfw, R.id.button_content_filter_nsfw).flatMap { id ->
 							val button = header.findViewById<MaterialButton>(id)
 							val checked = intArrayOf(android.R.attr.state_checked, android.R.attr.state_enabled)
 							listOf(button.backgroundTintList?.getColorForState(checked, 0),
@@ -79,6 +222,8 @@ class ExplorePrivatePaletteRuntimeTest {
 							suggestions.findViewById<MaterialButton>(R.id.button_more).currentTextColor,
 							suggestions.findViewById<MaterialButton>(R.id.button_visibility).iconTint?.defaultColor,
 							filters.findViewById<MaterialButton>(R.id.button_origin).strokeColor?.defaultColor,
+							filters.findViewById<android.widget.ImageButton>(R.id.source_mode).imageTintList?.defaultColor,
+							filters.findViewById<android.widget.TextView>(R.id.textView_title).currentTextColor,
 						)
 					}
 					activity.intent.putExtra(EXTRA_FAVOURITE_SPACE, FavouriteSpace.NORMAL.dbValue)
@@ -94,8 +239,8 @@ class ExplorePrivatePaletteRuntimeTest {
 						assertEquals(themed.miyorareViewPaletteFromPreferences(privateFavourites = true), actual)
 						val glass = actual.neonGlass()
 						val rendered = colors()
-						assertEquals(List(5) { listOf(glass.selectedSurface, glass.selectedBorder) }.flatten() +
-							listOf(actual.surfaceContainerHigh, actual.primary, actual.primary, actual.outlineVariant), rendered)
+						assertEquals(List(3) { listOf(glass.selectedSurface, glass.selectedBorder) }.flatten() +
+							listOf(actual.surfaceContainerHigh, actual.primary, actual.primary, actual.outlineVariant, actual.primary, actual.onSurface), rendered)
 						allPrivateColors.add(rendered)
 						activity.intent.putExtra(EXTRA_FAVOURITE_SPACE, FavouriteSpace.NORMAL.dbValue)
 						assertNull(themed.explicitPrivateViewPaletteFromPreferences())
