@@ -7,11 +7,11 @@ import android.view.ViewTreeObserver
 import androidx.core.graphics.ColorUtils
 import androidx.core.view.isVisible
 import androidx.lifecycle.DefaultLifecycleObserver
-import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.bottomsheet.BottomSheetDialog
+import kotlinx.coroutines.flow.Flow
 import com.google.android.material.carousel.CarouselLayoutManager
 import com.google.android.material.carousel.MultiBrowseCarouselStrategy
 import org.koitharu.kotatsu.R
@@ -28,7 +28,8 @@ import kotlin.math.roundToInt
 
 internal fun LayoutExploreHeaderBinding.bindContinue(
 	owner: LifecycleOwner,
-	model: ExploreViewModel,
+	shelves: Flow<ContinueShelf?>,
+	isCurrent: (ContinueShelf) -> Boolean,
 	settings: AppSettings,
 	open: (Manga) -> Unit,
 ) {
@@ -36,7 +37,7 @@ internal fun LayoutExploreHeaderBinding.bindContinue(
 	var shelf: ContinueShelf? = null
 	var more: BottomSheetDialog? = null
 	fun openCard(card: ContinueCard) {
-		val current = shelf?.takeIf(model::isCurrentContinue) ?: return
+		val current = shelf?.takeIf(isCurrent) ?: return
 		if (card !in current.cards) return
 		more?.dismiss()
 		open(card.manga)
@@ -52,7 +53,7 @@ internal fun LayoutExploreHeaderBinding.bindContinue(
 		continueHeader.buttonVisibility.iconTint = ColorStateList.valueOf(action)
 	}
 	continueHeader.textViewTitle.setText(R.string.explore_continue)
-	continueHeader.buttonMore.setText(R.string.more)
+	continueHeader.buttonMore.setText(R.string.explore_continue_more)
 	continueHeader.buttonMore.isVisible = true
 	continueHeader.buttonVisibility.isVisible = true
 	fun render() {
@@ -71,7 +72,7 @@ internal fun LayoutExploreHeaderBinding.bindContinue(
 		render()
 	}
 	continueHeader.buttonMore.setOnClickListener {
-		val current = shelf?.takeIf(model::isCurrentContinue) ?: return@setOnClickListener
+		val current = shelf?.takeIf(isCurrent) ?: return@setOnClickListener
 		val dialog = BottomSheetDialog(context)
 		val grid = RecyclerView(dialog.context).apply {
 			val columns = (resources.configuration.screenWidthDp / 122).coerceAtLeast(1)
@@ -93,18 +94,22 @@ internal fun LayoutExploreHeaderBinding.bindContinue(
 		continueSection.isVisible = false
 	}
 	val guard = ViewTreeObserver.OnPreDrawListener {
-		if (shelf?.let(model::isCurrentContinue) == false) clear()
+		if (shelf?.let(isCurrent) == false) clear()
 		true
 	}
 	root.viewTreeObserver.addOnPreDrawListener(guard)
 	owner.lifecycle.addObserver(object : DefaultLifecycleObserver {
-		override fun onStop(owner: LifecycleOwner) = clear()
+		override fun onStop(owner: LifecycleOwner) {
+			more?.dismiss()
+		}
 		override fun onDestroy(owner: LifecycleOwner) {
 			if (root.viewTreeObserver.isAlive) root.viewTreeObserver.removeOnPreDrawListener(guard)
 		}
 	})
-	model.continueShelf.observe(owner, Lifecycle.State.STARTED) { value ->
-		val current = value?.takeIf(model::isCurrentContinue)
+	// Keep the same subscription and header geometry across Details. Privacy changes
+	// still clear the shelf immediately, including while the host is stopped.
+	shelves.observe(owner) { value ->
+		val current = value?.takeIf(isCurrent)
 		if (shelf != current) {
 			more?.dismiss()
 			shelf = current

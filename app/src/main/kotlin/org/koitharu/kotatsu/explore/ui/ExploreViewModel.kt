@@ -85,7 +85,6 @@ class ExploreViewModel @Inject constructor(
 	internal fun isCurrentShowcase(data: Showcase) = showcase.current(data)
 
 	internal val continueShelf = continueReading.observe().withErrorHandling()
-		.stateIn(viewModelScope, SharingStarted.WhileSubscribed(replayExpirationMillis = 0), null)
 
 	internal fun isCurrentContinue(shelf: ContinueShelf) =
 		settings.isExploreContinueEnabled && shelf.visibility.current(settings, contentPreferences)

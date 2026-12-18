@@ -215,7 +215,9 @@ class ExploreFragment :
 		)
 		val header = binding.header
 		if (arguments?.getInt(EXTRA_FAVOURITE_SPACE) != FavouriteSpace.PRIVATE.dbValue) {
-			header.bindContinue(viewLifecycleOwner, viewModel, settings) { router.openDetails(it) }
+			header.bindContinue(
+				viewLifecycleOwner, viewModel.continueShelf, viewModel::isCurrentContinue, settings,
+			) { router.openDetails(it) }
 			showcase = ShowcasePanel(
 				binding, viewLifecycleOwner, viewModel.showcaseData, viewModel::isCurrentShowcase,
 				imageLoader, requireActivity().onBackPressedDispatcher,

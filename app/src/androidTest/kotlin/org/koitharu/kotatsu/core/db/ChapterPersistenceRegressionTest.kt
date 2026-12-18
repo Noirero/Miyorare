@@ -160,34 +160,72 @@ class ChapterPersistenceRegressionTest {
 
 	@Test
 	fun exploreContinueUsesUnreadChaptersAndLastCheckWithoutAcknowledgingFeed() = runBlocking {
-		withDatabase { db ->
-			val settings = AppSettings(context)
-			val reading = ExploreContinue(db, settings, ExploreContentPreferences(context), FavouriteUnreadCounter(db, settings))
-			val visibility = ExploreVisibility(0L, ExploreContentState(ExploreContentFilter.ALL, true), emptyMap(), false)
-			assertTrue(reading.read(visibility).isEmpty())
-			suspend fun seed(id: Long, lastCheck: Long, count: Int, space: Int = 0) {
-				val manga = remoteDetails().copy(id = id)
-				db.getMangaDao().upsert(manga.toEntity())
-				val first = requireNotNull(manga.chapters).first()
-				val chapters = List(count) { index ->
-					first.copy(id = index + 1L, title = "Chapter " + (index + 1), url = "chapter/$index")
+		val isolated = object : ContextWrapper(context) {
+			override fun getSharedPreferences(name: String, mode: Int): SharedPreferences =
+				super.getSharedPreferences("explore-continue-$name", mode)
+		}
+		val prefs = PreferenceManager.getDefaultSharedPreferences(isolated)
+		check(prefs.edit().clear().putBoolean(AppSettings.KEY_TRACKER_ENABLED, true)
+			.putStringSet(AppSettings.KEY_TRACK_SOURCES, setOf(AppSettings.TRACK_HISTORY)).commit())
+		try {
+			withDatabase { db ->
+				val settings = AppSettings(isolated)
+				val reading = ExploreContinue(db, settings, ExploreContentPreferences(context), FavouriteUnreadCounter(db, settings))
+				val visibility = ExploreVisibility(0L, ExploreContentState(ExploreContentFilter.ALL, true), emptyMap(), false)
+				assertTrue(reading.read(visibility).isEmpty())
+				suspend fun seed(id: Long, lastCheck: Long, count: Int, space: Int = 0) {
+					val manga = remoteDetails().copy(id = id)
+					db.getMangaDao().upsert(manga.toEntity())
+					val first = requireNotNull(manga.chapters).first()
+					val chapters = List(count) { index ->
+						first.copy(id = index + 1L, title = "Chapter " + (index + 1), url = "chapter/$index")
+					}
+					db.getChaptersDao().replaceAll(id, chapters.withIndex().toEntities(id))
+					db.getHistoryDao().upsert(HistoryEntity(id, 1L, 1L, 1L, 0, 0f, 0.25f, 0L, count, space))
+					db.getTracksDao().upsert(TrackEntity(id, 1L, 9, lastCheck, 1L, TrackEntity.RESULT_NO_UPDATE, null))
 				}
-				db.getChaptersDao().replaceAll(id, chapters.withIndex().toEntities(id))
-				db.getHistoryDao().upsert(HistoryEntity(id, 1L, 1L, 1L, 0, 0f, 0.25f, 0L, count, space))
-				db.getTracksDao().upsert(TrackEntity(id, 1L, 9, lastCheck, 1L, TrackEntity.RESULT_NO_UPDATE, null))
+				seed(65001, 10, 3)
+				seed(65002, 100, 1)
+				seed(65003, 20, 2)
+				seed(65004, 110, 4, FavouriteSpace.PRIVATE.dbValue)
+				seed(65005, 20, 3)
+				val cards = reading.read(visibility)
+				assertEquals(listOf(65005L, 65003L, 65001L), cards.map { it.manga.id })
+				assertEquals(listOf(2, 1, 2), cards.map { it.unread })
+				assertEquals("Chapter 1", cards.first().chapter)
+				assertEquals(9, db.getTracksDao().findNewChapters(65002))
+				val category = FavouriteCategoryEntity(
+					categoryId = 1, createdAt = 1L, sortKey = 0, title = "Followed", order = "NEWEST",
+					track = true, downloadNewChapters = false, isVisibleInLibrary = true, deletedAt = 0L,
+				)
+				db.getFavouriteCategoriesDao().upsert(category)
+				db.getFavouriteCategoriesDao().upsert(category.copy(categoryId = 2, space = FavouriteSpace.PRIVATE.dbValue))
+				db.getFavouritesDao().insert(FavouriteEntity(65001L, 1L, 0, false, 1L, 0L))
+				val logs = db.getTrackLogsDao()
+				logs.insert(TrackLogEntity(1L, 65003L, "old", "2", 1L, true))
+				check(prefs.edit().putStringSet(AppSettings.KEY_TRACK_SOURCES, setOf(AppSettings.TRACK_FAVOURITES)).commit())
+				suspend fun ids() = reading.read(visibility).map { it.manga.id }
+				assertEquals(listOf(65001L), ids())
+				assertEquals(1, logs.findAllForManga(65003L).size)
+				db.getPrivateFavouritesDao().insert(PrivateFavouriteEntity(65001L, 2L, 0, false, 1L, 0L))
+				assertTrue(ids().isEmpty())
+				check(prefs.edit().putStringSet(AppSettings.KEY_TRACK_SOURCES, setOf(AppSettings.TRACK_HISTORY)).commit())
+				assertEquals(listOf(65005L, 65003L), ids())
+				db.getPrivateFavouritesDao().delete(65001L)
+				assertEquals(listOf(65005L, 65003L, 65001L), ids())
+				check(prefs.edit().putStringSet(AppSettings.KEY_TRACK_SOURCES, setOf(AppSettings.TRACK_FAVOURITES)).commit())
+				db.getFavouriteCategoriesDao().upsert(category.copy(track = false))
+				assertTrue(ids().isEmpty())
+				db.getFavouriteCategoriesDao().upsert(category.copy(track = false, downloadNewChapters = true))
+				assertEquals(listOf(65001L), ids())
+				check(prefs.edit().putBoolean(AppSettings.KEY_TRACKER_ENABLED, false).commit())
+				assertTrue(ids().isEmpty())
+				check(prefs.edit().putBoolean(AppSettings.KEY_TRACKER_ENABLED, true).commit())
+				db.getTracksDao().clear()
+				assertTrue(reading.read(visibility).isEmpty())
 			}
-			seed(65001, 10, 3)
-			seed(65002, 100, 1)
-			seed(65003, 20, 2)
-			seed(65004, 110, 4, FavouriteSpace.PRIVATE.dbValue)
-			seed(65005, 20, 3)
-			val cards = reading.read(visibility)
-			assertEquals(listOf(65005L, 65003L, 65001L), cards.map { it.manga.id })
-			assertEquals(listOf(2, 1, 2), cards.map { it.unread })
-			assertEquals("Chapter 1", cards.first().chapter)
-			assertEquals(9, db.getTracksDao().findNewChapters(65002))
-			db.getTracksDao().clear()
-			assertTrue(reading.read(visibility).isEmpty())
+		} finally {
+			prefs.edit().clear().commit()
 		}
 	}
 
