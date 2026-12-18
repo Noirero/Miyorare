@@ -39,6 +39,9 @@ data class MangaMigrationRef(
 	val sourceName: String,
 )
 
+data class PicksMembership(val id: Long, val title: String)
+data class PicksUsage(val source: String, val sessions: Int)
+
 data class ShowcaseTasteTag(
 	val title: String,
 	val source: String,
@@ -76,6 +79,25 @@ abstract class MangaDao {
 		""",
 	)
 	abstract suspend fun findExploreTracks(trackHistory: Boolean, trackFavourites: Boolean): List<ExploreTrack>
+
+	@Query(
+		"""
+		SELECT DISTINCT m.manga_id AS id, m.title FROM manga m
+		JOIN private_favourites pf ON pf.manga_id = m.manga_id AND pf.deleted_at = 0
+		""",
+	)
+	abstract suspend fun findPrivatePicksMembership(): List<PicksMembership>
+
+	@Query(
+		"""
+		SELECT m.source, COUNT(*) AS sessions FROM stats s
+		JOIN history h ON h.manga_id = s.manga_id AND h.space = 0 AND h.deleted_at = 0
+		JOIN manga m ON m.manga_id = h.manga_id
+		WHERE NOT EXISTS (SELECT 1 FROM private_favourites pf WHERE pf.manga_id = m.manga_id AND pf.deleted_at = 0)
+		GROUP BY m.source
+		""",
+	)
+	abstract suspend fun findPicksUsage(): List<PicksUsage>
 
 	@Transaction
 	@Query(

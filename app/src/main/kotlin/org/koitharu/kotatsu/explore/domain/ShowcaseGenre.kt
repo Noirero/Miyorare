@@ -22,7 +22,7 @@ internal enum class ShowcaseGenre(val label: Int, val symbol: String, vararg val
 	SCHOOL(R.string.showcase_school, "🎓", "school life", "kehidupan sekolah", "school"),
 	ISEKAI(R.string.showcase_isekai, "🌌", "isekai");
 
-	val trending get() = this == HORROR || this == PSYCHOLOGICAL || this == DRAMA
+	val priorityRow get() = this == HORROR || this == PSYCHOLOGICAL || this == DRAMA
 
 	companion object {
 		private val byName = entries.flatMap { genre -> genre.aliases.map { it to genre } }.toMap()

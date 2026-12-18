@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import org.koitharu.kotatsu.explore.domain.ContinueShelf
 import org.koitharu.kotatsu.explore.domain.ExploreContinue
 import org.koitharu.kotatsu.explore.domain.MangaShowcase
+import org.koitharu.kotatsu.explore.domain.PicksInput
 import org.koitharu.kotatsu.explore.domain.Showcase
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -16,6 +17,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
@@ -28,6 +30,7 @@ import org.koitharu.kotatsu.core.model.MangaSourceInfo
 import org.koitharu.kotatsu.core.model.getSummary
 import org.koitharu.kotatsu.core.model.isNovelSource
 import org.koitharu.kotatsu.core.os.AppShortcutManager
+import org.koitharu.kotatsu.core.parser.MangaRepository
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.prefs.observeAsFlow
 import org.koitharu.kotatsu.core.prefs.observeAsStateFlow
@@ -73,6 +76,7 @@ class ExploreViewModel @Inject constructor(
 	private val exploreRepository: ExploreRepository,
 	continueReading: ExploreContinue,
 	private val showcase: MangaShowcase,
+	pickRepositories: javax.inject.Provider<MangaRepository.Factory>,
 	private val sourcesRepository: MangaSourcesRepository,
 	private val shortcutManager: AppShortcutManager,
 	private val mihonExtensionLoader: MihonExtensionLoader,
@@ -81,7 +85,7 @@ class ExploreViewModel @Inject constructor(
 	private val tsukiPluginManager: TsukiPluginManager,
 ) : BaseViewModel() {
 
-	internal val showcaseData = showcase.observe().withErrorHandling()
+	internal val preferredPicksLanguage = MutableStateFlow<String?>(null)
 	internal fun isCurrentShowcase(data: Showcase) = showcase.current(data)
 
 	internal val continueShelf = continueReading.observe().withErrorHandling()
@@ -141,6 +145,13 @@ class ExploreViewModel @Inject constructor(
 
 	val sources: StateFlow<ExploreSources> = createSourcesFlow()
 		.stateIn(viewModelScope + Dispatchers.Default, SharingStarted.Eagerly, loadingSources)
+
+	internal val showcaseData = showcase.observe(
+		combine(sources, preferredPicksLanguage) { pages, language ->
+			PicksInput(pages.manga.mapNotNull { (it as? MangaSourceItem)?.source }, language)
+		}.distinctUntilChanged(),
+		pickRepositories,
+	).withErrorHandling()
 
 	val sourceFilters: StateFlow<List<MihonSourceFilterEntry>> = sourcesRepository.observeMihonSourceFilters()
 		.stateIn(viewModelScope + Dispatchers.Default, SharingStarted.Eagerly, emptyList())

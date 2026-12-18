@@ -15,7 +15,16 @@
 	<string name="showcase_top">⭐ Top Picks</string>
 	<string name="showcase_taste">✨ Your Taste</string>
 	<string name="showcase_all">See all</string>
-	<string name="showcase_trending">Trending in %1$s</string>
+	<string name="showcase_picks">%1$s Picks</string>
+	<string name="showcase_sources">From your top %1$d sources</string>
+	<string name="showcase_sources_start">From your top sources</string>
+	<string name="showcase_sources_info">About these sources</string>
+	<string name="showcase_sources_explanation">Pinned sources come first, followed by the sources you read most often. Scroll down to load more sources. Extensions without a popular list for this genre are skipped.</string>
+	<string name="showcase_sources_end">That\'s all sources</string>
+	<string name="showcase_refresh_in">You can refresh again in %1$d minutes</string>
+	<string name="showcase_retry">Load again</string>
+	<string name="showcase_refresh_minute">You can refresh again in 1 minute</string>
+	<string name="showcase_source_one">From your top source</string>
 	<string name="showcase_empty">No manga available for these filters yet.</string>
 	<string name="showcase_action">Action</string>
 	<string name="showcase_adventure">Adventure</string>

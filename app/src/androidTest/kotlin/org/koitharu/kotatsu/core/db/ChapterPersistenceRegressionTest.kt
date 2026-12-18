@@ -63,6 +63,11 @@ import org.koitharu.kotatsu.explore.domain.ExploreContinue
 import org.koitharu.kotatsu.explore.domain.ExploreVisibility
 import org.koitharu.kotatsu.explore.domain.MangaShowcase
 import org.koitharu.kotatsu.explore.domain.ShowcaseOptions
+import org.koitharu.kotatsu.explore.domain.PicksInput
+import org.koitharu.kotatsu.explore.domain.ShowcaseGenre
+import org.koitharu.kotatsu.core.model.MangaSourceInfo
+import org.koitharu.kotatsu.kotatsu.model.KotatsuMangaSource
+import org.koitharu.kotatsu.stats.data.StatsEntity
 import org.koitharu.kotatsu.explore.data.ExploreContentClass
 import org.koitharu.kotatsu.core.db.entity.TagEntity
 import org.koitharu.kotatsu.favourites.domain.FavouriteUnreadCounter
@@ -230,6 +235,49 @@ class ChapterPersistenceRegressionTest {
 			}
 		} finally {
 			prefs.edit().clear().commit()
+		}
+	}
+
+	@Test
+	fun genrePicksRejectRestrictedSourcesAndPrivateTitlesIncludingOtherSourceCopies() = runBlocking {
+		withDatabase { db ->
+			val showcase = MangaShowcase(db, AppSettings(context), ExploreContentPreferences(context))
+			val adult = KotatsuMangaSource("restricted", "Restricted", "en", "HENTAI")
+			val input = PicksInput(listOf(MangaSourceInfo(adult, isEnabled = true, isPinned = true)), "en")
+			suspend fun load(filter: ExploreContentFilter) = showcase.load(
+				ShowcaseOptions(
+					ExploreVisibility(0L, ExploreContentState(filter, true), emptyMap(), false),
+					suggestions = false, hideLibrary = false, excludeAdult = false, excludedTags = emptySet(),
+				), input,
+			)
+			val category = FavouriteCategoryEntity(
+				categoryId = 1, createdAt = 1L, sortKey = 0, title = "Normal", order = "NEWEST",
+				track = true, downloadNewChapters = false, isVisibleInLibrary = true, deletedAt = 0L,
+			)
+			db.getFavouriteCategoriesDao().upsert(category)
+			db.getFavouriteCategoriesDao().upsert(category.copy(categoryId = 2, space = FavouriteSpace.PRIVATE.dbValue))
+			for (id in 65201L..65203L) {
+				val source = "fixture$id"
+				val tag = TagEntity(id, "Drama", "drama", source, false)
+				db.getTagsDao().upsert(listOf(tag))
+				db.getMangaDao().upsert(remoteDetails().toEntity().copy(
+					id = id, source = source, isNsfw = false, contentRating = null,
+					title = if (id == 65203L) "Visible" else "Same book",
+				), listOf(tag))
+				db.getTracksDao().upsert(TrackEntity(id, 1L, 0, 1L, 1L, TrackEntity.RESULT_NO_UPDATE, null))
+				db.getHistoryDao().upsert(HistoryEntity(id, 1L, 1L, 1L, 0, 0f, 0.25f, 0L, 1, 0))
+				db.getStatsDao().upsert(StatsEntity(id, 1L, 20L, 1))
+			}
+			val genre = ShowcaseGenre.DRAMA
+			val all = load(ExploreContentFilter.ALL)
+			assertTrue(all.picks.getValue(genre).state.value.hasMore)
+			assertEquals(2, all.groups.getValue(genre).size)
+			db.getFavouritesDao().insert(FavouriteEntity(65201L, 1L, 0, false, 1L, 0L))
+			db.getPrivateFavouritesDao().insert(PrivateFavouriteEntity(65201L, 2L, 0, false, 1L, 0L))
+			val sfw = load(ExploreContentFilter.SFW)
+			assertEquals(false, sfw.picks.getValue(genre).state.value.hasMore)
+			assertEquals(listOf(65203L), sfw.groups.getValue(genre).map { it.id })
+			assertEquals(setOf("fixture65202", "fixture65203"), db.getMangaDao().findPicksUsage().map { it.source }.toSet())
 		}
 	}
 

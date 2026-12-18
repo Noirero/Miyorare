@@ -82,7 +82,8 @@ class ExploreAdapter(
 	private var rawItems: List<ListModel> = emptyList()
 	private var hostContext: Context? = null
 	private var selectedOrigin = ExploreSourceOriginFilter.ALL
-	private var selectedLanguage: String? = null
+	internal var selectedLanguage: String? = null
+		private set
 	var sourceMode = ListMode.GRID
 		set(value) {
 			if (field == value) return

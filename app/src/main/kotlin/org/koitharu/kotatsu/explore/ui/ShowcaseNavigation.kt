@@ -7,6 +7,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import org.koitharu.kotatsu.explore.domain.Showcase
 import org.koitharu.kotatsu.explore.domain.ShowcaseGenre
@@ -70,7 +71,7 @@ internal class ShowcaseNavigation(saved: Bundle? = null) {
 		val row = expanded ?: return
 		val present = if (row == TASTE) {
 			if (selected == null) data.taste.isNotEmpty() else {
-				val ids = data.groups.getValue(selected).mapTo(hashSetOf()) { it.id }
+				val ids = data.tasteGroups[selected].orEmpty().mapTo(hashSetOf()) { it.id }
 				data.taste.any { it.id in ids }
 			}
 		} else {
@@ -92,9 +93,11 @@ internal class ShowcaseNavigation(saved: Bundle? = null) {
 
 	@Composable
 	fun track(slot: String, keys: List<String>, state: Any, read: () -> Pair<Int, Int>) {
+		val currentKeys by rememberUpdatedState(keys)
 		DisposableEffect(slot, state) {
 			val reader = {
 				val (index, offset) = read()
+				val keys = currentKeys
 				Bundle().apply {
 					putInt("index", index)
 					putInt("offset", offset)
