@@ -3,6 +3,7 @@ package org.koitharu.kotatsu.settings.appearance
 import android.content.Intent
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -75,7 +76,10 @@ class MangaDetailsPreviewNavigationTest {
 				row(R.string.appearance_topic_empty).assertIsDisplayed()
 				query("gaya detail manga")
 				row(R.string.manga_details_styles).assertIsDisplayed()
-				row(R.string.appearance_topic_details).assertExists()
+				compose.onNode(
+					hasText(context.getString(R.string.manga_details_styles)) and
+						hasText(context.getString(R.string.appearance_topic_details)),
+				).assertExists()
 				query("")
 				for (topic in AppearanceTopic.entries) row(topic.title).assertExists()
 				query("check for duplicates")
