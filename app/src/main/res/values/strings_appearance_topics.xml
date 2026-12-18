@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="appearance_topic_theme">Theme &amp; colours</string>
+    <string name="appearance_topic_details">Manga details</string>
+    <string name="appearance_topic_home">Home &amp; navigation</string>
+    <string name="appearance_topic_packs">App font &amp; icons</string>
+    <string name="appearance_topic_search">Search settings</string>
+    <string name="appearance_topic_empty">No matching settings. Try another name in English or Indonesian.</string>
+    <string name="appearance_topic_labels_on">Navigation labels shown</string>
+    <string name="appearance_topic_labels_off">Navigation labels hidden</string>
+    <string name="appearance_topic_style">%1$s style</string>
+    <string name="appearance_topic_on">On</string>
+    <string name="appearance_topic_off">Off</string>
+    <string name="appearance_topic_needs_modern">Select Miyorare UI (Modern) in Theme &amp; colours to use %1$s.</string>
+    <string name="appearance_topic_needs_classic">Select Material 3 (Classic) to use %1$s.</string>
+    <string name="appearance_topic_needs_custom">Choose the Custom visual theme to use %1$s.</string>
+    <string name="appearance_topic_needs_image">Choose a background image to use %1$s.</string>
+    <string name="appearance_topic_needs_sync">Turn on colours from the background to use %1$s.</string>
+    <string name="appearance_topic_needs_accent">Turn off colours from the background to use %1$s.</string>
+    <string name="appearance_topic_font">App font</string>
+    <string name="appearance_topic_icons">App icons</string>
+    <string name="appearance_topic_builtin_font">Built-in font</string>
+    <string name="appearance_topic_builtin_icons">Built-in icons</string>
+</resources>
