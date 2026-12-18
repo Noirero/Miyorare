@@ -115,6 +115,9 @@ class ExploreFragment :
 
 	@Inject lateinit var settings: AppSettings
 	@Inject lateinit var visualEffectPreferences: VisualEffectPreferences
+	@Inject lateinit var imageLoader: coil3.ImageLoader
+
+	private var showcase: ShowcasePanel? = null
 
 	private val viewModel by viewModels<ExploreViewModel>()
 
@@ -213,6 +216,9 @@ class ExploreFragment :
 		val header = binding.header
 		if (arguments?.getInt(EXTRA_FAVOURITE_SPACE) != FavouriteSpace.PRIVATE.dbValue) {
 			header.bindContinue(viewLifecycleOwner, viewModel, settings) { router.openDetails(it) }
+			showcase = ShowcasePanel(binding, viewLifecycleOwner, viewModel, imageLoader, requireActivity().onBackPressedDispatcher) {
+				router.openDetails(it)
+			}
 		}
 		val headerAdapter = ExploreAdapter(
 			this,
@@ -331,6 +337,7 @@ class ExploreFragment :
 			this,
 			this,
 			mangaClickListener = { manga, _ -> router.openDetails(manga) },
+			bindRail = showcase?.let { it::bindEntry },
 			onTipClose = { viewModel.dismissLanguageTip() },
 		)
 		with(recyclerView) {
@@ -379,6 +386,7 @@ class ExploreFragment :
 	}
 
 	internal fun toggleSourceSearch() {
+		showcase?.close()
 		if (sourceSearchSessionQuery != null) {
 			closeSourceSearch()
 			return
@@ -516,6 +524,7 @@ class ExploreFragment :
 	override fun onHiddenChanged(hidden: Boolean) {
 		super.onHiddenChanged(hidden)
 		if (hidden) {
+			showcase?.hide()
 			suspendSourceSearch()
 		} else {
 			restoreSourceSearch()
@@ -623,6 +632,7 @@ class ExploreFragment :
 	override fun onApplyWindowInsets(v: View, insets: WindowInsetsCompat): WindowInsetsCompat {
 		barsInsets = insets.systemBarsInsets
 		val basePadding = v.resources.getDimensionPixelOffset(R.dimen.list_spacing_normal)
+		showcase?.applyInsets(barsInsets)
 		viewBinding?.layoutContent?.setPadding(
 			/* left = */ barsInsets.left + basePadding,
 			/* top = */ basePadding,
@@ -640,6 +650,7 @@ class ExploreFragment :
 	}
 
 	override fun onDestroyView() {
+		showcase = null
 		recommendationPreDrawListener?.let { listener ->
 			viewBinding?.header?.recyclerViewHeader?.viewTreeObserver?.takeIf { it.isAlive }?.removeOnPreDrawListener(listener)
 		}

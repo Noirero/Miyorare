@@ -5,6 +5,8 @@ import androidx.collection.LongSet
 import androidx.lifecycle.viewModelScope
 import org.koitharu.kotatsu.explore.domain.ContinueShelf
 import org.koitharu.kotatsu.explore.domain.ExploreContinue
+import org.koitharu.kotatsu.explore.domain.MangaShowcase
+import org.koitharu.kotatsu.explore.domain.Showcase
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
@@ -70,6 +72,7 @@ class ExploreViewModel @Inject constructor(
 	private val suggestionRepository: SuggestionRepository,
 	private val exploreRepository: ExploreRepository,
 	continueReading: ExploreContinue,
+	private val showcase: MangaShowcase,
 	private val sourcesRepository: MangaSourcesRepository,
 	private val shortcutManager: AppShortcutManager,
 	private val mihonExtensionLoader: MihonExtensionLoader,
@@ -77,6 +80,9 @@ class ExploreViewModel @Inject constructor(
 	private val contentPreferences: ExploreContentPreferences,
 	private val tsukiPluginManager: TsukiPluginManager,
 ) : BaseViewModel() {
+
+	internal val showcaseData = showcase.observe().withErrorHandling()
+	internal fun isCurrentShowcase(data: Showcase) = showcase.current(data)
 
 	internal val continueShelf = continueReading.observe().withErrorHandling()
 		.stateIn(viewModelScope, SharingStarted.WhileSubscribed(replayExpirationMillis = 0), null)

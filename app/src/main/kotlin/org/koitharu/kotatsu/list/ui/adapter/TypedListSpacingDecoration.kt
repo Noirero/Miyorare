@@ -46,6 +46,7 @@ class TypedListSpacingDecoration(
 			ListItemType.SMART_LOCAL_GROUP_ROW,
 			ListItemType.FEED,
 			ListItemType.EXPLORE_SOURCE_FILTERS,
+			ListItemType.EXPLORE_RAIL,
 			ListItemType.EXPLORE_SOURCE_LIST,
 			ListItemType.MANGA_SCROBBLING,
 			ListItemType.MANGA_LIST,

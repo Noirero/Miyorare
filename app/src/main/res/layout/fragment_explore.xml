@@ -67,4 +67,23 @@
 
 	</androidx.coordinatorlayout.widget.CoordinatorLayout>
 
+	<LinearLayout
+		android:id="@+id/showcase_panel"
+		android:layout_width="match_parent"
+		android:layout_height="match_parent"
+		android:orientation="vertical"
+		android:visibility="invisible">
+
+		<androidx.compose.ui.platform.ComposeView
+			android:id="@+id/showcase_content"
+			android:layout_width="match_parent"
+			android:layout_height="0dp"
+			android:layout_weight="1" />
+
+		<include
+			android:id="@+id/showcase_return"
+			layout="@layout/item_explore_rail" />
+
+	</LinearLayout>
+
 </FrameLayout>

@@ -6,6 +6,8 @@ import androidx.appcompat.widget.PopupMenu
 import androidx.recyclerview.widget.RecyclerView
 import org.koitharu.kotatsu.core.prefs.ListMode
 import org.koitharu.kotatsu.R
+import com.hannesdorfmann.adapterdelegates4.dsl.adapterDelegateViewBinding
+import org.koitharu.kotatsu.databinding.ItemExploreRailBinding
 import org.koitharu.kotatsu.core.model.getLanguageCode
 import org.koitharu.kotatsu.core.model.getTitle
 import org.koitharu.kotatsu.core.ui.BaseListAdapter
@@ -65,11 +67,16 @@ data class ExploreSourceLanguageHeaderPayload(
 	val sourceCount: Int,
 )
 
+private data object ShowcaseRailItem : ListModel {
+	override fun areItemsTheSame(other: ListModel) = other === this
+}
+
 class ExploreAdapter(
 	private val listener: ExploreListEventListener,
 	clickListener: OnListItemClickListener<MangaSourceItem>,
 	mangaClickListener: OnListItemClickListener<Manga>,
 	onTipClose: (TipModel) -> Unit,
+	private val bindRail: ((ItemExploreRailBinding) -> Unit)? = null,
 ) : BaseListAdapter<ListModel>() {
 
 	private var rawItems: List<ListModel> = emptyList()
@@ -143,6 +150,14 @@ class ExploreAdapter(
 	}
 
 	init {
+		bindRail?.let { configureRail ->
+			addDelegate(
+				ListItemType.EXPLORE_RAIL,
+				adapterDelegateViewBinding<ShowcaseRailItem, ListModel, ItemExploreRailBinding>(
+					{ inflater, parent -> ItemExploreRailBinding.inflate(inflater, parent, false) },
+				) { bind { configureRail(binding) } },
+			)
+		}
 		addDelegate(ListItemType.EXPLORE_BUTTONS, exploreButtonsAD(listener))
 		addDelegate(
 			ListItemType.EXPLORE_SUGGESTION,
@@ -217,7 +232,7 @@ class ExploreAdapter(
 		}
 		var currentTitle: CharSequence? = null
 		stickyLanguageTitles = displayed.map { model ->
-			if (model is ExploreSourceFiltersItem) {
+			if (model is ExploreSourceFiltersItem || model === ShowcaseRailItem) {
 				currentTitle = null
 				return@map null
 			}
@@ -240,6 +255,11 @@ class ExploreAdapter(
 	}
 
 	private fun buildDisplayedItems(items: List<ListModel>): List<ListModel> {
+		val rows = buildSourceSections(items)
+		return if (bindRail != null && !isSearchingSources && modeEnabled) rows + ShowcaseRailItem else rows
+	}
+
+	private fun buildSourceSections(items: List<ListModel>): List<ListModel> {
 		val context = hostContext ?: return items
 		val allSources = items.filterIsInstance<MangaSourceItem>()
 		// Search opens the projection only. Never reset the saved parent or its child accordions.
