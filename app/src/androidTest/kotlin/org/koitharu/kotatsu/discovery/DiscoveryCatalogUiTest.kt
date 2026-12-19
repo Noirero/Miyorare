@@ -7,10 +7,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.findViewTreeLifecycleOwner
 import androidx.test.platform.app.InstrumentationRegistry
 import coil3.ImageLoader
 import eu.kanade.tachiyomi.source.CatalogueSource
@@ -177,53 +181,103 @@ class DiscoveryCatalogUiTest {
 				)
 			}
 		}
-		val query = compose.onNodeWithTag("catalog_scope_source_query")
-		query.performScrollTo().performTextInput("no-such-source")
-		// The editor lives in the sheet's dialog, which has its own focus owner and IME insets.
-		val sheet = query.fetchSemanticsNode().root as ViewRootForTest
+		fun SemanticsMatcher.current(unmerged: Boolean = false) = compose.onAllNodes(this, useUnmergedTree = unmerged)
+			.fetchSemanticsNodes(atLeastOneRootRequired = false).singleOrNull()
+
+		// The activity stays resumed while its sheet dialog owns window focus.
+		fun SemanticsNode.activeSheet(): ViewRootForTest? {
+			if (!layoutInfo.isAttached || !layoutInfo.isPlaced) return null
+			val sheet = root as? ViewRootForTest ?: return null
+			val view = sheet.view
+			return sheet.takeIf {
+				view.isAttachedToWindow && view.isShown && view.hasWindowFocus() &&
+					view.findViewTreeLifecycleOwner()?.lifecycle?.currentState == Lifecycle.State.RESUMED &&
+					!sheet.hasPendingMeasureOrLayout
+			}
+		}
+
+		val listTag = hasTestTag("catalog_scope_picker")
 		val ime = WindowInsetsCompat.Type.ime()
-		fun imeVisible() = ViewCompat.getRootWindowInsets(sheet.view)?.isVisible(ime)
-		// An initial hidden inset can precede a pending IME show. Let the editor receive
-		// its keyboard first, except on devices configured for hardware input only.
+		fun viewport(imeShown: Boolean, key: String? = null): Pair<ViewRootForTest, Rect>? {
+			val list = listTag.current() ?: return null
+			return compose.runOnUiThread {
+				val sheet = list.activeSheet() ?: return@runOnUiThread null
+				val insets = ViewCompat.getRootWindowInsets(sheet.view) ?: return@runOnUiThread null
+				// The requested visibility can flip before the keyboard occupies any space.
+				if (insets.isVisible(ime) != imeShown || (insets.getInsets(ime).bottom > 0) != imeShown) {
+					return@runOnUiThread null
+				}
+				if (key != null && list.config[SemanticsProperties.IndexForKey](key) < 0) return@runOnUiThread null
+				val bounds = list.boundsInWindow
+				if (bounds.isEmpty) null else sheet to bounds
+			}
+		}
+
+		val queryTag = hasTestTag("catalog_scope_source_query")
+		compose.waitUntil("Focused source picker editor", 5_000) {
+			val editor = queryTag.current()
+			compose.runOnUiThread { editor?.activeSheet() != null }
+		}
+		val query = compose.onNode(queryTag)
+		query.performScrollTo().performTextInput("no-such-source")
 		val config = context.resources.configuration
 		if (config.keyboard == Configuration.KEYBOARD_NOKEYS ||
 			config.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_YES
 		) {
-			compose.waitUntil(5_000) { compose.runOnUiThread { imeVisible() == true } }
+			var previous: Pair<ViewRootForTest, Rect>? = null
+			compose.waitUntil("Visible keyboard and stable picker viewport", 5_000) {
+				val current = viewport(imeShown = true)
+				val stable = current != null && current == previous
+				previous = current
+				stable
+			}
 		}
 		query.performTextClearance()
+		val sheet = query.fetchSemanticsNode().root as ViewRootForTest
 		compose.runOnIdle {
 			ViewCompat.getWindowInsetsController(sheet.view)?.hide(ime)
 			sheet.view.clearFocus()
 		}
-		fun sheetReady() = sheet.view.hasWindowFocus() && !sheet.hasPendingMeasureOrLayout && imeVisible() == false
-		compose.waitUntil(5_000) { compose.runOnUiThread { sheetReady() } }
-		// A scroll inside the LazyColumn cannot expose the portion below a half-expanded sheet.
 		val expand = SemanticsMatcher.keyIsDefined(SemanticsActions.Expand) and
 			hasAnyAncestor(hasTestTag("catalog_source_sheet"))
-		if (compose.onAllNodes(expand, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()) {
-			compose.onNode(expand, useUnmergedTree = true).performSemanticsAction(SemanticsActions.Expand)
-		}
-		val list = compose.onNodeWithTag("catalog_scope_picker")
-		fun awaitRow(tag: SemanticsMatcher) {
-			// Re-resolve the keyed row across frames. Lazy layout can dispose a node after scrolling.
+		fun awaitRow(key: String, tag: SemanticsMatcher, scrollToKey: Boolean = true) {
 			val clickable = tag and isEnabled() and hasClickAction()
+			var lastViewport: Pair<ViewRootForTest, Rect>? = null
 			var previous: Pair<Int, Rect>? = null
-			compose.waitUntil(5_000) {
-				val row = compose.onAllNodes(clickable).fetchSemanticsNodes().singleOrNull()
+			var needsScroll = scrollToKey
+			compose.waitUntil("Stable visible source row for $key with the keyboard hidden", 5_000) {
+				val window = viewport(imeShown = false, key = key)
+				if (window == null || window != lastViewport) {
+					lastViewport = window
+					previous = null
+					return@waitUntil false
+				}
+				// A late IME resize can restore the partial sheet or dispose a previously scrolled row.
+				if (expand.current(unmerged = true) != null) {
+					compose.onNode(expand, useUnmergedTree = true).performSemanticsAction(SemanticsActions.Expand)
+					lastViewport = null
+					previous = null
+					return@waitUntil false
+				}
+				val row = if (needsScroll) null else clickable.current()
 				val current = compose.runOnUiThread {
-					if (row != null && row.root === sheet && sheetReady() && !row.boundsInWindow.isEmpty) {
+					if (row != null && row.activeSheet() === window.first && !row.boundsInWindow.isEmpty) {
 						row.id to row.boundsInWindow
 					} else null
 				}
-				val stable = current != null && current == previous
+				if (current == null || !compose.onNode(clickable).isDisplayed()) {
+					compose.onNode(listTag).performScrollToKey(key)
+					needsScroll = false
+					previous = null
+					return@waitUntil false
+				}
+				val stable = current == previous
 				previous = current
-				stable && compose.onNode(clickable).isDisplayed()
+				stable
 			}
 		}
-		list.performScrollToKey(pinned.name)
 		val pinnedRow = hasTestTag("catalog_scope_option_${pinned.name}")
-		awaitRow(pinnedRow)
+		awaitRow(pinned.name, pinnedRow)
 		compose.onNodeWithText(context.getString(R.string.hub_scope_pinned_section, 1)).assertExists()
 		// The origin label must belong to this row. Its exact pixel visibility depends on
 		// the modal viewport; the interaction contract is verified by the click and selected scope below.
@@ -231,26 +285,25 @@ class DiscoveryCatalogUiTest {
 			hasText(context.getString(R.string.explore_source_origin_miyorare_pack)) and hasAnyAncestor(pinnedRow),
 			useUnmergedTree = true,
 		).assertExists()
-		list.performScrollToKey(source.name)
 		val selectedRow = hasTestTag("catalog_scope_option_${source.name}")
-		awaitRow(selectedRow)
+		awaitRow(source.name, selectedRow)
 		compose.onNodeWithText(context.getString(R.string.hub_scope_other_section, 1)).assertExists()
 		compose.onNode(
 			hasText(context.getString(R.string.explore_source_origin_gekkoushi)) and hasAnyAncestor(selectedRow),
 			useUnmergedTree = true,
 		).assertExists()
 		compose.onNode(selectedRow).performScrollTo()
-		awaitRow(selectedRow)
+		awaitRow(source.name, selectedRow, scrollToKey = false)
 		compose.onNode(selectedRow and isEnabled() and hasClickAction()).performClick()
-		val scopeLabel = compose.onNode(
-			hasText(context.getString(
-				R.string.hub_scope_source_with_origin,
-				descriptor.title,
-				context.getString(R.string.explore_source_origin_gekkoushi),
-			)) and hasAnyAncestor(hasTestTag("catalog_source_scope")),
-			useUnmergedTree = true,
-		)
-		compose.waitUntil(5_000) { scopeLabel.isDisplayed() }
+		val scope = hasText(context.getString(
+			R.string.hub_scope_source_with_origin,
+			descriptor.title,
+			context.getString(R.string.explore_source_origin_gekkoushi),
+		)) and hasAnyAncestor(hasTestTag("catalog_source_scope"))
+		val scopeLabel = compose.onNode(scope, useUnmergedTree = true)
+		compose.waitUntil("Selected source and origin in the sheet", 5_000) {
+			scope.current(unmerged = true) != null && scopeLabel.isDisplayed()
+		}
 		scopeLabel.assertIsDisplayed()
 		compose.runOnIdle {
 			assertEquals(CatalogSearchScope.Single(source.name), selected)
