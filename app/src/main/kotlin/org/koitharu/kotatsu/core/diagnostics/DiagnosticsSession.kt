@@ -24,6 +24,7 @@ internal class DiagnosticsSession(
 	private data class Worst(val kind: String, val name: String, val trace: String?, val ms: Long, val outcome: String)
 	private data class Aggregate(var count: Long = 0, var failures: Long = 0, var total: Long = 0, var worst: Long = 0)
 	private data class Frames(var count: Long = 0, var janky: Long = 0, var worst: Long = 0, var dropped: Long = 0)
+	val journal = DiagnosticJournal(System::currentTimeMillis)
 	private val started = clock()
 	private var sequence = 0L
 	private var active = true
@@ -124,6 +125,7 @@ internal class DiagnosticsSession(
 		appendLine("PERF SUMMARY session=$id duration_ms=${elapsed(started)}")
 		appendLine("frames=$frameCount janky=$jankyCount worst_frame_ms=${worstFrameNs / 1_000_000}")
 		appendLine("frame_capture_failed=$captureFailed")
+		append(journal.snapshot())
 		appendDiagnosticTimeline()
 	}
 

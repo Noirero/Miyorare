@@ -14,9 +14,9 @@
 	<string name="about_license_summary">Open-source license for this fork</string>
 	<string name="about_credits_title">Upstream credits</string>
 	<string name="about_credits_summary">Kotatsu, LNReader, Mihon/Tachiyomi, and related communities</string>
-	<string name="about_verbose_logging_title">Verbose logging</string>
-	<string name="about_verbose_logging_enabled_summary">Recording · turn off to stop</string>
-	<string name="about_verbose_logging_disabled_summary">Record app diagnostics for troubleshooting</string>
+	<string name="about_verbose_logging_title">Diagnostic logging</string>
+	<string name="about_verbose_logging_enabled_summary">Recording until %1$s. Turn off to finish and review the log.</string>
+	<string name="about_verbose_logging_disabled_summary">Record app events to help find the cause of a problem. Stops automatically after 24 hours.</string>
 
 	<string name="about_this_project_section">MIYORARE (THIS PROJECT)</string>
 	<string name="about_upstream_section">UPSTREAM &amp; CREDITS</string>
@@ -63,4 +63,20 @@
 	<string name="about_verbose_logging_partial">Partial recording</string>
 	<string name="about_verbose_logging_saved">Log saved</string>
 	<string name="about_verbose_logging_deleted">Log deleted</string>
+	<string name="diagnostics_title">Diagnostics</string>
+	<string name="diagnostics_summary">Record a problem, share a log or open developer tools</string>
+	<string name="diagnostics_auto_stop">Recording stopped automatically after 24 hours.</string>
+	<string name="diagnostics_mark">Mark this problem</string>
+	<string name="diagnostics_mark_hint">Add the current time to the log so the problem is easy to find.</string>
+	<string name="diagnostics_marked">Problem marked at %1$s</string>
+	<string name="diagnostics_last">Last log</string>
+	<string name="diagnostics_empty">No log yet. Finish a recording to save or share it.</string>
+	<string name="diagnostics_info">%1$s · %2$s · %3$d lines</string>
+	<string name="diagnostics_share">Share log</string>
+	<string name="diagnostics_warning">Review before sharing. The log may contain source names, titles or network addresses in your note. Tokens, passwords and private addresses are hidden automatically. Do not enter private information.</string>
+	<string name="diagnostics_note">What happened? (optional)</string>
+	<string name="diagnostics_hidden">This note may contain sensitive information. It will be hidden in the exported log.</string>
+	<string name="diagnostics_remove">Delete the last log from this device?</string>
+	<string name="diagnostics_retry_stop">Retry saving the off setting</string>
+	<string name="diagnostics_unavailable">Log details are unavailable.</string>
 </resources>

@@ -1,5 +1,9 @@
 package org.koitharu.kotatsu.mihon
 
+import org.koitharu.kotatsu.core.diagnostics.PerformanceDiagnostics
+import org.koitharu.kotatsu.core.diagnostics.ExtensionStep
+import org.koitharu.kotatsu.core.diagnostics.PublicScreen
+import org.koitharu.kotatsu.core.diagnostics.DiagnosticPrivacy
 import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
@@ -431,6 +435,23 @@ class MihonExtensionLoader @Inject constructor(
 		pkgInfo: PackageInfo,
 		isShared: Boolean = true,
 		privateProvenance: MihonApkProvenance? = null,
+	): MihonLoadResult {
+		val journal = PerformanceDiagnostics.journal
+		val result = loadPackage(context, pkgInfo, isShared, privateProvenance)
+		if (journal != null && journal === PerformanceDiagnostics.journal && result is MihonLoadResult.Error) {
+			val metadata = DiagnosticPrivacy.extension(
+				pkgInfo.packageName.substringAfterLast('.'), pkgInfo.versionName, extractLanguage(pkgInfo.packageName),
+			)
+			journal.extension(PublicScreen.Extensions, ExtensionStep.load_failed, metadata, result.exception)
+		}
+		return result
+	}
+
+	private fun loadPackage(
+		context: Context,
+		pkgInfo: PackageInfo,
+		isShared: Boolean,
+		privateProvenance: MihonApkProvenance?,
 	): MihonLoadResult {
 		val appInfo = pkgInfo.applicationInfo
 			?: return buildLoggedError(pkgInfo.packageName, "No ApplicationInfo")

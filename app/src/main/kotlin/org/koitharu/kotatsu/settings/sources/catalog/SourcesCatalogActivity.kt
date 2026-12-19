@@ -1,5 +1,6 @@
 package org.koitharu.kotatsu.settings.sources.catalog
 
+import org.koitharu.kotatsu.core.diagnostics.ExtensionObservation
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.ActivityNotFoundException
@@ -140,6 +141,7 @@ class SourcesCatalogActivity : BaseActivity<ActivitySourcesCatalogBinding>(),
 	private val downloadRequestsById = HashMap<Long, PendingDownload>()
 	private val manualDownloads by lazy { ManualExtensionDownloads(lifecycleScope, ::processInstallQueue) }
 	private var nextDownloadId = 1L
+	private var activeObservation: ExtensionObservation? = null
 	private var activeInstallerPackage: String? = null
 	private var activeInstallerFileName: String? = null
 	private var activeInstallerDownloadId = 0L
@@ -1040,6 +1042,7 @@ class SourcesCatalogActivity : BaseActivity<ActivitySourcesCatalogBinding>(),
 			storeId = requestModel.storeId,
 			mode = requestModel.mode,
 			isProviderReplacement = requestModel.replacement != null,
+			observation = ExtensionObservation.update(requestModel.displayName, requestModel.release, requestModel.language),
 		)
 		if (updateBatch?.pendingPackages?.contains(requestModel.packageName) != true) {
 			Toast.makeText(this, R.string.download_started, Toast.LENGTH_SHORT).show()
@@ -1055,6 +1058,7 @@ class SourcesCatalogActivity : BaseActivity<ActivitySourcesCatalogBinding>(),
 			},
 			onFailure = {
 				val pending = downloadRequestsById.remove(downloadId)
+				pending?.observation?.installed(false, it)
 				viewModel.clearExtensionInProgress(pending?.packageName)
 				pending?.packageName?.let { recordBatchResult(it, false) }
 				Toast.makeText(this, R.string.extension_download_failed, Toast.LENGTH_LONG).show()
@@ -1066,6 +1070,7 @@ class SourcesCatalogActivity : BaseActivity<ActivitySourcesCatalogBinding>(),
 		val isBatch = updateBatch?.pendingPackages?.contains(requestModel.packageName) == true
 		if (!isBatch) Toast.makeText(this, R.string.download_started, Toast.LENGTH_SHORT).show()
 		lifecycleScope.launch {
+			val observation = ExtensionObservation.update(requestModel.displayName, requestModel.release, requestModel.language)
 			val result = runCatching {
 				val code = withContext(Dispatchers.IO) { downloadText(requestModel.url) }
 				lnPluginManager.install(
@@ -1076,6 +1081,7 @@ class SourcesCatalogActivity : BaseActivity<ActivitySourcesCatalogBinding>(),
 					storeId = requestModel.storeId,
 				)
 			}
+			observation?.installed(result.isSuccess, result.exceptionOrNull())
 			viewModel.clearExtensionInProgress(requestModel.packageName)
 			if (result.isSuccess) {
 				viewModel.onPrivateExtensionChanged()
@@ -1110,6 +1116,7 @@ class SourcesCatalogActivity : BaseActivity<ActivitySourcesCatalogBinding>(),
 			!MihonExtensionLoader.isPackageAnExtensionStatic(archive) ||
 			MihonExtensionLoader.getSignatures(archive).isEmpty()
 		) {
+			pendingDownload?.observation?.installed(false)
 			viewModel.clearExtensionInProgress(pendingDownload?.packageName)
 			removeDownloadedApk(pendingDownload?.fileName)
 			manualDownloads.finish(downloadId)
@@ -1119,6 +1126,7 @@ class SourcesCatalogActivity : BaseActivity<ActivitySourcesCatalogBinding>(),
 			return
 		}
 
+		activeObservation = pendingDownload.observation
 		val expectedPackage = pendingDownload.packageName
 		val method = if (pendingDownload.mode == ExtensionInstallMode.SANDBOX) {
 			ExtensionInstallerMethod.PRIVATE
@@ -1376,7 +1384,11 @@ class SourcesCatalogActivity : BaseActivity<ActivitySourcesCatalogBinding>(),
 		val isCurrentInstaller = activeInstallerDownloadId == 0L ||
 			downloadId == 0L || activeInstallerDownloadId == downloadId
 		val wasBatch = packageName?.let { updateBatch?.pendingPackages?.contains(it) == true } == true
-		if (isCurrentInstaller) isInstallerActive = false
+		if (isCurrentInstaller) {
+			activeObservation?.installed(installSucceeded)
+			activeObservation = null
+			isInstallerActive = false
+		}
 		viewModel.clearExtensionInProgress(packageName)
 		if (installSucceeded && packageName != null && activeInstallerStoreId != null && activeInstallerMode != null) {
 			storeManager.setOwner(activeInstallerMode!!, packageName, activeInstallerStoreId!!)
@@ -1481,6 +1493,7 @@ class SourcesCatalogActivity : BaseActivity<ActivitySourcesCatalogBinding>(),
 		val storeId: String,
 		val mode: ExtensionInstallMode,
 		val isProviderReplacement: Boolean,
+		val observation: ExtensionObservation?,
 		val systemRemovalCompleted: Boolean = false,
 	)
 

@@ -17,7 +17,7 @@ import javax.inject.Inject
 @HiltViewModel
 class AboutSettingsViewModel @Inject constructor(
 	private val appUpdateRepository: AppUpdateRepository,
-	private val appLogger: AppLogger,
+	val appLogger: AppLogger,
 ) : BaseViewModel() {
 
 	val isUpdateSupported = flow {
@@ -26,7 +26,8 @@ class AboutSettingsViewModel @Inject constructor(
 
 	val onUpdateAvailable = MutableEventFlow<AppVersion?>()
 
-	val loggingState = appLogger.state
+	// Sanitized text survives a document picker rotation, never process death or backup.
+	var pendingNote: String? = null
 	val onLogActionResult = MutableEventFlow<LogActionResult>()
 
 	enum class LogActionResult { SAVED, DELETED, FAILED }
@@ -38,11 +39,25 @@ class AboutSettingsViewModel @Inject constructor(
 		}
 	}
 
-	fun setVerboseLogging(enabled: Boolean) = appLogger.setEnabled(enabled)
+	val onShare = MutableEventFlow<Uri>()
 
-	fun saveLog(uri: Uri) {
+	fun shareLog(note: String) {
 		launchLoadingJob {
-			onLogActionResult.call(if (appLogger.export(uri)) LogActionResult.SAVED else LogActionResult.FAILED)
+			val uri = appLogger.share(note)
+			if (uri != null) onShare.call(uri) else onLogActionResult.call(LogActionResult.FAILED)
+		}
+	}
+
+	fun saveLog(uri: Uri?) {
+		val note = pendingNote
+		pendingNote = null
+		if (uri == null) return
+		if (note == null) {
+			onLogActionResult.call(LogActionResult.FAILED)
+			return
+		}
+		launchLoadingJob {
+			onLogActionResult.call(if (appLogger.export(uri, note)) LogActionResult.SAVED else LogActionResult.FAILED)
 		}
 	}
 

@@ -75,6 +75,12 @@ abstract class BaseActivity<B : ViewBinding> :
 		}
 	}
 
+	override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
+		val handled = super.dispatchTouchEvent(ev)
+		if (PerformanceDiagnostics.enabled) PerformanceDiagnostics.input(this, ev.actionMasked, ev.eventTime)
+		return handled
+	}
+
 	override fun onEnterAnimationComplete() {
 		super.onEnterAnimationComplete()
 		PerformanceDiagnostics.milestone(this, "enter_animation_complete")

@@ -13,9 +13,9 @@
 	<string name="about_license_summary">Lisensi sumber terbuka untuk fork ini</string>
 	<string name="about_credits_title">Kredit upstream</string>
 	<string name="about_credits_summary">Kotatsu, LNReader, Mihon/Tachiyomi, dan komunitas terkait</string>
-	<string name="about_verbose_logging_title">Pencatatan verbose</string>
-	<string name="about_verbose_logging_enabled_summary">Sedang merekam · nonaktifkan untuk berhenti</string>
-	<string name="about_verbose_logging_disabled_summary">Rekam diagnostik aplikasi untuk mencari penyebab masalah</string>
+	<string name="about_verbose_logging_title">Pencatatan diagnostik</string>
+	<string name="about_verbose_logging_enabled_summary">Merekam hingga %1$s. Matikan untuk menyelesaikan dan meninjau log.</string>
+	<string name="about_verbose_logging_disabled_summary">Merekam kejadian aplikasi untuk mencari penyebab masalah. Berhenti otomatis setelah 24 jam.</string>
 
 	<string name="about_this_project_section">MIYORARE (PROYEK INI)</string>
 	<string name="about_upstream_section">UPSTREAM &amp; KREDIT</string>
@@ -37,4 +37,20 @@
 	<string name="about_verbose_logging_partial">Rekaman parsial</string>
 	<string name="about_verbose_logging_saved">Log disimpan</string>
 	<string name="about_verbose_logging_deleted">Log dihapus</string>
+	<string name="diagnostics_title">Diagnostik</string>
+	<string name="diagnostics_summary">Rekam masalah, bagikan log, atau buka alat pengujian pengembang</string>
+	<string name="diagnostics_auto_stop">Pencatatan berhenti otomatis setelah 24 jam.</string>
+	<string name="diagnostics_mark">Tandai masalah ini</string>
+	<string name="diagnostics_mark_hint">Tambahkan waktu saat ini ke log agar masalah mudah ditemukan.</string>
+	<string name="diagnostics_marked">Masalah ditandai pukul %1$s</string>
+	<string name="diagnostics_last">Log terakhir</string>
+	<string name="diagnostics_empty">Belum ada log. Selesaikan pencatatan untuk menyimpan atau membagikannya.</string>
+	<string name="diagnostics_info">%1$s · %2$s · %3$d baris</string>
+	<string name="diagnostics_share">Bagikan log</string>
+	<string name="diagnostics_warning">Periksa sebelum membagikan. Log dapat memuat nama sumber, judul, atau alamat jaringan dari catatanmu. Token, kata sandi, dan alamat pribadi disembunyikan otomatis. Jangan masukkan informasi pribadi.</string>
+	<string name="diagnostics_note">Apa yang terjadi? (opsional)</string>
+	<string name="diagnostics_hidden">Catatan ini mungkin berisi informasi sensitif. Isinya akan disembunyikan dalam log yang diekspor.</string>
+	<string name="diagnostics_remove">Hapus log terakhir dari perangkat ini?</string>
+	<string name="diagnostics_retry_stop">Coba simpan lagi pilihan nonaktif</string>
+	<string name="diagnostics_unavailable">Rincian log tidak tersedia.</string>
 </resources>

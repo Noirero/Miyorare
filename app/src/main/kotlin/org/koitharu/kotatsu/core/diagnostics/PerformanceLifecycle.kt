@@ -29,7 +29,7 @@ class PerformanceLifecycle @Inject constructor() :
 				val trace = PerformanceDiagnostics.navigation("verbose_enabled", activity.javaClass.simpleName, activity)
 				val fragment = visibleFragment(activity)
 				if (fragment != null) PerformanceDiagnostics.bind(fragment, trace)
-				PerformanceDiagnostics.resumed(activity)
+				PerformanceDiagnostics.resumed(activity, visibleFragment(activity))
 			}
 		}
 	}
@@ -64,8 +64,10 @@ class PerformanceLifecycle @Inject constructor() :
 			}
 		}
 		PerformanceDiagnostics.lifecycle(activity, "resumed")
-		PerformanceDiagnostics.resumed(activity)
-		if (PerformanceDiagnostics.enabled) PerformanceDiagnostics.drawn(activity, activity.window.decorView)
+		if (PerformanceDiagnostics.enabled) {
+			PerformanceDiagnostics.resumed(activity, visibleFragment(activity))
+			PerformanceDiagnostics.drawn(activity, activity.window.decorView)
+		}
 	}
 	override fun onActivityPaused(activity: Activity) {
 		if (resumed.get() === activity) resumed.clear()
@@ -87,7 +89,11 @@ class PerformanceLifecycle @Inject constructor() :
 	override fun onFragmentStarted(fm: FragmentManager, f: Fragment) = PerformanceDiagnostics.lifecycle(f, "started")
 	override fun onFragmentResumed(fm: FragmentManager, f: Fragment) {
 		PerformanceDiagnostics.lifecycle(f, "resumed")
-		if (PerformanceDiagnostics.enabled) f.view?.let { PerformanceDiagnostics.drawn(f, it) }
+		if (!PerformanceDiagnostics.enabled) return
+		f.view?.let { PerformanceDiagnostics.drawn(f, it) }
+		if (f.parentFragment == null && !f.isHidden && f !is androidx.fragment.app.DialogFragment) {
+			resumed.get()?.takeIf { it === f.activity }?.let { PerformanceDiagnostics.resumed(it, f) }
+		}
 	}
 	override fun onFragmentPaused(fm: FragmentManager, f: Fragment) = PerformanceDiagnostics.lifecycle(f, "paused")
 	override fun onFragmentStopped(fm: FragmentManager, f: Fragment) = PerformanceDiagnostics.lifecycle(f, "stopped")

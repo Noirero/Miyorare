@@ -1,5 +1,6 @@
 package org.koitharu.kotatsu.extensions.install
 
+import org.koitharu.kotatsu.core.diagnostics.ExtensionObservation
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
@@ -100,6 +101,7 @@ class ExtensionUpdateWorker @AssistedInject constructor(
 				}
 				.minByOrNull { (s, _) -> if (s.store.id == plugin.storeId) 0 else 1 }
 				?: continue
+			val observation = ExtensionObservation.update(entry.name, entry.versionName, entry.lang)
 			try {
 				lnPluginManager.install(
 					pluginId = entry.packageName,
@@ -108,9 +110,11 @@ class ExtensionUpdateWorker @AssistedInject constructor(
 					lang = entry.lang.orEmpty(),
 					storeId = state.store.id,
 				)
+				observation?.installed(true)
 			} catch (e: CancellationException) {
 				throw e
 			} catch (e: Exception) {
+				observation?.installed(false, e)
 				if (e is IOException) retryNeeded = true
 				Log.e(TAG, "Failed to update novel plugin ${entry.packageName}", e)
 			}
@@ -185,10 +189,13 @@ class ExtensionUpdateWorker @AssistedInject constructor(
 				for (entry in updates) {
 					currentCoroutineContext().ensureActive()
 					if (isStopped) break@repoLoop
+					val observation = ExtensionObservation.update(entry.name, entry.versionName, entry.lang)
 					val apk = File(downloadDir, "${entry.packageName}-${entry.versionCode}.apk")
 					try {
 						download(repoRepository.resolveApkUrl(state.store.indexUrl, entry.apkName), apk)
-						when (val installResult = shizukuInstaller.install(apk, entry.packageName)) {
+						val installResult = shizukuInstaller.install(apk, entry.packageName)
+						observation?.installed(installResult == ShizukuExtensionInstaller.InstallResult.Success)
+						when (installResult) {
 							ShizukuExtensionInstaller.InstallResult.Success -> installedAny = true
 							ShizukuExtensionInstaller.InstallResult.Unavailable -> {
 								retryNeeded = true
@@ -212,7 +219,8 @@ class ExtensionUpdateWorker @AssistedInject constructor(
 						}
 					} catch (e: CancellationException) {
 						throw e
-					} catch (_: IOException) {
+					} catch (e: IOException) {
+						observation?.installed(false, e)
 						retryNeeded = true
 					} finally {
 						apk.delete()
@@ -280,6 +288,7 @@ class ExtensionUpdateWorker @AssistedInject constructor(
 				for (entry in updates) {
 					currentCoroutineContext().ensureActive()
 					if (isStopped) break@repoLoop
+					val observation = ExtensionObservation.update(entry.name, entry.versionName, entry.lang)
 					val apk = File(downloadDir, "${entry.packageName}-${entry.versionCode}.apk")
 					try {
 						download(repoRepository.resolveApkUrl(state.store.indexUrl, entry.apkName), apk)
@@ -288,6 +297,7 @@ class ExtensionUpdateWorker @AssistedInject constructor(
 							file = apk,
 							expectedPackageName = entry.packageName,
 						)
+						observation?.installed(success)
 						if (success) {
 							installedAny = true
 						} else {
@@ -296,7 +306,8 @@ class ExtensionUpdateWorker @AssistedInject constructor(
 						}
 					} catch (e: CancellationException) {
 						throw e
-					} catch (_: IOException) {
+					} catch (e: IOException) {
+						observation?.installed(false, e)
 						retryNeeded = true
 					} finally {
 						apk.delete()

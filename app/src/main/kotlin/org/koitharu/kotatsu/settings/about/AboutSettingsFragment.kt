@@ -1,12 +1,10 @@
 package org.koitharu.kotatsu.settings.about
 
 import android.content.Intent
-import android.net.Uri
 import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
 import androidx.compose.foundation.Image
@@ -67,7 +65,6 @@ import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.github.AppVersion
 import org.koitharu.kotatsu.core.ui.LocalMiyorareVisualPalette
 import org.koitharu.kotatsu.core.ui.MiyorareVisualTokens
-import org.koitharu.kotatsu.core.logs.AppLogger
 import org.koitharu.kotatsu.core.nav.router
 import org.koitharu.kotatsu.core.util.ext.getDisplayMessage
 import org.koitharu.kotatsu.core.util.ext.observeEvent
@@ -83,19 +80,11 @@ import org.koitharu.kotatsu.settings.compose.SettingsItem
 import org.koitharu.kotatsu.settings.compose.SettingsIconModern
 import org.koitharu.kotatsu.settings.compose.groupItemShape
 import org.koitharu.kotatsu.settings.compose.SettingsScaffold
-import org.koitharu.kotatsu.settings.compose.SwitchSettingsItem
-import org.koitharu.kotatsu.settings.developer.DeveloperToolsFragment
 
 @AndroidEntryPoint
 class AboutSettingsFragment : BaseComposeSettingsFragment(R.string.about) {
 
 	private val viewModel by viewModels<AboutSettingsViewModel>()
-
-	private val saveLogLauncher = registerForActivityResult(
-		ActivityResultContracts.CreateDocument("text/plain"),
-	) { uri: Uri? ->
-		if (uri != null) viewModel.saveLog(uri)
-	}
 
 	override fun onCreateView(
 		inflater: LayoutInflater,
@@ -107,21 +96,15 @@ class AboutSettingsFragment : BaseComposeSettingsFragment(R.string.about) {
 			MiyorareSettingsTheme("about") {
 				val isUpdateSupported by viewModel.isUpdateSupported.collectAsState()
 				val isLoading by viewModel.isLoading.collectAsState()
-				val loggingState by viewModel.loggingState.collectAsState()
 				AboutScreen(
 					appVersion = BuildConfig.VERSION_NAME,
 					checkUpdatesEnabled = isUpdateSupported && !isLoading,
-					loggingState = loggingState,
-					isSavingLog = isLoading,
 					onCheckUpdates = viewModel::checkForUpdates,
 					onWhatsNew = ::openWhatsNew,
 					onChangelog = ::openChangelog,
 					onOpenLink = ::openLink,
 					onOpenProjectCredits = ::openProjectCredits,
-					onVerboseLoggingToggle = viewModel::setVerboseLogging,
-					onSaveLog = { saveLogLauncher.launch("miyorare_log_${System.currentTimeMillis()}.txt") },
-					onDeleteLog = viewModel::deleteLog,
-					onOpenDeveloperTools = ::openDeveloperTools,
+					onOpenDiagnostics = ::openDiagnostics,
 				)
 			}
 		}
@@ -132,14 +115,6 @@ class AboutSettingsFragment : BaseComposeSettingsFragment(R.string.about) {
 		viewModel.onUpdateAvailable.observeEvent(viewLifecycleOwner, ::onUpdateAvailable)
 		viewModel.onError.observeEvent(viewLifecycleOwner) { error ->
 			Snackbar.make(view, error.getDisplayMessage(resources), Snackbar.LENGTH_SHORT).show()
-		}
-		viewModel.onLogActionResult.observeEvent(viewLifecycleOwner) { result ->
-			val message = when (result) {
-				AboutSettingsViewModel.LogActionResult.SAVED -> R.string.about_verbose_logging_saved
-				AboutSettingsViewModel.LogActionResult.DELETED -> R.string.about_verbose_logging_deleted
-				AboutSettingsViewModel.LogActionResult.FAILED -> R.string.error_occurred
-			}
-			Snackbar.make(view, message, Snackbar.LENGTH_SHORT).show()
 		}
 	}
 
@@ -159,9 +134,9 @@ class AboutSettingsFragment : BaseComposeSettingsFragment(R.string.about) {
 		)
 	}
 
-	private fun openDeveloperTools() {
+	private fun openDiagnostics() {
 		(activity as? SettingsActivity)?.openFragment(
-			DeveloperToolsFragment::class.java,
+			DiagnosticsFragment::class.java,
 			null,
 			isFromRoot = false,
 		)
@@ -217,23 +192,17 @@ private fun Fragment.openLink(@StringRes urlRes: Int, titleRes: Int) {
 private fun AboutScreen(
 	appVersion: String,
 	checkUpdatesEnabled: Boolean,
-	loggingState: AppLogger.State,
-	isSavingLog: Boolean,
 	onCheckUpdates: () -> Unit,
 	onWhatsNew: () -> Unit,
 	onChangelog: () -> Unit,
 	onOpenLink: (urlRes: Int, titleRes: Int) -> Unit,
 	onOpenProjectCredits: () -> Unit,
-	onVerboseLoggingToggle: (Boolean) -> Unit,
-	onSaveLog: () -> Unit,
-	onDeleteLog: () -> Unit,
-	onOpenDeveloperTools: () -> Unit,
+	onOpenDiagnostics: () -> Unit,
 ) {
 	val updateColors = CategoryPalette.forKey("downloads")
 	val whatsNewColors = CategoryPalette.forKey("favourites")
 	val changelogColors = CategoryPalette.forKey("services")
 	val loggingColors = CategoryPalette.forKey("downloads")
-	val developerColors = CategoryPalette.forKey("extensions")
 
 	SettingsScaffold {
 		item { AboutHero(appVersion = appVersion) }
@@ -279,59 +248,13 @@ private fun AboutScreen(
 		item {
 			SettingsGroup(title = stringResource(R.string.about_advanced_section)) {
 				item { pos ->
-					SwitchSettingsItem(
-						title = stringResource(R.string.about_verbose_logging_title),
-						subtitle = stringResource(
-							when {
-								loggingState.phase == AppLogger.Phase.RECORDING && loggingState.capturePartial ->
-									R.string.about_verbose_logging_recording_partial
-								loggingState.phase == AppLogger.Phase.RECORDING ->
-									R.string.about_verbose_logging_enabled_summary
-								loggingState.phase == AppLogger.Phase.STOP_FAILED ->
-									R.string.about_verbose_logging_stop_failed
-								loggingState.phase != AppLogger.Phase.IDLE ->
-									R.string.about_verbose_logging_preparing
-								loggingState.failed -> R.string.about_verbose_logging_failed
-								else -> R.string.about_verbose_logging_disabled_summary
-							},
-						),
+					ActionSettingsItem(
+						title = stringResource(R.string.diagnostics_title),
+						subtitle = stringResource(R.string.diagnostics_summary),
 						icon = R.drawable.ic_script,
 						iconColors = loggingColors,
 						shape = pos.shape,
-						checked = loggingState.phase == AppLogger.Phase.STARTING ||
-							loggingState.phase == AppLogger.Phase.RECORDING || loggingState.phase == AppLogger.Phase.STOP_FAILED,
-						enabled = loggingState.phase == AppLogger.Phase.IDLE ||
-							loggingState.phase == AppLogger.Phase.RECORDING || loggingState.phase == AppLogger.Phase.STOP_FAILED,
-						onCheckedChange = onVerboseLoggingToggle,
-					)
-				}
-				if (loggingState.hasSavedLog) {
-					item { pos ->
-						ActionSettingsItem(
-							title = stringResource(R.string.about_verbose_logging_save),
-							subtitle = if (loggingState.savedPartial) stringResource(R.string.about_verbose_logging_partial) else null,
-							shape = pos.shape,
-							enabled = !isSavingLog && loggingState.phase == AppLogger.Phase.IDLE,
-							onClick = onSaveLog,
-						)
-					}
-					item { pos ->
-						ActionSettingsItem(
-							title = stringResource(R.string.about_verbose_logging_delete),
-							shape = pos.shape,
-							enabled = !isSavingLog && loggingState.phase == AppLogger.Phase.IDLE,
-							onClick = onDeleteLog,
-						)
-					}
-				}
-				item { pos ->
-					ActionSettingsItem(
-						title = stringResource(R.string.developer_testing_tools),
-						subtitle = stringResource(R.string.developer_testing_tools_summary),
-						icon = R.drawable.ic_timer_run,
-						iconColors = developerColors,
-						shape = pos.shape,
-						onClick = onOpenDeveloperTools,
+						onClick = onOpenDiagnostics,
 					)
 				}
 			}

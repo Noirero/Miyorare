@@ -23,12 +23,17 @@ internal class PerformanceMonitor(private val session: DiagnosticsSession) {
 	private val pendingPing = AtomicLong(0)
 	private val heartbeat = object : Runnable {
 		override fun run() {
-			if (stopped) return
+			if (stopped || !PerformanceDiagnostics.enabled) return
 			if (foreground && pendingPing.compareAndSet(0, SystemClock.uptimeMillis())) {
 				val trace = PerformanceDiagnostics.currentTrace
+				val visit = PerformanceDiagnostics.current()
 				main.post {
 					val sent = pendingPing.getAndSet(0)
-					if (!stopped && sent != 0L) session.stall(trace, SystemClock.uptimeMillis() - sent)
+					if (!stopped && sent != 0L && visit != null && visit === PerformanceDiagnostics.current()) {
+						val elapsed = SystemClock.uptimeMillis() - sent
+						session.stall(trace, elapsed)
+						if (elapsed >= 100) session.journal.stall(visit.screen, elapsed)
+					}
 				}
 			}
 			worker.postDelayed(this, 200)
@@ -48,10 +53,13 @@ internal class PerformanceMonitor(private val session: DiagnosticsSession) {
 		val nominalBudget = (1_000_000_000 / rate).toLong()
 		val owner = WeakReference(activity)
 		val listener = Window.OnFrameMetricsAvailableListener { _, metrics, dropped ->
-			if (!stopped) {
+			val visit = PerformanceDiagnostics.current()
+			if (!stopped && visit != null && visit.owner.get() === owner.get()) {
 				val deadline = if (Build.VERSION.SDK_INT >= 31) metrics.getMetric(FrameMetrics.DEADLINE) else 0L
-				session.frame(owner.get()?.let(PerformanceDiagnostics::ownerTrace), metrics.getMetric(FrameMetrics.TOTAL_DURATION),
-					if (deadline > 0) deadline else nominalBudget, dropped)
+				val duration = metrics.getMetric(FrameMetrics.TOTAL_DURATION)
+				val budget = if (deadline > 0) deadline else nominalBudget
+				session.frame(owner.get()?.let(PerformanceDiagnostics::ownerTrace), duration, budget, dropped)
+				session.journal.frame(visit.screen, duration, budget, visit.kind(metrics.getMetric(FrameMetrics.ANIMATION_DURATION) > 0))
 			}
 		}
 		runCatching {
