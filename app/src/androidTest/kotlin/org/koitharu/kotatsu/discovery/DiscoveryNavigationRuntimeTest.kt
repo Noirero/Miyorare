@@ -765,6 +765,9 @@ class DiscoveryNavigationRuntimeTest {
 		}
 		ActivityScenario.launch<SettingsActivity>(Intent(app, SettingsActivity::class.java)).use { scenario ->
 			scenario.onActivity { it.openFragment(AppearanceSettingsFragment::class.java, null, false) }
+			val topic = app.getString(R.string.appearance_topic_home)
+			compose.waitUntil(10000) { compose.onAllNodesWithText(topic).fetchSemanticsNodes().isNotEmpty() }
+			compose.onNodeWithText(topic).performScrollTo().performClick()
 			val title = app.getString(R.string.navigation_bar_background)
 			compose.waitUntil(10000) { compose.onAllNodesWithText(title).fetchSemanticsNodes().isNotEmpty() }
 			compose.onNodeWithText(title).performScrollTo().performClick()

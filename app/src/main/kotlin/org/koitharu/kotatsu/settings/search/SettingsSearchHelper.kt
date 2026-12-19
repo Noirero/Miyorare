@@ -19,6 +19,7 @@ import org.koitharu.kotatsu.core.prefs.MiyorareThemePreset
 import org.koitharu.kotatsu.core.prefs.VisualEffectPreferences
 import org.koitharu.kotatsu.download.ui.worker.DownloadPerformanceSettings
 import org.koitharu.kotatsu.favourites.domain.FavouriteHeaderScrollMode
+import org.koitharu.kotatsu.favourites.domain.FavouriteTitleMotion
 import org.koitharu.kotatsu.scrobbling.common.domain.model.ScrobblerService
 import org.koitharu.kotatsu.settings.AdvancedNetworkSettingsFragment
 import org.koitharu.kotatsu.settings.AppearanceAdvancedSettingsFragment
@@ -84,6 +85,7 @@ class SettingsSearchHelper @Inject constructor(
             result.add(
                 SettingsItem(
                     key = key,
+                    titleRes = titleRes,
                     title = title,
                     breadcrumbs = breadcrumbs,
                     searchText = searchText,
@@ -114,7 +116,7 @@ class SettingsSearchHelper @Inject constructor(
         }
 
         section(R.string.settings_appearance_navigation, R.drawable.ic_appearance, "appearance") { sectionCrumbs ->
-            group(sectionCrumbs, R.string.miyorare_appearance_group) { crumbs ->
+            group(sectionCrumbs, R.string.appearance_topic_theme) { crumbs ->
                 addItem(MiyorareAppearance.KEY_DESIGN_STYLE, R.string.miyorare_design_style, breadcrumbs = crumbs, fragmentClass = AppearanceSettingsFragment::class.java)
                 addItem(MiyorareAppearance.KEY_SETTINGS_ICON_STYLE, R.string.miyorare_settings_icon_style, breadcrumbs = crumbs, fragmentClass = AppearanceSettingsFragment::class.java, keywordText = MiyorareSettingsIconStyle.entries.map { ctx.getString(it.titleResId) } + ctx.getString(R.string.miyorare_settings_icon_custom))
                 addItem(
@@ -133,18 +135,19 @@ class SettingsSearchHelper @Inject constructor(
                     keywordRes = intArrayOf(R.string.miyorare_palette_match_theme),
                     keywordText = ColorScheme.getAvailableList().map { ctx.getString(it.titleResId) },
                 )
+                addItem("appearance_custom_icons", R.string.miyorare_settings_icon_custom, breadcrumbs = crumbs, fragmentClass = AppearanceSettingsFragment::class.java)
                 addItem(MiyorareAppearance.KEY_CUSTOM_ACCENT, R.string.miyorare_custom_accent, breadcrumbs = crumbs, fragmentClass = AppearanceSettingsFragment::class.java)
                 addItem(MiyorareAppearance.KEY_CUSTOM_BACKGROUND_REVISION, R.string.miyorare_custom_background_choose, R.string.miyorare_custom_background_choose_summary, crumbs, AppearanceSettingsFragment::class.java)
                 addItem(MiyorareAppearance.KEY_CUSTOM_BACKGROUND_COLOR_SYNC, R.string.miyorare_custom_background_use_colors, R.string.miyorare_custom_background_use_colors_summary, crumbs, AppearanceSettingsFragment::class.java)
                 addItem(MiyorareAppearance.KEY_CUSTOM_BACKGROUND_INTENSITY, R.string.miyorare_custom_background_intensity, breadcrumbs = crumbs, fragmentClass = AppearanceSettingsFragment::class.java)
+                addItem("appearance_remove_background", R.string.miyorare_custom_background_remove, breadcrumbs = crumbs, fragmentClass = AppearanceSettingsFragment::class.java)
                 addItem(AppSettings.KEY_COLOR_THEME, R.string.color_theme, breadcrumbs = crumbs, fragmentClass = AppearanceSettingsFragment::class.java)
                 addItem(AppSettings.KEY_THEME, R.string.miyorare_display_mode, breadcrumbs = crumbs, fragmentClass = AppearanceSettingsFragment::class.java, keywordArrayRes = intArrayOf(R.array.themes))
                 addItem(AppSettings.KEY_THEME_AMOLED, R.string.black_dark_theme, R.string.black_dark_theme_summary, crumbs, AppearanceSettingsFragment::class.java)
                 addItem(VisualEffectPreferences.KEY_LEVEL, R.string.visual_effects, breadcrumbs = crumbs, fragmentClass = AppearanceSettingsFragment::class.java)
-                addItem(MiyorareAppearance.KEY_FAVOURITES_CARD_BORDER_STYLE, R.string.miyorare_favourites_border_style, breadcrumbs = crumbs, fragmentClass = AppearanceSettingsFragment::class.java, keywordText = MiyorareFavouritesCardBorderStyle.entries.map { ctx.getString(it.titleResId) })
-                addItem(AppSettings.KEY_APP_LOCALE, R.string.language, breadcrumbs = crumbs, fragmentClass = AppearanceSettingsFragment::class.java)
+                addItem(AppSettings.KEY_APP_LOCALE, R.string.language, breadcrumbs = sectionCrumbs + ctx.getString(R.string.language), fragmentClass = AppearanceSettingsFragment::class.java)
                 addItem(AppSettings.KEY_UI_SCALE, R.string.ui_scale, breadcrumbs = crumbs, fragmentClass = AppearanceSettingsFragment::class.java, keywordRes = intArrayOf(R.string.ui_scale_smallest, R.string.ui_scale_smaller, R.string.ui_scale_default, R.string.ui_scale_larger, R.string.ui_scale_largest))
-                addItem(AppSettings.KEY_HAPTIC_FEEDBACK, R.string.haptic_feedback, R.string.haptic_feedback_summary, crumbs, AppearanceSettingsFragment::class.java)
+                addItem(AppSettings.KEY_HAPTIC_FEEDBACK, R.string.haptic_feedback, R.string.haptic_feedback_summary, sectionCrumbs + ctx.getString(R.string.haptic_feedback), AppearanceSettingsFragment::class.java)
             }
             group(sectionCrumbs, R.string.manga_list) { crumbs ->
                 addItem(AppSettings.KEY_LIST_MODE, R.string.list_mode, breadcrumbs = crumbs, fragmentClass = AppearanceSettingsFragment::class.java, keywordArrayRes = intArrayOf(R.array.list_modes))
@@ -152,24 +155,27 @@ class SettingsSearchHelper @Inject constructor(
                 addItem(AppSettings.KEY_QUICK_FILTER, R.string.show_quick_filters, R.string.show_quick_filters_summary, crumbs, AppearanceSettingsFragment::class.java)
                 addItem(AppSettings.KEY_PROGRESS_INDICATORS, R.string.show_reading_indicators, breadcrumbs = crumbs, fragmentClass = AppearanceSettingsFragment::class.java)
                 addItem(AppSettings.KEY_MANGA_LIST_BADGES, R.string.badges_in_lists, breadcrumbs = crumbs, fragmentClass = AppearanceSettingsFragment::class.java, keywordArrayRes = intArrayOf(R.array.list_badges))
+                addItem(FavouriteTitleMotion.KEY, R.string.favourites_title_animation, breadcrumbs = crumbs, fragmentClass = AppearanceSettingsFragment::class.java)
+                addItem(MiyorareAppearance.KEY_FAVOURITES_CARD_BORDER_STYLE, R.string.miyorare_favourites_border_style, breadcrumbs = crumbs, fragmentClass = AppearanceSettingsFragment::class.java, keywordText = MiyorareFavouritesCardBorderStyle.entries.map { ctx.getString(it.titleResId) })
                 addItem(FavouriteHeaderScrollMode.KEY_PREFERENCE, R.string.favourites_scroll_mode, breadcrumbs = crumbs, fragmentClass = AppearanceSettingsFragment::class.java)
                 addItem(AppSettings.KEY_FAVOURITES_LIST_LOADING_MODE, R.string.favourites_loading_mode, breadcrumbs = crumbs, fragmentClass = AppearanceSettingsFragment::class.java)
                 addItem(AppSettings.KEY_TITLE_TAP_TO_READ, R.string.title_tap_to_read, R.string.title_tap_to_read_summary, crumbs, AppearanceSettingsFragment::class.java)
                 addItem(AppSettings.KEY_CHECK_DUPLICATES, R.string.duplicates_check, R.string.duplicates_check_summary, crumbs, AppearanceSettingsFragment::class.java)
             }
-            group(sectionCrumbs, R.string.details) { crumbs ->
+            group(sectionCrumbs, R.string.appearance_topic_details) { crumbs ->
+                addItem("appearance_details_styles", R.string.manga_details_styles, breadcrumbs = crumbs, fragmentClass = AppearanceSettingsFragment::class.java)
                 addItem(AppSettings.KEY_COLLAPSE_DESCRIPTION, R.string.collapse_long_description, breadcrumbs = crumbs, fragmentClass = AppearanceSettingsFragment::class.java)
                 addItem(AppSettings.KEY_PAGES_TAB, R.string.show_pages_thumbs, R.string.show_pages_thumbs_summary, crumbs, AppearanceSettingsFragment::class.java)
                 addItem(AppSettings.KEY_DETAILS_TAB, R.string.default_tab, breadcrumbs = crumbs, fragmentClass = AppearanceSettingsFragment::class.java, keywordArrayRes = intArrayOf(R.array.details_tabs))
                 addItem("details_appearance_nav", R.string.details_appearance, R.string.details_appearance_summary, crumbs, AppearanceSettingsFragment::class.java)
-                addItem(AppSettings.KEY_APP_FONT_PACK_ID, R.string.font_title, R.string.font_settings_summary, crumbs, FontSettingsFragment::class.java)
-                addItem(AppSettings.KEY_APP_ICON_PACK_ID, R.string.icon_title, R.string.icon_settings_summary, crumbs, IconSettingsFragment::class.java)
+                addItem(AppSettings.KEY_APP_FONT_PACK_ID, R.string.font_title, R.string.font_settings_summary, sectionCrumbs + ctx.getString(R.string.appearance_topic_packs), FontSettingsFragment::class.java)
+                addItem(AppSettings.KEY_APP_ICON_PACK_ID, R.string.icon_title, R.string.icon_settings_summary, sectionCrumbs + ctx.getString(R.string.appearance_topic_packs), IconSettingsFragment::class.java)
                 val previewCrumbs = crumbs + ctx.getString(R.string.details_appearance)
                 addItem(AppSettings.KEY_DETAILS_UI, R.string.details_ui, breadcrumbs = previewCrumbs, fragmentClass = PreviewSettingsFragment::class.java, keywordRes = intArrayOf(R.string.details_ui_compact, R.string.details_ui_expressive))
                 addItem(AppSettings.KEY_DETAILS_BACKDROP, R.string.details_backdrop, R.string.details_backdrop_summary, previewCrumbs, PreviewSettingsFragment::class.java)
                 addItem(AppSettings.KEY_DETAILS_BACKDROP_BLUR_AMOUNT, R.string.details_backdrop_blur, breadcrumbs = previewCrumbs, fragmentClass = PreviewSettingsFragment::class.java)
             }
-            group(sectionCrumbs, R.string.main_screen) { crumbs ->
+            group(sectionCrumbs, R.string.appearance_topic_home) { crumbs ->
                 addItem(AppSettings.KEY_SEARCH_SUGGESTION_TYPES, R.string.search_suggestions, breadcrumbs = crumbs, fragmentClass = AppearanceSettingsFragment::class.java)
                 addItem(AppSettings.KEY_NAV_MAIN, R.string.main_screen_sections, breadcrumbs = crumbs, fragmentClass = AppearanceSettingsFragment::class.java)
                 addItem("navigation_transition", R.string.navigation_transition_title, R.string.navigation_transition_summary, crumbs, AppearanceSettingsFragment::class.java)
@@ -177,7 +183,10 @@ class SettingsSearchHelper @Inject constructor(
                 addItem(NavigationTransitionPreferences.KEY_MOTION, R.string.navigation_motion_title, breadcrumbs = motionCrumbs, fragmentClass = NavigationTransitionSettingsFragment::class.java, keywordRes = intArrayOf(R.string.navigation_motion_classic, R.string.navigation_motion_elastic, R.string.navigation_motion_fluid))
                 addItem(NavigationTransitionPreferences.KEY_TRANSITION, R.string.navigation_screen_transition_title, breadcrumbs = motionCrumbs, fragmentClass = NavigationTransitionSettingsFragment::class.java, keywordRes = intArrayOf(R.string.navigation_transition_directional))
                 addItem(AppSettings.KEY_MAIN_FAB, R.string.main_screen_fab, R.string.main_screen_fab_summary, crumbs, AppearanceSettingsFragment::class.java)
+                addItem(AppSettings.KEY_NAV_CONTINUE_POSITION, R.string.main_continue_button_position, breadcrumbs = crumbs, fragmentClass = AppearanceSettingsFragment::class.java)
                 addItem(AppSettings.KEY_NAV_LABELS, R.string.show_labels_in_navbar, breadcrumbs = crumbs, fragmentClass = AppearanceSettingsFragment::class.java)
+                addItem("appearance_feed", R.string.settings_feed, breadcrumbs = crumbs, fragmentClass = AppearanceSettingsFragment::class.java)
+                addItem("appearance_advanced", R.string.settings_advanced, breadcrumbs = crumbs, fragmentClass = AppearanceSettingsFragment::class.java)
                 addItem(AppSettings.KEY_NAV_SOLID_BACKGROUND, R.string.navigation_bar_background, breadcrumbs = crumbs, fragmentClass = AppearanceSettingsFragment::class.java, keywordRes = intArrayOf(R.string.navigation_bar_background_transparent, R.string.navigation_bar_background_solid))
                 val feedCrumbs = crumbs + ctx.getString(R.string.settings_feed)
                 addItem(AppSettings.KEY_FEED_SWIPE_GESTURES, R.string.feed_swipe_gestures, R.string.feed_swipe_gestures_summary, feedCrumbs, FeedAppearanceSettingsFragment::class.java)
@@ -189,7 +198,7 @@ class SettingsSearchHelper @Inject constructor(
                 addItem(AppSettings.KEY_EXIT_CONFIRM, R.string.exit_confirmation, R.string.exit_confirmation_summary, advancedCrumbs, AppearanceAdvancedSettingsFragment::class.java)
                 addItem(AppSettings.KEY_SHORTCUTS, R.string.history_shortcuts, R.string.history_shortcuts_summary, advancedCrumbs, AppearanceAdvancedSettingsFragment::class.java)
             }
-            addItem("miyorare_reset_appearance", R.string.miyorare_reset_appearance, R.string.miyorare_reset_appearance_summary, sectionCrumbs, AppearanceSettingsFragment::class.java)
+            addItem("miyorare_reset_appearance", R.string.miyorare_reset_appearance, R.string.miyorare_reset_appearance_summary, sectionCrumbs + ctx.getString(R.string.appearance_topic_theme), AppearanceSettingsFragment::class.java)
         }
 
         section(R.string.reader_settings, R.drawable.ic_book_page, "reader") { sectionCrumbs ->

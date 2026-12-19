@@ -13,7 +13,7 @@ import androidx.fragment.app.Fragment
  *   after a back-pop.
  */
 abstract class BaseComposeSettingsFragment(
-	@StringRes private val titleId: Int,
+	@StringRes protected open val titleId: Int,
 ) : Fragment() {
 
 	override fun onCreate(savedInstanceState: Bundle?) {

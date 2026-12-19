@@ -331,11 +331,15 @@ class SettingsActivity :
 	}
 
 	private fun navigateToPreference(item: SettingsItem) {
-		val args = buildBundle(1) {
+		val appearance = item.fragmentClass == AppearanceSettingsFragment::class.java
+		val args = buildBundle(2) {
 			putString(ARG_PREF_KEY, item.key)
+			if (appearance) putInt(AppearanceSettingsFragment.ARG_CONTROL, item.titleRes)
 		}
 		openFragment(item.fragmentClass, args, true)
-		org.koitharu.kotatsu.settings.compose.SettingsSearchHighlight.request(item.title.toString())
+		org.koitharu.kotatsu.settings.compose.SettingsSearchHighlight.request(
+			if (appearance) null else item.title.toString(),
+		)
 	}
 
 	private fun observeFoldHinge() {

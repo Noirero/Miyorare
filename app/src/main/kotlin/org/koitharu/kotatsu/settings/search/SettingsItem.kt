@@ -11,6 +11,7 @@ data class SettingsItem(
 	val fragmentClass: Class<out Fragment>,
 	val sectionIconRes: Int = 0,
 	val sectionPaletteKey: String = "",
+	@androidx.annotation.StringRes val titleRes: Int = 0,
 ) : ListModel {
 
 	override fun areItemsTheSame(other: ListModel): Boolean {
