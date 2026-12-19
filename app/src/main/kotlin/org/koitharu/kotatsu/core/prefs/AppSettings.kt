@@ -84,6 +84,10 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 
 	init {
 		migrateDiscordToken()
+		val borderKey = MiyorareAppearance.KEY_FAVOURITES_CARD_BORDER_STYLE
+		if (MiyorareFavouritesCardBorderStyle.isRetired(prefs.getString(borderKey, null))) {
+			prefs.edit { putEnumValue(borderKey, MiyorareFavouritesCardBorderStyle.DEFAULT) }
+		}
 		if (!prefs.contains(MiyorareAppearance.KEY_DESIGN_STYLE)) {
 			prefs.edit {
 				putEnumValue(

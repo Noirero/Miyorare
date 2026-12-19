@@ -10,6 +10,7 @@ enum class MiyorareFavouritesCardBorderStyle(
 	@StringRes val titleResId: Int,
 	val hasStroke: Boolean,
 	val hasGlow: Boolean,
+	val animated: Boolean = false,
 ) {
 	DEFAULT(R.string.miyorare_favourites_border_default, hasStroke = true, hasGlow = true),
 	THIN(R.string.miyorare_favourites_border_thin, hasStroke = true, hasGlow = false),
@@ -18,11 +19,17 @@ enum class MiyorareFavouritesCardBorderStyle(
 	GRADIENT(R.string.miyorare_favourites_border_gradient, hasStroke = true, hasGlow = false),
 	CORNER(R.string.miyorare_favourites_border_corner, hasStroke = true, hasGlow = false),
 	BEVEL(R.string.miyorare_favourites_border_bevel, hasStroke = true, hasGlow = false),
-	FILIGREE(R.string.miyorare_favourites_border_filigree, hasStroke = true, hasGlow = false),
 	SHADOWBOX(R.string.miyorare_favourites_border_shadowbox, hasStroke = true, hasGlow = false),
-	KINTSUGI(R.string.miyorare_favourites_border_kintsugi, hasStroke = true, hasGlow = false),
-	KINTSUGI_ATELIER(R.string.miyorare_favourites_border_kintsugi_atelier, hasStroke = true, hasGlow = false),
-	LACQUER_TRACE(R.string.miyorare_favourites_border_lacquer_trace, hasStroke = true, hasGlow = false);
+	SINGLE_FLOW(R.string.miyorare_favourites_border_single_flow, hasStroke = true, hasGlow = false, animated = true),
+	ROTATING_GRADIENT(R.string.miyorare_favourites_border_rotating_gradient, hasStroke = true, hasGlow = false, animated = true),
+	TWIN_LIGHTS(R.string.miyorare_favourites_border_twin_lights, hasStroke = true, hasGlow = false, animated = true),
+	SLIDING_SHIMMER(R.string.miyorare_favourites_border_sliding_shimmer, hasStroke = true, hasGlow = false, animated = true),
+	PULSE(R.string.miyorare_favourites_border_pulse, hasStroke = true, hasGlow = false, animated = true),
+	MARCHING_DASHES(R.string.miyorare_favourites_border_marching_dashes, hasStroke = true, hasGlow = false, animated = true),
+	BREATHING_GRADIENT(R.string.miyorare_favourites_border_breathing_gradient, hasStroke = true, hasGlow = false, animated = true),
+	COMET(R.string.miyorare_favourites_border_comet, hasStroke = true, hasGlow = false, animated = true),
+	COLOR_WAVE(R.string.miyorare_favourites_border_color_wave, hasStroke = true, hasGlow = false, animated = true),
+	TINY_STARS(R.string.miyorare_favourites_border_tiny_stars, hasStroke = true, hasGlow = false, animated = true);
 
 	val customRim: Boolean
 		get() = when (this) {
@@ -35,7 +42,15 @@ enum class MiyorareFavouritesCardBorderStyle(
 		get() = if (this == THIN || this == NONE) this else DEFAULT
 
 	companion object {
+		val regularStyles = entries.filterNot { it.animated }
+		val animatedStyles = entries.filter { it.animated }
+
 		fun resolve(name: String?) = entries.firstOrNull { it.name == name } ?: DEFAULT
+
+		internal fun isRetired(name: String?) = when (name) {
+			"FILIGREE", "KINTSUGI", "KINTSUGI_ATELIER", "LACQUER_TRACE" -> true
+			else -> false
+		}
 	}
 }
 
