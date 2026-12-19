@@ -84,6 +84,7 @@ import org.koitharu.kotatsu.settings.appearance.AppearanceConditions
 import org.koitharu.kotatsu.settings.appearance.AppearanceDirectory
 import org.koitharu.kotatsu.settings.appearance.AppearanceTarget
 import org.koitharu.kotatsu.settings.appearance.AppearanceTopic
+import org.koitharu.kotatsu.settings.appearance.TitleOpacityPicker
 import org.koitharu.kotatsu.settings.appearance.FavouritesBorderPicker
 import org.koitharu.kotatsu.settings.appearance.FavouritesTitlePicker
 import org.koitharu.kotatsu.settings.appearance.MangaDetailsStyleEntry
@@ -167,6 +168,7 @@ class AppearanceSettingsFragment : BaseComposeSettingsFragment(R.string.settings
             AppSettings.KEY_UI_SCALE,
             MiyorareAppearance.KEY_DESIGN_STYLE,
             MiyorareAppearance.KEY_FAVOURITES_CARD_BORDER_STYLE,
+            MiyorareAppearance.KEY_FAVOURITES_TITLE_BACKGROUND_OPACITY,
             MiyorareAppearance.KEY_SETTINGS_ICON_STYLE,
             MiyorareAppearance.KEY_THEME_PRESET,
             MiyorareAppearance.KEY_MODERN_PALETTE_SOURCE,
@@ -285,6 +287,7 @@ class AppearanceSettingsFragment : BaseComposeSettingsFragment(R.string.settings
             AppSettings.KEY_THEME_AMOLED,
             MiyorareAppearance.KEY_DESIGN_STYLE,
             MiyorareAppearance.KEY_FAVOURITES_CARD_BORDER_STYLE,
+            MiyorareAppearance.KEY_FAVOURITES_TITLE_BACKGROUND_OPACITY,
             MiyorareAppearance.KEY_SETTINGS_ICON_STYLE,
             MiyorareAppearance.KEY_THEME_PRESET,
             MiyorareAppearance.KEY_MODERN_PALETTE_SOURCE,
@@ -618,6 +621,8 @@ private fun ThemePage(
 @Composable
 private fun MangaListPage(target: Int) {
     val ctx = LocalContext.current
+    var showOpacityPicker by rememberSaveable { mutableStateOf(false) }
+    val opacity by rememberIntPref(MiyorareAppearance.KEY_FAVOURITES_TITLE_BACKGROUND_OPACITY, MiyorareAppearance.DEFAULT_TITLE_OPACITY)
     var showBorderPicker by rememberSaveable { mutableStateOf(false) }
     val listModeEntries = remember { ctx.resources.getStringArray(R.array.list_modes).toList() }
     val listModeValues = remember { ListMode.entries.names().toList() }
@@ -716,6 +721,13 @@ private fun MangaListPage(target: Int) {
                 icon = R.drawable.ic_grid,
                 shape = shape,
             )
+            R.string.favourites_title_opacity -> ActionSettingsItem(
+                title = stringResource(control),
+                subtitle = "${MiyorareAppearance.titleOpacity(opacity)}% · ${stringResource(R.string.favourites_title_opacity_hint)}",
+                onClick = { showOpacityPicker = true },
+                icon = R.drawable.ic_grid,
+                shape = shape,
+            )
             R.string.favourites_scroll_mode -> ListSettingsItem(
                 title = stringResource(control),
                 entries = favouriteScrollEntries,
@@ -751,6 +763,13 @@ private fun MangaListPage(target: Int) {
                 shape = shape,
             )
         }
+    }
+    if (showOpacityPicker) {
+        TitleOpacityPicker(
+            preferences = PreferenceManager.getDefaultSharedPreferences(ctx),
+            style = MiyorareFavouritesCardBorderStyle.resolve(favouritesBorderStyle),
+            onDismiss = { showOpacityPicker = false },
+        )
     }
     if (showBorderPicker) {
         FavouritesBorderPicker(

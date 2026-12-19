@@ -217,6 +217,7 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 	fun resetMiyorareAppearance() = prefs.edit {
 		putEnumValue(MiyorareAppearance.KEY_DESIGN_STYLE, MiyorareDesignStyle.MODERN)
 		putEnumValue(MiyorareAppearance.KEY_SETTINGS_ICON_STYLE, MiyorareSettingsIconStyle.FOLLOW_THEME)
+		putInt(MiyorareAppearance.KEY_FAVOURITES_TITLE_BACKGROUND_OPACITY, MiyorareAppearance.DEFAULT_TITLE_OPACITY)
 		putEnumValue(MiyorareAppearance.KEY_FAVOURITES_CARD_BORDER_STYLE, MiyorareFavouritesCardBorderStyle.DEFAULT)
 		putEnumValue(MiyorareAppearance.KEY_THEME_PRESET, MiyorareThemePreset.MIYORARE)
 		putString(MiyorareAppearance.KEY_CUSTOM_ACCENT, MiyorareAppearance.DEFAULT_CUSTOM_ACCENT)

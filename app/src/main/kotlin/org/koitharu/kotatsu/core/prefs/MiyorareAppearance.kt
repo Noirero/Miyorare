@@ -213,6 +213,10 @@ data class MiyorareAdaptivePalette(
 object MiyorareAppearance {
 	const val KEY_DESIGN_STYLE = "miyorare_design_style"
 	const val KEY_SETTINGS_ICON_STYLE = "miyorare_settings_icon_style"
+	const val KEY_FAVOURITES_TITLE_BACKGROUND_OPACITY = "miyorare_favourites_title_background_opacity"
+	const val DEFAULT_TITLE_OPACITY = 50
+	fun titleOpacity(percent: Int) = percent.coerceIn(0, 100)
+
 	const val KEY_FAVOURITES_CARD_BORDER_STYLE = "miyorare_favourites_card_border_style"
 	const val KEY_THEME_PRESET = "miyorare_theme_preset"
 	const val KEY_MODERN_PALETTE_SOURCE = "miyorare_modern_palette_source"

@@ -207,7 +207,7 @@ object MiyorareCustomBackgroundStore {
      * Lightweight hue clustering. Colourful wallpapers keep the existing hue-family behaviour,
      * while predominantly neutral wallpapers retain their actual black/white/grey character.
      */
-    private fun extractDominantPalette(source: Bitmap): IntArray {
+    internal fun extractDominantPalette(source: Bitmap, neutral: Int? = null): IntArray {
         val sample = Bitmap.createScaledBitmap(source, PALETTE_WIDTH, PALETTE_HEIGHT, true)
         try {
             val weights = FloatArray(HUE_BUCKETS)
@@ -237,6 +237,9 @@ object MiyorareCustomBackgroundStore {
                 blues[bucket] += Color.blue(pixel) * weight
             }
 
+            if (neutral != null && (chromaticPixels == 0 || shouldUseNeutralFallback(opaquePixels, chromaticPixels))) {
+                return intArrayOf(neutral, neutral, neutral)
+            }
             if (shouldUseNeutralFallback(opaquePixels, chromaticPixels)) {
                 val neutral = averageOpaqueColor(pixels)
                 return intArrayOf(neutral, neutral, neutral)
@@ -268,7 +271,7 @@ object MiyorareCustomBackgroundStore {
             }
             return intArrayOf(colors[0], colors[1], colors[2])
         } finally {
-            sample.recycle()
+            if (sample !== source) sample.recycle()
         }
     }
 

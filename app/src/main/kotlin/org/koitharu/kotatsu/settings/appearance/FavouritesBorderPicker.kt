@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -27,8 +28,10 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
@@ -36,6 +39,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -55,8 +59,10 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -64,8 +70,10 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.graphics.ColorUtils
 import com.google.android.material.imageview.ShapeableImageView
+import kotlin.math.roundToInt
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.prefs.MiyorareAppearance
+import org.koitharu.kotatsu.core.prefs.MiyorareFavouritesCardBorderStyle as Border
 import org.koitharu.kotatsu.core.prefs.VisualEffectLevel
 import org.koitharu.kotatsu.core.prefs.VisualEffectPreferences
 import org.koitharu.kotatsu.core.ui.MiyorareFavouritesVisualSpec
@@ -74,10 +82,14 @@ import org.koitharu.kotatsu.core.ui.MiyorareVisualTokens
 import org.koitharu.kotatsu.core.ui.miyorareViewPaletteFromPreferences
 import org.koitharu.kotatsu.core.ui.neonGlass
 import org.koitharu.kotatsu.core.util.ext.getEnumValue
+import org.koitharu.kotatsu.list.ui.FavouriteCoverOverlayView
 import org.koitharu.kotatsu.list.ui.adapter.BorderColors
 import org.koitharu.kotatsu.list.ui.adapter.FavouritesCoverBorder
+import org.koitharu.kotatsu.list.ui.adapter.ShadowboxAura
 import org.koitharu.kotatsu.list.ui.adapter.configureCoverGlow
-import org.koitharu.kotatsu.core.prefs.MiyorareFavouritesCardBorderStyle as Border
+import org.koitharu.kotatsu.list.ui.adapter.titleClearanceDp
+import org.koitharu.kotatsu.list.ui.model.ModernCoverReadingState
+import org.koitharu.kotatsu.list.ui.model.ModernCoverState
 
 @Composable
 internal fun FavouritesBorderPicker(preferences: SharedPreferences, onDismiss: () -> Unit) {
@@ -91,6 +103,8 @@ internal fun FavouritesBorderPicker(preferences: SharedPreferences, onDismiss: (
 		saved == Border.DEFAULT || saved == Border.THIN -> 0
 		else -> saved.ordinal + 1
 	}
+	val opacity = preferences.getInt(MiyorareAppearance.KEY_FAVOURITES_TITLE_BACKGROUND_OPACITY,
+		MiyorareAppearance.DEFAULT_TITLE_OPACITY)
 	val grid = rememberLazyGridState(initialFirstVisibleItemIndex = initialIndex)
 	val palette = remember(context) { context.miyorareViewPaletteFromPreferences() } ?: return
 	val glass = remember(palette) { palette.neonGlass() }
@@ -127,7 +141,7 @@ internal fun FavouritesBorderPicker(preferences: SharedPreferences, onDismiss: (
 							BorderHeading(R.string.miyorare_favourites_border_regular)
 						}
 						items(Border.regularStyles, key = { it.name }) { style ->
-							BorderOption(style, draft == style, colors, glass, level) { draft = style }
+							BorderOption(style, draft == style, colors, glass, level, opacity) { draft = style }
 						}
 						item(span = { GridItemSpan(maxLineSpan) }) {
 							Row(verticalAlignment = Alignment.CenterVertically) {
@@ -142,7 +156,7 @@ internal fun FavouritesBorderPicker(preferences: SharedPreferences, onDismiss: (
 							}
 						}
 						items(Border.animatedStyles, key = { it.name }) { style ->
-							BorderOption(style, draft == style, colors, glass, level) { draft = style }
+							BorderOption(style, draft == style, colors, glass, level, opacity) { draft = style }
 						}
 					}
 				}
@@ -189,6 +203,7 @@ private fun BorderOption(
 	colors: BorderColors,
 	glass: MiyorareNeonGlassColors,
 	level: VisualEffectLevel,
+	opacity: Int,
 	onSelect: () -> Unit,
 ) {
 	val scheme = MaterialTheme.colorScheme
@@ -200,12 +215,7 @@ private fun BorderOption(
 		horizontalAlignment = Alignment.CenterHorizontally,
 		verticalArrangement = Arrangement.spacedBy(5.dp),
 	) {
-		AndroidView(
-			modifier = Modifier.widthIn(max = 104.dp).fillMaxWidth()
-				.aspectRatio(MiyorareFavouritesVisualSpec.MANGA_CARD_ASPECT_RATIO)
-				.previewHalo(style, glass, level),
-			factory = { previewCover(it, colors, style) },
-		)
+		CoverPreview(style, colors, glass, level, opacity, Modifier.widthIn(max = 104.dp))
 		Text(
 			stringResource(style.titleResId), textAlign = TextAlign.Center,
 			color = if (selected) scheme.onSecondaryContainer else scheme.onSurface,
@@ -231,16 +241,101 @@ private fun Modifier.previewHalo(style: Border, glass: MiyorareNeonGlassColors, 
 	}
 }
 
-private fun previewCover(context: Context, colors: BorderColors, style: Border): View {
+@Composable
+internal fun TitleOpacityPicker(preferences: SharedPreferences, style: Border, onDismiss: () -> Unit) {
+	val key = MiyorareAppearance.KEY_FAVOURITES_TITLE_BACKGROUND_OPACITY
+	val saved = remember(preferences) { preferences.getInt(key, MiyorareAppearance.DEFAULT_TITLE_OPACITY) }
+	val context = LocalContext.current
+	val label = stringResource(R.string.favourites_title_opacity)
+	val palette = remember(context) { context.miyorareViewPaletteFromPreferences() } ?: return
+	val glass = remember(palette) { palette.neonGlass() }
+	val colors = remember(palette) { BorderColors(glass.borderStrong, palette.accent, palette.background) }
+	val level = remember(preferences) { preferences.getEnumValue(VisualEffectPreferences.KEY_LEVEL, VisualEffectLevel.BALANCED) }
+	var draft by rememberSaveable { mutableStateOf(MiyorareAppearance.titleOpacity(saved)) }
+	Dialog(onDismissRequest = onDismiss) {
+		Surface(shape = MaterialTheme.shapes.extraLarge, tonalElevation = 6.dp) {
+			Column(
+				Modifier.verticalScroll(rememberScrollState()).padding(20.dp),
+				horizontalAlignment = Alignment.CenterHorizontally,
+				verticalArrangement = Arrangement.spacedBy(8.dp),
+			) {
+				Text(label, style = MaterialTheme.typography.titleLarge)
+				Text(stringResource(R.string.favourites_title_opacity_hint), style = MaterialTheme.typography.bodyMedium)
+				CoverPreview(style, colors, glass, level, draft, Modifier.widthIn(max = 164.dp))
+				Text("$draft%", style = MaterialTheme.typography.titleMedium)
+				Slider(
+					value = draft.toFloat(), valueRange = 0f..100f, steps = 99,
+					onValueChange = { draft = MiyorareAppearance.titleOpacity(it.roundToInt()) },
+					modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).semantics {
+						contentDescription = label
+						stateDescription = "$draft%"
+					},
+				)
+				TextButton(onClick = { draft = MiyorareAppearance.DEFAULT_TITLE_OPACITY }) {
+					Text(stringResource(R.string.reset))
+				}
+				Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+					OutlinedButton(onClick = onDismiss, modifier = Modifier.weight(1f)) {
+						Text(stringResource(android.R.string.cancel))
+					}
+					Button(onClick = {
+						onDismiss()
+						if (saved != draft) preferences.edit().putInt(key, draft).apply()
+					}, modifier = Modifier.weight(1f)) { Text(stringResource(R.string.apply)) }
+				}
+			}
+		}
+	}
+}
+
+@Composable
+private fun CoverPreview(
+	style: Border,
+	colors: BorderColors,
+	glass: MiyorareNeonGlassColors,
+	level: VisualEffectLevel,
+	opacity: Int,
+	modifier: Modifier,
+) {
+	AndroidView(
+		modifier = modifier.fillMaxWidth()
+			.aspectRatio(MiyorareFavouritesVisualSpec.MANGA_CARD_ASPECT_RATIO)
+			.previewHalo(style, glass, level),
+		factory = { previewCover(it, colors, style) },
+		update = { frame ->
+			frame.findViewById<FavouriteCoverOverlayView>(R.id.favourite_cover_overlays)
+				.configureTitlePanel(opacity, style.titleClearanceDp, hasProgress = false)
+		},
+	)
+}
+
+private fun previewCover(context: Context, colors: BorderColors, style: Border): FrameLayout {
+	// Use the sample sky itself for Shadowbox, including on neutral / black themes.
+	val artwork = if (style == Border.SHADOWBOX) BorderColors(0xff6499ff.toInt(), 0xff698dfa.toInt(), Color.BLACK) else colors
 	val cover = ShapeableImageView(ContextThemeWrapper(context, R.style.Theme_Kotatsu)).apply {
 		importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
 		val radius = MiyorareVisualTokens.RADIUS_COVER_DP * resources.displayMetrics.density
 		shapeAppearanceModel = shapeAppearanceModel.withCornerSize(radius)
-		setImageDrawable(PreviewLandscape(colors))
+		setImageDrawable(PreviewLandscape(artwork))
 	}
-	val preview = if (style.animated) FrameLayout(context).apply { addView(cover) } else cover
-	FavouritesCoverBorder(cover, colors).show(style, ready = true)
-	return preview
+	val overlay = FavouriteCoverOverlayView(cover.context).apply {
+		id = R.id.favourite_cover_overlays
+		importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+		bind(ModernCoverState(
+			title = context.getString(R.string.manga_details_style_sample_title),
+			isTitleOverCover = true, isTitleHidden = false, isFavorite = false, isSaved = false,
+			isPinned = false, isLocalSource = false, languageLabel = context.resources.configuration.locales[0].language.uppercase(),
+			unreadCount = null, readingState = ModernCoverReadingState.NONE, showContinueReading = false, legacyCounter = 0,
+		)) {}
+	}
+	return FrameLayout(context).apply {
+		addView(cover)
+		addView(overlay)
+		FavouritesCoverBorder(cover, colors).apply {
+			show(style, ready = true)
+			if (style == Border.SHADOWBOX) setAura(ShadowboxAura.soften(artwork.tint))
+		}
+	}
 }
 
 /** Identical artwork behind every sample, independent of the library and network. */

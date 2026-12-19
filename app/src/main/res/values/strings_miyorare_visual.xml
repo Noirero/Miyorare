@@ -4,6 +4,8 @@
 	<string name="visual_effects_light">Light</string>
 	<string name="visual_effects_balanced">Balanced</string>
 	<string name="visual_effects_full">Full</string>
+	<string name="favourites_title_opacity">Title background opacity</string>
+	<string name="favourites_title_opacity_hint" formatted="false">On Modern Favourites grid covers, 0% is transparent and 100% is solid black.</string>
 	<string name="miyorare_favourites_border_style">Favourites card border</string>
 	<string name="miyorare_favourites_border_default">Default (glow)</string>
 	<string name="miyorare_favourites_border_thin">Thin</string>
