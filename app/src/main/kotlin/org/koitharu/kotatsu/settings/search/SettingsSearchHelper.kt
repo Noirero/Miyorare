@@ -40,6 +40,7 @@ import org.koitharu.kotatsu.settings.ReaderSettingsFragment
 import org.koitharu.kotatsu.settings.StorageSettingsFragment
 import org.koitharu.kotatsu.settings.SuggestionsSettingsFragment
 import org.koitharu.kotatsu.settings.about.AboutSettingsFragment
+import org.koitharu.kotatsu.settings.about.DiagnosticsFragment
 import org.koitharu.kotatsu.settings.about.ProjectCreditsFragment
 import org.koitharu.kotatsu.settings.appearance.PreviewSettingsFragment
 import org.koitharu.kotatsu.settings.discord.DiscordSettingsFragment
@@ -456,9 +457,13 @@ class SettingsSearchHelper @Inject constructor(
                 addItem("about_tachiyomi", R.string.about_tachiyomi_name, R.string.about_tachiyomi_project_summary, creditCrumbs, ProjectCreditsFragment::class.java)
                 addItem("about_tsuki_uma_gekkoushi", R.string.about_tsuki_uma_gekkoushi_name, R.string.about_tsuki_uma_gekkoushi_summary, creditCrumbs, ProjectCreditsFragment::class.java)
             }
-            group(sectionCrumbs, R.string.about_advanced_section) { crumbs ->
-                addItem(AppSettings.KEY_VERBOSE_LOGGING, R.string.about_verbose_logging_title, breadcrumbs = crumbs, fragmentClass = AboutSettingsFragment::class.java)
-                addItem("developer_testing_tools", R.string.developer_testing_tools, breadcrumbs = crumbs, fragmentClass = AboutSettingsFragment::class.java)
+            addItem("diagnostics", R.string.diagnostics_title, R.string.diagnostics_summary, sectionCrumbs, DiagnosticsFragment::class.java)
+            group(sectionCrumbs, R.string.diagnostics_title) { crumbs ->
+                addItem(AppSettings.KEY_VERBOSE_LOGGING, R.string.about_verbose_logging_title, breadcrumbs = crumbs, fragmentClass = DiagnosticsFragment::class.java, keywordText = listOf("verbose"))
+                addItem("diagnostic_save", R.string.about_verbose_logging_save, breadcrumbs = crumbs, fragmentClass = DiagnosticsFragment::class.java)
+                addItem("diagnostic_share", R.string.diagnostics_share, breadcrumbs = crumbs, fragmentClass = DiagnosticsFragment::class.java)
+                addItem("diagnostic_delete", R.string.about_verbose_logging_delete, breadcrumbs = crumbs, fragmentClass = DiagnosticsFragment::class.java)
+                addItem("developer_testing_tools", R.string.developer_testing_tools, breadcrumbs = crumbs, fragmentClass = DiagnosticsFragment::class.java)
             }
         }
 

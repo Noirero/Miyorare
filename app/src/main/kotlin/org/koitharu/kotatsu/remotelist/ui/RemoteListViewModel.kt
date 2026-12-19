@@ -1,5 +1,8 @@
 package org.koitharu.kotatsu.remotelist.ui
 
+import org.koitharu.kotatsu.core.diagnostics.ExtensionObservation
+import org.koitharu.kotatsu.core.diagnostics.ExtensionStep
+import org.koitharu.kotatsu.core.diagnostics.PerformanceDiagnostics
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -95,6 +98,7 @@ open class RemoteListViewModel @Inject constructor(
 	val onBrokenSortFallback = MutableEventFlow<Unit>()
 
 	protected val repository = mangaRepositoryFactory.create(source)
+	private val normalCatalogue = savedStateHandle.get<Boolean>(RemoteListFragment.ARG_DISCOVERY_CATALOG) == true
 	internal val discoveryEnabled = savedStateHandle.get<Boolean>(RemoteListFragment.ARG_DISCOVERY_CATALOG) != false &&
 		savedStateHandle.get<Boolean>(RemoteListFragment.ARG_DIAGNOSTIC) != true
 
@@ -301,6 +305,9 @@ open class RemoteListViewModel @Inject constructor(
 		val token = ++requestGeneration
 		page.value = previous.copy(error = null, loading = true)
 		val job = launchLoadingJob(Dispatchers.Main.immediate, start = CoroutineStart.LAZY) {
+			val observation = if (PerformanceDiagnostics.enabled && !settings.isIncognitoModeEnabled) {
+				ExtensionObservation.catalogue(source, normalCatalogue && discoveryEnabled)
+			} else null
 			try {
 				val list = withContext(Dispatchers.Default) {
 					repository.getList(
@@ -310,6 +317,7 @@ open class RemoteListViewModel @Inject constructor(
 					)
 				}
 				ensureActive()
+				if (observation != null && !settings.isIncognitoModeEnabled) observation.report(ExtensionStep.list)
 				if (token != requestGeneration || filterState != filterCoordinator.snapshot()) return@launchLoadingJob
 				val prevList = previous.raw.orEmpty()
 				val next = if (append) (prevList + list).distinctById() else list.distinctById()
@@ -325,6 +333,7 @@ open class RemoteListViewModel @Inject constructor(
 				throw e
 			} catch (e: Throwable) {
 				if (token != requestGeneration || filterState != filterCoordinator.snapshot()) return@launchLoadingJob
+				if (observation != null && !settings.isIncognitoModeEnabled) observation.report(ExtensionStep.list, e)
 				e.printStackTraceDebug()
 				if (filterState.hasSourceSort() && e.isNotFound()) {
 					page.value = previous.copy(hasNext = false, loading = false)

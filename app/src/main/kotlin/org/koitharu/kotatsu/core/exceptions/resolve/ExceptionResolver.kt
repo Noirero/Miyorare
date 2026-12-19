@@ -1,5 +1,6 @@
 package org.koitharu.kotatsu.core.exceptions.resolve
 
+import org.koitharu.kotatsu.core.diagnostics.PerformanceDiagnostics
 import android.content.Context
 import android.widget.Toast
 import androidx.activity.result.ActivityResultCaller
@@ -54,10 +55,12 @@ class ExceptionResolver private constructor(
     }
 
     fun showErrorDetails(e: Throwable, url: String? = null) {
+        PerformanceDiagnostics.failure(host.context as? android.app.Activity, e)
         host.router.showErrorDialog(e, url)
     }
 
     suspend fun resolve(e: Throwable): Boolean = host.lifecycleScope.async {
+        PerformanceDiagnostics.failure(host.context as? android.app.Activity, e)
         when (e) {
             is CloudFlareProtectedException -> resolveCF(e)
             is SSLException,

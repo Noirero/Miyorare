@@ -1,5 +1,6 @@
 package org.koitharu.kotatsu.core.diagnostics
 
+import android.app.Activity
 import android.app.ActivityManager
 import android.content.Context
 import android.os.Build
@@ -13,8 +14,6 @@ import kotlinx.coroutines.flow.flow
 import org.koitharu.kotatsu.BuildConfig
 import org.koitharu.kotatsu.favourites.data.EXTRA_FAVOURITE_SPACE
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
-import org.koitharu.kotatsu.main.ui.MainActivity
-import org.koitharu.kotatsu.settings.SettingsActivity
 import java.lang.ref.WeakReference
 import java.util.UUID
 import java.util.WeakHashMap
@@ -22,7 +21,10 @@ import java.util.WeakHashMap
 /** The disabled fast path is one volatile read, with no clocks, jobs or listeners. */
 internal object PerformanceDiagnostics {
 	const val TRACE_EXTRA = "performance_trace"
-	@Volatile private var session: DiagnosticsSession? = null
+	@Volatile private var active: DiagnosticsSession? = null
+	@Volatile private var allowed: () -> Boolean = { false }
+	private val session: DiagnosticsSession? get() = active?.takeIf { allowed() }
+	val journal: DiagnosticJournal? get() = session?.journal
 	@Volatile var currentTrace: DiagnosticsSession.Trace? = null
 		private set
 	private val owners = WeakHashMap<Any, DiagnosticsSession.Trace>()
@@ -32,12 +34,13 @@ internal object PerformanceDiagnostics {
 
 	class Operation internal constructor(internal val session: DiagnosticsSession, internal val span: DiagnosticsSession.Span)
 
-	@Synchronized fun start(context: Context) {
-		if (session != null) return
+	@Synchronized fun start(context: Context, consent: () -> Boolean = { true }) {
+		if (active != null) return
 		val value = DiagnosticsSession(UUID.randomUUID().toString().take(12), SystemClock::elapsedRealtimeNanos) {
 			if (BuildConfig.DEBUG) Log.i("PerformanceDiagnostics", it)
 		}
-		session = value
+		allowed = consent
+		active = value
 		val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
 		value.event("session_start", null,
 			"version=${BuildConfig.VERSION_NAME} build=${BuildConfig.VERSION_CODE} type=${BuildConfig.BUILD_TYPE} " +
@@ -49,8 +52,10 @@ internal object PerformanceDiagnostics {
 	}
 
 	@Synchronized fun stop(): String {
-		val value = session ?: return ""
-		session = null
+		val value = active ?: return ""
+		active = null
+		allowed = { false }
+		visit = null
 		monitor?.stop()
 		monitor = null
 		currentTrace = null
@@ -61,7 +66,7 @@ internal object PerformanceDiagnostics {
 
 	fun exportSnapshot(): String? = session?.exportSnapshot()
 
-	fun captureFailed(): Boolean = session?.captureFailed == true
+	fun captureFailed(): Boolean = active?.let { it.captureFailed || it.journal.truncated } == true
 
 	fun recordingId(): String? = session?.id
 
@@ -194,7 +199,7 @@ internal object PerformanceDiagnostics {
 	}
 
 	fun end(operation: Operation?, outcome: String = "complete", detail: String = "") {
-		operation ?: return
+		if (operation == null || operation.session !== session) return
 		operation.session.end(operation.span, outcome, detail)
 	}
 
@@ -238,14 +243,65 @@ internal object PerformanceDiagnostics {
 
 	fun registerFragments(activity: android.app.Activity) { lifecycle?.registerFragments(activity) }
 
-	fun resumed(activity: android.app.Activity) {
-		// Shared image/network listeners and protected content screens cannot prove privacy
-		// ownership. Only frame totals from these public app windows go into the export.
-		if ((activity is MainActivity || activity is SettingsActivity) &&
-			FavouriteSpace.fromArgument(activity.intent.getIntExtra(EXTRA_FAVOURITE_SPACE, FavouriteSpace.NORMAL.dbValue)) == FavouriteSpace.NORMAL
-		) {
-			monitor?.attach(activity)
+	internal class Visit(activity: Activity, val screen: PublicScreen, val recording: String) {
+		val owner = WeakReference(activity)
+		private val opened = SystemClock.uptimeMillis()
+		@Volatile var movement = -1L
+		fun kind(animated: Boolean): ActivityKind {
+			val now = SystemClock.uptimeMillis()
+			return when {
+				movement >= 0 && now - movement < 200 -> ActivityKind.scrolling
+				now - opened < 500 -> ActivityKind.opening
+				animated -> ActivityKind.animation
+				else -> ActivityKind.idle
+			}
 		}
 	}
-	fun paused(activity: android.app.Activity) { monitor?.detach(activity) }
+
+	@Volatile private var visit: Visit? = null
+	fun current(): Visit? = visit?.takeIf { it.recording == session?.id }
+
+	fun resumed(activity: Activity, fragment: Fragment?) {
+		val value = session ?: return
+		val normal = activity.intent.getIntExtra(EXTRA_FAVOURITE_SPACE, FavouriteSpace.NORMAL.dbValue) ==
+			FavouriteSpace.NORMAL.dbValue
+		val fragmentNormal = fragment?.arguments?.getInt(EXTRA_FAVOURITE_SPACE, FavouriteSpace.NORMAL.dbValue)
+			?.let { it == FavouriteSpace.NORMAL.dbValue } ?: true
+		val host = PublicScreen.destination(activity.javaClass.simpleName, normal && fragmentNormal)
+		val screen = when (host) {
+			PublicScreen.Home, PublicScreen.Settings ->
+				fragment?.let { PublicScreen.destination(it.javaClass.simpleName, normal) } ?: host
+			else -> host
+		}
+		if (screen == null) {
+			visit = null
+			monitor?.detach(activity)
+			return
+		}
+		val prior = visit
+		if (prior?.owner?.get() !== activity || prior.screen != screen) {
+			visit = Visit(activity, screen, value.id)
+			value.journal.visit(screen)
+		}
+		monitor?.attach(activity)
+	}
+
+	fun paused(activity: Activity) {
+		if (visit?.owner?.get() === activity) visit = null
+		monitor?.detach(activity)
+	}
+
+	fun input(activity: Activity, action: Int, time: Long) {
+		val page = current()?.takeIf { it.owner.get() === activity } ?: return
+		when (action) {
+			android.view.MotionEvent.ACTION_DOWN -> journal?.input(page.screen, SystemClock.uptimeMillis() - time)
+			android.view.MotionEvent.ACTION_MOVE -> page.movement = time
+		}
+	}
+
+	fun failure(activity: Activity?, error: Throwable) {
+		if (activity == null || error is CancellationException || !enabled) return
+		val page = current()?.takeIf { it.owner.get() === activity } ?: return
+		journal?.failure(page.screen, error)
+	}
 }
