@@ -280,6 +280,13 @@ class ExploreFragment :
 		// Bound the pager to the real host viewport, not the physical display. Root height follows
 		// split-screen, landscape, freeform windows and IME resize, while still preventing an
 		// UNSPECIFIED-height RecyclerView from inflating the complete source list.
+		// The page scrolls below a second, collapsible AppBarLayout. Its bottom can extend
+		// past the fragment independently of the main navigation inset.
+		binding.exploreAppBar.addOnOffsetChangedListener(AppBarLayout.OnOffsetChangedListener { _, _ ->
+			binding.pagerContainer.post {
+				if (viewBinding === binding) pages.forEach { it?.let(::applyExplorePageInsets) }
+			}
+		})
 		binding.root.doOnLayout { viewport ->
 			val viewportHeight = viewport.height.coerceAtLeast(1)
 			if (binding.pager.layoutParams.height != viewportHeight) {
@@ -595,30 +602,13 @@ class ExploreFragment :
 
 	private fun applyExplorePageInsets(recyclerView: RecyclerView) {
 		val safeGap = resources.getDimensionPixelOffset(R.dimen.list_spacing_large)
-		val systemClearance = barsInsets.bottom + safeGap
-		val bottomNav = activity?.findViewById<View>(R.id.bottomNav)
-		val navigationClearance = if (
-			bottomNav != null &&
-			bottomNav.isShown &&
-			bottomNav.height > 0 &&
-			recyclerView.height > 0
-		) {
-			val pageLocation = IntArray(2)
-			val navLocation = IntArray(2)
-			recyclerView.getLocationInWindow(pageLocation)
-			bottomNav.getLocationInWindow(navLocation)
-			val pageBottom = pageLocation[1] + recyclerView.height
-			(pageBottom - navLocation[1]).coerceAtLeast(0) + safeGap
-		} else {
-			0
-		}
+		val binding = viewBinding ?: return
+		val pageBottom = binding.pagerContainer.top + binding.pager.bottom
+		val bottom = explorePageClearance(barsInsets.bottom, binding.root.height, pageBottom, safeGap)
 		recyclerView.clipToPadding = false
-		recyclerView.setPadding(
-			recyclerView.paddingLeft,
-			recyclerView.paddingTop,
-			recyclerView.paddingRight,
-			maxOf(systemClearance, navigationClearance),
-		)
+		if (recyclerView.paddingBottom != bottom) {
+			recyclerView.setPadding(recyclerView.paddingLeft, recyclerView.paddingTop, recyclerView.paddingRight, bottom)
+		}
 	}
 
 	private fun updateStickyLanguageHeader(recyclerView: RecyclerView?) {
@@ -661,9 +651,7 @@ class ExploreFragment :
 			/* right = */ barsInsets.right + basePadding,
 			/* bottom = */ 0,
 		)
-		// Apply the propagated inset immediately, then re-measure the actual floating-navigation overlap
-		// after layout. This also covers devices where child insets were consumed before ViewPager2 made
-		// its page RecyclerViews.
+		// Reapply when ViewPager2 attaches pages after initial inset dispatch.
 		pages.forEach { page ->
 			page?.let(::applyExplorePageInsets)
 			page?.post { applyExplorePageInsets(page) }
@@ -1183,4 +1171,9 @@ private fun SwitchMaterial.applySourceFilterModernColors(palette: MiyorareViewPa
 	trackTintList = ColorStateList(states, intArrayOf(palette.primary, palette.surfaceContainerHigh))
 	thumbTintList = ColorStateList(states, intArrayOf(palette.onPrimary, palette.onSurfaceVariant))
 	setTextColor(palette.onSurface)
+}
+
+internal fun explorePageClearance(inset: Int, rootHeight: Int, pageBottom: Int, gap: Int): Int {
+	if (rootHeight <= 0 || pageBottom <= 0) return inset + gap
+	return (pageBottom - (rootHeight - inset)).coerceAtLeast(0) + gap
 }

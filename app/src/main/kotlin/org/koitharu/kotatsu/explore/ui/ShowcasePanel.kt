@@ -115,8 +115,7 @@ internal class ShowcasePanel(
 	}
 
 	fun applyInsets(insets: Insets) {
-		val gap = (72 * root.resources.displayMetrics.density).toInt()
-		panel.setPadding(insets.left, 0, insets.right, insets.bottom + gap)
+		panel.setPadding(insets.left, 0, insets.right, insets.bottom)
 	}
 
 	fun bindEntry(rail: ItemExploreRailBinding) = configure(rail, returning = false)

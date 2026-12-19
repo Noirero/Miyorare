@@ -23,7 +23,7 @@ class AppearanceTopicsTest {
             AppearanceTopic.LIST to listOf(
                 R.string.list_mode, R.string.grid_size, R.string.show_quick_filters, R.string.show_reading_indicators,
                 R.string.badges_in_lists, R.string.favourites_title_animation, R.string.miyorare_favourites_border_style,
-                R.string.favourites_scroll_mode, R.string.favourites_loading_mode,
+                R.string.favourites_title_opacity, R.string.favourites_scroll_mode, R.string.favourites_loading_mode,
                 R.string.title_tap_to_read, R.string.duplicates_check,
             ),
             AppearanceTopic.DETAILS to listOf(
@@ -42,8 +42,8 @@ class AppearanceTopicsTest {
         )
         assertEquals(expected.keys.toList(), AppearanceTopic.entries)
         val controls = AppearanceTopic.entries.flatMap { it.controls.asList() }
-        assertEquals(45, controls.size)
-        assertEquals(45, controls.distinct().size)
+        assertEquals(46, controls.size)
+        assertEquals(46, controls.distinct().size)
         expected.forEach { (topic, titles) ->
             assertEquals(titles, topic.controls.asList())
             titles.forEach { assertEquals(topic, AppearanceTopic.containing(it)) }
@@ -53,16 +53,23 @@ class AppearanceTopicsTest {
 
     @Test fun bothLanguagesAndPreviewNamesRouteToTheSameControl() {
         val en = mapOf(
+            R.string.favourites_title_opacity to "Title background opacity",
             R.string.grid_size to "Grid size", R.string.navigation_bar_background to "Navigation bar background",
             R.string.navigation_bar_background_preview to "Background preview",
             R.string.manga_details_styles to "Manga Details Style", R.string.manga_details_style_bloom to "Bloom",
         )
         val id = mapOf(
+            R.string.favourites_title_opacity to "Kepekatan background judul",
             R.string.grid_size to "Ukuran kisi", R.string.navigation_bar_background to "Latar bilah navigasi",
             R.string.manga_details_styles to "Gaya Detail Manga", R.string.ui_scale to "Ukuran tampilan",
             R.string.black_dark_theme_summary to "Menggunakan daya lebih sedikit pada layar AMOLED",
         )
         val index = appearanceIndex(listOf({ en[it].orEmpty() }, { id[it].orEmpty() }))
+        for (query in listOf("kepekatan background judul", "title background opacity")) {
+            val result = index.matching(query).single()
+            assertEquals(AppearanceTopic.LIST, result.topic)
+            assertEquals(R.string.favourites_title_opacity, result.control)
+        }
         assertEquals(setOf(AppearanceTopic.THEME, AppearanceTopic.LIST), index.matching("ukuran").map { it.topic }.toSet())
         for (query in listOf("  ukuran   KISI", "Grid size", "kisi grid")) {
             assertEquals(R.string.grid_size, index.matching(query).single().control)
@@ -87,6 +94,8 @@ class AppearanceTopicsTest {
         assertNull(classic.hintFor(R.string.color_theme))
         assertEquals(R.string.appearance_topic_needs_modern, classic.hintFor(R.string.miyorare_favourites_border_style))
         assertNull(modern.hintFor(R.string.miyorare_favourites_border_style))
+        assertEquals(R.string.appearance_topic_needs_modern, classic.hintFor(R.string.favourites_title_opacity))
+        assertNull(modern.hintFor(R.string.favourites_title_opacity))
         assertEquals(R.string.appearance_topic_needs_classic, modern.hintFor(R.string.color_theme))
         assertEquals(R.string.appearance_topic_needs_custom, modern.hintFor(R.string.miyorare_custom_background_choose))
         assertEquals(R.string.appearance_topic_needs_image, custom.hintFor(R.string.miyorare_custom_background_use_colors))

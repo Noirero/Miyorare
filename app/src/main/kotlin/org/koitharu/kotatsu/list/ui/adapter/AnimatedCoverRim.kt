@@ -55,7 +55,7 @@ internal class AnimatedCoverRim(
 				floatArrayOf(0f, 0.35f, 1f), Shader.TileMode.CLAMP,
 			)
 			Border.ROTATING_GRADIENT -> SweepGradient(box.centerX(), box.centerY(),
-				intArrayOf(accent, shade, accent, shine, accent), null)
+				CoverSpectrum.pastel(), null)
 			Border.SLIDING_SHIMMER -> LinearGradient(
 				-inset * 9, 0f, inset * 9, inset * 5,
 				intArrayOf(clear, shine, clear), null, Shader.TileMode.CLAMP,
@@ -65,7 +65,7 @@ internal class AnimatedCoverRim(
 			Border.COMET -> SweepGradient(box.centerX(), box.centerY(),
 				intArrayOf(shine, clear, clear, accent, shine), floatArrayOf(0f, 0.002f, 0.72f, 0.96f, 1f))
 			Border.COLOR_WAVE -> LinearGradient(0f, 0f, box.width(), 0f,
-				intArrayOf(accent, shine, accent, shade, accent), null, Shader.TileMode.REPEAT)
+				CoverSpectrum.vivid(), null, Shader.TileMode.REPEAT)
 			else -> null
 		}
 	}
@@ -73,34 +73,58 @@ internal class AnimatedCoverRim(
 	private val dashes = Path()
 	private val step = measure.length / (measure.length / (16f * unit)).roundToInt().coerceAtLeast(1)
 
-	/** A null time is the plain accent outline used with reduced motion. */
+	// Only the inner 3–6dp light up. The centre and the title/badge safe area are untouched.
+	private val inner = if (style == Border.PULSE || style == Border.BREATHING_GRADIENT) {
+		Array(3) { i ->
+			val pad = (3.5f + i) * unit
+			val r = (MiyorareVisualTokens.RADIUS_COVER_DP * density - pad).coerceAtLeast(0f)
+			Path().apply { addRoundRect(pad, pad, width - pad, height - pad, r, r, Path.Direction.CW) }
+		}
+	} else emptyArray()
+	private val glow = if (inner.isEmpty()) null else Paint(
+		if (style == Border.PULSE) line else highlight,
+	).apply { strokeWidth = unit * 1.25f }
+
+	/** A null time selects a stable pose, including the two spectrums and edge lighting. */
 	fun draw(canvas: Canvas, timeMs: Long?) {
-		if (timeMs == null) {
+		if (timeMs == null && !CoverSpectrum.keepsColour(style)) {
 			stroke(canvas, 255)
 			return
 		}
+		val time = timeMs ?: 0L
 		when (style) {
 			Border.SINGLE_FLOW, Border.TWIN_LIGHTS -> {
 				stroke(canvas, 116)
-				val fraction = phase(timeMs, 9_000)
+				val fraction = phase(time, 9_000)
 				light(canvas, fraction)
 				if (style == Border.TWIN_LIGHTS) light(canvas, (1.5f - fraction) % 1f)
 			}
 			Border.ROTATING_GRADIENT -> {
-				transform.setRotate(360f * phase(timeMs, 12_000), box.centerX(), box.centerY())
+				transform.setRotate(360f * phase(time, 12_000), box.centerX(), box.centerY())
 				shadeEdge(canvas)
 			}
 			Border.SLIDING_SHIMMER -> {
 				stroke(canvas, 145)
 				val reach = box.width() + box.height() * 0.28f + inset * 18f
-				transform.setTranslate(box.left - inset * 9 + reach * wave(timeMs, 7_000), box.top)
+				transform.setTranslate(box.left - inset * 9 + reach * wave(time, 7_000), box.top)
 				shadeEdge(canvas)
 			}
-			Border.PULSE -> stroke(canvas, intensity(timeMs, 4_000))
+			Border.PULSE, Border.BREATHING_GRADIENT -> {
+				val strength = if (timeMs == null) 195 else intensity(time, if (style == Border.PULSE) 4_000 else 6_000)
+				val brush = checkNotNull(glow)
+				for (i in inner.indices) {
+					brush.alpha = strength * (3 - i) / 6
+					canvas.drawPath(inner[i], brush)
+				}
+				if (style == Border.PULSE) stroke(canvas, strength) else {
+					highlight.alpha = strength
+					canvas.drawPath(outline, highlight)
+				}
+			}
 			Border.MARCHING_DASHES -> {
 				stroke(canvas, 50)
 				dashes.rewind()
-				var start = (phase(timeMs, 1_400) - 1f) * step
+				var start = (phase(time, 1_400) - 1f) * step
 				while (start < measure.length) {
 					measure.getSegment(start.coerceAtLeast(0f), min(start + step * 0.56f, measure.length), dashes, true)
 					start += step
@@ -108,25 +132,23 @@ internal class AnimatedCoverRim(
 				line.alpha = 255
 				canvas.drawPath(dashes, line)
 			}
-			Border.BREATHING_GRADIENT -> {
-				highlight.alpha = intensity(timeMs, 6_000)
-				canvas.drawPath(outline, highlight)
-			}
 			Border.COMET -> {
 				stroke(canvas, 86)
-				locate(phase(timeMs, 8_000))
+				locate(phase(time, 8_000))
 				val angle = atan2(position[1] - box.centerY(), position[0] - box.centerX())
 				transform.setRotate(angle * (180f / Math.PI.toFloat()), box.centerX(), box.centerY())
 				shadeEdge(canvas)
 				canvas.drawCircle(position[0], position[1], inset, dot)
 			}
 			Border.COLOR_WAVE -> {
-				transform.setTranslate(box.width() * phase(timeMs, 6_000), 0f)
+				// Vary the direction of the wave while the spectrum travels horizontally.
+				transform.setSkew(0.28f * kotlin.math.sin(phase(time, 6_000) * 2f * Math.PI.toFloat()), 0f, box.centerX(), box.centerY())
+				transform.postTranslate(box.width() * phase(time, 6_000), 0f)
 				shadeEdge(canvas)
 			}
 			Border.TINY_STARS -> {
 				stroke(canvas, 116)
-				val fraction = phase(timeMs, 18_000)
+				val fraction = phase(time, 18_000)
 				for (i in 0 until 8) {
 					locate((fraction + i / 8f) % 1f)
 					canvas.drawCircle(position[0], position[1], if (i % 2 == 0) inset else 1.35f * unit, dot)
@@ -162,4 +184,15 @@ internal class AnimatedCoverRim(
 		(0.5 - 0.5 * cos(2 * Math.PI * phase(timeMs, periodMs))).toFloat()
 
 	private fun intensity(timeMs: Long, periodMs: Long) = 80 + (175 * wave(timeMs, periodMs)).roundToInt()
+}
+
+internal object CoverSpectrum {
+	fun pastel() = intArrayOf(0xffffa8be.toInt(), 0xffffcd9f.toInt(), 0xffffefa1.toInt(),
+		0xff9ef2c6.toInt(), 0xff92ddff.toInt(), 0xffb6aeff.toInt(), 0xffefadfa.toInt(), 0xffffa8be.toInt())
+
+	fun vivid() = intArrayOf(0xffff497b.toInt(), 0xffffa128.toInt(), 0xffffea40.toInt(),
+		0xff30ed99.toInt(), 0xff23c8ff.toInt(), 0xff8b69ff.toInt(), 0xfff052df.toInt(), 0xffff497b.toInt())
+
+	fun keepsColour(style: Border) = style == Border.ROTATING_GRADIENT || style == Border.COLOR_WAVE ||
+		style == Border.PULSE || style == Border.BREATHING_GRADIENT
 }

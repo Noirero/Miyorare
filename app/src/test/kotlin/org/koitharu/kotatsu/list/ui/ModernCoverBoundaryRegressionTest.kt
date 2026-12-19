@@ -51,8 +51,11 @@ class ModernCoverBoundaryRegressionTest {
 		assertTrue(grid.contains("val isNormalModernFavourites = hasCollectionBorder && !isPrivateFavouritesHost"))
 		assertTrue(grid.contains("val coverBorderState = if (isNormalModernFavourites && normalFavouritesCardBorder)"))
 		assertTrue(grid.contains("coverBorder?.show(normalBorderStyle, ready = !hidden)"))
-		assertTrue(renderer.contains("!ready || !style.hasStroke || style.customRim -> 0f"))
-		assertTrue(renderer.contains("if (ready && style.customRim && rim == null)"))
+		assertTrue(renderer.contains("!style.hasStroke -> null"))
+		assertTrue(renderer.contains("if (style.customRim) CoverRimDrawable(style, colors, density) else null"))
+		assertTrue(renderer.contains("layer?.visibility = if (ready) View.VISIBLE else View.INVISIBLE"))
+		assertTrue(grid.contains("binding.viewScrim.isVisible = isTitleOverCover && coverBorderState == null"))
+		assertTrue(grid.contains("coverBorder?.finishBinding()"))
 		for (path in listOf("list/ui/adapter/MangaListItemAD.kt", "list/ui/adapter/MangaListDetailedItemAD.kt",
 			"favourites/groups/ui/LibraryGroupAD.kt", "favourites/groups/ui/LibraryGroupGridAD.kt")) {
 			val delegate = source(path)
