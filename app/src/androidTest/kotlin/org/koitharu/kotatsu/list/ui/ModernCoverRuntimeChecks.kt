@@ -36,6 +36,7 @@ import org.koitharu.kotatsu.core.prefs.MiyorareAppearance
 import org.koitharu.kotatsu.core.prefs.MiyorareDesignStyle
 import org.koitharu.kotatsu.core.prefs.ProgressIndicatorMode
 import org.koitharu.kotatsu.core.ui.MiyorareFavouritesVisualSpec
+import org.koitharu.kotatsu.core.ui.MiyorareVisualTokens
 import org.koitharu.kotatsu.history.ui.util.ReadingProgressView
 import org.koitharu.kotatsu.favourites.data.EXTRA_FAVOURITE_SPACE
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
@@ -60,6 +61,7 @@ import org.koitharu.kotatsu.list.ui.model.ModernCoverState
 import org.koitharu.kotatsu.list.ui.size.ItemSizeResolver
 import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.parsers.model.MangaTag
+import kotlin.math.hypot
 import kotlin.math.roundToInt
 import org.koitharu.kotatsu.core.prefs.MiyorareFavouritesCardBorderStyle as Border
 
@@ -481,6 +483,7 @@ internal object ModernCoverRuntimeChecks {
 	}
 
 	private fun checkRimPixels() {
+		val density = 2f
 		val bitmap = Bitmap.createBitmap(288, 344, Bitmap.Config.ARGB_8888)
 		val canvas = Canvas(bitmap)
 		val pixels = IntArray(bitmap.width * bitmap.height)
@@ -510,19 +513,28 @@ internal object ModernCoverRuntimeChecks {
 				val accents = mutableSetOf<Int>()
 				val moving = mutableSetOf<Int>()
 				for (style in Border.animatedStyles) {
-					val edge = AnimatedCoverRim(style, colors, 2f, width, height)
+					val edge = AnimatedCoverRim(style, colors, density, width, height)
+					val hasGlow = style == Border.PULSE || style == Border.BREATHING_GRADIENT
 					fun sample(time: Long?): Int {
 						bitmap.eraseColor(Color.TRANSPARENT)
 						edge.draw(canvas, time)
 						bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
 						assertTrue("Empty $style", pixels.any { it != Color.TRANSPARENT })
-						for (y in 16 until height - 16) for (x in 16 until width - 16) {
-							if (pixels[y * bitmap.width + x] != Color.TRANSPARENT) fail("$style covers the artwork")
+						if (hasGlow) {
+							assertEdgeGlow(pixels, bitmap.width, width, height, density, style, time)
+						} else {
+							for (y in 16 until height - 16) for (x in 16 until width - 16) {
+								if (pixels[y * bitmap.width + x] != Color.TRANSPARENT) fail("$style covers the artwork")
+							}
 						}
 						return pixels.contentHashCode()
 					}
 					val still = sample(null)
 					reduced.add(still)
+					if (hasGlow) {
+						sample(0L)
+						sample(if (style == Border.PULSE) 2_000L else 3_000L)
+					}
 					if (style !in setOf(Border.ROTATING_GRADIENT, Border.COLOR_WAVE, Border.PULSE, Border.BREATHING_GRADIENT)) {
 						assertTrue("Accent missing: $style", pixels.any { it == colors.motionAccent })
 						accents.add(still)
@@ -538,6 +550,38 @@ internal object ModernCoverRuntimeChecks {
 			}
 		}
 		bitmap.recycle()
+	}
+
+	private fun assertEdgeGlow(
+		pixels: IntArray, stride: Int, width: Int, height: Int, density: Float, style: Border, time: Long?,
+	) {
+		val label = "$style ${width}x$height time=$time"
+		val radius = MiyorareVisualTokens.RADIUS_COVER_DP * density
+		val unit = minOf(density, minOf(width, height) / 72f)
+		assertEquals(label, 6.5f, style.titleClearanceDp, 0f)
+
+		// The rim must stay brighter than the light fading into the artwork.
+		fun alphaAt(depth: Float) = Color.alpha(pixels[(depth * unit).toInt() * stride + width / 2])
+		val rim = alphaAt(2f)
+		val near = alphaAt(3.5f)
+		val faint = alphaAt(5.5f)
+		assertTrue("$label rim=$rim near=$near faint=$faint", rim > near && near > faint && faint > 0)
+
+		// Measure from the rounded edge, using the outer corner of each pixel for partial AA coverage.
+		for (y in 0 until height) for (x in 0 until width) {
+			val alpha = Color.alpha(pixels[y * stride + x])
+			if (alpha == 0) continue
+			val dx = (radius - minOf(x, width - 1 - x)).coerceAtLeast(0f)
+			val dy = (radius - minOf(y, height - 1 - y)).coerceAtLeast(0f)
+			val depth = radius - hypot(dx, dy)
+			if (depth >= 6.5f * unit) {
+				fail("$label covers the artwork at ($x,$y) depth=$depth alpha=$alpha")
+			}
+			// Only the faintest stroke (at most one sixth opacity) may reach the inner fringe.
+			if (depth >= 5.5f * unit && alpha > 43) {
+				fail("$label glow too strong at ($x,$y) depth=$depth alpha=$alpha")
+			}
+		}
 	}
 
 	private fun assertModernProgress(card: ViewGroup, progress: ReadingProgressView) {
