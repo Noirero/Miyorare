@@ -605,7 +605,9 @@ class ExploreFragment :
 		val binding = viewBinding ?: return
 		val pageBottom = binding.pagerContainer.top + binding.pager.bottom
 		val bottom = explorePageClearance(barsInsets.bottom, binding.root.height, pageBottom, safeGap)
-		recyclerView.clipToPadding = false
+		// AppBarLayout also reports its offset during layout. RecyclerView requests another
+		// layout even for an unchanged clipToPadding value after its first layout.
+		if (recyclerView.clipToPadding) recyclerView.clipToPadding = false
 		if (recyclerView.paddingBottom != bottom) {
 			recyclerView.setPadding(recyclerView.paddingLeft, recyclerView.paddingTop, recyclerView.paddingRight, bottom)
 		}

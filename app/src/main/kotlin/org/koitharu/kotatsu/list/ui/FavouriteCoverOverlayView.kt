@@ -102,6 +102,7 @@ class FavouriteCoverOverlayView @JvmOverloads constructor(context: Context, attr
 	}
 
 	fun bind(value: ModernCoverState, onReadClick: (View) -> Unit) {
+		val titleChanged = model?.title != value.title
 		model = value
 		styledMetrics = null
 		styledActionSize = -1
@@ -111,6 +112,9 @@ class FavouriteCoverOverlayView @JvmOverloads constructor(context: Context, attr
 		if (value.readingState == ModernCoverReadingState.PENDING) number.text = "…"
 		counterNumber.number = value.legacyCounter
 		titleView.text = value.title
+		// place() stores fixed child dimensions. TextView can reflow the new text without
+		// invalidating its measured height. Remeasure it in this bind's layout pass.
+		if (titlePaint != null && titleChanged) titleView.forceLayout()
 		language.text = value.languageLabel
 		isSelected = false
 		// Recycled views must not retain a listener, slot, selection transform or compacted visibility.

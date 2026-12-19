@@ -333,9 +333,16 @@ internal object ModernCoverRuntimeChecks {
 			val overlay = holder.itemView.findViewById<FavouriteCoverOverlayView>(R.id.favourite_cover_overlays)
 			val badge = overlay.findViewById<View>(R.id.cover_metadata)
 			val title = overlay.titleView
+			data class TitlePlacement(
+				val panelTop: Float,
+				val badgeBottom: Int,
+				val titleTop: Int,
+				val titleHeight: Int,
+				val lines: Int,
+				val coverHeight: Int,
+			)
 			for (style in Border.entries) for (book in listOf(manga, novel)) {
-				var shortTop = 0f
-				var shortBadge = 0
+				lateinit var single: TitlePlacement
 				for ((lines, text) in listOf(1 to "One", 2 to "One\nTwo")) {
 					val value = book.copy(manga = book.manga.copy(title = text), languageLabel = "ID")
 					preferences.edit().putInt(opacity, 100).apply()
@@ -350,11 +357,19 @@ internal object ModernCoverRuntimeChecks {
 					assertEquals(style.titleClearanceDp * density, panel.left, 0.01f)
 					assertEquals(panel.left, image.width - panel.right, 0.01f)
 					assertEquals(panel.left, image.height - panel.bottom, 0.01f)
+					val current = TitlePlacement(
+						panel.top, badge.bottom, title.top, title.height, title.lineCount, image.height,
+					)
 					if (lines == 1) {
-						shortTop = panel.top
-						shortBadge = badge.bottom
+						single = current
 					} else {
-						assertTrue(panel.top < shortTop && badge.bottom < shortBadge)
+						val kind = if (book.manga.isNovelContent) "novel" else "manga"
+						val detail = "style=$style kind=$kind holder=${System.identityHashCode(holder)} " +
+							"one=$single two=$current"
+						assertTrue("Panel must move up: $detail", current.panelTop < single.panelTop)
+						assertTrue("Language badge must move up: $detail", current.badgeBottom < single.badgeBottom)
+						assertTrue("Title must grow: $detail", current.titleHeight > single.titleHeight)
+						assertEquals("Cover must not resize: $detail", single.coverHeight, current.coverHeight)
 					}
 					if (style == Border.SHADOWBOX) {
 						val initial = android.graphics.RectF(panel)
