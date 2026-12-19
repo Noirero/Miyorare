@@ -10,15 +10,29 @@ import org.koitharu.kotatsu.list.ui.model.ModernCoverContext
 class ModernCoverBoundaryRegressionTest {
 	@Test fun favouritesBorderStyleHasStableDefaultAndNoGlowAlternatives() {
 		val styles = MiyorareFavouritesCardBorderStyle.entries
+		val regular = MiyorareFavouritesCardBorderStyle.regularStyles
+		val animated = MiyorareFavouritesCardBorderStyle.animatedStyles
 		assertEquals(
-			listOf("DEFAULT", "THIN", "NONE", "BOLD", "GRADIENT", "CORNER", "BEVEL", "FILIGREE",
-				"SHADOWBOX", "KINTSUGI", "KINTSUGI_ATELIER", "LACQUER_TRACE"),
-			styles.map { it.name },
+			listOf("DEFAULT", "THIN", "NONE", "BOLD", "GRADIENT", "CORNER", "BEVEL", "SHADOWBOX"),
+			regular.map { it.name },
 		)
-		assertEquals(12, styles.map { it.titleResId }.distinct().size)
+		assertEquals(
+			listOf("SINGLE_FLOW", "ROTATING_GRADIENT", "TWIN_LIGHTS", "SLIDING_SHIMMER", "PULSE",
+				"MARCHING_DASHES", "BREATHING_GRADIENT", "COMET", "COLOR_WAVE", "TINY_STARS"),
+			animated.map { it.name },
+		)
+		assertEquals(styles, regular + animated)
+		assertEquals(18, styles.map { it.titleResId }.distinct().size)
+		for (old in listOf("FILIGREE", "KINTSUGI", "KINTSUGI_ATELIER", "LACQUER_TRACE")) {
+			assertTrue(MiyorareFavouritesCardBorderStyle.isRetired(old))
+			assertSame(MiyorareFavouritesCardBorderStyle.DEFAULT, MiyorareFavouritesCardBorderStyle.resolve(old))
+		}
+		assertFalse(MiyorareFavouritesCardBorderStyle.isRetired("unknown"))
+		assertFalse(MiyorareFavouritesCardBorderStyle.isRetired(null))
 		assertSame(styles.first(), MiyorareFavouritesCardBorderStyle.resolve(null))
 		assertSame(styles.first(), MiyorareFavouritesCardBorderStyle.resolve("unknown"))
 		for (style in styles) {
+			assertFalse(MiyorareFavouritesCardBorderStyle.isRetired(style.name))
 			assertSame(style, MiyorareFavouritesCardBorderStyle.resolve(style.name))
 			assertEquals(style == MiyorareFavouritesCardBorderStyle.DEFAULT, style.hasGlow)
 			assertEquals(style != MiyorareFavouritesCardBorderStyle.NONE, style.hasStroke)

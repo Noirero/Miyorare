@@ -7,13 +7,13 @@ import android.graphics.LinearGradient
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
-import android.graphics.RadialGradient
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.SweepGradient
 import android.graphics.drawable.ColorDrawable
 import android.view.View
+import android.widget.FrameLayout
 import androidx.core.graphics.ColorUtils
 import com.google.android.material.imageview.ShapeableImageView
 import org.koitharu.kotatsu.core.prefs.VisualEffectLevel
@@ -52,7 +52,9 @@ internal class FavouritesCoverBorder(
 ) : View.OnLayoutChangeListener {
 	private val density = cover.resources.displayMetrics.density
 	private var rim: CoverRimDrawable? = null
-	val visible: Boolean get() = cover.strokeWidth > 0f || rim?.isVisible == true
+	private var motion: CoverBorderMotionView? = null
+	val visible: Boolean
+		get() = cover.strokeWidth > 0f || rim?.isVisible == true || motion?.visibility == View.VISIBLE
 
 	fun show(style: Border, ready: Boolean) {
 		val previous = rim
@@ -66,6 +68,24 @@ internal class FavouritesCoverBorder(
 			!ready || !style.hasStroke || style.customRim -> 0f
 			style == Border.BOLD -> 2f * density
 			else -> MiyorareFavouritesVisualSpec.MANGA_CARD_BORDER_WIDTH_DP * density
+		}
+		val layer = motion
+		if (layer != null && layer.style != style) {
+			(cover.parent as FrameLayout).removeView(layer)
+			motion = null
+		}
+		if (style.animated) {
+			// Reserve a sibling directly above the artwork, below the existing scrim and badges.
+			// Its display list can update without recording the image or rebinding the card.
+			val edge = motion ?: CoverBorderMotionView(cover, style, colors).also {
+				val parent = cover.parent as FrameLayout
+				parent.addView(it, parent.indexOfChild(cover) + 1, FrameLayout.LayoutParams(
+					FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT,
+				))
+				motion = it
+			}
+			edge.visibility = if (ready) View.VISIBLE else View.INVISIBLE
+			return
 		}
 		if (ready && style.customRim && rim == null) {
 			val drawable = CoverRimDrawable(style, colors, density)
@@ -92,13 +112,12 @@ internal class BorderColors(original: Int, accent: Int, background: Int) {
 	// Keep the original strokes exact. New edges also need to survive black-on-black custom themes.
 	val originalStroke = ColorStateList.valueOf(original)
 	val edge = readableEdge(original)
+	val motionAccent = readableEdge(accent)
 	val boldStroke = ColorStateList.valueOf(edge)
 	val bright = mix(edge, ink, if (dark) 0.48f else 0.28f)
 	val middle = mix(accent, if (dark) Color.BLACK else Color.WHITE, 0.24f)
 	val tint = mix(accent, edge, 0.44f)
 	val ceramic = mix(Color.BLACK, mix(tint, Color.WHITE, 0.21f), if (dark) 0.29f else 0.38f)
-	val reflection = mix(ceramic, bright, if (dark) 0.29f else 0.42f)
-	val gold = mix(if (dark) 0xFFFFD58A.toInt() else 0xFFEDB855.toInt(), edge, 0.12f)
 
 	private fun readableEdge(color: Int): Int {
 		if (ColorUtils.calculateContrast(color, surface) >= 3.0) return color
@@ -149,11 +168,7 @@ internal class CoverRimDrawable(
 				))
 				Border.CORNER -> corners()
 				Border.BEVEL -> depth(raised = true)
-				Border.FILIGREE -> filigree()
 				Border.SHADOWBOX -> depth(raised = false)
-				Border.KINTSUGI -> ceramicBand(5f)
-				Border.KINTSUGI_ATELIER -> ceramicBand(5.5f)
-				Border.LACQUER_TRACE -> ceramicBand(4.5f)
 				else -> error("Native strokes do not need a custom rim")
 			}
 		}
@@ -236,120 +251,5 @@ internal class CoverRimDrawable(
 			result.addPath(mark, transform)
 		}
 		return result
-	}
-
-	private fun filigree() {
-		rim(1f, colors.edge)
-		val curl = Path().apply {
-			moveTo(5f, 17f)
-			cubicTo(2f, 8f, 8f, 3f, 17f, 5f)
-			moveTo(17f, 5f)
-			cubicTo(25f, 8f, 18f, 22f, 10f, 18f)
-			cubicTo(4f, 15f, 8f, 7f, 14f, 9f)
-		}
-		val jewel = Path().apply {
-			moveTo(12f, 9.4f)
-			lineTo(14.6f, 12f)
-			lineTo(12f, 14.6f)
-			lineTo(9.4f, 12f)
-			close()
-		}
-		val transform = Matrix().apply {
-			setScale(unit, unit)
-			val offset = (radius - 14f * unit) * 0.35f
-			postTranslate(offset, offset)
-		}
-		curl.transform(transform)
-		jewel.transform(transform)
-		layer(atCorners(curl), colors.bright, 1.1f)
-		layer(atCorners(jewel), colors.bright)
-	}
-
-	private fun ceramicBand(width: Float) {
-		val art = style == Border.KINTSUGI_ATELIER
-		val lacquer = style == Border.LACQUER_TRACE
-		val base = colors.ceramic
-		val shine = colors.reflection
-		if (art) {
-			rim(width, base)
-			fun reflection(x: Float, y: Float, extent: Float) {
-				rim(width, Color.WHITE, RadialGradient(
-					rect.left + x * rect.width(), rect.top + y * rect.height(), extent * rect.width(),
-					shine, shine and 0x00FFFFFF, Shader.TileMode.CLAMP,
-				))
-			}
-			reflection(0.14f, 0.15f, 0.43f)
-			reflection(0.78f, 0.81f, 0.45f)
-		} else {
-			val center = mix(base, Color.BLACK, if (lacquer) 0.50f else 0.16f)
-			rim(width, Color.WHITE, diagonal(
-				intArrayOf(mix(base, shine, if (lacquer) 0.3f else 0.7f), center, shine),
-				floatArrayOf(0f, if (lacquer) 0.45f else 0.55f, 1f),
-			))
-		}
-		rim(if (lacquer) 0.8f else 0.7f, mix(shine, colors.edge, 0.35f))
-		val band = outline(0f).apply { op(outline(width * unit), Path.Op.DIFFERENCE) }
-
-		// Map each approved polygon from its local box, then trim it to the ceramic.
-		fun mark(points: FloatArray, x: Float, y: Float, w: Float, h: Float, angle: Float) {
-			val p = Path()
-			p.moveTo(points[0], points[1])
-			for (i in 2 until points.size step 2) p.lineTo(points[i], points[i + 1])
-			p.close()
-			val map = Matrix().apply {
-				setTranslate(-50f, -50f)
-				postScale(w / 100f, h / 100f)
-				postRotate(angle)
-				postTranslate(rect.left + x, rect.top + y)
-			}
-			p.transform(map)
-			p.op(band, Path.Op.INTERSECT)
-			val shader = if (lacquer) {
-				val metal = colors.gold
-				val clear = metal and 0x00FFFFFF
-				LinearGradient(0f, 0f, 100f, 0f,
-					intArrayOf(clear, metal, mix(metal, Color.WHITE, 0.48f), metal, clear),
-					floatArrayOf(0f, 0.13f, 0.36f, 0.72f, 1f), Shader.TileMode.CLAMP,
-				).apply { setLocalMatrix(map) }
-			} else null
-			layer(p, colors.gold, shader = shader)
-		}
-
-		val w = rect.width()
-		val h = rect.height()
-		val mid = width * unit / 2f
-		val u = unit
-		when {
-			lacquer -> {
-				mark(TRACE, 0.465f * w, mid, 0.63f * w, 5 * u, 0f)
-				mark(TRACE, 0.465f * w, h - mid, 0.71f * w, 5 * u, 180f)
-				mark(TRACE, mid, 0.52f * h + mid, min(0.49f * w, 0.59f * h), 5 * u, 90f)
-			}
-			art -> {
-				mark(BRANCH, 0.16f * w + 14 * u, mid, 28 * u, 6 * u, 2f)
-				mark(BRANCH, w - mid, 0.2f * h + 3 * u, 23.8f * u, 6 * u, 90f)
-				mark(BRANCH, 0.88f * w - 14 * u, h - mid, 28 * u, 6 * u, 180f)
-				mark(BRANCH, mid, 0.82f * h - 3 * u, 28 * u, 6 * u, 270f)
-				mark(BRANCH, mid, 0.52f * h + 3 * u, 14.56f * u, 6 * u, 90f)
-			}
-			else -> {
-				mark(SEAM, 0.29f * w + 5.5f * u, 5 * u, 11 * u, 10 * u, 15f)
-				mark(SEAM, w - 3.5f * u, 0.38f * h + 5 * u, 11 * u, 10 * u, 105f)
-				mark(SEAM, 0.74f * w - 5.5f * u, h - 5 * u, 11 * u, 10 * u, 180f)
-				mark(SEAM, 3.5f * u, 0.65f * h - 5 * u, 11 * u, 10 * u, 270f)
-			}
-		}
-	}
-
-	private companion object {
-		val SEAM = floatArrayOf(35f, 0f, 48f, 0f, 33f, 28f, 72f, 49f, 47f, 75f, 75f, 100f, 59f, 100f, 33f, 76f, 56f, 50f, 19f, 27f)
-		val BRANCH = floatArrayOf(
-			0f, 39f, 10f, 37f, 26f, 71f, 37f, 42f, 45f, 0f, 50f, 0f, 43f, 45f, 55f, 58f, 65f, 17f, 69f, 17f, 75f, 63f,
-			85f, 48f, 100f, 80f, 100f, 100f, 85f, 68f, 74f, 85f, 67f, 37f, 58f, 79f, 42f, 64f, 27f, 95f, 9f, 62f, 0f, 62f,
-		)
-		val TRACE = floatArrayOf(
-			0f, 80f, 12f, 39f, 25f, 44f, 38f, 11f, 51f, 35f, 63f, 10f, 75f, 48f, 87f, 8f,
-			100f, 65f, 87f, 37f, 75f, 81f, 63f, 40f, 51f, 64f, 38f, 39f, 25f, 73f, 12f, 67f,
-		)
 	}
 }

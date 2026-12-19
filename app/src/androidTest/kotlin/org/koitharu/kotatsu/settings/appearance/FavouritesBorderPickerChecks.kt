@@ -12,6 +12,7 @@ import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isSelectable
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performSemanticsAction
@@ -44,6 +45,20 @@ internal fun checkFavouritesBorderPicker(context: Context) {
 		assertTrue(app.edit().putString(design, MiyorareDesignStyle.MODERN.name).commit())
 		assertTrue(prefs.edit().clear().putString(key, "unknown").commit())
 		assertEquals(Border.DEFAULT, settings.miyorareFavouritesCardBorderStyle)
+		assertEquals("unknown", prefs.getString(key, null))
+		for (retired in listOf("FILIGREE", "KINTSUGI", "KINTSUGI_ATELIER", "LACQUER_TRACE")) {
+			assertTrue(prefs.edit().putString(key, retired).putInt(AppSettings.KEY_GRID_SIZE, 125).commit())
+			val before = prefs.all.toMutableMap()
+			assertEquals(Border.DEFAULT, AppSettings(isolated).miyorareFavouritesCardBorderStyle)
+			assertEquals("DEFAULT", prefs.getString(key, null))
+			// The first AppSettings initialization above may seed the design and preload defaults.
+			for ((name, value) in before) if (name != key) assertEquals(value, prefs.all[name])
+		}
+		for (regular in Border.regularStyles) {
+			assertTrue(prefs.edit().putString(key, regular.name).commit())
+			assertEquals(regular, AppSettings(isolated).miyorareFavouritesCardBorderStyle)
+			assertEquals(regular.name, prefs.getString(key, null))
+		}
 		assertTrue(prefs.edit().putString(key, "THIN").commit())
 		runComposeUiTest {
 			val open = mutableStateOf(true)
@@ -61,9 +76,23 @@ internal fun checkFavouritesBorderPicker(context: Context) {
 				assertFalse(open.value)
 				open.value = true
 			}
+			fun scrollToStyle(style: Border) {
+				val headers = if (style.animated) 2 else 1
+				onNode(hasScrollToIndexAction()).performScrollToIndex(style.ordinal + headers)
+			}
+			onNodeWithText(context.getString(R.string.miyorare_favourites_border_regular)).assertIsDisplayed()
 			option(Border.THIN).assertIsSelected()
+			onNode(hasScrollToIndexAction()).performScrollToIndex(1 + Border.regularStyles.size)
+			onNodeWithText(context.getString(R.string.miyorare_favourites_border_animated)).assertIsDisplayed()
+			option(Border.SINGLE_FLOW).assertIsDisplayed().performSemanticsAction(SemanticsActions.OnClick)
+			onNodeWithContentDescription(context.getString(R.string.miyorare_favourites_border_info))
+				.assertIsDisplayed().performSemanticsAction(SemanticsActions.OnClick)
+			onNodeWithText(context.getString(R.string.miyorare_favourites_border_power)).assertIsDisplayed()
+			tap(android.R.string.ok)
+			option(Border.SINGLE_FLOW).assertIsSelected()
+			assertEquals("THIN", prefs.getString(key, null))
 			for (style in Border.entries) {
-				onNode(hasScrollToIndexAction()).performScrollToIndex(style.ordinal)
+				scrollToStyle(style)
 				option(style).assertIsDisplayed().performSemanticsAction(SemanticsActions.OnClick)
 				option(style).assertIsSelected()
 				assertEquals("THIN", prefs.getString(key, null))
@@ -72,27 +101,27 @@ internal fun checkFavouritesBorderPicker(context: Context) {
 			assertEquals("THIN", prefs.getString(key, null))
 			reopen()
 			option(Border.THIN).assertIsSelected()
-			onNode(hasScrollToIndexAction()).performScrollToIndex(Border.KINTSUGI_ATELIER.ordinal)
-			option(Border.KINTSUGI_ATELIER).performSemanticsAction(SemanticsActions.OnClick)
+			scrollToStyle(Border.COMET)
+			option(Border.COMET).performSemanticsAction(SemanticsActions.OnClick)
 			tap(R.string.apply)
-			assertEquals(Border.KINTSUGI_ATELIER, AppSettings(isolated).miyorareFavouritesCardBorderStyle)
+			assertEquals(Border.COMET, AppSettings(isolated).miyorareFavouritesCardBorderStyle)
 			assertTrue(prefs.edit().commit())
 			val xml = File(context.dataDir, "shared_prefs/$store.xml").readText()
-			assertTrue("""<string name="$key">KINTSUGI_ATELIER</string>""" in xml)
+			assertTrue("""<string name="$key">COMET</string>""" in xml)
 			reopen()
-			option(Border.KINTSUGI_ATELIER).assertIsSelected()
+			option(Border.COMET).assertIsSelected()
 			tap(R.string.reset)
 			option(Border.DEFAULT).assertIsSelected()
 			tap(android.R.string.cancel)
-			assertEquals(Border.KINTSUGI_ATELIER, settings.miyorareFavouritesCardBorderStyle)
+			assertEquals(Border.COMET, settings.miyorareFavouritesCardBorderStyle)
 			reopen()
 			tap(R.string.reset)
 			tap(R.string.apply)
 			assertEquals("DEFAULT", prefs.getString(key, null))
 			assertFalse(open.value)
 		}
-		assertTrue(prefs.edit().putString(key, "LACQUER_TRACE").commit())
-		assertEquals(Border.LACQUER_TRACE, settings.miyorareFavouritesCardBorderStyle)
+		assertTrue(prefs.edit().putString(key, "COLOR_WAVE").commit())
+		assertEquals(Border.COLOR_WAVE, settings.miyorareFavouritesCardBorderStyle)
 		settings.resetMiyorareAppearance()
 		assertEquals("DEFAULT", prefs.getString(key, null))
 	} finally {

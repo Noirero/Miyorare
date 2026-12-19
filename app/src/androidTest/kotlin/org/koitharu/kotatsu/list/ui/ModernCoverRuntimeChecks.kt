@@ -18,6 +18,10 @@ import android.widget.TextView
 import androidx.core.graphics.ColorUtils
 import androidx.core.view.children
 import androidx.core.view.isVisible
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.setViewTreeLifecycleOwner
 import androidx.preference.PreferenceManager
 import coil3.request.ErrorResult
 import coil3.request.ImageRequest
@@ -40,7 +44,9 @@ import org.koitharu.kotatsu.image.ui.CoverBorderRequestToken
 import org.koitharu.kotatsu.image.ui.CoverImageView
 import org.koitharu.kotatsu.image.ui.coverBorderRequestTokenKey
 import org.koitharu.kotatsu.list.domain.ReadingProgress
+import org.koitharu.kotatsu.list.ui.adapter.AnimatedCoverRim
 import org.koitharu.kotatsu.list.ui.adapter.BorderColors
+import org.koitharu.kotatsu.list.ui.adapter.CoverBorderMotionView
 import org.koitharu.kotatsu.list.ui.adapter.CoverRimDrawable
 import org.koitharu.kotatsu.list.ui.adapter.MangaDetailsClickListener
 import org.koitharu.kotatsu.list.ui.adapter.mangaGridItemAD
@@ -158,7 +164,7 @@ internal object ModernCoverRuntimeChecks {
 		val key = MiyorareAppearance.KEY_FAVOURITES_CARD_BORDER_STYLE
 		val oldBorder = preferences.getString(key, null)
 		try {
-			preferences.edit().putString(key, Border.KINTSUGI_ATELIER.name).apply()
+			preferences.edit().putString(key, Border.COMET.name).apply()
 			checkGroupCoverAdapters(themed)
 			for (style in MiyorareDesignStyle.entries) {
 				preferences.edit().putString(MiyorareAppearance.KEY_DESIGN_STYLE, style.name).commit()
@@ -206,6 +212,7 @@ internal object ModernCoverRuntimeChecks {
 						assertEquals(baseline.strokeWidth, actual.strokeWidth, 0f)
 						assertEquals(baseline.strokeColor?.defaultColor, actual.strokeColor?.defaultColor)
 						assertNull(holder.itemView.getTag(R.id.tag_favourites_cover_pending))
+						assertFalse((actual.parent as ViewGroup).children.any { it is CoverBorderMotionView })
 					}
 					assertEquals(modern, collection.findViewById<View>(R.id.favourite_cover_overlays).isVisible)
 					if (modern) {
@@ -229,6 +236,7 @@ internal object ModernCoverRuntimeChecks {
 			activity.intent.putExtra(EXTRA_FAVOURITE_SPACE, FavouriteSpace.NORMAL.dbValue)
 			preferences.edit().putString(MiyorareAppearance.KEY_DESIGN_STYLE, MiyorareDesignStyle.MODERN.name).apply()
 			checkBookGridBorders(themed)
+			checkMotionVisibility(activity)
 			checkRimPixels()
 		} finally {
 			activity.intent = oldIntent
@@ -270,6 +278,14 @@ internal object ModernCoverRuntimeChecks {
 			image.setImageDrawable(ColorDrawable(Color.DKGRAY))
 			bitmap.eraseColor(Color.TRANSPARENT)
 			image.draw(canvas)
+			val parent = image.parent as ViewGroup
+			val edge = parent.children.filterIsInstance<CoverBorderMotionView>().singleOrNull()
+			if (edge != null && edge.isVisible) {
+				assertEquals(parent.indexOfChild(image) + 1, parent.indexOfChild(edge))
+				assertEquals(image.width, edge.width)
+				assertEquals(image.height, edge.height)
+				edge.draw(canvas)
+			}
 			bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
 			return pixels.contentHashCode()
 		}
@@ -293,7 +309,9 @@ internal object ModernCoverRuntimeChecks {
 		}
 		// Default and Thin share the crisp 1dp edge. Only the outer decoration adds a halo.
 		assertEquals(samples[Border.DEFAULT], samples[Border.THIN])
-		assertEquals(11, samples.values.distinct().size)
+		assertEquals(7, Border.regularStyles.map { samples.getValue(it) }.distinct().size)
+		// An unattached holder has no clock, so every animated choice has the same plain accent line.
+		assertEquals(1, Border.animatedStyles.map { samples.getValue(it) }.distinct().size)
 
 		fun start(style: Border, url: String): ImageRequest {
 			bind(style, manga.copy(manga = manga.manga.copy(coverUrl = url)))
@@ -309,27 +327,72 @@ internal object ModernCoverRuntimeChecks {
 		fun fail(request: ImageRequest) {
 			image.onError(request, ErrorResult(null, request, IllegalStateException("test decode failure")))
 		}
-		val first = start(Border.FILIGREE, "file:///a.jpg")
+		val first = start(Border.SINGLE_FLOW, "file:///a.jpg")
 		adapter.onViewRecycled(holder)
 		val second = start(Border.BOLD, "file:///b.jpg")
-		val current = start(Border.LACQUER_TRACE, "file:///a.jpg")
+		val current = start(Border.COMET, "file:///a.jpg")
 		fail(first)
 		image.onCancel(second)
 		assertEquals(true, holder.itemView.getTag(R.id.tag_favourites_cover_pending))
 		assertEquals(bare, fingerprint())
 		fail(current)
 		assertEquals(false, holder.itemView.getTag(R.id.tag_favourites_cover_pending))
-		assertEquals(samples[Border.LACQUER_TRACE], fingerprint())
+		assertEquals(samples[Border.COMET], fingerprint())
 		val retry = start(Border.GRADIENT, "file:///a.jpg")
 		image.onCancel(retry)
 		assertEquals(samples[Border.GRADIENT], fingerprint())
-		val pending = start(Border.KINTSUGI, "file:///b.jpg")
+		val pending = start(Border.TINY_STARS, "file:///b.jpg")
 		adapter.onViewRecycled(holder)
 		fail(pending)
 		assertEquals(bare, fingerprint())
 		bind(Border.NONE, novel)
 		assertEquals(bare, fingerprint())
 		bitmap.recycle()
+	}
+
+	// Exercise clipping and lifecycle independently of the emulator's animator scale.
+	private fun checkMotionVisibility(activity: Activity) {
+		val owner = object : LifecycleOwner {
+			override val lifecycle = LifecycleRegistry(this)
+		}
+		val host = activity.findViewById<ViewGroup>(android.R.id.content)
+		val viewport = FrameLayout(activity)
+		viewport.setViewTreeLifecycleOwner(owner)
+		val cover = View(activity)
+		viewport.addView(cover, 80, 100)
+		val edge = CoverBorderMotionView(cover, Border.COMET, BorderColors(Color.WHITE, Color.CYAN, Color.BLACK))
+		viewport.addView(edge)
+		host.addView(viewport, 100, 120)
+		try {
+			layout(viewport, 100, 120)
+			owner.lifecycle.currentState = Lifecycle.State.RESUMED
+			edge.onWindowFocusChanged(true)
+			edge.onPreDraw()
+			assertTrue(edge.subscribed)
+			viewport.scrollTo(0, 150)
+			edge.onPreDraw()
+			assertFalse("Clipped", edge.subscribed)
+			viewport.scrollTo(0, 0)
+			edge.onPreDraw()
+			assertTrue(edge.subscribed)
+			owner.lifecycle.currentState = Lifecycle.State.STARTED
+			assertFalse("Tab or activity paused", edge.subscribed)
+			edge.onPreDraw()
+			assertFalse(edge.subscribed)
+			owner.lifecycle.currentState = Lifecycle.State.RESUMED
+			edge.onPreDraw()
+			assertTrue(edge.subscribed)
+			edge.onWindowFocusChanged(false)
+			assertFalse("Lost window focus", edge.subscribed)
+			edge.onWindowFocusChanged(true)
+			edge.onPreDraw()
+			assertTrue(edge.subscribed)
+			viewport.removeView(edge)
+			assertFalse("Detached", edge.subscribed)
+		} finally {
+			host.removeView(viewport)
+			owner.lifecycle.currentState = Lifecycle.State.DESTROYED
+		}
 	}
 
 	private fun checkRimPixels() {
@@ -342,7 +405,7 @@ internal object ModernCoverRuntimeChecks {
 			assertTrue(ColorUtils.calculateContrast(neutral.edge, background) >= 3.0)
 			val colors = BorderColors(Color.CYAN, Color.MAGENTA, background)
 			val signatures = mutableSetOf<Int>()
-			for (style in Border.entries.filter { it.customRim }) {
+			for (style in Border.regularStyles.filter { it.customRim }) {
 				val rim = CoverRimDrawable(style, colors, 2f)
 				for (width in listOf(100, 288)) {
 					val height = width * 344 / 288
@@ -354,10 +417,34 @@ internal object ModernCoverRuntimeChecks {
 					bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
 					assertTrue("Empty $style", pixels.any { it != Color.TRANSPARENT })
 					assertTrue("Indistinct $style", signatures.add(pixels.contentHashCode()))
-					if (style == Border.KINTSUGI || style == Border.KINTSUGI_ATELIER || style == Border.LACQUER_TRACE) {
-						assertTrue("Missing metal in $style", pixels.any { Color.red(it) > 175 && Color.red(it) > Color.blue(it) + 28 })
-					}
 				}
+			}
+			for (width in listOf(100, 288)) {
+				val height = width * 344 / 288
+				val reduced = mutableSetOf<Int>()
+				val moving = mutableSetOf<Int>()
+				for (style in Border.animatedStyles) {
+					val edge = AnimatedCoverRim(style, colors, 2f, width, height)
+					fun sample(time: Long?): Int {
+						bitmap.eraseColor(Color.TRANSPARENT)
+						edge.draw(canvas, time)
+						bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+						assertTrue("Empty $style", pixels.any { it != Color.TRANSPARENT })
+						for (y in 16 until height - 16) for (x in 16 until width - 16) {
+							if (pixels[y * bitmap.width + x] != Color.TRANSPARENT) fail("$style covers the artwork")
+						}
+						return pixels.contentHashCode()
+					}
+					val still = sample(null)
+					reduced.add(still)
+					assertTrue("Accent missing: $style", pixels.any { it == colors.motionAccent })
+					val firstFrame = sample(410L)
+					assertTrue("Indistinct $style", moving.add(firstFrame))
+					assertNotEquals("Stationary $style", firstFrame, sample(2_321L))
+					assertEquals("Reduce Motion: $style", still, sample(null))
+				}
+				assertEquals(1, reduced.size)
+				assertEquals(10, moving.size)
 			}
 		}
 		bitmap.recycle()
