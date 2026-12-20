@@ -92,6 +92,7 @@ internal fun verifyVpnSettings(hilt: HiltAndroidRule, warmClient: () -> Unit) {
 				}
 				awaitLabel(R.string.miyorare_vpn_off)
 				label(R.string.miyorare_vpn_test).assertExists()
+				assertVpnLayoutSeparated()
 				onNodeWithText(key, substring = true, useUnmergedTree = true).assertDoesNotExist()
 				val policy = VpnNetwork.policy
 				val states = listOf(VpnStatus.WaitingPermission, VpnStatus.Connecting, VpnStatus.Reconnecting(1),
@@ -100,6 +101,7 @@ internal fun verifyVpnSettings(hilt: HiltAndroidRule, warmClient: () -> Unit) {
 				for (state in states) {
 					scenario.onActivity { policy.network.interrupt(state) }
 					awaitLabel(state.indicator().label)
+					assertVpnLayoutSeparated()
 					val visible = VpnController.displayNow
 					check(visible == state)
 					val notification = VpnStatusService.notification(context, visible)

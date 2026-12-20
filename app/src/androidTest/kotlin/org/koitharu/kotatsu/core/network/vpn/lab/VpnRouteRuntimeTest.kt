@@ -105,6 +105,11 @@ class VpnRouteRuntimeTest {
 	}
 
 	@Test
+	fun vpnSettingsKeepStatusHistoryAndActionsSeparateAtLargeFontScale() {
+		verifyVpnLayout(context)
+	}
+
+	@Test
 	fun disposableExtensionProcessCannotDialAndCanRestartWithoutTheReader() {
 		verifyIsolation(context)
 	}
