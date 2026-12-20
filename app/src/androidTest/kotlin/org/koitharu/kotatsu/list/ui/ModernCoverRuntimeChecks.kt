@@ -132,6 +132,7 @@ internal object ModernCoverRuntimeChecks {
 					this.fontScale = fontScale
 				}
 				val themed = ContextThemeWrapper(context.createConfigurationContext(config), R.style.Theme_Kotatsu)
+				checkTitleGradient(themed)
 				val cover = FavouriteCoverOverlayView(themed)
 				for (count in listOf(999, 1000, 0, 78)) {
 					cover.bind(ModernCoverState.from(model().copy(counter = count, unreadCount = 115,
@@ -156,6 +157,110 @@ internal object ModernCoverRuntimeChecks {
 					if (count == 0) assertNull(counter.contentDescription)
 					else assertEquals("${themed.getString(R.string.chapters)}: $count", counter.contentDescription)
 				}
+			}
+		}
+	}
+
+	// Exercise the real overlay on narrow and normal covers in both themes and font scales.
+	private fun checkTitleGradient(context: Context) {
+		val cover = FavouriteCoverOverlayView(context)
+		val title = cover.titleView
+		val language = cover.findViewById<View>(R.id.cover_metadata)
+		val bookmark = cover.findViewById<View>(R.id.cover_permanent_status)
+		val state = ModernCoverState.from(model().copy(languageLabel = "ID", isFavorite = true), ModernCoverContext.COLLECTION)
+		val density = context.resources.displayMetrics.density
+		for ((w, h) in listOf(96 to 114, 144 to 172)) {
+			var previousTop = Float.MAX_VALUE
+			for ((lines, text) in listOf(1 to "A", 2 to "A\nB")) {
+				cover.configureTitlePanel(0, Border.PULSE.titleClearanceDp, hasProgress = false)
+				cover.bind(state.copy(title = text)) {}
+				layout(cover, w, h)
+				assertTrue(title.isVisible && language.isVisible && bookmark.isVisible)
+				assertEquals(lines, title.lineCount)
+				assertEquals(0, title.layout.getEllipsisCount(lines - 1))
+				assertTrue(language.bottom < title.top && title.bottom < cover.height)
+				assertTrue(cover.titlePanel.top < previousTop)
+				previousTop = cover.titlePanel.top
+				val placement = listOf(title, language, bookmark).map { bounds(cover, it) }
+				val description = title.contentDescription.toString()
+				assertTrue(description.startsWith(text))
+				assertEquals(Color.WHITE, title.currentTextColor)
+				assertFalse(bookmark.contentDescription.isNullOrBlank())
+				val bitmap = Bitmap.createBitmap(cover.width, cover.height, Bitmap.Config.ARGB_8888)
+				val canvas = Canvas(bitmap)
+				val foreground = cover.children.filter { it.isVisible }.toList()
+				// Bright and dark edges with a high-contrast checkerboard behind the title.
+				val artwork = IntArray(bitmap.width * bitmap.height) { i ->
+					val x = i % bitmap.width
+					val y = i / bitmap.width
+					when {
+						x < bitmap.width / 3 -> Color.WHITE
+						x >= bitmap.width * 2 / 3 -> Color.DKGRAY
+						(x / 4 + y / 4) % 2 == 0 -> Color.YELLOW
+						else -> Color.BLUE
+					}
+				}
+				try {
+					// Isolate the gradient from text, shadows and icons without changing the layout.
+					foreground.forEach { it.visibility = View.INVISIBLE }
+					for ((percent, peak) in listOf(0 to 0, 50 to 128, 100 to 255)) {
+						cover.configureTitlePanel(percent, Border.PULSE.titleClearanceDp, hasProgress = false)
+						bitmap.eraseColor(Color.TRANSPARENT)
+						cover.draw(canvas)
+						assertFadePixels(bitmap, cover.titlePanel.top, title.top, peak, density)
+						val width = bitmap.width
+						bitmap.setPixels(artwork, 0, width, 0, 0, width, bitmap.height)
+						cover.draw(canvas)
+						for (x in 0 until width) {
+							val y = title.top
+							val original = artwork[y * width + x]
+							val expected = ColorUtils.compositeColors(Color.argb(peak, 0, 0, 0), original)
+							val actual = bitmap.getPixel(x, y)
+							assertTrue(kotlin.math.abs(Color.red(expected) - Color.red(actual)) <= 1)
+							assertTrue(kotlin.math.abs(Color.blue(expected) - Color.blue(actual)) <= 1)
+							assertEquals(artwork[width + x], bitmap.getPixel(x, 1))
+						}
+					}
+				} finally {
+					foreground.forEach { it.visibility = View.VISIBLE }
+					bitmap.recycle()
+				}
+				layout(cover, w, h)
+				assertEquals(placement, listOf(title, language, bookmark).map { bounds(cover, it) })
+				assertEquals(description, title.contentDescription.toString())
+			}
+		}
+		cover.bind(state.copy(isTitleHidden = true)) {}
+		layout(cover, 96, 114)
+		assertTrue(cover.titlePanel.isEmpty)
+	}
+
+	private fun assertFadePixels(bitmap: Bitmap, start: Float, top: Int, peak: Int, density: Float) {
+		val w = bitmap.width
+		val h = bitmap.height
+		val mid = w / 2
+		fun alpha(x: Int, y: Int) = Color.alpha(bitmap.getPixel(x, y))
+		val span = top - start
+		assertTrue(span in h * 0.08f..h * 0.19f)
+		assertEquals(0, alpha(mid, start.toInt() - 1))
+		var previous = 0
+		for (y in start.toInt()..top) {
+			val current = alpha(mid, y)
+			assertTrue("Sharp step at $y: $previous to $current", current - previous in 0..(peak * 1.6f / span + 2).roundToInt())
+			previous = current
+		}
+		val halfway = alpha(mid, ((start + top) / 2f).toInt())
+		if (peak > 0) assertTrue(halfway in (peak * 0.4f).toInt()..(peak * 0.6f).roundToInt())
+		assertEquals(peak, alpha(mid, top))
+		assertEquals(peak, alpha(mid, h - 1))
+
+		val radius = MiyorareVisualTokens.RADIUS_COVER_DP * density
+		val crossing = (radius * (1f - 1f / kotlin.math.sqrt(2f))).roundToInt()
+		for (x in listOf(0, w - 1)) {
+			val sign = if (x == 0) 1 else -1
+			assertEquals(peak, alpha(x, h - radius.roundToInt() - 1))
+			for (d in listOf(crossing - 2, crossing + 2)) {
+				assertEquals(if (d < crossing) 0 else peak, alpha(x + sign * d, h - 1 - d))
 			}
 		}
 	}
@@ -359,10 +464,14 @@ internal object ModernCoverRuntimeChecks {
 					assertFalse(holder.itemView.findViewById<View>(R.id.view_scrim).isVisible)
 					assertTrue(title.isVisible && badge.isVisible)
 					assertEquals(lines, title.lineCount)
-					assertTrue(badge.bottom < panel.top && panel.top < title.top)
+					val metrics = FavouriteCoverOverlayMetrics.resolve(image.width / density, image.height / density)
+					val gap = (metrics.gap * density).roundToInt() + (4f * density).roundToInt()
+					assertEquals(title.top - gap, badge.bottom)
+					assertTrue(panel.top < title.top)
 					assertTrue(title.left > panel.left && title.right < panel.right && title.bottom < panel.bottom)
 					assertEquals(title.left, image.height - title.bottom)
-					assertEquals(style.titleClearanceDp * density, panel.left, 0.01f)
+					assertEquals((maxOf(9f, style.titleClearanceDp + 4f) * density).roundToInt(), title.left)
+					assertEquals(0f, panel.left, 0f)
 					assertEquals(panel.left, image.width - panel.right, 0.01f)
 					assertEquals(panel.left, image.height - panel.bottom, 0.01f)
 					val current = TitlePlacement(
@@ -393,7 +502,7 @@ internal object ModernCoverRuntimeChecks {
 							assertEquals(initial, panel)
 							assertEquals(before, bounds(holder.itemView as ViewGroup, title))
 							assertEquals(badgeBefore, bounds(overlay, badge))
-							assertTrue(badge.isVisible && language.isVisible && badge.bottom < panel.top)
+							assertTrue(badge.isVisible && language.isVisible && badge.bottom < title.top)
 							if (style.hasStroke) {
 								assertBottomEdge(image, overlay, bitmap, canvas, style, percent)
 							}
@@ -569,8 +678,8 @@ internal object ModernCoverRuntimeChecks {
 		bitmap.recycle()
 	}
 
-	// Use the same parent draw for each sample. Drawing an ImageView directly can produce
-	// different artwork pixels from drawing it as a child on a software canvas.
+	// A translucent border now blends with the gradient. Compare the actual card with the
+	// same frame rendered without the border, then composite that border last as a reference.
 	private fun assertBottomEdge(
 		image: CoverImageView, overlay: FavouriteCoverOverlayView, bitmap: Bitmap, canvas: Canvas,
 		style: Border, percent: Int,
@@ -580,26 +689,20 @@ internal object ModernCoverRuntimeChecks {
 		assertTrue(edge is StaticCoverEdge || edge is CoverBorderMotionView)
 		assertTrue(edge.isVisible && overlay.isVisible)
 		image.setImageDrawable(ColorDrawable(Color.rgb(13, 77, 31)))
-		fun bottomRow(): IntArray {
-			bitmap.eraseColor(Color.TRANSPARENT)
-			frame.draw(canvas)
-			return IntArray(bitmap.width).also {
-				bitmap.getPixels(it, 0, bitmap.width, 0, bitmap.height - 1, bitmap.width, 1)
-			}
+		fun bottomRow() = IntArray(bitmap.width).also {
+			bitmap.getPixels(it, 0, bitmap.width, 0, bitmap.height - 1, bitmap.width, 1)
 		}
 
-		val artwork: IntArray
-		val bordered: IntArray
+		bitmap.eraseColor(Color.TRANSPARENT)
+		edge.visibility = View.INVISIBLE
 		try {
-			overlay.visibility = View.INVISIBLE
-			edge.visibility = View.INVISIBLE
-			artwork = bottomRow()
-			edge.visibility = View.VISIBLE
-			bordered = bottomRow()
+			frame.draw(canvas)
 		} finally {
 			edge.visibility = View.VISIBLE
-			overlay.visibility = View.VISIBLE
 		}
+		val artwork = bottomRow()
+		edge.draw(canvas)
+		val bordered = bottomRow()
 		val middle = bitmap.width / 2
 		assertEquals(255, Color.alpha(artwork[middle]))
 		if (style == Border.CORNER) {
@@ -610,6 +713,8 @@ internal object ModernCoverRuntimeChecks {
 		} else {
 			assertNotEquals("$style bottom edge missing", artwork[middle], bordered[middle])
 		}
+		bitmap.eraseColor(Color.TRANSPARENT)
+		frame.draw(canvas)
 		assertArrayEquals("$style bottom at $percent%", bordered, bottomRow())
 	}
 
