@@ -10,6 +10,7 @@ import android.webkit.WebViewClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import org.miyorare.kotatsu.runtime.network.RuntimeNetworkControl
 import org.json.JSONArray
 import org.json.JSONObject
 import org.koitharu.kotatsu.parsers.webview.InterceptedRequest
@@ -23,6 +24,7 @@ import kotlin.coroutines.resume
 internal class RuntimeWebViewInterceptor(
 	private val context: Context,
 	private val userAgent: String,
+	private val network: RuntimeNetworkControl,
 ) {
 
 	suspend fun intercept(url: String, config: InterceptionConfig): List<InterceptedRequest> =
@@ -118,7 +120,7 @@ internal class RuntimeWebViewInterceptor(
 				}
 
 				try {
-					webView = WebView(context).apply {
+					webView = WebView(context).also(network::track).apply {
 						settings.javaScriptEnabled = true
 						settings.userAgentString = userAgent
 						webViewClient = object : WebViewClient() {

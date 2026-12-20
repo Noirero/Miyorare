@@ -8,6 +8,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import org.json.JSONArray
 import org.json.JSONObject
+import org.koitharu.kotatsu.core.network.vpn.RuntimeNetworkBinding
+import org.koitharu.kotatsu.core.network.vpn.VpnNetwork
 import org.koitharu.kotatsu.core.exceptions.InteractiveActionRequiredException
 import org.koitharu.kotatsu.kotatsu.model.KotatsuMangaSource
 import org.koitharu.kotatsu.search.domain.SourceRevisionCatalog
@@ -158,6 +160,7 @@ class KotatsuRuntimeManager @Inject constructor(
 			packVersion = active?.manifest?.packVersion,
 			upstreamRevision = active?.manifest?.upstreamRevision,
 			sourceCount = sourceState.value.sources.size,
+			networkControlled = active?.network?.controlled == true,
 		)
 	}
 
@@ -243,6 +246,7 @@ class KotatsuRuntimeManager @Inject constructor(
 		val manifest: KotatsuRuntimePackManifest,
 		val origin: RuntimeOrigin,
 	) {
+		val network = RuntimeNetworkBinding.attach(target, VpnNetwork.gate, VpnNetwork.pages::track)
 		private val methods = KotatsuRuntimePackContract.Methods
 		private val protocol: Method = clazz.getMethod(methods.PROTOCOL_VERSION)
 		private val health: Method = clazz.getMethod(methods.HEALTH_CHECK)
@@ -295,6 +299,11 @@ class KotatsuRuntimeManager @Inject constructor(
 		fun requestHeaders(source: String): JSONObject = JSONObject(invoke(headers, source) as String)
 
 		private fun invoke(method: Method, vararg args: Any?): Any? = try {
+			// Catalog, identity, settings and rollback stay usable offline. Parser entry points
+			// must not start new work while permission or route evidence is outstanding.
+			if (method === list || method === details || method === pages || method === pageUrl ||
+				method === related || method === filterOptions
+			) VpnNetwork.gate.requireAccess()
 			method.invoke(target, *args)
 		} catch (error: InvocationTargetException) {
 			throw translateRuntimeFailure(error.targetException ?: error)
@@ -328,6 +337,7 @@ class KotatsuRuntimeManager @Inject constructor(
 		val packVersion: String?,
 		val upstreamRevision: String?,
 		val sourceCount: Int,
+		val networkControlled: Boolean,
 	)
 
 	enum class RuntimeOrigin { BUNDLED, CURRENT, ROLLED_BACK }

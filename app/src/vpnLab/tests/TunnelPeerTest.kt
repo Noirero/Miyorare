@@ -28,6 +28,25 @@ class TunnelPeerTest {
 	}
 
 	@Test
+	fun androidResolverReplyUsesItsTransactionAndOnlyOurTestName() {
+		for (type in listOf(1, 28)) {
+			val q = byteArrayOf(97, 12, 1, 0, 0, 1, 0, 0, 0, 0, 0, 1, 12) +
+				"miyo-Android".toByteArray() + byteArrayOf(4) + "test".toByteArray() +
+				byteArrayOf(0, 0, type.toByte(), 0, 1, 0, 0, 41, 4, 0, 0, 0, 0, 0, 0, 0)
+			val result = answer(request(Probe.DNS, q, tcp = false)).drop(28)
+			assertEquals(q.take(2), result.take(2))
+			assertEquals(q.slice(12..34), result.slice(12..34))
+			assertEquals(1, result[7].toInt())
+			assertEquals(0, result[11].toInt())
+			assertEquals(if (type == 1) 4 else 16, result.size - 47)
+			q[13] = 120
+			val unrelated = request(Probe.DNS, q, tcp = false)
+			assertNull(peer.reply(unrelated, unrelated.size))
+		}
+		assertEquals(listOf("SYSTEM1", "SYSTEM28"), seen)
+	}
+
+	@Test
 	fun unrelatedOrTruncatedPacketsAreNotEvidence() {
 		val question = DnsFixture.question(1)
 		val dns = request(Probe.DNS, question, tcp = false)

@@ -55,6 +55,25 @@ internal class TunnelPeer(private val record: (String) -> Unit) {
 
 	private fun dnsAnswer(packet: ByteArray, start: Int, end: Int, transport: String): ByteArray? {
 		// Compare the entire question independently of the existing packet classifier.
+		if (end - start >= 35 && transport == "UDP") {
+			// Android generates its own transaction ID, may vary case and append EDNS.
+			// Answer only our single exact synthetic name and never reflect extra records.
+			val q = packet.copyOfRange(start, start + 35)
+			val name = String(q, 12, 19, Charsets.US_ASCII)
+			val type = q[32].toInt() and 255
+			if (!name.equals("\u000cmiyo-android\u0004test\u0000", ignoreCase = true) ||
+				q[2].toInt() and 0xf8 != 0 || q[4].toInt() != 0 || q[5].toInt() != 1 ||
+				q[31].toInt() != 0 || type !in DnsFixture.types || q[33].toInt() != 0 || q[34].toInt() != 1
+			) return null
+			q[2] = 0x81.toByte()
+			q[3] = 0x80.toByte()
+			q.fill(0, 6, 12)
+			q[7] = 1
+			val address = if (type == 1) byteArrayOf(-64, 0, 2, 2) else
+				byteArrayOf(32, 1, 13, -72, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2)
+			record("SYSTEM$type")
+			return q + byteArrayOf(-64, 12, 0, type.toByte(), 0, 1, 0, 0, 0, 0, 0, address.size.toByte()) + address
+		}
 		if (end - start != DnsFixture.LENGTH) return null
 		val message = packet.copyOfRange(start, end)
 		val type = message[message.size - 3].toInt()

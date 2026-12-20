@@ -22,4 +22,7 @@
     <string name="miyorare_vpn_retry">Retry</string>
     <string name="miyorare_vpn_choose">Choose another country</string>
     <string name="miyorare_vpn_turn_off">Turn off VPN</string>
+    <string name="miyorare_vpn_permission">Waiting for Android VPN permission</string>
+    <string name="miyorare_vpn_legacy">This source pack cannot confirm that old connections stopped. Update the pack before connecting.</string>
+    <string name="miyorare_vpn_not_idle">Some connections have not stopped yet. Wait and try again.</string>
 </resources>

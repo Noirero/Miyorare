@@ -22,4 +22,7 @@
     <string name="miyorare_vpn_retry">Coba lagi</string>
     <string name="miyorare_vpn_choose">Pilih negara lain</string>
     <string name="miyorare_vpn_turn_off">Matikan VPN</string>
+    <string name="miyorare_vpn_permission">Menunggu izin VPN dari Android</string>
+    <string name="miyorare_vpn_legacy">Paket sumber ini belum bisa memastikan koneksi lama berhenti. Perbarui paket sebelum menyambungkan VPN.</string>
+    <string name="miyorare_vpn_not_idle">Sebagian koneksi belum berhenti. Tunggu sebentar lalu coba lagi.</string>
 </resources>

@@ -24,7 +24,9 @@ import java.util.UUID
 class VpnSessionPolicyTest {
 	private val first = UUID(0L, 1L)
 	private val second = UUID(0L, 2L)
-	private val verified = VpnEvidence(tunnelUp = true, routeVerified = true, freshHandshake = true, dnsVerified = true)
+	private val verified = VpnEvidence(tunnelUp = true, routeVerified = true, freshHandshake = true, dnsVerified = true,
+		route = VpnRoute(javax.net.SocketFactory.getDefault(), { emptyList() }, { true }),
+	)
 
 	@Test
 	fun interruptionAndStartupNeverClaimProtectionOrReconnectOnTheirOwn() = runTest {
@@ -307,7 +309,7 @@ class VpnSessionPolicyTest {
 		assertEquals(VpnStatus.Off, vpn.status.value)
 	}
 
-	private fun TestScope.connected(): Pair<VpnSessionPolicy, VpnSessionPolicy.Session> {
+	private suspend fun TestScope.connected(): Pair<VpnSessionPolicy, VpnSessionPolicy.Session> {
 		val vpn = VpnSessionPolicy(this)
 		val session = vpn.begin(first)
 		vpn.checked(session, verified)

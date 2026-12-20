@@ -1,5 +1,7 @@
 package eu.kanade.tachiyomi.network.interceptor
 
+import org.koitharu.kotatsu.core.network.vpn.VpnNetwork
+
 import android.content.Context
 import android.os.Build
 import android.webkit.WebSettings
@@ -53,7 +55,7 @@ abstract class WebViewInterceptor(
 	}
 
 	fun createWebView(request: Request): WebView {
-		return WebView(context).apply {
+		return WebView(context).also(VpnNetwork.pages::track).apply {
 			setDefaultSettings()
 			settings.userAgentString = request.header("User-Agent") ?: defaultUserAgentProvider()
 		}

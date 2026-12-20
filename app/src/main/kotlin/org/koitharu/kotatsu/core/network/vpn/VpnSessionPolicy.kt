@@ -7,15 +7,13 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
 
 internal enum class VpnFailure {
-	INVALID_CONFIG, PERMISSION_DENIED, SERVER_NO_REPLY, HANDSHAKE_FAILED, DNS_FAILED, UNKNOWN,
+	INVALID_CONFIG, PERMISSION_DENIED, SERVER_NO_REPLY, HANDSHAKE_FAILED, DNS_FAILED, LEGACY_PACK, NOT_IDLE, UNKNOWN,
 }
 
 /** Evidence belongs to the current attempt. Interface UP alone or a cached handshake is insufficient. */
@@ -25,10 +23,11 @@ internal data class VpnEvidence(
 	val freshHandshake: Boolean = false,
 	val dnsVerified: Boolean = false,
 	val failure: VpnFailure? = null,
+	val route: VpnRoute? = null,
 ) {
 	fun evaluate(): VpnFailure? = when {
 		failure != null -> failure
-		tunnelUp && routeVerified && freshHandshake && dnsVerified -> null
+		tunnelUp && routeVerified && freshHandshake && dnsVerified && route?.live() == true -> null
 		else -> VpnFailure.UNKNOWN
 	}
 }
@@ -41,13 +40,13 @@ internal enum class VpnTestAction { CHECK_CURRENT, TEST_TEMPORARILY, CONFIRM_INT
 internal sealed interface VpnStatus {
 	data object Off : VpnStatus
 	data object AwaitingDecision : VpnStatus
+	data object WaitingPermission : VpnStatus
 	data object Connecting : VpnStatus
 	data object Testing : VpnStatus
 	data object Connected : VpnStatus
 	data class Reconnecting(val attempt: Int) : VpnStatus
 	data class Failed(val reason: VpnFailure) : VpnStatus
 
-	// This is a policy for callers. It does not establish or enforce a network route.
 	val pauseTransfers: Boolean get() = this != Off && this != Connected
 	val allowExistingProxy: Boolean get() = this == Off
 }
@@ -60,30 +59,47 @@ internal sealed interface VpnStatus {
 internal class VpnSessionPolicy(
 	private val scope: CoroutineScope,
 	interrupted: Boolean = false,
+	val network: VpnDispatch = VpnDispatch(),
 ) {
 	internal class Session(val profile: UUID)
 
-	private val current = MutableStateFlow<VpnStatus>(if (interrupted) VpnStatus.AwaitingDecision else VpnStatus.Off)
-	val status = current.asStateFlow()
+	val status = network.status
+	init { if (interrupted) network.interrupt(VpnStatus.AwaitingDecision) }
 	private var session: Session? = null
 	private var recovery: Job? = null
 	private var testJob: Job? = null
 
-	fun begin(profile: UUID): Session {
+	fun begin(profile: UUID, requestPermission: Boolean = false): Session {
 		invalidate()
-		current.value = VpnStatus.Connecting
+		network.interrupt(if (requestPermission) VpnStatus.WaitingPermission else VpnStatus.Connecting)
 		return Session(profile).also { session = it }
 	}
 
-	fun checked(owner: Session, evidence: VpnEvidence) {
-		if (owner !== session || current.value != VpnStatus.Connecting) return
-		current.value = evidence.evaluate()?.let(VpnStatus::Failed) ?: VpnStatus.Connected
+	fun permission(owner: Session, granted: Boolean) {
+		if (owner !== session || status.value != VpnStatus.WaitingPermission) return
+		if (granted) network.interrupt(VpnStatus.Connecting) else failed(owner, VpnFailure.PERMISSION_DENIED)
+	}
+
+	private suspend fun drain(): VpnFailure? = when {
+		!network.supportsControl -> VpnFailure.LEGACY_PACK
+		!network.awaitIdle(5000) -> VpnFailure.NOT_IDLE
+		else -> null
+	}
+
+	suspend fun checked(owner: Session, evidence: VpnEvidence) {
+		if (owner !== session || status.value != VpnStatus.Connecting) return
+		val token = network.generation
+		val failure = evidence.evaluate() ?: drain()
+		if (owner !== session || token != network.generation) return
+		if (failure != null || !network.connect(token, checkNotNull(evidence.route))) {
+			failed(owner, failure ?: VpnFailure.UNKNOWN)
+		}
 	}
 
 	fun testAction(profile: UUID, downloadsRunning: Boolean, anotherVpnActive: Boolean): VpnTestAction {
 		if (testJob != null) return VpnTestAction.BUSY
-		return when (current.value) {
-			VpnStatus.Connecting, VpnStatus.Testing, is VpnStatus.Reconnecting -> VpnTestAction.BUSY
+		return when (status.value) {
+			VpnStatus.WaitingPermission, VpnStatus.Connecting, VpnStatus.Testing, is VpnStatus.Reconnecting -> VpnTestAction.BUSY
 			VpnStatus.Connected -> if (!anotherVpnActive && profile == session?.profile) {
 				VpnTestAction.CHECK_CURRENT
 			} else {
@@ -109,7 +125,7 @@ internal class VpnSessionPolicy(
 		nowMillis: () -> Long = System::currentTimeMillis,
 		probe: suspend (reuseCurrent: Boolean) -> VpnEvidence,
 	): VpnLastTest? = coroutineScope {
-		val prior = current.value
+		val prior = status.value
 		val action = testAction(profile, downloadsRunning, anotherVpnActive)
 		if (action == VpnTestAction.BUSY ||
 			(action == VpnTestAction.CONFIRM_INTERRUPTION && !confirmed)
@@ -119,13 +135,14 @@ internal class VpnSessionPolicy(
 		if (!reuse) invalidate()
 		val job = currentCoroutineContext().job
 		testJob = job
-		if (!reuse) current.value = VpnStatus.Testing
+		if (!reuse) network.interrupt(VpnStatus.Testing)
 		try {
-			val failure = checkVpn { probe(reuse) }
+			val blocked = if (reuse) null else drain()
+			val failure = blocked ?: checkVpn { probe(reuse) }.evaluate()
 			currentCoroutineContext().ensureActive()
 			if (reuse && failure != null) {
 				session = null
-				current.value = VpnStatus.Failed(failure)
+				network.interrupt(VpnStatus.Failed(failure))
 			}
 			VpnLastTest(nowMillis(), failure)
 		} finally {
@@ -134,10 +151,10 @@ internal class VpnSessionPolicy(
 				if (!reuse) {
 					// Android may already have revoked the previous provider. Never infer that
 					// its route or permission returned just because this test has finished.
-					current.value = if (prior == VpnStatus.Off && !anotherVpnActive && !downloadsRunning) {
-						VpnStatus.Off
+					if (prior == VpnStatus.Off && !anotherVpnActive && !downloadsRunning) {
+						network.off()
 					} else {
-						VpnStatus.AwaitingDecision
+						network.interrupt(VpnStatus.AwaitingDecision)
 					}
 				}
 			}
@@ -145,24 +162,26 @@ internal class VpnSessionPolicy(
 	}
 
 	fun temporaryLoss(owner: Session, attempt: suspend () -> VpnEvidence) {
-		if (owner !== session || current.value != VpnStatus.Connected) return
+		if (owner !== session || status.value != VpnStatus.Connected) return
 		cancelTest()
-		current.value = VpnStatus.Reconnecting(1)
+		network.interrupt(VpnStatus.Reconnecting(1))
 		recovery = scope.launch {
 			for ((index, wait) in RETRY_DELAYS_MS.withIndex()) {
-				current.value = VpnStatus.Reconnecting(index + 1)
+				if (index != 0) network.interrupt(VpnStatus.Reconnecting(index + 1))
 				delay(wait)
-				val failure = checkVpn(attempt)
+				val token = network.generation
+				val blocked = drain()
+				val evidence = if (blocked == null) checkVpn(attempt) else VpnEvidence(failure = blocked)
 				currentCoroutineContext().ensureActive()
 				if (owner !== session) return@launch
-				if (failure == null) {
-					current.value = VpnStatus.Connected
-					return@launch
-				}
+				val reason = evidence.evaluate()
+				if (reason == null && network.connect(token, checkNotNull(evidence.route))) return@launch
+				val failure = reason ?: VpnFailure.UNKNOWN
 				if (failure == VpnFailure.INVALID_CONFIG || failure == VpnFailure.PERMISSION_DENIED ||
+					failure == VpnFailure.LEGACY_PACK ||
 					index == RETRY_DELAYS_MS.lastIndex
 				) {
-					current.value = VpnStatus.Failed(failure)
+					network.interrupt(VpnStatus.Failed(failure))
 					return@launch
 				}
 			}
@@ -172,12 +191,12 @@ internal class VpnSessionPolicy(
 	fun failed(owner: Session, reason: VpnFailure) {
 		if (owner !== session) return
 		invalidate()
-		current.value = VpnStatus.Failed(reason)
+		network.interrupt(VpnStatus.Failed(reason))
 	}
 
 	fun turnOff() {
 		invalidate()
-		current.value = VpnStatus.Off
+		network.off()
 	}
 
 	private fun invalidate() {
@@ -198,13 +217,13 @@ internal class VpnSessionPolicy(
 	}
 }
 
-private suspend fun checkVpn(probe: suspend () -> VpnEvidence): VpnFailure? = try {
+private suspend fun checkVpn(probe: suspend () -> VpnEvidence): VpnEvidence = try {
 	// A timeout alone cannot distinguish an unreachable endpoint from a handshake failure.
 	val result = withTimeoutOrNull(10_000L) { probe() }
-	if (result == null) VpnFailure.UNKNOWN else result.evaluate()
+	result ?: VpnEvidence(failure = VpnFailure.UNKNOWN)
 } catch (_: CancellationException) {
 	currentCoroutineContext().ensureActive()
-	VpnFailure.UNKNOWN
+	VpnEvidence(failure = VpnFailure.UNKNOWN)
 } catch (_: Exception) {
-	VpnFailure.UNKNOWN
+	VpnEvidence(failure = VpnFailure.UNKNOWN)
 }

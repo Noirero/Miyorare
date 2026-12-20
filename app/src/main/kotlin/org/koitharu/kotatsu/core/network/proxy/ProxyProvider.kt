@@ -6,6 +6,9 @@ import androidx.webkit.WebViewFeature
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asExecutor
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import okhttp3.Authenticator
 import okhttp3.Credentials
 import okhttp3.Request
@@ -14,7 +17,10 @@ import okhttp3.Route
 import okio.IOException
 import org.koitharu.kotatsu.core.exceptions.ProxyConfigException
 import org.koitharu.kotatsu.core.network.CommonHeaders
+import org.koitharu.kotatsu.core.network.vpn.NetworkParticipant
+import org.koitharu.kotatsu.core.network.vpn.VpnNetwork
 import org.koitharu.kotatsu.core.prefs.AppSettings
+import org.koitharu.kotatsu.core.util.ext.processLifecycleScope
 import org.koitharu.kotatsu.core.util.ext.printStackTraceDebug
 import java.net.InetSocketAddress
 import java.net.PasswordAuthentication
@@ -22,6 +28,7 @@ import java.net.Proxy
 import java.net.ProxySelector
 import java.net.SocketAddress
 import java.net.URI
+import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.coroutines.ContinuationInterceptor
@@ -48,12 +55,48 @@ class ProxyProvider @Inject constructor(
 
 	val authenticator = ProxyAuthenticator()
 
+	// ProxyController is process-wide and asynchronous. Serialize changes so an old apply
+	// cannot complete after the clear associated with a new VPN session.
+	private val proxyLock = Mutex()
+	@Volatile private var webConfigured = false
+	private val webProxy = object : NetworkParticipant {
+		private val pending = AtomicInteger()
+		@Volatile private var failed = false
+
+		override fun interrupt() = refresh()
+		override fun resume() {
+			if (VpnNetwork.gate.direct) refresh()
+		}
+		override fun idle() = pending.get() == 0 && !failed
+
+		private fun refresh() {
+			if (!webConfigured) return
+			pending.incrementAndGet()
+			processLifecycleScope.launch {
+				try {
+					applyWebViewConfig()
+					failed = false
+				} catch (_: Exception) {
+					failed = true
+				} finally {
+					pending.decrementAndGet()
+				}
+			}
+		}
+	}
+
 	init {
+		VpnNetwork.gate.register(webProxy)
 		ProxySelector.setDefault(selector)
 		JavaAuthenticator.setDefault(authenticator)
 	}
 
 	suspend fun applyWebViewConfig() {
+		webConfigured = true
+		proxyLock.withLock { configureWebProxy() }
+	}
+
+	private suspend fun configureWebProxy() {
 		val isProxyEnabled = isProxyEnabled()
 		if (!WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
 			if (isProxyEnabled) {
@@ -61,7 +104,7 @@ class ProxyProvider @Inject constructor(
 			}
 		} else {
 			val controller = ProxyController.getInstance()
-			if (settings.proxyType == Proxy.Type.DIRECT) {
+			if (!isProxyEnabled) {
 				suspendCoroutine { cont ->
 					controller.clearProxyOverride(
 						(cont.context[ContinuationInterceptor] as? CoroutineDispatcher ?: Dispatchers.Main).asExecutor(),
@@ -100,9 +143,10 @@ class ProxyProvider @Inject constructor(
 		}
 	}
 
-	private fun isProxyEnabled() = settings.proxyType != Proxy.Type.DIRECT
+	private fun isProxyEnabled() = VpnNetwork.gate.direct && settings.proxyType != Proxy.Type.DIRECT
 
 	private fun getProxy(): Proxy {
+		if (!VpnNetwork.gate.direct) return Proxy.NO_PROXY
 		val type = settings.proxyType
 		val address = settings.proxyAddress
 		val port = settings.proxyPort

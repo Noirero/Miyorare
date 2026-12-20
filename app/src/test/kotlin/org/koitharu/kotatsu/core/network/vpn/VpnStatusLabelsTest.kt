@@ -12,7 +12,7 @@ class VpnStatusLabelsTest {
 	@Test
 	fun indicatorsHaveDistinctNamesAndShapesWithoutUsingColor() {
 		val indicators = listOf(
-			VpnStatus.Off, VpnStatus.AwaitingDecision, VpnStatus.Testing, VpnStatus.Connecting,
+			VpnStatus.Off, VpnStatus.AwaitingDecision, VpnStatus.Testing, VpnStatus.WaitingPermission, VpnStatus.Connecting,
 			VpnStatus.Reconnecting(1), VpnStatus.Connected, VpnStatus.Failed(VpnFailure.UNKNOWN),
 		).map { it.indicator() }
 		assertEquals(indicators.size, indicators.map { it.icon }.distinct().size)
@@ -37,7 +37,7 @@ class VpnStatusLabelsTest {
 		assertEquals("Test configuration", english.getValue("test"))
 		assertEquals("Uji config", indonesian.getValue("test"))
 		for (labels in listOf(english, indonesian)) {
-			val status = listOf("off", "awaiting", "connecting", "connected", "testing", "reconnecting", "failed")
+			val status = listOf("off", "awaiting", "permission", "connecting", "connected", "testing", "reconnecting", "failed")
 			assertEquals(status.size, status.map { labels.getValue(it) }.distinct().size)
 			for (name in listOf("retry", "choose", "turn_off", "open", "paused", "test_confirm")) {
 				assertTrue(labels.getValue(name).isNotBlank())

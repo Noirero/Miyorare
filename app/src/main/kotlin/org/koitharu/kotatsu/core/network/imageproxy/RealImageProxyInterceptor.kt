@@ -7,6 +7,7 @@ import kotlinx.coroutines.plus
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
+import org.koitharu.kotatsu.core.network.vpn.VpnNetwork
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.prefs.observeAsStateFlow
 import org.koitharu.kotatsu.core.util.ext.processLifecycleScope
@@ -26,10 +27,12 @@ class RealImageProxyInterceptor @Inject constructor(
 	)
 
 	override suspend fun intercept(chain: Interceptor.Chain): ImageResult {
+		if (!VpnNetwork.gate.direct) return chain.proceed()
 		return delegate.value?.intercept(chain) ?: chain.proceed()
 	}
 
 	override suspend fun interceptPageRequest(request: Request, okHttp: OkHttpClient): Response {
+		if (!VpnNetwork.gate.direct) return okHttp.newCall(request).await()
 		return delegate.value?.interceptPageRequest(request, okHttp) ?: okHttp.newCall(request).await()
 	}
 
