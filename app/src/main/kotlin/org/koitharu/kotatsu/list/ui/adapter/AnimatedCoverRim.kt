@@ -19,6 +19,18 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 import org.koitharu.kotatsu.core.prefs.MiyorareFavouritesCardBorderStyle as Border
 
+/** Canvas strokes straddle their path. The outside of the line must coincide with the cover. */
+internal class AnimatedRimGeometry(width: Int, height: Int, density: Float) {
+	private val shortSide = min(width, height)
+	val unit = min(density, shortSide / 72f)
+	val coverRadius = min(MiyorareVisualTokens.RADIUS_COVER_DP * density, shortSide / 2f)
+	val strokeWidth = 2f * unit
+	val inset = strokeWidth / 2f
+	val right = width - inset
+	val bottom = height - inset
+	val radius = coverRadius - inset
+}
+
 /** Geometry, brushes and scratch storage belong to the size of a single border. */
 internal class AnimatedCoverRim(
 	private val style: Border,
@@ -27,14 +39,23 @@ internal class AnimatedCoverRim(
 	width: Int,
 	height: Int,
 ) {
-	private val unit = min(density, min(width, height) / 72f)
-	private val inset = 2f * unit
-	private val box = RectF(inset, inset, width - inset, height - inset)
+	private val geometry = AnimatedRimGeometry(width, height, density)
+	private val unit = geometry.unit
 	private val outline = Path().apply {
-		val radius = min(MiyorareVisualTokens.RADIUS_COVER_DP * density, min(width, height) / 2f) - inset
-		addRoundRect(box, radius, radius, Path.Direction.CW)
+		with(geometry) { addRoundRect(inset, inset, right, bottom, radius, radius, Path.Direction.CW) }
 	}
-	private val measure = PathMeasure(outline, false)
+
+	// The original effects have a larger footprint than half a stroke. Keep their size,
+	// shader coordinates and orbit independent of the line so dots clear the rounded corners.
+	private val effectRadius = 2f * unit
+	private val box = RectF(effectRadius, effectRadius, width - effectRadius, height - effectRadius)
+	private val measure = when (style) {
+		Border.SINGLE_FLOW, Border.TWIN_LIGHTS, Border.COMET, Border.TINY_STARS -> {
+			val r = geometry.coverRadius - effectRadius
+			PathMeasure(Path().apply { addRoundRect(box, r, r, Path.Direction.CW) }, false)
+		}
+		else -> PathMeasure(outline, false)
+	}
 	private val position = FloatArray(2)
 	private val transform = Matrix()
 	private val accent = colors.motionAccent
@@ -43,7 +64,7 @@ internal class AnimatedCoverRim(
 	private val clear = accent and 0x00FFFFFF
 	private val line = Paint(Paint.ANTI_ALIAS_FLAG).apply {
 		this.style = Paint.Style.STROKE
-		strokeWidth = 2f * unit
+		strokeWidth = geometry.strokeWidth
 		color = accent
 	}
 	private val highlight = Paint(line).apply {
@@ -57,7 +78,7 @@ internal class AnimatedCoverRim(
 			Border.ROTATING_GRADIENT -> SweepGradient(box.centerX(), box.centerY(),
 				CoverSpectrum.pastel(), null)
 			Border.SLIDING_SHIMMER -> LinearGradient(
-				-inset * 9, 0f, inset * 9, inset * 5,
+				-effectRadius * 9, 0f, effectRadius * 9, effectRadius * 5,
 				intArrayOf(clear, shine, clear), null, Shader.TileMode.CLAMP,
 			)
 			Border.BREATHING_GRADIENT -> LinearGradient(box.left, box.top, box.right, box.bottom,
@@ -73,11 +94,11 @@ internal class AnimatedCoverRim(
 	private val dashes = Path()
 	private val step = measure.length / (measure.length / (16f * unit)).roundToInt().coerceAtLeast(1)
 
-	// Only the inner 3–6dp light up. The centre and the title/badge safe area are untouched.
+	// Keep the three fading bands adjacent to the inside of the line.
 	private val inner = if (style == Border.PULSE || style == Border.BREATHING_GRADIENT) {
 		Array(3) { i ->
-			val pad = (3.5f + i) * unit
-			val r = (MiyorareVisualTokens.RADIUS_COVER_DP * density - pad).coerceAtLeast(0f)
+			val pad = geometry.strokeWidth + (0.5f + i) * unit
+			val r = (geometry.coverRadius - pad).coerceAtLeast(0f)
 			Path().apply { addRoundRect(pad, pad, width - pad, height - pad, r, r, Path.Direction.CW) }
 		}
 	} else emptyArray()
@@ -105,8 +126,8 @@ internal class AnimatedCoverRim(
 			}
 			Border.SLIDING_SHIMMER -> {
 				stroke(canvas, 145)
-				val reach = box.width() + box.height() * 0.28f + inset * 18f
-				transform.setTranslate(box.left - inset * 9 + reach * wave(time, 7_000), box.top)
+				val reach = box.width() + box.height() * 0.28f + effectRadius * 18f
+				transform.setTranslate(box.left - effectRadius * 9 + reach * wave(time, 7_000), box.top)
 				shadeEdge(canvas)
 			}
 			Border.PULSE, Border.BREATHING_GRADIENT -> {
@@ -138,7 +159,7 @@ internal class AnimatedCoverRim(
 				val angle = atan2(position[1] - box.centerY(), position[0] - box.centerX())
 				transform.setRotate(angle * (180f / Math.PI.toFloat()), box.centerX(), box.centerY())
 				shadeEdge(canvas)
-				canvas.drawCircle(position[0], position[1], inset, dot)
+				canvas.drawCircle(position[0], position[1], effectRadius, dot)
 			}
 			Border.COLOR_WAVE -> {
 				// Vary the direction of the wave while the spectrum travels horizontally.
@@ -151,7 +172,7 @@ internal class AnimatedCoverRim(
 				val fraction = phase(time, 18_000)
 				for (i in 0 until 8) {
 					locate((fraction + i / 8f) % 1f)
-					canvas.drawCircle(position[0], position[1], if (i % 2 == 0) inset else 1.35f * unit, dot)
+					canvas.drawCircle(position[0], position[1], if (i % 2 == 0) effectRadius else 1.35f * unit, dot)
 				}
 			}
 			else -> error("Expected an animated cover border")
@@ -171,7 +192,7 @@ internal class AnimatedCoverRim(
 		locate(fraction)
 		transform.setTranslate(position[0], position[1])
 		shadeEdge(canvas)
-		canvas.drawCircle(position[0], position[1], inset, dot)
+		canvas.drawCircle(position[0], position[1], effectRadius, dot)
 	}
 
 	private fun shadeEdge(canvas: Canvas) {
