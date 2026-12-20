@@ -395,23 +395,7 @@ internal object ModernCoverRuntimeChecks {
 							assertEquals(badgeBefore, bounds(overlay, badge))
 							assertTrue(badge.isVisible && language.isVisible && badge.bottom < panel.top)
 							if (style.hasStroke) {
-								// Draw the actual parent, including the opaque title and all sibling layers.
-								val frame = image.parent as ViewGroup
-								val edge = frame.getChildAt(frame.childCount - 1)
-								assertTrue(edge is StaticCoverEdge || edge is CoverBorderMotionView)
-								val artwork = Color.rgb(13, 77, 31)
-								image.setImageDrawable(ColorDrawable(artwork))
-								bitmap.eraseColor(Color.TRANSPARENT)
-								image.draw(canvas)
-								edge.draw(canvas)
-								val x = bitmap.width / 2
-								val y = bitmap.height - 1
-								val expected = bitmap.getPixel(x, y)
-								if (style == Border.CORNER) assertEquals(artwork, expected)
-								else assertNotEquals("$style bottom edge missing", artwork, expected)
-								bitmap.eraseColor(Color.TRANSPARENT)
-								frame.draw(canvas)
-								assertEquals("$style bottom at $percent%", expected, bitmap.getPixel(x, y))
+								assertBottomEdge(image, overlay, bitmap, canvas, style, percent)
 							}
 						}
 					}
@@ -583,6 +567,50 @@ internal object ModernCoverRuntimeChecks {
 			}
 		}
 		bitmap.recycle()
+	}
+
+	// Use the same parent draw for each sample. Drawing an ImageView directly can produce
+	// different artwork pixels from drawing it as a child on a software canvas.
+	private fun assertBottomEdge(
+		image: CoverImageView, overlay: FavouriteCoverOverlayView, bitmap: Bitmap, canvas: Canvas,
+		style: Border, percent: Int,
+	) {
+		val frame = image.parent as ViewGroup
+		val edge = frame.getChildAt(frame.childCount - 1)
+		assertTrue(edge is StaticCoverEdge || edge is CoverBorderMotionView)
+		assertTrue(edge.isVisible && overlay.isVisible)
+		image.setImageDrawable(ColorDrawable(Color.rgb(13, 77, 31)))
+		fun bottomRow(): IntArray {
+			bitmap.eraseColor(Color.TRANSPARENT)
+			frame.draw(canvas)
+			return IntArray(bitmap.width).also {
+				bitmap.getPixels(it, 0, bitmap.width, 0, bitmap.height - 1, bitmap.width, 1)
+			}
+		}
+
+		val artwork: IntArray
+		val bordered: IntArray
+		try {
+			overlay.visibility = View.INVISIBLE
+			edge.visibility = View.INVISIBLE
+			artwork = bottomRow()
+			edge.visibility = View.VISIBLE
+			bordered = bottomRow()
+		} finally {
+			edge.visibility = View.VISIBLE
+			overlay.visibility = View.VISIBLE
+		}
+		val middle = bitmap.width / 2
+		assertEquals(255, Color.alpha(artwork[middle]))
+		if (style == Border.CORNER) {
+			// The middle is deliberately open. Both bottom corner marks must still be present.
+			assertEquals(artwork[middle], bordered[middle])
+			assertTrue((0 until middle).any { artwork[it] != bordered[it] })
+			assertTrue((middle + 1 until bitmap.width).any { artwork[it] != bordered[it] })
+		} else {
+			assertNotEquals("$style bottom edge missing", artwork[middle], bordered[middle])
+		}
+		assertArrayEquals("$style bottom at $percent%", bordered, bottomRow())
 	}
 
 	// Check the outermost pixels, including both moving and reduced-motion poses.
