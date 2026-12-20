@@ -279,7 +279,7 @@ internal class CoverRimDrawable(
 	}
 }
 
-/** Keep the scrim inside the full depth of the selected edge, even at 100% black. */
+/** Keep text and badges clear of the selected edge. The title gradient extends beneath it. */
 internal val Border.titleClearanceDp: Float get() = when (this) {
 	Border.NONE -> 0f
 	Border.DEFAULT, Border.THIN -> 1f
