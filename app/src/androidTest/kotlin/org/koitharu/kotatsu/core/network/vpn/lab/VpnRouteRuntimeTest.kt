@@ -100,6 +100,11 @@ class VpnRouteRuntimeTest {
 	)
 
 	@Test
+	fun vpnSettingsShowOnlyVerifiedProtectionAndKeepConfigurationsLocal() {
+		verifyVpnSettings(hilt) { base.get() }
+	}
+
+	@Test
 	fun disposableExtensionProcessCannotDialAndCanRestartWithoutTheReader() {
 		verifyIsolation(context)
 	}
@@ -251,6 +256,7 @@ class VpnRouteRuntimeTest {
 				}
 			}
 			withContext(PausingHandle()) { holdSlots(limit) }
+			verifyInterruptedPage(worker, folder)
 		} finally {
 			VpnNetwork.policy.turnOff()
 			folder.deleteRecursively()

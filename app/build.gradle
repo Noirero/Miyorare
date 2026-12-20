@@ -266,6 +266,7 @@ dependencies {
 	implementation libs.play.services.auth
 
 	implementation libs.okhttp
+	implementation "com.wireguard.android:tunnel:1.0.20260102"
 	implementation libs.okhttp.brotli
 	implementation libs.okhttp.zstd
 	implementation libs.okhttp.tls

@@ -308,6 +308,7 @@ class SettingsActivity :
 			AppRouter.ACTION_MIGRATION -> org.koitharu.kotatsu.settings.sources.migration.BrokenSourcesMigrationFragment()
 			AppRouter.ACTION_SOURCES -> ExtensionsSettingsFragment()
 			AppRouter.ACTION_MANAGE_DISCORD -> DiscordSettingsFragment()
+			org.koitharu.kotatsu.core.network.vpn.OPEN_VPN -> VpnSettingsFragment()
 			AppRouter.ACTION_PROXY -> ProxySettingsFragment()
 			AppRouter.ACTION_MANAGE_DOWNLOADS -> DownloadsSettingsFragment()
 			AppRouter.ACTION_SOURCE -> SourceSettingsFragment.newInstance(

@@ -727,7 +727,7 @@ class DownloadWorker @AssistedInject constructor(
 	private suspend fun recordDownloadOwnership(mangaId: Long, task: DownloadTask, file: File, strict: Boolean = false) =
 		recordArtifactOwnership(database, mangaId, task, file, strict)
 
-	private suspend fun <R> networkRead(block: suspend () -> R): R =
+	internal suspend fun <R> networkRead(block: suspend () -> R): R =
 		VpnNetwork.gate.transfer(::checkIsPaused, block)
 
 	private suspend fun <R> runFailsafe(block: suspend () -> R): R? {
@@ -813,7 +813,7 @@ class DownloadWorker @AssistedInject constructor(
 		MimeTypes.getMimeTypeFromUrl(url)
 	}
 
-	private suspend fun downloadFile(
+	internal suspend fun downloadFile(
 		url: String,
 		destination: File,
 		repo: MangaRepository,

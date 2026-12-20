@@ -10,7 +10,7 @@ internal data class VpnIndicator(@DrawableRes val icon: Int, @StringRes val labe
 internal fun VpnStatus.indicator(): VpnIndicator = when (this) {
 	VpnStatus.Off -> VpnIndicator(R.drawable.ic_shield_off, R.string.miyorare_vpn_off)
 	VpnStatus.AwaitingDecision -> VpnIndicator(R.drawable.ic_pause, R.string.miyorare_vpn_awaiting)
-	VpnStatus.WaitingPermission -> VpnIndicator(R.drawable.ic_lock, R.string.miyorare_vpn_permission)
+	VpnStatus.WaitingPermission -> VpnIndicator(R.drawable.ic_info_outline, R.string.miyorare_vpn_permission)
 	VpnStatus.Connecting -> VpnIndicator(R.drawable.ic_timer, R.string.miyorare_vpn_connecting)
 	VpnStatus.Testing -> VpnIndicator(R.drawable.ic_timer_run, R.string.miyorare_vpn_testing)
 	VpnStatus.Connected -> VpnIndicator(R.drawable.ic_shield, R.string.miyorare_vpn_connected)

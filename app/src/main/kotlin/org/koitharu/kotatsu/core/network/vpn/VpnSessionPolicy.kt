@@ -80,7 +80,7 @@ internal class VpnSessionPolicy(
 		if (granted) network.interrupt(VpnStatus.Connecting) else failed(owner, VpnFailure.PERMISSION_DENIED)
 	}
 
-	private suspend fun drain(): VpnFailure? = when {
+	internal suspend fun drain(): VpnFailure? = when {
 		!network.supportsControl -> VpnFailure.LEGACY_PACK
 		!network.awaitIdle(5000) -> VpnFailure.NOT_IDLE
 		else -> null
@@ -114,19 +114,26 @@ internal class VpnSessionPolicy(
 	}
 
 	/**
-	 * A temporary probe must close its own tunnel before returning. A displaced connection is
+	 * Release a temporary tunnel only after checking its live evidence. A displaced connection is
 	 * never marked healthy without a new verification. A read-only check may reuse a live tunnel.
 	 */
 	suspend fun testConfig(
 		profile: UUID,
-		downloadsRunning: Boolean,
-		anotherVpnActive: Boolean,
+		downloadsRunning: Boolean = false,
+		anotherVpnActive: Boolean = false,
 		confirmed: Boolean = false,
 		nowMillis: () -> Long = System::currentTimeMillis,
+		permissionOwner: Session? = null,
+		releaseTemporary: () -> Unit = {},
 		probe: suspend (reuseCurrent: Boolean) -> VpnEvidence,
 	): VpnLastTest? = coroutineScope {
 		val prior = status.value
-		val action = testAction(profile, downloadsRunning, anotherVpnActive)
+		val action = if (permissionOwner != null) {
+			if (permissionOwner !== session || permissionOwner.profile != profile ||
+				prior != VpnStatus.WaitingPermission || testJob != null || !confirmed
+			) return@coroutineScope null
+			VpnTestAction.CONFIRM_INTERRUPTION
+		} else testAction(profile, downloadsRunning, anotherVpnActive)
 		if (action == VpnTestAction.BUSY ||
 			(action == VpnTestAction.CONFIRM_INTERRUPTION && !confirmed)
 		) return@coroutineScope null
@@ -137,8 +144,10 @@ internal class VpnSessionPolicy(
 		testJob = job
 		if (!reuse) network.interrupt(VpnStatus.Testing)
 		try {
-			val blocked = if (reuse) null else drain()
-			val failure = blocked ?: checkVpn { probe(reuse) }.evaluate()
+			val failure = checkVpn {
+				val blocked = if (reuse) null else drain()
+				if (blocked == null) probe(reuse) else VpnEvidence(failure = blocked)
+			}.evaluate()
 			currentCoroutineContext().ensureActive()
 			if (reuse && failure != null) {
 				session = null
@@ -146,6 +155,7 @@ internal class VpnSessionPolicy(
 			}
 			VpnLastTest(nowMillis(), failure)
 		} finally {
+			if (!reuse) releaseTemporary()
 			if (testJob === job) {
 				testJob = null
 				if (!reuse) {
@@ -170,8 +180,10 @@ internal class VpnSessionPolicy(
 				if (index != 0) network.interrupt(VpnStatus.Reconnecting(index + 1))
 				delay(wait)
 				val token = network.generation
-				val blocked = drain()
-				val evidence = if (blocked == null) checkVpn(attempt) else VpnEvidence(failure = blocked)
+				val evidence = checkVpn {
+					val blocked = drain()
+					if (blocked == null) attempt() else VpnEvidence(failure = blocked)
+				}
 				currentCoroutineContext().ensureActive()
 				if (owner !== session) return@launch
 				val reason = evidence.evaluate()
@@ -190,8 +202,18 @@ internal class VpnSessionPolicy(
 
 	fun failed(owner: Session, reason: VpnFailure) {
 		if (owner !== session) return
+		failClosed(reason)
+	}
+
+	/** Service failure also invalidates a temporary test, which has no connection owner. */
+	fun failClosed(reason: VpnFailure) {
 		invalidate()
 		network.interrupt(VpnStatus.Failed(reason))
+	}
+
+	fun hold() {
+		invalidate()
+		network.interrupt(VpnStatus.AwaitingDecision)
 	}
 
 	fun turnOff() {
@@ -217,7 +239,7 @@ internal class VpnSessionPolicy(
 	}
 }
 
-private suspend fun checkVpn(probe: suspend () -> VpnEvidence): VpnEvidence = try {
+internal suspend fun checkVpn(probe: suspend () -> VpnEvidence): VpnEvidence = try {
 	// A timeout alone cannot distinguish an unreachable endpoint from a handshake failure.
 	val result = withTimeoutOrNull(10_000L) { probe() }
 	result ?: VpnEvidence(failure = VpnFailure.UNKNOWN)
