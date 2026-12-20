@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="miyorare_vpn_off">VPN mati</string>
+    <string name="miyorare_vpn_awaiting">VPN berhenti. Pilih cara melanjutkan.</string>
+    <string name="miyorare_vpn_connecting">Menyambungkan VPN…</string>
+    <string name="miyorare_vpn_connected">VPN tersambung</string>
+    <string name="miyorare_vpn_reconnecting">Menyambungkan ulang VPN…</string>
+    <string name="miyorare_vpn_testing">Menguji config VPN…</string>
+    <string name="miyorare_vpn_failed">Sambungan VPN gagal</string>
+    <string name="miyorare_vpn_open">Buka VPN Miyorare</string>
+    <string name="miyorare_vpn_paused">Unduhan dijeda. Coba lagi, pilih negara lain, atau matikan VPN.</string>
+    <string name="miyorare_vpn_test">Uji config</string>
+    <string name="miyorare_vpn_test_confirm">Menguji config ini dapat memutus VPN yang sedang aktif dan menjeda unduhan. Lanjutkan?</string>
+    <string name="miyorare_vpn_last_test">Uji terakhir pada %1$s · %2$s</string>
+    <string name="miyorare_vpn_test_passed">Sambungan terverifikasi</string>
+    <string name="miyorare_vpn_invalid">Config tidak valid. Periksa berkas atau teks yang ditempel.</string>
+    <string name="miyorare_vpn_denied">Izin VPN ditolak. Izinkan akses VPN untuk mencoba lagi.</string>
+    <string name="miyorare_vpn_unreachable">Server VPN tidak menjawab.</string>
+    <string name="miyorare_vpn_handshake">Gagal membuat sambungan aman ke server VPN.</string>
+    <string name="miyorare_vpn_dns">Alamat situs tidak dapat dicari melalui DNS VPN.</string>
+    <string name="miyorare_vpn_unknown">Sambungan belum dapat diverifikasi. Periksa jaringan dan coba lagi.</string>
+    <string name="miyorare_vpn_retry">Coba lagi</string>
+    <string name="miyorare_vpn_choose">Pilih negara lain</string>
+    <string name="miyorare_vpn_turn_off">Matikan VPN</string>
+</resources>

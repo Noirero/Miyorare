@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="miyorare_vpn_off">VPN off</string>
+    <string name="miyorare_vpn_awaiting">VPN stopped. Choose how to continue.</string>
+    <string name="miyorare_vpn_connecting">Connecting to VPN…</string>
+    <string name="miyorare_vpn_connected">VPN connected</string>
+    <string name="miyorare_vpn_reconnecting">Reconnecting to VPN…</string>
+    <string name="miyorare_vpn_testing">Testing VPN configuration…</string>
+    <string name="miyorare_vpn_failed">VPN connection failed</string>
+    <string name="miyorare_vpn_open">Open Miyorare VPN</string>
+    <string name="miyorare_vpn_paused">Downloads paused. Retry, choose another country, or turn off the VPN.</string>
+    <string name="miyorare_vpn_test">Test configuration</string>
+    <string name="miyorare_vpn_test_confirm">Testing this configuration can disconnect the current VPN and pause downloads. Continue?</string>
+    <string name="miyorare_vpn_last_test">Last test on %1$s · %2$s</string>
+    <string name="miyorare_vpn_test_passed">Connection verified</string>
+    <string name="miyorare_vpn_invalid">Invalid configuration. Check the file or pasted text.</string>
+    <string name="miyorare_vpn_denied">VPN permission denied. Allow VPN access to try again.</string>
+    <string name="miyorare_vpn_unreachable">The VPN server did not respond.</string>
+    <string name="miyorare_vpn_handshake">Could not establish a secure connection to the VPN server.</string>
+    <string name="miyorare_vpn_dns">Could not look up site addresses through the VPN.</string>
+    <string name="miyorare_vpn_unknown">Could not verify the connection. Check your network and try again.</string>
+    <string name="miyorare_vpn_retry">Retry</string>
+    <string name="miyorare_vpn_choose">Choose another country</string>
+    <string name="miyorare_vpn_turn_off">Turn off VPN</string>
+</resources>
