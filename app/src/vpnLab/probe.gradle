@@ -1,0 +1,24 @@
+// Opt in on a disposable, externally isolated Android emulator only:
+// python3 app/src/vpnLab/observer.py
+// ./gradlew -I app/src/vpnLab/probe.gradle :app:assembleDebug
+// Launch VPN route lab. Use a fresh image, no accounts, no existing VPN.
+// For DNS only on an isolated host with port 53 available to an unprivileged user:
+// add --isolated-dns to observer.py and -dns-server 127.0.0.1 to the emulator.
+// Do not change host DNS. Confirm a control query is observed before drawing conclusions.
+// The normal debug, preview, release and CI builds do not include this source set.
+beforeProject { project ->
+	if (project.path != ':app') return
+	project.pluginManager.withPlugin('com.android.application') {
+		def components = project.extensions.getByName('androidComponents')
+		components.finalizeDsl { android ->
+			android.buildTypes.getByName('debug').applicationIdSuffix = '.debug.vpnlab'
+			android.sourceSets.getByName('debug').kotlin.srcDir('src/vpnLab/kotlin')
+			android.sourceSets.getByName('testDebug').kotlin.srcDir('src/vpnLab/tests')
+		}
+		components.onVariants(components.selector().withBuildType('debug')) { variant ->
+			def lab = project.file('src/vpnLab')
+			// Keep the service out of every build except the explicit emulator experiment.
+			variant.sources.manifests.addStaticManifestFile(new File(lab, 'AndroidManifest.xml').absolutePath)
+		}
+	}
+}
