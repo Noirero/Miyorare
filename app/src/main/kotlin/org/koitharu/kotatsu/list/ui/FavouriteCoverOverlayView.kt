@@ -3,9 +3,11 @@ package org.koitharu.kotatsu.list.ui
 import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.RectF
-import android.graphics.Color
+import android.graphics.Shader
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.InsetDrawable
 import android.text.StaticLayout
@@ -74,6 +76,7 @@ class FavouriteCoverOverlayView @JvmOverloads constructor(context: Context, attr
 	}
 
 	private var titlePaint: Paint? = null
+	private var fadeEnd = -1f
 	private var edgeDp = 0f
 	private var reserveProgress = true
 	internal val titlePanel = RectF()
@@ -82,7 +85,6 @@ class FavouriteCoverOverlayView @JvmOverloads constructor(context: Context, attr
 	/** Opt-in only for Normal Favourites book grids and their previews. */
 	internal fun configureTitlePanel(percent: Int, edge: Float, hasProgress: Boolean) {
 		val paint = titlePaint ?: Paint(Paint.ANTI_ALIAS_FLAG).also { titlePaint = it }
-		paint.color = Color.BLACK
 		paint.alpha = (MiyorareAppearance.titleOpacity(percent) * 255f / 100f).roundToInt()
 		edgeDp = edge
 		reserveProgress = hasProgress
@@ -92,10 +94,11 @@ class FavouriteCoverOverlayView @JvmOverloads constructor(context: Context, attr
 	override fun dispatchDraw(canvas: Canvas) {
 		val paint = titlePaint
 		if (paint != null && paint.alpha != 0 && !titlePanel.isEmpty) {
-			val r = (MiyorareVisualTokens.RADIUS_COVER_DP * density - titlePanel.left).coerceAtLeast(0f)
+			// The border is a separate layer above the cover. Only the text needs its clearance.
+			val r = MiyorareVisualTokens.RADIUS_COVER_DP * density
 			val save = canvas.save()
 			canvas.clipRect(titlePanel)
-			canvas.drawRoundRect(titlePanel.left, titlePanel.left, titlePanel.right, titlePanel.bottom, r, r, paint)
+			canvas.drawRoundRect(0f, 0f, titlePanel.right, titlePanel.bottom, r, r, paint)
 			canvas.restoreToCount(save)
 		}
 		super.dispatchDraw(canvas)
@@ -466,10 +469,26 @@ class FavouriteCoverOverlayView @JvmOverloads constructor(context: Context, attr
 			val h = if (child.isVisible) child.measuredHeight else 0
 			child.layout(params.leftMargin, params.topMargin, params.leftMargin + w, params.topMargin + h)
 		}
-		if (titlePaint != null && titleView.isVisible) {
-			val edge = edgeDp * density
-			titlePanel.set(edge, maxOf(edge, titleView.top - (4f * density).roundToInt().toFloat()), width - edge, height - edge)
-		} else titlePanel.setEmpty()
+		val paint = titlePaint ?: return
+		if (!titleView.isVisible || width == 0 || height == 0) {
+			titlePanel.setEmpty()
+			return
+		}
+
+		// Reach the slider's maximum at the first line. Limit the fade above it on compact cards.
+		val end = titleView.top.coerceAtLeast(1).toFloat()
+		val fade = minOf(height * 0.18f, height * 0.08f + titleView.height * 0.6f)
+		val start = (end - fade).coerceAtLeast(0f)
+		if (titlePanel.isEmpty || titlePanel.top != start || fadeEnd != end) {
+			// Ease both ends of the transition. Opacity changes only modulate the cached shader.
+			paint.shader = LinearGradient(
+				0f, start, 0f, end,
+				intArrayOf(Color.TRANSPARENT, 0x24000000, 0x80000000.toInt(), 0xdc000000.toInt(), Color.BLACK),
+				null, Shader.TileMode.CLAMP,
+			)
+			fadeEnd = end
+		}
+		titlePanel.set(0f, start, width.toFloat(), height.toFloat())
 	}
 
 	private fun exact(size: Int) = MeasureSpec.makeMeasureSpec(size, MeasureSpec.EXACTLY)
