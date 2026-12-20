@@ -121,7 +121,7 @@ internal class RouteProbes(private val context: Context, private val report: (St
 			Probe.MANGA, Probe.DOWNLOAD -> clients.manga()
 			Probe.TRACKER -> trackerDetailsClient(clients.base())
 			Probe.UPDATE -> clients.base()
-			Probe.INDEPENDENT -> OkHttpClient()
+			Probe.INDEPENDENT, Probe.PACK -> OkHttpClient()
 			else -> error("No HTTP transport for $probe")
 		}
 		val client = transport.newBuilder().apply {

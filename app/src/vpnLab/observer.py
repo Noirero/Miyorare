@@ -10,7 +10,7 @@ from time import monotonic
 ROUTES = {
     18601: "manga", 18602: "independent", 18603: "coil", 18604: "download",
     18605: "tracker", 18606: "update", 18607: "web", 18608: "image",
-    18609: "redirect", 18610: "target", 18612: "ipv4",
+    18609: "redirect", 18610: "target", 18612: "ipv4", 18613: "pack",
 }
 PATHS = {f"/{mode}/{phase}" for mode in ("raw", "guard") for phase in (
     "control", "pending", "tun", "lost", "revoked", "restart", "off",

@@ -18,7 +18,8 @@ internal enum class Probe(val port: Int) {
 	TARGET(18610),
 	IPV6(18611),
 	DNS(53),
-	IPV4(18612);
+	IPV4(18612),
+	PACK(18613);
 
 	fun url(phase: String) = "http://10.0.2.2:$port/$phase"
 
@@ -30,7 +31,8 @@ internal enum class Probe(val port: Int) {
 		private val v6 = byteArrayOf(32, 1, 13, -72, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2)
 
 		// Only classify the known synthetic destinations. No payload, user IPs or hostnames retained.
-		fun packet(bytes: ByteArray, size: Int): Probe? {
+		fun packet(bytes: ByteArray, size: Int, destination: ByteArray = host): Probe? {
+			require(destination.size == 4)
 			if (size !in 20..bytes.size) return null
 			fun at(i: Int) = bytes[i].toInt() and 255
 			fun word(i: Int) = at(i) * 256 + at(i + 1)
@@ -65,7 +67,7 @@ internal enum class Probe(val port: Int) {
 			}
 			if (protocol != 6 || size < offset + 20 || at(offset + 13) and 2 == 0) return null
 			if (ipv6) return IPV6.takeIf { port == it.port }
-			if (!matches(16, host)) return null
+			if (!matches(16, destination)) return null
 			return entries.find { it != IPV6 && it != DNS && it.port == port }
 		}
 	}

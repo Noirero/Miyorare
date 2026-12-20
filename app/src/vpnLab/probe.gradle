@@ -13,6 +13,8 @@ beforeProject { project ->
 		components.finalizeDsl { android ->
 			android.buildTypes.getByName('debug').applicationIdSuffix = '.debug.vpnlab'
 			android.sourceSets.getByName('debug').kotlin.srcDir('src/vpnLab/kotlin')
+			android.sourceSets.getByName('debug').kotlin.srcDir(
+				'src/androidTest/kotlin/org/koitharu/kotatsu/core/network/vpn/lab/wire')
 			android.sourceSets.getByName('testDebug').kotlin.srcDir('src/vpnLab/tests')
 		}
 		components.onVariants(components.selector().withBuildType('debug')) { variant ->
