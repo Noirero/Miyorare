@@ -38,7 +38,9 @@ import java.io.IOException
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.Proxy
+import java.net.Socket
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
@@ -97,7 +99,7 @@ class VpnRouteRuntimeTest {
 		hilt.inject()
 		ActivityScenario.launch(ComponentActivity::class.java).use { host ->
 			LoopbackObserver().use { witness ->
-				EmulatorVpn(host).use { vpn ->
+				EmulatorVpn(host, fence::lost).use { vpn ->
 					witness.watch("pending")
 					fence.arm(VpnStatus.Connecting)
 					held(witness, "before-consent")
@@ -105,24 +107,16 @@ class VpnRouteRuntimeTest {
 					val network = vpn.open()
 					fence.pin(network, vpn)
 					witness.watch("bound")
-					DatagramSocket().use { udp ->
-						fence.track(udp)
-						network.bindSocket(udp)
-						for (type in listOf(1, 28)) {
-							val data = LoopbackObserver.question(type)
-							udp.send(DatagramPacket(data, data.size, InetAddress.getByName("192.0.2.53"), 53))
-						}
+					withActiveSockets(network, vpn, witness) {
 						tunnelControls(network, vpn)
 						check(vpn.live(network))
 						vpn.drop()
-						held(witness, "descriptor-loss")
-						check(udp.isClosed)
-						evidence("old VPN-bound UDP socket closed on loss")
 					}
+					held(witness, "descriptor-loss")
 					val next = vpn.open()
 					check(next != network)
 					fence.pin(next, vpn)
-					vpn.revoke()
+					withActiveSockets(next, vpn, witness) { vpn.revoke() }
 					check(!vpn.live(next))
 					held(witness, "revocation")
 					vpn.exerciseNetworkChanges { held(witness, it) }
@@ -130,6 +124,56 @@ class VpnRouteRuntimeTest {
 					fence.off(VpnStatus.Off)
 				}
 				directControls(witness, "off-after-revocation")
+			}
+		}
+	}
+
+	private fun withActiveSockets(network: Network, vpn: EmulatorVpn, witness: LoopbackObserver, lose: () -> Unit) {
+		val resolver = InetSocketAddress(InetAddress.getByName("192.0.2.53"), 53)
+		DatagramSocket().use { udp ->
+			Socket().use { tcp ->
+				fence.track(udp)
+				fence.track(tcp)
+				try {
+					check(vpn.live(network))
+					network.bindSocket(udp)
+					udp.connect(resolver)
+					udp.soTimeout = 3000
+					check(udp.localAddress.hostAddress == "192.0.2.1")
+					evidence("UDP socket bound to VPN with TUN source")
+					for (type in DnsFixture.types) {
+						val query = DnsFixture.question(type)
+						udp.send(DatagramPacket(query, query.size, resolver))
+						evidence("UDP$type send returned")
+						val answer = DatagramPacket(ByteArray(512), 512)
+						udp.receive(answer)
+						check(answer.data.copyOf(answer.length).contentEquals(DnsFixture.negativeAnswer(query)))
+						evidence("UDP$type matching response")
+					}
+
+					network.bindSocket(tcp)
+					tcp.connect(resolver, 3000)
+					tcp.soTimeout = 3000
+					check(tcp.localAddress.hostAddress == "192.0.2.1")
+					evidence("TCP socket bound to VPN with TUN source")
+					for (type in DnsFixture.types) {
+						exchangeTcpDns(tcp, type) { evidence("TCP$type write returned") }
+						evidence("TCP$type matching response")
+					}
+					awaitEvidence("both DNS questions on UDP and TCP") {
+						vpn.packets.containsAll(listOf("DNS1", "DNS28", "UDP1", "UDP28", "TCP1", "TCP28"))
+					}
+					check(!udp.isClosed && !tcp.isClosed && vpn.live(network))
+					lose()
+					// No subsequent dispatch should be necessary to invalidate the old sockets.
+					awaitEvidence("active sockets closed by network loss") { udp.isClosed && tcp.isClosed }
+					check(runCatching { tcp.getOutputStream().write(1) }.exceptionOrNull() is IOException)
+					check(runCatching { udp.send(DatagramPacket(byteArrayOf(1), 1, resolver)) }.exceptionOrNull() is IOException)
+					evidence("loss closed active TCP and UDP sockets before next dispatch")
+				} finally {
+					evidence("TUN evidence=${vpn.packets.sorted()} direct=${witness.observed().sorted()}")
+					witness.verify()
+				}
 			}
 		}
 	}
@@ -162,7 +206,8 @@ class VpnRouteRuntimeTest {
 			for (probe in transports) request(probe, witness.url(probe), route)
 			page = webPage(witness.url(Probe.WEB))
 		})
-		val expected = Probe.entries.filterNot { it == Probe.DNS }.map { it.name } + listOf("DNS1", "DNS28")
+		val expected = Probe.entries.filterNot { it == Probe.DNS }.map { it.name } +
+			listOf("DNS1", "DNS28", "TCP1", "TCP28")
 		try {
 			awaitEvidence("direct controls $phase", 12000) { witness.observed().containsAll(expected) }
 			witness.verify()
@@ -174,7 +219,7 @@ class VpnRouteRuntimeTest {
 
 	private fun tunnelControls(network: Network, vpn: EmulatorVpn) {
 		// An independent HTML document ensures a stalled top-level request can't hide
-		// subresource traffic. A real 302 and its target are required in directControls.
+		// subresource traffic. Only the HTTP 302 response contains the final URL.
 		val top = webPage(labUrl(Probe.WEB))
 		val parts = webPage(labUrl(Probe.WEB),
 			"<img src='${labUrl(Probe.IMAGE)}'><iframe src='${labUrl(Probe.REDIRECT)}'></iframe>")
@@ -195,8 +240,9 @@ class VpnRouteRuntimeTest {
 					}
 				}.awaitAll()
 			}
-			val required = transports.map { it.name } + listOf("WEB", "IMAGE", "REDIRECT", "DNS1", "DNS28")
-			awaitEvidence("SYN and DNS on TUN") { vpn.packets.containsAll(required) }
+			val required = transports.map { it.name } +
+				listOf("WEB", "IMAGE", "REDIRECT", "HTTP302", "TARGET", "FINAL_GET", "DNS1", "DNS28")
+			awaitEvidence("SYN, DNS and final redirect GET on TUN") { vpn.packets.containsAll(required) }
 		} finally {
 			closePage(parts)
 			closePage(top)
@@ -270,12 +316,12 @@ class VpnRouteRuntimeTest {
 	/** Single coordinator changes the route between batches. Never fall back from a dead pin. */
 	private class ProbeFence {
 		private var armed = false
-		private var binding: Pair<Network, EmulatorVpn>? = null
-		private var previous: Closeable? = null
+		@Volatile private var binding: Pair<Network, EmulatorVpn>? = null
+		private val previous = mutableSetOf<Closeable>()
 
+		@Synchronized
 		fun track(socket: Closeable) {
-			check(previous == null)
-			previous = socket
+			check(previous.add(socket))
 		}
 
 		fun arm(state: VpnStatus) {
@@ -284,9 +330,15 @@ class VpnRouteRuntimeTest {
 			hold()
 		}
 
+		@Synchronized
 		fun pin(network: Network, vpn: EmulatorVpn) {
 			check(armed && vpn.live(network))
 			binding = network to vpn
+		}
+
+		@Synchronized
+		fun lost(network: Network) {
+			if (binding?.first == network) hold()
 		}
 
 		fun dispatch(start: (Network?) -> Unit): Boolean {
@@ -299,10 +351,11 @@ class VpnRouteRuntimeTest {
 			return true
 		}
 
+		@Synchronized
 		private fun hold() {
 			binding = null
-			previous?.close()
-			previous = null
+			previous.forEach { it.close() }
+			previous.clear()
 		}
 
 		fun off(state: VpnStatus) {

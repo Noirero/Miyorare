@@ -1,6 +1,7 @@
 package org.koitharu.kotatsu.core.network.vpn.lab
 
 import java.io.Closeable
+import java.io.DataInputStream
 import java.io.IOException
 import java.net.DatagramPacket
 import java.net.DatagramSocket
@@ -19,6 +20,7 @@ internal class LoopbackObserver : Closeable {
 	private val http = ServerSocket(0, 32, v4)
 	private val http6 = ServerSocket(0, 4, v6)
 	private val resolver = DatagramSocket(0, v4)
+	private val tcpResolver = ServerSocket(0, 4, v4)
 	private val workers = Executors.newCachedThreadPool()
 	private val fault = AtomicReference<Throwable?>()
 	private val protected = AtomicReference<String?>()
@@ -29,6 +31,7 @@ internal class LoopbackObserver : Closeable {
 	init {
 		serve(http)
 		serve(http6)
+		serve(tcpResolver)
 		workers.execute {
 			while (!resolver.isClosed) {
 				try {
@@ -71,12 +74,17 @@ internal class LoopbackObserver : Closeable {
 	}
 
 	fun dnsControl(type: Int) {
-		val query = question(type)
+		val query = DnsFixture.question(type)
 		DatagramSocket(0, v4).use { socket ->
 			socket.soTimeout = 3000
 			socket.send(DatagramPacket(query, query.size, v4, resolver.localPort))
-			socket.receive(DatagramPacket(query, query.size))
-			check(query[3] == 0x83.toByte())
+			val answer = DatagramPacket(ByteArray(512), 512)
+			socket.receive(answer)
+			check(answer.data.copyOf(answer.length).contentEquals(DnsFixture.negativeAnswer(query)))
+		}
+		Socket(v4, tcpResolver.localPort).use { socket ->
+			socket.soTimeout = 3000
+			exchangeTcpDns(socket, type)
 		}
 	}
 
@@ -94,7 +102,7 @@ internal class LoopbackObserver : Closeable {
 					protected.get()?.let { leaks.add("$it/connect") }
 					workers.execute {
 						try {
-							socket.use(::respond)
+							socket.use { if (server === tcpResolver) answerTcpDns(it) else respond(it) }
 						} catch (_: IOException) {
 							// WebView may cancel speculative requests. A direct accept still counts.
 						}
@@ -104,6 +112,17 @@ internal class LoopbackObserver : Closeable {
 				}
 			}
 		}
+	}
+
+	private fun answerTcpDns(socket: Socket) {
+		socket.soTimeout = 3000
+		val input = DataInputStream(socket.getInputStream())
+		check(input.readUnsignedShort() == DnsFixture.LENGTH)
+		val message = ByteArray(DnsFixture.LENGTH).also { input.readFully(it) }
+		val type = message[message.size - 3].toInt()
+		check(type in DnsFixture.types && message.contentEquals(DnsFixture.question(type)))
+		record("TCP$type")
+		socket.getOutputStream().write(byteArrayOf(0, message.size.toByte()) + DnsFixture.negativeAnswer(message))
 	}
 
 	private fun respond(socket: Socket) {
@@ -147,16 +166,21 @@ internal class LoopbackObserver : Closeable {
 		http.close()
 		http6.close()
 		resolver.close()
+		tcpResolver.close()
 		workers.shutdownNow()
 	}
 
 	companion object {
 		private val GIF = java.util.Base64.getDecoder().decode("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==")
-
-		// miyo-ci.test. A or AAAA, no user data and no system resolver.
-		fun question(type: Int) = byteArrayOf(
-			42, type.toByte(), 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 7,
-		) + "miyo-ci".toByteArray() + byteArrayOf(4) + "test".toByteArray() +
-			byteArrayOf(0, 0, type.toByte(), 0, 1)
 	}
+}
+
+internal fun exchangeTcpDns(socket: Socket, type: Int, sent: () -> Unit = {}) {
+	val query = DnsFixture.question(type)
+	socket.getOutputStream().write(byteArrayOf(0, query.size.toByte()) + query)
+	sent()
+	val input = DataInputStream(socket.getInputStream())
+	check(input.readUnsignedShort() == query.size)
+	val answer = ByteArray(query.size).also { input.readFully(it) }
+	check(answer.contentEquals(DnsFixture.negativeAnswer(query)))
 }

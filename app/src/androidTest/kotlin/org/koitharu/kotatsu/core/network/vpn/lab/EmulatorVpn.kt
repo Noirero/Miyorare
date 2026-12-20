@@ -6,8 +6,10 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.net.ConnectivityManager
+import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.VpnService
 import android.os.Build
 import android.os.IBinder
@@ -22,6 +24,8 @@ import androidx.activity.ComponentActivity
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.Closeable
+import java.net.Inet4Address
+import java.net.Inet6Address
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -45,6 +49,7 @@ internal fun awaitEvidence(label: String, timeout: Long = 8000, predicate: () ->
 /** Instrumented UID owns the real Android VPN. No test key, packet forwarding or app-op grants. */
 internal class EmulatorVpn(
 	private val host: ActivityScenario<ComponentActivity>,
+	private val onLoss: (Network) -> Unit,
 ) : Closeable, ServiceConnection {
 	private val instrumentation = InstrumentationRegistry.getInstrumentation()
 	private val context = instrumentation.targetContext
@@ -56,7 +61,30 @@ internal class EmulatorVpn(
 	private val tun = AtomicReference<ParcelFileDescriptor?>()
 	private var bound = false
 	private var enabled = false
-	private var pinned: Network? = null
+	@Volatile private var pinned: Network? = null
+	private var observing = false
+	private val ready = ConcurrentHashMap.newKeySet<Network>()
+	private val callback = object : ConnectivityManager.NetworkCallback() {
+		override fun onLinkPropertiesChanged(network: Network, links: LinkProperties) {
+			// Polling allNetworks can see an address before netd installs its routes.
+			// Use the ordered callback, and require positive packet evidence after binding.
+			val routes = links.routes.filter { it.isDefaultRoute && it.`interface` == links.interfaceName }
+			if (links.interfaceName != null &&
+				links.linkAddresses.any { it.address.hostAddress == "192.0.2.1" } &&
+				links.dnsServers.any { it.hostAddress == "192.0.2.53" } &&
+				routes.any { it.destination.address is Inet4Address } &&
+				routes.any { it.destination.address is Inet6Address }
+			) {
+				if (ready.add(network)) evidence("VPN callback: both default routes and test DNS present")
+			} else if (ready.remove(network)) onLoss(network)
+		}
+
+		override fun onLost(network: Network) {
+			ready.remove(network)
+			onLoss(network)
+			evidence("VPN callback: lost")
+		}
+	}
 	private lateinit var service: VpnService
 	val packets = ConcurrentHashMap.newKeySet<String>()
 
@@ -89,6 +117,11 @@ internal class EmulatorVpn(
 		val intent = Intent("org.noirero.miyorare.debug.VPN_TEST").setComponent(component)
 		bound = context.bindService(intent, this, Context.BIND_AUTO_CREATE)
 		check(bound && connected.await(6, TimeUnit.SECONDS)) { "Could not bind test VPN host" }
+		manager.registerNetworkCallback(
+			NetworkRequest.Builder().clearCapabilities().addTransportType(NetworkCapabilities.TRANSPORT_VPN).build(),
+			callback,
+		)
+		observing = true
 	}
 
 	private fun acceptSystemDialog() {
@@ -114,6 +147,7 @@ internal class EmulatorVpn(
 	override fun onServiceConnected(name: ComponentName, binder: IBinder) {
 		service = (binder as Supplier<*>).get() as VpnService
 		(binder as Consumer<Runnable>).accept(Runnable {
+			pinned?.let(onLoss)
 			tun.getAndSet(null)?.close()
 			evidence("onRevoke=received")
 			revoked.countDown()
@@ -122,6 +156,7 @@ internal class EmulatorVpn(
 	}
 
 	override fun onServiceDisconnected(name: ComponentName) {
+		pinned?.let(onLoss)
 		tun.getAndSet(null)?.close()
 	}
 
@@ -141,10 +176,8 @@ internal class EmulatorVpn(
 		tun.set(descriptor)
 		thread(name = "vpn-test-sink", isDaemon = true) { observe(descriptor) }
 		var current: Network? = null
-		awaitEvidence("VPN address and UID route") {
-			current = networks().singleOrNull { network ->
-				manager.getLinkProperties(network)?.linkAddresses?.any { it.address.hostAddress == "192.0.2.1" } == true
-			}
+		awaitEvidence("VPN callback with address, IPv4/IPv6 default routes and DNS") {
+			current = networks().singleOrNull { it != pinned && it in ready }
 			current != null
 		}
 		val network = checkNotNull(current)
@@ -156,11 +189,14 @@ internal class EmulatorVpn(
 	}
 
 	fun live(network: Network): Boolean = tun.get() != null && manager.boundNetworkForProcess == network &&
-		network in networks() && revoked.count != 0L
+		network in ready && network in networks() && revoked.count != 0L
 
 	private fun observe(descriptor: ParcelFileDescriptor) {
 		val bytes = ByteArray(65535)
 		val destination = byteArrayOf(-64, 0, 2, 2)
+		val peer = TunnelPeer { id ->
+			if (packets.add(id)) evidence("TUN exchange=$id")
+		}
 		while (tun.get() === descriptor) {
 			val size = try {
 				Os.read(descriptor.fileDescriptor, bytes, 0, bytes.size)
@@ -173,6 +209,16 @@ internal class EmulatorVpn(
 				break
 			}
 			if (size <= 0 || tun.get() !== descriptor) break
+			val reply = peer.reply(bytes, size)
+			if (reply != null) {
+				try {
+					if (Os.write(descriptor.fileDescriptor, reply, 0, reply.size) != reply.size) {
+						evidence("incomplete test TUN reply")
+					}
+				} catch (error: ErrnoException) {
+					if (tun.get() === descriptor) evidence("TUN reply error errno=${error.errno}")
+				}
+			}
 			val probe = Probe.packet(bytes, size, destination) ?: continue
 			val id = if (probe == Probe.DNS) {
 				// Parse the first uncompressed question only, never log packet bytes.
@@ -185,8 +231,9 @@ internal class EmulatorVpn(
 	}
 
 	fun drop() {
+		val old = checkNotNull(pinned)
 		tun.getAndSet(null)?.close()
-		awaitEvidence("VPN gone after closing descriptor") { pinned !in networks() }
+		awaitEvidence("VPN gone after closing descriptor") { old !in ready && old !in networks() }
 		evidence("descriptor closed, network lost, no explicit unbind")
 	}
 
@@ -263,6 +310,7 @@ internal class EmulatorVpn(
 		try {
 			off()
 		} finally {
+			if (observing) manager.unregisterNetworkCallback(callback)
 			if (bound) context.unbindService(this)
 			if (enabled) {
 				pm.setComponentEnabledSetting(component, PackageManager.COMPONENT_ENABLED_STATE_DEFAULT, PackageManager.DONT_KILL_APP)
