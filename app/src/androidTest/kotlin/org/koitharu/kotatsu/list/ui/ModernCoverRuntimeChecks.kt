@@ -292,6 +292,7 @@ internal object ModernCoverRuntimeChecks {
 				assertFalse(edge.isClickable)
 				assertEquals(image.width, edge.width)
 				assertEquals(image.height, edge.height)
+				assertEquals(bounds(parent, image), bounds(parent, edge))
 				edge.draw(canvas)
 			}
 			bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
@@ -313,6 +314,11 @@ internal object ModernCoverRuntimeChecks {
 				assertEquals(style.name, expectedWidth, stroke?.strokeWidth ?: 0f, 0f)
 				assertEquals(style.animated, parent.children.any { it is CoverBorderMotionView })
 				assertEquals(style.hasStroke && !style.animated, stroke != null)
+				if (stroke != null) {
+					bitmap.eraseColor(Color.TRANSPARENT)
+					stroke.draw(canvas)
+					assertPerimeter(bitmap, style, image.width, image.height, density)
+				}
 				val sample = fingerprint()
 				assertEquals(style.name, style == Border.NONE, sample == bare)
 				if (book === manga) samples[style] = sample else assertEquals(style.name, samples[style], sample)
@@ -373,8 +379,12 @@ internal object ModernCoverRuntimeChecks {
 						assertTrue("Title must grow: $detail", current.titleHeight > single.titleHeight)
 						assertEquals("Cover must not resize: $detail", single.coverHeight, current.coverHeight)
 					}
-					if (style == Border.SHADOWBOX) {
+					val language = overlay.findViewById<TextView>(R.id.cover_language)
+					assertTrue(language.isVisible)
+					assertEquals("ID", language.text.toString())
+					if (lines == 2 || style == Border.SHADOWBOX) {
 						val initial = android.graphics.RectF(panel)
+						val badgeBefore = bounds(overlay, badge)
 						val before = bounds(holder.itemView as ViewGroup, title)
 						for ((percent, alpha) in listOf(0 to 0, 50 to 128, 100 to 255)) {
 							preferences.edit().putInt(opacity, percent).apply()
@@ -382,6 +392,11 @@ internal object ModernCoverRuntimeChecks {
 							assertEquals(alpha, overlay.titlePanelAlpha)
 							assertEquals(initial, panel)
 							assertEquals(before, bounds(holder.itemView as ViewGroup, title))
+							assertEquals(badgeBefore, bounds(overlay, badge))
+							assertTrue(badge.isVisible && language.isVisible && badge.bottom < panel.top)
+							if (style.hasStroke) {
+								assertBottomEdge(image, overlay, bitmap, canvas, style, percent)
+							}
 						}
 					}
 				}
@@ -500,6 +515,7 @@ internal object ModernCoverRuntimeChecks {
 					rim.setBounds(0, 0, width, height)
 					bitmap.eraseColor(Color.TRANSPARENT)
 					rim.draw(canvas)
+					assertPerimeter(bitmap, style, width, height, density)
 					assertEquals(Color.TRANSPARENT, bitmap.getPixel(width / 2, height / 2))
 					assertEquals(style.name, style == Border.CORNER, bitmap.getPixel(width / 2, 0) == Color.TRANSPARENT)
 					bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
@@ -518,6 +534,7 @@ internal object ModernCoverRuntimeChecks {
 					fun sample(time: Long?): Int {
 						bitmap.eraseColor(Color.TRANSPARENT)
 						edge.draw(canvas, time)
+						assertPerimeter(bitmap, style, width, height, density)
 						bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
 						assertTrue("Empty $style", pixels.any { it != Color.TRANSPARENT })
 						if (hasGlow) {
@@ -552,6 +569,75 @@ internal object ModernCoverRuntimeChecks {
 		bitmap.recycle()
 	}
 
+	// Use the same parent draw for each sample. Drawing an ImageView directly can produce
+	// different artwork pixels from drawing it as a child on a software canvas.
+	private fun assertBottomEdge(
+		image: CoverImageView, overlay: FavouriteCoverOverlayView, bitmap: Bitmap, canvas: Canvas,
+		style: Border, percent: Int,
+	) {
+		val frame = image.parent as ViewGroup
+		val edge = frame.getChildAt(frame.childCount - 1)
+		assertTrue(edge is StaticCoverEdge || edge is CoverBorderMotionView)
+		assertTrue(edge.isVisible && overlay.isVisible)
+		image.setImageDrawable(ColorDrawable(Color.rgb(13, 77, 31)))
+		fun bottomRow(): IntArray {
+			bitmap.eraseColor(Color.TRANSPARENT)
+			frame.draw(canvas)
+			return IntArray(bitmap.width).also {
+				bitmap.getPixels(it, 0, bitmap.width, 0, bitmap.height - 1, bitmap.width, 1)
+			}
+		}
+
+		val artwork: IntArray
+		val bordered: IntArray
+		try {
+			overlay.visibility = View.INVISIBLE
+			edge.visibility = View.INVISIBLE
+			artwork = bottomRow()
+			edge.visibility = View.VISIBLE
+			bordered = bottomRow()
+		} finally {
+			edge.visibility = View.VISIBLE
+			overlay.visibility = View.VISIBLE
+		}
+		val middle = bitmap.width / 2
+		assertEquals(255, Color.alpha(artwork[middle]))
+		if (style == Border.CORNER) {
+			// The middle is deliberately open. Both bottom corner marks must still be present.
+			assertEquals(artwork[middle], bordered[middle])
+			assertTrue((0 until middle).any { artwork[it] != bordered[it] })
+			assertTrue((middle + 1 until bitmap.width).any { artwork[it] != bordered[it] })
+		} else {
+			assertNotEquals("$style bottom edge missing", artwork[middle], bordered[middle])
+		}
+		assertArrayEquals("$style bottom at $percent%", bordered, bottomRow())
+	}
+
+	// Check the outermost pixels, including both moving and reduced-motion poses.
+	private fun assertPerimeter(bitmap: Bitmap, style: Border, width: Int, height: Int, density: Float) {
+		val label = "$style ${width}x$height"
+		val right = width - 1
+		val bottom = height - 1
+		fun painted(x: Int, y: Int) = Color.alpha(bitmap.getPixel(x, y)) > 0
+		val continuous = style != Border.CORNER
+		assertEquals("$label left", continuous, painted(0, height / 2))
+		assertEquals("$label right", continuous, painted(right, height / 2))
+		assertEquals("$label top", continuous, painted(width / 2, 0))
+		assertEquals("$label bottom", continuous, painted(width / 2, bottom))
+
+		// A circular corner of radius r crosses the diagonal at r * (1 - 1 / sqrt(2)).
+		val radius = minOf(MiyorareVisualTokens.RADIUS_COVER_DP * density, minOf(width, height) / 2f)
+		val d = (radius * (1f - 1f / kotlin.math.sqrt(2f))).toInt()
+		for (x in listOf(0, right)) for (y in listOf(0, bottom)) {
+			assertFalse("$label square corner at ($x,$y)", painted(x, y))
+			val arcX = if (x == 0) d else right - d
+			val arcY = if (y == 0) d else bottom - d
+			// A fractional density can put the crossing between two pixel centres.
+			val adjacent = arcX + if (x == 0) 1 else -1
+			assertTrue("$label missing arc at ($arcX,$arcY)", painted(arcX, arcY) || painted(adjacent, arcY))
+		}
+	}
+
 	private fun assertEdgeGlow(
 		pixels: IntArray, stride: Int, width: Int, height: Int, density: Float, style: Border, time: Long?,
 	) {
@@ -562,9 +648,9 @@ internal object ModernCoverRuntimeChecks {
 
 		// The rim must stay brighter than the light fading into the artwork.
 		fun alphaAt(depth: Float) = Color.alpha(pixels[(depth * unit).toInt() * stride + width / 2])
-		val rim = alphaAt(2f)
-		val near = alphaAt(3.5f)
-		val faint = alphaAt(5.5f)
+		val rim = alphaAt(1f)
+		val near = alphaAt(2.5f)
+		val faint = alphaAt(4.5f)
 		assertTrue("$label rim=$rim near=$near faint=$faint", rim > near && near > faint && faint > 0)
 
 		// Measure from the rounded edge, using the outer corner of each pixel for partial AA coverage.
@@ -574,11 +660,11 @@ internal object ModernCoverRuntimeChecks {
 			val dx = (radius - minOf(x, width - 1 - x)).coerceAtLeast(0f)
 			val dy = (radius - minOf(y, height - 1 - y)).coerceAtLeast(0f)
 			val depth = radius - hypot(dx, dy)
-			if (depth >= 6.5f * unit) {
+			if (depth >= 5.5f * unit) {
 				fail("$label covers the artwork at ($x,$y) depth=$depth alpha=$alpha")
 			}
 			// Only the faintest stroke (at most one sixth opacity) may reach the inner fringe.
-			if (depth >= 5.5f * unit && alpha > 43) {
+			if (depth >= 4.5f * unit && alpha > 43) {
 				fail("$label glow too strong at ($x,$y) depth=$depth alpha=$alpha")
 			}
 		}
