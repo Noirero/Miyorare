@@ -157,6 +157,7 @@ class SettingsSearchHelper @Inject constructor(
                 addItem(AppSettings.KEY_PROGRESS_INDICATORS, R.string.show_reading_indicators, breadcrumbs = crumbs, fragmentClass = AppearanceSettingsFragment::class.java)
                 addItem(AppSettings.KEY_MANGA_LIST_BADGES, R.string.badges_in_lists, breadcrumbs = crumbs, fragmentClass = AppearanceSettingsFragment::class.java, keywordArrayRes = intArrayOf(R.array.list_badges))
                 addItem(FavouriteTitleMotion.KEY, R.string.favourites_title_animation, breadcrumbs = crumbs, fragmentClass = AppearanceSettingsFragment::class.java)
+                addItem(MiyorareAppearance.KEY_FAVOURITES_TITLE_BACKGROUND_OPACITY, R.string.favourites_title_opacity, breadcrumbs = crumbs, fragmentClass = AppearanceSettingsFragment::class.java, keywordText = listOf("Kepekatan background judul", "Title background opacity"))
                 addItem(MiyorareAppearance.KEY_FAVOURITES_CARD_BORDER_STYLE, R.string.miyorare_favourites_border_style, breadcrumbs = crumbs, fragmentClass = AppearanceSettingsFragment::class.java, keywordText = MiyorareFavouritesCardBorderStyle.entries.map { ctx.getString(it.titleResId) })
                 addItem(FavouriteHeaderScrollMode.KEY_PREFERENCE, R.string.favourites_scroll_mode, breadcrumbs = crumbs, fragmentClass = AppearanceSettingsFragment::class.java)
                 addItem(AppSettings.KEY_FAVOURITES_LIST_LOADING_MODE, R.string.favourites_loading_mode, breadcrumbs = crumbs, fragmentClass = AppearanceSettingsFragment::class.java)

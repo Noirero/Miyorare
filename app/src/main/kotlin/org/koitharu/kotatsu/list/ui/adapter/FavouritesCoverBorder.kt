@@ -3,7 +3,6 @@ package org.koitharu.kotatsu.list.ui.adapter
 import android.content.res.ColorStateList
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.LinearGradient
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
@@ -45,63 +44,84 @@ internal fun configureCoverGlow(
 	}
 }
 
-/** One border owner per opted-in cover. Its overlay stays below sibling scrims, badges and selection. */
+/** Draw above the measured title, metadata and progress. No border layer handles input. */
 internal class FavouritesCoverBorder(
 	private val cover: ShapeableImageView,
 	private val colors: BorderColors,
-) : View.OnLayoutChangeListener {
-	private val density = cover.resources.displayMetrics.density
-	private var rim: CoverRimDrawable? = null
-	private var motion: CoverBorderMotionView? = null
-	val visible: Boolean
-		get() = cover.strokeWidth > 0f || rim?.isVisible == true || motion?.visibility == View.VISIBLE
+) {
+	private var style: Border? = null
+	private var layer: View? = null
+	private val parent get() = cover.parent as FrameLayout
+	val visible: Boolean get() = layer?.visibility == View.VISIBLE
 
 	fun show(style: Border, ready: Boolean) {
-		val previous = rim
-		if (previous != null && previous.style != style) {
-			cover.overlay.remove(previous)
-			cover.removeOnLayoutChangeListener(this)
-			rim = null
-		}
-		cover.strokeColor = if (style == Border.BOLD) colors.boldStroke else colors.originalStroke
-		cover.strokeWidth = when {
-			!ready || !style.hasStroke || style.customRim -> 0f
-			style == Border.BOLD -> 2f * density
-			else -> MiyorareFavouritesVisualSpec.MANGA_CARD_BORDER_WIDTH_DP * density
-		}
-		val layer = motion
-		if (layer != null && layer.style != style) {
-			(cover.parent as FrameLayout).removeView(layer)
-			motion = null
-		}
-		if (style.animated) {
-			// Reserve a sibling directly above the artwork, below the existing scrim and badges.
-			// Its display list can update without recording the image or rebinding the card.
-			val edge = motion ?: CoverBorderMotionView(cover, style, colors).also {
-				val parent = cover.parent as FrameLayout
-				parent.addView(it, parent.indexOfChild(cover) + 1, FrameLayout.LayoutParams(
+		if (this.style != style) {
+			layer?.let(parent::removeView)
+			cover.strokeWidth = 0f
+			parent.clipChildren = style != Border.SHADOWBOX
+			layer = when {
+				!style.hasStroke -> null
+				style.animated -> CoverBorderMotionView(cover, style, colors)
+				else -> StaticCoverEdge(cover, style, colors)
+			}?.also {
+				parent.addView(it, FrameLayout.LayoutParams(
 					FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT,
 				))
-				motion = it
 			}
-			edge.visibility = if (ready) View.VISIBLE else View.INVISIBLE
-			return
+			this.style = style
 		}
-		if (ready && style.customRim && rim == null) {
-			val drawable = CoverRimDrawable(style, colors, density)
-			drawable.setBounds(0, 0, cover.width, cover.height)
-			rim = drawable
-			cover.addOnLayoutChangeListener(this)
-			cover.overlay.add(drawable)
-		}
-		rim?.setVisible(ready, false)
+		layer?.visibility = if (ready) View.VISIBLE else View.INVISIBLE
 	}
 
-	override fun onLayoutChange(
-		v: View, left: Int, top: Int, right: Int, bottom: Int,
-		oldLeft: Int, oldTop: Int, oldRight: Int, oldBottom: Int,
-	) {
-		rim?.setBounds(0, 0, right - left, bottom - top)
+	// The progress indicator is reparented to the cover during the first bind.
+	fun finishBinding() {
+		layer?.let { if (parent.getChildAt(parent.childCount - 1) !== it) it.bringToFront() }
+	}
+
+	fun setAura(color: Int) {
+		(layer as? StaticCoverEdge)?.setAura(color)
+	}
+}
+
+internal class StaticCoverEdge(
+	private val cover: ShapeableImageView,
+	private val style: Border,
+	colors: BorderColors,
+) : View(cover.context) {
+	private val density = resources.displayMetrics.density
+	private val rim = if (style.customRim) CoverRimDrawable(style, colors, density) else null
+	// Match ShapeableImageView's original centred, clipped stroke on the exact same outline.
+	private val stroke = if (rim == null) Paint(Paint.ANTI_ALIAS_FLAG).apply {
+		this.style = Paint.Style.STROKE
+		color = (if (this@StaticCoverEdge.style == Border.BOLD) colors.boldStroke else colors.originalStroke).defaultColor
+		strokeWidth = (if (this@StaticCoverEdge.style == Border.BOLD) 2f
+			else MiyorareFavouritesVisualSpec.MANGA_CARD_BORDER_WIDTH_DP) * density
+	} else null
+	internal val strokeWidth get() = stroke?.strokeWidth ?: 0f
+	private val radius = MiyorareVisualTokens.RADIUS_COVER_DP * density
+
+	init {
+		importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+	}
+
+	fun setAura(color: Int) {
+		if (style == Border.SHADOWBOX && rim != null && rim.aura != color) {
+			rim.aura = color
+			invalidate()
+		}
+	}
+
+	override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+		setMeasuredDimension(cover.measuredWidth, cover.measuredHeight)
+	}
+
+	override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+		rim?.setBounds(0, 0, w, h)
+	}
+
+	override fun onDraw(canvas: Canvas) {
+		rim?.draw(canvas)
+		if (stroke != null) canvas.drawRoundRect(0f, 0f, width.toFloat(), height.toFloat(), radius, radius, stroke)
 	}
 }
 
@@ -143,6 +163,11 @@ internal class CoverRimDrawable(
 	private val rect = RectF()
 	private var radius = 0f
 	private var unit = 0f
+	var aura = ShadowboxAura.NEUTRAL
+		set(value) {
+			field = value
+			onBoundsChange(bounds)
+		}
 
 	override fun draw(canvas: Canvas) {
 		if (!isVisible) return
@@ -162,13 +187,11 @@ internal class CoverRimDrawable(
 		unit = min(density, shortSide / 72f)
 		with(colors) {
 			when (style) {
-				Border.GRADIENT -> rim(2f, Color.WHITE, diagonal(
-					intArrayOf(bright, edge, middle, mix(tint, Color.WHITE, 0.34f), bright),
-					floatArrayOf(0f, 0.24f, 0.53f, 0.77f, 1f),
-				))
+				Border.GRADIENT -> rim(2f, Color.WHITE,
+					SweepGradient(rect.centerX(), rect.centerY(), CoverSpectrum.pastel(), null))
 				Border.CORNER -> corners()
-				Border.BEVEL -> depth(raised = true)
-				Border.SHADOWBOX -> depth(raised = false)
+				Border.BEVEL -> bevel()
+				Border.SHADOWBOX -> shadowbox()
 				else -> error("Native strokes do not need a custom rim")
 			}
 		}
@@ -196,9 +219,6 @@ internal class CoverRimDrawable(
 		layer(outline((inset + width / 2f) * unit), color, width, shader)
 	}
 
-	private fun diagonal(stops: IntArray, positions: FloatArray) =
-		LinearGradient(rect.left, rect.top, rect.right, rect.bottom, stops, positions, Shader.TileMode.CLAMP)
-
 	// The four transitions follow the actual corners even on very short or tall cards.
 	private fun directional(top: Int, left: Int, bottom: Int, right: Int): Shader {
 		val a = (atan2(rect.height(), rect.width()) / (2 * Math.PI)).toFloat()
@@ -211,22 +231,27 @@ internal class CoverRimDrawable(
 		)
 	}
 
-	private fun depth(raised: Boolean) {
+	private fun bevel() {
 		val light = mix(colors.edge, Color.WHITE, 0.63f)
 		val soft = mix(colors.edge, Color.WHITE, 0.26f)
 		val shade = mix(colors.ceramic, colors.edge, 0.26f)
 		val deep = colors.ceramic
-		if (raised) {
-			rim(2.5f, Color.WHITE, directional(light, soft, deep, shade))
-			rim(1f, Color.WHITE, directional(0x50FFFFFF, 0x32FFFFFF, 0x66000000, 0x44000000), 2.5f)
-		} else {
-			rim(1.5f, Color.WHITE, directional(deep, shade, light, soft))
-			// Recessed, progressively softer inset shade. No blur pass or exterior shadow.
-			for (i in 0..4) {
-				val dark = ColorUtils.setAlphaComponent(deep, 212 - i * 47)
-				val faint = ColorUtils.setAlphaComponent(deep, (134 - i * 54).coerceAtLeast(0))
-				rim(1.1f, Color.WHITE, directional(dark, dark, faint, faint), 1.5f + i)
-			}
+		rim(2.5f, Color.WHITE, directional(light, soft, deep, shade))
+		rim(1f, Color.WHITE, directional(0x50FFFFFF, 0x32FFFFFF, 0x66000000, 0x44000000), 2.5f)
+	}
+
+	private fun shadowbox() {
+		// Concentric strokes occupy only the card gutter and the inset edge. No blur pass.
+		for (i in 0..3) {
+			layer(outline(-(i + 0.5f) * unit), ColorUtils.setAlphaComponent(aura, 100 - i * 29), 1.15f)
+		}
+		val dark = mix(aura, Color.BLACK, 0.83f)
+		val lip = mix(aura, Color.WHITE, 0.32f)
+		rim(1.5f, Color.WHITE, directional(dark, dark, lip, aura))
+		for (i in 0..4) {
+			val deep = ColorUtils.setAlphaComponent(dark, 218 - i * 46)
+			val soft = ColorUtils.setAlphaComponent(dark, 160 - i * 36)
+			rim(1.1f, Color.WHITE, directional(deep, deep, soft, soft), 1.5f + i)
 		}
 	}
 
@@ -252,4 +277,14 @@ internal class CoverRimDrawable(
 		}
 		return result
 	}
+}
+
+/** Keep the scrim inside the full depth of the selected edge, even at 100% black. */
+internal val Border.titleClearanceDp: Float get() = when (this) {
+	Border.NONE -> 0f
+	Border.DEFAULT, Border.THIN -> 1f
+	Border.BOLD, Border.GRADIENT, Border.CORNER -> 2f
+	Border.BEVEL -> 4f
+	Border.SHADOWBOX, Border.PULSE, Border.BREATHING_GRADIENT -> 6.5f
+	else -> 4f
 }

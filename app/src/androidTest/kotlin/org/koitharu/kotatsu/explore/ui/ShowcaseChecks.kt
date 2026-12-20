@@ -31,6 +31,7 @@ import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.core.graphics.ColorUtils
+import androidx.core.graphics.Insets
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
@@ -163,6 +164,9 @@ internal fun ComposeTestRule.checkShowcaseContinuity(loader: ImageLoader) {
 			entry = ItemExploreRailBinding.inflate(host.layoutInflater, binding.pagerContainer, false)
 			binding.pagerContainer.addView(entry.root)
 			panel.bindEntry(entry)
+			val overlay = host.resources.getDimensionPixelSize(R.dimen.list_spacing_large) * 3
+			panel.applyInsets(Insets.of(0, 0, 0, overlay))
+			assertEquals(overlay, binding.showcasePanel.paddingBottom)
 		}
 		waitUntil(5_000) { entry.root.isLaidOut }
 		scenario.onActivity { entry.dragThumb(returning = false) }
@@ -216,6 +220,10 @@ internal fun ComposeTestRule.checkShowcaseContinuity(loader: ImageLoader) {
 		assertEquals(before, position(), 0f)
 		scenario.onActivity {
 			assertEquals(1, subscriptions)
+			val safeBottom = binding.showcasePanel.height - binding.showcasePanel.paddingBottom
+			val rail = binding.showcaseReturn.root
+			assertTrue(rail.height > 0 && rail.top >= 0 && rail.bottom <= safeBottom)
+			assertTrue(binding.showcaseReturn.railThumb.bottom <= rail.height)
 			binding.showcaseReturn.dragThumb(returning = true, shortBy = 1)
 		}
 		waitUntil(5_000) { binding.layoutContent.visibility == View.INVISIBLE }

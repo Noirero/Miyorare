@@ -1582,7 +1582,19 @@ class DiscoveryNavigationRuntimeTest {
 			val originalCalls = calls.get()
 			ActivityScenario.launch<SettingsActivity>(Intent(app, SettingsActivity::class.java)).use { scenario ->
 				scenario.onActivity { it.openFragment(NavigationTransitionSettingsFragment::class.java, null, false) }
-				compose.waitUntil(10000) { compose.onAllNodesWithText(app.getString(R.string.navigation_motion_title)).fetchSemanticsNodes().isNotEmpty() }
+				val motionTitle = app.getString(R.string.navigation_motion_title)
+				compose.waitUntil(10000) {
+					// The outgoing Compose root can detach before the new fragment resumes.
+					var pageReady = false
+					scenario.onActivity { activity ->
+						val page = activity.supportFragmentManager.findFragmentById(R.id.container)
+						pageReady = activity.lifecycle.currentState == Lifecycle.State.RESUMED &&
+							activity.hasWindowFocus() && page is NavigationTransitionSettingsFragment &&
+							page.isResumed && page.view?.isShown == true
+					}
+					pageReady && compose.onAllNodesWithText(motionTitle)
+						.fetchSemanticsNodes(atLeastOneRootRequired = false).isNotEmpty()
+				}
 				compose.waitForIdle()
 				lateinit var preview: NavigationTransitionPreview
 				lateinit var pages: FrameLayout
@@ -1618,7 +1630,7 @@ class DiscoveryNavigationRuntimeTest {
 					NavigationMotion.FLUID_LENS to R.string.navigation_motion_fluid,
 					NavigationMotion.REFRACT_GLASS to R.string.navigation_motion_refract,
 					NavigationMotion.CLASSIC_GLIDE to R.string.navigation_motion_classic)) {
-					compose.onNodeWithText(app.getString(R.string.navigation_motion_title)).performScrollTo().performClick()
+					compose.onNodeWithText(motionTitle).performScrollTo().performClick()
 					compose.onNodeWithText(app.getString(option)).performClick()
 					compose.waitUntil(5000) { prefs.motion == motion }
 					assertEquals(ScreenTransition.DIRECTIONAL_SLIDE, prefs.transition)

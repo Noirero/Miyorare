@@ -38,6 +38,7 @@ internal fun checkFavouritesBorderPicker(context: Context) {
 	val settings = AppSettings(isolated)
 	val prefs = PreferenceManager.getDefaultSharedPreferences(isolated)
 	val key = MiyorareAppearance.KEY_FAVOURITES_CARD_BORDER_STYLE
+	val opacity = MiyorareAppearance.KEY_FAVOURITES_TITLE_BACKGROUND_OPACITY
 	val design = MiyorareAppearance.KEY_DESIGN_STYLE
 	val app = PreferenceManager.getDefaultSharedPreferences(context)
 	val oldDesign = app.getString(design, null)
@@ -62,9 +63,11 @@ internal fun checkFavouritesBorderPicker(context: Context) {
 		assertTrue(prefs.edit().putString(key, "THIN").commit())
 		runComposeUiTest {
 			val open = mutableStateOf(true)
+			val editOpacity = mutableStateOf(false)
 			setContent {
 				MaterialTheme {
 					if (open.value) FavouritesBorderPicker(prefs) { open.value = false }
+					if (editOpacity.value) TitleOpacityPicker(prefs, Border.GRADIENT) { editOpacity.value = false }
 				}
 			}
 			fun option(style: Border) = onNode(hasText(context.getString(style.titleResId)) and isSelectable())
@@ -119,10 +122,34 @@ internal fun checkFavouritesBorderPicker(context: Context) {
 			tap(R.string.apply)
 			assertEquals("DEFAULT", prefs.getString(key, null))
 			assertFalse(open.value)
+
+			fun slider() = onNodeWithContentDescription(context.getString(R.string.favourites_title_opacity))
+			fun setPercent(value: Int) {
+				slider().assertIsDisplayed().performSemanticsAction(SemanticsActions.SetProgress) { it(value.toFloat()) }
+				onNodeWithText("$value%").assertIsDisplayed()
+			}
+			runOnIdle { editOpacity.value = true }
+			onNodeWithText("50%").assertIsDisplayed()
+			setPercent(0)
+			tap(android.R.string.cancel)
+			assertFalse(prefs.contains(opacity))
+			runOnIdle { editOpacity.value = true }
+			setPercent(100)
+			tap(R.string.apply)
+			assertEquals(100, prefs.getInt(opacity, -1))
+			runOnIdle { editOpacity.value = true }
+			onNodeWithText("100%").assertIsDisplayed()
+			tap(R.string.reset)
+			onNodeWithText("50%").assertIsDisplayed()
+			assertEquals(100, prefs.getInt(opacity, -1))
+			tap(R.string.apply)
+			assertEquals(50, prefs.getInt(opacity, -1))
+			assertEquals("DEFAULT", prefs.getString(key, null))
 		}
-		assertTrue(prefs.edit().putString(key, "COLOR_WAVE").commit())
+		assertTrue(prefs.edit().putInt(opacity, 17).putString(key, "COLOR_WAVE").commit())
 		assertEquals(Border.COLOR_WAVE, settings.miyorareFavouritesCardBorderStyle)
 		settings.resetMiyorareAppearance()
+		assertEquals(50, prefs.getInt(opacity, -1))
 		assertEquals("DEFAULT", prefs.getString(key, null))
 	} finally {
 		app.edit().putString(design, oldDesign).commit()

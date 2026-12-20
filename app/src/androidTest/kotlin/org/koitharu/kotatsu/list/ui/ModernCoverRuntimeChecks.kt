@@ -36,6 +36,7 @@ import org.koitharu.kotatsu.core.prefs.MiyorareAppearance
 import org.koitharu.kotatsu.core.prefs.MiyorareDesignStyle
 import org.koitharu.kotatsu.core.prefs.ProgressIndicatorMode
 import org.koitharu.kotatsu.core.ui.MiyorareFavouritesVisualSpec
+import org.koitharu.kotatsu.core.ui.MiyorareVisualTokens
 import org.koitharu.kotatsu.history.ui.util.ReadingProgressView
 import org.koitharu.kotatsu.favourites.data.EXTRA_FAVOURITE_SPACE
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
@@ -44,6 +45,9 @@ import org.koitharu.kotatsu.image.ui.CoverBorderRequestToken
 import org.koitharu.kotatsu.image.ui.CoverImageView
 import org.koitharu.kotatsu.image.ui.coverBorderRequestTokenKey
 import org.koitharu.kotatsu.list.domain.ReadingProgress
+import org.koitharu.kotatsu.list.ui.adapter.StaticCoverEdge
+import org.koitharu.kotatsu.list.ui.adapter.ShadowboxAura
+import org.koitharu.kotatsu.list.ui.adapter.titleClearanceDp
 import org.koitharu.kotatsu.list.ui.adapter.AnimatedCoverRim
 import org.koitharu.kotatsu.list.ui.adapter.BorderColors
 import org.koitharu.kotatsu.list.ui.adapter.CoverBorderMotionView
@@ -57,6 +61,7 @@ import org.koitharu.kotatsu.list.ui.model.ModernCoverState
 import org.koitharu.kotatsu.list.ui.size.ItemSizeResolver
 import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.parsers.model.MangaTag
+import kotlin.math.hypot
 import kotlin.math.roundToInt
 import org.koitharu.kotatsu.core.prefs.MiyorareFavouritesCardBorderStyle as Border
 
@@ -212,7 +217,8 @@ internal object ModernCoverRuntimeChecks {
 						assertEquals(baseline.strokeWidth, actual.strokeWidth, 0f)
 						assertEquals(baseline.strokeColor?.defaultColor, actual.strokeColor?.defaultColor)
 						assertNull(holder.itemView.getTag(R.id.tag_favourites_cover_pending))
-						assertFalse((actual.parent as ViewGroup).children.any { it is CoverBorderMotionView })
+						assertFalse((actual.parent as ViewGroup).children.any { it is CoverBorderMotionView || it is StaticCoverEdge })
+						assertTrue(holder.itemView.findViewById<FavouriteCoverOverlayView>(R.id.favourite_cover_overlays).titlePanel.isEmpty)
 					}
 					assertEquals(modern, collection.findViewById<View>(R.id.favourite_cover_overlays).isVisible)
 					if (modern) {
@@ -279,9 +285,11 @@ internal object ModernCoverRuntimeChecks {
 			bitmap.eraseColor(Color.TRANSPARENT)
 			image.draw(canvas)
 			val parent = image.parent as ViewGroup
-			val edge = parent.children.filterIsInstance<CoverBorderMotionView>().singleOrNull()
+			val edge = parent.children.filter { it is CoverBorderMotionView || it is StaticCoverEdge }.singleOrNull()
 			if (edge != null && edge.isVisible) {
-				assertEquals(parent.indexOfChild(image) + 1, parent.indexOfChild(edge))
+				assertSame(edge, parent.getChildAt(parent.childCount - 1))
+				assertTrue(parent.indexOfChild(edge) > parent.indexOfChild(image))
+				assertFalse(edge.isClickable)
 				assertEquals(image.width, edge.width)
 				assertEquals(image.height, edge.height)
 				edge.draw(canvas)
@@ -299,7 +307,12 @@ internal object ModernCoverRuntimeChecks {
 			}
 			for (book in listOf(manga, novel)) {
 				bind(style, book)
-				assertEquals(style.name, expectedWidth, image.strokeWidth, 0f)
+				val parent = image.parent as ViewGroup
+				val stroke = parent.children.filterIsInstance<StaticCoverEdge>().singleOrNull()
+				assertEquals(style.name, 0f, image.strokeWidth, 0f)
+				assertEquals(style.name, expectedWidth, stroke?.strokeWidth ?: 0f, 0f)
+				assertEquals(style.animated, parent.children.any { it is CoverBorderMotionView })
+				assertEquals(style.hasStroke && !style.animated, stroke != null)
 				val sample = fingerprint()
 				assertEquals(style.name, style == Border.NONE, sample == bare)
 				if (book === manga) samples[style] = sample else assertEquals(style.name, samples[style], sample)
@@ -310,8 +323,82 @@ internal object ModernCoverRuntimeChecks {
 		// Default and Thin share the crisp 1dp edge. Only the outer decoration adds a halo.
 		assertEquals(samples[Border.DEFAULT], samples[Border.THIN])
 		assertEquals(7, Border.regularStyles.map { samples.getValue(it) }.distinct().size)
-		// An unattached holder has no clock, so every animated choice has the same plain accent line.
-		assertEquals(1, Border.animatedStyles.map { samples.getValue(it) }.distinct().size)
+		val special = setOf(Border.ROTATING_GRADIENT, Border.COLOR_WAVE, Border.PULSE, Border.BREATHING_GRADIENT)
+		val plain = Border.animatedStyles.filterNot { it in special }
+		assertEquals(6, plain.size)
+		assertEquals(1, plain.map { samples.getValue(it) }.distinct().size)
+		assertEquals(5, (special + plain.first()).map { samples.getValue(it) }.distinct().size)
+
+		val opacity = MiyorareAppearance.KEY_FAVOURITES_TITLE_BACKGROUND_OPACITY
+		val original = preferences.all[opacity] as? Int
+		try {
+			val overlay = holder.itemView.findViewById<FavouriteCoverOverlayView>(R.id.favourite_cover_overlays)
+			val badge = overlay.findViewById<View>(R.id.cover_metadata)
+			val title = overlay.titleView
+			data class TitlePlacement(
+				val panelTop: Float,
+				val badgeBottom: Int,
+				val titleTop: Int,
+				val titleHeight: Int,
+				val lines: Int,
+				val coverHeight: Int,
+			)
+			for (style in Border.entries) for (book in listOf(manga, novel)) {
+				lateinit var single: TitlePlacement
+				for ((lines, text) in listOf(1 to "One", 2 to "One\nTwo")) {
+					val value = book.copy(manga = book.manga.copy(title = text), languageLabel = "ID")
+					preferences.edit().putInt(opacity, 100).apply()
+					bind(style, value)
+					val panel = overlay.titlePanel
+					assertFalse(holder.itemView.findViewById<View>(R.id.view_scrim).isVisible)
+					assertTrue(title.isVisible && badge.isVisible)
+					assertEquals(lines, title.lineCount)
+					assertTrue(badge.bottom < panel.top && panel.top < title.top)
+					assertTrue(title.left > panel.left && title.right < panel.right && title.bottom < panel.bottom)
+					assertEquals(title.left, image.height - title.bottom)
+					assertEquals(style.titleClearanceDp * density, panel.left, 0.01f)
+					assertEquals(panel.left, image.width - panel.right, 0.01f)
+					assertEquals(panel.left, image.height - panel.bottom, 0.01f)
+					val current = TitlePlacement(
+						panel.top, badge.bottom, title.top, title.height, title.lineCount, image.height,
+					)
+					if (lines == 1) {
+						single = current
+					} else {
+						val kind = if (book.manga.isNovelContent) "novel" else "manga"
+						val detail = "style=$style kind=$kind holder=${System.identityHashCode(holder)} " +
+							"one=$single two=$current"
+						assertTrue("Panel must move up: $detail", current.panelTop < single.panelTop)
+						assertTrue("Language badge must move up: $detail", current.badgeBottom < single.badgeBottom)
+						assertTrue("Title must grow: $detail", current.titleHeight > single.titleHeight)
+						assertEquals("Cover must not resize: $detail", single.coverHeight, current.coverHeight)
+					}
+					if (style == Border.SHADOWBOX) {
+						val initial = android.graphics.RectF(panel)
+						val before = bounds(holder.itemView as ViewGroup, title)
+						for ((percent, alpha) in listOf(0 to 0, 50 to 128, 100 to 255)) {
+							preferences.edit().putInt(opacity, percent).apply()
+							bind(style, value)
+							assertEquals(alpha, overlay.titlePanelAlpha)
+							assertEquals(initial, panel)
+							assertEquals(before, bounds(holder.itemView as ViewGroup, title))
+						}
+					}
+				}
+			}
+		} finally {
+			if (original == null) preferences.edit().remove(opacity).apply() else preferences.edit().putInt(opacity, original).apply()
+		}
+		assertEquals(ShadowboxAura.NEUTRAL, ShadowboxAura.soften(Color.GRAY))
+		for (color in listOf(Color.BLUE, Color.RED, Color.MAGENTA)) {
+			val hsl = FloatArray(3)
+			ColorUtils.colorToHSL(ShadowboxAura.soften(color), hsl)
+			assertTrue(hsl[1] in 0.41f..0.69f)
+			assertTrue(hsl[2] in 0.53f..0.70f)
+			val source = FloatArray(3)
+			ColorUtils.colorToHSL(color, source)
+			assertEquals(source[0], hsl[0], 1f)
+		}
 
 		fun start(style: Border, url: String): ImageRequest {
 			bind(style, manga.copy(manga = manga.manga.copy(coverUrl = url)))
@@ -396,6 +483,7 @@ internal object ModernCoverRuntimeChecks {
 	}
 
 	private fun checkRimPixels() {
+		val density = 2f
 		val bitmap = Bitmap.createBitmap(288, 344, Bitmap.Config.ARGB_8888)
 		val canvas = Canvas(bitmap)
 		val pixels = IntArray(bitmap.width * bitmap.height)
@@ -422,32 +510,78 @@ internal object ModernCoverRuntimeChecks {
 			for (width in listOf(100, 288)) {
 				val height = width * 344 / 288
 				val reduced = mutableSetOf<Int>()
+				val accents = mutableSetOf<Int>()
 				val moving = mutableSetOf<Int>()
 				for (style in Border.animatedStyles) {
-					val edge = AnimatedCoverRim(style, colors, 2f, width, height)
+					val edge = AnimatedCoverRim(style, colors, density, width, height)
+					val hasGlow = style == Border.PULSE || style == Border.BREATHING_GRADIENT
 					fun sample(time: Long?): Int {
 						bitmap.eraseColor(Color.TRANSPARENT)
 						edge.draw(canvas, time)
 						bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
 						assertTrue("Empty $style", pixels.any { it != Color.TRANSPARENT })
-						for (y in 16 until height - 16) for (x in 16 until width - 16) {
-							if (pixels[y * bitmap.width + x] != Color.TRANSPARENT) fail("$style covers the artwork")
+						if (hasGlow) {
+							assertEdgeGlow(pixels, bitmap.width, width, height, density, style, time)
+						} else {
+							for (y in 16 until height - 16) for (x in 16 until width - 16) {
+								if (pixels[y * bitmap.width + x] != Color.TRANSPARENT) fail("$style covers the artwork")
+							}
 						}
 						return pixels.contentHashCode()
 					}
 					val still = sample(null)
 					reduced.add(still)
-					assertTrue("Accent missing: $style", pixels.any { it == colors.motionAccent })
+					if (hasGlow) {
+						sample(0L)
+						sample(if (style == Border.PULSE) 2_000L else 3_000L)
+					}
+					if (style !in setOf(Border.ROTATING_GRADIENT, Border.COLOR_WAVE, Border.PULSE, Border.BREATHING_GRADIENT)) {
+						assertTrue("Accent missing: $style", pixels.any { it == colors.motionAccent })
+						accents.add(still)
+					}
 					val firstFrame = sample(410L)
 					assertTrue("Indistinct $style", moving.add(firstFrame))
 					assertNotEquals("Stationary $style", firstFrame, sample(2_321L))
 					assertEquals("Reduce Motion: $style", still, sample(null))
 				}
-				assertEquals(1, reduced.size)
+				assertEquals(1, accents.size)
+				assertEquals(5, reduced.size)
 				assertEquals(10, moving.size)
 			}
 		}
 		bitmap.recycle()
+	}
+
+	private fun assertEdgeGlow(
+		pixels: IntArray, stride: Int, width: Int, height: Int, density: Float, style: Border, time: Long?,
+	) {
+		val label = "$style ${width}x$height time=$time"
+		val radius = MiyorareVisualTokens.RADIUS_COVER_DP * density
+		val unit = minOf(density, minOf(width, height) / 72f)
+		assertEquals(label, 6.5f, style.titleClearanceDp, 0f)
+
+		// The rim must stay brighter than the light fading into the artwork.
+		fun alphaAt(depth: Float) = Color.alpha(pixels[(depth * unit).toInt() * stride + width / 2])
+		val rim = alphaAt(2f)
+		val near = alphaAt(3.5f)
+		val faint = alphaAt(5.5f)
+		assertTrue("$label rim=$rim near=$near faint=$faint", rim > near && near > faint && faint > 0)
+
+		// Measure from the rounded edge, using the outer corner of each pixel for partial AA coverage.
+		for (y in 0 until height) for (x in 0 until width) {
+			val alpha = Color.alpha(pixels[y * stride + x])
+			if (alpha == 0) continue
+			val dx = (radius - minOf(x, width - 1 - x)).coerceAtLeast(0f)
+			val dy = (radius - minOf(y, height - 1 - y)).coerceAtLeast(0f)
+			val depth = radius - hypot(dx, dy)
+			if (depth >= 6.5f * unit) {
+				fail("$label covers the artwork at ($x,$y) depth=$depth alpha=$alpha")
+			}
+			// Only the faintest stroke (at most one sixth opacity) may reach the inner fringe.
+			if (depth >= 5.5f * unit && alpha > 43) {
+				fail("$label glow too strong at ($x,$y) depth=$depth alpha=$alpha")
+			}
+		}
 	}
 
 	private fun assertModernProgress(card: ViewGroup, progress: ReadingProgressView) {
