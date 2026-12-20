@@ -5,13 +5,16 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.yield
+import okhttp3.Call
 import okhttp3.CookieJar
+import okhttp3.EventListener
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.junit.Assert.*
 import org.junit.Test
 import org.miyorare.kotatsu.runtime.network.RuntimeNetworkControl
 import java.io.IOException
+import java.lang.ref.Reference
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Proxy
@@ -20,6 +23,7 @@ import java.net.SocketException
 import java.net.URI
 import java.net.UnknownHostException
 import java.util.UUID
+import java.util.WeakHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
@@ -35,6 +39,97 @@ class VpnDispatchTest {
 	private val local = InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))
 	private fun evidence(live: () -> Boolean = { true }) =
 		VpnEvidence(true, true, true, true, route = VpnRoute(SocketFactory.getDefault(), { listOf(local) }, live))
+
+	private class Port : NetworkParticipant {
+		var stops = 0
+		override fun interrupt() { stops++ }
+		override fun idle() = true
+	}
+
+	// JVM only. Clear a real weak entry before it reaches the reference queue, without
+	// depending on GC timing. Access the map only during single-threaded setup.
+	private fun VpnDispatch.participantEntries(): WeakHashMap<*, *> =
+		javaClass.getDeclaredField("participants").apply { isAccessible = true }.get(this) as WeakHashMap<*, *>
+
+	@Test fun clearedSingletonCannotBreakDrainOrReopenDirectAccess() {
+		val gate = VpnDispatch()
+		val socket = gate.socketFactory().createSocket()
+		val port = Port()
+		gate.register(port)
+		val entries = gate.participantEntries()
+		val entry = entries.entries.iterator().next() as Reference<*>
+		assertSame(port, entry.get())
+		entry.clear()
+		assertEquals(1, entries.size)
+		assertFalse(entries.keys.iterator().hasNext())
+
+		gate.interrupt(VpnStatus.Testing)
+		assertTrue(socket.isClosed)
+		assertFalse(gate.allowed)
+		assertThrows(VpnPaused::class.java) { gate.requireAccess() }
+		assertTrue(gate.supportsControl)
+		assertTrue(gate.idle())
+		assertTrue(gate.connect(gate.generation, evidence().route!!))
+		assertFalse(gate.direct)
+		gate.off()
+		assertTrue(gate.direct)
+		assertEquals(0, port.stops)
+	}
+
+	@Test fun cancellationAllowsConcurrentRegistrationAndWeakRemovalWithoutChangingTheDrain() {
+		val gate = VpnDispatch()
+		val original = Port()
+		val late = Port()
+		gate.register(original)
+		val entry = gate.participantEntries().entries.iterator().next() as Reference<*>
+		val entered = CountDownLatch(1)
+		val cancelling = CountDownLatch(1)
+		val release = CountDownLatch(1)
+		val client = gate.manage(OkHttpClient.Builder()
+			.eventListener(object : EventListener() {
+				override fun canceled(call: Call) {
+					cancelling.countDown()
+					check(release.await(10, TimeUnit.SECONDS))
+				}
+			})
+			.addInterceptor {
+				entered.countDown()
+				check(release.await(10, TimeUnit.SECONDS))
+				throw IOException("interrupted")
+			}.build())
+		val call = client.newCall(Request.Builder().url("https://dummy.invalid/").build())
+		val request = FutureTask { runCatching { call.execute().close() } }
+		val drain = FutureTask { gate.interrupt(VpnStatus.Reconnecting(1)) }
+		Thread(request).start()
+		try {
+			assertTrue(entered.await(5, TimeUnit.SECONDS))
+			Thread(drain).start()
+			assertTrue(cancelling.await(5, TimeUnit.SECONDS))
+			// The original is already in the drain. Retire its registration and take a
+			// fresh snapshot on another thread while the real OkHttp callback is blocked.
+			entry.clear()
+			assertTrue(entry.enqueue())
+			val update = FutureTask {
+				gate.register(late)
+				gate.supportsControl
+			}
+			Thread(update).start()
+			assertTrue(update.get(5, TimeUnit.SECONDS))
+			assertFalse(gate.allowed)
+			assertEquals(1, late.stops)
+		} finally {
+			release.countDown()
+		}
+		drain.get(5, TimeUnit.SECONDS)
+		assertTrue(request.get(5, TimeUnit.SECONDS).exceptionOrNull() is IOException)
+		assertTrue(call.isCanceled())
+		assertTrue(gate.idle())
+		assertEquals(1, original.stops)
+		assertEquals(1, late.stops)
+		gate.interrupt(VpnStatus.AwaitingDecision)
+		assertEquals(1, original.stops)
+		assertEquals(2, late.stops)
+	}
 
 	@Test fun independentPackAndHostLoseOldConnectionsBeforeRedirect() = runBlocking {
 		for (packClient in listOf(true, false)) {

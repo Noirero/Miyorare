@@ -54,11 +54,15 @@ internal class VpnPages(private val network: VpnDispatch) : NetworkParticipant {
 	}
 
 	override fun interrupt() = onMain {
-		for (view in views.keys.toList()) stop(view)
+		for (view in views.liveKeys()) stop(view)
 	}
 
 	override fun resume() = onMain {
-		if (network.allowed) for ((view, blocked) in views) view.settings.blockNetworkLoads = blocked
+		for (view in views.liveKeys()) {
+			if (!network.allowed) break
+			val blocked = views[view] ?: continue
+			view.settings.blockNetworkLoads = blocked
+		}
 	}
 
 	override fun idle() = pending.get() == 0

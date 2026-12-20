@@ -42,6 +42,17 @@ internal interface NetworkParticipant {
 }
 
 /**
+ * Call under the map's lock or on its owning thread. GC can clear a weak key even
+ * there. Avoid keys.toList()'s size == 1 shortcut, which calls next() unchecked.
+ * The iterator pins each live key from hasNext() until we add it to the snapshot.
+ */
+internal fun <K : Any> WeakHashMap<K, *>.liveKeys(): List<K> {
+	val snapshot = ArrayList<K>()
+	for (key in keys) snapshot.add(key)
+	return snapshot
+}
+
+/**
  * One admission point for the host and the separately loaded runtime. Transitions are serialized
  * by the session owner. Never call extension code or close a socket under the admission lock.
  */
@@ -121,9 +132,9 @@ internal class VpnDispatch {
 		val calls: List<Call>,
 	)
 
-	private fun snapshot() = Drain(
-		sockets.keys.toList(), dispatchers.keys.toList(), pools.keys.toList(),
-		participants.keys.toList(), calls.keys.toList(),
+	private fun snapshotLocked() = Drain(
+		sockets.liveKeys(), dispatchers.liveKeys(), pools.liveKeys(),
+		participants.liveKeys(), calls.liveKeys(),
 	)
 
 	@Volatile private var interruptedCleanly = true
@@ -135,7 +146,7 @@ internal class VpnDispatch {
 			generation++
 			state.value = next
 			interruptedCleanly = false
-			snapshot()
+			snapshotLocked()
 		}
 		persisted = mark(true)
 		var clean = true
@@ -152,12 +163,12 @@ internal class VpnDispatch {
 	}
 
 	val supportsControl: Boolean
-		get() = synchronized(lock) { participants.keys.toList() }.all { it.controlled }
+		get() = synchronized(lock) { participants.liveKeys() }.all { it.controlled }
 
 	fun idle(): Boolean {
 		val drain = synchronized(lock) {
 			if (!interruptedCleanly || !persisted || resolving != 0) return false
-			snapshot()
+			snapshotLocked()
 		}
 		return drain.sockets.all { it.isClosed } &&
 			drain.dispatchers.all { it.runningCallsCount() == 0 && it.queuedCallsCount() == 0 } &&
@@ -180,7 +191,7 @@ internal class VpnDispatch {
 			if (token != generation || !status.value.pauseTransfers || !network.live()) return false
 			path = network
 			state.value = VpnStatus.Connected
-			participants.keys.toList()
+			participants.liveKeys()
 		}
 		ports.forEach { it.resume() }
 		return true
@@ -193,7 +204,7 @@ internal class VpnDispatch {
 		persisted = true
 		val ports = synchronized(lock) {
 			state.value = VpnStatus.Off
-			participants.keys.toList()
+			participants.liveKeys()
 		}
 		ports.forEach { it.resume() }
 	}
