@@ -27,6 +27,7 @@ import dagger.hilt.android.AndroidEntryPoint
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.ui.BaseActivity
 import org.koitharu.kotatsu.core.ui.MiyorareViewPalette
+import org.koitharu.kotatsu.core.ui.applyAccentIcon
 import org.koitharu.kotatsu.core.ui.miyorareViewPaletteFromPreferences
 import org.koitharu.kotatsu.core.util.ext.consumeAllSystemBarsInsets
 import org.koitharu.kotatsu.core.util.ext.observe
@@ -143,6 +144,7 @@ class ColorFilterConfigActivity :
 		viewBinding.toolbar.setTitleTextColor(palette.onSurface)
 		viewBinding.toolbar.navigationIcon?.mutate()?.setTint(palette.onSurface)
 		applyModernFilterColors(viewBinding.root, palette)
+		normalChoicePalette()?.let { viewBinding.imageViewArrow.applyAccentIcon(it) }
 	}
 
 	private fun applyModernFilterColors(root: View, palette: MiyorareViewPalette) {

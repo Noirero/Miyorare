@@ -2,6 +2,11 @@ package org.koitharu.kotatsu.explore.ui.adapter
 
 import android.content.Context
 import androidx.appcompat.widget.PopupMenu
+import org.koitharu.kotatsu.core.ui.actionText
+import org.koitharu.kotatsu.core.ui.applyAccentIcon
+import org.koitharu.kotatsu.core.ui.applyActionColors
+import org.koitharu.kotatsu.core.ui.controlTint
+import org.koitharu.kotatsu.core.ui.normalChoicePalette
 import org.koitharu.kotatsu.explore.ui.exploreIcon
 import org.koitharu.kotatsu.explore.ui.exploreLabel
 import org.koitharu.kotatsu.explore.ui.usesGrid
@@ -129,6 +134,14 @@ fun exploreSourceFiltersAD(
 	}
 	binding.buttonOrigin.setOnClickListener { view -> onOriginClick(view) }
 	binding.buttonLanguage.setOnClickListener { view -> onLanguageClick(view) }
+	context.normalChoicePalette()?.let { palette ->
+		binding.sourceMode.applyAccentIcon(palette)
+		binding.textViewTitle.setTextColor(palette.controlTint(palette.actionText()))
+		for (button in listOf(binding.buttonOrigin, binding.buttonLanguage)) {
+			button.applyActionColors(palette)
+			button.strokeColor = palette.controlTint(palette.outline)
+		}
+	}
 	context.explicitPrivateViewPaletteFromPreferences()?.let { palette ->
 		binding.textViewTitle.setTextColor(palette.onSurface)
 		binding.sourceMode.imageTintList = ColorStateList.valueOf(palette.primary)
@@ -170,8 +183,14 @@ fun exploreListHeaderAD(
 	{ layoutInflater, parent -> ItemExploreSuggestionsHeaderBinding.inflate(layoutInflater, parent, false) },
 ) {
 	val preferences = PreferenceManager.getDefaultSharedPreferences(context.applicationContext)
-	val defaultHeaderTitleColors = binding.textViewTitle.textColors
 	val privatePalette = context.explicitPrivateViewPaletteFromPreferences()
+	val normalPalette = context.normalChoicePalette()
+	normalPalette?.let { palette ->
+		binding.textViewTitle.setTextColor(palette.controlTint(palette.onSurface))
+		binding.buttonVisibility.applyActionColors(palette)
+		binding.buttonMore.applyActionColors(palette)
+	}
+	val defaultHeaderTitleColors = binding.textViewTitle.textColors
 
 	binding.buttonMore.setOnClickListener {
 		listener?.onListHeaderClick(item, it)
@@ -224,7 +243,7 @@ fun exploreListHeaderAD(
 		binding.textViewTitle.drawableStart = if (pinnedSection != null) {
 			ContextCompat.getDrawable(context, R.drawable.ic_pin_small)?.mutate()?.also { icon ->
 				icon.setTint(
-					privatePalette?.secondary ?: MaterialColors.getColor(
+					privatePalette?.secondary ?: normalPalette?.secondary ?: MaterialColors.getColor(
 						binding.textViewTitle,
 						com.google.android.material.R.attr.colorSecondary,
 					),
@@ -253,7 +272,7 @@ fun exploreListHeaderAD(
 			}
 		} else if (sourceSection?.section == ExploreSourceSection.MIYORARE_PACKS) {
 			binding.textViewTitle.setTextColor(
-				MaterialColors.getColor(binding.textViewTitle, androidx.appcompat.R.attr.colorPrimary),
+				normalPalette?.actionText() ?: MaterialColors.getColor(binding.textViewTitle, androidx.appcompat.R.attr.colorPrimary),
 			)
 		} else {
 			binding.textViewTitle.setTextColor(defaultHeaderTitleColors)

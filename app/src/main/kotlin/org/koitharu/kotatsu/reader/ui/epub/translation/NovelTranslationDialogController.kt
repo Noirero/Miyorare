@@ -25,7 +25,9 @@ import kotlinx.coroutines.launch
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import org.koitharu.kotatsu.R
+import org.koitharu.kotatsu.core.ui.applyActionColors
 import org.koitharu.kotatsu.core.ui.applyNormalChoiceColors
+import org.koitharu.kotatsu.core.ui.normalChoicePalette
 import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
 
 /** Selection returned to the reader. Presentation mode is intentionally not part of cache identity. */
@@ -550,6 +552,7 @@ class NovelTranslationDialogController(
 		root.addView(modelField, matchWidth())
 
 		val loadModels = MaterialButton(context).apply { setText(R.string.novel_translation_model_discover) }
+		context.normalChoicePalette()?.let { loadModels.applyActionColors(it, filled = true) }
 		root.addView(loadModels, matchWidth())
 
 		val baseField = TextInputLayout(context).apply { hint = context.getString(R.string.novel_translation_base_url) }

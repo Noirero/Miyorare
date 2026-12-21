@@ -5,6 +5,7 @@ import com.hannesdorfmann.adapterdelegates4.dsl.adapterDelegateViewBinding
 import org.koitharu.kotatsu.core.ui.BaseListAdapter
 import org.koitharu.kotatsu.core.ui.list.OnListItemClickListener
 import org.koitharu.kotatsu.core.ui.list.fastscroll.FastScroller
+import org.koitharu.kotatsu.core.ui.normalChoicePalette
 import org.koitharu.kotatsu.core.util.ext.setChecked
 import org.koitharu.kotatsu.databinding.ItemCheckableNewBinding
 import org.koitharu.kotatsu.filter.ui.model.TagCatalogItem
@@ -38,6 +39,7 @@ class TagsCatalogAdapter(
 		{ layoutInflater, parent -> ItemCheckableNewBinding.inflate(layoutInflater, parent, false) },
 	) {
 
+		context.normalChoicePalette()?.let(binding.root::applyTagColors)
 		itemView.setOnClickListener {
 			listener.onItemClick(item, itemView)
 		}

@@ -20,6 +20,7 @@ import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.exceptions.resolve.SnackbarErrorObserver
 import org.koitharu.kotatsu.core.nav.AppRouter
 import org.koitharu.kotatsu.core.prefs.AppSettings
+import org.koitharu.kotatsu.core.ui.normalChoicePalette
 import org.koitharu.kotatsu.core.ui.sheet.AdaptiveSheetBehavior.Companion.STATE_COLLAPSED
 import org.koitharu.kotatsu.core.ui.sheet.AdaptiveSheetBehavior.Companion.STATE_DRAGGING
 import org.koitharu.kotatsu.core.ui.sheet.AdaptiveSheetBehavior.Companion.STATE_EXPANDED
@@ -91,6 +92,13 @@ class ChaptersPagesSheet : BaseAdaptiveSheet<SheetChaptersPagesBinding>(),
 		// Keep tabs clickable, but reserve horizontal swipes for chapter item actions.
 		binding.pager.isUserInputEnabled = false
 		binding.pager.doOnPageChanged(::onPageChanged)
+		binding.root.context.normalChoicePalette()?.let { palette ->
+			binding.tabs.setSelectedTabIndicatorColor(palette.primaryContainer)
+			binding.tabs.tabIconTint = ColorStateList(
+				arrayOf(intArrayOf(android.R.attr.state_selected), intArrayOf()),
+				intArrayOf(palette.onPrimaryContainer, palette.onSurfaceVariant),
+			)
+		}
 		TabLayoutMediator(binding.tabs, binding.pager, adapter).attach()
 		binding.tabs.addOnTabSelectedListener(this)
 		binding.pager.setCurrentItem(defaultTab, false)

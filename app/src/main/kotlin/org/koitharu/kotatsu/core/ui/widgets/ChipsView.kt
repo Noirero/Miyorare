@@ -34,6 +34,9 @@ import com.google.android.material.chip.ChipDrawable
 import com.google.android.material.chip.ChipGroup
 import dagger.hilt.android.AndroidEntryPoint
 import org.koitharu.kotatsu.R
+import org.koitharu.kotatsu.core.ui.MiyorareViewPalette
+import org.koitharu.kotatsu.core.ui.controlRipple
+import org.koitharu.kotatsu.core.ui.controlTint
 import org.koitharu.kotatsu.core.ui.image.ChipIconTarget
 import org.koitharu.kotatsu.core.util.ext.enqueueWith
 import org.koitharu.kotatsu.core.util.ext.getThemeColor
@@ -77,6 +80,9 @@ class ChipsView @JvmOverloads constructor(
 	var onChipCloseClickListener: OnChipCloseClickListener? = null
 
 	var onChipLongClickListener: OnChipLongClickListener? = null
+
+	// Only filter rows opt in. Collection chips and explicit model tints keep their own styling.
+	internal var filterPalette: MiyorareViewPalette? = null
 
 	// Cover accent shared from the details page; recolors the checked chip to match the rest of the UI.
 	var chipAccentColor: Int? = null
@@ -198,6 +204,8 @@ class ChipsView @JvmOverloads constructor(
 		private val defaultTextColor = textColors
 		private val defaultBackgroundColor = chipBackgroundColor
 		private val defaultCheckedIconTint = checkedIconTint
+		private val defaultCloseIconTint: ColorStateList?
+		private val defaultRippleColor: ColorStateList?
 		private var defaultChipStartPadding = 0f
 		private var defaultChipEndPadding = 0f
 		private var defaultIconStartPadding = 0f
@@ -214,6 +222,8 @@ class ChipsView @JvmOverloads constructor(
 		init {
 			val drawable = ChipDrawable.createFromAttributes(context, null, 0, chipStyle)
 			setChipDrawable(drawable)
+			defaultCloseIconTint = closeIconTint
+			defaultRippleColor = rippleColor
 			defaultChipStartPadding = chipStartPadding
 			defaultChipEndPadding = chipEndPadding
 			defaultIconStartPadding = iconStartPadding
@@ -302,7 +312,21 @@ class ChipsView @JvmOverloads constructor(
 		// style/model defaults are restored.
 		fun applyAccent() {
 			val accent = chipAccentColor
-			if (accent != null && isChecked) {
+			val palette = filterPalette
+			if (palette != null && (model?.tint != 0 || accent != null)) {
+				// Explicit semantic tints can reuse a holder that just displayed a selected tag.
+				closeIconTint = defaultCloseIconTint
+				rippleColor = defaultRippleColor
+			}
+			if (palette != null && accent == null && model?.tint == 0) {
+				chipBackgroundColor = palette.controlTint(Color.TRANSPARENT, palette.primaryContainer, 31)
+				val foreground = palette.controlTint(palette.onSurfaceVariant, palette.onPrimaryContainer)
+				setTextColor(foreground)
+				checkedIconTint = foreground
+				closeIconTint = foreground
+				chipStrokeColor = palette.controlTint(palette.outlineVariant, palette.primary)
+				rippleColor = palette.controlRipple()
+			} else if (accent != null && isChecked) {
 				val container = context.getThemeColor(materialR.attr.colorSurfaceContainerHighest, Color.GRAY)
 				val muted = ColorUtils.blendARGB(container, accent, CHIP_ACCENT_BLEND)
 				val onMuted = context.getThemeColor(materialR.attr.colorOnSurface, Color.BLACK)
