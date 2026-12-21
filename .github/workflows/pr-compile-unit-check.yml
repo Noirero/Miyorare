@@ -42,38 +42,46 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          git fetch --no-tags --depth=1 origin "$BASE_SHA"
-          git diff --name-only "$BASE_SHA" "$HEAD_SHA" > "$RUNNER_TEMP/runtime-changed-files.txt"
           bash .github/scripts/select-pr-runtime-tests.sh --self-test
-          plan="$(bash .github/scripts/select-pr-runtime-tests.sh --classify < "$RUNNER_TEMP/runtime-changed-files.txt")"
-          targeted_available=false
-          if bash .github/scripts/select-pr-runtime-tests.sh < "$RUNNER_TEMP/runtime-changed-files.txt" >/dev/null 2>&1; then
-            targeted_available=true
+          selector=.github/scripts/select-pr-runtime-tests.sh
+          paths="$RUNNER_TEMP/runtime-changed-files.txt"
+          fallback=$'run_runtime=true\nfull=true'
+          plan="$fallback"
+          if git fetch --no-tags --depth=1 origin "$BASE_SHA" &&
+              bash "$selector" --diff > "$paths" &&
+              risk="$(bash "$selector" --classify < "$paths")"; then
+            # The classifier checks the targeted plan before emitting it.
+            export TARGETED_AVAILABLE=false
+            if [[ "$risk" == $'run_runtime=true\nfull=false' ]]; then
+              TARGETED_AVAILABLE=true
+            fi
+            if ! plan="$(bash "$selector" --policy <<< "$risk")"; then
+              echo 'Full Android: invalid classifier or policy output.'
+              plan="$fallback"
+            fi
+          else
+            echo 'Full Android: structural changes, unavailable diff or classifier error.'
           fi
-          plan="$(printf '%s\n' "$plan" | DRAFT="$DRAFT" LABEL_OWNER="$LABEL_OWNER" LABEL_RUNTIME="$LABEL_RUNTIME" LABEL_FULL="$LABEL_FULL" LABEL_USER_ISSUE="$LABEL_USER_ISSUE" LABEL_THEME="$LABEL_THEME" TARGETED_AVAILABLE="$targeted_available" bash .github/scripts/select-pr-runtime-tests.sh --policy)"
+          case "$plan" in
+            "$fallback"|$'run_runtime=true\nfull=false'|$'run_runtime=false\nfull=false') ;;
+            *) echo 'Full Android: malformed selection.'; plan="$fallback" ;;
+          esac
           printf '%s\n' "$plan" | tee -a "$GITHUB_OUTPUT"
-          # Explain the existing classifier's decision; never change its outputs or gates.
           run_runtime="$(sed -n 's/^run_runtime=//p' <<< "$plan" | tail -1)"
           full_runtime="$(sed -n 's/^full=//p' <<< "$plan" | tail -1)"
+          echo "Selected Android level: run=$run_runtime full=$full_runtime"
           {
             echo '## Android runtime selection'
             echo "- Exact PR HEAD: \`$HEAD_SHA\`"
             echo "- Runtime requested: **$run_runtime**, full suite: **$full_runtime**"
             echo "- Owner/user/theme/override flags: $LABEL_OWNER / $LABEL_USER_ISSUE / $LABEL_THEME / $LABEL_RUNTIME / $LABEL_FULL"
-            if [[ "$LABEL_OWNER" == true && "$LABEL_RUNTIME" == false && "$LABEL_FULL" == false && "$LABEL_USER_ISSUE" == false && "$LABEL_THEME" == false ]]; then
-              echo '- Reason: owner-request runs the regular compile/resources/unit checks, while Android 15 is intentionally not selected unless a heavy label is added. Compile success alone does not prove Android runtime or release readiness.'
-            elif [[ "$run_runtime" == false ]]; then
-              echo '- Reason: this PR has no runtime-relevant changed paths and no mandatory override.'
+            if [[ "$run_runtime" == false ]]; then
+              echo '- No Android execution requested for this draft or documentation/JVM-only change.'
             elif [[ "$full_runtime" == true ]]; then
-              echo '- Reason: shared/unmapped runtime risk or an explicit full-runtime override.'
+              echo '- Full Android. See the classification log for path categories, fallback or policy overrides.'
             else
-              echo '- Reason: changed paths are mapped to targeted runtime suites by the existing selector.'
+              echo '- Targeted Android for the What’s New panel. Run all WhatsNewRuntimeTest methods.'
             fi
-            echo '- Changed paths used for the decision:'
-            echo '```text'
-            cat "$RUNNER_TEMP/runtime-changed-files.txt"
-            echo '```'
-            echo '- This explanation does not modify the required PR checks.'
           } >> "$GITHUB_STEP_SUMMARY"
 
   compile-unit:
@@ -238,15 +246,19 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           FULL_RUNTIME: ${{ needs.runtime-risk.outputs.full }}
         run: |
-          git fetch --no-tags --depth=1 origin "$BASE_SHA"
-          git diff --name-only "$BASE_SHA" "$HEAD_SHA" > "$RUNNER_TEMP/runtime-changed-files.txt"
-
-          args=()
-          if [[ "$FULL_RUNTIME" == "true" ]]; then
-            args+=(--full)
+          selector=.github/scripts/select-pr-runtime-tests.sh
+          paths="$RUNNER_TEMP/runtime-changed-files.txt"
+          if ! git fetch --no-tags --depth=1 origin "$BASE_SHA"; then
+            echo 'Full Android: base unavailable.'
+            : > "$paths"
+            FULL_RUNTIME=true
+          elif ! bash "$selector" --diff > "$paths"; then
+            FULL_RUNTIME=true
           fi
-
-          plan="$(bash .github/scripts/select-pr-runtime-tests.sh "${args[@]}" < "$RUNNER_TEMP/runtime-changed-files.txt")"
+          if [[ "$FULL_RUNTIME" != false ]] || ! plan="$(bash "$selector" < "$paths")"; then
+            echo 'Planning full Android for classified risk or unavailable targeted plan.'
+            plan="$(bash "$selector" --full </dev/null)"
+          fi
           printf '%s\n' "$plan"
           while IFS= read -r line; do
             printf '%s\n' "$line" >> "$GITHUB_OUTPUT"
