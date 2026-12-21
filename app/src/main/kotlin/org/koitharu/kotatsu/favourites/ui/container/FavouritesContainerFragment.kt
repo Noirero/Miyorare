@@ -44,6 +44,7 @@ import com.google.android.material.tabs.TabLayoutMediator
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.koitharu.kotatsu.R
+import org.koitharu.kotatsu.core.ui.setEmptyStateIcon
 import org.koitharu.kotatsu.favourites.ui.systemFavouriteCategoryLabel
 import org.koitharu.kotatsu.core.diagnostics.PerformanceDiagnostics
 import org.koitharu.kotatsu.core.nav.router
@@ -548,7 +549,7 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 	override fun onInflate(stub: ViewStub?, inflated: View) {
 		val stubBinding = ItemEmptyStateBinding.bind(inflated)
 		inflated.centerContentOnDisplay()
-		stubBinding.icon.setImageAsync(R.drawable.ic_empty_favourites)
+		stubBinding.icon.setEmptyStateIcon(R.drawable.ic_empty_favourites)
 		stubBinding.textPrimary.setText(R.string.text_empty_holder_primary)
 		stubBinding.textSecondary.setTextAndVisible(R.string.empty_favourite_categories)
 		stubBinding.buttonRetry.setTextAndVisible(R.string.manage)

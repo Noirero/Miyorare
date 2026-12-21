@@ -10,6 +10,7 @@ import androidx.annotation.ColorInt
 import androidx.core.view.isVisible
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 import com.google.android.material.loadingindicator.LoadingIndicator
+import org.koitharu.kotatsu.core.ui.normalChoicePalette
 import org.koitharu.kotatsu.core.util.ext.HapticEffect
 import org.koitharu.kotatsu.core.util.ext.hapticFeedback
 
@@ -28,6 +29,7 @@ class LoadingIndicatorSwipeRefreshLayout @JvmOverloads constructor(
 		com.google.android.material.R.attr.loadingIndicatorStyle,
 	).apply {
 		alpha = 0f
+		context.normalChoicePalette()?.let { setIndicatorColor(it.primary) }
 	}
 	private var pauseIdleIndicator = false
 

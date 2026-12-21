@@ -1,7 +1,9 @@
 package org.koitharu.kotatsu.explore.ui
 
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.Color
+import android.os.Build
 import android.view.ContextThemeWrapper
 import android.view.LayoutInflater
 import android.view.View
@@ -9,23 +11,38 @@ import android.widget.CheckedTextView
 import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.ImageView
+import android.widget.ProgressBar
 import android.widget.TextView
 import androidx.core.graphics.ColorUtils
+import androidx.core.graphics.drawable.toBitmap
+import androidx.core.view.children
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.chip.Chip
+import com.google.android.material.color.MaterialColors
+import com.google.android.material.loadingindicator.LoadingIndicator
+import com.google.android.material.progressindicator.LinearProgressIndicator
+import com.google.android.material.snackbar.Snackbar
+import com.google.android.material.textfield.TextInputEditText
+import com.google.android.material.textfield.TextInputLayout
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.koitharu.kotatsu.core.image.CoilImageView
 import org.koitharu.kotatsu.core.prefs.MiyorareModernPaletteSource
 import org.koitharu.kotatsu.core.prefs.ListMode
 import org.koitharu.kotatsu.core.model.LocalMangaSource
 import org.koitharu.kotatsu.core.model.MangaSourceInfo
 import org.koitharu.kotatsu.core.prefs.AppSettings
+import org.koitharu.kotatsu.core.ui.list.fastscroll.FastScrollRecyclerView
+import org.koitharu.kotatsu.core.ui.readableActionText
+import org.koitharu.kotatsu.core.ui.setEmptyStateIcon
 import org.koitharu.kotatsu.core.ui.sheet.AdaptiveSheetHeaderBar
 import org.koitharu.kotatsu.core.ui.widgets.ChipsView
+import org.koitharu.kotatsu.core.ui.widgets.LoadingIndicatorSwipeRefreshLayout
+import org.koitharu.kotatsu.core.util.ext.getThemeColor
 import org.koitharu.kotatsu.details.ui.adapter.missingChaptersAD
 import org.koitharu.kotatsu.details.ui.pager.pages.PageThumbnail
 import org.koitharu.kotatsu.details.ui.pager.pages.PageThumbnailAdapter
@@ -83,6 +100,7 @@ import org.koitharu.kotatsu.reader.ui.tts.TtsControlView
 import org.koitharu.kotatsu.scrobbling.mangaupdates.ui.MangaUpdatesAuthActivity
 import javax.inject.Inject
 import javax.inject.Provider
+import com.google.android.material.R as materialR
 
 /** Synthetic host and real header/delegate Views; no Private data, session mutation or security bypass. */
 @RunWith(AndroidJUnit4::class)
@@ -294,10 +312,12 @@ class ExplorePrivatePaletteRuntimeTest {
 					val red = checkNotNull(host.miyorareViewPaletteFromPreferences())
 					assertEquals(MiyorareThemePreset.CUSTOM, red.preset)
 					checkNormalControls(host, red)
+					checkNormalWidgets(host, red)
 					// Only bind a synthetic source row. Never open a Private destination.
 					host.intent.putExtra(EXTRA_FAVOURITE_SPACE, FavouriteSpace.PRIVATE.dbValue)
 					try {
 						assertNull(host.normalChoicePalette())
+						checkUnmodifiedOrderButton(host)
 						val emerald = checkNotNull(host.explicitPrivateViewPaletteFromPreferences())
 						assertEquals(MiyorareThemePreset.EMERALD, emerald.preset)
 						assertTrue(red.primary != emerald.primary)
@@ -313,12 +333,14 @@ class ExplorePrivatePaletteRuntimeTest {
 					val emerald = checkNotNull(host.miyorareViewPaletteFromPreferences())
 					assertEquals(MiyorareThemePreset.EMERALD, emerald.preset)
 					checkNormalControls(host, emerald)
+					checkNormalWidgets(host, emerald)
 				}
 			}
 			prefs.edit().putString(MiyorareAppearance.KEY_DESIGN_STYLE, MiyorareDesignStyle.CLASSIC.name).commit()
 			ActivityScenario.launch(MangaUpdatesAuthActivity::class.java).use { scenario ->
 				scenario.onActivity { host ->
 					assertNull(host.normalChoicePalette())
+					checkUnmodifiedOrderButton(host)
 					val xml = host.layoutInflater.inflate(R.layout.item_explore_source_filters, null)
 					val expected = xml.findViewById<ImageButton>(R.id.source_mode)
 					assertEquals(expected.imageTintList!!.defaultColor, sourceMode(host).imageTintList!!.defaultColor)
@@ -334,6 +356,136 @@ class ExplorePrivatePaletteRuntimeTest {
 					}
 				}
 			}.commit()
+		}
+	}
+
+	// The wide landscape layout uses a separate filter pane instead of this header.
+	private fun orderButtonXml(host: Context) = host.createConfigurationContext(
+		Configuration().apply { orientation = Configuration.ORIENTATION_PORTRAIT },
+	).resources.getLayout(R.layout.activity_manga_list)
+
+	private fun orderButton(host: Context): MaterialButton = orderButtonXml(host).use { xml ->
+		LayoutInflater.from(host).inflate(xml, null).findViewById(R.id.button_order)
+	}
+
+	private fun checkUnmodifiedOrderButton(host: Context) {
+		val actual = orderButton(host)
+		// Construct the reference directly from the same XML, bypassing the Normal inflater.
+		orderButtonXml(host).use { xml ->
+			while (xml.next() != org.xmlpull.v1.XmlPullParser.END_DOCUMENT) {
+				if (xml.eventType == org.xmlpull.v1.XmlPullParser.START_TAG &&
+					xml.getAttributeResourceValue("http://schemas.android.com/apk/res/android", "id", 0) == R.id.button_order
+				) {
+					val original = MaterialButton((actual.parent as View).context, xml)
+					assertEquals(original.currentTextColor, actual.currentTextColor)
+					assertEquals(original.iconTint?.defaultColor, actual.iconTint?.defaultColor)
+					assertEquals(original.rippleColor?.defaultColor, actual.rippleColor?.defaultColor)
+					return
+				}
+			}
+			error("Source order button missing")
+		}
+	}
+
+	private fun checkNormalWidgets(host: MangaUpdatesAuthActivity, palette: MiyorareViewPalette) {
+		checkOrderButton(orderButton(host), palette)
+		checkActionsAndFocus(host, palette)
+		checkProgressAndScroll(host.layoutInflater, palette)
+		checkEmptyStates(host.layoutInflater, palette)
+	}
+
+	private fun checkOrderButton(order: MaterialButton, palette: MiyorareViewPalette) {
+		val action = palette.actionText()
+		val listings = listOf(
+			R.string.popular to R.drawable.ic_sort_popular,
+			R.string.latest to R.drawable.ic_sort_latest,
+		)
+		for ((label, icon) in listings) {
+			order.isEnabled = true
+			order.setText(label)
+			order.setIconResource(icon)
+			assertEquals(action, order.currentTextColor)
+			for (state in intArrayOf(android.R.attr.state_focused, android.R.attr.state_pressed)) {
+				val enabled = intArrayOf(android.R.attr.state_enabled, state)
+				assertEquals(action, order.textColors.getColorForState(enabled, 0))
+				assertEquals(action, order.iconTint!!.getColorForState(enabled, 0))
+				assertEquals(ColorUtils.setAlphaComponent(palette.primary, 36), order.rippleColor!!.getColorForState(enabled, 0))
+			}
+			order.isEnabled = false
+			assertEquals(97, Color.alpha(order.currentTextColor))
+			assertEquals(order.currentTextColor, order.iconTint!!.getColorForState(order.drawableState, 0))
+		}
+	}
+
+	private fun checkActionsAndFocus(host: MangaUpdatesAuthActivity, palette: MiyorareViewPalette) {
+		val action = palette.actionText()
+		val inflater = host.layoutInflater
+		val preview = inflater.inflate(R.layout.dialog_upscale_preview, null)
+		val link = preview.findViewById<TextView>(R.id.textSettings)
+		assertEquals(action, link.currentTextColor)
+		assertEquals(action, link.linkTextColors.defaultColor)
+		val login = host.findViewById<MaterialButton>(R.id.button_sign_in)
+		assertEquals(palette.primary, login.backgroundTintList!!.defaultColor)
+		assertEquals(palette.onPrimary, login.currentTextColor)
+		val input = host.findViewById<TextInputEditText>(R.id.edit_username)
+		val field = input.parent.parent as TextInputLayout
+		assertEquals(palette.primary, field.boxStrokeColor)
+		assertEquals(action, field.hintTextColor!!.defaultColor)
+		assertEquals(palette.primary, host.findViewById<ProgressBar>(R.id.progress_login).indeterminateTintList!!.defaultColor)
+		val snack = Snackbar.make(login, "Test", Snackbar.LENGTH_SHORT).setAction("Undo") {}
+		val undo = snack.view.findViewById<MaterialButton>(materialR.id.snackbar_action)
+		val inverseSurface = MaterialColors.getColor(undo, materialR.attr.colorSurfaceInverse)
+		val inverse = readableActionText(
+			host.getThemeColor(materialR.attr.colorPrimaryInverse),
+			MaterialColors.getColor(undo, materialR.attr.colorOnSurfaceInverse),
+			inverseSurface,
+		)
+		assertEquals(inverse, undo.currentTextColor)
+		assertTrue(ColorUtils.calculateContrast(undo.currentTextColor, inverseSurface) >= 4.5)
+
+		val scopes = inflater.inflate(R.layout.activity_alternatives, null)
+		val pinned = scopes.findViewById<MaterialButton>(R.id.button_scope_pinned)
+		val all = scopes.findViewById<MaterialButton>(R.id.button_scope_all)
+		pinned.isChecked = true
+		assertEquals(palette.onPrimaryContainer, pinned.currentTextColor)
+		assertEquals(palette.primaryContainer, pinned.backgroundTintList!!.getColorForState(pinned.drawableState, 0))
+		all.isChecked = true
+		assertEquals(action, pinned.currentTextColor)
+		assertEquals(palette.onPrimaryContainer, all.currentTextColor)
+	}
+
+	private fun checkProgressAndScroll(inflater: LayoutInflater, palette: MiyorareViewPalette) {
+		val pages = inflater.inflate(R.layout.fragment_pages, null)
+		assertEquals(palette.primary, pages.findViewById<LoadingIndicator>(R.id.progressBar).indicatorColor.single())
+		val progress = pages.findViewById<LinearProgressIndicator>(R.id.progressBar_top)
+		assertEquals(palette.primary, progress.indicatorColor.single())
+		assertEquals(palette.outlineVariant, progress.trackColor)
+		val list = inflater.inflate(R.layout.fragment_list, null)
+		val pull = list.findViewById<LoadingIndicatorSwipeRefreshLayout>(R.id.swipeRefreshLayout)
+		assertEquals(palette.primary, pull.children.filterIsInstance<LoadingIndicator>().single().indicatorColor.single())
+		val scroller = list.findViewById<FastScrollRecyclerView>(R.id.recyclerView).fastScroller
+		assertEquals(palette.onPrimaryContainer, scroller.findViewById<TextView>(R.id.bubble).currentTextColor)
+		val thumb = scroller.findViewById<ImageView>(R.id.thumb).drawable.toBitmap(20, 60)
+		assertEquals(palette.primary, thumb.getPixel(10, 30))
+		if (Build.VERSION.SDK_INT >= 29) {
+			val scroll = inflater.inflate(R.layout.sheet_sort_order, null).findViewById<View>(R.id.scrollView)
+			assertEquals(palette.primary, scroll.verticalScrollbarThumbDrawable!!.toBitmap(20, 60).getPixel(10, 30))
+		}
+	}
+
+	private fun checkEmptyStates(inflater: LayoutInflater, palette: MiyorareViewPalette) {
+		val empty = inflater.inflate(R.layout.item_empty_state, null)
+		val retry = empty.findViewById<MaterialButton>(R.id.button_retry)
+		assertEquals(palette.primaryContainer, retry.backgroundTintList!!.defaultColor)
+		assertEquals(palette.onPrimaryContainer, retry.currentTextColor)
+		val image = empty.findViewById<CoilImageView>(R.id.icon)
+		for (id in listOf(R.drawable.ic_empty_favourites, R.drawable.ic_empty_history, R.drawable.ic_empty_feed)) {
+			image.setEmptyStateIcon(id)
+			val bitmap = image.drawable.toBitmap(200, 240)
+			val pixels = IntArray(bitmap.width * bitmap.height)
+			bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+			assertTrue("Accent missing from $id", palette.primary in pixels)
+			assertTrue("Artwork lost in $id", pixels.any { Color.alpha(it) == 255 && it != palette.primary })
 		}
 	}
 
