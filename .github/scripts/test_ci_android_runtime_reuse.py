@@ -68,9 +68,14 @@ def valid_run(**change):
     return result
 
 
-def job(*, status="completed", conclusion="success", step="success"):
-    return dict(name=ANDROID_JOB, status=status, conclusion=conclusion,
-                steps=[dict(name=REAL_STEP, status="completed", conclusion=step)])
+def execution_jobs(*, status="completed", conclusion="success", step="success"):
+    return [dict(name=ANDROID_JOB, status="completed", conclusion="success",
+                 steps=[dict(name="Verify full Android XML and migrations",
+                             status="completed", conclusion="success")]),
+            dict(name="Android execution 1", status="completed", conclusion="success",
+                 steps=[dict(name=REAL_STEP, status="completed", conclusion="success")]),
+            dict(name="Android execution 2", status=status, conclusion=conclusion,
+                 steps=[dict(name=REAL_STEP, status="completed", conclusion=step)])]
 
 
 def artifact_zip(name, contents):
@@ -100,7 +105,7 @@ class AndroidReuseTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             result = find_proof(
                 runs if runs is not None else [valid_run()],
-                lambda rid: jobs if jobs is not None else [job()],
+                lambda rid: jobs if jobs is not None else execution_jobs(),
                 lambda rid: items, lambda aid: zips[aid],
                 current_id=100, workflow_id=500, scope=scope(),
                 require_owner_apk=apk, apk_destination=Path(folder),
@@ -113,6 +118,17 @@ class AndroidReuseTests(unittest.TestCase):
     def test_A_valid_exact_scope_reuse(self):
         self.assertEqual(self.select(), 42)
         self.assertEqual(self.select(apk=True), 42)
+
+    def test_gate_requires_all_original_workers(self):
+        original = execution_jobs()
+        for i in range(len(original)):
+            self.assertIsNone(self.select(jobs=original[:i] + original[i+1:]))
+            self.assertIsNone(self.select(jobs=original + [original[i]]))
+        self.assertFalse(real_android_job(original, full=False))
+        original[0]["steps"][0]["name"] = "Require successful Android execution or confirmed reuse"
+        original[1]["name"] = "Android execution 0"
+        self.assertTrue(real_android_job(original[:2], full=False))
+        self.assertFalse(real_android_job(original[:2], full=True))
 
     def test_B_head_mismatch(self):
         self.assertIsNone(self.select(runs=[valid_run(head_sha="c" * 40)]))
@@ -153,15 +169,15 @@ class AndroidReuseTests(unittest.TestCase):
     def test_I_reject_failed_cancelled_skipped_or_inprogress(self):
         for conclusion in ("failure", "cancelled", "skipped", "neutral", None):
             with self.subTest(conclusion=conclusion):
-                self.assertIsNone(self.select(jobs=[job(conclusion=conclusion)]))
+                self.assertIsNone(self.select(jobs=execution_jobs(conclusion=conclusion)))
                 self.assertIsNone(self.select(runs=[valid_run(conclusion=conclusion)]))
-        self.assertIsNone(self.select(jobs=[job(status="in_progress")]))
+        self.assertIsNone(self.select(jobs=execution_jobs(status="in_progress")))
         self.assertIsNone(self.select(runs=[valid_run(status="in_progress")]))
 
     def test_J_real_step_must_have_success(self):
         for step in ("skipped", "failed", "cancelled", None):
             with self.subTest(step=step):
-                self.assertIsNone(self.select(jobs=[job(step=step)]))
+                self.assertIsNone(self.select(jobs=execution_jobs(step=step)))
         self.assertIsNone(self.select(jobs=[dict(name=ANDROID_JOB, status="completed", conclusion="success", steps=[])]))
 
     def test_K_reuse_chain_never_accepted_and_original_always_preferred(self):
@@ -171,7 +187,7 @@ class AndroidReuseTests(unittest.TestCase):
         items, zips = proofs()
         with tempfile.TemporaryDirectory() as folder:
             result = find_proof([valid_run(id=90), valid_run(id=42)],
-                                lambda rid: [reused_job] if rid == 90 else [job()],
+                                lambda rid: [reused_job] if rid == 90 else execution_jobs(),
                                 lambda rid: items,
                                 lambda aid: zips[aid],
                                 current_id=100, workflow_id=500, scope=scope(),
@@ -193,9 +209,9 @@ class AndroidReuseTests(unittest.TestCase):
         self.assertRaises(ValueError, build_scope,
                           {**env(), "RUNTIME_CLASSES": "org.test.Foo," + HISTORY_CLASS},
                           fixture_file)
-        self.assertTrue(real_android_job([job()]))
-        self.assertFalse(real_android_job([job(step="skipped")]))
-        self.assertFalse(real_android_job([job(step="failure")]))
+        self.assertTrue(real_android_job(execution_jobs(), full=True))
+        self.assertFalse(real_android_job(execution_jobs(step="skipped"), full=True))
+        self.assertFalse(real_android_job(execution_jobs(step="failure"), full=True))
         self.assertNotIn(".github/scripts/run-history-scroll-benchmark.sh", MACHINERY)
 
     def test_runtime_scope_requires_exactly_one_pinned_emulator(self):

@@ -103,6 +103,7 @@ jobs:
           python3 -m unittest discover -s .github/scripts -p 'test_ci_exact_head_reuse.py'
           python3 -m unittest discover -s .github/scripts -p 'test_ci_android_runtime_reuse.py'
           python3 -m unittest discover -s .github/scripts -p 'test_android_runtime_report.py'
+          python3 -m unittest discover -s .github/scripts -p 'test_android_runtime_shards.py'
           python3 -m unittest discover -s .github/scripts -p 'test_prewarm_jitpack_parsers.py'
           python3 -m unittest discover -s .github/scripts -p 'test_miyori_status.py'
 
@@ -202,42 +203,23 @@ jobs:
           echo "Compile, resources & JVM tests reused from successful exact-head run $SOURCE_RUN_ID." >> "$GITHUB_STEP_SUMMARY"
           echo "Head, base, PR and workflow identity were verified. Android validation is evaluated independently." >> "$GITHUB_STEP_SUMMARY"
 
-  android-runtime:
-    name: Android runtime validation — Android 15
+  android-plan:
+    name: Plan Android execution
     if: needs.runtime-risk.outputs.run_runtime == 'true' && (github.event.pull_request.draft == false || contains(github.event.pull_request.labels.*.name, 'ci:runtime-required') || contains(github.event.pull_request.labels.*.name, 'ci:runtime-full') || contains(github.event.pull_request.labels.*.name, 'ci:user-issue') || contains(github.event.pull_request.labels.*.name, 'ci:theme'))
     needs: [compile-unit, runtime-risk]
     runs-on: ubuntu-latest
-    # Allow one full recovery after the normal runtime suite, without increasing test thresholds.
-    timeout-minutes: 90
-    env:
-      # Keep the compiler inside one bounded JVM; leave memory for the Android emulator.
-      GRADLE_OPTS: -Dorg.gradle.jvmargs=-Xmx4096m -Dorg.gradle.project.kotlin.compiler.execution.strategy=in-process
-
+    timeout-minutes: 5
+    outputs:
+      mode: ${{ steps.runtime-plan.outputs.mode }}
+      matrix: ${{ steps.runtime-plan.outputs.matrix }}
+      reuse: ${{ steps.android-proof.outputs.reuse }}
+      proof: ${{ steps.android-proof.outputs.proof }}
     steps:
-      - name: Reserve time for Android evidence upload
-        shell: bash
-        run: |
-          # Account for APK build and emulator startup as well as both runtime attempts.
-          # Stop runtime work at minute 82, leaving time for termination and artifact upload.
-          echo "ANDROID_RUNTIME_DEADLINE_EPOCH=$(( $(date +%s) + 82 * 60 ))" >> "$GITHUB_ENV"
-
       - name: Checkout exact PR head
         uses: actions/checkout@v5
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 1
-
-      - name: Set up JDK 17
-        uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: '17'
-
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v6
-
-      - name: Grant execute permission
-        run: chmod +x gradlew
 
       - name: Plan Android runtime scope
         id: runtime-plan
@@ -260,6 +242,7 @@ jobs:
             plan="$(bash "$selector" --full </dev/null)"
           fi
           printf '%s\n' "$plan"
+          python3 .github/scripts/android_runtime_shards.py plan <<< "$plan" >> "$GITHUB_OUTPUT"
           while IFS= read -r line; do
             printf '%s\n' "$line" >> "$GITHUB_OUTPUT"
           done <<< "$plan"
@@ -293,13 +276,77 @@ jobs:
           LABEL_CI_THEME: ${{ contains(github.event.pull_request.labels.*.name, 'ci:theme') }}
           LABEL_SKIP_DEVICE_TEST: ${{ contains(github.event.pull_request.labels.*.name, 'skip-device-test') }}
           CHANGED_PATHS_FILE: ${{ runner.temp }}/runtime-changed-files.txt
-        run: python3 .github/scripts/ci_android_runtime_reuse.py
+        run: |
+          python3 .github/scripts/ci_android_runtime_reuse.py
+          if [[ -f "$RUNNER_TEMP/android-runtime-scope-proof.json" ]]; then
+            printf 'proof=%s\n' "$(cat "$RUNNER_TEMP/android-runtime-scope-proof.json")" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Explain reused Android proof
+        if: steps.android-proof.outputs.reuse == 'true'
+        env:
+          SOURCE_RUN_ID: ${{ steps.android-proof.outputs.source_run_id }}
+          FINGERPRINT: ${{ steps.android-proof.outputs.fingerprint }}
+        run: |
+          echo "## Android 15 evidence REUSED" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Original real Android execution run: $SOURCE_RUN_ID" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Exact scope fingerprint (SHA-256): $FINGERPRINT" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Real Android APK-build, KVM, emulator steps skipped; owner APK, if required, restored from the verified source run." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload verified reused debug APK for owner validation
+        if: steps.android-proof.outputs.reuse == 'true' && !contains(github.event.pull_request.labels.*.name, 'skip-device-test')
+        uses: actions/upload-artifact@v4
+        with:
+          name: on-device-cover-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 3
+
+  android-execution:
+    name: Android execution ${{ matrix.slot }}
+    needs: android-plan
+    if: needs.android-plan.outputs.reuse != 'true'
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.android-plan.outputs.matrix) }}
+    runs-on: ubuntu-latest
+    # Allow one full recovery after the normal runtime suite, without increasing test thresholds.
+    timeout-minutes: 90
+    env:
+      # Keep the compiler inside one bounded JVM; leave memory for the Android emulator.
+      ANDROID_EXECUTION_JOB: Android execution ${{ matrix.slot }}
+      GRADLE_OPTS: -Dorg.gradle.jvmargs=-Xmx4096m -Dorg.gradle.project.kotlin.compiler.execution.strategy=in-process
+
+    steps:
+      - name: Reserve time for Android evidence upload
+        shell: bash
+        run: |
+          # Account for APK build and emulator startup as well as both runtime attempts.
+          # Stop runtime work at minute 82, leaving time for termination and artifact upload.
+          echo "ANDROID_RUNTIME_DEADLINE_EPOCH=$(( $(date +%s) + 82 * 60 ))" >> "$GITHUB_ENV"
+
+      - name: Checkout exact PR head
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 1
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Grant execute permission
+        run: chmod +x gradlew
 
       - name: Build runtime APKs before booting the emulator
         id: runtime-build
-        if: steps.android-proof.outputs.reuse != 'true'
         env:
-          RUN_RUNTIME_ISOLATION: ${{ steps.runtime-plan.outputs.run_runtime_isolation }}
+          RUN_RUNTIME_ISOLATION: ${{ matrix.isolation }}
         run: |
           tasks=(":app:assembleDebug" ":app:assembleDebugAndroidTest")
           if [[ "$RUN_RUNTIME_ISOLATION" == "true" ]]; then
@@ -308,11 +355,9 @@ jobs:
           ./gradlew "${tasks[@]}" --max-workers=2 --no-daemon --stacktrace
 
       - name: Enable KVM
-        if: steps.android-proof.outputs.reuse != 'true'
         run: sudo chmod 666 /dev/kvm
 
       - name: Prepare collector compatibility for the exact head
-        if: steps.android-proof.outputs.reuse != 'true'
         run: |
           # Amain2's collector remains authoritative whenever it exists in the checked-out head.
           # Older heads still run their existing cover tests through the same command wrapper.
@@ -323,12 +368,11 @@ jobs:
 
       - name: Run selected Android 15 runtime validation
         id: runtime-tests
-        if: steps.android-proof.outputs.reuse != 'true'
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         env:
-          RUNTIME_CLASSES: ${{ steps.runtime-plan.outputs.classes }}
-          RUN_RUNTIME_ISOLATION: ${{ steps.runtime-plan.outputs.run_runtime_isolation }}
-          RUN_MIGRATION_PERSISTENCE: ${{ steps.runtime-plan.outputs.run_migration_persistence }}
+          RUNTIME_CLASSES: ${{ matrix.classes }}
+          RUN_RUNTIME_ISOLATION: ${{ matrix.isolation }}
+          RUN_MIGRATION_PERSISTENCE: ${{ matrix.migration }}
           ANDROID_METRICS_DIR: ${{ runner.temp }}
           QEMU_EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
           QEMU_BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -358,53 +402,46 @@ jobs:
             '
 
       - name: Finalize passive QEMU observer
-        if: always() && steps.android-proof.outputs.reuse != 'true'
+        if: always()
         shell: bash
         run: |
           python3 .github/scripts/qemu-lifecycle-observer.py stop "$RUNNER_TEMP/qemu-observer" || echo '::warning::QEMU observer finalization incomplete; preserve partial evidence.'
 
-      # A proof is published only after actual Android execution succeeds.
-      # Never publish a reusable proof from an already reused run.
-      - name: Upload original Android scope proof
-        if: success() && steps.android-proof.outputs.reuse != 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: android-runtime-scope-proof
-          path: ${{ runner.temp }}/android-runtime-scope-proof.json
-          if-no-files-found: warn
-          retention-days: 3
-
-      - name: Explain reused Android proof
-        if: steps.android-proof.outputs.reuse == 'true'
-        env:
-          SOURCE_RUN_ID: ${{ steps.android-proof.outputs.source_run_id }}
-          FINGERPRINT: ${{ steps.android-proof.outputs.fingerprint }}
-        run: |
-          echo "## Android 15 evidence REUSED" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Original real Android execution run: $SOURCE_RUN_ID" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Exact scope fingerprint (SHA-256): $FINGERPRINT" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Real Android APK-build, KVM, emulator steps skipped; owner APK, if required, restored from the verified source run." >> "$GITHUB_STEP_SUMMARY"
-
       - name: Measure Android phases and XML coverage
-        if: always() && steps.android-proof.outputs.reuse != 'true'
+        if: always()
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          RUNTIME_CLASSES: ${{ steps.runtime-plan.outputs.classes }}
-          RUN_RUNTIME_ISOLATION: ${{ steps.runtime-plan.outputs.run_runtime_isolation }}
+          RUNTIME_CLASSES: ${{ matrix.classes }}
+          RUN_RUNTIME_ISOLATION: ${{ matrix.isolation }}
           BUILD_OUTCOME: ${{ steps.runtime-build.outcome }}
           RUNTIME_OUTCOME: ${{ steps.runtime-tests.outcome }}
         run: |
           timeout 20s python3 .github/scripts/android_runtime_metrics.py ||
             echo 'Android measurements unavailable (UNKNOWN)' >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Preserve isolation XML before aggregation
+        if: always() && matrix.slot == 2
+        run: |
+          dir=app/build/reports/android-runtime-diagnostics
+          mkdir -p "$dir"
+          if [[ -f "$RUNNER_TEMP/isolation.xml" ]]; then
+            cp "$RUNNER_TEMP/isolation.xml" "$dir/"
+          fi
+
+      - name: Record unavailable runtime on build failure
+        if: always() && steps.runtime-build.outcome == 'failure'
+        run: |
+          mkdir -p app/build/reports/android-runtime-diagnostics
+          touch app/build/reports/android-runtime-diagnostics/before-tests
+
       - name: Upload Android evidence
-        if: always() && steps.android-proof.outputs.reuse != 'true'
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: android-runtime-evidence
+          name: ${{ matrix.slot == 0 && 'android-runtime-evidence' || format('android-runtime-evidence-shard-{0}', matrix.slot) }}
           path: |
             app/build/reports/androidTests/connected/
             app/build/outputs/androidTest-results/connected/
@@ -416,11 +453,11 @@ jobs:
 
       # Separate artifact: preserve the existing Android evidence path layout and gate.
       - name: Upload QEMU lifecycle evidence (diagnostic only)
-        if: always() && steps.android-proof.outputs.reuse != 'true'
+        if: always()
         continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
-          name: qemu-lifecycle-evidence
+          name: ${{ matrix.slot == 0 && 'qemu-lifecycle-evidence' || format('qemu-lifecycle-evidence-shard-{0}', matrix.slot) }}
           path: ${{ runner.temp }}/qemu-observer/
           if-no-files-found: warn
           retention-days: 3
@@ -428,7 +465,7 @@ jobs:
       # skip-device-test suppresses only the owner-facing physical-device APK artifact.
       # Automated Android 15 runtime/instrumentation validation above still runs.
       - name: Upload exact-head debug APK for owner validation
-        if: success() && !contains(github.event.pull_request.labels.*.name, 'skip-device-test')
+        if: success() && matrix.slot != 2 && !contains(github.event.pull_request.labels.*.name, 'skip-device-test')
         uses: actions/upload-artifact@v4
         with:
           name: on-device-cover-debug-apk
@@ -444,9 +481,79 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          RUNTIME_CLASSES: ${{ steps.runtime-plan.outputs.classes }}
+          RUNTIME_CLASSES: ${{ matrix.classes }}
           BUILD_OUTCOME: ${{ steps.runtime-build.outcome }}
           RUNTIME_OUTCOME: ${{ steps.runtime-tests.outcome }}
         run: |
+          if git fetch --no-tags --depth=1 origin "$BASE_SHA"; then
+            HEAD_SHA="$(git rev-parse HEAD)" bash .github/scripts/select-pr-runtime-tests.sh --diff > "$RUNNER_TEMP/runtime-changed-files.txt" || true
+          fi
           timeout 120s python3 .github/scripts/android_runtime_report.py ||
             echo '## Android runtime failure — evidence unavailable (UNKNOWN)' >> "$GITHUB_STEP_SUMMARY"
+
+  android-runtime:
+    name: Android runtime validation — Android 15
+    needs: [compile-unit, runtime-risk, android-plan, android-execution]
+    if: always() && !cancelled() && needs.compile-unit.result == 'success' && needs.runtime-risk.outputs.run_runtime == 'true' && (github.event.pull_request.draft == false || contains(github.event.pull_request.labels.*.name, 'ci:runtime-required') || contains(github.event.pull_request.labels.*.name, 'ci:runtime-full') || contains(github.event.pull_request.labels.*.name, 'ci:user-issue') || contains(github.event.pull_request.labels.*.name, 'ci:theme'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      VERIFY_FULL: ${{ needs.android-plan.outputs.mode == 'full' && needs.android-plan.outputs.reuse != 'true' }}
+    steps:
+      - name: Checkout exact PR head
+        if: env.VERIFY_FULL == 'true'
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      - name: Download available shard evidence
+        if: always() && env.VERIFY_FULL == 'true'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: android-runtime-evidence-shard-*
+          path: ${{ runner.temp }}/shards
+
+      - name: Verify full Android XML and migrations
+        id: verification
+        if: always() && env.VERIFY_FULL == 'true'
+        run: python3 .github/scripts/android_runtime_shards.py verify
+
+      - name: Publish combined Android evidence
+        if: always() && env.VERIFY_FULL == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-runtime-evidence
+          path: combined/
+          if-no-files-found: error
+          retention-days: 3
+
+      - name: Require successful Android execution or confirmed reuse
+        if: always()
+        env:
+          XML: ${{ steps.verification.outcome }}
+          PLAN: ${{ needs.android-plan.result }}
+          MODE: ${{ needs.android-plan.outputs.mode }}
+          EXECUTION: ${{ needs.android-execution.result }}
+          REUSED: ${{ needs.android-plan.outputs.reuse }}
+        run: |
+          echo "Plan $PLAN ($MODE), execution $EXECUTION, reuse $REUSED" >> "$GITHUB_STEP_SUMMARY"
+          [[ "$PLAN" == success && ( "$MODE" == full || "$MODE" == targeted ) ]]
+          [[ "$MODE" != full || "$REUSED" == true || "$XML" == success ]]
+          [[ ( "$REUSED" == false && "$EXECUTION" == success ) || ( "$REUSED" == true && "$EXECUTION" == skipped ) ]]
+
+      # Only a real, complete run can supply a new reusable proof.
+      - name: Save verified Android scope
+        if: success() && needs.android-plan.outputs.reuse == 'false' && needs.android-plan.outputs.proof != ''
+        env:
+          PROOF: ${{ needs.android-plan.outputs.proof }}
+        run: printf '%s\n' "$PROOF" > "$RUNNER_TEMP/android-runtime-scope-proof.json"
+
+      - name: Upload original Android scope proof
+        if: success() && needs.android-plan.outputs.reuse == 'false' && needs.android-plan.outputs.proof != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-runtime-scope-proof
+          path: ${{ runner.temp }}/android-runtime-scope-proof.json
+          if-no-files-found: warn
+          retention-days: 3

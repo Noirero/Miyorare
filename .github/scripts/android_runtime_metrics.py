@@ -52,7 +52,8 @@ def current_job(env):
     try:
         run, attempt = int(env["GITHUB_RUN_ID"]), int(env["GITHUB_RUN_ATTEMPT"])
         data = report.github(f"actions/runs/{run}/attempts/{attempt}/jobs")
-        job, = [j for j in data["jobs"] if j["name"] == ANDROID_JOB and j["head_sha"] == env["HEAD_SHA"]
+        job, = [j for j in data["jobs"] if j["name"] == env.get("ANDROID_EXECUTION_JOB", ANDROID_JOB)
+                and j["head_sha"] == env["HEAD_SHA"]
                 and j["run_id"] == run and j["run_attempt"] == attempt]
         return job
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):

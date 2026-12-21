@@ -21,7 +21,7 @@ import urllib.request
 import zipfile
 from typing import Any, Callable
 
-SCHEMA = 2
+SCHEMA = 3
 ANDROID_JOB = "Android runtime validation — Android 15"
 REAL_STEP = "Run selected Android 15 runtime validation"
 HISTORY_CLASS = "org.koitharu.kotatsu.history.ui.HistoryScrollBenchmarkTest"
@@ -31,6 +31,7 @@ APK_ARTIFACT = "on-device-cover-debug-apk"
 MACHINERY = frozenset({
     ".github/workflows/pr-compile-unit-check.yml",
     ".github/scripts/select-pr-runtime-tests.sh",
+    ".github/scripts/android_runtime_shards.py",
     ".github/scripts/run-selected-android-runtime.sh",
     ".github/scripts/ci_android_runtime_reuse.py",
     ".github/scripts/test_ci_android_runtime_reuse.py",
@@ -41,6 +42,7 @@ MACHINERY = frozenset({
 EXECUTION_INPUTS = (
     ".github/workflows/pr-compile-unit-check.yml",
     ".github/scripts/select-pr-runtime-tests.sh",
+    ".github/scripts/android_runtime_shards.py",
     ".github/scripts/run-selected-android-runtime.sh",
     ".github/scripts/run-kotatsu-runtime-isolation-test.sh",
     ".github/scripts/check-migration-process-persistence.sh",
@@ -144,17 +146,18 @@ def eligible_run(run: dict[str, Any], *, current_id: int, workflow_id: int,
     )
 
 
-def real_android_job(jobs: list[dict[str, Any]]) -> bool:
-    for job in jobs:
-        if job.get("name") != ANDROID_JOB or job.get("status") != "completed" or job.get("conclusion") != "success":
-            continue
-        steps = job.get("steps") or []
-        def passed(name: str) -> bool:
-            return any(s.get("name") == name and s.get("status") == "completed"
-                       and s.get("conclusion") == "success" for s in steps)
-        if passed(REAL_STEP):
-            return True
-    return False
+def real_android_job(jobs: list[dict[str, Any]], full: bool) -> bool:
+    """Never accept the aggregate alone or mix workers from different runs."""
+    def passed(name, step):
+        found = [j for j in jobs if j.get("name") == name]
+        return (len(found) == 1 and found[0].get("status") == "completed"
+                and found[0].get("conclusion") == "success"
+                and any(s.get("name") == step and s.get("status") == "completed"
+                        and s.get("conclusion") == "success" for s in found[0].get("steps") or []))
+
+    slots = (1, 2) if full else (0,)
+    gate = "Verify full Android XML and migrations" if full else "Require successful Android execution or confirmed reuse"
+    return passed(ANDROID_JOB, gate) and all(passed(f"Android execution {slot}", REAL_STEP) for slot in slots)
 
 
 def artifact_id(artifacts: dict[str, Any], name: str) -> int | None:
@@ -234,7 +237,7 @@ def find_proof(runs: list[dict[str, Any]], jobs_for_run: Callable[[int], list[di
         if not eligible_run(run, current_id=current_id, workflow_id=workflow_id, scope=scope):
             continue
         run_id = int(run["id"])
-        if not real_android_job(jobs_for_run(run_id)):
+        if not real_android_job(jobs_for_run(run_id), scope['runtime']['full']):
             continue  # Real selected Android runtime step is mandatory; no reuse chains.
         artifacts = artifacts_for_run(run_id)
         proof_id = artifact_id(artifacts, PROOF_ARTIFACT)
