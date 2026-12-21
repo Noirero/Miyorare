@@ -3,8 +3,10 @@ set -euo pipefail
 
 ./gradlew :kotatsu-runtime-fixture:assembleDebug :kotatsu-runtime:assembleDebug --max-workers=2 --no-daemon --stacktrace
 
+[[ -z "${ANDROID_METRICS_DIR:-}" ]] || printf '%s\n' "${EPOCHREALTIME:-}" >> "$ANDROID_METRICS_DIR/isolation-install.times" || :
 adb install -r kotatsu-runtime-fixture/build/outputs/apk/debug/kotatsu-runtime-fixture-debug.apk
 adb install -r kotatsu-runtime/build/outputs/apk/debug/kotatsu-runtime-debug.apk
+[[ -z "${ANDROID_METRICS_DIR:-}" ]] || printf '%s\n' "${EPOCHREALTIME:-}" >> "$ANDROID_METRICS_DIR/isolation-install.times" || :
 
 fixture_apk="$(adb shell pm path org.noirero.miyorare.kotatsu.runtimefixture | sed -n 's/^package://p' | head -n 1 | tr -d '\r')"
 if [[ -z "$fixture_apk" ]]; then
@@ -43,3 +45,8 @@ bash .github/scripts/collect-on-device-cover-evidence.sh \
   -Pandroid.testInstrumentationRunnerArguments.runtimePackApk="$runtime_apk" \
   -Pandroid.testInstrumentationRunnerArguments.runtimeUpstreamRevision="$upstream_revision" \
   "${runtime_catalog_args[@]}"
+
+# A later connected test invocation can replace the isolation XML.
+if [[ -n "${ANDROID_METRICS_DIR:-}" ]]; then
+  cp app/build/outputs/androidTest-results/connected/debug/TEST-*.xml "$ANDROID_METRICS_DIR/isolation.xml" 2>/dev/null || :
+fi
