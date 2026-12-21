@@ -138,10 +138,13 @@ abstract class BaseActivity<B : ViewBinding> :
 		super.onDestroy()
 	}
 
-	// Reader and Detail can resolve Private content after launch. Check again at inflation time.
+	// Reader and Detail can resolve Private content after launch. Recheck when resolving colors.
+	internal fun isPrivateThemeHost(): Boolean =
+		isPrivateFavouritesHost() || entryPoint.screenshotPolicyHelper.isPrivateContent(this)
+
 	internal fun normalChoicePalette(): MiyorareViewPalette? {
 		val choices = normalChoices ?: return null
-		if (isPrivateFavouritesHost() || entryPoint.screenshotPolicyHelper.isPrivateContent(this)) return null
+		if (isPrivateThemeHost()) return null
 		return choices.value
 	}
 
