@@ -842,8 +842,25 @@ class CategorySetsUiTest {
 				}
 				switchSet(scenario, setB)
 				awaitPagerCategory(scenario, all, markerB)
-				scenario.onActivity { it.findViewById<android.view.View>(R.id.button_category_picker).performClick() }
+				// All is already visible as a fallback. Only an explicit selection should replace the saved ID.
+				awaitWindowFocus(scenario)
+				assertEquals(remembered, types.getLastCategoryId(type, space))
+				scenario.onActivity { activity ->
+					assertTrue(activity.findViewById<android.view.View>(R.id.button_category_picker).performClick())
+				}
+				fun hostHasFocus(): Boolean {
+					var focused = false
+					scenario.onActivity { focused = it.hasWindowFocus() }
+					return focused
+				}
+				await { !hostHasFocus() }
 				tapNativeMenu(context.getString(R.string.all_favourites))
+				try {
+					await { hostHasFocus() && types.getLastCategoryId(type, space) == all }
+				} catch (error: ComposeTimeoutException) {
+					val saved = types.getLastCategoryId(type, space)
+					throw AssertionError("All favourites reselection expected ID $all, saved=$saved, hostFocused=${hostHasFocus()}", error)
+				}
 				assertEquals(all, types.getLastCategoryId(type, space))
 				switchSet(scenario, setA)
 				awaitPagerCategory(scenario, all, remembered)
