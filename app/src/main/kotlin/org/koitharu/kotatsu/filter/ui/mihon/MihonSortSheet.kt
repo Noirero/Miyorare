@@ -16,6 +16,10 @@ import dagger.hilt.android.AndroidEntryPoint
 import dagger.hilt.android.lifecycle.withCreationCallback
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.ui.BaseListAdapter
+import org.koitharu.kotatsu.core.ui.actionText
+import org.koitharu.kotatsu.core.ui.applyAccentIcon
+import org.koitharu.kotatsu.core.ui.controlTint
+import org.koitharu.kotatsu.core.ui.normalChoicePalette
 import org.koitharu.kotatsu.core.ui.sheet.BaseAdaptiveSheet
 import org.koitharu.kotatsu.core.util.ext.consumeAll
 import org.koitharu.kotatsu.core.util.ext.observe
@@ -89,11 +93,12 @@ class MihonSortSheet : BaseAdaptiveSheet<SheetSortBinding>() {
 	}
 }
 
-private fun sortOptionDelegate(
+internal fun sortOptionDelegate(
 	onClick: (SortOptionModel) -> Unit,
 ) = adapterDelegateViewBinding<SortOptionModel, ListModel, ItemSortOptionBinding>(
 	{ inflater, parent -> ItemSortOptionBinding.inflate(inflater, parent, false) },
 ) {
+	context.normalChoicePalette()?.let { binding.imageViewArrow.applyAccentIcon(it) }
 	binding.layoutRoot.setOnClickListener { onClick(item) }
 	val paddingStart = binding.layoutRoot.paddingStart
 	val paddingStartNested = paddingStart + context.resources.getDimensionPixelOffset(R.dimen.margin_normal)
@@ -129,6 +134,10 @@ private fun sortSectionDelegate(
 ) = adapterDelegateViewBinding<SortSectionModel, ListModel, ItemSortSectionBinding>(
 	{ inflater, parent -> ItemSortSectionBinding.inflate(inflater, parent, false) },
 ) {
+	context.normalChoicePalette()?.let { palette ->
+		binding.textViewTitle.setTextColor(palette.controlTint(palette.actionText()))
+		binding.imageViewChevron.applyAccentIcon(palette)
+	}
 	binding.layoutRoot.setOnClickListener { onClick() }
 	bind {
 		binding.textViewTitle.text = item.title

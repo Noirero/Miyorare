@@ -30,6 +30,7 @@ import kotlinx.coroutines.launch
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.model.LocalMangaSource
 import org.koitharu.kotatsu.core.model.isNovelContent
+import org.koitharu.kotatsu.core.ui.normalChoicePalette
 import org.koitharu.kotatsu.local.data.isEpub
 import org.koitharu.kotatsu.core.nav.ReaderIntent
 import org.koitharu.kotatsu.core.nav.dismissParentDialog
@@ -161,6 +162,7 @@ class ChaptersFragment :
 			)).attachToRecyclerView(this)
 			attachVolumeHeaderGestures(this)
 		}
+		binding.chipsFilter.filterPalette = binding.root.context.normalChoicePalette()
 		binding.chipsFilter.onChipClickListener = this
 		viewModel.isLoading.observe(viewLifecycleOwner, this::onLoadingStateChanged)
 		viewModel.chapterListOptions.map { it.descending }.distinctUntilChanged().observe(viewLifecycleOwner) {

@@ -22,6 +22,8 @@ import androidx.core.view.isVisible
 import androidx.core.view.updateLayoutParams
 import com.google.android.material.bottomsheet.BottomSheetBehavior
 import org.koitharu.kotatsu.R
+import org.koitharu.kotatsu.core.ui.applyAccentIcon
+import org.koitharu.kotatsu.core.ui.normalChoicePalette
 import org.koitharu.kotatsu.databinding.LayoutSheetHeaderAdaptiveBinding
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -59,6 +61,7 @@ class AdaptiveSheetHeaderBar @JvmOverloads constructor(
 
 	init {
 		orientation = VERTICAL
+		context.normalChoicePalette()?.let { binding.shButtonClose.applyAccentIcon(it) }
 		binding.shButtonClose.setOnClickListener { dismissSheet() }
 		binding.shButtonCollapse.setOnClickListener { collapseSheet() }
 		context.withStyledAttributes(

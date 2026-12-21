@@ -47,7 +47,7 @@ internal class NormalChoiceViewInflater : MaterialComponentsViewInflater() {
 		}
 }
 
-private fun Context.normalChoicePalette(): MiyorareViewPalette? =
+internal fun Context.normalChoicePalette(): MiyorareViewPalette? =
 	(findActivity() as? BaseActivity<*>)?.normalChoicePalette()
 
 internal fun CompoundButton.applyNormalChoiceColors() {
@@ -68,7 +68,7 @@ internal fun CompoundButton.applyNormalChoiceColors() {
 
 private fun MiyorareViewPalette.choiceIndicator() = choiceTints(primary, onSurfaceVariant, onSurface)
 
-private fun choiceTints(checked: Int, unchecked: Int, disabled: Int, disabledAlpha: Int = 97) =
+internal fun choiceTints(checked: Int, unchecked: Int, disabled: Int, disabledAlpha: Int = 97) =
 	ColorStateList(
 		arrayOf(
 			intArrayOf(-android.R.attr.state_enabled),

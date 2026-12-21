@@ -4,6 +4,8 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.isVisible
 import com.hannesdorfmann.adapterdelegates4.dsl.adapterDelegateViewBinding
 import org.koitharu.kotatsu.R
+import org.koitharu.kotatsu.core.ui.applyAccentIcon
+import org.koitharu.kotatsu.core.ui.normalChoicePalette
 import org.koitharu.kotatsu.databinding.ItemChapterRangeBinding
 import org.koitharu.kotatsu.details.ui.model.ChapterRange
 import org.koitharu.kotatsu.list.ui.model.ListModel
@@ -13,6 +15,7 @@ internal fun chapterRangeAD(onToggle: (ChapterRange) -> Unit) =
 		viewBinding = { inflater, parent -> ItemChapterRangeBinding.inflate(inflater, parent, false) },
 		on = { item, _, _ -> item is ChapterRange },
 	) {
+		context.normalChoicePalette()?.let { binding.imageViewComplete.applyAccentIcon(it) }
 		binding.root.setOnClickListener { onToggle(item) }
 		bind {
 			val read = item.readCount

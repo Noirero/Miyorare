@@ -2,6 +2,7 @@ package org.koitharu.kotatsu.reader.ui.upscale
 
 import android.annotation.SuppressLint
 import android.app.Dialog
+import android.content.res.ColorStateList
 import android.graphics.Bitmap
 import android.graphics.Matrix
 import android.graphics.Outline
@@ -28,6 +29,9 @@ import kotlinx.coroutines.runInterruptible
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.image.BitmapDecoderCompat
 import org.koitharu.kotatsu.core.nav.AppRouter
+import org.koitharu.kotatsu.core.ui.actionText
+import org.koitharu.kotatsu.core.ui.controlTint
+import org.koitharu.kotatsu.core.ui.normalChoicePalette
 import org.koitharu.kotatsu.core.util.MimeTypes
 import org.koitharu.kotatsu.core.util.ext.getDisplayMessage
 import org.koitharu.kotatsu.core.util.ext.isZipUri
@@ -67,6 +71,12 @@ class UpscalePreviewDialog : AppCompatDialogFragment() {
 	override fun onCreateDialog(savedInstanceState: Bundle?): Dialog {
 		val b = DialogUpscalePreviewBinding.inflate(layoutInflater)
 		binding = b
+		b.root.context.normalChoicePalette()?.let { palette ->
+			b.divider.setBackgroundColor(palette.primary)
+			b.dividerThumb.backgroundTintList = ColorStateList.valueOf(palette.primary)
+			b.dividerThumb.imageTintList = ColorStateList.valueOf(palette.onPrimary)
+			b.textSettings.setTextColor(palette.controlTint(palette.actionText()))
+		}
 		val cornerRadius = resources.getDimension(R.dimen.margin_normal)
 		b.imagesContainer.outlineProvider = object : ViewOutlineProvider() {
 			override fun getOutline(view: View, outline: Outline) {

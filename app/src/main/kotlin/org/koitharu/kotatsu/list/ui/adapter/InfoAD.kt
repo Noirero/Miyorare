@@ -1,6 +1,8 @@
 package org.koitharu.kotatsu.list.ui.adapter
 
+import android.content.res.ColorStateList
 import com.hannesdorfmann.adapterdelegates4.dsl.adapterDelegateViewBinding
+import org.koitharu.kotatsu.core.ui.normalChoicePalette
 import org.koitharu.kotatsu.core.util.ext.setTextAndVisible
 import org.koitharu.kotatsu.databinding.ItemInfoBinding
 import org.koitharu.kotatsu.list.ui.model.InfoModel
@@ -10,6 +12,7 @@ fun infoAD() = adapterDelegateViewBinding<InfoModel, ListModel, ItemInfoBinding>
 	{ layoutInflater, parent -> ItemInfoBinding.inflate(layoutInflater, parent, false) },
 ) {
 
+	context.normalChoicePalette()?.let { binding.viewLine.backgroundTintList = ColorStateList.valueOf(it.primary) }
 	bind {
 		binding.textViewTitle.setText(item.title)
 		binding.textViewBody.setTextAndVisible(item.text)

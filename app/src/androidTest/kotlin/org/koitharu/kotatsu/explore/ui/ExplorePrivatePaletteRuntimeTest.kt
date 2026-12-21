@@ -1,20 +1,34 @@
 package org.koitharu.kotatsu.explore.ui
 
+import android.content.Context
+import android.graphics.Color
 import android.view.ContextThemeWrapper
 import android.view.LayoutInflater
 import android.view.View
+import android.widget.CheckedTextView
 import android.widget.FrameLayout
+import android.widget.ImageButton
+import android.widget.ImageView
+import android.widget.TextView
+import androidx.core.graphics.ColorUtils
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import com.google.android.material.chip.Chip
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.koitharu.kotatsu.core.prefs.MiyorareModernPaletteSource
 import org.koitharu.kotatsu.core.prefs.ListMode
 import org.koitharu.kotatsu.core.model.LocalMangaSource
 import org.koitharu.kotatsu.core.model.MangaSourceInfo
 import org.koitharu.kotatsu.core.prefs.AppSettings
+import org.koitharu.kotatsu.core.ui.sheet.AdaptiveSheetHeaderBar
+import org.koitharu.kotatsu.core.ui.widgets.ChipsView
+import org.koitharu.kotatsu.details.ui.adapter.missingChaptersAD
+import org.koitharu.kotatsu.details.ui.pager.pages.PageThumbnail
+import org.koitharu.kotatsu.details.ui.pager.pages.PageThumbnailAdapter
 import org.koitharu.kotatsu.explore.ui.adapter.ExploreAdapter
 import org.koitharu.kotatsu.explore.ui.adapter.ExploreListEventListener
 import org.koitharu.kotatsu.explore.ui.model.MangaSourceItem
@@ -37,6 +51,9 @@ import org.koitharu.kotatsu.core.prefs.MiyorareAppearance
 import org.koitharu.kotatsu.core.prefs.MiyorareDesignStyle
 import org.koitharu.kotatsu.core.prefs.MiyorareThemePreset
 import org.koitharu.kotatsu.core.prefs.PrivateFavouritesThemePreset
+import org.koitharu.kotatsu.core.ui.normalChoicePalette
+import org.koitharu.kotatsu.core.ui.actionText
+import org.koitharu.kotatsu.core.ui.MiyorareViewPalette
 import org.koitharu.kotatsu.core.ui.BaseListAdapter
 import org.koitharu.kotatsu.core.ui.PrivateFavouritesVisualResolver
 import org.koitharu.kotatsu.core.ui.explicitPrivateViewPaletteFromPreferences
@@ -50,9 +67,19 @@ import org.koitharu.kotatsu.explore.ui.adapter.exploreSourceFiltersAD
 import org.koitharu.kotatsu.explore.ui.model.ExploreButtons
 import org.koitharu.kotatsu.favourites.data.EXTRA_FAVOURITE_SPACE
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
+import org.koitharu.kotatsu.filter.ui.mihon.sortOptionDelegate
+import org.koitharu.kotatsu.filter.ui.mihon.model.SortOptionModel
+import org.koitharu.kotatsu.filter.ui.model.TagCatalogItem
+import org.koitharu.kotatsu.filter.ui.tags.TagsCatalogAdapter
+import org.koitharu.kotatsu.list.ui.MangaIndicatorsView
+import org.koitharu.kotatsu.list.ui.adapter.listHeaderAD
 import org.koitharu.kotatsu.list.ui.adapter.ListItemType
+import org.koitharu.kotatsu.list.ui.model.MissingChapters
 import org.koitharu.kotatsu.list.ui.model.ListHeader
 import org.koitharu.kotatsu.list.ui.model.ListModel
+import org.koitharu.kotatsu.parsers.model.MangaTag
+import org.koitharu.kotatsu.reader.ui.pager.ReaderPage
+import org.koitharu.kotatsu.reader.ui.tts.TtsControlView
 import org.koitharu.kotatsu.scrobbling.mangaupdates.ui.MangaUpdatesAuthActivity
 import javax.inject.Inject
 import javax.inject.Provider
@@ -239,6 +266,170 @@ class ExplorePrivatePaletteRuntimeTest {
 				putString(newKey, saved[newKey] as? String)
 			}.commit()
 		}
+	}
+
+	@Test
+	fun normalControlsFollowCustomAndEmeraldAcrossRecreationWithoutRecoloringPrivateOrClassic() {
+		hiltRule.inject()
+		imageLoaderProvider.get()
+		val context = InstrumentationRegistry.getInstrumentation().targetContext
+		val prefs = PreferenceManager.getDefaultSharedPreferences(context)
+		val keys = listOf(
+			MiyorareAppearance.KEY_DESIGN_STYLE, MiyorareAppearance.KEY_THEME_PRESET,
+			MiyorareAppearance.KEY_PRIVATE_FAVOURITES_THEME, MiyorareAppearance.KEY_MODERN_PALETTE_SOURCE,
+			MiyorareAppearance.KEY_CUSTOM_ACCENT, MiyorareAppearance.KEY_CUSTOM_BACKGROUND_COLOR_SYNC,
+		)
+		val saved = keys.associateWith { prefs.all[it] }
+		try {
+			prefs.edit()
+				.putString(MiyorareAppearance.KEY_DESIGN_STYLE, MiyorareDesignStyle.MODERN.name)
+				.putString(MiyorareAppearance.KEY_THEME_PRESET, MiyorareThemePreset.CUSTOM.name)
+				.putString(MiyorareAppearance.KEY_MODERN_PALETTE_SOURCE, MiyorareModernPaletteSource.MATCH_THEME.name)
+				.putString(MiyorareAppearance.KEY_PRIVATE_FAVOURITES_THEME, PrivateFavouritesThemePreset.EMERALD.name)
+				.putString(MiyorareAppearance.KEY_CUSTOM_ACCENT, "#D62232")
+				.putBoolean(MiyorareAppearance.KEY_CUSTOM_BACKGROUND_COLOR_SYNC, false)
+				.commit()
+			ActivityScenario.launch(MangaUpdatesAuthActivity::class.java).use { scenario ->
+				scenario.onActivity { host ->
+					val red = checkNotNull(host.miyorareViewPaletteFromPreferences())
+					assertEquals(MiyorareThemePreset.CUSTOM, red.preset)
+					checkNormalControls(host, red)
+					// Only bind a synthetic source row. Never open a Private destination.
+					host.intent.putExtra(EXTRA_FAVOURITE_SPACE, FavouriteSpace.PRIVATE.dbValue)
+					try {
+						assertNull(host.normalChoicePalette())
+						val emerald = checkNotNull(host.explicitPrivateViewPaletteFromPreferences())
+						assertEquals(MiyorareThemePreset.EMERALD, emerald.preset)
+						assertTrue(red.primary != emerald.primary)
+						assertEquals(emerald.primary, sourceMode(host).imageTintList!!.defaultColor)
+					} finally {
+						host.intent.removeExtra(EXTRA_FAVOURITE_SPACE)
+					}
+					assertEquals(red.primary, sourceMode(host).imageTintList!!.defaultColor)
+				}
+				prefs.edit().putString(MiyorareAppearance.KEY_THEME_PRESET, MiyorareThemePreset.EMERALD.name).commit()
+				scenario.recreate()
+				scenario.onActivity { host ->
+					val emerald = checkNotNull(host.miyorareViewPaletteFromPreferences())
+					assertEquals(MiyorareThemePreset.EMERALD, emerald.preset)
+					checkNormalControls(host, emerald)
+				}
+			}
+			prefs.edit().putString(MiyorareAppearance.KEY_DESIGN_STYLE, MiyorareDesignStyle.CLASSIC.name).commit()
+			ActivityScenario.launch(MangaUpdatesAuthActivity::class.java).use { scenario ->
+				scenario.onActivity { host ->
+					assertNull(host.normalChoicePalette())
+					val xml = host.layoutInflater.inflate(R.layout.item_explore_source_filters, null)
+					val expected = xml.findViewById<ImageButton>(R.id.source_mode)
+					assertEquals(expected.imageTintList!!.defaultColor, sourceMode(host).imageTintList!!.defaultColor)
+				}
+			}
+		} finally {
+			prefs.edit().apply {
+				saved.forEach { (key, value) ->
+					when (value) {
+						is Boolean -> putBoolean(key, value)
+						is String -> putString(key, value)
+						else -> remove(key)
+					}
+				}
+			}.commit()
+		}
+	}
+
+	private fun sourceMode(host: Context): ImageButton {
+		val adapter = BaseListAdapter<ListModel>()
+			.addDelegate(ListItemType.EXPLORE_SOURCE_FILTERS, exploreSourceFiltersAD({}, {}))
+		adapter.items = listOf(ExploreSourceFiltersItem(ExploreSourceOriginFilter.ALL, null))
+		val holder = adapter.createViewHolder(FrameLayout(host), adapter.getItemViewType(0))
+		adapter.bindViewHolder(holder, 0)
+		return holder.itemView.findViewById(R.id.source_mode)
+	}
+
+	private fun checkNormalControls(host: Context, palette: MiyorareViewPalette) {
+		val parent = FrameLayout(host)
+		val mode = sourceMode(host)
+		assertEquals(palette.primary, mode.imageTintList!!.defaultColor)
+		mode.isEnabled = false
+		assertEquals(97, Color.alpha(mode.imageTintList!!.getColorForState(mode.drawableState, 0)))
+		val close = AdaptiveSheetHeaderBar(host).findViewById<ImageButton>(R.id.sh_button_close)
+		assertEquals(palette.primary, close.imageTintList!!.defaultColor)
+
+		val rows = BaseListAdapter<ListModel>()
+			.addDelegate(ListItemType.MIHON_SORT_OPTION, sortOptionDelegate {})
+			.addDelegate(ListItemType.HEADER, listHeaderAD(null))
+			.addDelegate(ListItemType.MISSING_CHAPTERS, missingChaptersAD())
+		rows.items = listOf(
+			SortOptionModel(1, "Sort", SortOptionModel.Indicator.ASCENDING, false),
+			ListHeader("Updates", R.string.update_all),
+			ListHeader("Group", R.string.more, buttonStyle = ListHeader.ButtonStyle.OUTLINED),
+			MissingChapters("missing", 2),
+		)
+		fun row(index: Int) = rows.createViewHolder(parent, rows.getItemViewType(index)).also {
+			rows.bindViewHolder(it, index)
+		}
+		val arrow = row(0).itemView.findViewById<ImageView>(R.id.imageView_arrow)
+		assertEquals(palette.primary, arrow.imageTintList!!.defaultColor)
+		val header = row(1)
+		val action = header.itemView.findViewById<MaterialButton>(R.id.button_more)
+		assertEquals(palette.primary, action.backgroundTintList!!.defaultColor)
+		assertEquals(palette.onPrimary, action.currentTextColor)
+		rows.onBindViewHolder(header, 2)
+		assertEquals(Color.TRANSPARENT, action.backgroundTintList!!.defaultColor)
+		assertEquals(palette.primary, action.strokeColor!!.defaultColor)
+		assertEquals(palette.actionText(), action.currentTextColor)
+		assertTrue(ColorUtils.calculateContrast(action.currentTextColor, palette.surface) >= 4.5)
+		for (state in intArrayOf(android.R.attr.state_focused, android.R.attr.state_pressed)) {
+			val enabled = intArrayOf(android.R.attr.state_enabled, state)
+			assertEquals(palette.actionText(), action.textColors.getColorForState(enabled, 0))
+			assertEquals(ColorUtils.setAlphaComponent(palette.primary, 36), action.rippleColor!!.getColorForState(enabled, 0))
+		}
+		action.isEnabled = false
+		assertEquals(97, Color.alpha(action.currentTextColor))
+		assertEquals(palette.actionText(), row(3).itemView.findViewById<TextView>(R.id.textView_missing).currentTextColor)
+
+		val page = ReaderPage(1L, "file:///synthetic-page", null, 1L, 0, LocalMangaSource)
+		val pages = PageThumbnailAdapter({ _, _ -> })
+		pages.items = listOf(PageThumbnail(true, page), PageThumbnail(false, page.copy(id = 2L, index = 1)))
+		val thumbnail = pages.createViewHolder(parent, pages.getItemViewType(0))
+		pages.bindViewHolder(thumbnail, 0)
+		val number = thumbnail.itemView.findViewById<TextView>(R.id.textView_number)
+		assertEquals(palette.primary, number.backgroundTintList!!.defaultColor)
+		assertEquals(palette.onPrimary, number.currentTextColor)
+		pages.onBindViewHolder(thumbnail, 1)
+		assertNull(number.backgroundTintList)
+		assertEquals(palette.onSurface, number.currentTextColor)
+
+		val tag = MangaTag(title = "Tag", key = "tag", source = LocalMangaSource)
+		val tags = TagsCatalogAdapter { _, _ -> }
+		tags.items = listOf(TagCatalogItem(tag, true), TagCatalogItem(tag, false))
+		val holder = tags.createViewHolder(parent, tags.getItemViewType(0))
+		tags.bindViewHolder(holder, 0)
+		val label = holder.itemView as CheckedTextView
+		assertEquals(palette.onPrimaryContainer, label.currentTextColor)
+		tags.onBindViewHolder(holder, 1)
+		assertEquals(palette.onSurfaceVariant, label.currentTextColor)
+
+		val chips = LayoutInflater.from(host).inflate(R.layout.fragment_filter_header, parent, false)
+			.findViewById<ChipsView>(R.id.chips_tags)
+		chips.filterPalette = host.normalChoicePalette()
+		val selected = ChipsView.ChipModel(title = "Tag", isChecked = true)
+		chips.setChips(listOf(selected))
+		val chip = chips.getChildAt(0) as Chip
+		assertEquals(palette.primaryContainer, chip.chipBackgroundColor!!.getColorForState(chip.drawableState, 0))
+		assertEquals(palette.onPrimaryContainer, chip.currentTextColor)
+		chips.setChips(listOf(selected.copy(isChecked = false)))
+		assertEquals(palette.onSurfaceVariant, chip.currentTextColor)
+		chips.setChips(listOf(selected.copy(tint = R.color.warning)))
+		assertEquals(host.getColor(R.color.warning), chip.currentTextColor)
+
+		val indicators = MangaIndicatorsView(host)
+		indicators.bind(isSaved = true, isLocalSource = false, isFavorite = false)
+		assertEquals(palette.primary, indicators.findViewById<View>(R.id.status_ribbon).backgroundTintList!!.defaultColor)
+		assertEquals(palette.onPrimary, indicators.findViewById<ImageView>(R.id.status_downloaded).imageTintList!!.defaultColor)
+		val voice = TtsControlView(host).findViewById<MaterialButton>(R.id.button_voice_0)
+		voice.isChecked = true
+		assertEquals(palette.primary, voice.strokeColor!!.getColorForState(voice.drawableState, 0))
 	}
 
 	@Test

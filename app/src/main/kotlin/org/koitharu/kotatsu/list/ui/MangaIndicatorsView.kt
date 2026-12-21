@@ -14,6 +14,7 @@ import android.widget.TextView
 import androidx.core.view.isVisible
 import androidx.core.view.updateLayoutParams
 import org.koitharu.kotatsu.R
+import org.koitharu.kotatsu.core.ui.normalChoicePalette
 import org.koitharu.kotatsu.core.ui.widgets.IconsView
 import org.koitharu.kotatsu.core.util.ext.getThemeColor
 import org.koitharu.kotatsu.history.ui.util.ReadingProgressView
@@ -44,6 +45,12 @@ class MangaIndicatorsView @JvmOverloads constructor(
 		ribbon = findViewById(R.id.status_ribbon)
 		libraryIcon = findViewById(R.id.status_library)
 		downloadIcon = findViewById(R.id.status_downloaded)
+		context.normalChoicePalette()?.let { palette ->
+			ribbon.backgroundTintList = ColorStateList.valueOf(palette.primary)
+			val glyph = ColorStateList.valueOf(palette.onPrimary)
+			libraryIcon.imageTintList = glyph
+			downloadIcon.imageTintList = glyph
+		}
 	}
 
 	fun bind(isSaved: Boolean, isLocalSource: Boolean, isFavorite: Boolean) {

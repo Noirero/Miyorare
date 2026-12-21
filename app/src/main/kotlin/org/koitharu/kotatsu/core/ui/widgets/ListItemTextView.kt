@@ -19,6 +19,9 @@ import com.google.android.material.ripple.RippleUtils
 import com.google.android.material.shape.MaterialShapeDrawable
 import com.google.android.material.shape.ShapeAppearanceModel
 import org.koitharu.kotatsu.R
+import org.koitharu.kotatsu.core.ui.MiyorareViewPalette
+import org.koitharu.kotatsu.core.ui.controlRipple
+import org.koitharu.kotatsu.core.ui.controlTint
 import org.koitharu.kotatsu.core.util.ext.resolveDp
 
 @SuppressLint("RestrictedApi")
@@ -28,6 +31,7 @@ class ListItemTextView @JvmOverloads constructor(
 	@AttrRes defStyleAttr: Int = R.attr.listItemTextViewStyle,
 ) : AppCompatCheckedTextView(context, attrs, defStyleAttr) {
 
+	private lateinit var shapeDrawable: MaterialShapeDrawable
 	private var checkedDrawableStart: Drawable? = null
 	private var checkedDrawableEnd: Drawable? = null
 	private var isInitialized = false
@@ -54,6 +58,12 @@ class ListItemTextView @JvmOverloads constructor(
 		defaultPaddingEnd = paddingEnd
 		isInitialized = true
 		adjustCheckDrawables()
+	}
+
+	internal fun applyTagColors(palette: MiyorareViewPalette) {
+		shapeDrawable.fillColor = palette.controlTint(Color.TRANSPARENT, palette.primaryContainer, 0)
+		setTextColor(palette.controlTint(palette.onSurfaceVariant, palette.onPrimaryContainer))
+		(background as? RippleDrawable)?.setColor(palette.controlRipple())
 	}
 
 	override fun refreshDrawableState() {
@@ -108,7 +118,7 @@ class ListItemTextView @JvmOverloads constructor(
 			ta.getResourceId(R.styleable.ListItemTextView_shapeAppearance, 0),
 			ta.getResourceId(R.styleable.ListItemTextView_shapeAppearanceOverlay, 0),
 		).build()
-		val shapeDrawable = MaterialShapeDrawable(shapeAppearance)
+		shapeDrawable = MaterialShapeDrawable(shapeAppearance)
 		shapeDrawable.fillColor = ta.getColorStateList(R.styleable.ListItemTextView_backgroundFillColor)
 		return InsetDrawable(
 			shapeDrawable,

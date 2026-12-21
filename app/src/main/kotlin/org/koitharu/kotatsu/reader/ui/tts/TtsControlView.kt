@@ -15,6 +15,9 @@ import com.google.android.material.button.MaterialButtonToggleGroup
 import com.google.android.material.slider.Slider
 import dagger.hilt.android.AndroidEntryPoint
 import org.koitharu.kotatsu.R
+import org.koitharu.kotatsu.core.ui.controlRipple
+import org.koitharu.kotatsu.core.ui.controlTint
+import org.koitharu.kotatsu.core.ui.normalChoicePalette
 import org.koitharu.kotatsu.core.util.ext.isAnimationsEnabled
 import org.koitharu.kotatsu.core.util.ext.observe
 import org.koitharu.kotatsu.core.util.ext.parentView
@@ -60,6 +63,10 @@ class TtsControlView @JvmOverloads constructor(
 			for (button in listOf(binding.buttonVoice0, binding.buttonVoice1)) {
 				button.backgroundTintList = ColorStateList(states, intArrayOf(palette.primaryContainer, palette.surfaceContainerHigh))
 				button.setTextColor(ColorStateList(states, intArrayOf(palette.onPrimaryContainer, palette.onSurface)))
+				if (context.normalChoicePalette() != null) {
+					button.strokeColor = palette.controlTint(palette.outlineVariant, palette.primary, disabledAlpha = 31)
+					button.rippleColor = palette.controlRipple()
+				}
 			}
 		}
 	}

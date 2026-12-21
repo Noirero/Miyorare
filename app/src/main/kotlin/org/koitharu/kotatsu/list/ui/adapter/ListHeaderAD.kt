@@ -10,6 +10,9 @@ import com.google.android.material.color.MaterialColors
 import com.google.android.material.badge.BadgeDrawable
 import com.hannesdorfmann.adapterdelegates4.dsl.adapterDelegateViewBinding
 import org.koitharu.kotatsu.R
+import org.koitharu.kotatsu.core.ui.applyActionColors
+import org.koitharu.kotatsu.core.ui.controlTint
+import org.koitharu.kotatsu.core.ui.normalChoicePalette
 import org.koitharu.kotatsu.databinding.ItemHeaderBinding
 import org.koitharu.kotatsu.list.ui.model.ListHeader
 import org.koitharu.kotatsu.list.ui.model.ListModel
@@ -23,6 +26,9 @@ fun listHeaderAD(
 	{ inflater, parent -> ItemHeaderBinding.inflate(inflater, parent, false) },
 ) {
 	var badge: BadgeDrawable? = null
+	val normalPalette = if (localCinematic) null else context.normalChoicePalette()
+	val defaultIconTint = binding.buttonMore.iconTint
+	val defaultRipple = binding.buttonMore.rippleColor
 	val defaultButtonMinHeight = binding.buttonMore.minHeight
 	val defaultHeaderBackground = itemView.background
 	val defaultTitleColors = binding.textViewTitle.textColors
@@ -120,30 +126,42 @@ fun listHeaderAD(
 					marginEnd = defaultButtonMarginEnd
 				}
 			}
-			val primaryColor = MaterialColors.getColor(binding.buttonMore, appcompatR.attr.colorPrimary)
+			val palette = normalPalette.takeUnless { notice }
+			val primaryColor = palette?.primary ?: MaterialColors.getColor(binding.buttonMore, appcompatR.attr.colorPrimary)
 			when {
 				currentItem.buttonTextRes == R.string.update_all -> {
-					binding.buttonMore.backgroundTintList = ColorStateList.valueOf(primaryColor)
 					binding.buttonMore.strokeWidth = 0
 					binding.buttonMore.strokeColor = null
-					binding.buttonMore.setTextColor(
-						MaterialColors.getColor(binding.buttonMore, com.google.android.material.R.attr.colorOnPrimary),
-					)
+					if (palette == null) {
+						binding.buttonMore.backgroundTintList = ColorStateList.valueOf(primaryColor)
+						binding.buttonMore.setTextColor(
+							MaterialColors.getColor(binding.buttonMore, com.google.android.material.R.attr.colorOnPrimary),
+						)
+					}
 				}
 
 				currentItem.buttonStyle == ListHeader.ButtonStyle.OUTLINED -> {
 					binding.buttonMore.backgroundTintList = ColorStateList.valueOf(Color.TRANSPARENT)
 					binding.buttonMore.strokeWidth =
 						context.resources.displayMetrics.density.toInt().coerceAtLeast(1)
-					binding.buttonMore.strokeColor = ColorStateList.valueOf(primaryColor)
-					binding.buttonMore.setTextColor(primaryColor)
+					binding.buttonMore.strokeColor = palette?.controlTint(primaryColor, disabledAlpha = 31)
+						?: ColorStateList.valueOf(primaryColor)
 				}
 
 				else -> {
 					binding.buttonMore.backgroundTintList = ColorStateList.valueOf(Color.TRANSPARENT)
 					binding.buttonMore.strokeWidth = 0
 					binding.buttonMore.strokeColor = null
-					binding.buttonMore.setTextColor(primaryColor)
+				}
+			}
+			if (palette != null) {
+				binding.buttonMore.applyActionColors(palette, filled = isUpdateAll)
+			} else {
+				if (!isUpdateAll) binding.buttonMore.setTextColor(primaryColor)
+				if (normalPalette != null) {
+					// A recycled notice must retain its own foreground and interaction colors.
+					binding.buttonMore.iconTint = defaultIconTint
+					binding.buttonMore.rippleColor = defaultRipple
 				}
 			}
 			if (isChapterToggle) binding.buttonMore.contentDescription = context.getString(
