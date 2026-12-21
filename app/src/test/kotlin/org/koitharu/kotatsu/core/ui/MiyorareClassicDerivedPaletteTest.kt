@@ -4,6 +4,7 @@ import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Test
@@ -14,6 +15,23 @@ import org.koitharu.kotatsu.core.prefs.MiyorareThemePreset
 import org.koitharu.kotatsu.core.prefs.VisualEffectLevel
 
 class MiyorareClassicDerivedPaletteTest {
+
+	@Test
+	fun `Classic round trips every authored role through Compose in both modes`() {
+		for (dark in listOf(false, true)) {
+			// Distinct colors catch swapped roles even when the XML uses similar shades.
+			val authored = mutableMapOf<Int, Color>()
+			val scheme = classicSemanticColorScheme(dark) { attr, _ ->
+				authored.getOrPut(attr) { Color(0xFF004000.toInt() + authored.size) }
+			}
+			assertEquals(34, authored.size)
+			for ((attr, color) in authored) {
+				assertEquals("attr=$attr dark=$dark", color.toArgb(), scheme.miyorareColorForViewAttr(attr))
+			}
+			assertEquals(scheme.primary, scheme.surfaceTint)
+			assertEquals(Color.Black, scheme.scrim)
+		}
+	}
 
 	@Test
 	fun `each Classic scheme has a distinct Modern palette source identity`() {
