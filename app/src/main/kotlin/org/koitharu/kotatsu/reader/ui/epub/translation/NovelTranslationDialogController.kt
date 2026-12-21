@@ -25,6 +25,7 @@ import kotlinx.coroutines.launch
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import org.koitharu.kotatsu.R
+import org.koitharu.kotatsu.core.ui.applyNormalChoiceColors
 import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
 
 /** Selection returned to the reader. Presentation mode is intentionally not part of cache identity. */
@@ -203,6 +204,7 @@ class NovelTranslationDialogController(
 			minimumHeight = dp(48)
 		}
 		val contextSwitch = MaterialSwitch(context).apply {
+			applyNormalChoiceColors()
 			contentDescription = context.getString(R.string.novel_translation_context_aware)
 			isChecked = settings.contextAware
 		}
@@ -572,6 +574,7 @@ class NovelTranslationDialogController(
 		root.addLabeledView(R.string.novel_translation_style, styleSpinner)
 
 		val contextSwitch = MaterialSwitch(context).apply {
+			applyNormalChoiceColors()
 			setText(R.string.novel_translation_context_aware)
 			isChecked = settings.contextAware
 		}
@@ -582,6 +585,7 @@ class NovelTranslationDialogController(
 		})
 
 		val deeplSwitch = MaterialSwitch(context).apply {
+			applyNormalChoiceColors()
 			setText(R.string.novel_translation_deepl_free)
 			isChecked = settings.deeplFreeApi
 		}

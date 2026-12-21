@@ -1,0 +1,5 @@
+<resources>
+	<style name="ThemeOverlay.MiyorareNormalChoices" parent="">
+		<item name="viewInflaterClass">org.koitharu.kotatsu.core.ui.NormalChoiceViewInflater</item>
+	</style>
+</resources>

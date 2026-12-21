@@ -16,6 +16,7 @@ class SearchMenuProvider(
 
 	override fun onCreateMenu(menu: Menu, menuInflater: MenuInflater) {
 		menuInflater.inflate(R.menu.opt_search_kind, menu)
+		if (activity.normalChoicePalette() != null) activity.refreshFilterBadge()
 	}
 
 	override fun onPrepareMenu(menu: Menu) {

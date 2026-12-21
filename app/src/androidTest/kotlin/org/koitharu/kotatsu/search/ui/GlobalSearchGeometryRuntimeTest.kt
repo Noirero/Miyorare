@@ -3,14 +3,21 @@ package org.koitharu.kotatsu.search.ui
 import android.app.Activity
 import android.app.Instrumentation
 import android.content.Intent
+import android.content.res.ColorStateList
 import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Rect
 import android.util.Log
 import android.view.ContextThemeWrapper
 import android.view.View
 import android.view.ViewGroup
+import android.widget.CheckBox
+import android.widget.CheckedTextView
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.RadioButton
 import android.widget.TextView
 import androidx.lifecycle.ViewModelProvider
 import androidx.preference.PreferenceManager
@@ -18,10 +25,18 @@ import androidx.recyclerview.widget.RecyclerView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.google.android.material.button.MaterialButton
 import com.google.android.material.button.MaterialButtonToggleGroup
+import com.google.android.material.checkbox.MaterialCheckBox
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.google.android.material.materialswitch.MaterialSwitch
 import com.hannesdorfmann.adapterdelegates4.ListDelegationAdapter
 import dagger.hilt.android.testing.HiltAndroidRule
 import dagger.hilt.android.testing.HiltAndroidTest
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -36,7 +51,13 @@ import org.koitharu.kotatsu.core.nav.AppRouter
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.prefs.MiyorareAppearance
 import org.koitharu.kotatsu.core.prefs.MiyorareDesignStyle
+import org.koitharu.kotatsu.core.prefs.MiyorareModernPaletteSource
+import org.koitharu.kotatsu.core.prefs.MiyorareThemePreset
+import org.koitharu.kotatsu.core.ui.MiyorareViewPalette
+import org.koitharu.kotatsu.core.ui.applyNormalChoiceColors
+import org.koitharu.kotatsu.core.ui.dialog.setCheckbox
 import org.koitharu.kotatsu.core.ui.list.OnListItemClickListener
+import org.koitharu.kotatsu.core.ui.miyorareViewPaletteFromPreferences
 import org.koitharu.kotatsu.list.ui.MangaSelectionDecoration
 import org.koitharu.kotatsu.list.ui.adapter.MangaDetailsClickListener
 import org.koitharu.kotatsu.list.ui.model.MangaGridModel
@@ -167,6 +188,134 @@ class GlobalSearchGeometryRuntimeTest {
                     if (value is Boolean) putBoolean(key, value) else remove(key)
                 }
             }.commit()
+        }
+    }
+
+    @Test fun normalSearchAndMixedChoicesFollowTheModernPaletteAfterRecreation() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val prefs = PreferenceManager.getDefaultSharedPreferences(context)
+        val keys = listOf(
+            AppSettings.KEY_SEARCH_LOCAL_ONLY, MiyorareAppearance.KEY_DESIGN_STYLE,
+            MiyorareAppearance.KEY_THEME_PRESET, MiyorareAppearance.KEY_MODERN_PALETTE_SOURCE,
+            MiyorareAppearance.KEY_CUSTOM_ACCENT, MiyorareAppearance.KEY_CUSTOM_BACKGROUND_COLOR_SYNC,
+        )
+        val previous = keys.associateWith { prefs.all[it] }
+        try {
+            prefs.edit()
+                .putBoolean(AppSettings.KEY_SEARCH_LOCAL_ONLY, true)
+                .putString(MiyorareAppearance.KEY_DESIGN_STYLE, MiyorareDesignStyle.MODERN.name)
+                .putString(MiyorareAppearance.KEY_MODERN_PALETTE_SOURCE, MiyorareModernPaletteSource.MATCH_THEME.name)
+                .putString(MiyorareAppearance.KEY_THEME_PRESET, MiyorareThemePreset.CUSTOM.name)
+                .putString(MiyorareAppearance.KEY_CUSTOM_ACCENT, "#D62232")
+                .putBoolean(MiyorareAppearance.KEY_CUSTOM_BACKGROUND_COLOR_SYNC, false)
+                .commit()
+            val intent = Intent(context, SearchActivity::class.java)
+                .putExtra(AppRouter.KEY_QUERY, "offline selection fixture")
+                .putExtra(AppRouter.KEY_KIND, SearchKind.SIMPLE)
+                .putExtra(AppRouter.KEY_CATALOG_NOVEL_SCOPE, false)
+            ActivityScenario.launch<SearchActivity>(intent).use { scenario ->
+                for (preset in listOf(MiyorareThemePreset.CUSTOM, MiyorareThemePreset.EMERALD)) {
+                    if (preset == MiyorareThemePreset.EMERALD) {
+                        prefs.edit().putString(MiyorareAppearance.KEY_THEME_PRESET, preset.name).commit()
+                        scenario.recreate()
+                    }
+                    val filters = AtomicReference<StateFlow<Boolean>>()
+                    scenario.onActivity { filters.set(ViewModelProvider(it)[SearchViewModel::class.java].hasActiveFilters) }
+                    runBlocking { withTimeout(5_000) { filters.get().first { it } } }
+                    instrumentation.waitForIdleSync()
+                    scenario.onActivity { activity ->
+                        val palette = checkNotNull(activity.miyorareViewPaletteFromPreferences())
+                        assertEquals(preset, palette.preset)
+                        val manga = activity.findViewById<MaterialButton>(R.id.button_search_manga)
+                        val novel = activity.findViewById<MaterialButton>(R.id.button_search_novel)
+                        assertTrue(manga.isChecked && !novel.isChecked)
+                        assertEquals(palette.primaryContainer, manga.backgroundTintList!!.forView(manga))
+                        assertEquals(palette.onPrimaryContainer, manga.currentTextColor)
+                        assertEquals(palette.onPrimaryContainer, manga.iconTint!!.forView(manga))
+                        assertEquals(palette.surfaceContainer, novel.backgroundTintList!!.forView(novel))
+                        assertEquals(palette.onSurfaceVariant, novel.iconTint!!.forView(novel))
+                        manga.isEnabled = false
+                        assertEquals(97, Color.alpha(manga.currentTextColor))
+                        manga.isEnabled = true
+                        assertEquals(palette.primary, checkNotNull(activity.filterBadgeColor))
+                        val menu = activity.viewBinding.toolbar.menu
+                        val icon = checkNotNull(menu.findItem(R.id.action_search_kind).icon)
+                        val oldBounds = icon.copyBounds()
+                        val bitmap = Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888)
+                        icon.setBounds(0, 0, 96, 96)
+                        icon.draw(Canvas(bitmap))
+                        icon.bounds = oldBounds
+                        val pixels = IntArray(96 * 96)
+                        bitmap.getPixels(pixels, 0, 96, 0, 0, 96, 96)
+                        assertTrue("Active filter icon must render in primary", palette.primary in pixels)
+                        val simple = menu.findItem(R.id.action_kind_simple)
+                        assertTrue(simple.isChecked)
+                        val radio = activity.layoutInflater.inflate(
+                            R.layout.abc_list_menu_item_radio, null,
+                        ) as RadioButton
+                        radio.isChecked = simple.isChecked
+                        assertEquals(palette.primary, radio.buttonTintList!!.forView(radio))
+                        radio.isChecked = false
+                        assertEquals(palette.onSurfaceVariant, radio.buttonTintList!!.forView(radio))
+                        val checkbox = activity.layoutInflater.inflate(
+                            R.layout.abc_list_menu_item_checkbox, null,
+                        ) as CheckBox
+                        checkbox.isChecked = menu.findItem(R.id.action_filter_local_only).isChecked
+                        assertTrue(checkbox.isChecked)
+                        assertEquals(palette.primary, checkbox.buttonTintList!!.forView(checkbox))
+                        checkMixedChoices(activity, palette)
+                    }
+                }
+            }
+        } finally {
+            prefs.edit().apply {
+                previous.forEach { (key, value) ->
+                    when (value) {
+                        is Boolean -> putBoolean(key, value)
+                        is String -> putString(key, value)
+                        else -> remove(key)
+                    }
+                }
+            }.commit()
+        }
+    }
+
+    private fun ColorStateList.forView(view: View) = getColorForState(view.drawableState, defaultColor)
+
+    private fun checkMixedChoices(activity: SearchActivity, palette: MiyorareViewPalette) {
+        var toggles = 0
+        val dialog = MaterialAlertDialogBuilder(activity)
+            .setSingleChoiceItems(arrayOf("One", "Two"), 0) { _, _ -> error("Unexpected selection") }
+            .setCheckbox(R.string.local_library_only, true) { _, _ -> toggles++ }
+            .show()
+        try {
+            val list = dialog.listView
+            assertEquals(0, list.checkedItemPosition)
+            val row = list.adapter.getView(0, null, list) as CheckedTextView
+            row.isChecked = true
+            val colors = checkNotNull(row.compoundDrawableTintList ?: row.checkMarkTintList)
+            assertEquals(palette.primary, colors.forView(row))
+            row.isChecked = false
+            assertEquals(palette.onSurfaceVariant, colors.forView(row))
+            val checkbox = checkNotNull(dialog.findViewById<MaterialCheckBox>(R.id.checkbox))
+            assertTrue(checkbox.isChecked)
+            assertEquals(palette.primary, checkbox.buttonTintList!!.forView(checkbox))
+            assertEquals(palette.onPrimary, checkbox.buttonIconTintList!!.forView(checkbox))
+            checkbox.isEnabled = false
+            assertEquals(97, Color.alpha(checkbox.buttonTintList!!.forView(checkbox)))
+            assertEquals(0, toggles)
+            assertEquals(0, list.checkedItemPosition)
+            val toggle = MaterialSwitch(dialog.context).apply {
+                isChecked = true
+                applyNormalChoiceColors()
+            }
+            assertEquals(palette.primary, toggle.trackTintList!!.forView(toggle))
+            assertEquals(palette.onPrimary, toggle.thumbTintList!!.forView(toggle))
+            toggle.isChecked = false
+            assertEquals(palette.onSurfaceVariant, toggle.thumbTintList!!.forView(toggle))
+        } finally {
+            dialog.dismiss()
         }
     }
 

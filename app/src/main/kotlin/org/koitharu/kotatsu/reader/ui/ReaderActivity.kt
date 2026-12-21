@@ -475,7 +475,7 @@ class ReaderActivity :
         lateinit var content: ExhentaiReadPickerContent
         val dialog = buildAlertDialog(this) {
             setTitle(R.string.exhentai_choose_local_title)
-            content = ExhentaiReadPickerContent(context, request.choices, ::canChoose)
+            content = ExhentaiReadPickerContent(context, request.choices, request.privateOnly, ::canChoose)
             setView(content)
             setPositiveButton(R.string._continue, null)
             setNegativeButton(android.R.string.cancel) { _, _ -> cancel() }

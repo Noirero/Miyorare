@@ -56,6 +56,7 @@ abstract class BaseActivity<B : ViewBinding> :
 	ScreenshotPolicyHelper.ContentContainer {
 
 	private var isAmoledTheme = false
+	private var normalChoices: Lazy<MiyorareViewPalette?>? = null
 
 	lateinit var viewBinding: B
 		private set
@@ -117,6 +118,11 @@ abstract class BaseActivity<B : ViewBinding> :
 			setTheme(R.style.ThemeOverlay_Kotatsu_Amoled)
 		}
 		putDataToExtras(intent)
+		if (settings.miyorareDesignStyle == MiyorareDesignStyle.MODERN && !isPrivateFavouritesHost()) {
+			theme.applyStyle(R.style.ThemeOverlay_MiyorareNormalChoices, true)
+			// Resolve once per themed Activity, not once per row in a long list of sources.
+			normalChoices = lazy(LazyThreadSafetyMode.NONE) { miyorareViewPaletteFromPreferences() }
+		}
 		exceptionResolver = entryPoint.exceptionResolverFactory.create(this)
 		enableEdgeToEdge()
 		super.onCreate(savedInstanceState)
@@ -130,6 +136,13 @@ abstract class BaseActivity<B : ViewBinding> :
 			entryPoint.settings.unsubscribe(statusBarPrefListener)
 		}
 		super.onDestroy()
+	}
+
+	// Reader and Detail can resolve Private content after launch. Check again at inflation time.
+	internal fun normalChoicePalette(): MiyorareViewPalette? {
+		val choices = normalChoices ?: return null
+		if (isPrivateFavouritesHost() || entryPoint.screenshotPolicyHelper.isPrivateContent(this)) return null
+		return choices.value
 	}
 
 	override fun onWindowFocusChanged(hasFocus: Boolean) {

@@ -22,7 +22,6 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.badge.BadgeDrawable
 import com.google.android.material.badge.BadgeUtils
-import com.google.android.material.color.MaterialColors
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.textfield.TextInputEditText
 import dagger.hilt.android.AndroidEntryPoint
@@ -62,8 +61,6 @@ import org.koitharu.kotatsu.search.ui.multi.adapter.SearchAdapter
 import org.koitharu.kotatsu.remotelist.ui.CatalogViewport
 import javax.inject.Inject
 import kotlin.math.roundToInt
-import androidx.appcompat.R as appcompatR
-import com.google.android.material.R as materialR
 
 @AndroidEntryPoint
 class SearchActivity :
@@ -76,7 +73,10 @@ class SearchActivity :
 
 	private val viewModel by viewModels<SearchViewModel>()
 	private lateinit var selectionController: ListSelectionController
+	private val chrome by lazy(LazyThreadSafetyMode.NONE) { GlobalSearchChrome(viewBinding.root) }
 	private var filterBadge: BadgeDrawable? = null
+	internal val filterBadgeColor: Int? get() = filterBadge?.backgroundColor
+	private val refreshFilter = Runnable { applyFilterBadge(viewModel.hasActiveFilters.value) }
 	private var actionJob: Job? = null
 	private var viewport: CatalogViewport? = null
 	private var committed: SearchViewModel.RenderSnapshot? = null
@@ -167,7 +167,7 @@ class SearchActivity :
 			updateSearchSummary(viewModel.list.value)
 		}
 		viewModel.hideLibrary.observe(this) { viewBinding.chipHideLibrary.isChecked = it }
-		viewModel.hasActiveFilters.observe(this, ::onActiveFiltersChanged)
+		viewModel.hasActiveFilters.observe(this) { refreshFilterBadge() }
 		visibilityPreDraw = ViewTreeObserver.OnPreDrawListener {
 			val old = submittedSnapshot
 			if (old == null) true else if (viewModel.isVisibilitySnapshotCurrent(old)) {
@@ -266,8 +266,8 @@ class SearchActivity :
 	}
 
 	private fun applySearchChrome() {
-		val chrome = GlobalSearchChrome(viewBinding.root)
 		with(viewBinding) {
+			chrome.styleSegments(searchContentType)
 			toolbar.background = chrome.toolbarBackground()
 			toolbar.setTitleTextColor(chrome.onSurface)
 			toolbar.setSubtitleTextColor(chrome.muted)
@@ -401,8 +401,10 @@ class SearchActivity :
 		return insets.consumeAllSystemBarsInsets()
 	}
 
-	private fun onActiveFiltersChanged(hasFilters: Boolean) {
-		viewBinding.toolbar.post { applyFilterBadge(hasFilters) }
+	internal fun refreshFilterBadge() {
+		// The action view is recreated on menu invalidation even when filters have not changed.
+		viewBinding.toolbar.removeCallbacks(refreshFilter)
+		viewBinding.toolbar.post(refreshFilter)
 	}
 
 	private fun applyFilterBadge(hasFilters: Boolean) {
@@ -413,12 +415,7 @@ class SearchActivity :
 				BadgeUtils.attachBadgeDrawable(it, viewBinding.toolbar, R.id.action_search_kind, viewBinding.toolbarContainer)
 			}
 		} else null
-		item.icon?.mutate()?.setTint(
-			MaterialColors.getColor(
-				viewBinding.toolbar,
-				if (hasFilters) appcompatR.attr.colorPrimary else materialR.attr.colorOnSurfaceVariant,
-			),
-		)
+		chrome.styleFilter(item.icon, filterBadge, item.isEnabled)
 	}
 
 	private fun canDispatchAction(): Boolean = lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
