@@ -1,4 +1,11 @@
 pluginManagement {
+	resolutionStrategy {
+		eachPlugin {
+			if (requested.id.id == 'com.google.dagger.hilt.android' && requested.version != null) {
+				useModule("com.google.dagger:hilt-android-gradle-plugin:${requested.version}")
+			}
+		}
+	}
 	repositories {
 		google {
 			content {
@@ -18,6 +25,18 @@ dependencyResolutionManagement {
 		mavenCentral()
 		maven {
 			url = uri('https://jitpack.io')
+		}
+		exclusiveContent {
+			// Keep the general JitPack repository available to other modules.
+			forRepository {
+				maven {
+					name = 'KotatsuRedo'
+					url = uri('https://jitpack.io')
+				}
+			}
+			filter {
+				includeModule('com.github.Kotatsu-Redo', 'kotatsu-parsers-redo')
+			}
 		}
 	}
 }
