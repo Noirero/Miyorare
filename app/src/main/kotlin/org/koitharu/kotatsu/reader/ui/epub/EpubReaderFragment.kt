@@ -106,6 +106,8 @@ import org.koitharu.kotatsu.core.model.unwrap
 import org.koitharu.kotatsu.core.nav.router
 import org.koitharu.kotatsu.core.network.BaseHttpClient
 import org.koitharu.kotatsu.core.parser.MangaRepository
+import org.koitharu.kotatsu.core.ui.applyNormalFieldColors
+import org.koitharu.kotatsu.core.ui.applyNormalInputColors
 import org.koitharu.kotatsu.lnreader.model.LnMangaSource
 import org.koitharu.kotatsu.mihon.model.MihonMangaSource
 import org.koitharu.kotatsu.lnreader.model.absoluteUrl
@@ -2320,8 +2322,14 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 
 	private fun showHighlightDetails(bookmarkId: Long) {
 		val bookmark = highlights.firstOrNull { it.pageId == bookmarkId } ?: return
-		val input = TextInputEditText(requireContext()).apply { setText(bookmark.note.orEmpty()); minLines = 2; maxLines = 6 }
+		val input = TextInputEditText(requireContext()).apply {
+			applyNormalInputColors()
+			setText(bookmark.note.orEmpty())
+			minLines = 2
+			maxLines = 6
+		}
 		val field = TextInputLayout(requireContext()).apply {
+			applyNormalFieldColors()
 			hint = getString(R.string.highlight_note)
 			val padding = (16 * resources.displayMetrics.density).toInt()
 			setPadding(padding, 0, padding, 0)
@@ -2590,8 +2598,12 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
     }
 
     fun showBookSearch() {
-		val input = TextInputEditText(requireContext()).apply { setSingleLine() }
+		val input = TextInputEditText(requireContext()).apply {
+			applyNormalInputColors()
+			setSingleLine()
+		}
 		val field = TextInputLayout(requireContext()).apply {
+			applyNormalFieldColors()
 			hint = getString(R.string.epub_search_hint)
 			boxBackgroundMode = TextInputLayout.BOX_BACKGROUND_OUTLINE
 			setStartIconDrawable(R.drawable.ic_search)

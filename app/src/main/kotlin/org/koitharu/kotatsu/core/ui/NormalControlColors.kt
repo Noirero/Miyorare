@@ -7,7 +7,9 @@ import androidx.core.graphics.ColorUtils
 import com.google.android.material.button.MaterialButton
 
 /** Primary is suitable for icons. Small text on a sheet can need more contrast. */
-internal fun MiyorareViewPalette.actionText(): Int {
+internal fun MiyorareViewPalette.actionText(): Int = readableActionText(primary, onSurface, surface)
+
+internal fun readableActionText(primary: Int, onSurface: Int, surface: Int): Int {
 	val background = ColorUtils.setAlphaComponent(surface, 255)
 	for (step in 0..10) {
 		val color = ColorUtils.blendARGB(primary, onSurface, step / 10f)

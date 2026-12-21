@@ -27,6 +27,7 @@ import com.google.android.material.textfield.TextInputEditText
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import org.koitharu.kotatsu.core.ui.applyNormalInputColors
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.exceptions.resolve.SnackbarErrorObserver
@@ -290,6 +291,7 @@ class SearchActivity :
 
 	private fun showSearchQueryDialog() {
 		val editText = TextInputEditText(this).apply {
+			applyNormalInputColors()
 			setText(viewModel.query)
 			setSelection(text?.length ?: 0)
 			setSingleLine(true)

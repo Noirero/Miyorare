@@ -13,6 +13,7 @@ import org.koitharu.kotatsu.core.model.MangaSource
 import org.koitharu.kotatsu.core.parser.favicon.extensionPackageFaviconUri
 import org.koitharu.kotatsu.core.ui.image.FaviconDrawable
 import org.koitharu.kotatsu.core.ui.miyorareViewPaletteFromPreferences
+import org.koitharu.kotatsu.core.ui.setEmptyStateIcon
 import org.koitharu.kotatsu.core.util.ext.drawableStart
 import org.koitharu.kotatsu.core.util.ext.setTextAndVisible
 import org.koitharu.kotatsu.databinding.ItemEmptyCardBinding
@@ -178,7 +179,7 @@ fun sourceCatalogItemHintAD() = adapterDelegateViewBinding<SourceCatalogItem.Hin
 	binding.buttonRetry.isVisible = false
 
 	bind {
-		binding.icon.setImageAsync(item.icon)
+		binding.icon.setEmptyStateIcon(item.icon)
 		binding.textPrimary.setText(item.title)
 		binding.textSecondary.setTextAndVisible(item.text)
 	}

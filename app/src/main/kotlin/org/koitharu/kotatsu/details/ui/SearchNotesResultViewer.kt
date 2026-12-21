@@ -9,6 +9,8 @@ import android.text.style.StyleSpan
 import android.widget.TextView
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import org.koitharu.kotatsu.R
+import org.koitharu.kotatsu.core.ui.actionText
+import org.koitharu.kotatsu.core.ui.normalChoicePalette
 import org.koitharu.kotatsu.core.util.ext.getThemeColor
 import org.koitharu.kotatsu.details.ui.model.ChapterListItem
 
@@ -52,6 +54,7 @@ private fun showSearchNotesResultsViewer(context: Context, items: List<ChapterLi
 		this.text = text
 		setTextIsSelectable(true)
 		movementMethod = LinkMovementMethod.getInstance()
+		context.normalChoicePalette()?.let { setLinkTextColor(it.actionText()) }
 		setTextColor(context.getThemeColor(android.R.attr.textColorPrimary))
 		val padding = (24 * resources.displayMetrics.density).toInt()
 		setPadding(padding, padding / 2, padding, 0)

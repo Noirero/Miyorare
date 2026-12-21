@@ -10,6 +10,7 @@ import android.view.PointerIcon
 import androidx.annotation.AttrRes
 import androidx.core.view.PointerIconCompat
 import com.google.android.material.textview.MaterialTextView
+import org.koitharu.kotatsu.core.ui.applyNormalTextColors
 
 class SelectableTextView @JvmOverloads constructor(
 	context: Context,
@@ -18,6 +19,7 @@ class SelectableTextView @JvmOverloads constructor(
 ) : MaterialTextView(context, attrs, defStyleAttr) {
 
 	init {
+		if (attrs != null) applyNormalTextColors(attrs)
 		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
 			pointerIcon = PointerIcon.getSystemIcon(context, PointerIconCompat.TYPE_TEXT)
 		}

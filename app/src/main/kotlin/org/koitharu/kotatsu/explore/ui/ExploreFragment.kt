@@ -15,6 +15,8 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import org.koitharu.kotatsu.core.prefs.ListMode
+import org.koitharu.kotatsu.core.ui.applyNormalFieldColors
+import org.koitharu.kotatsu.core.ui.applyNormalInputColors
 import org.koitharu.kotatsu.explore.ui.model.RecommendationsItem
 import org.koitharu.kotatsu.explore.ui.model.ExploreButtons
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
@@ -896,12 +898,14 @@ class ExploreFragment :
 		container.addView(sourceAllSwitch)
 
 		val searchInput = TextInputEditText(context).apply {
+			applyNormalInputColors()
 			palette?.let { setTextColor(it.onSurface) }
 			isSingleLine = true
 			setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 16f)
 		}
 		container.addView(
 			TextInputLayout(context).apply {
+				applyNormalFieldColors()
 				hint = getString(R.string.search_extensions)
 				setStartIconDrawable(R.drawable.ic_search)
 				endIconMode = TextInputLayout.END_ICON_CLEAR_TEXT

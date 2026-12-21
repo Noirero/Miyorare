@@ -4,25 +4,48 @@ import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.drawable.RippleDrawable
 import android.util.AttributeSet
+import android.view.View
 import android.widget.CompoundButton
 import androidx.annotation.Keep
+import androidx.appcompat.widget.AppCompatButton
 import androidx.appcompat.widget.AppCompatCheckBox
 import androidx.appcompat.widget.AppCompatCheckedTextView
+import androidx.appcompat.widget.AppCompatEditText
+import androidx.appcompat.widget.AppCompatImageButton
+import androidx.appcompat.widget.AppCompatImageView
 import androidx.appcompat.widget.AppCompatRadioButton
+import androidx.appcompat.widget.AppCompatTextView
 import androidx.core.graphics.ColorUtils
+import com.google.android.material.button.MaterialButton
 import com.google.android.material.checkbox.MaterialCheckBox
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.theme.MaterialComponentsViewInflater
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.util.ext.findActivity
 
-/**
- * AppCompat inflates the indicators lazily, including when a menu row is recycled.
- * Keep Material's widget factory and limit tinting to the two menu layouts and
- * the checked rows used by Material alert dialogs.
- */
+/** Installed only for Modern Normal. Recheck the host for late Private transitions. */
 @Keep
 internal class NormalChoiceViewInflater : MaterialComponentsViewInflater() {
+
+	override fun createView(context: Context, name: String, attrs: AttributeSet): View? =
+		context.inflateNormalWidget(name, attrs) ?: super.createView(context, name, attrs)
+
+	override fun createButton(context: Context, attrs: AttributeSet): AppCompatButton =
+		super.createButton(context, attrs).apply {
+			if (this is MaterialButton) context.normalChoicePalette()?.let { applyNormalButtonColors(attrs, it) }
+		}
+
+	override fun createTextView(context: Context, attrs: AttributeSet): AppCompatTextView =
+		super.createTextView(context, attrs).apply { applyNormalTextColors(attrs) }
+
+	override fun createEditText(context: Context, attrs: AttributeSet): AppCompatEditText =
+		super.createEditText(context, attrs).apply { applyNormalInputColors() }
+
+	override fun createImageButton(context: Context, attrs: AttributeSet): AppCompatImageButton =
+		super.createImageButton(context, attrs).apply { context.normalChoicePalette()?.let { applyNormalRipple(it) } }
+
+	override fun createImageView(context: Context, attrs: AttributeSet): AppCompatImageView =
+		super.createImageView(context, attrs).apply { context.normalChoicePalette()?.let { applyNormalRipple(it) } }
 
 	override fun createRadioButton(context: Context, attrs: AttributeSet): AppCompatRadioButton =
 		super.createRadioButton(context, attrs).apply {
