@@ -7,6 +7,7 @@ import android.os.Build
 import android.view.ContextThemeWrapper
 import android.view.LayoutInflater
 import android.view.View
+import android.view.ViewGroup
 import android.widget.CheckedTextView
 import android.widget.FrameLayout
 import android.widget.ImageButton
@@ -50,6 +51,13 @@ import org.koitharu.kotatsu.explore.ui.adapter.ExploreAdapter
 import org.koitharu.kotatsu.explore.ui.adapter.ExploreListEventListener
 import org.koitharu.kotatsu.explore.ui.model.MangaSourceItem
 import androidx.activity.ComponentActivity
+import androidx.compose.material3.ColorScheme
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.SideEffect
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.preference.PreferenceManager
 import androidx.test.core.app.ActivityScenario
@@ -98,6 +106,11 @@ import org.koitharu.kotatsu.parsers.model.MangaTag
 import org.koitharu.kotatsu.reader.ui.pager.ReaderPage
 import org.koitharu.kotatsu.reader.ui.tts.TtsControlView
 import org.koitharu.kotatsu.scrobbling.mangaupdates.ui.MangaUpdatesAuthActivity
+import org.koitharu.kotatsu.main.ui.nav.composeColorSchemeFromTheme
+import org.koitharu.kotatsu.settings.compose.MiyorareTheme
+import org.koitharu.kotatsu.core.ui.resolveClassicPaletteForMode
+import org.koitharu.kotatsu.core.prefs.ColorScheme as ClassicColorScheme
+import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
 import javax.inject.Provider
 import com.google.android.material.R as materialR
@@ -283,6 +296,129 @@ class ExplorePrivatePaletteRuntimeTest {
 				if (oldKey in saved) putBoolean(oldKey, saved[oldKey] as Boolean) else remove(oldKey)
 				putString(newKey, saved[newKey] as? String)
 			}.commit()
+		}
+	}
+
+	@Test
+	fun classicComposeFollowsShanaAndRikkaAcrossRecreationWithoutRecoloringModernOrPrivate() {
+		hiltRule.inject()
+		imageLoaderProvider.get()
+		val context = InstrumentationRegistry.getInstrumentation().targetContext
+		val prefs = PreferenceManager.getDefaultSharedPreferences(context)
+		val saved = listOf(
+			MiyorareAppearance.KEY_DESIGN_STYLE, AppSettings.KEY_COLOR_THEME, AppSettings.KEY_THEME_AMOLED,
+			MiyorareAppearance.KEY_THEME_PRESET, MiyorareAppearance.KEY_MODERN_PALETTE_SOURCE,
+		).associateWith { prefs.all[it] }
+		try {
+			prefs.edit()
+				.putString(MiyorareAppearance.KEY_DESIGN_STYLE, MiyorareDesignStyle.CLASSIC.name)
+				.putString(AppSettings.KEY_COLOR_THEME, ClassicColorScheme.SHANA.name)
+				.putBoolean(AppSettings.KEY_THEME_AMOLED, false)
+				.commit()
+			checkClassicModes(context)
+			ActivityScenario.launch(MangaUpdatesAuthActivity::class.java).use { scenario ->
+				val shana = captureScheme(scenario)
+				val isolated = captureScheme(scenario, privateHost = true)
+				scenario.onActivity { host ->
+					assertEquals(host.getColor(R.color.shana_primary), shana.primary.toArgb())
+					assertEquals(host.getColor(R.color.shana_tertiaryContainer), shana.tertiaryContainer.toArgb())
+					assertEquals(host.getColor(R.color.shana_surfaceContainerLow), shana.surfaceContainerLow.toArgb())
+					assertEquals(host.getColor(R.color.shana_errorContainer), shana.errorContainer.toArgb())
+					val night = host.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+					val original = if (night == Configuration.UI_MODE_NIGHT_YES) darkColorScheme() else lightColorScheme()
+					assertEquals(shana.primary, isolated.primary)
+					assertEquals(original.tertiaryContainer, isolated.tertiaryContainer)
+					assertEquals(original.surfaceContainerLow, isolated.surfaceContainerLow)
+				}
+				prefs.edit().putString(AppSettings.KEY_COLOR_THEME, ClassicColorScheme.BLUEBERRY.name).commit()
+				scenario.recreate()
+				val rikka = captureScheme(scenario)
+				scenario.onActivity { host ->
+					assertEquals(host.getColor(R.color.rikka_primary), rikka.primary.toArgb())
+					assertEquals(host.getColor(R.color.rikka_inversePrimary), rikka.inversePrimary.toArgb())
+					assertEquals(host.getColor(R.color.rikka_tertiaryContainer), rikka.tertiaryContainer.toArgb())
+					assertEquals(rikka.primary, rikka.surfaceTint)
+				}
+				prefs.edit()
+					.putString(MiyorareAppearance.KEY_DESIGN_STYLE, MiyorareDesignStyle.MODERN.name)
+					.putString(MiyorareAppearance.KEY_THEME_PRESET, MiyorareThemePreset.EMERALD.name)
+					.putString(MiyorareAppearance.KEY_MODERN_PALETTE_SOURCE, MiyorareModernPaletteSource.MATCH_THEME.name)
+					.commit()
+				scenario.recreate()
+				val modern = captureScheme(scenario)
+				scenario.onActivity { host ->
+					val emerald = checkNotNull(host.normalChoicePalette())
+					assertEquals(MiyorareThemePreset.EMERALD, emerald.preset)
+					assertEquals(emerald.primary, modern.primary.toArgb())
+					assertTrue(modern.primary != rikka.primary)
+				}
+			}
+		} finally {
+			prefs.edit().apply {
+				saved.forEach { (key, value) ->
+					when (value) {
+						is Boolean -> putBoolean(key, value)
+						is String -> putString(key, value)
+						else -> remove(key)
+					}
+				}
+			}.commit()
+		}
+	}
+
+	private fun captureScheme(
+		scenario: ActivityScenario<MangaUpdatesAuthActivity>,
+		privateHost: Boolean = false,
+	): ColorScheme {
+		val result = AtomicReference<ColorScheme>()
+		var sample: ComposeView? = null
+		try {
+			scenario.onActivity { host ->
+				// Mark the synthetic host only while sampling the theme. No Private navigation or content.
+				if (privateHost) host.intent.putExtra(EXTRA_FAVOURITE_SPACE, FavouriteSpace.PRIVATE.dbValue)
+				val view = ComposeView(host)
+				sample = view
+				view.setContent {
+					MiyorareTheme {
+						val colors = MaterialTheme.colorScheme
+						SideEffect { result.set(colors) }
+					}
+				}
+				host.addContentView(view, ViewGroup.LayoutParams(1, 1))
+			}
+			compose.waitUntil(5_000) { result.get() != null }
+			return checkNotNull(result.get())
+		} finally {
+			scenario.onActivity { host ->
+				if (privateHost) host.intent.removeExtra(EXTRA_FAVOURITE_SPACE)
+				sample?.let { view ->
+					(view.parent as? ViewGroup)?.removeView(view)
+					view.disposeComposition()
+				}
+			}
+		}
+	}
+
+	private fun checkClassicModes(context: Context) {
+		for (dark in listOf(false, true)) {
+			val night = if (dark) Configuration.UI_MODE_NIGHT_YES else Configuration.UI_MODE_NIGHT_NO
+			val config = Configuration(context.resources.configuration).apply {
+				uiMode = (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or night
+			}
+			for (classic in listOf(ClassicColorScheme.SHANA, ClassicColorScheme.BLUEBERRY)) {
+				val themed = ContextThemeWrapper(context.createConfigurationContext(config), classic.styleResId)
+				val live = composeColorSchemeFromTheme(themed, dark)
+				val shana = classic == ClassicColorScheme.SHANA
+				val primary = if (shana) R.color.shana_primary else R.color.rikka_primary
+				assertEquals(themed.getColor(primary), live.primary.toArgb())
+				val low = if (shana) R.color.shana_surfaceContainerLow else R.color.rikka_surfaceContainerLow
+				assertEquals(themed.getColor(low), live.surfaceContainerLow.toArgb())
+				val preview = context.resolveClassicPaletteForMode(classic, dark, amoled = true)
+				assertEquals(live.tertiaryContainer, preview.tertiaryContainer)
+				assertEquals(live.inversePrimary, preview.inversePrimary)
+				assertEquals(if (dark) Color.BLACK else live.background.toArgb(), preview.background.toArgb())
+				assertEquals(if (dark) Color.BLACK else live.surface.toArgb(), preview.surface.toArgb())
+			}
 		}
 	}
 

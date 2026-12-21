@@ -10,6 +10,7 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.core.content.res.use
+import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.prefs.MiyorareModernPaletteSource
 import org.koitharu.kotatsu.core.prefs.ColorScheme as AppColorScheme
 import androidx.appcompat.R as appcompatR
@@ -32,20 +33,33 @@ fun Context.resolveMiyorareClassicDerivedColorScheme(
 	return resolveClassicPaletteForMode(classicScheme, darkTheme)
 }
 
-internal fun Context.resolveClassicPaletteForMode(classicScheme: AppColorScheme, darkTheme: Boolean): ColorScheme {
+internal fun Context.resolveClassicPaletteForMode(
+	classicScheme: AppColorScheme,
+	darkTheme: Boolean,
+	amoled: Boolean = false,
+): ColorScheme {
 	val nightMode = if (darkTheme) Configuration.UI_MODE_NIGHT_YES else Configuration.UI_MODE_NIGHT_NO
 	val configuration = Configuration(resources.configuration).apply {
 		uiMode = (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or nightMode
 	}
 	val configuredContext = createConfigurationContext(configuration)
 	val themedContext = ContextThemeWrapper(configuredContext, classicScheme.styleResId)
+	if (darkTheme && amoled) themedContext.theme.applyStyle(R.style.ThemeOverlay_Kotatsu_Amoled, true)
 	return themedContext.readClassicSemanticColorScheme(darkTheme)
 }
 
-private fun Context.readClassicSemanticColorScheme(darkTheme: Boolean): ColorScheme {
+/** Live Classic reads the host directly so it retains dynamic colors and the AMOLED overlay. */
+internal fun Context.readClassicSemanticColorScheme(darkTheme: Boolean): ColorScheme =
+	classicSemanticColorScheme(darkTheme) { attr, fallback -> themeColor(attr, fallback) }
+
+internal inline fun classicSemanticColorScheme(
+	darkTheme: Boolean,
+	themeColor: (Int, Color) -> Color,
+): ColorScheme {
 	val fallback = if (darkTheme) darkColorScheme() else lightColorScheme()
+	val primary = themeColor(appcompatR.attr.colorPrimary, fallback.primary)
 	return fallback.copy(
-		primary = themeColor(appcompatR.attr.colorPrimary, fallback.primary),
+		primary = primary,
 		onPrimary = themeColor(materialR.attr.colorOnPrimary, fallback.onPrimary),
 		primaryContainer = themeColor(materialR.attr.colorPrimaryContainer, fallback.primaryContainer),
 		onPrimaryContainer = themeColor(materialR.attr.colorOnPrimaryContainer, fallback.onPrimaryContainer),
@@ -72,7 +86,7 @@ private fun Context.readClassicSemanticColorScheme(darkTheme: Boolean): ColorSch
 		outlineVariant = themeColor(materialR.attr.colorOutlineVariant, fallback.outlineVariant),
 		inverseSurface = themeColor(materialR.attr.colorSurfaceInverse, fallback.inverseSurface),
 		inverseOnSurface = themeColor(materialR.attr.colorOnSurfaceInverse, fallback.inverseOnSurface),
-		surfaceTint = themeColor(appcompatR.attr.colorPrimary, fallback.primary),
+		surfaceTint = primary,
 		scrim = Color.Black,
 		surfaceDim = themeColor(materialR.attr.colorSurfaceDim, fallback.surfaceDim),
 		surfaceBright = themeColor(materialR.attr.colorSurfaceBright, fallback.surfaceBright),
