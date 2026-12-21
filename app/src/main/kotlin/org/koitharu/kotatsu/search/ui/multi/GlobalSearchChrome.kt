@@ -1,10 +1,16 @@
 package org.koitharu.kotatsu.search.ui.multi
 
 import android.content.res.ColorStateList
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffColorFilter
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.view.View
 import androidx.core.graphics.ColorUtils
+import androidx.core.view.children
+import com.google.android.material.badge.BadgeDrawable
 import com.google.android.material.button.MaterialButton
+import com.google.android.material.button.MaterialButtonToggleGroup
 import com.google.android.material.chip.Chip
 import com.google.android.material.color.MaterialColors
 import org.koitharu.kotatsu.core.ui.MiyorareVisualTokens
@@ -71,6 +77,44 @@ internal class GlobalSearchChrome(private val view: View) {
 		if (status == SearchSourceStatus.ERROR) error else null,
 		MiyorareVisualTokens.RADIUS_SMALL_DP,
 	)
+
+	fun styleSegments(group: MaterialButtonToggleGroup) {
+		if (palette == null) return
+		// Keep the XML outline geometry, selection, icons and equal-width layout.
+		(group.background.mutate() as? GradientDrawable)?.apply {
+			setColor(card)
+			setStroke(stroke, outline)
+		}
+		val states = arrayOf(
+			intArrayOf(-android.R.attr.state_enabled),
+			intArrayOf(android.R.attr.state_checked),
+			intArrayOf(),
+		)
+		val fills = ColorStateList(states, intArrayOf(card, selected, card))
+		val content = ColorStateList(states, intArrayOf(ColorUtils.setAlphaComponent(onSurface, 97), onSelected, muted))
+		val ripple = ColorStateList.valueOf(ColorUtils.setAlphaComponent(primary, 36))
+		for (button in group.children.filterIsInstance<MaterialButton>()) {
+			button.backgroundTintList = fills
+			button.setTextColor(content)
+			button.iconTint = content
+			button.rippleColor = ripple
+		}
+	}
+
+	fun styleFilter(icon: Drawable?, badge: BadgeDrawable?, enabled: Boolean) {
+		val color = if (badge == null) muted else primary
+		if (palette == null) {
+			icon?.mutate()?.setTint(color)
+			return
+		}
+		badge?.backgroundColor = primary
+		// PopupMenuIconDrawable forwards color filters to its vector, but not setTint.
+		val tint = if (enabled) color else ColorUtils.setAlphaComponent(onSurface, 97)
+		icon?.mutate()?.apply {
+			colorFilter = PorterDuffColorFilter(tint, PorterDuff.Mode.SRC_IN)
+			invalidateSelf()
+		}
+	}
 
 	fun styleMore(button: MaterialButton) {
 		button.cornerRadius = dp(MiyorareVisualTokens.RADIUS_CONTROL_DP)
