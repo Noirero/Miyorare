@@ -27,7 +27,12 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.ui.BaseListAdapter
+import org.koitharu.kotatsu.core.ui.applyActionColors
+import org.koitharu.kotatsu.core.ui.applyNormalFieldColors
+import org.koitharu.kotatsu.core.ui.applyNormalInputColors
+import org.koitharu.kotatsu.core.ui.applyNormalProgressColors
 import org.koitharu.kotatsu.core.ui.list.OnListItemClickListener
+import org.koitharu.kotatsu.core.ui.normalChoicePalette
 import org.koitharu.kotatsu.list.ui.adapter.ListItemType
 import org.koitharu.kotatsu.list.ui.model.ListModel
 import org.koitharu.kotatsu.scrobbling.common.domain.model.ScrobblerManga
@@ -76,10 +81,12 @@ internal fun Fragment.showLibraryGroupTrackingSearchSheet(
 	)
 
 	val inputLayout = TextInputLayout(context).apply {
+		applyNormalFieldColors()
 		hint = getString(R.string.library_group_metadata_search_hint)
 		boxBackgroundMode = TextInputLayout.BOX_BACKGROUND_OUTLINE
 	}
 	val input = TextInputEditText(inputLayout.context).apply {
+		applyNormalInputColors()
 		inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
 		imeOptions = EditorInfo.IME_ACTION_SEARCH
 		setSingleLine(true)
@@ -88,6 +95,7 @@ internal fun Fragment.showLibraryGroupTrackingSearchSheet(
 	}
 	inputLayout.addView(input)
 	val searchButton = MaterialButton(context).apply {
+		context.normalChoicePalette()?.let { applyActionColors(it, filled = true) }
 		setText(R.string.search)
 	}
 	val searchRow = LinearLayout(context).apply {
@@ -120,7 +128,10 @@ internal fun Fragment.showLibraryGroupTrackingSearchSheet(
 		setPadding(0, dp(8), 0, dp(8))
 		isVerticalScrollBarEnabled = true
 	}
-	val progress = ProgressBar(context).apply { isVisible = false }
+	val progress = ProgressBar(context).apply {
+		applyNormalProgressColors()
+		isVisible = false
+	}
 	val status = TextView(context).apply {
 		gravity = Gravity.CENTER
 		setPadding(dp(16), dp(24), dp(16), dp(24))

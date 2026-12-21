@@ -4,6 +4,7 @@ import androidx.core.view.isVisible
 import androidx.core.content.ContextCompat
 import org.koitharu.kotatsu.R
 import com.hannesdorfmann.adapterdelegates4.dsl.adapterDelegateViewBinding
+import org.koitharu.kotatsu.core.ui.setEmptyStateIcon
 import org.koitharu.kotatsu.core.util.ext.centerContentOnDisplay
 import org.koitharu.kotatsu.core.util.ext.setTextAndVisible
 import org.koitharu.kotatsu.databinding.ItemEmptyStateBinding
@@ -33,7 +34,7 @@ fun emptyStateListAD(
 			binding.icon.disposeImage()
 		} else {
 			binding.icon.isVisible = true
-			binding.icon.setImageAsync(item.icon)
+			binding.icon.setEmptyStateIcon(item.icon)
 		}
 		binding.textPrimary.setText(item.textPrimary)
 		binding.textSecondary.setTextAndVisible(item.textSecondary)

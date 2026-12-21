@@ -9,6 +9,8 @@ import androidx.core.view.isVisible
 import androidx.recyclerview.widget.RecyclerView
 import androidx.viewpager2.widget.ViewPager2
 import org.koitharu.kotatsu.R
+import org.koitharu.kotatsu.core.ui.applyNormalScrollbar
+import org.koitharu.kotatsu.core.ui.normalChoicePalette
 
 class FastScrollRecyclerView @JvmOverloads constructor(
 	context: Context,
@@ -35,6 +37,7 @@ class FastScrollRecyclerView @JvmOverloads constructor(
 		}
 
 	init {
+		context.normalChoicePalette()?.let { applyNormalScrollbar(it) }
 		fastScroller.id = R.id.fast_scroller
 		fastScroller.layoutParams = ViewGroup.LayoutParams(
 			LayoutParams.WRAP_CONTENT,
