@@ -1,14 +1,18 @@
 """Small reproductions of the Android JUnit and Gradle records, without device dumps."""
 import hashlib
 import io
+import json
 import os
 from pathlib import Path
+import subprocess
 import tempfile
+import textwrap
 import unittest
 from unittest.mock import patch
 import xml.etree.ElementTree as ET
 import zipfile
 
+import android_runtime_metrics as metrics
 import android_runtime_report as report
 
 ROOT = "org.koitharu.kotatsu."
@@ -205,6 +209,136 @@ class RuntimeReportTest(unittest.TestCase):
         self.assertNotIn("secret", text)
         self.assertNotIn("\n", text)
         self.assertEqual(text.count("`"), 2)
+
+
+class RuntimeMeasurementsTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.diag = self.root / report.DIAGNOSTICS
+        self.diag.mkdir(parents=True)
+        self.current = self.root / report.CONNECTED / "TEST-device.xml"
+        self.current.parent.mkdir(parents=True)
+        self.cls = LOCAL.rsplit(".", 1)[0]
+        self.methods = {self.cls: {LOCAL, MOTION}}
+        self.env = dict(RUNTIME_CLASSES=self.cls, RUN_RUNTIME_ISOLATION="true")
+
+    def measure(self, raw):
+        self.current.write_bytes(raw)
+        return metrics.measure(self.current, [self.cls], self.methods)[0]
+
+    def test_complete_and_cross_context_timing(self):
+        (self.diag / "runtime-command-attempt-1.txt").touch()
+        (self.root / "isolation.xml").write_bytes(junit((LOCAL, "", ""), (MOTION, "", "")))
+        self.current.write_bytes(junit((LOCAL, "", ""), (MOTION, "", "")).replace(b'1.0', b'2.5', 1))
+        with patch.object(metrics, "inventory", return_value=self.methods), \
+                patch.object(metrics, "isolation_plan", return_value=[self.cls]):
+            suites, shared = metrics.collect(self.root, self.root, self.env)
+        self.assertEqual(shared["main"], {"count": 2, "methods": sorted([LOCAL, MOTION])})
+        self.assertEqual(suites["main"]["xml"], "complete")
+        self.assertEqual(suites["main"]["outcomes"]["pass"], 2)
+        self.assertEqual(suites["main"]["class_seconds"], {self.cls: 3.5})
+        self.assertEqual(suites["isolation"]["class_seconds"], {self.cls: 2})
+        self.assertEqual(next(iter(suites["main"]["slowest_seconds"])), LOCAL)
+        self.assertIn(ROOT + "local.library.SmartLocalCoverPipelineTest", metrics.isolation_plan())
+
+    def test_failure_is_a_result_and_not_a_pass_or_a_secret(self):
+        data = self.measure(junit((LOCAL, "failure", "java.lang.AssertionError: secret"),
+                                  (MOTION, "error", "private payload")))
+        self.assertEqual(data["xml"], "complete")
+        self.assertEqual(data["outcomes"]["pass"], 0)
+        self.assertEqual(data["outcomes"]["assertion"], 1)
+        self.assertEqual(data["outcomes"]["error"], 1)
+        self.assertNotIn("secret", str(data))
+        self.assertNotIn("private payload", str(data))
+        data = self.measure(junit((LOCAL, "failure", "RuntimeException"), (MOTION, "skipped", "")))
+        self.assertEqual(data["outcomes"]["other_failure"], 1)
+        self.assertEqual(data["outcomes"]["skip"], 1)
+
+    def test_missing_replaced_duplicate_and_interrupted(self):
+        for extra in [(), ((LOCAL, "", ""),), (("unexpected.privatePayload", "", ""),)]:
+            data = self.measure(junit((LOCAL, "", ""), *extra))
+            self.assertEqual(data["xml"], "incomplete")
+            self.assertEqual(data["missing_methods"], [MOTION])
+            self.assertEqual(data["not_started"], report.UNKNOWN)
+            self.assertNotIn("privatePayload", str(data))
+        data = self.measure(junit((LOCAL, "", ""), (MOTION, "interrupted", "")))
+        self.assertEqual(data["xml"], "incomplete")
+        self.assertEqual(data["outcomes"]["interrupted"], 1)
+        self.assertNotIn(MOTION, data["slowest_seconds"])
+
+    def test_empty_truncated_unknown_and_never_started(self):
+        for raw in (b"", b"<testsuite>", junit()):
+            data = self.measure(raw)
+            self.assertEqual(data["xml"], report.UNKNOWN)
+            self.assertEqual(data["outcomes"]["pass"], report.UNKNOWN)
+        self.current.write_bytes(junit((LOCAL, "", "")))
+        self.assertEqual(metrics.measure(self.current, [self.cls], {})[0]["methods_planned"], report.UNKNOWN)
+        with patch.object(metrics, "inventory", return_value=self.methods):
+            suites, _ = metrics.collect(self.root, self.root, dict(self.env, BUILD_OUTCOME="failure"))
+        self.assertEqual(suites["main"]["not_started"], 2)
+
+    def test_adb_loss_does_not_credit_a_stale_retry(self):
+        (self.diag / "runtime-command-attempt-1.txt").write_text("Tests 1/2 completed\ndevice offline")
+        (self.diag / "runtime-command-attempt-2.txt").touch()
+        (self.diag / "offline-xml").mkdir()
+        self.current.write_bytes(junit((LOCAL, "interrupted", "")))
+        (self.diag / "offline-xml/TEST-first.xml").write_bytes(self.current.read_bytes())
+        with patch.object(metrics, "inventory", return_value=self.methods):
+            suites, _ = metrics.collect(self.root, self.root, self.env)
+            self.assertEqual(suites["main"]["last_progress"], [1, 2])
+            self.assertTrue(suites["main"]["adb_offline"])
+            self.assertEqual(suites["recovery"]["xml"], report.UNKNOWN)
+            self.current.write_bytes(junit((LOCAL, "", ""), (MOTION, "", "")))
+            suites, _ = metrics.collect(self.root, self.root, self.env)
+        self.assertEqual(suites["main"]["outcomes"]["interrupted"], 1)
+        self.assertEqual(suites["recovery"]["xml"], "complete")
+
+    def test_timestamps_account_only_for_observed_intervals(self):
+        def at(sec):
+            return f"2026-12-21T04:00:{sec:02}Z"
+        job = dict(created_at=at(0), started_at=at(2), completed_at=None,
+                   steps=[dict(name=metrics.REAL_STEP, started_at=at(7), completed_at=at(40))])
+        times = metrics.job_times(job, at(15))
+        self.assertEqual(times["queue"], 2)
+        self.assertEqual(times["emulator_setup_to_script"], 8)
+        self.assertEqual(times["job_total"], report.UNKNOWN)
+        self.assertEqual(times["upload_evidence"], report.UNKNOWN)
+        job["completed_at"] = at(48)
+        self.assertEqual(metrics.job_times(job, at(15))["job_total"], 46)
+        times = self.root / "migration-install.times"
+        times.write_text("10.123\n12.125\n")
+        self.assertEqual(metrics.install_seconds(times), 2.002)
+        times.write_text("10.123\n")
+        self.assertEqual(metrics.install_seconds(times), report.UNKNOWN)
+
+    def test_failing_command_remains_failed_after_workflow_reporting(self):
+        # Exercise the actual post-step script in a disposable checkout without GitHub or a device.
+        workflow = Path(".github/workflows/pr-compile-unit-check.yml").read_text()
+        step = workflow.split("- name: " + metrics.STEPS["measurements"], 1)[1].split("- name:", 1)[0]
+        self.assertIn("if: always()", step)
+        self.assertIn("continue-on-error: true", step)
+        command = textwrap.dedent(step.split("run: |", 1)[1])
+        (self.root / ".github").mkdir()
+        (self.root / ".github/scripts").symlink_to(Path(__file__).resolve().parent, target_is_directory=True)
+        script = 'set -e\nstatus=0\n(exit 124) || status=$?\n' + command + '\nexit "$status"'
+        (self.root / "android-runtime-exit").write_text("124")
+        build = self.root / "app/build"
+        diag = build / report.DIAGNOSTICS
+        diag.mkdir(parents=True)
+        (diag / "runtime-command-attempt-1.txt").write_text("Tests 1/2 completed\ndevice offline")
+        env = dict(PATH=os.environ["PATH"], RUNNER_TEMP=str(self.root), PYTHONDONTWRITEBYTECODE="1",
+                   GITHUB_STEP_SUMMARY=str(self.root / "summary"),
+                   RUNTIME_CLASSES=self.cls, RUNTIME_OUTCOME="failure")
+        result = subprocess.run(["bash", "-c", script], cwd=self.root, env=env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 124, result.stderr)
+        data = json.loads((diag / "measurements.json").read_text())
+        self.assertEqual(data["runtime"], "failure")
+        self.assertEqual(data["timeout"], "exit 124")
+        self.assertEqual(data["suites"]["main"]["xml"], report.UNKNOWN)
+        self.assertIn("ADB offline", (self.root / "summary").read_text())
+        self.assertIn("Last logged progress 1/2", result.stdout)
 
 
 if __name__ == "__main__":

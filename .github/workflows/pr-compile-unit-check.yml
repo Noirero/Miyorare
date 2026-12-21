@@ -317,6 +317,7 @@ jobs:
           RUNTIME_CLASSES: ${{ steps.runtime-plan.outputs.classes }}
           RUN_RUNTIME_ISOLATION: ${{ steps.runtime-plan.outputs.run_runtime_isolation }}
           RUN_MIGRATION_PERSISTENCE: ${{ steps.runtime-plan.outputs.run_migration_persistence }}
+          ANDROID_METRICS_DIR: ${{ runner.temp }}
           QEMU_EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
           QEMU_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           QEMU_PR_NUMBER: ${{ github.event.pull_request.number }}
@@ -371,6 +372,21 @@ jobs:
           echo "- Original real Android execution run: $SOURCE_RUN_ID" >> "$GITHUB_STEP_SUMMARY"
           echo "- Exact scope fingerprint (SHA-256): $FINGERPRINT" >> "$GITHUB_STEP_SUMMARY"
           echo "- Real Android APK-build, KVM, emulator steps skipped; owner APK, if required, restored from the verified source run." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Measure Android phases and XML coverage
+        if: always() && steps.android-proof.outputs.reuse != 'true'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          RUNTIME_CLASSES: ${{ steps.runtime-plan.outputs.classes }}
+          RUN_RUNTIME_ISOLATION: ${{ steps.runtime-plan.outputs.run_runtime_isolation }}
+          BUILD_OUTCOME: ${{ steps.runtime-build.outcome }}
+          RUNTIME_OUTCOME: ${{ steps.runtime-tests.outcome }}
+        run: |
+          timeout 20s python3 .github/scripts/android_runtime_metrics.py ||
+            echo 'Android measurements unavailable (UNKNOWN)' >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload Android evidence
         if: always() && steps.android-proof.outputs.reuse != 'true'

@@ -41,8 +41,10 @@ fi
 # therefore cannot be handed to P5 across two Gradle invocations. Start a deliberate clean boundary
 # here, then keep this one installation intact while P4 and all migration process checks run via am instrument.
 adb uninstall "$target_package" >/dev/null 2>&1 || true
+[[ -z "${ANDROID_METRICS_DIR:-}" ]] || printf '%s\n' "${EPOCHREALTIME:-}" >> "$ANDROID_METRICS_DIR/migration-install.times" || :
 adb install -r -t "$target_apk"
 adb install -r -t "$test_apk"
+[[ -z "${ANDROID_METRICS_DIR:-}" ]] || printf '%s\n' "${EPOCHREALTIME:-}" >> "$ANDROID_METRICS_DIR/migration-install.times" || :
 
 instrumentation_component="$(find_instrumentation_component)"
 if [[ -z "$instrumentation_component" ]]; then

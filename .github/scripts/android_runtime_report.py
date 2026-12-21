@@ -43,23 +43,33 @@ class Case:
     name: str
     status: str
     trace: str = ""
+    seconds: float | None = None
+    issue: str = ""
+    exception: str = ""
 
 
-def parse_xml(data: bytes) -> list[Case]:
+def parse_suite(data: bytes):
     if len(data) > 8 * 1024 * 1024 or b"<!DOCTYPE" in data:
         raise ValueError("Unsupported XML")
     results = []
-    for node in ET.fromstring(data).iter("testcase"):
+    root = ET.fromstring(data)
+    for node in root.iter("testcase"):
         name = node.attrib["classname"] + "." + node.attrib["name"]
         error = next((x for x in node if x.tag in ("failure", "error")), None)
         # AGP can write a testcase with a negative duration when the runner is killed.
-        if float(node.get("time", "0")) < 0:
+        seconds = float(node.get("time")) if "time" in node.attrib else None
+        if seconds is not None and seconds < 0:
             results.append(Case(name, INTERRUPTED))
         elif error is not None:
-            results.append(Case(name, FAIL, (error.text or "").strip() or error.get("message") or error.tag))
+            trace = (error.text or "").strip() or error.get("message") or error.tag
+            results.append(Case(name, FAIL, trace, seconds, error.tag, error.get("type", "")))
         else:
-            results.append(Case(name, SKIP if node.find("skipped") is not None else PASS))
-    return results
+            results.append(Case(name, SKIP if node.find("skipped") is not None else PASS, seconds=seconds))
+    return root, results
+
+
+def parse_xml(data: bytes) -> list[Case]:
+    return parse_suite(data)[1]
 
 
 def junit(folder: Path) -> list[Case]:
