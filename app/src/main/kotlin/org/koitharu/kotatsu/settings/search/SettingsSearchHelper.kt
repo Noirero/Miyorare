@@ -355,6 +355,7 @@ class SettingsSearchHelper @Inject constructor(
         section(R.string.settings_network, R.drawable.ic_web, "storage") { sectionCrumbs ->
             group(sectionCrumbs, R.string.settings_group_network) { crumbs ->
                 addItem(AppSettings.KEY_PREFETCH_CONTENT, R.string.prefetch_content, breadcrumbs = crumbs, fragmentClass = NetworkSettingsFragment::class.java, keywordArrayRes = intArrayOf(R.array.network_policy))
+                addItem("miyorare_vpn", R.string.miyorare_vpn_name, breadcrumbs = crumbs, fragmentClass = org.koitharu.kotatsu.settings.VpnSettingsFragment::class.java)
                 addItem("proxy", R.string.proxy, breadcrumbs = crumbs, fragmentClass = ProxySettingsFragment::class.java)
                 val proxyCrumbs = crumbs + ctx.getString(R.string.proxy)
                 addItem(AppSettings.KEY_PROXY_TYPE, R.string.type, breadcrumbs = proxyCrumbs, fragmentClass = ProxySettingsFragment::class.java, keywordArrayRes = intArrayOf(R.array.proxy_types))

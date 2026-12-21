@@ -1,5 +1,6 @@
 package org.koitharu.kotatsu.main.ui
 
+import org.koitharu.kotatsu.core.network.vpn.installVpnIndicator
 import android.content.Intent
 import android.content.res.Configuration
 import android.content.res.ColorStateList
@@ -151,6 +152,7 @@ class MainActivity : BaseActivity<ActivityMainBinding>(), AppBarOwner, BottomNav
 		// not yet set up; early setup prevents it from replacing an inline owner.
 		viewBinding.searchView.setupWithSearchBar(viewBinding.searchBar)
 		setSupportActionBar(viewBinding.searchBar)
+		installVpnIndicator()
 		viewBinding.root.applyMiyorareSharedMainChrome()
 		// Preserve the effective shared-chrome spacing when restoring non-Explore tabs.
 		defaultLandscapeSearchBottomPadding = viewBinding.layoutSearch.paddingBottom

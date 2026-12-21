@@ -1,5 +1,7 @@
 package org.koitharu.kotatsu.tsuki.runtime
 
+import org.koitharu.kotatsu.core.network.vpn.VpnNetwork
+
 import android.content.Context
 import android.util.AndroidRuntimeException
 import android.webkit.WebSettings
@@ -93,7 +95,7 @@ class TsukiWebViewExecutor @Inject constructor(
 		return withContext(Dispatchers.Main.immediate) {
 			cached?.get()?.let { return@withContext it }
 			proxyProvider.applyWebViewConfig()
-			WebView(context).also { view ->
+			WebView(context).also(VpnNetwork.pages::track).also { view ->
 				view.configureForParser(null)
 				view.onResume()
 				view.resumeTimers()

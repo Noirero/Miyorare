@@ -19,6 +19,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
+import org.miyorare.kotatsu.runtime.network.RuntimeNetworkControl
 import org.json.JSONArray
 import org.json.JSONObject
 import org.koitharu.kotatsu.parsers.DirectParsersAccess
@@ -40,16 +41,17 @@ import kotlin.coroutines.resume
 
 internal class RuntimeLoaderContext(private val appContext: Context) : MangaLoaderContext() {
 	private val cookies = PersistentCookieJar(appContext)
+	val network = RuntimeNetworkControl(cookies)
 	private val configs = ConcurrentHashMap<String, RuntimeSourceConfig>()
 	private val webViewInterceptor by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
-		RuntimeWebViewInterceptor(appContext, getDefaultUserAgent())
+		RuntimeWebViewInterceptor(appContext, getDefaultUserAgent(), network)
 	}
 
 	@OptIn(DirectParsersAccess::class)
 	override val parsers: ParsersBundle = ParsersBundleImpl
 
 	override val cookieJar: CookieJar = cookies
-	override val httpClient: OkHttpClient = OkHttpClient.Builder().cookieJar(cookies).build()
+	override val httpClient: OkHttpClient get() = network.client
 
 	override fun getConfig(source: MangaSource): MangaSourceConfig = configs.getOrPut(source.name) {
 		RuntimeSourceConfig(appContext, source.name)
@@ -75,7 +77,7 @@ internal class RuntimeLoaderContext(private val appContext: Context) : MangaLoad
 		suspendCancellableCoroutine { continuation ->
 			val handler = Handler(Looper.getMainLooper())
 			handler.post {
-				val webView = WebView(appContext)
+				val webView = WebView(appContext).also(network::track)
 				webView.settings.javaScriptEnabled = true
 				webView.settings.userAgentString = getDefaultUserAgent()
 				continuation.invokeOnCancellation { handler.post { webView.destroy() } }

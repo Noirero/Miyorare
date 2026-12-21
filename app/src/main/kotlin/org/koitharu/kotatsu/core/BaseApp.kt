@@ -1,6 +1,7 @@
 package org.koitharu.kotatsu.core
 
 import android.app.Application
+import org.koitharu.kotatsu.core.network.vpn.VpnNetwork
 import androidx.lifecycle.ProcessLifecycleOwner
 import android.content.ComponentName
 import android.content.Context
@@ -172,6 +173,7 @@ open class BaseApp : Application(), Configuration.Provider {
 	override fun attachBaseContext(base: Context) {
 		super.attachBaseContext(base)
 		if (isIsolatedPdfWorker) return
+		VpnNetwork.gate.restore(base.noBackupFilesDir)
 		initializeMiyorareDesignStyleDefault(base)
 		if (ACRA.isACRASenderServiceProcess()) {
 			return

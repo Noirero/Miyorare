@@ -148,6 +148,10 @@ private fun KotatsuParsersScreen(
 		append(stringResource(R.string.kotatsu_parsers_revision, revision))
 		append('\n')
 		append(origin)
+		if (status?.isAvailable == true && !status.networkControlled) {
+			append('\n')
+			append(stringResource(R.string.miyorare_vpn_legacy))
+		}
 		state.updateMessage?.takeIf { it.isNotBlank() }?.let {
 			append('\n')
 			append(it)

@@ -1,5 +1,7 @@
 package org.koitharu.kotatsu.browser
 
+import org.koitharu.kotatsu.core.network.vpn.VpnNetwork
+
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
@@ -94,6 +96,7 @@ class BrowserActivity : BaseBrowserActivity() {
 			}
 
 		setDisplayHomeAsUp(isEnabled = true, showUpAsClose = true)
+		VpnNetwork.pages.track(viewBinding.webView)
 		viewBinding.webView.webViewClient = BrowserClient(
 			callback = this,
 			adBlock = adBlock.takeUnless { bypassAdBlockForAuthentication },

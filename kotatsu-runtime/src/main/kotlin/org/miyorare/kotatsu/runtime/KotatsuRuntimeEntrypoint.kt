@@ -29,6 +29,9 @@ class KotatsuRuntimeEntrypoint(context: Context) {
 
 	fun protocolVersion(): Int = 1
 
+	// Negotiate transport independently. No manifest or persisted source identifiers change.
+	fun networkControlV2(): Any = loader.network
+
 	fun healthCheck(): Boolean {
 		val sources = loader.parsers.sources
 		return sources.isNotEmpty() && sources.map { it.name }.toSet().size == sources.size && sources.any { !it.isBroken }

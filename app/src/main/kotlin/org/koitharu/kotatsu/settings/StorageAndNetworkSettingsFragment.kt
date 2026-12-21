@@ -24,6 +24,8 @@ import com.google.android.material.snackbar.Snackbar
 import dagger.hilt.android.AndroidEntryPoint
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.koitharu.kotatsu.R
+import org.koitharu.kotatsu.core.network.vpn.VpnController
+import org.koitharu.kotatsu.core.network.vpn.indicator
 import org.koitharu.kotatsu.core.network.DoHManager
 import org.koitharu.kotatsu.core.network.DoHProvider
 import org.koitharu.kotatsu.core.prefs.AppSettings
@@ -100,6 +102,9 @@ class NetworkSettingsFragment : BaseComposeSettingsFragment(R.string.settings_ne
         setContent {
             MiyorareSettingsTheme("storage") {
                 NetworkSettingsScreen(
+                    onOpenVpn = {
+                        (activity as? SettingsActivity)?.openFragment(VpnSettingsFragment::class.java, null, false)
+                    },
                     onOpenProxy = {
                         (activity as? SettingsActivity)?.openFragment(
                             ProxySettingsFragment::class.java,
@@ -191,11 +196,13 @@ private fun StorageSettingsScreen(
 
 @Composable
 private fun NetworkSettingsScreen(
+    onOpenVpn: () -> Unit,
     onOpenProxy: () -> Unit,
     onOpenAdvanced: () -> Unit,
     proxySummary: String,
 ) {
     val ctx = LocalContext.current
+    val vpn by VpnController.display.collectAsState(initial = VpnController.displayNow)
     val networkPolicyEntries = remember { ctx.resources.getStringArray(R.array.network_policy).toList() }
     val networkPolicyValues = remember { ctx.resources.getStringArray(R.array.values_network_policy).toList() }
     val dohEntries = remember { ctx.resources.getStringArray(R.array.doh_providers).toList() }
@@ -237,8 +244,17 @@ private fun NetworkSettingsScreen(
                 }
                 item { pos ->
                     NavigationSettingsItem(
+                        title = stringResource(R.string.miyorare_vpn_name),
+                        subtitle = stringResource(vpn.indicator().label),
+                        icon = vpn.indicator().icon,
+                        shape = pos.shape,
+                        onClick = onOpenVpn,
+                    )
+                }
+                item { pos ->
+                    NavigationSettingsItem(
                         title = stringResource(R.string.proxy),
-                        subtitle = proxySummary,
+                        subtitle = if (vpn.allowExistingProxy) proxySummary else stringResource(R.string.miyorare_vpn_proxy),
                         icon = R.drawable.ic_plug_large,
                         shape = pos.shape,
                         onClick = onOpenProxy,

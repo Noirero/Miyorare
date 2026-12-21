@@ -1,5 +1,7 @@
 package org.koitharu.kotatsu.browser.cloudflare
 
+import org.koitharu.kotatsu.core.network.vpn.VpnNetwork
+
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
@@ -111,6 +113,7 @@ class CloudFlareActivity : BaseBrowserActivity() {
 			} else {
 				CloudFlareClient(cookieJar, this@CloudFlareActivity, adBlock, url)
 			}
+			VpnNetwork.pages.track(viewBinding.webView)
 			viewBinding.webView.webViewClient = cfClient
 			if (savedInstanceState == null) {
 				onTitleChanged(getString(R.string.loading_), url)
