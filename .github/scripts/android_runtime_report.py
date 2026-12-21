@@ -72,11 +72,43 @@ def parse_xml(data: bytes) -> list[Case]:
     return parse_suite(data)[1]
 
 
+def read_agp_suite(path: Path):
+    """UTP may close an unfinished method with a positive time and an empty failure."""
+    root, rows = parse_suite(path.read_bytes())
+    incomplete = re.fullmatch(r"Test run failed to complete\. Expected (\d+) tests, received (\d+)",
+                              (root.findtext("system-err") or "").strip())
+    if not incomplete or not rows or int(incomplete[2]) != len(rows) - 1:
+        return root, rows
+    last = rows[-1]
+    if last.issue != "failure" or last.trace != "failure" or last.exception:
+        return root, rows
+    # Require the original runner log, with exactly one start per XML identity,
+    # matching terminal events for every prior method and a final unmatched start.
+    logs = list(path.parent.glob("*/testlog/test-results.log"))
+    if len(logs) != 1:
+        return root, rows
+    text = read(logs[0])
+    events = re.findall(r"^INSTRUMENTATION_STATUS: (?:class|test)=(\S+)$|"
+                        r"^INSTRUMENTATION_STATUS_CODE: (-?\d+)$", text, re.M)
+    expected = []
+    for case in rows:
+        cls, method = case.name.rsplit(".", 1)
+        expected.extend([(cls, ""), (method, ""), ("", "1")])
+        if case is not last:
+            terminal = {PASS: "0", FAIL: "-2"}.get(case.status)
+            expected.extend([(cls, ""), (method, ""), ("", terminal)])
+    if (events == expected and len(rows) <= int(incomplete[1])
+            and text.rstrip().endswith("INSTRUMENTATION_STATUS_CODE: 1")):
+        last.status, last.issue = INTERRUPTED, "runner_start_only"
+        last.trace = "Instrumentation ended after this method started, before its result"
+    return root, rows
+
+
 def junit(folder: Path) -> list[Case]:
     try:
         reports = list(folder.rglob("TEST-*.xml"))
         if len(reports) == 1:  # PR runtime uses a single emulator.
-            return parse_xml(reports[0].read_bytes())
+            return read_agp_suite(reports[0])[1]
     except (OSError, ET.ParseError, ValueError, KeyError):
         pass
     return []

@@ -135,3 +135,43 @@ class ShardTests(unittest.TestCase):
         self.write(1, shards.DIAG / "before-tests", "")
         result = self.verify()
         self.assertEqual(result["not_started"], result["shards"][1]["methods_planned"])
+
+    def test_unfinished_method_requires_consistent_xml_and_instrumentation(self):
+        folder = self.root / "debug"
+        path = folder / "TEST-device.xml"
+        log = folder / "device/testlog/test-results.log"
+        log.parent.mkdir(parents=True)
+        cls = "demo.Suite"
+        methods = {cls: {cls + "." + name for name in ("passed", "failed", "active", "later")}}
+        path.write_text("""<testsuites tests="3" failures="2">
+            <testcase classname="demo.Suite" name="passed" time="1.0"/>
+            <testcase classname="demo.Suite" name="failed" time="0.3"><failure>IllegalStateException</failure></testcase>
+            <testcase classname="demo.Suite" name="active" time="3.043"><failure/></testcase>
+            <system-err>Test run failed to complete. Expected 4 tests, received 2</system-err>
+            </testsuites>""")
+
+        def event(name, code):
+            return ("INSTRUMENTATION_STATUS: class=demo.Suite\n"
+                    f"INSTRUMENTATION_STATUS: test={name}\nINSTRUMENTATION_STATUS_CODE: {code}\n")
+
+        events = (event("passed", 1) + event("passed", 0) + event("failed", 1)
+                  + event("failed", -2) + event("active", 1))
+
+        def result():
+            return shards.verify_xml(folder, [cls], methods, self.root / "out.xml")
+
+        for invalid in ("", events.replace("active", "later"), events + event("active", -2)):
+            log.write_text(invalid)
+            self.assertEqual(result()["not_started"], "UNKNOWN")
+            self.assertEqual(result()["outcomes"]["other_failure"], 2)
+            self.assertFalse(result()["ok"])
+        log.write_text(events)
+        suite = result()
+        self.assertFalse(suite["ok"])
+        self.assertEqual((suite["completed"], suite["not_started"]), (2, 1))
+        self.assertEqual(suite["nonpassing"], {"demo.Suite.failed": "other_failure",
+                                              "demo.Suite.active": "interrupted"})
+        self.assertEqual(shards.report.junit(folder)[-1].status, shards.report.INTERRUPTED)
+        self.assertEqual(path.read_bytes(), (self.root / "out.xml").read_bytes())
+        path.write_text(path.read_text().replace("received 2", "received 3"))
+        self.assertEqual(result()["outcomes"]["interrupted"], 0)

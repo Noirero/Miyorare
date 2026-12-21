@@ -98,7 +98,7 @@ def xml_rows(path):
         if path.is_dir():
             path, = path.rglob("TEST-*.xml")
         if path.stat().st_size <= 8 * 1024 * 1024:
-            return report.parse_suite(path.read_bytes())
+            return report.read_agp_suite(path)
     except (KeyError, ValueError, OSError, ET.ParseError, LookupError):
         pass
     return None, []
@@ -147,6 +147,9 @@ def measure(path, classes, methods, *, not_started=False):
         status = "complete" if complete else "incomplete"
     # A missing row is not evidence that a method never started.
     absent = 0 if status == "complete" else UNKNOWN
+    if (known and rows and rows[-1].issue == "runner_start_only" and len(rows) == len(matched)
+            and f"Expected {len(expected)} tests," in root.findtext("system-err", "")):
+        absent = len(expected - actual)
     if not_started and known and not rows:
         absent = len(expected)
     return {
