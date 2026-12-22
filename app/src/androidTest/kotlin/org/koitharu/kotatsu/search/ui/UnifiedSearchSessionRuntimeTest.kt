@@ -88,6 +88,7 @@ import org.koitharu.kotatsu.details.ui.DetailsExpressiveActivity
 import org.koitharu.kotatsu.explore.data.MangaSourcesRepository
 import org.koitharu.kotatsu.favourites.data.FavouriteDownloadIndexEntity
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
+import org.koitharu.kotatsu.favourites.domain.DownloadedContentClassifier
 import org.koitharu.kotatsu.favourites.domain.FavouriteDownloadOwnershipIndex
 import org.koitharu.kotatsu.favourites.domain.FavouritesRepository
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
@@ -101,6 +102,7 @@ import org.koitharu.kotatsu.local.data.LocalStorageChanges
 import org.koitharu.kotatsu.local.data.index.LocalMangaIndex
 import org.koitharu.kotatsu.local.data.input.LocalMangaParser
 import org.koitharu.kotatsu.local.data.output.LocalMangaOutput
+import org.koitharu.kotatsu.local.domain.DownloadedMangaResolver
 import org.koitharu.kotatsu.local.domain.model.LocalManga
 import org.koitharu.kotatsu.parsers.model.ContentRating
 import org.koitharu.kotatsu.parsers.model.Manga
@@ -136,6 +138,8 @@ class UnifiedSearchSessionRuntimeTest {
 	@Inject @LocalStorageChanges lateinit var storageEvents: MutableSharedFlow<LocalManga?>
 	@Inject lateinit var downloadScheduler: Provider<DownloadWorker.Scheduler>
 	@Inject lateinit var ownership: FavouriteDownloadOwnershipIndex
+	@Inject lateinit var resolver: DownloadedMangaResolver
+	@Inject lateinit var classifier: DownloadedContentClassifier
 	@Inject lateinit var destinations: DownloadDestinationStore
 	@Inject lateinit var favourites: FavouritesRepository
 	@Inject lateinit var history: HistoryRepository
@@ -1320,7 +1324,19 @@ class UnifiedSearchSessionRuntimeTest {
 	@Test fun privateGridDownloadCompletion(): Unit = catalogCompletion(ListMode.GRID, FavouriteSpace.PRIVATE)
 	@Test fun privateListDownloadCompletion(): Unit = catalogCompletion(ListMode.DETAILED_LIST, FavouriteSpace.PRIVATE)
 
-	private fun catalogCompletion(mode: ListMode, space: FavouriteSpace): Unit = runBlocking {
+	@Test fun nestedGridDownloadCompletion(): Unit = catalogCompletion(ListMode.GRID, FavouriteSpace.NORMAL, nested = true)
+	@Test fun nestedListDownloadCompletion(): Unit = catalogCompletion(ListMode.DETAILED_LIST, FavouriteSpace.NORMAL, nested = true)
+	@Test fun nestedPrivateGridDownloadCompletion(): Unit = catalogCompletion(ListMode.GRID, FavouriteSpace.PRIVATE, nested = true)
+	@Test fun nestedPrivateListDownloadCompletion(): Unit = catalogCompletion(ListMode.DETAILED_LIST, FavouriteSpace.PRIVATE, nested = true)
+
+	private fun useNestedDestination() {
+		privateRoot = File(normalRoot, "dedicated").apply { check(mkdir()) }
+		prefs.edit(commit = true) { putString(DownloadDestinationStore.KEY_PRIVATE_DOWNLOAD_ROOT, privateRoot.path) }
+		assertEquals(privateRoot, destinations.effectiveRoot(FavouriteSpace.PRIVATE)?.canonicalFile)
+	}
+
+	private fun catalogCompletion(mode: ListMode, space: FavouriteSpace, nested: Boolean = false): Unit = runBlocking {
+		if (nested) useNestedDestination()
 		val manager = lnManager.get()
 		val pluginId = query + "completion"
 		val oldMode = settings.listMode
@@ -1398,6 +1414,9 @@ class UnifiedSearchSessionRuntimeTest {
 						saved() -> "saved"
 						else -> "stable"
 					}
+					if ((event == "blank" || event == "moved") && PrivateFavouritesIsolation.searchRevision.value == initial) {
+						trace.add("unguarded")
+					}
 					if (trace.lastOrNull() != event) trace.add(event)
 				}
 				val scroll = object : RecyclerView.OnScrollListener() {
@@ -1438,7 +1457,9 @@ class UnifiedSearchSessionRuntimeTest {
 						data.storeManga(manga, replaceExisting = true)
 						val file = writeChapter(manga, owner)
 						trace.add("owner")
+						val previous = PrivateFavouritesIsolation.searchRevision.value
 						persistDownloadOwner(db, manga.id, owner, file, strict = true, destinations = destinations)
+						if (previous != PrivateFavouritesIsolation.searchRevision.value) trace.add("retired")
 						val copy = LocalMangaParser(file).getManga(withDetails = false)
 						ids += copy.manga.id
 						local.rememberDownloadedIdentity(manga, copy)
@@ -1457,11 +1478,19 @@ class UnifiedSearchSessionRuntimeTest {
 					complete(remote(820_201L, "other"), space)
 					complete(remote(820_202L, "next"), space)
 					if (space == FavouriteSpace.NORMAL) {
+						assertEquals(initial, PrivateFavouritesIsolation.searchRevision.value)
+						assertFalse("Interruption before Private write $trace", "blank" in trace || "moved" in trace)
 						trace.add("other-space")
 						val separate = remote(820_203L, "separate")
 						val additions = LocalMangaIndex.normalDownloadAdditions.value
 						complete(separate, FavouriteSpace.PRIVATE)
-						assertEquals(initial, PrivateFavouritesIsolation.searchRevision.value)
+						if (nested) {
+							// While readers disagree about subtree ownership, the old snapshot must expire.
+							assertTrue("Missing nested privacy guard $trace", "retired" in trace)
+							assertNotEquals(initial, PrivateFavouritesIsolation.searchRevision.value)
+						} else {
+							assertEquals(initial, PrivateFavouritesIsolation.searchRevision.value)
+						}
 						assertEquals(additions, LocalMangaIndex.normalDownloadAdditions.value)
 						assertFalse(separate.id in index.normalSearchSavedIds(listOf(separate.id)))
 					}
@@ -1484,7 +1513,15 @@ class UnifiedSearchSessionRuntimeTest {
 						assertEquals(top, offset())
 						assertTrue(saved())
 					}
-					assertFalse("Visible catalog interruption $trace", "blank" in trace || "moved" in trace)
+					// Only a guarded Normal retirement may interrupt the visible frame. Measure
+					// that interval separately from continuity in the unrestricted controls.
+					if (nested && space == FavouriteSpace.NORMAL) {
+						val completion = trace.drop(trace.indexOf("other-space"))
+						assertFalse("Interruption without revocation $trace", "unguarded" in trace)
+						Log.i("CatalogCompletion", "nested blank=${"blank" in completion} moved=${"moved" in completion}")
+					} else {
+						assertFalse("Visible catalog interruption $trace", "blank" in trace || "moved" in trace)
+					}
 				} finally {
 					withContext(NonCancellable + Dispatchers.Main) {
 						list.viewTreeObserver.takeIf { it.isAlive }?.removeOnDrawListener(observer)
@@ -1582,6 +1619,96 @@ class UnifiedSearchSessionRuntimeTest {
 			prefs.edit(commit = true) { putStringSet(AppSettings.KEY_MANGA_LIST_BADGES, oldBadges) }
 			if (manager.isInstalled(pluginId)) manager.uninstall(pluginId)
 		}
+	}
+
+	@Test fun nestedDownloadStaysOutOfNormalSearchAcrossRescanAndDetailsLookup(): Unit = runBlocking {
+		useNestedDestination()
+		val normal = FavouriteSpace.NORMAL
+		val restricted = FavouriteSpace.PRIVATE
+		val control = remote(820_210L, "control")
+		data.storeManga(control, replaceExisting = true)
+		val allowed = download(control, normal)
+		val book = remote(820_211L, "nested")
+		data.storeManga(book, replaceExisting = true)
+		val file = writeChapter(book, restricted)
+		assertTrue(file.canonicalPath.startsWith(File(privateRoot, "downloads").path + File.separator))
+		val previous = DiscoveryVisibilityList(PrivateFavouritesIsolation.searchRevision.value, emptyList())
+		persistDownloadOwner(db, book.id, restricted, file, strict = true, destinations = destinations)
+		assertFalse(previous.isCurrent)
+		val copy = LocalMangaParser(file).getManga(withDetails = true)
+		ids += copy.manga.id
+		local.rememberDownloadedIdentity(book, copy)
+		storageEvents.emit(copy)
+		index.emit(copy)
+		ownership.emit(copy)
+		val candidates = setOf(book.id, copy.manga.id)
+		suspend fun verifyProjection() {
+			assertTrue(index.getAll().any { it.file.canonicalFile == file.canonicalFile })
+			assertTrue(searchLocalIds(allowed.manga.id).intersect(candidates).isEmpty())
+			assertTrue(index.normalSearchSavedIds(candidates).isEmpty())
+			assertTrue(classifier.getDownloadedIds(normal, candidates).isEmpty())
+			assertTrue(book.id in classifier.getDownloadedIds(restricted, candidates))
+		}
+		verifyProjection()
+		index.update()
+		verifyProjection()
+		val dao = db.getFavouriteDownloadIndexDao()
+		assertNull(dao.findEntry(normal.dbValue, book.id))
+		assertTrue(resolver.findSavedManga(book, restricted)?.file?.canonicalFile == file.canonicalFile)
+		// Probe the generic Details reader separately. A pass here checks the Normal
+		// search boundary even if a different reader manufactures conflicting ownership.
+		val resolved = resolver.findSavedManga(book, normal, forExhentaiDetails = true)
+		val claimed = dao.findEntry(normal.dbValue, book.id)?.path == file.canonicalPath
+		val sameFile = resolved?.file?.canonicalFile == file.canonicalFile
+		Log.i("CatalogCompletion", "nested normalResolved=$sameFile normalClaimed=$claimed")
+		verifyProjection()
+	}
+
+	@Test fun nestedAmbiguityAndEscapesRetireNormalSnapshots(): Unit = runBlocking {
+		useNestedDestination()
+		val space = FavouriteSpace.PRIVATE
+		suspend fun expectGuard(id: Long, path: File) {
+			data.storeManga(remote(id, "guard"), replaceExisting = true)
+			val before = DiscoveryVisibilityList(PrivateFavouritesIsolation.searchRevision.value, emptyList())
+			persistDownloadOwner(db, id, space, path, strict = true, destinations = destinations)
+			assertFalse("Uncertain write retained the old snapshot", before.isCurrent)
+		}
+		val downloads = File(privateRoot, "downloads").apply { check(mkdir()) }
+		val outside = File(normalRoot, "outside").apply { check(createNewFile()) }
+		expectGuard(820_212L, File(normalRoot, "other").apply { check(createNewFile()) })
+		val link = File(downloads, "link")
+		android.system.Os.symlink(outside.path, link.path)
+		try {
+			assertTrue(link.canonicalFile == outside)
+			expectGuard(820_213L, link)
+		} finally {
+			android.system.Os.unlink(link.path)
+		}
+		val original = File(downloads, "original").apply { check(createNewFile()) }
+		expectGuard(820_214L, original)
+		val oldSnapshot = DiscoveryVisibilityList(PrivateFavouritesIsolation.searchRevision.value, emptyList())
+		check(original.renameTo(File(downloads, "previous")))
+		check(original.createNewFile())
+		persistDownloadOwner(db, 820_214L, space, original, strict = true, destinations = destinations)
+		Log.i("CatalogCompletion", "samePathReplacement retired=${!oldSnapshot.isCurrent}")
+		assertTrue(index.normalSearchSavedIds(listOf(820_214L)).isEmpty())
+		expectGuard(820_215L, original)
+		expectGuard(820_214L, File(downloads, "replacement").apply { check(createNewFile()) })
+		favourite(remote(820_216L, "membership"), space)
+		expectGuard(820_216L, File(downloads, "ambiguous").apply { check(createNewFile()) })
+		expectGuard(820_220L, File(downloads, "missing"))
+		val conflict = File(downloads, "conflict").apply { check(createNewFile()) }
+		data.storeManga(remote(820_221L, "guard"), replaceExisting = true)
+		persistDownloadOwner(db, 820_221L, FavouriteSpace.NORMAL, conflict, strict = true, destinations = destinations)
+		expectGuard(820_221L, conflict)
+		val pending = File(downloads, "pending").apply { check(createNewFile()) }
+		prefs.edit(commit = true) { putString(DownloadDestinationStore.KEY_PRIVATE_DOWNLOAD_ROOT, normalRoot.path) }
+		expectGuard(820_217L, pending)
+		val shared = File(normalRoot, "downloads").apply { mkdirs() }
+		expectGuard(820_218L, File(shared, "shared").apply { check(createNewFile()) })
+		prefs.edit(commit = true) { putString(DownloadDestinationStore.KEY_PRIVATE_DOWNLOAD_ROOT, root.path) }
+		val ancestor = File(root, "downloads").apply { mkdirs() }
+		expectGuard(820_219L, File(ancestor, "ancestor").apply { check(createNewFile()) })
 	}
 
 	@Test fun privateOwnerRequiresAnExclusiveFreshDestinationToRetainNormalRows(): Unit = runBlocking {
