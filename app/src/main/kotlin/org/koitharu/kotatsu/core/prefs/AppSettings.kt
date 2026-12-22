@@ -1472,6 +1472,8 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		return result
 	}
 
+	val showFloatingDownload: Boolean get() = prefs.getBoolean(KEY_SHOW_FLOATING_DOWNLOAD, true)
+
 	fun subscribe(listener: SharedPreferences.OnSharedPreferenceChangeListener) {
 		prefs.registerOnSharedPreferenceChangeListener(listener)
 	}
@@ -1673,6 +1675,7 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		const val KEY_SUGGESTIONS_EXCLUDE_TAGS = "suggestions_exclude_tags"
 		const val KEY_SUGGESTIONS_NOTIFICATIONS = "suggestions_notifications"
 		const val KEY_DOWNLOADS_METERED_NETWORK = "downloads_metered_network"
+		const val KEY_SHOW_FLOATING_DOWNLOAD = "show_floating_download"
 		const val KEY_DOWNLOADS_FORMAT = "downloads_format"
 		const val KEY_PRIVATE_DOWNLOAD_NOTIFICATION_DETAILS = "private_download_notification_details"
 		const val KEY_ALL_FAVOURITES_VISIBLE = "all_favourites_visible"

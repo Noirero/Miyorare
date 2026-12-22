@@ -297,6 +297,7 @@ class SettingsSearchHelper @Inject constructor(
         section(R.string.settings_downloads_local_files, R.drawable.ic_download, "downloads") { sectionCrumbs ->
             group(sectionCrumbs, R.string.settings_group_downloads) { crumbs ->
                 addItem(AppSettings.KEY_LOCAL_STORAGE, R.string.manga_save_location, breadcrumbs = crumbs, fragmentClass = DownloadsSettingsFragment::class.java)
+                addItem(AppSettings.KEY_SHOW_FLOATING_DOWNLOAD, R.string.floating_download_setting, breadcrumbs = crumbs, fragmentClass = DownloadsSettingsFragment::class.java)
                 addItem(AppSettings.KEY_DOWNLOADS_FORMAT, R.string.preferred_download_format, breadcrumbs = crumbs, fragmentClass = DownloadsSettingsFragment::class.java, keywordArrayRes = intArrayOf(R.array.download_formats))
                 addItem(AppSettings.KEY_DOWNLOADS_METERED_NETWORK, R.string.download_over_cellular, breadcrumbs = crumbs, fragmentClass = DownloadsSettingsFragment::class.java, keywordArrayRes = intArrayOf(R.array.metered_network_options))
             }

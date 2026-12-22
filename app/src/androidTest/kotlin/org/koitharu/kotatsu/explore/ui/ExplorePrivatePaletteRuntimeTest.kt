@@ -17,6 +17,7 @@ import android.widget.TextView
 import androidx.core.graphics.ColorUtils
 import androidx.core.graphics.drawable.toBitmap
 import androidx.core.view.children
+import androidx.core.view.isVisible
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.chip.Chip
@@ -32,6 +33,11 @@ import kotlinx.coroutines.withContext
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.koitharu.kotatsu.core.image.CoilImageView
+import org.koitharu.kotatsu.download.ui.floating.DownloadBadge
+import org.koitharu.kotatsu.download.ui.floating.DownloadBadgeStatus
+import org.koitharu.kotatsu.download.ui.floating.FloatingDownloadHost
+import org.koitharu.kotatsu.download.ui.floating.FloatingDownloadView
+import org.koitharu.kotatsu.download.ui.list.DownloadsActivity
 import org.koitharu.kotatsu.core.prefs.MiyorareModernPaletteSource
 import org.koitharu.kotatsu.core.prefs.ListMode
 import org.koitharu.kotatsu.core.model.LocalMangaSource
@@ -423,6 +429,50 @@ class ExplorePrivatePaletteRuntimeTest {
 	}
 
 	@Test
+	fun floatingDownloadHonorsVisibilityPreferenceAndReaderControlGate() {
+		hiltRule.inject()
+		imageLoaderProvider.get()
+		val instrumentation = InstrumentationRegistry.getInstrumentation()
+		val prefs = PreferenceManager.getDefaultSharedPreferences(instrumentation.targetContext)
+		val key = AppSettings.KEY_SHOW_FLOATING_DOWNLOAD
+		val saved = prefs.all[key]
+		val summary = kotlinx.coroutines.flow.MutableStateFlow<DownloadBadge?>(DownloadBadge(3, 65, DownloadBadgeStatus.ACTIVE))
+		var controlsVisible = true
+		try {
+			prefs.edit().putBoolean(key, false).commit()
+			ActivityScenario.launch(MangaUpdatesAuthActivity::class.java).use { scenario ->
+				lateinit var floating: FloatingDownloadHost
+				scenario.onActivity { host ->
+					floating = FloatingDownloadHost(host, host.viewBinding.root, AppSettings(host), summary) { controlsVisible }
+				}
+				try {
+					instrumentation.waitForIdleSync()
+					scenario.onActivity { host -> assertNull(host.findViewById<View>(R.id.floating_download)) }
+					prefs.edit().putBoolean(key, true).commit()
+					compose.waitUntil(5_000) {
+						var shown = false
+						scenario.onActivity { shown = it.findViewById<View>(R.id.floating_download)?.isVisible == true }
+						shown
+					}
+					scenario.onActivity {
+						controlsVisible = false
+						it.viewBinding.root.requestLayout()
+					}
+					compose.waitUntil(5_000) {
+						var hidden = false
+						scenario.onActivity { hidden = it.findViewById<View>(R.id.floating_download)?.isVisible == false }
+						hidden
+					}
+				} finally {
+					scenario.onActivity { floating.dispose() }
+				}
+			}
+		} finally {
+			prefs.edit().apply { if (saved is Boolean) putBoolean(key, saved) else remove(key) }.commit()
+		}
+	}
+
+	@Test
 	fun normalControlsFollowCustomAndEmeraldAcrossRecreationWithoutRecoloringPrivateOrClassic() {
 		hiltRule.inject()
 		imageLoaderProvider.get()
@@ -524,6 +574,27 @@ class ExplorePrivatePaletteRuntimeTest {
 	}
 
 	private fun checkNormalWidgets(host: MangaUpdatesAuthActivity, palette: MiyorareViewPalette) {
+		val badge = FloatingDownloadView(host)
+		assertEquals(palette.primary, badge.badgeColors.accent)
+		assertEquals(palette.onPrimary, badge.badgeColors.onAccent)
+		assertEquals(palette.surface, badge.badgeColors.surface)
+		assertEquals(palette.onSurface, badge.badgeColors.content)
+		badge.display(DownloadBadge(3, 65, DownloadBadgeStatus.ACTIVE))
+		val description = host.getString(
+			R.string.floating_download_description_progress,
+			host.getString(R.string.floating_download_active, "3"),
+			"65",
+		)
+		assertEquals(description, badge.contentDescription)
+		assertEquals(android.widget.Button::class.java.name, badge.getAccessibilityClassName())
+		val instrumentation = InstrumentationRegistry.getInstrumentation()
+		val monitor = instrumentation.addMonitor(DownloadsActivity::class.java.name, null, true)
+		try {
+			assertTrue(badge.performClick())
+			assertEquals(1, monitor.hits)
+		} finally {
+			instrumentation.removeMonitor(monitor)
+		}
 		checkOrderButton(orderButton(host), palette)
 		checkActionsAndFocus(host, palette)
 		checkProgressAndScroll(host.layoutInflater, palette)
