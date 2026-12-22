@@ -1,7 +1,9 @@
 package org.koitharu.kotatsu.download.ui.floating
 
 import android.content.Context
+import androidx.work.Configuration
 import androidx.work.WorkInfo
+import androidx.work.WorkManager
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -9,6 +11,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.transformLatest
@@ -17,6 +21,7 @@ import org.koitharu.kotatsu.download.domain.DownloadState
 import org.koitharu.kotatsu.download.ui.worker.DownloadPauseStore
 import org.koitharu.kotatsu.download.ui.worker.DownloadWorker
 import javax.inject.Inject
+import javax.inject.Provider
 import javax.inject.Singleton
 
 /** Shares the queue summary and displayed percentage across screens, with no download metadata. */
@@ -24,14 +29,22 @@ import javax.inject.Singleton
 @Singleton
 class FloatingDownloads @Inject constructor(
 	@ApplicationContext context: Context,
-	scheduler: DownloadWorker.Scheduler,
+	scheduler: Provider<DownloadWorker.Scheduler>,
 ) {
 	private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 	private val queue = FloatingDownloadState()
 	private var displayed: Int? = null
 	private var activeCount = 0
 
-	internal val badge = scheduler.observeWorks()
+	// The badge is optional. An Activity can be hosted in an Application that has
+	// neither initialized WorkManager nor supplied a configuration for lazy startup.
+	internal val badge = flow {
+		if (WorkManager.isInitialized() || context is Configuration.Provider) {
+			emitAll(scheduler.get().observeWorks())
+		} else {
+			emit(emptyList())
+		}
+	}
 		.map { rows ->
 			rows.map { work ->
 				val data = work.progress
