@@ -1438,7 +1438,7 @@ class UnifiedSearchSessionRuntimeTest {
 						data.storeManga(manga, replaceExisting = true)
 						val file = writeChapter(manga, owner)
 						trace.add("owner")
-						persistDownloadOwner(db, manga.id, owner, file, strict = true)
+						persistDownloadOwner(db, manga.id, owner, file, strict = true, destinations = destinations)
 						val copy = LocalMangaParser(file).getManga(withDetails = false)
 						ids += copy.manga.id
 						local.rememberDownloadedIdentity(manga, copy)
@@ -1458,7 +1458,12 @@ class UnifiedSearchSessionRuntimeTest {
 					complete(remote(820_202L, "next"), space)
 					if (space == FavouriteSpace.NORMAL) {
 						trace.add("other-space")
-						complete(remote(820_203L, "separate"), FavouriteSpace.PRIVATE)
+						val separate = remote(820_203L, "separate")
+						val additions = LocalMangaIndex.normalDownloadAdditions.value
+						complete(separate, FavouriteSpace.PRIVATE)
+						assertEquals(initial, PrivateFavouritesIsolation.searchRevision.value)
+						assertEquals(additions, LocalMangaIndex.normalDownloadAdditions.value)
+						assertFalse(separate.id in index.normalSearchSavedIds(listOf(separate.id)))
 					}
 					val last = PrivateFavouritesIsolation.searchRevision.value
 					val count = withContext(Dispatchers.Main) {
@@ -1577,6 +1582,25 @@ class UnifiedSearchSessionRuntimeTest {
 			prefs.edit(commit = true) { putStringSet(AppSettings.KEY_MANGA_LIST_BADGES, oldBadges) }
 			if (manager.isInstalled(pluginId)) manager.uninstall(pluginId)
 		}
+	}
+
+	@Test fun privateOwnerRequiresAnExclusiveFreshDestinationToRetainNormalRows(): Unit = runBlocking {
+		suspend fun register(id: Long, file: File): Boolean {
+			data.storeManga(remote(id, "guard"), replaceExisting = true)
+			val before = PrivateFavouritesIsolation.searchRevision.value
+			persistDownloadOwner(db, id, FavouriteSpace.PRIVATE, file, strict = true, destinations = destinations)
+			return before == PrivateFavouritesIsolation.searchRevision.value
+		}
+		val path = File(privateRoot, "downloads/fresh")
+		assertTrue(register(820_204L, path))
+		assertFalse(register(820_205L, path))
+		assertFalse(register(820_204L, File(privateRoot, "downloads/replaced")))
+		assertFalse(register(820_206L, File(normalRoot, "downloads/normal")))
+		val nested = File(normalRoot, "nested")
+		prefs.edit(commit = true) { putString(DownloadDestinationStore.KEY_PRIVATE_DOWNLOAD_ROOT, nested.path) }
+		assertFalse(register(820_207L, File(nested, "downloads/nested")))
+		prefs.edit(commit = true) { putString(DownloadDestinationStore.KEY_PRIVATE_DOWNLOAD_ROOT, normalRoot.path) }
+		assertFalse(register(820_208L, File(normalRoot, "downloads/shared")))
 	}
 
 	@Test fun ownershipReplacementAndPrivateMembershipStillRetireSnapshots(): Unit = runBlocking {
@@ -1878,7 +1902,6 @@ class UnifiedSearchSessionRuntimeTest {
 		return copy
 	}
 }
-
 
 private val completionGates = java.util.concurrent.ConcurrentHashMap<java.util.UUID, CompletableDeferred<Unit>>()
 

@@ -95,7 +95,7 @@ import org.koitharu.kotatsu.download.domain.DownloadObservation
 import org.koitharu.kotatsu.download.domain.DownloadState
 import org.koitharu.kotatsu.favourites.data.FavouriteDownloadIndexEntity
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
-import org.koitharu.kotatsu.favourites.domain.normalDownloadOwnersForAddition
+import org.koitharu.kotatsu.favourites.domain.downloadAddition
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
 import org.koitharu.kotatsu.local.data.ExhentaiDownloadedCopy
 import org.koitharu.kotatsu.local.data.LocalMangaRepository
@@ -725,7 +725,7 @@ class DownloadWorker @AssistedInject constructor(
 	}
 
 	private suspend fun recordDownloadOwnership(mangaId: Long, task: DownloadTask, file: File, strict: Boolean = false) =
-		recordArtifactOwnership(database, mangaId, task, file, strict)
+		persistDownloadOwner(database, mangaId, task.favouriteSpace, file, strict, destinationStore)
 
 	internal suspend fun <R> networkRead(block: suspend () -> R): R =
 		VpnNetwork.gate.transfer(::checkIsPaused, block)
@@ -1183,6 +1183,7 @@ internal suspend fun persistDownloadOwner(
 	space: FavouriteSpace,
 	file: File,
 	strict: Boolean,
+	destinations: DownloadDestinationStore? = null,
 ) {
 	val result = runCatching {
 		val canonical = runCatching { file.canonicalPath }.getOrNull()
@@ -1191,8 +1192,8 @@ internal suspend fun persistDownloadOwner(
 		PrivateFavouritesIsolation.withConditionalSearchVisibilityTransaction(database) { beginMutation ->
 			val current = dao.findEntry(space.dbValue, mangaId)
 			if (current?.path != path) {
-				if (current != null || space != FavouriteSpace.NORMAL || canonical == null ||
-					database.normalDownloadOwnersForAddition(mangaId, path)?.isEmpty() != true) {
+				if (current != null || canonical == null ||
+					database.downloadAddition(mangaId, path, destinations, firstOwner = space)?.owners?.isEmpty() != true) {
 					beginMutation()
 				}
 				dao.upsert(FavouriteDownloadIndexEntity(mangaId, space.dbValue, path))
