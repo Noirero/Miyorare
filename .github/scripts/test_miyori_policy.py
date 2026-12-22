@@ -97,10 +97,19 @@ def main() -> int:
     if missing_labels:
         fail(f"Status workflow is missing tracked CI labels: {missing_labels}")
 
-    if "pull_request_target:" not in status:
-        fail("Status workflow must refresh safely on PR/label metadata changes.")
+    # Inspect the trigger block, not event names mentioned in job expressions.
+    triggers = re.search(r"(?m)^on:\n((?:[ #].*\n|\n)+)", status)
+    if not triggers:
+        fail("Missing status workflow triggers.")
+    events = re.findall(r"(?m)^  ([^#\s]\S*):", triggers[1])
+    if sorted(events) != ["workflow_dispatch", "workflow_run"]:
+        fail("Status refresh must use only workflow completion and manual dispatch.")
+    if "    types:\n      - completed" not in triggers[1] or "      pr_number:" not in triggers[1]:
+        fail("Keep the completion trigger and manual PR number input.")
+    if "pull_request_target" in status or "github.event.pull_request." in status:
+        fail("Status refresh must not rely on a direct PR event.")
     if "ref: ${{ github.event.repository.default_branch }}" not in status:
-        fail("PR-target status refresh must checkout trusted default-branch code.")
+        fail("Status refresh must check out trusted default-branch code.")
     if "ref: ${{ github.event.pull_request.head.sha }}" in status:
         fail("Status workflow must never checkout untrusted PR head code.")
 
