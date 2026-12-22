@@ -13,11 +13,19 @@ import android_runtime_metrics as metrics
 import android_runtime_report as report
 from check_android_runtime_inventory import MIGRATION, PACKAGE, R1, R1_TRIGGER
 
-# Whole classes, in selector order. PR #1221: 1,665s vs ~1,174s + 314s isolation
-# and migration/R1. Run 50788944269: 1,239s vs ~937s + 293s and migration/R1.
-# Keep new classes on the second worker until the next measured rebalance.
-FIRST = {PACKAGE + "discovery.DiscoveryNavigationRuntimeTest",
-         PACKAGE + "favourites.ui.CategorySetsUiTest"}
+# Run 50848952907 took 31m21s on worker 1 and 51m09s on worker 2.
+# Move six whole classes (574s of recorded test time) off the worker
+# that also runs isolation, migration and R1. Preserve selector order.
+FIRST = {
+    PACKAGE + "details.ui.TrackerPeopleSectionTest",
+    PACKAGE + "settings.sources.migration.MigrationFlowScreenTest",
+    PACKAGE + "details.ui.prediction.ChapterReleasePredictionSheetTest",
+    PACKAGE + "discovery.DiscoveryCatalogUiTest",
+    PACKAGE + "discovery.DiscoveryNavigationRuntimeTest",
+    PACKAGE + "discovery.DiscoverySearchBarOwnershipRuntimeTest",
+    PACKAGE + "favourites.ui.CategorySetsUiTest",
+    PACKAGE + "search.ui.UnifiedSearchSessionRuntimeTest",
+}
 DIAG = Path(report.DIAGNOSTICS)
 RACE = DIAG / "exhentai-external-race"
 
