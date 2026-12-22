@@ -5,6 +5,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -188,6 +190,11 @@ fun StatsScreen(
 								onEdit = { showProfileEditor = true },
 								onEditCosmetics = { showCosmeticsEditor = true },
 							)
+						}
+						item("xp-history") {
+							Box(Modifier.padding(horizontal = STATS_PADDING)) {
+								JourneyHistoryCard(stats.journeyHistory)
+							}
 						}
 					}
 					item("year-in-review") {
@@ -833,7 +840,8 @@ private fun ReaderJourneySectionSelector(
 						if (active) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.92f)
 						else MaterialTheme.colorScheme.surface.copy(alpha = 0f),
 					)
-					.clickable { onSelect(entry) }
+					.selectable(selected = active, role = Role.Tab) { onSelect(entry) }
+					.heightIn(min = 48.dp)
 					.padding(horizontal = if (visibleEntries.size >= 3) 2.dp else 6.dp, vertical = 10.dp),
 				contentAlignment = Alignment.Center,
 			) {
@@ -847,8 +855,6 @@ private fun ReaderJourneySectionSelector(
 					fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
 					color = if (active) MaterialTheme.colorScheme.onPrimaryContainer
 					else MaterialTheme.colorScheme.onSurfaceVariant,
-					maxLines = 1,
-					overflow = TextOverflow.Ellipsis,
 					textAlign = TextAlign.Center,
 				)
 			}

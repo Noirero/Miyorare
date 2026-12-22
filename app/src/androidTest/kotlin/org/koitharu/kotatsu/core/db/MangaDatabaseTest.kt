@@ -37,6 +37,44 @@ class MangaDatabaseTest {
 	}
 
 	@Test
+	fun unscopedXpSurvivesUpgradeWithoutBecomingPrivateOrPublicHistory() = runTest {
+		val name = "journey-upgrade-test"
+		context.deleteDatabase(name)
+		try {
+			val initial = Room.databaseBuilder(context, MangaDatabase::class.java, name).build()
+			try {
+				initial.openHelper.writableDatabase.apply {
+					execSQL("DROP TABLE private_journey_chapters")
+					execSQL("ALTER TABLE reader_journey_chapters DROP COLUMN verified_normal")
+					execSQL("INSERT INTO reader_journey_chapters VALUES (11,22,0,0,2,11,100,200)")
+					execSQL("INSERT INTO reader_journey_profile VALUES (0,1100,1,1,0,200)")
+					execSQL("DROP TABLE room_master_table")
+					version = 56
+				}
+			} finally {
+				initial.close()
+			}
+			repeat(2) {
+				val upgraded = Room.databaseBuilder(context, MangaDatabase::class.java, name)
+					.addMigrations(*migrations).build()
+				try {
+					val dao = upgraded.getReaderJourneyDao()
+					dao.rebuildProfileFromLedger()
+					assertEquals(1100L, dao.normalHistory().carriedXp)
+					assertTrue(dao.normalHistory().recent.isEmpty())
+					assertTrue(dao.normalAwardsForExport().isEmpty())
+					assertEquals(0L, dao.privateHistory().total)
+					assertEquals(11L, dao.getAllChapterAwards().single().awardedXp)
+				} finally {
+					upgraded.close()
+				}
+			}
+		} finally {
+			context.deleteDatabase(name)
+		}
+	}
+
+	@Test
 	fun prePopulate() = runTest {
 		val database = Room.inMemoryDatabaseBuilder(context, MangaDatabase::class.java)
 			.addCallback(DatabasePrePopulateCallback(context.resources))

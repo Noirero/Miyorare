@@ -1,6 +1,7 @@
 package org.koitharu.kotatsu.readerjourney.data
 
 import androidx.room.ColumnInfo
+import androidx.room.Embedded
 import androidx.room.Entity
 
 @Entity(
@@ -16,6 +17,7 @@ data class ReaderJourneyChapterEntity(
 	@ColumnInfo(name = "awarded_xp") val awardedXp: Long,
 	@ColumnInfo(name = "first_completed_at") val firstCompletedAt: Long,
 	@ColumnInfo(name = "last_completed_at") val lastCompletedAt: Long,
+	@ColumnInfo(name = "verified_normal", defaultValue = "0") val verifiedNormal: Boolean = false,
 )
 
 @Entity(tableName = "reader_journey_profile")
@@ -31,3 +33,6 @@ data class ReaderJourneyProfileEntity(
 		const val PROFILE_ID = 0
 	}
 }
+
+@Entity(tableName = "private_journey_chapters", primaryKeys = ["manga_id", "chapter_id"])
+data class PrivateJourneyChapter(@Embedded val award: ReaderJourneyChapterEntity)

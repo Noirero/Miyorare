@@ -278,6 +278,7 @@ object SyncMerger {
 					awardedXp = maxOf(existing.awardedXp, item.awardedXp),
 					firstCompletedAt = minPositive(existing.firstCompletedAt, item.firstCompletedAt),
 					lastCompletedAt = maxOf(existing.lastCompletedAt, item.lastCompletedAt),
+					verifiedNormal = existing.verifiedNormal && item.verifiedNormal,
 				)
 			}
 		}

@@ -923,7 +923,7 @@ class GoogleDriveSyncRepository @Inject constructor(
 		database.getStatsDao().dumpEnabled().toList().map(::StatsBackup)
 
 	private suspend fun localReaderJourney(): List<ReaderJourneyBackup> =
-		database.getReaderJourneyDao().getAllChapterAwards().map(::ReaderJourneyBackup)
+		database.getReaderJourneyDao().normalAwardsForExport().map(::ReaderJourneyBackup)
 
 	private suspend fun localReaderAchievements(): List<ReaderAchievementBackup> =
 		database.getReaderJourneyDao().getAllAchievements().map(::ReaderAchievementBackup)

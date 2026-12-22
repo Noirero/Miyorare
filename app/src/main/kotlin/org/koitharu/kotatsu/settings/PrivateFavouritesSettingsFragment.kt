@@ -19,6 +19,12 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import kotlinx.coroutines.flow.map
+import org.koitharu.kotatsu.core.prefs.observeAsFlow
+import org.koitharu.kotatsu.readerjourney.domain.JourneyHistory
+import org.koitharu.kotatsu.stats.ui.JourneyHistoryCard
+import org.koitharu.kotatsu.favourites.ui.PrivateWorkspaceFragment
 import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -109,6 +115,7 @@ class PrivateFavouritesSettingsFragment : BaseComposeSettingsFragment(R.string.p
 
 	private val protectionState = MutableStateFlow(PrivateFavouritesProtection.BIOMETRIC)
 	private val hasPinState = MutableStateFlow(false)
+	private val journeyBackup = MutableStateFlow(false)
 	private val backupState = MutableStateFlow(false)
 	private val screenshotsState = MutableStateFlow(false)
 	private val privatePagesDirState = MutableStateFlow<String?>(null)
@@ -131,6 +138,17 @@ class PrivateFavouritesSettingsFragment : BaseComposeSettingsFragment(R.string.p
 				val protection by protectionState.collectAsState()
 				val hasPin by hasPinState.collectAsState()
 				val includeBackup by backupState.collectAsState()
+				val backupJourney by journeyBackup.collectAsState()
+				val unlocked by session.isUnlocked.collectAsState()
+				val journeyEnabled by remember {
+					settings.observeAsFlow(AppSettings.KEY_READER_JOURNEY_ENABLED) { isReaderJourneyEnabled }
+				}.collectAsState(false)
+				val privateHistory = if (parentFragment is PrivateWorkspaceFragment && unlocked && journeyEnabled) {
+					remember {
+						val dao = database.getReaderJourneyDao()
+						dao.observePrivateXp().map { dao.privateHistory() }
+					}.collectAsState(initial = null).value
+				} else null
 				val allowScreenshots by screenshotsState.collectAsState()
 				val privateTheme = LocalPrivateSettingsThemeSnapshot.current?.theme ?: appearance.themePreset
 				LaunchedEffect(privateTheme) {
@@ -143,6 +161,9 @@ class PrivateFavouritesSettingsFragment : BaseComposeSettingsFragment(R.string.p
 					protection = protection,
 					hasPin = hasPin,
 					includeBackup = includeBackup,
+					privateHistory = privateHistory,
+					backupJourney = backupJourney,
+					onJourneyBackup = ::changeJourneyBackup,
 					allowScreenshots = allowScreenshots,
 					privateTheme = privateTheme,
 					privatePagesDirectory = privatePagesDirectory,
@@ -218,6 +239,7 @@ class PrivateFavouritesSettingsFragment : BaseComposeSettingsFragment(R.string.p
 		protectionState.value = security.protection
 		hasPinState.value = security.hasPin
 		backupState.value = security.includePrivateInBackup
+		journeyBackup.value = security.includePrivateJourney
 		screenshotsState.value = security.allowPrivateScreenshots
 		val privatePagesDir = pageSaveDestinationStore.getDirectory(FavouriteSpace.PRIVATE)
 		privatePagesDirState.value = privatePagesDir?.uri?.resolveFile(requireContext())?.path
@@ -409,6 +431,27 @@ class PrivateFavouritesSettingsFragment : BaseComposeSettingsFragment(R.string.p
 		}.show()
 	}
 
+	private fun changeJourneyBackup(include: Boolean) {
+		if (!include) {
+			security.includePrivateJourney = false
+			refreshState()
+			return
+		}
+		if (!session.isUnlocked.value || !security.includePrivateInBackup) {
+			Toast.makeText(requireContext(), R.string.private_favourites_unlock, Toast.LENGTH_LONG).show()
+			return
+		}
+		buildAlertDialog(requireContext(), isCentered = true) {
+			setTitle(R.string.journey_backup)
+			setMessage(R.string.journey_backup_warning)
+			setPositiveButton(android.R.string.ok) { _, _ ->
+				if (session.isUnlocked.value && security.includePrivateInBackup) security.includePrivateJourney = true
+				refreshState()
+			}
+			setNegativeButton(android.R.string.cancel, null)
+		}.show()
+	}
+
 	private fun changeBackupInclusion(include: Boolean) {
 		if (!include) {
 			security.includePrivateInBackup = false
@@ -476,6 +519,9 @@ internal fun PrivateFavouritesSettingsScreen(
 	onDownloadsDirectoryClick: () -> Unit,
 	onDisablePrivate: () -> Unit,
 	showDestinationWarning: Boolean = false,
+	privateHistory: JourneyHistory? = null,
+	backupJourney: Boolean = false,
+	onJourneyBackup: (Boolean) -> Unit = {},
 ) {
 	val sanctuary = rememberPrivateSanctuary(LocalPrivateSettingsThemeSnapshot.current)
 	val protectionTitle = when (protection) {
@@ -485,6 +531,9 @@ internal fun PrivateFavouritesSettingsScreen(
 		PrivateFavouritesProtection.BIOMETRIC_PIN -> stringResource(R.string.private_favourites_security_biometric_pin)
 	}
 	SettingsScaffold {
+		if (privateHistory != null) {
+			item { JourneyHistoryCard(privateHistory, privateSpace = true) }
+		}
 		item {
 			SettingsGroup(title = stringResource(R.string.private_favourites_appearance_group), headingDecoration = sanctuary != null) {
 				item { pos ->
@@ -610,6 +659,18 @@ internal fun PrivateFavouritesSettingsScreen(
 						onCheckedChange = onIncludeBackupChange,
 						icon = R.drawable.ic_download,
 						shape = pos.shape,
+					)
+				}
+				if (includeBackup) item { pos ->
+					SwitchSettingsItem(
+						title = stringResource(R.string.journey_backup),
+						subtitle = stringResource(R.string.journey_backup_summary),
+						checked = backupJourney,
+						onCheckedChange = onJourneyBackup,
+						icon = R.drawable.ic_auto_stories,
+						shape = pos.shape,
+						surfaceOverride = sanctuary?.surface(SanctuaryRole.STANDARD),
+						iconColors = sanctuary?.iconColors(SanctuaryRole.STANDARD),
 					)
 				}
 			}

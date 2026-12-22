@@ -1134,12 +1134,13 @@ class ReaderViewModel @Inject constructor(
             isIncognitoMode.value == false &&
             !isPeekMode.value
         ) {
-            statsCollector.onNovelProgress(
+            if (favouriteSpace == FavouriteSpace.NORMAL) statsCollector.onNovelProgress(
                 mangaId = currentManga.id,
                 chapterId = chapterId,
                 progressPermille = chapterPm,
             )
             readerJourneyCollector.onNovelProgress(
+                space = favouriteSpace,
                 mangaId = currentManga.id,
                 chapterId = chapterId,
                 progressPermille = chapterPm,
@@ -1209,9 +1210,10 @@ class ReaderViewModel @Inject constructor(
         if (isIncognitoMode.value == false) {
             val currentManga = m.toManga()
             if (!isPeekMode.value) {
-                statsCollector.onStateChanged(m.id, state, totalPages)
+                if (favouriteSpace == FavouriteSpace.NORMAL) statsCollector.onStateChanged(m.id, state, totalPages)
                 if (!currentManga.isNovelContent) {
                     readerJourneyCollector.onMangaProgress(
+                        space = favouriteSpace,
                         mangaId = currentManga.id,
                         chapterId = state.chapterId,
                         page = state.page,

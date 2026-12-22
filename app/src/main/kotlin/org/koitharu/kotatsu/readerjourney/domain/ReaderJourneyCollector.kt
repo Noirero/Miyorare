@@ -1,5 +1,7 @@
 package org.koitharu.kotatsu.readerjourney.domain
 
+import android.os.SystemClock
+import androidx.room.withTransaction
 import dagger.hilt.android.ViewModelLifecycle
 import dagger.hilt.android.scopes.ViewModelScoped
 import kotlinx.coroutines.Dispatchers
@@ -9,7 +11,8 @@ import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.util.RetainedLifecycleCoroutineScope
 import org.koitharu.kotatsu.core.util.ext.MutableEventFlow
 import org.koitharu.kotatsu.core.util.ext.call
-import org.koitharu.kotatsu.core.util.ext.printStackTraceDebug
+import org.koitharu.kotatsu.favourites.data.FavouriteSpace
+import org.koitharu.kotatsu.readerjourney.data.ReaderJourneyChapterEntity
 import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
 import javax.inject.Inject
 
@@ -37,6 +40,7 @@ class ReaderJourneyCollector @Inject constructor(
 
 	@Synchronized
 	fun onMangaProgress(
+		space: FavouriteSpace,
 		mangaId: Long,
 		chapterId: Long,
 		page: Int,
@@ -46,6 +50,7 @@ class ReaderJourneyCollector @Inject constructor(
 		val boundedPage = page.coerceIn(0, totalPages - 1)
 		onProgress(
 			Signal(
+				space = space,
 				mangaId = mangaId,
 				chapterId = chapterId,
 				isNovel = false,
@@ -62,6 +67,7 @@ class ReaderJourneyCollector @Inject constructor(
 
 	@Synchronized
 	fun onNovelProgress(
+		space: FavouriteSpace,
 		mangaId: Long,
 		chapterId: Long,
 		progressPermille: Int,
@@ -71,6 +77,7 @@ class ReaderJourneyCollector @Inject constructor(
 		val progress = progressPermille.coerceIn(0, 1000)
 		onProgress(
 			Signal(
+				space = space,
 				mangaId = mangaId,
 				chapterId = chapterId,
 				isNovel = true,
@@ -100,13 +107,13 @@ class ReaderJourneyCollector @Inject constructor(
 	}
 
 	private fun onProgress(signal: Signal) {
-		val key = Key(signal.mangaId, signal.chapterId)
+		val key = Key(signal.space, signal.mangaId, signal.chapterId)
 		val previousKey = activeByManga.put(signal.mangaId, key)
 		if (previousKey != null && previousKey != key) {
 			entries.remove(previousKey)?.let(::tryAward)
 		}
 
-		val now = System.currentTimeMillis()
+		val now = SystemClock.elapsedRealtime()
 		val entry = entries.getOrPut(key) {
 			Entry(
 				key = key,
@@ -162,7 +169,7 @@ class ReaderJourneyCollector @Inject constructor(
 
 	private fun tryAward(entry: Entry) {
 		if (entry.awarded || !settings.isReaderJourneyEnabled) return
-		if (isValidCompletion(entry, System.currentTimeMillis())) {
+		if (isValidCompletion(entry, SystemClock.elapsedRealtime())) {
 			award(entry)
 		}
 	}
@@ -170,8 +177,9 @@ class ReaderJourneyCollector @Inject constructor(
 	private fun award(entry: Entry) {
 		if (entry.awarded || !settings.isReaderJourneyEnabled) return
 		entry.awarded = true
+		val units = entry.readingUnits
 		val baseXp = if (entry.isNovel) {
-			ReaderJourneyRules.novelCompletionXp(entry.readingUnits)
+			ReaderJourneyRules.novelCompletionXp(units)
 		} else {
 			ReaderJourneyRules.MANGA_COMPLETION_XP
 		}
@@ -181,14 +189,29 @@ class ReaderJourneyCollector @Inject constructor(
 				// this coroutine reaches persistent storage. Opt-out wins that race.
 				if (!settings.isReaderJourneyEnabled) return@runCatchingCancellable
 				val completedAt = System.currentTimeMillis()
-				val award = db.getReaderJourneyDao().awardCompletion(
-					mangaId = entry.key.mangaId,
-					chapterId = entry.key.chapterId,
-					isNovel = entry.isNovel,
-					readingUnits = entry.readingUnits,
-					baseXp = baseXp,
-					completedAt = completedAt,
-				)
+				val award = db.withTransaction {
+					if (!settings.isReaderJourneyEnabled) return@withTransaction null
+					val dao = db.getReaderJourneyDao()
+					if (entry.key.space == FavouriteSpace.PRIVATE ||
+						db.getPrivateFavouritesDao().isPrivateOnly(entry.key.mangaId)
+					) {
+						dao.awardPrivate(
+							ReaderJourneyChapterEntity(
+								entry.key.mangaId, entry.key.chapterId, entry.isNovel, units,
+								1, baseXp.toLong(), completedAt, completedAt,
+							),
+						)
+						return@withTransaction null
+					}
+					dao.awardCompletion(
+						mangaId = entry.key.mangaId,
+						chapterId = entry.key.chapterId,
+						isNovel = entry.isNovel,
+						readingUnits = units,
+						baseXp = baseXp,
+						completedAt = completedAt,
+					)
+				} ?: return@runCatchingCancellable
 				if (award.xp > 0) {
 					val before = ReaderJourneyRules.progress(award.previousTotalXp)
 					val after = ReaderJourneyRules.progress(award.totalXp)
@@ -211,18 +234,18 @@ class ReaderJourneyCollector @Inject constructor(
 						onMilestoneUnlocked.call(achievementResult.newlyUnlocked.size)
 					}
 				}
-			}.onFailure { error ->
-				error.printStackTraceDebug()
-			}
+			} // Never send a database exception containing chapter keys to Diagnostics.
 		}
 	}
 
 	private data class Key(
+		val space: FavouriteSpace,
 		val mangaId: Long,
 		val chapterId: Long,
 	)
 
 	private data class Signal(
+		val space: FavouriteSpace,
 		val mangaId: Long,
 		val chapterId: Long,
 		val isNovel: Boolean,

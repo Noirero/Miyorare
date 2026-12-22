@@ -1,5 +1,6 @@
 package org.koitharu.kotatsu.stats.domain
 
+import org.koitharu.kotatsu.readerjourney.domain.JourneyHistory
 import org.koitharu.kotatsu.readerjourney.domain.ReaderAchievementProgress
 import org.koitharu.kotatsu.readerjourney.domain.ReadingPersonality
 import java.util.concurrent.TimeUnit
@@ -43,6 +44,7 @@ data class ReadingStats(
 	val currentStreak: Int = 0,
 	val longestStreak: Int = 0,
 	val lifetimeXp: Long = 0L,
+	val journeyHistory: JourneyHistory = JourneyHistory(),
 	val achievements: List<ReaderAchievementProgress> = emptyList(),
 	val journeyCompletedChapters: Long = 0L,
 	val journeyMangaChapters: Long = 0L,

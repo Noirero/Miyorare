@@ -83,6 +83,7 @@ import org.koitharu.kotatsu.favourites.data.FavouriteCategoryEntity
 import org.koitharu.kotatsu.favourites.data.FavouriteEntity
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.favourites.data.PrivateFavouriteEntity
+import org.koitharu.kotatsu.readerjourney.data.ReaderJourneyChapterEntity
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSecurityStore
 import org.koitharu.kotatsu.history.data.HistoryEntity
 import org.koitharu.kotatsu.stats.data.StatsEntity
@@ -1491,6 +1492,60 @@ class LocalBackupIdentityTest {
 			ZipInputStream(old.toByteArray().inputStream()).use { repository.restoreBackup(it, setOf(BackupSection.CHAPTERS), null) }
 			assertEquals(annotation, database.getChapterPersonalDao().findAll(listOf(owner.id)).single())
 		} finally { file.delete() }
+	}
+
+	@Test
+	fun journeyBackupKeepsSharedChapterIndependentAndRequiresBothOptIns() = runTest {
+		val dao = database.getReaderJourneyDao()
+		val stats = setOf(BackupSection.STATS)
+		suspend fun backup(): ByteArray {
+			val bytes = java.io.ByteArrayOutputStream()
+			ZipOutputStream(bytes).use { repository.createBackup(it, null, stats) }
+			return bytes.toByteArray()
+		}
+		fun entries(bytes: ByteArray) = ZipInputStream(bytes.inputStream()).use { zip ->
+			buildMap {
+				while (true) {
+					val entry = zip.nextEntry ?: break
+					put(entry.name, zip.readBytes().toString(Charsets.UTF_8))
+				}
+			}
+		}
+		dao.restoreLifetimeFloor(500L)
+		dao.awardCompletion(1L, 2L, false, 0, 10, 100L)
+		repeat(6) { n ->
+			dao.awardPrivate(ReaderJourneyChapterEntity(1L, 2L, true, 87654, 1, 20, 200L, 200L + n))
+		}
+		assertEquals(510L, dao.normalHistory().total)
+		assertEquals(23L, dao.privateHistory().total)
+		assertEquals(3L, dao.privateHistory().rereadXp)
+		try {
+			assertFalse(entries(backup()).values.any { it.contains("\"reading_units\":87654") })
+			privateSecurity.includePrivateInBackup = true
+			assertFalse(entries(backup()).containsKey("private_reader_journey"))
+			privateSecurity.includePrivateJourney = true
+			val bytes = backup()
+			val sections = entries(bytes)
+			assertTrue(sections.getValue("private_reader_journey").contains("87654"))
+			assertFalse(sections.getValue("reader_journey").contains("87654"))
+			database.clearAllTables()
+			suspend fun restore(privateSpace: Boolean) {
+				val result = ZipInputStream(bytes.inputStream()).use {
+					repository.restoreBackup(it, stats, null, restorePrivateFavourites = privateSpace)
+				}
+				assertTrue(result.failures.toString(), result.isAllSuccess)
+			}
+			restore(false)
+			assertEquals(510L, dao.normalHistory().total)
+			assertEquals(0L, dao.privateHistory().total)
+			repeat(2) { restore(true) }
+			assertEquals(510L, dao.normalHistory().total)
+			assertEquals(500L, dao.normalHistory().carriedXp)
+			assertEquals(10L, dao.normalHistory().recent.single().firstXp)
+			assertEquals(23L, dao.privateHistory().total)
+		} finally {
+			privateSecurity.includePrivateInBackup = false
+		}
 	}
 
 	@Test

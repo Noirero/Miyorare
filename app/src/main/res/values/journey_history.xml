@@ -1,0 +1,19 @@
+<resources>
+	<string name="journey_history">XP history</string>
+	<string name="journey_private">Private Journey</string>
+	<string name="journey_identity">%1$s · Level %2$d · %3$d XP</string>
+	<string name="journey_preview">Next reward preview · %1$s at level %2$d\n%3$d XP to go</string>
+	<string name="journey_legend">Legend · Lifetime XP keeps growing</string>
+	<string name="journey_sources">First reads\nManga +%1$d XP · Novels +%2$d XP\nRereads +%3$d XP</string>
+	<string name="journey_carried">Carried forward · %1$d XP without separate reading details</string>
+	<string name="journey_verification">Verified reading earns 10 XP for manga and 8–20 XP for novels by length. Up to three rereads per chapter earn 1 XP each. Marking as read and importing history earn none. Breaks never reduce XP.</string>
+	<string name="journey_recent">Show recent XP by chapter (up to 30)</string>
+	<string name="journey_hide">Hide recent XP</string>
+	<string name="journey_manga">Manga</string>
+	<string name="journey_novel">Novel</string>
+	<string name="journey_first">%1$s · %2$s · First read +%3$d XP</string>
+	<string name="journey_repeat">Rereads ×%1$d · +%2$d XP · Last on %3$s</string>
+	<string name="journey_backup">Include Private Journey</string>
+	<string name="journey_backup_summary">Only in local backups that include Statistics and Private favourites. Off by default.</string>
+	<string name="journey_backup_warning">The local ZIP will contain Private reading IDs, times, reading units and XP. Anyone with the file can inspect them. Keep it secure.</string>
+</resources>
