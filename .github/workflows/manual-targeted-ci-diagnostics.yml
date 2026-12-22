@@ -35,6 +35,10 @@ on:
         options:
           - isolated
           - grouped
+      floating_download_ab:
+        description: 'PR #1229 only: run the three approved methods with the indicator off and on'
+        type: boolean
+        default: false
       repetitions:
         description: 'Diagnostic repetitions (not automatic retry of normal PR CI)'
         required: true
@@ -68,6 +72,7 @@ jobs:
       TEST_TARGETS: ${{ inputs.test_targets }}
       TEST_MODE: ${{ inputs.mode }}
       TEST_REPEATS: ${{ inputs.repetitions }}
+      FLOATING_DOWNLOAD_AB: ${{ inputs.floating_download_ab }}
 
     steps:
       - name: Verify current PR head before checkout
@@ -122,11 +127,17 @@ jobs:
           python3 ../trusted/.github/scripts/targeted-ci-diagnostics.py --validate-only \
             --platform "$TARGET_PLATFORM" --targets "$TEST_TARGETS" \
             --mode "$TEST_MODE" --repeats "$TEST_REPEATS" --expected-sha "$EXPECTED_SHA" --pr-number "$PR_NUMBER"
+          if [[ "$FLOATING_DOWNLOAD_AB" == true ]]; then
+            test "$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '.base.ref')" = Amain2
+            python3 ../trusted/.github/scripts/floating-download-ab.py --self-test
+            python3 ../trusted/.github/scripts/floating-download-ab.py --validate-only
+          fi
           {
             echo "## Diagnostic scope (non-gating)"
             echo "- PR: #$PR_NUMBER"
             echo "- Exact SHA: \`$EXPECTED_SHA\`"
             echo "- Platform/mode/repetitions: $TARGET_PLATFORM / $TEST_MODE / $TEST_REPEATS"
+            echo "- Floating download A/B: $FLOATING_DOWNLOAD_AB (when enabled, three OFF then three ON on one boot)"
             echo "- Target list: \`$TEST_TARGETS\`"
             echo "- This workflow never replaces or overrides required PR CI checks."
           } >> "$GITHUB_STEP_SUMMARY"
@@ -174,12 +185,17 @@ jobs:
           profile: pixel_2
           disable-animations: true
           emulator-options: -no-snapshot -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          # The action runs each line in a separate sh. Keep all folded lines at the same indent.
           script: >-
             cd candidate &&
+            if [ "$FLOATING_DOWNLOAD_AB" = true ]; then
+            python3 ../trusted/.github/scripts/floating-download-ab.py;
+            else
             python3 ../trusted/.github/scripts/targeted-ci-diagnostics.py
             --platform "$TARGET_PLATFORM" --targets "$TEST_TARGETS"
             --mode "$TEST_MODE" --repeats "$TEST_REPEATS"
-            --expected-sha "$EXPECTED_SHA" --pr-number "$PR_NUMBER"
+            --expected-sha "$EXPECTED_SHA" --pr-number "$PR_NUMBER";
+            fi
 
       - name: Upload targeted diagnostic evidence
         if: always()
