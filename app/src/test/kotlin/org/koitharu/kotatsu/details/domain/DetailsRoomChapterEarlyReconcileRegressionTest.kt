@@ -22,11 +22,54 @@ import org.koitharu.kotatsu.core.model.LocalMangaSource
 import org.koitharu.kotatsu.core.model.MangaSource
 import org.koitharu.kotatsu.core.ui.model.MangaOverride
 import org.koitharu.kotatsu.details.data.MangaDetails
+import org.koitharu.kotatsu.details.ui.mapChapters
+import org.koitharu.kotatsu.details.ui.screenDetailsIn
 import org.koitharu.kotatsu.local.domain.model.LocalManga
 import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.parsers.model.MangaChapter
 
 class DetailsRoomChapterEarlyReconcileRegressionTest {
+
+	@Test
+	fun `download overlays update chapter actions and cover without republishing the screen`() = runTest {
+		val source = manga().copy(coverUrl = "", chapters = listOf(chapter(1), chapter(2)))
+		val initial = MangaDetails(source).copy(isLoaded = true, description = "Source metadata")
+		val state = MutableStateFlow<MangaDetails?>(initial)
+		val screen = state.screenDetailsIn(backgroundScope)
+		val published = mutableListOf<MangaDetails?>()
+		screen.onEach { published += it }.launchIn(backgroundScope)
+		runCurrent()
+		fun rows() = requireNotNull(state.value).mapChapters(0L, 0, null, emptyList(), false, false)
+		val online = rows().first()
+		val pending = online.withDownloading(true)
+		assertTrue(pending.isDownloading)
+		assertFalse(pending.isDownloaded)
+		assertEquals(online, pending.withDownloading(false))
+
+		val localChapters = source.chapters.orEmpty().map {
+			it.copy(source = LocalMangaSource, url = "file:///download/${it.id}.cbz")
+		}
+		val local = LocalManga(source.copy(coverUrl = "local-cover", chapters = localChapters), File("/download"))
+		state.value = initial.copy(localManga = local)
+		runCurrent()
+		assertTrue(rows().all { it.isDownloaded && !it.canDownload && !it.isDownloading })
+		assertEquals(online.personalKey, rows().first().personalKey)
+		assertEquals("local-cover", state.value?.coverUrl)
+		state.value = initial.copy(localManga = local.copy(manga = local.manga.copy(chapters = localChapters.take(1))))
+		runCurrent()
+		assertEquals(listOf(true, false), rows().map { it.isDownloaded })
+		state.value = initial
+		runCurrent()
+		assertEquals(online, rows().first())
+		assertTrue(rows().all { it.canDownload && !it.isDownloaded })
+		assertEquals(listOf(initial), published)
+		assertSame(initial, screen.value)
+
+		val refreshed = initial.copy(description = "Updated source metadata")
+		state.value = refreshed
+		runCurrent()
+		assertEquals(listOf(initial, refreshed), published)
+	}
 
 	@Test
 	fun `non empty Room chapters fill null and empty source slots before load completes`() = runTest {

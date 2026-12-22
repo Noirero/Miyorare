@@ -56,6 +56,21 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.koitharu.kotatsu.SampleData
+import org.koitharu.kotatsu.explore.data.ExploreContentFilter
+import org.koitharu.kotatsu.explore.data.ExploreContentPreferences
+import org.koitharu.kotatsu.explore.data.ExploreContentState
+import org.koitharu.kotatsu.explore.domain.ExploreContinue
+import org.koitharu.kotatsu.explore.domain.ExploreVisibility
+import org.koitharu.kotatsu.explore.domain.MangaShowcase
+import org.koitharu.kotatsu.explore.domain.ShowcaseOptions
+import org.koitharu.kotatsu.explore.domain.PicksInput
+import org.koitharu.kotatsu.explore.domain.ShowcaseGenre
+import org.koitharu.kotatsu.core.model.MangaSourceInfo
+import org.koitharu.kotatsu.kotatsu.model.KotatsuMangaSource
+import org.koitharu.kotatsu.stats.data.StatsEntity
+import org.koitharu.kotatsu.explore.data.ExploreContentClass
+import org.koitharu.kotatsu.core.db.entity.TagEntity
+import org.koitharu.kotatsu.favourites.domain.FavouriteUnreadCounter
 import org.koitharu.kotatsu.core.db.entity.toEntity
 import org.koitharu.kotatsu.core.db.migrations.Migration45To46
 import org.koitharu.kotatsu.core.db.migrations.Migration46To47
@@ -151,6 +166,151 @@ class ChapterPersistenceRegressionTest {
             org.koitharu.kotatsu.core.nav.ReaderIntent.EXTRA_HISTORY_RESUME, false,
         ))
     }
+
+	@Test
+	fun exploreContinueUsesUnreadChaptersAndLastCheckWithoutAcknowledgingFeed() = runBlocking {
+		val isolated = object : ContextWrapper(context) {
+			override fun getSharedPreferences(name: String, mode: Int): SharedPreferences =
+				super.getSharedPreferences("explore-continue-$name", mode)
+		}
+		val prefs = PreferenceManager.getDefaultSharedPreferences(isolated)
+		check(prefs.edit().clear().putBoolean(AppSettings.KEY_TRACKER_ENABLED, true)
+			.putStringSet(AppSettings.KEY_TRACK_SOURCES, setOf(AppSettings.TRACK_HISTORY)).commit())
+		try {
+			withDatabase { db ->
+				val settings = AppSettings(isolated)
+				val reading = ExploreContinue(db, settings, ExploreContentPreferences(context), FavouriteUnreadCounter(db, settings))
+				val visibility = ExploreVisibility(0L, ExploreContentState(ExploreContentFilter.ALL, true), emptyMap(), false)
+				assertTrue(reading.read(visibility).isEmpty())
+				suspend fun seed(id: Long, lastCheck: Long, count: Int, space: Int = 0) {
+					val manga = remoteDetails().copy(id = id)
+					db.getMangaDao().upsert(manga.toEntity())
+					val first = requireNotNull(manga.chapters).first()
+					val chapters = List(count) { index ->
+						first.copy(id = index + 1L, title = "Chapter " + (index + 1), url = "chapter/$index")
+					}
+					db.getChaptersDao().replaceAll(id, chapters.withIndex().toEntities(id))
+					db.getHistoryDao().upsert(HistoryEntity(id, 1L, 1L, 1L, 0, 0f, 0.25f, 0L, count, space))
+					db.getTracksDao().upsert(TrackEntity(id, 1L, 9, lastCheck, 1L, TrackEntity.RESULT_NO_UPDATE, null))
+				}
+				seed(65001, 10, 3)
+				seed(65002, 100, 1)
+				seed(65003, 20, 2)
+				seed(65004, 110, 4, FavouriteSpace.PRIVATE.dbValue)
+				seed(65005, 20, 3)
+				val cards = reading.read(visibility)
+				assertEquals(listOf(65005L, 65003L, 65001L), cards.map { it.manga.id })
+				assertEquals(listOf(2, 1, 2), cards.map { it.unread })
+				assertEquals("Chapter 1", cards.first().chapter)
+				assertEquals(9, db.getTracksDao().findNewChapters(65002))
+				val category = FavouriteCategoryEntity(
+					categoryId = 1, createdAt = 1L, sortKey = 0, title = "Followed", order = "NEWEST",
+					track = true, downloadNewChapters = false, isVisibleInLibrary = true, deletedAt = 0L,
+				)
+				db.getFavouriteCategoriesDao().upsert(category)
+				db.getFavouriteCategoriesDao().upsert(category.copy(categoryId = 2, space = FavouriteSpace.PRIVATE.dbValue))
+				db.getFavouritesDao().insert(FavouriteEntity(65001L, 1L, 0, false, 1L, 0L))
+				val logs = db.getTrackLogsDao()
+				logs.insert(TrackLogEntity(1L, 65003L, "old", "2", 1L, true))
+				check(prefs.edit().putStringSet(AppSettings.KEY_TRACK_SOURCES, setOf(AppSettings.TRACK_FAVOURITES)).commit())
+				suspend fun ids() = reading.read(visibility).map { it.manga.id }
+				assertEquals(listOf(65001L), ids())
+				assertEquals(1, logs.findAllForManga(65003L).size)
+				db.getPrivateFavouritesDao().insert(PrivateFavouriteEntity(65001L, 2L, 0, false, 1L, 0L))
+				assertTrue(ids().isEmpty())
+				check(prefs.edit().putStringSet(AppSettings.KEY_TRACK_SOURCES, setOf(AppSettings.TRACK_HISTORY)).commit())
+				assertEquals(listOf(65005L, 65003L), ids())
+				db.getPrivateFavouritesDao().delete(65001L)
+				assertEquals(listOf(65005L, 65003L, 65001L), ids())
+				check(prefs.edit().putStringSet(AppSettings.KEY_TRACK_SOURCES, setOf(AppSettings.TRACK_FAVOURITES)).commit())
+				db.getFavouriteCategoriesDao().upsert(category.copy(track = false))
+				assertTrue(ids().isEmpty())
+				db.getFavouriteCategoriesDao().upsert(category.copy(track = false, downloadNewChapters = true))
+				assertEquals(listOf(65001L), ids())
+				check(prefs.edit().putBoolean(AppSettings.KEY_TRACKER_ENABLED, false).commit())
+				assertTrue(ids().isEmpty())
+				check(prefs.edit().putBoolean(AppSettings.KEY_TRACKER_ENABLED, true).commit())
+				db.getTracksDao().clear()
+				assertTrue(reading.read(visibility).isEmpty())
+			}
+		} finally {
+			prefs.edit().clear().commit()
+		}
+	}
+
+	@Test
+	fun genrePicksRejectRestrictedSourcesAndPrivateTitlesIncludingOtherSourceCopies() = runBlocking {
+		withDatabase { db ->
+			val showcase = MangaShowcase(db, AppSettings(context), ExploreContentPreferences(context))
+			val adult = KotatsuMangaSource("restricted", "Restricted", "en", "HENTAI")
+			val input = PicksInput(listOf(MangaSourceInfo(adult, isEnabled = true, isPinned = true)), "en")
+			suspend fun load(filter: ExploreContentFilter) = showcase.load(
+				ShowcaseOptions(
+					ExploreVisibility(0L, ExploreContentState(filter, true), emptyMap(), false),
+					suggestions = false, hideLibrary = false, excludeAdult = false, excludedTags = emptySet(),
+				), input,
+			)
+			val category = FavouriteCategoryEntity(
+				categoryId = 1, createdAt = 1L, sortKey = 0, title = "Normal", order = "NEWEST",
+				track = true, downloadNewChapters = false, isVisibleInLibrary = true, deletedAt = 0L,
+			)
+			db.getFavouriteCategoriesDao().upsert(category)
+			db.getFavouriteCategoriesDao().upsert(category.copy(categoryId = 2, space = FavouriteSpace.PRIVATE.dbValue))
+			for (id in 65201L..65203L) {
+				val source = "fixture$id"
+				val tag = TagEntity(id, "Drama", "drama", source, false)
+				db.getTagsDao().upsert(listOf(tag))
+				db.getMangaDao().upsert(remoteDetails().toEntity().copy(
+					id = id, source = source, isNsfw = false, contentRating = null,
+					title = if (id == 65203L) "Visible" else "Same book",
+				), listOf(tag))
+				db.getTracksDao().upsert(TrackEntity(id, 1L, 0, 1L, 1L, TrackEntity.RESULT_NO_UPDATE, null))
+				db.getHistoryDao().upsert(HistoryEntity(id, 1L, 1L, 1L, 0, 0f, 0.25f, 0L, 1, 0))
+				db.getStatsDao().upsert(StatsEntity(id, 1L, 20L, 1))
+			}
+			val genre = ShowcaseGenre.DRAMA
+			val all = load(ExploreContentFilter.ALL)
+			assertTrue(all.picks.getValue(genre).state.value.hasMore)
+			assertEquals(2, all.groups.getValue(genre).size)
+			db.getFavouritesDao().insert(FavouriteEntity(65201L, 1L, 0, false, 1L, 0L))
+			db.getPrivateFavouritesDao().insert(PrivateFavouriteEntity(65201L, 2L, 0, false, 1L, 0L))
+			val sfw = load(ExploreContentFilter.SFW)
+			assertEquals(false, sfw.picks.getValue(genre).state.value.hasMore)
+			assertEquals(listOf(65203L), sfw.groups.getValue(genre).map { it.id })
+			assertEquals(setOf("fixture65202", "fixture65203"), db.getMangaDao().findPicksUsage().map { it.source }.toSet())
+		}
+	}
+
+	@Test
+	fun sfwShowcaseFiltersSourceIdentityBeforeRankingTasteAndSelectingCards() = runBlocking {
+		withDatabase { db ->
+			val showcase = MangaShowcase(db, AppSettings(context), ExploreContentPreferences(context))
+			suspend fun manga(id: Long, source: String) {
+				val tag = TagEntity(id, "Drama", "drama", source, false)
+				db.getTagsDao().upsert(listOf(tag))
+				db.getMangaDao().upsert(
+					remoteDetails().toEntity().copy(id = id, source = source, isNsfw = false, contentRating = null),
+					listOf(tag),
+				)
+				db.getTracksDao().upsert(TrackEntity(id, 1L, 0, 1L, 1L, TrackEntity.RESULT_NO_UPDATE, null))
+			}
+			manga(65101L, "restricted")
+			manga(65102L, "ordinary")
+			db.getHistoryDao().upsert(HistoryEntity(65101L, 1L, 1L, 1L, 0, 0f, 0.25f, 0L, 1, 0))
+			suspend fun load(filter: ExploreContentFilter) = showcase.load(ShowcaseOptions(
+				ExploreVisibility(0L, ExploreContentState(filter, true),
+					mapOf("source:restricted" to ExploreContentClass.NSFW), false),
+				suggestions = false, hideLibrary = false, excludeAdult = false, excludedTags = emptySet(),
+			))
+			val sfw = load(ExploreContentFilter.SFW)
+			assertEquals(listOf(65102L), sfw.top.map { it.id })
+			assertTrue(sfw.taste.isEmpty())
+			assertEquals(setOf(65101L, 65102L), load(ExploreContentFilter.ALL).taste.map { it.id }.toSet())
+			assertEquals(listOf(65101L), load(ExploreContentFilter.NSFW).taste.map { it.id })
+			db.getHistoryDao().upsert(HistoryEntity(65102L, 1L, 1L, 1L, 0, 0f, 0.25f, 0L, 1, 0))
+			assertEquals(listOf(65102L), load(ExploreContentFilter.SFW).taste.map { it.id })
+		}
+	}
 
 	@Test
 	fun queuedTrackerSnapshotDoesNotRepublishAChapterAlreadyRecordedByDetails() = runBlocking {
@@ -515,6 +675,11 @@ class ChapterPersistenceRegressionTest {
 			org.koitharu.kotatsu.list.ui.ModernCoverRuntimeChecks.projectionAndRecycling(context)
 			org.koitharu.kotatsu.list.ui.ModernCoverRuntimeChecks.counterCompactionAndThemes(context)
 		}
+	}
+
+	@Test
+	fun favouritesBorderPickerPersistsOnlyAppliedStyles() {
+		org.koitharu.kotatsu.settings.appearance.checkFavouritesBorderPicker(context)
 	}
 
 	@Test

@@ -21,6 +21,7 @@ import com.hannesdorfmann.adapterdelegates4.AdapterDelegate
 import com.hannesdorfmann.adapterdelegates4.AdapterDelegatesManager
 import com.hannesdorfmann.adapterdelegates4.ListDelegationAdapter
 import org.koitharu.kotatsu.R
+import org.koitharu.kotatsu.core.ui.applyNormalChoiceColors
 import org.koitharu.kotatsu.databinding.DialogCheckboxBinding
 import org.koitharu.kotatsu.databinding.DialogChoiceHeadingBinding
 import org.koitharu.kotatsu.databinding.ViewDialogAutocompleteBinding
@@ -41,6 +42,7 @@ fun <B : AlertDialog.Builder> B.setCheckbox(
     onCheckedChangeListener: OnCheckedChangeListener
 ) = apply {
     val binding = DialogCheckboxBinding.inflate(LayoutInflater.from(context))
+    binding.checkbox.applyNormalChoiceColors()
     binding.checkbox.setText(textResId)
     binding.checkbox.isChecked = isChecked
     binding.checkbox.setOnCheckedChangeListener(onCheckedChangeListener)

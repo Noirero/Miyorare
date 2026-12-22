@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+	<item name="appearance_settings_content" type="id" />
 	<item name="toolbar" type="id" />
 	<item name="container" type="id" />
 	<item name="fast_scroller" type="id" />
@@ -22,4 +23,7 @@
 	<item name="tag_epub_selectable_text" type="id" />
 	<item name="tag_library_group_navigation_controller" type="id" />
 	<item name="tag_favourites_cover_pending" type="id" />
+	<item name="smart_local_pager" type="id" />
+	<item name="smart_local_overview_list" type="id" />
+	<item name="smart_local_overview_refresh" type="id" />
 </resources>

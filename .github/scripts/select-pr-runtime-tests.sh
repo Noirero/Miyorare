@@ -7,11 +7,13 @@ set -euo pipefail
 FULL=false
 SELF_TEST=false
 CLASSIFY=false
+DIFF=false
 POLICY=false
 for arg in "$@"; do
   case "$arg" in
     --full) FULL=true ;;
     --self-test) SELF_TEST=true ;;
+    --diff) DIFF=true ;;
     --classify) CLASSIFY=true ;;
     --policy) POLICY=true ;;
     *) echo "Unknown argument: $arg" >&2; exit 64 ;;
@@ -303,6 +305,40 @@ add_full_suite() {
     add_class org.koitharu.kotatsu.mihon.MihonNovelIdentityRuntimeTest
   fi
 
+  # Keep these in the full inventory only. A source change must cover its own tests.
+  add_class org.koitharu.kotatsu.bookmarks.domain.ChapterSwipeBookmarkRuntimeTest
+  add_class org.koitharu.kotatsu.core.cache.ChapterPageMetadataCacheTest
+  add_class org.koitharu.kotatsu.core.db.BookmarkOriginMigrationTest
+  add_class org.koitharu.kotatsu.core.db.ChapterProgressMigrationTest
+  add_class org.koitharu.kotatsu.core.db.MangaDatabaseTest
+  add_class org.koitharu.kotatsu.core.network.vpn.lab.VpnRouteRuntimeTest
+  add_class org.koitharu.kotatsu.core.os.AppShortcutManagerTest
+  add_class org.koitharu.kotatsu.core.ui.SplashThemeResourcesTest
+  add_class org.koitharu.kotatsu.core.ui.widgets.SlidingBottomNavigationViewTest
+  add_class org.koitharu.kotatsu.core.util.ext.PreferencesFlowTest
+  add_class org.koitharu.kotatsu.core.util.ext.ZipUriReservedCharactersTest
+  add_class org.koitharu.kotatsu.details.data.ChapterProgressRuntimeTest
+  add_class org.koitharu.kotatsu.details.ui.ChapterGroupingPreferencesTest
+  add_class org.koitharu.kotatsu.details.ui.ChapterPersonalIdentityRegressionTest
+  add_class org.koitharu.kotatsu.details.ui.ChapterRangeHeaderContrastTest
+  add_class org.koitharu.kotatsu.details.ui.DetailsEntryAdmissionRuntimeTest
+  add_class org.koitharu.kotatsu.discovery.DiscoveryResponsiveUiTest
+  add_class org.koitharu.kotatsu.discovery.MALCatalogDetailsUiTest
+  add_class org.koitharu.kotatsu.explore.ui.ExplorePrivatePaletteRuntimeTest
+  add_class org.koitharu.kotatsu.favourites.ui.SystemFavouriteCategoryLabelTest
+  add_class org.koitharu.kotatsu.filter.data.SavedFiltersRepositoryTest
+  add_class org.koitharu.kotatsu.history.data.HistoryContentSectionRuntimeTest
+  add_class org.koitharu.kotatsu.image.ui.CoverBorderRequestTokenTest
+  add_class org.koitharu.kotatsu.local.data.output.DownloadedNovelRoundTripProbeTest
+  add_class org.koitharu.kotatsu.local.library.LocalBulkPersistenceTest
+  add_class org.koitharu.kotatsu.remotelist.ui.CatalogViewportTest
+  add_class org.koitharu.kotatsu.settings.PrivateSanctuaryHostRuntimeTest
+  add_class org.koitharu.kotatsu.settings.PrivateSanctuaryRuntimeTest
+  add_class org.koitharu.kotatsu.settings.about.AboutProjectCommunityTest
+  add_class org.koitharu.kotatsu.settings.appearance.MangaDetailsPreviewNavigationTest
+  add_class org.koitharu.kotatsu.settings.backup.AppBackupAgentTest
+  add_class org.koitharu.kotatsu.tracker.domain.FeedNotificationReadStateRuntimeTest
+
   RUN_RUNTIME_ISOLATION=true
   RUN_MIGRATION_PERSISTENCE=true
   MAPPED=true
@@ -311,6 +347,12 @@ add_full_suite() {
 plan_path() {
   local path="$1"
   case "$path" in
+    app/src/main/kotlin/org/koitharu/kotatsu/settings/about/whatsnew/DossierTabsModel.kt|app/src/main/res/values/whats_new_dossier.xml|app/src/main/res/values-in/whats_new_dossier.xml|app/src/androidTest/kotlin/org/koitharu/kotatsu/settings/about/whatsnew/WhatsNewRuntimeTest.kt)
+      # WhatsNewDossier consumes dossierTabs and these labels. The test
+      # exercises the popup, tab switching, archive and settings navigation.
+      add_class org.koitharu.kotatsu.settings.about.whatsnew.WhatsNewRuntimeTest
+      MAPPED=true ;;
+
     app/src/main/kotlin/org/koitharu/kotatsu/main/ui/welcome/*|app/src/androidTest/kotlin/org/koitharu/kotatsu/main/ui/welcome/*)
       add_onboarding_suite ;;
 
@@ -392,6 +434,19 @@ emit_plan() {
   printf 'run_migration_persistence=%s\n' "$RUN_MIGRATION_PERSISTENCE"
 }
 
+changed_tests_covered() {
+  local path
+  local -a tests=()
+  for path in "$@"; do
+    case "$path" in
+      app/src/androidTest/*.kt|app/src/androidTest/*.java) tests+=("$path") ;;
+    esac
+  done
+  if ((${#tests[@]})); then
+    emit_plan targeted | python3 .github/scripts/check_android_runtime_inventory.py "${tests[@]}"
+  fi
+}
+
 plan_from_paths() {
   local full="$1"; shift
   CLASSES=()
@@ -402,6 +457,7 @@ plan_from_paths() {
 
   if [[ "$full" == true ]]; then
     add_full_suite
+    emit_plan full | python3 .github/scripts/check_android_runtime_inventory.py || return 1
     emit_plan full
     return 0
   fi
@@ -419,51 +475,106 @@ plan_from_paths() {
     echo "ci:runtime-required has no targeted runtime mapping for this diff; add a mapping or use ci:runtime-full." >&2
     return 3
   fi
+  changed_tests_covered "$@" || return 2
   emit_plan targeted
 }
 
-# Conservative classification: only documentation-only diffs skip Android runtime.
-classify_paths() {
-  local path
-  local count=0
-  local has_runtime=false
-  local full=false
-  for path in "$@"; do
-    [[ -z "$path" ]] && continue
-    ((count+=1))
-    case "$path" in
-      extensions/miyorare-sources/*|.github/workflows/miyorare-source-pack-check.yml|.github/workflows/miyorare-global-source-pack-check.yml|.github/workflows/miyorare-multi-upstream-check.yml)
-        # These inputs build/verify standalone Source Pack shards, not the Android app.
-        # Dedicated PR checks remain authoritative. Mixed app/CI changes and
-        # explicit runtime labels still follow the conservative policy below.
-        ;;
-      README.md|README.*.md|CHANGELOG.md|CONTRIBUTING.md|LICENSE|LICENSE.*|NOTICE|.editorconfig|.gitignore|docs/*.md|docs/*.txt|docs/*.rst|*.md)
-        # Markdown outside the root or docs/ can be build/runtime input.
-        if [[ "$path" == */* && "$path" != docs/* ]]; then
-          has_runtime=true; full=true
-        fi
-        ;;
-      docs/*) has_runtime=true; full=true ;;
-      *)
-        has_runtime=true
-        MAPPED=false
-        REQUIRE_FULL=false
-        plan_path "$path"
-        if [[ "$MAPPED" != true || "$REQUIRE_FULL" == true ]]; then
-          full=true
-        fi
-        ;;
-    esac
-  done
-  if ((count==0)); then
-    printf 'run_runtime=true\nfull=true\n'
-  elif [[ "$has_runtime" == false ]]; then
-    printf 'run_runtime=false\nfull=false\n'
-  elif [[ "$full" == true ]]; then
-    printf 'run_runtime=true\nfull=true\n'
-  else
-    printf 'run_runtime=true\nfull=false\n'
+# Both jobs read the same two trees. Disable rename detection so both sides of
+# a move stay visible. Even a move into an allowed path requires the full plan.
+diff_paths() {
+  local rows meta path status=0
+  if ! rows="$(git diff --no-renames --raw "$BASE_SHA" "$HEAD_SHA" --)"; then
+    echo 'Full Android: cannot read the complete diff.' >&2
+    return 1
   fi
+  while IFS=$'\t' read -r meta path; do
+    if [[ ! "$path" =~ ^[A-Za-z0-9_./+-]+$ ]]; then
+      echo 'Full Android: empty diff or unsupported path encoding.' >&2
+      return 1
+    fi
+    printf '%s\n' "$path"
+    if [[ "$meta" != ':100644 100644 '*" M" && "$meta" != ':100755 100755 '*" M" ]]; then
+      echo "Full Android: structural change (add/delete/move/type/mode) — $path" >&2
+      status=1
+    fi
+  done <<< "$rows"
+  return "$status"
+}
+
+# These files are dedicated to the What's New panel. A new key, alias,
+# formatted string, style or other resource is outside the label-only mapping.
+dossier_labels_only() {
+  python3 - "$1" "${BASE_SHA:-}" <<'PY'
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+path, base = sys.argv[1:]
+keys = ("identity", "highlights", "details", "more", "close")
+body = "".join(r'\s*<string name="whats_new_dossier_' + key + r'">[\w -]+</string>' for key in keys)
+pattern = r'<\?xml version="1\.0" encoding="utf-8"\?>\s*<resources>' + body + r'\s*</resources>\s*'
+try:
+    versions = [Path(path).read_text(encoding="utf-8")]
+    if base:
+        # Removing a shared key or style must not look like a label edit.
+        versions.append(subprocess.check_output(["git", "show", f"{base}:{path}"],
+                                                stderr=subprocess.DEVNULL).decode("utf-8"))
+except (OSError, UnicodeError, subprocess.CalledProcessError):
+    sys.exit(1)
+sys.exit(0 if all(re.fullmatch(pattern, text) for text in versions) else 1)
+PY
+}
+
+# A legacy candidate class list is not proof that a production diff is local.
+# Only homogeneous changes to explicitly reviewed files may run less than full.
+classify_paths() {
+  local path category family="" run=true full=true
+  for path in "$@"; do
+    if [[ ! "$path" =~ ^[A-Za-z0-9_./+-]+$ ]]; then
+      echo 'Full Android: empty or malformed path.' >&2
+      family=full
+      break
+    fi
+    case "$path" in
+      README.md|SECURITY.md|docs/release-continuity.md|docs/validation-apk.md)
+        category=documentation ;;
+      app/src/test/kotlin/org/koitharu/kotatsu/settings/about/whatsnew/DossierTabsTest.kt|app/src/test/kotlin/org/koitharu/kotatsu/settings/about/whatsnew/DossierColorsTest.kt)
+        category=jvm-only ;;
+      app/src/main/res/values/whats_new_dossier.xml|app/src/main/res/values-in/whats_new_dossier.xml)
+        category=dossier-labels
+        dossier_labels_only "$path" || category=unverified-resource ;;
+      app/src/main/kotlin/org/koitharu/kotatsu/settings/about/whatsnew/DossierTabsModel.kt)
+        category=dossier-tabs ;;
+      app/src/androidTest/kotlin/org/koitharu/kotatsu/settings/about/whatsnew/WhatsNewRuntimeTest.kt)
+        category=dossier-instrumentation ;;
+      .github/*) category=ci-infrastructure ;;
+      *gradle*|buildSrc/*|*/AndroidManifest.xml|*proguard*) category=build ;;
+      extensions/*|kotatsu-runtime*/*) category=runtime-pack ;;
+      */discovery/*|*/reader/*|*/core/*|*/local/*|*/backup/*|*/sync/*|*/download/*|*/tracker/*|*/favourites/*|*/res/*)
+        category=shared-runtime ;;
+      *) category=unmapped ;;
+    esac
+    echo "Android risk [$category] $path" >&2
+    if [[ -n "$family" && "$category" != "$family" ]]; then
+      echo 'Full Android: mixed change categories.' >&2
+      family=full
+      break
+    fi
+    family="$category"
+  done
+  case "$family" in
+    documentation|jvm-only) run=false; full=false ;;
+    dossier-*)
+      if [[ -s app/src/androidTest/kotlin/org/koitharu/kotatsu/settings/about/whatsnew/WhatsNewRuntimeTest.kt ]] &&
+          plan_from_paths false "$@" >/dev/null; then
+        full=false
+      else
+        echo 'Full Android: targeted coverage unavailable.' >&2
+      fi ;;
+    *) echo 'Full Android: shared, unknown or incomplete change set.' >&2 ;;
+  esac
+  printf 'run_runtime=%s\nfull=%s\n' "$run" "$full"
 }
 
 # PR event policy is based on current labels and draft state, not the event's
@@ -483,12 +594,6 @@ resolve_policy() {
   elif [[ "$required" == true ]]; then
     run=true
     [[ "$mapped" == true ]] || full=true
-  elif [[ "$owner" == true ]]; then
-    # Owner-only PRs use quick feedback even if paths would require full runtime.
-    # Mandatory user/theme/explicit runtime labels above always take precedence.
-    run=false; full=false
-  elif [[ "$draft" == true ]]; then
-    run=false; full=false
   fi
   if [[ "$draft" == true && "$required" == false && "$force_full" == false ]]; then
     run=false; full=false
@@ -516,11 +621,11 @@ policy_self_test() {
   policy_check false false false false true false true true
   policy_check true false false true true true true true
   policy_check false false false false false false false false
-  # Owner-only PRs always remain fast for both draft and ready PRs.
-  policy_check true true false false false false false false false false true
+  # Owner labels cannot downgrade the diff on ready PRs. Draft scheduling stays unchanged.
+  policy_check true true false false false false true true false false true
   policy_check true false true false false true false false false false true
   policy_check false false false false false false false false false false true
-  # Explicit heavy labels override owner fast mode, even on draft PRs.
+  # Explicit heavy labels request runtime even on draft PRs.
   policy_check true false false true false true true false false false true
   policy_check false false true false true false true true false false true
   policy_check true true false false false false true true true false true
@@ -531,7 +636,7 @@ policy_self_test() {
   policy_check false false true false false false true true true false true
   policy_check false false true true false true true false false false true
   policy_check false false true false true true true true false false true
-  policy_check true true false false false false false false false false true
+  policy_check true false false false false true true false false false true
   policy_check true false false false false true true false false false false
   # Documentation-only PRs must run Android Runtime for either mandatory label.
   policy_check false false false false false false true true true false
@@ -551,36 +656,36 @@ policy_self_test() {
 
 classify_self_test() {
   local result
-  result="$(classify_paths README.md docs/guide.md)"
+  result="$(classify_paths README.md docs/validation-apk.md)"
   [[ "$result" == "$(printf 'run_runtime=false\nfull=false')" ]]
-  # A: Source Pack manifest/tooling/overlays stay non-Android.
+  # Source Pack and CI changes always require full Android.
   local path
   for path in extensions/miyorare-sources/multi-upstream.json \
               extensions/miyorare-sources/packs.json \
               extensions/miyorare-sources/tools/verify_multi_upstream.py \
               extensions/miyorare-sources/overlays/gekkoushi/all/Foo.kt; do
     result="$(classify_paths "$path")"
-    [[ "$result" == "$(printf 'run_runtime=false\nfull=false')" ]]
+    [[ "$result" == "$(printf 'run_runtime=true\nfull=true')" ]]
   done
   result="$(classify_paths extensions/miyorare-sources/packs.json extensions/miyorare-sources/tools/prepare_pack.py)"
-  [[ "$result" == "$(printf 'run_runtime=false\nfull=false')" ]]
-  # B: Only standalone Source Pack workflow definitions are exempt.
+  [[ "$result" == "$(printf 'run_runtime=true\nfull=true')" ]]
+  # Include standalone Source Pack workflows.
   for path in .github/workflows/miyorare-source-pack-check.yml \
               .github/workflows/miyorare-global-source-pack-check.yml \
               .github/workflows/miyorare-multi-upstream-check.yml; do
     result="$(classify_paths "$path")"
-    [[ "$result" == "$(printf 'run_runtime=false\nfull=false')" ]]
+    [[ "$result" == "$(printf 'run_runtime=true\nfull=true')" ]]
   done
   result="$(classify_paths .github/workflows/source-pack-contract.yml)"
   [[ "$result" == "$(printf 'run_runtime=true\nfull=true')" ]]
   # C: Mixed app/runtime changes win regardless of order.
   result="$(classify_paths extensions/miyorare-sources/multi-upstream.json app/src/main/kotlin/org/koitharu/kotatsu/history/data/HistoryDao.kt)"
-  [[ "$result" == "$(printf 'run_runtime=true\nfull=false')" ]]
+  [[ "$result" == "$(printf 'run_runtime=true\nfull=true')" ]]
   result="$(classify_paths app/src/main/kotlin/org/koitharu/kotatsu/history/data/HistoryDao.kt .github/workflows/miyorare-multi-upstream-check.yml)"
-  [[ "$result" == "$(printf 'run_runtime=true\nfull=false')" ]]
+  [[ "$result" == "$(printf 'run_runtime=true\nfull=true')" ]]
   result="$(classify_paths extensions/miyorare-sources/packs.json app/src/main/assets/important.txt)"
   [[ "$result" == "$(printf 'run_runtime=true\nfull=true')" ]]
-  # D: Heavy labels override no-runtime Source Pack classification.
+  # Heavy labels still raise documentation-only decisions.
   result="$(resolve_policy false false false true false false false false false)"
   [[ "$result" == "$(printf 'run_runtime=true\nfull=true')" ]]
   result="$(resolve_policy false false false false true false false false true)"
@@ -601,7 +706,7 @@ classify_self_test() {
   result="$(classify_paths .github/ISSUE_TEMPLATE/config.md)"
   [[ "$result" == "$(printf 'run_runtime=true\nfull=true')" ]]
   result="$(classify_paths app/src/main/kotlin/org/koitharu/kotatsu/history/data/HistoryDao.kt)"
-  [[ "$result" == "$(printf 'run_runtime=true\nfull=false')" ]]
+  [[ "$result" == "$(printf 'run_runtime=true\nfull=true')" ]]
   result="$(classify_paths app/src/main/kotlin/org/koitharu/kotatsu/history/data/HistoryDao.kt app/src/main/kotlin/unknown/Unknown.kt)"
   [[ "$result" == "$(printf 'run_runtime=true\nfull=true')" ]]
   result="$(classify_paths .github/workflows/pr-compile-unit-check.yml)"
@@ -737,6 +842,7 @@ self_test() {
 }
 
 if [[ "$SELF_TEST" == true ]]; then
+  python3 -B .github/scripts/test_android_runtime_inventory.py
   self_test
   exit 0
 fi
@@ -747,6 +853,10 @@ if [[ "$POLICY" == true ]]; then
   run="$(sed -n 's/^run_runtime=//p' <<< "$input")"
   full="$(sed -n 's/^full=//p' <<< "$input")"
   resolve_policy "$run" "$full" "$DRAFT" "$LABEL_RUNTIME" "$LABEL_FULL" "$TARGETED_AVAILABLE" "$LABEL_USER_ISSUE" "$LABEL_THEME" "$LABEL_OWNER"
+  exit 0
+fi
+if [[ "$DIFF" == true ]]; then
+  diff_paths
   exit 0
 fi
 mapfile -t PATHS

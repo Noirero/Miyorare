@@ -35,6 +35,9 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
+import org.koitharu.kotatsu.core.network.vpn.VpnNetwork
+import org.koitharu.kotatsu.core.network.vpn.transfer
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -92,6 +95,7 @@ import org.koitharu.kotatsu.download.domain.DownloadObservation
 import org.koitharu.kotatsu.download.domain.DownloadState
 import org.koitharu.kotatsu.favourites.data.FavouriteDownloadIndexEntity
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
+import org.koitharu.kotatsu.favourites.domain.normalDownloadOwnersForAddition
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
 import org.koitharu.kotatsu.local.data.ExhentaiDownloadedCopy
 import org.koitharu.kotatsu.local.data.LocalMangaRepository
@@ -196,11 +200,13 @@ class DownloadWorker @AssistedInject constructor(
 					.collect { refreshNotificationForPrivacy() }
 			}
 		}
-		publishState(DownloadState(manga = manga, isIndeterminate = true, isPaused = pausingHandle.isPaused))
+		publishState(DownloadState(manga = manga, isIndeterminate = true, isPaused = pausingHandle.isPaused || VpnNetwork.gate.status.value.pauseTransfers))
 		return try {
 			withContext(pausingHandle) {
 				val pauseStateJob = launch {
-					pausingHandle.pauseState.drop(1).collect { paused ->
+					pausingHandle.pauseState.drop(1).combine(VpnNetwork.gate.status) { manual, status ->
+						manual || status.pauseTransfers
+					}.distinctUntilChanged().collect { paused ->
 						publishState(
 							currentState.copy(
 								isPaused = paused,
@@ -264,7 +270,8 @@ class DownloadWorker @AssistedInject constructor(
 				DownloadState(
 					manga = manga,
 					isIndeterminate = true,
-					isPaused = DownloadPauseStore.getPaused(applicationContext, id) ?: task.isPaused,
+					isPaused = VpnNetwork.gate.status.value.pauseTransfers ||
+						(DownloadPauseStore.getPaused(applicationContext, id) ?: task.isPaused),
 				).also { lastPublishedState = it }
 			}
 		val notification = notificationFactory.create(initialState)
@@ -325,7 +332,7 @@ class DownloadWorker @AssistedInject constructor(
 				val repo = mangaRepositoryFactory.create(manga.source)
 				val mangaDetails = if (manga.chapters.isNullOrEmpty() || manga.description.isNullOrEmpty()) {
 					observeDownload { "details_begin" }
-					repo.getDetails(manga).also { observeDownload { "details_end" } }
+					networkRead { repo.getDetails(manga) }.also { observeDownload { "details_end" } }
 				} else {
 					observeDownload { "details_cached" }
 					manga
@@ -356,7 +363,7 @@ class DownloadWorker @AssistedInject constructor(
 				val coverUrl = mangaDetails.largeCoverUrl.ifNullOrEmpty { mangaDetails.coverUrl }
 				if (!coverUrl.isNullOrEmpty()) {
 					observeDownload { "cover_begin" }
-					downloadFile(coverUrl, destination, repo).let { file ->
+					networkRead { downloadFile(coverUrl, destination, repo) }.let { file ->
 						output.addCover(file, getMediaType(coverUrl, file))
 						file.deleteAwait()
 					}
@@ -720,13 +727,16 @@ class DownloadWorker @AssistedInject constructor(
 	private suspend fun recordDownloadOwnership(mangaId: Long, task: DownloadTask, file: File, strict: Boolean = false) =
 		recordArtifactOwnership(database, mangaId, task, file, strict)
 
+	internal suspend fun <R> networkRead(block: suspend () -> R): R =
+		VpnNetwork.gate.transfer(::checkIsPaused, block)
+
 	private suspend fun <R> runFailsafe(block: suspend () -> R): R? {
 		checkIsPaused()
 		var retriesRemaining = MAX_FAILSAFE_RETRIES
 		var ordinaryRetryIndex = 0
 		while (true) {
 			try {
-				return block()
+				return networkRead(block)
 			} catch (e: IOException) {
 				val retryDelay = if (e is TooManyRequestExceptions) {
 					e.getRetryDelay()
@@ -786,13 +796,14 @@ class DownloadWorker @AssistedInject constructor(
 	}
 
 	private suspend fun checkIsPaused() {
+		VpnNetwork.gate.awaitAccess()
 		val pausingHandle = PausingHandle.current()
 		if (pausingHandle.isPaused) {
 			publishState(currentState.copy(isPaused = true, eta = -1L, isStuck = false))
 			try {
 				pausingHandle.awaitResumed()
 			} finally {
-				publishState(currentState.copy(isPaused = false))
+				publishState(currentState.copy(isPaused = VpnNetwork.gate.status.value.pauseTransfers))
 			}
 		}
 	}
@@ -802,7 +813,7 @@ class DownloadWorker @AssistedInject constructor(
 		MimeTypes.getMimeTypeFromUrl(url)
 	}
 
-	private suspend fun downloadFile(
+	internal suspend fun downloadFile(
 		url: String,
 		destination: File,
 		repo: MangaRepository,
@@ -1164,20 +1175,27 @@ private suspend fun recordArtifactOwnership(
 	task: DownloadTask,
 	file: File,
 	strict: Boolean,
+) = persistDownloadOwner(database, mangaId, task.favouriteSpace, file, strict)
+
+internal suspend fun persistDownloadOwner(
+	database: MangaDatabase,
+	mangaId: Long,
+	space: FavouriteSpace,
+	file: File,
+	strict: Boolean,
 ) {
 	val result = runCatching {
-		val path = runCatching { file.canonicalPath }.getOrDefault(file.absolutePath)
+		val canonical = runCatching { file.canonicalPath }.getOrNull()
+		val path = canonical ?: file.absolutePath
 		val dao = database.getFavouriteDownloadIndexDao()
-		val current = dao.findEntry(task.favouriteSpace.dbValue, mangaId)
-		if (current?.path != path) {
-			PrivateFavouritesIsolation.withSearchVisibilityMutation {
-				dao.upsert(
-					FavouriteDownloadIndexEntity(
-						mangaId = mangaId,
-						space = task.favouriteSpace.dbValue,
-						path = path,
-					),
-				)
+		PrivateFavouritesIsolation.withConditionalSearchVisibilityTransaction(database) { beginMutation ->
+			val current = dao.findEntry(space.dbValue, mangaId)
+			if (current?.path != path) {
+				if (current != null || space != FavouriteSpace.NORMAL || canonical == null ||
+					database.normalDownloadOwnersForAddition(mangaId, path)?.isEmpty() != true) {
+					beginMutation()
+				}
+				dao.upsert(FavouriteDownloadIndexEntity(mangaId, space.dbValue, path))
 			}
 		}
 	}.onFailure { error ->

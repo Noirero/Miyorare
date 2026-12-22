@@ -14,7 +14,9 @@ import androidx.core.graphics.ColorUtils
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import com.google.android.material.button.MaterialButton
+import org.koitharu.kotatsu.core.ui.controlRipple
 import org.koitharu.kotatsu.core.ui.miyorareViewPaletteFromPreferences
+import org.koitharu.kotatsu.core.ui.normalChoicePalette
 import org.koitharu.kotatsu.core.util.ext.getThemeColor
 import androidx.appcompat.R as appcompatR
 import com.google.android.material.R as materialR
@@ -110,6 +112,9 @@ internal class NovelTranslationSheetVisuals(private val context: Context) {
             textSize = if (active || kind == ButtonKind.SEGMENT_IDLE) 12f else 14f
             maxLines = 2
             backgroundTintList = ColorStateList.valueOf(fill)
+            context.normalChoicePalette()?.let { palette ->
+                rippleColor = palette.controlRipple(if (main || active) foreground else palette.primary)
+            }
             strokeWidth = dp(1)
             strokeColor = ColorStateList.valueOf(ColorUtils.setAlphaComponent(
                 if (main || active || outlined) accent else outline, if (main || active) 180 else if (outlined) 145 else 110,

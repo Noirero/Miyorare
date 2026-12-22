@@ -3,6 +3,11 @@ package org.koitharu.kotatsu.explore.ui
 import android.content.Context
 import androidx.collection.LongSet
 import androidx.lifecycle.viewModelScope
+import org.koitharu.kotatsu.explore.domain.ContinueShelf
+import org.koitharu.kotatsu.explore.domain.ExploreContinue
+import org.koitharu.kotatsu.explore.domain.MangaShowcase
+import org.koitharu.kotatsu.explore.domain.PicksInput
+import org.koitharu.kotatsu.explore.domain.Showcase
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
@@ -12,17 +17,20 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.plus
+import org.koitharu.kotatsu.core.prefs.ListMode
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.model.MangaSourceInfo
 import org.koitharu.kotatsu.core.model.getSummary
 import org.koitharu.kotatsu.core.model.isNovelSource
 import org.koitharu.kotatsu.core.os.AppShortcutManager
+import org.koitharu.kotatsu.core.parser.MangaRepository
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.prefs.observeAsFlow
 import org.koitharu.kotatsu.core.prefs.observeAsStateFlow
@@ -66,6 +74,9 @@ class ExploreViewModel @Inject constructor(
 	private val settings: AppSettings,
 	private val suggestionRepository: SuggestionRepository,
 	private val exploreRepository: ExploreRepository,
+	continueReading: ExploreContinue,
+	private val showcase: MangaShowcase,
+	pickRepositories: javax.inject.Provider<MangaRepository.Factory>,
 	private val sourcesRepository: MangaSourcesRepository,
 	private val shortcutManager: AppShortcutManager,
 	private val mihonExtensionLoader: MihonExtensionLoader,
@@ -74,10 +85,18 @@ class ExploreViewModel @Inject constructor(
 	private val tsukiPluginManager: TsukiPluginManager,
 ) : BaseViewModel() {
 
-	val isGrid = settings.observeAsStateFlow(
-		key = AppSettings.KEY_SOURCES_GRID,
+	internal val preferredPicksLanguage = MutableStateFlow<String?>(null)
+	internal fun isCurrentShowcase(data: Showcase) = showcase.current(data)
+
+	internal val continueShelf = continueReading.observe().withErrorHandling()
+
+	internal fun isCurrentContinue(shelf: ContinueShelf) =
+		settings.isExploreContinueEnabled && shelf.visibility.current(settings, contentPreferences)
+
+	val sourceMode = settings.observeAsStateFlow(
+		key = AppSettings.KEY_EXPLORE_SOURCE_MODE,
 		scope = viewModelScope + Dispatchers.IO,
-		valueProducer = { isSourcesGridMode },
+		valueProducer = { exploreSourceMode },
 	)
 
 	val contentFilter: StateFlow<ExploreContentFilter> = contentPreferences.filter
@@ -127,6 +146,13 @@ class ExploreViewModel @Inject constructor(
 	val sources: StateFlow<ExploreSources> = createSourcesFlow()
 		.stateIn(viewModelScope + Dispatchers.Default, SharingStarted.Eagerly, loadingSources)
 
+	internal val showcaseData = showcase.observe(
+		combine(sources, preferredPicksLanguage) { pages, language ->
+			PicksInput(pages.manga.mapNotNull { (it as? MangaSourceItem)?.source }, language)
+		}.distinctUntilChanged(),
+		pickRepositories,
+	).withErrorHandling()
+
 	val sourceFilters: StateFlow<List<MihonSourceFilterEntry>> = sourcesRepository.observeMihonSourceFilters()
 		.stateIn(viewModelScope + Dispatchers.Default, SharingStarted.Eagerly, emptyList())
 
@@ -174,12 +200,6 @@ class ExploreViewModel @Inject constructor(
 				if (isPinned) R.string.sources_pinned else R.string.sources_unpinned
 			}
 			onActionDone.call(ReversibleAction(message, null))
-		}
-	}
-
-	fun setSourcesGridMode(isGrid: Boolean) {
-		if (settings.isSourcesGridMode != isGrid) {
-			settings.isSourcesGridMode = isGrid
 		}
 	}
 
@@ -276,16 +296,16 @@ class ExploreViewModel @Inject constructor(
 	private fun createSourcesFlow() = combine(
 		sourcesRepository.observeEnabledSources(),
 		sourcesRepository.observeMihonLoadingState(),
-		isGrid,
+		sourceMode,
 		contentState,
 		contentPreferences.overrides,
-	) { allSources, isExtensionsLoading, isGrid, contentState, contentOverrides ->
+	) { allSources, isExtensionsLoading, sourceMode, contentState, contentOverrides ->
 		val (contentFilter, isNsfwVisible) = contentState
 		ExploreSources(
 			manga = buildSourcesPage(
 				allSources,
 				isExtensionsLoading,
-				isGrid,
+				sourceMode,
 				contentFilter,
 				isNsfwVisible,
 				contentOverrides,
@@ -294,7 +314,7 @@ class ExploreViewModel @Inject constructor(
 			novel = buildSourcesPage(
 				allSources,
 				isExtensionsLoading,
-				isGrid,
+				sourceMode,
 				contentFilter,
 				isNsfwVisible,
 				contentOverrides,
@@ -306,7 +326,7 @@ class ExploreViewModel @Inject constructor(
 	private fun buildSourcesPage(
 		sources: List<MangaSourceInfo>,
 		isExtensionsLoading: Boolean,
-		isGrid: Boolean,
+		sourceMode: ListMode,
 		contentFilter: ExploreContentFilter,
 		isNsfwVisible: Boolean,
 		contentOverrides: Map<String, ExploreContentClass>,
@@ -332,7 +352,7 @@ class ExploreViewModel @Inject constructor(
 				// Keep this layer flat. ExploreAdapter owns the visual hierarchy:
 				// language filter -> pinned -> Miyorare -> third-party -> language groups.
 				// A pinned source therefore has a single rendered position.
-				filteredShown.mapTo(result) { toSourceItem(it, isGrid) }
+				filteredShown.mapTo(result) { toSourceItem(it, sourceMode) }
 			}
 
 			isExtensionsLoading -> result += LoadingState
@@ -358,7 +378,7 @@ class ExploreViewModel @Inject constructor(
 		return result
 	}
 
-	private fun toSourceItem(source: MangaSourceInfo, isGrid: Boolean): MangaSourceItem {
+	private fun toSourceItem(source: MangaSourceInfo, sourceMode: ListMode): MangaSourceItem {
 		val key = SourcePresentationKey(source.name, System.identityHashCode(source.mangaSource))
 		val presentation = synchronized(sourcePresentationCache) {
 			sourcePresentationCache[key] ?: run {
@@ -374,7 +394,7 @@ class ExploreViewModel @Inject constructor(
 		}
 		return MangaSourceItem(
 			source = source,
-			isGrid = isGrid,
+			mode = sourceMode,
 			summary = presentation.summary,
 			isMiyorareSource = presentation.isMiyorareSource,
 		)
@@ -393,9 +413,7 @@ class ExploreViewModel @Inject constructor(
 				suggestionRepository.observeDiscovery(if (disabled) setOf(ListFilterOption.SFW) else emptySet())
 					.map { disabled to it }
 			}
-		// Keep the sampled IDs across unrelated revisions; use the newest eligible records.
-		var previousIds = emptySet<Long>()
-		var sampledIds = emptyList<Long>()
+		val sampler = ExploreSuggestionSampler()
 		combine(
 			candidates,
 			settings.observeAsFlow(AppSettings.KEY_SUGGESTIONS_HIDE_LIBRARY) { isSuggestionsHideLibrary },
@@ -403,13 +421,8 @@ class ExploreViewModel @Inject constructor(
 			if (snapshot == null || !snapshot.isCurrent) return@combine null
 			val eligible = snapshot.rows
 			val visible = if (hideLibrary) eligible.filterNot { it.inNormalLibrary } else eligible
-			val byId = visible.associate { it.manga.id to it.manga }
-			if (byId.keys != previousIds) {
-				previousIds = byId.keys.toSet()
-				sampledIds = previousIds.shuffled().take(SUGGESTIONS_COUNT)
-			}
 			RecommendationsItem(
-				sampledIds.mapNotNull(byId::get).toRecommendationList(),
+				sampler.select(visible).toRecommendationList(),
 				eligible.size - visible.size,
 				snapshot.revision.generation,
 				hideLibrary,
@@ -458,7 +471,6 @@ class ExploreViewModel @Inject constructor(
 		private const val MIYORARE_MARKER = "miyorare"
 		private const val SOURCE_PRESENTATION_CACHE_LIMIT = 512
 		private const val TIP_LANGUAGES = "languages_note"
-		private const val SUGGESTIONS_COUNT = 8
 		private const val NO_ACTION_STRING_RES = 0
 
 		private val loadingSources = ExploreSources(listOf(LoadingState), listOf(LoadingState))

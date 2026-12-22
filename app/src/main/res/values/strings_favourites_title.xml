@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<string name="favourites_title_animation">Favourites title animation</string>
+	<string name="favourites_title_shine">01 · Shine + Heartbeat</string>
+	<string name="favourites_title_glitch">02 · Shine + Glitch</string>
+	<string name="favourites_title_trace">03 · Heart Outline</string>
+	<string name="favourites_title_underline">04 · Underline</string>
+	<string name="favourites_title_curtain">05 · Diagonal Curtain</string>
+	<string name="favourites_title_wave">06 · Letter Wave</string>
+	<string name="favourites_title_ripple">07 · Heart Ripples</string>
+	<string name="favourites_title_page_turn">08 · Page Turn</string>
+	<string name="favourites_title_ink">09 · Ink Trail</string>
+	<string name="favourites_title_ribbon">10 · Ribbon to Heart</string>
+	<string name="favourites_title_off">Off</string>
+	<string name="favourites_title_preview">Preview</string>
+	<string name="favourites_title_replay">Replay</string>
+	<string name="favourites_title_choose">Choose an animation</string>
+	<string name="favourites_title_applied">In use</string>
+	<string name="favourites_title_default">Default</string>
+	<string name="favourites_title_repeat">Repeat</string>
+	<string name="favourites_title_apply">Apply</string>
+</resources>

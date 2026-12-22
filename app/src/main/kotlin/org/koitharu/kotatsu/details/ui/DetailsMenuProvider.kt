@@ -130,10 +130,11 @@ class DetailsMenuProvider(
 			}
 
 			R.id.action_save -> {
-				val sourceManga = viewModel.mangaDetails.value?.sourceManga
-				router.showDownloadDialog(sourceManga?.takeIf {
-					org.koitharu.kotatsu.sources.compat.EhentaiSourceFamily.isOfficialSource(it.source.name)
-				} ?: manga, snackbarHost)
+				val details = viewModel.mangaDetails.value
+				router.showDownloadDialog(
+					if (details?.isOfficialExhentai == true) details.sourceManga else details?.screenSnapshot()?.toManga() ?: manga,
+					snackbarHost,
+				)
 			}
 
 			R.id.action_browser -> {

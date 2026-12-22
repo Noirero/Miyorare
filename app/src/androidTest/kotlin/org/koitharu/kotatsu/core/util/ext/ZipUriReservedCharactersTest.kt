@@ -27,11 +27,14 @@ class ZipUriReservedCharactersTest {
 	private fun assertZipUriRoundTrip(archive: File, entry: String) {
 		val uri = archive.toZipUri(entry)
 		assertTrue(uri.isZipUri())
-		assertEquals(archive.absolutePath, uri.schemeSpecificPart)
+		assertEquals(archive.absolutePath, uri.path)
+		assertEquals(archive, File(uri.schemeSpecificPart))
 		assertEquals(entry, uri.fragment)
 
 		val reparsed = uri.toString().toUri()
-		assertEquals(archive.absolutePath, reparsed.schemeSpecificPart)
+		assertTrue(reparsed.isZipUri())
+		assertEquals(archive.absolutePath, reparsed.path)
+		assertEquals(archive, File(reparsed.schemeSpecificPart))
 		assertEquals(entry, reparsed.fragment)
 	}
 }

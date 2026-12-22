@@ -98,6 +98,7 @@ import org.koitharu.kotatsu.reader.ui.epub.EpubReaderFragment
 import org.koitharu.kotatsu.reader.ui.tts.ReaderTts
 import org.koitharu.kotatsu.reader.ui.tts.ReaderTtsService
 import org.koitharu.kotatsu.reader.ui.pager.ReaderPage
+import org.koitharu.kotatsu.reader.ui.pager.webtoon.WebtoonReaderFragment
 import org.koitharu.kotatsu.reader.ui.pager.ReaderUiState
 import org.koitharu.kotatsu.reader.ui.tapgrid.TapGridDispatcher
 import org.koitharu.kotatsu.settings.compose.MiyorareTheme
@@ -182,7 +183,7 @@ class ReaderActivity :
     private val hideTouchUnlockRunnable = Runnable { hideTouchUnlock() }
 
     private val activeEpubBookSettings: EpubBookSettingsStore.BookSettings?
-        get() = viewModel.getMangaOrNull()?.takeIf { it.isEpub }?.let { epubBookSettingsStore.forBook(it.id) }
+        get() = viewModel.getMangaOrNull()?.takeIf { it.isEpub || displayedPdf?.text == true }?.let { epubBookSettingsStore.forBook(it.id) }
 
     private val epubReadingMode: String
         get() = activeEpubBookSettings?.readingMode ?: settings.epubReadingMode
@@ -309,7 +310,21 @@ class ReaderActivity :
                 onResolved = null,
             ),
         )
-        viewModel.readerMode.observe(this, Lifecycle.State.STARTED, this::onInitReader)
+        combine(viewModel.readerMode, viewModel.pdfRoute) { mode, route -> mode to route }
+            .observe(this, Lifecycle.State.STARTED) { (mode, route) ->
+                val previous = displayedPdf
+                displayedPdf = route
+                if (route != null && previous?.chapterId != route.chapterId) {
+                    val message = when {
+                        route.unavailable -> R.string.pdf_unavailable
+                        previous == null || previous.text == route.text -> null
+                        route.text -> R.string.pdf_switch_text
+                        else -> R.string.pdf_switch_image
+                    }
+                    if (message != null) android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_LONG).show()
+                }
+                onInitReader(mode)
+            }
         settings.observeAsFlow(AppSettings.KEY_EPUB_READING_MODE) { epubReadingMode }.observe(this) {
             if (readerManager.isEpub) viewBinding.actionsView.setSliderReversed(epubReadingMode == EPUB_MODE_PAGED_RTL)
         }
@@ -361,9 +376,12 @@ class ReaderActivity :
         addMenuProvider(
             ReaderMenuProvider(
                 onOpenMenu = ::openMenu,
-                onSearchBook = ::openEpubSearch,
+                onPdfLinks = ::openPdfLinks,
+                canShowPdfLinks = { displayedPdf != null && Build.VERSION.SDK_INT >= 35 },
+                searchTitle = { if (displayedPdf != null) R.string.pdf_search_book else R.string.epub_search_book },
+                onSearchBook = ::openBookSearch,
                 onShowUpscalePreview = ::showUpscalePreview,
-                isEpub = { readerManager.isEpub },
+                canSearchBook = { readerManager.isEpub || displayedPdf != null },
                 isUpscaleActive = { UpscaleEffect.activePages.value.isNotEmpty() },
                 isLandscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE,
             ),
@@ -457,7 +475,7 @@ class ReaderActivity :
         lateinit var content: ExhentaiReadPickerContent
         val dialog = buildAlertDialog(this) {
             setTitle(R.string.exhentai_choose_local_title)
-            content = ExhentaiReadPickerContent(context, request.choices, ::canChoose)
+            content = ExhentaiReadPickerContent(context, request.choices, request.privateOnly, ::canChoose)
             setView(content)
             setPositiveButton(R.string._continue, null)
             setNegativeButton(android.R.string.cancel) { _, _ -> cancel() }
@@ -480,6 +498,11 @@ class ReaderActivity :
     }
 
     override fun onStop() {
+        linkJob?.cancel()
+        linkDialog?.dismiss()
+        linkDialog = null
+        pdfSearchDialog?.clear()
+        pdfSearchDialog = null
         exhentaiChoiceDialog?.dismiss()
         // A Reader opened from Private must not keep a physical-file deletion path
         // visible once the owning process/vault stops.
@@ -547,11 +570,19 @@ class ReaderActivity :
         }
     }
 
+    private var displayedPdf: ReaderViewModel.PdfRoute? = null
+
     private fun onInitReader(mode: ReaderMode?) {
         if (mode == null) {
             return
         }
-        readerManager.isEpub = viewModel.getMangaOrNull()?.isEpub == true
+        val previousText = readerManager.isEpub
+        val pdf = displayedPdf
+        if (pdf == null) {
+            readerManager.isEpub = viewModel.getMangaOrNull()?.isEpub == true
+        } else {
+            readerManager.isEpub = pdf.text
+        }
         if (viewModel.isTouchLocked.value && !viewModel.canTouchLock()) {
             setTouchLocked(false)
         }
@@ -564,7 +595,7 @@ class ReaderActivity :
         }
         viewBinding.timerControl.setEpubReader(readerManager.isEpub)
         updateScrollTimerButton()
-        if (readerManager.currentMode != mode) {
+        if (previousText != readerManager.isEpub || readerManager.currentMode != mode) {
             readerManager.replace(mode)
         }
         invalidateOptionsMenu()
@@ -737,6 +768,7 @@ class ReaderActivity :
     }
 
     override fun onBookmarkSelected(bookmark: Bookmark): Boolean {
+        val reader = readerManager.currentReader
         return if (bookmark.epubHighlight != null) {
             // epub highlights keep the exact character offset in `page`; scroll is only a coarse permille
             jumpToChapter(
@@ -745,6 +777,12 @@ class ReaderActivity :
                 scroll = ReaderState.encodeEpubOffset(bookmark.page),
                 isPeekPreferred = true,
             )
+            true
+        } else if (!readerManager.isEpub && reader is WebtoonReaderFragment) {
+            val target = WebtoonBookmark(bookmark.pageId, ReaderState(bookmark.chapterId, bookmark.page, bookmark.scroll))
+            target.navigate(viewModel.getCurrentState()?.chapterId, reader::openLoadedBookmark) { state ->
+                jumpToChapter(state.chapterId, state.page, state.scroll, isPeekPreferred = true, bookmarkImageId = target.imageId)
+            }
             true
         } else {
             onPageSelectedImpl(ReaderPage(bookmark.toMangaPage(), bookmark.page, bookmark.chapterId), isPeekPreferred = true)
@@ -774,23 +812,30 @@ class ReaderActivity :
      * as usual, jumps away from the saved progress either peek (keeping history untouched) or
      * ask the user. [isPeekPreferred] (bookmarks) resolves ambiguous jumps to a silent peek.
      */
-    private fun jumpToChapter(chapterId: Long, page: Int, scroll: Int, isPeekPreferred: Boolean, resume: Boolean = false) {
+    private fun jumpToChapter(
+        chapterId: Long, page: Int, scroll: Int, isPeekPreferred: Boolean,
+        resume: Boolean = false, bookmarkImageId: Long? = null,
+    ) {
+        fun openChapter(peek: Boolean) {
+            viewModel.switchChapter(chapterId, page, scroll, resume = resume, peek = peek, bookmarkImageId = bookmarkImageId)
+        }
+
         lifecycleScope.launch {
             when (viewModel.getChapterOpenMode(chapterId)) {
                 ChaptersPagesViewModel.ChapterOpenMode.NORMAL -> {
-                    viewModel.switchChapter(chapterId, page, scroll, resume = resume, peek = false)
+                    openChapter(peek = false)
                 }
 
                 ChaptersPagesViewModel.ChapterOpenMode.ASK -> if (isPeekPreferred) {
-                    viewModel.switchChapter(chapterId, page, scroll, resume = resume, peek = true)
+                    openChapter(peek = true)
                 } else {
                     showChapterJumpDialog(
                         activity = this@ReaderActivity,
                         onPeek = {
-                            viewModel.switchChapter(chapterId, page, scroll, resume = resume, peek = true)
+                            openChapter(peek = true)
                         },
                         onMoveProgress = {
-                            viewModel.switchChapter(chapterId, page, scroll, resume = resume, peek = false)
+                            openChapter(peek = false)
                         },
                         onDisable = { viewModel.disableChapterJumpDialog() },
                     )
@@ -1061,7 +1106,58 @@ class ReaderActivity :
         (readerManager.currentReader as? EpubReaderFragment)?.showTranslationDialog()
     }
 
-	private fun openEpubSearch() {
+	private var pdfSearchDialog: PdfSearchDialog? = null
+
+    private var linkJob: kotlinx.coroutines.Job? = null
+    private var linkDialog: android.app.Dialog? = null
+
+    private fun openPdfLinks() {
+        val route = displayedPdf ?: return
+        val page = viewModel.getCurrentState()?.takeIf { it.chapterId == route.chapterId }?.page ?: return
+        fun stillCurrent() = displayedPdf == route && viewModel.getCurrentState()?.page == page &&
+            lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+        linkJob?.cancel()
+        linkDialog?.dismiss()
+        linkJob = lifecycleScope.launch {
+            val targets = try {
+                viewModel.pdfDestinations(route, page)
+            } catch (cancel: kotlinx.coroutines.CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                if (stillCurrent()) Snackbar.make(viewBinding.container, R.string.pdf_search_changed, Snackbar.LENGTH_LONG).show()
+                return@launch
+            }
+            if (!stillCurrent()) return@launch
+            if (targets.isEmpty()) {
+                Snackbar.make(viewBinding.container, R.string.pdf_no_links, Snackbar.LENGTH_LONG).show()
+                return@launch
+            }
+            val labels = targets.map { getString(R.string.pdf_link_target, it + 1) }.toTypedArray()
+            linkDialog = com.google.android.material.dialog.MaterialAlertDialogBuilder(this@ReaderActivity)
+                .setTitle(getString(R.string.pdf_links_from, page + 1))
+                .setItems(labels) { _, index ->
+                    if (stillCurrent()) readerManager.currentReader?.switchPageTo(targets[index], false)
+                }
+                .setNegativeButton(android.R.string.cancel, null)
+                .show()
+        }
+    }
+
+    private fun openBookSearch() {
+        if (displayedPdf != null) {
+            val dialog = pdfSearchDialog ?: PdfSearchDialog(this, viewModel) { hit ->
+                val state = viewModel.getCurrentState()
+                val reader = readerManager.currentReader
+                if (state?.chapterId == hit.chapterId && reader != null) {
+                    if (reader is EpubReaderFragment) reader.openPdfMatch(hit.page, hit.offset)
+                    else reader.switchPageTo(hit.page, false)
+                } else {
+                    jumpToChapter(hit.chapterId, hit.page, ReaderState.encodeEpubOffset(hit.offset), isPeekPreferred = true)
+                }
+            }.also { pdfSearchDialog = it }
+            dialog.show()
+            return
+        }
 		(readerManager.currentReader as? EpubReaderFragment)?.showBookSearch()
 	}
 
@@ -1196,7 +1292,7 @@ class ReaderActivity :
     }
 
     private fun updateScrollTimerButton() {
-        viewBinding.buttonTranslate.isVisible = readerManager.isEpub && !viewModel.isTouchLocked.value &&
+        viewBinding.buttonTranslate.isVisible = displayedPdf == null && readerManager.isEpub && !viewModel.isTouchLocked.value &&
             !viewBinding.timerControl.isVisible && !viewBinding.ttsControl.isVisible
         val button = viewBinding.buttonTimer ?: return
         if (viewModel.isTouchLocked.value) {

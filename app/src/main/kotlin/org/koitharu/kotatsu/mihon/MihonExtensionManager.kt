@@ -59,6 +59,9 @@ class MihonExtensionManager @Inject constructor(
 			novelIdentity.restore(AppSettings.readNovelSourceIds(prefs))
 		}
 
+		internal fun installedVersion(pkgName: String): String? =
+			activeInstance?.installedExtensions?.value?.firstOrNull { it.pkgName == pkgName }?.versionName
+
 		fun getById(sourceId: Long): MihonMangaSource? = activeInstance?.getMihonMangaSourceById(sourceId)
 
 		fun getByName(name: String): MihonMangaSource? = activeInstance?.getMihonMangaSourceByName(name)

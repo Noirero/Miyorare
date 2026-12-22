@@ -15,6 +15,12 @@ class ChildFirstPathClassLoader(
 	private val systemClassLoader: ClassLoader? = getSystemClassLoader()
 
 	override fun loadClass(name: String, resolve: Boolean): Class<*> {
+		// HttpSource.client and the image fetchers share the host's OkHttp/Okio ABI.
+		// A bundled second OkHttpClient would bypass both the host dispatch hook and
+		// the cancellation registry. Other extension libraries remain child-first.
+		if (name.startsWith("okhttp3.") || name.startsWith("okio.")) {
+			return super.loadClass(name, resolve)
+		}
 		var loadedClass = findLoadedClass(name)
 
 		val systemLoader = systemClassLoader

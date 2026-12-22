@@ -6,8 +6,14 @@ import android.content.SharedPreferences
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.test.assertHasClickAction
+import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -27,6 +33,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.geometry.Offset
@@ -42,6 +49,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
 import coil3.ImageLoader
@@ -76,11 +84,20 @@ import org.koitharu.kotatsu.SampleData
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.prefs.DetailsUiMode
 import org.koitharu.kotatsu.core.prefs.VisualEffectLevel
+import org.koitharu.kotatsu.core.ui.widgets.ChipsView
 import org.koitharu.kotatsu.details.data.ChapterPersonalMetadata
 import org.koitharu.kotatsu.details.data.MangaDetails
 import org.koitharu.kotatsu.details.ui.model.ChapterListItem
 import org.koitharu.kotatsu.details.ui.model.HistoryInfo
 import org.koitharu.kotatsu.details.ui.pager.filterChapterSearch
+import org.koitharu.kotatsu.local.library.LocalBook
+import org.koitharu.kotatsu.local.library.LocalChapter
+import org.koitharu.kotatsu.local.library.LocalContentType
+import org.koitharu.kotatsu.local.library.LocalTreeScanner.Node
+import org.koitharu.kotatsu.local.library.PdfKind
+import org.koitharu.kotatsu.local.library.PdfMode
+import org.koitharu.kotatsu.local.library.PdfReading
+import org.koitharu.kotatsu.parsers.model.MangaTag
 import org.koitharu.kotatsu.scrobbling.common.domain.model.*
 import java.io.IOException
 
@@ -508,6 +525,311 @@ class TrackerPeopleSectionTest {
         assertHiddenWithNormalStatus()
     }
 
+	private val previewGenres = listOf("Drama", "Adult", "Seinen", "Harem", "Mature", "Smut")
+
+	private fun genreTags(titles: List<String>): List<ChipsView.ChipModel> {
+		val source = MangaSource("MIHON_424242")
+		return titles.map { title ->
+			ChipsView.ChipModel(
+				title = title,
+				tint = if (title == "Adult" || title == "Ecchi") R.color.warning else 0,
+				data = MangaTag(title = title, key = title.lowercase(), source = source),
+			)
+		}
+	}
+
+	private fun showGenres(titles: List<String>, onClick: (MangaTag) -> Unit = {}) {
+		val tags = genreTags(titles)
+		compose.setContent {
+			MaterialTheme {
+				Box(androidx.compose.ui.Modifier.width(300.dp)) {
+					TagsSection(tags, MaterialTheme.colorScheme.primary, onClick)
+				}
+			}
+		}
+	}
+
+	private fun assertNoGenreControls() {
+		compose.onNodeWithText(context.getString(R.string.expand)).assertDoesNotExist()
+		compose.onNodeWithText(context.getString(R.string.details_show_all)).assertDoesNotExist()
+		compose.onAllNodesWithText(context.getString(R.string.collapse)).assertCountEquals(0)
+	}
+
+	private fun assertGenreControls() {
+		compose.onNodeWithText(context.getString(R.string.expand)).assertIsDisplayed().assertHasClickAction()
+		compose.onNodeWithText(context.getString(R.string.details_show_all)).assertIsDisplayed().assertHasClickAction()
+	}
+
+	private fun genreLabelLayout(title: String): TextLayoutResult {
+		val results = mutableListOf<TextLayoutResult>()
+		compose.onNodeWithText(title, useUnmergedTree = true)
+			.assertIsDisplayed()
+			.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(results) }
+		return results.single()
+	}
+
+	private fun assertFullGenreLabel(title: String) {
+		val layout = genreLabelLayout(title)
+		assertEquals(1, layout.lineCount)
+		assertFalse(layout.isLineEllipsized(0))
+		assertEquals(title.length, layout.getLineEnd(0, visibleEnd = true))
+		assertFalse(layout.didOverflowHeight)
+		// Semantics can rebuild the paragraph at the parent's max width. Check the actual line instead.
+		assertTrue(layout.getLineLeft(0) >= 0f)
+		assertTrue(layout.getLineRight(0) <= layout.size.width)
+	}
+
+	@Test fun singleGenreIsClickableWithoutExpansionControls() {
+		var clicked: MangaTag? = null
+		showGenres(listOf("Ai generated")) { clicked = it }
+		assertFullGenreLabel("Ai generated")
+		assertNoGenreControls()
+		compose.onNodeWithText("Ai generated").assertIsDisplayed().assertHasClickAction().performClick()
+		compose.runOnIdle { assertEquals("ai generated", clicked?.key) }
+	}
+
+	@Test fun fourVisibleGenresCanExpandToRevealTruncatedLabels() {
+		val titles = listOf("Bald", "Ai generated", "Sole female", "Mosaic censorship")
+		showGenres(titles)
+		titles.forEach { compose.onNodeWithText(it).assertIsDisplayed().assertHasClickAction() }
+		titles.drop(1).forEach { assertTrue(genreLabelLayout(it).isLineEllipsized(0)) }
+		assertGenreControls()
+
+		compose.onNodeWithText(context.getString(R.string.expand)).performClick()
+		titles.forEach(::assertFullGenreLabel)
+		compose.onAllNodesWithText(context.getString(R.string.collapse)).assertCountEquals(2)
+		compose.onAllNodesWithText(context.getString(R.string.collapse))[0].performClick()
+		titles.drop(1).forEach { assertTrue(genreLabelLayout(it).isLineEllipsized(0)) }
+		assertGenreControls()
+	}
+
+	@Test fun sixVisibleGenresOnlyNeedControlsWhileLabelsAreTruncated() {
+		var clicked: MangaTag? = null
+		val tags = genreTags(previewGenres)
+		val width = mutableStateOf(300.dp)
+		val fontScale = mutableStateOf(1f)
+		compose.setContent {
+			val density = Density(LocalDensity.current.density, fontScale.value)
+			CompositionLocalProvider(LocalDensity provides density) {
+				MaterialTheme {
+					Box(androidx.compose.ui.Modifier.requiredWidth(width.value)) {
+						TagsSection(tags, MaterialTheme.colorScheme.primary) { clicked = it }
+					}
+				}
+			}
+		}
+		previewGenres.forEach { compose.onNodeWithText(it).assertIsDisplayed().assertHasClickAction() }
+		assertTrue(genreLabelLayout("Seinen").isLineEllipsized(0))
+		assertGenreControls()
+		compose.onNodeWithText("Adult").performClick()
+		compose.runOnIdle {
+			assertEquals("adult", clicked?.key)
+			clicked = null
+			width.value = 420.dp
+		}
+
+		previewGenres.forEach { compose.onNodeWithText(it).assertIsDisplayed().assertHasClickAction() }
+		previewGenres.forEach(::assertFullGenreLabel)
+		assertNoGenreControls()
+		compose.onNodeWithText("Adult").performClick()
+		compose.runOnIdle { assertEquals("adult", clicked?.key) }
+
+		compose.runOnIdle { fontScale.value = 1.8f }
+		assertTrue(genreLabelLayout("Seinen").isLineEllipsized(0))
+		assertGenreControls()
+		compose.onNodeWithText(context.getString(R.string.details_show_all)).performClick()
+		assertFullGenreLabel("Seinen")
+		compose.runOnIdle { fontScale.value = 1f }
+		previewGenres.forEach(::assertFullGenreLabel)
+		assertNoGenreControls()
+	}
+
+	@Test fun hiddenGenreNeedsControlsEvenWhenAllVisibleLabelsFit() {
+		val titles = listOf("A", "B", "C", "D", "E", "F", "G")
+		showGenres(titles)
+		titles.take(6).forEach(::assertFullGenreLabel)
+		compose.onNodeWithText("G").assertDoesNotExist()
+		assertGenreControls()
+		compose.onNodeWithText(context.getString(R.string.expand)).performClick()
+		assertFullGenreLabel("G")
+		compose.onAllNodesWithText(context.getString(R.string.collapse)).assertCountEquals(2)
+	}
+
+	@Test fun bothGenreControlsRestoreTheFourChipFirstRowAfterWrapping() {
+		val extra = listOf("Action", "Comedy")
+		showGenres(previewGenres + extra)
+		val expand = context.getString(R.string.expand)
+		val showAll = context.getString(R.string.details_show_all)
+		val collapse = context.getString(R.string.collapse)
+		fun bounds(label: String) = compose.onNodeWithText(label)
+			.assertIsDisplayed().assertHasClickAction().fetchSemanticsNode().boundsInRoot
+
+		val initial = previewGenres.map(::bounds)
+		assertTrue(initial.take(4).all { it.top == initial.first().top })
+		assertTrue(initial.drop(4).all { it.top > initial.first().top })
+		val toggle = bounds(expand)
+		compose.onNodeWithText(showAll).assertIsDisplayed().assertHasClickAction()
+		extra.forEach { compose.onNodeWithText(it).assertDoesNotExist() }
+
+		compose.onNodeWithText(expand).performClick()
+		extra.forEach { compose.onNodeWithText(it).assertIsDisplayed().assertHasClickAction() }
+		val expanded = previewGenres.map(::bounds)
+		assertTrue(expanded[3].top > expanded.first().top)
+		compose.onAllNodesWithText(collapse).assertCountEquals(2)
+		compose.onAllNodesWithText(collapse)[1].performClick()
+		assertEquals(initial, previewGenres.map(::bounds))
+		assertEquals(toggle, bounds(expand))
+		extra.forEach { compose.onNodeWithText(it).assertDoesNotExist() }
+
+		compose.onNodeWithText(showAll).performClick()
+		assertEquals(expanded, previewGenres.map(::bounds))
+		extra.forEach { compose.onNodeWithText(it).assertIsDisplayed() }
+		compose.onAllNodesWithText(collapse)[0].performClick()
+		assertEquals(initial, previewGenres.map(::bounds))
+		assertEquals(toggle, bounds(expand))
+		extra.forEach { compose.onNodeWithText(it).assertDoesNotExist() }
+	}
+
+	@Test fun longGenreLabelIsEllipsizedUntilExpandedAndAgainAfterCollapse() {
+		val title = "Psychological"
+		var clicked: MangaTag? = null
+		showGenres(listOf("Drama", "Ecchi", title, "Romance", "Action", "Adult", "Comedy")) { clicked = it }
+
+		assertTrue(genreLabelLayout(title).isLineEllipsized(0))
+		compose.onNodeWithText(title).performClick()
+		compose.runOnIdle { assertEquals("psychological", clicked?.key) }
+
+		compose.onNodeWithText(context.getString(R.string.expand)).performClick()
+		assertFullGenreLabel(title)
+
+		compose.onAllNodesWithText(context.getString(R.string.collapse))[0].performClick()
+		assertTrue(genreLabelLayout(title).isLineEllipsized(0))
+	}
+
+	@Test fun warningAndRegularGenreChipsAlignInCollapsedAndExpandedRows() {
+		val titles = listOf("Drama", "Ecchi", "Psychological", "Romance", "Action", "Adult")
+		val tags = genreTags(titles + "Comedy")
+		val colors = miyorareThemeColors(
+			preset = MiyorareThemePreset.MIYORARE,
+			customAccent = MiyorareAppearance.DEFAULT_CUSTOM_ACCENT,
+			darkTheme = true,
+			amoled = false,
+			effectLevel = VisualEffectLevel.FULL,
+		)
+		var clicked: MangaTag? = null
+		compose.setContent {
+			MaterialTheme(colorScheme = colors.colorScheme) {
+				CompositionLocalProvider(LocalMiyorareVisualPalette provides colors.visualPalette) {
+					MangaDetailsMaterialTheme(MangaDetailsVisualStyle.NEXUS) {
+						TagsSection(tags, MaterialTheme.colorScheme.primary) { clicked = it }
+					}
+				}
+			}
+		}
+		fun assertAligned(row: List<String>) {
+			val bounds = row.map {
+				compose.onNodeWithText(it).assertIsDisplayed().assertHasClickAction().fetchSemanticsNode().boundsInRoot
+			}
+			bounds.zipWithNext().forEach { (left, right) ->
+				assertTrue(left.right <= right.left)
+				assertEquals(left.top, right.top, 0f)
+				assertEquals(left.height, right.height, 0f)
+			}
+		}
+		assertAligned(titles.take(4))
+		assertAligned(titles.drop(4))
+		compose.onNodeWithText(context.getString(R.string.expand)).performClick()
+		assertAligned(titles.take(2))
+		compose.onNodeWithText("Ecchi").performClick()
+		compose.runOnIdle { assertTrue(clicked === tags[1].data) }
+	}
+
+	@Test fun pdfDetailsWrapInOrderAndUpdateAutomaticAndManualLabels() {
+		val config = Configuration(context.resources.configuration).apply { setLocale(java.util.Locale.forLanguageTag("id")) }
+		val localized = android.view.ContextThemeWrapper(context.createConfigurationContext(config), R.style.Theme_Kotatsu)
+		val text = pdfBook(PdfKind.TEXT)
+		val book = mutableStateOf(text)
+		var infoClicks = 0
+		compose.setContent {
+			CompositionLocalProvider(LocalContext provides localized, LocalConfiguration provides config) {
+				MaterialTheme(colorScheme = androidx.compose.material3.darkColorScheme()) {
+					Box(androidx.compose.ui.Modifier.width(280.dp)) {
+						PdfOptions(book.value, MaterialTheme.colorScheme.primary, centered = true,
+							save = { _, _, _ -> error("Displaying options must not save them") },
+							onFileInfo = { infoClicks++ })
+					}
+				}
+			}
+		}
+		val source = "PDF · Teks • Di perangkat"
+		compose.onNodeWithText(source).assertIsDisplayed().assertHasNoClickAction()
+		compose.onNodeWithText("PDF • Di perangkat").assertDoesNotExist()
+		val labels = listOf("Rak: Otomatis (Novel)", "Cara baca: Otomatis (Teks mengalir)", "Informasi berkas")
+		val rows = labels.map { label ->
+			assertTextOverflow(compose.onNodeWithText(label, useUnmergedTree = true), false)
+			compose.onNodeWithText(label).assertIsDisplayed().assertHasClickAction().fetchSemanticsNode().boundsInRoot
+		}
+		assertTrue(rows.zipWithNext().all { (first, second) -> first.bottom <= second.top })
+		compose.onNodeWithText("Informasi berkas").performClick()
+		compose.runOnIdle {
+			assertEquals(1, infoClicks)
+			book.value = text.copy(pdfReading = PdfReading(manualShelf = LocalContentType.MANGA, mode = PdfMode.ORIGINAL))
+		}
+		compose.onNodeWithText("Rak: Manga").assertIsDisplayed()
+		compose.onNodeWithText("Cara baca: Halaman asli").assertIsDisplayed()
+		compose.onNodeWithText(source).assertIsDisplayed()
+	}
+
+	@Test fun pdfDetailsShowOneReaderPredictionOnlyWhenAllChaptersAgree() {
+		val config = Configuration(context.resources.configuration).apply { setLocale(java.util.Locale.US) }
+		val localized = android.view.ContextThemeWrapper(context.createConfigurationContext(config), R.style.Theme_Kotatsu)
+		val book = mutableStateOf(pdfBook(PdfKind.HYBRID))
+		compose.setContent {
+			CompositionLocalProvider(LocalContext provides localized, LocalConfiguration provides config) {
+				MaterialTheme {
+					PdfOptions(book.value, MaterialTheme.colorScheme.primary, centered = false,
+						save = { _, _, _ -> error("Unexpected write") }, onFileInfo = {})
+				}
+			}
+		}
+		compose.onNodeWithText("PDF · Mixed • On-device").assertHasNoClickAction()
+		compose.onNodeWithText("Shelf: Automatic (Manga)").assertHasClickAction()
+		compose.onNodeWithText("Reading mode: Automatic (Original pages)").assertHasClickAction()
+		compose.onNodeWithText("File information").assertHasClickAction()
+		compose.runOnIdle { book.value = pdfBook(PdfKind.IMAGE) }
+		compose.onNodeWithText("PDF · Image • On-device").assertIsDisplayed()
+		compose.runOnIdle { book.value = pdfBook(PdfKind.TEXT, PdfKind.IMAGE) }
+		compose.onNodeWithText("PDF · Mixed • On-device").assertIsDisplayed()
+		compose.onNodeWithText("Shelf: Automatic (Novel)").assertIsDisplayed()
+		compose.onNodeWithText("Reading mode: Automatic").assertIsDisplayed()
+		compose.runOnIdle { book.value = pdfBook(PdfKind.TEXT, null) }
+		compose.onNodeWithText("Reading mode: Automatic").assertIsDisplayed()
+		compose.runOnIdle { book.value = pdfBook(PdfKind.TEXT) }
+		compose.onNodeWithText("Reading mode: Automatic (Flowing text)").assertIsDisplayed()
+		compose.runOnIdle {
+			book.value = book.value.copy(pdfReading = PdfReading(manualShelf = LocalContentType.NOVEL, mode = PdfMode.REFLOW))
+		}
+		compose.onNodeWithText("Shelf: Novel").assertIsDisplayed()
+		compose.onNodeWithText("Reading mode: Flowing text").assertIsDisplayed()
+		compose.runOnIdle { book.value = pdfBook(PdfKind.UNKNOWN) }
+		compose.onNodeWithText("PDF · Undetermined • On-device").assertIsDisplayed()
+		compose.onNodeWithText("Reading mode: Automatic").assertIsDisplayed()
+	}
+
+	private fun pdfBook(vararg kinds: PdfKind?): LocalBook {
+		val chapters = kinds.mapIndexed { index, kind ->
+			val node = Node("$index", "file:///books/$index.pdf", "$index.pdf", false, 10L, 1L)
+			LocalChapter(node, emptyList(), pdfKind = kind)
+		}
+		val bookNode = chapters.singleOrNull()?.node ?: Node("books", "file:///books", "books", true, 0L, 1L)
+		return LocalBook(
+			rootUri = "file:///", node = bookNode, chapters = chapters, sidecars = emptyList(),
+			title = null, authors = emptySet(), description = null, cover = null,
+			ignored = 0, addedAt = 1L, scannedAt = 1L, newChapters = 0,
+			pdfReading = PdfReading().observe(kinds.first() ?: PdfKind.UNKNOWN),
+		)
+	}
+
     private fun assertTextOverflow(node: SemanticsNodeInteraction, expected: Boolean) {
         val results = mutableListOf<TextLayoutResult>()
         node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(results) }
@@ -630,7 +952,8 @@ class TrackerPeopleSectionTest {
 				DetailsExpressiveScreen(
 					details = MangaDetails(SampleData.mangaDetails.copy(source = remoteSource, chapters = listOf(chapter)), null, null, "Fixture description", true),
 					note = null, tags = emptyList(), historyInfo = HistoryInfo(1, -2, null, false, false, true, null),
-					chapters = rows.filterChapterSearch("", query.value), chapterReleasePrediction = null, chapterNotesQuery = query.value,
+					chapterPresentation = { ChapterListPresentation(rows.filterChapterSearch("", query.value)) },
+					chapterReleasePrediction = null, chapterNotesQuery = query.value,
 					isChapterFilterActive = false, isLoading = false, favouriteCount = 0, favouriteLabel = null, scrobblings = emptyList(),
 					trackerPeople = DetailsPeopleUiState(providers = listOf(provider(
 						TrackerResult.Success(listOf(TrackerPerson("531", "Preserved character", null, listOf("MAIN")))),
@@ -640,7 +963,7 @@ class TrackerPeopleSectionTest {
 						recommendations = TrackerResult.Success(listOf(recommendation)),
 					))),
 					mangaUpdatesProgressFailed = false, genreRecommendations = GenreRecommendationsUiState(), expandedRelated = DetailsRelatedUiState(),
-					relatedDiscoveryEnabled = false, localSize = 0L, indexedLocalBook = null, sourceTitle = "Fixture source", imageLoader = loader,
+					relatedDiscoveryEnabled = false, localSize = { 0L }, indexedLocalBook = null, sourceTitle = "Fixture source", imageLoader = loader,
 					coverUrl = null, backdropUrl = null, isBackdropEnabled = false, backdropBlurAmount = 0,
 					visualEffectLevel = VisualEffectLevel.LIGHT, style = DetailsUiMode.COMPACT, topInset = 0.dp, bottomContentPadding = 0.dp,
 					onScroll = {}, actions = actions,

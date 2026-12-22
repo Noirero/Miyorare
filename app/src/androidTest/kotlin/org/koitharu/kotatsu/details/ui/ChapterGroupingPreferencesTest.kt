@@ -6,6 +6,7 @@ import android.content.SharedPreferences
 import androidx.core.content.edit
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -13,6 +14,7 @@ import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.details.ui.pager.ChapterGroupingMode
 import org.koitharu.kotatsu.details.ui.pager.ChapterListOptionsStore
 import org.koitharu.kotatsu.details.ui.pager.ChapterSortMode
+import org.koitharu.kotatsu.details.ui.pager.ChapterTitleMode
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import java.util.UUID
 
@@ -52,9 +54,20 @@ class ChapterGroupingPreferencesTest {
 			putString("details_chapter_options_v1_manga_normal", "1|1|1|0|0|NUMBER|1|NUMBER|1")
 			putString("details_chapter_options_v1_manga_normal_grouping", "future_mode")
 		}
-		val options = store().getDefault(FavouriteSpace.NORMAL, false)
-		assertEquals(ChapterGroupingMode.AUTOMATIC, options.groupingMode)
-		assertTrue(options.downloadedOnly && options.unreadOnly && options.descending && options.grid)
-		assertEquals(ChapterSortMode.NUMBER, options.sortMode)
+		// The V1 snapshot stays descending even when the live direction changes.
+		val settings = AppSettings(context)
+		for (descending in listOf(true, false)) {
+			settings.isChaptersReverse = descending
+			val options = store().getDefault(FavouriteSpace.NORMAL, false)
+			assertEquals(ChapterGroupingMode.AUTOMATIC, options.groupingMode)
+			assertTrue(options.downloadedOnly)
+			assertTrue(options.unreadOnly)
+			assertFalse(options.bookmarkedOnly)
+			assertFalse(options.newOnly)
+			assertEquals(ChapterSortMode.NUMBER, options.sortMode)
+			assertEquals(descending, options.descending)
+			assertEquals(ChapterTitleMode.NUMBER, options.titleMode)
+			assertTrue(options.grid)
+		}
 	}
 }

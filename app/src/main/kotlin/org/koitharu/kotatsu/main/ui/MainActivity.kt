@@ -1,5 +1,6 @@
 package org.koitharu.kotatsu.main.ui
 
+import org.koitharu.kotatsu.core.network.vpn.installVpnIndicator
 import android.content.Intent
 import android.content.res.Configuration
 import android.content.res.ColorStateList
@@ -107,7 +108,6 @@ class MainActivity : BaseActivity<ActivityMainBinding>(), AppBarOwner, BottomNav
 	View.OnClickListener,
 	SearchSuggestionItemCallback.SuggestionItemListener,
 	MainNavigationDelegate.OnFragmentChangedListener,
-	View.OnLayoutChangeListener,
 	SearchView.TransitionListener {
 
 	@Inject
@@ -125,7 +125,6 @@ class MainActivity : BaseActivity<ActivityMainBinding>(), AppBarOwner, BottomNav
 	private var isSearchFullyShown = false
 	private var mainFabModeKey: String? = null
 	private val shrinkFabRunnable = Runnable { viewBinding.fab?.shrink() }
-	private var navSystemBarBottom: Int = 0
 	private var exploreWarmupStarted = false
 	private var backgroundWarmupStarted = false
 	private var appBackgroundKey: String? = null
@@ -153,6 +152,7 @@ class MainActivity : BaseActivity<ActivityMainBinding>(), AppBarOwner, BottomNav
 		// not yet set up; early setup prevents it from replacing an inline owner.
 		viewBinding.searchView.setupWithSearchBar(viewBinding.searchBar)
 		setSupportActionBar(viewBinding.searchBar)
+		installVpnIndicator()
 		viewBinding.root.applyMiyorareSharedMainChrome()
 		// Preserve the effective shared-chrome spacing when restoring non-Explore tabs.
 		defaultLandscapeSearchBottomPadding = viewBinding.layoutSearch.paddingBottom
@@ -243,7 +243,6 @@ class MainActivity : BaseActivity<ActivityMainBinding>(), AppBarOwner, BottomNav
 		}
 		viewModel.isBottomNavPinned.observe(this, ::setNavbarPinned)
 		searchSuggestionViewModel.isIncognitoModeEnabled.observe(this, this::onIncognitoModeChanged)
-		viewBinding.bottomNav?.addOnLayoutChangeListener(this)
 		setupContainerInsetsListener()
 		viewBinding.searchView.addTransitionListener(this)
 		viewBinding.searchView.addTransitionListener(exitCallback)
@@ -504,7 +503,6 @@ class MainActivity : BaseActivity<ActivityMainBinding>(), AppBarOwner, BottomNav
 	override fun onApplyWindowInsets(v: View, insets: WindowInsetsCompat): WindowInsetsCompat {
 		val typeMask = WindowInsetsCompat.Type.systemBars()
 		val barsInsets = insets.getInsets(typeMask)
-		navSystemBarBottom = barsInsets.bottom
 		val searchBarDefaultMargin = resources.getDimensionPixelOffset(R.dimen.search_bar_margin_horizontal)
 		viewBinding.layoutSearch.updateLayoutParams<MarginLayoutParams> {
 			marginEnd = searchBarDefaultMargin + barsInsets.end(v)
@@ -536,25 +534,6 @@ class MainActivity : BaseActivity<ActivityMainBinding>(), AppBarOwner, BottomNav
 		updateContainerBottomMargin()
 		return insets.consume(v, typeMask, start = viewBinding.navRail != null).also {
 			handleSearchSuggestionsInsets(it)
-		}
-	}
-
-	override fun onLayoutChange(
-		v: View?,
-		left: Int,
-		top: Int,
-		right: Int,
-		bottom: Int,
-		oldLeft: Int,
-		oldTop: Int,
-		oldRight: Int,
-		oldBottom: Int,
-	) {
-		if (top != oldTop || bottom != oldBottom) {
-			updateContainerBottomMargin()
-			if (settings.isNavBarPinned && !settings.isLegacyNavigationBar) {
-				ViewCompat.requestApplyInsets(viewBinding.container)
-			}
 		}
 	}
 
@@ -917,35 +896,47 @@ class MainActivity : BaseActivity<ActivityMainBinding>(), AppBarOwner, BottomNav
 	}
 
 	private fun setupContainerInsetsListener() {
-		// When the nav bar is pinned, augment the bottom system-bar inset dispatched to child
-		// fragments by the pill's visual height. Fragment RecyclerViews apply this as bottom
-		// padding, so the last row can always be scrolled fully into view above the bar — without
-		// adding a container margin that would break the edge-to-edge look of the gesture area.
-		ViewCompat.setOnApplyWindowInsetsListener(viewBinding.container) { _, windowInsets ->
-			val extraBottom = if (settings.isNavBarPinned && !settings.isLegacyNavigationBar) {
-				((viewBinding.bottomNav?.height ?: 0) - navSystemBarBottom).coerceAtLeast(0)
-			} else {
-				0
+		val container = viewBinding.container
+		val host = container.parent as View
+		val bar = viewBinding.bottomNav
+		val bars = WindowInsetsCompat.Type.systemBars()
+		var original: WindowInsetsCompat? = null
+		var applied = -1
+		var previous = -1
+		fun clearance(system: Int) = mainContentClearance(
+			system, host.height, container.bottom,
+			bar?.takeIf { it.visibility == View.VISIBLE && it.height > 0 }?.y?.toInt(),
+		)
+
+		ViewCompat.setOnApplyWindowInsetsListener(container) { _, insets ->
+			original = insets
+			val current = insets.getInsets(bars)
+			applied = clearance(current.bottom)
+			if (applied == current.bottom) insets else WindowInsetsCompat.Builder(insets)
+				.setInsets(bars, Insets.of(current.left, current.top, current.right, applied))
+				.build()
+		}
+		// AppBarLayout can offset the container past the window. Both bottom bar styles
+		// also translate without a layout pass. Redispatch only once the geometry settles,
+		// so scrolling does not continuously lay out every retained tab.
+		container.viewTreeObserver.addOnPreDrawListener {
+			val source = original
+			if (source != null) {
+				val now = clearance(source.getInsets(bars).bottom)
+				if (now != applied) {
+					if (now == previous) ViewCompat.dispatchApplyWindowInsets(container, source)
+					else container.postInvalidateOnAnimation()
+				}
+				previous = now
 			}
-			if (extraBottom == 0) {
-				windowInsets
-			} else {
-				val type = WindowInsetsCompat.Type.systemBars()
-				val current = windowInsets.getInsets(type)
-				WindowInsetsCompat.Builder(windowInsets)
-					.setInsets(
-						type,
-						Insets.of(current.left, current.top, current.right, current.bottom + extraBottom),
-					)
-					.build()
-			}
+			true
 		}
 	}
 
 	private fun updateContainerBottomMargin() {
 		// The bottom navigation bar is a floating pill. Content fills the full height *behind* it
 		// so the bar looks floating — the container never gets a bottom margin for the nav bar.
-		// Extra scrollable space when pinned is handled by augmenting window insets dispatched to
+		// Extra scrollable space is handled by augmenting window insets dispatched to
 		// child fragments (see the container insets listener set up in onCreate).
 		with(viewBinding.container) {
 			val params = layoutParams as MarginLayoutParams
@@ -1032,4 +1023,11 @@ private data class OverflowMenuProviderEntry(
 
 	val isActive: Boolean
 		get() = owner?.lifecycle?.currentState?.isAtLeast(minState) ?: true
+}
+
+/** All coordinates are relative to the same CoordinatorLayout. The bottom bar includes system padding. */
+internal fun mainContentClearance(system: Int, windowBottom: Int, contentBottom: Int, barTop: Int?): Int {
+	if (windowBottom <= 0 || contentBottom <= 0) return system
+	val safeBottom = minOf(windowBottom - system, barTop ?: windowBottom)
+	return (contentBottom - safeBottom).coerceAtLeast(0)
 }

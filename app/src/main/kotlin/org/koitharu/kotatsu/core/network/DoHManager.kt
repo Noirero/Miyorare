@@ -9,6 +9,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.dnsoverhttps.DnsOverHttps
+import org.koitharu.kotatsu.core.network.vpn.VpnNetwork
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.util.ext.printStackTraceDebug
 import java.net.InetAddress
@@ -27,13 +28,12 @@ class DoHManager(
 	private var cachedProvider: DoHProvider? = null
 	private var cachedCustomUrl: String? = null
 
-	override fun lookup(hostname: String): List<InetAddress> {
-		return try {
-			getDelegate().lookup(hostname)
-		} catch (e: UnknownHostException) {
-			// Keep the existing safety fallback: if the selected DoH resolver is unreachable,
-			// normal system DNS still allows the request to proceed.
-			Dns.SYSTEM.lookup(hostname)
+	override fun lookup(hostname: String): List<InetAddress> = VpnNetwork.gate.resolve(hostname) { name ->
+		try {
+			getDelegate().lookup(name)
+		} catch (_: UnknownHostException) {
+			// Direct DNS fallback is available only to the unprotected route.
+			VpnNetwork.gate.resolve(name)
 		}
 	}
 

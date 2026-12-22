@@ -222,7 +222,7 @@ internal fun Context.explicitPrivateViewPaletteFromPreferences(): MiyorareViewPa
 	return miyorareViewPaletteFromPreferences(privateFavourites = true)
 }
 
-private fun Context.isPrivateFavouritesHost(): Boolean {
+internal fun Context.isPrivateFavouritesHost(): Boolean {
 	val activity = findActivity() ?: return false
 	return activity.intent?.getIntExtra(EXTRA_FAVOURITE_SPACE, FavouriteSpace.NORMAL.dbValue) ==
 		FavouriteSpace.PRIVATE.dbValue ||

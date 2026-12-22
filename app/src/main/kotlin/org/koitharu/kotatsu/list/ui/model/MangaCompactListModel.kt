@@ -14,4 +14,5 @@ data class MangaCompactListModel(
 	val languageLabel: String? = null,
 	val showContinueReading: Boolean = false,
 	val isFavorite: Boolean = false,
+	internal override val localDisplayTitle: String? = null,
 ) : MangaListModel()

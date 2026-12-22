@@ -1,5 +1,7 @@
 package org.koitharu.kotatsu.lnreader.js
 
+import org.koitharu.kotatsu.core.network.vpn.VpnNetwork
+
 import android.annotation.SuppressLint
 import android.content.Context
 import android.util.Base64
@@ -84,7 +86,7 @@ class JsHost @Inject constructor(
 			val libsJs = context.assets.open(ASSET_LIBS).use { it.readBytes().decodeToString() }
 			withContext(Dispatchers.Main) {
 				val loaded = CompletableDeferred<Unit>()
-				val view = WebView(context)
+				val view = WebView(context).also(VpnNetwork.pages::track)
 				view.settings.javaScriptEnabled = true
 				view.settings.domStorageEnabled = true
 				view.webViewClient = object : WebViewClient() {

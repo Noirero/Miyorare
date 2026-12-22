@@ -49,7 +49,7 @@ jobs:
           set -euo pipefail
           revision="$INPUT_REVISION"
           if [ -z "$revision" ]; then
-            revision="$(curl --fail --silent --show-error https://api.github.com/repos/Kotatsu-Redo/kotatsu-parsers-redo/commits/master | python3 -c 'import json,sys; print(json.load(sys.stdin)["sha"])')"
+            revision="$(git ls-remote --exit-code https://github.com/Kotatsu-Redo/kotatsu-parsers-redo.git refs/heads/master | cut -f1)"
           fi
           [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
           printf 'revision=%s\n' "$revision" >> "$GITHUB_OUTPUT"
@@ -68,6 +68,11 @@ jobs:
           count="$(grep -R --include='*.kt' -h '@MangaSourceParser' "$RUNNER_TEMP/kotatsu-redo/src/main/kotlin" | wc -l | tr -d ' ')"
           test "$count" -gt 0
           printf 'count=%s\n' "$count" >> "$GITHUB_OUTPUT"
+
+      - name: Wait for the exact Kotatsu-Redo POM on JitPack
+        env:
+          REVISION: ${{ steps.upstream.outputs.revision }}
+        run: bash .github/scripts/prewarm-jitpack-parsers.sh runtime
 
       - name: Build runtime candidate
         run: ./gradlew :kotatsu-runtime:assembleDebug --max-workers=4 --no-daemon --stacktrace
@@ -105,20 +110,30 @@ jobs:
             -PRELEASE_KEY_ALIAS="$RELEASE_KEY_ALIAS" \
             -PRELEASE_KEY_PASSWORD="$RELEASE_KEY_PASSWORD"
 
-      - name: Verify runtime uses the current Miyorare release signer
+      - name: Resolve Android SDK verifiers for the release APKs
+        if: ${{ github.event_name == 'schedule' || inputs.publish }}
+        run: bash .github/scripts/setup-sdk-verifiers.sh
+
+      - name: Match the runtime certificate to the verified release host
         if: ${{ github.event_name == 'schedule' || inputs.publish }}
         run: |
-          set -euo pipefail
-          runtime_apk="$(find kotatsu-runtime/build/outputs/apk/release -name '*.apk' -type f | head -n1)"
-          host_apk="$(find app/build/outputs/apk/release -name '*.apk' -type f | head -n1)"
-          test -f "$runtime_apk"
-          test -f "$host_apk"
-          apksigner="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n1)"
-          test -x "$apksigner"
-          runtime_cert="$($apksigner verify --print-certs "$runtime_apk" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | head -n1)"
-          host_cert="$($apksigner verify --print-certs "$host_apk" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | head -n1)"
-          test -n "$runtime_cert"
-          test "$runtime_cert" = "$host_cert"
+          python3 - <<'PY'
+          import os
+          import re
+          import runpy
+          import subprocess
+          from pathlib import Path
+
+          verifier = runpy.run_path(".github/scripts/validation-apk.py")
+          signer = os.environ["MIYORARE_APKSIGNER"]
+          host, = Path("app/build/outputs/apk/release").glob("*.apk")
+          runtime, = Path("kotatsu-runtime/build/outputs/apk/release").glob("*.apk")
+          output = subprocess.check_output([signer, "verify", "--verbose", "--print-certs", host], text=True)
+          # Let the shared verifier enforce a single signer and an unambiguous certificate.
+          digest, = re.findall(r"certificate[ \t]+SHA-256[ \t]+digest[ \t]*:[ \t]*([0-9a-fA-F:]+)", output)
+          expected = verifier["verify_signing_certificate"](output, digest)
+          verifier["verify_apk_signing_certificate"](signer, runtime, expected)
+          PY
 
       - name: Prepare manifest and immutable artifact
         id: payload
@@ -129,7 +144,9 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/runtime-release"
-          apk="$(find kotatsu-runtime/build/outputs/apk/release -name '*.apk' -type f | head -n1)"
+          apks=(kotatsu-runtime/build/outputs/apk/release/*.apk)
+          test "${#apks[@]}" -eq 1
+          apk="${apks[0]}"
           test -f "$apk"
           sha="$(sha256sum "$apk" | awk '{print $1}')"
           asset_name="kotatsu-runtime-${REVISION}-${sha}.apk"

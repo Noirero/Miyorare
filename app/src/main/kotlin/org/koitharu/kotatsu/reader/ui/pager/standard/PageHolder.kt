@@ -76,7 +76,7 @@ open class PageHolder(
 		binding.textViewNumber.text = (data.index + 1).toString()
 	}
 
-	override fun onReady() {
+	override fun onPageReady() {
 		binding.ssiv.maxScale = 2f * maxOf(
 			binding.ssiv.width / binding.ssiv.sWidth.toFloat(),
 			binding.ssiv.height / binding.ssiv.sHeight.toFloat(),

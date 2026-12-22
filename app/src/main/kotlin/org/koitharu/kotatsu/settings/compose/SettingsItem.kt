@@ -71,6 +71,7 @@ fun SettingsItem(
 	// Specialized content shares the card surface, click behavior and Settings Search highlight.
 	contentOverride: @Composable (() -> Unit)? = null,
 	leading: @Composable (() -> Unit)? = null,
+	subtitleMaxLines: Int = Int.MAX_VALUE,
 	// Opt-in surface replacement; keep trailing as the last parameter for existing callers.
 	surfaceOverride: ((Modifier, Shape, Float) -> Modifier)? = null,
 	trailing: @Composable (() -> Unit)? = null,
@@ -197,6 +198,8 @@ fun SettingsItem(
 				if (!subtitle.isNullOrBlank()) {
 					Text(
 						text = subtitle,
+						maxLines = subtitleMaxLines,
+						overflow = if (subtitleMaxLines == 1) TextOverflow.Ellipsis else TextOverflow.Clip,
 						style = MaterialTheme.typography.bodySmall,
 						color = accentColor?.copy(alpha = if (enabled) 0.8f else 0.48f) ?: secondaryTextColor(enabled),
 					)

@@ -22,12 +22,16 @@ import androidx.appcompat.view.ActionMode
 import androidx.appcompat.widget.AppCompatEditText
 import androidx.appcompat.widget.PopupMenu
 import androidx.core.graphics.ColorUtils
+import androidx.core.view.OneShotPreDrawListener
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.doOnPreDraw
 import androidx.core.view.isGone
 import androidx.core.view.isVisible
 import androidx.core.widget.doAfterTextChanged
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.viewModels
+import androidx.lifecycle.lifecycleScope
+import androidx.preference.PreferenceManager
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import androidx.viewpager2.widget.ViewPager2
@@ -40,6 +44,7 @@ import com.google.android.material.tabs.TabLayoutMediator
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.koitharu.kotatsu.R
+import org.koitharu.kotatsu.core.ui.setEmptyStateIcon
 import org.koitharu.kotatsu.favourites.ui.systemFavouriteCategoryLabel
 import org.koitharu.kotatsu.core.diagnostics.PerformanceDiagnostics
 import org.koitharu.kotatsu.core.nav.router
@@ -73,6 +78,10 @@ import org.koitharu.kotatsu.favourites.domain.FavouriteContentType
 import org.koitharu.kotatsu.favourites.domain.FavouriteContentTypeStore
 import org.koitharu.kotatsu.favourites.domain.FavouriteDisplayPreferences
 import org.koitharu.kotatsu.favourites.domain.FavouriteHeaderScrollMode
+import org.koitharu.kotatsu.favourites.domain.FavouriteHeadingPreferences
+import org.koitharu.kotatsu.favourites.domain.FavouriteTitleLoop
+import org.koitharu.kotatsu.favourites.domain.FavouriteTitleMotion
+import org.koitharu.kotatsu.favourites.domain.FavouriteTitleVisit
 import org.koitharu.kotatsu.favourites.domain.DOWNLOADED_FAVOURITES_CATEGORY_ID
 import kotlinx.coroutines.flow.filterNotNull
 import org.koitharu.kotatsu.favourites.ui.list.FavouritesListFragment
@@ -115,6 +124,9 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 	private var deletedCategoryIds = emptySet<Long>()
 	private var lastCommittedTabs: FavouriteTabs? = null
 	private var programmaticPageChangeDepth = 0
+	private var titlePreDraw: OneShotPreDrawListener? = null
+	private var stopTitleLoop: (() -> Unit)? = null
+	private var titleTransitioning: (() -> Boolean)? = null
 	private val listWorkOwner = FavouritesListWorkOwner()
 	internal var isTabPreviewVisible = false
 		private set
@@ -427,6 +439,8 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 	}
 
 	override fun onDestroyView() {
+		stopTitleMotion()
+		titleTransitioning = null
 		isTabPreviewVisible = false
 		listWorkOwner.onDestroyView()
 		updateListWorkActivity()
@@ -477,6 +491,7 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 		if (isHidden) return
 		searchScopeActive.value = true
 		attachTabsToAppBar()
+		startTitleLoop()
 		installFavouriteSearchHandler()
 		onContentTypeChanged(contentTypeStore.selectedType.value)
 		if (searchSessionActive.value) {
@@ -485,6 +500,7 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 	}
 
 	override fun onPause() {
+		stopTitleMotion()
 		listWorkOwner.onPause()
 		updateListWorkActivity()
 		super.onPause()
@@ -495,10 +511,12 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 		updateListWorkActivity()
 		searchScopeActive.value = !hidden
 		if (hidden) {
+			stopTitleMotion()
 			exitInlineSearch(clearQuery = false, endSession = false)
 			restoreGlobalSearchHandler()
 		} else {
 			attachTabsToAppBar()
+			startTitleLoop()
 			installFavouriteSearchHandler()
 			onContentTypeChanged(contentTypeStore.selectedType.value)
 			if (searchSessionActive.value) {
@@ -531,7 +549,7 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 	override fun onInflate(stub: ViewStub?, inflated: View) {
 		val stubBinding = ItemEmptyStateBinding.bind(inflated)
 		inflated.centerContentOnDisplay()
-		stubBinding.icon.setImageAsync(R.drawable.ic_empty_favourites)
+		stubBinding.icon.setEmptyStateIcon(R.drawable.ic_empty_favourites)
 		stubBinding.textPrimary.setText(R.string.text_empty_holder_primary)
 		stubBinding.textSecondary.setTextAndVisible(R.string.empty_favourite_categories)
 		stubBinding.buttonRetry.setTextAndVisible(R.string.manage)
@@ -1158,6 +1176,56 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 		parent.addView(edit, parent.indexOfChild(searchBar) + 1)
 		inlineSearchEdit = edit
 		return edit
+	}
+
+	private fun startTitleLoop() {
+		if (stopTitleLoop != null || !isResumed || isHidden) return
+		val binding = viewBinding ?: return
+		val prefs = PreferenceManager.getDefaultSharedPreferences(requireContext())
+		val repeat = FavouriteTitleLoop.requested(
+			enabled = prefs.getBoolean(FavouriteTitleMotion.REPEAT_KEY, false),
+			space = viewModel.favouriteSpace,
+			modern = settings.miyorareDesignStyle == MiyorareDesignStyle.MODERN,
+		)
+		if (!repeat) return
+		stopTitleLoop = binding.layoutCategoryHeader.repeatTitleWhileVisible(viewLifecycleOwner.lifecycleScope) {
+			isResumed && !isHidden && !isTabPreviewVisible && titleTransitioning?.invoke() != true &&
+				binding.root.animation?.hasEnded() != false
+		}
+	}
+
+	internal fun onTitleVisit(visit: FavouriteTitleVisit, transitioning: () -> Boolean) {
+		titleTransitioning = transitioning
+		if (stopTitleLoop != null) return
+		// The first transaction may commit before this fragment has a view. Use the host
+		// tree, which also contains the reparented AppBar and the landscape title.
+		val host = (activity as? AppBarOwner)?.appBar ?: return
+		titlePreDraw?.removeListener()
+		if (FavouriteHeadingPreferences.isCollapsed(host.context)) return
+		titlePreDraw = host.doOnPreDraw {
+			titlePreDraw = null
+			val binding = viewBinding ?: return@doOnPreDraw
+			if (stopTitleLoop != null || isHidden || isTabPreviewVisible) return@doOnPreDraw
+			val header = binding.layoutCategoryHeader
+			if (!isResumed || !host.hasWindowFocus()) {
+				// Focus posts the final Modern presentation on cold start. Wait for its
+				// next draw without scheduling frames behind another window.
+				onTitleVisit(visit, transitioning)
+			} else if (transitioning() || binding.root.animation?.hasEnded() == false || header.awaitingPresentation) {
+				onTitleVisit(visit, transitioning)
+				host.postInvalidateOnAnimation()
+			} else {
+				header.playTitleOnEntry(visit, viewModel.favouriteSpace)
+			}
+		}
+	}
+
+	private fun stopTitleMotion() {
+		stopTitleLoop?.invoke()
+		stopTitleLoop = null
+		titlePreDraw?.removeListener()
+		titlePreDraw = null
+		viewBinding?.layoutCategoryHeader?.stopTitleMotion()
 	}
 
 	fun attachTabsToAppBar() {

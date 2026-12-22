@@ -1,5 +1,6 @@
 package org.koitharu.kotatsu.local.data.output
 
+import androidx.core.net.toUri
 import kotlinx.coroutines.test.runTest
 import org.jsoup.Jsoup
 import org.junit.Assert.assertEquals
@@ -45,10 +46,13 @@ class DownloadedNovelRoundTripProbeTest {
 			val chapterUrl = requireNotNull(localChapter).url
 			assertTrue("downloaded chapter must point back into its EPUB", chapterUrl.startsWith("file+zip://"))
 
-			val archivePath = chapterUrl.substringAfter("file+zip://").substringBeforeLast('#')
-			val entryName = chapterUrl.substringAfterLast('#')
+			// Match the Reader's decoded archive and entry, including escaped spaces.
+			val uri = chapterUrl.toUri()
+			val archive = File(uri.schemeSpecificPart)
+			assertEquals(epub.canonicalFile, archive.canonicalFile)
+			val entryName = requireNotNull(uri.fragment)
 			assertTrue("chapter URL must preserve the generated XHTML entry", entryName.endsWith(".xhtml"))
-			val xhtml = ZipFile(File(archivePath)).use { zip ->
+			val xhtml = ZipFile(archive).use { zip ->
 				val entry = zip.getEntry(entryName)
 				assertNotNull("chapter URL must resolve to a real EPUB entry", entry)
 				zip.getInputStream(requireNotNull(entry)).bufferedReader().use { it.readText() }

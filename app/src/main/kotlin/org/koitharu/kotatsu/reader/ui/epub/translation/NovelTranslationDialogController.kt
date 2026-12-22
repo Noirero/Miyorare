@@ -25,6 +25,11 @@ import kotlinx.coroutines.launch
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import org.koitharu.kotatsu.R
+import org.koitharu.kotatsu.core.ui.applyActionColors
+import org.koitharu.kotatsu.core.ui.applyNormalChoiceColors
+import org.koitharu.kotatsu.core.ui.applyNormalFieldColors
+import org.koitharu.kotatsu.core.ui.applyNormalInputColors
+import org.koitharu.kotatsu.core.ui.normalChoicePalette
 import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
 
 /** Selection returned to the reader. Presentation mode is intentionally not part of cache identity. */
@@ -203,6 +208,7 @@ class NovelTranslationDialogController(
 			minimumHeight = dp(48)
 		}
 		val contextSwitch = MaterialSwitch(context).apply {
+			applyNormalChoiceColors()
 			contentDescription = context.getString(R.string.novel_translation_context_aware)
 			isChecked = settings.contextAware
 		}
@@ -484,10 +490,12 @@ class NovelTranslationDialogController(
 
 	private fun showCustomLanguage(source: Boolean, onSelected: (String) -> Unit) {
 		val field = TextInputLayout(context).apply {
+			applyNormalFieldColors()
 			hint = context.getString(R.string.novel_translation_language_code)
 			setPadding(dp(20), 0, dp(20), 0)
 		}
 		val input = TextInputEditText(context).apply {
+			applyNormalInputColors()
 			setSingleLine()
 			setText(
 				if (source) settings.sourceLanguage.takeUnless { it == NovelTranslationSettings.LANGUAGE_AUTO }.orEmpty()
@@ -530,8 +538,12 @@ class NovelTranslationDialogController(
 		}
 		root.addLabeledView(R.string.novel_translation_provider, providerSpinner)
 
-		val keyField = TextInputLayout(context).apply { hint = context.getString(R.string.novel_translation_api_key) }
+		val keyField = TextInputLayout(context).apply {
+			applyNormalFieldColors()
+			hint = context.getString(R.string.novel_translation_api_key)
+		}
 		val keyInput = TextInputEditText(context).apply {
+			applyNormalInputColors()
 			inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
 			setSingleLine()
 		}
@@ -542,16 +554,29 @@ class NovelTranslationDialogController(
 			setPadding(0, 0, 0, dp(8))
 		})
 
-		val modelField = TextInputLayout(context).apply { hint = context.getString(R.string.novel_translation_model) }
-		val modelInput = TextInputEditText(context).apply { setSingleLine() }
+		val modelField = TextInputLayout(context).apply {
+			applyNormalFieldColors()
+			hint = context.getString(R.string.novel_translation_model)
+		}
+		val modelInput = TextInputEditText(context).apply {
+			applyNormalInputColors()
+			setSingleLine()
+		}
 		modelField.addView(modelInput)
 		root.addView(modelField, matchWidth())
 
 		val loadModels = MaterialButton(context).apply { setText(R.string.novel_translation_model_discover) }
+		context.normalChoicePalette()?.let { loadModels.applyActionColors(it, filled = true) }
 		root.addView(loadModels, matchWidth())
 
-		val baseField = TextInputLayout(context).apply { hint = context.getString(R.string.novel_translation_base_url) }
-		val baseInput = TextInputEditText(context).apply { setSingleLine() }
+		val baseField = TextInputLayout(context).apply {
+			applyNormalFieldColors()
+			hint = context.getString(R.string.novel_translation_base_url)
+		}
+		val baseInput = TextInputEditText(context).apply {
+			applyNormalInputColors()
+			setSingleLine()
+		}
 		baseField.addView(baseInput)
 		root.addView(baseField, matchWidth())
 		root.addView(TextView(context).apply { setText(R.string.novel_translation_base_url_hint) })
@@ -572,6 +597,7 @@ class NovelTranslationDialogController(
 		root.addLabeledView(R.string.novel_translation_style, styleSpinner)
 
 		val contextSwitch = MaterialSwitch(context).apply {
+			applyNormalChoiceColors()
 			setText(R.string.novel_translation_context_aware)
 			isChecked = settings.contextAware
 		}
@@ -582,6 +608,7 @@ class NovelTranslationDialogController(
 		})
 
 		val deeplSwitch = MaterialSwitch(context).apply {
+			applyNormalChoiceColors()
 			setText(R.string.novel_translation_deepl_free)
 			isChecked = settings.deeplFreeApi
 		}

@@ -67,14 +67,49 @@ class OnDeviceLightThemeRegressionTest {
 
     @Test fun compactPanelUsesLocalPaletteRatherThanInheritedGlobalPurple() {
         val layout = source("res/layout-w480dp/item_smart_local_panel.xml")
-        assertTrue(layout.contains("android:textColor=\"@color/smart_local_accent_text\""))
+        val summary = source("res/layout-w480dp/item_smart_local_summary.xml")
+        assertTrue(summary.contains("android:textColor=\"@color/smart_local_accent_text\""))
+        assertTrue(summary.contains("android:textColor=\"@color/smart_local_cream\""))
+        assertTrue(summary.contains("android:id=\"@+id/button_manage_folders\""))
         assertTrue(layout.contains("android:textColor=\"@color/smart_local_cream\""))
         assertTrue(layout.contains("android:textColor=\"@color/smart_local_segment_text\""))
         assertTrue(layout.contains("app:backgroundTint=\"@color/smart_local_segment_fill\""))
         assertTrue(layout.contains("app:startIconTint=\"@color/smart_local_accent_text\""))
         assertTrue(layout.contains("app:iconTint=\"@color/smart_local_accent_text\""))
-        for (id in listOf("button_manage_folders", "chip_all", "chip_manga", "chip_novel", "button_filter", "button_sort")) {
+        for (id in listOf("chip_all", "chip_manga", "chip_novel", "button_filter", "button_sort")) {
             assertTrue(layout.contains("android:id=\"@+id/$id\""))
+        }
+    }
+
+    @Test fun overviewAndOrderedCollectionControlsAreExclusiveAtBothWidths() {
+        val header = source("res/layout/item_smart_local_collection_header.xml")
+        for (directory in listOf("layout", "layout-w480dp")) {
+            val summary = source("res/$directory/item_smart_local_summary.xml")
+            val controls = source("res/$directory/item_smart_local_panel.xml")
+            for (id in listOf("textView_summary", "button_manage_folders")) {
+                assertTrue(summary.contains("@+id/$id\""))
+                assertFalse(controls.contains("@+id/$id\""))
+            }
+            val ordered = listOf("chip_all", "chip_manga", "chip_novel", "editText_search", "button_filter", "button_sort")
+            var previous = -1
+            for (id in ordered) {
+                val index = controls.indexOf("@+id/$id\"")
+                assertTrue("$directory must show $id in collection order", index > previous)
+                previous = index
+                assertFalse(summary.contains("@+id/$id\""))
+            }
+            assertTrue(controls.contains("@string/smart_local_search_hint"))
+            for (marker in listOf("@string/smart_local_search_hint", "@string/smart_local_collection", "@+id/button_grid", "@+id/button_list")) {
+                assertFalse(summary.contains(marker))
+            }
+        }
+        val title = header.indexOf("@string/smart_local_collection")
+        val grid = header.indexOf("@+id/button_grid")
+        assertTrue(title >= 0 && grid > title && header.indexOf("@+id/button_list") > grid)
+        val labels = source("res/values/strings_smart_local_library.xml")
+        assertTrue(labels.substringAfter("name=\"smart_local_sorts\"").substringBefore("</string-array>").contains("Title A–Z"))
+        for (directory in listOf("res/values", "res/values-night")) {
+            assertTrue(contrast(color(directory, "smart_local_accent_text"), color(directory, "smart_local_ink")) >= 4.5)
         }
     }
 

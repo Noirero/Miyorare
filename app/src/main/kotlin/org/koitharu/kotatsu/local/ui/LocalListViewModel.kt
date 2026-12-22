@@ -9,6 +9,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.db.MangaDatabase
@@ -28,6 +29,7 @@ import org.koitharu.kotatsu.list.ui.model.MangaDetailedListModel
 import org.koitharu.kotatsu.list.ui.model.MangaGridModel
 import org.koitharu.kotatsu.list.ui.model.LoadingState
 import org.koitharu.kotatsu.list.ui.model.SmartLocalPanelModel
+import org.koitharu.kotatsu.list.ui.model.SmartLocalSummaryModel
 import org.koitharu.kotatsu.list.ui.model.SmartLocalResumeModel
 import org.koitharu.kotatsu.list.ui.model.SmartLocalGroupRowModel
 import org.koitharu.kotatsu.list.ui.model.SmartLocalCollectionHeaderModel
@@ -62,6 +64,8 @@ class LocalListViewModel @Inject constructor(
 	@ApplicationContext private val context: Context,
 ) : MangaListViewModel(settings, mangaDataRepository, localStorageChanges), FilterCoordinator.Owner {
 	override val content = MutableStateFlow<List<ListModel>>(listOf(LoadingState))
+	private val overviewRows = MutableStateFlow<List<ListModel>>(listOf(LoadingState))
+	val overview = overviewRows.asStateFlow()
 	val onMangaRemoved = MutableEventFlow<Int>()
 	val exportedArchives = MutableEventFlow<List<java.io.File>>()
 	val exclusions = MutableEventFlow<Map<String, String>>()
@@ -96,7 +100,9 @@ class LocalListViewModel @Inject constructor(
 			combine(library.state, observeListModeWithTriggers(), localQuery, contentType, revision) { snapshot, mode, query, type, _ ->
 				CollectionState(snapshot, mode, query, type)
 			}.collect { state ->
-				content.value = buildContent(state.snapshot, state.mode, state.query, state.type)
+				val pages = buildContent(state.snapshot, state.mode, state.query, state.type)
+				overviewRows.value = pages.overview
+				content.value = pages.collection
 			}
 		}
 		launchJob(Dispatchers.Default) {
@@ -148,6 +154,10 @@ class LocalListViewModel @Inject constructor(
 		}
 	}
 	val resumeIntent = MutableEventFlow<ReaderIntent>()
+	fun importPdf(uri: Uri) {
+		launchLoadingJob(Dispatchers.IO) { library.importPdf(uri) }
+	}
+
 	fun addFolder(uri: Uri) {
 		if (folderJob?.isActive == true || refreshJob?.isActive == true) return
 		folderJob = launchLoadingJob(Dispatchers.IO) { library.addRoot(uri); scanCompleted.call(library.state.value.diagnoses.isEmpty()) }
@@ -159,7 +169,15 @@ class LocalListViewModel @Inject constructor(
 	fun confirmFolder(issue: LocalDiagnosis, node: LocalTreeScanner.Node) {
 		launchLoadingJob(Dispatchers.IO) { library.confirmManga(issue.rootUri, node) }
 	}
-	fun updateOptions(extensions: Boolean, filter: LocalReadingFilter, order: LocalLibrarySort) {
+	var pdfOnly = false
+        private set
+
+    fun filterPdf(enabled: Boolean) {
+        pdfOnly = enabled
+        revision.value++
+    }
+
+    fun updateOptions(extensions: Boolean, filter: LocalReadingFilter, order: LocalLibrarySort) {
 		launchLoadingJob(Dispatchers.IO) { library.setDisplayOptions(extensions, filter, order); revision.value++ }
 	}
 	fun requestExclusions() { launchJob(Dispatchers.IO) { exclusions.call(library.excluded()) } }
@@ -245,33 +263,29 @@ class LocalListViewModel @Inject constructor(
 		}
 	}
 
-	private suspend fun buildContent(snapshot: LocalLibrarySnapshot, mode: ListMode, query: String?, type: LocalContentType?): List<ListModel> {
+	private suspend fun buildContent(snapshot: LocalLibrarySnapshot, mode: ListMode, query: String?, type: LocalContentType?): LocalPages {
 		val ids = snapshot.books.map { it.id }
 		val histories = ids.chunked(500).flatMap { db.getHistoryDao().findByIds(it) }.associateBy { it.mangaId }
-		val result = ArrayList<ListModel>()
-		result += SmartLocalPanelModel(
+		val summary = ArrayList<ListModel>()
+		summary += SmartLocalSummaryModel(
 			folderCount = snapshot.roots.size,
 			titleCount = snapshot.books.size,
 			chapterCount = snapshot.books.sumOf { it.chapters.size },
-			query = query.orEmpty(),
-			contentType = type,
-			sort = library.sort,
-			readingFilter = library.readingFilter,
 		)
-		if (snapshot.excludedCount > 0) result += ListHeader(context.resources.getQuantityString(R.plurals.smart_local_hidden_titles, snapshot.excludedCount, snapshot.excludedCount),
+		if (snapshot.excludedCount > 0) summary += ListHeader(context.resources.getQuantityString(R.plurals.smart_local_hidden_titles, snapshot.excludedCount, snapshot.excludedCount),
 			R.string.smart_local_restore, LocalLibraryAction.Restore)
-		if (snapshot.diagnoses.isNotEmpty()) result += ListHeader(context.resources.getQuantityString(R.plurals.smart_local_attention_items, snapshot.diagnoses.size, snapshot.diagnoses.size),
+		if (snapshot.diagnoses.isNotEmpty()) summary += ListHeader(context.resources.getQuantityString(R.plurals.smart_local_attention_items, snapshot.diagnoses.size, snapshot.diagnoses.size),
 			R.string.smart_local_inspect, snapshot.diagnoses)
 		if (query.isNullOrBlank()) {
 			val discovered = snapshot.books.filter { (type == null || it.contentType == type) && it.newChapters > 0 }
 			val count = discovered.sumOf { it.newChapters }
-			if (count > 0) result += ListHeader(context.resources.getQuantityString(R.plurals.smart_local_discovered_chapters, count, count),
+			if (count > 0) summary += ListHeader(context.resources.getQuantityString(R.plurals.smart_local_discovered_chapters, count, count),
 				R.string.smart_local_mark_seen, LocalLibraryAction.Acknowledge(discovered.mapTo(HashSet()) { it.id }), buttonStyle = ListHeader.ButtonStyle.NOTICE)
 			val reading = snapshot.books.filter { book ->
 				(type == null || book.contentType == type) && histories[book.id]?.let { !book.isCompleted(it) } == true
 			}.sortedByDescending { histories[it.id]?.updatedAt }
 			if (reading.isNotEmpty()) {
-				result += ListHeader(R.string.smart_local_continue,
+				summary += ListHeader(R.string.smart_local_continue,
 					if (reading.size > 3) (if (showAllReading.value) R.string.smart_local_show_less else R.string.smart_local_see_all) else 0,
 					LocalLibraryAction.ContinueAll)
 				for (book in if (showAllReading.value) reading else reading.take(3)) {
@@ -284,21 +298,22 @@ class LocalListViewModel @Inject constructor(
 					val subtitle = if (chapter == null) context.getString(R.string.chapter_is_missing)
 						else if (book.isNovel) context.getString(R.string.smart_local_resume_novel, label, progress)
 						else context.getString(R.string.smart_local_resume_manga, label, history.page + 1)
-					result += SmartLocalResumeModel(book.toManga(library.showExtensions), subtitle, progress)
+					val manga = book.toManga(library.showExtensions)
+					summary += SmartLocalResumeModel(manga, subtitle, progress, book.displayBookTitle(manga.title))
 				}
 			}
 		}
 		val groups = library.groups()
 		if (groups.isNotEmpty()) {
-			result += ListHeader(context.getString(R.string.smart_local_groups_count, groups.size),
+			summary += ListHeader(context.getString(R.string.smart_local_groups_count, groups.size),
 				R.string.smart_local_manage_groups, LocalLibraryAction.Groups)
 			val available = snapshot.books.mapTo(HashSet()) { it.node.key }
 			val cards = groups.keys.sorted().map { name ->
 				SmartLocalGroupRowModel.Group(name, LocalGroupVisibility.count(groups, name, available))
 			}
-			result += SmartLocalGroupRowModel.rows(cards, showAllGroups.value)
+			summary += SmartLocalGroupRowModel.rows(cards, showAllGroups.value)
 			if (cards.size > SmartLocalGroupRowModel.COLLAPSED_LIMIT) {
-				result += ListHeader(
+				summary += ListHeader(
 					if (showAllGroups.value) context.getString(R.string.smart_local_groups_count, cards.size)
 					else context.getString(R.string.smart_local_groups_remaining, cards.size - SmartLocalGroupRowModel.COLLAPSED_LIMIT),
 					if (showAllGroups.value) R.string.smart_local_show_less else R.string.smart_local_see_all,
@@ -306,11 +321,20 @@ class LocalListViewModel @Inject constructor(
 				)
 			}
 		}
+
+		val result = ArrayList<ListModel>()
+		result += SmartLocalPanelModel(
+			query = query.orEmpty(),
+			contentType = type,
+			sort = library.sort,
+			readingFilter = library.readingFilter,
+		)
 		result += SmartLocalCollectionHeaderModel(mode)
 		// A deleted/renamed active group must not silently expose every title.
 		val selectedGroup = activeGroup.value
 		val booksByKey = snapshot.books.associateBy { it.id }
 		val manga = library.list(query, type).filter { item ->
+			if (pdfOnly && booksByKey[item.id]?.hasPdf != true) return@filter false
 			selectedGroup == null || booksByKey[item.id]?.let { book ->
 				LocalGroupVisibility.visible(selectedGroup, groups, book.node.key)
 			} == true
@@ -328,10 +352,11 @@ class LocalListViewModel @Inject constructor(
 				context.resources.getQuantityString(R.plurals.smart_local_chapters, book.chapters.size, book.chapters.size),
 				context.resources.getQuantityString(R.plurals.smart_local_unread_chapters, unread, unread),
 			)
+			val displayTitle = book.displayBookTitle(model.title).takeIf { it != model.title }
 			result += when (model) {
-				is MangaCompactListModel -> model.copy(subtitle = status, counter = book.chapters.size, isSaved = true)
-				is MangaDetailedListModel -> model.copy(subtitle = status, counter = book.chapters.size, isSaved = true)
-				is MangaGridModel -> model.copy(counter = book.chapters.size, isSaved = true)
+				is MangaCompactListModel -> model.copy(localDisplayTitle = displayTitle, subtitle = status, counter = book.chapters.size, isSaved = true)
+				is MangaDetailedListModel -> model.copy(localDisplayTitle = displayTitle, subtitle = status, counter = book.chapters.size, isSaved = true)
+				is MangaGridModel -> model.copy(localDisplayTitle = displayTitle, counter = book.chapters.size, isSaved = true)
 				else -> model
 			}
 		}
@@ -351,8 +376,10 @@ class LocalListViewModel @Inject constructor(
 			result += EmptyState(R.drawable.ic_empty_local, R.string.smart_local_collection, message,
 				if (snapshot.roots.isEmpty()) R.string.smart_local_add_folder else 0)
 		}
-		return result
+		return LocalPages(summary, result)
 	}
+
+	private data class LocalPages(val overview: List<ListModel>, val collection: List<ListModel>)
 
 	private data class CollectionState(
 		val snapshot: LocalLibrarySnapshot,

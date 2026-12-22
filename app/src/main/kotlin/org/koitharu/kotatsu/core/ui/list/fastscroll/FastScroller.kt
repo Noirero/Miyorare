@@ -33,6 +33,7 @@ import androidx.core.view.isVisible
 import androidx.core.view.updateLayoutParams
 import androidx.recyclerview.widget.RecyclerView
 import org.koitharu.kotatsu.R
+import org.koitharu.kotatsu.core.ui.normalChoicePalette
 import org.koitharu.kotatsu.core.util.ext.getThemeColor
 import org.koitharu.kotatsu.core.util.ext.isLayoutReversed
 import org.koitharu.kotatsu.databinding.FastScrollerBinding
@@ -168,6 +169,12 @@ class FastScroller @JvmOverloads constructor(
 			offset = getDimensionPixelOffset(R.styleable.FastScrollRecyclerView_scrollerOffset, offset)
 		}
 
+		context.normalChoicePalette()?.let { palette ->
+			handleColor = palette.primary
+			trackColor = palette.outlineVariant
+			bubbleColor = palette.primaryContainer
+			textColor = palette.onPrimaryContainer
+		}
 		setTrackColor(trackColor)
 		setHandleColor(handleColor)
 		setBubbleColor(bubbleColor)
@@ -451,7 +458,7 @@ class FastScroller @JvmOverloads constructor(
 	 */
 	fun setTrackColor(@ColorInt color: Int) {
 		if (trackImage == null) {
-			trackImage = ContextCompat.getDrawable(context, R.drawable.fastscroll_track)
+			trackImage = ContextCompat.getDrawable(context, R.drawable.fastscroll_track)?.mutate()
 		}
 
 		trackImage?.let {
@@ -469,7 +476,7 @@ class FastScroller @JvmOverloads constructor(
 		handleColor = color
 
 		if (handleImage == null) {
-			handleImage = ContextCompat.getDrawable(context, R.drawable.fastscroll_handle)
+			handleImage = ContextCompat.getDrawable(context, R.drawable.fastscroll_handle)?.mutate()
 		}
 
 		handleImage?.let {
@@ -499,7 +506,7 @@ class FastScroller @JvmOverloads constructor(
 		bubbleColor = color
 
 		if (bubbleImage == null) {
-			bubbleImage = ContextCompat.getDrawable(context, bubbleSize.drawableId)
+			bubbleImage = ContextCompat.getDrawable(context, bubbleSize.drawableId)?.mutate()
 		}
 
 		bubbleImage?.let {

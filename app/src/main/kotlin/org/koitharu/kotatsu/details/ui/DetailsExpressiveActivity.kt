@@ -259,10 +259,11 @@ class DetailsExpressiveActivity :
 		viewModel.isStatsAvailable.observe(this, menuInvalidator)
 		viewModel.remoteManga.observe(this, menuInvalidator)
 		viewModel.exhentaiDownloadedPresence.observe(this, menuInvalidator)
-		viewModel.mangaDetails.observe(this) {
+		viewModel.screenDetails.observe(this) {
 			it?.let { details -> title = details.toManga().title }
 			invalidateOptionsMenu()
 		}
+		viewModel.mangaDetails.map { it?.local != null }.distinctUntilChanged().observe(this, menuInvalidator)
 		viewModel.onChapterDownloadRenameMessage.observeEvent(this) { message ->
 			Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
 		}
@@ -553,13 +554,13 @@ class DetailsExpressiveActivity :
 		viewBinding.composeView.setContent {
 			org.koitharu.kotatsu.settings.compose.MiyorareTheme {
 				val density = androidx.compose.ui.platform.LocalDensity.current
-				val details by viewModel.mangaDetails.collectAsState()
+				val details by viewModel.screenDetails.collectAsState()
+				val liveDetails by viewModel.mangaDetails.collectAsState()
 				val history by viewModel.historyInfo.collectAsState()
 				val exhentaiDownloaded by viewModel.exhentaiDownloadedPresence.collectAsState()
 				val exhentaiPresentChapter by viewModel.exhentaiPresentChapter.collectAsState()
 				val chapterReleaseOrigin by viewModel.chapterReleaseCalendarOrigin.collectAsState()
 				val chapterPresentation by viewModel.groupedChapterPresentation.collectAsState()
-				val chapters = chapterPresentation.chapters
 				val chapterNotesQuery by viewModel.chapterNotesQuery.collectAsState()
 				val chapterOptions by viewModel.chapterListOptions.collectAsState()
 				val chapterBranches by viewModel.chapterBranchOptions.collectAsState()
@@ -583,6 +584,7 @@ class DetailsExpressiveActivity :
 				val expandedRelated by viewModel.expandedRelated.collectAsState()
 				val localSize by viewModel.localSize.collectAsState()
 				val indexedBook by viewModel.indexedLocalBook.collectAsState()
+                val localSnapshot by smartLocalLibrary.state.collectAsState()
 				val srcTitle by viewModel.cachedSourceTitle.collectAsState()
 				val coverUrl by viewModel.coverUrl.collectAsState()
 				val backdropUrl by viewModel.backdropUrl.collectAsState()
@@ -645,13 +647,13 @@ class DetailsExpressiveActivity :
 					}
 					DetailsExpressiveScreen(
 						details = details,
-						isExhentaiDownloaded = exhentaiDownloaded,
-						exhentaiPresentChapterId = exhentaiPresentChapter?.takeIf { it.first == details?.id }?.second,
+						downloadDetails = { liveDetails },
+						isExhentaiDownloaded = { exhentaiDownloaded },
+						exhentaiPresentChapterId = { exhentaiPresentChapter?.takeIf { it.first == details?.id }?.second },
 						note = mangaNote.value,
 						tags = tags,
 						historyInfo = history,
-						chapters = chapters,
-						chapterRanges = chapterPresentation.ranges,
+						chapterPresentation = { chapterPresentation },
 						chapterReleasePrediction = chapterReleaseOrigin?.prediction,
 						chapterNotesQuery = chapterNotesQuery,
 						isChapterFilterActive = chapterFilterActive,
@@ -666,8 +668,11 @@ class DetailsExpressiveActivity :
 						chaptersEmptyReason = chaptersEmptyReason,
 						expandedRelated = expandedRelated,
 						relatedDiscoveryEnabled = viewModel.isRelatedDiscoveryEnabled,
-						localSize = localSize,
-						indexedLocalBook = indexedBook,
+						localSize = { localSize },
+						indexedLocalBook = indexedBook?.let { indexed -> localSnapshot.books.find { it.id == indexed.id } },
+                        onPdfOptions = { id, shelf, mode ->
+                            lifecycleScope.launch { smartLocalLibrary.setPdfOptions(id, shelf, mode) }
+                        },
 						sourceTitle = srcTitle,
 						imageLoader = coil,
 						coverUrl = coverUrl,

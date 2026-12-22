@@ -1,6 +1,7 @@
 package org.koitharu.kotatsu.explore.ui.adapter
 
 import androidx.annotation.StringRes
+import org.koitharu.kotatsu.core.prefs.ListMode
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.model.unwrap
 import org.koitharu.kotatsu.explore.ui.model.MangaSourceItem
@@ -26,6 +27,21 @@ enum class ExploreSourceOrigin {
 	CUSTOM_PLUGIN,
 }
 
+/** Details uses the cached summary. The provider already has its own badge. */
+internal fun formatExploreSourceDetails(origin: ExploreSourceOrigin, summary: String?): String? {
+	val fields = summary?.split(" • ")?.map { it.trim() }?.filter { it.isNotEmpty() } ?: return null
+	val details = when (origin) {
+		ExploreSourceOrigin.EXTENSION_STORE -> fields.take(2) // language, version, optional repository
+		ExploreSourceOrigin.LNREADER -> fields
+		else -> fields.filterNot { field ->
+			field == "Kotatsu Runtime" || TsukiPluginProvider.entries.any {
+				it.toExploreSourceOrigin() == origin && field == it.wireName
+			}
+		}
+	}
+	return details.joinToString(" • ").ifBlank { null }
+}
+
 enum class ExploreSourceOriginFilter {
 	ALL,
 	MIYORARE_PACKS,
@@ -40,6 +56,11 @@ enum class ExploreSourceOriginFilter {
 data class ExploreSourceFiltersItem(
 	val origin: ExploreSourceOriginFilter,
 	val language: String?,
+	val expanded: Boolean = true,
+	val searching: Boolean = false,
+	val hasSources: Boolean = true,
+	val mode: ListMode = ListMode.GRID,
+	val modeEnabled: Boolean = true,
 ) : ListModel {
 	override fun areItemsTheSame(other: ListModel): Boolean = other is ExploreSourceFiltersItem
 }

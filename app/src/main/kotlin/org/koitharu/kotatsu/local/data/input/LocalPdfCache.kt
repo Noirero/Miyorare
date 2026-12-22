@@ -52,6 +52,11 @@ object LocalPdfCache {
 	suspend fun <T> withoutCoverRendering(block: suspend () -> T): T =
 		withContext(coverRenderingSuppressed.asContextElement(true)) { block() }
 
+	/** Read the native page tree once, without rasterizing pages or creating cache entries. */
+	internal fun validateDocument(file: File) = withRenderPermit {
+		openRenderer(file) { if (it.pageCount <= 0) throw IOException("PDF has no readable pages") }
+	}
+
 	fun renderCover(pdf: File): File? = runCatching {
 		val outputDir = cacheDirFor(pdf)
 		val coverFile = File(outputDir, COVER_FILE_NAME)
@@ -109,11 +114,11 @@ object LocalPdfCache {
 
 	private fun renderThumbnailDescriptor(descriptor: ParcelFileDescriptor, onStage: (String, Long) -> Unit): ByteArray? {
 		val started = System.nanoTime()
-		return PdfRenderer(descriptor).use { renderer ->
+		return withDocument(descriptor) { renderer ->
 			onStage("PDF_RENDERER_OPEN", System.nanoTime() - started)
-			if (renderer.pageCount <= 0) return@use null
+			if (renderer.pageCount <= 0) return@withDocument null
 			val renderStarted = System.nanoTime()
-			val bitmap = renderBitmap(renderer, 0, LocalCoverRecipe.STATIC_MAX_EDGE)
+			val bitmap = renderer.render(0, LocalCoverRecipe.STATIC_MAX_EDGE)
 			onStage("PDF_RENDER", System.nanoTime() - renderStarted)
 			try {
 				// The white render background is opaque even though ARGB is required by PdfRenderer.
@@ -158,7 +163,7 @@ object LocalPdfCache {
         expectedSize: Long,
         expectedModified: Long,
     ): List<File> {
-        val pageCount = PdfRenderer(ParcelFileDescriptor.dup(descriptor.fileDescriptor)).use { renderer ->
+        val pageCount = withDocument(descriptor) { renderer ->
             if (renderer.pageCount <= 0) throw IOException("PDF has no pages")
             renderer.pageCount
         }
@@ -258,12 +263,38 @@ object LocalPdfCache {
 		}
 	}
 
-	private inline fun <T> openRenderer(pdf: File, block: (PdfRenderer) -> T): T {
+	internal interface PageDocument {
+		val pageCount: Int
+		fun render(index: Int, maxEdge: Int): Bitmap
+	}
+
+	private fun <T> withDocument(descriptor: ParcelFileDescriptor, block: (PageDocument) -> T): T {
+		if (android.os.Build.VERSION.SDK_INT <= android.os.Build.VERSION_CODES.O_MR1) {
+			return OreoPdfService.read(checkNotNull(PlatformRegistry.applicationContext), descriptor, block)
+		}
+		return ParcelFileDescriptor.dup(descriptor.fileDescriptor).use { owned ->
+			val renderer = try {
+				PdfRenderer(owned)
+			} catch (e: SecurityException) {
+				throw IOException("This PDF uses password protection or unsupported security", e)
+			} catch (e: IOException) {
+				throw IOException("This PDF is damaged or cannot be opened", e)
+			}
+			renderer.use {
+				block(object : PageDocument {
+					override val pageCount get() = renderer.pageCount
+					override fun render(index: Int, maxEdge: Int) = renderNativePage(renderer, index, maxEdge)
+				})
+			}
+		}
+	}
+
+	private fun <T> openRenderer(pdf: File, block: (PageDocument) -> T): T {
 		if (!pdf.isFile || !pdf.canRead()) {
 			throw IOException("Cannot read PDF: $pdf")
 		}
 		return ParcelFileDescriptor.open(pdf, ParcelFileDescriptor.MODE_READ_ONLY).use { descriptor ->
-			PdfRenderer(descriptor).use(block)
+			withDocument(descriptor, block)
 		}
 	}
 
@@ -292,14 +323,14 @@ object LocalPdfCache {
         }
     }
 
-    private inline fun <T> openRenderer(uri: Uri, block: (PdfRenderer) -> T): T {
+    private fun <T> openRenderer(uri: Uri, block: (PageDocument) -> T): T {
         val context = checkNotNull(PlatformRegistry.applicationContext) {
             "Application context is not initialized"
         }
         val descriptor = context.contentResolver.openFileDescriptor(uri, "r")
             ?: throw IOException("Cannot reopen PDF document")
         return descriptor.use {
-            PdfRenderer(ParcelFileDescriptor.dup(it.fileDescriptor)).use(block)
+            withDocument(it, block)
         }
     }
 
@@ -325,7 +356,7 @@ object LocalPdfCache {
 	}
 
 	private fun renderPage(
-		renderer: PdfRenderer,
+		renderer: PageDocument,
 		pageIndex: Int,
 		outputDir: File,
 		outputFileName: String = pageFileName(pageIndex),
@@ -338,7 +369,7 @@ object LocalPdfCache {
 		ensureOutputDir(outputDir)
 
 		val tempFile = File(outputDir, outputFile.name + ".tmp")
-		val bitmap = renderBitmap(renderer, pageIndex, maxRenderDimension)
+		val bitmap = renderer.render(pageIndex, maxRenderDimension)
 		try {
 			tempFile.outputStream().buffered().use { output ->
 				if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) {
@@ -381,7 +412,7 @@ object LocalPdfCache {
 		}
 	}
 
-	private fun renderBitmap(renderer: PdfRenderer, pageIndex: Int, maxRenderDimension: Int): Bitmap =
+	internal fun renderNativePage(renderer: PdfRenderer, pageIndex: Int, maxRenderDimension: Int): Bitmap =
 		renderer.openPage(pageIndex).use { page ->
 			val maxPageSize = maxOf(page.width, page.height).coerceAtLeast(1)
 			val scale = minOf(PDF_RENDER_SCALE, maxRenderDimension / maxPageSize.toFloat())

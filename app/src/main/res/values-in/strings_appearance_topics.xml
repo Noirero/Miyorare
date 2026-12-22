@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="appearance_topic_theme">Tema &amp; warna</string>
+    <string name="appearance_topic_details">Detail manga</string>
+    <string name="appearance_topic_home">Layar utama &amp; navigasi</string>
+    <string name="appearance_topic_packs">Font &amp; ikon aplikasi</string>
+    <string name="appearance_topic_search">Cari pengaturan</string>
+    <string name="appearance_topic_empty">Pengaturan tidak ditemukan. Coba nama lain dalam bahasa Indonesia atau Inggris.</string>
+    <string name="appearance_topic_labels_on">Label bilah tampil</string>
+    <string name="appearance_topic_labels_off">Label bilah disembunyikan</string>
+    <string name="appearance_topic_style">Gaya %1$s</string>
+    <string name="appearance_topic_on">Hidup</string>
+    <string name="appearance_topic_off">Mati</string>
+    <string name="appearance_topic_needs_modern">Pilih Miyorare UI (Modern) di Tema &amp; warna untuk menggunakan %1$s.</string>
+    <string name="appearance_topic_needs_classic">Pilih Material 3 (Classic) untuk menggunakan %1$s.</string>
+    <string name="appearance_topic_needs_custom">Pilih tema visual Custom untuk menggunakan %1$s.</string>
+    <string name="appearance_topic_needs_image">Pilih gambar latar untuk menggunakan %1$s.</string>
+    <string name="appearance_topic_needs_sync">Aktifkan warna dari latar untuk menggunakan %1$s.</string>
+    <string name="appearance_topic_needs_accent">Matikan warna dari latar untuk menggunakan %1$s.</string>
+    <string name="appearance_topic_font">Font aplikasi</string>
+    <string name="appearance_topic_icons">Ikon aplikasi</string>
+    <string name="appearance_topic_builtin_font">Font bawaan</string>
+    <string name="appearance_topic_builtin_icons">Ikon bawaan</string>
+</resources>

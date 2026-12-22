@@ -1,3 +1,11 @@
+import com.android.build.api.instrumentation.AsmClassVisitorFactory
+import com.android.build.api.instrumentation.ClassContext
+import com.android.build.api.instrumentation.ClassData
+import com.android.build.api.instrumentation.InstrumentationParameters
+import com.android.build.api.instrumentation.InstrumentationScope
+import org.objectweb.asm.ClassVisitor
+import org.objectweb.asm.MethodVisitor
+import org.objectweb.asm.Opcodes
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 
@@ -101,6 +109,8 @@ android {
 		}
 	}
 	sourceSets {
+		// Exercise the pack transport on the JVM. Android loads the actual bundled APK.
+		test.kotlin.srcDir '../kotatsu-runtime/src/main/kotlin/org/miyorare/kotatsu/runtime/network'
 		preview.kotlin.srcDirs += 'src/release/kotlin'
 		preview.res.srcDirs += 'src/release/res'
 	}
@@ -256,6 +266,7 @@ dependencies {
 	implementation libs.play.services.auth
 
 	implementation libs.okhttp
+	implementation "com.wireguard.android:tunnel:1.0.20260102"
 	implementation libs.okhttp.brotli
 	implementation libs.okhttp.zstd
 	implementation libs.okhttp.tls
@@ -318,4 +329,35 @@ dependencies {
 
 	androidTestImplementation libs.hilt.android.testing
 	kspAndroidTest libs.hilt.android.compiler
+}
+
+// An installed HttpSource can override client and bypass NetworkModule entirely. Register
+// at the two public OkHttp entry points in this APK. The runtime APK has its own ABI and
+// negotiates network control separately. No request, URL or header goes through Gradle.
+abstract class VpnHttpDispatch implements AsmClassVisitorFactory<InstrumentationParameters.None> {
+    @Override boolean isInstrumentable(ClassData data) {
+        return data.className == 'okhttp3.OkHttpClient'
+    }
+
+    @Override ClassVisitor createClassVisitor(ClassContext context, ClassVisitor next) {
+        return new ClassVisitor(Opcodes.ASM9, next) {
+            @Override MethodVisitor visitMethod(int access, String name, String desc, String signature, String[] exceptions) {
+                MethodVisitor delegate = super.visitMethod(access, name, desc, signature, exceptions)
+                if (name != 'newCall' && name != 'newWebSocket') return delegate
+                return new MethodVisitor(Opcodes.ASM9, delegate) {
+                    @Override void visitCode() {
+                        super.visitCode()
+                        super.visitVarInsn(Opcodes.ALOAD, 0)
+                        super.visitMethodInsn(Opcodes.INVOKESTATIC, 'org/koitharu/kotatsu/core/network/vpn/VpnNetwork',
+                            'controlled', '(Lokhttp3/OkHttpClient;)Lokhttp3/OkHttpClient;', false)
+                        super.visitVarInsn(Opcodes.ASTORE, 0)
+                    }
+                }
+            }
+        }
+    }
+}
+
+androidComponents.onVariants(androidComponents.selector().all()) { variant ->
+    variant.instrumentation.transformClassesWith(VpnHttpDispatch.class, InstrumentationScope.ALL) { }
 }

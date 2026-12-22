@@ -36,6 +36,7 @@ import org.koitharu.kotatsu.core.nav.AppRouter
 import org.koitharu.kotatsu.core.nav.ReaderIntent
 import org.koitharu.kotatsu.core.nav.router
 import org.koitharu.kotatsu.core.ui.BaseFragment
+import org.koitharu.kotatsu.core.ui.applyNormalInputColors
 import org.koitharu.kotatsu.core.ui.dialog.setChoiceHeading
 import org.koitharu.kotatsu.core.util.ext.tryLaunch
 import org.koitharu.kotatsu.databinding.FragmentLibraryGroupDetailsBinding
@@ -606,6 +607,7 @@ class LibraryGroupDetailsFragment : BaseFragment<FragmentLibraryGroupDetailsBind
 		).attachToRecyclerView(list)
 
 		val jump = TextInputEditText(context).apply {
+			applyNormalInputColors()
 			hint = getString(R.string.library_group_find_chapter)
 			inputType = android.text.InputType.TYPE_CLASS_TEXT
 			doAfterTextChanged { query ->

@@ -11,6 +11,10 @@ internal data class ChapterRetry(
     val scroll: Int,
     val resume: Boolean,
     val peek: Boolean?,
+    val bookmarkImageId: Long? = null,
 ) {
+    // Chapter contents may change while the jump or an empty-chapter retry is pending.
+    fun bookmarkScroll(loadedId: Long?) = if (bookmarkImageId == null || loadedId == bookmarkImageId) scroll else 0
+
     fun isCurrent(latest: Long, chapter: Long?) = serial == latest && origin == chapter
 }

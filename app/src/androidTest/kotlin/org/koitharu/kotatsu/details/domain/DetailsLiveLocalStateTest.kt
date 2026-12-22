@@ -446,18 +446,46 @@ class DetailsLiveLocalStateTest {
 	}
 
 	@Test
-	fun nullEventWithRemovedRootStillRequestsDetailsReload() = runBlocking {
+	fun nullEventWithRemovedRootRestoresOnlineChaptersAndKeepsSourceCoverWithoutReload() = runBlocking {
+		assertLastCopyRemoval(sourceCover = "https://example.invalid/cover.jpg")
+	}
+
+	@Test
+	fun removingLastDownloadClearsLocalCoverWhenSourceHasNoArtwork() = runBlocking {
+		assertLastCopyRemoval(sourceCover = null)
+	}
+
+	private suspend fun assertLastCopyRemoval(sourceCover: String?) {
 		val file = cbz(root, 1)
-		val remote = remote()
-		val initial = MangaDetails(remote).copy(localManga = concrete(remote, listOf(file)))
-		val vm = viewModel(initial)
+		val remote = remote().copy(coverUrl = sourceCover, largeCoverUrl = null)
+		val localCover = "${file.toUri()}#1.jpg"
+		val local = concrete(remote.copy(coverUrl = localCover), listOf(file))
+		val online = MangaDetails(remote).copy(isLoaded = true, description = "Source metadata")
+		val vm = viewModel(online.copy(localManga = local))
+		val before = awaitChapters(vm) { it.downloadedIds() == setOf(1L) }
+		val downloaded = before.single { it.chapter.id == 1L }
+		assertEquals(LocalMangaSource, downloaded.chapter.source)
+		assertFalse(downloaded.canDownload)
+		assertEquals(sourceCover ?: localCover, withTimeout(5_000L) { vm.coverUrl.first { it != null } })
+
 		assertTrue(root.deleteRecursively())
 		val otherSpace = concrete(remote, listOf(cbz(privateRoot, 2)), privateRoot)
 
 		emit(null)
 		emit(otherSpace) // Serial barrier; this concrete event is rejected by the space boundary.
 
-		assertEquals(1, vm.reloads.get())
+		assertEquals(0, vm.reloads.get())
+		assertEquals(online, vm.mangaDetails.value)
+		val after = awaitChapters(vm) { it.downloadedIds().isEmpty() }
+		assertEquals(before.map { it.personalKey }, after.map { it.personalKey })
+		assertEquals(
+			remote.chapters.orEmpty().associate { it.id to it.url },
+			after.associate { it.chapter.id to it.chapter.url },
+		)
+		assertTrue(after.all { it.chapter.source == remote.source && it.canDownload })
+		assertTrue(after.none { it.isDownloading || it.isDownloaded })
+		assertEquals(sourceCover, vm.mangaDetails.value?.coverUrl)
+		withTimeout(5_000L) { vm.coverUrl.first { it == sourceCover } }
 	}
 
 	@Test

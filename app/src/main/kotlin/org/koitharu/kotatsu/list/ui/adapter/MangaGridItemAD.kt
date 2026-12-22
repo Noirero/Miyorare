@@ -119,19 +119,8 @@ fun mangaGridItemAD(
 	// bridge is available at this exact bind moment. Palette lookup only controls colour/glass data;
 	// falling back to the legacy 2dp grid margin here made canonical cards ~130.5dp wide.
 	val isNormalModernFavourites = hasCollectionBorder && !isPrivateFavouritesHost
-	val normalBorderStyle = if (isNormalModernFavourites && normalFavouritesCardBorder) {
-		appearancePreferences.getEnumValue(
-			MiyorareAppearance.KEY_FAVOURITES_CARD_BORDER_STYLE,
-			MiyorareFavouritesCardBorderStyle.DEFAULT,
-		)
-	} else {
-		MiyorareFavouritesCardBorderStyle.DEFAULT
-	}
-	val normalGlass = if (hasCollectionBorder) {
-		context.miyorareViewPaletteFromPreferences()?.neonGlass()
-	} else {
-		null
-	}
+	val normalPalette = if (hasCollectionBorder) context.miyorareViewPaletteFromPreferences() else null
+	val normalGlass = normalPalette?.neonGlass()
 	val modernBorderTint = ColorStateList.valueOf(modernBorder)
 	val normalBorderTint = ColorStateList.valueOf(normalGlass?.borderStrong ?: modernBorder)
 	val normalBadgeTint = ColorStateList.valueOf(normalGlass?.surfaceStrong ?: modernBadge)
@@ -203,12 +192,20 @@ fun mangaGridItemAD(
 		FavouritesCoverBorderState()
 	} else null
 
+	val coverBorder = if (coverBorderState != null) {
+		FavouritesCoverBorder(
+			binding.imageViewCover,
+			BorderColors(normalBorderTint.defaultColor, normalPalette?.accent ?: accent, normalPalette?.background ?: surface),
+		)
+	} else null
+	var normalBorderStyle = MiyorareFavouritesCardBorderStyle.DEFAULT
+	var aura: ShadowboxAura? = null
+	var recycled = false
+
 	fun syncLoadingBorder() {
 		val state = coverBorderState ?: return
-		val hidden = state.isPending
-		binding.imageViewCover.strokeWidth = if (!hidden && normalBorderStyle.hasStroke) {
-			MiyorareFavouritesVisualSpec.MANGA_CARD_BORDER_WIDTH_DP * density
-		} else 0f
+		val hidden = recycled || (state.isPending && normalBorderStyle != MiyorareFavouritesCardBorderStyle.SHADOWBOX)
+		coverBorder?.show(normalBorderStyle, ready = !hidden)
 		if ((itemView.getTag(R.id.tag_favourites_cover_pending) == true) != hidden) {
 			itemView.setTag(R.id.tag_favourites_cover_pending, hidden)
 			(itemView.parent as? RecyclerView)?.invalidate()
@@ -248,7 +245,7 @@ fun mangaGridItemAD(
 		val pendingMs = diagnosticPendingSince?.let { now - it } ?: 0L
 		PerformanceDiagnostics.cover(
 			recording, diagnosticHolder, event, accepted, state.isPending, pendingMs,
-			binding.imageViewCover.strokeWidth > 0f, normalBorderStyle.hasGlow && !state.isPending,
+			coverBorder?.visible == true, normalBorderStyle.hasGlow && !state.isPending && !recycled,
 		)
 		if (!state.isPending) {
 			diagnosticProbe?.let(itemView::removeCallbacks)
@@ -258,11 +255,17 @@ fun mangaGridItemAD(
 	}
 
 	if (coverBorderState != null) {
+		onViewRecycled {
+			// Preserve same-URL request identity, but never reveal an unbound holder on a late callback.
+			recycled = true
+			syncLoadingBorder()
+		}
 		// One listener per holder. A payload rebind can reuse the current Coil request.
 		binding.imageViewCover.addImageRequestListener(object : ImageRequest.Listener {
 			override fun onStart(request: ImageRequest) {
 				val token = request.extras[coverBorderRequestTokenKey]
 				val accepted = coverBorderState.start(request.data, token?.bindingIdentity, token)
+				if (accepted) aura?.reset()
 				syncLoadingBorder()
 				recordBorder(CoverEvent.START, accepted)
 			}
@@ -270,6 +273,7 @@ fun mangaGridItemAD(
 			override fun onSuccess(request: ImageRequest, result: SuccessResult) {
 				val accepted = coverBorderState.finish(request.extras[coverBorderRequestTokenKey])
 				syncLoadingBorder()
+				if (accepted) aura?.loaded(result, binding.imageViewCover.coil)
 				recordBorder(CoverEvent.SUCCESS, accepted)
 			}
 
@@ -295,15 +299,16 @@ fun mangaGridItemAD(
 		if (isModern) {
 			val normalNeon = normalGlass != null
 			binding.imageViewCover.shapeAppearanceModel = modernCoverShape
-			binding.imageViewCover.strokeColor = if (hasCollectionBorder) {
-				if (normalNeon) normalBorderTint else modernBorderTint
-			} else defaultCoverStrokeColor
-			binding.imageViewCover.strokeWidth = when {
-				isNormalModernFavourites && normalFavouritesCardBorder && !normalBorderStyle.hasStroke -> 0f
-				hasCollectionBorder -> MiyorareFavouritesVisualSpec.MANGA_CARD_BORDER_WIDTH_DP * density
-				else -> defaultCoverStrokeWidth
+			if (coverBorderState != null) {
+				syncLoadingBorder()
+			} else {
+				binding.imageViewCover.strokeColor = if (hasCollectionBorder) {
+					if (normalNeon) normalBorderTint else modernBorderTint
+				} else defaultCoverStrokeColor
+				binding.imageViewCover.strokeWidth = if (hasCollectionBorder) {
+					MiyorareFavouritesVisualSpec.MANGA_CARD_BORDER_WIDTH_DP * density
+				} else defaultCoverStrokeWidth
 			}
-			syncLoadingBorder()
 			binding.viewScrim.background = modernScrim
 			binding.textViewTitle.setTextColor(if (normalNeon) normalGlass!!.content else onSurface)
 			binding.textViewTitle.setTextSize(
@@ -417,6 +422,25 @@ fun mangaGridItemAD(
 	}
 
 	bind { payloads ->
+		if (coverBorderState != null) {
+			recycled = false
+			val name = appearancePreferences.getString(
+				MiyorareAppearance.KEY_FAVOURITES_CARD_BORDER_STYLE,
+				MiyorareFavouritesCardBorderStyle.DEFAULT.name,
+			)
+			if (normalBorderStyle.name != name) normalBorderStyle = MiyorareFavouritesCardBorderStyle.resolve(name)
+		}
+		if (coverBorder != null) {
+			if (normalBorderStyle == MiyorareFavouritesCardBorderStyle.SHADOWBOX) {
+				val shadow = aura ?: ShadowboxAura(coverBorder).also { aura = it }
+				shadow.bind(item.coverUrl?.let { ShadowboxAura.Key(item.manga.id, it) })
+			} else aura?.bind(null)
+			binding.favouriteCoverOverlays.configureTitlePanel(
+				appearancePreferences.getInt(MiyorareAppearance.KEY_FAVOURITES_TITLE_BACKGROUND_OPACITY,
+					MiyorareAppearance.DEFAULT_TITLE_OPACITY),
+				normalBorderStyle.titleClearanceDp, item.progress?.isValid() == true,
+			)
+		}
 		val borderBindingChanged = coverBorderState?.bind(item.coverUrl) == true
 		binding.imageViewCover.coverBorderBindingIdentity = coverBorderState?.requestBindingIdentity
 		itemView.setTooltipCompat(item.getSummary(context))
@@ -496,7 +520,7 @@ fun mangaGridItemAD(
 		binding.textViewTitleOverlay.text = displayTitle
 		binding.textViewTitle.text = displayTitle
 		binding.textViewTitleOverlay.isVisible = isTitleOverCover && !effectiveCoverOverlay
-		binding.viewScrim.isVisible = isTitleOverCover
+		binding.viewScrim.isVisible = isTitleOverCover && coverBorderState == null
 		binding.textViewTitle.isVisible = !item.isTitleHidden && !isTitleOverCover
 		binding.progressView.setProgress(item.progress, PAYLOAD_PROGRESS_CHANGED in payloads)
 		binding.imageViewPin.isVisible = item.isPinned && !effectiveCoverOverlay
@@ -529,6 +553,7 @@ fun mangaGridItemAD(
 						context.resources.getDimensionPixelSize(R.dimen.library_indicator_spacing)
 				} else 0
 		}
+		coverBorder?.finishBinding()
 		binding.imageViewCover.setImageAsync(
 			item.coverUrl,
 			item.manga,

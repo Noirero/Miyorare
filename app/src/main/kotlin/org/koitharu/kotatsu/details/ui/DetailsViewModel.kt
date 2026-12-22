@@ -4,6 +4,7 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -292,8 +293,12 @@ class DetailsViewModel @Inject constructor(
 
 	val remoteManga = MutableStateFlow<Manga?>(null)
 
+	// The merged snapshot still owns reading, chapter mapping, files and cover fallback.
+	// A new physical copy alone must not restart the source screen or its recommendations.
+	internal val screenDetails = mangaDetails.screenDetailsIn(viewModelScope)
+
 	private val releasePredictionRefreshTime = MutableStateFlow(System.currentTimeMillis())
-	val chapterReleaseCalendarOrigin = combine(mangaDetails, selectedBranch, selectedScanlator, releasePredictionRefreshTime) { details, branch, scanlator, _ ->
+	val chapterReleaseCalendarOrigin = combine(screenDetails, selectedBranch, selectedScanlator, releasePredictionRefreshTime) { details, branch, scanlator, _ ->
 		// Source results can arrive after onStart (including synthetic "just now" dates).
 		// Sample the clock for every calculation rather than treating that result as future data.
 		sourceReleasePredictionItem(details, branch, scanlator, System.currentTimeMillis(), ZoneId.systemDefault())
@@ -354,7 +359,7 @@ class DetailsViewModel @Inject constructor(
 			}
 		}.stateIn(viewModelScope + Dispatchers.Default, SharingStarted.WhileSubscribed(5000), 0L)
 
-	val cachedSourceTitle = mangaDetails
+	val cachedSourceTitle = screenDetails
 		.mapLatest { details ->
 			if (details == null) null else database.getMangaDao().findSourceTitle(mangaId)
 		}
@@ -593,7 +598,7 @@ class DetailsViewModel @Inject constructor(
 	// disabled in the ViewModel, so a persisted closed eye never triggers source/network work before
 	// Compose has restored the user's preference. mapLatest cancels the in-flight load when hidden.
 	val genreRecommendations: StateFlow<GenreRecommendationsUiState> = combine(
-		mangaDetails,
+		screenDetails,
 		genreRecommendationsVisible,
 		genreRecommendationsActive,
 		genreRecommendationsRetryTrigger,
@@ -631,8 +636,8 @@ class DetailsViewModel @Inject constructor(
 		genreRecommendationsRetryTrigger.value += 1
 	}
 
-	val tags = manga.mapLatest {
-		mangaListMapper.mapTags(it?.tags.orEmpty())
+	val tags = screenDetails.mapLatest {
+		mangaListMapper.mapTags(it?.toManga()?.tags.orEmpty())
 	}.stateIn(viewModelScope + Dispatchers.Default, SharingStarted.Eagerly, emptyList())
 
 	val branches: StateFlow<List<MangaBranch>> = combine(
@@ -930,9 +935,9 @@ class DetailsViewModel @Inject constructor(
 					}
 					mangaDetails.update { previous ->
 						val local = previous?.local
-						// A confirmed archive can arrive while the source refresh is in flight.
-						if (it.isOfficialExhentai && previous?.id == it.id &&
-							local != null && local !== localFromLoad && local.file.exists()
+						// A download or removal can supersede the load's earlier filesystem snapshot.
+						if (!it.isLocal && previous?.id == it.id && !previous.isLocal &&
+							local !== localFromLoad && (local == null || local.file.exists())
 						) it.copy(localManga = local) else it
 					}
 					localFromLoad = it.local
@@ -988,6 +993,9 @@ class DetailsViewModel @Inject constructor(
 		return scrobbler
 	}
 }
+
+internal fun StateFlow<MangaDetails?>.screenDetailsIn(scope: CoroutineScope) =
+	map { it?.screenSnapshot() }.stateIn(scope, SharingStarted.Eagerly, value?.screenSnapshot())
 
 private fun MangaDetails?.hasRenderableSnapshot(): Boolean {
 	return this != null && (isLoaded || description != null || allChapters.isNotEmpty())

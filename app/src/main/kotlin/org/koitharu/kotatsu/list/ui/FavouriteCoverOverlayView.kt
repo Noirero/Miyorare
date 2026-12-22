@@ -2,7 +2,12 @@ package org.koitharu.kotatsu.list.ui
 
 import android.content.Context
 import android.content.res.ColorStateList
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.InsetDrawable
 import android.text.StaticLayout
@@ -18,6 +23,8 @@ import androidx.core.view.children
 import androidx.core.view.isVisible
 import org.koitharu.kotatsu.BuildConfig
 import org.koitharu.kotatsu.R
+import org.koitharu.kotatsu.core.prefs.MiyorareAppearance
+import org.koitharu.kotatsu.core.ui.MiyorareVisualTokens
 import org.koitharu.kotatsu.core.ui.widgets.BadgeView
 import org.koitharu.kotatsu.list.ui.model.ModernCoverReadingState
 import org.koitharu.kotatsu.list.ui.model.ModernCoverState
@@ -68,7 +75,37 @@ class FavouriteCoverOverlayView @JvmOverloads constructor(context: Context, attr
 		clipChildren = true
 	}
 
+	private var titlePaint: Paint? = null
+	private var fadeEnd = -1f
+	private var edgeDp = 0f
+	private var reserveProgress = true
+	internal val titlePanel = RectF()
+	internal val titlePanelAlpha: Int get() = titlePaint?.alpha ?: 0
+
+	/** Opt-in only for Normal Favourites book grids and their previews. */
+	internal fun configureTitlePanel(percent: Int, edge: Float, hasProgress: Boolean) {
+		val paint = titlePaint ?: Paint(Paint.ANTI_ALIAS_FLAG).also { titlePaint = it }
+		paint.alpha = (MiyorareAppearance.titleOpacity(percent) * 255f / 100f).roundToInt()
+		edgeDp = edge
+		reserveProgress = hasProgress
+		invalidate()
+	}
+
+	override fun dispatchDraw(canvas: Canvas) {
+		val paint = titlePaint
+		if (paint != null && paint.alpha != 0 && !titlePanel.isEmpty) {
+			// The border is a separate layer above the cover. Only the text needs its clearance.
+			val r = MiyorareVisualTokens.RADIUS_COVER_DP * density
+			val save = canvas.save()
+			canvas.clipRect(titlePanel)
+			canvas.drawRoundRect(0f, 0f, titlePanel.right, titlePanel.bottom, r, r, paint)
+			canvas.restoreToCount(save)
+		}
+		super.dispatchDraw(canvas)
+	}
+
 	fun bind(value: ModernCoverState, onReadClick: (View) -> Unit) {
+		val titleChanged = model?.title != value.title
 		model = value
 		styledMetrics = null
 		styledActionSize = -1
@@ -78,6 +115,9 @@ class FavouriteCoverOverlayView @JvmOverloads constructor(context: Context, attr
 		if (value.readingState == ModernCoverReadingState.PENDING) number.text = "…"
 		counterNumber.number = value.legacyCounter
 		titleView.text = value.title
+		// place() stores fixed child dimensions. TextView can reflow the new text without
+		// invalidating its measured height. Remeasure it in this bind's layout pass.
+		if (titlePaint != null && titleChanged) titleView.forceLayout()
 		language.text = value.languageLabel
 		isSelected = false
 		// Recycled views must not retain a listener, slot, selection transform or compacted visibility.
@@ -134,13 +174,18 @@ class FavouriteCoverOverlayView @JvmOverloads constructor(context: Context, attr
 		try {
 		val metrics = FavouriteCoverOverlayMetrics.resolve(w / density, h / density)
 		fun px(dp: Float) = (dp * density).roundToInt()
-		val inset = px(metrics.inset)
+		val panel = titlePaint != null
+		val inset = if (panel) maxOf(px(metrics.inset), px(edgeDp + 1f)) else px(metrics.inset)
+		val textInset = if (panel) maxOf(inset, px(edgeDp + 4f), px(9f)) else inset
+		val titleWidth = (w - textInset * 2).coerceAtLeast(1)
+		val titlePadding = if (panel) px(4f) else 0
 		val gap = px(metrics.gap)
 		val padding = px(metrics.padding)
 		val radius = px(metrics.radius).toFloat()
 		val innerWidth = (w - inset * 2).coerceAtLeast(0)
 		// All Modern covers reserve the accepted 14dp Progress track plus its 4dp bottom inset.
-		val bottom = h - px(FavouriteCoverOverlayMetrics.PROGRESS_RESERVED_DP) - gap
+		val bottom = if (reserveProgress) h - px(FavouriteCoverOverlayMetrics.PROGRESS_RESERVED_DP) - gap else h - textInset
+		val metadataGap = gap + titlePadding
 		val selectionSize = resources.getDimensionPixelSize(R.dimen.manga_status_ribbon_width)
 		val top = inset + if (isSelected) selectionSize +
 			resources.getDimensionPixelSize(R.dimen.library_indicator_spacing) else 0
@@ -249,12 +294,12 @@ class FavouriteCoverOverlayView @JvmOverloads constructor(context: Context, attr
 		measureNatural(statuses, innerWidth)
 		var showStatuses = statusItems.any { it.isVisible }
 		var showTitle = value.isTitleOverCover && !value.isTitleHidden
-		val naturalTitle = StaticLayout.Builder.obtain(value.title, 0, value.title.length, titleView.paint, innerWidth.coerceAtLeast(1))
+		val naturalTitle = StaticLayout.Builder.obtain(value.title, 0, value.title.length, titleView.paint, titleWidth)
 			.setIncludePad(false).setLineSpacing(0f, 0.96f).setMaxLines(2).build()
 		val titleLines = if (naturalTitle.height > bottom ||
 			(showStatuses && top + statuses.measuredHeight + gap > bottom - naturalTitle.height)) 1 else 2
 		if (titleView.maxLines != titleLines) titleView.maxLines = titleLines
-		measureNatural(titleView, innerWidth)
+		measureNatural(titleView, titleWidth)
 		if (titleView.measuredHeight > bottom) showTitle = false
 		var titleTop = bottom - if (showTitle) titleView.measuredHeight else 0
 		var topLimit = titleTop - gap
@@ -314,7 +359,7 @@ class FavouriteCoverOverlayView @JvmOverloads constructor(context: Context, attr
 		// Metadata precedes the action in compaction priority. Measure even a previously GONE group.
 		measureNatural(metadata, w)
 		val showMetadata = (value.isLocalSource || !value.languageLabel.isNullOrBlank()) &&
-			metadata.measuredWidth <= innerWidth && (usedTop + gap <= titleTop - gap - metadata.measuredHeight ||
+			metadata.measuredWidth <= innerWidth && (usedTop + gap <= titleTop - metadataGap - metadata.measuredHeight ||
 				// Legacy LOCAL fallback ignores usedTop; on compact cards it could overlap
 				// unread/status chrome after the title yields its slot to those indicators.
 				(metrics.scale >= 0.8f && value.isLocalSource && !showTitle &&
@@ -330,17 +375,17 @@ class FavouriteCoverOverlayView @JvmOverloads constructor(context: Context, attr
 			styledActionSize = px(metrics.actionSize)
 		}
 		action.measure(exact(target), exact(target))
-		val textWidthBesideAction = innerWidth - target - gap
+		val textWidthBesideAction = innerWidth - target - gap - (textInset - inset)
 		var showAction = value.showContinueReading && target <= innerWidth && usedTop + gap <= bottom - target &&
 			(!showTitle || textWidthBesideAction >= px(FavouriteCoverOverlayMetrics.MIN_ACTION_TEXT_WIDTH_DP)) &&
 			(!showMetadata || metadata.measuredWidth <= textWidthBesideAction)
 		if (showAction && showTitle) {
 			measureNatural(titleView, textWidthBesideAction)
 			val candidateTop = bottom - titleView.measuredHeight
-			val contentTop = candidateTop - if (showMetadata) gap + metadata.measuredHeight else 0
+			val contentTop = candidateTop - if (showMetadata) metadataGap + metadata.measuredHeight else titlePadding
 			if (usedTop + gap > contentTop) {
 				showAction = false
-				measureNatural(titleView, innerWidth)
+				measureNatural(titleView, titleWidth)
 			} else titleTop = candidateTop
 		}
 		// Apply final visibility once; temporary visibility toggles during measure can cause layout loops.
@@ -352,8 +397,8 @@ class FavouriteCoverOverlayView @JvmOverloads constructor(context: Context, attr
 		action.isVisible = showAction
 		action.setOnClickListener(if (showAction) OnClickListener { readClick?.invoke(it) } else null)
 		action.isClickable = showAction
-		place(titleView, inset, titleTop)
-		place(metadata, inset, titleTop - gap - metadata.measuredHeight)
+		place(titleView, textInset, titleTop)
+		place(metadata, inset, titleTop - metadataGap - metadata.measuredHeight)
 		place(action, w - inset - target, bottom - target)
 		updateAccessibility(value)
 		} finally {
@@ -424,6 +469,26 @@ class FavouriteCoverOverlayView @JvmOverloads constructor(context: Context, attr
 			val h = if (child.isVisible) child.measuredHeight else 0
 			child.layout(params.leftMargin, params.topMargin, params.leftMargin + w, params.topMargin + h)
 		}
+		val paint = titlePaint ?: return
+		if (!titleView.isVisible || width == 0 || height == 0) {
+			titlePanel.setEmpty()
+			return
+		}
+
+		// Reach the slider's maximum at the first line. Limit the fade above it on compact cards.
+		val end = titleView.top.coerceAtLeast(1).toFloat()
+		val fade = minOf(height * 0.18f, height * 0.08f + titleView.height * 0.6f)
+		val start = (end - fade).coerceAtLeast(0f)
+		if (titlePanel.isEmpty || titlePanel.top != start || fadeEnd != end) {
+			// Ease both ends of the transition. Opacity changes only modulate the cached shader.
+			paint.shader = LinearGradient(
+				0f, start, 0f, end,
+				intArrayOf(Color.TRANSPARENT, 0x24000000, 0x80000000.toInt(), 0xdc000000.toInt(), Color.BLACK),
+				null, Shader.TileMode.CLAMP,
+			)
+			fadeEnd = end
+		}
+		titlePanel.set(0f, start, width.toFloat(), height.toFloat())
 	}
 
 	private fun exact(size: Int) = MeasureSpec.makeMeasureSpec(size, MeasureSpec.EXACTLY)

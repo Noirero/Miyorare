@@ -1,6 +1,7 @@
 package org.koitharu.kotatsu.core
 
 import android.app.Application
+import org.koitharu.kotatsu.core.network.vpn.VpnNetwork
 import androidx.lifecycle.ProcessLifecycleOwner
 import android.content.ComponentName
 import android.content.Context
@@ -52,6 +53,7 @@ import org.koitharu.kotatsu.settings.work.WorkScheduleManager
 import org.koitharu.kotatsu.tsuki.EhentaiSessionManager
 import org.koitharu.kotatsu.widget.common.WidgetThemeWatcher
 
+@dagger.hilt.android.migration.CustomInject
 @HiltAndroidApp
 open class BaseApp : Application(), Configuration.Provider {
 
@@ -105,8 +107,14 @@ open class BaseApp : Application(), Configuration.Provider {
 			.setWorkerFactory(workerFactory)
 			.build()
 
+	// Only the PDF compatibility service has an isolated UID. It receives descriptors over
+	// Binder and must never initialize the database, preferences, network or background work.
+	protected val isIsolatedPdfWorker: Boolean get() = !android.os.Process.isApplicationUid(android.os.Process.myUid())
+
 	override fun onCreate() {
 		super.onCreate()
+		if (isIsolatedPdfWorker) return
+		dagger.hilt.android.migration.CustomInjection.inject(this)
 		PlatformRegistry.applicationContext = this // TODO replace with OkHttp.initialize
 		if (ACRA.isACRASenderServiceProcess()) {
 			return
@@ -164,6 +172,8 @@ open class BaseApp : Application(), Configuration.Provider {
 
 	override fun attachBaseContext(base: Context) {
 		super.attachBaseContext(base)
+		if (isIsolatedPdfWorker) return
+		VpnNetwork.gate.restore(base.noBackupFilesDir)
 		initializeMiyorareDesignStyleDefault(base)
 		if (ACRA.isACRASenderServiceProcess()) {
 			return

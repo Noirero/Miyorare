@@ -9,6 +9,25 @@
     <uses-permission android:name="android.permission.REORDER_TASKS" />
 
     <application>
+        <!-- Disposable test worker for the extension isolation experiment. No release component. -->
+        <service
+            android:name="org.koitharu.kotatsu.core.network.vpn.IsolatedTransportProbe"
+            android:enabled="false"
+            android:exported="false"
+            android:isolatedProcess="true"
+            android:process=":vpn_transport_probe" />
+        <!-- VPN ownership must be in the instrumented UID. Only the emulator test enables
+             this component temporarily. It never starts or establishes a VPN on its own. -->
+        <service
+            android:name="org.koitharu.kotatsu.core.network.vpn.VpnTestHost"
+            android:enabled="false"
+            android:exported="false"
+            android:permission="android.permission.BIND_VPN_SERVICE">
+            <intent-filter>
+                <action android:name="android.net.VpnService" />
+            </intent-filter>
+            <meta-data android:name="android.net.VpnService.SUPPORTS_ALWAYS_ON" android:value="false" />
+        </service>
         <activity
             android:name="org.koitharu.kotatsu.tsuki.GlobalValidationActivity"
             android:enabled="${globalValidationEnabled}"

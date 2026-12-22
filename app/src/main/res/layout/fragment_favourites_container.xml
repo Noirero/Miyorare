@@ -30,7 +30,7 @@
 					android:layout_weight="1"
 					android:orientation="vertical">
 
-					<TextView
+					<org.koitharu.kotatsu.core.ui.FavouritesTitleView
 						android:id="@+id/text_favourites_title"
 						android:layout_width="match_parent"
 						android:layout_height="wrap_content"

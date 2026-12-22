@@ -12,6 +12,7 @@ import androidx.appcompat.widget.AppCompatButton
 import androidx.appcompat.widget.AppCompatTextView
 import com.google.android.material.radiobutton.MaterialRadioButton
 import org.koitharu.kotatsu.R
+import org.koitharu.kotatsu.core.ui.applyNormalChoiceColors
 import org.koitharu.kotatsu.local.domain.DownloadedMangaResolver
 import java.io.File
 
@@ -19,6 +20,7 @@ import java.io.File
 internal class ExhentaiReadPickerContent(
     context: Context,
     private val choices: List<DownloadedMangaResolver.ExhentaiReadChoice>,
+    privateOnly: Boolean = false,
     private val canInteract: () -> Boolean,
 ) : ScrollView(context) {
     private val group = RadioGroup(context).apply {
@@ -44,6 +46,7 @@ internal class ExhentaiReadPickerContent(
             val folder = file.parentFile?.name.orEmpty()
             val shortFolder = if (folder.length > 64) folder.take(36) + "…" + folder.takeLast(24) else folder
             val radio = MaterialRadioButton(context).apply {
+                if (!privateOnly) applyNormalChoiceColors()
                 id = View.generateViewId()
                 tag = "exhentai-choice-$index"
                 text = buildString {

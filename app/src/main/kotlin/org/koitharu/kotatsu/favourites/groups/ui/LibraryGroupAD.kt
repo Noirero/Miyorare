@@ -12,9 +12,10 @@ import org.koitharu.kotatsu.favourites.groups.domain.LibraryGroup
 import org.koitharu.kotatsu.favourites.ui.FavouritesActivity
 import org.koitharu.kotatsu.list.ui.model.ListModel
 
-fun libraryGroupAD(
+internal fun libraryGroupAD(
 	onManage: (LibraryGroup, View) -> Unit,
 	onLongClick: (LibraryGroup, View) -> Boolean,
+	covers: LibraryGroupCoverActions,
 ) = adapterDelegateViewBinding<LibraryGroupListModel, ListModel, ItemMangaListBinding>(
 	{ inflater, parent -> ItemMangaListBinding.inflate(inflater, parent, false) },
 ) {
@@ -26,6 +27,8 @@ fun libraryGroupAD(
 		)
 	}
 	itemView.setOnLongClickListener { view -> onLongClick(item.group, view) }
+	val preview = LibraryGroupCoverBinding(itemView, binding.imageViewCover, covers)
+	onViewRecycled { preview.clear() }
 	bind {
 		binding.textViewTitle.text = item.title
 		binding.textViewSubtitle.textAndVisible = context.resources.getQuantityString(
@@ -33,10 +36,17 @@ fun libraryGroupAD(
 			item.memberCount,
 			item.memberCount,
 		)
-		if (item.group.coverUrl != null) {
-			binding.imageViewCover.setImageAsync(item.coverUrl, manga = null)
+		val paging = preview.bind(item.group)
+		if (paging) {
+			if (binding.imageViewCover.isVisible) binding.imageViewCover.disposeImage()
+			binding.imageViewCover.visibility = View.INVISIBLE
 		} else {
-			binding.imageViewCover.setImageAsync(item.coverUrl, item.fallbackCoverSource)
+			binding.imageViewCover.isVisible = true
+			if (item.group.coverUrl != null || item.group.members.isEmpty()) {
+				binding.imageViewCover.setImageAsync(item.coverUrl, manga = null)
+			} else {
+				binding.imageViewCover.setImageAsync(item.coverUrl, item.fallbackCoverSource)
+			}
 		}
 		binding.imageViewPin.isVisible = item.isPinned
 		binding.badge.isVisible = false

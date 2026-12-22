@@ -30,6 +30,7 @@ import org.koitharu.kotatsu.reader.domain.PageLoader
 import org.koitharu.kotatsu.reader.ui.LibraryGroupReaderNavigationController
 import org.koitharu.kotatsu.reader.ui.ReaderActivity
 import org.koitharu.kotatsu.reader.ui.ReaderState
+import org.koitharu.kotatsu.reader.ui.WebtoonBookmark
 import org.koitharu.kotatsu.reader.ui.pager.BaseReaderAdapter
 import org.koitharu.kotatsu.reader.ui.pager.BaseReaderFragment
 import org.koitharu.kotatsu.reader.ui.pager.ReaderPage
@@ -178,11 +179,8 @@ class WebtoonReaderFragment : BaseReaderFragment<FragmentReaderWebtoonBinding>()
 		val currentItem = recyclerView.findCurrentPagePosition()
 		val adapter = recyclerView.adapter as? BaseReaderAdapter<*>
 		val page = adapter?.getItemOrNull(currentItem) ?: return@run null
-		ReaderState(
-			chapterId = page.chapterId,
-			page = page.index,
-			scroll = (recyclerView.findViewHolderForAdapterPosition(currentItem) as? WebtoonHolder)?.getScrollY() ?: 0,
-		)
+		val holder = recyclerView.findViewHolderForAdapterPosition(currentItem) as? WebtoonHolder
+		holder?.stateForSave(page)
 	}
 
 	override fun onZoomIn() {
@@ -220,6 +218,18 @@ class WebtoonReaderFragment : BaseReaderFragment<FragmentReaderWebtoonBinding>()
 				nestedScrollBy(0, (height * 0.9).toInt() * delta)
 			}
 		}
+	}
+
+	internal fun openLoadedBookmark(target: WebtoonBookmark): Boolean {
+		val adapter = readerAdapter ?: return false
+		for (position in 0 until adapter.itemCount) {
+			val page = adapter.getItem(position)
+			if (target.matches(page.id, page.chapterId, page.index)) {
+				moveTo(position, page, target.state)
+				return true
+			}
+		}
+		return false
 	}
 
 	override fun switchPageTo(position: Int, smooth: Boolean) {

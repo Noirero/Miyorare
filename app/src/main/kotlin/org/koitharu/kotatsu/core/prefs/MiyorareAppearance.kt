@@ -10,10 +10,48 @@ enum class MiyorareFavouritesCardBorderStyle(
 	@StringRes val titleResId: Int,
 	val hasStroke: Boolean,
 	val hasGlow: Boolean,
+	val animated: Boolean = false,
 ) {
 	DEFAULT(R.string.miyorare_favourites_border_default, hasStroke = true, hasGlow = true),
 	THIN(R.string.miyorare_favourites_border_thin, hasStroke = true, hasGlow = false),
 	NONE(R.string.miyorare_favourites_border_none, hasStroke = false, hasGlow = false),
+	BOLD(R.string.miyorare_favourites_border_bold, hasStroke = true, hasGlow = false),
+	GRADIENT(R.string.miyorare_favourites_border_gradient, hasStroke = true, hasGlow = false),
+	CORNER(R.string.miyorare_favourites_border_corner, hasStroke = true, hasGlow = false),
+	BEVEL(R.string.miyorare_favourites_border_bevel, hasStroke = true, hasGlow = false),
+	SHADOWBOX(R.string.miyorare_favourites_border_shadowbox, hasStroke = true, hasGlow = false),
+	SINGLE_FLOW(R.string.miyorare_favourites_border_single_flow, hasStroke = true, hasGlow = false, animated = true),
+	ROTATING_GRADIENT(R.string.miyorare_favourites_border_rotating_gradient, hasStroke = true, hasGlow = false, animated = true),
+	TWIN_LIGHTS(R.string.miyorare_favourites_border_twin_lights, hasStroke = true, hasGlow = false, animated = true),
+	SLIDING_SHIMMER(R.string.miyorare_favourites_border_sliding_shimmer, hasStroke = true, hasGlow = false, animated = true),
+	PULSE(R.string.miyorare_favourites_border_pulse, hasStroke = true, hasGlow = false, animated = true),
+	MARCHING_DASHES(R.string.miyorare_favourites_border_marching_dashes, hasStroke = true, hasGlow = false, animated = true),
+	BREATHING_GRADIENT(R.string.miyorare_favourites_border_breathing_gradient, hasStroke = true, hasGlow = false, animated = true),
+	COMET(R.string.miyorare_favourites_border_comet, hasStroke = true, hasGlow = false, animated = true),
+	COLOR_WAVE(R.string.miyorare_favourites_border_color_wave, hasStroke = true, hasGlow = false, animated = true),
+	TINY_STARS(R.string.miyorare_favourites_border_tiny_stars, hasStroke = true, hasGlow = false, animated = true);
+
+	val customRim: Boolean
+		get() = when (this) {
+			DEFAULT, THIN, NONE, BOLD -> false
+			else -> true
+		}
+
+	// Before these choices existed, unrecognised IDs resolved to Default on non-grid rows.
+	val outsideBookGrid: MiyorareFavouritesCardBorderStyle
+		get() = if (this == THIN || this == NONE) this else DEFAULT
+
+	companion object {
+		val regularStyles = entries.filterNot { it.animated }
+		val animatedStyles = entries.filter { it.animated }
+
+		fun resolve(name: String?) = entries.firstOrNull { it.name == name } ?: DEFAULT
+
+		internal fun isRetired(name: String?) = when (name) {
+			"FILIGREE", "KINTSUGI", "KINTSUGI_ATELIER", "LACQUER_TRACE" -> true
+			else -> false
+		}
+	}
 }
 
 /** Icon chrome for Settings; custom action is deliberately not a persisted mode. */
@@ -175,6 +213,10 @@ data class MiyorareAdaptivePalette(
 object MiyorareAppearance {
 	const val KEY_DESIGN_STYLE = "miyorare_design_style"
 	const val KEY_SETTINGS_ICON_STYLE = "miyorare_settings_icon_style"
+	const val KEY_FAVOURITES_TITLE_BACKGROUND_OPACITY = "miyorare_favourites_title_background_opacity"
+	const val DEFAULT_TITLE_OPACITY = 50
+	fun titleOpacity(percent: Int) = percent.coerceIn(0, 100)
+
 	const val KEY_FAVOURITES_CARD_BORDER_STYLE = "miyorare_favourites_card_border_style"
 	const val KEY_THEME_PRESET = "miyorare_theme_preset"
 	const val KEY_MODERN_PALETTE_SOURCE = "miyorare_modern_palette_source"

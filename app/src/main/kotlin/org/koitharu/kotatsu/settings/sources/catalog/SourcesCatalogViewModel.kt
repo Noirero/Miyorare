@@ -403,6 +403,7 @@ class SourcesCatalogViewModel @Inject constructor(
 				} ?: return@mapNotNull null
 				InstallRequest(
 					packageName = entry.packageName,
+					displayName = entry.name, release = entry.versionName, language = entry.lang,
 					url = externalRepoRepository.resolveApkUrl(owner.indexUrl, entry.apkName),
 					storeId = owner.id,
 					mode = mode,
@@ -436,6 +437,7 @@ class SourcesCatalogViewModel @Inject constructor(
 			} ?: continue
 			return@mapNotNull InstallRequest(
 				packageName = entry.packageName,
+				displayName = entry.name, release = entry.versionName, language = entry.lang,
 				url = entry.apkName,
 				storeId = state.store.id,
 				mode = mode,
@@ -464,6 +466,7 @@ class SourcesCatalogViewModel @Inject constructor(
 			// own, so the store's icon/lang ride along for the manifest we write at install time.
 			return InstallRequest(
 				packageName = item.packageName,
+				displayName = entry.name, release = entry.versionName, language = entry.lang,
 				url = entry.apkName,
 				storeId = store.id,
 				mode = mode,
@@ -478,6 +481,7 @@ class SourcesCatalogViewModel @Inject constructor(
 		val currentOwner = local?.let { storeManager.owner(mode, it) }
 		return InstallRequest(
 			packageName = item.packageName,
+			displayName = entry.name, release = entry.versionName, language = entry.lang,
 			url = externalRepoRepository.resolveApkUrl(store.indexUrl, entry.apkName),
 			storeId = store.id,
 			mode = mode,
@@ -1196,6 +1200,7 @@ class SourcesCatalogViewModel @Inject constructor(
 			val entry = state.catalog.firstOrNull { it.packageName == packageName } ?: return@mapNotNull null
 			InstallRequest(
 				packageName = packageName,
+				displayName = entry.name, release = entry.versionName, language = entry.lang,
 				url = externalRepoRepository.resolveApkUrl(owner.indexUrl, entry.apkName),
 				storeId = owner.id,
 				mode = ExtensionInstallMode.SANDBOX,
@@ -1215,6 +1220,9 @@ class SourcesCatalogViewModel @Inject constructor(
 		/** Store-supplied metadata a novel plugin's own code does not carry. Null for APK installs. */
 		val iconUrl: String? = null,
 		val lang: String? = null,
+		val displayName: String? = null,
+		val release: String? = null,
+		val language: String? = null,
 	)
 
 	data class ProviderReplacement(

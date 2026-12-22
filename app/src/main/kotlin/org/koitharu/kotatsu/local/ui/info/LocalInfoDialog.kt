@@ -49,7 +49,9 @@ class LocalInfoDialog : AlertDialogFragment<DialogLocalInfoBinding>(), View.OnCl
 			binding.barView.isVisible = false
 			binding.labelAvailable.isVisible = false
 			viewModel.indexedBook.observe(viewLifecycleOwner) { book ->
-				if (book != null) binding.labelUsed.text = getString(
+				if (book == null) return@observe
+				dialog?.setTitle(if (book.hasPdf) R.string.pdf_file_info else R.string.smart_local_file_info)
+				binding.labelUsed.text = getString(
 					R.string.smart_local_file_details,
 					book.node.name, FileSize.BYTES.format(requireContext(), book.size),
 					resources.getQuantityString(R.plurals.smart_local_chapters, book.chapters.size, book.chapters.size),

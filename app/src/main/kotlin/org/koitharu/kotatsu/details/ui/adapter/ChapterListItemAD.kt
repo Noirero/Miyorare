@@ -11,6 +11,7 @@ import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.fonts.AppFontHolder
 import org.koitharu.kotatsu.core.ui.list.AdapterDelegateClickListenerAdapter
 import org.koitharu.kotatsu.core.ui.list.OnListItemClickListener
+import org.koitharu.kotatsu.core.ui.normalChoicePalette
 import org.koitharu.kotatsu.core.util.ext.drawableStart
 import org.koitharu.kotatsu.core.util.ext.getThemeColor
 import org.koitharu.kotatsu.core.util.ext.getThemeColorStateList
@@ -112,6 +113,9 @@ fun chapterListItemAD(
 		)
 		binding.imageViewBookmarked.imageTintList = accentColorProvider()?.let { ColorStateList.valueOf(it) }
 			?: context.getThemeColorStateList(androidx.appcompat.R.attr.colorPrimary)
+		if (context.normalChoicePalette() != null) {
+			binding.imageViewDownloaded.imageTintList = binding.imageViewBookmarked.imageTintList
+		}
 		binding.imageViewDownloaded.isVisible = item.isDownloaded
 		binding.progressBarDownload.isVisible = item.isDownloading && !item.isDownloaded
 		binding.imageButtonDownload.isVisible = item.canDownload && !item.isDownloaded && !item.isDownloading

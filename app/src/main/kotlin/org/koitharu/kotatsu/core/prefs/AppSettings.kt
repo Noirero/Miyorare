@@ -84,6 +84,10 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 
 	init {
 		migrateDiscordToken()
+		val borderKey = MiyorareAppearance.KEY_FAVOURITES_CARD_BORDER_STYLE
+		if (MiyorareFavouritesCardBorderStyle.isRetired(prefs.getString(borderKey, null))) {
+			prefs.edit { putEnumValue(borderKey, MiyorareFavouritesCardBorderStyle.DEFAULT) }
+		}
 		if (!prefs.contains(MiyorareAppearance.KEY_DESIGN_STYLE)) {
 			prefs.edit {
 				putEnumValue(
@@ -213,6 +217,7 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 	fun resetMiyorareAppearance() = prefs.edit {
 		putEnumValue(MiyorareAppearance.KEY_DESIGN_STYLE, MiyorareDesignStyle.MODERN)
 		putEnumValue(MiyorareAppearance.KEY_SETTINGS_ICON_STYLE, MiyorareSettingsIconStyle.FOLLOW_THEME)
+		putInt(MiyorareAppearance.KEY_FAVOURITES_TITLE_BACKGROUND_OPACITY, MiyorareAppearance.DEFAULT_TITLE_OPACITY)
 		putEnumValue(MiyorareAppearance.KEY_FAVOURITES_CARD_BORDER_STYLE, MiyorareFavouritesCardBorderStyle.DEFAULT)
 		putEnumValue(MiyorareAppearance.KEY_THEME_PRESET, MiyorareThemePreset.MIYORARE)
 		putString(MiyorareAppearance.KEY_CUSTOM_ACCENT, MiyorareAppearance.DEFAULT_CUSTOM_ACCENT)
@@ -927,9 +932,15 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		get() = prefs.getEnumValue(KEY_SOURCES_ORDER, SourcesSortOrder.ALPHABETIC)
 		set(value) = prefs.edit { putEnumValue(KEY_SOURCES_ORDER, value) }
 
-	var isSourcesGridMode: Boolean
-		get() = prefs.getBoolean(KEY_SOURCES_GRID, true)
-		set(value) = prefs.edit { putBoolean(KEY_SOURCES_GRID, value) }
+	var isExploreSourcesExpanded: Boolean
+		get() = prefs.getBoolean(KEY_EXPLORE_SOURCES_EXPANDED, true)
+		set(value) = prefs.edit { putBoolean(KEY_EXPLORE_SOURCES_EXPANDED, value) }
+
+	// Old list rows included a summary. Use that choice until a four-mode preference exists.
+	var exploreSourceMode: ListMode
+		get() = prefs.getEnumValue(KEY_EXPLORE_SOURCE_MODE, ListMode::class.java)
+			?: if (prefs.getBoolean(KEY_SOURCES_GRID, true)) ListMode.GRID else ListMode.DETAILED_LIST
+		set(value) = prefs.edit { putEnumValue(KEY_EXPLORE_SOURCE_MODE, value) }
 
 	/**
 	 * Legacy active-language choices from the pre-multi-source Explore model. Kept so old logical
@@ -1076,6 +1087,13 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 
 	val preferredDownloadFormat: DownloadFormat
 		get() = prefs.getEnumValue(KEY_DOWNLOADS_FORMAT, DownloadFormat.AUTOMATIC)
+
+	val isExploreContinueEnabled: Boolean
+		get() = prefs.getBoolean(KEY_EXPLORE_CONTINUE, true)
+
+	var isExploreContinueVisible: Boolean
+		get() = prefs.getBoolean("explore_continue_visible", true)
+		set(value) = prefs.edit { putBoolean("explore_continue_visible", value) }
 
 	var isSuggestionsEnabled: Boolean
 		get() = prefs.getBoolean(KEY_SUGGESTIONS, false)
@@ -1646,6 +1664,7 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		const val KEY_INCOGNITO_NSFW = "incognito_nsfw"
 		const val KEY_PAGES_NUMBERS = "pages_numbers"
 		const val KEY_SCREENSHOTS_POLICY = "screenshots_policy"
+		const val KEY_EXPLORE_CONTINUE = "explore_continue_enabled"
 		const val KEY_SUGGESTIONS = "suggestions"
 		const val KEY_SUGGESTIONS_HIDE_LIBRARY = "suggestions_hide_library"
 		const val KEY_SUGGESTIONS_WIFI_ONLY = "suggestions_wifi"
@@ -1680,6 +1699,8 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		const val KEY_WEBTOON_PULL_GESTURE = "webtoon_pull_gesture"
 		const val KEY_PREFETCH_CONTENT = "prefetch_content"
 		const val KEY_APP_LOCALE = "app_locale"
+		const val KEY_EXPLORE_SOURCES_EXPANDED = "explore_sources_expanded"
+		const val KEY_EXPLORE_SOURCE_MODE = "explore_source_mode"
 		const val KEY_SOURCES_GRID = "sources_grid"
 		const val KEY_TIPS_CLOSED = "tips_closed"
 		const val KEY_SSL_BYPASS = "ssl_bypass"

@@ -4,7 +4,10 @@ import android.content.Context
 import android.view.View
 import androidx.appcompat.widget.PopupMenu
 import androidx.recyclerview.widget.RecyclerView
+import org.koitharu.kotatsu.core.prefs.ListMode
 import org.koitharu.kotatsu.R
+import com.hannesdorfmann.adapterdelegates4.dsl.adapterDelegateViewBinding
+import org.koitharu.kotatsu.databinding.ItemExploreRailBinding
 import org.koitharu.kotatsu.core.model.getLanguageCode
 import org.koitharu.kotatsu.core.model.getTitle
 import org.koitharu.kotatsu.core.ui.BaseListAdapter
@@ -64,17 +67,41 @@ data class ExploreSourceLanguageHeaderPayload(
 	val sourceCount: Int,
 )
 
+private data object ShowcaseRailItem : ListModel {
+	override fun areItemsTheSame(other: ListModel) = other === this
+}
+
 class ExploreAdapter(
 	private val listener: ExploreListEventListener,
 	clickListener: OnListItemClickListener<MangaSourceItem>,
 	mangaClickListener: OnListItemClickListener<Manga>,
 	onTipClose: (TipModel) -> Unit,
+	private val bindRail: ((ItemExploreRailBinding) -> Unit)? = null,
 ) : BaseListAdapter<ListModel>() {
 
 	private var rawItems: List<ListModel> = emptyList()
 	private var hostContext: Context? = null
 	private var selectedOrigin = ExploreSourceOriginFilter.ALL
-	private var selectedLanguage: String? = null
+	internal var selectedLanguage: String? = null
+		private set
+	var sourceMode = ListMode.GRID
+		set(value) {
+			if (field == value) return
+			field = value
+			refreshSourceSections()
+		}
+	var modeEnabled = true
+		set(value) {
+			if (field == value) return
+			field = value
+			refreshSourceSections()
+		}
+	var sourcesExpanded = true
+		set(value) {
+			if (field == value) return
+			field = value
+			refreshSourceSections()
+		}
 	private var sourceQuery = ""
 	private val isSearchingSources get() = sourceQuery.isNotEmpty()
 	var onSourceItemsCommitted: (() -> Unit)? = null
@@ -124,6 +151,14 @@ class ExploreAdapter(
 	}
 
 	init {
+		bindRail?.let { configureRail ->
+			addDelegate(
+				ListItemType.EXPLORE_RAIL,
+				adapterDelegateViewBinding<ShowcaseRailItem, ListModel, ItemExploreRailBinding>(
+					{ inflater, parent -> ItemExploreRailBinding.inflate(inflater, parent, false) },
+				) { bind { configureRail(binding) } },
+			)
+		}
 		addDelegate(ListItemType.EXPLORE_BUTTONS, exploreButtonsAD(listener))
 		addDelegate(
 			ListItemType.EXPLORE_SUGGESTION,
@@ -131,7 +166,7 @@ class ExploreAdapter(
 		)
 		addDelegate(
 			ListItemType.EXPLORE_SOURCE_FILTERS,
-			exploreSourceFiltersAD(::showOriginFilterMenu, ::showLanguageFilterMenu),
+			exploreSourceFiltersAD(::showOriginFilterMenu, ::showLanguageFilterMenu, listener::onClick, listener::onSourceModeSelected),
 		)
 		addDelegate(ListItemType.HEADER, exploreListHeaderAD(headerClickListener))
 		addDelegate(ListItemType.EXPLORE_SOURCE_LIST, exploreSourceListItemAD(clickListener))
@@ -198,7 +233,7 @@ class ExploreAdapter(
 		}
 		var currentTitle: CharSequence? = null
 		stickyLanguageTitles = displayed.map { model ->
-			if (model is ExploreSourceFiltersItem) {
+			if (model is ExploreSourceFiltersItem || model === ShowcaseRailItem) {
 				currentTitle = null
 				return@map null
 			}
@@ -221,9 +256,21 @@ class ExploreAdapter(
 	}
 
 	private fun buildDisplayedItems(items: List<ListModel>): List<ListModel> {
+		val rows = buildSourceSections(items)
+		return if (bindRail != null && !isSearchingSources && modeEnabled) rows + ShowcaseRailItem else rows
+	}
+
+	private fun buildSourceSections(items: List<ListModel>): List<ListModel> {
 		val context = hostContext ?: return items
 		val allSources = items.filterIsInstance<MangaSourceItem>()
-		if (allSources.isEmpty()) return items
+		// Search opens the projection only. Never reset the saved parent or its child accordions.
+		val expanded = sourcesExpanded || isSearchingSources
+		val header = ExploreSourceFiltersItem(
+			selectedOrigin, selectedLanguage, expanded, isSearchingSources, allSources.isNotEmpty(),
+			mode = sourceMode, modeEnabled = modeEnabled,
+		)
+		if (!expanded) return listOf(header)
+		if (allSources.isEmpty()) return listOf(header) + items
 
 		if (selectedOrigin != ExploreSourceOriginFilter.ALL &&
 			allSources.none { it.exploreSourceOrigin().matches(selectedOrigin) }
@@ -267,7 +314,7 @@ class ExploreAdapter(
 		val trailingItems = items.filterNot { item -> item is MangaSourceItem || item is ListHeader }
 
 		return buildList(items.size + 18) {
-			add(ExploreSourceFiltersItem(selectedOrigin, selectedLanguage))
+			add(header.copy(origin = selectedOrigin, language = selectedLanguage))
 			if (isSearchingSources && filteredSources.isEmpty()) {
 				add(EmptyState(R.drawable.ic_empty_common, R.string.nothing_found, 0, 0))
 				return@buildList

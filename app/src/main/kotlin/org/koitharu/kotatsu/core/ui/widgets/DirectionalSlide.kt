@@ -54,6 +54,7 @@ internal class DirectionalSlidePresentation {
 	private var state: PairState? = null
 	private var animator: ValueAnimator? = null
 
+	val isRunning: Boolean get() = state != null
 	val hasCustomTransition: Boolean get() = state?.effect?.let { it != ScreenTransition.DIRECTIONAL_SLIDE } == true
 
 	fun start(outgoing: View, incoming: View, direction: Int, outgoingAfter: Int,

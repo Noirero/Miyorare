@@ -19,6 +19,7 @@ import com.google.android.material.button.MaterialButton
 import com.google.android.material.checkbox.MaterialCheckBox
 import com.google.android.material.radiobutton.MaterialRadioButton
 import org.koitharu.kotatsu.R
+import org.koitharu.kotatsu.core.ui.applyNormalChoiceColors
 import org.koitharu.kotatsu.core.model.getTitle
 import org.koitharu.kotatsu.core.model.isExternalSource
 import org.koitharu.kotatsu.core.model.unwrap
@@ -361,6 +362,7 @@ internal object ExtensionFilterPopup {
 			maxWidth = context.resources.displayMetrics.widthPixels - context.resources.resolveDp(144)
 		}
 		val checkBox = MaterialCheckBox(context).apply {
+			applyNormalChoiceColors()
 			isClickable = false
 			isFocusable = false
 			isChecked = option.mangaSource.name in selectedSourceNames

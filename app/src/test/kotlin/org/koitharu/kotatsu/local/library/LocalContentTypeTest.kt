@@ -4,7 +4,10 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.local.library.LocalTreeScanner.Node
+import org.koitharu.kotatsu.local.ui.displayBookTitle
+import org.koitharu.kotatsu.local.ui.sourceLabel
 import java.io.File
 
 class LocalContentTypeTest {
@@ -52,6 +55,35 @@ class LocalContentTypeTest {
     fun emptyOrMixedDefensiveStateNeverClaimsNovelCapability() {
         assertEquals(LocalContentType.MANGA, book("Empty", emptyList()).contentType)
         assertEquals(LocalContentType.MANGA, book("Mixed", listOf("1.epub", "2.cbz")).contentType)
+    }
+
+    @Test
+    fun pdfSourceIsIndependentOfShelfAndReader() {
+        val pdf = book("Book", listOf("Book.pdf"))
+        val text = pdf.copy(pdfReading = PdfReading().observe(PdfKind.TEXT))
+        assertTrue(text.isNovel)
+        assertEquals(R.string.pdf_on_device, text.sourceLabel())
+        for (shelf in LocalContentType.entries) {
+            val reading = PdfReading(manualShelf = shelf, mode = PdfMode.ORIGINAL)
+            assertEquals(R.string.pdf_on_device, pdf.copy(pdfReading = reading).sourceLabel())
+        }
+        assertEquals(R.string.smart_local_novel_details, book("Book", listOf("Book.epub")).sourceLabel())
+        assertEquals(R.string.smart_local_manga_details, book("Book", listOf("Book.cbz")).sourceLabel())
+    }
+
+    @Test
+    fun onlyStandalonePdfTitlesLoseTheLastExtension() {
+        val name = "Vol.2.PdF"
+        val volume = book(name, listOf(name))
+        val pdf = volume.copy(node = volume.chapters.single().node)
+        assertEquals("Vol.2", pdf.displayBookTitle(name))
+        assertEquals("Custom title", pdf.displayBookTitle("Custom title"))
+        assertEquals(name, pdf.title)
+        assertEquals(name, pdf.node.name)
+        assertEquals(name, volume.displayBookTitle(name))
+        assertEquals(name, book(name, listOf("1.pdf", "2.pdf")).displayBookTitle(name))
+        val epub = book("Book.epub", listOf("Book.epub"))
+        assertEquals(name, epub.copy(node = epub.chapters.single().node).displayBookTitle(name))
     }
 
     private fun book(name: String, chapterNames: List<String>): LocalBook {

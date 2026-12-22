@@ -1,0 +1,15 @@
+<resources>
+	<style name="ThemeOverlay.MiyorareNormalChoices" parent="">
+		<item name="viewInflaterClass">org.koitharu.kotatsu.core.ui.NormalChoiceViewInflater</item>
+	</style>
+
+	<!-- Separate just the primary paths from the existing multicolour vectors. -->
+	<style name="ThemeOverlay.MiyorareEmptyAccent" parent="">
+		<item name="colorPrimary">@android:color/white</item>
+		<item name="colorOnSurface">@android:color/transparent</item>
+		<item name="android:colorBackground">@android:color/transparent</item>
+	</style>
+	<style name="ThemeOverlay.MiyorareEmptyArtwork" parent="">
+		<item name="colorPrimary">@android:color/transparent</item>
+	</style>
+</resources>

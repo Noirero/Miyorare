@@ -26,7 +26,10 @@ import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.nav.AppRouter
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.prefs.ReaderControl
+import org.koitharu.kotatsu.core.ui.controlRipple
+import org.koitharu.kotatsu.core.ui.controlTint
 import org.koitharu.kotatsu.core.ui.miyorareViewPaletteFromPreferences
+import org.koitharu.kotatsu.core.ui.normalChoicePalette
 import org.koitharu.kotatsu.core.util.ext.HapticEffect
 import org.koitharu.kotatsu.core.util.ext.findActivity
 import org.koitharu.kotatsu.core.util.ext.getThemeColor
@@ -271,7 +274,8 @@ class ReaderActionsView @JvmOverloads constructor(
 		(parent as? FloatingToolbarLayout)?.backgroundTintList =
 			ColorStateList.valueOf(palette.surfaceContainer)
 		val primary = ColorStateList.valueOf(palette.primary)
-		val foreground = ColorStateList.valueOf(palette.onSurfaceVariant)
+		val normal = context.normalChoicePalette()
+		val foreground = normal?.controlTint(normal.onSurfaceVariant) ?: ColorStateList.valueOf(palette.onSurfaceVariant)
 		for (button in arrayOf(
 			binding.buttonPrev, binding.buttonNext, binding.buttonSave,
 			binding.buttonOptions, binding.buttonScreenRotation,
@@ -279,7 +283,9 @@ class ReaderActionsView @JvmOverloads constructor(
 			binding.buttonTimer, binding.buttonBookmark,
 		)) {
 			button.iconTint = foreground
+			if (normal != null) button.rippleColor = normal.controlRipple()
 		}
+		if (normal != null && isBookmarkAdded) binding.buttonBookmark.iconTint = normal.controlTint(normal.primary)
 		binding.slider.trackActiveTintList = primary
 		binding.slider.trackInactiveTintList = ColorStateList.valueOf(palette.surfaceContainerHighest)
 		binding.slider.thumbTintList = primary
@@ -360,6 +366,9 @@ class ReaderActionsView @JvmOverloads constructor(
 
 	private fun updateBookmarkButton() {
 		val button = binding.buttonBookmark
+		context.normalChoicePalette()?.let { palette ->
+			button.iconTint = palette.controlTint(if (isBookmarkAdded) palette.primary else palette.onSurfaceVariant)
+		}
 		button.setIconResource(
 			if (isBookmarkAdded) R.drawable.ic_bookmark_added else R.drawable.ic_bookmark,
 		)

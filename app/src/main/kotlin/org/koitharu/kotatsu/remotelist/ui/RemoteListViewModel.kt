@@ -1,5 +1,8 @@
 package org.koitharu.kotatsu.remotelist.ui
 
+import org.koitharu.kotatsu.core.diagnostics.ExtensionObservation
+import org.koitharu.kotatsu.core.diagnostics.ExtensionStep
+import org.koitharu.kotatsu.core.diagnostics.PerformanceDiagnostics
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -27,6 +30,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
@@ -94,6 +98,7 @@ open class RemoteListViewModel @Inject constructor(
 	val onBrokenSortFallback = MutableEventFlow<Unit>()
 
 	protected val repository = mangaRepositoryFactory.create(source)
+	private val normalCatalogue = savedStateHandle.get<Boolean>(RemoteListFragment.ARG_DISCOVERY_CATALOG) == true
 	internal val discoveryEnabled = savedStateHandle.get<Boolean>(RemoteListFragment.ARG_DISCOVERY_CATALOG) != false &&
 		savedStateHandle.get<Boolean>(RemoteListFragment.ARG_DIAGNOSTIC) != true
 
@@ -142,7 +147,7 @@ open class RemoteListViewModel @Inject constructor(
 
 	override val content: StateFlow<List<ListModel>> = combine(
 		page,
-		observeListModeWithTriggers(),
+		observeListModeWithTriggers(normalDiscovery = discoveryEnabled),
 		visibility,
 		libraryMembership,
 		settings.observeAsFlow(AppSettings.KEY_DISABLE_NSFW) { isNsfwContentDisabled },
@@ -212,17 +217,20 @@ open class RemoteListViewModel @Inject constructor(
 			}
 			onBuildList(this)
 		}
-		val snapshot = DiscoveryVisibilityList(membership.revision, items, listingGeneration = current.listingGeneration) {
+		val snapshot = DiscoveryVisibilityList(
+			membership.revision, items, current.listingGeneration, membership.edit, filter.hide,
+			membershipCurrent = { libraryMembership.value == membership },
+		) {
 			current.filter == filterCoordinator.snapshot() &&
 				current.listingGeneration == page.value.listingGeneration &&
-				visibility.value == filter && libraryMembership.value == membership &&
-				settings.isNsfwContentDisabled == nsfwDisabled
+				visibility.value == filter && settings.isNsfwContentDisabled == nsfwDisabled
 		}
-		if (snapshot.isCurrent) {
-			paginationProjection = PaginationProjection(current, snapshot)
-			snapshot
-		} else listOf(LoadingState)
-	}.stateIn(viewModelScope + Dispatchers.Default, SharingStarted.Lazily, listOf(LoadingState))
+		// A newer Normal edit will remap this page. Never publish a stale mapping or a spinner for it.
+		if (!snapshot.visibilityValid) return@combine listOf(LoadingState)
+		if (!snapshot.isCurrent) return@combine null
+		paginationProjection = PaginationProjection(current, snapshot)
+		snapshot
+	}.filterNotNull().stateIn(viewModelScope + Dispatchers.Default, SharingStarted.Lazily, listOf(LoadingState))
 
 	init {
 		filterCoordinator.observe()
@@ -297,6 +305,9 @@ open class RemoteListViewModel @Inject constructor(
 		val token = ++requestGeneration
 		page.value = previous.copy(error = null, loading = true)
 		val job = launchLoadingJob(Dispatchers.Main.immediate, start = CoroutineStart.LAZY) {
+			val observation = if (PerformanceDiagnostics.enabled && !settings.isIncognitoModeEnabled) {
+				ExtensionObservation.catalogue(source, normalCatalogue && discoveryEnabled)
+			} else null
 			try {
 				val list = withContext(Dispatchers.Default) {
 					repository.getList(
@@ -306,6 +317,7 @@ open class RemoteListViewModel @Inject constructor(
 					)
 				}
 				ensureActive()
+				if (observation != null && !settings.isIncognitoModeEnabled) observation.report(ExtensionStep.list)
 				if (token != requestGeneration || filterState != filterCoordinator.snapshot()) return@launchLoadingJob
 				val prevList = previous.raw.orEmpty()
 				val next = if (append) (prevList + list).distinctById() else list.distinctById()
@@ -321,6 +333,7 @@ open class RemoteListViewModel @Inject constructor(
 				throw e
 			} catch (e: Throwable) {
 				if (token != requestGeneration || filterState != filterCoordinator.snapshot()) return@launchLoadingJob
+				if (observation != null && !settings.isIncognitoModeEnabled) observation.report(ExtensionStep.list, e)
 				e.printStackTraceDebug()
 				if (filterState.hasSourceSort() && e.isNotFound()) {
 					page.value = previous.copy(hasNext = false, loading = false)

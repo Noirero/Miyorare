@@ -22,12 +22,13 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.badge.BadgeDrawable
 import com.google.android.material.badge.BadgeUtils
-import com.google.android.material.color.MaterialColors
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.textfield.TextInputEditText
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import org.koitharu.kotatsu.core.ui.applyNormalInputColors
+import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.exceptions.resolve.SnackbarErrorObserver
 import org.koitharu.kotatsu.core.nav.router
@@ -61,8 +62,6 @@ import org.koitharu.kotatsu.search.ui.multi.adapter.SearchAdapter
 import org.koitharu.kotatsu.remotelist.ui.CatalogViewport
 import javax.inject.Inject
 import kotlin.math.roundToInt
-import androidx.appcompat.R as appcompatR
-import com.google.android.material.R as materialR
 
 @AndroidEntryPoint
 class SearchActivity :
@@ -75,7 +74,10 @@ class SearchActivity :
 
 	private val viewModel by viewModels<SearchViewModel>()
 	private lateinit var selectionController: ListSelectionController
+	private val chrome by lazy(LazyThreadSafetyMode.NONE) { GlobalSearchChrome(viewBinding.root) }
 	private var filterBadge: BadgeDrawable? = null
+	internal val filterBadgeColor: Int? get() = filterBadge?.backgroundColor
+	private val refreshFilter = Runnable { applyFilterBadge(viewModel.hasActiveFilters.value) }
 	private var actionJob: Job? = null
 	private var viewport: CatalogViewport? = null
 	private var committed: SearchViewModel.RenderSnapshot? = null
@@ -88,6 +90,7 @@ class SearchActivity :
 	// representation as well; a restored ID alone is not a physical/action authorization.
 	private val selectedActionTargets = LinkedHashMap<Long, MangaListModel>()
 	private var contextActionTarget: MangaListModel? = null
+	private var actionEdit = PrivateFavouritesIsolation.normalEdits.value
 
 	override fun onCreate(savedInstanceState: Bundle?) {
 		super.onCreate(savedInstanceState)
@@ -165,7 +168,7 @@ class SearchActivity :
 			updateSearchSummary(viewModel.list.value)
 		}
 		viewModel.hideLibrary.observe(this) { viewBinding.chipHideLibrary.isChecked = it }
-		viewModel.hasActiveFilters.observe(this, ::onActiveFiltersChanged)
+		viewModel.hasActiveFilters.observe(this) { refreshFilterBadge() }
 		visibilityPreDraw = ViewTreeObserver.OnPreDrawListener {
 			val old = submittedSnapshot
 			if (old == null) true else if (viewModel.isVisibilitySnapshotCurrent(old)) {
@@ -183,6 +186,14 @@ class SearchActivity :
 			}
 		}.also(viewBinding.recyclerView.viewTreeObserver::addOnPreDrawListener)
 		viewModel.renderSnapshots.observe(this, ::render)
+		PrivateFavouritesIsolation.normalEdits.observe(this) { edit ->
+			if (actionEdit != edit) {
+				actionEdit = edit
+				actionJob?.cancel()
+				contextActionTarget = null
+				selectionController.clear()
+			}
+		}
 		viewModel.onError.observeEvent(this, SnackbarErrorObserver(viewBinding.recyclerView, null))
 	}
 
@@ -256,8 +267,8 @@ class SearchActivity :
 	}
 
 	private fun applySearchChrome() {
-		val chrome = GlobalSearchChrome(viewBinding.root)
 		with(viewBinding) {
+			chrome.styleSegments(searchContentType)
 			toolbar.background = chrome.toolbarBackground()
 			toolbar.setTitleTextColor(chrome.onSurface)
 			toolbar.setSubtitleTextColor(chrome.muted)
@@ -280,6 +291,7 @@ class SearchActivity :
 
 	private fun showSearchQueryDialog() {
 		val editText = TextInputEditText(this).apply {
+			applyNormalInputColors()
 			setText(viewModel.query)
 			setSelection(text?.length ?: 0)
 			setSingleLine(true)
@@ -391,8 +403,10 @@ class SearchActivity :
 		return insets.consumeAllSystemBarsInsets()
 	}
 
-	private fun onActiveFiltersChanged(hasFilters: Boolean) {
-		viewBinding.toolbar.post { applyFilterBadge(hasFilters) }
+	internal fun refreshFilterBadge() {
+		// The action view is recreated on menu invalidation even when filters have not changed.
+		viewBinding.toolbar.removeCallbacks(refreshFilter)
+		viewBinding.toolbar.post(refreshFilter)
 	}
 
 	private fun applyFilterBadge(hasFilters: Boolean) {
@@ -403,15 +417,12 @@ class SearchActivity :
 				BadgeUtils.attachBadgeDrawable(it, viewBinding.toolbar, R.id.action_search_kind, viewBinding.toolbarContainer)
 			}
 		} else null
-		item.icon?.mutate()?.setTint(
-			MaterialColors.getColor(
-				viewBinding.toolbar,
-				if (hasFilters) appcompatR.attr.colorPrimary else materialR.attr.colorOnSurfaceVariant,
-			),
-		)
+		chrome.styleFilter(item.icon, filterBadge, item.isEnabled)
 	}
 
 	private fun canDispatchAction(): Boolean = lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+		actionEdit.mutations == 0 && actionEdit == PrivateFavouritesIsolation.normalEdits.value &&
+		(submittedSnapshot?.membership?.edit ?: actionEdit) == actionEdit &&
 		submittedRenderEpoch?.let(viewModel::isRenderEpochCurrent) == true
 
 	private fun withAuthorizedItem(item: MangaListModel, view: View, action: (MangaListModel) -> Unit) {

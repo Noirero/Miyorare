@@ -1,5 +1,6 @@
 package org.koitharu.kotatsu.core.logs
 
+import org.koitharu.kotatsu.core.diagnostics.DiagnosticPrivacy
 import java.io.File
 import java.io.IOException
 import java.io.OutputStream
@@ -18,14 +19,25 @@ internal class VerboseLogStore(private val directory: File) {
 	val canResume: Boolean get() = resumePermission.isFile && hasCheckpoint
 	val hasStoppedCheckpoint: Boolean get() = !resumePermission.isFile && hasCheckpoint
 
-	fun prepare(resume: Boolean) {
+	fun window(): RecordingWindow? = if (canResume) RecordingWindow.parse(resumePermission.readText()) else null
+
+	fun prepare(resume: Boolean, window: RecordingWindow? = null) {
 		if (resume && active.isFile) {
-			replace(active, previous)
+			if (previous.isFile) {
+				// Repeated process deaths retain bounded, clearly separated partial segments.
+				val combined = previous.readText() + "\n--- Restart ---\n" + active.readText()
+				write(previous, combined.takeLast(512 * 1024))
+				delete(active)
+			} else {
+				replace(active, previous)
+			}
 		} else if (!resume) {
+			// Preserve a previously interrupted session until this recording is finalized.
+			if (hasStoppedCheckpoint) report(null)?.let { write(saved, it) }
 			revokeResumePermission()
 			delete(active)
 			delete(previous)
-			write(resumePermission, "allowed\n")
+			write(resumePermission, window?.encode() ?: "allowed\n")
 		}
 	}
 
@@ -33,38 +45,64 @@ internal class VerboseLogStore(private val directory: File) {
 
 	fun checkpoint(report: String) = write(active, report)
 
+	fun sealExpiredCheckpoint() {
+		if (!hasStoppedCheckpoint) return
+		val snapshot = report(null) ?: return
+		write(saved, snapshot.trimEnd() + "\nstop_reason=limit\n")
+		delete(active)
+		delete(previous)
+	}
+
 	fun finish(report: String, partial: Boolean): Boolean {
 		val incomplete = partial || previous.isFile
-		write(saved, buildString {
-			appendLine(if (incomplete) "capture_status=partial" else "capture_status=complete")
+		write(saved, RecordingReport.assemble(buildString {
 			if (previous.isFile) {
 				appendLine("--- Previous process checkpoint (partial) ---")
 				appendLine(previous.readText())
 				appendLine("--- Final process segment ---")
 			}
 			append(report)
-		})
+		}, incomplete))
 		delete(active)
 		delete(previous)
 		return incomplete
 	}
 
-	fun export(recovered: String? = null, open: () -> OutputStream?): Boolean {
-		return try {
-			val hasSavedReport = hasSaved
-			if (recovered == null && !hasSavedReport && !hasStoppedCheckpoint) return false
-			val destination = open() ?: return false
-			destination.use { output ->
-				when {
-					recovered != null -> output.write(("capture_status=partial\n" + recovered).toByteArray())
-					hasSavedReport -> saved.inputStream().use { it.copyTo(output) }
-					else -> {
-						output.write("capture_status=partial\n".toByteArray())
-						if (previous.isFile) previous.inputStream().use { it.copyTo(output) }
-						if (active.isFile) active.inputStream().use { it.copyTo(output) }
-					}
+	private fun report(recovered: String?): String? = when {
+		recovered != null -> RecordingReport.assemble(
+			(if (previous.isFile) previous.readText() + "\n" else "") + recovered, partial = true,
+		)
+		hasStoppedCheckpoint -> RecordingReport.assemble(buildString {
+			if (previous.isFile) {
+				if (active.isFile && previous.useLines { it.firstOrNull() } == "Miyorare diagnostic recording") {
+					appendLine("--- Previous process checkpoint (partial) ---")
 				}
+				append(previous.readText())
 			}
+			if (active.isFile) append(active.readText())
+		}, partial = true)
+		hasSaved -> saved.readText()
+		else -> null
+	}
+
+	fun info(recovered: String? = null): LogInfo? {
+		val text = report(recovered) ?: return null
+		val modified = if (hasStoppedCheckpoint) maxOf(active.lastModified(), previous.lastModified()) else saved.lastModified()
+		return RecordingReport.info(text, modified)
+	}
+
+	fun stoppedAtLimit() = hasSaved && saved.useLines { lines -> lines.any { it == "stop_reason=limit" } }
+
+	fun export(recovered: String? = null, note: String = "", open: () -> OutputStream?): Boolean {
+		return try {
+			val text = DiagnosticPrivacy.export(report(recovered) ?: return false)
+			val safe = DiagnosticPrivacy.note(note)
+			val result = if (safe.isEmpty()) text else {
+				val start = text.indexOf('\n') + 1
+				text.replaceRange(start, start, "user_note=$safe\n")
+			}
+			val destination = open() ?: return false
+			destination.use { it.write(result.toByteArray()) }
 			true
 		} catch (_: IOException) {
 			false

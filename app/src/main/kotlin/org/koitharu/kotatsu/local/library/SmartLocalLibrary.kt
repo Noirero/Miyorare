@@ -30,6 +30,8 @@ import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
 import org.koitharu.kotatsu.parsers.util.longHashCode
 import org.koitharu.kotatsu.core.util.AlphanumComparator
 import org.koitharu.kotatsu.core.util.ext.toZipUri
+import org.koitharu.kotatsu.core.util.ext.resolveName
+import org.koitharu.kotatsu.local.data.importer.NativePdfImport
 import org.koitharu.kotatsu.local.data.input.EpubParser
 import org.koitharu.kotatsu.local.data.input.LocalMangaParser
 import org.koitharu.kotatsu.local.data.localPhysicalRemovalMutex
@@ -91,6 +93,11 @@ class SmartLocalLibrary @Inject constructor(
     }
 
     suspend fun addRoot(uri: Uri) = withContext(Dispatchers.IO) {
+        registerRoot(uri)
+        scan()
+    }
+
+    private suspend fun registerRoot(uri: Uri) {
         initialize()
         val selected = documents.root(uri.toString())
         check(selected.directory) { "Choose a folder" }
@@ -112,7 +119,23 @@ class SmartLocalLibrary @Inject constructor(
             saveRoots(roots)
             publishLocked(state.value.copy(roots = roots))
         }
-        scan()
+    }
+
+    suspend fun importPdf(uri: Uri) = withContext(Dispatchers.IO) {
+        require(uri.scheme == "content") { "Select a PDF document" }
+        val name = context.contentResolver.resolveName(uri) ?: throw java.io.IOException("PDF name unavailable")
+        val directory = File(context.noBackupFilesDir, "Imported PDFs")
+        check(directory.mkdirs() || directory.isDirectory) { "Cannot create the PDF import folder" }
+        val root = Uri.fromFile(directory)
+        initialize()
+        // Register the recoverable destination before publication. A refresh after interruption
+        // will discover any complete import, while the scanner ignores hidden staging files.
+        if (state.value.roots.none { it.uri == root.toString() }) registerRoot(root)
+        val imported = NativePdfImport.copy(context.contentResolver, uri, directory, name)
+        scan(selectedRoots = setOf(root.toString()))
+        state.value.books.firstOrNull { it.node.uri == Uri.fromFile(imported).toString() }
+            ?.chapters?.singleOrNull()?.let { inspectPdf(it.url) }
+        Unit
     }
 
     suspend fun removeRoot(uri: String) = withContext(Dispatchers.IO) {
@@ -190,7 +213,8 @@ class SmartLocalLibrary @Inject constructor(
                     val discoveredChapters = entry.chapters.map { c -> LocalChapter(c.node, c.pages) }
                     val preserved = old?.chapters?.groupBy { it.node.key }.orEmpty()
                     val chapters = if (old != null) discoveredChapters.flatMap { chapter ->
-                        preserved[chapter.node.key]?.map { it.copy(node = chapter.node, pages = chapter.pages) } ?: listOf(chapter)
+                        preserved[chapter.node.key]?.map { it.copy(node = chapter.node, pages = chapter.pages,
+                            pdfKind = it.pdfKind.takeIf { _ -> it.node.samePdfRevision(chapter.node) }) } ?: listOf(chapter)
                     } else migrateLegacyChapters(root.uri, entry.node, discoveredChapters)
                     val oldKeys = old?.chapters?.mapTo(HashSet()) { it.node.key }.orEmpty()
                     val discovered = if (old == null) discoveredChapters.size else discoveredChapters.count { it.node.key !in oldKeys }
@@ -199,7 +223,12 @@ class SmartLocalLibrary @Inject constructor(
                         metadata.flatMapTo(LinkedHashSet()) { it.authors }.ifEmpty { old?.authors.orEmpty() },
                         metadata.firstNotNullOfOrNull { it.description } ?: old?.description, explicitCover ?: metadataCover ?: chapters.firstOrNull()?.pages?.firstOrNull()?.uri,
                         entry.ignored, old?.addedAt ?: System.currentTimeMillis(), System.currentTimeMillis(),
-                        pendingLocalDiscoveries(old?.newChapters ?: 0, discovered, chapters.size))
+                        pendingLocalDiscoveries(old?.newChapters ?: 0, discovered, chapters.size),
+                        old?.pdfReading?.let { reading ->
+                            if (old.chapters.any { it.pdfKind != null && chapters.none { fresh ->
+                                fresh.id == it.id && fresh.pdfKind != null
+                            } }) reading.copy(detectedShelf = null) else reading
+                        } ?: PdfReading())
                     val override = authorOverrides.optString(book.node.key).takeIf { authorOverrides.has(book.node.key) }
                     val withAuthors = if (override != null) book.copy(authors = override.split(',').map { it.trim() }.filterTo(LinkedHashSet()) { it.isNotEmpty() }) else book
                     books.putIfAbsent(book.node.key, applyTextOverrides(withAuthors))
@@ -762,6 +791,10 @@ class SmartLocalLibrary @Inject constructor(
     suspend fun book(id: Long): LocalBook? { initialize(); return state.value.books.firstOrNull { it.id == id } }
     suspend fun details(id: Long): Manga? = withContext(Dispatchers.IO) {
         var book = book(id) ?: return@withContext null
+        if (book.chapters.singleOrNull()?.isPdf == true) {
+            inspectPdf(book.chapters.single().url)
+            book = this@SmartLocalLibrary.book(id) ?: return@withContext null
+        }
         if (book.chapters.size == 1 && !book.chapters.single().node.directory) {
             val metadata = runCatchingCancellable { contentReader.metadata(documents.root(book.rootUri), book.chapters.single()) }.getOrNull()
             if (metadata != null) {
@@ -821,6 +854,84 @@ class SmartLocalLibrary @Inject constructor(
         chapterGalleryCache.getOrGenerateScoped(cacheId, plan, isCurrent) { publish ->
             contentReader.cover(plan, publish)
         }
+    }
+
+    private fun Node.samePdfRevision(other: Node) =
+        key == other.key && size == other.size && modified > 0 && modified == other.modified
+
+    suspend fun inspectPdf(url: String): Pair<PdfReading, PdfKind> = withContext(Dispatchers.IO) {
+        val (book, chapter) = requireChapter(url)
+        require(chapter.isPdf)
+        val context = currentCoroutineContext()
+        val root = documents.root(book.rootUri)
+        val source = runCatchingCancellable { documents.stat(root, chapter.node) }.getOrNull()
+            ?: return@withContext book.pdfReading to PdfKind.UNKNOWN
+        val same = chapter.node.samePdfRevision(source)
+        val cached = chapter.pdfKind.takeIf { same }
+        if (cached != null && book.pdfReading.detectedShelf != null) return@withContext book.pdfReading to cached
+        val kind = cached ?: runCatchingCancellable {
+            contentReader.withPdf(root, source) {
+                PdfDocumentReader.inspect(it, context)
+            }
+        }.getOrNull() ?: return@withContext book.pdfReading to PdfKind.UNKNOWN
+        val verified = documents.stat(root, source)
+        if (source.size != verified.size || source.modified != verified.modified || source.key != verified.key) {
+            return@withContext book.pdfReading to PdfKind.UNKNOWN
+        }
+        val saved = changePdf(book.id) { current ->
+            val match = current.chapters.first { it.id == chapter.id }
+            if (match.node !== chapter.node && !match.node.samePdfRevision(chapter.node)) return@changePdf current
+            val changed = chapter.pdfKind != null && !same &&
+                (source.size != chapter.node.size || source.modified != chapter.node.modified)
+            val reading = if (changed) current.pdfReading.copy(detectedShelf = null) else current.pdfReading
+            current.copy(pdfReading = reading.observe(kind),
+                chapters = current.chapters.map {
+                    if (it.id == chapter.id) it.copy(node = source, pdfKind = kind) else it
+                })
+        }
+        val committed = saved.chapters.firstOrNull { it.id == chapter.id }
+        saved.pdfReading to (committed?.pdfKind ?: PdfKind.UNKNOWN)
+    }
+
+    internal suspend fun pdfSearch(id: Long): PdfBookSearch {
+        val source = requireNotNull(book(id))
+        require(source.hasPdf)
+        return PdfBookSearch(this, documents, contentReader, source)
+    }
+
+    internal suspend fun pdfDestinations(url: String, page: Int): List<Int> = withContext(Dispatchers.IO) {
+        val (book, chapter) = requireChapter(url)
+        require(chapter.isPdf)
+        val root = documents.root(book.rootUri)
+        val source = documents.stat(root, chapter.node)
+        check(source.key == chapter.node.key && source.size == chapter.node.size &&
+            source.modified == chapter.node.modified)
+        contentReader.withPdf(root, source) { PdfDocumentReader.destinations(it, page) }
+    }
+
+    suspend fun pdfText(url: String, page: Int): String? = withContext(Dispatchers.IO) {
+        val (book, chapter) = requireChapter(url)
+        require(chapter.isPdf)
+        contentReader.withPdf(documents.root(book.rootUri), chapter.node) {
+            PdfDocumentReader.readPage(it, page)
+        }
+    }
+
+    suspend fun setPdfOptions(id: Long, shelf: LocalContentType?, mode: PdfMode) = withContext(Dispatchers.IO) {
+        changePdf(id) { it.copy(pdfReading = it.pdfReading.copy(manualShelf = shelf, mode = mode)) }
+    }
+
+    private suspend fun changePdf(id: Long, transform: (LocalBook) -> LocalBook): LocalBook = mutex.withLock {
+        val snapshot = state.value
+        val book = snapshot.books.first { it.id == id && it.hasPdf }
+        val updated = transform(book)
+        if (book != updated) {
+            if (book.contentType != updated.contentType) {
+                dataRepository.storeManga(updated.toManga(showExtensions, true), replaceExisting = true)
+            }
+            publishLocked(snapshot.copy(books = snapshot.books.map { if (it.id == id) updated else it }))
+        }
+        updated
     }
 
     suspend fun pages(chapter: MangaChapter): List<MangaPage> = withContext(Dispatchers.IO) {

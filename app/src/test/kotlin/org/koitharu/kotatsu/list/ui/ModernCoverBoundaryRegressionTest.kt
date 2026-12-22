@@ -9,7 +9,36 @@ import org.koitharu.kotatsu.list.ui.model.ModernCoverContext
 
 class ModernCoverBoundaryRegressionTest {
 	@Test fun favouritesBorderStyleHasStableDefaultAndNoGlowAlternatives() {
-		assertEquals(listOf("DEFAULT", "THIN", "NONE"), MiyorareFavouritesCardBorderStyle.entries.map { it.name })
+		val styles = MiyorareFavouritesCardBorderStyle.entries
+		val regular = MiyorareFavouritesCardBorderStyle.regularStyles
+		val animated = MiyorareFavouritesCardBorderStyle.animatedStyles
+		assertEquals(
+			listOf("DEFAULT", "THIN", "NONE", "BOLD", "GRADIENT", "CORNER", "BEVEL", "SHADOWBOX"),
+			regular.map { it.name },
+		)
+		assertEquals(
+			listOf("SINGLE_FLOW", "ROTATING_GRADIENT", "TWIN_LIGHTS", "SLIDING_SHIMMER", "PULSE",
+				"MARCHING_DASHES", "BREATHING_GRADIENT", "COMET", "COLOR_WAVE", "TINY_STARS"),
+			animated.map { it.name },
+		)
+		assertEquals(styles, regular + animated)
+		assertEquals(18, styles.map { it.titleResId }.distinct().size)
+		for (old in listOf("FILIGREE", "KINTSUGI", "KINTSUGI_ATELIER", "LACQUER_TRACE")) {
+			assertTrue(MiyorareFavouritesCardBorderStyle.isRetired(old))
+			assertSame(MiyorareFavouritesCardBorderStyle.DEFAULT, MiyorareFavouritesCardBorderStyle.resolve(old))
+		}
+		assertFalse(MiyorareFavouritesCardBorderStyle.isRetired("unknown"))
+		assertFalse(MiyorareFavouritesCardBorderStyle.isRetired(null))
+		assertSame(styles.first(), MiyorareFavouritesCardBorderStyle.resolve(null))
+		assertSame(styles.first(), MiyorareFavouritesCardBorderStyle.resolve("unknown"))
+		for (style in styles) {
+			assertFalse(MiyorareFavouritesCardBorderStyle.isRetired(style.name))
+			assertSame(style, MiyorareFavouritesCardBorderStyle.resolve(style.name))
+			assertEquals(style == MiyorareFavouritesCardBorderStyle.DEFAULT, style.hasGlow)
+			assertEquals(style != MiyorareFavouritesCardBorderStyle.NONE, style.hasStroke)
+			assertEquals(style.ordinal >= 4, style.customRim)
+			assertSame(if (style.ordinal < 3) style else styles.first(), style.outsideBookGrid)
+		}
 		assertTrue(MiyorareFavouritesCardBorderStyle.DEFAULT.hasStroke)
 		assertTrue(MiyorareFavouritesCardBorderStyle.DEFAULT.hasGlow)
 		assertTrue(MiyorareFavouritesCardBorderStyle.THIN.hasStroke)
@@ -18,11 +47,27 @@ class ModernCoverBoundaryRegressionTest {
 		assertFalse(MiyorareFavouritesCardBorderStyle.NONE.hasGlow)
 		val grid = source("list/ui/adapter/MangaGridItemAD.kt")
 		val favourites = source("favourites/ui/list/FavouritesListFragment.kt")
-		assertTrue(grid.contains("isNormalModernFavourites && normalFavouritesCardBorder && !normalBorderStyle.hasStroke -> 0f"))
+		val renderer = source("list/ui/adapter/FavouritesCoverBorder.kt")
+		assertTrue(grid.contains("val isNormalModernFavourites = hasCollectionBorder && !isPrivateFavouritesHost"))
+		assertTrue(grid.contains("val coverBorderState = if (isNormalModernFavourites && normalFavouritesCardBorder)"))
+		assertTrue(grid.contains("coverBorder?.show(normalBorderStyle, ready = !hidden)"))
+		assertTrue(renderer.contains("!style.hasStroke -> null"))
+		assertTrue(renderer.contains("if (style.customRim) CoverRimDrawable(style, colors, density) else null"))
+		assertTrue(renderer.contains("layer?.visibility = if (ready) View.VISIBLE else View.INVISIBLE"))
+		assertTrue(grid.contains("binding.viewScrim.isVisible = isTitleOverCover && coverBorderState == null"))
+		assertTrue(grid.contains("coverBorder?.finishBinding()"))
+		for (path in listOf("list/ui/adapter/MangaListItemAD.kt", "list/ui/adapter/MangaListDetailedItemAD.kt",
+			"favourites/groups/ui/LibraryGroupAD.kt", "favourites/groups/ui/LibraryGroupGridAD.kt")) {
+			val delegate = source(path)
+			assertFalse(path, delegate.contains("FavouritesCoverBorder"))
+			assertFalse(path, delegate.contains("KEY_FAVOURITES_CARD_BORDER_STYLE"))
+		}
 		assertTrue(source("list/ui/adapter/MangaListAdapter.kt").contains("normalFavouritesCardBorder: Boolean = false"))
 		assertTrue(favourites.contains("normalFavouritesCardBorder = viewModel.favouriteSpace == FavouriteSpace.NORMAL"))
 		assertFalse(source("favourites/ui/list/LocalFavouritesListFragment.kt").contains("normalFavouritesCardBorder ="))
 		assertTrue(favourites.contains("shouldDrawGlow = borderStyle.hasGlow"))
+		assertTrue(favourites.contains("otherRowsGlow = borderStyle.outsideBookGrid.hasGlow"))
+		assertTrue(favourites.contains("ListItemType.MANGA_GRID.ordinal"))
 	}
 
 	@Test fun overlayAndBorderHaveIndependentHostPolicies() {

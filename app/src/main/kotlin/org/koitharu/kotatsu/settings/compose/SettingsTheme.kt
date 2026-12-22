@@ -40,6 +40,7 @@ import org.koitharu.kotatsu.core.prefs.MiyorareThemePreset
 import org.koitharu.kotatsu.core.prefs.PrivateFavouritesThemePreset
 import org.koitharu.kotatsu.core.prefs.VisualEffectLevel
 import org.koitharu.kotatsu.core.prefs.VisualEffectPreferences
+import org.koitharu.kotatsu.core.ui.BaseActivity
 import org.koitharu.kotatsu.core.ui.MiyorareCustomBackgroundStore
 import org.koitharu.kotatsu.core.ui.PrivateFavouritesVisualResolver
 import org.koitharu.kotatsu.core.ui.MiyorareVisualTokens
@@ -322,16 +323,21 @@ private fun MiyorareTheme(darkOverride: Boolean?, content: @Composable () -> Uni
 			)
 		}
 	} else null
+	val privateClassic = modernColors == null &&
+		(privateHost || (hostActivity as? BaseActivity<*>)?.isPrivateThemeHost() == true)
 	val previewClassic = if (modernColors == null && darkOverride != null) {
 		val storedScheme by rememberStringPref(AppSettings.KEY_COLOR_THEME, AppColorScheme.default.name)
-		remember(ctx, configuration, storedScheme, isDark) {
+		remember(ctx, configuration, storedScheme, isDark, amoled, privateClassic) {
 			val classicScheme = AppColorScheme.getAvailableList().firstOrNull { it.name == storedScheme }
 				?: AppColorScheme.default
-			ctx.resolveClassicPaletteForMode(classicScheme, isDark)
+			ctx.resolveClassicPaletteForMode(classicScheme, isDark, amoled = amoled && !privateClassic)
 		}
 	} else null
-	val fallbackScheme = modernColors?.colorScheme ?: previewClassic
-		?: remember(ctx, isDark) { composeColorSchemeFromTheme(ctx, isDark) }
+	val fallbackScheme = modernColors?.colorScheme ?: previewClassic ?: run {
+		remember(ctx, configuration, isDark, privateClassic) {
+			composeColorSchemeFromTheme(ctx, isDark, privateClassic)
+		}
+	}
 	// Match the authored Private palette used by the existing View chrome, not just its hue.
 	val scheme = if (privateSpec != null && modernColors != null) {
 		val spec = privateSpec

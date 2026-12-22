@@ -17,18 +17,23 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -41,7 +46,9 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -364,10 +371,19 @@ private fun GenreGlassSection(content: @Composable ColumnScope.() -> Unit) {
 @Suppress("DEPRECATION")
 internal fun TagsSection(tags: List<ChipsView.ChipModel>, accent: Color, onTagClick: (MangaTag) -> Unit) {
 	if (tags.isEmpty()) return
-	var expanded by rememberSaveable { mutableStateOf(false) }
-	val palette = LocalMiyorareVisualPalette.current
-	val actionColor = accent
 	val collapsedTags = tags.take(6)
+	val hasHiddenTags = tags.size > collapsedTags.size
+	// Only collapsed chips report ellipsis. The full labels must not hide Collapse.
+	val ellipsized = remember { mutableStateMapOf<Int, Boolean>() }
+	val canExpand = hasHiddenTags || collapsedTags.indices.any { ellipsized[it] == true }
+	var rowWidth by remember { mutableIntStateOf(0) }
+	var expanded by if (hasHiddenTags) {
+		rememberSaveable { mutableStateOf(false) }
+	} else {
+		// Recheck the collapsed labels when the available space or font scale changes.
+		remember(collapsedTags, rowWidth, LocalDensity.current) { mutableStateOf(false) }
+	}
+	val actionColor = accent
 
 	GenreGlassSection {
 		Row(
@@ -381,25 +397,27 @@ internal fun TagsSection(tags: List<ChipsView.ChipModel>, accent: Color, onTagCl
 				color = MaterialTheme.colorScheme.onSurface,
 				modifier = Modifier.weight(1f),
 			)
-			Row(
-				modifier = Modifier.clickable { expanded = !expanded },
-				verticalAlignment = Alignment.CenterVertically,
-				horizontalArrangement = Arrangement.spacedBy(6.dp),
-			) {
-				Text(
-					text = if (expanded) stringResource(R.string.collapse) else stringResource(R.string.details_show_all),
-					style = MaterialTheme.typography.labelLarge,
-					fontWeight = FontWeight.SemiBold,
-					color = actionColor,
-				)
-				Icon(
-					painter = painterResource(R.drawable.ic_chevron_right),
-					contentDescription = null,
-					tint = actionColor,
-					modifier = Modifier
-						.size(14.dp)
-						.rotate(if (expanded) 90f else 0f),
-				)
+			if (canExpand) {
+				Row(
+					modifier = Modifier.clickable { expanded = !expanded },
+					verticalAlignment = Alignment.CenterVertically,
+					horizontalArrangement = Arrangement.spacedBy(6.dp),
+				) {
+					Text(
+						text = if (expanded) stringResource(R.string.collapse) else stringResource(R.string.details_show_all),
+						style = MaterialTheme.typography.labelLarge,
+						fontWeight = FontWeight.SemiBold,
+						color = actionColor,
+					)
+					Icon(
+						painter = painterResource(R.drawable.ic_chevron_right),
+						contentDescription = null,
+						tint = actionColor,
+						modifier = Modifier
+							.size(14.dp)
+							.rotate(if (expanded) 90f else 0f),
+					)
+				}
 			}
 		}
 		Spacer(Modifier.height(8.dp))
@@ -407,10 +425,11 @@ internal fun TagsSection(tags: List<ChipsView.ChipModel>, accent: Color, onTagCl
 		Column(
 			modifier = Modifier
 				.fillMaxWidth()
+				.onSizeChanged { rowWidth = it.width }
 				.animateContentSize(),
 			verticalArrangement = Arrangement.spacedBy(6.dp),
 		) {
-			if (expanded) {
+			if (canExpand && expanded) {
 				FlowRow(
 					modifier = Modifier.fillMaxWidth(),
 					horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -432,38 +451,46 @@ internal fun TagsSection(tags: List<ChipsView.ChipModel>, accent: Color, onTagCl
 					}
 				}
 			} else {
+				val firstRow = collapsedTags.take(4)
 				Row(
 					modifier = Modifier.fillMaxWidth(),
 					horizontalArrangement = Arrangement.spacedBy(5.dp),
 					verticalAlignment = Alignment.CenterVertically,
 				) {
-					collapsedTags.take(4).forEach { tag ->
+					firstRow.forEachIndexed { index, tag ->
 						GenreTagChip(
 							tag = tag,
 							actionColor = actionColor,
 							onTagClick = onTagClick,
 							modifier = Modifier.weight(1f, fill = false),
+							onEllipsisChange = { ellipsized[index] = it },
 						)
 					}
 				}
-				FlowRow(
-					modifier = Modifier.fillMaxWidth(),
-					horizontalArrangement = Arrangement.spacedBy(5.dp),
-					verticalArrangement = Arrangement.spacedBy(7.dp),
-				) {
-					collapsedTags.drop(4).forEach { tag ->
-						GenreTagChip(
-							tag = tag,
-							actionColor = actionColor,
-							onTagClick = onTagClick,
-						)
-					}
-					TagToggleChip(
-						text = stringResource(R.string.expand),
-						accent = accent,
-						expanded = false,
+				val remainingTags = collapsedTags.drop(firstRow.size)
+				if (remainingTags.isNotEmpty() || canExpand) {
+					FlowRow(
+						modifier = Modifier.fillMaxWidth(),
+						horizontalArrangement = Arrangement.spacedBy(5.dp),
+						verticalArrangement = Arrangement.spacedBy(7.dp),
 					) {
-						expanded = true
+						remainingTags.forEachIndexed { index, tag ->
+							GenreTagChip(
+								tag = tag,
+								actionColor = actionColor,
+								onTagClick = onTagClick,
+								onEllipsisChange = { ellipsized[firstRow.size + index] = it },
+							)
+						}
+						if (canExpand) {
+							TagToggleChip(
+								text = stringResource(R.string.expand),
+								accent = accent,
+								expanded = false,
+							) {
+								expanded = true
+							}
+						}
 					}
 				}
 			}
@@ -478,6 +505,7 @@ private fun GenreTagChip(
 	actionColor: Color,
 	onTagClick: (MangaTag) -> Unit,
 	modifier: Modifier = Modifier,
+	onEllipsisChange: ((Boolean) -> Unit)? = null,
 ) {
 	val palette = LocalMiyorareVisualPalette.current
 	val mangaTag = tag.data as? MangaTag
@@ -506,6 +534,7 @@ private fun GenreTagChip(
 			},
 			maxLines = 1,
 			overflow = TextOverflow.Ellipsis,
+			onTextLayout = { onEllipsisChange?.invoke(it.isLineEllipsized(0)) },
 			modifier = Modifier.padding(
 				horizontal = if (palette.isModern) 8.dp else 14.dp,
 				vertical = if (palette.isModern) 5.dp else 8.dp,
@@ -513,7 +542,8 @@ private fun GenreTagChip(
 		)
 	}
 
-	if (warningColor == null && LocalMangaDetailsMaterial.current != null) {
+	val hasMaterial = LocalMangaDetailsMaterial.current != null
+	if (warningColor == null && hasMaterial) {
 		DetailsMaterialSurface(
 			modifier = modifier, shape = chipShape, color = MaterialTheme.colorScheme.surface,
 			role = DetailsMaterialRole.RANGE, onClick = { if (mangaTag != null) onTagClick(mangaTag) },
@@ -597,8 +627,12 @@ private fun GenreTagChip(
 		)
 	}
 
+	// Match the clickable material surface's vertical inset without widening short warning chips.
+	val alignedModifier = if (hasMaterial) {
+		modifier.heightIn(min = LocalMinimumInteractiveComponentSize.current).wrapContentHeight()
+	} else modifier
 	Box(
-		modifier = modifier
+		modifier = alignedModifier
 			.shadow(
 				elevation = glowElevation,
 				shape = chipShape,

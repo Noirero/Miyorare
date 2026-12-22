@@ -1,13 +1,32 @@
 package org.koitharu.kotatsu.favourites.ui
 
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Rect
 import android.os.Looper
 import android.os.SystemClock
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
+import android.widget.FrameLayout
 import android.widget.TextView
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isSelectable
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.runComposeUiTest
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.test.core.app.ActivityScenario
@@ -21,6 +40,11 @@ import androidx.work.Configuration
 import androidx.work.WorkManager
 import dagger.hilt.android.testing.HiltAndroidRule
 import dagger.hilt.android.testing.HiltAndroidTest
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.android.awaitFrame
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import org.junit.Assert.assertTrue
 import org.junit.Assert.assertEquals
@@ -34,14 +58,19 @@ import org.koitharu.kotatsu.core.network.BaseHttpClient
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.prefs.MiyorareDesignStyle
 import org.koitharu.kotatsu.core.prefs.NavItem
+import org.koitharu.kotatsu.core.ui.FavouritesTitleView
+import org.koitharu.kotatsu.core.ui.titleClusters
 import org.koitharu.kotatsu.favourites.data.EXTRA_FAVOURITE_SPACE
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.favourites.domain.FavouriteHeadingPreferences
+import org.koitharu.kotatsu.favourites.domain.FavouriteTitleMotion
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesProtection
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSecurityStore
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSession
 import org.koitharu.kotatsu.main.ui.MainActivity
 import org.koitharu.kotatsu.main.ui.protect.ProtectActivity
+import org.koitharu.kotatsu.settings.appearance.FavouritesTitlePicker
+import java.io.File
 import javax.inject.Inject
 import javax.inject.Provider
 
@@ -92,31 +121,61 @@ class FavouritesTitleNavigationTest {
 
 	@Test fun headingCollapsePersistsAndChevronDoesNotSelectContent() {
 		ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java)).use { scenario ->
-			scenario.onActivity { activity ->
-				activity.bottomNav?.selectedItemId = R.id.nav_favorites
-				activity.supportFragmentManager.executePendingTransactions()
+			// Off-main onActivity waits for the entire queue to idle. The chevron can auto-hide
+			// in that interval, so observe and act on the same frame of the current activity.
+			fun await(
+				message: String,
+				ready: (MainActivity) -> Boolean,
+				act: (MainActivity) -> Unit = {},
+			) = runBlocking {
+				val reached = withTimeoutOrNull(8_000) {
+					withContext(Dispatchers.Main) {
+						var done = false
+						while (!done) {
+							awaitFrame()
+							scenario.onActivity { activity ->
+								if (activity.lifecycle.currentState == Lifecycle.State.RESUMED &&
+									activity.hasWindowFocus() && ready(activity)
+								) {
+									act(activity)
+									done = true
+								}
+							}
+						}
+						true
+					}
+				}
+				check(reached == true) { message }
 			}
-			fun await(message: String, condition: (MainActivity) -> Boolean) {
-				val deadline = SystemClock.uptimeMillis() + 8_000
-				do {
-					var ready = false
-					scenario.onActivity { ready = condition(it) }
-					if (ready) return
-					SystemClock.sleep(40)
-				} while (SystemClock.uptimeMillis() < deadline)
-				error(message)
+			fun MainActivity.controlReady(id: Int, description: Int, faded: Boolean = false): Boolean {
+				val button = findViewById<View>(id) ?: return false
+				return button.isShown && button.isEnabled && button.hasOnClickListeners() &&
+					button.isLaidOut && button.width > 0 && button.getGlobalVisibleRect(Rect()) &&
+					button.contentDescription == getString(description) &&
+					(if (faded) button.alpha == 0f else button.alpha > .99f)
 			}
-			await("Expanded control must be visible") {
-				it.findViewById<View>(R.id.button_favourites_heading_hide)?.let { v -> v.isShown && v.alpha > .99f } == true
+			fun MainActivity.expanded(): Boolean {
+				val copy = findViewById<View>(R.id.favourites_heading_copy) ?: return false
+				return copy.isShown && copy.alpha > .99f && copy.height > 0 &&
+					copy.layoutParams.height == ViewGroup.LayoutParams.WRAP_CONTENT &&
+					controlReady(R.id.button_favourites_heading_hide, R.string.favourites_heading_hide)
 			}
-			scenario.onActivity { activity ->
-				activity.findViewById<View>(R.id.button_favourites_heading_hide).performClick()
+			var selected = false
+			await("Expanded control must be visible", { activity ->
+				val nav = activity.bottomNav ?: return@await false
+				if (!selected && nav.isLaidOut) {
+					nav.selectedItemId = R.id.nav_favorites
+					activity.supportFragmentManager.executePendingTransactions()
+					selected = true
+				}
+				selected && nav.selectedItemId == R.id.nav_favorites && activity.expanded()
+			}) { activity ->
+				assertTrue(activity.findViewById<View>(R.id.button_favourites_heading_hide).performClick())
 			}
-			await("Collapsed heading and visible reveal control") {
+			await("Collapsed heading and visible reveal control", {
 				!it.findViewById<View>(R.id.favourites_heading_copy).isShown &&
-					it.findViewById<View>(R.id.button_favourites_heading_show).alpha > .99f
-			}
-			scenario.onActivity { activity ->
+					it.controlReady(R.id.button_favourites_heading_show, R.string.favourites_heading_show)
+			}) { activity ->
 				assertTrue(FavouriteHeadingPreferences.isCollapsed(activity))
 				val group = activity.findViewById<MaterialButtonToggleGroup>(R.id.toggle_content_type)
 				val show = activity.findViewById<View>(R.id.button_favourites_heading_show)
@@ -138,37 +197,32 @@ class FavouritesTitleNavigationTest {
 				assertEquals(R.id.button_content_manga, group.checkedButtonId)
 				assertTrue(FavouriteHeadingPreferences.isCollapsed(activity))
 			}
-			await("Chevron must fade without removing its touch target") {
-				val control = it.findViewById<View>(R.id.button_favourites_heading_show)
-				control.isShown && control.alpha == 0f && control.width > 0
-			}
-			scenario.onActivity { activity ->
+			await("Chevron must fade without removing its touch target", {
+				it.controlReady(R.id.button_favourites_heading_show, R.string.favourites_heading_reveal_control, faded = true)
+			}) { activity ->
 				val control = activity.findViewById<View>(R.id.button_favourites_heading_show)
-				control.performClick()
+				assertTrue(control.performClick())
 				assertTrue(FavouriteHeadingPreferences.isCollapsed(activity))
 			}
-			await("First click reveals only") {
-				it.findViewById<View>(R.id.button_favourites_heading_show).alpha > .99f
+			await("First click reveals only", {
+				it.controlReady(R.id.button_favourites_heading_show, R.string.favourites_heading_show)
+			}) { activity ->
+				assertTrue(FavouriteHeadingPreferences.isCollapsed(activity))
+				assertTrue(activity.findViewById<View>(R.id.button_favourites_heading_show).performClick())
 			}
-			scenario.onActivity { activity ->
-				activity.findViewById<View>(R.id.button_favourites_heading_show).performClick()
-			}
-			await("Second click expands the heading") {
-				it.findViewById<View>(R.id.favourites_heading_copy).let { v -> v.isShown && v.alpha > .99f }
-			}
-			scenario.onActivity { activity ->
+			await("Second click expands the heading", { it.expanded() }) { activity ->
 				assertFalse(FavouriteHeadingPreferences.isCollapsed(activity))
-				activity.findViewById<View>(R.id.button_favourites_heading_hide).performClick()
+				assertTrue(activity.findViewById<View>(R.id.button_favourites_heading_hide).performClick())
 			}
-			await("Collapsed before recreation") {
-				!it.findViewById<View>(R.id.favourites_heading_copy).isShown
-			}
+			await("Collapsed before recreation", {
+				!it.findViewById<View>(R.id.favourites_heading_copy).isShown && FavouriteHeadingPreferences.isCollapsed(it)
+			})
 			scenario.recreate()
-			await("Collapsed preference survives recreation") {
+			await("Collapsed preference survives recreation", {
 				it.findViewById<View>(R.id.favourites_heading_copy)?.isShown == false &&
 					it.findViewById<View>(R.id.button_favourites_heading_show)?.isShown == true &&
 					FavouriteHeadingPreferences.isCollapsed(it)
-			}
+			})
 		}
 	}
 
@@ -181,6 +235,8 @@ class FavouritesTitleNavigationTest {
 					activity.supportFragmentManager.executePendingTransactions()
 					val title = activity.findViewById<TextView>(R.id.text_favourites_title)
 					assertTrue(title.isShown)
+					assertTrue(title is FavouritesTitleView)
+					assertTitleFrames(activity)
 					title.performClick()
 				}
 				assertTrue(instrumentation.checkMonitorHit(monitor, 1))
@@ -188,6 +244,110 @@ class FavouritesTitleNavigationTest {
 		} finally {
 			instrumentation.removeMonitor(monitor)
 		}
+		assertTitlePickerPersistence()
+	}
+
+	@OptIn(ExperimentalTestApi::class)
+	private fun assertTitlePickerPersistence() {
+		val app = context
+		val name = "test_favourites_title_picker"
+		val prefs = app.getSharedPreferences(name, Context.MODE_PRIVATE)
+		val motion = FavouriteTitleMotion.KEY
+		val repeat = FavouriteTitleMotion.REPEAT_KEY
+		try {
+			// Existing installation with a saved variant and no repeat preference.
+			check(prefs.edit().clear().putString(motion, "02").commit())
+			runComposeUiTest {
+				val open = mutableStateOf(true)
+				setContent {
+					MaterialTheme {
+						if (open.value) FavouritesTitlePicker(prefs) { open.value = false }
+					}
+				}
+				fun switch() = onNodeWithText(app.getString(R.string.favourites_title_repeat)).assertIsDisplayed()
+				fun option(label: Int) = onNode(hasText(app.getString(label)) and isSelectable())
+				fun dismiss(label: Int) {
+					onNodeWithText(app.getString(label)).assertIsDisplayed()
+						.performSemanticsAction(SemanticsActions.OnClick)
+					waitForIdle()
+					check(!open.value)
+				}
+				switch().assertIsOff().performSemanticsAction(SemanticsActions.OnClick)
+				option(R.string.favourites_title_trace).performSemanticsAction(SemanticsActions.OnClick)
+				switch().assertIsOn()
+				dismiss(android.R.string.cancel)
+				check(!prefs.contains(repeat) && prefs.getString(motion, null) == "02")
+
+				runOnIdle { open.value = true }
+				switch().assertIsOff().performSemanticsAction(SemanticsActions.OnClick)
+				option(R.string.favourites_title_glitch).assertIsSelected()
+				option(R.string.favourites_title_trace).performSemanticsAction(SemanticsActions.OnClick)
+				dismiss(R.string.favourites_title_apply)
+				check(prefs.getBoolean(repeat, false) && prefs.getString(motion, null) == "03")
+
+				runOnIdle { open.value = true }
+				switch().assertIsOn().performSemanticsAction(SemanticsActions.OnClick)
+				option(R.string.favourites_title_trace).assertIsSelected()
+				dismiss(android.R.string.cancel)
+				check(prefs.getBoolean(repeat, false))
+			}
+			// Drain pending apply() writes and inspect disk independently of the in-process cache.
+			check(prefs.edit().commit())
+			val xml = File(app.dataDir, "shared_prefs/$name.xml").readText()
+			check("<boolean name=\"$repeat\" value=\"true\"" in xml)
+			check("""<string name="$motion">03</string>""" in xml)
+		} finally {
+			app.deleteSharedPreferences(name)
+		}
+	}
+
+	/** Exercise the real renderer independently of emulator animation scale and wall-clock timing. */
+	private fun assertTitleFrames(activity: MainActivity) {
+		val stage = FrameLayout(activity)
+		val title = FavouritesTitleView(activity).apply {
+			text = "Favourites"
+			setTextColor(Color.WHITE)
+			textSize = 24f
+			bindFavouritesHeart(Color.MAGENTA)
+		}
+		stage.addView(title, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT))
+		fun measure() {
+			val spec = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+			stage.measure(spec, spec)
+			stage.layout(0, 0, stage.measuredWidth, stage.measuredHeight)
+		}
+		measure()
+		val first = Bitmap.createBitmap(stage.width, stage.height, Bitmap.Config.ARGB_8888)
+		val sample = Bitmap.createBitmap(stage.width, stage.height, Bitmap.Config.ARGB_8888)
+		val peaks = listOf(610f, 555f, 380f, 440f, 410f, 215f, 163f, 685f, 580f, 370f)
+		for ((i, option) in FavouriteTitleMotion.entries.filter { it != FavouriteTitleMotion.OFF }.withIndex()) {
+			title.motion = option
+			val frame = checkNotNull(title.frame(stage))
+			first.eraseColor(Color.TRANSPARENT)
+			sample.eraseColor(Color.TRANSPARENT)
+			frame.draw(Canvas(first))
+			frame.ms = peaks[i]
+			frame.draw(Canvas(sample))
+			assertFalse("Variant ${option.id} did not change at ${peaks[i]} ms", first.sameAs(sample))
+			assertTrue(title.paint.shader == null)
+			assertEquals(first.width, title.width)
+			assertEquals(first.height, title.height)
+		}
+		first.eraseColor(Color.TRANSPARENT)
+		sample.eraseColor(Color.TRANSPARENT)
+		title.motion = FavouriteTitleMotion.OFF
+		title.draw(Canvas(first))
+		title.motion = FavouriteTitleMotion.UNDERLINE
+		title.draw(Canvas(sample))
+		assertFalse("Static 04 must retain its underline", first.sameAs(sample))
+		title.text = "A\u0301B"
+		measure()
+		assertEquals(2, titleClusters(checkNotNull(title.layout)).size)
+		title.text = "אבג"
+		measure()
+		val rtl = titleClusters(checkNotNull(title.layout))
+		assertEquals(3, rtl.size)
+		assertTrue(rtl.zipWithNext().all { (a, b) -> a.left < b.left })
 	}
 
 	@Test fun privateTitleReturnsToNormalFavouritesNotPreviousMainTab() {
@@ -244,6 +404,8 @@ class FavouritesTitleNavigationTest {
 						workspace.childFragmentManager.executePendingTransactions()
 						val title = activity.findViewById<TextView>(R.id.text_favourites_title)
 						assertTrue(title.isShown)
+						assertTrue("Private title must keep its original paint", title.paint.shader == null)
+						assertTrue("Private title must not acquire the Normal heart", title.compoundDrawablesRelative[2] == null)
 						assertTrue(title.performClick())
 					}
 					await("Private title should return to Normal Favourites", 4_000) {
