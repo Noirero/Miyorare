@@ -4,7 +4,7 @@
 set -euo pipefail
 
 if [[ "$#" -ne 1 ]]; then
-  echo "Usage: $0 {preview|acceptance}" >&2
+  echo "Usage: $0 {preview|acceptance|runtime}" >&2
   exit 2
 fi
 
@@ -21,13 +21,27 @@ case "$1" in
     request_timeout=30
     retry_delay=20
     ;;
+  runtime)
+    attempts=3
+    connect_timeout=10
+    request_timeout=120
+    retry_delay=20
+    ;;
   *)
     echo "Unknown JitPack pre-warm profile: $1" >&2
     exit 2
     ;;
 esac
 
-PARSERS_VERSION="$(python3 - <<'PY'
+if [[ "$1" == "runtime" ]]; then
+  if [[ ! "${REVISION:-}" =~ ^[0-9a-f]{40}$ ]]; then
+    echo "Expected a full Kotatsu-Redo revision" >&2
+    exit 2
+  fi
+  PARSERS_VERSION="$REVISION"
+  POM_URL="https://jitpack.io/com/github/Kotatsu-Redo/kotatsu-parsers-redo/$REVISION/kotatsu-parsers-redo-$REVISION.pom"
+else
+  PARSERS_VERSION="$(python3 - <<'PY'
 import tomllib
 from pathlib import Path
 
@@ -38,6 +52,8 @@ if not value:
 print(value)
 PY
 )"
+  POM_URL="https://jitpack.io/com/github/Gekkoushi/plugin-source/${PARSERS_VERSION}/plugin-source-${PARSERS_VERSION}.pom"
+fi
 
 # Preserve the preview-build cache short circuit. Acceptance always probes JitPack.
 if [[ "$1" == "preview" ]]; then
@@ -51,9 +67,10 @@ if [[ "$1" == "preview" ]]; then
   echo "Pre-warming JitPack for kotatsu-parsers:${PARSERS_VERSION}"
 fi
 
-POM_URL="https://jitpack.io/com/github/Gekkoushi/plugin-source/${PARSERS_VERSION}/plugin-source-${PARSERS_VERSION}.pom"
 for i in $(seq 1 "$attempts"); do
-  HTTP_STATUS="$(curl -sS -o /dev/null -w "%{http_code}" --connect-timeout "$connect_timeout" --max-time "$request_timeout" "$POM_URL" || true)"
+  HTTP_STATUS="$(curl -sS -o /dev/null -w "%{http_code}" --connect-timeout "$connect_timeout" --max-time "$request_timeout" "$POM_URL")" || {
+    if [[ "$1" == "runtime" ]]; then HTTP_STATUS=000; fi
+  }
   if [[ "$HTTP_STATUS" == "200" ]]; then
     if [[ "$1" == "preview" ]]; then
       echo "JitPack artifact is ready (HTTP 200)"
@@ -66,6 +83,9 @@ for i in $(seq 1 "$attempts"); do
     echo "Attempt $i: JitPack returned HTTP ${HTTP_STATUS:-000}, waiting 30s..."
   else
     echo "Attempt $i: parser artifact returned HTTP ${HTTP_STATUS:-000}"
+  fi
+  if [[ "$1" == "runtime" && "$i" == "$attempts" ]]; then
+    break
   fi
   sleep "$retry_delay"
 done
