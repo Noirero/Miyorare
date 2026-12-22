@@ -1652,6 +1652,16 @@ class UnifiedSearchSessionRuntimeTest {
 		verifyProjection()
 		index.update()
 		verifyProjection()
+		val oldBadges = prefs.getStringSet(AppSettings.KEY_MANGA_LIST_BADGES, null)?.toSet()
+		try {
+			prefs.edit(commit = true) { putStringSet(AppSettings.KEY_MANGA_LIST_BADGES, setOf("1")) }
+			val generic = mapper.toListModel(book, ListMode.GRID) as MangaGridModel
+			val discovery = mapper.toNormalDiscoveryModels(listOf(book), ListMode.GRID).single() as MangaGridModel
+			Log.i("CatalogCompletion", "nested genericSaved=${generic.isSaved} discoverySaved=${discovery.isSaved}")
+			assertFalse(discovery.isSaved)
+		} finally {
+			prefs.edit(commit = true) { putStringSet(AppSettings.KEY_MANGA_LIST_BADGES, oldBadges) }
+		}
 		val dao = db.getFavouriteDownloadIndexDao()
 		assertNull(dao.findEntry(normal.dbValue, book.id))
 		assertTrue(resolver.findSavedManga(book, restricted)?.file?.canonicalFile == file.canonicalFile)
@@ -1682,7 +1692,8 @@ class UnifiedSearchSessionRuntimeTest {
 			assertTrue(link.canonicalFile == outside)
 			expectGuard(820_213L, link)
 		} finally {
-			android.system.Os.unlink(link.path)
+			check(link.delete())
+			assertTrue(outside.isFile)
 		}
 		val original = File(downloads, "original").apply { check(createNewFile()) }
 		expectGuard(820_214L, original)
