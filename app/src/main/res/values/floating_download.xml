@@ -1,0 +1,11 @@
+<resources>
+	<item type="id" name="floating_download" />
+	<string name="floating_download_setting">Floating download indicator</string>
+	<string name="floating_download_setting_summary">Show download progress above the app controls while downloads are in progress</string>
+	<string name="floating_download_active">Downloading %1$s</string>
+	<string name="floating_download_paused">Paused downloads, %1$s</string>
+	<string name="floating_download_failed">Download problem, %1$s</string>
+	<string name="floating_download_complete">Downloads complete</string>
+	<string name="floating_download_description">%1$s. Tap to open Downloads</string>
+	<string name="floating_download_description_progress">%1$s, %2$s percent. Tap to open Downloads</string>
+</resources>

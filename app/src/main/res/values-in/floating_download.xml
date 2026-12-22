@@ -1,0 +1,10 @@
+<resources>
+	<string name="floating_download_setting">Indikator unduhan melayang</string>
+	<string name="floating_download_setting_summary">Tampilkan progres di atas kontrol aplikasi ketika unduhan berlangsung</string>
+	<string name="floating_download_active">Mengunduh %1$s</string>
+	<string name="floating_download_paused">Unduhan dijeda, %1$s</string>
+	<string name="floating_download_failed">Masalah unduhan, %1$s</string>
+	<string name="floating_download_complete">Unduhan selesai</string>
+	<string name="floating_download_description">%1$s. Ketuk untuk membuka Unduhan</string>
+	<string name="floating_download_description_progress">%1$s, %2$s persen. Ketuk untuk membuka Unduhan</string>
+</resources>

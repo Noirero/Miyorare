@@ -50,10 +50,16 @@ import org.koitharu.kotatsu.core.util.ext.isWebViewUnavailable
 import org.koitharu.kotatsu.core.util.ext.setOptionalIconsVisibleCompat
 import org.koitharu.kotatsu.main.ui.protect.ScreenshotPolicyHelper
 
+import org.koitharu.kotatsu.download.ui.floating.FloatingDownloadHost
+import org.koitharu.kotatsu.download.ui.list.DownloadsActivity
+
 abstract class BaseActivity<B : ViewBinding> :
 	AppCompatActivity(),
 	OnApplyWindowInsetsListener,
 	ScreenshotPolicyHelper.ContentContainer {
+
+	private var floatingDownloadHost: FloatingDownloadHost? = null
+	protected open fun showFloatingDownloadOnPage(): Boolean = true
 
 	private var isAmoledTheme = false
 	private var normalChoices: Lazy<MiyorareViewPalette?>? = null
@@ -132,6 +138,8 @@ abstract class BaseActivity<B : ViewBinding> :
 	}
 
 	override fun onDestroy() {
+		floatingDownloadHost?.dispose()
+		floatingDownloadHost = null
 		if (::entryPoint.isInitialized) {
 			entryPoint.settings.unsubscribe(statusBarPrefListener)
 		}
@@ -219,8 +227,14 @@ abstract class BaseActivity<B : ViewBinding> :
 	override fun setContentView(view: View?) = throw UnsupportedOperationException()
 
 	protected fun setContentView(binding: B) {
+		floatingDownloadHost?.dispose()
 		this.viewBinding = binding
 		super.setContentView(binding.root)
+		if (this !is DownloadsActivity) {
+			floatingDownloadHost = FloatingDownloadHost(
+				this, binding.root, entryPoint.settings, entryPoint.floatingDownloads.badge, ::showFloatingDownloadOnPage,
+			)
+		}
 		ViewCompat.setOnApplyWindowInsetsListener(binding.root) { v, insets ->
 			val modifiedInsets = if (entryPoint.settings.isStatusBarHidden) {
 				val statusBarInsets = insets.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.statusBars())

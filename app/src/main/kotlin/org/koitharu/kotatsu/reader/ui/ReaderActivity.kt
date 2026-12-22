@@ -881,6 +881,10 @@ class ReaderActivity :
         }
     }
 
+    override fun showFloatingDownloadOnPage(): Boolean =
+        viewBinding.appbarTop.isVisible && !viewModel.isTouchLocked.value &&
+            !viewBinding.timerControl.isVisible && !viewBinding.ttsControl.isVisible
+
     private fun setUiIsVisible(isUiVisible: Boolean) {
         if (isUiVisible && viewModel.isTouchLocked.value) {
             showTouchUnlock()
