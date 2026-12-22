@@ -73,6 +73,8 @@ import org.koitharu.kotatsu.remotelist.ui.RemoteListFragment
 import org.koitharu.kotatsu.remotelist.ui.RemoteListViewModel
 import org.koitharu.kotatsu.core.util.ext.MimeType
 import org.koitharu.kotatsu.download.domain.DownloadDestinationStore
+import org.koitharu.kotatsu.local.domain.DownloadedMangaResolver
+import org.koitharu.kotatsu.favourites.domain.DownloadedContentClassifier
 import org.koitharu.kotatsu.download.ui.worker.persistDownloadOwner
 import org.koitharu.kotatsu.details.ui.DetailsExpressiveActivity
 import org.koitharu.kotatsu.explore.data.MangaSourcesRepository
@@ -124,6 +126,8 @@ class UnifiedSearchSessionRuntimeTest {
 	@Inject lateinit var index: LocalMangaIndex
 	@Inject lateinit var ownership: FavouriteDownloadOwnershipIndex
 	@Inject lateinit var destinations: DownloadDestinationStore
+	@Inject lateinit var resolver: DownloadedMangaResolver
+	@Inject lateinit var classifier: DownloadedContentClassifier
 	@Inject lateinit var favourites: FavouritesRepository
 	@Inject lateinit var history: HistoryRepository
 	@Inject lateinit var sources: MangaSourcesRepository
@@ -1381,6 +1385,73 @@ class UnifiedSearchSessionRuntimeTest {
 			prefs.edit(commit = true) { putStringSet(AppSettings.KEY_MANGA_LIST_BADGES, oldBadges) }
 			if (manager.isInstalled(pluginId)) manager.uninstall(pluginId)
 		}
+	}
+
+	private suspend fun nestedCopy(folder: String = "dedicated"): Pair<Manga, LocalManga> {
+		privateRoot = File(normalRoot, folder).apply { check(mkdirs()) }.canonicalFile
+		prefs.edit(commit = true) { putString(DownloadDestinationStore.KEY_PRIVATE_DOWNLOAD_ROOT, privateRoot.path) }
+		val book = remote(820_231L, "nested")
+		data.storeManga(book, replaceExisting = true)
+		return book to download(book, FavouriteSpace.PRIVATE)
+	}
+
+	@Test fun nestedCopyDoesNotSetGenericNormalBadge(): Unit = runBlocking {
+		val (book, copy) = nestedCopy()
+		val before = prefs.getStringSet(AppSettings.KEY_MANGA_LIST_BADGES, null)?.toSet()
+		try {
+			prefs.edit(commit = true) { putStringSet(AppSettings.KEY_MANGA_LIST_BADGES, setOf("1")) }
+			repeat(2) { pass ->
+				if (pass == 1) index.update()
+				assertTrue(index.getAll().any { it.file.canonicalFile == copy.file.canonicalFile })
+				assertFalse((mapper.toListModel(book, ListMode.GRID) as MangaGridModel).isSaved)
+				assertFalse((mapper.toNormalDiscoveryModels(listOf(book), ListMode.GRID).single() as MangaGridModel).isSaved)
+			}
+		} finally {
+			prefs.edit(commit = true) { putStringSet(AppSettings.KEY_MANGA_LIST_BADGES, before) }
+		}
+	}
+
+	@Test fun nestedDetailsCannotClaimOrReadAcrossSpaces(): Unit = runBlocking {
+		val (book, copy) = nestedCopy()
+		val dao = db.getFavouriteDownloadIndexDao()
+		val owned = resolver.findSavedManga(book, FavouriteSpace.PRIVATE)
+		assertEquals(copy.file.canonicalFile, owned?.file?.canonicalFile)
+		assertTrue(owned?.manga?.chapters.orEmpty().isNotEmpty())
+		assertNull(dao.findEntry(FavouriteSpace.NORMAL.dbValue, book.id))
+		val normal = resolver.findSavedManga(book, FavouriteSpace.NORMAL, forExhentaiDetails = true)
+		assertNull(dao.findEntry(FavouriteSpace.NORMAL.dbValue, book.id))
+		assertNull(normal)
+		assertNull(resolver.findSavedManga(book, null))
+		assertTrue(copy.file.exists())
+	}
+
+	@Test fun nestedUnderDownloadsDoesNotInferSecondOwner(): Unit = runBlocking {
+		val (book, copy) = nestedCopy("downloads/dedicated")
+		val candidates = setOf(book.id, copy.manga.id)
+		assertTrue(db.getFavouriteDownloadIndexDao().findEntriesByPath(copy.file.canonicalPath)
+			.all { it.space == FavouriteSpace.PRIVATE.dbValue })
+		repeat(2) { pass ->
+			if (pass == 1) index.update()
+			assertTrue(classifier.getDownloadedIds(FavouriteSpace.NORMAL, candidates).isEmpty())
+			assertTrue(book.id in classifier.getDownloadedIds(FavouriteSpace.PRIVATE, candidates))
+			assertTrue(index.normalSearchSavedIds(candidates).isEmpty())
+		}
+	}
+
+	@Test fun replacementAtUnchangedPathRetiresSnapshot(): Unit = runBlocking {
+		val book = remote(820_232L, "replacement")
+		data.storeManga(book, replaceExisting = true)
+		val file = File(privateRoot, "downloads/item").apply { check(parentFile!!.mkdirs()); writeText("a") }
+		persistDownloadOwner(db, book.id, FavouriteSpace.PRIVATE, file, strict = true)
+		val previous = DiscoveryVisibilityList(PrivateFavouritesIsolation.searchRevision.value, emptyList())
+		val old = File(privateRoot, "previous")
+		check(file.renameTo(old))
+		file.writeText("b")
+		check(file.setLastModified(old.lastModified()))
+		persistDownloadOwner(db, book.id, FavouriteSpace.PRIVATE, file, strict = true)
+		assertFalse(previous.isCurrent)
+		assertEquals("a", old.readText())
+		assertEquals("b", file.readText())
 	}
 
 	@Test fun ownershipReplacementAndPrivateMembershipStillRetireSnapshots(): Unit = runBlocking {
