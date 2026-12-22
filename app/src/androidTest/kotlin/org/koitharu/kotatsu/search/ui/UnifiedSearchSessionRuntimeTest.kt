@@ -1,10 +1,12 @@
 package org.koitharu.kotatsu.search.ui
 
+import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import android.util.Log
 import android.view.View
+import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import androidx.core.content.edit
 import androidx.lifecycle.Lifecycle
@@ -18,7 +20,12 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.work.Configuration
+import androidx.work.CoroutineWorker
+import androidx.work.OneTimeWorkRequest
+import androidx.work.WorkInfo
 import androidx.work.WorkManager
+import androidx.work.WorkerParameters
+import androidx.work.await
 import com.hannesdorfmann.adapterdelegates4.dsl.AdapterDelegateViewBindingViewHolder
 import dagger.hilt.android.testing.HiltAndroidRule
 import dagger.hilt.android.testing.HiltAndroidTest
@@ -55,6 +62,7 @@ import org.koitharu.kotatsu.core.prefs.ProgressIndicatorMode
 import org.koitharu.kotatsu.core.ui.model.MangaOverride
 import org.koitharu.kotatsu.history.data.HistoryEntity
 import org.koitharu.kotatsu.list.ui.adapter.MangaListAdapter
+import org.koitharu.kotatsu.list.ui.model.MangaDetailedListModel
 import org.koitharu.kotatsu.list.ui.model.MangaGridModel
 import org.koitharu.kotatsu.list.ui.model.MangaListModel
 import org.koitharu.kotatsu.list.ui.model.ButtonFooter
@@ -73,6 +81,8 @@ import org.koitharu.kotatsu.remotelist.ui.RemoteListFragment
 import org.koitharu.kotatsu.remotelist.ui.RemoteListViewModel
 import org.koitharu.kotatsu.core.util.ext.MimeType
 import org.koitharu.kotatsu.download.domain.DownloadDestinationStore
+import org.koitharu.kotatsu.download.ui.floating.FloatingDownloadView
+import org.koitharu.kotatsu.download.ui.worker.DownloadWorker
 import org.koitharu.kotatsu.download.ui.worker.persistDownloadOwner
 import org.koitharu.kotatsu.details.ui.DetailsExpressiveActivity
 import org.koitharu.kotatsu.explore.data.MangaSourcesRepository
@@ -87,6 +97,7 @@ import org.koitharu.kotatsu.list.domain.MangaListMapper
 import org.koitharu.kotatsu.lnreader.LnPluginManager
 import org.koitharu.kotatsu.lnreader.js.JsHost
 import org.koitharu.kotatsu.local.data.LocalMangaRepository
+import org.koitharu.kotatsu.local.data.LocalStorageChanges
 import org.koitharu.kotatsu.local.data.index.LocalMangaIndex
 import org.koitharu.kotatsu.local.data.input.LocalMangaParser
 import org.koitharu.kotatsu.local.data.output.LocalMangaOutput
@@ -122,6 +133,8 @@ class UnifiedSearchSessionRuntimeTest {
 	@Inject lateinit var data: MangaDataRepository
 	@Inject lateinit var local: LocalMangaRepository
 	@Inject lateinit var index: LocalMangaIndex
+	@Inject @LocalStorageChanges lateinit var storageEvents: MutableSharedFlow<LocalManga?>
+	@Inject lateinit var downloadScheduler: Provider<DownloadWorker.Scheduler>
 	@Inject lateinit var ownership: FavouriteDownloadOwnershipIndex
 	@Inject lateinit var destinations: DownloadDestinationStore
 	@Inject lateinit var favourites: FavouritesRepository
@@ -1302,6 +1315,189 @@ class UnifiedSearchSessionRuntimeTest {
 		}
 	}
 
+	@Test fun gridDownloadCompletion(): Unit = catalogCompletion(ListMode.GRID, FavouriteSpace.NORMAL)
+	@Test fun listDownloadCompletion(): Unit = catalogCompletion(ListMode.DETAILED_LIST, FavouriteSpace.NORMAL)
+	@Test fun privateGridDownloadCompletion(): Unit = catalogCompletion(ListMode.GRID, FavouriteSpace.PRIVATE)
+	@Test fun privateListDownloadCompletion(): Unit = catalogCompletion(ListMode.DETAILED_LIST, FavouriteSpace.PRIVATE)
+
+	private fun catalogCompletion(mode: ListMode, space: FavouriteSpace): Unit = runBlocking {
+		val manager = lnManager.get()
+		val pluginId = query + "completion"
+		val oldMode = settings.listMode
+		val oldBadges = prefs.getStringSet(AppSettings.KEY_MANGA_LIST_BADGES, null)?.toSet()
+		try {
+			settings.listMode = mode
+			prefs.edit(commit = true) { putStringSet(AppSettings.KEY_MANGA_LIST_BADGES, setOf("1")) }
+			manager.install(pluginId, """
+				let pages = [];
+				exports.default = {
+					id: "$pluginId", name: "$pluginId", site: "https://example.invalid", lang: "en", version: "1",
+					popularNovels: async function(page, options) { return []; },
+					searchNovels: async function(q, page) {
+						if (q === "pages") return pages.join(",");
+						pages.push(page);
+						let rows = [];
+						if (page <= 2) for (let i = 0; i < 60; i++) {
+							let n = (page - 1) * 60 + i;
+							rows.push({name: q + n, path: "/book/" + n, cover: ""});
+						}
+						return rows;
+					}
+				};
+			""".trimIndent())
+			val source = requireNotNull(manager.getById(pluginId))
+			sources.ensureExternalSourcesReady()
+			val intent = AppRouter.listIntent(context, source, MangaListFilter(query = query), SortOrder.RELEVANCE, space)
+				.putExtra(AppRouter.KEY_CATALOG_HIDE_LIBRARY, true)
+			ActivityScenario.launch<MangaListActivity>(intent).use { scenario ->
+				lateinit var vm: RemoteListViewModel
+				lateinit var list: RecyclerView
+				lateinit var content: ViewGroup
+				scenario.onActivity { activity ->
+					val fragment = activity.supportFragmentManager.findFragmentById(R.id.container) as RemoteListFragment
+					vm = ViewModelProvider(fragment)[RemoteListViewModel::class.java]
+					list = fragment.requireView().findViewById(R.id.recyclerView)
+					content = activity.findViewById(android.R.id.content)
+				}
+				val adapter = withContext(Dispatchers.Main) { list.adapter as MangaListAdapter }
+				fun cards() = adapter.items.filterIsInstance<MangaListModel>()
+				fun hasBadge() = (0 until content.childCount).any { content.getChildAt(it) is FloatingDownloadView }
+				suspend fun awaitUi(ready: () -> Boolean) = withTimeout(20_000) {
+					while (!withContext(Dispatchers.Main) { !list.isLayoutRequested && !list.hasPendingAdapterUpdates() && ready() }) delay(16)
+				}
+				awaitUi { cards().size == 60 }
+				withContext(Dispatchers.Main) { vm.loadNextPage(userDriven = true) }
+				awaitUi { cards().size == 120 }
+				val position = 63
+				val layout = withContext(Dispatchers.Main) { list.layoutManager as LinearLayoutManager }
+				fun offset() = layout.findViewByPosition(position)?.let { layout.getDecoratedTop(it) - list.paddingTop }
+				withContext(Dispatchers.Main) { layout.scrollToPositionWithOffset(position, -17) }
+				awaitUi { offset() != null }
+				val before = withContext(Dispatchers.Main) { cards().map { it.id } }
+				val top = withContext(Dispatchers.Main) { checkNotNull(offset()) }
+				val filter = withContext(Dispatchers.Main) { vm.filterCoordinator.snapshot() }
+				val visible = withContext(Dispatchers.Main) { (adapter.items[position] as MangaListModel).manga }
+				fun saved() = when (val row = adapter.items.getOrNull(position)) {
+					is MangaGridModel -> row.isSaved
+					is MangaDetailedListModel -> row.isSaved
+					else -> false
+				}
+				assertEquals(query, filter.listFilter.query)
+				assertEquals(space == FavouriteSpace.NORMAL, vm.hideLibraryEnabled)
+				withContext(Dispatchers.Main) { assertFalse(saved()) }
+
+				// Only synthetic event names leave the fixture. Record draws separately from adapter commits.
+				val trace = java.util.concurrent.CopyOnWriteArrayList<String>()
+				val initial = PrivateFavouritesIsolation.searchRevision.value
+				var frames = 0
+				val observer = ViewTreeObserver.OnDrawListener {
+					frames++
+					val event = when {
+						adapter.items.none { it is MangaListModel } -> "blank"
+						offset() != top -> "moved"
+						saved() -> "saved"
+						else -> "stable"
+					}
+					if (trace.lastOrNull() != event) trace.add(event)
+				}
+				val scroll = object : RecyclerView.OnScrollListener() {
+					override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
+						if (dx != 0 || dy != 0) trace.add("scroll")
+					}
+				}
+				withContext(Dispatchers.Main) {
+					list.viewTreeObserver.addOnDrawListener(observer)
+					list.addOnScrollListener(scroll)
+					adapter.addListListener { _, rows ->
+						if (PrivateFavouritesIsolation.searchRevision.value != initial && "revision" !in trace) trace.add("revision")
+						trace.add(if (rows.any { it is MangaListModel }) "rows" else "clear")
+					}
+				}
+				val work = OneTimeWorkRequest.Builder(CatalogCompletionWorker::class.java).addTag("download").build()
+				val gate = CompletableDeferred<Unit>()
+				completionGates[work.id] = gate
+				val scheduler = downloadScheduler.get()
+				try {
+					// Separate the floating indicator's WorkManager transition from all storage writes.
+					trace.add("queue")
+					WorkManager.getInstance(context).enqueue(work).await()
+					withTimeout(20_000) {
+						scheduler.observeWorks().first { rows -> rows.any { it.id == work.id && it.state == WorkInfo.State.RUNNING } }
+					}
+					awaitUi { hasBadge() }
+					trace.add("success-request")
+					gate.complete(Unit)
+					withTimeout(20_000) {
+						scheduler.observeWorks().first { rows -> rows.any { it.id == work.id && it.state == WorkInfo.State.SUCCEEDED } }
+					}
+					awaitUi { !hasBadge() }
+					trace.add("badge-gone")
+					// HiltTestApplication omits both BaseApp collectors. Deliver the actual storage
+					// event and run the two consumers in opposite orders on the two layouts.
+					suspend fun complete(manga: Manga, owner: FavouriteSpace) {
+						data.storeManga(manga, replaceExisting = true)
+						val file = writeChapter(manga, owner)
+						trace.add("owner")
+						persistDownloadOwner(db, manga.id, owner, file, strict = true)
+						val copy = LocalMangaParser(file).getManga(withDetails = false)
+						ids += copy.manga.id
+						local.rememberDownloadedIdentity(manga, copy)
+						trace.add("storage")
+						storageEvents.emit(copy)
+						if (mode == ListMode.GRID) ownership.emit(copy)
+						index.emit(copy)
+						if (mode != ListMode.GRID) ownership.emit(copy)
+						trace.add("indexed")
+					}
+					ids += visible.id
+					trace.add("visible")
+					complete(visible.copy(chapters = listOf(SampleData.chapter.copy(source = source))), space)
+					awaitUi { saved() }
+					trace.add("other")
+					complete(remote(820_201L, "other"), space)
+					complete(remote(820_202L, "next"), space)
+					if (space == FavouriteSpace.NORMAL) {
+						trace.add("other-space")
+						complete(remote(820_203L, "separate"), FavouriteSpace.PRIVATE)
+					}
+					val last = PrivateFavouritesIsolation.searchRevision.value
+					val count = withContext(Dispatchers.Main) {
+						list.invalidate()
+						frames
+					}
+					awaitUi {
+						val rows = vm.content.value
+						frames > count && saved() && cards().size == 120 &&
+							(!vm.discoveryEnabled || rows is DiscoveryVisibilityList && rows.revision == last && rows.isCurrent)
+					}
+					val pages = jsHost.call(pluginId, "searchNovels", listOf("pages", 1))
+					trace.add(if (pages == "1,2") "pages-stable" else "requests-changed")
+					assertEquals("1,2", pages)
+					withContext(Dispatchers.Main) {
+						assertTrue(before == cards().map { it.id })
+						assertTrue(filter == vm.filterCoordinator.snapshot())
+						assertEquals(top, offset())
+						assertTrue(saved())
+					}
+					assertFalse("Visible catalog interruption $trace", "blank" in trace || "moved" in trace)
+				} finally {
+					withContext(NonCancellable + Dispatchers.Main) {
+						list.viewTreeObserver.takeIf { it.isAlive }?.removeOnDrawListener(observer)
+						list.removeOnScrollListener(scroll)
+						Log.i("CatalogCompletion", trace.joinToString(" ", limit = 80))
+					}
+					gate.complete(Unit)
+					completionGates.remove(work.id)
+					withContext(NonCancellable) { scheduler.delete(listOf(work.id)) }
+				}
+			}
+		} finally {
+			settings.listMode = oldMode
+			prefs.edit(commit = true) { putStringSet(AppSettings.KEY_MANGA_LIST_BADGES, oldBadges) }
+			if (manager.isInstalled(pluginId)) manager.uninstall(pluginId)
+		}
+	}
+
 	@Test fun normalDownloadUpdatesVisibleCardAndUncertainOwnershipClearsBeforeRedraw(): Unit = runBlocking {
 		val manager = lnManager.get()
 		val pluginId = query + "download"
@@ -1651,7 +1847,7 @@ class UnifiedSearchSessionRuntimeTest {
 		)
 	}
 
-	private suspend fun download(remote: Manga, space: FavouriteSpace): LocalManga {
+	private suspend fun writeChapter(remote: Manga, space: FavouriteSpace): File {
 		val destination = if (space == FavouriteSpace.NORMAL) normalRoot else privateRoot
 		val image = File(root, "fixture.png")
 		val bitmap = Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888)
@@ -1664,7 +1860,11 @@ class UnifiedSearchSessionRuntimeTest {
 			assertTrue(output.flushChapter(chapter))
 			output.finish()
 		} finally { output.close() }
-		val copy = LocalMangaParser(output.rootFile).getManga(withDetails = true)
+		return output.rootFile
+	}
+
+	private suspend fun download(remote: Manga, space: FavouriteSpace): LocalManga {
+		val copy = LocalMangaParser(writeChapter(remote, space)).getManga(withDetails = true)
 		ids += copy.manga.id
 		assertTrue(copy.file.exists())
 		index.put(copy)
@@ -1679,3 +1879,13 @@ class UnifiedSearchSessionRuntimeTest {
 	}
 }
 
+
+private val completionGates = java.util.concurrent.ConcurrentHashMap<java.util.UUID, CompletableDeferred<Unit>>()
+
+/** Queue-only control. No network, title, file or download metadata. */
+class CatalogCompletionWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
+	override suspend fun doWork(): Result {
+		withTimeout(30_000) { checkNotNull(completionGates[id]).await() }
+		return Result.success()
+	}
+}
