@@ -95,7 +95,7 @@ import org.koitharu.kotatsu.download.domain.DownloadObservation
 import org.koitharu.kotatsu.download.domain.DownloadState
 import org.koitharu.kotatsu.favourites.data.FavouriteDownloadIndexEntity
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
-import org.koitharu.kotatsu.favourites.domain.normalDownloadOwnersForAddition
+import org.koitharu.kotatsu.favourites.domain.downloadAddition
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
 import org.koitharu.kotatsu.local.data.ExhentaiDownloadedCopy
 import org.koitharu.kotatsu.local.data.LocalMangaRepository
@@ -772,7 +772,8 @@ class DownloadWorker @AssistedInject constructor(
 			android.system.OsConstants.S_ISDIR(old.st_mode) &&
 				old.st_dev == current.st_dev && old.st_ino == current.st_ino
 		}.getOrDefault(false)
-		persistDownloadOwner(database, mangaId, task.favouriteSpace, file, strict = true, continuous = continuous)
+		persistDownloadOwner(database, mangaId, task.favouriteSpace, file, strict = true,
+			destinations = destinationStore, continuous = continuous)
 		if (pinned == null && file.isDirectory) {
 			publishedDirectory = runCatching {
 				android.system.Os.open(file.path, android.system.OsConstants.O_RDONLY, 0)
@@ -1236,6 +1237,7 @@ internal suspend fun persistDownloadOwner(
 	space: FavouriteSpace,
 	file: File,
 	strict: Boolean,
+	destinations: DownloadDestinationStore? = null,
 	continuous: Boolean = false,
 ) {
 	val result = runCatching {
@@ -1254,8 +1256,8 @@ internal suspend fun persistDownloadOwner(
 			if (current?.path == path) {
 				if (!continuous) beginMutation()
 			} else {
-				if (current != null || space != FavouriteSpace.NORMAL ||
-					database.normalDownloadOwnersForAddition(mangaId, path)?.isEmpty() != true) {
+				if (current != null ||
+					database.downloadAddition(mangaId, path, destinations, firstOwner = space)?.owners?.isEmpty() != true) {
 					beginMutation()
 				}
 				dao.upsert(FavouriteDownloadIndexEntity(mangaId, space.dbValue, path))

@@ -230,6 +230,12 @@ open class RemoteListViewModel @Inject constructor(
 		// A newer Normal edit will remap this page. Never publish a stale mapping or a spinner for it.
 		if (!snapshot.visibilityValid) return@combine listOf(LoadingState)
 		if (!snapshot.isCurrent) return@combine null
+		// Storage and the committed index can both remap the same page. Keep the exact
+		// published snapshot (including its action and pagination identity) if nothing changed.
+		val previous = paginationProjection
+		if (previous != null && previous.frame === current && previous.rows.isCurrent && items == previous.rows) {
+			return@combine previous.rows
+		}
 		paginationProjection = PaginationProjection(current, snapshot)
 		snapshot
 	}.filterNotNull().stateIn(viewModelScope + Dispatchers.Default, SharingStarted.Lazily, listOf(LoadingState))

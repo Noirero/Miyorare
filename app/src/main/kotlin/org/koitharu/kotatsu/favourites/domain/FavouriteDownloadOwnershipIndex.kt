@@ -75,8 +75,10 @@ class FavouriteDownloadOwnershipIndex @Inject constructor(
 				// A dedicated root may also record the physical Local id after the worker
 				// recorded the remote id. Never infer a safe addition from the root alone.
 				val additive = existingBySpace.isEmpty() &&
-					changed.singleOrNull()?.space == FavouriteSpace.NORMAL.dbValue &&
-					db.normalDownloadOwnersForAddition(id, path, allowIndexedCopy = true)?.size == 1
+					changed.singleOrNull()?.let { entry ->
+						val addition = db.downloadAddition(id, path, downloadDestinationStore, allowIndexedCopy = true)
+						addition != null && addition.space.dbValue == entry.space && addition.owners.size == 1
+					} == true
 				if (!additive) beginMutation()
 			}
 			if (missingParent) {
@@ -143,25 +145,54 @@ class FavouriteDownloadOwnershipIndex @Inject constructor(
 	private fun File.canonicalOrAbsolute(): String = runCatching { canonicalPath }.getOrDefault(absolutePath)
 }
 
+internal data class DownloadAddition(val space: FavouriteSpace, val owners: Set<Long>)
+
 /**
- * Called inside the same Room transaction as the write. Null means that a previously
- * visible target could be affected. An empty set is valid only for the worker's first
- * explicit Normal owner. A later writer needs that owner's exact path as evidence.
- * This is a test for retaining existing rows, never authorization to show a new one.
+ * Check inside the write transaction whether existing Normal rows can stay visible.
+ * Only the worker supplies a first owner. Later writers need that exact owner and path.
+ * This never grants visibility to the new copy.
  */
-internal suspend fun MangaDatabase.normalDownloadOwnersForAddition(
+internal suspend fun MangaDatabase.downloadAddition(
 	id: Long,
 	path: String,
+	destinations: DownloadDestinationStore?,
+	firstOwner: FavouriteSpace? = null,
 	allowIndexedCopy: Boolean = false,
-): Set<Long>? {
+): DownloadAddition? {
 	val local = getLocalMangaIndexDao()
 	val indexed = local.findPath(id)
 	if (indexed != null && (!allowIndexedCopy || indexed != path)) return null
 	if (local.findEntriesByPaths(listOf(path)).any { it.mangaId != id }) return null
 	val dao = getFavouriteDownloadIndexDao()
-	val owners = dao.findEntriesByPath(path).mapTo(mutableSetOf()) { it.mangaId }
+	val entries = dao.findEntriesByPath(path)
+	val owners = entries.mapTo(mutableSetOf()) { it.mangaId }
 	val ids = owners + id
 	if (ids.size > 2 || ids.any { getPrivateFavouritesDao().findCategoriesCount(it) != 0 }) return null
-	if (dao.findEntries(ids).any { it.space != FavouriteSpace.NORMAL.dbValue || it.path != path }) return null
-	return owners
+	val space = firstOwner ?: FavouriteSpace.entries.singleOrNull { it.dbValue == entries.firstOrNull()?.space }
+		?: return null
+	if (dao.findEntries(ids).any { it.space != space.dbValue || it.path != path }) return null
+	if (space == FavouriteSpace.PRIVATE) {
+		// Only a new copy already excluded by the same boundary as Normal readers can
+		// leave their rows intact. Replacement and conflicting evidence still revoke them.
+		if (getPrivateFavouritesDao().isIsolationDisabled() ||
+			destinations?.isExclusivePrivateDownload(path) != true) return null
+	}
+	return DownloadAddition(space, owners)
+}
+
+private fun DownloadDestinationStore.isExclusivePrivateDownload(path: String): Boolean {
+	val root = configuredRoot(FavouriteSpace.PRIVATE) ?: return false
+	val privatePath = runCatching { root.canonicalPath }.getOrNull() ?: return false
+	if (!path.startsWith(privatePath + File.separator + LocalMangaOutput.DOWNLOADS_DIR_NAME + File.separator)) return false
+	val file = File(path)
+	if (physicalBoundary(FavouriteSpace.PRIVATE)?.allowsFile(file) != true ||
+		physicalBoundary(FavouriteSpace.NORMAL)?.allows(path, owned = true) != false) return false
+	// A Normal parent is safe: the more specific Private root excludes this subtree.
+	// Do not generalize to shared, unavailable or reverse-nested Normal destinations.
+	val normalRoots = readableRoots(FavouriteSpace.NORMAL)
+	return normalRoots.isNotEmpty() && normalRoots.none { normal ->
+		if (!normal.isDirectory || !normal.canRead()) return false
+		val other = runCatching { normal.canonicalPath }.getOrNull() ?: return false
+		other == privatePath || other.startsWith(privatePath + File.separator)
+	}
 }

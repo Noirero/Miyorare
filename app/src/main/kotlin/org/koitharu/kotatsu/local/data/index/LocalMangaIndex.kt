@@ -27,7 +27,9 @@ import org.koitharu.kotatsu.core.model.isLocal
 import org.koitharu.kotatsu.core.parser.MangaDataRepository
 import org.koitharu.kotatsu.core.util.ext.printStackTraceDebug
 import org.koitharu.kotatsu.core.util.ext.toFileOrNull
-import org.koitharu.kotatsu.favourites.domain.normalDownloadOwnersForAddition
+import org.koitharu.kotatsu.download.domain.DownloadDestinationStore
+import org.koitharu.kotatsu.favourites.data.FavouriteSpace
+import org.koitharu.kotatsu.favourites.domain.downloadAddition
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
 import org.koitharu.kotatsu.local.data.LocalMangaRepository
 import org.koitharu.kotatsu.local.data.LocalStorageManager
@@ -48,6 +50,7 @@ class LocalMangaIndex @Inject constructor(
 	@ApplicationContext context: Context,
 	private val localMangaRepositoryProvider: Provider<LocalMangaRepository>,
 	private val localStorageManager: LocalStorageManager,
+	private val destinations: DownloadDestinationStore,
 ) : FlowCollector<LocalManga?> {
 
 	private val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
@@ -461,7 +464,7 @@ class LocalMangaIndex @Inject constructor(
 			if (previous == alias) return@withLock
 			PrivateFavouritesIsolation.withConditionalSearchVisibilityTransaction(db) { beginMutation ->
 				if (previous != null || canonical == null ||
-					db.normalDownloadOwnersForAddition(localMangaId, canonical) != setOf(remoteMangaId)) {
+					db.downloadAddition(localMangaId, canonical, destinations)?.owners != setOf(remoteMangaId)) {
 					beginMutation()
 				}
 				prefs.edit { putString(aliasKey(remoteMangaId), alias.serialize()) }
@@ -593,31 +596,31 @@ class LocalMangaIndex @Inject constructor(
 		}
 		val canonical = runCatching { manga.file.canonicalPath }.getOrNull()
 		val addition = PrivateFavouritesIsolation.withConditionalSearchVisibilityTransaction(db) { beginMutation ->
-			val additive = alias == null && canonical == path && isNewNormalCopy(manga)
-			if (!additive) beginMutation()
+			val additive = if (alias == null && canonical == path) newCopySpace(manga) else null
+			if (additive == null) beginMutation()
 			upsert(manga)
 			cachedList = null
 			additive
 		}
 		// The storage event also reaches the UI independently, potentially before this commit.
-		if (addition) _normalDownloadAdditions.update { it + 1 }
+		if (addition == FavouriteSpace.NORMAL) _normalDownloadAdditions.update { it + 1 }
 	}
 
-	private suspend fun isNewNormalCopy(local: LocalManga): Boolean {
+	private suspend fun newCopySpace(local: LocalManga): FavouriteSpace? {
 		val manga = local.manga
-		if (!manga.isLocal) return false
+		if (!manga.isLocal) return null
 		val path = local.file.path
-		val owners = db.normalDownloadOwnersForAddition(manga.id, path) ?: return false
-		if (owners.isEmpty()) return false
+		val (space, owners) = db.downloadAddition(manga.id, path, destinations) ?: return null
 		for (id in owners) {
 			if (id == manga.id) continue
-			val alias = readDownloadAlias(id) ?: return false
-			if (alias.localMangaId != manga.id || alias.path != path) return false
+			val alias = readDownloadAlias(id) ?: return null
+			if (alias.localMangaId != manga.id || alias.path != path) return null
 		}
 		// storeManga preserves a colliding remote row. A change to existing Local
 		// metadata (including rating) still needs the visibility barrier.
 		val existing = db.getMangaDao().find(manga.id)?.manga
-		return existing == null || existing.source != manga.source.name || existing == manga.toEntity()
+		if (existing != null && existing.source == manga.source.name && existing != manga.toEntity()) return null
+		return space
 	}
 
 	/** Maintenance has already verified this identity. Keep remote metadata and other copies intact. */
