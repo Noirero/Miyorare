@@ -53,6 +53,8 @@ import org.koitharu.kotatsu.SampleData
 import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.core.model.LocalMangaSource
 import org.koitharu.kotatsu.core.model.MissingMangaSource
+import org.koitharu.kotatsu.core.model.isNovelSource
+import org.koitharu.kotatsu.core.parser.MangaRepository
 import org.koitharu.kotatsu.core.nav.AppRouter
 import org.koitharu.kotatsu.core.parser.MangaDataRepository
 import org.koitharu.kotatsu.core.prefs.AppSettings
@@ -111,6 +113,7 @@ import org.koitharu.kotatsu.local.domain.model.LocalManga
 import org.koitharu.kotatsu.parsers.model.ContentRating
 import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.parsers.model.MangaListFilter
+import org.koitharu.kotatsu.parsers.model.MangaSource
 import org.koitharu.kotatsu.parsers.model.SortOrder
 import org.koitharu.kotatsu.search.domain.SearchExecutionOwner
 import org.koitharu.kotatsu.search.domain.SearchKind
@@ -137,6 +140,7 @@ class UnifiedSearchSessionRuntimeTest {
 	@Inject lateinit var db: MangaDatabase
 	@Inject lateinit var settings: AppSettings
 	@Inject lateinit var data: MangaDataRepository
+	@Inject lateinit var repositories: MangaRepository.Factory
 	@Inject lateinit var local: LocalMangaRepository
 	@Inject lateinit var index: LocalMangaIndex
 	@Inject @LocalStorageChanges lateinit var storageEvents: MutableSharedFlow<LocalManga?>
@@ -1337,6 +1341,10 @@ class UnifiedSearchSessionRuntimeTest {
 	@Test fun nestedListDownloadCompletion(): Unit = catalogCompletion(ListMode.DETAILED_LIST, FavouriteSpace.NORMAL, nested = true)
 	@Test fun nestedPrivateGridDownloadCompletion(): Unit = catalogCompletion(ListMode.GRID, FavouriteSpace.PRIVATE, nested = true)
 	@Test fun nestedPrivateListDownloadCompletion(): Unit = catalogCompletion(ListMode.DETAILED_LIST, FavouriteSpace.PRIVATE, nested = true)
+	@Test fun mangaGridDownloadCompletion(): Unit = catalogCompletion(ListMode.GRID, FavouriteSpace.NORMAL, mangaCatalog = true)
+	@Test fun mangaListDownloadCompletion(): Unit = catalogCompletion(ListMode.DETAILED_LIST, FavouriteSpace.NORMAL, mangaCatalog = true)
+	@Test fun nestedMangaGridDownloadCompletion(): Unit = catalogCompletion(ListMode.GRID, FavouriteSpace.NORMAL, true, true)
+	@Test fun nestedMangaListDownloadCompletion(): Unit = catalogCompletion(ListMode.DETAILED_LIST, FavouriteSpace.NORMAL, true, true)
 
 	private fun useNestedDestination() {
 		privateRoot = File(normalRoot, "dedicated").apply { check(mkdir()) }
@@ -1344,10 +1352,18 @@ class UnifiedSearchSessionRuntimeTest {
 		assertEquals(privateRoot, destinations.effectiveRoot(FavouriteSpace.PRIVATE)?.canonicalFile)
 	}
 
-	private fun catalogCompletion(mode: ListMode, space: FavouriteSpace, nested: Boolean = false): Unit = runBlocking {
+	private fun catalogCompletion(
+		mode: ListMode, space: FavouriteSpace, nested: Boolean = false, mangaCatalog: Boolean = false,
+	): Unit = runBlocking {
 		if (nested) useNestedDestination()
 		val manager = lnManager.get()
 		val pluginId = query + "completion"
+		val mangaSource = MissingMangaSource("COMIC_$query")
+		// Reuse the same deterministic two-page provider for comic rows, without a network extension.
+		@Suppress("UNCHECKED_CAST")
+		val cache = if (mangaCatalog) MangaRepository.Factory::class.java.getDeclaredField("cache")
+			.apply { isAccessible = true }.get(repositories) as MutableMap<MangaSource, java.lang.ref.WeakReference<MangaRepository>>
+		else null
 		val oldMode = settings.listMode
 		val oldBadges = prefs.getStringSet(AppSettings.KEY_MANGA_LIST_BADGES, null)?.toSet()
 		try {
@@ -1370,8 +1386,16 @@ class UnifiedSearchSessionRuntimeTest {
 					}
 				};
 			""".trimIndent())
-			val source = requireNotNull(manager.getById(pluginId))
+			val novelSource = requireNotNull(manager.getById(pluginId))
 			sources.ensureExternalSourcesReady()
+			val provider = repositories.create(novelSource)
+			val comic = object : MangaRepository by provider {
+				override val source = mangaSource
+				override suspend fun getList(offset: Int, order: SortOrder?, filter: MangaListFilter?) =
+					provider.getList(offset, order, filter).map { it.copy(source = mangaSource) }
+			}
+			cache?.put(mangaSource, java.lang.ref.WeakReference<MangaRepository>(comic))
+			val source = if (mangaCatalog) mangaSource else novelSource
 			val intent = AppRouter.listIntent(context, source, MangaListFilter(query = query), SortOrder.RELEVANCE, space)
 				.putExtra(AppRouter.KEY_CATALOG_HIDE_LIBRARY, true)
 			ActivityScenario.launch<MangaListActivity>(intent).use { scenario ->
@@ -1402,6 +1426,7 @@ class UnifiedSearchSessionRuntimeTest {
 				val top = withContext(Dispatchers.Main) { checkNotNull(offset()) }
 				val filter = withContext(Dispatchers.Main) { vm.filterCoordinator.snapshot() }
 				val visible = withContext(Dispatchers.Main) { (adapter.items[position] as MangaListModel).manga }
+				assertEquals(!mangaCatalog, visible.source.isNovelSource)
 				fun saved() = when (val row = adapter.items.getOrNull(position)) {
 					is MangaGridModel -> row.isSaved
 					is MangaDetailedListModel -> row.isSaved
@@ -1415,11 +1440,30 @@ class UnifiedSearchSessionRuntimeTest {
 				val trace = java.util.concurrent.CopyOnWriteArrayList<String>()
 				val initial = PrivateFavouritesIsolation.searchRevision.value
 				var frames = 0
+				var travel = 0
+				var steps = 0
+				val changes = object : RecyclerView.AdapterDataObserver() {
+					override fun onChanged() { trace.add("reset") }
+					override fun onItemRangeChanged(start: Int, count: Int, payload: Any?) {
+						trace.add(if (start == position && count == 1) "badge" else "unrelated:$start+$count")
+					}
+					override fun onItemRangeRemoved(start: Int, count: Int) { trace.add("remove:$count") }
+					override fun onItemRangeInserted(start: Int, count: Int) { trace.add("insert:$count") }
+				}
+				// Exercise scrolling on every frame without reaching the pagination threshold.
+				val motion = object : Runnable {
+					override fun run() {
+						val dy = if (steps++ % 16 < 8) 2 else -2
+						list.scrollBy(0, dy)
+						travel += dy
+						list.postOnAnimation(this)
+					}
+				}
 				val observer = ViewTreeObserver.OnDrawListener {
 					frames++
 					val event = when {
 						adapter.items.none { it is MangaListModel } -> "blank"
-						offset() != top -> "moved"
+						offset() != top - travel -> "moved"
 						saved() -> "saved"
 						else -> "stable"
 					}
@@ -1430,14 +1474,16 @@ class UnifiedSearchSessionRuntimeTest {
 				}
 				val scroll = object : RecyclerView.OnScrollListener() {
 					override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
-						if (dx != 0 || dy != 0) trace.add("scroll")
+						if ((dx != 0 || dy != 0) && "scroll" !in trace) trace.add("scroll")
 					}
 				}
 				withContext(Dispatchers.Main) {
+					adapter.registerAdapterDataObserver(changes)
 					list.viewTreeObserver.addOnDrawListener(observer)
 					list.addOnScrollListener(scroll)
-					adapter.addListListener { _, rows ->
+					adapter.addListListener { old, rows ->
 						if (PrivateFavouritesIsolation.searchRevision.value != initial && "revision" !in trace) trace.add("revision")
+						if (old == rows) trace.add("equal")
 						trace.add(if (rows.any { it is MangaListModel }) "rows" else "clear")
 					}
 				}
@@ -1453,13 +1499,9 @@ class UnifiedSearchSessionRuntimeTest {
 						scheduler.observeWorks().first { rows -> rows.any { it.id == work.id && it.state == WorkInfo.State.RUNNING } }
 					}
 					awaitUi { hasBadge() }
-					trace.add("success-request")
-					gate.complete(Unit)
-					withTimeout(20_000) {
-						scheduler.observeWorks().first { rows -> rows.any { it.id == work.id && it.state == WorkInfo.State.SUCCEEDED } }
-					}
-					awaitUi { !hasBadge() }
-					trace.add("badge-gone")
+					withContext(Dispatchers.Main) { list.postOnAnimation(motion) }
+					awaitUi { steps >= 2 }
+					trace.add("running")
 					// HiltTestApplication omits both BaseApp collectors. Deliver the actual storage
 					// event and run the two consumers in opposite orders on the two layouts.
 					suspend fun complete(manga: Manga, owner: FavouriteSpace) {
@@ -1481,8 +1523,17 @@ class UnifiedSearchSessionRuntimeTest {
 					}
 					ids += visible.id
 					trace.add("visible")
-					complete(visible.copy(chapters = listOf(SampleData.chapter.copy(source = source))), space)
+					complete(visible.copy(chapters = (1..5).map { n ->
+						SampleData.chapter.copy(id = 820_270L + n, number = n.toFloat(), title = "Chapter $n", source = source)
+					}), space)
 					awaitUi { saved() }
+					trace.add("success-request")
+					gate.complete(Unit)
+					withTimeout(20_000) {
+						scheduler.observeWorks().first { rows -> rows.any { it.id == work.id && it.state == WorkInfo.State.SUCCEEDED } }
+					}
+					awaitUi { !hasBadge() }
+					trace.add("badge-gone")
 					trace.add("other")
 					complete(remote(820_201L, "other"), space)
 					complete(remote(820_202L, "next"), space)
@@ -1517,22 +1568,24 @@ class UnifiedSearchSessionRuntimeTest {
 					trace.add(if (pages == "1,2") "pages-stable" else "requests-changed")
 					assertEquals("1,2", pages)
 					withContext(Dispatchers.Main) {
+						list.removeCallbacks(motion)
+						assertTrue(steps > 2)
+						Log.i("CatalogCompletion", "comic=$mangaCatalog mode=$mode nested=$nested space=$space frames=$frames steps=$steps " +
+							"clear=${trace.count { it == "clear" }} blank=${"blank" in trace} moved=${"moved" in trace} " +
+							"equal=${trace.count { it == "equal" }} updates=${trace.filter { ':' in it || it == "badge" }}")
 						assertTrue(before == cards().map { it.id })
 						assertTrue(filter == vm.filterCoordinator.snapshot())
-						assertEquals(top, offset())
+						assertEquals("Unexpected anchor shift $trace", top - travel, offset())
 						assertTrue(saved())
 					}
-					// Only a guarded Normal retirement may interrupt the visible frame. Measure
-					// that interval separately from continuity in the unrestricted controls.
-					if (nested && space == FavouriteSpace.NORMAL) {
-						val completion = trace.drop(trace.indexOf("other-space"))
-						assertFalse("Interruption without revocation $trace", "unguarded" in trace)
-						Log.i("CatalogCompletion", "nested blank=${"blank" in completion} moved=${"moved" in completion}")
-					} else {
-						assertFalse("Visible catalog interruption $trace", "blank" in trace || "moved" in trace)
-					}
+					assertTrue("No scroll callback $trace", "scroll" in trace)
+					assertFalse("Visible catalog interruption $trace", trace.any {
+						it in setOf("clear", "blank", "moved", "reset") || ':' in it
+					})
 				} finally {
 					withContext(NonCancellable + Dispatchers.Main) {
+						list.removeCallbacks(motion)
+						adapter.unregisterAdapterDataObserver(changes)
 						list.viewTreeObserver.takeIf { it.isAlive }?.removeOnDrawListener(observer)
 						list.removeOnScrollListener(scroll)
 						Log.i("CatalogCompletion", trace.joinToString(" ", limit = 80))
@@ -1543,6 +1596,7 @@ class UnifiedSearchSessionRuntimeTest {
 				}
 			}
 		} finally {
+			cache?.remove(mangaSource)
 			settings.listMode = oldMode
 			prefs.edit(commit = true) { putStringSet(AppSettings.KEY_MANGA_LIST_BADGES, oldBadges) }
 			if (manager.isInstalled(pluginId)) manager.uninstall(pluginId)
@@ -2207,11 +2261,14 @@ class UnifiedSearchSessionRuntimeTest {
 		val bitmap = Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888)
 		try { image.outputStream().use { assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) } }
 		finally { bitmap.recycle() }
-		val chapter = remote.chapters.orEmpty().single()
+		val novel = remote.source.isNovelSource
+		val page = if (novel) File(root, "fixture.html").apply { writeText("<p>Chapter</p>") } else image
 		val output = LocalMangaOutput.getOrCreate(destination, remote, DownloadFormat.MULTIPLE_CBZ)
 		try {
-			output.addPage(IndexedValue(0, chapter), image, 0, MimeType("image/png"))
-			assertTrue(output.flushChapter(chapter))
+			for (chapter in remote.chapters.orEmpty().withIndex()) {
+				output.addPage(chapter, page, 0, MimeType(if (novel) "text/html" else "image/png"))
+				assertTrue(output.flushChapter(chapter.value))
+			}
 			output.finish()
 		} finally { output.close() }
 		return output.rootFile
