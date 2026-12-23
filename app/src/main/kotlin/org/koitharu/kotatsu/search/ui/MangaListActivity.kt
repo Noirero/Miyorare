@@ -311,6 +311,7 @@ class MangaListActivity :
 				(newSource as? TsukiMangaSource)?.diagnosticTest == true,
 				initialHideLibrary = hideLibrary,
 				discoveryCatalog = isNormalDiscoveryCatalog,
+				space = intent.getIntExtra(EXTRA_FAVOURITE_SPACE, FavouriteSpace.NORMAL.dbValue),
 			)
 			replace(R.id.container, fragment)
 			if (shelf != null) runOnCommit { restoreShelfSession(fragment.filterCoordinator, shelf) }
@@ -391,6 +392,7 @@ class MangaListActivity :
 						(source as? TsukiMangaSource)?.diagnosticTest == true,
 						initialHideLibrary = initialHideLibrary,
 						discoveryCatalog = isNormalDiscoveryCatalog,
+						space = intent.getIntExtra(EXTRA_FAVOURITE_SPACE, FavouriteSpace.NORMAL.dbValue),
 					)
 				}
 				replace(R.id.container, fragment)

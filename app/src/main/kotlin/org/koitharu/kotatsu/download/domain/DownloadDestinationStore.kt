@@ -169,6 +169,22 @@ class DownloadDestinationStore @Inject constructor(
 
 	fun privateUsesOwnRoot(): Boolean = prefs.contains(KEY_PRIVATE_DOWNLOAD_ROOT)
 
+	private fun other(space: FavouriteSpace) =
+		if (space == FavouriteSpace.NORMAL) FavouriteSpace.PRIVATE else FavouriteSpace.NORMAL
+
+	/** Index projections use stored paths only. Opening or changing a file requires a physical check. */
+	internal fun indexBoundary(space: FavouriteSpace) = withDestinationMutationLock {
+		DownloadSpaceBoundary(
+			readableRoots(space).map { it.absoluteFile.normalize().path },
+			readableRoots(other(space)).map { it.absoluteFile.normalize().path },
+		)
+	}
+
+	internal fun physicalBoundary(space: FavouriteSpace): DownloadSpaceBoundary? {
+		val (own, foreign) = withDestinationMutationLock { readableRoots(space) to readableRoots(other(space)) }
+		return DownloadSpaceBoundary.physical(own, foreign, context.cacheDir)
+	}
+
 
 	fun rootsOverlap(): Boolean {
 		// Private following Normal is intentional and is explained separately in the UI. Warn only

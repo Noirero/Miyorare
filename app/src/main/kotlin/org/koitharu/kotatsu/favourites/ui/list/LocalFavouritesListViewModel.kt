@@ -192,6 +192,7 @@ class LocalFavouritesListViewModel @Inject constructor(
 					manga = visible,
 					mode = mode,
 					flags = MangaListMapper.NO_FAVORITE or MangaListMapper.NO_PROGRESS or MangaListMapper.NO_COUNTER,
+					space = favouriteSpace,
 				)
 				if (skippedFolders > 0) {
 					result.add(
@@ -304,7 +305,7 @@ class LocalFavouritesListViewModel @Inject constructor(
 					// list item in the navigation cache and parse the book only after the user opens it.
 					item
 				} else {
-					runCatchingCancellable { localMangaRepository.getDetails(item) }.getOrNull()
+					runCatchingCancellable { localMangaRepository.getDetails(item, favouriteSpace) }.getOrNull()
 				}
 			}
 			detailsNavigationCache.putLocalAll(snapshots)

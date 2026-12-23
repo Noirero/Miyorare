@@ -63,7 +63,7 @@ class LocalMangaIndex @Inject constructor(
 
 	override suspend fun emit(value: LocalManga?) {
 		if (value != null) {
-			put(value)
+			put(value, storageEvent = true)
 		}
 	}
 
@@ -167,7 +167,7 @@ class LocalMangaIndex @Inject constructor(
 	internal suspend fun findIndexedPath(mangaId: Long): File? =
 		(readDownloadAlias(mangaId)?.path ?: db.getLocalMangaIndexDao().findPath(mangaId))?.let(::File)
 
-	suspend fun get(mangaId: Long, withDetails: Boolean): LocalManga? {
+	suspend fun get(mangaId: Long, withDetails: Boolean, accept: suspend (File) -> Boolean = { true }): LocalManga? {
 		val dao = db.getLocalMangaIndexDao()
 		var path = dao.findPath(mangaId)
 		val alias = if (path == null) readDownloadAlias(mangaId) else null
@@ -181,6 +181,7 @@ class LocalMangaIndex @Inject constructor(
 			return null
 		}
 		val file = File(path)
+		if (!accept(file)) return null
 		val parsed = runCatchingCancellable {
 			LocalMangaParser(file).getManga(withDetails)
 		}.onFailure {
@@ -490,6 +491,8 @@ class LocalMangaIndex @Inject constructor(
 				path = normalizePath(File(path)),
 			)
 		} ?: return@withLock null
+		val owners = db.getFavouriteDownloadIndexDao().findEntriesByPath(sourceAlias.path)
+		if (owners.map { it.space }.distinct().size > 1) return@withLock null
 		val migrationAlias = sourceAlias.forMigration(chapterTargets)
 		val targetAlias = readDownloadAlias(newRemoteMangaId)
 		// An indexed row takes precedence over aliases during lookup. It must describe the same
@@ -574,17 +577,20 @@ class LocalMangaIndex @Inject constructor(
 		}))
 
 
-	suspend fun put(manga: LocalManga): Unit = mutex.withLock {
+	suspend fun put(manga: LocalManga): Unit = put(manga, storageEvent = false)
+
+	private suspend fun put(manga: LocalManga, storageEvent: Boolean): Unit = mutex.withLock {
 		val alias = readDownloadAlias(manga.manga.id)
-		if (alias?.path == manga.file.path) {
+		val id = manga.manga.id
+		val path = manga.file.path
+		if (alias?.path == path || db.getLocalMangaIndexDao().findPath(id) == path) {
+			// Independent storage publishers cannot prove continuity from an unchanged path.
+			if (storageEvent) PrivateFavouritesIsolation.withSearchVisibilityMutation { cachedList = null }
 			return@withLock
 		}
 		if (alias != null) {
 			removeDownloadAlias(manga.manga.id)
 		}
-		val id = manga.manga.id
-		val path = manga.file.path
-		if (db.getLocalMangaIndexDao().findPath(id) == path) return@withLock
 		val canonical = runCatching { manga.file.canonicalPath }.getOrNull()
 		val addition = PrivateFavouritesIsolation.withConditionalSearchVisibilityTransaction(db) { beginMutation ->
 			val additive = alias == null && canonical == path && isNewNormalCopy(manga)

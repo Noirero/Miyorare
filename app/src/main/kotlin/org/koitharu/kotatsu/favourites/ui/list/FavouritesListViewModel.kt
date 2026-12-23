@@ -1086,8 +1086,13 @@ class FavouritesListViewModel @Inject constructor(
 			destination = result,
 			manga = this,
 			mode = mode,
-			flags = MangaListMapper.NO_FAVORITE or MangaListMapper.NO_PROGRESS or MangaListMapper.NO_COUNTER,
+			flags = MangaListMapper.NO_FAVORITE or MangaListMapper.NO_PROGRESS or MangaListMapper.NO_COUNTER or MangaListMapper.NO_SAVED,
+			space = favouriteSpace,
 		)
+		val localSaved = if (!usesSpaceScopedDownloadStatus && display.showDownloaded) {
+			if (favouriteSpace == FavouriteSpace.NORMAL) localMangaIndex.normalSearchSavedIds(map { it.id })
+			else downloadedContentClassifier.getKnownDownloadedIds(favouriteSpace, map { it.id })
+		} else emptySet()
 		val pinnedSet = pinned.toSet()
 		val usePermanentStatus = settings.miyorareDesignStyle == MiyorareDesignStyle.MODERN &&
 			(mode == ListMode.GRID || mode == ListMode.COVER_ONLY)
@@ -1112,7 +1117,7 @@ class FavouritesListViewModel @Inject constructor(
 			val isSaved = when {
 				!display.showDownloaded -> false
 				usesSpaceScopedDownloadStatus -> downloadKnown && mangaId in downloadedIds.orEmpty()
-				else -> mangaId in localMangaIndex
+				else -> mangaId in localSaved
 			}
 			val isLocalSource = display.showLocalSource && source.isLocal
 			val languageLabel = if (display.showLanguage) source.getLanguageCode() else null

@@ -199,17 +199,18 @@ class LocalChapterDeleteStateTest {
 	}
 
 	@Test
-	fun alreadyRemovedFinalContainerStillClearsIndexAndOwnership() = runBlocking {
+	fun missingContainerBeforeDeletionPreservesIndexAndOwnership() = runBlocking {
 		val manga = local(listOf(composite(1, listOf(
 			artifact("Chapter 1.cbz"), artifact("Chapter 2.cbz"),
 		))))
 		seedState(manga)
 		assertTrue(root.deleteRecursively())
 
-		// Reproduce a completed lower-layer deletion: both components and the root are already gone.
-		assertNull(deleteAndObserve(manga, setOf(1L)))
-
-		assertStateCleared(manga)
+		// Disappearance before the request is not proof that this operation deleted anything.
+		assertTrue(runCatching { repository.deleteChapters(manga, setOf(1L)) }.exceptionOrNull() is IllegalStateException)
+		assertEquals(root.path, database.getLocalMangaIndexDao().findPath(manga.id))
+		assertEquals(root.canonicalPath, database.getFavouriteDownloadIndexDao()
+			.findEntry(FavouriteSpace.NORMAL.dbValue, manga.id)?.path)
 	}
 
 	@Test

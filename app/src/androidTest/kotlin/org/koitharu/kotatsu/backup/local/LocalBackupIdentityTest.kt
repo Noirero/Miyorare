@@ -82,6 +82,8 @@ import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.favourites.data.FavouriteCategoryEntity
 import org.koitharu.kotatsu.favourites.data.FavouriteEntity
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
+import org.koitharu.kotatsu.favourites.data.FavouriteDownloadIndexEntity
+import org.koitharu.kotatsu.download.domain.DownloadDestinationStore
 import org.koitharu.kotatsu.favourites.data.PrivateFavouriteEntity
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSecurityStore
 import org.koitharu.kotatsu.history.data.HistoryEntity
@@ -884,6 +886,57 @@ class LocalBackupIdentityTest {
 			if (previousOtherValue == null) editor.remove(otherKey)
 			else editor.putBoolean(otherKey, previousOtherValue)
 			editor.apply()
+		}
+	}
+
+	@Test
+	fun normalBackupExcludesNestedPrivateHintsEvenWithAnOldNormalRow() = runTest {
+		val context = InstrumentationRegistry.getInstrumentation().targetContext
+		val prefs = PreferenceManager.getDefaultSharedPreferences(context)
+		val normalKey = AppSettings.KEY_LOCAL_STORAGE
+		val privateKey = DownloadDestinationStore.KEY_PRIVATE_DOWNLOAD_ROOT
+		val oldNormal = prefs.getString(normalKey, null)
+		val oldPrivate = prefs.getString(privateKey, null)
+		val root = File(context.cacheDir, "backup-roots-${System.nanoTime()}").canonicalFile
+		val nested = File(root, "dedicated")
+		val allowed = File(root, "downloads/control")
+		val restricted = File(nested, "downloads/restricted")
+		try {
+			check(allowed.mkdirs() && restricted.mkdirs())
+			check(prefs.edit().putString(normalKey, root.path).putString(privateKey, nested.path).commit())
+			val categoryId = database.getFavouriteCategoriesDao().insert(category("Normal", 1))
+			val owners = database.getFavouriteDownloadIndexDao()
+			for ((id, path) in listOf(12401L to allowed, 12402L to restricted)) {
+				database.getMangaDao().upsert(manga(id, "Book $id", "/manga/$id"), emptyList())
+				database.getFavouritesDao().upsert(FavouriteEntity(
+					mangaId = id, categoryId = categoryId, sortKey = 1, isPinned = false, createdAt = 1L, deletedAt = 0L,
+				))
+				owners.upsert(FavouriteDownloadIndexEntity(id, FavouriteSpace.NORMAL.dbValue, path.path))
+			}
+			val sections = setOf(BackupSection.CATEGORIES, BackupSection.FAVOURITES)
+			val bytes = ByteArrayOutputStream()
+			ZipOutputStream(bytes).use { repository.createBackup(it, null, sections) }
+			val hints = ZipInputStream(bytes.toByteArray().inputStream()).use { input ->
+				while (checkNotNull(input.nextEntry).name != LocalBackupRepository.DOWNLOAD_PATHS_ENTRY) input.closeEntry()
+				input.readBytes().toString(Charsets.UTF_8)
+			}
+			assertTrue(hints.contains("control"))
+			assertFalse(hints.contains("dedicated"))
+			assertFalse(hints.contains("restricted"))
+			assertEquals(restricted.path, owners.findEntry(FavouriteSpace.NORMAL.dbValue, 12402L)?.path)
+			// Simulate an older archive carrying a Normal hint into a now-Private subtree.
+			owners.delete(FavouriteSpace.NORMAL.dbValue, 12402L)
+			val legacy = ByteArrayOutputStream()
+			ZipOutputStream(legacy).use {
+				it.putNextEntry(ZipEntry(LocalBackupRepository.DOWNLOAD_PATHS_ENTRY))
+				it.write("""[{"manga_id":12402,"space":0,"relative_path":"dedicated/downloads/restricted"}]""".toByteArray())
+			}
+			ZipInputStream(legacy.toByteArray().inputStream()).use { repository.restoreBackup(it, sections, null) }
+			assertNull(owners.findEntry(FavouriteSpace.NORMAL.dbValue, 12402L))
+			assertTrue(restricted.isDirectory)
+		} finally {
+			prefs.edit().putString(normalKey, oldNormal).putString(privateKey, oldPrivate).commit()
+			root.deleteRecursively()
 		}
 	}
 

@@ -81,6 +81,7 @@ sealed class LocalMangaOutput(
 			root: File,
 			manga: Manga,
 			format: DownloadFormat,
+			checkTarget: suspend (File) -> Unit = {},
 		): LocalMangaOutput = withContext(Dispatchers.IO) {
 			val targetFormat = if (format == DownloadFormat.AUTOMATIC) {
 				DownloadFormat.MULTIPLE_CBZ
@@ -92,16 +93,21 @@ sealed class LocalMangaOutput(
 			val contentRoot = if (isNovel) File(downloadsRoot, NOVEL_DIR_NAME) else downloadsRoot
 			val sourceRoot = getSourceDirectory(contentRoot, manga)
 
-			getImpl(sourceRoot, manga, onlyIfExists = true, format = targetFormat, prepareForDownload = true)
-				?: findLegacy(root, manga, targetFormat, prepareForDownload = true)
+			getImpl(sourceRoot, manga, onlyIfExists = true, format = targetFormat, prepareForDownload = true, checkTarget = checkTarget)
+				?: findLegacy(root, manga, targetFormat, prepareForDownload = true, checkTarget = checkTarget)
 				?: run {
+					if (!sourceRoot.exists()) checkTarget(sourceRoot)
 					check(sourceRoot.exists() || sourceRoot.mkdirs()) {
 						"Cannot create source directory $sourceRoot"
 					}
 					if (sourceRoot != contentRoot) {
-						File(sourceRoot, SOURCE_DIR_MARKER).createNewFile()
+						val marker = File(sourceRoot, SOURCE_DIR_MARKER)
+						if (!marker.exists()) {
+							checkTarget(marker)
+							marker.createNewFile()
+						}
 					}
-					checkNotNull(getImpl(sourceRoot, manga, onlyIfExists = false, format = targetFormat, prepareForDownload = true))
+					checkNotNull(getImpl(sourceRoot, manga, onlyIfExists = false, format = targetFormat, prepareForDownload = true, checkTarget = checkTarget))
 				}
 		}
 
@@ -239,6 +245,7 @@ sealed class LocalMangaOutput(
 			manga: Manga,
 			format: DownloadFormat,
 			prepareForDownload: Boolean,
+			checkTarget: suspend (File) -> Unit = {},
 		): LocalMangaOutput? {
 			val candidates = legacySourceDirectories(root, manga)
 
@@ -249,6 +256,7 @@ sealed class LocalMangaOutput(
 					onlyIfExists = true,
 					format = format,
 					prepareForDownload = prepareForDownload,
+					checkTarget = checkTarget,
 				)?.let { return it }
 			}
 			return null
@@ -389,6 +397,7 @@ sealed class LocalMangaOutput(
 			prepareForDownload: Boolean,
 			lookupTitle: String = manga.title,
 			recoverReplacement: Boolean = true,
+			checkTarget: suspend (File) -> Unit = {},
 		): LocalMangaOutput? {
 			mutex.withLock {
 				// New downloads use the bounded, non-hidden name. Containers written before the
@@ -396,12 +405,12 @@ sealed class LocalMangaOutput(
 				// they are looked up, never created. Same-title folders are still shared.
 				val baseNames = linkedSetOf(lookupTitle.toReadableFileName(), lookupTitle.toLegacyReadableFileName())
 				for (baseName in baseNames) {
-					getImplForBaseName(root, manga, baseName, onlyIfExists = true, format, prepareForDownload, recoverReplacement)
+					getImplForBaseName(root, manga, baseName, onlyIfExists = true, format, prepareForDownload, recoverReplacement, checkTarget)
 						?.let { return it }
 				}
 				if (onlyIfExists) return null
 				return getImplForBaseName(
-					root, manga, baseNames.first(), onlyIfExists = false, format, prepareForDownload, recoverReplacement,
+					root, manga, baseNames.first(), onlyIfExists = false, format, prepareForDownload, recoverReplacement, checkTarget,
 				)
 			}
 		}
@@ -414,6 +423,7 @@ sealed class LocalMangaOutput(
 			format: DownloadFormat,
 			prepareForDownload: Boolean,
 			recoverReplacement: Boolean,
+			checkTarget: suspend (File) -> Unit,
 		): LocalMangaOutput? {
 			var i = 0
 			val isNovel = manga.source.isNovelSource
@@ -422,6 +432,10 @@ sealed class LocalMangaOutput(
 				val dir = File(root, fileName)
 				val zip = File(root, "$fileName.cbz")
 				val epub = File(root, "$fileName.epub")
+				if (dir.isDirectory || !onlyIfExists && (isNovel || format == DownloadFormat.MULTIPLE_CBZ)) checkTarget(dir)
+				if (epub.isFile && isNovel) checkTarget(epub)
+				if (zip.isFile || File(zip.path + ".bak" + SUFFIX_TMP).exists() ||
+					!onlyIfExists && format == DownloadFormat.SINGLE_CBZ) checkTarget(zip)
 				if (recoverReplacement) recoverInterruptedRootReplacement(zip)
 				i++
 				if (isNovel) {

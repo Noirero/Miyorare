@@ -132,6 +132,8 @@ class HistoryListViewModel @Inject constructor(
 	 */
 	private val localIndexChanges = database.invalidationTracker.createFlow(
 		"local_index",
+		"favourite_download_index",
+		"exhentai_presence",
 		emitInitialState = true,
 	)
 
@@ -363,12 +365,13 @@ class HistoryListViewModel @Inject constructor(
 		val recentRows = ArrayList<ListModel>()
 		val middleRows = ArrayList<ListModel>()
 		val olderRows = ArrayList<ListModel>()
+		val recentCards = historyCards(snapshot.recent, mode).iterator()
 		var previous: ListHeader? = null
 		for ((manga, history) in snapshot.recent) {
 			val header = readDateHeader(history.updatedAt, snapshot.today) ?: ListHeader(R.string.unknown)
 			if (header != previous) recentRows += header
 			previous = header
-			recentRows += mangaListMapper.toListModel(manga, mode)
+			recentRows += recentCards.next()
 		}
 		if (snapshot.overview.days.isNotEmpty()) {
 			val open = "bucket:middle" in snapshot.expanded
@@ -389,7 +392,7 @@ class HistoryListViewModel @Inject constructor(
 				)
 				if (childOpen) {
 					val rows = snapshot.groups[key].orEmpty()
-					for ((manga, _) in rows) middleRows += mangaListMapper.toListModel(manga, mode)
+					middleRows += historyCards(rows, mode)
 					if (rows.size < count) middleRows += HistoryAccordionItem(
 						key = key, kind = HistoryAccordionItem.Kind.MORE,
 						moreCount = nextHistoryAccordionMoreCount(count - rows.size),
@@ -415,7 +418,7 @@ class HistoryListViewModel @Inject constructor(
 				)
 				if (childOpen) {
 					val rows = snapshot.groups[key].orEmpty()
-					for ((manga, _) in rows) olderRows += mangaListMapper.toListModel(manga, mode)
+					olderRows += historyCards(rows, mode)
 					if (rows.size < count) olderRows += HistoryAccordionItem(
 						key = key, kind = HistoryAccordionItem.Kind.MORE,
 						moreCount = nextHistoryAccordionMoreCount(count - rows.size),
@@ -469,7 +472,8 @@ class HistoryListViewModel @Inject constructor(
 		val today = currentDate.value
 		var prevHeader: ListHeader? = null
 		var isEmpty = true
-		for ((manga, history) in list) {
+		val cards = historyCards(list, mode).iterator()
+		for ((_, history) in list) {
 			isEmpty = false
 			if (grouped) {
 				val header = history.header(order, today)
@@ -480,12 +484,16 @@ class HistoryListViewModel @Inject constructor(
 					prevHeader = header
 				}
 			}
-			result += mangaListMapper.toListModel(manga, mode)
+			result += cards.next()
 		}
 		if (filters.isNotEmpty() && isEmpty) {
 			result += getEmptyState(hasFilters = true)
 		}
 		return result
+	}
+
+	private suspend fun historyCards(rows: List<MangaWithHistory>, mode: ListMode) = buildList<ListModel> {
+		mangaListMapper.toListModelList(this, rows.map { it.manga }, mode, space = favouriteSpace)
 	}
 
 	private fun MangaHistory.header(order: ListSortOrder, today: LocalDate): ListHeader? = when (order.type) {

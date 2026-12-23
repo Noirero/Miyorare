@@ -39,6 +39,30 @@ class LosslessMigrationTransferRegressionTest {
 	private val context = InstrumentationRegistry.getInstrumentation().targetContext
 
 	@Test
+	fun sourceReplacementPreservesAmbiguousOwnersWithoutRekeyingThem() = runTest {
+		val database = Room.inMemoryDatabaseBuilder(context, MangaDatabase::class.java).build()
+		try {
+			val old = manga(985001L, "OLD", "/old", chapter(985101L, 1f, "OLD", "/old/1"))
+			val new = manga(985002L, "NEW", "/new", chapter(985201L, 1f, "NEW", "/new/1"))
+			persistManga(database, old)
+			persistManga(database, new)
+			val dao = database.getFavouriteDownloadIndexDao()
+			val path = "/fixture/normal/private/downloads/book"
+			for (space in FavouriteSpace.entries) {
+				dao.upsert(FavouriteDownloadIndexEntity(old.id, space.dbValue, path))
+			}
+			val transfer = LosslessMigrationTransfer(database, AppSettings(context),
+				MangaNotesRepository(context), MangaReaderProfileStore(context))
+			val plan = transfer.prepare(old, new)
+			database.withTransaction { transfer.applyRoom(plan) }
+			assertEquals(2, dao.findEntries(listOf(old.id)).size)
+			assertTrue(dao.findEntries(listOf(new.id)).isEmpty())
+		} finally {
+			database.close()
+		}
+	}
+
+	@Test
 	fun sourceReplacementRekeysDurableStateWithoutTouchingPhysicalDownload() = runTest {
 		val database = Room.inMemoryDatabaseBuilder(context, MangaDatabase::class.java).build()
 		val settings = AppSettings(context)

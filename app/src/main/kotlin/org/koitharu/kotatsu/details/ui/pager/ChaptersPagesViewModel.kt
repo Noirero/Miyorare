@@ -992,6 +992,9 @@ abstract class ChaptersPagesViewModel(
 			!downloadDestinationStore.isVisibleInActiveExhentaiDestination(favouriteSpace, downloadedManga.file)
 		) return
 		if (downloadedManga != null) {
+			if (!activeExhentai && !current.isLocal &&
+				!interactor.acceptsDownload(current.sourceManga, favouriteSpace, downloadedManga.file)
+			) return
 			val matchingRoot = expectedRoots.filter { downloadedManga.file.isInside(it) }
 				.maxByOrNull { runCatching { it.canonicalPath }.getOrDefault(it.absolutePath).length } ?: return
 			val otherSpace = if (favouriteSpace == FavouriteSpace.NORMAL) FavouriteSpace.PRIVATE else FavouriteSpace.NORMAL
@@ -1008,8 +1011,11 @@ abstract class ChaptersPagesViewModel(
 			// removals publish the updated LocalManga instead, so scanning every chapter file here adds
 			// O(N) filesystem stats without improving correctness. Root existence covers manga folders,
 			// single EPUB novels, and multi-EPUB novel directories uniformly.
-			if (local.file.exists() && (!activeExhentai ||
-					downloadDestinationStore.isVisibleInActiveExhentaiDestination(favouriteSpace, local.file))) {
+			if (local.file.exists() && when {
+					activeExhentai -> downloadDestinationStore.isVisibleInActiveExhentaiDestination(favouriteSpace, local.file)
+					current.isLocal -> true
+					else -> interactor.acceptsDownload(current.sourceManga, favouriteSpace, local.file)
+				}) {
 				return
 			}
 			// Online chapters survive removal. Versioned galleries may need another physical copy.

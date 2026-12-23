@@ -113,11 +113,7 @@ class DownloadedMangaResolver @Inject constructor(
 	): LocalManga? {
 		val officialExhentai = ExhentaiDownloadedCopy.isOfficial(manga)
 		val titleFallback = EhentaiSourceFamily.supportsTitleMatchedDownloads(manga.source.name)
-		// ExHentai browse always resolves Normal; never scan an unscoped pool of Private files.
-		val space = favouriteSpace ?: if (titleFallback) FavouriteSpace.NORMAL else null
-		if (space == null) {
-			return localMangaRepository.findSavedManga(manga, withDetails = true)
-		}
+		val space = favouriteSpace ?: FavouriteSpace.NORMAL
 
 		val activeExhentaiScope = officialExhentai || manga.source.name == GEKKO_EXHENTAI_SOURCE_NAME
 		val roots = if (activeExhentaiScope) downloadDestinationStore.activeExhentaiRoots(space)
@@ -145,6 +141,7 @@ class DownloadedMangaResolver @Inject constructor(
 						))
 				) return match.local
 			} else if (inKnownRoot) {
+				if (!activeExhentaiScope && !localMangaRepository.acceptsDownload(manga, space, ownedFile)) return null
 				if (detailsTitleRead && manga.source.name == GEKKO_EXHENTAI_SOURCE_NAME && ownedFile.isDirectory) {
 					// Older ownership rows may point at a gallery directory. Details/Delete must use
 					// the unambiguous CBZ itself, not the generic directory-backed LocalManga.
@@ -178,13 +175,17 @@ class DownloadedMangaResolver @Inject constructor(
 
 		// With distinct roots the global Local index is safe as a compatibility hint, but it still has
 		// to live inside the requested space before it can be accepted and persisted as ownership.
-		val indexed = localMangaRepository.findSavedMangaIndexed(manga)
+		val indexed = (if (space == FavouriteSpace.NORMAL) localMangaRepository.findSavedMangaIndexed(manga)
+			else localMangaRepository.findSavedMangaIndexed(manga, space))
 			?.takeIf { candidate -> roots.any { candidate.file.isInside(it) } }
 			?: localMangaRepository.findSavedMangaIndexedByTitle(
 				remoteManga = manga,
 				roots = roots,
+				space = space,
 			)
 		if (indexed != null) {
+			if (!localMangaRepository.acceptsDownload(manga, space, indexed.file)) return null
+			if (ownership != null) return null
 			rememberFavouriteDownloadOwnership(space, manga.id, indexed.file)
 			return indexed
 		}
@@ -543,16 +544,17 @@ class DownloadedMangaResolver @Inject constructor(
 		mangaId: Long,
 		file: File,
 	) {
-		val path = runCatching { file.canonicalPath }.getOrDefault(file.absolutePath)
+		val path = runCatching { file.canonicalPath }.getOrNull() ?: return
 		val dao = database.getFavouriteDownloadIndexDao()
-		if (dao.findEntry(space.dbValue, mangaId)?.path == path) return
-		dao.upsert(
-			FavouriteDownloadIndexEntity(
-				mangaId = mangaId,
-				space = space.dbValue,
-				path = path,
-			),
-		)
+		org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
+			.withConditionalSearchVisibilityTransaction(database) { beginMutation ->
+				if (dao.findEntry(space.dbValue, mangaId) != null ||
+					dao.findEntriesByPath(path).any { it.space != space.dbValue } ||
+					downloadDestinationStore.physicalBoundary(space)?.allowsFile(file) != true
+				) return@withConditionalSearchVisibilityTransaction
+				beginMutation()
+				dao.upsert(FavouriteDownloadIndexEntity(mangaId, space.dbValue, path))
+			}
 	}
 
 	/**
