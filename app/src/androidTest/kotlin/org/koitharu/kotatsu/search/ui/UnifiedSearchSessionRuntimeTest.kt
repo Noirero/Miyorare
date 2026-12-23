@@ -19,6 +19,7 @@ import androidx.recyclerview.widget.RecyclerView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.hilt.work.HiltWorkerFactory
 import androidx.work.Configuration
 import androidx.work.CoroutineWorker
 import androidx.work.OneTimeWorkRequest
@@ -26,6 +27,8 @@ import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.await
+import androidx.work.impl.utils.taskexecutor.WorkManagerTaskExecutor
+import com.google.common.util.concurrent.Futures
 import com.hannesdorfmann.adapterdelegates4.dsl.AdapterDelegateViewBindingViewHolder
 import dagger.hilt.android.testing.HiltAndroidRule
 import dagger.hilt.android.testing.HiltAndroidTest
@@ -34,6 +37,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -85,6 +89,7 @@ import org.koitharu.kotatsu.core.util.ext.MimeType
 import org.koitharu.kotatsu.download.domain.DownloadDestinationStore
 import org.koitharu.kotatsu.download.ui.floating.FloatingDownloadView
 import org.koitharu.kotatsu.download.ui.worker.DownloadWorker
+import org.koitharu.kotatsu.download.ui.worker.DownloadTask
 import org.koitharu.kotatsu.download.domain.DownloadState
 import org.koitharu.kotatsu.download.ui.worker.DownloadNotificationFactory
 import org.koitharu.kotatsu.download.ui.worker.persistDownloadOwner
@@ -112,6 +117,8 @@ import org.koitharu.kotatsu.local.domain.DownloadedMangaResolver
 import org.koitharu.kotatsu.local.domain.model.LocalManga
 import org.koitharu.kotatsu.parsers.model.ContentRating
 import org.koitharu.kotatsu.parsers.model.Manga
+import org.koitharu.kotatsu.parsers.model.MangaChapter
+import org.koitharu.kotatsu.parsers.model.MangaPage
 import org.koitharu.kotatsu.parsers.model.MangaListFilter
 import org.koitharu.kotatsu.parsers.model.MangaSource
 import org.koitharu.kotatsu.parsers.model.SortOrder
@@ -141,6 +148,7 @@ class UnifiedSearchSessionRuntimeTest {
 	@Inject lateinit var settings: AppSettings
 	@Inject lateinit var data: MangaDataRepository
 	@Inject lateinit var repositories: MangaRepository.Factory
+	@Inject lateinit var workers: HiltWorkerFactory
 	@Inject lateinit var local: LocalMangaRepository
 	@Inject lateinit var index: LocalMangaIndex
 	@Inject @LocalStorageChanges lateinit var storageEvents: MutableSharedFlow<LocalManga?>
@@ -1358,12 +1366,11 @@ class UnifiedSearchSessionRuntimeTest {
 		if (nested) useNestedDestination()
 		val manager = lnManager.get()
 		val pluginId = query + "completion"
-		val mangaSource = MissingMangaSource("COMIC_$query")
-		// Reuse the same deterministic two-page provider for comic rows, without a network extension.
+		// Use the same two-page provider for both formats, with local pages for the real worker.
 		@Suppress("UNCHECKED_CAST")
-		val cache = if (mangaCatalog) MangaRepository.Factory::class.java.getDeclaredField("cache")
+		val cache = MangaRepository.Factory::class.java.getDeclaredField("cache")
 			.apply { isAccessible = true }.get(repositories) as MutableMap<MangaSource, java.lang.ref.WeakReference<MangaRepository>>
-		else null
+		var fixtureSource: MangaSource? = null
 		val oldMode = settings.listMode
 		val oldBadges = prefs.getStringSet(AppSettings.KEY_MANGA_LIST_BADGES, null)?.toSet()
 		try {
@@ -1389,13 +1396,23 @@ class UnifiedSearchSessionRuntimeTest {
 			val novelSource = requireNotNull(manager.getById(pluginId))
 			sources.ensureExternalSourcesReady()
 			val provider = repositories.create(novelSource)
-			val comic = object : MangaRepository by provider {
-				override val source = mangaSource
+			val catalogSource = if (mangaCatalog) MissingMangaSource("COMIC_$query") else novelSource
+			fixtureSource = catalogSource
+			val cover = fixtureImage()
+			val page = if (mangaCatalog) cover else File(root, "page.html").apply { writeText("<p>Chapter</p>") }
+			val fixture = object : MangaRepository by provider {
+				override val source = catalogSource
 				override suspend fun getList(offset: Int, order: SortOrder?, filter: MangaListFilter?) =
-					provider.getList(offset, order, filter).map { it.copy(source = mangaSource) }
+					provider.getList(offset, order, filter).map {
+						it.copy(source = source, coverUrl = Uri.fromFile(cover).toString(), largeCoverUrl = null)
+					}
+				override suspend fun getPages(chapter: MangaChapter) = listOf(
+					MangaPage(id = chapter.id, url = Uri.fromFile(page).toString(), preview = null, source = source),
+				)
+				override suspend fun getPageUrl(page: MangaPage) = page.url
 			}
-			cache?.put(mangaSource, java.lang.ref.WeakReference<MangaRepository>(comic))
-			val source = if (mangaCatalog) mangaSource else novelSource
+			cache[catalogSource] = java.lang.ref.WeakReference<MangaRepository>(fixture)
+			val source = catalogSource
 			val intent = AppRouter.listIntent(context, source, MangaListFilter(query = query), SortOrder.RELEVANCE, space)
 				.putExtra(AppRouter.KEY_CATALOG_HIDE_LIBRARY, true)
 			ActivityScenario.launch<MangaListActivity>(intent).use { scenario ->
@@ -1427,6 +1444,11 @@ class UnifiedSearchSessionRuntimeTest {
 				val filter = withContext(Dispatchers.Main) { vm.filterCoordinator.snapshot() }
 				val visible = withContext(Dispatchers.Main) { (adapter.items[position] as MangaListModel).manga }
 				assertEquals(!mangaCatalog, visible.source.isNovelSource)
+				assertSame(fixture, repositories.create(visible.source))
+				fun adjacentCover() = layout.findViewByPosition(position + 1)
+					?.findViewById<android.widget.ImageView>(R.id.imageView_cover)
+				awaitUi { adjacentCover()?.drawable != null }
+				val adjacent = withContext(Dispatchers.Main) { checkNotNull(adjacentCover()) }
 				fun saved() = when (val row = adapter.items.getOrNull(position)) {
 					is MangaGridModel -> row.isSaved
 					is MangaDetailedListModel -> row.isSaved
@@ -1445,7 +1467,7 @@ class UnifiedSearchSessionRuntimeTest {
 				val changes = object : RecyclerView.AdapterDataObserver() {
 					override fun onChanged() { trace.add("reset") }
 					override fun onItemRangeChanged(start: Int, count: Int, payload: Any?) {
-						trace.add(if (start == position && count == 1) "badge" else "unrelated:$start+$count")
+						trace.add(if (start == position && count == 1) "target" else "unrelated:$start+$count")
 					}
 					override fun onItemRangeRemoved(start: Int, count: Int) { trace.add("remove:$count") }
 					override fun onItemRangeInserted(start: Int, count: Int) { trace.add("insert:$count") }
@@ -1464,6 +1486,7 @@ class UnifiedSearchSessionRuntimeTest {
 					val event = when {
 						adapter.items.none { it is MangaListModel } -> "blank"
 						offset() != top - travel -> "moved"
+						adjacentCover() !== adjacent || !adjacent.isShown || adjacent.drawable == null -> "cover-lost"
 						saved() -> "saved"
 						else -> "stable"
 					}
@@ -1483,7 +1506,11 @@ class UnifiedSearchSessionRuntimeTest {
 					list.addOnScrollListener(scroll)
 					adapter.addListListener { old, rows ->
 						if (PrivateFavouritesIsolation.searchRevision.value != initial && "revision" !in trace) trace.add("revision")
-						if (old == rows) trace.add("equal")
+						if (old.size == rows.size) {
+							val changed = old.indices.filter { old[it] != rows[it] }
+							if (changed.isEmpty()) trace.add("equal")
+							else if (changed != listOf(position)) trace.add("changed:$changed")
+						}
 						trace.add(if (rows.any { it is MangaListModel }) "rows" else "clear")
 					}
 				}
@@ -1504,6 +1531,13 @@ class UnifiedSearchSessionRuntimeTest {
 					trace.add("running")
 					// HiltTestApplication omits both BaseApp collectors. Deliver the actual storage
 					// event and run the two consumers in opposite orders on the two layouts.
+					suspend fun publish(copy: LocalManga) {
+						ids += copy.manga.id
+						if (mode == ListMode.GRID) ownership.emit(copy)
+						index.emit(copy)
+						if (mode != ListMode.GRID) ownership.emit(copy)
+						trace.add("indexed")
+					}
 					suspend fun complete(manga: Manga, owner: FavouriteSpace) {
 						data.storeManga(manga, replaceExisting = true)
 						val file = writeChapter(manga, owner)
@@ -1512,20 +1546,25 @@ class UnifiedSearchSessionRuntimeTest {
 						persistDownloadOwner(db, manga.id, owner, file, strict = true, destinations = destinations)
 						if (previous != PrivateFavouritesIsolation.searchRevision.value) trace.add("retired")
 						val copy = LocalMangaParser(file).getManga(withDetails = false)
-						ids += copy.manga.id
 						local.rememberDownloadedIdentity(manga, copy)
 						trace.add("storage")
 						storageEvents.emit(copy)
-						if (mode == ListMode.GRID) ownership.emit(copy)
-						index.emit(copy)
-						if (mode != ListMode.GRID) ownership.emit(copy)
-						trace.add("indexed")
+						publish(copy)
 					}
 					ids += visible.id
 					trace.add("visible")
-					complete(visible.copy(chapters = (1..5).map { n ->
-						SampleData.chapter.copy(id = 820_270L + n, number = n.toFloat(), title = "Chapter $n", source = source)
-					}), space)
+					suspend fun downloadFive(title: Manga, owner: FavouriteSpace, firstId: Long) {
+						val book = title.copy(source = source, description = "Fixture", chapters = (1..5).map { n ->
+							SampleData.chapter.copy(id = firstId + n, number = n.toFloat(), title = "Chapter $n", source = source)
+						})
+						data.storeManga(book, replaceExisting = true)
+						val storage = async(start = CoroutineStart.UNDISPATCHED) { storageEvents.first { it != null }!! }
+						runCatalogDownload(book, owner, trace)
+						val result = withTimeout(5_000) { storage.await() }
+						assertEquals(5, LocalMangaParser(result.file).getManga(withDetails = true).manga.chapters.orEmpty().size)
+						publish(result)
+					}
+					downloadFive(visible, space, 820_270L)
 					awaitUi { saved() }
 					trace.add("success-request")
 					gate.complete(Unit)
@@ -1543,14 +1582,8 @@ class UnifiedSearchSessionRuntimeTest {
 						trace.add("other-space")
 						val separate = remote(820_203L, "separate")
 						val additions = LocalMangaIndex.normalDownloadAdditions.value
-						complete(separate, FavouriteSpace.PRIVATE)
-						if (nested) {
-							// While readers disagree about subtree ownership, the old snapshot must expire.
-							assertTrue("Missing nested privacy guard $trace", "retired" in trace)
-							assertNotEquals(initial, PrivateFavouritesIsolation.searchRevision.value)
-						} else {
-							assertEquals(initial, PrivateFavouritesIsolation.searchRevision.value)
-						}
+						downloadFive(separate, FavouriteSpace.PRIVATE, 820_280L)
+						assertEquals("Fresh isolated download retired the catalog $trace", initial, PrivateFavouritesIsolation.searchRevision.value)
 						assertEquals(additions, LocalMangaIndex.normalDownloadAdditions.value)
 						assertFalse(separate.id in index.normalSearchSavedIds(listOf(separate.id)))
 					}
@@ -1572,15 +1605,19 @@ class UnifiedSearchSessionRuntimeTest {
 						assertTrue(steps > 2)
 						Log.i("CatalogCompletion", "comic=$mangaCatalog mode=$mode nested=$nested space=$space frames=$frames steps=$steps " +
 							"clear=${trace.count { it == "clear" }} blank=${"blank" in trace} moved=${"moved" in trace} " +
-							"equal=${trace.count { it == "equal" }} updates=${trace.filter { ':' in it || it == "badge" }}")
+							"equal=${trace.count { it == "equal" }} updates=${trace.filter { ':' in it || it == "target" }}")
 						assertTrue(before == cards().map { it.id })
 						assertTrue(filter == vm.filterCoordinator.snapshot())
 						assertEquals("Unexpected anchor shift $trace", top - travel, offset())
 						assertTrue(saved())
 					}
 					assertTrue("No scroll callback $trace", "scroll" in trace)
+					if (space == FavouriteSpace.NORMAL) {
+						assertFalse("Equivalent rows committed again $trace", "equal" in trace)
+						assertTrue("Missing target update $trace", "target" in trace)
+					}
 					assertFalse("Visible catalog interruption $trace", trace.any {
-						it in setOf("clear", "blank", "moved", "reset") || ':' in it
+						it in setOf("clear", "blank", "moved", "reset", "cover-lost") || ':' in it
 					})
 				} finally {
 					withContext(NonCancellable + Dispatchers.Main) {
@@ -1596,11 +1633,37 @@ class UnifiedSearchSessionRuntimeTest {
 				}
 			}
 		} finally {
-			cache?.remove(mangaSource)
+			fixtureSource?.let { cache.remove(it) }
 			settings.listMode = oldMode
 			prefs.edit(commit = true) { putStringSet(AppSettings.KEY_MANGA_LIST_BADGES, oldBadges) }
 			if (manager.isInstalled(pluginId)) manager.uninstall(pluginId)
 		}
+	}
+
+	// WorkManager's queue control stays live while the injected worker publishes real chapter files.
+	@Suppress("RestrictedApi")
+	private suspend fun runCatalogDownload(book: Manga, space: FavouriteSpace, trace: MutableList<String>) {
+		val task = DownloadTask(book.id, false, true, null, destinations.effectiveRoot(space),
+			DownloadFormat.MULTIPLE_CBZ, true, space)
+		val executor = java.util.concurrent.Executor { it.run() }
+		var completed = 0
+		val parameters = WorkerParameters(
+			java.util.UUID.randomUUID(), task.toData(), emptyList(), WorkerParameters.RuntimeExtras(), 0, 0,
+			executor, Dispatchers.IO, WorkManagerTaskExecutor(executor), workers,
+			{ _, _, data ->
+				val count = DownloadState.getDownloadedChapters(data)
+				if (count > completed) {
+					completed = count
+					trace.add("chapter$count")
+				}
+				Futures.immediateVoidFuture()
+			},
+			{ _, _, _ -> Futures.immediateVoidFuture() },
+		)
+		val worker = workers.createWorker(context, DownloadWorker::class.java.name, parameters) as DownloadWorker
+		val outcome = withContext(Dispatchers.IO) { worker.doWork() }
+		assertTrue("Worker failed: $outcome", outcome is androidx.work.ListenableWorker.Result.Success)
+		assertEquals(5, completed)
 	}
 
 	@Test fun normalDownloadUpdatesVisibleCardAndUncertainOwnershipClearsBeforeRedraw(): Unit = runBlocking {
@@ -1697,13 +1760,14 @@ class UnifiedSearchSessionRuntimeTest {
 		assertTrue(file.canonicalPath.startsWith(File(privateRoot, "downloads").path + File.separator))
 		val previous = DiscoveryVisibilityList(PrivateFavouritesIsolation.searchRevision.value, emptyList())
 		persistDownloadOwner(db, book.id, restricted, file, strict = true, destinations = destinations)
-		assertFalse(previous.isCurrent)
+		assertTrue(previous.isCurrent)
 		val copy = LocalMangaParser(file).getManga(withDetails = true)
 		ids += copy.manga.id
 		local.rememberDownloadedIdentity(book, copy)
 		storageEvents.emit(copy)
 		index.emit(copy)
 		ownership.emit(copy)
+		assertTrue(previous.isCurrent)
 		val candidates = setOf(book.id, copy.manga.id)
 		suspend fun verifyProjection() {
 			assertTrue(index.getAll().any { it.file.canonicalFile == file.canonicalFile })
@@ -1762,7 +1826,8 @@ class UnifiedSearchSessionRuntimeTest {
 			assertTrue(outside.isFile)
 		}
 		val original = File(downloads, "original").apply { check(createNewFile()) }
-		expectGuard(820_214L, original)
+		data.storeManga(remote(820_214L, "guard"), replaceExisting = true)
+		persistDownloadOwner(db, 820_214L, space, original, strict = true, destinations = destinations)
 		val oldSnapshot = DiscoveryVisibilityList(PrivateFavouritesIsolation.searchRevision.value, emptyList())
 		check(original.renameTo(File(downloads, "previous")))
 		check(original.createNewFile())
@@ -1785,6 +1850,9 @@ class UnifiedSearchSessionRuntimeTest {
 		assertFalse(beforeConflict.isCurrent)
 		assertNull(db.getFavouriteDownloadIndexDao().findEntry(space.dbValue, 820_221L))
 		val pending = File(downloads, "pending").apply { check(createNewFile()) }
+		prefs.edit(commit = true) { putString(AppSettings.KEY_LOCAL_STORAGE, File(root, "unmounted").path) }
+		expectGuard(820_222L, File(downloads, "unavailable").apply { check(createNewFile()) })
+		prefs.edit(commit = true) { putString(AppSettings.KEY_LOCAL_STORAGE, normalRoot.path) }
 		prefs.edit(commit = true) { putString(DownloadDestinationStore.KEY_PRIVATE_DOWNLOAD_ROOT, normalRoot.path) }
 		expectGuard(820_217L, pending)
 		val shared = File(normalRoot, "downloads").apply { mkdirs() }
@@ -1810,7 +1878,7 @@ class UnifiedSearchSessionRuntimeTest {
 		assertFalse(register(820_206L, File(normalRoot, "downloads/normal")))
 		val nested = File(normalRoot, "nested")
 		prefs.edit(commit = true) { putString(DownloadDestinationStore.KEY_PRIVATE_DOWNLOAD_ROOT, nested.path) }
-		assertFalse(register(820_207L, File(nested, "downloads/nested")))
+		assertTrue(register(820_207L, File(nested, "downloads/nested")))
 		prefs.edit(commit = true) { putString(DownloadDestinationStore.KEY_PRIVATE_DOWNLOAD_ROOT, normalRoot.path) }
 		assertFalse(register(820_208L, File(normalRoot, "downloads/shared")))
 	}
@@ -2255,20 +2323,23 @@ class UnifiedSearchSessionRuntimeTest {
 		)
 	}
 
+	private fun fixtureImage(): File = File(root, "fixture.png").apply {
+		if (!exists()) {
+			val bitmap = Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888)
+			bitmap.eraseColor(android.graphics.Color.WHITE)
+			try { outputStream().use { assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) } }
+			finally { bitmap.recycle() }
+		}
+	}
+
 	private suspend fun writeChapter(remote: Manga, space: FavouriteSpace): File {
 		val destination = if (space == FavouriteSpace.NORMAL) normalRoot else privateRoot
-		val image = File(root, "fixture.png")
-		val bitmap = Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888)
-		try { image.outputStream().use { assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) } }
-		finally { bitmap.recycle() }
-		val novel = remote.source.isNovelSource
-		val page = if (novel) File(root, "fixture.html").apply { writeText("<p>Chapter</p>") } else image
+		val image = fixtureImage()
+		val chapter = remote.chapters.orEmpty().single()
 		val output = LocalMangaOutput.getOrCreate(destination, remote, DownloadFormat.MULTIPLE_CBZ)
 		try {
-			for (chapter in remote.chapters.orEmpty().withIndex()) {
-				output.addPage(chapter, page, 0, MimeType(if (novel) "text/html" else "image/png"))
-				assertTrue(output.flushChapter(chapter.value))
-			}
+			output.addPage(IndexedValue(0, chapter), image, 0, MimeType("image/png"))
+			assertTrue(output.flushChapter(chapter))
 			output.finish()
 		} finally { output.close() }
 		return output.rootFile

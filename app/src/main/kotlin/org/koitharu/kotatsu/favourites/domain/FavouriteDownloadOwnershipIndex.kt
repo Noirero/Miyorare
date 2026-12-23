@@ -172,8 +172,8 @@ internal suspend fun MangaDatabase.downloadAddition(
 		?: return null
 	if (dao.findEntries(ids).any { it.space != space.dbValue || it.path != path }) return null
 	if (space == FavouriteSpace.PRIVATE) {
-		// A fresh copy in an exclusively Private tree was already outside Normal discovery.
-		// Shared, nested, legacy and unresolved roots still require synchronous invalidation.
+		// Only a new copy already excluded by the same boundary as Normal readers can
+		// leave their rows intact. Replacement and conflicting evidence still revoke them.
 		if (getPrivateFavouritesDao().isIsolationDisabled() ||
 			destinations?.isExclusivePrivateDownload(path) != true) return null
 	}
@@ -184,10 +184,15 @@ private fun DownloadDestinationStore.isExclusivePrivateDownload(path: String): B
 	val root = configuredRoot(FavouriteSpace.PRIVATE) ?: return false
 	val privatePath = runCatching { root.canonicalPath }.getOrNull() ?: return false
 	if (!path.startsWith(privatePath + File.separator + LocalMangaOutput.DOWNLOADS_DIR_NAME + File.separator)) return false
+	val file = File(path)
+	if (physicalBoundary(FavouriteSpace.PRIVATE)?.allowsFile(file) != true ||
+		physicalBoundary(FavouriteSpace.NORMAL)?.allows(path, owned = true) != false) return false
+	// A Normal parent is safe: the more specific Private root excludes this subtree.
+	// Do not generalize to shared, unavailable or reverse-nested Normal destinations.
 	val normalRoots = readableRoots(FavouriteSpace.NORMAL)
 	return normalRoots.isNotEmpty() && normalRoots.none { normal ->
+		if (!normal.isDirectory || !normal.canRead()) return false
 		val other = runCatching { normal.canonicalPath }.getOrNull() ?: return false
-		other == privatePath || other.startsWith(privatePath + File.separator) ||
-			privatePath.startsWith(other.trimEnd(File.separatorChar) + File.separator)
+		other == privatePath || other.startsWith(privatePath + File.separator)
 	}
 }
