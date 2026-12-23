@@ -27,6 +27,7 @@ import org.koitharu.kotatsu.core.model.isLocal
 import org.koitharu.kotatsu.core.parser.MangaDataRepository
 import org.koitharu.kotatsu.core.util.ext.printStackTraceDebug
 import org.koitharu.kotatsu.core.util.ext.toFileOrNull
+import org.koitharu.kotatsu.download.domain.ChapterPublications
 import org.koitharu.kotatsu.download.domain.DownloadDestinationStore
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.favourites.domain.downloadAddition
@@ -583,12 +584,19 @@ class LocalMangaIndex @Inject constructor(
 	suspend fun put(manga: LocalManga): Unit = put(manga, storageEvent = false)
 
 	private suspend fun put(manga: LocalManga, storageEvent: Boolean): Unit = mutex.withLock {
+		val publication = if (storageEvent) ChapterPublications.consume(manga) else null
 		val alias = readDownloadAlias(manga.manga.id)
 		val id = manga.manga.id
 		val path = manga.file.path
 		if (alias?.path == path || db.getLocalMangaIndexDao().findPath(id) == path) {
 			// Independent storage publishers cannot prove continuity from an unchanged path.
-			if (storageEvent) PrivateFavouritesIsolation.withSearchVisibilityMutation { cachedList = null }
+			if (storageEvent) {
+				val verified = alias == null && publication != null && publication.path == path &&
+					hasDownloadAlias(publication.remoteId, id, path) &&
+					db.withTransaction { publication.matches(db, destinations) }
+				if (verified) cachedList = null
+				else PrivateFavouritesIsolation.withSearchVisibilityMutation { cachedList = null }
+			}
 			return@withLock
 		}
 		if (alias != null) {
@@ -606,16 +614,18 @@ class LocalMangaIndex @Inject constructor(
 		if (addition == FavouriteSpace.NORMAL) _normalDownloadAdditions.update { it + 1 }
 	}
 
+	private fun hasDownloadAlias(remoteId: Long, localId: Long, path: String): Boolean {
+		if (remoteId == localId) return true
+		val alias = readDownloadAlias(remoteId) ?: return false
+		return alias.localMangaId == localId && alias.path == path
+	}
+
 	private suspend fun newCopySpace(local: LocalManga): FavouriteSpace? {
 		val manga = local.manga
 		if (!manga.isLocal) return null
 		val path = local.file.path
 		val (space, owners) = db.downloadAddition(manga.id, path, destinations) ?: return null
-		for (id in owners) {
-			if (id == manga.id) continue
-			val alias = readDownloadAlias(id) ?: return null
-			if (alias.localMangaId != manga.id || alias.path != path) return null
-		}
+		if (owners.any { !hasDownloadAlias(it, manga.id, path) }) return null
 		// storeManga preserves a colliding remote row. A change to existing Local
 		// metadata (including rating) still needs the visibility barrier.
 		val existing = db.getMangaDao().find(manga.id)?.manga

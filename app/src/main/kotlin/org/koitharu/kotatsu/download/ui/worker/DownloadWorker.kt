@@ -88,6 +88,7 @@ import org.koitharu.kotatsu.core.util.ext.toMimeTypeOrNull
 import org.koitharu.kotatsu.core.util.ext.withTicker
 import org.koitharu.kotatsu.core.util.ext.writeAllCancellable
 import org.koitharu.kotatsu.core.util.progress.RealtimeEtaEstimator
+import org.koitharu.kotatsu.download.domain.ChapterPublications
 import org.koitharu.kotatsu.download.domain.DownloadDestinationStore
 import org.koitharu.kotatsu.download.domain.DownloadPhase
 import org.koitharu.kotatsu.download.domain.DownloadProgress
@@ -635,6 +636,9 @@ class DownloadWorker @AssistedInject constructor(
 					recordDownloadOwnership(mangaDetails.id, task, output.rootFile)
 					val localManga = LocalMangaParser(output.rootFile).getManga(withDetails = false)
 					localMangaRepository.rememberDownloadedIdentity(mangaDetails, localManga)
+					if (task.chaptersIds?.size == 1) publishedDirectory?.let {
+						ChapterPublications.publish(mangaDetails.id, task.favouriteSpace, localManga, it)
+					}
 					localStorageChanges.emit(localManga)
 					localManga
 				}
@@ -766,14 +770,10 @@ class DownloadWorker @AssistedInject constructor(
 	private suspend fun recordDownloadOwnership(mangaId: Long, task: DownloadTask, file: File) {
 		checkDestination(task, file)
 		val pinned = publishedDirectory
-		val continuous = pinned != null && runCatching {
-			val old = android.system.Os.fstat(pinned)
-			val current = android.system.Os.stat(file.path)
-			android.system.OsConstants.S_ISDIR(old.st_mode) &&
-				old.st_dev == current.st_dev && old.st_ino == current.st_ino
-		}.getOrDefault(false)
+		val continuous = pinned != null && ChapterPublications.sameDirectory(pinned, file.path)
 		persistDownloadOwner(database, mangaId, task.favouriteSpace, file, strict = true,
-			destinations = destinationStore, continuous = continuous)
+			destinations = destinationStore, continuous = continuous,
+			singleChapter = pinned == null && task.chaptersIds?.size == 1)
 		if (pinned == null && file.isDirectory) {
 			publishedDirectory = runCatching {
 				android.system.Os.open(file.path, android.system.OsConstants.O_RDONLY, 0)
@@ -1239,6 +1239,7 @@ internal suspend fun persistDownloadOwner(
 	strict: Boolean,
 	destinations: DownloadDestinationStore? = null,
 	continuous: Boolean = false,
+	singleChapter: Boolean = false,
 ) {
 	val result = runCatching {
 		val path = runCatching { file.canonicalPath }.getOrNull()
@@ -1254,7 +1255,9 @@ internal suspend fun persistDownloadOwner(
 				error("Conflicting download ownership")
 			}
 			if (current?.path == path) {
-				if (!continuous) beginMutation()
+				val continued = continuous || singleChapter && destinations != null &&
+					ChapterPublications.previous(mangaId, space, path)?.matches(database, destinations) == true
+				if (!continued) beginMutation()
 			} else {
 				if (current != null ||
 					database.downloadAddition(mangaId, path, destinations, firstOwner = space)?.owners?.isEmpty() != true) {

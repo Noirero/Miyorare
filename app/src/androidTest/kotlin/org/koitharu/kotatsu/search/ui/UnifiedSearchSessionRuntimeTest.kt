@@ -86,7 +86,10 @@ import org.koitharu.kotatsu.suggestions.ui.SuggestionsWorker
 import org.koitharu.kotatsu.remotelist.ui.RemoteListFragment
 import org.koitharu.kotatsu.remotelist.ui.RemoteListViewModel
 import org.koitharu.kotatsu.core.util.ext.MimeType
+import org.koitharu.kotatsu.download.domain.ChapterPublications
 import org.koitharu.kotatsu.download.domain.DownloadDestinationStore
+import org.koitharu.kotatsu.download.ui.dialog.ChaptersSelectMacro
+import org.koitharu.kotatsu.download.ui.dialog.selectForDownload
 import org.koitharu.kotatsu.download.ui.floating.FloatingDownloadView
 import org.koitharu.kotatsu.download.ui.worker.DownloadWorker
 import org.koitharu.kotatsu.download.ui.worker.DownloadTask
@@ -1362,8 +1365,14 @@ class UnifiedSearchSessionRuntimeTest {
 	@Test fun chapterTapsNovelList() = chapterTaps(ListMode.DETAILED_LIST, manga = false)
 	@Test fun separateChapterTapsManga() = chapterTaps(ListMode.GRID, manga = true, nested = false)
 	@Test fun separateChapterTapsNovel() = chapterTaps(ListMode.DETAILED_LIST, manga = false, nested = false)
+	@Test fun separateChapterTapsMangaList() = chapterTaps(ListMode.DETAILED_LIST, manga = true, nested = false)
+	@Test fun separateChapterTapsNovelGrid() = chapterTaps(ListMode.GRID, manga = false, nested = false)
+	@Test fun toolbarChapterBatch() = chapterTaps(ListMode.GRID, manga = true, request = Request.TOOLBAR)
+	@Test fun firstFiveDialogBatch() = chapterTaps(ListMode.DETAILED_LIST, manga = false, request = Request.FIRST_FIVE)
 
-	private fun chapterTaps(mode: ListMode, manga: Boolean, nested: Boolean = true) {
+	private enum class Request { ALL, TAPS, TOOLBAR, FIRST_FIVE }
+
+	private fun chapterTaps(mode: ListMode, manga: Boolean, nested: Boolean = true, request: Request = Request.TAPS) {
 		val external = File(checkNotNull(context.getExternalFilesDir(null)), query)
 		check(external.mkdir())
 		externalFixture = external
@@ -1373,7 +1382,7 @@ class UnifiedSearchSessionRuntimeTest {
 			putString(AppSettings.KEY_LOCAL_STORAGE, normalRoot.path)
 			putString(DownloadDestinationStore.KEY_PRIVATE_DOWNLOAD_ROOT, privateRoot.path)
 		}
-		catalogCompletion(mode, FavouriteSpace.NORMAL, nested, manga, individual = true)
+		catalogCompletion(mode, FavouriteSpace.NORMAL, nested, manga, request)
 	}
 
 	private fun useNestedDestination() {
@@ -1392,9 +1401,10 @@ class UnifiedSearchSessionRuntimeTest {
 
 	private fun catalogCompletion(
 		mode: ListMode, space: FavouriteSpace, nested: Boolean = false, mangaCatalog: Boolean = false,
-		individual: Boolean = false,
+		request: Request = Request.ALL,
 	): Unit = runBlocking {
-		if (nested && !individual) useNestedDestination()
+		val individual = request == Request.TAPS
+		if (nested && request == Request.ALL) useNestedDestination()
 		val manager = lnManager.get()
 		val pluginId = query + "completion"
 		// Use the same two-page provider for both formats, with local pages for the real worker.
@@ -1595,8 +1605,15 @@ class UnifiedSearchSessionRuntimeTest {
 						repeat(if (individual) 5 else 1) { n ->
 							val storage = async(start = CoroutineStart.UNDISPATCHED) { storageEvents.first { it != null }!! }
 							val revision = PrivateFavouritesIsolation.searchRevision.value.generation
-							val chapter = if (individual) firstId + n + 1 else null
-							runCatalogDownload(book, owner, trace, chapter)
+							val subset = when (request) {
+								Request.ALL -> null
+								Request.TAPS -> longArrayOf(firstId + n + 1)
+								Request.TOOLBAR -> book.chapters.orEmpty().map { it.id }.toSet().toLongArray()
+								Request.FIRST_FIVE -> ChaptersSelectMacro.FirstChapters(5, 5, book.chapters.orEmpty().first().branch)
+									.selectForDownload(listOf(book)).single().second!!.toLongArray()
+							}
+							assertEquals(if (individual) 1 else 5, subset?.size ?: 5)
+							runCatalogDownload(book, owner, trace, subset)
 							val result = withTimeout(5_000) { storage.await() }
 							val afterWorker = PrivateFavouritesIsolation.searchRevision.value.generation
 							val parsed = LocalMangaParser(result.file).getManga(withDetails = true)
@@ -1704,8 +1721,8 @@ class UnifiedSearchSessionRuntimeTest {
 
 	// WorkManager's queue control stays live while the injected worker publishes real chapter files.
 	@Suppress("RestrictedApi")
-	private suspend fun runCatalogDownload(book: Manga, space: FavouriteSpace, trace: MutableList<String>, chapter: Long? = null) {
-		val task = DownloadTask(book.id, false, true, chapter?.let { longArrayOf(it) }, destinations.effectiveRoot(space),
+	private suspend fun runCatalogDownload(book: Manga, space: FavouriteSpace, trace: MutableList<String>, subset: LongArray?) {
+		val task = DownloadTask(book.id, false, true, subset, destinations.effectiveRoot(space),
 			DownloadFormat.MULTIPLE_CBZ, true, space)
 		val executor = java.util.concurrent.Executor { it.run() }
 		var completed = 0
@@ -1725,7 +1742,7 @@ class UnifiedSearchSessionRuntimeTest {
 		val worker = workers.createWorker(context, DownloadWorker::class.java.name, parameters) as DownloadWorker
 		val outcome = withContext(Dispatchers.IO) { worker.doWork() }
 		assertTrue("Worker failed: $outcome", outcome is androidx.work.ListenableWorker.Result.Success)
-		assertEquals(if (chapter == null) 5 else 1, completed)
+		assertEquals(subset?.size ?: 5, completed)
 	}
 
 	@Test fun normalDownloadUpdatesVisibleCardAndUncertainOwnershipClearsBeforeRedraw(): Unit = runBlocking {
@@ -2085,6 +2102,42 @@ class UnifiedSearchSessionRuntimeTest {
 		} finally {
 			prefs.edit(commit = true) { if (old == null) remove(key) else putBoolean(key, old) }
 		}
+	}
+
+	@Test fun chapterPublicationCannotBeReplayedOrUsedAfterDirectoryReplacement(): Unit = runBlocking {
+		val (book, copy) = nestedCopy()
+		val space = FavouriteSpace.PRIVATE
+		val path = copy.file.canonicalPath
+		fun publish() {
+			val fd = android.system.Os.open(path, android.system.OsConstants.O_RDONLY, 0)
+			try {
+				ChapterPublications.publish(book.id, space, copy, fd)
+			} finally {
+				android.system.Os.close(fd)
+			}
+		}
+		publish()
+		assertNull(ChapterPublications.previous(book.id, FavouriteSpace.NORMAL, path))
+		assertNull(ChapterPublications.previous(book.id + 1, space, path))
+		assertNull(ChapterPublications.consume(copy.copy()))
+		val initial = PrivateFavouritesIsolation.searchRevision.value
+		index.emit(copy)
+		assertEquals(initial, PrivateFavouritesIsolation.searchRevision.value)
+		index.emit(copy)
+		assertNotEquals(initial, PrivateFavouritesIsolation.searchRevision.value)
+
+		publish()
+		val before = PrivateFavouritesIsolation.searchRevision.value
+		val previous = File(root, "previous-directory")
+		check(copy.file.renameTo(previous))
+		check(previous.copyRecursively(copy.file))
+		check(copy.file.setLastModified(previous.lastModified()))
+		persistDownloadOwner(db, book.id, space, copy.file, strict = true, destinations = destinations, singleChapter = true)
+		assertNotEquals(before, PrivateFavouritesIsolation.searchRevision.value)
+		val after = PrivateFavouritesIsolation.searchRevision.value
+		index.emit(copy)
+		assertNotEquals(after, PrivateFavouritesIsolation.searchRevision.value)
+		assertNull(db.getFavouriteDownloadIndexDao().findEntry(FavouriteSpace.NORMAL.dbValue, book.id))
 	}
 
 	@Test fun independentStorageEventRetiresReplacedContainerWithoutClaimingAnotherSpace(): Unit = runBlocking {
