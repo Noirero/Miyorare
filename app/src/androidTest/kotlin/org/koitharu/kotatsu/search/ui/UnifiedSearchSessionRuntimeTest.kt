@@ -1382,6 +1382,14 @@ class UnifiedSearchSessionRuntimeTest {
 		assertEquals(privateRoot, destinations.effectiveRoot(FavouriteSpace.PRIVATE)?.canonicalFile)
 	}
 
+	// Keep ActivityScenario cleanup out of the large suspend state machine on ART.
+	private suspend fun withCatalogActivity(
+		intent: android.content.Intent,
+		block: suspend (ActivityScenario<MangaListActivity>) -> Unit,
+	) {
+		ActivityScenario.launch<MangaListActivity>(intent).use { block(it) }
+	}
+
 	private fun catalogCompletion(
 		mode: ListMode, space: FavouriteSpace, nested: Boolean = false, mangaCatalog: Boolean = false,
 		individual: Boolean = false,
@@ -1438,7 +1446,7 @@ class UnifiedSearchSessionRuntimeTest {
 			val source = catalogSource
 			val intent = AppRouter.listIntent(context, source, MangaListFilter(query = query), SortOrder.RELEVANCE, space)
 				.putExtra(AppRouter.KEY_CATALOG_HIDE_LIBRARY, true)
-			ActivityScenario.launch<MangaListActivity>(intent).use { scenario ->
+			withCatalogActivity(intent) { scenario ->
 				lateinit var vm: RemoteListViewModel
 				lateinit var list: RecyclerView
 				lateinit var content: ViewGroup
@@ -1541,7 +1549,7 @@ class UnifiedSearchSessionRuntimeTest {
 				val gate = CompletableDeferred<Unit>()
 				completionGates[work.id] = gate
 				val scheduler = downloadScheduler.get()
-				try {
+				suspend fun exerciseQueue() {
 					// Separate the floating indicator's WorkManager transition from all storage writes.
 					trace.add("queue")
 					WorkManager.getInstance(context).enqueue(work).await()
@@ -1670,6 +1678,9 @@ class UnifiedSearchSessionRuntimeTest {
 					assertFalse("Visible catalog interruption $trace", trace.any {
 						it in setOf("clear", "blank", "moved", "reset", "cover-lost") || ':' in it
 					})
+				}
+				try {
+					exerciseQueue()
 				} finally {
 					withContext(NonCancellable + Dispatchers.Main) {
 						list.removeCallbacks(motion)
