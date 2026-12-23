@@ -128,6 +128,7 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 	private var stopTitleLoop: (() -> Unit)? = null
 	private var titleTransitioning: (() -> Boolean)? = null
 	private val listWorkOwner = FavouritesListWorkOwner()
+	private var firstExposedPage = RecyclerView.NO_POSITION
 	internal var isTabPreviewVisible = false
 		private set
 	private var diagnosticPageSelections = 0
@@ -197,8 +198,42 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 		updateListWorkActivity()
 	}
 
+	internal fun isGridPageVisible(categoryId: Long): Boolean {
+		val pager = viewBinding?.pager ?: return false
+		val adapter = pagerAdapter ?: return false
+		return adapter.getItemId(pager.currentItem) == categoryId ||
+			(firstExposedPage >= 0 && (adapter.getItemId(firstExposedPage) == categoryId ||
+				adapter.getItemId(firstExposedPage + 1) == categoryId))
+	}
+
+	internal fun onGridIdle(categoryId: Long): Boolean {
+		val pager = viewBinding?.pager ?: return false
+		val adapter = pagerAdapter ?: return false
+		val current = pager.currentItem
+		if (!isListWorkActive || isTabPreviewVisible || pager.scrollState != ViewPager2.SCROLL_STATE_IDLE ||
+			adapter.getItemId(current) != categoryId
+		) return false
+		val before = adapter.getItemId(current - 1)
+		val after = adapter.getItemId(current + 1)
+		childFragmentManager.fragments.filterIsInstance<FavouritesListFragment>().forEach {
+			if (it.view != null && (it.categoryId == before || it.categoryId == after)) {
+				it.updateWorkActivity(warmNeighbour = true)
+			}
+		}
+		return true
+	}
+
 	private val pageChangeCallback = object : ViewPager2.OnPageChangeCallback() {
+		override fun onPageScrolled(position: Int, positionOffset: Float, positionOffsetPixels: Int) {
+			// Both pages can be visible before selection changes, including a cancelled swipe.
+			val exposed = if (positionOffsetPixels > 0) position else RecyclerView.NO_POSITION
+			if (firstExposedPage == exposed) return
+			firstExposedPage = exposed
+			updateListWorkActivity()
+		}
+
 		override fun onPageSelected(position: Int) {
+			updateListWorkActivity()
 			if (PerformanceDiagnostics.enabled) {
 				diagnosticPageSelections++
 				if (diagnosticPageSelections <= 3 || diagnosticPageSelections % 10 == 0) {
@@ -225,6 +260,9 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 		}
 
 		override fun onPageScrollStateChanged(state: Int) {
+			childFragmentManager.fragments.filterIsInstance<FavouritesListFragment>().forEach {
+				it.onCategoryScrollChanged(state == ViewPager2.SCROLL_STATE_IDLE)
+			}
 			if (PerformanceDiagnostics.enabled) {
 				logPagerDiagnostic(
 					"page_scroll_state",
@@ -439,6 +477,7 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 	}
 
 	override fun onDestroyView() {
+		firstExposedPage = RecyclerView.NO_POSITION
 		stopTitleMotion()
 		titleTransitioning = null
 		isTabPreviewVisible = false
@@ -680,6 +719,7 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 				rememberCurrentCategory()
 			}
 		}
+		updateListWorkActivity()
 		applyCategoryNavigation(displayPreferences.current(contentTypeStore.selectedType.value))
 		PerformanceDiagnostics.milestone(this, "favourites_set_tabs_committed")
 		if (PerformanceDiagnostics.enabled) {

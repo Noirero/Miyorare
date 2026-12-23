@@ -298,7 +298,11 @@ fun mangaGridItemAD(
 		)
 		if (isModern) {
 			val normalNeon = normalGlass != null
-			binding.imageViewCover.shapeAppearanceModel = modernCoverShape
+			// Material rebuilds the mask even for the same model. Size changes already update it
+			// in onSizeChanged; compare the actual view so a replaced shape is still restored.
+			if (coverBorderState == null || binding.imageViewCover.shapeAppearanceModel !== modernCoverShape) {
+				binding.imageViewCover.shapeAppearanceModel = modernCoverShape
+			}
 			if (coverBorderState != null) {
 				syncLoadingBorder()
 			} else {
@@ -330,13 +334,16 @@ fun mangaGridItemAD(
 				MiyorareFavouritesVisualSpec.MANGA_CARD_TITLE_LINE_MULTIPLIER,
 			)
 			if (isNormalModernFavourites) {
-				binding.textViewTitleOverlay.updateLayoutParams<FrameLayout.LayoutParams> {
-					marginStart =
-						(MiyorareFavouritesVisualSpec.MANGA_CARD_TITLE_HORIZONTAL_MARGIN_DP * density).roundToInt()
-					marginEnd =
-						(MiyorareFavouritesVisualSpec.MANGA_CARD_TITLE_HORIZONTAL_MARGIN_DP * density).roundToInt()
-					bottomMargin =
-						(MiyorareFavouritesVisualSpec.MANGA_CARD_TITLE_BOTTOM_MARGIN_DP * density).roundToInt()
+				val horizontal = (MiyorareFavouritesVisualSpec.MANGA_CARD_TITLE_HORIZONTAL_MARGIN_DP * density).roundToInt()
+				val bottom = (MiyorareFavouritesVisualSpec.MANGA_CARD_TITLE_BOTTOM_MARGIN_DP * density).roundToInt()
+				val params = binding.textViewTitleOverlay.layoutParams as FrameLayout.LayoutParams
+				if (coverBorderState == null || params.marginStart != horizontal ||
+					params.marginEnd != horizontal || params.bottomMargin != bottom
+				) {
+					params.marginStart = horizontal
+					params.marginEnd = horizontal
+					params.bottomMargin = bottom
+					binding.textViewTitleOverlay.layoutParams = params
 				}
 			}
 			binding.badge.setTextColor(if (normalNeon) normalGlass!!.content else onSurface)
@@ -383,16 +390,11 @@ fun mangaGridItemAD(
 	binding.viewScrim.background = classicScrim
 
 	fun applyGridSizing(margin: Int, visualScale: Float) {
-		itemView.updateLayoutParams<ViewGroup.MarginLayoutParams> {
-			if (
-				leftMargin != margin ||
-				topMargin != margin ||
-				rightMargin != margin ||
-				bottomMargin != margin
-			) {
-				setMargins(margin, margin, margin, margin)
-			}
-		}
+		val params = itemView.layoutParams as ViewGroup.MarginLayoutParams
+		val marginChanged = params.leftMargin != margin || params.topMargin != margin ||
+			params.rightMargin != margin || params.bottomMargin != margin
+		if (marginChanged) params.setMargins(margin, margin, margin, margin)
+		if (marginChanged || coverBorderState == null) itemView.layoutParams = params
 		val coverWidth = resolveActualCoverWidth(itemView, sizeResolver.cellWidth, margin)
 		val referenceHeight = if (isNormalModernFavourites && coverWidth > 0) {
 			(coverWidth / MiyorareFavouritesVisualSpec.MANGA_CARD_ASPECT_RATIO * visualScale).roundToInt()
@@ -407,8 +409,9 @@ fun mangaGridItemAD(
 				maxOf(binding.textViewTitleOverlay.lineHeight, binding.favouriteCoverOverlays.titleView.lineHeight) * 3 +
 					(12 * density).roundToInt()
 			} else 0
-			binding.viewScrim.updateLayoutParams<FrameLayout.LayoutParams> {
-				height = minOf(coverHeight, maxOf(usualHeight, titleHeight))
+			val scrimHeight = minOf(coverHeight, maxOf(usualHeight, titleHeight))
+			if (coverBorderState == null || binding.viewScrim.layoutParams.height != scrimHeight) {
+				binding.viewScrim.updateLayoutParams<FrameLayout.LayoutParams> { height = scrimHeight }
 			}
 		}
 		binding.imageViewCover.exactImageSize = if (coverWidth > 0) {

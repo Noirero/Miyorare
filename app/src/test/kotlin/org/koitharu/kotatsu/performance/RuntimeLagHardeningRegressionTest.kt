@@ -8,6 +8,32 @@ import java.io.File
 class RuntimeLagHardeningRegressionTest {
 
 	@Test
+	fun `Favourites reuses the installed mask without bypassing scale or reduced motion`() {
+		val grid = source("kotlin/org/koitharu/kotatsu/list/ui/adapter/MangaGridItemAD.kt")
+			.replace(Regex("\\s+"), "")
+		val setter = "binding.imageViewCover.shapeAppearanceModel=modernCoverShape"
+		assertTrue(grid.contains("if(coverBorderState==null||binding.imageViewCover.shapeAppearanceModel!==modernCoverShape){$setter"))
+		assertFalse(grid.substringAfter(setter).contains(setter))
+		assertTrue(grid.contains("applyGridSizing(styledBaseMargin,currentScale)"))
+		val motion = source("kotlin/org/koitharu/kotatsu/list/ui/adapter/CoverBorderMotionView.kt")
+		assertTrue(motion.contains("first.context.isAnimationsEnabled && ValueAnimator.areAnimatorsEnabled()"))
+		assertTrue(motion.contains("for (view in views) view.showFrame(null)"))
+	}
+
+	@Test
+	fun `vertical and category scrolling stop speculative Favourites cover requests`() {
+		val fragment = source("kotlin/org/koitharu/kotatsu/favourites/ui/list/FavouritesListFragment.kt")
+		val scroll = fragment.substringAfter("override fun onScrollStateChanged").substringBefore("private var diagnostic")
+		assertTrue(scroll.contains("removeCallbacks(coverPrefetchRunnable)"))
+		assertTrue(scroll.contains("coverPrefetchJob?.cancel()"))
+		val pager = source("kotlin/org/koitharu/kotatsu/favourites/ui/container/FavouritesContainerFragment.kt")
+		assertTrue(pager.contains("onCategoryScrollChanged(state == ViewPager2.SCROLL_STATE_IDLE)"))
+		assertTrue(pager.contains("offscreenPageLimit = 1"))
+		assertTrue(fragment.substringAfter("internal fun onCategoryScrollChanged").substringBefore("override fun onResume")
+			.contains("cancelCoverPrefetch()"))
+	}
+
+	@Test
 	fun `reader prefetch cannot occupy every foreground page-load slot`() {
 		val source = source("kotlin/org/koitharu/kotatsu/reader/domain/PageLoader.kt")
 			.replace(Regex("\\s+"), "")

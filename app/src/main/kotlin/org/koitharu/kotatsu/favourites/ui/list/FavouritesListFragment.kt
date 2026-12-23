@@ -104,6 +104,7 @@ import org.koitharu.kotatsu.list.ui.adapter.MangaListAdapter
 import org.koitharu.kotatsu.list.ui.config.ListConfigSection
 import org.koitharu.kotatsu.list.ui.model.ListHeader
 import org.koitharu.kotatsu.list.ui.model.ListModel
+import org.koitharu.kotatsu.list.ui.model.LoadingState
 import org.koitharu.kotatsu.list.ui.model.MangaListModel
 import org.koitharu.kotatsu.list.ui.size.DynamicItemSizeResolver
 import org.koitharu.kotatsu.local.domain.DeleteLocalMangaUseCase
@@ -136,8 +137,13 @@ class FavouritesListFragment : MangaListFragment() {
 	private var pendingCoverPrefetchItems: List<ListModel>? = null
 	private val coverPrefetchRunnable = Runnable {
 		val recyclerView = viewBinding?.recyclerView ?: return@Runnable
+		val items = pendingCoverPrefetchItems ?: return@Runnable
 		if (isResumed && recyclerView.scrollState == RecyclerView.SCROLL_STATE_IDLE) {
-			pendingCoverPrefetchItems?.let(::prefetchCovers)
+			if (isNormalModernGrid) {
+				if (!isListWorkActive || items.singleOrNull() === LoadingState) return@Runnable
+				if ((parentFragment as? FavouritesContainerFragment)?.onGridIdle(categoryId) == false) return@Runnable
+			}
+			prefetchCovers(items)
 		}
 	}
 	private val coverPrefetchScrollListener = object : RecyclerView.OnScrollListener() {
@@ -149,6 +155,8 @@ class FavouritesListFragment : MangaListFragment() {
 					diagnosticScrollSettles++
 					logListGeometry("scroll_idle", recyclerView)
 				}
+			} else if (isNormalModernGrid) {
+				coverPrefetchJob?.cancel()
 			}
 		}
 	}
@@ -292,21 +300,43 @@ class FavouritesListFragment : MangaListFragment() {
 		updateWorkActivity()
 	}
 
-	internal val isListWorkActive: Boolean
-		get() {
-			// ViewPager2 pages inherit isHidden from their parent, even during a view-only preview.
-			// Standalone Favorites lists keep their existing lifecycle and hidden checks.
-			val container = parentFragment as? FavouritesContainerFragment
-			return listWorkOwner.isActive(
-				hasView = view != null,
-				hidden = isHidden,
-				containerActive = container?.isListWorkActive,
-				previewVisible = container?.let { it.isTabPreviewVisible && it.isListWorkActive } == true,
-			)
-		}
+	internal var isListWorkActive = false
+		private set
 
-	internal fun updateWorkActivity() {
-		if (view != null) viewModel.setWorkActive(isListWorkActive)
+	private val isNormalModernGrid: Boolean
+		get() = viewModel.favouriteSpace == FavouriteSpace.NORMAL &&
+			settings.miyorareDesignStyle == MiyorareDesignStyle.MODERN &&
+			viewBinding?.recyclerView?.layoutManager is GridLayoutManager
+
+	internal fun updateWorkActivity(warmNeighbour: Boolean = false) {
+		if (view == null) return
+		val container = parentFragment as? FavouritesContainerFragment
+		// ViewPager2 pages inherit isHidden from their parent, even during a view-only preview.
+		val eligible = listWorkOwner.isActive(
+			hasView = true,
+			hidden = isHidden,
+			containerActive = container?.isListWorkActive,
+			previewVisible = container?.let { it.isTabPreviewVisible && it.isListWorkActive } == true,
+		)
+		isListWorkActive = if (container != null && isNormalModernGrid) {
+			listWorkOwner.admitGridPage(eligible, container.isGridPageVisible(categoryId), warmNeighbour)
+		} else eligible
+		viewModel.setWorkActive(isListWorkActive)
+		if (!isListWorkActive && isNormalModernGrid) cancelCoverPrefetch()
+	}
+
+	internal fun onCategoryScrollChanged(idle: Boolean) {
+		if (view == null || !isNormalModernGrid) return
+		if (idle) {
+			if (isResumed && isListWorkActive) scheduleCoverPrefetch(viewModel.content.value)
+		} else {
+			cancelCoverPrefetch()
+		}
+	}
+
+	private fun cancelCoverPrefetch() {
+		viewBinding?.recyclerView?.removeCallbacks(coverPrefetchRunnable)
+		coverPrefetchJob?.cancel()
 	}
 
 	override fun onResume() {
@@ -319,6 +349,8 @@ class FavouritesListFragment : MangaListFragment() {
 
 	override fun onPause() {
 		selectAllJob?.cancel()
+		// A non-animated category jump can pause this page without a drag callback.
+		if (isNormalModernGrid) cancelCoverPrefetch()
 		listWorkOwner.onPause()
 		updateWorkActivity()
 		super.onPause()
@@ -441,12 +473,13 @@ class FavouritesListFragment : MangaListFragment() {
 				width * 18 / 13
 			},
 		)
-		val candidates = items.drop(start).filterIsInstance<MangaListModel>()
+		val candidates = items.asSequence().drop(start).filterIsInstance<MangaListModel>()
 			.take(COVER_PREFETCH_BATCH)
 			.mapNotNull { item ->
 				val coverUrl = item.coverUrl ?: return@mapNotNull null
 				CoverPrefetchCandidate(item, coverUrl, "${item.id}:$coverUrl")
 			}
+			.toList()
 
 		// Keep only the viewport-local batch queued. A semaphore alone limits active requests but leaves
 		// older off-screen pagination batches suspended behind it, which can accumulate stale jobs

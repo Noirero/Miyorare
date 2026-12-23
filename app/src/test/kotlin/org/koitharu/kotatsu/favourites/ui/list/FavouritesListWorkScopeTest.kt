@@ -27,6 +27,43 @@ import org.junit.Test
 class FavouritesListWorkScopeTest {
 
 	@Test
+	fun `cold grids wait for exposure or idle without restarting a page on swipe cancellation`() = runTest {
+		val pages = List(3) { FavouritesListWorkOwner().apply { onStart() } }
+		val work = pages.map { FavouritesListWorkScope() }
+		val starts = IntArray(3)
+		work.forEachIndexed { index, scope ->
+			backgroundScope.launch {
+				scope.whileActive(flow {
+					emit(++starts[index])
+					awaitCancellation()
+				}).collect()
+			}
+		}
+		fun update(visible: IntRange, idle: Boolean = false, active: Boolean = true) {
+			pages.forEachIndexed { index, page ->
+				val eligible = page.isActive(hasView = true, hidden = false, containerActive = active)
+				work[index].setActive(page.admitGridPage(eligible, index in visible, idle))
+			}
+			runCurrent()
+		}
+		update(1..1, idle = true, active = false)
+		update(1..1)
+		update(1..1) // vertical scrolling, no speculative neighbours
+		assertEquals(listOf(0, 1, 0), starts.toList())
+		update(0..1)
+		update(1..1) // cancelled
+		update(0..1)
+		update(0..0) // completed
+		assertEquals(listOf(1, 1, 0), starts.toList())
+		update(0..0, idle = true)
+		assertEquals(listOf(1, 1, 1), starts.toList())
+		update(0..0, active = false)
+		pages.forEach { it.onDestroyView(); it.onStart() }
+		update(2..2)
+		assertEquals(listOf(1, 1, 2), starts.toList())
+	}
+
+	@Test
 	fun `retained CREATED consumers cannot keep background database subscription active`() = runTest {
 		val work = FavouritesListWorkScope()
 		val database = MutableStateFlow(listOf(1, 2))

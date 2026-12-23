@@ -35,8 +35,12 @@ import org.koitharu.kotatsu.core.model.isNovelContent
 import org.koitharu.kotatsu.core.prefs.MiyorareAppearance
 import org.koitharu.kotatsu.core.prefs.MiyorareDesignStyle
 import org.koitharu.kotatsu.core.prefs.ProgressIndicatorMode
+import org.koitharu.kotatsu.core.prefs.MiyorareModernPaletteSource
+import org.koitharu.kotatsu.core.prefs.MiyorareThemePreset
 import org.koitharu.kotatsu.core.ui.MiyorareFavouritesVisualSpec
 import org.koitharu.kotatsu.core.ui.MiyorareVisualTokens
+import org.koitharu.kotatsu.core.ui.miyorareViewPaletteFromPreferences
+import org.koitharu.kotatsu.core.ui.neonGlass
 import org.koitharu.kotatsu.history.ui.util.ReadingProgressView
 import org.koitharu.kotatsu.favourites.data.EXTRA_FAVOURITE_SPACE
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
@@ -346,6 +350,7 @@ internal object ModernCoverRuntimeChecks {
 			}
 			activity.intent.putExtra(EXTRA_FAVOURITE_SPACE, FavouriteSpace.NORMAL.dbValue)
 			preferences.edit().putString(MiyorareAppearance.KEY_DESIGN_STYLE, MiyorareDesignStyle.MODERN.name).apply()
+			checkGridRebind(themed)
 			checkBookGridBorders(themed)
 			checkMotionVisibility(activity)
 			checkRimPixels()
@@ -355,6 +360,81 @@ internal object ModernCoverRuntimeChecks {
 				putString(key, oldBorder)
 				if (oldStyle == null) remove(MiyorareAppearance.KEY_DESIGN_STYLE) else putString(MiyorareAppearance.KEY_DESIGN_STYLE, oldStyle)
 			}.commit()
+		}
+	}
+
+	private fun checkGridRebind(context: Context) {
+		val prefs = PreferenceManager.getDefaultSharedPreferences(context)
+		val keys = listOf(MiyorareAppearance.KEY_THEME_PRESET, MiyorareAppearance.KEY_CUSTOM_ACCENT,
+			MiyorareAppearance.KEY_MODERN_PALETTE_SOURCE, MiyorareAppearance.KEY_FAVOURITES_CARD_BORDER_STYLE)
+		val saved = keys.associateWith { prefs.getString(it, null) }
+		val sync = MiyorareAppearance.KEY_CUSTOM_BACKGROUND_COLOR_SYNC
+		val savedSync = prefs.all[sync] as? Boolean
+		try {
+			val strokes = mutableSetOf<Int>()
+			for (preset in listOf(MiyorareThemePreset.CUSTOM, MiyorareThemePreset.EMERALD)) {
+				prefs.edit().putString(MiyorareAppearance.KEY_THEME_PRESET, preset.name)
+					.putBoolean(sync, false)
+					.putString(MiyorareAppearance.KEY_CUSTOM_ACCENT, "#D62232")
+					.putString(MiyorareAppearance.KEY_MODERN_PALETTE_SOURCE, MiyorareModernPaletteSource.MATCH_THEME.name)
+					.putString(MiyorareAppearance.KEY_FAVOURITES_CARD_BORDER_STYLE, Border.DEFAULT.name).apply()
+				val expected = checkNotNull(context.miyorareViewPaletteFromPreferences()).neonGlass().borderStrong
+				var scale = 1f
+				val adapter = ListDelegationAdapter(mangaGridItemAD(resolver(context), listener,
+					gridVisualScaleProvider = { scale }, coverContext = ModernCoverContext.COLLECTION,
+					normalFavouritesCardBorder = true, favouritesSpace = FavouriteSpace.NORMAL))
+				val book = model()
+				adapter.items = listOf(book)
+				val holder = adapter.createViewHolder(FrameLayout(context), adapter.getItemViewType(0))
+				val image = holder.itemView.findViewById<CoverImageView>(R.id.imageView_cover)
+				fun bind(width: Int) {
+					adapter.bindViewHolder(holder, 0)
+					layout(holder.itemView, width, 344)
+					val ratio = MiyorareFavouritesVisualSpec.MANGA_CARD_ASPECT_RATIO / scale
+					assertEquals((image.width / ratio).roundToInt(), image.height)
+				}
+				bind(112)
+				val shape = image.shapeAppearanceModel
+				bind(112)
+				assertSame(shape, image.shapeAppearanceModel)
+				adapter.onViewRecycled(holder)
+				adapter.items = listOf(book.copy(manga = book.manga.copy(id = book.id + 1)))
+				scale = 1.25f
+				bind(160)
+				assertSame(shape, image.shapeAppearanceModel)
+				val edge = (image.parent as ViewGroup).children.filterIsInstance<StaticCoverEdge>().single()
+				assertEquals(image.height, edge.height)
+				val bitmap = Bitmap.createBitmap(edge.width, 1, Bitmap.Config.ARGB_8888)
+				edge.draw(Canvas(bitmap))
+				val pixel = bitmap.getPixel(edge.width / 2, 0)
+				bitmap.recycle()
+				assertTrue(Color.alpha(pixel) > 0)
+				for (shift in listOf(0, 8, 16)) {
+					assertEquals(preset.name, (expected shr shift and 255).toDouble(), (pixel shr shift and 255).toDouble(), 3.0)
+				}
+				strokes.add(pixel)
+				image.shapeAppearanceModel = shape.toBuilder().setAllCornerSizes(0f).build()
+				prefs.edit().putString(MiyorareAppearance.KEY_FAVOURITES_CARD_BORDER_STYLE, Border.COMET.name).apply()
+				scale = 1f
+				bind(112)
+				assertSame("Restore an externally replaced shape", shape, image.shapeAppearanceModel)
+				val motion = (image.parent as ViewGroup).children.filterIsInstance<CoverBorderMotionView>().single()
+				val still = Bitmap.createBitmap(motion.width, motion.height, Bitmap.Config.ARGB_8888)
+				motion.draw(Canvas(still))
+				motion.showFrame(500L)
+				motion.showFrame(null)
+				val reduced = Bitmap.createBitmap(motion.width, motion.height, Bitmap.Config.ARGB_8888)
+				motion.draw(Canvas(reduced))
+				assertTrue("Reduce Motion restores the static rim after resizing", still.sameAs(reduced))
+				still.recycle()
+				reduced.recycle()
+			}
+			assertEquals(2, strokes.size)
+		} finally {
+			prefs.edit().apply {
+				saved.forEach { (key, value) -> putString(key, value) }
+				if (savedSync == null) remove(sync) else putBoolean(sync, savedSync)
+			}.apply()
 		}
 	}
 

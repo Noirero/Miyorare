@@ -22,6 +22,7 @@ internal class FavouritesListWorkOwner {
 
 	private var started = false
 	private var resumed = false
+	private var gridStarted = false
 
 	fun onStart() {
 		started = true
@@ -39,7 +40,17 @@ internal class FavouritesListWorkOwner {
 		started = false
 		resumed = false
 	}
-	fun onDestroyView() = onStop()
+	fun onDestroyView() {
+		gridStarted = false
+		onStop()
+	}
+
+	// Defer only the first load. Once shown, keep the page current across swipes and
+	// cancellations under the same lifecycle rules as before.
+	fun admitGridPage(active: Boolean, visible: Boolean, warmNeighbours: Boolean): Boolean {
+		if (active && (visible || warmNeighbours)) gridStarted = true
+		return active && gridStarted
+	}
 
 	fun isActive(
 		hasView: Boolean,
