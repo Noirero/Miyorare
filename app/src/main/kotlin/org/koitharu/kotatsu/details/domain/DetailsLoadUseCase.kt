@@ -111,7 +111,7 @@ class DetailsLoadUseCase @Inject constructor(
 			// even when the original extension is missing, broken, offline, or no longer installed.
 			// Also make the first collected Local snapshot chapter-complete so Details never renders an
 			// avoidable empty chapter state while waiting for source enrichment.
-			loadLocal(manga, override, trace)
+			loadLocal(manga, override, trace, favouriteSpace ?: FavouriteSpace.NORMAL)
 		} else {
 			val cachedState = PerformanceDiagnostics.measure("repository", "details_cache_state", trace) { getCachedDetailsState(manga, force) }
 			val fastDescription = manga.description?.parseAsHtml(withImages = false)
@@ -208,12 +208,12 @@ class DetailsLoadUseCase @Inject constructor(
 
 
 	private suspend fun FlowCollector<MangaDetails>.loadLocal(
-		manga: Manga, override: MangaOverride?, trace: DiagnosticsSession.Trace?,
+		manga: Manga, override: MangaOverride?, trace: DiagnosticsSession.Trace?, space: FavouriteSpace,
 	) {
 		val localDetails = PerformanceDiagnostics.measure("repository", "details_local", trace) {
 			if (manga.url.toUri().scheme == LOCAL_LIBRARY_SCHEME) {
 				mangaRepositoryFactory.create(manga.source).getDetails(manga)
-			} else localMangaRepository.getDetails(manga)
+			} else localMangaRepository.getDetails(manga, space)
 		}
 		PerformanceDiagnostics.milestone(trace, "download_local_state_ready")
 		val fastDescription = localDetails.description?.parseAsHtml(withImages = false)

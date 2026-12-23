@@ -17,6 +17,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import org.koitharu.kotatsu.core.model.isNsfw
 import org.koitharu.kotatsu.core.prefs.observeAsFlow
 import org.koitharu.kotatsu.favourites.domain.FavouritesRepository
+import org.koitharu.kotatsu.favourites.data.EXTRA_FAVOURITE_SPACE
+import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.favourites.domain.NormalLibraryMembership
 import org.koitharu.kotatsu.list.ui.model.DiscoveryVisibilityList
 import org.koitharu.kotatsu.list.ui.model.ListHeader
@@ -369,7 +371,8 @@ open class RemoteListViewModel @Inject constructor(
 		destination: MutableCollection<in ListModel>,
 		manga: Collection<Manga>,
 		mode: ListMode
-	) = mangaListMapper.toListModelList(destination, manga, mode)
+	) = mangaListMapper.toListModelList(destination, manga, mode,
+		space = FavouriteSpace.fromArgument(savedStateHandle.get<Int>(EXTRA_FAVOURITE_SPACE) ?: FavouriteSpace.NORMAL.dbValue))
 
 	protected open fun getFooter(): ButtonFooter? {
 		val filter = filterCoordinator.snapshot().listFilter

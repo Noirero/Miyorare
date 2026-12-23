@@ -131,9 +131,8 @@ class LocalMangaRepository @Inject constructor(
 		}
 
 	override suspend fun getFilterOptions() = MangaListFilterOptions(
-		availableTags = localMangaIndex.getAvailableTags(
-			skipNsfw = settings.isNsfwContentDisabled,
-		).mapToSet { MangaTag(title = it, key = it, source = source) },
+		availableTags = revalidateNormalSearchTargets(localMangaIndex.getPersistedSnapshot())
+			.flatMap { it.manga.tags }.mapToSet { MangaTag(title = it.title, key = it.title, source = source) },
 		availableContentRating = if (!settings.isNsfwContentDisabled) {
 			EnumSet.of(ContentRating.SAFE, ContentRating.ADULT)
 		} else {
@@ -142,7 +141,7 @@ class LocalMangaRepository @Inject constructor(
 	)
 
 	override suspend fun getList(offset: Int, order: SortOrder?, filter: MangaListFilter?): List<Manga> =
-		page(filteredLocalList(order, filter), offset)
+		getNormalSearchList(offset, order, filter)
 
 	/**
 	 * Normal global search must not turn an unscoped maintenance index into a visibility grant.
@@ -210,6 +209,8 @@ class LocalMangaRepository @Inject constructor(
 				// The display identity resolver deliberately drops ambiguous aliases. A missing
 				// canonical ID is therefore not proof that no protected alias points at this path.
 				val protectedAliases = localMangaIndex.getDownloadAliasPaths(privateOnly).values.toHashSet()
+				val boundary = downloadDestinationStore.physicalBoundary(FavouriteSpace.NORMAL)
+					?: return@withTransaction emptyList()
 				val normalRoots = downloadDestinationStore.readableRoots(FavouriteSpace.NORMAL)
 					.map { runCatching { it.canonicalPath }.getOrNull() }
 				val privateRoots = downloadDestinationStore.readableRoots(FavouriteSpace.PRIVATE)
@@ -234,7 +235,7 @@ class LocalMangaRepository @Inject constructor(
 					val privateDepth = privatePaths.filter { canonical.isAtOrBelow(it) }.maxOfOrNull { it.length } ?: -1
 					// A nested Private destination must not gain Normal visibility from a
 					// broader Normal root or the legacy index's inferred rows for both spaces.
-					if (privateDepth > normalDepth) return@filter false
+					if (!boundary.allowsFile(local.file, owned = true, allowUnmanaged = true)) return@filter false
 					val physicalOwners = pathVariants.flatMap { owners[it].orEmpty() }
 					val normalOwner = physicalOwners.any { it.space == FavouriteSpace.NORMAL.dbValue }
 					val privateOwner = physicalOwners.any { it.space == FavouriteSpace.PRIVATE.dbValue }
@@ -245,7 +246,7 @@ class LocalMangaRepository @Inject constructor(
 					id !in privateOnly && canonicalIds[id] !in privateOnly &&
 						pathVariants.none { it in protectedAliases } &&
 						physicalOwners.none { it.mangaId in privateOnly } &&
-						(!privateOwner || normalOwner) && (!sharedDownload || normalOwner)
+						!privateOwner && (!sharedDownload || normalOwner)
 				}
 			}
 		}
@@ -274,9 +275,6 @@ class LocalMangaRepository @Inject constructor(
 		}
 		return list
 	}
-
-	private fun page(list: List<LocalManga>, offset: Int): List<Manga> =
-		pageTargets(list, offset).unwrap()
 
 	private fun pageTargets(list: List<LocalManga>, offset: Int): List<LocalManga> {
 		val start = offset.coerceAtLeast(0)
@@ -315,9 +313,13 @@ class LocalMangaRepository @Inject constructor(
 		return list
 	}
 
-	override suspend fun getDetails(manga: Manga): Manga = when {
-		!manga.isLocal -> requireNotNull(findSavedManga(manga, withDetails = true)?.manga) { "Manga is not local or saved" }
-		else -> LocalMangaParser(manga.url.toUri()).getManga(withDetails = true).manga
+	override suspend fun getDetails(manga: Manga): Manga = getDetails(manga, FavouriteSpace.NORMAL)
+
+	internal suspend fun getDetails(manga: Manga, space: FavouriteSpace): Manga {
+		if (!manga.isLocal) return requireNotNull(findSavedMangaIndexed(manga, space)?.manga)
+		val file = manga.url.toUri().toFile()
+		check(canAccessLocal(file, space, removing = false)) { "Local copy is unavailable in this space" }
+		return LocalMangaParser(file).getManga(withDetails = true).manga
 	}
 
 	override suspend fun getPages(chapter: MangaChapter): List<MangaPage> {
@@ -333,20 +335,35 @@ class LocalMangaRepository @Inject constructor(
 		return LocalMangaParser(chapter.url.toUri()).getPages(chapter)
 	}
 
-	suspend fun delete(manga: Manga): Boolean = exhentaiRemovalMutex.withLock {
+	private suspend fun canAccessLocal(file: File, space: FavouriteSpace, removing: Boolean): Boolean {
+		val boundary = downloadDestinationStore.physicalBoundary(space) ?: return false
+		val path = runCatching { file.canonicalPath }.getOrNull() ?: return false
+		// Refuse a recursive delete of any configured destination or an enclosing folder.
+		if (removing && FavouriteSpace.entries.any { s -> downloadDestinationStore.readableRoots(s).any {
+			it.canonicalPath == path || it.canonicalPath.startsWith(path + File.separator)
+		} }) return false
+		val owners = database.getFavouriteDownloadIndexDao().findEntriesByPaths(listOf(path, file.absolutePath).distinct())
+		if (owners.any { it.space != space.dbValue }) return false
+		val download = path.contains("/${LocalMangaOutput.DOWNLOADS_DIR_NAME}/")
+		if (removing && download && owners.isEmpty()) return false
+		return boundary.allowsFile(file, owned = owners.isNotEmpty() || !download,
+			allowUnmanaged = space == FavouriteSpace.NORMAL && !download)
+	}
+
+	suspend fun delete(manga: Manga, space: FavouriteSpace = FavouriteSpace.NORMAL): Boolean = exhentaiRemovalMutex.withLock {
 		val file = manga.url.toUri().toFile()
 		// Local IDs may refer to the same physical archive (or an enclosing directory).
 		// A preceding confirmed removal must not be reported as another successful delete.
-		if (!file.exists()) return@withLock false
+		if (!canAccessLocal(file, space, removing = true)) return@withLock false
 		val result = file.deleteAwait()
 		if (result) {
-			clearDeletedMangaState(manga, file)
+			clearDeletedMangaState(file)
 		}
 		result
 	}
 
-	private suspend fun clearDeletedMangaState(manga: Manga, file: File) {
-		localMangaIndex.delete(manga.id)
+	private suspend fun clearDeletedMangaState(file: File) {
+		localMangaIndex.removeExactPaths(setOf(file.absolutePath, file.canonicalPath))
 		favouriteDownloadOwnershipIndex.removePath(file)
 		localStorageChanges.emit(null)
 	}
@@ -368,15 +385,16 @@ class LocalMangaRepository @Inject constructor(
 		}
 	}
 
-	suspend fun deleteChapters(manga: Manga, ids: Set<Long>) = lock.withLock(manga) {
-		exhentaiRemovalMutex.withLock { deleteChaptersLocked(manga, ids) }
+	suspend fun deleteChapters(manga: Manga, ids: Set<Long>, space: FavouriteSpace = FavouriteSpace.NORMAL) = lock.withLock(manga) {
+		exhentaiRemovalMutex.withLock { deleteChaptersLocked(manga, ids, space) }
 	}
 
-	private suspend fun deleteChaptersLocked(manga: Manga, ids: Set<Long>) {
+	private suspend fun deleteChaptersLocked(manga: Manga, ids: Set<Long>, space: FavouriteSpace) {
 		check(!ExhentaiDownloadedCopy.isOfficial(manga)) { "ExHentai remote deletion requires a verified space-owned artifact" }
-		val subject = if (manga.isLocal) manga else checkNotNull(findSavedManga(manga, withDetails = true)) {
+		val subject = if (manga.isLocal) manga else checkNotNull(findSavedMangaIndexed(manga, space)) {
 			"Manga is not stored on local storage"
 		}.manga
+		check(canAccessLocal(subject.url.toUri().toFile(), space, removing = true)) { "Cannot verify download ownership. Chapters were kept." }
 		val compositeIds = HashSet<Long>()
 		val rootCanonical by lazy { subject.url.toUri().toFile().canonicalFile }
 		for (chapter in subject.chapters.orEmpty()) {
@@ -405,10 +423,10 @@ class LocalMangaRepository @Inject constructor(
 					// Cached ids are candidates only: aliases can share a physical artifact. Check the
 					// exact local paths after deletion without opening every remaining CBZ/EPUB.
 					val remaining = remainingDirectoryChapters(subject, root)
-					if (remaining != null) subject.copy(chapters = remaining) else getDetails(subject).copy(id = subject.id)
+					if (remaining != null) subject.copy(chapters = remaining) else getDetails(subject, space).copy(id = subject.id)
 				}
 				// Chapters inside a shared archive require its updated contents, not root existence.
-				else -> getDetails(subject).copy(id = subject.id)
+				else -> getDetails(subject, space).copy(id = subject.id)
 			}
 		}
 		if (updated.chapters.isNullOrEmpty()) {
@@ -428,7 +446,7 @@ class LocalMangaRepository @Inject constructor(
 			check(!root.exists() || root.deleteAwait() || !root.exists()) {
 				"Cannot delete empty manga container: ${updated.url}"
 			}
-			clearDeletedMangaState(updated, root)
+			clearDeletedMangaState(root)
 		} else {
 			localStorageChanges.emit(LocalManga(updated))
 		}
@@ -642,15 +660,30 @@ class LocalMangaRepository @Inject constructor(
 		metadataCandidates.values.singleOrNull()
 	}
 
-	suspend fun findSavedMangaIndexed(remoteManga: Manga): LocalManga? = withContext(Dispatchers.IO) {
+	/** Check before parsing or registering an alias. A matching title or a global index hit is only a hint. */
+	internal suspend fun acceptsDownload(remote: Manga, space: FavouriteSpace, file: File): Boolean {
+		val boundary = downloadDestinationStore.physicalBoundary(space) ?: return false
+		val path = runCatching { file.canonicalPath }.getOrNull() ?: return false
+		val dao = database.getFavouriteDownloadIndexDao()
+		val owners = dao.findEntriesByPaths(listOf(path, file.absoluteFile.normalize().path).distinct())
+		if (owners.any { it.space != space.dbValue }) return false
+		val owned = owners.any { it.mangaId == remote.id }
+		val unmanaged = space == FavouriteSpace.NORMAL && !path.contains("/${LocalMangaOutput.DOWNLOADS_DIR_NAME}/")
+		if (!boundary.allowsFile(file, owned, allowUnmanaged = unmanaged)) return false
+		val sources = database.getMangaDao().findSourceNamesByIds((owners.map { it.mangaId } + remote.id).distinct())
+		return sources.none { it.source != LocalMangaSource.name &&
+			(it.mangaId != remote.id || it.source != remote.source.name) }
+	}
+
+	suspend fun findSavedMangaIndexed(remoteManga: Manga, space: FavouriteSpace = FavouriteSpace.NORMAL): LocalManga? = withContext(Dispatchers.IO) {
 		if (ExhentaiDownloadedCopy.isOfficial(remoteManga)) {
-			return@withContext findExhentaiInRoots(remoteManga, storageManager.getReadableDirs(), true)
+			return@withContext findExhentaiInRoots(remoteManga, downloadDestinationStore.activeExhentaiRoots(space), true, space = space)
 		}
 		runCatchingCancellable {
-			findSavedMangaAtExpectedPath(remoteManga, withDetails = true, preferFastIndexedDirectory = true)?.let {
+			findSavedMangaAtExpectedPath(remoteManga, withDetails = true, preferFastIndexedDirectory = true, space = space)?.let {
 				return@runCatchingCancellable it
 			}
-			localMangaIndex.get(remoteManga.id, withDetails = true)?.let {
+			localMangaIndex.get(remoteManga.id, withDetails = true) { acceptsDownload(remoteManga, space, it) }?.let {
 				return@runCatchingCancellable linkDownloadedChapters(remoteManga, it)
 			}
 			null
@@ -664,6 +697,13 @@ class LocalMangaRepository @Inject constructor(
 	 */
 	suspend fun rememberDownloadedIdentity(remoteManga: Manga, localManga: LocalManga) {
 		if (remoteManga.isLocal) return
+		// Legacy completions may publish an alias before either index collector has run.
+		if (remoteManga.id != localManga.manga.id && localManga.manga.isLocal &&
+			database.getLocalMangaIndexDao().findPath(localManga.manga.id) == null &&
+			database.getFavouriteDownloadIndexDao().findEntry(FavouriteSpace.NORMAL.dbValue, remoteManga.id) == null &&
+			downloadDestinationStore.physicalBoundary(FavouriteSpace.NORMAL)?.allowsFile(localManga.file) == true &&
+			acceptsDownload(remoteManga, FavouriteSpace.NORMAL, localManga.file)
+		) localMangaIndex.put(localManga)
 		localMangaIndex.registerDownloadAlias(
 			remoteMangaId = remoteManga.id,
 			localMangaId = localManga.manga.id,
@@ -704,6 +744,7 @@ class LocalMangaRepository @Inject constructor(
 	suspend fun findSavedMangaIndexedByTitle(
 		remoteManga: Manga,
 		roots: Collection<File>,
+		space: FavouriteSpace = FavouriteSpace.NORMAL,
 	): LocalManga? = withContext(Dispatchers.IO) {
 		runCatchingCancellable {
 			if (ExhentaiDownloadedCopy.isOfficial(remoteManga)) {
@@ -720,6 +761,7 @@ class LocalMangaRepository @Inject constructor(
 			for (title in candidateTitles) {
 				for (local in localMangaIndex.findByTitle(title)) {
 					if (!local.file.exists() || !local.file.isInsideAny(roots)) continue
+					if (!acceptsDownload(remoteManga, space, local.file)) continue
 					val path = runCatching { local.file.canonicalPath }.getOrDefault(local.file.absolutePath)
 					candidatesByPath.putIfAbsent(path, local)
 				}
@@ -751,7 +793,7 @@ class LocalMangaRepository @Inject constructor(
 	 */
 	suspend fun findSavedManga(remoteManga: Manga, withDetails: Boolean = true): LocalManga? {
 		if (ExhentaiDownloadedCopy.isOfficial(remoteManga)) return runCatchingCancellable {
-			findExhentaiInRoots(remoteManga, storageManager.getReadableDirs(), withDetails)
+			findExhentaiInRoots(remoteManga, downloadDestinationStore.activeExhentaiRoots(FavouriteSpace.NORMAL), withDetails, space = FavouriteSpace.NORMAL)
 		}.onFailure { it.printStackTraceDebug() }.getOrNull()
 		return findSavedMangaDefault(remoteManga, withDetails)
 	}
@@ -760,7 +802,7 @@ class LocalMangaRepository @Inject constructor(
 		findSavedMangaAtExpectedPath(remoteManga, withDetails)?.let {
 			return@runCatchingCancellable it
 		}
-		localMangaIndex.get(remoteManga.id, withDetails)?.let { cached ->
+		localMangaIndex.get(remoteManga.id, withDetails) { acceptsDownload(remoteManga, FavouriteSpace.NORMAL, it) }?.let { cached ->
 			return@runCatchingCancellable linkDownloadedChapters(remoteManga, cached)
 		}
 		findSavedMangaIndexedByTitle(remoteManga, storageManager.getReadableDirs())
@@ -792,15 +834,7 @@ class LocalMangaRepository @Inject constructor(
 			// null so the worker reports unavailable storage instead of leaking the file into Normal.
 			return downloadDestinationStore.configuredRoot(FavouriteSpace.PRIVATE)?.takeIfWriteable()
 		}
-		val defaultDir = storageManager.getDefaultWriteableDir()
-		if (defaultDir != null && hasExistingOutput(defaultDir, manga)) return defaultDir
-		return storageManager.getWriteableDirs().firstOrNull { hasExistingOutput(it, manga) } ?: defaultDir
-	}
-
-	private suspend fun hasExistingOutput(root: File, manga: Manga): Boolean {
-		val output = LocalMangaOutput.get(root, manga) ?: return false
-		output.close()
-		return true
+		return downloadDestinationStore.effectiveRoot(FavouriteSpace.NORMAL)?.takeIfWriteable()
 	}
 
 	suspend fun cleanup(): Boolean {
@@ -840,11 +874,13 @@ class LocalMangaRepository @Inject constructor(
 		remoteManga: Manga,
 		withDetails: Boolean,
 		preferFastIndexedDirectory: Boolean = false,
+		space: FavouriteSpace = FavouriteSpace.NORMAL,
 	): LocalManga? {
 		for (dir in storageManager.getReadableDirs()) {
 			val expected = LocalMangaOutput.get(dir, remoteManga)
 			val output = expected ?: LocalMangaOutput.findLegacyExhentaiTitle(dir, remoteManga) ?: continue
 			try {
+				if (!acceptsDownload(remoteManga, space, output.rootFile)) continue
 				if (preferFastIndexedDirectory && withDetails) {
 					buildFastIndexedDirectoryCopy(remoteManga, output.rootFile)?.let { return it }
 				}

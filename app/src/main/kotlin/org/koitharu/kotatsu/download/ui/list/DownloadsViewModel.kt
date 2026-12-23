@@ -822,11 +822,11 @@ private data class DownloadSizeResult(val sizeBytes: Long, val presence: Downloa
 			val chapterManga = manga.copy(chapters = chapters)
 			val localChapterIds = LinkedHashSet<Long>()
 			if (roots.isEmpty()) {
-				localMangaRepository.findSavedManga(chapterManga)?.manga?.chapters
+				localMangaRepository.findSavedMangaIndexed(chapterManga, favouriteSpace)?.manga?.chapters
 					?.mapTo(localChapterIds) { it.id }
 			} else {
 				for (root in roots) {
-					localMangaRepository.findSavedMangaInRoot(chapterManga, root)?.manga?.chapters
+					localMangaRepository.findSavedMangaInRoot(chapterManga, root, space = favouriteSpace)?.manga?.chapters
 						?.mapTo(localChapterIds) { it.id }
 				}
 			}

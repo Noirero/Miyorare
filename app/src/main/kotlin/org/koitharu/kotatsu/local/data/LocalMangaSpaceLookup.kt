@@ -1,5 +1,7 @@
 package org.koitharu.kotatsu.local.data
 
+import org.koitharu.kotatsu.favourites.data.FavouriteSpace
+
 import android.net.Uri
 import org.koitharu.kotatsu.core.model.LocalMangaSource
 import org.koitharu.kotatsu.core.util.ext.printStackTraceDebug
@@ -23,14 +25,16 @@ suspend fun LocalMangaRepository.findSavedMangaInRoot(
 	remoteManga: Manga,
 	root: File,
 	withDetails: Boolean = true,
+	space: FavouriteSpace = FavouriteSpace.NORMAL,
 ): LocalManga? = runCatchingCancellable {
 	if (ExhentaiDownloadedCopy.isOfficial(remoteManga)) {
-		return@runCatchingCancellable findExhentaiInRoots(remoteManga, listOf(root), withDetails)
+		return@runCatchingCancellable findExhentaiInRoots(remoteManga, listOf(root), withDetails, space = space)
 	}
 	val output = LocalMangaOutput.get(root, remoteManga)
 		?: LocalMangaOutput.findLegacyExhentaiTitle(root, remoteManga)
 	if (output != null) {
 		val local = try {
+			if (!acceptsDownload(remoteManga, space, output.rootFile)) return@runCatchingCancellable null
 			LocalMangaParser.getOrNull(output.rootFile)?.getManga(withDetails)
 		} finally {
 			output.close()
@@ -58,6 +62,7 @@ suspend fun LocalMangaRepository.findSavedMangaInRoot(
 		remotePublicUrl = remoteManga.publicUrl,
 		remoteContentUrl = remoteManga.url,
 	) ?: return@runCatchingCancellable null
+	if (!acceptsDownload(remoteManga, space, legacyDirectory)) return@runCatchingCancellable null
 	val local = LocalMangaParser.getOrNull(legacyDirectory)?.getManga(withDetails)
 		?: return@runCatchingCancellable null
 	// Turn this compatibility discovery into a migration-once path. The next lookup can use the

@@ -36,9 +36,10 @@ class FavouriteDownloadOwnershipIndex @Inject constructor(
 	override suspend fun emit(value: LocalManga?) {
 		if (value == null) return
 		if (!downloadDestinationStore.privateUsesOwnRoot() || downloadDestinationStore.rootsOverlap()) return
-		val canonical = runCatching { value.file.canonicalPath }.getOrNull()
-		val path = canonical ?: value.file.absolutePath
+		val revision = PrivateFavouritesIsolation.searchRevision.value
+		val path = runCatching { value.file.canonicalPath }.getOrNull() ?: return
 		val entries = FavouriteSpace.entries.mapNotNull { space ->
+			if (downloadDestinationStore.physicalBoundary(space)?.allowsFile(value.file) != true) return@mapNotNull null
 			val ownsPath = downloadDestinationStore.readableRoots(space).any { destination ->
 				value.file.isInside(File(destination, LocalMangaOutput.DOWNLOADS_DIR_NAME))
 			}
@@ -52,24 +53,28 @@ class FavouriteDownloadOwnershipIndex @Inject constructor(
 				null
 			}
 		}
-		if (entries.isEmpty()) return
+		val entry = entries.singleOrNull() ?: return
 		// The worker already records the scope of a receipt-backed ExHentai archive. A current or
 		// historical folder can be visible from another scope and must not override the receipt.
 		val evidence = withContext(Dispatchers.IO) { ExhentaiChapterOwnership.inspectDestination(value.file) }
 		if ((evidence as? ExhentaiChapterOwnership.Evidence.Owned)?.receipt != null) return
 		PrivateFavouritesIsolation.withConditionalSearchVisibilityTransaction(db) { beginMutation ->
+			if (revision != PrivateFavouritesIsolation.searchRevision.value) return@withConditionalSearchVisibilityTransaction
 			// BaseApp collects ownership and LocalMangaIndex independently. Either consumer can win
 			// the completion event, so persist a missing parent atomically with its ownership rows.
 			// Existing remote/local metadata must not be replaced by this secondary index writer.
 			val id = value.manga.id
 			val dao = db.getFavouriteDownloadIndexDao()
 			val existingBySpace = dao.findEntries(listOf(id)).associateBy { it.space }
+			if (dao.findEntriesByPath(path).any { it.space != entry.space } ||
+				existingBySpace[entry.space]?.path?.let { it != path } == true
+			) return@withConditionalSearchVisibilityTransaction
 			val changed = entries.filter { entry -> existingBySpace[entry.space]?.path != entry.path }
 			val missingParent = id !in db.getMangaDao()
 			if (missingParent || changed.isNotEmpty()) {
 				// A dedicated root may also record the physical Local id after the worker
 				// recorded the remote id. Never infer a safe addition from the root alone.
-				val additive = canonical != null && existingBySpace.isEmpty() &&
+				val additive = existingBySpace.isEmpty() &&
 					changed.singleOrNull()?.let { entry ->
 						val addition = db.downloadAddition(id, path, downloadDestinationStore, allowIndexedCopy = true)
 						addition != null && addition.space.dbValue == entry.space && addition.owners.size == 1

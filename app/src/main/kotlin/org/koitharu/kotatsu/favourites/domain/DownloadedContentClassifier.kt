@@ -37,6 +37,7 @@ class DownloadedContentClassifier @Inject constructor(
 	 */
 	suspend fun getDownloadedIds(space: FavouriteSpace): Set<Long> {
 		val allowedRoots = getDownloadRoots(space)
+		val boundary = downloadDestinationStore.indexBoundary(space)
 		if (allowedRoots.isEmpty()) return emptySet()
 		val legacyRoots = getActiveLegacyExhentaiIndexRoots(space)
 		val candidates = ArrayList<Pair<Long, File>>()
@@ -45,7 +46,8 @@ class DownloadedContentClassifier @Inject constructor(
 			if (path.isInsideAny(allowedRoots) || path.isInsideAny(legacyRoots)) candidates += entry.mangaId to path
 		}
 		if (canInferSpaceFromPath()) {
-			findIndexedEntriesInRoots(allowedRoots).forEach { candidates += it.mangaId to File(it.path) }
+			findIndexedEntriesInRoots(allowedRoots).filter { boundary.allows(it.path) }
+				.forEach { candidates += it.mangaId to File(it.path) }
 		}
 		val indexed = filterActiveExhentaiCandidates(space, candidates)
 		val root = downloadDestinationStore.effectiveRoot(space)?.absoluteFile?.normalize()?.path ?: return indexed
@@ -62,6 +64,7 @@ class DownloadedContentClassifier @Inject constructor(
 	suspend fun getDownloadedIds(space: FavouriteSpace, mangaIds: Collection<Long>): Set<Long> {
 		if (mangaIds.isEmpty()) return emptySet()
 		val roots = getDownloadRoots(space)
+		val boundary = downloadDestinationStore.indexBoundary(space)
 		if (roots.isEmpty()) return emptySet()
 		val legacyRoots = getActiveLegacyExhentaiIndexRoots(space)
 		val candidates = ArrayList<Pair<Long, File>>()
@@ -76,6 +79,7 @@ class DownloadedContentClassifier @Inject constructor(
 			for (chunk in requested.chunked(INDEX_QUERY_CHUNK_SIZE)) {
 				db.getLocalMangaIndexDao().findEntries(chunk)
 					.filterToDownloadRoots(roots)
+					.filter { boundary.allows(it.path) }
 					.forEach { candidates += it.mangaId to File(it.path) }
 			}
 		}
@@ -99,9 +103,13 @@ class DownloadedContentClassifier @Inject constructor(
 	 * the two spaces have distinct roots; on a shared root its path carries no Normal/Private identity.
 	 */
 	fun getDownloadedCondition(space: FavouriteSpace, mangaIdColumn: String): String {
-		val allRoots = getDownloadRoots(space)
-			.map { it.normalizedAbsolutePath().trimEnd(File.separatorChar) }.distinct()
-		val defaultCondition = downloadConditionForRoots(space, mangaIdColumn, allRoots)
+		val boundary = downloadDestinationStore.indexBoundary(space)
+		val defaultCondition = downloadDestinationStore.readableRoots(space).distinct().map { dir ->
+			val root = dir.normalizedAbsolutePath()
+			val downloads = File(dir, LocalMangaOutput.DOWNLOADS_DIR_NAME).normalizedAbsolutePath()
+			downloadConditionForRoots(space, mangaIdColumn, listOf(downloads),
+				boundary.exclusions(root, owned = true), boundary.exclusions(root, owned = false))
+		}.ifEmpty { listOf("0") }.joinToString(" OR ", "(", ")")
 
 		val activeRoot = downloadDestinationStore.effectiveRoot(space)?.absoluteFile?.normalize()?.path
 		val activeDownloadRoots = listOfNotNull(activeRoot?.let {
@@ -134,7 +142,10 @@ class DownloadedContentClassifier @Inject constructor(
 		mangaIdColumn: String,
 		roots: List<String>,
 		excluded: List<String> = emptyList(),
+		excludedLocal: List<String> = excluded,
 	): String {
+		fun noConflict(column: String) = "NOT EXISTS(SELECT 1 FROM favourite_download_index foreign_owner " +
+			"WHERE foreign_owner.path = $column AND foreign_owner.space != ${space.dbValue})"
 		val localCondition = if (canInferSpaceFromPath()) {
 			buildSqlPathExists(
 				table = "local_index",
@@ -142,12 +153,13 @@ class DownloadedContentClassifier @Inject constructor(
 				pathColumn = "local_index.path",
 				mangaIdColumn = mangaIdColumn,
 				rootPaths = roots,
-				excludedRoots = excluded,
+				excludedRoots = excludedLocal,
+				extra = noConflict("local_index.path"),
 			)
 		} else "0"
 		val ownerPath = sqlPathPredicate("fdi.path", roots, excluded)
 		val ownerCondition = "EXISTS(SELECT 1 FROM favourite_download_index fdi " +
-			"WHERE fdi.space = ${space.dbValue} AND fdi.manga_id = $mangaIdColumn AND $ownerPath)"
+			"WHERE fdi.space = ${space.dbValue} AND fdi.manga_id = $mangaIdColumn AND $ownerPath AND ${noConflict("fdi.path")})"
 		return "($localCondition OR $ownerCondition)"
 	}
 
@@ -172,9 +184,10 @@ class DownloadedContentClassifier @Inject constructor(
 		mangaIdColumn: String,
 		rootPaths: List<String>,
 		excludedRoots: List<String> = emptyList(),
+		extra: String,
 	): String {
 		if (rootPaths.isEmpty()) return "0"
-		return "EXISTS(SELECT 1 FROM $table WHERE $idColumn = $mangaIdColumn AND " +
+		return "EXISTS(SELECT 1 FROM $table WHERE $idColumn = $mangaIdColumn AND $extra AND " +
 			sqlPathPredicate(pathColumn, rootPaths, excludedRoots) + ")"
 	}
 
@@ -225,6 +238,10 @@ class DownloadedContentClassifier @Inject constructor(
 			db.getMangaDao().findSourceNamesByIds(chunk).forEach { sourceById[it.mangaId] = it.source }
 		}
 		val standardRoots = getDownloadRoots(space)
+		val boundary = downloadDestinationStore.indexBoundary(space)
+		val conflicts = candidates.map { it.second.path }.distinct().chunked(INDEX_QUERY_CHUNK_SIZE).flatMap {
+			db.getFavouriteDownloadIndexDao().findEntriesByPaths(it)
+		}.filter { it.space != space.dbValue }.mapTo(HashSet()) { it.path }
 		val legacyRoots = getActiveLegacyExhentaiIndexRoots(space)
 		return candidates.asSequence()
 			.filter { (id, file) ->
@@ -234,7 +251,8 @@ class DownloadedContentClassifier @Inject constructor(
 						downloadDestinationStore.isVisibleInActiveExhentaiIndex(space, file) &&
 							(file.isInsideAny(standardRoots) || file.isInsideAny(legacyRoots))
 					// Do not let another source acquire Downloaded through a legacy ExHentai path.
-					else -> file.isInsideAny(standardRoots)
+					else -> file.path !in conflicts && file.isInsideAny(standardRoots) &&
+						boundary.allows(file.normalizedAbsolutePath(), owned = true)
 				}
 			}
 			.mapTo(HashSet()) { it.first }

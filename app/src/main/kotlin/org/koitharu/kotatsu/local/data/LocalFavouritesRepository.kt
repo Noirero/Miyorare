@@ -114,12 +114,7 @@ class LocalFavouritesRepository @Inject constructor(
 			// Normal's persisted Local index is a stale-while-revalidate snapshot. Do not stat/prune paths
 			// here; stale entries are repaired only by the explicit Local shelf refresh/maintenance path.
 			// A dedicated Private-only root must never leak into Normal just because local_index is global.
-			val normalRoots = downloadDestinationStore.readableRoots(FavouriteSpace.NORMAL)
-			val privateRoots = if (downloadDestinationStore.privateUsesOwnRoot()) {
-				downloadDestinationStore.readableRoots(FavouriteSpace.PRIVATE)
-			} else {
-				emptyList()
-			}
+			val boundary = downloadDestinationStore.indexBoundary(space)
 			localMangaIndex.getPersistedSnapshot()
 				.asSequence()
 				.filter { local ->
@@ -127,9 +122,8 @@ class LocalFavouritesRepository @Inject constructor(
 					if (!manga.source.isLocal || manga.isNovelContent || !local.file.isInsideLocalFolderPath()) {
 						return@filter false
 					}
-					val inNormal = normalRoots.any { root -> local.file.isInside(root) }
-					val inPrivate = privateRoots.any { root -> local.file.isInside(root) }
-					!inPrivate || inNormal
+					val path = local.file.absoluteFile.normalize().path
+					boundary.outsideBoth(path) || boundary.allows(path, owned = true)
 				}
 				.map { it.manga }
 				.toList()
@@ -168,7 +162,10 @@ class LocalFavouritesRepository @Inject constructor(
 			storageManager.getReadableDirs()
 		}
 		val mangaFolders = runInterruptible(Dispatchers.IO) {
-			findMangaFolders(scanRoots).sortedWith(compareBy(AlphanumComparator()) { it.name })
+			val boundary = downloadDestinationStore.physicalBoundary(space)
+			findMangaFolders(scanRoots).filter {
+				boundary?.allowsFile(it, owned = true, allowUnmanaged = space == FavouriteSpace.NORMAL) == true
+			}.sortedWith(compareBy(AlphanumComparator()) { it.name })
 		}
 		if (mangaFolders.isEmpty()) {
 			skippedFolderCounts.getValue(space).value = 0
@@ -265,13 +262,6 @@ class LocalFavouritesRepository @Inject constructor(
 
 	private fun File.isInsideLocalFolderPath(): Boolean =
 		generateSequence(parentFile) { it.parentFile }.any { it.name.isLocalFolderName() }
-
-	private fun File.isInside(root: File): Boolean {
-		// Cold-start snapshot filtering is deliberately lexical: canonicalPath may touch removable storage.
-		val rootPath = root.absolutePath.trimEnd(File.separatorChar)
-		val filePath = absolutePath
-		return filePath == rootPath || filePath.startsWith(rootPath + File.separator)
-	}
 
 	private fun String.isLocalFolderName(): Boolean =
 		equals(LOCAL_FOLDER_NAME, ignoreCase = true) || equals(LOCAL_FOLDER_NAME_ID, ignoreCase = true)

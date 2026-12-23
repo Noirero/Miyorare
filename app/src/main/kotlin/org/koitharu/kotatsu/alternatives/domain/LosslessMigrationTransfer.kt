@@ -386,6 +386,8 @@ class LosslessMigrationTransfer @Inject constructor(
 	private suspend fun migrateDownloadOwnership(oldId: Long, newId: Long) {
 		val dao = database.getFavouriteDownloadIndexDao()
 		for (source in dao.findEntries(listOf(oldId))) {
+			// A source change cannot settle a disputed physical copy.
+			if (dao.findEntriesByPath(source.path).any { it.space != source.space }) continue
 			val target = dao.findEntry(source.space, newId)
 			if (target != null && !samePath(target.path, source.path)) {
 				// Two distinct physical containers cannot share a destination owner.

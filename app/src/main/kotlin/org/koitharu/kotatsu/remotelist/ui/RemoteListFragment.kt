@@ -1,6 +1,8 @@
 package org.koitharu.kotatsu.remotelist.ui
 
 import android.os.Bundle
+import org.koitharu.kotatsu.favourites.data.EXTRA_FAVOURITE_SPACE
+import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import android.view.Menu
 import android.view.MenuInflater
 import android.view.MenuItem
@@ -350,7 +352,9 @@ class RemoteListFragment : MangaListFragment(), FilterCoordinator.Owner {
             diagnosticTest: Boolean = false,
             initialHideLibrary: Boolean = false,
             discoveryCatalog: Boolean = true,
-        ) = RemoteListFragment().withArgs(4) {
+            space: Int = FavouriteSpace.NORMAL.dbValue,
+        ) = RemoteListFragment().withArgs(5) {
+            putInt(EXTRA_FAVOURITE_SPACE, space)
             putString(ARG_SOURCE, source.name)
             if (diagnosticTest) putBoolean(ARG_DIAGNOSTIC, true)
             putBoolean(ARG_DISCOVERY_CATALOG, discoveryCatalog)

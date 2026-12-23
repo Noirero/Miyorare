@@ -39,6 +39,9 @@ class DetailsInteractor @Inject constructor(
 
 	internal val exhentaiDownloads get() = localMangaRepository.exhentaiDownloads
 
+	internal suspend fun acceptsDownload(manga: Manga, space: FavouriteSpace, file: File) =
+		localMangaRepository.acceptsDownload(manga, space, file)
+
 	fun observeFavourite(
 		mangaId: Long,
 		space: FavouriteSpace = FavouriteSpace.NORMAL,
