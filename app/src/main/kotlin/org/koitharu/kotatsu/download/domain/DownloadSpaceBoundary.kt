@@ -1,0 +1,41 @@
+package org.koitharu.kotatsu.download.domain
+
+import java.io.File
+
+/** A parent destination cannot claim a more specific destination, even with a stale owner row. */
+internal class DownloadSpaceBoundary(
+	private val roots: List<String>,
+	private val other: List<String>,
+	private val aliases: Map<String, String> = emptyMap(),
+) {
+	private fun String.containsPath(path: String) = path == this || path.startsWith(trimEnd('/') + "/")
+
+	fun allows(path: String, owned: Boolean = false): Boolean {
+		val root = roots.filter { it.containsPath(path) }.maxByOrNull { it.length } ?: return false
+		return exclusions(root, owned).none { it.containsPath(path) }
+	}
+
+	/** SQL predicates apply these exclusions separately to each allowed root. */
+	fun exclusions(root: String, owned: Boolean): List<String> =
+		other.filter { root.containsPath(it) && (it != root || !owned) }
+
+	fun outsideBoth(path: String) = roots.none { it.containsPath(path) } && other.none { it.containsPath(path) }
+
+	/** Only configured root aliases (e.g. /sdcard) may change spelling during resolution. */
+	fun allowsFile(file: File, owned: Boolean = false, allowUnmanaged: Boolean = false): Boolean = runCatching {
+		if (!file.exists() || !file.canRead()) return false
+		val path = file.absoluteFile.normalize().path
+		val alias = aliases.keys.filter { it.containsPath(path) }.maxByOrNull { it.length }
+		val expected = if (alias == null) path else aliases.getValue(alias) + path.removePrefix(alias)
+		val canonical = file.canonicalPath
+		canonical == expected && (allows(canonical, owned) || allowUnmanaged && outsideBoth(canonical))
+	}.getOrDefault(false)
+
+	companion object {
+		fun physical(roots: List<File>, other: List<File>): DownloadSpaceBoundary? = runCatching {
+			val paths = (roots + other).associateWith { it.canonicalPath }
+			DownloadSpaceBoundary(roots.map(paths::getValue), other.map(paths::getValue),
+				paths.mapKeys { it.key.absoluteFile.normalize().path })
+		}.getOrNull()
+	}
+}

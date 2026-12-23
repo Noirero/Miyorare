@@ -992,6 +992,9 @@ abstract class ChaptersPagesViewModel(
 			!downloadDestinationStore.isVisibleInActiveExhentaiDestination(favouriteSpace, downloadedManga.file)
 		) return
 		if (downloadedManga != null) {
+			if (!activeExhentai && !current.isLocal &&
+				!interactor.acceptsDownload(current.sourceManga, favouriteSpace, downloadedManga.file)
+			) return
 			val matchingRoot = expectedRoots.filter { downloadedManga.file.isInside(it) }
 				.maxByOrNull { runCatching { it.canonicalPath }.getOrDefault(it.absolutePath).length } ?: return
 			val otherSpace = if (favouriteSpace == FavouriteSpace.NORMAL) FavouriteSpace.PRIVATE else FavouriteSpace.NORMAL

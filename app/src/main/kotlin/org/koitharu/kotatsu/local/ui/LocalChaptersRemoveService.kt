@@ -82,7 +82,7 @@ class LocalChaptersRemoveService : CoroutineIntentService() {
 				}
 				saved.manga
 			}
-			localMangaRepository.deleteChapters(mangaWithChapters, chaptersIds)
+			localMangaRepository.deleteChapters(mangaWithChapters, chaptersIds, favouriteSpace)
 		}
 	}
 

@@ -7,16 +7,17 @@ import org.koitharu.kotatsu.core.db.entity.toMangaTags
 import org.koitharu.kotatsu.history.domain.model.MangaWithHistory
 import org.koitharu.kotatsu.list.domain.ListFilterOption
 import org.koitharu.kotatsu.list.domain.ListSortOrder
-import org.koitharu.kotatsu.local.data.index.LocalMangaIndex
-import org.koitharu.kotatsu.local.domain.LocalObserveMapper
-import org.koitharu.kotatsu.parsers.model.Manga
+import kotlinx.coroutines.flow.map
+import org.koitharu.kotatsu.favourites.data.FavouriteSpace
+import org.koitharu.kotatsu.favourites.domain.DownloadedContentClassifier
 import javax.inject.Inject
 
 @Reusable
 class HistoryLocalObserver @Inject constructor(
-	localMangaIndex: LocalMangaIndex,
+	private val downloads: DownloadedContentClassifier,
 	private val db: MangaDatabase,
-) : LocalObserveMapper<HistoryWithManga, MangaWithHistory>(localMangaIndex) {
+) {
+	fun downloadedPredicate(space: FavouriteSpace) = downloads.getDownloadedCondition(space, "history.manga_id")
 
 	fun observeAll(
 		order: ListSortOrder,
@@ -25,12 +26,9 @@ class HistoryLocalObserver @Inject constructor(
 		minUpdatedAt: Long = 0L,
 		contentPredicate: String? = null,
 		maxUpdatedAtExclusive: Long? = null,
-	) = db.getHistoryDao().observeAll(order, filterOptions, limit, minUpdatedAt, contentPredicate, maxUpdatedAtExclusive).mapToLocal()
-
-	override fun toManga(e: HistoryWithManga) = e.manga.toManga(e.tags.toMangaTags(), null)
-
-	override fun toResult(e: HistoryWithManga, manga: Manga) = MangaWithHistory(
-		manga = manga,
-		history = e.history.toMangaHistory(),
-	)
+	) = db.getHistoryDao().observeAll(order, filterOptions, limit, minUpdatedAt, contentPredicate, maxUpdatedAtExclusive)
+		.map { rows ->
+			// Keep the history identity. The global index may point to the other space's copy.
+			rows.map { MangaWithHistory(it.manga.toManga(it.tags.toMangaTags(), null), it.history.toMangaHistory()) }
+		}
 }

@@ -167,7 +167,7 @@ class LocalMangaIndex @Inject constructor(
 	internal suspend fun findIndexedPath(mangaId: Long): File? =
 		(readDownloadAlias(mangaId)?.path ?: db.getLocalMangaIndexDao().findPath(mangaId))?.let(::File)
 
-	suspend fun get(mangaId: Long, withDetails: Boolean): LocalManga? {
+	suspend fun get(mangaId: Long, withDetails: Boolean, accept: suspend (File) -> Boolean = { true }): LocalManga? {
 		val dao = db.getLocalMangaIndexDao()
 		var path = dao.findPath(mangaId)
 		val alias = if (path == null) readDownloadAlias(mangaId) else null
@@ -181,6 +181,7 @@ class LocalMangaIndex @Inject constructor(
 			return null
 		}
 		val file = File(path)
+		if (!accept(file)) return null
 		val parsed = runCatchingCancellable {
 			LocalMangaParser(file).getManga(withDetails)
 		}.onFailure {

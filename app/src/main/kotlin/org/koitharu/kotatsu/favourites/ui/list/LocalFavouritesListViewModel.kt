@@ -192,6 +192,7 @@ class LocalFavouritesListViewModel @Inject constructor(
 					manga = visible,
 					mode = mode,
 					flags = MangaListMapper.NO_FAVORITE or MangaListMapper.NO_PROGRESS or MangaListMapper.NO_COUNTER,
+					space = favouriteSpace,
 				)
 				if (skippedFolders > 0) {
 					result.add(

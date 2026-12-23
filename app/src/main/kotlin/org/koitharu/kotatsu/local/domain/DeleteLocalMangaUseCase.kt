@@ -91,14 +91,16 @@ class DeleteLocalMangaUseCase @Inject constructor(
 	private val exhentaiPresenceDiscovery: ExhentaiPresenceDiscovery,
 ) {
 
-	suspend operator fun invoke(manga: Manga) {
+	suspend operator fun invoke(manga: Manga) = remove(manga, FavouriteSpace.NORMAL)
+
+	private suspend fun remove(manga: Manga, space: FavouriteSpace) {
 		if (!manga.isLocal && EhentaiSourceFamily.supportsTitleMatchedDownloads(manga.source.name) &&
 			!ExhentaiDownloadedCopy.isOfficial(manga)
 		) {
 			val saved = downloadedMangaResolver.findSavedManga(manga, FavouriteSpace.NORMAL)
 				?: throw UnverifiedDownloadRemovalException("No source-owned ExHentai download was found.")
 			requireSourceOwnedExhentaiDeletion(manga, FavouriteSpace.NORMAL, saved.file)
-			invoke(saved.manga)
+			remove(saved.manga, space)
 			return
 		}
 		if (ExhentaiDownloadedCopy.isOfficial(manga)) {
@@ -109,7 +111,7 @@ class DeleteLocalMangaUseCase @Inject constructor(
 		checkNotNull(victim) { "Cannot find saved manga for ${manga.title}" }
 		val victimFile = victim.url.toUri().toFile()
 		val original = if (manga.isLocal) localMangaRepository.getRemoteManga(manga) else manga
-		localMangaRepository.delete(victim) || throw IOException("Unable to delete file")
+		localMangaRepository.delete(victim, space) || throw IOException("Unable to delete file")
 		// Remove only the deleted physical container. A second copy in the other favourites space keeps
 		// its own ownership row and therefore remains immediately visible as downloaded there.
 		favouriteDownloadOwnershipIndex.removePath(victimFile)
@@ -560,7 +562,7 @@ class DeleteLocalMangaUseCase @Inject constructor(
 			if (!local.manga.isLocal || local.file.canonicalFile != file) {
 				throw UnverifiedDownloadRemovalException("The selected download does not resolve to a local file. Files were kept.")
 			}
-			invoke(local.manga)
+			remove(local.manga, space)
 		}
 	}
 
@@ -604,7 +606,7 @@ class DeleteLocalMangaUseCase @Inject constructor(
 			if (EhentaiSourceFamily.supportsTitleMatchedDownloads(manga.source.name)) {
 				val candidate = downloadedMangaResolver.findSavedManga(manga, favouriteSpace) ?: continue
 				requireSourceOwnedExhentaiDeletion(manga, favouriteSpace, candidate.file)
-				invoke(candidate.manga)
+				remove(candidate.manga, favouriteSpace)
 				removed++
 				continue
 			}
@@ -613,7 +615,7 @@ class DeleteLocalMangaUseCase @Inject constructor(
 			} else {
 				downloadedMangaResolver.findSavedManga(manga, favouriteSpace)?.manga ?: continue
 			}
-			invoke(target)
+			remove(target, favouriteSpace)
 			removed++
 		}
 		return removed

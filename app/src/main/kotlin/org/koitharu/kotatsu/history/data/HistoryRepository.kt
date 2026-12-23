@@ -117,9 +117,12 @@ class HistoryRepository @Inject constructor(
 			}
 			.distinctUntilChanged()
 		return predicates.map { predicate ->
-			val scopedPredicate = listOfNotNull(predicate, historyTitleSearchPredicate(searchQuery))
+			val downloaded = ListFilterOption.Downloaded in filterOptions
+			val filterOptions = filterOptions - ListFilterOption.Downloaded
+			val scopedPredicate = listOfNotNull(predicate, historyTitleSearchPredicate(searchQuery),
+				if (downloaded) localObserver.downloadedPredicate(space) else null)
 				.joinToString(" AND ") { "($it)" }.ifEmpty { null }
-			if (space == FavouriteSpace.NORMAL && ListFilterOption.Downloaded in filterOptions) {
+			if (space == FavouriteSpace.NORMAL && downloaded) {
 				localObserver.observeAll(order, filterOptions, limit, minUpdatedAt, scopedPredicate, maxUpdatedAtExclusive)
 			} else {
 				val flow = if (space == FavouriteSpace.PRIVATE) {
@@ -147,9 +150,10 @@ class HistoryRepository @Inject constructor(
 		}
 		.distinctUntilChanged()
 		.map { predicate ->
-			val scopedPredicate = listOfNotNull(predicate, historyTitleSearchPredicate(searchQuery))
+			val scopedPredicate = listOfNotNull(predicate, historyTitleSearchPredicate(searchQuery),
+				if (ListFilterOption.Downloaded in filterOptions) localObserver.downloadedPredicate(space) else null)
 				.joinToString(" AND ") { "($it)" }
-			db.getHistoryDao().observeHistoryTimestamps(filterOptions, space, scopedPredicate)
+			db.getHistoryDao().observeHistoryTimestamps(filterOptions - ListFilterOption.Downloaded, space, scopedPredicate)
 		}
 		.flattenLatest()
 

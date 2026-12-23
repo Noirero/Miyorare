@@ -212,7 +212,8 @@ class UnifiedSearchSessionRuntimeTest {
 		assertFalse("Physical alias is not itself a Private favourite", dao.isPrivateOnly(restricted.manga.id))
 		assertTrue(favourites.search(query, SearchKind.SIMPLE, 100).any { it.id == normal.id })
 		assertFalse(favourites.search(query, SearchKind.SIMPLE, 100).any { it.id == private.id })
-		val rawIds = local.getList(0, SortOrder.RELEVANCE, MangaListFilter(query = query)).map { it.id }.toSet()
+		val rawIds = index.getAll().map { it.manga.id }.toSet()
+		assertFalse(local.getList(0, SortOrder.RELEVANCE, MangaListFilter(query = query)).any { it.id == restricted.manga.id })
 		val cold = searchLocalIds(allowed.manga.id)
 		PrivateFavouritesIsolation.setDisabled(db, true)
 		assertTrue(dao.isIsolationDisabled())
@@ -270,7 +271,8 @@ class UnifiedSearchSessionRuntimeTest {
 		// Explicitly exercise both a misleading inferred Normal row and missing ownership.
 		dao.upsert(FavouriteDownloadIndexEntity(restricted.manga.id, FavouriteSpace.NORMAL.dbValue, restricted.file.canonicalPath))
 		assertTrue(dao.findEntriesByPath(restricted.file.canonicalPath).any { it.space == FavouriteSpace.NORMAL.dbValue })
-		assertTrue(local.getList(0, SortOrder.RELEVANCE, MangaListFilter(query = query)).any { it.id == restricted.manga.id })
+		assertTrue(index.getAll().any { it.manga.id == restricted.manga.id })
+		assertFalse(local.getList(0, SortOrder.RELEVANCE, MangaListFilter(query = query)).any { it.id == restricted.manga.id })
 		assertFalse("A broader Normal root is not authorization for a nested Private copy", restricted.manga.id in searchLocalIds(allowed.manga.id))
 		dao.deleteByPath(restricted.file.canonicalPath)
 		assertTrue(dao.findEntriesByPath(restricted.file.canonicalPath).isEmpty())
@@ -293,7 +295,8 @@ class UnifiedSearchSessionRuntimeTest {
 		val dao = db.getFavouriteDownloadIndexDao()
 		dao.deleteByPath(restricted.file.canonicalPath)
 		assertTrue(dao.findEntriesByPath(restricted.file.canonicalPath).isEmpty())
-		assertTrue(local.getList(0, SortOrder.RELEVANCE, MangaListFilter(query = query)).any { it.id == restricted.manga.id })
+		assertTrue(index.getAll().any { it.manga.id == restricted.manga.id })
+		assertFalse(local.getList(0, SortOrder.RELEVANCE, MangaListFilter(query = query)).any { it.id == restricted.manga.id })
 		assertFalse("Unknown space in a shared download destination must not publish", restricted.manga.id in searchLocalIds(allowed.manga.id))
 		PrivateFavouritesIsolation.setDisabled(db, true)
 		assertTrue("Existing explicit exception still permits the unowned copy", restricted.manga.id in searchLocalIds(allowed.manga.id))
@@ -1436,6 +1439,48 @@ class UnifiedSearchSessionRuntimeTest {
 			assertTrue(book.id in classifier.getDownloadedIds(FavouriteSpace.PRIVATE, candidates))
 			assertTrue(index.normalSearchSavedIds(candidates).isEmpty())
 		}
+	}
+
+	@Test fun nestedCopiesKeepIndependentOfflineChaptersAfterRescan(): Unit = runBlocking {
+		val (book, restricted) = nestedCopy()
+		val normal = download(book, FavouriteSpace.NORMAL)
+		assertNotEquals(normal.file.canonicalFile, restricted.file.canonicalFile)
+		val copies = mapOf(FavouriteSpace.NORMAL to normal, FavouriteSpace.PRIVATE to restricted)
+		val before = copies.values.associate { copy ->
+			copy.file to copy.file.walkTopDown().filter { it.isFile }.associate { it to it.readBytes() }
+		}
+		assertTrue(before.values.all { it.isNotEmpty() })
+		repeat(2) { pass ->
+			if (pass == 1) index.update()
+			for ((space, copy) in copies) {
+				val offline = checkNotNull(resolver.findSavedManga(book, space))
+				assertEquals(copy.file.canonicalFile, offline.file.canonicalFile)
+				assertTrue(local.getPages(offline.manga.chapters.orEmpty().first()).isNotEmpty())
+				val otherSource = book.copy(source = MissingMangaSource("DIFFERENT_FIXTURE"))
+				assertNull(resolver.findSavedManga(otherSource, space))
+			}
+		}
+		before.values.forEach { files -> files.forEach { (file, bytes) -> assertArrayEquals(bytes, file.readBytes()) } }
+	}
+
+	@Test fun nestedCopyCannotSupplyNormalHistoryOrRemovalEvenWithStaleOwner(): Unit = runBlocking {
+		val (book, copy) = nestedCopy("downloads/dedicated")
+		val dao = db.getFavouriteDownloadIndexDao()
+		val stale = FavouriteDownloadIndexEntity(book.id, FavouriteSpace.NORMAL.dbValue, copy.file.canonicalPath)
+		dao.upsert(stale)
+		db.getHistoryDao().upsert(HistoryEntity(
+			mangaId = book.id, createdAt = 1L, updatedAt = 1L, chapterId = book.chapters.orEmpty().single().id,
+			page = 1, scroll = 0f, percent = 0.5f, deletedAt = 0L, chaptersCount = 1, space = FavouriteSpace.NORMAL.dbValue,
+		))
+		assertEquals(book.id, history.getLastOrNull()?.id)
+		assertTrue(history.observeAllWithHistory(ListSortOrder.NEWEST, setOf(ListFilterOption.Downloaded), 10)
+			.first().isEmpty())
+		assertFalse(book.id in classifier.getDownloadedIds(FavouriteSpace.NORMAL))
+		assertNull(resolver.findSavedManga(book, FavouriteSpace.NORMAL))
+		assertFalse(local.delete(copy.manga, FavouriteSpace.NORMAL))
+		assertTrue(copy.file.exists())
+		assertEquals(stale.path, dao.findEntry(stale.space, book.id)?.path)
+		assertEquals(stale.path, dao.findEntry(FavouriteSpace.PRIVATE.dbValue, book.id)?.path)
 	}
 
 	@Test fun replacementAtUnchangedPathRetiresSnapshot(): Unit = runBlocking {

@@ -1510,10 +1510,13 @@ class LocalBackupRepository @Inject constructor(
 		val hints = ArrayList<DownloadPathHintBackup>()
 		for (space in spaces) {
 			val roots = downloadDestinations.readableRoots(space)
+			val boundary = downloadDestinations.physicalBoundary(space) ?: continue
 			for (entry in database.getFavouriteDownloadIndexDao().findEntries(space.dbValue)) {
 				if (!DownloadPathHintPolicy.isHintAllowed(space, allowedSpaces, entry.mangaId, exportedMangaIdsBySpace)) continue
+				if (!boundary.allowsFile(File(entry.path), owned = true)) continue
 				val path = File(entry.path).canonicalPath
-				val root = roots.firstOrNull { path.startsWith(it.canonicalPath + File.separator) }
+				if (database.getFavouriteDownloadIndexDao().findEntriesByPath(path).any { it.space != entry.space }) continue
+				val root = roots.filter { path.startsWith(it.canonicalPath + File.separator) }.maxByOrNull { it.canonicalPath.length }
 					?: continue
 				hints += DownloadPathHintBackup(
 					mangaId = entry.mangaId,
@@ -1543,7 +1546,9 @@ class LocalBackupRepository @Inject constructor(
 			val relative = File(hint.relativePath)
 			if (relative.isAbsolute || hint.relativePath.split('/', '\\').any { it == ".." }) continue
 			for (root in downloadDestinations.readableRoots(space)) {
-				val candidate = File(root, hint.relativePath).canonicalFile
+				val raw = File(root, hint.relativePath)
+				if (downloadDestinations.physicalBoundary(space)?.allowsFile(raw) != true) continue
+				val candidate = raw.canonicalFile
 				if (!candidate.path.startsWith(root.canonicalPath + File.separator)) continue
 				if (candidate.exists()) {
 					resolved += DownloadPathHint(hint.mangaId, space, candidate)

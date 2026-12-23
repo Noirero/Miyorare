@@ -43,7 +43,7 @@ class DownloadSizeResolver @Inject constructor(
 				it.mangaId != manga.id || it.space != task.favouriteSpace.dbValue
 			}
 		) return null
-		if (!official) return file
+		if (!official) return file.takeIf { localMangaRepository.acceptsDownload(manga, favouriteSpace, it) }
 		val match = localMangaRepository.findExhentaiAtPath(
 			manga, file, withDetails = false, space = task.favouriteSpace,
 		)
@@ -69,9 +69,10 @@ class DownloadSizeResolver @Inject constructor(
 				it.mangaId != manga.id || it.space != favouriteSpace.dbValue
 			}
 		) return null
-		val local = localMangaRepository.findSavedManga(manga, withDetails = false) ?: return null
-		if (local.manga.id != manga.id) return null
 		val file = File(entry.path)
+		if (!localMangaRepository.acceptsDownload(manga, favouriteSpace, file)) return null
+		val local = localMangaRepository.findSavedMangaAtPath(manga, file, withDetails = false, rememberIdentity = false) ?: return null
+		if (local.manga.id != manga.id) return null
 		return file.takeIf { local.file.canonicalFile == file.canonicalFile }
 	}
 
@@ -93,15 +94,16 @@ class DownloadSizeResolver @Inject constructor(
 		val knownRoots = (destinations.readableRoots(favouriteSpace) + listOfNotNull(task?.destination))
 			.distinctBy { it.canonicalPath }
 		val recordedPaths = ArrayList<File>()
+		val boundary = destinations.indexBoundary(favouriteSpace)
 		database.getFavouriteDownloadIndexDao().findEntry(favouriteSpace.dbValue, manga.id)?.let {
-			recordedPaths += File(it.path)
+			if (boundary.allows(it.path, owned = true)) recordedPaths += File(it.path)
 		}
 		database.getLocalMangaIndexDao().findPath(manga.id)?.let { path ->
 			val file = File(path)
 			// A local-index row can also describe imported content. Only use it as
 			// download evidence when it lies in a known destination or in a
 			// downloads tree; ownership rows above need no such restriction.
-			if (knownRoots.any { file.inside(it) } || file.hasDownloadsSegment()) {
+			if (boundary.allows(path) && (knownRoots.any { file.inside(it) } || file.hasDownloadsSegment())) {
 				recordedPaths += file
 			}
 		}

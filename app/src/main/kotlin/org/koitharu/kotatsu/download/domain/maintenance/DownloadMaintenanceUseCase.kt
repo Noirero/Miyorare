@@ -169,6 +169,7 @@ class DownloadMaintenanceUseCase @Inject constructor(
 				val scannedPaths = mutableFiles.mapTo(HashSet()) { it.canonicalPath }
 				for (hint in hints) {
 					val manga = byId[hint.mangaId] ?: continue
+					if (destinations.physicalBoundary(hint.space)?.allowsFile(hint.file) != true) continue
 					val file = hint.file.canonicalFile
 					if (!file.exists() || roots.none { file.inside(it) }) continue
 					if (file.canonicalPath !in scannedPaths) {
@@ -237,25 +238,21 @@ class DownloadMaintenanceUseCase @Inject constructor(
 		emptyContainers: Set<String> = emptySet(),
 	) {
 		val scannedPaths = files.mapTo(HashSet()) { it.canonicalPath }
-		val ownershipDao = database.getFavouriteDownloadIndexDao()
 		val localDao = database.getLocalMangaIndexDao()
 		val favouriteIds = FavouriteSpace.entries.flatMapTo(HashSet()) { space ->
 			favourites.getAllManga(space).map { it.id }
 		}
 		val roots = rootsBySpace.values.flatten().distinctBy { it.canonicalPath }
 
-		val staleOwnership = FavouriteSpace.entries.flatMap { ownershipDao.findEntries(it.dbValue) }
-			.filter { it.mangaId in favouriteIds && DownloadMaintenanceAbsence.isConfirmedMissing(it.path, scannedPaths, roots, emptyContainers) }
-		// Only remote favourite entries inside configured download destinations are eligible.
+		// Absence can retire a discovery hint, but cannot revoke a durable ownership record.
 		// Local-source content and other Local index owners are outside this maintenance scope.
 		val staleLocal = localDao.findEntries(favouriteIds)
 			.filter { entry ->
 				entry.mangaId in favouriteIds && roots.any { root -> File(entry.path).inside(File(root, LocalMangaOutput.DOWNLOADS_DIR_NAME)) } &&
 					DownloadMaintenanceAbsence.isConfirmedMissing(entry.path, scannedPaths, roots, emptyContainers)
 			}
-		if (staleOwnership.isEmpty() && staleLocal.isEmpty()) return
+		if (staleLocal.isEmpty()) return
 		database.withTransaction {
-			for (entry in staleOwnership) ownershipDao.deleteIfPath(entry.space, entry.mangaId, entry.path)
 			for (entry in staleLocal) localDao.deleteIfPath(entry.mangaId, entry.path)
 		}
 	}
@@ -394,17 +391,11 @@ class DownloadMaintenanceUseCase @Inject constructor(
 			existing.filter { File(it.path).canonicalPath == path }.mapTo(HashSet()) { FavouriteSpace.fromDb(it.space) })
 		if (plan == null) return@withTransaction false to false
 		var changed = false
-		for (row in existing) if (File(row.path).canonicalPath == path && FavouriteSpace.fromDb(row.space) !in plan) {
-			dao.delete(row.space, id)
-			changed = true
-		}
+		if (existing.any { File(it.path).canonicalPath == path && FavouriteSpace.fromDb(it.space) !in plan })
+			return@withTransaction false to false
 		for (space in plan) {
 			val previous = existing.firstOrNull { it.space == space.dbValue }
-			// A second valid copy must not displace an existing or unmounted owned copy.
-			// An absent copy in a readable configured root may be replaced by this verified copy.
-			if (previous != null && File(previous.path).canonicalPath != path &&
-				!DownloadMaintenanceAbsence.isConfirmedMissing(previous.path, emptySet(), roots.values.flatten())) continue
-			if (previous?.path != path) { dao.upsert(FavouriteDownloadIndexEntity(id, space.dbValue, path)); changed = true }
+			if (previous == null) { dao.upsert(FavouriteDownloadIndexEntity(id, space.dbValue, path)); changed = true }
 		}
 		changed to plan.isNotEmpty()
 	}
