@@ -94,19 +94,22 @@ class DownloadSizeResolver @Inject constructor(
 		val knownRoots = (destinations.readableRoots(favouriteSpace) + listOfNotNull(task?.destination))
 			.distinctBy { it.canonicalPath }
 		val recordedPaths = ArrayList<File>()
-		val boundary = destinations.indexBoundary(favouriteSpace)
+		val boundary = destinations.physicalBoundary(favouriteSpace) ?: return DownloadFilePresence.UNKNOWN
 		database.getFavouriteDownloadIndexDao().findEntry(favouriteSpace.dbValue, manga.id)?.let {
-			if (boundary.allows(it.path, owned = true)) recordedPaths += File(it.path)
+			if (boundary.allowsTarget(File(it.path), owned = true)) recordedPaths += File(it.path)
 		}
 		database.getLocalMangaIndexDao().findPath(manga.id)?.let { path ->
 			val file = File(path)
 			// A local-index row can also describe imported content. Only use it as
 			// download evidence when it lies in a known destination or in a
 			// downloads tree; ownership rows above need no such restriction.
-			if (boundary.allows(path) && (knownRoots.any { file.inside(it) } || file.hasDownloadsSegment())) {
+			if (boundary.allowsTarget(file, owned = false) && (knownRoots.any { file.inside(it) } || file.hasDownloadsSegment())) {
 				recordedPaths += file
 			}
 		}
+		val paths = recordedPaths.flatMap { listOf(it.path, it.canonicalPath) }.distinct()
+		if (paths.isNotEmpty() && database.getFavouriteDownloadIndexDao().findEntriesByPaths(paths)
+				.any { it.space != favouriteSpace.dbValue }) return DownloadFilePresence.UNKNOWN
 		return DownloadFilePresencePolicy.evaluate(recordedPaths, knownRoots)
 	}
 }

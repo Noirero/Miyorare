@@ -63,7 +63,7 @@ class LocalMangaIndex @Inject constructor(
 
 	override suspend fun emit(value: LocalManga?) {
 		if (value != null) {
-			put(value)
+			put(value, storageEvent = true)
 		}
 	}
 
@@ -575,17 +575,20 @@ class LocalMangaIndex @Inject constructor(
 		}))
 
 
-	suspend fun put(manga: LocalManga): Unit = mutex.withLock {
+	suspend fun put(manga: LocalManga): Unit = put(manga, storageEvent = false)
+
+	private suspend fun put(manga: LocalManga, storageEvent: Boolean): Unit = mutex.withLock {
 		val alias = readDownloadAlias(manga.manga.id)
-		if (alias?.path == manga.file.path) {
+		val id = manga.manga.id
+		val path = manga.file.path
+		if (alias?.path == path || db.getLocalMangaIndexDao().findPath(id) == path) {
+			// Independent storage publishers cannot prove continuity from an unchanged path.
+			if (storageEvent) PrivateFavouritesIsolation.withSearchVisibilityMutation { cachedList = null }
 			return@withLock
 		}
 		if (alias != null) {
 			removeDownloadAlias(manga.manga.id)
 		}
-		val id = manga.manga.id
-		val path = manga.file.path
-		if (db.getLocalMangaIndexDao().findPath(id) == path) return@withLock
 		val canonical = runCatching { manga.file.canonicalPath }.getOrNull()
 		val addition = PrivateFavouritesIsolation.withConditionalSearchVisibilityTransaction(db) { beginMutation ->
 			val additive = alias == null && canonical == path && isNewNormalCopy(manga)

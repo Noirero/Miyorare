@@ -696,6 +696,13 @@ class LocalMangaRepository @Inject constructor(
 	 */
 	suspend fun rememberDownloadedIdentity(remoteManga: Manga, localManga: LocalManga) {
 		if (remoteManga.isLocal) return
+		// Legacy completions may publish an alias before either index collector has run.
+		if (remoteManga.id != localManga.manga.id && localManga.manga.isLocal &&
+			database.getLocalMangaIndexDao().findPath(localManga.manga.id) == null &&
+			database.getFavouriteDownloadIndexDao().findEntry(FavouriteSpace.NORMAL.dbValue, remoteManga.id) == null &&
+			downloadDestinationStore.physicalBoundary(FavouriteSpace.NORMAL)?.allowsFile(localManga.file) == true &&
+			acceptsDownload(remoteManga, FavouriteSpace.NORMAL, localManga.file)
+		) localMangaIndex.put(localManga)
 		localMangaIndex.registerDownloadAlias(
 			remoteMangaId = remoteManga.id,
 			localMangaId = localManga.manga.id,

@@ -505,11 +505,16 @@ class DownloadedLocalStateTest {
 		db.getFavouriteDownloadIndexDao().upsert(listOf(
 			FavouriteDownloadIndexEntity(normalTitle.id, FavouriteSpace.NORMAL.dbValue, normalCopy.file.canonicalPath),
 			FavouriteDownloadIndexEntity(privateTitle.id, FavouriteSpace.PRIVATE.dbValue, privateCopy.file.canonicalPath),
-			FavouriteDownloadIndexEntity(privateTitle.id, FavouriteSpace.NORMAL.dbValue, privateCopy.file.canonicalPath),
 		))
 
 		assertEquals(listOf(normalTitle.id), repository.getDownloadedEntries().map { it.mangaId })
 		assertEquals(listOf(privateTitle.id), repository.getDownloadedEntries(FavouriteSpace.PRIVATE).map { it.mangaId })
+		val owners = db.getFavouriteDownloadIndexDao()
+		owners.upsert(FavouriteDownloadIndexEntity(privateTitle.id, FavouriteSpace.NORMAL.dbValue, privateCopy.file.canonicalPath))
+		assertEquals(listOf(normalTitle.id), repository.getDownloadedEntries().map { it.mangaId })
+		assertTrue(repository.getDownloadedEntries(FavouriteSpace.PRIVATE).isEmpty())
+		assertEquals(2, owners.findEntriesByPath(privateCopy.file.canonicalPath).size)
+		assertTrue(privateCopy.file.exists())
 	}
 
 	@Test fun groupDetailsKeepsHiddenPlacementSelectedFromTheList() = runBlocking {

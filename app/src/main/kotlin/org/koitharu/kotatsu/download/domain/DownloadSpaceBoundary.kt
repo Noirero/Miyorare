@@ -24,6 +24,11 @@ internal class DownloadSpaceBoundary(
 	/** Only configured root aliases (e.g. /sdcard) may change spelling during resolution. */
 	fun allowsFile(file: File, owned: Boolean = false, allowUnmanaged: Boolean = false): Boolean = runCatching {
 		if (!file.exists() || !file.canRead()) return false
+		allowsTarget(file, owned, allowUnmanaged)
+	}.getOrDefault(false)
+
+	/** Validate the final path before the output factory creates a missing directory or archive. */
+	fun allowsTarget(file: File, owned: Boolean, allowUnmanaged: Boolean = false): Boolean = runCatching {
 		val path = file.absoluteFile.normalize().path
 		val alias = aliases.keys.filter { it.containsPath(path) }.maxByOrNull { it.length }
 		val expected = if (alias == null) path else aliases.getValue(alias) + path.removePrefix(alias)

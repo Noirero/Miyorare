@@ -296,7 +296,8 @@ class DownloadWorker @AssistedInject constructor(
 			val requestedRoot = task.destination ?: destinationStore.effectiveRoot(task.favouriteSpace)
 			val destination = localMangaRepository.getOutputDir(manga, requestedRoot)
 			checkNotNull(destination) { applicationContext.getString(R.string.cannot_find_available_storage) }
-			check(destinationStore.physicalBoundary(task.favouriteSpace)?.allowsFile(destination, owned = true) == true) {
+			check(destinationStore.effectiveRoot(task.favouriteSpace)?.canonicalFile == destination.canonicalFile &&
+				destinationStore.physicalBoundary(task.favouriteSpace)?.allowsFile(destination, owned = true) == true) {
 				applicationContext.getString(R.string.cannot_find_available_storage)
 			}
 			observeDownload { "root_end" }
@@ -358,7 +359,9 @@ class DownloadWorker @AssistedInject constructor(
 						)
 					}
 				} else {
-					LocalMangaOutput.getOrCreate(destination, mangaDetails, format)
+					LocalMangaOutput.getOrCreate(destination, mangaDetails, format) { target ->
+						checkDestination(task, target, preparing = true)
+					}
 				}
 				if (!isExhentai) checkDestination(task, output.rootFile)
 				if (isExhentai) currentCoroutineContext().ensureActive()
@@ -592,6 +595,7 @@ class DownloadWorker @AssistedInject constructor(
 							isStuck = false,
 						),
 					)
+					if (!isExhentai) checkDestination(task, output.rootFile)
 					val accounting = accountStagedChapter(output.flushChapter(chapter.value))
 					// Completion means every requested page is staged. SINGLE_CBZ/EPUB intentionally
 					// return false until finish(), so flushChapter() is not a success/failure signal.
@@ -617,6 +621,7 @@ class DownloadWorker @AssistedInject constructor(
 				publishState(currentState.copy(isIndeterminate = true, isFinalizing = true, phase = DownloadPhase.FINALIZING, retryAttempt = 0, eta = -1L, isStuck = false))
 				observeDownload { "finalize_begin" }
 				output.mergeWithExisting()
+				if (!isExhentai) checkDestination(task, output.rootFile)
 				output.finish()
 				observeDownload { "output_finish_return" }
 				val localManga = if (isExhentai) {
@@ -731,12 +736,22 @@ class DownloadWorker @AssistedInject constructor(
 		)?.takeIf { it.verified }?.local
 	}
 
-	private suspend fun checkDestination(task: DownloadTask, file: File) {
+	private suspend fun checkDestination(task: DownloadTask, file: File, preparing: Boolean = false) {
 		val boundary = checkNotNull(destinationStore.physicalBoundary(task.favouriteSpace))
-		val target = if (file.exists()) file else checkNotNull(file.parentFile)
-		check(boundary.allowsFile(target, owned = true)) { applicationContext.getString(R.string.cannot_find_available_storage) }
-		check(database.getFavouriteDownloadIndexDao().findEntriesByPath(file.canonicalPath)
-			.none { it.space != task.favouriteSpace.dbValue }) { applicationContext.getString(R.string.cannot_find_available_storage) }
+		val active = checkNotNull(destinationStore.effectiveRoot(task.favouriteSpace)).canonicalFile
+		val path = file.canonicalPath
+		val owners = database.getFavouriteDownloadIndexDao().findEntriesByPaths(listOf(path, file.absolutePath))
+		val known = owners.any { it.mangaId == task.mangaId }
+		val conflicts = owners.filter { it.mangaId != task.mangaId }.map { it.mangaId }
+		if (conflicts.isNotEmpty()) {
+			val sources = database.getMangaDao().findSourceNamesByIds(conflicts)
+			check(sources.size == conflicts.size && sources.all { it.source == org.koitharu.kotatsu.core.model.LocalMangaSource.name })
+		}
+		check(active.isDirectory && file.canonicalFile.toPath().startsWith(active.toPath()) &&
+			boundary.allowsTarget(file, owned = !preparing || !file.exists() || known) &&
+			owners.none { it.space != task.favouriteSpace.dbValue }) {
+			applicationContext.getString(R.string.cannot_find_available_storage)
+		}
 	}
 
 	// Keep the directory open between chapter flushes. Its inode cannot be reused while pinned.
@@ -748,12 +763,13 @@ class DownloadWorker @AssistedInject constructor(
 		val continuous = pinned != null && runCatching {
 			val old = android.system.Os.fstat(pinned)
 			val current = android.system.Os.stat(file.path)
-			old.st_dev == current.st_dev && old.st_ino == current.st_ino
+			android.system.OsConstants.S_ISDIR(old.st_mode) &&
+				old.st_dev == current.st_dev && old.st_ino == current.st_ino
 		}.getOrDefault(false)
 		persistDownloadOwner(database, mangaId, task.favouriteSpace, file, strict = true, continuous = continuous)
 		if (pinned == null && file.isDirectory) {
 			publishedDirectory = runCatching {
-				android.system.Os.open(file.path, android.system.OsConstants.O_RDONLY or android.system.OsConstants.O_DIRECTORY, 0)
+				android.system.Os.open(file.path, android.system.OsConstants.O_RDONLY, 0)
 			}.getOrNull()
 		}
 	}
@@ -1225,6 +1241,10 @@ internal suspend fun persistDownloadOwner(
 				return@withConditionalSearchVisibilityTransaction
 			}
 			val current = dao.findEntry(space.dbValue, mangaId)
+			if (dao.findEntriesByPath(path).any { it.space != space.dbValue }) {
+				beginMutation()
+				error("Conflicting download ownership")
+			}
 			if (current?.path == path) {
 				if (!continuous) beginMutation()
 			} else {
