@@ -269,6 +269,10 @@ class DownloadMaintenanceUseCase @Inject constructor(
 		fun item(status: DownloadMaintenanceStatus, reason: DownloadMaintenanceReason, recognized: Int = 0, total: Int = 0) =
 			DownloadMaintenanceItem(file.canonicalPath, status, reason, recognized, total)
 		if (!file.canRead()) return item(DownloadMaintenanceStatus.UNAVAILABLE_STORAGE, DownloadMaintenanceReason.STORAGE_UNAVAILABLE)
+		val owners = database.getFavouriteDownloadIndexDao().findEntriesByPath(file.canonicalPath)
+		if (owners.map { it.space }.distinct().size > 1 || owners.any {
+				destinations.physicalBoundary(FavouriteSpace.fromDb(it.space))?.allowsFile(file, owned = true) != true
+			}) return item(DownloadMaintenanceStatus.AMBIGUOUS, DownloadMaintenanceReason.OWNERSHIP_UNKNOWN)
 		// A title folder can hold multiple ExHentai galleries. Do not synthesize one owner,
 		// alias, or rewritten index for the whole directory.
 		if (file.isDirectory && (expected.any(ExhentaiDownloadedCopy::isOfficial) ||
@@ -389,15 +393,15 @@ class DownloadMaintenanceUseCase @Inject constructor(
 		val pathSpaces = matchingRoots.filter { it.second == deepestRoot }.mapTo(HashSet()) { it.first }
 		val plan = DownloadMaintenanceOwnership.resolve(pathSpaces, membership.filterValues { id in it }.keys,
 			existing.filter { File(it.path).canonicalPath == path }.mapTo(HashSet()) { FavouriteSpace.fromDb(it.space) })
-		if (plan == null) return@withTransaction false to false
-		var changed = false
-		if (existing.any { File(it.path).canonicalPath == path && FavouriteSpace.fromDb(it.space) !in plan })
-			return@withTransaction false to false
-		for (space in plan) {
-			val previous = existing.firstOrNull { it.space == space.dbValue }
-			if (previous == null) { dao.upsert(FavouriteDownloadIndexEntity(id, space.dbValue, path)); changed = true }
-		}
-		changed to plan.isNotEmpty()
+		val space = plan?.singleOrNull() ?: return@withTransaction false to false
+		if (dao.findEntriesByPath(path).any { it.space != space.dbValue } ||
+			destinations.physicalBoundary(space)?.allowsFile(file, owned = existing.any {
+				it.space == space.dbValue && it.path == path
+			}) != true) return@withTransaction false to false
+		val previous = existing.firstOrNull { it.space == space.dbValue }
+		if (previous != null) return@withTransaction false to (previous.path == path)
+		dao.upsert(FavouriteDownloadIndexEntity(id, space.dbValue, path))
+		true to true
 	}
 
 	private fun phase(phase: DownloadMaintenancePhase) { mutableState.value = mutableState.value.copy(phase = phase) }

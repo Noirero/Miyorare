@@ -27,6 +27,7 @@ import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.core.model.LocalMangaSource
 import org.koitharu.kotatsu.core.model.isNsfw
 import org.koitharu.kotatsu.core.prefs.AppSettings
+import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.core.nav.AppRouter
 import org.koitharu.kotatsu.core.util.ext.getDrawableOrThrow
 import org.koitharu.kotatsu.core.util.ext.getNotificationIconSize
@@ -52,6 +53,7 @@ class DownloadNotificationFactory @AssistedInject constructor(
 	private val database: MangaDatabase,
 	private val settings: AppSettings,
 	@Assisted private val uuid: UUID,
+	@Assisted private val space: FavouriteSpace,
 	@Assisted val isSilent: Boolean,
 ) {
 
@@ -126,8 +128,8 @@ class DownloadNotificationFactory @AssistedInject constructor(
 	}
 
 	suspend fun create(state: DownloadState?): Notification = mutex.withLock {
-		val isPrivateOnly = state?.let { current -> isPrivateOnly(current.manga.id) } == true
-		val redactPrivateDetails = isPrivateOnly && !settings.isPrivateDownloadNotificationDetailsEnabled
+		val privateDownload = space == FavouriteSpace.PRIVATE || state?.let { isPrivateOnly(it.manga.id) } == true
+		val redactPrivateDetails = privateDownload && !settings.isPrivateDownloadNotificationDetailsEnabled
 
 		if (state == null || redactPrivateDetails) {
 			builder.setContentTitle(context.getString(R.string.manga_downloading_))
@@ -158,7 +160,7 @@ class DownloadNotificationFactory @AssistedInject constructor(
 				builder.setProgress(0, 0, false)
 				builder.setContentText(context.getString(R.string.download_complete))
 				builder.setContentIntent(
-					if (redactPrivateDetails) queueIntent else createMangaIntent(context, state.localManga.manga),
+					if (privateDownload) queueIntent else createMangaIntent(context, state.localManga.manga),
 				)
 				builder.setAutoCancel(true)
 				builder.setSmallIcon(R.drawable.general_notification)
@@ -246,6 +248,7 @@ class DownloadNotificationFactory @AssistedInject constructor(
 		}
 
 		if (state != null && redactPrivateDetails) {
+			builder.setProgress(0, 0, false)
 			builder.setContentTitle(context.getString(R.string.manga_downloading_))
 			builder.setContentText(
 				context.getString(if (state.localManga != null) R.string.download_complete else R.string.manga_downloading_),
@@ -363,6 +366,6 @@ class DownloadNotificationFactory @AssistedInject constructor(
 
 	@AssistedFactory
 	interface Factory {
-		fun create(uuid: UUID, isSilent: Boolean): DownloadNotificationFactory
+		fun create(uuid: UUID, space: FavouriteSpace, isSilent: Boolean): DownloadNotificationFactory
 	}
 }

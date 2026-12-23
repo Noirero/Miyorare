@@ -37,8 +37,10 @@ internal class DownloadSpaceBoundary(
 	}.getOrDefault(false)
 
 	companion object {
-		fun physical(roots: List<File>, other: List<File>): DownloadSpaceBoundary? = runCatching {
-			val paths = (roots + other).associateWith { it.canonicalPath }
+		fun physical(roots: List<File>, other: List<File>, appCache: File? = null): DownloadSpaceBoundary? = runCatching {
+			// Android may expose its own cache via /data/user/0 or /data/data. This only
+			// resolves the platform prefix; it grants no ownership to anything below it.
+			val paths = (roots + other + listOfNotNull(appCache)).associateWith { it.canonicalPath }
 			DownloadSpaceBoundary(roots.map(paths::getValue), other.map(paths::getValue),
 				paths.mapKeys { it.key.absoluteFile.normalize().path })
 		}.getOrNull()

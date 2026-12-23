@@ -491,6 +491,8 @@ class LocalMangaIndex @Inject constructor(
 				path = normalizePath(File(path)),
 			)
 		} ?: return@withLock null
+		val owners = db.getFavouriteDownloadIndexDao().findEntriesByPath(sourceAlias.path)
+		if (owners.map { it.space }.distinct().size > 1) return@withLock null
 		val migrationAlias = sourceAlias.forMigration(chapterTargets)
 		val targetAlias = readDownloadAlias(newRemoteMangaId)
 		// An indexed row takes precedence over aliases during lookup. It must describe the same

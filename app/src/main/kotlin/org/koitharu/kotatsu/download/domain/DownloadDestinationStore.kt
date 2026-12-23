@@ -182,7 +182,7 @@ class DownloadDestinationStore @Inject constructor(
 
 	internal fun physicalBoundary(space: FavouriteSpace): DownloadSpaceBoundary? {
 		val (own, foreign) = withDestinationMutationLock { readableRoots(space) to readableRoots(other(space)) }
-		return DownloadSpaceBoundary.physical(own, foreign)
+		return DownloadSpaceBoundary.physical(own, foreign, context.cacheDir)
 	}
 
 

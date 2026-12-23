@@ -73,6 +73,8 @@ import org.koitharu.kotatsu.remotelist.ui.RemoteListFragment
 import org.koitharu.kotatsu.remotelist.ui.RemoteListViewModel
 import org.koitharu.kotatsu.core.util.ext.MimeType
 import org.koitharu.kotatsu.download.domain.DownloadDestinationStore
+import org.koitharu.kotatsu.download.domain.DownloadState
+import org.koitharu.kotatsu.download.ui.worker.DownloadNotificationFactory
 import org.koitharu.kotatsu.local.domain.DownloadedMangaResolver
 import org.koitharu.kotatsu.favourites.domain.DownloadedContentClassifier
 import org.koitharu.kotatsu.download.ui.worker.persistDownloadOwner
@@ -82,6 +84,8 @@ import org.koitharu.kotatsu.favourites.data.FavouriteDownloadIndexEntity
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.favourites.domain.FavouriteDownloadOwnershipIndex
 import org.koitharu.kotatsu.favourites.domain.FavouritesRepository
+import org.koitharu.kotatsu.favourites.domain.NormalTransferDestination
+import org.koitharu.kotatsu.favourites.domain.TransferFavouritesToPrivateUseCase
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
 import org.koitharu.kotatsu.history.data.HistoryRepository
 import org.koitharu.kotatsu.list.domain.ListSortOrder
@@ -128,6 +132,8 @@ class UnifiedSearchSessionRuntimeTest {
 	@Inject lateinit var destinations: DownloadDestinationStore
 	@Inject lateinit var resolver: DownloadedMangaResolver
 	@Inject lateinit var classifier: DownloadedContentClassifier
+	@Inject lateinit var transfer: TransferFavouritesToPrivateUseCase
+	@Inject lateinit var notifications: DownloadNotificationFactory.Factory
 	@Inject lateinit var favourites: FavouritesRepository
 	@Inject lateinit var history: HistoryRepository
 	@Inject lateinit var sources: MangaSourcesRepository
@@ -1407,6 +1413,9 @@ class UnifiedSearchSessionRuntimeTest {
 				if (pass == 1) index.update()
 				assertTrue(index.getAll().any { it.file.canonicalFile == copy.file.canonicalFile })
 				assertFalse((mapper.toListModel(book, ListMode.GRID) as MangaGridModel).isSaved)
+				assertTrue((mapper.toListModel(book, ListMode.GRID, space = FavouriteSpace.PRIVATE) as MangaGridModel).isSaved)
+				val other = book.copy(source = MissingMangaSource("OTHER_SOURCE"))
+				assertFalse((mapper.toListModel(other, ListMode.GRID, space = FavouriteSpace.PRIVATE) as MangaGridModel).isSaved)
 				assertFalse((mapper.toNormalDiscoveryModels(listOf(book), ListMode.GRID).single() as MangaGridModel).isSaved)
 			}
 		} finally {
@@ -1425,6 +1434,12 @@ class UnifiedSearchSessionRuntimeTest {
 		assertNull(dao.findEntry(FavouriteSpace.NORMAL.dbValue, book.id))
 		assertNull(normal)
 		assertNull(resolver.findSavedManga(book, null))
+		assertTrue(runCatching { local.getDetails(copy.manga) }.exceptionOrNull() is IllegalStateException)
+		assertTrue(local.getDetails(copy.manga, FavouriteSpace.PRIVATE).chapters.orEmpty().isNotEmpty())
+		assertTrue(runCatching {
+			local.deleteChapters(copy.manga, setOf(copy.manga.chapters.orEmpty().first().id), FavouriteSpace.NORMAL)
+		}.exceptionOrNull() is IllegalStateException)
+		assertTrue(local.getPages(copy.manga.chapters.orEmpty().first()).isNotEmpty())
 		assertTrue(copy.file.exists())
 	}
 
@@ -1475,12 +1490,66 @@ class UnifiedSearchSessionRuntimeTest {
 		assertEquals(book.id, history.getLastOrNull()?.id)
 		assertTrue(history.observeAllWithHistory(ListSortOrder.NEWEST, setOf(ListFilterOption.Downloaded), 10)
 			.first().isEmpty())
+		assertEquals(book.id, history.observeAllWithHistory(ListSortOrder.NEWEST, setOf(ListFilterOption.NOT_DOWNLOADED), 1)
+			.first().single().manga.id)
 		assertFalse(book.id in classifier.getDownloadedIds(FavouriteSpace.NORMAL))
 		assertNull(resolver.findSavedManga(book, FavouriteSpace.NORMAL))
 		assertFalse(local.delete(copy.manga, FavouriteSpace.NORMAL))
 		assertTrue(copy.file.exists())
 		assertEquals(stale.path, dao.findEntry(stale.space, book.id)?.path)
 		assertEquals(stale.path, dao.findEntry(FavouriteSpace.PRIVATE.dbValue, book.id)?.path)
+	}
+
+	@Test fun transferringMembershipDoesNotTransferPrivateFilesOrCounts(): Unit = runBlocking {
+		val (book, copy) = nestedCopy()
+		favourite(book, FavouriteSpace.PRIVATE)
+		val ownerDao = db.getFavouriteDownloadIndexDao()
+		val before = ownerDao.findEntriesByPath(copy.file.canonicalPath).toSet()
+		assertTrue(before.any { it.mangaId == book.id && it.space == FavouriteSpace.PRIVATE.dbValue })
+		val result = transfer.transferToNormal(setOf(book.id), NormalTransferDestination.PreserveCategories)
+		assertTrue(result.isComplete)
+		assertTrue(favourites.isFavorite(book.id, FavouriteSpace.NORMAL))
+		assertTrue(favourites.getDownloadedCountsBySource(FavouriteSpace.NORMAL).isEmpty())
+		assertEquals(listOf(book.id), favourites.getDownloadedEntries(FavouriteSpace.PRIVATE).map { it.mangaId })
+		assertTrue(favourites.observeAll(ListSortOrder.NEWEST, setOf(ListFilterOption.Downloaded), 1).first().isEmpty())
+		assertNull(resolver.findSavedManga(book, FavouriteSpace.NORMAL))
+		assertEquals(copy.file.canonicalFile, resolver.findSavedManga(book, FavouriteSpace.PRIVATE)?.file?.canonicalFile)
+		assertEquals(before, ownerDao.findEntriesByPath(copy.file.canonicalPath).toSet())
+	}
+
+	@Test fun privateTaskWithoutMembershipRedactsProgressAndCompletion(): Unit = runBlocking {
+		val (book, copy) = nestedCopy()
+		assertFalse(db.getPrivateFavouritesDao().isPrivateOnly(book.id))
+		val key = AppSettings.KEY_PRIVATE_DOWNLOAD_NOTIFICATION_DETAILS
+		val old = prefs.all[key] as? Boolean
+		try {
+			prefs.edit(commit = true) { putBoolean(key, false) }
+			val factory = notifications.create(java.util.UUID.randomUUID(), FavouriteSpace.PRIVATE, true)
+			val state = DownloadState(book, isIndeterminate = false, overallTotalPages = 37, currentPage = 19)
+			for (snapshot in listOf(state, state.copy(localManga = copy))) {
+				val notification = factory.create(snapshot)
+				assertEquals(android.app.Notification.VISIBILITY_SECRET, notification.visibility)
+				assertEquals(0, notification.extras.getInt(android.app.Notification.EXTRA_PROGRESS_MAX))
+				assertFalse(notification.extras.getCharSequence(android.app.Notification.EXTRA_TITLE).toString().contains(book.title))
+				assertNull(notification.getLargeIcon())
+			}
+		} finally {
+			prefs.edit(commit = true) { if (old == null) remove(key) else putBoolean(key, old) }
+		}
+	}
+
+	@Test fun independentStorageEventRetiresReplacedContainerWithoutClaimingAnotherSpace(): Unit = runBlocking {
+		val (book, copy) = nestedCopy()
+		val snapshot = DiscoveryVisibilityList(PrivateFavouritesIsolation.searchRevision.value, emptyList())
+		val previous = File(root, "old-copy")
+		check(copy.file.renameTo(previous))
+		check(previous.copyRecursively(copy.file))
+		check(copy.file.setLastModified(previous.lastModified()))
+		index.emit(copy)
+		assertFalse(snapshot.isCurrent)
+		ownership.emit(copy)
+		assertNull(db.getFavouriteDownloadIndexDao().findEntry(FavouriteSpace.NORMAL.dbValue, book.id))
+		assertTrue(previous.exists() && copy.file.exists())
 	}
 
 	@Test fun replacementAtUnchangedPathRetiresSnapshot(): Unit = runBlocking {

@@ -78,13 +78,14 @@ class MangaListMapper @Inject constructor(
 		}
 		val options = getOptions(flags)
 		val saved = if (options.isBadgeEnabled(SAVED)) downloads.getKnownDownloadedIds(space, manga.map { it.id }) else emptySet()
+		val sources = savedSources(saved)
 		val overrides = dataRepository.getOverrides()
 		val unreadSnapshot = getUnreadSnapshot(manga, mode, options, flags)
 		manga.mapTo(destination) {
 			toListModelImpl(
 				manga = it,
 				mode = mode,
-				options = if (it.id in saved) options else options and SAVED.inv(),
+				options = if (sources[it.id] == it.source.name) options else options and SAVED.inv(),
 				override = overrides[it.id],
 				unreadCount = unreadSnapshot?.getUnreadCountOrNull(it.id),
 				chapterReadingProgress = unreadSnapshot?.getProgress(it.id, settings.progressIndicatorMode),
@@ -122,7 +123,7 @@ class MangaListMapper @Inject constructor(
 		val privateHistory = if (isolated) ids.chunked(500).flatMap {
 			db.getHistoryDao().findByIds(it)
 		}.filter { it.space == FavouriteSpace.PRIVATE.dbValue }.mapTo(HashSet()) { it.mangaId } else emptySet()
-		val savedIds = if (options.isBadgeEnabled(SAVED)) localMangaIndex.normalSearchSavedIds(ids) else emptySet()
+		val saved = if (options.isBadgeEnabled(SAVED)) savedSources(localMangaIndex.normalSearchSavedIds(ids)) else emptyMap()
 		// HistoryDao's existing Normal visibility rule excludes any Private membership,
 		// including shared membership. Overrides and physical downloads have distinct authority.
 		val protectedReading = privateIds + privateHistory
@@ -142,8 +143,8 @@ class MangaListMapper @Inject constructor(
 				chapterReadingProgress = if (protected) null else unread?.getProgress(item.id, settings.progressIndicatorMode),
 			)
 			when (row) {
-				is MangaGridModel -> row.copy(isSaved = item.id in savedIds)
-				is MangaDetailedListModel -> row.copy(isSaved = item.id in savedIds)
+				is MangaGridModel -> row.copy(isSaved = saved[item.id] == item.source.name)
+				is MangaDetailedListModel -> row.copy(isSaved = saved[item.id] == item.source.name)
 				is MangaCompactListModel -> row
 				else -> row
 			}
@@ -151,6 +152,9 @@ class MangaListMapper @Inject constructor(
 			!filterContent || !settings.isNsfwContentDisabled || (!row.manga.isNsfw() && !row.toMangaWithOverride().isNsfw())
 		}
 	}
+
+	private suspend fun savedSources(ids: Set<Long>): Map<Long, String> =
+		ids.chunked(500).flatMap { db.getMangaDao().findSourceNamesByIds(it) }.associate { it.mangaId to it.source }
 
 	suspend fun toListModel(
 		manga: Manga,

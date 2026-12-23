@@ -853,7 +853,9 @@ class DownloadMaintenanceRegressionTest {
 		assertNotNull(resolver.findSavedManga(remote, FavouriteSpace.NORMAL))
 		assertNull("Shared-root Local index/alias must not leak into Private", resolver.findSavedManga(remote, FavouriteSpace.PRIVATE))
 
-		// If both spaces have independently explicit ownership, they may reference the same artifact.
+		// Positive control: the same layout must also work with a sole Private owner.
+		val dao = db.getFavouriteDownloadIndexDao()
+		dao.delete(FavouriteSpace.NORMAL.dbValue, remote.id)
 		db.getFavouriteDownloadIndexDao().upsert(
 			FavouriteDownloadIndexEntity(remote.id, FavouriteSpace.PRIVATE.dbValue, copy.path),
 		)
@@ -862,6 +864,17 @@ class DownloadMaintenanceRegressionTest {
 		assertTrue(MangaDetails(remote).copy(localManga = privateResolved).mapChapters(
 			-1L, 0, null, emptyList(), false, false,
 		).any { it.chapter.id == 101L && it.isDownloaded })
+		assertNull(resolver.findSavedManga(remote, FavouriteSpace.NORMAL))
+
+		dao.upsert(FavouriteDownloadIndexEntity(remote.id, FavouriteSpace.NORMAL.dbValue, copy.path))
+		val owners = dao.findEntriesByPath(copy.path).toSet()
+		assertEquals(2, owners.size)
+		for (space in FavouriteSpace.entries) {
+			assertNull(resolver.findSavedManga(remote, space))
+			assertFalse(local.delete(parsed.manga, space))
+		}
+		assertEquals(owners, dao.findEntriesByPath(copy.path).toSet())
+		assertTrue(copy.isDirectory)
 	}
 
 	/**

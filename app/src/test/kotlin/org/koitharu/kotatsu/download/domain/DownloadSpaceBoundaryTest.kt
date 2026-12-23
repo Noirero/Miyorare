@@ -31,6 +31,19 @@ class DownloadSpaceBoundaryTest {
 			.allows("/library/private/downloads/a", owned = true))
 	}
 
+	@Test fun platformCacheAliasDoesNotAuthorizeChildLinksOrPrivateFiles() {
+		val cache = temp.newFolder("data")
+		val alias = Files.createSymbolicLink(File(temp.root, "user").toPath(), cache.toPath()).toFile()
+		val local = File(alias, "book").apply { writeText("local") }
+		val restricted = File(cache, "private").apply { mkdir() }
+		val hidden = File(restricted, "book").apply { writeText("private") }
+		val link = Files.createSymbolicLink(File(alias, "link").toPath(), hidden.toPath()).toFile()
+		val normal = DownloadSpaceBoundary.physical(emptyList(), listOf(restricted), alias)!!
+		assertTrue(normal.allowsFile(local, allowUnmanaged = true))
+		assertFalse(normal.allowsFile(link, allowUnmanaged = true))
+		assertFalse(normal.allowsFile(File(alias, "private/book"), allowUnmanaged = true))
+	}
+
 	@Test fun rejectEscapesMissingAndReclassifiedPathsWithoutChangingFiles() {
 		val root = temp.newFolder("root")
 		val nested = File(root, "nested").apply { mkdir() }

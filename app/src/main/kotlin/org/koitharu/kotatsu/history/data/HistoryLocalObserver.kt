@@ -17,7 +17,11 @@ class HistoryLocalObserver @Inject constructor(
 	private val downloads: DownloadedContentClassifier,
 	private val db: MangaDatabase,
 ) {
-	fun downloadedPredicate(space: FavouriteSpace) = downloads.getDownloadedCondition(space, "history.manga_id")
+	fun downloadedPredicate(space: FavouriteSpace, filters: Set<ListFilterOption>): String? = when {
+		ListFilterOption.Downloaded in filters -> downloads.getDownloadedCondition(space, "history.manga_id")
+		ListFilterOption.NOT_DOWNLOADED in filters -> "NOT(${downloads.getDownloadedCondition(space, "history.manga_id")})"
+		else -> null
+	}
 
 	fun observeAll(
 		order: ListSortOrder,

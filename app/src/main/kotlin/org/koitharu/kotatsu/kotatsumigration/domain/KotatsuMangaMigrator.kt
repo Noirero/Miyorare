@@ -179,11 +179,20 @@ class KotatsuMangaMigrator @Inject constructor(
 			// database identity only; it does not move downloaded files on disk.
 			val localIndexDao = database.getLocalMangaIndexDao()
 			for (entry in localIndexDao.findEntries(listOf(oldId))) {
+				require(localIndexDao.findPath(newId)?.let { it == entry.path } != false) {
+					"Migration target already has a different local copy"
+				}
 				localIndexDao.upsert(LocalMangaIndexEntity(mangaId = newId, path = entry.path))
 			}
 			val downloadIndexDao = database.getFavouriteDownloadIndexDao()
 			val downloadOwnership = downloadIndexDao.findEntries(listOf(oldId))
 			if (downloadOwnership.isNotEmpty()) {
+				for (owner in downloadOwnership) {
+					require(downloadIndexDao.findEntriesByPath(owner.path).all { it.space == owner.space } &&
+						downloadIndexDao.findEntry(owner.space, newId)?.let { it.path == owner.path } != false) {
+						"Migration cannot resolve conflicting download ownership"
+					}
+				}
 				downloadIndexDao.upsert(downloadOwnership.map { it.copy(mangaId = newId) })
 			}
 
@@ -201,6 +210,7 @@ class KotatsuMangaMigrator @Inject constructor(
 						percent = h.percent,
 						deletedAt = 0L,
 						chaptersCount = h.chaptersCount,
+						space = h.space,
 					),
 				)
 			}

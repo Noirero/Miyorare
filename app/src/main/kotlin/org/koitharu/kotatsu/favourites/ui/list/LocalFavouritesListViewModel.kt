@@ -305,7 +305,7 @@ class LocalFavouritesListViewModel @Inject constructor(
 					// list item in the navigation cache and parse the book only after the user opens it.
 					item
 				} else {
-					runCatchingCancellable { localMangaRepository.getDetails(item) }.getOrNull()
+					runCatchingCancellable { localMangaRepository.getDetails(item, favouriteSpace) }.getOrNull()
 				}
 			}
 			detailsNavigationCache.putLocalAll(snapshots)

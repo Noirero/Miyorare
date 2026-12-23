@@ -146,7 +146,7 @@ class DownloadWorker @AssistedInject constructor(
 ) : CoroutineWorker(appContext, params) {
 
 	private val task = DownloadTask(params.inputData)
-	private val notificationFactory = notificationFactoryFactory.create(uuid = params.id, isSilent = task.isSilent)
+	private val notificationFactory = notificationFactoryFactory.create(uuid = params.id, space = task.favouriteSpace, isSilent = task.isSilent)
 	private val notificationManager = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
 	@Volatile
@@ -620,6 +620,7 @@ class DownloadWorker @AssistedInject constructor(
 				}
 				publishState(currentState.copy(isIndeterminate = true, isFinalizing = true, phase = DownloadPhase.FINALIZING, retryAttempt = 0, eta = -1L, isStuck = false))
 				observeDownload { "finalize_begin" }
+				if (!isExhentai) checkDestination(task, output.rootFile)
 				output.mergeWithExisting()
 				if (!isExhentai) checkDestination(task, output.rootFile)
 				output.finish()
@@ -669,7 +670,12 @@ class DownloadWorker @AssistedInject constructor(
 				withContext(NonCancellable) {
 					publishedDirectory?.let { runCatching { android.system.Os.close(it) } }
 					publishedDirectory = null
-					runCatchingCancellable { output?.cleanup() }.onFailure(Throwable::printStackTraceDebug)
+					runCatchingCancellable {
+						output?.let {
+							if (!isExhentai) checkDestination(task, it.rootFile)
+							it.cleanup()
+						}
+					}.onFailure(Throwable::printStackTraceDebug)
 					output?.closeQuietly()
 					val committed = output?.committedFile
 					if (!isCompleted && isExhentai && committed != null) {
@@ -1018,7 +1024,7 @@ class DownloadWorker @AssistedInject constructor(
 	}
 
 	private suspend fun isPublicForDiagnostics(mangaId: Long): Boolean =
-		!settings.isIncognitoModeEnabled &&
+		task.favouriteSpace == FavouriteSpace.NORMAL && !settings.isIncognitoModeEnabled &&
 			runCatchingCancellable { !database.getPrivateFavouritesDao().isPrivateOnly(mangaId) }.getOrDefault(false)
 
 	private inline fun observeDownload(message: () -> String) {
