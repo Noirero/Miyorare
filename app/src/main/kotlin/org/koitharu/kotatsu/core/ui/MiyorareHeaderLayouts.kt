@@ -404,9 +404,22 @@ class MiyorareFavouritesHeaderLayout @JvmOverloads constructor(
 			} else {
 				// The wrapper owns the one glass surface, including the independent reveal target.
 				this@MiyorareFavouritesHeaderLayout.findViewById<View>(R.id.favourites_content_controls)
-					?.let {
-						it.background = search?.let { style -> StyledSurface(it, style, surfaceRadius) }
-							?: createNormalGlassSurface(glass!!, surfaceRadius, density, selected = false)
+					?.let { wrapper ->
+						val group = this
+						val location = IntArray(2)
+						wrapper.background = search?.let { style ->
+							StyledSurface(wrapper, style, surfaceRadius, selection = { area ->
+								val button = group.findViewById<View>(group.checkedButtonId)
+								if (button != null && button.isShown) {
+									button.getLocationInWindow(location)
+									area.set(location[0], location[1], location[0] + button.width, location[1] + button.height)
+								}
+							})
+						} ?: createNormalGlassSurface(glass!!, surfaceRadius, density, selected = false)
+						if (search != null) wrapper.findViewById<ImageButton>(R.id.button_favourites_heading_show)?.apply {
+							imageTintList = ColorStateList.valueOf(search.ink)
+							background = RippleDrawable(ColorStateList.valueOf(search.edge), null, null)
+						}
 					}
 				null
 			}
@@ -436,22 +449,16 @@ class MiyorareFavouritesHeaderLayout @JvmOverloads constructor(
 				),
 			)
 			for (index in 0 until childCount) {
-				(getChildAt(index) as? MaterialButton)?.apply applyButton@{
+				(getChildAt(index) as? MaterialButton)?.apply {
 					setTextColor(text)
 					cornerRadius = controlRadius
 					if (privateFavourites) {
 						backgroundTintList = fills
 						this.strokeWidth = 0
 					} else {
-						// One stateful background owns the selected fill + crisp edge + soft halo.
-						// Do not layer a second Material stroke/foreground over it.
+						// The rail paints the checked region all the way to its outer edge.
 						backgroundTintList = null
-						background = if (search != null) {
-							StateListDrawable().apply {
-								addState(intArrayOf(android.R.attr.state_checked),
-									StyledSurface(this@applyButton, search, controlRadius.toFloat(), selected = true))
-							}
-						} else createNormalContentToggleBackground(
+						background = if (search != null) null else createNormalContentToggleBackground(
 							glass = glass!!,
 							radius = controlRadius.toFloat(),
 						)

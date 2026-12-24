@@ -1,9 +1,10 @@
 package org.koitharu.kotatsu.main.ui.nav
 
+import androidx.compose.runtime.mutableStateMapOf
 import org.koitharu.kotatsu.core.prefs.SurfacePart
 import org.koitharu.kotatsu.core.ui.SurfaceMaterial
 import org.koitharu.kotatsu.core.ui.rememberSurface
-import org.koitharu.kotatsu.core.ui.styledSurface
+import androidx.compose.runtime.remember
 import android.content.res.ColorStateList
 import android.graphics.PorterDuff
 import android.widget.ImageView
@@ -82,6 +83,7 @@ fun LegacyGlowNavBar(
 	val visibleItems = items.take(MAX_LEGACY_ITEMS)
 	if (visibleItems.isEmpty()) return
 
+	val tabAreas = remember { mutableStateMapOf<Int, Rect>() }
 	val material = if (emphasizeFavourites) rememberSurface(SurfacePart.NAVIGATION) else null
 	val accent = MaterialTheme.colorScheme.primary
 	val lightMode = MaterialTheme.colorScheme.background.luminance() >= 0.5f
@@ -209,6 +211,7 @@ fun LegacyGlowNavBar(
 			.padding(2.dp),
 	) {
 		NavigationMotionSurface(
+			selection = { if (indicatorMoving) null else tabAreas[previewId ?: selectedId] },
 			modifier = Modifier.fillMaxWidth(),
 			shape = barShape,
 			color = Color(navigationBackgroundColor(barContainer.toArgb(), favouritesGlass != null, solidBackground)),
@@ -257,7 +260,11 @@ fun LegacyGlowNavBar(
 						lightMode = lightMode,
 						compactLabel = visibleItems.size >= MAX_LEGACY_ITEMS,
 						modifier = Modifier.weight(1f)
-							.onGloballyPositioned { onTabBounds(item.id, it.boundsInWindow()) },
+							.onGloballyPositioned {
+								val area = it.boundsInWindow()
+								if (material != null) tabAreas[item.id] = area
+								onTabBounds(item.id, area)
+							},
 						onClick = {
 							if (item.id == selectedId) onItemReselected(item.id) else onItemSelected(item.id)
 						},
@@ -387,9 +394,8 @@ private fun LegacyGlowNavItem(
 				.fillMaxWidth()
 				.height(itemHeight)
 				.then(
-					if (selected && showSelectionChrome && material != null) {
-						Modifier.styledSurface(material, MiyorareFavouritesVisualSpec.BOTTOM_NAV_ITEM_RADIUS_DP.dp,
-							androidx.compose.ui.platform.LocalView.current, selected = true)
+					if (material != null) {
+						Modifier
 					} else if (selected && showSelectionChrome && emphasizeFavourites) {
 						Modifier
 							.drawBehind {

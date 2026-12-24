@@ -358,7 +358,9 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 		setupPrivateHub(binding)
 		binding.textFavouritesTitle.setOnClickListener { switchFavouritesSpace() }
 		binding.stubEmpty.setOnInflateListener(this)
-		binding.toggleContentType.addOnButtonCheckedListener { _, checkedId, isChecked ->
+		binding.toggleContentType.addOnButtonCheckedListener { group, checkedId, isChecked ->
+			val rail = group.parent as? View
+			if (rail?.background is StyledSurface) rail.invalidate()
 			if (!isChecked) return@addOnButtonCheckedListener
 			val type = when (checkedId) {
 				R.id.button_content_novel -> FavouriteContentType.NOVEL

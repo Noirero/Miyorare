@@ -46,6 +46,16 @@ internal data class SurfaceMaterial(
 	val reduceMotion: Boolean,
 ) {
 	val solid get() = opacity(fill, 1f)
+
+	// One inset hairline. Soft Glass has no hard perimeter.
+	val rimDp get() = depth * when (style) {
+		SurfaceStyle.LUMINOUS -> .85f
+		SurfaceStyle.LIQUID -> .55f
+		SurfaceStyle.CALM -> .30f
+		SurfaceStyle.SOFT, SurfaceStyle.DEFAULT -> 0f
+		SurfaceStyle.ACRYLIC -> .40f
+		SurfaceStyle.RAISED -> .75f
+	}
 }
 
 private data class Finish(

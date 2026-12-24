@@ -23,6 +23,11 @@ class SurfacePaletteTest {
 						val material = requireNotNull(SurfaceStyles(SurfaceChoice(style, strength))
 							.material(part, tokens, true, false, true))
 						val key = "$preset dark=$dark amoled=$amoled $part $style $strength"
+						assertTrue(key, material.rimDp in 0f..0.85f)
+						assertEquals(key, strength == 0 || style == SurfaceStyle.SOFT, material.rimDp == 0f)
+						if (strength == 100) {
+							assertEquals(key, style == SurfaceStyle.LUMINOUS, material.rimDp > .8f)
+						}
 						assertEquals(key, tokens.content, material.ink)
 						assertEquals(key, dark, luma(material.body) < luma(material.ink))
 						if (dark) assertTrue(key, luma(material.body) < .18)

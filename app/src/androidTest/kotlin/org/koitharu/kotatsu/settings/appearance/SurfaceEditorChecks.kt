@@ -29,6 +29,7 @@ import org.junit.Assert.*
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.prefs.*
 import org.koitharu.kotatsu.core.ui.MiyorareHeaderShapeDrawable
+import org.koitharu.kotatsu.core.ui.StyledSurface
 import org.koitharu.kotatsu.core.ui.SurfaceTokens
 import org.koitharu.kotatsu.core.ui.adaptiveGlass
 import org.koitharu.kotatsu.core.ui.material
@@ -193,5 +194,23 @@ internal fun checkSurfacePixels(compose: ComposeContentTestRule) {
 		artwork.onPreDraw()
 		assertEquals(0L, artwork.frame)
 		assertEquals(0, sample(68))
+
+		// A checked segment reaches both edges of the rail, even with padded
+		// child bounds. Interior pixels must have no inset border or shadow.
+		val origin = IntArray(2).also(strip::getLocationInWindow)
+		for (part in listOf(SurfacePart.NAVIGATION, SurfacePart.SEARCH)) {
+			val finish = requireNotNull(SurfaceStyles(SurfaceChoice(SurfaceStyle.RAISED, 100))
+				.material(part, palettes.first().surfaceTokens(), true, false, true))
+			val image = Bitmap.createBitmap(240, 80, Bitmap.Config.ARGB_8888)
+			val rail = StyledSurface(strip, finish, 32f, selection = { rect ->
+				rect.set(14, 12, 96, 68)
+				rect.offset(origin[0], origin[1])
+			})
+			rail.setBounds(0, 0, 240, 80)
+			rail.draw(Canvas(image))
+			for (y in 7..72) assertEquals(finish.selectedFace, image.getPixel(48, y))
+			assertEquals(finish.selectedFace, image.getPixel(7, 40))
+			assertNotEquals(finish.selectedFace, image.getPixel(170, 40))
+		}
 	}
 }

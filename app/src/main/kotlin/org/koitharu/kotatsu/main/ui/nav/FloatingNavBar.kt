@@ -1,5 +1,6 @@
 package org.koitharu.kotatsu.main.ui.nav
 
+import androidx.compose.runtime.mutableStateMapOf
 import org.koitharu.kotatsu.core.prefs.SurfacePart
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.platform.LocalView
@@ -159,6 +160,7 @@ fun FloatingNavBar(
 			identity == Color.Black.toArgb()
 		}
 	}
+	val tabAreas = remember { mutableStateMapOf<Int, Rect>() }
 	val material = if (emphasizeFavourites) rememberSurface(SurfacePart.NAVIGATION) else null
 	// The legacy solid switch belongs to the default bar. An explicit finish
 	// owns its own opacity, including Raised, zero effect and economy mode.
@@ -372,6 +374,7 @@ fun FloatingNavBar(
 			Modifier
 		}
 		NavigationMotionSurface(
+			selection = { if (indicatorMoving) null else tabAreas[previewId ?: selectedId] },
 			modifier = Modifier
 				.then(if (material == null) normalFavouritesGlow else Modifier)
 				.shadow(if (isMiyorareModern) if (emphasizeFavourites) 0.dp else 4.dp else 8.dp, barShape, clip = false)
@@ -413,7 +416,11 @@ fun FloatingNavBar(
 						showSelectionChrome = !indicatorMoving,
 						layoutSelected = item.id == selectedId,
 						hideLabel = previewId != null && previewId != selectedId,
-						modifier = Modifier.onGloballyPositioned { onTabBounds(item.id, it.boundsInWindow()) },
+						modifier = Modifier.onGloballyPositioned {
+							val area = it.boundsInWindow()
+							if (material != null) tabAreas[item.id] = area
+							onTabBounds(item.id, area)
+						},
 						showLabel = showLabels,
 						colors = effectiveColors,
 						isMiyorareModern = isMiyorareModern,
@@ -455,6 +462,7 @@ internal fun rememberNavigationArtwork(material: SurfaceMaterial?): NavigationAr
  */
 @Composable
 internal fun NavigationMotionSurface(
+	selection: () -> Rect?,
 	modifier: Modifier,
 	shape: Shape,
 	color: Color,
@@ -469,6 +477,11 @@ internal fun NavigationMotionSurface(
 		Surface(
 			modifier = Modifier.matchParentSize().styledSurface(
 				material, MiyorareFavouritesVisualSpec.BOTTOM_NAV_RADIUS_DP.dp, LocalView.current, artwork = artwork,
+				selection = { target ->
+					selection()?.let { tab ->
+						target.set(tab.left.toInt(), tab.top.toInt(), tab.right.toInt(), tab.bottom.toInt())
+					}
+				},
 			),
 			shape = shape,
 			color = if (material == null) color else Color.Transparent,
@@ -626,10 +639,8 @@ private fun FloatingNavItem(
 				},
 			)
 			.then(
-				if (material != null && selected && showSelectionChrome) Modifier.styledSurface(
-					material, MiyorareFavouritesVisualSpec.BOTTOM_NAV_ITEM_RADIUS_DP.dp,
-					androidx.compose.ui.platform.LocalView.current, selected = true,
-				) else if (selectedBrush != null) Modifier.background(selectedBrush, itemShape)
+				if (material != null) Modifier
+				else if (selectedBrush != null) Modifier.background(selectedBrush, itemShape)
 				else Modifier.background(if (showSelectionChrome) container else Color.Transparent, itemShape),
 			)
 			.combinedClickable(onClick = onClick, onLongClick = onLongClick)

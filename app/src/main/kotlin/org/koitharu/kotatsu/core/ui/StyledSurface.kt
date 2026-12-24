@@ -84,6 +84,7 @@ internal fun Modifier.styledSurface(
 	selected: Boolean = false,
 	preview: Boolean = false,
 	artwork: NavigationArtwork? = null,
+	selection: ((Rect) -> Unit)? = null,
 ): Modifier {
 	if (material == null) return this
 	val origin = IntArray(2)
@@ -92,7 +93,9 @@ internal fun Modifier.styledSurface(
 		origin[0] = position.x.toInt()
 		origin[1] = position.y.toInt()
 	}.drawWithCache {
-		val drawable = StyledSurface(view, material, radius.toPx(), selected, origin = origin, preview = preview, artwork = artwork)
+		val drawable = StyledSurface(view, material, radius.toPx(), selected,
+			origin = origin, preview = preview, artwork = artwork, selection = selection,
+		)
 		drawable.setBounds(0, 0, size.width.toInt(), size.height.toInt())
 		onDrawBehind { drawIntoCanvas { drawable.draw(it.nativeCanvas) } }
 	}
@@ -131,6 +134,7 @@ internal class StyledSurface(
 	private val origin: IntArray? = null,
 	private val preview: Boolean = false,
 	private val artwork: NavigationArtwork? = null,
+	private val selection: ((Rect) -> Unit)? = null,
 ) : GradientDrawable() {
 	private val density = host.resources.displayMetrics.density
 	private val rim = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
@@ -141,12 +145,12 @@ internal class StyledSurface(
 		style = Paint.Style.STROKE
 		color = material.shade
 	}
-	private val glint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
-	private val bevel = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+	private val segment = Rect()
+	private val window = IntArray(2)
+	private val accent = Paint().apply { color = material.selectedFace }
 	private val depth = material.depth
 	private val raised = material.raised
 	private val brilliant = material.style == SurfaceStyle.LUMINOUS
-	private val liquid = material.style == SurfaceStyle.LIQUID
 	private val soft = material.style == SurfaceStyle.SOFT
 	private val calm = material.style == SurfaceStyle.CALM
 	private val matte = material.style == SurfaceStyle.ACRYLIC
@@ -164,8 +168,8 @@ internal class StyledSurface(
 		area.set(r)
 		clip.reset()
 		clip.addRoundRect(area, radius, radius, Path.Direction.CW)
-		area.inset(density / 2, density / 2)
-		val clear = opacity(material.edge, 0f)
+		rim.strokeWidth = material.rimDp * density
+		area.inset(rim.strokeWidth / 2, rim.strokeWidth / 2)
 		val top = r.top.toFloat()
 		val bottom = r.bottom.toFloat()
 		relief.shader = LinearGradient(
@@ -184,48 +188,37 @@ internal class StyledSurface(
 				floatArrayOf(0f, .08f, .28f, .41f, .78f, 1f), Shader.TileMode.CLAMP,
 			)
 		}
-		if (liquid || brilliant) {
-			glint.shader = LinearGradient(
-				area.left, top, area.right, bottom,
-				intArrayOf(clear, material.shine, clear, material.edge, clear, material.shine, clear),
-				floatArrayOf(0f, .105f, .33f, .54f, .68f, .91f, 1f), Shader.TileMode.CLAMP,
-			)
-		}
+		val edge = material.edge
 		rim.shader = LinearGradient(
-			r.left.toFloat(), r.top.toFloat(), r.right.toFloat(), r.bottom.toFloat(),
-			intArrayOf(material.shine, material.edge, material.shade, material.edge, material.shine),
-			floatArrayOf(0f, .21f, .52f, .82f, 1f), Shader.TileMode.CLAMP,
-		)
-		bevel.shader = LinearGradient(
-			0f, r.top.toFloat(), 0f, r.bottom.toFloat(),
-			intArrayOf(material.shine, clear, clear, material.shade, material.edge),
-			floatArrayOf(0f, .21f, .66f, .9f, 1f), Shader.TileMode.CLAMP,
+			area.left, top, area.right, bottom,
+			if (raised) intArrayOf(material.shine, edge, material.shade)
+			else intArrayOf(material.shine, edge, material.shine, edge, material.shine),
+			null, Shader.TileMode.CLAMP,
 		)
 	}
 
 	override fun draw(canvas: Canvas) {
 		if (bounds.isEmpty) return
-		if (depth > 0f && (!selected || raised)) {
-			// A feathered exterior shadow without a software layer or a larger hit box.
+		if (selected) {
+			// Synthetic preview state only. Real controls share their parent rail.
+			canvas.drawPath(clip, relief)
+			return
+		}
+		if (depth > 0f) {
 			val save = canvas.save()
 			canvas.clipOutPath(clip)
-			canvas.translate(0f, density * depth * if (raised && !selected) 3.5f else 1.4f)
-			val spread = density * if (raised && !selected) 13f else if (soft) 12f else 6f
-			val alpha = material.shade ushr 24
-			shadow.strokeWidth = spread
-			shadow.alpha = alpha / 6
-			canvas.drawRoundRect(area, radius, radius, shadow)
-			shadow.strokeWidth = spread * .52f
-			shadow.alpha = alpha / 3
+			canvas.translate(0f, density * depth * if (raised) 2.2f else .8f)
+			shadow.strokeWidth = density * depth * if (raised || soft) 4f else 2f
+			shadow.alpha = (material.shade ushr 24) / 5
 			canvas.drawRoundRect(area, radius, radius, shadow)
 			canvas.restoreToCount(save)
 		}
 		var painted = false
-		if (depth > 0f && (selected || material.blurDp == 0f)) {
+		if (depth > 0f && material.blurDp == 0f) {
 			canvas.drawPath(clip, relief)
 			painted = true
 		}
-		if (!selected && material.blurDp > 0f) {
+		if (material.blurDp > 0f) {
 			val save = canvas.save()
 			try {
 				canvas.clipPath(clip)
@@ -243,45 +236,33 @@ internal class StyledSurface(
 		// Navigation can be attached before the wallpaper. Use its contrast-checked
 		// translucent fill over the live list until the artwork becomes available.
 		if (!painted) super.draw(canvas)
-		if (depth == 0f) return
-		val save = canvas.save()
-		canvas.clipPath(clip)
-		if (!matte && !calm && !soft) {
-			// Keep reflections within the perimeter, away from labels and icons.
-			val width = when {
-				raised -> 18f
-				brilliant -> 12f
-				liquid -> 7f
-				else -> 3f
+		selection?.let { locate ->
+			segment.setEmpty()
+			locate(segment)
+			if (!segment.isEmpty) {
+				if (origin == null) host.getLocationInWindow(window) else origin.copyInto(window)
+				segment.offset(-window[0], -window[1])
+				// Extend the state through the rail padding. Its only rounded corners
+				// are those of the rail itself, including in right-to-left layouts.
+				val snap = bounds.height() / 3
+				if (segment.left - bounds.left < snap) segment.left = bounds.left
+				if (bounds.right - segment.right < snap) segment.right = bounds.right
+				segment.top = bounds.top
+				segment.bottom = bounds.bottom
+				val save = canvas.save()
+				canvas.clipPath(clip)
+				canvas.drawRect(segment, accent)
+				canvas.restoreToCount(save)
 			}
-			bevel.strokeWidth = (width * density * depth).coerceAtMost(area.height() * .38f)
-			bevel.alpha = if (brilliant || raised) 156 else 68
-			canvas.drawRoundRect(area, radius, radius, bevel)
-			if (raised || brilliant || liquid) {
-				bevel.strokeWidth *= .46f
-				bevel.alpha = if (brilliant) 196 else 124
-				canvas.drawRoundRect(area, radius, radius, bevel)
+		}
+		if (rim.strokeWidth > 0f) {
+			rim.alpha = when {
+				brilliant || raised -> 240
+				calm || matte -> 96
+				else -> 155
 			}
+			canvas.drawRoundRect(area, radius, radius, rim)
 		}
-		// Soft Glass has no hard outline. Its edge comes from the diffuse wash.
-		if (soft) {
-			canvas.restoreToCount(save)
-			return
-		}
-		rim.alpha = if (calm) 130 else 255
-		rim.strokeWidth = density * when {
-			brilliant -> 1.55f
-			liquid -> 1.1f
-			raised -> .55f
-			else -> .9f
-		}
-		canvas.drawRoundRect(area, radius, radius, rim)
-		if (liquid || brilliant) {
-			// Short, irregular highlights on the curved ends, outside the text band.
-			glint.strokeWidth = density * depth * if (brilliant) 6.5f else 3.4f
-			canvas.drawRoundRect(area, radius, radius, glint)
-		}
-		canvas.restoreToCount(save)
 	}
 
 	private fun wallpaperView(): View? {
@@ -379,7 +360,7 @@ internal fun adaptiveGlass(material: SurfaceMaterial, blur: RenderEffect, width:
 		uniform float ink;
 		uniform float2 size;
 		uniform float4 optics;
-		uniform float2 gloss;
+		uniform float gloss;
 		layout(color) uniform half4 light;
 		layout(color) uniform half4 accent;
 		half4 main(float2 xy) {
@@ -387,15 +368,13 @@ internal fun adaptiveGlass(material: SurfaceMaterial, blur: RenderEffect, width:
 			// Follow the curved ends too, including the round search actions.
 			float2 p = (xy - 0.5 * size) / size.y;
 			float2 delta = float2(max(0.0, abs(p.x) - max(0.0, 0.5 * size.x / size.y - 0.5)), p.y);
-			float edge = smoothstep(0.22, 0.48, length(delta));
+			float edge = smoothstep(0.36, 0.50, length(delta));
 			float2 shift = float2(sign(p.x) * delta.x, delta.y) * (edge * optics.x);
-			float3 art = artwork.eval(xy - size.y * 0.30 * shift).rgb;
+			float3 art = artwork.eval(xy - size.y * 0.065 * shift).rgb;
 			float gray = dot(art, float3(0.2126, 0.7152, 0.0722));
-			// Calm glass keeps reflected colour. Only attenuate its chroma.
-			art = mix(art, float3(gray), 0.39 * optics.y);
-			// A quiet veil follows the light in the source. In night mode only
-			// the periphery can pass the contrast ceiling below.
-			art = mix(art, light.rgb, optics.y * (0.10 + 0.19 * gray));
+			// Each finish has a single tint across the entire face.
+			art = mix(art, float3(gray), 0.64 * optics.y);
+			art = mix(art, light.rgb, 0.14 * optics.y);
 			float3 base = mix(art, tint.rgb, tint.a);
 			if (optics.z > 0.0) {
 				float grain = fract(52.982 * fract(dot(floor(xy), float2(0.06711, 0.00584)))) - 0.5;
@@ -403,38 +382,37 @@ internal fun adaptiveGlass(material: SurfaceMaterial, blur: RenderEffect, width:
 				base = mix(base, accent.rgb, optics.z * wash * 0.48);
 				base += optics.z * (grain * 0.064 + (0.5 - uv.y) * 0.20);
 			}
-			if (optics.w > 0.0) {
-				float haze = smoothstep(0.0, 0.75, length(uv - float2(0.65, 0.75)));
-				base = mix(base, light.rgb, optics.w * (0.23 + 0.32 * haze));
-			}
+			base = mix(base, light.rgb, 0.35 * optics.w);
+			base = mix(base, accent.rgb, 0.10 * optics.w);
 			float glimmer = 0.0;
-			if (gloss.y > 0.0) {
+			if (gloss > 0.0) {
 				float diagonal = uv.x + uv.y * 0.19;
 				float band = 1.0 - smoothstep(0.01, 0.19, abs(diagonal - 0.32));
 				float sweep = 1.0 - smoothstep(0.0, 0.22, abs(diagonal - 1.0));
-				glimmer = gloss.y * (0.70 * band + 0.42 * sweep + 0.23 * (1.0 - uv.y));
+				glimmer = gloss * (0.70 * band + 0.42 * sweep + 0.23 * (1.0 - uv.y));
 				// Two soft reflections over the wallpaper, without an extra opaque tint.
-				base = mix(base, accent.rgb, gloss.y * 0.15);
+				base = mix(base, accent.rgb, gloss * 0.15);
 				base = mix(base, light.rgb, 0.66 * glimmer);
 			}
 			base = clamp(base, 0.0, 1.0);
 			float3 rgb = toLinearSrgb(base);
 			float y = dot(rgb, float3(0.2126, 0.7152, 0.0722));
-			// Keep a readable centre. Match the shoulder to the source brightness,
-			// leaving the outer glass clear rather than dimming the entire capsule.
+			// Use the same contrast curve all the way to the boundary. A radial
+			// blend back to uncorrected art would draw a pale ring around dark ink.
 			if (ink > 0.18) {
 				float limit = max(0.001, (ink + 0.05) / 4.6 - 0.05);
-				float frost = max(optics.y * 0.52, optics.w);
-				float target = min(y, limit * mix(0.41 + 0.59 * sqrt(y), 0.98, frost));
+				float tone = 0.24 + 0.76 * sqrt(y);
+				tone = mix(tone, 0.52 + 0.26 * y, optics.y);
+				tone = mix(tone, 0.88 + 0.12 * y, optics.w);
+				tone = mix(tone, 1.0, min(1.0, glimmer));
+				float target = min(y, limit * tone);
 				rgb *= target / max(y, 0.00001);
 			} else {
 				float limit = min(0.999, (ink + 0.05) * 4.6 - 0.05);
 				float target = max(y, limit + 0.32 * (1.0 - limit) * y);
 				rgb += (1.0 - rgb) * ((target - y) / max(1.0 - y, 0.00001));
 			}
-			float3 face = fromLinearSrgb(rgb);
-			float transmission = min(1.0, gloss.x + 0.64 * optics.y + 0.84 * optics.w + 0.28 * optics.z + glimmer);
-			return half4(mix(face, base, edge * transmission), 1.0);
+			return half4(fromLinearSrgb(rgb), 1.0);
 		}
 	""".trimIndent())
 	shader.setColorUniform("tint", material.glass)
@@ -443,12 +421,7 @@ internal fun adaptiveGlass(material: SurfaceMaterial, blur: RenderEffect, width:
 	shader.setFloatUniform("size", width.toFloat(), height.toFloat())
 	val optics = material.optics
 	shader.setFloatUniform("optics", optics.refraction, optics.desaturation, optics.grain, optics.diffusion)
-	val lip = when (material.style) {
-		SurfaceStyle.LIQUID -> material.depth
-		SurfaceStyle.LUMINOUS -> .62f * material.depth
-		else -> 0f
-	}
-	shader.setFloatUniform("gloss", lip, optics.reflection)
+	shader.setFloatUniform("gloss", optics.reflection)
 	shader.setFloatUniform("ink", luma(material.ink).toFloat())
 	return RenderEffect.createChainEffect(RenderEffect.createRuntimeShaderEffect(shader, "artwork"), blur)
 }
