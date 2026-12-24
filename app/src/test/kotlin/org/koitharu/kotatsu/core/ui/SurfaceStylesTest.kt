@@ -98,6 +98,21 @@ class SurfaceStylesTest {
 		assertEquals(SurfaceStyle.LIQUID, full.minBy { it.value.glass ushr 24 }.key)
 		assertEquals(SurfaceStyle.LUMINOUS, full.maxBy { it.value.shine ushr 24 }.key)
 		assertEquals(SurfaceStyle.ACRYLIC, full.maxBy { it.value.blurDp }.key)
+		val liquid = full.getValue(SurfaceStyle.LIQUID)
+		val luminous = full.getValue(SurfaceStyle.LUMINOUS)
+		val calm = full.getValue(SurfaceStyle.CALM)
+		val soft = full.getValue(SurfaceStyle.SOFT)
+		assertTrue((luminous.glass ushr 24) - (liquid.glass ushr 24) >= 60)
+		assertTrue((soft.glass ushr 24) - (calm.glass ushr 24) >= 90)
+		assertTrue(full.getValue(SurfaceStyle.ACRYLIC).glass ushr 24 >= 200)
+		assertEquals(SurfaceStyle.RAISED, full.maxBy { it.value.shade ushr 24 }.key)
+		for (style in styles) {
+			val fallback = requireNotNull(SurfaceStyles(SurfaceChoice(style, 100))
+				.material(nav, colors, true, false, true, solid = true))
+			assertNotEquals(style.name, fallback.crest, fallback.recess)
+			assertEquals(255, fallback.crest ushr 24)
+			assertEquals(255, fallback.recess ushr 24)
+		}
 		assertEquals(colors.surface, full.getValue(SurfaceStyle.SOFT).ink)
 		assertEquals(colors.content, full.getValue(SurfaceStyle.LIQUID).ink)
 	}

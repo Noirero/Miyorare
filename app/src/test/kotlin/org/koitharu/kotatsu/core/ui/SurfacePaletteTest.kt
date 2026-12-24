@@ -25,6 +25,10 @@ class SurfacePaletteTest {
 						val key = "$preset dark=$dark amoled=$amoled $part $style $strength"
 						assertTrue(key, minimumContrast(material.fill, material.ink) >= 4.5)
 						assertTrue(key, minimumContrast(material.selection, material.selectedInk) >= 4.5)
+						assertTrue(key, minimumContrast(material.body, material.ink) >= 4.5)
+						assertTrue(key, minimumContrast(material.crest, material.ink) >= 4.5)
+						assertTrue(key, minimumContrast(material.recess, material.ink) >= 4.5)
+						assertTrue(key, minimumContrast(material.selectedCrest, material.selectedInk) >= 4.5)
 						if (part != SurfacePart.CATEGORIES) {
 							assertEquals(key, tokens.accent, material.selection)
 							identities += material.selection

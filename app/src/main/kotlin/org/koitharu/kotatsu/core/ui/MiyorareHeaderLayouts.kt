@@ -302,7 +302,7 @@ class MiyorareFavouritesHeaderLayout @JvmOverloads constructor(
 			ColorUtils.setAlphaComponent(Color.WHITE, 232)
 		}
 
-		applyGlobalAppBarChrome(palette, privateFavourites, sharedNormalBackdrop)
+		applyGlobalAppBarChrome(palette, privateFavourites, sharedNormalBackdrop, search)
 		if (privateFavourites) findViewById<android.widget.EditText>(R.id.private_search)?.apply {
 			val fill = palette.favouritesControlFill(privateFavourites)
 			val foreground = favouritesControlForeground(fill)
@@ -755,6 +755,7 @@ class MiyorareFavouritesHeaderLayout @JvmOverloads constructor(
 		palette: MiyorareViewPalette,
 		privateFavourites: Boolean,
 		sharedNormalBackdrop: Boolean,
+		search: SurfaceMaterial?,
 	) {
 		val appBar = rootView.findViewById<AppBarLayout>(R.id.appbar) ?: return
 		val searchBar = rootView.findViewById<SearchBar>(R.id.search_bar)
@@ -907,7 +908,7 @@ class MiyorareFavouritesHeaderLayout @JvmOverloads constructor(
 				elevation = 0f
 			}
 		}
-		rootView.applySurfaceSearch(palette)
+		rootView.applySurfaceSearch(palette, search)
 	}
 
 	private fun isPrivateFavouritesHost(): Boolean {

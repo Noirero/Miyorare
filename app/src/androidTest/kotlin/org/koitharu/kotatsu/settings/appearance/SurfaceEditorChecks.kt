@@ -118,7 +118,12 @@ internal fun checkSurfacePixels(compose: ComposeContentTestRule) {
 			bitmap.getPixel((i % 64) * bitmap.width / 64, (i / 64) * bitmap.height / 40)
 		}
 		for ((other, baseline) in samples) {
-			val changed = pixels.indices.count { pixels[it] != baseline[it] }
+			// Ignore tiny rounding changes. At least one channel must move by twelve levels.
+			val changed = pixels.indices.count { i ->
+				(0..16 step 8).any { shift ->
+					kotlin.math.abs((pixels[i] shr shift and 255) - (baseline[i] shr shift and 255)) >= 12
+				}
+			}
 			assertTrue("$style and $other should visibly differ ($changed samples)", changed > pixels.size / 20)
 		}
 		samples[style] = pixels

@@ -125,16 +125,20 @@ fun View.applyMiyorareSharedMainChrome() {
     applySurfaceSearch(palette)
 }
 
-internal fun View.applySurfaceSearch(palette: MiyorareViewPalette) {
-    val style = surfaceMaterial(SurfacePart.SEARCH, palette) ?: return
+internal fun View.applySurfaceSearch(palette: MiyorareViewPalette, resolved: SurfaceMaterial? = null) {
     val radius = resources.displayMetrics.density * MiyorareFavouritesVisualSpec.SEARCH_RADIUS_DP
     val row = findViewById<ViewGroup>(R.id.layout_search) ?: return
+    // The Favourites header calls this on the window decor. Resolve the Activity
+    // from the inflated row, since a DecorContext can end at the application.
+    val style = resolved ?: row.surfaceMaterial(SurfacePart.SEARCH, palette) ?: return
     val controls = mutableListOf<View>()
     row.findViewById<SearchBar>(R.id.search_bar)?.apply {
         controls.add(this)
         backgroundTintList = ColorStateList.valueOf(Color.TRANSPARENT)
         textView.setHintTextColor(style.ink)
         textView.setTextColor(style.ink)
+        textView.compoundDrawableTintList = ColorStateList.valueOf(style.ink)
+        setStrokeWidth(0f)
         navigationIcon?.mutate()?.setTint(style.ink)
         foreground = null
     }

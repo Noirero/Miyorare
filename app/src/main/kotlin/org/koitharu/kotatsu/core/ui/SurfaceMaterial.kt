@@ -19,6 +19,10 @@ internal data class SurfaceMaterial(
 	val style: SurfaceStyle,
 	val depth: Float,
 	val glass: Int,
+	val body: Int,
+	val crest: Int,
+	val recess: Int,
+	val selectedCrest: Int,
 	val ink: Int,
 	val selection: Int,
 	val selectedInk: Int,
@@ -39,12 +43,12 @@ private data class Finish(
 
 private fun SurfaceStyle.finish() = when (this) {
 	SurfaceStyle.DEFAULT -> null
-	SurfaceStyle.LIQUID -> Finish(.075f, .91f, 5f, .82f, .78f, .26f)
-	SurfaceStyle.CALM -> Finish(.025f, .70f, 10f, .32f, .28f, .10f)
-	SurfaceStyle.LUMINOUS -> Finish(.23f, .84f, 7f, .98f, 1f, .48f)
-	SurfaceStyle.ACRYLIC -> Finish(.41f, .38f, 23f, .24f, .13f, .29f)
-	SurfaceStyle.SOFT -> Finish(.19f, .54f, 15f, .51f, .38f, .21f)
-	SurfaceStyle.RAISED -> Finish(.27f, 0f, 0f, .12f, .86f, .52f)
+	SurfaceStyle.LIQUID -> Finish(.10f, .96f, 4f, .78f, .76f, .34f)
+	SurfaceStyle.CALM -> Finish(.035f, .77f, 11f, .19f, .10f, .07f)
+	SurfaceStyle.LUMINOUS -> Finish(.42f, .65f, 6f, 1f, 1f, .44f)
+	SurfaceStyle.ACRYLIC -> Finish(.52f, .16f, 24f, .14f, .06f, .26f)
+	SurfaceStyle.SOFT -> Finish(.105f, .32f, 16f, .43f, .31f, .13f)
+	SurfaceStyle.RAISED -> Finish(.34f, 0f, 0f, .10f, .93f, .83f)
 }
 
 internal fun SurfaceStyles.material(
@@ -74,7 +78,7 @@ internal fun SurfaceStyles.material(
 	}
 	val paper = if (pearl) light else tokens.surface
 	val ink = opacity(if (pearl) dark else tokens.content, 1f)
-	val base = mix(paper, tokens.accent, recipe.tint * (.5f + depth / 2))
+	val base = toward(paper, tokens.accent, recipe.tint * (.5f + depth / 2), ink)
 	val alpha = if (blur == 0f) 1f else 1f - recipe.transparency * level
 	// The shader corrects the glass tint per pixel. Other renderers need a safe uniform fill.
 	val fill = readableFill(base, ink, alpha, paper)
@@ -82,9 +86,33 @@ internal fun SurfaceStyles.material(
 	val rail = part == SurfacePart.CATEGORIES
 	val selection = if (rail) readableFill(mix(paper, tokens.accent, .42f), ink, 1f, paper)
 		else readableFill(tokens.accent, tokens.onAccent, 1f, tokens.accent)
+	val selectedInk = if (rail) ink else opacity(tokens.onAccent, 1f)
 	val rim = mix(tokens.accent, light, recipe.rim)
+	// Give solid navigation, fallback glass and pressed shapes the same light direction.
+	// Limit both ends of every gradient against the actual foreground token.
+	val relief = when (choice.style) {
+		SurfaceStyle.LIQUID -> .32f
+		SurfaceStyle.LUMINOUS -> .45f
+		SurfaceStyle.RAISED -> .78f
+		SurfaceStyle.SOFT -> .19f
+		else -> .06f
+	} * depth
+	// A solid navigation preference must stay opaque. Give its centre some palette
+	// colour even when the current surface token is the AMOLED black endpoint.
+	val body = if (part == SurfacePart.NAVIGATION && !raised) {
+		val amount = when (choice.style) {
+			SurfaceStyle.LIQUID -> .29f
+			SurfaceStyle.CALM -> .12f
+			SurfaceStyle.LUMINOUS -> .20f
+			else -> .06f
+		}
+		toward(base, tokens.accent, amount * depth, ink)
+	} else base
+	val crest = toward(body, light, relief, ink)
+	val recess = toward(body, if (pearl) tokens.accent else dark, relief * .75f, ink)
+	val selectedCrest = toward(selection, light, relief * .72f, selectedInk)
 	return SurfaceMaterial(
-		fill, choice.style, depth, glass, ink, selection, if (rail) ink else opacity(tokens.onAccent, 1f),
+		fill, choice.style, depth, glass, body, crest, recess, selectedCrest, ink, selection, selectedInk,
 		opacity(mix(tokens.highlight, rim, .8f), .16f + depth * recipe.rim),
 		opacity(light, recipe.sheen * depth),
 		opacity(mix(dark, tokens.accent, .18f), recipe.shadow * depth),
@@ -121,6 +149,16 @@ internal fun minimumContrast(fill: Int, ink: Int): Double {
 		text > high -> (text + .05) / (high + .05)
 		else -> 1.0
 	}
+}
+
+private fun toward(base: Int, target: Int, weight: Float, ink: Int): Int {
+	var amount = weight
+	while (amount > 0f) {
+		val candidate = mix(base, target, amount)
+		if (minimumContrast(candidate, ink) >= 4.5) return candidate
+		amount -= .04f
+	}
+	return opacity(base, 1f)
 }
 
 private fun readableFill(color: Int, ink: Int, alpha: Float, fallback: Int): Int {
