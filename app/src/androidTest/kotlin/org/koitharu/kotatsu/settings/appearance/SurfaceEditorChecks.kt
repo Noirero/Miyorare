@@ -239,8 +239,10 @@ internal fun checkSurfacePixels(compose: ComposeContentTestRule) {
 		assertEquals(0L, artwork.frame)
 		assertEquals(0, sample(68))
 
-		// A checked segment reaches both edges of the rail, even with padded
-		// child bounds. Interior pixels must have no inset border or shadow.
+		// A checked navigation tab is a pill inside the rail: the padded
+		// child bounds show rail above and below it. The search rail keeps
+		// its checked region reaching both edges. Interior pixels of the
+		// checked region must have no inset border or shadow.
 		val origin = IntArray(2).also(strip::getLocationInWindow)
 		for (part in listOf(SurfacePart.NAVIGATION, SurfacePart.SEARCH)) {
 			val finish = requireNotNull(SurfaceStyles(SurfaceChoice(SurfaceStyle.RAISED, 100))
@@ -252,15 +254,22 @@ internal fun checkSurfacePixels(compose: ComposeContentTestRule) {
 			})
 			rail.setBounds(0, 0, 240, 80)
 			rail.draw(Canvas(image))
-			for (y in 7..72) assertEquals(finish.selectedFace, image.getPixel(48, y))
-			assertEquals(finish.selectedFace, image.getPixel(7, 40))
+			if (part == SurfacePart.NAVIGATION) {
+				for (y in 16..63) assertEquals(finish.selectedFace, image.getPixel(48, y))
+				assertNotEquals(finish.selectedFace, image.getPixel(48, 7))
+				assertNotEquals(finish.selectedFace, image.getPixel(48, 72))
+				assertNotEquals(finish.selectedFace, image.getPixel(7, 40))
+			} else {
+				for (y in 7..72) assertEquals(finish.selectedFace, image.getPixel(48, y))
+				assertEquals(finish.selectedFace, image.getPixel(7, 40))
+				// The active and inactive spans must end on the same scanlines.
+				for (y in 0 until image.height) {
+					assertEquals(image.getPixel(170, y) ushr 24, image.getPixel(48, y) ushr 24)
+				}
+			}
 			assertEquals(finish.selectedFace, image.getPixel(94, 40))
 			assertNotEquals(finish.selectedFace, image.getPixel(94, 7))
 			assertNotEquals(finish.selectedFace, image.getPixel(170, 40))
-			// The active and inactive spans must end on the same scanlines.
-			for (y in 0 until image.height) {
-				assertEquals(image.getPixel(170, y) ushr 24, image.getPixel(48, y) ushr 24)
-			}
 		}
 	}
 	if (android.os.Build.VERSION.SDK_INT >= 33) {

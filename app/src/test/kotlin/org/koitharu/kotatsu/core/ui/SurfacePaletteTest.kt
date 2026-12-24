@@ -72,7 +72,12 @@ class SurfacePaletteTest {
 							val saving = requireNotNull(styles.copy(economy = true).material(part, tokens, true, false, true))
 							assertEquals(key, 0f, saving.blurDp, 0f)
 							assertEquals(key, 255, saving.glass ushr 24)
-							if (strength == 100 && style == SurfaceStyle.LIQUID) {
+							if (strength == 100 && style == SurfaceStyle.LUMINOUS) {
+							// Nearly opaque, so the diagonal reflection behind the
+							// checked face cannot show as a blotch on the first tab.
+							assertTrue(key, material.selectedFace ushr 24 >= 225)
+						}
+						if (strength == 100 && style == SurfaceStyle.LIQUID) {
 								assertTrue(key, material.blurDp > header.blurDp)
 								assertTrue(key, material.selectedFace ushr 24 < 255)
 							}

@@ -232,9 +232,9 @@ internal class StyledSurface(
 		if (depth > 0f) {
 			val save = canvas.save()
 			canvas.clipOutPath(clip)
-			canvas.translate(0f, density * depth * if (raised) 1.2f else .8f)
-			shadow.strokeWidth = density * depth * if (soft) 8f else if (raised) 2.4f else 2f
-			shadow.alpha = (material.shade ushr 24) / if (raised) 3 else if (soft) 7 else 5
+			canvas.translate(0f, density * depth * if (raised) .45f else .8f)
+			shadow.strokeWidth = density * depth * if (soft) 8f else if (raised) 1.3f else 2f
+			shadow.alpha = (material.shade ushr 24) / if (raised) 4 else if (soft) 7 else 5
 			canvas.drawRoundRect(area, radius, radius, shadow)
 			canvas.restoreToCount(save)
 		}
@@ -267,23 +267,26 @@ internal class StyledSurface(
 			if (!segment.isEmpty) {
 				if (origin == null) host.getLocationInWindow(window) else origin.copyInto(window)
 				segment.offset(-window[0], -window[1])
-				// Round only the join. The outer end runs past the clip so that
-				// the rail owns the silhouette, with no gap or nested perimeter.
-				val snap = bounds.height() / 3
-				// The shared rim owns the top and bottom pixels. Align the
-				// colour band with its centreline, including fractional density.
-				val bend = minOf(area.height() * (if (material.navigation) .34f else .42f), segment.width() * .33f)
-				band.set(segment.left.toFloat(), bounds.top.toFloat(), segment.right.toFloat(), bounds.bottom.toFloat())
-				if (material.navigation) {
-					band.top = area.top
-					band.bottom = area.bottom
-				}
-				if (segment.left - bounds.left < snap) band.left = bounds.left - bend
-				if (bounds.right - segment.right < snap) band.right = bounds.right + bend
 				val save = canvas.save()
 				canvas.clipRect(bounds)
 				canvas.clipPath(clip)
-				canvas.drawRoundRect(band, bend, bend, accent)
+				if (material.navigation) {
+					// The checked tab is a pill inside the rail, with the row's
+					// own padding showing above and below it. Painting it to
+					// the rail edges made it protrude past the silhouette.
+					band.set(segment)
+					val pill = band.height() / 2f
+					canvas.drawRoundRect(band, pill, pill, accent)
+				} else {
+					// Round only the join. The outer end runs past the clip so
+					// the rail owns the silhouette, with no nested perimeter.
+					val snap = bounds.height() / 3
+					val bend = minOf(area.height() * .42f, segment.width() * .33f)
+					band.set(segment.left.toFloat(), bounds.top.toFloat(), segment.right.toFloat(), bounds.bottom.toFloat())
+					if (segment.left - bounds.left < snap) band.left = bounds.left - bend
+					if (bounds.right - segment.right < snap) band.right = bounds.right + bend
+					canvas.drawRoundRect(band, bend, bend, accent)
+				}
 				canvas.restoreToCount(save)
 			}
 		}

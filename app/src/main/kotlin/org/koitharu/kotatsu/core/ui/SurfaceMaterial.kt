@@ -196,7 +196,14 @@ internal fun SurfaceStyles.material(
 		toward(selection, vivid(selection), depth, selectedInk)
 	} else selection
 	val face = toward(stateTint, accentTarget, liftAmount * depth, selectedInk)
-	val reveal = if (segmented) .46f else .18f
+	// Luminous keeps its checked face nearly opaque: the diagonal reflection
+	// behind a translucent face lands as a pale blotch on the first tab,
+	// while the even vertical crest already carries the sheen.
+	val reveal = when {
+		segmented && choice.style == SurfaceStyle.LUMINOUS -> .12f
+		segmented -> .46f
+		else -> .18f
+	}
 	val selectedFace = readableFill(face, selectedInk, 1f - recipe.transparency * depth * reveal, selection)
 	val selectedCrest = toward(face, accentTarget, if (choice.style == SurfaceStyle.LUMINOUS) .24f * depth else relief * .72f, selectedInk)
 	return SurfaceMaterial(
