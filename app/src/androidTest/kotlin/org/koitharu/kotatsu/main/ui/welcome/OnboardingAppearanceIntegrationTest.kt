@@ -52,6 +52,10 @@ class OnboardingAppearanceIntegrationTest {
         AppSettings.KEY_ONBOARDING_COMPLETED, AppSettings.KEY_ONBOARDING_INSTALL_ID,
     )
 
+    @Test fun largeTextAndShortViewportKeepSurfaceDraftActionsAccessibleUntilApply() {
+        org.koitharu.kotatsu.settings.appearance.checkSurfaceEditor(compose)
+    }
+
     @Test fun existingSelectionsWritesAndFinishPreserveSharedPreferences() = restoringPrefs { prefs ->
         prefs.edit()
             .putString(MiyorareAppearance.KEY_DESIGN_STYLE, MiyorareDesignStyle.MODERN.name)
