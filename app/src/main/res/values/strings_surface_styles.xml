@@ -37,4 +37,13 @@
 	<string name="surface_style_existing">Keeps the original appearance of this section.</string>
 	<string name="surface_style_changed">Settings changed elsewhere. Reopen this screen to use the latest choices.</string>
 	<string name="surface_style_close">Close</string>
+	<string name="surface_style_search_hint">Search manga, novels…</string>
+	<string name="surface_style_locked">Unlock this section to edit its style and strength.</string>
+	<string name="surface_style_copy_from">Copy style from %1$s</string>
+	<string name="surface_style_pin">Lock style for %1$s</string>
+	<string name="surface_style_reset_named">Reset %1$s</string>
+	<string name="surface_style_low">Light</string>
+	<string name="surface_style_mid">Balanced</string>
+	<string name="surface_style_high">Full</string>
+	<string name="surface_style_saved">Current style is applied</string>
 </resources>

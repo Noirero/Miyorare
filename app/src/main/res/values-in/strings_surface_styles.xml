@@ -37,4 +37,13 @@
 	<string name="surface_style_existing">Pertahankan tampilan asli bagian ini.</string>
 	<string name="surface_style_changed">Pengaturan berubah di tempat lain. Buka kembali layar ini untuk memuat pilihan terbaru.</string>
 	<string name="surface_style_close">Tutup</string>
+	<string name="surface_style_search_hint">Cari manga, novel…</string>
+	<string name="surface_style_locked">Buka kunci bagian ini untuk mengubah gaya dan tingkat efek.</string>
+	<string name="surface_style_copy_from">Salin gaya dari %1$s</string>
+	<string name="surface_style_pin">Kunci gaya %1$s</string>
+	<string name="surface_style_reset_named">Atur ulang %1$s</string>
+	<string name="surface_style_low">Ringan</string>
+	<string name="surface_style_mid">Seimbang</string>
+	<string name="surface_style_high">Penuh</string>
+	<string name="surface_style_saved">Gaya saat ini sudah diterapkan</string>
 </resources>
