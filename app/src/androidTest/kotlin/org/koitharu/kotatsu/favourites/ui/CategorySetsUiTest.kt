@@ -12,8 +12,10 @@ import org.koitharu.kotatsu.core.ui.list.fastscroll.FastScrollRecyclerView
 import android.os.Bundle
 import android.view.WindowManager
 import android.widget.EditText
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
@@ -478,12 +480,26 @@ class CategorySetsUiTest {
 			assertEquals(beforeDrag, memberships())
 			awaitSelected("set-row:${third.setId}")
 			compose.onNodeWithTag("set-row:${third.setId}").assertIsSelected()
-			val upActions = compose.onNodeWithTag("set-row:${third.setId}").fetchSemanticsNode().config[SemanticsActions.CustomActions]
-			compose.runOnIdle { assertTrue(upActions.single { it.label == context.getString(R.string.category_set_up) }.action()) }
+			// A committed order can arrive before Compose updates the row's actions.
+			// Middle rows expose both moves. After moving up, only Down may remain.
+			val up = context.getString(R.string.category_set_up)
+			val down = context.getString(R.string.category_set_down)
+			fun awaitMoves(vararg expected: String): List<CustomAccessibilityAction> {
+				var actions = emptyList<CustomAccessibilityAction>()
+				await {
+					val row = compose.onAllNodesWithTag("set-row:${third.setId}").fetchSemanticsNodes().singleOrNull()
+					actions = row?.config?.getOrNull(SemanticsActions.CustomActions).orEmpty()
+					actions.map { it.label }.toSet() == expected.toSet()
+				}
+				return actions
+			}
+			val upActions = awaitMoves(up, down)
+			compose.runOnIdle { assertTrue(upActions.single { it.label == up }.action()) }
 			await { runBlocking { repository.getSets(normal).first().setId == third.setId } }
-			val downActions = compose.onNodeWithTag("set-row:${third.setId}").fetchSemanticsNode().config[SemanticsActions.CustomActions]
-			compose.runOnIdle { assertTrue(downActions.single { it.label == context.getString(R.string.category_set_down) }.action()) }
+			val downActions = awaitMoves(down)
+			compose.runOnIdle { assertTrue(downActions.single { it.label == down }.action()) }
 			await { runBlocking { repository.getSets(normal)[1].setId == third.setId } }
+			awaitMoves(up, down)
 			compose.onNodeWithTag("set-overflow:${second.setId}").performScrollTo().performClick()
 			capture("set-overflow")
 			compose.onNodeWithTag("set-delete:${second.setId}").performClick()
