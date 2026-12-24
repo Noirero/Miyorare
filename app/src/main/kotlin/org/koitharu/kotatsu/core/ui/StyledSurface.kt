@@ -206,12 +206,11 @@ internal class StyledSurface(
 				intArrayOf(base, base, peak, base, base, peak),
 				floatArrayOf(0f, .08f, .28f, .41f, .78f, 1f), Shader.TileMode.CLAMP,
 			)
-		}
-		if (brilliant) {
+			// A continuous top light follows the whole checked region. A fixed
+			// horizontal hot spot would land on the first label in every rail.
 			accent.shader = LinearGradient(
-				area.left, top, area.right, bottom,
-				intArrayOf(material.selectedFace, material.selectedCrest, material.selectedFace, material.selectedFace),
-				floatArrayOf(0f, .13f, .25f, 1f), Shader.TileMode.CLAMP,
+				0f, top, 0f, bottom,
+				material.selectedCrest, material.selectedFace, Shader.TileMode.CLAMP,
 			)
 		}
 		val edge = material.edge
@@ -233,9 +232,9 @@ internal class StyledSurface(
 		if (depth > 0f) {
 			val save = canvas.save()
 			canvas.clipOutPath(clip)
-			canvas.translate(0f, density * depth * if (raised) 3.4f else .8f)
-			shadow.strokeWidth = density * depth * if (soft) 8f else if (raised) 5.5f else 2f
-			shadow.alpha = (material.shade ushr 24) / if (raised) 2 else if (soft) 7 else 5
+			canvas.translate(0f, density * depth * if (raised) 1.2f else .8f)
+			shadow.strokeWidth = density * depth * if (soft) 8f else if (raised) 2.4f else 2f
+			shadow.alpha = (material.shade ushr 24) / if (raised) 3 else if (soft) 7 else 5
 			canvas.drawRoundRect(area, radius, radius, shadow)
 			canvas.restoreToCount(save)
 		}
@@ -271,11 +270,18 @@ internal class StyledSurface(
 				// Round only the join. The outer end runs past the clip so that
 				// the rail owns the silhouette, with no gap or nested perimeter.
 				val snap = bounds.height() / 3
-				val bend = minOf(bounds.height() * .42f, segment.width() * .33f)
+				// The shared rim owns the top and bottom pixels. Align the
+				// colour band with its centreline, including fractional density.
+				val bend = minOf(area.height() * (if (material.navigation) .34f else .42f), segment.width() * .33f)
 				band.set(segment.left.toFloat(), bounds.top.toFloat(), segment.right.toFloat(), bounds.bottom.toFloat())
+				if (material.navigation) {
+					band.top = area.top
+					band.bottom = area.bottom
+				}
 				if (segment.left - bounds.left < snap) band.left = bounds.left - bend
 				if (bounds.right - segment.right < snap) band.right = bounds.right + bend
 				val save = canvas.save()
+				canvas.clipRect(bounds)
 				canvas.clipPath(clip)
 				canvas.drawRoundRect(band, bend, bend, accent)
 				canvas.restoreToCount(save)

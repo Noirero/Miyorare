@@ -57,6 +57,13 @@ class SurfacePaletteTest {
 							assertEquals(key, header.optics, material.optics)
 							assertEquals(key, header.ink, material.ink)
 							assertEquals(key, header.selectedFace, material.selectedFace)
+							assertTrue(key, material.navigation && !header.navigation)
+							val search = header.forSearchRow()
+							assertEquals(key, header.ink, search.ink)
+							if (strength > 0 && (style == SurfaceStyle.CALM || style == SurfaceStyle.SOFT)) {
+								assertTrue(key, search.blurDp > 0f && search.blurDp < header.blurDp)
+								assertTrue(key, search.glass ushr 24 <= header.glass ushr 24)
+							} else assertEquals(key, header, search)
 							if (strength > 0 && style !in listOf(SurfaceStyle.RAISED, SurfaceStyle.ACRYLIC)) {
 								assertTrue(key, header.blurDp < material.blurDp)
 							}
@@ -85,7 +92,8 @@ class SurfacePaletteTest {
 							if (part == SurfacePart.CATEGORIES) {
 								assertEquals(key, style == SurfaceStyle.RAISED || style == SurfaceStyle.ACRYLIC, material.categoryOverlay ushr 24 == 255)
 								assertEquals(key, material.ink, material.selectedInk)
-								assertTrue(key, material.categoryOverlay ushr 24 >= 60)
+								if (style == SurfaceStyle.CALM) assertEquals(key, 0, material.categoryOverlay ushr 24)
+								else assertTrue(key, material.categoryOverlay ushr 24 >= 60)
 							}
 						}
 						assertTrue(key, minimumContrast(material.selectedCrest, material.selectedInk) >= 4.5)

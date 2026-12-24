@@ -44,9 +44,24 @@ internal data class SurfaceMaterial(
 	val shade: Int,
 	val blurDp: Float,
 	val raised: Boolean,
+	val navigation: Boolean,
 	val reduceMotion: Boolean,
 ) {
 	val solid get() = opacity(fill, 1f)
+
+	// The circular actions have very little image area. A full-width rail's
+	// blur and diffusion would average the whole icon backdrop into a flat tint.
+	fun forSearchRow(): SurfaceMaterial {
+		if (blurDp <= 0f) return this
+		return when (style) {
+			SurfaceStyle.CALM -> copy(blurDp = blurDp * .50f,
+				optics = optics.copy(desaturation = optics.desaturation * .79f))
+			SurfaceStyle.SOFT -> copy(blurDp = blurDp * .56f,
+				optics = optics.copy(diffusion = optics.diffusion * .82f),
+				glass = opacity(glass, 1f - .72f * depth))
+			else -> this
+		}
+	}
 
 	// One inset hairline. Soft Glass has no hard perimeter.
 	val rimDp get() = depth * when (style) {
@@ -163,7 +178,10 @@ internal fun SurfaceStyles.material(
 	val recess = toward(body, lower, relief * if (raised || matte) .86f else .65f, ink)
 	// The category is a state layer on an already contrast-protected rail.
 	// Checked Manga and Favourites have their own foreground and need safe endpoints.
-	val overlay = opacity(selection, 1f - recipe.transparency * depth * .75f)
+	// Calm glass already carries a low-glare frost. Keep its current category
+	// on the same continuous rail, with the native selected text and icon.
+	val overlay = if (rail && choice.style == SurfaceStyle.CALM) opacity(selection, 0f)
+		else opacity(selection, 1f - recipe.transparency * depth * .75f)
 	val accentLift = when (choice.style) {
 		SurfaceStyle.CALM -> .55f
 		SurfaceStyle.SOFT -> .89f
@@ -180,14 +198,14 @@ internal fun SurfaceStyles.material(
 	val face = toward(stateTint, accentTarget, liftAmount * depth, selectedInk)
 	val reveal = if (segmented) .46f else .18f
 	val selectedFace = readableFill(face, selectedInk, 1f - recipe.transparency * depth * reveal, selection)
-	val selectedCrest = toward(face, accentTarget, if (choice.style == SurfaceStyle.LUMINOUS) .90f * depth else relief * .72f, selectedInk)
+	val selectedCrest = toward(face, accentTarget, if (choice.style == SurfaceStyle.LUMINOUS) .24f * depth else relief * .72f, selectedInk)
 	return SurfaceMaterial(
 		fill, choice.style, depth, optics, glass, tokens.accent, body, crest, recess, selectedCrest,
 		selectedFace, overlay, ink, selection, selectedInk,
 		opacity(mix(tokens.highlight, rim, .8f), (.12f + recipe.rim) * depth),
 		opacity(light, recipe.sheen * depth),
 		opacity(mix(dark, tokens.accent, .18f), recipe.shadow * depth),
-		blur, raised, reduceMotion,
+		blur, raised, part == SurfacePart.NAVIGATION, reduceMotion,
 	)
 }
 

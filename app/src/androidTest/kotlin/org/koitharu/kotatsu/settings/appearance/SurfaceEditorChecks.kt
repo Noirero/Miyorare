@@ -10,12 +10,11 @@ import androidx.compose.ui.viewinterop.AndroidView
 import org.koitharu.kotatsu.core.ui.NavigationArtwork
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asComposeRenderEffect
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.platform.testTag
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
@@ -129,19 +128,32 @@ internal fun checkSurfacePixels(compose: ComposeContentTestRule) {
 	lateinit var strip: FrameLayout
 	compose.setContent {
 		if (testGlass.value && android.os.Build.VERSION.SDK_INT >= 33) {
-			// Two neutral synthetic swatches isolate transmission from hue and edge highlights.
-			Column(Modifier.testTag("glass-transmission")) {
-				for (style in finishes) {
-					val glass = requireNotNull(SurfaceStyles(SurfaceChoice(style, 100))
-						.material(SurfacePart.SEARCH, active.value.surfaceTokens(), true, false, true))
-					Box(Modifier.size(240.dp, 36.dp).graphicsLayer {
-						val radius = glass.blurDp * density
-						val blur = android.graphics.RenderEffect.createBlurEffect(radius, radius, android.graphics.Shader.TileMode.CLAMP)
-						renderEffect = adaptiveGlass(glass, blur, size.width.toInt(), size.height.toInt()).asComposeRenderEffect()
-					}.drawBehind {
-						drawRect(Color(.52f, .52f, .52f))
-						drawRect(Color(.96f, .96f, .96f), Offset(size.width / 2, 0f), Size(size.width / 2, size.height))
-					})
+			// Constrain the tagged grid to the actual swatches, independent of the
+			// Activity's root size and insets. Use the same RenderNode path as the app.
+			Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+				Column(Modifier.testTag("glass-transmission")) {
+					for (style in finishes) {
+						val glass = requireNotNull(SurfaceStyles(SurfaceChoice(style, 100))
+							.material(SurfacePart.SEARCH, active.value.surfaceTokens(), true, false, true))
+						Box(Modifier.size(240.dp, 36.dp).drawWithCache {
+							val w = size.width.toInt()
+							val h = size.height.toInt()
+							val radius = glass.blurDp * density
+							val blur = android.graphics.RenderEffect.createBlurEffect(radius, radius, android.graphics.Shader.TileMode.CLAMP)
+							val node = android.graphics.RenderNode("Neutral glass swatches")
+							node.setPosition(0, 0, w, h)
+							node.setRenderEffect(adaptiveGlass(glass, blur, w, h))
+							val recording = node.beginRecording()
+							try {
+								recording.drawColor(android.graphics.Color.rgb(133, 133, 133))
+								recording.clipRect(w / 2, 0, w, h)
+								recording.drawColor(android.graphics.Color.rgb(245, 245, 245))
+							} finally {
+								node.endRecording()
+							}
+							onDrawBehind { drawIntoCanvas { it.nativeCanvas.drawRenderNode(node) } }
+						})
+					}
 				}
 			}
 			return@setContent
@@ -245,18 +257,25 @@ internal fun checkSurfacePixels(compose: ComposeContentTestRule) {
 			assertEquals(finish.selectedFace, image.getPixel(94, 40))
 			assertNotEquals(finish.selectedFace, image.getPixel(94, 7))
 			assertNotEquals(finish.selectedFace, image.getPixel(170, 40))
+			// The active and inactive spans must end on the same scanlines.
+			for (y in 0 until image.height) {
+				assertEquals(image.getPixel(170, y) ushr 24, image.getPixel(48, y) ushr 24)
+			}
 		}
 	}
 	if (android.os.Build.VERSION.SDK_INT >= 33) {
 		compose.runOnIdle { testGlass.value = true }
-		val pixels = compose.onNodeWithTag("glass-transmission").captureToImage().asAndroidBitmap()
+		compose.waitForIdle()
+		val grid = compose.onNodeWithTag("glass-transmission").assertIsDisplayed().assertWidthIsEqualTo(240.dp)
+		val pixels = grid.captureToImage().asAndroidBitmap()
+		assertEquals(with(compose.density) { 36.dp.roundToPx() } * finishes.size, pixels.height)
 		for ((row, style) in finishes.withIndex()) {
 			val y = pixels.height * (2 * row + 1) / (2 * finishes.size)
 			// Keep the two transmission probes outside both diagonal reflections.
 			val a = pixels.getPixel(pixels.width / 16, y)
 			val b = pixels.getPixel(pixels.width * 2 / 3, y)
 			val spread = (0..16 step 8).maxOf { shift -> (b shr shift and 255) - (a shr shift and 255) }
-			assertTrue("$style lost the backdrop ($spread)", spread >= 8)
+			assertTrue("$style lost the backdrop ($spread, $a to $b at y=$y, ${pixels.width}x${pixels.height})", spread >= 8)
 			if (style == SurfaceStyle.LUMINOUS) {
 				val peak = pixels.getPixel(pixels.width * 22 / 100, y)
 				val shine = (0..16 step 8).maxOf { shift -> (peak shr shift and 255) - (a shr shift and 255) }

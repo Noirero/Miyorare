@@ -151,7 +151,7 @@ internal fun View.applySurfaceSearch(palette: MiyorareViewPalette, resolved: Sur
             foreground = null
         }
     }
-    row.background = SurfaceRow(row, controls, style, radius)
+    row.background = SurfaceRow(row, controls, style.forSearchRow(), radius)
 }
 
 private fun createSharedMainGlassOutline(
