@@ -113,7 +113,39 @@ class SurfaceStylesTest {
 			assertEquals(255, fallback.crest ushr 24)
 			assertEquals(255, fallback.recess ushr 24)
 		}
-		assertEquals(colors.surface, full.getValue(SurfaceStyle.SOFT).ink)
+		// Milk glass must keep the dark host's light foreground in night mode.
+		assertEquals(colors.content, full.getValue(SurfaceStyle.SOFT).ink)
 		assertEquals(colors.content, full.getValue(SurfaceStyle.LIQUID).ink)
+	}
+
+	@Test fun opticalTreatmentsAreIndependentAndScaleWithMotionAndPowerSettings() {
+		fun render(style: SurfaceStyle, strength: Int, economy: Boolean = false, reduce: Boolean = false) =
+			requireNotNull(SurfaceStyles(SurfaceChoice(style, strength), economy = economy, reduceMotion = reduce)
+				.material(nav, colors, true, false, true))
+		val full = SurfaceStyle.entries.filter { it != SurfaceStyle.DEFAULT }.associateWith { render(it, 100) }
+		assertEquals(6, full.values.map { it.optics }.distinct().size)
+		assertEquals(1f, full.getValue(SurfaceStyle.LIQUID).optics.refraction)
+		assertTrue(full.getValue(SurfaceStyle.CALM).optics.desaturation > .8f)
+		assertEquals(1f, full.getValue(SurfaceStyle.LUMINOUS).optics.reflection)
+		assertEquals(1f, full.getValue(SurfaceStyle.ACRYLIC).optics.grain)
+		assertEquals(1f, full.getValue(SurfaceStyle.SOFT).optics.diffusion)
+		assertEquals(SurfaceOptics(), full.getValue(SurfaceStyle.RAISED).optics)
+		for ((style, finish) in full) {
+			val balanced = render(style, 50)
+			val zero = render(style, 0)
+			val saving = render(style, 100, economy = true)
+			assertEquals(SurfaceOptics(), zero.optics)
+			assertEquals(colors.surface, zero.body)
+			assertEquals(0f, saving.blurDp)
+			assertEquals(0f, saving.optics.refraction)
+			assertEquals(0f, saving.optics.grain)
+			assertTrue(saving.optics.reflection <= .4f)
+			assertTrue((zero.shine ushr 24) < (balanced.shine ushr 24))
+			assertTrue((balanced.shine ushr 24) < (finish.shine ushr 24))
+			assertEquals(colors.content, finish.ink)
+			assertTrue(luma(finish.body) < .18)
+		}
+		assertEquals(0f, render(SurfaceStyle.LIQUID, 100, reduce = true).optics.refraction)
+		assertTrue(render(SurfaceStyle.LUMINOUS, 100, reduce = true).optics.reflection < .5f)
 	}
 }

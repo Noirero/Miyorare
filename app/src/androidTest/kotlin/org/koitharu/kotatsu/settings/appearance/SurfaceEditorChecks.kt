@@ -1,5 +1,6 @@
 package org.koitharu.kotatsu.settings.appearance
 
+import android.content.res.Configuration
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
@@ -85,11 +86,17 @@ internal fun checkSurfaceEditor(compose: ComposeContentTestRule) {
 // Pixel evidence uses only the bundled Sakura wallpaper and synthetic preview controls.
 internal fun checkSurfacePixels(compose: ComposeContentTestRule) {
 	val context = InstrumentationRegistry.getInstrumentation().targetContext
-	val palette = requireNotNull(context.miyorareViewPaletteFromPreferences())
+	val palettes = listOf(Configuration.UI_MODE_NIGHT_NO, Configuration.UI_MODE_NIGHT_YES).map { mode ->
+		val config = Configuration(context.resources.configuration).apply {
+			uiMode = (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or mode
+		}
+		requireNotNull(context.createConfigurationContext(config).miyorareViewPaletteFromPreferences())
+	}
+	val active = mutableStateOf(palettes.first())
 	// A shader compilation error must fail this check even though the app can fall back.
 	if (android.os.Build.VERSION.SDK_INT >= 33) {
 		val glass = requireNotNull(SurfaceStyles(SurfaceChoice(SurfaceStyle.LIQUID, 100))
-			.material(SurfacePart.NAVIGATION, palette.surfaceTokens(), true, false, true))
+			.material(SurfacePart.NAVIGATION, active.value.surfaceTokens(), true, false, true))
 		val blur = android.graphics.RenderEffect.createBlurEffect(
 			glass.blurDp, glass.blurDp, android.graphics.Shader.TileMode.CLAMP,
 		)
@@ -98,7 +105,8 @@ internal fun checkSurfacePixels(compose: ComposeContentTestRule) {
 	val choice = mutableStateOf(SurfaceStyle.LIQUID)
 	compose.setContent {
 		val view = LocalView.current
-		DisposableEffect(view) {
+		val palette = active.value
+		DisposableEffect(view, palette) {
 			val previous = view.background
 			view.background = MiyorareHeaderShapeDrawable(
 				palette, MiyorareHeaderShapeDrawable.Variant.FAVOURITES_TOP, view.resources.displayMetrics.density,
@@ -109,24 +117,27 @@ internal fun checkSurfacePixels(compose: ComposeContentTestRule) {
 			SurfacePreview(SurfaceStyles(SurfaceChoice(choice.value, 100), reduceMotion = true), palette.surfaceTokens())
 		}
 	}
-	val samples = mutableMapOf<SurfaceStyle, IntArray>()
-	for (style in SurfaceStyle.entries) {
-		compose.runOnIdle { choice.value = style }
-		compose.waitForIdle()
-		val bitmap = compose.onNodeWithTag("surface-preview").assertIsDisplayed().captureToImage().asAndroidBitmap()
-		val pixels = IntArray(64 * 40) { i ->
-			bitmap.getPixel((i % 64) * bitmap.width / 64, (i / 64) * bitmap.height / 40)
-		}
-		for ((other, baseline) in samples) {
-			// Ignore tiny rounding changes. At least one channel must move by twelve levels.
-			val changed = pixels.indices.count { i ->
-				(0..16 step 8).any { shift ->
-					kotlin.math.abs((pixels[i] shr shift and 255) - (baseline[i] shr shift and 255)) >= 12
-				}
+	for (palette in palettes) {
+		compose.runOnIdle { active.value = palette }
+		val samples = mutableMapOf<SurfaceStyle, IntArray>()
+		for (style in SurfaceStyle.entries) {
+			compose.runOnIdle { choice.value = style }
+			compose.waitForIdle()
+			val bitmap = compose.onNodeWithTag("surface-preview").assertIsDisplayed().captureToImage().asAndroidBitmap()
+			val pixels = IntArray(64 * 40) { i ->
+				bitmap.getPixel((i % 64) * bitmap.width / 64, (i / 64) * bitmap.height / 40)
 			}
-			assertTrue("$style and $other should visibly differ ($changed samples)", changed > pixels.size / 20)
+			for ((other, baseline) in samples) {
+				// Ignore tiny rounding changes. At least one channel must move by twelve levels.
+				val changed = pixels.indices.count { i ->
+					(0..16 step 8).any { shift ->
+						kotlin.math.abs((pixels[i] shr shift and 255) - (baseline[i] shr shift and 255)) >= 12
+					}
+				}
+				assertTrue("$style and $other should visibly differ ($changed samples)", changed > pixels.size / 20)
+			}
+			samples[style] = pixels
 		}
-		samples[style] = pixels
+		assertEquals(7, samples.size)
 	}
-	assertEquals(7, samples.size)
 }

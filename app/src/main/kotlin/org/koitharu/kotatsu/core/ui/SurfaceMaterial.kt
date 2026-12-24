@@ -14,10 +14,20 @@ internal data class SurfaceTokens(
 	val highlight: Int,
 )
 
+// Intensities shared by the hardware renderer and the low-cost fallback.
+internal data class SurfaceOptics(
+	val refraction: Float = 0f,
+	val desaturation: Float = 0f,
+	val reflection: Float = 0f,
+	val grain: Float = 0f,
+	val diffusion: Float = 0f,
+)
+
 internal data class SurfaceMaterial(
 	val fill: Int,
 	val style: SurfaceStyle,
 	val depth: Float,
+	val optics: SurfaceOptics,
 	val glass: Int,
 	val body: Int,
 	val crest: Int,
@@ -43,12 +53,12 @@ private data class Finish(
 
 private fun SurfaceStyle.finish() = when (this) {
 	SurfaceStyle.DEFAULT -> null
-	SurfaceStyle.LIQUID -> Finish(.10f, .96f, 4f, .78f, .76f, .34f)
-	SurfaceStyle.CALM -> Finish(.035f, .77f, 11f, .19f, .10f, .07f)
-	SurfaceStyle.LUMINOUS -> Finish(.42f, .65f, 6f, 1f, 1f, .44f)
-	SurfaceStyle.ACRYLIC -> Finish(.52f, .16f, 24f, .14f, .06f, .26f)
-	SurfaceStyle.SOFT -> Finish(.105f, .32f, 16f, .43f, .31f, .13f)
-	SurfaceStyle.RAISED -> Finish(.34f, 0f, 0f, .10f, .93f, .83f)
+	SurfaceStyle.LIQUID -> Finish(.06f, .97f, 5f, .62f, .68f, .30f)
+	SurfaceStyle.CALM -> Finish(.025f, .68f, 12f, .08f, .05f, .07f)
+	SurfaceStyle.LUMINOUS -> Finish(.38f, .53f, 7f, .95f, 1f, .42f)
+	SurfaceStyle.ACRYLIC -> Finish(.29f, .21f, 26f, .22f, .08f, .32f)
+	SurfaceStyle.SOFT -> Finish(.13f, .30f, 20f, .035f, .16f, .14f)
+	SurfaceStyle.RAISED -> Finish(.17f, 0f, 0f, .36f, .90f, .90f)
 }
 
 internal fun SurfaceStyles.material(
@@ -67,18 +77,30 @@ internal fun SurfaceStyles.material(
 	val raised = choice.style == SurfaceStyle.RAISED
 	// A zero blur budget covers fast scrolling, slow frames and low battery without a frame monitor.
 	val blur = if (economy || !supportsBlur || solid) 0f else recipe.blur * level
-	// Use the two ends of this palette for porcelain and milk glass, even on AMOLED.
-	// Dialogs keep the host polarity because their child labels belong to the host.
-	val lightSurface = luma(tokens.surface) > luma(tokens.content)
-	val light = if (lightSurface) tokens.surface else tokens.content
-	val dark = if (lightSurface) tokens.content else tokens.surface
-	val pearl = part != SurfacePart.PANELS && when (choice.style) {
-		SurfaceStyle.CALM, SurfaceStyle.SOFT, SurfaceStyle.RAISED -> true
-		else -> false
+	// Preserve the host polarity, including AMOLED. Lift the dark substrate
+	// within the foreground contrast budget instead of exchanging paper and ink.
+	val paper = tokens.surface
+	val ink = opacity(tokens.content, 1f)
+	val lightSurface = luma(paper) > luma(ink)
+	val light = if (lightSurface) paper else ink
+	val dark = if (lightSurface) ink else paper
+	val lift = when (choice.style) {
+		SurfaceStyle.CALM -> .10f
+		SurfaceStyle.SOFT -> .34f
+		SurfaceStyle.RAISED -> .145f
+		SurfaceStyle.ACRYLIC -> .075f
+		else -> .04f
 	}
-	val paper = if (pearl) light else tokens.surface
-	val ink = opacity(if (pearl) dark else tokens.content, 1f)
-	val base = toward(paper, tokens.accent, recipe.tint * (.5f + depth / 2), ink)
+	val substrate = toward(paper, ink, lift * depth * if (lightSurface) .28f else 1f, ink)
+	val base = toward(substrate, tokens.accent, recipe.tint * depth, ink)
+	val optics = when (choice.style) {
+		SurfaceStyle.LIQUID -> SurfaceOptics(refraction = if (blur > 0f && !reduceMotion) depth else 0f)
+		SurfaceStyle.CALM -> SurfaceOptics(desaturation = .90f * depth)
+		SurfaceStyle.LUMINOUS -> SurfaceOptics(reflection = depth * if (reduceMotion) .48f else 1f)
+		SurfaceStyle.ACRYLIC -> SurfaceOptics(grain = if (blur > 0f) depth else 0f)
+		SurfaceStyle.SOFT -> SurfaceOptics(diffusion = depth)
+		else -> SurfaceOptics()
+	}
 	val alpha = if (blur == 0f) 1f else 1f - recipe.transparency * level
 	// The shader corrects the glass tint per pixel. Other renderers need a safe uniform fill.
 	val fill = readableFill(base, ink, alpha, paper)
@@ -94,7 +116,8 @@ internal fun SurfaceStyles.material(
 		SurfaceStyle.LIQUID -> .32f
 		SurfaceStyle.LUMINOUS -> .45f
 		SurfaceStyle.RAISED -> .78f
-		SurfaceStyle.SOFT -> .19f
+		SurfaceStyle.SOFT -> .16f
+		SurfaceStyle.ACRYLIC -> .21f
 		else -> .06f
 	} * depth
 	// A solid navigation preference must stay opaque. Give its centre some palette
@@ -102,18 +125,19 @@ internal fun SurfaceStyles.material(
 	val body = if (part == SurfacePart.NAVIGATION && !raised) {
 		val amount = when (choice.style) {
 			SurfaceStyle.LIQUID -> .29f
-			SurfaceStyle.CALM -> .12f
+			SurfaceStyle.CALM -> .025f
 			SurfaceStyle.LUMINOUS -> .20f
 			else -> .06f
 		}
 		toward(base, tokens.accent, amount * depth, ink)
 	} else base
-	val crest = toward(body, light, relief, ink)
-	val recess = toward(body, if (pearl) tokens.accent else dark, relief * .75f, ink)
+	val topLight = if (raised) mix(light, tokens.accent, .38f) else light
+	val crest = toward(body, topLight, relief, ink)
+	val recess = toward(body, if (lightSurface) tokens.accent else dark, relief * .75f, ink)
 	val selectedCrest = toward(selection, light, relief * .72f, selectedInk)
 	return SurfaceMaterial(
-		fill, choice.style, depth, glass, body, crest, recess, selectedCrest, ink, selection, selectedInk,
-		opacity(mix(tokens.highlight, rim, .8f), .16f + depth * recipe.rim),
+		fill, choice.style, depth, optics, glass, body, crest, recess, selectedCrest, ink, selection, selectedInk,
+		opacity(mix(tokens.highlight, rim, .8f), (.12f + recipe.rim) * depth),
 		opacity(light, recipe.sheen * depth),
 		opacity(mix(dark, tokens.accent, .18f), recipe.shadow * depth),
 		blur, raised, reduceMotion,
