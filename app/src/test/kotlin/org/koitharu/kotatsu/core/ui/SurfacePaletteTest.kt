@@ -7,12 +7,12 @@ import org.koitharu.kotatsu.core.prefs.*
 
 class SurfacePaletteTest {
 	@Test fun customRedAndEmeraldUseTheActiveSchemeOnLightAndDarkArtwork() {
-		for (dark in listOf(true, false)) {
+		for ((dark, amoled) in listOf(true to false, false to false, true to true)) {
 			val identities = mutableSetOf<Int>()
 			for (preset in listOf(MiyorareThemePreset.CUSTOM, MiyorareThemePreset.EMERALD)) {
 				val theme = resolveMiyorareThemeColors(
 					paletteSource = MiyorareModernPaletteSource.MATCH_THEME, preset = preset,
-					customAccent = "#FC0000", darkTheme = dark, amoled = false, effectLevel = VisualEffectLevel.BALANCED,
+					customAccent = "#FC0000", darkTheme = dark, amoled = amoled, effectLevel = VisualEffectLevel.BALANCED,
 				)
 				val scheme = theme.colorScheme
 				val tokens = SurfaceTokens(scheme.surface.toArgb(), scheme.onSurface.toArgb(),
@@ -22,7 +22,7 @@ class SurfacePaletteTest {
 					for (strength in listOf(0, 50, 100)) {
 						val material = requireNotNull(SurfaceStyles(SurfaceChoice(style, strength))
 							.material(part, tokens, true, false, true))
-						val key = "$preset dark=$dark $part $style $strength"
+						val key = "$preset dark=$dark amoled=$amoled $part $style $strength"
 						assertTrue(key, minimumContrast(material.fill, material.ink) >= 4.5)
 						assertTrue(key, minimumContrast(material.selection, material.selectedInk) >= 4.5)
 						if (part != SurfacePart.CATEGORIES) {

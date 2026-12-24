@@ -4,9 +4,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.ComposeContentTestRule
@@ -16,7 +20,12 @@ import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.*
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.prefs.*
+import org.koitharu.kotatsu.core.ui.MiyorareHeaderShapeDrawable
 import org.koitharu.kotatsu.core.ui.SurfaceTokens
+import org.koitharu.kotatsu.core.ui.adaptiveGlass
+import org.koitharu.kotatsu.core.ui.material
+import org.koitharu.kotatsu.core.ui.miyorareViewPaletteFromPreferences
+import org.koitharu.kotatsu.core.ui.surfaceTokens
 
 internal fun checkSurfaceEditor(compose: ComposeContentTestRule) {
 	val initial = SurfaceStyles(SurfaceChoice(SurfaceStyle.LIQUID))
@@ -37,12 +46,28 @@ internal fun checkSurfaceEditor(compose: ComposeContentTestRule) {
 	}
 	fun button(id: Int) = compose.onNodeWithText(context.getString(id)).performScrollTo()
 	button(R.string.surface_style_apply).assertIsNotEnabled()
-	button(R.string.surface_style_navigation).assertHasClickAction().performClick()
-	button(R.string.surface_style_choose).performClick()
+	fun control(tag: String) = compose.onNodeWithTag(tag).performScrollTo()
+	control("preset-FULL").performClick()
+	control("preset-LIGHT").performClick()
+	control("preset-NAVIGATION").performClick()
+	control("preset-DEFAULT").performClick()
+	button(R.string.surface_style_reset).performClick()
+	control("style-LIQUID").performClick().assertIsSelected()
+	control("section-NAVIGATION").assertHasClickAction().performClick()
+	button(R.string.surface_style_choose).assertIsDisplayed()
 	compose.onNode(hasText(context.getString(R.string.surface_style_soft), substring = true) and isSelectable())
 		.performScrollTo().assertIsDisplayed().performClick()
 	compose.onNodeWithContentDescription(context.getString(R.string.surface_style_effect))
 		.performScrollTo().performSemanticsAction(SemanticsActions.SetProgress) { it(80f) }
+	control("lock-NAVIGATION").performClick().assertIsOn()
+	control("style-SOFT").assertIsNotEnabled()
+	control("copy-NAVIGATION").performClick()
+	control("to-SEARCH").assertIsDisplayed().performClick()
+	control("section-SEARCH").performClick()
+	control("style-SOFT").assertIsSelected()
+	control("reset-SEARCH").performClick()
+	control("style-LIQUID").assertIsSelected()
+	control("lock-NAVIGATION").performClick().assertIsOff()
 	button(R.string.surface_style_motion).performClick().assertIsOn()
 	button(R.string.surface_style_economy).performClick().assertIsOn()
 	compose.runOnIdle { assertNull(applied) }
@@ -52,5 +77,51 @@ internal fun checkSurfaceEditor(compose: ComposeContentTestRule) {
 		assertEquals(initial.main, result.main)
 		assertEquals(SurfaceChoice(SurfaceStyle.SOFT, 80), result.resolve(SurfacePart.NAVIGATION))
 		assertTrue(result.reduceMotion && result.economy)
+		assertEquals(setOf(SurfacePart.NAVIGATION), result.overrides.keys)
+		assertTrue(result.locked.isEmpty())
 	}
+}
+
+// Pixel evidence uses only the bundled Sakura wallpaper and synthetic preview controls.
+internal fun checkSurfacePixels(compose: ComposeContentTestRule) {
+	val context = InstrumentationRegistry.getInstrumentation().targetContext
+	val palette = requireNotNull(context.miyorareViewPaletteFromPreferences())
+	// A shader compilation error must fail this check even though the app can fall back.
+	if (android.os.Build.VERSION.SDK_INT >= 33) {
+		val glass = requireNotNull(SurfaceStyles(SurfaceChoice(SurfaceStyle.LIQUID, 100))
+			.material(SurfacePart.NAVIGATION, palette.surfaceTokens(), true, false, true))
+		val blur = android.graphics.RenderEffect.createBlurEffect(
+			glass.blurDp, glass.blurDp, android.graphics.Shader.TileMode.CLAMP,
+		)
+		assertNotNull(adaptiveGlass(glass, blur))
+	}
+	val choice = mutableStateOf(SurfaceStyle.LIQUID)
+	compose.setContent {
+		val view = LocalView.current
+		DisposableEffect(view) {
+			val previous = view.background
+			view.background = MiyorareHeaderShapeDrawable(
+				palette, MiyorareHeaderShapeDrawable.Variant.FAVOURITES_TOP, view.resources.displayMetrics.density,
+			)
+			onDispose { view.background = previous }
+		}
+		Box(Modifier.size(340.dp, 370.dp)) {
+			SurfacePreview(SurfaceStyles(SurfaceChoice(choice.value, 100), reduceMotion = true), palette.surfaceTokens())
+		}
+	}
+	val samples = mutableMapOf<SurfaceStyle, IntArray>()
+	for (style in SurfaceStyle.entries) {
+		compose.runOnIdle { choice.value = style }
+		compose.waitForIdle()
+		val bitmap = compose.onNodeWithTag("surface-preview").assertIsDisplayed().captureToImage().asAndroidBitmap()
+		val pixels = IntArray(64 * 40) { i ->
+			bitmap.getPixel((i % 64) * bitmap.width / 64, (i / 64) * bitmap.height / 40)
+		}
+		for ((other, baseline) in samples) {
+			val changed = pixels.indices.count { pixels[it] != baseline[it] }
+			assertTrue("$style and $other should visibly differ ($changed samples)", changed > pixels.size / 20)
+		}
+		samples[style] = pixels
+	}
+	assertEquals(7, samples.size)
 }

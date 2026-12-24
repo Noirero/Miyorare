@@ -69,4 +69,36 @@ class SurfaceStylesTest {
 		assertEquals(6, finishes.size)
 		assertEquals(7, SurfaceStyle.entries.map { it.symbol }.distinct().size)
 	}
+
+	@Test fun fullStrengthGlassHasDistinctOpticsEvenOnAmoled() {
+		val styles = SurfaceStyle.entries.filter { it != SurfaceStyle.DEFAULT }
+		fun material(style: SurfaceStyle, strength: Int, economy: Boolean = false) = requireNotNull(
+			SurfaceStyles(SurfaceChoice(style, strength), economy = economy)
+				.material(nav, colors, true, false, true),
+		)
+		val full = styles.associateWith { material(it, 100) }
+		for ((style, finish) in full) {
+			val zero = material(style, 0)
+			val half = material(style, 50)
+			val saving = material(style, 100, true)
+			assertEquals(255, zero.glass ushr 24)
+			assertEquals(0, zero.shine ushr 24)
+			assertEquals(255, saving.glass ushr 24)
+			assertTrue(saving.depth <= .4f)
+			assertTrue(saving.shine ushr 24 < finish.shine ushr 24)
+			if (style == SurfaceStyle.RAISED) {
+				assertTrue(finish.raised)
+				assertEquals(255, finish.glass ushr 24)
+			} else {
+				assertTrue(finish.glass ushr 24 < half.glass ushr 24)
+				assertTrue(finish.blurDp > half.blurDp && half.blurDp > 0f)
+			}
+		}
+		assertEquals(6, full.values.map { it.glass ushr 24 }.distinct().size)
+		assertEquals(SurfaceStyle.LIQUID, full.minBy { it.value.glass ushr 24 }.key)
+		assertEquals(SurfaceStyle.LUMINOUS, full.maxBy { it.value.shine ushr 24 }.key)
+		assertEquals(SurfaceStyle.ACRYLIC, full.maxBy { it.value.blurDp }.key)
+		assertEquals(colors.surface, full.getValue(SurfaceStyle.SOFT).ink)
+		assertEquals(colors.content, full.getValue(SurfaceStyle.LIQUID).ink)
+	}
 }

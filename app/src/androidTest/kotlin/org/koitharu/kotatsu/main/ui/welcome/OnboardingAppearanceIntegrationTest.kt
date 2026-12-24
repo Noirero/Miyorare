@@ -56,6 +56,15 @@ class OnboardingAppearanceIntegrationTest {
         org.koitharu.kotatsu.settings.appearance.checkSurfaceEditor(compose)
     }
 
+    @Test fun modernSurfacePreviewsHaveDistinctRenderedPixels() = restoringPrefs { prefs ->
+        prefs.edit()
+            .putString(MiyorareAppearance.KEY_DESIGN_STYLE, MiyorareDesignStyle.MODERN.name)
+            .putString(MiyorareAppearance.KEY_THEME_PRESET, MiyorareThemePreset.SAKURA.name)
+            .putString(MiyorareAppearance.KEY_MODERN_PALETTE_SOURCE, MiyorareModernPaletteSource.MATCH_THEME.name)
+            .commit()
+        org.koitharu.kotatsu.settings.appearance.checkSurfacePixels(compose)
+    }
+
     @Test fun existingSelectionsWritesAndFinishPreserveSharedPreferences() = restoringPrefs { prefs ->
         prefs.edit()
             .putString(MiyorareAppearance.KEY_DESIGN_STYLE, MiyorareDesignStyle.MODERN.name)
