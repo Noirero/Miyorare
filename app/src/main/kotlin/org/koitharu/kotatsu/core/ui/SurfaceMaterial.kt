@@ -29,6 +29,7 @@ internal data class SurfaceMaterial(
 	val depth: Float,
 	val optics: SurfaceOptics,
 	val glass: Int,
+	val accent: Int,
 	val body: Int,
 	val crest: Int,
 	val recess: Int,
@@ -65,12 +66,12 @@ private data class Finish(
 
 private fun SurfaceStyle.finish() = when (this) {
 	SurfaceStyle.DEFAULT -> null
-	SurfaceStyle.LIQUID -> Finish(.035f, .99f, 3.5f, .76f, .76f, .26f)
-	SurfaceStyle.CALM -> Finish(.02f, .93f, 9f, .22f, .055f, .08f)
-	SurfaceStyle.LUMINOUS -> Finish(.16f, .75f, 5f, .98f, 1f, .39f)
+	SurfaceStyle.LIQUID -> Finish(.035f, .99f, 1.35f, .76f, .76f, .26f)
+	SurfaceStyle.CALM -> Finish(.02f, .93f, 5f, .22f, .055f, .08f)
+	SurfaceStyle.LUMINOUS -> Finish(.16f, .75f, 2.4f, .98f, 1f, .39f)
 	SurfaceStyle.ACRYLIC -> Finish(.46f, .215f, 23f, .32f, .14f, .35f)
-	SurfaceStyle.SOFT -> Finish(.085f, .57f, 16f, .06f, .24f, .18f)
-	SurfaceStyle.RAISED -> Finish(.12f, 0f, 0f, .34f, .90f, .82f)
+	SurfaceStyle.SOFT -> Finish(.085f, .57f, 9f, .06f, .24f, .18f)
+	SurfaceStyle.RAISED -> Finish(.23f, 0f, 0f, .34f, .90f, .82f)
 }
 
 internal fun SurfaceStyles.material(
@@ -91,10 +92,10 @@ internal fun SurfaceStyles.material(
 	// The navigation strip crosses detailed covers. Soften the lettering in the
 	// art a little more than on the wallpaper without erasing its colour bands.
 	val radius = if (part == SurfacePart.NAVIGATION) when (choice.style) {
-		SurfaceStyle.LIQUID -> 6f
-		SurfaceStyle.LUMINOUS -> 7f
-		SurfaceStyle.CALM -> 12f
-		SurfaceStyle.SOFT -> 19f
+		SurfaceStyle.LIQUID -> 4.5f
+		SurfaceStyle.LUMINOUS -> 5.5f
+		SurfaceStyle.CALM -> 9f
+		SurfaceStyle.SOFT -> 14f
 		else -> recipe.blur
 	} else recipe.blur
 	val blur = if (economy || !supportsBlur || solid) 0f else radius * level
@@ -166,14 +167,15 @@ internal fun SurfaceStyles.material(
 		else -> .12f
 	}
 	// Reserve contrast for transmission even when onPrimary is the light token.
-	val accentTarget = if (part == SurfacePart.NAVIGATION && luma(selectedInk) > .18) dark else light
-	val liftAmount = if (part == SurfacePart.NAVIGATION) accentLift.coerceAtLeast(.24f) else accentLift
+	val segmented = part == SurfacePart.NAVIGATION || part == SurfacePart.SEARCH
+	val accentTarget = if (segmented && luma(selectedInk) > .18) dark else light
+	val liftAmount = if (segmented) accentLift.coerceAtLeast(.24f) else accentLift
 	val face = toward(selection, accentTarget, liftAmount * depth, selectedInk)
-	val reveal = if (part == SurfacePart.NAVIGATION) .36f else .18f
+	val reveal = if (segmented) .46f else .18f
 	val selectedFace = readableFill(face, selectedInk, 1f - recipe.transparency * depth * reveal, selection)
 	val selectedCrest = toward(face, light, relief * .72f, selectedInk)
 	return SurfaceMaterial(
-		fill, choice.style, depth, optics, glass, body, crest, recess, selectedCrest,
+		fill, choice.style, depth, optics, glass, tokens.accent, body, crest, recess, selectedCrest,
 		selectedFace, overlay, ink, selection, selectedInk,
 		opacity(mix(tokens.highlight, rim, .8f), (.12f + recipe.rim) * depth),
 		opacity(light, recipe.sheen * depth),

@@ -146,6 +146,7 @@ internal class StyledSurface(
 		color = material.shade
 	}
 	private val segment = Rect()
+	private val band = RectF()
 	private val window = IntArray(2)
 	private val accent = Paint().apply { color = material.selectedFace }
 	private val depth = material.depth
@@ -178,6 +179,14 @@ internal class StyledSurface(
 			else intArrayOf(material.crest, material.body, material.recess),
 			floatArrayOf(0f, if (raised) .38f else .62f, 1f), Shader.TileMode.CLAMP,
 		)
+		if (raised && !selected) {
+			// Keep the bevel in the face gradient, without another stroked shape.
+			relief.shader = LinearGradient(
+				0f, top, 0f, bottom,
+				intArrayOf(material.crest, material.body, material.body, material.recess),
+				floatArrayOf(0f, .18f, .71f, 1f), Shader.TileMode.CLAMP,
+			)
+		}
 		if (brilliant) {
 			// Keep the broad diagonal highlight on selected controls and solid navigation too.
 			val base = if (selected) material.selectedFace else material.body
@@ -242,16 +251,16 @@ internal class StyledSurface(
 			if (!segment.isEmpty) {
 				if (origin == null) host.getLocationInWindow(window) else origin.copyInto(window)
 				segment.offset(-window[0], -window[1])
-				// Extend the state through the rail padding. Its only rounded corners
-				// are those of the rail itself, including in right-to-left layouts.
+				// Round only the join. The outer end runs past the clip so that
+				// the rail owns the silhouette, with no gap or nested perimeter.
 				val snap = bounds.height() / 3
-				if (segment.left - bounds.left < snap) segment.left = bounds.left
-				if (bounds.right - segment.right < snap) segment.right = bounds.right
-				segment.top = bounds.top
-				segment.bottom = bounds.bottom
+				val bend = minOf(bounds.height() * .42f, segment.width() * .33f)
+				band.set(segment.left.toFloat(), bounds.top.toFloat(), segment.right.toFloat(), bounds.bottom.toFloat())
+				if (segment.left - bounds.left < snap) band.left = bounds.left - bend
+				if (bounds.right - segment.right < snap) band.right = bounds.right + bend
 				val save = canvas.save()
 				canvas.clipPath(clip)
-				canvas.drawRect(segment, accent)
+				canvas.drawRoundRect(band, bend, bend, accent)
 				canvas.restoreToCount(save)
 			}
 		}
@@ -370,29 +379,32 @@ internal fun adaptiveGlass(material: SurfaceMaterial, blur: RenderEffect, width:
 			float2 delta = float2(max(0.0, abs(p.x) - max(0.0, 0.5 * size.x / size.y - 0.5)), p.y);
 			float edge = smoothstep(0.36, 0.50, length(delta));
 			float2 shift = float2(sign(p.x) * delta.x, delta.y) * (edge * optics.x);
-			float3 art = artwork.eval(xy - size.y * 0.065 * shift).rgb;
+			float3 art = artwork.eval(xy - size.y * 0.105 * shift).rgb;
 			float gray = dot(art, float3(0.2126, 0.7152, 0.0722));
-			// Each finish has a single tint across the entire face.
-			art = mix(art, float3(gray), 0.64 * optics.y);
-			art = mix(art, light.rgb, 0.14 * optics.y);
+			// Preserve local variation before tinting. In particular, a mostly
+			// bright illustration must not collapse to one contrast-limited grey.
+			float source = smoothstep(0.24, 0.98, gray);
+			float clarity = 1.0 - tint.a;
+			float chroma = 1.0 + 0.56 * clarity - 0.85 * optics.y - 0.17 * optics.w;
+			art = clamp(float3(gray) + (art - gray) * chroma, 0.0, 1.0);
 			float3 base = mix(art, tint.rgb, tint.a);
+			base = mix(base, light.rgb, 0.06 * optics.y + 0.20 * optics.w);
+			base = mix(base, accent.rgb, 0.09 * optics.w);
 			if (optics.z > 0.0) {
 				float grain = fract(52.982 * fract(dot(floor(xy), float2(0.06711, 0.00584)))) - 0.5;
-				float wash = 0.66 * (1.0 - uv.y) + 0.34 * uv.x;
-				base = mix(base, accent.rgb, optics.z * wash * 0.48);
-				base += optics.z * (grain * 0.064 + (0.5 - uv.y) * 0.20);
+				float wash = 0.75 * (1.0 - uv.y) + 0.25 * uv.x;
+				base = mix(base, accent.rgb, optics.z * wash * 0.57);
+				base += optics.z * (grain * 0.062 + (0.5 - uv.y) * 0.17);
 			}
-			base = mix(base, light.rgb, 0.35 * optics.w);
-			base = mix(base, accent.rgb, 0.10 * optics.w);
 			float glimmer = 0.0;
 			if (gloss > 0.0) {
-				float diagonal = uv.x + uv.y * 0.19;
-				float band = 1.0 - smoothstep(0.01, 0.19, abs(diagonal - 0.32));
-				float sweep = 1.0 - smoothstep(0.0, 0.22, abs(diagonal - 1.0));
-				glimmer = gloss * (0.70 * band + 0.42 * sweep + 0.23 * (1.0 - uv.y));
-				// Two soft reflections over the wallpaper, without an extra opaque tint.
-				base = mix(base, accent.rgb, gloss * 0.15);
-				base = mix(base, light.rgb, 0.66 * glimmer);
+				// A narrow diagonal reflection changes the same fill, never its outline.
+				float diagonal = uv.x + uv.y * 0.21;
+				float band = 1.0 - smoothstep(0.008, 0.11, abs(diagonal - 0.31));
+				float sweep = 1.0 - smoothstep(0.0, 0.15, abs(diagonal - 1.02));
+				glimmer = gloss * (0.92 * band + 0.65 * sweep + 0.08 * (1.0 - uv.y));
+				base = mix(base, accent.rgb, gloss * 0.13);
+				base = mix(base, light.rgb, 0.59 * glimmer);
 			}
 			base = clamp(base, 0.0, 1.0);
 			float3 rgb = toLinearSrgb(base);
@@ -401,22 +413,26 @@ internal fun adaptiveGlass(material: SurfaceMaterial, blur: RenderEffect, width:
 			// blend back to uncorrected art would draw a pale ring around dark ink.
 			if (ink > 0.18) {
 				float limit = max(0.001, (ink + 0.05) / 4.6 - 0.05);
-				float tone = 0.24 + 0.76 * sqrt(y);
-				tone = mix(tone, 0.52 + 0.26 * y, optics.y);
-				tone = mix(tone, 0.88 + 0.12 * y, optics.w);
+				// Scale the transmitted artwork into the readable range using
+				// its original brightness, independent of the frosting and tint.
+				float transmission = mix(0.16 + 0.84 * source, 0.30 + 0.59 * source, optics.y);
+				transmission = mix(transmission, 0.55 + 0.45 * source, optics.w);
+				float tone = mix(1.0, transmission, min(1.0, clarity * 1.7));
+				tone = mix(tone, 0.38 + 0.55 * (1.0 - uv.y), optics.z);
 				tone = mix(tone, 1.0, min(1.0, glimmer));
 				float target = min(y, limit * tone);
 				rgb *= target / max(y, 0.00001);
 			} else {
 				float limit = min(0.999, (ink + 0.05) * 4.6 - 0.05);
-				float target = max(y, limit + 0.32 * (1.0 - limit) * y);
+				float lift = mix(0.14 * y, 0.60 * source, clarity);
+				float target = max(y, limit + (1.0 - limit) * lift);
 				rgb += (1.0 - rgb) * ((target - y) / max(1.0 - y, 0.00001));
 			}
 			return half4(fromLinearSrgb(rgb), 1.0);
 		}
 	""".trimIndent())
 	shader.setColorUniform("tint", material.glass)
-	shader.setColorUniform("accent", opacity(material.edge, 1f))
+	shader.setColorUniform("accent", opacity(material.accent, 1f))
 	shader.setColorUniform("light", opacity(material.shine, 1f))
 	shader.setFloatUniform("size", width.toFloat(), height.toFloat())
 	val optics = material.optics

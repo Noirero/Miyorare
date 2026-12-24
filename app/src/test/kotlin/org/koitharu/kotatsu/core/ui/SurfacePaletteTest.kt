@@ -28,6 +28,7 @@ class SurfacePaletteTest {
 						if (strength == 100) {
 							assertEquals(key, style == SurfaceStyle.LUMINOUS, material.rimDp > .8f)
 						}
+						assertEquals(key, tokens.accent, material.accent)
 						assertEquals(key, tokens.content, material.ink)
 						assertEquals(key, dark, luma(material.body) < luma(material.ink))
 						if (dark) assertTrue(key, luma(material.body) < .18)
@@ -48,6 +49,10 @@ class SurfacePaletteTest {
 							assertEquals(key, header.glass, material.glass)
 							assertEquals(key, header.optics, material.optics)
 							assertEquals(key, header.ink, material.ink)
+							assertEquals(key, header.selectedFace, material.selectedFace)
+							if (strength > 0 && style !in listOf(SurfaceStyle.RAISED, SurfaceStyle.ACRYLIC)) {
+								assertTrue(key, header.blurDp < material.blurDp)
+							}
 							assertEquals(key, strength > 0 && style != SurfaceStyle.RAISED, material.blurDp > 0f)
 							assertTrue(key, material.blurDp >= header.blurDp)
 							val saving = requireNotNull(styles.copy(economy = true).material(part, tokens, true, false, true))

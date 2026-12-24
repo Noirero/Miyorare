@@ -9,6 +9,14 @@ import android.widget.ImageView
 import androidx.compose.ui.viewinterop.AndroidView
 import org.koitharu.kotatsu.core.ui.NavigationArtwork
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asComposeRenderEffect
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.testTag
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.CompositionLocalProvider
@@ -112,8 +120,28 @@ internal fun checkSurfacePixels(compose: ComposeContentTestRule) {
 	}
 	val choice = mutableStateOf(SurfaceStyle.LIQUID)
 	val testStrip = mutableStateOf(false)
+	val testGlass = mutableStateOf(false)
+	val finishes = listOf(SurfaceStyle.LIQUID, SurfaceStyle.CALM, SurfaceStyle.LUMINOUS, SurfaceStyle.SOFT)
 	lateinit var strip: FrameLayout
 	compose.setContent {
+		if (testGlass.value && android.os.Build.VERSION.SDK_INT >= 33) {
+			// Two neutral synthetic swatches isolate transmission from hue and edge highlights.
+			Column(Modifier.testTag("glass-transmission")) {
+				for (style in finishes) {
+					val glass = requireNotNull(SurfaceStyles(SurfaceChoice(style, 100))
+						.material(SurfacePart.SEARCH, active.value.surfaceTokens(), true, false, true))
+					Box(Modifier.size(240.dp, 36.dp).graphicsLayer {
+						val radius = glass.blurDp * density
+						val blur = android.graphics.RenderEffect.createBlurEffect(radius, radius, android.graphics.Shader.TileMode.CLAMP)
+						renderEffect = adaptiveGlass(glass, blur, size.width.toInt(), size.height.toInt()).asComposeRenderEffect()
+					}.drawBehind {
+						drawRect(Color(.52f, .52f, .52f))
+						drawRect(Color(.96f, .96f, .96f), Offset(size.width / 2, 0f), Size(size.width / 2, size.height))
+					})
+				}
+			}
+			return@setContent
+		}
 		if (testStrip.value) {
 			AndroidView(modifier = Modifier.size(100.dp, 40.dp), factory = { ctx ->
 				FrameLayout(ctx).also { parent ->
@@ -210,7 +238,20 @@ internal fun checkSurfacePixels(compose: ComposeContentTestRule) {
 			rail.draw(Canvas(image))
 			for (y in 7..72) assertEquals(finish.selectedFace, image.getPixel(48, y))
 			assertEquals(finish.selectedFace, image.getPixel(7, 40))
+			assertEquals(finish.selectedFace, image.getPixel(94, 40))
+			assertNotEquals(finish.selectedFace, image.getPixel(94, 7))
 			assertNotEquals(finish.selectedFace, image.getPixel(170, 40))
+		}
+	}
+	if (android.os.Build.VERSION.SDK_INT >= 33) {
+		compose.runOnIdle { testGlass.value = true }
+		val pixels = compose.onNodeWithTag("glass-transmission").captureToImage().asAndroidBitmap()
+		for ((row, style) in finishes.withIndex()) {
+			val y = pixels.height * (2 * row + 1) / (2 * finishes.size)
+			val a = pixels.getPixel(pixels.width / 3, y)
+			val b = pixels.getPixel(pixels.width * 2 / 3, y)
+			val spread = (0..16 step 8).maxOf { shift -> (b shr shift and 255) - (a shr shift and 255) }
+			assertTrue("$style lost the backdrop ($spread)", spread >= 8)
 		}
 	}
 }
