@@ -37,10 +37,20 @@ class WorkScheduleManager @Inject constructor(
 	@ApplicationContext private val context: Context,
 ) : SharedPreferences.OnSharedPreferenceChangeListener {
 
+	private val initialWork = InitialWorkSchedule(::enqueueInitialWork)
+
 	val isKotatsuRuntimeAutoUpdateEnabled: Boolean
 		get() = kotatsuRuntimePreferences.isAutoUpdateEnabled
 
 	override fun onSharedPreferenceChanged(sharedPreferences: SharedPreferences?, key: String?) {
+		if (!initialWork.started) {
+			// The two keys are committed together. Verify the install ID as well as the flag.
+			// Initial scheduling will read the latest settings, including restored preferences.
+			if (key == AppSettings.KEY_ONBOARDING_COMPLETED || key == AppSettings.KEY_ONBOARDING_INSTALL_ID) {
+				initialWork.onboardingChanged(settings.isOnboardingCompleted)
+			}
+			return
+		}
 		when (key) {
 			AppSettings.KEY_TRACKER_ENABLED,
 			AppSettings.KEY_TRACKER_FREQUENCY,
@@ -102,7 +112,16 @@ class WorkScheduleManager @Inject constructor(
 	}
 
 	fun init() {
+		// Subscribe first so completion cannot fall between the initial check and registration.
 		settings.subscribe(this)
+		val freshInstall = runCatching {
+			val info = context.packageManager.getPackageInfo(context.packageName, 0)
+			info.firstInstallTime == info.lastUpdateTime
+		}.getOrDefault(false)
+		initialWork.initialize(freshInstall) { settings.isOnboardingCompleted }
+	}
+
+	private fun enqueueInitialWork() {
 		processLifecycleScope.launch(Dispatchers.Default) {
 			updateWorkerImpl(trackerScheduler, settings.isTrackerEnabled, true)
 			updateWorkerImpl(suggestionScheduler, settings.isSuggestionsEnabled, true)
