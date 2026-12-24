@@ -464,7 +464,7 @@ private fun FloatingContinueButton(
 	onLongClick: () -> Unit,
 ) {
 	val container by animateColorAsState(Color(colors.selectedContainer), FloatSpec_Color, label = "continueContainer")
-	val content by animateColorAsState(Color(colors.selectedContent), FloatSpec_Color, label = "continueContent")
+	val content by animateColorAsState(Color(material?.ink ?: colors.selectedContent), FloatSpec_Color, label = "continueContent")
 	val label = stringResource(R.string.continue_reading)
 	val tooltipState = rememberTooltipState()
 	TooltipBox(
@@ -479,7 +479,7 @@ private fun FloatingContinueButton(
 			shadowElevation = if (isMiyorareModern) 4.dp else 8.dp,
 			modifier = Modifier
 				.size(if (isMiyorareModern) 54.dp else 56.dp)
-				.styledSurface(material, MiyorareVisualTokens.RADIUS_CONTROL_DP.dp, androidx.compose.ui.platform.LocalView.current, selected = true)
+				.styledSurface(material, MiyorareVisualTokens.RADIUS_CONTROL_DP.dp, androidx.compose.ui.platform.LocalView.current)
 				.semantics { contentDescription = label },
 		) {
 			Box(

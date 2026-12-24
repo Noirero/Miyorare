@@ -1,7 +1,6 @@
 package org.koitharu.kotatsu.favourites.ui.container
 
 import org.koitharu.kotatsu.core.ui.surfaceMaterial
-import org.koitharu.kotatsu.core.util.ext.findActivity
 import org.koitharu.kotatsu.core.prefs.SurfacePart
 import android.content.Context
 import android.content.res.ColorStateList
@@ -174,8 +173,7 @@ internal class FavouritesTabConfigurationStrategy(
 		separator = false,
 	)
 
-	private fun Context.categoryMaterial() = findActivity()
-		?.window?.decorView?.surfaceMaterial(SurfacePart.CATEGORIES)
+	private fun Context.categoryMaterial() = surfaceMaterial(SurfacePart.CATEGORIES)
 
 	private fun createSystemBackground(context: Context, style: SystemStyle, separator: Boolean): Drawable {
 		if (modern && !privateFavourites) {
@@ -247,7 +245,7 @@ internal class FavouritesTabConfigurationStrategy(
 		val palette = context.miyorareViewPaletteFromPreferences()
 		val glass = palette?.neonGlass()
 		val primary = context.getThemeColor(appcompatR.attr.colorPrimary, Color.WHITE)
-		val selectedFillColor = context.categoryMaterial()?.selection ?: palette?.normalFavouritesSelectedFill()
+		val selectedFillColor = context.categoryMaterial()?.categoryOverlay ?: palette?.normalFavouritesSelectedFill()
 			?: ColorUtils.setAlphaComponent(primary, 48)
 		val selectedOverlay = MaterialShapeDrawable(
 			ShapeAppearanceModel.builder()

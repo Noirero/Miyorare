@@ -33,6 +33,8 @@ internal data class SurfaceMaterial(
 	val crest: Int,
 	val recess: Int,
 	val selectedCrest: Int,
+	val selectedFace: Int,
+	val categoryOverlay: Int,
 	val ink: Int,
 	val selection: Int,
 	val selectedInk: Int,
@@ -53,12 +55,12 @@ private data class Finish(
 
 private fun SurfaceStyle.finish() = when (this) {
 	SurfaceStyle.DEFAULT -> null
-	SurfaceStyle.LIQUID -> Finish(.06f, .97f, 5f, .62f, .68f, .30f)
-	SurfaceStyle.CALM -> Finish(.025f, .68f, 12f, .08f, .05f, .07f)
-	SurfaceStyle.LUMINOUS -> Finish(.38f, .53f, 7f, .95f, 1f, .42f)
-	SurfaceStyle.ACRYLIC -> Finish(.29f, .21f, 26f, .22f, .08f, .32f)
-	SurfaceStyle.SOFT -> Finish(.13f, .30f, 20f, .035f, .16f, .14f)
-	SurfaceStyle.RAISED -> Finish(.17f, 0f, 0f, .36f, .90f, .90f)
+	SurfaceStyle.LIQUID -> Finish(.035f, .99f, 3.5f, .76f, .76f, .26f)
+	SurfaceStyle.CALM -> Finish(.02f, .93f, 9f, .22f, .055f, .08f)
+	SurfaceStyle.LUMINOUS -> Finish(.16f, .75f, 5f, .98f, 1f, .39f)
+	SurfaceStyle.ACRYLIC -> Finish(.32f, .215f, 23f, .32f, .14f, .35f)
+	SurfaceStyle.SOFT -> Finish(.085f, .57f, 16f, .06f, .24f, .18f)
+	SurfaceStyle.RAISED -> Finish(.12f, 0f, 0f, .34f, .90f, .82f)
 }
 
 internal fun SurfaceStyles.material(
@@ -85,13 +87,13 @@ internal fun SurfaceStyles.material(
 	val light = if (lightSurface) paper else ink
 	val dark = if (lightSurface) ink else paper
 	val lift = when (choice.style) {
-		SurfaceStyle.CALM -> .10f
+		SurfaceStyle.CALM -> .19f
 		SurfaceStyle.SOFT -> .34f
-		SurfaceStyle.RAISED -> .145f
-		SurfaceStyle.ACRYLIC -> .075f
-		else -> .04f
+		SurfaceStyle.RAISED -> .30f
+		SurfaceStyle.ACRYLIC -> .11f
+		else -> .20f
 	}
-	val substrate = toward(paper, ink, lift * depth * if (lightSurface) .28f else 1f, ink)
+	val substrate = toward(paper, ink, lift * depth * if (lightSurface) .12f else 1f, ink)
 	val base = toward(substrate, tokens.accent, recipe.tint * depth, ink)
 	val optics = when (choice.style) {
 		SurfaceStyle.LIQUID -> SurfaceOptics(refraction = if (blur > 0f && !reduceMotion) depth else 0f)
@@ -106,7 +108,7 @@ internal fun SurfaceStyles.material(
 	val fill = readableFill(base, ink, alpha, paper)
 	val glass = if (blur > 0f) opacity(base, alpha) else fill
 	val rail = part == SurfacePart.CATEGORIES
-	val selection = if (rail) readableFill(mix(paper, tokens.accent, .42f), ink, 1f, paper)
+	val selection = if (rail) toward(paper, tokens.accent, .57f, ink)
 		else readableFill(tokens.accent, tokens.onAccent, 1f, tokens.accent)
 	val selectedInk = if (rail) ink else opacity(tokens.onAccent, 1f)
 	val rim = mix(tokens.accent, light, recipe.rim)
@@ -124,19 +126,31 @@ internal fun SurfaceStyles.material(
 	// colour even when the current surface token is the AMOLED black endpoint.
 	val body = if (part == SurfacePart.NAVIGATION && !raised) {
 		val amount = when (choice.style) {
-			SurfaceStyle.LIQUID -> .29f
+			SurfaceStyle.LIQUID -> .105f
 			SurfaceStyle.CALM -> .025f
-			SurfaceStyle.LUMINOUS -> .20f
+			SurfaceStyle.LUMINOUS -> .14f
 			else -> .06f
 		}
 		toward(base, tokens.accent, amount * depth, ink)
 	} else base
 	val topLight = if (raised) mix(light, tokens.accent, .38f) else light
 	val crest = toward(body, topLight, relief, ink)
-	val recess = toward(body, if (lightSurface) tokens.accent else dark, relief * .75f, ink)
-	val selectedCrest = toward(selection, light, relief * .72f, selectedInk)
+	val recess = toward(body, if (lightSurface) tokens.accent else dark, relief * if (raised) .44f else .65f, ink)
+	// The category is a state layer on an already contrast-protected rail.
+	// Checked Manga and Favourites have their own foreground and need safe endpoints.
+	val overlay = opacity(selection, 1f - recipe.transparency * depth * .75f)
+	val accentLift = when (choice.style) {
+		SurfaceStyle.CALM -> .63f
+		SurfaceStyle.SOFT -> .46f
+		SurfaceStyle.LUMINOUS -> .38f
+		else -> .12f
+	}
+	val face = toward(selection, light, accentLift * depth, selectedInk)
+	val selectedFace = readableFill(face, selectedInk, 1f - recipe.transparency * depth * .18f, selection)
+	val selectedCrest = toward(face, light, relief * .72f, selectedInk)
 	return SurfaceMaterial(
-		fill, choice.style, depth, optics, glass, body, crest, recess, selectedCrest, ink, selection, selectedInk,
+		fill, choice.style, depth, optics, glass, body, crest, recess, selectedCrest,
+		selectedFace, overlay, ink, selection, selectedInk,
 		opacity(mix(tokens.highlight, rim, .8f), (.12f + recipe.rim) * depth),
 		opacity(light, recipe.sheen * depth),
 		opacity(mix(dark, tokens.accent, .18f), recipe.shadow * depth),

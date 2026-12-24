@@ -36,6 +36,25 @@ class SurfacePaletteTest {
 						assertTrue(key, minimumContrast(material.body, material.ink) >= 4.5)
 						assertTrue(key, minimumContrast(material.crest, material.ink) >= 4.5)
 						assertTrue(key, minimumContrast(material.recess, material.ink) >= 4.5)
+						assertTrue(key, minimumContrast(material.selectedFace, material.selectedInk) >= 4.5)
+						if (strength == 100 && part != SurfacePart.PANELS) {
+							val transmission = 255 - (material.glass ushr 24)
+							val range = when (style) {
+								SurfaceStyle.LIQUID -> 245..255
+								SurfaceStyle.CALM -> 225..244
+								SurfaceStyle.LUMINOUS -> 180..210
+								SurfaceStyle.ACRYLIC -> 42..55
+								SurfaceStyle.SOFT -> 128..160
+								SurfaceStyle.RAISED -> 0..0
+								SurfaceStyle.DEFAULT -> error("Default has no custom material")
+							}
+							assertTrue(key, transmission in range)
+							if (part == SurfacePart.CATEGORIES) {
+								assertEquals(key, style == SurfaceStyle.RAISED, material.categoryOverlay ushr 24 == 255)
+								assertEquals(key, material.ink, material.selectedInk)
+								assertTrue(key, material.categoryOverlay ushr 24 >= 60)
+							}
+						}
 						assertTrue(key, minimumContrast(material.selectedCrest, material.selectedInk) >= 4.5)
 						if (part != SurfacePart.CATEGORIES) {
 							assertEquals(key, tokens.accent, material.selection)

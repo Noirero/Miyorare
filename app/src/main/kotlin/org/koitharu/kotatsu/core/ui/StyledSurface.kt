@@ -52,7 +52,15 @@ internal fun View.surfaceMaterial(
 	palette: MiyorareViewPalette? = null,
 	solid: Boolean = false,
 ): SurfaceMaterial? {
-	val activity = context.findActivity() as? BaseActivity<*> ?: return null
+	return context.surfaceMaterial(part, palette, solid)
+}
+
+internal fun Context.surfaceMaterial(
+	part: SurfacePart,
+	palette: MiyorareViewPalette? = null,
+	solid: Boolean = false,
+): SurfaceMaterial? {
+	val activity = findActivity() as? BaseActivity<*> ?: return null
 	if (!activity.supportsSurfaceStyles()) return null
 	val styles = activity.surfaceStyles
 	if (styles.resolve(part).style == SurfaceStyle.DEFAULT) return null
@@ -160,13 +168,13 @@ internal class StyledSurface(
 		val bottom = r.bottom.toFloat()
 		relief.shader = LinearGradient(
 			0f, top, 0f, bottom,
-			if (selected) intArrayOf(material.selectedCrest, material.selection, material.selection)
+			if (selected) intArrayOf(material.selectedCrest, material.selectedFace, material.selectedFace)
 			else intArrayOf(material.crest, material.body, material.recess),
 			floatArrayOf(0f, if (raised) .38f else .62f, 1f), Shader.TileMode.CLAMP,
 		)
 		if (brilliant) {
 			// Keep the broad diagonal highlight on selected controls and solid navigation too.
-			val base = if (selected) material.selection else material.body
+			val base = if (selected) material.selectedFace else material.body
 			val peak = if (selected) material.selectedCrest else material.crest
 			relief.shader = LinearGradient(
 				area.left, top, area.right, bottom,
@@ -359,59 +367,69 @@ internal fun adaptiveGlass(material: SurfaceMaterial, blur: RenderEffect, width:
 		uniform float4 optics;
 		uniform float2 gloss;
 		layout(color) uniform half4 light;
+		layout(color) uniform half4 accent;
 		half4 main(float2 xy) {
 			float2 uv = xy / size;
-			float edge = 1.0 - smoothstep(0.0, 0.19, min(uv.y, 1.0 - uv.y));
-			// Shift only the blurred wallpaper near a liquid edge. No second sample.
-			float2 sampleAt = xy + (0.5 - uv) * size.y * (0.28 * edge * optics.x);
-			float3 art = artwork.eval(sampleAt).rgb;
+			// Follow the curved ends too, including the round search actions.
+			float2 p = (xy - 0.5 * size) / size.y;
+			float2 delta = float2(max(0.0, abs(p.x) - max(0.0, 0.5 * size.x / size.y - 0.5)), p.y);
+			float edge = smoothstep(0.22, 0.48, length(delta));
+			float2 shift = float2(sign(p.x) * delta.x, delta.y) * (edge * optics.x);
+			float3 art = artwork.eval(xy - size.y * 0.30 * shift).rgb;
 			float gray = dot(art, float3(0.2126, 0.7152, 0.0722));
-			art = mix(art, float3(gray), optics.y);
+			// Calm glass keeps reflected colour. Only attenuate its chroma.
+			art = mix(art, float3(gray), 0.39 * optics.y);
 			float3 base = mix(art, tint.rgb, tint.a);
 			if (optics.z > 0.0) {
-				// Fixed grain and a diffuse light falloff, stable while the list moves.
 				float grain = fract(52.982 * fract(dot(floor(xy), float2(0.06711, 0.00584)))) - 0.5;
-				base += optics.z * (grain * 0.055 + (0.5 - uv.y) * 0.115);
+				float wash = 0.55 * (1.0 - uv.y) + 0.45 * uv.x;
+				base = mix(base, accent.rgb, optics.z * wash * 0.28);
+				base += optics.z * (grain * 0.064 + (0.5 - uv.y) * 0.14);
 			}
 			if (optics.w > 0.0) {
-				float fog = smoothstep(0.0, 0.65, length(uv - float2(0.55, 0.70)));
-				base = mix(base, light.rgb, optics.w * (0.05 + 0.17 * fog));
+				float haze = smoothstep(0.0, 0.75, length(uv - float2(0.65, 0.75)));
+				base = mix(base, light.rgb, optics.w * (0.12 + 0.27 * haze));
 			}
 			float glimmer = 0.0;
 			if (gloss.y > 0.0) {
-				float diagonal = uv.x + uv.y * 0.21;
-				float band = 1.0 - smoothstep(0.0, 0.15, abs(diagonal - 0.37));
-				float sweep = 1.0 - smoothstep(0.0, 0.26, abs(diagonal - 1.05));
-				glimmer = gloss.y * (0.75 * band + 0.42 * sweep + 0.35 * (1.0 - uv.y));
-				base = mix(base, tint.rgb, 0.56 * gloss.y);
-				base = mix(base, light.rgb, min(glimmer, 0.87));
+				float diagonal = uv.x + uv.y * 0.19;
+				float band = 1.0 - smoothstep(0.01, 0.19, abs(diagonal - 0.32));
+				float sweep = 1.0 - smoothstep(0.0, 0.22, abs(diagonal - 1.0));
+				glimmer = gloss.y * (0.70 * band + 0.42 * sweep + 0.23 * (1.0 - uv.y));
+				// Two soft reflections over the wallpaper, without an extra opaque tint.
+				base = mix(base, accent.rgb, gloss.y * 0.15);
+				base = mix(base, light.rgb, 0.66 * glimmer);
 			}
 			base = clamp(base, 0.0, 1.0);
 			float3 rgb = toLinearSrgb(base);
 			float y = dot(rgb, float3(0.2126, 0.7152, 0.0722));
+			// Keep a readable centre. Match the shoulder to the source brightness,
+			// leaving the outer glass clear rather than dimming the entire capsule.
 			if (ink > 0.18) {
 				float limit = max(0.001, (ink + 0.05) / 4.6 - 0.05);
-				float ceiling = limit * (0.53 + 0.47 * y);
-				ceiling *= 1.0 - optics.y * 0.46;
-				float target = min(y, ceiling);
+				float target = min(y, limit * (0.41 + 0.59 * sqrt(y)));
 				rgb *= target / max(y, 0.00001);
 			} else {
 				float limit = min(0.999, (ink + 0.05) * 4.6 - 0.05);
 				float target = max(y, limit + 0.32 * (1.0 - limit) * y);
 				rgb += (1.0 - rgb) * ((target - y) / max(1.0 - y, 0.00001));
 			}
-			// Clearer glass at the lip. Leave the central text band contrast-limited.
 			float3 face = fromLinearSrgb(rgb);
-			float lip = min(1.0, gloss.x + glimmer);
-			return half4(mix(face, base, edge * lip), 1.0);
+			float transmission = min(1.0, gloss.x + 0.64 * optics.y + 0.84 * optics.w + 0.28 * optics.z + glimmer);
+			return half4(mix(face, base, edge * transmission), 1.0);
 		}
 	""".trimIndent())
 	shader.setColorUniform("tint", material.glass)
+	shader.setColorUniform("accent", opacity(material.edge, 1f))
 	shader.setColorUniform("light", opacity(material.shine, 1f))
 	shader.setFloatUniform("size", width.toFloat(), height.toFloat())
 	val optics = material.optics
 	shader.setFloatUniform("optics", optics.refraction, optics.desaturation, optics.grain, optics.diffusion)
-	val lip = if (material.style == SurfaceStyle.LIQUID) material.depth else 0f
+	val lip = when (material.style) {
+		SurfaceStyle.LIQUID -> material.depth
+		SurfaceStyle.LUMINOUS -> .62f * material.depth
+		else -> 0f
+	}
 	shader.setFloatUniform("gloss", lip, optics.reflection)
 	shader.setFloatUniform("ink", luma(material.ink).toFloat())
 	return RenderEffect.createChainEffect(RenderEffect.createRuntimeShaderEffect(shader, "artwork"), blur)
