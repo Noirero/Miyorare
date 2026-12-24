@@ -28,6 +28,13 @@ class SurfacePaletteTest {
 						if (strength == 100) {
 							assertEquals(key, style == SurfaceStyle.LUMINOUS, material.rimDp > .8f)
 						}
+						if (style == SurfaceStyle.ACRYLIC || style == SurfaceStyle.RAISED) {
+							assertEquals(key, 0f, material.blurDp, 0f)
+							for (color in listOf(material.glass, material.fill, material.crest, material.recess, material.selectedFace)) {
+								assertEquals(key, 255, color ushr 24)
+							}
+							if (strength == 100) assertNotEquals(key, material.crest, material.recess)
+						}
 						assertEquals(key, tokens.accent, material.accent)
 						assertEquals(key, tokens.content, material.ink)
 						assertEquals(key, dark, luma(material.body) < luma(material.ink))
@@ -53,7 +60,7 @@ class SurfacePaletteTest {
 							if (strength > 0 && style !in listOf(SurfaceStyle.RAISED, SurfaceStyle.ACRYLIC)) {
 								assertTrue(key, header.blurDp < material.blurDp)
 							}
-							assertEquals(key, strength > 0 && style != SurfaceStyle.RAISED, material.blurDp > 0f)
+							assertEquals(key, strength > 0 && style != SurfaceStyle.RAISED && style != SurfaceStyle.ACRYLIC, material.blurDp > 0f)
 							assertTrue(key, material.blurDp >= header.blurDp)
 							val saving = requireNotNull(styles.copy(economy = true).material(part, tokens, true, false, true))
 							assertEquals(key, 0f, saving.blurDp, 0f)
@@ -69,14 +76,14 @@ class SurfacePaletteTest {
 								SurfaceStyle.LIQUID -> 245..255
 								SurfaceStyle.CALM -> 225..244
 								SurfaceStyle.LUMINOUS -> 180..210
-								SurfaceStyle.ACRYLIC -> 42..55
+								SurfaceStyle.ACRYLIC -> 0..0
 								SurfaceStyle.SOFT -> 128..160
 								SurfaceStyle.RAISED -> 0..0
 								SurfaceStyle.DEFAULT -> error("Default has no custom material")
 							}
 							assertTrue(key, transmission in range)
 							if (part == SurfacePart.CATEGORIES) {
-								assertEquals(key, style == SurfaceStyle.RAISED, material.categoryOverlay ushr 24 == 255)
+								assertEquals(key, style == SurfaceStyle.RAISED || style == SurfaceStyle.ACRYLIC, material.categoryOverlay ushr 24 == 255)
 								assertEquals(key, material.ink, material.selectedInk)
 								assertTrue(key, material.categoryOverlay ushr 24 >= 60)
 							}

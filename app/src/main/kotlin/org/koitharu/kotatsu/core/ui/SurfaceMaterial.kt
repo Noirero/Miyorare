@@ -66,12 +66,12 @@ private data class Finish(
 
 private fun SurfaceStyle.finish() = when (this) {
 	SurfaceStyle.DEFAULT -> null
-	SurfaceStyle.LIQUID -> Finish(.035f, .99f, 1.35f, .76f, .76f, .26f)
-	SurfaceStyle.CALM -> Finish(.02f, .93f, 5f, .22f, .055f, .08f)
-	SurfaceStyle.LUMINOUS -> Finish(.16f, .75f, 2.4f, .98f, 1f, .39f)
-	SurfaceStyle.ACRYLIC -> Finish(.46f, .215f, 23f, .32f, .14f, .35f)
-	SurfaceStyle.SOFT -> Finish(.085f, .57f, 9f, .06f, .24f, .18f)
-	SurfaceStyle.RAISED -> Finish(.23f, 0f, 0f, .34f, .90f, .82f)
+	SurfaceStyle.LIQUID -> Finish(.02f, .99f, .85f, .81f, .85f, .16f)
+	SurfaceStyle.CALM -> Finish(.02f, .93f, 10f, .16f, .035f, .07f)
+	SurfaceStyle.LUMINOUS -> Finish(.22f, .75f, 2.8f, .98f, 1f, .34f)
+	SurfaceStyle.ACRYLIC -> Finish(.67f, 0f, 0f, .21f, .075f, .38f)
+	SurfaceStyle.SOFT -> Finish(.035f, .57f, 7f, .06f, .24f, .30f)
+	SurfaceStyle.RAISED -> Finish(.10f, 0f, 0f, .34f, .97f, .95f)
 }
 
 internal fun SurfaceStyles.material(
@@ -88,14 +88,15 @@ internal fun SurfaceStyles.material(
 	val level = choice.strength / 100f
 	val depth = if (economy) level.coerceAtMost(.4f) else level
 	val raised = choice.style == SurfaceStyle.RAISED
+	val matte = choice.style == SurfaceStyle.ACRYLIC
 	// A zero blur budget covers fast scrolling, slow frames and low battery without a frame monitor.
 	// The navigation strip crosses detailed covers. Soften the lettering in the
 	// art a little more than on the wallpaper without erasing its colour bands.
 	val radius = if (part == SurfacePart.NAVIGATION) when (choice.style) {
-		SurfaceStyle.LIQUID -> 4.5f
+		SurfaceStyle.LIQUID -> 3.5f
 		SurfaceStyle.LUMINOUS -> 5.5f
-		SurfaceStyle.CALM -> 9f
-		SurfaceStyle.SOFT -> 14f
+		SurfaceStyle.CALM -> 16f
+		SurfaceStyle.SOFT -> 11f
 		else -> recipe.blur
 	} else recipe.blur
 	val blur = if (economy || !supportsBlur || solid) 0f else radius * level
@@ -109,18 +110,20 @@ internal fun SurfaceStyles.material(
 	val lift = when (choice.style) {
 		SurfaceStyle.CALM -> .19f
 		SurfaceStyle.SOFT -> .34f
-		SurfaceStyle.RAISED -> .36f
-		SurfaceStyle.ACRYLIC -> .11f
+		SurfaceStyle.RAISED -> .24f
+		SurfaceStyle.ACRYLIC -> .05f
 		else -> .20f
 	}
 	val substrate = if (lightSurface) paper else toward(paper, ink, lift * depth, ink)
 	val tint = if (raised && lightSurface) .17f else recipe.tint
-	val base = toward(substrate, tokens.accent, tint * depth, ink)
+	// Use more of the active hue in matte acrylic without introducing a fixed pigment.
+	val pigment = if (matte) vivid(tokens.accent) else tokens.accent
+	val base = toward(substrate, pigment, tint * depth, ink)
 	val optics = when (choice.style) {
 		SurfaceStyle.LIQUID -> SurfaceOptics(refraction = if (blur > 0f && !reduceMotion) depth else 0f)
 		SurfaceStyle.CALM -> SurfaceOptics(desaturation = .90f * depth)
 		SurfaceStyle.LUMINOUS -> SurfaceOptics(reflection = depth * if (reduceMotion) .48f else 1f)
-		SurfaceStyle.ACRYLIC -> SurfaceOptics(grain = if (blur > 0f) depth else 0f)
+		SurfaceStyle.ACRYLIC -> SurfaceOptics(grain = if (supportsBlur && !solid && !economy) depth else 0f)
 		SurfaceStyle.SOFT -> SurfaceOptics(diffusion = depth)
 		else -> SurfaceOptics()
 	}
@@ -140,12 +143,12 @@ internal fun SurfaceStyles.material(
 		SurfaceStyle.LUMINOUS -> .45f
 		SurfaceStyle.RAISED -> .78f
 		SurfaceStyle.SOFT -> .16f
-		SurfaceStyle.ACRYLIC -> .21f
+		SurfaceStyle.ACRYLIC -> .46f
 		else -> .06f
 	} * depth
 	// A solid navigation preference must stay opaque. Give its centre some palette
 	// colour even when the current surface token is the AMOLED black endpoint.
-	val body = if (part == SurfacePart.NAVIGATION && !raised) {
+	val body = if (part == SurfacePart.NAVIGATION && !raised && !matte) {
 		val amount = when (choice.style) {
 			SurfaceStyle.LIQUID -> .105f
 			SurfaceStyle.CALM -> .025f
@@ -156,24 +159,28 @@ internal fun SurfaceStyles.material(
 	} else base
 	val topLight = if (raised && !lightSurface) mix(light, tokens.accent, .38f) else light
 	val crest = toward(body, topLight, relief, ink)
-	val recess = toward(body, if (lightSurface) tokens.accent else dark, relief * if (raised) .44f else .65f, ink)
+	val lower = if (lightSurface) pigment else dark
+	val recess = toward(body, lower, relief * if (raised || matte) .86f else .65f, ink)
 	// The category is a state layer on an already contrast-protected rail.
 	// Checked Manga and Favourites have their own foreground and need safe endpoints.
 	val overlay = opacity(selection, 1f - recipe.transparency * depth * .75f)
 	val accentLift = when (choice.style) {
-		SurfaceStyle.CALM -> .63f
-		SurfaceStyle.SOFT -> .46f
-		SurfaceStyle.LUMINOUS -> .38f
+		SurfaceStyle.CALM -> .55f
+		SurfaceStyle.SOFT -> .89f
+		SurfaceStyle.LUMINOUS -> .14f
 		else -> .12f
 	}
 	// Reserve contrast for transmission even when onPrimary is the light token.
 	val segmented = part == SurfacePart.NAVIGATION || part == SurfacePart.SEARCH
 	val accentTarget = if (segmented && luma(selectedInk) > .18) dark else light
-	val liftAmount = if (segmented) accentLift.coerceAtLeast(.24f) else accentLift
-	val face = toward(selection, accentTarget, liftAmount * depth, selectedInk)
+	val liftAmount = if (segmented && accentTarget == dark) accentLift.coerceAtLeast(.24f) else accentLift
+	val stateTint = if (segmented && choice.style in listOf(SurfaceStyle.LIQUID, SurfaceStyle.LUMINOUS, SurfaceStyle.ACRYLIC)) {
+		toward(selection, vivid(selection), depth, selectedInk)
+	} else selection
+	val face = toward(stateTint, accentTarget, liftAmount * depth, selectedInk)
 	val reveal = if (segmented) .46f else .18f
 	val selectedFace = readableFill(face, selectedInk, 1f - recipe.transparency * depth * reveal, selection)
-	val selectedCrest = toward(face, light, relief * .72f, selectedInk)
+	val selectedCrest = toward(face, accentTarget, if (choice.style == SurfaceStyle.LUMINOUS) .90f * depth else relief * .72f, selectedInk)
 	return SurfaceMaterial(
 		fill, choice.style, depth, optics, glass, tokens.accent, body, crest, recess, selectedCrest,
 		selectedFace, overlay, ink, selection, selectedInk,
@@ -186,6 +193,15 @@ internal fun SurfaceStyles.material(
 
 internal fun opacity(color: Int, fraction: Float): Int =
 	(color and 0x00ffffff) or ((fraction * 255).roundToInt().coerceIn(0, 255) shl 24)
+
+private fun vivid(color: Int): Int {
+	val mean = ((color shr 16 and 255) + (color shr 8 and 255) + (color and 255)) / 3
+	fun channel(shift: Int): Int {
+		val value = color shr shift and 255
+		return (mean + (value - mean) * 1.75f).roundToInt().coerceIn(0, 255) shl shift
+	}
+	return opacity(channel(16) or channel(8) or channel(0), 1f)
+}
 
 private fun mix(a: Int, b: Int, weight: Float): Int {
 	fun channel(shift: Int) = (((a ushr shift and 255) * (1f - weight) +

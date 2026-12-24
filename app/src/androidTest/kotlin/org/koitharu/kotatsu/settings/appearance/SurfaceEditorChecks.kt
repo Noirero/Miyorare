@@ -40,6 +40,7 @@ import org.koitharu.kotatsu.core.ui.MiyorareHeaderShapeDrawable
 import org.koitharu.kotatsu.core.ui.StyledSurface
 import org.koitharu.kotatsu.core.ui.SurfaceTokens
 import org.koitharu.kotatsu.core.ui.adaptiveGlass
+import org.koitharu.kotatsu.core.ui.matteAcrylic
 import org.koitharu.kotatsu.core.ui.material
 import org.koitharu.kotatsu.core.ui.miyorareViewPaletteFromPreferences
 import org.koitharu.kotatsu.core.ui.surfaceTokens
@@ -117,6 +118,9 @@ internal fun checkSurfacePixels(compose: ComposeContentTestRule) {
 			glass.blurDp, glass.blurDp, android.graphics.Shader.TileMode.CLAMP,
 		)
 		assertNotNull(adaptiveGlass(glass, blur))
+		val acrylic = requireNotNull(SurfaceStyles(SurfaceChoice(SurfaceStyle.ACRYLIC, 100))
+			.material(SurfacePart.NAVIGATION, active.value.surfaceTokens(), true, false, true))
+		assertNotNull(matteAcrylic(acrylic, 240f, 36f))
 	}
 	val choice = mutableStateOf(SurfaceStyle.LIQUID)
 	val testStrip = mutableStateOf(false)
@@ -248,10 +252,21 @@ internal fun checkSurfacePixels(compose: ComposeContentTestRule) {
 		val pixels = compose.onNodeWithTag("glass-transmission").captureToImage().asAndroidBitmap()
 		for ((row, style) in finishes.withIndex()) {
 			val y = pixels.height * (2 * row + 1) / (2 * finishes.size)
-			val a = pixels.getPixel(pixels.width / 3, y)
+			// Keep the two transmission probes outside both diagonal reflections.
+			val a = pixels.getPixel(pixels.width / 16, y)
 			val b = pixels.getPixel(pixels.width * 2 / 3, y)
 			val spread = (0..16 step 8).maxOf { shift -> (b shr shift and 255) - (a shr shift and 255) }
 			assertTrue("$style lost the backdrop ($spread)", spread >= 8)
+			if (style == SurfaceStyle.LUMINOUS) {
+				val peak = pixels.getPixel(pixels.width * 22 / 100, y)
+				val shine = (0..16 step 8).maxOf { shift -> (peak shr shift and 255) - (a shr shift and 255) }
+				assertTrue("Missing diagonal reflection ($shine)", shine >= 18)
+			}
+			if (style == SurfaceStyle.SOFT) {
+				val calm = pixels.getPixel(pixels.width / 16, pixels.height * 3 / 8)
+				val light = (0..16 step 8).maxOf { shift -> (a shr shift and 255) - (calm shr shift and 255) }
+				assertTrue("Soft and calm glass need different tones ($light)", light >= 12)
+			}
 		}
 	}
 }

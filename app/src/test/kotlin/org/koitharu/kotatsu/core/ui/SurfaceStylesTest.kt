@@ -57,7 +57,7 @@ class SurfaceStylesTest {
 			requireNotNull(material)
 			if (level == 50) finishes += material
 			assertTrue(material.reduceMotion)
-			assertEquals(level == 0 || style == SurfaceStyle.RAISED, material.blurDp == 0f)
+			assertEquals(level == 0 || style == SurfaceStyle.RAISED || style == SurfaceStyle.ACRYLIC, material.blurDp == 0f)
 			assertTrue(minimumContrast(material.fill, material.ink) >= 4.5)
 			for (fallback in listOf(settings.material(nav, colors, true, false, false),
 				settings.copy(economy = true).material(nav, colors, true, false, true),
@@ -86,25 +86,30 @@ class SurfaceStylesTest {
 			assertEquals(255, saving.glass ushr 24)
 			assertTrue(saving.depth <= .4f)
 			assertTrue(saving.shine ushr 24 < finish.shine ushr 24)
-			if (style == SurfaceStyle.RAISED) {
-				assertTrue(finish.raised)
+			if (style == SurfaceStyle.RAISED || style == SurfaceStyle.ACRYLIC) {
+				assertEquals(style == SurfaceStyle.RAISED, finish.raised)
+				assertEquals(0f, finish.blurDp)
+				assertEquals(0f, half.blurDp)
+				assertEquals(255, half.glass ushr 24)
 				assertEquals(255, finish.glass ushr 24)
 			} else {
 				assertTrue(finish.glass ushr 24 < half.glass ushr 24)
 				assertTrue(finish.blurDp > half.blurDp && half.blurDp > 0f)
 			}
 		}
-		assertEquals(6, full.values.map { it.glass ushr 24 }.distinct().size)
+		assertEquals(6, full.values.map { (it.glass ushr 24) to it.raised }.distinct().size)
+		assertEquals(setOf(SurfaceStyle.RAISED, SurfaceStyle.ACRYLIC), full.filterValues { it.glass ushr 24 == 255 }.keys)
 		assertEquals(SurfaceStyle.LIQUID, full.minBy { it.value.glass ushr 24 }.key)
 		assertEquals(SurfaceStyle.LUMINOUS, full.maxBy { it.value.shine ushr 24 }.key)
-		assertEquals(SurfaceStyle.ACRYLIC, full.maxBy { it.value.blurDp }.key)
+		assertEquals(SurfaceStyle.CALM, full.maxBy { it.value.blurDp }.key)
+		assertEquals(SurfaceStyle.LIQUID, full.filterValues { it.blurDp > 0f }.minBy { it.value.blurDp }.key)
 		val liquid = full.getValue(SurfaceStyle.LIQUID)
 		val luminous = full.getValue(SurfaceStyle.LUMINOUS)
 		val calm = full.getValue(SurfaceStyle.CALM)
 		val soft = full.getValue(SurfaceStyle.SOFT)
 		assertTrue((luminous.glass ushr 24) - (liquid.glass ushr 24) >= 60)
 		assertTrue((soft.glass ushr 24) - (calm.glass ushr 24) >= 90)
-		assertTrue(full.getValue(SurfaceStyle.ACRYLIC).glass ushr 24 >= 200)
+		assertEquals(255, full.getValue(SurfaceStyle.ACRYLIC).glass ushr 24)
 		assertEquals(SurfaceStyle.RAISED, full.maxBy { it.value.shade ushr 24 }.key)
 		for (style in styles) {
 			val fallback = requireNotNull(SurfaceStyles(SurfaceChoice(style, 100))
