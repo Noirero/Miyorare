@@ -1,5 +1,9 @@
 package org.koitharu.kotatsu.main.ui.nav
 
+import org.koitharu.kotatsu.core.prefs.SurfacePart
+import org.koitharu.kotatsu.core.ui.SurfaceMaterial
+import org.koitharu.kotatsu.core.ui.rememberSurface
+import org.koitharu.kotatsu.core.ui.styledSurface
 import android.content.res.ColorStateList
 import android.graphics.PorterDuff
 import android.widget.ImageView
@@ -150,7 +154,10 @@ fun FloatingNavBar(
 			identity == Color.Black.toArgb()
 		}
 	}
-	val effectiveColors = if (isMiyorareModern) {
+	val material = if (emphasizeFavourites) rememberSurface(SurfacePart.NAVIGATION, solidBackground) else null
+	val effectiveColors = if (material != null) {
+		FloatingNavBarColors(material.fill, material.selection, material.selectedInk, material.ink)
+	} else if (isMiyorareModern) {
 		val primary = cs.primary.toArgb()
 		if (emphasizeFavourites && blackCustomIdentity != null) {
 			FloatingNavBarColors(
@@ -316,6 +323,7 @@ fun FloatingNavBar(
 				shrinkHorizontally(animationSpec = FloatSpec_Size, shrinkTowards = Alignment.Start),
 		) {
 			FloatingContinueButton(
+				material = material,
 				colors = effectiveColors,
 				isMiyorareModern = isMiyorareModern,
 				onClick = {
@@ -356,7 +364,7 @@ fun FloatingNavBar(
 		}
 		NavigationMotionSurface(
 			modifier = Modifier
-				.then(normalFavouritesGlow)
+				.then(if (material == null) normalFavouritesGlow else Modifier)
 				.shadow(if (isMiyorareModern) if (emphasizeFavourites) 0.dp else 4.dp else 8.dp, barShape, clip = false)
 				.wrapContentWidth(),
 			shape = barShape,
@@ -364,6 +372,7 @@ fun FloatingNavBar(
 			contentColor = cs.onSurface,
 			border = barOutline,
 			glass = normalFavouritesGlassBrush,
+			material = material,
 		) {
 			Row(
 				modifier = Modifier
@@ -388,6 +397,7 @@ fun FloatingNavBar(
 			) {
 				items.forEach { item ->
 					FloatingNavItem(
+						material = material,
 						item = item,
 						selected = item.id == (previewId ?: selectedId),
 						showSelectionChrome = !indicatorMoving,
@@ -425,17 +435,20 @@ internal fun NavigationMotionSurface(
 	contentColor: Color,
 	border: BorderStroke?,
 	glass: Brush?,
+	material: SurfaceMaterial?,
 	content: @Composable () -> Unit,
 ) {
 	Box(modifier = modifier, propagateMinConstraints = true) {
 		Surface(
-			modifier = Modifier.matchParentSize(),
+			modifier = Modifier.matchParentSize().styledSurface(
+				material, MiyorareFavouritesVisualSpec.BOTTOM_NAV_RADIUS_DP.dp, androidx.compose.ui.platform.LocalView.current,
+			),
 			shape = shape,
-			color = color,
+			color = if (material == null) color else Color.Transparent,
 			contentColor = contentColor,
-			border = border,
+			border = if (material == null) border else null,
 		) {
-			if (glass != null) Box(Modifier.fillMaxSize().background(glass, shape))
+			if (material == null && glass != null) Box(Modifier.fillMaxSize().background(glass, shape))
 		}
 		CompositionLocalProvider(LocalContentColor provides contentColor) { content() }
 	}
@@ -444,6 +457,7 @@ internal fun NavigationMotionSurface(
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 private fun FloatingContinueButton(
+	material: SurfaceMaterial?,
 	colors: FloatingNavBarColors,
 	isMiyorareModern: Boolean,
 	onClick: () -> Unit,
@@ -460,11 +474,12 @@ private fun FloatingContinueButton(
 	) {
 		Surface(
 			shape = RoundedCornerShape(if (isMiyorareModern) MiyorareVisualTokens.RADIUS_CONTROL_DP.dp else 16.dp),
-			color = container,
+			color = if (material != null) Color.Transparent else container,
 			contentColor = content,
 			shadowElevation = if (isMiyorareModern) 4.dp else 8.dp,
 			modifier = Modifier
 				.size(if (isMiyorareModern) 54.dp else 56.dp)
+				.styledSurface(material, MiyorareVisualTokens.RADIUS_CONTROL_DP.dp, androidx.compose.ui.platform.LocalView.current, selected = true)
 				.semantics { contentDescription = label },
 		) {
 			Box(
@@ -485,6 +500,7 @@ private fun FloatingContinueButton(
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun FloatingNavItem(
+	material: SurfaceMaterial?,
 	item: FloatingNavBarItem,
 	selected: Boolean,
 	showSelectionChrome: Boolean,
@@ -539,7 +555,7 @@ private fun FloatingNavItem(
 			ColorUtils.blendARGB(selectedAccent.toArgb(), Color.White.toArgb(), 0.42f),
 		)
 	}
-	val selectedChrome = if (isMiyorareModern && emphasizeFavourites && selected && showSelectionChrome) {
+	val selectedChrome = if (material == null && isMiyorareModern && emphasizeFavourites && selected && showSelectionChrome) {
 		Modifier.drawBehind {
 			val radius = MiyorareFavouritesVisualSpec.BOTTOM_NAV_ITEM_RADIUS_DP.dp.toPx()
 			// Limit the bloom to 2dp outside the item, leaving space to the navbar outline.
@@ -582,7 +598,10 @@ private fun FloatingNavItem(
 				},
 			)
 			.then(
-				if (selectedBrush != null) Modifier.background(selectedBrush, itemShape)
+				if (material != null && selected && showSelectionChrome) Modifier.styledSurface(
+					material, MiyorareFavouritesVisualSpec.BOTTOM_NAV_ITEM_RADIUS_DP.dp,
+					androidx.compose.ui.platform.LocalView.current, selected = true,
+				) else if (selectedBrush != null) Modifier.background(selectedBrush, itemShape)
 				else Modifier.background(if (showSelectionChrome) container else Color.Transparent, itemShape),
 			)
 			.combinedClickable(onClick = onClick, onLongClick = onLongClick)

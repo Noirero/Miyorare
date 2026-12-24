@@ -1,5 +1,6 @@
 package org.koitharu.kotatsu.core.ui
 
+import org.koitharu.kotatsu.core.prefs.SurfacePart
 import android.animation.ValueAnimator
 import android.content.Context
 import android.content.res.ColorStateList
@@ -286,6 +287,8 @@ class MiyorareFavouritesHeaderLayout @JvmOverloads constructor(
 		val controlRadius = dp(MiyorareVisualTokens.RADIUS_CONTROL_DP)
 		val strokeWidth = dp(1f).coerceAtLeast(1)
 		val glass = if (privateFavourites) null else palette.neonGlass()
+		val search = if (privateFavourites) null else surfaceMaterial(SurfacePart.SEARCH, palette)
+		val rail = if (privateFavourites) null else surfaceMaterial(SurfacePart.CATEGORIES, palette)
 		val isNightMode = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK ==
 			Configuration.UI_MODE_NIGHT_YES
 		// Normal Favourites uses authored hero artwork that remains dark even when the app is in light
@@ -401,7 +404,10 @@ class MiyorareFavouritesHeaderLayout @JvmOverloads constructor(
 			} else {
 				// The wrapper owns the one glass surface, including the independent reveal target.
 				this@MiyorareFavouritesHeaderLayout.findViewById<View>(R.id.favourites_content_controls)
-					?.let { it.background = createNormalGlassSurface(glass!!, surfaceRadius, density, selected = false) }
+					?.let {
+						it.background = search?.let { style -> StyledSurface(it, style, surfaceRadius) }
+							?: createNormalGlassSurface(glass!!, surfaceRadius, density, selected = false)
+					}
 				null
 			}
 			val states = arrayOf(
@@ -424,13 +430,13 @@ class MiyorareFavouritesHeaderLayout @JvmOverloads constructor(
 			val text = ColorStateList(
 				states,
 				intArrayOf(
-					if (privateFavourites) palette.onPrimaryContainer else glass!!.content,
+					if (privateFavourites) palette.onPrimaryContainer else search?.selectedInk ?: glass!!.content,
 					ColorUtils.setAlphaComponent(palette.onSurfaceVariant, 110),
-					if (privateFavourites) palette.onSurfaceVariant else glass!!.contentMuted,
+					if (privateFavourites) palette.onSurfaceVariant else search?.ink ?: glass!!.contentMuted,
 				),
 			)
 			for (index in 0 until childCount) {
-				(getChildAt(index) as? MaterialButton)?.apply {
+				(getChildAt(index) as? MaterialButton)?.apply applyButton@{
 					setTextColor(text)
 					cornerRadius = controlRadius
 					if (privateFavourites) {
@@ -440,7 +446,12 @@ class MiyorareFavouritesHeaderLayout @JvmOverloads constructor(
 						// One stateful background owns the selected fill + crisp edge + soft halo.
 						// Do not layer a second Material stroke/foreground over it.
 						backgroundTintList = null
-						background = createNormalContentToggleBackground(
+						background = if (search != null) {
+							StateListDrawable().apply {
+								addState(intArrayOf(android.R.attr.state_checked),
+									StyledSurface(this@applyButton, search, controlRadius.toFloat(), selected = true))
+							}
+						} else createNormalContentToggleBackground(
 							glass = glass!!,
 							radius = controlRadius.toFloat(),
 						)
@@ -464,12 +475,12 @@ class MiyorareFavouritesHeaderLayout @JvmOverloads constructor(
 					if (useLightHeroForeground) ColorUtils.setAlphaComponent(Color.WHITE, 218)
 					else ColorUtils.setAlphaComponent(palette.onSurfaceVariant, 216)
 				} else {
-					glass!!.contentMuted
+					rail?.ink ?: glass!!.contentMuted
 				},
 				if (privateFavourites) {
 					if (useLightHeroForeground) Color.WHITE else palette.primary
 				} else {
-					glass!!.content
+					rail?.selectedInk ?: glass!!.content
 				},
 			)
 			setTabRippleColor(
@@ -480,12 +491,15 @@ class MiyorareFavouritesHeaderLayout @JvmOverloads constructor(
 		}
 
 		// One rail owns the glass. The Set is context; only the destination carries selection.
-		findViewById<View>(R.id.category_navigation_row)?.background = if (privateFavourites) {
+		val categoryRow = findViewById<View>(R.id.category_navigation_row)
+		categoryRow?.background = if (privateFavourites) {
 			GradientDrawable().apply {
 				cornerRadius = surfaceRadius
 				setColor(ColorUtils.blendARGB(palette.surfaceContainer, palette.primary, 0.12f))
 				setStroke(strokeWidth, ColorUtils.setAlphaComponent(palette.outlineVariant, 126))
 			}
+		} else if (rail != null && categoryRow != null) {
+			StyledSurface(categoryRow, rail, surfaceRadius)
 		} else {
 			GradientDrawable().apply {
 				cornerRadius = surfaceRadius
@@ -494,7 +508,7 @@ class MiyorareFavouritesHeaderLayout @JvmOverloads constructor(
 			}
 		}
 		findViewById<android.widget.TextView>(R.id.button_category_set)?.apply {
-			val content = if (privateFavourites) palette.onSurfaceVariant else Color.WHITE
+			val content = if (privateFavourites) palette.onSurfaceVariant else rail?.ink ?: Color.WHITE
 			setTextColor(ColorStateList(
 				arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf()),
 				intArrayOf(ColorUtils.setAlphaComponent(content, 110), content),
@@ -516,8 +530,8 @@ class MiyorareFavouritesHeaderLayout @JvmOverloads constructor(
 			backgroundTintList = ColorStateList.valueOf(
 				if (privateFavourites) palette.primaryContainer else Color.TRANSPARENT,
 			)
-			setTextColor(if (privateFavourites) palette.onPrimaryContainer else glass!!.content)
-			iconTint = ColorStateList.valueOf(if (privateFavourites) palette.primary else glass!!.selectedBorder)
+			setTextColor(if (privateFavourites) palette.onPrimaryContainer else rail?.ink ?: glass!!.content)
+			iconTint = ColorStateList.valueOf(if (privateFavourites) palette.primary else rail?.ink ?: glass!!.selectedBorder)
 			cornerRadius = controlRadius
 			this.strokeWidth = 0
 			foreground = null
@@ -893,6 +907,7 @@ class MiyorareFavouritesHeaderLayout @JvmOverloads constructor(
 				elevation = 0f
 			}
 		}
+		rootView.applySurfaceSearch(palette)
 	}
 
 	private fun isPrivateFavouritesHost(): Boolean {

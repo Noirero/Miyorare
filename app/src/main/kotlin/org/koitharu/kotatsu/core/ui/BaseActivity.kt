@@ -150,6 +150,8 @@ abstract class BaseActivity<B : ViewBinding> :
 	internal fun isPrivateThemeHost(): Boolean =
 		isPrivateFavouritesHost() || entryPoint.screenshotPolicyHelper.isPrivateContent(this)
 
+	internal val surfaceStyles by lazy(LazyThreadSafetyMode.NONE) { readSurfaceStyles() }
+
 	internal fun normalChoicePalette(): MiyorareViewPalette? {
 		val choices = normalChoices ?: return null
 		if (isPrivateThemeHost()) return null
@@ -198,7 +200,8 @@ abstract class BaseActivity<B : ViewBinding> :
 	 * navigation and configuration changes (rotation) don't set the flag, so they're unaffected.
 	 */
 	private fun maybePlayRecreateFadeIn() {
-		if (!ActivityRecreationHandle.isAnimatedRecreateInProgress) {
+		if (!ActivityRecreationHandle.isAnimatedRecreateInProgress ||
+			(surfaceStyles.reduceMotion && normalChoicePalette() != null)) {
 			return
 		}
 		val decor = window.decorView

@@ -1,5 +1,7 @@
 package org.koitharu.kotatsu.favourites.ui.container
 
+import org.koitharu.kotatsu.core.prefs.SurfacePart
+import org.koitharu.kotatsu.core.ui.surfaceMaterial
 import android.content.Context
 import android.content.res.Configuration
 import android.os.Build
@@ -1163,8 +1165,9 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 			compoundDrawablePadding = resources.getDimensionPixelOffset(R.dimen.margin_small)
 			context.miyorareViewPaletteFromPreferences(viewModel.favouriteSpace == FavouriteSpace.PRIVATE)?.let { palette ->
 				val fill = palette.favouritesControlFill(viewModel.favouriteSpace == FavouriteSpace.PRIVATE)
-				val foreground = favouritesControlForeground(fill)
-				backgroundTintList = ColorStateList.valueOf(fill)
+				val search = if (viewModel.favouriteSpace == FavouriteSpace.NORMAL) surfaceMaterial(SurfacePart.SEARCH, palette) else null
+				val foreground = search?.ink ?: favouritesControlForeground(fill)
+				backgroundTintList = ColorStateList.valueOf(search?.fill ?: fill)
 				setTextColor(foreground)
 				setHintTextColor(foreground)
 				compoundDrawableTintList = ColorStateList.valueOf(foreground)

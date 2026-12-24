@@ -1,0 +1,72 @@
+package org.koitharu.kotatsu.core.ui
+
+import org.junit.Assert.*
+import org.junit.Test
+import org.koitharu.kotatsu.core.prefs.*
+
+class SurfaceStylesTest {
+	private val nav = SurfacePart.NAVIGATION
+	private val glass = SurfaceChoice(SurfaceStyle.LIQUID)
+	private val soft = SurfaceChoice(SurfaceStyle.SOFT, 80)
+	private val colors = SurfaceTokens(0xff151515.toInt(), 0xfffafafa.toInt(), 0xffb70000.toInt(),
+		0xffffffff.toInt(), 0xffeeaaaa.toInt())
+
+	@Test fun globalStyleOverridesCopyLockAndReset() {
+		val mix = SurfaceStyles(glass).choose(nav, soft)
+		assertEquals(soft, mix.resolve(nav))
+		assertEquals(glass, mix.resolve(SurfacePart.SEARCH))
+		val copied = mix.choose(SurfacePart.SEARCH, mix.resolve(nav))
+		assertEquals(soft, copied.resolve(SurfacePart.SEARCH))
+		val pinned = mix.lock(SurfacePart.PANELS, true).lock(nav, true)
+		for (preset in SurfacePreset.entries) {
+			val updated = pinned.preset(preset)
+			assertEquals(soft, updated.resolve(nav))
+			assertEquals(glass, updated.resolve(SurfacePart.PANELS))
+			assertEquals(updated.main, updated.follow(nav).resolve(nav))
+			assertFalse(nav in updated.follow(nav).locked)
+		}
+		assertEquals(glass, SurfaceStyles().preset(SurfacePreset.NAVIGATION).resolve(nav))
+		assertEquals(SurfaceStyles(), mix.preset(SurfacePreset.DEFAULT))
+	}
+
+	@Test fun backupRoundTripIncludesAllSectionsAndRemainsBounded() {
+		for (style in SurfaceStyle.entries) {
+			var value = SurfaceStyles(SurfaceChoice(style), economy = true, reduceMotion = true)
+			for (part in SurfacePart.entries) value = value.choose(part, SurfaceChoice(style, 100)).lock(part, true)
+			assertEquals(value, SurfaceStyles.parse(value.encode()))
+		}
+		for (raw in listOf(null, 1, "", "1|UNKNOWN:60|true|true", "2|SOFT:10|true|false",
+			"1|LIQUID:101|false|true", "1|SOFT:50|true|true|PANELS:SOFT:-1:true",
+			"1|SOFT:50|true|true|PANELS:CALM:30:true|PANELS:CALM:30:true", "x".repeat(257))) {
+			assertNull(SurfaceStyles.parse(raw))
+		}
+		assertEquals(SurfaceStyle.DEFAULT, (SurfaceStyles.parse(null) ?: SurfaceStyles()).main.style)
+	}
+
+	@Test fun allFinishesRespectIntensityContrastMotionAndIsolation() {
+		val finishes = mutableSetOf<SurfaceMaterial>()
+		for (style in SurfaceStyle.entries) for (level in listOf(0, 50, 100)) {
+			val settings = SurfaceStyles(SurfaceChoice(style, level), reduceMotion = true)
+			assertNull(settings.material(nav, colors, false, false, true))
+			assertNull(settings.material(nav, colors, true, true, true))
+			val material = settings.material(nav, colors, true, false, true)
+			if (style == SurfaceStyle.DEFAULT) {
+				assertNull(material)
+				continue
+			}
+			requireNotNull(material)
+			if (level == 50) finishes += material
+			assertTrue(material.reduceMotion)
+			assertEquals(level == 0 || style == SurfaceStyle.RAISED, material.blurDp == 0f)
+			assertTrue(minimumContrast(material.fill, material.ink) >= 4.5)
+			for (fallback in listOf(settings.material(nav, colors, true, false, false),
+				settings.copy(economy = true).material(nav, colors, true, false, true),
+				settings.material(nav, colors, true, false, true, solid = true))) {
+				assertEquals(255, requireNotNull(fallback).fill ushr 24)
+				assertEquals(0f, fallback.blurDp, 0f)
+			}
+		}
+		assertEquals(6, finishes.size)
+		assertEquals(7, SurfaceStyle.entries.map { it.symbol }.distinct().size)
+	}
+}

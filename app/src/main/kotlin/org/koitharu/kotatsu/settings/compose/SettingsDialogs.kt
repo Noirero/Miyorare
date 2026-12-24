@@ -12,6 +12,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AlertDialogDefaults
+import androidx.compose.ui.graphics.Color
+import org.koitharu.kotatsu.core.prefs.SurfacePart
+import org.koitharu.kotatsu.core.ui.rememberSurface
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -49,6 +53,7 @@ fun ChoiceDialog(
 		onDismiss()
 	}
 	AlertDialog(
+		containerColor = settingsDialogColor(),
 		onDismissRequest = onDismiss,
 		title = { Text(title) },
 		text = {
@@ -101,6 +106,7 @@ fun MultiChoiceDialog(
 		current = if (checked) current - index else current + index
 	}
 	AlertDialog(
+		containerColor = settingsDialogColor(),
 		onDismissRequest = onDismiss,
 		title = { Text(title) },
 		text = {
@@ -159,6 +165,7 @@ fun TextInputDialog(
 	var value by remember { mutableStateOf(initialValue) }
 	val isValid = isValueValid?.invoke(value) != false
 	AlertDialog(
+		containerColor = settingsDialogColor(),
 		onDismissRequest = onDismiss,
 		title = { Text(title) },
 		text = {
@@ -209,6 +216,7 @@ fun ConfirmDialog(
 		label.ifEmpty { stringResource(android.R.string.cancel) }
 	}
 	AlertDialog(
+		containerColor = settingsDialogColor(),
 		onDismissRequest = onDismiss,
 		title = { Text(title) },
 		text = { Text(message, style = MaterialTheme.typography.bodyMedium) },
@@ -223,3 +231,7 @@ fun ConfirmDialog(
 		} else null,
 	)
 }
+
+@Composable
+private fun settingsDialogColor() = rememberSurface(SurfacePart.PANELS, solid = true)
+	?.let { Color(it.solid) } ?: AlertDialogDefaults.containerColor

@@ -1,5 +1,7 @@
 package org.koitharu.kotatsu.core.ui.widgets
 
+import org.koitharu.kotatsu.core.ui.surfaceMaterial
+import org.koitharu.kotatsu.core.prefs.SurfacePart
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
@@ -230,7 +232,10 @@ class FloatingBottomNavigationView @JvmOverloads constructor(
 		if (before != selectedItemId) tabDrag.animateSelection(before, selectedItemId)
 	}
 
-	internal fun setNavigationMotion(motion: NavigationMotion) = tabDrag.setMotion(motion)
+	internal fun setNavigationMotion(motion: NavigationMotion) {
+		val reduce = !privateFavouritesHost && surfaceMaterial(SurfacePart.NAVIGATION)?.reduceMotion == true
+		tabDrag.setMotion(if (reduce) NavigationMotion.CLASSIC_GLIDE else motion)
+	}
 	internal val isRefractionActive: Boolean get() = tabDrag.isRefractionActive
 
 	override fun setSelectedItemId(@IdRes itemId: Int) {

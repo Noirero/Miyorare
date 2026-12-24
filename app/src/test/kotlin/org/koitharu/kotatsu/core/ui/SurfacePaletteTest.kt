@@ -1,0 +1,38 @@
+package org.koitharu.kotatsu.core.ui
+
+import androidx.compose.ui.graphics.toArgb
+import org.junit.Assert.*
+import org.junit.Test
+import org.koitharu.kotatsu.core.prefs.*
+
+class SurfacePaletteTest {
+	@Test fun customRedAndEmeraldUseTheActiveSchemeOnLightAndDarkArtwork() {
+		for (dark in listOf(true, false)) {
+			val identities = mutableSetOf<Int>()
+			for (preset in listOf(MiyorareThemePreset.CUSTOM, MiyorareThemePreset.EMERALD)) {
+				val theme = resolveMiyorareThemeColors(
+					paletteSource = MiyorareModernPaletteSource.MATCH_THEME, preset = preset,
+					customAccent = "#FC0000", darkTheme = dark, amoled = false, effectLevel = VisualEffectLevel.BALANCED,
+				)
+				val scheme = theme.colorScheme
+				val tokens = SurfaceTokens(scheme.surface.toArgb(), scheme.onSurface.toArgb(),
+					scheme.primary.toArgb(), scheme.onPrimary.toArgb(), theme.visualPalette.borderHighlight.toArgb())
+				for (part in SurfacePart.entries) for (style in SurfaceStyle.entries) {
+					if (style == SurfaceStyle.DEFAULT) continue
+					for (strength in listOf(0, 50, 100)) {
+						val material = requireNotNull(SurfaceStyles(SurfaceChoice(style, strength))
+							.material(part, tokens, true, false, true))
+						val key = "$preset dark=$dark $part $style $strength"
+						assertTrue(key, minimumContrast(material.fill, material.ink) >= 4.5)
+						assertTrue(key, minimumContrast(material.selection, material.selectedInk) >= 4.5)
+						if (part != SurfacePart.CATEGORIES) {
+							assertEquals(key, tokens.accent, material.selection)
+							identities += material.selection
+						}
+					}
+				}
+			}
+			assertEquals(2, identities.size)
+		}
+	}
+}

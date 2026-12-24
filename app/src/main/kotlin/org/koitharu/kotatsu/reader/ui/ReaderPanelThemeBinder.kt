@@ -1,5 +1,7 @@
 package org.koitharu.kotatsu.reader.ui
 
+import org.koitharu.kotatsu.core.prefs.SurfacePart
+import org.koitharu.kotatsu.core.ui.surfaceMaterial
 import android.content.res.ColorStateList
 import android.view.View
 import android.widget.ImageView
@@ -31,6 +33,9 @@ internal fun View.bindModernReaderPanel(
         slider.trackActiveTintList = ColorStateList.valueOf(palette.primary)
         slider.trackInactiveTintList = ColorStateList.valueOf(palette.outlineVariant)
         slider.haloTintList = ColorStateList.valueOf(palette.primaryContainer)
+    }
+    surfaceMaterial(SurfacePart.PANELS, palette, solid = true)?.let { style ->
+        backgroundTintList = ColorStateList.valueOf(style.solid)
     }
     return palette
 }

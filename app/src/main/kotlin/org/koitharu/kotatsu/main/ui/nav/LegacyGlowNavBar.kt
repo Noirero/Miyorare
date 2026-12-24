@@ -1,5 +1,9 @@
 package org.koitharu.kotatsu.main.ui.nav
 
+import org.koitharu.kotatsu.core.prefs.SurfacePart
+import org.koitharu.kotatsu.core.ui.SurfaceMaterial
+import org.koitharu.kotatsu.core.ui.rememberSurface
+import org.koitharu.kotatsu.core.ui.styledSurface
 import android.content.res.ColorStateList
 import android.graphics.PorterDuff
 import android.widget.ImageView
@@ -78,6 +82,7 @@ fun LegacyGlowNavBar(
 	val visibleItems = items.take(MAX_LEGACY_ITEMS)
 	if (visibleItems.isEmpty()) return
 
+	val material = if (emphasizeFavourites) rememberSurface(SurfacePart.NAVIGATION, solidBackground) else null
 	val accent = MaterialTheme.colorScheme.primary
 	val lightMode = MaterialTheme.colorScheme.background.luminance() >= 0.5f
 	val preservesBlackIdentity = emphasizeFavourites &&
@@ -178,7 +183,7 @@ fun LegacyGlowNavBar(
 	Box(
 		modifier = modifier
 			.then(
-				if (emphasizeFavourites) {
+				if (material != null) Modifier else if (emphasizeFavourites) {
 					Modifier.drawBehind {
 						val radius = MiyorareFavouritesVisualSpec.BOTTOM_NAV_RADIUS_DP.dp.toPx()
 						drawRoundRect(
@@ -219,6 +224,7 @@ fun LegacyGlowNavBar(
 				),
 			),
 			glass = favouritesGlass,
+			material = material,
 		) {
 			Row(
 				modifier = Modifier
@@ -239,6 +245,7 @@ fun LegacyGlowNavBar(
 			) {
 				visibleItems.forEach { item ->
 					LegacyGlowNavItem(
+						material = material,
 						item = item,
 						selected = item.id == (previewId ?: selectedId),
 						showSelectionChrome = !indicatorMoving,
@@ -264,6 +271,7 @@ fun LegacyGlowNavBar(
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun LegacyGlowNavItem(
+	material: SurfaceMaterial?,
 	item: FloatingNavBarItem,
 	selected: Boolean,
 	showSelectionChrome: Boolean,
@@ -323,6 +331,7 @@ private fun LegacyGlowNavItem(
 		)
 	}
 	val content = when {
+		material != null -> Color(if (selected) material.selectedInk else material.ink)
 		preservesBlackIdentity -> Color.White
 		selected && emphasizeFavourites && lightMode -> accent
 		selected && emphasizeFavourites -> Color.White
@@ -377,7 +386,10 @@ private fun LegacyGlowNavItem(
 				.fillMaxWidth()
 				.height(itemHeight)
 				.then(
-					if (selected && showSelectionChrome && emphasizeFavourites) {
+					if (selected && showSelectionChrome && material != null) {
+						Modifier.styledSurface(material, MiyorareFavouritesVisualSpec.BOTTOM_NAV_ITEM_RADIUS_DP.dp,
+							androidx.compose.ui.platform.LocalView.current, selected = true)
+					} else if (selected && showSelectionChrome && emphasizeFavourites) {
 						Modifier
 							.drawBehind {
 								val radius = MiyorareFavouritesVisualSpec.BOTTOM_NAV_ITEM_RADIUS_DP.dp.toPx()

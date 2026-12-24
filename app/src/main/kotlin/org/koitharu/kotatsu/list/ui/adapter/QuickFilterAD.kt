@@ -1,5 +1,8 @@
 package org.koitharu.kotatsu.list.ui.adapter
 
+import org.koitharu.kotatsu.core.prefs.SurfacePart
+import org.koitharu.kotatsu.core.ui.StyledSurface
+import org.koitharu.kotatsu.core.ui.surfaceMaterial
 import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Color
@@ -122,7 +125,9 @@ private fun ChipsView.applyMiyorareFavouritesQuickFilterStyle(
 	val onSurface = context.getThemeColor(materialR.attr.colorOnSurface, Color.WHITE)
 	val onSurfaceVariant = context.getThemeColor(materialR.attr.colorOnSurfaceVariant, onSurface)
 	val outline = context.getThemeColor(materialR.attr.colorOutlineVariant, primary)
-	val glass = if (normalNeon) context.miyorareViewPaletteFromPreferences()?.neonGlass() else null
+	val palette = if (normalNeon) context.miyorareViewPaletteFromPreferences() else null
+	val glass = palette?.neonGlass()
+	val style = if (normalNeon) surfaceMaterial(SurfacePart.CATEGORIES, palette) else null
 	val darkTheme = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
 		Configuration.UI_MODE_NIGHT_YES
 	val controlHeight = (if (normalNeon) MiyorareFavouritesVisualSpec.QUICK_FILTER_HEIGHT_DP else 32f) * density
@@ -178,7 +183,9 @@ private fun ChipsView.applyMiyorareFavouritesQuickFilterStyle(
 				(strokeAlpha * 255f).toInt().coerceIn(0, 255),
 			)
 		}
-		val contentColor = if (normalNeon && glass != null) {
+		val contentColor = if (style != null) {
+			if (selected) style.selectedInk else style.ink
+		} else if (normalNeon && glass != null) {
 			if (darkTheme) {
 				if (selected) glass.content else glass.contentMuted
 			} else if (selected) {
@@ -236,6 +243,10 @@ private fun ChipsView.applyMiyorareFavouritesQuickFilterStyle(
 			chip.chipStrokeWidth = density * if (selected) 0.75f else 0.6f
 			chip.chipStrokeColor = ColorStateList.valueOf(stroke)
 			chip.foreground = null
+		}
+		if (style != null) {
+			chip.chipBackgroundColor = ColorStateList.valueOf(if (selected) style.selection else style.fill)
+			chip.foreground = StyledSurface(chip, style, controlRadius, outlineOnly = true)
 		}
 		chip.setTextColor(contentColor)
 		chip.tintInlineCounters(contentColor)

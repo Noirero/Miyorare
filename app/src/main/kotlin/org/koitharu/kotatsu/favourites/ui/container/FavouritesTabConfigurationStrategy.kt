@@ -1,5 +1,8 @@
 package org.koitharu.kotatsu.favourites.ui.container
 
+import org.koitharu.kotatsu.core.ui.surfaceMaterial
+import org.koitharu.kotatsu.core.util.ext.findActivity
+import org.koitharu.kotatsu.core.prefs.SurfacePart
 import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Canvas
@@ -171,6 +174,9 @@ internal class FavouritesTabConfigurationStrategy(
 		separator = false,
 	)
 
+	private fun Context.categoryMaterial() = findActivity()
+		?.window?.decorView?.surfaceMaterial(SurfacePart.CATEGORIES)
+
 	private fun createSystemBackground(context: Context, style: SystemStyle, separator: Boolean): Drawable {
 		if (modern && !privateFavourites) {
 			return createNormalModernSelectedOverlay(context)
@@ -241,7 +247,7 @@ internal class FavouritesTabConfigurationStrategy(
 		val palette = context.miyorareViewPaletteFromPreferences()
 		val glass = palette?.neonGlass()
 		val primary = context.getThemeColor(appcompatR.attr.colorPrimary, Color.WHITE)
-		val selectedFillColor = palette?.normalFavouritesSelectedFill()
+		val selectedFillColor = context.categoryMaterial()?.selection ?: palette?.normalFavouritesSelectedFill()
 			?: ColorUtils.setAlphaComponent(primary, 48)
 		val selectedOverlay = MaterialShapeDrawable(
 			ShapeAppearanceModel.builder()
@@ -274,7 +280,7 @@ internal class FavouritesTabConfigurationStrategy(
 			DrawableCompat.wrap(drawable.mutate()).also {
 				val palette = if (modern && !privateFavourites) context.miyorareViewPaletteFromPreferences() else null
 				val tint = if (palette != null) {
-					if (style.iconRes == R.drawable.ic_heart_outline) palette.normalFavouritesControlAccent() else Color.WHITE
+					context.categoryMaterial()?.ink ?: if (style.iconRes == R.drawable.ic_heart_outline) palette.normalFavouritesControlAccent() else Color.WHITE
 				} else context.getThemeColor(style.accentAttr, Color.GRAY)
 				DrawableCompat.setTint(it, tint)
 				val size = ((if (modern) 13f else 16f) * context.resources.displayMetrics.density).roundToInt()

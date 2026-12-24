@@ -1,5 +1,7 @@
 package org.koitharu.kotatsu.core.ui.sheet
 
+import org.koitharu.kotatsu.core.prefs.SurfacePart
+import org.koitharu.kotatsu.core.ui.surfaceMaterial
 import android.app.Dialog
 import android.content.Context
 import android.graphics.drawable.ColorDrawable
@@ -102,6 +104,13 @@ abstract class BaseAdaptiveSheet<B : ViewBinding> : AppCompatDialogFragment(),
 		val sheetView = dialog?.findViewById<View>(materialR.id.m3_side_sheet)
 			?: dialog?.findViewById<View>(materialR.id.design_bottom_sheet)
 		sheetView?.clipToOutline = true
+		sheetView?.surfaceMaterial(SurfacePart.PANELS, solid = true)?.let { style ->
+			(sheetView.background as? MaterialShapeDrawable)?.apply {
+				fillColor = android.content.res.ColorStateList.valueOf(style.solid)
+				setStroke(sheetView.resources.displayMetrics.density, style.edge)
+			}
+			if (style.reduceMotion) dialog?.window?.setWindowAnimations(0)
+		}
 	}
 
 	override fun onDestroyView() {
