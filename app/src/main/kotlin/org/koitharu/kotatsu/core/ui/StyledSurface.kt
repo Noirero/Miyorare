@@ -51,6 +51,7 @@ internal fun View.surfaceMaterial(
 	solid: Boolean = false,
 ): SurfaceMaterial? {
 	val activity = context.findActivity() as? BaseActivity<*> ?: return null
+	if (!activity.supportsSurfaceStyles()) return null
 	val styles = activity.surfaceStyles
 	if (styles.resolve(part).style == SurfaceStyle.DEFAULT) return null
 	val colors = activity.normalChoicePalette() ?: return null
@@ -61,6 +62,8 @@ internal fun View.surfaceMaterial(
 @Composable
 internal fun rememberSurface(part: SurfacePart, solid: Boolean = false): SurfaceMaterial? {
 	val view = LocalView.current
+	// Private content can resolve after the first composition.
+	if ((view.context.findActivity() as? BaseActivity<*>)?.supportsSurfaceStyles() != true) return null
 	return remember(view, LocalConfiguration.current, part, solid) { view.surfaceMaterial(part, solid = solid) }
 }
 

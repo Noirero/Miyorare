@@ -1,6 +1,5 @@
 package org.koitharu.kotatsu.settings.appearance
 
-import org.koitharu.kotatsu.core.ui.SurfaceTokens
 import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
@@ -37,6 +36,8 @@ import javax.inject.Inject
 import kotlin.math.roundToInt
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.prefs.*
+import org.koitharu.kotatsu.core.ui.BaseActivity
+import org.koitharu.kotatsu.core.ui.SurfaceTokens
 import org.koitharu.kotatsu.core.ui.isPrivateFavouritesHost
 import org.koitharu.kotatsu.core.ui.material
 import org.koitharu.kotatsu.core.ui.miyorareViewPaletteFromPreferences
@@ -65,7 +66,9 @@ class SurfaceStylesFragment : BaseComposeSettingsFragment(R.string.surface_style
 								PreferenceManager.getDefaultSharedPreferences(context).edit()
 									.putString(SurfaceStyles.KEY, updated.encode()).apply()
 								initial = updated.encode()
-								recreation.recreateAll()
+								recreation.recreateMatching { activity ->
+									(activity as? BaseActivity<*>)?.supportsSurfaceStyles() == true
+								}
 								true
 							}
 						}

@@ -38,10 +38,12 @@ class ActivityRecreationHandle @Inject constructor() : DefaultActivityLifecycleC
 		pendingRecreate.remove(activity)
 	}
 
-	fun recreateAll() {
+	fun recreateAll() = recreateMatching { true }
+
+	internal fun recreateMatching(include: (Activity) -> Boolean) {
 		beginAnimatedRecreate()
 		val currentResumed = resumedActivities.keys.toList()
-		val allActivities = activities.keys.toList()
+		val allActivities = activities.keys.filter(include)
 		for (activity in allActivities) {
 			if (currentResumed.contains(activity)) {
 				ActivityCompat.recreate(activity)

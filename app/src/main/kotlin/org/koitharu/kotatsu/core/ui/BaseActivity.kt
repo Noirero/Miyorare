@@ -49,6 +49,9 @@ import org.koitharu.kotatsu.core.util.ext.adjustPopupMenuIcons
 import org.koitharu.kotatsu.core.util.ext.isWebViewUnavailable
 import org.koitharu.kotatsu.core.util.ext.setOptionalIconsVisibleCompat
 import org.koitharu.kotatsu.main.ui.protect.ScreenshotPolicyHelper
+import org.koitharu.kotatsu.reader.ui.ReaderActivity
+import org.koitharu.kotatsu.reader.ui.colorfilter.ColorFilterConfigActivity
+import org.koitharu.kotatsu.settings.reader.ReaderTapGridConfigActivity
 
 import org.koitharu.kotatsu.download.ui.floating.FloatingDownloadHost
 import org.koitharu.kotatsu.download.ui.list.DownloadsActivity
@@ -150,6 +153,11 @@ abstract class BaseActivity<B : ViewBinding> :
 	internal fun isPrivateThemeHost(): Boolean =
 		isPrivateFavouritesHost() || entryPoint.screenshotPolicyHelper.isPrivateContent(this)
 
+	// Shared dialogs and theme recreation must respect the same host boundary.
+	internal fun supportsSurfaceStyles(): Boolean =
+		this !is ReaderActivity && this !is ColorFilterConfigActivity && this !is ReaderTapGridConfigActivity &&
+			normalChoices != null && !isPrivateThemeHost()
+
 	internal val surfaceStyles by lazy(LazyThreadSafetyMode.NONE) { readSurfaceStyles() }
 
 	internal fun normalChoicePalette(): MiyorareViewPalette? {
@@ -201,7 +209,7 @@ abstract class BaseActivity<B : ViewBinding> :
 	 */
 	private fun maybePlayRecreateFadeIn() {
 		if (!ActivityRecreationHandle.isAnimatedRecreateInProgress ||
-			(surfaceStyles.reduceMotion && normalChoicePalette() != null)) {
+			(supportsSurfaceStyles() && surfaceStyles.reduceMotion)) {
 			return
 		}
 		val decor = window.decorView
