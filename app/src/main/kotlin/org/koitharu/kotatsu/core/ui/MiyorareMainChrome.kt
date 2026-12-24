@@ -1,6 +1,5 @@
 package org.koitharu.kotatsu.core.ui
 
-import org.koitharu.kotatsu.core.prefs.SurfacePart
 import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Color
@@ -18,6 +17,7 @@ import com.google.android.material.button.MaterialButton
 import com.google.android.material.search.SearchBar
 import kotlin.math.roundToInt
 import org.koitharu.kotatsu.R
+import org.koitharu.kotatsu.core.prefs.SurfacePart
 
 /**
  * Keeps MainActivity's search row on the same Modern glass geometry as Normal Favourites.
@@ -128,22 +128,26 @@ fun View.applyMiyorareSharedMainChrome() {
 internal fun View.applySurfaceSearch(palette: MiyorareViewPalette) {
     val style = surfaceMaterial(SurfacePart.SEARCH, palette) ?: return
     val radius = resources.displayMetrics.density * MiyorareFavouritesVisualSpec.SEARCH_RADIUS_DP
-    findViewById<SearchBar>(R.id.search_bar)?.apply {
-        // Preserve the Material background, ripple, minimum size and SearchView morph target.
-        backgroundTintList = ColorStateList.valueOf(style.fill)
+    val row = findViewById<ViewGroup>(R.id.layout_search) ?: return
+    val controls = mutableListOf<View>()
+    row.findViewById<SearchBar>(R.id.search_bar)?.apply {
+        controls.add(this)
+        backgroundTintList = ColorStateList.valueOf(Color.TRANSPARENT)
         textView.setHintTextColor(style.ink)
         textView.setTextColor(style.ink)
         navigationIcon?.mutate()?.setTint(style.ink)
-        foreground = StyledSurface(this, style, radius, outlineOnly = true)
+        foreground = null
     }
     for (id in intArrayOf(R.id.button_settings, R.id.button_overflow)) {
-        findViewById<MaterialButton>(id)?.apply {
-            backgroundTintList = ColorStateList.valueOf(style.fill)
+        row.findViewById<MaterialButton>(id)?.apply {
+            controls.add(this)
+            backgroundTintList = ColorStateList.valueOf(Color.TRANSPARENT)
             iconTint = ColorStateList.valueOf(style.ink)
             strokeWidth = 0
-            foreground = StyledSurface(this, style, radius, outlineOnly = true)
+            foreground = null
         }
     }
+    row.background = SurfaceRow(row, controls, style, radius)
 }
 
 private fun createSharedMainGlassOutline(

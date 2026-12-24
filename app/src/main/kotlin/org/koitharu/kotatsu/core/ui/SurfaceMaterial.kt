@@ -16,6 +16,9 @@ internal data class SurfaceTokens(
 
 internal data class SurfaceMaterial(
 	val fill: Int,
+	val style: SurfaceStyle,
+	val depth: Float,
+	val glass: Int,
 	val ink: Int,
 	val selection: Int,
 	val selectedInk: Int,
@@ -36,12 +39,12 @@ private data class Finish(
 
 private fun SurfaceStyle.finish() = when (this) {
 	SurfaceStyle.DEFAULT -> null
-	SurfaceStyle.LIQUID -> Finish(.14f, .64f, 13f, .79f, .48f, .12f)
-	SurfaceStyle.CALM -> Finish(.025f, .34f, 17f, .32f, .14f, .05f)
-	SurfaceStyle.LUMINOUS -> Finish(.22f, .50f, 11f, .96f, .84f, .28f)
-	SurfaceStyle.ACRYLIC -> Finish(.32f, .25f, 22f, .31f, .09f, .24f)
-	SurfaceStyle.SOFT -> Finish(.075f, .45f, 19f, .56f, .26f, .08f)
-	SurfaceStyle.RAISED -> Finish(.09f, .08f, 0f, .18f, .56f, .49f)
+	SurfaceStyle.LIQUID -> Finish(.075f, .91f, 5f, .82f, .78f, .26f)
+	SurfaceStyle.CALM -> Finish(.025f, .70f, 10f, .32f, .28f, .10f)
+	SurfaceStyle.LUMINOUS -> Finish(.23f, .84f, 7f, .98f, 1f, .48f)
+	SurfaceStyle.ACRYLIC -> Finish(.41f, .38f, 23f, .24f, .13f, .29f)
+	SurfaceStyle.SOFT -> Finish(.19f, .54f, 15f, .51f, .38f, .21f)
+	SurfaceStyle.RAISED -> Finish(.27f, 0f, 0f, .12f, .86f, .52f)
 }
 
 internal fun SurfaceStyles.material(
@@ -60,21 +63,31 @@ internal fun SurfaceStyles.material(
 	val raised = choice.style == SurfaceStyle.RAISED
 	// A zero blur budget covers fast scrolling, slow frames and low battery without a frame monitor.
 	val blur = if (economy || !supportsBlur || solid) 0f else recipe.blur * level
-	val base = mix(tokens.surface, tokens.accent, recipe.tint * (.5f + depth / 2))
-	val ink = opacity(tokens.content, 1f)
+	// Use the two ends of this palette for porcelain and milk glass, even on AMOLED.
+	// Dialogs keep the host polarity because their child labels belong to the host.
+	val lightSurface = luma(tokens.surface) > luma(tokens.content)
+	val light = if (lightSurface) tokens.surface else tokens.content
+	val dark = if (lightSurface) tokens.content else tokens.surface
+	val pearl = part != SurfacePart.PANELS && when (choice.style) {
+		SurfaceStyle.CALM, SurfaceStyle.SOFT, SurfaceStyle.RAISED -> true
+		else -> false
+	}
+	val paper = if (pearl) light else tokens.surface
+	val ink = opacity(if (pearl) dark else tokens.content, 1f)
+	val base = mix(paper, tokens.accent, recipe.tint * (.5f + depth / 2))
 	val alpha = if (blur == 0f) 1f else 1f - recipe.transparency * level
-	val fill = readableFill(base, ink, alpha, tokens.surface)
-	// Tab title spans include an icon shared by both states. Keep that ink legible on both.
+	// The shader corrects the glass tint per pixel. Other renderers need a safe uniform fill.
+	val fill = readableFill(base, ink, alpha, paper)
+	val glass = if (blur > 0f) opacity(base, alpha) else fill
 	val rail = part == SurfacePart.CATEGORIES
-	val selection = if (rail) readableFill(mix(tokens.surface, tokens.accent, .32f), ink, 1f, tokens.surface)
+	val selection = if (rail) readableFill(mix(paper, tokens.accent, .42f), ink, 1f, paper)
 		else readableFill(tokens.accent, tokens.onAccent, 1f, tokens.accent)
-	val light = if (luma(tokens.surface) > luma(ink)) tokens.surface else ink
-	val dark = if (light == ink) tokens.surface else ink
+	val rim = mix(tokens.accent, light, recipe.rim)
 	return SurfaceMaterial(
-		fill, ink, selection, if (rail) ink else opacity(tokens.onAccent, 1f),
-		opacity(mix(tokens.highlight, light, recipe.rim), .16f + depth * recipe.rim),
+		fill, choice.style, depth, glass, ink, selection, if (rail) ink else opacity(tokens.onAccent, 1f),
+		opacity(mix(tokens.highlight, rim, .8f), .16f + depth * recipe.rim),
 		opacity(light, recipe.sheen * depth),
-		opacity(dark, recipe.shadow * depth),
+		opacity(mix(dark, tokens.accent, .18f), recipe.shadow * depth),
 		blur, raised, reduceMotion,
 	)
 }
@@ -88,7 +101,7 @@ private fun mix(a: Int, b: Int, weight: Float): Int {
 	return opacity(channel(16) or channel(8) or channel(0), 1f)
 }
 
-private fun luma(color: Int): Double {
+internal fun luma(color: Int): Double {
 	fun linear(shift: Int): Double {
 		val c = (color ushr shift and 255) / 255.0
 		return if (c <= .04045) c / 12.92 else ((c + .055) / 1.055).pow(2.4)

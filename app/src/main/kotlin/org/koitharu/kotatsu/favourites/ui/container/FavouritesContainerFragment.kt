@@ -1,6 +1,7 @@
 package org.koitharu.kotatsu.favourites.ui.container
 
 import org.koitharu.kotatsu.core.prefs.SurfacePart
+import org.koitharu.kotatsu.core.ui.StyledSurface
 import org.koitharu.kotatsu.core.ui.surfaceMaterial
 import android.content.Context
 import android.content.res.Configuration
@@ -1167,7 +1168,10 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 				val fill = palette.favouritesControlFill(viewModel.favouriteSpace == FavouriteSpace.PRIVATE)
 				val search = if (viewModel.favouriteSpace == FavouriteSpace.NORMAL) surfaceMaterial(SurfacePart.SEARCH, palette) else null
 				val foreground = search?.ink ?: favouritesControlForeground(fill)
-				backgroundTintList = ColorStateList.valueOf(search?.fill ?: fill)
+				if (search != null) {
+					backgroundTintList = null
+					background = StyledSurface(this, search, 28f * density)
+				} else backgroundTintList = ColorStateList.valueOf(fill)
 				setTextColor(foreground)
 				setHintTextColor(foreground)
 				compoundDrawableTintList = ColorStateList.valueOf(foreground)

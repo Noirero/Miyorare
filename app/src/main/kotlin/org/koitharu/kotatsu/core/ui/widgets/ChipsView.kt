@@ -82,6 +82,13 @@ class ChipsView @JvmOverloads constructor(
 	var onChipLongClickListener: OnChipLongClickListener? = null
 
 	// Only filter rows opt in. Collection chips and explicit model tints keep their own styling.
+	internal var translucentFilter = false
+		set(value) {
+			if (field == value) return
+			field = value
+			// Drawable style is fixed at construction. Rebind only if the surface policy changed.
+			removeAllViews()
+		}
 	internal var filterPalette: MiyorareViewPalette? = null
 
 	// Cover accent shared from the details page; recolors the checked chip to match the rest of the UI.
@@ -220,7 +227,8 @@ class ChipsView @JvmOverloads constructor(
 		private var defaultGravity = Gravity.CENTER_VERTICAL
 
 		init {
-			val drawable = ChipDrawable.createFromAttributes(context, null, 0, chipStyle)
+			val style = if (translucentFilter) R.style.Widget_Kotatsu_Chip_SurfaceFilter else chipStyle
+			val drawable = ChipDrawable.createFromAttributes(context, null, 0, style)
 			setChipDrawable(drawable)
 			defaultCloseIconTint = closeIconTint
 			defaultRippleColor = rippleColor

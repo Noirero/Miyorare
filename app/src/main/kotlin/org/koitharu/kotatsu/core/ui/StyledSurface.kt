@@ -1,7 +1,5 @@
 package org.koitharu.kotatsu.core.ui
 
-import org.koitharu.kotatsu.core.prefs.SurfaceStyle
-import org.koitharu.kotatsu.core.util.ext.findActivity
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.LinearGradient
@@ -11,10 +9,12 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.RenderEffect
 import android.graphics.RenderNode
+import android.graphics.RuntimeShader
 import android.graphics.Shader
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.view.View
+import android.view.ViewGroup
 import androidx.annotation.RequiresApi
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -30,7 +30,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.preference.PreferenceManager
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.prefs.SurfacePart
+import org.koitharu.kotatsu.core.prefs.SurfaceStyle
 import org.koitharu.kotatsu.core.prefs.SurfaceStyles
+import org.koitharu.kotatsu.core.util.ext.findActivity
 
 internal fun Context.readSurfaceStyles(): SurfaceStyles {
 	val prefs = PreferenceManager.getDefaultSharedPreferences(applicationContext)
@@ -87,13 +89,36 @@ internal fun Modifier.styledSurface(
 	}
 }
 
+// Draw below native controls so their icons, ripple, accessibility and hit bounds stay native.
+internal class SurfaceRow(
+	private val row: ViewGroup,
+	items: List<View>,
+	style: SurfaceMaterial,
+	radius: Float,
+) : GradientDrawable() {
+	private val area = Rect()
+	private val capsules = items.map { it to StyledSurface(it, style, radius) }
+
+	override fun draw(canvas: Canvas) {
+		for ((child, surface) in capsules) {
+			if (!child.isShown || child.width == 0 || child.height == 0 || child.parent == null) continue
+			child.getDrawingRect(area)
+			row.offsetDescendantRectToMyCoords(child, area)
+			surface.setBounds(0, 0, area.width(), area.height())
+			val save = canvas.save()
+			canvas.translate(area.left.toFloat(), area.top.toFloat())
+			surface.draw(canvas)
+			canvas.restoreToCount(save)
+		}
+	}
+}
+
 /** One renderer for Views and Compose. Never blur the host, its children or the window. */
 internal class StyledSurface(
 	private val host: View,
 	private val material: SurfaceMaterial,
 	private val radius: Float,
 	private val selected: Boolean = false,
-	private val outlineOnly: Boolean = false,
 	private val origin: IntArray? = null,
 	private val preview: Boolean = false,
 ) : GradientDrawable() {
@@ -101,16 +126,19 @@ internal class StyledSurface(
 	private val rim = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
 	private val area = RectF()
 	private val clip = Path()
+	private val bevel = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+	private val depth = material.depth
+	private val raised = material.raised
+	private val brilliant = material.style == SurfaceStyle.LUMINOUS
+	private val liquid = material.style == SurfaceStyle.LIQUID
+	private val soft = material.style == SurfaceStyle.SOFT
+	private val matte = material.style == SurfaceStyle.ACRYLIC
 	private var frost: ArtworkBlur? = null
 	private var unsupported = false
 
 	init {
 		cornerRadius = radius
-		setColor(when {
-			outlineOnly -> opacity(material.fill, 0f)
-			selected -> material.selection
-			else -> material.fill
-		})
+		setColor(if (selected) material.selection else material.fill)
 	}
 
 	override fun onBoundsChange(r: Rect) {
@@ -120,47 +148,97 @@ internal class StyledSurface(
 		clip.reset()
 		clip.addRoundRect(area, radius, radius, Path.Direction.CW)
 		area.inset(density / 2, density / 2)
-		val raised = material.raised
+		val clear = opacity(material.edge, 0f)
 		rim.shader = LinearGradient(
-			r.left.toFloat(), r.top.toFloat(), if (raised) r.right.toFloat() else r.left.toFloat(),
-			r.bottom.toFloat(), intArrayOf(material.shine, material.edge, material.shade, material.edge),
-			floatArrayOf(0f, .24f, .82f, 1f), Shader.TileMode.CLAMP,
+			r.left.toFloat(), r.top.toFloat(), r.right.toFloat(), r.bottom.toFloat(),
+			intArrayOf(material.shine, material.edge, material.shade, material.edge, material.shine),
+			floatArrayOf(0f, .21f, .52f, .82f, 1f), Shader.TileMode.CLAMP,
+		)
+		bevel.shader = LinearGradient(
+			0f, r.top.toFloat(), 0f, r.bottom.toFloat(),
+			intArrayOf(material.shine, clear, clear, material.shade, material.edge),
+			floatArrayOf(0f, .21f, .66f, .9f, 1f), Shader.TileMode.CLAMP,
 		)
 	}
 
 	override fun draw(canvas: Canvas) {
 		if (bounds.isEmpty) return
-		if (!preview && !outlineOnly && !selected && material.blurDp > 0f) {
+		if (depth > 0f && !selected) {
+			// A feathered exterior shadow without a software layer or a larger hit box.
+			val save = canvas.save()
+			canvas.clipOutPath(clip)
+			canvas.translate(0f, density * depth * if (raised) 2.5f else 1f)
+			rim.strokeWidth = density * if (raised || soft) 9f else 5f
+			rim.alpha = if (raised) 68 else 32
+			canvas.drawRoundRect(area, radius, radius, rim)
+			canvas.restoreToCount(save)
+		}
+		var tintedByShader = false
+		if (!selected && material.blurDp > 0f) {
 			val save = canvas.save()
 			try {
 				canvas.clipPath(clip)
-				if (!drawArtwork(canvas)) canvas.drawColor(material.solid)
+				if (drawArtwork(canvas)) {
+					tintedByShader = frost?.adaptive == true
+				} else if (!preview || Build.VERSION.SDK_INT < 31 || !canvas.isHardwareAccelerated || unsupported) {
+					canvas.drawColor(material.solid)
+				}
 			} finally {
 				canvas.restoreToCount(save)
 			}
 		}
-		super.draw(canvas)
-		if (material.raised) {
-			rim.strokeWidth = density * 5f
-			rim.alpha = 105
-			val save = canvas.save()
-			canvas.clipPath(clip)
-			canvas.drawRoundRect(area, radius, radius, rim)
-			canvas.restoreToCount(save)
+		if (!tintedByShader) super.draw(canvas)
+		if (depth == 0f) return
+		val save = canvas.save()
+		canvas.clipPath(clip)
+		if (!matte) {
+			// Keep reflections within the perimeter, away from labels and icons.
+			val width = when {
+				raised -> 13f
+				brilliant -> 8f
+				liquid -> 5f
+				soft -> 9f
+				else -> 3f
+			}
+			bevel.strokeWidth = (width * density * depth).coerceAtMost(area.height() * .25f)
+			bevel.alpha = if (brilliant || raised) 104 else 68
+			canvas.drawRoundRect(area, radius, radius, bevel)
+			if (raised || brilliant || liquid) {
+				bevel.strokeWidth *= .46f
+				bevel.alpha = if (brilliant) 196 else 124
+				canvas.drawRoundRect(area, radius, radius, bevel)
+			}
 		}
-		rim.alpha = 255
-		rim.strokeWidth = density
+		rim.alpha = if (soft) 115 else 255
+		rim.strokeWidth = density * when {
+			brilliant -> 2f
+			liquid -> 1.45f
+			raised -> .55f
+			else -> .9f
+		}
 		canvas.drawRoundRect(area, radius, radius, rim)
+		canvas.restoreToCount(save)
+	}
+
+	private fun wallpaperView(): View? {
+		if (!preview) return host.rootView.findViewById(R.id.app_background)
+		// The Settings wallpaper is on its root layout, not a child of the editor.
+		var parent: View? = host
+		while (parent != null) {
+			if (parent.background is MiyorareHeaderShapeDrawable) return parent
+			parent = parent.parent as? View
+		}
+		return null
 	}
 
 	private fun drawArtwork(canvas: Canvas): Boolean {
 		if (Build.VERSION.SDK_INT < 31 || !canvas.isHardwareAccelerated || unsupported) return false
-		val wallpaper = host.rootView.findViewById<View>(R.id.app_background) ?: return false
+		val wallpaper = wallpaperView() ?: return false
 		if (!wallpaper.isShown) return false
 		val art = wallpaper.background as? MiyorareHeaderShapeDrawable ?: return false
 		if (!art.canFrost || art.bounds.isEmpty) return false
 		return try {
-			val renderer = frost ?: ArtworkBlur(material.blurDp * density).also { frost = it }
+			val renderer = frost ?: ArtworkBlur(material.blurDp * density, material).also { frost = it }
 			renderer.draw(canvas, host, origin, wallpaper, art, bounds)
 			true
 		} catch (_: RuntimeException) {
@@ -173,9 +251,14 @@ internal class StyledSurface(
 
 /** Retain only a clipped display list of the authored wallpaper, never a bitmap of UI content. */
 @RequiresApi(31)
-private class ArtworkBlur(radius: Float) {
+private class ArtworkBlur(radius: Float, material: SurfaceMaterial) {
+	private val blur = RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP)
+	private val treatment = if (Build.VERSION.SDK_INT >= 33) {
+		try { adaptiveGlass(material, blur) } catch (_: RuntimeException) { null }
+	} else null
+	val adaptive get() = treatment != null
 	private val node = RenderNode("Surface artwork").apply {
-		setRenderEffect(RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP))
+		setRenderEffect(treatment ?: blur)
 	}
 	private val from = IntArray(2)
 	private val to = IntArray(2)
@@ -207,4 +290,33 @@ private class ArtworkBlur(radius: Float) {
 		canvas.translate(bounds.left.toFloat(), bounds.top.toFloat())
 		canvas.drawRenderNode(node)
 	}
+}
+
+// Preserve midtones and chroma. Compress only the luminance range that could wash out
+// foreground ink. API 31–32 use the conservative full-backdrop fill over the same blur.
+@RequiresApi(33)
+internal fun adaptiveGlass(material: SurfaceMaterial, blur: RenderEffect): RenderEffect {
+	val shader = RuntimeShader("""
+		uniform shader artwork;
+		layout(color) uniform half4 tint;
+		uniform float ink;
+		half4 main(float2 xy) {
+			float3 base = mix(artwork.eval(xy).rgb, tint.rgb, tint.a);
+			float3 rgb = toLinearSrgb(base);
+			float y = dot(rgb, float3(0.2126, 0.7152, 0.0722));
+			if (ink > 0.18) {
+				float limit = max(0.001, (ink + 0.05) / 4.6 - 0.05);
+				float target = min(y, limit * (0.68 + 0.32 * y));
+				rgb *= target / max(y, 0.00001);
+			} else {
+				float limit = min(0.999, (ink + 0.05) * 4.6 - 0.05);
+				float target = max(y, limit + 0.32 * (1.0 - limit) * y);
+				rgb += (1.0 - rgb) * ((target - y) / max(1.0 - y, 0.00001));
+			}
+			return half4(fromLinearSrgb(rgb), 1.0);
+		}
+	""".trimIndent())
+	shader.setColorUniform("tint", material.glass)
+	shader.setFloatUniform("ink", luma(material.ink).toFloat())
+	return RenderEffect.createChainEffect(RenderEffect.createRuntimeShaderEffect(shader, "artwork"), blur)
 }

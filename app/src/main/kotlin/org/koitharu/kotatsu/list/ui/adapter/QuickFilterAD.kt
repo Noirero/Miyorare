@@ -1,8 +1,5 @@
 package org.koitharu.kotatsu.list.ui.adapter
 
-import org.koitharu.kotatsu.core.prefs.SurfacePart
-import org.koitharu.kotatsu.core.ui.StyledSurface
-import org.koitharu.kotatsu.core.ui.surfaceMaterial
 import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Color
@@ -17,16 +14,22 @@ import androidx.core.graphics.ColorUtils
 import androidx.core.view.children
 import androidx.core.view.doOnLayout
 import androidx.preference.PreferenceManager
+import com.google.android.material.R as materialR
 import com.google.android.material.chip.Chip
 import com.hannesdorfmann.adapterdelegates4.dsl.adapterDelegateViewBinding
+import kotlin.math.roundToInt
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.prefs.MiyorareAppearance
 import org.koitharu.kotatsu.core.prefs.MiyorareDesignStyle
+import org.koitharu.kotatsu.core.prefs.SurfacePart
 import org.koitharu.kotatsu.core.ui.MiyorareFavouritesVisualSpec
 import org.koitharu.kotatsu.core.ui.MiyorareNeonGlassColors
 import org.koitharu.kotatsu.core.ui.MiyorareVisualTokens
+import org.koitharu.kotatsu.core.ui.SurfaceMaterial
+import org.koitharu.kotatsu.core.ui.SurfaceRow
 import org.koitharu.kotatsu.core.ui.miyorareViewPaletteFromPreferences
 import org.koitharu.kotatsu.core.ui.neonGlass
+import org.koitharu.kotatsu.core.ui.surfaceMaterial
 import org.koitharu.kotatsu.core.ui.widgets.ChipsView
 import org.koitharu.kotatsu.core.util.ext.findActivity
 import org.koitharu.kotatsu.core.util.ext.getEnumValue
@@ -38,8 +41,6 @@ import org.koitharu.kotatsu.list.domain.ListFilterOption
 import org.koitharu.kotatsu.list.ui.model.ExtensionFilter
 import org.koitharu.kotatsu.list.ui.model.ListModel
 import org.koitharu.kotatsu.list.ui.model.QuickFilter
-import com.google.android.material.R as materialR
-import kotlin.math.roundToInt
 
 fun quickFilterAD(
 	listener: QuickFilterClickListener,
@@ -55,7 +56,6 @@ fun quickFilterAD(
 	}
 
 	bind {
-		binding.chipsTags.setChips(item.items)
 		binding.applyMiyorareModernQuickFilterStyle(item)
 	}
 }
@@ -66,6 +66,11 @@ fun quickFilterAD(
  * approved glass shape, border, glow and state colors.
  */
 private fun ItemQuickFilterBinding.applyMiyorareModernQuickFilterStyle(item: QuickFilter) {
+	// Decide the chip base before creating the native drawable, including the Classic fallback.
+	val style = chipsTags.surfaceMaterial(SurfacePart.CATEGORIES)
+	chipsTags.translucentFilter = style != null
+	chipsTags.setChips(item.items)
+
 	val isFavouritesQuickFilter = item.items.any { it.titleResId == R.string.favorites_continue_reading } &&
 		item.items.any { it.titleResId == R.string.favorites_filter }
 
@@ -107,6 +112,7 @@ private fun ItemQuickFilterBinding.applyMiyorareModernQuickFilterStyle(item: Qui
 	}
 
 	chipsTags.applyMiyorareFavouritesQuickFilterStyle(
+		style = style.takeUnless { isPrivate },
 		normalNeon = !isPrivate,
 		subtleGlassFill = !isPrivate,
 		flatFavouritesChrome = isFavouritesQuickFilter && !isPrivate,
@@ -114,6 +120,7 @@ private fun ItemQuickFilterBinding.applyMiyorareModernQuickFilterStyle(item: Qui
 }
 
 private fun ChipsView.applyMiyorareFavouritesQuickFilterStyle(
+	style: SurfaceMaterial?,
 	normalNeon: Boolean,
 	subtleGlassFill: Boolean,
 	flatFavouritesChrome: Boolean,
@@ -127,7 +134,6 @@ private fun ChipsView.applyMiyorareFavouritesQuickFilterStyle(
 	val outline = context.getThemeColor(materialR.attr.colorOutlineVariant, primary)
 	val palette = if (normalNeon) context.miyorareViewPaletteFromPreferences() else null
 	val glass = palette?.neonGlass()
-	val style = if (normalNeon) surfaceMaterial(SurfacePart.CATEGORIES, palette) else null
 	val darkTheme = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
 		Configuration.UI_MODE_NIGHT_YES
 	val controlHeight = (if (normalNeon) MiyorareFavouritesVisualSpec.QUICK_FILTER_HEIGHT_DP else 32f) * density
@@ -136,6 +142,11 @@ private fun ChipsView.applyMiyorareFavouritesQuickFilterStyle(
 	val horizontalPadding = (if (normalNeon) MiyorareFavouritesVisualSpec.QUICK_FILTER_HORIZONTAL_PADDING_DP else 8f) * density
 	val textPadding = (if (normalNeon) MiyorareFavouritesVisualSpec.QUICK_FILTER_TEXT_GAP_DP else 3.5f) * density
 
+	if (style != null) {
+		background = SurfaceRow(this, children.filterIsInstance<Chip>().toList(), style, controlRadius)
+	} else if (background is SurfaceRow) {
+		background = null
+	}
 	chipSpacingHorizontal = ((if (normalNeon) MiyorareFavouritesVisualSpec.QUICK_FILTER_GAP_DP else 5f) * density).toInt()
 	children.forEachIndexed { index, child ->
 		val chip = child as? Chip ?: return@forEachIndexed
@@ -245,8 +256,8 @@ private fun ChipsView.applyMiyorareFavouritesQuickFilterStyle(
 			chip.foreground = null
 		}
 		if (style != null) {
-			chip.chipBackgroundColor = ColorStateList.valueOf(if (selected) style.selection else style.fill)
-			chip.foreground = StyledSurface(chip, style, controlRadius, outlineOnly = true)
+			chip.chipBackgroundColor = ColorStateList.valueOf(if (selected) style.selection else Color.TRANSPARENT)
+			chip.foreground = null
 		}
 		chip.setTextColor(contentColor)
 		chip.tintInlineCounters(contentColor)
