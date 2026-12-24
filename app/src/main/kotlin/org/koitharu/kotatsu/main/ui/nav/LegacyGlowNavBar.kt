@@ -82,7 +82,7 @@ fun LegacyGlowNavBar(
 	val visibleItems = items.take(MAX_LEGACY_ITEMS)
 	if (visibleItems.isEmpty()) return
 
-	val material = if (emphasizeFavourites) rememberSurface(SurfacePart.NAVIGATION, solidBackground) else null
+	val material = if (emphasizeFavourites) rememberSurface(SurfacePart.NAVIGATION) else null
 	val accent = MaterialTheme.colorScheme.primary
 	val lightMode = MaterialTheme.colorScheme.background.luminance() >= 0.5f
 	val preservesBlackIdentity = emphasizeFavourites &&
@@ -223,6 +223,7 @@ fun LegacyGlowNavBar(
 					},
 				),
 			),
+			artwork = rememberNavigationArtwork(material),
 			glass = favouritesGlass,
 			material = material,
 		) {

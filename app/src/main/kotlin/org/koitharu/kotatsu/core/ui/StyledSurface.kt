@@ -83,6 +83,7 @@ internal fun Modifier.styledSurface(
 	view: View,
 	selected: Boolean = false,
 	preview: Boolean = false,
+	artwork: NavigationArtwork? = null,
 ): Modifier {
 	if (material == null) return this
 	val origin = IntArray(2)
@@ -91,7 +92,7 @@ internal fun Modifier.styledSurface(
 		origin[0] = position.x.toInt()
 		origin[1] = position.y.toInt()
 	}.drawWithCache {
-		val drawable = StyledSurface(view, material, radius.toPx(), selected, origin = origin, preview = preview)
+		val drawable = StyledSurface(view, material, radius.toPx(), selected, origin = origin, preview = preview, artwork = artwork)
 		drawable.setBounds(0, 0, size.width.toInt(), size.height.toInt())
 		onDrawBehind { drawIntoCanvas { drawable.draw(it.nativeCanvas) } }
 	}
@@ -129,6 +130,7 @@ internal class StyledSurface(
 	private val selected: Boolean = false,
 	private val origin: IntArray? = null,
 	private val preview: Boolean = false,
+	private val artwork: NavigationArtwork? = null,
 ) : GradientDrawable() {
 	private val density = host.resources.displayMetrics.density
 	private val rim = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
@@ -229,7 +231,8 @@ internal class StyledSurface(
 				canvas.clipPath(clip)
 				if (drawArtwork(canvas)) {
 					painted = frost?.adaptive == true
-				} else if (!preview || Build.VERSION.SDK_INT < 31 || !canvas.isHardwareAccelerated || unsupported) {
+				} else if (artwork == null && (!preview || Build.VERSION.SDK_INT < 31 ||
+					!canvas.isHardwareAccelerated || unsupported)) {
 					canvas.drawPath(clip, relief)
 					painted = true
 				}
@@ -237,6 +240,8 @@ internal class StyledSurface(
 				canvas.restoreToCount(save)
 			}
 		}
+		// Navigation can be attached before the wallpaper. Use its contrast-checked
+		// translucent fill over the live list until the artwork becomes available.
 		if (!painted) super.draw(canvas)
 		if (depth == 0f) return
 		val save = canvas.save()
@@ -292,6 +297,7 @@ internal class StyledSurface(
 
 	private fun drawArtwork(canvas: Canvas): Boolean {
 		if (Build.VERSION.SDK_INT < 31 || !canvas.isHardwareAccelerated || unsupported) return false
+		val frame = artwork?.frame ?: 0L
 		val wallpaper = wallpaperView() ?: return false
 		if (!wallpaper.isShown) return false
 		val art = wallpaper.background as? MiyorareHeaderShapeDrawable ?: return false
@@ -299,7 +305,7 @@ internal class StyledSurface(
 		return try {
 			val renderer = frost?.takeIf { it.fits(bounds) }
 				?: ArtworkBlur(material.blurDp * density, material, bounds).also { frost = it }
-			renderer.draw(canvas, host, origin, wallpaper, art, bounds)
+			renderer.draw(canvas, host, origin, wallpaper, art, bounds, artwork, frame)
 			true
 		} catch (_: RuntimeException) {
 			unsupported = true
@@ -309,7 +315,7 @@ internal class StyledSurface(
 	}
 }
 
-/** Retain only a clipped display list of the authored wallpaper, never a bitmap of UI content. */
+/** The display list is panel-sized and contains only wallpaper and optional cover art. */
 @RequiresApi(31)
 private class ArtworkBlur(radius: Float, material: SurfaceMaterial, bounds: Rect) {
 	private val width = bounds.width()
@@ -329,22 +335,30 @@ private class ArtworkBlur(radius: Float, material: SurfaceMaterial, bounds: Rect
 	private var left = 0
 	private var top = 0
 	private val source = Rect()
+	private var lastFrame = 0L
 
-	fun draw(canvas: Canvas, host: View, origin: IntArray?, wallpaper: View, art: MiyorareHeaderShapeDrawable, bounds: Rect) {
+	fun draw(
+		canvas: Canvas, host: View, origin: IntArray?, wallpaper: View,
+		art: MiyorareHeaderShapeDrawable, bounds: Rect, artwork: NavigationArtwork?, frame: Long,
+	) {
 		wallpaper.getLocationInWindow(from)
 		if (origin == null) host.getLocationInWindow(to) else origin.copyInto(to)
 		val x = from[0] - to[0] - bounds.left
 		val y = from[1] - to[1] - bounds.top
-		if (!node.hasDisplayList() || previous !== art || x != left || y != top ||
+		if (!node.hasDisplayList() || lastFrame != frame || previous !== art || x != left || y != top ||
 			source != art.bounds || node.width != bounds.width() || node.height != bounds.height()) {
 			node.setPosition(0, 0, bounds.width(), bounds.height())
 			val recording = node.beginRecording()
 			try {
+				val save = recording.save()
 				recording.translate(x.toFloat(), y.toFloat())
 				art.draw(recording)
+				recording.restoreToCount(save)
+				artwork?.draw(recording, to, bounds)
 			} finally {
 				node.endRecording()
 			}
+			lastFrame = frame
 			previous = art
 			source.set(art.bounds)
 			left = x
@@ -379,16 +393,19 @@ internal fun adaptiveGlass(material: SurfaceMaterial, blur: RenderEffect, width:
 			float gray = dot(art, float3(0.2126, 0.7152, 0.0722));
 			// Calm glass keeps reflected colour. Only attenuate its chroma.
 			art = mix(art, float3(gray), 0.39 * optics.y);
+			// A quiet veil follows the light in the source. In night mode only
+			// the periphery can pass the contrast ceiling below.
+			art = mix(art, light.rgb, optics.y * (0.10 + 0.19 * gray));
 			float3 base = mix(art, tint.rgb, tint.a);
 			if (optics.z > 0.0) {
 				float grain = fract(52.982 * fract(dot(floor(xy), float2(0.06711, 0.00584)))) - 0.5;
-				float wash = 0.55 * (1.0 - uv.y) + 0.45 * uv.x;
-				base = mix(base, accent.rgb, optics.z * wash * 0.28);
-				base += optics.z * (grain * 0.064 + (0.5 - uv.y) * 0.14);
+				float wash = 0.66 * (1.0 - uv.y) + 0.34 * uv.x;
+				base = mix(base, accent.rgb, optics.z * wash * 0.48);
+				base += optics.z * (grain * 0.064 + (0.5 - uv.y) * 0.20);
 			}
 			if (optics.w > 0.0) {
 				float haze = smoothstep(0.0, 0.75, length(uv - float2(0.65, 0.75)));
-				base = mix(base, light.rgb, optics.w * (0.12 + 0.27 * haze));
+				base = mix(base, light.rgb, optics.w * (0.23 + 0.32 * haze));
 			}
 			float glimmer = 0.0;
 			if (gloss.y > 0.0) {
@@ -407,7 +424,8 @@ internal fun adaptiveGlass(material: SurfaceMaterial, blur: RenderEffect, width:
 			// leaving the outer glass clear rather than dimming the entire capsule.
 			if (ink > 0.18) {
 				float limit = max(0.001, (ink + 0.05) / 4.6 - 0.05);
-				float target = min(y, limit * (0.41 + 0.59 * sqrt(y)));
+				float frost = max(optics.y * 0.52, optics.w);
+				float target = min(y, limit * mix(0.41 + 0.59 * sqrt(y), 0.98, frost));
 				rgb *= target / max(y, 0.00001);
 			} else {
 				float limit = min(0.999, (ink + 0.05) * 4.6 - 0.05);

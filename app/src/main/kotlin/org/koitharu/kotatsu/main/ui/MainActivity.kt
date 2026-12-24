@@ -139,6 +139,11 @@ class MainActivity : BaseActivity<ActivityMainBinding>(), AppBarOwner, BottomNav
 	override val bottomNav: SlidingBottomNavigationView?
 		get() = viewBinding.bottomNav
 
+	internal fun navigationCovers(): android.view.ViewGroup? {
+		if (!::navigationDelegate.isInitialized || !supportsSurfaceStyles()) return null
+		return (navigationDelegate.primaryFragment as? FavouritesContainerFragment)?.navigationCovers()
+	}
+
 	override fun onCreate(savedInstanceState: Bundle?) {
 		super.onCreate(savedInstanceState)
 		if (!settings.isOnboardingCompleted) {

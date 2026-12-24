@@ -37,6 +37,22 @@ class SurfacePaletteTest {
 						assertTrue(key, minimumContrast(material.crest, material.ink) >= 4.5)
 						assertTrue(key, minimumContrast(material.recess, material.ink) >= 4.5)
 						assertTrue(key, minimumContrast(material.selectedFace, material.selectedInk) >= 4.5)
+						if (part == SurfacePart.NAVIGATION) {
+							val styles = SurfaceStyles(SurfaceChoice(style, strength))
+							val header = requireNotNull(styles.material(SurfacePart.SEARCH, tokens, true, false, true))
+							assertEquals(key, header.glass, material.glass)
+							assertEquals(key, header.optics, material.optics)
+							assertEquals(key, header.ink, material.ink)
+							assertEquals(key, strength > 0 && style != SurfaceStyle.RAISED, material.blurDp > 0f)
+							assertTrue(key, material.blurDp >= header.blurDp)
+							val saving = requireNotNull(styles.copy(economy = true).material(part, tokens, true, false, true))
+							assertEquals(key, 0f, saving.blurDp, 0f)
+							assertEquals(key, 255, saving.glass ushr 24)
+							if (strength == 100 && style == SurfaceStyle.LIQUID) {
+								assertTrue(key, material.blurDp > header.blurDp)
+								assertTrue(key, material.selectedFace ushr 24 < 255)
+							}
+						}
 						if (strength == 100 && part != SurfacePart.PANELS) {
 							val transmission = 255 - (material.glass ushr 24)
 							val range = when (style) {

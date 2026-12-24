@@ -1,6 +1,11 @@
 package org.koitharu.kotatsu.main.ui.nav
 
 import org.koitharu.kotatsu.core.prefs.SurfacePart
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.platform.LocalView
+import org.koitharu.kotatsu.core.ui.NavigationArtwork
+import org.koitharu.kotatsu.core.util.ext.findActivity
+import org.koitharu.kotatsu.main.ui.MainActivity
 import org.koitharu.kotatsu.core.ui.SurfaceMaterial
 import org.koitharu.kotatsu.core.ui.rememberSurface
 import org.koitharu.kotatsu.core.ui.styledSurface
@@ -154,7 +159,10 @@ fun FloatingNavBar(
 			identity == Color.Black.toArgb()
 		}
 	}
-	val material = if (emphasizeFavourites) rememberSurface(SurfacePart.NAVIGATION, solidBackground) else null
+	val material = if (emphasizeFavourites) rememberSurface(SurfacePart.NAVIGATION) else null
+	// The legacy solid switch belongs to the default bar. An explicit finish
+	// owns its own opacity, including Raised, zero effect and economy mode.
+	val artwork = rememberNavigationArtwork(material)
 	val effectiveColors = if (material != null) {
 		FloatingNavBarColors(material.fill, material.selection, material.selectedInk, material.ink)
 	} else if (isMiyorareModern) {
@@ -323,6 +331,7 @@ fun FloatingNavBar(
 				shrinkHorizontally(animationSpec = FloatSpec_Size, shrinkTowards = Alignment.Start),
 		) {
 			FloatingContinueButton(
+				artwork = artwork,
 				material = material,
 				colors = effectiveColors,
 				isMiyorareModern = isMiyorareModern,
@@ -371,6 +380,7 @@ fun FloatingNavBar(
 			color = Color(navigationBackgroundColor(effectiveColors.container, normalFavouritesGlassBrush != null, solidBackground)),
 			contentColor = cs.onSurface,
 			border = barOutline,
+			artwork = artwork,
 			glass = normalFavouritesGlassBrush,
 			material = material,
 		) {
@@ -423,6 +433,22 @@ fun FloatingNavBar(
 	}
 }
 
+@Composable
+internal fun rememberNavigationArtwork(material: SurfaceMaterial?): NavigationArtwork? {
+	if (material == null || material.blurDp <= 0f) return null
+	val host = LocalView.current
+	val activity = host.context.findActivity() as? MainActivity ?: return null
+	val artwork = remember(host, activity) { NavigationArtwork(host, activity::navigationCovers) }
+	DisposableEffect(host, artwork) {
+		val observer = host.viewTreeObserver
+		observer.addOnPreDrawListener(artwork)
+		onDispose {
+			if (observer.isAlive) observer.removeOnPreDrawListener(artwork)
+		}
+	}
+	return artwork
+}
+
 /** Keep the static shaped Surface separate from the motion/content layer.
  * The latter draws a single continuous material before the clipped icon content.
  * A match-parent background does not participate in sizing or move tab hit targets.
@@ -435,13 +461,14 @@ internal fun NavigationMotionSurface(
 	contentColor: Color,
 	border: BorderStroke?,
 	glass: Brush?,
+	artwork: NavigationArtwork?,
 	material: SurfaceMaterial?,
 	content: @Composable () -> Unit,
 ) {
 	Box(modifier = modifier, propagateMinConstraints = true) {
 		Surface(
 			modifier = Modifier.matchParentSize().styledSurface(
-				material, MiyorareFavouritesVisualSpec.BOTTOM_NAV_RADIUS_DP.dp, androidx.compose.ui.platform.LocalView.current,
+				material, MiyorareFavouritesVisualSpec.BOTTOM_NAV_RADIUS_DP.dp, LocalView.current, artwork = artwork,
 			),
 			shape = shape,
 			color = if (material == null) color else Color.Transparent,
@@ -457,6 +484,7 @@ internal fun NavigationMotionSurface(
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 private fun FloatingContinueButton(
+	artwork: NavigationArtwork?,
 	material: SurfaceMaterial?,
 	colors: FloatingNavBarColors,
 	isMiyorareModern: Boolean,
@@ -476,10 +504,10 @@ private fun FloatingContinueButton(
 			shape = RoundedCornerShape(if (isMiyorareModern) MiyorareVisualTokens.RADIUS_CONTROL_DP.dp else 16.dp),
 			color = if (material != null) Color.Transparent else container,
 			contentColor = content,
-			shadowElevation = if (isMiyorareModern) 4.dp else 8.dp,
+			shadowElevation = if (material != null) 0.dp else if (isMiyorareModern) 4.dp else 8.dp,
 			modifier = Modifier
 				.size(if (isMiyorareModern) 54.dp else 56.dp)
-				.styledSurface(material, MiyorareVisualTokens.RADIUS_CONTROL_DP.dp, androidx.compose.ui.platform.LocalView.current)
+				.styledSurface(material, MiyorareVisualTokens.RADIUS_CONTROL_DP.dp, LocalView.current, artwork = artwork)
 				.semantics { contentDescription = label },
 		) {
 			Box(

@@ -1,6 +1,13 @@
 package org.koitharu.kotatsu.settings.appearance
 
 import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Rect
+import android.widget.FrameLayout
+import android.widget.ImageView
+import androidx.compose.ui.viewinterop.AndroidView
+import org.koitharu.kotatsu.core.ui.NavigationArtwork
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
@@ -103,7 +110,25 @@ internal fun checkSurfacePixels(compose: ComposeContentTestRule) {
 		assertNotNull(adaptiveGlass(glass, blur))
 	}
 	val choice = mutableStateOf(SurfaceStyle.LIQUID)
+	val testStrip = mutableStateOf(false)
+	lateinit var strip: FrameLayout
 	compose.setContent {
+		if (testStrip.value) {
+			AndroidView(modifier = Modifier.size(100.dp, 40.dp), factory = { ctx ->
+				FrameLayout(ctx).also { parent ->
+					strip = parent
+					parent.addView(ImageView(ctx).apply {
+						id = R.id.imageView_cover
+						scaleType = ImageView.ScaleType.FIT_XY
+						setImageBitmap(Bitmap.createBitmap(2, 1, Bitmap.Config.ARGB_8888).apply {
+							setPixel(0, 0, palettes.first().surface)
+							setPixel(1, 0, palettes.first().onSurface)
+						})
+					}, FrameLayout.LayoutParams(80, 24))
+				}
+			})
+			return@setContent
+		}
 		val view = LocalView.current
 		val palette = active.value
 		DisposableEffect(view, palette) {
@@ -139,5 +164,34 @@ internal fun checkSurfacePixels(compose: ComposeContentTestRule) {
 			samples[style] = pixels
 		}
 		assertEquals(7, samples.size)
+	}
+	// Sample only our synthetic image, with separate window origins for rail and book.
+	compose.runOnIdle { testStrip.value = true }
+	compose.runOnIdle {
+		var visible = true
+		val artwork = NavigationArtwork(strip) { if (visible) strip else null }
+		fun sample(x: Int): Int {
+			val origin = IntArray(2)
+			strip.getLocationInWindow(origin)
+			origin[0] += x
+			val tile = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888)
+			artwork.draw(Canvas(tile), origin, Rect(0, 0, 8, 8))
+			return tile.getPixel(4, 4)
+		}
+		artwork.onPreDraw()
+		val first = artwork.frame
+		assertEquals(palettes.first().surface, sample(4))
+		assertEquals(palettes.first().onSurface, sample(68))
+		artwork.onPreDraw()
+		assertEquals(first, artwork.frame)
+		strip.getChildAt(0).translationY = 16f
+		artwork.onPreDraw()
+		assertNotEquals(first, artwork.frame)
+		assertEquals(0, sample(4))
+		strip.getChildAt(0).translationY = 0f
+		visible = false
+		artwork.onPreDraw()
+		assertEquals(0L, artwork.frame)
+		assertEquals(0, sample(68))
 	}
 }

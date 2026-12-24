@@ -240,6 +240,11 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 		}
 	}
 
+	internal fun navigationCovers(): RecyclerView? {
+		if (!isResumed || !isVisible || viewModel.favouriteSpace != FavouriteSpace.NORMAL) return null
+		return currentFavouritesList()?.takeIf { it.isVisible && it.isResumed }?.recyclerView
+	}
+
 	override val recyclerView: RecyclerView?
 		get() = (findCurrentFragment() as? RecyclerViewOwner)?.recyclerView
 

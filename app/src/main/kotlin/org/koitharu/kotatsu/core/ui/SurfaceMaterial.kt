@@ -58,7 +58,7 @@ private fun SurfaceStyle.finish() = when (this) {
 	SurfaceStyle.LIQUID -> Finish(.035f, .99f, 3.5f, .76f, .76f, .26f)
 	SurfaceStyle.CALM -> Finish(.02f, .93f, 9f, .22f, .055f, .08f)
 	SurfaceStyle.LUMINOUS -> Finish(.16f, .75f, 5f, .98f, 1f, .39f)
-	SurfaceStyle.ACRYLIC -> Finish(.32f, .215f, 23f, .32f, .14f, .35f)
+	SurfaceStyle.ACRYLIC -> Finish(.46f, .215f, 23f, .32f, .14f, .35f)
 	SurfaceStyle.SOFT -> Finish(.085f, .57f, 16f, .06f, .24f, .18f)
 	SurfaceStyle.RAISED -> Finish(.12f, 0f, 0f, .34f, .90f, .82f)
 }
@@ -78,7 +78,16 @@ internal fun SurfaceStyles.material(
 	val depth = if (economy) level.coerceAtMost(.4f) else level
 	val raised = choice.style == SurfaceStyle.RAISED
 	// A zero blur budget covers fast scrolling, slow frames and low battery without a frame monitor.
-	val blur = if (economy || !supportsBlur || solid) 0f else recipe.blur * level
+	// The navigation strip crosses detailed covers. Soften the lettering in the
+	// art a little more than on the wallpaper without erasing its colour bands.
+	val radius = if (part == SurfacePart.NAVIGATION) when (choice.style) {
+		SurfaceStyle.LIQUID -> 6f
+		SurfaceStyle.LUMINOUS -> 7f
+		SurfaceStyle.CALM -> 12f
+		SurfaceStyle.SOFT -> 19f
+		else -> recipe.blur
+	} else recipe.blur
+	val blur = if (economy || !supportsBlur || solid) 0f else radius * level
 	// Preserve the host polarity, including AMOLED. Lift the dark substrate
 	// within the foreground contrast budget instead of exchanging paper and ink.
 	val paper = tokens.surface
@@ -89,12 +98,13 @@ internal fun SurfaceStyles.material(
 	val lift = when (choice.style) {
 		SurfaceStyle.CALM -> .19f
 		SurfaceStyle.SOFT -> .34f
-		SurfaceStyle.RAISED -> .30f
+		SurfaceStyle.RAISED -> .36f
 		SurfaceStyle.ACRYLIC -> .11f
 		else -> .20f
 	}
-	val substrate = toward(paper, ink, lift * depth * if (lightSurface) .12f else 1f, ink)
-	val base = toward(substrate, tokens.accent, recipe.tint * depth, ink)
+	val substrate = if (lightSurface) paper else toward(paper, ink, lift * depth, ink)
+	val tint = if (raised && lightSurface) .17f else recipe.tint
+	val base = toward(substrate, tokens.accent, tint * depth, ink)
 	val optics = when (choice.style) {
 		SurfaceStyle.LIQUID -> SurfaceOptics(refraction = if (blur > 0f && !reduceMotion) depth else 0f)
 		SurfaceStyle.CALM -> SurfaceOptics(desaturation = .90f * depth)
@@ -133,7 +143,7 @@ internal fun SurfaceStyles.material(
 		}
 		toward(base, tokens.accent, amount * depth, ink)
 	} else base
-	val topLight = if (raised) mix(light, tokens.accent, .38f) else light
+	val topLight = if (raised && !lightSurface) mix(light, tokens.accent, .38f) else light
 	val crest = toward(body, topLight, relief, ink)
 	val recess = toward(body, if (lightSurface) tokens.accent else dark, relief * if (raised) .44f else .65f, ink)
 	// The category is a state layer on an already contrast-protected rail.
@@ -145,8 +155,12 @@ internal fun SurfaceStyles.material(
 		SurfaceStyle.LUMINOUS -> .38f
 		else -> .12f
 	}
-	val face = toward(selection, light, accentLift * depth, selectedInk)
-	val selectedFace = readableFill(face, selectedInk, 1f - recipe.transparency * depth * .18f, selection)
+	// Reserve contrast for transmission even when onPrimary is the light token.
+	val accentTarget = if (part == SurfacePart.NAVIGATION && luma(selectedInk) > .18) dark else light
+	val liftAmount = if (part == SurfacePart.NAVIGATION) accentLift.coerceAtLeast(.24f) else accentLift
+	val face = toward(selection, accentTarget, liftAmount * depth, selectedInk)
+	val reveal = if (part == SurfacePart.NAVIGATION) .36f else .18f
+	val selectedFace = readableFill(face, selectedInk, 1f - recipe.transparency * depth * reveal, selection)
 	val selectedCrest = toward(face, light, relief * .72f, selectedInk)
 	return SurfaceMaterial(
 		fill, choice.style, depth, optics, glass, body, crest, recess, selectedCrest,
