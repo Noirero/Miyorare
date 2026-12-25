@@ -14,12 +14,19 @@
     <string name="discord_button_view_miyorare">View Miyorare</string>
 
     <string name="discord_connection_status">Connection status</string>
-    <string name="discord_status_not_installed">Discord is not installed on this device</string>
+    <string name="discord_status_not_installed">No compatible Discord app is installed. Install or update Discord.</string>
     <string name="discord_status_unavailable_in_build">Discord is installed, but this build cannot publish presence yet</string>
-    <string name="discord_status_ready">Ready to publish presence through Discord</string>
+    <string name="discord_provider">Discord app</string>
+    <string name="discord_select_app">Choose a trusted app to receive your reading status</string>
+    <string name="discord_test">Test connection</string>
+    <string name="discord_test_summary">Check Discord without sharing what you are reading</string>
+    <string name="discord_status_not_tried">Miyorare hasn’t tried to connect to Discord yet</string>
+    <string name="discord_status_connecting">Connecting to Discord…</string>
+    <string name="discord_status_test_passed">Connection test passed. The test connection is now closed.</string>
+    <string name="discord_status_closed">Disconnected. No reading status is being sent.</string>
     <string name="discord_status_connected">Connected to the Discord app on this device</string>
     <string name="discord_status_not_logged_in">Discord is installed, but no account is signed in there</string>
-    <string name="discord_status_rejected">Discord refused the presence update</string>
+    <string name="discord_status_rejected">Discord refused the connection</string>
     <string name="discord_status_disconnected">Could not reach the Discord app on this device</string>
     <string name="discord_direct_note">Presence is sent directly to the Discord app installed on this device, without a token. If Discord changes that local interface, presence may stop working until Miyorare is updated.</string>
     <string name="discord_quick_pause">Pause for 1 hour</string>

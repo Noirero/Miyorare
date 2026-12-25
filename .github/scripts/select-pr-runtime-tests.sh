@@ -335,11 +335,13 @@ add_full_suite() {
   add_class org.koitharu.kotatsu.local.data.output.DownloadedNovelRoundTripProbeTest
   add_class org.koitharu.kotatsu.local.library.LocalBulkPersistenceTest
   add_class org.koitharu.kotatsu.remotelist.ui.CatalogViewportTest
+  add_class org.koitharu.kotatsu.scrobbling.discord.DiscordBinderTest
   add_class org.koitharu.kotatsu.settings.PrivateSanctuaryHostRuntimeTest
   add_class org.koitharu.kotatsu.settings.PrivateSanctuaryRuntimeTest
   add_class org.koitharu.kotatsu.settings.about.AboutProjectCommunityTest
   add_class org.koitharu.kotatsu.settings.appearance.MangaDetailsPreviewNavigationTest
   add_class org.koitharu.kotatsu.settings.backup.AppBackupAgentTest
+  add_class org.koitharu.kotatsu.settings.discord.DiscordConnectionColorsTest
   add_class org.koitharu.kotatsu.tracker.domain.FeedNotificationReadStateRuntimeTest
 
   RUN_RUNTIME_ISOLATION=true

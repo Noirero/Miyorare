@@ -35,6 +35,7 @@ import androidx.fragment.app.viewModels
 import dagger.hilt.android.AndroidEntryPoint
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.prefs.AppSettings
+import org.koitharu.kotatsu.scrobbling.discord.DiscordApps
 import org.koitharu.kotatsu.scrobbling.discord.DiscordContentKind
 import org.koitharu.kotatsu.scrobbling.discord.DiscordFailureCode
 import org.koitharu.kotatsu.scrobbling.discord.DiscordFailureEntry
@@ -51,6 +52,7 @@ import org.koitharu.kotatsu.settings.compose.InfoSettingsItem
 import org.koitharu.kotatsu.settings.compose.ListSettingsItem
 import org.koitharu.kotatsu.settings.compose.MiyorareSettingsTheme
 import org.koitharu.kotatsu.settings.compose.SettingsGroup
+import org.koitharu.kotatsu.settings.compose.SettingsGroupScope
 import org.koitharu.kotatsu.settings.compose.SettingsScaffold
 import org.koitharu.kotatsu.settings.compose.SwitchSettingsItem
 import org.koitharu.kotatsu.settings.compose.rememberBooleanPref
@@ -87,6 +89,7 @@ class DiscordSettingsFragment : BaseComposeSettingsFragment(R.string.discord) {
 @Composable
 private fun DiscordScreen(viewModel: DiscordSettingsViewModel) {
 	val status by viewModel.status.collectAsState()
+	val apps by viewModel.apps.collectAsState()
 	val failures by viewModel.failureHistory.collectAsState()
 	val pausedUntil by viewModel.pausedUntilMillis.collectAsState()
 	val isPaused = pausedUntil > System.currentTimeMillis()
@@ -147,37 +150,7 @@ private fun DiscordScreen(viewModel: DiscordSettingsViewModel) {
 						shape = pos.shape,
 					)
 				}
-				item { pos ->
-					InfoSettingsItem(
-						title = stringResource(R.string.discord_connection_status),
-						subtitle = stringResource(
-							when (status) {
-								DiscordTransportStatus.NOT_INSTALLED ->
-									R.string.discord_status_not_installed
-
-								DiscordTransportStatus.READY -> R.string.discord_status_ready
-
-								DiscordTransportStatus.CONNECTED ->
-									R.string.discord_status_connected
-
-								DiscordTransportStatus.NOT_LOGGED_IN ->
-									R.string.discord_status_not_logged_in
-
-								DiscordTransportStatus.REJECTED ->
-									R.string.discord_status_rejected
-
-								DiscordTransportStatus.DISCONNECTED ->
-									R.string.discord_status_disconnected
-							},
-						),
-						icon = if (status == DiscordTransportStatus.CONNECTED) {
-							R.drawable.ic_check
-						} else {
-							R.drawable.ic_info_outline
-						},
-						shape = pos.shape,
-					)
-				}
+				discordConnectionRows(status, apps, viewModel::selectApp, viewModel::testConnection)
 				item { pos ->
 					InfoSettingsItem(
 						title = stringResource(R.string.discord_rpc),
@@ -437,6 +410,63 @@ private fun DiscordScreen(viewModel: DiscordSettingsViewModel) {
 			failures = failures,
 			onClear = viewModel::clearFailureHistory,
 			onDismiss = { showingFailures = false },
+		)
+	}
+}
+
+internal fun SettingsGroupScope.discordConnectionRows(
+	status: DiscordTransportStatus,
+	apps: DiscordApps,
+	select: (String) -> Unit,
+	test: () -> Unit,
+) {
+	if (apps.packages.isNotEmpty() && (apps.packages.size > 1 || apps.selected != "com.discord")) {
+		item { pos ->
+			val prompt = if (apps.selected == null) listOf(stringResource(R.string.discord_select_app)) else emptyList()
+			ListSettingsItem(
+				title = stringResource(R.string.discord_provider),
+				entries = prompt + apps.packages,
+				entryValues = if (prompt.isEmpty()) apps.packages else listOf("") + apps.packages,
+				selectedValue = apps.selected.orEmpty(),
+				onValueChange = { if (it.isNotEmpty()) select(it) },
+				shape = pos.shape,
+			)
+		}
+	}
+	item { pos ->
+		InfoSettingsItem(
+			title = stringResource(R.string.discord_connection_status),
+			subtitle = stringResource(
+				when (status) {
+					DiscordTransportStatus.NOT_INSTALLED -> R.string.discord_status_not_installed
+					DiscordTransportStatus.SELECT_APP -> R.string.discord_select_app
+					DiscordTransportStatus.NOT_TRIED -> R.string.discord_status_not_tried
+					DiscordTransportStatus.CONNECTING -> R.string.discord_status_connecting
+					DiscordTransportStatus.TEST_PASSED -> R.string.discord_status_test_passed
+					DiscordTransportStatus.CONNECTED -> R.string.discord_status_connected
+					DiscordTransportStatus.NOT_LOGGED_IN -> R.string.discord_status_not_logged_in
+					DiscordTransportStatus.REJECTED -> R.string.discord_status_rejected
+					DiscordTransportStatus.DISCONNECTED -> R.string.discord_status_disconnected
+					DiscordTransportStatus.UPDATE_FAILED -> R.string.discord_failure_update
+					DiscordTransportStatus.CLOSED -> R.string.discord_status_closed
+				},
+			),
+			icon = if (status == DiscordTransportStatus.CONNECTED || status == DiscordTransportStatus.TEST_PASSED) {
+				R.drawable.ic_check
+			} else {
+				R.drawable.ic_info_outline
+			},
+			shape = pos.shape,
+		)
+	}
+	item { pos ->
+		ActionSettingsItem(
+			title = stringResource(R.string.discord_test),
+			subtitle = stringResource(R.string.discord_test_summary),
+			shape = pos.shape,
+			enabled = status != DiscordTransportStatus.CONNECTING,
+			accentColor = MaterialTheme.colorScheme.primary,
+			onClick = test,
 		)
 	}
 }

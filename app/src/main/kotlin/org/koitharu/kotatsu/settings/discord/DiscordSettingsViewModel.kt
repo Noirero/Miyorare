@@ -3,7 +3,6 @@ package org.koitharu.kotatsu.settings.discord
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.map
@@ -12,7 +11,6 @@ import kotlinx.coroutines.plus
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.ui.BaseViewModel
 import org.koitharu.kotatsu.scrobbling.discord.DiscordFailureEntry
-import org.koitharu.kotatsu.scrobbling.discord.DiscordTransportStatus
 import org.koitharu.kotatsu.scrobbling.discord.InstalledDiscordTransport
 import javax.inject.Inject
 
@@ -25,10 +23,8 @@ class DiscordSettingsViewModel @Inject constructor(
 	private val transport: InstalledDiscordTransport,
 ) : BaseViewModel() {
 
-	private val mutableStatus = MutableStateFlow(transport.status())
-
-	/** Honest transport availability; refreshed whenever the screen resumes. */
-	val status: StateFlow<DiscordTransportStatus> = mutableStatus
+	val status = transport.status
+	internal val apps = transport.apps
 
 	/** Coarse on-device failure history (times and codes only). */
 	val failureHistory: StateFlow<List<DiscordFailureEntry>> =
@@ -50,9 +46,11 @@ class DiscordSettingsViewModel @Inject constructor(
 				settings.discordPausedUntilMillis,
 			)
 
-	fun refreshStatus() {
-		mutableStatus.value = transport.status()
-	}
+	fun refreshStatus() = transport.refresh()
+
+	fun selectApp(packageName: String) = transport.select(packageName)
+
+	fun testConnection() = transport.testConnection()
 
 	/** Quick pause for one hour, or resume immediately when already paused. */
 	fun toggleQuickPause() {

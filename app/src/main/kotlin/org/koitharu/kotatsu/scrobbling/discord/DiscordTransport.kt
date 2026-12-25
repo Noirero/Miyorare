@@ -1,247 +1,327 @@
 package org.koitharu.kotatsu.scrobbling.discord
 
 import android.content.Context
-import android.net.LocalSocket
-import android.net.LocalSocketAddress
 import android.os.Process
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.launch
 import org.json.JSONObject
-import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.prefs.AppSettings
-import java.io.DataInputStream
-import java.io.IOException
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
 
 enum class DiscordTransportStatus {
-	NOT_INSTALLED,
-	READY,
-	CONNECTED,
-	NOT_LOGGED_IN,
-	REJECTED,
-	DISCONNECTED,
+	NOT_INSTALLED, SELECT_APP, NOT_TRIED, CONNECTING, TEST_PASSED, CONNECTED,
+	NOT_LOGGED_IN, REJECTED, DISCONNECTED, UPDATE_FAILED, CLOSED,
 }
 
 interface DiscordPresenceTransport {
 	suspend fun update(presence: DiscordPresence)
 	suspend fun clear()
-	fun status(): DiscordTransportStatus
 }
 
-/**
- * Direct local transport to the Discord app installed on this device.
- *
- * Miyorare opens the Discord client's local RPC socket (`discord-ipc-0..9`
- * in the abstract socket namespace), handshakes with Miyorare's own public
- * application id, and sends SET_ACTIVITY frames. The signed-in Discord app
- * attributes the presence to its own account, so no account credential, no
- * sign-in inside Miyorare, and no bundled SDK component are involved, which
- * also keeps the app size unchanged.
- *
- * This local interface is provided by the Discord app and can change or stop
- * working when Discord updates; every failure is surfaced honestly through
- * [status] and the coarse failure history instead of being hidden.
- */
+internal data class DiscordProvider(val packageName: String, val serviceName: String, val uid: Int)
+
+internal data class DiscordApps(val packages: List<String>, val selected: String?)
+
+internal interface DiscordLink {
+	fun bind(): Boolean
+	fun ping(): Boolean
+	fun send(frame: String)
+	fun close()
+
+	interface Listener {
+		fun opened()
+		fun frame(json: String)
+		fun closed(code: Int)
+	}
+}
+
 @Singleton
 class InstalledDiscordTransport @Inject constructor(
-	@ApplicationContext private val context: Context,
-	private val settings: AppSettings,
+	@ApplicationContext context: Context,
+	settings: AppSettings,
 ) : DiscordPresenceTransport {
+	private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
+	private val prefs = context.getSharedPreferences("discord_provider", Context.MODE_PRIVATE)
+	private val session = DiscordSession(
+		scope = scope,
+		discover = context::discordProviders,
+		preference = { prefs.getString("package", null) },
+		allowed = { settings.isDiscordRpcEnabled && !settings.isDiscordPaused() },
+		failure = settings::recordDiscordFailure,
+		pid = Process.myPid(),
+		link = { provider, listener -> DiscordBinding(context, scope, provider, listener) },
+	)
+	val status: StateFlow<DiscordTransportStatus> = session.status
+	internal val apps: StateFlow<DiscordApps> = session.apps
 
-	private val mutex = Mutex()
-	private var socket: LocalSocket? = null
-	private var lastStatus: DiscordTransportStatus? = null
-	private var lastFailureRecordedAt = 0L
+	init {
+		scope.launch {
+			settings.observe(AppSettings.KEY_DISCORD_RPC, AppSettings.KEY_DISCORD_PAUSED_UNTIL)
+				.drop(1) // AppSettings emits an initial snapshot before preference changes.
+				.collect { session.settingsChanged() }
+		}
+	}
 
-	override fun status(): DiscordTransportStatus {
-		if (!isDiscordInstalled()) return DiscordTransportStatus.NOT_INSTALLED
-		return lastStatus ?: DiscordTransportStatus.READY
+	fun refresh() {
+		scope.launch { session.refresh() }
+	}
+
+	fun select(packageName: String) {
+		scope.launch {
+			if (packageName !in apps.value.packages) return@launch
+			session.clear()
+			prefs.edit().putString("package", packageName).apply()
+			session.refresh()
+		}
+	}
+
+	fun testConnection() {
+		scope.launch { session.testConnection() }
 	}
 
 	override suspend fun update(presence: DiscordPresence) {
-		send(presence, isClear = false)
+		scope.launch { session.update(presence) }
 	}
 
 	override suspend fun clear() {
-		// Nothing was published through a live connection: nothing to clear,
-		// and opening Discord just to clear would be surprising.
-		if (socket == null) return
-		send(null, isClear = true)
-	}
-
-	private suspend fun send(presence: DiscordPresence?, isClear: Boolean) {
-		if (!isDiscordInstalled()) {
-			lastStatus = DiscordTransportStatus.NOT_INSTALLED
-			recordFailure(DiscordFailureCode.NOT_INSTALLED)
-			return
-		}
-		mutex.withLock {
-			var lastError: Exception? = null
-			for (attempt in 0..MAX_ATTEMPTS) {
-				if (attempt > 0) delay(DiscordReconnectBackoff.delayMillis(attempt))
-				try {
-					withContext(Dispatchers.IO) { sendLocked(presence) }
-					lastStatus = DiscordTransportStatus.CONNECTED
-					return
-				} catch (e: DiscordRpcRejectedException) {
-					closeLocked()
-					lastStatus = if (e.notLoggedIn) {
-						DiscordTransportStatus.NOT_LOGGED_IN
-					} else {
-						DiscordTransportStatus.REJECTED
-					}
-					recordFailure(
-						if (e.notLoggedIn) {
-							DiscordFailureCode.NOT_LOGGED_IN
-						} else {
-							DiscordFailureCode.REJECTED
-						},
-					)
-					return
-				} catch (e: Exception) {
-					lastError = e
-					closeLocked()
-				}
-			}
-			lastStatus = DiscordTransportStatus.DISCONNECTED
-			recordFailure(
-				if (isClear) DiscordFailureCode.CLEAR_FAILED else DiscordFailureCode.UPDATE_FAILED,
-			)
-			if (lastError != null) {
-				// Coarse state only; reading data and socket payloads are
-				// never logged.
-			}
-		}
-	}
-
-	private fun sendLocked(presence: DiscordPresence?) {
-		val active = socket ?: connectLocked().also { socket = it }
-		val payload = DiscordIpcProtocol.setActivityPayload(
-			presence = presence,
-			pid = Process.myPid(),
-			nonce = UUID.randomUUID().toString(),
-		)
-		writeFrame(active, DiscordIpcProtocol.OP_FRAME, payload)
-		val response = readFrame(active)
-		DiscordIpcProtocol.checkResponse(response)
-	}
-
-	private fun connectLocked(): LocalSocket {
-		val applicationId = context.getString(R.string.discord_app_id)
-		var lastError: Exception? = null
-		for (index in 0..9) {
-			val candidate = LocalSocket()
-			try {
-				candidate.connect(
-					LocalSocketAddress(
-						"discord-ipc-$index",
-						LocalSocketAddress.Namespace.ABSTRACT,
-					),
-				)
-				candidate.soTimeout = SOCKET_TIMEOUT_MILLIS
-				writeFrame(
-					candidate,
-					DiscordIpcProtocol.OP_HANDSHAKE,
-					DiscordIpcProtocol.handshakePayload(applicationId),
-				)
-				DiscordIpcProtocol.checkReady(readFrame(candidate))
-				return candidate
-			} catch (e: DiscordRpcRejectedException) {
-				runCatching { candidate.close() }
-				throw e
-			} catch (e: Exception) {
-				lastError = e
-				runCatching { candidate.close() }
-			}
-		}
-		throw IOException("Discord local RPC socket unavailable", lastError)
-	}
-
-	private fun writeFrame(socket: LocalSocket, opcode: Int, payload: String) {
-		socket.outputStream.write(DiscordIpcProtocol.frame(opcode, payload))
-		socket.outputStream.flush()
-	}
-
-	private fun readFrame(socket: LocalSocket): String {
-		val input = DataInputStream(socket.inputStream)
-		val header = ByteArray(8)
-		input.readFully(header)
-		val buffer = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN)
-		buffer.int // opcode
-		val length = buffer.int
-		if (length < 0 || length > MAX_FRAME_BYTES) {
-			throw IOException("Invalid Discord RPC frame length")
-		}
-		val body = ByteArray(length)
-		input.readFully(body)
-		return body.toString(Charsets.UTF_8)
-	}
-
-	private fun closeLocked() {
-		runCatching { socket?.close() }
-		socket = null
-	}
-
-	private fun isDiscordInstalled(): Boolean = DISCORD_PACKAGES.any { pkg ->
-		runCatching {
-			@Suppress("DEPRECATION")
-			context.packageManager.getPackageInfo(pkg, 0)
-		}.isSuccess
-	}
-
-	private fun recordFailure(code: DiscordFailureCode) {
-		val now = System.currentTimeMillis()
-		if (now - lastFailureRecordedAt < FAILURE_RECORD_THROTTLE_MILLIS) return
-		lastFailureRecordedAt = now
-		runCatching { settings.recordDiscordFailure(code) }
-	}
-
-	private companion object {
-		const val MAX_ATTEMPTS = 2
-		const val SOCKET_TIMEOUT_MILLIS = 5_000
-		const val MAX_FRAME_BYTES = 1_048_576
-		const val FAILURE_RECORD_THROTTLE_MILLIS = 60_000L
-		val DISCORD_PACKAGES = listOf("com.discord")
+		scope.launch { session.clear() }
 	}
 }
 
-class DiscordRpcRejectedException(
-	val notLoggedIn: Boolean,
-	message: String,
-) : IOException(message)
+/** All state transitions run on the transport's serial dispatcher, including Binder callbacks. */
+internal class DiscordSession(
+	private val scope: CoroutineScope,
+	private val discover: () -> List<DiscordProvider>,
+	private val preference: () -> String?,
+	private val allowed: () -> Boolean,
+	private val failure: (DiscordFailureCode) -> Unit,
+	private val pid: Int,
+	private val link: (DiscordProvider, DiscordLink.Listener) -> DiscordLink,
+) {
+	val status = MutableStateFlow(DiscordTransportStatus.NOT_TRIED)
+	val apps = MutableStateFlow(DiscordApps(emptyList(), null))
+	private var provider: DiscordProvider? = null
+	private var active: Attempt? = null
+	private var latest: DiscordPresence? = null
+	private var timer: Job? = null
+	private var retries = 0
+	private var stopped = false
+	private var published = false
+	private var lastFailure: DiscordFailureEntry? = null
 
-/**
- * Wire format of the local RPC interface: a little-endian opcode and length
- * followed by a UTF-8 JSON payload. Pure functions so tests can pin the
- * framing and payloads without a device.
- */
-object DiscordIpcProtocol {
-
-	const val OP_HANDSHAKE = 0
-	const val OP_FRAME = 1
-
-	fun frame(opcode: Int, payload: String): ByteArray {
-		val body = payload.toByteArray(Charsets.UTF_8)
-		return ByteBuffer.allocate(8 + body.size)
-			.order(ByteOrder.LITTLE_ENDIAN)
-			.putInt(opcode)
-			.putInt(body.size)
-			.put(body)
-			.array()
+	fun refresh() {
+		val providers = runCatching { discover() }.getOrElse {
+			clear()
+			provider = null
+			apps.value = DiscordApps(emptyList(), null)
+			status.value = DiscordTransportStatus.DISCONNECTED
+			record(DiscordFailureCode.DISCONNECTED)
+			return
+		}
+		// Advertising the action alone is not consent to receive reading details.
+		val preferred = preference() ?: "com.discord"
+		val selected = providers.firstOrNull { it.packageName == preferred }
+		apps.value = DiscordApps(providers.map { it.packageName }, selected?.packageName)
+		if (selected != provider) {
+			clear()
+			provider = selected
+			status.value = DiscordTransportStatus.NOT_TRIED
+		}
+		if (selected == null) {
+			status.value = if (providers.isEmpty()) {
+				DiscordTransportStatus.NOT_INSTALLED
+			} else {
+				DiscordTransportStatus.SELECT_APP
+			}
+		}
 	}
 
-	fun handshakePayload(applicationId: String): String = JSONObject()
-		.put("v", 1)
-		.put("client_id", applicationId)
-		.toString()
+	fun update(presence: DiscordPresence) {
+		if (!allowed()) return clear()
+		if (stopped) return
+		if (active == null && timer == null) refresh()
+		if (provider == null) {
+			if (status.value == DiscordTransportStatus.NOT_INSTALLED) record(DiscordFailureCode.NOT_INSTALLED)
+			return
+		}
+		latest = presence
+		if (active?.connected == true) publish()
+		else if (active == null && timer == null) connect()
+	}
+
+	fun testConnection() {
+		refresh()
+		if (provider == null) {
+			if (status.value == DiscordTransportStatus.NOT_INSTALLED) record(DiscordFailureCode.NOT_INSTALLED)
+			return
+		}
+		val current = active
+		if (current != null) {
+			if (!current.connected) return
+			if (runCatching { current.binding.ping() }.getOrDefault(false)) {
+				status.value = DiscordTransportStatus.CONNECTED
+				return
+			}
+		}
+		clear()
+		connect(testOnly = true)
+	}
+
+	fun settingsChanged() {
+		if (!allowed()) clear()
+	}
+
+	fun clear() {
+		stopped = false
+		retries = 0
+		latest = null
+		if (published) {
+			runCatching { send(null) }.onFailure { record(DiscordFailureCode.CLEAR_FAILED) }
+		}
+		if (active != null || timer != null) status.value = DiscordTransportStatus.CLOSED
+		release()
+	}
+
+	private fun connect(testOnly: Boolean = false) {
+		val target = provider ?: return
+		if (latest != null && !allowed()) return clear()
+		status.value = DiscordTransportStatus.CONNECTING
+		val attempt = Attempt(target, testOnly)
+		active = attempt
+		timer = scope.launch {
+			delay(5_000)
+			if (active === attempt && !attempt.connected) disconnected()
+		}
+		if (!runCatching { attempt.binding.bind() }.getOrDefault(false)) disconnected()
+	}
+
+	private inner class Attempt(target: DiscordProvider, val testOnly: Boolean) : DiscordLink.Listener {
+		val binding = link(target, this)
+		private var opened = false
+		private var ready = false
+		val connected get() = opened && ready
+
+		private fun dispatch(action: () -> Unit) {
+			scope.launch { if (active === this@Attempt) action() }
+		}
+
+		override fun opened() = dispatch {
+			opened = true
+			if (ready) connected()
+		}
+
+		override fun frame(json: String) = dispatch {
+			val event = runCatching { JSONObject(json) }.getOrNull() ?: return@dispatch
+			when (event.optString("evt")) {
+				"READY" -> if (!ready) {
+					ready = true
+					if (opened) connected()
+				}
+				"ERROR" -> if (!ready) {
+					rejected(DiscordIpcProtocol.notLoggedIn(event))
+				} else {
+					status.value = DiscordTransportStatus.UPDATE_FAILED
+					record(DiscordFailureCode.UPDATE_FAILED)
+				}
+			}
+		}
+
+		override fun closed(code: Int) = dispatch {
+			if (!ready && code == 4006) rejected(true) else disconnected()
+		}
+	}
+
+	private fun connected() {
+		timer?.cancel()
+		timer = null
+		if (active?.testOnly == true) {
+			release()
+			status.value = DiscordTransportStatus.TEST_PASSED
+			if (latest != null) connect()
+		} else {
+			publish()
+		}
+	}
+
+	private fun publish() {
+		if (!allowed()) return clear()
+		try {
+			send(checkNotNull(latest))
+			published = true
+			status.value = DiscordTransportStatus.CONNECTED
+		} catch (_: Exception) {
+			disconnected()
+		}
+	}
+
+	private fun send(presence: DiscordPresence?) {
+		checkNotNull(active).binding.send(
+			DiscordIpcProtocol.setActivityPayload(presence, pid, UUID.randomUUID().toString()),
+		)
+	}
+
+	private fun release() {
+		timer?.cancel()
+		timer = null
+		val attempt = active
+		active = null
+		published = false
+		runCatching { attempt?.binding?.close() }
+	}
+
+	private fun rejected(notLoggedIn: Boolean) {
+		release()
+		stopped = latest != null
+		latest = null
+		status.value = if (notLoggedIn) DiscordTransportStatus.NOT_LOGGED_IN else DiscordTransportStatus.REJECTED
+		record(if (notLoggedIn) DiscordFailureCode.NOT_LOGGED_IN else DiscordFailureCode.REJECTED)
+	}
+
+	private fun disconnected() {
+		release()
+		status.value = DiscordTransportStatus.DISCONNECTED
+		record(DiscordFailureCode.DISCONNECTED)
+		if (latest == null) return
+		if (retries >= 3 || !allowed()) {
+			stopped = true
+			latest = null
+			return
+		}
+		val wait = DiscordReconnectBackoff.delayMillis(++retries)
+		timer = scope.launch {
+			delay(wait)
+			timer = null
+			refresh()
+			if (latest != null) connect()
+		}
+	}
+
+	private fun record(code: DiscordFailureCode) {
+		val now = System.currentTimeMillis()
+		val previous = lastFailure
+		if (previous?.code == code && now - previous.timeMillis < 60_000L) return
+		lastFailure = DiscordFailureEntry(now, code)
+		runCatching { failure(code) }
+	}
+}
+
+object DiscordIpcProtocol {
+	fun notLoggedIn(event: JSONObject): Boolean {
+		val data = event.optJSONObject("data") ?: return false
+		val message = data.optString("message")
+		return data.optInt("code") == 4006 || message.contains("not logged in", ignoreCase = true) ||
+			message.contains("not signed in", ignoreCase = true)
+	}
 
 	fun setActivityPayload(presence: DiscordPresence?, pid: Int, nonce: String): String {
 		val args = JSONObject().put("pid", pid)
@@ -280,30 +360,5 @@ object DiscordIpcProtocol {
 			.put("args", args)
 			.put("nonce", nonce)
 			.toString()
-	}
-
-	/** Throws when the handshake answer is not a READY dispatch. */
-	fun checkReady(payload: String) {
-		val json = JSONObject(payload)
-		if (json.optString("evt") == "READY") return
-		throw rejected(json)
-	}
-
-	/** Throws when a command answer carries an ERROR event. */
-	fun checkResponse(payload: String) {
-		val json = JSONObject(payload)
-		if (json.optString("evt") == "ERROR") throw rejected(json)
-	}
-
-	private fun rejected(json: JSONObject): DiscordRpcRejectedException {
-		val data = json.optJSONObject("data")
-		val code = data?.optInt("code", -1) ?: -1
-		val message = data?.optString("message").orEmpty()
-		// 4006 is the local RPC "not authenticated" error: the installed
-		// app is present but has no signed-in account to attribute to.
-		return DiscordRpcRejectedException(
-			notLoggedIn = code == 4006,
-			message = "Discord RPC rejected ($code): $message",
-		)
 	}
 }

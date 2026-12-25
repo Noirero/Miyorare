@@ -14,12 +14,19 @@
     <string name="discord_button_view_miyorare">Lihat Miyorare</string>
 
     <string name="discord_connection_status">Status koneksi</string>
-    <string name="discord_status_not_installed">Discord belum terpasang di perangkat ini</string>
+    <string name="discord_status_not_installed">Belum ada aplikasi Discord yang kompatibel. Pasang atau perbarui Discord.</string>
     <string name="discord_status_unavailable_in_build">Discord terpasang, tetapi build ini belum bisa menerbitkan status</string>
-    <string name="discord_status_ready">Siap menerbitkan status lewat Discord</string>
+    <string name="discord_provider">Aplikasi Discord</string>
+    <string name="discord_select_app">Pilih aplikasi tepercaya untuk menerima status bacaanmu</string>
+    <string name="discord_test">Uji koneksi</string>
+    <string name="discord_test_summary">Periksa koneksi ke Discord tanpa membagikan bacaanmu</string>
+    <string name="discord_status_not_tried">Miyorare belum mencoba terhubung ke Discord</string>
+    <string name="discord_status_connecting">Menghubungkan ke Discord…</string>
+    <string name="discord_status_test_passed">Uji koneksi berhasil. Koneksi uji sudah ditutup.</string>
+    <string name="discord_status_closed">Koneksi ditutup. Status bacaan tidak sedang dikirim.</string>
     <string name="discord_status_connected">Terhubung ke aplikasi Discord di perangkat ini</string>
     <string name="discord_status_not_logged_in">Discord terpasang, tetapi belum ada akun yang masuk di sana</string>
-    <string name="discord_status_rejected">Discord menolak pembaruan status</string>
+    <string name="discord_status_rejected">Discord menolak koneksi</string>
     <string name="discord_status_disconnected">Aplikasi Discord di perangkat ini tidak bisa dijangkau</string>
     <string name="discord_direct_note">Status dikirim langsung ke aplikasi Discord yang terpasang di perangkat ini, tanpa token. Bila Discord mengubah antarmuka lokal itu, status bisa berhenti bekerja sampai Miyorare diperbarui.</string>
     <string name="discord_quick_pause">Jeda 1 jam</string>

@@ -6,8 +6,6 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 
 class DiscordPresenceTest {
 
@@ -104,17 +102,7 @@ class DiscordPresenceTest {
 	}
 
 	@Test
-	fun ipcFramingAndPayloads() {
-		val frame = DiscordIpcProtocol.frame(
-			DiscordIpcProtocol.OP_HANDSHAKE,
-			DiscordIpcProtocol.handshakePayload("123"),
-		)
-		val header = ByteBuffer.wrap(frame).order(ByteOrder.LITTLE_ENDIAN)
-		assertEquals(0, header.int)
-		val length = header.int
-		assertEquals(frame.size - 8, length)
-		assertEquals("123", JSONObject(String(frame, 8, length)).getString("client_id"))
-
+	fun activityAndClearPayloads() {
 		val payload = JSONObject(
 			DiscordIpcProtocol.setActivityPayload(
 				DiscordPresence(details = "Sample", state = "Chapter 1"),
@@ -135,13 +123,8 @@ class DiscordPresenceTest {
 
 	@Test
 	fun rejectedHandshakeMapsNotLoggedIn() {
-		val error = runCatching {
-			DiscordIpcProtocol.checkReady(
-				"""{"evt":"ERROR","data":{"code":4006,"message":"not authenticated"}}""",
-			)
-		}.exceptionOrNull()
-		assertTrue(error is DiscordRpcRejectedException)
-		assertTrue((error as DiscordRpcRejectedException).notLoggedIn)
+		val error = JSONObject("""{"evt":"ERROR","data":{"code":4006,"message":"not authenticated"}}""")
+		assertTrue(DiscordIpcProtocol.notLoggedIn(error))
 	}
 
 	@Test
