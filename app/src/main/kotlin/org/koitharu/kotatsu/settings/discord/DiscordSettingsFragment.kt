@@ -1,15 +1,20 @@
 package org.koitharu.kotatsu.settings.discord
 
-import android.content.Intent
 import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -23,30 +28,47 @@ import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.fragment.app.viewModels
 import dagger.hilt.android.AndroidEntryPoint
-import kotlinx.coroutines.flow.StateFlow
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.prefs.AppSettings
-import org.koitharu.kotatsu.scrobbling.discord.ui.DiscordAuthActivity
+import org.koitharu.kotatsu.scrobbling.discord.DiscordContentKind
+import org.koitharu.kotatsu.scrobbling.discord.DiscordFailureCode
+import org.koitharu.kotatsu.scrobbling.discord.DiscordFailureEntry
+import org.koitharu.kotatsu.scrobbling.discord.DiscordPresenceFormatter
+import org.koitharu.kotatsu.scrobbling.discord.DiscordPresenceInput
+import org.koitharu.kotatsu.scrobbling.discord.DiscordPresenceOptions
+import org.koitharu.kotatsu.scrobbling.discord.DiscordPresenceProfile
+import org.koitharu.kotatsu.scrobbling.discord.DiscordPrivateBehaviour
+import org.koitharu.kotatsu.scrobbling.discord.DiscordTransportStatus
+import org.koitharu.kotatsu.scrobbling.discord.discordPresenceLabels
 import org.koitharu.kotatsu.settings.compose.ActionSettingsItem
 import org.koitharu.kotatsu.settings.compose.BaseComposeSettingsFragment
+import org.koitharu.kotatsu.settings.compose.InfoSettingsItem
+import org.koitharu.kotatsu.settings.compose.ListSettingsItem
 import org.koitharu.kotatsu.settings.compose.MiyorareSettingsTheme
 import org.koitharu.kotatsu.settings.compose.SettingsGroup
 import org.koitharu.kotatsu.settings.compose.SettingsScaffold
 import org.koitharu.kotatsu.settings.compose.SwitchSettingsItem
 import org.koitharu.kotatsu.settings.compose.rememberBooleanPref
+import org.koitharu.kotatsu.settings.compose.rememberIntPref
+import org.koitharu.kotatsu.settings.compose.rememberStringPref
+import java.text.DateFormat
+import java.util.Date
+import java.util.Locale
 
 @AndroidEntryPoint
 class DiscordSettingsFragment : BaseComposeSettingsFragment(R.string.discord) {
 
 	private val viewModel by viewModels<DiscordSettingsViewModel>()
+
+	override fun onResume() {
+		super.onResume()
+		viewModel.refreshStatus()
+	}
 
 	override fun onCreateView(
 		inflater: LayoutInflater,
@@ -56,46 +78,61 @@ class DiscordSettingsFragment : BaseComposeSettingsFragment(R.string.discord) {
 		setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
 		setContent {
 			MiyorareSettingsTheme("services") {
-				DiscordScreen(
-					tokenState = viewModel.tokenState,
-					onSaveToken = viewModel::saveToken,
-					onSignIn = ::openSignIn,
-				)
+				DiscordScreen(viewModel)
 			}
 		}
-	}
-
-	private fun openSignIn() {
-		startActivity(Intent(requireContext(), DiscordAuthActivity::class.java))
 	}
 }
 
 @Composable
-private fun DiscordScreen(
-	tokenState: StateFlow<TokenState>,
-	onSaveToken: (String?) -> Unit,
-	onSignIn: () -> Unit,
-) {
-	val ctx = LocalContext.current
-	val state by tokenState.collectAsState()
+private fun DiscordScreen(viewModel: DiscordSettingsViewModel) {
+	val status by viewModel.status.collectAsState()
+	val failures by viewModel.failureHistory.collectAsState()
+	val pausedUntil by viewModel.pausedUntilMillis.collectAsState()
+	val isPaused = pausedUntil > System.currentTimeMillis()
 
 	var rpcEnabled by rememberBooleanPref(AppSettings.KEY_DISCORD_RPC, false)
 	var skipNsfw by rememberBooleanPref(AppSettings.KEY_DISCORD_RPC_SKIP_NSFW, false)
+	var profileName by rememberStringPref(
+		AppSettings.KEY_DISCORD_PROFILE,
+		DiscordPresenceProfile.FULL.name,
+	)
+	var privateBehaviourName by rememberStringPref(
+		AppSettings.KEY_DISCORD_PRIVATE_BEHAVIOUR,
+		DiscordPrivateBehaviour.GENERIC.name,
+	)
+	var showTitle by rememberBooleanPref(AppSettings.KEY_DISCORD_SHOW_TITLE, true)
+	var showChapter by rememberBooleanPref(AppSettings.KEY_DISCORD_SHOW_CHAPTER, true)
+	var showPage by rememberBooleanPref(AppSettings.KEY_DISCORD_SHOW_PAGE, true)
+	var showCover by rememberBooleanPref(AppSettings.KEY_DISCORD_SHOW_COVER, true)
+	var showSource by rememberBooleanPref(AppSettings.KEY_DISCORD_SHOW_SOURCE, true)
+	var showButton by rememberBooleanPref(AppSettings.KEY_DISCORD_SHOW_BUTTON, false)
+	var scheduleEnabled by rememberBooleanPref(AppSettings.KEY_DISCORD_SCHEDULE_ENABLED, false)
+	var scheduleStart by rememberIntPref(AppSettings.KEY_DISCORD_SCHEDULE_START, 9 * 60)
+	var scheduleEnd by rememberIntPref(AppSettings.KEY_DISCORD_SCHEDULE_END, 22 * 60)
+	var hiddenSources by rememberStringPref(AppSettings.KEY_DISCORD_HIDDEN_SOURCES, "")
+	var hiddenCategories by rememberStringPref(AppSettings.KEY_DISCORD_HIDDEN_CATEGORIES, "")
 
-	var showTokenDialog by remember { mutableStateOf(false) }
+	val profile = DiscordPresenceProfile.entries.firstOrNull { it.name == profileName }
+		?: DiscordPresenceProfile.FULL
+	val privateBehaviour = DiscordPrivateBehaviour.entries
+		.firstOrNull { it.name == privateBehaviourName } ?: DiscordPrivateBehaviour.GENERIC
+	val options = DiscordPresenceOptions(
+		profile = profile,
+		showTitle = showTitle,
+		showChapter = showChapter,
+		showPage = showPage,
+		showCover = showCover,
+		showSource = showSource,
+		showButton = showButton,
+		privateBehaviour = privateBehaviour,
+	)
 
-	val isWarning = when (state) {
-		TokenState.REQUIRED, TokenState.INVALID, TokenState.RATE_LIMITED, TokenState.UNAVAILABLE -> true
-		else -> false
-	}
-	val tokenSubtitle = when (state) {
-		TokenState.EMPTY, TokenState.REQUIRED -> stringResource(R.string.discord_token_summary)
-		TokenState.SAVED, TokenState.VALID -> stringResource(R.string.discord_token_saved)
-		TokenState.INVALID -> stringResource(R.string.discord_token_rejected)
-		TokenState.RATE_LIMITED -> stringResource(R.string.discord_token_rate_limited)
-		TokenState.UNAVAILABLE -> stringResource(R.string.discord_token_verification_unavailable)
-		TokenState.CHECKING -> stringResource(R.string.loading_)
-	}
+	var editingHiddenSources by remember { mutableStateOf(false) }
+	var editingHiddenCategories by remember { mutableStateOf(false) }
+	var editingScheduleStart by remember { mutableStateOf(false) }
+	var editingScheduleEnd by remember { mutableStateOf(false) }
+	var showingFailures by remember { mutableStateOf(false) }
 
 	SettingsScaffold {
 		item {
@@ -111,12 +148,146 @@ private fun DiscordScreen(
 					)
 				}
 				item { pos ->
-					ActionSettingsItem(
-						title = stringResource(R.string.discord_token),
-						subtitle = tokenSubtitle,
-						icon = if (isWarning) R.drawable.ic_alert_outline else R.drawable.ic_lock,
+					InfoSettingsItem(
+						title = stringResource(R.string.discord_connection_status),
+						subtitle = stringResource(
+							when (status) {
+								DiscordTransportStatus.NOT_INSTALLED ->
+									R.string.discord_status_not_installed
+
+								DiscordTransportStatus.UNAVAILABLE_IN_BUILD ->
+									R.string.discord_status_unavailable_in_build
+
+								DiscordTransportStatus.READY -> R.string.discord_status_ready
+							},
+						),
+						icon = if (status == DiscordTransportStatus.READY) {
+							R.drawable.ic_check
+						} else {
+							R.drawable.ic_info_outline
+						},
 						shape = pos.shape,
-						onClick = { showTokenDialog = true },
+					)
+				}
+				item { pos ->
+					ActionSettingsItem(
+						title = stringResource(
+							if (isPaused) R.string.discord_resume else R.string.discord_quick_pause,
+						),
+						subtitle = stringResource(
+							if (isPaused) {
+								R.string.discord_paused_summary
+							} else {
+								R.string.discord_quick_pause_summary
+							},
+						),
+						icon = if (isPaused) R.drawable.ic_play else R.drawable.ic_pause,
+						shape = pos.shape,
+						enabled = rpcEnabled,
+						onClick = viewModel::toggleQuickPause,
+					)
+				}
+			}
+		}
+
+		item {
+			SettingsGroup(title = stringResource(R.string.discord_preview)) {
+				item {
+					DiscordPreview(options = options, enabled = rpcEnabled && !isPaused)
+				}
+			}
+		}
+
+		item {
+			SettingsGroup(title = stringResource(R.string.discord_presence_content)) {
+				item { pos ->
+					ListSettingsItem(
+						title = stringResource(R.string.discord_profile),
+						entries = listOf(
+							stringResource(R.string.discord_profile_full),
+							stringResource(R.string.discord_profile_compact),
+							stringResource(R.string.discord_profile_hidden),
+							stringResource(R.string.discord_profile_custom),
+						),
+						entryValues = DiscordPresenceProfile.entries.map { it.name },
+						selectedValue = profile.name,
+						onValueChange = { profileName = it },
+						icon = R.drawable.ic_eye,
+						shape = pos.shape,
+						enabled = rpcEnabled,
+					)
+				}
+				if (profile == DiscordPresenceProfile.CUSTOM) {
+					item { pos ->
+						SwitchSettingsItem(
+							title = stringResource(R.string.discord_show_title),
+							checked = showTitle,
+							onCheckedChange = { showTitle = it },
+							shape = pos.shape,
+							enabled = rpcEnabled,
+						)
+					}
+					item { pos ->
+						SwitchSettingsItem(
+							title = stringResource(R.string.discord_show_chapter),
+							checked = showChapter,
+							onCheckedChange = { showChapter = it },
+							shape = pos.shape,
+							enabled = rpcEnabled,
+						)
+					}
+					item { pos ->
+						SwitchSettingsItem(
+							title = stringResource(R.string.discord_show_page),
+							checked = showPage,
+							onCheckedChange = { showPage = it },
+							shape = pos.shape,
+							enabled = rpcEnabled,
+						)
+					}
+					item { pos ->
+						SwitchSettingsItem(
+							title = stringResource(R.string.discord_show_cover),
+							subtitle = stringResource(R.string.discord_show_cover_summary),
+							checked = showCover,
+							onCheckedChange = { showCover = it },
+							shape = pos.shape,
+							enabled = rpcEnabled,
+						)
+					}
+					item { pos ->
+						SwitchSettingsItem(
+							title = stringResource(R.string.discord_show_source),
+							checked = showSource,
+							onCheckedChange = { showSource = it },
+							shape = pos.shape,
+							enabled = rpcEnabled,
+						)
+					}
+				}
+				item { pos ->
+					SwitchSettingsItem(
+						title = stringResource(R.string.discord_show_button),
+						subtitle = stringResource(R.string.discord_show_button_summary),
+						checked = showButton,
+						onCheckedChange = { showButton = it },
+						shape = pos.shape,
+						enabled = rpcEnabled,
+					)
+				}
+				item { pos ->
+					ListSettingsItem(
+						title = stringResource(R.string.discord_private_behaviour),
+						entries = listOf(
+							stringResource(R.string.discord_private_generic),
+							stringResource(R.string.discord_private_empty),
+						),
+						entryValues = DiscordPrivateBehaviour.entries.map { it.name },
+						selectedValue = privateBehaviour.name,
+						onValueChange = { privateBehaviourName = it },
+						icon = R.drawable.ic_eye_off,
+						shape = pos.shape,
+						enabled = rpcEnabled,
 					)
 				}
 				item { pos ->
@@ -132,71 +303,363 @@ private fun DiscordScreen(
 				}
 			}
 		}
+
+		item {
+			SettingsGroup(title = stringResource(R.string.discord_privacy_filters)) {
+				item { pos ->
+					ActionSettingsItem(
+						title = stringResource(R.string.discord_hidden_sources),
+						subtitle = hiddenListSummary(hiddenSources),
+						icon = R.drawable.ic_manga_source,
+						shape = pos.shape,
+						enabled = rpcEnabled,
+						onClick = { editingHiddenSources = true },
+					)
+				}
+				item { pos ->
+					ActionSettingsItem(
+						title = stringResource(R.string.discord_hidden_categories),
+						subtitle = hiddenListSummary(hiddenCategories),
+						icon = R.drawable.ic_bookmark,
+						shape = pos.shape,
+						enabled = rpcEnabled,
+						onClick = { editingHiddenCategories = true },
+					)
+				}
+				item { pos ->
+					SwitchSettingsItem(
+						title = stringResource(R.string.discord_schedule),
+						subtitle = stringResource(R.string.discord_schedule_summary),
+						checked = scheduleEnabled,
+						onCheckedChange = { scheduleEnabled = it },
+						icon = R.drawable.ic_history,
+						shape = pos.shape,
+						enabled = rpcEnabled,
+					)
+				}
+				if (scheduleEnabled) {
+					item { pos ->
+						ActionSettingsItem(
+							title = stringResource(R.string.discord_schedule_start),
+							subtitle = formatMinuteOfDay(scheduleStart),
+							shape = pos.shape,
+							enabled = rpcEnabled,
+							onClick = { editingScheduleStart = true },
+						)
+					}
+					item { pos ->
+						ActionSettingsItem(
+							title = stringResource(R.string.discord_schedule_end),
+							subtitle = formatMinuteOfDay(scheduleEnd),
+							shape = pos.shape,
+							enabled = rpcEnabled,
+							onClick = { editingScheduleEnd = true },
+						)
+					}
+				}
+			}
+		}
+
+		item {
+			SettingsGroup {
+				item { pos ->
+					ActionSettingsItem(
+						title = stringResource(R.string.discord_failure_history),
+						subtitle = if (failures.isEmpty()) {
+							stringResource(R.string.discord_failure_history_empty)
+						} else {
+							stringResource(
+								R.string.discord_failure_history_summary,
+								failures.size,
+							)
+						},
+						icon = R.drawable.ic_alert_outline,
+						shape = pos.shape,
+						onClick = { showingFailures = true },
+					)
+				}
+			}
+		}
 		item { Spacer(Modifier.height(24.dp).fillMaxWidth()) }
 	}
 
-	if (showTokenDialog) {
-		DiscordTokenDialog(
-			hasSavedToken = state != TokenState.EMPTY && state != TokenState.REQUIRED,
-			message = ctx.getString(
-				R.string.discord_token_description,
-				ctx.getString(R.string.sign_in),
-			),
-			onConfirm = onSaveToken,
-			onSignIn = {
-				showTokenDialog = false
-				onSignIn()
-			},
-			onDismiss = { showTokenDialog = false },
+	if (editingHiddenSources) {
+		HiddenListDialog(
+			title = stringResource(R.string.discord_hidden_sources),
+			initialValue = hiddenSources,
+			onConfirm = { hiddenSources = it },
+			onDismiss = { editingHiddenSources = false },
+		)
+	}
+	if (editingHiddenCategories) {
+		HiddenListDialog(
+			title = stringResource(R.string.discord_hidden_categories),
+			initialValue = hiddenCategories,
+			onConfirm = { hiddenCategories = it },
+			onDismiss = { editingHiddenCategories = false },
+		)
+	}
+	if (editingScheduleStart) {
+		TimeOfDayDialog(
+			title = stringResource(R.string.discord_schedule_start),
+			initialMinute = scheduleStart,
+			onConfirm = { scheduleStart = it },
+			onDismiss = { editingScheduleStart = false },
+		)
+	}
+	if (editingScheduleEnd) {
+		TimeOfDayDialog(
+			title = stringResource(R.string.discord_schedule_end),
+			initialMinute = scheduleEnd,
+			onConfirm = { scheduleEnd = it },
+			onDismiss = { editingScheduleEnd = false },
+		)
+	}
+	if (showingFailures) {
+		FailureHistoryDialog(
+			failures = failures,
+			onClear = viewModel::clearFailureHistory,
+			onDismiss = { showingFailures = false },
 		)
 	}
 }
 
+/**
+ * Live preview formatted by the exact same formatter as the real presence,
+ * with sample data. Colors come from the active Material palette tokens.
+ */
 @Composable
-private fun DiscordTokenDialog(
-	hasSavedToken: Boolean,
-	message: String,
-	onConfirm: (String?) -> Unit,
-	onSignIn: () -> Unit,
+private fun DiscordPreview(options: DiscordPresenceOptions, enabled: Boolean) {
+	val context = LocalContext.current
+	val labels = remember(context) { context.discordPresenceLabels() }
+	val sample = DiscordPresenceInput(
+		title = stringResource(R.string.discord_preview_title),
+		kind = DiscordContentKind.MANGA,
+		chapterNumber = 12,
+		chaptersTotal = 40,
+		pageNumber = 7,
+		pagesTotal = 20,
+		sourceName = stringResource(R.string.discord_preview_source),
+		coverUrl = null,
+	)
+	val presence = DiscordPresenceFormatter.format(sample, options, labels)
+	Surface(
+		shape = RoundedCornerShape(16.dp),
+		color = MaterialTheme.colorScheme.surfaceContainerHigh,
+		contentColor = MaterialTheme.colorScheme.onSurface,
+		modifier = Modifier
+			.fillMaxWidth()
+			.padding(horizontal = 4.dp, vertical = 4.dp),
+	) {
+		Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+			Text(
+				text = presence.details,
+				style = MaterialTheme.typography.titleMedium,
+				fontWeight = FontWeight.SemiBold,
+				color = if (enabled) {
+					MaterialTheme.colorScheme.onSurface
+				} else {
+					MaterialTheme.colorScheme.onSurfaceVariant
+				},
+			)
+			presence.state?.let { state ->
+				Text(
+					text = state,
+					style = MaterialTheme.typography.bodyMedium,
+					color = MaterialTheme.colorScheme.onSurfaceVariant,
+				)
+			}
+			presence.largeText?.let { largeText ->
+				Text(
+					text = largeText,
+					style = MaterialTheme.typography.bodySmall,
+					color = MaterialTheme.colorScheme.primary,
+				)
+			}
+			presence.buttonLabel?.let { button ->
+				Spacer(Modifier.height(8.dp))
+				Surface(
+					shape = RoundedCornerShape(10.dp),
+					color = MaterialTheme.colorScheme.primaryContainer,
+					contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+				) {
+					Text(
+						text = button,
+						style = MaterialTheme.typography.labelLarge,
+						modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+					)
+				}
+			}
+			if (!enabled) {
+				Spacer(Modifier.height(6.dp))
+				Text(
+					text = stringResource(R.string.discord_preview_disabled),
+					style = MaterialTheme.typography.bodySmall,
+					color = MaterialTheme.colorScheme.onSurfaceVariant,
+				)
+			}
+		}
+	}
+}
+
+@Composable
+private fun hiddenListSummary(raw: String): String {
+	val count = raw.lines().count { it.isNotBlank() }
+	return if (count == 0) {
+		stringResource(R.string.discord_hidden_list_empty)
+	} else {
+		stringResource(R.string.discord_hidden_list_summary, count)
+	}
+}
+
+@Composable
+private fun HiddenListDialog(
+	title: String,
+	initialValue: String,
+	onConfirm: (String) -> Unit,
 	onDismiss: () -> Unit,
 ) {
-	var value by remember { mutableStateOf("") }
+	var value by remember { mutableStateOf(initialValue) }
 	AlertDialog(
 		onDismissRequest = onDismiss,
-		properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
-		title = { Text(stringResource(R.string.discord_token)) },
+		title = { Text(title) },
 		text = {
-			androidx.compose.foundation.layout.Column {
-				Text(message, style = androidx.compose.material3.MaterialTheme.typography.bodyMedium)
+			Column {
+				Text(
+					text = stringResource(R.string.discord_hidden_list_hint),
+					style = MaterialTheme.typography.bodyMedium,
+				)
 				Spacer(Modifier.height(12.dp))
 				OutlinedTextField(
 					value = value,
 					onValueChange = { value = it },
-					placeholder = { Text(stringResource(R.string.discord_token_hint)) },
-					singleLine = true,
-					keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-					visualTransformation = PasswordVisualTransformation(),
 					modifier = Modifier.fillMaxWidth(),
+					minLines = 3,
+					maxLines = 6,
 				)
-				if (hasSavedToken) {
-					TextButton(onClick = {
-						onConfirm(null)
-						onDismiss()
-					}) { Text(stringResource(R.string.discord_token_remove)) }
-				}
 			}
 		},
 		confirmButton = {
+			TextButton(onClick = {
+				onConfirm(value.trim())
+				onDismiss()
+			}) { Text(stringResource(android.R.string.ok)) }
+		},
+		dismissButton = {
+			TextButton(onClick = onDismiss) { Text(stringResource(android.R.string.cancel)) }
+		},
+	)
+}
+
+@Composable
+private fun TimeOfDayDialog(
+	title: String,
+	initialMinute: Int,
+	onConfirm: (Int) -> Unit,
+	onDismiss: () -> Unit,
+) {
+	var value by remember { mutableStateOf(formatMinuteOfDay(initialMinute)) }
+	val parsed = parseMinuteOfDay(value)
+	AlertDialog(
+		onDismissRequest = onDismiss,
+		title = { Text(title) },
+		text = {
+			OutlinedTextField(
+				value = value,
+				onValueChange = { value = it },
+				label = { Text(stringResource(R.string.discord_schedule_time_hint)) },
+				singleLine = true,
+				isError = parsed == null,
+				keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+				modifier = Modifier.fillMaxWidth(),
+			)
+		},
+		confirmButton = {
 			TextButton(
-				enabled = value.isNotBlank(),
+				enabled = parsed != null,
 				onClick = {
-					onConfirm(value)
+					parsed?.let(onConfirm)
 					onDismiss()
 				},
 			) { Text(stringResource(android.R.string.ok)) }
 		},
 		dismissButton = {
-			TextButton(onClick = onSignIn) { Text(stringResource(R.string.sign_in)) }
+			TextButton(onClick = onDismiss) { Text(stringResource(android.R.string.cancel)) }
 		},
 	)
+}
+
+@Composable
+private fun FailureHistoryDialog(
+	failures: List<DiscordFailureEntry>,
+	onClear: () -> Unit,
+	onDismiss: () -> Unit,
+) {
+	val dateFormat = remember {
+		DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
+	}
+	AlertDialog(
+		onDismissRequest = onDismiss,
+		title = { Text(stringResource(R.string.discord_failure_history)) },
+		text = {
+			Column {
+				if (failures.isEmpty()) {
+					Text(
+						text = stringResource(R.string.discord_failure_history_empty),
+						style = MaterialTheme.typography.bodyMedium,
+					)
+				} else {
+					failures.asReversed().forEach { entry ->
+						Text(
+							text = stringResource(
+								R.string.discord_failure_entry,
+								dateFormat.format(Date(entry.timeMillis)),
+								stringResource(
+									when (entry.code) {
+										DiscordFailureCode.NOT_INSTALLED ->
+											R.string.discord_status_not_installed
+
+										DiscordFailureCode.UNAVAILABLE_IN_BUILD ->
+											R.string.discord_status_unavailable_in_build
+
+										DiscordFailureCode.UPDATE_FAILED ->
+											R.string.discord_failure_update
+
+										DiscordFailureCode.CLEAR_FAILED ->
+											R.string.discord_failure_clear
+									},
+								),
+							),
+							style = MaterialTheme.typography.bodyMedium,
+						)
+						Spacer(Modifier.height(6.dp))
+					}
+				}
+			}
+		},
+		confirmButton = {
+			TextButton(onClick = onDismiss) { Text(stringResource(android.R.string.ok)) }
+		},
+		dismissButton = {
+			if (failures.isNotEmpty()) {
+				TextButton(onClick = {
+					onClear()
+					onDismiss()
+				}) { Text(stringResource(R.string.discord_failure_history_clear)) }
+			}
+		},
+	)
+}
+
+private fun formatMinuteOfDay(minute: Int): String {
+	val normalized = minute.mod(24 * 60)
+	return String.format(Locale.ROOT, "%02d:%02d", normalized / 60, normalized % 60)
+}
+
+private fun parseMinuteOfDay(value: String): Int? {
+	val parts = value.trim().split(':')
+	if (parts.size != 2) return null
+	val hour = parts[0].toIntOrNull()?.takeIf { it in 0..23 } ?: return null
+	val minute = parts[1].toIntOrNull()?.takeIf { it in 0..59 } ?: return null
+	return hour * 60 + minute
 }

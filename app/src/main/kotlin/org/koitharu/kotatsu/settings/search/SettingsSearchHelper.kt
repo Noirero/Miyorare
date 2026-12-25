@@ -437,7 +437,9 @@ class SettingsSearchHelper @Inject constructor(
             group(sectionCrumbs, R.string.settings_group_external) { crumbs ->
                 addItem("discord_rpc", R.string.discord_rpc, R.string.discord_rpc_summary, crumbs, DiscordSettingsFragment::class.java)
                 val discordCrumbs = crumbs + ctx.getString(R.string.discord)
-                addItem("discord_token", R.string.discord_token, breadcrumbs = discordCrumbs, fragmentClass = DiscordSettingsFragment::class.java, keywordText = listOf("token", "sign in", "browser"))
+                addItem(AppSettings.KEY_DISCORD_PROFILE, R.string.discord_profile, breadcrumbs = discordCrumbs, fragmentClass = DiscordSettingsFragment::class.java, keywordText = listOf("presence", "status", "detail"))
+                addItem(AppSettings.KEY_DISCORD_PAUSED_UNTIL, R.string.discord_quick_pause, breadcrumbs = discordCrumbs, fragmentClass = DiscordSettingsFragment::class.java, keywordText = listOf("pause", "jeda", "hide"))
+                addItem(AppSettings.KEY_DISCORD_SCHEDULE_ENABLED, R.string.discord_schedule, breadcrumbs = discordCrumbs, fragmentClass = DiscordSettingsFragment::class.java, keywordText = listOf("schedule", "hours", "jam aktif"))
                 addItem("discord_skip_nsfw", R.string.disable_nsfw, R.string.rpc_skip_nsfw_summary, discordCrumbs, DiscordSettingsFragment::class.java)
             }
         }
