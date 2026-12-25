@@ -1,8 +1,6 @@
 package org.koitharu.kotatsu.settings.appearance
 
 import android.content.Context
-import android.content.ContextWrapper
-import android.content.SharedPreferences
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.semantics.SemanticsActions
@@ -23,20 +21,16 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.prefs.AppSettings
+import org.koitharu.kotatsu.core.prefs.IsolatedPreferencesContext
 import org.koitharu.kotatsu.core.prefs.MiyorareAppearance
 import org.koitharu.kotatsu.core.prefs.MiyorareDesignStyle
-import java.io.File
 import org.koitharu.kotatsu.core.prefs.MiyorareFavouritesCardBorderStyle as Border
 
 @OptIn(ExperimentalTestApi::class)
 internal fun checkFavouritesBorderPicker(context: Context) {
-	val store = "test-favourites-border-picker"
-	val isolated = object : ContextWrapper(context) {
-		override fun getSharedPreferences(name: String, mode: Int): SharedPreferences =
-			super.getSharedPreferences(store, mode)
-	}
+	val isolated = IsolatedPreferencesContext(context)
 	val settings = AppSettings(isolated)
-	val prefs = PreferenceManager.getDefaultSharedPreferences(isolated)
+	val prefs = isolated.defaultPreferences
 	val key = MiyorareAppearance.KEY_FAVOURITES_CARD_BORDER_STYLE
 	val opacity = MiyorareAppearance.KEY_FAVOURITES_TITLE_BACKGROUND_OPACITY
 	val design = MiyorareAppearance.KEY_DESIGN_STYLE
@@ -109,7 +103,7 @@ internal fun checkFavouritesBorderPicker(context: Context) {
 			tap(R.string.apply)
 			assertEquals(Border.COMET, AppSettings(isolated).miyorareFavouritesCardBorderStyle)
 			assertTrue(prefs.edit().commit())
-			val xml = File(context.dataDir, "shared_prefs/$store.xml").readText()
+			val xml = isolated.fileFor(prefs).readText()
 			assertTrue("""<string name="$key">COMET</string>""" in xml)
 			reopen()
 			option(Border.COMET).assertIsSelected()
@@ -153,6 +147,6 @@ internal fun checkFavouritesBorderPicker(context: Context) {
 		assertEquals("DEFAULT", prefs.getString(key, null))
 	} finally {
 		app.edit().putString(design, oldDesign).commit()
-		context.deleteSharedPreferences(store)
+		isolated.close()
 	}
 }
