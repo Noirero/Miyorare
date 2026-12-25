@@ -1,8 +1,71 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="discord_token_saved">Token saved on this device</string>
-    <string name="discord_token_rejected">Discord rejected this token</string>
-    <string name="discord_token_rate_limited">Too many attempts. Try again later.</string>
-    <string name="discord_token_verification_unavailable">Could not verify the token right now</string>
-    <string name="discord_token_remove">Remove saved token</string>
+    <string name="discord_presence_generic">Reading in Miyorare</string>
+    <string name="discord_kind_manga">Manga</string>
+    <string name="discord_kind_novel">Novel</string>
+    <string name="discord_kind_pdf_text">Text PDF</string>
+    <string name="discord_kind_pdf_image">Image PDF</string>
+    <string name="discord_kind_local_file">Local file</string>
+    <string name="discord_kind_download">Download</string>
+    <string name="discord_chapter_only">Chapter %1$d</string>
+    <string name="discord_page_of">Page %1$d of %2$d</string>
+    <string name="discord_page_only">Page %1$d</string>
+    <string name="discord_source_label">Source: %1$s</string>
+    <string name="discord_button_view_miyorare">View Miyorare</string>
+
+    <string name="discord_connection_status">Connection status</string>
+    <string name="discord_status_not_installed">Discord is not installed on this device</string>
+    <string name="discord_status_unavailable_in_build">Discord is installed, but this build cannot publish presence yet</string>
+    <string name="discord_status_ready">Ready to publish presence through Discord</string>
+    <string name="discord_quick_pause">Pause for 1 hour</string>
+    <string name="discord_quick_pause_summary">Temporarily hide your reading status</string>
+    <string name="discord_resume">Resume presence</string>
+    <string name="discord_paused_summary">Presence is paused; tap to resume now</string>
+    <string name="discord_pause_menu">Pause Discord presence</string>
+    <string name="discord_resume_menu">Resume Discord presence</string>
+    <string name="discord_paused_toast">Discord presence paused for 1 hour</string>
+    <string name="discord_resumed_toast">Discord presence resumed</string>
+
+    <string name="discord_preview">Preview</string>
+    <string name="discord_preview_title">Sample title</string>
+    <string name="discord_preview_source">Sample source</string>
+    <string name="discord_preview_disabled">Presence is off or paused, so nothing is published</string>
+
+    <string name="discord_presence_content">Presence content</string>
+    <string name="discord_profile">Detail level</string>
+    <string name="discord_profile_full">Full</string>
+    <string name="discord_profile_compact">Compact</string>
+    <string name="discord_profile_hidden">Hidden</string>
+    <string name="discord_profile_custom">Custom</string>
+    <string name="discord_show_title">Show title</string>
+    <string name="discord_show_chapter">Show chapter</string>
+    <string name="discord_show_page">Show page</string>
+    <string name="discord_show_cover">Show cover</string>
+    <string name="discord_show_cover_summary">Only public https covers are sent</string>
+    <string name="discord_show_source">Show source</string>
+    <string name="discord_show_button">Show “View Miyorare” button</string>
+    <string name="discord_show_button_summary">Adds a button linking to the Miyorare website</string>
+    <string name="discord_private_behaviour">While reading Private content</string>
+    <string name="discord_private_generic">Show generic status only</string>
+    <string name="discord_private_empty">Show nothing</string>
+
+    <string name="discord_privacy_filters">Privacy filters</string>
+    <string name="discord_hidden_sources">Hidden sources</string>
+    <string name="discord_hidden_categories">Hidden categories</string>
+    <string name="discord_hidden_list_empty">Nothing hidden</string>
+    <string name="discord_hidden_list_summary">%1$d hidden</string>
+    <string name="discord_hidden_list_hint">One name per line. Reading from these is never published.</string>
+    <string name="discord_schedule">Active hours</string>
+    <string name="discord_schedule_summary">Only publish presence during these hours</string>
+    <string name="discord_schedule_start">Start time</string>
+    <string name="discord_schedule_end">End time</string>
+    <string name="discord_schedule_time_hint">HH:MM (24-hour)</string>
+
+    <string name="discord_failure_history">Failure history</string>
+    <string name="discord_failure_history_empty">No failures recorded</string>
+    <string name="discord_failure_history_summary">%1$d recorded on this device</string>
+    <string name="discord_failure_history_clear">Clear history</string>
+    <string name="discord_failure_entry">%1$s — %2$s</string>
+    <string name="discord_failure_update">Could not publish presence</string>
+    <string name="discord_failure_clear">Could not clear presence</string>
 </resources>

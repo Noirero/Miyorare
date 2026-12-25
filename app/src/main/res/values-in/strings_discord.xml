@@ -1,8 +1,71 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="discord_token_saved">Token tersimpan di perangkat ini</string>
-    <string name="discord_token_rejected">Token ini ditolak oleh Discord</string>
-    <string name="discord_token_rate_limited">Terlalu banyak percobaan. Coba lagi nanti.</string>
-    <string name="discord_token_verification_unavailable">Token belum bisa diperiksa saat ini</string>
-    <string name="discord_token_remove">Hapus token tersimpan</string>
+    <string name="discord_presence_generic">Sedang membaca di Miyorare</string>
+    <string name="discord_kind_manga">Manga</string>
+    <string name="discord_kind_novel">Novel</string>
+    <string name="discord_kind_pdf_text">PDF teks</string>
+    <string name="discord_kind_pdf_image">PDF gambar</string>
+    <string name="discord_kind_local_file">File lokal</string>
+    <string name="discord_kind_download">Unduhan</string>
+    <string name="discord_chapter_only">Bab %1$d</string>
+    <string name="discord_page_of">Halaman %1$d dari %2$d</string>
+    <string name="discord_page_only">Halaman %1$d</string>
+    <string name="discord_source_label">Sumber: %1$s</string>
+    <string name="discord_button_view_miyorare">Lihat Miyorare</string>
+
+    <string name="discord_connection_status">Status koneksi</string>
+    <string name="discord_status_not_installed">Discord belum terpasang di perangkat ini</string>
+    <string name="discord_status_unavailable_in_build">Discord terpasang, tetapi build ini belum bisa menerbitkan status</string>
+    <string name="discord_status_ready">Siap menerbitkan status lewat Discord</string>
+    <string name="discord_quick_pause">Jeda 1 jam</string>
+    <string name="discord_quick_pause_summary">Sembunyikan status membaca untuk sementara</string>
+    <string name="discord_resume">Lanjutkan status</string>
+    <string name="discord_paused_summary">Status sedang dijeda; ketuk untuk melanjutkan sekarang</string>
+    <string name="discord_pause_menu">Jeda status Discord</string>
+    <string name="discord_resume_menu">Lanjutkan status Discord</string>
+    <string name="discord_paused_toast">Status Discord dijeda 1 jam</string>
+    <string name="discord_resumed_toast">Status Discord dilanjutkan</string>
+
+    <string name="discord_preview">Pratinjau</string>
+    <string name="discord_preview_title">Judul contoh</string>
+    <string name="discord_preview_source">Sumber contoh</string>
+    <string name="discord_preview_disabled">Status mati atau dijeda, jadi tidak ada yang diterbitkan</string>
+
+    <string name="discord_presence_content">Isi status</string>
+    <string name="discord_profile">Tingkat detail</string>
+    <string name="discord_profile_full">Lengkap</string>
+    <string name="discord_profile_compact">Ringkas</string>
+    <string name="discord_profile_hidden">Sembunyi</string>
+    <string name="discord_profile_custom">Custom</string>
+    <string name="discord_show_title">Tampilkan judul</string>
+    <string name="discord_show_chapter">Tampilkan bab</string>
+    <string name="discord_show_page">Tampilkan halaman</string>
+    <string name="discord_show_cover">Tampilkan cover</string>
+    <string name="discord_show_cover_summary">Hanya cover https publik yang dikirim</string>
+    <string name="discord_show_source">Tampilkan sumber</string>
+    <string name="discord_show_button">Tampilkan tombol “Lihat Miyorare”</string>
+    <string name="discord_show_button_summary">Menambah tombol menuju situs Miyorare</string>
+    <string name="discord_private_behaviour">Saat membaca konten Private</string>
+    <string name="discord_private_generic">Tampilkan status umum saja</string>
+    <string name="discord_private_empty">Tidak tampilkan apa pun</string>
+
+    <string name="discord_privacy_filters">Filter privasi</string>
+    <string name="discord_hidden_sources">Sumber tersembunyi</string>
+    <string name="discord_hidden_categories">Kategori tersembunyi</string>
+    <string name="discord_hidden_list_empty">Tidak ada yang disembunyikan</string>
+    <string name="discord_hidden_list_summary">%1$d disembunyikan</string>
+    <string name="discord_hidden_list_hint">Satu nama per baris. Bacaan dari daftar ini tidak pernah diterbitkan.</string>
+    <string name="discord_schedule">Jam aktif</string>
+    <string name="discord_schedule_summary">Status hanya diterbitkan pada jam ini</string>
+    <string name="discord_schedule_start">Jam mulai</string>
+    <string name="discord_schedule_end">Jam selesai</string>
+    <string name="discord_schedule_time_hint">JJ:MM (24 jam)</string>
+
+    <string name="discord_failure_history">Riwayat kegagalan</string>
+    <string name="discord_failure_history_empty">Tidak ada kegagalan tercatat</string>
+    <string name="discord_failure_history_summary">%1$d tercatat di perangkat ini</string>
+    <string name="discord_failure_history_clear">Hapus riwayat</string>
+    <string name="discord_failure_entry">%1$s — %2$s</string>
+    <string name="discord_failure_update">Status tidak bisa diterbitkan</string>
+    <string name="discord_failure_clear">Status tidak bisa dibersihkan</string>
 </resources>
