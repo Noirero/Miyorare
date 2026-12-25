@@ -1,5 +1,6 @@
 package org.koitharu.kotatsu.settings.appearance
 
+import org.koitharu.kotatsu.core.ui.isPrivateFavouritesHost
 import android.content.Context
 import android.content.res.Configuration
 import androidx.compose.foundation.border
@@ -72,6 +73,7 @@ internal fun AppearanceDirectory(
     settings: AppSettings,
     fonts: FontPackRepository,
     icons: IconPackRepository,
+    openStyles: () -> Unit,
     open: (AppearanceTopic, Int) -> Unit,
 ) {
     val context = LocalContext.current
@@ -107,6 +109,21 @@ internal fun AppearanceDirectory(
             )
         }
         item { Spacer(Modifier.height(12.dp)) }
+        if (!context.isPrivateFavouritesHost() &&
+            (query.isBlank() || context.getString(R.string.surface_style_title).contains(query.trim(), true))) {
+            item {
+                androidx.compose.material3.Surface(
+                    onClick = openStyles, shape = MaterialTheme.shapes.large,
+                    color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(Modifier.padding(16.dp)) {
+                        Text(stringResource(R.string.surface_style_title), style = MaterialTheme.typography.titleMedium)
+                        Text(stringResource(R.string.surface_style_detail), style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+            }
+        }
         item {
             when {
                 query.isBlank() -> Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {

@@ -17,6 +17,7 @@ import com.google.android.material.button.MaterialButton
 import com.google.android.material.search.SearchBar
 import kotlin.math.roundToInt
 import org.koitharu.kotatsu.R
+import org.koitharu.kotatsu.core.prefs.SurfacePart
 
 /**
  * Keeps MainActivity's search row on the same Modern glass geometry as Normal Favourites.
@@ -121,6 +122,36 @@ fun View.applyMiyorareSharedMainChrome() {
             elevation = 0f
         }
     }
+    applySurfaceSearch(palette)
+}
+
+internal fun View.applySurfaceSearch(palette: MiyorareViewPalette, resolved: SurfaceMaterial? = null) {
+    val radius = resources.displayMetrics.density * MiyorareFavouritesVisualSpec.SEARCH_RADIUS_DP
+    val row = findViewById<ViewGroup>(R.id.layout_search) ?: return
+    // The Favourites header calls this on the window decor. Resolve the Activity
+    // from the inflated row, since a DecorContext can end at the application.
+    val style = resolved ?: row.surfaceMaterial(SurfacePart.SEARCH, palette) ?: return
+    val controls = mutableListOf<View>()
+    row.findViewById<SearchBar>(R.id.search_bar)?.apply {
+        controls.add(this)
+        backgroundTintList = ColorStateList.valueOf(Color.TRANSPARENT)
+        textView.setHintTextColor(style.ink)
+        textView.setTextColor(style.ink)
+        textView.compoundDrawableTintList = ColorStateList.valueOf(style.ink)
+        setStrokeWidth(0f)
+        navigationIcon?.mutate()?.setTint(style.ink)
+        foreground = null
+    }
+    for (id in intArrayOf(R.id.button_settings, R.id.button_overflow)) {
+        row.findViewById<MaterialButton>(id)?.apply {
+            controls.add(this)
+            backgroundTintList = ColorStateList.valueOf(Color.TRANSPARENT)
+            iconTint = ColorStateList.valueOf(style.ink)
+            strokeWidth = 0
+            foreground = null
+        }
+    }
+    row.background = SurfaceRow(row, controls, style.forSearchRow(), radius)
 }
 
 private fun createSharedMainGlassOutline(

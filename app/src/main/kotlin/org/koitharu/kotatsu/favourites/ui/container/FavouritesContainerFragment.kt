@@ -1,5 +1,8 @@
 package org.koitharu.kotatsu.favourites.ui.container
 
+import org.koitharu.kotatsu.core.prefs.SurfacePart
+import org.koitharu.kotatsu.core.ui.StyledSurface
+import org.koitharu.kotatsu.core.ui.surfaceMaterial
 import android.content.Context
 import android.content.res.Configuration
 import android.os.Build
@@ -237,6 +240,11 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 		}
 	}
 
+	internal fun navigationCovers(): RecyclerView? {
+		if (!isResumed || !isVisible || viewModel.favouriteSpace != FavouriteSpace.NORMAL) return null
+		return currentFavouritesList()?.takeIf { it.isVisible && it.isResumed }?.recyclerView
+	}
+
 	override val recyclerView: RecyclerView?
 		get() = (findCurrentFragment() as? RecyclerViewOwner)?.recyclerView
 
@@ -350,7 +358,9 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 		setupPrivateHub(binding)
 		binding.textFavouritesTitle.setOnClickListener { switchFavouritesSpace() }
 		binding.stubEmpty.setOnInflateListener(this)
-		binding.toggleContentType.addOnButtonCheckedListener { _, checkedId, isChecked ->
+		binding.toggleContentType.addOnButtonCheckedListener { group, checkedId, isChecked ->
+			val rail = group.parent as? View
+			if (rail?.background is StyledSurface) rail.invalidate()
 			if (!isChecked) return@addOnButtonCheckedListener
 			val type = when (checkedId) {
 				R.id.button_content_novel -> FavouriteContentType.NOVEL
@@ -1163,8 +1173,12 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 			compoundDrawablePadding = resources.getDimensionPixelOffset(R.dimen.margin_small)
 			context.miyorareViewPaletteFromPreferences(viewModel.favouriteSpace == FavouriteSpace.PRIVATE)?.let { palette ->
 				val fill = palette.favouritesControlFill(viewModel.favouriteSpace == FavouriteSpace.PRIVATE)
-				val foreground = favouritesControlForeground(fill)
-				backgroundTintList = ColorStateList.valueOf(fill)
+				val search = if (viewModel.favouriteSpace == FavouriteSpace.NORMAL) surfaceMaterial(SurfacePart.SEARCH, palette) else null
+				val foreground = search?.ink ?: favouritesControlForeground(fill)
+				if (search != null) {
+					backgroundTintList = null
+					background = StyledSurface(this, search, 28f * density)
+				} else backgroundTintList = ColorStateList.valueOf(fill)
 				setTextColor(foreground)
 				setHintTextColor(foreground)
 				compoundDrawableTintList = ColorStateList.valueOf(foreground)

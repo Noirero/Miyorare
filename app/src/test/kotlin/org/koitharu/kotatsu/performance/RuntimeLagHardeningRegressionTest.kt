@@ -1,5 +1,6 @@
 package org.koitharu.kotatsu.performance
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -237,11 +238,19 @@ class RuntimeLagHardeningRegressionTest {
 		)
 		assertTrue(tabs.contains("valseparator=isLastSystemTab(position)&&(!modern||privateFavourites)"))
 		val normalCategoryOverlay = tabs
-			.substringAfter("privatefuncreateNormalModernSelectedOverlay")
-			.substringBefore("privatefuncreateSystemTitle")
-		assertTrue(normalCategoryOverlay.contains("intArrayOf(selectedFillColor,Color.TRANSPARENT)"))
+			.substringAfter("internalfunnormalModernCategoryOverlay")
+			.substringBefore("privatefunView.setBackgroundKeepingPadding")
+		assertTrue(normalCategoryOverlay.contains("StateListDrawable()"))
+		assertTrue(normalCategoryOverlay.contains("addState(intArrayOf(android.R.attr.state_selected),pill(selectedFillColor))"))
+		assertTrue(normalCategoryOverlay.contains("addState(intArrayOf(),pill(Color.TRANSPARENT))"))
 		assertFalse(normalCategoryOverlay.contains("setStroke("))
 		assertFalse(normalCategoryOverlay.contains("LayerDrawable("))
+		assertTrue(
+			"Header presentation must not replace Normal tab backgrounds via setTabRippleColor; " +
+				"it wipes the selected-category pill after a style-switch recreate",
+			header.contains("if(privateFavourites){setTabRippleColor("),
+		)
+		assertEquals(1, header.split("setTabRippleColor(").size - 1)
 		assertTrue(list.contains("shouldDrawFill=false"))
 		assertTrue(list.contains("shouldDrawStroke=false"))
 		// Default retains glow; user-selectable Thin/None legitimately disable it.
