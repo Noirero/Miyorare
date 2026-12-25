@@ -3,10 +3,12 @@ package org.koitharu.kotatsu.settings.discord
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.transformLatest
 import kotlinx.coroutines.plus
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.ui.BaseViewModel
@@ -39,7 +41,15 @@ class DiscordSettingsViewModel @Inject constructor(
 	/** Quick-pause deadline; 0 or past means presence is not paused. */
 	val pausedUntilMillis: StateFlow<Long> =
 		settings.observe(AppSettings.KEY_DISCORD_PAUSED_UNTIL)
-			.map { settings.discordPausedUntilMillis }
+			.transformLatest {
+				val deadline = settings.discordPausedUntilMillis
+				emit(deadline)
+				val remaining = deadline - System.currentTimeMillis()
+				if (remaining > 0) {
+					delay(remaining)
+					emit(0L)
+				}
+			}
 			.stateIn(
 				viewModelScope + Dispatchers.Default,
 				SharingStarted.Eagerly,

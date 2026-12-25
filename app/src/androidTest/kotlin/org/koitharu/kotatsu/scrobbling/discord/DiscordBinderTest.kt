@@ -54,6 +54,8 @@ class DiscordBinderTest {
 			withTimeout(15_000) { session.status.first { it == DiscordTransportStatus.READY } }
 			withContext(dispatcher) { session.update({ DiscordPresence("Sample") }) }
 			withTimeout(15_000) { session.status.first { it == DiscordTransportStatus.CONNECTED } }
+			withContext(dispatcher) { session.clear() }
+			withTimeout(15_000) { session.status.first { it == DiscordTransportStatus.ENDED } }
 			assertTrue(events.isEmpty())
 			assertEquals(1, binds)
 		} finally {

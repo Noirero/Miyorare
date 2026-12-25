@@ -28,7 +28,8 @@ import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
 import org.koitharu.kotatsu.reader.ui.pager.ReaderUiState
 import org.koitharu.kotatsu.scrobbling.discord.DiscordContentKind
 import org.koitharu.kotatsu.scrobbling.discord.DiscordGateInput
-import org.koitharu.kotatsu.scrobbling.discord.DiscordPresence
+import org.koitharu.kotatsu.scrobbling.discord.DiscordReadingResult
+import org.koitharu.kotatsu.scrobbling.discord.DiscordSuppression
 import org.koitharu.kotatsu.scrobbling.discord.DiscordPresenceGate
 import org.koitharu.kotatsu.scrobbling.discord.DiscordPresenceInput
 import org.koitharu.kotatsu.scrobbling.discord.DiscordReading
@@ -62,15 +63,20 @@ class DiscordRpc @Inject constructor(
 		pages: StateFlow<ReaderUiState?>,
 		incognito: StateFlow<Boolean?>,
 		peek: StateFlow<Boolean>,
-		card: suspend (ReaderUiState) -> DiscordPresence?,
+		card: suspend (ReaderUiState) -> DiscordReadingResult?,
 	) {
 		stop()
 		lateinit var read: DiscordReading
 		fun visible() = current === read && incognito.value == false && !peek.value
 		read = {
-			if (visible()) pages.value?.let {
-				card(it.copy(incognito = incognito.value != false, isPeek = peek.value))
-			}?.takeIf { visible() } else null
+			when {
+				current !== read || incognito.value == null -> null
+				incognito.value == true -> DiscordSuppression.INCOGNITO
+				peek.value -> DiscordSuppression.PEEK
+				else -> pages.value?.let {
+					card(it.copy(incognito = false, isPeek = false))
+				}?.takeIf { visible() }
+			}
 		}
 		current = read
 		fun refresh(page: Boolean = false) {
@@ -80,7 +86,11 @@ class DiscordRpc @Inject constructor(
 		}
 		observers = coroutineScope.launch {
 			launch(start = CoroutineStart.UNDISPATCHED) {
-				pages.drop(1).collect { refresh(page = true) }
+				var chapter = pages.value?.chapter
+				pages.drop(1).collect {
+					refresh(page = it?.chapter == chapter)
+					chapter = it?.chapter
+				}
 			}
 			// The initial reader request must not wait for Room invalidation observers to emit.
 			launch {
@@ -130,7 +140,7 @@ class DiscordRpc @Inject constructor(
 		coverUrl: String?,
 		kind: DiscordContentKind,
 		isPrivateSpace: Boolean,
-	): DiscordPresence? {
+	): DiscordReadingResult? {
 		if (sessionMangaId != manga.id) {
 			sessionMangaId = manga.id
 			sessionStartedAt = System.currentTimeMillis()

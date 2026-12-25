@@ -74,6 +74,12 @@ fun Context.discordPresenceLabels(): DiscordPresenceLabels = DiscordPresenceLabe
 
 data class DiscordButton(val label: String, val url: String)
 
+sealed interface DiscordReadingResult
+
+enum class DiscordSuppression : DiscordReadingResult {
+	PRIVATE, INCOGNITO, PEEK, SOURCE, CATEGORY, HOURS, NSFW,
+}
+
 data class DiscordPresence(
 	val details: String,
 	val state: String? = null,
@@ -83,7 +89,7 @@ data class DiscordPresence(
 	val startedAtMillis: Long = 0L,
 	val activity: DiscordActivity = DiscordActivity.WATCHING,
 	val memberDisplay: DiscordMemberDisplay = DiscordMemberDisplay.NAME,
-) {
+) : DiscordReadingResult {
 	val memberText: String get() = when (memberDisplay) {
 		DiscordMemberDisplay.NAME -> DEFAULT_DISCORD_NAME
 		DiscordMemberDisplay.TITLE -> details
@@ -217,7 +223,7 @@ data class DiscordGateInput(
 	val hiddenCategories: Set<String>,
 )
 
-data class DiscordGateResult(val decision: DiscordGateDecision)
+data class DiscordGateResult(val decision: DiscordGateDecision, val reason: DiscordSuppression? = null)
 
 object DiscordPresenceGate {
 
@@ -226,10 +232,13 @@ object DiscordPresenceGate {
 		input: DiscordPresenceInput,
 		options: DiscordPresenceOptions,
 		labels: DiscordPresenceLabels,
-	): DiscordPresence? = when (evaluate(gate).decision) {
-		DiscordGateDecision.CLEAR -> null
-		DiscordGateDecision.SHOW_GENERIC -> DiscordPresenceFormatter.generic(labels, options, input)
-		DiscordGateDecision.SHOW -> DiscordPresenceFormatter.format(input, options, labels)
+	): DiscordReadingResult? {
+		val result = evaluate(gate)
+		return when (result.decision) {
+			DiscordGateDecision.CLEAR -> result.reason
+			DiscordGateDecision.SHOW_GENERIC -> DiscordPresenceFormatter.generic(labels, options, input)
+			DiscordGateDecision.SHOW -> DiscordPresenceFormatter.format(input, options, labels)
+		}
 	}
 
 	fun parseHiddenList(raw: String): Set<String> = raw.lines()
@@ -238,23 +247,23 @@ object DiscordPresenceGate {
 		.toSet()
 
 	fun evaluate(input: DiscordGateInput): DiscordGateResult {
-		val decision = when {
-			!input.enabled -> DiscordGateDecision.CLEAR
-			input.pausedUntilMillis > input.nowMillis -> DiscordGateDecision.CLEAR
-			input.scheduleEnabled && !inSchedule(input) -> DiscordGateDecision.CLEAR
-			input.isIncognito || input.isPeek -> DiscordGateDecision.CLEAR
+		fun hide(reason: DiscordSuppression? = null) = DiscordGateResult(DiscordGateDecision.CLEAR, reason)
+		return when {
+			!input.enabled || input.pausedUntilMillis > input.nowMillis -> hide()
+			input.scheduleEnabled && !inSchedule(input) -> hide(DiscordSuppression.HOURS)
+			input.isIncognito -> hide(DiscordSuppression.INCOGNITO)
+			input.isPeek -> hide(DiscordSuppression.PEEK)
 			input.isPrivateSpace || input.isPrivateOnly -> when (input.privateBehaviour) {
-				DiscordPrivateBehaviour.GENERIC -> DiscordGateDecision.SHOW_GENERIC
-				DiscordPrivateBehaviour.EMPTY -> DiscordGateDecision.CLEAR
+				DiscordPrivateBehaviour.GENERIC -> DiscordGateResult(DiscordGateDecision.SHOW_GENERIC)
+				DiscordPrivateBehaviour.EMPTY -> hide(DiscordSuppression.PRIVATE)
 			}
-			input.isNsfw && input.skipNsfw -> DiscordGateDecision.CLEAR
+			input.isNsfw && input.skipNsfw -> hide(DiscordSuppression.NSFW)
 			input.sourceCandidates.any { it.trim().lowercase() in input.hiddenSources } ->
-				DiscordGateDecision.CLEAR
+				hide(DiscordSuppression.SOURCE)
 			input.categoryNames.any { it.trim().lowercase() in input.hiddenCategories } ->
-				DiscordGateDecision.CLEAR
-			else -> DiscordGateDecision.SHOW
+				hide(DiscordSuppression.CATEGORY)
+			else -> DiscordGateResult(DiscordGateDecision.SHOW)
 		}
-		return DiscordGateResult(decision)
 	}
 
 	private fun inSchedule(input: DiscordGateInput): Boolean {

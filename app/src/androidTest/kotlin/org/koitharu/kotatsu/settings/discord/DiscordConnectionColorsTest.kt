@@ -11,6 +11,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.test.platform.app.InstrumentationRegistry
@@ -78,7 +79,8 @@ class DiscordConnectionColorsTest {
 		}
 		fun color(id: Int): Int = textColor(context.getString(id))
 		assertEquals(colors.onSurface.toArgb(), color(R.string.discord_provider))
-		assertEquals(colors.onSurfaceVariant.toArgb(), color(R.string.discord_status_not_tried))
+		val testSubtitle = colors.primary.copy(alpha = 0.8f).toArgb()
+		assertEquals(testSubtitle, color(R.string.discord_test_summary))
 		assertEquals(colors.primary.toArgb(), color(R.string.discord_test))
 		compose.onNodeWithText("Discord (com.discord)").performClick()
 		compose.onNodeWithText("II-Discord (org.example.chat)").performClick()
@@ -86,11 +88,80 @@ class DiscordConnectionColorsTest {
 			assertEquals("org.example.chat", selected.value)
 			status.value = DiscordTransportStatus.READY
 		}
+		assertEquals(testSubtitle, color(R.string.discord_status_ready))
+		compose.runOnIdle { status.value = DiscordTransportStatus.UPDATE_TIMEOUT }
+		assertEquals(testSubtitle, color(R.string.discord_update_timeout))
+		compose.onNodeWithText(context.getString(R.string.discord_test)).performClick()
+		compose.runOnIdle { assertEquals(1, tests) }
+	}
+
+	@Test
+	fun customRedOverviewAndTabs() = checkOverview(MiyorareThemePreset.CUSTOM)
+
+	@Test
+	fun emeraldOverviewAndTabs() = checkOverview(MiyorareThemePreset.EMERALD)
+
+	private fun checkOverview(preset: MiyorareThemePreset) {
+		val colors = resolveMiyorareThemeColors(
+			MiyorareModernPaletteSource.MATCH_THEME, preset, "#D62232",
+			darkTheme = true, amoled = false, effectLevel = VisualEffectLevel.BALANCED,
+		).colorScheme
+		val context = InstrumentationRegistry.getInstrumentation().targetContext
+		val tab = mutableStateOf(DiscordTab.APPEARANCE)
+		val status = mutableStateOf(DiscordTransportStatus.CONNECTED)
+		val paused = mutableStateOf(false)
+		val enabled = mutableStateOf(true)
+		var tested = false
+		compose.setContent {
+			MaterialTheme(colorScheme = colors) {
+				Column(Modifier.verticalScroll(rememberScrollState())) {
+					DiscordOverview(status.value, enabled.value, paused.value, DiscordPresenceOptions(),
+						{ paused.value = !paused.value }, { tested = true })
+					DiscordTabs(tab.value) { tab.value = it }
+				}
+			}
+		}
+		fun color(id: Int) = textColor(context.getString(id))
+		fun click(id: Int) = compose.onNodeWithText(context.getString(id)).performScrollTo().performClick()
+		assertEquals(colors.onSurface.toArgb(), color(R.string.discord_connected))
+		assertEquals(colors.onSurfaceVariant.toArgb(), color(R.string.discord_status_connected))
+		assertEquals(colors.primary.toArgb(), color(R.string.discord_quick_pause))
+		assertEquals(colors.onSurfaceVariant.toArgb(), color(R.string.discord_online_tip_body))
+		assertEquals(colors.onPrimaryContainer.toArgb(), color(R.string.discord_appearance))
+		for (option in listOf(DiscordTab.PRIVACY, DiscordTab.ADVANCED)) {
+			click(option.label)
+			compose.runOnIdle { assertEquals(option, tab.value) }
+			assertEquals(colors.onPrimaryContainer.toArgb(), color(option.label))
+			assertEquals(colors.onSurfaceVariant.toArgb(), color(R.string.discord_appearance))
+			assertEquals(colors.primary.toArgb(), color(R.string.discord_preview))
+		}
+		click(R.string.discord_quick_pause)
+		assertEquals(colors.onSurface.toArgb(), color(R.string.discord_paused))
+		assertEquals(colors.primary.toArgb(), color(R.string.discord_resume))
+		click(R.string.discord_resume)
+		compose.runOnIdle {
+			assertEquals(false, paused.value)
+			status.value = DiscordTransportStatus.NOT_TRIED
+		}
+		assertEquals(colors.onSurfaceVariant.toArgb(), color(R.string.discord_status_not_tried))
+		compose.runOnIdle { status.value = DiscordTransportStatus.READY }
 		assertEquals(colors.onSurfaceVariant.toArgb(), color(R.string.discord_status_ready))
 		compose.runOnIdle { status.value = DiscordTransportStatus.UPDATE_TIMEOUT }
 		assertEquals(colors.onSurfaceVariant.toArgb(), color(R.string.discord_update_timeout))
-		compose.onNodeWithText(context.getString(R.string.discord_test)).performClick()
-		compose.runOnIdle { assertEquals(1, tests) }
+		compose.runOnIdle {
+			status.value = DiscordTransportStatus.SOURCE
+		}
+		assertEquals(colors.onSurfaceVariant.toArgb(), color(R.string.discord_hidden_source))
+		click(R.string.discord_test)
+		compose.runOnIdle {
+			assertEquals(true, tested)
+			enabled.value = false
+		}
+		assertEquals(colors.onSurface.toArgb(), color(R.string.discord_off))
+		compose.onNodeWithText(context.getString(R.string.discord_online_tip)).assertDoesNotExist()
+		compose.onNodeWithText(context.getString(R.string.discord_preview_disabled)).assertExists()
+		click(R.string.discord_appearance)
+		compose.runOnIdle { assertEquals(DiscordTab.APPEARANCE, tab.value) }
 	}
 
 	@Test
@@ -107,7 +178,8 @@ class DiscordConnectionColorsTest {
 		compose.setContent {
 			MaterialTheme(colorScheme = colors) {
 				Column(Modifier.verticalScroll(rememberScrollState())) {
-					DiscordAppearance(options.value, true, {}, {})
+					DiscordOverview(DiscordTransportStatus.NOT_TRIED, true, false, options.value, {}, {})
+					DiscordAppearance(options.value, {}, {})
 				}
 			}
 		}

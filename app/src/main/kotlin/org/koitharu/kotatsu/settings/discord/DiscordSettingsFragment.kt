@@ -5,15 +5,19 @@ import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
@@ -27,13 +31,20 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -151,13 +162,14 @@ private fun DiscordScreen(viewModel: DiscordSettingsViewModel) {
 	var editingScheduleStart by remember { mutableStateOf(false) }
 	var editingScheduleEnd by remember { mutableStateOf(false) }
 	var showingFailures by remember { mutableStateOf(false) }
+	var tab by rememberSaveable { mutableStateOf(DiscordTab.APPEARANCE) }
 
 	SettingsScaffold {
 		item {
 			SettingsGroup {
 				item { pos ->
 					SwitchSettingsItem(
-						title = stringResource(R.string.discord_rpc),
+						title = stringResource(R.string.discord_rich_presence),
 						subtitle = stringResource(R.string.discord_rpc_summary),
 						checked = rpcEnabled,
 						onCheckedChange = { rpcEnabled = it },
@@ -165,47 +177,23 @@ private fun DiscordScreen(viewModel: DiscordSettingsViewModel) {
 						shape = pos.shape,
 					)
 				}
-				discordConnectionRows(status, apps, viewModel::selectApp, viewModel::testConnection)
-				item { pos ->
-					InfoSettingsItem(
-						title = stringResource(R.string.discord_rpc),
-						subtitle = stringResource(R.string.discord_direct_note),
-						icon = R.drawable.ic_info_outline,
-						shape = pos.shape,
-					)
-				}
-				item { pos ->
-					ActionSettingsItem(
-						title = stringResource(
-							if (isPaused) R.string.discord_resume else R.string.discord_quick_pause,
-						),
-						subtitle = stringResource(
-							if (isPaused) {
-								R.string.discord_paused_summary
-							} else {
-								R.string.discord_quick_pause_summary
-							},
-						),
-						icon = if (isPaused) R.drawable.ic_play else R.drawable.ic_pause,
-						shape = pos.shape,
-						enabled = rpcEnabled,
-						onClick = viewModel::toggleQuickPause,
-					)
-				}
 			}
 		}
-
 		item {
+			DiscordOverview(status, rpcEnabled, isPaused, options, viewModel::toggleQuickPause, viewModel::testConnection)
+		}
+		item { DiscordTabs(tab) { tab = it } }
+
+		if (tab == DiscordTab.APPEARANCE) item {
 			DiscordAppearance(
 				options = options,
-				enabled = rpcEnabled && !isPaused,
 				onActivity = { activity = it },
 				onMemberDisplay = { memberDisplay = it },
 			)
 		}
 
-		item {
-			SettingsGroup(title = stringResource(R.string.discord_presence_content)) {
+		if (tab == DiscordTab.APPEARANCE) item {
+			SettingsGroup {
 				item { pos ->
 					ListSettingsItem(
 						title = stringResource(R.string.discord_profile),
@@ -220,7 +208,6 @@ private fun DiscordScreen(viewModel: DiscordSettingsViewModel) {
 						onValueChange = { profileName = it },
 						icon = R.drawable.ic_eye,
 						shape = pos.shape,
-						enabled = rpcEnabled,
 					)
 				}
 				if (profile == DiscordPresenceProfile.CUSTOM) {
@@ -230,7 +217,6 @@ private fun DiscordScreen(viewModel: DiscordSettingsViewModel) {
 							checked = showTitle,
 							onCheckedChange = { showTitle = it },
 							shape = pos.shape,
-							enabled = rpcEnabled,
 						)
 					}
 					item { pos ->
@@ -239,7 +225,6 @@ private fun DiscordScreen(viewModel: DiscordSettingsViewModel) {
 							checked = showChapter,
 							onCheckedChange = { showChapter = it },
 							shape = pos.shape,
-							enabled = rpcEnabled,
 						)
 					}
 					item { pos ->
@@ -248,7 +233,6 @@ private fun DiscordScreen(viewModel: DiscordSettingsViewModel) {
 							checked = showPage,
 							onCheckedChange = { showPage = it },
 							shape = pos.shape,
-							enabled = rpcEnabled,
 						)
 					}
 					item { pos ->
@@ -258,7 +242,6 @@ private fun DiscordScreen(viewModel: DiscordSettingsViewModel) {
 							checked = showCover,
 							onCheckedChange = { showCover = it },
 							shape = pos.shape,
-							enabled = rpcEnabled,
 						)
 					}
 					item { pos ->
@@ -268,7 +251,6 @@ private fun DiscordScreen(viewModel: DiscordSettingsViewModel) {
 							checked = showSource,
 							onCheckedChange = { showSource = it },
 							shape = pos.shape,
-							enabled = rpcEnabled,
 						)
 					}
 				}
@@ -279,9 +261,12 @@ private fun DiscordScreen(viewModel: DiscordSettingsViewModel) {
 						checked = showButton,
 						onCheckedChange = { showButton = it },
 						shape = pos.shape,
-						enabled = rpcEnabled,
 					)
 				}
+			}
+		}
+		if (tab == DiscordTab.PRIVACY) item {
+			SettingsGroup {
 				item { pos ->
 					ListSettingsItem(
 						title = stringResource(R.string.discord_private_behaviour),
@@ -294,7 +279,6 @@ private fun DiscordScreen(viewModel: DiscordSettingsViewModel) {
 						onValueChange = { privateBehaviourName = it },
 						icon = R.drawable.ic_eye_off,
 						shape = pos.shape,
-						enabled = rpcEnabled,
 					)
 				}
 				item { pos ->
@@ -305,21 +289,14 @@ private fun DiscordScreen(viewModel: DiscordSettingsViewModel) {
 						onCheckedChange = { skipNsfw = it },
 						icon = R.drawable.ic_nsfw,
 						shape = pos.shape,
-						enabled = rpcEnabled,
 					)
 				}
-			}
-		}
-
-		item {
-			SettingsGroup(title = stringResource(R.string.discord_privacy_filters)) {
 				item { pos ->
 					ActionSettingsItem(
 						title = stringResource(R.string.discord_hidden_sources),
 						subtitle = hiddenListSummary(hiddenSources),
 						icon = R.drawable.ic_manga_source,
 						shape = pos.shape,
-						enabled = rpcEnabled,
 						onClick = { editingHiddenSources = true },
 					)
 				}
@@ -329,7 +306,6 @@ private fun DiscordScreen(viewModel: DiscordSettingsViewModel) {
 						subtitle = hiddenListSummary(hiddenCategories),
 						icon = R.drawable.ic_bookmark,
 						shape = pos.shape,
-						enabled = rpcEnabled,
 						onClick = { editingHiddenCategories = true },
 					)
 				}
@@ -341,7 +317,6 @@ private fun DiscordScreen(viewModel: DiscordSettingsViewModel) {
 						onCheckedChange = { scheduleEnabled = it },
 						icon = R.drawable.ic_history,
 						shape = pos.shape,
-						enabled = rpcEnabled,
 					)
 				}
 				if (scheduleEnabled) {
@@ -350,7 +325,6 @@ private fun DiscordScreen(viewModel: DiscordSettingsViewModel) {
 							title = stringResource(R.string.discord_schedule_start),
 							subtitle = formatMinuteOfDay(scheduleStart),
 							shape = pos.shape,
-							enabled = rpcEnabled,
 							onClick = { editingScheduleStart = true },
 						)
 					}
@@ -359,7 +333,6 @@ private fun DiscordScreen(viewModel: DiscordSettingsViewModel) {
 							title = stringResource(R.string.discord_schedule_end),
 							subtitle = formatMinuteOfDay(scheduleEnd),
 							shape = pos.shape,
-							enabled = rpcEnabled,
 							onClick = { editingScheduleEnd = true },
 						)
 					}
@@ -367,8 +340,9 @@ private fun DiscordScreen(viewModel: DiscordSettingsViewModel) {
 			}
 		}
 
-		item {
+		if (tab == DiscordTab.ADVANCED) item {
 			SettingsGroup {
+				discordConnectionRows(status, apps, viewModel::selectApp, viewModel::testConnection)
 				item { pos ->
 					ActionSettingsItem(
 						title = stringResource(R.string.discord_failure_history),
@@ -431,6 +405,136 @@ private fun DiscordScreen(viewModel: DiscordSettingsViewModel) {
 	}
 }
 
+internal enum class DiscordTab(val label: Int) {
+	APPEARANCE(R.string.discord_appearance), PRIVACY(R.string.discord_privacy), ADVANCED(R.string.discord_advanced),
+}
+
+@Composable
+internal fun DiscordTabs(tab: DiscordTab, select: (DiscordTab) -> Unit) {
+	val colors = MaterialTheme.colorScheme
+	Row(
+		Modifier.fillMaxWidth().padding(vertical = 8.dp).selectableGroup()
+			.background(colors.surfaceContainer, RoundedCornerShape(20.dp)).padding(4.dp),
+		verticalAlignment = Alignment.CenterVertically,
+	) {
+		DiscordTab.entries.forEach { option ->
+			val selected = tab == option
+			Box(
+				Modifier.weight(1f).clip(RoundedCornerShape(16.dp))
+					.background(if (selected) colors.primaryContainer else colors.surfaceContainer)
+					.selectable(selected, role = Role.Tab) { select(option) }
+					.heightIn(min = 48.dp).padding(horizontal = 4.dp, vertical = 8.dp),
+				contentAlignment = Alignment.Center,
+			) {
+				Text(
+					stringResource(option.label),
+					style = MaterialTheme.typography.labelLarge,
+					textAlign = TextAlign.Center,
+					color = if (selected) colors.onPrimaryContainer else colors.onSurfaceVariant,
+				)
+			}
+		}
+	}
+}
+
+private val DiscordTransportStatus.busy get() = this == DiscordTransportStatus.CONNECTING ||
+	this == DiscordTransportStatus.PUBLISHING || this == DiscordTransportStatus.CLEARING
+
+private fun DiscordTransportStatus.message() = when (this) {
+	DiscordTransportStatus.NOT_INSTALLED -> R.string.discord_status_not_installed
+	DiscordTransportStatus.SELECT_APP -> R.string.discord_select_app
+	DiscordTransportStatus.NOT_TRIED -> R.string.discord_status_not_tried
+	DiscordTransportStatus.CONNECTING -> R.string.discord_status_connecting
+	DiscordTransportStatus.TEST_PASSED -> R.string.discord_status_test_passed
+	DiscordTransportStatus.READY -> R.string.discord_status_ready
+	DiscordTransportStatus.WAITING_READER -> R.string.discord_status_waiting
+	DiscordTransportStatus.HIDDEN -> R.string.discord_status_hidden
+	DiscordTransportStatus.PRIVATE -> R.string.discord_hidden_private
+	DiscordTransportStatus.INCOGNITO -> R.string.discord_hidden_incognito
+	DiscordTransportStatus.PEEK -> R.string.discord_hidden_peek
+	DiscordTransportStatus.HOURS -> R.string.discord_hidden_hours
+	DiscordTransportStatus.CATEGORY -> R.string.discord_hidden_category
+	DiscordTransportStatus.SOURCE -> R.string.discord_hidden_source
+	DiscordTransportStatus.NSFW -> R.string.discord_hidden_nsfw
+	DiscordTransportStatus.CLEARING -> R.string.discord_clearing
+	DiscordTransportStatus.CLEAR_FAILED -> R.string.discord_failure_clear
+	DiscordTransportStatus.ENDED -> R.string.discord_status_ended
+	DiscordTransportStatus.PUBLISHING -> R.string.discord_status_publishing
+	DiscordTransportStatus.READY_TIMEOUT -> R.string.discord_ready_timeout
+	DiscordTransportStatus.UPDATE_TIMEOUT -> R.string.discord_update_timeout
+	DiscordTransportStatus.UPDATE_REJECTED -> R.string.discord_update_rejected
+	DiscordTransportStatus.CONNECTED -> R.string.discord_status_connected
+	DiscordTransportStatus.NOT_LOGGED_IN -> R.string.discord_status_not_logged_in
+	DiscordTransportStatus.REJECTED -> R.string.discord_status_rejected
+	DiscordTransportStatus.DISCONNECTED -> R.string.discord_status_disconnected
+	DiscordTransportStatus.UPDATE_FAILED -> R.string.discord_failure_update
+	DiscordTransportStatus.CLOSED -> R.string.discord_status_closed
+}
+
+@Composable
+internal fun DiscordOverview(
+	status: DiscordTransportStatus,
+	enabled: Boolean,
+	paused: Boolean,
+	options: DiscordPresenceOptions,
+	togglePause: () -> Unit,
+	test: () -> Unit,
+) {
+	val colors = MaterialTheme.colorScheme
+	val connected = status == DiscordTransportStatus.CONNECTED || status == DiscordTransportStatus.READY
+	val title = when {
+		!enabled -> R.string.discord_off
+		paused -> R.string.discord_paused
+		connected -> R.string.discord_connected
+		else -> R.string.discord_connection_status
+	}
+	val action = when {
+		!enabled -> null
+		paused -> R.string.discord_resume
+		connected || status == DiscordTransportStatus.ENDED -> R.string.discord_quick_pause
+		status.busy -> null
+		else -> R.string.discord_test
+	}
+	Column(Modifier.fillMaxWidth()) {
+		Surface(
+			modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+			shape = RoundedCornerShape(20.dp),
+			color = colors.surfaceContainer,
+			contentColor = colors.onSurface,
+		) {
+			Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+				Column(Modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }) {
+					Text(stringResource(title), style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
+					val detail = when {
+						status == DiscordTransportStatus.CLEAR_FAILED || status.busy -> status.message()
+						!enabled -> R.string.discord_off_summary
+						paused -> R.string.discord_paused_summary
+						else -> status.message()
+					}
+					Text(stringResource(detail), style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+				}
+				if (action != null) {
+					TextButton(
+						modifier = Modifier.align(Alignment.End).heightIn(min = 48.dp),
+						onClick = if (action == R.string.discord_test) test else togglePause,
+					) {
+						Text(stringResource(action), color = colors.primary)
+					}
+				}
+			}
+		}
+		DiscordPreview(options, enabled && !paused)
+		if (enabled) {
+			InfoSettingsItem(
+				title = stringResource(R.string.discord_online_tip),
+				subtitle = stringResource(R.string.discord_online_tip_body),
+				icon = R.drawable.ic_info_outline,
+				shape = RoundedCornerShape(20.dp),
+			)
+		}
+	}
+}
+
 internal fun SettingsGroupScope.discordConnectionRows(
 	status: DiscordTransportStatus,
 	apps: DiscordApps,
@@ -449,47 +553,21 @@ internal fun SettingsGroupScope.discordConnectionRows(
 				shape = pos.shape,
 			)
 		}
-	}
-	item { pos ->
-		InfoSettingsItem(
-			title = stringResource(R.string.discord_connection_status),
-			subtitle = stringResource(
-				when (status) {
-					DiscordTransportStatus.NOT_INSTALLED -> R.string.discord_status_not_installed
-					DiscordTransportStatus.SELECT_APP -> R.string.discord_select_app
-					DiscordTransportStatus.NOT_TRIED -> R.string.discord_status_not_tried
-					DiscordTransportStatus.CONNECTING -> R.string.discord_status_connecting
-					DiscordTransportStatus.TEST_PASSED -> R.string.discord_status_test_passed
-					DiscordTransportStatus.READY -> R.string.discord_status_ready
-					DiscordTransportStatus.WAITING_READER -> R.string.discord_status_waiting
-					DiscordTransportStatus.HIDDEN -> R.string.discord_status_hidden
-					DiscordTransportStatus.ENDED -> R.string.discord_status_ended
-					DiscordTransportStatus.PUBLISHING -> R.string.discord_status_publishing
-					DiscordTransportStatus.READY_TIMEOUT -> R.string.discord_ready_timeout
-					DiscordTransportStatus.UPDATE_TIMEOUT -> R.string.discord_update_timeout
-					DiscordTransportStatus.UPDATE_REJECTED -> R.string.discord_update_rejected
-					DiscordTransportStatus.CONNECTED -> R.string.discord_status_connected
-					DiscordTransportStatus.NOT_LOGGED_IN -> R.string.discord_status_not_logged_in
-					DiscordTransportStatus.REJECTED -> R.string.discord_status_rejected
-					DiscordTransportStatus.DISCONNECTED -> R.string.discord_status_disconnected
-					DiscordTransportStatus.UPDATE_FAILED -> R.string.discord_failure_update
-					DiscordTransportStatus.CLOSED -> R.string.discord_status_closed
-				},
-			),
-			icon = if (status == DiscordTransportStatus.CONNECTED || status == DiscordTransportStatus.TEST_PASSED) {
-				R.drawable.ic_check
-			} else {
-				R.drawable.ic_info_outline
-			},
-			shape = pos.shape,
-		)
+	} else {
+		item { pos ->
+			InfoSettingsItem(
+				title = stringResource(R.string.discord_provider),
+				subtitle = stringResource(status.message()),
+				shape = pos.shape,
+			)
+		}
 	}
 	item { pos ->
 		ActionSettingsItem(
 			title = stringResource(R.string.discord_test),
-			subtitle = stringResource(R.string.discord_test_summary),
+			subtitle = stringResource(if (status == DiscordTransportStatus.NOT_TRIED) R.string.discord_test_summary else status.message()),
 			shape = pos.shape,
-			enabled = status != DiscordTransportStatus.CONNECTING && status != DiscordTransportStatus.PUBLISHING,
+			enabled = !status.busy,
 			accentColor = MaterialTheme.colorScheme.primary,
 			onClick = test,
 		)
@@ -506,11 +584,10 @@ private fun DiscordActivity.label() = when (this) {
 @Composable
 internal fun DiscordAppearance(
 	options: DiscordPresenceOptions,
-	enabled: Boolean,
 	onActivity: (String) -> Unit,
 	onMemberDisplay: (String) -> Unit,
 ) {
-	SettingsGroup(title = stringResource(R.string.discord_appearance)) {
+	SettingsGroup {
 		item { pos ->
 			ListSettingsItem(
 				title = stringResource(R.string.discord_activity),
@@ -535,7 +612,6 @@ internal fun DiscordAppearance(
 				shape = pos.shape,
 			)
 		}
-		item { DiscordPreview(options, enabled) }
 	}
 }
 
@@ -563,7 +639,8 @@ private fun DiscordPreview(options: DiscordPresenceOptions, enabled: Boolean) {
 		contentColor = MaterialTheme.colorScheme.onSurface,
 		modifier = Modifier
 			.fillMaxWidth()
-			.padding(horizontal = 4.dp, vertical = 4.dp),
+			.padding(bottom = 6.dp)
+			.alpha(if (enabled) 1f else 0.65f),
 	) {
 		Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
 			Text(stringResource(R.string.discord_preview), style = MaterialTheme.typography.labelLarge, color = colors.primary)

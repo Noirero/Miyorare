@@ -27,9 +27,10 @@ enum class DiscordTransportStatus {
 	NOT_INSTALLED, SELECT_APP, NOT_TRIED, CONNECTING, TEST_PASSED, READY, CONNECTED,
 	WAITING_READER, HIDDEN, PUBLISHING, READY_TIMEOUT, UPDATE_TIMEOUT, UPDATE_REJECTED, ENDED,
 	NOT_LOGGED_IN, REJECTED, DISCONNECTED, UPDATE_FAILED, CLOSED,
+	CLEARING, CLEAR_FAILED, PRIVATE, INCOGNITO, PEEK, SOURCE, CATEGORY, HOURS, NSFW,
 }
 
-internal typealias DiscordReading = suspend () -> DiscordPresence?
+internal typealias DiscordReading = suspend () -> DiscordReadingResult?
 
 internal data class DiscordProvider(
 	val packageName: String,
@@ -131,6 +132,7 @@ internal class DiscordSession(
 	val apps = MutableStateFlow(DiscordApps(emptyList(), null))
 	private var provider: DiscordProvider? = null
 	private var active: Attempt? = null
+	private var clearing: Attempt? = null
 	private var latest: DiscordReading? = null
 	private var resolving: Job? = null
 	private var renewal: Job? = null
@@ -224,9 +226,18 @@ internal class DiscordSession(
 			}
 			if (!isActive || latest !== read) return@launch
 			if (!allowed()) return@launch clear()
-			if (presence == null) {
+			if (presence !is DiscordPresence) {
 				clear()
-				status.value = DiscordTransportStatus.HIDDEN
+				status.value = when (presence) {
+					DiscordSuppression.PRIVATE -> DiscordTransportStatus.PRIVATE
+					DiscordSuppression.INCOGNITO -> DiscordTransportStatus.INCOGNITO
+					DiscordSuppression.PEEK -> DiscordTransportStatus.PEEK
+					DiscordSuppression.SOURCE -> DiscordTransportStatus.SOURCE
+					DiscordSuppression.CATEGORY -> DiscordTransportStatus.CATEGORY
+					DiscordSuppression.HOURS -> DiscordTransportStatus.HOURS
+					DiscordSuppression.NSFW -> DiscordTransportStatus.NSFW
+					else -> DiscordTransportStatus.HIDDEN
+				}
 				return@launch
 			}
 			if (backingOff) return@launch
@@ -286,8 +297,15 @@ internal class DiscordSession(
 		probing = false
 		retries = 0
 		latest = null
-		if (published) {
-			runCatching { send(null) }.onFailure { record(DiscordFailureCode.CLEAR_FAILED) }
+		val attempt = active
+		if (published && attempt != null) {
+			cancelPending()
+			active = null
+			published = false
+			clearing = attempt
+			status.value = DiscordTransportStatus.CLEARING
+			attempt.removeActivity()
+			return
 		}
 		when (status.value) {
 			DiscordTransportStatus.CONNECTED -> status.value = DiscordTransportStatus.ENDED
@@ -318,21 +336,58 @@ internal class DiscordSession(
 
 	private inner class Attempt(target: DiscordProvider) : DiscordLink.Listener {
 		val binding = link(target, this)
+		private var clearNonce: String? = null
+		private var deadline: Job? = null
 		private var opened = false
 		private var ready = false
 		val connected get() = opened && ready
 
 		private fun dispatch(action: () -> Unit) {
-			scope.launch { if (active === this@Attempt) action() }
+			scope.launch { if (active === this@Attempt || clearNonce != null) action() }
+		}
+
+		// A successful send only means the service took the frame. Keep its callback alive
+		// until the matching removal reply, even after the reader scope has gone away.
+		fun removeActivity() {
+			val id = UUID.randomUUID().toString()
+			clearNonce = id
+			try {
+				binding.send(DiscordIpcProtocol.setActivityPayload(null, pid, id))
+				deadline = scope.launch {
+					delay(10_000)
+					finishRemoval(false)
+				}
+			} catch (_: Exception) {
+				finishRemoval(false)
+			}
+		}
+
+		private fun finishRemoval(accepted: Boolean) {
+			deadline?.cancel()
+			clearNonce = null
+			runCatching { binding.close() }
+			if (!accepted) record(DiscordFailureCode.CLEAR_FAILED)
+			if (clearing !== this) return
+			clearing = null
+			if (status.value == DiscordTransportStatus.CLEARING) {
+				status.value = if (accepted) DiscordTransportStatus.ENDED else DiscordTransportStatus.CLEAR_FAILED
+			}
 		}
 
 		override fun opened() = dispatch {
+			if (clearNonce != null) return@dispatch
 			opened = true
 			if (ready) connected()
 		}
 
 		override fun frame(json: String) = dispatch {
 			val event = runCatching { JSONObject(json) }.getOrNull() ?: return@dispatch
+			if (clearNonce != null) {
+				if (event.optString("nonce") == clearNonce && event.optString("cmd") == "SET_ACTIVITY") {
+					finishRemoval(event.isNull("evt") && event.has("data") && event.isNull("data"))
+				}
+				return@dispatch
+			}
 			when (event.optString("evt")) {
 				"READY" -> if (!ready) {
 					ready = true
@@ -356,7 +411,8 @@ internal class DiscordSession(
 			event.optString("cmd") == "SET_ACTIVITY" && event.optString("nonce") == nonce
 
 		override fun closed(code: Int) = dispatch {
-			if (!ready && code == 4006) rejected(true) else disconnected()
+			if (clearNonce != null) finishRemoval(false)
+			else if (!ready && code == 4006) rejected(true) else disconnected()
 		}
 	}
 

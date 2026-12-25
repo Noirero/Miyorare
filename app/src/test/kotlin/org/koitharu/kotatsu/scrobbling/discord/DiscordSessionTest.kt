@@ -172,6 +172,9 @@ class DiscordSessionTest {
 			assertEquals(123L, link.activity().getJSONObject("timestamps").getLong("start"))
 		}
 		session.stop(read)
+		assertEquals(DiscordTransportStatus.CLEARING, session.status.value)
+		assertFalse(link.closed)
+		link.reply("null")
 		advanceUntilIdle()
 		assertTrue(link.closed)
 		assertEquals(8, link.frames.size)
@@ -286,11 +289,16 @@ class DiscordSessionTest {
 		var gate = open
 		val reading: DiscordReading = { DiscordPresenceGate.card(gate, input, options, labels) }
 		val session = session()
-		for (blocked in listOf(
-			open.copy(enabled = false), open.copy(pausedUntilMillis = 2), open.copy(scheduleEnabled = true),
-			open.copy(isIncognito = true), open.copy(isPeek = true), open.copy(skipNsfw = true),
-			open.copy(hiddenSources = setOf("secret")), open.copy(hiddenCategories = setOf("mystery")),
-			open.copy(isPrivateSpace = true, privateBehaviour = DiscordPrivateBehaviour.EMPTY),
+		for ((blocked, expected) in listOf(
+			open.copy(enabled = false) to DiscordTransportStatus.HIDDEN,
+			open.copy(pausedUntilMillis = 2) to DiscordTransportStatus.HIDDEN,
+			open.copy(scheduleEnabled = true) to DiscordTransportStatus.HOURS,
+			open.copy(isIncognito = true) to DiscordTransportStatus.INCOGNITO,
+			open.copy(isPeek = true) to DiscordTransportStatus.PEEK,
+			open.copy(skipNsfw = true) to DiscordTransportStatus.NSFW,
+			open.copy(hiddenSources = setOf("secret")) to DiscordTransportStatus.SOURCE,
+			open.copy(hiddenCategories = setOf("mystery")) to DiscordTransportStatus.CATEGORY,
+			open.copy(isPrivateSpace = true, privateBehaviour = DiscordPrivateBehaviour.EMPTY) to DiscordTransportStatus.PRIVATE,
 		)) {
 			gate = open
 			session.update(reading)
@@ -300,7 +308,11 @@ class DiscordSessionTest {
 			assertTrue(link.activity().has("buttons"))
 			link.reply()
 			gate = blocked
+			advanceTimeBy(120_000)
+			runCurrent()
+			link.reply("null")
 			advanceUntilIdle()
+			assertEquals(expected, session.status.value)
 			assertTrue(link.closed)
 			assertEquals(2, link.frames.size)
 			assertTrue(JSONObject(link.frames.last()).getJSONObject("args").isNull("activity"))
@@ -384,6 +396,8 @@ class DiscordSessionTest {
 		runCurrent()
 		assertEquals(DiscordTransportStatus.CONNECTED, session.status.value)
 		session.stop(read)
+		link.reply("null")
+		runCurrent()
 		assertEquals(DiscordTransportStatus.ENDED, session.status.value)
 		assertEquals(2, links.size)
 	}
@@ -466,15 +480,77 @@ class DiscordSessionTest {
 			paused = pause
 			enabled = pause
 			session.settingsChanged()
-			assertTrue(link.closed)
+			assertFalse(link.closed)
 			assertEquals(2, link.frames.size)
 			assertTrue(JSONObject(link.frames.last()).getJSONObject("args").isNull("activity"))
+			link.reply(frame = link.frames.first())
+			runCurrent()
+			assertFalse(link.closed)
+			link.reply("null")
+			runCurrent()
+			assertTrue(link.closed)
 			link.listener.closed(0)
 			session.clear()
 			advanceUntilIdle()
-			assertEquals(DiscordTransportStatus.CLOSED, session.status.value)
+			assertEquals(DiscordTransportStatus.ENDED, session.status.value)
 		}
 		assertEquals(2, links.size)
+	}
+
+	@Test
+	fun pauseClearsConfirmedActivityAndResumePublishesCurrentChapterBeforeOldClearReply() = runTest {
+		val session = session()
+		session.update(DiscordPresence("Sample", "Chapter 3"))
+		val old = links.single()
+		old.accept()
+		runCurrent()
+		old.reply()
+		runCurrent()
+		assertEquals(DiscordTransportStatus.CONNECTED, session.status.value)
+		paused = true
+		session.settingsChanged()
+		session.update(DiscordPresence("Sample", "Chapter 2"))
+		assertEquals(2, old.frames.size)
+		assertEquals(JSONObject.NULL, JSONObject(old.frames.last()).getJSONObject("args").get("activity"))
+		paused = false
+		session.settingsChanged()
+		session.update(read)
+		val current = links.last()
+		current.accept()
+		runCurrent()
+		assertEquals("Chapter 2", current.activity().getString("state"))
+		current.reply()
+		old.reply("null")
+		runCurrent()
+		assertTrue(old.closed)
+		assertFalse(current.closed)
+		assertEquals(DiscordTransportStatus.CONNECTED, session.status.value)
+		session.stop(read)
+		assertEquals(JSONObject.NULL, JSONObject(current.frames.last()).getJSONObject("args").get("activity"))
+		current.reply("null")
+		advanceUntilIdle()
+		assertTrue(current.closed)
+		assertEquals(2, current.frames.size)
+		assertTrue(failures.isEmpty())
+	}
+
+	@Test
+	fun noRemovalReplyClosesAndReportsFailureWithoutReplayingReading() = runTest {
+		val session = session()
+		session.update(DiscordPresence("Sample"))
+		val link = links.single()
+		link.accept()
+		runCurrent()
+		link.reply()
+		runCurrent()
+		session.stop(read)
+		advanceTimeBy(10_000)
+		assertFalse(link.closed)
+		advanceUntilIdle()
+		assertTrue(link.closed)
+		assertEquals(2, link.frames.size)
+		assertEquals(DiscordTransportStatus.CLEAR_FAILED, session.status.value)
+		assertEquals(listOf(DiscordFailureCode.CLEAR_FAILED), failures)
 	}
 
 	@Test
