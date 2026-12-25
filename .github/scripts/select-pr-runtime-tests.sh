@@ -296,6 +296,9 @@ add_full_suite() {
   if [[ -f app/src/androidTest/kotlin/org/koitharu/kotatsu/favourites/ui/FavouritesTitleNavigationTest.kt ]]; then
     add_class org.koitharu.kotatsu.favourites.ui.FavouritesTitleNavigationTest
   fi
+  if [[ -f app/src/androidTest/kotlin/org/koitharu/kotatsu/favourites/ui/CategorySelectedOverlayTest.kt ]]; then
+    add_class org.koitharu.kotatsu.favourites.ui.CategorySelectedOverlayTest
+  fi
   if [[ -f app/src/androidTest/kotlin/org/koitharu/kotatsu/settings/about/whatsnew/WhatsNewRuntimeTest.kt ]]; then
     add_class org.koitharu.kotatsu.settings.about.whatsnew.WhatsNewRuntimeTest
   fi
@@ -397,6 +400,10 @@ plan_path() {
 
     app/src/main/kotlin/org/koitharu/kotatsu/discovery/*|app/src/androidTest/kotlin/org/koitharu/kotatsu/discovery/*)
       add_discovery_suite ;;
+
+    app/src/main/kotlin/org/koitharu/kotatsu/favourites/ui/container/FavouritesTabConfigurationStrategy.kt|app/src/androidTest/kotlin/org/koitharu/kotatsu/favourites/ui/CategorySelectedOverlayTest.kt)
+      add_class org.koitharu.kotatsu.favourites.ui.CategorySelectedOverlayTest
+      MAPPED=true ;;
 
     app/src/main/kotlin/org/koitharu/kotatsu/favourites/ui/sets/*|app/src/androidTest/kotlin/org/koitharu/kotatsu/favourites/ui/CategorySetsUiTest.kt|app/src/androidTest/kotlin/org/koitharu/kotatsu/favourites/CategorySetsRuntimeTest.kt|app/src/main/kotlin/org/koitharu/kotatsu/favourites/data/CategorySet*|app/src/main/kotlin/org/koitharu/kotatsu/core/db/migrations/CategorySetsSchema.kt|app/src/main/kotlin/org/koitharu/kotatsu/core/db/migrations/Migration49To50.kt)
       add_category_sets_ui_suite ;;
