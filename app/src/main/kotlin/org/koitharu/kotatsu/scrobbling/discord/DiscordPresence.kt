@@ -97,7 +97,7 @@ data class DiscordPresence(
 object DiscordPresenceFormatter {
 
 	private const val BUTTON_URL = "https://miyorare.my.id"
-	private val marker = Regex("""\{(title|source)}""")
+	private val marker = Regex("""\{(title|source)\}""")
 	private val whitespace = Regex("""\s+""")
 	private val publicSuffix = Regex("""[a-z]{2,63}|xn--[a-z0-9-]+""")
 	private val localSuffixes = setOf("local", "localhost", "internal", "lan", "home", "arpa", "onion")
