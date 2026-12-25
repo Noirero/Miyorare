@@ -41,8 +41,15 @@ fi
 # The host currently has a pre-existing Tsuki JAR repack task that is not configuration-cache safe.
 # Keep this Android acceptance invocation isolated from that unrelated Gradle limitation; the Kotatsu
 # runtime build itself remains configuration-cache compatible and is validated by the normal compile job.
+# With prebuilt APKs the packaging tasks are excluded, and AGP only supports querying their output
+# directory through the configuration cache (the main shard invocation already runs that way), so
+# the opt-out must not apply in that mode.
+config_cache_args=(--no-configuration-cache)
+if [[ "${ANDROID_PREBUILT_APKS:-false}" == true ]]; then
+  config_cache_args=()
+fi
 bash .github/scripts/collect-on-device-cover-evidence.sh \
-  "$@" --max-workers=4 --no-daemon --no-configuration-cache --stacktrace \
+  "$@" --max-workers=4 --no-daemon "${config_cache_args[@]}" --stacktrace \
   -Pandroid.testInstrumentationRunnerArguments.class=org.koitharu.kotatsu.local.library.SmartLocalCoverPipelineTest,org.koitharu.kotatsu.core.image.MiyorareImageDiskCacheTest,org.koitharu.kotatsu.kotatsu.runtime.KotatsuRuntimeIsolationTest,org.koitharu.kotatsu.kotatsu.runtime.KotatsuRuntimeRealSourceTest \
   -Pandroid.testInstrumentationRunnerArguments.runtimeFixtureApk="$fixture_apk" \
   -Pandroid.testInstrumentationRunnerArguments.runtimePackApk="$runtime_apk" \
