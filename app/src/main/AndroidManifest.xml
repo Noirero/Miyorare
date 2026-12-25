@@ -35,6 +35,7 @@
 		tools:ignore="AllFilesAccessPolicy,ScopedStorage" />
 
 	<queries>
+		<package android:name="com.discord" />
 		<package android:name="moe.shizuku.privileged.api" />
 		<intent>
 			<action android:name="android.intent.action.PROCESS_TEXT" />
@@ -309,10 +310,6 @@
 				<data android:mimeType="image/*" />
 			</intent-filter>
 		</activity>
-		<activity
-			android:name="org.koitharu.kotatsu.scrobbling.discord.ui.DiscordAuthActivity"
-			android:label="@string/discord" />
-
 		<service android:name="com.wireguard.android.backend.GoBackend$VpnService">
 			<meta-data android:name="android.net.VpnService.SUPPORTS_ALWAYS_ON" android:value="false" />
 		</service>
