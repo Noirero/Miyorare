@@ -73,18 +73,23 @@ class DiscordRpc @Inject constructor(
 			}?.takeIf { visible() } else null
 		}
 		current = read
+		fun refresh(page: Boolean = false) {
+			if (current !== read) return
+			if (pages.value == null || incognito.value == null) transport.waiting(read)
+			else transport.update(read, page)
+		}
 		observers = coroutineScope.launch {
 			launch(start = CoroutineStart.UNDISPATCHED) {
-				pages.drop(1).collect { transport.update(read, page = true) }
+				pages.drop(1).collect { refresh(page = true) }
 			}
-			val changes = combine(
-				favouritesRepository.observeFavouritesChanges(FavouriteSpace.NORMAL),
-				favouritesRepository.observeFavouritesChanges(FavouriteSpace.PRIVATE),
-			) { _, _ -> Unit }
-			combine(settings.observe(*DISCORD_SETTING_KEYS), incognito, peek, changes) { _, _, _, _ -> Unit }
+			// The initial reader request must not wait for Room invalidation observers to emit.
+			launch {
+				flowOfFavouriteChanges().collect { refresh() }
+			}
+			combine(settings.observe(*DISCORD_SETTING_KEYS), incognito, peek) { _, _, _ -> Unit }
 				.collectLatest {
 					while (isActive) {
-						transport.update(read)
+						refresh()
 						if (!visible() || !settings.isDiscordRpcEnabled) break
 						val pause = settings.discordPausedUntilMillis - System.currentTimeMillis()
 						when {
@@ -96,6 +101,11 @@ class DiscordRpc @Inject constructor(
 				}
 		}
 	}
+
+	private fun flowOfFavouriteChanges() = kotlinx.coroutines.flow.merge(
+		favouritesRepository.observeFavouritesChanges(FavouriteSpace.NORMAL).drop(1),
+		favouritesRepository.observeFavouritesChanges(FavouriteSpace.PRIVATE).drop(1),
+	)
 
 	private fun untilScheduleChange(): Long {
 		val now = LocalTime.now().toNanoOfDay() / 1_000_000L
@@ -188,7 +198,7 @@ class DiscordRpc @Inject constructor(
 			AppSettings.KEY_DISCORD_RPC_SKIP_NSFW,
 			AppSettings.KEY_DISCORD_PROFILE,
 			AppSettings.KEY_DISCORD_ACTIVITY,
-			AppSettings.KEY_DISCORD_ACTIVITY_NAME,
+			AppSettings.KEY_DISCORD_PROVIDER,
 			AppSettings.KEY_DISCORD_MEMBER_DISPLAY,
 			AppSettings.KEY_DISCORD_PRIVATE_BEHAVIOUR,
 			AppSettings.KEY_DISCORD_SHOW_TITLE,

@@ -20,8 +20,9 @@ open class MiyorareAutoBackupAgent : BackupAgent() {
 		val tokenKey = AppSettings.KEY_DISCORD_TOKEN
 		// Old Android backups contain the token in this file. Clear the restored key before
 		// normal startup can mistake it for a token from an in-place app upgrade.
-		if (prefs.contains(tokenKey)) {
-			check(prefs.edit().remove(tokenKey).commit()) { "Could not sanitize restored Discord credentials" }
+		val oldName = AppSettings.KEY_DISCORD_ACTIVITY_NAME
+		if (prefs.contains(tokenKey) || prefs.contains(oldName)) {
+			check(prefs.edit().remove(tokenKey).remove(oldName).commit()) { "Could not sanitize restored Discord settings" }
 		}
 	}
 }

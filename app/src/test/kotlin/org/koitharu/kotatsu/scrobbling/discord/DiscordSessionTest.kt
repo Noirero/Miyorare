@@ -92,7 +92,7 @@ class DiscordSessionTest {
 		providers = emptyList()
 		session.testConnection()
 		assertEquals(DiscordTransportStatus.NOT_INSTALLED, session.status.value)
-		assertEquals(listOf(DiscordFailureCode.NOT_INSTALLED), failures)
+		assertEquals(listOf(DiscordFailureCode.SELECT_APP, DiscordFailureCode.NOT_INSTALLED), failures)
 		assertTrue(links.single().closed)
 	}
 
@@ -111,7 +111,7 @@ class DiscordSessionTest {
 		assertTrue(link.frames.isEmpty())
 		link.listener.frame(ready)
 		runCurrent()
-		assertEquals(DiscordTransportStatus.CONNECTING, session.status.value)
+		assertEquals(DiscordTransportStatus.PUBLISHING, session.status.value)
 		link.reply()
 		runCurrent()
 		assertEquals(DiscordTransportStatus.CONNECTED, session.status.value)
@@ -121,9 +121,9 @@ class DiscordSessionTest {
 		session.update(DiscordPresence("Another"))
 		link.listener.frame(error)
 		runCurrent()
-		assertEquals(DiscordTransportStatus.UPDATE_FAILED, session.status.value)
+		assertEquals(DiscordTransportStatus.UPDATE_REJECTED, session.status.value)
 		assertFalse(link.closed)
-		assertEquals(listOf(DiscordFailureCode.UPDATE_FAILED), failures)
+		assertEquals(listOf(DiscordFailureCode.UPDATE_REJECTED), failures)
 		session.update(DiscordPresence("Next"))
 		advanceTimeBy(2_000)
 		assertEquals(2, link.frames.size)
@@ -200,7 +200,7 @@ class DiscordSessionTest {
 		link.reply(frame = link.frames.first())
 		runCurrent()
 		session.testConnection()
-		assertEquals(DiscordTransportStatus.CONNECTING, session.status.value)
+		assertEquals(DiscordTransportStatus.PUBLISHING, session.status.value)
 		link.reply()
 		runCurrent()
 		assertEquals(DiscordTransportStatus.CONNECTED, session.status.value)
@@ -261,8 +261,8 @@ class DiscordSessionTest {
 			runCurrent()
 		}
 		advanceUntilIdle()
-		assertEquals(DiscordTransportStatus.UPDATE_FAILED, session.status.value)
-		assertEquals(listOf(DiscordFailureCode.UPDATE_FAILED), failures)
+		assertEquals(DiscordTransportStatus.UPDATE_TIMEOUT, session.status.value)
+		assertEquals(listOf(DiscordFailureCode.UPDATE_FAILED, DiscordFailureCode.UPDATE_TIMEOUT), failures)
 		assertEquals(5, links.size)
 		assertTrue(links.all { it.closed })
 		session.stop(read)
@@ -274,7 +274,7 @@ class DiscordSessionTest {
 			{ "Page $it" }, "View")
 		val input = DiscordPresenceInput("Secret", DiscordContentKind.MANGA, chapterNumber = 34,
 			sourceName = "Secret", sourceUrl = "https://example.com/secret", coverUrl = "https://example.com/cover")
-		val options = DiscordPresenceOptions(activityName = "{title} {source}", memberDisplay = DiscordMemberDisplay.CHAPTER)
+		val options = DiscordPresenceOptions(memberDisplay = DiscordMemberDisplay.CHAPTER)
 		val open = DiscordGateInput(
 			enabled = true, pausedUntilMillis = 0, nowMillis = 1, scheduleEnabled = false,
 			scheduleStartMinute = 30, scheduleEndMinute = 60, minuteOfDay = 10,
@@ -331,7 +331,7 @@ class DiscordSessionTest {
 	}
 
 	@Test
-	fun probeNeverPublishesEvenWhenReadyPrecedesOpenOrReaderStarts() = runTest {
+	fun probeSendsNothingAndOnlyAnEligibleReaderUsesTheReadyConnection() = runTest {
 		val session = session()
 		session.testConnection()
 		val probe = links.single()
@@ -340,18 +340,70 @@ class DiscordSessionTest {
 		assertEquals(DiscordTransportStatus.CONNECTING, session.status.value)
 		probe.listener.opened()
 		runCurrent()
-		assertEquals(DiscordTransportStatus.TEST_PASSED, session.status.value)
-		assertTrue(probe.closed)
+		assertEquals(DiscordTransportStatus.READY, session.status.value)
+		assertFalse(probe.closed)
 		assertTrue(probe.frames.isEmpty())
+		advanceTimeBy(60_000)
+		runCurrent()
+		assertTrue(probe.closed)
+		assertEquals(DiscordTransportStatus.TEST_PASSED, session.status.value)
+		session.update(read)
+		assertEquals(DiscordTransportStatus.HIDDEN, session.status.value)
+		assertEquals(1, links.size)
 		session.testConnection()
 		val concurrent = links.last()
 		session.update(DiscordPresence("Sample", "Chapter 2"))
 		concurrent.listener.opened()
 		concurrent.listener.frame(ready)
 		runCurrent()
-		assertTrue(concurrent.frames.isEmpty())
-		assertTrue(concurrent.closed)
-		assertEquals(3, links.size)
+		assertEquals("Chapter 2", concurrent.activity().getString("state"))
+		assertFalse(concurrent.closed)
+		assertEquals(2, links.size)
+		session.clear()
+	}
+
+	@Test
+	fun enableRetriesASleepingServiceThenHandsReadyToTheCurrentReaderOnly() = runTest {
+		val session = session()
+		preferred = variant.packageName
+		bindAllowed = false
+		session.settingsChanged()
+		assertEquals(DiscordTransportStatus.DISCONNECTED, session.status.value)
+		assertEquals(listOf(DiscordFailureCode.DISCONNECTED), failures)
+		bindAllowed = true
+		advanceTimeBy(2_000)
+		runCurrent()
+		val link = links.last()
+		link.accept()
+		runCurrent()
+		assertEquals(DiscordTransportStatus.READY, session.status.value)
+		assertTrue(links.all { it.provider == variant && it.frames.isEmpty() })
+		session.update(DiscordPresence("Reading"))
+		assertEquals("Reading", link.activity().getString("details"))
+		link.reply()
+		runCurrent()
+		assertEquals(DiscordTransportStatus.CONNECTED, session.status.value)
+		session.stop(read)
+		assertEquals(DiscordTransportStatus.ENDED, session.status.value)
+		assertEquals(2, links.size)
+	}
+
+	@Test
+	fun aClosedTestDoesNotMaskWaitingOrPreventFreshReaderBinding() = runTest {
+		val session = session()
+		session.testConnection()
+		links.single().accept()
+		advanceUntilIdle()
+		assertEquals(DiscordTransportStatus.TEST_PASSED, session.status.value)
+		session.waiting(read)
+		assertEquals(DiscordTransportStatus.WAITING_READER, session.status.value)
+		session.update(DiscordPresence("Chapter 1"))
+		assertEquals(DiscordTransportStatus.CONNECTING, session.status.value)
+		links.last().accept()
+		runCurrent()
+		assertEquals("Chapter 1", links.last().activity().getString("details"))
+		assertEquals(DiscordTransportStatus.PUBLISHING, session.status.value)
+		assertTrue(links.first().frames.isEmpty())
 		session.clear()
 	}
 
@@ -369,10 +421,10 @@ class DiscordSessionTest {
 		session.testConnection()
 		links.last().listener.opened()
 		advanceUntilIdle()
-		assertEquals(5_000L, testScheduler.currentTime)
-		assertEquals(DiscordTransportStatus.DISCONNECTED, session.status.value)
+		assertEquals(42_000L, testScheduler.currentTime)
+		assertEquals(DiscordTransportStatus.READY_TIMEOUT, session.status.value)
 		assertTrue(links.all { it.closed && it.frames.isEmpty() })
-		assertEquals(listOf(DiscordFailureCode.REJECTED, DiscordFailureCode.NOT_LOGGED_IN, DiscordFailureCode.DISCONNECTED), failures)
+		assertEquals(listOf(DiscordFailureCode.REJECTED, DiscordFailureCode.NOT_LOGGED_IN, DiscordFailureCode.READY_TIMEOUT), failures)
 	}
 
 	@Test
@@ -381,13 +433,21 @@ class DiscordSessionTest {
 		bindAllowed = false
 		session.update(DiscordPresence("First"))
 		session.update(DiscordPresence("Next"))
-		advanceUntilIdle()
+		advanceTimeBy(23_000)
 		session.update(DiscordPresence("Last"))
 		advanceUntilIdle()
 		assertEquals(listOf(0L, 2_000L, 7_000L, 22_000L), times)
 		assertTrue(links.all { it.closed })
 		assertEquals(DiscordTransportStatus.DISCONNECTED, session.status.value)
 		assertEquals(listOf(DiscordFailureCode.DISCONNECTED), failures)
+		bindAllowed = true
+		card = DiscordPresence("After cooldown")
+		session.update(read, page = true)
+		links.last().accept()
+		runCurrent()
+		assertEquals("After cooldown", links.last().activity().getString("details"))
+		assertEquals(5, links.size)
+		session.clear()
 	}
 
 	@Test
@@ -439,7 +499,7 @@ class DiscordSessionTest {
 			{ "Page $it" }, "View")
 		val input = DiscordPresenceInput("Secret", DiscordContentKind.MANGA, chapterNumber = 34,
 			pageNumber = 56, sourceName = "Secret", coverUrl = "https://example.com/private")
-		val options = DiscordPresenceOptions(activityName = "{title} {source}", memberDisplay = DiscordMemberDisplay.CHAPTER)
+		val options = DiscordPresenceOptions(memberDisplay = DiscordMemberDisplay.CHAPTER)
 		session.update(DiscordPresenceFormatter.generic(labels, options, input))
 		val link = links.single()
 		link.listener.opened()

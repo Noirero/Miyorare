@@ -67,20 +67,17 @@ class DiscordPresenceTest {
 			.getJSONObject("args").getJSONObject("activity")
 
 	@Test
-	fun activityTypesAndMarkersAreEncodedWithoutRecursiveExpansion() {
+	fun activityNameIsFixedForEveryTypeAndNeverExpandsReadingText() {
 		for ((kind, id) in mapOf(DiscordActivity.PLAYING to 0, DiscordActivity.WATCHING to 3,
 			DiscordActivity.LISTENING to 2, DiscordActivity.COMPETING to 5)) {
-			val options = DiscordPresenceOptions(activity = kind, activityName = "{title} / {source} / {unknown}")
-			val card = activity(DiscordPresenceFormatter.format(input().copy(title = "{source}"), options, labels))
+			val options = DiscordPresenceOptions(activity = kind)
+			val card = activity(DiscordPresenceFormatter.format(input().copy(title = "{title} · {source}"), options, labels))
 			assertEquals(id, card.getInt("type"))
-			assertEquals("{source} / Source / {unknown}", card.getString("name"))
-		}
-		for (name in listOf("", "   \t")) {
-			val options = DiscordPresenceOptions(activityName = name)
-			assertEquals(DEFAULT_DISCORD_NAME, DiscordPresenceFormatter.format(input(), options, labels).activityName)
+			assertEquals("🌸 Miyorare 🌸", card.getString("name"))
+			assertEquals("{title} · {source}", card.getString("details"))
 		}
 		val longName = DiscordPresenceFormatter.format(input().copy(title = "🌸".repeat(90)),
-			DiscordPresenceOptions(activityName = "{title}"), labels).activityName
+			DiscordPresenceOptions(), labels).details
 		assertTrue(longName.length <= 128)
 		assertEquals(longName, longName.toByteArray().toString(Charsets.UTF_8))
 	}
@@ -88,11 +85,11 @@ class DiscordPresenceTest {
 	@Test
 	fun memberDisplayUsesOnlyTheSelectedCardField() {
 		for ((choice, field, text) in listOf(
-			Triple(DiscordMemberDisplay.NAME, 0, "Reader"),
+			Triple(DiscordMemberDisplay.NAME, 0, "🌸 Miyorare 🌸"),
 			Triple(DiscordMemberDisplay.TITLE, 2, "Sample"),
 			Triple(DiscordMemberDisplay.CHAPTER, 1, "📖 Manga · Ch. 12 · Page 7/20"),
 		)) {
-			val options = DiscordPresenceOptions(activityName = "Reader", memberDisplay = choice)
+			val options = DiscordPresenceOptions(memberDisplay = choice)
 			val presence = DiscordPresenceFormatter.format(input(), options, labels)
 			assertEquals(field, activity(presence).getInt("status_display_type"))
 			assertEquals(text, presence.memberText)
@@ -124,9 +121,9 @@ class DiscordPresenceTest {
 		val sourceOnly = DiscordPresenceFormatter.format(input(), options.copy(showButton = false), labels)
 		assertEquals("Source", sourceOnly.buttons.single().label)
 		val hidden = options.copy(showTitle = false, showSource = false, showChapter = false, showCover = false,
-			activityName = "{title}{source}", memberDisplay = DiscordMemberDisplay.CHAPTER)
+			memberDisplay = DiscordMemberDisplay.CHAPTER)
 		val card = DiscordPresenceFormatter.format(input(), hidden, labels)
-		assertEquals(DEFAULT_DISCORD_NAME, card.activityName)
+		assertEquals(DEFAULT_DISCORD_NAME, activity(card).getString("name"))
 		assertEquals(DEFAULT_DISCORD_NAME, card.memberText)
 		assertEquals("View Miyorare", card.buttons.single().label)
 		assertEquals(DISCORD_LOGO, activity(card).getJSONObject("assets").getString("large_image"))
@@ -148,7 +145,7 @@ class DiscordPresenceTest {
 		val generic = DiscordPresenceFormatter.generic(labels, DiscordPresenceOptions(), input())
 		assertFalse(generic.details.contains("Sample"))
 		for (member in DiscordMemberDisplay.entries) {
-			val options = DiscordPresenceOptions(activityName = "Reading {title} at {source}", memberDisplay = member)
+			val options = DiscordPresenceOptions(memberDisplay = member)
 			val privateCard = DiscordPresenceFormatter.generic(labels, options, input())
 			assertEquals(DEFAULT_DISCORD_NAME, privateCard.memberText)
 			assertEquals(privateCard, DiscordPresenceFormatter.format(input(), options.copy(profile = DiscordPresenceProfile.HIDDEN), labels))

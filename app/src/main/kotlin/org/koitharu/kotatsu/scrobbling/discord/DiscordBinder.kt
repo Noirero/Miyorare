@@ -21,7 +21,12 @@ internal fun Context.discordProviders(): List<DiscordProvider> =
 	packageManager.queryIntentServices(Intent(RPC_SERVICE), 0)
 		.mapNotNull { it.serviceInfo }
 		.filter { it.exported && it.enabled }
-		.map { DiscordProvider(it.packageName, it.name, it.applicationInfo.uid) }
+		.map {
+			val app = it.applicationInfo
+			val label = runCatching { app.loadLabel(packageManager).toString().lineSequence().first().trim() }
+				.getOrNull().orEmpty().take(60).ifBlank { it.packageName }
+			DiscordProvider(it.packageName, it.name, app.uid, label)
+		}
 		.sortedBy { it.packageName }
 		.distinctBy { it.packageName }
 

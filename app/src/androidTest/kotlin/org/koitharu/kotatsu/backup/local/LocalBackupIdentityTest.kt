@@ -806,16 +806,23 @@ class LocalBackupIdentityTest {
 		val context = InstrumentationRegistry.getInstrumentation().targetContext
 		val prefs = PreferenceManager.getDefaultSharedPreferences(context)
 		val keys = setOf(AppSettings.KEY_DISCORD_ACTIVITY, AppSettings.KEY_DISCORD_ACTIVITY_NAME,
-			AppSettings.KEY_DISCORD_MEMBER_DISPLAY)
+			AppSettings.KEY_DISCORD_MEMBER_DISPLAY, AppSettings.KEY_DISCORD_PROVIDER)
 		val previous = prefs.all.filterKeys { it in keys }
+		val oldProvider = context.getSharedPreferences("discord_provider", android.content.Context.MODE_PRIVATE)
+		val previousProvider = oldProvider.getString("package", null)
 		try {
+			oldProvider.edit().putString("package", "org.example.chat").commit()
+			prefs.edit().remove(AppSettings.KEY_DISCORD_PROVIDER)
+				.putString(AppSettings.KEY_DISCORD_ACTIVITY_NAME, "{title} · {source}").commit()
 			val settings = AppSettings(context)
+			assertFalse(prefs.contains(AppSettings.KEY_DISCORD_ACTIVITY_NAME))
+			assertEquals("org.example.chat", settings.discordProviderPackage)
 			prefs.edit().apply { keys.forEach { remove(it) } }.commit()
 			val defaults = settings.discordPresenceOptions()
 			assertEquals(DiscordActivity.WATCHING, defaults.activity)
-			assertEquals("🌸 Miyorare 🌸", defaults.activityName)
 			assertEquals(DiscordMemberDisplay.TITLE, defaults.memberDisplay)
 
+			settings.discordProviderPackage = "org.example.chat"
 			prefs.edit()
 				.putString(AppSettings.KEY_DISCORD_ACTIVITY, DiscordActivity.LISTENING.name)
 				.putString(AppSettings.KEY_DISCORD_ACTIVITY_NAME, "{title} · {source}")
@@ -829,11 +836,19 @@ class LocalBackupIdentityTest {
 				assertTrue(repository.restoreBackup(input, setOf(BackupSection.SETTINGS), null).isAllSuccess)
 			}
 			assertEquals(
-				defaults.copy(activity = DiscordActivity.LISTENING, activityName = "{title} · {source}",
+				defaults.copy(activity = DiscordActivity.LISTENING,
 					memberDisplay = DiscordMemberDisplay.CHAPTER),
 				settings.discordPresenceOptions(),
 			)
+			assertEquals("org.example.chat", settings.discordProviderPackage)
+			assertFalse(prefs.contains(AppSettings.KEY_DISCORD_ACTIVITY_NAME))
+			assertEquals("org.example.chat", settings.confirmedDiscordProvider)
+			oldProvider.edit().remove("package").commit()
+			assertEquals("", settings.confirmedDiscordProvider)
+			settings.discordProviderPackage = "org.example.chat"
+			assertEquals("org.example.chat", settings.confirmedDiscordProvider)
 		} finally {
+			oldProvider.edit().putString("package", previousProvider).commit()
 			prefs.edit().apply { keys.forEach { remove(it) }; putAll(previous) }.commit()
 		}
 	}
@@ -883,7 +898,7 @@ class LocalBackupIdentityTest {
 			ZipOutputStream(oldBackup).use { output ->
 				output.putNextEntry(ZipEntry(BackupSection.SETTINGS.entryName))
 				output.write(
-					"""{"$key":{"_t":"string","v":"$staleToken"},"${AppSettings.KEY_DISCORD_RPC_SKIP_NSFW}":{"_t":"bool","v":true}}"""
+					"""{"$key":{"_t":"string","v":"$staleToken"},"discord_activity_name":{"_t":"string","v":"{title} {source}"},"${AppSettings.KEY_DISCORD_RPC_SKIP_NSFW}":{"_t":"bool","v":true}}"""
 						.toByteArray(),
 				)
 				output.closeEntry()
@@ -892,6 +907,7 @@ class LocalBackupIdentityTest {
 				assertTrue(repository.restoreBackup(input, setOf(BackupSection.SETTINGS), null).isAllSuccess)
 			}
 			assertTrue(upgraded.isDiscordRpcSkipNsfw)
+			assertFalse(prefs.contains(AppSettings.KEY_DISCORD_ACTIVITY_NAME))
 			assertFalse(prefs.contains(key))
 			assertTrue(credentials.all.isEmpty())
 		} finally {
@@ -919,10 +935,12 @@ class LocalBackupIdentityTest {
 		assertEquals(MiyorareAutoBackupAgent::class.java.name, context.applicationInfo.backupAgentName)
 
 		try {
-			assertTrue(prefs.edit().putString(key, "fixture-restored-token").putBoolean(otherKey, true).commit())
+			assertTrue(prefs.edit().putString(key, "fixture-restored-token")
+				.putString(AppSettings.KEY_DISCORD_ACTIVITY_NAME, "{source}").putBoolean(otherKey, true).commit())
 
 			agent.onRestoreFinished()
 
+			assertFalse(prefs.contains(AppSettings.KEY_DISCORD_ACTIVITY_NAME))
 			assertFalse(prefs.contains(key))
 			assertTrue(prefs.getBoolean(otherKey, false))
 		} finally {

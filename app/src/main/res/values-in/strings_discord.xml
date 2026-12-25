@@ -19,8 +19,16 @@
     <string name="discord_status_not_tried">Miyorare belum mencoba terhubung ke Discord</string>
     <string name="discord_status_connecting">Menghubungkan ke Discord…</string>
     <string name="discord_status_test_passed">Uji koneksi berhasil. Koneksi uji sudah ditutup.</string>
-    <string name="discord_status_closed">Koneksi ditutup. Status bacaan tidak sedang dikirim.</string>
-    <string name="discord_status_connected">Terhubung ke aplikasi Discord di perangkat ini</string>
+    <string name="discord_status_closed">Berbagi berhenti sebelum Discord mengonfirmasi pembaruan.</string>
+    <string name="discord_status_connected">Discord telah mengonfirmasi status bacaan.</string>
+    <string name="discord_status_ready">Discord siap. Buka bacaan dalam satu menit untuk memakai koneksi ini.</string>
+    <string name="discord_status_waiting">Menunggu pembaca siap. Status belum dikirim.</string>
+    <string name="discord_status_hidden">Status tidak dikirim. Periksa mode baca, filter, dan jam aktif.</string>
+    <string name="discord_status_ended">Berbagi berhenti. Discord telah mengonfirmasi status bacaan terakhir.</string>
+    <string name="discord_status_publishing">Menunggu konfirmasi status bacaan dari Discord…</string>
+    <string name="discord_ready_timeout">Discord belum siap hingga batas waktu koneksi habis.</string>
+    <string name="discord_update_timeout">Discord tidak mengonfirmasi status bacaan hingga batas waktu habis.</string>
+    <string name="discord_update_rejected">Discord menolak status bacaan.</string>
     <string name="discord_status_not_logged_in">Discord terpasang, tetapi belum ada akun yang masuk di sana</string>
     <string name="discord_status_rejected">Discord menolak koneksi</string>
     <string name="discord_status_disconnected">Aplikasi Discord di perangkat ini tidak bisa dijangkau</string>
@@ -41,7 +49,6 @@
     <string name="discord_listening">Mendengarkan</string>
     <string name="discord_competing">Bertanding di</string>
     <string name="discord_activity_name">Nama aktivitas</string>
-    <string name="discord_name_hint">Gunakan {title} untuk judul dan {source} untuk sumber. Kosongkan untuk kembali ke nama bawaan.</string>
     <string name="discord_member_display">Tampilan di daftar anggota</string>
     <string name="discord_member_title">Judul manga</string>
     <string name="discord_member_chapter">Bab</string>

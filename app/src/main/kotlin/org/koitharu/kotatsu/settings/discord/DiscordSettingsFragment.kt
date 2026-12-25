@@ -19,7 +19,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -28,7 +27,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -46,7 +44,6 @@ import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.main.ui.nav.rememberAnyDrawablePainter
 import org.koitharu.kotatsu.scrobbling.discord.DEFAULT_DISCORD_NAME
-import org.koitharu.kotatsu.scrobbling.discord.DISCORD_NAME_LIMIT
 import org.koitharu.kotatsu.scrobbling.discord.DiscordActivity
 import org.koitharu.kotatsu.scrobbling.discord.DiscordApps
 import org.koitharu.kotatsu.scrobbling.discord.DiscordContentKind
@@ -111,7 +108,6 @@ private fun DiscordScreen(viewModel: DiscordSettingsViewModel) {
 	var rpcEnabled by rememberBooleanPref(AppSettings.KEY_DISCORD_RPC, false)
 	var skipNsfw by rememberBooleanPref(AppSettings.KEY_DISCORD_RPC_SKIP_NSFW, false)
 	var activity by rememberStringPref(AppSettings.KEY_DISCORD_ACTIVITY, DiscordActivity.WATCHING.name)
-	var activityName by rememberStringPref(AppSettings.KEY_DISCORD_ACTIVITY_NAME, DEFAULT_DISCORD_NAME)
 	var memberDisplay by rememberStringPref(AppSettings.KEY_DISCORD_MEMBER_DISPLAY, DiscordMemberDisplay.TITLE.name)
 	var profileName by rememberStringPref(
 		AppSettings.KEY_DISCORD_PROFILE,
@@ -139,7 +135,6 @@ private fun DiscordScreen(viewModel: DiscordSettingsViewModel) {
 		.firstOrNull { it.name == privateBehaviourName } ?: DiscordPrivateBehaviour.GENERIC
 	val options = DiscordPresenceOptions(
 		activity = DiscordActivity.entries.firstOrNull { it.name == activity } ?: DiscordActivity.WATCHING,
-		activityName = activityName.ifBlank { DEFAULT_DISCORD_NAME },
 		memberDisplay = DiscordMemberDisplay.entries.firstOrNull { it.name == memberDisplay } ?: DiscordMemberDisplay.TITLE,
 		profile = profile,
 		showTitle = showTitle,
@@ -205,7 +200,6 @@ private fun DiscordScreen(viewModel: DiscordSettingsViewModel) {
 				options = options,
 				enabled = rpcEnabled && !isPaused,
 				onActivity = { activity = it },
-				onName = { activityName = it },
 				onMemberDisplay = { memberDisplay = it },
 			)
 		}
@@ -443,12 +437,12 @@ internal fun SettingsGroupScope.discordConnectionRows(
 	select: (String) -> Unit,
 	test: () -> Unit,
 ) {
-	if (apps.packages.isNotEmpty() && (apps.packages.size > 1 || apps.selected != "com.discord")) {
+	if (apps.providers.isNotEmpty()) {
 		item { pos ->
 			val prompt = if (apps.selected == null) listOf(stringResource(R.string.discord_select_app)) else emptyList()
 			ListSettingsItem(
 				title = stringResource(R.string.discord_provider),
-				entries = prompt + apps.packages,
+				entries = prompt + apps.labels,
 				entryValues = if (prompt.isEmpty()) apps.packages else listOf("") + apps.packages,
 				selectedValue = apps.selected.orEmpty(),
 				onValueChange = { if (it.isNotEmpty()) select(it) },
@@ -466,6 +460,14 @@ internal fun SettingsGroupScope.discordConnectionRows(
 					DiscordTransportStatus.NOT_TRIED -> R.string.discord_status_not_tried
 					DiscordTransportStatus.CONNECTING -> R.string.discord_status_connecting
 					DiscordTransportStatus.TEST_PASSED -> R.string.discord_status_test_passed
+					DiscordTransportStatus.READY -> R.string.discord_status_ready
+					DiscordTransportStatus.WAITING_READER -> R.string.discord_status_waiting
+					DiscordTransportStatus.HIDDEN -> R.string.discord_status_hidden
+					DiscordTransportStatus.ENDED -> R.string.discord_status_ended
+					DiscordTransportStatus.PUBLISHING -> R.string.discord_status_publishing
+					DiscordTransportStatus.READY_TIMEOUT -> R.string.discord_ready_timeout
+					DiscordTransportStatus.UPDATE_TIMEOUT -> R.string.discord_update_timeout
+					DiscordTransportStatus.UPDATE_REJECTED -> R.string.discord_update_rejected
 					DiscordTransportStatus.CONNECTED -> R.string.discord_status_connected
 					DiscordTransportStatus.NOT_LOGGED_IN -> R.string.discord_status_not_logged_in
 					DiscordTransportStatus.REJECTED -> R.string.discord_status_rejected
@@ -487,7 +489,7 @@ internal fun SettingsGroupScope.discordConnectionRows(
 			title = stringResource(R.string.discord_test),
 			subtitle = stringResource(R.string.discord_test_summary),
 			shape = pos.shape,
-			enabled = status != DiscordTransportStatus.CONNECTING,
+			enabled = status != DiscordTransportStatus.CONNECTING && status != DiscordTransportStatus.PUBLISHING,
 			accentColor = MaterialTheme.colorScheme.primary,
 			onClick = test,
 		)
@@ -506,10 +508,8 @@ internal fun DiscordAppearance(
 	options: DiscordPresenceOptions,
 	enabled: Boolean,
 	onActivity: (String) -> Unit,
-	onName: (String) -> Unit,
 	onMemberDisplay: (String) -> Unit,
 ) {
-	var editingName by rememberSaveable { mutableStateOf(false) }
 	SettingsGroup(title = stringResource(R.string.discord_appearance)) {
 		item { pos ->
 			ListSettingsItem(
@@ -518,14 +518,6 @@ internal fun DiscordAppearance(
 				entryValues = DiscordActivity.entries.map { it.name },
 				selectedValue = options.activity.name,
 				onValueChange = onActivity,
-				shape = pos.shape,
-			)
-		}
-		item { pos ->
-			ActionSettingsItem(
-				title = stringResource(R.string.discord_activity_name),
-				subtitle = options.activityName,
-				onClick = { editingName = true },
 				shape = pos.shape,
 			)
 		}
@@ -544,46 +536,6 @@ internal fun DiscordAppearance(
 			)
 		}
 		item { DiscordPreview(options, enabled) }
-	}
-	if (editingName) {
-		var draft by rememberSaveable { mutableStateOf(options.activityName) }
-		val colors = MaterialTheme.colorScheme
-		AlertDialog(
-			onDismissRequest = { editingName = false },
-			containerColor = colors.surfaceContainerHigh,
-			titleContentColor = colors.onSurface,
-			textContentColor = colors.onSurfaceVariant,
-			title = { Text(stringResource(R.string.discord_activity_name)) },
-			text = {
-				OutlinedTextField(
-					value = draft,
-					onValueChange = { if (it.length <= DISCORD_NAME_LIMIT) draft = it },
-					singleLine = true,
-					placeholder = { Text(DEFAULT_DISCORD_NAME) },
-					supportingText = {
-						Text(stringResource(R.string.discord_name_hint), color = colors.onSurfaceVariant)
-					},
-					colors = OutlinedTextFieldDefaults.colors(
-						focusedTextColor = colors.onSurface,
-						unfocusedTextColor = colors.onSurface,
-						cursorColor = colors.primary,
-						focusedBorderColor = colors.primary,
-						unfocusedBorderColor = colors.outline,
-					),
-				)
-			},
-			confirmButton = {
-				TextButton(onClick = {
-					onName(draft.trim().ifBlank { DEFAULT_DISCORD_NAME })
-					editingName = false
-				}) { Text(stringResource(android.R.string.ok), color = colors.primary) }
-			},
-			dismissButton = {
-				TextButton(onClick = { editingName = false }) {
-					Text(stringResource(android.R.string.cancel), color = colors.primary)
-				}
-			},
-		)
 	}
 }
 
@@ -633,7 +585,7 @@ private fun DiscordPreview(options: DiscordPresenceOptions, enabled: Boolean) {
 				}
 				Column(Modifier.padding(start = 12.dp)) {
 					Text(
-						stringResource(R.string.discord_activity_preview, activity, presence.activityName),
+						stringResource(R.string.discord_activity_preview, activity, DEFAULT_DISCORD_NAME),
 						style = MaterialTheme.typography.titleMedium,
 						fontWeight = FontWeight.SemiBold,
 						color = colors.onSurface,
@@ -805,6 +757,10 @@ private fun FailureHistoryDialog(
 							DiscordFailureCode.DISCONNECTED ->
 								R.string.discord_status_disconnected
 
+										DiscordFailureCode.SELECT_APP -> R.string.discord_select_app
+										DiscordFailureCode.READY_TIMEOUT -> R.string.discord_ready_timeout
+										DiscordFailureCode.UPDATE_TIMEOUT -> R.string.discord_update_timeout
+										DiscordFailureCode.UPDATE_REJECTED -> R.string.discord_update_rejected
 										DiscordFailureCode.UPDATE_FAILED ->
 											R.string.discord_failure_update
 

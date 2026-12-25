@@ -15,7 +15,6 @@ enum class DiscordActivity(val type: Int) { PLAYING(0), WATCHING(3), LISTENING(2
 enum class DiscordMemberDisplay(val field: Int) { NAME(0), TITLE(2), CHAPTER(1) }
 
 const val DEFAULT_DISCORD_NAME = "🌸 Miyorare 🌸"
-const val DISCORD_NAME_LIMIT = 128
 internal const val DISCORD_LOGO = "https://raw.githubusercontent.com/Noirero/Miyorare/" +
 	"60380149b7ef36f9b3c0d861dee4729813b53b76/app/src/main/res/drawable-nodpi/ic_launcher_main_art.webp"
 
@@ -29,7 +28,6 @@ data class DiscordPresenceOptions(
 	val showButton: Boolean = false,
 	val privateBehaviour: DiscordPrivateBehaviour = DiscordPrivateBehaviour.GENERIC,
 	val activity: DiscordActivity = DiscordActivity.WATCHING,
-	val activityName: String = DEFAULT_DISCORD_NAME,
 	val memberDisplay: DiscordMemberDisplay = DiscordMemberDisplay.TITLE,
 )
 
@@ -84,20 +82,18 @@ data class DiscordPresence(
 	val buttons: List<DiscordButton> = emptyList(),
 	val startedAtMillis: Long = 0L,
 	val activity: DiscordActivity = DiscordActivity.WATCHING,
-	val activityName: String = DEFAULT_DISCORD_NAME,
 	val memberDisplay: DiscordMemberDisplay = DiscordMemberDisplay.NAME,
 ) {
 	val memberText: String get() = when (memberDisplay) {
-		DiscordMemberDisplay.NAME -> activityName
+		DiscordMemberDisplay.NAME -> DEFAULT_DISCORD_NAME
 		DiscordMemberDisplay.TITLE -> details
-		DiscordMemberDisplay.CHAPTER -> state ?: activityName
+		DiscordMemberDisplay.CHAPTER -> state ?: DEFAULT_DISCORD_NAME
 	}
 }
 
 object DiscordPresenceFormatter {
 
 	private const val BUTTON_URL = "https://miyorare.my.id"
-	private val marker = Regex("""\{(title|source)\}""")
 	private val whitespace = Regex("""\s+""")
 	private val publicSuffix = Regex("""[a-z]{2,63}|xn--[a-z0-9-]+""")
 	private val localSuffixes = setOf("local", "localhost", "internal", "lan", "home", "arpa", "onion")
@@ -135,10 +131,6 @@ object DiscordPresenceFormatter {
 		val title = input.title.takeIf { showTitle && it.isNotBlank() }
 		val source = input.sourceName?.takeIf { showSource && it.isNotBlank() }
 		val chapter = input.chapterNumber?.takeIf { showChapter }
-		// Expand once, using only fields allowed by this profile. Unknown markers stay literal.
-		val name = marker.replace(truncate(options.activityName)) {
-			if (it.groupValues[1] == "title") title.orEmpty() else source.orEmpty()
-		}
 		val stateParts = buildList {
 			add("📖 ${labels.kind(input.kind)}")
 			chapter?.let { add(labels.chapterOnly(it)) }
@@ -166,7 +158,6 @@ object DiscordPresenceFormatter {
 			},
 			startedAtMillis = input.startedAtMillis,
 			activity = options.activity,
-			activityName = truncate(name).ifBlank { DEFAULT_DISCORD_NAME },
 			memberDisplay = when (options.memberDisplay) {
 				DiscordMemberDisplay.TITLE if title == null -> DiscordMemberDisplay.NAME
 				DiscordMemberDisplay.CHAPTER if chapter == null -> DiscordMemberDisplay.NAME
@@ -196,7 +187,7 @@ object DiscordPresenceFormatter {
 			uri.path.none { it.isISOControl() || it == '\\' }
 	}
 
-	private fun truncate(text: String, limit: Int = DISCORD_NAME_LIMIT): String {
+	private fun truncate(text: String, limit: Int = 128): String {
 		val clean = text.trim().replace(whitespace, " ")
 		if (clean.length <= limit) return clean
 		return clean.take(limit - 1).dropLastWhile { it.isHighSurrogate() }.trimEnd() + "…"
@@ -281,6 +272,10 @@ enum class DiscordFailureCode {
 	REJECTED,
 	DISCONNECTED,
 	UPDATE_FAILED,
+	READY_TIMEOUT,
+	UPDATE_TIMEOUT,
+	UPDATE_REJECTED,
+	SELECT_APP,
 	CLEAR_FAILED,
 }
 

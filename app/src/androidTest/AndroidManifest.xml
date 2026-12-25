@@ -1,6 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <application>
+        <!-- Explicit test binding only. Never advertise as a Discord provider. -->
+        <service
+            android:name="org.koitharu.kotatsu.scrobbling.discord.ColdRpcFixture"
+            android:exported="true"
+            android:process=":cold_rpc_fixture" />
         <activity
             android:name="org.koitharu.kotatsu.core.network.vpn.lab.SecondVpnConsentActivity"
             android:exported="true" />

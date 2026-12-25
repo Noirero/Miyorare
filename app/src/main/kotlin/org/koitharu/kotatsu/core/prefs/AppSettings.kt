@@ -56,7 +56,6 @@ import org.koitharu.kotatsu.reader.domain.ReaderColorFilter
 import org.koitharu.kotatsu.reader.domain.ReaderCustomTint
 import org.koitharu.kotatsu.reader.domain.ReaderTintBlendMode
 import org.koitharu.kotatsu.search.domain.SearchResultCache
-import org.koitharu.kotatsu.scrobbling.discord.DEFAULT_DISCORD_NAME
 import org.koitharu.kotatsu.scrobbling.discord.DiscordActivity
 import org.koitharu.kotatsu.scrobbling.discord.DiscordFailureCode
 import org.koitharu.kotatsu.scrobbling.discord.DiscordFailureEntry
@@ -82,6 +81,7 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 	// Serialize active download-root publication with confirmed physical removal.
 	internal val downloadDestinationMutationLock = Any()
 	private val discordCredentials = context.getSharedPreferences("miyorare_discord_credentials", Context.MODE_PRIVATE)
+	private val discordChoice = context.getSharedPreferences("discord_provider", Context.MODE_PRIVATE)
 	// Capture this before any migration/default writes below. Existing installs already have app
 	// preferences, while a true fresh install starts empty. That distinction lets Modern become the
 	// new-install default without forcing legacy users away from their previous Classic appearance.
@@ -93,6 +93,9 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 
 	init {
 		purgeLegacyDiscordCredentials()
+		if (discordChoice.contains("package") && !prefs.contains(KEY_DISCORD_PROVIDER)) {
+			prefs.edit { putString(KEY_DISCORD_PROVIDER, discordChoice.getString("package", null)) }
+		}
 		val borderKey = MiyorareAppearance.KEY_FAVOURITES_CARD_BORDER_STYLE
 		if (MiyorareFavouritesCardBorderStyle.isRetired(prefs.getString(borderKey, null))) {
 			prefs.edit { putEnumValue(borderKey, MiyorareFavouritesCardBorderStyle.DEFAULT) }
@@ -1309,6 +1312,23 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 	val isDiscordRpcEnabled: Boolean
 		get() = prefs.getBoolean(KEY_DISCORD_RPC, false)
 
+	var discordProviderPackage: String?
+		get() = try {
+			prefs.getString(KEY_DISCORD_PROVIDER, null)
+		} catch (_: ClassCastException) {
+			"" // A malformed restore must not switch the recipient.
+		}
+		set(value) {
+			discordChoice.edit { putString("package", value) }
+			prefs.edit { putString(KEY_DISCORD_PROVIDER, value) }
+		}
+
+	// Importing a settings file alone cannot authorize a different recipient.
+	val confirmedDiscordProvider: String?
+		get() = discordProviderPackage?.let {
+			if (it == "com.discord" || it == discordChoice.getString("package", null)) it else ""
+		}
+
 	val isDiscordRpcSkipNsfw: Boolean
 		get() = prefs.getBoolean(KEY_DISCORD_RPC_SKIP_NSFW, false)
 
@@ -1321,8 +1341,6 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 	/** Current presence content choices, shared by the reader and the preview. */
 	fun discordPresenceOptions(): DiscordPresenceOptions = DiscordPresenceOptions(
 		activity = prefs.getEnumValue(KEY_DISCORD_ACTIVITY, DiscordActivity.WATCHING),
-		activityName = prefs.getString(KEY_DISCORD_ACTIVITY_NAME, null)?.takeIf { it.isNotBlank() }
-			?: DEFAULT_DISCORD_NAME,
 		memberDisplay = prefs.getEnumValue(KEY_DISCORD_MEMBER_DISPLAY, DiscordMemberDisplay.TITLE),
 		profile = discordPresenceProfile,
 		showTitle = prefs.getBoolean(KEY_DISCORD_SHOW_TITLE, true),
@@ -1379,8 +1397,11 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 	 * legacy default preferences, without ever reading it back for use.
 	 */
 	private fun purgeLegacyDiscordCredentials() = synchronized(discordCredentials) {
-		if (prefs.contains(KEY_DISCORD_TOKEN)) {
-			prefs.edit { remove(KEY_DISCORD_TOKEN) }
+		if (prefs.contains(KEY_DISCORD_TOKEN) || prefs.contains(KEY_DISCORD_ACTIVITY_NAME)) {
+			prefs.edit {
+				remove(KEY_DISCORD_TOKEN)
+				remove(KEY_DISCORD_ACTIVITY_NAME)
+			}
 		}
 		if (discordCredentials.all.isNotEmpty()) {
 			discordCredentials.edit().clear().commit()
@@ -1853,6 +1874,7 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		const val KEY_DISCORD_PROFILE = "discord_presence_profile"
 		const val KEY_DISCORD_ACTIVITY = "discord_activity"
 		const val KEY_DISCORD_ACTIVITY_NAME = "discord_activity_name"
+		const val KEY_DISCORD_PROVIDER = "discord_provider_package"
 		const val KEY_DISCORD_MEMBER_DISPLAY = "discord_member_display"
 		const val KEY_DISCORD_PRIVATE_BEHAVIOUR = "discord_private_behaviour"
 		const val KEY_DISCORD_SHOW_TITLE = "discord_show_title"
@@ -1886,6 +1908,7 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 			KEY_PROXY_PASSWORD,
 			KEY_PROXY_LOGIN,
 			KEY_DISCORD_TOKEN,
+			KEY_DISCORD_ACTIVITY_NAME,
 			KEY_DISCORD_PAUSED_UNTIL,
 			KEY_DISCORD_FAILURE_HISTORY,
 			KEY_INCOGNITO_MODE,
