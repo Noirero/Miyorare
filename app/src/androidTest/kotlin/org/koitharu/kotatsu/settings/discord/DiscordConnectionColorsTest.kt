@@ -1,6 +1,11 @@
 package org.koitharu.kotatsu.settings.discord
 
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -18,8 +23,13 @@ import org.koitharu.kotatsu.core.prefs.MiyorareModernPaletteSource
 import org.koitharu.kotatsu.core.prefs.MiyorareThemePreset
 import org.koitharu.kotatsu.core.prefs.VisualEffectLevel
 import org.koitharu.kotatsu.core.ui.resolveMiyorareThemeColors
+import org.koitharu.kotatsu.scrobbling.discord.DiscordActivity
 import org.koitharu.kotatsu.scrobbling.discord.DiscordApps
+import org.koitharu.kotatsu.scrobbling.discord.DiscordContentKind
+import org.koitharu.kotatsu.scrobbling.discord.DiscordMemberDisplay
+import org.koitharu.kotatsu.scrobbling.discord.DiscordPresenceOptions
 import org.koitharu.kotatsu.scrobbling.discord.DiscordTransportStatus
+import org.koitharu.kotatsu.scrobbling.discord.discordPresenceLabels
 import org.koitharu.kotatsu.settings.compose.SettingsGroup
 
 class DiscordConnectionColorsTest {
@@ -37,11 +47,20 @@ class DiscordConnectionColorsTest {
 	@Test
 	fun emeraldConnectionRows() = checkRows(MiyorareThemePreset.EMERALD)
 
+	private fun colorsFor(preset: MiyorareThemePreset) = resolveMiyorareThemeColors(
+		MiyorareModernPaletteSource.MATCH_THEME, preset, "#D62232",
+		darkTheme = false, amoled = false, effectLevel = VisualEffectLevel.BALANCED,
+	).colorScheme
+
+	private fun textColor(text: String): Int {
+		val layouts = mutableListOf<TextLayoutResult>()
+		compose.onNodeWithText(text, useUnmergedTree = true)
+			.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+		return layouts.single().layoutInput.style.color.toArgb()
+	}
+
 	private fun checkRows(preset: MiyorareThemePreset) {
-		val colors = resolveMiyorareThemeColors(
-			MiyorareModernPaletteSource.MATCH_THEME, preset, "#D62232",
-			darkTheme = false, amoled = false, effectLevel = VisualEffectLevel.BALANCED,
-		).colorScheme
+		val colors = colorsFor(preset)
 		val context = InstrumentationRegistry.getInstrumentation().targetContext
 		var tests = 0
 		compose.setContent {
@@ -51,16 +70,52 @@ class DiscordConnectionColorsTest {
 				}
 			}
 		}
-		fun color(id: Int): Int {
-			val layouts = mutableListOf<TextLayoutResult>()
-			compose.onNodeWithText(context.getString(id), useUnmergedTree = true)
-				.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
-			return layouts.single().layoutInput.style.color.toArgb()
-		}
+		fun color(id: Int): Int = textColor(context.getString(id))
 		assertEquals(colors.onSurface.toArgb(), color(R.string.discord_provider))
 		assertEquals(colors.onSurfaceVariant.toArgb(), color(R.string.discord_status_not_tried))
 		assertEquals(colors.primary.toArgb(), color(R.string.discord_test))
 		compose.onNodeWithText(context.getString(R.string.discord_test)).performClick()
 		compose.runOnIdle { assertEquals(1, tests) }
+	}
+
+	@Test
+	fun customRedAppearanceAndLivePreview() = checkAppearance(MiyorareThemePreset.CUSTOM)
+
+	@Test
+	fun emeraldAppearanceAndLivePreview() = checkAppearance(MiyorareThemePreset.EMERALD)
+
+	private fun checkAppearance(preset: MiyorareThemePreset) {
+		val colors = colorsFor(preset)
+		val context = InstrumentationRegistry.getInstrumentation().targetContext
+		val labels = context.discordPresenceLabels()
+		val options = mutableStateOf(DiscordPresenceOptions(showButton = true))
+		compose.setContent {
+			MaterialTheme(colorScheme = colors) {
+				Column(Modifier.verticalScroll(rememberScrollState())) {
+					DiscordAppearance(options.value, true, {}, {}, {})
+				}
+			}
+		}
+		val title = context.getString(R.string.discord_preview_title)
+		val source = context.getString(R.string.discord_preview_source)
+		val watching = context.getString(R.string.discord_watching)
+		val playing = context.getString(R.string.discord_playing)
+		assertEquals(colors.onSurface.toArgb(), textColor(context.getString(R.string.discord_activity)))
+		assertEquals(colors.primary.toArgb(), textColor(context.getString(R.string.discord_preview)))
+		assertEquals(colors.onPrimaryContainer.toArgb(), textColor(source))
+		assertEquals(colors.onPrimaryContainer.toArgb(), textColor(labels.button))
+		assertEquals(colors.onSurfaceVariant.toArgb(), textColor(context.getString(R.string.discord_member_preview, watching, title)))
+		compose.runOnIdle {
+			options.value = options.value.copy(
+				activity = DiscordActivity.PLAYING, activityName = "{title} @ {source}",
+				memberDisplay = DiscordMemberDisplay.CHAPTER,
+			)
+		}
+		val state = "📖 ${labels.kind(DiscordContentKind.MANGA)} · ${labels.chapterOnly(12)} · ${labels.pageOf(7, 20)}"
+		assertEquals(colors.onSurface.toArgb(),
+			textColor(context.getString(R.string.discord_activity_preview, playing, "$title @ $source")))
+		assertEquals(colors.onSurfaceVariant.toArgb(), textColor(context.getString(R.string.discord_member_preview, playing, state)))
+		assertEquals("PDF", labels.kind(DiscordContentKind.PDF_TEXT))
+		assertEquals("PDF", labels.kind(DiscordContentKind.PDF_IMAGE))
 	}
 }

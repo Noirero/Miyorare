@@ -214,10 +214,11 @@ class DiscordSessionTest {
 	fun privateGenericFrameContainsNoReadingDetails() = runTest {
 		val session = session()
 		val labels = DiscordPresenceLabels("Reading", { "Manga" }, { "Chapter $it" }, { _, _ -> "Pages" },
-			{ "Page $it" }, { "Source $it" }, "View")
+			{ "Page $it" }, "View")
 		val input = DiscordPresenceInput("Secret", DiscordContentKind.MANGA, chapterNumber = 34,
 			pageNumber = 56, sourceName = "Secret", coverUrl = "https://example.com/private")
-		session.update(DiscordPresenceFormatter.generic(labels, DiscordPresenceOptions(), input))
+		val options = DiscordPresenceOptions(activityName = "{title} {source}", memberDisplay = DiscordMemberDisplay.CHAPTER)
+		session.update(DiscordPresenceFormatter.generic(labels, options, input))
 		val link = links.single()
 		link.listener.opened()
 		link.listener.frame(ready)
@@ -225,7 +226,10 @@ class DiscordSessionTest {
 		val activity = JSONObject(link.frames.single()).getJSONObject("args").getJSONObject("activity")
 		assertEquals("Reading", activity.getString("details"))
 		assertFalse(activity.has("state"))
-		assertFalse(activity.has("assets"))
+		assertEquals(DEFAULT_DISCORD_NAME, activity.getString("name"))
+		assertEquals(0, activity.getInt("status_display_type"))
+		assertEquals(DISCORD_LOGO, activity.getJSONObject("assets").getString("large_image"))
+		assertFalse(activity.has("buttons"))
 		assertFalse(activity.toString().contains("Secret"))
 		session.clear()
 	}

@@ -4,16 +4,22 @@ import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -22,12 +28,15 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -35,10 +44,15 @@ import androidx.fragment.app.viewModels
 import dagger.hilt.android.AndroidEntryPoint
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.prefs.AppSettings
+import org.koitharu.kotatsu.main.ui.nav.rememberAnyDrawablePainter
+import org.koitharu.kotatsu.scrobbling.discord.DEFAULT_DISCORD_NAME
+import org.koitharu.kotatsu.scrobbling.discord.DISCORD_NAME_LIMIT
+import org.koitharu.kotatsu.scrobbling.discord.DiscordActivity
 import org.koitharu.kotatsu.scrobbling.discord.DiscordApps
 import org.koitharu.kotatsu.scrobbling.discord.DiscordContentKind
 import org.koitharu.kotatsu.scrobbling.discord.DiscordFailureCode
 import org.koitharu.kotatsu.scrobbling.discord.DiscordFailureEntry
+import org.koitharu.kotatsu.scrobbling.discord.DiscordMemberDisplay
 import org.koitharu.kotatsu.scrobbling.discord.DiscordPresenceFormatter
 import org.koitharu.kotatsu.scrobbling.discord.DiscordPresenceInput
 import org.koitharu.kotatsu.scrobbling.discord.DiscordPresenceOptions
@@ -96,6 +110,9 @@ private fun DiscordScreen(viewModel: DiscordSettingsViewModel) {
 
 	var rpcEnabled by rememberBooleanPref(AppSettings.KEY_DISCORD_RPC, false)
 	var skipNsfw by rememberBooleanPref(AppSettings.KEY_DISCORD_RPC_SKIP_NSFW, false)
+	var activity by rememberStringPref(AppSettings.KEY_DISCORD_ACTIVITY, DiscordActivity.WATCHING.name)
+	var activityName by rememberStringPref(AppSettings.KEY_DISCORD_ACTIVITY_NAME, DEFAULT_DISCORD_NAME)
+	var memberDisplay by rememberStringPref(AppSettings.KEY_DISCORD_MEMBER_DISPLAY, DiscordMemberDisplay.TITLE.name)
 	var profileName by rememberStringPref(
 		AppSettings.KEY_DISCORD_PROFILE,
 		DiscordPresenceProfile.FULL.name,
@@ -121,6 +138,9 @@ private fun DiscordScreen(viewModel: DiscordSettingsViewModel) {
 	val privateBehaviour = DiscordPrivateBehaviour.entries
 		.firstOrNull { it.name == privateBehaviourName } ?: DiscordPrivateBehaviour.GENERIC
 	val options = DiscordPresenceOptions(
+		activity = DiscordActivity.entries.firstOrNull { it.name == activity } ?: DiscordActivity.WATCHING,
+		activityName = activityName.ifBlank { DEFAULT_DISCORD_NAME },
+		memberDisplay = DiscordMemberDisplay.entries.firstOrNull { it.name == memberDisplay } ?: DiscordMemberDisplay.TITLE,
 		profile = profile,
 		showTitle = showTitle,
 		showChapter = showChapter,
@@ -181,11 +201,13 @@ private fun DiscordScreen(viewModel: DiscordSettingsViewModel) {
 		}
 
 		item {
-			SettingsGroup(title = stringResource(R.string.discord_preview)) {
-				item {
-					DiscordPreview(options = options, enabled = rpcEnabled && !isPaused)
-				}
-			}
+			DiscordAppearance(
+				options = options,
+				enabled = rpcEnabled && !isPaused,
+				onActivity = { activity = it },
+				onName = { activityName = it },
+				onMemberDisplay = { memberDisplay = it },
+			)
 		}
 
 		item {
@@ -248,6 +270,7 @@ private fun DiscordScreen(viewModel: DiscordSettingsViewModel) {
 					item { pos ->
 						SwitchSettingsItem(
 							title = stringResource(R.string.discord_show_source),
+							subtitle = stringResource(R.string.discord_source_summary),
 							checked = showSource,
 							onCheckedChange = { showSource = it },
 							shape = pos.shape,
@@ -471,10 +494,99 @@ internal fun SettingsGroupScope.discordConnectionRows(
 	}
 }
 
-/**
- * Live preview formatted by the exact same formatter as the real presence,
- * with sample data. Colors come from the active Material palette tokens.
- */
+private fun DiscordActivity.label() = when (this) {
+	DiscordActivity.PLAYING -> R.string.discord_playing
+	DiscordActivity.WATCHING -> R.string.discord_watching
+	DiscordActivity.LISTENING -> R.string.discord_listening
+	DiscordActivity.COMPETING -> R.string.discord_competing
+}
+
+@Composable
+internal fun DiscordAppearance(
+	options: DiscordPresenceOptions,
+	enabled: Boolean,
+	onActivity: (String) -> Unit,
+	onName: (String) -> Unit,
+	onMemberDisplay: (String) -> Unit,
+) {
+	var editingName by rememberSaveable { mutableStateOf(false) }
+	SettingsGroup(title = stringResource(R.string.discord_appearance)) {
+		item { pos ->
+			ListSettingsItem(
+				title = stringResource(R.string.discord_activity),
+				entries = DiscordActivity.entries.map { stringResource(it.label()) },
+				entryValues = DiscordActivity.entries.map { it.name },
+				selectedValue = options.activity.name,
+				onValueChange = onActivity,
+				shape = pos.shape,
+			)
+		}
+		item { pos ->
+			ActionSettingsItem(
+				title = stringResource(R.string.discord_activity_name),
+				subtitle = options.activityName,
+				onClick = { editingName = true },
+				shape = pos.shape,
+			)
+		}
+		item { pos ->
+			ListSettingsItem(
+				title = stringResource(R.string.discord_member_display),
+				entries = listOf(
+					stringResource(R.string.discord_activity_name),
+					stringResource(R.string.discord_member_title),
+					stringResource(R.string.discord_member_chapter),
+				),
+				entryValues = DiscordMemberDisplay.entries.map { it.name },
+				selectedValue = options.memberDisplay.name,
+				onValueChange = onMemberDisplay,
+				shape = pos.shape,
+			)
+		}
+		item { DiscordPreview(options, enabled) }
+	}
+	if (editingName) {
+		var draft by rememberSaveable { mutableStateOf(options.activityName) }
+		val colors = MaterialTheme.colorScheme
+		AlertDialog(
+			onDismissRequest = { editingName = false },
+			containerColor = colors.surfaceContainerHigh,
+			titleContentColor = colors.onSurface,
+			textContentColor = colors.onSurfaceVariant,
+			title = { Text(stringResource(R.string.discord_activity_name)) },
+			text = {
+				OutlinedTextField(
+					value = draft,
+					onValueChange = { if (it.length <= DISCORD_NAME_LIMIT) draft = it },
+					singleLine = true,
+					placeholder = { Text(DEFAULT_DISCORD_NAME) },
+					supportingText = {
+						Text(stringResource(R.string.discord_name_hint), color = colors.onSurfaceVariant)
+					},
+					colors = OutlinedTextFieldDefaults.colors(
+						focusedTextColor = colors.onSurface,
+						unfocusedTextColor = colors.onSurface,
+						cursorColor = colors.primary,
+						focusedBorderColor = colors.primary,
+						unfocusedBorderColor = colors.outline,
+					),
+				)
+			},
+			confirmButton = {
+				TextButton(onClick = {
+					onName(draft.trim().ifBlank { DEFAULT_DISCORD_NAME })
+					editingName = false
+				}) { Text(stringResource(android.R.string.ok), color = colors.primary) }
+			},
+			dismissButton = {
+				TextButton(onClick = { editingName = false }) {
+					Text(stringResource(android.R.string.cancel), color = colors.primary)
+				}
+			},
+		)
+	}
+}
+
 @Composable
 private fun DiscordPreview(options: DiscordPresenceOptions, enabled: Boolean) {
 	val context = LocalContext.current
@@ -487,9 +599,12 @@ private fun DiscordPreview(options: DiscordPresenceOptions, enabled: Boolean) {
 		pageNumber = 7,
 		pagesTotal = 20,
 		sourceName = stringResource(R.string.discord_preview_source),
-		coverUrl = null,
+		sourceUrl = "https://example.com/title/sample",
+		coverUrl = "https://example.com/cover.jpg",
 	)
 	val presence = DiscordPresenceFormatter.format(sample, options, labels)
+	val activity = stringResource(presence.activity.label())
+	val colors = MaterialTheme.colorScheme
 	Surface(
 		shape = RoundedCornerShape(16.dp),
 		color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -499,44 +614,57 @@ private fun DiscordPreview(options: DiscordPresenceOptions, enabled: Boolean) {
 			.padding(horizontal = 4.dp, vertical = 4.dp),
 	) {
 		Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-			Text(
-				text = presence.details,
-				style = MaterialTheme.typography.titleMedium,
-				fontWeight = FontWeight.SemiBold,
-				color = if (enabled) {
-					MaterialTheme.colorScheme.onSurface
-				} else {
-					MaterialTheme.colorScheme.onSurfaceVariant
-				},
-			)
-			presence.state?.let { state ->
-				Text(
-					text = state,
-					style = MaterialTheme.typography.bodyMedium,
-					color = MaterialTheme.colorScheme.onSurfaceVariant,
-				)
+			Text(stringResource(R.string.discord_preview), style = MaterialTheme.typography.labelLarge, color = colors.primary)
+			Spacer(Modifier.height(8.dp))
+			Row(verticalAlignment = Alignment.CenterVertically) {
+				Box(Modifier.size(60.dp)) {
+					if (presence.largeImageUrl != null) {
+						Surface(shape = RoundedCornerShape(10.dp), color = colors.secondaryContainer) {
+							Icon(
+								rememberAnyDrawablePainter(R.drawable.ic_novel_book), null,
+								Modifier.size(56.dp).padding(10.dp), tint = colors.onSecondaryContainer,
+							)
+						}
+					}
+					Image(
+						rememberAnyDrawablePainter(R.drawable.ic_launcher_main_art), "Miyorare",
+						Modifier.align(Alignment.BottomEnd).size(if (presence.largeImageUrl == null) 60.dp else 24.dp),
+					)
+				}
+				Column(Modifier.padding(start = 12.dp)) {
+					Text(
+						stringResource(R.string.discord_activity_preview, activity, presence.activityName),
+						style = MaterialTheme.typography.titleMedium,
+						fontWeight = FontWeight.SemiBold,
+						color = colors.onSurface,
+					)
+					Text(presence.details, style = MaterialTheme.typography.bodyMedium, color = colors.onSurface)
+					presence.state?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant) }
+					Text(stringResource(R.string.discord_preview_time), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+				}
 			}
-			presence.largeText?.let { largeText ->
-				Text(
-					text = largeText,
-					style = MaterialTheme.typography.bodySmall,
-					color = MaterialTheme.colorScheme.primary,
-				)
-			}
-			presence.buttonLabel?.let { button ->
+			presence.buttons.forEach { button ->
 				Spacer(Modifier.height(8.dp))
 				Surface(
+					modifier = Modifier.fillMaxWidth(),
 					shape = RoundedCornerShape(10.dp),
 					color = MaterialTheme.colorScheme.primaryContainer,
 					contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
 				) {
 					Text(
-						text = button,
+						text = button.label,
+						textAlign = TextAlign.Center,
 						style = MaterialTheme.typography.labelLarge,
 						modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
 					)
 				}
 			}
+			Spacer(Modifier.height(10.dp))
+			Text(
+				stringResource(R.string.discord_member_preview, activity, presence.memberText),
+				style = MaterialTheme.typography.bodySmall,
+				color = colors.onSurfaceVariant,
+			)
 			if (!enabled) {
 				Spacer(Modifier.height(6.dp))
 				Text(

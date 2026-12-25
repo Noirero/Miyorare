@@ -329,8 +329,9 @@ object DiscordIpcProtocol {
 			args.put("activity", JSONObject.NULL)
 		} else {
 			val activity = JSONObject()
-				.put("name", "Miyorare")
-				.put("type", 0)
+				.put("name", presence.activityName)
+				.put("type", presence.activity.type)
+				.put("status_display_type", presence.memberDisplay.field)
 				.put("details", presence.details)
 			presence.state?.let { activity.put("state", it) }
 			if (presence.startedAtMillis > 0L) {
@@ -339,19 +340,20 @@ object DiscordIpcProtocol {
 					JSONObject().put("start", presence.startedAtMillis),
 				)
 			}
-			val assets = JSONObject()
-			presence.largeImageUrl?.let { assets.put("large_image", it) }
-			presence.largeText?.let { assets.put("large_text", it) }
-			if (assets.length() > 0) activity.put("assets", assets)
-			if (presence.buttonLabel != null && presence.buttonUrl != null) {
-				activity.put(
-					"buttons",
-					org.json.JSONArray().put(
-						JSONObject()
-							.put("label", presence.buttonLabel)
-							.put("url", presence.buttonUrl),
-					),
-				)
+			val assets = JSONObject().put("large_image", presence.largeImageUrl ?: DISCORD_LOGO)
+			if (presence.largeImageUrl == null) {
+				assets.put("large_text", "Miyorare")
+			} else {
+				presence.largeText?.let { assets.put("large_text", it) }
+				assets.put("small_image", DISCORD_LOGO).put("small_text", "Miyorare")
+			}
+			activity.put("assets", assets)
+			if (presence.buttons.isNotEmpty()) {
+				val buttons = org.json.JSONArray()
+				for (button in presence.buttons) {
+					buttons.put(JSONObject().put("label", button.label).put("url", button.url))
+				}
+				activity.put("buttons", buttons)
 			}
 			args.put("activity", activity)
 		}

@@ -19,6 +19,7 @@ import kotlinx.coroutines.withContext
 import org.koitharu.kotatsu.core.LocalizedAppContext
 import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.core.model.getTitle
+import org.koitharu.kotatsu.core.model.isLocal
 import org.koitharu.kotatsu.core.model.isNsfw
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.util.ext.lifecycleScope
@@ -161,6 +162,7 @@ class DiscordRpc @Inject constructor(
 					pageNumber = (state.currentPage + 1).takeIf { state.totalPages > 0 },
 					pagesTotal = state.totalPages.takeIf { it > 0 },
 					sourceName = sourceTitle,
+					sourceUrl = manga.publicUrl.takeUnless { manga.isLocal },
 					coverUrl = coverUrl,
 					startedAtMillis = startedAt,
 					idle = false,
@@ -327,6 +329,9 @@ class DiscordRpc @Inject constructor(
 			AppSettings.KEY_DISCORD_RPC,
 			AppSettings.KEY_DISCORD_RPC_SKIP_NSFW,
 			AppSettings.KEY_DISCORD_PROFILE,
+			AppSettings.KEY_DISCORD_ACTIVITY,
+			AppSettings.KEY_DISCORD_ACTIVITY_NAME,
+			AppSettings.KEY_DISCORD_MEMBER_DISPLAY,
 			AppSettings.KEY_DISCORD_PRIVATE_BEHAVIOUR,
 			AppSettings.KEY_DISCORD_SHOW_TITLE,
 			AppSettings.KEY_DISCORD_SHOW_CHAPTER,

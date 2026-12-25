@@ -3,14 +3,10 @@
     <string name="discord_presence_generic">Sedang membaca di Miyorare</string>
     <string name="discord_kind_manga">Manga</string>
     <string name="discord_kind_novel">Novel</string>
-    <string name="discord_kind_pdf_text">PDF teks</string>
-    <string name="discord_kind_pdf_image">PDF gambar</string>
-    <string name="discord_kind_local_file">File lokal</string>
-    <string name="discord_kind_download">Unduhan</string>
+    <string name="discord_kind_pdf">PDF</string>
     <string name="discord_chapter_only">Bab %1$d</string>
-    <string name="discord_page_of">Halaman %1$d dari %2$d</string>
+    <string name="discord_page_of">Halaman %1$d/%2$d</string>
     <string name="discord_page_only">Halaman %1$d</string>
-    <string name="discord_source_label">Sumber: %1$s</string>
     <string name="discord_button_view_miyorare">Lihat Miyorare</string>
 
     <string name="discord_connection_status">Status koneksi</string>
@@ -38,6 +34,20 @@
     <string name="discord_paused_toast">Status Discord dijeda 1 jam</string>
     <string name="discord_resumed_toast">Status Discord dilanjutkan</string>
 
+    <string name="discord_appearance">Tampilan status</string>
+    <string name="discord_activity">Aktivitas</string>
+    <string name="discord_playing">Memainkan</string>
+    <string name="discord_watching">Menonton</string>
+    <string name="discord_listening">Mendengarkan</string>
+    <string name="discord_competing">Bertanding di</string>
+    <string name="discord_activity_name">Nama aktivitas</string>
+    <string name="discord_name_hint">Gunakan {title} untuk judul dan {source} untuk sumber. Kosongkan untuk kembali ke nama bawaan.</string>
+    <string name="discord_member_display">Tampilan di daftar anggota</string>
+    <string name="discord_member_title">Judul manga</string>
+    <string name="discord_member_chapter">Bab</string>
+    <string name="discord_member_preview">Daftar anggota: %1$s %2$s</string>
+    <string name="discord_activity_preview">%1$s %2$s</string>
+    <string name="discord_preview_time">12:34 berlalu</string>
     <string name="discord_preview">Pratinjau</string>
     <string name="discord_preview_title">Judul contoh</string>
     <string name="discord_preview_source">Sumber contoh</string>
@@ -55,6 +65,7 @@
     <string name="discord_show_cover">Tampilkan cover</string>
     <string name="discord_show_cover_summary">Hanya cover https publik yang dikirim</string>
     <string name="discord_show_source">Tampilkan sumber</string>
+    <string name="discord_source_summary">Tampilkan nama sumber dan tautan ke halaman bacaan jika tersedia tautan publik</string>
     <string name="discord_show_button">Tampilkan tombol “Lihat Miyorare”</string>
     <string name="discord_show_button_summary">Menambah tombol menuju situs Miyorare</string>
     <string name="discord_private_behaviour">Saat membaca konten Private</string>

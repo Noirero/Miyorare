@@ -3,14 +3,10 @@
     <string name="discord_presence_generic">Reading in Miyorare</string>
     <string name="discord_kind_manga">Manga</string>
     <string name="discord_kind_novel">Novel</string>
-    <string name="discord_kind_pdf_text">Text PDF</string>
-    <string name="discord_kind_pdf_image">Image PDF</string>
-    <string name="discord_kind_local_file">Local file</string>
-    <string name="discord_kind_download">Download</string>
-    <string name="discord_chapter_only">Chapter %1$d</string>
-    <string name="discord_page_of">Page %1$d of %2$d</string>
+    <string name="discord_kind_pdf">PDF</string>
+    <string name="discord_chapter_only">Ch. %1$d</string>
+    <string name="discord_page_of">Page %1$d/%2$d</string>
     <string name="discord_page_only">Page %1$d</string>
-    <string name="discord_source_label">Source: %1$s</string>
     <string name="discord_button_view_miyorare">View Miyorare</string>
 
     <string name="discord_connection_status">Connection status</string>
@@ -38,6 +34,20 @@
     <string name="discord_paused_toast">Discord presence paused for 1 hour</string>
     <string name="discord_resumed_toast">Discord presence resumed</string>
 
+    <string name="discord_appearance">How it looks</string>
+    <string name="discord_activity">Activity</string>
+    <string name="discord_playing">Playing</string>
+    <string name="discord_watching">Watching</string>
+    <string name="discord_listening">Listening to</string>
+    <string name="discord_competing">Competing in</string>
+    <string name="discord_activity_name">Activity name</string>
+    <string name="discord_name_hint">Use {title} for the title and {source} for the source. Leave blank to reset.</string>
+    <string name="discord_member_display">Member list shows</string>
+    <string name="discord_member_title">Manga title</string>
+    <string name="discord_member_chapter">Chapter</string>
+    <string name="discord_member_preview">Member list: %1$s %2$s</string>
+    <string name="discord_activity_preview">%1$s %2$s</string>
+    <string name="discord_preview_time">12:34 elapsed</string>
     <string name="discord_preview">Preview</string>
     <string name="discord_preview_title">Sample title</string>
     <string name="discord_preview_source">Sample source</string>
@@ -55,6 +65,7 @@
     <string name="discord_show_cover">Show cover</string>
     <string name="discord_show_cover_summary">Only public https covers are sent</string>
     <string name="discord_show_source">Show source</string>
+    <string name="discord_source_summary">Show the source name and link to the title when a public link is available</string>
     <string name="discord_show_button">Show “View Miyorare” button</string>
     <string name="discord_show_button_summary">Adds a button linking to the Miyorare website</string>
     <string name="discord_private_behaviour">While reading Private content</string>

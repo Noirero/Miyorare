@@ -56,9 +56,12 @@ import org.koitharu.kotatsu.reader.domain.ReaderColorFilter
 import org.koitharu.kotatsu.reader.domain.ReaderCustomTint
 import org.koitharu.kotatsu.reader.domain.ReaderTintBlendMode
 import org.koitharu.kotatsu.search.domain.SearchResultCache
+import org.koitharu.kotatsu.scrobbling.discord.DEFAULT_DISCORD_NAME
+import org.koitharu.kotatsu.scrobbling.discord.DiscordActivity
 import org.koitharu.kotatsu.scrobbling.discord.DiscordFailureCode
 import org.koitharu.kotatsu.scrobbling.discord.DiscordFailureEntry
 import org.koitharu.kotatsu.scrobbling.discord.DiscordFailureLog
+import org.koitharu.kotatsu.scrobbling.discord.DiscordMemberDisplay
 import org.koitharu.kotatsu.scrobbling.discord.DiscordPresenceOptions
 import org.koitharu.kotatsu.scrobbling.discord.DiscordPresenceProfile
 import org.koitharu.kotatsu.scrobbling.discord.DiscordPrivateBehaviour
@@ -1317,6 +1320,10 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 
 	/** Current presence content choices, shared by the reader and the preview. */
 	fun discordPresenceOptions(): DiscordPresenceOptions = DiscordPresenceOptions(
+		activity = prefs.getEnumValue(KEY_DISCORD_ACTIVITY, DiscordActivity.WATCHING),
+		activityName = prefs.getString(KEY_DISCORD_ACTIVITY_NAME, null)?.takeIf { it.isNotBlank() }
+			?: DEFAULT_DISCORD_NAME,
+		memberDisplay = prefs.getEnumValue(KEY_DISCORD_MEMBER_DISPLAY, DiscordMemberDisplay.TITLE),
 		profile = discordPresenceProfile,
 		showTitle = prefs.getBoolean(KEY_DISCORD_SHOW_TITLE, true),
 		showChapter = prefs.getBoolean(KEY_DISCORD_SHOW_CHAPTER, true),
@@ -1844,6 +1851,9 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		const val KEY_DISCORD_RPC = "discord_rpc"
 		const val KEY_DISCORD_RPC_SKIP_NSFW = "discord_rpc_skip_nsfw"
 		const val KEY_DISCORD_PROFILE = "discord_presence_profile"
+		const val KEY_DISCORD_ACTIVITY = "discord_activity"
+		const val KEY_DISCORD_ACTIVITY_NAME = "discord_activity_name"
+		const val KEY_DISCORD_MEMBER_DISPLAY = "discord_member_display"
 		const val KEY_DISCORD_PRIVATE_BEHAVIOUR = "discord_private_behaviour"
 		const val KEY_DISCORD_SHOW_TITLE = "discord_show_title"
 		const val KEY_DISCORD_SHOW_CHAPTER = "discord_show_chapter"

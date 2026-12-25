@@ -10,6 +10,15 @@ enum class DiscordPresenceProfile { FULL, COMPACT, HIDDEN, CUSTOM }
 
 enum class DiscordPrivateBehaviour { GENERIC, EMPTY }
 
+enum class DiscordActivity(val type: Int) { PLAYING(0), WATCHING(3), LISTENING(2), COMPETING(5) }
+
+enum class DiscordMemberDisplay(val field: Int) { NAME(0), TITLE(2), CHAPTER(1) }
+
+const val DEFAULT_DISCORD_NAME = "🌸 Miyorare 🌸"
+const val DISCORD_NAME_LIMIT = 128
+internal const val DISCORD_LOGO = "https://raw.githubusercontent.com/Noirero/Miyorare/" +
+	"60380149b7ef36f9b3c0d861dee4729813b53b76/app/src/main/res/drawable-nodpi/ic_launcher_main_art.webp"
+
 data class DiscordPresenceOptions(
 	val profile: DiscordPresenceProfile = DiscordPresenceProfile.FULL,
 	val showTitle: Boolean = true,
@@ -19,6 +28,9 @@ data class DiscordPresenceOptions(
 	val showSource: Boolean = true,
 	val showButton: Boolean = false,
 	val privateBehaviour: DiscordPrivateBehaviour = DiscordPrivateBehaviour.GENERIC,
+	val activity: DiscordActivity = DiscordActivity.WATCHING,
+	val activityName: String = DEFAULT_DISCORD_NAME,
+	val memberDisplay: DiscordMemberDisplay = DiscordMemberDisplay.TITLE,
 )
 
 data class DiscordPresenceInput(
@@ -32,6 +44,7 @@ data class DiscordPresenceInput(
 	val coverUrl: String? = null,
 	val startedAtMillis: Long = 0L,
 	val idle: Boolean = false,
+	val sourceUrl: String? = null,
 )
 
 data class DiscordPresenceLabels(
@@ -40,7 +53,6 @@ data class DiscordPresenceLabels(
 	val chapterOnly: (Int) -> String,
 	val pageOf: (Int, Int) -> String,
 	val pageOnly: (Int) -> String,
-	val source: (String) -> String,
 	val button: String,
 )
 
@@ -49,36 +61,46 @@ fun Context.discordPresenceLabels(): DiscordPresenceLabels = DiscordPresenceLabe
 	kind = { kind ->
 		getString(
 			when (kind) {
-				DiscordContentKind.MANGA -> R.string.discord_kind_manga
+				DiscordContentKind.MANGA, DiscordContentKind.LOCAL_FILE, DiscordContentKind.DOWNLOAD ->
+					R.string.discord_kind_manga
 				DiscordContentKind.NOVEL -> R.string.discord_kind_novel
-				DiscordContentKind.PDF_TEXT -> R.string.discord_kind_pdf_text
-				DiscordContentKind.PDF_IMAGE -> R.string.discord_kind_pdf_image
-				DiscordContentKind.LOCAL_FILE -> R.string.discord_kind_local_file
-				DiscordContentKind.DOWNLOAD -> R.string.discord_kind_download
+				DiscordContentKind.PDF_TEXT, DiscordContentKind.PDF_IMAGE -> R.string.discord_kind_pdf
 			},
 		)
 	},
 	chapterOnly = { getString(R.string.discord_chapter_only, it) },
 	pageOf = { page, total -> getString(R.string.discord_page_of, page, total) },
 	pageOnly = { getString(R.string.discord_page_only, it) },
-	source = { getString(R.string.discord_source_label, it) },
 	button = getString(R.string.discord_button_view_miyorare),
 )
+
+data class DiscordButton(val label: String, val url: String)
 
 data class DiscordPresence(
 	val details: String,
 	val state: String? = null,
 	val largeImageUrl: String? = null,
 	val largeText: String? = null,
-	val buttonLabel: String? = null,
-	val buttonUrl: String? = null,
+	val buttons: List<DiscordButton> = emptyList(),
 	val startedAtMillis: Long = 0L,
-)
+	val activity: DiscordActivity = DiscordActivity.WATCHING,
+	val activityName: String = DEFAULT_DISCORD_NAME,
+	val memberDisplay: DiscordMemberDisplay = DiscordMemberDisplay.NAME,
+) {
+	val memberText: String get() = when (memberDisplay) {
+		DiscordMemberDisplay.NAME -> activityName
+		DiscordMemberDisplay.TITLE -> details
+		DiscordMemberDisplay.CHAPTER -> state ?: activityName
+	}
+}
 
 object DiscordPresenceFormatter {
 
-	private const val MAX_TEXT = 128
 	private const val BUTTON_URL = "https://miyorare.my.id"
+	private val marker = Regex("""\{(title|source)}""")
+	private val whitespace = Regex("""\s+""")
+	private val publicSuffix = Regex("""[a-z]{2,63}|xn--[a-z0-9-]+""")
+	private val localSuffixes = setOf("local", "localhost", "internal", "lan", "home", "arpa", "onion")
 
 	fun generic(
 		labels: DiscordPresenceLabels,
@@ -86,9 +108,9 @@ object DiscordPresenceFormatter {
 		input: DiscordPresenceInput,
 	): DiscordPresence = DiscordPresence(
 		details = labels.generic,
-		buttonLabel = labels.button.takeIf { options.showButton },
-		buttonUrl = BUTTON_URL.takeIf { options.showButton },
+		buttons = if (options.showButton) listOf(DiscordButton(labels.button, BUTTON_URL)) else emptyList(),
 		startedAtMillis = input.startedAtMillis,
+		activity = options.activity,
 	)
 
 	fun format(
@@ -110,12 +132,16 @@ object DiscordPresenceFormatter {
 		val showSource = options.profile == DiscordPresenceProfile.FULL ||
 			(custom && options.showSource)
 
-		val details = if (showTitle) truncate(input.title) else labels.generic
+		val title = input.title.takeIf { showTitle && it.isNotBlank() }
+		val source = input.sourceName?.takeIf { showSource && it.isNotBlank() }
+		val chapter = input.chapterNumber?.takeIf { showChapter }
+		// Expand once, using only fields allowed by this profile. Unknown markers stay literal.
+		val name = marker.replace(truncate(options.activityName)) {
+			if (it.groupValues[1] == "title") title.orEmpty() else source.orEmpty()
+		}
 		val stateParts = buildList {
-			add(labels.kind(input.kind))
-			if (showChapter) {
-				input.chapterNumber?.let { add(labels.chapterOnly(it)) }
-			}
+			add("📖 ${labels.kind(input.kind)}")
+			chapter?.let { add(labels.chapterOnly(it)) }
 			if (showPage) {
 				val page = input.pageNumber
 				val total = input.pagesTotal
@@ -124,31 +150,56 @@ object DiscordPresenceFormatter {
 					page != null -> add(labels.pageOnly(page))
 				}
 			}
-			if (showSource) {
-				input.sourceName?.takeIf { it.isNotBlank() }?.let { add(labels.source(it)) }
-			}
 		}
+		val cover = input.coverUrl?.takeIf { showCover && isPublicHttps(it) }
 		return DiscordPresence(
-			details = details,
-			state = truncate(stateParts.joinToString(" · ")).takeIf { it.isNotBlank() },
-			largeImageUrl = input.coverUrl?.takeIf { showCover && isPublicHttps(it) },
-			largeText = labels.kind(input.kind).takeIf { showCover },
-			buttonLabel = labels.button.takeIf { options.showButton },
-			buttonUrl = BUTTON_URL.takeIf { options.showButton },
+			details = title?.let { truncate(it) } ?: labels.generic,
+			state = truncate(stateParts.joinToString(" · ")),
+			largeImageUrl = cover,
+			largeText = cover?.let { labels.kind(input.kind) },
+			buttons = buildList {
+				val url = input.sourceUrl
+				if (title != null && source != null && url != null && isSourcePage(url)) {
+					add(DiscordButton(truncate(source, 32), url))
+				}
+				if (options.showButton) add(DiscordButton(labels.button, BUTTON_URL))
+			},
 			startedAtMillis = input.startedAtMillis,
+			activity = options.activity,
+			activityName = truncate(name).ifBlank { DEFAULT_DISCORD_NAME },
+			memberDisplay = when (options.memberDisplay) {
+				DiscordMemberDisplay.TITLE if title == null -> DiscordMemberDisplay.NAME
+				DiscordMemberDisplay.CHAPTER if chapter == null -> DiscordMemberDisplay.NAME
+				else -> options.memberDisplay
+			},
 		)
 	}
 
-	fun isPublicHttps(url: String): Boolean = runCatching {
-		val uri = URI(url)
-		uri.scheme.equals("https", ignoreCase = true) &&
-			!uri.host.isNullOrBlank() &&
-			uri.userInfo == null
-	}.getOrDefault(false)
+	fun isPublicHttps(url: String): Boolean = publicUri(url) != null
 
-	private fun truncate(text: String): String {
-		val clean = text.trim().replace(Regex("\\s+"), " ")
-		return if (clean.length <= MAX_TEXT) clean else clean.take(MAX_TEXT - 1).trimEnd() + "…"
+	private fun publicUri(url: String): URI? = runCatching {
+		val uri = URI(url)
+		val host = uri.host?.lowercase()?.trimEnd('.') ?: return null
+		val suffix = host.substringAfterLast('.')
+		uri.takeIf {
+			uri.scheme.equals("https", ignoreCase = true) && uri.userInfo == null &&
+				'.' in host && publicSuffix.matches(suffix) && suffix !in localSuffixes
+		}
+	}.getOrNull()
+
+	// Only share canonical title pages. Query strings and fragments can contain credentials.
+	private fun isSourcePage(url: String): Boolean {
+		if (url.length > 512) return false
+		val uri = publicUri(url) ?: return false
+		return (uri.port == -1 || uri.port == 443) && uri.query == null && uri.fragment == null &&
+			uri.path.trim('/').isNotBlank() && !uri.path.startsWith("//") &&
+			uri.path.none { it.isISOControl() || it == '\\' }
+	}
+
+	private fun truncate(text: String, limit: Int = DISCORD_NAME_LIMIT): String {
+		val clean = text.trim().replace(whitespace, " ")
+		if (clean.length <= limit) return clean
+		return clean.take(limit - 1).dropLastWhile { it.isHighSurrogate() }.trimEnd() + "…"
 	}
 }
 

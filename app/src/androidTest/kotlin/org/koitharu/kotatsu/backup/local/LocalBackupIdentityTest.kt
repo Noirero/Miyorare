@@ -42,6 +42,8 @@ import org.koitharu.kotatsu.backup.model.MihonBooleanPreferenceValue
 import org.koitharu.kotatsu.backup.model.MihonIntPreferenceValue
 import org.koitharu.kotatsu.backup.model.MihonStringPreferenceValue
 import org.koitharu.kotatsu.core.prefs.RestoredPreferencePolicy
+import org.koitharu.kotatsu.scrobbling.discord.DiscordActivity
+import org.koitharu.kotatsu.scrobbling.discord.DiscordMemberDisplay
 import org.koitharu.kotatsu.core.prefs.SourceSettings
 import org.koitharu.kotatsu.core.util.ext.putAll
 import org.koitharu.kotatsu.mihon.model.mihonMangaId
@@ -796,6 +798,43 @@ class LocalBackupIdentityTest {
 			assertFalse(settings.isAutoUpdateExtensionsEnabled)
 		} finally {
 			prefs.edit().apply { remove(key); remove(other); putAll(previous) }.commit()
+		}
+	}
+
+	@Test
+	fun discordAppearanceDefaultsAndSettingsBackupRoundTrip() = runTest {
+		val context = InstrumentationRegistry.getInstrumentation().targetContext
+		val prefs = PreferenceManager.getDefaultSharedPreferences(context)
+		val keys = setOf(AppSettings.KEY_DISCORD_ACTIVITY, AppSettings.KEY_DISCORD_ACTIVITY_NAME,
+			AppSettings.KEY_DISCORD_MEMBER_DISPLAY)
+		val previous = prefs.all.filterKeys { it in keys }
+		try {
+			val settings = AppSettings(context)
+			prefs.edit().apply { keys.forEach { remove(it) } }.commit()
+			val defaults = settings.discordPresenceOptions()
+			assertEquals(DiscordActivity.WATCHING, defaults.activity)
+			assertEquals("🌸 Miyorare 🌸", defaults.activityName)
+			assertEquals(DiscordMemberDisplay.TITLE, defaults.memberDisplay)
+
+			prefs.edit()
+				.putString(AppSettings.KEY_DISCORD_ACTIVITY, DiscordActivity.LISTENING.name)
+				.putString(AppSettings.KEY_DISCORD_ACTIVITY_NAME, "{title} · {source}")
+				.putString(AppSettings.KEY_DISCORD_MEMBER_DISPLAY, DiscordMemberDisplay.CHAPTER.name)
+				.commit()
+			val backup = ByteArrayOutputStream()
+			ZipOutputStream(backup).use { repository.createBackup(it, null) }
+			prefs.edit().apply { keys.forEach { remove(it) } }.commit()
+			assertEquals(defaults, settings.discordPresenceOptions())
+			ZipInputStream(backup.toByteArray().inputStream()).use { input ->
+				assertTrue(repository.restoreBackup(input, setOf(BackupSection.SETTINGS), null).isAllSuccess)
+			}
+			assertEquals(
+				defaults.copy(activity = DiscordActivity.LISTENING, activityName = "{title} · {source}",
+					memberDisplay = DiscordMemberDisplay.CHAPTER),
+				settings.discordPresenceOptions(),
+			)
+		} finally {
+			prefs.edit().apply { keys.forEach { remove(it) }; putAll(previous) }.commit()
 		}
 	}
 
