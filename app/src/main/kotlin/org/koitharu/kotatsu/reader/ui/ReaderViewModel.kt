@@ -45,7 +45,9 @@ import org.koitharu.kotatsu.bookmarks.domain.Bookmark
 import org.koitharu.kotatsu.bookmarks.domain.BookmarksRepository
 import org.koitharu.kotatsu.core.exceptions.EmptyMangaException
 import org.koitharu.kotatsu.core.model.getPreferredBranch
+import org.koitharu.kotatsu.core.model.isLocal
 import org.koitharu.kotatsu.core.model.isNovelContent
+import org.koitharu.kotatsu.core.model.LocalMangaSource
 import org.koitharu.kotatsu.core.nav.MangaIntent
 import org.koitharu.kotatsu.core.nav.ReaderIntent
 import org.koitharu.kotatsu.core.os.AppShortcutManager
@@ -103,7 +105,9 @@ import org.koitharu.kotatsu.readerjourney.domain.ReaderJourneyCollector
 import org.koitharu.kotatsu.reader.ui.config.ReaderSettings
 import org.koitharu.kotatsu.reader.ui.pager.ReaderPage
 import org.koitharu.kotatsu.reader.ui.pager.ReaderUiState
+import org.koitharu.kotatsu.scrobbling.discord.DiscordContentKind
 import org.koitharu.kotatsu.scrobbling.discord.ui.DiscordRpc
+import org.koitharu.kotatsu.settings.discord.DISCORD_QUICK_PAUSE_MILLIS
 import org.koitharu.kotatsu.stats.domain.StatsCollector
 import java.time.Instant
 import java.io.File
@@ -582,12 +586,42 @@ class ReaderViewModel @Inject constructor(
         }
     }
 
-    fun onStop() {
-        discordRpc.clearRpc()
+    fun startDiscordPresence() {
+        discordRpc.start(uiState, isIncognitoMode, isPeekMode) { state ->
+            val details = mangaDetails.value ?: return@start null
+            val title = details.toManga()
+            discordRpc.presence(
+                manga = title,
+                state = state,
+                coverUrl = title.coverUrl?.takeIf { it.isHttpUrl() } ?: details.sourceManga.coverUrl,
+                kind = discordContentKind(title, state.chapter),
+                isPrivateSpace = favouriteSpace == FavouriteSpace.PRIVATE,
+            )
+        }
     }
 
-    fun onIdle() {
-        discordRpc.setIdle()
+    fun onStop() {
+        discordRpc.stop()
+    }
+
+    /** True when the reader menu should offer the Discord quick pause. */
+    val isDiscordPresenceEnabled: Boolean
+        get() = titleSettings.isDiscordRpcEnabled
+
+    val isDiscordPresencePaused: Boolean
+        get() = titleSettings.isDiscordPaused()
+
+    /** Toggles the one-hour Discord presence pause from the reader menu. */
+    fun toggleDiscordPresencePause() {
+        val pause = !titleSettings.isDiscordPaused()
+        titleSettings.discordPausedUntilMillis = if (pause) {
+            System.currentTimeMillis() + DISCORD_QUICK_PAUSE_MILLIS
+        } else {
+            0L
+        }
+        onShowToast.call(
+            if (pause) R.string.discord_paused_toast else R.string.discord_resumed_toast,
+        )
     }
 
     fun switchMode(newMode: ReaderMode) {
@@ -1206,23 +1240,37 @@ class ReaderViewModel @Inject constructor(
             isEpubPaged = isEpubPaged,
         )
         uiState.value = newState
-        if (isIncognitoMode.value == false) {
+        if (isIncognitoMode.value == false && !isPeekMode.value) {
             val currentManga = m.toManga()
-            if (!isPeekMode.value) {
-                statsCollector.onStateChanged(m.id, state, totalPages)
-                if (!currentManga.isNovelContent) {
-                    readerJourneyCollector.onMangaProgress(
-                        mangaId = currentManga.id,
-                        chapterId = state.chapterId,
-                        page = state.page,
-                        totalPages = totalPages,
-                    )
-                }
+            statsCollector.onStateChanged(m.id, state, totalPages)
+            if (!currentManga.isNovelContent) {
+                readerJourneyCollector.onMangaProgress(
+                    mangaId = currentManga.id,
+                    chapterId = state.chapterId,
+                    page = state.page,
+                    totalPages = totalPages,
+                )
             }
-            // Only http(s) covers work on Discord (URL override or source default); a local custom
-            // image can't be reached by Discord's servers, so fall back to the source cover.
-            val discordCover = m.toManga().coverUrl?.takeIf { it.isHttpUrl() } ?: m.sourceManga.coverUrl
-            discordRpc.updateRpc(m.toManga(), newState, discordCover)
+        }
+    }
+
+    /**
+     * Honest presence label for what is actually open: the PDF route wins,
+     * then novel content, then a local file, then a downloaded chapter of an
+     * online title, and finally a plain online manga chapter.
+     */
+    private fun discordContentKind(
+        manga: Manga,
+        chapter: org.koitharu.kotatsu.parsers.model.MangaChapter,
+    ): DiscordContentKind {
+        pdfRoute.value?.takeIf { it.chapterId == chapter.id }?.let { route ->
+            return if (route.text) DiscordContentKind.PDF_TEXT else DiscordContentKind.PDF_IMAGE
+        }
+        return when {
+            manga.isNovelContent -> DiscordContentKind.NOVEL
+            manga.isLocal -> DiscordContentKind.LOCAL_FILE
+            chapter.source == LocalMangaSource -> DiscordContentKind.DOWNLOAD
+            else -> DiscordContentKind.MANGA
         }
     }
 

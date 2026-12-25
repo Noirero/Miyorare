@@ -383,6 +383,14 @@ class ReaderActivity :
                 onShowUpscalePreview = ::showUpscalePreview,
                 canSearchBook = { readerManager.isEpub || displayedPdf != null },
                 isUpscaleActive = { UpscaleEffect.activePages.value.isNotEmpty() },
+                onToggleDiscordPause = { viewModel.toggleDiscordPresencePause() },
+                discordPauseTitle = {
+                    when {
+                        !viewModel.isDiscordPresenceEnabled -> null
+                        viewModel.isDiscordPresencePaused -> R.string.discord_resume_menu
+                        else -> R.string.discord_pause_menu
+                    }
+                },
                 isLandscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE,
             ),
         )
@@ -413,6 +421,11 @@ class ReaderActivity :
             scrollTimer.onUserInteraction()
         }
         idlingDetector.onUserInteraction()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        viewModel.startDiscordPresence()
     }
 
     override fun onResume() {
@@ -534,7 +547,6 @@ class ReaderActivity :
 
     override fun onIdle() {
         viewModel.saveCurrentState(readerManager.currentReader?.getCurrentState())
-        viewModel.onIdle()
     }
 
     override fun onVisibilityChanged(v: View, visibility: Int) {

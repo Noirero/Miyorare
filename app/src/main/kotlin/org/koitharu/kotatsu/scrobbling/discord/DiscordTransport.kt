@@ -1,0 +1,616 @@
+package org.koitharu.kotatsu.scrobbling.discord
+
+import android.content.Context
+import android.os.Process
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
+import org.json.JSONObject
+import org.koitharu.kotatsu.core.prefs.AppSettings
+import java.util.UUID
+import javax.inject.Inject
+import javax.inject.Singleton
+
+enum class DiscordTransportStatus {
+	NOT_INSTALLED, SELECT_APP, NOT_TRIED, CONNECTING, TEST_PASSED, READY, CONNECTED,
+	WAITING_READER, HIDDEN, PUBLISHING, READY_TIMEOUT, UPDATE_TIMEOUT, UPDATE_REJECTED, ENDED,
+	NOT_LOGGED_IN, REJECTED, DISCONNECTED, UPDATE_FAILED, CLOSED,
+	CLEARING, CLEAR_FAILED, PRIVATE, INCOGNITO, PEEK, SOURCE, CATEGORY, HOURS, NSFW,
+}
+
+internal typealias DiscordReading = suspend () -> DiscordReadingResult?
+
+internal data class DiscordProvider(
+	val packageName: String,
+	val serviceName: String,
+	val uid: Int,
+	val label: String = packageName,
+)
+
+internal data class DiscordApps(val providers: List<DiscordProvider>, val selected: String?) {
+	val packages get() = providers.map { it.packageName }
+	val labels get() = providers.map {
+		if (it.label == it.packageName) it.label else "${it.label} (${it.packageName})"
+	}
+}
+
+internal interface DiscordLink {
+	fun bind(): Boolean
+	fun ping(): Boolean
+	fun send(frame: String)
+	fun close()
+
+	interface Listener {
+		fun opened()
+		fun frame(json: String)
+		fun closed(code: Int)
+	}
+}
+
+@Singleton
+class InstalledDiscordTransport @Inject constructor(
+	@ApplicationContext context: Context,
+	private val settings: AppSettings,
+) {
+	private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
+	private val session = DiscordSession(
+		scope = scope,
+		discover = context::discordProviders,
+		preference = { settings.confirmedDiscordProvider },
+		allowed = { settings.isDiscordRpcEnabled && !settings.isDiscordPaused() },
+		failure = settings::recordDiscordFailure,
+		pid = Process.myPid(),
+		link = { provider, listener -> DiscordBinding(context, scope, provider, listener) },
+	)
+	val status: StateFlow<DiscordTransportStatus> = session.status
+	internal val apps: StateFlow<DiscordApps> = session.apps
+
+	init {
+		scope.launch {
+			settings.observe(AppSettings.KEY_DISCORD_RPC, AppSettings.KEY_DISCORD_PAUSED_UNTIL, AppSettings.KEY_DISCORD_PROVIDER)
+				.drop(1)
+				.collect { key ->
+					if (key == AppSettings.KEY_DISCORD_PROVIDER) session.refresh()
+					session.settingsChanged()
+				}
+		}
+	}
+
+	fun refresh() {
+		scope.launch { session.refresh() }
+	}
+
+	fun select(packageName: String) {
+		scope.launch {
+			if (packageName !in apps.value.packages) return@launch
+			settings.discordProviderPackage = packageName
+			session.refresh()
+			session.settingsChanged()
+		}
+	}
+
+	fun testConnection() {
+		scope.launch { session.testConnection() }
+	}
+
+	internal fun update(read: DiscordReading, page: Boolean = false) {
+		scope.launch { session.update(read, page) }
+	}
+
+	internal fun stop(read: DiscordReading) {
+		scope.launch { session.stop(read) }
+	}
+
+	internal fun waiting(read: DiscordReading) {
+		scope.launch { session.waiting(read) }
+	}
+}
+
+/** All state transitions run on the transport's serial dispatcher, including Binder callbacks. */
+internal class DiscordSession(
+	private val scope: CoroutineScope,
+	private val discover: () -> List<DiscordProvider>,
+	private val preference: () -> String?,
+	private val allowed: () -> Boolean,
+	private val failure: (DiscordFailureCode) -> Unit,
+	private val pid: Int,
+	private val link: (DiscordProvider, DiscordLink.Listener) -> DiscordLink,
+) {
+	val status = MutableStateFlow(DiscordTransportStatus.NOT_TRIED)
+	val apps = MutableStateFlow(DiscordApps(emptyList(), null))
+	private var provider: DiscordProvider? = null
+	private var active: Attempt? = null
+	private var clearing: Attempt? = null
+	private var latest: DiscordReading? = null
+	private var resolving: Job? = null
+	private var renewal: Job? = null
+	private var pageDelay: Job? = null
+	private var pagePending = false
+	private var nonce: String? = null
+	private var timer: Job? = null
+	private var retries = 0
+	private var backingOff = false
+	private var stopped = false
+	private var probing = false
+	private var awaitingPage = false
+	private var published = false
+	private var lastFailure: DiscordFailureEntry? = null
+
+	fun refresh() {
+		val providers = runCatching { discover() }.getOrElse {
+			clear()
+			provider = null
+			apps.value = DiscordApps(emptyList(), null)
+			status.value = DiscordTransportStatus.DISCONNECTED
+			record(DiscordFailureCode.DISCONNECTED)
+			return
+		}
+		// Advertising the action alone is not consent to receive reading details.
+		val preferred = preference() ?: "com.discord"
+		val selected = providers.firstOrNull { it.packageName == preferred }
+		apps.value = DiscordApps(providers, selected?.packageName)
+		if (selected != provider) {
+			clear()
+			provider = selected
+			status.value = DiscordTransportStatus.NOT_TRIED
+		}
+		if (selected == null) {
+			status.value = if (providers.isEmpty()) {
+				DiscordTransportStatus.NOT_INSTALLED
+			} else {
+				DiscordTransportStatus.SELECT_APP
+			}
+		}
+	}
+
+	fun update(read: DiscordReading, page: Boolean = false) {
+		if (latest != null && latest !== read) clear()
+		if (!allowed()) return clear()
+		if (provider != null && provider?.packageName != (preference() ?: "com.discord")) refresh()
+		if (stopped) return
+		awaitingPage = false
+		if (probing && active?.connected == true) {
+			timer?.cancel()
+			timer = null
+			probing = false
+		}
+		if (latest == null) status.value = DiscordTransportStatus.WAITING_READER
+		latest = read
+		if (page && pageDelay != null) pagePending = true
+		else resolve()
+	}
+
+	fun stop(read: DiscordReading) {
+		if (latest === read) clear()
+	}
+
+	fun waiting(read: DiscordReading) {
+		if (!allowed()) return clear()
+		if (!probing) clear()
+		awaitingPage = true
+		latest = read
+		status.value = DiscordTransportStatus.WAITING_READER
+	}
+
+	fun settingsChanged() {
+		if (!allowed()) clear()
+		else if (latest == null && !probing) testConnection()
+	}
+
+	// Never replay a formatted card: privacy, the schedule and the page can change during a bind.
+	private fun resolve() {
+		val read = latest ?: return
+		resolving?.cancel()
+		resolving = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+			val presence = try {
+				withTimeout(10_000) { read() }
+			} catch (e: Exception) {
+				if (e is CancellationException && e !is TimeoutCancellationException) throw e
+				if (!isActive || latest !== read) return@launch
+				clear()
+				status.value = DiscordTransportStatus.UPDATE_FAILED
+				record(DiscordFailureCode.UPDATE_FAILED)
+				return@launch
+			}
+			if (!isActive || latest !== read) return@launch
+			if (!allowed()) return@launch clear()
+			if (presence !is DiscordPresence) {
+				clear()
+				status.value = when (presence) {
+					DiscordSuppression.PRIVATE -> DiscordTransportStatus.PRIVATE
+					DiscordSuppression.INCOGNITO -> DiscordTransportStatus.INCOGNITO
+					DiscordSuppression.PEEK -> DiscordTransportStatus.PEEK
+					DiscordSuppression.SOURCE -> DiscordTransportStatus.SOURCE
+					DiscordSuppression.CATEGORY -> DiscordTransportStatus.CATEGORY
+					DiscordSuppression.HOURS -> DiscordTransportStatus.HOURS
+					DiscordSuppression.NSFW -> DiscordTransportStatus.NSFW
+					else -> DiscordTransportStatus.HIDDEN
+				}
+				return@launch
+			}
+			if (backingOff) return@launch
+			if (provider != null && provider?.packageName != (preference() ?: "com.discord")) {
+				refresh()
+				return@launch
+			}
+			if (active?.connected == true) {
+				publish(presence)
+			} else if (active == null && timer == null) {
+				refresh()
+				if (provider == null) {
+					recordMissingProvider()
+					return@launch
+				}
+				latest = read
+				connect()
+			}
+		}
+	}
+
+	fun testConnection() {
+		refresh()
+		if (provider == null) {
+			recordMissingProvider()
+			return
+		}
+		val current = active
+		if (current != null) {
+			if (!current.connected) return
+			if (runCatching { current.binding.ping() }.getOrDefault(false)) {
+				if (probing) holdReady()
+				return
+			}
+			return disconnected()
+		}
+		val reading = latest
+		val waiting = awaitingPage
+		clear()
+		latest = reading
+		awaitingPage = waiting
+		probing = true
+		connect()
+	}
+
+	private fun recordMissingProvider() {
+		when (status.value) {
+			DiscordTransportStatus.NOT_INSTALLED -> record(DiscordFailureCode.NOT_INSTALLED)
+			DiscordTransportStatus.SELECT_APP -> record(DiscordFailureCode.SELECT_APP)
+			else -> Unit
+		}
+	}
+
+	fun clear() {
+		stopped = false
+		awaitingPage = false
+		probing = false
+		retries = 0
+		latest = null
+		val attempt = active
+		if (published && attempt != null) {
+			cancelPending()
+			active = null
+			published = false
+			clearing = attempt
+			status.value = DiscordTransportStatus.CLEARING
+			attempt.removeActivity()
+			return
+		}
+		when (status.value) {
+			DiscordTransportStatus.CONNECTED -> status.value = DiscordTransportStatus.ENDED
+			DiscordTransportStatus.READY, DiscordTransportStatus.CONNECTING,
+			DiscordTransportStatus.PUBLISHING -> status.value = DiscordTransportStatus.CLOSED
+			else -> Unit
+		}
+		release()
+	}
+
+	private fun connect() {
+		val target = provider ?: return
+		if (latest != null && !allowed()) return clear()
+		status.value = DiscordTransportStatus.CONNECTING
+		val attempt = Attempt(target)
+		active = attempt
+		timer = scope.launch {
+			delay(5_000)
+			if (active === attempt && !attempt.connected) {
+				release()
+				status.value = DiscordTransportStatus.READY_TIMEOUT
+				record(DiscordFailureCode.READY_TIMEOUT)
+				retry()
+			}
+		}
+		if (!runCatching { attempt.binding.bind() }.getOrDefault(false)) disconnected()
+	}
+
+	private inner class Attempt(target: DiscordProvider) : DiscordLink.Listener {
+		val binding = link(target, this)
+		private var clearNonce: String? = null
+		private var deadline: Job? = null
+		private var opened = false
+		private var ready = false
+		val connected get() = opened && ready
+
+		private fun dispatch(action: () -> Unit) {
+			scope.launch { if (active === this@Attempt || clearNonce != null) action() }
+		}
+
+		// A successful send only means the service took the frame. Keep its callback alive
+		// until the matching removal reply, even after the reader scope has gone away.
+		fun removeActivity() {
+			val id = UUID.randomUUID().toString()
+			clearNonce = id
+			try {
+				binding.send(DiscordIpcProtocol.setActivityPayload(null, pid, id))
+				deadline = scope.launch {
+					delay(10_000)
+					finishRemoval(false)
+				}
+			} catch (_: Exception) {
+				finishRemoval(false)
+			}
+		}
+
+		private fun finishRemoval(accepted: Boolean) {
+			deadline?.cancel()
+			clearNonce = null
+			runCatching { binding.close() }
+			if (!accepted) record(DiscordFailureCode.CLEAR_FAILED)
+			if (clearing !== this) return
+			clearing = null
+			if (status.value == DiscordTransportStatus.CLEARING) {
+				status.value = if (accepted) DiscordTransportStatus.ENDED else DiscordTransportStatus.CLEAR_FAILED
+			}
+		}
+
+		override fun opened() = dispatch {
+			if (clearNonce != null) return@dispatch
+			opened = true
+			if (ready) connected()
+		}
+
+		override fun frame(json: String) = dispatch {
+			val event = runCatching { JSONObject(json) }.getOrNull() ?: return@dispatch
+			if (clearNonce != null) {
+				if (event.optString("nonce") == clearNonce && event.optString("cmd") == "SET_ACTIVITY") {
+					finishRemoval(event.isNull("evt") && event.has("data") && event.isNull("data"))
+				}
+				return@dispatch
+			}
+			when (event.optString("evt")) {
+				"READY" -> if (!ready) {
+					ready = true
+					if (opened) connected()
+				}
+				"ERROR" -> if (!ready) {
+					rejected(DiscordIpcProtocol.notLoggedIn(event))
+				} else if (nonce != null && (event.isNull("nonce") || matches(event))) {
+					updateFailed(DiscordFailureCode.UPDATE_REJECTED, rebind = retries > 0)
+				} else if (probing && nonce == null) {
+					rejected(DiscordIpcProtocol.notLoggedIn(event))
+				}
+				else -> if (event.isNull("evt") && matches(event)) {
+					if (event.optJSONObject("data") == null) updateFailed(DiscordFailureCode.UPDATE_FAILED)
+					else acknowledged()
+				}
+			}
+		}
+
+		private fun matches(event: JSONObject) = nonce != null &&
+			event.optString("cmd") == "SET_ACTIVITY" && event.optString("nonce") == nonce
+
+		override fun closed(code: Int) = dispatch {
+			if (clearNonce != null) finishRemoval(false)
+			else if (!ready && code == 4006) rejected(true) else disconnected()
+		}
+	}
+
+	private fun connected() {
+		timer?.cancel()
+		timer = null
+		if (latest != null && !awaitingPage) {
+			resolve()
+		} else if (allowed()) {
+			holdReady()
+		} else {
+			probing = false
+			release()
+			status.value = DiscordTransportStatus.TEST_PASSED
+		}
+	}
+
+	// Let a reader reuse the live READY connection. The probe itself never sends an activity.
+	private fun holdReady() {
+		timer?.cancel()
+		status.value = if (awaitingPage) DiscordTransportStatus.WAITING_READER else DiscordTransportStatus.READY
+		timer = scope.launch {
+			delay(60_000)
+			probing = false
+			release()
+			status.value = if (awaitingPage) DiscordTransportStatus.WAITING_READER else DiscordTransportStatus.TEST_PASSED
+		}
+	}
+
+	private fun publish(presence: DiscordPresence) {
+		probing = false
+		timer?.cancel()
+		renewal?.cancel()
+		pageDelay?.cancel()
+		pagePending = false
+		try {
+			status.value = DiscordTransportStatus.PUBLISHING
+			nonce = send(presence)
+			published = true
+			timer = scope.launch {
+				delay(10_000)
+				updateFailed(DiscordFailureCode.UPDATE_TIMEOUT)
+			}
+			pageDelay = scope.launch {
+				delay(16_000)
+				pageDelay = null
+				if (pagePending) resolve()
+			}
+			renewal = scope.launch {
+				delay(120_000)
+				resolve()
+			}
+		} catch (_: Exception) {
+			disconnected()
+		}
+	}
+
+	private fun acknowledged() {
+		timer?.cancel()
+		timer = null
+		nonce = null
+		retries = 0
+		status.value = DiscordTransportStatus.CONNECTED
+	}
+
+	private fun send(presence: DiscordPresence?): String {
+		val id = UUID.randomUUID().toString()
+		checkNotNull(active).binding.send(DiscordIpcProtocol.setActivityPayload(presence, pid, id))
+		return id
+	}
+
+	private fun cancelPending() {
+		backingOff = false
+		resolving?.cancel()
+		renewal?.cancel()
+		pageDelay?.cancel()
+		pageDelay = null
+		pagePending = false
+		timer?.cancel()
+		timer = null
+		nonce = null
+	}
+
+	private fun release() {
+		cancelPending()
+		val attempt = active
+		active = null
+		published = false
+		runCatching { attempt?.binding?.close() }
+	}
+
+	private fun rejected(notLoggedIn: Boolean) {
+		release()
+		probing = false
+		stopped = latest != null
+		status.value = if (notLoggedIn) DiscordTransportStatus.NOT_LOGGED_IN else DiscordTransportStatus.REJECTED
+		record(if (notLoggedIn) DiscordFailureCode.NOT_LOGGED_IN else DiscordFailureCode.REJECTED)
+	}
+
+	private fun disconnected() {
+		release()
+		status.value = DiscordTransportStatus.DISCONNECTED
+		record(DiscordFailureCode.DISCONNECTED)
+		retry()
+	}
+
+	private fun updateFailed(code: DiscordFailureCode, rebind: Boolean = true) {
+		if (rebind) release() else cancelPending()
+		status.value = when (code) {
+			DiscordFailureCode.UPDATE_TIMEOUT -> DiscordTransportStatus.UPDATE_TIMEOUT
+			DiscordFailureCode.UPDATE_REJECTED -> DiscordTransportStatus.UPDATE_REJECTED
+			else -> DiscordTransportStatus.UPDATE_FAILED
+		}
+		record(code)
+		retry()
+	}
+
+	private fun retry() {
+		if (latest == null && !probing) return
+		if (retries >= 3 || (!probing && !allowed())) {
+			probing = false
+			retries = 0
+			if (latest != null) {
+				stopped = true
+				// Re-arm on a later reader event, without waking Discord on a timer.
+				timer = scope.launch {
+					delay(60_000)
+					timer = null
+					stopped = false
+				}
+			}
+			return
+		}
+		val wait = DiscordReconnectBackoff.delayMillis(++retries)
+		backingOff = true
+		timer = scope.launch {
+			delay(wait)
+			timer = null
+			backingOff = false
+			if (latest != null && !awaitingPage) resolve() else if (probing) connect()
+		}
+	}
+
+	private fun record(code: DiscordFailureCode) {
+		val now = System.currentTimeMillis()
+		val previous = lastFailure
+		if (previous?.code == code && now - previous.timeMillis < 60_000L) return
+		lastFailure = DiscordFailureEntry(now, code)
+		runCatching { failure(code) }
+	}
+}
+
+object DiscordIpcProtocol {
+	fun notLoggedIn(event: JSONObject): Boolean {
+		val data = event.optJSONObject("data") ?: return false
+		val message = data.optString("message")
+		return data.optInt("code") == 4006 || message.contains("not logged in", ignoreCase = true) ||
+			message.contains("not signed in", ignoreCase = true)
+	}
+
+	fun setActivityPayload(presence: DiscordPresence?, pid: Int, nonce: String): String {
+		val args = JSONObject().put("pid", pid)
+		if (presence == null) {
+			args.put("activity", JSONObject.NULL)
+		} else {
+			val activity = JSONObject()
+				.put("name", DEFAULT_DISCORD_NAME)
+				.put("type", presence.activity.type)
+				.put("status_display_type", presence.memberDisplay.field)
+				.put("details", presence.details)
+			presence.state?.let { activity.put("state", it) }
+			if (presence.startedAtMillis > 0L) {
+				activity.put(
+					"timestamps",
+					JSONObject().put("start", presence.startedAtMillis),
+				)
+			}
+			val assets = JSONObject().put("large_image", presence.largeImageUrl ?: DISCORD_LOGO)
+			if (presence.largeImageUrl == null) {
+				assets.put("large_text", "Miyorare")
+			} else {
+				presence.largeText?.let { assets.put("large_text", it) }
+				assets.put("small_image", DISCORD_LOGO).put("small_text", "Miyorare")
+			}
+			activity.put("assets", assets)
+			if (presence.buttons.isNotEmpty()) {
+				val buttons = org.json.JSONArray()
+				for (button in presence.buttons) {
+					buttons.put(JSONObject().put("label", button.label).put("url", button.url))
+				}
+				activity.put("buttons", buttons)
+			}
+			args.put("activity", activity)
+		}
+		return JSONObject()
+			.put("cmd", "SET_ACTIVITY")
+			.put("args", args)
+			.put("nonce", nonce)
+			.toString()
+	}
+}

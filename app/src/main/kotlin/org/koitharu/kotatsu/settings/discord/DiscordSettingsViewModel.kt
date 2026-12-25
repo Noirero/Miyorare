@@ -3,49 +3,75 @@ package org.koitharu.kotatsu.settings.discord
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.flatMapLatest
-import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.transformLatest
 import kotlinx.coroutines.plus
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.ui.BaseViewModel
-import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
-import org.koitharu.kotatsu.scrobbling.discord.data.DiscordRepository
+import org.koitharu.kotatsu.scrobbling.discord.DiscordFailureEntry
+import org.koitharu.kotatsu.scrobbling.discord.InstalledDiscordTransport
 import javax.inject.Inject
+
+/** How long the quick pause lasts, in settings and in the reader menu. */
+const val DISCORD_QUICK_PAUSE_MILLIS = 60L * 60L * 1000L
 
 @HiltViewModel
 class DiscordSettingsViewModel @Inject constructor(
 	private val settings: AppSettings,
-	private val repository: DiscordRepository,
+	private val transport: InstalledDiscordTransport,
 ) : BaseViewModel() {
 
-	val tokenState: StateFlow<TokenState> = settings.observe(AppSettings.KEY_DISCORD_RPC)
-		.combine(settings.observeDiscordTokenChanges()) { _, _ -> Unit }
-		.flatMapLatest { checkToken() }
-		.stateIn(viewModelScope + Dispatchers.Default, SharingStarted.Eagerly, TokenState.CHECKING)
+	val status = transport.status
+	internal val apps = transport.apps
 
-	fun saveToken(value: String?) {
-		settings.discordToken = value
+	/** Coarse on-device failure history (times and codes only). */
+	val failureHistory: StateFlow<List<DiscordFailureEntry>> =
+		settings.observe(AppSettings.KEY_DISCORD_FAILURE_HISTORY)
+			.map { settings.discordFailureHistory() }
+			.stateIn(
+				viewModelScope + Dispatchers.Default,
+				SharingStarted.Eagerly,
+				settings.discordFailureHistory(),
+			)
+
+	/** Quick-pause deadline; 0 or past means presence is not paused. */
+	val pausedUntilMillis: StateFlow<Long> =
+		settings.observe(AppSettings.KEY_DISCORD_PAUSED_UNTIL)
+			.transformLatest {
+				val deadline = settings.discordPausedUntilMillis
+				emit(deadline)
+				val remaining = deadline - System.currentTimeMillis()
+				if (remaining > 0) {
+					delay(remaining)
+					emit(0L)
+				}
+			}
+			.stateIn(
+				viewModelScope + Dispatchers.Default,
+				SharingStarted.Eagerly,
+				settings.discordPausedUntilMillis,
+			)
+
+	fun refreshStatus() = transport.refresh()
+
+	fun selectApp(packageName: String) = transport.select(packageName)
+
+	fun testConnection() = transport.testConnection()
+
+	/** Quick pause for one hour, or resume immediately when already paused. */
+	fun toggleQuickPause() {
+		settings.discordPausedUntilMillis = if (settings.isDiscordPaused()) {
+			0L
+		} else {
+			System.currentTimeMillis() + DISCORD_QUICK_PAUSE_MILLIS
+		}
 	}
 
-	private fun checkToken(): Flow<TokenState> = flow {
-		val token = settings.discordToken
-		if (!settings.isDiscordRpcEnabled) {
-			emit(if (token == null) TokenState.EMPTY else TokenState.SAVED)
-			return@flow
-		}
-		if (token == null) {
-			emit(TokenState.REQUIRED)
-			return@flow
-		}
-		emit(TokenState.CHECKING)
-		emit(runCatchingCancellable { repository.checkToken(token) }.fold(
-			onSuccess = { TokenState.VALID },
-			onFailure = { TokenState.fromFailure(it) },
-		))
+	fun clearFailureHistory() {
+		settings.clearDiscordFailureHistory()
 	}
 }

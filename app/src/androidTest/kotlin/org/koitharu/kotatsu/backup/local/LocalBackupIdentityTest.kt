@@ -42,6 +42,8 @@ import org.koitharu.kotatsu.backup.model.MihonBooleanPreferenceValue
 import org.koitharu.kotatsu.backup.model.MihonIntPreferenceValue
 import org.koitharu.kotatsu.backup.model.MihonStringPreferenceValue
 import org.koitharu.kotatsu.core.prefs.RestoredPreferencePolicy
+import org.koitharu.kotatsu.scrobbling.discord.DiscordActivity
+import org.koitharu.kotatsu.scrobbling.discord.DiscordMemberDisplay
 import org.koitharu.kotatsu.core.prefs.SourceSettings
 import org.koitharu.kotatsu.core.util.ext.putAll
 import org.koitharu.kotatsu.mihon.model.mihonMangaId
@@ -800,23 +802,80 @@ class LocalBackupIdentityTest {
 	}
 
 	@Test
-	fun discordTokenMigratesLocallyAndCannotBeExportedOrRestored() = runTest {
+	fun discordAppearanceDefaultsAndSettingsBackupRoundTrip() = runTest {
 		val context = InstrumentationRegistry.getInstrumentation().targetContext
 		val prefs = PreferenceManager.getDefaultSharedPreferences(context)
-		val key = AppSettings.KEY_DISCORD_TOKEN
-		val localToken = "fixture-device-only-token"
-		val staleToken = "fixture-legacy-backup-token"
-		val previous = AppSettings(context).discordToken
-		val previousSkipNsfw = prefs.all[AppSettings.KEY_DISCORD_RPC_SKIP_NSFW] as? Boolean
-		val settings = AppSettings(context)
+		val keys = setOf(AppSettings.KEY_DISCORD_ACTIVITY, AppSettings.KEY_DISCORD_ACTIVITY_NAME,
+			AppSettings.KEY_DISCORD_MEMBER_DISPLAY, AppSettings.KEY_DISCORD_PROVIDER)
+		val previous = prefs.all.filterKeys { it in keys }
+		val oldProvider = context.getSharedPreferences("discord_provider", android.content.Context.MODE_PRIVATE)
+		val previousProvider = oldProvider.getString("package", null)
 		try {
-			settings.discordToken = null
-			prefs.edit().putString(key, localToken).commit()
-			val upgraded = AppSettings(context)
-			assertTrue(upgraded.discordToken == localToken)
-			assertFalse(prefs.contains(key))
+			oldProvider.edit().putString("package", "org.example.chat").commit()
+			prefs.edit().remove(AppSettings.KEY_DISCORD_PROVIDER)
+				.putString(AppSettings.KEY_DISCORD_ACTIVITY_NAME, "{title} · {source}").commit()
+			val settings = AppSettings(context)
+			assertFalse(prefs.contains(AppSettings.KEY_DISCORD_ACTIVITY_NAME))
+			assertEquals("org.example.chat", settings.discordProviderPackage)
+			prefs.edit().apply { keys.forEach { remove(it) } }.commit()
+			val defaults = settings.discordPresenceOptions()
+			assertEquals(DiscordActivity.WATCHING, defaults.activity)
+			assertEquals(DiscordMemberDisplay.TITLE, defaults.memberDisplay)
 
-			// Even an old copy still in general settings must be filtered by the exporter.
+			settings.discordProviderPackage = "org.example.chat"
+			prefs.edit()
+				.putString(AppSettings.KEY_DISCORD_ACTIVITY, DiscordActivity.LISTENING.name)
+				.putString(AppSettings.KEY_DISCORD_ACTIVITY_NAME, "{title} · {source}")
+				.putString(AppSettings.KEY_DISCORD_MEMBER_DISPLAY, DiscordMemberDisplay.CHAPTER.name)
+				.commit()
+			val backup = ByteArrayOutputStream()
+			ZipOutputStream(backup).use { repository.createBackup(it, null) }
+			prefs.edit().apply { keys.forEach { remove(it) } }.commit()
+			assertEquals(defaults, settings.discordPresenceOptions())
+			ZipInputStream(backup.toByteArray().inputStream()).use { input ->
+				assertTrue(repository.restoreBackup(input, setOf(BackupSection.SETTINGS), null).isAllSuccess)
+			}
+			assertEquals(
+				defaults.copy(activity = DiscordActivity.LISTENING,
+					memberDisplay = DiscordMemberDisplay.CHAPTER),
+				settings.discordPresenceOptions(),
+			)
+			assertEquals("org.example.chat", settings.discordProviderPackage)
+			assertFalse(prefs.contains(AppSettings.KEY_DISCORD_ACTIVITY_NAME))
+			assertEquals("org.example.chat", settings.confirmedDiscordProvider)
+			oldProvider.edit().remove("package").commit()
+			assertEquals("", settings.confirmedDiscordProvider)
+			settings.discordProviderPackage = "org.example.chat"
+			assertEquals("org.example.chat", settings.confirmedDiscordProvider)
+		} finally {
+			oldProvider.edit().putString("package", previousProvider).commit()
+			prefs.edit().apply { keys.forEach { remove(it) }; putAll(previous) }.commit()
+		}
+	}
+
+	@Test
+	fun legacyDiscordTokenIsPurgedAndCannotBeExportedOrRestored() = runTest {
+		val context = InstrumentationRegistry.getInstrumentation().targetContext
+		val prefs = PreferenceManager.getDefaultSharedPreferences(context)
+		val credentials = context.getSharedPreferences(
+			"miyorare_discord_credentials",
+			android.content.Context.MODE_PRIVATE,
+		)
+		val key = AppSettings.KEY_DISCORD_TOKEN
+		val legacyToken = "fixture-device-only-token"
+		val staleToken = "fixture-legacy-backup-token"
+		val previousSkipNsfw = prefs.all[AppSettings.KEY_DISCORD_RPC_SKIP_NSFW] as? Boolean
+		try {
+			// Simulate an older build: credential in both the dedicated file
+			// and the legacy default preferences.
+			credentials.edit().putString(key, legacyToken).commit()
+			prefs.edit().putString(key, legacyToken).commit()
+			val upgraded = AppSettings(context)
+			assertFalse(prefs.contains(key))
+			assertTrue(credentials.all.isEmpty())
+
+			// Even a stale copy reappearing in general settings (old backup,
+			// manual edit) must be filtered by the exporter.
 			prefs.edit().putString(key, staleToken).commit()
 			val backup = ByteArrayOutputStream()
 			ZipOutputStream(backup).use { repository.createBackup(it, null) }
@@ -828,16 +887,18 @@ class LocalBackupIdentityTest {
 				assertTrue(entry != null)
 				val exportedSettings = input.readBytes().toString(Charsets.UTF_8)
 				assertFalse(exportedSettings.contains(key))
-				assertFalse(exportedSettings.contains(localToken))
+				assertFalse(exportedSettings.contains(legacyToken))
 				assertFalse(exportedSettings.contains(staleToken))
 			}
 
+			// Restoring an old backup must not bring the credential back, while
+			// ordinary presence settings still restore.
 			prefs.edit().remove(key).putBoolean(AppSettings.KEY_DISCORD_RPC_SKIP_NSFW, false).commit()
 			val oldBackup = ByteArrayOutputStream()
 			ZipOutputStream(oldBackup).use { output ->
 				output.putNextEntry(ZipEntry(BackupSection.SETTINGS.entryName))
 				output.write(
-					"""{"$key":{"_t":"string","v":"$staleToken"},"${AppSettings.KEY_DISCORD_RPC_SKIP_NSFW}":{"_t":"bool","v":true}}"""
+					"""{"$key":{"_t":"string","v":"$staleToken"},"discord_activity_name":{"_t":"string","v":"{title} {source}"},"${AppSettings.KEY_DISCORD_RPC_SKIP_NSFW}":{"_t":"bool","v":true}}"""
 						.toByteArray(),
 				)
 				output.closeEntry()
@@ -846,11 +907,13 @@ class LocalBackupIdentityTest {
 				assertTrue(repository.restoreBackup(input, setOf(BackupSection.SETTINGS), null).isAllSuccess)
 			}
 			assertTrue(upgraded.isDiscordRpcSkipNsfw)
-			assertTrue(upgraded.discordToken == localToken)
+			assertFalse(prefs.contains(AppSettings.KEY_DISCORD_ACTIVITY_NAME))
 			assertFalse(prefs.contains(key))
+			assertTrue(credentials.all.isEmpty())
 		} finally {
-			settings.discordToken = previous
+			credentials.edit().clear().commit()
 			val editor = prefs.edit()
+			editor.remove(key)
 			if (previousSkipNsfw == null) editor.remove(AppSettings.KEY_DISCORD_RPC_SKIP_NSFW)
 			else editor.putBoolean(AppSettings.KEY_DISCORD_RPC_SKIP_NSFW, previousSkipNsfw)
 			editor.apply()
@@ -858,13 +921,11 @@ class LocalBackupIdentityTest {
 	}
 
 	@Test
-	fun androidRestoreDiscardsLegacyDiscordTokenBeforeSettingsMigration() {
+	fun androidRestoreDiscardsLegacyDiscordToken() {
 		val context = InstrumentationRegistry.getInstrumentation().targetContext
 		val prefs = PreferenceManager.getDefaultSharedPreferences(context)
 		val key = AppSettings.KEY_DISCORD_TOKEN
 		val otherKey = AppSettings.KEY_DISCORD_RPC_SKIP_NSFW
-		val settings = AppSettings(context)
-		val previousToken = settings.discordToken
 		val previousOtherValue = prefs.all[otherKey] as? Boolean
 		val agent = object : MiyorareAutoBackupAgent() {
 			init {
@@ -874,23 +935,17 @@ class LocalBackupIdentityTest {
 		assertEquals(MiyorareAutoBackupAgent::class.java.name, context.applicationInfo.backupAgentName)
 
 		try {
-			settings.discordToken = null
-			assertTrue(prefs.edit().putString(key, "fixture-restored-token").putBoolean(otherKey, true).commit())
+			assertTrue(prefs.edit().putString(key, "fixture-restored-token")
+				.putString(AppSettings.KEY_DISCORD_ACTIVITY_NAME, "{source}").putBoolean(otherKey, true).commit())
 
 			agent.onRestoreFinished()
 
+			assertFalse(prefs.contains(AppSettings.KEY_DISCORD_ACTIVITY_NAME))
 			assertFalse(prefs.contains(key))
-			assertNull(AppSettings(context).discordToken)
 			assertTrue(prefs.getBoolean(otherKey, false))
-
-			settings.discordToken = "fixture-device-only-token"
-			assertTrue(prefs.edit().putString(key, "fixture-restored-token").commit())
-			agent.onRestoreFinished()
-			assertFalse(prefs.contains(key))
-			assertEquals("fixture-device-only-token", AppSettings(context).discordToken)
 		} finally {
-			settings.discordToken = previousToken
 			val editor = prefs.edit()
+			editor.remove(key)
 			if (previousOtherValue == null) editor.remove(otherKey)
 			else editor.putBoolean(otherKey, previousOtherValue)
 			editor.apply()
