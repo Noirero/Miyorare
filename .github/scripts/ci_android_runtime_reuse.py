@@ -21,7 +21,7 @@ import urllib.request
 import zipfile
 from typing import Any, Callable
 
-SCHEMA = 2
+SCHEMA = 3
 ANDROID_JOB = "Android runtime validation — Android 15"
 REAL_STEP = "Run selected Android 15 runtime validation"
 HISTORY_CLASS = "org.koitharu.kotatsu.history.ui.HistoryScrollBenchmarkTest"
@@ -29,6 +29,10 @@ PROOF_ARTIFACT = "android-runtime-scope-proof"
 PROOF_FILE = "android-runtime-scope-proof.json"
 APK_ARTIFACT = "on-device-cover-debug-apk"
 MACHINERY = frozenset({
+    ".github/scripts/android_runtime_shards.py",
+    ".github/scripts/android_runtime_metrics.py",
+    ".github/scripts/check_android_runtime_inventory.py",
+    ".github/scripts/run-kotatsu-runtime-isolation-test.sh",
     ".github/workflows/pr-compile-unit-check.yml",
     ".github/scripts/select-pr-runtime-tests.sh",
     ".github/scripts/run-selected-android-runtime.sh",
@@ -39,6 +43,10 @@ MACHINERY = frozenset({
     ".github/scripts/check-discovery-focus-stall.py",
 })
 EXECUTION_INPUTS = (
+    ".github/scripts/android_runtime_shards.py",
+    ".github/scripts/android_runtime_metrics.py",
+    ".github/scripts/check_android_runtime_inventory.py",
+    ".github/scripts/android_runtime_report.py",
     ".github/workflows/pr-compile-unit-check.yml",
     ".github/scripts/select-pr-runtime-tests.sh",
     ".github/scripts/run-selected-android-runtime.sh",
@@ -97,8 +105,11 @@ def build_scope(env: dict[str, str], file_bytes: Callable[[str], bytes]) -> dict
         rb"(?m)^\s+uses:\s+reactivecircus/android-emulator-runner@([0-9a-f]{40})\s*$",
         workflow_bytes,
     )
-    if len(runner_shas) != 1:
-        raise ValueError("PR Android runtime must have exactly one pinned emulator session")
+    # One clean cache seed and one matrix invocation, both using the same pinned action.
+    if (len(runner_shas) != 2 or len(set(runner_shas)) != 1
+            or workflow_bytes.count(b"uses: reactivecircus/android-emulator-runner@") != 2
+            or workflow_bytes.count(b"name: Create clean Android 15 snapshot") != 1):
+        raise ValueError("Unexpected Android emulator actions")
     runner_action = "reactivecircus/android-emulator-runner@" + runner_shas[0].decode("ascii")
     inputs = {path: hashlib.sha256(file_bytes(path)).hexdigest() for path in EXECUTION_INPUTS}
     return {
@@ -144,17 +155,17 @@ def eligible_run(run: dict[str, Any], *, current_id: int, workflow_id: int,
     )
 
 
-def real_android_job(jobs: list[dict[str, Any]]) -> bool:
-    for job in jobs:
-        if job.get("name") != ANDROID_JOB or job.get("status") != "completed" or job.get("conclusion") != "success":
-            continue
-        steps = job.get("steps") or []
-        def passed(name: str) -> bool:
-            return any(s.get("name") == name and s.get("status") == "completed"
-                       and s.get("conclusion") == "success" for s in steps)
-        if passed(REAL_STEP):
-            return True
-    return False
+def real_android_job(jobs: list[dict[str, Any]], full: bool) -> bool:
+    def passed(item):
+        return item.get("status") == "completed" and item.get("conclusion") == "success"
+
+    gate = [j for j in jobs if j.get("name") == ANDROID_JOB]
+    shards = [j for j in jobs if j.get("name", "").startswith("Android 15 shard ")]
+    expected = {f"Android 15 shard {i + 1}" for i in range(4 if full else 1)}
+    return (len(gate) == 1 and passed(gate[0]) and len(shards) == len(expected)
+            and {j["name"] for j in shards} == expected
+            and all(passed(j) and {REAL_STEP, "Verify complete shard coverage"} <=
+                    {s["name"] for s in j.get("steps", []) if passed(s)} for j in shards))
 
 
 def artifact_id(artifacts: dict[str, Any], name: str) -> int | None:
@@ -234,7 +245,7 @@ def find_proof(runs: list[dict[str, Any]], jobs_for_run: Callable[[int], list[di
         if not eligible_run(run, current_id=current_id, workflow_id=workflow_id, scope=scope):
             continue
         run_id = int(run["id"])
-        if not real_android_job(jobs_for_run(run_id)):
+        if not real_android_job(jobs_for_run(run_id), scope["runtime"]["full"]):
             continue  # Real selected Android runtime step is mandatory; no reuse chains.
         artifacts = artifacts_for_run(run_id)
         proof_id = artifact_id(artifacts, PROOF_ARTIFACT)

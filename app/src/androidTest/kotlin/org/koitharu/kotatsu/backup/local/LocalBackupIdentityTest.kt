@@ -9,6 +9,8 @@ import androidx.lifecycle.ViewModelStore
 import androidx.preference.PreferenceManager
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.work.Configuration
+import androidx.work.WorkManager
 import dagger.hilt.android.testing.HiltAndroidRule
 import dagger.hilt.android.testing.HiltAndroidTest
 import eu.kanade.tachiyomi.source.CatalogueSource
@@ -137,6 +139,12 @@ class LocalBackupIdentityTest {
 
 	@Before
 	fun setUp() {
+		// Shard runs may start with this class: the Hilt graph needs WorkManager,
+		// which HiltTestApplication does not initialize.
+		val context = InstrumentationRegistry.getInstrumentation().targetContext
+		if (!WorkManager.isInitialized()) {
+			WorkManager.initialize(context, Configuration.Builder().build())
+		}
 		hiltRule.inject()
 		database.clearAllTables()
 		privateSecurity.includePrivateInBackup = false

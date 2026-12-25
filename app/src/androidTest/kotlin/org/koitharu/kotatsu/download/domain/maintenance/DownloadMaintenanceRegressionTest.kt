@@ -112,6 +112,11 @@ class DownloadMaintenanceRegressionTest {
 	private val ids = HashSet<Long>()
 
 	@Before fun setUp() = runBlocking {
+		// Shard runs may start with this class: the Hilt graph needs WorkManager,
+		// which HiltTestApplication does not initialize.
+		if (!WorkManager.isInitialized()) {
+			WorkManager.initialize(context, Configuration.Builder().build())
+		}
 		hilt.inject()
 		db.clearAllTables()
 		root = File(context.cacheDir, "download-maintenance-${System.nanoTime()}").canonicalFile.apply { check(mkdirs()) }
