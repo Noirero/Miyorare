@@ -180,7 +180,7 @@ internal fun SurfaceStyles.material(
 	// included: a near-opaque accent pill inside the rail, not a faint state
 	// layer the glass transparency can wash out. The colour stays bounded
 	// against the category ink above, so label, icon and count stay readable.
-	val overlay = opacity(selection, .55f + .40f * depth)
+	val overlay = readableFill(selection, ink, .55f + .40f * depth, selection)
 	val accentLift = when (choice.style) {
 		SurfaceStyle.CALM -> .55f
 		SurfaceStyle.SOFT -> .89f

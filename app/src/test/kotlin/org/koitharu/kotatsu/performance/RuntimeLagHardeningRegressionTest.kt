@@ -249,7 +249,7 @@ class RuntimeLagHardeningRegressionTest {
 				"it wipes the selected-category pill after a style-switch recreate",
 			header.contains("if(privateFavourites){setTabRippleColor("),
 		)
-		assertFalse(header.contains("elseglass!!.glow"))
+		assertEquals(1, header.split("setTabRippleColor(").size - 1)
 		assertTrue(list.contains("shouldDrawFill=false"))
 		assertTrue(list.contains("shouldDrawStroke=false"))
 		// Default retains glow; user-selectable Thin/None legitimately disable it.
