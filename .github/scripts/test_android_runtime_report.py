@@ -187,6 +187,8 @@ class RuntimeReportTest(unittest.TestCase):
             return report.baseline(BASE, REPO, get)
 
         self.assertEqual(history()[1], {LOCAL: "PASS", MOTION: "FAIL", PREFS: "UNKNOWN"})
+        with patch.dict(artifact, name="android-runtime-evidence-shard-3"):
+            self.assertEqual(history()[1], {LOCAL: "PASS", MOTION: "FAIL", PREFS: "UNKNOWN"})
         for change in (dict(expired=True), dict(created_at="2026-12-15T00:00:00Z"),
                        dict(digest="bad"), dict(workflow_run={"head_sha": BASE})):
             with patch.dict(artifact, change):
