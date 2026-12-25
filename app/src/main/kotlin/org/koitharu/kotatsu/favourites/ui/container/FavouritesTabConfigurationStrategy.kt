@@ -262,12 +262,14 @@ internal class FavouritesTabConfigurationStrategy(
 			ColorStateList.valueOf(
 				glass?.glow ?: ColorUtils.setAlphaComponent(primary, 16),
 			),
+			// Inset on every side so the selected category reads as a pill
+			// inside the rail by shape as well as by colour.
 			InsetDrawable(
 				selectedOverlay,
-				0,
-				(1f * density).roundToInt(),
-				0,
-				(1f * density).roundToInt(),
+				(2f * density).roundToInt(),
+				(3f * density).roundToInt(),
+				(2f * density).roundToInt(),
+				(3f * density).roundToInt(),
 			),
 			null,
 		)

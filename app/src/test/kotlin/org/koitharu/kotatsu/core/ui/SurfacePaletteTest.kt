@@ -95,10 +95,13 @@ class SurfacePaletteTest {
 							}
 							assertTrue(key, transmission in range)
 							if (part == SurfacePart.CATEGORIES) {
-								assertEquals(key, style == SurfaceStyle.RAISED || style == SurfaceStyle.ACRYLIC, material.categoryOverlay ushr 24 == 255)
 								assertEquals(key, material.ink, material.selectedInk)
-								if (style == SurfaceStyle.CALM) assertEquals(key, 0, material.categoryOverlay ushr 24)
-								else assertTrue(key, material.categoryOverlay ushr 24 >= 60)
+								// Every finish, Calm included, marks the selected
+								// category with a near-opaque pill that differs
+								// from the rail and stays readable under the ink.
+								assertTrue(key, material.categoryOverlay ushr 24 >= 235)
+								assertNotEquals(key, material.body, material.categoryOverlay)
+								assertTrue(key, minimumContrast(material.categoryOverlay, material.ink) >= 4.5)
 							}
 						}
 						assertTrue(key, minimumContrast(material.selectedCrest, material.selectedInk) >= 4.5)

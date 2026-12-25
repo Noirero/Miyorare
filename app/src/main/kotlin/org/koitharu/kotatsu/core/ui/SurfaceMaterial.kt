@@ -147,7 +147,7 @@ internal fun SurfaceStyles.material(
 	val fill = readableFill(base, ink, alpha, paper)
 	val glass = if (blur > 0f) opacity(base, alpha) else fill
 	val rail = part == SurfacePart.CATEGORIES
-	val selection = if (rail) toward(paper, tokens.accent, .57f, ink)
+	val selection = if (rail) toward(paper, tokens.accent, .72f, ink)
 		else readableFill(tokens.accent, tokens.onAccent, 1f, tokens.accent)
 	val selectedInk = if (rail) ink else opacity(tokens.onAccent, 1f)
 	val rim = mix(tokens.accent, light, recipe.rim)
@@ -176,12 +176,11 @@ internal fun SurfaceStyles.material(
 	val crest = toward(body, topLight, relief, ink)
 	val lower = if (lightSurface) pigment else dark
 	val recess = toward(body, lower, relief * if (raised || matte) .86f else .65f, ink)
-	// The category is a state layer on an already contrast-protected rail.
-	// Checked Manga and Favourites have their own foreground and need safe endpoints.
-	// Calm glass already carries a low-glare frost. Keep its current category
-	// on the same continuous rail, with the native selected text and icon.
-	val overlay = if (rail && choice.style == SurfaceStyle.CALM) opacity(selection, 0f)
-		else opacity(selection, 1f - recipe.transparency * depth * .75f)
+	// The selected category must read at a glance in every finish, Calm
+	// included: a near-opaque accent pill inside the rail, not a faint state
+	// layer the glass transparency can wash out. The colour stays bounded
+	// against the category ink above, so label, icon and count stay readable.
+	val overlay = opacity(selection, .55f + .40f * depth)
 	val accentLift = when (choice.style) {
 		SurfaceStyle.CALM -> .55f
 		SurfaceStyle.SOFT -> .89f
