@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-./gradlew :kotatsu-runtime-fixture:assembleDebug :kotatsu-runtime:assembleDebug --max-workers=2 --no-daemon --stacktrace
+if [[ "${ANDROID_PREBUILT_APKS:-false}" != true ]]; then
+  ./gradlew :kotatsu-runtime-fixture:assembleDebug :kotatsu-runtime:assembleDebug --max-workers=2 --no-daemon --stacktrace
+fi
+if (( $# == 0 )); then set -- ./gradlew connectedDebugAndroidTest; fi
 
 [[ -z "${ANDROID_METRICS_DIR:-}" ]] || printf '%s\n' "${EPOCHREALTIME:-}" >> "$ANDROID_METRICS_DIR/isolation-install.times" || :
 adb install -r kotatsu-runtime-fixture/build/outputs/apk/debug/kotatsu-runtime-fixture-debug.apk
@@ -38,8 +41,15 @@ fi
 # The host currently has a pre-existing Tsuki JAR repack task that is not configuration-cache safe.
 # Keep this Android acceptance invocation isolated from that unrelated Gradle limitation; the Kotatsu
 # runtime build itself remains configuration-cache compatible and is validated by the normal compile job.
+# With prebuilt APKs the packaging tasks are excluded, and AGP only supports querying their output
+# directory through the configuration cache (the main shard invocation already runs that way), so
+# the opt-out must not apply in that mode.
+config_cache_args=(--no-configuration-cache)
+if [[ "${ANDROID_PREBUILT_APKS:-false}" == true ]]; then
+  config_cache_args=()
+fi
 bash .github/scripts/collect-on-device-cover-evidence.sh \
-  ./gradlew connectedDebugAndroidTest --max-workers=4 --no-daemon --no-configuration-cache --stacktrace \
+  "$@" --max-workers=4 --no-daemon "${config_cache_args[@]}" --stacktrace \
   -Pandroid.testInstrumentationRunnerArguments.class=org.koitharu.kotatsu.local.library.SmartLocalCoverPipelineTest,org.koitharu.kotatsu.core.image.MiyorareImageDiskCacheTest,org.koitharu.kotatsu.kotatsu.runtime.KotatsuRuntimeIsolationTest,org.koitharu.kotatsu.kotatsu.runtime.KotatsuRuntimeRealSourceTest \
   -Pandroid.testInstrumentationRunnerArguments.runtimeFixtureApk="$fixture_apk" \
   -Pandroid.testInstrumentationRunnerArguments.runtimePackApk="$runtime_apk" \
@@ -49,4 +59,8 @@ bash .github/scripts/collect-on-device-cover-evidence.sh \
 # A later connected test invocation can replace the isolation XML.
 if [[ -n "${ANDROID_METRICS_DIR:-}" ]]; then
   cp app/build/outputs/androidTest-results/connected/debug/TEST-*.xml "$ANDROID_METRICS_DIR/isolation.xml" 2>/dev/null || :
+  if [[ "${ANDROID_PREBUILT_APKS:-false}" == true ]]; then
+    mkdir -p app/build/reports/android-runtime-diagnostics/isolation
+    cp "$ANDROID_METRICS_DIR/isolation.xml" app/build/reports/android-runtime-diagnostics/isolation/TEST-isolation.xml
+  fi
 fi

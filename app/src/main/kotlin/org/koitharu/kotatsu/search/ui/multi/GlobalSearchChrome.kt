@@ -1,5 +1,8 @@
 package org.koitharu.kotatsu.search.ui.multi
 
+import org.koitharu.kotatsu.core.prefs.SurfacePart
+import org.koitharu.kotatsu.core.ui.surfaceMaterial
+import org.koitharu.kotatsu.core.ui.StyledSurface
 import android.content.res.ColorStateList
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffColorFilter
@@ -53,7 +56,8 @@ internal class GlobalSearchChrome(private val view: View) {
 		ColorUtils.blendARGB(card, primary, 0.12f), null, MiyorareVisualTokens.RADIUS_SMALL_DP,
 	)
 
-	fun toolbarBackground() = GradientDrawable(
+	fun toolbarBackground() = view.surfaceMaterial(SurfacePart.SEARCH, palette, solid = true)
+		?.let { StyledSurface(view, it, 0f) } ?: GradientDrawable(
 		GradientDrawable.Orientation.TL_BR,
 		intArrayOf(surface, ColorUtils.blendARGB(surface, primary, 0.08f)),
 	)
@@ -90,8 +94,9 @@ internal class GlobalSearchChrome(private val view: View) {
 			intArrayOf(android.R.attr.state_checked),
 			intArrayOf(),
 		)
-		val fills = ColorStateList(states, intArrayOf(card, selected, card))
-		val content = ColorStateList(states, intArrayOf(ColorUtils.setAlphaComponent(onSurface, 97), onSelected, muted))
+		val style = group.surfaceMaterial(SurfacePart.SEARCH, palette, solid = true)
+		val fills = ColorStateList(states, intArrayOf(card, style?.selection ?: selected, style?.solid ?: card))
+		val content = ColorStateList(states, intArrayOf(ColorUtils.setAlphaComponent(onSurface, 97), style?.selectedInk ?: onSelected, style?.ink ?: muted))
 		val ripple = ColorStateList.valueOf(ColorUtils.setAlphaComponent(primary, 36))
 		for (button in group.children.filterIsInstance<MaterialButton>()) {
 			button.backgroundTintList = fills

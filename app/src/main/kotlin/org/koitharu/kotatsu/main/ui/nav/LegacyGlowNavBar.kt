@@ -1,5 +1,10 @@
 package org.koitharu.kotatsu.main.ui.nav
 
+import androidx.compose.runtime.mutableStateMapOf
+import org.koitharu.kotatsu.core.prefs.SurfacePart
+import org.koitharu.kotatsu.core.ui.SurfaceMaterial
+import org.koitharu.kotatsu.core.ui.rememberSurface
+import androidx.compose.runtime.remember
 import android.content.res.ColorStateList
 import android.graphics.PorterDuff
 import android.widget.ImageView
@@ -78,6 +83,8 @@ fun LegacyGlowNavBar(
 	val visibleItems = items.take(MAX_LEGACY_ITEMS)
 	if (visibleItems.isEmpty()) return
 
+	val tabAreas = remember { mutableStateMapOf<Int, Rect>() }
+	val material = if (emphasizeFavourites) rememberSurface(SurfacePart.NAVIGATION) else null
 	val accent = MaterialTheme.colorScheme.primary
 	val lightMode = MaterialTheme.colorScheme.background.luminance() >= 0.5f
 	val preservesBlackIdentity = emphasizeFavourites &&
@@ -178,7 +185,7 @@ fun LegacyGlowNavBar(
 	Box(
 		modifier = modifier
 			.then(
-				if (emphasizeFavourites) {
+				if (material != null) Modifier else if (emphasizeFavourites) {
 					Modifier.drawBehind {
 						val radius = MiyorareFavouritesVisualSpec.BOTTOM_NAV_RADIUS_DP.dp.toPx()
 						drawRoundRect(
@@ -204,6 +211,7 @@ fun LegacyGlowNavBar(
 			.padding(2.dp),
 	) {
 		NavigationMotionSurface(
+			selection = { if (indicatorMoving) null else tabAreas[previewId ?: selectedId] },
 			modifier = Modifier.fillMaxWidth(),
 			shape = barShape,
 			color = Color(navigationBackgroundColor(barContainer.toArgb(), favouritesGlass != null, solidBackground)),
@@ -218,7 +226,9 @@ fun LegacyGlowNavBar(
 					},
 				),
 			),
+			artwork = rememberNavigationArtwork(material),
 			glass = favouritesGlass,
+			material = material,
 		) {
 			Row(
 				modifier = Modifier
@@ -239,6 +249,7 @@ fun LegacyGlowNavBar(
 			) {
 				visibleItems.forEach { item ->
 					LegacyGlowNavItem(
+						material = material,
 						item = item,
 						selected = item.id == (previewId ?: selectedId),
 						showSelectionChrome = !indicatorMoving,
@@ -249,7 +260,11 @@ fun LegacyGlowNavBar(
 						lightMode = lightMode,
 						compactLabel = visibleItems.size >= MAX_LEGACY_ITEMS,
 						modifier = Modifier.weight(1f)
-							.onGloballyPositioned { onTabBounds(item.id, it.boundsInWindow()) },
+							.onGloballyPositioned {
+								val area = it.boundsInWindow()
+								if (material != null) tabAreas[item.id] = area
+								onTabBounds(item.id, area)
+							},
 						onClick = {
 							if (item.id == selectedId) onItemReselected(item.id) else onItemSelected(item.id)
 						},
@@ -264,6 +279,7 @@ fun LegacyGlowNavBar(
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun LegacyGlowNavItem(
+	material: SurfaceMaterial?,
 	item: FloatingNavBarItem,
 	selected: Boolean,
 	showSelectionChrome: Boolean,
@@ -323,6 +339,7 @@ private fun LegacyGlowNavItem(
 		)
 	}
 	val content = when {
+		material != null -> Color(if (selected) material.selectedInk else material.ink)
 		preservesBlackIdentity -> Color.White
 		selected && emphasizeFavourites && lightMode -> accent
 		selected && emphasizeFavourites -> Color.White
@@ -377,7 +394,9 @@ private fun LegacyGlowNavItem(
 				.fillMaxWidth()
 				.height(itemHeight)
 				.then(
-					if (selected && showSelectionChrome && emphasizeFavourites) {
+					if (material != null) {
+						Modifier
+					} else if (selected && showSelectionChrome && emphasizeFavourites) {
 						Modifier
 							.drawBehind {
 								val radius = MiyorareFavouritesVisualSpec.BOTTOM_NAV_ITEM_RADIUS_DP.dp.toPx()

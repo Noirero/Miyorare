@@ -190,7 +190,9 @@ class AppearanceSettingsFragment : BaseComposeSettingsFragment(R.string.settings
         setContent {
             MiyorareSettingsTheme("appearance") {
                 when (topic) {
-                    null -> AppearanceDirectory(settings, fonts, icons) { destination, control ->
+                    null -> AppearanceDirectory(settings, fonts, icons, openStyles = {
+                        open(org.koitharu.kotatsu.settings.appearance.SurfaceStylesFragment::class.java)
+                    }) { destination, control ->
                         val args = Bundle().apply {
                             putString(ARG_TOPIC, destination.name)
                             putInt(ARG_CONTROL, control)

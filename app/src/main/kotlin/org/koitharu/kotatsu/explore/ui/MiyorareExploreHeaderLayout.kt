@@ -1,5 +1,8 @@
 package org.koitharu.kotatsu.explore.ui
 
+import org.koitharu.kotatsu.core.prefs.SurfacePart
+import org.koitharu.kotatsu.core.ui.surfaceMaterial
+import org.koitharu.kotatsu.core.ui.StyledSurface
 import android.content.Context
 import android.content.res.Configuration
 import android.content.res.ColorStateList
@@ -64,6 +67,7 @@ class MiyorareExploreHeaderLayout @JvmOverloads constructor(
 		setBackgroundColor(Color.TRANSPARENT)
 		elevation = 0f
 		val glass = palette.neonGlass()
+		val material = surfaceMaterial(SurfacePart.SEARCH, palette)
 
 		styleContentFilter(
 			findViewById(R.id.toggle_content_filter),
@@ -82,7 +86,8 @@ class MiyorareExploreHeaderLayout @JvmOverloads constructor(
 				}
 			}
 		}
-		findViewById<LinearLayout>(R.id.kind_rail)?.background = GradientDrawable().apply {
+		val rail = findViewById<LinearLayout>(R.id.kind_rail)
+		rail?.background = if (material != null && rail != null) StyledSurface(rail, material, radius) else GradientDrawable().apply {
 			setColor(ColorUtils.blendARGB(glass.railSurface, glass.innerHighlight, 0.10f))
 			cornerRadius = radius
 			setStroke(strokeWidth, glass.borderStrong)
@@ -98,8 +103,8 @@ class MiyorareExploreHeaderLayout @JvmOverloads constructor(
 					}
 				}
 			}
-			setSelectedTabIndicatorColor(glass.selectedBorder)
-			setTabTextColors(glass.contentMuted, glass.content)
+			setSelectedTabIndicatorColor(material?.ink ?: glass.selectedBorder)
+			setTabTextColors(material?.ink ?: glass.contentMuted, material?.ink ?: glass.content)
 			setTabRippleColor(ColorStateList.valueOf(glass.glow))
 			background = ColorDrawable(Color.TRANSPARENT)
 		}
@@ -107,8 +112,8 @@ class MiyorareExploreHeaderLayout @JvmOverloads constructor(
 		findViewById<MaterialButton>(R.id.button_manage)?.apply {
 			// Extensions remains the third segment of the shared rail.
 			backgroundTintList = ColorStateList.valueOf(Color.TRANSPARENT)
-			setTextColor(glass.content)
-			iconTint = ColorStateList.valueOf(glass.content)
+			setTextColor(material?.ink ?: glass.content)
+			iconTint = ColorStateList.valueOf(material?.ink ?: glass.content)
 			cornerRadius = 0
 			this.strokeWidth = 0
 		}
@@ -126,20 +131,21 @@ class MiyorareExploreHeaderLayout @JvmOverloads constructor(
 			intArrayOf(-android.R.attr.state_enabled),
 			intArrayOf(),
 		)
+		val style = group.surfaceMaterial(SurfacePart.SEARCH)
 		val backgrounds = ColorStateList(
 			states,
 			intArrayOf(
-				glass.selectedSurface,
+				style?.selection ?: glass.selectedSurface,
 				ColorUtils.setAlphaComponent(glass.surfaceStrong, 118),
-				ColorUtils.blendARGB(glass.surfaceStrong, glass.innerHighlight, 0.08f),
+				style?.fill ?: ColorUtils.blendARGB(glass.surfaceStrong, glass.innerHighlight, 0.08f),
 			),
 		)
 		val textColors = ColorStateList(
 			states,
 			intArrayOf(
-				glass.content,
+				style?.selectedInk ?: glass.content,
 				ColorUtils.setAlphaComponent(glass.contentMuted, 110),
-				glass.contentMuted,
+				style?.ink ?: glass.contentMuted,
 			),
 		)
 		val strokeColors = ColorStateList(
@@ -154,7 +160,7 @@ class MiyorareExploreHeaderLayout @JvmOverloads constructor(
 			(group.getChildAt(index) as? MaterialButton)?.apply {
 				backgroundTintList = backgrounds
 				setTextColor(textColors)
-				strokeColor = strokeColors
+				strokeColor = style?.let { ColorStateList.valueOf(it.edge) } ?: strokeColors
 				this.strokeWidth = strokeWidth
 				cornerRadius = radius
 				elevation = 0f

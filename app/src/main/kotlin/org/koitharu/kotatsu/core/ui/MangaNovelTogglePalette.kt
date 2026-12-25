@@ -1,5 +1,6 @@
 package org.koitharu.kotatsu.core.ui
 
+import org.koitharu.kotatsu.core.prefs.SurfacePart
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
@@ -17,7 +18,8 @@ import org.koitharu.kotatsu.R
  */
 fun MaterialButtonToggleGroup.applyMangaNovelTogglePalette(palette: MiyorareViewPalette) {
 	val density = resources.displayMetrics.density
-	background = GradientDrawable(
+	val style = surfaceMaterial(SurfacePart.SEARCH, palette)
+	background = style?.let { StyledSurface(this, it, 24f * density) } ?: GradientDrawable(
 		GradientDrawable.Orientation.LEFT_RIGHT,
 		intArrayOf(
 			ColorUtils.blendARGB(palette.surfaceContainer, palette.primary, 0.14f),
@@ -34,7 +36,7 @@ fun MaterialButtonToggleGroup.applyMangaNovelTogglePalette(palette: MiyorareView
 	val fills = ColorStateList(
 		states,
 		intArrayOf(
-			ColorUtils.blendARGB(palette.surfaceContainer, palette.primaryContainer, 0.68f),
+			style?.selection ?: ColorUtils.blendARGB(palette.surfaceContainer, palette.primaryContainer, 0.68f),
 			Color.TRANSPARENT,
 			Color.TRANSPARENT,
 		),
@@ -42,9 +44,9 @@ fun MaterialButtonToggleGroup.applyMangaNovelTogglePalette(palette: MiyorareView
 	val texts = ColorStateList(
 		states,
 		intArrayOf(
-			palette.onPrimaryContainer,
+			style?.selectedInk ?: palette.onPrimaryContainer,
 			ColorUtils.setAlphaComponent(palette.onSurfaceVariant, 112),
-			palette.onSurfaceVariant,
+			style?.ink ?: palette.onSurfaceVariant,
 		),
 	)
 	val ripple = ColorStateList.valueOf(ColorUtils.setAlphaComponent(palette.primary, 36))
@@ -52,6 +54,7 @@ fun MaterialButtonToggleGroup.applyMangaNovelTogglePalette(palette: MiyorareView
 		findViewById<MaterialButton>(id)?.apply {
 			backgroundTintList = fills
 			setTextColor(texts)
+			if (style != null) iconTint = texts
 			rippleColor = ripple
 		}
 	}
