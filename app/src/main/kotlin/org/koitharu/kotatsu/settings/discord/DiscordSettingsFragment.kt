@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -40,6 +41,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -495,16 +498,35 @@ internal fun DiscordOverview(
 		status.busy -> null
 		else -> R.string.discord_test
 	}
+	val statusColor = when {
+		!enabled -> colorResource(R.color.common_red)
+		connected && !paused -> colorResource(R.color.common_green)
+		paused -> colors.primary
+		status.busy -> colors.primary
+		else -> colorResource(R.color.common_red)
+	}
 	Column(Modifier.fillMaxWidth()) {
 		Surface(
 			modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
 			shape = RoundedCornerShape(20.dp),
-			color = colors.surfaceContainer,
+			color = lerp(colors.surfaceContainer, statusColor, 0.18f),
 			contentColor = colors.onSurface,
 		) {
-			Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
-				Column(Modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }) {
-					Text(stringResource(title), style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
+			Row(
+				Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+				verticalAlignment = Alignment.CenterVertically,
+			) {
+				Column(
+					Modifier.weight(1f)
+						.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
+				) {
+					Row(verticalAlignment = Alignment.CenterVertically) {
+						Box(
+							Modifier.size(12.dp).clip(CircleShape).background(statusColor),
+						)
+						Spacer(Modifier.size(8.dp))
+						Text(stringResource(title), style = MaterialTheme.typography.titleMedium, color = statusColor)
+					}
 					val detail = when {
 						status == DiscordTransportStatus.CLEAR_FAILED || status.busy -> status.message()
 						!enabled -> R.string.discord_off_summary
@@ -514,11 +536,17 @@ internal fun DiscordOverview(
 					Text(stringResource(detail), style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
 				}
 				if (action != null) {
-					TextButton(
-						modifier = Modifier.align(Alignment.End).heightIn(min = 48.dp),
-						onClick = if (action == R.string.discord_test) test else togglePause,
+					Surface(
+						shape = RoundedCornerShape(14.dp),
+						color = colors.primary,
+						contentColor = colors.onPrimary,
 					) {
-						Text(stringResource(action), color = colors.primary)
+						TextButton(
+							modifier = Modifier.heightIn(min = 48.dp),
+							onClick = if (action == R.string.discord_test) test else togglePause,
+						) {
+							Text(stringResource(action), color = colors.onPrimary)
+						}
 					}
 				}
 			}

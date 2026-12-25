@@ -14,6 +14,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.core.content.ContextCompat
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertEquals
 import org.junit.Before
@@ -123,9 +124,9 @@ class DiscordConnectionColorsTest {
 		}
 		fun color(id: Int) = textColor(context.getString(id))
 		fun click(id: Int) = compose.onNodeWithText(context.getString(id)).performScrollTo().performClick()
-		assertEquals(colors.onSurface.toArgb(), color(R.string.discord_connected))
+		assertEquals(ContextCompat.getColor(context, R.color.common_green), color(R.string.discord_connected))
 		assertEquals(colors.onSurfaceVariant.toArgb(), color(R.string.discord_status_connected))
-		assertEquals(colors.primary.toArgb(), color(R.string.discord_quick_pause))
+		assertEquals(colors.onPrimary.toArgb(), color(R.string.discord_quick_pause))
 		assertEquals(colors.onSurfaceVariant.toArgb(), color(R.string.discord_online_tip_body))
 		assertEquals(colors.onPrimaryContainer.toArgb(), color(R.string.discord_appearance))
 		for (option in listOf(DiscordTab.PRIVACY, DiscordTab.ADVANCED)) {
@@ -136,8 +137,8 @@ class DiscordConnectionColorsTest {
 			assertEquals(colors.primary.toArgb(), color(R.string.discord_preview))
 		}
 		click(R.string.discord_quick_pause)
-		assertEquals(colors.onSurface.toArgb(), color(R.string.discord_paused))
-		assertEquals(colors.primary.toArgb(), color(R.string.discord_resume))
+		assertEquals(colors.primary.toArgb(), color(R.string.discord_paused))
+		assertEquals(colors.onPrimary.toArgb(), color(R.string.discord_resume))
 		click(R.string.discord_resume)
 		compose.runOnIdle {
 			assertEquals(false, paused.value)
@@ -157,7 +158,7 @@ class DiscordConnectionColorsTest {
 			assertEquals(true, tested)
 			enabled.value = false
 		}
-		assertEquals(colors.onSurface.toArgb(), color(R.string.discord_off))
+		assertEquals(ContextCompat.getColor(context, R.color.common_red), color(R.string.discord_off))
 		compose.onNodeWithText(context.getString(R.string.discord_online_tip)).assertDoesNotExist()
 		compose.onNodeWithText(context.getString(R.string.discord_preview_disabled)).assertExists()
 		click(R.string.discord_appearance)
