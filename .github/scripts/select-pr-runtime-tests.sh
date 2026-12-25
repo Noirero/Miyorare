@@ -401,7 +401,7 @@ plan_path() {
     app/src/main/kotlin/org/koitharu/kotatsu/discovery/*|app/src/androidTest/kotlin/org/koitharu/kotatsu/discovery/*)
       add_discovery_suite ;;
 
-    app/src/main/kotlin/org/koitharu/kotatsu/favourites/ui/container/FavouritesTabConfigurationStrategy.kt|app/src/androidTest/kotlin/org/koitharu/kotatsu/favourites/ui/CategorySelectedOverlayTest.kt)
+    app/src/main/kotlin/org/koitharu/kotatsu/favourites/ui/container/FavouritesTabConfigurationStrategy.kt|app/src/main/kotlin/org/koitharu/kotatsu/core/ui/MiyorareHeaderLayouts.kt|app/src/androidTest/kotlin/org/koitharu/kotatsu/favourites/ui/CategorySelectedOverlayTest.kt)
       add_class org.koitharu.kotatsu.favourites.ui.CategorySelectedOverlayTest
       MAPPED=true ;;
 

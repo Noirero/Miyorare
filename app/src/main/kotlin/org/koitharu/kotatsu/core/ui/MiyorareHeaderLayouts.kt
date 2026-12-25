@@ -490,11 +490,16 @@ class MiyorareFavouritesHeaderLayout @JvmOverloads constructor(
 					rail?.selectedInk ?: glass!!.content
 				},
 			)
-			setTabRippleColor(
-				ColorStateList.valueOf(
-					if (privateFavourites) ColorUtils.setAlphaComponent(palette.primary, 28) else glass!!.glow,
-				),
-			)
+			if (privateFavourites) {
+				setTabRippleColor(
+					ColorStateList.valueOf(ColorUtils.setAlphaComponent(palette.primary, 28)),
+				)
+			}
+			// Normal Modern tab backgrounds already carry their own ripple and the
+			// selected-category pill. TabLayout.setTabRippleColor replaces every
+			// TabView background, so calling it here wiped the pill whenever this
+			// presentation ran after tabs were configured (style switch recreate),
+			// leaving the marker missing until a cold restart reordered the passes.
 		}
 
 		// One rail owns the glass. The Set is context; only the destination carries selection.

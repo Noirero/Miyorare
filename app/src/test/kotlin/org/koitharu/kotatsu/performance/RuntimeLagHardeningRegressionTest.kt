@@ -244,6 +244,12 @@ class RuntimeLagHardeningRegressionTest {
 		assertTrue(normalCategoryOverlay.contains("addState(intArrayOf(),pill(Color.TRANSPARENT))"))
 		assertFalse(normalCategoryOverlay.contains("setStroke("))
 		assertFalse(normalCategoryOverlay.contains("LayerDrawable("))
+		assertTrue(
+			"Header presentation must not replace Normal tab backgrounds via setTabRippleColor; " +
+				"it wipes the selected-category pill after a style-switch recreate",
+			header.contains("if(privateFavourites){setTabRippleColor("),
+		)
+		assertFalse(header.contains("elseglass!!.glow"))
 		assertTrue(list.contains("shouldDrawFill=false"))
 		assertTrue(list.contains("shouldDrawStroke=false"))
 		// Default retains glow; user-selectable Thin/None legitimately disable it.

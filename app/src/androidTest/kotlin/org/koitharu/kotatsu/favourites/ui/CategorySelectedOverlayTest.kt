@@ -3,8 +3,10 @@ package org.koitharu.kotatsu.favourites.ui
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.content.res.ColorStateList
 import android.view.View
 import androidx.test.platform.app.InstrumentationRegistry
+import com.google.android.material.tabs.TabLayout
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.koitharu.kotatsu.favourites.ui.container.normalModernCategoryOverlay
@@ -64,5 +66,35 @@ class CategorySelectedOverlayTest {
 		val cleared = Bitmap.createBitmap(200, 96, Bitmap.Config.ARGB_8888)
 		view.draw(Canvas(cleared))
 		assertEquals(Color.TRANSPARENT, cleared.getPixel(100, 48))
+	}
+
+	@Test
+	fun pillSurvivesHeaderPresentationAfterTabConfiguration() {
+		// Style-switch order on device: activity recreates, tabs are configured
+		// and selected, then the header presentation pass runs. That pass must
+		// not replace tab backgrounds (TabLayout.setTabRippleColor does), or
+		// the selected-category pill disappears until a cold restart.
+		val context = InstrumentationRegistry.getInstrumentation().targetContext
+		val fill = Color.rgb(240, 120, 140)
+		var pixel = Color.TRANSPARENT
+		InstrumentationRegistry.getInstrumentation().runOnMainSync {
+			val tabs = TabLayout(context)
+			val tab = tabs.newTab().setText("Semua kesukaan")
+			tab.view.background = normalModernCategoryOverlay(
+				density = 2f,
+				selectedFillColor = fill,
+				rippleColor = Color.TRANSPARENT,
+			)
+			tabs.addTab(tab, true)
+			// Header presentation for Normal Modern: indicator and text colours
+			// only, never setTabRippleColor.
+			tabs.setSelectedTabIndicatorColor(Color.TRANSPARENT)
+			tabs.setTabTextColors(Color.GRAY, Color.BLACK)
+			tab.view.layout(0, 0, 200, 96)
+			val bitmap = Bitmap.createBitmap(200, 96, Bitmap.Config.ARGB_8888)
+			tab.view.draw(Canvas(bitmap))
+			pixel = bitmap.getPixel(100, 48)
+		}
+		assertEquals(fill, pixel)
 	}
 }
