@@ -56,6 +56,12 @@ import org.koitharu.kotatsu.reader.domain.ReaderColorFilter
 import org.koitharu.kotatsu.reader.domain.ReaderCustomTint
 import org.koitharu.kotatsu.reader.domain.ReaderTintBlendMode
 import org.koitharu.kotatsu.search.domain.SearchResultCache
+import org.koitharu.kotatsu.scrobbling.discord.DiscordFailureCode
+import org.koitharu.kotatsu.scrobbling.discord.DiscordFailureEntry
+import org.koitharu.kotatsu.scrobbling.discord.DiscordFailureLog
+import org.koitharu.kotatsu.scrobbling.discord.DiscordPresenceOptions
+import org.koitharu.kotatsu.scrobbling.discord.DiscordPresenceProfile
+import org.koitharu.kotatsu.scrobbling.discord.DiscordPrivateBehaviour
 import java.io.File
 import java.net.Proxy
 import java.util.UUID
@@ -83,7 +89,7 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 	private val mangaListBadgesDefault = ArraySet(context.resources.getStringArray(R.array.values_list_badges))
 
 	init {
-		migrateDiscordToken()
+		purgeLegacyDiscordCredentials()
 		val borderKey = MiyorareAppearance.KEY_FAVOURITES_CARD_BORDER_STYLE
 		if (MiyorareFavouritesCardBorderStyle.isRetired(prefs.getString(borderKey, null))) {
 			prefs.edit { putEnumValue(borderKey, MiyorareFavouritesCardBorderStyle.DEFAULT) }
@@ -1302,30 +1308,76 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 	val isDiscordRpcSkipNsfw: Boolean
 		get() = prefs.getBoolean(KEY_DISCORD_RPC_SKIP_NSFW, false)
 
-	var discordToken: String?
-		get() = synchronized(discordCredentials) {
-			(discordCredentials.getString(KEY_DISCORD_TOKEN, null) ?: legacyDiscordToken())?.trim()?.nullIfEmpty()
-		}
-		set(value) = synchronized(discordCredentials) {
-			discordCredentials.edit { putString(KEY_DISCORD_TOKEN, value?.trim()?.nullIfEmpty()) }
+	val discordPresenceProfile: DiscordPresenceProfile
+		get() = prefs.getEnumValue(KEY_DISCORD_PROFILE, DiscordPresenceProfile.FULL)
+
+	val discordPrivateBehaviour: DiscordPrivateBehaviour
+		get() = prefs.getEnumValue(KEY_DISCORD_PRIVATE_BEHAVIOUR, DiscordPrivateBehaviour.GENERIC)
+
+	/** Current presence content choices, shared by the reader and the preview. */
+	fun discordPresenceOptions(): DiscordPresenceOptions = DiscordPresenceOptions(
+		profile = discordPresenceProfile,
+		showTitle = prefs.getBoolean(KEY_DISCORD_SHOW_TITLE, true),
+		showChapter = prefs.getBoolean(KEY_DISCORD_SHOW_CHAPTER, true),
+		showPage = prefs.getBoolean(KEY_DISCORD_SHOW_PAGE, true),
+		showCover = prefs.getBoolean(KEY_DISCORD_SHOW_COVER, true),
+		showSource = prefs.getBoolean(KEY_DISCORD_SHOW_SOURCE, true),
+		showButton = prefs.getBoolean(KEY_DISCORD_SHOW_BUTTON, false),
+		privateBehaviour = discordPrivateBehaviour,
+	)
+
+	val isDiscordScheduleEnabled: Boolean
+		get() = prefs.getBoolean(KEY_DISCORD_SCHEDULE_ENABLED, false)
+
+	/** Active-window bounds in minutes of day (0..1439). */
+	val discordScheduleStartMinute: Int
+		get() = prefs.getInt(KEY_DISCORD_SCHEDULE_START, 9 * 60).coerceIn(0, 24 * 60 - 1)
+
+	val discordScheduleEndMinute: Int
+		get() = prefs.getInt(KEY_DISCORD_SCHEDULE_END, 22 * 60).coerceIn(0, 24 * 60 - 1)
+
+	/** Raw user lists (one name per line); parsed by the presence gate. */
+	val discordHiddenSources: String
+		get() = prefs.getString(KEY_DISCORD_HIDDEN_SOURCES, null).orEmpty()
+
+	val discordHiddenCategories: String
+		get() = prefs.getString(KEY_DISCORD_HIDDEN_CATEGORIES, null).orEmpty()
+
+	/** Quick-pause deadline (epoch millis); 0 or past means not paused. Local-only state. */
+	var discordPausedUntilMillis: Long
+		get() = prefs.getLong(KEY_DISCORD_PAUSED_UNTIL, 0L)
+		set(value) = prefs.edit { putLong(KEY_DISCORD_PAUSED_UNTIL, value.coerceAtLeast(0L)) }
+
+	fun isDiscordPaused(nowMillis: Long = System.currentTimeMillis()): Boolean =
+		discordPausedUntilMillis > nowMillis
+
+	/** Records a coarse transport failure code; never stores reading data. */
+	fun recordDiscordFailure(code: DiscordFailureCode) {
+		val entries = DiscordFailureLog.append(
+			DiscordFailureLog.decode(prefs.getString(KEY_DISCORD_FAILURE_HISTORY, null)),
+			DiscordFailureEntry(System.currentTimeMillis(), code),
+		)
+		prefs.edit { putString(KEY_DISCORD_FAILURE_HISTORY, DiscordFailureLog.encode(entries)) }
+	}
+
+	fun discordFailureHistory(): List<DiscordFailureEntry> =
+		DiscordFailureLog.decode(prefs.getString(KEY_DISCORD_FAILURE_HISTORY, null))
+
+	fun clearDiscordFailureHistory() = prefs.edit { remove(KEY_DISCORD_FAILURE_HISTORY) }
+
+	/**
+	 * Discord presence no longer uses any account credential. Delete whatever
+	 * an older build stored, in both the dedicated credential file and the
+	 * legacy default preferences, without ever reading it back for use.
+	 */
+	private fun purgeLegacyDiscordCredentials() = synchronized(discordCredentials) {
+		if (prefs.contains(KEY_DISCORD_TOKEN)) {
 			prefs.edit { remove(KEY_DISCORD_TOKEN) }
 		}
-
-	fun observeDiscordTokenChanges(): Flow<String?> = discordCredentials.observeChanges()
-		.filter { it == null || it == KEY_DISCORD_TOKEN }
-		.onStart { emit(null) }
-		.flowOn(Dispatchers.IO)
-
-	private fun legacyDiscordToken(): String? =
-		if (prefs.contains(KEY_DISCORD_TOKEN)) prefs.all[KEY_DISCORD_TOKEN] as? String else null
-
-	private fun migrateDiscordToken() = synchronized(discordCredentials) {
-		if (!prefs.contains(KEY_DISCORD_TOKEN)) return@synchronized
-		val token = discordCredentials.getString(KEY_DISCORD_TOKEN, null) ?: legacyDiscordToken()
-		// Keep the legacy copy if the credential store could not be persisted.
-		if (discordCredentials.edit().putString(KEY_DISCORD_TOKEN, token).commit()) {
-			prefs.edit { remove(KEY_DISCORD_TOKEN) }
+		if (discordCredentials.all.isNotEmpty()) {
+			discordCredentials.edit().clear().commit()
 		}
+		Unit
 	}
 
 	val isReadingTimeEstimationEnabled: Boolean
@@ -1790,6 +1842,21 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		const val KEY_LAST_EXTENSION_UPDATE_NOTIFICATION_TIME = "last_extension_update_notification_time"
 		const val KEY_DISCORD_RPC = "discord_rpc"
 		const val KEY_DISCORD_RPC_SKIP_NSFW = "discord_rpc_skip_nsfw"
+		const val KEY_DISCORD_PROFILE = "discord_presence_profile"
+		const val KEY_DISCORD_PRIVATE_BEHAVIOUR = "discord_private_behaviour"
+		const val KEY_DISCORD_SHOW_TITLE = "discord_show_title"
+		const val KEY_DISCORD_SHOW_CHAPTER = "discord_show_chapter"
+		const val KEY_DISCORD_SHOW_PAGE = "discord_show_page"
+		const val KEY_DISCORD_SHOW_COVER = "discord_show_cover"
+		const val KEY_DISCORD_SHOW_SOURCE = "discord_show_source"
+		const val KEY_DISCORD_SHOW_BUTTON = "discord_show_button"
+		const val KEY_DISCORD_SCHEDULE_ENABLED = "discord_schedule_enabled"
+		const val KEY_DISCORD_SCHEDULE_START = "discord_schedule_start_minute"
+		const val KEY_DISCORD_SCHEDULE_END = "discord_schedule_end_minute"
+		const val KEY_DISCORD_HIDDEN_SOURCES = "discord_hidden_sources"
+		const val KEY_DISCORD_HIDDEN_CATEGORIES = "discord_hidden_categories"
+		const val KEY_DISCORD_PAUSED_UNTIL = "discord_paused_until"
+		const val KEY_DISCORD_FAILURE_HISTORY = "discord_failure_history"
 		const val KEY_DISCORD_TOKEN = "discord_token"
 		const val KEY_ONBOARDING_COMPLETED = "onboarding_completed"
 		const val KEY_ONBOARDING_INSTALL_ID = "onboarding_install_id"
@@ -1808,6 +1875,8 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 			KEY_PROXY_PASSWORD,
 			KEY_PROXY_LOGIN,
 			KEY_DISCORD_TOKEN,
+			KEY_DISCORD_PAUSED_UNTIL,
+			KEY_DISCORD_FAILURE_HISTORY,
 			KEY_INCOGNITO_MODE,
 			KEY_ONBOARDING_COMPLETED,
 			KEY_ONBOARDING_INSTALL_ID,
