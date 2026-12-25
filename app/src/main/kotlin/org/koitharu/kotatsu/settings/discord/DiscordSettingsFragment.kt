@@ -155,17 +155,34 @@ private fun DiscordScreen(viewModel: DiscordSettingsViewModel) {
 								DiscordTransportStatus.NOT_INSTALLED ->
 									R.string.discord_status_not_installed
 
-								DiscordTransportStatus.UNAVAILABLE_IN_BUILD ->
-									R.string.discord_status_unavailable_in_build
-
 								DiscordTransportStatus.READY -> R.string.discord_status_ready
+
+								DiscordTransportStatus.CONNECTED ->
+									R.string.discord_status_connected
+
+								DiscordTransportStatus.NOT_LOGGED_IN ->
+									R.string.discord_status_not_logged_in
+
+								DiscordTransportStatus.REJECTED ->
+									R.string.discord_status_rejected
+
+								DiscordTransportStatus.DISCONNECTED ->
+									R.string.discord_status_disconnected
 							},
 						),
-						icon = if (status == DiscordTransportStatus.READY) {
+						icon = if (status == DiscordTransportStatus.CONNECTED) {
 							R.drawable.ic_check
 						} else {
 							R.drawable.ic_info_outline
 						},
+						shape = pos.shape,
+					)
+				}
+				item { pos ->
+					InfoSettingsItem(
+						title = stringResource(R.string.discord_rpc),
+						subtitle = stringResource(R.string.discord_direct_note),
+						icon = R.drawable.ic_info_outline,
 						shape = pos.shape,
 					)
 				}
@@ -621,6 +638,14 @@ private fun FailureHistoryDialog(
 
 										DiscordFailureCode.UNAVAILABLE_IN_BUILD ->
 											R.string.discord_status_unavailable_in_build
+
+							DiscordFailureCode.NOT_LOGGED_IN ->
+								R.string.discord_status_not_logged_in
+
+							DiscordFailureCode.REJECTED -> R.string.discord_status_rejected
+
+							DiscordFailureCode.DISCONNECTED ->
+								R.string.discord_status_disconnected
 
 										DiscordFailureCode.UPDATE_FAILED ->
 											R.string.discord_failure_update

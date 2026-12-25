@@ -17,6 +17,11 @@
     <string name="discord_status_not_installed">Discord is not installed on this device</string>
     <string name="discord_status_unavailable_in_build">Discord is installed, but this build cannot publish presence yet</string>
     <string name="discord_status_ready">Ready to publish presence through Discord</string>
+    <string name="discord_status_connected">Connected to the Discord app on this device</string>
+    <string name="discord_status_not_logged_in">Discord is installed, but no account is signed in there</string>
+    <string name="discord_status_rejected">Discord refused the presence update</string>
+    <string name="discord_status_disconnected">Could not reach the Discord app on this device</string>
+    <string name="discord_direct_note">Presence is sent directly to the Discord app installed on this device, without a token. If Discord changes that local interface, presence may stop working until Miyorare is updated.</string>
     <string name="discord_quick_pause">Pause for 1 hour</string>
     <string name="discord_quick_pause_summary">Temporarily hide your reading status</string>
     <string name="discord_resume">Resume presence</string>

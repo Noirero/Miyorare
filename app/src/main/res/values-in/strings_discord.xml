@@ -17,6 +17,11 @@
     <string name="discord_status_not_installed">Discord belum terpasang di perangkat ini</string>
     <string name="discord_status_unavailable_in_build">Discord terpasang, tetapi build ini belum bisa menerbitkan status</string>
     <string name="discord_status_ready">Siap menerbitkan status lewat Discord</string>
+    <string name="discord_status_connected">Terhubung ke aplikasi Discord di perangkat ini</string>
+    <string name="discord_status_not_logged_in">Discord terpasang, tetapi belum ada akun yang masuk di sana</string>
+    <string name="discord_status_rejected">Discord menolak pembaruan status</string>
+    <string name="discord_status_disconnected">Aplikasi Discord di perangkat ini tidak bisa dijangkau</string>
+    <string name="discord_direct_note">Status dikirim langsung ke aplikasi Discord yang terpasang di perangkat ini, tanpa token. Bila Discord mengubah antarmuka lokal itu, status bisa berhenti bekerja sampai Miyorare diperbarui.</string>
     <string name="discord_quick_pause">Jeda 1 jam</string>
     <string name="discord_quick_pause_summary">Sembunyikan status membaca untuk sementara</string>
     <string name="discord_resume">Lanjutkan status</string>
