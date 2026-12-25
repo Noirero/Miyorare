@@ -230,6 +230,17 @@ data class DiscordGateResult(val decision: DiscordGateDecision)
 
 object DiscordPresenceGate {
 
+	internal fun card(
+		gate: DiscordGateInput,
+		input: DiscordPresenceInput,
+		options: DiscordPresenceOptions,
+		labels: DiscordPresenceLabels,
+	): DiscordPresence? = when (evaluate(gate).decision) {
+		DiscordGateDecision.CLEAR -> null
+		DiscordGateDecision.SHOW_GENERIC -> DiscordPresenceFormatter.generic(labels, options, input)
+		DiscordGateDecision.SHOW -> DiscordPresenceFormatter.format(input, options, labels)
+	}
+
 	fun parseHiddenList(raw: String): Set<String> = raw.lines()
 		.map { it.trim().lowercase() }
 		.filter { it.isNotEmpty() }

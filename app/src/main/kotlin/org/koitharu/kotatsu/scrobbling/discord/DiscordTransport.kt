@@ -3,7 +3,9 @@ package org.koitharu.kotatsu.scrobbling.discord
 import android.content.Context
 import android.os.Process
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -11,6 +13,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import org.koitharu.kotatsu.core.prefs.AppSettings
@@ -23,10 +26,7 @@ enum class DiscordTransportStatus {
 	NOT_LOGGED_IN, REJECTED, DISCONNECTED, UPDATE_FAILED, CLOSED,
 }
 
-interface DiscordPresenceTransport {
-	suspend fun update(presence: DiscordPresence)
-	suspend fun clear()
-}
+internal typealias DiscordReading = suspend () -> DiscordPresence?
 
 internal data class DiscordProvider(val packageName: String, val serviceName: String, val uid: Int)
 
@@ -49,7 +49,7 @@ internal interface DiscordLink {
 class InstalledDiscordTransport @Inject constructor(
 	@ApplicationContext context: Context,
 	settings: AppSettings,
-) : DiscordPresenceTransport {
+) {
 	private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
 	private val prefs = context.getSharedPreferences("discord_provider", Context.MODE_PRIVATE)
 	private val session = DiscordSession(
@@ -67,7 +67,7 @@ class InstalledDiscordTransport @Inject constructor(
 	init {
 		scope.launch {
 			settings.observe(AppSettings.KEY_DISCORD_RPC, AppSettings.KEY_DISCORD_PAUSED_UNTIL)
-				.drop(1) // AppSettings emits an initial snapshot before preference changes.
+				.drop(1)
 				.collect { session.settingsChanged() }
 		}
 	}
@@ -89,12 +89,12 @@ class InstalledDiscordTransport @Inject constructor(
 		scope.launch { session.testConnection() }
 	}
 
-	override suspend fun update(presence: DiscordPresence) {
-		scope.launch { session.update(presence) }
+	internal fun update(read: DiscordReading, page: Boolean = false) {
+		scope.launch { session.update(read, page) }
 	}
 
-	override suspend fun clear() {
-		scope.launch { session.clear() }
+	internal fun stop(read: DiscordReading) {
+		scope.launch { session.stop(read) }
 	}
 }
 
@@ -112,9 +112,15 @@ internal class DiscordSession(
 	val apps = MutableStateFlow(DiscordApps(emptyList(), null))
 	private var provider: DiscordProvider? = null
 	private var active: Attempt? = null
-	private var latest: DiscordPresence? = null
+	private var latest: DiscordReading? = null
+	private var resolving: Job? = null
+	private var renewal: Job? = null
+	private var pageDelay: Job? = null
+	private var pagePending = false
+	private var nonce: String? = null
 	private var timer: Job? = null
 	private var retries = 0
+	private var backingOff = false
 	private var stopped = false
 	private var published = false
 	private var lastFailure: DiscordFailureEntry? = null
@@ -146,17 +152,53 @@ internal class DiscordSession(
 		}
 	}
 
-	fun update(presence: DiscordPresence) {
+	fun update(read: DiscordReading, page: Boolean = false) {
+		if (latest != null && latest !== read) clear()
 		if (!allowed()) return clear()
 		if (stopped) return
-		if (active == null && timer == null) refresh()
-		if (provider == null) {
-			if (status.value == DiscordTransportStatus.NOT_INSTALLED) record(DiscordFailureCode.NOT_INSTALLED)
-			return
+		latest = read
+		if (page && pageDelay != null) pagePending = true
+		else resolve()
+	}
+
+	fun stop(read: DiscordReading) {
+		if (latest === read) clear()
+	}
+
+	fun settingsChanged() {
+		if (!allowed()) clear()
+	}
+
+	// Never replay a formatted card: privacy, the schedule and the page can change during a bind.
+	private fun resolve() {
+		val read = latest ?: return
+		resolving?.cancel()
+		resolving = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+			val presence = try {
+				read()
+			} catch (e: CancellationException) {
+				throw e
+			} catch (_: Exception) {
+				clear()
+				status.value = DiscordTransportStatus.UPDATE_FAILED
+				record(DiscordFailureCode.UPDATE_FAILED)
+				return@launch
+			}
+			if (!isActive || latest !== read) return@launch
+			if (presence == null || !allowed()) return@launch clear()
+			if (backingOff) return@launch
+			if (active?.connected == true) {
+				publish(presence)
+			} else if (active == null && timer == null) {
+				refresh()
+				if (provider == null) {
+					if (status.value == DiscordTransportStatus.NOT_INSTALLED) record(DiscordFailureCode.NOT_INSTALLED)
+					return@launch
+				}
+				latest = read
+				connect()
+			}
 		}
-		latest = presence
-		if (active?.connected == true) publish()
-		else if (active == null && timer == null) connect()
 	}
 
 	fun testConnection() {
@@ -168,17 +210,13 @@ internal class DiscordSession(
 		val current = active
 		if (current != null) {
 			if (!current.connected) return
-			if (runCatching { current.binding.ping() }.getOrDefault(false)) {
-				status.value = DiscordTransportStatus.CONNECTED
-				return
-			}
+			if (runCatching { current.binding.ping() }.getOrDefault(false)) return
+			return disconnected()
 		}
+		val reading = latest
 		clear()
+		latest = reading
 		connect(testOnly = true)
-	}
-
-	fun settingsChanged() {
-		if (!allowed()) clear()
 	}
 
 	fun clear() {
@@ -229,12 +267,18 @@ internal class DiscordSession(
 				}
 				"ERROR" -> if (!ready) {
 					rejected(DiscordIpcProtocol.notLoggedIn(event))
-				} else {
-					status.value = DiscordTransportStatus.UPDATE_FAILED
-					record(DiscordFailureCode.UPDATE_FAILED)
+				} else if (nonce != null && (event.isNull("nonce") || matches(event))) {
+					updateFailed(rebind = retries > 0)
+				}
+				else -> if (event.isNull("evt") && matches(event)) {
+					if (event.optJSONObject("data") == null) updateFailed(rebind = true)
+					else acknowledged()
 				}
 			}
 		}
+
+		private fun matches(event: JSONObject) = nonce != null &&
+			event.optString("cmd") == "SET_ACTIVITY" && event.optString("nonce") == nonce
 
 		override fun closed(code: Int) = dispatch {
 			if (!ready && code == 4006) rejected(true) else disconnected()
@@ -247,32 +291,65 @@ internal class DiscordSession(
 		if (active?.testOnly == true) {
 			release()
 			status.value = DiscordTransportStatus.TEST_PASSED
-			if (latest != null) connect()
-		} else {
-			publish()
 		}
+		resolve()
 	}
 
-	private fun publish() {
-		if (!allowed()) return clear()
+	private fun publish(presence: DiscordPresence) {
+		timer?.cancel()
+		renewal?.cancel()
+		pageDelay?.cancel()
+		pagePending = false
 		try {
-			send(checkNotNull(latest))
+			status.value = DiscordTransportStatus.CONNECTING
+			nonce = send(presence)
 			published = true
-			status.value = DiscordTransportStatus.CONNECTED
+			timer = scope.launch {
+				delay(10_000)
+				updateFailed(rebind = true)
+			}
+			pageDelay = scope.launch {
+				delay(16_000)
+				pageDelay = null
+				if (pagePending) resolve()
+			}
+			renewal = scope.launch {
+				delay(120_000)
+				resolve()
+			}
 		} catch (_: Exception) {
 			disconnected()
 		}
 	}
 
-	private fun send(presence: DiscordPresence?) {
-		checkNotNull(active).binding.send(
-			DiscordIpcProtocol.setActivityPayload(presence, pid, UUID.randomUUID().toString()),
-		)
+	private fun acknowledged() {
+		timer?.cancel()
+		timer = null
+		nonce = null
+		retries = 0
+		status.value = DiscordTransportStatus.CONNECTED
+	}
+
+	private fun send(presence: DiscordPresence?): String {
+		val id = UUID.randomUUID().toString()
+		checkNotNull(active).binding.send(DiscordIpcProtocol.setActivityPayload(presence, pid, id))
+		return id
+	}
+
+	private fun cancelPending() {
+		backingOff = false
+		resolving?.cancel()
+		renewal?.cancel()
+		pageDelay?.cancel()
+		pageDelay = null
+		pagePending = false
+		timer?.cancel()
+		timer = null
+		nonce = null
 	}
 
 	private fun release() {
-		timer?.cancel()
-		timer = null
+		cancelPending()
 		val attempt = active
 		active = null
 		published = false
@@ -282,7 +359,6 @@ internal class DiscordSession(
 	private fun rejected(notLoggedIn: Boolean) {
 		release()
 		stopped = latest != null
-		latest = null
 		status.value = if (notLoggedIn) DiscordTransportStatus.NOT_LOGGED_IN else DiscordTransportStatus.REJECTED
 		record(if (notLoggedIn) DiscordFailureCode.NOT_LOGGED_IN else DiscordFailureCode.REJECTED)
 	}
@@ -291,18 +367,29 @@ internal class DiscordSession(
 		release()
 		status.value = DiscordTransportStatus.DISCONNECTED
 		record(DiscordFailureCode.DISCONNECTED)
+		retry()
+	}
+
+	private fun updateFailed(rebind: Boolean) {
+		if (rebind) release() else cancelPending()
+		status.value = DiscordTransportStatus.UPDATE_FAILED
+		record(DiscordFailureCode.UPDATE_FAILED)
+		retry()
+	}
+
+	private fun retry() {
 		if (latest == null) return
 		if (retries >= 3 || !allowed()) {
 			stopped = true
-			latest = null
 			return
 		}
 		val wait = DiscordReconnectBackoff.delayMillis(++retries)
+		backingOff = true
 		timer = scope.launch {
 			delay(wait)
 			timer = null
-			refresh()
-			if (latest != null) connect()
+			backingOff = false
+			resolve()
 		}
 	}
 

@@ -5,6 +5,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -28,9 +29,25 @@ class DiscordSessionTest {
 	private val times = mutableListOf<Long>()
 	private val ready = """{"evt":"READY"}"""
 	private val error = """{"evt":"ERROR","data":{"code":4000}}"""
+	private var card: DiscordPresence? = null
+	private val read: DiscordReading = { card }
+
+	private fun DiscordSession.update(presence: DiscordPresence) {
+		card = presence
+		update(read)
+	}
 
 	private inner class FakeLink(val provider: DiscordProvider, val listener: DiscordLink.Listener) : DiscordLink {
 		val frames = mutableListOf<String>()
+		fun accept() {
+			listener.opened()
+			listener.frame(ready)
+		}
+		fun reply(data: String = "{}", frame: String = frames.last()) {
+			val id = JSONObject(frame).getString("nonce")
+			listener.frame("""{"cmd":"SET_ACTIVITY","evt":null,"nonce":"$id","data":$data}""")
+		}
+		fun activity() = JSONObject(frames.last()).getJSONObject("args").getJSONObject("activity")
 		var closed = false
 		override fun bind() = bindAllowed
 		override fun ping() = !closed
@@ -94,18 +111,223 @@ class DiscordSessionTest {
 		assertTrue(link.frames.isEmpty())
 		link.listener.frame(ready)
 		runCurrent()
+		assertEquals(DiscordTransportStatus.CONNECTING, session.status.value)
+		link.reply()
+		runCurrent()
 		assertEquals(DiscordTransportStatus.CONNECTED, session.status.value)
 		val frame = JSONObject(link.frames.single())
 		assertEquals("SET_ACTIVITY", frame.getString("cmd"))
 		assertEquals("Newest", frame.getJSONObject("args").getJSONObject("activity").getString("details"))
+		session.update(DiscordPresence("Another"))
 		link.listener.frame(error)
 		runCurrent()
 		assertEquals(DiscordTransportStatus.UPDATE_FAILED, session.status.value)
 		assertFalse(link.closed)
 		assertEquals(listOf(DiscordFailureCode.UPDATE_FAILED), failures)
 		session.update(DiscordPresence("Next"))
+		advanceTimeBy(2_000)
 		assertEquals(2, link.frames.size)
+		runCurrent()
+		assertEquals(3, link.frames.size)
+		assertEquals("Next", link.activity().getString("details"))
 		session.clear()
+	}
+
+	@Test
+	fun stopDuringBackoffOrPrivacyLookupCannotReviveAnOldReader() = runTest {
+		val session = session()
+		session.update(DiscordPresence("First"))
+		links.single().listener.closed(0)
+		runCurrent()
+		session.stop(read)
+		val suspended: DiscordReading = { awaitCancellation() }
+		session.update(suspended)
+		session.stop(suspended)
+		session.update(DiscordPresence("New reader"))
+		session.stop(suspended)
+		links.last().accept()
+		runCurrent()
+		assertEquals(2, links.size)
+		assertEquals("New reader", links.last().activity().getString("details"))
+		session.stop(read)
+		advanceUntilIdle()
+		assertTrue(links.all { it.closed })
+	}
+
+	@Test
+	fun stationaryReaderRenewsPastElevenMinutesAndStopCancelsFurtherSends() = runTest {
+		val session = session()
+		session.update(DiscordPresence("Title", "Page 1", startedAtMillis = 123))
+		val link = links.single()
+		link.accept()
+		runCurrent()
+		repeat(6) { index ->
+			link.reply()
+			runCurrent()
+			advanceTimeBy(120_000)
+			assertEquals(index + 1, link.frames.size)
+			runCurrent()
+			assertEquals(index + 2, link.frames.size)
+			assertEquals("Page 1", link.activity().getString("state"))
+			assertEquals(123L, link.activity().getJSONObject("timestamps").getLong("start"))
+		}
+		session.stop(read)
+		advanceUntilIdle()
+		assertTrue(link.closed)
+		assertEquals(8, link.frames.size)
+		assertTrue(JSONObject(link.frames.last()).getJSONObject("args").isNull("activity"))
+		assertTrue(failures.isEmpty())
+	}
+
+	@Test
+	fun pageBurstsRepublishLatestAndOldRepliesCannotConfirmANewUpdate() = runTest {
+		val session = session()
+		session.update(DiscordPresence("Title", "Page 1"))
+		val link = links.single()
+		link.accept()
+		runCurrent()
+		link.reply()
+		runCurrent()
+		for (page in 2..16) {
+			card = DiscordPresence("Title", "Page $page")
+			session.update(read, page = true)
+		}
+		advanceTimeBy(16_000)
+		assertEquals(1, link.frames.size)
+		runCurrent()
+		assertEquals(2, link.frames.size)
+		assertEquals("Page 16", link.activity().getString("state"))
+		link.reply(frame = link.frames.first())
+		runCurrent()
+		session.testConnection()
+		assertEquals(DiscordTransportStatus.CONNECTING, session.status.value)
+		link.reply()
+		runCurrent()
+		assertEquals(DiscordTransportStatus.CONNECTED, session.status.value)
+		session.clear()
+	}
+
+	@Test
+	fun successfulActivityRestoresRetryBudgetAcrossRepeatedServiceLosses() = runTest {
+		val session = session()
+		session.update(DiscordPresence("Title", "Page 1"))
+		repeat(5) { index ->
+			val link = links.last()
+			link.accept()
+			runCurrent()
+			assertEquals("Page ${index + 1}", link.activity().getString("state"))
+			link.reply()
+			link.listener.closed(0)
+			runCurrent()
+			card = DiscordPresence("Title", "Page ${index + 2}")
+			session.update(read, page = true)
+			advanceTimeBy(2_000)
+			assertEquals(index + 1, links.size)
+			runCurrent()
+			assertEquals(index + 2, links.size)
+		}
+		session.clear()
+	}
+
+	@Test
+	fun silentOrEmptyActivityResponseReconnectsAndFailedRecoveryStopsHonestly() = runTest {
+		val session = session()
+		session.update(DiscordPresence("Title"))
+		val first = links.single()
+		first.accept()
+		runCurrent()
+		first.reply()
+		advanceTimeBy(120_000)
+		runCurrent()
+		first.reply("null")
+		runCurrent()
+		assertTrue(first.closed)
+		assertEquals(DiscordTransportStatus.UPDATE_FAILED, session.status.value)
+		advanceTimeBy(2_000)
+		runCurrent()
+		val second = links.last()
+		second.accept()
+		runCurrent()
+		assertEquals("Title", second.activity().getString("details"))
+		second.reply()
+		runCurrent()
+		assertEquals(DiscordTransportStatus.CONNECTED, session.status.value)
+		advanceTimeBy(120_000)
+		runCurrent()
+		repeat(3) { i ->
+			advanceTimeBy(10_000 + DiscordReconnectBackoff.delayMillis(i + 1))
+			runCurrent()
+			links.last().accept()
+			runCurrent()
+		}
+		advanceUntilIdle()
+		assertEquals(DiscordTransportStatus.UPDATE_FAILED, session.status.value)
+		assertEquals(listOf(DiscordFailureCode.UPDATE_FAILED), failures)
+		assertEquals(5, links.size)
+		assertTrue(links.all { it.closed })
+		session.stop(read)
+	}
+
+	@Test
+	fun privacyChangesApplyOnRenewalAndDuringReconnectWithoutAPageEvent() = runTest {
+		val labels = DiscordPresenceLabels("Reading", { "Manga" }, { "Ch. $it" }, { _, _ -> "Pages" },
+			{ "Page $it" }, "View")
+		val input = DiscordPresenceInput("Secret", DiscordContentKind.MANGA, chapterNumber = 34,
+			sourceName = "Secret", sourceUrl = "https://example.com/secret", coverUrl = "https://example.com/cover")
+		val options = DiscordPresenceOptions(activityName = "{title} {source}", memberDisplay = DiscordMemberDisplay.CHAPTER)
+		val open = DiscordGateInput(
+			enabled = true, pausedUntilMillis = 0, nowMillis = 1, scheduleEnabled = false,
+			scheduleStartMinute = 30, scheduleEndMinute = 60, minuteOfDay = 10,
+			isPrivateSpace = false, isPrivateOnly = false, privateBehaviour = DiscordPrivateBehaviour.GENERIC,
+			isIncognito = false, isPeek = false, isNsfw = true, skipNsfw = false,
+			sourceCandidates = listOf("Secret"), hiddenSources = emptySet(),
+			categoryNames = listOf("Mystery"), hiddenCategories = emptySet(),
+		)
+		var gate = open
+		val reading: DiscordReading = { DiscordPresenceGate.card(gate, input, options, labels) }
+		val session = session()
+		for (blocked in listOf(
+			open.copy(enabled = false), open.copy(pausedUntilMillis = 2), open.copy(scheduleEnabled = true),
+			open.copy(isIncognito = true), open.copy(isPeek = true), open.copy(skipNsfw = true),
+			open.copy(hiddenSources = setOf("secret")), open.copy(hiddenCategories = setOf("mystery")),
+			open.copy(isPrivateSpace = true, privateBehaviour = DiscordPrivateBehaviour.EMPTY),
+		)) {
+			gate = open
+			session.update(reading)
+			val link = links.last()
+			link.accept()
+			runCurrent()
+			assertTrue(link.activity().has("buttons"))
+			link.reply()
+			gate = blocked
+			advanceUntilIdle()
+			assertTrue(link.closed)
+			assertEquals(2, link.frames.size)
+			assertTrue(JSONObject(link.frames.last()).getJSONObject("args").isNull("activity"))
+		}
+		gate = open
+		session.update(reading)
+		links.last().accept()
+		runCurrent()
+		links.last().reply()
+		gate = open.copy(isPrivateSpace = true)
+		advanceTimeBy(120_000)
+		runCurrent()
+		assertFalse(links.last().activity().toString().contains("Secret"))
+		links.last().listener.closed(0)
+		gate = open
+		advanceTimeBy(2_000)
+		runCurrent()
+		gate = open.copy(isPrivateOnly = true)
+		links.last().accept()
+		runCurrent()
+		val activity = links.last().activity()
+		assertEquals(DEFAULT_DISCORD_NAME, activity.getString("name"))
+		assertEquals(0, activity.getInt("status_display_type"))
+		assertFalse(activity.has("state"))
+		assertFalse(activity.has("buttons"))
+		assertFalse(activity.toString().contains("Secret"))
+		session.stop(reading)
 	}
 
 	@Test

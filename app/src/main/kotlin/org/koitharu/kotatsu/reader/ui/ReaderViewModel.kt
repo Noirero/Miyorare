@@ -586,12 +586,22 @@ class ReaderViewModel @Inject constructor(
         }
     }
 
-    fun onStop() {
-        discordRpc.clearRpc()
+    fun startDiscordPresence() {
+        discordRpc.start(uiState, isIncognitoMode, isPeekMode) { state ->
+            val details = mangaDetails.value ?: return@start null
+            val title = details.toManga()
+            discordRpc.presence(
+                manga = title,
+                state = state,
+                coverUrl = title.coverUrl?.takeIf { it.isHttpUrl() } ?: details.sourceManga.coverUrl,
+                kind = discordContentKind(title, state.chapter),
+                isPrivateSpace = favouriteSpace == FavouriteSpace.PRIVATE,
+            )
+        }
     }
 
-    fun onIdle() {
-        discordRpc.setIdle()
+    fun onStop() {
+        discordRpc.stop()
     }
 
     /** True when the reader menu should offer the Discord quick pause. */
@@ -608,9 +618,6 @@ class ReaderViewModel @Inject constructor(
             System.currentTimeMillis() + DISCORD_QUICK_PAUSE_MILLIS
         } else {
             0L
-        }
-        if (pause) {
-            discordRpc.clearRpc()
         }
         onShowToast.call(
             if (pause) R.string.discord_paused_toast else R.string.discord_resumed_toast,
@@ -924,8 +931,6 @@ class ReaderViewModel @Inject constructor(
         savedStateHandle[ReaderIntent.EXTRA_PEEK] = value
         if (value) {
             discardCurrentSessionTracking()
-            // Peek never publishes presence; clear anything already shown.
-            discordRpc.clearRpc()
             onShowToast.call(R.string.peek_mode_hint)
         }
     }
@@ -939,8 +944,6 @@ class ReaderViewModel @Inject constructor(
         if (!value) visitAcknowledgement.reset()
         if (value) {
             discardCurrentSessionTracking()
-            // Incognito never publishes presence; clear anything already shown.
-            discordRpc.clearRpc()
         }
         if (dontAskAgain) {
             settings.incognitoModeForNsfw = if (value) TriStateOption.ENABLED else TriStateOption.DISABLED
@@ -1249,21 +1252,6 @@ class ReaderViewModel @Inject constructor(
                 )
             }
         }
-        // Presence always goes through the disclosure gate with explicit
-        // privacy flags: Incognito (including not-yet-decided), Peek and the
-        // Private space can never publish reading details. Only public
-        // https covers survive the formatter, so a local custom image falls
-        // back to the source cover here and is dropped there if not https.
-        val discordCover = m.toManga().coverUrl?.takeIf { it.isHttpUrl() } ?: m.sourceManga.coverUrl
-        discordRpc.updateRpc(
-            manga = m.toManga(),
-            state = newState,
-            coverUrl = discordCover,
-            kind = discordContentKind(m.toManga(), chapter),
-            isPrivateSpace = favouriteSpace == FavouriteSpace.PRIVATE,
-            isIncognito = isIncognitoMode.value != false,
-            isPeek = isPeekMode.value,
-        )
     }
 
     /**

@@ -423,6 +423,11 @@ class ReaderActivity :
         idlingDetector.onUserInteraction()
     }
 
+    override fun onStart() {
+        super.onStart()
+        viewModel.startDiscordPresence()
+    }
+
     override fun onResume() {
         super.onResume()
         if (viewModel.isTouchLocked.value) showTouchUnlock()
@@ -542,7 +547,6 @@ class ReaderActivity :
 
     override fun onIdle() {
         viewModel.saveCurrentState(readerManager.currentReader?.getCurrentState())
-        viewModel.onIdle()
     }
 
     override fun onVisibilityChanged(v: View, visibility: Int) {
