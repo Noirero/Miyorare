@@ -57,6 +57,7 @@ import org.koitharu.kotatsu.explore.ui.adapter.ExploreAdapter
 import org.koitharu.kotatsu.explore.ui.adapter.ExploreListEventListener
 import org.koitharu.kotatsu.explore.ui.model.MangaSourceItem
 import androidx.activity.ComponentActivity
+import org.koitharu.kotatsu.stats.ui.journeyHistoryColors
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
@@ -494,9 +495,13 @@ class ExplorePrivatePaletteRuntimeTest {
 				.putBoolean(MiyorareAppearance.KEY_CUSTOM_BACKGROUND_COLOR_SYNC, false)
 				.commit()
 			ActivityScenario.launch(MangaUpdatesAuthActivity::class.java).use { scenario ->
+				val redHistory = captureScheme(scenario).journeyHistoryColors()
 				scenario.onActivity { host ->
 					val red = checkNotNull(host.miyorareViewPaletteFromPreferences())
 					assertEquals(MiyorareThemePreset.CUSTOM, red.preset)
+					assertEquals(red.primary, redHistory.accent.toArgb())
+					assertEquals(red.onSurface, redHistory.foreground.toArgb())
+					assertEquals(red.surfaceContainer, redHistory.background.toArgb())
 					checkNormalControls(host, red)
 					checkNormalWidgets(host, red)
 					// Only bind a synthetic source row. Never open a Private destination.
@@ -515,9 +520,14 @@ class ExplorePrivatePaletteRuntimeTest {
 				}
 				prefs.edit().putString(MiyorareAppearance.KEY_THEME_PRESET, MiyorareThemePreset.EMERALD.name).commit()
 				scenario.recreate()
+				val emeraldHistory = captureScheme(scenario).journeyHistoryColors()
+				assertTrue(emeraldHistory.accent != redHistory.accent)
 				scenario.onActivity { host ->
 					val emerald = checkNotNull(host.miyorareViewPaletteFromPreferences())
 					assertEquals(MiyorareThemePreset.EMERALD, emerald.preset)
+					assertEquals(emerald.primary, emeraldHistory.accent.toArgb())
+					assertEquals(emerald.onSurface, emeraldHistory.foreground.toArgb())
+					assertEquals(emerald.surfaceContainer, emeraldHistory.background.toArgb())
 					checkNormalControls(host, emerald)
 					checkNormalWidgets(host, emerald)
 				}

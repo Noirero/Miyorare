@@ -66,6 +66,17 @@ class PrivateFavouritesSecurityStore @Inject constructor(
 		}
 		set(value) = synchronized(lock) {
 			properties.setProperty(KEY_INCLUDE_BACKUP, value.toString())
+			if (!value) properties.remove(KEY_JOURNEY_BACKUP)
+			persistLocked()
+		}
+
+	/** A previous opt-in for memberships never grants access to reading progress. */
+	var includePrivateJourney: Boolean
+		get() = synchronized(lock) {
+			includePrivateInBackup && properties.getProperty(KEY_JOURNEY_BACKUP) == "true"
+		}
+		set(value) = synchronized(lock) {
+			properties.setProperty(KEY_JOURNEY_BACKUP, (value && includePrivateInBackup).toString())
 			persistLocked()
 		}
 
@@ -114,6 +125,7 @@ class PrivateFavouritesSecurityStore @Inject constructor(
 		properties.remove(KEY_PIN_SALT)
 		properties.remove(KEY_PIN_HASH)
 		properties.setProperty(KEY_INCLUDE_BACKUP, includePrivateInBackup.toString())
+		properties.remove(KEY_JOURNEY_BACKUP)
 		properties.setProperty(KEY_ALLOW_SCREENSHOTS, true.toString())
 		properties.remove(KEY_SCREENSHOT_WARNING_ACK)
 		persistLocked()
@@ -164,6 +176,7 @@ class PrivateFavouritesSecurityStore @Inject constructor(
 		const val KEY_PROTECTION = "protection"
 		const val KEY_PIN_SALT = "pin_salt"
 		const val KEY_PIN_HASH = "pin_hash"
+		const val KEY_JOURNEY_BACKUP = "include_private_journey"
 		const val KEY_INCLUDE_BACKUP = "include_private_backup"
 		const val KEY_ALLOW_SCREENSHOTS = "allow_private_screenshots"
 		const val KEY_SCREENSHOT_WARNING_ACK = "private_screenshot_warning_ack"

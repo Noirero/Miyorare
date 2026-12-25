@@ -362,7 +362,7 @@ class LosslessMigrationTransfer @Inject constructor(
 	private fun findReaderJourneyAwards(mangaId: Long): List<ReaderJourneyChapterEntity> {
 		val result = ArrayList<ReaderJourneyChapterEntity>()
 		val cursor = database.openHelper.readableDatabase.query(
-			"SELECT manga_id, chapter_id, is_novel, reading_units, completion_count, awarded_xp, first_completed_at, last_completed_at " +
+			"SELECT manga_id, chapter_id, is_novel, reading_units, completion_count, awarded_xp, first_completed_at, last_completed_at, verified_normal " +
 				"FROM reader_journey_chapters WHERE manga_id = ?",
 			arrayOf(mangaId),
 		)
@@ -377,6 +377,7 @@ class LosslessMigrationTransfer @Inject constructor(
 					awardedXp = it.getLong(5),
 					firstCompletedAt = it.getLong(6),
 					lastCompletedAt = it.getLong(7),
+					verifiedNormal = it.getInt(8) != 0,
 				)
 			}
 		}

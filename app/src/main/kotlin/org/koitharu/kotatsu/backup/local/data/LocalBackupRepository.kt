@@ -129,6 +129,8 @@ class LocalBackupRepository @Inject constructor(
 		// Snapshot this privacy choice once. A switch change while a backup is running must not make
 		// the ZIP metadata disagree with the payload that is actually written.
 		val includePrivateFavourites = privateFavouritesSecurity.includePrivateInBackup
+		val includeJourney = includePrivateFavourites && BackupSection.STATS in selectedSections &&
+			privateFavouritesSecurity.includePrivateJourney
 		progress?.emit(Progress.INDETERMINATE)
 		var commonProgress = Progress(0, selectedSections.size + if (includePrivateFavourites) 1 else 0)
 		var exportedNormalCategoryIds = emptySet<Long>()
@@ -256,6 +258,7 @@ class LocalBackupRepository @Inject constructor(
 		var exportedPrivateMangaIds = emptySet<Long>()
 		if (includePrivateFavourites) {
 			exportedPrivateMangaIds = output.writePrivateFavourites()
+			if (includeJourney) output.writePrivateJourney()
 			commonProgress++
 		}
 		// Download path hints follow the favourites payloads actually written:
@@ -321,6 +324,33 @@ class LocalBackupRepository @Inject constructor(
 			}
 
 			if (entry.name.equals(MIYORARE_METADATA_ENTRY, ignoreCase = true)) {
+				input.closeEntry()
+				entry = input.nextEntry
+				continue
+			}
+			if (entry.name.equals(PRIVATE_JOURNEY_ENTRY, ignoreCase = true)) {
+				if (privateFavouritesEntrySeen && restorePrivateFavourites && BackupSection.STATS in sections) {
+					diagnostics.writeState.markWriteAttempt()
+					result += runCatchingCancellable {
+						input.readJsonArray<ReaderJourneyBackup>(serializer()).restoreToDb { item ->
+							getReaderJourneyDao().mergePrivateAward(item.toEntity())
+						}.let {
+							check(it.isAllSuccess)
+							CompositeResult.success()
+						}
+					}.getOrElse { CompositeResult.failure(IllegalStateException("Private progress restore failed")) }
+				}
+				input.closeEntry()
+				entry = input.nextEntry
+				continue
+			}
+			if (entry.name.equals(JOURNEY_TOTAL_ENTRY, ignoreCase = true)) {
+				if (BackupSection.STATS in sections) {
+					diagnostics.writeState.markWriteAttempt()
+					result += CompositeResult.EMPTY + runCatchingCancellable {
+						database.getReaderJourneyDao().restoreLifetimeFloor(json.decodeFromStream<Long>(input))
+					}
+				}
 				input.closeEntry()
 				entry = input.nextEntry
 				continue
@@ -554,15 +584,46 @@ class LocalBackupRepository @Inject constructor(
 	}
 
 	private suspend fun ZipOutputStream.writeReaderJourney() {
+		val dao = database.getReaderJourneyDao()
+		val (total, awards) = database.withTransaction {
+			(dao.getProfile()?.totalXp ?: 0L) to dao.normalAwardsForExport()
+		}
+		putNextEntry(ZipEntry(JOURNEY_TOTAL_ENTRY))
+		try {
+			json.encodeToStream(total, this)
+		} finally {
+			closeEntry()
+		}
 		putNextEntry(ZipEntry(READER_JOURNEY_ENTRY))
 		try {
 			writeJsonArrayPayload(
-				data = database.getReaderJourneyDao().getAllChapterAwards().asFlow().map(::ReaderJourneyBackup),
+				data = awards.asFlow().map(::ReaderJourneyBackup),
 				serializer = serializer(),
 			)
 		} finally {
 			closeEntry()
 			flush()
+		}
+	}
+
+	private suspend fun ZipOutputStream.writePrivateJourney() {
+		putNextEntry(ZipEntry(PRIVATE_JOURNEY_ENTRY))
+		try {
+			val rows = flow {
+				var afterId: Long? = null
+				var afterChapter: Long? = null
+				do {
+					val batch = database.getReaderJourneyDao().privateAwardsForBackup(
+						BACKUP_DB_BATCH_SIZE, afterId, afterChapter,
+					)
+					for (row in batch) emit(ReaderJourneyBackup(row))
+					afterId = batch.lastOrNull()?.mangaId
+					afterChapter = batch.lastOrNull()?.chapterId
+				} while (batch.size == BACKUP_DB_BATCH_SIZE)
+			}
+			writeJsonArrayPayload(rows, serializer())
+		} finally {
+			closeEntry()
 		}
 	}
 
@@ -1561,6 +1622,8 @@ class LocalBackupRepository @Inject constructor(
 
 	companion object {
 		internal const val MIYORARE_METADATA_ENTRY = "miyorare_metadata"
+		private const val PRIVATE_JOURNEY_ENTRY = "private_reader_journey"
+		private const val JOURNEY_TOTAL_ENTRY = "reader_journey_total"
 		internal const val READER_JOURNEY_ENTRY = "reader_journey"
 		internal const val READER_ACHIEVEMENTS_ENTRY = "reader_journey_achievements"
 		internal const val CATEGORY_SETS_ENTRY = "category_sets"

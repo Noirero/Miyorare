@@ -1,5 +1,6 @@
 package org.koitharu.kotatsu.stats.domain
 
+import androidx.room.withTransaction
 import androidx.collection.LongSparseArray
 import androidx.collection.set
 import dagger.hilt.android.ViewModelLifecycle
@@ -118,8 +119,12 @@ class StatsCollector @Inject constructor(
 				delay(COMMIT_DEBOUNCE_MS)
 			}
 			runCatchingCancellable {
-				commitMutex.withLock {
-					db.getStatsDao().upsert(entity)
+				db.withTransaction {
+					if (!db.getPrivateFavouritesDao().isPrivateOnly(mangaId)) {
+						commitMutex.withLock {
+							db.getStatsDao().upsert(entity)
+						}
+					}
 				}
 			}.onFailure { e ->
 				e.printStackTraceDebug()

@@ -1,0 +1,19 @@
+<resources>
+	<string name="journey_history">Riwayat XP</string>
+	<string name="journey_private">Journey Private</string>
+	<string name="journey_identity">%1$s · Level %2$d · %3$d XP</string>
+	<string name="journey_preview">Pratinjau hadiah berikutnya · %1$s di level %2$d\nKurang %3$d XP lagi</string>
+	<string name="journey_legend">Legend · XP seumur hidup terus bertambah</string>
+	<string name="journey_sources">Bacaan pertama\nManga +%1$d XP · Novel +%2$d XP\nBaca ulang +%3$d XP</string>
+	<string name="journey_carried">Saldo sebelumnya · %1$d XP tanpa rincian bacaan terpisah</string>
+	<string name="journey_verification">Bacaan terverifikasi memberi 10 XP untuk manga dan 8–20 XP untuk novel sesuai panjangnya. Baca ulang memberi 1 XP hingga tiga kali per bab. Tandai dibaca dan impor riwayat tidak memberi XP. Istirahat tidak mengurangi XP.</string>
+	<string name="journey_recent">Lihat XP terbaru per bab (maksimal 30)</string>
+	<string name="journey_hide">Sembunyikan XP terbaru</string>
+	<string name="journey_manga">Manga</string>
+	<string name="journey_novel">Novel</string>
+	<string name="journey_first">%1$s · %2$s · Bacaan pertama +%3$d XP</string>
+	<string name="journey_repeat">Baca ulang ×%1$d · +%2$d XP · Terakhir %3$s</string>
+	<string name="journey_backup">Sertakan Journey Private</string>
+	<string name="journey_backup_summary">Hanya dalam cadangan lokal yang menyertakan Statistik dan Disukai Private. Nonaktif secara bawaan.</string>
+	<string name="journey_backup_warning">ZIP lokal akan memuat ID bacaan Private, waktu, satuan baca, dan XP. Siapa pun yang memiliki berkas dapat melihatnya. Simpan di tempat aman.</string>
+</resources>

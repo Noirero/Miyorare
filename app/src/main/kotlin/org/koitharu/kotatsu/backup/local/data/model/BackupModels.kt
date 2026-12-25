@@ -375,6 +375,7 @@ class ReaderJourneyBackup(
 	@SerialName("awarded_xp") val awardedXp: Long,
 	@SerialName("first_completed_at") val firstCompletedAt: Long,
 	@SerialName("last_completed_at") val lastCompletedAt: Long,
+	@SerialName("verified_normal") val verifiedNormal: Boolean = false,
 ) {
 
 	constructor(entity: ReaderJourneyChapterEntity) : this(
@@ -386,6 +387,7 @@ class ReaderJourneyBackup(
 		awardedXp = entity.awardedXp,
 		firstCompletedAt = entity.firstCompletedAt,
 		lastCompletedAt = entity.lastCompletedAt,
+		verifiedNormal = entity.verifiedNormal,
 	)
 
 	fun toEntity() = ReaderJourneyChapterEntity(
@@ -397,6 +399,7 @@ class ReaderJourneyBackup(
 		awardedXp = awardedXp,
 		firstCompletedAt = firstCompletedAt,
 		lastCompletedAt = lastCompletedAt,
+		verifiedNormal = verifiedNormal,
 	)
 }
 
