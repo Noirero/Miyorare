@@ -17,6 +17,23 @@ class SyncSettings @Inject constructor(@ApplicationContext context: Context) {
 
 	private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
+	init {
+		// Browser tokens lived only in memory. Retire the saved profile before a cached
+		// Play Services account can be paired with it. Keep sync baselines and preferences.
+		if (prefs.contains(KEY_AUTH_MODE)) {
+			val temporary = prefs.getString(KEY_AUTH_MODE, null) == "BROWSER_TEMPORARY"
+			prefs.edit {
+				if (temporary) {
+					remove(KEY_ACCOUNT_EMAIL)
+					remove(KEY_ACCOUNT_NAME)
+					remove(KEY_ACCOUNT_PHOTO)
+					remove(KEY_AUTHORIZATION_REQUIRED)
+				}
+				remove(KEY_AUTH_MODE)
+			}
+		}
+	}
+
 	/** Email cached for display/bookkeeping. This is metadata, not proof that Google auth is usable. */
 	var accountEmail: String?
 		get() = prefs.getString(KEY_ACCOUNT_EMAIL, null)
@@ -30,19 +47,6 @@ class SyncSettings @Inject constructor(@ApplicationContext context: Context) {
 	var accountPhotoUrl: String?
 		get() = prefs.getString(KEY_ACCOUNT_PHOTO, null)
 		set(value) = prefs.edit { putString(KEY_ACCOUNT_PHOTO, value) }
-
-	/**
-	 * Last explicitly selected Drive auth mode. This is non-secret bookkeeping only: browser access
-	 * tokens and app proof verifiers remain process-local. A persisted browser mode with no live
-	 * in-memory credential therefore means "sign in again", never "restore browser access".
-	 */
-	internal var authMode: DriveAuthMode?
-		get() = prefs.getString(KEY_AUTH_MODE, null)?.let { stored ->
-			DriveAuthMode.entries.firstOrNull { it.name == stored }
-		}
-		set(value) = prefs.edit {
-			if (value == null) remove(KEY_AUTH_MODE) else putString(KEY_AUTH_MODE, value.name)
-		}
 
 	/** When true the account email is blurred in the UI. */
 	var isEmailHidden: Boolean
@@ -60,14 +64,6 @@ class SyncSettings @Inject constructor(@ApplicationContext context: Context) {
 	var isAuthorizationRequired: Boolean
 		get() = prefs.getBoolean(KEY_AUTHORIZATION_REQUIRED, false)
 		set(value) = prefs.edit { putBoolean(KEY_AUTHORIZATION_REQUIRED, value) }
-
-	/**
-	 * Legacy metadata-only compatibility for the repository's preflight guard. This must never be
-	 * used by UI/scheduling code as proof that Google authorization is actually usable.
-	 */
-	@Deprecated("Metadata only; pair with GoogleDriveAuth live session state")
-	val isSignedIn: Boolean
-		get() = hasAccountMetadata
 
 	/** Stable per-install id, used to decide whether the remote snapshot came from this device. */
 	val deviceId: String
@@ -130,7 +126,6 @@ class SyncSettings @Inject constructor(@ApplicationContext context: Context) {
 		remove(KEY_ACCOUNT_EMAIL)
 		remove(KEY_ACCOUNT_NAME)
 		remove(KEY_ACCOUNT_PHOTO)
-		remove(KEY_AUTH_MODE)
 		remove(KEY_AUTHORIZATION_REQUIRED)
 		remove(KEY_LAST_SYNC)
 		remove(KEY_LAST_ERROR)

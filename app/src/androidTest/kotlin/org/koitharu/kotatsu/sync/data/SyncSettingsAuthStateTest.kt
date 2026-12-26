@@ -39,22 +39,47 @@ class SyncSettingsAuthStateTest {
 	}
 
 	@Test
-	fun browserModeMayPersistButCredentialDoesNotRestoreFromSyncPreferences() {
+	fun browserUpgradeRequiresGoogleSignInAndPreservesSyncState() {
 		val first = SyncSettings(context)
 		first.accountEmail = "reader@example.com"
-		first.authMode = DriveAuthMode.BROWSER_TEMPORARY
+		first.accountName = "Reader"
+		first.accountPhotoUrl = "https://example.com/photo"
+		first.isAuthorizationRequired = true
+		first.intervalMinutes = 720
+		first.lastSyncTimestamp = 123L
+		first.lastSyncedFeedIds = setOf("feed")
+		first.configHash = "config"
+		val device = first.deviceId
+		val prefs = context.getSharedPreferences("sync", Context.MODE_PRIVATE)
+		check(prefs.edit().putString("auth_mode", "BROWSER_TEMPORARY").commit())
 
 		val afterRestart = SyncSettings(context)
-		assertEquals(DriveAuthMode.BROWSER_TEMPORARY, afterRestart.authMode)
-		assertTrue(afterRestart.hasAccountMetadata)
-
-		val freshProcessSession = BrowserDriveAuthSession()
-		assertFalse(freshProcessSession.snapshot().isUsable)
-		assertNull(freshProcessSession.snapshot().expiresAt)
-
-		val persisted = context.getSharedPreferences("sync", Context.MODE_PRIVATE).all
+		assertFalse(afterRestart.hasAccountMetadata)
+		assertNull(afterRestart.accountName)
+		assertNull(afterRestart.accountPhotoUrl)
+		assertFalse(afterRestart.isAuthorizationRequired)
+		assertFalse(prefs.contains("auth_mode"))
+		assertEquals(720, afterRestart.intervalMinutes)
+		assertEquals(123L, afterRestart.lastSyncTimestamp)
+		assertEquals(setOf("feed"), afterRestart.lastSyncedFeedIds)
+		assertEquals("config", afterRestart.configHash)
+		assertEquals(device, afterRestart.deviceId)
+		val persisted = prefs.all
 		assertFalse(persisted.keys.any { it.contains("access_token", ignoreCase = true) })
 		assertFalse(persisted.keys.any { it.contains("refresh_token", ignoreCase = true) })
 		assertFalse(persisted.keys.any { it.contains("code_verifier", ignoreCase = true) })
+		afterRestart.accountEmail = "google@example.com"
+		assertEquals("google@example.com", SyncSettings(context).accountEmail)
+	}
+
+	@Test
+	fun existingGoogleSignInRetainsAccountAndAuthorizationPause() {
+		val prefs = context.getSharedPreferences("sync", Context.MODE_PRIVATE)
+		check(prefs.edit().putString("auth_mode", "GMS").putString("account_email", "reader@example.com")
+			.putBoolean("authorization_required", true).commit())
+		val settings = SyncSettings(context)
+		assertEquals("reader@example.com", settings.accountEmail)
+		assertTrue(settings.isAuthorizationRequired)
+		assertFalse(prefs.contains("auth_mode"))
 	}
 }
