@@ -87,6 +87,7 @@ import org.koitharu.kotatsu.favourites.domain.FavouriteTitleMotion
 import org.koitharu.kotatsu.favourites.domain.FavouriteTitleVisit
 import org.koitharu.kotatsu.favourites.domain.DOWNLOADED_FAVOURITES_CATEGORY_ID
 import kotlinx.coroutines.flow.filterNotNull
+import org.koitharu.kotatsu.favourites.ui.list.FavouritePageWindow
 import org.koitharu.kotatsu.favourites.ui.list.FavouritesListFragment
 import org.koitharu.kotatsu.favourites.ui.list.FavouritesListWorkOwner
 import org.koitharu.kotatsu.main.ui.MainActivity
@@ -200,8 +201,26 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 		updateListWorkActivity()
 	}
 
+	private val workPages = FavouritePageWindow()
+
+	internal fun isPageExposed(categoryId: Long) = categoryId in workPages
+
+	private fun updateWorkPages(position: Int, betweenPages: Boolean = false) {
+		val adapter = pagerAdapter ?: return
+		fun id(index: Int) = if (index in 0 until adapter.itemCount) adapter.getItemId(index) else null
+		if (workPages.update(id(position), if (betweenPages) id(position + 1) else null)) {
+			updateListWorkActivity()
+		}
+	}
+
 	private val pageChangeCallback = object : ViewPager2.OnPageChangeCallback() {
+		override fun onPageScrolled(position: Int, positionOffset: Float, positionOffsetPixels: Int) {
+			updateWorkPages(position, positionOffsetPixels > 0)
+		}
+
 		override fun onPageSelected(position: Int) {
+			// A settling selection can precede the last frames of the outgoing page.
+			if (viewBinding?.pager?.scrollState == ViewPager2.SCROLL_STATE_IDLE) updateWorkPages(position)
 			if (PerformanceDiagnostics.enabled) {
 				diagnosticPageSelections++
 				if (diagnosticPageSelections <= 3 || diagnosticPageSelections % 10 == 0) {
@@ -228,6 +247,7 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 		}
 
 		override fun onPageScrollStateChanged(state: Int) {
+			if (state == ViewPager2.SCROLL_STATE_IDLE) viewBinding?.pager?.let { updateWorkPages(it.currentItem) }
 			if (PerformanceDiagnostics.enabled) {
 				logPagerDiagnostic(
 					"page_scroll_state",
@@ -452,6 +472,7 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 		stopTitleMotion()
 		titleTransitioning = null
 		isTabPreviewVisible = false
+		workPages.update(null)
 		listWorkOwner.onDestroyView()
 		updateListWorkActivity()
 		rememberCurrentCategory()
@@ -690,6 +711,7 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 				rememberCurrentCategory()
 			}
 		}
+		if (binding.pager.scrollState == ViewPager2.SCROLL_STATE_IDLE) updateWorkPages(binding.pager.currentItem)
 		applyCategoryNavigation(displayPreferences.current(contentTypeStore.selectedType.value))
 		PerformanceDiagnostics.milestone(this, "favourites_set_tabs_committed")
 		if (PerformanceDiagnostics.enabled) {
