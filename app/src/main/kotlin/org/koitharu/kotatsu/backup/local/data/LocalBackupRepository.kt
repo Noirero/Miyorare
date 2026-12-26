@@ -73,6 +73,7 @@ import org.koitharu.kotatsu.favourites.domain.FavouriteContentType
 import org.koitharu.kotatsu.favourites.domain.FavouriteContentTypeStore
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSecurityStore
+import org.koitharu.kotatsu.history.data.HistoryEntity
 import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
 import org.koitharu.kotatsu.reader.data.TapGridSettings
 import org.koitharu.kotatsu.sync.data.model.SyncFeedEntry
@@ -103,6 +104,7 @@ class LocalBackupRepository @Inject constructor(
 	private val favouriteContentTypeStore: FavouriteContentTypeStore,
 	private val downloadDestinations: DownloadDestinationStore,
 	private val downloadMaintenance: DownloadMaintenanceUseCase,
+	private val trackerProgress: RestoredTrackerProgress,
 ) {
 
 	private val json = Json {
@@ -306,6 +308,8 @@ class LocalBackupRepository @Inject constructor(
 		var privateFavouritesEntrySeen = false
 		var downloadPathHints = emptyList<DownloadPathHintBackup>()
 		val restoredMangaIds = HashSet<Long>()
+		val restoredLinks = HashMap<Long, MutableSet<RestoredLink>>()
+		val historyConflicts = HashMap<Long, HistoryEntity>()
 		val normalCategoryIdMap = HashMap<Long, Long>()
 		while (entry != null) {
 			if (entry.name.equals(CATEGORY_SETS_ENTRY, ignoreCase = true)) {
@@ -384,7 +388,13 @@ class LocalBackupRepository @Inject constructor(
 						onBatchProcessed = { count -> reportProcessed(count) },
 						mangaOf = { it.manga },
 						validateIdentity = { item, manga -> requireMangaReference("HISTORY", manga.id, item.mangaId) },
-					) { item -> getHistoryDao().upsert(item.toEntity().copy(mangaId = item.manga.id)) }
+					) { item ->
+						val incoming = item.toEntity()
+						// ZIP entries can arrive in any order. Keep the local cursor until we know
+						// which links and chapter lists belong to this restore.
+						if (BackupSection.SCROBBLING !in sections) getHistoryDao().upsert(incoming)
+						else if (getHistoryDao().insert(incoming) == -1L) historyConflicts[item.mangaId] = incoming
+					}
 
 					BackupSection.CATEGORIES -> restoreCategories(
 						items = input.readJsonArray<CategoryBackup>(serializer()),
@@ -441,6 +451,8 @@ class LocalBackupRepository @Inject constructor(
 
 					BackupSection.SCROBBLING -> input.readJsonArray<ScrobblingBackup>(serializer()).restoreToDb(onBatchProcessed = { count -> reportProcessed(count) }) {
 						getScrobblingDao().upsert(it.toEntity())
+						val link = RestoredLink(it.scrobbler, it.id, it.targetId)
+						if (link.supported) restoredLinks.getOrPut(it.mangaId) { mutableSetOf() }.add(link)
 					}
 
 					BackupSection.STATS -> input.readJsonArray<StatsBackup>(serializer()).restoreToDb(
@@ -496,6 +508,15 @@ class LocalBackupRepository @Inject constructor(
 		}
 		if (restorePrivateFavourites && !privateFavouritesEntrySeen) {
 			result += CompositeResult.failure(IllegalStateException("Private favourites payload is missing from this backup"))
+		}
+		if (restoredLinks.isNotEmpty() || historyConflicts.isNotEmpty()) {
+			restoredLinks.keys.retainAll(restoredMangaIds)
+			historyConflicts.keys.retainAll(restoredMangaIds)
+			// Unlinked rows retain ordinary backup semantics and the existing batch/fallback path.
+			val unlinked = historyConflicts.values.asSequence().filter { it.mangaId !in restoredLinks }
+			val restored = unlinked.restoreToDb { getHistoryDao().upsert(it) }
+			for (failure in restored.failures) result += CompositeResult.failure(failure)
+			trackerProgress.restore(restoredLinks, historyConflicts) { result += CompositeResult.failure(it) }
 		}
 		val hintSpaces = DownloadPathHintPolicy.spacesToRestore(sections, restorePrivateFavourites)
 		if (downloadPathHints.isNotEmpty() && hintSpaces.isNotEmpty()) {

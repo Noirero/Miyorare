@@ -949,7 +949,7 @@ class DetailsViewModel @Inject constructor(
 						initialLoading = false
 					}
 					_isRefreshing.value = !initialLoading && !it.isLoaded
-					if (force && it.isLoaded && !scrobblingSynced) {
+					if (force && it.isLoaded && !scrobblingSynced && favouriteSpace == FavouriteSpace.NORMAL) {
 						scrobblingSynced = true
 						launchJob(Dispatchers.Default + SkipErrors) {
 							syncProgressFromScrobblersUseCase(it.toManga(), selectedBranch.value)?.let { chapter ->
