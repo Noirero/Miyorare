@@ -5,6 +5,8 @@ import android.content.pm.ActivityInfo
 import android.os.Build
 import android.view.ViewGroup
 import android.content.res.Configuration as AndroidConfiguration
+import androidx.core.view.doOnNextLayout
+import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import androidx.viewpager2.widget.ViewPager2
@@ -956,6 +958,7 @@ class CategorySetsUiTest {
 					var order = emptyList<Long>()
 					var first = -1
 					var offset = 0
+					var targetRow = -1
 					onPage(a) { grid, cards ->
 						if (cards.size != books.size || cards.none { it.isPinned }) return@onPage false
 						val palette = checkNotNull(grid.context.miyorareViewPaletteFromPreferences())
@@ -963,7 +966,9 @@ class CategorySetsUiTest {
 						if (preset == MiyorareThemePreset.CUSTOM) assertEquals(android.graphics.Color.RED, palette.customAccentIdentity)
 						assertTrue(cards.all { it.isFavorite })
 						order = cards.map { it.manga.id }
-						(grid.layoutManager as LinearLayoutManager).scrollToPositionWithOffset(24, 0)
+						val layout = grid.layoutManager as GridLayoutManager
+						targetRow = 24 - layout.spanSizeLookup.getSpanIndex(24, layout.spanCount)
+						layout.scrollToPositionWithOffset(24, 0)
 						true
 					}
 					onPage(a) { grid, _ ->
@@ -972,14 +977,28 @@ class CategorySetsUiTest {
 						offset = layout.findViewByPosition(first)?.top ?: return@onPage false
 						first > 0
 					}
+					assertEquals("$preset: row containing position 24", targetRow, first)
+					fun checkAnchor(stage: String) = onPage(a) { grid, cards ->
+						val layout = grid.layoutManager as LinearLayoutManager
+						assertEquals("$preset $stage: order", order, cards.map { it.manga.id })
+						assertEquals("$preset $stage: pin", books.first().id, cards.singleOrNull { it.isPinned }?.manga?.id)
+						assertEquals("$preset $stage: first row", first, layout.findFirstVisibleItemPosition())
+						assertEquals("$preset $stage: pixel offset", offset, layout.findViewByPosition(first)?.top)
+						true
+					}
+					// Force the boundary case independently of asynchronous cover/layout timing.
+					val laidOut = java.util.concurrent.atomic.AtomicBoolean()
+					onPage(a) { grid, _ ->
+						grid.doOnNextLayout { laidOut.set(true) }
+						grid.requestLayout()
+						true
+					}
+					await { laidOut.get() }
+					checkAnchor("after relayout")
 					select(b)
 					onPage(b) { _, cards -> cards.singleOrNull()?.manga?.id == otherManga.id }
 					select(a)
-					onPage(a) { grid, cards ->
-						val layout = grid.layoutManager as LinearLayoutManager
-						cards.map { it.manga.id } == order && cards.singleOrNull { it.isPinned }?.manga?.id == books.first().id &&
-							layout.findFirstVisibleItemPosition() == first && layout.findViewByPosition(first)?.top == offset
-					}
+					checkAnchor("after returning from B")
 				}
 			}
 		} finally {

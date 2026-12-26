@@ -127,6 +127,10 @@ class FavouritesListFragment : MangaListFragment() {
 		get() = viewModel.favouriteSpace == FavouriteSpace.NORMAL
 
 	override val isSwipeRefreshEnabled = false
+	override val preserveGridRowAtTopPadding: Boolean
+		get() = viewModel.favouriteSpace == FavouriteSpace.NORMAL &&
+			settings.miyorareDesignStyle == MiyorareDesignStyle.MODERN
+
 	// Start loading the next adaptive chunk before a fast fling reaches the current adapter tail.
 	override val paginationOffset = 32
 
