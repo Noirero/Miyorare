@@ -1,10 +1,8 @@
 package org.koitharu.kotatsu.sync.ui
 
-import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.content.Intent
 import android.os.Bundle
 import android.text.format.DateUtils
 import android.view.LayoutInflater
@@ -24,6 +22,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -61,7 +60,7 @@ import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.util.ext.observeEvent
 import org.koitharu.kotatsu.settings.compose.ActionSettingsItem
 import org.koitharu.kotatsu.settings.compose.BaseComposeSettingsFragment
-import org.koitharu.kotatsu.settings.compose.CategoryPalette
+import org.koitharu.kotatsu.settings.compose.CategoryIconColors
 import org.koitharu.kotatsu.settings.compose.ConfirmDialog
 import org.koitharu.kotatsu.settings.compose.ListSettingsItem
 import org.koitharu.kotatsu.settings.compose.MiyorareSettingsTheme
@@ -102,7 +101,6 @@ class SyncSettingsFragment : BaseComposeSettingsFragment(R.string.google_drive_s
 					isSyncing = isSyncing,
 					imageLoader = coilImageLoader,
 					onSignIn = viewModel::signIn,
-					onBrowserSignIn = viewModel::signInBrowser,
 					onSignOut = viewModel::signOut,
 					onSyncNow = viewModel::syncNow,
 					onIntervalChange = viewModel::setInterval,
@@ -126,7 +124,6 @@ class SyncSettingsFragment : BaseComposeSettingsFragment(R.string.google_drive_s
 		viewModel.events.observeEvent(viewLifecycleOwner) { event ->
 			when (event) {
 				is SyncEvent.LaunchSignIn -> signInLauncher.launch(event.intent)
-				is SyncEvent.OpenBrowser -> openBrowser(event)
 				is SyncEvent.Message ->
 					Snackbar.make(requireView(), event.resId, Snackbar.LENGTH_SHORT).show()
 				is SyncEvent.Error -> showErrorDialog(event.message ?: getString(R.string.sync_error))
@@ -137,18 +134,6 @@ class SyncSettingsFragment : BaseComposeSettingsFragment(R.string.google_drive_s
 	override fun onResume() {
 		super.onResume()
 		viewModel.refreshAuthState()
-	}
-
-	private fun openBrowser(event: SyncEvent.OpenBrowser) {
-		try {
-			startActivity(
-				Intent(Intent.ACTION_VIEW, event.uri).apply {
-					addCategory(Intent.CATEGORY_BROWSABLE)
-				},
-			)
-		} catch (e: ActivityNotFoundException) {
-			viewModel.onBrowserLaunchFailed(getString(R.string.sync_browser_unavailable))
-		}
 	}
 
 	private fun showErrorDialog(message: String) {
@@ -165,13 +150,14 @@ class SyncSettingsFragment : BaseComposeSettingsFragment(R.string.google_drive_s
 	}
 }
 
+internal fun ColorScheme.driveSignInColors() = CategoryIconColors(primaryContainer, onPrimaryContainer)
+
 @Composable
 private fun SyncScreen(
 	state: SyncUiState,
 	isSyncing: Boolean,
 	imageLoader: ImageLoader,
 	onSignIn: () -> Unit,
-	onBrowserSignIn: () -> Unit,
 	onSignOut: () -> Unit,
 	onSyncNow: () -> Unit,
 	onIntervalChange: (Int) -> Unit,
@@ -183,7 +169,7 @@ private fun SyncScreen(
 	onDeleteData: () -> Unit,
 	onOpenLocalBackup: () -> Unit,
 ) {
-	val colors = CategoryPalette.forKey("sync")
+	val colors = MaterialTheme.colorScheme.driveSignInColors()
 	var showDeleteConfirm by remember { mutableStateOf(false) }
 
 	val freqValues = listOf("0", "360", "720", "1440", "10080")
@@ -212,32 +198,6 @@ private fun SyncScreen(
 							onToggleHidden = onToggleEmailHidden,
 						)
 					}
-					if (state.isBrowserMode) {
-						item {
-							PlainInfoSettingsItem(
-								text = buildAnnotatedString {
-									append(stringResource(R.string.sync_browser_connected))
-									append("\n")
-									val expiry = state.browserExpiresAt
-									if (expiry != null) {
-										append(
-											stringResource(
-												R.string.sync_browser_expires_in,
-												DateUtils.getRelativeTimeSpanString(
-													expiry,
-													System.currentTimeMillis(),
-													DateUtils.MINUTE_IN_MILLIS,
-												).toString(),
-											),
-										)
-									} else {
-										append(stringResource(R.string.sync_browser_connected_summary))
-									}
-								},
-								icon = R.drawable.ic_info_outline,
-							)
-						}
-					}
 					item { pos ->
 						ActionSettingsItem(
 							title = stringResource(R.string.sync_sign_out),
@@ -247,14 +207,6 @@ private fun SyncScreen(
 						)
 					}
 				} else {
-					if (state.browserSessionExpired) {
-						item {
-							PlainInfoSettingsItem(
-								text = buildAnnotatedString { append(stringResource(R.string.sync_browser_session_expired)) },
-								icon = R.drawable.ic_info_outline,
-							)
-						}
-					}
 					item { pos ->
 						ActionSettingsItem(
 							title = stringResource(R.string.sync_sign_in),
@@ -265,31 +217,7 @@ private fun SyncScreen(
 							onClick = onSignIn,
 						)
 					}
-					item { pos ->
-						ActionSettingsItem(
-							title = stringResource(R.string.sync_sign_in_browser),
-							subtitle = stringResource(
-								if (state.isBrowserConfigured) R.string.sync_sign_in_browser_summary
-								else R.string.sync_browser_not_configured,
-							),
-							icon = R.drawable.ic_web,
-							iconColors = colors,
-							shape = pos.shape,
-							enabled = state.isBrowserConfigured,
-							onClick = onBrowserSignIn,
-						)
-					}
 				}
-			}
-		}
-
-		if (!state.isSignedIn) {
-			item { Spacer(Modifier.height(8.dp).fillMaxWidth()) }
-			item {
-				PlainInfoSettingsItem(
-					text = buildAnnotatedString { append(stringResource(R.string.sync_browser_security_summary)) },
-					icon = R.drawable.ic_lock,
-				)
 			}
 		}
 
@@ -354,13 +282,6 @@ private fun SyncScreen(
 								onCheckedChange = onSyncOnStartChange,
 								icon = R.drawable.ic_play,
 								shape = pos.shape,
-							)
-						}
-					} else if (state.isBrowserMode) {
-						item {
-							PlainInfoSettingsItem(
-								text = buildAnnotatedString { append(stringResource(R.string.sync_browser_manual_only)) },
-								icon = R.drawable.ic_info_outline,
 							)
 						}
 					}

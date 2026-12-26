@@ -9,6 +9,7 @@ import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -16,7 +17,6 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.catch
-import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
@@ -25,7 +25,9 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.withIndex
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.plus
 import kotlinx.coroutines.withContext
@@ -161,7 +163,7 @@ class FavouritesListViewModel @Inject constructor(
 			combine(repository.observeCategoriesForLibrary(set.setId, favouriteSpace), contentTypeStore.selectedType(favouriteSpace), contentTypeStore.novelCategoryIds) { categories, type, _ ->
 				categories.filter { contentTypeStore.isCategoryForType(it.id, type) }.map { it.id }
 			}
-		}.stateIn(viewModelScope, SharingStarted.Eagerly, null) else MutableStateFlow(emptyList())
+		}.stateIn(viewModelScope, SharingStarted.WhileSubscribed(replayExpirationMillis = 0), null) else MutableStateFlow(emptyList())
 
 	private val isDownloadedShelf = categoryId == DOWNLOADED_FAVOURITES_CATEGORY_ID
 
@@ -210,35 +212,50 @@ class FavouritesListViewModel @Inject constructor(
 	private val cardEnrichmentGate = Any()
 	private var pendingCardEnrichmentRequest: CardEnrichmentRequest<CardEnrichmentKey>? = null
 	private var cardEnrichmentJob: Job? = null
+	private val viewportChanges = Channel<Unit>(Channel.CONFLATED)
+	@Volatile private var visibleCards: List<Long>? = null
+	@Volatile internal var hasDeferredMetadata = false
+		private set
+	private var deferredIds = hashSetOf<Long>()
+	private var requestedKey: CardEnrichmentKey? = null
 	private val listWorkScope = FavouritesListWorkScope {
 		synchronized(cardEnrichmentGate) {
 			cardEnrichmentJob = null
 			pendingCardEnrichmentRequest = null
+			requestedKey = null
+			// Keep the published list intact. Recheck retained IDs as they enter the viewport.
+			deferRetainedCards()
 		}
 	}
 
-	private val libraryGroups = libraryGroupsRepository.observeGroups(favouriteSpace).stateIn(
-		viewModelScope + Dispatchers.Default,
-		SharingStarted.Eagerly,
-		emptyList(),
-	)
+	private val libraryGroups = MutableStateFlow<List<LibraryGroup>>(emptyList())
 
-	init {
+	private var opened = false
+
+	private fun onFirstExposure() {
 		if (isDownloadedShelf) onDownloadedShelfOpened()
 		viewModelScope.launch(Dispatchers.Default) {
 			libraryGroupsRepository.repairInvalidGroups(favouriteSpace)
 		}
-		viewModelScope.launch(Dispatchers.Default) {
-			merge(
-				repository.observeDownloadedChanges(),
-				localStorageChanges,
-				LocalMangaIndex.rebuildEvents,
-			).collect {
-				// Concrete events can update an existing artifact without changing an index row.
-				// Preserve last-known verified statuses during revalidation, including unrelated downloads.
-				// The new revision refreshes the entire visible batch before publishing updated ownership.
-				invalidateCardEnrichment()
-				refreshTrigger.value = Any()
+	}
+
+	private fun deferRetainedCards() {
+		deferredIds = cardEnrichment.value?.key?.ids.orEmpty().toHashSet()
+		hasDeferredMetadata = deferredIds.isNotEmpty()
+	}
+
+	// Subscribe before the first query so an index write cannot fall between the read and registration.
+	// Room emits once on registration. Subsequent events can also change a file without changing its row.
+	private val downloadChanges = merge(
+		repository.observeDownloadedChanges(), localStorageChanges, LocalMangaIndex.rebuildEvents,
+	).withIndex().onEach { if (it.index > 0) invalidateCardEnrichment() }
+
+	private fun observeViewport() {
+		listWorkScope.launch(Dispatchers.Default) {
+			for (change in viewportChanges) {
+				synchronized(cardEnrichmentGate) {
+					if (hasDeferredMetadata) requestedKey?.let(::scheduleCardEnrichment)
+				}
 			}
 		}
 	}
@@ -302,13 +319,13 @@ class FavouritesListViewModel @Inject constructor(
 		rawSearchQuery,
 		contentTypeStore.selectedType(favouriteSpace),
 		effectiveFilters.combineWithSettings(),
-		activeSetCategoryIds,
+		activeSetCategoryIds.filterNotNull(),
 		similarTitleScanState,
 	) { query, type, filters, categoryIds, scan ->
 		SelectionContext(query.trim(), type, filters, categoryIds, scan)
 	}.distinctUntilChanged()
 
-	internal val selectionContextChanges = selectionContext.map { Unit }
+	internal val selectionContextChanges = listWorkScope.observeWhileActive(selectionContext).distinctUntilChanged().map { Unit }
 
 	override val listMode: StateFlow<ListMode> = activeDisplayOptions
 		.map { it.listMode }
@@ -355,7 +372,7 @@ class FavouritesListViewModel @Inject constructor(
 		else -> repository.observeCategory(categoryId, favouriteSpace)
 			.withErrorHandling()
 			.map { it?.order }
-			.stateIn(viewModelScope + Dispatchers.Default, SharingStarted.Eagerly, null)
+			.stateIn(viewModelScope + Dispatchers.Default, SharingStarted.WhileSubscribed(replayExpirationMillis = 0), null)
 	}
 
 	val pinnedIds: StateFlow<List<Long>> = settings.observeAsFlow(
@@ -384,7 +401,8 @@ class FavouritesListViewModel @Inject constructor(
 		get() = libraryGroups.value.isNotEmpty()
 
 	override val content = combine(
-		combine(observeFavorites(), libraryGroups, pinnedGroupIds) { items, groups, groupPins ->
+		combine(observeFavorites(), libraryGroupsRepository.observeGroups(favouriteSpace), pinnedGroupIds) { items, groups, groupPins ->
+			libraryGroups.value = groups
 			Triple(items, groups, groupPins)
 		},
 		combine(
@@ -533,14 +551,21 @@ class FavouritesListViewModel @Inject constructor(
 		isPaginationReady.set(true)
 	}.catch {
 		emit(listOf(it.toErrorState(canRetry = true)))
-	}.let(listWorkScope::whileActive)
+	}.onStart { observeViewport() }.let(listWorkScope::whileActive)
 		.stateIn(viewModelScope + Dispatchers.Default, SharingStarted.Eagerly, listOf(LoadingState))
 
-	fun setWorkActive(active: Boolean) = listWorkScope.setActive(active)
+	fun setWorkActive(active: Boolean) {
+		if (active && !opened) {
+			opened = true
+			onFirstExposure()
+		}
+		listWorkScope.setActive(active)
+	}
 
-	/** Revalidate after returning from Reader/Details without discarding the last valid projection. */
-	fun refreshReadingStatusOnResume() {
-		invalidateCardEnrichment()
+	internal fun updateVisibleCards(ids: List<Long>) {
+		if (visibleCards == ids) return
+		visibleCards = ids
+		if (hasDeferredMetadata) viewportChanges.trySend(Unit)
 	}
 
 	override fun onRefresh() {
@@ -950,6 +975,8 @@ class FavouritesListViewModel @Inject constructor(
 
 	private fun scheduleCardEnrichment(key: CardEnrichmentKey) {
 		synchronized(cardEnrichmentGate) {
+			if (key.revision != cardEnrichmentRevision.get()) return
+			requestedKey = key
 			if (key.ids.isEmpty()) {
 				cardEnrichmentJob?.cancel()
 				cardEnrichmentJob = null
@@ -957,20 +984,29 @@ class FavouritesListViewModel @Inject constructor(
 				// No visible IDs remain: the previous key cannot be treated as fresh if they return.
 				// Clearing here is safe; warm resume with visible IDs retains its last snapshot.
 				cardEnrichment.value = null
+				deferredIds.clear()
+				hasDeferredMetadata = false
 				return
 			}
-			if (cardEnrichment.value?.key == key || pendingCardEnrichmentRequest?.key == key) return
-
-			val previous = cardEnrichment.value?.takeIf { cached ->
-				cached.key.context == key.context &&
-					cached.key.revision == key.revision &&
-					key.ids.size >= cached.key.ids.size &&
-					key.ids.subList(0, cached.key.ids.size) == cached.key.ids
+			if (pendingCardEnrichmentRequest?.key == key) return
+			if (pendingCardEnrichmentRequest != null) {
+				cardEnrichmentJob?.cancel()
+				pendingCardEnrichmentRequest = null
 			}
-			val reusedCount = previous?.key?.ids?.size ?: 0
-			val deltaIds = key.ids.drop(reusedCount)
 
-			cardEnrichmentJob?.cancel()
+			val viewport = visibleCards
+			val previous = cardEnrichment.value?.takeIf { cached ->
+				cached.key.context == key.context && (cached.key.revision == key.revision || viewport != null)
+			}
+			if (previous?.key == key) {
+				requestedKey = previous.key
+				if (!hasDeferredMetadata || viewport.orEmpty().none { it in deferredIds }) return
+			}
+			val (queryIds, replace) = cardRefresh(
+				previous?.key?.ids.orEmpty(), key.ids, previous?.key?.legacyNovelIds.orEmpty(), key.legacyNovelIds,
+				viewport.orEmpty(), deferredIds,
+			)
+
 			val request = CardEnrichmentRequest(key)
 			pendingCardEnrichmentRequest = request
 			cardEnrichmentJob = listWorkScope.launch(Dispatchers.IO) {
@@ -979,23 +1015,23 @@ class FavouritesListViewModel @Inject constructor(
 				try {
 					val deltaSnapshot = PerformanceDiagnostics.measure("repository", "favourites_history_unread") {
 						unreadCounter.getSnapshot(
-							mangaIds = deltaIds,
+							mangaIds = queryIds,
 							includeUnread = key.includeUnread ||
 								key.context.progressMode == org.koitharu.kotatsu.core.prefs.ProgressIndicatorMode.CHAPTERS_READ,
 							space = favouriteSpace,
-							legacyNovelIds = key.legacyNovelIds.intersect(deltaIds.toSet()),
+							legacyNovelIds = key.legacyNovelIds.intersect(queryIds.toSet()),
 						)
 					}
-					val snapshot = previous?.snapshot?.merge(deltaSnapshot) ?: deltaSnapshot
+					val snapshot = previous?.snapshot?.merge(deltaSnapshot, replace) ?: deltaSnapshot
 					val deltaDownloadedIds = if (key.includeDownloaded) {
 						PerformanceDiagnostics.measure("repository", "favourites_download_state") {
-							downloadedContentClassifier.getKnownDownloadedIds(favouriteSpace, deltaIds)
+							downloadedContentClassifier.getKnownDownloadedIds(favouriteSpace, queryIds)
 						}
 					} else null
 					val downloadedIds = when {
 						!key.includeDownloaded -> null
 						previous == null -> deltaDownloadedIds.orEmpty()
-						else -> previous.downloadedIds.orEmpty() + deltaDownloadedIds.orEmpty()
+						else -> updatedDownloads(previous.downloadedIds.orEmpty(), deltaDownloadedIds.orEmpty(), replace)
 					}
 					// The history handoff is also generation-owned: never publish from cancelled work.
 					coroutineContext.ensureActive()
@@ -1004,8 +1040,13 @@ class FavouritesListViewModel @Inject constructor(
 								key.revision, cardEnrichmentRevision.get(),
 								pendingCardEnrichmentRequest === request, coroutineContext.isActive,
 						)) {
-							detailsNavigationCache.updateHistory(key.ids.takeLast(16), snapshot::getHistory)
+							if (previous == null) deferredIds.clear() else deferredIds.removeAll(replace)
+							hasDeferredMetadata = deferredIds.isNotEmpty()
+							detailsNavigationCache.updateHistory(queryIds.takeLast(16), snapshot::getHistory)
 							cardEnrichment.value = CardEnrichment(key, snapshot, downloadedIds)
+							pendingCardEnrichmentRequest = null
+							// A scroll during the query may have exposed a different batch.
+							if (hasDeferredMetadata && visibleCards.orEmpty().any { it in deferredIds }) viewportChanges.trySend(Unit)
 						} else {
 							outcome = "stale_generation_discard"
 						}
@@ -1030,6 +1071,7 @@ class FavouritesListViewModel @Inject constructor(
 			cardEnrichmentJob = null
 			pendingCardEnrichmentRequest = null
 			// Re-evaluate the published list without wiping last-known valid metadata.
+			deferRetainedCards()
 			cardEnrichmentEpoch.value = nextRevision
 		}
 	}
@@ -1244,7 +1286,10 @@ class FavouritesListViewModel @Inject constructor(
 		effectiveFilters.combineWithSettings(),
 		combine(pinnedIds, fromBottom) { pinned, bottom -> pinned to bottom },
 		effectiveDatabaseWindow,
-		combine(contentTypeStore.selectedType(favouriteSpace), refreshTrigger, activeSetCategoryIds.filterNotNull()) { contentType, _, ids -> contentType to ids },
+		combine(
+			contentTypeStore.selectedType(favouriteSpace), refreshTrigger,
+			activeSetCategoryIds.filterNotNull(), downloadChanges,
+		) { contentType, _, ids, _ -> contentType to ids },
 	) { order, filters, pinnedAndBottom, queryLimit, scope ->
 		val (contentType, setCategoryIds) = scope
 		val (pinned, bottom) = pinnedAndBottom

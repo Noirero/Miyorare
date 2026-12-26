@@ -28,6 +28,23 @@ class FitHeightGridLayoutManager : GridLayoutManager {
 
 	/** The pager hosting this list, if any — see [onLayoutChildren]. */
 	private var pager: ViewPager2? = null
+	internal var preserveRowAtTopPadding = false
+
+	override fun supportsPredictiveItemAnimations(): Boolean {
+		if (!super.supportsPredictiveItemAnimations()) return false
+		if (!preserveRowAtTopPadding || orientation != RecyclerView.VERTICAL || reverseLayout) return true
+		// RecyclerView 1.4.0: GridLayoutManager accepts a row ending exactly at the padded
+		// start as its anchor (<), then LinearLayoutManager snaps it down a whole row (<=).
+		// Keep that row's coordinates on relayout, including when an adjacent page resumes.
+		for (i in 0 until childCount) {
+			val child = getChildAt(i) ?: continue
+			val params = child.layoutParams as LayoutParams
+			if (params.spanIndex != 0 || params.isItemRemoved) continue
+			val end = getDecoratedBottom(child) + params.bottomMargin
+			if (end >= paddingTop) return end != paddingTop
+		}
+		return true
+	}
 
 	override fun onAttachedToWindow(view: RecyclerView) {
 		super.onAttachedToWindow(view)

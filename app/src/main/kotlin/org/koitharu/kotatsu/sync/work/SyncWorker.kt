@@ -33,7 +33,6 @@ import org.koitharu.kotatsu.core.util.ext.checkNotificationPermission
 import org.koitharu.kotatsu.core.util.ext.printStackTraceDebug
 import org.koitharu.kotatsu.core.util.ext.trySetForeground
 import org.koitharu.kotatsu.settings.work.PeriodicWorkScheduler
-import org.koitharu.kotatsu.sync.data.DriveAuthMode
 import org.koitharu.kotatsu.sync.data.GoogleDriveAuth
 import org.koitharu.kotatsu.sync.data.SyncSettings
 import org.koitharu.kotatsu.sync.domain.GoogleDriveSyncRepository
@@ -55,12 +54,9 @@ class SyncWorker @AssistedInject constructor(
 			pausePeriodicSyncForAuthorization()
 			return Result.failure()
 		}
-		// WorkManager is a persistent/background lane. Browser credentials are deliberately
-		// process-local and manual-only, so even stale work left over from a previous GMS session must
-		// never be allowed to consume a temporary browser token.
 		if (!auth.isBackgroundCapable()) {
 			cancelPeriodicSync()
-			if (auth.activeMode() != DriveAuthMode.BROWSER_TEMPORARY && syncSettings.hasAccountMetadata) {
+			if (syncSettings.hasAccountMetadata) {
 				showSignInRequiredNotification()
 			}
 			return Result.failure()
@@ -158,7 +154,6 @@ class SyncWorker @AssistedInject constructor(
 		private val auth: GoogleDriveAuth,
 	) : PeriodicWorkScheduler {
 
-		/** Browser credentials are deliberately process-local/manual; only GMS can back periodic work. */
 		fun isAccountReady(): Boolean = auth.isBackgroundCapable()
 
 		override suspend fun schedule() {
