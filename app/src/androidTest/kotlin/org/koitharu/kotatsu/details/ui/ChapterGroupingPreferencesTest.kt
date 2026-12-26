@@ -1,34 +1,24 @@
 package org.koitharu.kotatsu.details.ui
 
-import android.content.Context
-import android.content.ContextWrapper
-import android.content.SharedPreferences
 import androidx.core.content.edit
 import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
-import org.junit.Before
 import org.junit.Test
 import org.koitharu.kotatsu.core.prefs.AppSettings
+import org.koitharu.kotatsu.core.prefs.IsolatedPreferencesContext
 import org.koitharu.kotatsu.details.ui.pager.ChapterGroupingMode
 import org.koitharu.kotatsu.details.ui.pager.ChapterListOptionsStore
 import org.koitharu.kotatsu.details.ui.pager.ChapterSortMode
 import org.koitharu.kotatsu.details.ui.pager.ChapterTitleMode
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
-import java.util.UUID
 
 class ChapterGroupingPreferencesTest {
-	private lateinit var context: Context
-	private lateinit var prefs: SharedPreferences
+	private val context = IsolatedPreferencesContext(InstrumentationRegistry.getInstrumentation().targetContext)
 
-	@Before fun isolatedPreferences() {
-		val target = InstrumentationRegistry.getInstrumentation().targetContext
-		prefs = target.getSharedPreferences("chapter_grouping_test_${UUID.randomUUID()}", Context.MODE_PRIVATE)
-		context = object : ContextWrapper(target) {
-			override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences = prefs
-		}
-	}
+	@After fun closePreferences() = context.close()
 
 	private fun store() = ChapterListOptionsStore(context, AppSettings(context))
 
@@ -50,7 +40,7 @@ class ChapterGroupingPreferencesTest {
 	}
 
 	@Test fun existingV1OptionsSurviveUpgradeAndUnknownGroupingFallsBackSafely() {
-		prefs.edit {
+		context.defaultPreferences.edit {
 			putString("details_chapter_options_v1_manga_normal", "1|1|1|0|0|NUMBER|1|NUMBER|1")
 			putString("details_chapter_options_v1_manga_normal_grouping", "future_mode")
 		}

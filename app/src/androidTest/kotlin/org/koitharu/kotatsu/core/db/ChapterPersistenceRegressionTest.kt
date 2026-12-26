@@ -716,6 +716,7 @@ class ChapterPersistenceRegressionTest {
         val chapterId = requireNotNull(SampleData.mangaDetails.chapters).first().id
         settings.setChapterReadOverride(906L, chapterId, true)
         val vm = create()
+        assertEquals(true, settings.getChapterReadOverrides(906L)[chapterId])
         // This fixture defaults to unreadOnly=true; a read chapter is deliberately
         // excluded by that filter, so disable it before asserting restored read state.
         onMain { vm.chapterListOptions.value = vm.chapterListOptions.value.copy(unreadOnly = false) }
