@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<string name="sync_sign_in_gms_summary">Requires Google Play Services. Supports automatic sync in the background.</string>
+</resources>

@@ -93,11 +93,10 @@ class GoogleDriveSyncRepository @Inject constructor(
 		syncSettings.accountEmail = email?.ifBlank { null } ?: "Google Drive"
 		syncSettings.accountName = displayName
 		syncSettings.accountPhotoUrl = photoUrl
-		Log.i(TAG, "signed in as ${syncSettings.accountEmail}")
 	}
 
 	suspend fun sync(): SyncResult {
-		if (!syncSettings.isSignedIn) return SyncResult.SignInRequired
+		if (!auth.hasUsableSession()) return SyncResult.SignInRequired
 		if (!syncMutex.tryLock()) return SyncResult.Success
 		isSyncing.value = true
 		try {
@@ -117,7 +116,7 @@ class GoogleDriveSyncRepository @Inject constructor(
 			}
 			return SyncResult.Success
 		} catch (e: SyncSignInRequiredException) {
-			Log.w(TAG, "sign-in required", e)
+			Log.w(TAG, "sign-in required")
 			// Persist the error like any other failure — otherwise a revoked/expired grant kills
 			// background sync forever while settings still claim everything is fine.
 			syncSettings.lastSyncError = context.getString(R.string.sync_sign_in_required)
@@ -254,6 +253,7 @@ class GoogleDriveSyncRepository @Inject constructor(
 
 	/** Deletes the remote snapshot(s) from Drive and forgets local sync bookkeeping. */
 	suspend fun deleteRemoteData(): SyncResult = try {
+		if (!auth.hasUsableSession()) throw SyncSignInRequiredException()
 		val token = auth.requireAccessToken()
 		for (file in api.findSyncFiles(token)) {
 			runCatchingCancellable { api.delete(token, file.id) }
