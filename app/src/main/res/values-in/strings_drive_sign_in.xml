@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<string name="google_drive_sync">Sinkronisasi Google Drive</string>
+	<string name="sync_sign_in">Masuk dengan Google</string>
+	<string name="sync_sign_in_summary">Cadangkan dan sinkronkan koleksi di semua perangkat Anda</string>
+	<string name="sync_sign_in_gms_summary">Memerlukan Layanan Google Play. Mendukung sinkronisasi otomatis di latar belakang.</string>
+	<string name="sync_sign_in_required">Sinkronisasi dijeda. Masuk dengan Google untuk melanjutkan.</string>
+	<string name="sync_sign_in_required_text">Ketuk untuk membuka pengaturan sinkronisasi dan masuk kembali.</string>
+</resources>
