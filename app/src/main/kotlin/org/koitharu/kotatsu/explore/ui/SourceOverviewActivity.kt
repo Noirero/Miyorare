@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import coil3.ImageLoader
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import dagger.hilt.android.AndroidEntryPoint
@@ -57,9 +58,11 @@ import org.koitharu.kotatsu.databinding.ActivitySourceOverviewBinding
 import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.parsers.model.SortOrder
 import org.koitharu.kotatsu.settings.compose.MiyorareTheme
+import javax.inject.Inject
 
 @AndroidEntryPoint
 class SourceOverviewActivity : BaseActivity<ActivitySourceOverviewBinding>() {
+    @Inject lateinit var coil: ImageLoader
     private val model by viewModels<SourceOverviewViewModel>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -77,6 +80,7 @@ class SourceOverviewActivity : BaseActivity<ActivitySourceOverviewBinding>() {
                 SourceOverview(
                     title = state.source.getTitle(this),
                     state = state,
+                    imageLoader = coil,
                     onBack = { finish() },
                     onSearch = { router.openSearch(state.source, it) },
                     onFilter = { router.openSourceFilters(state.source) },
@@ -103,6 +107,7 @@ class SourceOverviewActivity : BaseActivity<ActivitySourceOverviewBinding>() {
 internal fun SourceOverview(
     title: String,
     state: SourceOverviewViewModel.State,
+    imageLoader: ImageLoader,
     onBack: () -> Unit,
     onSearch: (String) -> Unit,
     onFilter: () -> Unit,
@@ -224,7 +229,9 @@ internal fun SourceOverview(
                                             ) {}
                                         }
                                     } else {
-                                        items(entries, key = { it.id }) { manga -> OverviewCover(manga) { onManga(manga) } }
+                                        items(entries, key = { it.id }) { manga ->
+                                            OverviewCover(manga, imageLoader) { onManga(manga) }
+                                        }
                                     }
                                 }
                             }
@@ -237,18 +244,31 @@ internal fun SourceOverview(
 }
 
 @Composable
-private fun OverviewCover(manga: Manga, onClick: () -> Unit) {
+private fun OverviewCover(manga: Manga, imageLoader: ImageLoader, onClick: () -> Unit) {
     val context = LocalContext.current
     val request = remember(context, manga) {
         ImageRequest.Builder(context).data(manga.coverUrl).mangaExtra(manga).build()
     }
+    var failed by remember(request) { mutableStateOf(false) }
     OverviewCoverFrame(title = manga.title, modifier = Modifier.clickable(onClick = onClick)) {
         AsyncImage(
             model = request,
+            imageLoader = imageLoader,
             contentDescription = null,
             contentScale = ContentScale.Crop,
             modifier = Modifier.matchParentSize(),
+            onLoading = { failed = false },
+            onSuccess = { failed = false },
+            onError = { failed = true },
         )
+        if (failed) {
+            Icon(
+                painter = painterResource(R.drawable.ic_error_small),
+                contentDescription = stringResource(R.string.unavailable),
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.align(Alignment.Center).size(32.dp),
+            )
+        }
     }
 }
 
