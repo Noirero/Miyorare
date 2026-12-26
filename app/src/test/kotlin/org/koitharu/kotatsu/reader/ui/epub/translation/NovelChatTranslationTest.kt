@@ -1,0 +1,138 @@
+package org.koitharu.kotatsu.reader.ui.epub.translation
+
+import java.net.InetAddress
+import java.net.Proxy
+import java.net.ServerSocket
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.OkHttpClient
+import okio.buffer
+import okio.source
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Test
+import org.koitharu.kotatsu.R
+
+class NovelChatTranslationTest {
+	private val key = "fixture-credential"
+	private val source = "fixture-source"
+	private val output = "fixture-output"
+	private val client = OkHttpClient.Builder().proxy(Proxy.NO_PROXY).build().aiTranslationClient()
+
+	private fun post(body: String, type: String = "application/json", status: Int = 200): Result<String> = runBlocking {
+		ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
+			server.soTimeout = 5000
+			val response = async(Dispatchers.IO) {
+				server.accept().use { socket ->
+					socket.soTimeout = 5000
+					val input = socket.source().buffer()
+					check(input.readUtf8LineStrict() == "POST /v1/chat/completions HTTP/1.1")
+					val headers = generateSequence { input.readUtf8LineStrict() }.takeWhile { it.isNotEmpty() }
+						.associate { it.substringBefore(':').lowercase() to it.substringAfter(':').trim() }
+					check(headers["authorization"] == "Bearer $key")
+					check(headers["accept"] == "application/json")
+					val payload = Json.parseToJsonElement(input.readUtf8(headers.getValue("content-length").toLong())).jsonObject
+					check(payload["stream"].toString() == "false")
+					check(payload.getValue("model").jsonPrimitive.content == "fixture/model")
+					val bytes = body.toByteArray()
+					socket.getOutputStream().apply {
+						write("HTTP/1.1 $status Fixture\r\nContent-Type: $type\r\n".toByteArray())
+						write("Content-Length: ${bytes.size}\r\nConnection: close\r\n\r\n".toByteArray())
+						write(bytes)
+						flush()
+					}
+				}
+			}
+			val url = "http://127.0.0.1:${server.localPort}/v1"
+			val result = runCatching { client.requestChatTranslation(url, key, "fixture/model", "translate", source) }
+			response.await()
+			result
+		}
+	}
+
+	@Test fun acceptsPlainChatContentWithExtraFields() {
+		val json = """{"choices":[{"message":{"reasoning":"hidden","content":"$output","extra":{}}}],"extra":[1]}"""
+		assertEquals(output, post(json).getOrThrow())
+	}
+
+	@Test fun acceptsMixedTextPartsAndIgnoresReasoningAndOtherChoices() {
+		val body = """{"choices":[{"message":{"content":[
+			{"type":"reasoning","text":"hidden"},{"type":"text","text":"Halo"},
+			" ",{"type":"output_text","text":"dunia"},{"type":"unknown","text":"skip"}
+		]}},{"message":{"content":"skip"}}]}"""
+		assertEquals("Halo dunia", post(body).getOrThrow())
+	}
+
+	@Test fun mergesMultilineEventsWithoutReturningReasoningOrLosingSpaces() {
+		val body = listOf(
+			": heartbeat", "", "event: message", "id: 1",
+			"""data: {"choices":[{"delta":{"role":"assistant","reasoning_content":"hidden"}}]}""", "",
+			"""data: {"choices":[""", """data: {"delta":{"content":"Satu "}}]}""", "",
+			"""data:{"choices":[{"index":0,"delta":{"content":[{"type":"text","text":"dua"}]}}]}""", "",
+			"""data: {"choices":[{"delta":{"content":"\n三"}}]}""", "",
+			"""data: {"choices":[],"usage":{}}""", "", "data: [DONE]", "", "data: ignored", "",
+		).joinToString("\r\n")
+		assertEquals("Satu dua\n三", post(body, "text/event-stream; charset=utf-8").getOrThrow())
+	}
+
+	@Test fun detectsSseEvenWhenLabelledJson() {
+		val data = """data: {"choices":[{"delta":{"content":"$output"},"finish_reason":"stop"}]}"""
+		assertEquals(output, post(data + "\n\n").getOrThrow())
+	}
+
+	private fun assertProblem(result: Result<String>, kind: ChatBody, reason: ChatProblem) {
+		val failure = checkNotNull(result.exceptionOrNull()) as ChatReplyFailure
+		assertEquals(kind, failure.kind)
+		assertEquals(reason, failure.reason)
+		assertNull(failure.cause)
+		val typed = failure.toNovelTranslationFailure()
+		assertEquals(NovelTranslationFailureCategory.INVALID_RESPONSE, typed.category)
+		assertEquals(TranslationFeedback(reason.messageId, 200L, kind), typed.translationFeedback())
+		for (privateValue in listOf(key, source, output)) {
+			assertFalse(typed.stackTraceToString().contains(privateValue))
+		}
+	}
+
+	@Test fun streamWithOnlyReasoningOrDoneDoesNotYieldATranslation() {
+		val data = """data: {"choices":[{"delta":{"reasoning":"$output"}}]}"""
+		for (events in listOf("", data + "\n\n")) {
+			assertProblem(post(events + "data: [DONE]\n\n", "text/event-stream"), ChatBody.SSE, ChatProblem.NO_TEXT)
+		}
+	}
+
+	@Test fun rejectsTruncatedStreamsAndErrorEventsWithoutExposingPartialText() {
+		val data = """data: {"choices":[{"delta":{"content":"$output"}}]}""" + "\n\n"
+		assertProblem(post(data), ChatBody.SSE, ChatProblem.INCOMPLETE)
+		assertProblem(post(data + "event: error\ndata: $key\n\n"), ChatBody.SSE, ChatProblem.PROVIDER_ERROR)
+		assertProblem(post(data + "data: {$source\n\n"), ChatBody.SSE, ChatProblem.MALFORMED)
+	}
+
+	@Test fun rejectsPartialCompletionsEvenWithDoneMarker() {
+		for (reason in listOf("length", "content_filter")) {
+			val json = """{"choices":[{"message":{"content":"$output"},"finish_reason":"$reason"}]}"""
+			assertProblem(post(json), ChatBody.JSON, ChatProblem.INCOMPLETE)
+			val events = "data: " + json.replace("message", "delta") + "\n\ndata: [DONE]\n\n"
+			assertProblem(post(events), ChatBody.SSE, ChatProblem.INCOMPLETE)
+		}
+		assertProblem(post("""{"error":"$key"}"""), ChatBody.JSON, ChatProblem.PROVIDER_ERROR)
+	}
+
+	@Test fun parseErrorsIdentifyBodyAndReasonWithoutRawText() {
+		assertProblem(post("""{"choices":[$key,$source,$output"""), ChatBody.JSON, ChatProblem.MALFORMED)
+		assertProblem(post("""{"choices":[]}"""), ChatBody.JSON, ChatProblem.MISSING_CHOICE)
+		assertProblem(post("""{"choices":[{"message":{"content":null}}]}"""), ChatBody.JSON, ChatProblem.NO_TEXT)
+		assertProblem(post("<html>$source</html>", "text/html"), ChatBody.HTML, ChatProblem.MALFORMED)
+		assertProblem(post(""), ChatBody.EMPTY, ChatProblem.NO_TEXT)
+	}
+
+	@Test fun httpErrorsTakePriorityOverParsing() {
+		val failure = checkNotNull(post("$key $source $output", status = 401).exceptionOrNull())
+		assertEquals(TranslationFeedback(R.string.novel_translation_bad_key), failure.translationFeedback())
+		assertFalse(failure.stackTraceToString().contains(key))
+	}
+}

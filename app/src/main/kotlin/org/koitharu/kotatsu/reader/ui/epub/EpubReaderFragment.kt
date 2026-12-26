@@ -151,6 +151,7 @@ import org.koitharu.kotatsu.reader.ui.epub.translation.NovelTranslationSecrets
 import org.koitharu.kotatsu.reader.ui.epub.translation.NovelTranslationSelection
 import org.koitharu.kotatsu.reader.ui.epub.translation.NovelTranslationSettings
 import org.koitharu.kotatsu.reader.ui.epub.translation.NovelTranslationSheetState
+import org.koitharu.kotatsu.reader.ui.epub.translation.translationFeedback
 import org.koitharu.kotatsu.reader.ui.tts.ReaderTts
 import org.koitharu.kotatsu.reader.ui.pager.BaseReaderAdapter
 import org.koitharu.kotatsu.reader.ui.pager.BaseReaderFragment
@@ -746,7 +747,9 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 					rollbackProgressiveTranslation(chapter.id)
 					if (automatic) releaseUntranslatedAutoSource(chapter.id)
 					finishTranslationUi()
-					val detail = error.localizedMessage?.takeIf { it.isNotBlank() }
+					val detail = if (selection.engine == NovelTranslationEngineKind.AI) {
+						error.translationFeedback().text(requireContext())
+					} else error.localizedMessage?.takeIf { it.isNotBlank() }
 					Toast.makeText(
 						requireContext(),
 						detail ?: getString(if (automatic) R.string.novel_translation_auto_failed else R.string.epub_translate_failed),
@@ -973,7 +976,9 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			}.getOrElse { error ->
 				if (generation == translationGeneration && isAdded) {
 					finishTranslationUi()
-					val detail = error.localizedMessage?.takeIf { it.isNotBlank() }
+					val detail = if (translationSelection.engine == NovelTranslationEngineKind.AI) {
+						error.translationFeedback().text(requireContext())
+					} else error.localizedMessage?.takeIf { it.isNotBlank() }
 					Toast.makeText(requireContext(), detail ?: getString(R.string.epub_translate_failed), Toast.LENGTH_LONG).show()
 				}
 				return@launch
