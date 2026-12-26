@@ -19,12 +19,14 @@ import coil3.request.ImageResult
 import coil3.request.SuccessResult
 import coil3.request.allowHardware
 import coil3.toBitmap
+import eu.kanade.tachiyomi.source.online.HttpSource
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import okhttp3.Call
 import okhttp3.EventListener
+import okhttp3.Headers
 import okhttp3.Headers.Companion.headersOf
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -39,6 +41,7 @@ import org.koitharu.kotatsu.core.util.ext.mangaSourceExtra
 import org.koitharu.kotatsu.kotatsu.model.KotatsuMangaSource
 import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -57,14 +60,13 @@ class KotatsuCoverNetworkTest {
 		val client = OkHttpClient.Builder().addInterceptor { chain ->
 			val request = chain.request()
 			observed.set(request)
-			if (request.header("Referer") == REFERER) {
-				coverResponse(request, Color.RED)
-			} else {
-				Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
-					.code(403).message("Missing referer").body(ByteArray(0).toResponseBody()).build()
-			}
+			refererCheckedCover(request, Color.RED)
 		}.build()
 		withLoader(client) { loader ->
+			val bare = request().mangaSourceExtra(null).diskCachePolicy(CachePolicy.DISABLED).build()
+			assertTrue(loader.execute(bare) is ErrorResult)
+			assertNull(checkNotNull(observed.get()).header("Referer"))
+
 			val request = request().httpHeaders(NetworkHeaders.Builder().set("User-Agent", "explicit-agent").build())
 			assertEquals(Color.RED, loader.execute(request.build()).coverColor())
 			val sent = checkNotNull(observed.get())
@@ -155,25 +157,51 @@ class KotatsuCoverNetworkTest {
 		}
 	}
 
-	private fun coverResponse(request: Request, color: Int): Response {
-		val bitmap = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888)
-		val bytes = try {
-			bitmap.eraseColor(color)
-			ByteArrayOutputStream().apply { bitmap.compress(Bitmap.CompressFormat.PNG, 100, this) }.toByteArray()
-		} finally {
-			bitmap.recycle()
-		}
-		return Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
-			.code(200).message("OK").header("Content-Type", "image/png")
-			.header("Cache-Control", "public, max-age=300").body(bytes.toResponseBody()).build()
-	}
-
 	private fun ImageResult.coverColor(): Int {
 		check(this is SuccessResult) { (this as? ErrorResult)?.throwable?.stackTraceToString().orEmpty() }
 		return image.toBitmap().getPixel(0, 0)
 	}
+}
 
-	private companion object {
-		const val REFERER = "https://source.test/"
+private const val REFERER = "https://source.test/"
+
+/** Only this extension client can serve the fixture. No request reaches a socket. */
+internal class OverviewCoverSource : HttpSource() {
+	override val name = "Overview fixture"
+	override val lang = "en"
+	override val baseUrl = REFERER
+	override val supportsLatest = true
+	val requests = ConcurrentLinkedQueue<Request>()
+
+	override fun headersBuilder() = Headers.Builder().add("Referer", REFERER)
+
+	override val client = OkHttpClient.Builder().addInterceptor { chain ->
+		val request = chain.request()
+		requests.add(request)
+		when (request.url.pathSegments.last()) {
+			"latest.png" -> refererCheckedCover(request, Color.GREEN)
+			"popular.png" -> refererCheckedCover(request, Color.BLUE)
+			else -> Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+				.code(404).message("Missing cover").body(ByteArray(0).toResponseBody()).build()
+		}
+	}.build()
+}
+
+private fun refererCheckedCover(request: Request, color: Int): Response {
+	if (request.header("Referer") == REFERER) return coverResponse(request, color)
+	return Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+		.code(403).message("Missing referer").body(ByteArray(0).toResponseBody()).build()
+}
+
+private fun coverResponse(request: Request, color: Int): Response {
+	val bitmap = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888)
+	val bytes = try {
+		bitmap.eraseColor(color)
+		ByteArrayOutputStream().apply { bitmap.compress(Bitmap.CompressFormat.PNG, 100, this) }.toByteArray()
+	} finally {
+		bitmap.recycle()
 	}
+	return Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+		.code(200).message("OK").header("Content-Type", "image/png")
+		.header("Cache-Control", "public, max-age=300").body(bytes.toResponseBody()).build()
 }
