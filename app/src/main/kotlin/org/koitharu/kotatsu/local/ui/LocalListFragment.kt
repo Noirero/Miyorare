@@ -60,8 +60,10 @@ class LocalListFragment : MangaListFragment(), FilterCoordinator.Owner {
 		localCinematic = true,
 	)
 	private var overview: FragmentListBinding? = null
-	private var collectionVisible = false
+	internal var collectionVisible = false
+		private set
 	private var openCollection: (() -> Unit)? = null
+	private var openFiles: (() -> Unit)? = null
 
 	override val recyclerView: RecyclerView?
 		get() = if (collectionVisible) super.recyclerView else overview?.recyclerView
@@ -155,7 +157,10 @@ class LocalListFragment : MangaListFragment(), FilterCoordinator.Owner {
 		overview = main
 		val rows = BaseListAdapter<ListModel>()
 			.addDelegate(ListItemType.STATE_LOADING, loadingStateAD())
-			.addDelegate(ListItemType.SMART_LOCAL_PANEL, smartLocalSummaryAD(this))
+			.addDelegate(ListItemType.SMART_LOCAL_PANEL, smartLocalSummaryAD(this,
+				manageFiles = { openFiles?.invoke() },
+				viewCollection = { openCollection?.invoke() },
+			))
 			.addDelegate(ListItemType.HEADER, listHeaderAD(this, localCinematic = true))
 			.addDelegate(ListItemType.SMART_LOCAL_RESUME, smartLocalResumeAD(this))
 			.addDelegate(ListItemType.SMART_LOCAL_GROUP_ROW, smartLocalGroupRowAD(this))
@@ -181,7 +186,11 @@ class LocalListFragment : MangaListFragment(), FilterCoordinator.Owner {
 					overview = main.root,
 					collection = collection,
 					resumed = lifecycleState.collectAsState().value == Lifecycle.State.RESUMED,
-					onOpenAction = { openCollection = it },
+					onOpenActions = { collectionAction, filesAction ->
+						openCollection = collectionAction
+						openFiles = filesAction
+					},
+					onPickFolder = ::addFolder,
 					onPageSettled = { showingCollection ->
 						if (collectionVisible && !showingCollection) {
 							clearListSelection()
@@ -217,6 +226,7 @@ class LocalListFragment : MangaListFragment(), FilterCoordinator.Owner {
 		overview = null
 		collectionVisible = false
 		openCollection = null
+		openFiles = null
 		scanProgressSnackbar?.dismiss()
 		scanProgressSnackbar = null
 		super.onDestroyView()

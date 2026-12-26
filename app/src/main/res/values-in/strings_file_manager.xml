@@ -2,6 +2,10 @@
 	<string name="fm_title">Kelola berkas</string>
 	<string name="fm_allow">Izinkan akses berkas</string>
 	<string name="fm_permission">Untuk menjelajahi dan mengelola berkas di ponsel atau kartu SD, izinkan akses ke penyimpanan bersama. Android tetap melindungi folder aplikasi yang dibatasi.</string>
+	<string name="fm_permission_missing">Versi aplikasi ini tidak dapat meminta izin penyimpanan untuk mengelola semua berkas.</string>
+	<string name="fm_permission_denied">Akses penyimpanan masih nonaktif. Jika Android tidak mengizinkan Anda mengaktifkannya, Anda bisa memilih satu folder.</string>
+	<string name="fm_folder_scope">Pemilih folder sistem akan menambahkan folder ke koleksi lokal. Anda bisa membaca buku yang didukung di dalamnya. Fitur pengelolaan semua berkas tetap terkunci.</string>
+	<string name="fm_pick_folder">Pilih folder koleksi</string>
 	<string name="fm_unavailable">Folder tidak bisa dibaca. Periksa izin berkas dan kartu memori, atau pilih folder lain.</string>
 	<string name="fm_error">Operasi belum tuntas. Periksa izin, ruang kosong, nama dan format berkas. Sebagian item mungkin sudah berubah. Periksa Sampah dan segarkan koleksi bila perlu.</string>
 	<string name="fm_empty">Tidak ada item yang bisa diakses di sini</string>

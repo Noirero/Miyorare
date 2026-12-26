@@ -2,6 +2,10 @@
 	<string name="fm_title">File manager</string>
 	<string name="fm_allow">Allow file access</string>
 	<string name="fm_permission">To browse and manage files on your phone or SD card, allow access to shared storage. Android still protects restricted app folders.</string>
+	<string name="fm_permission_missing">This build can’t request storage access for the full file manager.</string>
+	<string name="fm_permission_denied">Storage access is still off. If Android won’t let you enable it, you can choose a folder instead.</string>
+	<string name="fm_folder_scope">The system picker adds a folder to your local collection. You can read supported books there, but this won’t unlock the full file manager.</string>
+	<string name="fm_pick_folder">Choose a collection folder</string>
 	<string name="fm_unavailable">Cannot read this folder. Check file access and the storage card, or choose another folder.</string>
 	<string name="fm_error">Could not finish. Check access, free space, names and file format. Completed items may have changed. Check Trash and refresh the library if needed.</string>
 	<string name="fm_empty">No accessible items here</string>

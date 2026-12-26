@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+	xmlns:app="http://schemas.android.com/apk/res-auto"
+	android:layout_width="match_parent"
+	android:layout_height="wrap_content"
+	android:orientation="vertical"
+	android:paddingTop="12dp">
+
+	<com.google.android.material.button.MaterialButton
+		android:id="@+id/button_manage_files"
+		android:layout_width="match_parent"
+		android:layout_height="wrap_content"
+		android:minHeight="48dp"
+		android:text="@string/fm_title"
+		android:textColor="@color/smart_local_on_accent"
+		app:backgroundTint="@color/smart_local_gold"
+		app:cornerRadius="18dp" />
+
+	<LinearLayout
+		android:layout_width="match_parent"
+		android:layout_height="wrap_content"
+		android:baselineAligned="false"
+		android:orientation="horizontal">
+
+		<com.google.android.material.button.MaterialButton
+			android:id="@+id/button_manage_folders"
+			style="@style/Widget.Material3.Button.OutlinedButton"
+			android:layout_width="0dp"
+			android:layout_height="match_parent"
+			android:layout_weight="1"
+			android:minHeight="48dp"
+			android:paddingHorizontal="8dp"
+			android:singleLine="false"
+			android:text="@string/smart_local_manage_folders"
+			android:textColor="@color/smart_local_accent_text"
+			app:cornerRadius="18dp"
+			app:strokeColor="@color/smart_local_edge" />
+
+		<com.google.android.material.button.MaterialButton
+			android:id="@+id/button_open_collection"
+			style="@style/Widget.Material3.Button.OutlinedButton"
+			android:layout_width="0dp"
+			android:layout_height="match_parent"
+			android:layout_marginStart="8dp"
+			android:layout_weight="1"
+			android:minHeight="48dp"
+			android:paddingHorizontal="8dp"
+			android:singleLine="false"
+			android:text="@string/smart_local_open_collection"
+			android:textColor="@color/smart_local_accent_text"
+			app:cornerRadius="18dp"
+			app:strokeColor="@color/smart_local_edge" />
+	</LinearLayout>
+</LinearLayout>

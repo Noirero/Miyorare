@@ -68,9 +68,10 @@ class OnDeviceLightThemeRegressionTest {
     @Test fun compactPanelUsesLocalPaletteRatherThanInheritedGlobalPurple() {
         val layout = source("res/layout-w480dp/item_smart_local_panel.xml")
         val summary = source("res/layout-w480dp/item_smart_local_summary.xml")
-        assertTrue(summary.contains("android:textColor=\"@color/smart_local_accent_text\""))
+        val actions = source("res/layout/local_files_actions.xml")
+        assertTrue(actions.contains("android:textColor=\"@color/smart_local_accent_text\""))
         assertTrue(summary.contains("android:textColor=\"@color/smart_local_cream\""))
-        assertTrue(summary.contains("android:id=\"@+id/button_manage_folders\""))
+        assertTrue(actions.contains("android:id=\"@+id/button_manage_folders\""))
         assertTrue(layout.contains("android:textColor=\"@color/smart_local_cream\""))
         assertTrue(layout.contains("android:textColor=\"@color/smart_local_segment_text\""))
         assertTrue(layout.contains("app:backgroundTint=\"@color/smart_local_segment_fill\""))
@@ -84,9 +85,12 @@ class OnDeviceLightThemeRegressionTest {
     @Test fun overviewAndOrderedCollectionControlsAreExclusiveAtBothWidths() {
         val header = source("res/layout/item_smart_local_collection_header.xml")
         for (directory in listOf("layout", "layout-w480dp")) {
-            val summary = source("res/$directory/item_smart_local_summary.xml")
+            val card = source("res/$directory/item_smart_local_summary.xml")
+            val actions = source("res/layout/local_files_actions.xml")
+            assertTrue(card.indexOf("@layout/local_files_actions") > card.indexOf("@+id/textView_summary"))
+            val summary = card + actions
             val controls = source("res/$directory/item_smart_local_panel.xml")
-            for (id in listOf("textView_summary", "button_manage_folders")) {
+            for (id in listOf("textView_summary", "button_manage_files", "button_manage_folders", "button_open_collection")) {
                 assertTrue(summary.contains("@+id/$id\""))
                 assertFalse(controls.contains("@+id/$id\""))
             }

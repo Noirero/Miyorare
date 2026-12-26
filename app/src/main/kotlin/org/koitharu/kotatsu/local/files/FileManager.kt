@@ -1,10 +1,12 @@
 package org.koitharu.kotatsu.local.files
 
 import android.Manifest
+import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -35,6 +37,7 @@ import androidx.core.content.edit
 import kotlinx.coroutines.*
 import org.json.JSONArray
 import org.koitharu.kotatsu.R
+import org.koitharu.kotatsu.core.ui.isPrivateFavouritesHost
 import java.io.File
 import java.text.DateFormat
 import java.util.Date
@@ -58,8 +61,46 @@ private data class Page(
 	val partial: Boolean,
 )
 
+internal fun fileManagerDialog(privateHost: Boolean) = DialogProperties(
+	usePlatformDefaultWidth = false,
+	securePolicy = if (privateHost) SecureFlagPolicy.SecureOn else SecureFlagPolicy.Inherit,
+)
+
+// Validation strips broad storage permissions from the installed manifest.
+internal fun storagePermission(sdk: Int, declared: Array<String>?): String? {
+	val permission = if (sdk >= 30) Manifest.permission.MANAGE_EXTERNAL_STORAGE else Manifest.permission.WRITE_EXTERNAL_STORAGE
+	return permission.takeIf { declared?.contains(it) == true }
+}
+
+@Suppress("DEPRECATION")
+private fun Context.storagePermission(): String? = try {
+	val info = packageManager.getPackageInfo(packageName, PackageManager.GET_PERMISSIONS)
+	storagePermission(Build.VERSION.SDK_INT, info.requestedPermissions)
+} catch (_: PackageManager.NameNotFoundException) {
+	null
+} catch (_: SecurityException) {
+	null
+}
+
 @Composable
-internal fun FileManager(files: DeviceFiles, resumed: Boolean, close: () -> Unit) {
+internal fun FileAccessPrompt(permission: String?, attempted: Boolean, request: (String) -> Unit, pickFolder: () -> Unit) {
+	Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+		val message = when {
+			permission == null -> R.string.fm_permission_missing
+			attempted -> R.string.fm_permission_denied
+			else -> R.string.fm_permission
+		}
+		Text(stringResource(message))
+		if (permission != null) {
+			Button(onClick = { request(permission) }) { Text(stringResource(R.string.fm_allow)) }
+		}
+		Text(stringResource(R.string.fm_folder_scope))
+		OutlinedButton(onClick = pickFolder) { Text(stringResource(R.string.fm_pick_folder)) }
+	}
+}
+
+@Composable
+internal fun FileManager(files: DeviceFiles, resumed: Boolean, onPickFolder: () -> Unit, close: () -> Unit) {
 	val context = LocalContext.current
 	val scope = rememberCoroutineScope()
 	val revision by files.revision.collectAsState()
@@ -86,8 +127,16 @@ internal fun FileManager(files: DeviceFiles, resumed: Boolean, close: () -> Unit
 	var active by remember { mutableStateOf<Job?>(null) }
 	var failed by remember { mutableStateOf(false) }
 	val dir = folder
-	val launcher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { refresh++ }
-	val legacy = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { refresh++ }
+	var attempted by rememberSaveable { mutableStateOf(false) }
+	var unavailable by remember { mutableStateOf(false) }
+	val launcher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+		attempted = true
+		refresh++
+	}
+	val legacy = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+		attempted = true
+		refresh++
+	}
 
 	LaunchedEffect(dir, query, filter, order, hidden, revision, resumed, refresh) {
 		if (!permitted || revision.mutations != 0) return@LaunchedEffect
@@ -190,7 +239,7 @@ internal fun FileManager(files: DeviceFiles, resumed: Boolean, close: () -> Unit
 		selected.filter { entry -> generateSequence(entry.file.parentFile) { it.parentFile }.none { it in directories } }
 	}
 	val one = batch.singleOrNull()
-	val properties = DialogProperties(usePlatformDefaultWidth = false, securePolicy = SecureFlagPolicy.SecureOn)
+	val properties = fileManagerDialog(context.isPrivateFavouritesHost())
 	Dialog(onDismissRequest = ::back, properties = properties) {
 		Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
 			Column(Modifier.safeDrawingPadding().imePadding().padding(horizontal = 12.dp)) {
@@ -201,18 +250,25 @@ internal fun FileManager(files: DeviceFiles, resumed: Boolean, close: () -> Unit
 				}
 				when {
 					!resumed -> Unit
-					!permitted -> {
-						Text(stringResource(R.string.fm_permission))
-						Button(onClick = {
+					!permitted -> FileAccessPrompt(
+						permission = if (unavailable) null else remember(context) { context.storagePermission() },
+						attempted = attempted,
+						request = { permission ->
 							try {
 								if (Build.VERSION.SDK_INT >= 30) launcher.launch(
 									Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:${context.packageName}")),
-								) else legacy.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
-							} catch (_: Exception) {
-								failed = true
+								) else legacy.launch(permission)
+							} catch (_: ActivityNotFoundException) {
+								unavailable = true
+							} catch (_: SecurityException) {
+								unavailable = true
 							}
-						}) { Text(stringResource(R.string.fm_allow)) }
-					}
+						},
+						pickFolder = {
+							close()
+							onPickFolder()
+						},
+					)
 					loadError -> {
 						Text(stringResource(R.string.fm_unavailable))
 						Action(R.string.fm_refresh) { refresh++ }

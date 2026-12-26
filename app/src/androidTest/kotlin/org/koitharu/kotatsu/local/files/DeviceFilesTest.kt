@@ -1,8 +1,22 @@
 package org.koitharu.kotatsu.local.files
 
+import android.Manifest
+import android.content.Intent
+import android.view.View
+import android.widget.TextView
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.core.net.toUri
+import androidx.preference.PreferenceManager
+import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.google.android.material.button.MaterialButton
 import dagger.hilt.android.testing.HiltAndroidRule
 import dagger.hilt.android.testing.HiltAndroidTest
 import kotlinx.coroutines.Dispatchers
@@ -13,15 +27,25 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.SampleData
 import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.core.model.LocalMangaSource
+import org.koitharu.kotatsu.core.nav.AppRouter
 import org.koitharu.kotatsu.core.parser.MangaDataRepository
+import org.koitharu.kotatsu.core.prefs.MiyorareAppearance
+import org.koitharu.kotatsu.core.prefs.MiyorareDesignStyle
+import org.koitharu.kotatsu.core.prefs.MiyorareModernPaletteSource
+import org.koitharu.kotatsu.core.prefs.MiyorareThemePreset
+import org.koitharu.kotatsu.core.ui.actionText
 import org.koitharu.kotatsu.favourites.data.FavouriteDownloadIndexEntity
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.local.data.index.FileReference
 import org.koitharu.kotatsu.local.data.index.LocalMangaIndex
 import org.koitharu.kotatsu.local.domain.model.LocalManga
+import org.koitharu.kotatsu.local.ui.LocalListFragment
+import org.koitharu.kotatsu.search.ui.MangaListActivity
+import org.koitharu.kotatsu.settings.compose.MiyorareTheme
 import java.io.File
 import java.util.UUID
 import javax.inject.Inject
@@ -29,7 +53,8 @@ import javax.inject.Inject
 @HiltAndroidTest
 @RunWith(AndroidJUnit4::class)
 class DeviceFilesTest {
-	@get:Rule val hilt = HiltAndroidRule(this)
+	@get:Rule(order = 0) val hilt = HiltAndroidRule(this)
+	@get:Rule(order = 1) val compose = createEmptyComposeRule()
 	@Inject lateinit var files: DeviceFiles
 	@Inject lateinit var index: LocalMangaIndex
 	@Inject lateinit var db: MangaDatabase
@@ -56,6 +81,100 @@ class DeviceFilesTest {
 		dao.delete(listOfNotNull(dao.find(id)?.manga, dao.find(remoteId)?.manga))
 		root.deleteRecursively()
 		Unit
+	}
+
+	@Test fun missingAndDeniedPermissionsKeepFolderPickerAvailable() {
+		val all = Manifest.permission.MANAGE_EXTERNAL_STORAGE
+		val legacy = Manifest.permission.WRITE_EXTERNAL_STORAGE
+		assertNull(storagePermission(35, arrayOf(legacy)))
+		assertNull(storagePermission(29, null))
+		assertEquals(legacy, storagePermission(29, arrayOf(legacy)))
+		assertEquals(all, storagePermission(30, arrayOf(all)))
+		assertEquals(SecureFlagPolicy.Inherit, fileManagerDialog(false).securePolicy)
+		assertEquals(SecureFlagPolicy.SecureOn, fileManagerDialog(true).securePolicy)
+		val app = InstrumentationRegistry.getInstrumentation().targetContext
+		val permission = mutableStateOf<String?>(null)
+		val attempted = mutableStateOf(false)
+		var picked = 0
+		ActivityScenario.launch(ComponentActivity::class.java).use { scenario ->
+			scenario.onActivity { host ->
+				host.setContent {
+					MiyorareTheme {
+						FileAccessPrompt(permission.value, attempted.value, {
+							assertEquals(all, it)
+							attempted.value = true
+						}, { picked++ })
+					}
+				}
+			}
+			val allow = compose.onNodeWithText(app.getString(R.string.fm_allow))
+			val folder = compose.onNodeWithText(app.getString(R.string.fm_pick_folder))
+			compose.onNodeWithText(app.getString(R.string.fm_permission_missing)).assertExists()
+			allow.assertDoesNotExist()
+			folder.performClick()
+			compose.runOnIdle { permission.value = all }
+			allow.performClick()
+			compose.onNodeWithText(app.getString(R.string.fm_permission_denied)).assertExists()
+			folder.performClick()
+			compose.runOnIdle { assertEquals(2, picked) }
+		}
+	}
+
+	@Test fun localTitleStaysBelowToolbarAndActionsFollowCustomRedAndEmerald() {
+		val app = InstrumentationRegistry.getInstrumentation().targetContext
+		val prefs = PreferenceManager.getDefaultSharedPreferences(app)
+		val before = listOf(MiyorareAppearance.KEY_DESIGN_STYLE, MiyorareAppearance.KEY_THEME_PRESET,
+			MiyorareAppearance.KEY_CUSTOM_ACCENT, MiyorareAppearance.KEY_MODERN_PALETTE_SOURCE)
+			.associateWith { prefs.getString(it, null) }
+		val colors = mutableSetOf<Int>()
+		try {
+			for (preset in listOf(MiyorareThemePreset.CUSTOM, MiyorareThemePreset.EMERALD)) {
+				prefs.edit().putString(MiyorareAppearance.KEY_DESIGN_STYLE, MiyorareDesignStyle.MODERN.name)
+					.putString(MiyorareAppearance.KEY_THEME_PRESET, preset.name)
+					.putString(MiyorareAppearance.KEY_CUSTOM_ACCENT, "#FC0000")
+					.putString(MiyorareAppearance.KEY_MODERN_PALETTE_SOURCE, MiyorareModernPaletteSource.MATCH_THEME.name)
+					.commit()
+				val intent = Intent(app, MangaListActivity::class.java).putExtra(AppRouter.KEY_SOURCE, LocalMangaSource.name)
+				ActivityScenario.launch<MangaListActivity>(intent).use { scenario ->
+					fun awaitPage(collection: Boolean) {
+						compose.waitUntil(15_000) {
+							var ready = false
+							scenario.onActivity { host ->
+								val local = host.supportFragmentManager.findFragmentById(R.id.container) as? LocalListFragment
+								val id = if (collection) R.id.editText_search else R.id.button_open_collection
+								ready = local != null && local.collectionVisible == collection &&
+									local.recyclerView?.findViewById<View>(id)?.isLaidOut == true
+							}
+							ready
+						}
+					}
+					awaitPage(false)
+					scenario.onActivity { host ->
+						val toolbar = host.viewBinding.toolbar
+						val title = host.findViewById<TextView>(R.id.local_files_title)
+						fun top(view: View) = IntArray(2).also { view.getLocationInWindow(it) }[1]
+						assertTrue(toolbar.title.isNullOrEmpty())
+						assertTrue(title.height > 0 && top(title) >= top(toolbar) + toolbar.height)
+						val palette = requireNotNull(host.normalChoicePalette())
+						assertEquals(palette.onSurface, title.currentTextColor)
+						val files = host.findViewById<MaterialButton>(R.id.button_manage_files)
+						assertEquals(palette.primary, files.backgroundTintList!!.defaultColor)
+						assertEquals(palette.onPrimary, files.currentTextColor)
+						colors += files.backgroundTintList!!.defaultColor
+						val collection = host.findViewById<MaterialButton>(R.id.button_open_collection)
+						assertEquals(palette.actionText(), collection.currentTextColor)
+						assertEquals(palette.actionText(), host.findViewById<MaterialButton>(R.id.button_manage_folders).currentTextColor)
+						assertTrue(collection.performClick())
+					}
+					awaitPage(true)
+					scenario.onActivity { assertTrue(it.onSupportNavigateUp()) }
+					awaitPage(false)
+				}
+			}
+			assertEquals(2, colors.size)
+		} finally {
+			prefs.edit().apply { before.forEach { (key, value) -> putString(key, value) } }.commit()
+		}
 	}
 
 	@Test fun moveTrashAndUndoKeepOtherSpaceAndWaitForScan() = runBlocking(Dispatchers.IO) {

@@ -1076,7 +1076,20 @@ class DiscoveryNavigationRuntimeTest {
 				}
 			}
 			fun openPanel() {
-				compose.onNodeWithText(app.getString(R.string.smart_local_open_collection)).assertIsDisplayed().performClick()
+				withLocal { local ->
+					val list = local.recyclerView!!
+					val card = list.findViewById<View>(R.id.local_summary_card)
+					val files = list.findViewById<MaterialButton>(R.id.button_manage_files)
+					val folders = list.findViewById<MaterialButton>(R.id.button_manage_folders)
+					val collection = list.findViewById<MaterialButton>(R.id.button_open_collection)
+					fun top(view: View) = IntArray(2).also { view.getLocationInWindow(it) }[1]
+					assertTrue(top(card) + card.height <= top(files))
+					assertTrue(top(files) + files.height <= top(folders))
+					assertEquals(top(folders), top(collection))
+					assertTrue(folders.right <= collection.left || collection.right <= folders.left)
+					assertEquals(app.getString(R.string.smart_local_open_collection), collection.text.toString())
+					assertTrue(collection.performClick())
+				}
 				awaitList(R.id.recyclerView) { it.findViewById<View>(R.id.editText_search) != null }
 				withLocal { assertIdleIndicator(it.recyclerView!!) }
 			}
@@ -1116,7 +1129,8 @@ class DiscoveryNavigationRuntimeTest {
 				withLocal { it.recyclerView!!.findViewById<View>(R.id.button_list).performClick() }
 				compose.waitUntil(10_000) { model.content.value[1] == SmartLocalCollectionHeaderModel(ListMode.LIST) }
 				withLocal { it.recyclerView!!.scrollToPosition(0) }
-				compose.onNodeWithText(app.getString(R.string.back)).assertIsDisplayed().performClick()
+				compose.onNodeWithText(app.getString(R.string.back)).assertDoesNotExist()
+				scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
 				showOverview()
 				openPanel()
 				withLocal { local ->
