@@ -16,6 +16,7 @@ import org.junit.runner.RunWith
 import org.koitharu.kotatsu.SampleData
 import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.core.model.LocalMangaSource
+import org.koitharu.kotatsu.core.parser.MangaDataRepository
 import org.koitharu.kotatsu.favourites.data.FavouriteDownloadIndexEntity
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.local.data.index.FileReference
@@ -32,8 +33,10 @@ class DeviceFilesTest {
 	@Inject lateinit var files: DeviceFiles
 	@Inject lateinit var index: LocalMangaIndex
 	@Inject lateinit var db: MangaDatabase
+	@Inject lateinit var manga: MangaDataRepository
 	private lateinit var root: File
 	private val id = UUID.randomUUID().mostSignificantBits
+	private val remoteId = UUID.randomUUID().mostSignificantBits
 	private val normal = FavouriteSpace.NORMAL.dbValue
 	private val privateSpace = FavouriteSpace.PRIVATE.dbValue
 
@@ -46,7 +49,11 @@ class DeviceFilesTest {
 
 	@After fun cleanup() = runBlocking(Dispatchers.IO) {
 		index.delete(id)
+		db.getFavouriteDownloadIndexDao().delete(normal, remoteId)
+		index.delete(remoteId)
 		for (space in listOf(normal, privateSpace)) db.getFavouriteDownloadIndexDao().delete(space, id)
+		val dao = db.getMangaDao()
+		dao.delete(listOfNotNull(dao.find(id)?.manga, dao.find(remoteId)?.manga))
 		root.deleteRecursively()
 		Unit
 	}
@@ -98,5 +105,33 @@ class DeviceFilesTest {
 		assertTrue(runCatching { ops.paste(access.item(source), secret, false) }.isFailure)
 		assertTrue(runCatching { FileAccess(listOf(root)) { false }.list(root) }.isFailure)
 		assertEquals("secret", secret.readText())
+	}
+
+	@Test fun deletingAliasedCopyRetainsNormalOwnerAndHidesNewlyPrivateTrash() = runBlocking(Dispatchers.IO) {
+		val first = root.child("first.txt").apply { writeText("same") }
+		val other = root.child("second.txt").apply { writeText("same") }
+		val access = FileAccess(listOf(root))
+		val url = other.toUri().toString()
+		val local = SampleData.manga.copy(id = id, url = url, publicUrl = url, source = LocalMangaSource)
+		index.put(LocalManga(local, other))
+		manga.storeManga(SampleData.manga.copy(id = remoteId, chapters = null), replaceExisting = false)
+		index.registerDownloadAlias(remoteId, id, first)
+		val dao = db.getFavouriteDownloadIndexDao()
+		dao.upsert(FavouriteDownloadIndexEntity(remoteId, normal, first.path))
+		val refs = listOf(
+			FileReference(FileReference.Kind.NORMAL, remoteId, first.path),
+			FileReference(FileReference.Kind.ALIAS, remoteId, first.path, index.fileAliases().getValue(remoteId)),
+		)
+		val ops = FileOperations(access, { error("Unexpected collision") }, after = { change ->
+			files.reconcile(change, refs, access)
+			val item = TrashItem(first, requireNotNull(change.trashed), refs)
+			assertTrue(item.visible(access))
+			assertFalse(item.visible(FileAccess(listOf(root), privateIds = setOf(id))))
+			assertFalse(item.visible(FileAccess(listOf(root), privateIds = setOf(remoteId))))
+		})
+		ops.trash(access.item(first))
+		assertEquals(other.path, db.getLocalMangaIndexDao().findPath(id))
+		assertEquals(other.path, dao.findEntry(normal, remoteId)?.path)
+		assertEquals(other.path, index.fileAliases().getValue(remoteId).path)
 	}
 }

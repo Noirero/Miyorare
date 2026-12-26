@@ -34,6 +34,11 @@ import javax.inject.Singleton
 
 internal data class TrashItem(val original: File, val stored: File, val references: List<FileReference>) {
 	val owned get() = references.any { it.kind == FileReference.Kind.NORMAL && File(it.path) == original }
+
+	fun visible(access: FileAccess): Boolean =
+		references.none { access.isPrivate(it.id) || access.isPrivate(it.alias?.localMangaId) } &&
+			access.allows(original, writing = true, restoringOwner = owned) &&
+			stored.parentFile == File(access.volume(original), BIN) && stored.canonicalFile == stored && stored.exists()
 }
 
 @Singleton
@@ -93,9 +98,11 @@ class DeviceFiles @Inject constructor(
 		val fixed = library.state.value.roots.mapNotNullTo(HashSet()) { physical(it.uri, volumes) }
 		fixed.addAll(normal)
 		fixed.addAll(privateRoots)
+		val aliases = index.fileAliases()
 		val ids = db.withTransaction {
 			val ids = db.getPrivateFavouritesDao().findAllActiveMangaIds().toHashSet()
 			if (ids.isNotEmpty()) ids.removeAll(db.getFavouritesDao().findMemberships().map { it.mangaId }.toSet())
+			for ((remote, alias) in aliases) if (remote in ids) ids.add(alias.localMangaId)
 			val dao = db.getFavouriteDownloadIndexDao()
 			for (owner in dao.findEntries(FavouriteSpace.PRIVATE.dbValue)) blocked.add(File(owner.path))
 			for (owner in dao.findEntries(FavouriteSpace.NORMAL.dbValue)) {
@@ -106,7 +113,7 @@ class DeviceFiles @Inject constructor(
 			}
 			ids
 		}
-		for ((id, alias) in index.fileAliases()) {
+		for ((id, alias) in aliases) {
 			if (id in ids || alias.localMangaId in ids) blocked.add(File(alias.path))
 		}
 		for (book in library.state.value.books) {
@@ -116,7 +123,7 @@ class DeviceFiles @Inject constructor(
 		}
 		return FileAccess(volumes, blocked.mapTo(HashSet()) { it.canonicalFile }, shared,
 			owned.mapTo(HashSet()) { it.canonicalFile }, fixed,
-			privateIdentity = { ids.isNotEmpty() && it.longHashCode() in ids },
+			privateIds = ids, pathId = { it.longHashCode() },
 			current = { revision.value == generation },
 		).also { it.checkCurrent() }
 	}
@@ -157,9 +164,7 @@ class DeviceFiles @Inject constructor(
 
 	internal fun trash(access: FileAccess): List<TrashItem> = records.listFiles { f -> f.extension.isEmpty() }.orEmpty()
 		.sortedByDescending { it.lastModified() }.mapNotNull { file ->
-			val item = readRecord(file)
-			item.takeIf { access.allows(it.original, writing = true, restoringOwner = it.owned) && it.stored.exists() &&
-				it.stored.parentFile == File(access.volume(it.original), BIN) }
+			readRecord(file).takeIf { it.visible(access) }
 		}
 
 	/** A missing card, failed listing, or interrupted Smart Local scan is not evidence of deletion. */
@@ -186,9 +191,18 @@ class DeviceFiles @Inject constructor(
 		val restoring = change.restored != null
 		val removing = change.target == null
 		val alternatives = HashMap<Long, String>()
-		if (removing && original.name !in listing) {
+		// An overwrite has already published the replacement at the old path. Only a recorded
+		// backup proves that the old item was removed when the name is still present.
+		if (removing) {
+			check(original.name !in listing || change.trashed?.exists() == true)
 			// A different physical copy can still back this title. Never infer identity from a name.
-			val wanted = refs.mapTo(HashSet()) { it.alias?.localMangaId ?: it.id }
+			val current = references()
+			val aliases = (refs + current).mapNotNull { ref -> ref.alias?.let { ref.id to it.localMangaId } }.toMap()
+			fun localId(ref: FileReference) = when (ref.kind) {
+				FileReference.Kind.NORMAL -> aliases[ref.id] ?: ref.id
+				else -> ref.alias?.localMangaId ?: ref.id
+			}
+			val wanted = refs.mapTo(HashSet(), ::localId)
 			val normal = destinations.readableRoots(FavouriteSpace.NORMAL)
 			val privateRoots = destinations.readableRoots(FavouriteSpace.PRIVATE).map { it.canonicalFile }
 			val scan = normal.filter { root ->
@@ -201,12 +215,15 @@ class DeviceFiles @Inject constructor(
 				val id = parser.getManga(withDetails = false).manga.id
 				if (id in wanted) alternatives.putIfAbsent(id, file.canonicalPath)
 			}
-			for (other in references()) {
+			for (other in current) {
+				val id = localId(other)
+				if (id !in wanted) continue
 				val candidate = File(other.path)
 				if (!candidate.under(original) && access.allows(candidate) && candidate.exists()) {
-					alternatives[other.alias?.localMangaId ?: other.id] = other.path
+					alternatives[id] = other.path
 				}
 			}
+			for ((remote, local) in aliases) alternatives[local]?.let { alternatives[remote] = it }
 		}
 		val changes = refs.map { ref ->
 			val old = File(ref.path).canonicalFile
@@ -224,13 +241,17 @@ class DeviceFiles @Inject constructor(
 	}
 
 	internal suspend fun <T> operate(
-		conflict: suspend (File) -> Collision,
+		conflict: suspend (File, Long) -> Collision,
 		progress: (Long) -> Unit,
 		action: suspend FileOperations.() -> T,
 	): T = writer.withLock {
 		val access = access()
 		val pending = HashMap<Change, List<FileReference>>()
-		FileOperations(access, conflict, progress, before = { change ->
+		FileOperations(access, { target ->
+			val generation = revision.value.generation
+			access.checkCurrent()
+			conflict(target, generation).also { access.checkCurrent() }
+		}, progress, before = { change ->
 			val refs = when {
 				change.source != null -> references().filter {
 					File(it.path).canonicalFile.toPath().startsWith(change.source.toPath())
@@ -238,8 +259,7 @@ class DeviceFiles @Inject constructor(
 				change.restored != null -> {
 					val item = readRecord(File(records, change.restored.name))
 					check(item.original == change.restoredFrom && item.stored == change.restored)
-					val protectedIds = db.getPrivateFavouritesDao().findAllActiveMangaIds().toSet()
-					check(item.references.none { it.id in protectedIds || it.alias?.localMangaId in protectedIds })
+					check(item.visible(access))
 					item.references
 				}
 				else -> emptyList()

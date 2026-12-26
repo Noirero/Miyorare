@@ -55,7 +55,8 @@ internal class FileAccess(
 	private val sharedDownloads: Set<File> = emptySet(),
 	normalOwners: Set<File> = emptySet(),
 	fixedRoots: Set<File> = emptySet(),
-	private val privateIdentity: (String) -> Boolean = { false },
+	private val privateIds: Set<Long> = emptySet(),
+	private val pathId: (String) -> Long? = { null },
 	private val current: () -> Boolean = { true },
 ) {
 	// The cost per row should depend on path depth, not the size of the favourites database.
@@ -74,6 +75,8 @@ internal class FileAccess(
 		check(current())
 	}
 
+	fun isPrivate(id: Long?): Boolean = id != null && id in privateIds
+
 	fun allows(file: File, writing: Boolean = false, restoringOwner: Boolean = false): Boolean {
 		checkCurrent()
 		val root = volumes.firstOrNull { file.under(it) } ?: return false
@@ -85,7 +88,7 @@ internal class FileAccess(
 		var owned = false
 		var part = file.path
 		while (part.isNotEmpty()) {
-			if (part.lowercase() in protectedPaths || privateIdentity(part)) return false
+			if (part.lowercase() in protectedPaths || (privateIds.isNotEmpty() && isPrivate(pathId(part)))) return false
 			if (part in owners) owned = true
 			part = part.substringBeforeLast('/', "")
 		}

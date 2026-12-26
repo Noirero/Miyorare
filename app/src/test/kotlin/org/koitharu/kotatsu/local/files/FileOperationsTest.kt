@@ -137,6 +137,21 @@ class FileOperationsTest {
 		assertEquals("replacement", file.readText())
 	}
 
+	@Test fun privatePathIdentityAndVisibilityChangeBlockPendingReplacement() = runBlocking {
+		val privateFolder = folder("newly-private")
+		privateFolder.child("protected.txt").writeText("protected")
+		var current = true
+		val guarded = FileAccess(listOf(root), privateIds = setOf(42L),
+			pathId = { if (it == privateFolder.path) 42L else null }, current = { current })
+		assertTrue(guarded.list(root, "protected", hidden = true).isEmpty())
+		val source = text("source")
+		val target = text("target")
+		val ops = FileOperations(guarded, { current = false; Collision.REPLACE })
+		assertTrue(runCatching { ops.paste(guarded.item(source), target, true) }.isFailure)
+		assertEquals("source", source.readText())
+		assertEquals("target", target.readText())
+	}
+
 	@Test fun largeDirectorySearchAndFilter() = runBlocking {
 		repeat(2000) { text("photo-$it.jpg") }
 		text(".hidden.jpg")

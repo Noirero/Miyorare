@@ -47,7 +47,7 @@ private const val STARS = "stars"
 
 private data class Clipboard(val items: List<DiskItem>, val cut: Boolean)
 private data class Prompt(val label: Int, val initial: String, val confirm: (String) -> Unit)
-private data class Conflict(val file: File, val answer: CompletableDeferred<Collision>)
+private data class Conflict(val file: File, val generation: Long, val answer: CompletableDeferred<Collision>)
 private data class Progress(val item: Int, val total: Int, val bytes: Long = 0)
 private data class Page(
 	val access: FileAccess,
@@ -154,8 +154,8 @@ internal fun FileManager(files: DeviceFiles, resumed: Boolean, close: () -> Unit
 		for ((i, action) in items.withIndex()) {
 			progress = Progress(i + 1, items.size)
 			withContext(Dispatchers.IO) {
-				files.operate(conflict = { target ->
-					val request = Conflict(target, CompletableDeferred())
+				files.operate(conflict = { target, generation ->
+					val request = Conflict(target, generation, CompletableDeferred())
 					withContext(Dispatchers.Main) { conflict = request }
 					request.answer.await()
 				}, progress = { bytes ->
@@ -366,7 +366,9 @@ internal fun FileManager(files: DeviceFiles, resumed: Boolean, close: () -> Unit
 				} }, dismissButton = { Action(R.string.fm_cancel) { prompt = null } })
 		}
 		val ask = conflict
-		if (ask != null && resumed) {
+		if (ask != null && (!permitted || ask.generation != revision.generation || revision.mutations != 0)) {
+			LaunchedEffect(ask) { ask.answer.cancel() }
+		} else if (ask != null) {
 			fun answer(value: Collision) { conflict = null; ask.answer.complete(value) }
 			AlertDialog(onDismissRequest = { active?.cancel() }, text = {
 				Column {
