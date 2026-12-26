@@ -665,6 +665,10 @@ class NovelTranslationDialogController(
 				Toast.makeText(context, R.string.novel_translation_base_url_required, Toast.LENGTH_LONG).show()
 				return null
 			}
+			if (!endpoint.allowedForTranslation) {
+				Toast.makeText(context, R.string.novel_translation_cleartext, Toast.LENGTH_LONG).show()
+				return null
+			}
 			// Require explicit input on origin changes, even if the key store is temporarily unavailable.
 			val saved = config.copy(
 				baseUrlOverride = settings.baseUrlOverride(provider).trim().trimEnd('/'),
@@ -735,20 +739,16 @@ class NovelTranslationDialogController(
 				loadModels.setText(R.string.novel_translation_model_discover)
 				testConnection.isEnabled = true
 				loadModels.isEnabled = provider.supportsModelDiscovery
-				val models = result.getOrNull().orEmpty()
-				val failure = result.exceptionOrNull()
-				if (testOnly || models.isEmpty()) {
-					val detail = when {
-						failure != null -> failure.translationFeedback().text(context)
-						models.isEmpty() -> context.getString(R.string.novel_translation_catalog_empty)
-						else -> context.getString(R.string.novel_translation_catalog_ok)
-					}
+				val feedback = result.catalogFeedback(testOnly)
+				if (feedback != null) {
+					val detail = feedback.text(context)
 					MaterialAlertDialogBuilder(context)
 						.setTitle(if (testOnly) R.string.novel_translation_test_connection else R.string.novel_translation_model_discover)
 						.setMessage("$detail\n\n${config.modelsUrl()}")
 						.setPositiveButton(android.R.string.ok, null)
 						.show()
 				} else {
+					val models = result.getOrThrow()
 					MaterialAlertDialogBuilder(context)
 						.setTitle(R.string.novel_translation_model)
 						.setItems(models.toTypedArray()) { _, which -> modelInput.setText(models[which]) }

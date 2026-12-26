@@ -62,7 +62,8 @@
     <string name="novel_translation_limit">429 · Too many requests or quota exhausted. Check your quota or try later.</string>
     <string name="novel_translation_retry_seconds">429 · Rate or quota limit reached. Try again in %1$d seconds.</string>
     <string name="novel_translation_network">Cannot connect. Check the address, server and network.</string>
-    <string name="novel_translation_invalid_reply">Unexpected server response. Check the base URL and API format.</string>
+    <string name="novel_translation_cleartext">HTTP blocked. Use HTTPS or connect directly to 127.0.0.1 or localhost.</string>
+    <string name="novel_translation_invalid_reply">The server returned invalid JSON or an unexpected format. Check the API endpoint.</string>
     <string name="novel_translation_http_error">Server request failed (HTTP %1$d).</string>
     <string name="novel_translation_model_empty">No model list was returned. Enter a model manually.</string>
     <string name="novel_translation_base_url">Base URL (optional)</string>

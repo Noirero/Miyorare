@@ -1035,6 +1035,11 @@ private class NovelTranslationReliabilityInterceptor : Interceptor {
 
 internal fun Throwable.toNovelTranslationFailure(): NovelTranslationFailure = when (this) {
 	is NovelTranslationFailure -> this
+	is TranslationCleartextDenied -> NovelTranslationFailure(
+		NovelTranslationFailureCategory.CONFIGURATION,
+		message = "Insecure translation endpoint",
+		cause = this,
+	)
 	is NovelTranslationReliabilityHttpException -> when (statusCode) {
 		408 -> NovelTranslationFailure(
 			category = NovelTranslationFailureCategory.TIMEOUT,

@@ -62,7 +62,8 @@
     <string name="novel_translation_limit">429 · Terlalu banyak permintaan atau kuota habis. Periksa kuota atau coba nanti.</string>
     <string name="novel_translation_retry_seconds">429 · Batas permintaan atau kuota tercapai. Coba lagi dalam %1$d detik.</string>
     <string name="novel_translation_network">Tidak dapat terhubung. Periksa alamat, server, dan jaringan.</string>
-    <string name="novel_translation_invalid_reply">Respons server tidak sesuai. Periksa URL dasar dan format API.</string>
+    <string name="novel_translation_cleartext">HTTP diblokir. Gunakan HTTPS atau hubungkan langsung ke 127.0.0.1 atau localhost.</string>
+    <string name="novel_translation_invalid_reply">JSON dari server tidak valid atau formatnya tidak sesuai. Periksa alamat API.</string>
     <string name="novel_translation_http_error">Permintaan ke server gagal (HTTP %1$d).</string>
     <string name="novel_translation_model_empty">Daftar model tidak tersedia. Masukkan nama model secara manual.</string>
     <string name="novel_translation_base_url">Base URL (opsional)</string>

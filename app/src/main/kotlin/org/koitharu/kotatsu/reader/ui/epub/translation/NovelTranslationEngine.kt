@@ -1,6 +1,8 @@
 package org.koitharu.kotatsu.reader.ui.epub.translation
 
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -14,6 +16,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -21,7 +24,10 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import org.koitharu.kotatsu.core.network.CurlLoggingInterceptor
+import org.koitharu.kotatsu.core.network.GZipInterceptor
+import org.koitharu.kotatsu.core.network.RateLimitInterceptor
 import java.io.IOException
+import java.net.Proxy
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -137,7 +143,7 @@ class NovelAiTranslationEngine(
 	private val configuration: NovelAiTranslationConfiguration? = null,
 ) : NovelTranslationEngine, NovelTranslationBatchEngine {
 
-	private val client = httpClient.translationClient()
+	private val client = httpClient.aiTranslationClient()
 
 	override suspend fun translate(request: NovelTranslationRequest): String {
 		if (request.text.isBlank()) return request.text
@@ -398,24 +404,34 @@ class NovelAiTranslationEngine(
 internal fun NovelAiTranslationConfiguration.modelsUrl() =
 	resolvedBaseUrl.normalizedTranslationBase().toHttpUrl().newBuilder().addPathSegment("models").build()
 
-internal suspend fun OkHttpClient.fetchTranslationModels(url: okhttp3.HttpUrl, apiKey: String): List<String> {
-	val request = Request.Builder()
-		.url(url)
-		.header("Authorization", "Bearer $apiKey")
-		.header("User-Agent", USER_AGENT)
-		.build()
-	return newCall(request).await().use { response ->
-		response.requireSuccessful()
-		val root = parseJson(response.body.string()) as? JsonObject
-		val data = root?.get("data") as? JsonArray
-			?: throw NovelTranslationException.InvalidResponse("Missing model list")
-		val ids = data.mapNotNull { item ->
-			val id = (item as? JsonObject)?.get("id") as? JsonPrimitive
-			id?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() && !it.containsTranslationKey(apiKey) }
+// Both dialog actions start on Main. OkHttp resumes await() as soon as the
+// headers arrive, so reading the remaining bytes and parsing must stay on IO.
+internal suspend fun OkHttpClient.fetchTranslationModels(url: HttpUrl, apiKey: String): List<String> =
+	withContext(Dispatchers.IO) {
+		val request = Request.Builder()
+			.url(url)
+			.header("Authorization", "Bearer $apiKey")
+			.header("User-Agent", USER_AGENT)
+			.build()
+		newCall(request).await().use { response ->
+			response.requireSuccessful()
+			parseTranslationModels(response.body.string(), apiKey)
 		}
-		if (data.isNotEmpty() && ids.isEmpty()) throw NovelTranslationException.InvalidResponse("Invalid model list")
-		ids
 	}
+
+private fun parseTranslationModels(body: String, apiKey: String): List<String> {
+	// Only id is required. Ignore nested metadata, including created and owned_by.
+	val root = parseJson(body.removePrefix("\uFEFF"))
+	val data = (root as? JsonObject)?.get("data") as? JsonArray ?: root as? JsonArray
+		?: throw NovelTranslationException.InvalidResponse("Missing model list")
+	val ids = data.mapNotNull { item ->
+		val id = (item as? JsonObject)?.get("id") as? JsonPrimitive
+		id?.takeIf { it.isString }?.content?.trim()?.takeIf {
+			it.isNotEmpty() && !it.any(Char::isISOControl) && !it.containsTranslationKey(apiKey)
+		}
+	}
+	if (data.isNotEmpty() && ids.isEmpty()) throw NovelTranslationException.InvalidResponse("Invalid model list")
+	return ids
 }
 
 sealed class NovelTranslationException(message: String) : IOException(message) {
@@ -449,6 +465,29 @@ private fun OkHttpClient.translationClient(): OkHttpClient = newBuilder().apply 
 	readTimeout(60, TimeUnit.SECONDS)
 	writeTimeout(30, TimeUnit.SECONDS)
 	callTimeout(75, TimeUnit.SECONDS)
+}.build()
+
+internal fun OkHttpClient.aiTranslationClient(): OkHttpClient = translationClient().newBuilder().apply {
+	// Source interceptors label uncompressed requests as gzip and consume HTTP 429.
+	// Keep the AI request and its response intact, including Retry-After.
+	interceptors().removeAll { it is GZipInterceptor || it is RateLimitInterceptor }
+	followRedirects(false)
+	addInterceptor { chain ->
+		val request = chain.request()
+		if (!request.url.allowedForTranslation) throw TranslationCleartextDenied()
+		chain.proceed(request)
+	}
+	// Check the actual route before sending credentials, even with custom DNS or a proxy.
+	addNetworkInterceptor { chain ->
+		val request = chain.request()
+		if (!request.url.isHttps) {
+			val route = chain.connection()?.route()
+			if (!request.url.allowedForTranslation || route?.proxy?.type() != Proxy.Type.DIRECT ||
+				route.socketAddress.address?.isLoopbackAddress != true
+			) throw TranslationCleartextDenied()
+		}
+		chain.proceed(request)
+	}
 }.build()
 
 private suspend fun Call.await(): Response = suspendCancellableCoroutine { continuation ->
