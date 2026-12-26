@@ -186,25 +186,12 @@ class NovelAiTranslationEngine(
 		if (!provider.supportsModelDiscovery || provider.protocol != NovelAiProtocol.OPENAI_COMPATIBLE) return emptyList()
 		val baseUrl = config.resolvedBaseUrl
 		if (baseUrl.isBlank()) return emptyList()
-		val response = client.newCall(
-			Request.Builder()
-				.url(baseUrl.toHttpUrl().newBuilder().addPathSegment("models").build())
-				.header("Authorization", "Bearer $apiKey")
-				.header("User-Agent", USER_AGENT)
-				.get()
-				.build(),
-		).await()
-		response.use {
-			it.requireSuccessful()
-			val root = parseJson(it.body.string()).jsonObject
-			return root["data"]?.jsonArray.orEmpty()
-				.mapNotNull { item -> item.jsonObject["id"]?.jsonPrimitive?.contentOrNull }
-				.map { normalizeModelId(provider, it) }
-				.filter { it.isNotBlank() }
-				.filter { provider != NovelAiProvider.GEMINI || isGeminiTextModelCandidate(it) }
-				.distinct()
-				.sorted()
-		}
+		return client.fetchTranslationModels(config.modelsUrl(), apiKey)
+			.map { normalizeModelId(provider, it) }
+			.filter { it.isNotBlank() }
+			.filter { provider != NovelAiProvider.GEMINI || isGeminiTextModelCandidate(it) }
+			.distinct()
+			.sorted()
 	}
 
 	private suspend fun translateOpenAiCompatible(
@@ -408,9 +395,32 @@ class NovelAiTranslationEngine(
 	}
 }
 
+internal fun NovelAiTranslationConfiguration.modelsUrl() =
+	resolvedBaseUrl.normalizedTranslationBase().toHttpUrl().newBuilder().addPathSegment("models").build()
+
+internal suspend fun OkHttpClient.fetchTranslationModels(url: okhttp3.HttpUrl, apiKey: String): List<String> {
+	val request = Request.Builder()
+		.url(url)
+		.header("Authorization", "Bearer $apiKey")
+		.header("User-Agent", USER_AGENT)
+		.build()
+	return newCall(request).await().use { response ->
+		response.requireSuccessful()
+		val root = parseJson(response.body.string()) as? JsonObject
+		val data = root?.get("data") as? JsonArray
+			?: throw NovelTranslationException.InvalidResponse("Missing model list")
+		val ids = data.mapNotNull { item ->
+			val id = (item as? JsonObject)?.get("id") as? JsonPrimitive
+			id?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() && !it.containsTranslationKey(apiKey) }
+		}
+		if (data.isNotEmpty() && ids.isEmpty()) throw NovelTranslationException.InvalidResponse("Invalid model list")
+		ids
+	}
+}
+
 sealed class NovelTranslationException(message: String) : IOException(message) {
 	class Configuration(message: String) : NovelTranslationException(message)
-	class Authentication : NovelTranslationException("The translation API key was rejected")
+	class Authentication(val statusCode: Int = 401) : NovelTranslationException("The translation API key was rejected")
 	class RateLimited(val retryAfterSeconds: Long?) : NovelTranslationException(
 		retryAfterSeconds?.let { "Translation provider rate limit reached. Retry after ${it}s" }
 			?: "Translation provider rate limit reached",
@@ -470,8 +480,10 @@ private fun Response.requireOnlineSuccessful() {
 private fun Response.requireSuccessful() {
 	if (isSuccessful) return
 	when (code) {
-		401, 403 -> throw NovelTranslationException.Authentication()
-		429 -> throw NovelTranslationException.RateLimited(headers["Retry-After"]?.toLongOrNull())
+		401, 403 -> throw NovelTranslationException.Authentication(code)
+		429 -> throw NovelTranslationException.RateLimited(
+			parseRetryAfterMillis(headers["Retry-After"], System.currentTimeMillis())?.let { it / 1000 },
+		)
 		in 500..599 -> throw NovelTranslationException.ProviderUnavailable(code)
 		else -> throw NovelTranslationException.RequestRejected(code)
 	}

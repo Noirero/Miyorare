@@ -1063,7 +1063,7 @@ internal fun Throwable.toNovelTranslationFailure(): NovelTranslationFailure = wh
 	)
 	is NovelTranslationException.Authentication -> NovelTranslationFailure(
 		NovelTranslationFailureCategory.AUTHENTICATION,
-		statusCode = 401,
+		statusCode = statusCode,
 		message = message ?: "Translation authorization failed",
 		cause = this,
 	)
