@@ -38,6 +38,12 @@ abstract class PrivateFavouritesDao : MangaQueryBuilder.ConditionCallback {
 	abstract suspend fun findMemberships(): List<FavouriteMembership>
 
 	@Query(
+		"SELECT DISTINCT f.manga_id FROM private_favourites f INNER JOIN manga m ON m.manga_id = f.manga_id " +
+			"WHERE f.deleted_at = 0 AND f.manga_id IN (:ids)",
+	)
+	abstract suspend fun findMembershipIds(ids: List<Long>): List<Long>
+
+	@Query(
 		"SELECT category_id, COUNT(DISTINCT manga_id) AS item_count FROM private_favourites " +
 			"WHERE deleted_at = 0 AND category_id IN (:categoryIds) GROUP BY category_id",
 	)
