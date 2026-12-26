@@ -7,11 +7,17 @@ import dagger.hilt.android.scopes.ViewModelScoped
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.koitharu.kotatsu.core.LocalizedAppContext
@@ -52,6 +58,7 @@ class DiscordRpc @Inject constructor(
 	private val coroutineScope = lifecycle.lifecycleScope
 	private var observers: Job? = null
 	@Volatile private var current: DiscordReading? = null
+	private val libraryCheck = MutableStateFlow<LibraryCheck?>(null)
 	private var sessionMangaId: Long? = null
 	private var sessionStartedAt = 0L
 
@@ -92,9 +99,13 @@ class DiscordRpc @Inject constructor(
 					chapter = it?.chapter
 				}
 			}
-			// The initial reader request must not wait for Room invalidation observers to emit.
+			// Compare the first Room emission too: privacy can change while the observer starts.
 			launch {
-				flowOfFavouriteChanges().collect { refresh() }
+				libraryCheck.collectLatest { check ->
+					if (check == null) return@collectLatest
+					observeDiscordLibraryPrivacy(database, favouritesRepository, check.mangaId, check.hidden)
+						.collect { if (it != check.decision) refresh() }
+				}
 			}
 			combine(settings.observe(*DISCORD_SETTING_KEYS), incognito, peek) { _, _, _ -> Unit }
 				.collectLatest {
@@ -112,11 +123,6 @@ class DiscordRpc @Inject constructor(
 		}
 	}
 
-	private fun flowOfFavouriteChanges() = kotlinx.coroutines.flow.merge(
-		favouritesRepository.observeFavouritesChanges(FavouriteSpace.NORMAL).drop(1),
-		favouritesRepository.observeFavouritesChanges(FavouriteSpace.PRIVATE).drop(1),
-	)
-
 	private fun untilScheduleChange(): Long {
 		val now = LocalTime.now().toNanoOfDay() / 1_000_000L
 		val start = settings.discordScheduleStartMinute * 60_000L
@@ -131,6 +137,7 @@ class DiscordRpc @Inject constructor(
 		val read = current ?: return
 		current = null
 		observers?.cancel()
+		libraryCheck.value = null
 		transport.stop(read)
 	}
 
@@ -147,7 +154,7 @@ class DiscordRpc @Inject constructor(
 		}
 		val sourceTitle = manga.source.getTitle(context)
 		val input = DiscordPresenceInput(
-			title = state.mangaName?.takeIf { it.isNotBlank() } ?: manga.title,
+			title = manga.discordTitle(state.mangaName),
 			kind = kind,
 			chapterNumber = state.chapterNumber.takeIf { state.chaptersTotal > 0 },
 			chaptersTotal = state.chaptersTotal.takeIf { it > 0 },
@@ -161,6 +168,9 @@ class DiscordRpc @Inject constructor(
 		val hiddenCategories = DiscordPresenceGate.parseHiddenList(settings.discordHiddenCategories)
 		val categories = if (hiddenCategories.isEmpty()) emptyList() else categoryNames(manga.id, hiddenCategories)
 		val privateOnly = isPrivateOnly(manga.id)
+		libraryCheck.value = if (isPrivateSpace) null else LibraryCheck(
+			manga.id, hiddenCategories, libraryDecision(privateOnly, categories.any { it.trim().lowercase() in hiddenCategories }),
+		)
 		val options = settings.discordPresenceOptions()
 		val gate = DiscordGateInput(
 			enabled = settings.isDiscordRpcEnabled,
@@ -175,7 +185,7 @@ class DiscordRpc @Inject constructor(
 			privateBehaviour = options.privateBehaviour,
 			isIncognito = state.incognito,
 			isPeek = state.isPeek,
-			isNsfw = manga.isNsfw(),
+			isNsfw = manga.isAdultForDiscord(),
 			skipNsfw = settings.isDiscordRpcSkipNsfw,
 			sourceCandidates = listOf(sourceTitle, manga.source.name),
 			hiddenSources = DiscordPresenceGate.parseHiddenList(settings.discordHiddenSources),
@@ -226,3 +236,38 @@ class DiscordRpc @Inject constructor(
 		)
 	}
 }
+
+private data class LibraryCheck(val mangaId: Long, val hidden: Set<String>, val decision: DiscordSuppression?)
+
+private fun libraryDecision(isolated: Boolean, category: Boolean) = when {
+	isolated -> DiscordSuppression.PRIVATE
+	category -> DiscordSuppression.CATEGORY
+	else -> null
+}
+
+// These emissions only request a fresh read. Never authorize a send from a cached Room result.
+internal fun observeDiscordLibraryPrivacy(
+	database: MangaDatabase,
+	repository: FavouritesRepository,
+	mangaId: Long,
+	hidden: Set<String>,
+): Flow<DiscordSuppression?> {
+	val privateOnly = database.getPrivateFavouritesDao().observePrivateOnly(mangaId).catch { emit(true) }
+	val hiddenCategory = if (hidden.isEmpty()) flowOf(false) else {
+		repository.observeCategories(mangaId, FavouriteSpace.NORMAL)
+			.map { categories -> categories.any { it.title.trim().lowercase() in hidden } }
+			.catch { emit(true) }
+	}
+	return combine(privateOnly, hiddenCategory, ::libraryDecision).distinctUntilChanged()
+}
+
+internal fun Manga.discordTitle(displayTitle: String?): String {
+	val effective = displayTitle?.takeIf { it.isNotBlank() } ?: title
+	// The LN converter uses the raw path as the title for unnamed novels.
+	return if (source.name.startsWith("LN_") && effective == url) "" else effective
+}
+
+private val adultGenres = setOf("adult", "hentai", "18+", "nsfw", "mature", "ecchi")
+
+internal fun Manga.isAdultForDiscord(): Boolean = isNsfw() ||
+	(contentRating == null && source.name.startsWith("LN_") && tags.any { it.title.trim().lowercase() in adultGenres })

@@ -6,6 +6,7 @@ import org.koitharu.kotatsu.core.model.parcelable.ParcelableManga
 import org.koitharu.kotatsu.core.nav.AppRouter.Companion.KEY_ID
 import org.koitharu.kotatsu.core.nav.AppRouter.Companion.KEY_MANGA
 import org.koitharu.kotatsu.favourites.data.EXTRA_FAVOURITE_SPACE
+import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.parsers.model.Manga
 
 class MangaIntent private constructor(
@@ -29,5 +30,8 @@ class MangaIntent private constructor(
 	companion object {
 
 		const val ID_NONE = 0L
+
+		internal fun forGroupMember(id: Long, space: FavouriteSpace) =
+			MangaIntent(manga = null, id = id, uri = null, favouriteSpace = space.dbValue)
 	}
 }
