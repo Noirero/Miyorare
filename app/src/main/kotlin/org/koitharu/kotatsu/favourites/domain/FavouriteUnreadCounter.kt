@@ -39,14 +39,22 @@ class FavouriteUnreadCounter @Inject constructor(
         fun getUnreadCountOrNull(mangaId: Long): Int? =
             if (mangaId in unreadAuthority) unreadCounts[mangaId] else null
 
-        internal fun merge(other: Snapshot): Snapshot = Snapshot(
-            histories = histories + other.histories,
-            unreadCounts = unreadCounts + other.unreadCounts,
-            unreadAuthority = unreadAuthority + other.unreadAuthority,
-            readCounts = readCounts + other.readCounts,
-            totalCounts = totalCounts + other.totalCounts,
-            legacyNovelIds = legacyNovelIds + other.legacyNovelIds,
-        )
+        // A missing row in a refreshed batch clears its previous value, including read authority.
+        internal fun merge(other: Snapshot, replace: Set<Long> = emptySet()): Snapshot {
+            fun <T> Map<Long, T>.updated(delta: Map<Long, T>): Map<Long, T> {
+                if (replace.all { this[it] == delta[it] } && delta.all { (id, value) -> this[id] == value }) return this
+                return toMutableMap().apply { keys.removeAll(replace); putAll(delta) }
+            }
+            fun Set<Long>.updated(delta: Set<Long>): Set<Long> {
+                if (replace.all { (it in this) == (it in delta) } && containsAll(delta)) return this
+                return toMutableSet().apply { removeAll(replace); addAll(delta) }
+            }
+            return Snapshot(
+                histories.updated(other.histories), unreadCounts.updated(other.unreadCounts),
+                unreadAuthority.updated(other.unreadAuthority), readCounts.updated(other.readCounts),
+                totalCounts.updated(other.totalCounts), legacyNovelIds.updated(other.legacyNovelIds),
+            )
+        }
 
         fun getProgress(mangaId: Long, mode: ProgressIndicatorMode): ReadingProgress? {
             if (mode == CHAPTERS_READ && mangaId !in legacyNovelIds) {

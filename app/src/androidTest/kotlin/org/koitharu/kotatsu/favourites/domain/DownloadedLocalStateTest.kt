@@ -48,6 +48,7 @@ import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.prefs.DownloadFormat
 import org.koitharu.kotatsu.core.prefs.ListMode
 import org.koitharu.kotatsu.core.prefs.MiyorareDesignStyle
+import org.koitharu.kotatsu.core.prefs.ProgressIndicatorMode
 import org.koitharu.kotatsu.core.ui.widgets.IconsView
 import org.koitharu.kotatsu.core.util.ext.MimeType
 import org.koitharu.kotatsu.details.data.ChapterProgressRepository
@@ -65,6 +66,7 @@ import org.koitharu.kotatsu.favourites.groups.ui.LibraryGroupDetailsViewModel
 import org.koitharu.kotatsu.favourites.ui.FavouritesActivity
 import org.koitharu.kotatsu.favourites.ui.container.FavouritesContainerFragment
 import org.koitharu.kotatsu.favourites.ui.list.FavouritesListViewModel
+import org.koitharu.kotatsu.history.data.HistoryEntity
 import org.koitharu.kotatsu.history.domain.MarkAsReadUseCase
 import org.koitharu.kotatsu.list.domain.ListFilterOption
 import org.koitharu.kotatsu.list.domain.ListSortOrder
@@ -567,6 +569,75 @@ class DownloadedLocalStateTest {
 			assertEquals(emptySet<Long>(), vm.getAllSelectableIds())
 		} finally {
 			FavouritesContainerFragment.searchQuery.value = ""
+		}
+	}
+
+	@Test fun returningToAllRechecksVisibleHistoryAndDownloadThenCatchesUpOnScroll() = runBlocking {
+		val space = FavouriteSpace.NORMAL
+		val type = FavouriteContentType.MANGA
+		settings.setMiyorareDesignStyle(MiyorareDesignStyle.MODERN)
+		settings.progressIndicatorMode = ProgressIndicatorMode.PERCENT_READ
+		val a = remote(821_301L)
+		val b = remote(821_302L)
+		val category = repository.createCategory("Resume", ListSortOrder.ALPHABETIC, false, false, true)
+		val wasNovel = category.id in contentType.novelCategoryIds.value
+		val oldQuery = FavouritesContainerFragment.searchQuery.value
+		val oldUnread = display.current(type).showUnread
+		try {
+			FavouritesContainerFragment.searchQuery.value = ""
+			sources.clear(type, space)
+			display.setShowUnread(type, true)
+			contentType.setCategoryType(category.id, type)
+			setSelection.select(repository.getSets(space).first(), space, type)
+			repository.updateCategoryMemberships(listOf(a, b), mapOf(category.id to true))
+			val history = db.getHistoryDao()
+			val downloads = db.getFavouriteDownloadIndexDao()
+			fun position(book: Manga) = HistoryEntity(book.id, 1, 2, book.chapters.orEmpty().single().id, 0, 0f, 0.6f, 0, 10)
+			fun entry(book: Manga) = FavouriteDownloadIndexEntity(book.id, space.dbValue,
+				File(File(root, LocalMangaOutput.DOWNLOADS_DIR_NAME), "${book.id}.cbz").absolutePath)
+			history.insert(position(a))
+			downloads.upsert(entry(a))
+			val vm = favouritesViewModel()
+			vm.awaitContent("initial All badges") {
+				it.grid(a.id)?.progress?.percent == 0.6f && it.grid(a.id)?.isSaved == true &&
+					it.grid(b.id)?.downloadVerification == DownloadVerification.VERIFIED_NOT_DOWNLOADED
+			}
+			val original = vm.content.value
+			vm.setWorkActive(false)
+			withTimeout(10_000) { while (!vm.hasDeferredMetadata) delay(10) }
+			history.delete(a.id)
+			downloads.delete(space.dbValue, a.id)
+			history.insert(position(b))
+			downloads.upsert(entry(b))
+			assertEquals(original, vm.content.value)
+			vm.updateVisibleCards(listOf(a.id))
+			vm.setWorkActive(true)
+			vm.awaitContent("removed visible badges") {
+				it.grid(a.id)?.downloadVerification == DownloadVerification.VERIFIED_NOT_DOWNLOADED && it.grid(a.id)?.progress == null
+			}
+			assertTrue(vm.hasDeferredMetadata)
+			assertFalse(checkNotNull(vm.content.value.grid(b.id)).isSaved)
+			vm.updateVisibleCards(listOf(b.id))
+			vm.awaitContent("next viewport badges") { it.grid(b.id)?.isSaved == true && it.grid(b.id)?.progress?.percent == 0.6f }
+			val ids = listOf(a.id, b.id)
+			val fresh = unread.getSnapshot(ids, includeUnread = display.current(type).showUnread, space = space)
+			val saved = classifier.getKnownDownloadedIds(space, ids)
+			for (id in ids) {
+				val card = checkNotNull(vm.content.value.grid(id))
+				assertEquals(fresh.getProgress(id, settings.progressIndicatorMode), card.progress)
+				assertEquals(id in saved, card.isSaved)
+				assertEquals(fresh.getUnreadCountOrNull(id), card.unreadCount)
+			}
+			assertFalse(vm.hasDeferredMetadata)
+			downloads.delete(space.dbValue, b.id)
+			vm.awaitContent("active download removal") {
+				it.grid(b.id)?.downloadVerification == DownloadVerification.VERIFIED_NOT_DOWNLOADED
+			}
+			assertTrue("The other card stays deferred", vm.hasDeferredMetadata)
+		} finally {
+			display.setShowUnread(type, oldUnread)
+			FavouritesContainerFragment.searchQuery.value = oldQuery
+			if (wasNovel) contentType.setCategoryType(category.id, FavouriteContentType.NOVEL)
 		}
 	}
 

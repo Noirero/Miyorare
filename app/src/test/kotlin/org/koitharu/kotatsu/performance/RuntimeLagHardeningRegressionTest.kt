@@ -185,8 +185,9 @@ class RuntimeLagHardeningRegressionTest {
 		assertFalse(destinationStore.contains("isLegacyIndexMigrationRequired"))
 		assertFalse(destinationStore.contains("markLegacyIndexMigrationComplete"))
 		assertFalse(viewModel.contains("getDownloadedIdsExact"))
-		assertTrue(viewModel.contains("valdeltaIds=key.ids.drop(reusedCount)"))
-		assertTrue(viewModel.contains("previous?.snapshot?.merge(deltaSnapshot)"))
+		assertTrue(viewModel.contains("val(queryIds,replace)=cardRefresh("))
+		assertTrue(viewModel.contains("previous?.snapshot?.merge(deltaSnapshot,replace)"))
+		assertTrue(viewModel.contains("getKnownDownloadedIds(favouriteSpace,queryIds)"))
 	}
 
 	@Test
