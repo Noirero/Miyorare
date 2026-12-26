@@ -3,6 +3,9 @@ package org.koitharu.kotatsu.list.ui.adapter
 import androidx.core.widget.doAfterTextChanged
 import com.hannesdorfmann.adapterdelegates4.dsl.adapterDelegateViewBinding
 import org.koitharu.kotatsu.R
+import org.koitharu.kotatsu.core.ui.applyActionColors
+import org.koitharu.kotatsu.core.ui.controlTint
+import org.koitharu.kotatsu.core.ui.normalChoicePalette
 import org.koitharu.kotatsu.databinding.ItemSmartLocalPanelBinding
 import org.koitharu.kotatsu.databinding.ItemSmartLocalSummaryBinding
 import org.koitharu.kotatsu.list.ui.model.ListModel
@@ -10,11 +13,23 @@ import org.koitharu.kotatsu.list.ui.model.SmartLocalPanelModel
 import org.koitharu.kotatsu.list.ui.model.SmartLocalSummaryModel
 import org.koitharu.kotatsu.local.library.LocalContentType
 
-fun smartLocalSummaryAD(listener: MangaListListener) =
+fun smartLocalSummaryAD(listener: MangaListListener, manageFiles: () -> Unit, viewCollection: () -> Unit) =
 	adapterDelegateViewBinding<SmartLocalSummaryModel, ListModel, ItemSmartLocalSummaryBinding>(
 		{ inflater, parent -> ItemSmartLocalSummaryBinding.inflate(inflater, parent, false) },
 	) {
-		binding.buttonManageFolders.setOnClickListener { listener.onSmartLocalManageFoldersClick(it) }
+		with(binding.localActions) {
+			buttonManageFiles.setOnClickListener { manageFiles() }
+			buttonManageFolders.setOnClickListener { listener.onSmartLocalManageFoldersClick(it) }
+			buttonOpenCollection.setOnClickListener { viewCollection() }
+			context.normalChoicePalette()?.let { palette ->
+				buttonManageFiles.applyActionColors(palette, filled = true)
+				for (button in listOf(buttonManageFolders, buttonOpenCollection)) {
+					button.applyActionColors(palette)
+					button.backgroundTintList = palette.controlTint(palette.surface)
+					button.strokeColor = palette.controlTint(palette.outline)
+				}
+			}
+		}
 		bind {
 			binding.textViewSummary.text = listOf(
 				context.resources.getQuantityString(R.plurals.smart_local_folders, item.folderCount, item.folderCount),

@@ -1,0 +1,191 @@
+package org.koitharu.kotatsu.local.files
+
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import java.io.File
+import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import java.nio.file.attribute.BasicFileAttributes
+
+internal enum class FileKind {
+	ALL, IMAGE, VIDEO, AUDIO, DOCUMENT, ARCHIVE, APK, OTHER;
+
+	companion object {
+		fun of(file: File) = when (file.extension.lowercase()) {
+			"jpg", "jpeg", "png", "gif", "webp", "bmp", "heic", "heif", "avif", "svg" -> IMAGE
+			"mp4", "mkv", "webm", "avi", "mov", "3gp", "m4v", "mpeg" -> VIDEO
+			"mp3", "flac", "wav", "aac", "m4a", "ogg", "opus", "amr" -> AUDIO
+			"pdf", "txt", "md", "log", "json", "xml", "csv", "html", "epub", "rtf",
+			"doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt" -> DOCUMENT
+			"zip", "cbz", "rar", "cbr", "7z", "tar", "gz", "bz2", "xz" -> ARCHIVE
+			"apk", "apks", "xapk" -> APK
+			else -> OTHER
+		}
+	}
+}
+
+internal enum class FileOrder { NAME, DATE, SIZE, TYPE }
+
+internal data class DiskItem(
+	val file: File,
+	val directory: Boolean,
+	val size: Long,
+	val modified: Long,
+	val identity: String?,
+) {
+	val kind = if (directory) FileKind.ALL else FileKind.of(file)
+}
+
+internal fun File.under(parent: File): Boolean =
+	path.equals(parent.path, true) || path.startsWith(parent.path.trimEnd('/') + "/", true)
+
+internal fun File.child(name: String): File {
+	require(name.isNotBlank() && name != "." && name != ".." && name.none { it in "/\\\u0000" })
+	return File(this, name)
+}
+
+internal const val BIN = ".miyorare-trash"
+internal const val TEMP = ".miyorare-stage-"
+
+/** Only canonical mounted volumes are entry points. Hidden-file mode never overrides isolation. */
+internal class FileAccess(
+	val volumes: List<File>,
+	denied: Set<File> = emptySet(),
+	private val sharedDownloads: Set<File> = emptySet(),
+	normalOwners: Set<File> = emptySet(),
+	fixedRoots: Set<File> = emptySet(),
+	private val privateIds: Set<Long> = emptySet(),
+	private val pathId: (String) -> Long? = { null },
+	private val current: () -> Boolean = { true },
+) {
+	// The cost per row should depend on path depth, not the size of the favourites database.
+	private val protectedPaths = denied.mapTo(HashSet()) { it.path.lowercase() }
+	private val owners = normalOwners.mapTo(HashSet()) { it.path }
+	private val ownerParents = normalOwners.flatMapTo(HashSet()) { file ->
+		generateSequence(file.parentFile) { it.parentFile }.map { it.path }
+	}
+	private val immutable = (denied + fixedRoots).flatMapTo(HashSet()) { file ->
+		generateSequence(file) { it.parentFile }.map { it.path.lowercase() }
+	}
+
+	fun volume(file: File) = volumes.first { file.under(it) }
+
+	fun checkCurrent() {
+		check(current())
+	}
+
+	fun isPrivate(id: Long?): Boolean = id != null && id in privateIds
+
+	fun allows(file: File, writing: Boolean = false, restoringOwner: Boolean = false): Boolean {
+		checkCurrent()
+		val root = volumes.firstOrNull { file.under(it) } ?: return false
+		if (!file.isAbsolute || file.normalize() != file) return false
+		if (file.under(File(root, "Android/data")) || file.under(File(root, "Android/obb"))) return false
+		if (file.path.split('/').any { it.equals(BIN, true) || it.startsWith(TEMP, true) }) return false
+		val path = file.path.lowercase()
+		if (writing && (file == root || path in immutable)) return false
+		var owned = false
+		var part = file.path
+		while (part.isNotEmpty()) {
+			if (part.lowercase() in protectedPaths || (privateIds.isNotEmpty() && isPrivate(pathId(part)))) return false
+			if (part in owners) owned = true
+			part = part.substringBeforeLast('/', "")
+		}
+		if (!restoringOwner && !owned && sharedDownloads.any { file.under(it) } &&
+			(writing || file.path !in ownerParents)) return false
+		return try {
+			file.canonicalFile == file && !Files.isSymbolicLink(file.toPath())
+		} catch (_: IOException) {
+			false
+		}
+	}
+
+	fun item(file: File): DiskItem {
+		check(allows(file))
+		return stat(file)
+	}
+
+	private fun stat(file: File): DiskItem {
+		val attrs = Files.readAttributes(file.toPath(), BasicFileAttributes::class.java, NOFOLLOW_LINKS)
+		check(attrs.isRegularFile || attrs.isDirectory)
+		return DiskItem(file, attrs.isDirectory, if (attrs.isDirectory) 0 else attrs.size(),
+			attrs.lastModifiedTime().toMillis(), attrs.fileKey()?.toString())
+	}
+
+	fun verify(item: DiskItem, writing: Boolean = false) {
+		check(allows(item.file, writing) && stat(item.file) == item)
+	}
+
+	/** Traversal for a transfer is strict: never silently copy a subset or move a protected child. */
+	suspend fun walk(start: DiskItem, visit: suspend (DiskItem) -> Unit) {
+		val stack = ArrayDeque<DiskItem>()
+		stack.add(start)
+		while (stack.isNotEmpty()) {
+			currentCoroutineContext().ensureActive()
+			val next = stack.removeLast()
+			verify(next)
+			visit(next)
+			if (next.directory) {
+				Files.newDirectoryStream(next.file.toPath()).use { children ->
+					for (child in children) {
+						currentCoroutineContext().ensureActive()
+						stack.add(item(child.toFile()))
+					}
+				}
+			}
+		}
+	}
+
+	suspend fun list(
+		folder: File,
+		query: String = "",
+		kind: FileKind = FileKind.ALL,
+		order: FileOrder = FileOrder.NAME,
+		hidden: Boolean = false,
+		onUnreadable: () -> Unit = {},
+	): List<DiskItem> {
+		val context = currentCoroutineContext()
+		val pending = ArrayDeque<File>()
+		val result = ArrayList<DiskItem>()
+		pending.add(folder)
+		while (pending.isNotEmpty()) {
+			context.ensureActive()
+			val dir = pending.removeLast()
+			try {
+				check(item(dir).directory)
+				Files.newDirectoryStream(dir.toPath()).use { children ->
+					for (path in children) {
+						context.ensureActive()
+						val file = path.toFile()
+						if ((!hidden && file.name.startsWith('.')) || !allows(file)) continue
+						val entry = try {
+							stat(file)
+						} catch (_: java.nio.file.NoSuchFileException) {
+							continue
+						} catch (_: IOException) {
+							onUnreadable()
+							continue
+						}
+						if (query.isNotBlank() && entry.directory) pending.add(file)
+						if ((kind == FileKind.ALL || entry.kind == kind) && file.name.contains(query, true)) {
+							result.add(entry)
+						}
+					}
+				}
+			} catch (e: IOException) {
+				if (dir == folder) throw e
+				onUnreadable()
+			}
+		}
+		val comparator = compareByDescending<DiskItem> { it.directory }
+		val sorted = when (order) {
+			FileOrder.NAME -> comparator
+			FileOrder.DATE -> comparator.thenByDescending { it.modified }
+			FileOrder.SIZE -> comparator.thenByDescending { it.size }
+			FileOrder.TYPE -> comparator.thenBy { it.file.extension.lowercase() }
+		}
+		result.sortWith(sorted.thenBy(String.CASE_INSENSITIVE_ORDER) { it.file.name })
+		return result
+	}
+}

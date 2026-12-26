@@ -112,6 +112,7 @@ add_local_download_suite() {
   fi
   add_class org.koitharu.kotatsu.favourites.domain.DownloadedLocalStateTest
   add_class org.koitharu.kotatsu.local.data.LocalChapterDeleteStateTest
+  add_class org.koitharu.kotatsu.local.files.DeviceFilesTest
   add_class org.koitharu.kotatsu.details.domain.DetailsLiveLocalStateTest
   add_exhentai_presence_migration_test
   MAPPED=true
@@ -223,6 +224,7 @@ add_full_suite() {
   fi
   add_class org.koitharu.kotatsu.favourites.domain.DownloadedLocalStateTest
   add_class org.koitharu.kotatsu.local.data.LocalChapterDeleteStateTest
+  add_class org.koitharu.kotatsu.local.files.DeviceFilesTest
   add_class org.koitharu.kotatsu.details.domain.DetailsLiveLocalStateTest
   if [[ -f app/src/androidTest/kotlin/org/koitharu/kotatsu/details/ui/MangaNoteCardUiTest.kt ]]; then
     add_class org.koitharu.kotatsu.details.ui.MangaNoteCardUiTest

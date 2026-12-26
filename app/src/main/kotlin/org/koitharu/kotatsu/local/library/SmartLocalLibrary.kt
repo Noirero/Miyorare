@@ -151,7 +151,9 @@ class SmartLocalLibrary @Inject constructor(
 
     suspend fun refreshSelected(ids: Set<Long>) = scan(selectedIds = ids)
 
-    suspend fun scan(selectedRoots: Set<String>? = null, selectedIds: Set<Long>? = null) = withContext(Dispatchers.IO) {
+    suspend fun scan(
+        selectedRoots: Set<String>? = null, selectedIds: Set<Long>? = null, requireComplete: Boolean = false,
+    ) = withContext(Dispatchers.IO) {
         initialize()
         if (selectedRoots != null && selectedRoots.isEmpty()) return@withContext
         if (selectedIds != null && selectedIds.isEmpty()) return@withContext
@@ -198,6 +200,7 @@ class SmartLocalLibrary @Inject constructor(
                 }
                 val scanned = result.getOrNull()
                 if (scanned == null) {
+                    if (requireComplete) result.getOrThrow()
                     previous.books.filter { it.rootUri == root.uri && it.node.key !in exclusions &&
                         (selectedIds == null || it.id in selectedIds) }.forEach { books[it.node.key] = it }
                     diagnoses += LocalDiagnosis(root.uri, null, "unavailable")

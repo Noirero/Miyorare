@@ -30,6 +30,7 @@ import org.koitharu.kotatsu.core.util.ext.toFileOrNull
 import org.koitharu.kotatsu.download.domain.ChapterPublications
 import org.koitharu.kotatsu.download.domain.DownloadDestinationStore
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
+import org.koitharu.kotatsu.favourites.data.FavouriteDownloadIndexEntity
 import org.koitharu.kotatsu.favourites.domain.downloadAddition
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
 import org.koitharu.kotatsu.local.data.LocalMangaRepository
@@ -746,6 +747,63 @@ class LocalMangaIndex @Inject constructor(
 	private fun readDownloadAlias(mangaId: Long): DownloadPathAlias? =
 		DownloadPathAlias.parse(prefs.getString(aliasKey(mangaId), null))
 
+	internal fun fileAliases(): Map<Long, DownloadPathAlias> = prefs.all.mapNotNull { (key, value) ->
+		if (!key.startsWith(KEY_ALIAS_PREFIX)) return@mapNotNull null
+		val id = key.removePrefix(KEY_ALIAS_PREFIX).toLongOrNull() ?: return@mapNotNull null
+		id to (DownloadPathAlias.parse(value as? String) ?: return@mapNotNull null)
+	}.toMap()
+
+	/** Apply a verified physical change without replacing unrelated or offline index entries. */
+	internal suspend fun applyFileChanges(changes: List<FileReferenceChange>) = mutex.withLock {
+		if (changes.isEmpty()) return@withLock
+		val local = db.getLocalMangaIndexDao()
+		val owners = db.getFavouriteDownloadIndexDao()
+		val space = FavouriteSpace.NORMAL.dbValue
+		// Sidecar-free Local ids are derived from the path. Parse the relocated file before
+		// swapping the index so its URL, cover and alias identity agree on the next cold start.
+		val relocated = LocalPdfCache.withoutCoverRendering {
+			changes.mapNotNull { (ref, _, target, destinationId) ->
+				if (target == null || ref.kind != FileReference.Kind.LOCAL) return@mapNotNull null
+				val parser = LocalMangaParser.getOrNull(File(target)) ?: return@mapNotNull null
+				val parsed = parser.getManga(withDetails = false)
+				if (parsed.manga.id == destinationId) target to parsed else null
+			}.toMap()
+		}
+		PrivateFavouritesIsolation.withSearchVisibilityMutation {
+			val edits = prefs.edit()
+			db.withTransaction {
+				for ((ref, expected, target, destinationId) in changes) {
+					val id = ref.id
+					when (ref.kind) {
+						FileReference.Kind.LOCAL -> if (local.findPath(id) == expected) {
+							val parsed = target?.let(relocated::get)
+							if (parsed != null && (destinationId == id || local.findPath(destinationId) == null)) {
+								upsert(parsed)
+								if (id != destinationId && expected != null) local.deleteIfPath(id, expected)
+							} else if (target != null) {
+								local.upsert(LocalMangaIndexEntity(id, target))
+							} else if (expected != null) local.deleteIfPath(id, expected)
+						}
+						FileReference.Kind.NORMAL -> if (owners.findEntry(space, id)?.path == expected) {
+							if (target != null) owners.upsert(FavouriteDownloadIndexEntity(id, space, target))
+							else if (expected != null) owners.deleteIfPath(space, id, expected)
+						}
+						FileReference.Kind.ALIAS -> {
+							val alias = requireNotNull(ref.alias)
+							if (readDownloadAlias(id) == expected?.let { alias.copy(path = it) }) {
+								if (target == null) edits.remove(aliasKey(id))
+								else edits.putString(aliasKey(id), alias.copy(localMangaId = destinationId, path = target).serialize())
+							}
+						}
+					}
+				}
+				check(edits.commit())
+			}
+			cachedList = null
+			_rebuildEvents.tryEmit(Unit)
+		}
+	}
+
 	private suspend fun removeDownloadAlias(mangaId: Long) = PrivateFavouritesIsolation.withSearchVisibilityMutation {
 		prefs.edit { remove(aliasKey(mangaId)) }
 		cachedList = null
@@ -793,4 +851,12 @@ internal data class PreparedDownloadIdentityMove(
 	val createdTargetAlias: Boolean,
 	val sourceHadAlias: Boolean,
 	val sourceAlias: DownloadPathAlias? = null,
+)
+
+internal data class FileReference(val kind: Kind, val id: Long, val path: String, val alias: DownloadPathAlias? = null) {
+	enum class Kind { LOCAL, NORMAL, ALIAS }
+}
+
+internal data class FileReferenceChange(
+	val reference: FileReference, val expected: String?, val target: String?, val destinationId: Long,
 )
