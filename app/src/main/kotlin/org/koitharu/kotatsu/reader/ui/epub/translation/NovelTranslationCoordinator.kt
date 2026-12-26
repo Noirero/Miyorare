@@ -1035,6 +1035,11 @@ private class NovelTranslationReliabilityInterceptor : Interceptor {
 
 internal fun Throwable.toNovelTranslationFailure(): NovelTranslationFailure = when (this) {
 	is NovelTranslationFailure -> this
+	is TranslationCleartextDenied -> NovelTranslationFailure(
+		NovelTranslationFailureCategory.CONFIGURATION,
+		message = "Insecure translation endpoint",
+		cause = this,
+	)
 	is NovelTranslationReliabilityHttpException -> when (statusCode) {
 		408 -> NovelTranslationFailure(
 			category = NovelTranslationFailureCategory.TIMEOUT,
@@ -1063,7 +1068,7 @@ internal fun Throwable.toNovelTranslationFailure(): NovelTranslationFailure = wh
 	)
 	is NovelTranslationException.Authentication -> NovelTranslationFailure(
 		NovelTranslationFailureCategory.AUTHENTICATION,
-		statusCode = 401,
+		statusCode = statusCode,
 		message = message ?: "Translation authorization failed",
 		cause = this,
 	)
@@ -1084,6 +1089,12 @@ internal fun Throwable.toNovelTranslationFailure(): NovelTranslationFailure = wh
 		if (statusCode == 408) NovelTranslationFailureCategory.TIMEOUT else NovelTranslationFailureCategory.REQUEST_REJECTED,
 		statusCode = statusCode,
 		message = message ?: "Translation request was rejected",
+		cause = this,
+	)
+	is ChatReplyFailure -> NovelTranslationFailure(
+		NovelTranslationFailureCategory.INVALID_RESPONSE,
+		statusCode = status,
+		message = message.orEmpty(),
 		cause = this,
 	)
 	is NovelTranslationException.InvalidResponse -> NovelTranslationFailure(
