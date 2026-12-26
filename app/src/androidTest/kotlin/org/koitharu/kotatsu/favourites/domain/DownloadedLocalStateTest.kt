@@ -47,6 +47,8 @@ import org.koitharu.kotatsu.core.parser.MangaDataRepository
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.prefs.DownloadFormat
 import org.koitharu.kotatsu.core.prefs.ListMode
+import org.koitharu.kotatsu.core.prefs.MiyorareDesignStyle
+import org.koitharu.kotatsu.core.prefs.ProgressIndicatorMode
 import org.koitharu.kotatsu.core.ui.widgets.IconsView
 import org.koitharu.kotatsu.core.util.ext.MimeType
 import org.koitharu.kotatsu.details.data.ChapterProgressRepository
@@ -54,6 +56,7 @@ import org.koitharu.kotatsu.details.data.DetailsNavigationCache
 import org.koitharu.kotatsu.details.domain.DetailsLoadUseCase
 import org.koitharu.kotatsu.download.domain.DownloadDestinationStore
 import org.koitharu.kotatsu.download.domain.maintenance.DownloadMaintenanceUseCase
+import org.koitharu.kotatsu.favourites.data.EXTRA_FAVOURITE_SPACE
 import org.koitharu.kotatsu.favourites.data.FavouriteDownloadIndexEntity
 import org.koitharu.kotatsu.favourites.data.FavouriteEntity
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
@@ -63,6 +66,7 @@ import org.koitharu.kotatsu.favourites.groups.ui.LibraryGroupDetailsViewModel
 import org.koitharu.kotatsu.favourites.ui.FavouritesActivity
 import org.koitharu.kotatsu.favourites.ui.container.FavouritesContainerFragment
 import org.koitharu.kotatsu.favourites.ui.list.FavouritesListViewModel
+import org.koitharu.kotatsu.history.data.HistoryEntity
 import org.koitharu.kotatsu.history.domain.MarkAsReadUseCase
 import org.koitharu.kotatsu.list.domain.ListFilterOption
 import org.koitharu.kotatsu.list.domain.ListSortOrder
@@ -568,6 +572,139 @@ class DownloadedLocalStateTest {
 		}
 	}
 
+	@Test fun returningToAllRechecksVisibleHistoryAndDownloadThenCatchesUpOnScroll() = runBlocking {
+		val space = FavouriteSpace.NORMAL
+		val type = FavouriteContentType.MANGA
+		settings.setMiyorareDesignStyle(MiyorareDesignStyle.MODERN)
+		settings.progressIndicatorMode = ProgressIndicatorMode.PERCENT_READ
+		val a = remote(821_301L)
+		val b = remote(821_302L)
+		val category = repository.createCategory("Resume", ListSortOrder.ALPHABETIC, false, false, true)
+		val wasNovel = category.id in contentType.novelCategoryIds.value
+		val oldQuery = FavouritesContainerFragment.searchQuery.value
+		val oldUnread = display.current(type).showUnread
+		try {
+			FavouritesContainerFragment.searchQuery.value = ""
+			sources.clear(type, space)
+			display.setShowUnread(type, true)
+			contentType.setCategoryType(category.id, type)
+			setSelection.select(repository.getSets(space).first(), space, type)
+			repository.updateCategoryMemberships(listOf(a, b), mapOf(category.id to true))
+			val history = db.getHistoryDao()
+			val downloads = db.getFavouriteDownloadIndexDao()
+			fun position(book: Manga) = HistoryEntity(book.id, 1, 2, book.chapters.orEmpty().single().id, 0, 0f, 0.6f, 0, 10)
+			fun entry(book: Manga) = FavouriteDownloadIndexEntity(book.id, space.dbValue,
+				File(File(root, LocalMangaOutput.DOWNLOADS_DIR_NAME), "${book.id}.cbz").absolutePath)
+			history.insert(position(a))
+			downloads.upsert(entry(a))
+			val vm = favouritesViewModel()
+			vm.awaitContent("initial All badges") {
+				it.grid(a.id)?.progress?.percent == 0.6f && it.grid(a.id)?.isSaved == true &&
+					it.grid(b.id)?.downloadVerification == DownloadVerification.VERIFIED_NOT_DOWNLOADED
+			}
+			val original = vm.content.value
+			vm.setWorkActive(false)
+			withTimeout(10_000) { while (!vm.hasDeferredMetadata) delay(10) }
+			history.delete(a.id)
+			downloads.delete(space.dbValue, a.id)
+			history.insert(position(b))
+			downloads.upsert(entry(b))
+			assertEquals(original, vm.content.value)
+			vm.updateVisibleCards(listOf(a.id))
+			vm.setWorkActive(true)
+			vm.awaitContent("removed visible badges") {
+				it.grid(a.id)?.downloadVerification == DownloadVerification.VERIFIED_NOT_DOWNLOADED && it.grid(a.id)?.progress == null
+			}
+			assertTrue(vm.hasDeferredMetadata)
+			assertFalse(checkNotNull(vm.content.value.grid(b.id)).isSaved)
+			vm.updateVisibleCards(listOf(b.id))
+			vm.awaitContent("next viewport badges") { it.grid(b.id)?.isSaved == true && it.grid(b.id)?.progress?.percent == 0.6f }
+			val ids = listOf(a.id, b.id)
+			val fresh = unread.getSnapshot(ids, includeUnread = display.current(type).showUnread, space = space)
+			val saved = classifier.getKnownDownloadedIds(space, ids)
+			for (id in ids) {
+				val card = checkNotNull(vm.content.value.grid(id))
+				assertEquals(fresh.getProgress(id, settings.progressIndicatorMode), card.progress)
+				assertEquals(id in saved, card.isSaved)
+				assertEquals(fresh.getUnreadCountOrNull(id), card.unreadCount)
+			}
+			assertFalse(vm.hasDeferredMetadata)
+			downloads.delete(space.dbValue, b.id)
+			vm.awaitContent("active download removal") {
+				it.grid(b.id)?.downloadVerification == DownloadVerification.VERIFIED_NOT_DOWNLOADED
+			}
+			assertTrue("The other card stays deferred", vm.hasDeferredMetadata)
+		} finally {
+			display.setShowUnread(type, oldUnread)
+			FavouritesContainerFragment.searchQuery.value = oldQuery
+			if (wasNovel) contentType.setCategoryType(category.id, FavouriteContentType.NOVEL)
+		}
+	}
+
+	@Test fun modernGridMembershipMatchesFullProjectionAcrossWindowsAndSpaces() = runBlocking {
+		val normal = FavouriteSpace.NORMAL
+		val privateSpace = FavouriteSpace.PRIVATE
+		settings.setMiyorareDesignStyle(MiyorareDesignStyle.MODERN)
+		settings.allFavoritesSortOrder = ListSortOrder.ALPHABETIC
+		quickFilters.clear(FavouriteContentType.MANGA, privateSpace)
+		val previousType = contentType.selectedType(privateSpace).value
+		val previousQuery = FavouritesContainerFragment.searchQuery.value
+		val titles = (820_000L until 820_070L).map(::remote)
+		val privateOnly = remote(820_100L)
+		val a = repository.createCategory("First", ListSortOrder.ALPHABETIC, false, false, true)
+		val b = repository.createCategory("Second", ListSortOrder.NEWEST, false, false, true)
+		val p = repository.createCategory("Private", ListSortOrder.NEWEST, false, false, true, privateSpace)
+		val categories = setOf(a.id, b.id, p.id)
+		val previousNovels = contentType.novelCategoryIds.value.intersect(categories)
+		try {
+			FavouritesContainerFragment.searchQuery.value = ""
+			contentType.removeCategories(categories)
+			contentType.setSelectedType(FavouriteContentType.MANGA, privateSpace)
+			settings.setPinnedFavourites(a.id, listOf(titles.first().id))
+			settings.setPinnedFavourites(0L, listOf(titles.first().id))
+			repository.updateCategoryMemberships(titles, mapOf(a.id to true))
+			repository.updateCategoryMemberships(listOf(titles.first(), privateOnly), mapOf(b.id to true))
+			repository.updateCategoryMemberships(listOf(privateOnly), mapOf(b.id to false))
+			repository.updateCategoryMemberships(listOf(titles.first(), privateOnly), mapOf(p.id to true), privateSpace)
+
+			suspend fun checkWindow(vm: FavouritesListViewModel, size: Int): List<Long> {
+				vm.awaitContent("Modern grid $size") { it.filterIsInstance<MangaGridModel>().size == size }
+				val cards = vm.content.value.filterIsInstance<MangaGridModel>()
+				val ids = cards.map { it.manga.id }
+				val full = repository.getMemberships(vm.favouriteSpace).map { it.mangaId }.toSet()
+				assertEquals(full.intersect(ids.toSet()), repository.getMembershipIds(vm.favouriteSpace, ids))
+				assertEquals(ids.map { it in full }, cards.map { it.isFavorite })
+				assertFalse(cards.any { it.isSaved })
+				if (vm.favouriteSpace == normal) {
+					assertEquals(listOf(titles.first().id), cards.filter { it.isPinned }.map { it.manga.id })
+				}
+				assertEquals(size, ids.distinct().size)
+				return ids
+			}
+			val category = favouritesViewModel(a.id)
+			val first = checkWindow(category, 64)
+			category.requestMoreItems()
+			val paged = checkWindow(category, titles.size)
+			assertEquals(first, paged.take(64))
+			assertEquals(titles.map { it.id }, paged)
+			val all = favouritesViewModel()
+			assertEquals(first, checkWindow(all, 64))
+			all.requestMoreItems()
+			assertEquals(paged, checkWindow(all, titles.size))
+			assertEquals(setOf(titles.first().id, privateOnly.id), checkWindow(favouritesViewModel(p.id, privateSpace), 2).toSet())
+
+			// Include a soft-deleted Normal row, a shared ID and a Normal-only ID across bind batches.
+			val mixed = listOf(titles.last().id) + (1L..1_000L) + listOf(privateOnly.id, titles.first().id, titles.last().id)
+			assertEquals(setOf(titles.last().id, titles.first().id), repository.getMembershipIds(normal, mixed))
+			assertEquals(setOf(privateOnly.id, titles.first().id), repository.getMembershipIds(privateSpace, mixed))
+			assertTrue(repository.getMembershipIds(normal, emptyList()).isEmpty())
+		} finally {
+			FavouritesContainerFragment.searchQuery.value = previousQuery
+			contentType.setSelectedType(previousType, privateSpace)
+			for (id in previousNovels) contentType.setCategoryType(id, FavouriteContentType.NOVEL)
+		}
+	}
+
 	@Test fun bulkActionsResolveEverySelectedTitleAcrossPages() = runBlocking {
 		val titles = (810_100L until 810_170L).map(::remote)
 		val category = repository.createCategory("Paged selection", ListSortOrder.NEWEST, false, false, true)
@@ -612,11 +749,12 @@ class DownloadedLocalStateTest {
 		return LocalMangaParser(output.rootFile).getManga(withDetails = true).also { ids += it.manga.id }
 	}
 
-	private fun favouritesViewModel(categoryId: Long = 0L): FavouritesListViewModel {
+	private fun favouritesViewModel(categoryId: Long = 0L, space: FavouriteSpace = FavouriteSpace.NORMAL): FavouritesListViewModel {
 		lateinit var vm: FavouritesListViewModel
 		instrumentation.runOnMainSync {
 			vm = FavouritesListViewModel(
-				SavedStateHandle(mapOf(AppRouter.KEY_ID to categoryId)), repository, mapper, markAsRead, filters,
+				SavedStateHandle(mapOf(AppRouter.KEY_ID to categoryId, EXTRA_FAVOURITE_SPACE to space.dbValue)),
+				repository, mapper, markAsRead, filters,
 				settings, data, events, search, contentType, display, index, classifier, unread, sources,
 				detailsCache, downloadedSort, groups, duplicates, setSelection, downloadMaintenance,
 			)

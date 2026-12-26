@@ -38,6 +38,31 @@ internal fun reusableCardMetadataIds(
  */
 internal class CardEnrichmentRequest<K>(val key: K)
 
+internal data class CardRefresh(val queryIds: List<Long>, val replace: Set<Long>)
+
+/** New IDs need data immediately. Retained IDs are rechecked once, when actually visible. */
+internal fun cardRefresh(
+    cached: List<Long>, requested: List<Long>, cachedNovels: Set<Long>, requestedNovels: Set<Long>,
+    visible: List<Long>, deferred: Set<Long>,
+): CardRefresh {
+    if (cached.isEmpty()) return CardRefresh(requested, emptySet())
+    val refresh = visible.filterTo(LinkedHashSet()) { it in deferred }
+    if (cachedNovels == requestedNovels && (cached === requested ||
+            (requested.size >= cached.size && requested.subList(0, cached.size) == cached))) {
+        val deltaIds = requested.drop(cached.size)
+        return CardRefresh(if (refresh.isEmpty()) deltaIds else deltaIds + refresh, refresh)
+    }
+    // Reordering, removals and changes between manga and novel must not revive obsolete values.
+    val reusable = cached.filterTo(HashSet()) { (it in cachedNovels) == (it in requestedNovels) && it !in refresh }
+    val retained = requested.filterTo(HashSet()) { it in reusable }
+    return CardRefresh(requested.filterNot { it in retained }, cached.filterTo(HashSet()) { it !in retained })
+}
+
+internal fun updatedDownloads(previous: Set<Long>, current: Set<Long>, replace: Set<Long>): Set<Long> {
+    if (replace.all { (it in previous) == (it in current) } && previous.containsAll(current)) return previous
+    return previous.toMutableSet().apply { removeAll(replace); addAll(current) }
+}
+
 /** A cancelled or superseded asynchronous query cannot publish, even if it returned data. */
 internal fun canPublishCardEnrichment(
     requestedRevision: Long,

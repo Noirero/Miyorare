@@ -4,9 +4,9 @@ import dagger.Reusable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.supervisorScope
+import org.koitharu.kotatsu.backup.local.data.RestoredTrackerProgress
 import org.koitharu.kotatsu.core.model.isNsfw
 import org.koitharu.kotatsu.core.prefs.AppSettings
-import org.koitharu.kotatsu.core.util.ext.printStackTraceDebug
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.favourites.domain.FavouritesRepository
 import org.koitharu.kotatsu.history.data.HistoryRepository
@@ -21,6 +21,7 @@ class SyncProgressFromScrobblersUseCase @Inject constructor(
 	private val settings: AppSettings,
 	private val scrobblers: Set<@JvmSuppressWildcards Scrobbler>,
 	private val favouritesRepository: FavouritesRepository,
+	private val trackerProgress: RestoredTrackerProgress,
 ) {
 
 	suspend operator fun invoke(manga: Manga, branch: String?): Int? {
@@ -28,28 +29,28 @@ class SyncProgressFromScrobblersUseCase @Inject constructor(
 			return null
 		}
 		val isPrivate = favouritesRepository.isFavorite(manga.id, FavouriteSpace.PRIVATE)
-		if (isPrivate && !favouritesRepository.isFavorite(manga.id, FavouriteSpace.NORMAL)) {
-			// Do not even refresh the remote tracker for Private-only content. Besides avoiding a local
-			// progress overwrite, this prevents opening Private Details from generating tracker traffic.
+		if ((isPrivate && !favouritesRepository.isFavorite(manga.id, FavouriteSpace.NORMAL)) ||
+			historyRepository.hasPrivateHistory(manga.id)
+		) {
+			// A Private cursor can outlive its favourite membership.
 			return null
 		}
 		val chapters = manga.getChapters(branch).orEmpty()
 		if (chapters.isEmpty()) {
 			return null
 		}
-		val remoteChapter = supervisorScope {
+		val refreshed = supervisorScope {
 			scrobblers.filter { it.isEnabled }.map { scrobbler ->
 				async {
 					runCatchingCancellable {
 						scrobbler.refreshScrobblingOrNull(manga.id)
 							?.takeUnless { scrobbler.isNotStarted(it.status) }
-							?.chapter
-					}.onFailure {
-						it.printStackTraceDebug()
 					}.getOrNull()
 				}
-			}.awaitAll().filterNotNull().maxOrNull()
-		} ?: return null
+			}.awaitAll().filterNotNull()
+		}
+		val remoteChapter = refreshed.maxOfOrNull { it.chapter } ?: return null
+		trackerProgress.onRefresh(manga.id, refreshed)
 		val targetIndex = findRemoteProgressIndex(chapters, remoteChapter)
 		if (targetIndex < 0) {
 			return null

@@ -1,6 +1,8 @@
 package org.koitharu.kotatsu.details.data
 
 import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Upsert
 import kotlinx.coroutines.flow.Flow
@@ -22,4 +24,7 @@ interface ChapterProgressDao {
 
     @Upsert
     suspend fun upsert(entity: ChapterProgressEntity)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertMissing(entries: List<ChapterProgressEntity>)
 }

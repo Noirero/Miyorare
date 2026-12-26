@@ -5,8 +5,26 @@ import org.junit.Test
 import org.koitharu.kotatsu.core.prefs.MiyorareModernPaletteSource
 import org.koitharu.kotatsu.core.prefs.MiyorareThemePreset
 import org.koitharu.kotatsu.core.prefs.VisualEffectLevel
+import org.koitharu.kotatsu.sync.ui.driveSignInColors
 
 class MiyorarePaletteSourceFoundationTest {
+
+	@Test
+	fun driveSignInFollowsCustomRedAndEmerald() {
+		for (dark in listOf(false, true)) {
+			val containers = listOf(MiyorareThemePreset.CUSTOM, MiyorareThemePreset.EMERALD).map { preset ->
+				val scheme = resolveMiyorareThemeColors(
+					paletteSource = MiyorareModernPaletteSource.MATCH_THEME, preset = preset,
+					customAccent = "#FC0000", darkTheme = dark, amoled = false, effectLevel = VisualEffectLevel.BALANCED,
+				).colorScheme
+				val colors = scheme.driveSignInColors()
+				assertEquals(scheme.primaryContainer, colors.container)
+				assertEquals(scheme.onPrimaryContainer, colors.onContainer)
+				colors.container
+			}
+			assertEquals(2, containers.distinct().size)
+		}
+	}
 
 	@Test
 	fun `stored palette source defaults and falls back to match theme`() {

@@ -2,12 +2,10 @@ package org.koitharu.kotatsu.sync.ui
 
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
@@ -15,8 +13,6 @@ import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.ui.BaseViewModel
 import org.koitharu.kotatsu.core.util.ext.MutableEventFlow
 import org.koitharu.kotatsu.core.util.ext.call
-import org.koitharu.kotatsu.sync.data.BrowserDriveAuthClient
-import org.koitharu.kotatsu.sync.data.DriveAuthMode
 import org.koitharu.kotatsu.sync.data.GoogleDriveAuth
 import org.koitharu.kotatsu.sync.data.SyncSettings
 import org.koitharu.kotatsu.sync.data.model.SyncContent
@@ -30,10 +26,6 @@ import javax.inject.Inject
 data class SyncUiState(
 	val isSignedIn: Boolean = false,
 	val authorizationRequired: Boolean = false,
-	val authMode: DriveAuthMode? = null,
-	val isBrowserConfigured: Boolean = false,
-	val browserSessionExpired: Boolean = false,
-	val browserExpiresAt: Long? = null,
 	val backgroundSyncAvailable: Boolean = false,
 	val accountEmail: String? = null,
 	val accountName: String? = null,
@@ -46,13 +38,10 @@ data class SyncUiState(
 	val enabledContent: Set<String> = SyncContent.DEFAULT,
 	val lastSyncTimestamp: Long = 0L,
 	val lastError: String? = null,
-) {
-	val isBrowserMode: Boolean get() = authMode == DriveAuthMode.BROWSER_TEMPORARY
-}
+)
 
 sealed interface SyncEvent {
 	data class LaunchSignIn(val intent: Intent) : SyncEvent
-	data class OpenBrowser(val uri: Uri) : SyncEvent
 	data class Message(val resId: Int) : SyncEvent
 	data class Error(val message: String?) : SyncEvent
 }
@@ -63,7 +52,6 @@ class SyncSettingsViewModel @Inject constructor(
 	private val syncSettings: SyncSettings,
 	private val repository: GoogleDriveSyncRepository,
 	private val auth: GoogleDriveAuth,
-	private val browserAuth: BrowserDriveAuthClient,
 	private val scheduler: SyncWorker.Scheduler,
 ) : BaseViewModel() {
 
@@ -81,12 +69,6 @@ class SyncSettingsViewModel @Inject constructor(
 		viewModelScope.launch {
 			isSyncing.drop(1).collect { if (!it) refresh() }
 		}
-		viewModelScope.launch {
-			while (true) {
-				delay(BROWSER_STATE_REFRESH_MS)
-				if (auth.activeMode() == DriveAuthMode.BROWSER_TEMPORARY) refresh()
-			}
-		}
 	}
 
 	fun signIn() {
@@ -97,21 +79,6 @@ class SyncSettingsViewModel @Inject constructor(
 			return
 		}
 		events.call(SyncEvent.LaunchSignIn(intent))
-	}
-
-	fun signInBrowser() {
-		pendingRecoveryAction = null
-		pendingAccount = null
-		val uri = runCatching { browserAuth.createLoginUri() }.getOrElse { error ->
-			events.call(SyncEvent.Error(error.message ?: context.getString(R.string.sync_error)))
-			return
-		}
-		events.call(SyncEvent.OpenBrowser(uri))
-	}
-
-	fun onBrowserLaunchFailed(message: String?) {
-		browserAuth.cancelPending()
-		events.call(SyncEvent.Error(message ?: context.getString(R.string.sync_browser_unavailable)))
 	}
 
 	fun onSignInResult(data: Intent?) {
@@ -170,11 +137,6 @@ class SyncSettingsViewModel @Inject constructor(
 		true
 	} catch (e: SyncSignInRequiredException) {
 		syncSettings.isAuthorizationRequired = true
-		if (auth.activeMode() == DriveAuthMode.BROWSER_TEMPORARY) {
-			events.call(SyncEvent.Error(context.getString(R.string.sync_browser_session_expired)))
-			refresh()
-			return false
-		}
 		val recoveryIntent = e.recoveryIntent
 		if (recoveryIntent != null && SyncAuthPolicy.canLaunchInteractiveRecovery(recoveryAlreadyAttempted)) {
 			pendingRecoveryAction = action
@@ -208,14 +170,7 @@ class SyncSettingsViewModel @Inject constructor(
 			}
 			SyncResult.SignInRequired -> {
 				syncSettings.isAuthorizationRequired = true
-				events.call(
-					SyncEvent.Error(
-						context.getString(
-							if (auth.activeMode() == DriveAuthMode.BROWSER_TEMPORARY) R.string.sync_browser_session_expired
-							else R.string.sync_sign_in_required,
-						),
-					),
-				)
+				events.call(SyncEvent.Error(context.getString(R.string.sync_sign_in_required)))
 			}
 			is SyncResult.Error -> events.call(SyncEvent.Error(result.message))
 		}
@@ -239,7 +194,6 @@ class SyncSettingsViewModel @Inject constructor(
 		launchJob(Dispatchers.Default) {
 			pendingRecoveryAction = null
 			pendingAccount = null
-			browserAuth.cancelPending()
 			repository.signOut()
 			scheduler.unschedule()
 			refresh()
@@ -305,15 +259,9 @@ class SyncSettingsViewModel @Inject constructor(
 	}
 
 	private fun readState(): SyncUiState {
-		val mode = auth.activeMode()
-		val browser = auth.browserSnapshot()
 		return SyncUiState(
 			isSignedIn = auth.hasUsableSession(),
 			authorizationRequired = syncSettings.isAuthorizationRequired,
-			authMode = mode,
-			isBrowserConfigured = browserAuth.isConfigured(),
-			browserSessionExpired = mode == DriveAuthMode.BROWSER_TEMPORARY && !browser.isUsable,
-			browserExpiresAt = browser.expiresAt,
 			backgroundSyncAvailable = auth.isBackgroundCapable(),
 			accountEmail = syncSettings.accountEmail,
 			accountName = syncSettings.accountName,
@@ -327,9 +275,5 @@ class SyncSettingsViewModel @Inject constructor(
 			lastSyncTimestamp = syncSettings.lastSyncTimestamp,
 			lastError = syncSettings.lastSyncError,
 		)
-	}
-
-	private companion object {
-		const val BROWSER_STATE_REFRESH_MS = 60_000L
 	}
 }

@@ -6,12 +6,15 @@ import android.os.SystemClock
 import android.util.Base64
 import android.util.Log
 import android.view.View
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.CompositionLocalProvider
@@ -30,7 +33,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.*
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
@@ -41,24 +44,47 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.test.platform.app.InstrumentationRegistry
+import coil3.ImageLoader
+import dagger.hilt.android.testing.HiltAndroidRule
+import dagger.hilt.android.testing.HiltAndroidTest
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.SampleData
+import org.koitharu.kotatsu.core.image.OverviewCoverSource
+import org.koitharu.kotatsu.core.image.StoredMangaCoverStore
+import org.koitharu.kotatsu.core.prefs.MiyorareModernPaletteSource
+import org.koitharu.kotatsu.core.prefs.MiyorareThemePreset
+import org.koitharu.kotatsu.core.prefs.VisualEffectLevel
+import org.koitharu.kotatsu.core.ui.resolveMiyorareThemeColors
+import org.koitharu.kotatsu.core.util.ext.mangaCoverDiskCacheKey
+import org.koitharu.kotatsu.mihon.model.MihonMangaSource
 import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.parsers.model.SortOrder
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
+import javax.inject.Inject
 
+@HiltAndroidTest
 class SourceOverviewSkeletonTest {
 
-    @get:Rule val compose = createComposeRule()
+    @get:Rule(order = 0) val hilt = HiltAndroidRule(this)
+    @get:Rule(order = 1) val compose = createAndroidComposeRule<ComponentActivity>()
+    @Inject lateinit var loader: ImageLoader
+    @Inject lateinit var storedCovers: StoredMangaCoverStore
+
+    @Before fun inject() {
+        hilt.inject()
+    }
 
     private val manga = SampleData.manga.copy(title = "Skeleton fixture title", coverUrl = "")
     private val latest = SourceOverviewViewModel.Shelf(SortOrder.UPDATED)
@@ -66,6 +92,11 @@ class SourceOverviewSkeletonTest {
 
     private fun state(vararg shelves: SourceOverviewViewModel.Shelf) =
         SourceOverviewViewModel.State(manga.source, shelves.toList(), loading = false)
+
+    private fun scheme(preset: MiyorareThemePreset) = resolveMiyorareThemeColors(
+        MiyorareModernPaletteSource.MATCH_THEME, preset, "#FF0000",
+        darkTheme = false, amoled = false, effectLevel = VisualEffectLevel.BALANCED,
+    ).colorScheme
 
     private fun closeSearchAfterAssertion(view: View) {
         val ime = WindowInsetsCompat.Type.ime()
@@ -91,7 +122,7 @@ class SourceOverviewSkeletonTest {
             val hostView = LocalView.current
             SideEffect { view = hostView }
             MaterialTheme {
-                SourceOverview("Fixture", state(), {}, { submitted.add(it) }, {}, {}, {}, {}, {})
+                SourceOverview("Fixture", state(), loader, {}, { submitted.add(it) }, {}, {}, {}, {}, {})
             }
         }
         val search = InstrumentationRegistry.getInstrumentation().targetContext.getString(R.string.search)
@@ -114,7 +145,7 @@ class SourceOverviewSkeletonTest {
             val hostView = LocalView.current
             SideEffect { view = hostView }
             MaterialTheme {
-                SourceOverview("Fixture", state(), {}, { submitted.add(it) }, {}, {}, {}, {}, {})
+                SourceOverview("Fixture", state(), loader, {}, { submitted.add(it) }, {}, {}, {}, {}, {})
             }
         }
         val search = InstrumentationRegistry.getInstrumentation().targetContext.getString(R.string.search)
@@ -136,7 +167,7 @@ class SourceOverviewSkeletonTest {
             val hostView = LocalView.current
             SideEffect { view = hostView }
             MaterialTheme {
-                SourceOverview("Fixture", state(), {}, { submitted.add(it) }, {}, {}, {}, {}, {})
+                SourceOverview("Fixture", state(), loader, {}, { submitted.add(it) }, {}, {}, {}, {}, {})
             }
         }
         val search = InstrumentationRegistry.getInstrumentation().targetContext.getString(R.string.search)
@@ -157,7 +188,7 @@ class SourceOverviewSkeletonTest {
         var clicked: Manga? = null
         compose.setContent {
             MaterialTheme {
-                SourceOverview("Fixture", current.value, {}, {}, {}, {}, {}, { clicked = it }, {})
+                SourceOverview("Fixture", current.value, loader, {}, {}, {}, {}, {}, { clicked = it }, {})
             }
         }
         val list = compose.onNodeWithTag("source_overview_shelves")
@@ -192,7 +223,7 @@ class SourceOverviewSkeletonTest {
             val density = LocalDensity.current.density
             CompositionLocalProvider(LocalDensity provides Density(density, fontScale.value)) {
                 MaterialTheme(colorScheme = if (dark.value) darkColorScheme() else lightColorScheme()) {
-                    SourceOverview("Fixture", current.value, {}, {}, {}, {}, {}, {}, {})
+                    SourceOverview("Fixture", current.value, loader, {}, {}, {}, {}, {}, {}, {})
                 }
             }
         }
@@ -219,7 +250,7 @@ class SourceOverviewSkeletonTest {
         var retries = 0
         compose.setContent {
             MaterialTheme {
-                SourceOverview("Fixture", current.value, {}, {}, {}, {}, {}, {}, { retries++ })
+                SourceOverview("Fixture", current.value, loader, {}, {}, {}, {}, {}, {}, { retries++ })
             }
         }
         compose.onAllNodesWithTag("source_overview_skeleton_UPDATED").onFirst().assertExists()
@@ -233,6 +264,100 @@ class SourceOverviewSkeletonTest {
         compose.runOnIdle { assertEquals(1, retries) }
         compose.runOnIdle { current.value = state(latest) }
         compose.onAllNodesWithTag("source_overview_skeleton_UPDATED").onFirst().assertExists()
+    }
+
+    @Test
+    fun bothShelvesUseExtensionCoversAndReuseThemAfterSeeAll() {
+        val extension = OverviewCoverSource()
+        val source = MihonMangaSource(extension, "fixture.overview")
+        val id = System.nanoTime()
+        val url = "https://127.0.0.1/$id"
+        val first = manga.copy(id = id, source = source, title = "First", coverUrl = "$url/latest.png")
+        val second = first.copy(id = id + 1, title = "Second", coverUrl = "$url/popular.png")
+        val overview = state(latest.copy(entries = listOf(first)), popular.copy(entries = listOf(second)))
+            .copy(source = source)
+        val selected = mutableStateOf<SortOrder?>(null)
+        compose.setContent {
+            MaterialTheme(colorScheme = scheme(MiyorareThemePreset.EMERALD)) {
+                if (selected.value == null) {
+                    SourceOverview("Fixture", overview, loader, {}, {}, {}, {}, { selected.value = it }, {}, {})
+                } else {
+                    // Stand in for the catalog without opening a real source. Returning remounts both rows.
+                    BackHandler { selected.value = null }
+                    Text("Catalog: ${selected.value}")
+                }
+            }
+        }
+
+        val list = compose.onNodeWithTag("source_overview_shelves")
+        fun checkCovers() {
+            list.performScrollToIndex(0)
+            assertCover(first, Color.Green)
+            list.performScrollToIndex(1)
+            assertCover(second, Color.Blue)
+            assertEquals(
+                listOf(first.coverUrl, second.coverUrl),
+                extension.requests.map { it.url.toString() }.sorted(),
+            )
+            assertTrue(extension.requests.all { it.header("Referer") == extension.baseUrl })
+        }
+        checkCovers()
+        val host = compose.activity
+        val seeAll = host.getString(R.string.source_overview_see_all)
+        list.performScrollToIndex(0)
+        compose.onAllNodesWithText(seeAll).onFirst().performClick()
+        compose.onNodeWithText("Catalog: ${SortOrder.UPDATED}").assertIsDisplayed()
+        compose.runOnIdle { host.onBackPressedDispatcher.onBackPressed() }
+        checkCovers()
+        val disk = checkNotNull(loader.diskCache)
+        for (item in listOf(first, second)) {
+            assertFalse(runBlocking { storedCovers.containsManga(item.id) })
+            disk.openSnapshot(mangaCoverDiskCacheKey(item.id)).use { assertNull(it) }
+        }
+    }
+
+    private fun assertCover(item: Manga, expected: Color) {
+        val card = compose.onNodeWithText(item.title).assertIsDisplayed()
+        compose.waitUntil(5_000) {
+            val pixels = card.captureToImage().toPixelMap()
+            pixels[pixels.width / 2, pixels.height / 4].toArgb() == expected.toArgb()
+        }
+    }
+
+    @Test
+    fun unavailableCoverUsesCustomRedAndEmeraldAndKeepsCardClickable() {
+        val preset = mutableStateOf(MiyorareThemePreset.CUSTOM)
+        val source = MihonMangaSource(OverviewCoverSource(), "fixture.overview")
+        val url = "https://127.0.0.1/${System.nanoTime()}"
+        val item = manga.copy(source = source, coverUrl = "$url/missing.png")
+        val current = mutableStateOf(item)
+        var clicked: Manga? = null
+        compose.setContent {
+            MaterialTheme(colorScheme = scheme(preset.value)) {
+                val overview = state(latest.copy(entries = listOf(current.value))).copy(source = source)
+                SourceOverview("Fixture", overview, loader, {}, {}, {}, {}, {}, { clicked = it }, {})
+            }
+        }
+        val label = compose.activity.getString(R.string.unavailable)
+        val icon = compose.onNodeWithContentDescription(label, useUnmergedTree = true)
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithContentDescription(label, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        for (theme in listOf(MiyorareThemePreset.CUSTOM, MiyorareThemePreset.EMERALD)) {
+            compose.runOnIdle { preset.value = theme }
+            val pixels = icon.assertIsDisplayed().captureToImage().toPixelMap()
+            val tint = scheme(theme).primary.toArgb()
+            assertTrue(theme.name, (0 until pixels.height).any { y ->
+                (0 until pixels.width).any { x -> pixels[x, y].toArgb() == tint }
+            })
+        }
+        compose.onNodeWithText(item.title).performClick()
+        compose.runOnIdle {
+            assertEquals(item, clicked)
+            current.value = item.copy(coverUrl = "$url/latest.png")
+        }
+        assertCover(item, Color.Green)
+        icon.assertDoesNotExist()
     }
 
     private data class PhaseRead(val sequence: Long, val phase: Float, val nanos: Long)

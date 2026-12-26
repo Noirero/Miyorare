@@ -4,11 +4,18 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.koitharu.kotatsu.core.model.MissingMangaSource
+import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.parsers.model.MangaChapter
 
 class TrackingProgressPolicyTest {
 
 	private val chapters = listOf(chapter(1), chapter(2), chapter(3))
+
+	@Test
+	fun `tracking cannot advance a private cursor even without a favourite membership`() {
+		val privateCursor = history(chapterId = 1).copy(space = FavouriteSpace.PRIVATE.dbValue)
+		assertFalse(canAdvanceFromTracking(privateCursor, chapters, targetIndex = 1))
+	}
 
 	@Test
 	fun `tracking creates progress when no history exists`() {

@@ -93,6 +93,7 @@ abstract class MangaListFragment :
 	private val spanSizeLookup = SpanSizeLookup()
 	open val isSwipeRefreshEnabled = true
 	protected open val paginationOffset = 4
+	protected open val preserveGridRowAtTopPadding = false
 	protected open val offersContinueReadingInSelection = false
 	protected open val guardsDiscoveryVisibility = false
 	private var submittedDiscoverySnapshot: DiscoveryVisibilityList? = null
@@ -441,6 +442,7 @@ abstract class MangaListFragment :
 
 				ListMode.COVER_ONLY, ListMode.GRID -> {
 					layoutManager = FitHeightGridLayoutManager(context, checkNotNull(spanResolver).spanCount).also {
+						it.preserveRowAtTopPadding = preserveGridRowAtTopPadding
 						it.spanSizeLookup = spanSizeLookup
 					}
 					addOnLayoutChangeListener(spanResolver)

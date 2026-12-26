@@ -213,6 +213,8 @@ jobs:
       matrix: ${{ steps.partition.outputs.matrix }}
       reuse: ${{ steps.android-proof.outputs.reuse }}
       manifest: ${{ steps.runtime-build.outputs.manifest }}
+      # Re-running failed shards keeps the successful build and its original outputs.
+      build_attempt: ${{ github.run_attempt }}
     env:
       # Keep the compiler inside one bounded JVM; leave memory for the Android emulator.
       GRADLE_OPTS: -Dorg.gradle.jvmargs=-Xmx4096m -Dorg.gradle.project.kotlin.compiler.execution.strategy=in-process
@@ -412,7 +414,8 @@ jobs:
       - name: Download runtime inputs
         uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
         with:
-          name: android-runtime-inputs-${{ github.run_attempt }}
+          name: android-runtime-inputs-${{ needs.android-build.outputs.build_attempt }}
+          github-token: ${{ github.token }}
 
       - name: Verify shared APKs
         env:
@@ -570,7 +573,8 @@ jobs:
         if: needs.android-build.outputs.reuse == 'false'
         uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
         with:
-          name: android-runtime-inputs-${{ github.run_attempt }}
+          name: android-runtime-inputs-${{ needs.android-build.outputs.build_attempt }}
+          github-token: ${{ github.token }}
 
       - name: Upload original Android scope proof
         if: needs.android-build.outputs.reuse == 'false'
