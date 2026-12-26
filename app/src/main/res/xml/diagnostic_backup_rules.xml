@@ -1,6 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <data-extraction-rules>
 	<cloud-backup>
+		<exclude domain="sharedpref" path="ANILIST.xml" />
+		<exclude domain="sharedpref" path="ANILIST.xml.bak" />
+		<exclude domain="sharedpref" path="MANGABAKA.xml" />
+		<exclude domain="sharedpref" path="MANGABAKA.xml.bak" />
+		<exclude domain="sharedpref" path="restored_tracker_links.xml" />
+		<exclude domain="sharedpref" path="restored_tracker_links.xml.bak" />
 		<exclude domain="file" path="logs" />
 		<exclude domain="sharedpref" path="miyorare_discord_credentials.xml" />
 		<exclude domain="sharedpref" path="miyorare_discord_credentials.xml.bak" />
@@ -8,6 +14,12 @@
 		<exclude domain="sharedpref" path="exhentai_read_choices.xml" />
 	</cloud-backup>
 	<device-transfer>
+		<exclude domain="sharedpref" path="ANILIST.xml" />
+		<exclude domain="sharedpref" path="ANILIST.xml.bak" />
+		<exclude domain="sharedpref" path="MANGABAKA.xml" />
+		<exclude domain="sharedpref" path="MANGABAKA.xml.bak" />
+		<exclude domain="sharedpref" path="restored_tracker_links.xml" />
+		<exclude domain="sharedpref" path="restored_tracker_links.xml.bak" />
 		<exclude domain="file" path="logs" />
 		<exclude domain="sharedpref" path="miyorare_discord_credentials.xml" />
 		<exclude domain="sharedpref" path="miyorare_discord_credentials.xml.bak" />
