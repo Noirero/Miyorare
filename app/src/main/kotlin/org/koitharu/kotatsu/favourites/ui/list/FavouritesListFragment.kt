@@ -136,11 +136,15 @@ class FavouritesListFragment : MangaListFragment() {
 	private var pendingCoverPrefetchItems: List<ListModel>? = null
 	private val coverPrefetchRunnable = Runnable {
 		val recyclerView = viewBinding?.recyclerView ?: return@Runnable
-		if (isResumed && recyclerView.scrollState == RecyclerView.SCROLL_STATE_IDLE) {
+		if (isResumed && workActive && recyclerView.scrollState == RecyclerView.SCROLL_STATE_IDLE) {
 			pendingCoverPrefetchItems?.let(::prefetchCovers)
 		}
 	}
 	private val coverPrefetchScrollListener = object : RecyclerView.OnScrollListener() {
+		override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
+			if (workActive) updateVisibleCards(recyclerView, force = false)
+		}
+
 		override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
 			recyclerView.removeCallbacks(coverPrefetchRunnable)
 			if (newState == RecyclerView.SCROLL_STATE_IDLE) {
@@ -195,6 +199,9 @@ class FavouritesListFragment : MangaListFragment() {
 	private var selectAllJob: Job? = null
 	private var modernSelectionPopupItems: List<MenuItem> = emptyList()
 	private val listWorkOwner = FavouritesListWorkOwner()
+	private var workActive = false
+	private var firstVisible = RecyclerView.NO_POSITION
+	private var lastVisible = RecyclerView.NO_POSITION
 
 	val categoryId
 		get() = viewModel.categoryId
@@ -297,6 +304,7 @@ class FavouritesListFragment : MangaListFragment() {
 			// ViewPager2 pages inherit isHidden from their parent, even during a view-only preview.
 			// Standalone Favorites lists keep their existing lifecycle and hidden checks.
 			val container = parentFragment as? FavouritesContainerFragment
+			if (view == null || (container != null && !container.isPageExposed(categoryId))) return false
 			return listWorkOwner.isActive(
 				hasView = view != null,
 				hidden = isHidden,
@@ -306,14 +314,38 @@ class FavouritesListFragment : MangaListFragment() {
 		}
 
 	internal fun updateWorkActivity() {
-		if (view != null) viewModel.setWorkActive(isListWorkActive)
+		val recycler = viewBinding?.recyclerView ?: return
+		val active = isListWorkActive
+		if (active == workActive) return
+		workActive = active
+		if (active) {
+			updateVisibleCards(recycler)
+		} else {
+			recycler.removeCallbacks(coverPrefetchRunnable)
+			coverPrefetchJob?.cancel()
+			coverPrefetchJob = null
+		}
+		viewModel.setWorkActive(active)
+	}
+
+	private fun updateVisibleCards(recycler: RecyclerView, force: Boolean = true) {
+		val layout = recycler.layoutManager as? LinearLayoutManager ?: return
+		val first = layout.findFirstVisibleItemPosition()
+		val last = layout.findLastVisibleItemPosition()
+		if (!force && firstVisible == first && lastVisible == last) return
+		val items = (recycler.adapter as? MangaListAdapter)?.items ?: return
+		firstVisible = first
+		lastVisible = last
+		val ids = if (first < 0 || last < first) emptyList() else (first..last).mapNotNull {
+			(items.getOrNull(it) as? MangaListModel)?.manga?.id
+		}
+		viewModel.updateVisibleCards(ids)
 	}
 
 	override fun onResume() {
 		super.onResume()
 		listWorkOwner.onResume()
 		updateWorkActivity()
-		viewModel.refreshReadingStatusOnResume()
 		scheduleCoverPrefetch(viewModel.content.value)
 	}
 
@@ -412,7 +444,7 @@ class FavouritesListFragment : MangaListFragment() {
 		pendingCoverPrefetchItems = items
 		val recyclerView = viewBinding?.recyclerView ?: return
 		recyclerView.removeCallbacks(coverPrefetchRunnable)
-		if (isResumed && recyclerView.scrollState == RecyclerView.SCROLL_STATE_IDLE) {
+		if (isResumed && workActive && recyclerView.scrollState == RecyclerView.SCROLL_STATE_IDLE) {
 			recyclerView.postDelayed(coverPrefetchRunnable, COVER_PREFETCH_IDLE_DELAY_MS)
 		}
 	}
@@ -491,6 +523,11 @@ class FavouritesListFragment : MangaListFragment() {
 			normalFavouritesCardBorder = viewModel.favouriteSpace == FavouriteSpace.NORMAL,
 			favouritesSpace = viewModel.favouriteSpace,
 		).apply {
+			// Sorting and pinning can replace the visible IDs without moving either endpoint.
+			addListListener { _, _ ->
+				val recycler = viewBinding?.recyclerView
+				if (workActive && recycler != null && recycler.adapter === this) updateVisibleCards(recycler)
+			}
 			addDelegate(
 				ListItemType.LIBRARY_GROUP,
 				libraryGroupAD(::onLibraryGroupManage, ::onLibraryGroupLongClick, covers),

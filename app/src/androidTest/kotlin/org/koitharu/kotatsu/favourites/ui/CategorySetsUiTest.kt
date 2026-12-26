@@ -5,6 +5,7 @@ import android.content.pm.ActivityInfo
 import android.os.Build
 import android.view.ViewGroup
 import android.content.res.Configuration as AndroidConfiguration
+import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import androidx.viewpager2.widget.ViewPager2
 import org.koitharu.kotatsu.core.util.ext.findCurrentPagerFragment
@@ -45,7 +46,10 @@ import org.koitharu.kotatsu.core.model.parcelable.ParcelableManga
 import org.koitharu.kotatsu.core.nav.AppRouter
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.prefs.ListMode
+import org.koitharu.kotatsu.core.prefs.MiyorareModernPaletteSource
+import org.koitharu.kotatsu.core.prefs.MiyorareThemePreset
 import org.koitharu.kotatsu.core.prefs.NavItem
+import org.koitharu.kotatsu.core.ui.miyorareViewPaletteFromPreferences
 import org.koitharu.kotatsu.download.domain.DownloadDestinationStore
 import org.koitharu.kotatsu.favourites.data.*
 import org.koitharu.kotatsu.favourites.domain.*
@@ -63,6 +67,8 @@ import org.koitharu.kotatsu.list.ui.config.ListConfigSection
 import org.koitharu.kotatsu.list.ui.config.ListConfigViewModel
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSession
 import org.koitharu.kotatsu.list.domain.ListSortOrder
+import org.koitharu.kotatsu.list.ui.adapter.MangaListAdapter
+import org.koitharu.kotatsu.list.ui.model.MangaGridModel
 import org.koitharu.kotatsu.local.data.output.LocalMangaOutput
 import org.koitharu.kotatsu.main.ui.MainActivity
 import java.io.File
@@ -897,6 +903,100 @@ class CategorySetsUiTest {
 		}
 	}
 
+	@Test fun exposedPageKeepsScrollAndStopsNeighboursInCustomRedAndEmerald() {
+		val (a, b) = categoryIds.getValue(FavouriteSpace.NORMAL).first()
+		val books = (0 until 60).map { manga.copy(id = 9_945_000L + it, title = "Window $it", url = "/window/$it") }
+		val type = FavouriteContentType.MANGA
+		val oldPreset = settings.miyorareThemePreset
+		val oldSource = settings.miyorareModernPaletteSource
+		val oldAccent = settings.miyorareCustomAccent
+		val oldSync = settings.isMiyorareCustomBackgroundColorSync
+		val oldDisplay = display.current(type)
+		val oldPins = settings.getPinnedFavourites(a)
+		val oldQuery = FavouritesContainerFragment.searchQuery.value
+		runBlocking {
+			repository.updateCategoryMemberships(books, mapOf(a to true))
+			repository.updateCategoryMemberships(listOf(otherManga), mapOf(b to true))
+		}
+		try {
+			FavouritesContainerFragment.searchQuery.value = ""
+			display.setListMode(type, ListMode.GRID)
+			display.setGridColumns(type, 3)
+			settings.setPinnedFavourites(a, listOf(books.first().id))
+			settings.setMiyorareModernPaletteSource(MiyorareModernPaletteSource.MATCH_THEME)
+			settings.isMiyorareCustomBackgroundColorSync = false
+			assertTrue(settings.setMiyorareCustomAccent("#FF0000"))
+			for (preset in listOf(MiyorareThemePreset.CUSTOM, MiyorareThemePreset.EMERALD)) {
+				settings.setMiyorareThemePreset(preset)
+				types.setLastCategoryId(type, a, FavouriteSpace.NORMAL)
+				ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java)).use { scenario ->
+					awaitPagerCategory(scenario, a, b)
+					fun onPage(id: Long, check: (RecyclerView, List<MangaGridModel>) -> Boolean) = await {
+						var matched = false
+						scenario.onActivity { activity ->
+							val host = descendants(activity.supportFragmentManager.fragments)
+								.filterIsInstance<FavouritesContainerFragment>().firstOrNull() ?: return@onActivity
+							val pager = host.view?.findViewById<ViewPager2>(R.id.pager) ?: return@onActivity
+							if (pager.scrollState != ViewPager2.SCROLL_STATE_IDLE) return@onActivity
+							val pages = host.childFragmentManager.fragments.filterIsInstance<FavouritesListFragment>()
+							val selected = pages.singleOrNull { it.isListWorkActive } ?: return@onActivity
+							if (selected.categoryId != id || !selected.isResumed || pages.none { it !== selected && it.isStartedForTest() }) return@onActivity
+							val grid = selected.recyclerView ?: return@onActivity
+							val cards = (grid.adapter as? MangaListAdapter)?.items?.filterIsInstance<MangaGridModel>() ?: return@onActivity
+							if (grid.childCount > 0 && !grid.hasPendingAdapterUpdates()) matched = check(grid, cards)
+						}
+						matched
+					}
+					fun select(id: Long) = scenario.onActivity { activity ->
+						val host = descendants(activity.supportFragmentManager.fragments).filterIsInstance<FavouritesContainerFragment>().first()
+						val pager = host.requireView().findViewById<ViewPager2>(R.id.pager)
+						val adapter = pager.adapter as FavouritesContainerAdapter
+						pager.setCurrentItem((0 until adapter.itemCount).first { adapter.getItemId(it) == id }, false)
+					}
+					var order = emptyList<Long>()
+					var first = -1
+					var offset = 0
+					onPage(a) { grid, cards ->
+						if (cards.size != books.size || cards.none { it.isPinned }) return@onPage false
+						val palette = checkNotNull(grid.context.miyorareViewPaletteFromPreferences())
+						assertEquals(preset, palette.preset)
+						if (preset == MiyorareThemePreset.CUSTOM) assertEquals(android.graphics.Color.RED, palette.customAccentIdentity)
+						assertTrue(cards.all { it.isFavorite })
+						order = cards.map { it.manga.id }
+						(grid.layoutManager as LinearLayoutManager).scrollToPositionWithOffset(24, 0)
+						true
+					}
+					onPage(a) { grid, _ ->
+						val layout = grid.layoutManager as LinearLayoutManager
+						first = layout.findFirstVisibleItemPosition()
+						offset = layout.findViewByPosition(first)?.top ?: return@onPage false
+						first > 0
+					}
+					select(b)
+					onPage(b) { _, cards -> cards.singleOrNull()?.manga?.id == otherManga.id }
+					select(a)
+					onPage(a) { grid, cards ->
+						val layout = grid.layoutManager as LinearLayoutManager
+						cards.map { it.manga.id } == order && cards.singleOrNull { it.isPinned }?.manga?.id == books.first().id &&
+							layout.findFirstVisibleItemPosition() == first && layout.findViewByPosition(first)?.top == offset
+					}
+				}
+			}
+		} finally {
+			FavouritesContainerFragment.searchQuery.value = oldQuery
+			settings.setMiyorareThemePreset(oldPreset)
+			settings.setMiyorareModernPaletteSource(oldSource)
+			settings.setMiyorareCustomAccent(oldAccent)
+			settings.isMiyorareCustomBackgroundColorSync = oldSync
+			settings.setPinnedFavourites(a, oldPins)
+			display.setGridColumns(type, oldDisplay.gridColumns)
+			display.setListMode(type, oldDisplay.listMode)
+		}
+	}
+
+	private fun FavouritesListFragment.isStartedForTest() =
+		lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
+
 	@Test fun normalDownloadedBadgeRefreshKeepsTheLastPrivateCategory() {
 		val normal = FavouriteSpace.NORMAL
 		val privateSpace = FavouriteSpace.PRIVATE
@@ -915,7 +1015,10 @@ class CategorySetsUiTest {
 				.filterIsInstance<FavouritesContainerFragment>().firstOrNull() ?: return null
 			val pager = container.view?.findViewById<ViewPager2>(R.id.pager) ?: return null
 			val current = container.childFragmentManager.findCurrentPagerFragment(pager) as? FavouritesListFragment
-			return container.takeIf { current?.categoryId == categoryId }
+			return container.takeIf {
+				current?.categoryId == categoryId && current.isListWorkActive &&
+					container.childFragmentManager.fragments.filterIsInstance<FavouritesListFragment>().count { it.isListWorkActive } == 1
+			}
 		}
 
 		ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java)).use { normalScenario ->
