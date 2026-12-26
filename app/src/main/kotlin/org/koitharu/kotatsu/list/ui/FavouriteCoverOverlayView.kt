@@ -2,6 +2,7 @@ package org.koitharu.kotatsu.list.ui
 
 import android.content.Context
 import android.content.res.ColorStateList
+import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
@@ -50,9 +51,10 @@ class FavouriteCoverOverlayView @JvmOverloads constructor(context: Context, attr
 	private val action: ImageView
 	private var model: ModernCoverState? = null
 	private var readClick: ((View) -> Unit)? = null
-	private var styledMetrics: FavouriteCoverOverlayMetrics? = null
+	private var styledRevision = -1L
 	private var styledWidth = -1
-	private var styledActionSize = -1
+	private var styledHeight = -1
+	private var badgesChanged = true
 	/** Debug-only trace hook enabled by the History A/B probe. */
 	internal var debugTraceHistoryMeasure = false
 	private val density get() = resources.displayMetrics.density
@@ -84,6 +86,8 @@ class FavouriteCoverOverlayView @JvmOverloads constructor(context: Context, attr
 
 	/** Opt-in only for Normal Favourites book grids and their previews. */
 	internal fun configureTitlePanel(percent: Int, edge: Float, hasProgress: Boolean) {
+		if (titlePaint == null || edgeDp != edge) styledRevision = -1L
+		if (reserveProgress != hasProgress) requestLayout()
 		val paint = titlePaint ?: Paint(Paint.ANTI_ALIAS_FLAG).also { titlePaint = it }
 		paint.alpha = (MiyorareAppearance.titleOpacity(percent) * 255f / 100f).roundToInt()
 		edgeDp = edge
@@ -104,13 +108,27 @@ class FavouriteCoverOverlayView @JvmOverloads constructor(context: Context, attr
 		super.dispatchDraw(canvas)
 	}
 
+	override fun onConfigurationChanged(newConfig: Configuration) {
+		super.onConfigurationChanged(newConfig)
+		styledRevision = -1L
+		requestLayout()
+	}
+
 	fun bind(value: ModernCoverState, onReadClick: (View) -> Unit) {
-		val titleChanged = model?.title != value.title
-		model = value
-		styledMetrics = null
-		styledActionSize = -1
-		contentDescription = null
+		val previous = model
+		if (previous == null) CoverOverlayAppearance.observe(context)
 		readClick = onReadClick.takeIf { value.showContinueReading }
+		isSelected = false
+		if (previous == value && styledRevision == CoverOverlayAppearance.revision && !isLayoutRequested) return
+		val titleChanged = previous?.title != value.title
+		// Multiple binds can precede one exact measure. Keep pending badge work until that pass.
+		badgesChanged = badgesChanged || previous == null || previous.readingState != value.readingState ||
+			previous.unreadCount != value.unreadCount ||
+			previous.useDarkReadingBadgeForeground != value.useDarkReadingBadgeForeground ||
+			previous.isFavorite != value.isFavorite || previous.isSaved != value.isSaved ||
+			previous.isPinned != value.isPinned || previous.isLocalSource != value.isLocalSource
+		model = value
+		contentDescription = null
 		number.number = value.unreadCount ?: 0
 		if (value.readingState == ModernCoverReadingState.PENDING) number.text = "…"
 		counterNumber.number = value.legacyCounter
@@ -119,7 +137,6 @@ class FavouriteCoverOverlayView @JvmOverloads constructor(context: Context, attr
 		// invalidating its measured height. Remeasure it in this bind's layout pass.
 		if (titlePaint != null && titleChanged) titleView.forceLayout()
 		language.text = value.languageLabel
-		isSelected = false
 		// Recycled views must not retain a listener, slot, selection transform or compacted visibility.
 		(children + statuses.children + metadata.children + chapterCounter.children + sequenceOf(number, caughtUp)).forEach {
 			it.translationX = 0f
@@ -190,7 +207,8 @@ class FavouriteCoverOverlayView @JvmOverloads constructor(context: Context, attr
 		val top = inset + if (isSelected) selectionSize +
 			resources.getDimensionPixelSize(R.dimen.library_indicator_spacing) else 0
 
-		if (styledMetrics != metrics || styledWidth != innerWidth) {
+		val restyle = styledRevision != CoverOverlayAppearance.revision || styledWidth != w || styledHeight != h
+		if (restyle || badgesChanged) {
 			val readingOutline = when (value.readingState) {
 				ModernCoverReadingState.IN_PROGRESS -> R.color.cover_reading_in_progress_outline
 				ModernCoverReadingState.CAUGHT_UP -> R.color.cover_caught_up_outline
@@ -201,32 +219,40 @@ class FavouriteCoverOverlayView @JvmOverloads constructor(context: Context, attr
 			} else {
 				R.color.favourite_cover_unread
 			}
-			unread.background = shape(R.color.favourite_cover_protection, readingOutline, radius)
-			unread.setPadding(padding, padding, padding, padding)
-			number.backgroundTintList = null
-			number.background = shape(readingFill, readingOutline, px(metrics.unreadSize) / 2f)
+			if (restyle) {
+				unread.background = shape(R.color.favourite_cover_protection, readingOutline, radius)
+				unread.setPadding(padding, padding, padding, padding)
+				number.backgroundTintList = null
+				number.background = shape(readingFill, readingOutline, px(metrics.unreadSize) / 2f)
+				number.setTextSize(TypedValue.COMPLEX_UNIT_SP, metrics.badgeSp)
+				number.includeFontPadding = false
+			} else {
+				val stroke = max(1, density.roundToInt())
+				(unread.background as GradientDrawable).setStroke(stroke, color(readingOutline))
+				(number.background as GradientDrawable).apply {
+					setStroke(stroke, color(readingOutline))
+					setColor(color(readingFill))
+				}
+			}
 			val readingBadgeForeground = if (value.useDarkReadingBadgeForeground) {
 				color(R.color.cover_reading_badge_foreground)
 			} else {
 				Color.WHITE
 			}
 			number.setTextColor(if (value.readingState == ModernCoverReadingState.IN_PROGRESS) readingBadgeForeground else Color.WHITE)
-			number.setTextSize(TypedValue.COMPLEX_UNIT_SP, metrics.badgeSp)
-			number.includeFontPadding = false
 			val diameter = maxOf(px(metrics.unreadSize), number.paint.measureText(number.text.toString()).roundToInt() + padding * 2,
 				(number.paint.fontMetrics.descent - number.paint.fontMetrics.ascent).roundToInt() + padding * 2)
 			(number.background as GradientDrawable).cornerRadius = diameter / 2f
 			number.layoutParams = LayoutParams(diameter, diameter)
-			caughtUp.backgroundTintList = null
-			caughtUp.background = shape(R.color.cover_caught_up, R.color.cover_caught_up_outline, diameter / 2f)
+			if (restyle) {
+				caughtUp.backgroundTintList = null
+				caughtUp.background = shape(R.color.cover_caught_up, R.color.cover_caught_up_outline, diameter / 2f)
+				caughtUp.setPadding(padding, padding, padding, padding)
+			} else {
+				(caughtUp.background as GradientDrawable).cornerRadius = diameter / 2f
+			}
 			caughtUp.imageTintList = ColorStateList.valueOf(readingBadgeForeground)
-			caughtUp.setPadding(padding, padding, padding, padding)
 			caughtUp.layoutParams = LayoutParams(diameter, diameter)
-			// Chapter/update counts retain their host meaning; a stack glyph and rectangular shield
-			// distinguish them from the circular reading-state badge without restoring legacy chrome.
-			chapterCounter.background = shape(R.color.favourite_cover_protection, R.color.favourite_cover_outline, radius)
-			chapterCounter.setPadding(padding * 2, padding, padding * 2, padding)
-			counterIcon.imageTintList = ColorStateList.valueOf(Color.WHITE)
 			// Fit the real badge + visible status count before choosing horizontal/vertical packing.
 			// For 3-digit unread counts the natural measured badge width, not the nominal
 			// circle diameter, is the constraint. Do not reduce the clickable action target.
@@ -249,29 +275,43 @@ class FavouriteCoverOverlayView @JvmOverloads constructor(context: Context, attr
 			} else fittedStatusSize
 			val counterIconSize = (statusSize * 0.7f).roundToInt()
 			counterIcon.layoutParams = LinearLayout.LayoutParams(counterIconSize, counterIconSize).apply { marginEnd = gap }
-			counterNumber.backgroundTintList = null
-			counterNumber.background = null
-			counterNumber.setTextColor(Color.WHITE)
-			counterNumber.setTextSize(TypedValue.COMPLEX_UNIT_SP, metrics.badgeSp)
-			counterNumber.includeFontPadding = false
-			counterNumber.setPadding(0, 0, 0, 0)
-			statuses.background = shape(R.color.favourite_cover_protection, R.color.favourite_cover_outline, radius)
-			statuses.setPadding(horizontalStatusPadding, padding, horizontalStatusPadding, padding)
+			if (restyle) {
+				// The rectangular chapter shield stays distinct from the circular reading badge.
+				chapterCounter.background = shape(R.color.favourite_cover_protection, R.color.favourite_cover_outline, radius)
+				chapterCounter.setPadding(padding * 2, padding, padding * 2, padding)
+				counterIcon.imageTintList = ColorStateList.valueOf(Color.WHITE)
+				counterNumber.backgroundTintList = null
+				counterNumber.background = null
+				counterNumber.setTextColor(Color.WHITE)
+				counterNumber.setTextSize(TypedValue.COMPLEX_UNIT_SP, metrics.badgeSp)
+				counterNumber.includeFontPadding = false
+				counterNumber.setPadding(0, 0, 0, 0)
+				statuses.background = shape(R.color.favourite_cover_protection, R.color.favourite_cover_outline, radius)
+				statuses.setPadding(horizontalStatusPadding, padding, horizontalStatusPadding, padding)
+			}
 			statuses.orientation = if (activeStatuses.size * statusSize +
 				max(0, activeStatuses.size - 1) * statusGap + horizontalStatusPadding * 2 <= innerWidth) {
 				LinearLayout.HORIZONTAL
 			} else LinearLayout.VERTICAL
 			statusItems.forEachIndexed { index, icon ->
-				icon.imageTintList = ColorStateList.valueOf(if (index == 2) color(R.color.favourite_cover_pin) else Color.WHITE)
-				icon.background = shape(R.color.favourite_cover_item, R.color.favourite_cover_outline, radius * 0.7f)
-				val iconPadding = px(if (metrics.scale < 0.8f) 2f * metrics.scale else 3f * metrics.scale)
-				icon.setPadding(iconPadding, iconPadding, iconPadding, iconPadding)
+				if (restyle) {
+					icon.imageTintList = ColorStateList.valueOf(if (index == 2) color(R.color.favourite_cover_pin) else Color.WHITE)
+					icon.background = shape(R.color.favourite_cover_item, R.color.favourite_cover_outline, radius * 0.7f)
+					val iconPadding = px(if (metrics.scale < 0.8f) 2f * metrics.scale else 3f * metrics.scale)
+					icon.setPadding(iconPadding, iconPadding, iconPadding, iconPadding)
+				}
 				icon.layoutParams = LinearLayout.LayoutParams(statusSize, statusSize).apply {
 					if (icon.isVisible && icon !== activeStatuses.firstOrNull()) {
 						if (statuses.orientation == LinearLayout.HORIZONTAL) leftMargin = statusGap else topMargin = gap
 					}
 				}
 			}
+			language.layoutParams = LinearLayout.LayoutParams(-2, -2).apply {
+				if (local.isVisible) marginStart = gap
+			}
+			badgesChanged = false
+		}
+		if (restyle) {
 			metadata.background = shape(R.color.favourite_cover_protection, R.color.favourite_cover_action_outline, radius)
 			metadata.setPadding(padding, padding, padding, padding)
 			listOf(local, language).forEach { badge ->
@@ -281,15 +321,11 @@ class FavouriteCoverOverlayView @JvmOverloads constructor(context: Context, attr
 				badge.setPadding(padding * 2, padding, padding * 2, padding)
 				badge.background = if (badge === local) shape(R.color.favourite_cover_local, R.color.favourite_cover_local_outline, radius * 0.7f)
 					else shape(R.color.favourite_cover_item, R.color.favourite_cover_outline, radius * 0.7f)
-				badge.layoutParams = LinearLayout.LayoutParams(-2, -2).apply {
-					if (badge === language && local.isVisible) marginStart = gap
-				}
+				if (badge === local) badge.layoutParams = LinearLayout.LayoutParams(-2, -2)
 			}
 			titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, metrics.titleSp)
 			titleView.setTextColor(Color.WHITE)
 			titleView.setLineSpacing(0f, 0.96f)
-			styledMetrics = metrics
-			styledWidth = innerWidth
 		}
 		measureNatural(statuses, innerWidth)
 		var showStatuses = statusItems.any { it.isVisible }
@@ -365,14 +401,16 @@ class FavouriteCoverOverlayView @JvmOverloads constructor(context: Context, attr
 				(metrics.scale >= 0.8f && value.isLocalSource && !showTitle &&
 					metadata.measuredHeight + inset <= titleTop))
 		val target = px(FavouriteCoverOverlayMetrics.ACTION_TOUCH_DP)
-		if (styledActionSize != px(metrics.actionSize)) {
+		if (restyle) {
 			val circleInset = ((target - px(metrics.actionSize)) / 2).coerceAtLeast(0)
 			action.backgroundTintList = null
 			action.background = InsetDrawable(shape(R.color.favourite_cover_action, R.color.favourite_cover_action_outline, target / 2f), circleInset)
 			action.imageTintList = ColorStateList.valueOf(Color.WHITE)
 			// ic_play already contains optical insets; the glyph follows the blue circle's size.
 			action.setPadding(circleInset, circleInset, circleInset, circleInset)
-			styledActionSize = px(metrics.actionSize)
+			styledRevision = CoverOverlayAppearance.revision
+			styledWidth = w
+			styledHeight = h
 		}
 		action.measure(exact(target), exact(target))
 		val textWidthBesideAction = innerWidth - target - gap - (textInset - inset)

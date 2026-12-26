@@ -47,6 +47,7 @@ import org.koitharu.kotatsu.core.parser.MangaDataRepository
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.prefs.DownloadFormat
 import org.koitharu.kotatsu.core.prefs.ListMode
+import org.koitharu.kotatsu.core.prefs.MiyorareDesignStyle
 import org.koitharu.kotatsu.core.ui.widgets.IconsView
 import org.koitharu.kotatsu.core.util.ext.MimeType
 import org.koitharu.kotatsu.details.data.ChapterProgressRepository
@@ -54,6 +55,7 @@ import org.koitharu.kotatsu.details.data.DetailsNavigationCache
 import org.koitharu.kotatsu.details.domain.DetailsLoadUseCase
 import org.koitharu.kotatsu.download.domain.DownloadDestinationStore
 import org.koitharu.kotatsu.download.domain.maintenance.DownloadMaintenanceUseCase
+import org.koitharu.kotatsu.favourites.data.EXTRA_FAVOURITE_SPACE
 import org.koitharu.kotatsu.favourites.data.FavouriteDownloadIndexEntity
 import org.koitharu.kotatsu.favourites.data.FavouriteEntity
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
@@ -568,6 +570,70 @@ class DownloadedLocalStateTest {
 		}
 	}
 
+	@Test fun modernGridMembershipMatchesFullProjectionAcrossWindowsAndSpaces() = runBlocking {
+		val normal = FavouriteSpace.NORMAL
+		val privateSpace = FavouriteSpace.PRIVATE
+		settings.setMiyorareDesignStyle(MiyorareDesignStyle.MODERN)
+		settings.allFavoritesSortOrder = ListSortOrder.ALPHABETIC
+		quickFilters.clear(FavouriteContentType.MANGA, privateSpace)
+		val previousType = contentType.selectedType(privateSpace).value
+		val previousQuery = FavouritesContainerFragment.searchQuery.value
+		val titles = (820_000L until 820_070L).map(::remote)
+		val privateOnly = remote(820_100L)
+		val a = repository.createCategory("First", ListSortOrder.ALPHABETIC, false, false, true)
+		val b = repository.createCategory("Second", ListSortOrder.NEWEST, false, false, true)
+		val p = repository.createCategory("Private", ListSortOrder.NEWEST, false, false, true, privateSpace)
+		val categories = setOf(a.id, b.id, p.id)
+		val previousNovels = contentType.novelCategoryIds.value.intersect(categories)
+		try {
+			FavouritesContainerFragment.searchQuery.value = ""
+			contentType.removeCategories(categories)
+			contentType.setSelectedType(FavouriteContentType.MANGA, privateSpace)
+			settings.setPinnedFavourites(a.id, listOf(titles.first().id))
+			settings.setPinnedFavourites(0L, listOf(titles.first().id))
+			repository.updateCategoryMemberships(titles, mapOf(a.id to true))
+			repository.updateCategoryMemberships(listOf(titles.first(), privateOnly), mapOf(b.id to true))
+			repository.updateCategoryMemberships(listOf(privateOnly), mapOf(b.id to false))
+			repository.updateCategoryMemberships(listOf(titles.first(), privateOnly), mapOf(p.id to true), privateSpace)
+
+			suspend fun checkWindow(vm: FavouritesListViewModel, size: Int): List<Long> {
+				vm.awaitContent("Modern grid $size") { it.filterIsInstance<MangaGridModel>().size == size }
+				val cards = vm.content.value.filterIsInstance<MangaGridModel>()
+				val ids = cards.map { it.manga.id }
+				val full = repository.getMemberships(vm.favouriteSpace).map { it.mangaId }.toSet()
+				assertEquals(full.intersect(ids.toSet()), repository.getMembershipIds(vm.favouriteSpace, ids))
+				assertEquals(ids.map { it in full }, cards.map { it.isFavorite })
+				assertFalse(cards.any { it.isSaved })
+				if (vm.favouriteSpace == normal) {
+					assertEquals(listOf(titles.first().id), cards.filter { it.isPinned }.map { it.manga.id })
+				}
+				assertEquals(size, ids.distinct().size)
+				return ids
+			}
+			val category = favouritesViewModel(a.id)
+			val first = checkWindow(category, 64)
+			category.requestMoreItems()
+			val paged = checkWindow(category, titles.size)
+			assertEquals(first, paged.take(64))
+			assertEquals(titles.map { it.id }, paged)
+			val all = favouritesViewModel()
+			assertEquals(first, checkWindow(all, 64))
+			all.requestMoreItems()
+			assertEquals(paged, checkWindow(all, titles.size))
+			assertEquals(setOf(titles.first().id, privateOnly.id), checkWindow(favouritesViewModel(p.id, privateSpace), 2).toSet())
+
+			// Include a soft-deleted Normal row, a shared ID and a Normal-only ID across bind batches.
+			val mixed = listOf(titles.last().id) + (1L..1_000L) + listOf(privateOnly.id, titles.first().id, titles.last().id)
+			assertEquals(setOf(titles.last().id, titles.first().id), repository.getMembershipIds(normal, mixed))
+			assertEquals(setOf(privateOnly.id, titles.first().id), repository.getMembershipIds(privateSpace, mixed))
+			assertTrue(repository.getMembershipIds(normal, emptyList()).isEmpty())
+		} finally {
+			FavouritesContainerFragment.searchQuery.value = previousQuery
+			contentType.setSelectedType(previousType, privateSpace)
+			for (id in previousNovels) contentType.setCategoryType(id, FavouriteContentType.NOVEL)
+		}
+	}
+
 	@Test fun bulkActionsResolveEverySelectedTitleAcrossPages() = runBlocking {
 		val titles = (810_100L until 810_170L).map(::remote)
 		val category = repository.createCategory("Paged selection", ListSortOrder.NEWEST, false, false, true)
@@ -612,11 +678,12 @@ class DownloadedLocalStateTest {
 		return LocalMangaParser(output.rootFile).getManga(withDetails = true).also { ids += it.manga.id }
 	}
 
-	private fun favouritesViewModel(categoryId: Long = 0L): FavouritesListViewModel {
+	private fun favouritesViewModel(categoryId: Long = 0L, space: FavouriteSpace = FavouriteSpace.NORMAL): FavouritesListViewModel {
 		lateinit var vm: FavouritesListViewModel
 		instrumentation.runOnMainSync {
 			vm = FavouritesListViewModel(
-				SavedStateHandle(mapOf(AppRouter.KEY_ID to categoryId)), repository, mapper, markAsRead, filters,
+				SavedStateHandle(mapOf(AppRouter.KEY_ID to categoryId, EXTRA_FAVOURITE_SPACE to space.dbValue)),
+				repository, mapper, markAsRead, filters,
 				settings, data, events, search, contentType, display, index, classifier, unread, sources,
 				detailsCache, downloadedSort, groups, duplicates, setSelection, downloadMaintenance,
 			)

@@ -1096,9 +1096,9 @@ class FavouritesListViewModel @Inject constructor(
 		val pinnedSet = pinned.toSet()
 		val usePermanentStatus = settings.miyorareDesignStyle == MiyorareDesignStyle.MODERN &&
 			(mode == ListMode.GRID || mode == ListMode.COVER_ONLY)
-		// Read the existing space-scoped projection once per mapping, never from a recycled holder.
-		val libraryIds = if (usePermanentStatus) repository.getMemberships(favouriteSpace)
-			.mapTo(HashSet()) { it.mangaId } else emptySet()
+		val libraryIds = if (usePermanentStatus) {
+			repository.getMembershipIds(favouriteSpace, map { it.id })
+		} else emptySet()
 		val persistedPins = if (usePermanentStatus) pinnedIds.value.toSet() else pinnedSet
 		for (i in result.indices) {
 			val model = result[i]

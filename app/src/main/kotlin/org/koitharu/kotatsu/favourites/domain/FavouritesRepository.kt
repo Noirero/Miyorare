@@ -99,6 +99,26 @@ class FavouritesRepository @Inject constructor(
 			db.getFavouritesDao().findMemberships()
 		}
 
+	/** Match getMemberships across all categories, but only for the current grid window. */
+	suspend fun getMembershipIds(space: FavouriteSpace, ids: List<Long>): Set<Long> {
+		if (ids.isEmpty()) return emptySet()
+		suspend fun read(batch: List<Long>) = if (space == FavouriteSpace.PRIVATE) {
+			db.getPrivateFavouritesDao().findMembershipIds(batch)
+		} else {
+			db.getFavouritesDao().findMembershipIds(batch)
+		}
+		val batchSize = 500
+		if (ids.size <= batchSize) return read(ids).toHashSet()
+		// Keep one membership snapshot when the window exceeds the SQLite bind budget.
+		return db.withTransaction {
+			val result = HashSet<Long>(ids.size)
+			for (start in ids.indices step batchSize) {
+				result.addAll(read(ids.subList(start, minOf(start + batchSize, ids.size))))
+			}
+			result
+		}
+	}
+
 	/** True only for the explicit "keep in Private, remove all isolation" mode. */
 	suspend fun isPrivateIsolationDisabled(): Boolean =
 		db.getPrivateFavouritesDao().isIsolationDisabled()

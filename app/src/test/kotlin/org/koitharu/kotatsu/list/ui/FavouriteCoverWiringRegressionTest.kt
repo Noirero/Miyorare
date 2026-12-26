@@ -11,8 +11,10 @@ class FavouriteCoverWiringRegressionTest {
 	fun membershipIsProjectedByBothListOwnersAndNeverQueriedByCoverViews() {
 		val favourites = source("favourites/ui/list/FavouritesListViewModel.kt")
 		val local = source("favourites/ui/list/LocalFavouritesListViewModel.kt")
+		assertTrue(favourites.contains("getMembershipIds(favouriteSpace, map { it.id })"))
+		assertFalse(favourites.contains("getMemberships("))
+		assertTrue(local.contains("getMemberships(favouriteSpace)"))
 		for (mapping in listOf(favourites, local)) {
-			assertTrue(mapping.contains("getMemberships(favouriteSpace)"))
 			assertTrue(mapping.contains("isFavorite = if (usePermanentStatus) mangaId in libraryIds else model.isFavorite"))
 			assertTrue(mapping.contains("unreadCount = unreadCount"))
 			assertFalse(mapping.contains("favouriteSpace == FavouriteSpace.NORMAL && (mode == ListMode.GRID"))
@@ -23,6 +25,7 @@ class FavouriteCoverWiringRegressionTest {
 		assertTrue(favourites.contains("pinned.takeIfDefaultState(categoryFilters)"))
 		val cover = source("list/ui/FavouriteCoverOverlayView.kt")
 		assertFalse(cover.contains("getMemberships"))
+		assertFalse(cover.contains("getMembershipIds"))
 		assertFalse(cover.contains("getLanguageCode"))
 		assertFalse(cover.contains("openReader"))
 	}
