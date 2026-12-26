@@ -21,7 +21,6 @@ import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.history.data.HistoryEntity
 import org.koitharu.kotatsu.core.model.FavouriteCategory
 import org.koitharu.kotatsu.core.model.withOverride
-import org.koitharu.kotatsu.core.nav.AppRouter
 import org.koitharu.kotatsu.core.nav.MangaIntent
 import org.koitharu.kotatsu.core.parser.MangaDataRepository
 import org.koitharu.kotatsu.details.domain.DetailsLoadUseCase
@@ -417,9 +416,7 @@ class LibraryGroupDetailsViewModel @Inject constructor(
 	}
 
 	private suspend fun loadMemberForTimeline(member: LibraryGroupDetailsMemberUi): LibraryGroupDetailsMemberUi {
-		val intent = MangaIntent(
-			SavedStateHandle(mapOf(AppRouter.KEY_ID to member.member.mangaId)),
-		)
+		val intent = MangaIntent.forGroupMember(member.member.mangaId, favouriteSpace)
 		val details = detailsLoadUseCase(intent, force = false).first { it.isLoaded }
 		val updated = member.copy(
 			manga = details.toManga(),
@@ -438,9 +435,7 @@ class LibraryGroupDetailsViewModel @Inject constructor(
 		memberJobs[mangaId] = viewModelScope.launch(Dispatchers.Default) {
 			updateMember(mangaId) { it.copy(isLoading = true, error = null) }
 			try {
-				val intent = MangaIntent(
-					SavedStateHandle(mapOf(AppRouter.KEY_ID to mangaId)),
-				)
+				val intent = MangaIntent.forGroupMember(mangaId, favouriteSpace)
 				detailsLoadUseCase(intent, force).collect { details ->
 					updateMember(mangaId) { member ->
 						member.copy(

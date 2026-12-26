@@ -8,7 +8,9 @@ import androidx.test.platform.app.InstrumentationRegistry
 import dagger.hilt.android.testing.HiltAndroidRule
 import dagger.hilt.android.testing.HiltAndroidTest
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.produceIn
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -23,7 +25,10 @@ import org.koitharu.kotatsu.core.db.entity.toEntity
 import org.koitharu.kotatsu.core.db.migrations.Migration50To51
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.favourites.domain.FavouritesRepository
+import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
 import org.koitharu.kotatsu.list.domain.ListSortOrder
+import org.koitharu.kotatsu.scrobbling.discord.DiscordSuppression
+import org.koitharu.kotatsu.scrobbling.discord.ui.observeDiscordLibraryPrivacy
 import javax.inject.Inject
 
 @HiltAndroidTest
@@ -85,6 +90,35 @@ class PrivateHistoryIsolationRuntimeTest {
 			listOf(manga.id),
 			dao.observeAll(ListSortOrder.NEWEST, emptySet(), 10).first().map { it.history.mangaId },
 		)
+	}
+
+	@Test
+	fun stationaryReaderRechecksCategoryNamesAndTheIsolationMarkerOnlyWhenPrivacyChanges() = runBlocking {
+		val manga = SampleData.manga
+		suspend fun category(title: String, space: FavouriteSpace) = favouritesRepository.createCategory(
+			title, ListSortOrder.NEWEST, isTrackerEnabled = false, isNewChaptersDownloadEnabled = false,
+			isVisibleOnShelf = true, space = space,
+		)
+		val normal = category("Current", FavouriteSpace.NORMAL)
+		val privateCategory = category("Other", FavouriteSpace.PRIVATE)
+		favouritesRepository.updateCategoryMemberships(listOf(manga), mapOf(normal.id to true))
+		favouritesRepository.updateCategoryMemberships(listOf(manga), mapOf(privateCategory.id to true), FavouriteSpace.PRIVATE)
+		val changes = observeDiscordLibraryPrivacy(database, favouritesRepository, manga.id, setOf("archive")).produceIn(this)
+		suspend fun next() = withTimeout(5_000) { changes.receive() }
+		try {
+			assertEquals(null, next())
+			category("Unrelated", FavouriteSpace.NORMAL)
+			favouritesRepository.updateCategory(normal.id, "Archive", ListSortOrder.NEWEST, false, false, true)
+			assertEquals(DiscordSuppression.CATEGORY, next())
+			PrivateFavouritesIsolation.setDisabled(database, true)
+			favouritesRepository.updateCategoryMemberships(listOf(manga), mapOf(normal.id to false))
+			assertEquals(null, next())
+			PrivateFavouritesIsolation.setDisabled(database, false)
+			assertEquals(DiscordSuppression.PRIVATE, next())
+		} finally {
+			changes.cancel()
+			PrivateFavouritesIsolation.setDisabled(database, false)
+		}
 	}
 
 	@Test

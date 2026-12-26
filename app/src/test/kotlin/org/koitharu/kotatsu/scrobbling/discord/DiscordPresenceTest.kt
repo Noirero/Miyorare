@@ -6,6 +6,13 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.koitharu.kotatsu.lnreader.model.LnMangaSource
+import org.koitharu.kotatsu.lnreader.model.LnPlugin
+import org.koitharu.kotatsu.lnreader.model.toManga
+import org.koitharu.kotatsu.parsers.model.ContentRating
+import org.koitharu.kotatsu.parsers.model.Manga
+import org.koitharu.kotatsu.scrobbling.discord.ui.discordTitle
+import org.koitharu.kotatsu.scrobbling.discord.ui.isAdultForDiscord
 
 class DiscordPresenceTest {
 
@@ -228,6 +235,61 @@ class DiscordPresenceTest {
 	fun rejectedHandshakeMapsNotLoggedIn() {
 		val error = JSONObject("""{"evt":"ERROR","data":{"code":4006,"message":"not authenticated"}}""")
 		assertTrue(DiscordIpcProtocol.notLoggedIn(error))
+	}
+
+	private fun novel(name: String, genres: String = "", path: String = "/novel/42?ref=DEMO"): Manga {
+		val source = LnMangaSource(LnPlugin.fromJson(JSONObject().put("id", "fixture").put("site", "https://example.com")))
+		return JSONObject().put("name", name).put("path", path).put("genres", genres).toManga(source, details = true)
+	}
+
+	@Test
+	fun unnamedNovelNeverSharesItsAddressAsTheTitleOrSourceButton() {
+		for (profile in listOf(DiscordPresenceProfile.FULL, DiscordPresenceProfile.COMPACT, DiscordPresenceProfile.CUSTOM)) {
+			val options = DiscordPresenceOptions(profile = profile, showButton = true)
+			for (path in listOf("/novel/42?ref=DEMO", "/novel/DEMO", "https://example.com/DEMO")) {
+				val manga = novel("", path = path)
+				assertEquals(path, manga.title)
+				val data = input().copy(title = manga.discordTitle(manga.title), sourceUrl = manga.publicUrl,
+					kind = DiscordContentKind.NOVEL)
+				val payload = activity(DiscordPresenceFormatter.format(data, options, labels))
+				assertEquals(labels.generic, payload.getString("details"))
+				assertEquals(0, payload.getInt("status_display_type"))
+				assertEquals(1, payload.getJSONArray("buttons").length())
+				assertEquals(labels.button, payload.getJSONArray("buttons").getJSONObject(0).getString("label"))
+				assertFalse(payload.toString().contains("DEMO"))
+				assertEquals("New title", manga.discordTitle("New title"))
+			}
+			val named = novel("https://a.title.example/story")
+			val input = input().copy(title = named.discordTitle(null))
+			assertEquals(named.title, activity(DiscordPresenceFormatter.format(input, options, labels)).getString("details"))
+		}
+	}
+
+	@Test
+	fun novelTagsOnlyFillMissingRatingsForTheAdultFilter() {
+		val adult = novel("Title", "Adult, 18+")
+		val gate = DiscordGateInput(
+			enabled = true, pausedUntilMillis = 0, nowMillis = 1, scheduleEnabled = false,
+			scheduleStartMinute = 0, scheduleEndMinute = 0, minuteOfDay = 0,
+			isPrivateSpace = false, isPrivateOnly = false, privateBehaviour = DiscordPrivateBehaviour.EMPTY,
+			isIncognito = false, isPeek = false, isNsfw = false, skipNsfw = true,
+			sourceCandidates = emptyList(), hiddenSources = emptySet(), categoryNames = emptyList(), hiddenCategories = emptySet(),
+		)
+		fun result(manga: Manga, skip: Boolean = true) = DiscordPresenceGate.evaluate(
+			gate.copy(isNsfw = manga.isAdultForDiscord(), skipNsfw = skip),
+		)
+		assertNull(adult.contentRating)
+		assertEquals(DiscordSuppression.NSFW, result(adult).reason)
+		for (tag in listOf("ADULT", "18+", "NSFW", "Hentai", "Mature", "Ecchi")) {
+			assertEquals(DiscordSuppression.NSFW, result(novel("Title", tag)).reason)
+		}
+		for (tag in listOf("", "Young Adult", "Adventure")) {
+			assertEquals(DiscordGateDecision.SHOW, result(novel("Title", tag)).decision)
+		}
+		assertEquals(DiscordGateDecision.SHOW, result(adult, skip = false).decision)
+		assertEquals(DiscordGateDecision.SHOW, result(adult.copy(contentRating = ContentRating.SAFE)).decision)
+		assertEquals(DiscordGateDecision.SHOW, result(adult.copy(contentRating = ContentRating.SUGGESTIVE)).decision)
+		assertEquals(DiscordSuppression.NSFW, result(novel("Title").copy(contentRating = ContentRating.ADULT)).reason)
 	}
 
 	@Test

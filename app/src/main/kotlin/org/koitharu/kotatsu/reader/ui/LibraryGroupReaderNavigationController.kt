@@ -18,10 +18,10 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.koitharu.kotatsu.R
-import org.koitharu.kotatsu.core.nav.AppRouter
 import org.koitharu.kotatsu.core.nav.MangaIntent
 import org.koitharu.kotatsu.core.nav.ReaderIntent
 import org.koitharu.kotatsu.details.domain.DetailsLoadUseCase
+import org.koitharu.kotatsu.favourites.data.EXTRA_FAVOURITE_SPACE
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.favourites.groups.domain.LibraryGroupTimelineItem
 import org.koitharu.kotatsu.favourites.groups.domain.LibraryGroupsRepository
@@ -34,13 +34,11 @@ internal class LibraryGroupReaderNavigationController private constructor(
 	private val activity: ReaderActivity,
 ) {
 
-	private val groupId = activity.intent
-		.getLongExtra(ReaderIntent.EXTRA_LIBRARY_GROUP_ID, 0L)
-		.takeIf { it != 0L }
-
-	private val favouriteSpace = FavouriteSpace.fromArgument(
-		activity.intent.getIntExtra(ReaderIntent.EXTRA_LIBRARY_GROUP_SPACE, FavouriteSpace.NORMAL.dbValue),
-	)
+	private val readerSpace = activity.intent.getIntExtra(EXTRA_FAVOURITE_SPACE, FavouriteSpace.NORMAL.dbValue)
+	private val groupSpace = activity.intent.getIntExtra(ReaderIntent.EXTRA_LIBRARY_GROUP_SPACE, readerSpace)
+	private val favouriteSpace = FavouriteSpace.fromArgument(groupSpace)
+	private val groupId = activity.intent.getLongExtra(ReaderIntent.EXTRA_LIBRARY_GROUP_ID, 0L)
+		.takeIf { it != 0L && (!activity.intent.hasExtra(EXTRA_FAVOURITE_SPACE) || readerSpace == groupSpace) }
 
 	private val entryPoint by lazy {
 		EntryPointAccessors.fromApplication<LibraryGroupReaderNavigationEntryPoint>(
@@ -178,7 +176,7 @@ internal class LibraryGroupReaderNavigationController private constructor(
 	}
 
 	private suspend fun loadDetails(mangaId: Long) = entryPoint.detailsLoadUseCase(
-		MangaIntent(SavedStateHandle(mapOf(AppRouter.KEY_ID to mangaId))),
+		MangaIntent.forGroupMember(mangaId, favouriteSpace),
 		force = false,
 	).first { it.isLoaded }
 
@@ -218,6 +216,11 @@ internal class LibraryGroupReaderNavigationController private constructor(
 		}
 	}
 }
+
+// Older group launches may carry only the group key. Neither key can downgrade the other.
+internal fun SavedStateHandle.requiresPrivateReading(): Boolean =
+	(get<Int>(EXTRA_FAVOURITE_SPACE) ?: FavouriteSpace.NORMAL.dbValue) != FavouriteSpace.NORMAL.dbValue ||
+		(get<Int>(ReaderIntent.EXTRA_LIBRARY_GROUP_SPACE) ?: FavouriteSpace.NORMAL.dbValue) != FavouriteSpace.NORMAL.dbValue
 
 /** Only an explicitly scheduled chapter can activate cross-manga reading navigation. */
 internal fun groupTimelineChapterIndex(

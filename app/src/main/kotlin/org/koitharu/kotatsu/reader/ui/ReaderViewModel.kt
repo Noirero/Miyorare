@@ -161,7 +161,9 @@ class ReaderViewModel @Inject constructor(
     downloadScheduler = downloadScheduler,
     downloadDestinationStore = downloadDestinationStore,
     favouriteSpace = FavouriteSpace.fromArgument(
-        savedStateHandle.get<Int>(EXTRA_FAVOURITE_SPACE) ?: FavouriteSpace.NORMAL.dbValue,
+        savedStateHandle.get<Int>(EXTRA_FAVOURITE_SPACE)
+            ?: savedStateHandle.get<Int>(ReaderIntent.EXTRA_LIBRARY_GROUP_SPACE)
+            ?: FavouriteSpace.NORMAL.dbValue,
     ),
     deleteLocalMangaUseCase = deleteLocalMangaUseCase,
     localStorageChanges = localStorageChanges,
@@ -587,6 +589,7 @@ class ReaderViewModel @Inject constructor(
     }
 
     fun startDiscordPresence() {
+        val privateReading = savedStateHandle.requiresPrivateReading()
         discordRpc.start(uiState, isIncognitoMode, isPeekMode) { state ->
             val details = mangaDetails.value ?: return@start null
             val title = details.toManga()
@@ -595,7 +598,7 @@ class ReaderViewModel @Inject constructor(
                 state = state,
                 coverUrl = title.coverUrl?.takeIf { it.isHttpUrl() } ?: details.sourceManga.coverUrl,
                 kind = discordContentKind(title, state.chapter),
-                isPrivateSpace = favouriteSpace == FavouriteSpace.PRIVATE,
+                isPrivateSpace = privateReading,
             )
         }
     }
