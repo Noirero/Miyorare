@@ -16,11 +16,14 @@ import androidx.preference.PreferenceManager
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.work.Configuration
+import androidx.work.WorkManager
 import com.google.android.material.button.MaterialButton
 import dagger.hilt.android.testing.HiltAndroidRule
 import dagger.hilt.android.testing.HiltAndroidTest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
+import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -32,6 +35,7 @@ import org.koitharu.kotatsu.SampleData
 import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.core.model.LocalMangaSource
 import org.koitharu.kotatsu.core.nav.AppRouter
+import org.koitharu.kotatsu.core.network.BaseHttpClient
 import org.koitharu.kotatsu.core.parser.MangaDataRepository
 import org.koitharu.kotatsu.core.prefs.MiyorareAppearance
 import org.koitharu.kotatsu.core.prefs.MiyorareDesignStyle
@@ -49,6 +53,7 @@ import org.koitharu.kotatsu.settings.compose.MiyorareTheme
 import java.io.File
 import java.util.UUID
 import javax.inject.Inject
+import javax.inject.Provider
 
 @HiltAndroidTest
 @RunWith(AndroidJUnit4::class)
@@ -59,6 +64,7 @@ class DeviceFilesTest {
 	@Inject lateinit var index: LocalMangaIndex
 	@Inject lateinit var db: MangaDatabase
 	@Inject lateinit var manga: MangaDataRepository
+	@Inject @BaseHttpClient lateinit var baseHttpClient: Provider<OkHttpClient>
 	private lateinit var root: File
 	private val id = UUID.randomUUID().mostSignificantBits
 	private val remoteId = UUID.randomUUID().mostSignificantBits
@@ -122,6 +128,10 @@ class DeviceFilesTest {
 
 	@Test fun localTitleStaysBelowToolbarAndActionsFollowCustomRedAndEmerald() {
 		val app = InstrumentationRegistry.getInstrumentation().targetContext
+		// Hilt's test application skips startup. Resolve the real singleton off the UI thread
+		// before MangaListActivity injects its source repository.
+		baseHttpClient.get()
+		runCatching { WorkManager.getInstance(app) }.getOrElse { WorkManager.initialize(app, Configuration.Builder().build()) }
 		val prefs = PreferenceManager.getDefaultSharedPreferences(app)
 		val before = listOf(MiyorareAppearance.KEY_DESIGN_STYLE, MiyorareAppearance.KEY_THEME_PRESET,
 			MiyorareAppearance.KEY_CUSTOM_ACCENT, MiyorareAppearance.KEY_MODERN_PALETTE_SOURCE)
