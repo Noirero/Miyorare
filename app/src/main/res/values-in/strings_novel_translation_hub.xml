@@ -63,6 +63,11 @@
     <string name="novel_translation_retry_seconds">429 · Batas permintaan atau kuota tercapai. Coba lagi dalam %1$d detik.</string>
     <string name="novel_translation_network">Tidak dapat terhubung. Periksa alamat, server, dan jaringan.</string>
     <string name="novel_translation_cleartext">HTTP diblokir. Gunakan HTTPS atau hubungkan langsung ke 127.0.0.1 atau localhost.</string>
+    <string name="novel_chat_malformed">HTTP %1$d · %2$s · Respons tidak dapat dibaca. Periksa format respons server.</string>
+    <string name="novel_chat_missing_choice">HTTP %1$d · %2$s · Pilihan jawaban tidak ditemukan. Periksa endpoint Chat Completions.</string>
+    <string name="novel_chat_no_text">HTTP %1$d · %2$s · Tidak ada teks terjemahan yang diterima.</string>
+    <string name="novel_chat_incomplete">HTTP %1$d · %2$s · Terjemahan terpotong sebelum selesai.</string>
+    <string name="novel_chat_provider_error">HTTP %1$d · %2$s · Penyedia mengembalikan kesalahan.</string>
     <string name="novel_translation_invalid_reply">JSON dari server tidak valid atau formatnya tidak sesuai. Periksa alamat API.</string>
     <string name="novel_translation_http_error">Permintaan ke server gagal (HTTP %1$d).</string>
     <string name="novel_translation_model_empty">Daftar model tidak tersedia. Masukkan nama model secara manual.</string>

@@ -30,9 +30,12 @@ internal fun NovelAiTranslationConfiguration.hasRequiredModel(): Boolean =
 	provider.protocol == NovelAiProtocol.DEEPL ||
 		(if (provider == NovelAiProvider.GEMINI) model.removePrefix("models/") else model).isNotBlank()
 
-internal data class TranslationFeedback(val messageId: Int, val number: Long? = null) {
-	fun text(context: Context): String =
-		if (number == null) context.getString(messageId) else context.getString(messageId, number)
+internal data class TranslationFeedback(val messageId: Int, val number: Long? = null, val body: ChatBody? = null) {
+	fun text(context: Context): String = when {
+		body != null -> context.getString(messageId, number, body.name)
+		number != null -> context.getString(messageId, number)
+		else -> context.getString(messageId)
+	}
 }
 
 // A successful Load models opens the picker. Test connection leaves the draft untouched.
@@ -50,6 +53,7 @@ internal fun Result<List<String>>.catalogFeedback(testOnly: Boolean): Translatio
 internal fun Throwable.translationFeedback(): TranslationFeedback {
 	val failure = toNovelTranslationFailure()
 	val cause = failure.cause
+	if (cause is ChatReplyFailure) return TranslationFeedback(cause.reason.messageId, cause.status.toLong(), cause.kind)
 	if (cause is TranslationCleartextDenied) return TranslationFeedback(R.string.novel_translation_cleartext)
 	if (cause is UnknownServiceException && cause.message?.contains("CLEARTEXT", ignoreCase = true) == true) {
 		return TranslationFeedback(R.string.novel_translation_cleartext)

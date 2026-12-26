@@ -1091,6 +1091,12 @@ internal fun Throwable.toNovelTranslationFailure(): NovelTranslationFailure = wh
 		message = message ?: "Translation request was rejected",
 		cause = this,
 	)
+	is ChatReplyFailure -> NovelTranslationFailure(
+		NovelTranslationFailureCategory.INVALID_RESPONSE,
+		statusCode = status,
+		message = message.orEmpty(),
+		cause = this,
+	)
 	is NovelTranslationException.InvalidResponse -> NovelTranslationFailure(
 		NovelTranslationFailureCategory.INVALID_RESPONSE,
 		message = message ?: "Translation provider returned an invalid response",

@@ -210,39 +210,7 @@ class NovelAiTranslationEngine(
 		if (baseUrl.isBlank()) throw NovelTranslationException.Configuration("Base URL is required")
 		val model = normalizeModelId(provider, config.model)
 		if (model.isEmpty()) throw NovelTranslationException.Configuration("Select or enter a model")
-		val body = buildJsonObject {
-			put("model", model)
-			put("messages", buildJsonArray {
-				add(buildJsonObject {
-					put("role", "system")
-					put("content", systemPrompt(request))
-				})
-				add(buildJsonObject {
-					put("role", "user")
-					put("content", userPrompt(request))
-				})
-			})
-		}
-		val response = client.newCall(
-			Request.Builder()
-				.url(baseUrl.toHttpUrl().newBuilder().addPathSegments("chat/completions").build())
-				.header("Authorization", "Bearer $apiKey")
-				.header("User-Agent", USER_AGENT)
-				.post(body.toString().toRequestBody(JSON_MEDIA_TYPE))
-				.build(),
-		).await()
-		response.use {
-			it.requireSuccessful()
-			val root = parseJson(it.body.string()).jsonObject
-			val content = root["choices"]?.jsonArray
-				?.firstOrNull()?.jsonObject
-				?.get("message")?.jsonObject
-				?.get("content")
-				?.let(::extractTextContent)
-				.orEmpty()
-			if (content.isBlank()) throw NovelTranslationException.InvalidResponse("${provider.displayName} returned an empty result")
-			return content.trim()
-		}
+		return client.requestChatTranslation(baseUrl, apiKey, model, systemPrompt(request), userPrompt(request))
 	}
 
 	private suspend fun translateAnthropic(
@@ -378,14 +346,6 @@ class NovelAiTranslationEngine(
 		}
 	}
 
-	private fun extractTextContent(element: kotlinx.serialization.json.JsonElement): String = when (element) {
-		is JsonPrimitive -> element.contentOrNull.orEmpty()
-		is JsonArray -> element.mapNotNull { item ->
-			(item as? JsonObject)?.get("text")?.jsonPrimitive?.contentOrNull
-		}.joinToString("")
-		else -> ""
-	}
-
 	companion object {
 		private const val ANTHROPIC_VERSION = "2023-06-01"
 		private const val MAX_CONTEXT_CHARS = 4000
@@ -398,6 +358,55 @@ class NovelAiTranslationEngine(
 			"embedding",
 			"live",
 		)
+	}
+}
+
+internal suspend fun OkHttpClient.requestChatTranslation(
+	baseUrl: String,
+	apiKey: String,
+	model: String,
+	system: String,
+	user: String,
+): String {
+	val body = buildJsonObject {
+		put("model", model)
+		put("stream", false)
+		put("messages", buildJsonArray {
+			add(buildJsonObject {
+				put("role", "system")
+				put("content", system)
+			})
+			add(buildJsonObject {
+				put("role", "user")
+				put("content", user)
+			})
+		})
+	}
+	val request = Request.Builder()
+		.url(baseUrl.toHttpUrl().newBuilder().addPathSegments("chat/completions").build())
+		.header("Authorization", "Bearer $apiKey")
+		.header("Accept", "application/json")
+		.header("User-Agent", USER_AGENT)
+		.post(body.toString().toRequestBody(JSON_MEDIA_TYPE))
+		.build()
+	// Keep cancellation attached until the last event, including while waiting for body bytes.
+	return suspendCancellableCoroutine { continuation ->
+		val call = newCall(request)
+		continuation.invokeOnCancellation { call.cancel() }
+		call.enqueue(object : Callback {
+			override fun onFailure(call: Call, e: IOException) {
+				continuation.resumeWithException(e)
+			}
+
+			override fun onResponse(call: Call, response: Response) {
+				continuation.resumeWith(runCatching {
+					response.use {
+						it.requireSuccessful()
+						it.readChatTranslation()
+					}
+				})
+			}
+		})
 	}
 }
 

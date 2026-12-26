@@ -63,6 +63,11 @@
     <string name="novel_translation_retry_seconds">429 · Rate or quota limit reached. Try again in %1$d seconds.</string>
     <string name="novel_translation_network">Cannot connect. Check the address, server and network.</string>
     <string name="novel_translation_cleartext">HTTP blocked. Use HTTPS or connect directly to 127.0.0.1 or localhost.</string>
+    <string name="novel_chat_malformed">HTTP %1$d · %2$s · Cannot read the response. Check the server format.</string>
+    <string name="novel_chat_missing_choice">HTTP %1$d · %2$s · No chat choice found. Check the Chat Completions endpoint.</string>
+    <string name="novel_chat_no_text">HTTP %1$d · %2$s · No translation text received.</string>
+    <string name="novel_chat_incomplete">HTTP %1$d · %2$s · The translation was cut short.</string>
+    <string name="novel_chat_provider_error">HTTP %1$d · %2$s · The provider reported an error.</string>
     <string name="novel_translation_invalid_reply">The server returned invalid JSON or an unexpected format. Check the API endpoint.</string>
     <string name="novel_translation_http_error">Server request failed (HTTP %1$d).</string>
     <string name="novel_translation_model_empty">No model list was returned. Enter a model manually.</string>
