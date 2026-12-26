@@ -1,7 +1,6 @@
 package org.koitharu.kotatsu.details.ui.pager
 
 import android.content.Context
-import android.content.ContextWrapper
 import androidx.lifecycle.ViewModelStore
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -13,6 +12,7 @@ import org.koitharu.kotatsu.core.model.MangaSource
 import org.koitharu.kotatsu.core.parser.MangaDataRepository
 import org.koitharu.kotatsu.core.parser.MangaRepository
 import org.koitharu.kotatsu.core.prefs.AppSettings
+import org.koitharu.kotatsu.core.prefs.IsolatedPreferencesContext
 import org.koitharu.kotatsu.details.data.ChapterPersonalRepository
 import org.koitharu.kotatsu.details.data.ChapterProgressRepository
 import org.koitharu.kotatsu.details.data.MangaDetails
@@ -24,7 +24,6 @@ import org.koitharu.kotatsu.history.data.HistoryRepository
 import org.koitharu.kotatsu.local.domain.DeleteLocalMangaUseCase
 import org.koitharu.kotatsu.local.domain.model.LocalManga
 import org.koitharu.kotatsu.local.library.LocalContentReader
-import java.util.UUID
 import javax.inject.Inject
 
 /** Real shared ViewModel mutations and Android preferences, isolated from other runtime tests. */
@@ -43,16 +42,13 @@ class ChapterSortDirectionTestFixture @Inject constructor(
 ) {
 	suspend fun withIsolatedPreferences(block: suspend Session.() -> Unit) {
 		val target = InstrumentationRegistry.getInstrumentation().targetContext
-		val prefs = target.getSharedPreferences("chapter_sort_test_${UUID.randomUUID()}", Context.MODE_PRIVATE)
-		val context = object : ContextWrapper(target) {
-			override fun getSharedPreferences(name: String?, mode: Int) = prefs
-		}
-		val session = Session(context)
-		try {
-			session.block()
-		} finally {
-			session.clearViewModels()
-			check(prefs.edit().clear().commit())
+		IsolatedPreferencesContext(target).use { context ->
+			val session = Session(context)
+			try {
+				session.block()
+			} finally {
+				session.clearViewModels()
+			}
 		}
 	}
 
