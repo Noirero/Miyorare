@@ -45,6 +45,15 @@
 	<string name="fm_details">%1$s\n\nSize: %2$s\nModified: %3$s\nReadable: %4$s · Writable: %5$s\nItems: %6$d</string>
 	<string name="fm_trash">Trash</string>
 	<string name="fm_restore">Restore</string>
+	<string name="fm_pending">Some changes still need verification. Reconnect storage and refresh before permanently deleting affected items.</string>
+	<string name="fm_retention">Trash keeps deleted items, replacements and the original of a move between drives until you restore or permanently delete them. Sizes are recorded at the time of the move. Older items are excluded from totals.</string>
+	<string name="fm_retained">%1$s · %2$s in Trash</string>
+	<string name="fm_legacy">Older item · size checked before deletion</string>
+	<string name="fm_backup">Replaced item</string>
+	<string name="fm_moved">Original from a move between drives</string>
+	<string name="fm_deleted">Deleted item</string>
+	<string name="fm_purge">Delete permanently</string>
+	<string name="fm_confirm_purge">Permanently delete this copy from Trash, including any contents?\n%1$s\n%2$s\nThis cannot be undone.</string>
 	<string name="fm_delete">Delete</string>
 	<string name="fm_confirm">Move %d selected items to Trash? You can restore them from Storage → Trash.</string>
 	<string name="fm_exists">%s already exists. Replacing it moves the entire previous item to Trash.</string>

@@ -26,6 +26,8 @@ internal data class Change(
 	val trashed: File? = null,
 	val restored: File? = null,
 	val restoredFrom: File? = null,
+	val stage: File? = null,
+	val backup: Boolean = false,
 )
 
 /** One commit per top-level item. Completed items survive cancellation of the remaining batch. */
@@ -35,6 +37,7 @@ internal class FileOperations(
 	private val progress: (Long) -> Unit = {},
 	private val before: suspend (Change) -> Unit = {},
 	private val after: suspend (Change) -> Unit = {},
+	private val renameFile: (File, File) -> Boolean = File::renameTo,
 ) {
 	private val buffer = ByteArray(64 * 1024)
 	private var bytes = 0L
@@ -220,9 +223,9 @@ internal class FileOperations(
 					}
 				}
 			}
-			val backup = existing?.let { Change(it.file, null, trashPath(it.file)) }
+			val backup = existing?.let { Change(it.file, null, trashPath(it.file), backup = true) }
 			val change = Change(move?.file, target, if (!direct && move != null) trashPath(move.file) else null,
-				restored = restore, restoredFrom = requested.takeIf { restore != null })
+				restored = restore, restoredFrom = requested.takeIf { restore != null }, stage = stage)
 			if (backup != null) before(backup)
 			before(change)
 			currentCoroutineContext().ensureActive()
@@ -260,6 +263,6 @@ internal class FileOperations(
 		access.checkCurrent()
 		check(from.canonicalFile == from && to.canonicalFile == to && !Files.exists(to.toPath(), NOFOLLOW_LINKS))
 		// Same-volume rename only; never fall back to recursive copy-and-delete here.
-		check(from.renameTo(to))
+		check(renameFile(from, to))
 	}
 }

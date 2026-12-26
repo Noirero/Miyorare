@@ -57,7 +57,8 @@ private data class Page(
 	val rows: List<DiskItem>,
 	val recent: List<File>,
 	val bookmarks: List<File>,
-	val trash: List<TrashItem>,
+	val trash: List<FileRecord>,
+	val pending: Boolean,
 	val partial: Boolean,
 )
 
@@ -122,6 +123,7 @@ internal fun FileManager(files: DeviceFiles, resumed: Boolean, onPickFolder: () 
 	var preview by remember(revision, resumed) { mutableStateOf<DiskItem?>(null) }
 	var detail by remember(revision, resumed) { mutableStateOf<String?>(null) }
 	var deleting by remember(revision, resumed) { mutableStateOf(false) }
+	var purging by remember(revision, resumed) { mutableStateOf<Pair<FileRecord, TreeProof>?>(null) }
 	var conflict by remember { mutableStateOf<Conflict?>(null) }
 	var progress by remember { mutableStateOf<Progress?>(null) }
 	var active by remember { mutableStateOf<Job?>(null) }
@@ -156,7 +158,7 @@ internal fun FileManager(files: DeviceFiles, resumed: Boolean, onPickFolder: () 
 				}
 				val bookmarks = visible(places.getStringSet(STARS, emptySet()).orEmpty())
 				Page(access, rows, if (dir == null) visible(recent) else emptyList(), bookmarks,
-					if (dir == null) files.trash(access) else emptyList(), partial)
+					if (dir == null) files.trash(access) else emptyList(), files.pending(), partial)
 			}
 		} catch (e: CancellationException) {
 			throw e
@@ -286,11 +288,34 @@ internal fun FileManager(files: DeviceFiles, resumed: Boolean, onPickFolder: () 
 							items(list) { TextButton(onClick = { navigate(it) }) { Text(it.path) } }
 						}
 						item { Heading(R.string.fm_trash) }
+						if (data.pending) item {
+							Text(stringResource(R.string.fm_pending))
+							Action(R.string.fm_refresh) { refresh++ }
+						}
 						if (data.trash.isEmpty()) item { Text(stringResource(R.string.fm_empty)) }
-						items(data.trash) { item ->
-							Row(verticalAlignment = Alignment.CenterVertically) {
-								Text(item.original.path, Modifier.weight(1f))
-								Action(R.string.fm_restore) { single { restore(item.stored, item.original, item.owned) } }
+						else item { Text(stringResource(R.string.fm_retention)) }
+						for ((volume, records) in data.trash.groupBy { data.access.volume(it.original) }) {
+							item {
+								val total = records.sumOf { it.proof?.bytes ?: 0L }
+								HeadingText(stringResource(R.string.fm_retained, volume.path, Formatter.formatFileSize(context, total)))
+							}
+							items(records) { item ->
+								val kind = when {
+									item.proof == null -> R.string.fm_legacy
+									item.change.backup -> R.string.fm_backup
+									item.change.target != null -> R.string.fm_moved
+									else -> R.string.fm_deleted
+								}
+								Text(item.original.path)
+								Text(stringResource(kind) + (item.proof?.let { " · " + Formatter.formatFileSize(context, it.bytes) } ?: ""))
+								Strip {
+									Action(R.string.fm_restore) { single { restore(item.stored, item.original, item.owned) } }
+									Action(R.string.fm_purge) { run {
+										val proof = withContext(Dispatchers.IO) { files.inspect(item) }
+										data.access.checkCurrent()
+										purging = item to proof
+									} }
+								}
 							}
 						}
 					}
@@ -403,6 +428,16 @@ internal fun FileManager(files: DeviceFiles, resumed: Boolean, onPickFolder: () 
 		if (resumed && permitted) preview?.let { Preview(files, it, { preview = null }) { external(listOf(it), false) } }
 		detail?.let { message -> Notice(message) { detail = null } }
 		if (failed) Notice(stringResource(R.string.fm_error)) { failed = false }
+		purging?.let { (item, proof) ->
+			AlertDialog(onDismissRequest = { purging = null },
+				text = { Text(stringResource(R.string.fm_confirm_purge, item.original.path,
+					Formatter.formatFileSize(context, proof.bytes))) },
+				confirmButton = { Action(R.string.fm_purge) {
+					purging = null
+					run { withContext(Dispatchers.IO) { files.purge(item, proof) } }
+				} },
+				dismissButton = { Action(R.string.fm_cancel) { purging = null } })
+		}
 		if (deleting) AlertDialog(
 			onDismissRequest = { deleting = false },
 			text = { Text(stringResource(R.string.fm_confirm, batch.size)) },
@@ -476,8 +511,11 @@ private fun Strip(content: @Composable RowScope.() -> Unit) {
 }
 
 @Composable
-private fun Heading(label: Int) {
-	Text(stringResource(label), Modifier.padding(vertical = 12.dp), color = MaterialTheme.colorScheme.primary,
+private fun Heading(label: Int) = HeadingText(stringResource(label))
+
+@Composable
+private fun HeadingText(label: String) {
+	Text(label, Modifier.padding(vertical = 12.dp), color = MaterialTheme.colorScheme.primary,
 		style = MaterialTheme.typography.titleMedium)
 }
 

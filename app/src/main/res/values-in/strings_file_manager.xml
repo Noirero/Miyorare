@@ -45,6 +45,15 @@
 	<string name="fm_details">%1$s\n\nUkuran: %2$s\nDiubah: %3$s\nBisa dibaca: %4$s · Bisa ditulis: %5$s\nJumlah item: %6$d</string>
 	<string name="fm_trash">Sampah</string>
 	<string name="fm_restore">Pulihkan</string>
+	<string name="fm_pending">Sebagian perubahan masih perlu diverifikasi. Sambungkan kembali penyimpanan dan segarkan sebelum menghapus item terkait secara permanen.</string>
+	<string name="fm_retention">Sampah menyimpan item yang dihapus, ditimpa, dan salinan asal pindahan antarpenyimpanan sampai Anda memulihkan atau menghapusnya secara permanen. Ukuran dicatat saat dipindahkan. Item lama tidak masuk hitungan.</string>
+	<string name="fm_retained">%1$s · %2$s di Sampah</string>
+	<string name="fm_legacy">Item lama · ukuran diperiksa sebelum dihapus</string>
+	<string name="fm_backup">Item yang ditimpa</string>
+	<string name="fm_moved">Salinan asal pindahan antarpenyimpanan</string>
+	<string name="fm_deleted">Item yang dihapus</string>
+	<string name="fm_purge">Hapus permanen</string>
+	<string name="fm_confirm_purge">Hapus permanen salinan ini beserta seluruh isinya dari Sampah?\n%1$s\n%2$s\nTindakan ini tidak dapat dibatalkan.</string>
 	<string name="fm_delete">Hapus</string>
 	<string name="fm_confirm">Pindahkan %d item terpilih ke Sampah? Pulihkan lewat Penyimpanan → Sampah.</string>
 	<string name="fm_exists">%s sudah ada. Jika ditimpa, seluruh item lama akan dipindahkan ke Sampah.</string>

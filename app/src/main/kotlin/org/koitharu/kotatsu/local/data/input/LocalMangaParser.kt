@@ -676,13 +676,16 @@ class LocalMangaParser(
 		private val REGEX_PARENT_PATH_PREFIX = Regex("^(/\\.\\.)+")
 
 		@Blocking
-		fun getOrNull(file: File, ignoreArchiveIndex: Boolean = false): LocalMangaParser? = if (
-			file.canRead() &&
-			(file.isZipArchive || file.isPdfFile || file.isEpubFile || (file.isDirectory && file.hasMangaContent()))
-		) {
-			LocalMangaParser(file, ignoreArchiveIndex = ignoreArchiveIndex)
-		} else {
-			null
+		fun getOrNull(file: File, ignoreArchiveIndex: Boolean = false, incomplete: () -> Unit = {}): LocalMangaParser? {
+			if (!file.canRead()) {
+				incomplete()
+				return null
+			}
+			if (file.isZipArchive || file.isPdfFile || file.isEpubFile ||
+				(file.isDirectory && file.hasMangaContent(incomplete = incomplete))) {
+				return LocalMangaParser(file, ignoreArchiveIndex = ignoreArchiveIndex)
+			}
+			return null
 		}
 
 		suspend fun find(roots: Iterable<File>, manga: Manga): LocalMangaParser? = channelFlow {

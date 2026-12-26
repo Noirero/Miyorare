@@ -45,7 +45,7 @@ class LocalDocuments @Inject constructor(@ApplicationContext private val context
             ?: throw IOException("Folder is unavailable")
     }
 
-    fun access(root: Node, cancelled: () -> Unit): LocalTreeScanner.Access = object : LocalTreeScanner.Access {
+    fun access(root: Node, visible: (Node) -> Boolean = { true }, cancelled: () -> Unit): LocalTreeScanner.Access = object : LocalTreeScanner.Access {
         // A node returned by children() is already proven to be inside the selected tree by
         // traversal from an authorized directory. Keep that proof instead of asking SAF
         // providers to implement isChildDocument(), which is optional/inconsistent in practice.
@@ -53,7 +53,7 @@ class LocalDocuments @Inject constructor(@ApplicationContext private val context
 
         override fun children(directory: Node): MutableList<Node> {
             check(directory.key in traversed) { "Document outside selected folder" }
-            return this@LocalDocuments.childrenUnchecked(directory).also { children ->
+            return this@LocalDocuments.childrenUnchecked(directory).filter(visible).also { children ->
                 children.forEach { traversed += it.key }
             }.toMutableList()
         }
@@ -256,6 +256,9 @@ class LocalDocuments @Inject constructor(@ApplicationContext private val context
         val result = ArrayList<Node>()
         val cursor = resolver.query(uri, columns, null, null, null) ?: throw IOException("Folder provider is unavailable")
         cursor.use { c ->
+            if (c.extras.getBoolean(DocumentsContract.EXTRA_LOADING) || c.extras.getString(DocumentsContract.EXTRA_ERROR) != null) {
+                throw IOException("Incomplete folder listing")
+            }
             while (c.moveToNext()) {
                 val id = c.getString(0)
                 val docUri = DocumentsContract.buildDocumentUriUsingTree(uri, id)
@@ -270,11 +273,12 @@ class LocalDocuments @Inject constructor(@ApplicationContext private val context
     private fun fileNode(file: File): Node = Node(file.canonicalPath, file.toUri().toString(), file.name,
         file.isDirectory, if (file.isFile) file.length() else 0L, file.lastModified())
 
-    suspend fun withAccess(uri: String, block: (Node, LocalTreeScanner.Access) -> LocalTreeScanner.Result): LocalTreeScanner.Result =
+    suspend fun withAccess(uri: String, visible: (Node) -> Boolean, block: (Node, LocalTreeScanner.Access) -> LocalTreeScanner.Result): LocalTreeScanner.Result =
         withContext(Dispatchers.IO) {
             val coroutine = currentCoroutineContext()
             val selected = root(uri)
-            block(selected, access(selected) { coroutine.ensureActive() })
+            check(visible(selected))
+            block(selected, access(selected, visible) { coroutine.ensureActive() })
         }
 }
 

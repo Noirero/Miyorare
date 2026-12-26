@@ -35,6 +35,12 @@ import org.koitharu.kotatsu.local.data.importer.NativePdfImport
 import org.koitharu.kotatsu.local.data.input.EpubParser
 import org.koitharu.kotatsu.local.data.input.LocalMangaParser
 import org.koitharu.kotatsu.local.data.localPhysicalRemovalMutex
+import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
+import org.koitharu.kotatsu.local.files.FileAccess
+import org.koitharu.kotatsu.local.files.NormalFilePolicy
+import org.koitharu.kotatsu.local.files.nodes
+import org.koitharu.kotatsu.local.files.visibleNode
+import org.koitharu.kotatsu.local.files.visibleUri
 import java.io.File
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -48,6 +54,7 @@ class SmartLocalLibrary @Inject constructor(
     private val documents: LocalDocuments, private val contentReader: LocalContentReader,
     private val dataRepository: MangaDataRepository, private val db: MangaDatabase,
     private val coverCache: SmartLocalCoverCache,
+    private val policy: NormalFilePolicy,
 ) {
     // Disposable, independently budgeted chapter-gallery thumbnails. Never store reader pages.
     private val chapterGalleryCache by lazy {
@@ -58,6 +65,9 @@ class SmartLocalLibrary @Inject constructor(
     private val prefs by lazy { context.getSharedPreferences("smart_local_library", Context.MODE_PRIVATE) }
     private val indexFile get() = AtomicFile(File(context.filesDir, "smart-local-index.json"))
     private val mutableState = MutableStateFlow(LocalLibrarySnapshot())
+    private var loadedRevision: PrivateFavouritesIsolation.SearchRevision? = null
+    internal var protectedBooks = emptyList<LocalBook>()
+        private set
     val state: StateFlow<LocalLibrarySnapshot> get() = mutableState
     private val mutableChanges = MutableSharedFlow<Unit>()
     val changes = mutableChanges.asSharedFlow()
@@ -71,7 +81,8 @@ class SmartLocalLibrary @Inject constructor(
 
     suspend fun initialize() = withContext(Dispatchers.IO) {
         mutex.withLock {
-            if (state.value.initialized) return@withLock
+            val revision = PrivateFavouritesIsolation.searchRevision.value
+            if (state.value.initialized && loadedRevision == revision) return@withLock
             val roots = readRoots()
             val exclusions = readExclusions().keys
             val saved = runCatchingCancellable {
@@ -88,8 +99,26 @@ class SmartLocalLibrary @Inject constructor(
                 runCatching { LocalDiagnosis(json.getString("root"), json.optJSONObject("node")?.toNode(),
                     json.getString("reason"), json.optJSONArray("candidates")?.objects()?.map { it.toNode() }.orEmpty()) }.getOrNull()
             }.orEmpty().filter { it.rootUri in roots.map { r -> r.uri } }
-            mutableState.value = LocalLibrarySnapshot(roots, books, diagnoses, exclusions.size, true)
+            val access = policy.snapshot(books, roots)
+            val snapshot = LocalLibrarySnapshot(roots, books, diagnoses, exclusions.count { access.visibleKey(it) }, true).visible(access)
+            check(PrivateFavouritesIsolation.publishIfCurrent(revision) {
+                protectedBooks = books.filter { access.isPrivate(it.id) }
+                loadedRevision = revision
+                mutableState.value = snapshot
+            })
         }
+    }
+
+    private fun LocalLibrarySnapshot.visible(access: FileAccess): LocalLibrarySnapshot {
+        val folders = roots.filter { access.visibleUri(it.uri) }
+        val visible = folders.mapTo(HashSet()) { it.uri }
+        return copy(roots = folders, books = books.filter { book ->
+            book.rootUri in visible && book.nodes().all(access::visibleNode) &&
+                (book.cover == null || access.visibleUri(book.cover))
+        }, diagnoses = diagnoses.filter { issue ->
+            issue.rootUri in visible && (issue.node == null || access.visibleNode(issue.node)) &&
+                issue.candidates.all(access::visibleNode)
+        })
     }
 
     suspend fun addRoot(uri: Uri) = withContext(Dispatchers.IO) {
@@ -99,7 +128,10 @@ class SmartLocalLibrary @Inject constructor(
 
     private suspend fun registerRoot(uri: Uri) {
         initialize()
+        val access = policy.snapshot(state.value.books + protectedBooks, state.value.roots)
+        check(access.visibleUri(uri.toString()))
         val selected = documents.root(uri.toString())
+        check(access.visibleNode(selected))
         check(selected.directory) { "Choose a folder" }
         if (uri.scheme == "content") {
             val resolver = context.contentResolver
@@ -115,9 +147,10 @@ class SmartLocalLibrary @Inject constructor(
                     "This folder overlaps an existing Local Folder"
                 }
             }
-            val roots = state.value.roots + LocalFolder(uri.toString(), selected.name)
-            saveRoots(roots)
-            publishLocked(state.value.copy(roots = roots))
+            access.checkCurrent()
+            val added = LocalFolder(uri.toString(), selected.name)
+            saveRoots(readRoots().filterNot { it.uri == added.uri } + added)
+            publishLocked(state.value.copy(roots = state.value.roots + added))
         }
     }
 
@@ -142,7 +175,7 @@ class SmartLocalLibrary @Inject constructor(
         initialize()
         mutex.withLock {
             val roots = state.value.roots.filterNot { it.uri == uri }
-            saveRoots(roots)
+            saveRoots(readRoots().filterNot { it.uri == uri })
             publishLocked(state.value.copy(roots = roots, books = state.value.books.filterNot { it.rootUri == uri },
                 diagnoses = state.value.diagnoses.filterNot { it.rootUri == uri }))
         }
@@ -158,7 +191,8 @@ class SmartLocalLibrary @Inject constructor(
         if (selectedRoots != null && selectedRoots.isEmpty()) return@withContext
         if (selectedIds != null && selectedIds.isEmpty()) return@withContext
         mutex.withLock {
-            val previous = state.value
+            val access = policy.snapshot(state.value.books + protectedBooks, state.value.roots)
+            val previous = state.value.visible(access)
             val previousByKey = previous.books.associateBy { it.node.key }
             val exclusions = readExclusions().keys
             val authorOverrides = JSONObject(prefs.getString("author_overrides", "{}").orEmpty())
@@ -178,7 +212,7 @@ class SmartLocalLibrary @Inject constructor(
                 currentCoroutineContext().ensureActive()
                 val result = runCatchingCancellable {
                     if (selectedIds == null) {
-                        documents.withAccess(root.uri) { node, access -> LocalTreeScanner().scan(node, access, confirmed, exclusions) }
+                        documents.withAccess(root.uri, access::visibleNode) { node, tree -> LocalTreeScanner().scan(node, tree, confirmed, exclusions) }
                     } else {
                         val result = LocalTreeScanner.Result()
                         for (target in targets.filter { it.rootUri == root.uri }) {
@@ -187,8 +221,8 @@ class SmartLocalLibrary @Inject constructor(
                             check(documents.contains(rootNode, target.node)) { "Selected collection outside its root" }
                             val coroutine = currentCoroutineContext()
                             val scanned = if (target.node.directory) {
-                                val access = documents.access(target.node) { coroutine.ensureActive() }
-                                LocalTreeScanner().scan(target.node, access, confirmed + target.node.key, exclusions)
+                                val tree = documents.access(target.node, access::visibleNode) { coroutine.ensureActive() }
+                                LocalTreeScanner().scan(target.node, tree, confirmed + target.node.key, exclusions)
                             } else {
                                 LocalTreeScanner().scanFile(documents.stat(rootNode, target.node))
                             }
@@ -238,15 +272,18 @@ class SmartLocalLibrary @Inject constructor(
                 }
                 scanned.issues.forEach { diagnoses += LocalDiagnosis(root.uri, it.node, it.reason, it.candidates) }
             }
-            val snapshot = previous.copy(books = books.values.toList(), diagnoses = diagnoses, excludedCount = exclusions.size)
+            val snapshot = previous.copy(books = books.values.toList(), diagnoses = diagnoses,
+                excludedCount = exclusions.count { access.visibleKey(it) }).visible(access)
             // One Room transaction avoids paying transaction setup/commit cost once per title in
             // large Smart Local collections. Nested storeManga() calls reuse this transaction.
             db.withTransaction {
                 for (book in snapshot.books) {
                     currentCoroutineContext().ensureActive()
+                    access.checkCurrent()
                     dataRepository.storeManga(book.toManga(showExtensions, true), replaceExisting = true)
                 }
             }
+            access.checkCurrent()
             publishLocked(snapshot)
         }
         mutableChanges.emit(Unit)
@@ -270,7 +307,8 @@ class SmartLocalLibrary @Inject constructor(
             val exclusions = readExclusions().toMutableMap()
             targets.forEach { exclusions[it.node.key] = it.node.name }
             saveExclusions(exclusions)
-            publishLocked(state.value.copy(books = state.value.books.filterNot { it.id in ids }, excludedCount = exclusions.size))
+            publishLocked(state.value.copy(books = state.value.books.filterNot { it.id in ids },
+                excludedCount = state.value.excludedCount + targets.size))
         }
         mutableChanges.emit(Unit)
     }
@@ -446,13 +484,27 @@ class SmartLocalLibrary @Inject constructor(
         mutex.withLock { publishLocked(state.value.copy(books = state.value.books.map { if (ids == null || it.id in ids) it.copy(newChapters = 0) else it })) }
     }
 
-    suspend fun excluded(): Map<String, String> = withContext(Dispatchers.IO) { readExclusions() }
+    private fun FileAccess.visibleKey(key: String): Boolean {
+        if (key.startsWith('/')) return allowsLocation(File(key))
+        val authority = key.substringBefore(':')
+        val id = key.substringAfter(':')
+        val uri = android.provider.DocumentsContract.buildDocumentUri(authority, id)
+        return visibleNode(Node(key, uri.toString(), "", false, 0L, 0L))
+    }
+
+    suspend fun excluded(): Map<String, String> = withContext(Dispatchers.IO) {
+        initialize()
+        val access = policy.snapshot(state.value.books + protectedBooks, state.value.roots)
+        readExclusions().filterKeys { access.visibleKey(it) }
+    }
     suspend fun restore(key: String) = withContext(Dispatchers.IO) {
         initialize()
         mutex.withLock {
+            val access = policy.snapshot(state.value.books + protectedBooks, state.value.roots)
+            check(access.visibleKey(key))
             val exclusions = readExclusions().toMutableMap().also { it.remove(key) }
             saveExclusions(exclusions)
-            publishLocked(state.value.copy(excludedCount = exclusions.size))
+            publishLocked(state.value.copy(excludedCount = exclusions.keys.count { access.visibleKey(it) }))
         }
         scan()
     }
@@ -515,7 +567,8 @@ class SmartLocalLibrary @Inject constructor(
                 }
                 val exclusions = readExclusions().toMutableMap().also { it[book.node.key] = book.node.name }
                 saveExclusions(exclusions)
-                publishLocked(state.value.copy(books = state.value.books.filterNot { it.id == book.id }, excludedCount = exclusions.size))
+                publishLocked(state.value.copy(books = state.value.books.filterNot { it.id == book.id },
+                    excludedCount = state.value.excludedCount + 1))
             }
         } } } catch (error: Exception) {
             withContext(NonCancellable) { runCatching { scan() } }
@@ -780,6 +833,7 @@ class SmartLocalLibrary @Inject constructor(
     }
 
     suspend fun setDisplayOptions(extensions: Boolean, filter: LocalReadingFilter = readingFilter, order: LocalLibrarySort = sort) = withContext(Dispatchers.IO) {
+        initialize()
         check(prefs.edit().putBoolean("extensions", extensions).putString("filter", filter.name).putString("sort", order.name).commit())
         db.withTransaction {
             for (book in state.value.books) {
@@ -1032,14 +1086,18 @@ class SmartLocalLibrary @Inject constructor(
     }
     private fun saveExclusions(exclusions: Map<String, String>) { check(prefs.edit().putString("exclusions", JSONObject(exclusions).toString()).commit()) }
     private fun publishLocked(snapshot: LocalLibrarySnapshot) {
-        val json = JSONObject().put("version", 1).put("books", JSONArray(snapshot.books.map { it.toJson() }))
+        val revision = checkNotNull(loadedRevision)
+        check(PrivateFavouritesIsolation.searchRevision.value == revision)
+        // Retain the association between a Private SAF id and its physical paths across restarts.
+        val saved = snapshot.books + protectedBooks
+        val json = JSONObject().put("version", 1).put("books", JSONArray(saved.map { it.toJson() }))
             .put("diagnoses", JSONArray(snapshot.diagnoses.map { d -> JSONObject().put("root", d.rootUri).put("node", d.node?.toJson()).put("reason", d.reason).put("candidates", JSONArray(d.candidates.map { it.toJson() })) }))
         val file = indexFile
         val output = file.startWrite()
         try {
             output.write(json.toString().toByteArray()); file.finishWrite(output)
         } catch (e: Throwable) { file.failWrite(output); throw e }
-        mutableState.value = snapshot
+        check(PrivateFavouritesIsolation.publishIfCurrent(revision) { mutableState.value = snapshot })
     }
     private inline fun <reified T : Enum<T>> enumValue(value: String?, default: T): T = enumValues<T>().firstOrNull { it.name == value } ?: default
 }

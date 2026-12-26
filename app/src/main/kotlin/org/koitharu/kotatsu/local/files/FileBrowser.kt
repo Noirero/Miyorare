@@ -77,14 +77,21 @@ internal class FileAccess(
 
 	fun isPrivate(id: Long?): Boolean = id != null && id in privateIds
 
+	fun insideSharedDownloads(file: File) = sharedDownloads.any { file.under(it) }
+
 	fun allows(file: File, writing: Boolean = false, restoringOwner: Boolean = false): Boolean {
 		checkCurrent()
 		val root = volumes.firstOrNull { file.under(it) } ?: return false
-		if (!file.isAbsolute || file.normalize() != file) return false
 		if (file.under(File(root, "Android/data")) || file.under(File(root, "Android/obb"))) return false
+		if (writing && (file == root || file.path.lowercase() in immutable)) return false
+		return allowsLocation(file, writing, restoringOwner)
+	}
+
+	// A SAF grant or an app-owned directory supplies its own read boundary, never write authority.
+	fun allowsLocation(file: File, writing: Boolean = false, restoringOwner: Boolean = false): Boolean {
+		checkCurrent()
+		if (!file.isAbsolute || file.normalize() != file) return false
 		if (file.path.split('/').any { it.equals(BIN, true) || it.startsWith(TEMP, true) }) return false
-		val path = file.path.lowercase()
-		if (writing && (file == root || path in immutable)) return false
 		var owned = false
 		var part = file.path
 		while (part.isNotEmpty()) {
@@ -92,7 +99,7 @@ internal class FileAccess(
 			if (part in owners) owned = true
 			part = part.substringBeforeLast('/', "")
 		}
-		if (!restoringOwner && !owned && sharedDownloads.any { file.under(it) } &&
+		if (!restoringOwner && !owned && insideSharedDownloads(file) &&
 			(writing || file.path !in ownerParents)) return false
 		return try {
 			file.canonicalFile == file && !Files.isSymbolicLink(file.toPath())
