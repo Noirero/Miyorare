@@ -60,6 +60,7 @@ class LocalListViewModel @Inject constructor(
 	@LocalStorageChanges localStorageChanges: SharedFlow<LocalManga?>,
 	private val mangaListMapper: MangaListMapper,
 	val library: SmartLocalLibrary,
+	val deviceFiles: org.koitharu.kotatsu.local.files.DeviceFiles,
 	private val db: MangaDatabase,
 	@ApplicationContext private val context: Context,
 ) : MangaListViewModel(settings, mangaDataRepository, localStorageChanges), FilterCoordinator.Owner {

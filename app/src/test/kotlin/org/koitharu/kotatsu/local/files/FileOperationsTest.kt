@@ -1,0 +1,153 @@
+package org.koitharu.kotatsu.local.files
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.nio.file.Files
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+
+class FileOperationsTest {
+	@get:Rule val temp = TemporaryFolder()
+	private val root get() = temp.root.canonicalFile
+	private val access get() = FileAccess(listOf(root))
+	private fun folder(name: String) = root.child(name).apply { check(mkdir()) }
+	private fun text(name: String) = root.child(name).apply { writeText(name) }
+
+	@Test fun copyMoveRenameTrashAndUndo() = runBlocking {
+		val changes = mutableListOf<Change>()
+		val ops = FileOperations(access, { error("Unexpected collision") }, after = { changes.add(it) })
+		val a = text("first")
+		val b = folder("out").child("second")
+		val c = root.child("third")
+		ops.paste(access.item(a), b, false)
+		assertEquals(a.readText(), b.readText())
+		ops.paste(access.item(b), c, true)
+		assertFalse(b.exists())
+		assertEquals(a.readText(), c.readText())
+		ops.trash(access.item(c))
+		assertFalse(c.exists())
+		val stored = requireNotNull(changes.last().trashed)
+		assertEquals(a.readText(), stored.readText())
+		ops.restore(stored, c)
+		assertEquals(a.readText(), c.readText())
+		assertFalse(stored.exists())
+	}
+
+	@Test fun allConflictChoicesAndFailedPreparationKeepOldBytes() = runBlocking {
+		val a = text("a")
+		val b = text("b")
+		val original = access.item(a)
+		for (choice in listOf(Collision.SKIP, Collision.KEEP_BOTH)) {
+			FileOperations(access, { choice }).paste(original, b, false)
+			assertEquals("b", b.readText())
+		}
+		assertEquals("a", root.child("b (1)").readText())
+		val interrupted = FileOperations(access, { Collision.REPLACE }, progress = { throw CancellationException() })
+		assertTrue(runCatching { interrupted.paste(original, b, false) }.exceptionOrNull() is CancellationException)
+		assertEquals("b", b.readText())
+		assertFalse(root.list()!!.any { it.startsWith(TEMP) })
+		val changed = mutableListOf<Change>()
+		FileOperations(access, { Collision.REPLACE }, after = { changed.add(it) }).paste(original, b, false)
+		assertEquals("a", b.readText())
+		assertEquals("b", requireNotNull(changed.first().trashed).readText())
+		assertTrue(runCatching { interrupted.paste(original, a, true) }.isFailure)
+		assertEquals("a", a.readText())
+	}
+
+	@Test fun zipRoundTripAndTraversalRejection() = runBlocking {
+		val dir = folder("images")
+		dir.child("1.jpg").writeText("page")
+		val zip = root.child("safe.zip")
+		val out = root.child("extract")
+		val ops = FileOperations(access, { error("Unexpected collision") })
+		ops.compress(listOf(access.item(dir)), zip)
+		ops.extract(access.item(zip), out)
+		assertEquals("page", out.child("images").child("1.jpg").readText())
+		val bad = root.child("bad.zip")
+		ZipOutputStream(bad.outputStream()).use { it.putNextEntry(ZipEntry("../escaped")) }
+		assertTrue(runCatching { ops.extract(access.item(bad), root.child("unsafe")) }.isFailure)
+		assertFalse(root.child("unsafe").exists())
+		assertFalse(root.child("escaped").exists())
+	}
+
+	@Test fun cutBetweenVolumeRootsPublishesVerifiedTreeAndRetainsRecoveryCopy() = runBlocking {
+		val phone = folder("phone")
+		val card = folder("card")
+		val source = phone.child("album").apply { mkdir() }
+		source.child("page.png").writeText("original")
+		val target = card.child("album")
+		val volumes = FileAccess(listOf(phone, card))
+		var change: Change? = null
+		val ops = FileOperations(volumes, { error("Unexpected collision") }, after = { change = it })
+		ops.paste(volumes.item(source), target, true)
+		assertFalse(source.exists())
+		assertEquals("original", target.child("page.png").readText())
+		assertEquals("original", requireNotNull(change?.trashed).child("page.png").readText())
+	}
+
+	@Test fun directoryTransferCannotCreateRestrictedPathsOrRecurseIntoItself() = runBlocking {
+		val source = folder("innocent")
+		source.child("data").mkdir()
+		val ops = FileOperations(access, { Collision.REPLACE })
+		val item = access.item(source)
+		assertTrue(runCatching { ops.paste(item, source.child("nested"), false) }.isFailure)
+		assertTrue(runCatching { ops.paste(item, root.child("Android"), true) }.isFailure)
+		assertTrue(source.child("data").isDirectory)
+	}
+
+	@Test fun normalCannotDiscoverOrTransferProtectedTreesEvenWithHiddenFiles() = runBlocking {
+		val downloads = folder("downloads")
+		val allowed = downloads.child("allowed").apply { writeText("test") }
+		downloads.child("unknown").writeText("test")
+		val parent = folder("public")
+		val privateDir = parent.child("private").apply { mkdir() }
+		val secret = privateDir.child(".secret").apply { writeText("secret") }
+		val link = root.child("shortcut")
+		Files.createSymbolicLink(link.toPath(), secret.toPath())
+		val normal = FileAccess(listOf(root), setOf(privateDir), setOf(downloads), setOf(allowed))
+		assertTrue(normal.list(root, "secret", hidden = true).isEmpty())
+		assertEquals(listOf(allowed), normal.list(downloads).map { it.file })
+		assertFalse(normal.allows(link))
+		assertFalse(normal.allows(parent, writing = true))
+		assertFalse(normal.allows(File(root, "Android/data/other")))
+		assertFalse(normal.allows(File(root, "android/OBB")))
+		val ops = FileOperations(normal, { error("Unexpected collision") })
+		assertTrue(runCatching { ops.paste(normal.item(parent), root.child("copy"), false) }.isFailure)
+		assertTrue(runCatching { ops.compress(listOf(normal.item(parent)), root.child("bad.zip")) }.isFailure)
+		assertFalse(root.child("copy").exists())
+		assertTrue(secret.exists())
+	}
+
+	@Test fun revokedPermissionAndStaleSelectionFailClosed() = runBlocking {
+		var allowed = true
+		val file = text("a")
+		val guarded = FileAccess(listOf(root)) { allowed }
+		val item = guarded.item(file)
+		allowed = false
+		assertTrue(runCatching { guarded.list(root) }.isFailure)
+		assertTrue(runCatching { guarded.verify(item) }.isFailure)
+		allowed = true
+		file.writeText("replacement")
+		assertTrue(runCatching { FileOperations(guarded, { Collision.SKIP }).trash(item) }.isFailure)
+		assertEquals("replacement", file.readText())
+	}
+
+	@Test fun largeDirectorySearchAndFilter() = runBlocking {
+		repeat(2000) { text("photo-$it.jpg") }
+		text(".hidden.jpg")
+		text("photo.txt")
+		assertEquals(2000, access.list(root, "photo", FileKind.IMAGE).size)
+		assertEquals(2002, access.list(root, hidden = true).size)
+		var calls = 0
+		val cancelling = FileAccess(listOf(root)) {
+			if (++calls > 10) throw CancellationException()
+			true
+		}
+		assertTrue(runCatching { cancelling.list(root, "photo") }.exceptionOrNull() is CancellationException)
+	}
+}

@@ -4,8 +4,27 @@ import androidx.compose.ui.graphics.toArgb
 import org.junit.Assert.*
 import org.junit.Test
 import org.koitharu.kotatsu.core.prefs.*
+import org.koitharu.kotatsu.local.files.fileInk
+import org.koitharu.kotatsu.local.files.fileSurface
 
 class SurfacePaletteTest {
+	@Test fun fileManagerRowsUseCustomRedAndEmeraldRoles() {
+		for (dark in listOf(true, false)) {
+			val selections = listOf(MiyorareThemePreset.CUSTOM, MiyorareThemePreset.EMERALD).map { preset ->
+				val scheme = resolveMiyorareThemeColors(
+					paletteSource = MiyorareModernPaletteSource.MATCH_THEME, preset = preset,
+					customAccent = "#FC0000", darkTheme = dark, amoled = false, effectLevel = VisualEffectLevel.BALANCED,
+				).colorScheme
+				assertEquals(scheme.surface, scheme.fileSurface(false))
+				assertEquals(scheme.onSurface, scheme.fileInk(false))
+				assertEquals(scheme.primaryContainer, scheme.fileSurface(true))
+				assertEquals(scheme.onPrimaryContainer, scheme.fileInk(true))
+				scheme.fileSurface(true)
+			}
+			assertNotEquals(selections.first(), selections.last())
+		}
+	}
+
 	@Test fun customRedAndEmeraldUseTheActiveSchemeOnLightAndDarkArtwork() {
 		for ((dark, amoled) in listOf(true to false, false to false, true to true)) {
 			val identities = mutableSetOf<Int>()

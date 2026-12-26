@@ -177,6 +177,7 @@ class LocalListFragment : MangaListFragment(), FilterCoordinator.Owner {
 			setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
 			setContent {
 				LocalFilesPager(
+					files = viewModel.deviceFiles,
 					overview = main.root,
 					collection = collection,
 					resumed = lifecycleState.collectAsState().value == Lifecycle.State.RESUMED,

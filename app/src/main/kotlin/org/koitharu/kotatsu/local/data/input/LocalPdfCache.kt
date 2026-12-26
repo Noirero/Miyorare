@@ -57,6 +57,10 @@ object LocalPdfCache {
 		openRenderer(file) { if (it.pageCount <= 0) throw IOException("PDF has no readable pages") }
 	}
 
+	internal fun previewPage(file: File, page: Int) = withRenderPermit {
+		openRenderer(file) { it.render(page, 1440) to it.pageCount }
+	}
+
 	fun renderCover(pdf: File): File? = runCatching {
 		val outputDir = cacheDirFor(pdf)
 		val coverFile = File(outputDir, COVER_FILE_NAME)
