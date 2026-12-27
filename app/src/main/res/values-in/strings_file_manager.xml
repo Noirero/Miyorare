@@ -73,6 +73,9 @@
 	<string name="fm_whole_folder">Seluruh isi folder terpilih ikut diproses, termasuk berkas tersembunyi dan item di luar hasil pencarian.</string>
 	<string name="fm_incoming">Asal item: %s</string>
 	<string name="fm_paste_target">Tempel ke %s?</string>
+	<string name="fm_leave_downloads">Pindahkan ke luar lokasi unduhan terkelola?</string>
+	<string name="fm_leave_downloads_detail">Tujuan: %s\n\nPemindahan ini dapat menghilangkan tanda Sudah diunduh. Indeks unduhan mungkin tidak lagi mengenali berkas sebagai milik koleksi ini. Batalkan agar semua berkas tetap di tempat semula.</string>
+	<string name="fm_move_anyway">Tetap pindahkan</string>
 	<string name="fm_recreate">Folder asal tidak ditemukan. Buat kembali folder yang hilang dan pulihkan item ini?\n%s</string>
 	<string name="fm_trash_unreadable">Catatan atau lokasi Sampah yang tidak terbaca: %d. Semuanya dibiarkan utuh.</string>
 	<string name="fm_finishing">Menyelesaikan item saat ini dan memperbarui koleksi. Tahap ini tidak dapat dibatalkan.</string>

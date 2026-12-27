@@ -70,6 +70,7 @@ internal class FileAccess(
 	private val privateIds: Set<Long> = emptySet(),
 	private val pathId: (String) -> Long? = { null },
 	val primary: File? = null,
+	private val downloads: Set<File> = emptySet(),
 	private val storageCurrent: () -> Boolean = { true },
 	private val current: () -> Boolean = { true },
 ) {
@@ -84,6 +85,11 @@ internal class FileAccess(
 	}
 
 	fun volume(file: File) = volumes.first { file.under(it) }
+
+	fun leavesDownloads(source: File, target: File): Boolean =
+		downloads.any { root ->
+			(source.under(root) || root.under(source)) && !target.startsWith(root)
+		}
 
 	fun checkCurrent() {
 		check(current())

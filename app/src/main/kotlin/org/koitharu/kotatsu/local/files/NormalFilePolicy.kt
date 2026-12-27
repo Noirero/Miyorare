@@ -20,6 +20,7 @@ import org.koitharu.kotatsu.local.library.LocalFolder
 import org.koitharu.kotatsu.local.library.LocalTreeScanner.Node
 import org.koitharu.kotatsu.local.library.mangaIdentity
 import org.koitharu.kotatsu.parsers.util.longHashCode
+import org.koitharu.kotatsu.sources.compat.EhentaiSourceFamily
 import java.io.File
 import javax.inject.Inject
 import javax.inject.Provider
@@ -133,10 +134,17 @@ class NormalFilePolicy @Inject constructor(
 			if (book.id in ids) book.nodes().mapNotNullTo(blocked) { physical(it.uri, volumes) }
 		}
 		val identities = browser?.let { volumes.associateWith(it::identity) }
+		val downloads = normal.mapTo(HashSet()) { File(it, LocalMangaOutput.DOWNLOADS_DIR_NAME) }
+		if (browser != null) destinations.effectiveRoot(FavouriteSpace.NORMAL)?.canonicalFile?.let { active ->
+			for (name in EhentaiSourceFamily.legacySourceDirectoryNames + "ExHentai (OTHER)") {
+				downloads.add(File(active, name))
+			}
+		}
 		return FileAccess(volumes, blocked.mapTo(HashSet()) { it.canonicalFile }, shared,
 			owned.mapTo(HashSet()) { it.canonicalFile }, fixed,
 			privateIds = ids, pathId = { it.longHashCode() },
 			primary = browser?.primary()?.takeIf { it in volumes },
+			downloads = downloads,
 			storageCurrent = { browser == null || (browser.permitted() &&
 				browser.mounted().associateWith(browser::identity) == identities) },
 			current = { revision.value == generation },

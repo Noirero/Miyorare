@@ -169,11 +169,13 @@ internal class FileOperations(
 		check(if (folder) it.mkdir() else it.createNewFile())
 	}
 
-	suspend fun paste(item: DiskItem, target: File, cut: Boolean): Boolean {
+	suspend fun paste(item: DiskItem, target: File, cut: Boolean, allowLeavingDownloads: Boolean = false): Boolean {
 		access.verify(item, writing = cut)
+		check(!cut || allowLeavingDownloads || !access.leavesDownloads(item.file, target)) { "Move requires confirmation" }
 		val direct = cut && access.volume(item.file) == access.volume(target)
 		val copied = if (cut && !direct) ArrayList<DiskItem>() else null
-		return publish(target, listOf(item), if (cut) item else null, direct) { stage ->
+		return publish(target, listOf(item), if (cut) item else null, direct,
+			allowLeavingDownloads = allowLeavingDownloads) { stage ->
 			if (direct) access.walk(item) {} else copy(item, stage, copied)
 			copied?.forEach {
 				currentCoroutineContext().ensureActive()
@@ -227,6 +229,7 @@ internal class FileOperations(
 		direct: Boolean = false,
 		restore: File? = null,
 		restoringOwner: Boolean = false,
+		allowLeavingDownloads: Boolean = false,
 		prepare: suspend (File) -> Unit,
 	): Boolean {
 		check(access.allows(requested, writing = true, restoringOwner))
@@ -256,6 +259,7 @@ internal class FileOperations(
 				}
 			}
 		}
+		check(move == null || allowLeavingDownloads || !access.leavesDownloads(move.file, target))
 		val stage = restore ?: if (direct) requireNotNull(move).file else File(parent, TEMP + UUID.randomUUID())
 		try {
 			prepare(stage)

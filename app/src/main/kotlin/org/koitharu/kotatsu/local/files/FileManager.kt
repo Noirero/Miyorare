@@ -50,6 +50,7 @@ private const val HIDDEN = "device_files_hidden"
 private const val SORT = "device_files_order"
 
 private data class Prompt(val label: Int, val initial: String, val confirm: (String) -> Unit)
+private data class MoveWarning(val destination: File, val proceed: () -> Unit)
 private data class Conflict(val source: File?, val file: File, val generation: Long, val answer: CompletableDeferred<Collision>)
 private data class Page(
 	val access: FileAccess,
@@ -126,6 +127,7 @@ internal fun FileManager(files: DeviceFiles, resumed: Boolean, onPickFolder: () 
 	var detail by remember(revision, resumed) { mutableStateOf<String?>(null) }
 	var deleting by remember(revision, resumed, refresh) { mutableStateOf(false) }
 	var pasting by remember(revision, resumed, refresh) { mutableStateOf<Clipboard?>(null) }
+	var warning by remember(revision, resumed, refresh) { mutableStateOf<MoveWarning?>(null) }
 	var recreating by remember(revision, resumed, refresh) { mutableStateOf<FileRecord?>(null) }
 	var purging by remember(revision, resumed) { mutableStateOf<Pair<FileRecord, TreeProof>?>(null) }
 	var conflict by remember { mutableStateOf<Conflict?>(null) }
@@ -248,9 +250,14 @@ internal fun FileManager(files: DeviceFiles, resumed: Boolean, onPickFolder: () 
 		}
 	}
 	fun single(source: File? = null, action: suspend FileOperations.() -> Boolean) = perform(listOf(FileTask(source, action)))
-	fun pasteHere(clip: Clipboard, destination: File) = perform(clip.items.map { item ->
-		FileTask(item.file) { paste(item, destination.child(item.file.name), clip.cut) }
-	}, clip)
+	fun pasteHere(clip: Clipboard, destination: File) {
+		val access = page?.access ?: return
+		val leaving = clip.items.filter { clip.cut && access.leavesDownloads(it.file, File(destination, it.file.name)) }.toSet()
+		fun start() = perform(clip.items.map { item ->
+			FileTask(item.file) { paste(item, destination.child(item.file.name), clip.cut, item in leaving) }
+		}, clip)
+		if (leaving.isEmpty()) start() else warning = MoveWarning(destination, ::start)
+	}
 	fun external(items: List<DiskItem>, share: Boolean) = run {
 		val (access, intent) = withContext(Dispatchers.IO) {
 			val access = files.access()
@@ -431,7 +438,10 @@ internal fun FileManager(files: DeviceFiles, resumed: Boolean, onPickFolder: () 
 										if (one != null) {
 											Action(R.string.fm_rename) {
 												prompt = Prompt(R.string.fm_rename, one.file.name) { name ->
-													single(one.file) { paste(one, requireNotNull(one.file.parentFile).child(name), true) }
+													val target = requireNotNull(one.file.parentFile).child(name)
+													val leaving = data.access.leavesDownloads(one.file, target)
+													fun start() = single(one.file) { paste(one, target, true, leaving) }
+													if (leaving) warning = MoveWarning(target, ::start) else start()
 												}
 											}
 											Action(R.string.fm_info) { run {
@@ -478,6 +488,14 @@ internal fun FileManager(files: DeviceFiles, resumed: Boolean, onPickFolder: () 
 			return@Dialog
 		}
 		preview?.let { Preview(files, it, { preview = null }) { external(listOf(it), false) } }
+		warning?.let { request ->
+			AlertDialog(onDismissRequest = { warning = null },
+				title = { Text(stringResource(R.string.fm_leave_downloads)) },
+				text = { Text(stringResource(R.string.fm_leave_downloads_detail, request.destination.path),
+					Modifier.verticalScroll(rememberScrollState())) },
+				confirmButton = { Action(R.string.fm_move_anyway) { warning = null; request.proceed() } },
+				dismissButton = { Action(R.string.fm_cancel) { warning = null } })
+		}
 		if (active == null && operation == null) report?.let { result ->
 			Notice(result.message(context)) { files.report.value = null }
 		}

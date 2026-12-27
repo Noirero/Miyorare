@@ -238,4 +238,41 @@ class FileOperationsTest {
 		assertEquals("Storage changed", error?.message)
 		assertTrue(source.exists() && !target.exists())
 	}
+
+	@Test fun chapterMappingRequiresUniqueLocationsAndIgnoresOrderAndTitles() {
+		val a = MoveChapter(1, "old/a", "A/01.cbz")
+		val b = MoveChapter(2, "old/b", "B/01.cbz")
+		val c = MoveChapter(3, "new/c", "B/01.cbz")
+		val d = MoveChapter(4, "new/d", "A/01.cbz")
+		val before = listOf(a, b)
+		assertEquals(mapOf(1L to d, 2L to c), matchChapters(before, listOf(c, d)))
+		assertNull(matchChapters(before, listOf(c)))
+		assertNull(matchChapters(before, listOf(c, d.copy(key = c.key))))
+		assertNull(matchChapters(before, listOf(c, d.copy(id = c.id))))
+		assertNull(matchChapters(before, listOf(c, d.copy(url = c.url))))
+		assertNull(matchChapters(before, listOf(c, d.copy(key = "C/01.cbz"))))
+	}
+
+	@Test fun leavingDownloadsRequiresConsentBeforeCollisionOrJournal() = runBlocking {
+		val managed = folder("downloads")
+		val source = managed.child("book.cbz").apply { writeText("book") }
+		val out = text("outside")
+		val access = FileAccess(listOf(root), downloads = setOf(managed))
+		val ops = FileOperations(access, { error("unexpected conflict") }, before = { error("unexpected journal") })
+		assertTrue(access.leavesDownloads(managed, root.child("renamed")))
+		assertFalse(access.leavesDownloads(source, managed.child("renamed.cbz")))
+		assertEquals("Move requires confirmation", runCatching {
+			ops.paste(access.item(source), out, true)
+		}.exceptionOrNull()?.message)
+		assertEquals("book", source.readText())
+		assertEquals("outside", out.readText())
+		val copy = root.child("copy")
+		val move = root.child("moved")
+		val allowed = FileOperations(access, { error("unexpected conflict") })
+		assertTrue(allowed.paste(access.item(source), copy, false))
+		assertTrue(allowed.paste(access.item(source), move, true, allowLeavingDownloads = true))
+		assertFalse(source.exists())
+		assertEquals("book", move.readText())
+		assertEquals("book", copy.readText())
+	}
 }

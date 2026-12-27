@@ -73,6 +73,9 @@
 	<string name="fm_whole_folder">Selected folders include all their contents, even hidden files and items outside the search results.</string>
 	<string name="fm_incoming">Incoming: %s</string>
 	<string name="fm_paste_target">Paste into %s?</string>
+	<string name="fm_leave_downloads">Move outside managed downloads?</string>
+	<string name="fm_leave_downloads_detail">Destination: %s\n\nMoving these files may remove the Downloaded badge. The download index may no longer recognize them as belonging to this library. Cancel to keep all files where they are.</string>
+	<string name="fm_move_anyway">Move anyway</string>
 	<string name="fm_recreate">The original folder is missing. Recreate the missing folders and restore this item?\n%s</string>
 	<string name="fm_trash_unreadable">Unreadable Trash records or locations: %d. They were left untouched.</string>
 	<string name="fm_finishing">Finishing the current item and updating the library. This step cannot be cancelled.</string>

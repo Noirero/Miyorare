@@ -56,11 +56,17 @@ import org.koitharu.kotatsu.core.prefs.MiyorareDesignStyle
 import org.koitharu.kotatsu.core.prefs.MiyorareModernPaletteSource
 import org.koitharu.kotatsu.core.prefs.MiyorareThemePreset
 import org.koitharu.kotatsu.core.ui.actionText
+import org.koitharu.kotatsu.details.data.ChapterProgressEntity
 import org.koitharu.kotatsu.download.domain.DownloadDestinationStore
+import org.koitharu.kotatsu.favourites.data.FavouriteCategoryEntity
 import org.koitharu.kotatsu.favourites.data.FavouriteDownloadIndexEntity
+import org.koitharu.kotatsu.favourites.data.FavouriteEntity
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
+import org.koitharu.kotatsu.favourites.data.PrivateFavouriteEntity
 import org.koitharu.kotatsu.favourites.domain.DownloadedContentClassifier
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
+import org.koitharu.kotatsu.history.data.HistoryEntity
+import org.koitharu.kotatsu.list.domain.ListSortOrder
 import org.koitharu.kotatsu.local.data.LocalStorageManager
 import org.koitharu.kotatsu.local.data.MangaIndex
 import org.koitharu.kotatsu.local.data.index.FileReference
@@ -70,6 +76,7 @@ import org.koitharu.kotatsu.local.data.input.LocalMangaParser
 import org.koitharu.kotatsu.local.library.SmartLocalLibrary
 import org.koitharu.kotatsu.local.domain.MangaLock
 import org.koitharu.kotatsu.local.ui.LocalListFragment
+import org.koitharu.kotatsu.parsers.util.longHashCode
 import org.koitharu.kotatsu.search.ui.MangaListActivity
 import org.koitharu.kotatsu.settings.compose.MiyorareTheme
 import java.io.File
@@ -822,5 +829,192 @@ class DeviceFilesTest {
 			assertEquals("[]", files.places.getString(RECENT, null))
 		} finally { files.places.edit().putStringSet(STARS, saved).putString(RECENT, recent).commit() }
 		Unit
+	}
+
+	private suspend fun category(space: Int) = db.getFavouriteCategoriesDao().insert(
+		FavouriteCategoryEntity(0, 100L, 0, "Files $id", ListSortOrder.NEWEST.name, false, false, true, 0L, space),
+	)
+
+	@Test fun verifiedRenameReplaysAfterRestartAndMovesNormalReadingState() = runBlocking(Dispatchers.IO) {
+		val dir = phone.child("library").apply { mkdir() }
+		val source = chapter(dir, "before.cbz")
+		val target = dir.child("after.cbz")
+		val category = category(normal)
+		val uri = dir.toUri()
+		try {
+			library.addRoot(uri)
+			val old = library.state.value.books.single { it.rootUri == uri.toString() }
+			val chapter = old.chapters.single()
+			val history = HistoryEntity(old.id, 100, 200, chapter.id, 7, 0.5f, 0.7f, 0, 1, normal)
+			val favourite = FavouriteEntity(old.id, category, 3, true, 100, 0)
+			val progress = ChapterProgressEntity(old.id, LocalMangaSource.name, chapter.url, normal, 7, 0, 10)
+			db.getHistoryDao().insert(history)
+			db.getFavouritesDao().insert(favourite)
+			db.getChapterProgressDao().upsert(progress)
+			val files = manager()
+			val item = files.access().item(source)
+			rename = { from, to -> check(from.renameTo(to)); error("interrupted after move") }
+			assertEquals("interrupted after move", runCatching {
+				files.perform { paste(item, target, true) }
+			}.exceptionOrNull()?.message)
+			assertEquals(history, db.getHistoryDao().find(old.id))
+			val restarted = manager()
+			restarted.access()
+			assertFalse(restarted.pending())
+			val moved = library.state.value.books.single { it.rootUri == uri.toString() }
+			assertEquals(target.path.longHashCode(), moved.id)
+			val newChapter = moved.chapters.single()
+			assertNotEquals(chapter.id, newChapter.id)
+			assertEquals(history.copy(mangaId = moved.id, chapterId = newChapter.id), db.getHistoryDao().find(moved.id))
+			assertNull(db.getHistoryDao().find(old.id))
+			assertEquals(listOf(favourite.copy(mangaId = moved.id)), db.getFavouritesDao().findAllRaw(moved.id))
+			assertTrue(db.getFavouritesDao().findAllRaw(old.id).isEmpty())
+			assertEquals(listOf(progress.copy(mangaId = moved.id, url = newChapter.url)),
+				db.getChapterProgressDao().findAll(listOf(moved.id), normal))
+			assertTrue(db.getChapterProgressDao().findAll(listOf(old.id), normal).isEmpty())
+		} finally {
+			library.removeRoot(uri.toString())
+			db.getFavouriteCategoriesDao().delete(category)
+			removeBooks(source, target)
+		}
+	}
+
+	private suspend fun removeBooks(vararg files: File) {
+		val dao = db.getMangaDao()
+		dao.delete(files.mapNotNull { dao.find(it.path.longHashCode())?.manga })
+	}
+
+	@Test fun movingIndexedPdfKeepsRemoteAliasAndRemapsLocalResumeChapter() = runBlocking(Dispatchers.IO) {
+		val source = phone.child("downloads").apply { mkdir() }.child("paper.pdf")
+		val target = phone.child("renamed.pdf")
+		val pdf = android.graphics.pdf.PdfDocument()
+		try {
+			val page = pdf.startPage(android.graphics.pdf.PdfDocument.PageInfo.Builder(200, 200, 1).create())
+			pdf.finishPage(page)
+			source.outputStream().use { pdf.writeTo(it) }
+		} finally { pdf.close() }
+		val old = LocalMangaParser(source).getManga(true)
+		val before = old.manga.id
+		val after = target.path.longHashCode()
+		try {
+			index.put(old)
+			manga.storeManga(SampleData.manga.copy(id = remoteId, chapters = null), replaceExisting = false)
+			index.registerDownloadAlias(remoteId, before, source)
+			val owners = db.getFavouriteDownloadIndexDao()
+			owners.upsert(FavouriteDownloadIndexEntity(remoteId, normal, source.path))
+			val history = HistoryEntity(before, 10, 20, old.manga.chapters!!.single().id, 0, 0.5f, 0.5f, 0, 1)
+			db.getHistoryDao().insert(history)
+			val files = manager()
+			val item = files.access().item(source)
+			files.perform { paste(item, target, true, allowLeavingDownloads = true) }
+			manager().access()
+			assertFalse(files.pending())
+			val moved = requireNotNull(index.get(after, true))
+			assertEquals(target, moved.file)
+			assertEquals(after, index.fileAliases().getValue(remoteId).localMangaId)
+			assertEquals(target.path, owners.findEntry(normal, remoteId)?.path)
+			assertNull(db.getHistoryDao().find(before))
+			assertEquals(history.copy(mangaId = after, chapterId = moved.manga.chapters!!.single().id),
+				db.getHistoryDao().find(after))
+		} finally {
+			index.delete(before)
+			index.delete(after)
+			removeBooks(source, target)
+		}
+	}
+
+	@Test fun unmatchedChapterLeavesHistoryAndFavouriteTogetherAtSource() = runBlocking(Dispatchers.IO) {
+		val dir = phone.child("collection").apply { mkdir() }
+		val source = chapter(dir, "one.cbz")
+		val target = dir.child("two.cbz")
+		val uri = dir.toUri()
+		val category = category(normal)
+		try {
+			library.addRoot(uri)
+			val book = library.state.value.books.single { it.rootUri == uri.toString() }
+			val history = HistoryEntity(book.id, 10, 20, book.chapters.single().id + 1, 1, 0f, 0.2f, 0, 1)
+			val favourite = FavouriteEntity(book.id, category, 4, false, 10, 0)
+			db.getHistoryDao().insert(history)
+			db.getFavouritesDao().insert(favourite)
+			val files = manager()
+			val item = files.access().item(source)
+			files.perform { paste(item, target, true) }
+			assertFalse(source.exists())
+			assertTrue(target.exists())
+			assertEquals(history, db.getHistoryDao().find(book.id))
+			assertEquals(listOf(favourite), db.getFavouritesDao().findAllRaw(book.id))
+			assertNull(db.getHistoryDao().find(target.path.longHashCode()))
+			assertTrue(db.getFavouritesDao().findAllRaw(target.path.longHashCode()).isEmpty())
+		} finally {
+			library.removeRoot(uri.toString())
+			db.getFavouriteCategoriesDao().delete(category)
+			removeBooks(source, target)
+		}
+	}
+
+	@Test fun privateBookDisappearsFromNormalBeforeMoveAndNeverSeedsTarget() = runBlocking(Dispatchers.IO) {
+		val dir = phone.child("library").apply { mkdir() }
+		val source = chapter(dir, "secret.cbz")
+		val target = dir.child("new.cbz")
+		val uri = dir.toUri()
+		val category = category(privateSpace)
+		try {
+			library.addRoot(uri)
+			val old = library.state.value.books.single { it.rootUri == uri.toString() }
+			val files = manager()
+			val selected = files.access().item(source)
+			val member = PrivateFavouriteEntity(old.id, category, 0, false, 1, 0)
+			val history = HistoryEntity(old.id, 10, 20, old.chapters.single().id, 3, 0f, 0.3f, 0, 1, privateSpace)
+			PrivateFavouritesIsolation.withSearchVisibilityMutation {
+				db.getPrivateFavouritesDao().insert(member)
+				db.getHistoryDao().insert(history)
+			}
+			val access = files.access()
+			assertFalse(access.allows(source))
+			assertTrue(access.list(dir, "secret").isEmpty())
+			assertTrue(runCatching { files.perform { paste(selected, target, true) } }.exceptionOrNull() is IllegalStateException)
+			assertTrue(source.exists() && !target.exists() && !files.pending())
+			assertEquals(history, db.getHistoryDao().find(old.id))
+			assertEquals(listOf(member), db.getPrivateFavouritesDao().findAllRaw(old.id))
+			assertTrue(db.getFavouritesDao().findAllRaw(target.path.longHashCode()).isEmpty())
+			assertNull(db.getHistoryDao().find(target.path.longHashCode()))
+		} finally {
+			library.removeRoot(uri.toString())
+			db.getFavouriteCategoriesDao().delete(category)
+			removeBooks(source, target)
+		}
+	}
+
+	@Test fun cancellingDownloadWarningLeavesEntireCutUntouched() {
+		val files = manager()
+		val downloads = phone.child("downloads").apply { mkdir() }
+		val book = chapter(downloads, "managed.cbz")
+		val other = chapter(card, "ordinary.cbz")
+		val clip = runBlocking(Dispatchers.IO) { Clipboard(listOf(other, book).map(files.access()::item), true) }
+		files.clipboard.value = clip
+		val saved = files.places.getString(RECENT, null)
+		try {
+			ActivityScenario.launch(ComponentActivity::class.java).use { scenario ->
+				scenario.onActivity { host ->
+					host.setContent { MiyorareTheme { FileManager(files, true, {}, {}) } }
+				}
+				fun tap(text: String) {
+					compose.waitUntil(15_000) { compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
+					compose.onNodeWithText(text).performTouchInput { click() }
+				}
+				tap(app.getString(R.string.fm_internal))
+				tap(app.getString(R.string.fm_paste, 2))
+				val message = app.getString(R.string.fm_leave_downloads_detail, phone.path)
+				compose.onNodeWithText(message).assertExists()
+				compose.onNode(hasText(app.getString(R.string.fm_cancel)) and
+					hasAnyAncestor(hasAnyDescendant(hasText(message)))).performClick()
+				compose.onNodeWithText(message).assertDoesNotExist()
+				assertTrue(book.exists() && other.exists())
+				assertFalse(phone.child(book.name).exists() || phone.child(other.name).exists())
+				assertEquals(clip, files.clipboard.value)
+				assertNull(files.report.value)
+				assertFalse(files.pending())
+			}
+		} finally { files.places.edit().putString(RECENT, saved).commit() }
 	}
 }

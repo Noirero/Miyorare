@@ -209,13 +209,18 @@ class DeviceFiles @Inject constructor(
 
 	private suspend fun reconcile(record: FileRecord, access: FileAccess) {
 		val change = record.change
-		val restoring = change.restored != null
 		for (file in listOfNotNull(change.source, change.target)) {
 			check(access.allows(file, restoringOwner = record.owned))
 		}
 		updatePlaces(change)
 		refreshCollection(listOf(change), access)
-		if (record.refs.isEmpty()) return
+		if (record.refs.isNotEmpty()) reconcileReferences(record, access)
+		if (record.books.isNotEmpty()) db.migrateBooks(record, library.state.value.books, currentAccess())
+	}
+
+	private suspend fun reconcileReferences(record: FileRecord, access: FileAccess) {
+		val change = record.change
+		val restoring = change.restored != null
 		val original = change.source ?: requireNotNull(change.restoredFrom)
 		val listing = checkNotNull(original.parentFile?.list())
 		if (change.target != null) {
@@ -283,7 +288,8 @@ class DeviceFiles @Inject constructor(
 		val proof = treeProof(input) { file ->
 			if (change.source != null) check(access.allows(file)) else access.checkCurrent()
 		}
-		return FileRecord(change, refs, proof)
+		val books = db.captureBooks(change, refs, library.state.value.books, access)
+		return FileRecord(change, refs, proof, books = books)
 	}
 
 	/** Never repeat a user rename. Resolve the prepare/rename gap from the verified physical result. */
@@ -341,6 +347,7 @@ class DeviceFiles @Inject constructor(
 		}, progress, before = { change ->
 			val record = prepare(change, access)
 			record.refs.forEach { owners.add(it.id); it.alias?.let { alias -> owners.add(alias.localMangaId) } }
+			record.books.forEach { owners.add(it.id) }
 			pending[change] = journal.prepare(record)
 		}, after = { change ->
 			val file = journal.published(pending.getValue(change))
@@ -362,7 +369,7 @@ class DeviceFiles @Inject constructor(
 						if (change.restored != null) {
 							val original = journal.read(journal.find(change.restored))
 							check(verifyTrash(original, access) == record.proof)
-						} else if (change.source != null && record.refs.isNotEmpty()) {
+						} else if (change.source != null && (record.refs.isNotEmpty() || record.books.isNotEmpty())) {
 							val source = change.source
 							check(treeProof(source) { check(access.allows(it)) } == record.proof)
 							if (change.stage != null && change.stage != source) {
@@ -430,7 +437,11 @@ class DeviceFiles @Inject constructor(
 					try {
 						writer.withLock {
 							refreshCollection(deferred.values.toList(), currentAccess())
-							for ((file, change) in deferred) journal.finish(file, change)
+							for ((file, change) in deferred) {
+								val record = journal.read(file)
+								if (record.books.isNotEmpty()) db.migrateBooks(record, library.state.value.books, currentAccess())
+								journal.finish(file, change)
+							}
 						}
 					} catch (_: Exception) {
 						for (i in awaitingScan) results[i] = Outcome.PENDING
