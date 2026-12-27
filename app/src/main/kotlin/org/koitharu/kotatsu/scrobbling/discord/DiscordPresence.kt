@@ -43,6 +43,7 @@ data class DiscordPresenceInput(
 	val startedAtMillis: Long = 0L,
 	val idle: Boolean = false,
 	val sourceUrl: String? = null,
+	val chapterPercent: Int? = null,
 )
 
 data class DiscordPresenceLabels(
@@ -52,6 +53,7 @@ data class DiscordPresenceLabels(
 	val pageOf: (Int, Int) -> String,
 	val pageOnly: (Int) -> String,
 	val button: String,
+	val chapterProgress: (Int) -> String = { "$it%" },
 )
 
 fun Context.discordPresenceLabels(): DiscordPresenceLabels = DiscordPresenceLabels(
@@ -70,6 +72,7 @@ fun Context.discordPresenceLabels(): DiscordPresenceLabels = DiscordPresenceLabe
 	pageOf = { page, total -> getString(R.string.discord_page_of, page, total) },
 	pageOnly = { getString(R.string.discord_page_only, it) },
 	button = getString(R.string.discord_button_view_miyorare),
+	chapterProgress = { getString(R.string.discord_chapter_progress, it) },
 )
 
 data class DiscordButton(val label: String, val url: String)
@@ -146,6 +149,7 @@ object DiscordPresenceFormatter {
 				val page = input.pageNumber
 				val total = input.pagesTotal
 				when {
+					input.chapterPercent != null -> add(labels.chapterProgress(input.chapterPercent))
 					page != null && total != null -> add(labels.pageOf(page, total))
 					page != null -> add(labels.pageOnly(page))
 				}

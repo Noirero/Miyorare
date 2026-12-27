@@ -1,6 +1,8 @@
 package org.koitharu.kotatsu.scrobbling.discord
 
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.launch
@@ -14,6 +16,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class DiscordSessionTest {
@@ -56,30 +60,272 @@ class DiscordSessionTest {
 		}
 		fun activity() = JSONObject(frames.last()).getJSONObject("args").getJSONObject("activity")
 		var closed = false
+		var unbound = false
+		var onSend: (String) -> Unit = {}
+		var onPing: () -> Unit = {}
+		var onClose: () -> Unit = {}
 		override fun bind() = bindAllowed
-		override fun ping() = !closed
+		override fun unbind() { unbound = true }
+		override fun ping(): Boolean {
+			onPing()
+			return !closed
+		}
 		override fun send(frame: String) {
 			check(!closed)
 			frames.add(frame)
+			onSend(frame)
 		}
 		override fun close() {
 			check(!closed)
+			onClose()
 			closed = true
 		}
 	}
 
-	private fun TestScope.session() = DiscordSession(
+	private fun TestScope.session(worker: () -> CoroutineDispatcher = { Dispatchers.Unconfined }) = DiscordSession(
 		scope = this,
 		discover = { providers },
 		preference = { preferred },
 		allowed = { enabled && !paused },
 		failure = { failures.add(it) },
 		pid = 42,
+		worker = worker,
 		link = { provider, listener ->
 			times.add(testScheduler.currentTime)
 			FakeLink(provider, listener).also { links.add(it) }
 		},
 	)
+
+	@Test
+	fun privacyReasonWaitsForClearAndCannotMaskFailureOnAnotherRefresh() = runTest {
+		for (result in listOf("accepted", "rejected", "timeout", "exception")) {
+			val session = session()
+			var hidden = false
+			val reading: DiscordReading = { if (hidden) DiscordSuppression.INCOGNITO else illustrated }
+			session.update(reading)
+			val link = links.last()
+			link.accept()
+			runCurrent()
+			link.reply()
+			runCurrent()
+			hidden = true
+			if (result == "exception") link.onSend = { error("send failed") }
+			session.update(reading)
+			assertEquals(DiscordTransportStatus.CLEARING, session.status.value)
+			assertTrue(JSONObject(link.frames.last()).getJSONObject("args").isNull("activity"))
+			when (result) {
+				"accepted" -> link.reply("null")
+				"rejected" -> link.reject()
+			}
+			advanceUntilIdle()
+			val expected = if (result == "accepted") DiscordTransportStatus.INCOGNITO else DiscordTransportStatus.CLEAR_FAILED
+			assertEquals(expected, session.status.value)
+			session.update(reading)
+			link.reply("null")
+			runCurrent()
+			assertEquals(expected, session.status.value)
+			assertEquals(2, link.frames.size)
+			assertTrue(link.closed)
+			if (result == "accepted") assertTrue(failures.isEmpty())
+			else assertEquals(DiscordFailureCode.CLEAR_FAILED, failures.single())
+			failures.clear()
+		}
+	}
+
+	@Test
+	fun lateRemovalFailureCannotReplaceAnotherReadersConnectedStatus() = runTest {
+		val session = session()
+		session.update(illustrated)
+		val old = links.single()
+		old.accept()
+		runCurrent()
+		session.stop(read)
+		session.update(DiscordPresence("New"))
+		val current = links.last()
+		current.accept()
+		runCurrent()
+		current.reply()
+		runCurrent()
+		old.reject()
+		runCurrent()
+		assertEquals(DiscordTransportStatus.CONNECTED, session.status.value)
+		assertEquals(DiscordFailureCode.CLEAR_FAILED, failures.single())
+		session.stop(read)
+		current.reply("null")
+		advanceUntilIdle()
+		assertEquals(DiscordTransportStatus.ENDED, session.status.value)
+	}
+
+	@Test
+	fun blockedSendCannotHoldPauseOrReplayQueuedFramesAfterTheRemovalDeadline() = runTest {
+		val session = session { discordBinderIo.limitedParallelism(1) }
+		val entered = CountDownLatch(1)
+		val resume = CountDownLatch(1)
+		val closed = CountDownLatch(1)
+		session.update(illustrated)
+		val link = links.single()
+		link.onSend = {
+			entered.countDown()
+			resume.await(5, TimeUnit.SECONDS)
+			link.reply(frame = it)
+			error("late failure")
+		}
+		link.onClose = { closed.countDown() }
+		try {
+			link.accept()
+			runCurrent()
+			assertTrue(entered.await(3, TimeUnit.SECONDS))
+			session.update(DiscordPresence("Queued"))
+			paused = true
+			session.settingsChanged()
+			assertEquals(DiscordTransportStatus.CLEARING, session.status.value)
+			advanceTimeBy(10_000)
+			runCurrent()
+			assertEquals(DiscordTransportStatus.CLEAR_FAILED, session.status.value)
+			assertTrue(link.unbound)
+		} finally {
+			resume.countDown()
+		}
+		assertTrue(closed.await(3, TimeUnit.SECONDS))
+		runCurrent()
+		assertEquals(1, link.frames.size)
+		assertEquals(DiscordTransportStatus.CLEAR_FAILED, session.status.value)
+		assertEquals(listOf(DiscordFailureCode.CLEAR_FAILED), failures)
+	}
+
+	@Test
+	fun stalledRemovalExpiresEvenBeforeSendReturns() = runTest {
+		val session = session { discordBinderIo.limitedParallelism(1) }
+		val published = CountDownLatch(1)
+		val removing = CountDownLatch(1)
+		val resume = CountDownLatch(1)
+		val closed = CountDownLatch(1)
+		session.update(illustrated)
+		val link = links.single()
+		link.onSend = {
+			if (JSONObject(it).getJSONObject("args").isNull("activity")) {
+				removing.countDown()
+				resume.await(5, TimeUnit.SECONDS)
+				link.reply("null")
+			} else {
+				link.reply()
+				published.countDown()
+			}
+		}
+		link.onClose = { closed.countDown() }
+		try {
+			link.accept()
+			runCurrent()
+			assertTrue(published.await(3, TimeUnit.SECONDS))
+			runCurrent()
+			assertEquals(DiscordTransportStatus.CONNECTED, session.status.value)
+			session.stop(read)
+			assertTrue(removing.await(3, TimeUnit.SECONDS))
+			advanceTimeBy(10_000)
+			runCurrent()
+			assertTrue(link.unbound)
+			assertEquals(DiscordTransportStatus.CLEAR_FAILED, session.status.value)
+		} finally {
+			resume.countDown()
+		}
+		assertTrue(closed.await(3, TimeUnit.SECONDS))
+		runCurrent()
+		assertEquals(DiscordTransportStatus.CLEAR_FAILED, session.status.value)
+	}
+
+	@Test
+	fun newerCardCancelsOldRemovalStillQueuedBehindAStuckSend() = runTest {
+		val session = session { if (links.size == 1) discordBinderIo.limitedParallelism(1) else Dispatchers.Unconfined }
+		val entered = CountDownLatch(1)
+		val resume = CountDownLatch(1)
+		val closed = CountDownLatch(1)
+		session.update(illustrated)
+		val old = links.single()
+		old.onSend = {
+			entered.countDown()
+			resume.await(5, TimeUnit.SECONDS)
+		}
+		old.onClose = { closed.countDown() }
+		try {
+			old.accept()
+			runCurrent()
+			assertTrue(entered.await(3, TimeUnit.SECONDS))
+			session.stop(read)
+			session.update(DiscordPresence("New"))
+			val current = links.last()
+			current.accept()
+			runCurrent()
+			current.reply()
+			runCurrent()
+			resume.countDown()
+			advanceTimeBy(10_000)
+			runCurrent()
+			assertTrue(closed.await(3, TimeUnit.SECONDS))
+			assertEquals(1, old.frames.size)
+			assertEquals(DiscordTransportStatus.CONNECTED, session.status.value)
+			session.stop(read)
+			current.reply("null")
+			advanceUntilIdle()
+		} finally {
+			resume.countDown()
+		}
+	}
+
+	@Test
+	fun blockedUpdatePingAndCloseDoNotHoldTheSessionClock() = runTest {
+		for (operation in listOf("update", "ping", "close")) {
+			val session = session { discordBinderIo.limitedParallelism(1) }
+			val entered = CountDownLatch(1)
+			val resume = CountDownLatch(1)
+			val block = {
+				entered.countDown()
+				resume.await(5, TimeUnit.SECONDS)
+				Unit
+			}
+			try {
+				if (operation == "update") session.update(DiscordPresence("Book")) else session.testConnection()
+				val link = links.last()
+				link.onSend = { block() }
+				link.onPing = block
+				link.onClose = block
+				link.accept()
+				runCurrent()
+				if (operation == "ping") session.testConnection()
+				if (operation == "close") session.clear()
+				assertTrue(entered.await(3, TimeUnit.SECONDS))
+				advanceTimeBy(if (operation == "update") 10_000 else 5_000)
+				runCurrent()
+				assertTrue(link.unbound)
+				val expected = when (operation) {
+					"update" -> DiscordTransportStatus.UPDATE_TIMEOUT
+					"ping" -> DiscordTransportStatus.DISCONNECTED
+					else -> DiscordTransportStatus.CLOSED
+				}
+				assertEquals(expected, session.status.value)
+				session.clear()
+			} finally {
+				resume.countDown()
+			}
+		}
+	}
+
+	@Test
+	fun immediateAckWinsOverSendExceptionForTheSameNonce() = runTest {
+		val session = session()
+		session.update(illustrated)
+		val link = links.single()
+		link.onSend = {
+			link.reply(if (link.frames.size == 1) "{}" else "null")
+			error("transaction returned late")
+		}
+		link.accept()
+		runCurrent()
+		assertEquals(DiscordTransportStatus.CONNECTED, session.status.value)
+		session.stop(read)
+		advanceUntilIdle()
+		assertEquals(DiscordTransportStatus.ENDED, session.status.value)
+		assertTrue(failures.isEmpty())
+	}
 
 	@Test
 	fun discoveryDefaultsToDiscordAndRequiresConsentForOtherPackages() = runTest {

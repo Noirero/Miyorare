@@ -6,6 +6,7 @@
     <string name="discord_kind_pdf">PDF</string>
     <string name="discord_chapter_only">Ch. %1$d</string>
     <string name="discord_page_of">Page %1$d/%2$d</string>
+    <string name="discord_chapter_progress">%1$d%% of chapter</string>
     <string name="discord_page_only">Page %1$d</string>
     <string name="discord_button_view_miyorare">View Miyorare</string>
 
