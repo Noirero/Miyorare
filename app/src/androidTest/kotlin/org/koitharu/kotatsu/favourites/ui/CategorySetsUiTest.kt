@@ -1,5 +1,7 @@
 package org.koitharu.kotatsu.favourites.ui
 
+import org.koitharu.kotatsu.NightModeTrace
+
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.os.Build
@@ -1652,12 +1654,15 @@ class CategorySetsUiTest {
 	}
 
 	@Test fun renderedModernLightDarkAndNarrowPhoneEvidence() {
+		NightModeTrace.sample("categories.before")
 		val initialNight = androidx.appcompat.app.AppCompatDelegate.getDefaultNightMode()
 		runBlocking { repository.updateCategoryMemberships(listOf(manga), mapOf(categoryIds.getValue(FavouriteSpace.NORMAL)[0][0] to true)) }
 		try {
 			for (night in listOf(androidx.appcompat.app.AppCompatDelegate.MODE_NIGHT_NO, androidx.appcompat.app.AppCompatDelegate.MODE_NIGHT_YES)) {
 				instrumentation.runOnMainSync { androidx.appcompat.app.AppCompatDelegate.setDefaultNightMode(night) }
+				NightModeTrace.sample("categories.set.$night")
 				ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java)).use { scenario ->
+					scenario.onActivity { NightModeTrace.sample("categories.activity.$night", it) }
 					scenario.onActivity { it.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT }
 					await { var portrait = false; scenario.onActivity { portrait = it.resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_PORTRAIT }; portrait }
 					awaitWindowFocus(scenario)
@@ -1693,6 +1698,7 @@ class CategorySetsUiTest {
 			}
 		} finally {
 			instrumentation.runOnMainSync { androidx.appcompat.app.AppCompatDelegate.setDefaultNightMode(initialNight) }
+			NightModeTrace.sample("categories.after")
 		}
 	}
 
