@@ -27,6 +27,18 @@ internal enum class FileKind {
 
 internal enum class FileOrder { NAME, DATE, SIZE, TYPE }
 
+internal fun File.navigationParent(root: File?): File? =
+	parentFile?.takeIf { root != null && it.under(root) }
+
+internal fun File.relativeParent(root: File): String =
+	requireNotNull(parentFile).relativeTo(root).path.ifEmpty { "." }
+
+internal fun File.relocated(source: File, target: File?): File? = when {
+	this == source -> target
+	startsWith(source) -> target?.resolve(relativeTo(source))
+	else -> this
+}
+
 internal data class DiskItem(
 	val file: File,
 	val directory: Boolean,
@@ -57,6 +69,9 @@ internal class FileAccess(
 	fixedRoots: Set<File> = emptySet(),
 	private val privateIds: Set<Long> = emptySet(),
 	private val pathId: (String) -> Long? = { null },
+	val primary: File? = null,
+	private val downloads: Set<File> = emptySet(),
+	private val storageCurrent: () -> Boolean = { true },
 	private val current: () -> Boolean = { true },
 ) {
 	// The cost per row should depend on path depth, not the size of the favourites database.
@@ -71,8 +86,18 @@ internal class FileAccess(
 
 	fun volume(file: File) = volumes.first { file.under(it) }
 
+	fun leavesDownloads(source: File, target: File): Boolean =
+		downloads.any { root ->
+			(source.under(root) || root.under(source)) && !target.startsWith(root)
+		}
+
 	fun checkCurrent() {
 		check(current())
+	}
+
+	fun checkStorage() {
+		checkCurrent()
+		check(storageCurrent()) { "Storage changed" }
 	}
 
 	fun isPrivate(id: Long?): Boolean = id != null && id in privateIds
@@ -185,14 +210,17 @@ internal class FileAccess(
 				onUnreadable()
 			}
 		}
-		val comparator = compareByDescending<DiskItem> { it.directory }
-		val sorted = when (order) {
-			FileOrder.NAME -> comparator
-			FileOrder.DATE -> comparator.thenByDescending { it.modified }
-			FileOrder.SIZE -> comparator.thenByDescending { it.size }
-			FileOrder.TYPE -> comparator.thenBy { it.file.extension.lowercase() }
-		}
-		result.sortWith(sorted.thenBy(String.CASE_INSENSITIVE_ORDER) { it.file.name })
+		result.sortWith(order.comparator())
 		return result
 	}
+}
+
+internal fun FileOrder.comparator(): Comparator<DiskItem> {
+	val foldersFirst = compareByDescending<DiskItem> { it.directory }
+	return when (this) {
+		FileOrder.NAME -> foldersFirst
+		FileOrder.DATE -> foldersFirst.thenByDescending { it.modified }
+		FileOrder.SIZE -> foldersFirst.thenByDescending { it.size }
+		FileOrder.TYPE -> foldersFirst.thenBy { it.file.extension.lowercase() }
+	}.thenBy(String.CASE_INSENSITIVE_ORDER) { it.file.name }.thenBy { it.file.path }
 }

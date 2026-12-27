@@ -709,7 +709,7 @@ class LocalMangaIndex @Inject constructor(
 	}.toMap()
 
 	/** Apply a verified physical change without replacing unrelated or offline index entries. */
-	internal suspend fun applyFileChanges(changes: List<FileReferenceChange>) = mutex.withLock {
+	internal suspend fun applyFileChanges(changes: List<FileReferenceChange>, checkAccess: () -> Unit) = mutex.withLock {
 		if (changes.isEmpty()) return@withLock
 		val local = db.getLocalMangaIndexDao()
 		val owners = db.getFavouriteDownloadIndexDao()
@@ -725,9 +725,17 @@ class LocalMangaIndex @Inject constructor(
 				target to parsed
 			}.toMap()
 		}
-		PrivateFavouritesIsolation.withSearchVisibilityMutation {
+		PrivateFavouritesIsolation.withConditionalSearchVisibilityMutation { begin ->
 			val edits = prefs.edit()
 			db.withTransaction {
+				checkAccess()
+				for (path in changes.mapNotNull { it.target }.distinct()) {
+					val file = File(path)
+					check(file.exists() && file.canRead() && file.canonicalPath == path)
+					check(owners.findEntriesByPath(path).none { it.space != space }) { "Conflicting download ownership" }
+				}
+				checkAccess()
+				begin()
 				for ((ref, expected, target, destinationId) in changes) {
 					val id = ref.id
 					when (ref.kind) {

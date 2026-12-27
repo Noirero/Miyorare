@@ -10,7 +10,7 @@
 	<string name="fm_error">Operasi belum tuntas. Periksa izin, ruang kosong, nama dan format berkas. Sebagian item mungkin sudah berubah. Periksa Sampah dan segarkan koleksi bila perlu.</string>
 	<string name="fm_empty">Tidak ada item yang bisa diakses di sini</string>
 	<string name="fm_internal">Penyimpanan internal</string>
-	<string name="fm_sd">Kartu SD · %s</string>
+	<string name="fm_sd">Penyimpanan eksternal · %s</string>
 	<string name="fm_home">Penyimpanan</string>
 	<string name="fm_recent">Folder terakhir</string>
 	<string name="fm_bookmarks">Folder favorit</string>
@@ -65,7 +65,25 @@
 	<string name="fm_busy">Memproses %1$d dari %2$d · %3$s diproses</string>
 	<string name="fm_back">Kembali</string>
 	<string name="fm_close">Tutup</string>
-	<string name="fm_limited">Pratinjau dibatasi hingga 64 KiB atau 500 entri ZIP pertama.</string>
+	<string name="fm_limited">Teks terpotong pada batas 65.536 unit kode UTF-16.</string>
+	<string name="fm_zip_listing">Hanya daftar nama. Isi berkas belum diperiksa.</string>
+	<string name="fm_zip_limited">Menampilkan hingga 500 nama, masing-masing maksimal 256 unit kode UTF-16.</string>
+	<string name="fm_unsupported">Format ini tidak mendukung pratinjau.</string>
+	<string name="fm_preview_error">Pratinjau tidak dapat dibaca. Periksa berkas dan akses penyimpanan.</string>
+	<string name="fm_whole_folder">Seluruh isi folder terpilih ikut diproses, termasuk berkas tersembunyi dan item di luar hasil pencarian.</string>
+	<string name="fm_incoming">Asal item: %s</string>
+	<string name="fm_paste_target">Tempel ke %s?</string>
+	<string name="fm_leave_downloads">Pindahkan ke luar lokasi unduhan terkelola?</string>
+	<string name="fm_leave_downloads_detail">Tujuan: %s\n\nPemindahan ini dapat menghilangkan tanda Sudah diunduh. Indeks unduhan mungkin tidak lagi mengenali berkas sebagai milik koleksi ini. Batalkan agar semua berkas tetap di tempat semula.</string>
+	<string name="fm_move_anyway">Tetap pindahkan</string>
+	<string name="fm_recreate">Folder asal tidak ditemukan. Buat kembali folder yang hilang dan pulihkan item ini?\n%s</string>
+	<string name="fm_trash_unreadable">Catatan atau lokasi Sampah yang tidak terbaca: %d. Semuanya dibiarkan utuh.</string>
+	<string name="fm_finishing">Menyelesaikan item saat ini dan memperbarui koleksi. Tahap ini tidak dapat dibatalkan.</string>
+	<string name="fm_archive_limit">ZIP harus berisi 1–50.000 entri, maksimal 100 komponen jalur dan 8 GiB data sebelum kompresi.</string>
+	<string name="fm_archive_duplicate">Dua entri ZIP memiliki jalur yang sama. Pilih nama berbeda.</string>
+	<string name="fm_archive_space">Ekstraksi memerlukan ruang kosong minimal dua kali ukuran data sebelum kompresi.</string>
+	<string name="fm_archive_damaged">Berkas ZIP rusak atau tidak lengkap.</string>
+	<string-array name="fm_results"><item>Selesai</item><item>Dilewati</item><item>Gagal</item><item>Sudah tersimpan, menunggu verifikasi</item><item>Belum selesai</item></string-array>
 	<string-array name="fm_types"><item>Semua jenis</item><item>Gambar</item><item>Video</item><item>Audio</item><item>Dokumen</item><item>Arsip</item><item>APK</item><item>Lainnya</item></string-array>
-	<string-array name="fm_order"><item>Nama A–Z</item><item>Terbaru dulu</item><item>Terbesar dulu</item><item>Jenis berkas</item></string-array>
+	<string-array name="fm_order"><item>Nama A–Z</item><item>Terbaru dulu</item><item>Berkas terbesar dulu</item><item>Jenis berkas</item></string-array>
 </resources>

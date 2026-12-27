@@ -20,6 +20,7 @@ import org.koitharu.kotatsu.local.library.LocalFolder
 import org.koitharu.kotatsu.local.library.LocalTreeScanner.Node
 import org.koitharu.kotatsu.local.library.mangaIdentity
 import org.koitharu.kotatsu.parsers.util.longHashCode
+import org.koitharu.kotatsu.sources.compat.EhentaiSourceFamily
 import java.io.File
 import javax.inject.Inject
 import javax.inject.Provider
@@ -33,9 +34,18 @@ open class DeviceVolumes @Inject constructor(
 	open fun rename(from: File, to: File) = from.renameTo(to)
 
 	@Suppress("DEPRECATION")
+	open fun primary(): File = Environment.getExternalStorageDirectory().canonicalFile
+
+	open fun identity(root: File): String {
+		val volume = context.getSystemService(StorageManager::class.java)?.getStorageVolume(root)
+		return "${volume?.uuid}:${volume?.isPrimary}:${volume?.state}:${android.system.Os.stat(root.path).st_dev}"
+	}
+
+	@Suppress("DEPRECATION")
 	open fun mounted(): List<File> {
 		val dirs = if (Build.VERSION.SDK_INT >= 30) {
 			requireNotNull(context.getSystemService(StorageManager::class.java)).storageVolumes
+				.filter { it.state == Environment.MEDIA_MOUNTED || it.state == Environment.MEDIA_MOUNTED_READ_ONLY }
 				.sortedByDescending { it.isPrimary }.mapNotNull { it.directory }
 		} else {
 			listOf(Environment.getExternalStorageDirectory()) + context.getExternalFilesDirs(null).mapNotNull {
@@ -57,7 +67,7 @@ internal fun physical(uri: String, roots: List<File>): File? {
 	val id = if ("document" in u.pathSegments) DocumentsContract.getDocumentId(u)
 		else DocumentsContract.getTreeDocumentId(u)
 	val volume = id.substringBefore(':')
-	val root = if (volume == "primary") Environment.getExternalStorageDirectory().canonicalFile
+	val root = if (volume == "primary") Environment.getExternalStorageDirectory().canonicalFile.takeIf { it in roots } ?: return null
 		else roots.find { it.name.equals(volume, true) } ?: return null
 	return File(root, id.substringAfter(':', "")).takeIf { it.normalize() == it && it.under(root) }
 }
@@ -89,6 +99,7 @@ class NormalFilePolicy @Inject constructor(
 ) {
 	internal suspend fun snapshot(
 		books: List<LocalBook>, roots: List<LocalFolder>, volumes: List<File> = device.mounted(),
+		browser: DeviceVolumes? = null,
 	): FileAccess {
 		val revision = PrivateFavouritesIsolation.searchRevision
 		val generation = revision.value
@@ -122,9 +133,20 @@ class NormalFilePolicy @Inject constructor(
 		for (book in books) {
 			if (book.id in ids) book.nodes().mapNotNullTo(blocked) { physical(it.uri, volumes) }
 		}
+		val identities = browser?.let { volumes.associateWith(it::identity) }
+		val downloads = normal.mapTo(HashSet()) { File(it, LocalMangaOutput.DOWNLOADS_DIR_NAME) }
+		if (browser != null) destinations.effectiveRoot(FavouriteSpace.NORMAL)?.canonicalFile?.let { active ->
+			for (name in EhentaiSourceFamily.legacySourceDirectoryNames + "ExHentai (OTHER)") {
+				downloads.add(File(active, name))
+			}
+		}
 		return FileAccess(volumes, blocked.mapTo(HashSet()) { it.canonicalFile }, shared,
 			owned.mapTo(HashSet()) { it.canonicalFile }, fixed,
 			privateIds = ids, pathId = { it.longHashCode() },
+			primary = browser?.primary()?.takeIf { it in volumes },
+			downloads = downloads,
+			storageCurrent = { browser == null || (browser.permitted() &&
+				browser.mounted().associateWith(browser::identity) == identities) },
 			current = { revision.value == generation },
 		).also { it.checkCurrent() }
 	}

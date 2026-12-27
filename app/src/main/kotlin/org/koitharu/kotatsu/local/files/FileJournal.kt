@@ -6,6 +6,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.koitharu.kotatsu.local.data.index.DownloadPathAlias
 import org.koitharu.kotatsu.local.data.index.FileReference
+import org.koitharu.kotatsu.parsers.util.longHashCode
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
@@ -56,6 +57,8 @@ internal data class FileRecord(
 	val change: Change,
 	val refs: List<FileReference>,
 	val proof: TreeProof?,
+	val recordedAt: Long = System.currentTimeMillis(),
+	val books: List<MoveBook> = emptyList(),
 ) {
 	val original get() = requireNotNull(change.source)
 	val stored get() = requireNotNull(change.trashed)
@@ -65,7 +68,10 @@ internal data class FileRecord(
 	fun visible(access: FileAccess): Boolean {
 		val source = change.source ?: return false
 		val stored = change.trashed ?: return false
-		return refs.none { access.isPrivate(it.id) || access.isPrivate(it.alias?.localMangaId) } &&
+		return books.none { book ->
+			access.isPrivate(book.id) || access.isPrivate(book.file.relocated(source, change.target)?.path?.longHashCode())
+		} &&
+			refs.none { access.isPrivate(it.id) || access.isPrivate(it.alias?.localMangaId) } &&
 			access.allows(source, writing = true, restoringOwner = owned) &&
 			stored.parentFile == File(access.volume(source), BIN) && stored.canonicalFile == stored &&
 			stored.exists() && UUID.fromString(stored.name).toString() == stored.name
@@ -78,7 +84,7 @@ internal class FileJournal(private val directory: File) {
 		fun directory(context: android.content.Context) = File(context.noBackupFilesDir, "device-file-trash")
 	}
 
-	fun pendingIds(): Set<Long> = pending().flatMapTo(HashSet()) { file ->
+	fun pendingIds(): Set<Long> = pending { error("Cannot verify pending operations") }.flatMapTo(HashSet()) { file ->
 		read(file).refs.flatMap { listOfNotNull(it.id, it.alias?.localMangaId) }
 	}
 
@@ -89,6 +95,8 @@ internal class FileJournal(private val directory: File) {
 		for (ref in record.refs) refs.put(JSONObject().put("kind", ref.kind.name)
 			.put("id", ref.id).put("path", ref.path).put("alias", ref.alias?.serialize()))
 		val data = JSONObject().put("original", change.source?.path).put("stored", change.trashed?.path)
+			.put("recordedAt", record.recordedAt)
+			.put("books", JSONArray(record.books.map { it.toJson() }))
 			.put("target", change.target?.path).put("restored", change.restored?.path)
 			.put("restoredFrom", change.restoredFrom?.path).put("stage", change.stage?.path)
 			.put("backup", change.backup).put("refs", refs)
@@ -111,17 +119,23 @@ internal class FileJournal(private val directory: File) {
 			path("restoredFrom"), path("stage"), data.optBoolean("backup"))
 		val refs = data.getJSONArray("refs")
 		val proof = if (data.has("digest")) TreeProof(data.getString("digest"), data.getLong("bytes")) else null
+		val books = data.optJSONArray("books") ?: JSONArray()
 		return FileRecord(change, List(refs.length()) {
 			val ref = refs.getJSONObject(it)
 			FileReference(FileReference.Kind.valueOf(ref.getString("kind")), ref.getLong("id"),
 				ref.getString("path"), DownloadPathAlias.parse(ref.optString("alias")))
-		}, proof)
+		}, proof, data.optLong("recordedAt", file.lastModified()),
+			List(books.length()) { MoveBook.read(books.getJSONObject(it)) })
 	}
 
-	fun entries() = directory.listFiles().orEmpty().filter { it.extension in setOf("", "op", "published") }
-		.sortedBy { it.lastModified() }
+	fun entries(unavailable: () -> Unit = {}): List<File> {
+		val files = directory.listFiles()
+		if (files == null && !Files.notExists(directory.toPath(), NOFOLLOW_LINKS)) unavailable()
+		return files.orEmpty().filter { it.extension in setOf("", "op", "published") }
+			.sortedBy { it.lastModified() }
+	}
 
-	fun pending() = entries().filter { it.extension.isNotEmpty() }
+	fun pending(unavailable: () -> Unit = {}) = entries(unavailable).filter { it.extension.isNotEmpty() }
 
 	fun find(stored: File): File = entries().single { it.nameWithoutExtension == stored.name }
 
