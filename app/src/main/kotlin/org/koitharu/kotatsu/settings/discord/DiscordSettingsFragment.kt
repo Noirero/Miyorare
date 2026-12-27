@@ -15,11 +15,13 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -144,9 +146,9 @@ private fun DiscordScreen(viewModel: DiscordSettingsViewModel) {
 	var hiddenCategories by rememberStringPref(AppSettings.KEY_DISCORD_HIDDEN_CATEGORIES, "")
 
 	val profile = DiscordPresenceProfile.entries.firstOrNull { it.name == profileName }
-		?: DiscordPresenceProfile.FULL
+		?: DiscordPresenceProfile.HIDDEN
 	val privateBehaviour = DiscordPrivateBehaviour.entries
-		.firstOrNull { it.name == privateBehaviourName } ?: DiscordPrivateBehaviour.GENERIC
+		.firstOrNull { it.name == privateBehaviourName } ?: DiscordPrivateBehaviour.EMPTY
 	val options = DiscordPresenceOptions(
 		activity = DiscordActivity.entries.firstOrNull { it.name == activity } ?: DiscordActivity.WATCHING,
 		memberDisplay = DiscordMemberDisplay.entries.firstOrNull { it.name == memberDisplay } ?: DiscordMemberDisplay.TITLE,
@@ -822,7 +824,7 @@ private fun TimeOfDayDialog(
 }
 
 @Composable
-private fun FailureHistoryDialog(
+internal fun FailureHistoryDialog(
 	failures: List<DiscordFailureEntry>,
 	onClear: () -> Unit,
 	onDismiss: () -> Unit,
@@ -830,11 +832,15 @@ private fun FailureHistoryDialog(
 	val dateFormat = remember {
 		DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
 	}
+	val colors = MaterialTheme.colorScheme
 	AlertDialog(
 		onDismissRequest = onDismiss,
+		containerColor = colors.surfaceContainerHigh,
+		titleContentColor = colors.onSurface,
+		textContentColor = colors.onSurfaceVariant,
 		title = { Text(stringResource(R.string.discord_failure_history)) },
 		text = {
-			Column {
+			Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
 				if (failures.isEmpty()) {
 					Text(
 						text = stringResource(R.string.discord_failure_history_empty),
@@ -854,13 +860,13 @@ private fun FailureHistoryDialog(
 										DiscordFailureCode.UNAVAILABLE_IN_BUILD ->
 											R.string.discord_status_unavailable_in_build
 
-							DiscordFailureCode.NOT_LOGGED_IN ->
-								R.string.discord_status_not_logged_in
+										DiscordFailureCode.NOT_LOGGED_IN ->
+											R.string.discord_status_not_logged_in
 
-							DiscordFailureCode.REJECTED -> R.string.discord_status_rejected
+										DiscordFailureCode.REJECTED -> R.string.discord_status_rejected
 
-							DiscordFailureCode.DISCONNECTED ->
-								R.string.discord_status_disconnected
+										DiscordFailureCode.DISCONNECTED ->
+											R.string.discord_status_disconnected
 
 										DiscordFailureCode.SELECT_APP -> R.string.discord_select_app
 										DiscordFailureCode.READY_TIMEOUT -> R.string.discord_ready_timeout
@@ -882,14 +888,14 @@ private fun FailureHistoryDialog(
 			}
 		},
 		confirmButton = {
-			TextButton(onClick = onDismiss) { Text(stringResource(android.R.string.ok)) }
+			TextButton(onClick = onDismiss) { Text(stringResource(android.R.string.ok), color = colors.primary) }
 		},
 		dismissButton = {
 			if (failures.isNotEmpty()) {
 				TextButton(onClick = {
 					onClear()
 					onDismiss()
-				}) { Text(stringResource(R.string.discord_failure_history_clear)) }
+				}) { Text(stringResource(R.string.discord_failure_history_clear), color = colors.primary) }
 			}
 		},
 	)

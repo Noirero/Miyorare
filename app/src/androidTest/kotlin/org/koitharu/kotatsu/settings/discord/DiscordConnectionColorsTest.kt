@@ -4,16 +4,20 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.Density
 import androidx.core.content.ContextCompat
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertEquals
@@ -28,6 +32,8 @@ import org.koitharu.kotatsu.core.ui.resolveMiyorareThemeColors
 import org.koitharu.kotatsu.scrobbling.discord.DiscordActivity
 import org.koitharu.kotatsu.scrobbling.discord.DiscordApps
 import org.koitharu.kotatsu.scrobbling.discord.DiscordContentKind
+import org.koitharu.kotatsu.scrobbling.discord.DiscordFailureCode
+import org.koitharu.kotatsu.scrobbling.discord.DiscordFailureEntry
 import org.koitharu.kotatsu.scrobbling.discord.DiscordMemberDisplay
 import org.koitharu.kotatsu.scrobbling.discord.DiscordPresenceOptions
 import org.koitharu.kotatsu.scrobbling.discord.DiscordProvider
@@ -97,6 +103,45 @@ class DiscordConnectionColorsTest {
 	}
 
 	@Test
+	fun customRedFailureHistory() = checkHistory(MiyorareThemePreset.CUSTOM)
+
+	@Test
+	fun emeraldFailureHistory() = checkHistory(MiyorareThemePreset.EMERALD)
+
+	private fun checkHistory(preset: MiyorareThemePreset) {
+		val colors = colorsFor(preset)
+		val context = InstrumentationRegistry.getInstrumentation().targetContext
+		val entries = List(20) { index ->
+			DiscordFailureEntry(index * 60_000L, when (index) {
+				0 -> DiscordFailureCode.CLEAR_FAILED
+				19 -> DiscordFailureCode.UPDATE_TIMEOUT
+				else -> DiscordFailureCode.DISCONNECTED
+			})
+		}
+		var cleared = false
+		var dismissed = false
+		compose.setContent {
+			MaterialTheme(colorScheme = colors) {
+				CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 1.4f)) {
+					FailureHistoryDialog(entries, { cleared = true }, { dismissed = true })
+				}
+			}
+		}
+		fun entry(id: Int) = compose.onNodeWithText(context.getString(id), substring = true)
+		entry(R.string.discord_update_timeout).assertIsDisplayed()
+		entry(R.string.discord_failure_clear).performScrollTo().assertIsDisplayed()
+		val clear = context.getString(R.string.discord_failure_history_clear)
+		assertEquals(colors.onSurface.toArgb(), textColor(context.getString(R.string.discord_failure_history)))
+		assertEquals(colors.primary.toArgb(), textColor(clear))
+		compose.onNodeWithText(context.getString(android.R.string.ok)).assertIsDisplayed()
+		compose.onNodeWithText(clear).assertIsDisplayed().performClick()
+		compose.runOnIdle {
+			assertEquals(true, cleared)
+			assertEquals(true, dismissed)
+		}
+	}
+
+	@Test
 	fun customRedOverviewAndTabs() = checkOverview(MiyorareThemePreset.CUSTOM)
 
 	@Test
@@ -138,6 +183,8 @@ class DiscordConnectionColorsTest {
 		}
 		click(R.string.discord_quick_pause)
 		assertEquals(colors.primary.toArgb(), color(R.string.discord_paused))
+		compose.runOnIdle { status.value = DiscordTransportStatus.CLEAR_FAILED }
+		assertEquals(colors.onSurfaceVariant.toArgb(), color(R.string.discord_failure_clear))
 		assertEquals(colors.onPrimary.toArgb(), color(R.string.discord_resume))
 		click(R.string.discord_resume)
 		compose.runOnIdle {
