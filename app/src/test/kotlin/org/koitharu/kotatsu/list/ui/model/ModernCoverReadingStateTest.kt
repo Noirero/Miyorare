@@ -1,11 +1,48 @@
 package org.koitharu.kotatsu.list.ui.model
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Test
+import org.koitharu.kotatsu.core.model.UnknownMangaSource
 import org.koitharu.kotatsu.core.prefs.ProgressIndicatorMode
+import org.koitharu.kotatsu.core.ui.model.MangaOverride
 import org.koitharu.kotatsu.list.domain.ReadingProgress
+import org.koitharu.kotatsu.list.ui.ListModelDiffCallback
+import org.koitharu.kotatsu.parsers.model.Manga
 
 class ModernCoverReadingStateTest {
+
+	@Test
+	fun `only reading and download changes qualify for a metadata refresh`() {
+		val manga = Manga(
+			id = 1L, title = "Book", altTitles = emptySet(), url = "/1", publicUrl = "/1",
+			rating = 0f, contentRating = null, coverUrl = "/cover", tags = emptySet(),
+			state = null, authors = emptySet(), source = UnknownMangaSource,
+		)
+		val pending = MangaGridModel(manga, null, 0, null, true, false, readingMetadataPending = true)
+		val read = pending.copy(
+			readingMetadataPending = false, unreadCount = 2, counter = 2, showContinueReading = true,
+			isSaved = true, downloadVerification = DownloadVerification.VERIFIED_DOWNLOADED,
+		)
+		assertEquals(GridMetadataChange.STATUS, read.getChangePayload(pending))
+		assertEquals(GridMetadataChange.STATUS, pending.getChangePayload(read))
+		val advanced = read.copy(progress = progress(0.5f))
+		assertEquals(GridMetadataChange.PROGRESS, advanced.getChangePayload(pending))
+		assertEquals(GridMetadataChange.PROGRESS, pending.getChangePayload(advanced))
+		for (combined in listOf(
+			advanced.copy(override = MangaOverride("/other", null, null)),
+			advanced.copy(localDisplayTitle = "Renamed"),
+			advanced.copy(isTitleHidden = true),
+			advanced.copy(isGridSpacingIncreased = true),
+			advanced.copy(isPinned = true),
+		)) {
+			assertEquals(ListModelDiffCallback.PAYLOAD_PROGRESS_CHANGED, combined.getChangePayload(pending))
+		}
+		assertNull(advanced.copy(manga = manga.copy(id = 2L)).getChangePayload(pending))
+		assertNull(advanced.copy(manga = manga.copy(coverUrl = "/other")).getChangePayload(pending))
+		assertFalse(read.copy(isTitleOverCover = false).getChangePayload(pending) is GridMetadataChange)
+	}
 
 	@Test
 	fun `completed progress with zero unread is caught up`() {
