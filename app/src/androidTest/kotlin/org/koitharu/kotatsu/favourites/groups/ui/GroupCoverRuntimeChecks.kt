@@ -1,12 +1,14 @@
 package org.koitharu.kotatsu.favourites.groups.ui
 
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.os.SystemClock
+import android.view.ContextThemeWrapper
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -14,20 +16,36 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.FrameLayout
 import android.widget.TextView
 import androidx.core.graphics.ColorUtils
+import androidx.core.view.children
 import androidx.core.view.descendants
 import androidx.core.view.isVisible
+import androidx.preference.PreferenceManager
 import coil3.ImageLoader
 import coil3.intercept.Interceptor
 import coil3.request.ErrorResult
 import com.hannesdorfmann.adapterdelegates4.ListDelegationAdapter
 import org.junit.Assert.*
 import org.koitharu.kotatsu.R
+import org.koitharu.kotatsu.SampleData
+import org.koitharu.kotatsu.core.model.UnknownMangaSource
+import org.koitharu.kotatsu.core.prefs.MiyorareAppearance
 import org.koitharu.kotatsu.core.prefs.MiyorareDesignStyle
+import org.koitharu.kotatsu.core.prefs.MiyorareModernPaletteSource
+import org.koitharu.kotatsu.core.prefs.MiyorareThemePreset
+import org.koitharu.kotatsu.core.ui.miyorareViewPaletteFromPreferences
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.favourites.groups.domain.LibraryGroup
 import org.koitharu.kotatsu.favourites.groups.domain.LibraryGroupMember
 import org.koitharu.kotatsu.history.ui.util.ReadingProgressView
+import org.koitharu.kotatsu.list.ui.FavouriteCoverOverlayView
+import org.koitharu.kotatsu.list.ui.adapter.MangaDetailsClickListener
+import org.koitharu.kotatsu.list.ui.adapter.mangaGridItemAD
+import org.koitharu.kotatsu.list.ui.model.MangaGridModel
+import org.koitharu.kotatsu.list.ui.model.MangaListModel
+import org.koitharu.kotatsu.list.ui.model.ModernCoverContext
 import org.koitharu.kotatsu.list.ui.size.ItemSizeResolver
+import org.koitharu.kotatsu.parsers.model.Manga
+import org.koitharu.kotatsu.parsers.model.MangaTag
 import java.io.IOException
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.math.roundToInt
@@ -129,13 +147,14 @@ internal class GroupCoverFixture(context: Context) {
 			assertTrue(ColorUtils.calculateContrast(requireNotNull(ring), background) >= 4.5)
 		}
 		// Check the rendered row, not just the selected index. The active run must be elongated.
-		val y = (bitmap.height * if (compact) .87f else .925f).toInt()
+		val y = (if (compact) bitmap.height * .87f else minOf(bitmap.height * .14f, bitmap.width * .115f)).toInt()
 		val dots = mutableListOf<MutableList<Int>>()
 		var gap = true
 		for (x in 0 until bitmap.width) {
 			val color = bitmap.getPixel(x, y)
-			val lit = if (isAll) ColorUtils.calculateLuminance(color) > .14 else Color.red(color) > 175
-			val dot = lit && x in bitmap.width / 4..3 * bitmap.width / 4
+			val lit = if (isAll || !compact) ColorUtils.calculateLuminance(color) > .14 else Color.red(color) > 175
+			val edge = if (compact) bitmap.width / 4 else (bitmap.width * .35f).roundToInt()
+			val dot = lit && x in edge until bitmap.width - edge
 			if (dot) {
 				if (gap) dots.add(mutableListOf())
 				dots.last().add(color)
@@ -143,13 +162,17 @@ internal class GroupCoverFixture(context: Context) {
 			gap = !dot
 		}
 		assertEquals(pages, dots.size)
-		val activeTint = if (isAll) requireNotNull(ring) else GroupCoverArtwork.ACCENT
+		val activeTint = when {
+			isAll -> requireNotNull(ring)
+			compact -> GroupCoverArtwork.ACCENT
+			else -> pager.panelColors.memberAccent
+		}
 		assertTrue(activeTint in dots[index])
 		assertEquals(index, dots.indices.maxBy { dots[it].size })
 		assertTrue(dots[index].size > dots.filterIndexed { i, _ -> i != index }.maxOf { it.size })
 		if (index < pages - 1) {
-			val start = if (compact) bitmap.height / 6 else bitmap.height * 7 / 10
-			assertTrue("Failed cover must render its title above the dots", (start until (bitmap.height * (if (compact) .76f else .865f)).toInt()).any { row ->
+			val start = if (compact) bitmap.height / 6 else bitmap.height * 6 / 10
+			assertTrue("Failed cover must render its title", (start until (bitmap.height * (if (compact) .76f else .865f)).toInt()).any { row ->
 				(bitmap.width / 15 until bitmap.width * 9 / 10).any { x ->
 					Color.green(bitmap.getPixel(x, row)) > 210
 				}
@@ -214,8 +237,19 @@ internal fun checkGroupCoverAdapters(context: Context) {
 			return card.descendants.filterIsInstance<GroupCoverPager>().singleOrNull { it.isVisible }
 		}
 		val pager = bind(group)
-		assertEquals("Oneshot", card.findViewById<TextView>(R.id.textView_title).text.toString())
 		val enabled = style == MiyorareDesignStyle.MODERN && space == FavouriteSpace.NORMAL
+		val titleId = if (grid && enabled) R.id.cover_title else R.id.textView_title
+		assertEquals("Oneshot", card.findViewById<TextView>(titleId).text.toString())
+		if (grid) {
+			assertEquals(!enabled, card.findViewById<View>(R.id.textView_title).isVisible)
+			assertEquals(!enabled, card.findViewById<View>(R.id.textView_subtitle).isVisible)
+			if (!enabled) {
+				val cover = card.findViewById<View>(R.id.card_cover)
+				assertEquals(cover.width * 18f / 13f, cover.height.toFloat(), 1f)
+				assertTrue(card.height > cover.height)
+				assertNull(card.findViewById<View>(R.id.cover_title))
+			}
+		}
 		assertEquals(enabled, pager != null)
 		if (grid) assertEquals(!enabled, card.findViewById<View>(R.id.layout_collage).isVisible)
 		else assertEquals(!enabled, card.findViewById<View>(R.id.imageView_cover).isVisible)
@@ -238,10 +272,123 @@ internal fun checkGroupCoverAdapters(context: Context) {
 		}
 		assertNull(bind(group.copy(coverUrl = "file:///missing-custom-cover.png")))
 		assertTrue(card.findViewById<View>(if (grid) R.id.imageView_custom else R.id.imageView_cover).isVisible)
+		if (grid && enabled) assertEquals(card.height, card.findViewById<View>(R.id.imageView_custom).height)
 		assertNull(bind(group.copy(members = emptyList())))
 		assertNull(bind(group.copy(members = members.take(1))))
 		assertEquals(enabled, bind(group)?.pageCount == 5)
 		adapter.onViewRecycled(holder)
 		assertFalse(card.descendants.filterIsInstance<GroupCoverPager>().any { it.isVisible })
+	}
+	checkGroupGridSizes(context, resolver)
+}
+
+private fun checkGroupGridSizes(context: Context, resolver: ItemSizeResolver) {
+	val prefs = PreferenceManager.getDefaultSharedPreferences(context.applicationContext)
+	val keys = listOf(MiyorareAppearance.KEY_DESIGN_STYLE, MiyorareAppearance.KEY_THEME_PRESET,
+		MiyorareAppearance.KEY_MODERN_PALETTE_SOURCE, MiyorareAppearance.KEY_CUSTOM_ACCENT)
+	val saved = keys.associateWith { prefs.getString(it, null) }
+	val sync = MiyorareAppearance.KEY_CUSTOM_BACKGROUND_COLOR_SYNC
+	val oldSync = if (prefs.contains(sync)) prefs.getBoolean(sync, true) else null
+	val listener = object : MangaDetailsClickListener {
+		override fun onReadClick(manga: Manga, view: View) = Unit
+		override fun onTagClick(manga: Manga, tag: MangaTag, view: View) = Unit
+		override fun onItemClick(item: MangaListModel, view: View) = Unit
+	}
+	val group = LibraryGroup(85L, "A very long group name ".repeat(12), null,
+		members.map { it.copy(displayCoverUrl = null) }, 0L)
+	val book = MangaGridModel(SampleData.manga.copy(coverUrl = null, source = UnknownMangaSource),
+		null, 0, null, false, false)
+	val accents = mutableSetOf<Int>()
+	try {
+		for (preset in listOf(MiyorareThemePreset.CUSTOM, MiyorareThemePreset.EMERALD)) {
+			prefs.edit().putString(MiyorareAppearance.KEY_DESIGN_STYLE, MiyorareDesignStyle.MODERN.name)
+				.putString(MiyorareAppearance.KEY_THEME_PRESET, preset.name)
+				.putString(MiyorareAppearance.KEY_MODERN_PALETTE_SOURCE, MiyorareModernPaletteSource.MATCH_THEME.name)
+				.putString(MiyorareAppearance.KEY_CUSTOM_ACCENT, "#FF0000")
+				.putBoolean(sync, false).apply()
+			val palette = checkNotNull(context.miyorareViewPaletteFromPreferences())
+			assertEquals(preset, palette.preset)
+			if (preset == MiyorareThemePreset.CUSTOM) assertEquals(Color.RED, palette.customAccentIdentity)
+			val accent = palette.customAccentIdentity ?: palette.primary
+			val expected = GroupPanelColors(palette.background, palette.onSurface, accent, accent)
+			for (font in listOf(1f, 1.5f)) {
+				val host = ContextThemeWrapper(context, R.style.Theme_Kotatsu)
+				host.applyOverrideConfiguration(Configuration().apply { fontScale = font })
+				val parent = FrameLayout(host)
+				val actions = LibraryGroupCoverActions(MiyorareDesignStyle.MODERN, FavouriteSpace.NORMAL, { false }, {})
+				val groups = ListDelegationAdapter(libraryGroupGridAD(resolver, { _, _ -> }, { _, _ -> false }, actions))
+				var scale = 1f
+				val books = ListDelegationAdapter(mangaGridItemAD(resolver, listener, gridVisualScaleProvider = { scale },
+					coverContext = ModernCoverContext.COLLECTION, normalFavouritesCardBorder = true))
+				groups.items = listOf(LibraryGroupGridModel(group))
+				books.items = listOf(book)
+				val holder = groups.createViewHolder(parent, groups.getItemViewType(0))
+				val reference = books.createViewHolder(parent, books.getItemViewType(0))
+				val card = holder.itemView as ViewGroup
+				card.layoutDirection = View.LAYOUT_DIRECTION_LTR
+				val density = host.resources.displayMetrics.density
+				for ((columns, size) in listOf(3 to 100, 2 to 150, 4 to 75, 5 to 110, 6 to 50, 3 to 100)) {
+					val wide = columns % 2 == 0
+					scale = size / 100f
+					groups.items = listOf(LibraryGroupGridModel(group, true, size, wide))
+					books.items = listOf(book.copy(isGridSpacingIncreased = wide))
+					groups.bindViewHolder(holder, 0)
+					books.bindViewHolder(reference, 0)
+					for (view in listOf(card, reference.itemView)) {
+						val lp = view.layoutParams as ViewGroup.MarginLayoutParams
+						val margin = ((if (wide) 6 else 4) * density).roundToInt()
+						assertEquals(listOf(margin, margin, margin, margin),
+							listOf(lp.leftMargin, lp.topMargin, lp.rightMargin, lp.bottomMargin))
+						val width = (404 * density / columns).roundToInt() - 2 * margin
+						view.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+							View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+						view.layout(0, 0, width, view.measuredHeight)
+					}
+					val pager = card.descendants.filterIsInstance<GroupCoverPager>().single()
+					val cover = reference.itemView.findViewById<View>(R.id.imageView_cover)
+					assertEquals(cover.width, pager.width)
+					assertEquals(cover.height, pager.height)
+					assertEquals(reference.itemView.height, card.height)
+					assertEquals(expected.memberAccent, pager.panelColors.memberAccent)
+					assertEquals(expected.background, pager.panelColors.background)
+					accents += pager.panelColors.memberAccent
+					val overlay = card.children.filterIsInstance<FavouriteCoverOverlayView>().single()
+					val title = overlay.titleView
+					val count = overlay.findViewById<TextView>(R.id.cover_language)
+					assertTrue(overlay.findViewById<View>(R.id.cover_metadata).isVisible)
+					assertEquals(host.resources.getQuantityString(R.plurals.library_group_members, 6, 6), count.text.toString())
+					assertTrue(title.isVisible && title.lineCount in 1..2)
+					assertEquals(group.title, title.text.toString())
+					assertTrue(title.layout.getEllipsisCount(title.lineCount - 1) > 0)
+					assertTrue(pager.artworkBottom > pager.height * .2f)
+					assertTrue(overlay.findViewById<View>(R.id.cover_metadata).bottom < title.top)
+					assertTrue(title.bottom <= overlay.height && title.right <= overlay.width)
+					assertTrue(title.right * overlay.scaleX <= card.width + 1)
+					assertTrue(card.height - (overlay.height - title.top) * overlay.scaleY > pager.artworkBottom)
+					if (columns == 6) {
+						var menuDown = false
+						val menu = card.findViewById<View>(R.id.imageView_more)
+						menu.setOnTouchListener { _, event ->
+							if (event.action == MotionEvent.ACTION_DOWN) menuDown = true
+							true
+						}
+						for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_CANCEL)) {
+							val event = MotionEvent.obtain(0, 0, action, card.width * .8f, card.height * .18f, 0)
+							try { card.dispatchTouchEvent(event) } finally { event.recycle() }
+						}
+						menu.setOnTouchListener(null)
+						assertTrue(menuDown)
+					}
+				}
+				groups.onViewRecycled(holder)
+				books.onViewRecycled(reference)
+			}
+		}
+		assertEquals(2, accents.size)
+	} finally {
+		val edit = prefs.edit()
+		for ((key, value) in saved) edit.putString(key, value)
+		if (oldSync == null) edit.remove(sync) else edit.putBoolean(sync, oldSync)
+		edit.apply()
 	}
 }
