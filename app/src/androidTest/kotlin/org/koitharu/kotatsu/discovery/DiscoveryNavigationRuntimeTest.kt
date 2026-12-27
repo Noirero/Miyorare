@@ -63,6 +63,7 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.koitharu.kotatsu.R
+import org.koitharu.kotatsu.restoreDefaultNightMode
 import org.koitharu.kotatsu.core.prefs.*
 import org.koitharu.kotatsu.discovery.data.*
 import org.koitharu.kotatsu.discovery.domain.*
@@ -358,7 +359,7 @@ class DiscoveryNavigationRuntimeTest {
 			}
 		} finally {
 			try {
-				instrumentation.runOnMainSync { androidx.appcompat.app.AppCompatDelegate.setDefaultNightMode(previousNight) }
+				instrumentation.restoreDefaultNightMode(previousNight)
 			} finally {
 				for ((key, value) in previousScales) {
 					if (value == "null" || value.isBlank()) shell("settings delete global $key")
@@ -1008,9 +1009,12 @@ class DiscoveryNavigationRuntimeTest {
 				}
 			}
 		} finally {
-			instrumentation.runOnMainSync { androidx.appcompat.app.AppCompatDelegate.setDefaultNightMode(previousNight) }
-			if (previousScale == "null" || previousScale.isBlank()) shell("settings delete global animator_duration_scale")
-			else shell("settings put global animator_duration_scale $previousScale")
+			try {
+				instrumentation.restoreDefaultNightMode(previousNight)
+			} finally {
+				if (previousScale == "null" || previousScale.isBlank()) shell("settings delete global animator_duration_scale")
+				else shell("settings put global animator_duration_scale $previousScale")
+			}
 		}
 	}
 
@@ -1311,9 +1315,12 @@ class DiscoveryNavigationRuntimeTest {
 				}
 			}
 		} finally {
-			instrumentation.runOnMainSync { androidx.appcompat.app.AppCompatDelegate.setDefaultNightMode(previousNight) }
-			if (previousScale == "null" || previousScale.isBlank()) shell("settings delete global animator_duration_scale")
-			else shell("settings put global animator_duration_scale $previousScale")
+			try {
+				instrumentation.restoreDefaultNightMode(previousNight)
+			} finally {
+				if (previousScale == "null" || previousScale.isBlank()) shell("settings delete global animator_duration_scale")
+				else shell("settings put global animator_duration_scale $previousScale")
+			}
 		}
 	}
 
@@ -1566,9 +1573,12 @@ class DiscoveryNavigationRuntimeTest {
 				}
 			}
 		} finally {
-			instrumentation.runOnMainSync { androidx.appcompat.app.AppCompatDelegate.setDefaultNightMode(previousNight) }
-			if (previousScale == "null" || previousScale.isBlank()) shell("settings delete global animator_duration_scale")
-			else shell("settings put global animator_duration_scale $previousScale")
+			try {
+				instrumentation.restoreDefaultNightMode(previousNight)
+			} finally {
+				if (previousScale == "null" || previousScale.isBlank()) shell("settings delete global animator_duration_scale")
+				else shell("settings put global animator_duration_scale $previousScale")
+			}
 		}
 	}
 

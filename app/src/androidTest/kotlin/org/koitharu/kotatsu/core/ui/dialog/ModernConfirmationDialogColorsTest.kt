@@ -28,7 +28,11 @@ class ModernConfirmationDialogColorsTest {
     @Test fun instructionsAndSelectableListShareTheDialog() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         instrumentation.runOnMainSync {
-            val context = ContextThemeWrapper(instrumentation.targetContext, R.style.Theme_Kotatsu)
+            val target = instrumentation.targetContext
+            val initialMode = target.resources.configuration.uiMode
+            // AppCompat can update the dialog's resources during construction.
+            val isolated = target.createConfigurationContext(Configuration(target.resources.configuration))
+            val context = ContextThemeWrapper(isolated, R.style.Theme_Kotatsu)
             val checked = booleanArrayOf(false, false)
             val dialog = MaterialAlertDialogBuilder(context)
                 .setChoiceHeading("Placement", R.string.library_group_placement_summary)
@@ -42,6 +46,7 @@ class ModernConfirmationDialogColorsTest {
             assertEquals(2, list.count)
             list.performItemClick(list.adapter.getView(1, null, list), 1, list.adapter.getItemId(1))
             assertEquals(listOf(false, true), checked.toList())
+            assertEquals("Dialog changed target uiMode", initialMode, target.resources.configuration.uiMode)
         }
     }
 

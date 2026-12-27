@@ -72,6 +72,7 @@ add_mangaupdates_suite() {
 
 add_reader_custom_tint_suite() {
   add_class org.koitharu.kotatsu.reader.domain.ReaderCustomTintRuntimeTest
+  add_class org.koitharu.kotatsu.reader.domain.ReaderTileFailureRegressionTest
   MAPPED=true
 }
 
@@ -374,7 +375,7 @@ plan_path() {
     app/src/main/kotlin/org/koitharu/kotatsu/reader/domain/PageLoader.kt|app/src/main/kotlin/org/koitharu/kotatsu/picker/ui/page/PagePickerViewModel.kt)
       add_local_reader_suite ;;
 
-    app/src/main/kotlin/org/koitharu/kotatsu/reader/domain/ReaderColorFilter.kt|app/src/main/kotlin/org/koitharu/kotatsu/reader/domain/ReaderCustomTint.kt|app/src/main/kotlin/org/koitharu/kotatsu/reader/ui/colorfilter/*|app/src/main/kotlin/org/koitharu/kotatsu/reader/ui/pager/*|app/src/androidTest/kotlin/org/koitharu/kotatsu/reader/domain/ReaderCustomTintRuntimeTest.kt)
+    app/src/main/kotlin/org/koitharu/kotatsu/reader/domain/ReaderColorFilter.kt|app/src/main/kotlin/org/koitharu/kotatsu/reader/domain/ReaderCustomTint.kt|app/src/main/kotlin/org/koitharu/kotatsu/reader/ui/colorfilter/*|app/src/main/kotlin/org/koitharu/kotatsu/reader/ui/pager/*|app/src/androidTest/kotlin/org/koitharu/kotatsu/reader/domain/ReaderCustomTintRuntimeTest.kt|app/src/androidTest/kotlin/org/koitharu/kotatsu/reader/domain/ReaderTileFailureRegressionTest.kt)
       add_reader_custom_tint_suite ;;
 
     app/src/main/kotlin/org/koitharu/kotatsu/core/logs/AppLogger.kt|app/src/main/kotlin/org/koitharu/kotatsu/core/logs/VerboseLogStore.kt|app/src/main/kotlin/org/koitharu/kotatsu/core/diagnostics/*|app/src/main/kotlin/org/koitharu/kotatsu/reader/domain/ReaderDiagnostics.kt|app/src/androidTest/kotlin/org/koitharu/kotatsu/core/logs/AppLoggerStopRecoveryRuntimeTest.kt)
@@ -789,6 +790,8 @@ self_test() {
   grep -q 'SimpleMigrationTransferRegressionTest' <<<"$out"
   out="$(plan_from_paths false 'app/src/main/kotlin/org/koitharu/kotatsu/reader/domain/ReaderCustomTint.kt')"
   grep -q 'ReaderCustomTintRuntimeTest' <<<"$out"
+  out="$(plan_from_paths false 'app/src/main/kotlin/org/koitharu/kotatsu/reader/ui/pager/PageRender.kt')"
+  grep -q 'ReaderTileFailureRegressionTest' <<<"$out"
 
   out="$(plan_from_paths false 'kotatsu-runtime/src/main/kotlin/example/Foo.kt')"
   grep -q '^run_runtime_isolation=true$' <<<"$out"
