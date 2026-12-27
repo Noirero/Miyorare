@@ -31,6 +31,9 @@ class DiscordSessionTest {
 	private val error = """{"evt":"ERROR","data":{"code":4000}}"""
 	private var card: DiscordPresence? = null
 	private val read: DiscordReading = { card }
+	private val illustrated = DiscordPresence("Title", "Page 1", "https://example.com/a.jpg", "Manga",
+		buttons = listOf(DiscordButton("Source", "https://example.com/title")), startedAtMillis = 123L,
+		memberDisplay = DiscordMemberDisplay.TITLE)
 
 	private fun DiscordSession.update(presence: DiscordPresence) {
 		card = presence
@@ -46,6 +49,10 @@ class DiscordSessionTest {
 		fun reply(data: String = "{}", frame: String = frames.last()) {
 			val id = JSONObject(frame).getString("nonce")
 			listener.frame("""{"cmd":"SET_ACTIVITY","evt":null,"nonce":"$id","data":$data}""")
+		}
+		fun reject(frame: String = frames.last()) {
+			val id = JSONObject(frame).getString("nonce")
+			listener.frame("""{"cmd":"SET_ACTIVITY","evt":"ERROR","nonce":"$id","data":{"code":4000}}""")
 		}
 		fun activity() = JSONObject(frames.last()).getJSONObject("args").getJSONObject("activity")
 		var closed = false
@@ -211,6 +218,126 @@ class DiscordSessionTest {
 	}
 
 	@Test
+	fun acceptedCoverAndClearBeforeTimeoutDoNotTriggerFallbackOrRecordFailure() = runTest {
+		val session = session()
+		for (ack in listOf(true, false)) {
+			session.update(illustrated)
+			val link = links.last()
+			link.accept()
+			runCurrent()
+			if (ack) {
+				link.reply()
+				advanceTimeBy(11_000)
+				assertEquals(DiscordTransportStatus.CONNECTED, session.status.value)
+			}
+			session.stop(read)
+			link.reject(link.frames.first())
+			link.reply("null")
+			advanceUntilIdle()
+			assertEquals(2, link.frames.size)
+			assertEquals(DiscordTransportStatus.ENDED, session.status.value)
+			assertTrue(failures.isEmpty())
+		}
+	}
+
+	@Test
+	fun rejectedCoverRetriesWithFreshPageAndKeepsLogoUntilTheNextReading() = runTest {
+		val session = session()
+		session.update(illustrated)
+		val link = links.single()
+		link.accept()
+		runCurrent()
+		assertEquals(illustrated.largeImageUrl, link.activity().getJSONObject("assets").getString("large_image"))
+		card = illustrated.copy(state = "Page 2")
+		session.update(read, page = true)
+		link.reject()
+		runCurrent()
+		val fallback = link.activity()
+		assertEquals(2, link.frames.size)
+		assertEquals(DISCORD_LOGO, fallback.getJSONObject("assets").getString("large_image"))
+		assertFalse(fallback.getJSONObject("assets").has("small_image"))
+		assertEquals("Title", fallback.getString("details"))
+		assertEquals("Page 2", fallback.getString("state"))
+		assertEquals("Source", fallback.getJSONArray("buttons").getJSONObject(0).getString("label"))
+		assertEquals(123L, fallback.getJSONObject("timestamps").getLong("start"))
+		assertEquals(2, fallback.getInt("status_display_type"))
+		link.reject(link.frames.first())
+		link.reply(frame = link.frames.first())
+		runCurrent()
+		assertEquals(DiscordTransportStatus.PUBLISHING, session.status.value)
+		link.reply()
+		runCurrent()
+		assertEquals(DiscordTransportStatus.CONNECTED, session.status.value)
+		advanceTimeBy(120_000)
+		runCurrent()
+		assertEquals(3, link.frames.size)
+		assertEquals(DISCORD_LOGO, link.activity().getJSONObject("assets").getString("large_image"))
+		link.reply()
+		runCurrent()
+		session.update(illustrated.copy(details = "Next", startedAtMillis = 456L))
+		assertEquals(illustrated.largeImageUrl, link.activity().getJSONObject("assets").getString("large_image"))
+		link.reply()
+		runCurrent()
+		session.stop(read)
+		link.reply("null")
+		advanceUntilIdle()
+		assertTrue(failures.isEmpty())
+	}
+
+	@Test
+	fun missingCoverAckGetsOneLogoAttemptAndOnlyItsFinalFailureIsRecorded() = runTest {
+		for (reject in listOf(false, true)) {
+			val session = session()
+			session.update(illustrated)
+			val link = links.last()
+			link.accept()
+			advanceTimeBy(10_000)
+			assertEquals(1, link.frames.size)
+			runCurrent()
+			assertEquals(DISCORD_LOGO, link.activity().getJSONObject("assets").getString("large_image"))
+			assertTrue(failures.isEmpty())
+			if (reject) link.reject()
+			advanceUntilIdle()
+			assertEquals(2, link.frames.size)
+			assertEquals(if (reject) DiscordTransportStatus.UPDATE_REJECTED else DiscordTransportStatus.UPDATE_TIMEOUT,
+				session.status.value)
+			assertEquals(if (reject) DiscordFailureCode.UPDATE_REJECTED else DiscordFailureCode.UPDATE_TIMEOUT, failures.single())
+			session.clear()
+			assertTrue(JSONObject(link.frames.last()).getJSONObject("args").isNull("activity"))
+			link.reply("null")
+			advanceUntilIdle()
+			failures.clear()
+		}
+		assertEquals(2, links.size)
+	}
+
+	@Test
+	fun stopOrPauseDuringCoverRecoveryNeverReplaysTheReader() = runTest {
+		val session = session()
+		var resolvingFallback = false
+		val reading: DiscordReading = { if (resolvingFallback) awaitCancellation() else illustrated }
+		for (pause in listOf(false, true)) {
+			resolvingFallback = false
+			session.update(reading)
+			val link = links.last()
+			link.accept()
+			runCurrent()
+			resolvingFallback = true
+			link.reject()
+			runCurrent()
+			paused = pause
+			if (pause) session.settingsChanged() else session.stop(reading)
+			link.reject(link.frames.first())
+			link.reply("null")
+			advanceUntilIdle()
+			assertEquals(2, link.frames.size)
+			assertTrue(JSONObject(link.frames.last()).getJSONObject("args").isNull("activity"))
+			assertEquals(DiscordTransportStatus.ENDED, session.status.value)
+		}
+		assertTrue(failures.isEmpty())
+	}
+
+	@Test
 	fun successfulActivityRestoresRetryBudgetAcrossRepeatedServiceLosses() = runTest {
 		val session = session()
 		session.update(DiscordPresence("Title", "Page 1"))
@@ -272,7 +399,7 @@ class DiscordSessionTest {
 	}
 
 	@Test
-	fun privacyChangesApplyOnRenewalAndDuringReconnectWithoutAPageEvent() = runTest {
+	fun privacyChangesApplyOnRenewalCoverRetryAndReconnectWithoutAPageEvent() = runTest {
 		val labels = DiscordPresenceLabels("Reading", { "Manga" }, { "Ch. $it" }, { _, _ -> "Pages" },
 			{ "Page $it" }, "View")
 		val input = DiscordPresenceInput("Secret", DiscordContentKind.MANGA, chapterNumber = 34,
@@ -316,11 +443,34 @@ class DiscordSessionTest {
 			assertTrue(link.closed)
 			assertEquals(2, link.frames.size)
 			assertTrue(JSONObject(link.frames.last()).getJSONObject("args").isNull("activity"))
+
+			gate = open
+			session.update(reading)
+			val retry = links.last()
+			retry.accept()
+			runCurrent()
+			gate = blocked
+			retry.reject()
+			runCurrent()
+			assertTrue(JSONObject(retry.frames.last()).getJSONObject("args").isNull("activity"))
+			retry.reply("null")
+			advanceUntilIdle()
+			assertEquals(2, retry.frames.size)
+			assertEquals(expected, session.status.value)
 		}
+		assertTrue(failures.isEmpty())
 		gate = open
 		session.update(reading)
 		links.last().accept()
 		runCurrent()
+		gate = open.copy(isPrivateOnly = true)
+		links.last().reject()
+		runCurrent()
+		val generic = links.last().activity()
+		assertEquals("Reading", generic.getString("details"))
+		assertEquals(DISCORD_LOGO, generic.getJSONObject("assets").getString("large_image"))
+		assertFalse(generic.has("buttons"))
+		assertFalse(generic.has("state"))
 		links.last().reply()
 		gate = open.copy(isPrivateSpace = true)
 		advanceTimeBy(120_000)

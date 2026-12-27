@@ -100,6 +100,8 @@ data class DiscordPresence(
 object DiscordPresenceFormatter {
 
 	private const val BUTTON_URL = "https://miyorare.my.id"
+	// Discord Social SDK ActivityAssets.LargeImage accepts 1–300 characters.
+	private const val MAX_COVER_LENGTH = 300
 	private val whitespace = Regex("""\s+""")
 	private val publicSuffix = Regex("""[a-z]{2,63}|xn--[a-z0-9-]+""")
 	private val localSuffixes = setOf("local", "localhost", "internal", "lan", "home", "arpa", "onion")
@@ -149,7 +151,7 @@ object DiscordPresenceFormatter {
 				}
 			}
 		}
-		val cover = input.coverUrl?.takeIf { showCover && isPublicHttps(it) }
+		val cover = input.coverUrl?.takeIf { showCover && isPublicCover(it) }
 		return DiscordPresence(
 			details = title?.let { truncate(it) } ?: labels.generic,
 			state = truncate(stateParts.joinToString(" · ")),
@@ -157,7 +159,7 @@ object DiscordPresenceFormatter {
 			largeText = cover?.let { labels.kind(input.kind) },
 			buttons = buildList {
 				val url = input.sourceUrl
-				if (title != null && source != null && url != null && isSourcePage(url)) {
+				if (title != null && source != null && url != null && isPublicLink(url, 512)) {
 					add(DiscordButton(truncate(source, 32), url))
 				}
 				if (options.showButton) add(DiscordButton(labels.button, BUTTON_URL))
@@ -172,7 +174,8 @@ object DiscordPresenceFormatter {
 		)
 	}
 
-	fun isPublicHttps(url: String): Boolean = publicUri(url) != null
+	internal fun isPublicCover(url: String): Boolean =
+		isPublicLink(url, MAX_COVER_LENGTH) && url.all { it in '!'..'~' }
 
 	private fun publicUri(url: String): URI? = runCatching {
 		val uri = URI(url)
@@ -184,9 +187,9 @@ object DiscordPresenceFormatter {
 		}
 	}.getOrNull()
 
-	// Only share canonical title pages. Query strings and fragments can contain credentials.
-	private fun isSourcePage(url: String): Boolean {
-		if (url.length > 512) return false
+	// Share only direct public links. Queries and fragments can contain credentials.
+	private fun isPublicLink(url: String, maxLength: Int): Boolean {
+		if (url.length > maxLength) return false
 		val uri = publicUri(url) ?: return false
 		return (uri.port == -1 || uri.port == 443) && uri.query == null && uri.fragment == null &&
 			uri.path.trim('/').isNotBlank() && !uri.path.startsWith("//") &&

@@ -4,6 +4,7 @@ import android.os.Binder
 import android.os.IBinder
 import android.os.Parcel
 import android.os.Process
+import androidx.lifecycle.SavedStateHandle
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.CoroutineScope
@@ -14,12 +15,18 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.koitharu.kotatsu.core.nav.MangaIntent
+import org.koitharu.kotatsu.core.nav.ReaderIntent
+import org.koitharu.kotatsu.favourites.data.EXTRA_FAVOURITE_SPACE
+import org.koitharu.kotatsu.favourites.data.FavouriteSpace
+import org.koitharu.kotatsu.reader.ui.requiresPrivateReading
 
 @RunWith(AndroidJUnit4::class)
 class DiscordBinderTest {
@@ -37,6 +44,58 @@ class DiscordBinderTest {
 	}
 
 	private fun callbackFor(uid: Int) = DiscordCallback(uid, { events.add(it) }, { events.add("close:$it") })
+
+	@Test
+	fun privateGroupRoundTripProtectsEveryFrameIncludingTheFirstForDualMembers() {
+		val context = InstrumentationRegistry.getInstrumentation().targetContext
+		val space = FavouriteSpace.PRIVATE
+		val normal = FavouriteSpace.NORMAL.dbValue
+		val labels = DiscordPresenceLabels("Reading", { "Manga" }, { "Ch. $it" }, { _, _ -> "Pages" }, { "Page" }, "View")
+		val input = DiscordPresenceInput("BookMarker", DiscordContentKind.MANGA, chapterNumber = 12,
+			sourceName = "SourceMarker", sourceUrl = "https://example.com/SourceMarker", coverUrl = "https://example.com/CoverMarker")
+		fun frame(state: SavedStateHandle, onlyPrivate: Boolean, mode: DiscordPrivateBehaviour): JSONObject? {
+			val gate = DiscordGateInput(
+				enabled = true, pausedUntilMillis = 0, nowMillis = 1, scheduleEnabled = false,
+				scheduleStartMinute = 0, scheduleEndMinute = 0, minuteOfDay = 0,
+				isPrivateSpace = state.requiresPrivateReading(), isPrivateOnly = onlyPrivate, privateBehaviour = mode,
+				isIncognito = false, isPeek = false, isNsfw = false, skipNsfw = false,
+				sourceCandidates = emptyList(), hiddenSources = emptySet(), categoryNames = emptyList(), hiddenCategories = emptySet(),
+			)
+			val card = DiscordPresenceGate.card(gate, input, DiscordPresenceOptions(), labels) as? DiscordPresence ?: return null
+			return JSONObject(DiscordIpcProtocol.setActivityPayload(card, 42, "n")).getJSONObject("args").getJSONObject("activity")
+		}
+		for (mode in DiscordPrivateBehaviour.entries) {
+			for (dual in listOf(false, true)) {
+				for (id in listOf(10L, 20L, 10L)) {
+					val target = MangaIntent.forGroupMember(id, space)
+					assertEquals(id, target.mangaId)
+					assertEquals(space.dbValue, target.favouriteSpace)
+					val intent = ReaderIntent.Builder(context).mangaId(id).libraryGroup(7, space.dbValue).build().intent
+					val extras = requireNotNull(intent.extras)
+					assertEquals(space.dbValue, extras.getInt(EXTRA_FAVOURITE_SPACE))
+					assertEquals(space.dbValue, extras.getInt(ReaderIntent.EXTRA_LIBRARY_GROUP_SPACE))
+					val state = SavedStateHandle(mapOf(
+						EXTRA_FAVOURITE_SPACE to extras.getInt(EXTRA_FAVOURITE_SPACE),
+						ReaderIntent.EXTRA_LIBRARY_GROUP_SPACE to extras.getInt(ReaderIntent.EXTRA_LIBRARY_GROUP_SPACE),
+					))
+					val activity = frame(state, id != 20L || !dual, mode)
+					if (mode == DiscordPrivateBehaviour.EMPTY) {
+						assertEquals(null, activity)
+					} else {
+						assertEquals("Reading", requireNotNull(activity).getString("details"))
+						assertEquals(DISCORD_LOGO, activity.getJSONObject("assets").getString("large_image"))
+						assertFalse(activity.has("state") || activity.has("buttons") || "Marker" in activity.toString())
+					}
+				}
+			}
+			val direct = SavedStateHandle(mapOf(EXTRA_FAVOURITE_SPACE to normal))
+			assertEquals("BookMarker", frame(direct, false, mode)?.getString("details"))
+		}
+		for ((reader, group) in listOf(normal to space.dbValue, space.dbValue to normal, null to space.dbValue)) {
+			val state = SavedStateHandle(mapOf(EXTRA_FAVOURITE_SPACE to reader, ReaderIntent.EXTRA_LIBRARY_GROUP_SPACE to group))
+			assertEquals(null, frame(state, false, DiscordPrivateBehaviour.EMPTY))
+		}
+	}
 
 	@Test
 	fun enablingStartsColdServiceAndReaderUsesTheSameReadyBinding() = runBlocking {
