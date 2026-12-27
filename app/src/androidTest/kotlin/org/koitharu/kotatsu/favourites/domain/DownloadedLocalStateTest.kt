@@ -63,6 +63,7 @@ import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.favourites.groups.domain.LibraryGroupsRepository
 import org.koitharu.kotatsu.favourites.groups.tracking.LibraryGroupTrackingRepository
 import org.koitharu.kotatsu.favourites.groups.ui.LibraryGroupDetailsViewModel
+import org.koitharu.kotatsu.favourites.groups.ui.LibraryGroupUiModel
 import org.koitharu.kotatsu.favourites.ui.FavouritesActivity
 import org.koitharu.kotatsu.favourites.ui.container.FavouritesContainerFragment
 import org.koitharu.kotatsu.favourites.ui.list.FavouritesListViewModel
@@ -74,7 +75,10 @@ import org.koitharu.kotatsu.list.domain.MangaListMapper
 import org.koitharu.kotatsu.list.ui.MangaListViewModel
 import org.koitharu.kotatsu.list.ui.model.ListModel
 import org.koitharu.kotatsu.list.ui.model.DownloadVerification
+import org.koitharu.kotatsu.list.ui.model.EmptyState
 import org.koitharu.kotatsu.list.ui.model.MangaGridModel
+import org.koitharu.kotatsu.list.ui.model.MangaListModel
+import org.koitharu.kotatsu.list.ui.model.QuickFilter
 import org.koitharu.kotatsu.local.data.LocalMangaRepository
 import org.koitharu.kotatsu.local.data.LocalStorageChanges
 import org.koitharu.kotatsu.local.data.index.LocalMangaIndex
@@ -83,6 +87,7 @@ import org.koitharu.kotatsu.local.data.output.LocalMangaOutput
 import org.koitharu.kotatsu.local.domain.DeleteLocalMangaUseCase
 import org.koitharu.kotatsu.local.domain.model.LocalManga
 import org.koitharu.kotatsu.parsers.model.Manga
+import org.koitharu.kotatsu.parsers.model.MangaState
 import java.io.File
 import javax.inject.Inject
 
@@ -519,6 +524,103 @@ class DownloadedLocalStateTest {
 		assertTrue(repository.getDownloadedEntries(FavouriteSpace.PRIVATE).isEmpty())
 		assertEquals(2, owners.findEntriesByPath(privateCopy.file.canonicalPath).size)
 		assertTrue(privateCopy.file.exists())
+	}
+
+	@Test fun groupChoiceIsIndependentForEachSpaceAndContentType() {
+		val manga = FavouriteContentType.MANGA
+		val novel = FavouriteContentType.NOVEL
+		val normal = FavouriteSpace.NORMAL
+		val privateSpace = FavouriteSpace.PRIVATE
+		val only = ListFilterOption.Group.ONLY
+		val ungrouped = ListFilterOption.Group.UNGROUPED
+		assertNotSame(FavouritesContainerFragment.queryFor(normal), FavouritesContainerFragment.queryFor(privateSpace))
+		fun choice(space: FavouriteSpace, type: FavouriteContentType) =
+			quickFilters.state(space).value.filtersFor(type).filterIsInstance<ListFilterOption.Group>()
+		quickFilters.set(manga, only, true, normal)
+		assertTrue(choice(privateSpace, manga).isEmpty())
+		assertTrue(choice(normal, novel).isEmpty())
+		quickFilters.set(novel, ungrouped, true, normal)
+		quickFilters.set(manga, ungrouped, true, privateSpace)
+		quickFilters.set(novel, only, true, privateSpace)
+		assertEquals(listOf(only), choice(normal, manga))
+		quickFilters.set(manga, ungrouped, true, normal)
+		assertEquals(listOf(ungrouped), choice(normal, manga))
+		quickFilters.clear(manga, normal)
+		assertTrue(choice(normal, manga).isEmpty())
+		assertEquals(listOf(ungrouped), choice(normal, novel))
+		assertEquals(listOf(ungrouped), choice(privateSpace, manga))
+		assertEquals(listOf(only), choice(privateSpace, novel))
+	}
+
+	@Test fun groupFilterScopesCardsSearchAndSelectAllToTheVisibleLibrary() = runBlocking {
+		val normal = FavouriteSpace.NORMAL
+		val type = FavouriteContentType.MANGA
+		val first = repository.getSets(normal).first()
+		val second = repository.createSet("Other set", normal)
+		val a = repository.createCategory("A", ListSortOrder.NEWEST, false, false, true, normal, first.setId)
+		val b = repository.createCategory("B", ListSortOrder.NEWEST, false, false, true, normal, second.setId)
+		val p = repository.createCategory("Private", ListSortOrder.NEWEST, false, false, true, FavouriteSpace.PRIVATE)
+		val books = (812_001L..812_006L).map { remote(it).copy(state = MangaState.ONGOING) }
+		val categories = setOf(a.id, b.id)
+		val oldNovels = contentType.novelCategoryIds.value.intersect(categories)
+		val oldQuery = FavouritesContainerFragment.searchQuery.value
+		val navigation = context.getSharedPreferences("favourite_set_navigation", Context.MODE_PRIVATE)
+		val oldNavigation = navigation.all.toMap()
+		try {
+			settings.setMiyorareDesignStyle(MiyorareDesignStyle.MODERN)
+			PreferenceManager.getDefaultSharedPreferences(context).edit(commit = true) { putBoolean(AppSettings.KEY_QUICK_FILTER, true) }
+			contentType.removeCategories(categories)
+			setSelection.select(first, normal, type)
+			FavouritesContainerFragment.searchQuery.value = ""
+			repository.updateCategoryMemberships(books.take(3), mapOf(a.id to true))
+			repository.updateCategoryMemberships(books.slice(3..4), mapOf(b.id to true))
+			repository.updateCategoryMemberships(listOf(books[2], books[5]), mapOf(p.id to true), FavouriteSpace.PRIVATE)
+			val here = groups.createGroup("Visible pair", books.take(2).map { it.id })
+			val there = groups.createGroup("Remote pair", books.slice(3..4).map { it.id }, categoryIds = listOf(b.id))
+			groups.createGroup("Secret pair", listOf(books[2].id, books[5].id), space = FavouriteSpace.PRIVATE)
+			val vm = favouritesViewModel()
+			vm.setLibraryGroupPinned(there, true)
+			fun List<ListModel>.groupIds() = filterIsInstance<LibraryGroupUiModel>().map { it.id }
+			fun List<ListModel>.titles() = filterIsInstance<MangaListModel>().map { it.id }
+			fun List<ListModel>.badge() = filterIsInstance<QuickFilter>().singleOrNull()?.items
+				?.firstOrNull { it.titleResId == R.string.favorites_filter }?.counter
+			vm.awaitContent("All") { it.groupIds() == listOf(here) && it.titles() == listOf(books[2].id) && it.badge() == 0 }
+			vm.setFilterOption(ListFilterOption.Group.ONLY, true)
+			vm.awaitContent("Groups only") { it.groupIds() == listOf(here) && it.titles().isEmpty() && it.badge() == 1 }
+			assertEquals(emptySet<Long>(), vm.getAllSelectableIds())
+			for (option in listOf(
+				ListFilterOption.Source(MissingMangaSource("ABSENT_FIXTURE")),
+				ListFilterOption.ReadingProgress.COMPLETED,
+				ListFilterOption.Downloaded,
+				ListFilterOption.State(MangaState.PAUSED),
+			)) {
+				vm.setFilterOption(option, true)
+				vm.awaitContent("No matching members: $option") { it.badge() == 2 && it.any { row -> row is EmptyState } }
+				vm.setFilterOption(option, false)
+				vm.awaitContent("Remove $option") { it.badge() == 1 && it.groupIds() == listOf(here) }
+			}
+			FavouritesContainerFragment.searchQuery.value = "Secret pair"
+			vm.awaitContent("No Private group") { it.filterIsInstance<EmptyState>().singleOrNull()?.textSecondary == R.string.favorites_no_groups }
+			FavouritesContainerFragment.searchQuery.value = "Visible pair"
+			vm.awaitContent("Group title") { it.groupIds() == listOf(here) }
+			FavouritesContainerFragment.searchQuery.value = ""
+			vm.setFilterOption(ListFilterOption.Group.UNGROUPED, true)
+			vm.awaitContent("Private membership does not hide a Normal title") {
+				it.groupIds().isEmpty() && it.titles() == listOf(books[2].id) && it.badge() == 1
+			}
+			assertEquals(setOf(books[2].id), vm.getAllSelectableIds())
+			setSelection.select(second, normal, type)
+			vm.awaitContent("All titles grouped") { it.filterIsInstance<EmptyState>().singleOrNull()?.textSecondary == R.string.favorites_no_ungrouped }
+			vm.setFilterOption(ListFilterOption.Group.ONLY, true)
+			vm.awaitContent("Second set") { it.groupIds() == listOf(there) && it.titles().isEmpty() }
+			vm.clearFilter()
+			vm.awaitContent("Reset") { it.badge() == 0 && it.groupIds() == listOf(there) }
+		} finally {
+			instrumentation.runOnMainSync { viewModels.clear() }
+			FavouritesContainerFragment.searchQuery.value = oldQuery
+			oldNovels.forEach { contentType.setCategoryType(it, FavouriteContentType.NOVEL) }
+			navigation.restore(oldNavigation)
+		}
 	}
 
 	@Test fun groupDetailsKeepsHiddenPlacementSelectedFromTheList() = runBlocking {

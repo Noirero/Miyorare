@@ -132,6 +132,7 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 	private var stopTitleLoop: (() -> Unit)? = null
 	private var titleTransitioning: (() -> Boolean)? = null
 	private val listWorkOwner = FavouritesListWorkOwner()
+	private val spaceQuery get() = queryFor(viewModel.favouriteSpace)
 	internal var isTabPreviewVisible = false
 		private set
 	private var diagnosticPageSelections = 0
@@ -277,7 +278,7 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 		super.onViewBindingCreated(binding, savedInstanceState)
 		val shouldRestoreInlineSearch = savedInstanceState?.getBoolean(STATE_INLINE_SEARCH_ACTIVE)
 			?: searchSessionActive.value
-		savedInstanceState?.getString(STATE_SEARCH_QUERY)?.let { searchQuery.value = it }
+		savedInstanceState?.getString(STATE_SEARCH_QUERY)?.let { spaceQuery.value = it }
 		searchScopeActive.value = !isHidden
 		val adapter = FavouritesContainerAdapter(
 			fragment = this,
@@ -456,15 +457,15 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 		if (!isPrivate) return
 
 		binding.privateSearch.apply {
-			setText(searchQuery.value)
+			setText(spaceQuery.value)
 			setSelection(text?.length ?: 0)
-			doAfterTextChanged { value -> searchQuery.value = value?.toString().orEmpty() }
+			doAfterTextChanged { value -> spaceQuery.value = value?.toString().orEmpty() }
 		}
 	}
 
 	override fun onSaveInstanceState(outState: Bundle) {
 		outState.putBoolean(STATE_INLINE_SEARCH_ACTIVE, searchSessionActive.value)
-		outState.putString(STATE_SEARCH_QUERY, searchQuery.value)
+		outState.putString(STATE_SEARCH_QUERY, spaceQuery.value)
 		super.onSaveInstanceState(outState)
 	}
 
@@ -1132,7 +1133,7 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 			searchSessionActive.value = false
 		}
 		if (clearQuery) {
-			searchQuery.value = ""
+			spaceQuery.value = ""
 		}
 		val host = activity ?: return
 		val searchBar = host.findViewById<SearchBar>(R.id.search_bar) ?: return
@@ -1206,8 +1207,8 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 				compoundDrawableTintList = ColorStateList.valueOf(foreground)
 			}
 			isGone = true
-			setText(searchQuery.value)
-			doAfterTextChanged { searchQuery.value = it?.toString().orEmpty() }
+			setText(spaceQuery.value)
+			doAfterTextChanged { spaceQuery.value = it?.toString().orEmpty() }
 		}
 		parent.addView(edit, parent.indexOfChild(searchBar) + 1)
 		inlineSearchEdit = edit
@@ -1339,5 +1340,10 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 		internal val searchScopeActive = MutableStateFlow(false)
 		internal val searchSessionActive = MutableStateFlow(false)
 		internal val searchQuery = MutableStateFlow("")
+		private val privateSearchQuery = MutableStateFlow("")
+
+		// Both libraries can have live collectors while the Private activity is on top.
+		internal fun queryFor(space: FavouriteSpace) =
+			if (space == FavouriteSpace.PRIVATE) privateSearchQuery else searchQuery
 	}
 }

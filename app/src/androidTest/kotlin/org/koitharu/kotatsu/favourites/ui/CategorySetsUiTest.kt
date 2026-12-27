@@ -15,6 +15,10 @@ import org.koitharu.kotatsu.core.ui.list.fastscroll.FastScrollRecyclerView
 import android.os.Bundle
 import android.view.WindowManager
 import android.widget.EditText
+import android.widget.RadioButton
+import android.widget.TextView
+import androidx.core.view.descendants
+import androidx.preference.PreferenceManager
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -49,6 +53,7 @@ import org.koitharu.kotatsu.core.model.parcelable.ParcelableManga
 import org.koitharu.kotatsu.core.nav.AppRouter
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.prefs.ListMode
+import org.koitharu.kotatsu.core.prefs.MiyorareAppearance
 import org.koitharu.kotatsu.core.prefs.MiyorareModernPaletteSource
 import org.koitharu.kotatsu.core.prefs.MiyorareThemePreset
 import org.koitharu.kotatsu.core.prefs.NavItem
@@ -69,8 +74,12 @@ import org.koitharu.kotatsu.favourites.ui.list.LocalFavouritesListViewModel
 import org.koitharu.kotatsu.list.ui.config.ListConfigSection
 import org.koitharu.kotatsu.list.ui.config.ListConfigViewModel
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSession
+import org.koitharu.kotatsu.list.domain.ListFilterOption
 import org.koitharu.kotatsu.list.domain.ListSortOrder
+import org.koitharu.kotatsu.list.ui.adapter.ExtensionFilterPopup
 import org.koitharu.kotatsu.list.ui.adapter.MangaListAdapter
+import org.koitharu.kotatsu.list.ui.adapter.QuickFilterClickListener
+import org.koitharu.kotatsu.list.ui.model.ExtensionFilter
 import org.koitharu.kotatsu.list.ui.model.MangaGridModel
 import org.koitharu.kotatsu.local.data.output.LocalMangaOutput
 import org.koitharu.kotatsu.main.ui.MainActivity
@@ -903,6 +912,71 @@ class CategorySetsUiTest {
 		} finally {
 			display.setCategoryNavigationMode(previousMode)
 			display.setShowCategoryCounts(type, previousCounts)
+		}
+	}
+
+	@Test fun groupFilterUsesCustomRedAndEmeraldAndResetsToAll() {
+		val prefs = PreferenceManager.getDefaultSharedPreferences(context)
+		val keys = listOf(
+			MiyorareAppearance.KEY_THEME_PRESET, MiyorareAppearance.KEY_MODERN_PALETTE_SOURCE,
+			MiyorareAppearance.KEY_CUSTOM_ACCENT, MiyorareAppearance.KEY_CUSTOM_BACKGROUND_COLOR_SYNC,
+		)
+		val saved = prefs.all.filterKeys { it in keys }
+		try {
+			settings.setMiyorareModernPaletteSource(MiyorareModernPaletteSource.MATCH_THEME)
+			settings.isMiyorareCustomBackgroundColorSync = false
+			assertTrue(settings.setMiyorareCustomAccent("#FF0000"))
+			for (preset in listOf(MiyorareThemePreset.CUSTOM, MiyorareThemePreset.EMERALD)) {
+				settings.setMiyorareThemePreset(preset)
+				launch().use { scenario ->
+					scenario.onActivity { activity ->
+						val palette = checkNotNull(activity.miyorareViewPaletteFromPreferences())
+						assertEquals(preset, palette.preset)
+						if (preset == MiyorareThemePreset.CUSTOM) assertEquals(android.graphics.Color.RED, palette.customAccentIdentity)
+						val filter = ExtensionFilter(emptyList(), emptySet(), isAdvanced = true)
+						val listener = object : QuickFilterClickListener {
+							override fun onFilterOptionClick(option: ListFilterOption) = Unit
+							override fun onFilterOptionChanged(option: ListFilterOption, isApplied: Boolean) =
+								quickFilters.set(FavouriteContentType.MANGA, option, isApplied)
+							override fun onFilterOptionsCleared(options: Collection<ListFilterOption>) {
+								options.forEach { onFilterOptionChanged(it, false) }
+							}
+						}
+						val popup = ExtensionFilterPopup.show(activity.window.decorView, filter, listener)
+						try {
+							val labels = (popup.contentView as ViewGroup).descendants.filterIsInstance<TextView>().toList()
+							val header = labels.indexOfFirst { it.text.toString() == activity.getString(R.string.favorites_group) }
+							assertTrue(header >= 0)
+							assertEquals(palette.primary, labels[header].currentTextColor)
+							val (all, only, ungrouped) = labels.drop(header + 1).take(3).map { it as RadioButton }
+							val reset = labels.single { it.text.toString() == activity.getString(R.string.reset) }
+							assertTrue(all.isChecked)
+							assertFalse(reset.isEnabled)
+							for ((button, choice) in listOf(only to ListFilterOption.Group.ONLY, ungrouped to ListFilterOption.Group.UNGROUPED)) {
+								button.performClick()
+								assertTrue(button.isChecked && !all.isChecked && reset.isEnabled)
+								assertEquals(activity.getString(choice.titleResId), button.text.toString())
+								assertEquals(palette.onSurface, button.currentTextColor)
+								assertEquals(palette.primary, checkNotNull(button.buttonTintList).getColorForState(button.drawableState, 0))
+								assertEquals(setOf(choice), quickFilters.state.value.filtersFor(FavouriteContentType.MANGA))
+							}
+							reset.performClick()
+							assertTrue(all.isChecked && !only.isChecked && !ungrouped.isChecked && !reset.isEnabled)
+							assertTrue(quickFilters.state.value.filtersFor(FavouriteContentType.MANGA).isEmpty())
+						} finally {
+							popup.dismiss()
+						}
+					}
+				}
+			}
+		} finally {
+			val editor = prefs.edit()
+			for (key in keys) when (val value = saved[key]) {
+				null -> editor.remove(key)
+				is Boolean -> editor.putBoolean(key, value)
+				is String -> editor.putString(key, value)
+			}
+			assertTrue(editor.commit())
 		}
 	}
 

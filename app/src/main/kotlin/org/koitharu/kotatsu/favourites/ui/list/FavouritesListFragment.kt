@@ -564,7 +564,7 @@ class FavouritesListFragment : MangaListFragment() {
 	override fun onEmptyActionClick() {
 		when {
 			viewModel.isSimilarTitleScanActive -> viewModel.exitSimilarTitleScanMode()
-			viewModel.isDownloadedShelfCategory -> viewModel.rescanDownloadedShelf()
+			viewModel.shouldRescanOnEmpty -> viewModel.rescanDownloadedShelf()
 			else -> viewModel.clearFilter()
 		}
 	}

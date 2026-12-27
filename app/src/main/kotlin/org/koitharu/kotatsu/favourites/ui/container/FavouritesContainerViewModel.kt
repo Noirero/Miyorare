@@ -98,12 +98,12 @@ class FavouritesContainerViewModel @Inject constructor(
 
 	val onActionDone = MutableEventFlow<ReversibleAction>()
 
-	private val searchQuery = FavouritesContainerFragment.searchQuery
+	private val searchQuery = FavouritesContainerFragment.queryFor(favouriteSpace)
 		.debounceFavouritesSearch()
 		.stateIn(
 			viewModelScope + Dispatchers.Default,
 			SharingStarted.Eagerly,
-			FavouritesContainerFragment.searchQuery.value.trim(),
+			FavouritesContainerFragment.queryFor(favouriteSpace).value.trim(),
 		)
 
 	private val favouritesChanges = merge(
@@ -379,7 +379,8 @@ class FavouritesContainerViewModel @Inject constructor(
 		if (favouriteSpace == FavouriteSpace.PRIVATE) return emptySet()
 		return buildSet {
 			filters.quick.filtersFor(type).filterTo(this) {
-				it != ListFilterOption.Downloaded && it != ListFilterOption.NOT_DOWNLOADED && it !is ListFilterOption.Source
+				it != ListFilterOption.Downloaded && it != ListFilterOption.NOT_DOWNLOADED &&
+					it !is ListFilterOption.Source && it !is ListFilterOption.Group
 			}
 			filters.sources[type].orEmpty().mapTo(this) { ListFilterOption.Source(MangaSource(it)) }
 			if (filters.hideNsfw) add(ListFilterOption.SFW)

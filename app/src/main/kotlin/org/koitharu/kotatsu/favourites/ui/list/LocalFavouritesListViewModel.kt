@@ -84,8 +84,8 @@ class LocalFavouritesListViewModel @Inject constructor(
 	}
 	private val limit = MutableStateFlow(LOCAL_SEARCH_PAGE_SIZE)
 	private var detailsPrefetchJob: Job? = null
-	private var lastSearchQuery = FavouritesContainerFragment.searchQuery.value.trim()
-	private val searchQuery = FavouritesContainerFragment.searchQuery
+	private var lastSearchQuery = FavouritesContainerFragment.queryFor(favouriteSpace).value.trim()
+	private val searchQuery = FavouritesContainerFragment.queryFor(favouriteSpace)
 		.debounceFavouritesSearch()
 		.onEach { query ->
 			if (query != lastSearchQuery) {
@@ -111,7 +111,7 @@ class LocalFavouritesListViewModel @Inject constructor(
 	)
 
 	private val displayOptions = combine(
-		contentTypeStore.selectedType,
+		contentTypeStore.selectedType(favouriteSpace),
 		displayPreferences.state,
 	) { type, state ->
 		state.getValue(if (favouriteSpace == FavouriteSpace.NORMAL) FavouriteContentType.MANGA else type)
