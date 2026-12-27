@@ -227,7 +227,11 @@ class AniListRepository @Inject constructor(
 				}
 			""",
 		)
-		return saveRate(response.getJSONObject("data").getJSONObject("MediaList"), entity.mangaId)
+		val entry = response.getJSONObject("data").getJSONObject("MediaList")
+		check(entry.getInt("id") == entity.id && entry.getLong("mediaId") == entity.targetId) {
+			"Tracker entry does not match the linked manga"
+		}
+		return saveRate(entry, entity.mangaId)
 	}
 
 	override suspend fun updateRate(rateId: Int, mangaId: Long, chapter: Int) {

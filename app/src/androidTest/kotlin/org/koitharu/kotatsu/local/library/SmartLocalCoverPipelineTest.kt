@@ -97,6 +97,7 @@ class SmartLocalCoverPipelineTest {
     @get:Rule var hilt = HiltAndroidRule(this)
     @Inject lateinit var repository: MangaDataRepository
     @Inject lateinit var database: MangaDatabase
+    @Inject lateinit var filePolicy: org.koitharu.kotatsu.local.files.NormalFilePolicy
     @Inject @PageCache lateinit var pageStorage: LocalStorageCache
     @Inject lateinit var localRouting: LocalRoutingMangaRepository
     private lateinit var context: FixtureContext
@@ -1801,7 +1802,7 @@ class SmartLocalCoverPipelineTest {
         val diagnostics = SmartLocalCoverDiagnostics()
         reader = CountingReader(context, documents, counts, diagnostics)
         cache = SmartLocalCoverCache(context, diagnostics)
-        library = SmartLocalLibrary(context, documents, reader, repository, database, cache)
+        library = SmartLocalLibrary(context, documents, reader, repository, database, cache, filePolicy)
     }
 
     private suspend fun request(manga: Manga, coverUrl: String? = manga.coverUrl): SuccessResult {

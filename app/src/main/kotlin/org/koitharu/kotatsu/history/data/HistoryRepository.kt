@@ -194,10 +194,13 @@ class HistoryRepository @Inject constructor(
 		// Source checks and tracker requests can involve network I/O. Keeping them outside Room's
 		// transaction prevents a slow source/tracker from holding the database writer and stalling UI.
 		newChaptersUseCaseProvider.get()(manga, chapterId)
-		if (!isPrivateOnly(manga.id)) {
+		if (space != FavouriteSpace.PRIVATE && !isPrivateOnly(manga.id) && !hasPrivateHistory(manga.id)) {
 			scrobblers.forEach { it.tryScrobble(manga, chapterId) }
 		}
 	}
+
+	internal suspend fun hasPrivateHistory(mangaId: Long): Boolean =
+		db.getHistoryDao().findIncludingDeleted(mangaId)?.space == FavouriteSpace.PRIVATE.dbValue
 
 	suspend fun advanceFromTracking(
 		manga: Manga,
@@ -206,6 +209,7 @@ class HistoryRepository @Inject constructor(
 	): Boolean {
 		if (shouldSkip(manga) || targetIndex !in chapters.indices) return false
 		val advanced = db.withTransaction {
+			if (isPrivateOnly(manga.id)) return@withTransaction false
 			val history = db.getHistoryDao().findIncludingDeleted(manga.id)
 			if (!canAdvanceFromTracking(history, chapters, targetIndex)) return@withTransaction false
 			val target = chapters[targetIndex]
@@ -388,7 +392,9 @@ internal fun canAdvanceFromTracking(
 	chapters: List<MangaChapter>,
 	targetIndex: Int,
 ): Boolean {
-	if (targetIndex !in chapters.indices || history?.deletedAt?.let { it != 0L } == true) {
+	if (targetIndex !in chapters.indices || history?.space == FavouriteSpace.PRIVATE.dbValue ||
+		history?.deletedAt?.let { it != 0L } == true
+	) {
 		return false
 	}
 	val currentIndex = history?.let { item -> chapters.indexOfFirst { it.id == item.chapterId } } ?: -1

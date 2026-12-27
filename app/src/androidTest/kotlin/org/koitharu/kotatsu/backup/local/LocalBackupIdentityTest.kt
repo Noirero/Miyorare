@@ -74,6 +74,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.koitharu.kotatsu.backup.local.data.LocalBackupRepository
 import org.koitharu.kotatsu.backup.local.data.MiyorareAutoBackupAgent
+import org.koitharu.kotatsu.backup.local.data.RestoredTrackerProgress
 import org.koitharu.kotatsu.backup.local.domain.BackupSection
 import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.bookmarks.data.BookmarkEntity
@@ -83,6 +84,8 @@ import org.koitharu.kotatsu.core.db.entity.toManga
 import org.koitharu.kotatsu.core.model.MissingMangaSource
 import org.koitharu.kotatsu.core.db.entity.MangaPrefsEntity
 import org.koitharu.kotatsu.core.prefs.AppSettings
+import org.koitharu.kotatsu.details.data.ChapterProgressEntity
+import org.koitharu.kotatsu.favourites.domain.FavouriteUnreadCounter
 import org.koitharu.kotatsu.favourites.data.FavouriteCategoryEntity
 import org.koitharu.kotatsu.favourites.data.FavouriteEntity
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
@@ -91,6 +94,7 @@ import org.koitharu.kotatsu.download.domain.DownloadDestinationStore
 import org.koitharu.kotatsu.favourites.data.PrivateFavouriteEntity
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSecurityStore
 import org.koitharu.kotatsu.history.data.HistoryEntity
+import org.koitharu.kotatsu.scrobbling.common.data.ScrobblingEntity
 import org.koitharu.kotatsu.stats.data.StatsEntity
 import org.koitharu.kotatsu.stats.data.StatsRepository
 import org.koitharu.kotatsu.stats.ui.StatsViewModel
@@ -150,6 +154,99 @@ class LocalBackupIdentityTest {
 		hiltRule.inject()
 		database.clearAllTables()
 		privateSecurity.includePrivateInBackup = false
+	}
+
+	@Test
+	fun dropSauceTrackerRestoreFillsOnlyConfirmedNormalChapters() = runTest {
+		val context = InstrumentationRegistry.getInstrumentation().targetContext
+		val prefs = PreferenceManager.getDefaultSharedPreferences(context)
+		val syncKey = AppSettings.KEY_SCROBBLING_PROGRESS_SYNC
+		val previousSync = prefs.all[syncKey] as? Boolean
+		val previousIncognito = appSettings.isIncognitoModeEnabled
+		val pending = context.getSharedPreferences("restored_tracker_links", Context.MODE_PRIVATE)
+		val ids = listOf(91001L, 91002L, 91003L, 91004L, 91005L)
+		val counter = FavouriteUnreadCounter(database, appSettings)
+		val progress = database.getChapterProgressDao()
+		val history = database.getHistoryDao()
+		val oldOverrides = appSettings.getChapterReadOverrides(ids[1])
+		try {
+			pending.edit().apply { ids.forEach { remove(it.toString()) } }.apply()
+			prefs.edit().putBoolean(syncKey, true).apply()
+			appSettings.isIncognitoModeEnabled = false
+			val owner = manga(ids[1], "Fixture", "/title")
+			database.getMangaDao().upsert(owner)
+			val ahead = HistoryEntity(owner.id, 1, 2, 5L, 17, 0.5f, 0.9f, 0, 5)
+			history.upsert(ahead)
+			val saved = ChapterProgressEntity(owner.id, owner.source, "/c/1", 0, 8, 10, 12)
+			progress.upsert(saved)
+			appSettings.setChapterReadOverrides(owner.id, mapOf(2L to false))
+			val hidden = manga(ids[2], "Fixture", "/title")
+			database.getMangaDao().upsert(hidden)
+			val category = database.getFavouriteCategoriesDao().insert(category("Private", 1, FavouriteSpace.PRIVATE))
+			database.getPrivateFavouritesDao().upsert(PrivateFavouriteEntity(hidden.id, category, 0, false, 1L, 0L))
+
+			suspend fun restore(id: Long, provider: Int, through: Int, tracking: Boolean = true) {
+				val archive = ByteArrayOutputStream()
+				val title = """{"id":$id,"title":"Fixture","url":"/title","public_url":"/title","cover_url":"","source":"MIHON_123"}"""
+				val chapters = (1..5).joinToString { n ->
+					"""{"chapter_id":$n,"manga_id":$id,"name":"$n","number":$n,"url":"/c/$n","source":"MIHON_123","index":${n - 1}}"""
+				}
+				val status = if (provider == 2) "CURRENT" else "reading"
+				ZipOutputStream(archive).use { zip ->
+					fun entry(name: String, json: String) {
+						zip.putNextEntry(ZipEntry(name))
+						zip.write("[$json]".toByteArray())
+						zip.closeEntry()
+					}
+					val link = """{"scrobbler":$provider,"id":42,"manga_id":$id,"target_id":42,"status":"$status","chapter":$through}"""
+					if (provider == 5) entry("scrobbling", link)
+					entry("history", """{"manga_id":$id,"chapter_id":3,"created_at":1,"updated_at":2,"page":6,"scroll":0,"manga":$title}""")
+					entry("chapters", """{"manga":$title,"chapters":[$chapters]}""")
+					if (provider == 2) entry("scrobbling", link)
+				}
+				val sections = mutableSetOf(BackupSection.HISTORY, BackupSection.CHAPTERS)
+				if (tracking) sections += BackupSection.SCROBBLING
+				val result = ZipInputStream(archive.toByteArray().inputStream()).use {
+					repository.restoreBackup(it, sections, null)
+				}
+				assertTrue(result.failures.toString(), result.isAllSuccess)
+			}
+
+			restore(ids[0], 2, 3)
+			assertEquals(setOf("/c/1", "/c/2", "/c/3"), progress.findAll(listOf(ids[0]), 0).map { it.url }.toSet())
+			assertEquals(2, counter.getUnreadCount(ids[0]))
+			assertEquals(6, history.find(ids[0])?.page)
+			restore(owner.id, 5, 3)
+			assertEquals(ahead, history.find(owner.id))
+			assertEquals(saved, progress.find(owner.id, owner.source, saved.url, 0))
+			assertNull(progress.find(owner.id, owner.source, "/c/2", 0))
+			assertEquals(2, counter.getUnreadCount(owner.id)) // manual unread 2, untouched 4
+			restore(hidden.id, 2, 4)
+			assertTrue(progress.findAll(listOf(hidden.id), 0).isEmpty())
+			assertTrue(progress.findAll(ids, 1).isEmpty())
+			restore(ids[3], 5, 0)
+			restore(ids[4], 5, 4, tracking = false)
+			assertEquals(4, counter.getUnreadCount(ids[4]))
+			val refresh = RestoredTrackerProgress(context, database, appSettings)
+			val unrelated = ScrobblingEntity(5, 42, ids[3], 999L, "reading", 5, null, 0f)
+			database.getScrobblingDao().upsert(unrelated)
+			refresh.onRefresh(ids[3], listOf(unrelated))
+			assertTrue(progress.findAll(listOf(ids[3]), 0).isEmpty())
+			for (id in listOf(ids[3], ids[4])) {
+				val rate = ScrobblingEntity(5, 42, id, 42L, "reading", 4, null, 0f)
+				database.getScrobblingDao().upsert(rate)
+				refresh.onRefresh(id, listOf(rate))
+			}
+			assertEquals(1, counter.getUnreadCount(ids[3]))
+			assertEquals(4, counter.getUnreadCount(ids[4])) // no restored link
+			assertFalse(pending.contains(ids[3].toString()))
+		} finally {
+			appSettings.setChapterReadOverrides(ids[1], oldOverrides)
+			appSettings.isIncognitoModeEnabled = previousIncognito
+			if (previousSync == null) prefs.edit().remove(syncKey).apply()
+			else prefs.edit().putBoolean(syncKey, previousSync).apply()
+			pending.edit().apply { ids.forEach { remove(it.toString()) } }.apply()
+		}
 	}
 
 	@Test

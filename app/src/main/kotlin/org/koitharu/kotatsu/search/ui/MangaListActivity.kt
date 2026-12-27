@@ -7,6 +7,7 @@ import android.text.TextPaint
 import android.text.TextUtils
 import android.view.View
 import android.view.ViewGroup
+import android.widget.TextView
 import androidx.core.view.ViewCompat
 import androidx.appcompat.R as appcompatR
 import androidx.core.view.WindowInsetsCompat
@@ -143,10 +144,33 @@ class MangaListActivity :
 			setTextColor(context.getThemeColor(appcompatR.attr.colorPrimary))
 			setOnClickListener { router.openSourceSettings(source) }
 		}
-		configureSortButton()
-		applyTitle()
+		if (source == LocalMangaSource) {
+			title = getString(R.string.local_files)
+			supportActionBar?.setDisplayShowTitleEnabled(false)
+			// Local has no sort button. Give the heading its own measured row, even at large font sizes.
+			viewBinding.collapsingToolbarLayout?.apply {
+				isTitleEnabled = false
+				(viewBinding.buttonOrder?.parent as? View)?.isVisible = false
+				updateLayoutParams<AppBarLayout.LayoutParams> {
+					height = viewBinding.toolbar.layoutParams.height
+					scrollFlags = 0
+				}
+			}
+			layoutInflater.inflate(R.layout.local_files_title, appBar, true)
+			normalChoicePalette()?.let { palette ->
+				appBar.findViewById<TextView>(R.id.local_files_title).setTextColor(palette.onSurface)
+			}
+		} else {
+			configureSortButton()
+			applyTitle()
+		}
 		initList(source, filter, sortOrder, savedInstanceState == null &&
 			intent.getBooleanExtra(SourceOverviewActivity.EXTRA_SHOW_FILTERS, false))
+	}
+
+	override fun dispatchNavigateUp() {
+		val local = supportFragmentManager.findFragmentById(R.id.container) as? LocalListFragment
+		if (local?.collectionVisible == true) onBackPressedDispatcher.onBackPressed() else super.dispatchNavigateUp()
 	}
 
 	override fun onSaveInstanceState(outState: Bundle) {
@@ -211,7 +235,7 @@ class MangaListActivity :
 	 * into the title itself. In both cases only the name collapses into the top bar.
 	 */
 	private fun applyTitle() {
-		val name = if (source == LocalMangaSource) getString(R.string.local_files) else source.getTitle(this)
+		val name = source.getTitle(this)
 		val lang = activeLanguageName
 		title = name
 		val ctl = viewBinding.collapsingToolbarLayout ?: return

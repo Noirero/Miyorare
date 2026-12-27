@@ -432,13 +432,7 @@ class LocalMangaRepository @Inject constructor(
 		if (updated.chapters.isNullOrEmpty()) {
 			// A stale sidecar must not make an unrepresented physical chapter disappear with the root.
 			if (root.isDirectory) {
-				val coverEntry = MangaIndex.read(
-					FileSystem.SYSTEM, File(root, LocalMangaOutput.ENTRY_NAME_INDEX).toOkioPath(),
-				)?.getCoverEntry()
-				check(root.listFiles()?.none {
-					it.isDirectory || LocalDownloadScanner.isSupportedArtifact(it) ||
-						(it.name != coverEntry && MimeTypes.getMimeTypeFromExtension(it.name)?.isImage == true)
-				} == true) {
+				check(!hasChapterArtifacts(root)) {
 					"Chapter artifacts remain in manga container: $root"
 				}
 			}
@@ -851,20 +845,23 @@ class LocalMangaRepository @Inject constructor(
 		return true
 	}
 
-	fun getRawListAsFlow(): Flow<LocalManga> = channelFlow {
+	fun getRawListAsFlow(incomplete: () -> Unit = {}): Flow<LocalManga> = channelFlow {
 		val queue = Channel<File>(FILE_SCAN_QUEUE_CAPACITY)
 		val dispatcher = Dispatchers.IO.limitedParallelism(MAX_PARALLELISM)
 		repeat(MAX_PARALLELISM) {
 			launch(dispatcher) {
 				for (file in queue) {
-					runCatchingCancellable { LocalMangaParser.getOrNull(file)?.getManga(withDetails = false) }
-						.onFailure { e -> e.printStackTraceDebug() }
+					runCatchingCancellable {
+						if (file.isDirectory && !hasChapterArtifacts(file)) null
+						else LocalMangaParser.getOrNull(file, incomplete = incomplete)?.getManga(withDetails = false)
+					}
+						.onFailure { e -> incomplete(); e.printStackTraceDebug() }
 						.onSuccess { m -> if (m != null) send(m) }
 				}
 			}
 		}
 		try {
-			for (file in getAllFiles()) queue.send(file)
+			for (file in LocalDownloadScanner.scan(storageManager.getReadableDirs()) { incomplete() }) queue.send(file)
 		} finally {
 			queue.close()
 		}
@@ -1167,8 +1164,6 @@ class LocalMangaRepository @Inject constructor(
 		}
 	}
 
-	private suspend fun getAllFiles(): List<File> = LocalDownloadScanner.scan(storageManager.getReadableDirs())
-
 	private fun Collection<LocalManga>.unwrap(): List<Manga> = map { it.manga }
 
 	private fun MangaListFilter?.toLocalFilterKey(): LocalFilterKey = LocalFilterKey(
@@ -1193,4 +1188,15 @@ class LocalMangaRepository @Inject constructor(
 		val result: List<LocalManga>,
 	)
 
+}
+
+internal fun hasChapterArtifacts(root: File): Boolean {
+	val coverEntry = MangaIndex.read(
+		FileSystem.SYSTEM, File(root, LocalMangaOutput.ENTRY_NAME_INDEX).toOkioPath(),
+	)?.getCoverEntry()
+	val children = root.listFiles() ?: throw java.io.IOException("Cannot verify chapter directory")
+	return children.any {
+		it.isDirectory || LocalDownloadScanner.isSupportedArtifact(it) ||
+			(it.name != coverEntry && MimeTypes.getMimeTypeFromExtension(it.name)?.isImage == true)
+	}
 }
