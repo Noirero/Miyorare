@@ -92,7 +92,7 @@ class DeviceFiles @Inject constructor(
 
 	internal fun pending() = journal.pending().isNotEmpty()
 
-	private class TextPaths(val access: FileAccess, val paths: Set<String>)
+	private class TextPaths(val access: FileAccess, val paths: Set<String>, val indirect: List<File>)
 	@Volatile private var textPaths: TextPaths? = null
 
 	private suspend fun indexedText(file: File, access: FileAccess): Boolean {
@@ -105,17 +105,22 @@ class DeviceFiles @Inject constructor(
 		val cached = textPaths?.takeIf {
 			it.access.aliases == access.aliases && runCatching { it.access.checkStorage() }.isSuccess
 		}
-		val paths = cached?.paths ?: run {
-			val result = HashSet<String>()
+		val index = cached ?: run {
+			val result = sortedSetOf(String.CASE_INSENSITIVE_ORDER)
+			val indirect = mutableListOf<File>()
 			for (path in dao.findAllEntries().asSequence().map { it.path } + access.aliases) {
 				currentCoroutineContext().ensureActive()
-				result.add(File(path).canonicalPath.lowercase())
+				val raw = File(path)
+				if (raw.canonicalFile == raw) result.add(raw.path) else indirect.add(raw)
 			}
 			access.checkStorage()
-			textPaths = TextPaths(access, result)
-			result
+			TextPaths(access, result, indirect).also { textPaths = it }
 		}
-		return parents.any { it.lowercase() in paths }
+		// An indirect path can change its destination without a Room or visibility change.
+		return parents.any { it in index.paths } || index.indirect.any {
+			currentCoroutineContext().ensureActive()
+			file.under(it.canonicalFile)
+		}
 	}
 
 	internal suspend fun openText(item: DiskItem, previous: TextDocument? = null): TextDocument {
@@ -177,16 +182,17 @@ class DeviceFiles @Inject constructor(
 		document.verifySource(access)
 		val stage = access.trashPath(source)
 		val change = Change(source, null, stage, backup = true)
-		var pending: File? = null
+		val reservation = FileRecord(change, emptyList(), textProof(bytes),
+			editVolume = requireNotNull(access.volumeId(source)), stageKey = UNBOUND_STAGE)
+		val pending = journal.prepare(reservation)
 		var swapped = false
 		try {
 			stage.writeNewText(bytes) {
 				val key = access.stat(stage).identity ?: throw ExchangeUnavailable()
-				pending = journal.prepare(FileRecord(change, emptyList(), textProof(bytes),
-					editVolume = requireNotNull(access.volumeId(source)), stageKey = key))
+				journal.prepare(reservation.copy(stageKey = key))
 			}
 			val staged = access.stat(stage)
-			check(staged.identity == journal.read(requireNotNull(pending)).stageKey)
+			check(staged.identity == journal.read(pending).stageKey)
 			val context = currentCoroutineContext()
 			context.ensureActive()
 			document.publish(access, staged, bytes) { from, to ->
@@ -197,16 +203,15 @@ class DeviceFiles @Inject constructor(
 				})
 			}
 		} finally {
-			if (!swapped) pending?.let { file ->
-				withContext(NonCancellable) { runCatching { finishEdit(file, journal.read(file), access, bytes) } }
+			if (!swapped) withContext(NonCancellable) {
+				runCatching { finishEdit(pending, journal.read(pending), access, bytes) }
 			}
 		}
 		return withContext(NonCancellable) {
 			try {
-				val file = requireNotNull(pending)
 				val previous = access.stat(stage)
 				val unchanged = previous.copy(file = source) == document.item && document.matches(stage)
-				finishEdit(file, journal.read(file), access)
+				finishEdit(pending, journal.read(pending), access)
 				if (unchanged) TextSave.SAVED else TextSave.CONFLICT_BACKUP
 			} catch (_: Exception) {
 				TextSave.PENDING
@@ -223,6 +228,11 @@ class DeviceFiles @Inject constructor(
 		check(record.editVolume == access.volumeId(source) && stored.parentFile == File(access.volume(source), BIN))
 		check(stored.name == file.nameWithoutExtension && UUID.fromString(stored.name).toString() == stored.name)
 		check(stored.canonicalFile == stored)
+		if (record.stageKey == UNBOUND_STAGE) {
+			check(Files.notExists(stored.toPath(), NOFOLLOW_LINKS))
+			check(file.delete())
+			return
+		}
 		if (record.stageKey == null) {
 			check(verifyTrash(record, access) == record.proof)
 			journal.finish(file, record.change)

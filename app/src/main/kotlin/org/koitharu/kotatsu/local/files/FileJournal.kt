@@ -16,6 +16,9 @@ import java.util.UUID
 
 internal data class TreeProof(val digest: String, val bytes: Long)
 
+// Reservation only: a crash before fileKey is recorded never authorizes deleting any file.
+internal const val UNBOUND_STAGE = "unbound"
+
 internal fun textProof(bytes: ByteArray): TreeProof {
 	val digest = MessageDigest.getInstance("SHA-256")
 	digest.update("\u0000${bytes.size}\u0000".toByteArray())

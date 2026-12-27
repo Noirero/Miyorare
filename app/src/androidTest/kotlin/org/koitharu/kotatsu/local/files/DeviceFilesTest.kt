@@ -83,6 +83,7 @@ import org.koitharu.kotatsu.local.data.MangaIndex
 import org.koitharu.kotatsu.local.data.index.FileReference
 import org.koitharu.kotatsu.local.data.index.FileReferenceChange
 import org.koitharu.kotatsu.local.data.index.LocalMangaIndex
+import org.koitharu.kotatsu.local.data.index.LocalMangaIndexEntity
 import org.koitharu.kotatsu.local.data.input.LocalMangaParser
 import org.koitharu.kotatsu.local.library.SmartLocalLibrary
 import org.koitharu.kotatsu.local.domain.MangaLock
@@ -512,9 +513,17 @@ class DeviceFilesTest {
 		val journal = FileJournal(device.records)
 		val stage = access.trashPath(source)
 		val bytes = doc.encode("draft")
+		val reservation = FileRecord(Change(source, null, stage, backup = true), emptyList(), textProof(bytes),
+			editVolume = access.volumeId(source), stageKey = UNBOUND_STAGE)
+		journal.prepare(reservation)
+		manager().access()
+		assertFalse(files.pending())
+		journal.prepare(reservation)
 		stage.writeNewText(bytes)
-		val record = FileRecord(Change(source, null, stage, backup = true), emptyList(), textProof(bytes),
-			editVolume = access.volumeId(source), stageKey = requireNotNull(access.stat(stage).identity))
+		manager().access()
+		assertTrue(files.pending())
+		assertArrayEquals(bytes, stage.readBytes())
+		val record = reservation.copy(stageKey = requireNotNull(access.stat(stage).identity))
 		val entry = journal.prepare(record)
 		val valid = entry.readBytes()
 		try {
@@ -541,6 +550,25 @@ class DeviceFilesTest {
 		assertFalse(stage.exists())
 		assertFalse(files.pending())
 		assertEquals("original", source.readText())
+	}
+
+	@Test fun indirectIndexPathsAreResolvedAgainOnOpenAndSave() = runBlocking(Dispatchers.IO) {
+		own(title(phone.child("owner")))
+		val a = phone.child("a").apply { mkdir() }
+		val b = phone.child("b").apply { mkdir() }
+		val link = root.child("indirect")
+		val note = b.child("note.txt").apply { writeText("original") }
+		android.system.Os.symlink(a.path, link.path)
+		db.getLocalMangaIndexDao().upsert(LocalMangaIndexEntity(id, link.path))
+		val files = manager()
+		val item = files.access().item(note)
+		val doc = files.openText(item)
+		assertTrue(doc.writable)
+		android.system.Os.unlink(link.path)
+		android.system.Os.symlink(b.path, link.path)
+		assertFalse(files.openText(item).writable)
+		assertTrue(runCatching { files.saveText(doc, "changed") }.isFailure)
+		assertEquals("original", note.readText())
 	}
 
 	@Test fun savedTextAndTrashKeepTheOriginalEncodingAndLineBreaks() = runBlocking(Dispatchers.IO) {
