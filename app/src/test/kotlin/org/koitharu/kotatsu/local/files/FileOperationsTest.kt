@@ -165,4 +165,77 @@ class FileOperationsTest {
 		}
 		assertTrue(runCatching { cancelling.list(root, "photo") }.exceptionOrNull() is CancellationException)
 	}
+
+	@Test fun sameNameSearchAndZipKeepBothRelativeParents() = runBlocking {
+		val a = folder("A").child("01.txt").apply { writeText("one") }
+		val b = folder("B").child("01.txt").apply { writeText("two") }
+		val rows = access.list(root, "01.txt")
+		assertEquals(listOf("A", "B"), rows.map { it.file.relativeParent(root) })
+		val zip = root.child("both.zip")
+		val out = root.child("out")
+		val ops = FileOperations(access, { error("collision") })
+		ops.compress(rows, zip)
+		ops.extract(access.item(zip), out)
+		assertEquals(a.readText(), File(out, "A/01.txt").readText())
+		assertEquals(b.readText(), File(out, "B/01.txt").readText())
+	}
+
+	@Test fun writerAndReaderShareCountDepthExpansionAndDuplicateLimits() {
+		val budget = ArchiveBudget(Long.MAX_VALUE)
+		repeat(50_000) { budget.add("$it", 0) }
+		fun problem(block: () -> Unit) = (runCatching(block).exceptionOrNull() as ArchiveFailure).problem
+		assertEquals(ArchiveProblem.LIMIT, problem { budget.add("extra", 0) })
+		val nested = ArchiveBudget(Long.MAX_VALUE)
+		nested.add("a/".repeat(99) + "b", 8L * 1024 * 1024 * 1024)
+		assertEquals(ArchiveProblem.LIMIT, problem { nested.add("a/".repeat(100) + "b", 0) })
+		assertEquals(ArchiveProblem.LIMIT, problem { nested.add("extra", 1) })
+		assertEquals(ArchiveProblem.SPACE, problem { ArchiveBudget(9).add("a", 10) })
+		val duplicate = ArchiveBudget(1)
+		duplicate.add("Title/a", 0)
+		assertEquals(ArchiveProblem.DUPLICATE, problem { duplicate.add("title/A", 0) })
+	}
+
+	@Test fun rejectedZipNeverPublishesAndReportsTheReason() = runBlocking {
+		val item = access.item(text("a"))
+		val target = root.child("out.zip")
+		val ops = FileOperations(access, { error("collision") })
+		val duplicate = runCatching { ops.compress(listOf(item, item), target) }.exceptionOrNull()
+		assertEquals(ArchiveProblem.DUPLICATE, (duplicate as ArchiveFailure).problem)
+		assertFalse(target.exists())
+		val bad = access.item(text("broken.zip"))
+		val damaged = runCatching { ops.extract(bad, target) }.exceptionOrNull()
+		assertEquals(ArchiveProblem.DAMAGED, (damaged as ArchiveFailure).problem)
+		assertFalse(target.exists())
+	}
+
+	@Test fun backAndBookmarkRelocationUsePathBoundariesWithoutLoadedRows() {
+		val source = root.child("A")
+		val target = root.child("B")
+		assertEquals(source, source.child("nested").navigationParent(root))
+		assertNull(root.navigationParent(root))
+		assertNull(source.navigationParent(target))
+		assertEquals(target.child("nested"), source.child("nested").relocated(source, target))
+		assertNull(source.child("nested").relocated(source, null))
+		assertEquals(root.child("AB"), root.child("AB").relocated(source, null))
+	}
+
+	@Test fun reorderingALoadedSearchDoesNotTraverseAgain() = runBlocking {
+		text("small")
+		text("large").writeText("a much longer file")
+		val rows = access.list(root)
+		text("new")
+		assertEquals(listOf("large", "small"), rows.sortedWith(FileOrder.SIZE.comparator()).map { it.file.name })
+		assertEquals(3, access.list(root).size)
+	}
+
+	@Test fun storageChangeAfterPreparationStopsThePhysicalCommit() = runBlocking {
+		val source = text("a")
+		val target = root.child("b")
+		var mounted = true
+		val guarded = FileAccess(listOf(root), storageCurrent = { mounted })
+		val ops = FileOperations(guarded, { error("collision") }, before = { mounted = false })
+		val error = runCatching { ops.paste(guarded.item(source), target, true) }.exceptionOrNull()
+		assertEquals("Storage changed", error?.message)
+		assertTrue(source.exists() && !target.exists())
+	}
 }

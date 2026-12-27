@@ -40,6 +40,7 @@ internal fun ColorScheme.fileInk(selected: Boolean) = if (selected) onPrimaryCon
 internal fun FileRows(
 	access: FileAccess,
 	rows: List<DiskItem>,
+	searchRoot: File?,
 	grid: Boolean,
 	selected: Set<DiskItem>,
 	open: (DiskItem) -> Unit,
@@ -64,6 +65,8 @@ internal fun FileRows(
 					Column(Modifier.weight(1f).padding(horizontal = 6.dp)) {
 						if (grid) Thumbnail(access, item, Modifier.fillMaxWidth().height(76.dp))
 						Text(item.file.name, maxLines = 2, overflow = TextOverflow.Ellipsis)
+						if (searchRoot != null) Text(item.file.relativeParent(searchRoot),
+							style = MaterialTheme.typography.bodySmall, color = colors.fileInk(marked))
 						Text(info, style = MaterialTheme.typography.bodySmall)
 					}
 					Checkbox(checked = marked, onCheckedChange = { toggle(item) })
@@ -112,19 +115,25 @@ internal fun File.isZip() = extension.lowercase() in setOf("zip", "cbz", "epub",
 internal fun DiskItem.canPreview() = kind == FileKind.IMAGE || file.isZip() ||
 	file.extension.lowercase() in setOf("txt", "md", "log", "csv", "json", "xml", "html", "pdf")
 
-private data class Content(val text: String = "", val image: Bitmap? = null, val pages: Int = 1, val limited: Boolean = false)
+internal data class Content(val text: String = "", val image: Bitmap? = null, val pages: Int = 1, val limited: Boolean = false)
 
-private fun readPreview(item: DiskItem, page: Int): Content {
+internal fun readPreview(item: DiskItem, page: Int): Content {
 	val file = item.file
 	return when {
-		item.kind == FileKind.IMAGE -> Content(image = checkNotNull(decode(file, 2048)))
+		item.kind == FileKind.IMAGE -> Content(image = decode(file, 2048) ?: throw UnsupportedOperationException())
 		file.extension.equals("pdf", true) -> {
 			val (image, count) = LocalPdfCache.previewPage(file, page)
 			Content(image = image, pages = count)
 		}
 		file.isZip() -> ZipFile(file).use { zip ->
-			Content(text = zip.entries().asSequence().take(500).joinToString("\n") { it.name.take(256) },
-				limited = zip.size() > 500)
+			var limited = zip.size() > 500
+			val names = zip.entries().asSequence().take(500).joinToString("\n") {
+				if (it.name.length <= 256) it.name else {
+					limited = true
+					it.name.take(256).trimEnd { c -> c.isHighSurrogate() } + "…"
+				}
+			}
+			Content(text = names, limited = limited)
 		}
 		else -> Files.newInputStream(file.toPath(), NOFOLLOW_LINKS).bufferedReader().use { reader ->
 			val buffer = CharArray(65536)
@@ -134,7 +143,9 @@ private fun readPreview(item: DiskItem, page: Int): Content {
 				if (n < 0) break
 				size += n
 			}
-			Content(text = String(buffer, 0, size), limited = reader.read() >= 0)
+			val limited = reader.read() >= 0
+			if (limited && buffer[size - 1].isHighSurrogate()) size--
+			Content(text = String(buffer, 0, size), limited = limited)
 		}
 	}
 }
@@ -142,7 +153,7 @@ private fun readPreview(item: DiskItem, page: Int): Content {
 @Composable
 internal fun Preview(files: DeviceFiles, item: DiskItem, close: () -> Unit, external: () -> Unit) {
 	var page by remember(item) { mutableIntStateOf(0) }
-	var failed by remember(page) { mutableStateOf(false) }
+	var failed by remember(page) { mutableIntStateOf(0) }
 	val content by produceState<Content?>(null, item, page) {
 		value = null
 		try {
@@ -153,21 +164,24 @@ internal fun Preview(files: DeviceFiles, item: DiskItem, close: () -> Unit, exte
 			}
 		} catch (e: CancellationException) {
 			throw e
+		} catch (_: UnsupportedOperationException) {
+			failed = R.string.fm_unsupported
 		} catch (_: Exception) {
-			failed = true
+			failed = R.string.fm_preview_error
 		}
 	}
 	AlertDialog(onDismissRequest = close, title = { Text(item.file.name, maxLines = 2, overflow = TextOverflow.Ellipsis) },
 		text = {
 			val result = content
 			when {
-				failed -> Text(stringResource(R.string.fm_error))
+				failed != 0 -> Text(stringResource(failed))
 				result == null -> CircularProgressIndicator()
 				else -> Column {
 					if (result.image != null) Image(result.image.asImageBitmap(), item.file.name,
 						Modifier.fillMaxWidth().weight(1f, fill = false))
 					else Text(result.text, Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()))
-					if (result.limited) Text(stringResource(R.string.fm_limited))
+					if (item.file.isZip()) Text(stringResource(R.string.fm_zip_listing))
+					if (result.limited) Text(stringResource(if (item.file.isZip()) R.string.fm_zip_limited else R.string.fm_limited))
 					if (result.pages > 1) Row(verticalAlignment = Alignment.CenterVertically) {
 						TextButton(onClick = { page-- }, enabled = page > 0) { Text("‹") }
 						Text("${page + 1} / ${result.pages}")

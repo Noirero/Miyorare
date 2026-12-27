@@ -16,9 +16,28 @@ import java.util.UUID
 import java.util.zip.CRC32
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
+import java.util.zip.ZipException
 import java.util.zip.ZipOutputStream
 
 internal enum class Collision { REPLACE, SKIP, KEEP_BOTH }
+
+internal enum class ArchiveProblem { LIMIT, DUPLICATE, SPACE, DAMAGED }
+internal class ArchiveFailure(val problem: ArchiveProblem) : java.io.IOException(problem.name)
+
+internal class ArchiveBudget(private val available: Long) {
+	private val paths = HashSet<String>()
+	private var bytes = 0L
+
+	fun add(path: String, size: Long) {
+		if (size < 0) throw ArchiveFailure(ArchiveProblem.DAMAGED)
+		if (paths.size >= 50_000 || path.count { it == '/' } >= 100 || size > 8L * 1024 * 1024 * 1024 - bytes) {
+			throw ArchiveFailure(ArchiveProblem.LIMIT)
+		}
+		if (!paths.add(path.lowercase())) throw ArchiveFailure(ArchiveProblem.DUPLICATE)
+		bytes += size
+		if (bytes > available) throw ArchiveFailure(ArchiveProblem.SPACE)
+	}
+}
 
 internal data class Change(
 	val source: File?,
@@ -38,6 +57,8 @@ internal class FileOperations(
 	private val before: suspend (Change) -> Unit = {},
 	private val after: suspend (Change) -> Unit = {},
 	private val renameFile: (File, File) -> Boolean = File::renameTo,
+	private val commit: suspend (suspend () -> Unit) -> Unit = { it() },
+	private val published: () -> Unit = {},
 ) {
 	private val buffer = ByteArray(64 * 1024)
 	private var bytes = 0L
@@ -82,14 +103,19 @@ internal class FileOperations(
 	}
 
 	suspend fun compress(items: List<DiskItem>, target: File) = publish(target, inputs = items) { stage ->
+		require(items.isNotEmpty())
+		val base = requireNotNull(target.parentFile)
+		val budget = ArchiveBudget(Long.MAX_VALUE)
 		ZipOutputStream(Files.newOutputStream(stage.toPath(), CREATE_NEW).buffered()).use { zip ->
 			for (root in items) {
+				require(root.file.startsWith(base))
 				access.walk(root) { entry ->
-					val path = entry.file.relativeTo(requireNotNull(root.file.parentFile)).invariantSeparatorsPath
-					require('\\' !in path)
+					val path = entry.file.relativeTo(base).invariantSeparatorsPath
+					require('\\' !in path && path.split('/').none { it.isBlank() })
+					budget.add(path, entry.size)
 					zip.putNextEntry(ZipEntry(if (entry.directory) "$path/" else path))
 					if (!entry.directory) {
-						Files.newInputStream(entry.file.toPath(), READ, NOFOLLOW_LINKS).use { transfer(it, zip) }
+						Files.newInputStream(entry.file.toPath(), READ, NOFOLLOW_LINKS).use { transfer(it, zip, limit = entry.size) }
 						access.verify(entry)
 					}
 					zip.closeEntry()
@@ -100,15 +126,24 @@ internal class FileOperations(
 
 	suspend fun extract(archive: DiskItem, target: File) = publish(target, inputs = listOf(archive)) { stage ->
 		access.verify(archive)
-		ZipFile(archive.file).use { zip ->
-			require(zip.size() in 1..50_000)
+		try {
+			extractEntries(archive.file, stage)
+		} catch (_: ZipException) {
+			throw ArchiveFailure(ArchiveProblem.DAMAGED)
+		}
+		access.verify(archive)
+	}
+
+	private suspend fun extractEntries(file: File, stage: File) {
+		ZipFile(file).use { zip ->
+			if (zip.size() !in 1..50_000) throw ArchiveFailure(ArchiveProblem.LIMIT)
 			check(stage.mkdir())
-			var remaining = minOf(stage.usableSpace / 2, 8L * 1024 * 1024 * 1024)
+			val budget = ArchiveBudget(stage.usableSpace / 2)
 			for (entry in zip.entries().asSequence()) {
 				currentCoroutineContext().ensureActive()
-				val parts = entry.name.removeSuffix("/").split('/')
-				require(parts.size <= 100 && entry.size in 0..remaining)
-				remaining -= entry.size
+				val name = entry.name.removeSuffix("/")
+				budget.add(name, entry.size)
+				val parts = name.split('/')
 				val out = parts.fold(stage) { parent, name ->
 					require(!name.equals(BIN, true) && !name.startsWith(TEMP, true))
 					parent.child(name)
@@ -124,11 +159,10 @@ internal class FileOperations(
 							transfer(input, output, crc, entry.size)
 						}
 					}
-					check(bytes - initial == entry.size && crc.value == entry.crc)
+					if (bytes - initial != entry.size || crc.value != entry.crc) throw ArchiveFailure(ArchiveProblem.DAMAGED)
 				}
 			}
 		}
-		access.verify(archive)
 	}
 
 	suspend fun create(file: File, folder: Boolean) = publish(file) {
@@ -155,22 +189,35 @@ internal class FileOperations(
 		return File(bin, UUID.randomUUID().toString())
 	}
 
-	suspend fun trash(item: DiskItem) {
+	suspend fun trash(item: DiskItem): Boolean {
 		access.verify(item, writing = true)
 		access.walk(item) {}
 		val change = Change(item.file, null, trashPath(item.file))
 		before(change)
 		currentCoroutineContext().ensureActive()
-		access.verify(item, writing = true)
-		rename(item.file, requireNotNull(change.trashed))
+		commit {
+			access.verify(item, writing = true)
+			rename(item.file, requireNotNull(change.trashed))
+			published()
+		}
 		withContext(NonCancellable) { after(change) }
+		return true
 	}
 
-	suspend fun restore(stored: File, original: File, restoringOwner: Boolean = false) {
+	suspend fun restore(stored: File, original: File, restoringOwner: Boolean = false, recreate: Boolean = false): Boolean {
 		check(access.allows(original, writing = true, restoringOwner))
 		check(stored.parentFile == File(access.volume(original), BIN) && stored.canonicalFile == stored)
 		check(UUID.fromString(stored.name).toString() == stored.name)
-		publish(original, restore = stored, restoringOwner = restoringOwner) {}
+		check(recreate || original.parentFile?.isDirectory == true) { "Missing restore folder" }
+		if (recreate) {
+			check(stored.exists())
+			val missing = generateSequence(original.parentFile) { it.parentFile }.takeWhile { !it.exists() }.toList()
+			for (folder in missing.asReversed()) {
+				access.checkStorage()
+				check(access.allows(folder, writing = true, restoringOwner) && folder.mkdir())
+			}
+		}
+		return publish(original, restore = stored, restoringOwner = restoringOwner) {}
 	}
 
 	private suspend fun publish(
@@ -229,23 +276,26 @@ internal class FileOperations(
 			if (backup != null) before(backup)
 			before(change)
 			currentCoroutineContext().ensureActive()
-			check(access.allows(target, writing = true, restoringOwner))
-			move?.let { access.verify(it, writing = true) }
-			if (backup != null) {
-				access.verify(requireNotNull(existing), writing = true)
-				rename(target, requireNotNull(backup.trashed))
-			}
-			try {
-				rename(stage, target)
-			} catch (e: Exception) {
-				if (backup != null) rename(requireNotNull(backup.trashed), target)
-				throw e
-			}
-			withContext(NonCancellable) {
+			commit {
+				check(access.allows(target, writing = true, restoringOwner))
+				move?.let { access.verify(it, writing = true) }
+				if (backup != null) {
+					access.verify(requireNotNull(existing), writing = true)
+					rename(target, requireNotNull(backup.trashed))
+				}
+				try {
+					rename(stage, target)
+				} catch (e: Exception) {
+					if (backup != null) rename(requireNotNull(backup.trashed), target)
+					throw e
+				}
+				published()
 				if (change.trashed != null) {
 					access.verify(requireNotNull(move), writing = true)
 					rename(move.file, change.trashed)
 				}
+			}
+			withContext(NonCancellable) {
 				if (backup != null) after(backup)
 				after(change)
 			}
@@ -260,7 +310,7 @@ internal class FileOperations(
 	}
 
 	private fun rename(from: File, to: File) {
-		access.checkCurrent()
+		access.checkStorage()
 		check(from.canonicalFile == from && to.canonicalFile == to && !Files.exists(to.toPath(), NOFOLLOW_LINKS))
 		// Same-volume rename only; never fall back to recursive copy-and-delete here.
 		check(renameFile(from, to))

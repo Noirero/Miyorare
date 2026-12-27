@@ -9,6 +9,13 @@ import androidx.activity.compose.setContent
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasAnyDescendant
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.core.net.toUri
@@ -22,6 +29,11 @@ import com.google.android.material.button.MaterialButton
 import dagger.hilt.android.testing.HiltAndroidRule
 import dagger.hilt.android.testing.HiltAndroidTest
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
+import org.json.JSONArray
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import org.junit.After
@@ -51,9 +63,12 @@ import org.koitharu.kotatsu.favourites.domain.DownloadedContentClassifier
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
 import org.koitharu.kotatsu.local.data.LocalStorageManager
 import org.koitharu.kotatsu.local.data.MangaIndex
+import org.koitharu.kotatsu.local.data.index.FileReference
+import org.koitharu.kotatsu.local.data.index.FileReferenceChange
 import org.koitharu.kotatsu.local.data.index.LocalMangaIndex
 import org.koitharu.kotatsu.local.data.input.LocalMangaParser
 import org.koitharu.kotatsu.local.library.SmartLocalLibrary
+import org.koitharu.kotatsu.local.domain.MangaLock
 import org.koitharu.kotatsu.local.ui.LocalListFragment
 import org.koitharu.kotatsu.search.ui.MangaListActivity
 import org.koitharu.kotatsu.settings.compose.MiyorareTheme
@@ -73,6 +88,7 @@ class DeviceFilesTest {
 	@Inject lateinit var storage: LocalStorageManager
 	@Inject lateinit var policy: NormalFilePolicy
 	@Inject lateinit var library: SmartLocalLibrary
+	@Inject lateinit var mangaLock: MangaLock
 	@Inject lateinit var index: LocalMangaIndex
 	@Inject lateinit var classifier: DownloadedContentClassifier
 	@Inject lateinit var db: MangaDatabase
@@ -88,19 +104,23 @@ class DeviceFilesTest {
 	private val phone get() = root.child("phone")
 	private val card get() = root.child("card")
 	private var available: () -> Boolean = { true }
+	private var media = "card-1"
+	private var primaryMounted = true
 	private var rename: (File, File) -> Boolean = File::renameTo
 	private val device by lazy {
 		object : DeviceVolumes(app, storage) {
-			override fun mounted() = listOf(phone, card)
+			override fun mounted() = if (primaryMounted) listOf(phone, card) else listOf(card)
+			override fun primary() = phone
+			override fun identity(root: File) = if (root == phone) "primary" else media
 			override fun permitted() = available()
 			override fun rename(from: File, to: File) = this@DeviceFilesTest.rename.invoke(from, to)
 		}
 	}
-	private fun manager() = DeviceFiles(app, storage, destinations, db, index, library, policy, device)
+	private fun manager() = DeviceFiles(app, storage, destinations, db, index, library, policy, device, mangaLock)
 	private var previous: Map<String, String?> = emptyMap()
 
 	private suspend fun DeviceFiles.perform(action: suspend FileOperations.() -> Unit) =
-		operate({ _, _ -> error("Unexpected conflict") }, {}, action)
+		operate({ _, _ -> error("Unexpected conflict") }, {}, action = action)
 
 	private fun chapter(folder: File, name: String) = folder.child(name).apply {
 		ZipOutputStream(outputStream()).use { zip ->
@@ -217,6 +237,20 @@ class DeviceFilesTest {
 					.putString(MiyorareAppearance.KEY_CUSTOM_ACCENT, "#FC0000")
 					.putString(MiyorareAppearance.KEY_MODERN_PALETTE_SOURCE, MiyorareModernPaletteSource.MATCH_THEME.name)
 					.commit()
+				ActivityScenario.launch(ComponentActivity::class.java).use { scenario ->
+					scenario.onActivity { host ->
+						host.setContent {
+							MiyorareTheme {
+								val scheme = androidx.compose.material3.MaterialTheme.colorScheme
+								assertEquals(scheme.primaryContainer, scheme.fileSurface(true))
+								assertEquals(scheme.onPrimaryContainer, scheme.fileInk(true))
+								assertEquals(scheme.onSurface, scheme.fileInk(false))
+								androidx.compose.material3.Text("palette-${preset.name}")
+							}
+						}
+					}
+					compose.onNodeWithText("palette-${preset.name}").assertExists()
+				}
 				val intent = Intent(app, MangaListActivity::class.java).putExtra(AppRouter.KEY_SOURCE, LocalMangaSource.name)
 				ActivityScenario.launch<MangaListActivity>(intent).use { scenario ->
 					fun awaitPage(collection: Boolean) {
@@ -257,6 +291,54 @@ class DeviceFilesTest {
 			assertEquals(2, colors.size)
 		} finally {
 			prefs.edit().apply { before.forEach { (key, value) -> putString(key, value) } }.commit()
+		}
+	}
+
+	@Test fun touchPreviewCopyConflictAndReopenThroughManager() {
+		val files = manager()
+		val source = phone.child("notes.txt").apply { writeText("Preview from storage") }
+		val copy = phone.child("notes (1).txt")
+		val saved = files.places.getString(RECENT, null)
+		fun await(text: String) {
+			compose.waitUntil(15_000) { compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
+		}
+		fun tap(text: String) {
+			await(text)
+			compose.onNodeWithText(text).performTouchInput { click() }
+		}
+		try {
+			ActivityScenario.launch(ComponentActivity::class.java).use { scenario ->
+				val show = mutableStateOf(true)
+				scenario.onActivity { host ->
+					host.setContent {
+						MiyorareTheme {
+							if (show.value) FileManager(files, true, { error("Unexpected picker") }) { show.value = false }
+						}
+					}
+				}
+				tap(app.getString(R.string.fm_internal))
+				tap(source.name)
+				await(source.readText())
+				compose.onNode(hasText(app.getString(R.string.fm_close)) and
+					hasAnyAncestor(hasAnyDescendant(hasText(source.readText())))).performClick()
+				compose.onNodeWithText(source.name).performTouchInput { longClick() }
+				tap(app.getString(R.string.fm_copy))
+				tap(app.getString(R.string.fm_paste, 1))
+				await(app.getString(R.string.fm_incoming, source.path))
+				compose.onNodeWithText(app.getString(R.string.fm_exists, source.path)).assertExists()
+				compose.onNodeWithText(app.getString(R.string.fm_both)).performClick()
+				compose.waitUntil(15_000) { files.report.value != null && files.progress.value == null }
+				assertEquals(listOf(Outcome.DONE), files.report.value?.results)
+				compose.runOnIdle { show.value = false }
+				compose.waitForIdle()
+				compose.runOnIdle { show.value = true }
+				await(requireNotNull(files.report.value).message(app))
+				assertEquals(source.readText(), copy.readText())
+				assertNull(files.clipboard.value)
+				assertFalse(manager().pending())
+			}
+		} finally {
+			files.places.edit().putString(RECENT, saved).commit()
 		}
 	}
 
@@ -525,5 +607,220 @@ class DeviceFilesTest {
 		assertEquals(target.path, index.fileAliases()[remoteId]?.path)
 		assertEquals(target.path, owners.findEntry(normal, remoteId)?.path)
 		assertEquals(target, index.get(remoteId, true)!!.file)
+	}
+
+	@Test fun partialCutAndCancellationRetainOnlyRetryableClipboardItems() = runBlocking(Dispatchers.IO) {
+		val files = manager()
+		val access = files.access()
+		val items = listOf("a", "b", "c", "d").map { name ->
+			access.item(phone.child(name).apply { writeText(name) })
+		}
+		val clip = Clipboard(items, true)
+		files.clipboard.value = clip
+		val out = phone.child("out")
+		files.runBatch(listOf(FileTask(null) { create(out, true) }), null) { _, _, _ -> error("collision") }
+		assertEquals(clip, files.clipboard.value)
+		out.child("b").writeText("old")
+		items[2].file.writeText("changed")
+		fun tasks(c: Clipboard) = c.items.map { item ->
+			FileTask(item.file) { paste(item, out.child(item.file.name), c.cut) }
+		}
+		files.runBatch(tasks(clip), clip) { from, to, _ ->
+			assertEquals(items[1].file, from)
+			assertEquals(out.child("b"), to)
+			Collision.SKIP
+		}
+		assertEquals(listOf(Outcome.DONE, Outcome.SKIPPED, Outcome.FAILED, Outcome.NOT_STARTED), files.report.value?.results)
+		val remaining = requireNotNull(files.clipboard.value)
+		assertEquals(items.drop(1), remaining.items)
+		assertEquals("a", out.child("a").readText())
+		assertEquals("old", out.child("b").readText())
+		assertFalse(files.pending())
+		val cancelled = runCatching {
+			files.runBatch(tasks(remaining), remaining) { _, _, _ -> throw CancellationException("stop") }
+		}
+		assertTrue(cancelled.exceptionOrNull() is CancellationException)
+		assertEquals(remaining, files.clipboard.value)
+		assertNull(files.progress.value)
+		assertEquals(List(3) { Outcome.NOT_STARTED }, files.report.value?.results)
+	}
+
+	@Test fun publishedCutWithFailedRetirementIsNotRepeated() = runBlocking(Dispatchers.IO) {
+		val files = manager()
+		val source = phone.child("move.txt").apply { writeText("bytes") }
+		val target = card.child("move.txt")
+		val clip = Clipboard(listOf(files.access().item(source)), true)
+		files.clipboard.value = clip
+		rename = { from, to ->
+			if (from == source) {
+				assertTrue(files.progress.value?.finishing == true)
+				false
+			} else from.renameTo(to)
+		}
+		files.runBatch(listOf(FileTask(source) { paste(clip.items.single(), target, true) }), clip) { _, _, _ -> error("collision") }
+		assertEquals(listOf(Outcome.PENDING), files.report.value?.results)
+		assertNull(files.clipboard.value)
+		manager().access()
+		assertEquals("bytes", target.readText())
+		assertEquals("bytes", source.readText())
+		assertFalse(files.pending())
+	}
+
+	@Test fun damagedTrashRecordDoesNotBlockRestoreWithConfirmedParentCreation() = runBlocking(Dispatchers.IO) {
+		val files = manager()
+		val parent = phone.child("old").apply { mkdir() }
+		val source = parent.child("first.txt").apply { writeText("saved") }
+		val access = files.access()
+		val selected = access.item(source)
+		val summary = selectionSummary(app, listOf(access.item(parent)))
+		assertTrue(summary.contains(parent.path) && summary.contains(app.getString(R.string.fm_whole_folder)))
+		files.perform { trash(selected) }
+		check(parent.delete())
+		val damaged = File(device.records, UUID.randomUUID().toString()).apply { writeText("{") }
+		try {
+			val restarted = manager()
+			var errors = 0
+			val item = restarted.trash(restarted.access()) { errors++ }.single()
+			assertEquals(1, errors)
+			assertTrue(item.recordedAt > 0)
+			assertEquals("Missing restore folder", runCatching {
+				restarted.perform { restore(item.stored, source) }
+			}.exceptionOrNull()?.message)
+			assertFalse(parent.exists())
+			restarted.perform { restore(item.stored, source, recreate = true) }
+			assertEquals("saved", source.readText())
+			assertEquals("{", damaged.readText())
+			assertTrue(restarted.trash(restarted.access()).isEmpty())
+		} finally { damaged.delete() }
+		Unit
+	}
+
+	@Test fun privateOwnerAddedBetweenRenameAndWriteBlocksNormalIndexUpdate() = runBlocking(Dispatchers.IO) {
+		val files = manager()
+		val source = title(phone.child("before"))
+		own(source)
+		val target = phone.child("after")
+		val owners = db.getFavouriteDownloadIndexDao()
+		val selected = files.access().item(source)
+		rename = { from, to ->
+			check(from.renameTo(to))
+			runBlocking(Dispatchers.IO) { owners.upsert(FavouriteDownloadIndexEntity(id, privateSpace, to.path)) }
+			true
+		}
+		val result = runCatching { files.perform { paste(selected, target, true) } }
+		assertTrue(result.exceptionOrNull() is IllegalStateException)
+		assertEquals(source.path, owners.findEntry(normal, id)?.path)
+		assertEquals(target.path, owners.findEntry(privateSpace, id)?.path)
+		assertEquals(source.path, db.getLocalMangaIndexDao().findPath(id))
+		assertFalse(files.access().allows(target))
+		assertTrue(files.pending())
+	}
+
+	@Test fun publicationWaitsForWorkerLockAndRejectsNewPrivateOwnerInsideTransaction() = runBlocking(Dispatchers.IO) {
+		val files = manager()
+		val source = title(phone.child("before"))
+		own(source)
+		val target = phone.child("after")
+		val selected = files.access().item(source)
+		val owner = SampleData.manga.copy(id = id)
+		val operation = mangaLock.withLock(owner) {
+			val move = async { files.perform { paste(selected, target, true) } }
+			kotlinx.coroutines.withTimeout(10_000) { while (!files.pending()) kotlinx.coroutines.delay(10) }
+			assertTrue(source.exists() && !target.exists())
+			move
+		}
+		operation.await()
+		assertEquals(target.path, db.getLocalMangaIndexDao().findPath(id))
+		val owners = db.getFavouriteDownloadIndexDao()
+		owners.upsert(FavouriteDownloadIndexEntity(id, privateSpace, target.path))
+		val ref = FileReference(FileReference.Kind.NORMAL, id, target.path)
+		val conflict = runCatching {
+			index.applyFileChanges(listOf(FileReferenceChange(ref, target.path, target.path, id))) {}
+		}.exceptionOrNull()
+		assertEquals("Conflicting download ownership", conflict?.message)
+	}
+
+	@Test fun partialBatchScansTheAffectedCollectionOnce() = runBlocking(Dispatchers.IO) {
+		val files = manager()
+		val destination = phone.child("collection").apply { mkdir() }
+		val uri = destination.toUri()
+		try {
+			library.addRoot(uri)
+			val scans = java.util.concurrent.atomic.AtomicInteger()
+			val observer = launch(start = CoroutineStart.UNDISPATCHED) { library.changes.collect { scans.incrementAndGet() } }
+			try {
+				val access = files.access()
+				val items = (1..3).map { access.item(chapter(phone, "$it.cbz")) }
+				check(items.last().file.delete())
+				files.runBatch(items.map { item -> FileTask(item.file) {
+					paste(item, destination.child(item.file.name), false)
+				} }, null) { _, _, _ -> error("collision") }
+				kotlinx.coroutines.withTimeout(5_000) { while (scans.get() == 0) kotlinx.coroutines.delay(10) }
+				assertEquals(1, scans.get())
+				assertEquals(2, library.state.value.books.count { it.rootUri == uri.toString() })
+				assertEquals(listOf(Outcome.DONE, Outcome.DONE, Outcome.FAILED), files.report.value?.results)
+				assertFalse(files.pending())
+			} finally { observer.cancel() }
+		} finally { library.removeRoot(uri.toString()) }
+		Unit
+	}
+
+	@Test fun missingPrimaryAndChangedVolumeOrPermissionInvalidatePublication() = runBlocking(Dispatchers.IO) {
+		primaryMounted = false
+		val files = manager()
+		val access = files.access()
+		assertNull(access.primary)
+		assertEquals(listOf(card), access.volumes)
+		val source = card.child("from").apply { writeText("source") }
+		val target = card.child("to").apply { writeText("old") }
+		val selected = access.item(source)
+		for (revoke in listOf(false, true)) {
+			val result = runCatching {
+				files.operate({ _, _ ->
+					if (revoke) available = { false } else media = "card-2"
+					Collision.REPLACE
+				}, {}) { paste(selected, target, true) }
+			}
+			assertEquals("Storage changed", result.exceptionOrNull()?.message)
+			assertEquals("source", source.readText())
+			assertEquals("old", target.readText())
+		}
+	}
+
+	@Test fun multibyteTextAndLongArchiveNamesReportActualTruncation() = runBlocking(Dispatchers.IO) {
+		val files = manager()
+		val access = files.access()
+		val text = phone.child("preview.txt").apply { writeText("本".repeat(40_000)) }
+		assertFalse(readPreview(access.item(text), 0).limited)
+		text.writeText("本".repeat(65_535) + "\uD83D\uDE00")
+		val truncated = readPreview(access.item(text), 0)
+		assertTrue(truncated.limited)
+		assertEquals(65_535, truncated.text.length)
+		val archive = phone.child("long.zip")
+		ZipOutputStream(archive.outputStream()).use { it.putNextEntry(ZipEntry("x".repeat(257))) }
+		val listing = readPreview(access.item(archive), 0)
+		assertTrue(listing.limited && listing.text.endsWith("…"))
+	}
+
+	@Test fun movingFolderUpdatesDescendantBookmarksAndRecentsAndTrashRetiresThem() = runBlocking(Dispatchers.IO) {
+		val files = manager()
+		val from = phone.child("from").apply { mkdir() }
+		val nested = from.child("sub").apply { mkdir() }
+		val to = phone.child("to")
+		val saved = files.places.getStringSet(STARS, emptySet())
+		val recent = files.places.getString(RECENT, null)
+		try {
+			check(files.places.edit().putStringSet(STARS, setOf(nested.path))
+				.putString(RECENT, JSONArray(listOf(from.path, nested.path)).toString()).commit())
+			val selected = files.access().item(from)
+			files.perform { paste(selected, to, true) }
+			assertEquals(setOf(to.child("sub").path), files.places.getStringSet(STARS, null))
+			assertEquals(to.path, JSONArray(files.places.getString(RECENT, null)).getString(0))
+			val renamed = files.access().item(to)
+			files.perform { trash(renamed) }
+			assertTrue(files.places.getStringSet(STARS, null).orEmpty().isEmpty())
+			assertEquals("[]", files.places.getString(RECENT, null))
+		} finally { files.places.edit().putStringSet(STARS, saved).putString(RECENT, recent).commit() }
+		Unit
 	}
 }

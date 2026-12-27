@@ -56,6 +56,7 @@ internal data class FileRecord(
 	val change: Change,
 	val refs: List<FileReference>,
 	val proof: TreeProof?,
+	val recordedAt: Long = System.currentTimeMillis(),
 ) {
 	val original get() = requireNotNull(change.source)
 	val stored get() = requireNotNull(change.trashed)
@@ -78,7 +79,7 @@ internal class FileJournal(private val directory: File) {
 		fun directory(context: android.content.Context) = File(context.noBackupFilesDir, "device-file-trash")
 	}
 
-	fun pendingIds(): Set<Long> = pending().flatMapTo(HashSet()) { file ->
+	fun pendingIds(): Set<Long> = pending { error("Cannot verify pending operations") }.flatMapTo(HashSet()) { file ->
 		read(file).refs.flatMap { listOfNotNull(it.id, it.alias?.localMangaId) }
 	}
 
@@ -89,6 +90,7 @@ internal class FileJournal(private val directory: File) {
 		for (ref in record.refs) refs.put(JSONObject().put("kind", ref.kind.name)
 			.put("id", ref.id).put("path", ref.path).put("alias", ref.alias?.serialize()))
 		val data = JSONObject().put("original", change.source?.path).put("stored", change.trashed?.path)
+			.put("recordedAt", record.recordedAt)
 			.put("target", change.target?.path).put("restored", change.restored?.path)
 			.put("restoredFrom", change.restoredFrom?.path).put("stage", change.stage?.path)
 			.put("backup", change.backup).put("refs", refs)
@@ -115,13 +117,17 @@ internal class FileJournal(private val directory: File) {
 			val ref = refs.getJSONObject(it)
 			FileReference(FileReference.Kind.valueOf(ref.getString("kind")), ref.getLong("id"),
 				ref.getString("path"), DownloadPathAlias.parse(ref.optString("alias")))
-		}, proof)
+		}, proof, data.optLong("recordedAt", file.lastModified()))
 	}
 
-	fun entries() = directory.listFiles().orEmpty().filter { it.extension in setOf("", "op", "published") }
-		.sortedBy { it.lastModified() }
+	fun entries(unavailable: () -> Unit = {}): List<File> {
+		val files = directory.listFiles()
+		if (files == null && !Files.notExists(directory.toPath(), NOFOLLOW_LINKS)) unavailable()
+		return files.orEmpty().filter { it.extension in setOf("", "op", "published") }
+			.sortedBy { it.lastModified() }
+	}
 
-	fun pending() = entries().filter { it.extension.isNotEmpty() }
+	fun pending(unavailable: () -> Unit = {}) = entries(unavailable).filter { it.extension.isNotEmpty() }
 
 	fun find(stored: File): File = entries().single { it.nameWithoutExtension == stored.name }
 

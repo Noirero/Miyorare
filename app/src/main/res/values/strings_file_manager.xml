@@ -10,7 +10,7 @@
 	<string name="fm_error">Could not finish. Check access, free space, names and file format. Completed items may have changed. Check Trash and refresh the library if needed.</string>
 	<string name="fm_empty">No accessible items here</string>
 	<string name="fm_internal">Internal storage</string>
-	<string name="fm_sd">SD card · %s</string>
+	<string name="fm_sd">External storage · %s</string>
 	<string name="fm_home">Storage</string>
 	<string name="fm_recent">Recent folders</string>
 	<string name="fm_bookmarks">Bookmarked folders</string>
@@ -65,7 +65,22 @@
 	<string name="fm_busy">Working on %1$d of %2$d · %3$s processed</string>
 	<string name="fm_back">Back</string>
 	<string name="fm_close">Close</string>
-	<string name="fm_limited">Preview limited to the first 64 KiB or 500 ZIP entries.</string>
+	<string name="fm_limited">Text truncated at 65,536 UTF-16 code units.</string>
+	<string name="fm_zip_listing">Names only. File contents have not been checked.</string>
+	<string name="fm_zip_limited">Showing up to 500 names, each limited to 256 UTF-16 code units.</string>
+	<string name="fm_unsupported">This format cannot be previewed.</string>
+	<string name="fm_preview_error">Cannot read this preview. Check the file and storage access.</string>
+	<string name="fm_whole_folder">Selected folders include all their contents, even hidden files and items outside the search results.</string>
+	<string name="fm_incoming">Incoming: %s</string>
+	<string name="fm_paste_target">Paste into %s?</string>
+	<string name="fm_recreate">The original folder is missing. Recreate the missing folders and restore this item?\n%s</string>
+	<string name="fm_trash_unreadable">Unreadable Trash records or locations: %d. They were left untouched.</string>
+	<string name="fm_finishing">Finishing the current item and updating the library. This step cannot be cancelled.</string>
+	<string name="fm_archive_limit">ZIP files must contain 1–50,000 entries, up to 100 path components and 8 GiB of uncompressed data.</string>
+	<string name="fm_archive_duplicate">Two ZIP entries have the same path. Choose distinct names.</string>
+	<string name="fm_archive_space">Extraction requires at least twice the uncompressed size in free space.</string>
+	<string name="fm_archive_damaged">The ZIP file is damaged or incomplete.</string>
+	<string-array name="fm_results"><item>Completed</item><item>Skipped</item><item>Failed</item><item>Published, pending verification</item><item>Not completed</item></string-array>
 	<string-array name="fm_types"><item>All types</item><item>Images</item><item>Videos</item><item>Audio</item><item>Documents</item><item>Archives</item><item>APKs</item><item>Other</item></string-array>
-	<string-array name="fm_order"><item>Name A–Z</item><item>Newest first</item><item>Largest first</item><item>File type</item></string-array>
+	<string-array name="fm_order"><item>Name A–Z</item><item>Newest first</item><item>Largest files first</item><item>File type</item></string-array>
 </resources>
