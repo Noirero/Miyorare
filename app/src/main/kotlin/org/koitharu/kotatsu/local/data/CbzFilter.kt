@@ -47,12 +47,12 @@ private const val CONTENT_SCAN_DEPTH = 3
  * backups — would otherwise be listed as a manga with no cover and no chapters.
  */
 @Blocking
-fun File.hasMangaContent(depth: Int = CONTENT_SCAN_DEPTH): Boolean {
-	val children = listFiles() ?: return false
+fun File.hasMangaContent(depth: Int = CONTENT_SCAN_DEPTH, incomplete: () -> Unit = {}): Boolean {
+	val children = listFiles() ?: return false.also { incomplete() }
 	if (children.any { it.isFile && (it.name == ENTRY_NAME_INDEX || it.isMangaContentFile) }) {
 		return true
 	}
-	return depth > 0 && children.any { it.isDirectory && it.hasMangaContent(depth - 1) }
+	return depth > 0 && children.any { it.isDirectory && it.hasMangaContent(depth - 1, incomplete) }
 }
 
 // ponytail: an extension set rather than MimeTypes — the scan above visits every file in every
