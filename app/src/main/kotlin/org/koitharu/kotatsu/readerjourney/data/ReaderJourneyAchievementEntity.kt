@@ -11,4 +11,5 @@ data class ReaderJourneyAchievementEntity(
 	val achievementId: String,
 	@ColumnInfo(name = "unlocked_at")
 	val unlockedAt: Long,
+	@ColumnInfo(name = "verified_normal", defaultValue = "0") val verifiedNormal: Boolean = true,
 )

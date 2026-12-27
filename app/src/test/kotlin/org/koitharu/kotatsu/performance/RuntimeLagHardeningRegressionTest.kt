@@ -802,7 +802,8 @@ class RuntimeLagHardeningRegressionTest {
 			"Privacy/session discard must cancel a pending stats write",
 			collector.contains("commitJobs[mangaId]?.cancel()"),
 		)
-		assertTrue(collector.contains("commitMutex.withLock{db.getStatsDao().upsert(entity)}"))
+		assertTrue(collector.contains("commitMutex.withLock{db.withTransaction{if(!db.getReaderJourneyDao().isPrivateOnly(mangaId))db.getStatsDao().upsert(entity)}}"))
+		assertTrue(collector.contains("if(privateRead||!settings.isStatsEnabled)"))
 	}
 
 	@Test

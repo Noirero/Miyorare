@@ -57,6 +57,7 @@ import org.koitharu.kotatsu.mihon.MihonExtensionManager
 import org.koitharu.kotatsu.favourites.domain.FavouriteContentTypeStore
 import org.koitharu.kotatsu.favourites.domain.FavouritesRepository
 import org.koitharu.kotatsu.readerjourney.domain.ReaderProfileStore
+import org.koitharu.kotatsu.readerjourney.data.ReaderJourneyChapterEntity
 import org.koitharu.kotatsu.settings.sources.catalog.ExtensionStoreRegistry
 import org.koitharu.kotatsu.settings.sources.catalog.RecommendedExtensionRef
 import org.koitharu.kotatsu.settings.sources.catalog.collectRecommendedExtensionRefs
@@ -68,6 +69,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.After
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -142,6 +144,7 @@ class LocalBackupIdentityTest {
 	@Inject lateinit var statsProvider: Provider<StatsRepository>
 	@Inject lateinit var profileStore: ReaderProfileStore
 	@Inject lateinit var favourites: FavouritesRepository
+	private var originalPrivateBackup: Boolean? = null
 
 	@Before
 	fun setUp() {
@@ -153,7 +156,15 @@ class LocalBackupIdentityTest {
 		}
 		hiltRule.inject()
 		database.clearAllTables()
-		privateSecurity.includePrivateInBackup = false
+		originalPrivateBackup = privateSecurity.includePrivateInBackup
+		if (privateSecurity.includePrivateInBackup) privateSecurity.includePrivateInBackup = false
+	}
+
+	@After
+	fun restorePrivateBackupSetting() {
+		originalPrivateBackup?.let {
+			if (privateSecurity.includePrivateInBackup != it) privateSecurity.includePrivateInBackup = it
+		}
 	}
 
 	@Test
@@ -1498,6 +1509,88 @@ class LocalBackupIdentityTest {
 			}
 		} finally {
 			instrumentation.runOnMainSync { hosts.clear() }
+		}
+	}
+
+	@Test
+	fun unmarkedJourneyZipNeedsConsentAndBadRowsRollBackWithoutExposingTheRecord() = runTest {
+		val dao = database.getReaderJourneyDao()
+		val row = """{"manga_id":93427,"chapter_id":2,"is_novel":false,"reading_units":0,"completion_count":1,"awarded_xp":10,"first_completed_at":1,"last_completed_at":1}"""
+		suspend fun restore(payload: String, consent: Boolean) = ByteArrayOutputStream().let { bytes ->
+			ZipOutputStream(bytes).use {
+				it.putNextEntry(ZipEntry("reader_journey"))
+				it.write(payload.toByteArray())
+				it.closeEntry()
+			}
+			ZipInputStream(bytes.toByteArray().inputStream()).use {
+				repository.restoreBackup(it, setOf(BackupSection.STATS), null,
+					diagnostics = LocalBackupRepository.RestoreDiagnostics(), restoreLegacyJourney = consent)
+			}
+		}
+		dao.awardCompletion(1, 1, false, 0, 10, 1)
+		assertTrue(restore("[$row]", false).isAllSuccess)
+		assertTrue(dao.legacyAwards().isEmpty())
+		val failed = restore("[$row,${row.replace("\"awarded_xp\":10", "\"awarded_xp\":999")}]", true)
+		assertFalse(failed.isAllSuccess)
+		assertFalse(failed.failures.toString().contains("93427"))
+		assertTrue(dao.legacyAwards().isEmpty())
+		assertEquals(10L, dao.getProfile()?.totalXp)
+		repeat(2) {
+			assertTrue(restore("[$row]", true).isAllSuccess)
+			assertEquals(20L, dao.getProfile()?.totalXp)
+			assertEquals(1, dao.normalAwardsForExport().size)
+		}
+		assertEquals(1, dao.awardCompletion(93427, 2, false, 0, 10, 2).xp)
+		assertEquals(21L, dao.getProfile()?.totalXp)
+	}
+
+	@Test
+	fun journeyZipRequiresSeparateConsentAndReplaysWithoutAnotherFirstAward() = runTest {
+		val dao = database.getReaderJourneyDao()
+		val sections = setOf(BackupSection.STATS)
+		suspend fun export(consent: Boolean): ByteArray {
+			val bytes = ByteArrayOutputStream()
+			ZipOutputStream(bytes).use {
+				repository.createBackup(it, null, sections, exportLegacyJourney = if (consent) ({ true }) else null)
+			}
+			return bytes.toByteArray()
+		}
+		suspend fun restore(bytes: ByteArray, consent: Boolean) {
+			val result = ZipInputStream(bytes.inputStream()).use {
+				repository.restoreBackup(it, sections, null, diagnostics = LocalBackupRepository.RestoreDiagnostics(),
+					restoreLegacyJourney = consent)
+			}
+			assertTrue(result.failures.toString(), result.isAllSuccess)
+		}
+		dao.mergeChapterAward(ReaderJourneyChapterEntity(71, 1, false, 0, 4, 13, 100, 200, ReaderJourneyChapterEntity.LEGACY))
+		dao.rebuildProfileFromLedger(87)
+		assertEquals(100L, dao.getProfile()?.totalXp)
+		dao.awardCompletion(72, 2, false, 0, 10, 300, privateRead = true)
+		assertEquals(100L, dao.getProfile()?.totalXp)
+		dao.awardCompletion(72, 2, false, 0, 10, 400)
+		assertEquals(110L, dao.getProfile()?.totalXp)
+		val ordinary = export(false)
+		val approved = export(true)
+		for ((bytes, consent) in listOf(ordinary to true, approved to false)) {
+			dao.clearJourney()
+			restore(bytes, consent)
+			assertEquals(10L, dao.getProfile()?.totalXp)
+			assertTrue(dao.legacyAwards().isEmpty())
+			assertEquals(400L, dao.getAllChapterAwards().single().firstCompletedAt)
+		}
+		dao.clearJourney()
+		repeat(2) {
+			restore(approved, true)
+			assertEquals(110L, dao.getProfile()?.totalXp)
+			assertEquals(1L, dao.getProfile()?.completedChapters)
+			assertEquals(0, dao.awardCompletion(71, 1, false, 0, 10, 500).xp)
+		}
+		dao.awardCompletion(73, 3, false, 0, 10, 600)
+		restore(approved, true)
+		assertEquals(120L, dao.getProfile()?.totalXp)
+		database.openHelper.readableDatabase.query("SELECT COUNT(*) FROM reader_journey_chapters WHERE space = 1").use {
+			assertTrue(it.moveToFirst())
+			assertEquals(0, it.getInt(0))
 		}
 	}
 

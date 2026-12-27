@@ -153,29 +153,29 @@ class GoogleDriveSyncRepository @Inject constructor(
 			}
 			// Migration candidates are never overwritten in place. Valid data is merged first,
 			// then written into a newly-created canonical Miyorare sync file.
-			val canonical = if (migratingStoredSnapshot) null else files.firstOrNull()
-			val baseVersion = canonical?.version
-
 			// Download + decode every file. A download failure THROWS out of here — we must never let a
 			// transient network/auth error look like "no remote" and overwrite good cloud data locally.
-			val remotes = ArrayList<SyncSnapshot>(files.size)
-			val decodedIds = HashSet<String>(files.size)
-			for (file in files) {
-				val bytes = api.download(token, file.id)
-				val snapshot = decodeSnapshot(bytes) // null == same-schema corruption → ignored
-				if (snapshot != null) {
-					remotes += snapshot
-					decodedIds += file.id
-				}
+			val decoded = files.mapNotNull { file ->
+				decodeSnapshot(api.download(token, file.id))?.let { file to it }
 			}
+			// Keep pre-isolation files intact. Only seed from them once, or their stale sections
+			// could resurrect deleted records every time another device syncs.
+			val active = decoded.filter { (_, snapshot) ->
+				snapshot.schemaVersion >= 6 && snapshot.normalJourneyOnly() === snapshot
+			}
+			val canonical = if (migratingStoredSnapshot) null else active.firstOrNull()?.first
+			val baseVersion = canonical?.version
+			val remotes = active.ifEmpty { decoded }.map { it.second }
 			// Old/staging builds may already have uploaded metadata for a title that is now Private-only.
 			// Scrub those rows BEFORE every merge/apply. Privacy deliberately overrides per-section sync
 			// toggles and deletion-sync preferences: a disabled section may be preserved in the cloud, but
 			// it must never preserve a title the current device has explicitly isolated in Private.
-			val combinedRemote = SyncMerger.combine(remotes)
+			val journeyPrivate = database.getReaderJourneyDao().privateOnlyIds().toSet()
+			val safeRemotes = remotes.map { it.normalJourneyOnly(journeyPrivate) }
+			val combinedRemote = SyncMerger.combine(safeRemotes)
 			val privateOnlyIds = privateOnlyMangaIds()
 			val scrubbedRemote = combinedRemote?.scrubPrivateOnly(privateOnlyIds)
-			val privacyScrubbed = combinedRemote != null && scrubbedRemote !== combinedRemote
+			val privacyScrubbed = scrubbedRemote !== combinedRemote || remotes.indices.any { safeRemotes[it] !== remotes[it] }
 
 			// Remap BEFORE the merge and the unchanged-check: remote category ids come from another
 			// device's autoincrement sequence, so a raw id match means nothing. Doing it here also
@@ -185,12 +185,11 @@ class GoogleDriveSyncRepository @Inject constructor(
 			}
 			Log.i(
 				TAG,
-				"remote: files=${files.size} readable=${remotes.size} fav=${remote?.favourites?.size} " +
-					"hist=${remote?.history?.size} cat=${remote?.categories?.size} privacyScrubbed=$privacyScrubbed",
+				"remote: files=${files.size} readable=${remotes.size}",
 			)
 
 			val configResult = buildMergedConfig(remote?.config, enabled, now)
-			val merged = buildMergedSnapshot(remote, configResult.config, now)
+			val merged = buildMergedSnapshot(remote, configResult.config, now).normalJourneyOnly(journeyPrivate)
 			Log.i(
 				TAG,
 				"merged: fav=${merged.favourites.size} hist=${merged.history.size} cat=${merged.categories.size} " +
@@ -205,7 +204,7 @@ class GoogleDriveSyncRepository @Inject constructor(
 			// Nothing to push (single readable file, byte-identical content)? Skip the upload entirely.
 			// A privacy scrub MUST force a write even if the sanitized in-memory snapshots are otherwise
 			// identical, because the canonical file on Drive still contains the removed rows.
-			val unchanged = !migratingStoredSnapshot && !privacyScrubbed && files.size == 1 && remote != null &&
+			val unchanged = canonical != null && !privacyScrubbed && active.size == 1 && remote != null &&
 				normalizedJson(upload) == normalizedJson(remote)
 			if (unchanged) {
 				Log.i(TAG, "no changes to push; skipping upload")
@@ -220,14 +219,15 @@ class GoogleDriveSyncRepository @Inject constructor(
 						continue
 					}
 				}
-				val payload = json.encodeToString(SyncSnapshot.serializer(), upload).encodeToByteArray()
+				val outgoing = upload.normalJourneyOnly(database.getReaderJourneyDao().privateOnlyIds().toSet())
+				val payload = json.encodeToString(SyncSnapshot.serializer(), outgoing).encodeToByteArray()
 				val fileId = api.upload(token, payload, canonical?.id)
 				Log.i(TAG, "uploaded ${payload.size} bytes to $fileId")
 				// Collapse first-run duplicates, but ONLY ones we decoded — their data is now merged into
 				// this write. An unreadable duplicate is left untouched rather than risk losing data we
 				// couldn't parse.
-				for (file in files) {
-					if (file.id != fileId && file.id in decodedIds) {
+				for ((file, _) in active) {
+					if (file.id != fileId && !migratingStoredSnapshot) {
 						runCatchingCancellable { api.delete(token, file.id) }
 							.onSuccess { Log.i(TAG, "removed duplicate sync file ${file.id}") }
 							.onFailure { Log.w(TAG, "failed to remove duplicate ${file.id}", it) }
@@ -285,9 +285,11 @@ class GoogleDriveSyncRepository @Inject constructor(
 			throw SyncSchemaException(version)
 		}
 		return try {
-			json.decodeFromString(SyncSnapshot.serializer(), text)
+			val snapshot = json.decodeFromString(SyncSnapshot.serializer(), text)
+			// A missing schema must not inherit the current default and become replaceable.
+			if (version == null || version <= 0) snapshot.copy(schemaVersion = 1) else snapshot
 		} catch (e: Exception) {
-			Log.w(TAG, "remote file unreadable (${e.message}); will overwrite with local data")
+			Log.w(TAG, "Skipping unreadable remote snapshot")
 			null
 		}
 	}
@@ -437,15 +439,6 @@ class GoogleDriveSyncRepository @Inject constructor(
 			readerJourney.size != this.readerJourney.size ||
 			configChanged
 		if (!changed) return this
-		Log.i(
-			TAG,
-			"privacy scrub: hidden=${privateOnlyIds.size} " +
-				"fav=${this.favourites.size - favourites.size} hist=${this.history.size - history.size} " +
-				"bookmarks=${this.bookmarks.size - bookmarks.size} tracking=${this.scrobblings.size - scrobblings.size} " +
-				"tracks=${this.tracks.size - tracks.size} feed=${this.feed.size - feed.size} " +
-				"stats=${this.stats.size - stats.size} journey=${this.readerJourney.size - readerJourney.size} " +
-				"prefs=${if (configChanged) oldConfig!!.mangaPrefs.size - mangaPrefs!!.size else 0}",
-		)
 		return copy(
 			favourites = favourites,
 			history = history,
@@ -769,14 +762,12 @@ class GoogleDriveSyncRepository @Inject constructor(
 			}
 		}
 		if (SyncContent.STATS in enabled) {
-			val journeyDao = database.getReaderJourneyDao()
-			for (entry in merged.readerJourney) {
-				runCatchingCancellable { journeyDao.mergeChapterAward(entry.toEntity()) }
+			database.withTransaction {
+				val journeyDao = database.getReaderJourneyDao()
+				for (entry in merged.readerJourney) journeyDao.mergeChapterAward(entry.toEntity())
+				for (entry in merged.readerAchievements) journeyDao.mergeAchievement(entry.toEntity())
+				journeyDao.rebuildProfileFromLedger()
 			}
-			for (entry in merged.readerAchievements) {
-				runCatchingCancellable { journeyDao.mergeAchievement(entry.toEntity()) }
-			}
-			runCatchingCancellable { journeyDao.rebuildProfileFromLedger() }
 		}
 		// Apply config locally only when the remote bundle won the merge; otherwise local already holds
 		// the newest config. We apply the MERGED config (not raw remote) so locally-unique keys survive.
@@ -923,7 +914,7 @@ class GoogleDriveSyncRepository @Inject constructor(
 		database.getStatsDao().dumpEnabled().toList().map(::StatsBackup)
 
 	private suspend fun localReaderJourney(): List<ReaderJourneyBackup> =
-		database.getReaderJourneyDao().getAllChapterAwards().map(::ReaderJourneyBackup)
+		database.getReaderJourneyDao().normalAwardsForExport().map(::ReaderJourneyBackup)
 
 	private suspend fun localReaderAchievements(): List<ReaderAchievementBackup> =
 		database.getReaderJourneyDao().getAllAchievements().map(::ReaderAchievementBackup)

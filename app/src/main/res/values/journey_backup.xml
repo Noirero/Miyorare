@@ -1,0 +1,6 @@
+<resources>
+	<string name="journey_legacy_export">Include older Journey XP in the next backup</string>
+	<string name="journey_legacy_export_warning">For this ZIP only. Unlock Private first if protected. Anyone with the file can read older chapter IDs, dates and reread counts, which may include Private activity.</string>
+	<string name="journey_legacy_restore">Restore older Journey XP if available</string>
+	<string name="journey_legacy_restore_warning">Include older records that may contain Private activity. Only the XP balance appears in Journey. Chapter records stay on this device unless you include them in another ZIP.</string>
+</resources>

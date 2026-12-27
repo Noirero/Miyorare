@@ -768,6 +768,7 @@ class MihonBackupManager @Inject constructor(
           startedAt = (history.updatedAt - currentHistory!!.readDuration).coerceAtLeast(0L),
           duration = currentHistory.readDuration,
           pages = (history.page + 1).coerceAtLeast(1),
+          verifiedNormal = target == MihonRestoreTarget.NORMAL,
         )
       } else {
         null

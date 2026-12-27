@@ -470,7 +470,7 @@ class StatsRepository @Inject constructor(
 	suspend fun getMangaTimeline(mangaId: Long): NavigableMap<Long, Int> {
 		val entities = db.getStatsDao().findAll(mangaId)
 		val map = TreeMap<Long, Int>()
-		for (e in entities) map[e.startedAt] = e.pages
+		for (e in entities) if (e.verifiedNormal) map[e.startedAt] = e.pages
 		return map
 	}
 
