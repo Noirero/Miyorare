@@ -14,7 +14,6 @@ import org.junit.Assert.assertNotNull
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.koitharu.kotatsu.R
-import org.koitharu.kotatsu.NightModeTrace
 import org.koitharu.kotatsu.core.prefs.MiyorareAppearance
 import org.koitharu.kotatsu.core.prefs.MiyorareDesignStyle
 import org.koitharu.kotatsu.core.prefs.MiyorareModernPaletteSource
@@ -28,19 +27,18 @@ class ModernConfirmationDialogColorsTest {
 
     @Test fun instructionsAndSelectableListShareTheDialog() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
-        NightModeTrace.sample("dialog.before")
         instrumentation.runOnMainSync {
-            val context = ContextThemeWrapper(instrumentation.targetContext, R.style.Theme_Kotatsu)
-            NightModeTrace.sample("dialog.wrapper", context)
+            val target = instrumentation.targetContext
+            val initialMode = target.resources.configuration.uiMode
+            // AppCompat can update the dialog's resources during construction.
+            val isolated = target.createConfigurationContext(Configuration(target.resources.configuration))
+            val context = ContextThemeWrapper(isolated, R.style.Theme_Kotatsu)
             val checked = booleanArrayOf(false, false)
-            val builder = MaterialAlertDialogBuilder(context)
+            val dialog = MaterialAlertDialogBuilder(context)
                 .setChoiceHeading("Placement", R.string.library_group_placement_summary)
                 .setMultiChoiceItems(arrayOf("A", "B"), checked) { _, index, value -> checked[index] = value }
-            NightModeTrace.sample("dialog.builder", builder.context)
-            val dialog = builder.create()
-            NightModeTrace.sample("dialog.built", dialog.context)
+                .create()
             dialog.create()
-            NightModeTrace.sample("dialog.created", dialog.context)
             val hint = dialog.findViewById<TextView>(R.id.instructions)
             assertEquals(context.getString(R.string.library_group_placement_summary), hint?.text)
             val list = dialog.listView
@@ -48,7 +46,7 @@ class ModernConfirmationDialogColorsTest {
             assertEquals(2, list.count)
             list.performItemClick(list.adapter.getView(1, null, list), 1, list.adapter.getItemId(1))
             assertEquals(listOf(false, true), checked.toList())
-            NightModeTrace.sample("dialog.after", dialog.context)
+            assertEquals("Dialog changed target uiMode", initialMode, target.resources.configuration.uiMode)
         }
     }
 

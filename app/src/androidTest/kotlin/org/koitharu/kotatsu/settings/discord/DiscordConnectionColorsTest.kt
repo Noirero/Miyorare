@@ -21,7 +21,6 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.koitharu.kotatsu.R
-import org.koitharu.kotatsu.NightModeTrace
 import org.koitharu.kotatsu.core.prefs.MiyorareModernPaletteSource
 import org.koitharu.kotatsu.core.prefs.MiyorareThemePreset
 import org.koitharu.kotatsu.core.prefs.VisualEffectLevel
@@ -42,17 +41,10 @@ class DiscordConnectionColorsTest {
 
 	@Before
 	fun setUp() {
-		NightModeTrace.sample("discord.before")
 		apps = DiscordApps(listOf(
 			DiscordProvider("com.discord", "Service", 1, "Discord"),
 			DiscordProvider("org.example.chat", "Service", 2, "II-Discord"),
 		), "com.discord")
-	}
-
-	@org.junit.After
-	fun reportNightMode() {
-		NightModeTrace.sample("discord.after")
-		NightModeTrace.report()
 	}
 
 	@Test
@@ -111,7 +103,6 @@ class DiscordConnectionColorsTest {
 	fun emeraldOverviewAndTabs() = checkOverview(MiyorareThemePreset.EMERALD)
 
 	private fun checkOverview(preset: MiyorareThemePreset) {
-		NightModeTrace.sample("overview.$preset.before")
 		val colors = resolveMiyorareThemeColors(
 			MiyorareModernPaletteSource.MATCH_THEME, preset, "#D62232",
 			darkTheme = true, amoled = false, effectLevel = VisualEffectLevel.BALANCED,
@@ -123,7 +114,6 @@ class DiscordConnectionColorsTest {
 		val enabled = mutableStateOf(true)
 		var tested = false
 		compose.setContent {
-			NightModeTrace.sample("overview.$preset.compose", androidx.compose.ui.platform.LocalContext.current)
 			MaterialTheme(colorScheme = colors) {
 				Column(Modifier.verticalScroll(rememberScrollState())) {
 					DiscordOverview(status.value, enabled.value, paused.value, DiscordPresenceOptions(),

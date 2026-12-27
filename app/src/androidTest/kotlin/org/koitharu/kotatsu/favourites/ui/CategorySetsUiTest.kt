@@ -1,7 +1,5 @@
 package org.koitharu.kotatsu.favourites.ui
 
-import org.koitharu.kotatsu.NightModeTrace
-
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.os.Build
@@ -43,6 +41,7 @@ import kotlinx.coroutines.withTimeout
 import org.junit.*
 import org.junit.Assert.*
 import org.koitharu.kotatsu.R
+import org.koitharu.kotatsu.restoreDefaultNightMode
 import org.koitharu.kotatsu.SampleData
 import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.core.model.MangaSource
@@ -1654,15 +1653,12 @@ class CategorySetsUiTest {
 	}
 
 	@Test fun renderedModernLightDarkAndNarrowPhoneEvidence() {
-		NightModeTrace.sample("categories.before")
 		val initialNight = androidx.appcompat.app.AppCompatDelegate.getDefaultNightMode()
 		runBlocking { repository.updateCategoryMemberships(listOf(manga), mapOf(categoryIds.getValue(FavouriteSpace.NORMAL)[0][0] to true)) }
 		try {
 			for (night in listOf(androidx.appcompat.app.AppCompatDelegate.MODE_NIGHT_NO, androidx.appcompat.app.AppCompatDelegate.MODE_NIGHT_YES)) {
 				instrumentation.runOnMainSync { androidx.appcompat.app.AppCompatDelegate.setDefaultNightMode(night) }
-				NightModeTrace.sample("categories.set.$night")
 				ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java)).use { scenario ->
-					scenario.onActivity { NightModeTrace.sample("categories.activity.$night", it) }
 					scenario.onActivity { it.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT }
 					await { var portrait = false; scenario.onActivity { portrait = it.resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_PORTRAIT }; portrait }
 					awaitWindowFocus(scenario)
@@ -1697,8 +1693,7 @@ class CategorySetsUiTest {
 				}
 			}
 		} finally {
-			instrumentation.runOnMainSync { androidx.appcompat.app.AppCompatDelegate.setDefaultNightMode(initialNight) }
-			NightModeTrace.sample("categories.after")
+			instrumentation.restoreDefaultNightMode(initialNight)
 		}
 	}
 
