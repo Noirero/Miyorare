@@ -47,6 +47,7 @@ import org.koitharu.kotatsu.favourites.data.EXTRA_FAVOURITE_SPACE
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.image.ui.coverBorderRequestTokenKey
 import org.koitharu.kotatsu.list.ui.ListModelDiffCallback.Companion.PAYLOAD_PROGRESS_CHANGED
+import org.koitharu.kotatsu.list.ui.model.GridMetadataChange
 import org.koitharu.kotatsu.list.ui.model.ListModel
 import org.koitharu.kotatsu.list.ui.model.ModernCoverContext
 import org.koitharu.kotatsu.list.ui.model.ModernCoverState
@@ -522,7 +523,9 @@ fun mangaGridItemAD(
 		binding.textViewTitleOverlay.isVisible = isTitleOverCover && !effectiveCoverOverlay
 		binding.viewScrim.isVisible = isTitleOverCover && coverBorderState == null
 		binding.textViewTitle.isVisible = !item.isTitleHidden && !isTitleOverCover
-		binding.progressView.setProgress(item.progress, PAYLOAD_PROGRESS_CHANGED in payloads)
+		binding.progressView.setProgress(
+			item.progress, PAYLOAD_PROGRESS_CHANGED in payloads || GridMetadataChange.PROGRESS in payloads,
+		)
 		binding.imageViewPin.isVisible = item.isPinned && !effectiveCoverOverlay
 		binding.textViewLanguage.text = item.languageLabel
 		binding.textViewLanguage.isVisible = !item.languageLabel.isNullOrBlank() && !effectiveCoverOverlay
@@ -554,11 +557,16 @@ fun mangaGridItemAD(
 				} else 0
 		}
 		coverBorder?.finishBinding()
-		binding.imageViewCover.setImageAsync(
-			item.coverUrl,
-			item.manga,
-			persistCover = coverContext == ModernCoverContext.COLLECTION,
-		)
+		val reuseCover = coverBorderState != null && !borderBindingChanged &&
+			payloads.isNotEmpty() && payloads.all { it is GridMetadataChange } &&
+			item.coverUrl?.let(binding.imageViewCover::reusableImageRequest) != null
+		if (!reuseCover) {
+			binding.imageViewCover.setImageAsync(
+				item.coverUrl,
+				item.manga,
+				persistCover = coverContext == ModernCoverContext.COLLECTION,
+			)
+		}
 		binding.badge.number = item.counter
 		binding.badge.isVisible = item.counter > 0 && !effectiveCoverOverlay
 	}
