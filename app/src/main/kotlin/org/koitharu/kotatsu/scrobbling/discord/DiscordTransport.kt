@@ -139,6 +139,8 @@ internal class DiscordSession(
 	private var pageDelay: Job? = null
 	private var pagePending = false
 	private var nonce: String? = null
+	private var pendingCoverStart: Long? = null
+	private var logoOnlyStart: Long? = null
 	private var timer: Job? = null
 	private var retries = 0
 	private var backingOff = false
@@ -297,6 +299,7 @@ internal class DiscordSession(
 		probing = false
 		retries = 0
 		latest = null
+		logoOnlyStart = null
 		val attempt = active
 		if (published && attempt != null) {
 			cancelPending()
@@ -450,7 +453,11 @@ internal class DiscordSession(
 		pagePending = false
 		try {
 			status.value = DiscordTransportStatus.PUBLISHING
-			nonce = send(presence)
+			// DiscordRpc keeps the start time stable across page turns and renewals for one manga.
+			if (presence.startedAtMillis != logoOnlyStart) logoOnlyStart = null
+			val card = if (logoOnlyStart != null) presence.copy(largeImageUrl = null, largeText = null) else presence
+			nonce = send(card)
+			pendingCoverStart = card.startedAtMillis.takeIf { card.largeImageUrl != null }
 			published = true
 			timer = scope.launch {
 				delay(10_000)
@@ -474,6 +481,7 @@ internal class DiscordSession(
 		timer?.cancel()
 		timer = null
 		nonce = null
+		pendingCoverStart = null
 		retries = 0
 		status.value = DiscordTransportStatus.CONNECTED
 	}
@@ -494,6 +502,7 @@ internal class DiscordSession(
 		timer?.cancel()
 		timer = null
 		nonce = null
+		pendingCoverStart = null
 	}
 
 	private fun release() {
@@ -520,14 +529,21 @@ internal class DiscordSession(
 	}
 
 	private fun updateFailed(code: DiscordFailureCode, rebind: Boolean = true) {
-		if (rebind) release() else cancelPending()
+		if (pendingCoverStart != null) {
+			logoOnlyStart = pendingCoverStart
+			cancelPending()
+			resolve() // Recheck the reader and privacy gates before sending a fresh card.
+			return
+		}
+		// Keep the binding available for clear, but never schedule another retry of the fallback.
+		if (rebind && logoOnlyStart == null) release() else cancelPending()
 		status.value = when (code) {
 			DiscordFailureCode.UPDATE_TIMEOUT -> DiscordTransportStatus.UPDATE_TIMEOUT
 			DiscordFailureCode.UPDATE_REJECTED -> DiscordTransportStatus.UPDATE_REJECTED
 			else -> DiscordTransportStatus.UPDATE_FAILED
 		}
 		record(code)
-		retry()
+		if (logoOnlyStart == null) retry()
 	}
 
 	private fun retry() {

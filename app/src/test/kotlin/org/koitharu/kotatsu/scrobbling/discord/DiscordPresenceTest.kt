@@ -159,10 +159,49 @@ class DiscordPresenceTest {
 
 	@Test
 	fun coverMustBePublicHttps() {
-		assertTrue(DiscordPresenceFormatter.isPublicHttps("https://example.com/a.jpg"))
-		assertFalse(DiscordPresenceFormatter.isPublicHttps("http://example.com/a.jpg"))
-		assertFalse(DiscordPresenceFormatter.isPublicHttps("file:///data/cover.jpg"))
-		assertFalse(DiscordPresenceFormatter.isPublicHttps("https://user@example.com/a.jpg"))
+		assertTrue(DiscordPresenceFormatter.isPublicCover("https://example.com/a.jpg"))
+		assertFalse(DiscordPresenceFormatter.isPublicCover("http://example.com/a.jpg"))
+		assertFalse(DiscordPresenceFormatter.isPublicCover("file:///data/cover.jpg"))
+		assertFalse(DiscordPresenceFormatter.isPublicCover("https://user@example.com/a.jpg"))
+	}
+
+	@Test
+	fun directCoverLinksKeepTheirEncodingAndUseTheImageLimitOnly() {
+		val prefix = "https://cdn.example.com/"
+		val options = DiscordPresenceOptions(showButton = true)
+		val page = prefix.padEnd(512, 'a')
+		for (url in listOf(prefix.padEnd(300, 'a'), "https://cdn.example.com:443/a%20b-%C3%A9.webp")) {
+			val presence = DiscordPresenceFormatter.format(input().copy(coverUrl = url, sourceUrl = page), options, labels)
+			assertEquals(url, activity(presence).getJSONObject("assets").getString("large_image"))
+			assertEquals(page, presence.buttons.first().url)
+		}
+		val compact = options.copy(profile = DiscordPresenceProfile.COMPACT)
+		val custom = options.copy(profile = DiscordPresenceProfile.CUSTOM, showCover = false)
+		for (profile in listOf(compact, custom)) {
+			assertNull(DiscordPresenceFormatter.format(input(), profile, labels).largeImageUrl)
+		}
+	}
+
+	@Test
+	fun unsuitableCoversUseOnlyTheLogoAndPreserveTheRestOfTheCard() {
+		val prefix = "https://cdn.example.com/"
+		for (profile in listOf(DiscordPresenceProfile.FULL, DiscordPresenceProfile.CUSTOM)) {
+			val options = DiscordPresenceOptions(profile = profile, showButton = true)
+			val expected = DiscordPresenceFormatter.format(input().copy(coverUrl = null), options, labels)
+			for (url in listOf(
+				prefix.padEnd(301, 'a'), prefix + "a?signature=secret", prefix + "a#fragment",
+				prefix + "a b.jpg", prefix + "é.jpg", prefix + "a%0D.jpg", prefix + "a%5Cb", prefix + "bad%",
+				prefix, prefix + "/host/path", "https://cdn.example.com:8443/a", "https://user@cdn.example.com/a",
+				"http://cdn.example.com/a", "file:///cover", "https://127.0.0.1/a", "https://cdn.local/a",
+			)) {
+				val presence = DiscordPresenceFormatter.format(input().copy(coverUrl = url), options, labels)
+				assertEquals(expected, presence)
+				val assets = activity(presence).getJSONObject("assets")
+				assertEquals(DISCORD_LOGO, assets.getString("large_image"))
+				assertEquals("Miyorare", assets.getString("large_text"))
+				assertFalse(assets.has("small_image"))
+			}
+		}
 	}
 
 	@Test
