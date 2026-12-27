@@ -33,6 +33,7 @@ import org.json.JSONArray
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -44,6 +45,7 @@ internal enum class Outcome { DONE, SKIPPED, FAILED, PENDING, NOT_STARTED }
 internal data class BatchReport(val results: List<Outcome>, val problem: ArchiveProblem? = null)
 internal data class FileTask(val source: File?, val action: suspend FileOperations.() -> Boolean)
 internal data class Progress(val item: Int, val total: Int, val bytes: Long = 0, val finishing: Boolean = false)
+internal enum class TextSave { SAVED, COPY, CONFLICT_BACKUP, PENDING, REFRESH_NEEDED }
 
 @Singleton
 class DeviceFiles @Inject constructor(
@@ -90,33 +92,158 @@ class DeviceFiles @Inject constructor(
 
 	internal fun pending() = journal.pending().isNotEmpty()
 
-	private suspend fun protectedText(file: File) =
-		file.name.equals(LocalMangaOutput.ENTRY_NAME_INDEX, true) ||
-			file.name.equals(LocalMangaOutput.SOURCE_DIR_MARKER, true) ||
-			journal.pending().any { pending ->
-				val change = journal.read(pending).change
-				listOfNotNull(change.source, change.target, change.restoredFrom).any { file.under(it) }
-			} || references().any { file.under(File(it.path).canonicalFile) }
+	private class TextPaths(val access: FileAccess, val paths: Set<String>)
+	@Volatile private var textPaths: TextPaths? = null
+
+	private suspend fun indexedText(file: File, access: FileAccess): Boolean {
+		if (file.name.equals(LocalMangaOutput.ENTRY_NAME_INDEX, true) ||
+			file.name.equals(LocalMangaOutput.SOURCE_DIR_MARKER, true) || access.hasOwner(file)) return true
+		val parents = generateSequence(file) { it.parentFile }.map { it.path }.toList()
+		val dao = db.getLocalMangaIndexDao()
+		// Additive publications can keep the same visibility generation. Always query the live ancestors.
+		if (parents.chunked(500).any { dao.findEntriesByPaths(it).isNotEmpty() }) return true
+		val cached = textPaths?.takeIf {
+			it.access.aliases == access.aliases && runCatching { it.access.checkStorage() }.isSuccess
+		}
+		val paths = cached?.paths ?: run {
+			val result = HashSet<String>()
+			for (path in dao.findAllEntries().asSequence().map { it.path } + access.aliases) {
+				currentCoroutineContext().ensureActive()
+				result.add(File(path).canonicalPath.lowercase())
+			}
+			access.checkStorage()
+			textPaths = TextPaths(access, result)
+			result
+		}
+		return parents.any { it.lowercase() in paths }
+	}
 
 	internal suspend fun openText(item: DiskItem, previous: TextDocument? = null): TextDocument {
 		val access = currentAccess()
 		access.verify(item)
-		val document = access.openText(item, protectedText(item.file))
+		val pending = journal.protectsText(item.file)
+		val document = access.openText(item, pending != false || indexedText(item.file, access), pending == null)
 		previous?.verifyReopen(document)
 		return document
 	}
 
-	internal suspend fun saveText(document: TextDocument, text: String) = writer.withLock {
-		localPhysicalRemovalMutex.withLock {
-			val version = revision.value
-			val access = currentAccess()
-			check(!protectedText(document.item.file))
+	internal suspend fun canRecover(document: TextDocument): Boolean = runCatchingCancellable {
+		val access = currentAccess()
+		document.checkOrigin(access)
+		access.checkStorage()
+		true
+	}.getOrDefault(false)
+
+	internal suspend fun saveText(document: TextDocument, text: String, copy: File? = null): TextSave {
+		val source = document.item.file
+		val bytes = document.encode(text)
+		check(document.writable)
+		val target = copy ?: source
+		check(target.parentFile == source.parentFile)
+		val result = writer.withLock {
+			localPhysicalRemovalMutex.withLock {
+				val access = currentAccess()
+				check(!indexedText(target, access))
+				check(journal.protectsText(target) == false)
+				currentCoroutineContext().ensureActive()
+				if (copy == null) replaceText(document, access, bytes) else {
+					val version = revision.value
+					document.checkOrigin(access)
+					check(copy != source && access.allows(copy, writing = true) && !access.managed(copy))
+					check(PrivateFavouritesIsolation.publishIfCurrent(version) {
+						access.checkStorage()
+						copy.writeNewText(bytes)
+					})
+					TextSave.COPY
+				}
+			}
+		}
+		val changed = copy ?: source
+		if (changed.name.equals("ComicInfo.xml", true) || changed.name.equals("metadata.xml", true)) {
+			try {
+				refreshCollection(listOf(Change(null, changed)), currentAccess())
+			} catch (e: CancellationException) {
+				throw e
+			} catch (_: Exception) {
+				if (result == TextSave.SAVED) return TextSave.REFRESH_NEEDED
+			}
+		}
+		return result
+	}
+
+	private suspend fun replaceText(document: TextDocument, access: FileAccess, bytes: ByteArray): TextSave {
+		val source = document.item.file
+		val version = revision.value
+		document.verifySource(access)
+		val stage = access.trashPath(source)
+		val change = Change(source, null, stage, backup = true)
+		var pending: File? = null
+		var swapped = false
+		try {
+			stage.writeNewText(bytes) {
+				val key = access.stat(stage).identity ?: throw ExchangeUnavailable()
+				pending = journal.prepare(FileRecord(change, emptyList(), textProof(bytes),
+					editVolume = requireNotNull(access.volumeId(source)), stageKey = key))
+			}
+			val staged = access.stat(stage)
+			check(staged.identity == journal.read(requireNotNull(pending)).stageKey)
 			val context = currentCoroutineContext()
 			context.ensureActive()
-			document.save(text, access) { publish ->
-				context.ensureActive()
-				check(PrivateFavouritesIsolation.publishIfCurrent(version, publish))
+			document.publish(access, staged, bytes) { from, to ->
+				check(PrivateFavouritesIsolation.publishIfCurrent(version) {
+					context.ensureActive()
+					device.exchange(from, to)
+					swapped = true
+				})
 			}
+		} finally {
+			if (!swapped) pending?.let { file ->
+				withContext(NonCancellable) { runCatching { finishEdit(file, journal.read(file), access, bytes) } }
+			}
+		}
+		return withContext(NonCancellable) {
+			try {
+				val file = requireNotNull(pending)
+				val previous = access.stat(stage)
+				val unchanged = previous.copy(file = source) == document.item && document.matches(stage)
+				finishEdit(file, journal.read(file), access)
+				if (unchanged) TextSave.SAVED else TextSave.CONFLICT_BACKUP
+			} catch (_: Exception) {
+				TextSave.PENDING
+			}
+		}
+	}
+
+	/** A pending exchange has two possible outcomes. Never delete the displaced source. */
+	private suspend fun finishEdit(file: File, record: FileRecord, access: FileAccess, attempted: ByteArray? = null) {
+		val source = record.original
+		val stored = record.stored
+		access.checkStorage()
+		check(access.allows(source, writing = true) && !access.managed(source))
+		check(record.editVolume == access.volumeId(source) && stored.parentFile == File(access.volume(source), BIN))
+		check(stored.name == file.nameWithoutExtension && UUID.fromString(stored.name).toString() == stored.name)
+		check(stored.canonicalFile == stored)
+		if (record.stageKey == null) {
+			check(verifyTrash(record, access) == record.proof)
+			journal.finish(file, record.change)
+			return
+		}
+		val item = access.stat(stored)
+		check(!item.directory && item.identity != null)
+		val proof = treeProof(stored) { access.checkStorage() }
+		access.checkStorage()
+		check(access.stat(stored) == item)
+		if (item.identity == record.stageKey) {
+			// On a short write, only the running writer can prove the prefix it attempted.
+			check(proof == record.proof || (attempted != null && item.size < attempted.size &&
+				proof == textProof(attempted.copyOf(item.size.toInt()))))
+			check(access.stat(stored) == item)
+			Files.delete(stored.toPath())
+			check(file.delete())
+		} else {
+			check(access.stat(source).identity == record.stageKey)
+			val backup = journal.prepare(record.copy(stageKey = null, proof = proof))
+			journal.finish(backup, record.change)
 		}
 	}
 
@@ -325,6 +452,7 @@ class DeviceFiles @Inject constructor(
 
 	/** Never repeat a user rename. Resolve the prepare/rename gap from the verified physical result. */
 	private suspend fun recover(file: File, record: FileRecord, access: FileAccess) {
+		if (record.editVolume != null) return finishEdit(file, record, access)
 		val change = record.change
 		val target = change.target
 		val stored = change.trashed

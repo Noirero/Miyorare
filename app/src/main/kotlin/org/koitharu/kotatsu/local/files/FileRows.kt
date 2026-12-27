@@ -137,18 +137,7 @@ internal fun readPreview(item: DiskItem, page: Int): Content {
 			}
 			Content(text = names, limited = limited)
 		}
-		else -> Files.newInputStream(file.toPath(), NOFOLLOW_LINKS).bufferedReader().use { reader ->
-			val buffer = CharArray(65536)
-			var size = 0
-			while (size < buffer.size) {
-				val n = reader.read(buffer, size, buffer.size - size)
-				if (n < 0) break
-				size += n
-			}
-			val limited = reader.read() >= 0
-			if (limited && buffer[size - 1].isHighSurrogate()) size--
-			Content(text = String(buffer, 0, size), limited = limited)
-		}
+		else -> file.readTextPreview().let { (text, limited) -> Content(text = text, limited = limited) }
 	}
 }
 

@@ -17,6 +17,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -25,6 +26,14 @@ import java.io.File
 
 @Composable
 internal fun AnalysisDialog(access: FileAccess, folder: File, hidden: Boolean, close: () -> Unit) {
+	var attempt by remember { mutableIntStateOf(0) }
+	key(access, folder, hidden, attempt) {
+		FolderScan(access, folder, hidden, close) { attempt++ }
+	}
+}
+
+@Composable
+private fun FolderScan(access: FileAccess, folder: File, hidden: Boolean, close: () -> Unit, retry: () -> Unit) {
 	var failed by remember { mutableStateOf(false) }
 	val result by produceState<FolderAnalysis?>(null, access, folder, hidden) {
 		try {
@@ -49,6 +58,7 @@ internal fun AnalysisDialog(access: FileAccess, folder: File, hidden: Boolean, c
 				}
 			}
 		},
+		dismissButton = { if (result != null || failed) Action(R.string.fm_rescan, retry) },
 		confirmButton = { Action(if (result == null && !failed) R.string.fm_cancel else R.string.fm_close, close) })
 }
 
@@ -60,6 +70,7 @@ private fun AnalysisResult(folder: File, result: FolderAnalysis, hidden: Boolean
 	fun size(bytes: Long) = Formatter.formatFileSize(context, bytes)
 	if (result.partial) Text(stringResource(R.string.fm_scan_partial), color = colors.error)
 	Text(stringResource(if (hidden) R.string.fm_scope_hidden else R.string.fm_scope_visible))
+	Text(stringResource(R.string.fm_scan_time), style = MaterialTheme.typography.bodySmall)
 	Text(stringResource(R.string.fm_totals, result.files, result.folders, size(result.bytes)),
 		style = MaterialTheme.typography.titleMedium)
 	for ((kind, bytes) in result.byKind.entries.sortedByDescending { it.value }) {
@@ -80,92 +91,135 @@ private fun AnalysisResult(folder: File, result: FolderAnalysis, hidden: Boolean
 }
 
 // Keep drafts in the Local screen's ViewModel across rotation, never in a saved-state Bundle.
-internal class FileEditorState {
+@Composable
+internal fun rememberFileEditor(): FileEditorState {
+	val scope = rememberCoroutineScope()
+	return remember { FileEditorState(scope) }
+}
+
+internal class FileEditorState(private val scope: CoroutineScope) {
 	var request by mutableStateOf<EditRequest?>(null)
 		private set
+	var result by mutableStateOf<TextSave?>(null)
 
 	fun open(item: DiskItem) { request = EditRequest(item) }
-	fun close() { request = null }
+	fun close() { if (request?.saving != true) request = null }
+
+	fun save(files: DeviceFiles, edit: EditRequest, copyName: String? = null) {
+		val document = edit.document ?: return
+		if (edit !== request || edit.saving) return
+		edit.saving = true
+		val text = edit.text
+		scope.launch {
+			try {
+				result = withContext(Dispatchers.IO) {
+					val copy = copyName?.let { requireNotNull(edit.item.file.parentFile).child(it) }
+					files.saveText(document, text, copy)
+				}
+				request = null
+			} catch (e: Exception) {
+				edit.error = e.editorMessage(R.string.fm_save_error)
+			} finally {
+				edit.saving = false
+			}
+		}
+	}
 }
 
 internal class EditRequest(val item: DiskItem) {
 	var document by mutableStateOf<TextDocument?>(null)
 	var text by mutableStateOf("")
+	var saving by mutableStateOf(false)
+	var error by mutableIntStateOf(0)
 	val dirty get() = document?.text?.let { it != text } == true
 }
 
 private fun Exception.editorMessage(fallback: Int) = when (this) {
 	is TextTooLarge -> R.string.fm_too_large
 	is UnsupportedText -> R.string.fm_binary
+	is ExchangeUnavailable -> R.string.fm_exchange_unavailable
+	is java.nio.file.FileAlreadyExistsException -> R.string.fm_copy_exists
 	is CancellationException -> throw this
 	else -> fallback
 }
 
 @Composable
-internal fun EditorDialog(files: DeviceFiles, request: EditRequest, properties: DialogProperties, close: (Boolean) -> Unit) {
-	val scope = rememberCoroutineScope()
+internal fun EditorDialog(files: DeviceFiles, editor: FileEditorState, request: EditRequest, properties: DialogProperties) {
 	var loaded by remember { mutableStateOf(false) }
-	var saving by remember { mutableStateOf(false) }
+	var recovery by remember { mutableStateOf(false) }
+	var retry by remember { mutableIntStateOf(0) }
+	var copyName by remember { mutableStateOf<String?>(null) }
+	val saving = request.saving
 	var confirm by remember { mutableStateOf(false) }
-	var error by remember { mutableIntStateOf(0) }
 	val colors = MaterialTheme.colorScheme
-	LaunchedEffect(request) {
+	LaunchedEffect(request, retry, saving) {
+		if (saving) return@LaunchedEffect
+		loaded = false
+		recovery = false
+		val previous = request.document
 		try {
-			val previous = request.document
 			val document = withContext(Dispatchers.IO) { files.openText(request.item, previous) }
 			if (previous == null) request.text = document.text
 			request.document = document
 			loaded = true
 		} catch (e: Exception) {
-			error = e.editorMessage(R.string.fm_preview_error)
+			if (e is CancellationException) throw e
+			if (previous != null && request.dirty && withContext(Dispatchers.IO) { files.canRecover(previous) }) {
+				recovery = true
+				loaded = true
+			} else request.error = e.editorMessage(R.string.fm_preview_error)
 		}
 	}
 	fun exit() {
 		if (saving) return
-		if (request.dirty) confirm = true else close(false)
-	}
-	fun save(document: TextDocument) {
-		if (saving) return
-		saving = true
-		val text = request.text
-		scope.launch {
-			try {
-				withContext(Dispatchers.IO) { files.saveText(document, text) }
-				close(true)
-			} catch (e: Exception) {
-				error = e.editorMessage(R.string.fm_save_error)
-			} finally {
-				saving = false
-			}
-		}
+		if (request.dirty) confirm = true else editor.close()
 	}
 	Dialog(onDismissRequest = ::exit, properties = properties) {
 		Surface(Modifier.fillMaxSize(), color = colors.surface, contentColor = colors.onSurface) {
 			Column(Modifier.safeDrawingPadding().imePadding().padding(12.dp),
 				verticalArrangement = Arrangement.spacedBy(8.dp)) {
 				val document = request.document.takeIf { loaded }
+				val oversized = document != null && document.encodedSize(request.text) > TEXT_LIMIT
 				Row(verticalAlignment = Alignment.CenterVertically) {
 					Action(R.string.fm_close, ::exit)
-					Text(document?.item?.file?.name ?: stringResource(R.string.fm_edit_text), Modifier.weight(1f),
-						maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
-					if (document?.writable == true) {
-						Button(onClick = { save(document) }, enabled = request.dirty && !saving,
+					Column(Modifier.weight(1f)) {
+						Text(document?.item?.file?.name ?: stringResource(R.string.fm_edit_text),
+							maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
+						document?.item?.file?.parentFile?.let {
+							Text(it.name, maxLines = 1, overflow = TextOverflow.Ellipsis,
+								style = MaterialTheme.typography.bodySmall)
+						}
+					}
+					if (document?.writable == true && !recovery) {
+						Button(onClick = { editor.save(files, request) }, enabled = request.dirty && !saving && !oversized,
 							colors = ButtonDefaults.buttonColors(containerColor = colors.primary, contentColor = colors.onPrimary)) {
 							Text(stringResource(R.string.fm_save))
 						}
 					}
 				}
-				if (error != 0) Text(stringResource(error), color = colors.error)
-				if (saving || (!loaded && error == 0)) LinearProgressIndicator(Modifier.fillMaxWidth(),
+				if (oversized) Text(stringResource(R.string.fm_too_large), color = colors.error)
+				else if (request.error != 0) Text(stringResource(request.error), color = colors.error)
+				if (saving || (!loaded && request.error == 0)) LinearProgressIndicator(Modifier.fillMaxWidth(),
 					color = colors.primary, trackColor = colors.primaryContainer)
+				if (recovery) Text(stringResource(R.string.fm_recover_draft))
+				if (!saving && (recovery || !loaded && request.error != 0)) {
+					Action(R.string.fm_retry_open) { request.error = 0; retry++ }
+				}
 				if (document != null) {
-					if (!document.writable) Text(stringResource(R.string.fm_read_only))
+					if (!document.writable) Text(stringResource(when {
+						document.journalUnavailable -> R.string.fm_journal_unavailable
+						document.item.file.name.equals("index.json", true) -> R.string.fm_reserved_index
+						else -> R.string.fm_read_only
+					}))
+					if (document.writable && request.dirty && !saving && !oversized) {
+						Action(R.string.fm_save_copy) { copyName = "" }
+					}
 					CompositionLocalProvider(LocalSaveableStateRegistry provides null) {
 						OutlinedTextField(request.text, { value ->
-							if (value.length > TEXT_LIMIT) error = R.string.fm_too_large
+							if (value.length > TEXT_LIMIT) request.error = R.string.fm_too_large
 							else {
 								request.text = value
-								error = 0
+								request.error = 0
 							}
 						}, modifier = Modifier.fillMaxWidth().weight(1f), readOnly = !document.writable || saving,
 							label = { Text(document.charset.name()) },
@@ -175,9 +229,24 @@ internal fun EditorDialog(files: DeviceFiles, request: EditRequest, properties: 
 				}
 			}
 		}
+		copyName?.let { name ->
+			AlertDialog(onDismissRequest = { copyName = null },
+				title = { Text(stringResource(R.string.fm_save_copy)) },
+				text = {
+					CompositionLocalProvider(LocalSaveableStateRegistry provides null) {
+						OutlinedTextField(name, { copyName = it }, singleLine = true,
+							label = { Text(stringResource(R.string.fm_new_copy_name)) })
+					}
+				}, confirmButton = {
+					TextButton(enabled = name.isNotBlank() && name != request.item.file.name,
+						onClick = { copyName = null; editor.save(files, request, name) }) {
+						Text(stringResource(R.string.fm_save))
+					}
+				}, dismissButton = { Action(R.string.fm_cancel) { copyName = null } })
+		}
 		if (confirm) AlertDialog(onDismissRequest = { confirm = false }, containerColor = colors.surfaceContainerHigh,
 			title = { Text(stringResource(R.string.fm_unsaved)) },
-			confirmButton = { Action(R.string.fm_discard) { close(false) } },
+			confirmButton = { Action(R.string.fm_discard, editor::close) },
 			dismissButton = { Action(R.string.fm_keep_editing) { confirm = false } })
 	}
 }

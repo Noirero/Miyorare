@@ -8,6 +8,9 @@ import android.view.View
 import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
@@ -89,6 +92,8 @@ import org.koitharu.kotatsu.search.ui.MangaListActivity
 import org.koitharu.kotatsu.settings.compose.MiyorareTheme
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import javax.inject.Inject
@@ -122,6 +127,7 @@ class DeviceFilesTest {
 	private var media = "card-1"
 	private var primaryMounted = true
 	private var rename: (File, File) -> Boolean = File::renameTo
+	private var exchangeFiles: (File, File) -> Unit = TextExchange::exchange
 	private val device by lazy {
 		object : DeviceVolumes(app, storage) {
 			override fun mounted() = if (primaryMounted) listOf(phone, card) else listOf(card)
@@ -129,6 +135,7 @@ class DeviceFilesTest {
 			override fun identity(root: File) = if (root == phone) "primary" else media
 			override fun permitted() = available()
 			override fun rename(from: File, to: File) = this@DeviceFilesTest.rename.invoke(from, to)
+			override fun exchange(from: File, to: File) = exchangeFiles(from, to)
 		}
 	}
 	private fun manager() = DeviceFiles(app, storage, destinations, db, index, library, policy, device, mangaLock)
@@ -387,14 +394,15 @@ class DeviceFilesTest {
 				}
 			}
 			val pixels = bitmap.asImageBitmap().toPixelMap()
-			assertTrue("Palette for $text", (0 until pixels.height).any { y ->
-				(0 until pixels.width).any { x ->
+			val matching = (0 until pixels.height).sumOf { y ->
+				(0 until pixels.width).count { x ->
 					val pixel = pixels[x, y]
 					kotlin.math.abs(pixel.red - expected.red) < 0.04f &&
 						kotlin.math.abs(pixel.green - expected.green) < 0.04f &&
 						kotlin.math.abs(pixel.blue - expected.blue) < 0.04f
 				}
-			})
+			}
+			assertTrue("Palette for $text", matching >= 10)
 		}
 		fun closeWith(text: String) {
 			compose.onNode(hasText(app.getString(R.string.fm_close)) and
@@ -423,18 +431,24 @@ class DeviceFilesTest {
 					}
 					val documents = app.getString(R.string.fm_documents)
 					await(documents)
+					compose.onNodeWithText(app.getString(R.string.fm_refresh)).assertIsDisplayed()
+					assertEquals(0.8, Capacity(100, 20).used, 0.0001)
 					accents.add(primary)
 					checkColor(documents, container)
 					tap(documents)
 					tap(app.getString(R.string.fm_analyze))
 					val largest = app.getString(R.string.fm_largest)
 					await(largest)
+					compose.onNodeWithText(app.getString(R.string.fm_rescan)).assertExists()
+					compose.onNodeWithText(app.getString(R.string.fm_scan_time)).assertExists()
 					checkColor(largest, primary)
 					closeWith(largest)
 					tap(source.name)
 					tap(app.getString(R.string.fm_edit_text))
 					val original = source.readText()
 					await("UTF-8")
+					compose.onNode(hasText(folder.name) and hasAnyAncestor(hasAnyDescendant(hasText("UTF-8"))))
+						.assertIsDisplayed()
 					val changed = "Draft ${preset.name}"
 					compose.onNodeWithText(original).performTextReplacement(changed)
 					compose.waitForIdle()
@@ -452,7 +466,8 @@ class DeviceFilesTest {
 						assertEquals(original, source.readText())
 					} else {
 						tap(app.getString(R.string.fm_save))
-						compose.waitUntil(15_000) { source.readText() == changed }
+						await(app.getString(R.string.fm_saved_backup))
+						assertEquals(changed, source.readText())
 					}
 				}
 			}
@@ -461,6 +476,219 @@ class DeviceFilesTest {
 			files.places.edit().putString(RECENT, previousRecent).commit()
 			check(prefs.edit().apply { appearance.forEach { (key, value) -> putString(key, value) } }.commit())
 		}
+	}
+
+	@Test fun lastInstantExternalReplacementIsRecoverableAndARejectedExchangeCleansItsOwnStage() =
+		runBlocking(Dispatchers.IO) {
+			val files = manager()
+			val source = phone.child("note🌱.txt").apply { writeText("original") }
+			val doc = files.openText(files.access().item(source))
+			exchangeFiles = { _, _ -> throw ExchangeUnavailable() }
+			assertTrue(runCatching { files.saveText(doc, "mine") }.exceptionOrNull() is ExchangeUnavailable)
+			assertEquals("original", source.readText())
+			assertFalse(files.pending())
+			assertTrue(phone.child(BIN).list()!!.none { it != ".nomedia" })
+			exchangeFiles = { stage, target ->
+				val replacement = phone.child("replacement").apply { writeText("external") }
+				check(replacement.renameTo(target))
+				TextExchange.exchange(stage, target)
+			}
+			assertEquals(TextSave.CONFLICT_BACKUP, files.saveText(doc, "mine"))
+			assertEquals("mine", source.readText())
+			val backup = files.trash(files.access()) { fail() }.single { it.original == source }
+			assertEquals("external", backup.stored.readText())
+			assertEquals(backup.proof, files.inspect(backup))
+			files.operate({ _, _ -> Collision.KEEP_BOTH }, {}) { restore(backup.stored, source, false) }
+			assertEquals("external", phone.child("note🌱 (1).txt").readText())
+			assertEquals("mine", source.readText())
+		}
+
+	@Test fun unreadableJournalAndInterruptedStagesFailClosed() = runBlocking(Dispatchers.IO) {
+		val source = phone.child("note.txt").apply { writeText("original") }
+		assertNull(FileJournal(source).protectsText(source))
+		val files = manager()
+		val access = files.access()
+		val doc = files.openText(access.item(source))
+		val journal = FileJournal(device.records)
+		val stage = access.trashPath(source)
+		val bytes = doc.encode("draft")
+		stage.writeNewText(bytes)
+		val record = FileRecord(Change(source, null, stage, backup = true), emptyList(), textProof(bytes),
+			editVolume = access.volumeId(source), stageKey = requireNotNull(access.stat(stage).identity))
+		val entry = journal.prepare(record)
+		val valid = entry.readBytes()
+		try {
+			entry.writeText("{")
+			val readOnly = files.openText(access.item(source))
+			assertTrue(readOnly.journalUnavailable)
+			assertFalse(readOnly.writable)
+			assertTrue(runCatching { files.saveText(doc, "unsafe") }.isFailure)
+		} finally {
+			entry.writeBytes(valid)
+		}
+		assertFalse(files.openText(access.item(source)).writable)
+		assertTrue(runCatching { files.saveText(doc, "other") }.isFailure)
+		stage.writeText("unrelated")
+		manager().access()
+		assertEquals("unrelated", stage.readText())
+		assertTrue(files.pending())
+		stage.writeBytes(bytes)
+		primaryMounted = false
+		manager().access()
+		assertTrue(stage.exists())
+		primaryMounted = true
+		manager().access()
+		assertFalse(stage.exists())
+		assertFalse(files.pending())
+		assertEquals("original", source.readText())
+	}
+
+	@Test fun savedTextAndTrashKeepTheOriginalEncodingAndLineBreaks() = runBlocking(Dispatchers.IO) {
+		val files = manager()
+		for (charset in listOf(Charsets.UTF_8, Charsets.UTF_16LE, Charsets.UTF_16BE)) {
+			val before = "\uFEFF猫\r\n"
+			val source = phone.child("${charset.name()}.txt").apply { writeBytes(before.toByteArray(charset)) }
+			val doc = files.openText(files.access().item(source))
+			assertEquals(TextSave.SAVED, files.saveText(doc, doc.text + "🌱"))
+			assertArrayEquals((before + "🌱").toByteArray(charset), source.readBytes())
+			val backup = files.trash(files.access()) { fail() }.single { it.original == source }
+			assertArrayEquals(before.toByteArray(charset), backup.stored.readBytes())
+		}
+	}
+
+	@Test fun journalRecoversAfterExchangeWithoutDeletingTheDisplacedFile() = runBlocking(Dispatchers.IO) {
+		val files = manager()
+		val source = card.child("note.txt").apply { writeText("external") }
+		val access = files.access()
+		val stage = access.trashPath(source)
+		val bytes = "saved".toByteArray()
+		stage.writeNewText(bytes)
+		FileJournal(device.records).prepare(FileRecord(Change(source, null, stage, backup = true),
+			emptyList(), textProof(bytes), editVolume = access.volumeId(source), stageKey = access.stat(stage).identity))
+		TextExchange.exchange(stage, source)
+		media = "card-2"
+		manager().access()
+		assertTrue(files.pending())
+		media = "card-1"
+		val fresh = manager()
+		val backup = fresh.trash(fresh.access()) { fail() }.single { it.original == source }
+		assertEquals("saved", source.readText())
+		assertEquals("external", backup.stored.readText())
+		assertFalse(fresh.pending())
+	}
+
+	@Test fun staleDraftCanBeReadAndCopiedOnlyWhileItsOriginIsAllowed() {
+		val files = manager()
+		val source = phone.child("note.txt").apply { writeText("original") }
+		val item = runBlocking(Dispatchers.IO) { files.access().item(source) }
+		val resumed = mutableStateOf(true)
+		val editor = FileEditorState(kotlinx.coroutines.CoroutineScope(Dispatchers.Main)).apply { open(item) }
+		fun await(text: String) = compose.waitUntil(15_000) {
+			compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
+		}
+		ActivityScenario.launch(ComponentActivity::class.java).use { scenario ->
+			scenario.onActivity { host ->
+				host.setContent { MiyorareTheme { FileManager(files, resumed.value, {}, editor) {} } }
+			}
+			await("original")
+			compose.onNodeWithText("original").performTextReplacement("draft")
+			compose.runOnIdle { resumed.value = false }
+			compose.onNodeWithText("draft").assertDoesNotExist()
+			source.writeText("changed outside")
+			compose.runOnIdle { resumed.value = true }
+			await(app.getString(R.string.fm_recover_draft))
+			compose.onNodeWithText("draft").assertIsDisplayed()
+			compose.onNodeWithText(app.getString(R.string.fm_save)).assertDoesNotExist()
+			val copy = phone.child("copy.txt")
+			val doc = requireNotNull(editor.request?.document)
+			runBlocking(Dispatchers.IO) {
+				assertEquals(TextSave.COPY, files.saveText(doc, "draft", copy))
+				assertTrue(runCatching { files.saveText(doc, "duplicate", copy) }.isFailure)
+				own(title(phone.child("owner")))
+				PrivateFavouritesIsolation.withSearchVisibilityMutation {
+					db.getFavouriteDownloadIndexDao().upsert(FavouriteDownloadIndexEntity(id, privateSpace, source.path))
+				}
+				assertFalse(files.canRecover(doc))
+				assertTrue(runCatching { files.saveText(doc, "secret", phone.child("leak")) }.isFailure)
+			}
+			await(app.getString(R.string.fm_preview_error))
+			compose.onNodeWithText("draft").assertDoesNotExist()
+			assertFalse(phone.child("leak").exists())
+			assertEquals("draft", copy.readText())
+			assertEquals("changed outside", source.readText())
+		}
+	}
+
+	class EditorOwner : ViewModel() {
+		internal val editor = FileEditorState(viewModelScope)
+	}
+
+	@Test fun recreationDuringPublicationKeepsOneSaveAndDeliversItsResult() {
+		for (after in listOf(false, true)) {
+			val files = manager()
+			val source = phone.child("rotate-$after.txt").apply { writeText("before") }
+			val document = runBlocking(Dispatchers.IO) { files.openText(files.access().item(source)) }
+			val atBoundary = CountDownLatch(1)
+			val resume = CountDownLatch(1)
+			exchangeFiles = { stage, target ->
+				if (after) TextExchange.exchange(stage, target)
+				atBoundary.countDown()
+				check(resume.await(30, TimeUnit.SECONDS))
+				if (!after) TextExchange.exchange(stage, target)
+			}
+			ActivityScenario.launch(ComponentActivity::class.java).use { scenario ->
+				lateinit var editor: FileEditorState
+				scenario.onActivity { host ->
+					editor = ViewModelProvider(host)[EditorOwner::class.java].editor
+					editor.open(document.item)
+					val request = requireNotNull(editor.request)
+					request.document = document
+					request.text = "after"
+					editor.save(files, request)
+				}
+				try {
+					assertTrue(atBoundary.await(15, TimeUnit.SECONDS))
+					scenario.recreate()
+					scenario.onActivity { host ->
+						assertSame(editor, ViewModelProvider(host)[EditorOwner::class.java].editor)
+						assertTrue(editor.request?.saving == true)
+					}
+				} finally {
+					resume.countDown()
+				}
+				compose.waitUntil(15_000) { editor.result != null }
+				assertEquals(TextSave.SAVED, editor.result)
+				assertNull(editor.request)
+				assertEquals("after", source.readText())
+			}
+		}
+	}
+
+	@Test fun textMetadataRefreshesTheContainingCollectionAndRechecksNewOwners() = runBlocking(Dispatchers.IO) {
+		val files = manager()
+		val dir = phone.child("collection").apply { mkdir() }
+		val book = dir.child("volume").apply { mkdir() }
+		chapter(book, "chapter.cbz")
+		val metadata = book.child("ComicInfo.xml").apply { writeText("<ComicInfo><Title>First</Title></ComicInfo>") }
+		val uri = dir.toUri()
+		try {
+			library.addRoot(uri)
+			val doc = files.openText(files.access().item(metadata))
+			assertEquals(TextSave.SAVED, files.saveText(doc, "<ComicInfo><Title>Second</Title></ComicInfo>"))
+			assertEquals("Second", library.state.value.books.single { it.rootUri == uri.toString() }.title)
+			val next = files.openText(files.access().item(metadata))
+			assertTrue(next.writable)
+			val indexed = title(phone.child("indexed"))
+			own(indexed)
+			db.getFavouriteDownloadIndexDao().upsert(FavouriteDownloadIndexEntity(id, normal, book.path))
+			assertTrue(runCatching { files.saveText(next, "third") }.isFailure)
+			assertTrue(metadata.readText().contains("Second"))
+			assertFalse(files.openText(files.access().item(indexed.child("index.json"))).writable)
+		} finally {
+			library.removeRoot(uri.toString())
+			removeBooks(book)
+		}
+		Unit
 	}
 
 	@Test fun toolsExcludePrivateLocationsAndLeaveDownloadOwnershipUntouched() = runBlocking(Dispatchers.IO) {

@@ -15,7 +15,9 @@ import androidx.compose.ui.unit.dp
 import org.koitharu.kotatsu.R
 import java.io.File
 
-internal data class Capacity(val total: Long, val available: Long)
+internal data class Capacity(val total: Long, val available: Long) {
+	val used get() = 1.0 - available.toDouble() / total
+}
 internal enum class Shortcut(val label: Int, val icon: Int, val path: String) {
 	DOWNLOADS(R.string.fm_downloads, R.drawable.ic_download, Environment.DIRECTORY_DOWNLOADS),
 	DOCUMENTS(R.string.fm_documents, R.drawable.ic_folder_file, Environment.DIRECTORY_DOCUMENTS),
@@ -58,11 +60,13 @@ internal fun StoragePlace(label: String, capacity: Capacity?, open: () -> Unit) 
 				Text(label, style = MaterialTheme.typography.titleMedium)
 				if (capacity != null) {
 					LinearProgressIndicator(
-						progress = { 1f - capacity.available.toFloat() / capacity.total },
+						progress = { capacity.used.toFloat() },
 						modifier = Modifier.fillMaxWidth(), color = colors.primary, trackColor = colors.primaryContainer,
 					)
 					Text(stringResource(R.string.fm_capacity, Formatter.formatFileSize(context, capacity.available),
-						Formatter.formatFileSize(context, capacity.total)), style = MaterialTheme.typography.bodySmall)
+						Formatter.formatFileSize(context, capacity.total),
+						java.text.NumberFormat.getPercentInstance().format(capacity.used)),
+						style = MaterialTheme.typography.bodySmall)
 				} else Text(stringResource(R.string.fm_capacity_unknown), style = MaterialTheme.typography.bodySmall)
 			}
 			Icon(painterResource(R.drawable.ic_arrow_forward), null, tint = colors.primary)

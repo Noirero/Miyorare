@@ -309,7 +309,7 @@ class FileOperationsTest {
 		assertEquals(9L, result.files)
 		assertEquals(5, result.largest.size)
 		assertEquals(5, result.possibleCopies.size)
-		assertTrue(access.analyze(root.child("missing"), false).partial)
+		assertTrue(runCatching { access.analyze(root.child("missing"), false) }.exceptionOrNull() is java.io.IOException)
 		val job = kotlinx.coroutines.Job()
 		var checks = 0
 		val interrupt = FileAccess(listOf(root), current = {
@@ -322,7 +322,32 @@ class FileOperationsTest {
 		assertTrue(checks < 20)
 	}
 
-	@Test fun atomicTextSavesPreserveEncodingBomAndLineBreaks() {
+	@Test fun analysisDistinguishesEmptyUnavailableAndChangingRoots() = runBlocking {
+		assertEquals(0L, access.analyze(root, false).files)
+		assertFalse(access.analyze(root, false).partial)
+		val entry = text("note")
+		assertTrue(runCatching { access.analyze(entry, false) }.exceptionOrNull() is java.io.IOException)
+		val changed = FileAccess(listOf(root), privateIds = setOf(1L), pathId = {
+			if (it == entry.path) check(root.setLastModified(10000L))
+			null
+		})
+		assertTrue(changed.analyze(root, false).partial)
+		assertFalse(changed.analyze(root, false).partial)
+	}
+
+	@Test fun previewReadsLargeUtf16AndStopsAtWholeCharacters() {
+		val file = text("large.txt")
+		for (charset in listOf(Charsets.UTF_16LE, Charsets.UTF_16BE, Charsets.UTF_8)) {
+			val text = "猫".repeat(40000)
+			file.writeBytes(("\uFEFF" + text).toByteArray(charset))
+			assertEquals(text to false, file.readTextPreview())
+			val prefix = "A".repeat(TEXT_LIMIT - 1)
+			file.writeBytes(("\uFEFF" + prefix + "🌱!").toByteArray(charset))
+			assertEquals(prefix to true, file.readTextPreview())
+		}
+	}
+
+	@Test fun textCopiesPreserveEncodingBomAndLineBreaks() {
 		val file = root.child("story.txt")
 		for (charset in listOf(Charsets.UTF_8, Charsets.UTF_16LE, Charsets.UTF_16BE)) {
 			val input = "cerita\r\n猫\n"
@@ -331,12 +356,15 @@ class FileOperationsTest {
 			val doc = access.openText(access.item(file))
 			assertEquals(charset, doc.charset)
 			assertEquals(input, doc.text)
-			doc.save(output, access) { it() }
-			assertArrayEquals(("\uFEFF" + output).toByteArray(charset), file.readBytes())
+			val copy = root.child(charset.name())
+			copy.writeNewText(doc.encode(output))
+			assertEquals(copy.length(), doc.encodedSize(output).toLong())
+			assertArrayEquals(("\uFEFF" + output).toByteArray(charset), copy.readBytes())
+			assertThrows(java.nio.file.FileAlreadyExistsException::class.java) { copy.writeNewText(doc.encode("other")) }
+			assertArrayEquals(("\uFEFF" + output).toByteArray(charset), copy.readBytes())
 		}
 		file.writeText("")
-		access.openText(access.item(file)).save("new", access) { it() }
-		assertArrayEquals("new".toByteArray(), file.readBytes())
+		assertArrayEquals("new".toByteArray(), access.openText(access.item(file)).encode("new"))
 	}
 
 	@Test fun editorRejectsBinaryBadEncodingAndOversizeWithoutTruncation() {
@@ -349,17 +377,21 @@ class FileOperationsTest {
 		assertThrows(TextTooLarge::class.java) { access.openText(access.item(file)) }
 		file.writeText("a".repeat(TEXT_LIMIT))
 		val doc = access.openText(access.item(file))
-		assertThrows(TextTooLarge::class.java) { doc.save("猫".repeat(TEXT_LIMIT / 2), access) { it() } }
-		assertThrows(UnsupportedText::class.java) { doc.save("\u0000", access) { it() } }
+		assertEquals(65538, doc.encodedSize("猫".repeat(21846)))
+		assertThrows(TextTooLarge::class.java) { doc.encode("猫".repeat(TEXT_LIMIT / 2)) }
+		assertThrows(UnsupportedText::class.java) { doc.encode("\u0000") }
 		assertEquals(doc.text, file.readText())
 	}
 
-	@Test fun failedPublicationAndConcurrentEditKeepTheOriginalAndCleanUpStaging() {
+	@Test fun failedPublicationAndConcurrentEditKeepTheOriginal() {
 		val file = text("a.txt")
 		val doc = access.openText(access.item(file))
+		val bytes = doc.encode("edited")
+		val stage = access.trashPath(file)
+		stage.writeNewText(bytes)
+		val staged = access.stat(stage)
 		assertThrows(java.io.IOException::class.java) {
-			doc.save("edited", access) {
-				assertTrue(root.list()!!.any { it.startsWith(TEMP) })
+			doc.publish(access, staged, bytes) { _, _ ->
 				throw java.io.IOException("Cannot replace")
 			}
 		}
@@ -367,9 +399,9 @@ class FileOperationsTest {
 		file.writeText("b.txt")
 		check(file.setLastModified(doc.item.modified))
 		assertEquals(doc.item, access.item(file))
-		assertThrows(IllegalStateException::class.java) { doc.save("edited", access) { it() } }
+		assertThrows(IllegalStateException::class.java) { doc.publish(access, staged, bytes) { _, _ -> fail() } }
 		assertEquals("b.txt", file.readText())
-		assertEquals(listOf(file.name), root.list()!!.toList())
+		assertEquals("edited", stage.readText())
 	}
 
 	@Test fun textPublicationRechecksPrivateScopeManagedPathsAndStorage() {
@@ -382,11 +414,11 @@ class FileOperationsTest {
 		assertFalse(access.openText(item, protected = true).writable)
 		assertThrows(IllegalStateException::class.java) { denied.openText(item) }
 		for (policy in listOf(denied, managed, FileAccess(listOf(root), storageCurrent = { false }))) {
-			assertThrows(IllegalStateException::class.java) { doc.save("edited", policy) { it() } }
+			assertThrows(IllegalStateException::class.java) { doc.verifySource(policy) }
 		}
 		Files.move(file.toPath(), root.child("real").toPath())
 		Files.createSymbolicLink(file.toPath(), root.child("real").toPath())
-		assertThrows(IllegalStateException::class.java) { doc.save("edited", access) { it() } }
+		assertThrows(IllegalStateException::class.java) { doc.verifySource(access) }
 		assertEquals("data.txt", file.readText())
 	}
 

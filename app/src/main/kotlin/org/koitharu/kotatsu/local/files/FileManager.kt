@@ -106,13 +106,16 @@ internal fun FileAccessPrompt(permission: String?, attempted: Boolean, request: 
 @Composable
 internal fun FileManager(
 	files: DeviceFiles, resumed: Boolean, onPickFolder: () -> Unit,
-	editor: FileEditorState = remember { FileEditorState() },
+	editor: FileEditorState = rememberFileEditor(),
 	close: () -> Unit,
 ) {
 	val context = LocalContext.current
 	val scope = rememberCoroutineScope()
 	val revision by files.revision.collectAsState()
 	var refresh by remember { mutableIntStateOf(0) }
+	LaunchedEffect(editor.result) {
+		if (editor.result != null) refresh++
+	}
 	val permitted = remember(resumed, refresh) { resumed && files.permitted() }
 	var folder by rememberSaveable { mutableStateOf<File?>(null) }
 	var root by rememberSaveable { mutableStateOf<File?>(null) }
@@ -333,7 +336,13 @@ internal fun FileManager(
 						Action(R.string.fm_refresh) { refresh++ }
 					}
 					dir == null && data?.places != null -> LazyColumn {
-						item { Heading(R.string.fm_home) }
+						item {
+							Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth(),
+								horizontalArrangement = Arrangement.SpaceBetween) {
+								Heading(R.string.fm_home)
+								Action(R.string.fm_refresh) { refresh++ }
+							}
+						}
 						items(data.places.storage.keys.toList()) { volume ->
 							val name = if (volume == data.access.primary) stringResource(R.string.fm_internal)
 								else stringResource(R.string.fm_sd, volume.name)
@@ -363,7 +372,6 @@ internal fun FileManager(
 						if (data.unreadable > 0) item { Text(stringResource(R.string.fm_trash_unreadable, data.unreadable)) }
 						if (data.pending) item {
 							Text(stringResource(R.string.fm_pending))
-							Action(R.string.fm_refresh) { refresh++ }
 						}
 						if (data.trash.isEmpty() && data.unreadable == 0) item { Text(stringResource(R.string.fm_empty)) }
 						if (data.trash.isNotEmpty()) item { Text(stringResource(R.string.fm_retention)) }
@@ -526,12 +534,18 @@ internal fun FileManager(
 		analyzing?.let { path ->
 			data?.let { AnalysisDialog(it.access, path, hidden) { analyzing = null } }
 		}
+		editor.result?.let { result ->
+			Notice(stringResource(when (result) {
+				TextSave.SAVED -> R.string.fm_saved_backup
+				TextSave.CONFLICT_BACKUP -> R.string.fm_changed_backup
+				TextSave.COPY -> R.string.fm_copy_saved
+				TextSave.PENDING -> R.string.fm_saved_pending
+				TextSave.REFRESH_NEEDED -> R.string.fm_saved_refresh
+			})) { editor.result = null }
+		}
 		editor.request?.let { request ->
 			key(request, revision, refresh) {
-				EditorDialog(files, request, properties) { saved ->
-					editor.close()
-					if (saved) refresh++
-				}
+				EditorDialog(files, editor, request, properties)
 			}
 		}
 		warning?.let { request ->

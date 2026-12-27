@@ -19,7 +19,7 @@ internal data class FolderAnalysis(
 	val bytes get() = byKind.values.sum()
 }
 
-/** Stream one directory at a time. Bound open handles, retained names and the result sent to Compose. */
+/** Keep at most one stream per level and bound retained names and examples. */
 internal suspend fun FileAccess.analyze(folder: File, hidden: Boolean): FolderAnalysis {
 	val context = currentCoroutineContext()
 	var files = 0L
@@ -55,7 +55,12 @@ internal suspend fun FileAccess.analyze(folder: File, hidden: Boolean): FolderAn
 			return
 		}
 		try {
-			if (!allows(dir) { partial = true }) return
+			if (!allows(dir) { partial = true }) {
+				if (depth == 0) throw IOException("Folder unavailable")
+				return
+			}
+			val before = stat(dir)
+			if (!before.directory) throw IOException("Folder unavailable")
 			Files.newDirectoryStream(dir.toPath()).use { children ->
 				for (path in children) {
 					context.ensureActive()
@@ -75,11 +80,15 @@ internal suspend fun FileAccess.analyze(folder: File, hidden: Boolean): FolderAn
 					}
 				}
 			}
-		} catch (_: IOException) {
+			if (stat(dir) != before) partial = true
+		} catch (e: IOException) {
+			if (depth == 0) throw e
 			partial = true
-		} catch (_: DirectoryIteratorException) {
+		} catch (e: DirectoryIteratorException) {
+			if (depth == 0 && files == 0L && folders == 0L) throw e
 			partial = true
-		} catch (_: SecurityException) {
+		} catch (e: SecurityException) {
+			if (depth == 0) throw e
 			partial = true
 		}
 	}

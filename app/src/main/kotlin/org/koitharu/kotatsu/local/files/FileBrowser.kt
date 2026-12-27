@@ -71,12 +71,15 @@ internal class FileAccess(
 	private val pathId: (String) -> Long? = { null },
 	val primary: File? = null,
 	private val downloads: Set<File> = emptySet(),
+	private val volumeIds: Map<File, String> = emptyMap(),
+	internal val aliases: Set<String> = emptySet(),
 	private val storageCurrent: () -> Boolean = { true },
 	private val current: () -> Boolean = { true },
 ) {
 	// The cost per row should depend on path depth, not the size of the favourites database.
 	private val protectedPaths = denied.mapTo(HashSet()) { it.path.lowercase() }
 	private val owners = normalOwners.mapTo(HashSet()) { it.path }
+	private val ownerPaths = owners.mapTo(HashSet()) { it.lowercase() }
 	private val ownerParents = normalOwners.flatMapTo(HashSet()) { file ->
 		generateSequence(file.parentFile) { it.parentFile }.map { it.path }
 	}
@@ -85,6 +88,8 @@ internal class FileAccess(
 	}
 
 	fun volume(file: File) = volumes.first { file.under(it) }
+	fun volumeId(file: File) = volumeIds[volume(file)]
+	fun hasOwner(file: File) = generateSequence(file) { it.parentFile }.any { it.path.lowercase() in ownerPaths }
 
 	fun leavesDownloads(source: File, target: File): Boolean =
 		downloads.any { root ->
