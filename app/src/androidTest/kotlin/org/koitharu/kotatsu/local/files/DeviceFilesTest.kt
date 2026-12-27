@@ -2,14 +2,18 @@ package org.koitharu.kotatsu.local.files
 
 import android.Manifest
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.view.View
 import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.toPixelMap
-import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.platform.ViewRootForTest
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithText
@@ -369,7 +373,20 @@ class DeviceFilesTest {
 			compose.onNodeWithText(text).performClick()
 		}
 		fun checkColor(text: String, expected: Color) {
-			val pixels = compose.onNodeWithText(text).captureToImage().toPixelMap()
+			// Draw the control's own dialog root synchronously. Window PixelCopy can time out
+			// during IME changes before the palette assertion gets any pixels.
+			val node = compose.onNodeWithText(text).assertIsDisplayed().fetchSemanticsNode()
+			val bitmap = compose.runOnIdle {
+				val bounds = node.boundsInRoot
+				val view = (node.root as ViewRootForTest).view
+				check(view.isAttachedToWindow && !bounds.isEmpty)
+				Bitmap.createBitmap(bounds.width.toInt(), bounds.height.toInt(), Bitmap.Config.ARGB_8888).also {
+					val canvas = Canvas(it)
+					canvas.translate(-bounds.left, -bounds.top)
+					view.draw(canvas)
+				}
+			}
+			val pixels = bitmap.asImageBitmap().toPixelMap()
 			assertTrue("Palette for $text", (0 until pixels.height).any { y ->
 				(0 until pixels.width).any { x ->
 					val pixel = pixels[x, y]
