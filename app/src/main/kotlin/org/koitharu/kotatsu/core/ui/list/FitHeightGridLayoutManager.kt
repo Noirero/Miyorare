@@ -29,10 +29,26 @@ class FitHeightGridLayoutManager : GridLayoutManager {
 	/** The pager hosting this list, if any — see [onLayoutChildren]. */
 	private var pager: ViewPager2? = null
 	internal var preserveRowAtTopPadding = false
+	private var metadataOnly: Boolean? = null
+
+	// Several adapter notifications can share a layout. One structural or full update
+	// keeps the entire batch on the normal animation path.
+	internal fun recordGridUpdate(metadata: Boolean) {
+		metadataOnly = metadata && metadataOnly != false
+	}
+
+	override fun onLayoutCompleted(state: RecyclerView.State) {
+		super.onLayoutCompleted(state)
+		metadataOnly = null
+	}
 
 	override fun supportsPredictiveItemAnimations(): Boolean {
 		if (!super.supportsPredictiveItemAnimations()) return false
 		if (!preserveRowAtTopPadding || orientation != RecyclerView.VERTICAL || reverseLayout) return true
+		// In predictive pre-layout GridLayoutManager ignores the height of changed rows
+		// when filling space. A badge refresh can bind another viewport of covers that
+		// the final layout immediately discards. Keep the final pass and item animator.
+		if (metadataOnly == true) return false
 		// RecyclerView 1.4.0: GridLayoutManager accepts a row ending exactly at the padded
 		// start as its anchor (<), then LinearLayoutManager snaps it down a whole row (<=).
 		// Keep that row's coordinates on relayout, including when an adjacent page resumes.

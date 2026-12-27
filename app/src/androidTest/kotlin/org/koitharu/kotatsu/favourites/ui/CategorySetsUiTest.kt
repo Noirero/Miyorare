@@ -41,6 +41,7 @@ import kotlinx.coroutines.withTimeout
 import org.junit.*
 import org.junit.Assert.*
 import org.koitharu.kotatsu.R
+import org.koitharu.kotatsu.restoreDefaultNightMode
 import org.koitharu.kotatsu.SampleData
 import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.core.model.MangaSource
@@ -1692,7 +1693,7 @@ class CategorySetsUiTest {
 				}
 			}
 		} finally {
-			instrumentation.runOnMainSync { androidx.appcompat.app.AppCompatDelegate.setDefaultNightMode(initialNight) }
+			instrumentation.restoreDefaultNightMode(initialNight)
 		}
 	}
 

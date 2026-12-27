@@ -4,6 +4,7 @@ import android.content.ComponentCallbacks2
 import android.content.ComponentCallbacks2.TRIM_MEMORY_COMPLETE
 import android.content.Context
 import android.content.Intent
+import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.drawable.Animatable
 import android.net.Uri
@@ -30,7 +31,10 @@ import org.koitharu.kotatsu.BuildConfig
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.exceptions.resolve.ExceptionResolver
 import org.koitharu.kotatsu.core.os.NetworkState
+import org.koitharu.kotatsu.core.ui.applyActionColors
+import org.koitharu.kotatsu.core.ui.isPrivateFavouritesHost
 import org.koitharu.kotatsu.core.ui.list.lifecycle.LifecycleAwareViewHolder
+import org.koitharu.kotatsu.core.ui.miyorareViewPaletteFromPreferences
 import org.koitharu.kotatsu.core.util.ext.getDisplayMessage
 import org.koitharu.kotatsu.core.util.ext.isLowRamDevice
 import org.koitharu.kotatsu.core.util.ext.isSerializable
@@ -103,16 +107,12 @@ abstract class BasePageHolder<B : ViewBinding>(
 	protected open fun applyShownSettings() = onPageReady()
 
 	private var isProgressPending = false
+	private val render = PageRender(lifecycleScope, viewModel.state, viewModel::onImageLoaded, viewModel::tryConvert)
+	private var attached = false
 	private val animation = PageAnimation()
 	private var animatedLoadJob: Job? = null
 
 	init {
-		lifecycleScope.launch(Dispatchers.Main) {
-			ssiv.bindToLifecycle(this@BasePageHolder)
-			ssiv.isEagerLoadingEnabled = !context.isLowRamDevice()
-			ssiv.addOnImageEventListener(viewModel)
-			ssiv.addOnImageEventListener(this@BasePageHolder)
-		}
 		val clickListener = View.OnClickListener { v ->
 			when (v.id) {
 				R.id.button_retry -> viewModel.retry(
@@ -155,10 +155,11 @@ abstract class BasePageHolder<B : ViewBinding>(
 		}
 		settings.applyBitmapConfig(ssiv)
 		imagePage = boundData
-		ssiv.setImage(state.source)
+		ssiv.setPageImage(state.source, null)
 	}
 
 	fun bind(data: ReaderPage) {
+		render.clear()
 		afterCrop = null
 		if (boundData?.id != data.id) {
 			clearAnimation()
@@ -174,6 +175,10 @@ abstract class BasePageHolder<B : ViewBinding>(
 
 	override fun onCreate() {
 		super.onCreate()
+		ssiv.bindToLifecycle(this)
+		ssiv.isEagerLoadingEnabled = !context.isLowRamDevice()
+		ssiv.addOnImageEventListener(render)
+		ssiv.addOnImageEventListener(this)
 		context.registerComponentCallbacks(this)
 		viewModel.state.observe(this, ::onStateChanged)
 		viewModel.settingsProducer.observe(this, ::onConfigChanged)
@@ -186,27 +191,37 @@ abstract class BasePageHolder<B : ViewBinding>(
 		if (viewModel.state.value is PageState.Error && !viewModel.isLoading()) {
 			boundData?.let { viewModel.retry(it.toMangaPage(), isFromUser = false) }
 		}
+		render.setActive(attached)
 	}
 
 	override fun onPause() {
+		render.setActive(false)
 		animation.pause(animatedImageView.drawable as? Animatable)
 		super.onPause()
 		ssiv.applyDownSampling(isForeground = false)
 	}
 
 	override fun onDestroy() {
+		render.clear()
 		context.unregisterComponentCallbacks(this)
 		super.onDestroy()
 	}
 
 	open fun onTouchLockChanged(locked: Boolean) = Unit
 
-	open fun onAttachedToWindow() = Unit
+	open fun onAttachedToWindow() {
+		attached = true
+		render.setActive(isResumed())
+	}
 
-	open fun onDetachedFromWindow() = Unit
+	open fun onDetachedFromWindow() {
+		attached = false
+		render.setActive(false)
+	}
 
 	@CallSuper
 	open fun onRecycled() {
+		render.clear()
 		hideProgress()
 		clearUpscale()
 		afterCrop = null
@@ -265,6 +280,8 @@ abstract class BasePageHolder<B : ViewBinding>(
 	}
 
 	protected open fun onStateChanged(state: PageState) {
+		if (viewModel.state.value !== state) return
+		render.clear()
 		bindingInfo.layoutError.isVisible = state is PageState.Error
 		bindingInfo.layoutProgress.isGone = state.isFinalState()
 		when (state) {
@@ -278,6 +295,7 @@ abstract class BasePageHolder<B : ViewBinding>(
 			}
 
 			is PageState.Error -> {
+				bindingInfo.applyPageErrorPalette()
 				val e = state.error
 				val guidance = buildReaderErrorGuidance(context, e, boundData?.source)
 				bindingInfo.textViewError.text = buildString {
@@ -304,7 +322,8 @@ abstract class BasePageHolder<B : ViewBinding>(
 					settings.applyBitmapConfig(ssiv)
 					afterCrop = state.previousCrop?.takeIf { ssiv.isReady }?.let { captureCropPosition(it, state.crop) }
 					imagePage = boundData
-					ssiv.setImage(state.source)
+					render.start(state)
+					ssiv.setPageImage(state.source, state)
 				}
 			}
 
@@ -358,7 +377,7 @@ abstract class BasePageHolder<B : ViewBinding>(
 			animatedImageView.setImageDrawable(drawable)
 			animation.attach(drawable, isResumed())
 			bindingInfo.textViewStatus.isVisible = false
-			viewModel.onImageLoaded()
+			viewModel.onImageLoaded(state)
 		}
 	}
 
@@ -426,4 +445,15 @@ abstract class BasePageHolder<B : ViewBinding>(
 			else -> 4
 		}
 	}
+}
+
+internal fun LayoutPageInfoBinding.applyPageErrorPalette() {
+	val context = layoutError.context
+	val palette = context.miyorareViewPaletteFromPreferences(context.isPrivateFavouritesHost()) ?: return
+	layoutError.backgroundTintList = ColorStateList.valueOf(palette.surface)
+	textViewError.setTextColor(palette.onSurface)
+	textViewError.compoundDrawablesRelative.forEach { it?.mutate()?.setTint(palette.primary) }
+	buttonRetry.applyActionColors(palette, filled = true)
+	buttonCopy.applyActionColors(palette)
+	buttonHelp.applyActionColors(palette)
 }

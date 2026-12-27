@@ -9,6 +9,8 @@ import org.koitharu.kotatsu.parsers.model.Manga
 /** Download badge authority for space-scoped Favourites; null means legacy hosts. */
 enum class DownloadVerification { UNRESOLVED, VERIFIED_DOWNLOADED, VERIFIED_NOT_DOWNLOADED }
 
+internal enum class GridMetadataChange { STATUS, PROGRESS }
+
 data class MangaGridModel(
 	override val manga: Manga,
 	override val override: MangaOverride?,
@@ -33,6 +35,18 @@ data class MangaGridModel(
 
 	override fun getChangePayload(previousState: ListModel): Any? = when {
 		previousState !is MangaGridModel || previousState.manga != manga -> null
+
+		// A progress change can arrive together with a new cover, title or layout. Only
+		// classify a diff as metadata when every other field stayed the same.
+		previousState.copy(
+			counter = counter,
+			progress = progress,
+			isSaved = isSaved,
+			downloadVerification = downloadVerification,
+			unreadCount = unreadCount,
+			readingMetadataPending = readingMetadataPending,
+			showContinueReading = showContinueReading,
+		) == this -> if (previousState.progress != progress) GridMetadataChange.PROGRESS else GridMetadataChange.STATUS
 
 		previousState.progress != progress -> PAYLOAD_PROGRESS_CHANGED
 		previousState.unreadCount != unreadCount -> PAYLOAD_ANYTHING_CHANGED
