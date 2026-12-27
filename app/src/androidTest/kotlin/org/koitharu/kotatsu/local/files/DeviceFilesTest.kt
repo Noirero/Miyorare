@@ -494,6 +494,9 @@ class DeviceFilesTest {
 		assertEquals(source, index.get(id, true)!!.file)
 		assertEquals(source.path, db.getFavouriteDownloadIndexDao().findEntry(normal, id)?.path)
 		assertFalse(restarted.pending())
+		restarted.purge(backup, restarted.inspect(backup))
+		assertFalse(backup.stored.exists())
+		assertTrue(source.isDirectory && target.isDirectory)
 	}
 
 	@Test fun roomRollbackRetainsOldAliasAndRestartCommitsNewLocation() = runBlocking(Dispatchers.IO) {

@@ -254,10 +254,11 @@ class DeviceFiles @Inject constructor(
 		if (target != null) check(access.allows(target, restoringOwner = record.owned))
 		if (change.source != null) check(access.allows(change.source, restoringOwner = record.owned))
 		val input = requireNotNull(change.stage ?: change.source)
-		if (file.extension == "op" && input.exists()) {
-			// The original is still present (including an overwrite rolled back before publication).
-			if (treeProof(input) { access.checkCurrent() } == record.proof &&
-				(stored == null || Files.notExists(stored.toPath(), NOFOLLOW_LINKS))) {
+		// A replacement can already occupy the backup's original name. Verify the UUID in
+		// Trash first; only a proven absent backup can represent a rolled-back overwrite.
+		if (file.extension == "op" && input.exists() && !(change.backup && stored?.exists() == true)) {
+			if ((stored == null || Files.notExists(stored.toPath(), NOFOLLOW_LINKS)) &&
+				treeProof(input) { access.checkCurrent() } == record.proof) {
 				check(file.delete())
 			}
 			return
