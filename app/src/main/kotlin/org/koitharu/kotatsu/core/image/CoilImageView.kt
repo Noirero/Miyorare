@@ -140,11 +140,12 @@ open class CoilImageView @JvmOverloads constructor(
 		}
 	}
 
+	internal fun reusableImageRequest(data: Any): Disposable? = currentRequest?.takeIf {
+		currentImageData == data && !it.job.isCancelled && !isFailed
+	}
+
 	protected fun enqueueRequest(request: ImageRequest, force: Boolean = false): Disposable {
-		val previous = currentRequest
-		if (!force && currentImageData == request.data && previous?.job?.isCancelled == false && !isFailed) {
-			return previous
-		}
+		if (!force) reusableImageRequest(request.data)?.let { return it }
 		networkWaitingJob?.cancel()
 		networkWaitingJob = null
 		currentImageData = request.data
