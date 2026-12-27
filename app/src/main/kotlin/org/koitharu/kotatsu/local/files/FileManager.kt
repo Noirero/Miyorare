@@ -28,6 +28,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringArrayResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -54,6 +55,7 @@ private data class MoveWarning(val destination: File, val proceed: () -> Unit)
 private data class Conflict(val source: File?, val file: File, val generation: Long, val answer: CompletableDeferred<Collision>)
 private data class Page(
 	val access: FileAccess,
+	val places: Places?,
 	val rows: List<DiskItem>,
 	val recent: List<File>,
 	val bookmarks: List<File>,
@@ -102,7 +104,11 @@ internal fun FileAccessPrompt(permission: String?, attempted: Boolean, request: 
 }
 
 @Composable
-internal fun FileManager(files: DeviceFiles, resumed: Boolean, onPickFolder: () -> Unit, close: () -> Unit) {
+internal fun FileManager(
+	files: DeviceFiles, resumed: Boolean, onPickFolder: () -> Unit,
+	editor: FileEditorState = remember { FileEditorState() },
+	close: () -> Unit,
+) {
 	val context = LocalContext.current
 	val scope = rememberCoroutineScope()
 	val revision by files.revision.collectAsState()
@@ -124,6 +130,7 @@ internal fun FileManager(files: DeviceFiles, resumed: Boolean, onPickFolder: () 
 	val report by files.report.collectAsState()
 	var prompt by remember(revision, resumed, refresh) { mutableStateOf<Prompt?>(null) }
 	var preview by remember(revision, resumed, refresh) { mutableStateOf<DiskItem?>(null) }
+	var analyzing by remember(revision, resumed, refresh) { mutableStateOf<File?>(null) }
 	var detail by remember(revision, resumed) { mutableStateOf<String?>(null) }
 	var deleting by remember(revision, resumed, refresh) { mutableStateOf(false) }
 	var pasting by remember(revision, resumed, refresh) { mutableStateOf<Clipboard?>(null) }
@@ -192,9 +199,9 @@ internal fun FileManager(files: DeviceFiles, resumed: Boolean, onPickFolder: () 
 				val bookmarks = visible(places.getStringSet(STARS, emptySet()).orEmpty())
 				var unreadable = 0
 				val trash = if (dir == null) files.trash(access) { unreadable++ } else emptyList()
-				access.checkStorage()
-				Page(access, rows, if (dir == null) visible(recent) else emptyList(), bookmarks,
-					trash, files.pending(), partial, unreadable)
+				Page(access, if (dir == null) access.places() else null, rows,
+					if (dir == null) visible(recent) else emptyList(), bookmarks,
+					trash, files.pending(), partial, unreadable).also { access.checkStorage() }
 			}
 		} catch (e: CancellationException) {
 			throw e
@@ -325,19 +332,34 @@ internal fun FileManager(files: DeviceFiles, resumed: Boolean, onPickFolder: () 
 						Text(stringResource(R.string.fm_unavailable))
 						Action(R.string.fm_refresh) { refresh++ }
 					}
-					dir == null && data != null -> LazyColumn {
+					dir == null && data?.places != null -> LazyColumn {
 						item { Heading(R.string.fm_home) }
-						items(data.access.volumes) { root ->
-							TextButton(onClick = { navigate(root) }) {
-								Text(if (root == data.access.primary) stringResource(R.string.fm_internal)
-								else stringResource(R.string.fm_sd, root.name))
-							}
+						items(data.places.storage.keys.toList()) { volume ->
+							val name = if (volume == data.access.primary) stringResource(R.string.fm_internal)
+								else stringResource(R.string.fm_sd, volume.name)
+							StoragePlace(name, data.places.storage[volume]) { navigate(volume) }
+						}
+						item {
+							Heading(R.string.fm_shortcuts)
+							PlaceShortcuts(data.places.shortcuts, ::navigate)
 						}
 						for ((label, list) in listOf(R.string.fm_bookmarks to data.bookmarks, R.string.fm_recent to data.recent)) {
 							if (list.isNotEmpty()) item { Heading(label) }
-							items(list) { TextButton(onClick = { navigate(it) }) { Text(it.path) } }
+							items(list) { path ->
+								TextButton(onClick = { navigate(path) }, modifier = Modifier.fillMaxWidth()) {
+									val icon = if (label == R.string.fm_bookmarks) R.drawable.ic_bookmark else R.drawable.ic_history
+									Icon(painterResource(icon), null)
+									Text(path.path, Modifier.weight(1f).padding(start = 12.dp))
+								}
+							}
 						}
-						item { Heading(R.string.fm_trash) }
+						item {
+							Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+								Icon(painterResource(R.drawable.ic_delete), null, tint = MaterialTheme.colorScheme.primary)
+								Heading(R.string.fm_trash)
+								Text(data.trash.size.toString(), color = MaterialTheme.colorScheme.onSurfaceVariant)
+							}
+						}
 						if (data.unreadable > 0) item { Text(stringResource(R.string.fm_trash_unreadable, data.unreadable)) }
 						if (data.pending) item {
 							Text(stringResource(R.string.fm_pending))
@@ -416,6 +438,7 @@ internal fun FileManager(files: DeviceFiles, resumed: Boolean, onPickFolder: () 
 											order = sort
 											files.settings.edit { putInt(SORT, sort.ordinal) }
 										})
+										Action(R.string.fm_analyze) { analyzing = dir }
 										Action(R.string.fm_new_folder) {
 											prompt = Prompt(R.string.fm_new_folder, "") { single { create(dir.child(it), true) } }
 										}
@@ -436,6 +459,8 @@ internal fun FileManager(files: DeviceFiles, resumed: Boolean, onPickFolder: () 
 										Action(R.string.fm_cut) { files.clipboard.value = Clipboard(batch, true); selected = emptySet() }
 										Action(R.string.fm_delete) { deleting = true }
 										if (one != null) {
+											if (one.directory) Action(R.string.fm_analyze) { analyzing = one.file }
+											else Action(R.string.fm_edit_text) { editor.open(one) }
 											Action(R.string.fm_rename) {
 												prompt = Prompt(R.string.fm_rename, one.file.name) { name ->
 													val target = requireNotNull(one.file.parentFile).child(name)
@@ -483,11 +508,32 @@ internal fun FileManager(files: DeviceFiles, resumed: Boolean, onPickFolder: () 
 				}
 			}
 		}
-		if (!resumed || !permitted || revision.mutations != 0) {
+		if (!resumed || revision.mutations != 0) {
 			LaunchedEffect(conflict) { conflict?.answer?.cancel() }
 			return@Dialog
 		}
-		preview?.let { Preview(files, it, { preview = null }) { external(listOf(it), false) } }
+		if (!permitted) {
+			LaunchedEffect(conflict) { conflict?.answer?.cancel() }
+			if (editor.request != null) AlertDialog(onDismissRequest = {},
+				text = { Text(stringResource(R.string.fm_editor_no_access)) },
+				confirmButton = { Action(R.string.fm_refresh) { refresh++ } },
+				dismissButton = { Action(if (editor.request?.dirty == true) R.string.fm_discard else R.string.fm_close, editor::close) })
+			return@Dialog
+		}
+		preview?.let { item ->
+			Preview(files, item, { preview = null }, { preview = null; editor.open(item) }) { external(listOf(item), false) }
+		}
+		analyzing?.let { path ->
+			data?.let { AnalysisDialog(it.access, path, hidden) { analyzing = null } }
+		}
+		editor.request?.let { request ->
+			key(request, revision, refresh) {
+				EditorDialog(files, request, properties) { saved ->
+					editor.close()
+					if (saved) refresh++
+				}
+			}
+		}
 		warning?.let { request ->
 			AlertDialog(onDismissRequest = { warning = null },
 				title = { Text(stringResource(R.string.fm_leave_downloads)) },

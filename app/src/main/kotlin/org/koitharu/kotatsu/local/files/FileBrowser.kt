@@ -97,23 +97,27 @@ internal class FileAccess(
 
 	fun checkStorage() {
 		checkCurrent()
-		check(storageCurrent()) { "Storage changed" }
+		checkMounted()
 	}
+
+	fun checkMounted() = check(storageCurrent()) { "Storage changed" }
 
 	fun isPrivate(id: Long?): Boolean = id != null && id in privateIds
 
 	fun insideSharedDownloads(file: File) = sharedDownloads.any { file.under(it) }
 
-	fun allows(file: File, writing: Boolean = false, restoringOwner: Boolean = false): Boolean {
+	fun managed(file: File) = downloads.any { file.under(it) } || insideSharedDownloads(file)
+
+	fun allows(file: File, writing: Boolean = false, restoringOwner: Boolean = false, onUnreadable: () -> Unit = {}): Boolean {
 		checkCurrent()
 		val root = volumes.firstOrNull { file.under(it) } ?: return false
 		if (file.under(File(root, "Android/data")) || file.under(File(root, "Android/obb"))) return false
 		if (writing && (file == root || file.path.lowercase() in immutable)) return false
-		return allowsLocation(file, writing, restoringOwner)
+		return allowsLocation(file, writing, restoringOwner, onUnreadable)
 	}
 
 	// A SAF grant or an app-owned directory supplies its own read boundary, never write authority.
-	fun allowsLocation(file: File, writing: Boolean = false, restoringOwner: Boolean = false): Boolean {
+	fun allowsLocation(file: File, writing: Boolean = false, restoringOwner: Boolean = false, onUnreadable: () -> Unit = {}): Boolean {
 		checkCurrent()
 		if (!file.isAbsolute || file.normalize() != file) return false
 		if (file.path.split('/').any { it.equals(BIN, true) || it.startsWith(TEMP, true) }) return false
@@ -129,6 +133,7 @@ internal class FileAccess(
 		return try {
 			file.canonicalFile == file && !Files.isSymbolicLink(file.toPath())
 		} catch (_: IOException) {
+			onUnreadable()
 			false
 		}
 	}
@@ -138,9 +143,9 @@ internal class FileAccess(
 		return stat(file)
 	}
 
-	private fun stat(file: File): DiskItem {
+	internal fun stat(file: File): DiskItem {
 		val attrs = Files.readAttributes(file.toPath(), BasicFileAttributes::class.java, NOFOLLOW_LINKS)
-		check(attrs.isRegularFile || attrs.isDirectory)
+		if (!attrs.isRegularFile && !attrs.isDirectory) throw IOException("Unsupported file type")
 		return DiskItem(file, attrs.isDirectory, if (attrs.isDirectory) 0 else attrs.size(),
 			attrs.lastModifiedTime().toMillis(), attrs.fileKey()?.toString())
 	}

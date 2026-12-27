@@ -25,6 +25,7 @@ import org.koitharu.kotatsu.local.data.index.FileReferenceChange
 import org.koitharu.kotatsu.local.data.index.LocalMangaIndex
 import org.koitharu.kotatsu.local.data.input.LocalMangaParser
 import org.koitharu.kotatsu.local.data.input.LocalPdfCache
+import org.koitharu.kotatsu.local.data.output.LocalMangaOutput
 import org.koitharu.kotatsu.local.library.SmartLocalLibrary
 import org.koitharu.kotatsu.parsers.util.longHashCode
 import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
@@ -88,6 +89,36 @@ class DeviceFiles @Inject constructor(
 	}
 
 	internal fun pending() = journal.pending().isNotEmpty()
+
+	private suspend fun protectedText(file: File) =
+		file.name.equals(LocalMangaOutput.ENTRY_NAME_INDEX, true) ||
+			file.name.equals(LocalMangaOutput.SOURCE_DIR_MARKER, true) ||
+			journal.pending().any { pending ->
+				val change = journal.read(pending).change
+				listOfNotNull(change.source, change.target, change.restoredFrom).any { file.under(it) }
+			} || references().any { file.under(File(it.path).canonicalFile) }
+
+	internal suspend fun openText(item: DiskItem, previous: TextDocument? = null): TextDocument {
+		val access = currentAccess()
+		access.verify(item)
+		val document = access.openText(item, protectedText(item.file))
+		previous?.verifyReopen(document)
+		return document
+	}
+
+	internal suspend fun saveText(document: TextDocument, text: String) = writer.withLock {
+		localPhysicalRemovalMutex.withLock {
+			val version = revision.value
+			val access = currentAccess()
+			check(!protectedText(document.item.file))
+			val context = currentCoroutineContext()
+			context.ensureActive()
+			document.save(text, access) { publish ->
+				context.ensureActive()
+				check(PrivateFavouritesIsolation.publishIfCurrent(version, publish))
+			}
+		}
+	}
 
 	private suspend fun references(): List<FileReference> {
 		val local = db.getLocalMangaIndexDao().findAllEntries()

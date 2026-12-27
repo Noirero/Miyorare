@@ -66,6 +66,7 @@ class LocalListViewModel @Inject constructor(
 	private val db: MangaDatabase,
 	@ApplicationContext private val context: Context,
 ) : MangaListViewModel(settings, mangaDataRepository, localStorageChanges), FilterCoordinator.Owner {
+	internal val fileEditor = org.koitharu.kotatsu.local.files.FileEditorState()
 	override val content = MutableStateFlow<List<ListModel>>(listOf(LoadingState))
 	private val overviewRows = MutableStateFlow<List<ListModel>>(listOf(LoadingState))
 	val overview = overviewRows.asStateFlow()

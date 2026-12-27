@@ -112,8 +112,10 @@ private fun Thumbnail(access: FileAccess, item: DiskItem, modifier: Modifier) {
 }
 
 internal fun File.isZip() = extension.lowercase() in setOf("zip", "cbz", "epub", "apk")
+private fun DiskItem.textPreview() = file.extension.lowercase() in
+	setOf("txt", "md", "log", "csv", "json", "xml", "html", "yaml", "yml", "ini", "srt", "css", "js", "kt")
 internal fun DiskItem.canPreview() = kind == FileKind.IMAGE || file.isZip() ||
-	file.extension.lowercase() in setOf("txt", "md", "log", "csv", "json", "xml", "html", "pdf")
+	file.extension.equals("pdf", true) || textPreview()
 
 internal data class Content(val text: String = "", val image: Bitmap? = null, val pages: Int = 1, val limited: Boolean = false)
 
@@ -151,7 +153,7 @@ internal fun readPreview(item: DiskItem, page: Int): Content {
 }
 
 @Composable
-internal fun Preview(files: DeviceFiles, item: DiskItem, close: () -> Unit, external: () -> Unit) {
+internal fun Preview(files: DeviceFiles, item: DiskItem, close: () -> Unit, edit: () -> Unit, external: () -> Unit) {
 	var page by remember(item) { mutableIntStateOf(0) }
 	var failed by remember(page) { mutableIntStateOf(0) }
 	val content by produceState<Content?>(null, item, page) {
@@ -160,10 +162,13 @@ internal fun Preview(files: DeviceFiles, item: DiskItem, close: () -> Unit, exte
 			value = withContext(decoding) {
 				val access = files.access()
 				access.verify(item)
-				readPreview(item, page).also { access.verify(item) }
+				if (item.textPreview() && item.size <= TEXT_LIMIT) Content(text = access.openText(item, protected = true).text)
+				else readPreview(item, page).also { access.verify(item) }
 			}
 		} catch (e: CancellationException) {
 			throw e
+		} catch (_: UnsupportedText) {
+			failed = R.string.fm_binary
 		} catch (_: UnsupportedOperationException) {
 			failed = R.string.fm_unsupported
 		} catch (_: Exception) {
@@ -181,6 +186,10 @@ internal fun Preview(files: DeviceFiles, item: DiskItem, close: () -> Unit, exte
 						Modifier.fillMaxWidth().weight(1f, fill = false))
 					else Text(result.text, Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()))
 					if (item.file.isZip()) Text(stringResource(R.string.fm_zip_listing))
+					if (item.textPreview()) {
+						if (item.size > TEXT_LIMIT) Text(stringResource(R.string.fm_too_large))
+						else Action(R.string.fm_edit_text, edit)
+					}
 					if (result.limited) Text(stringResource(if (item.file.isZip()) R.string.fm_zip_limited else R.string.fm_limited))
 					if (result.pages > 1) Row(verticalAlignment = Alignment.CenterVertically) {
 						TextButton(onClick = { page-- }, enabled = page > 0) { Text("‹") }

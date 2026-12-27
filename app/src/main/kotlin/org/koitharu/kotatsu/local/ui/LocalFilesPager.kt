@@ -27,6 +27,7 @@ import org.koitharu.kotatsu.settings.compose.MiyorareTheme
 @Composable
 internal fun LocalFilesPager(
 	files: DeviceFiles,
+	editor: org.koitharu.kotatsu.local.files.FileEditorState,
 	overview: View,
 	collection: View,
 	resumed: Boolean,
@@ -47,7 +48,7 @@ internal fun LocalFilesPager(
 	}
 
 	MiyorareTheme {
-		if (browsing.value) FileManager(files, resumed, onPickFolder) { browsing.value = false }
+		if (browsing.value) FileManager(files, resumed, onPickFolder, editor) { browsing.value = false }
 		// Match Settings → Reader Journey. Keep both lists attached across a cancelled drag.
 		HorizontalPager(
 			state = pager,

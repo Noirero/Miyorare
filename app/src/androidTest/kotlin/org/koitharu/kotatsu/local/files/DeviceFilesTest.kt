@@ -7,6 +7,10 @@ import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onAllNodesWithText
@@ -347,6 +351,130 @@ class DeviceFilesTest {
 		} finally {
 			files.places.edit().putString(RECENT, saved).commit()
 		}
+	}
+
+	@Test fun placesAnalysisAndEditorRenderWithCustomRedAndEmerald() {
+		val files = manager()
+		val folder = phone.child("Documents").apply { mkdir() }
+		val source = folder.child("plan.txt").apply { writeText("Original") }
+		val previousRecent = files.places.getString(RECENT, null)
+		val appearance = listOf(MiyorareAppearance.KEY_DESIGN_STYLE, MiyorareAppearance.KEY_THEME_PRESET,
+			MiyorareAppearance.KEY_CUSTOM_ACCENT, MiyorareAppearance.KEY_MODERN_PALETTE_SOURCE)
+			.associateWith { prefs.getString(it, null) }
+		fun await(text: String) {
+			compose.waitUntil(15_000) { compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
+		}
+		fun tap(text: String) {
+			await(text)
+			compose.onNodeWithText(text).performClick()
+		}
+		fun checkColor(text: String, expected: Color) {
+			val pixels = compose.onNodeWithText(text).captureToImage().toPixelMap()
+			assertTrue("Palette for $text", (0 until pixels.height).any { y ->
+				(0 until pixels.width).any { x ->
+					val pixel = pixels[x, y]
+					kotlin.math.abs(pixel.red - expected.red) < 0.04f &&
+						kotlin.math.abs(pixel.green - expected.green) < 0.04f &&
+						kotlin.math.abs(pixel.blue - expected.blue) < 0.04f
+				}
+			})
+		}
+		fun closeWith(text: String) {
+			compose.onNode(hasText(app.getString(R.string.fm_close)) and
+				hasAnyAncestor(hasAnyDescendant(hasText(text)))).performClick()
+		}
+		val accents = mutableSetOf<Color>()
+		try {
+			for (preset in listOf(MiyorareThemePreset.CUSTOM, MiyorareThemePreset.EMERALD)) {
+				check(prefs.edit().putString(MiyorareAppearance.KEY_DESIGN_STYLE, MiyorareDesignStyle.MODERN.name)
+					.putString(MiyorareAppearance.KEY_THEME_PRESET, preset.name)
+					.putString(MiyorareAppearance.KEY_CUSTOM_ACCENT, "#FC0000")
+					.putString(MiyorareAppearance.KEY_MODERN_PALETTE_SOURCE, MiyorareModernPaletteSource.MATCH_THEME.name)
+					.commit())
+				ActivityScenario.launch(ComponentActivity::class.java).use { scenario ->
+					var primary = Color.Unspecified
+					var container = Color.Unspecified
+					val resumed = mutableStateOf(true)
+					scenario.onActivity { host ->
+						host.setContent {
+							MiyorareTheme {
+								primary = androidx.compose.material3.MaterialTheme.colorScheme.primary
+								container = androidx.compose.material3.MaterialTheme.colorScheme.primaryContainer
+								FileManager(files, resumed.value, {}) {}
+							}
+						}
+					}
+					val documents = app.getString(R.string.fm_documents)
+					await(documents)
+					accents.add(primary)
+					checkColor(documents, container)
+					tap(documents)
+					tap(app.getString(R.string.fm_analyze))
+					val largest = app.getString(R.string.fm_largest)
+					await(largest)
+					checkColor(largest, primary)
+					closeWith(largest)
+					tap(source.name)
+					tap(app.getString(R.string.fm_edit_text))
+					val original = source.readText()
+					await("UTF-8")
+					val changed = "Draft ${preset.name}"
+					compose.onNodeWithText(original).performTextReplacement(changed)
+					compose.waitForIdle()
+					checkColor(app.getString(R.string.fm_save), primary)
+					closeWith(changed)
+					tap(app.getString(R.string.fm_keep_editing))
+					assertEquals(original, source.readText())
+					compose.runOnIdle { resumed.value = false }
+					compose.onNodeWithText(changed).assertDoesNotExist()
+					compose.runOnIdle { resumed.value = true }
+					await(changed)
+					if (preset == MiyorareThemePreset.CUSTOM) {
+						closeWith(changed)
+						tap(app.getString(R.string.fm_discard))
+						assertEquals(original, source.readText())
+					} else {
+						tap(app.getString(R.string.fm_save))
+						compose.waitUntil(15_000) { source.readText() == changed }
+					}
+				}
+			}
+			assertEquals(2, accents.size)
+		} finally {
+			files.places.edit().putString(RECENT, previousRecent).commit()
+			check(prefs.edit().apply { appearance.forEach { (key, value) -> putString(key, value) } }.commit())
+		}
+	}
+
+	@Test fun toolsExcludePrivateLocationsAndLeaveDownloadOwnershipUntouched() = runBlocking(Dispatchers.IO) {
+		val secret = phone.child("Pictures").apply { mkdir() }
+		val privateFile = secret.child("hidden.txt").apply { writeText("secret") }
+		val folder = title(phone.child("indexed"))
+		own(folder)
+		val note = folder.child("metadata.txt").apply { writeText("read only") }
+		val owners = db.getFavouriteDownloadIndexDao()
+		val original = owners.findEntry(normal, id)
+		val files = manager()
+		val draft = files.openText(files.access().item(privateFile))
+		PrivateFavouritesIsolation.withSearchVisibilityMutation {
+			owners.upsert(FavouriteDownloadIndexEntity(id, privateSpace, secret.path))
+		}
+		val access = files.access()
+		assertNull(access.places().shortcuts[Shortcut.PICTURES])
+		assertFalse(phone.child("Download").exists())
+		val summary = access.analyze(phone, true)
+		assertEquals(1L, summary.folders)
+		assertEquals(3L, summary.files)
+		assertFalse(summary.largest.any { it.file.under(secret) })
+		assertTrue(runCatching { files.saveText(draft, "changed") }.isFailure)
+		assertEquals("secret", privateFile.readText())
+		val protected = files.openText(access.item(note))
+		assertFalse(protected.writable)
+		assertTrue(runCatching { files.saveText(protected, "changed") }.isFailure)
+		assertEquals("read only", note.readText())
+		assertEquals(original, owners.findEntry(normal, id))
+		assertEquals(secret.path, owners.findEntry(privateSpace, id)?.path)
+		assertFalse(files.pending())
 	}
 
 	@Test fun moveTrashAndUndoKeepOtherSpaceAndWaitForScan() = runBlocking(Dispatchers.IO) {
@@ -996,7 +1124,7 @@ class DeviceFilesTest {
 		try {
 			ActivityScenario.launch(ComponentActivity::class.java).use { scenario ->
 				scenario.onActivity { host ->
-					host.setContent { MiyorareTheme { FileManager(files, true, {}, {}) } }
+					host.setContent { MiyorareTheme { FileManager(files, true, {}) {} } }
 				}
 				fun tap(text: String) {
 					compose.waitUntil(15_000) { compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
