@@ -400,7 +400,8 @@ class FavouritesContainerViewModel @Inject constructor(
 	private fun downloadedFilters(filters: CountFilters, type: FavouriteContentType): Set<ListFilterOption> {
 		return buildSet {
 			filters.quick.filtersFor(type).filterTo(this) {
-				it != ListFilterOption.Downloaded && it != ListFilterOption.NOT_DOWNLOADED && it !is ListFilterOption.Source
+				it != ListFilterOption.Downloaded && it != ListFilterOption.NOT_DOWNLOADED &&
+					it !is ListFilterOption.Source && it !is ListFilterOption.Group
 			}
 			filters.sources[type].orEmpty().mapTo(this) { ListFilterOption.Source(MangaSource(it)) }
 			if (filters.hideNsfw) add(ListFilterOption.SFW)

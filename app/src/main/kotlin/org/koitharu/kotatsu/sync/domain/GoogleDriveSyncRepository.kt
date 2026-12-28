@@ -26,6 +26,7 @@ import org.koitharu.kotatsu.core.db.entity.MangaWithTags
 import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
 import org.koitharu.kotatsu.sync.data.model.SyncTrack
 import org.koitharu.kotatsu.core.prefs.AppSettings
+import org.koitharu.kotatsu.core.prefs.portableSettings
 import org.koitharu.kotatsu.core.prefs.SourceSettings
 import org.koitharu.kotatsu.reader.data.TapGridSettings
 import org.koitharu.kotatsu.sync.data.GoogleDriveApi
@@ -573,7 +574,7 @@ class GoogleDriveSyncRepository @Inject constructor(
 		val merged = SyncConfig(
 			revision = maxOf(localRevision, remoteRevision, 0L),
 			settings = mergeConfigMap(local.settings, remote?.settings, remoteWon)
-				.filterKeys { it !in EXCLUDED_SETTINGS_KEYS },
+				.portableSettings(),
 			readerGrid = mergeReaderGrid(local.readerGrid, remote?.readerGrid, remoteWon),
 			sourceSettings = mergeConfigList(local.sourceSettings, remote?.sourceSettings, remoteWon) { it.source },
 			mangaPrefs = mergeConfigList(local.mangaPrefs, remote?.mangaPrefs, remoteWon) { it.mangaId },
@@ -778,9 +779,7 @@ class GoogleDriveSyncRepository @Inject constructor(
 
 	private suspend fun applyConfig(config: SyncConfig, enabled: Set<SyncContent>) {
 		if (SyncContent.SETTINGS in enabled) {
-			val settings = config.settings.toMutableMap()
-			EXCLUDED_SETTINGS_KEYS.forEach { settings.remove(it) }
-			appSettings.upsertAll(settings.mapValues { it.value.rawValue() })
+			appSettings.upsertAll(config.settings.portableSettings().mapValues { it.value.rawValue() })
 			tapGridSettings.upsertAll(config.readerGrid.mapValues { it.value.rawValue() })
 			applySourceSettings(config.sourceSettings)
 		}
@@ -948,9 +947,7 @@ class GoogleDriveSyncRepository @Inject constructor(
 	private fun MangaWithTags.toBackup(): MangaBackup = MangaBackup(this)
 
 	private fun dumpAppSettings(): Map<String, BackupPrimitive> {
-		val map = appSettings.getAllValues().toMutableMap()
-		EXCLUDED_SETTINGS_KEYS.forEach { map.remove(it) }
-		return map.toSortedMap().mapNotNullValuesToBackup()
+		return appSettings.getAllValues().portableSettings().toSortedMap().mapNotNullValuesToBackup()
 	}
 
 	private fun dumpReaderGrid(): Map<String, BackupPrimitive> =
@@ -1020,7 +1017,5 @@ class GoogleDriveSyncRepository @Inject constructor(
 
 		/** Max times to re-merge when another device writes the file mid-sync, before a best-effort write. */
 		const val MAX_CONFLICT_RETRIES = 3
-
-		val EXCLUDED_SETTINGS_KEYS = AppSettings.SENSITIVE_BACKUP_KEYS
 	}
 }
