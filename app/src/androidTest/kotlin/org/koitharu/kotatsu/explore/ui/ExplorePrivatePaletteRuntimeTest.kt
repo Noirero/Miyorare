@@ -63,6 +63,8 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.Color as ComposeColor
+import org.koitharu.kotatsu.core.ui.warningTagColors
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.preference.PreferenceManager
@@ -508,6 +510,16 @@ class ExplorePrivatePaletteRuntimeTest {
 						assertEquals(MiyorareThemePreset.EMERALD, emerald.preset)
 						assertTrue(red.primary != emerald.primary)
 						assertEquals(emerald.primary, sourceMode(host).imageTintList!!.defaultColor)
+						val chips = host.layoutInflater.inflate(R.layout.fragment_filter_header, null)
+							.findViewById<ChipsView>(R.id.chips_tags)
+						val model = ChipsView.ChipModel(title = "Tag", tint = R.color.warning)
+						chips.setChips(listOf(model))
+						val chip = chips.getChildAt(0) as Chip
+						checkWarningChip(host, chip, emerald)
+						prefs.edit().putString(MiyorareAppearance.KEY_PRIVATE_FAVOURITES_THEME,
+							PrivateFavouritesThemePreset.FOLLOW_NORMAL.name).commit()
+						chips.setChips(listOf(model))
+						checkWarningChip(host, chip, red)
 					} finally {
 						host.intent.removeExtra(EXTRA_FAVOURITE_SPACE)
 					}
@@ -533,7 +545,7 @@ class ExplorePrivatePaletteRuntimeTest {
 				}
 			}
 		} finally {
-			prefs.edit().apply {
+			val restored = prefs.edit().apply {
 				saved.forEach { (key, value) ->
 					when (value) {
 						is Boolean -> putBoolean(key, value)
@@ -542,6 +554,8 @@ class ExplorePrivatePaletteRuntimeTest {
 					}
 				}
 			}.commit()
+			assertTrue(restored)
+			assertTrue(saved == keys.associateWith { prefs.all[it] })
 		}
 	}
 
@@ -780,7 +794,9 @@ class ExplorePrivatePaletteRuntimeTest {
 		chips.setChips(listOf(selected.copy(isChecked = false)))
 		assertEquals(palette.onSurfaceVariant, chip.currentTextColor)
 		chips.setChips(listOf(selected.copy(tint = R.color.warning)))
-		assertEquals(host.getColor(R.color.warning), chip.currentTextColor)
+		checkWarningChip(host, chip, palette)
+		chips.setChips(listOf(selected))
+		assertEquals(palette.onPrimaryContainer, chip.currentTextColor)
 
 		val indicators = MangaIndicatorsView(host)
 		indicators.bind(isSaved = true, isLocalSource = false, isFavorite = false)
@@ -789,6 +805,16 @@ class ExplorePrivatePaletteRuntimeTest {
 		val voice = TtsControlView(host).findViewById<MaterialButton>(R.id.button_voice_0)
 		voice.isChecked = true
 		assertEquals(palette.primary, voice.strokeColor!!.getColorForState(voice.drawableState, 0))
+	}
+
+	private fun checkWarningChip(host: Context, chip: Chip, palette: MiyorareViewPalette) {
+		val warning = warningTagColors(
+			ComposeColor(palette.surface), ComposeColor(palette.onSurface),
+			ComposeColor(host.getColor(R.color.miyorare_palette_warning)),
+		)
+		assertEquals(warning.text.toArgb(), chip.currentTextColor)
+		assertEquals(warning.fill.toArgb(), chip.chipBackgroundColor!!.defaultColor)
+		assertTrue(ColorUtils.calculateContrast(chip.currentTextColor, chip.chipBackgroundColor!!.defaultColor) >= 4.5)
 	}
 
 	@Test
