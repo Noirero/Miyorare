@@ -681,6 +681,9 @@
     <string name="pick_custom_file">Pilih file khusus</string>
     <string name="change_cover">Ganti penutup</string>
     <string name="theme_name_expressive">Ekspresif (Test)</string>
+    <string name="theme_name_monochrome">Monokrom</string>
+    <string name="theme_name_blood_eclipse">Gerhana Darah</string>
+    <string name="theme_name_ocean_trench">Palung Samudra</string>
     <string name="page_switch_timer">Halaman akan berganti setiap ~%d detik</string>
     <string name="expand">Memperluas</string>
     <string name="details_notes">Catatan</string>

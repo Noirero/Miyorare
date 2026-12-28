@@ -152,6 +152,9 @@ enum class MiyorareModernPaletteSource(
 	CLASSIC_LIME(ColorScheme.LIME),
 	CLASSIC_AMBER(ColorScheme.AMBER),
 	CLASSIC_SKY(ColorScheme.SKY),
+	CLASSIC_MONOCHROME(ColorScheme.MONOCHROME),
+	CLASSIC_BLOOD_ECLIPSE(ColorScheme.BLOOD_ECLIPSE),
+	CLASSIC_OCEAN_TRENCH(ColorScheme.OCEAN_TRENCH),
 	;
 
 	val isClassicDerived: Boolean

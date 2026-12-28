@@ -66,6 +66,7 @@ import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.prefs.VisualEffectLevel
 import org.koitharu.kotatsu.core.ui.LocalMiyorareVisualPalette
 import org.koitharu.kotatsu.core.ui.MiyorareVisualTokens
+import org.koitharu.kotatsu.core.ui.paletteTagTint
 import org.koitharu.kotatsu.core.ui.widgets.ChipsView
 import org.koitharu.kotatsu.settings.compose.rememberBooleanPref
 import org.koitharu.kotatsu.core.util.FileSize
@@ -509,7 +510,7 @@ private fun GenreTagChip(
 ) {
 	val palette = LocalMiyorareVisualPalette.current
 	val mangaTag = tag.data as? MangaTag
-	val warningColor = if (tag.tint != 0) colorResource(tag.tint) else null
+	val warningColor = if (tag.tint != 0) colorResource(LocalContext.current.paletteTagTint(tag.tint)) else null
 	val semanticColor = warningColor ?: actionColor
 	val chipShape = RoundedCornerShape(if (palette.isModern) 10.dp else 15.dp)
 	val chipContent: @Composable () -> Unit = {

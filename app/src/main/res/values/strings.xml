@@ -528,6 +528,9 @@
     <string name="theme_name_lime">Remon</string>
     <string name="theme_name_amber">Amber</string>
     <string name="theme_name_sky">Sky</string>
+    <string name="theme_name_monochrome">Monochrome</string>
+    <string name="theme_name_blood_eclipse">Blood Eclipse</string>
+    <string name="theme_name_ocean_trench">Ocean Trench</string>
     <string name="theme_name_asuka">Asuka</string>
     <string name="theme_name_mion">Mion</string>
     <string name="theme_name_rikka">Rikka</string>

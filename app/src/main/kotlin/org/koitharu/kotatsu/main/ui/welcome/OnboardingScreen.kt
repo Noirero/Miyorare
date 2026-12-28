@@ -57,6 +57,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -72,6 +73,7 @@ import org.koitharu.kotatsu.core.prefs.MiyorareModernPaletteSource
 import org.koitharu.kotatsu.core.prefs.MiyorareThemePreset
 import org.koitharu.kotatsu.core.prefs.VisualEffectLevel
 import org.koitharu.kotatsu.core.ui.LocalMiyorareVisualPalette
+import org.koitharu.kotatsu.core.ui.resolveClassicPaletteForMode
 import org.koitharu.kotatsu.settings.compose.MiyorarePalettePickerRow
 import org.koitharu.kotatsu.settings.compose.MiyorareVisualThemePickerRow
 
@@ -506,7 +508,7 @@ private fun WelcomeSlide(
                 color = colors.onSurface,
             )
             Spacer(Modifier.height(10.dp))
-            ColorSchemeStrip(selectedColorScheme, actions.onColorSchemeChange)
+            ColorSchemeStrip(selectedColorScheme, isDarkEnabled, actions.onColorSchemeChange)
         }
     }
 
@@ -718,6 +720,7 @@ private fun PreviewLine(widthFraction: Float, emphasized: Boolean) {
 @Composable
 private fun ColorSchemeStrip(
     selectedColorScheme: ColorScheme,
+    darkTheme: Boolean,
     onColorSchemeChange: (String) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -727,6 +730,7 @@ private fun ColorSchemeStrip(
             key = { it.name },
         ) { scheme ->
             val selected = scheme == selectedColorScheme
+            val swatch = schemeSwatch(scheme, darkTheme)
             Surface(
                 onClick = { onColorSchemeChange(scheme.name) },
                 modifier = Modifier.width(82.dp),
@@ -750,7 +754,7 @@ private fun ColorSchemeStrip(
                             .background(
                                 Brush.linearGradient(
                                     listOf(
-                                        schemeSwatch(scheme).copy(alpha = 0.90f),
+                                        swatch.copy(alpha = 0.90f),
                                         colors.surfaceVariant,
                                     ),
                                 ),
@@ -771,7 +775,7 @@ private fun ColorSchemeStrip(
                                 .padding(8.dp)
                                 .size(11.dp)
                                 .clip(CircleShape)
-                                .background(schemeSwatch(scheme)),
+                                .background(swatch),
                         )
                         if (selected) {
                             Surface(
@@ -805,7 +809,8 @@ private fun ColorSchemeStrip(
     }
 }
 
-private fun schemeSwatch(scheme: ColorScheme): Color = when (scheme) {
+@Composable
+private fun schemeSwatch(scheme: ColorScheme, darkTheme: Boolean): Color = when (scheme) {
     ColorScheme.DEFAULT -> Color(0xFF6D83A7)
     ColorScheme.EXPRESSIVE -> Color(0xFF6D79F7)
     ColorScheme.MIKU -> Color(0xFF3DB9B2)
@@ -820,6 +825,12 @@ private fun schemeSwatch(scheme: ColorScheme): Color = when (scheme) {
     ColorScheme.LIME -> Color(0xFF91C95C)
     ColorScheme.AMBER -> Color(0xFFEAB15A)
     ColorScheme.SKY -> Color(0xFF58BCEB)
+    ColorScheme.MONOCHROME, ColorScheme.BLOOD_ECLIPSE, ColorScheme.OCEAN_TRENCH -> {
+        val context = LocalContext.current
+        remember(context, scheme, darkTheme) {
+            context.resolveClassicPaletteForMode(scheme, darkTheme).primary
+        }
+    }
 }
 
 @Composable

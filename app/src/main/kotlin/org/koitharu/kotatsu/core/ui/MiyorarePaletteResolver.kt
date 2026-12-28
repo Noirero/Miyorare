@@ -2,11 +2,14 @@ package org.koitharu.kotatsu.core.ui
 
 import androidx.compose.material3.ColorScheme
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.lerp as composeLerp
 import org.koitharu.kotatsu.core.prefs.MiyorareAdaptivePalette
 import org.koitharu.kotatsu.core.prefs.MiyorareModernPaletteSource
 import org.koitharu.kotatsu.core.prefs.MiyorareThemePreset
 import org.koitharu.kotatsu.core.prefs.VisualEffectLevel
+import kotlin.math.cbrt
+import kotlin.math.pow
+import kotlin.math.roundToInt
 
 /**
  * Canonical Modern palette-source boundary.
@@ -48,6 +51,12 @@ fun resolveMiyorareThemeColors(
 		colorScheme = resolvedScheme,
 		visualPalette = resolvedScheme.toModernVisualPalette(
 			authored = authored.visualPalette,
+			preciseStops = when (paletteSource) {
+				MiyorareModernPaletteSource.CLASSIC_MONOCHROME,
+				MiyorareModernPaletteSource.CLASSIC_BLOOD_ECLIPSE,
+				MiyorareModernPaletteSource.CLASSIC_OCEAN_TRENCH -> true
+				else -> false
+			},
 			darkTheme = darkTheme,
 			amoled = amoled,
 		),
@@ -63,9 +72,13 @@ fun resolveMiyorareThemeColors(
  */
 private fun ColorScheme.toModernVisualPalette(
 	authored: MiyorareVisualPalette,
+	preciseStops: Boolean,
 	darkTheme: Boolean,
 	amoled: Boolean,
 ): MiyorareVisualPalette {
+	fun lerp(start: Color, end: Color, fraction: Float): Color =
+		if (preciseStops) opaqueOklabStop(start, end, fraction) else composeLerp(start, end, fraction)
+
 	val primaryColor = primary
 	val secondaryColor = secondary
 	val accentColor = tertiary
@@ -147,6 +160,40 @@ private fun ColorScheme.toModernVisualPalette(
 		accentGradientEnd = accentGradientEnd,
 		activeGradientStart = activeGradientStart,
 		activeGradientEnd = activeGradientEnd,
+	)
+}
+
+/**
+ * Interpolate opaque sRGB roles without packing the intermediate Oklab coordinates into
+ * half floats. The final Oklab matrix is linear, so we can mix the cube roots of LMS
+ * directly and round only once, when encoding the finished stop.
+ */
+private fun opaqueOklabStop(start: Color, end: Color, fraction: Float): Color {
+	fun linear(channel: Float): Double =
+		if (channel <= 0.04045f) channel / 12.92 else ((channel + 0.055) / 1.055).pow(2.4)
+	fun encode(channel: Double): Int {
+		val srgb = if (channel <= 0.0031308) 12.92 * channel else 1.055 * channel.pow(1.0 / 2.4) - 0.055
+		return (srgb.coerceIn(0.0, 1.0) * 255).roundToInt()
+	}
+	val r0 = linear(start.red)
+	val g0 = linear(start.green)
+	val b0 = linear(start.blue)
+	val r1 = linear(end.red)
+	val g1 = linear(end.green)
+	val b1 = linear(end.blue)
+	fun mix(r: Double, g: Double, b: Double): Double {
+		val a = cbrt(r * r0 + g * g0 + b * b0)
+		val z = cbrt(r * r1 + g * g1 + b * b1)
+		val value = a + (z - a) * fraction
+		return value * value * value
+	}
+	val l = mix(0.4122214708, 0.5363325363, 0.0514459929)
+	val m = mix(0.2119034982, 0.6806995451, 0.1073969566)
+	val s = mix(0.0883024619, 0.2817188376, 0.6299787005)
+	return Color(
+		red = encode(4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s),
+		green = encode(-1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s),
+		blue = encode(-0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s),
 	)
 }
 
