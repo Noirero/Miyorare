@@ -1250,6 +1250,40 @@ class LocalBackupIdentityTest {
 	}
 
 	@Test
+	fun blockedDiscordCleanupMasksStaleConsentAndRecoveryRequiresExplicitOptIn() {
+		val app = InstrumentationRegistry.getInstrumentation().targetContext
+		IsolatedPreferencesContext(app).use { context ->
+			val prefs = context.defaultPreferences
+			check(prefs.edit().putBoolean(AppSettings.KEY_DISCORD_RPC, true).commit())
+			val marker = DiscordRestore.pending(context)
+			DiscordRestore.begin(marker)
+			val failed = object : ContextWrapper(context) {
+				var failOnce = true
+				override fun getSharedPreferences(name: String, mode: Int): SharedPreferences {
+					val store = super.getSharedPreferences(name, mode)
+					if (store === prefs && failOnce) {
+						failOnce = false
+						error("Preferences unavailable during cleanup")
+					}
+					return store
+				}
+			}
+			val blocked = AppSettings(failed)
+			assertTrue(marker.exists())
+			assertTrue(prefs.getBoolean(AppSettings.KEY_DISCORD_RPC, false))
+			assertTrue(blocked.discordRestorePending)
+			assertFalse(blocked.isDiscordRpcEnabled)
+			val recovered = AppSettings(context)
+			assertFalse(marker.exists())
+			assertFalse(recovered.discordRestorePending)
+			assertFalse(prefs.contains(AppSettings.KEY_DISCORD_RPC))
+			assertFalse(recovered.isDiscordRpcEnabled)
+			check(prefs.edit().putBoolean(AppSettings.KEY_DISCORD_RPC, true).commit())
+			assertTrue(recovered.isDiscordRpcEnabled)
+		}
+	}
+
+	@Test
 	fun interruptedRestoreRetriesCleanupBeforeLegacyRecipientMigration() {
 		val app = InstrumentationRegistry.getInstrumentation().targetContext
 		IsolatedPreferencesContext(app).use { context ->

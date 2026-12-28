@@ -153,7 +153,8 @@ internal class DiscordSession(
 	private var renewal: Job? = null
 	private var pageDelay: Job? = null
 	private var pagePending = false
-	private var nonce: String? = null
+	// The worker must still own this publication when it reaches the Binder queue head.
+	@Volatile private var nonce: String? = null
 	private var pendingCoverStart: Long? = null
 	private var logoOnlyStart: Long? = null
 	private var timer: Job? = null
@@ -426,7 +427,15 @@ internal class DiscordSession(
 			sending?.cancel()
 			sending = scope.launch(calls) {
 				try {
-					if (card == null) removalSent = true
+					if (card == null) {
+						removalSent = true
+					} else {
+						if ((preference() ?: "com.discord") != recipient.first || !allowed()) {
+							dispatch { if (nonce == id) clear() }
+							return@launch
+						}
+						if (!isActive || nonce != id) return@launch
+					}
 					binding.send(frame)
 				} catch (_: Exception) {
 					dispatch {

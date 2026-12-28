@@ -6,6 +6,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -17,6 +21,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.koitharu.kotatsu.scrobbling.discord.ui.DiscordPrivacyWatch
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit
@@ -97,6 +102,125 @@ class DiscordSessionTest {
 			FakeLink(provider, listener).also { links.add(it) }
 		},
 	)
+
+	@Test
+	fun queuedPublicationRechecksConsentPauseAndRecipientBeforeSettingsCallback() = runTest {
+		for (change in listOf("off", "pause", "recipient")) {
+			enabled = true
+			paused = false
+			preferred = null
+			val queue = ArrayDeque<Runnable>()
+			val worker = Executor { queue.addLast(it) }.asCoroutineDispatcher()
+			fun drain() {
+				while (queue.isNotEmpty()) queue.removeFirst().run()
+			}
+			val session = session { worker }
+			session.update(illustrated)
+			val link = links.last()
+			link.accept()
+			runCurrent()
+			drain()
+			link.reply()
+			runCurrent()
+			assertEquals(DiscordTransportStatus.CONNECTED, session.status.value)
+
+			session.update(illustrated)
+			assertTrue(queue.isNotEmpty())
+			when (change) {
+				"off" -> enabled = false
+				"pause" -> paused = true
+				"recipient" -> preferred = variant.packageName
+			}
+			// The preference write is visible, but its observer has not run yet.
+			drain()
+			assertEquals(1, link.frames.size)
+			runCurrent()
+			drain()
+			assertEquals(2, link.frames.size)
+			assertTrue(JSONObject(link.frames.last()).getJSONObject("args").isNull("activity"))
+			link.reply("null")
+			runCurrent()
+			drain()
+			assertTrue(link.closed)
+			assertEquals(DiscordTransportStatus.ENDED, session.status.value)
+		}
+		assertTrue(failures.isEmpty())
+	}
+
+	@Test
+	fun stationaryReaderClearsOnObserverFailureAndTracksPrivateAfterRecovery() = runTest {
+		val session = session()
+		val watch = DiscordPrivacyWatch()
+		val decision = MutableStateFlow<DiscordSuppression?>(null)
+		val reading: DiscordReading = {
+			if (watch.unavailable) null else decision.value ?: illustrated
+		}
+		var subscriptions = 0
+		val changes = flow {
+			if (++subscriptions == 1) {
+				emit(decision.value)
+				throw IllegalStateException("Room temporarily unavailable")
+			}
+			emitAll(decision)
+		}
+		session.update(reading)
+		val first = links.single()
+		first.accept()
+		runCurrent()
+		first.reply()
+		runCurrent()
+		val observer = launch { watch.observe(changes, null) { session.update(reading) } }
+		runCurrent()
+		assertTrue(watch.unavailable)
+		assertTrue(JSONObject(first.frames.last()).getJSONObject("args").isNull("activity"))
+		first.reply("null")
+		advanceTimeBy(999)
+		runCurrent()
+		assertEquals(1, subscriptions)
+		assertEquals(1, links.size)
+		advanceTimeBy(1)
+		runCurrent()
+		assertFalse(watch.unavailable)
+		assertEquals(2, subscriptions)
+		assertEquals(2, links.size)
+		val second = links.last()
+		second.accept()
+		runCurrent()
+		second.reply()
+		runCurrent()
+		assertEquals(DiscordTransportStatus.CONNECTED, session.status.value)
+		decision.value = DiscordSuppression.PRIVATE
+		runCurrent()
+		assertTrue(JSONObject(second.frames.last()).getJSONObject("args").isNull("activity"))
+		second.reply("null")
+		runCurrent()
+		assertEquals(DiscordTransportStatus.PRIVATE, session.status.value)
+		observer.cancelAndJoin()
+		session.stop(reading)
+		decision.value = null
+		advanceUntilIdle()
+		assertEquals(2, links.size)
+	}
+
+	@Test
+	fun observerRetryDelayIsCappedAndReaderStopCancelsBackoff() = runTest {
+		val watch = DiscordPrivacyWatch()
+		val attempts = mutableListOf<Long>()
+		var refreshes = 0
+		val observer = launch {
+			watch.observe(flow {
+				attempts += testScheduler.currentTime
+				throw IllegalStateException("Room unavailable")
+			}, null) { refreshes++ }
+		}
+		advanceTimeBy(48_000)
+		assertEquals(listOf(0L, 1000L, 3000L, 7000L, 15000L, 31000L, 47000L), attempts)
+		assertTrue(watch.unavailable)
+		assertEquals(1, refreshes)
+		observer.cancelAndJoin()
+		advanceTimeBy(60_000)
+		assertEquals(7, attempts.size)
+	}
 
 	@Test
 	fun privacyReasonWaitsForClearAndCannotMaskFailureOnAnotherRefresh() = runTest {

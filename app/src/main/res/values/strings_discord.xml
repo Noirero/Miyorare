@@ -11,6 +11,7 @@
     <string name="discord_button_view_miyorare">View Miyorare</string>
 
     <string name="discord_rich_presence">Discord Rich Presence</string>
+    <string name="discord_restore_pending">Sharing is off while restored settings are being cleared. Restart the app to retry, then turn sharing on manually.</string>
     <string name="discord_connection_status">Connection status</string>
     <string name="discord_connected">Connected to Discord</string>
     <string name="discord_off">Sharing is off</string>
