@@ -1,7 +1,6 @@
 package org.koitharu.kotatsu.favourites.groups.ui
 
 import android.content.Context
-import android.graphics.Color
 import android.graphics.Rect
 import android.text.TextUtils
 import android.util.AttributeSet
@@ -66,11 +65,11 @@ internal class GroupGridLayout(context: Context, attrs: AttributeSet) : Constrai
 		views.textViewTitle.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
 		views.textViewTitle.setPadding(views.textViewTitle.paddingLeft, views.textViewTitle.paddingTop,
 			views.textViewTitle.paddingRight, views.textViewTitle.paddingTop)
-		fun compactText() = TextView(context).apply {
+		fun compactText(tint: Int) = TextView(context).apply {
 			includeFontPadding = false
 			maxLines = 1
 			ellipsize = TextUtils.TruncateAt.END
-			setTextColor(Color.WHITE)
+			setTextColor(tint)
 		}
 		val palette = context.miyorareViewPaletteFromPreferences()
 		val glass = palette?.neonGlass()
@@ -79,8 +78,8 @@ internal class GroupGridLayout(context: Context, attrs: AttributeSet) : Constrai
 		val surface = palette?.background ?: context.getColor(R.color.favourite_cover_protection)
 		val accent = palette?.customAccentIdentity ?: palette?.primary ?: stroke
 		val panel = GroupPanelColors(surface, palette?.onSurface ?: surface, accent, accent)
-		shortTitle = compactText()
-		shortCount = compactText().apply { setTextColor(panel.memberAccent) }
+		shortTitle = compactText(panel.secondary)
+		shortCount = compactText(panel.memberAccent)
 		strip = LinearLayout(context).apply {
 			importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
 			gravity = Gravity.CENTER_VERTICAL or Gravity.END

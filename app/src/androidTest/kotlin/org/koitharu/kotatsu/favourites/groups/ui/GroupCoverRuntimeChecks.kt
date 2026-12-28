@@ -325,6 +325,7 @@ private fun checkGroupGridSizes(context: Context, resolver: ItemSizeResolver) {
 	val saved = keys.associateWith { prefs.getString(it, null) }
 	val sync = MiyorareAppearance.KEY_CUSTOM_BACKGROUND_COLOR_SYNC
 	val oldSync = if (prefs.contains(sync)) prefs.getBoolean(sync, true) else null
+	val originalConfig = Configuration(context.resources.configuration)
 	val listener = object : MangaDetailsClickListener {
 		override fun onReadClick(manga: Manga, view: View) = Unit
 		override fun onTagClick(manga: Manga, tag: MangaTag, view: View) = Unit
@@ -350,6 +351,7 @@ private fun checkGroupGridSizes(context: Context, resolver: ItemSizeResolver) {
 			for (font in listOf(1f, 1.5f, 2f)) {
 				val host = ContextThemeWrapper(context, R.style.Theme_Kotatsu)
 				host.applyOverrideConfiguration(Configuration().apply { fontScale = font })
+				assertEquals(font, host.resources.configuration.fontScale, 0f)
 				val parent = FrameLayout(host)
 				val opened = mutableListOf<Long>()
 				val actions = LibraryGroupCoverActions(MiyorareDesignStyle.MODERN, FavouriteSpace.NORMAL, { false }, { opened.add(it) })
@@ -410,6 +412,7 @@ private fun checkGroupGridSizes(context: Context, resolver: ItemSizeResolver) {
 							it !== title && it.isVisible && it.text.toString() == group.title
 						}
 						assertEquals(1, compact.lineCount)
+						assertEquals(expected.secondary, compact.currentTextColor)
 						assertTrue(compact.textSize >= density * 10f)
 						assertTrue(compact.width > 0)
 						val number = (compact.parent as ViewGroup).getChildAt(1) as TextView
@@ -472,6 +475,12 @@ private fun checkGroupGridSizes(context: Context, resolver: ItemSizeResolver) {
 		val edit = prefs.edit()
 		for ((key, value) in saved) edit.putString(key, value)
 		if (oldSync == null) edit.remove(sync) else edit.putBoolean(sync, oldSync)
-		edit.apply()
+		assertTrue(edit.commit())
+		assertEquals(saved, keys.associateWith { prefs.getString(it, null) })
+		assertEquals(oldSync, prefs.all[sync])
+		val restored = context.resources.configuration
+		assertEquals(originalConfig.fontScale, restored.fontScale, 0f)
+		assertEquals(originalConfig.uiMode, restored.uiMode)
+		assertEquals(originalConfig.locales, restored.locales)
 	}
 }
