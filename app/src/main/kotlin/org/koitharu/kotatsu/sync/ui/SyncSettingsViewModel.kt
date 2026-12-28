@@ -5,6 +5,7 @@ import android.content.Intent
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.drop
@@ -16,6 +17,7 @@ import org.koitharu.kotatsu.core.util.ext.call
 import org.koitharu.kotatsu.sync.data.GoogleDriveAuth
 import org.koitharu.kotatsu.sync.data.SyncSettings
 import org.koitharu.kotatsu.sync.data.model.SyncContent
+import org.koitharu.kotatsu.sync.domain.DriveDeletion
 import org.koitharu.kotatsu.sync.domain.GoogleDriveSyncRepository
 import org.koitharu.kotatsu.sync.domain.SyncAuthPolicy
 import org.koitharu.kotatsu.sync.domain.SyncResult
@@ -60,6 +62,8 @@ class SyncSettingsViewModel @Inject constructor(
 
 	val uiState = MutableStateFlow(readState())
 	val isSyncing = repository.isSyncing
+	val isDeleting = repository.isDeleting
+	internal val deletionResult = MutableStateFlow<DriveDeletion?>(null)
 	val events = MutableEventFlow<SyncEvent>()
 
 	private var pendingRecoveryAction: ForegroundAction? = null
@@ -147,17 +151,21 @@ class SyncSettingsViewModel @Inject constructor(
 				repository.signOut()
 				scheduler.unschedule()
 			}
-			events.call(SyncEvent.Error(context.getString(R.string.sync_sign_in_required)))
+			if (action == ForegroundAction.DELETE_REMOTE) deletionResult.value = DriveDeletion.SignInRequired
+			else events.call(SyncEvent.Error(context.getString(R.string.sync_sign_in_required)))
 		}
 		refresh()
 		false
+	} catch (e: CancellationException) {
+		throw e
 	} catch (e: Exception) {
 		if (action == ForegroundAction.SYNC_AFTER_SIGN_IN) {
 			pendingAccount = null
 			repository.signOut()
 			scheduler.unschedule()
 		}
-		events.call(SyncEvent.Error(e.message ?: e.javaClass.simpleName))
+		if (action == ForegroundAction.DELETE_REMOTE) deletionResult.value = DriveDeletion.Unverified
+		else events.call(SyncEvent.Error(e.message ?: e.javaClass.simpleName))
 		refresh()
 		false
 	}
@@ -177,17 +185,9 @@ class SyncSettingsViewModel @Inject constructor(
 	}
 
 	private suspend fun runDeleteRemote() {
-		when (val result = repository.deleteRemoteData()) {
-			SyncResult.Success -> {
-				syncSettings.isAuthorizationRequired = false
-				events.call(SyncEvent.Message(R.string.sync_data_deleted))
-			}
-			SyncResult.SignInRequired -> {
-				syncSettings.isAuthorizationRequired = true
-				events.call(SyncEvent.Error(context.getString(R.string.sync_sign_in_required)))
-			}
-			is SyncResult.Error -> events.call(SyncEvent.Error(result.message))
-		}
+		val result = repository.deleteRemoteData()
+		if (result == DriveDeletion.SignInRequired) syncSettings.isAuthorizationRequired = true
+		deletionResult.value = result
 	}
 
 	fun signOut() {
@@ -243,7 +243,9 @@ class SyncSettingsViewModel @Inject constructor(
 	}
 
 	fun deleteAllData() {
+		if (isDeleting.value) return
 		if (!auth.hasUsableSession()) {
+			deletionResult.value = DriveDeletion.SignInRequired
 			refresh()
 			return
 		}

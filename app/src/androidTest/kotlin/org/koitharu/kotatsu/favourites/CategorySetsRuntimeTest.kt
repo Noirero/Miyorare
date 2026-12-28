@@ -1,9 +1,15 @@
 package org.koitharu.kotatsu.favourites
 
+import androidx.room.withTransaction
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import dagger.hilt.android.testing.HiltAndroidRule
 import dagger.hilt.android.testing.HiltAndroidTest
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
@@ -16,10 +22,12 @@ import org.koitharu.kotatsu.SampleData
 import org.koitharu.kotatsu.backup.local.data.LocalBackupRepository
 import org.koitharu.kotatsu.backup.local.data.model.CategoryBackup
 import org.koitharu.kotatsu.backup.local.data.model.CategorySetBackup
+import org.koitharu.kotatsu.backup.local.data.model.MangaBackup
 import org.koitharu.kotatsu.backup.local.domain.BackupSection
 import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.favourites.data.*
 import org.koitharu.kotatsu.favourites.domain.*
+import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSecurityStore
 import org.koitharu.kotatsu.history.data.HistoryEntity
 import org.koitharu.kotatsu.list.domain.ListSortOrder
@@ -27,6 +35,10 @@ import org.koitharu.kotatsu.stats.data.StatsEntity
 import org.koitharu.kotatsu.sync.data.SyncSettings
 import org.koitharu.kotatsu.sync.data.model.*
 import org.koitharu.kotatsu.sync.domain.GoogleDriveSyncRepository
+import org.koitharu.kotatsu.sync.domain.SyncMerger
+import org.koitharu.kotatsu.sync.domain.encodeDrivePayload
+import org.koitharu.kotatsu.sync.domain.expandFavouriteDeletions
+import org.koitharu.kotatsu.sync.domain.scrubPrivateOnly
 import java.io.ByteArrayOutputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
@@ -639,5 +651,126 @@ class CategorySetsRuntimeTest {
 		assertEquals(second.syncKey, repository.getCategorySet(id, normal).syncKey)
 		assertEquals("SECRET_CATEGORY", database.getFavouriteCategoriesDao().find(privateId.toInt()).title)
 		assertEquals(exported.syncKey, sync.localCategories().single().syncKey)
+	}
+
+	private fun driveManga(id: Long) = MangaBackup(
+		id = id, title = "Fixture $id", url = "/fixture/$id", publicUrl = "/fixture/$id", coverUrl = "", source = "FIXTURE",
+	)
+
+	private suspend fun drivePayload(applied: SyncSnapshot, excluded: Set<Long>): SyncSnapshot {
+		val json = Json { encodeDefaults = true }
+		val upload = applied.scrubPrivateOnly(database.getMangaDao().privateOnlyExportIds().toSet())
+		val bytes = json.encodeDrivePayload(upload, database.getMangaDao().privateOnlyExportIds().toSet())
+		val wire = bytes.decodeToString()
+		for (id in excluded) {
+			assertFalse("Fixture $id" in wire)
+			assertFalse("/fixture/$id" in wire)
+		}
+		return json.decodeFromString(SyncSnapshot.serializer(), wire).expandFavouriteDeletions()
+	}
+
+	@Test fun driveMoveBeforeApplyWithDeletionSync() = driveMoveBeforeApply(true)
+
+	@Test fun driveMoveBeforeApplyWithoutDeletionSync() = driveMoveBeforeApply(false)
+
+	private fun driveMoveBeforeApply(propagate: Boolean) = runBlocking {
+		syncSettings.isDeletionSyncDisabled = !propagate
+		val first = category("One", main())
+		val second = category("Two", main())
+		val vault = category("Other", main(privateSpace))
+		val normalDao = database.getFavouritesDao()
+		val privateDao = database.getPrivateFavouritesDao()
+		val now = System.currentTimeMillis()
+		fun row(id: Long) = FavouriteEntity(id, first, 3, false, now - 20, 0)
+		fun hidden(id: Long) = PrivateFavouriteEntity(id, vault, 1, false, now, 0)
+		for (id in 1L..6L) database.getMangaDao().upsert(driveManga(id).toEntity())
+		for (id in 1L..5L) normalDao.upsert(row(id))
+		// 2 is dual-space. 3 starts isolated with a Normal tombstone, then returns.
+		privateDao.upsert(hidden(2))
+		privateDao.upsert(hidden(3))
+		normalDao.upsert(row(3).copy(deletedAt = now - 10))
+		val before = sync.favouriteVersions()
+		val owners = database.getMangaDao().privateOnlyExportIds().toSet()
+		assertTrue(1L !in owners && 2L !in owners && 3L in owners && 6L !in owners)
+		val local = SyncSnapshot(
+			categorySets = sync.localCategorySets(), categories = sync.localCategories(),
+			favourites = before.values.map { SyncFavourite(it, driveManga(it.mangaId)) },
+		)
+		// A clock ahead of this device would win an ordinary timestamp merge.
+		val future = now + 86_400_000L
+		val remote = local.copy(favourites = (1L..7L).map { id ->
+			if (id == 3L) SyncFavouriteDeletion(id, first, future).asFavourite()
+			else SyncFavourite(row(id).copy(createdAt = future), driveManga(id))
+		} + SyncFavourite(row(1).copy(categoryId = second, createdAt = future), driveManga(1)))
+		val state = SyncMerger.mergeFavouriteState(local, remote.scrubPrivateOnly(owners), propagate)
+		val pending = local.copy(favourites = state.favourites).scrubPrivateOnly(owners)
+		assertTrue(pending.favourites.any { it.mangaId == 1L && it.deletedAt == 0L })
+		val resume = CompletableDeferred<Unit>()
+		val apply = async(start = CoroutineStart.UNDISPATCHED) {
+			resume.await()
+			sync.applyToDatabase(pending, false, setOf(SyncContent.FAVOURITES), before)
+		}
+		database.withTransaction {
+			privateDao.upsert(hidden(1))
+			normalDao.delete(1)
+			privateDao.delete(3)
+			normalDao.upsert(row(3))
+			normalDao.upsert(row(4).copy(isPinned = true, sortKey = 77))
+			normalDao.delete(5)
+			// This title has never had a local Normal row. Version comparison alone misses it.
+			privateDao.upsert(hidden(6))
+		}
+		resume.complete(Unit)
+		val applied = apply.await()
+		assertTrue(applied.favourites.none { it.mangaId in setOf(1L, 6L) && it.manga != null })
+		val finalRows = sync.favouriteVersions()
+		assertTrue(database.getMangaDao().privateOnlyExportIds().toSet().containsAll(setOf(1L, 6L)))
+		assertTrue(finalRows.getValue(1L to first).deletedAt > 0)
+		assertFalse((1L to second) in finalRows || (6L to first) in finalRows)
+		assertTrue(finalRows.getValue(5L to first).deletedAt > 0)
+		assertTrue(privateDao.findCategoriesIds(2).contains(vault))
+		assertTrue(privateDao.findCategoriesIds(3).isEmpty())
+		assertTrue(finalRows.getValue(3L to first) == row(3))
+		assertTrue(finalRows.getValue(4L to first) == row(4).copy(isPinned = true, sortKey = 77))
+		val payload = drivePayload(applied, setOf(1L, 6L))
+		val active = payload.favourites.filter { it.deletedAt == 0L }
+		assertTrue(active.map { it.mangaId }.toSet() == setOf(2L, 3L, 4L, 7L))
+		for (item in active) assertTrue(finalRows[item.mangaId to item.categoryId] == item.toEntity())
+		val deleted = payload.favourites.filter { it.deletedAt != 0L }
+		assertTrue(deleted.map { it.mangaId }.toSet() == if (propagate) setOf(1L, 5L) else emptySet<Long>())
+		if (propagate) {
+			val removal = deleted.single { it.mangaId == 1L }
+			assertNull(removal.manga)
+			assertTrue(removal.deletedAt == finalRows.getValue(1L to first).deletedAt)
+		}
+	}
+
+	@Test fun driveMoveQueuedDuringApplyIsScrubbedAtUpload() = runBlocking {
+		val first = category("One", main())
+		val vault = category("Other", main(privateSpace))
+		val before = sync.favouriteVersions()
+		val initialOwners = database.getMangaDao().privateOnlyExportIds().toSet()
+		val pending = SyncSnapshot(
+			categorySets = sync.localCategorySets(), categories = sync.localCategories(),
+			favourites = listOf(SyncFavourite(1, first, 0, false, 100, 0, driveManga(1))),
+		).scrubPrivateOnly(initialOwners)
+		// The search barrier opens inside the actual write just before the first transition.
+		// This independent writer queues behind Room and commits before payload encoding.
+		val move = async(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+			withTimeout(15_000) {
+				PrivateFavouritesIsolation.searchRevision.first { it.mutations > 0 }
+				database.withTransaction {
+					check(database.getFavouritesDao().findCategoriesIds(1).contains(first))
+					database.getPrivateFavouritesDao().upsert(PrivateFavouriteEntity(1, vault, 1, false, 200, 0))
+					database.getFavouritesDao().delete(1)
+				}
+			}
+		}
+		val applied = sync.applyToDatabase(pending, false, setOf(SyncContent.FAVOURITES), before)
+		move.await()
+		assertTrue(applied.favourites.single().deletedAt == 0L)
+		assertTrue(sync.favouriteVersions().getValue(1L to first).deletedAt > 0)
+		assertTrue(database.getMangaDao().privateOnlyExportIds().contains(1L))
+		assertTrue(drivePayload(applied, setOf(1L)).favourites.isEmpty())
 	}
 }
