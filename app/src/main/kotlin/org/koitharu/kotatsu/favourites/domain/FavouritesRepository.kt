@@ -99,6 +99,13 @@ class FavouritesRepository @Inject constructor(
 			db.getFavouritesDao().findMemberships()
 		}
 
+	internal suspend fun visibleMemberships(space: FavouriteSpace, filters: Set<ListFilterOption>): List<FavouriteMembership> =
+		if (space == FavouriteSpace.PRIVATE) {
+			db.getPrivateFavouritesDao().findVisibleMemberships(filters)
+		} else {
+			db.getFavouritesDao().findVisibleMemberships(filters)
+		}
+
 	/** Match getMemberships across all categories, but only for the current grid window. */
 	suspend fun getMembershipIds(space: FavouriteSpace, ids: List<Long>): Set<Long> {
 		if (ids.isEmpty()) return emptySet()

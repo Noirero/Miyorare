@@ -18,7 +18,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.plus
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.model.getLanguageCode
-import org.koitharu.kotatsu.core.model.isNovelContent
+import org.koitharu.kotatsu.local.data.visibleLocalItems
 import org.koitharu.kotatsu.core.parser.MangaDataRepository
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.prefs.ListMode
@@ -121,10 +121,11 @@ class LocalFavouritesListViewModel @Inject constructor(
 	private val pagingState = combine(pinnedIds, limit) { pinned, pageLimit -> pinned to pageLimit }
 
 	private val localItemsWithSkipped = combine(
-		localFavouritesRepository.items(favouriteSpace),
+		localFavouritesRepository.shelfEntries(favouriteSpace),
 		localFavouritesRepository.skippedFolderCount(favouriteSpace),
 		contentTypeStore.shelfFilter(favouriteSpace),
-	) { items, skipped, filter -> Triple(items, skipped, filter) }
+		settings.observeAsFlow(AppSettings.KEY_DISABLE_NSFW) { isNsfwContentDisabled },
+	) { items, skipped, filter, hideNsfw -> Triple(items, skipped, filter to hideNsfw) }
 
 	override val content = combine(
 		localItemsWithSkipped,
@@ -133,9 +134,10 @@ class LocalFavouritesListViewModel @Inject constructor(
 		pagingState,
 		displayOptions,
 	) { itemsWithSkipped, mode, query, paging, display ->
-		val (items, skippedFolders, filter) = itemsWithSkipped
+		val (items, skippedFolders, visibility) = itemsWithSkipped
+		val (filter, hideNsfw) = visibility
 		val (pinned, pageLimit) = paging
-		val matching = filter.filterLocal(items.skipNsfwIfNeeded()) { it.isNovelContent }
+		val matching = items.visibleLocalItems(filter, hideNsfw)
 		val searched = searchMatcher.filter(matching, query)
 		val pinnedSet = pinned.toHashSet()
 		val ordered = if (pinnedSet.isEmpty()) {
@@ -182,12 +184,13 @@ class LocalFavouritesListViewModel @Inject constructor(
 				(mode == ListMode.GRID || mode == ListMode.COVER_ONLY)
 			val libraryIds = if (usePermanentStatus) favouritesRepository.getMemberships(favouriteSpace)
 				.mapTo(HashSet()) { it.mangaId } else emptySet()
-			prefetchDetailsSnapshots(visible)
+			val novelIds = items.asSequence().filter { it.isNovel }.map { it.manga.id }.toHashSet()
+			prefetchDetailsSnapshots(visible, novelIds)
 			val cardSnapshot = unreadCounter.getSnapshot(
 				mangaIds = visible.map { it.id },
 				includeUnread = display.showUnread || settings.progressIndicatorMode == org.koitharu.kotatsu.core.prefs.ProgressIndicatorMode.CHAPTERS_READ,
 				space = favouriteSpace,
-                legacyNovelIds = visible.asSequence().filter { it.isNovelContent }.map { it.id }.toSet(),
+                legacyNovelIds = visible.asSequence().filter { it.id in novelIds }.map { it.id }.toSet(),
 			)
 			ArrayList<ListModel>(visible.size).also { result ->
 				mangaListMapper.toListModelList(
@@ -297,13 +300,13 @@ class LocalFavouritesListViewModel @Inject constructor(
 		settings.setPinnedFavourites(pinnedPreferenceId, updated)
 	}
 
-	private fun prefetchDetailsSnapshots(items: List<Manga>) {
+	private fun prefetchDetailsSnapshots(items: List<Manga>, novelIds: Set<Long>) {
 		val missing = items.filterNot { detailsNavigationCache.containsLocalManga(it.id) }
 		if (missing.isEmpty()) return
 		detailsPrefetchJob?.cancel()
 		detailsPrefetchJob = viewModelScope.launch(Dispatchers.IO) {
 			val snapshots = missing.mapNotNull { item ->
-				if (item.isNovelContent) {
+				if (item.id in novelIds) {
 					// Local EPUB collections can contain hundreds of chapter archives. Keep the lightweight
 					// list item in the navigation cache and parse the book only after the user opens it.
 					item

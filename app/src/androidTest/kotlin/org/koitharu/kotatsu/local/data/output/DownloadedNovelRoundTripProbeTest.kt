@@ -9,6 +9,9 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.koitharu.kotatsu.core.model.MangaSource
+import org.koitharu.kotatsu.favourites.domain.FavouriteShelfFilter
+import org.koitharu.kotatsu.local.data.toShelfEntry
+import org.koitharu.kotatsu.local.data.visibleLocalItems
 import org.koitharu.kotatsu.local.data.input.LocalMangaParser
 import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.parsers.model.MangaChapter
@@ -21,6 +24,37 @@ import java.util.zip.ZipFile
  * source HTML -> LocalNovelEpubOutput -> LocalMangaParser -> file+zip URL -> reader-style HTML parse.
  */
 class DownloadedNovelRoundTripProbeTest {
+
+	@Test
+	fun extensionlessLocalEpubFolderRetainsItsTypeWithoutLoadingChapters() = runTest {
+		val root = Files.createTempDirectory("local-shelf").toFile()
+		try {
+			val folder = File(root, "Lokal/Judul").apply { check(mkdirs()) }
+			val html = File(root, "source.html").apply { writeText("<p>First chapter</p>") }
+			val chapter = chapter()
+			val output = LocalNovelEpubOutput(File(folder, "01.epub"), manga(chapter))
+			try {
+				output.addPage(IndexedValue(0, chapter), html, 0, null)
+				output.finish()
+			} finally {
+				output.close()
+			}
+			val local = requireNotNull(LocalMangaParser.getOrNull(folder)).getManga(withDetails = false)
+			assertEquals(folder, local.file)
+			assertTrue(local.manga.chapters.isNullOrEmpty())
+			val entries = listOf(local.toShelfEntry())
+			for (filter in FavouriteShelfFilter.entries) {
+				val expected = if (filter == FavouriteShelfFilter.MANGA) emptyList() else listOf(local.manga)
+				assertEquals(expected, entries.visibleLocalItems(filter, hideNsfw = false))
+			}
+			val adult = local.manga.copy(contentRating = org.koitharu.kotatsu.parsers.model.ContentRating.ADULT)
+			val restricted = listOf(local.copy(manga = adult).toShelfEntry())
+			assertTrue(restricted.visibleLocalItems(FavouriteShelfFilter.BOTH, hideNsfw = true).isEmpty())
+		} finally {
+			root.deleteRecursively()
+		}
+	}
+
 
 	@Test
 	fun downloadedNovelXhtmlSurvivesEpubLocalParserAndReaderParse() = runTest {
