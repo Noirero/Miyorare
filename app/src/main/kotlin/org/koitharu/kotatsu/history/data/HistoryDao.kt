@@ -373,9 +373,13 @@ abstract class HistoryDao : MangaQueryBuilder.ConditionCallback {
 	)
 	abstract suspend fun findAllForSync(): List<HistoryEntity>
 
-	/** Remote sync may update reading progress, but it must not overwrite local History privacy ownership. */
-	suspend fun upsertForSync(entity: HistoryEntity) {
+	/** Check the actual row before preparing the parent or changing any cursor fields. */
+	@Transaction
+	open suspend fun upsertForSync(entity: HistoryEntity, prepareParent: suspend () -> Unit = {}): Boolean {
+		if (!entity.canImportOver(findIncludingDeleted(entity.mangaId))) return false
+		prepareParent()
 		upsert(entity)
+		return true
 	}
 
 	@Query(

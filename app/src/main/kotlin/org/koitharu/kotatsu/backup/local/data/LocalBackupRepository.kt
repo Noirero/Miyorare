@@ -75,7 +75,9 @@ import org.koitharu.kotatsu.favourites.domain.FavouriteContentType
 import org.koitharu.kotatsu.favourites.domain.FavouriteContentTypeStore
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSecurityStore
+import org.koitharu.kotatsu.history.data.HISTORY_OWNER_CONFLICT
 import org.koitharu.kotatsu.history.data.HistoryEntity
+import org.koitharu.kotatsu.history.data.canImportOver
 import org.koitharu.kotatsu.stats.data.preparePendingStats
 import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
 import org.koitharu.kotatsu.reader.data.TapGridSettings
@@ -392,10 +394,14 @@ class LocalBackupRepository @Inject constructor(
 						validateIdentity = { item, manga -> requireMangaReference("HISTORY", manga.id, item.mangaId) },
 					) { item ->
 						val incoming = item.toEntity()
+						val dao = getHistoryDao()
+						val local = dao.findIncludingDeleted(item.mangaId)
+						check(incoming.canImportOver(local)) { HISTORY_OWNER_CONFLICT }
 						// ZIP entries can arrive in any order. Keep the local cursor until we know
 						// which links and chapter lists belong to this restore.
-						if (BackupSection.SCROBBLING !in sections) getHistoryDao().upsert(incoming)
-						else if (getHistoryDao().insert(incoming) == -1L) historyConflicts[item.mangaId] = incoming
+						if (local == null) dao.insert(incoming)
+						else if (BackupSection.SCROBBLING !in sections) dao.update(incoming)
+						else historyConflicts[item.mangaId] = incoming
 					}
 
 					BackupSection.CATEGORIES -> restoreCategories(
@@ -537,7 +543,9 @@ class LocalBackupRepository @Inject constructor(
 			historyConflicts.keys.retainAll(restoredMangaIds)
 			// Unlinked rows retain ordinary backup semantics and the existing batch/fallback path.
 			val unlinked = historyConflicts.values.asSequence().filter { it.mangaId !in restoredLinks }
-			val restored = unlinked.restoreToDb { getHistoryDao().upsert(it) }
+			val restored = unlinked.restoreToDb {
+				check(getHistoryDao().upsertForSync(it)) { HISTORY_OWNER_CONFLICT }
+			}
 			for (failure in restored.failures) result += CompositeResult.failure(failure)
 			trackerProgress.restore(restoredLinks, historyConflicts) { result += CompositeResult.failure(it) }
 		}
