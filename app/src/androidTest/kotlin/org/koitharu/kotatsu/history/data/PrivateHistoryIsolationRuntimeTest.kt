@@ -29,6 +29,7 @@ import org.koitharu.kotatsu.SampleData
 import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.core.db.entity.toEntity
 import org.koitharu.kotatsu.core.db.migrations.Migration50To51
+import org.koitharu.kotatsu.core.model.UnknownMangaSource
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.favourites.domain.FavouritesRepository
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
@@ -59,7 +60,13 @@ class PrivateHistoryIsolationRuntimeTest {
 
 	@Test
 	fun dualMembershipUsesOnlyActiveOwnedProgressAcrossLibraryProjections() = runBlocking {
-		val books = (0..5).map { SampleData.manga.copy(id = 986000L + it, title = "Fixture $it") }
+		// Downloaded selects canonical rows and excludes the LOCAL source in SampleData.
+		val books = (0..5).map {
+			SampleData.manga.copy(
+				id = 986000L + it, title = "Fixture $it", url = "/fixture/$it",
+				source = UnknownMangaSource, tags = emptySet(),
+			)
+		}
 		for (space in FavouriteSpace.entries) {
 			val category = favouritesRepository.createCategory("Fixture", ListSortOrder.NEWEST, false, false, true, space)
 			favouritesRepository.updateCategoryMemberships(books, mapOf(category.id to true), space)
