@@ -1267,7 +1267,10 @@ class FavouritesListViewModel @Inject constructor(
 		isPinned: Boolean,
 	): ListModel = when (display.listMode) {
 		ListMode.COVER_ONLY, ListMode.GRID -> if (preserveModernGroupSize()) {
-			LibraryGroupGridModel(this, isPinned, display.gridSize, display.gridSpacingIncreased)
+			LibraryGroupGridModel(
+				this, isPinned, display.gridSize, display.gridSpacingIncreased,
+				titleOverCover = display.titleOverCover, coverOnly = display.listMode == ListMode.COVER_ONLY,
+			)
 		} else {
 			LibraryGroupGridModel(this, isPinned)
 		}
