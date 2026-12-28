@@ -61,6 +61,7 @@ import org.koitharu.kotatsu.favourites.domain.FavoritesListQuickFilter
 import org.koitharu.kotatsu.favourites.domain.FavouriteContentType
 import org.koitharu.kotatsu.favourites.domain.FavouriteContentTypeStore
 import org.koitharu.kotatsu.favourites.domain.FavouriteDisplayPreferences
+import org.koitharu.kotatsu.favourites.domain.FavouriteShelfFilter
 import org.koitharu.kotatsu.favourites.domain.FavouriteListLoadingMode
 import org.koitharu.kotatsu.favourites.domain.FavouriteSourceFilterStore
 import org.koitharu.kotatsu.favourites.domain.FavouriteUnreadCounter
@@ -326,7 +327,7 @@ class FavouritesListViewModel @Inject constructor(
 		activeSetCategoryIds.filterNotNull(),
 		similarTitleScanState,
 	) { query, type, filters, categoryIds, scan ->
-		SelectionContext(query.trim(), type, filters, categoryIds, scan)
+		SelectionContext(query.trim(), type, filters, categoryIds, scan.takeIf { type == FavouriteContentType.MANGA })
 	}.distinctUntilChanged()
 
 	internal val selectionContextChanges = listWorkScope.observeWhileActive(selectionContext).distinctUntilChanged().map { Unit }
@@ -397,7 +398,7 @@ class FavouritesListViewModel @Inject constructor(
 
 	val isLibraryGroupingAvailable: Boolean
 		get() = settings.miyorareDesignStyle == MiyorareDesignStyle.MODERN &&
-			shelfType.value == FavouriteContentType.MANGA &&
+			shelfType.value.supportsGroups &&
 			categoryId != DOWNLOADED_FAVOURITES_CATEGORY_ID &&
 			categoryId != LOCAL_FAVOURITES_CATEGORY_ID
 
@@ -426,7 +427,7 @@ class FavouritesListViewModel @Inject constructor(
 		val (list, filters, categoryIds) = page
 		val (displayAndCardEnrichment, scanState) = displayAndCardAndScan
 		val (display, currentCardEnrichment) = displayAndCardEnrichment
-		if (scanState != null) {
+		if (scanState != null && display.type == FavouriteContentType.MANGA) {
 			val scanned = searchMatcher.filter(scanState.mangas, display.query)
 			val enrichmentKey = cardEnrichmentKey(
 				display = display,
@@ -474,10 +475,9 @@ class FavouritesListViewModel @Inject constructor(
 			)
 			return@contentTransform listOf(header) + mapped
 		}
-		val wantNovel = display.type == FavouriteContentType.NOVEL
 		val groupsOnly = ListFilterOption.Group.ONLY in filters
 		val ungrouped = ListFilterOption.Group.UNGROUPED in filters
-		val activeGroups = if (!ungrouped && !wantNovel && (groupsOnly || isLibraryGroupingAvailable)) {
+		val activeGroups = if (!ungrouped && display.type.supportsGroups && (groupsOnly || isLibraryGroupingAvailable)) {
 			allGroups.groupsInScope(favouriteSpace, categoryIds, ListFilterOption.SFW in filters)
 		} else {
 			emptyList()
@@ -507,7 +507,7 @@ class FavouritesListViewModel @Inject constructor(
 			else -> canonicalCandidates
 		}
 		val excluded = if (ungrouped) allGroups.groupedIds(favouriteSpace) else emptySet()
-		val typed = statusFiltered.filter { manga -> manga.isNovelContent == wantNovel && manga.id !in excluded }
+		val typed = statusFiltered.filter { manga -> display.type.includes(manga.isNovelContent) && manga.id !in excluded }
 		val searched = searchWithLibraryGroups(typed, display.query, activeGroups)
 		if (groupsOnly) {
 			val cards = activeGroups.matchingGroupCards(
@@ -517,12 +517,18 @@ class FavouritesListViewModel @Inject constructor(
 				pins = groupPins,
 			)
 			maybeExpandDatabaseWindow(candidates.size, cards.size, minOf(display.limit, activeGroups.size))
-			val pinnedSet = groupPins.toSet()
-			return@contentTransform buildList<ListModel> {
-				quickFilter.filterItem(filters)?.let(::add)
-				if (cards.isEmpty()) add(groupEmptyState(if (wantNovel) R.string.favorites_no_novel_groups else R.string.favorites_no_groups))
-				cards.take(display.limit).mapTo(this) { it.toUiModel(display.options.listMode, it.id in pinnedSet) }
+			if (cards.isEmpty()) {
+				val message = if (display.type.supportsGroups) R.string.favorites_no_groups else R.string.favorites_no_novel_groups
+				return@contentTransform listOfNotNull(quickFilter.filterItem(filters), groupEmptyState(message))
 			}
+			return@contentTransform collapseLibraryGroups(
+				models = listOfNotNull(quickFilter.filterItem(filters)),
+				groups = emptyList(),
+				explicitGroups = cards.take(display.limit),
+				display = display.options,
+				pinnedGroupIds = groupPins,
+				elevatePinned = false,
+			)
 		}
 		maybeExpandDatabaseWindow(
 			loadedCount = candidates.size,
@@ -568,6 +574,14 @@ class FavouritesListViewModel @Inject constructor(
 			knownCardIds,
 			knownDownloadedIds,
 		)
+	}.combine(contentTypeStore.shelfFilter(favouriteSpace)) { rows, filter ->
+		if (filter == FavouriteShelfFilter.BOTH || rows.lastOrNull() !is EmptyState) rows else rows.map {
+			if (it !is EmptyState) return@map it
+			when (it.textSecondary) {
+				R.string.favorites_no_groups, R.string.favorites_no_ungrouped, R.string.favorites_no_novel_groups -> it
+				else -> it.copy(textSecondary = filter.emptyShelfMessage())
+			}
+		}
 	}.distinctUntilChanged().onEach {
 		isPaginationReady.set(true)
 	}.catch {
@@ -667,7 +681,7 @@ class FavouritesListViewModel @Inject constructor(
 			(categoryId == NO_ID || categoryId > 0L)
 
 	val isSimilarTitleScanActive: Boolean
-		get() = similarTitleScanState.value != null
+		get() = isSimilarTitleScanAvailable && similarTitleScanState.value != null
 
 	suspend fun enterSimilarTitleScanMode(): Int = withContext(Dispatchers.Default) {
 		require(isSimilarTitleScanAvailable) { "Similar-title scan is unavailable for this shelf" }
@@ -770,9 +784,8 @@ class FavouritesListViewModel @Inject constructor(
 		val excluded = if (ungrouped) libraryGroupsRepository.observeGroups(favouriteSpace).first().groupedIds(favouriteSpace) else emptySet()
 		val filters = systemShelfFilters(scope.filters - ListFilterOption.Group.UNGROUPED)
 		if (usesIndexedDownloadedShelf) {
-			val wantNovel = scope.type == FavouriteContentType.NOVEL
 			val entries = repository.getDownloadedEntries(favouriteSpace, filters)
-				.filter { it.mangaId !in excluded && MangaSource(it.source).isNovelSource == wantNovel }
+				.filter { it.mangaId !in excluded && scope.type.includes(MangaSource(it.source).isNovelSource) }
 			return searchMatcher.matchingIds(entries, scope.query)
 		}
 		val order = sortOrder.filterNotNull().first()
@@ -830,9 +843,8 @@ class FavouritesListViewModel @Inject constructor(
 		} else {
 			canonicalItems
 		}
-		val wantNovel = scope.type == FavouriteContentType.NOVEL
-		val typed = scopedItems.filter { manga -> isNovelContent(manga) == wantNovel && manga.id !in excluded }
-		val groups = if (!ungrouped && isLibraryGroupingAvailable) {
+		val typed = scopedItems.filter { manga -> scope.type.includes(isNovelContent(manga)) && manga.id !in excluded }
+		val groups = if (!ungrouped && scope.type.supportsGroups && isLibraryGroupingAvailable) {
 			libraryGroups.value.groupsInScope(favouriteSpace, scope.categoryIds.orEmpty(), ListFilterOption.SFW in filters)
 		} else emptyList()
 		val matched = searchWithLibraryGroups(typed, scope.query, groups)
@@ -1218,7 +1230,7 @@ class FavouritesListViewModel @Inject constructor(
 			models = result,
 			groups = groups,
 			explicitGroups = explicitGroups,
-			mode = mode,
+			display = display,
 			pinnedGroupIds = pinnedGroups,
 			elevatePinned = !isSearchActive && filters.all { it == ListFilterOption.SFW },
 		)
@@ -1228,11 +1240,12 @@ class FavouritesListViewModel @Inject constructor(
 		models: List<ListModel>,
 		groups: List<LibraryGroup>,
 		explicitGroups: List<LibraryGroup>,
-		mode: ListMode,
+		display: FavouriteDisplayPreferences.Options,
 		pinnedGroupIds: List<Long>,
 		elevatePinned: Boolean,
 	): List<ListModel> {
-		if (groups.isEmpty()) return models
+		if (groups.isEmpty() && explicitGroups.isEmpty()) return models
+		val mode = display.listMode
 		val pinnedSet = pinnedGroupIds.toSet()
 		val byMember = HashMap<Long, LibraryGroup>()
 		for (group in groups) {
@@ -1244,11 +1257,13 @@ class FavouritesListViewModel @Inject constructor(
 		for (index in 0 until firstMangaIndex) result += models[index]
 
 		if (elevatePinned && pinnedGroupIds.isNotEmpty()) {
-			val groupsById = groups.associateBy { it.id }
-			val present = models.filterIsInstance<MangaListModel>().mapTo(HashSet()) { it.manga.id }
+			val present = models.mapNotNullTo(HashSet()) { (it as? MangaListModel)?.id }
+			val groupsById = groups.asSequence()
+				.filter { it.id in pinnedSet }
+				.filter { group -> group.isExplicitlyPlacedHere() || group.members.any { it.mangaId in present } }
+				.associateBy { it.id }
 			for (groupId in pinnedGroupIds) {
 				val group = groupsById[groupId] ?: continue
-				if (group !in explicitGroups && group.members.none { it.mangaId in present }) continue
 				if (emitted.add(group.id)) result += group.toUiModel(mode, true)
 			}
 		}

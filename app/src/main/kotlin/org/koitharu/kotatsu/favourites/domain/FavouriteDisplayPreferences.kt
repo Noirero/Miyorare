@@ -184,9 +184,9 @@ class FavouriteDisplayPreferences @Inject constructor(
 		val key = ImplicitVirtualCategoryKey(space, categoryId)
 		val type = synchronized(implicitHiddenTypes) {
 			if (visible) {
-				implicitHiddenTypes.remove(key) ?: contentTypeStore.selectedType.value
+				implicitHiddenTypes.remove(key) ?: contentTypeStore.selectedType(space).value
 			} else {
-				contentTypeStore.selectedType.value.also { implicitHiddenTypes[key] = it }
+				contentTypeStore.selectedType(space).value.also { implicitHiddenTypes[key] = it }
 			}
 		}
 		setVirtualCategoryVisible(space, type, categoryId, visible)

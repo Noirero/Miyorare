@@ -564,12 +564,16 @@ class DownloadedLocalStateTest {
 		val categories = setOf(a.id, b.id)
 		val oldNovels = contentType.novelCategoryIds.value.intersect(categories)
 		val oldQuery = FavouritesContainerFragment.searchQuery.value
+		val oldShelf = contentType.shelfFilter(normal).value
+		val shelfPrefs = context.getSharedPreferences("favourite_content_types", Context.MODE_PRIVATE)
+		val oldShelfKey = shelfPrefs.getString("shelf_filter_normal", null)
 		val navigation = context.getSharedPreferences("favourite_set_navigation", Context.MODE_PRIVATE)
 		val oldNavigation = navigation.all.toMap()
 		try {
 			settings.setMiyorareDesignStyle(MiyorareDesignStyle.MODERN)
 			PreferenceManager.getDefaultSharedPreferences(context).edit(commit = true) { putBoolean(AppSettings.KEY_QUICK_FILTER, true) }
 			contentType.removeCategories(categories)
+			contentType.setShelfFilter(normal, FavouriteShelfFilter.MANGA)
 			setSelection.select(first, normal, type)
 			FavouritesContainerFragment.searchQuery.value = ""
 			repository.updateCategoryMemberships(books.take(3), mapOf(a.id to true))
@@ -613,11 +617,25 @@ class DownloadedLocalStateTest {
 			vm.awaitContent("All titles grouped") { it.filterIsInstance<EmptyState>().singleOrNull()?.textSecondary == R.string.favorites_no_ungrouped }
 			vm.setFilterOption(ListFilterOption.Group.ONLY, true)
 			vm.awaitContent("Second set") { it.groupIds() == listOf(there) && it.titles().isEmpty() }
+			contentType.setShelfFilter(normal, FavouriteShelfFilter.NOVEL)
+			vm.awaitContent("Novel has its own default") {
+				it.filterIsInstance<EmptyState>().singleOrNull()?.textSecondary == R.string.favourites_shelf_empty_novel
+			}
+			vm.setFilterOption(ListFilterOption.Group.ONLY, true)
+			vm.awaitContent("Group message takes priority on the Novel shelf") {
+				it.badge() == 1 && it.groupIds().isEmpty() &&
+					it.filterIsInstance<EmptyState>().singleOrNull()?.textSecondary == R.string.favorites_no_novel_groups
+			}
+			vm.clearFilter()
+			contentType.setShelfFilter(normal, FavouriteShelfFilter.MANGA)
+			vm.awaitContent("Manga remembers Groups only") { it.badge() == 1 && it.groupIds() == listOf(there) }
 			vm.clearFilter()
 			vm.awaitContent("Reset") { it.badge() == 0 && it.groupIds() == listOf(there) }
 		} finally {
 			instrumentation.runOnMainSync { viewModels.clear() }
 			FavouritesContainerFragment.searchQuery.value = oldQuery
+			contentType.setShelfFilter(normal, oldShelf)
+			shelfPrefs.edit(commit = true) { putString("shelf_filter_normal", oldShelfKey) }
 			oldNovels.forEach { contentType.setCategoryType(it, FavouriteContentType.NOVEL) }
 			navigation.restore(oldNavigation)
 		}

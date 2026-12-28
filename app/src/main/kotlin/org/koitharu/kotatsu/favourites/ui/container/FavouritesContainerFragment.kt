@@ -80,6 +80,9 @@ import org.koitharu.kotatsu.favourites.domain.FavouriteCategoryNavigationMode
 import org.koitharu.kotatsu.favourites.domain.FavouriteContentType
 import org.koitharu.kotatsu.favourites.domain.FavouriteContentTypeStore
 import org.koitharu.kotatsu.favourites.domain.FavouriteDisplayPreferences
+import org.koitharu.kotatsu.favourites.domain.FavouriteShelfFilter
+import org.koitharu.kotatsu.favourites.domain.FavouriteShelfQueries
+import org.koitharu.kotatsu.favourites.ui.list.emptyShelfMessage
 import org.koitharu.kotatsu.favourites.domain.FavouriteHeaderScrollMode
 import org.koitharu.kotatsu.favourites.domain.FavouriteHeadingPreferences
 import org.koitharu.kotatsu.favourites.domain.FavouriteTitleLoop
@@ -122,6 +125,8 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 	private var categories: List<FavouriteTabModel> = emptyList()
 	private var isEmptyState = false
 	private var isActionModeActive = false
+	private val spaceQuery get() = queryFor(viewModel.favouriteSpace)
+	private val shelfType get() = contentTypeStore.selectedType(viewModel.favouriteSpace)
 	private var displayedContentType: FavouriteContentType? = null
 	private var pendingCategoryRestore: PendingCategoryRestore? = null
 	private var observedSetId: Long? = null
@@ -132,7 +137,6 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 	private var stopTitleLoop: (() -> Unit)? = null
 	private var titleTransitioning: (() -> Boolean)? = null
 	private val listWorkOwner = FavouritesListWorkOwner()
-	private val spaceQuery get() = queryFor(viewModel.favouriteSpace)
 	internal var isTabPreviewVisible = false
 		private set
 	private var diagnosticPageSelections = 0
@@ -278,12 +282,14 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 		super.onViewBindingCreated(binding, savedInstanceState)
 		val shouldRestoreInlineSearch = savedInstanceState?.getBoolean(STATE_INLINE_SEARCH_ACTIVE)
 			?: searchSessionActive.value
-		savedInstanceState?.getString(STATE_SEARCH_QUERY)?.let { spaceQuery.value = it }
+		if (viewModel.favouriteSpace == FavouriteSpace.NORMAL) {
+			savedInstanceState?.getString(STATE_SEARCH_QUERY)?.let { spaceQuery.value = it }
+		}
 		searchScopeActive.value = !isHidden
 		val adapter = FavouritesContainerAdapter(
 			fragment = this,
 			showCategoryCounts = {
-				displayPreferences.current(contentTypeStore.selectedType.value).showCategoryCounts
+				displayPreferences.current(shelfType.value).showCategoryCounts
 			},
 			onListCommitted = ::onCategoriesCommitted,
 			runProgrammaticPageChange = ::runProgrammaticPageChange,
@@ -330,7 +336,7 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 					// with a snapshot of that category, so a late tab list from the Set
 					// being left cannot consume it and the fallback page of a Set without
 					// the category cannot overwrite it.
-					val type = contentTypeStore.selectedType.value
+					val type = shelfType.value
 					// No remembered category yet means there is nothing to restore
 					// or protect, so no pending restore is started.
 					pendingCategoryRestore = contentTypeStore
@@ -379,20 +385,41 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 		setupPrivateHub(binding)
 		binding.textFavouritesTitle.setOnClickListener { switchFavouritesSpace() }
 		binding.stubEmpty.setOnInflateListener(this)
+		val filter = contentTypeStore.shelfFilter(space)
+		// The inactive segment becomes a reset action. Only a real click can clear the
+		// restriction, never restoring a checked button or a programmatic tab change.
+		fun resetShelf() {
+			contentTypeStore.setShelfFilter(space, FavouriteShelfFilter.BOTH)
+			onContentTypeChanged(shelfType.value)
+		}
+		binding.buttonContentManga.setOnClickListener {
+			if (filter.value == FavouriteShelfFilter.NOVEL) resetShelf()
+		}
+		binding.buttonContentNovel.setOnClickListener {
+			if (filter.value == FavouriteShelfFilter.MANGA) resetShelf()
+		}
+		filter.observe(viewLifecycleOwner) { value ->
+			binding.buttonContentManga.setText(
+				if (value == FavouriteShelfFilter.NOVEL) R.string.favourites_shelf_reset else R.string.content_type_manga,
+			)
+			binding.buttonContentNovel.setText(
+				if (value == FavouriteShelfFilter.MANGA) R.string.favourites_shelf_reset else R.string.content_type_novel,
+			)
+		}
 		binding.toggleContentType.addOnButtonCheckedListener { group, checkedId, isChecked ->
 			val rail = group.parent as? View
 			if (rail?.background is StyledSurface) rail.invalidate()
-			if (!isChecked) return@addOnButtonCheckedListener
+			if (!isChecked || filter.value != FavouriteShelfFilter.BOTH) return@addOnButtonCheckedListener
 			val type = when (checkedId) {
 				R.id.button_content_novel -> FavouriteContentType.NOVEL
 				else -> FavouriteContentType.MANGA
 			}
-			if (contentTypeStore.selectedType.value != type) {
+			if (shelfType.value != type) {
 				rememberCurrentCategory()
-				contentTypeStore.setSelectedType(type)
+				contentTypeStore.setSelectedType(type, space)
 			}
 		}
-		onContentTypeChanged(contentTypeStore.selectedType.value)
+		onContentTypeChanged(shelfType.value)
 		if (!isHidden) {
 			attachTabsToAppBar()
 			installFavouriteSearchHandler()
@@ -400,12 +427,12 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 		actionModeDelegate.addListener(this)
 		viewModel.categories.filterNotNull().observe(viewLifecycleOwner, adapter)
 		viewModel.isEmpty.observe(viewLifecycleOwner, ::onEmptyStateChanged)
-		contentTypeStore.selectedType.observe(viewLifecycleOwner, ::onContentTypeChanged)
+		shelfType.observe(viewLifecycleOwner, ::onContentTypeChanged)
 		displayPreferences.state.observe(viewLifecycleOwner) {
-			applyCategoryNavigation(displayPreferences.current(contentTypeStore.selectedType.value))
+			applyCategoryNavigation(displayPreferences.current(shelfType.value))
 		}
 		displayPreferences.categoryNavigationMode.observe(viewLifecycleOwner) {
-			applyCategoryNavigation(displayPreferences.current(contentTypeStore.selectedType.value))
+			applyCategoryNavigation(displayPreferences.current(shelfType.value))
 		}
 		visualEffectPreferences.level.observe(viewLifecycleOwner, ::applyVisualFoundation)
 		addMenuProvider(
@@ -457,6 +484,7 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 		if (!isPrivate) return
 
 		binding.privateSearch.apply {
+			isSaveEnabled = false
 			setText(spaceQuery.value)
 			setSelection(text?.length ?: 0)
 			doAfterTextChanged { value -> spaceQuery.value = value?.toString().orEmpty() }
@@ -465,7 +493,9 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 
 	override fun onSaveInstanceState(outState: Bundle) {
 		outState.putBoolean(STATE_INLINE_SEARCH_ACTIVE, searchSessionActive.value)
-		outState.putString(STATE_SEARCH_QUERY, spaceQuery.value)
+		if (viewModel.favouriteSpace == FavouriteSpace.NORMAL) {
+			outState.putString(STATE_SEARCH_QUERY, spaceQuery.value)
+		}
 		super.onSaveInstanceState(outState)
 	}
 
@@ -525,7 +555,7 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 		attachTabsToAppBar()
 		startTitleLoop()
 		installFavouriteSearchHandler()
-		onContentTypeChanged(contentTypeStore.selectedType.value)
+		onContentTypeChanged(shelfType.value)
 		if (searchSessionActive.value) {
 			enterInlineSearch()
 		}
@@ -550,7 +580,7 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 			attachTabsToAppBar()
 			startTitleLoop()
 			installFavouriteSearchHandler()
-			onContentTypeChanged(contentTypeStore.selectedType.value)
+			onContentTypeChanged(shelfType.value)
 			if (searchSessionActive.value) {
 				enterInlineSearch()
 			}
@@ -583,7 +613,11 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 		inflated.centerContentOnDisplay()
 		stubBinding.icon.setEmptyStateIcon(R.drawable.ic_empty_favourites)
 		stubBinding.textPrimary.setText(R.string.text_empty_holder_primary)
-		stubBinding.textSecondary.setTextAndVisible(R.string.empty_favourite_categories)
+		contentTypeStore.shelfFilter(viewModel.favouriteSpace).observe(viewLifecycleOwner) { filter ->
+			stubBinding.textSecondary.setTextAndVisible(
+				if (filter == FavouriteShelfFilter.BOTH) R.string.empty_favourite_categories else filter.emptyShelfMessage(),
+			)
+		}
 		stubBinding.buttonRetry.setTextAndVisible(R.string.manage)
 		stubBinding.buttonRetry.setOnClickListener(this)
 	}
@@ -658,7 +692,7 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 		val previous = observedSetId
 		if (previous == setId) return
 		observedSetId = setId
-		val type = contentTypeStore.selectedType.value
+		val type = shelfType.value
 		val pending = pendingCategoryRestore
 		if (pending != null && pending.type == type) {
 			pendingCategoryRestore = pending.retargetedTo(setId)
@@ -670,7 +704,7 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 
 	private fun onCategoriesCommitted(tabs: FavouriteTabs) {
 		val binding = viewBinding ?: return
-		if (tabs.type != contentTypeStore.selectedType.value) {
+		if (tabs.type != shelfType.value) {
 			lastCommittedTabs = null
 			return
 		}
@@ -713,7 +747,7 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 			}
 		}
 		if (binding.pager.scrollState == ViewPager2.SCROLL_STATE_IDLE) updateWorkPages(binding.pager.currentItem)
-		applyCategoryNavigation(displayPreferences.current(contentTypeStore.selectedType.value))
+		applyCategoryNavigation(displayPreferences.current(shelfType.value))
 		PerformanceDiagnostics.milestone(this, "favourites_set_tabs_committed")
 		if (PerformanceDiagnostics.enabled) {
 			logPagerDiagnostic(
@@ -736,7 +770,7 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 			toggleContentType.isVisible = true
 			privateHubContainer.isVisible = isPrivate
 		}
-		applyCategoryNavigation(displayPreferences.current(contentTypeStore.selectedType.value))
+		applyCategoryNavigation(displayPreferences.current(shelfType.value))
 	}
 
 	private fun applyCategoryNavigation(options: FavouriteDisplayPreferences.Options) {
@@ -977,7 +1011,7 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 	}
 
 	private fun updateCategoryPickerLabel(
-		options: FavouriteDisplayPreferences.Options = displayPreferences.current(contentTypeStore.selectedType.value),
+		options: FavouriteDisplayPreferences.Options = displayPreferences.current(shelfType.value),
 	) {
 		val binding = viewBinding ?: return
 		val item = categories.getOrNull(binding.pager.currentItem) ?: categories.firstOrNull() ?: return
@@ -996,7 +1030,7 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 	private fun showCategoryPicker() {
 		if (!displayPreferences.categoryNavigationMode.value.allowsTap) return
 		val binding = viewBinding ?: return
-		val options = displayPreferences.current(contentTypeStore.selectedType.value)
+		val options = displayPreferences.current(shelfType.value)
 		val menuTabs = lastCommittedTabs ?: return
 		PopupMenu(requireContext(), binding.buttonCategoryPicker).apply {
 			categories.forEachIndexed { index, item ->
@@ -1013,7 +1047,7 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 				val index = menuItem.itemId - MENU_CATEGORY_ID_OFFSET
 				val item = menuTabs.items.getOrNull(index) ?: return@setOnMenuItemClickListener false
 				if (menuTabs.setId != viewModel.activeSet.value?.setId ||
-					menuTabs.type != contentTypeStore.selectedType.value ||
+					menuTabs.type != shelfType.value ||
 					lastCommittedTabs?.setId != menuTabs.setId || lastCommittedTabs?.type != menuTabs.type ||
 					categories.getOrNull(index)?.id != item.id || item.id in deletedCategoryIds ||
 					pendingCategoryRestore?.let { it.setId != menuTabs.setId || it.type != menuTabs.type } == true
@@ -1041,7 +1075,7 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 
 	private fun isSimilarTitleScanVisible(): Boolean {
 		val category = currentCategory() ?: return false
-		return contentTypeStore.selectedType.value == FavouriteContentType.MANGA &&
+		return shelfType.value == FavouriteContentType.MANGA &&
 			(category.id == FavouritesListFragment.NO_ID || category.id > 0L) &&
 			category.count >= 2
 	}
@@ -1062,7 +1096,7 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 	internal fun rememberCurrentCategory() {
 		if (pendingCategoryRestore != null) return
 		val tabs = lastCommittedTabs ?: return
-		if (tabs.type != displayedContentType || tabs.type != contentTypeStore.selectedType.value ||
+		if (tabs.type != displayedContentType || tabs.type != shelfType.value ||
 			tabs.setId != viewModel.activeSet.value?.setId
 		) return
 		val position = viewBinding?.pager?.currentItem ?: return
@@ -1075,7 +1109,7 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 		findCurrentFragment() as? FavouritesListFragment
 
 	private fun installFavouriteSearchHandler() {
-		val hint = getString(if (contentTypeStore.selectedType.value == FavouriteContentType.NOVEL) {
+		val hint = getString(if (shelfType.value == FavouriteContentType.NOVEL) {
 			R.string.search_novel
 		} else {
 			R.string.search_manga
@@ -1179,7 +1213,7 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 				}
 			}
 			background = searchBar.background?.constantState?.newDrawable(resources)?.mutate()
-			hint = if (contentTypeStore.selectedType.value == FavouriteContentType.NOVEL) {
+			hint = if (shelfType.value == FavouriteContentType.NOVEL) {
 				getString(R.string.search_novel)
 			} else {
 				getString(R.string.search_manga)
@@ -1339,11 +1373,8 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 			AppBarLayout.LayoutParams.SCROLL_FLAG_ENTER_ALWAYS or AppBarLayout.LayoutParams.SCROLL_FLAG_SNAP
 		internal val searchScopeActive = MutableStateFlow(false)
 		internal val searchSessionActive = MutableStateFlow(false)
-		internal val searchQuery = MutableStateFlow("")
-		private val privateSearchQuery = MutableStateFlow("")
-
-		// Both libraries can have live collectors while the Private activity is on top.
-		internal fun queryFor(space: FavouriteSpace) =
-			if (space == FavouriteSpace.PRIVATE) privateSearchQuery else searchQuery
+		private val queries = FavouriteShelfQueries()
+		internal fun queryFor(space: FavouriteSpace) = queries.forSpace(space)
+		internal val searchQuery get() = queryFor(FavouriteSpace.NORMAL)
 	}
 }

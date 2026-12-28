@@ -30,6 +30,7 @@ import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.favourites.domain.FavouriteContentType
 import org.koitharu.kotatsu.favourites.domain.FavouriteContentTypeStore
 import org.koitharu.kotatsu.favourites.domain.FavouriteDisplayPreferences
+import org.koitharu.kotatsu.favourites.domain.FavouriteShelfFilter
 import org.koitharu.kotatsu.favourites.domain.FavouriteUnreadCounter
 import org.koitharu.kotatsu.favourites.domain.FavouritesRepository
 import org.koitharu.kotatsu.favourites.domain.FavouritesSearchMatcher
@@ -122,7 +123,8 @@ class LocalFavouritesListViewModel @Inject constructor(
 	private val localItemsWithSkipped = combine(
 		localFavouritesRepository.items(favouriteSpace),
 		localFavouritesRepository.skippedFolderCount(favouriteSpace),
-	) { items, skipped -> items to skipped }
+		contentTypeStore.shelfFilter(favouriteSpace),
+	) { items, skipped, filter -> Triple(items, skipped, filter) }
 
 	override val content = combine(
 		localItemsWithSkipped,
@@ -131,9 +133,10 @@ class LocalFavouritesListViewModel @Inject constructor(
 		pagingState,
 		displayOptions,
 	) { itemsWithSkipped, mode, query, paging, display ->
-		val (items, skippedFolders) = itemsWithSkipped
+		val (items, skippedFolders, filter) = itemsWithSkipped
 		val (pinned, pageLimit) = paging
-		val searched = searchMatcher.filter(items.skipNsfwIfNeeded(), query)
+		val matching = filter.filterLocal(items.skipNsfwIfNeeded()) { it.isNovelContent }
+		val searched = searchMatcher.filter(matching, query)
 		val pinnedSet = pinned.toHashSet()
 		val ordered = if (pinnedSet.isEmpty()) {
 			searched
@@ -165,10 +168,10 @@ class LocalFavouritesListViewModel @Inject constructor(
 					} else {
 						R.string.nothing_found
 					},
-					textSecondary = if (query.isBlank()) {
-						R.string.favourites_category_empty
-					} else {
-						R.string.text_empty_holder_secondary_filtered
+					textSecondary = when {
+						filter != FavouriteShelfFilter.BOTH -> filter.emptyShelfMessage()
+						query.isBlank() -> R.string.favourites_category_empty
+						else -> R.string.text_empty_holder_secondary_filtered
 					},
 					actionStringRes = 0,
 				),

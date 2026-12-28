@@ -36,7 +36,8 @@ class FavouritesSelectionMenuRegressionTest {
 		val hiddenBlock = source.substringAfter("overridefunonHiddenChanged(hidden:Boolean){").substringBefore("overridefunonActionModeStarted")
 		assertTrue(hiddenBlock.contains("attachTabsToAppBar()"))
 		assertTrue(hiddenBlock.contains("installFavouriteSearchHandler()"))
-		assertTrue(hiddenBlock.contains("onContentTypeChanged(contentTypeStore.selectedType.value)"))
+		assertTrue(source.contains("shelfTypeget()=contentTypeStore.selectedType(viewModel.favouriteSpace)"))
+		assertTrue(hiddenBlock.contains("onContentTypeChanged(shelfType.value)"))
 		assertFalse(hiddenBlock.contains("scrollToPositionWithOffset(0,0)"))
 		assertFalse(hiddenBlock.contains("scrollToPosition(0)"))
 	}

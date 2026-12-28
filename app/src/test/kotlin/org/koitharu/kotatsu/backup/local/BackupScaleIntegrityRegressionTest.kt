@@ -64,7 +64,10 @@ class BackupScaleIntegrityRegressionTest {
 		val models = source("org/koitharu/kotatsu/backup/local/data/model/BackupModels.kt")
 		val dao = source("org/koitharu/kotatsu/readerjourney/data/ReaderJourneyDao.kt")
 
-		assertTrue(backup.contains("output.writeReaderJourney()"))
+		assertTrue(backup.contains("output.writeReaderJourney(exportLegacyJourney)"))
+		assertTrue(backup.contains("valnormal=dao.normalAwardsForExport()"))
+		assertTrue(backup.contains("check(exportLegacyJourney?.invoke()==true)"))
+		assertTrue(backup.contains("if(!item.verifiedNormal&&!restoreLegacy)continue"))
 		assertTrue(backup.contains("READER_JOURNEY_ENTRY=\"reader_journey\""))
 		assertTrue(backup.contains("BackupSection.STATSinsections"))
 		assertTrue(backup.contains("getReaderJourneyDao().mergeChapterAward(item.toEntity())"))
