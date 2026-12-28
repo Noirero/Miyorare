@@ -674,7 +674,7 @@ class DownloadedLocalStateTest {
 			val copy = download(root, book)
 			db.getFavouriteDownloadIndexDao().upsert(FavouriteDownloadIndexEntity(book.id, space.dbValue, copy.file.canonicalPath))
 			vm.awaitContent("Indexed download") { it.grid(book.id) != null }
-			val listener = object : org.koitharu.kotatsu.list.ui.adapter.ListStateHolderListener {
+			val listener = object : ListStateHolderListener {
 				override fun onRetryClick(error: Throwable) = fail()
 				override fun onEmptyActionClick() = fail("Expected the bound empty row")
 				override fun onEmptyActionClick(item: EmptyState) = vm.onEmptyActionClick(item)

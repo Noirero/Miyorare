@@ -641,8 +641,8 @@ class FavouritesListViewModel @Inject constructor(
 	}
 
 	fun onEmptyActionClick(item: EmptyState) {
-		// A diff may have replaced the row while the old button was still visible.
-		if (content.value.lastOrNull() != item) return
+		// Ignore a replaced row, but allow a loading or retry footer after it.
+		if (item !in content.value) return
 		when (item.reason as? FavouriteEmptyReason) {
 			FavouriteEmptyReason.FILTERED -> clearFilter()
 			FavouriteEmptyReason.DOWNLOADS -> rescanDownloadedShelf()
