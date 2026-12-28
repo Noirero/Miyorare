@@ -561,6 +561,10 @@ class FavouritesListFragment : MangaListFragment() {
 		if (!viewModel.isSimilarTitleScanActive) viewModel.requestMoreItems()
 	}
 
+	override fun onFooterButtonClick() {
+		if (!viewModel.isSimilarTitleScanActive) viewModel.requestMoreItems(manual = true)
+	}
+
 	override fun onEmptyActionClick() {
 		when {
 			viewModel.isSimilarTitleScanActive -> viewModel.exitSimilarTitleScanMode()

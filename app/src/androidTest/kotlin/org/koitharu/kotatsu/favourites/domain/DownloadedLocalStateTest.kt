@@ -4,7 +4,9 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.graphics.drawable.ColorDrawable
+import android.view.ContextThemeWrapper
 import android.view.View
+import android.widget.FrameLayout
 import android.widget.ImageView
 import androidx.core.content.edit
 import androidx.lifecycle.SavedStateHandle
@@ -15,6 +17,8 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.work.Configuration
 import androidx.work.WorkManager
+import com.google.android.material.button.MaterialButton
+import com.hannesdorfmann.adapterdelegates4.ListDelegationAdapter
 import dagger.hilt.android.testing.HiltAndroidRule
 import dagger.hilt.android.testing.HiltAndroidTest
 import kotlinx.coroutines.CoroutineStart
@@ -48,7 +52,12 @@ import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.prefs.DownloadFormat
 import org.koitharu.kotatsu.core.prefs.ListMode
 import org.koitharu.kotatsu.core.prefs.MiyorareDesignStyle
+import org.koitharu.kotatsu.core.prefs.MiyorareModernPaletteSource
+import org.koitharu.kotatsu.core.prefs.MiyorareThemePreset
 import org.koitharu.kotatsu.core.prefs.ProgressIndicatorMode
+import org.koitharu.kotatsu.core.ui.favouritesControlFill
+import org.koitharu.kotatsu.core.ui.favouritesControlForeground
+import org.koitharu.kotatsu.core.ui.miyorareViewPaletteFromPreferences
 import org.koitharu.kotatsu.core.ui.widgets.IconsView
 import org.koitharu.kotatsu.core.util.ext.MimeType
 import org.koitharu.kotatsu.details.data.ChapterProgressRepository
@@ -63,6 +72,7 @@ import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.favourites.groups.domain.LibraryGroupsRepository
 import org.koitharu.kotatsu.favourites.groups.tracking.LibraryGroupTrackingRepository
 import org.koitharu.kotatsu.favourites.groups.ui.LibraryGroupDetailsViewModel
+import org.koitharu.kotatsu.favourites.groups.ui.LibraryGroupGridModel
 import org.koitharu.kotatsu.favourites.ui.FavouritesActivity
 import org.koitharu.kotatsu.favourites.ui.container.FavouritesContainerFragment
 import org.koitharu.kotatsu.favourites.ui.list.FavouritesListViewModel
@@ -72,8 +82,11 @@ import org.koitharu.kotatsu.list.domain.ListFilterOption
 import org.koitharu.kotatsu.list.domain.ListSortOrder
 import org.koitharu.kotatsu.list.domain.MangaListMapper
 import org.koitharu.kotatsu.list.ui.MangaListViewModel
-import org.koitharu.kotatsu.list.ui.model.ListModel
+import org.koitharu.kotatsu.list.ui.adapter.ListStateHolderListener
+import org.koitharu.kotatsu.list.ui.adapter.buttonFooterAD
+import org.koitharu.kotatsu.list.ui.model.ButtonFooter
 import org.koitharu.kotatsu.list.ui.model.DownloadVerification
+import org.koitharu.kotatsu.list.ui.model.ListModel
 import org.koitharu.kotatsu.list.ui.model.MangaGridModel
 import org.koitharu.kotatsu.local.data.LocalMangaRepository
 import org.koitharu.kotatsu.local.data.LocalStorageChanges
@@ -638,6 +651,77 @@ class DownloadedLocalStateTest {
 			display.setShowUnread(type, oldUnread)
 			FavouritesContainerFragment.searchQuery.value = oldQuery
 			if (wasNovel) contentType.setCategoryType(category.id, FavouriteContentType.NOVEL)
+		}
+	}
+
+	@Test fun categoryReachesTheTitleAfterThreePagesOfOneGroup() = runBlocking {
+		settings.setMiyorareDesignStyle(MiyorareDesignStyle.MODERN)
+		val category = repository.createCategory("Group pages", ListSortOrder.ALPHABETIC, false, false, true)
+		val titles = (830_000L..830_192L).map(::remote)
+		val previousQuery = FavouritesContainerFragment.searchQuery.value
+		try {
+			FavouritesContainerFragment.searchQuery.value = ""
+			repository.updateCategoryMemberships(titles, mapOf(category.id to true))
+			val id = groups.createGroup("First 192", titles.dropLast(1).map { it.id })
+			val vm = favouritesViewModel(category.id)
+			// No second scroll event is possible while the only card is unchanged.
+			vm.awaitContent("title 193 after one group") { rows ->
+				rows.filterIsInstance<LibraryGroupGridModel>().singleOrNull()?.id == id &&
+					rows.filterIsInstance<MangaGridModel>().singleOrNull()?.manga?.id == titles.last().id
+			}
+			assertEquals(192, vm.content.value.filterIsInstance<LibraryGroupGridModel>().single().memberCount)
+		} finally {
+			FavouritesContainerFragment.searchQuery.value = previousQuery
+		}
+	}
+
+	@Test fun anOversizedGroupPausesUntilTheReaderRequestsAnotherBatch() = runBlocking {
+		settings.setMiyorareDesignStyle(MiyorareDesignStyle.MODERN)
+		val category = repository.createCategory("Long group", ListSortOrder.ALPHABETIC, false, false, true)
+		val titles = (831_000L..831_320L).map(::remote)
+		val previousQuery = FavouritesContainerFragment.searchQuery.value
+		try {
+			FavouritesContainerFragment.searchQuery.value = ""
+			repository.updateCategoryMemberships(titles, mapOf(category.id to true))
+			groups.createGroup("First 320", titles.dropLast(1).map { it.id })
+			val vm = favouritesViewModel(category.id)
+			vm.awaitContent("bounded continuation") { it.lastOrNull() is ButtonFooter }
+			vm.requestMoreItems()
+			assertNull(vm.content.value.grid(titles.last().id))
+			val footer = vm.content.value.last() as ButtonFooter
+			instrumentation.runOnMainSync {
+				val listener = object : ListStateHolderListener {
+					override fun onRetryClick(error: Throwable) = fail()
+					override fun onEmptyActionClick() = fail()
+					override fun onFooterButtonClick() = vm.requestMoreItems(manual = true)
+				}
+				val adapter = ListDelegationAdapter(buttonFooterAD(listener, FavouriteSpace.NORMAL))
+				adapter.items = listOf(footer)
+				val themed = ContextThemeWrapper(context, R.style.Theme_Kotatsu)
+				val holder = adapter.createViewHolder(FrameLayout(themed), adapter.getItemViewType(0))
+				val button = holder.itemView.findViewById<MaterialButton>(R.id.button)
+				settings.setMiyorareModernPaletteSource(MiyorareModernPaletteSource.MATCH_THEME)
+				settings.isMiyorareCustomBackgroundColorSync = false
+				assertTrue(settings.setMiyorareCustomAccent("#FF0000"))
+				val fills = mutableSetOf<Int>()
+				for (preset in listOf(MiyorareThemePreset.CUSTOM, MiyorareThemePreset.EMERALD)) {
+					settings.setMiyorareThemePreset(preset)
+					adapter.bindViewHolder(holder, 0)
+					val palette = checkNotNull(themed.miyorareViewPaletteFromPreferences())
+					val fill = palette.favouritesControlFill(false)
+					assertEquals(preset, palette.preset)
+					assertEquals(fill, button.backgroundTintList?.defaultColor)
+					assertEquals(favouritesControlForeground(fill), button.currentTextColor)
+					fills += fill
+				}
+				assertEquals(2, fills.size)
+				assertTrue(button.performClick())
+			}
+			vm.awaitContent("manual continuation") {
+				it.grid(titles.last().id) != null && it.lastOrNull() !is ButtonFooter
+			}
+		} finally {
+			FavouritesContainerFragment.searchQuery.value = previousQuery
 		}
 	}
 
