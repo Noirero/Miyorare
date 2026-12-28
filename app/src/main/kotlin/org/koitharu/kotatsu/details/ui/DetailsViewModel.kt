@@ -265,9 +265,6 @@ class DetailsViewModel @Inject constructor(
 		val initialDetails = intent.manga?.takeIf { !it.isLocal && canShowNavigation() }?.let(::MangaDetails)
 		mangaDetails.value = initialDetails
 		if (initialDetails != null) PerformanceDiagnostics.milestone(performanceTrace, "navigation_snapshot_ready")
-		if (canShowNavigation()) {
-			readingState.value = detailsNavigationCache.getHistory(intent.mangaId, favouriteSpace)?.let(::ReaderState)
-		}
 		// Named scanlator/language branches have no null-key entry. Select a usable branch alongside
 		// the cached snapshot so the chapter count/list do not wait for the source refresh collector.
 		if (initialDetails != null && initialDetails.allChapters.isNotEmpty()) {
@@ -281,11 +278,15 @@ class DetailsViewModel @Inject constructor(
 			.launchIn(viewModelScope + Dispatchers.Default)
 	}
 
-	val history = historyRepository.observeOne(mangaId, favouriteSpace)
-		.onEach { h ->
-			readingState.value = h?.let(::ReaderState)
-		}.withErrorHandling()
-		.stateIn(viewModelScope + Dispatchers.Default, SharingStarted.Eagerly, navigationHistory)
+	val history = run {
+		val navigationHistory = if (canShowNavigation()) detailsNavigationCache.getHistory(mangaId, favouriteSpace) else null
+		readingState.value = navigationHistory?.let(::ReaderState)
+		historyRepository.observeOne(mangaId, favouriteSpace)
+			.onEach { h ->
+				readingState.value = h?.let(::ReaderState)
+			}.withErrorHandling()
+			.stateIn(viewModelScope + Dispatchers.Default, SharingStarted.Eagerly, navigationHistory)
+	}
 
 	val favouriteCategories = interactor.observeFavourite(mangaId, favouriteSpace)
 		.onEach { PerformanceDiagnostics.milestone(performanceTrace, "favourite_state_ready") }
