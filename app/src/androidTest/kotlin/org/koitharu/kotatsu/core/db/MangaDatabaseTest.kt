@@ -39,7 +39,8 @@ class MangaDatabaseTest {
 			.setJournalMode(androidx.room.RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING).build()
 		val agent = object : MiyorareAutoBackupAgent() {
 			init { attachBaseContext(this@MangaDatabaseTest.context) }
-			override fun getDatabasePath(name: String) = File(dir, name)
+			// Room passes the absolute staging path back through this context.
+			override fun getDatabasePath(name: String) = dir.resolve(name)
 			override fun getNoBackupFilesDir() = dir
 		}
 		try {
