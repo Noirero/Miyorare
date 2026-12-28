@@ -148,7 +148,7 @@ class FavouritesContainerViewModel @Inject constructor(
 	}
 
 	// A shortcut can reveal a hidden Local tab for this visit without editing visibility preferences.
-	internal val showLocalShortcut = MutableStateFlow<FavouriteContentType?>(null)
+	internal val showLocalShortcut = MutableStateFlow<LocalShortcut?>(null)
 
 	private val categoryStructure = combine(
 		categoriesStateFlow.filterNotNull(),
@@ -170,7 +170,7 @@ class FavouritesContainerViewModel @Inject constructor(
 			// The Local shelf exists for novels too: local EPUB folders are parsed by the same
 			// filesystem shelf (see LocalFavouritesRepository), so the category is no longer
 			// manga-only.
-			includeLocal = shortcut == type || LOCAL_FAVOURITES_CATEGORY_ID !in hiddenVirtualCategoryIds,
+			includeLocal = (shortcut?.type == type && shortcut.visible) || LOCAL_FAVOURITES_CATEGORY_ID !in hiddenVirtualCategoryIds,
 			includePrivateInProgress = favouriteSpace == FavouriteSpace.PRIVATE &&
 				PRIVATE_IN_PROGRESS_CATEGORY_ID !in hiddenVirtualCategoryIds,
 			includePrivateCompleted = favouriteSpace == FavouriteSpace.PRIVATE &&
@@ -425,14 +425,16 @@ class FavouritesContainerViewModel @Inject constructor(
 			categoryId == PRIVATE_IN_PROGRESS_CATEGORY_ID ||
 			categoryId == PRIVATE_COMPLETED_CATEGORY_ID
 		) {
-			launchJob(Dispatchers.Default) {
-				if (categoryId == LOCAL_FAVOURITES_CATEGORY_ID) showLocalShortcut.value = null
-				displayPreferences.setVirtualCategoryVisible(favouriteSpace, categoryId, false)
-				val reverse = ReversibleHandle {
-					displayPreferences.setVirtualCategoryVisible(favouriteSpace, categoryId, true)
-				}
-				onActionDone.call(ReversibleAction(R.string.category_hidden_done, reverse))
+			val type = contentTypeStore.selectedType(favouriteSpace).value
+			val alreadyHidden = categoryId in displayPreferences.currentHiddenVirtualCategoryIds(favouriteSpace, type)
+			val undoShortcut = if (categoryId == LOCAL_FAVOURITES_CATEGORY_ID) showLocalShortcut.hideShortcut(type) else null
+			if (alreadyHidden && undoShortcut == null) return
+			if (!alreadyHidden) displayPreferences.setVirtualCategoryVisible(favouriteSpace, type, categoryId, false)
+			val reverse = ReversibleHandle {
+				if (alreadyHidden) undoShortcut?.invoke()
+				else displayPreferences.setVirtualCategoryVisible(favouriteSpace, type, categoryId, true)
 			}
+			onActionDone.call(ReversibleAction(R.string.category_hidden_done, reverse))
 			return
 		}
 		launchJob(Dispatchers.Default) {

@@ -1,5 +1,6 @@
 package org.koitharu.kotatsu.favourites.ui.container
 
+import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -16,6 +17,29 @@ import org.koitharu.kotatsu.favourites.domain.FavouriteContentType
  * sequence is injected here instead.
  */
 class CategoryRestoreDecisionTest {
+
+	@Test fun temporaryLocalUndoIsBoundToTheOriginalVisitAndType() {
+		for (type in FavouriteContentType.entries) {
+			val other = FavouriteContentType.entries.single { it != type }
+			val visit = LocalShortcut(type)
+			val shortcut = MutableStateFlow<LocalShortcut?>(visit)
+			assertEquals(null, shortcut.hideShortcut(other))
+			val undo = checkNotNull(shortcut.hideShortcut(type))
+			assertFalse(checkNotNull(shortcut.value).visible)
+			undo()
+			assertTrue(shortcut.value === visit)
+			val late = checkNotNull(shortcut.hideShortcut(type))
+			undo()
+			assertFalse(checkNotNull(shortcut.value).visible)
+			shortcut.value = null
+			late()
+			assertEquals(null, shortcut.value)
+			shortcut.value = LocalShortcut(type)
+			checkNotNull(shortcut.hideShortcut(type))
+			late()
+			assertFalse(checkNotNull(shortcut.value).visible)
+		}
+	}
 
 	@Test fun localShortcutRestoresOnNovelAfterDelayedTabs() {
 		val local = org.koitharu.kotatsu.favourites.domain.LOCAL_FAVOURITES_CATEGORY_ID
