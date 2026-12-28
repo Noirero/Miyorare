@@ -1127,20 +1127,23 @@ class LocalBackupRepository @Inject constructor(
 		val chaptersDao = database.getChaptersDao()
 		var afterMangaId: Long? = null
 		while (currentCoroutineContext().isActive) {
-			val items = afterMangaId?.let { mangaDao.findAllForBackup(it, BACKUP_DB_BATCH_SIZE) }
-				?: mangaDao.findFirstForBackup(BACKUP_DB_BATCH_SIZE)
-			if (items.isEmpty()) break
-			val ids = items.map { it.manga.id }
-			val chaptersByManga = chaptersDao.findAll(ids).groupBy { it.mangaId }
-			val personalByManga = database.getChapterPersonalDao().findAll(ids).groupBy { it.mangaId }
-			for (item in items) {
-				val chapters = chaptersByManga[item.manga.id].orEmpty()
-				val annotations = personalByManga[item.manga.id].orEmpty()
-				if (chapters.isNotEmpty() || annotations.isNotEmpty()) {
-					emit(MangaWithChaptersBackup(MangaBackup(item), chapters.map(::ChapterBackup), annotations.map(::ChapterPersonalBackup)))
+			// Never combine a pre-import ownership decision with post-import chapter rows.
+			val page = database.withTransaction {
+				val items = afterMangaId?.let { mangaDao.findAllForBackup(it, BACKUP_DB_BATCH_SIZE) }
+					?: mangaDao.findFirstForBackup(BACKUP_DB_BATCH_SIZE)
+				if (items.isEmpty()) return@withTransaction emptyList()
+				val ids = items.map { it.manga.id }
+				val chaptersByManga = chaptersDao.findAll(ids).groupBy { it.mangaId }
+				val personalByManga = database.getChapterPersonalDao().findAll(ids).groupBy { it.mangaId }
+				items.map { item ->
+					val chapters = chaptersByManga[item.manga.id].orEmpty()
+					val annotations = personalByManga[item.manga.id].orEmpty()
+					MangaWithChaptersBackup(MangaBackup(item), chapters.map(::ChapterBackup), annotations.map(::ChapterPersonalBackup))
 				}
 			}
-			afterMangaId = items.last().manga.id
+			if (page.isEmpty()) break
+			for (row in page) emit(row)
+			afterMangaId = page.last().manga.id
 		}
 	}
 

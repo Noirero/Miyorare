@@ -7,6 +7,7 @@
     <string name="favorites_downloaded">Downloaded</string>
     <string name="favorites_not_downloaded">Not downloaded</string>
     <string name="favorites_filter">Filter</string>
+    <string name="favorites_no_filter_matches">No titles match the selected filters.</string>
     <string name="favorites_reading_progress">Reading progress</string>
     <string name="favorites_unread">Unread</string>
     <string name="favorites_reading_in_progress">In progress</string>
