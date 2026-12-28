@@ -3,6 +3,8 @@ package org.koitharu.kotatsu.sync.domain
 import kotlinx.serialization.json.Json
 import org.junit.Assert.*
 import org.junit.Test
+import org.koitharu.kotatsu.backup.local.data.model.MangaBackup
+import org.koitharu.kotatsu.favourites.data.FavouriteEntity
 import org.koitharu.kotatsu.favourites.domain.CategorySetIdentity
 import org.koitharu.kotatsu.sync.data.model.*
 
@@ -13,6 +15,36 @@ class CategorySetsSyncTest {
 		SyncCategory(id, 1, 0, title, "NEWEST", true, true, true, 0, key, set, time, "MANGA")
 	private fun snapshot(cats: List<SyncCategory> = emptyList(), sets: List<SyncCategorySet> = listOf(main, second)) = SyncSnapshot(categorySets = sets, categories = cats)
 	private fun merged(a: SyncSnapshot, b: SyncSnapshot, deletions: Boolean = true) = SyncMerger.mergeFavouriteState(a, b, deletions)
+
+	@Test fun localMembershipVersionsIncludeSameClockEditsAndMissingKeys() {
+		val row = FavouriteEntity(1, 1, 0, false, 40, 0)
+		val key = 1L to 1L
+		val before = mapOf(key to row)
+		assertTrue(changedFavouriteKeys(before, before).isEmpty())
+		for (edit in listOf(row.copy(isPinned = true), row.copy(sortKey = 4), row.copy(deletedAt = 1))) {
+			assertTrue(key in changedFavouriteKeys(before, mapOf(key to edit)))
+		}
+		assertTrue(key in changedFavouriteKeys(before, emptyMap()))
+		assertTrue(key in changedFavouriteKeys(emptyMap(), before))
+	}
+
+	@Test fun localVersionsWinAfterLegacyCategoryRemapWithoutBlockingUnrelatedRows() {
+		val manga = MangaBackup(1, "Fixture", url = "/fixture", publicUrl = "", coverUrl = "", source = "FIXTURE")
+		val row = SyncFavourite(1, 3, 1, true, 4, 0, manga)
+		val first = category(3, CategorySetIdentity.legacyCategory(0, "Favorite"))
+		val remaining = category(5, CategorySetIdentity.legacyCategory(0, "Other"), title = "Other")
+		val local = snapshot(listOf(first, remaining)).copy(favourites = listOf(row))
+		val old = SyncSnapshot(
+			schemaVersion = 4,
+			categories = listOf(first.copy(categoryId = 5, syncKey = ""), remaining.copy(categoryId = 3, syncKey = "")),
+			favourites = listOf(row.copy(categoryId = 5, deletedAt = 99_000), row.copy(categoryId = 3, isPinned = false)),
+		)
+		for (propagate in listOf(false, true)) {
+			val state = SyncMerger.mergeFavouriteState(local, old, propagate, locallyEdited = setOf(1L to 3L))
+			assertTrue(state.favourites.single { it.categoryId == 3L } == row)
+			assertFalse(state.favourites.single { it.categoryId == 5L }.isPinned)
+		}
+	}
 
 	@Test fun oldSchemaAndIndependentUpgradeUseTheSameDefaultAndCategoryIdentity() {
 		val oldCategory = category(id = 99).copy(syncKey = "")
