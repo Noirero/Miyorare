@@ -24,6 +24,7 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.setViewTreeLifecycleOwner
 import androidx.preference.PreferenceManager
+import androidx.recyclerview.widget.RecyclerView
 import coil3.request.ErrorResult
 import coil3.request.ImageRequest
 import com.hannesdorfmann.adapterdelegates4.ListDelegationAdapter
@@ -42,11 +43,13 @@ import org.koitharu.kotatsu.core.prefs.SurfacePreset
 import org.koitharu.kotatsu.core.prefs.SurfaceStyles
 import org.koitharu.kotatsu.core.ui.MiyorareFavouritesVisualSpec
 import org.koitharu.kotatsu.core.ui.MiyorareVisualTokens
+import org.koitharu.kotatsu.core.ui.list.FitHeightGridLayoutManager
 import org.koitharu.kotatsu.core.ui.miyorareViewPaletteFromPreferences
 import org.koitharu.kotatsu.history.ui.util.ReadingProgressView
 import org.koitharu.kotatsu.favourites.data.EXTRA_FAVOURITE_SPACE
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.favourites.groups.ui.checkGroupCoverAdapters
+import org.koitharu.kotatsu.favourites.ui.list.GridMetadataObserver
 import org.koitharu.kotatsu.image.ui.CoverBorderRequestToken
 import org.koitharu.kotatsu.image.ui.CoverImageView
 import org.koitharu.kotatsu.image.ui.coverBorderRequestTokenKey
@@ -420,6 +423,7 @@ internal object ModernCoverRuntimeChecks {
 			activity.intent.putExtra(EXTRA_FAVOURITE_SPACE, FavouriteSpace.NORMAL.dbValue)
 			preferences.edit().putString(MiyorareAppearance.KEY_DESIGN_STYLE, MiyorareDesignStyle.MODERN.name).apply()
 			checkBookGridBorders(themed)
+			checkMetadataLayout(themed)
 			checkMotionVisibility(activity)
 			checkRimPixels()
 		} finally {
@@ -429,6 +433,48 @@ internal object ModernCoverRuntimeChecks {
 				if (oldStyle == null) remove(MiyorareAppearance.KEY_DESIGN_STYLE) else putString(MiyorareAppearance.KEY_DESIGN_STYLE, oldStyle)
 			}.commit()
 		}
+	}
+
+	private fun checkMetadataLayout(context: Context) {
+		val grid = RecyclerView(context)
+		val manager = FitHeightGridLayoutManager(context, 3).apply { preserveRowAtTopPadding = true }
+		val cards = gridAdapter(context, ModernCoverContext.COLLECTION, normal = true)
+		val pending = (1L..64L).map { id ->
+			model().copy(manga = model().manga.copy(id = id), readingMetadataPending = true)
+		}
+		cards.items = pending
+		grid.layoutManager = manager
+		grid.adapter = cards
+		cards.registerAdapterDataObserver(GridMetadataObserver(grid))
+		layout(grid, 390, 620)
+		val visible = grid.children.toList()
+		assertTrue(visible.size in 3..30)
+		assertTrue(manager.supportsPredictiveItemAnimations())
+		var extra = 0
+		grid.addOnChildAttachStateChangeListener(object : RecyclerView.OnChildAttachStateChangeListener {
+			override fun onChildViewAttachedToWindow(view: View) {
+				if (view !in visible) extra++
+			}
+			override fun onChildViewDetachedFromWindow(view: View) = Unit
+		})
+		val updated = pending.map { it.copy(readingMetadataPending = false, unreadCount = 3, counter = 3, isSaved = true) }
+		val payload = checkNotNull(updated.first().getChangePayload(pending.first()))
+		cards.items = updated
+		cards.notifyItemRangeChanged(0, updated.size, payload)
+		assertFalse(manager.supportsPredictiveItemAnimations())
+		layout(grid, 390, 620)
+		assertEquals("No speculative rows for a badge refresh", 0, extra)
+		assertEquals(visible, grid.children.toList())
+		assertTrue(manager.supportsPredictiveItemAnimations())
+		for (card in visible) {
+			assertEquals("3", card.findViewById<TextView>(R.id.cover_unread_number).text.toString())
+			assertTrue(card.findViewById<View>(R.id.cover_downloaded).isVisible)
+		}
+		cards.notifyItemChanged(0, payload)
+		cards.notifyItemChanged(1)
+		cards.notifyItemChanged(2, payload)
+		assertTrue("A full change wins over coalesced metadata", manager.supportsPredictiveItemAnimations())
+		grid.adapter = null
 	}
 
 	// Reuse one real holder across both content types, changes of style and late Coil callbacks.

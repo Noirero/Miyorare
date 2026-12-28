@@ -3,20 +3,18 @@ package org.koitharu.kotatsu.reader.ui.pager.vm
 import android.content.Context
 import android.graphics.Rect
 import android.net.Uri
-import androidx.annotation.WorkerThread
-import com.davemorrissey.labs.subscaleview.DefaultOnImageEventListener
 import com.davemorrissey.labs.subscaleview.ImageSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
-import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
-import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.plus
@@ -40,7 +38,7 @@ class PageViewModel(
 	private val networkState: NetworkState,
 	private val exceptionResolver: ExceptionResolver,
 	private val isWebtoon: Boolean,
-) : DefaultOnImageEventListener {
+) {
 
 	private val scope = loader.loaderScope + Dispatchers.Main.immediate
 	private var job: Job? = null
@@ -54,8 +52,9 @@ class PageViewModel(
 
 	fun onBind(page: MangaPage) {
 		cropJob?.cancel()
+		state.value = PageState.Empty
 		val prevJob = job
-		job = scope.launch(Dispatchers.Default) {
+		job = scope.launch {
 			prevJob?.cancelAndJoin()
 			doLoad(page, force = false)
 		}
@@ -72,9 +71,7 @@ class PageViewModel(
 					exceptionResolver.resolve(e)
 				}
 			}
-			withContext(Dispatchers.Default) {
-				doLoad(page, force = true)
-			}
+			doLoad(page, force = true)
 		}
 	}
 
@@ -90,76 +87,51 @@ class PageViewModel(
 		job?.cancel()
 	}
 
-	override fun onImageLoaded() {
-		val diagnostic = diagnosticLoad
-		val before = state.getAndUpdate { currentState ->
-			if (currentState is PageState.Loaded) {
-				PageState.Shown(currentState.source, currentState.isConverted, currentState.isAnimatedImage, currentState.crop)
-			} else {
-				currentState
-			}
-		}
-		if (before is PageState.Loaded) diagnostic?.pageReady()
+	internal fun onImageLoaded(page: PageState.Loaded) {
+		if (state.value !== page) return
+		val shown = PageState.Shown(page.source, page.isConverted, page.isAnimatedImage, page.crop)
+		if (state.compareAndSet(page, shown)) diagnosticLoad?.pageReady()
 	}
 
-	override fun onImageLoadError(e: Throwable) {
-		e.printStackTraceDebug()
-
-		state.update { currentState ->
-			if (currentState is PageState.Loaded) {
-				val uri = (currentState.source as? ImageSource.Uri)?.uri
-				if (!currentState.isConverted && uri != null && e is IOException) {
-					tryConvert(uri, e)
-					PageState.Converting()
-				} else {
-					PageState.Error(e)
-				}
-			} else {
-				currentState
-			}
-		}
-	}
-
-	private fun tryConvert(uri: Uri, e: Exception) {
+	internal fun tryConvert(request: PageState.Converting, uri: Uri, e: IOException) {
 		cropJob?.cancel()
 		val prevJob = job
 		job = scope.launch(Dispatchers.Default) {
 			prevJob?.join()
-			state.value = PageState.Converting()
 			try {
 				val newUri = loader.convertBimap(uri)
-				state.value = prepare(newUri, converted = true, animated = false)
+				state.compareAndSet(request, prepare(newUri, converted = true, animated = false))
 			} catch (ce: CancellationException) {
 				throw ce
 			} catch (e2: Throwable) {
-				e2.printStackTrace()
 				e.addSuppressed(e2)
-				state.value = PageState.Error(e)
+				state.compareAndSet(request, PageState.Error(e))
 			}
 		}
 	}
 
-	@WorkerThread
-	private suspend fun doLoad(data: MangaPage, force: Boolean) = coroutineScope {
+	private suspend fun doLoad(data: MangaPage, force: Boolean) {
 		diagnosticLoad = loader.diagnostics?.begin()
 		state.value = PageState.Loading(null, -1)
-		val previewJob = launch {
-			val preview = loader.loadPreview(data) ?: return@launch
-			state.update {
-				if (it is PageState.Loading) it.copy(preview = preview) else it
-			}
-		}
 		try {
-			val task = loader.loadPageAsync(data, force)
-			val progressObserver = observeProgress(this, task.progressAsFlow())
-			val uri = task.await()
-			progressObserver.cancelAndJoin()
-			previewJob.cancel()
-			val isAnimatedImage = loader.isAnimatedImage(uri)
-			state.value = prepare(uri, converted = false, animated = isAnimatedImage)
+			state.value = withContext(Dispatchers.Default) {
+				val previewJob = launch {
+					val preview = loader.loadPreview(data) ?: return@launch
+					state.update {
+						if (it is PageState.Loading) it.copy(preview = preview) else it
+					}
+				}
+				val task = loader.loadPageAsync(data, force)
+				val progressObserver = observeProgress(this, task.progressAsFlow())
+				val uri = task.await()
+				progressObserver.cancelAndJoin()
+				previewJob.cancel()
+				prepare(uri, converted = false, animated = loader.isAnimatedImage(uri))
+			}
 		} catch (e: CancellationException) {
 			throw e
 		} catch (e: Throwable) {
+			currentCoroutineContext().ensureActive()
 			e.printStackTraceDebug()
 			PageLoadFailureEvents.report(data, e)
 			state.value = PageState.Error(e)

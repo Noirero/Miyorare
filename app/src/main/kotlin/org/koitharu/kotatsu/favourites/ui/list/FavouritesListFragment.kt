@@ -69,6 +69,7 @@ import org.koitharu.kotatsu.core.ui.MiyorarePopupPlacement
 import org.koitharu.kotatsu.core.ui.MiyorareVisualTokens
 import org.koitharu.kotatsu.core.ui.dialog.setChoiceHeading
 import org.koitharu.kotatsu.core.ui.showMiyorareGlassMenu
+import org.koitharu.kotatsu.core.ui.list.FitHeightGridLayoutManager
 import org.koitharu.kotatsu.core.ui.list.ListSelectionController
 import org.koitharu.kotatsu.core.ui.miyorareViewPaletteFromPreferences
 import org.koitharu.kotatsu.core.ui.miyorareViewPalette
@@ -102,6 +103,7 @@ import org.koitharu.kotatsu.list.ui.adapter.configureCoverGlow
 import org.koitharu.kotatsu.list.ui.model.ModernCoverContext
 import org.koitharu.kotatsu.list.ui.adapter.MangaListAdapter
 import org.koitharu.kotatsu.list.ui.config.ListConfigSection
+import org.koitharu.kotatsu.list.ui.model.GridMetadataChange
 import org.koitharu.kotatsu.list.ui.model.ListHeader
 import org.koitharu.kotatsu.list.ui.model.ListModel
 import org.koitharu.kotatsu.list.ui.model.MangaListModel
@@ -220,6 +222,9 @@ class FavouritesListFragment : MangaListFragment() {
 		binding.recyclerView.addOnLayoutChangeListener(diagnosticLayoutListener)
 		logListGeometry("view_created", binding.recyclerView)
 		if (settings.miyorareDesignStyle == MiyorareDesignStyle.MODERN) {
+			if (viewModel.favouriteSpace == FavouriteSpace.NORMAL) {
+				binding.recyclerView.adapter?.registerAdapterDataObserver(GridMetadataObserver(binding.recyclerView))
+			}
 			modernSurfaceDecoration = ModernLibrarySurfaceDecoration().also { decoration ->
 				binding.recyclerView.addItemDecoration(decoration, 0)
 			}
@@ -1663,6 +1668,20 @@ class FavouritesListFragment : MangaListFragment() {
 			putLong(AppRouter.KEY_ID, categoryId)
 		}
 	}
+}
+
+internal class GridMetadataObserver(private val grid: RecyclerView) : RecyclerView.AdapterDataObserver() {
+	private fun record(metadata: Boolean) {
+		(grid.layoutManager as? FitHeightGridLayoutManager)?.recordGridUpdate(metadata)
+	}
+
+	override fun onItemRangeChanged(positionStart: Int, itemCount: Int, payload: Any?) =
+		record(payload is GridMetadataChange)
+
+	override fun onChanged() = record(false)
+	override fun onItemRangeInserted(positionStart: Int, itemCount: Int) = record(false)
+	override fun onItemRangeRemoved(positionStart: Int, itemCount: Int) = record(false)
+	override fun onItemRangeMoved(fromPosition: Int, toPosition: Int, itemCount: Int) = record(false)
 }
 
 /** Equal list lengths do not prove the visible adapter item belongs to the incoming Set. */

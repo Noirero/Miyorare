@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Process
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -48,6 +49,7 @@ internal data class DiscordApps(val providers: List<DiscordProvider>, val select
 
 internal interface DiscordLink {
 	fun bind(): Boolean
+	fun unbind()
 	fun ping(): Boolean
 	fun send(frame: String)
 	fun close()
@@ -126,6 +128,7 @@ internal class DiscordSession(
 	private val allowed: () -> Boolean,
 	private val failure: (DiscordFailureCode) -> Unit,
 	private val pid: Int,
+	private val worker: () -> CoroutineDispatcher = { discordBinderIo.limitedParallelism(1) },
 	private val link: (DiscordProvider, DiscordLink.Listener) -> DiscordLink,
 ) {
 	val status = MutableStateFlow(DiscordTransportStatus.NOT_TRIED)
@@ -165,6 +168,7 @@ internal class DiscordSession(
 		apps.value = DiscordApps(providers, selected?.packageName)
 		if (selected != provider) {
 			clear()
+			clearing = null
 			provider = selected
 			status.value = DiscordTransportStatus.NOT_TRIED
 		}
@@ -188,7 +192,9 @@ internal class DiscordSession(
 			timer = null
 			probing = false
 		}
-		if (latest == null) status.value = DiscordTransportStatus.WAITING_READER
+		if (latest == null && clearing == null && status.value != DiscordTransportStatus.CLEAR_FAILED) {
+			status.value = DiscordTransportStatus.WAITING_READER
+		}
 		latest = read
 		if (page && pageDelay != null) pagePending = true
 		else resolve()
@@ -203,7 +209,17 @@ internal class DiscordSession(
 		if (!probing) clear()
 		awaitingPage = true
 		latest = read
-		status.value = DiscordTransportStatus.WAITING_READER
+		showAfterRemoval(DiscordTransportStatus.WAITING_READER)
+	}
+
+	private fun showAfterRemoval(reason: DiscordTransportStatus) {
+		val removal = clearing
+		if (removal != null) {
+			removal.afterRemoval = reason
+			status.value = DiscordTransportStatus.CLEARING
+		} else if (status.value != DiscordTransportStatus.CLEAR_FAILED) {
+			status.value = reason
+		}
 	}
 
 	fun settingsChanged() {
@@ -230,7 +246,7 @@ internal class DiscordSession(
 			if (!allowed()) return@launch clear()
 			if (presence !is DiscordPresence) {
 				clear()
-				status.value = when (presence) {
+				val reason = when (presence) {
 					DiscordSuppression.PRIVATE -> DiscordTransportStatus.PRIVATE
 					DiscordSuppression.INCOGNITO -> DiscordTransportStatus.INCOGNITO
 					DiscordSuppression.PEEK -> DiscordTransportStatus.PEEK
@@ -240,6 +256,7 @@ internal class DiscordSession(
 					DiscordSuppression.NSFW -> DiscordTransportStatus.NSFW
 					else -> DiscordTransportStatus.HIDDEN
 				}
+				showAfterRemoval(reason)
 				return@launch
 			}
 			if (backingOff) return@launch
@@ -269,12 +286,8 @@ internal class DiscordSession(
 		}
 		val current = active
 		if (current != null) {
-			if (!current.connected) return
-			if (runCatching { current.binding.ping() }.getOrDefault(false)) {
-				if (probing) holdReady()
-				return
-			}
-			return disconnected()
+			if (current.connected) current.ping()
+			return
 		}
 		val reading = latest
 		val waiting = awaitingPage
@@ -325,7 +338,7 @@ internal class DiscordSession(
 		status.value = DiscordTransportStatus.CONNECTING
 		val attempt = Attempt(target)
 		active = attempt
-		timer = scope.launch {
+		timer = scope.launch(start = CoroutineStart.UNDISPATCHED) {
 			delay(5_000)
 			if (active === attempt && !attempt.connected) {
 				release()
@@ -339,6 +352,11 @@ internal class DiscordSession(
 
 	private inner class Attempt(target: DiscordProvider) : DiscordLink.Listener {
 		val binding = link(target, this)
+		private val calls = worker()
+		private var sending: Job? = null
+		private var pinging: Job? = null
+		private var pingDeadline: Job? = null
+		var afterRemoval = DiscordTransportStatus.ENDED
 		private var clearNonce: String? = null
 		private var deadline: Job? = null
 		private var opened = false
@@ -349,31 +367,75 @@ internal class DiscordSession(
 			scope.launch { if (active === this@Attempt || clearNonce != null) action() }
 		}
 
+		fun ping() {
+			if (pinging != null) return
+			pingDeadline = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+				delay(5_000)
+				if (active === this@Attempt) disconnected()
+			}
+			pinging = scope.launch(calls) {
+				val call = coroutineContext[Job]
+				val alive = runCatching { binding.ping() }.getOrDefault(false)
+				scope.launch result@{
+					if (active !== this@Attempt || pinging !== call) return@result
+					pingDeadline?.cancel()
+					pinging = null
+					if (!alive) disconnected() else if (probing) holdReady()
+				}
+			}
+		}
+
+		// Keep wire order within a connection. Cancel queued frames; an in-flight call may
+		// still return after its ACK, timeout, or replacement.
+		fun send(card: DiscordPresence?, id: String) {
+			val frame = DiscordIpcProtocol.setActivityPayload(card, pid, id)
+			sending?.cancel()
+			sending = scope.launch(calls) {
+				try {
+					binding.send(frame)
+				} catch (_: Exception) {
+					dispatch {
+						if (clearNonce == id) finishRemoval(false)
+						else if (active === this@Attempt && nonce == id) disconnected()
+					}
+				}
+			}
+		}
+
+		fun cancelCalls() {
+			sending?.cancel()
+			pinging?.cancel()
+			pingDeadline?.cancel()
+			pinging = null
+		}
+
+		fun close() {
+			cancelCalls()
+			runCatching { binding.unbind() }
+			scope.launch(calls) { runCatching { binding.close() } }
+		}
+
 		// A successful send only means the service took the frame. Keep its callback alive
 		// until the matching removal reply, even after the reader scope has gone away.
 		fun removeActivity() {
 			val id = UUID.randomUUID().toString()
 			clearNonce = id
-			try {
-				binding.send(DiscordIpcProtocol.setActivityPayload(null, pid, id))
-				deadline = scope.launch {
-					delay(10_000)
-					finishRemoval(false)
-				}
-			} catch (_: Exception) {
+			deadline = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+				delay(10_000)
 				finishRemoval(false)
 			}
+			send(null, id)
 		}
 
 		private fun finishRemoval(accepted: Boolean) {
 			deadline?.cancel()
 			clearNonce = null
-			runCatching { binding.close() }
+			close()
 			if (!accepted) record(DiscordFailureCode.CLEAR_FAILED)
 			if (clearing !== this) return
 			clearing = null
 			if (status.value == DiscordTransportStatus.CLEARING) {
-				status.value = if (accepted) DiscordTransportStatus.ENDED else DiscordTransportStatus.CLEAR_FAILED
+				status.value = if (accepted) afterRemoval else DiscordTransportStatus.CLEAR_FAILED
 			}
 		}
 
@@ -446,6 +508,9 @@ internal class DiscordSession(
 	}
 
 	private fun publish(presence: DiscordPresence) {
+		// Don't let an old removal queued behind a blocked send clear a newer card.
+		clearing?.cancelCalls()
+		clearing = null
 		probing = false
 		timer?.cancel()
 		renewal?.cancel()
@@ -456,10 +521,11 @@ internal class DiscordSession(
 			// DiscordRpc keeps the start time stable across page turns and renewals for one manga.
 			if (presence.startedAtMillis != logoOnlyStart) logoOnlyStart = null
 			val card = if (logoOnlyStart != null) presence.copy(largeImageUrl = null, largeText = null) else presence
-			nonce = send(card)
+			val id = UUID.randomUUID().toString()
+			nonce = id
 			pendingCoverStart = card.startedAtMillis.takeIf { card.largeImageUrl != null }
 			published = true
-			timer = scope.launch {
+			timer = scope.launch(start = CoroutineStart.UNDISPATCHED) {
 				delay(10_000)
 				updateFailed(DiscordFailureCode.UPDATE_TIMEOUT)
 			}
@@ -472,6 +538,7 @@ internal class DiscordSession(
 				delay(120_000)
 				resolve()
 			}
+			checkNotNull(active).send(card, id)
 		} catch (_: Exception) {
 			disconnected()
 		}
@@ -486,13 +553,8 @@ internal class DiscordSession(
 		status.value = DiscordTransportStatus.CONNECTED
 	}
 
-	private fun send(presence: DiscordPresence?): String {
-		val id = UUID.randomUUID().toString()
-		checkNotNull(active).binding.send(DiscordIpcProtocol.setActivityPayload(presence, pid, id))
-		return id
-	}
-
 	private fun cancelPending() {
+		active?.cancelCalls()
 		backingOff = false
 		resolving?.cancel()
 		renewal?.cancel()
@@ -510,7 +572,7 @@ internal class DiscordSession(
 		val attempt = active
 		active = null
 		published = false
-		runCatching { attempt?.binding?.close() }
+		attempt?.close()
 	}
 
 	private fun rejected(notLoggedIn: Boolean) {

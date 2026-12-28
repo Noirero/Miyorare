@@ -22,7 +22,9 @@ import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.model.FavouriteCategory
 import org.koitharu.kotatsu.core.model.MangaSource
 import org.koitharu.kotatsu.core.model.isLocal
+import org.koitharu.kotatsu.core.model.isNovelContent
 import org.koitharu.kotatsu.core.model.isNovelSource
+import org.koitharu.kotatsu.core.model.isNsfw
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.prefs.observeAsFlow
 import org.koitharu.kotatsu.core.ui.BaseViewModel
@@ -39,6 +41,7 @@ import org.koitharu.kotatsu.favourites.domain.FavouriteContentType
 import org.koitharu.kotatsu.favourites.domain.FavouriteContentTypeStore
 import org.koitharu.kotatsu.favourites.domain.FavouriteDisplayPreferences
 import org.koitharu.kotatsu.favourites.domain.FavouriteQuickFilterStore
+import org.koitharu.kotatsu.favourites.domain.FavouriteShelfFilter
 import org.koitharu.kotatsu.favourites.domain.FavouriteSourceFilterStore
 import org.koitharu.kotatsu.favourites.domain.FavouritesRepository
 import org.koitharu.kotatsu.favourites.domain.FavouritesSearchMatcher
@@ -98,12 +101,12 @@ class FavouritesContainerViewModel @Inject constructor(
 
 	val onActionDone = MutableEventFlow<ReversibleAction>()
 
-	private val searchQuery = FavouritesContainerFragment.searchQuery
+	private val searchQuery = FavouritesContainerFragment.queryFor(favouriteSpace)
 		.debounceFavouritesSearch()
 		.stateIn(
 			viewModelScope + Dispatchers.Default,
 			SharingStarted.Eagerly,
-			FavouritesContainerFragment.searchQuery.value.trim(),
+			FavouritesContainerFragment.queryFor(favouriteSpace).value.trim(),
 		)
 
 	private val favouritesChanges = merge(
@@ -152,8 +155,7 @@ class FavouritesContainerViewModel @Inject constructor(
 			type = type,
 			setId = scope.setId,
 			categories = scope.items.filter { category ->
-				val isNovel = category.id in novelCategoryIds
-				if (type == FavouriteContentType.NOVEL) isNovel else !isNovel
+				type.includes(category.id in novelCategoryIds)
 			},
 			showAll = showAll,
 			includeDownloaded = DOWNLOADED_FAVOURITES_CATEGORY_ID !in hiddenVirtualCategoryIds,
@@ -173,7 +175,8 @@ class FavouritesContainerViewModel @Inject constructor(
 		filterStore.state(favouriteSpace),
 		sourceFilterStore.state(favouriteSpace),
 		settings.observeAsFlow(AppSettings.KEY_DISABLE_NSFW) { isNsfwContentDisabled },
-	) { quick, sources, hideNsfw -> CountFilters(quick, sources, hideNsfw) }
+		contentTypeStore.shelfFilter(favouriteSpace),
+	) { quick, sources, hideNsfw, shelf -> CountFilters(quick, sources, hideNsfw, shelf) }
 
 	private val countRequests = combine(
 		categoriesStateFlow.filterNotNull(),
@@ -182,8 +185,10 @@ class FavouritesContainerViewModel @Inject constructor(
 		searchQuery,
 		countFilters,
 	) { scope, _, state, query, filters ->
-		if (scope.type != state.type) return@combine null
+		if (scope.type != state.type || !filters.shelf.includes(state.type == FavouriteContentType.NOVEL)) return@combine null
 		CountRequest(
+			shelf = filters.shelf,
+			hideNsfw = filters.hideNsfw,
 			categories = scope.items.filter { contentTypeStore.isCategoryForType(it.id, state.type) },
 			state = state,
 			query = query,
@@ -197,15 +202,17 @@ class FavouritesContainerViewModel @Inject constructor(
 		val state = request.state
 		val query = request.query
 		val key = CountKey(
+			shelf = request.shelf,
+			hideNsfw = request.hideNsfw,
 			type = state.type,
 			query = query,
 			categoryIds = typedCategories.map { it.id },
 			downloadStatus = request.downloadStatus,
 			downloadedFilters = request.downloadedFilters,
 		)
-		val remote = calculateRemoteCounts(typedCategories, state.type, query, request.downloadStatus)
+		val remote = calculateRemoteCounts(typedCategories, state.type, query, request.downloadStatus, request.shelf)
 		val downloadedCount = calculateDownloadedCount(state.type, query, request.downloadedFilters)
-		val localCount = calculateLocalCount(state, query)
+		val localCount = calculateLocalCount(request)
 		CountSnapshot(
 			key = key,
 			allCount = remote.allCount,
@@ -224,6 +231,8 @@ class FavouritesContainerViewModel @Inject constructor(
 		countFilters,
 	) { structure, snapshot, query, filters ->
 		val expectedKey = CountKey(
+			shelf = filters.shelf,
+			hideNsfw = filters.hideNsfw,
 			type = structure.type,
 			query = query,
 			categoryIds = structure.categories.map { it.id },
@@ -258,17 +267,21 @@ class FavouritesContainerViewModel @Inject constructor(
 		type: FavouriteContentType,
 		query: String,
 		downloadStatus: DownloadStatus?,
+		shelf: FavouriteShelfFilter,
 	): RemoteCounts {
 		val categoryIds = typedCategories.mapTo(HashSet(typedCategories.size)) { it.id }
 		if (categoryIds.isEmpty()) return RemoteCounts(0, emptyMap())
 
 		val memberships = searchRepository.getMemberships(favouriteSpace)
-		val localSourceCache = HashMap<String, Boolean>()
+		val sourceVisibility = HashMap<String, Boolean>()
 		val remoteMemberships = memberships.filter { membership ->
-			!localSourceCache.getOrPut(membership.source) { MangaSource(membership.source).isLocal }
+			sourceVisibility.getOrPut(membership.source) {
+				val source = MangaSource(membership.source)
+				!source.isLocal && (shelf == FavouriteShelfFilter.BOTH || shelf.includes(source.isNovelSource))
+			}
 		}
 
-		// Keep the existing cheap SQL count only when there are no Local rows to exclude.
+		// The SQL shortcut is safe only if no membership was excluded by source or shelf.
 		if (downloadStatus == null && query.isBlank() && remoteMemberships.size == memberships.size) {
 			val counts = favouritesRepository.getCategoryCounts(categoryIds, favouriteSpace)
 			return RemoteCounts(favouritesRepository.getDistinctMangaCount(categoryIds, favouriteSpace), counts)
@@ -319,15 +332,16 @@ class FavouritesContainerViewModel @Inject constructor(
 		return RemoteCounts(visibleMatchingIds.size, counts)
 	}
 
-	private suspend fun calculateLocalCount(state: ContentTypeState, query: String): Int {
-		if (state.type == FavouriteContentType.NOVEL) return 0
-		// Local is the filesystem view. A source-backed download remains visible here even after its
-		// canonical remote identity has been proven; only the ordinary favourite shelves hide LOCAL rows.
-		return if (query.isBlank()) {
-			state.localManga.size
-		} else {
-			searchMatcher.filter(state.localManga, query).size
-		}
+	private suspend fun calculateLocalCount(request: CountRequest): Int {
+		val state = request.state
+		// Preserve the original mixed Local shelf when unrestricted. In single-type mode,
+		// apply the same predicate as the list before search, paging and pin placement.
+		if (request.shelf == FavouriteShelfFilter.BOTH && state.type == FavouriteContentType.NOVEL) return 0
+		val items = if (request.hideNsfw && request.shelf != FavouriteShelfFilter.BOTH) {
+			state.localManga.filterNot { it.isNsfw() }
+		} else state.localManga
+		val visible = request.shelf.filterLocal(items) { it.isNovelContent }
+		return if (request.query.isBlank()) visible.size else searchMatcher.filter(visible, request.query).size
 	}
 
 	private fun List<FavouriteCategory>.toUi(
@@ -477,9 +491,12 @@ class FavouritesContainerViewModel @Inject constructor(
 		val quick: FavouriteQuickFilterStore.Snapshot,
 		val sources: Map<FavouriteContentType, Set<String>>,
 		val hideNsfw: Boolean,
+		val shelf: FavouriteShelfFilter,
 	)
 
 	private data class CountRequest(
+		val shelf: FavouriteShelfFilter,
+		val hideNsfw: Boolean,
 		val categories: List<FavouriteCategory>,
 		val state: ContentTypeState,
 		val query: String,
@@ -488,6 +505,8 @@ class FavouritesContainerViewModel @Inject constructor(
 	)
 
 	private data class CountKey(
+		val shelf: FavouriteShelfFilter,
+		val hideNsfw: Boolean,
 		val type: FavouriteContentType,
 		val query: String,
 		val categoryIds: List<Long>,

@@ -6,6 +6,7 @@
     <string name="discord_kind_pdf">PDF</string>
     <string name="discord_chapter_only">Bab %1$d</string>
     <string name="discord_page_of">Halaman %1$d/%2$d</string>
+    <string name="discord_chapter_progress">%1$d%% bab</string>
     <string name="discord_page_only">Halaman %1$d</string>
     <string name="discord_button_view_miyorare">Lihat Miyorare</string>
 

@@ -18,6 +18,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
@@ -61,6 +64,7 @@ import org.koitharu.kotatsu.settings.compose.NavigationSettingsItem
 import org.koitharu.kotatsu.settings.compose.SettingsGroup
 import org.koitharu.kotatsu.settings.compose.SettingsItem
 import org.koitharu.kotatsu.settings.compose.SettingsScaffold
+import org.koitharu.kotatsu.settings.compose.SwitchSettingsItem
 import java.text.NumberFormat
 import javax.inject.Inject
 
@@ -88,6 +92,14 @@ class BackupSettingsFragment : BaseComposeSettingsFragment(R.string.backup_resto
 		ActivityResultContracts.CreateDocument(BackupUtils.MIME_TYPE),
 	) { uri ->
 		if (uri != null && BackupService.start(requireContext(), uri)) {
+			Toast.makeText(requireContext(), R.string.creating_backup, Toast.LENGTH_SHORT).show()
+		}
+	}
+
+	private val createLegacyBackupLauncher = registerForActivityResult(
+		ActivityResultContracts.CreateDocument(BackupUtils.MIME_TYPE),
+	) { uri ->
+		if (uri != null && BackupService.start(requireContext(), uri, legacyJourney = true)) {
 			Toast.makeText(requireContext(), R.string.creating_backup, Toast.LENGTH_SHORT).show()
 		}
 	}
@@ -138,8 +150,9 @@ class BackupSettingsFragment : BaseComposeSettingsFragment(R.string.backup_resto
 				}
 				BackupScreen(
 					operationState = operationState,
-					onCreateBackup = {
-						createLocalBackupLauncher.launch(
+					onCreateBackup = { legacy ->
+						val launcher = if (legacy) createLegacyBackupLauncher else createLocalBackupLauncher
+						launcher.launch(
 							BackupUtils.generateFileName(requireContext()),
 						)
 					},
@@ -393,7 +406,7 @@ class BackupSettingsFragment : BaseComposeSettingsFragment(R.string.backup_resto
 @Composable
 private fun BackupScreen(
 	operationState: BackupOperationTracker.State,
-	onCreateBackup: () -> Unit,
+	onCreateBackup: (Boolean) -> Unit,
 	onRestoreLocal: () -> Unit,
 	onOpenPeriodic: () -> Unit,
 	onRestoreFromTachiyomi: () -> Unit,
@@ -401,6 +414,7 @@ private fun BackupScreen(
 	onMigrateFromKotatsu: () -> Unit,
 	onExportToMihon: () -> Unit,
 ) {
+	var includeLegacy by remember { mutableStateOf(false) }
 	SettingsScaffold {
 		item {
 			SettingsGroup(title = stringResource(R.string.backup_restore)) {
@@ -410,7 +424,19 @@ private fun BackupScreen(
 						subtitle = stringResource(R.string.create_backup_summary),
 						icon = R.drawable.ic_save,
 						shape = pos.shape,
-						onClick = onCreateBackup,
+						onClick = {
+							onCreateBackup(includeLegacy)
+							includeLegacy = false
+						},
+					)
+				}
+				item { pos ->
+					SwitchSettingsItem(
+						title = stringResource(R.string.journey_legacy_export),
+						subtitle = stringResource(R.string.journey_legacy_export_warning),
+						checked = includeLegacy,
+						onCheckedChange = { includeLegacy = it },
+						shape = pos.shape,
 					)
 				}
 				item { pos ->

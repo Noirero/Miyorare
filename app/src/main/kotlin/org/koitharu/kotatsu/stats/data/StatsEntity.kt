@@ -23,4 +23,5 @@ data class StatsEntity(
 	@ColumnInfo(name = "duration") val duration: Long,
 	@ColumnInfo(name = "pages") val pages: Int,
 	@ColumnInfo(name = "chapters") val chapters: Int = 0,
+	@ColumnInfo(name = "verified_normal", defaultValue = "0") val verifiedNormal: Boolean = true,
 )

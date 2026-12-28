@@ -61,6 +61,7 @@ import org.koitharu.kotatsu.scrobbling.discord.DiscordFailureCode
 import org.koitharu.kotatsu.scrobbling.discord.DiscordFailureEntry
 import org.koitharu.kotatsu.scrobbling.discord.DiscordFailureLog
 import org.koitharu.kotatsu.scrobbling.discord.DiscordMemberDisplay
+import org.koitharu.kotatsu.scrobbling.discord.DiscordPreferencePolicy
 import org.koitharu.kotatsu.scrobbling.discord.DiscordPresenceOptions
 import org.koitharu.kotatsu.scrobbling.discord.DiscordPresenceProfile
 import org.koitharu.kotatsu.scrobbling.discord.DiscordPrivateBehaviour
@@ -82,19 +83,20 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 	internal val downloadDestinationMutationLock = Any()
 	private val discordCredentials = context.getSharedPreferences("miyorare_discord_credentials", Context.MODE_PRIVATE)
 	private val discordChoice = context.getSharedPreferences("discord_provider", Context.MODE_PRIVATE)
-	// Capture this before any migration/default writes below. Existing installs already have app
-	// preferences, while a true fresh install starts empty. That distinction lets Modern become the
-	// new-install default without forcing legacy users away from their previous Classic appearance.
-	private val hadExistingPreferencesOnInit = prefs.all.isNotEmpty()
 	private val json = Json { ignoreUnknownKeys = true }
 	private val onboardingInstallIdFile = File(context.noBackupFilesDir, "onboarding_install_id")
 	private val connectivityManager = context.connectivityManager
 	private val mangaListBadgesDefault = ArraySet(context.resources.getStringArray(R.array.values_list_badges))
 
 	init {
+		// Capture before any migration/default writes to preserve the legacy appearance default.
+		val initial = prefs.all
+		val hadExistingPreferencesOnInit = initial.isNotEmpty()
 		purgeLegacyDiscordCredentials()
+		val repairs = DiscordPreferencePolicy.repairs(initial)
+		if (repairs.isNotEmpty()) prefs.edit { putAll(repairs) }
 		if (discordChoice.contains("package") && !prefs.contains(KEY_DISCORD_PROVIDER)) {
-			prefs.edit { putString(KEY_DISCORD_PROVIDER, discordChoice.getString("package", null)) }
+			prefs.edit { putString(KEY_DISCORD_PROVIDER, discordChoice.all["package"] as? String ?: "") }
 		}
 		val borderKey = MiyorareAppearance.KEY_FAVOURITES_CARD_BORDER_STYLE
 		if (MiyorareFavouritesCardBorderStyle.isRetired(prefs.getString(borderKey, null))) {
@@ -1313,7 +1315,11 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		get() = prefs.getBoolean(KEY_32BIT_COLOR, false)
 
 	val isDiscordRpcEnabled: Boolean
-		get() = prefs.getBoolean(KEY_DISCORD_RPC, false)
+		get() = try {
+			prefs.getBoolean(KEY_DISCORD_RPC, false)
+		} catch (_: ClassCastException) {
+			false
+		}
 
 	var discordProviderPackage: String?
 		get() = try {
@@ -1329,17 +1335,21 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 	// Importing a settings file alone cannot authorize a different recipient.
 	val confirmedDiscordProvider: String?
 		get() = discordProviderPackage?.let {
-			if (it == "com.discord" || it == discordChoice.getString("package", null)) it else ""
+			if (it == "com.discord" || it == discordChoice.all["package"]) it else ""
 		}
 
 	val isDiscordRpcSkipNsfw: Boolean
 		get() = prefs.getBoolean(KEY_DISCORD_RPC_SKIP_NSFW, false)
 
 	val discordPresenceProfile: DiscordPresenceProfile
-		get() = prefs.getEnumValue(KEY_DISCORD_PROFILE, DiscordPresenceProfile.FULL)
+		get() = if (prefs.contains(KEY_DISCORD_PROFILE)) {
+			prefs.getEnumValue(KEY_DISCORD_PROFILE, DiscordPresenceProfile.HIDDEN)
+		} else DiscordPresenceProfile.FULL
 
 	val discordPrivateBehaviour: DiscordPrivateBehaviour
-		get() = prefs.getEnumValue(KEY_DISCORD_PRIVATE_BEHAVIOUR, DiscordPrivateBehaviour.GENERIC)
+		get() = if (prefs.contains(KEY_DISCORD_PRIVATE_BEHAVIOUR)) {
+			prefs.getEnumValue(KEY_DISCORD_PRIVATE_BEHAVIOUR, DiscordPrivateBehaviour.EMPTY)
+		} else DiscordPrivateBehaviour.GENERIC
 
 	/** Current presence content choices, shared by the reader and the preview. */
 	fun discordPresenceOptions(): DiscordPresenceOptions = DiscordPresenceOptions(
@@ -1579,7 +1589,7 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 	// values over the current ones, not wipe everything first — clearing dropped local-only prefs
 	// (e.g. the per-install onboarding state) and sent the app back to the welcome screen.
 	fun upsertAll(m: Map<String, *>) {
-		val restored = RestoredPreferencePolicy.filterNative(m)
+		val restored = DiscordPreferencePolicy.forRestore(RestoredPreferencePolicy.filterNative(m)) { prefs.all }
 		val write = {
 			if (KEY_MANGA_DETAILS_VISUAL_STYLE in restored) {
 				mangaDetailsStyleLock.withLock { prefs.edit { putAll(restored) } }

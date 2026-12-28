@@ -46,7 +46,8 @@ data class SyncSnapshot(
 
 	companion object {
 
-		const val SCHEMA_VERSION = 5
+		// Older clients cannot round-trip Journey provenance. They must reject this snapshot.
+		const val SCHEMA_VERSION = 6
 	}
 }
 

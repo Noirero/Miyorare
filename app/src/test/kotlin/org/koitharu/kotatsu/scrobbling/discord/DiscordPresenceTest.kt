@@ -11,6 +11,7 @@ import org.koitharu.kotatsu.lnreader.model.LnPlugin
 import org.koitharu.kotatsu.lnreader.model.toManga
 import org.koitharu.kotatsu.parsers.model.ContentRating
 import org.koitharu.kotatsu.parsers.model.Manga
+import org.koitharu.kotatsu.scrobbling.discord.ui.discordChapterPercent
 import org.koitharu.kotatsu.scrobbling.discord.ui.discordTitle
 import org.koitharu.kotatsu.scrobbling.discord.ui.isAdultForDiscord
 
@@ -41,6 +42,25 @@ class DiscordPresenceTest {
 		coverUrl = "https://example.com/cover.jpg",
 		startedAtMillis = 123L,
 	)
+
+	@Test
+	fun scrollingEpubUsesChapterProgressOnlyWhenRequested() {
+		val options = DiscordPresenceOptions(memberDisplay = DiscordMemberDisplay.CHAPTER)
+		val novel = input().copy(kind = DiscordContentKind.NOVEL, pageNumber = 501, pagesTotal = 1001)
+		for ((position, percent) in listOf(0 to 0, 499 to 49, 500 to 50, 1000 to 100)) {
+			val scrolling = novel.copy(chapterPercent = discordChapterPercent(true, false, position))
+			val presence = DiscordPresenceFormatter.format(scrolling, options, labels)
+			assertEquals("📖 Novel · Ch. 12 · $percent%", activity(presence).getString("state"))
+			assertEquals(presence.state, presence.memberText)
+			val custom = options.copy(profile = DiscordPresenceProfile.CUSTOM)
+			assertEquals(presence, DiscordPresenceFormatter.format(scrolling, custom, labels))
+			assertEquals("📖 Novel · Ch. 12", DiscordPresenceFormatter.format(scrolling, custom.copy(showPage = false), labels).state)
+			assertNull(DiscordPresenceFormatter.format(scrolling, options.copy(profile = DiscordPresenceProfile.HIDDEN), labels).state)
+		}
+		assertNull(discordChapterPercent(false, false, 500))
+		val paged = novel.copy(chapterPercent = discordChapterPercent(true, true, 500))
+		assertEquals("📖 Novel · Ch. 12 · Page 501/1001", DiscordPresenceFormatter.format(paged, options, labels).state)
+	}
 
 	@Test
 	fun fullProfileShowsEverything() {

@@ -7,17 +7,19 @@ import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.prefs.ListMode
 import org.koitharu.kotatsu.core.ui.BaseViewModel
 import org.koitharu.kotatsu.core.util.ext.require
+import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.favourites.domain.FavouriteCategoryNavigationMode
 import org.koitharu.kotatsu.favourites.domain.FavouriteContentType
 import org.koitharu.kotatsu.favourites.domain.FavouriteContentTypeStore
 import org.koitharu.kotatsu.favourites.domain.FavouriteDisplayPreferences
+import org.koitharu.kotatsu.favourites.domain.FavouriteShelfFilter
 import javax.inject.Inject
 
 @HiltViewModel
 class ListConfigViewModel @Inject constructor(
 	savedStateHandle: SavedStateHandle,
 	private val settings: AppSettings,
-	contentTypeStore: FavouriteContentTypeStore,
+	private val contentTypeStore: FavouriteContentTypeStore,
 	private val favouriteDisplayPreferences: FavouriteDisplayPreferences,
 ) : BaseViewModel() {
 
@@ -31,12 +33,24 @@ class ListConfigViewModel @Inject constructor(
 	private val usesFavouriteCoverOptions: Boolean
 		get() = isFavouriteSection || isLocalFavouritesSection
 
-	/** The shelf cannot change while this sheet is open, so snapshot it when the sheet is created. */
-	private val favouriteType = if (isLocalFavouritesSection) {
-		FavouriteContentType.MANGA
-	} else {
-		contentTypeStore.selectedType.value
+	private val space = when (section) {
+		is ListConfigSection.Favorites -> section.space
+		ListConfigSection.LocalFavourites -> FavouriteSpace.NORMAL
+		ListConfigSection.PrivateLocalFavourites -> FavouriteSpace.PRIVATE
+		else -> null
 	}
+	internal val shelfFilter = space?.let(contentTypeStore::shelfFilter)
+
+	internal fun setShelfFilter(value: FavouriteShelfFilter) {
+		space?.let { contentTypeStore.setShelfFilter(it, value) }
+	}
+
+	private val favouriteType: FavouriteContentType
+		get() = if (section is ListConfigSection.Favorites) {
+			contentTypeStore.selectedType(section.space).value
+		} else {
+			FavouriteContentType.MANGA
+		}
 
 	private fun favouriteOptions() = favouriteDisplayPreferences.current(favouriteType)
 
@@ -46,6 +60,7 @@ class ListConfigViewModel @Inject constructor(
 			ListConfigSection.LocalFavourites -> settings.favoritesListMode
 			ListConfigSection.History -> settings.historyListMode
 			ListConfigSection.Suggestions -> settings.suggestionsListMode
+			ListConfigSection.PrivateLocalFavourites,
 			ListConfigSection.General,
 			ListConfigSection.Updated -> settings.listMode
 		}
@@ -56,6 +71,7 @@ class ListConfigViewModel @Inject constructor(
 				ListConfigSection.History -> settings.historyListMode = value
 				ListConfigSection.Suggestions -> settings.suggestionsListMode = value
 				ListConfigSection.Updated,
+				ListConfigSection.PrivateLocalFavourites,
 				ListConfigSection.General -> settings.listMode = value
 			}
 		}

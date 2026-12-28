@@ -24,6 +24,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.koitharu.kotatsu.core.nav.MangaIntent
 import org.koitharu.kotatsu.core.nav.ReaderIntent
+import org.koitharu.kotatsu.core.prefs.AppSettings
+import org.koitharu.kotatsu.core.prefs.IsolatedPreferencesContext
 import org.koitharu.kotatsu.favourites.data.EXTRA_FAVOURITE_SPACE
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.reader.ui.requiresPrivateReading
@@ -44,6 +46,40 @@ class DiscordBinderTest {
 	}
 
 	private fun callbackFor(uid: Int) = DiscordCallback(uid, { events.add(it) }, { events.add("close:$it") })
+
+	@Test
+	fun brokenPreferencesCannotEnablePublishingOrSwitchRecipientsOnRestore() {
+		IsolatedPreferencesContext(InstrumentationRegistry.getInstrumentation().targetContext).use { context ->
+			val prefs = context.defaultPreferences
+			prefs.edit()
+				.putString(AppSettings.KEY_DISCORD_RPC, "true")
+				.putString(AppSettings.KEY_DISCORD_PROFILE, "future")
+				.putInt(AppSettings.KEY_DISCORD_PRIVATE_BEHAVIOUR, 7)
+				.putString(AppSettings.KEY_DISCORD_SCHEDULE_START, "9")
+				.putBoolean(AppSettings.KEY_DISCORD_HIDDEN_CATEGORIES, false)
+				.putString(AppSettings.KEY_DISCORD_HIDDEN_SOURCES, "blocked")
+				.apply()
+			val settings = AppSettings(context)
+			assertFalse(settings.isDiscordRpcEnabled)
+			assertEquals(DiscordPresenceProfile.HIDDEN, settings.discordPresenceOptions().profile)
+			assertEquals(DiscordPrivateBehaviour.EMPTY, settings.discordPrivateBehaviour)
+			assertEquals(0, settings.discordScheduleStartMinute)
+			assertEquals("", settings.discordHiddenCategories)
+			settings.discordProviderPackage = fixture.packageName
+			settings.upsertAll(mapOf(AppSettings.KEY_DISCORD_RPC to true, AppSettings.KEY_DISCORD_PROFILE to "COMPACT"))
+			assertTrue(settings.isDiscordRpcEnabled)
+			settings.upsertAll(mapOf(
+				AppSettings.KEY_DISCORD_RPC to true,
+				AppSettings.KEY_DISCORD_PROFILE to "future",
+				AppSettings.KEY_DISCORD_PROVIDER to "com.discord",
+				AppSettings.KEY_DISCORD_HIDDEN_SOURCES to "",
+			))
+			assertFalse(settings.isDiscordRpcEnabled)
+			assertEquals(DiscordPresenceProfile.COMPACT, settings.discordPresenceProfile)
+			assertEquals(fixture.packageName, settings.confirmedDiscordProvider)
+			assertEquals("blocked", settings.discordHiddenSources)
+		}
+	}
 
 	@Test
 	fun privateGroupRoundTripProtectsEveryFrameIncludingTheFirstForDualMembers() {
