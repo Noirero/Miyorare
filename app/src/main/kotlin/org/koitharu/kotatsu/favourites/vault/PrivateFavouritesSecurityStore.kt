@@ -34,6 +34,13 @@ class PrivateFavouritesSecurityStore @Inject constructor(
 	)
 	val allowPrivateScreenshotsFlow: StateFlow<Boolean> = allowPrivateScreenshotsState.asStateFlow()
 
+	/** Re-read on the export worker. A partial load, stale cache or missing mode cannot grant access. */
+	internal fun permitsLegacyExport(unlocked: () -> Boolean): Boolean = synchronized(lock) {
+		val disk = runCatching { Properties().apply { file.inputStream().use(::load) } }.getOrNull()
+		if (disk != properties || !isConfigured) return@synchronized false
+		protection == PrivateFavouritesProtection.NONE || unlocked()
+	}
+
 	val isConfigured: Boolean
 		get() = synchronized(lock) {
 			val mode = properties.getProperty(KEY_PROTECTION)?.let {

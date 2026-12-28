@@ -3,4 +3,7 @@
 	<string name="journey_legacy_export_warning">Hanya untuk ZIP ini. Buka kunci Private dahulu jika dilindungi. Siapa pun yang memiliki file dapat membaca ID bab, tanggal, dan jumlah baca ulang lama, termasuk kemungkinan aktivitas Private.</string>
 	<string name="journey_legacy_restore">Pulihkan XP Journey lama jika tersedia</string>
 	<string name="journey_legacy_restore_warning">Sertakan catatan lama yang mungkin berisi aktivitas Private. Hanya saldo XP yang tampil di Journey. Rincian bab tetap di perangkat ini kecuali disertakan lagi dalam ZIP.</string>
+	<string name="stats_older_sessions">Sesi lama mungkin memuat bacaan Private. Sesi ini tetap di perangkat dan tidak disertakan dalam statistik Normal, cadangan, atau sinkronisasi.</string>
+	<string name="stats_unverified_restore">Sesi lama yang tidak dipulihkan karena ruang bacanya tidak diketahui: %1$d</string>
+	<string name="stats_pending_restore">Sesi Normal yang disimpan sampai judul memiliki riwayat baca: %1$d</string>
 </resources>
