@@ -301,20 +301,15 @@ class LocalFavouritesListViewModel @Inject constructor(
 	}
 
 	private fun prefetchDetailsSnapshots(items: List<Manga>, novelIds: Set<Long>) {
-		val missing = items.filterNot { detailsNavigationCache.containsLocalManga(it.id) }
+		if (favouriteSpace == FavouriteSpace.PRIVATE) return
+		val missing = items.filterNot { it.id in novelIds || detailsNavigationCache.getLocalManga(it, favouriteSpace) != null }
 		if (missing.isEmpty()) return
 		detailsPrefetchJob?.cancel()
 		detailsPrefetchJob = viewModelScope.launch(Dispatchers.IO) {
 			val snapshots = missing.mapNotNull { item ->
-				if (item.id in novelIds) {
-					// Local EPUB collections can contain hundreds of chapter archives. Keep the lightweight
-					// list item in the navigation cache and parse the book only after the user opens it.
-					item
-				} else {
-					runCatchingCancellable { localMangaRepository.getDetails(item, favouriteSpace) }.getOrNull()
-				}
+				runCatchingCancellable { localMangaRepository.getDetails(item, favouriteSpace) }.getOrNull()
 			}
-			detailsNavigationCache.putLocalAll(snapshots)
+			detailsNavigationCache.putLocalAll(snapshots, favouriteSpace)
 		}
 	}
 }
