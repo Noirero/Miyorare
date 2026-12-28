@@ -29,6 +29,8 @@ internal fun List<LibraryGroup>.matchingGroupCards(
 	includePlacements: Boolean,
 	query: String,
 	pins: List<Long>,
+	fromBottom: Boolean = false,
+	limit: Int = Int.MAX_VALUE,
 ): List<LibraryGroup> {
 	val byMember = HashMap<Long, LibraryGroup>()
 	for (group in this) for (member in group.members) byMember[member.mangaId] = group
@@ -38,14 +40,18 @@ internal fun List<LibraryGroup>.matchingGroupCards(
 		cards[group.id] = group
 	}
 	if (includePlacements) {
-		for (group in this) {
+		for (group in if (fromBottom) asReversed() else this) {
 			if (group.categoryIds.isNotEmpty() && group.title.contains(query, ignoreCase = true)) {
 				cards[group.id] = group
 			}
 		}
 	}
 	return buildList {
-		for (id in pins) cards.remove(id)?.let(::add)
-		addAll(cards.values)
+		for (id in pins) {
+			if (size == limit) break
+			cards.remove(id)?.let(::add)
+		}
+		val page = cards.values.take(limit - size)
+		addAll(if (fromBottom) page.asReversed() else page)
 	}
 }

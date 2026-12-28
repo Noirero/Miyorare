@@ -200,7 +200,13 @@ class FavouritesListFragment : MangaListFragment() {
 				return
 			}
 		}
-		if (nearPageEnd(layout.findFirstVisibleItemPosition(), layout.findLastVisibleItemPosition(), layout.itemCount)) {
+		val first = layout.findFirstVisibleItemPosition()
+		val last = layout.findLastVisibleItemPosition()
+		val size = layout.itemCount
+		val nearEdge = if (viewModel.pagingFromBottom) {
+			first >= 0 && last < size && nearPageEnd(size - 1 - last, size - 1 - first, size)
+		} else nearPageEnd(first, last, size)
+		if (nearEdge) {
 			viewModel.requestMoreItems()
 		}
 	}
@@ -212,6 +218,7 @@ class FavouritesListFragment : MangaListFragment() {
 		}
 
 		override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
+			if (newState == RecyclerView.SCROLL_STATE_DRAGGING) pendingScrollPosition = null
 			recyclerView.removeCallbacks(coverPrefetchRunnable)
 			if (newState == RecyclerView.SCROLL_STATE_IDLE) {
 				prefetchPage(recyclerView)
@@ -320,17 +327,6 @@ class FavouritesListFragment : MangaListFragment() {
 				}
 			}
 			scheduleCoverPrefetch(items)
-			pendingScrollPosition?.let { target ->
-				pendingScrollPosition = null
-				binding.recyclerView.post {
-					val position = if (target == PendingScroll.BOTTOM) {
-						(binding.recyclerView.adapter?.itemCount ?: 0) - 1
-					} else {
-						0
-					}
-					if (position >= 0) binding.recyclerView.scrollToPosition(position)
-				}
-			}
 		}
 	}
 
@@ -601,9 +597,15 @@ class FavouritesListFragment : MangaListFragment() {
 			favouritesSpace = viewModel.favouriteSpace,
 		).apply {
 			// Sorting and pinning can replace the visible IDs without moving either endpoint.
-			addListListener { _, _ ->
+			addListListener { _, rows ->
 				val recycler = viewBinding?.recyclerView
 				if (workActive && recycler != null && recycler.adapter === this) {
+					// Wait for the adapter commit, including any automatic expansion of a short group page.
+					val target = pendingScrollPosition
+					if (target != null && rows.isNotEmpty() && rows.last() !is LoadingFooter && rows == viewModel.content.value) {
+						pendingScrollPosition = null
+						recycler.scrollToPosition(if (target == PendingScroll.BOTTOM) rows.lastIndex else 0)
+					}
 					updateVisibleCards(recycler)
 					recycler.doOnNextLayout {
 						if (viewBinding?.recyclerView === recycler) prefetchPage(recycler)
@@ -634,8 +636,8 @@ class FavouritesListFragment : MangaListFragment() {
 		viewBinding?.recyclerView?.let(::prefetchPage)
 	}
 
-	override fun onFooterButtonClick() {
-		if (!viewModel.isSimilarTitleScanActive) viewModel.retryPage()
+	override fun onFooterButtonClick(item: ButtonFooter) {
+		if (!viewModel.isSimilarTitleScanActive) viewModel.retryPage(item)
 	}
 
 	override fun onEmptyActionClick() {
@@ -686,6 +688,7 @@ class FavouritesListFragment : MangaListFragment() {
 	}
 
 	fun scrollToTop() {
+		restoreScroll = false
 		if (viewModel.requestTopPage()) {
 			pendingScrollPosition = PendingScroll.TOP
 		} else {
@@ -695,13 +698,14 @@ class FavouritesListFragment : MangaListFragment() {
 	}
 
 	fun scrollToBottom() {
+		restoreScroll = false
 		if (viewModel.requestBottomPage()) {
 			pendingScrollPosition = PendingScroll.BOTTOM
-		} else {
-			val recyclerView = viewBinding?.recyclerView ?: return
-			val last = (recyclerView.adapter?.itemCount ?: 0) - 1
-			if (last >= 0) recyclerView.scrollToPosition(last)
 		}
+		// A short list may be identical in both directions and never issue a diff.
+		val recyclerView = viewBinding?.recyclerView ?: return
+		val last = (recyclerView.adapter?.itemCount ?: 0) - 1
+		if (last >= 0) recyclerView.scrollToPosition(last)
 	}
 
 	override fun onCreateActionMode(

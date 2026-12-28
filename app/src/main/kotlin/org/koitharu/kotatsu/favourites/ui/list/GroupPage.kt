@@ -7,13 +7,19 @@ internal fun List<LibraryGroup>.groupsByMember(): Map<Long, LibraryGroup> = buil
 }
 
 /** Only the first matching member occupies a slot. Keep the query order and the original group. */
-internal fun <T> List<T>.takeGroupPage(limit: Int, byMember: Map<Long, LibraryGroup>, id: (T) -> Long): List<T> {
-	if (byMember.isEmpty()) return take(limit)
+internal fun <T> List<T>.takeGroupPage(
+	limit: Int,
+	byMember: Map<Long, LibraryGroup>,
+	fromBottom: Boolean = false,
+	id: (T) -> Long,
+): List<T> {
 	val seen = HashSet<Long>()
-	return asSequence().filter { item ->
+	val page = if (byMember.isEmpty()) take(limit) else asSequence().filter { item ->
 		val group = byMember[id(item)]
 		group == null || seen.add(group.id)
 	}.take(limit).toList()
+	// Room already reads from the requested edge. Reverse only the selected cards.
+	return if (fromBottom) page.asReversed() else page
 }
 
 // The first three source reads reach 320, then continue in bounded increments.

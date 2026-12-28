@@ -851,6 +851,51 @@ class DownloadedLocalStateTest {
 		}
 	}
 
+	@Test fun bottomKeepsDistantMembersWithPlacementPinsAndSearch() = runBlocking {
+		settings.allFavoritesSortOrder = ListSortOrder.ALPHABETIC
+		for (space in FavouriteSpace.entries) {
+			val category = repository.createCategory("Bottom", ListSortOrder.ALPHABETIC, false, false, true, space)
+			val titles = (1L..160L).map { remote(850_000L + space.dbValue * 1000L + it) }
+			val query = FavouritesContainerFragment.queryFor(space)
+			val previous = query.value
+			val oldType = contentType.selectedType(space).value
+			try {
+				contentType.setSelectedType(FavouriteContentType.MANGA, space)
+				quickFilters.clear(FavouriteContentType.MANGA, space)
+				setSelection.select(repository.getSets(space).first(), space, FavouriteContentType.MANGA)
+				repository.updateCategoryMemberships(titles, mapOf(category.id to true), space)
+				val last = groups.createGroup(
+					"Distant pair", (titles.take(1) + titles.takeLast(32)).map { it.id },
+					categoryIds = listOf(category.id), space = space,
+				)
+				val pin = groups.createGroup("Pinned", titles.slice(120..121).map { it.id }, space = space)
+				for (style in listOf(MiyorareDesignStyle.CLASSIC, MiyorareDesignStyle.MODERN)) {
+					settings.setMiyorareDesignStyle(style)
+					query.value = ""
+					val vm = favouritesViewModel(space = space)
+					vm.setLibraryGroupPinned(pin, true)
+					assertTrue(vm.requestBottomPage())
+					vm.awaitContent("$space $style bottom after automatic expansion") { rows ->
+						val cards = rows.filter { it is MangaListModel || it is LibraryGroupUiModel }
+						val first = cards.firstOrNull() as? LibraryGroupUiModel
+						cards.size == 64 && first?.id == pin && first.isPinned &&
+							(cards.last() as? LibraryGroupUiModel)?.id == last &&
+							cards.filterIsInstance<LibraryGroupUiModel>().size == 2 && rows.last() !is LoadingFooter
+					}
+					query.value = "distANT"
+					vm.awaitContent("$space $style search from bottom") { rows ->
+						rows.filterIsInstance<LibraryGroupUiModel>().singleOrNull()?.id == last &&
+							rows.none { it is MangaListModel || it is LoadingFooter || it is ButtonFooter }
+					}
+					vm.setWorkActive(false)
+				}
+			} finally {
+				query.value = previous
+				contentType.setSelectedType(oldType, space)
+			}
+		}
+	}
+
 	@Test fun categoryReachesTheTitleAfterThreePagesOfOneGroup() = runBlocking {
 		settings.setMiyorareDesignStyle(MiyorareDesignStyle.MODERN)
 		val category = repository.createCategory("Group pages", ListSortOrder.ALPHABETIC, false, false, true)
@@ -919,13 +964,16 @@ class DownloadedLocalStateTest {
 
 	@Test fun continuationRetryAndProgressFollowCustomRedAndEmerald() {
 		settings.setMiyorareDesignStyle(MiyorareDesignStyle.MODERN)
-		val footer = ButtonFooter(R.string.try_again)
+		val footer = ButtonFooter(R.string.try_again, Any())
 		var retried = false
 		instrumentation.runOnMainSync {
 			val listener = object : ListStateHolderListener {
 				override fun onRetryClick(error: Throwable) = fail()
 				override fun onEmptyActionClick() = fail()
-				override fun onFooterButtonClick() { retried = true }
+				override fun onFooterButtonClick(item: ButtonFooter) {
+					assertSame(footer.retryToken, item.retryToken)
+					retried = true
+				}
 			}
 			val adapter = ListDelegationAdapter(buttonFooterAD(listener, FavouriteSpace.NORMAL))
 			adapter.items = listOf(footer)
@@ -947,6 +995,7 @@ class DownloadedLocalStateTest {
 				assertEquals(preset, palette.preset)
 				assertEquals(fill, button.backgroundTintList?.defaultColor)
 				assertEquals(favouritesControlForeground(fill), button.currentTextColor)
+				assertEquals(palette.outlineVariant, button.strokeColor?.defaultColor)
 				progressAdapter.bindViewHolder(progressHolder, 0)
 				assertEquals(palette.primary, progressHolder.itemView.findViewById<LoadingIndicator>(R.id.progressBar).indicatorColor.single())
 				fills += fill

@@ -4,6 +4,7 @@ import androidx.annotation.StringRes
 
 data class ButtonFooter(
 	@StringRes val textResId: Int,
+	val retryToken: Any? = null,
 ) : ListModel {
 
 	override fun areItemsTheSame(other: ListModel): Boolean {
