@@ -13,6 +13,7 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.viewModelScope
 import androidx.preference.PreferenceManager
+import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.work.Configuration
@@ -110,6 +111,7 @@ import org.koitharu.kotatsu.local.domain.DeleteLocalMangaUseCase
 import org.koitharu.kotatsu.local.domain.model.LocalManga
 import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.parsers.model.MangaState
+import org.koitharu.kotatsu.scrobbling.mangaupdates.ui.MangaUpdatesAuthActivity
 import java.io.File
 import javax.inject.Inject
 
@@ -119,6 +121,7 @@ import javax.inject.Inject
 class DownloadedLocalStateTest {
 	@get:Rule val hiltRule = HiltAndroidRule(this)
 	@Inject lateinit var db: MangaDatabase
+	@Inject lateinit var imageLoaderProvider: javax.inject.Provider<coil3.ImageLoader>
 	@Inject lateinit var settings: AppSettings
 	@Inject lateinit var data: MangaDataRepository
 	@Inject lateinit var index: LocalMangaIndex
@@ -680,40 +683,43 @@ class DownloadedLocalStateTest {
 				override fun onEmptyActionClick(item: EmptyState) = vm.onEmptyActionClick(item)
 			}
 			val fills = mutableSetOf<Int>()
+			// The empty row contains a Hilt-injected CoilImageView. Use the same host as the cover tests.
+			imageLoaderProvider.get()
 			for (preset in listOf(MiyorareThemePreset.CUSTOM, MiyorareThemePreset.EMERALD)) {
 				settings.setMiyorareThemePreset(preset)
-				for (option in listOf(
-					ListFilterOption.Source(MissingMangaSource("ABSENT_FIXTURE")),
-					ListFilterOption.ReadingProgress.COMPLETED,
-					ListFilterOption.State(MangaState.PAUSED),
-				)) {
-					vm.setFilterOption(option, true)
-					vm.awaitContent("Filtered downloads: $option") { (it.lastOrNull() as? EmptyState)?.reason == FavouriteEmptyReason.FILTERED }
-					val empty = vm.content.value.last() as EmptyState
-					assertEquals(R.string.favorites_no_filter_matches, empty.textSecondary)
-					instrumentation.runOnMainSync {
-						val themed = ContextThemeWrapper(context, R.style.Theme_Kotatsu)
-						val adapter = ListDelegationAdapter(emptyStateListAD(listener, favouritesSpace = space))
-						adapter.items = listOf(rescan)
-						val holder = adapter.createViewHolder(FrameLayout(themed), adapter.getItemViewType(0))
-						val button = holder.itemView.findViewById<MaterialButton>(R.id.button_retry)
-						adapter.bindViewHolder(holder, 0)
-						assertEquals(context.getString(R.string.favourites_rescan_downloads), button.text.toString())
-						adapter.items = listOf(empty)
-						adapter.bindViewHolder(holder, 0)
-						assertEquals(context.getString(R.string.reset_filter), button.text.toString())
-						val palette = checkNotNull(themed.miyorareViewPaletteFromPreferences())
-						assertEquals(preset, palette.preset)
-						if (preset == MiyorareThemePreset.CUSTOM) assertEquals(android.graphics.Color.RED, palette.customAccentIdentity)
-						val fill = palette.favouritesControlFill(false)
-						assertEquals(fill, button.backgroundTintList?.defaultColor)
-						assertEquals(favouritesControlForeground(fill), button.currentTextColor)
-						fills += fill
-						assertTrue(button.performClick())
+				ActivityScenario.launch(MangaUpdatesAuthActivity::class.java).use { scenario ->
+					for (option in listOf(
+						ListFilterOption.Source(MissingMangaSource("ABSENT_FIXTURE")),
+						ListFilterOption.ReadingProgress.COMPLETED,
+						ListFilterOption.State(MangaState.PAUSED),
+					)) {
+						vm.setFilterOption(option, true)
+						vm.awaitContent("Filtered downloads: $option") { (it.lastOrNull() as? EmptyState)?.reason == FavouriteEmptyReason.FILTERED }
+						val empty = vm.content.value.last() as EmptyState
+						assertEquals(R.string.favorites_no_filter_matches, empty.textSecondary)
+						scenario.onActivity { activity ->
+							val adapter = ListDelegationAdapter(emptyStateListAD(listener, favouritesSpace = space))
+							adapter.items = listOf(rescan)
+							val holder = adapter.createViewHolder(FrameLayout(activity), adapter.getItemViewType(0))
+							val button = holder.itemView.findViewById<MaterialButton>(R.id.button_retry)
+							adapter.bindViewHolder(holder, 0)
+							assertEquals(activity.getString(R.string.favourites_rescan_downloads), button.text.toString())
+							adapter.items = listOf(empty)
+							adapter.bindViewHolder(holder, 0)
+							assertEquals(activity.getString(R.string.reset_filter), button.text.toString())
+							val palette = checkNotNull(activity.miyorareViewPaletteFromPreferences())
+							assertEquals(preset, palette.preset)
+							if (preset == MiyorareThemePreset.CUSTOM) assertEquals(android.graphics.Color.RED, palette.customAccentIdentity)
+							val fill = palette.favouritesControlFill(false)
+							assertEquals(fill, button.backgroundTintList?.defaultColor)
+							assertEquals(favouritesControlForeground(fill), button.currentTextColor)
+							fills += fill
+							assertTrue(button.performClick())
+						}
+						assertTrue(quickFilters.state(space).value.filtersFor(type).isEmpty())
+						assertTrue(sources.state(space).value[type].isNullOrEmpty())
+						vm.awaitContent("Reset $option") { it.grid(book.id) != null }
 					}
-					assertTrue(quickFilters.state(space).value.filtersFor(type).isEmpty())
-					assertTrue(sources.state(space).value[type].isNullOrEmpty())
-					vm.awaitContent("Reset $option") { it.grid(book.id) != null }
 				}
 			}
 			assertEquals(2, fills.size)
