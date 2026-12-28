@@ -169,7 +169,8 @@ class DiscordRpc @Inject constructor(
 		val hiddenCategories = DiscordPresenceGate.parseHiddenList(settings.discordHiddenCategories)
 		val categories = if (hiddenCategories.isEmpty()) emptyList() else categoryNames(manga.id, hiddenCategories)
 		val privateOnly = isPrivateOnly(manga.id)
-		libraryCheck.value = if (isPrivateSpace) null else LibraryCheck(
+		// A Normal category can also hide a dual member while its Private reader is open.
+		libraryCheck.value = if (isPrivateSpace && hiddenCategories.isEmpty()) null else LibraryCheck(
 			manga.id, hiddenCategories, libraryDecision(privateOnly, categories.any { it.trim().lowercase() in hiddenCategories }),
 		)
 		val options = settings.discordPresenceOptions()
@@ -245,8 +246,8 @@ internal fun discordChapterPercent(isEpub: Boolean, paged: Boolean, position: In
 private data class LibraryCheck(val mangaId: Long, val hidden: Set<String>, val decision: DiscordSuppression?)
 
 private fun libraryDecision(isolated: Boolean, category: Boolean) = when {
-	isolated -> DiscordSuppression.PRIVATE
 	category -> DiscordSuppression.CATEGORY
+	isolated -> DiscordSuppression.PRIVATE
 	else -> null
 }
 
