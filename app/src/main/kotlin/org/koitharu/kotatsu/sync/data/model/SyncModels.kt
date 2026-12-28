@@ -1,5 +1,6 @@
 package org.koitharu.kotatsu.sync.data.model
 
+import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import org.koitharu.kotatsu.backup.local.data.model.BackupPrimitive
@@ -236,6 +237,7 @@ class SyncHistory(
 	@SerialName("deleted_at") val deletedAt: Long,
 	@SerialName("chapters") val chaptersCount: Int,
 	@SerialName("manga") val manga: MangaBackup,
+	@EncodeDefault(EncodeDefault.Mode.NEVER) @SerialName("space") val space: Int? = 0,
 ) {
 
 	constructor(entity: HistoryEntity, manga: MangaBackup) : this(
@@ -249,6 +251,7 @@ class SyncHistory(
 		deletedAt = entity.deletedAt,
 		chaptersCount = entity.chaptersCount,
 		manga = manga,
+		space = entity.space,
 	)
 
 	fun toEntity() = HistoryEntity(
@@ -261,6 +264,7 @@ class SyncHistory(
 		percent = percent,
 		deletedAt = deletedAt,
 		chaptersCount = chaptersCount,
+		space = space ?: -1,
 	)
 }
 
