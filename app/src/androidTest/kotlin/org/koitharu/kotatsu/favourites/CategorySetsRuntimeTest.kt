@@ -126,11 +126,11 @@ class CategorySetsRuntimeTest {
 			members(category("Public", main()))
 			val id = category("Confidential", main(privateSpace))
 			session.lock()
-			assertTrue(runCatching { transfer.getPrivateCategories() }.exceptionOrNull() is IllegalStateException)
+			assertTrue(runCatching { transfer.getPrivateCategories(FavouriteContentType.MANGA) }.exceptionOrNull() is IllegalStateException)
 			session.unlock()
-			assertTrue(transfer.getPrivateCategories().any { it.id == id })
+			assertTrue(transfer.getPrivateCategories(FavouriteContentType.MANGA).any { it.id == id })
 			session.lock()
-			val destination = PrivateTransferDestination.PrivateCategories(setOf(id))
+			val destination = PrivateTransferDestination.PrivateCategories(setOf(id), FavouriteContentType.MANGA)
 			assertTrue(runCatching { transfer.transfer(setOf(manga.id), destination) }.exceptionOrNull() is IllegalStateException)
 			assertFalse(repository.isFavorite(manga.id, privateSpace))
 			assertTrue(repository.isFavorite(manga.id, normal))
@@ -449,6 +449,143 @@ class CategorySetsRuntimeTest {
 		assertEquals(secret.syncKey, repository.getCategorySet(restoredCategory.id, privateSpace).syncKey)
 		assertEquals(setOf(restoredCategory.id), repository.getCategoriesIds(manga.id, privateSpace))
 		assertTrue(repository.getCategoriesIds(manga.id, normal).isEmpty())
+	}
+
+	private suspend fun withTransferSession(block: suspend () -> Unit) {
+		val instrumentation = InstrumentationRegistry.getInstrumentation()
+		lateinit var session: org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSession
+		instrumentation.runOnMainSync { session = sessionProvider.get() }
+		val original = session.isUnlocked.value
+		try {
+			session.unlock()
+			block()
+		} finally {
+			if (original) session.unlock() else session.lock()
+			check(session.isUnlocked.value == original)
+		}
+	}
+
+	private suspend fun copyTo(
+		target: FavouriteSpace, ids: Set<Long>, categories: Set<Long>, type: FavouriteContentType = FavouriteContentType.MANGA,
+	) = if (target == privateSpace) {
+		transfer.transfer(ids, PrivateTransferDestination.PrivateCategories(categories, type))
+	} else {
+		transfer.transferToNormal(ids, NormalTransferDestination.NormalCategories(categories, type))
+	}
+
+	@Test fun transferRollsBackInactiveOrMissingPairsAndRechecksBeforeRemoval() = runBlocking {
+		withTransferSession {
+			for (target in FavouriteSpace.entries) {
+				val source = FavouriteSpace.entries.single { it != target }
+				val book = manga.copy(id = 88_000L + target.dbValue)
+				val from = category("Source", main(source))
+				val a = category("A", main(target))
+				val b = category("B", main(target))
+				val other = category("Unrelated", main(target))
+				repository.updateCategoryMemberships(listOf(book), mapOf(from to true), source)
+				repository.updateCategoryMemberships(listOf(book), mapOf(other to true), target)
+				val table = if (target == privateSpace) "private_favourites" else "favourites"
+				val sql = database.openHelper.writableDatabase
+				suspend fun copy() = copyTo(target, setOf(book.id), setOf(a, b))
+				// Force the change after validation, inside the actual writer transaction.
+				for (action in listOf(
+					"UPDATE favourite_categories SET deleted_at = 1 WHERE category_id = $b",
+					"SELECT RAISE(IGNORE)",
+				)) {
+					sql.execSQL("CREATE TRIGGER interrupt_copy BEFORE INSERT ON $table WHEN NEW.category_id = $b BEGIN $action; END")
+					try {
+						assertTrue(runCatching { copy() }.exceptionOrNull() is IllegalStateException)
+					} finally {
+						sql.execSQL("DROP TRIGGER interrupt_copy")
+					}
+					assertEquals(setOf(other), repository.getCategoriesIds(book.id, target))
+					assertEquals(setOf(from), repository.getCategoriesIds(book.id, source))
+				}
+				val copied = copy()
+				assertTrue(copied.isComplete)
+				assertEquals(setOf(book.id), copied.verifiedIds)
+				assertEquals(setOf(a, b, other), repository.getCategoriesIds(book.id, target))
+				suspend fun assertKept() {
+					val failure = runCatching {
+						if (source == normal) transfer.removeFromNormal(copied) else transfer.removeFromPrivate(copied)
+					}.exceptionOrNull()
+					assertTrue(failure is IllegalStateException)
+					assertEquals(setOf(from), repository.getCategoriesIds(book.id, source))
+				}
+				repository.updateCategoryMemberships(listOf(book), mapOf(b to false), target)
+				assertKept()
+				repository.updateCategoryMemberships(listOf(book), mapOf(b to true), target)
+				database.getFavouriteCategoriesDao().delete(b)
+				assertKept()
+				assertTrue(runCatching { copy() }.exceptionOrNull() is IllegalStateException)
+			}
+		}
+	}
+
+	@Test fun preserveCopiesOnlyActivePairsInBothDirectionsAndRetiresOldVisibility() = runBlocking {
+		for (source in FavouriteSpace.entries) {
+			val target = FavouriteSpace.entries.single { it != source }
+			val first = manga.copy(id = 89_000L + source.dbValue)
+			val second = manga.copy(id = first.id + 10)
+			val sourceA = category("A ${source.name}", main(source))
+			val sourceB = category("B ${source.name}", main(source))
+			val targetA = category("A ${source.name}", main(target))
+			val targetB = category("B ${source.name}", main(target))
+			repository.updateCategoryMemberships(listOf(first), mapOf(sourceA to true), source)
+			repository.updateCategoryMemberships(listOf(second), mapOf(sourceB to true), source)
+			repository.updateCategoryMemberships(listOf(second), mapOf(targetA to true, targetB to true), target)
+			repository.updateCategoryMemberships(listOf(second), mapOf(targetA to false, targetB to false), target)
+			val ids = setOf(first.id, second.id)
+			fun frame() = org.koitharu.kotatsu.list.ui.model.DiscoveryVisibilityList(
+				org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation.searchRevision.value, emptyList(),
+			)
+			val before = frame()
+			val copied = if (source == normal) transfer.transfer(ids, PrivateTransferDestination.PreserveCategories)
+			else transfer.transferToNormal(ids, NormalTransferDestination.PreserveCategories)
+			assertFalse(before.visibilityValid)
+			assertEquals(ids, copied.verifiedIds)
+			assertEquals(setOf(targetA), repository.getCategoriesIds(first.id, target))
+			assertEquals(setOf(targetB), repository.getCategoriesIds(second.id, target))
+			val shared = frame()
+			assertTrue(shared.isCurrent)
+			if (source == normal) transfer.removeFromNormal(copied) else transfer.removeFromPrivate(copied)
+			assertFalse(shared.visibilityValid)
+			assertTrue(frame().isCurrent)
+			for (id in ids) {
+				assertFalse(repository.isFavorite(id, source))
+				assertEquals(target == privateSpace, database.getPrivateFavouritesDao().isPrivateOnly(id))
+			}
+		}
+	}
+
+	@Test fun transferUsesRequestedTypeAcrossSetsWithoutChangingEitherTab() = runBlocking {
+		withTransferSession {
+			types.awaitPrivateRestore()
+			for (target in FavouriteSpace.entries) {
+				val source = FavouriteSpace.entries.single { it != target }
+				val second = repository.createSet("Collection", target)
+				for (type in FavouriteContentType.entries) {
+					val tab = FavouriteContentType.entries.single { it != type }
+					types.activateSpace(source)
+					types.setSelectedType(tab, source)
+					val tabs = FavouriteSpace.entries.map { types.selectedType(it).value }
+					val novel = type == FavouriteContentType.NOVEL
+					val title = "Favorite ${type.name}"
+					val a = category(title, main(target), novel)
+					val b = category(title, second, novel)
+					val wrong = category("Wrong ${type.name}", main(target), !novel)
+					val from = category("Source ${type.name}", main(source), novel)
+					members(from, space = source)
+					val choices = if (target == privateSpace) transfer.getPrivateCategories(type) else transfer.getNormalCategories(type)
+					assertEquals(setOf("Utama", "Collection"), choices.filter { it.title == title }.map { it.setTitle }.toSet())
+					assertFalse(choices.any { it.id == wrong })
+					assertTrue(runCatching { copyTo(target, setOf(manga.id), setOf(wrong), type) }.exceptionOrNull() is IllegalStateException)
+					assertTrue(copyTo(target, setOf(manga.id), setOf(a, b), type).isComplete)
+					assertTrue(repository.getCategoriesIds(manga.id, target).containsAll(setOf(a, b)))
+					assertEquals(tabs, FavouriteSpace.entries.map { types.selectedType(it).value })
+				}
+			}
+		}
 	}
 
 	@Test fun preserveCategoryTransferKeepsSameNamedCategoriesInSeparateSetsAndSpaces() = runBlocking {

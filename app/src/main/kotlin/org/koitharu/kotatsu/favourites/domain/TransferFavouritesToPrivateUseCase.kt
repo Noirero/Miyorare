@@ -5,258 +5,300 @@ import androidx.sqlite.db.SimpleSQLiteQuery
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.koitharu.kotatsu.core.db.MangaDatabase
-import org.koitharu.kotatsu.favourites.data.ensureCategorySets
 import org.koitharu.kotatsu.favourites.data.FavouriteCategorySetEntity
-import org.koitharu.kotatsu.favourites.data.FavouriteCategoryEntity
+import org.koitharu.kotatsu.favourites.data.FavouriteMembershipTime
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
+import org.koitharu.kotatsu.favourites.data.ensureCategorySets
 import org.koitharu.kotatsu.favourites.groups.domain.LibraryGroupsRepository
+import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
+import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSession
 import java.util.Locale
 import javax.inject.Inject
 
-/**
- * Copies Normal favourites into the Private library without copying manga metadata or downloaded files.
- * Normal and Private intentionally share the same manga/local-storage records; only the favourite rows
- * and category rows are separated.
- *
- * The transfer is deliberately two-phase: this class verifies the Private rows first and never removes
- * Normal rows as part of [transfer]. A caller may invoke [removeFromNormal] only after a complete result.
- */
+/** Copy memberships first. Only a verified copy can authorize a separate source removal. */
 class TransferFavouritesToPrivateUseCase @Inject constructor(
-	private val session: dagger.Lazy<org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSession>,
+	private val session: dagger.Lazy<PrivateFavouritesSession>,
 	private val db: MangaDatabase,
 	private val contentTypeStore: FavouriteContentTypeStore,
 	private val libraryGroupsRepository: LibraryGroupsRepository,
 ) {
-
-	suspend fun getPrivateCategories(): List<PrivateTransferCategory> = withContext(Dispatchers.IO) {
+	suspend fun getPrivateCategories(type: FavouriteContentType) = withContext(Dispatchers.IO) {
 		check(session.get().isUnlocked.value)
-		val type = contentTypeStore.selectedType.value
-		db.getFavouriteCategoriesDao()
-			.findAllInSpace(FavouriteSpace.PRIVATE.dbValue)
-			.filter { contentTypeStore.isCategoryForType(it.categoryId.toLong(), type) }
-			.map { PrivateTransferCategory(it.categoryId.toLong(), it.title) }
+		val categories = choices(FavouriteSpace.PRIVATE, type)
+		check(session.get().isUnlocked.value)
+		categories
 	}
 
-	suspend fun getNormalCategories(): List<NormalTransferCategory> = withContext(Dispatchers.IO) {
-		val type = contentTypeStore.selectedType.value
-		db.getFavouriteCategoriesDao()
-			.findAll()
-			.filter { contentTypeStore.isCategoryForType(it.categoryId.toLong(), type) }
-			.map { NormalTransferCategory(it.categoryId.toLong(), it.title) }
+	suspend fun getNormalCategories(type: FavouriteContentType) = withContext(Dispatchers.IO) {
+		choices(FavouriteSpace.NORMAL, type)
+	}
+
+	private fun choices(space: FavouriteSpace, type: FavouriteContentType) = buildList {
+		val query = "SELECT c.category_id, c.title, s.title ${activeCategories(space)} " +
+			"ORDER BY s.sort_key, s.sync_key, c.sort_key, c.category_id"
+		db.openHelper.readableDatabase.query(query).use { cursor ->
+			while (cursor.moveToNext()) {
+				val id = cursor.getLong(0)
+				if (contentTypeStore.isCategoryForType(id, type)) {
+					add(TransferCategory(id, cursor.getString(1), cursor.getString(2)))
+				}
+			}
+		}
 	}
 
 	suspend fun transfer(
 		ids: Set<Long>,
 		destination: PrivateTransferDestination,
 		onProgress: (PrivateTransferProgress) -> Unit = {},
-	): PrivateTransferResult = withContext(Dispatchers.IO) {
-		if (ids.isEmpty()) return@withContext PrivateTransferResult.EMPTY
-
-		val snapshot = collectNormalSnapshot(ids)
-		if (snapshot.mangaIds.isEmpty()) {
-			return@withContext PrivateTransferResult(
-				requestedCount = ids.size,
-				sourceCount = 0,
-				verifiedCount = 0,
-				failedCount = 0,
-				createdCategoryCount = 0,
-			)
+	): TransferResult = withContext(Dispatchers.IO) {
+		when (destination) {
+			PrivateTransferDestination.PreserveCategories -> copy(ids, FavouriteSpace.NORMAL, null, null, onProgress)
+			is PrivateTransferDestination.PrivateCategories ->
+				copy(ids, FavouriteSpace.NORMAL, destination.categoryIds, destination.type, onProgress)
 		}
-
-		val createdCategories = when (destination) {
-			PrivateTransferDestination.PreserveCategories -> {
-				val mapping = ensurePrivateCategoryMapping(snapshot.categoryIds)
-				copyPreservingCategories(snapshot.mangaIds, mapping, onProgress)
-				mapping.createdCount
-			}
-
-			is PrivateTransferDestination.PrivateCategories -> {
-				check(session.get().isUnlocked.value)
-				val targetIds = validatePrivateCategories(destination.categoryIds)
-				check(session.get().isUnlocked.value)
-				copyToPrivateCategories(snapshot.mangaIds, targetIds, onProgress)
-				0
-			}
-		}
-
-		val verified = findPrivateIds(snapshot.mangaIds)
-		PrivateTransferResult(
-			requestedCount = ids.size,
-			sourceCount = snapshot.mangaIds.size,
-			verifiedCount = verified.size,
-			failedCount = snapshot.mangaIds.size - verified.size,
-			createdCategoryCount = createdCategories,
-		)
 	}
 
 	suspend fun transferToNormal(
 		ids: Set<Long>,
 		destination: NormalTransferDestination,
 		onProgress: (PrivateTransferProgress) -> Unit = {},
-	): NormalTransferResult = withContext(Dispatchers.IO) {
-		if (ids.isEmpty()) return@withContext NormalTransferResult.EMPTY
-
-		val snapshot = collectPrivateSnapshot(ids)
-		if (snapshot.mangaIds.isEmpty()) {
-			return@withContext NormalTransferResult(
-				requestedCount = ids.size,
-				sourceCount = 0,
-				verifiedCount = 0,
-				failedCount = 0,
-				createdCategoryCount = 0,
-			)
+	): TransferResult = withContext(Dispatchers.IO) {
+		when (destination) {
+			NormalTransferDestination.PreserveCategories -> copy(ids, FavouriteSpace.PRIVATE, null, null, onProgress)
+			is NormalTransferDestination.NormalCategories ->
+				copy(ids, FavouriteSpace.PRIVATE, destination.categoryIds, destination.type, onProgress)
 		}
+	}
 
-		val createdCategories = when (destination) {
-			NormalTransferDestination.PreserveCategories -> {
-				val mapping = ensureNormalCategoryMapping(snapshot.categoryIds)
-				copyPrivatePreservingCategories(snapshot.mangaIds, mapping, onProgress)
-				mapping.createdCount
-			}
-
-			is NormalTransferDestination.NormalCategories -> {
-				val targetIds = validateNormalCategories(destination.categoryIds)
-				copyToNormalCategories(snapshot.mangaIds, targetIds, onProgress)
-				0
+	private suspend fun copy(
+		ids: Set<Long>,
+		source: FavouriteSpace,
+		selected: Set<Long>?,
+		type: FavouriteContentType?,
+		onProgress: (PrivateTransferProgress) -> Unit,
+	): TransferResult {
+		val target = source.other
+		val chosen = selected?.toSet()
+		fun checkAccess() {
+			if (chosen != null && target == FavouriteSpace.PRIVATE) check(session.get().isUnlocked.value)
+		}
+		checkAccess()
+		val original = memberships(source, ids)
+		if (original.isEmpty()) return TransferResult(ids.size, source, original, emptyMap(), emptyMap(), 0)
+		val mapping = if (chosen == null) {
+			ensureCategoryMapping(original.values.flatMapTo(HashSet()) { it }, source)
+		} else {
+			require(chosen.isNotEmpty())
+			CategoryMapping(emptyMap(), chosen.associateWith { requireNotNull(type) }, 0)
+		}
+		val required = original.mapValues { (_, categories) ->
+			chosen ?: categories.mapTo(LinkedHashSet(), mapping.ids::getValue)
+		}
+		var processed = 0
+		// Keep one visibility barrier across bounded writer transactions, including cancellation.
+		PrivateFavouritesIsolation.withConditionalSearchVisibilityMutation { begin ->
+			for (chunk in original.keys.chunked(SQL_CHUNK_SIZE)) {
+				db.withTransaction {
+					checkAccess()
+					val active = memberships(source, chunk)
+					check(chunk.all { active[it] == original[it] })
+					val targets = chosen ?: chunk.flatMapTo(HashSet()) { required.getValue(it) }
+					check(validTargets(target, mapping.types, targets).size == targets.size)
+					val before = memberships(target, chunk)
+					if (chunk.any { !before[it].orEmpty().containsAll(required.getValue(it)) }) {
+						checkAccess()
+						begin()
+						if (chosen == null) {
+							val byCategory = LinkedHashMap<Long, MutableList<Long>>()
+							for ((id, categories) in active) for (category in categories) {
+								byCategory.getOrPut(category) { ArrayList() }.add(id)
+							}
+							for ((category, pairs) in byCategory) {
+								copyPairs(source, pairs, category, mapping.ids.getValue(category))
+							}
+						} else {
+							for (category in chosen) copyPairs(source, chunk, null, category)
+						}
+					}
+					checkAccess()
+					val copied = memberships(target, chunk)
+					check(chunk.all { copied[it].orEmpty().containsAll(required.getValue(it)) })
+				}
+				processed += chunk.size
+				onProgress(PrivateTransferProgress(processed, original.size))
 			}
 		}
+		// Earlier chunks may have changed while a later chunk was committing.
+		return db.withTransaction {
+			checkAccess()
+			val valid = validTargets(target, mapping.types)
+			val copied = memberships(target, original.keys)
+			val verified = required.filter { (id, expected) ->
+				valid.containsAll(expected) && copied[id].orEmpty().containsAll(expected)
+			}
+			TransferResult(ids.size, source, original, verified, mapping.types, mapping.createdCount)
+		}
+	}
 
-		val verified = findNormalIds(snapshot.mangaIds)
-		NormalTransferResult(
-			requestedCount = ids.size,
-			sourceCount = snapshot.mangaIds.size,
-			verifiedCount = verified.size,
-			failedCount = snapshot.mangaIds.size - verified.size,
-			createdCategoryCount = createdCategories,
+	private fun copyPairs(source: FavouriteSpace, ids: List<Long>, from: Long?, to: Long) {
+		val writable = db.openHelper.writableDatabase
+		// ids is already restricted to the source category for PreserveCategories.
+		val args = arrayOf<Any>(to, *ids.toTypedArray())
+		writable.execSQL(
+			"UPDATE ${source.other.table} SET deleted_at = 0 WHERE category_id = ? AND deleted_at != 0 " +
+				"AND manga_id IN (${placeholders(ids.size)})",
+			args,
+		)
+		val fields = if (from == null) "0, 0, MIN(f.created_at)" else "f.sort_key, f.pinned, f.created_at"
+		val scope = if (from == null) "GROUP BY f.manga_id" else "AND f.category_id = ?"
+		writable.execSQL(
+			"""
+			INSERT OR IGNORE INTO ${source.other.table}
+				(manga_id, category_id, sort_key, pinned, created_at, deleted_at)
+			SELECT f.manga_id, ?, $fields, 0
+			FROM ${source.table} f INNER JOIN favourite_categories c ON c.category_id = f.category_id
+			WHERE c.space = ${source.dbValue} AND c.deleted_at = 0 AND f.deleted_at = 0
+				AND f.manga_id IN (${placeholders(ids.size)}) $scope
+			""".trimIndent(),
+			if (from == null) args else args + from,
 		)
 	}
 
-	/** Remove the titles from Private only after a verified Normal copy. Shared downloads stay untouched. */
-	suspend fun removeFromPrivate(ids: Set<Long>) = withContext(Dispatchers.IO) {
-		if (ids.isEmpty()) return@withContext
-		val timestamp = System.currentTimeMillis()
-		for (chunk in ids.chunked(SQL_CHUNK_SIZE)) {
-			db.withTransaction {
-				val placeholders = placeholders(chunk.size)
-				val args = ArrayList<Any?>(chunk.size + 1).apply {
-					add(timestamp)
-					addAll(chunk)
-				}.toTypedArray()
-				db.openHelper.writableDatabase.execSQL(
-					"UPDATE private_favourites SET deleted_at = ? WHERE deleted_at = 0 AND manga_id IN ($placeholders)",
-					args,
-				)
-			}
-		}
-		db.getChaptersDao().gc()
-		libraryGroupsRepository.repairInvalidGroups(FavouriteSpace.PRIVATE)
-	}
-
-	/** Remove the titles from Normal only. Private rows and shared downloaded files remain untouched. */
-	suspend fun removeFromNormal(ids: Set<Long>) = withContext(Dispatchers.IO) {
-		if (ids.isEmpty()) return@withContext
-		val timestamp = System.currentTimeMillis()
-		for (chunk in ids.chunked(SQL_CHUNK_SIZE)) {
-			db.withTransaction {
-				val placeholders = placeholders(chunk.size)
-				val args = ArrayList<Any?>(chunk.size + 1).apply {
-					add(timestamp)
-					addAll(chunk)
-				}.toTypedArray()
-				db.openHelper.writableDatabase.execSQL(
-					"UPDATE favourites SET deleted_at = ? WHERE deleted_at = 0 AND manga_id IN ($placeholders)",
-					args,
-				)
-			}
-		}
-		// Private membership pins cached chapters, so this GC is safe after Normal-only removal.
-		db.getChaptersDao().gc()
-		libraryGroupsRepository.repairInvalidGroups()
-	}
-
-	private suspend fun collectNormalSnapshot(ids: Set<Long>): NormalSnapshot {
-		val mangaIds = LinkedHashSet<Long>(ids.size)
-		val categoryIds = LinkedHashSet<Long>()
+	private fun memberships(space: FavouriteSpace, ids: Collection<Long>): Map<Long, Set<Long>> {
+		val result = LinkedHashMap<Long, MutableSet<Long>>()
 		for (chunk in ids.chunked(SQL_CHUNK_SIZE)) {
 			val query = SimpleSQLiteQuery(
-				"SELECT manga_id, category_id FROM favourites WHERE deleted_at = 0 AND manga_id IN (${placeholders(chunk.size)})",
-				chunk.map { it as Any }.toTypedArray(),
+				"""
+				SELECT f.manga_id, f.category_id FROM ${space.table} f
+				INNER JOIN favourite_categories c ON c.category_id = f.category_id
+				WHERE c.space = ${space.dbValue} AND c.deleted_at = 0 AND f.deleted_at = 0
+					AND f.manga_id IN (${placeholders(chunk.size)})
+				""".trimIndent(),
+				chunk.toTypedArray(),
+			)
+			db.openHelper.readableDatabase.query(query).use { cursor ->
+				while (cursor.moveToNext()) result.getOrPut(cursor.getLong(0)) { LinkedHashSet() }.add(cursor.getLong(1))
+			}
+		}
+		return result
+	}
+
+	private fun activeCategories(space: FavouriteSpace) = """
+		FROM favourite_categories c
+		INNER JOIN favourite_category_set_assignments a ON a.category_id = c.category_id
+		INNER JOIN favourite_category_sets s ON s.set_id = a.set_id AND s.space = c.space
+		WHERE c.space = ${space.dbValue} AND c.deleted_at = 0 AND s.deleted_at = 0
+	""".trimIndent()
+
+	private fun validTargets(
+		space: FavouriteSpace, types: Map<Long, FavouriteContentType>, ids: Set<Long> = types.keys,
+	): Set<Long> = buildSet {
+		for (chunk in ids.chunked(SQL_CHUNK_SIZE)) {
+			val query = SimpleSQLiteQuery(
+				"SELECT c.category_id ${activeCategories(space)} AND c.category_id IN (${placeholders(chunk.size)})",
+				chunk.toTypedArray(),
 			)
 			db.openHelper.readableDatabase.query(query).use { cursor ->
 				while (cursor.moveToNext()) {
-					mangaIds += cursor.getLong(0)
-					categoryIds += cursor.getLong(1)
+					val id = cursor.getLong(0)
+					if (contentTypeStore.isCategoryForType(id, types.getValue(id))) add(id)
 				}
 			}
 		}
-		return NormalSnapshot(mangaIds, categoryIds)
 	}
 
-	private suspend fun ensurePrivateCategoryMapping(sourceCategoryIds: Set<Long>): CategoryMapping {
-		val dao = db.getFavouriteCategoriesDao()
-		val normal = dao.findAll()
-			.filter { it.categoryId.toLong() in sourceCategoryIds }
-			.sortedBy { it.sortKey }
-		val privateCategories = dao.findAllInSpace(FavouriteSpace.PRIVATE.dbValue).toMutableList()
-		val mapping = LinkedHashMap<Long, Long>(normal.size)
-		val targetTypes = LinkedHashMap<Long, FavouriteContentType>()
-		var createdCount = 0
-		val targetSets = HashMap<Long, FavouriteCategorySetEntity>()
-		val targetAssignments = db.getFavouriteCategorySetsDao().getAssignments(FavouriteSpace.PRIVATE.dbValue).associateBy { it.categoryId }.toMutableMap()
-		val nextPositions = HashMap<Long, Int>()
+	/** File removal cannot join Room. Check before touching files and again before changing membership. */
+	suspend fun verifyNormalRemoval(result: TransferResult) = withContext(Dispatchers.IO) {
+		db.withTransaction { verifyRemoval(result, FavouriteSpace.NORMAL) }
+	}
 
+	suspend fun removeFromNormal(result: TransferResult) = remove(result, FavouriteSpace.NORMAL)
+	suspend fun removeFromPrivate(result: TransferResult) = remove(result, FavouriteSpace.PRIVATE)
+
+	private suspend fun verifyRemoval(result: TransferResult, source: FavouriteSpace) {
+		check(result.source == source && result.isComplete)
+		val ids = result.verifiedIds
+		check(memberships(source, ids) == result.original)
+		val valid = validTargets(source.other, result.types)
+		val copies = memberships(source.other, ids)
+		check(result.verified.all { (id, expected) ->
+			valid.containsAll(expected) && copies[id].orEmpty().containsAll(expected)
+		})
+	}
+
+	private suspend fun remove(result: TransferResult, source: FavouriteSpace) = withContext(Dispatchers.IO) {
+		PrivateFavouritesIsolation.withConditionalSearchVisibilityTransaction(db) { begin ->
+			verifyRemoval(result, source)
+			val timestamp = FavouriteMembershipTime.next()
+			begin()
+			for (chunk in result.verifiedIds.chunked(SQL_CHUNK_SIZE)) {
+				db.openHelper.writableDatabase.execSQL(
+					"UPDATE ${source.table} SET deleted_at = ? WHERE deleted_at = 0 " +
+						"AND manga_id IN (${placeholders(chunk.size)}) AND category_id IN " +
+						"(SELECT category_id FROM favourite_categories WHERE space = ${source.dbValue} AND deleted_at = 0)",
+					arrayOf<Any>(timestamp, *chunk.toTypedArray()),
+				)
+			}
+		}
+		db.getChaptersDao().gc()
+		libraryGroupsRepository.repairInvalidGroups(source)
+	}
+
+	private suspend fun ensureCategoryMapping(sourceCategoryIds: Set<Long>, sourceSpace: FavouriteSpace): CategoryMapping {
+		val target = sourceSpace.other
+		val dao = db.getFavouriteCategoriesDao()
+		val sets = db.getFavouriteCategorySetsDao()
+		val mapping = LinkedHashMap<Long, Long>()
+		val types = LinkedHashMap<Long, FavouriteContentType>()
+		val created = LinkedHashSet<Long>()
 		db.withTransaction {
-			for (source in normal) {
-				val sourceSetId = checkNotNull(db.getFavouriteCategorySetsDao().getAssignment(source.categoryId.toLong())).setId
-				val targetSet = targetSets.getOrPut(sourceSetId) { resolveTransferSet(sourceSetId, FavouriteSpace.PRIVATE) }
-				val type = categoryType(source.categoryId.toLong())
+			val sources = dao.findAllInSpace(sourceSpace.dbValue).filter { it.categoryId.toLong() in sourceCategoryIds }
+			check(sources.size == sourceCategoryIds.size)
+			val categories = dao.findAllInSpace(target.dbValue).toMutableList()
+			val targetSets = HashMap<Long, FavouriteCategorySetEntity>()
+			val assignments = sets.getAssignments(target.dbValue).associateBy { it.categoryId }.toMutableMap()
+			val nextPositions = HashMap<Long, Int>()
+			for (source in sources) {
+				val sourceId = source.categoryId.toLong()
+				val sourceSetId = checkNotNull(sets.getAssignment(sourceId)).setId
+				val targetSet = targetSets.getOrPut(sourceSetId) { resolveTransferSet(sourceSetId, target) }
+				val type = categoryType(sourceId)
 				val key = categoryKey(source.title, type)
-				val existing = privateCategories.firstOrNull {
-					targetAssignments[it.categoryId.toLong()]?.setId == targetSet.setId && categoryKey(it.title, categoryType(it.categoryId.toLong())) == key
+				val existing = categories.firstOrNull {
+					val id = it.categoryId.toLong()
+					assignments[id]?.setId == targetSet.setId && categoryKey(it.title, types[id] ?: categoryType(id)) == key
 				}
-				val targetId = if (existing != null) {
-					existing.categoryId.toLong()
-				} else {
-					val clone = FavouriteCategoryEntity(
+				val targetId = existing?.categoryId?.toLong() ?: run {
+					val clone = source.copy(
 						categoryId = 0,
-						createdAt = source.createdAt,
 						sortKey = nextPositions.getOrPut(targetSet.setId) {
-							(db.getFavouriteCategorySetsDao().getCategories(targetSet.setId, FavouriteSpace.PRIVATE.dbValue).maxOfOrNull { it.sortKey } ?: -1) + 1
+							(sets.getCategories(targetSet.setId, target.dbValue).maxOfOrNull { it.sortKey } ?: -1) + 1
 						}.also { nextPositions[targetSet.setId] = it + 1 },
-						title = source.title,
-						order = source.order,
 						track = false,
 						downloadNewChapters = false,
-						isVisibleInLibrary = source.isVisibleInLibrary,
-						deletedAt = 0L,
-						space = FavouriteSpace.PRIVATE.dbValue,
+						space = target.dbValue,
 					)
 					val id = dao.insert(clone)
-					val assignment = checkNotNull(db.getFavouriteCategorySetsDao().getAssignment(id)).copy(setId = targetSet.setId)
-					db.getFavouriteCategorySetsDao().assign(assignment)
-					targetAssignments[id] = assignment
-					privateCategories += clone.copy(categoryId = id.toInt())
-					createdCount++
+					val assignment = checkNotNull(sets.getAssignment(id)).copy(setId = targetSet.setId)
+					sets.assign(assignment)
+					assignments[id] = assignment
+					categories += clone.copy(categoryId = id.toInt())
+					created += id
 					id
 				}
-				mapping[source.categoryId.toLong()] = targetId
-				targetTypes[targetId] = type
+				mapping[sourceId] = targetId
+				types[targetId] = type
 			}
 		}
-
-		// Content type is preference-backed rather than a Room column. Apply it after the DB transaction.
-		for ((targetId, type) in targetTypes) contentTypeStore.setCategoryType(targetId, type)
-		return CategoryMapping(mapping, createdCount)
+		// Category types live in preferences. Never overwrite an existing category's type.
+		for (id in created) contentTypeStore.setCategoryType(id, types.getValue(id))
+		return CategoryMapping(mapping, types, created.size)
 	}
 
-	/** Explicit cross-space copying matches placement by title, while creating independent UUIDs.
-	 * Category matching is then scoped to that target Set, so same-title categories cannot collapse.
-	 * This is a copy operation; neither space shares a persistent Set/category identity with the other.
-	 */
 	private suspend fun resolveTransferSet(sourceId: Long, targetSpace: FavouriteSpace): FavouriteCategorySetEntity {
 		val dao = db.getFavouriteCategorySetsDao()
 		val source = checkNotNull(dao.findSet(sourceId))
-		require(source.space != targetSpace.dbValue && source.deletedAt == 0L)
+		require(source.space == targetSpace.other.dbValue && source.deletedAt == 0L)
 		val targets = db.ensureCategorySets(targetSpace)
 		targets.firstOrNull { CategorySetIdentity.normalizeTitle(it.title) == CategorySetIdentity.normalizeTitle(source.title) }?.let { return it }
 		val now = System.currentTimeMillis()
@@ -265,326 +307,21 @@ class TransferFavouritesToPrivateUseCase @Inject constructor(
 		return entity.copy(setId = dao.insert(entity))
 	}
 
-	private suspend fun validatePrivateCategories(ids: Set<Long>): Set<Long> {
-		require(ids.isNotEmpty()) { "At least one Private category is required" }
-		val expectedType = contentTypeStore.selectedType.value
-		val dao = db.getFavouriteCategoriesDao()
-		return ids.mapTo(LinkedHashSet(ids.size)) { id ->
-			val category = dao.find(id.toInt())
-			require(category.space == FavouriteSpace.PRIVATE.dbValue) { "Category $id is not Private" }
-			require(contentTypeStore.isCategoryForType(id, expectedType)) { "Category $id has a different content type" }
-			id
-		}
-	}
-
-	private suspend fun copyPreservingCategories(
-		mangaIds: Set<Long>,
-		mapping: CategoryMapping,
-		onProgress: (PrivateTransferProgress) -> Unit,
-	) {
-		require(mapping.ids.isNotEmpty()) { "No active Normal categories were found for the selected manga" }
-		var processed = 0
-		for (chunk in mangaIds.chunked(SQL_CHUNK_SIZE)) {
-			db.withTransaction {
-				val writable = db.openHelper.writableDatabase
-				val placeholders = placeholders(chunk.size)
-				for ((sourceCategoryId, targetCategoryId) in mapping.ids) {
-					val updateArgs = ArrayList<Any?>(chunk.size + 1).apply {
-						add(targetCategoryId)
-						addAll(chunk)
-					}.toTypedArray()
-					writable.execSQL(
-						"UPDATE private_favourites SET deleted_at = 0 WHERE category_id = ? AND manga_id IN ($placeholders)",
-						updateArgs,
-					)
-
-					val insertArgs = ArrayList<Any?>(chunk.size + 2).apply {
-						add(targetCategoryId)
-						add(sourceCategoryId)
-						addAll(chunk)
-					}.toTypedArray()
-					writable.execSQL(
-						"""
-						INSERT OR IGNORE INTO private_favourites
-							(manga_id, category_id, sort_key, pinned, created_at, deleted_at)
-						SELECT manga_id, ?, sort_key, pinned, created_at, 0
-						FROM favourites
-						WHERE deleted_at = 0 AND category_id = ? AND manga_id IN ($placeholders)
-						""".trimIndent(),
-						insertArgs,
-					)
-				}
-			}
-			processed += chunk.size
-			onProgress(PrivateTransferProgress(processed, mangaIds.size))
-		}
-	}
-
-	private suspend fun copyToPrivateCategories(
-		mangaIds: Set<Long>,
-		targetCategoryIds: Set<Long>,
-		onProgress: (PrivateTransferProgress) -> Unit,
-	) {
-		var processed = 0
-		for (chunk in mangaIds.chunked(SQL_CHUNK_SIZE)) {
-			db.withTransaction {
-				val writable = db.openHelper.writableDatabase
-				val placeholders = placeholders(chunk.size)
-				for (targetCategoryId in targetCategoryIds) {
-					val updateArgs = ArrayList<Any?>(chunk.size + 1).apply {
-						add(targetCategoryId)
-						addAll(chunk)
-					}.toTypedArray()
-					writable.execSQL(
-						"UPDATE private_favourites SET deleted_at = 0 WHERE category_id = ? AND manga_id IN ($placeholders)",
-						updateArgs,
-					)
-
-					val insertArgs = ArrayList<Any?>(chunk.size + 1).apply {
-						add(targetCategoryId)
-						addAll(chunk)
-					}.toTypedArray()
-					writable.execSQL(
-						"""
-						INSERT OR IGNORE INTO private_favourites
-							(manga_id, category_id, sort_key, pinned, created_at, deleted_at)
-						SELECT manga_id, ?, 0, 0, MIN(created_at), 0
-						FROM favourites
-						WHERE deleted_at = 0 AND manga_id IN ($placeholders)
-						GROUP BY manga_id
-						""".trimIndent(),
-						insertArgs,
-					)
-				}
-			}
-			processed += chunk.size
-			onProgress(PrivateTransferProgress(processed, mangaIds.size))
-		}
-	}
-
-	private fun findPrivateIds(ids: Set<Long>): Set<Long> {
-		val result = LinkedHashSet<Long>(ids.size)
-		for (chunk in ids.chunked(SQL_CHUNK_SIZE)) {
-			val query = SimpleSQLiteQuery(
-				"SELECT DISTINCT manga_id FROM private_favourites WHERE deleted_at = 0 AND manga_id IN (${placeholders(chunk.size)})",
-				chunk.map { it as Any }.toTypedArray(),
-			)
-			db.openHelper.readableDatabase.query(query).use { cursor ->
-				while (cursor.moveToNext()) result += cursor.getLong(0)
-			}
-		}
-		return result
-	}
-
-	private suspend fun collectPrivateSnapshot(ids: Set<Long>): PrivateSnapshot {
-		val mangaIds = LinkedHashSet<Long>(ids.size)
-		val categoryIds = LinkedHashSet<Long>()
-		for (chunk in ids.chunked(SQL_CHUNK_SIZE)) {
-			val query = SimpleSQLiteQuery(
-				"SELECT manga_id, category_id FROM private_favourites WHERE deleted_at = 0 AND manga_id IN (${placeholders(chunk.size)})",
-				chunk.map { it as Any }.toTypedArray(),
-			)
-			db.openHelper.readableDatabase.query(query).use { cursor ->
-				while (cursor.moveToNext()) {
-					mangaIds += cursor.getLong(0)
-					categoryIds += cursor.getLong(1)
-				}
-			}
-		}
-		return PrivateSnapshot(mangaIds, categoryIds)
-	}
-
-	private suspend fun ensureNormalCategoryMapping(sourceCategoryIds: Set<Long>): CategoryMapping {
-		val dao = db.getFavouriteCategoriesDao()
-		val sourceCategories = dao.findAllInSpace(FavouriteSpace.PRIVATE.dbValue)
-			.filter { it.categoryId.toLong() in sourceCategoryIds }
-			.sortedBy { it.sortKey }
-		val normalCategories = dao.findAll().toMutableList()
-		val mapping = LinkedHashMap<Long, Long>(sourceCategories.size)
-		val targetTypes = LinkedHashMap<Long, FavouriteContentType>()
-		var createdCount = 0
-		val targetSets = HashMap<Long, FavouriteCategorySetEntity>()
-		val targetAssignments = db.getFavouriteCategorySetsDao().getAssignments(FavouriteSpace.NORMAL.dbValue).associateBy { it.categoryId }.toMutableMap()
-		val nextPositions = HashMap<Long, Int>()
-
-		db.withTransaction {
-			for (source in sourceCategories) {
-				val sourceSetId = checkNotNull(db.getFavouriteCategorySetsDao().getAssignment(source.categoryId.toLong())).setId
-				val targetSet = targetSets.getOrPut(sourceSetId) { resolveTransferSet(sourceSetId, FavouriteSpace.NORMAL) }
-				val type = categoryType(source.categoryId.toLong())
-				val key = categoryKey(source.title, type)
-				val existing = normalCategories.firstOrNull {
-					targetAssignments[it.categoryId.toLong()]?.setId == targetSet.setId && categoryKey(it.title, categoryType(it.categoryId.toLong())) == key
-				}
-				val targetId = if (existing != null) {
-					existing.categoryId.toLong()
-				} else {
-					val clone = FavouriteCategoryEntity(
-						categoryId = 0,
-						createdAt = source.createdAt,
-						sortKey = nextPositions.getOrPut(targetSet.setId) {
-							(db.getFavouriteCategorySetsDao().getCategories(targetSet.setId, FavouriteSpace.NORMAL.dbValue).maxOfOrNull { it.sortKey } ?: -1) + 1
-						}.also { nextPositions[targetSet.setId] = it + 1 },
-						title = source.title,
-						order = source.order,
-						track = false,
-						downloadNewChapters = false,
-						isVisibleInLibrary = source.isVisibleInLibrary,
-						deletedAt = 0L,
-						space = FavouriteSpace.NORMAL.dbValue,
-					)
-					val id = dao.insert(clone)
-					val assignment = checkNotNull(db.getFavouriteCategorySetsDao().getAssignment(id)).copy(setId = targetSet.setId)
-					db.getFavouriteCategorySetsDao().assign(assignment)
-					targetAssignments[id] = assignment
-					normalCategories += clone.copy(categoryId = id.toInt())
-					createdCount++
-					id
-				}
-				mapping[source.categoryId.toLong()] = targetId
-				targetTypes[targetId] = type
-			}
-		}
-
-		for ((targetId, type) in targetTypes) contentTypeStore.setCategoryType(targetId, type)
-		return CategoryMapping(mapping, createdCount)
-	}
-
-	private suspend fun validateNormalCategories(ids: Set<Long>): Set<Long> {
-		require(ids.isNotEmpty()) { "At least one Normal category is required" }
-		val expectedType = contentTypeStore.selectedType.value
-		val dao = db.getFavouriteCategoriesDao()
-		return ids.mapTo(LinkedHashSet(ids.size)) { id ->
-			val category = dao.find(id.toInt())
-			require(category.space == FavouriteSpace.NORMAL.dbValue) { "Category $id is not Normal" }
-			require(contentTypeStore.isCategoryForType(id, expectedType)) { "Category $id has a different content type" }
-			id
-		}
-	}
-
-	private suspend fun copyPrivatePreservingCategories(
-		mangaIds: Set<Long>,
-		mapping: CategoryMapping,
-		onProgress: (PrivateTransferProgress) -> Unit,
-	) {
-		require(mapping.ids.isNotEmpty()) { "No active Private categories were found for the selected manga" }
-		var processed = 0
-		for (chunk in mangaIds.chunked(SQL_CHUNK_SIZE)) {
-			db.withTransaction {
-				val writable = db.openHelper.writableDatabase
-				val placeholders = placeholders(chunk.size)
-				for ((sourceCategoryId, targetCategoryId) in mapping.ids) {
-					val updateArgs = ArrayList<Any?>(chunk.size + 1).apply {
-						add(targetCategoryId)
-						addAll(chunk)
-					}.toTypedArray()
-					writable.execSQL(
-						"UPDATE favourites SET deleted_at = 0 WHERE category_id = ? AND manga_id IN ($placeholders)",
-						updateArgs,
-					)
-
-					val insertArgs = ArrayList<Any?>(chunk.size + 2).apply {
-						add(targetCategoryId)
-						add(sourceCategoryId)
-						addAll(chunk)
-					}.toTypedArray()
-					writable.execSQL(
-						"""
-						INSERT OR IGNORE INTO favourites
-							(manga_id, category_id, sort_key, pinned, created_at, deleted_at)
-						SELECT manga_id, ?, sort_key, pinned, created_at, 0
-						FROM private_favourites
-						WHERE deleted_at = 0 AND category_id = ? AND manga_id IN ($placeholders)
-						""".trimIndent(),
-						insertArgs,
-					)
-				}
-			}
-			processed += chunk.size
-			onProgress(PrivateTransferProgress(processed, mangaIds.size))
-		}
-	}
-
-	private suspend fun copyToNormalCategories(
-		mangaIds: Set<Long>,
-		targetCategoryIds: Set<Long>,
-		onProgress: (PrivateTransferProgress) -> Unit,
-	) {
-		var processed = 0
-		for (chunk in mangaIds.chunked(SQL_CHUNK_SIZE)) {
-			db.withTransaction {
-				val writable = db.openHelper.writableDatabase
-				val placeholders = placeholders(chunk.size)
-				for (targetCategoryId in targetCategoryIds) {
-					val updateArgs = ArrayList<Any?>(chunk.size + 1).apply {
-						add(targetCategoryId)
-						addAll(chunk)
-					}.toTypedArray()
-					writable.execSQL(
-						"UPDATE favourites SET deleted_at = 0 WHERE category_id = ? AND manga_id IN ($placeholders)",
-						updateArgs,
-					)
-
-					val insertArgs = ArrayList<Any?>(chunk.size + 1).apply {
-						add(targetCategoryId)
-						addAll(chunk)
-					}.toTypedArray()
-					writable.execSQL(
-						"""
-						INSERT OR IGNORE INTO favourites
-							(manga_id, category_id, sort_key, pinned, created_at, deleted_at)
-						SELECT manga_id, ?, 0, 0, MIN(created_at), 0
-						FROM private_favourites
-						WHERE deleted_at = 0 AND manga_id IN ($placeholders)
-						GROUP BY manga_id
-						""".trimIndent(),
-						insertArgs,
-					)
-				}
-			}
-			processed += chunk.size
-			onProgress(PrivateTransferProgress(processed, mangaIds.size))
-		}
-	}
-
-	private fun findNormalIds(ids: Set<Long>): Set<Long> {
-		val result = LinkedHashSet<Long>(ids.size)
-		for (chunk in ids.chunked(SQL_CHUNK_SIZE)) {
-			val query = SimpleSQLiteQuery(
-				"SELECT DISTINCT manga_id FROM favourites WHERE deleted_at = 0 AND manga_id IN (${placeholders(chunk.size)})",
-				chunk.map { it as Any }.toTypedArray(),
-			)
-			db.openHelper.readableDatabase.query(query).use { cursor ->
-				while (cursor.moveToNext()) result += cursor.getLong(0)
-			}
-		}
-		return result
-	}
-
-	private fun categoryType(categoryId: Long): FavouriteContentType =
-		if (contentTypeStore.isCategoryForType(categoryId, FavouriteContentType.NOVEL)) {
-			FavouriteContentType.NOVEL
-		} else {
-			FavouriteContentType.MANGA
-		}
+	private fun categoryType(id: Long) = if (contentTypeStore.isCategoryForType(id, FavouriteContentType.NOVEL)) {
+		FavouriteContentType.NOVEL
+	} else FavouriteContentType.MANGA
 
 	private fun categoryKey(title: String, type: FavouriteContentType): String =
 		"${title.trim().lowercase(Locale.ROOT)}:${type.name}"
 
 	private fun placeholders(size: Int): String = List(size) { "?" }.joinToString(",")
 
-	private data class NormalSnapshot(
-		val mangaIds: LinkedHashSet<Long>,
-		val categoryIds: LinkedHashSet<Long>,
-	)
-
-	private data class PrivateSnapshot(
-		val mangaIds: LinkedHashSet<Long>,
-		val categoryIds: LinkedHashSet<Long>,
-	)
+	private val FavouriteSpace.other get() = if (this == FavouriteSpace.NORMAL) FavouriteSpace.PRIVATE else FavouriteSpace.NORMAL
+	private val FavouriteSpace.table get() = if (this == FavouriteSpace.NORMAL) "favourites" else "private_favourites"
 
 	private data class CategoryMapping(
-		val ids: LinkedHashMap<Long, Long>,
+		val ids: Map<Long, Long>,
+		val types: Map<Long, FavouriteContentType>,
 		val createdCount: Int,
 	)
 
@@ -595,55 +332,29 @@ class TransferFavouritesToPrivateUseCase @Inject constructor(
 
 sealed interface PrivateTransferDestination {
 	data object PreserveCategories : PrivateTransferDestination
-	data class PrivateCategories(val categoryIds: Set<Long>) : PrivateTransferDestination
+	data class PrivateCategories(val categoryIds: Set<Long>, val type: FavouriteContentType) : PrivateTransferDestination
 }
 
 sealed interface NormalTransferDestination {
 	data object PreserveCategories : NormalTransferDestination
-	data class NormalCategories(val categoryIds: Set<Long>) : NormalTransferDestination
+	data class NormalCategories(val categoryIds: Set<Long>, val type: FavouriteContentType) : NormalTransferDestination
 }
 
-data class NormalTransferCategory(
-	val id: Long,
-	val title: String,
-)
+data class TransferCategory(val id: Long, val title: String, val setTitle: String)
 
-data class NormalTransferResult(
+data class PrivateTransferProgress(val processed: Int, val total: Int)
+
+class TransferResult internal constructor(
 	val requestedCount: Int,
-	val sourceCount: Int,
-	val verifiedCount: Int,
-	val failedCount: Int,
+	internal val source: FavouriteSpace,
+	internal val original: Map<Long, Set<Long>>,
+	internal val verified: Map<Long, Set<Long>>,
+	internal val types: Map<Long, FavouriteContentType>,
 	val createdCategoryCount: Int,
 ) {
-	val isComplete: Boolean
-		get() = sourceCount > 0 && failedCount == 0 && verifiedCount == sourceCount
-
-	companion object {
-		val EMPTY = NormalTransferResult(0, 0, 0, 0, 0)
-	}
-}
-
-data class PrivateTransferCategory(
-	val id: Long,
-	val title: String,
-)
-
-data class PrivateTransferProgress(
-	val processed: Int,
-	val total: Int,
-)
-
-data class PrivateTransferResult(
-	val requestedCount: Int,
-	val sourceCount: Int,
-	val verifiedCount: Int,
-	val failedCount: Int,
-	val createdCategoryCount: Int,
-) {
-	val isComplete: Boolean
-		get() = sourceCount > 0 && failedCount == 0 && verifiedCount == sourceCount
-
-	companion object {
-		val EMPTY = PrivateTransferResult(0, 0, 0, 0, 0)
-	}
+	val sourceCount get() = original.size
+	val verifiedIds get() = verified.keys
+	val verifiedCount get() = verified.size
+	val failedCount get() = requestedCount - verifiedCount
+	val isComplete get() = requestedCount > 0 && failedCount == 0
 }

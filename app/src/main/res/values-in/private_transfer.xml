@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="transfer_category_label">%1$s / %2$s</string>
     <string name="private_transfer_action">Pindahkan ke Disukai Private</string>
     <string name="private_transfer_title">Pindahkan ke Disukai Private</string>
     <string name="private_transfer_storage_note">Normal dan Private memakai file download yang sama. Pemindahan ini tidak menyalin atau menggandakan file download.</string>

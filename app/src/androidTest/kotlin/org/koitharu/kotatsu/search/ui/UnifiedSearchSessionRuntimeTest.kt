@@ -105,6 +105,7 @@ import org.koitharu.kotatsu.favourites.domain.FavouriteDownloadOwnershipIndex
 import org.koitharu.kotatsu.favourites.domain.FavouritesRepository
 import org.koitharu.kotatsu.favourites.domain.NormalTransferDestination
 import org.koitharu.kotatsu.favourites.domain.TransferFavouritesToPrivateUseCase
+import org.koitharu.kotatsu.favourites.domain.PrivateTransferDestination
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
 import org.koitharu.kotatsu.history.data.HistoryRepository
 import org.koitharu.kotatsu.list.domain.ListSortOrder
@@ -181,11 +182,24 @@ class UnifiedSearchSessionRuntimeTest {
 	private lateinit var normalRoot: File
 	private lateinit var privateRoot: File
 	private var externalFixture: File? = null
-	private var savedNormalRoot: String? = null
-	private var savedPrivateRoot: String? = null
-	private var savedLocalOnly = false
-	private var savedFlat = false
 	private var savedNsfw = false
+	private val restoreSearchKeys = mutableListOf<() -> Unit>()
+
+	private fun rememberKeys(store: android.content.SharedPreferences, vararg keys: String) {
+		fun snapshot() = store.all.filterKeys { it in keys }
+		val before = snapshot()
+		restoreSearchKeys.add {
+			val edit = store.edit()
+			for (key in keys) when (val value = before[key]) {
+				null -> edit.remove(key)
+				is Boolean -> edit.putBoolean(key, value)
+				is String -> edit.putString(key, value)
+				is Set<*> -> edit.putStringSet(key, value.map { it as String }.toSet())
+				else -> error("Unexpected fixture preference type")
+			}
+			check(edit.commit() && snapshot() == before)
+		}
+	}
 	private val ids = HashSet<Long>()
 	private val query = "ugsownership" + System.nanoTime().toString().replace("-", "")
 
@@ -195,10 +209,12 @@ class UnifiedSearchSessionRuntimeTest {
 		}
 		hiltRule.inject()
 		db.clearAllTables()
-		savedNormalRoot = prefs.getString(AppSettings.KEY_LOCAL_STORAGE, null)
-		savedPrivateRoot = prefs.getString(DownloadDestinationStore.KEY_PRIVATE_DOWNLOAD_ROOT, null)
-		savedLocalOnly = settings.isSearchLocalOnly
-		savedFlat = searchPrefs.globalFlatView
+		rememberKeys(prefs, AppSettings.KEY_LOCAL_STORAGE, DownloadDestinationStore.KEY_PRIVATE_DOWNLOAD_ROOT,
+			AppSettings.KEY_SEARCH_LOCAL_ONLY, AppSettings.KEY_DISABLE_NSFW, AppSettings.KEY_SEARCH_PINNED_ONLY,
+			AppSettings.KEY_GLOBAL_SEARCH_NOVEL_SCOPE)
+		rememberKeys(context.getSharedPreferences("noirero_search_preferences", 0),
+			"global_flat_view", "global_mode", "global_has_results_only", "global_hide_library")
+		rememberKeys(context.getSharedPreferences("favourite_content_types", 0), "novel_category_ids")
 		savedNsfw = settings.isNsfwContentDisabled
 		root = File(context.cacheDir, query).canonicalFile.apply { check(mkdirs()) }
 		normalRoot = File(root, "normal").apply { check(mkdirs()) }
@@ -222,13 +238,10 @@ class UnifiedSearchSessionRuntimeTest {
 		if (!::root.isInitialized) return@runBlocking
 		for (id in ids) index.delete(id)
 		PrivateFavouritesIsolation.setDisabled(db, false)
-		prefs.edit(commit = true) {
-			putString(AppSettings.KEY_LOCAL_STORAGE, savedNormalRoot)
-			putString(DownloadDestinationStore.KEY_PRIVATE_DOWNLOAD_ROOT, savedPrivateRoot)
-		}
-		settings.isSearchLocalOnly = savedLocalOnly
 		settings.isNsfwContentDisabled = savedNsfw
-		searchPrefs.globalFlatView = savedFlat
+		org.junit.runners.model.MultipleFailureException.assertEmpty(
+			restoreSearchKeys.mapNotNull { runCatching(it).exceptionOrNull() },
+		)
 		root.deleteRecursively()
 		externalFixture?.deleteRecursively()
 		db.clearAllTables()
@@ -908,7 +921,24 @@ class UnifiedSearchSessionRuntimeTest {
 			assertEquals(1, (jsHost.call(firstId, "searchNovels", listOf("1075-probe", 1)) as Number).toInt())
 			assertEquals(1, (jsHost.call(alternativeId, "searchNovels", listOf("1075-probe", 1)) as Number).toInt())
 			withContext(Dispatchers.Main) { active.setFlatView(false) }
-			val beforeUninstall = awaitState { !it.flat && it.group(first.name)?.list?.size == 2 }
+			val beforeCopy = awaitState { !it.flat && it.group(first.name)?.list?.size == 2 }
+			val copied = transfer.transfer(setOf(owned.id), PrivateTransferDestination.PreserveCategories)
+			assertTrue(copied.isComplete)
+			assertFalse(active.isVisibilitySnapshotCurrent(beforeCopy))
+			val dual = awaitState { !it.flat && it.group(first.name)?.list?.size == 2 }
+			transfer.removeFromNormal(copied)
+			assertTrue(db.getPrivateFavouritesDao().isPrivateOnly(owned.id))
+			assertFalse(active.isVisibilitySnapshotCurrent(dual))
+			val beforeUninstall = awaitState {
+				it.group(first.name)?.list?.size == 2 && it.group(alternative.name)?.list?.size == 1 &&
+					it.items.filterIsInstance<SearchResultsListModel>().none { group ->
+						group.titleResId == R.string.favourites && group.list.any { row -> row.id == owned.id }
+					}
+			}
+			assertEquals(initial.epoch, beforeUninstall.epoch)
+			assertFalse((beforeUninstall.group(first.name)!!.list.single { it.id == owned.id } as MangaGridModel).isFavorite)
+			assertEquals(1, (jsHost.call(firstId, "searchNovels", listOf("1075-probe", 1)) as Number).toInt())
+			assertEquals(1, (jsHost.call(alternativeId, "searchNovels", listOf("1075-probe", 1)) as Number).toInt())
 			val staleRow = beforeUninstall.group(first.name)!!.list.first()
 			manager.uninstall(firstId)
 			assertFalse("Source revision must invalidate an already rendered frame", active.isVisibilitySnapshotCurrent(beforeUninstall))

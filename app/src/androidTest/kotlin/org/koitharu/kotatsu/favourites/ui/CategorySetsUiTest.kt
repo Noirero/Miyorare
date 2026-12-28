@@ -72,6 +72,7 @@ import org.koitharu.kotatsu.favourites.ui.list.FavouritesListFragment
 import org.koitharu.kotatsu.favourites.ui.list.FavouritesListViewModel
 import org.koitharu.kotatsu.favourites.ui.list.LocalFavouritesListFragment
 import org.koitharu.kotatsu.favourites.ui.list.LocalFavouritesListViewModel
+import org.koitharu.kotatsu.favourites.ui.list.transferChooser
 import org.koitharu.kotatsu.list.ui.config.ListConfigSection
 import org.koitharu.kotatsu.list.ui.config.ListConfigViewModel
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSession
@@ -922,6 +923,69 @@ class CategorySetsUiTest {
 		} finally {
 			display.setCategoryNavigationMode(previousMode)
 			display.setShowCategoryCounts(type, previousCounts)
+		}
+	}
+
+	@Test fun transferChooserUsesDetailsTypeSetLabelsAndActivePalette() {
+		types.setShelfFilter(FavouriteSpace.NORMAL, FavouriteShelfFilter.BOTH)
+		settings.setMiyorareModernPaletteSource(MiyorareModernPaletteSource.MATCH_THEME)
+		settings.isMiyorareCustomBackgroundColorSync = false
+		assertTrue(settings.setMiyorareCustomAccent("#FF0000"))
+		val choices = listOf(TransferCategory(1, "Favorite", "Utama"), TransferCategory(2, "Favorite", "Collection"))
+		for (language in listOf("en", "id")) {
+			val configuration = AndroidConfiguration(context.resources.configuration).apply { setLocale(java.util.Locale(language)) }
+			val localized = context.createConfigurationContext(configuration)
+			assertEquals(listOf("Utama / Favorite", "Collection / Favorite"), choices.map {
+				localized.getString(R.string.transfer_category_label, it.setTitle, it.title)
+			})
+		}
+		for (preset in listOf(MiyorareThemePreset.CUSTOM, MiyorareThemePreset.EMERALD)) {
+			settings.setMiyorareThemePreset(preset)
+			val novel = preset == MiyorareThemePreset.CUSTOM
+			val tab = if (novel) FavouriteContentType.MANGA else FavouriteContentType.NOVEL
+			types.setSelectedType(tab, FavouriteSpace.NORMAL)
+			val handle = FavouriteContextSearch.requests.offer(FavouriteSpace.NORMAL, "fixture")
+			val intent = Intent(context, FavouritesActivity::class.java)
+				.putExtra(EXTRA_FAVOURITE_SPACE, FavouriteSpace.NORMAL.dbValue)
+				.putExtra(FavouriteContextSearch.EXTRA, handle)
+				.putExtra(FavouritesActivity.EXTRA_CONTEXT_SEARCH_NOVEL, novel)
+			ActivityScenario.launch<FavouritesActivity>(intent).use { scenario ->
+				awaitWindowFocus(scenario)
+				lateinit var dialog: androidx.appcompat.app.AlertDialog
+				var selected = emptySet<Long>()
+				scenario.onActivity { activity ->
+					val fragment = activity.supportFragmentManager.fragments.filterIsInstance<FavouritesListFragment>().single()
+					val model = ViewModelProvider(fragment)[FavouritesListViewModel::class.java]
+					assertEquals(if (novel) FavouriteContentType.NOVEL else FavouriteContentType.MANGA, model.shelfType.value)
+					dialog = transferChooser(activity, model.favouriteSpace, choices) { selected = it }
+					dialog.show()
+				}
+				try {
+					await {
+						var ready = false
+						scenario.onActivity { ready = dialog.listView.childCount == 2 && dialog.window?.decorView?.hasWindowFocus() == true }
+						ready
+					}
+					scenario.onActivity { activity ->
+						val palette = checkNotNull(activity.miyorareViewPaletteFromPreferences())
+						assertEquals(preset, palette.preset)
+						if (novel) assertEquals(android.graphics.Color.RED, palette.customAccentIdentity)
+						val list = dialog.listView
+						val row = list.getChildAt(1) as android.widget.CheckedTextView
+						assertEquals("Collection / Favorite", row.text.toString())
+						assertEquals(palette.onSurface, row.currentTextColor)
+						list.performItemClick(row, 1, list.getItemIdAtPosition(1))
+						val ok = dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE)
+						assertEquals(palette.primary, ok.currentTextColor)
+						ok.performClick()
+					}
+					instrumentation.waitForIdleSync()
+					assertEquals(setOf(2L), selected)
+					assertEquals(tab, types.selectedType(FavouriteSpace.NORMAL).value)
+				} finally {
+					scenario.onActivity { dialog.dismiss() }
+				}
+			}
 		}
 	}
 

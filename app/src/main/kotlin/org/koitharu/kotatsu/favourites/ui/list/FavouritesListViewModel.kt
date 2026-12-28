@@ -166,7 +166,7 @@ class FavouritesListViewModel @Inject constructor(
 		savedStateHandle[EXTRA_FAVOURITE_SPACE] ?: FavouriteSpace.NORMAL.dbValue,
 	)
 	private val contextHandle = savedStateHandle.get<String>(FavouriteContextSearch.EXTRA)
-	private val shelfType = if (contextHandle == null) contentTypeStore.selectedType(favouriteSpace) else {
+	internal val shelfType = if (contextHandle == null) contentTypeStore.selectedType(favouriteSpace) else {
 		val requested = if (savedStateHandle.get<Boolean>(FavouritesActivity.EXTRA_CONTEXT_SEARCH_NOVEL) == true) {
 			FavouriteContentType.NOVEL
 		} else FavouriteContentType.MANGA

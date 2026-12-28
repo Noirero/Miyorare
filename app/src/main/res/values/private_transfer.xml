@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="transfer_category_label">%1$s / %2$s</string>
     <string name="private_transfer_action">Move to Private Favourites</string>
     <string name="private_transfer_title">Move to Private Favourites</string>
     <string name="private_transfer_storage_note">Normal and Private share the same downloaded files. This transfer does not copy or duplicate downloads.</string>
