@@ -16,6 +16,15 @@ import java.util.UUID
 
 internal data class TreeProof(val digest: String, val bytes: Long)
 
+// Reservation only: a crash before fileKey is recorded never authorizes deleting any file.
+internal const val UNBOUND_STAGE = "unbound"
+
+internal fun textProof(bytes: ByteArray): TreeProof {
+	val digest = MessageDigest.getInstance("SHA-256")
+	digest.update("\u0000${bytes.size}\u0000".toByteArray())
+	return TreeProof(digest.digest(bytes).joinToString("") { "%02x".format(it) }, bytes.size.toLong())
+}
+
 /** Bind a rename to the actual tree, independent of its final name or mount's inode numbering. */
 internal suspend fun treeProof(root: File, checkPath: (File) -> Unit): TreeProof {
 	val digest = MessageDigest.getInstance("SHA-256")
@@ -59,6 +68,8 @@ internal data class FileRecord(
 	val proof: TreeProof?,
 	val recordedAt: Long = System.currentTimeMillis(),
 	val books: List<MoveBook> = emptyList(),
+	val editVolume: String? = null,
+	val stageKey: String? = null,
 ) {
 	val original get() = requireNotNull(change.source)
 	val stored get() = requireNotNull(change.trashed)
@@ -68,6 +79,7 @@ internal data class FileRecord(
 	fun visible(access: FileAccess): Boolean {
 		val source = change.source ?: return false
 		val stored = change.trashed ?: return false
+		if (stageKey != null || (editVolume != null && editVolume != access.volumeId(source))) return false
 		return books.none { book ->
 			access.isPrivate(book.id) || access.isPrivate(book.file.relocated(source, change.target)?.path?.longHashCode())
 		} &&
@@ -100,6 +112,7 @@ internal class FileJournal(private val directory: File) {
 			.put("target", change.target?.path).put("restored", change.restored?.path)
 			.put("restoredFrom", change.restoredFrom?.path).put("stage", change.stage?.path)
 			.put("backup", change.backup).put("refs", refs)
+			.put("editVolume", record.editVolume).put("stageKey", record.stageKey)
 			.put("digest", requireNotNull(record.proof).digest).put("bytes", record.proof.bytes)
 		val id = change.trashed?.name ?: UUID.randomUUID().toString()
 		val output = File(directory, "$id.op")
@@ -125,7 +138,8 @@ internal class FileJournal(private val directory: File) {
 			FileReference(FileReference.Kind.valueOf(ref.getString("kind")), ref.getLong("id"),
 				ref.getString("path"), DownloadPathAlias.parse(ref.optString("alias")))
 		}, proof, data.optLong("recordedAt", file.lastModified()),
-			List(books.length()) { MoveBook.read(books.getJSONObject(it)) })
+			List(books.length()) { MoveBook.read(books.getJSONObject(it)) },
+			data.optString("editVolume").ifEmpty { null }, data.optString("stageKey").ifEmpty { null })
 	}
 
 	fun entries(unavailable: () -> Unit = {}): List<File> {
@@ -136,6 +150,15 @@ internal class FileJournal(private val directory: File) {
 	}
 
 	fun pending(unavailable: () -> Unit = {}) = entries(unavailable).filter { it.extension.isNotEmpty() }
+
+	fun protectsText(file: File): Boolean? = try {
+		pending { error("Cannot verify pending operations") }.any { pending ->
+			val change = read(pending).change
+			listOfNotNull(change.source, change.target, change.restoredFrom).any { file.under(it) }
+		}
+	} catch (_: Exception) {
+		null
+	}
 
 	fun find(stored: File): File = entries().single { it.nameWithoutExtension == stored.name }
 

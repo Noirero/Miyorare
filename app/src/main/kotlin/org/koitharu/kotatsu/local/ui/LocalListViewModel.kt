@@ -3,6 +3,7 @@ package org.koitharu.kotatsu.local.ui
 import android.content.Context
 import android.net.Uri
 import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
@@ -66,6 +67,7 @@ class LocalListViewModel @Inject constructor(
 	private val db: MangaDatabase,
 	@ApplicationContext private val context: Context,
 ) : MangaListViewModel(settings, mangaDataRepository, localStorageChanges), FilterCoordinator.Owner {
+	internal val fileEditor = org.koitharu.kotatsu.local.files.FileEditorState(viewModelScope)
 	override val content = MutableStateFlow<List<ListModel>>(listOf(LoadingState))
 	private val overviewRows = MutableStateFlow<List<ListModel>>(listOf(LoadingState))
 	val overview = overviewRows.asStateFlow()
