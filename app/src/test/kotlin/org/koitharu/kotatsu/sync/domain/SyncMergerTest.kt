@@ -9,6 +9,7 @@ import kotlinx.serialization.json.Json
 import org.koitharu.kotatsu.backup.local.data.model.MangaBackup
 import org.koitharu.kotatsu.backup.local.data.model.ReaderAchievementBackup
 import org.koitharu.kotatsu.backup.local.data.model.ReaderJourneyBackup
+import org.koitharu.kotatsu.backup.local.data.model.StatsBackup
 import org.koitharu.kotatsu.sync.data.model.SyncCategory
 import org.koitharu.kotatsu.sync.data.model.SyncFavourite
 import org.koitharu.kotatsu.sync.data.model.SyncFeedEntry
@@ -16,6 +17,32 @@ import org.koitharu.kotatsu.sync.data.model.SyncMangaPrefs
 import org.koitharu.kotatsu.sync.data.model.SyncSnapshot
 
 class SyncMergerTest {
+
+	@Test
+	fun `legacy and duplicate snapshots cannot restore or relay unverified Journey records`() {
+		val old = SyncSnapshot(
+			schemaVersion = 5,
+			readerJourney = listOf(ReaderJourneyBackup(10, 20, false, 0, 4, 13, 1, 4)),
+			readerAchievements = listOf(ReaderAchievementBackup("FIRST_CHAPTER", 1)),
+			stats = listOf(StatsBackup(10, 1, 500, 5)),
+		)
+		val normal = ReaderJourneyBackup(10, 20, false, 0, 1, 10, 9, 9, verifiedNormal = true)
+		val clean = SyncSnapshot(readerJourney = listOf(normal))
+		for (stale in listOf(old, old.copy(schemaVersion = SyncSnapshot.SCHEMA_VERSION))) {
+			val only = checkNotNull(SyncMerger.combine(listOf(stale)))
+			assertEquals(emptyList<ReaderJourneyBackup>(), only.readerJourney)
+			assertEquals(emptyList<ReaderAchievementBackup>(), only.readerAchievements)
+			assertEquals(emptyList<StatsBackup>(), only.stats)
+			for (files in listOf(listOf(stale, clean), listOf(clean, stale))) {
+				val merged = checkNotNull(SyncMerger.combine(files))
+				assertEquals(10L, merged.readerJourney.single().awardedXp)
+				assertEquals(9L, merged.readerJourney.single().firstCompletedAt)
+				assertSame(merged, merged.normalJourneyOnly())
+				assertEquals(0, merged.normalJourneyOnly(setOf(10L)).readerJourney.size)
+			}
+		}
+		assertEquals(13L, old.readerJourney.single().awardedXp)
+	}
 
 	@Test
 	fun `deletion safety keeps the live remote favorite`() {

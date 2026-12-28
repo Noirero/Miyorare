@@ -106,6 +106,7 @@ class RestoreService : BaseBackupRestoreService() {
 						progress = progress,
 						restorePrivateFavourites = restorePrivateFavourites,
 						diagnostics = diagnostics,
+						restoreLegacyJourney = intent.getBooleanExtra(EXTRA_LEGACY_JOURNEY, false),
 					) { section, processed ->
 						val detail = applicationContext.getString(
 							R.string.backup_operation_items_processed,
@@ -229,6 +230,7 @@ class RestoreService : BaseBackupRestoreService() {
 		private const val TAG = "RESTORE"
 		private const val FOREGROUND_NOTIFICATION_ID = 39
 		private const val EXTRA_RESTORE_PRIVATE_FAVOURITES = "restore_private_favourites"
+		private const val EXTRA_LEGACY_JOURNEY = "restore_legacy_journey"
 
 		@CheckResult
 		fun start(
@@ -236,12 +238,14 @@ class RestoreService : BaseBackupRestoreService() {
 			uri: Uri,
 			sections: Set<BackupSection>,
 			restorePrivateFavourites: Boolean = false,
+			restoreLegacyJourney: Boolean = false,
 		): Boolean = try {
 			require(sections.isNotEmpty() || restorePrivateFavourites)
 			val intent = Intent(context, RestoreService::class.java)
 			intent.putExtra(AppRouter.KEY_DATA, uri.toString())
 			intent.putExtra(AppRouter.KEY_ENTRIES, sections.map { it.name }.toTypedArray())
 			intent.putExtra(EXTRA_RESTORE_PRIVATE_FAVOURITES, restorePrivateFavourites)
+			intent.putExtra(EXTRA_LEGACY_JOURNEY, restoreLegacyJourney)
 			ContextCompat.startForegroundService(context, intent)
 			true
 		} catch (e: Exception) {

@@ -108,11 +108,6 @@ class FavouritesActivity : FragmentContainerActivity(FavouritesListFragment::cla
 
 		if (isPrivateMode) {
 			privateScopeActive = true
-			// The active search Flow remains compatible with the existing list ViewModels, but its value
-			// is swapped with a Private-only in-memory snapshot so entering the vault never destroys or
-			// exposes the Normal search query.
-			previousSearchQuery = FavouritesContainerFragment.searchQuery.value
-			FavouritesContainerFragment.searchQuery.value = privateSearchQuery
 			val privateType = if (intent.hasExtra(EXTRA_CONTEXT_SEARCH_NOVEL)) {
 				if (intent.getBooleanExtra(EXTRA_CONTEXT_SEARCH_NOVEL, false)) {
 					FavouriteContentType.NOVEL
@@ -365,8 +360,6 @@ class FavouritesActivity : FragmentContainerActivity(FavouritesListFragment::cla
 
 	override fun onDestroy() {
 		if (privateScopeActive) {
-			privateSearchQuery = FavouritesContainerFragment.searchQuery.value
-			FavouritesContainerFragment.searchQuery.value = previousSearchQuery
 			contentTypeStore.activateSpace(FavouriteSpace.NORMAL)
 		} else if (contextSearchActive) {
 			FavouritesContainerFragment.searchQuery.value = previousSearchQuery
@@ -379,6 +372,5 @@ class FavouritesActivity : FragmentContainerActivity(FavouritesListFragment::cla
 		const val EXTRA_CONTEXT_SEARCH_NOVEL = "context_search_novel"
 		const val EXTRA_LIBRARY_GROUP_ID = "library_group_id"
 		private const val NO_REQUESTED_CATEGORY = Long.MIN_VALUE
-		private var privateSearchQuery: String = ""
 	}
 }

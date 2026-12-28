@@ -1,5 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <full-backup-content>
+	<exclude domain="database" path="kotatsu-db" />
+	<exclude domain="database" path="kotatsu-db-wal" />
+	<exclude domain="database" path="kotatsu-db-shm" />
+	<exclude domain="database" path="kotatsu-db-journal" />
+	<exclude domain="sharedpref" path="reader_journey_profile.xml" />
+	<exclude domain="sharedpref" path="reader_journey_profile.xml.bak" />
 	<exclude domain="sharedpref" path="ANILIST.xml" />
 	<exclude domain="sharedpref" path="ANILIST.xml.bak" />
 	<exclude domain="sharedpref" path="MANGABAKA.xml" />

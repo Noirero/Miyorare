@@ -16,7 +16,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Slider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -100,8 +102,16 @@ class ListConfigBottomSheet : BaseAdaptiveSheet<SheetListModeBinding>() {
 
 	@Composable
 	private fun Content() {
-		// Settings write through immediately. Favourites uses shelf-specific preferences, so changing
-		// Manga never changes Novel (and vice versa).
+		val filter = viewModel.shelfFilter?.collectAsState()?.value
+		Column {
+			if (filter != null) FavouriteShelfPicker(filter, viewModel::setShelfFilter)
+			// A shelf change can switch the layout settings while this sheet remains open.
+			key(filter) { LayoutOptions() }
+		}
+	}
+
+	@Composable
+	private fun LayoutOptions() {
 		var mode by remember { mutableStateOf(viewModel.listMode) }
 		var isTitleOverCover by remember { mutableStateOf(viewModel.isTitleOverCover) }
 		var isGridSpacingIncreased by remember { mutableStateOf(viewModel.isGridSpacingIncreased) }

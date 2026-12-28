@@ -1,5 +1,7 @@
 package org.koitharu.kotatsu.readerjourney.domain
 
+import androidx.lifecycle.SavedStateHandle
+import androidx.room.withTransaction
 import dagger.hilt.android.ViewModelLifecycle
 import dagger.hilt.android.scopes.ViewModelScoped
 import kotlinx.coroutines.Dispatchers
@@ -9,8 +11,8 @@ import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.util.RetainedLifecycleCoroutineScope
 import org.koitharu.kotatsu.core.util.ext.MutableEventFlow
 import org.koitharu.kotatsu.core.util.ext.call
-import org.koitharu.kotatsu.core.util.ext.printStackTraceDebug
 import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
+import org.koitharu.kotatsu.reader.ui.requiresPrivateReading
 import javax.inject.Inject
 
 /**
@@ -27,8 +29,10 @@ class ReaderJourneyCollector @Inject constructor(
 	private val settings: AppSettings,
 	private val achievementRepository: ReaderAchievementRepository,
 	lifecycle: ViewModelLifecycle,
+	savedStateHandle: SavedStateHandle,
 ) {
 
+	private val privateRead = savedStateHandle.requiresPrivateReading()
 	private val scope = RetainedLifecycleCoroutineScope(lifecycle)
 	val onMilestoneUnlocked = MutableEventFlow<Int>()
 	val onJourneyProgressed = MutableEventFlow<ReaderJourneyCelebration>()
@@ -175,20 +179,27 @@ class ReaderJourneyCollector @Inject constructor(
 		} else {
 			ReaderJourneyRules.MANGA_COMPLETION_XP
 		}
+		val units = entry.readingUnits
 		scope.launch(Dispatchers.IO) {
 			runCatchingCancellable {
 				// The setting can change after the UI signal that completed the chapter but before
 				// this coroutine reaches persistent storage. Opt-out wins that race.
 				if (!settings.isReaderJourneyEnabled) return@runCatchingCancellable
 				val completedAt = System.currentTimeMillis()
-				val award = db.getReaderJourneyDao().awardCompletion(
-					mangaId = entry.key.mangaId,
-					chapterId = entry.key.chapterId,
-					isNovel = entry.isNovel,
-					readingUnits = entry.readingUnits,
-					baseXp = baseXp,
-					completedAt = completedAt,
-				)
+				val award = db.withTransaction {
+					val dao = db.getReaderJourneyDao()
+					val isolated = privateRead || dao.isPrivateOnly(entry.key.mangaId)
+					if (!settings.isReaderJourneyEnabled) return@withTransaction null
+					dao.awardCompletion(
+						mangaId = entry.key.mangaId,
+						chapterId = entry.key.chapterId,
+						isNovel = entry.isNovel,
+						readingUnits = units,
+						baseXp = baseXp,
+						completedAt = completedAt,
+						privateRead = isolated,
+					)
+				} ?: return@runCatchingCancellable
 				if (award.xp > 0) {
 					val before = ReaderJourneyRules.progress(award.previousTotalXp)
 					val after = ReaderJourneyRules.progress(award.totalXp)
@@ -211,8 +222,8 @@ class ReaderJourneyCollector @Inject constructor(
 						onMilestoneUnlocked.call(achievementResult.newlyUnlocked.size)
 					}
 				}
-			}.onFailure { error ->
-				error.printStackTraceDebug()
+			}.onFailure {
+				android.util.Log.w("ReaderJourney", "Could not persist reading progress")
 			}
 		}
 	}

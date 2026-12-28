@@ -5,7 +5,7 @@ import androidx.room.Entity
 
 @Entity(
 	tableName = "reader_journey_chapters",
-	primaryKeys = ["manga_id", "chapter_id"],
+	primaryKeys = ["manga_id", "chapter_id", "space"],
 )
 data class ReaderJourneyChapterEntity(
 	@ColumnInfo(name = "manga_id") val mangaId: Long,
@@ -16,7 +16,14 @@ data class ReaderJourneyChapterEntity(
 	@ColumnInfo(name = "awarded_xp") val awardedXp: Long,
 	@ColumnInfo(name = "first_completed_at") val firstCompletedAt: Long,
 	@ColumnInfo(name = "last_completed_at") val lastCompletedAt: Long,
-)
+	@ColumnInfo(name = "space") val space: Int = NORMAL,
+) {
+	companion object {
+		const val NORMAL = 0
+		const val PRIVATE = 1
+		const val LEGACY = 2
+	}
+}
 
 @Entity(tableName = "reader_journey_profile")
 data class ReaderJourneyProfileEntity(
@@ -26,6 +33,7 @@ data class ReaderJourneyProfileEntity(
 	@ColumnInfo(name = "manga_chapters") val mangaChapters: Long = 0L,
 	@ColumnInfo(name = "novel_chapters") val novelChapters: Long = 0L,
 	@ColumnInfo(name = "updated_at") val updatedAt: Long = 0L,
+	@ColumnInfo(name = "carried_xp", defaultValue = "0") val carriedXp: Long = 0L,
 ) {
 	companion object {
 		const val PROFILE_ID = 0
