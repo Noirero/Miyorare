@@ -135,7 +135,7 @@ class FavouritesRepository @Inject constructor(
 		space: FavouriteSpace = FavouriteSpace.NORMAL,
 		filterOptions: Set<ListFilterOption> = emptySet(),
 	): List<FavouriteSearchEntry> =
-		db.getFavouritesDao().findDownloadedSearchEntries(downloadedShelfCondition(space), filterOptions)
+		db.getFavouritesDao().findDownloadedSearchEntries(space, downloadedShelfCondition(space), filterOptions)
 
 	private fun downloadedShelfCondition(space: FavouriteSpace): String {
 		val ownership = downloadedContentClassifier.getDownloadedCondition(space, "manga.manga_id")
