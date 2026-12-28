@@ -16,7 +16,6 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.FrameLayout
 import android.widget.TextView
 import androidx.core.graphics.ColorUtils
-import androidx.core.view.children
 import androidx.core.view.descendants
 import androidx.core.view.isVisible
 import androidx.preference.PreferenceManager
@@ -30,6 +29,7 @@ import org.koitharu.kotatsu.SampleData
 import org.koitharu.kotatsu.core.model.UnknownMangaSource
 import org.koitharu.kotatsu.core.prefs.MiyorareAppearance
 import org.koitharu.kotatsu.core.prefs.MiyorareDesignStyle
+import org.koitharu.kotatsu.core.prefs.MiyorareFavouritesCardBorderStyle
 import org.koitharu.kotatsu.core.prefs.MiyorareModernPaletteSource
 import org.koitharu.kotatsu.core.prefs.MiyorareThemePreset
 import org.koitharu.kotatsu.core.ui.miyorareViewPaletteFromPreferences
@@ -38,7 +38,9 @@ import org.koitharu.kotatsu.favourites.groups.domain.LibraryGroup
 import org.koitharu.kotatsu.favourites.groups.domain.LibraryGroupMember
 import org.koitharu.kotatsu.history.ui.util.ReadingProgressView
 import org.koitharu.kotatsu.list.ui.FavouriteCoverOverlayView
+import org.koitharu.kotatsu.list.ui.adapter.CoverBorderMotionView
 import org.koitharu.kotatsu.list.ui.adapter.MangaDetailsClickListener
+import org.koitharu.kotatsu.list.ui.adapter.StaticCoverEdge
 import org.koitharu.kotatsu.list.ui.adapter.mangaGridItemAD
 import org.koitharu.kotatsu.list.ui.model.MangaGridModel
 import org.koitharu.kotatsu.list.ui.model.MangaListModel
@@ -260,11 +262,36 @@ internal fun checkGroupCoverAdapters(context: Context) {
 			assertTrue(pager.performClick())
 			assertEquals(listOf(91L), opened)
 			card.setOnClickListener { groupClicks++ }
+			if (grid) {
+				val overlay = card.descendants.filterIsInstance<FavouriteCoverOverlayView>().single()
+				assertTrue(overlay.isVisible)
+				val badge = overlay.findViewById<View>(R.id.cover_metadata)
+				tap(card, overlay.titleView.x + overlay.titleView.width / 2, overlay.titleView.y + overlay.titleView.height / 2)
+				tap(card, badge.x + badge.width / 2, badge.y + badge.height / 2)
+				assertEquals(2, groupClicks)
+				assertEquals(listOf(91L), opened)
+				tap(card, card.width * .34f, pager.artworkBottom * .6f)
+				assertEquals(listOf(91L, 91L), opened)
+				val node = pager.createAccessibilityNodeInfo()
+				assertTrue(node.contentDescription.toString().contains(group.title))
+				assertTrue(node.contentDescription.toString().contains("Sample 91"))
+				assertTrue(node.actionList.any { it.id == R.id.card_cover && it.label.toString().contains(group.title) })
+				assertTrue(node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK &&
+					it.label == context.getString(R.string.library_group_open_member) })
+				assertTrue(pager.performAccessibilityAction(R.id.card_cover, null))
+				assertEquals(3, groupClicks)
+				val groupNode = card.createAccessibilityNodeInfo()
+				assertTrue(groupNode.contentDescription.toString().contains(context.getString(R.string.library_group_not_pinned)))
+				assertTrue(groupNode.actionList.any { it.id == R.id.imageView_more &&
+					it.label == context.getString(R.string.library_group_manage) })
+			}
+			val beforeSelection = groupClicks
+			val beforeMembers = opened.toList()
 			selecting = true
 			assertFalse(pager.performAccessibilityAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD, null))
 			assertTrue(pager.performClick())
-			assertEquals(1, groupClicks)
-			assertEquals(listOf(91L), opened)
+			assertEquals(beforeSelection + 1, groupClicks)
+			assertEquals(beforeMembers, opened)
 			assertTrue(pager.performLongClick())
 			assertEquals(1, longPresses)
 			assertTrue(card.findViewById<View>(if (grid) R.id.imageView_more else R.id.imageView_continue).performClick())
@@ -282,13 +309,23 @@ internal fun checkGroupCoverAdapters(context: Context) {
 	checkGroupGridSizes(context, resolver)
 }
 
+private fun tap(card: View, x: Float, y: Float) {
+	val down = SystemClock.uptimeMillis()
+	for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+		val event = MotionEvent.obtain(down, down + action * 30L, action, x, y, 0)
+		try { assertTrue(card.dispatchTouchEvent(event)) } finally { event.recycle() }
+	}
+}
+
 private fun checkGroupGridSizes(context: Context, resolver: ItemSizeResolver) {
 	val prefs = PreferenceManager.getDefaultSharedPreferences(context.applicationContext)
 	val keys = listOf(MiyorareAppearance.KEY_DESIGN_STYLE, MiyorareAppearance.KEY_THEME_PRESET,
-		MiyorareAppearance.KEY_MODERN_PALETTE_SOURCE, MiyorareAppearance.KEY_CUSTOM_ACCENT)
+		MiyorareAppearance.KEY_MODERN_PALETTE_SOURCE, MiyorareAppearance.KEY_CUSTOM_ACCENT,
+		MiyorareAppearance.KEY_FAVOURITES_CARD_BORDER_STYLE)
 	val saved = keys.associateWith { prefs.getString(it, null) }
 	val sync = MiyorareAppearance.KEY_CUSTOM_BACKGROUND_COLOR_SYNC
 	val oldSync = if (prefs.contains(sync)) prefs.getBoolean(sync, true) else null
+	val originalConfig = Configuration(context.resources.configuration)
 	val listener = object : MangaDetailsClickListener {
 		override fun onReadClick(manga: Manga, view: View) = Unit
 		override fun onTagClick(manga: Manga, tag: MangaTag, view: View) = Unit
@@ -311,11 +348,13 @@ private fun checkGroupGridSizes(context: Context, resolver: ItemSizeResolver) {
 			if (preset == MiyorareThemePreset.CUSTOM) assertEquals(Color.RED, palette.customAccentIdentity)
 			val accent = palette.customAccentIdentity ?: palette.primary
 			val expected = GroupPanelColors(palette.background, palette.onSurface, accent, accent)
-			for (font in listOf(1f, 1.5f)) {
+			for (font in listOf(1f, 1.5f, 2f)) {
 				val host = ContextThemeWrapper(context, R.style.Theme_Kotatsu)
 				host.applyOverrideConfiguration(Configuration().apply { fontScale = font })
+				assertEquals(font, host.resources.configuration.fontScale, 0f)
 				val parent = FrameLayout(host)
-				val actions = LibraryGroupCoverActions(MiyorareDesignStyle.MODERN, FavouriteSpace.NORMAL, { false }, {})
+				val opened = mutableListOf<Long>()
+				val actions = LibraryGroupCoverActions(MiyorareDesignStyle.MODERN, FavouriteSpace.NORMAL, { false }, { opened.add(it) })
 				val groups = ListDelegationAdapter(libraryGroupGridAD(resolver, { _, _ -> }, { _, _ -> false }, actions))
 				var scale = 1f
 				val books = ListDelegationAdapter(mangaGridItemAD(resolver, listener, gridVisualScaleProvider = { scale },
@@ -325,6 +364,8 @@ private fun checkGroupGridSizes(context: Context, resolver: ItemSizeResolver) {
 				val holder = groups.createViewHolder(parent, groups.getItemViewType(0))
 				val reference = books.createViewHolder(parent, books.getItemViewType(0))
 				val card = holder.itemView as ViewGroup
+				var clicks = 0
+				card.setOnClickListener { clicks++ }
 				card.layoutDirection = View.LAYOUT_DIRECTION_LTR
 				val density = host.resources.displayMetrics.density
 				for ((columns, size) in listOf(3 to 100, 2 to 150, 4 to 75, 5 to 110, 6 to 50, 3 to 100)) {
@@ -352,19 +393,37 @@ private fun checkGroupGridSizes(context: Context, resolver: ItemSizeResolver) {
 					assertEquals(expected.memberAccent, pager.panelColors.memberAccent)
 					assertEquals(expected.background, pager.panelColors.background)
 					accents += pager.panelColors.memberAccent
-					val overlay = card.children.filterIsInstance<FavouriteCoverOverlayView>().single()
+					val overlay = card.descendants.filterIsInstance<FavouriteCoverOverlayView>().single()
 					val title = overlay.titleView
 					val count = overlay.findViewById<TextView>(R.id.cover_language)
-					assertTrue(overlay.findViewById<View>(R.id.cover_metadata).isVisible)
 					assertEquals(host.resources.getQuantityString(R.plurals.library_group_members, 6, 6), count.text.toString())
-					assertTrue(title.isVisible && title.lineCount in 1..2)
 					assertEquals(group.title, title.text.toString())
-					assertTrue(title.layout.getEllipsisCount(title.lineCount - 1) > 0)
 					assertTrue(pager.artworkBottom > pager.height * .2f)
-					assertTrue(overlay.findViewById<View>(R.id.cover_metadata).bottom < title.top)
-					assertTrue(title.bottom <= overlay.height && title.right <= overlay.width)
-					assertTrue(title.right * overlay.scaleX <= card.width + 1)
-					assertTrue(card.height - (overlay.height - title.top) * overlay.scaleY > pager.artworkBottom)
+					assertTrue(card.contentDescription.toString().contains(group.title))
+					assertTrue(card.contentDescription.toString().contains(context.getString(R.string.library_group_pinned)))
+					if (overlay.isVisible) {
+						assertTrue(title.isVisible && title.lineCount in 1..2)
+						assertTrue(title.layout.getEllipsisCount(title.lineCount - 1) > 0)
+						assertTrue(overlay.findViewById<View>(R.id.cover_metadata).bottom < title.top)
+						assertTrue(title.bottom <= overlay.height && title.right <= overlay.width)
+						assertEquals(1f, overlay.scaleX, 0f)
+					} else {
+						val compact = card.descendants.filterIsInstance<TextView>().single {
+							it !== title && it.isVisible && it.text.toString() == group.title
+						}
+						assertEquals(1, compact.lineCount)
+						assertEquals(expected.secondary, compact.currentTextColor)
+						assertTrue(compact.textSize >= density * 10f)
+						assertTrue(compact.width > 0)
+						val number = (compact.parent as ViewGroup).getChildAt(1) as TextView
+						assertEquals(expected.memberAccent, number.currentTextColor)
+						assertTrue(number.textSize >= density * 10f)
+						assertEquals(0, number.layout.getEllipsisCount(0))
+						val before = clicks
+						tap(card, card.width * .28f, (pager.artworkBottom + pager.height) / 2)
+						assertEquals(before + 1, clicks)
+						assertTrue(opened.isEmpty())
+					}
 					if (columns == 6) {
 						var menuDown = false
 						val menu = card.findViewById<View>(R.id.imageView_more)
@@ -373,12 +432,39 @@ private fun checkGroupGridSizes(context: Context, resolver: ItemSizeResolver) {
 							true
 						}
 						for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_CANCEL)) {
-							val event = MotionEvent.obtain(0, 0, action, card.width * .8f, card.height * .18f, 0)
+							val event = MotionEvent.obtain(0, 0, action, card.width * .65f, card.height * .36f, 0)
 							try { card.dispatchTouchEvent(event) } finally { event.recycle() }
 						}
 						menu.setOnTouchListener(null)
 						assertTrue(menuDown)
 					}
+				}
+				for (style in listOf(MiyorareFavouritesCardBorderStyle.THIN, MiyorareFavouritesCardBorderStyle.PULSE,
+					MiyorareFavouritesCardBorderStyle.NONE)) {
+					prefs.edit().putString(MiyorareAppearance.KEY_FAVOURITES_CARD_BORDER_STYLE, style.name).apply()
+					val coverOnly = style != MiyorareFavouritesCardBorderStyle.THIN
+					groups.items = listOf(LibraryGroupGridModel(group, titleOverCover = false, coverOnly = coverOnly))
+					groups.bindViewHolder(holder, 0)
+					card.measure(View.MeasureSpec.makeMeasureSpec(card.width, View.MeasureSpec.EXACTLY), 0)
+					card.layout(0, 0, card.measuredWidth, card.measuredHeight)
+					val external = card.findViewById<TextView>(R.id.textView_title)
+					assertEquals(!coverOnly, external.isVisible)
+					val cover = card.findViewById<View>(R.id.card_cover)
+					if (!coverOnly) {
+						assertEquals(cover.bottom, external.top)
+					} else {
+						assertEquals(cover.height, card.height)
+						val stripTitle = card.descendants.filterIsInstance<TextView>().single {
+							it.id == View.NO_ID && it.text.toString() == group.title
+						}
+						assertTrue(stripTitle.isVisible && (stripTitle.parent as View).isVisible)
+						assertEquals(1, stripTitle.lineCount)
+					}
+					val edges = card.descendants.filter { it is StaticCoverEdge || it is CoverBorderMotionView }.toList()
+					assertEquals(if (style.hasStroke) 1 else 0, edges.size)
+					if (style.animated) assertEquals(style, (edges.single() as CoverBorderMotionView).style)
+					else if (style.hasStroke) assertTrue((edges.single() as StaticCoverEdge).strokeWidth > 0)
+					assertTrue(edges.all { it.height == cover.height && it.width == cover.width })
 				}
 				groups.onViewRecycled(holder)
 				books.onViewRecycled(reference)
@@ -389,6 +475,12 @@ private fun checkGroupGridSizes(context: Context, resolver: ItemSizeResolver) {
 		val edit = prefs.edit()
 		for ((key, value) in saved) edit.putString(key, value)
 		if (oldSync == null) edit.remove(sync) else edit.putBoolean(sync, oldSync)
-		edit.apply()
+		assertTrue(edit.commit())
+		assertEquals(saved, keys.associateWith { prefs.getString(it, null) })
+		assertEquals(oldSync, prefs.all[sync])
+		val restored = context.resources.configuration
+		assertEquals(originalConfig.fontScale, restored.fontScale, 0f)
+		assertEquals(originalConfig.uiMode, restored.uiMode)
+		assertEquals(originalConfig.locales, restored.locales)
 	}
 }
