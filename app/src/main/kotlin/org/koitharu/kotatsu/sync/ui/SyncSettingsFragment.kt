@@ -40,6 +40,7 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -70,6 +71,7 @@ import org.koitharu.kotatsu.settings.compose.SettingsGroup
 import org.koitharu.kotatsu.settings.compose.SettingsScaffold
 import org.koitharu.kotatsu.settings.compose.SwitchSettingsItem
 import org.koitharu.kotatsu.sync.data.model.SyncContent
+import org.koitharu.kotatsu.sync.domain.DriveDeletion
 import javax.inject.Inject
 
 @AndroidEntryPoint
@@ -96,9 +98,15 @@ class SyncSettingsFragment : BaseComposeSettingsFragment(R.string.google_drive_s
 			MiyorareSettingsTheme("sync") {
 				val state by viewModel.uiState.collectAsState()
 				val isSyncing by viewModel.isSyncing.collectAsState()
+				val isDeleting by viewModel.isDeleting.collectAsState()
+				val deletionResult by viewModel.deletionResult.collectAsState()
+				deletionResult?.let { result ->
+					DriveDeletionDialog(result) { viewModel.deletionResult.value = null }
+				}
 				SyncScreen(
 					state = state,
 					isSyncing = isSyncing,
+					isDeleting = isDeleting,
 					imageLoader = coilImageLoader,
 					onSignIn = viewModel::signIn,
 					onSignOut = viewModel::signOut,
@@ -152,10 +160,29 @@ class SyncSettingsFragment : BaseComposeSettingsFragment(R.string.google_drive_s
 
 internal fun ColorScheme.driveSignInColors() = CategoryIconColors(primaryContainer, onPrimaryContainer)
 
+internal fun DriveDeletion.message(context: Context): String = when (this) {
+	DriveDeletion.Deleted -> context.getString(R.string.sync_data_deleted)
+	DriveDeletion.SignInRequired -> context.getString(R.string.sync_sign_in_required)
+	DriveDeletion.Unverified -> context.getString(R.string.sync_delete_unverified)
+	is DriveDeletion.Remaining -> context.resources.getQuantityString(R.plurals.sync_files_remaining, count, count)
+}
+
+@Composable
+internal fun DriveDeletionDialog(result: DriveDeletion, onDismiss: () -> Unit) {
+	ConfirmDialog(
+		title = stringResource(R.string.google_drive_sync),
+		message = result.message(LocalContext.current),
+		dismissLabel = null,
+		onConfirm = {},
+		onDismiss = onDismiss,
+	)
+}
+
 @Composable
 private fun SyncScreen(
 	state: SyncUiState,
 	isSyncing: Boolean,
+	isDeleting: Boolean,
 	imageLoader: ImageLoader,
 	onSignIn: () -> Unit,
 	onSignOut: () -> Unit,
@@ -202,6 +229,7 @@ private fun SyncScreen(
 						ActionSettingsItem(
 							title = stringResource(R.string.sync_sign_out),
 							icon = R.drawable.ic_logout,
+							enabled = !isDeleting,
 							shape = pos.shape,
 							onClick = onSignOut,
 						)
@@ -243,7 +271,7 @@ private fun SyncScreen(
 							subtitle = subtitle,
 							icon = R.drawable.ic_sync,
 							shape = pos.shape,
-							enabled = !isSyncing,
+							enabled = !isSyncing && !isDeleting,
 							onClick = onSyncNow,
 						)
 					}
@@ -315,8 +343,9 @@ private fun SyncScreen(
 					item { pos ->
 						ActionSettingsItem(
 							title = stringResource(R.string.sync_delete_data),
-							subtitle = stringResource(R.string.sync_delete_data_summary),
+							subtitle = stringResource(if (isDeleting) R.string.sync_deleting else R.string.sync_delete_data_summary),
 							icon = R.drawable.ic_delete,
+							enabled = !isDeleting,
 							shape = pos.shape,
 							onClick = { showDeleteConfirm = true },
 						)

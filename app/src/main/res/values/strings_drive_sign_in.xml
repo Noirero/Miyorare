@@ -1,4 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
 	<string name="sync_sign_in_gms_summary">Requires Google Play Services. Supports automatic sync in the background.</string>
+	<string name="sync_deleting">Deleting sync data from Google Drive…</string>
+	<string name="sync_delete_unverified">Could not verify that all sync files were deleted from Google Drive. Try again.</string>
+	<plurals name="sync_files_remaining">
+		<item quantity="one">%1$d sync file remains on Google Drive. Try again.</item>
+		<item quantity="other">%1$d sync files remain on Google Drive. Try again.</item>
+	</plurals>
 </resources>
