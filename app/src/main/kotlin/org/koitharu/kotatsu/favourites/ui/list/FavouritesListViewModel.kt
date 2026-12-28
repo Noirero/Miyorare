@@ -421,14 +421,6 @@ class FavouritesListViewModel @Inject constructor(
 		settings.getPinnedFavourites(groupPinnedPreferenceId),
 	)
 
-	val isLibraryGroupingAvailable: Boolean
-		get() = shelfType.value.supportsGroups &&
-			categoryId != DOWNLOADED_FAVOURITES_CATEGORY_ID &&
-			categoryId != LOCAL_FAVOURITES_CATEGORY_ID
-
-	val hasLibraryGroups: Boolean
-		get() = libraryGroups.value.isNotEmpty()
-
 	private val pageContext = combine(selectionContext, sortOrder.filterNotNull(), fromBottom) { selection, order, bottom ->
 		Triple(selection, order, bottom)
 	}.distinctUntilChanged().onEach { (selection, _, _) ->
@@ -438,6 +430,14 @@ class FavouritesListViewModel @Inject constructor(
 			databaseWindow.value = DATABASE_WINDOW_INITIAL
 		}
 	}
+
+	val isLibraryGroupingAvailable: Boolean
+		get() = shelfType.value.supportsGroups &&
+			categoryId != DOWNLOADED_FAVOURITES_CATEGORY_ID &&
+			categoryId != LOCAL_FAVOURITES_CATEGORY_ID
+
+	val hasLibraryGroups: Boolean
+		get() = libraryGroups.value.isNotEmpty()
 
 	override val content = combine(
 		combine(observeFavorites(), libraryGroupsRepository.observeGroups(favouriteSpace), pinnedGroupIds) { items, groups, groupPins ->

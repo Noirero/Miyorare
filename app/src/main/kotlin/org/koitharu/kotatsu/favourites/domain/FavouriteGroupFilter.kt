@@ -35,12 +35,15 @@ internal fun List<LibraryGroup>.matchingGroupCards(
 	val byMember = HashMap<Long, LibraryGroup>()
 	for (group in this) for (member in group.members) byMember[member.mangaId] = group
 	val cards = LinkedHashMap<Long, LibraryGroup>()
+	// Select from the bottom before elevating pins so a distant pin cannot displace the last match.
 	for (id in matchingIds) {
+		if (fromBottom && cards.size == limit) break
 		val group = byMember[id] ?: continue
 		cards[group.id] = group
 	}
 	if (includePlacements) {
 		for (group in if (fromBottom) asReversed() else this) {
+			if (fromBottom && cards.size == limit) break
 			if (group.categoryIds.isNotEmpty() && group.title.contains(query, ignoreCase = true)) {
 				cards[group.id] = group
 			}

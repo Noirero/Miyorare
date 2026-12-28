@@ -207,6 +207,9 @@ class FavouritesPaginationRegressionTest {
 				).map { it.id })
 			}
 			val placed = groups.first().copy(categoryIds = setOf(8L))
+			assertEquals(listOf(499L, 500L), groups.matchingGroupCards(
+				descending.asSequence(), false, "", listOf(1L, 2L), fromBottom = true, limit = 2,
+			).map { it.id })
 			val outside = groups[1].copy(categoryIds = setOf(9L))
 			val scoped = listOf(placed, outside, groups.last()).groupsInScope(space, listOf(8L), false)
 			assertEquals(listOf(placed, groups.last()), scoped.matchingGroupCards(
