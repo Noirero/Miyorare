@@ -247,6 +247,7 @@ object SyncMerger {
 				ReaderAchievementBackup(
 					achievementId = item.achievementId,
 					unlockedAt = minPositive(existing.unlockedAt, item.unlockedAt),
+					verifiedNormal = existing.verifiedNormal && item.verifiedNormal,
 				)
 			}
 		}
@@ -278,6 +279,7 @@ object SyncMerger {
 					awardedXp = maxOf(existing.awardedXp, item.awardedXp),
 					firstCompletedAt = minPositive(existing.firstCompletedAt, item.firstCompletedAt),
 					lastCompletedAt = maxOf(existing.lastCompletedAt, item.lastCompletedAt),
+					verifiedNormal = existing.verifiedNormal && item.verifiedNormal,
 				)
 			}
 		}
@@ -331,11 +333,8 @@ object SyncMerger {
 	 * the same per-record rules. Row data is unioned; [SyncConfig] is taken from the higher revision.
 	 * Folding is associative enough for this purpose — ties are vanishingly rare across duplicates.
 	 */
-	fun combine(snapshots: List<SyncSnapshot>): SyncSnapshot? = when {
-		snapshots.isEmpty() -> null
-		snapshots.size == 1 -> upgradeCategorySets(snapshots.single())
-		else -> snapshots.map(::upgradeCategorySets).reduce(::mergeSnapshots)
-	}
+	fun combine(snapshots: List<SyncSnapshot>): SyncSnapshot? =
+		snapshots.map { upgradeCategorySets(it.normalJourneyOnly()) }.reduceOrNull(::mergeSnapshots)
 
 	private fun mergeSnapshots(a: SyncSnapshot, b: SyncSnapshot): SyncSnapshot {
 		val config = when {

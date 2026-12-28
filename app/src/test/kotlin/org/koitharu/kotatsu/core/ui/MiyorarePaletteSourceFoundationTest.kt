@@ -2,12 +2,29 @@ package org.koitharu.kotatsu.core.ui
 
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import org.koitharu.kotatsu.backup.local.ui.restore.backupChoiceColor
 import org.koitharu.kotatsu.core.prefs.MiyorareModernPaletteSource
 import org.koitharu.kotatsu.core.prefs.MiyorareThemePreset
 import org.koitharu.kotatsu.core.prefs.VisualEffectLevel
 import org.koitharu.kotatsu.sync.ui.driveSignInColors
 
 class MiyorarePaletteSourceFoundationTest {
+
+	@Test
+	fun journeyRestoreUsesCustomRedAndEmerald() {
+		for (dark in listOf(false, true)) {
+			val accents = listOf(MiyorareThemePreset.CUSTOM, MiyorareThemePreset.EMERALD).map { preset ->
+				val scheme = resolveMiyorareThemeColors(
+					paletteSource = MiyorareModernPaletteSource.MATCH_THEME, preset = preset,
+					customAccent = "#FC0000", darkTheme = dark, amoled = false, effectLevel = VisualEffectLevel.BALANCED,
+				).colorScheme
+				assertEquals(scheme.primary, scheme.backupChoiceColor(true))
+				assertEquals(scheme.onSurfaceVariant, scheme.backupChoiceColor(false))
+				scheme.backupChoiceColor(true)
+			}
+			assertEquals(2, accents.distinct().size)
+		}
+	}
 
 	@Test
 	fun driveSignInFollowsCustomRedAndEmerald() {

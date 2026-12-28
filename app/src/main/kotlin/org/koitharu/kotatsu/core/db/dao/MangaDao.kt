@@ -93,7 +93,8 @@ abstract class MangaDao {
 		SELECT m.source, COUNT(*) AS sessions FROM stats s
 		JOIN history h ON h.manga_id = s.manga_id AND h.space = 0 AND h.deleted_at = 0
 		JOIN manga m ON m.manga_id = h.manga_id
-		WHERE NOT EXISTS (SELECT 1 FROM private_favourites pf WHERE pf.manga_id = m.manga_id AND pf.deleted_at = 0)
+		WHERE s.verified_normal = 1
+			AND NOT EXISTS (SELECT 1 FROM private_favourites pf WHERE pf.manga_id = m.manga_id AND pf.deleted_at = 0)
 		GROUP BY m.source
 		""",
 	)

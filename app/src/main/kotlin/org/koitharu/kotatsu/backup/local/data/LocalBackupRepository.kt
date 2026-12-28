@@ -45,6 +45,7 @@ import org.koitharu.kotatsu.backup.local.data.model.ChapterBackup
 import org.koitharu.kotatsu.backup.local.data.model.FavouriteBackup
 import org.koitharu.kotatsu.backup.local.data.model.HistoryBackup
 import org.koitharu.kotatsu.backup.local.data.model.LibraryGroupBackup
+import org.koitharu.kotatsu.backup.local.data.model.LegacyJourneyBackup
 import org.koitharu.kotatsu.backup.local.data.model.MangaBackup
 import org.koitharu.kotatsu.backup.local.data.model.MangaPrefsBackup
 import org.koitharu.kotatsu.backup.local.data.model.MangaWithChaptersBackup
@@ -120,6 +121,7 @@ class LocalBackupRepository @Inject constructor(
 		output: ZipOutputStream,
 		progress: FlowCollector<Progress>?,
 		sections: Set<BackupSection> = BackupSection.entries.toSet(),
+		exportLegacyJourney: (() -> Boolean)? = null,
 	) {
 		require(BackupSection.FAVOURITES !in sections || BackupSection.CATEGORIES in sections) {
 			"Favourites backup requires Categories so category-to-manga identity can be remapped safely"
@@ -232,7 +234,7 @@ class LocalBackupRepository @Inject constructor(
 						data = database.getStatsDao().dumpEnabled().map(::StatsBackup),
 						serializer = serializer(),
 					)
-					output.writeReaderJourney()
+					output.writeReaderJourney(exportLegacyJourney)
 					output.writeReaderAchievements()
 				}
 
@@ -288,7 +290,7 @@ class LocalBackupRepository @Inject constructor(
 		progress: FlowCollector<Progress>?,
 		restorePrivateFavourites: Boolean = false,
 		itemProgress: (suspend (BackupSection, Int) -> Unit)? = null,
-	): CompositeResult = restoreBackup(input, sections, progress, restorePrivateFavourites, RestoreDiagnostics(), itemProgress)
+	): CompositeResult = restoreBackup(input, sections, progress, restorePrivateFavourites, RestoreDiagnostics(), itemProgress = itemProgress)
 
 	suspend fun restoreBackup(
 		input: ZipInputStream,
@@ -296,6 +298,7 @@ class LocalBackupRepository @Inject constructor(
 		progress: FlowCollector<Progress>?,
 		restorePrivateFavourites: Boolean = false,
 		diagnostics: RestoreDiagnostics,
+		restoreLegacyJourney: Boolean = false,
 		itemProgress: (suspend (BackupSection, Int) -> Unit)? = null,
 	): CompositeResult {
 		require(BackupSection.FAVOURITES !in sections || BackupSection.CATEGORIES in sections) {
@@ -329,10 +332,11 @@ class LocalBackupRepository @Inject constructor(
 				entry = input.nextEntry
 				continue
 			}
-			if (entry.name.equals(READER_JOURNEY_ENTRY, ignoreCase = true)) {
-				if (BackupSection.STATS in sections) {
+			val legacyEntry = entry.name.equals(LEGACY_JOURNEY_ENTRY, ignoreCase = true)
+			if (legacyEntry || entry.name.equals(READER_JOURNEY_ENTRY, ignoreCase = true)) {
+				if (BackupSection.STATS in sections && (!legacyEntry || restoreLegacyJourney)) {
 					diagnostics.writeState.markWriteAttempt()
-					result += restoreReaderJourney(input)
+					result += restoreReaderJourney(input, legacyEntry, restoreLegacyJourney)
 				}
 				input.closeEntry()
 				entry = input.nextEntry
@@ -455,7 +459,7 @@ class LocalBackupRepository @Inject constructor(
 						if (link.supported) restoredLinks.getOrPut(it.mangaId) { mutableSetOf() }.add(link)
 					}
 
-					BackupSection.STATS -> input.readJsonArray<StatsBackup>(serializer()).restoreToDb(
+					BackupSection.STATS -> input.readJsonArray<StatsBackup>(serializer()).filter { it.verifiedNormal }.restoreToDb(
 						onBatchProcessed = { count -> reportProcessed(count) },
 						filterBatch = { batch ->
 							val parents = getHistoryDao().findIncludingDeletedByIds(batch.map { it.mangaId }.distinct())
@@ -574,28 +578,58 @@ class LocalBackupRepository @Inject constructor(
 		}
 	}
 
-	private suspend fun ZipOutputStream.writeReaderJourney() {
+	private suspend fun ZipOutputStream.writeReaderJourney(exportLegacyJourney: (() -> Boolean)?) {
+		// Read both portions at one point in time, including during a source transfer.
+		val (normal, legacy) = database.withTransaction {
+			val dao = database.getReaderJourneyDao()
+			val normal = dao.normalAwardsForExport()
+			normal to exportLegacyJourney?.let { allowed ->
+				check(allowed()) { "Unlock Private before exporting older Journey data" }
+				LegacyJourneyBackup(dao.getProfile()?.carriedXp ?: 0L, dao.legacyAwards().map(::ReaderJourneyBackup))
+			}
+		}
 		putNextEntry(ZipEntry(READER_JOURNEY_ENTRY))
 		try {
 			writeJsonArrayPayload(
-				data = database.getReaderJourneyDao().getAllChapterAwards().asFlow().map(::ReaderJourneyBackup),
+				data = normal.asFlow().map(::ReaderJourneyBackup),
 				serializer = serializer(),
 			)
 		} finally {
 			closeEntry()
 			flush()
 		}
+		if (legacy == null) return
+		check(exportLegacyJourney?.invoke() == true) { "Unlock Private before exporting older Journey data" }
+		putNextEntry(ZipEntry(LEGACY_JOURNEY_ENTRY))
+		try {
+			json.encodeToStream(LegacyJourneyBackup.serializer(), legacy, this)
+		} finally {
+			closeEntry()
+		}
 	}
 
-	private suspend fun restoreReaderJourney(input: InputStream): CompositeResult {
-		var result = input.readJsonArray<ReaderJourneyBackup>(serializer()).restoreToDb { item ->
-			getReaderJourneyDao().mergeChapterAward(item.toEntity())
+	private suspend fun restoreReaderJourney(
+		input: InputStream,
+		legacyEntry: Boolean,
+		restoreLegacy: Boolean,
+	): CompositeResult = runCatchingCancellable {
+		// Old ZIPs have unmarked rows in reader_journey. An unmarked row never becomes Normal.
+		val legacy = if (legacyEntry) json.decodeFromStream(LegacyJourneyBackup.serializer(), input) else null
+		val rows = legacy?.chapters?.asSequence() ?: input.readJsonArray<ReaderJourneyBackup>(serializer())
+		database.withTransaction {
+			for (item in rows) {
+				if (!item.verifiedNormal && !restoreLegacy) continue
+				require(item.isValid() && (!legacyEntry || !item.verifiedNormal))
+				database.getReaderJourneyDao().mergeChapterAward(item.toEntity())
+			}
+			if (legacy == null) database.getReaderJourneyDao().rebuildProfileFromLedger()
+			else database.getReaderJourneyDao().rebuildProfileFromLedger(legacy.carriedXp)
 		}
-		result += runCatchingCancellable {
-			database.getReaderJourneyDao().rebuildProfileFromLedger()
-		}.let { CompositeResult.EMPTY + it }
-		return result
-	}
+	}.fold(
+		onSuccess = { CompositeResult.success() },
+		// Parser errors can contain the offending record. Never surface them in diagnostics.
+		onFailure = { CompositeResult.failure(IllegalArgumentException("Could not restore Journey data")) },
+	)
 
 	private suspend fun ZipOutputStream.writeReaderAchievements() {
 		putNextEntry(ZipEntry(READER_ACHIEVEMENTS_ENTRY))
@@ -611,7 +645,7 @@ class LocalBackupRepository @Inject constructor(
 	}
 
 	private suspend fun restoreReaderAchievements(input: InputStream): CompositeResult =
-		input.readJsonArray<ReaderAchievementBackup>(serializer()).restoreToDb { item ->
+		input.readJsonArray<ReaderAchievementBackup>(serializer()).filter { it.canShare() }.restoreToDb { item ->
 			getReaderJourneyDao().mergeAchievement(item.toEntity())
 		}
 
@@ -1583,6 +1617,7 @@ class LocalBackupRepository @Inject constructor(
 	companion object {
 		internal const val MIYORARE_METADATA_ENTRY = "miyorare_metadata"
 		internal const val READER_JOURNEY_ENTRY = "reader_journey"
+		internal const val LEGACY_JOURNEY_ENTRY = "legacy_journey"
 		internal const val READER_ACHIEVEMENTS_ENTRY = "reader_journey_achievements"
 		internal const val CATEGORY_SETS_ENTRY = "category_sets"
 		internal const val PRIVATE_FAVOURITES_ENTRY = "private_favourites"
