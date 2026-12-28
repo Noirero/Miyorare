@@ -22,12 +22,14 @@ import javax.inject.Inject
  * Normal rows as part of [transfer]. A caller may invoke [removeFromNormal] only after a complete result.
  */
 class TransferFavouritesToPrivateUseCase @Inject constructor(
+	private val session: dagger.Lazy<org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSession>,
 	private val db: MangaDatabase,
 	private val contentTypeStore: FavouriteContentTypeStore,
 	private val libraryGroupsRepository: LibraryGroupsRepository,
 ) {
 
 	suspend fun getPrivateCategories(): List<PrivateTransferCategory> = withContext(Dispatchers.IO) {
+		check(session.get().isUnlocked.value)
 		val type = contentTypeStore.selectedType.value
 		db.getFavouriteCategoriesDao()
 			.findAllInSpace(FavouriteSpace.PRIVATE.dbValue)
@@ -69,7 +71,9 @@ class TransferFavouritesToPrivateUseCase @Inject constructor(
 			}
 
 			is PrivateTransferDestination.PrivateCategories -> {
+				check(session.get().isUnlocked.value)
 				val targetIds = validatePrivateCategories(destination.categoryIds)
+				check(session.get().isUnlocked.value)
 				copyToPrivateCategories(snapshot.mangaIds, targetIds, onProgress)
 				0
 			}

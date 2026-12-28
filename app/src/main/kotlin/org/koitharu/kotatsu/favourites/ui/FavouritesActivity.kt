@@ -28,12 +28,12 @@ import org.koitharu.kotatsu.core.ui.miyorareViewPaletteFromPreferences
 import org.koitharu.kotatsu.core.ui.privateFavouritesVisualSpecFromPreferences
 import org.koitharu.kotatsu.favourites.data.EXTRA_FAVOURITE_SPACE
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
+import org.koitharu.kotatsu.favourites.domain.FavouriteContextSearch
 import org.koitharu.kotatsu.favourites.domain.FavouriteContentType
 import org.koitharu.kotatsu.favourites.domain.FavouriteContentTypeStore
 import org.koitharu.kotatsu.favourites.domain.FavouriteHeaderScrollMode
 import org.koitharu.kotatsu.favourites.groups.domain.LibraryGroupsRepository
 import org.koitharu.kotatsu.favourites.groups.ui.LibraryGroupDetailsFragment
-import org.koitharu.kotatsu.favourites.ui.container.FavouritesContainerFragment
 import org.koitharu.kotatsu.favourites.ui.list.FavouritesListFragment
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSession
 import org.koitharu.kotatsu.main.ui.protect.ProtectActivity
@@ -46,12 +46,10 @@ class FavouritesActivity : FragmentContainerActivity(FavouritesListFragment::cla
 	@Inject lateinit var libraryGroupsRepository: LibraryGroupsRepository
 	@Inject lateinit var privateSession: PrivateFavouritesSession
 
-	private var contextSearchActive = false
+	private val isContextSearch get() = intent.hasExtra(FavouriteContextSearch.EXTRA)
 	private var privateScopeActive = false
 	private var privateReauthShowing = false
 	private var privateExitConfirmationShowing = false
-	private var previousSearchQuery = ""
-	private var previousContentType = FavouriteContentType.MANGA
 
 	private val libraryGroupId: Long
 		get() = intent.getLongExtra(EXTRA_LIBRARY_GROUP_ID, 0L)
@@ -67,6 +65,7 @@ class FavouritesActivity : FragmentContainerActivity(FavouritesListFragment::cla
 
 	override fun getFragmentClass(): Class<out Fragment> = when {
 		isModernLibraryGroup -> LibraryGroupDetailsFragment::class.java
+		isContextSearch -> super.getFragmentClass()
 		isPrivateMode -> PrivateWorkspaceFragment::class.java
 		else -> super.getFragmentClass()
 	}
@@ -84,7 +83,7 @@ class FavouritesActivity : FragmentContainerActivity(FavouritesListFragment::cla
 		// Fragments still using the compatibility selectedType facade now transparently read/write the
 		// active library space. This switches the facade only; Normal and Private persisted choices stay
 		// independent in FavouriteContentTypeStore.
-		contentTypeStore.activateSpace(favouriteSpace)
+		if (!isContextSearch) contentTypeStore.activateSpace(favouriteSpace)
 
 		if (isPrivateMode) {
 			configurePrivateAppBar()
@@ -97,6 +96,11 @@ class FavouritesActivity : FragmentContainerActivity(FavouritesListFragment::cla
 					.putExtra(ProtectActivity.EXTRA_PRIVATE_FAVOURITES, true),
 			)
 			finish()
+			return
+		}
+
+		if (isContextSearch) {
+			title = getString(if (isPrivateMode) R.string.private_favourites else R.string.all_favourites)
 			return
 		}
 
@@ -127,23 +131,6 @@ class FavouritesActivity : FragmentContainerActivity(FavouritesListFragment::cla
 				)
 			}
 			title = ""
-			return
-		}
-
-		val contextQuery = intent.getStringExtra(AppRouter.KEY_QUERY)?.trim().orEmpty()
-		if (contextQuery.isNotEmpty()) {
-			contextSearchActive = true
-			previousSearchQuery = FavouritesContainerFragment.searchQuery.value
-			previousContentType = contentTypeStore.selectedType.value
-			FavouritesContainerFragment.searchQuery.value = contextQuery
-			contentTypeStore.setSelectedType(
-				if (intent.getBooleanExtra(EXTRA_CONTEXT_SEARCH_NOVEL, false)) {
-					FavouriteContentType.NOVEL
-				} else {
-					FavouriteContentType.MANGA
-				},
-			)
-			title = getString(R.string.all_favourites)
 			return
 		}
 
@@ -361,9 +348,6 @@ class FavouritesActivity : FragmentContainerActivity(FavouritesListFragment::cla
 	override fun onDestroy() {
 		if (privateScopeActive) {
 			contentTypeStore.activateSpace(FavouriteSpace.NORMAL)
-		} else if (contextSearchActive) {
-			FavouritesContainerFragment.searchQuery.value = previousSearchQuery
-			contentTypeStore.setSelectedType(previousContentType, FavouriteSpace.NORMAL)
 		}
 		super.onDestroy()
 	}
