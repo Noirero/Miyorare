@@ -4,7 +4,9 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.graphics.drawable.ColorDrawable
+import android.view.ContextThemeWrapper
 import android.view.View
+import android.widget.FrameLayout
 import android.widget.ImageView
 import androidx.core.content.edit
 import androidx.lifecycle.SavedStateHandle
@@ -15,6 +17,8 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.work.Configuration
 import androidx.work.WorkManager
+import com.google.android.material.button.MaterialButton
+import com.hannesdorfmann.adapterdelegates4.ListDelegationAdapter
 import dagger.hilt.android.testing.HiltAndroidRule
 import dagger.hilt.android.testing.HiltAndroidTest
 import kotlinx.coroutines.CoroutineStart
@@ -48,7 +52,12 @@ import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.prefs.DownloadFormat
 import org.koitharu.kotatsu.core.prefs.ListMode
 import org.koitharu.kotatsu.core.prefs.MiyorareDesignStyle
+import org.koitharu.kotatsu.core.prefs.MiyorareModernPaletteSource
+import org.koitharu.kotatsu.core.prefs.MiyorareThemePreset
 import org.koitharu.kotatsu.core.prefs.ProgressIndicatorMode
+import org.koitharu.kotatsu.core.ui.favouritesControlFill
+import org.koitharu.kotatsu.core.ui.favouritesControlForeground
+import org.koitharu.kotatsu.core.ui.miyorareViewPaletteFromPreferences
 import org.koitharu.kotatsu.core.ui.widgets.IconsView
 import org.koitharu.kotatsu.core.util.ext.MimeType
 import org.koitharu.kotatsu.details.data.ChapterProgressRepository
@@ -76,8 +85,14 @@ import org.koitharu.kotatsu.list.ui.config.ListConfigViewModel
 import org.koitharu.kotatsu.list.domain.ListSortOrder
 import org.koitharu.kotatsu.list.domain.MangaListMapper
 import org.koitharu.kotatsu.list.ui.MangaListViewModel
-import org.koitharu.kotatsu.list.ui.model.ListModel
+import org.koitharu.kotatsu.list.ui.adapter.ListStateHolderListener
+import org.koitharu.kotatsu.list.ui.adapter.buttonFooterAD
+import org.koitharu.kotatsu.list.ui.model.ButtonFooter
+import org.koitharu.kotatsu.list.ui.model.LoadingFooter
+import org.koitharu.kotatsu.list.ui.adapter.loadingFooterAD
+import com.google.android.material.loadingindicator.LoadingIndicator
 import org.koitharu.kotatsu.list.ui.model.DownloadVerification
+import org.koitharu.kotatsu.list.ui.model.ListModel
 import org.koitharu.kotatsu.list.ui.model.EmptyState
 import org.koitharu.kotatsu.list.ui.model.MangaGridModel
 import org.koitharu.kotatsu.list.ui.model.MangaListModel
@@ -137,6 +152,7 @@ class DownloadedLocalStateTest {
 	private lateinit var root: File
 	private lateinit var privateRoot: File
 	private lateinit var savedPrefs: Map<String, *>
+	private lateinit var savedLibraryPrefs: Map<String, Map<String, *>>
 	private lateinit var savedRepairPrefs: Map<String, *>
 	private val ids = HashSet<Long>()
 
@@ -144,6 +160,9 @@ class DownloadedLocalStateTest {
 		runCatching { WorkManager.getInstance(context) }.getOrElse {
 			WorkManager.initialize(context, Configuration.Builder().build())
 		}
+		savedLibraryPrefs = listOf(
+			"favourite_content_types", "normal_favourite_category_memory", "favourite_set_navigation",
+		).associateWith { context.getSharedPreferences(it, Context.MODE_PRIVATE).all.toMap() }
 		hiltRule.inject()
 		db.clearAllTables()
 		// The cache directory can use Android's /data/user/0 alias, while ownership persists canonical
@@ -172,8 +191,15 @@ class DownloadedLocalStateTest {
 	@After fun tearDown() = runBlocking {
 		instrumentation.runOnMainSync { viewModels.clear() }
 		for (id in ids) index.delete(id)
+		for ((name, snapshot) in savedLibraryPrefs) {
+			val prefs = context.getSharedPreferences(name, Context.MODE_PRIVATE)
+			prefs.restore(snapshot)
+			check(prefs.all == snapshot)
+		}
 		PreferenceManager.getDefaultSharedPreferences(context).restore(savedPrefs)
+		check(PreferenceManager.getDefaultSharedPreferences(context).all == savedPrefs)
 		context.getSharedPreferences("legacy_favourite_download_reconcile", Context.MODE_PRIVATE).restore(savedRepairPrefs)
+		check(context.getSharedPreferences("legacy_favourite_download_reconcile", Context.MODE_PRIVATE).all == savedRepairPrefs)
 		root.deleteRecursively()
 		Unit
 	}
@@ -825,6 +851,112 @@ class DownloadedLocalStateTest {
 		}
 	}
 
+	@Test fun categoryReachesTheTitleAfterThreePagesOfOneGroup() = runBlocking {
+		settings.setMiyorareDesignStyle(MiyorareDesignStyle.MODERN)
+		val category = repository.createCategory("Group pages", ListSortOrder.ALPHABETIC, false, false, true)
+		val titles = (830_000L..830_192L).map(::remote)
+		val previousQuery = FavouritesContainerFragment.searchQuery.value
+		try {
+			FavouritesContainerFragment.searchQuery.value = ""
+			repository.updateCategoryMemberships(titles, mapOf(category.id to true))
+			val id = groups.createGroup("First 192", titles.dropLast(1).map { it.id })
+			val vm = favouritesViewModel(category.id)
+			// No second scroll event is possible while the only card is unchanged.
+			vm.awaitContent("title 193 after one group") { rows ->
+				rows.filterIsInstance<LibraryGroupGridModel>().singleOrNull()?.id == id &&
+					rows.filterIsInstance<MangaGridModel>().singleOrNull()?.manga?.id == titles.last().id
+			}
+			assertEquals(192, vm.content.value.filterIsInstance<LibraryGroupGridModel>().single().memberCount)
+		} finally {
+			FavouritesContainerFragment.searchQuery.value = previousQuery
+		}
+	}
+
+	@Test fun oversizedGroupContinuesAutomaticallyAndDetailsPageInBothSpaces() = runBlocking {
+		for (space in FavouriteSpace.entries) {
+			settings.setMiyorareDesignStyle(MiyorareDesignStyle.MODERN)
+			val category = repository.createCategory("Long group", ListSortOrder.ALPHABETIC, false, false, true, space)
+			val start = 831_000L + space.dbValue * 1000L
+			val titles = (start..start + 321L).map(::remote)
+			val query = FavouritesContainerFragment.queryFor(space)
+			val previous = query.value
+			val oldType = contentType.selectedType(space).value
+			try {
+				query.value = ""
+				contentType.setSelectedType(FavouriteContentType.MANGA, space)
+				repository.updateCategoryMemberships(titles, mapOf(category.id to true), space)
+				val id = groups.createGroup("Long", titles.dropLast(1).map { it.id }, space = space)
+				if (space == FavouriteSpace.PRIVATE) settings.setMiyorareDesignStyle(MiyorareDesignStyle.CLASSIC)
+				val vm = favouritesViewModel(category.id, space)
+				vm.awaitContent("automatic continuation") { rows ->
+					rows.grid(titles.last().id) != null && rows.none { it is ButtonFooter || it is LoadingFooter }
+				}
+				assertEquals(321, vm.content.value.filterIsInstance<LibraryGroupUiModel>().single().memberCount)
+				settings.setMiyorareDesignStyle(MiyorareDesignStyle.CLASSIC)
+				lateinit var details: LibraryGroupDetailsViewModel
+				instrumentation.runOnMainSync {
+					details = LibraryGroupDetailsViewModel(
+						SavedStateHandle(mapOf(FavouritesActivity.EXTRA_LIBRARY_GROUP_ID to id, EXTRA_FAVOURITE_SPACE to space.dbValue)),
+						groups, repository, data, detailsLoad, covers, db, tracking, progress,
+					)
+					viewModels.put("group", details)
+				}
+				val first = withTimeout(30_000) { details.state.first { !it.isLoading } }
+				assertEquals(320, first.members.size)
+				assertEquals(321, first.group?.members?.size)
+				details.loadNextMembers()
+				details.loadNextMembers()
+				val complete = withTimeout(10_000) { details.state.first { !it.loadingNext } }
+				assertEquals(titles.dropLast(1).map { it.id }, complete.members.map { it.member.mangaId })
+				assertFalse(complete.failedNext)
+			} finally {
+				query.value = previous
+				contentType.setSelectedType(oldType, space)
+				check(query.value == previous && contentType.selectedType(space).value == oldType)
+			}
+		}
+	}
+
+	@Test fun continuationRetryAndProgressFollowCustomRedAndEmerald() {
+		settings.setMiyorareDesignStyle(MiyorareDesignStyle.MODERN)
+		val footer = ButtonFooter(R.string.try_again)
+		var retried = false
+		instrumentation.runOnMainSync {
+			val listener = object : ListStateHolderListener {
+				override fun onRetryClick(error: Throwable) = fail()
+				override fun onEmptyActionClick() = fail()
+				override fun onFooterButtonClick() { retried = true }
+			}
+			val adapter = ListDelegationAdapter(buttonFooterAD(listener, FavouriteSpace.NORMAL))
+			adapter.items = listOf(footer)
+			val themed = ContextThemeWrapper(context, R.style.Theme_Kotatsu)
+			val holder = adapter.createViewHolder(FrameLayout(themed), adapter.getItemViewType(0))
+			val button = holder.itemView.findViewById<MaterialButton>(R.id.button)
+			settings.setMiyorareModernPaletteSource(MiyorareModernPaletteSource.MATCH_THEME)
+			settings.isMiyorareCustomBackgroundColorSync = false
+			assertTrue(settings.setMiyorareCustomAccent("#FF0000"))
+			val progressAdapter = ListDelegationAdapter(loadingFooterAD(FavouriteSpace.NORMAL))
+			progressAdapter.items = listOf(LoadingFooter())
+			val progressHolder = progressAdapter.createViewHolder(FrameLayout(themed), progressAdapter.getItemViewType(0))
+			val fills = mutableSetOf<Int>()
+			for (preset in listOf(MiyorareThemePreset.CUSTOM, MiyorareThemePreset.EMERALD)) {
+				settings.setMiyorareThemePreset(preset)
+				adapter.bindViewHolder(holder, 0)
+				val palette = checkNotNull(themed.miyorareViewPaletteFromPreferences())
+				val fill = palette.favouritesControlFill(false)
+				assertEquals(preset, palette.preset)
+				assertEquals(fill, button.backgroundTintList?.defaultColor)
+				assertEquals(favouritesControlForeground(fill), button.currentTextColor)
+				progressAdapter.bindViewHolder(progressHolder, 0)
+				assertEquals(palette.primary, progressHolder.itemView.findViewById<LoadingIndicator>(R.id.progressBar).indicatorColor.single())
+				fills += fill
+			}
+			assertEquals(2, fills.size)
+			assertTrue(button.performClick())
+		}
+		assertTrue(retried)
+	}
+
 	@Test fun modernGridMembershipMatchesFullProjectionAcrossWindowsAndSpaces() = runBlocking {
 		val normal = FavouriteSpace.NORMAL
 		val privateSpace = FavouriteSpace.PRIVATE
@@ -955,7 +1087,7 @@ class DownloadedLocalStateTest {
 		stage: String, predicate: (List<ListModel>) -> Boolean,
 	) {
 		val result = withTimeoutOrNull(10_000) { content.first(predicate) }
-		assertNotNull("$stage: content=${content.value}; downloaded=${classifier.getDownloadedIds(FavouriteSpace.NORMAL)}; roots=${destinations.readableRoots(FavouriteSpace.NORMAL)}", result)
+		assertNotNull("$stage (row count = ${content.value.size})", result)
 	}
 
 	private class GenericList(

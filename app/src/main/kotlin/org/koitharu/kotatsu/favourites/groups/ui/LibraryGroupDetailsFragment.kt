@@ -37,6 +37,7 @@ import org.koitharu.kotatsu.core.nav.ReaderIntent
 import org.koitharu.kotatsu.core.nav.router
 import org.koitharu.kotatsu.core.ui.BaseFragment
 import org.koitharu.kotatsu.core.ui.applyNormalInputColors
+import org.koitharu.kotatsu.favourites.groups.domain.LibraryGroup
 import org.koitharu.kotatsu.core.ui.dialog.setChoiceHeading
 import org.koitharu.kotatsu.core.util.ext.tryLaunch
 import org.koitharu.kotatsu.databinding.FragmentLibraryGroupDetailsBinding
@@ -88,6 +89,7 @@ class LibraryGroupDetailsFragment : BaseFragment<FragmentLibraryGroupDetailsBind
 					LibraryGroupDetailsScreen(
 						state = state,
 						onRetry = viewModel::reload,
+						onLoadNext = viewModel::loadNextMembers,
 						onToggleMember = viewModel::toggleMember,
 						onRefreshMember = viewModel::refreshMember,
 						onOpenMember = { member -> router.openDetails(member.manga) },
@@ -486,7 +488,17 @@ class LibraryGroupDetailsFragment : BaseFragment<FragmentLibraryGroupDetailsBind
 	/** Compact reordering surface; member data and reading state remain owned by the library. */
 	private fun openMemberManager() {
 		val group = viewModel.state.value.group ?: return
-		val members = viewModel.state.value.members.map { LibraryGroupManageItem(it.member, it.manga) }
+		viewLifecycleOwner.lifecycleScope.launch {
+			val members = runCatching { viewModel.membersForManagement(group) }.getOrElse {
+				if (it is kotlinx.coroutines.CancellationException) throw it
+				showMessage(R.string.library_group_error)
+				return@launch
+			}
+			if (isResumed && viewModel.state.value.group === group) showMemberManager(group, members)
+		}
+	}
+
+	private fun showMemberManager(group: LibraryGroup, members: List<LibraryGroupManageItem>) {
 		if (members.size < 2) return
 		var manager: androidx.appcompat.app.AlertDialog? = null
 		val adapter = LibraryGroupManageAdapter(members) { item ->

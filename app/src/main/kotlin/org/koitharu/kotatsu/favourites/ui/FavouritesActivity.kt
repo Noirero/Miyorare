@@ -64,7 +64,7 @@ class FavouritesActivity : FragmentContainerActivity(FavouritesListFragment::cla
 		get() = libraryGroupId != 0L && entryPoint.settings.miyorareDesignStyle == MiyorareDesignStyle.MODERN
 
 	override fun getFragmentClass(): Class<out Fragment> = when {
-		isModernLibraryGroup -> LibraryGroupDetailsFragment::class.java
+		libraryGroupId != 0L -> LibraryGroupDetailsFragment::class.java
 		isContextSearch -> super.getFragmentClass()
 		isPrivateMode -> PrivateWorkspaceFragment::class.java
 		else -> super.getFragmentClass()
@@ -104,8 +104,8 @@ class FavouritesActivity : FragmentContainerActivity(FavouritesListFragment::cla
 			return
 		}
 
-		if (isModernLibraryGroup) {
-			configureModernLibraryGroupChrome()
+		if (libraryGroupId != 0L) {
+			if (isModernLibraryGroup) configureModernLibraryGroupChrome()
 			title = getString(R.string.library_group_details)
 			return
 		}
@@ -337,7 +337,7 @@ class FavouritesActivity : FragmentContainerActivity(FavouritesListFragment::cla
 		)
 	}
 
-	override fun isNsfwContent(): Flow<Boolean> = if (isModernLibraryGroup) {
+	override fun isNsfwContent(): Flow<Boolean> = if (libraryGroupId != 0L) {
 		libraryGroupsRepository.observeGroups(favouriteSpace)
 			.map { groups -> groups.firstOrNull { it.id == libraryGroupId }?.containsNsfw == true }
 			.distinctUntilChanged()

@@ -81,6 +81,7 @@ import org.koitharu.kotatsu.favourites.groups.domain.LibraryGroupAddResult
 import org.koitharu.kotatsu.favourites.groups.domain.LibraryGroupsRepository
 import org.koitharu.kotatsu.favourites.groups.ui.LibraryGroupGridModel
 import org.koitharu.kotatsu.favourites.groups.ui.LibraryGroupListModel
+import org.koitharu.kotatsu.favourites.groups.ui.ScrollScope
 import org.koitharu.kotatsu.favourites.groups.ui.LibraryGroupManageItem
 import org.koitharu.kotatsu.favourites.ui.FavouritesActivity
 import org.koitharu.kotatsu.favourites.ui.container.FavouritesContainerFragment
@@ -215,6 +216,7 @@ class FavouritesListViewModel @Inject constructor(
 	private val effectiveListLimit = limit
 	private val effectiveDatabaseWindow = databaseWindow
 	private val fromBottom = MutableStateFlow(false)
+	private val append = PageAppend()
 	private val isPaginationReady = AtomicBoolean(false)
 	private var lastSortOrder: ListSortOrder? = null
 	private var lastFilters: Set<ListFilterOption>? = null
@@ -334,6 +336,12 @@ class FavouritesListViewModel @Inject constructor(
 		),
 	)
 
+	internal fun scrollScope(): ScrollScope? {
+		if (contextHandle != null || rawSearchQuery.value.isNotBlank() || fromBottom.value || isSimilarTitleScanActive) return null
+		val group = effectiveFilters.value.filterIsInstance<ListFilterOption.Group>().firstOrNull()
+		return ScrollScope(favouriteSpace, categoryId, shelfType.value.name + "/" + (group?.name ?: "ALL"))
+	}
+
 	private val selectionContext = combine(
 		rawSearchQuery,
 		shelfType,
@@ -411,8 +419,7 @@ class FavouritesListViewModel @Inject constructor(
 	)
 
 	val isLibraryGroupingAvailable: Boolean
-		get() = settings.miyorareDesignStyle == MiyorareDesignStyle.MODERN &&
-			shelfType.value.supportsGroups &&
+		get() = shelfType.value.supportsGroups &&
 			categoryId != DOWNLOADED_FAVOURITES_CATEGORY_ID &&
 			categoryId != LOCAL_FAVOURITES_CATEGORY_ID
 
@@ -438,10 +445,11 @@ class FavouritesListViewModel @Inject constructor(
 		},
 	) contentTransform@{ listGroupsAndPins, _, scalingTip, pinned, displayAndCardAndScan ->
 		val (page, allGroups, groupPins) = listGroupsAndPins
-		val (list, filters, categoryIds) = page
+		val (list, filters, categoryIds, queryWindow) = page
 		val (displayAndCardEnrichment, scanState) = displayAndCardAndScan
 		val (display, currentCardEnrichment) = displayAndCardEnrichment
 		if (scanState != null && display.type == FavouriteContentType.MANGA) {
+			append.finish()
 			val scanned = searchMatcher.filter(scanState.mangas, display.query)
 			val enrichmentKey = cardEnrichmentKey(
 				display = display,
@@ -497,11 +505,9 @@ class FavouritesListViewModel @Inject constructor(
 			emptyList()
 		}
 		val currentWindow = effectiveDatabaseWindow.value
-		val windowed = if (currentWindow == Int.MAX_VALUE || list.size <= currentWindow) {
-			list
-		} else {
-			list.take(currentWindow)
-		}
+		// A new display limit can arrive before Room has emitted the corresponding window.
+		if (queryWindow != currentWindow || display.limit != limit.value) return@contentTransform null
+		val windowed = if (list.size <= currentWindow) list else list.take(currentWindow)
 		val candidates = if (display.fromBottom) windowed.asReversed() else windowed
 		val canonicalCandidates = separateLocalFromFavourites(candidates)
 		val hasDownloadedFilter = isDownloadedShelf || ListFilterOption.Downloaded in filters
@@ -531,6 +537,10 @@ class FavouritesListViewModel @Inject constructor(
 				pins = groupPins,
 			)
 			maybeExpandDatabaseWindow(candidates.size, cards.size, minOf(display.limit, activeGroups.size))
+			if (queryWindow == databaseWindow.value && display.limit == limit.value) {
+				append.finish()
+				isPaginationReady.set(cards.size >= display.limit && display.limit < activeGroups.size)
+			}
 			if (cards.isEmpty()) {
 				val message = if (display.type.supportsGroups) R.string.favorites_no_groups else R.string.favorites_no_novel_groups
 				return@contentTransform listOfNotNull(quickFilter.filterItem(filters), groupEmptyState(message))
@@ -541,12 +551,9 @@ class FavouritesListViewModel @Inject constructor(
 				cards.take(display.limit).mapTo(this) { it.toUiModel(display.options, it.id in pinnedSet) }
 			}
 		}
-		maybeExpandDatabaseWindow(
-			loadedCount = candidates.size,
-			matchingCount = searched.size,
-			targetCount = display.limit,
-		)
-		val visible = searched.take(display.limit)
+		val byMember = activeGroups.groupsByMember()
+		val visible = searched.takeGroupPage(display.limit, byMember) { it.id }
+		maybeExpandDatabaseWindow(candidates.size, visible.size, display.limit)
 		val enrichmentKey = cardEnrichmentKey(
 			display = display,
 			manga = visible,
@@ -571,7 +578,7 @@ class FavouritesListViewModel @Inject constructor(
             downloadedIds != null -> knownCardIds
             else -> emptySet()
         }
-		visible.mapList(
+		val rows = visible.mapList(
 			display.options.listMode,
 			filters,
 			pinned.takeIfDefaultState(filters),
@@ -584,8 +591,15 @@ class FavouritesListViewModel @Inject constructor(
 			downloadedIds,
 			knownCardIds,
 			knownDownloadedIds,
+			byMember,
 		)
-	}.combine(contentTypeStore.shelfFilter(favouriteSpace)) { rows, filter ->
+		// Completing a request is independent of whether DiffUtil has new cards to show.
+		if (display.limit == limit.value && queryWindow == databaseWindow.value) {
+			append.finish()
+			isPaginationReady.set(visible.size == display.limit)
+		}
+		rows
+	}.filterNotNull().combine(contentTypeStore.shelfFilter(favouriteSpace)) { rows, filter ->
 		if (filter == FavouriteShelfFilter.BOTH || rows.lastOrNull() !is EmptyState) rows else rows.map {
 			if (it !is EmptyState) return@map it
 			when (it.textSecondary) {
@@ -593,9 +607,7 @@ class FavouritesListViewModel @Inject constructor(
 				else -> it.copy(textSecondary = filter.emptyShelfMessage())
 			}
 		}
-	}.distinctUntilChanged().onEach {
-		isPaginationReady.set(true)
-	}.catch {
+	}.let(append::observe).distinctUntilChanged().catch {
 		emit(listOf(it.toErrorState(canRetry = true)))
 	}.onStart { observeViewport() }.let(listWorkScope::whileActive)
 		.stateIn(viewModelScope + Dispatchers.Default, SharingStarted.Eagerly, listOf(LoadingState))
@@ -614,7 +626,10 @@ class FavouritesListViewModel @Inject constructor(
 		if (hasDeferredMetadata) viewportChanges.trySend(Unit)
 	}
 
+	fun retryPage() = append.retry()
+
 	override fun onRefresh() {
+		append.retry()
 		invalidateCardEnrichment()
 		refreshTrigger.value = Any()
 	}
@@ -912,7 +927,10 @@ class FavouritesListViewModel @Inject constructor(
 		}
 	}
 
+	internal val hasNextPage get() = isPaginationReady.get() || append.pending
+
 	fun requestMoreItems() {
+		if (append.pending) return
 		if (!isPaginationReady.compareAndSet(true, false)) return
 		val currentLimit = limit.value
 		val pageStep = if (loadingMode.value == FavouriteListLoadingMode.FULL) {
@@ -936,13 +954,12 @@ class FavouritesListViewModel @Inject constructor(
 			isPaginationReady.set(true)
 			return
 		}
+		append.start()
 		limit.value = nextLimit
 
 		// Keep only a small runway ahead of the visible models. This prevents a 6k+ library from being
 		// pulled into memory at once while still making fast flings much less likely to hit a dry end.
-		val preferredWindow = (nextLimit.toLong() + pageStep * 2L)
-			.coerceAtMost(Int.MAX_VALUE.toLong())
-			.toInt()
+		val preferredWindow = (nextLimit.toLong() + pageStep * 2L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
 		if (databaseWindow.value < preferredWindow) {
 			databaseWindow.value = preferredWindow
 		}
@@ -1121,6 +1138,7 @@ class FavouritesListViewModel @Inject constructor(
 		downloadedIds: Set<Long>?,
 		knownCardIds: Set<Long>,
 		knownDownloadedIds: Set<Long>,
+		byMember: Map<Long, LibraryGroup> = emptyMap(),
 	): List<ListModel> {
 		val explicitGroups = explicitGroupsForRender(groups, filters, isSearchActive)
 		val pinnedGroupSet = pinnedGroups.toSet()
@@ -1244,6 +1262,7 @@ class FavouritesListViewModel @Inject constructor(
 			display = display,
 			pinnedGroupIds = pinnedGroups,
 			elevatePinned = !isSearchActive && filters.all { it == ListFilterOption.SFW },
+			byMember = byMember,
 		)
 	}
 
@@ -1254,13 +1273,10 @@ class FavouritesListViewModel @Inject constructor(
 		display: FavouriteDisplayPreferences.Options,
 		pinnedGroupIds: List<Long>,
 		elevatePinned: Boolean,
+		byMember: Map<Long, LibraryGroup>,
 	): List<ListModel> {
 		if (groups.isEmpty()) return models
 		val pinnedSet = pinnedGroupIds.toSet()
-		val byMember = HashMap<Long, LibraryGroup>()
-		for (group in groups) {
-			for (member in group.members) byMember[member.mangaId] = group
-		}
 		val emitted = HashSet<Long>()
 		val result = ArrayList<ListModel>(models.size + explicitGroups.size + pinnedGroupIds.size)
 		val firstMangaIndex = models.indexOfFirst { it is MangaListModel }.let { if (it < 0) models.size else it }
@@ -1330,6 +1346,13 @@ class FavouritesListViewModel @Inject constructor(
 		}
 		settings.setPinnedFavourites(groupPinnedPreferenceId, updated)
 	}
+
+	private data class FavouritePage(
+		val items: List<Manga>,
+		val filters: Set<ListFilterOption>,
+		val categories: List<Long>,
+		val window: Int,
+	)
 
 	private fun observeFavorites() = combine(
 		sortOrder.filterNotNull(),
@@ -1401,7 +1424,7 @@ class FavouritesListViewModel @Inject constructor(
 		}
 		PerformanceDiagnostics.firstResult(rows, "favourites_subscription_first_result").map {
 			// Keep placements and filters paired with the Room window that produced the matches.
-			Triple(it, filters, setCategoryIds)
+			FavouritePage(it, filters, setCategoryIds, effectiveLimit)
 		}
 	}.flattenLatest()
 
@@ -1470,14 +1493,11 @@ class FavouritesListViewModel @Inject constructor(
 		val current = databaseWindow.value
 		if (loadedCount < current || current == Int.MAX_VALUE) return
 
-		// Filters/search/content type can discard many rows. Grow geometrically only when the current
-		// query window is actually exhausted. There is deliberately no 4096 ceiling: a 6k+ library
-		// can continue to the real end without forcing Int.MAX_VALUE/full-library loading up front.
-		val doubled = (current.toLong() * 2L).coerceAtMost(Int.MAX_VALUE.toLong())
-		val minimumNeeded = (targetCount.toLong() + PAGE_SIZE * 2L)
-			.coerceAtMost(Int.MAX_VALUE.toLong())
-		val next = maxOf(doubled, minimumNeeded).toInt()
-		if (next != current) databaseWindow.value = next
+		val next = nextGroupWindow(current, targetCount, PAGE_SIZE)
+		if (next != current) {
+			append.start()
+			databaseWindow.compareAndSet(current, next)
+		}
 	}
 
 	private fun List<Long>.takeIfDefaultState(filters: Set<ListFilterOption>): List<Long> =
