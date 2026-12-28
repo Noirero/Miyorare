@@ -159,9 +159,9 @@ class LocalBackupIdentityTest {
 	lateinit var favouriteContentTypeStore: FavouriteContentTypeStore
 
 	@Inject lateinit var statsProvider: Provider<StatsRepository>
-	@Inject lateinit var driveProvider: Provider<GoogleDriveSyncRepository>
 	@Inject lateinit var profileStore: ReaderProfileStore
 	@Inject lateinit var favourites: FavouritesRepository
+	@Inject lateinit var drive: GoogleDriveSyncRepository
 	private var originalPrivateBackup: Boolean? = null
 
 	@Before
@@ -184,6 +184,121 @@ class LocalBackupIdentityTest {
 			if (privateSecurity.includePrivateInBackup != it) privateSecurity.includePrivateInBackup = it
 			assertEquals(it, privateSecurity.includePrivateInBackup)
 		}
+	}
+
+	// Both memberships are active. Only the History row determines who owns the cursor.
+	private suspend fun seedHistoryOwners(base: Long): List<HistoryEntity> {
+		val categories = database.getFavouriteCategoriesDao()
+		val normal = categories.insert(category("Shelf $base", 1))
+		val hidden = categories.insert(category("Hidden $base", 2, FavouriteSpace.PRIVATE))
+		return (0..6).map { index ->
+			val id = base + index
+			database.getMangaDao().upsert(manga(id, "Fixture", "/title/$id"))
+			database.getFavouritesDao().upsert(FavouriteEntity(id, normal, index, false, 1, 0))
+			database.getPrivateFavouritesDao().upsert(PrivateFavouriteEntity(id, hidden, index, false, 1, 0))
+			val row = HistoryEntity(id, 10, 20, 12, 7, .25f, .5f, if (index == 1 || index == 3) 30 else 0,
+				15, if (index < 2) 1 else 0)
+			// 4 and 6 have no cursor; 5 is a valid Normal update, including on the tracker path.
+			if (index != 4 && index != 6) database.getHistoryDao().insert(row)
+			row
+		}
+	}
+
+	private fun historyPayload(rows: List<HistoryEntity>) = rows.mapIndexed { index, row ->
+		val id = row.mangaId
+		val claim = if (index in 2..4) ""","space":1""" else ""
+		val title = """{"id":$id,"title":"Fixture","url":"/title/$id","public_url":"/title/$id","cover_url":"","source":"MIHON_123"}"""
+		"""{"manga_id":$id,"created_at":40,"updated_at":50,"chapter_id":${if (index == 5) 12 else 19},"page":99,"scroll":1,"percent":0.75,"chapters":21,"deleted_at":0,"manga":$title$claim}"""
+	}.joinToString(prefix = "[", postfix = "]")
+
+	private suspend fun assertHistoryOwners(rows: List<HistoryEntity>) {
+		val dao = database.getHistoryDao()
+		for ((index, row) in rows.withIndex()) {
+			val expected = when (index) {
+				4 -> null
+				5 -> row.copy(updatedAt = 50, page = 99, scroll = 1f, percent = .75f, chaptersCount = 21)
+				6 -> HistoryEntity(row.mangaId, 40, 50, 19, 99, 1f, .75f, 0, 21)
+				else -> row
+			}
+			assertEquals(expected, dao.findIncludingDeleted(row.mangaId))
+			if (row.deletedAt != 0L) assertNull(dao.find(row.mangaId))
+		}
+	}
+
+	@Test
+	fun zipHistoryRejectsForeignOwnersWithAndWithoutTrackerLinks() = runTest {
+		val context = InstrumentationRegistry.getInstrumentation().targetContext
+		val prefs = context.getSharedPreferences("restored_tracker_links", Context.MODE_PRIVATE)
+		val keys = (93200L..93206L).map { it.toString() }
+		val original = keys.associateWith { prefs.getStringSet(it, null)?.toSet() }
+		try {
+			for (mode in 0..2) {
+				val rows = seedHistoryOwners(93000L + mode * 100)
+				val archive = ByteArrayOutputStream()
+				ZipOutputStream(archive).use { zip ->
+					zip.putNextEntry(ZipEntry("history"))
+					zip.write(historyPayload(rows).toByteArray())
+					if (mode == 2) {
+						zip.putNextEntry(ZipEntry("scrobbling"))
+						zip.write(rows.joinToString(prefix = "[", postfix = "]") {
+							"""{"scrobbler":2,"id":42,"manga_id":${it.mangaId},"target_id":42,"status":"CURRENT","chapter":3}"""
+						}.toByteArray())
+					}
+				}
+				val sections = mutableSetOf(BackupSection.HISTORY)
+				if (mode != 0) sections += BackupSection.SCROBBLING
+				val result = ZipInputStream(archive.toByteArray().inputStream()).use {
+					repository.restoreBackup(it, sections, null)
+				}
+				assertEquals(List(5) { "Skipped history: incompatible reading space" }, result.failures.map { it.message })
+				assertHistoryOwners(rows)
+				if (mode == 2) assertEquals(3, database.getScrobblingDao().find(2, rows[5].mangaId)?.chapter)
+			}
+		} finally {
+			val edit = prefs.edit()
+			for ((key, value) in original) edit.putStringSet(key, value)
+			assertTrue(edit.commit())
+			assertEquals(original, keys.associateWith { prefs.getStringSet(it, null) })
+		}
+	}
+
+	@Test
+	fun deferredZipHistoryRechecksOwnershipAfterReadingTheBatch() = runTest {
+		val dao = database.getHistoryDao()
+		val rows = seedHistoryOwners(93400L).slice(2..3)
+		val archive = ByteArrayOutputStream()
+		ZipOutputStream(archive).use { zip ->
+			zip.putNextEntry(ZipEntry("history"))
+			zip.write(historyPayload(rows).toByteArray())
+			zip.putNextEntry(ZipEntry("scrobbling"))
+			zip.write("""[{"scrobbler":2,"id":42,"manga_id":${rows.first().mangaId},"target_id":42}]""".toByteArray())
+		}
+		val result = ZipInputStream(archive.toByteArray().inputStream()).use { input ->
+			repository.restoreBackup(input, setOf(BackupSection.HISTORY, BackupSection.SCROBBLING), null) { section, count ->
+				// One linked cursor and one unlinked tombstone switch owners between transactions.
+				if (section == BackupSection.HISTORY && count == rows.size) {
+					for (row in rows) {
+						assertEquals(row, dao.findIncludingDeleted(row.mangaId))
+						dao.updateSpace(row.mangaId, 1)
+					}
+				}
+			}
+		}
+		assertEquals(List(2) { "Skipped history: incompatible reading space" }, result.failures.map { it.message })
+		for (row in rows) assertEquals(row.copy(space = 1), dao.findIncludingDeleted(row.mangaId))
+	}
+
+	@Test
+	fun driveHistoryRejectsForeignOwnersBeforeMergeAndAtWrite() = runTest {
+		val rows = seedHistoryOwners(93300L)
+		val json = Json { encodeDefaults = true; coerceInputValues = true }
+		val raw = json.decodeFromString(SyncSnapshot.serializer(), """{"history":${historyPayload(rows)}}""")
+		val safe = drive.normalHistoryOnly(raw)
+		assertEquals(listOf(0, 1, 5, 6).map { rows[it].mangaId }, safe.history.map { it.mangaId })
+		assertFalse("\"space\"" in json.encodeToString(SyncSnapshot.serializer(), safe))
+		// Even a direct apply that bypasses the remote filter must enforce ownership in Room.
+		drive.applyToDatabase(raw, false, setOf(SyncContent.HISTORY))
+		assertHistoryOwners(rows)
 	}
 
 	@Test
@@ -828,7 +943,7 @@ class LocalBackupIdentityTest {
 			check(snapshot() == restored)
 			replace(local)
 			val legacyDrive = driveJson.decodeFromString<SyncSnapshot>(driveJson.encodeToString(remote))
-			driveProvider.get().applyToDatabase(legacyDrive, remoteConfigWon = true, enabled = setOf(SyncContent.SETTINGS))
+			drive.applyToDatabase(legacyDrive, remoteConfigWon = true, enabled = setOf(SyncContent.SETTINGS))
 			check(snapshot() == restored)
 		} finally {
 			replace(before)

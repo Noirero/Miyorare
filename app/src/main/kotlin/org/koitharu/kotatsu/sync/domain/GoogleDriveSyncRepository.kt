@@ -166,7 +166,7 @@ class GoogleDriveSyncRepository @Inject constructor(
 			val active = decoded.filter { (file, snapshot) -> file.id !in partial && snapshot.canReplace() }
 			val canonical = if (migratingStoredSnapshot) null else active.firstOrNull()?.first
 			val baseVersion = canonical?.version
-			val remotes = decoded.map { it.second }.readableSnapshots()
+			val remotes = decoded.map { it.second }.readableSnapshots().map(::normalHistoryOnly)
 			// Old/staging builds may already have uploaded metadata for a title that is now Private-only.
 			// Scrub those rows BEFORE every merge/apply. Privacy deliberately overrides per-section sync
 			// toggles and deletion-sync preferences: a disabled section may be preserved in the cloud, but
@@ -300,6 +300,14 @@ class GoogleDriveSyncRepository @Inject constructor(
 			Log.w(TAG, "Skipping unreadable remote snapshot")
 			null
 		}
+	}
+
+	// Reject foreign claims before timestamp arbitration, even when History sync is disabled.
+	internal fun normalHistoryOnly(snapshot: SyncSnapshot): SyncSnapshot {
+		val rows = snapshot.history.filter { it.space == 0 && it.mangaId == it.manga.id }
+		if (rows.size == snapshot.history.size) return snapshot
+		Log.w(TAG, "Skipped incompatible remote history rows: ${snapshot.history.size - rows.size}")
+		return snapshot.copy(history = rows)
 	}
 
 	/** Serialized form with volatile per-sync fields zeroed, for an exact "did anything change?" compare. */
@@ -646,21 +654,21 @@ class GoogleDriveSyncRepository @Inject constructor(
 
 		}
 		if (SyncContent.HISTORY in enabled) {
-			val locallyDeletedHistory = if (syncSettings.isDeletionSyncDisabled) {
-				database.getHistoryDao().findAllForSync()
-					.filterTo(HashSet()) { it.deletedAt != 0L }
-					.mapTo(HashSet()) { it.mangaId }
-			} else {
-				emptySet()
-			}
-			database.withTransaction {
+			val conflicts = database.withTransaction {
+				val dao = database.getHistoryDao()
+				val locallyDeletedHistory = if (syncSettings.isDeletionSyncDisabled) {
+					dao.findAllForSync().filter { it.deletedAt != 0L }.mapTo(HashSet()) { it.mangaId }
+				} else emptySet()
+				var skipped = 0
 				for (entry in merged.history) {
-					if (entry.mangaId !in locallyDeletedHistory) {
-						upsertManga(entry.manga)
-						database.getHistoryDao().upsertForSync(entry.toEntity())
-					}
+					if (entry.mangaId in locallyDeletedHistory) continue
+					if (entry.mangaId != entry.manga.id ||
+						!dao.upsertForSync(entry.toEntity()) { upsertManga(entry.manga) }
+					) skipped++
 				}
+				skipped
 			}
+			if (conflicts > 0) Log.w(TAG, "Skipped incompatible history rows: $conflicts")
 		}
 		if (SyncContent.BOOKMARKS in enabled) {
 			for (group in merged.bookmarks) {

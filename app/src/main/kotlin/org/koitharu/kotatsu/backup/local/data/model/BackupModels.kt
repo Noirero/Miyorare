@@ -1,5 +1,6 @@
 package org.koitharu.kotatsu.backup.local.data.model
 
+import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import org.koitharu.kotatsu.BuildConfig
@@ -260,6 +261,8 @@ class HistoryBackup(
 	@SerialName("percent") val percent: Float = 0f,
 	@SerialName("chapters") val chaptersCount: Int = 0,
 	@SerialName("manga") val manga: MangaBackup,
+	// Legacy rows omit space. Preserve explicit claims for validation, never emit a new default.
+	@EncodeDefault(EncodeDefault.Mode.NEVER) @SerialName("space") val space: Int? = 0,
 ) {
 
 	constructor(entity: HistoryWithManga) : this(
@@ -272,6 +275,7 @@ class HistoryBackup(
 		percent = entity.history.percent,
 		chaptersCount = entity.history.chaptersCount,
 		manga = MangaBackup(MangaWithTags(entity.manga, entity.tags)),
+		space = entity.history.space,
 	)
 
 	fun toEntity() = HistoryEntity(
@@ -284,6 +288,7 @@ class HistoryBackup(
 		percent = percent,
 		deletedAt = 0L,
 		chaptersCount = chaptersCount,
+		space = space ?: -1,
 	)
 }
 
