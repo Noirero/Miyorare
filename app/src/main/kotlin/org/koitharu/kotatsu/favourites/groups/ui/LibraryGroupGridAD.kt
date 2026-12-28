@@ -22,7 +22,11 @@ internal fun libraryGroupGridAD(
 ) = adapterDelegateViewBinding<LibraryGroupGridModel, ListModel, ItemLibraryGroupGridBinding>(
 	{ inflater, parent -> ItemLibraryGroupGridBinding.inflate(inflater, parent, false) },
 ) {
-	sizeResolver.attachToView(itemView, binding.textViewTitle, null)
+	if (covers.normalModern) {
+		binding.root.useCoverLabels(binding)
+	} else {
+		sizeResolver.attachToView(itemView, binding.textViewTitle, null)
+	}
 	itemView.setOnClickListener { view ->
 		view.context.startActivity(
 			Intent(view.context, FavouritesActivity::class.java)
@@ -43,12 +47,17 @@ internal fun libraryGroupGridAD(
 	val preview = LibraryGroupCoverBinding(itemView, binding.imageViewCustom, covers)
 	onViewRecycled { preview.clear() }
 	bind {
-		binding.textViewTitle.text = item.title
-		binding.textViewSubtitle.text = context.resources.getQuantityString(
+		val count = context.resources.getQuantityString(
 			R.plurals.library_group_members,
 			item.memberCount,
 			item.memberCount,
 		)
+		if (covers.normalModern) {
+			binding.root.bindCover(item, count)
+		} else {
+			binding.textViewTitle.text = item.title
+			binding.textViewSubtitle.text = count
+		}
 		binding.imageViewPin.isVisible = item.isPinned
 
 		val paging = preview.bind(item.group)

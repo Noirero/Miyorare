@@ -89,5 +89,5 @@ class FavouriteQuickFilterStore @Inject constructor(
 	}
 
 	private fun ListFilterOption.isTypeSpecific(): Boolean =
-		this is ListFilterOption.ReadingProgress || this is ListFilterOption.State
+		this is ListFilterOption.ReadingProgress || this is ListFilterOption.State || this is ListFilterOption.Group
 }

@@ -1,6 +1,7 @@
 package org.koitharu.kotatsu.favourites.groups.ui
 
 import org.koitharu.kotatsu.core.model.MangaSource as resolveMangaSource
+import org.koitharu.kotatsu.core.ui.MiyorareFavouritesVisualSpec
 import org.koitharu.kotatsu.favourites.groups.domain.LibraryGroup
 import org.koitharu.kotatsu.list.ui.model.ListModel
 import org.koitharu.kotatsu.parsers.model.MangaSource
@@ -37,7 +38,16 @@ data class LibraryGroupListModel(
 data class LibraryGroupGridModel(
 	override val group: LibraryGroup,
 	override val isPinned: Boolean = false,
+	val gridSize: Int = 100,
+	val increasedSpacing: Boolean = false,
 ) : LibraryGroupUiModel {
+
+	internal val coverRatio: Float
+		get() = MiyorareFavouritesVisualSpec.MANGA_CARD_ASPECT_RATIO / (gridSize / 100f)
+
+	internal val marginDp: Float
+		get() = if (increasedSpacing) MiyorareFavouritesVisualSpec.GRID_ITEM_MARGIN_INCREASED_DP
+		else MiyorareFavouritesVisualSpec.GRID_ITEM_MARGIN_DP
 
 	override fun areItemsTheSame(other: ListModel): Boolean =
 		other is LibraryGroupGridModel && other.group.id == group.id

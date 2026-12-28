@@ -52,18 +52,62 @@ class CategorySetsRuntimeTest {
 	private val privateSpace = FavouriteSpace.PRIVATE
 	private val manga get() = SampleData.manga
 
+	private val restoreSettings = mutableListOf<() -> Unit>()
+
+	private fun rememberLibraryPreferences(name: String) {
+		val prefs = InstrumentationRegistry.getInstrumentation().targetContext.getSharedPreferences(name, 0)
+		val initial = prefs.all
+		restoreSettings.add {
+			val edit = prefs.edit()
+			for (key in prefs.all.keys + initial.keys) {
+				when (val value = initial[key]) {
+					null -> edit.remove(key)
+					is String -> edit.putString(key, value)
+					is Long -> edit.putLong(key, value)
+					is Set<*> -> edit.putStringSet(key, value.map { it as String }.toSet())
+					else -> error("Unexpected library preference type")
+				}
+			}
+			check(edit.commit() && prefs.all == initial)
+		}
+	}
+
 	@Before fun prepare() = runBlocking {
+		rememberLibraryPreferences("favourite_content_types")
+		rememberLibraryPreferences("favourite_set_navigation")
 		hilt.inject()
+		val context = InstrumentationRegistry.getInstrumentation().targetContext
+		val syncPrefs = context.getSharedPreferences("sync", 0)
+		val key = SyncSettings.KEY_DISABLE_DELETION_SYNC
+		val present = syncPrefs.contains(key)
+		val disabled = syncSettings.isDeletionSyncDisabled
+		val includePrivate = security.includePrivateInBackup
+		restoreSettings.add {
+			val edit = syncPrefs.edit()
+			if (present) edit.putBoolean(key, disabled) else edit.remove(key)
+			check(edit.commit() && syncPrefs.contains(key) == present && syncSettings.isDeletionSyncDisabled == disabled)
+		}
+		restoreSettings.add {
+			if (security.includePrivateInBackup != includePrivate) security.includePrivateInBackup = includePrivate
+			check(security.includePrivateInBackup == includePrivate)
+			check(PrivateFavouritesSecurityStore(context).includePrivateInBackup == includePrivate)
+		}
 		database.clearAllTables()
 		types.removeCategories(types.novelCategoryIds.value)
 		types.setSelectedType(FavouriteContentType.MANGA, normal)
 		types.setSelectedType(FavouriteContentType.MANGA, privateSpace)
 		repository.getSets(normal)
 		repository.getSets(privateSpace)
-		security.includePrivateInBackup = false
+		if (includePrivate) security.includePrivateInBackup = false
 		syncSettings.isDeletionSyncDisabled = false
 	}
-	@After fun cleanup() { security.includePrivateInBackup = false; syncSettings.isDeletionSyncDisabled = false }
+
+	@After fun cleanup() {
+		org.junit.runners.model.MultipleFailureException.assertEmpty(
+			restoreSettings.mapNotNull { runCatching(it).exceptionOrNull() },
+		)
+	}
+
 	private suspend fun main(space: FavouriteSpace = normal) = repository.getSets(space).first()
 	private suspend fun category(title: String, set: FavouriteCategorySetEntity, novel: Boolean = false): Long {
 		val id = repository.createCategory(title, ListSortOrder.NEWEST, true, true, true, FavouriteSpace.fromDb(set.space), set.setId).id
@@ -92,6 +136,7 @@ class CategorySetsRuntimeTest {
 			assertTrue(repository.isFavorite(manga.id, normal))
 		} finally {
 			if (original) session.unlock() else session.lock()
+			check(session.isUnlocked.value == original)
 		}
 	}
 
