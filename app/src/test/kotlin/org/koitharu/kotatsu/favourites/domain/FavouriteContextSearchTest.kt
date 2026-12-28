@@ -5,6 +5,20 @@ import org.junit.Test
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 
 class FavouriteContextSearchTest {
+	@Test fun oneDetailsOwnerRetainsOnlyItsLatestUnconsumedHandle() {
+		val requests = FavouriteContextSearch()
+		val owner = PendingFavouriteSearch(requests)
+		val other = PendingFavouriteSearch(requests)
+		val independent = other.offer(FavouriteSpace.NORMAL, "Other")
+		val handles = List(100) { owner.offer(FavouriteSpace.PRIVATE, "Title $it") }
+		for (handle in handles.dropLast(1)) assertNull(requests.take(FavouriteSpace.PRIVATE, handle))
+		assertEquals("Title 99", requests.take(FavouriteSpace.PRIVATE, handles.last()))
+		val pending = owner.offer(FavouriteSpace.NORMAL, "Pending")
+		owner.clear()
+		assertNull(requests.take(FavouriteSpace.NORMAL, pending))
+		assertEquals("Other", requests.take(FavouriteSpace.NORMAL, independent))
+	}
+
 	@Test fun privateDetailsSearchCannotBeConsumedByNormalOrReplayed() {
 		val searches = FavouriteContextSearch()
 		val normal = FavouriteSpace.NORMAL

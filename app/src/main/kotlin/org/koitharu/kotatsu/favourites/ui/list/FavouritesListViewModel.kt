@@ -165,8 +165,9 @@ class FavouritesListViewModel @Inject constructor(
 	val favouriteSpace: FavouriteSpace = FavouriteSpace.fromArgument(
 		savedStateHandle[EXTRA_FAVOURITE_SPACE] ?: FavouriteSpace.NORMAL.dbValue,
 	)
-	private val contextHandle = savedStateHandle.get<String>(FavouriteContextSearch.EXTRA)
-	private val shelfType = if (contextHandle == null) contentTypeStore.selectedType(favouriteSpace) else {
+	private val isContextSearch = savedStateHandle.contains(FavouriteContextSearch.EXTRA) ||
+		savedStateHandle.get<Boolean>(FavouriteContextSearch.REQUESTED) == true
+	private val shelfType = if (!isContextSearch) contentTypeStore.selectedType(favouriteSpace) else {
 		val requested = if (savedStateHandle.get<Boolean>(FavouritesActivity.EXTRA_CONTEXT_SEARCH_NOVEL) == true) {
 			FavouriteContentType.NOVEL
 		} else FavouriteContentType.MANGA
@@ -221,10 +222,12 @@ class FavouritesListViewModel @Inject constructor(
 	private var lastSortOrder: ListSortOrder? = null
 	private var lastFilters: Set<ListFilterOption>? = null
 	private var lastContentType: FavouriteContentType? = null
-	private val rawSearchQuery = contextHandle?.let {
-		MutableStateFlow(FavouriteContextSearch.requests.take(favouriteSpace, it).orEmpty())
-	} ?: FavouritesContainerFragment.queryFor(favouriteSpace)
-	private var lastSearchQuery = rawSearchQuery.value.trim()
+	private val rawSearchQuery: StateFlow<String?> = if (isContextSearch) {
+		val handle = savedStateHandle.get<String>(FavouriteContextSearch.EXTRA)
+		MutableStateFlow(handle?.let { FavouriteContextSearch.requests.take(favouriteSpace, it) }?.takeIf(String::isNotBlank))
+	} else FavouritesContainerFragment.queryFor(favouriteSpace)
+	val isContextSearchExpired = isContextSearch && rawSearchQuery.value == null
+	private var lastSearchQuery = rawSearchQuery.value?.trim()
 	private val emptyCardSnapshot = FavouriteUnreadCounter.Snapshot(emptyMap(), emptyMap())
 	private val cardEnrichment = MutableStateFlow<CardEnrichment?>(null)
 	private val cardEnrichmentRevision = AtomicLong()
@@ -281,6 +284,7 @@ class FavouritesListViewModel @Inject constructor(
 	}
 
 	private val searchQuery = rawSearchQuery
+		.filterNotNull()
 		.debounceFavouritesSearch()
 		.onEach { query ->
 			if (query != lastSearchQuery) {
@@ -301,7 +305,7 @@ class FavouritesListViewModel @Inject constructor(
 	) { type, state -> state.getValue(type) }.distinctUntilChanged()
 
 	private val displayState = combine(
-		searchQuery,
+		searchQuery.filterNotNull(),
 		shelfType,
 		effectiveListLimit,
 		displayPreferences.state,
@@ -337,13 +341,13 @@ class FavouritesListViewModel @Inject constructor(
 	)
 
 	internal fun scrollScope(): ScrollScope? {
-		if (contextHandle != null || rawSearchQuery.value.isNotBlank() || fromBottom.value || isSimilarTitleScanActive) return null
+		if (isContextSearch || !rawSearchQuery.value.isNullOrBlank() || fromBottom.value || isSimilarTitleScanActive) return null
 		val group = effectiveFilters.value.filterIsInstance<ListFilterOption.Group>().firstOrNull()
 		return ScrollScope(favouriteSpace, categoryId, shelfType.value.name + "/" + (group?.name ?: "ALL"))
 	}
 
 	private val selectionContext = combine(
-		rawSearchQuery,
+		rawSearchQuery.filterNotNull(),
 		shelfType,
 		effectiveFilters,
 		activeSetCategoryIds.filterNotNull(),
@@ -426,7 +430,9 @@ class FavouritesListViewModel @Inject constructor(
 	val hasLibraryGroups: Boolean
 		get() = libraryGroups.value.isNotEmpty()
 
-	override val content = combine(
+	override val content: StateFlow<List<ListModel>> = if (isContextSearchExpired) {
+		MutableStateFlow(listOf(EmptyState(0, R.string.favourite_search_expired, 0, R.string.back)))
+	} else combine(
 		combine(observeFavorites(), libraryGroupsRepository.observeGroups(favouriteSpace), pinnedGroupIds) { items, groups, groupPins ->
 			libraryGroups.value = groups
 			Triple(items, groups, groupPins)
@@ -613,6 +619,7 @@ class FavouritesListViewModel @Inject constructor(
 		.stateIn(viewModelScope + Dispatchers.Default, SharingStarted.Eagerly, listOf(LoadingState))
 
 	fun setWorkActive(active: Boolean) {
+		if (isContextSearchExpired) return
 		if (active && !opened) {
 			opened = true
 			onFirstExposure()
@@ -795,6 +802,7 @@ class FavouritesListViewModel @Inject constructor(
 	}
 
 	suspend fun getAllSelectableIds(): Set<Long>? = withContext(Dispatchers.Default) {
+		if (isContextSearchExpired) return@withContext emptySet()
 		val scope = selectionContext.first()
 		val ids = if (scope.scan != null) {
 			searchMatcher.filter(scope.scan.mangas, scope.query).mapTo(LinkedHashSet()) { it.id }
@@ -1015,7 +1023,7 @@ class FavouritesListViewModel @Inject constructor(
 		isSearchActive: Boolean,
 	): List<LibraryGroup> {
 		if (filters.any { it != ListFilterOption.SFW }) return emptyList()
-		val query = searchQuery.value.trim()
+		val query = searchQuery.value?.trim() ?: return emptyList()
 		return groups.filter { group ->
 			group.isExplicitlyPlacedHere() &&
 				(!isSearchActive || group.title.contains(query, ignoreCase = true))

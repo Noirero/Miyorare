@@ -91,6 +91,7 @@ import org.koitharu.kotatsu.details.ui.pager.ChaptersPagesViewModel
 import org.koitharu.kotatsu.download.ui.worker.DownloadStartedObserver
 import org.koitharu.kotatsu.favourites.data.EXTRA_FAVOURITE_SPACE
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
+import org.koitharu.kotatsu.favourites.domain.PendingFavouriteSearch
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSession
 import org.koitharu.kotatsu.favourites.ui.categories.select.FavoriteDialog
 import org.koitharu.kotatsu.main.ui.protect.ProtectActivity
@@ -135,6 +136,12 @@ class DetailsExpressiveActivity :
 	private val notesPreferences by lazy { getSharedPreferences(NOTES_PREFERENCES, Context.MODE_PRIVATE) }
 	private var isDarkTheme = false
 	private var pendingPrivateFavourite: Manga? = null
+	internal val pendingFavouriteSearch = PendingFavouriteSearch()
+
+	override fun onDestroy() {
+		pendingFavouriteSearch.clear()
+		super.onDestroy()
+	}
 	private var exhentaiDeleteDialog: androidx.appcompat.app.AlertDialog? = null
 
 	internal fun trackExhentaiDeleteDialog(dialog: androidx.appcompat.app.AlertDialog) {
@@ -186,7 +193,7 @@ class DetailsExpressiveActivity :
 	private val privateUnlockLauncher = registerForActivityResult(
 		ActivityResultContracts.StartActivityForResult(),
 	) { result ->
-		if (result.resultCode == Activity.RESULT_OK) {
+		if (result.resultCode == Activity.RESULT_OK && privateFavouritesSession.isUnlocked.value) {
 			pendingPrivateFavourite?.let(::showPrivateFavouriteDialog)
 		}
 		pendingPrivateFavourite = null
