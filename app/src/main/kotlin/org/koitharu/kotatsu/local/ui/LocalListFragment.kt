@@ -183,6 +183,7 @@ class LocalListFragment : MangaListFragment(), FilterCoordinator.Owner {
 			setContent {
 				LocalFilesPager(
 					files = viewModel.deviceFiles,
+					editor = viewModel.fileEditor,
 					overview = main.root,
 					collection = collection,
 					resumed = lifecycleState.collectAsState().value == Lifecycle.State.RESUMED,
