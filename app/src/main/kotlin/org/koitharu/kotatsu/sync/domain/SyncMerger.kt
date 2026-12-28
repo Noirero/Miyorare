@@ -156,6 +156,10 @@ object SyncMerger {
 			remote.filterDeleted(propagateDeletions) { it.deletedAt },
 			key = { it.mangaId to it.categoryId },
 			timestamp = { maxOf(it.createdAt, it.deletedAt) },
+			// A peer can still have a full local copy of this exact deletion.
+			preferOnTie = { incoming, existing ->
+				incoming.manga == null && incoming.deletedAt == existing.deletedAt
+			},
 		)
 
 	fun mergeHistory(
@@ -378,6 +382,7 @@ object SyncMerger {
 		remote: List<T>,
 		key: (T) -> K,
 		timestamp: (T) -> Long,
+		preferOnTie: (T, T) -> Boolean = { _, _ -> false },
 	): List<T> {
 		val merged = LinkedHashMap<K, T>(local.size + remote.size)
 		for (item in local) {
@@ -386,7 +391,9 @@ object SyncMerger {
 		for (item in remote) {
 			val k = key(item)
 			val existing = merged[k]
-			if (existing == null || timestamp(item) > timestamp(existing)) {
+			if (existing == null || timestamp(item) > timestamp(existing) ||
+				(timestamp(item) == timestamp(existing) && preferOnTie(item, existing))
+			) {
 				merged[k] = item
 			}
 		}

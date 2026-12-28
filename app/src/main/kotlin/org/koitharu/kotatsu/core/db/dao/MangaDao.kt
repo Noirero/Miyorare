@@ -139,6 +139,17 @@ abstract class MangaDao {
 	@Query("SELECT * FROM manga WHERE manga_id IN (:ids)")
 	abstract suspend fun findByIds(ids: Collection<Long>): List<MangaWithTags>
 
+	// Restrict the ownership lookup to potential Private rows, independent of the chapter cache size.
+	@Query(
+		"""SELECT manga_id FROM (
+			SELECT manga_id FROM private_favourites WHERE deleted_at = 0
+			UNION SELECT manga_id FROM history WHERE space = 1
+		) AS item WHERE NOT EXISTS (
+			SELECT 1 FROM favourites f WHERE f.manga_id = item.manga_id AND f.deleted_at = 0
+		)""",
+	)
+	abstract suspend fun privateOnlyExportIds(): List<Long>
+
 	/** No tag materialization or filesystem work for downloaded-card batches. */
 	@Query("SELECT manga_id AS mangaId, source FROM manga WHERE manga_id IN (:ids)")
 	abstract suspend fun findSourceNamesByIds(ids: Collection<Long>): List<MangaIdSource>
@@ -212,14 +223,10 @@ abstract class MangaDao {
 	@Transaction
 	@Query(
 		"""
-		SELECT * FROM manga
-		WHERE (EXISTS(SELECT 1 FROM chapters WHERE chapters.manga_id = manga.manga_id)
-				OR EXISTS(SELECT 1 FROM chapter_personal WHERE chapter_personal.manga_id = manga.manga_id))
-			AND (
-				EXISTS(SELECT 1 FROM favourite_categories private_isolation_mode WHERE private_isolation_mode.category_id = -2147483000 AND private_isolation_mode.space = -1 AND private_isolation_mode.deleted_at = 0)
-				OR NOT EXISTS(SELECT 1 FROM private_favourites pf WHERE pf.manga_id = manga.manga_id AND pf.deleted_at = 0)
-				OR EXISTS(SELECT 1 FROM favourites f WHERE f.manga_id = manga.manga_id AND f.deleted_at = 0)
-			)
+		SELECT * FROM manga AS item
+		WHERE (EXISTS(SELECT 1 FROM chapters WHERE chapters.manga_id = item.manga_id)
+				OR EXISTS(SELECT 1 FROM chapter_personal WHERE chapter_personal.manga_id = item.manga_id))
+			AND $NORMAL_EXPORT_OWNER
 		ORDER BY manga_id
 		LIMIT :limit
 		""",
@@ -229,15 +236,11 @@ abstract class MangaDao {
 	@Transaction
 	@Query(
 		"""
-		SELECT * FROM manga
+		SELECT * FROM manga AS item
 		WHERE manga_id > :afterMangaId
-			AND (EXISTS(SELECT 1 FROM chapters WHERE chapters.manga_id = manga.manga_id)
-				OR EXISTS(SELECT 1 FROM chapter_personal WHERE chapter_personal.manga_id = manga.manga_id))
-			AND (
-				EXISTS(SELECT 1 FROM favourite_categories private_isolation_mode WHERE private_isolation_mode.category_id = -2147483000 AND private_isolation_mode.space = -1 AND private_isolation_mode.deleted_at = 0)
-				OR NOT EXISTS(SELECT 1 FROM private_favourites pf WHERE pf.manga_id = manga.manga_id AND pf.deleted_at = 0)
-				OR EXISTS(SELECT 1 FROM favourites f WHERE f.manga_id = manga.manga_id AND f.deleted_at = 0)
-			)
+			AND (EXISTS(SELECT 1 FROM chapters WHERE chapters.manga_id = item.manga_id)
+				OR EXISTS(SELECT 1 FROM chapter_personal WHERE chapter_personal.manga_id = item.manga_id))
+			AND $NORMAL_EXPORT_OWNER
 		ORDER BY manga_id
 		LIMIT :limit
 		""",
