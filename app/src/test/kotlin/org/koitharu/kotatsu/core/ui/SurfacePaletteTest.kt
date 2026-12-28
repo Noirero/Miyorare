@@ -4,10 +4,29 @@ import androidx.compose.ui.graphics.toArgb
 import org.junit.Assert.*
 import org.junit.Test
 import org.koitharu.kotatsu.core.prefs.*
+import org.koitharu.kotatsu.list.ui.config.shelfFill
+import org.koitharu.kotatsu.list.ui.config.shelfInk
 import org.koitharu.kotatsu.local.files.fileInk
 import org.koitharu.kotatsu.local.files.fileSurface
 
 class SurfacePaletteTest {
+	@Test fun favouritesShelfPickerFollowsCustomRedAndEmerald() {
+		for ((dark, amoled) in listOf(false to false, true to false, true to true)) {
+			val selected = listOf(MiyorareThemePreset.CUSTOM, MiyorareThemePreset.EMERALD).map { preset ->
+				val scheme = resolveMiyorareThemeColors(
+					paletteSource = MiyorareModernPaletteSource.MATCH_THEME, preset = preset,
+					customAccent = "#FC0000", darkTheme = dark, amoled = amoled, effectLevel = VisualEffectLevel.BALANCED,
+				).colorScheme
+				assertEquals(scheme.primary, scheme.shelfFill(true))
+				assertEquals(scheme.onPrimary, scheme.shelfInk(true))
+				assertEquals(scheme.surfaceContainerHigh, scheme.shelfFill(false))
+				assertEquals(scheme.onSurface, scheme.shelfInk(false))
+				scheme.shelfFill(true)
+			}
+			assertNotEquals(selected.first(), selected.last())
+		}
+	}
+
 	@Test fun fileManagerRowsUseCustomRedAndEmeraldRoles() {
 		for (dark in listOf(true, false)) {
 			val selections = listOf(MiyorareThemePreset.CUSTOM, MiyorareThemePreset.EMERALD).map { preset ->
