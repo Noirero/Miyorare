@@ -27,7 +27,8 @@ import org.koitharu.kotatsu.local.data.LocalShelfEntry
 import org.koitharu.kotatsu.core.model.isNovelSource
 import org.koitharu.kotatsu.local.data.visibleLocalItems
 import org.koitharu.kotatsu.core.prefs.AppSettings
-import org.koitharu.kotatsu.core.prefs.MiyorareDesignStyle
+import org.koitharu.kotatsu.favourites.domain.groupedIds
+import org.koitharu.kotatsu.favourites.domain.groupsInScope
 import org.koitharu.kotatsu.favourites.groups.domain.LibraryGroupsRepository
 import org.koitharu.kotatsu.favourites.groups.domain.LibraryGroup
 import org.koitharu.kotatsu.core.prefs.observeAsFlow
@@ -198,6 +199,7 @@ class FavouritesContainerViewModel @Inject constructor(
 	) { scope, _, state, query, filters ->
 		if (scope.type != state.type || !filters.shelf.includes(state.type == FavouriteContentType.NOVEL)) return@combine null
 		CountRequest(
+			groupMode = filters.quick.filtersFor(state.type).filterIsInstance<ListFilterOption.Group>().firstOrNull(),
 			groups = filters.groups,
 			shelf = filters.shelf,
 			hideNsfw = filters.hideNsfw,
@@ -214,6 +216,8 @@ class FavouritesContainerViewModel @Inject constructor(
 		val state = request.state
 		val query = request.query
 		val key = CountKey(
+			groupMode = request.groupMode,
+			groups = request.groups,
 			shelf = request.shelf,
 			hideNsfw = request.hideNsfw,
 			type = state.type,
@@ -224,7 +228,7 @@ class FavouritesContainerViewModel @Inject constructor(
 		)
 		val remote = calculateRemoteCounts(request)
 		val downloadedCount = remote.counts[DOWNLOADED_FAVOURITES_CATEGORY_ID]
-			?: calculateDownloadedCount(state.type, query, request.downloadedFilters)
+			?: calculateDownloadedCount(request)
 		val localCount = calculateLocalCount(request)
 		CountSnapshot(
 			key = key,
@@ -244,6 +248,8 @@ class FavouritesContainerViewModel @Inject constructor(
 		countFilters,
 	) { structure, snapshot, query, filters ->
 		val expectedKey = CountKey(
+			groupMode = filters.quick.filtersFor(structure.type).filterIsInstance<ListFilterOption.Group>().firstOrNull(),
+			groups = filters.groups,
 			shelf = filters.shelf,
 			hideNsfw = filters.hideNsfw,
 			type = structure.type,
@@ -280,8 +286,10 @@ class FavouritesContainerViewModel @Inject constructor(
 		val type = request.state.type
 		val query = request.query
 		val filters = request.downloadedFilters
-		val groups = if (type.supportsGroups && settings.miyorareDesignStyle == MiyorareDesignStyle.MODERN) {
-			request.groups.filterNot { ListFilterOption.SFW in filters && it.containsNsfw }
+		val only = request.groupMode == ListFilterOption.Group.ONLY
+		val excluded = request.excludedMembers(favouriteSpace)
+		val groups = if (type.supportsGroups && request.groupMode != ListFilterOption.Group.UNGROUPED) {
+			request.groups.groupsInScope(favouriteSpace, categoryIds, ListFilterOption.SFW in filters)
 				.map { BadgeGroup(it.id, it.title, it.memberIds, it.categoryIds) }
 		} else emptyList()
 		val matching = if (query.isBlank()) null else searchMatcher.matchingIds(
@@ -306,6 +314,7 @@ class FavouritesContainerViewModel @Inject constructor(
 				}
 				if (!visible) continue
 				if (system != null) {
+					if (only && row.categoryId !in categoryIds) continue
 					candidates.getOrPut(system) { HashSet() }.add(row.mangaId)
 					continue
 				}
@@ -322,28 +331,31 @@ class FavouritesContainerViewModel @Inject constructor(
 			collectRows(base + ListFilterOption.ReadingProgress.IN_PROGRESS, PRIVATE_IN_PROGRESS_CATEGORY_ID)
 			collectRows(base + ListFilterOption.ReadingProgress.COMPLETED, PRIVATE_COMPLETED_CATEGORY_ID)
 		}
-		val downloaded = if (request.downloadStatus != null || isPrivate) {
+		val downloaded = if (request.downloadStatus != null || isPrivate || only) {
 			downloadedContentClassifier.getKnownDownloadedIds(favouriteSpace, candidates.values.flatten().toSet())
 		} else emptySet()
-		fun Set<Long>.countCards(category: Long?): Int {
-			val visible = when (request.downloadStatus) {
+		fun Set<Long>.countCards(category: Long?, virtual: Boolean = false, downloads: Boolean = false): Int {
+			val visible = when (if (downloads) DownloadStatus.DOWNLOADED else request.downloadStatus) {
 				DownloadStatus.DOWNLOADED -> intersect(downloaded)
 				DownloadStatus.NOT_DOWNLOADED -> this - downloaded
 				null -> this
 			}
 			return visible.visibleCardCount(
 				category, matching, groups, query,
-				allowExplicit = request.downloadStatus == null && filters.all { it == ListFilterOption.SFW },
+				allowExplicit = !virtual && request.downloadStatus == null && filters.all { it == ListFilterOption.SFW },
+				mode = request.groupMode,
+				groupedIds = excluded,
 			)
 		}
 		val counts = categoryIds.associateWith { candidates[it].orEmpty().countCards(it) }.toMutableMap()
 		if (isPrivate) {
 			for (id in listOf(PRIVATE_IN_PROGRESS_CATEGORY_ID, PRIVATE_COMPLETED_CATEGORY_ID)) {
-				counts[id] = candidates[id].orEmpty().countCards(id)
+				counts[id] = candidates[id].orEmpty().countCards(null, virtual = true)
 			}
 			counts[DOWNLOADED_FAVOURITES_CATEGORY_ID] = candidates[DOWNLOADED_FAVOURITES_CATEGORY_ID].orEmpty()
-				.count { it in downloaded && (matching == null || it in matching) }
+				.count { it !in excluded && it in downloaded && (matching == null || it in matching) }
 		}
+		if (only) counts[DOWNLOADED_FAVOURITES_CATEGORY_ID] = all.countCards(null, virtual = true, downloads = true)
 		return RemoteCounts(all.countCards(null), counts)
 	}
 
@@ -408,14 +420,12 @@ class FavouritesContainerViewModel @Inject constructor(
 		}
 	}
 
-	private suspend fun calculateDownloadedCount(
-		type: FavouriteContentType,
-		query: String,
-		filters: Set<ListFilterOption>,
-	): Int {
-		val wantNovel = type == FavouriteContentType.NOVEL
-		val entries = favouritesRepository.getDownloadedEntries(favouriteSpace, filters)
-			.filter { MangaSource(it.source).isNovelSource == wantNovel }
+	private suspend fun calculateDownloadedCount(request: CountRequest): Int {
+		val wantNovel = request.state.type == FavouriteContentType.NOVEL
+		val query = request.query
+		val excluded = request.excludedMembers(favouriteSpace)
+		val entries = favouritesRepository.getDownloadedEntries(favouriteSpace, request.downloadedFilters)
+			.filter { it.mangaId !in excluded && MangaSource(it.source).isNovelSource == wantNovel }
 		return if (query.isBlank()) entries.size else searchMatcher.matchingIds(entries, query).size
 	}
 
@@ -498,6 +508,7 @@ class FavouritesContainerViewModel @Inject constructor(
 	)
 
 	private data class CountRequest(
+		val groupMode: ListFilterOption.Group?,
 		val groups: List<LibraryGroup>,
 		val shelf: FavouriteShelfFilter,
 		val hideNsfw: Boolean,
@@ -506,9 +517,14 @@ class FavouritesContainerViewModel @Inject constructor(
 		val query: String,
 		val downloadStatus: DownloadStatus?,
 		val downloadedFilters: Set<ListFilterOption>,
-	)
+	) {
+		fun excludedMembers(space: FavouriteSpace): Set<Long> =
+			if (groupMode == ListFilterOption.Group.UNGROUPED) groups.groupedIds(space) else emptySet()
+	}
 
 	private data class CountKey(
+		val groupMode: ListFilterOption.Group?,
+		val groups: List<LibraryGroup>,
 		val shelf: FavouriteShelfFilter,
 		val hideNsfw: Boolean,
 		val type: FavouriteContentType,
