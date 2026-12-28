@@ -38,6 +38,7 @@ import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.parsers.model.MangaChapter
 import org.koitharu.kotatsu.reader.ui.config.MangaReaderProfileStore
 import org.koitharu.kotatsu.readerjourney.data.ReaderJourneyChapterEntity
+import org.koitharu.kotatsu.readerjourney.data.journeyKey
 import org.koitharu.kotatsu.scrobbling.common.data.ScrobblingEntity
 import org.koitharu.kotatsu.stats.data.StatsEntity
 import org.koitharu.kotatsu.tracker.data.TrackEntity
@@ -410,8 +411,11 @@ class MigrationEndToEndRuntimeTest {
         assertTrue(log.isUnread)
         assertTrue(database.getTrackLogsDao().findAllForManga(old.id).isEmpty())
         val journey = database.getReaderJourneyDao().getAllChapterAwards()
-        assertFalse(journey.any { it.mangaId == old.id })
-        assertEquals(ReaderJourneyChapterEntity(target.id, chapter(target).id, false, 12, 1, 13, 90, 90),
+        val previous = if (destination.id == this.target.id) listOf(old) else listOf(old, this.target)
+        for (source in previous) assertFalse(journey.any { it.mangaId == source.id })
+        val expectedKeys = previous.map { journeyKey(it.id, chapter(it).id) }.sorted().joinToString(",")
+        assertEquals(ReaderJourneyChapterEntity(target.id, chapter(target).id, false, 12, 1, 13, 90, 90,
+            priorKeys = expectedKeys),
             journey.single { it.mangaId == target.id })
         for ((groupId, position) in listOf(normalGroup to 9, privateGroup to 11)) {
             val members = database.getLibraryGroupsDao().findMembers(groupId)

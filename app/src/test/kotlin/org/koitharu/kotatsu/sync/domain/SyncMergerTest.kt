@@ -19,6 +19,26 @@ import org.koitharu.kotatsu.sync.data.model.SyncSnapshot
 class SyncMergerTest {
 
 	@Test
+	fun `partially readable v6 contributes safe rows alongside canonical but cannot replace it`() {
+		val good = ReaderJourneyBackup(11, 12, false, 0, 1, 10, 1, 1, true)
+		val bad = ReaderJourneyBackup(13, 14, false, 0, 1, 999, 1, 1, true)
+		val damaged = SyncSnapshot(readerJourney = listOf(good, bad), stats = listOf(StatsBackup(11, 1, 500, 5, 1, true)))
+		val canonical = SyncSnapshot(readerJourney = listOf(ReaderJourneyBackup(15, 16, false, 0, 1, 10, 1, 1, true)))
+		assertFalse(damaged.canReplace())
+		for (files in listOf(listOf(damaged, canonical), listOf(canonical, damaged))) {
+			val readable = (files + SyncSnapshot(schemaVersion = 5)).readableSnapshots()
+			assertEquals(files, readable)
+			val merged = checkNotNull(SyncMerger.combine(readable.map { it.normalJourneyOnly() }))
+			assertEquals(setOf(11L, 15L), merged.readerJourney.map { it.mangaId }.toSet())
+			assertEquals(11L, merged.stats.single().mangaId)
+			assertEquals(listOf(canonical), files.filter { it.canReplace() })
+		}
+		val row = Json.encodeToString(ReaderJourneyBackup.serializer(), good)
+		val recovered = Json.recoverJourneyRows("""{"schema":6,"reader_journey":[{},$row]}""")
+		assertEquals(11L, checkNotNull(recovered).readerJourney.single().mangaId)
+	}
+
+	@Test
 	fun `legacy and duplicate snapshots cannot restore or relay unverified Journey records`() {
 		val old = SyncSnapshot(
 			schemaVersion = 5,

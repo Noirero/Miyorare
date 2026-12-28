@@ -12,7 +12,8 @@ import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.db.migrations.Migration46To47
 import org.koitharu.kotatsu.core.db.migrations.Migration47To48
 import org.koitharu.kotatsu.core.db.migrations.Migration56To57
-import org.koitharu.kotatsu.backup.local.data.normalBackupStatements
+import org.koitharu.kotatsu.backup.local.data.MiyorareAutoBackupAgent
+import java.io.File
 
 @RunWith(AndroidJUnit4::class)
 class MangaDatabaseTest {
@@ -32,7 +33,16 @@ class MangaDatabaseTest {
 
 	@Test
 	fun journeyUpgradeKeepsMixedBalanceAndExcludesItFromAndroidBackup() = runTest {
-		val database = Room.inMemoryDatabaseBuilder(context, MangaDatabase::class.java).build()
+		val dir = java.nio.file.Files.createTempDirectory(context.cacheDir.toPath(), "journey").toFile()
+		val source = File(dir, "source")
+		val database = Room.databaseBuilder(context, MangaDatabase::class.java, source.path)
+			.setJournalMode(androidx.room.RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING).build()
+		val agent = object : MiyorareAutoBackupAgent() {
+			init { attachBaseContext(this@MangaDatabaseTest.context) }
+			// Room passes the absolute staging path back through this context.
+			override fun getDatabasePath(name: String) = dir.resolve(name)
+			override fun getNoBackupFilesDir() = dir
+		}
 		try {
 			val sql = database.openHelper.writableDatabase
 			for (table in listOf("reader_journey_chapters", "reader_journey_achievements", "reader_journey_profile")) {
@@ -44,7 +54,34 @@ class MangaDatabaseTest {
 			sql.execSQL("INSERT INTO reader_journey_chapters VALUES (7,8,0,0,4,13,100,200)")
 			sql.execSQL("INSERT INTO reader_journey_profile VALUES (0,100,1,1,0,200)")
 			sql.execSQL("INSERT INTO reader_journey_achievements VALUES ('FIRST_CHAPTER',100)")
+			sql.execSQL("PRAGMA user_version = 56")
+			sql.query("PRAGMA wal_checkpoint(TRUNCATE)").closeAfterReading()
+			sql.execSQL("INSERT INTO favourite_categories VALUES (3,1,0,'private-secret','A',0,0,0,0,1)")
+			sql.execSQL("INSERT INTO manga(manga_id,title,url,public_url,rating,nsfw,cover_url,source) VALUES (7,'secret-title','u','u',0,0,'','x')")
+			sql.execSQL("INSERT INTO private_favourites(manga_id,category_id,sort_key,pinned,created_at,deleted_at) VALUES (7,3,1,0,1,0)")
+			sql.execSQL("INSERT INTO history(manga_id,created_at,updated_at,chapter_id,page,scroll,percent,deleted_at,chapters,space) VALUES (7,1,1,8,1,0,0,0,1,1)")
+			sql.execSQL("INSERT INTO chapter_progress VALUES (7,'x','private-url',1,1,0,10)")
+			val restored = agent.getDatabasePath("kotatsu-db")
+			for (suffix in listOf("-wal", "")) {
+				val part = File(source.path + suffix)
+				assertTrue(part.length() > 0)
+				android.os.ParcelFileDescriptor.open(part, android.os.ParcelFileDescriptor.MODE_READ_ONLY).use {
+					agent.onRestoreFile(it, part.length(), File(dir, "kotatsu-db$suffix"),
+						android.app.backup.BackupAgent.TYPE_FILE, 0, 0)
+				}
+				assertTrue(!restored.exists())
+			}
+			agent.finishDatabaseRestore()
+			val installed = Room.databaseBuilder(context, MangaDatabase::class.java, restored.path).build()
+			try {
+				assertEquals(100L, installed.getReaderJourneyDao().getProfile()?.totalXp)
+				assertEquals(1, installed.getHistoryDao().find(7)?.space)
+			} finally {
+				installed.close()
+			}
+			sql.execSQL("PRAGMA user_version = $DATABASE_VERSION")
 			Migration56To57().migrate(sql)
+			migrations.filter { it.startVersion >= 57 }.forEach { it.migrate(sql) }
 			val dao = database.getReaderJourneyDao()
 			assertEquals(100L, dao.getProfile()?.totalXp)
 			assertEquals(87L, dao.getProfile()?.carriedXp)
@@ -55,14 +92,29 @@ class MangaDatabaseTest {
 			dao.awardCompletion(8, 9, false, 0, 10, 260)
 			dao.rebuildProfileFromLedger()
 			assertEquals(110L, dao.getProfile()?.totalXp)
-			normalBackupStatements(57).forEach { sql.execSQL(it) }
-			assertEquals(10L, dao.getProfile()?.totalXp)
-			assertEquals(260L, dao.normalAwardsForExport().single().firstCompletedAt)
-			assertTrue(dao.legacyAwards().isEmpty())
+			val clean = File(dir, "clean")
+			agent.prepareNormalCopy(source, File(dir, "scratch"), clean)
+			assertTrue(!clean.readBytes().decodeToString().contains("private-secret"))
+			val copy = Room.databaseBuilder(context, MangaDatabase::class.java, clean.path).build()
+			try {
+				val normal = copy.getReaderJourneyDao()
+				assertEquals(10L, normal.getProfile()?.totalXp)
+				assertEquals(260L, normal.normalAwardsForExport().single().firstCompletedAt)
+				assertTrue(normal.legacyAwards().isEmpty())
+				for (table in listOf("history", "manga", "private_favourites", "favourite_categories", "chapter_progress")) {
+					copy.openHelper.readableDatabase.query("SELECT * FROM $table").use { assertEquals(0, it.count) }
+				}
+				assertEquals(110L, dao.getProfile()?.totalXp)
+			} finally {
+				copy.close()
+			}
 		} finally {
 			database.close()
+			dir.deleteRecursively()
 		}
 	}
+
+	private fun android.database.Cursor.closeAfterReading() = use { assertTrue(it.moveToFirst() && it.getInt(0) == 0) }
 
 	@Test
 	fun currentSchemaOpens() {
