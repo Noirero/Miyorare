@@ -25,6 +25,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.protobuf.ProtoBuf
 import org.koitharu.kotatsu.R
@@ -81,6 +82,7 @@ import org.koitharu.kotatsu.backup.local.data.LocalBackupRepository
 import org.koitharu.kotatsu.backup.local.data.GuardedAutoBackupAgent
 import org.koitharu.kotatsu.backup.local.data.RestoredTrackerProgress
 import org.koitharu.kotatsu.backup.local.data.model.MangaBackup
+import org.koitharu.kotatsu.backup.local.data.model.BackupPrimitive
 import org.koitharu.kotatsu.backup.local.data.model.BookmarkBackup
 import org.koitharu.kotatsu.backup.local.data.model.HistoryBackup
 import org.koitharu.kotatsu.backup.local.data.model.MangaWithChaptersBackup
@@ -113,6 +115,7 @@ import org.koitharu.kotatsu.stats.data.StatsEntity
 import org.koitharu.kotatsu.stats.data.StatsRepository
 import org.koitharu.kotatsu.stats.ui.StatsViewModel
 import org.koitharu.kotatsu.sync.data.model.SyncFavourite
+import org.koitharu.kotatsu.sync.data.model.SyncConfig
 import org.koitharu.kotatsu.sync.data.model.SyncContent
 import org.koitharu.kotatsu.sync.data.model.SyncHistory
 import org.koitharu.kotatsu.sync.data.model.SyncSnapshot
@@ -795,12 +798,17 @@ class LocalBackupIdentityTest {
 			chapters = listOf(MihonBackupChapter(url = "/fixture/unread/1", name = "UnreadFixtureChapter")),
 		)
 		val imported = mihonMangaId("MIHON_$source", item.url)
+		val prefs = PreferenceManager.getDefaultSharedPreferences(InstrumentationRegistry.getInstrumentation().targetContext)
+		val readKeys = FavouriteSpace.entries.map { chapterReadKey(imported, it) }
+		val before = prefs.all.filterKeys { it in readKeys }
 		val uri = writeReportingFixture(MihonBackup(backupManga = listOf(item)))
 		try {
 			val options = MihonBackupManager.Options(appSettings = false, sourceSettings = false, extensionRepoSettings = false)
 			mihonBackupManagerProvider.get().restoreBackup(uri, options, MihonRestoreTarget.PRIVATE)
 		} finally {
 			File(checkNotNull(uri.path)).delete()
+			check(prefs.edit().apply { readKeys.forEach { remove(it) }; putAll(before) }.commit())
+			check(prefs.all.filterKeys { it in readKeys } == before)
 		}
 		val history = database.getHistoryDao()
 		val chapters = database.getChaptersDao()
@@ -850,7 +858,12 @@ class LocalBackupIdentityTest {
 		val journey = database.getReaderJourneyDao()
 		for (id in fixtures.toList() + imported) journey.awardCompletion(id, 1, false, 0, 10, 123)
 		// A remote snapshot may still contain all the older Normal awards.
+		val pins = "fav_pinned_order_42"
 		val stale = SyncSnapshot(
+			config = SyncConfig(revision = 7, settings = mapOf(
+				pins to BackupPrimitive.StringValue("$normal,$privateOnly,$dual"),
+				"details_chapter_options_v1_manga_private_grouping" to BackupPrimitive.StringValue("blocked"),
+			)),
 			readerJourney = journey.getAllChapterAwards().map(::ReaderJourneyBackup),
 			favourites = database.getFavouritesDao().findAllForSync().map {
 				SyncFavourite(it, MangaBackup(checkNotNull(database.getMangaDao().find(it.mangaId))))
@@ -883,6 +896,7 @@ class LocalBackupIdentityTest {
 			val payload = json.encodeDrivePayload(stale, isolated, cache).decodeToString()
 			val drive = json.decodeFromString<SyncSnapshot>(payload)
 			assertEquals(allowed, drive.readerJourney.map { it.mangaId }.toSet())
+			assertEquals(mapOf(pins to BackupPrimitive.StringValue("$normal,$dual")), drive.config?.settings)
 			assertEquals(setOf(normal, dual), drive.favourites.filter { it.deletedAt == 0L }.map { it.mangaId }.toSet())
 			assertEquals(7, drive.history.single { it.mangaId == historyOnly }.page)
 			assertEquals(historyOnly, drive.bookmarks.single().bookmarks.single().chapterId)
@@ -1026,6 +1040,85 @@ class LocalBackupIdentityTest {
 				assertEquals(removed, key.categoryId)
 				assertEquals(now, key.deletedAt)
 			}
+		}
+	}
+
+	@Test
+	fun zipAndDriveKeepNormalChapterSettingsAndFilterLegacyPinValuesWithoutLosingUndo() = runTest {
+		val prefs = PreferenceManager.getDefaultSharedPreferences(InstrumentationRegistry.getInstrumentation().targetContext)
+		val normal = database.getFavouriteCategoriesDao().insert(category("Normal fixture", 1))
+		val hidden = database.getFavouriteCategoriesDao().insert(category("Private fixture", 2, FavouriteSpace.PRIVATE))
+		for (id in 101L..104L) {
+			database.getMangaDao().upsert(manga(id, "Fixture$id", "/fixture/$id"))
+			if (id <= 103L) database.getFavouritesDao().upsert(FavouriteEntity(id, normal, 1, false, 1, if (id == 102L) 2L else 0L))
+			if (id >= 102L) database.getPrivateFavouritesDao().upsert(PrivateFavouriteEntity(id, hidden, 1, false, 1, 0))
+		}
+		val pins = "fav_pinned_order_42"
+		val legacy = "chapter_page_reset_stamp_101_1"
+		val expected = buildMap<String, BackupPrimitive> {
+			put(pins, BackupPrimitive.StringValue("101,103"))
+			put(legacy, BackupPrimitive.LongValue(-4))
+			put("chapter_page_reset_stamp_103_2_0", BackupPrimitive.LongValue(5))
+			for (type in listOf("manga", "novel")) {
+				put("details_chapter_options_v1_${type}_normal", BackupPrimitive.StringValue("normal"))
+				put("details_chapter_options_v1_${type}_normal_grouping", BackupPrimitive.StringValue("normal-group"))
+			}
+		}
+		val blocked = buildMap<String, BackupPrimitive> {
+			put("chapter_page_reset_stamp_101_1_1", BackupPrimitive.LongValue(-8))
+			for (type in listOf("manga", "novel")) {
+				put("details_chapter_options_v1_${type}_private", BackupPrimitive.StringValue("blocked"))
+				put("details_chapter_options_v1_${type}_private_grouping", BackupPrimitive.StringValue("blocked-group"))
+			}
+		}
+		val old = expected + blocked + (pins to BackupPrimitive.StringValue("101,102,103"))
+		val keys = old.keys
+		fun snapshot() = prefs.all.filterKeys { it in keys }
+		val before = snapshot()
+		fun replace(values: Map<String, *>) {
+			check(prefs.edit().apply { keys.forEach { remove(it) }; putAll(values) }.commit())
+			check(snapshot() == values)
+		}
+		val zipJson = Json { classDiscriminator = "_t" }
+		val driveJson = Json { encodeDefaults = true }
+		try {
+			val original = old.mapValues { it.value.rawValue() }
+			replace(original)
+			val zip = ByteArrayOutputStream()
+			ZipOutputStream(zip).use { repository.createBackup(it, null, setOf(BackupSection.SETTINGS)) }
+			ZipInputStream(zip.toByteArray().inputStream()).use { input ->
+				while (checkNotNull(input.nextEntry).name != BackupSection.SETTINGS.entryName) input.closeEntry()
+				val settings = zipJson.decodeFromString<Map<String, BackupPrimitive>>(input.readBytes().decodeToString())
+				check(settings.filterKeys { it in keys } == expected)
+			}
+			val remote = SyncSnapshot(config = SyncConfig(revision = 7, settings = old))
+			val owners = database.getMangaDao().privateOnlyExportIds().toSet()
+			assertEquals(setOf(102L, 104L), owners)
+			val payload = driveJson.encodeDrivePayload(remote, owners)
+			assertEquals(expected, driveJson.decodeFromString<SyncSnapshot>(payload.decodeToString()).config?.settings)
+			check(snapshot() == original)
+
+			// A different local Private-only pin must survive, but the incoming 102 must never be applied.
+			val local = blocked.mapValues { if (it.value is BackupPrimitive.LongValue) 11L else "local" } +
+				(pins to "99,104")
+			val restored = expected.mapValues { it.value.rawValue() } + local + (pins to "101,104,103")
+			replace(local)
+			val legacyZip = ByteArrayOutputStream()
+			ZipOutputStream(legacyZip).use { output ->
+				output.putNextEntry(ZipEntry(BackupSection.SETTINGS.entryName))
+				output.write(zipJson.encodeToString(old).encodeToByteArray())
+				output.closeEntry()
+			}
+			ZipInputStream(legacyZip.toByteArray().inputStream()).use { input ->
+				assertTrue(repository.restoreBackup(input, setOf(BackupSection.SETTINGS), null).isAllSuccess)
+			}
+			check(snapshot() == restored)
+			replace(local)
+			val legacyDrive = driveJson.decodeFromString<SyncSnapshot>(driveJson.encodeToString(remote))
+			drive.applyToDatabase(legacyDrive, remoteConfigWon = true, enabled = setOf(SyncContent.SETTINGS))
+			check(snapshot() == restored)
+		} finally {
+			replace(before)
 		}
 	}
 

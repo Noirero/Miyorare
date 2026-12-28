@@ -61,7 +61,7 @@ import org.koitharu.kotatsu.backup.local.domain.BackupSection
 import org.koitharu.kotatsu.backup.local.domain.CustomCoverCodec
 import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.core.prefs.AppSettings
-import org.koitharu.kotatsu.core.prefs.portableSettings
+import org.koitharu.kotatsu.core.prefs.isMangaPinOrder
 import org.koitharu.kotatsu.download.domain.DownloadDestinationStore
 import org.koitharu.kotatsu.download.domain.maintenance.DownloadMaintenanceUseCase
 import org.koitharu.kotatsu.download.domain.maintenance.DownloadPathHint
@@ -317,6 +317,7 @@ class LocalBackupRepository @Inject constructor(
 		var entry = input.nextEntry
 		var result = CompositeResult.EMPTY
 		var privateFavouritesEntrySeen = false
+		val pendingPins = if (restorePrivateFavourites) mutableMapOf<String, BackupPrimitive>() else null
 		var downloadPathHints = emptyList<DownloadPathHintBackup>()
 		val restoredMangaIds = HashSet<Long>()
 		val restoredLinks = HashMap<Long, MutableSet<RestoredLink>>()
@@ -445,7 +446,7 @@ class LocalBackupRepository @Inject constructor(
 						}
 					}
 
-					BackupSection.SETTINGS -> restoreAppSettings(input)
+					BackupSection.SETTINGS -> restoreAppSettings(input, pendingPins)
 					BackupSection.SETTINGS_READER_GRID -> restoreReaderGridSettings(input)
 
 					BackupSection.SOURCES -> input.readJsonArray<SourceBackup>(serializer()).restoreToDb(onBatchProcessed = { count -> reportProcessed(count) }) {
@@ -537,6 +538,12 @@ class LocalBackupRepository @Inject constructor(
 		}
 		if (restorePrivateFavourites && !privateFavouritesEntrySeen) {
 			result += CompositeResult.failure(IllegalStateException("Private favourites payload is missing from this backup"))
+		}
+		// A ZIP may list settings before Private memberships. Check again once both are known.
+		if (!pendingPins.isNullOrEmpty()) {
+			result += CompositeResult.EMPTY + runCatchingCancellable {
+				settings.restoreNormalSettings(pendingPins, database.getMangaDao().privateOnlyExportIds().toSet())
+			}
 		}
 		if (restoredLinks.isNotEmpty() || historyConflicts.isNotEmpty()) {
 			restoredLinks.keys.retainAll(restoredMangaIds)
@@ -1092,8 +1099,9 @@ class LocalBackupRepository @Inject constructor(
 	private fun parseContentType(value: String?): FavouriteContentType? =
 		value?.let { runCatching { FavouriteContentType.valueOf(it) }.getOrNull() }
 
-	private fun dumpAppSettings(): Map<String, BackupPrimitive> {
-		return settings.getAllValues().portableSettings().mapNotNullToBackupValues()
+	private suspend fun dumpAppSettings(): Map<String, BackupPrimitive> {
+		return settings.getAllValues().mapNotNullToBackupValues()
+			.normalAppSettings(database.getMangaDao().privateOnlyExportIds().toSet())
 	}
 
 	private fun dumpReaderGridSettings(): Map<String, BackupPrimitive> {
@@ -1545,10 +1553,16 @@ class LocalBackupRepository @Inject constructor(
 		return result
 	}
 
-	private fun restoreAppSettings(input: InputStream): CompositeResult {
+	private suspend fun restoreAppSettings(input: InputStream, pendingPins: MutableMap<String, BackupPrimitive>?): CompositeResult {
 		return runCatchingCancellable {
 			val map = json.decodeFromStream<Map<String, BackupPrimitive>>(input)
-			settings.upsertAll(map.portableSettings().toRawMap())
+			val privateOnly = database.getMangaDao().privateOnlyExportIds().toSet()
+			if (pendingPins == null) {
+				settings.restoreNormalSettings(map, privateOnly)
+			} else {
+				pendingPins.putAll(map.filterKeys { it.isMangaPinOrder() }.normalAppSettings(privateOnly))
+				settings.restoreNormalSettings(map.filterKeys { !it.isMangaPinOrder() }, privateOnly)
+			}
 		}.let { CompositeResult.EMPTY + it }
 	}
 
