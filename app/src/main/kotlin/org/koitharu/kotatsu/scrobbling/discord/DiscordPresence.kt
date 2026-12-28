@@ -92,6 +92,7 @@ data class DiscordPresence(
 	val startedAtMillis: Long = 0L,
 	val activity: DiscordActivity = DiscordActivity.WATCHING,
 	val memberDisplay: DiscordMemberDisplay = DiscordMemberDisplay.NAME,
+	val isGeneric: Boolean = false,
 ) : DiscordReadingResult {
 	val memberText: String get() = when (memberDisplay) {
 		DiscordMemberDisplay.NAME -> DEFAULT_DISCORD_NAME
@@ -115,6 +116,7 @@ object DiscordPresenceFormatter {
 		input: DiscordPresenceInput,
 	): DiscordPresence = DiscordPresence(
 		details = labels.generic,
+		isGeneric = true,
 		buttons = if (options.showButton) listOf(DiscordButton(labels.button, BUTTON_URL)) else emptyList(),
 		startedAtMillis = input.startedAtMillis,
 		activity = options.activity,
@@ -260,15 +262,15 @@ object DiscordPresenceGate {
 			input.scheduleEnabled && !inSchedule(input) -> hide(DiscordSuppression.HOURS)
 			input.isIncognito -> hide(DiscordSuppression.INCOGNITO)
 			input.isPeek -> hide(DiscordSuppression.PEEK)
-			input.isPrivateSpace || input.isPrivateOnly -> when (input.privateBehaviour) {
-				DiscordPrivateBehaviour.GENERIC -> DiscordGateResult(DiscordGateDecision.SHOW_GENERIC)
-				DiscordPrivateBehaviour.EMPTY -> hide(DiscordSuppression.PRIVATE)
-			}
 			input.isNsfw && input.skipNsfw -> hide(DiscordSuppression.NSFW)
 			input.sourceCandidates.any { it.trim().lowercase() in input.hiddenSources } ->
 				hide(DiscordSuppression.SOURCE)
 			input.categoryNames.any { it.trim().lowercase() in input.hiddenCategories } ->
 				hide(DiscordSuppression.CATEGORY)
+			input.isPrivateSpace || input.isPrivateOnly -> when (input.privateBehaviour) {
+				DiscordPrivateBehaviour.GENERIC -> DiscordGateResult(DiscordGateDecision.SHOW_GENERIC)
+				DiscordPrivateBehaviour.EMPTY -> hide(DiscordSuppression.PRIVATE)
+			}
 			else -> DiscordGateResult(DiscordGateDecision.SHOW)
 		}
 	}

@@ -5,6 +5,12 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PortableSettingsTest {
+	@Test fun discordDisplayCanSyncWithoutSharingConsentOrRecipient() {
+		val display = mapOf(AppSettings.KEY_DISCORD_PROFILE to "COMPACT", AppSettings.KEY_DISCORD_SHOW_PAGE to false)
+		val oldBackup = display + mapOf(AppSettings.KEY_DISCORD_RPC to true, AppSettings.KEY_DISCORD_PROVIDER to "org.example.chat")
+		assertEquals(display, oldBackup.portableSettings())
+	}
+
 	@Test fun normalCategoryGroupAndVirtualPinsRoundTripWithoutPrivateIds() {
 		val prefix = AppSettings.KEY_FAVORITES_PINNED
 		val ids = listOf(0L, 42L, -1L, Long.MIN_VALUE, Long.MIN_VALUE + 1, 1L shl 61)

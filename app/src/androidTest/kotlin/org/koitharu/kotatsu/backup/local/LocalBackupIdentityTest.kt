@@ -45,6 +45,7 @@ import org.koitharu.kotatsu.backup.model.MihonStringPreferenceValue
 import org.koitharu.kotatsu.core.prefs.RestoredPreferencePolicy
 import org.koitharu.kotatsu.scrobbling.discord.DiscordActivity
 import org.koitharu.kotatsu.scrobbling.discord.DiscordMemberDisplay
+import org.koitharu.kotatsu.scrobbling.discord.DiscordRestore
 import org.koitharu.kotatsu.core.prefs.SourceSettings
 import org.koitharu.kotatsu.core.util.ext.putAll
 import org.koitharu.kotatsu.mihon.model.mihonMangaId
@@ -76,7 +77,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.koitharu.kotatsu.backup.local.data.LocalBackupRepository
-import org.koitharu.kotatsu.backup.local.data.MiyorareAutoBackupAgent
+import org.koitharu.kotatsu.backup.local.data.GuardedAutoBackupAgent
 import org.koitharu.kotatsu.backup.local.data.RestoredTrackerProgress
 import org.koitharu.kotatsu.backup.local.data.model.MangaBackup
 import org.koitharu.kotatsu.backup.local.domain.BackupSection
@@ -88,6 +89,7 @@ import org.koitharu.kotatsu.core.db.entity.toManga
 import org.koitharu.kotatsu.core.model.MissingMangaSource
 import org.koitharu.kotatsu.core.db.entity.MangaPrefsEntity
 import org.koitharu.kotatsu.core.prefs.AppSettings
+import org.koitharu.kotatsu.core.prefs.IsolatedPreferencesContext
 import org.koitharu.kotatsu.details.data.ChapterProgressEntity
 import org.koitharu.kotatsu.favourites.domain.FavouriteUnreadCounter
 import org.koitharu.kotatsu.favourites.data.FavouriteCategoryEntity
@@ -1079,7 +1081,7 @@ class LocalBackupIdentityTest {
 		val context = InstrumentationRegistry.getInstrumentation().targetContext
 		val prefs = PreferenceManager.getDefaultSharedPreferences(context)
 		val keys = setOf(AppSettings.KEY_DISCORD_ACTIVITY, AppSettings.KEY_DISCORD_ACTIVITY_NAME,
-			AppSettings.KEY_DISCORD_MEMBER_DISPLAY, AppSettings.KEY_DISCORD_PROVIDER)
+			AppSettings.KEY_DISCORD_MEMBER_DISPLAY, AppSettings.KEY_DISCORD_PROVIDER, AppSettings.KEY_DISCORD_RPC)
 		val previous = prefs.all.filterKeys { it in keys }
 		val oldProvider = context.getSharedPreferences("discord_provider", android.content.Context.MODE_PRIVATE)
 		val previousProvider = oldProvider.getString("package", null)
@@ -1097,12 +1099,20 @@ class LocalBackupIdentityTest {
 
 			settings.discordProviderPackage = "org.example.chat"
 			prefs.edit()
+				.putBoolean(AppSettings.KEY_DISCORD_RPC, false)
 				.putString(AppSettings.KEY_DISCORD_ACTIVITY, DiscordActivity.LISTENING.name)
 				.putString(AppSettings.KEY_DISCORD_ACTIVITY_NAME, "{title} · {source}")
 				.putString(AppSettings.KEY_DISCORD_MEMBER_DISPLAY, DiscordMemberDisplay.CHAPTER.name)
 				.commit()
 			val backup = ByteArrayOutputStream()
 			ZipOutputStream(backup).use { repository.createBackup(it, null) }
+			ZipInputStream(backup.toByteArray().inputStream()).use { input ->
+				while (checkNotNull(input.nextEntry).name != BackupSection.SETTINGS.entryName) input.closeEntry()
+				val exported = input.readBytes().toString(Charsets.UTF_8)
+				assertFalse(exported.contains("\"${AppSettings.KEY_DISCORD_RPC}\""))
+				assertFalse(exported.contains(AppSettings.KEY_DISCORD_PROVIDER))
+			}
+			oldProvider.edit().remove("package").commit()
 			prefs.edit().apply { keys.forEach { remove(it) } }.commit()
 			assertEquals(defaults, settings.discordPresenceOptions())
 			ZipInputStream(backup.toByteArray().inputStream()).use { input ->
@@ -1113,13 +1123,24 @@ class LocalBackupIdentityTest {
 					memberDisplay = DiscordMemberDisplay.CHAPTER),
 				settings.discordPresenceOptions(),
 			)
-			assertEquals("org.example.chat", settings.discordProviderPackage)
+			assertNull(settings.discordProviderPackage)
 			assertFalse(prefs.contains(AppSettings.KEY_DISCORD_ACTIVITY_NAME))
+			assertFalse(settings.isDiscordRpcEnabled)
+			assertNull(settings.confirmedDiscordProvider)
+			val legacy = ByteArrayOutputStream()
+			ZipOutputStream(legacy).use { output ->
+				output.putNextEntry(ZipEntry(BackupSection.SETTINGS.entryName))
+				output.write("""{"discord_rpc":{"_t":"bool","v":true},"discord_provider_package":{"_t":"string","v":"org.example.chat"}}""".toByteArray())
+			}
+			ZipInputStream(legacy.toByteArray().inputStream()).use { input ->
+				assertTrue(repository.restoreBackup(input, setOf(BackupSection.SETTINGS), null).isAllSuccess)
+			}
+			assertFalse(settings.isDiscordRpcEnabled)
+			assertNull(settings.confirmedDiscordProvider)
+			settings.discordProviderPackage = "org.example.chat"
 			assertEquals("org.example.chat", settings.confirmedDiscordProvider)
 			oldProvider.edit().remove("package").commit()
 			assertEquals("", settings.confirmedDiscordProvider)
-			settings.discordProviderPackage = "org.example.chat"
-			assertEquals("org.example.chat", settings.confirmedDiscordProvider)
 		} finally {
 			oldProvider.edit().putString("package", previousProvider).commit()
 			prefs.edit().apply { keys.forEach { remove(it) }; putAll(previous) }.commit()
@@ -1194,34 +1215,90 @@ class LocalBackupIdentityTest {
 	}
 
 	@Test
-	fun androidRestoreDiscardsLegacyDiscordToken() {
-		val context = InstrumentationRegistry.getInstrumentation().targetContext
-		val prefs = PreferenceManager.getDefaultSharedPreferences(context)
-		val key = AppSettings.KEY_DISCORD_TOKEN
-		val otherKey = AppSettings.KEY_DISCORD_RPC_SKIP_NSFW
-		val previousOtherValue = prefs.all[otherKey] as? Boolean
-		val agent = object : MiyorareAutoBackupAgent() {
-			init {
-				attachBaseContext(context)
+	fun databaseFailuresCannotBypassDiscordSanitization() {
+		val app = InstrumentationRegistry.getInstrumentation().targetContext
+		for (failure in listOf(
+			android.database.sqlite.SQLiteDatabaseCorruptException("Corrupt database"),
+			java.io.IOException("Destination occupied"),
+			IllegalStateException("Migration failed"),
+		)) {
+			IsolatedPreferencesContext(app).use { context ->
+				val prefs = context.defaultPreferences
+				val choice = context.getSharedPreferences("discord_provider", Context.MODE_PRIVATE)
+				check(choice.edit().putString("package", "org.example.chat").commit())
+				val backup = File(context.fileFor(choice).path + ".bak")
+				context.fileFor(choice).copyTo(backup)
+				check(prefs.edit().putBoolean(AppSettings.KEY_DISCORD_RPC, true)
+					.putString(AppSettings.KEY_DISCORD_PROVIDER, "org.example.chat").commit())
+				val agent = object : GuardedAutoBackupAgent() {
+					init { attachBaseContext(context) }
+					override fun finishRestore() {
+						assertFalse(prefs.contains(AppSettings.KEY_DISCORD_RPC))
+						assertFalse(prefs.contains(AppSettings.KEY_DISCORD_PROVIDER))
+						assertTrue(choice.all.isEmpty())
+						assertFalse(backup.exists())
+						throw failure
+					}
+				}
+				assertTrue(runCatching { agent.onRestoreFinished() }.exceptionOrNull() === failure)
+				val restored = AppSettings(context)
+				assertFalse(restored.isDiscordRpcEnabled)
+				assertNull(restored.discordProviderPackage)
+				assertNull(restored.confirmedDiscordProvider)
 			}
 		}
-		assertEquals(MiyorareAutoBackupAgent::class.java.name, context.applicationInfo.backupAgentName)
+	}
 
-		try {
-			assertTrue(prefs.edit().putString(key, "fixture-restored-token")
-				.putString(AppSettings.KEY_DISCORD_ACTIVITY_NAME, "{source}").putBoolean(otherKey, true).commit())
+	@Test
+	fun interruptedRestoreRetriesCleanupBeforeLegacyRecipientMigration() {
+		val app = InstrumentationRegistry.getInstrumentation().targetContext
+		IsolatedPreferencesContext(app).use { context ->
+			val prefs = context.defaultPreferences
+			val choice = context.getSharedPreferences("discord_provider", Context.MODE_PRIVATE)
+			check(choice.edit().putString("package", "org.example.chat").commit())
+			check(prefs.edit().putBoolean(AppSettings.KEY_DISCORD_RPC, true).commit())
+			val marker = DiscordRestore.pending(context)
+			DiscordRestore.begin(marker)
+			val restored = AppSettings(context)
+			assertFalse(restored.isDiscordRpcEnabled)
+			assertNull(restored.confirmedDiscordProvider)
+			assertFalse(marker.exists())
+			assertFalse(prefs.contains(AppSettings.KEY_DISCORD_PROVIDER))
+			assertTrue(choice.all.isEmpty())
+		}
+	}
 
-			agent.onRestoreFinished()
-
-			assertFalse(prefs.contains(AppSettings.KEY_DISCORD_ACTIVITY_NAME))
-			assertFalse(prefs.contains(key))
-			assertTrue(prefs.getBoolean(otherKey, false))
-		} finally {
-			val editor = prefs.edit()
-			editor.remove(key)
-			if (previousOtherValue == null) editor.remove(otherKey)
-			else editor.putBoolean(otherKey, previousOtherValue)
-			editor.apply()
+	@Test
+	fun androidRestoreDropsDiscordConsentAndLegacyTokenButAnUpdateKeepsConsent() {
+		val app = InstrumentationRegistry.getInstrumentation().targetContext
+		assertEquals(GuardedAutoBackupAgent::class.java.name, app.applicationInfo.backupAgentName)
+		IsolatedPreferencesContext(app).use { context ->
+			val prefs = context.defaultPreferences
+			val choice = context.getSharedPreferences("discord_provider", android.content.Context.MODE_PRIVATE)
+			val agent = object : GuardedAutoBackupAgent() {
+				init { attachBaseContext(context) }
+			}
+			AppSettings(context).discordProviderPackage = "org.example.chat"
+			assertTrue(prefs.edit().putBoolean(AppSettings.KEY_DISCORD_RPC, true).commit())
+			val updated = AppSettings(context)
+			assertTrue(updated.isDiscordRpcEnabled)
+			assertEquals("org.example.chat", updated.confirmedDiscordProvider)
+			for (legacy in listOf(true, false)) {
+				assertTrue(prefs.edit().putString(AppSettings.KEY_DISCORD_TOKEN, "fixture-restored-token")
+					.putString(AppSettings.KEY_DISCORD_ACTIVITY_NAME, "{source}")
+					.putBoolean(AppSettings.KEY_DISCORD_RPC_SKIP_NSFW, true)
+					.putBoolean(AppSettings.KEY_DISCORD_RPC, true)
+					.putString(AppSettings.KEY_DISCORD_PROVIDER, "org.example.chat").commit())
+				if (legacy) assertTrue(choice.edit().putString("package", "org.example.chat").commit())
+				agent.onRestoreFinished()
+				assertFalse(prefs.contains(AppSettings.KEY_DISCORD_TOKEN))
+				assertFalse(prefs.contains(AppSettings.KEY_DISCORD_ACTIVITY_NAME))
+				assertTrue(choice.all.isEmpty())
+				val restored = AppSettings(context)
+				assertFalse(restored.isDiscordRpcEnabled)
+				assertNull(restored.confirmedDiscordProvider)
+				assertTrue(restored.isDiscordRpcSkipNsfw)
+			}
 		}
 	}
 

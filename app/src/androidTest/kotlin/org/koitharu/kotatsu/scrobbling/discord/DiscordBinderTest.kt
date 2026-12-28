@@ -66,7 +66,11 @@ class DiscordBinderTest {
 			assertEquals(0, settings.discordScheduleStartMinute)
 			assertEquals("", settings.discordHiddenCategories)
 			settings.discordProviderPackage = fixture.packageName
-			settings.upsertAll(mapOf(AppSettings.KEY_DISCORD_RPC to true, AppSettings.KEY_DISCORD_PROFILE to "COMPACT"))
+			settings.upsertAll(mapOf(AppSettings.KEY_DISCORD_RPC to true, AppSettings.KEY_DISCORD_PROFILE to "COMPACT",
+				AppSettings.KEY_DISCORD_PROVIDER to "com.discord"))
+			assertFalse(settings.isDiscordRpcEnabled)
+			assertEquals(fixture.packageName, settings.confirmedDiscordProvider)
+			prefs.edit().putBoolean(AppSettings.KEY_DISCORD_RPC, true).apply()
 			assertTrue(settings.isDiscordRpcEnabled)
 			settings.upsertAll(mapOf(
 				AppSettings.KEY_DISCORD_RPC to true,

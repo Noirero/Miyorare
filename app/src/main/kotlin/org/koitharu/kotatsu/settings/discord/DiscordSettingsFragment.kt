@@ -453,14 +453,11 @@ private fun DiscordTransportStatus.message() = when (this) {
 	DiscordTransportStatus.TEST_PASSED -> R.string.discord_status_test_passed
 	DiscordTransportStatus.READY -> R.string.discord_status_ready
 	DiscordTransportStatus.WAITING_READER -> R.string.discord_status_waiting
-	DiscordTransportStatus.HIDDEN -> R.string.discord_status_hidden
-	DiscordTransportStatus.PRIVATE -> R.string.discord_hidden_private
-	DiscordTransportStatus.INCOGNITO -> R.string.discord_hidden_incognito
-	DiscordTransportStatus.PEEK -> R.string.discord_hidden_peek
+	// Normal settings must not identify a reader's space, mode or content.
+	DiscordTransportStatus.HIDDEN, DiscordTransportStatus.PRIVATE, DiscordTransportStatus.INCOGNITO,
+	DiscordTransportStatus.PEEK, DiscordTransportStatus.CATEGORY, DiscordTransportStatus.SOURCE,
+	DiscordTransportStatus.NSFW -> R.string.discord_status_hidden
 	DiscordTransportStatus.HOURS -> R.string.discord_hidden_hours
-	DiscordTransportStatus.CATEGORY -> R.string.discord_hidden_category
-	DiscordTransportStatus.SOURCE -> R.string.discord_hidden_source
-	DiscordTransportStatus.NSFW -> R.string.discord_hidden_nsfw
 	DiscordTransportStatus.CLEARING -> R.string.discord_clearing
 	DiscordTransportStatus.CLEAR_FAILED -> R.string.discord_failure_clear
 	DiscordTransportStatus.ENDED -> R.string.discord_status_ended
