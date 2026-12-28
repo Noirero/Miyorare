@@ -2,6 +2,7 @@ package org.koitharu.kotatsu.details.data
 
 import org.koitharu.kotatsu.core.model.MangaHistory
 import org.koitharu.kotatsu.core.model.isLocal
+import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.parsers.model.Manga
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -25,8 +26,8 @@ class DetailsNavigationCache @Inject constructor() {
 			size > MAX_LOCAL_ENTRIES
 	}
 
-	private val histories = object : LinkedHashMap<Long, MangaHistory>(MAX_HISTORY_ENTRIES, 0.75f, true) {
-		override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, MangaHistory>?): Boolean =
+	private val histories = object : LinkedHashMap<Long, Pair<FavouriteSpace, MangaHistory>>(MAX_HISTORY_ENTRIES, 0.75f, true) {
+		override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, Pair<FavouriteSpace, MangaHistory>>?): Boolean =
 			size > MAX_HISTORY_ENTRIES
 	}
 
@@ -34,19 +35,20 @@ class DetailsNavigationCache @Inject constructor() {
 	fun getLocalManga(mangaId: Long): Manga? = localSnapshots[mangaId]
 
 	@Synchronized
-	fun getHistory(mangaId: Long): MangaHistory? = histories[mangaId]
+	fun getHistory(mangaId: Long, space: FavouriteSpace = FavouriteSpace.NORMAL): MangaHistory? =
+		histories[mangaId]?.takeIf { it.first == space }?.second
 
 	@Synchronized
 	fun containsLocalManga(mangaId: Long): Boolean = localSnapshots.containsKey(mangaId)
 
 	@Synchronized
-	fun updateHistory(mangaIds: Collection<Long>, history: (Long) -> MangaHistory?) {
+	fun updateHistory(mangaIds: Collection<Long>, space: FavouriteSpace = FavouriteSpace.NORMAL, history: (Long) -> MangaHistory?) {
 		for (mangaId in mangaIds) {
 			val value = history(mangaId)
 			if (value == null) {
 				histories.remove(mangaId)
 			} else {
-				histories[mangaId] = value
+				histories[mangaId] = space to value
 			}
 		}
 	}
