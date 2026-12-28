@@ -88,6 +88,7 @@ class FavouriteUnreadCounter @Inject constructor(
         val ids = mangaIds.distinct()
         val histories = ids.chunked(DB_QUERY_BATCH_SIZE)
             .flatMap { database.getHistoryDao().findByIds(it) }
+            .filter { it.space == space.dbValue }
             .associateBy { it.mangaId }
         if (!includeUnread) return Snapshot(histories, emptyMap(), legacyNovelIds = legacyNovelIds)
 
@@ -124,7 +125,7 @@ class FavouriteUnreadCounter @Inject constructor(
                 (chosen.size - oldUnread).coerceIn(0, chosen.size)
             } else {
                 countReadChapters(
-                    chosen, visited[id].orEmpty(), settings.getChapterReadOverrides(id),
+                    chosen, visited[id].orEmpty(), settings.getChapterReadOverrides(id, space),
                     histories[id]?.chapterId,
                 )
             }

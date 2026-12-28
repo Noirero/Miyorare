@@ -1,6 +1,7 @@
 package org.koitharu.kotatsu.reader.ui
 
 import android.app.assist.AssistContent
+import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import android.os.Build
@@ -21,6 +22,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.core.graphics.Insets
+import androidx.core.util.Consumer
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.isGone
@@ -84,7 +86,9 @@ import org.koitharu.kotatsu.databinding.ActivityReaderBinding
 import org.koitharu.kotatsu.details.ui.ChapterPersonalEditor
 import org.koitharu.kotatsu.details.ui.pager.ChaptersPagesViewModel
 import org.koitharu.kotatsu.details.ui.pager.pages.PagesSavedObserver
+import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.local.data.isEpub
+import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.parsers.model.MangaChapter
 import org.koitharu.kotatsu.reader.data.TapGridSettings
 import org.koitharu.kotatsu.reader.domain.TapGridArea
@@ -105,6 +109,17 @@ import org.koitharu.kotatsu.settings.compose.MiyorareTheme
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import androidx.appcompat.R as appcompatR
+
+internal fun readerLoadErrorHandler(
+    hasPages: () -> Boolean,
+    reload: () -> Unit,
+    navigateUp: () -> Unit,
+) = Consumer<Boolean> { resolved ->
+    if (resolved) reload() else if (!hasPages()) navigateUp()
+}
+
+internal fun readerParentIntent(context: Context, manga: Manga?, space: FavouriteSpace): Intent? =
+    manga?.let { AppRouter.detailsIntent(context, it, space) }
 
 @AndroidEntryPoint
 class ReaderActivity :
@@ -292,13 +307,11 @@ class ReaderActivity :
                 host = viewBinding.container,
                 fragment = null,
                 resolver = exceptionResolver,
-                onResolved = { isResolved ->
-                    if (isResolved) {
-                        viewModel.reload()
-                    } else if (viewModel.content.value.pages.isEmpty()) {
-                        dispatchNavigateUp()
-                    }
-                },
+                onResolved = readerLoadErrorHandler(
+                    hasPages = { viewModel.content.value.pages.isNotEmpty() },
+                    reload = { viewModel.reload() },
+                    navigateUp = ::dispatchNavigateUp,
+                ),
             ),
         )
         viewModel.onError.observeEvent(
@@ -410,10 +423,8 @@ class ReaderActivity :
         applyDoubleModeAuto()
     }
 
-    override fun getParentActivityIntent(): Intent? {
-        val manga = viewModel.getMangaOrNull() ?: return null
-        return AppRouter.detailsIntent(this, manga)
-    }
+    override fun getParentActivityIntent(): Intent? =
+        readerParentIntent(this, viewModel.getMangaOrNull(), viewModel.favouriteSpace)
 
     override fun onUserInteraction() {
         super.onUserInteraction()

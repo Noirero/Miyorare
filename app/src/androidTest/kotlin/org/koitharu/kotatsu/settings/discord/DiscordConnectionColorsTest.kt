@@ -11,6 +11,11 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -51,6 +56,42 @@ class DiscordConnectionColorsTest {
 			DiscordProvider("com.discord", "Service", 1, "Discord"),
 			DiscordProvider("org.example.chat", "Service", 2, "II-Discord"),
 		), "com.discord")
+	}
+
+	@Test
+	fun customRedRecoveryKeepsSharingOff() = checkRecovery(MiyorareThemePreset.CUSTOM)
+
+	@Test
+	fun emeraldRecoveryKeepsSharingOff() = checkRecovery(MiyorareThemePreset.EMERALD)
+
+	private fun checkRecovery(preset: MiyorareThemePreset) {
+		val colors = colorsFor(preset)
+		val context = InstrumentationRegistry.getInstrumentation().targetContext
+		val pending = mutableStateOf(true)
+		val stored = mutableStateOf(true)
+		var changes = 0
+		compose.setContent {
+			MaterialTheme(colorScheme = colors) {
+				DiscordRpcSwitch(stored.value, pending.value) {
+					changes++
+					stored.value = it
+				}
+			}
+		}
+		val toggle = compose.onNode(isToggleable(), useUnmergedTree = true)
+		toggle.assertIsNotEnabled().assertIsOff()
+		val message = context.getString(R.string.discord_restore_pending)
+		compose.onNodeWithText(message).assertIsDisplayed()
+		assertEquals(colors.onSurfaceVariant.copy(alpha = 0.48f).toArgb(), textColor(message))
+		compose.runOnIdle {
+			stored.value = false
+			pending.value = false
+		}
+		compose.onNodeWithText(message).assertDoesNotExist()
+		toggle.assertIsEnabled().assertIsOff()
+		compose.runOnIdle { assertEquals(0, changes) }
+		toggle.performClick().assertIsOn()
+		compose.runOnIdle { assertEquals(1, changes) }
 	}
 
 	@Test

@@ -32,3 +32,10 @@ data class HistoryEntity(
 	@ColumnInfo(name = "chapters") val chaptersCount: Int,
 	@ColumnInfo(name = "space", index = true, defaultValue = "0") val space: Int = FavouriteSpace.NORMAL.dbValue,
 )
+
+// ZIP and Drive carry Normal history only. Membership cannot grant access to another cursor,
+// even when the title is on both shelves or the local row is a tombstone.
+internal fun HistoryEntity.canImportOver(local: HistoryEntity?): Boolean =
+	space == FavouriteSpace.NORMAL.dbValue && (local == null || local.space == space)
+
+internal const val HISTORY_OWNER_CONFLICT = "Skipped history: incompatible reading space"

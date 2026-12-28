@@ -31,7 +31,9 @@ class MigrationLosslessContractTest {
 			"getReaderJourneyDao()",
 			"getTrackLogsDao()",
 			"getFavouriteDownloadIndexDao()",
-			"getChapterReadOverrides(oldManga.id)",
+			"FavouriteSpace.entries.mapNotNull{space->",
+			"getChapterReadOverrides(oldManga.id,space)",
+			"getChapterReadOverrides(newManga.id,space)",
 			"migrateScrobblingRows(oldId,newId)",
 			"mappedChapterId(plan.chapterTargets",
 		)) {

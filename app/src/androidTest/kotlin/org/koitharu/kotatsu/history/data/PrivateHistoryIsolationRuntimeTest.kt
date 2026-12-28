@@ -7,13 +7,19 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import dagger.hilt.android.testing.HiltAndroidRule
 import dagger.hilt.android.testing.HiltAndroidTest
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.produceIn
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -28,6 +34,7 @@ import org.koitharu.kotatsu.favourites.domain.FavouritesRepository
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
 import org.koitharu.kotatsu.list.domain.ListSortOrder
 import org.koitharu.kotatsu.scrobbling.discord.DiscordSuppression
+import org.koitharu.kotatsu.scrobbling.discord.ui.DiscordPrivacyWatch
 import org.koitharu.kotatsu.scrobbling.discord.ui.observeDiscordLibraryPrivacy
 import javax.inject.Inject
 
@@ -40,11 +47,34 @@ class PrivateHistoryIsolationRuntimeTest {
 
 	@Inject lateinit var database: MangaDatabase
 	@Inject lateinit var favouritesRepository: FavouritesRepository
+	@Inject lateinit var history: HistoryRepository
 
 	@Before
 	fun prepare() = runBlocking {
 		hilt.inject()
 		database.clearAllTables()
+	}
+
+	@Test
+	fun manualMarkCannotReplaceTheOtherSpacesReaderCursor() = runBlocking {
+		val dao = database.getHistoryDao()
+		for (owner in FavouriteSpace.entries) {
+			val other = FavouriteSpace.entries.single { it != owner }
+			val manga = SampleData.mangaDetails.copy(id = 985020L + owner.dbValue)
+			database.getMangaDao().upsert(manga.toEntity())
+			val chapters = checkNotNull(manga.chapters)
+			val cursor = HistoryEntity(
+				mangaId = manga.id, createdAt = 1L, updatedAt = 2L, chapterId = chapters.first().id,
+				page = 7, scroll = 3f, percent = .5f, deletedAt = 0L, chaptersCount = chapters.size,
+				space = owner.dbValue,
+			)
+			dao.insert(cursor)
+			history.addOrUpdate(manga, chapters.last().id, 25, 0, 1f, force = true, space = other, manualMark = true)
+			assertEquals(cursor, dao.find(manga.id))
+			assertNull(history.getOne(manga, other))
+			assertNull(history.observeOne(manga.id, other).first())
+			assertEquals(7, history.getOne(manga, owner)?.page)
+		}
 	}
 
 	@Test
@@ -90,6 +120,45 @@ class PrivateHistoryIsolationRuntimeTest {
 			listOf(manga.id),
 			dao.observeAll(ListSortOrder.NEWEST, emptySet(), 10).first().map { it.history.mangaId },
 		)
+	}
+
+	@Test
+	fun stationaryReaderResubscribesToRoomAfterTransientFailureAndDetectsPrivateOnly() = runBlocking {
+		val manga = SampleData.manga
+		suspend fun category(space: FavouriteSpace) = favouritesRepository.createCategory(
+			"Fixture ${space.dbValue}", ListSortOrder.NEWEST, isTrackerEnabled = false,
+			isNewChaptersDownloadEnabled = false, isVisibleOnShelf = true, space = space,
+		)
+		val normal = category(FavouriteSpace.NORMAL)
+		val hidden = category(FavouriteSpace.PRIVATE)
+		favouritesRepository.updateCategoryMemberships(listOf(manga), mapOf(normal.id to true))
+		favouritesRepository.updateCategoryMemberships(listOf(manga), mapOf(hidden.id to true), FavouriteSpace.PRIVATE)
+		val watch = DiscordPrivacyWatch()
+		val refreshes = Channel<Boolean>(Channel.UNLIMITED)
+		val changes = observeDiscordLibraryPrivacy(database, favouritesRepository, manga.id, setOf("archive"))
+		var firstSubscription = true
+		val observer = launch {
+			watch.observe(flow {
+				if (firstSubscription) {
+					firstSubscription = false
+					emit(changes.first())
+					throw android.database.sqlite.SQLiteException("Transient read failure")
+				}
+				emitAll(changes)
+			}, null) { refreshes.trySend(watch.unavailable) }
+		}
+		suspend fun blocked() = withTimeout(10_000) { refreshes.receive() }
+		try {
+			assertTrue(blocked())
+			assertFalse(blocked())
+			assertFalse(database.getPrivateFavouritesDao().isPrivateOnly(manga.id))
+			favouritesRepository.updateCategoryMemberships(listOf(manga), mapOf(normal.id to false))
+			assertFalse(blocked())
+			assertTrue(database.getPrivateFavouritesDao().isPrivateOnly(manga.id))
+		} finally {
+			observer.cancelAndJoin()
+			refreshes.close()
+		}
 	}
 
 	@Test

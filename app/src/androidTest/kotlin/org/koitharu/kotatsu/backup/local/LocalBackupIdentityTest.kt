@@ -90,6 +90,8 @@ import org.koitharu.kotatsu.core.model.MissingMangaSource
 import org.koitharu.kotatsu.core.db.entity.MangaPrefsEntity
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.prefs.IsolatedPreferencesContext
+import org.koitharu.kotatsu.core.prefs.chapterReadKey
+import org.koitharu.kotatsu.core.prefs.portableSettings
 import org.koitharu.kotatsu.details.data.ChapterProgressEntity
 import org.koitharu.kotatsu.favourites.domain.FavouriteUnreadCounter
 import org.koitharu.kotatsu.favourites.data.FavouriteCategoryEntity
@@ -106,7 +108,9 @@ import org.koitharu.kotatsu.stats.data.StatsEntity
 import org.koitharu.kotatsu.stats.data.StatsRepository
 import org.koitharu.kotatsu.stats.ui.StatsViewModel
 import org.koitharu.kotatsu.sync.data.model.SyncFavourite
+import org.koitharu.kotatsu.sync.data.model.SyncContent
 import org.koitharu.kotatsu.sync.data.model.SyncSnapshot
+import org.koitharu.kotatsu.sync.domain.GoogleDriveSyncRepository
 import org.koitharu.kotatsu.sync.domain.SyncMerger
 import org.koitharu.kotatsu.sync.domain.encodeDrivePayload
 import org.koitharu.kotatsu.sync.domain.expandFavouriteDeletions
@@ -156,6 +160,7 @@ class LocalBackupIdentityTest {
 	@Inject lateinit var statsProvider: Provider<StatsRepository>
 	@Inject lateinit var profileStore: ReaderProfileStore
 	@Inject lateinit var favourites: FavouritesRepository
+	@Inject lateinit var drive: GoogleDriveSyncRepository
 	private var originalPrivateBackup: Boolean? = null
 
 	@Before
@@ -178,6 +183,121 @@ class LocalBackupIdentityTest {
 			if (privateSecurity.includePrivateInBackup != it) privateSecurity.includePrivateInBackup = it
 			assertEquals(it, privateSecurity.includePrivateInBackup)
 		}
+	}
+
+	// Both memberships are active. Only the History row determines who owns the cursor.
+	private suspend fun seedHistoryOwners(base: Long): List<HistoryEntity> {
+		val categories = database.getFavouriteCategoriesDao()
+		val normal = categories.insert(category("Shelf $base", 1))
+		val hidden = categories.insert(category("Hidden $base", 2, FavouriteSpace.PRIVATE))
+		return (0..6).map { index ->
+			val id = base + index
+			database.getMangaDao().upsert(manga(id, "Fixture", "/title/$id"))
+			database.getFavouritesDao().upsert(FavouriteEntity(id, normal, index, false, 1, 0))
+			database.getPrivateFavouritesDao().upsert(PrivateFavouriteEntity(id, hidden, index, false, 1, 0))
+			val row = HistoryEntity(id, 10, 20, 12, 7, .25f, .5f, if (index == 1 || index == 3) 30 else 0,
+				15, if (index < 2) 1 else 0)
+			// 4 and 6 have no cursor; 5 is a valid Normal update, including on the tracker path.
+			if (index != 4 && index != 6) database.getHistoryDao().insert(row)
+			row
+		}
+	}
+
+	private fun historyPayload(rows: List<HistoryEntity>) = rows.mapIndexed { index, row ->
+		val id = row.mangaId
+		val claim = if (index in 2..4) ""","space":1""" else ""
+		val title = """{"id":$id,"title":"Fixture","url":"/title/$id","public_url":"/title/$id","cover_url":"","source":"MIHON_123"}"""
+		"""{"manga_id":$id,"created_at":40,"updated_at":50,"chapter_id":${if (index == 5) 12 else 19},"page":99,"scroll":1,"percent":0.75,"chapters":21,"deleted_at":0,"manga":$title$claim}"""
+	}.joinToString(prefix = "[", postfix = "]")
+
+	private suspend fun assertHistoryOwners(rows: List<HistoryEntity>) {
+		val dao = database.getHistoryDao()
+		for ((index, row) in rows.withIndex()) {
+			val expected = when (index) {
+				4 -> null
+				5 -> row.copy(updatedAt = 50, page = 99, scroll = 1f, percent = .75f, chaptersCount = 21)
+				6 -> HistoryEntity(row.mangaId, 40, 50, 19, 99, 1f, .75f, 0, 21)
+				else -> row
+			}
+			assertEquals(expected, dao.findIncludingDeleted(row.mangaId))
+			if (row.deletedAt != 0L) assertNull(dao.find(row.mangaId))
+		}
+	}
+
+	@Test
+	fun zipHistoryRejectsForeignOwnersWithAndWithoutTrackerLinks() = runTest {
+		val context = InstrumentationRegistry.getInstrumentation().targetContext
+		val prefs = context.getSharedPreferences("restored_tracker_links", Context.MODE_PRIVATE)
+		val keys = (93200L..93206L).map { it.toString() }
+		val original = keys.associateWith { prefs.getStringSet(it, null)?.toSet() }
+		try {
+			for (mode in 0..2) {
+				val rows = seedHistoryOwners(93000L + mode * 100)
+				val archive = ByteArrayOutputStream()
+				ZipOutputStream(archive).use { zip ->
+					zip.putNextEntry(ZipEntry("history"))
+					zip.write(historyPayload(rows).toByteArray())
+					if (mode == 2) {
+						zip.putNextEntry(ZipEntry("scrobbling"))
+						zip.write(rows.joinToString(prefix = "[", postfix = "]") {
+							"""{"scrobbler":2,"id":42,"manga_id":${it.mangaId},"target_id":42,"status":"CURRENT","chapter":3}"""
+						}.toByteArray())
+					}
+				}
+				val sections = mutableSetOf(BackupSection.HISTORY)
+				if (mode != 0) sections += BackupSection.SCROBBLING
+				val result = ZipInputStream(archive.toByteArray().inputStream()).use {
+					repository.restoreBackup(it, sections, null)
+				}
+				assertEquals(List(5) { "Skipped history: incompatible reading space" }, result.failures.map { it.message })
+				assertHistoryOwners(rows)
+				if (mode == 2) assertEquals(3, database.getScrobblingDao().find(2, rows[5].mangaId)?.chapter)
+			}
+		} finally {
+			val edit = prefs.edit()
+			for ((key, value) in original) edit.putStringSet(key, value)
+			assertTrue(edit.commit())
+			assertEquals(original, keys.associateWith { prefs.getStringSet(it, null) })
+		}
+	}
+
+	@Test
+	fun deferredZipHistoryRechecksOwnershipAfterReadingTheBatch() = runTest {
+		val dao = database.getHistoryDao()
+		val rows = seedHistoryOwners(93400L).slice(2..3)
+		val archive = ByteArrayOutputStream()
+		ZipOutputStream(archive).use { zip ->
+			zip.putNextEntry(ZipEntry("history"))
+			zip.write(historyPayload(rows).toByteArray())
+			zip.putNextEntry(ZipEntry("scrobbling"))
+			zip.write("""[{"scrobbler":2,"id":42,"manga_id":${rows.first().mangaId},"target_id":42}]""".toByteArray())
+		}
+		val result = ZipInputStream(archive.toByteArray().inputStream()).use { input ->
+			repository.restoreBackup(input, setOf(BackupSection.HISTORY, BackupSection.SCROBBLING), null) { section, count ->
+				// One linked cursor and one unlinked tombstone switch owners between transactions.
+				if (section == BackupSection.HISTORY && count == rows.size) {
+					for (row in rows) {
+						assertEquals(row, dao.findIncludingDeleted(row.mangaId))
+						dao.updateSpace(row.mangaId, 1)
+					}
+				}
+			}
+		}
+		assertEquals(List(2) { "Skipped history: incompatible reading space" }, result.failures.map { it.message })
+		for (row in rows) assertEquals(row.copy(space = 1), dao.findIncludingDeleted(row.mangaId))
+	}
+
+	@Test
+	fun driveHistoryRejectsForeignOwnersBeforeMergeAndAtWrite() = runTest {
+		val rows = seedHistoryOwners(93300L)
+		val json = Json { encodeDefaults = true; coerceInputValues = true }
+		val raw = json.decodeFromString(SyncSnapshot.serializer(), """{"history":${historyPayload(rows)}}""")
+		val safe = drive.normalHistoryOnly(raw)
+		assertEquals(listOf(0, 1, 5, 6).map { rows[it].mangaId }, safe.history.map { it.mangaId })
+		assertFalse("\"space\"" in json.encodeToString(SyncSnapshot.serializer(), safe))
+		// Even a direct apply that bypasses the remote filter must enforce ownership in Room.
+		drive.applyToDatabase(raw, false, setOf(SyncContent.HISTORY))
+		assertHistoryOwners(rows)
 	}
 
 	@Test
@@ -1046,6 +1166,79 @@ class LocalBackupIdentityTest {
 	}
 
 	@Test
+	fun explicitPrivateMihonRestoreKeepsNonSequentialFlagsOutOfNormal() = runTest {
+		val source = 910740000000043L
+		val url = "/fixture/non-sequential"
+		val id = mihonMangaId("MIHON_$source", url)
+		val item = MihonBackupManga(
+			source = source, url = url, title = "Reading flags", favorite = false,
+			chapters = listOf(
+				MihonBackupChapter(url = "/1", name = "First", read = true),
+				MihonBackupChapter(url = "/2", name = "Second", read = false),
+				MihonBackupChapter(url = "/3", name = "Third", read = true),
+			),
+			history = listOf(MihonBackupHistory(url = "/3", lastRead = 2000L, readDuration = 500L)),
+		)
+		val uri = writeReportingFixture(MihonBackup(backupManga = listOf(item)))
+		val prefs = PreferenceManager.getDefaultSharedPreferences(InstrumentationRegistry.getInstrumentation().targetContext)
+		val keys = FavouriteSpace.entries.map { chapterReadKey(id, it) }
+		val before = prefs.all.filterKeys { it in keys }
+		try {
+			appSettings.setChapterReadOverrides(id, mapOf(71L to true))
+			appSettings.setChapterReadOverrides(id, emptyMap(), FavouriteSpace.PRIVATE)
+			val options = MihonBackupManager.Options(appSettings = false, sourceSettings = false, extensionRepoSettings = false)
+			mihonBackupManagerProvider.get().restoreBackup(uri, options, MihonRestoreTarget.PRIVATE)
+			assertEquals(mapOf(71L to true), appSettings.getChapterReadOverrides(id))
+			val second = database.getChaptersDao().findAll(id).single { it.url == "/2" }
+			assertEquals(false, appSettings.getChapterReadOverrides(id, FavouriteSpace.PRIVATE)[second.chapterId])
+		} finally {
+			File(checkNotNull(uri.path)).delete()
+			check(prefs.edit().apply { keys.forEach { remove(it) }; putAll(before) }.commit())
+			assertEquals(before, prefs.all.filterKeys { it in keys })
+		}
+	}
+
+	@Test
+	fun normalSettingsZipAndDriveApplyOnlyNormalChapterFlags() = runTest {
+		val prefs = PreferenceManager.getDefaultSharedPreferences(InstrumentationRegistry.getInstrumentation().targetContext)
+		val id = -985031L
+		val normal = "chapter_read_overrides_$id"
+		val privateKey = chapterReadKey(id, FavouriteSpace.PRIVATE)
+		val keys = setOf(normal, privateKey)
+		val previous = prefs.all.filterKeys { it in keys }
+		try {
+			appSettings.setChapterReadOverrides(id, mapOf(17L to true))
+			appSettings.setChapterReadOverrides(id, mapOf(17L to false), FavouriteSpace.PRIVATE)
+			val backup = ByteArrayOutputStream()
+			ZipOutputStream(backup).use { repository.createBackup(it, null) }
+			ZipInputStream(backup.toByteArray().inputStream()).use { input ->
+				while (checkNotNull(input.nextEntry).name != BackupSection.SETTINGS.entryName) input.closeEntry()
+				val exported = input.readBytes().decodeToString()
+				assertTrue("\"$normal\"" in exported)
+				assertFalse(privateKey in exported)
+			}
+			val incoming = ByteArrayOutputStream()
+			ZipOutputStream(incoming).use { output ->
+				output.putNextEntry(ZipEntry(BackupSection.SETTINGS.entryName))
+				output.write("""{"$normal":{"_t":"string_set","v":["18:0"]},"$privateKey":{"_t":"string_set","v":["19:1"]}}""".encodeToByteArray())
+				output.closeEntry()
+			}
+			ZipInputStream(incoming.toByteArray().inputStream()).use { input ->
+				assertTrue(repository.restoreBackup(input, setOf(BackupSection.SETTINGS), null).isAllSuccess)
+			}
+			assertEquals(mapOf(18L to false), appSettings.getChapterReadOverrides(id))
+			assertEquals(mapOf(17L to false), appSettings.getChapterReadOverrides(id, FavouriteSpace.PRIVATE))
+			val remote = mapOf(normal to setOf("20:1"), privateKey to setOf("21:1"))
+			appSettings.upsertAll(remote.portableSettings())
+			assertEquals(mapOf(20L to true), appSettings.getChapterReadOverrides(id))
+			assertEquals(mapOf(17L to false), appSettings.getChapterReadOverrides(id, FavouriteSpace.PRIVATE))
+		} finally {
+			check(prefs.edit().apply { keys.forEach { remove(it) }; putAll(previous) }.commit())
+			assertEquals(previous, prefs.all.filterKeys { it in keys })
+		}
+	}
+
+	@Test
 	fun nativeZipAndSharedSyncBoundaryCannotReintroduceIntegerCollision() = runTest {
 		val context = InstrumentationRegistry.getInstrumentation().targetContext
 		val prefs = PreferenceManager.getDefaultSharedPreferences(context)
@@ -1246,6 +1439,40 @@ class LocalBackupIdentityTest {
 				assertNull(restored.discordProviderPackage)
 				assertNull(restored.confirmedDiscordProvider)
 			}
+		}
+	}
+
+	@Test
+	fun blockedDiscordCleanupMasksStaleConsentAndRecoveryRequiresExplicitOptIn() {
+		val app = InstrumentationRegistry.getInstrumentation().targetContext
+		IsolatedPreferencesContext(app).use { context ->
+			val prefs = context.defaultPreferences
+			check(prefs.edit().putBoolean(AppSettings.KEY_DISCORD_RPC, true).commit())
+			val marker = DiscordRestore.pending(context)
+			DiscordRestore.begin(marker)
+			val failed = object : ContextWrapper(context) {
+				var failOnce = true
+				override fun getSharedPreferences(name: String, mode: Int): SharedPreferences {
+					val store = super.getSharedPreferences(name, mode)
+					if (store === prefs && failOnce) {
+						failOnce = false
+						error("Preferences unavailable during cleanup")
+					}
+					return store
+				}
+			}
+			val blocked = AppSettings(failed)
+			assertTrue(marker.exists())
+			assertTrue(prefs.getBoolean(AppSettings.KEY_DISCORD_RPC, false))
+			assertTrue(blocked.discordRestorePending)
+			assertFalse(blocked.isDiscordRpcEnabled)
+			val recovered = AppSettings(context)
+			assertFalse(marker.exists())
+			assertFalse(recovered.discordRestorePending)
+			assertFalse(prefs.contains(AppSettings.KEY_DISCORD_RPC))
+			assertFalse(recovered.isDiscordRpcEnabled)
+			check(prefs.edit().putBoolean(AppSettings.KEY_DISCORD_RPC, true).commit())
+			assertTrue(recovered.isDiscordRpcEnabled)
 		}
 	}
 
