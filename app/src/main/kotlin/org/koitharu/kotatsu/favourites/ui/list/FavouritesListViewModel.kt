@@ -322,11 +322,13 @@ class FavouritesListViewModel @Inject constructor(
 			type = type,
 			sourceSelections = if (isLocalShelf) emptyMap() else sourceSelections,
 		)
-	}.stateIn(
+	}.combineWithSettings().stateIn(
 		viewModelScope + Dispatchers.Default,
 		SharingStarted.Eagerly,
 		mergeSourceFilters(
-			localFilters = quickFilter.appliedOptions.value,
+			localFilters = if (settings.isNsfwContentDisabled) {
+				quickFilter.appliedOptions.value + ListFilterOption.SFW
+			} else quickFilter.appliedOptions.value,
 			type = shelfType.value,
 			sourceSelections = if (isLocalShelf) emptyMap() else sourceFilterState.value,
 		),
@@ -335,7 +337,7 @@ class FavouritesListViewModel @Inject constructor(
 	private val selectionContext = combine(
 		rawSearchQuery,
 		shelfType,
-		effectiveFilters.combineWithSettings(),
+		effectiveFilters,
 		activeSetCategoryIds.filterNotNull(),
 		similarTitleScanState,
 	) { query, type, filters, categoryIds, scan ->
@@ -1328,7 +1330,7 @@ class FavouritesListViewModel @Inject constructor(
 
 	private fun observeFavorites() = combine(
 		sortOrder.filterNotNull(),
-		effectiveFilters.combineWithSettings(),
+		effectiveFilters,
 		combine(pinnedIds, fromBottom) { pinned, bottom -> pinned to bottom },
 		effectiveDatabaseWindow,
 		combine(

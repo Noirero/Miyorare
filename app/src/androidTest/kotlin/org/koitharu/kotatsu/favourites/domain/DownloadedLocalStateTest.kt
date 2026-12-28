@@ -71,6 +71,8 @@ import org.koitharu.kotatsu.favourites.ui.list.FavouritesListViewModel
 import org.koitharu.kotatsu.history.data.HistoryEntity
 import org.koitharu.kotatsu.history.domain.MarkAsReadUseCase
 import org.koitharu.kotatsu.list.domain.ListFilterOption
+import org.koitharu.kotatsu.list.ui.config.ListConfigSection
+import org.koitharu.kotatsu.list.ui.config.ListConfigViewModel
 import org.koitharu.kotatsu.list.domain.ListSortOrder
 import org.koitharu.kotatsu.list.domain.MangaListMapper
 import org.koitharu.kotatsu.list.ui.MangaListViewModel
@@ -180,6 +182,62 @@ class DownloadedLocalStateTest {
 	 * Real filesystem + Room ownership regression for the destructive Downloads action.
 	 * An identical remote manga in the other favourites space must retain its own file.
 	 */
+	@Test fun badgeRowsFollowSourcesSafetyAndSpace() = runBlocking {
+		for (space in FavouriteSpace.entries) {
+			val first = 840_000L + space.dbValue * 10
+			val safe = remote(first)
+			favourite(safe, space)
+			favourite(remote(first + 1).copy(contentRating = org.koitharu.kotatsu.parsers.model.ContentRating.ADULT), space)
+			favourite(remote(first + 2).copy(source = MissingMangaSource("OTHER_FIXTURE")), space)
+			val filters = setOf(ListFilterOption.Source(safe.source), ListFilterOption.SFW)
+			assertEquals(setOf(first), repository.visibleMemberships(space, filters).map { it.mangaId }.toSet())
+		}
+	}
+
+	@Test fun privateLocalShortcutAndManagementRespectTheEffectiveShelf() = runBlocking {
+		val space = FavouriteSpace.PRIVATE
+		val prefs = context.getSharedPreferences("favourite_content_types", Context.MODE_PRIVATE)
+		val before = prefs.all.toMap()
+		contentType.awaitPrivateRestore()
+		val filters = contentType.shelfFilter(space)
+		val original = filters.value
+		val normal = contentType.shelfFilter(FavouriteSpace.NORMAL).value
+		val general = settings.listMode
+		suspend fun select(value: FavouriteShelfFilter) {
+			contentType.setShelfFilter(space, value)
+			withTimeout(5_000) {
+				filters.first { it == value }
+				value.fixedType?.let { target -> contentType.selectedType(space).first { it == target } }
+			}
+		}
+		try {
+			for (filter in FavouriteShelfFilter.entries) {
+				select(filter)
+				val active = contentType.selectedType(space).value
+				val other = FavouriteContentType.entries.single { it != active }
+				assertEquals(other, contentType.managementType(space, other.name).value)
+				contentType.setLastCategoryId(active, 15L, space)
+				contentType.requestPrivateLocal()
+				assertEquals(LOCAL_FAVOURITES_CATEGORY_ID, contentType.getLastCategoryId(active, space))
+				assertEquals(active, contentType.selectedType(space).value)
+				assertEquals(filter, filters.value)
+				assertEquals(normal, contentType.shelfFilter(FavouriteSpace.NORMAL).value)
+			}
+			val config = ListConfigViewModel(
+				SavedStateHandle(mapOf(AppRouter.KEY_LIST_SECTION to ListConfigSection.PrivateLocalFavourites)),
+				settings, contentType, display,
+			)
+			assertTrue(config.isLocalFavouritesSection)
+			val newMode = if (general == ListMode.GRID) ListMode.LIST else ListMode.GRID
+			config.listMode = newMode
+			assertEquals(newMode, settings.favoritesListMode)
+			assertEquals(general, settings.listMode)
+		} finally {
+			select(original)
+			prefs.restore(before)
+		}
+	}
+
 	@Test fun deletingNormalDownloadPreservesPrivateCopy() = runBlocking {
 		val manga = remote(810_041L)
 		favourite(manga, FavouriteSpace.NORMAL)

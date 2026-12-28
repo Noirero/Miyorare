@@ -2,6 +2,15 @@ package org.koitharu.kotatsu.favourites.domain
 
 import android.content.Context
 import android.util.AtomicFile
+import android.widget.Toast
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.koitharu.kotatsu.R
 import androidx.core.content.edit
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -38,8 +47,12 @@ class FavouriteContentTypeStore @Inject constructor(
 	@ApplicationContext context: Context,
 ) {
 	private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-	private val privateFilter = AtomicFile(File(context.noBackupFilesDir, "favourites_private_shelf_filter"))
-	private val shelves = FavouriteShelves(::loadSelectedType, ::readFilter, ::writeFilter)
+	private val privateFilter by lazy { AtomicFile(File(context.noBackupFilesDir, "favourites_private_shelf_filter")) }
+	private val shelves = FavouriteShelves(
+		::loadSelectedType, { if (it == FavouriteSpace.NORMAL) readFilter(it) else null }, ::writeFilter,
+	)
+	private val privateWrites = Channel<FavouriteShelfFilter>(Channel.UNLIMITED)
+	private val restored = CompletableDeferred<Unit>()
 
 	private fun readFilter(space: FavouriteSpace): String? = when (space) {
 		FavouriteSpace.NORMAL -> prefs.getString(KEY_SHELF_FILTER, null)
@@ -81,12 +94,51 @@ class FavouriteContentTypeStore @Inject constructor(
 	private val _novelCategoryIds = MutableStateFlow(loadNovelCategoryIds())
 	val novelCategoryIds: StateFlow<Set<Long>> = _novelCategoryIds.asStateFlow()
 
+	// One consumer for the singleton. Restore precedes every write, even when the sheet closes
+	// immediately. Only the verified result is published, on the same thread as tab changes.
+	init {
+		CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate).launch {
+			val space = FavouriteSpace.PRIVATE
+			val saved = withContext(Dispatchers.IO) { readFilter(space) }
+			applyPrivateFilter(FavouriteShelfFilter.restore(saved))
+			restored.complete(Unit)
+			for (value in privateWrites) {
+				if (value == shelfFilter(space).value) continue
+				if (withContext(Dispatchers.IO) { writeFilter(space, value.name) }) {
+					applyPrivateFilter(value)
+				} else {
+					Toast.makeText(context, R.string.favourites_shelf_save_failed, Toast.LENGTH_LONG).show()
+				}
+			}
+		}
+	}
+
+	private fun applyPrivateFilter(value: FavouriteShelfFilter) {
+		shelves[FavouriteSpace.PRIVATE].applyFilter(value)
+		if (activeSpace == FavouriteSpace.PRIVATE) activeSelectedType.value = selectedType(activeSpace).value
+	}
+
+	internal suspend fun awaitPrivateRestore() = restored.await()
+
+	internal suspend fun requestPrivateLocal() {
+		restored.await()
+		setLastCategoryId(selectedType(FavouriteSpace.PRIVATE).value, LOCAL_FAVOURITES_CATEGORY_ID, FavouriteSpace.PRIVATE)
+	}
+
+	internal fun managementType(space: FavouriteSpace, requested: String?): StateFlow<FavouriteContentType> =
+		FavouriteContentType.entries.firstOrNull { it.name == requested }?.let { MutableStateFlow(it) }
+			?: selectedType(space)
+
 	fun selectedType(space: FavouriteSpace): StateFlow<FavouriteContentType> =
 		shelves[space].type
 
 	internal fun shelfFilter(space: FavouriteSpace) = shelves[space].filter
 
 	internal fun setShelfFilter(space: FavouriteSpace, filter: FavouriteShelfFilter) {
+		if (space == FavouriteSpace.PRIVATE) {
+			privateWrites.trySend(filter).getOrThrow()
+			return
+		}
 		shelves.setFilter(space, filter)
 		if (activeSpace == space) activeSelectedType.value = selectedType(space).value
 	}

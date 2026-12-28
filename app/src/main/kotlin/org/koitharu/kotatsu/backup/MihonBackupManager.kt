@@ -721,6 +721,7 @@ class MihonBackupManager @Inject constructor(
         val updatedAt = currentHistory?.lastRead ?: 0L
         HistoryEntity(
           mangaId = mangaId,
+          space = favouriteSpaceForMihonRestoreTarget(target).dbValue,
           createdAt = updatedAt,
           updatedAt = updatedAt,
           chapterId = currentChapter.chapterId,
@@ -873,7 +874,7 @@ class MihonBackupManager @Inject constructor(
       val tracksDao = db.getTracksDao()
       val existingTracks = tracksDao.findByIds(ids).associateBy { it.mangaId }
       pending.forEach { item ->
-        item.track?.let { restoredTrack ->
+        if (target == MihonRestoreTarget.NORMAL) item.track?.let { restoredTrack ->
           val existingTrack = existingTracks[item.manga.id]
           if (existingTrack == null || restoredTrack.lastChapterDate > existingTrack.lastChapterDate) {
             tracksDao.upsert(restoredTrack)
@@ -923,19 +924,24 @@ class MihonBackupManager @Inject constructor(
       pending.forEach { item ->
         val existing = existingHistory[item.manga.id]
         val shouldRestoreProgress = when {
+          // The history key is shared and update() preserves its old owner, even for tombstones.
+          existing != null && existing.space != favouriteSpaceForMihonRestoreTarget(target).dbValue -> false
           existing == null || existing.deletedAt != 0L -> true
           item.history == null -> false
           else -> item.history.updatedAt >= existing.updatedAt
         }
         if (shouldRestoreProgress) {
           item.history?.let { historyDao.upsert(it) }
-          item.stats?.let { db.getStatsDao().upsert(it) }
-          overridesToApply[item.manga.id] = item.readOverrides
+          if (target == MihonRestoreTarget.NORMAL) {
+            item.stats?.let { db.getStatsDao().upsert(it) }
+            overridesToApply[item.manga.id] = item.readOverrides
+          }
         }
-        item.note?.let { notesToApply[item.manga.id] = it }
+        if (target == MihonRestoreTarget.NORMAL) item.note?.let { notesToApply[item.manga.id] = it }
       }
 
-      pending.forEach { item ->
+      // Bookmarks and tracking links have no Private namespace.
+      if (target == MihonRestoreTarget.NORMAL) pending.forEach { item ->
         if (item.bookmarks.isNotEmpty()) {
           db.getBookmarksDao().upsert(item.bookmarks)
         }

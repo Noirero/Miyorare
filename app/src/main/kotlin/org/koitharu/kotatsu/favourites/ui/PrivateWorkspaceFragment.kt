@@ -29,8 +29,8 @@ import org.koitharu.kotatsu.download.ui.list.DownloadsActivity
 import org.koitharu.kotatsu.explore.ui.ExploreFragment
 import org.koitharu.kotatsu.favourites.data.EXTRA_FAVOURITE_SPACE
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
-import org.koitharu.kotatsu.favourites.domain.FavouriteContentType
-import org.koitharu.kotatsu.favourites.domain.LOCAL_FAVOURITES_CATEGORY_ID
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
 import org.koitharu.kotatsu.favourites.ui.container.FavouritesContainerFragment
 import org.koitharu.kotatsu.history.ui.HistoryListFragment
 import org.koitharu.kotatsu.settings.PrivateFavouritesSettingsFragment
@@ -43,6 +43,7 @@ import org.koitharu.kotatsu.tracker.ui.feed.FeedFragment
  */
 class PrivateWorkspaceFragment : Fragment(R.layout.fragment_private_workspace) {
 
+    private var openLocal = false
     private var selectedItemId: Int = R.id.private_nav_favourites
     private lateinit var navigation: BottomNavigationView
     private val preferences by lazy { PreferenceManager.getDefaultSharedPreferences(requireContext().applicationContext) }
@@ -175,13 +176,13 @@ class PrivateWorkspaceFragment : Fragment(R.layout.fragment_private_workspace) {
         }
         root.findViewById<View>(R.id.button_local)?.setOnClickListener {
             val host = activity as? FavouritesActivity ?: return@setOnClickListener
-            host.contentTypeStore.setSelectedType(FavouriteContentType.MANGA, FavouriteSpace.PRIVATE)
-            host.contentTypeStore.setLastCategoryId(
-                FavouriteContentType.MANGA,
-                LOCAL_FAVOURITES_CATEGORY_ID,
-                FavouriteSpace.PRIVATE,
-            )
-            if (::navigation.isInitialized) navigation.selectedItemId = R.id.private_nav_favourites
+            val explore = childFragmentManager.primaryNavigationFragment as? ExploreFragment ?: return@setOnClickListener
+            explore.viewLifecycleOwner.lifecycleScope.launch {
+                host.contentTypeStore.requestPrivateLocal()
+                if (childFragmentManager.primaryNavigationFragment !== explore || childFragmentManager.isStateSaved) return@launch
+                openLocal = true
+                navigation.selectedItemId = R.id.private_nav_favourites
+            }
         }
     }
 
@@ -238,6 +239,10 @@ class PrivateWorkspaceFragment : Fragment(R.layout.fragment_private_workspace) {
         }
 
         val target = existing ?: createDestination(itemId)
+        if (target is FavouritesContainerFragment) {
+            target.openLocalOnAttach = openLocal
+            openLocal = false
+        }
         selectedItemId = itemId
         backToLibrary.isEnabled = itemId != R.id.private_nav_favourites
         updateTitle(itemId)

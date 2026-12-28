@@ -239,7 +239,8 @@ private fun InsightsSettingsScreen(
 				item { pos ->
 					SettingsItem(
 						title = stringResource(R.string.reading_stats),
-						subtitle = if (statsEnabled) enabledLabel else disabledLabel,
+						subtitle = (if (statsEnabled) enabledLabel else disabledLabel) +
+							"\n" + stringResource(R.string.stats_older_sessions),
 						icon = R.drawable.ic_timelapse,
 						shape = pos.shape,
 						onClick = onOpenStatistics,

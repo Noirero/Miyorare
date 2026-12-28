@@ -87,9 +87,9 @@ class LocalMangaParser(
 		}
 		if (epubFiles.isNotEmpty()) {
 			if (rootFile.isDirectory) {
-				getIndexedEpubCollectionManga(epubFiles, withDetails)?.let {
-					return@runInterruptible it
-				}
+				val collection = getIndexedEpubCollectionManga(epubFiles, withDetails)
+					?: getEpubManga(epubFiles, withDetails)
+				return@runInterruptible collection.copy(isEpubCollection = true)
 			}
 			return@runInterruptible getEpubManga(epubFiles, withDetails)
 		}

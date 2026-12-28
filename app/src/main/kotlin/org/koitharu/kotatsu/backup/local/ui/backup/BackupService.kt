@@ -30,7 +30,6 @@ import org.koitharu.kotatsu.core.util.ext.printStackTraceDebug
 import org.koitharu.kotatsu.core.util.ext.toUriOrNull
 import org.koitharu.kotatsu.core.util.ext.withPartialWakeLock
 import org.koitharu.kotatsu.core.util.progress.Progress
-import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSecurityStore
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSession
 import java.io.BufferedOutputStream
 import java.io.FileNotFoundException
@@ -48,7 +47,6 @@ class BackupService : BaseBackupRestoreService() {
 	@Inject
 	lateinit var repository: LocalBackupRepository
 	@Inject lateinit var session: PrivateFavouritesSession
-	@Inject lateinit var security: PrivateFavouritesSecurityStore
 
 	override suspend fun IntentJobContext.processIntent(intent: Intent) {
 		BackupOperationTracker.start(
@@ -83,7 +81,7 @@ class BackupService : BaseBackupRestoreService() {
 				ZipOutputStream(BufferedOutputStream(contentResolver.openOutputStream(destination) ?: throw FileNotFoundException(), 64 * 1024)).use { output ->
 					val consent = intent.getBooleanExtra(EXTRA_LEGACY_JOURNEY, false)
 					repository.createBackup(output, progress, exportLegacyJourney = if (consent) {
-						{ !security.isConfigured || session.isUnlocked.value }
+						session::canExportLegacyJourney
 					} else null)
 				}
 			} catch (e: CancellationException) {

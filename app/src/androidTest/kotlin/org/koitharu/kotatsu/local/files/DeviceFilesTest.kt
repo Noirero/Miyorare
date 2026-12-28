@@ -17,6 +17,8 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.isDialog
+import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithText
@@ -189,6 +191,7 @@ class DeviceFilesTest {
 	@After fun cleanup() = runBlocking(Dispatchers.IO) {
 		PrivateFavouritesIsolation.withSearchVisibilityMutationSync {
 			check(prefs.edit().apply { previous.forEach { (key, value) -> putString(key, value) } }.commit())
+			check(previous.all { (key, value) -> prefs.getString(key, null) == value })
 		}
 		index.delete(id)
 		db.getFavouriteDownloadIndexDao().delete(normal, remoteId)
@@ -313,7 +316,8 @@ class DeviceFilesTest {
 			}
 			assertEquals(2, colors.size)
 		} finally {
-			prefs.edit().apply { before.forEach { (key, value) -> putString(key, value) } }.commit()
+			check(prefs.edit().apply { before.forEach { (key, value) -> putString(key, value) } }.commit())
+			check(before.all { (key, value) -> prefs.getString(key, null) == value })
 		}
 	}
 
@@ -420,13 +424,15 @@ class DeviceFilesTest {
 				ActivityScenario.launch(ComponentActivity::class.java).use { scenario ->
 					var primary = Color.Unspecified
 					var container = Color.Unspecified
+					lateinit var editor: FileEditorState
 					val resumed = mutableStateOf(true)
 					scenario.onActivity { host ->
 						host.setContent {
 							MiyorareTheme {
 								primary = androidx.compose.material3.MaterialTheme.colorScheme.primary
 								container = androidx.compose.material3.MaterialTheme.colorScheme.primaryContainer
-								FileManager(files, resumed.value, {}) {}
+								editor = rememberFileEditor()
+								FileManager(files, resumed.value, {}, editor) {}
 							}
 						}
 					}
@@ -447,7 +453,27 @@ class DeviceFilesTest {
 					tap(source.name)
 					tap(app.getString(R.string.fm_edit_text))
 					val original = source.readText()
-					await("UTF-8")
+					try {
+						await("UTF-8")
+					} finally {
+						// Report only state flags, including on timeout. A dialog has its own window.
+						val state = compose.runOnUiThread {
+							val request = editor.request
+							val document = request?.document
+							"requested=" + (request != null) + " loaded=" + (document != null) +
+								" utf8=" + (document?.charset == Charsets.UTF_8) +
+								" error=" + (request != null && request.error != 0)
+						}
+						val dialogs = compose.onAllNodes(isDialog(), useUnmergedTree = true).fetchSemanticsNodes()
+						val focus = compose.runOnUiThread {
+							dialogs.map { (it.root as ViewRootForTest).view.hasWindowFocus() }
+						}
+						val merged = compose.onAllNodesWithText("UTF-8").fetchSemanticsNodes().size
+						val raw = compose.onAllNodesWithText("UTF-8", useUnmergedTree = true).fetchSemanticsNodes().size
+						val visible = raw == 1 && compose.onNodeWithText("UTF-8", useUnmergedTree = true).isDisplayed()
+						android.util.Log.i("EditorFixture", "$preset $state merged=$merged raw=$raw visible=$visible focus=$focus")
+					}
+					compose.runOnIdle { check(editor.request?.document?.charset == Charsets.UTF_8) }
 					compose.onNode(hasText(folder.name) and hasAnyAncestor(hasAnyDescendant(hasText("UTF-8"))))
 						.assertIsDisplayed()
 					val changed = "Draft ${preset.name}"
@@ -474,8 +500,10 @@ class DeviceFilesTest {
 			}
 			assertEquals(2, accents.size)
 		} finally {
-			files.places.edit().putString(RECENT, previousRecent).commit()
+			val restored = files.places.edit().putString(RECENT, previousRecent).commit()
 			check(prefs.edit().apply { appearance.forEach { (key, value) -> putString(key, value) } }.commit())
+			check(appearance.all { (key, value) -> prefs.getString(key, null) == value })
+			check(restored && files.places.getString(RECENT, null) == previousRecent)
 		}
 	}
 

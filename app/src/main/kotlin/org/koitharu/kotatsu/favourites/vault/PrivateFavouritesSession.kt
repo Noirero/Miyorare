@@ -37,18 +37,22 @@ class PrivateFavouritesSession @Inject constructor(
 		mutableUnlocked.value = false
 	}
 
+	internal fun canExportLegacyJourney() = security.permitsLegacyExport {
+		isFreshUnlock(isUnlocked.value, backgroundedAtElapsedRealtime, SystemClock.elapsedRealtime())
+	}
+
 	override fun onStart(owner: LifecycleOwner) {
 		if (security.protection == PrivateFavouritesProtection.NONE) {
 			unlock()
 			return
 		}
 		val backgroundedAt = backgroundedAtElapsedRealtime
-		backgroundedAtElapsedRealtime = null
 		if (backgroundedAt != null &&
 			SystemClock.elapsedRealtime() - backgroundedAt > BACKGROUND_GRACE_MS
 		) {
 			lock()
 		}
+		backgroundedAtElapsedRealtime = null
 	}
 
 	override fun onStop(owner: LifecycleOwner) {
@@ -61,7 +65,10 @@ class PrivateFavouritesSession @Inject constructor(
 		}
 	}
 
-	private companion object {
-		const val BACKGROUND_GRACE_MS = 30_000L
+	internal companion object {
+		private const val BACKGROUND_GRACE_MS = 30_000L
+
+		fun isFreshUnlock(unlocked: Boolean, background: Long?, now: Long): Boolean =
+			unlocked && (background == null || now - background in 0L..BACKGROUND_GRACE_MS)
 	}
 }
