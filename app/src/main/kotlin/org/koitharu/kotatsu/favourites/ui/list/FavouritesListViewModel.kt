@@ -521,14 +521,11 @@ class FavouritesListViewModel @Inject constructor(
 				val message = if (display.type.supportsGroups) R.string.favorites_no_groups else R.string.favorites_no_novel_groups
 				return@contentTransform listOfNotNull(quickFilter.filterItem(filters), groupEmptyState(message))
 			}
-			return@contentTransform collapseLibraryGroups(
-				models = listOfNotNull(quickFilter.filterItem(filters)),
-				groups = emptyList(),
-				explicitGroups = cards.take(display.limit),
-				display = display.options,
-				pinnedGroupIds = groupPins,
-				elevatePinned = false,
-			)
+			val pinnedSet = groupPins.toSet()
+			return@contentTransform buildList<ListModel> {
+				quickFilter.filterItem(filters)?.let(::add)
+				cards.take(display.limit).mapTo(this) { it.toUiModel(display.options, it.id in pinnedSet) }
+			}
 		}
 		maybeExpandDatabaseWindow(
 			loadedCount = candidates.size,
@@ -1124,7 +1121,7 @@ class FavouritesListViewModel @Inject constructor(
 				quickFilter.filterItem(filters)?.let(result::add)
 				explicitGroups
 					.sortedWith(compareBy<LibraryGroup> { pinOrder[it.id] ?: Int.MAX_VALUE }.thenBy { it.title.lowercase() })
-					.mapTo(result) { group -> group.toUiModel(mode, group.id in pinnedGroupSet) }
+					.mapTo(result) { group -> group.toUiModel(display, group.id in pinnedGroupSet) }
 				return result
 			}
 			if (isSearchActive) {
@@ -1244,8 +1241,7 @@ class FavouritesListViewModel @Inject constructor(
 		pinnedGroupIds: List<Long>,
 		elevatePinned: Boolean,
 	): List<ListModel> {
-		if (groups.isEmpty() && explicitGroups.isEmpty()) return models
-		val mode = display.listMode
+		if (groups.isEmpty()) return models
 		val pinnedSet = pinnedGroupIds.toSet()
 		val byMember = HashMap<Long, LibraryGroup>()
 		for (group in groups) {
@@ -1258,13 +1254,11 @@ class FavouritesListViewModel @Inject constructor(
 
 		if (elevatePinned && pinnedGroupIds.isNotEmpty()) {
 			val present = models.mapNotNullTo(HashSet()) { (it as? MangaListModel)?.id }
-			val groupsById = groups.asSequence()
-				.filter { it.id in pinnedSet }
-				.filter { group -> group.isExplicitlyPlacedHere() || group.members.any { it.mangaId in present } }
-				.associateBy { it.id }
+			val groupsById = groups.associateBy { it.id }
 			for (groupId in pinnedGroupIds) {
 				val group = groupsById[groupId] ?: continue
-				if (emitted.add(group.id)) result += group.toUiModel(mode, true)
+				if (group !in explicitGroups && group.members.none { it.mangaId in present }) continue
+				if (emitted.add(group.id)) result += group.toUiModel(display, true)
 			}
 		}
 
@@ -1278,19 +1272,29 @@ class FavouritesListViewModel @Inject constructor(
 			if (group == null) {
 				result += model
 			} else if (emitted.add(group.id)) {
-				result += group.toUiModel(mode, group.id in pinnedSet)
+				result += group.toUiModel(display, group.id in pinnedSet)
 			}
 		}
 		for (group in explicitGroups) {
-			if (emitted.add(group.id)) result += group.toUiModel(mode, group.id in pinnedSet)
+			if (emitted.add(group.id)) result += group.toUiModel(display, group.id in pinnedSet)
 		}
 		return result
 	}
 
-	private fun LibraryGroup.toUiModel(mode: ListMode, isPinned: Boolean): ListModel = when (mode) {
-		ListMode.COVER_ONLY, ListMode.GRID -> LibraryGroupGridModel(this, isPinned)
+	private fun LibraryGroup.toUiModel(
+		display: FavouriteDisplayPreferences.Options,
+		isPinned: Boolean,
+	): ListModel = when (display.listMode) {
+		ListMode.COVER_ONLY, ListMode.GRID -> if (preserveModernGroupSize()) {
+			LibraryGroupGridModel(this, isPinned, display.gridSize, display.gridSpacingIncreased)
+		} else {
+			LibraryGroupGridModel(this, isPinned)
+		}
 		ListMode.LIST, ListMode.DETAILED_LIST -> LibraryGroupListModel(this, isPinned)
 	}
+
+	private fun preserveModernGroupSize() = favouriteSpace == FavouriteSpace.NORMAL &&
+		settings.miyorareDesignStyle == MiyorareDesignStyle.MODERN
 
 	fun setPinned(ids: Set<Long>, isPinned: Boolean) {
 		val current = settings.getPinnedFavourites(pinnedPreferenceId)

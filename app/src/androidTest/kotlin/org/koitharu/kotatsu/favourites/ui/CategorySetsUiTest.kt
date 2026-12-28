@@ -942,7 +942,9 @@ class CategorySetsUiTest {
 								options.forEach { onFilterOptionChanged(it, false) }
 							}
 						}
-						val popup = ExtensionFilterPopup.show(activity.window.decorView, filter, listener)
+						// Use an attached Material view like the production chip. DecorView has a window context.
+						val anchor = checkNotNull(activity.findViewById<TextView>(R.id.button_category_set))
+						val popup = ExtensionFilterPopup.show(anchor, filter, listener)
 						try {
 							val labels = (popup.contentView as ViewGroup).descendants.filterIsInstance<TextView>().toList()
 							val header = labels.indexOfFirst { it.text.toString() == activity.getString(R.string.favorites_group) }

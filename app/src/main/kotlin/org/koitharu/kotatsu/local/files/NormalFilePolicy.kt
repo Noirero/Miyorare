@@ -32,6 +32,7 @@ open class DeviceVolumes @Inject constructor(
 	val records get() = FileJournal.directory(context)
 	open fun permitted() = storage.hasExternalStoragePermission(isReadOnly = false)
 	open fun rename(from: File, to: File) = from.renameTo(to)
+	open fun exchange(from: File, to: File) = TextExchange.exchange(from, to)
 
 	@Suppress("DEPRECATION")
 	open fun primary(): File = Environment.getExternalStorageDirectory().canonicalFile
@@ -145,6 +146,8 @@ class NormalFilePolicy @Inject constructor(
 			privateIds = ids, pathId = { it.longHashCode() },
 			primary = browser?.primary()?.takeIf { it in volumes },
 			downloads = downloads,
+			volumeIds = identities.orEmpty(),
+			aliases = if (browser == null) emptySet() else aliases.values.mapTo(HashSet()) { it.path },
 			storageCurrent = { browser == null || (browser.permitted() &&
 				browser.mounted().associateWith(browser::identity) == identities) },
 			current = { revision.value == generation },

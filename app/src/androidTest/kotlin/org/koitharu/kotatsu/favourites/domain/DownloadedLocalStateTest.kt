@@ -63,6 +63,7 @@ import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.favourites.groups.domain.LibraryGroupsRepository
 import org.koitharu.kotatsu.favourites.groups.tracking.LibraryGroupTrackingRepository
 import org.koitharu.kotatsu.favourites.groups.ui.LibraryGroupDetailsViewModel
+import org.koitharu.kotatsu.favourites.groups.ui.LibraryGroupGridModel
 import org.koitharu.kotatsu.favourites.groups.ui.LibraryGroupUiModel
 import org.koitharu.kotatsu.favourites.ui.FavouritesActivity
 import org.koitharu.kotatsu.favourites.ui.container.FavouritesContainerFragment
@@ -574,6 +575,8 @@ class DownloadedLocalStateTest {
 			PreferenceManager.getDefaultSharedPreferences(context).edit(commit = true) { putBoolean(AppSettings.KEY_QUICK_FILTER, true) }
 			contentType.removeCategories(categories)
 			contentType.setShelfFilter(normal, FavouriteShelfFilter.MANGA)
+			display.setGridSize(type, 125)
+			display.setGridSpacingIncreased(type, true)
 			setSelection.select(first, normal, type)
 			FavouritesContainerFragment.searchQuery.value = ""
 			repository.updateCategoryMemberships(books.take(3), mapOf(a.id to true))
@@ -591,6 +594,9 @@ class DownloadedLocalStateTest {
 			vm.awaitContent("All") { it.groupIds() == listOf(here) && it.titles() == listOf(books[2].id) && it.badge() == 0 }
 			vm.setFilterOption(ListFilterOption.Group.ONLY, true)
 			vm.awaitContent("Groups only") { it.groupIds() == listOf(here) && it.titles().isEmpty() && it.badge() == 1 }
+			val card = vm.content.value.filterIsInstance<LibraryGroupGridModel>().single()
+			assertEquals(125, card.gridSize)
+			assertTrue(card.increasedSpacing)
 			assertEquals(emptySet<Long>(), vm.getAllSelectableIds())
 			for (option in listOf(
 				ListFilterOption.Source(MissingMangaSource("ABSENT_FIXTURE")),
