@@ -27,8 +27,8 @@ internal fun SyncSnapshot.normalConfigOnly(ids: Set<Long>): SyncSnapshot {
 }
 
 /** Keep the original instance when the remote file needs no privacy rewrite. */
-internal fun SyncSnapshot.scrubPrivateOnly(ids: Set<Long>): SyncSnapshot {
-	val normal = normalJourneyOnly(ids).normalConfigOnly(ids)
+internal fun SyncSnapshot.scrubPrivateOnly(ids: Set<Long>, privateCache: Set<Long> = emptySet()): SyncSnapshot {
+	val normal = normalJourneyOnly(ids, privateCache).normalConfigOnly(ids)
 	if (ids.isEmpty()) return normal
 	var redacted = false
 	val memberships = favourites.mapNotNull { row ->
@@ -78,5 +78,10 @@ internal fun SyncSnapshot.partitionFavouriteDeletions(): SyncSnapshot {
 	)
 }
 
-internal fun Json.encodeDrivePayload(snapshot: SyncSnapshot, privateOnly: Set<Long>): ByteArray =
-	encodeToString(SyncSnapshot.serializer(), snapshot.scrubPrivateOnly(privateOnly).forDrive()).encodeToByteArray()
+internal fun Json.encodeDrivePayload(
+	snapshot: SyncSnapshot,
+	privateOnly: Set<Long>,
+	privateCache: Set<Long> = emptySet(),
+): ByteArray = encodeToString(
+	SyncSnapshot.serializer(), snapshot.scrubPrivateOnly(privateOnly, privateCache).forDrive(),
+).encodeToByteArray()
