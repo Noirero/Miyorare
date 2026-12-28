@@ -21,6 +21,13 @@ import java.util.zip.ZipOutputStream
 
 internal enum class Collision { REPLACE, SKIP, KEEP_BOTH }
 
+internal fun FileAccess.trashPath(source: File): File {
+	val bin = File(volume(source), BIN)
+	check(bin.canonicalFile == bin && (bin.isDirectory || bin.mkdir()))
+	File(bin, ".nomedia").createNewFile()
+	return File(bin, UUID.randomUUID().toString())
+}
+
 internal enum class ArchiveProblem { LIMIT, DUPLICATE, SPACE, DAMAGED }
 internal class ArchiveFailure(val problem: ArchiveProblem) : java.io.IOException(problem.name)
 
@@ -184,17 +191,10 @@ internal class FileOperations(
 		}
 	}
 
-	private fun trashPath(source: File): File {
-		val bin = File(access.volume(source), BIN)
-		check(bin.canonicalFile == bin && (bin.isDirectory || bin.mkdir()))
-		File(bin, ".nomedia").createNewFile()
-		return File(bin, UUID.randomUUID().toString())
-	}
-
 	suspend fun trash(item: DiskItem): Boolean {
 		access.verify(item, writing = true)
 		access.walk(item) {}
-		val change = Change(item.file, null, trashPath(item.file))
+		val change = Change(item.file, null, access.trashPath(item.file))
 		before(change)
 		currentCoroutineContext().ensureActive()
 		commit {
@@ -274,8 +274,8 @@ internal class FileOperations(
 					}
 				}
 			}
-			val backup = existing?.let { Change(it.file, null, trashPath(it.file), backup = true) }
-			val change = Change(move?.file, target, if (!direct && move != null) trashPath(move.file) else null,
+			val backup = existing?.let { Change(it.file, null, access.trashPath(it.file), backup = true) }
+			val change = Change(move?.file, target, if (!direct && move != null) access.trashPath(move.file) else null,
 				restored = restore, restoredFrom = requested.takeIf { restore != null }, stage = stage)
 			if (backup != null) before(backup)
 			before(change)
