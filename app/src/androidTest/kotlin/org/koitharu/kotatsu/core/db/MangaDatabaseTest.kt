@@ -81,6 +81,7 @@ class MangaDatabaseTest {
 			}
 			sql.execSQL("PRAGMA user_version = $DATABASE_VERSION")
 			Migration56To57().migrate(sql)
+			migrations.filter { it.startVersion >= 57 }.forEach { it.migrate(sql) }
 			val dao = database.getReaderJourneyDao()
 			assertEquals(100L, dao.getProfile()?.totalXp)
 			assertEquals(87L, dao.getProfile()?.carriedXp)

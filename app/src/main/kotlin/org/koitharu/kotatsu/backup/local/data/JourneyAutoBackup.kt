@@ -2,7 +2,7 @@ package org.koitharu.kotatsu.backup.local.data
 
 /** For the disposable Auto Backup database only. A backup can run before first launch after upgrade. */
 internal fun normalBackupStatements(version: Int): List<String> = buildList {
-	require(version in 1..57)
+	require(version in 1..58)
 	if (version < 47) return@buildList
 	add("DELETE FROM reader_journey_profile")
 	if (version < 57) {
