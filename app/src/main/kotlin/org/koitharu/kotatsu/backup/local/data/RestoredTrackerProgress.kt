@@ -12,7 +12,9 @@ import org.koitharu.kotatsu.core.model.isNsfw
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.details.data.ChapterProgressEntity
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
+import org.koitharu.kotatsu.history.data.HISTORY_OWNER_CONFLICT
 import org.koitharu.kotatsu.history.data.HistoryEntity
+import org.koitharu.kotatsu.history.data.canImportOver
 import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
 import org.koitharu.kotatsu.scrobbling.common.data.ScrobblingEntity
 import org.koitharu.kotatsu.scrobbling.common.domain.model.ScrobblerService
@@ -108,8 +110,10 @@ class RestoredTrackerProgress @Inject constructor(
 			val chapters = db.getChaptersDao().findAll(id)
 			val historyDao = db.getHistoryDao()
 			val local = historyDao.findIncludingDeleted(id)
-			if (incoming != null && (local == null || !keepLocalCursor(local, incoming, chapters))) {
-				historyDao.upsert(incoming)
+			if (incoming != null) {
+				// Ownership can change between reading the ZIP and resolving a restored link.
+				check(incoming.mangaId == id && incoming.canImportOver(local)) { HISTORY_OWNER_CONFLICT }
+				if (local == null || !keepLocalCursor(local, incoming, chapters)) historyDao.upsert(incoming)
 			}
 			if (matched.isEmpty() || !applyProgress(id, chapters, matched)) return@withTransaction emptySet()
 			matched.mapTo(mutableSetOf()) { it.link().key }
