@@ -76,6 +76,7 @@ import org.koitharu.kotatsu.favourites.domain.FavouriteContentTypeStore
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSecurityStore
 import org.koitharu.kotatsu.history.data.HistoryEntity
+import org.koitharu.kotatsu.stats.data.preparePendingStats
 import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
 import org.koitharu.kotatsu.reader.data.TapGridSettings
 import org.koitharu.kotatsu.sync.data.model.SyncFeedEntry
@@ -154,7 +155,7 @@ class LocalBackupRepository @Inject constructor(
 
 				BackupSection.HISTORY -> output.writeJsonArray(
 					section = BackupSection.HISTORY,
-					data = database.getHistoryDao().dump().map(::HistoryBackup),
+					data = database.getHistoryDao().dump().filter { it.history.space == 0 }.map(::HistoryBackup),
 					serializer = serializer(),
 				)
 
@@ -282,6 +283,10 @@ class LocalBackupRepository @Inject constructor(
 		var unsupportedSections: Long = 0
 			internal set
 		var skippedStatsSessions: Long = 0
+			internal set
+		var unverifiedStatsSessions: Long = 0
+			internal set
+		var pendingStatsSessions: Long = 0
 			internal set
 	}
 
@@ -460,14 +465,31 @@ class LocalBackupRepository @Inject constructor(
 						if (link.supported) restoredLinks.getOrPut(it.mangaId) { mutableSetOf() }.add(link)
 					}
 
-					BackupSection.STATS -> input.readJsonArray<StatsBackup>(serializer()).filter { it.verifiedNormal }.restoreToDb(
+					BackupSection.STATS -> input.readJsonArray<StatsBackup>(serializer()).filter {
+						if (!it.verifiedNormal) diagnostics.unverifiedStatsSessions++
+						it.verifiedNormal
+					}.restoreToDb(
 						onBatchProcessed = { count -> reportProcessed(count) },
 						filterBatch = { batch ->
-							val parents = getHistoryDao().findIncludingDeletedByIds(batch.map { it.mangaId }.distinct())
-								.mapTo(HashSet()) { it.mangaId }
+							val ids = batch.map { it.mangaId }.distinct()
+							val parents = getHistoryDao().findIncludingDeletedByIds(ids).mapTo(HashSet()) { it.mangaId }
+							val missing = ids.filterNot(parents::contains)
+							if (missing.isNotEmpty()) {
+								val titles = getFavouritesDao().findMembershipIds(missing).toSet()
+								val pending = batch.filter { it.mangaId in titles }
+								if (pending.isNotEmpty()) {
+									val sql = openHelper.writableDatabase
+									sql.preparePendingStats()
+									for (row in pending) sql.execSQL(
+										"INSERT OR REPLACE INTO pending_normal_stats VALUES (?,?,?,?,?)",
+										arrayOf<Any>(row.mangaId, row.startedAt, row.duration, row.pages, row.chapters),
+									)
+									diagnostics.pendingStatsSessions += pending.size
+								}
+								diagnostics.skippedStatsSessions += batch.count { it.mangaId !in parents && it.mangaId !in titles }
+							}
 							batch.filter { it.mangaId in parents }
 						},
-						onSkipped = { diagnostics.skippedStatsSessions += it },
 					) {
 						getStatsDao().upsert(it.toEntity())
 					}
