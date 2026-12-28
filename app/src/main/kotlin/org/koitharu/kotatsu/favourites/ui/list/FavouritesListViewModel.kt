@@ -183,9 +183,6 @@ class FavouritesListViewModel @Inject constructor(
 		}.stateIn(viewModelScope, SharingStarted.WhileSubscribed(replayExpirationMillis = 0), null) else MutableStateFlow(listOf(categoryId))
 
 	private val isDownloadedShelf = categoryId == DOWNLOADED_FAVOURITES_CATEGORY_ID
-
-	val shouldRescanOnEmpty: Boolean
-		get() = isDownloadedShelf && effectiveFilters.value.none { it is ListFilterOption.Group }
 	private val usesIndexedDownloadedShelf = isDownloadedShelf && favouriteSpace == FavouriteSpace.NORMAL
 	private val isLocalShelf = categoryId == LOCAL_FAVOURITES_CATEGORY_ID
 	private val usesSpaceScopedDownloadStatus = !isLocalShelf
@@ -202,7 +199,7 @@ class FavouritesListViewModel @Inject constructor(
 	} else {
 		0L
 	}
-	private val quickFilter = quickFilterFactory.create(categoryId, favouriteSpace)
+	private val quickFilter = quickFilterFactory.create(categoryId, favouriteSpace, shelfType)
 	private val sourceFilterState = sourceFilterStore.state(favouriteSpace)
 	private val refreshTrigger = MutableStateFlow(Any())
 	private val similarTitleScanState = MutableStateFlow<SimilarTitleScanState?>(null)
@@ -477,15 +474,7 @@ class FavouritesListViewModel @Inject constructor(
 				buttonStyle = ListHeader.ButtonStyle.OUTLINED,
 			)
 			if (scanned.isEmpty()) {
-				return@contentTransform listOf(
-					header,
-					EmptyState(
-						icon = R.drawable.ic_empty_favourites,
-						textPrimary = R.string.library_scan_none_title,
-						textSecondary = R.string.library_scan_none_message,
-						actionStringRes = R.string.library_scan_back_to_favourites,
-					),
-				)
+				return@contentTransform listOf(header, FavouriteEmptyReason.SIMILAR_TITLES.row())
 			}
 			val mapped = scanned.mapList(
 				display.options.listMode,
@@ -549,7 +538,7 @@ class FavouritesListViewModel @Inject constructor(
 			}
 			if (cards.isEmpty()) {
 				val message = if (display.type.supportsGroups) R.string.favorites_no_groups else R.string.favorites_no_novel_groups
-				return@contentTransform listOfNotNull(quickFilter.filterItem(filters), groupEmptyState(message))
+				return@contentTransform listOfNotNull(quickFilter.filterItem(filters), FavouriteEmptyReason.FILTERED.row(message))
 			}
 			val pinnedSet = groupPins.toSet()
 			return@contentTransform buildList<ListModel> {
@@ -608,10 +597,7 @@ class FavouritesListViewModel @Inject constructor(
 	}.filterNotNull().combine(contentTypeStore.shelfFilter(favouriteSpace)) { rows, filter ->
 		if (filter == FavouriteShelfFilter.BOTH || rows.lastOrNull() !is EmptyState) rows else rows.map {
 			if (it !is EmptyState) return@map it
-			when (it.textSecondary) {
-				R.string.favorites_no_groups, R.string.favorites_no_ungrouped, R.string.favorites_no_novel_groups -> it
-				else -> it.copy(textSecondary = filter.emptyShelfMessage())
-			}
+			it.forShelf(filter)
 		}
 	}.let(append::observe).distinctUntilChanged().catch {
 		emit(listOf(it.toErrorState(canRetry = true)))
@@ -661,7 +647,18 @@ class FavouritesListViewModel @Inject constructor(
 		rescanDownloadedShelf()
 	}
 
-	fun rescanDownloadedShelf() {
+	fun onEmptyActionClick(item: EmptyState) {
+		// Ignore a replaced row, but allow a loading or retry footer after it.
+		if (item !in content.value) return
+		when (item.reason as? FavouriteEmptyReason) {
+			FavouriteEmptyReason.FILTERED -> clearFilter()
+			FavouriteEmptyReason.DOWNLOADS -> rescanDownloadedShelf()
+			FavouriteEmptyReason.SIMILAR_TITLES -> exitSimilarTitleScanMode()
+			FavouriteEmptyReason.SEARCH, FavouriteEmptyReason.SHELF, null -> Unit
+		}
+	}
+
+	private fun rescanDownloadedShelf() {
 		lastDownloadedReindexAtElapsedRealtime = SystemClock.elapsedRealtime()
 		viewModelScope.launch(Dispatchers.IO) {
 			runCatchingCancellable {
@@ -1152,7 +1149,7 @@ class FavouritesListViewModel @Inject constructor(
 		val pinnedGroupSet = pinnedGroups.toSet()
 		if (isEmpty()) {
 			if (ListFilterOption.Group.UNGROUPED in filters) {
-				return listOfNotNull(quickFilter.filterItem(filters), groupEmptyState(R.string.favorites_no_ungrouped))
+				return listOfNotNull(quickFilter.filterItem(filters), FavouriteEmptyReason.FILTERED.row(R.string.favorites_no_ungrouped))
 			}
 			if (explicitGroups.isNotEmpty()) {
 				val pinOrder = pinnedGroups.withIndex().associate { (index, id) -> id to index }
@@ -1164,21 +1161,13 @@ class FavouritesListViewModel @Inject constructor(
 					.mapTo(result) { group -> group.toUiModel(display, group.id in pinnedGroupSet) }
 				return result
 			}
-			if (isSearchActive) {
-				return listOfNotNull(
-					quickFilter.filterItem(filters),
-					EmptyState(
-						icon = R.drawable.ic_empty_favourites,
-						textPrimary = R.string.nothing_found,
-						textSecondary = R.string.text_empty_holder_secondary_filtered,
-						actionStringRes = 0,
-					),
-				)
-			}
-			return if (filters.all { it == ListFilterOption.SFW }) {
-				listOf(getEmptyState(false))
-			} else {
-				listOfNotNull(quickFilter.filterItem(filters), getEmptyState(true))
+			return when {
+				isSearchActive -> listOfNotNull(quickFilter.filterItem(filters), FavouriteEmptyReason.SEARCH.row())
+				filters.any { it != ListFilterOption.SFW } ->
+					listOfNotNull(quickFilter.filterItem(filters), FavouriteEmptyReason.FILTERED.row())
+				isDownloadedShelf -> listOf(FavouriteEmptyReason.DOWNLOADS.row())
+				categoryId == NO_ID -> listOf(FavouriteEmptyReason.SHELF.row(R.string.you_have_not_favourites_yet))
+				else -> listOf(FavouriteEmptyReason.SHELF.row())
 			}
 		}
 
@@ -1510,36 +1499,6 @@ class FavouritesListViewModel @Inject constructor(
 
 	private fun List<Long>.takeIfDefaultState(filters: Set<ListFilterOption>): List<Long> =
 		if (filters.all { it == ListFilterOption.SFW }) this else emptyList()
-
-	private fun groupEmptyState(message: Int) = EmptyState(
-		icon = R.drawable.ic_empty_favourites,
-		textPrimary = R.string.nothing_found,
-		textSecondary = message,
-		actionStringRes = R.string.reset_filter,
-	)
-
-	private fun getEmptyState(hasFilters: Boolean) = if (hasFilters) {
-		EmptyState(
-			icon = R.drawable.ic_empty_favourites,
-			textPrimary = R.string.nothing_found,
-			textSecondary = R.string.text_empty_holder_secondary_filtered,
-			actionStringRes = R.string.reset_filter,
-		)
-	} else if (isDownloadedShelf) {
-		EmptyState(
-			icon = R.drawable.ic_empty_favourites,
-			textPrimary = R.string.text_empty_holder_primary,
-			textSecondary = R.string.favourites_downloaded_empty_message,
-			actionStringRes = R.string.favourites_rescan_downloads,
-		)
-	} else {
-		EmptyState(
-			icon = R.drawable.ic_empty_favourites,
-			textPrimary = R.string.text_empty_holder_primary,
-			textSecondary = if (categoryId == NO_ID) R.string.you_have_not_favourites_yet else R.string.favourites_category_empty,
-			actionStringRes = 0,
-		)
-	}
 
 	private data class SimilarTitleScanState(
 		val mangas: List<Manga>,

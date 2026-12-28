@@ -78,6 +78,7 @@ import org.koitharu.kotatsu.favourites.ui.categories.select.FavoriteDialogViewMo
 import org.koitharu.kotatsu.favourites.ui.container.FavouritesContainerAdapter
 import org.koitharu.kotatsu.favourites.ui.container.FavouritesContainerFragment
 import org.koitharu.kotatsu.favourites.ui.container.FavouritesContainerViewModel
+import org.koitharu.kotatsu.favourites.ui.list.FavouriteEmptyReason
 import org.koitharu.kotatsu.favourites.ui.list.FavouritesListFragment
 import org.koitharu.kotatsu.favourites.ui.list.FavouritesListViewModel
 import org.koitharu.kotatsu.favourites.ui.list.LocalFavouritesListFragment
@@ -424,6 +425,8 @@ class CategorySetsUiTest {
 					assertEquals(palette.onSurface, message.currentTextColor)
 					assertEquals(palette.primary, back.backgroundTintList?.defaultColor)
 					assertEquals(palette.onPrimary, back.currentTextColor)
+					fragment.onEmptyActionClick(FavouriteEmptyReason.FILTERED.row())
+					assertFalse(activity.isFinishing)
 					assertTrue(back.performClick())
 					assertTrue(activity.isFinishing)
 				}
