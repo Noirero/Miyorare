@@ -109,6 +109,7 @@ import org.koitharu.kotatsu.list.ui.adapter.configureCoverGlow
 import org.koitharu.kotatsu.list.ui.model.ModernCoverContext
 import org.koitharu.kotatsu.list.ui.adapter.MangaListAdapter
 import org.koitharu.kotatsu.list.ui.config.ListConfigSection
+import org.koitharu.kotatsu.list.ui.model.EmptyState
 import org.koitharu.kotatsu.list.ui.model.GridMetadataChange
 import org.koitharu.kotatsu.list.ui.model.ListHeader
 import org.koitharu.kotatsu.list.ui.model.ListModel
@@ -573,13 +574,7 @@ class FavouritesListFragment : MangaListFragment() {
 		if (!viewModel.isSimilarTitleScanActive) viewModel.requestMoreItems()
 	}
 
-	override fun onEmptyActionClick() {
-		when {
-			viewModel.isSimilarTitleScanActive -> viewModel.exitSimilarTitleScanMode()
-			viewModel.shouldRescanOnEmpty -> viewModel.rescanDownloadedShelf()
-			else -> viewModel.clearFilter()
-		}
-	}
+	override fun onEmptyActionClick(item: EmptyState) = viewModel.onEmptyActionClick(item)
 
 	override fun onListHeaderClick(item: ListHeader, view: View) {
 		if (item.payload === SimilarTitleScanHeaderPayload) {

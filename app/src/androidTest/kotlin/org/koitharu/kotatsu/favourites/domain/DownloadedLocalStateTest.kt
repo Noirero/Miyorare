@@ -4,7 +4,9 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.graphics.drawable.ColorDrawable
+import android.view.ContextThemeWrapper
 import android.view.View
+import android.widget.FrameLayout
 import android.widget.ImageView
 import androidx.core.content.edit
 import androidx.lifecycle.SavedStateHandle
@@ -15,6 +17,8 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.work.Configuration
 import androidx.work.WorkManager
+import com.google.android.material.button.MaterialButton
+import com.hannesdorfmann.adapterdelegates4.ListDelegationAdapter
 import dagger.hilt.android.testing.HiltAndroidRule
 import dagger.hilt.android.testing.HiltAndroidTest
 import kotlinx.coroutines.CoroutineStart
@@ -46,9 +50,15 @@ import org.koitharu.kotatsu.core.nav.AppRouter
 import org.koitharu.kotatsu.core.parser.MangaDataRepository
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.prefs.DownloadFormat
+import org.koitharu.kotatsu.core.prefs.IsolatedPreferencesContext
 import org.koitharu.kotatsu.core.prefs.ListMode
 import org.koitharu.kotatsu.core.prefs.MiyorareDesignStyle
+import org.koitharu.kotatsu.core.prefs.MiyorareModernPaletteSource
+import org.koitharu.kotatsu.core.prefs.MiyorareThemePreset
 import org.koitharu.kotatsu.core.prefs.ProgressIndicatorMode
+import org.koitharu.kotatsu.core.ui.favouritesControlFill
+import org.koitharu.kotatsu.core.ui.favouritesControlForeground
+import org.koitharu.kotatsu.core.ui.miyorareViewPaletteFromPreferences
 import org.koitharu.kotatsu.core.ui.widgets.IconsView
 import org.koitharu.kotatsu.core.util.ext.MimeType
 import org.koitharu.kotatsu.details.data.ChapterProgressRepository
@@ -67,10 +77,12 @@ import org.koitharu.kotatsu.favourites.groups.ui.LibraryGroupGridModel
 import org.koitharu.kotatsu.favourites.groups.ui.LibraryGroupUiModel
 import org.koitharu.kotatsu.favourites.ui.FavouritesActivity
 import org.koitharu.kotatsu.favourites.ui.container.FavouritesContainerFragment
+import org.koitharu.kotatsu.favourites.ui.list.FavouriteEmptyReason
 import org.koitharu.kotatsu.favourites.ui.list.FavouritesListViewModel
 import org.koitharu.kotatsu.history.data.HistoryEntity
 import org.koitharu.kotatsu.history.domain.MarkAsReadUseCase
 import org.koitharu.kotatsu.list.domain.ListFilterOption
+import org.koitharu.kotatsu.list.ui.adapter.emptyStateListAD
 import org.koitharu.kotatsu.list.ui.config.ListConfigSection
 import org.koitharu.kotatsu.list.ui.config.ListConfigViewModel
 import org.koitharu.kotatsu.list.domain.ListSortOrder
@@ -79,6 +91,7 @@ import org.koitharu.kotatsu.list.ui.MangaListViewModel
 import org.koitharu.kotatsu.list.ui.model.ListModel
 import org.koitharu.kotatsu.list.ui.model.DownloadVerification
 import org.koitharu.kotatsu.list.ui.model.EmptyState
+import org.koitharu.kotatsu.list.ui.model.ExtensionFilter
 import org.koitharu.kotatsu.list.ui.model.MangaGridModel
 import org.koitharu.kotatsu.list.ui.model.MangaListModel
 import org.koitharu.kotatsu.list.ui.model.QuickFilter
@@ -137,6 +150,7 @@ class DownloadedLocalStateTest {
 	private lateinit var root: File
 	private lateinit var privateRoot: File
 	private lateinit var savedPrefs: Map<String, *>
+	private lateinit var savedLibraryPrefs: Map<String, Map<String, *>>
 	private lateinit var savedRepairPrefs: Map<String, *>
 	private val ids = HashSet<Long>()
 
@@ -144,6 +158,9 @@ class DownloadedLocalStateTest {
 		runCatching { WorkManager.getInstance(context) }.getOrElse {
 			WorkManager.initialize(context, Configuration.Builder().build())
 		}
+		savedLibraryPrefs = listOf(
+			"favourite_content_types", "normal_favourite_category_memory", "favourite_set_navigation",
+		).associateWith { context.getSharedPreferences(it, Context.MODE_PRIVATE).all.toMap() }
 		hiltRule.inject()
 		db.clearAllTables()
 		// The cache directory can use Android's /data/user/0 alias, while ownership persists canonical
@@ -172,8 +189,15 @@ class DownloadedLocalStateTest {
 	@After fun tearDown() = runBlocking {
 		instrumentation.runOnMainSync { viewModels.clear() }
 		for (id in ids) index.delete(id)
+		for ((name, snapshot) in savedLibraryPrefs) {
+			val prefs = context.getSharedPreferences(name, Context.MODE_PRIVATE)
+			prefs.restore(snapshot)
+			check(prefs.all == snapshot)
+		}
 		PreferenceManager.getDefaultSharedPreferences(context).restore(savedPrefs)
+		check(PreferenceManager.getDefaultSharedPreferences(context).all == savedPrefs)
 		context.getSharedPreferences("legacy_favourite_download_reconcile", Context.MODE_PRIVATE).restore(savedRepairPrefs)
+		check(context.getSharedPreferences("legacy_favourite_download_reconcile", Context.MODE_PRIVATE).all == savedRepairPrefs)
 		root.deleteRecursively()
 		Unit
 	}
@@ -585,6 +609,114 @@ class DownloadedLocalStateTest {
 		assertTrue(privateCopy.file.exists())
 	}
 
+	@Test fun detailsSearchUsesRequestedFiltersInBothDirectionsAndSpaces() = runBlocking {
+		PreferenceManager.getDefaultSharedPreferences(context).edit(commit = true) { putBoolean(AppSettings.KEY_QUICK_FILTER, true) }
+		IsolatedPreferencesContext(context).use { isolated ->
+			val types = FavouriteContentTypeStore(isolated)
+			types.awaitPrivateRestore()
+			for (space in FavouriteSpace.entries) for (tab in FavouriteContentType.entries) {
+				val requested = FavouriteContentType.entries.single { it != tab }
+				val otherSpace = FavouriteSpace.entries.single { it != space }
+				val otherSnapshot = quickFilters.state(otherSpace).value
+				types.setSelectedType(tab, space)
+				val state = quickFilters.state(space)
+				quickFilters.clear(tab, space) // Remove the offline-only default, including in Private.
+				val progress = ListFilterOption.ReadingProgress.COMPLETED
+				val publication = ListFilterOption.State(MangaState.PAUSED)
+				quickFilters.set(tab, ListFilterOption.Group.ONLY, true, space)
+				quickFilters.set(requested, progress, true, space)
+				val vm = favouritesViewModel(space = space, requested = requested, types = types)
+				vm.awaitContent("Details $requested with $tab active in $space") { rows ->
+					val filter = rows.filterIsInstance<QuickFilter>().singleOrNull()?.items
+						?.mapNotNull { it.data as? ExtensionFilter }?.singleOrNull()
+					filter?.readingProgress == progress && filter.group == null &&
+						(rows.lastOrNull() as? EmptyState)?.reason == FavouriteEmptyReason.SEARCH
+				}
+				vm.setFilterOption(publication, true)
+				vm.toggleFilterOption(ListFilterOption.Group.UNGROUPED)
+				assertEquals(setOf(progress, publication, ListFilterOption.Group.UNGROUPED), state.value.filtersFor(requested))
+				vm.clearFilter()
+				assertTrue(state.value.filtersFor(requested).isEmpty())
+				assertEquals(setOf(ListFilterOption.Group.ONLY), state.value.filtersFor(tab))
+				assertEquals(tab, types.selectedType(space).value)
+				assertEquals(otherSnapshot, quickFilters.state(otherSpace).value)
+				instrumentation.runOnMainSync { viewModels.clear() }
+				quickFilters.clear(tab, space)
+			}
+		}
+	}
+
+	@Test fun downloadsResetSourceProgressAndPublicationFromTheBoundButton() = runBlocking {
+		val space = FavouriteSpace.NORMAL
+		val type = FavouriteContentType.MANGA
+		val query = FavouritesContainerFragment.queryFor(space)
+		val before = query.value
+		try {
+			query.value = ""
+			contentType.setShelfFilter(space, FavouriteShelfFilter.MANGA)
+			settings.setMiyorareDesignStyle(MiyorareDesignStyle.MODERN)
+			settings.setMiyorareModernPaletteSource(MiyorareModernPaletteSource.MATCH_THEME)
+			settings.isMiyorareCustomBackgroundColorSync = false
+			assertTrue(settings.setMiyorareCustomAccent("#FF0000"))
+			val vm = favouritesViewModel(DOWNLOADED_FAVOURITES_CATEGORY_ID)
+			vm.awaitContent("Empty downloads") { (it.lastOrNull() as? EmptyState)?.reason == FavouriteEmptyReason.DOWNLOADS }
+			val rescan = vm.content.value.last() as EmptyState
+			assertEquals(R.string.favourites_downloaded_empty_message, rescan.textSecondary)
+			assertEquals(R.string.favourites_rescan_downloads, rescan.actionStringRes)
+			val book = remote(810_040L).copy(state = MangaState.ONGOING)
+			data.storeManga(book, replaceExisting = true)
+			val copy = download(root, book)
+			db.getFavouriteDownloadIndexDao().upsert(FavouriteDownloadIndexEntity(book.id, space.dbValue, copy.file.canonicalPath))
+			vm.awaitContent("Indexed download") { it.grid(book.id) != null }
+			val listener = object : org.koitharu.kotatsu.list.ui.adapter.ListStateHolderListener {
+				override fun onRetryClick(error: Throwable) = fail()
+				override fun onEmptyActionClick() = fail("Expected the bound empty row")
+				override fun onEmptyActionClick(item: EmptyState) = vm.onEmptyActionClick(item)
+			}
+			val fills = mutableSetOf<Int>()
+			for (preset in listOf(MiyorareThemePreset.CUSTOM, MiyorareThemePreset.EMERALD)) {
+				settings.setMiyorareThemePreset(preset)
+				for (option in listOf(
+					ListFilterOption.Source(MissingMangaSource("ABSENT_FIXTURE")),
+					ListFilterOption.ReadingProgress.COMPLETED,
+					ListFilterOption.State(MangaState.PAUSED),
+				)) {
+					vm.setFilterOption(option, true)
+					vm.awaitContent("Filtered downloads: $option") { (it.lastOrNull() as? EmptyState)?.reason == FavouriteEmptyReason.FILTERED }
+					val empty = vm.content.value.last() as EmptyState
+					assertEquals(R.string.favorites_no_filter_matches, empty.textSecondary)
+					instrumentation.runOnMainSync {
+						val themed = ContextThemeWrapper(context, R.style.Theme_Kotatsu)
+						val adapter = ListDelegationAdapter(emptyStateListAD(listener, favouritesSpace = space))
+						adapter.items = listOf(rescan)
+						val holder = adapter.createViewHolder(FrameLayout(themed), adapter.getItemViewType(0))
+						val button = holder.itemView.findViewById<MaterialButton>(R.id.button_retry)
+						adapter.bindViewHolder(holder, 0)
+						assertEquals(context.getString(R.string.favourites_rescan_downloads), button.text.toString())
+						adapter.items = listOf(empty)
+						adapter.bindViewHolder(holder, 0)
+						assertEquals(context.getString(R.string.reset_filter), button.text.toString())
+						val palette = checkNotNull(themed.miyorareViewPaletteFromPreferences())
+						assertEquals(preset, palette.preset)
+						if (preset == MiyorareThemePreset.CUSTOM) assertEquals(android.graphics.Color.RED, palette.customAccentIdentity)
+						val fill = palette.favouritesControlFill(false)
+						assertEquals(fill, button.backgroundTintList?.defaultColor)
+						assertEquals(favouritesControlForeground(fill), button.currentTextColor)
+						fills += fill
+						assertTrue(button.performClick())
+					}
+					assertTrue(quickFilters.state(space).value.filtersFor(type).isEmpty())
+					assertTrue(sources.state(space).value[type].isNullOrEmpty())
+					vm.awaitContent("Reset $option") { it.grid(book.id) != null }
+				}
+			}
+			assertEquals(2, fills.size)
+		} finally {
+			query.value = before
+			assertEquals(before, query.value)
+		}
+	}
+
 	@Test fun groupChoiceIsIndependentForEachSpaceAndContentType() {
 		val manga = FavouriteContentType.MANGA
 		val novel = FavouriteContentType.NOVEL
@@ -743,6 +875,8 @@ class DownloadedLocalStateTest {
 		)
 		favourite(first)
 		favourite(second)
+		val before = FavouritesContainerFragment.searchQuery.value
+		contentType.setShelfFilter(FavouriteSpace.NORMAL, FavouriteShelfFilter.MANGA)
 		val vm = favouritesViewModel()
 		try {
 			assertEquals(2, vm.enterSimilarTitleScanMode())
@@ -751,8 +885,16 @@ class DownloadedLocalStateTest {
 			assertEquals(setOf(first.id), vm.getAllSelectableIds())
 			FavouritesContainerFragment.searchQuery.value = "missing"
 			assertEquals(emptySet<Long>(), vm.getAllSelectableIds())
+			vm.awaitContent("No similar titles") { (it.lastOrNull() as? EmptyState)?.reason == FavouriteEmptyReason.SIMILAR_TITLES }
+			val empty = vm.content.value.last() as EmptyState
+			assertEquals(R.string.library_scan_none_message, empty.textSecondary)
+			assertEquals(R.string.library_scan_back_to_favourites, empty.actionStringRes)
+			vm.onEmptyActionClick(empty)
+			assertFalse(vm.isSimilarTitleScanActive)
+			vm.awaitContent("Back to search") { (it.lastOrNull() as? EmptyState)?.textSecondary == R.string.smart_local_search_empty }
 		} finally {
-			FavouritesContainerFragment.searchQuery.value = ""
+			FavouritesContainerFragment.searchQuery.value = before
+			assertEquals(before, FavouritesContainerFragment.searchQuery.value)
 		}
 	}
 
@@ -933,13 +1075,23 @@ class DownloadedLocalStateTest {
 		return LocalMangaParser(output.rootFile).getManga(withDetails = true).also { ids += it.manga.id }
 	}
 
-	private fun favouritesViewModel(categoryId: Long = 0L, space: FavouriteSpace = FavouriteSpace.NORMAL): FavouritesListViewModel {
+	private fun favouritesViewModel(
+		categoryId: Long = 0L,
+		space: FavouriteSpace = FavouriteSpace.NORMAL,
+		requested: FavouriteContentType? = null,
+		types: FavouriteContentTypeStore = contentType,
+	): FavouritesListViewModel {
 		lateinit var vm: FavouritesListViewModel
 		instrumentation.runOnMainSync {
+			val handle = SavedStateHandle(mapOf(AppRouter.KEY_ID to categoryId, EXTRA_FAVOURITE_SPACE to space.dbValue))
+			if (requested != null) {
+				handle[FavouriteContextSearch.EXTRA] = FavouriteContextSearch.requests.offer(space, "Missing title")
+				handle[FavouritesActivity.EXTRA_CONTEXT_SEARCH_NOVEL] = requested == FavouriteContentType.NOVEL
+			}
 			vm = FavouritesListViewModel(
-				SavedStateHandle(mapOf(AppRouter.KEY_ID to categoryId, EXTRA_FAVOURITE_SPACE to space.dbValue)),
+				handle,
 				repository, mapper, markAsRead, filters,
-				settings, data, events, search, contentType, display, index, classifier, unread, sources,
+				settings, data, events, search, types, display, index, classifier, unread, sources,
 				detailsCache, downloadedSort, groups, duplicates, setSelection, downloadMaintenance,
 			)
 			viewModels.put("favourites", vm)

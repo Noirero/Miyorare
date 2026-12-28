@@ -30,7 +30,6 @@ import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.favourites.domain.FavouriteContentType
 import org.koitharu.kotatsu.favourites.domain.FavouriteContentTypeStore
 import org.koitharu.kotatsu.favourites.domain.FavouriteDisplayPreferences
-import org.koitharu.kotatsu.favourites.domain.FavouriteShelfFilter
 import org.koitharu.kotatsu.favourites.domain.FavouriteUnreadCounter
 import org.koitharu.kotatsu.favourites.domain.FavouritesRepository
 import org.koitharu.kotatsu.favourites.domain.FavouritesSearchMatcher
@@ -39,7 +38,6 @@ import org.koitharu.kotatsu.favourites.domain.debounceFavouritesSearch
 import org.koitharu.kotatsu.favourites.ui.container.FavouritesContainerFragment
 import org.koitharu.kotatsu.list.domain.MangaListMapper
 import org.koitharu.kotatsu.list.ui.MangaListViewModel
-import org.koitharu.kotatsu.list.ui.model.EmptyState
 import org.koitharu.kotatsu.list.ui.model.ListModel
 import org.koitharu.kotatsu.list.ui.model.ListHeader
 import org.koitharu.kotatsu.list.ui.model.LoadingState
@@ -163,20 +161,7 @@ class LocalFavouritesListViewModel @Inject constructor(
 				} else {
 					null
 				},
-				EmptyState(
-					icon = R.drawable.ic_empty_favourites,
-					textPrimary = if (query.isBlank()) {
-						R.string.text_empty_holder_primary
-					} else {
-						R.string.nothing_found
-					},
-					textSecondary = when {
-						filter != FavouriteShelfFilter.BOTH -> filter.emptyShelfMessage()
-						query.isBlank() -> R.string.favourites_category_empty
-						else -> R.string.text_empty_holder_secondary_filtered
-					},
-					actionStringRes = 0,
-				),
+				if (query.isBlank()) FavouriteEmptyReason.SHELF.row().forShelf(filter) else FavouriteEmptyReason.SEARCH.row(),
 			)
 		} else {
 			val visible = ordered.take(pageLimit)
