@@ -104,8 +104,9 @@ internal class RestoreQuarantine private constructor(private val dir: File) {
 				}
 				target.parentFile?.mkdirs()
 				check(suffixes.none { File(target.path + it).exists() })
-				// Atomic create-if-absent. renameTo could silently overwrite a live library.
-				Os.link(normal.path, target.path)
+				// Android app domains can rename their files but may not create hard links.
+				// Use the default no-replace move on the same app filesystem.
+				Files.move(normal.toPath(), target.toPath())
 				if (!hasRecovery) dir.resolve("normal-only").createNewFile()
 				installed.createNewFile()
 			}
