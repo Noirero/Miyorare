@@ -135,8 +135,20 @@ internal class DiscordSession(
 	val apps = MutableStateFlow(DiscordApps(emptyList(), null))
 	private var provider: DiscordProvider? = null
 	private var active: Attempt? = null
-	private var clearing: Attempt? = null
+	private var sequence = 0L
+	private val removals = mutableSetOf<Attempt>()
+	private val failedRemovals = mutableMapOf<Pair<String, Int>, Long>()
+	// Losing the binding does not prove the last activity disappeared. Keep only
+	// recipient and sequence while the normal reconnect budget is still available.
+	private val disconnectedCards = mutableMapOf<Pair<String, Int>, Long>()
+	// A new connection, probe or update failure says nothing about an older card.
+	private var phase = DiscordTransportStatus.NOT_TRIED
+		set(value) {
+			field = value
+			refreshStatus()
+		}
 	private var latest: DiscordReading? = null
+	private var suppressed: DiscordReading? = null
 	private var resolving: Job? = null
 	private var renewal: Job? = null
 	private var pageDelay: Job? = null
@@ -153,12 +165,20 @@ internal class DiscordSession(
 	private var published = false
 	private var lastFailure: DiscordFailureEntry? = null
 
+	private fun refreshStatus() {
+		status.value = when {
+			failedRemovals.isNotEmpty() -> DiscordTransportStatus.CLEAR_FAILED
+			removals.isNotEmpty() -> DiscordTransportStatus.CLEARING
+			else -> phase
+		}
+	}
+
 	fun refresh() {
 		val providers = runCatching { discover() }.getOrElse {
 			clear()
 			provider = null
 			apps.value = DiscordApps(emptyList(), null)
-			status.value = DiscordTransportStatus.DISCONNECTED
+			phase = DiscordTransportStatus.DISCONNECTED
 			record(DiscordFailureCode.DISCONNECTED)
 			return
 		}
@@ -168,12 +188,11 @@ internal class DiscordSession(
 		apps.value = DiscordApps(providers, selected?.packageName)
 		if (selected != provider) {
 			clear()
-			clearing = null
 			provider = selected
-			status.value = DiscordTransportStatus.NOT_TRIED
+			phase = DiscordTransportStatus.NOT_TRIED
 		}
 		if (selected == null) {
-			status.value = if (providers.isEmpty()) {
+			phase = if (providers.isEmpty()) {
 				DiscordTransportStatus.NOT_INSTALLED
 			} else {
 				DiscordTransportStatus.SELECT_APP
@@ -192,16 +211,15 @@ internal class DiscordSession(
 			timer = null
 			probing = false
 		}
-		if (latest == null && clearing == null && status.value != DiscordTransportStatus.CLEAR_FAILED) {
-			status.value = DiscordTransportStatus.WAITING_READER
-		}
+		suppressed = null
+		if (latest == null) phase = DiscordTransportStatus.WAITING_READER
 		latest = read
 		if (page && pageDelay != null) pagePending = true
 		else resolve()
 	}
 
 	fun stop(read: DiscordReading) {
-		if (latest === read) clear()
+		if (latest === read || suppressed === read) clear()
 	}
 
 	fun waiting(read: DiscordReading) {
@@ -209,17 +227,7 @@ internal class DiscordSession(
 		if (!probing) clear()
 		awaitingPage = true
 		latest = read
-		showAfterRemoval(DiscordTransportStatus.WAITING_READER)
-	}
-
-	private fun showAfterRemoval(reason: DiscordTransportStatus) {
-		val removal = clearing
-		if (removal != null) {
-			removal.afterRemoval = reason
-			status.value = DiscordTransportStatus.CLEARING
-		} else if (status.value != DiscordTransportStatus.CLEAR_FAILED) {
-			status.value = reason
-		}
+		phase = DiscordTransportStatus.WAITING_READER
 	}
 
 	fun settingsChanged() {
@@ -238,7 +246,7 @@ internal class DiscordSession(
 				if (e is CancellationException && e !is TimeoutCancellationException) throw e
 				if (!isActive || latest !== read) return@launch
 				clear()
-				status.value = DiscordTransportStatus.UPDATE_FAILED
+				phase = DiscordTransportStatus.UPDATE_FAILED
 				record(DiscordFailureCode.UPDATE_FAILED)
 				return@launch
 			}
@@ -246,7 +254,8 @@ internal class DiscordSession(
 			if (!allowed()) return@launch clear()
 			if (presence !is DiscordPresence) {
 				clear()
-				val reason = when (presence) {
+				suppressed = read
+				phase = when (presence) {
 					DiscordSuppression.PRIVATE -> DiscordTransportStatus.PRIVATE
 					DiscordSuppression.INCOGNITO -> DiscordTransportStatus.INCOGNITO
 					DiscordSuppression.PEEK -> DiscordTransportStatus.PEEK
@@ -256,8 +265,14 @@ internal class DiscordSession(
 					DiscordSuppression.NSFW -> DiscordTransportStatus.NSFW
 					else -> DiscordTransportStatus.HIDDEN
 				}
-				showAfterRemoval(reason)
 				return@launch
+			}
+			// The same reader can become Private while open. A rejected generic card
+			// must not leave the previous detailed activity without a removal request.
+			if (presence.isGeneric) reportDisconnectedCards()
+			if (presence.isGeneric && active?.sentDetails == true) {
+				clear()
+				latest = read
 			}
 			if (backingOff) return@launch
 			if (provider != null && provider?.packageName != (preference() ?: "com.discord")) {
@@ -299,34 +314,48 @@ internal class DiscordSession(
 	}
 
 	private fun recordMissingProvider() {
-		when (status.value) {
+		when (phase) {
 			DiscordTransportStatus.NOT_INSTALLED -> record(DiscordFailureCode.NOT_INSTALLED)
 			DiscordTransportStatus.SELECT_APP -> record(DiscordFailureCode.SELECT_APP)
 			else -> Unit
 		}
 	}
 
+	private fun reportDisconnectedCards() {
+		if (disconnectedCards.isEmpty()) return
+		for ((recipient, order) in disconnectedCards) {
+			failedRemovals[recipient] = maxOf(order, failedRemovals[recipient] ?: 0L)
+		}
+		disconnectedCards.clear()
+		refreshStatus()
+		record(DiscordFailureCode.CLEAR_FAILED)
+	}
+
 	fun clear() {
+		reportDisconnectedCards()
 		stopped = false
 		awaitingPage = false
 		probing = false
 		retries = 0
 		latest = null
+		if (suppressed != null) {
+			suppressed = null
+			phase = DiscordTransportStatus.CLOSED
+		}
 		logoOnlyStart = null
 		val attempt = active
 		if (published && attempt != null) {
 			cancelPending()
 			active = null
 			published = false
-			clearing = attempt
-			status.value = DiscordTransportStatus.CLEARING
+			removals.add(attempt)
+			phase = DiscordTransportStatus.CLEARING
 			attempt.removeActivity()
 			return
 		}
-		when (status.value) {
-			DiscordTransportStatus.CONNECTED -> status.value = DiscordTransportStatus.ENDED
+		when (phase) {
 			DiscordTransportStatus.READY, DiscordTransportStatus.CONNECTING,
-			DiscordTransportStatus.PUBLISHING -> status.value = DiscordTransportStatus.CLOSED
+			DiscordTransportStatus.WAITING_READER, DiscordTransportStatus.PUBLISHING -> phase = DiscordTransportStatus.CLOSED
 			else -> Unit
 		}
 		release()
@@ -335,14 +364,14 @@ internal class DiscordSession(
 	private fun connect() {
 		val target = provider ?: return
 		if (latest != null && !allowed()) return clear()
-		status.value = DiscordTransportStatus.CONNECTING
+		phase = DiscordTransportStatus.CONNECTING
 		val attempt = Attempt(target)
 		active = attempt
 		timer = scope.launch(start = CoroutineStart.UNDISPATCHED) {
 			delay(5_000)
 			if (active === attempt && !attempt.connected) {
 				release()
-				status.value = DiscordTransportStatus.READY_TIMEOUT
+				phase = DiscordTransportStatus.READY_TIMEOUT
 				record(DiscordFailureCode.READY_TIMEOUT)
 				retry()
 			}
@@ -351,13 +380,17 @@ internal class DiscordSession(
 	}
 
 	private inner class Attempt(target: DiscordProvider) : DiscordLink.Listener {
+		val recipient = target.packageName to target.uid
+		val order = ++sequence
+		var sentDetails = false
+			private set
 		val binding = link(target, this)
 		private val calls = worker()
 		private var sending: Job? = null
 		private var pinging: Job? = null
 		private var pingDeadline: Job? = null
-		var afterRemoval = DiscordTransportStatus.ENDED
 		private var clearNonce: String? = null
+		@Volatile private var removalSent = false
 		private var deadline: Job? = null
 		private var opened = false
 		private var ready = false
@@ -389,9 +422,11 @@ internal class DiscordSession(
 		// still return after its ACK, timeout, or replacement.
 		fun send(card: DiscordPresence?, id: String) {
 			val frame = DiscordIpcProtocol.setActivityPayload(card, pid, id)
+			if (card != null && !card.isGeneric) sentDetails = true
 			sending?.cancel()
 			sending = scope.launch(calls) {
 				try {
+					if (card == null) removalSent = true
 					binding.send(frame)
 				} catch (_: Exception) {
 					dispatch {
@@ -431,11 +466,27 @@ internal class DiscordSession(
 			deadline?.cancel()
 			clearNonce = null
 			close()
-			if (!accepted) record(DiscordFailureCode.CLEAR_FAILED)
-			if (clearing !== this) return
-			clearing = null
-			if (status.value == DiscordTransportStatus.CLEARING) {
-				status.value = if (accepted) afterRemoval else DiscordTransportStatus.CLEAR_FAILED
+			val pending = removals.remove(this)
+			if (!accepted && (pending || removalSent)) record(DiscordFailureCode.CLEAR_FAILED)
+			if (!pending) return
+			if (accepted) {
+				confirmReplacement()
+				if (phase == DiscordTransportStatus.CLEARING) phase = DiscordTransportStatus.ENDED
+			} else {
+				failedRemovals[recipient] = maxOf(order, failedRemovals[recipient] ?: 0L)
+			}
+			refreshStatus()
+		}
+
+		// Only a matching ACK for the same recipient supersedes older removals.
+		// Stop queued sends; already dispatched Binder calls can still report their outcome.
+		fun confirmReplacement() {
+			if ((disconnectedCards[recipient] ?: 0L) < order) disconnectedCards.remove(recipient)
+			if ((failedRemovals[recipient] ?: 0L) < order) failedRemovals.remove(recipient)
+			removals.removeAll { prior ->
+				if (prior.recipient != recipient || prior.order >= order) return@removeAll false
+				prior.cancelCalls()
+				true
 			}
 		}
 
@@ -491,33 +542,30 @@ internal class DiscordSession(
 		} else {
 			probing = false
 			release()
-			status.value = DiscordTransportStatus.TEST_PASSED
+			phase = DiscordTransportStatus.TEST_PASSED
 		}
 	}
 
 	// Let a reader reuse the live READY connection. The probe itself never sends an activity.
 	private fun holdReady() {
 		timer?.cancel()
-		status.value = if (awaitingPage) DiscordTransportStatus.WAITING_READER else DiscordTransportStatus.READY
+		phase = if (awaitingPage) DiscordTransportStatus.WAITING_READER else DiscordTransportStatus.READY
 		timer = scope.launch {
 			delay(60_000)
 			probing = false
 			release()
-			status.value = if (awaitingPage) DiscordTransportStatus.WAITING_READER else DiscordTransportStatus.TEST_PASSED
+			phase = if (awaitingPage) DiscordTransportStatus.WAITING_READER else DiscordTransportStatus.TEST_PASSED
 		}
 	}
 
 	private fun publish(presence: DiscordPresence) {
-		// Don't let an old removal queued behind a blocked send clear a newer card.
-		clearing?.cancelCalls()
-		clearing = null
 		probing = false
 		timer?.cancel()
 		renewal?.cancel()
 		pageDelay?.cancel()
 		pagePending = false
 		try {
-			status.value = DiscordTransportStatus.PUBLISHING
+			phase = DiscordTransportStatus.PUBLISHING
 			// DiscordRpc keeps the start time stable across page turns and renewals for one manga.
 			if (presence.startedAtMillis != logoOnlyStart) logoOnlyStart = null
 			val card = if (logoOnlyStart != null) presence.copy(largeImageUrl = null, largeText = null) else presence
@@ -550,7 +598,8 @@ internal class DiscordSession(
 		nonce = null
 		pendingCoverStart = null
 		retries = 0
-		status.value = DiscordTransportStatus.CONNECTED
+		active?.confirmReplacement()
+		phase = DiscordTransportStatus.CONNECTED
 	}
 
 	private fun cancelPending() {
@@ -570,6 +619,7 @@ internal class DiscordSession(
 	private fun release() {
 		cancelPending()
 		val attempt = active
+		if (published && attempt != null) disconnectedCards[attempt.recipient] = attempt.order
 		active = null
 		published = false
 		attempt?.close()
@@ -577,15 +627,16 @@ internal class DiscordSession(
 
 	private fun rejected(notLoggedIn: Boolean) {
 		release()
+		reportDisconnectedCards()
 		probing = false
 		stopped = latest != null
-		status.value = if (notLoggedIn) DiscordTransportStatus.NOT_LOGGED_IN else DiscordTransportStatus.REJECTED
+		phase = if (notLoggedIn) DiscordTransportStatus.NOT_LOGGED_IN else DiscordTransportStatus.REJECTED
 		record(if (notLoggedIn) DiscordFailureCode.NOT_LOGGED_IN else DiscordFailureCode.REJECTED)
 	}
 
 	private fun disconnected() {
 		release()
-		status.value = DiscordTransportStatus.DISCONNECTED
+		phase = DiscordTransportStatus.DISCONNECTED
 		record(DiscordFailureCode.DISCONNECTED)
 		retry()
 	}
@@ -599,18 +650,19 @@ internal class DiscordSession(
 		}
 		// Keep the binding available for clear, but never schedule another retry of the fallback.
 		if (rebind && logoOnlyStart == null) release() else cancelPending()
-		status.value = when (code) {
+		phase = when (code) {
 			DiscordFailureCode.UPDATE_TIMEOUT -> DiscordTransportStatus.UPDATE_TIMEOUT
 			DiscordFailureCode.UPDATE_REJECTED -> DiscordTransportStatus.UPDATE_REJECTED
 			else -> DiscordTransportStatus.UPDATE_FAILED
 		}
 		record(code)
-		if (logoOnlyStart == null) retry()
+		if (logoOnlyStart == null) retry() else reportDisconnectedCards()
 	}
 
 	private fun retry() {
 		if (latest == null && !probing) return
 		if (retries >= 3 || (!probing && !allowed())) {
+			reportDisconnectedCards()
 			probing = false
 			retries = 0
 			if (latest != null) {

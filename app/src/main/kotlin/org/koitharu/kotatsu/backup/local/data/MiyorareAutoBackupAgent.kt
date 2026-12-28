@@ -13,6 +13,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.core.db.getDatabaseMigrations
 import org.koitharu.kotatsu.core.prefs.AppSettings
+import org.koitharu.kotatsu.scrobbling.discord.DiscordRestore
 import java.io.File
 import java.io.IOException
 
@@ -114,15 +115,16 @@ open class MiyorareAutoBackupAgent : BackupAgent() {
 	override fun onRestore(data: BackupDataInput?, appVersionCode: Int, newState: ParcelFileDescriptor?) = Unit
 
 	override fun onRestoreFinished() {
+		DiscordRestore.sanitize(this)
+		finishRestore()
+	}
+
+	internal open fun finishRestore() {
 		super.onRestoreFinished()
 		finishDatabaseRestore()
 		val prefs = PreferenceManager.getDefaultSharedPreferences(this)
-		val tokenKey = AppSettings.KEY_DISCORD_TOKEN
-		// Old Android backups contain the token in this file. Clear the restored key before
-		// normal startup can mistake it for a token from an in-place app upgrade.
-		val oldName = AppSettings.KEY_DISCORD_ACTIVITY_NAME
-		if (prefs.contains(tokenKey) || prefs.contains(oldName)) {
-			check(prefs.edit().remove(tokenKey).remove(oldName).commit()) { "Could not sanitize restored Discord settings" }
+		check(!prefs.contains(AppSettings.KEY_DISCORD_RPC) && !prefs.contains(AppSettings.KEY_DISCORD_PROVIDER)) {
+			"Discord consent reappeared during restore"
 		}
 	}
 
@@ -146,5 +148,15 @@ open class MiyorareAutoBackupAgent : BackupAgent() {
 		const val LIVE = "kotatsu-db"
 		val PARTS = listOf("", "-wal", "-journal")
 		const val NORMAL_COPY = "miyorare-normal-copy"
+	}
+}
+
+/** Mark legacy preferences before Android writes them, even if the restore never reaches its final callback. */
+open class GuardedAutoBackupAgent : MiyorareAutoBackupAgent() {
+	override fun onRestoreFile(data: ParcelFileDescriptor, size: Long, destination: File, type: Int, mode: Long, mtime: Long) {
+		if (destination.parentFile?.name == "shared_prefs") {
+			DiscordRestore.begin(DiscordRestore.pending(this))
+		}
+		super.onRestoreFile(data, size, destination, type, mode, mtime)
 	}
 }

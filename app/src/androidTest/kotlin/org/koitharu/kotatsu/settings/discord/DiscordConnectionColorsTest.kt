@@ -196,10 +196,18 @@ class DiscordConnectionColorsTest {
 		assertEquals(colors.onSurfaceVariant.toArgb(), color(R.string.discord_status_ready))
 		compose.runOnIdle { status.value = DiscordTransportStatus.UPDATE_TIMEOUT }
 		assertEquals(colors.onSurfaceVariant.toArgb(), color(R.string.discord_update_timeout))
-		compose.runOnIdle {
-			status.value = DiscordTransportStatus.SOURCE
+		for ((reason, sensitive) in listOf(
+			DiscordTransportStatus.SOURCE to R.string.discord_hidden_source,
+			DiscordTransportStatus.PRIVATE to R.string.discord_hidden_private,
+			DiscordTransportStatus.INCOGNITO to R.string.discord_hidden_incognito,
+			DiscordTransportStatus.PEEK to R.string.discord_hidden_peek,
+			DiscordTransportStatus.CATEGORY to R.string.discord_hidden_category,
+			DiscordTransportStatus.NSFW to R.string.discord_hidden_nsfw,
+		)) {
+			compose.runOnIdle { status.value = reason }
+			assertEquals(colors.onSurfaceVariant.toArgb(), color(R.string.discord_status_hidden))
+			compose.onNodeWithText(context.getString(sensitive)).assertDoesNotExist()
 		}
-		assertEquals(colors.onSurfaceVariant.toArgb(), color(R.string.discord_hidden_source))
 		click(R.string.discord_test)
 		compose.runOnIdle {
 			assertEquals(true, tested)
