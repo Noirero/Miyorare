@@ -7,6 +7,9 @@ import org.koitharu.kotatsu.parsers.model.Manga
 import javax.inject.Inject
 import javax.inject.Singleton
 
+internal fun FavouriteSpace.canShowNavigation(privateUnlocked: Boolean) =
+	this == FavouriteSpace.NORMAL || privateUnlocked
+
 /**
  * Small process-local handoff cache for Details navigation.
  *
@@ -21,8 +24,16 @@ import javax.inject.Singleton
 @Singleton
 class DetailsNavigationCache @Inject constructor() {
 
-	private val localSnapshots = object : LinkedHashMap<Long, Manga>(MAX_LOCAL_ENTRIES, 0.75f, true) {
-		override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, Manga>?): Boolean =
+	private data class LocalCopy(val space: FavouriteSpace, val id: Long, val url: String)
+
+	// A process-wide prefetch must never outlive a Private unlock. Private opens use the loader.
+	private fun key(item: Manga?, space: FavouriteSpace): LocalCopy? {
+		if (space != FavouriteSpace.NORMAL || item == null || !item.isLocal || !item.url.startsWith("file:///")) return null
+		return LocalCopy(space, item.id, item.url)
+	}
+
+	private val localSnapshots = object : LinkedHashMap<LocalCopy, Manga>(MAX_LOCAL_ENTRIES, 0.75f, true) {
+		override fun removeEldestEntry(eldest: MutableMap.MutableEntry<LocalCopy, Manga>?): Boolean =
 			size > MAX_LOCAL_ENTRIES
 	}
 
@@ -32,14 +43,18 @@ class DetailsNavigationCache @Inject constructor() {
 	}
 
 	@Synchronized
-	fun getLocalManga(mangaId: Long): Manga? = localSnapshots[mangaId]
+	internal fun getLocalManga(item: Manga?, space: FavouriteSpace): Manga? =
+		key(item, space)?.let { localSnapshots[it] }
+
+	internal suspend fun checkedSnapshot(
+		item: Manga?,
+		space: FavouriteSpace,
+		canOpen: suspend (Manga, FavouriteSpace) -> Boolean,
+	): Manga? = getLocalManga(item, space)?.takeIf { canOpen(it, space) }
 
 	@Synchronized
 	fun getHistory(mangaId: Long, space: FavouriteSpace = FavouriteSpace.NORMAL): MangaHistory? =
 		histories[mangaId]?.takeIf { it.first == space }?.second
-
-	@Synchronized
-	fun containsLocalManga(mangaId: Long): Boolean = localSnapshots.containsKey(mangaId)
 
 	@Synchronized
 	fun updateHistory(mangaIds: Collection<Long>, space: FavouriteSpace = FavouriteSpace.NORMAL, history: (Long) -> MangaHistory?) {
@@ -54,10 +69,11 @@ class DetailsNavigationCache @Inject constructor() {
 	}
 
 	@Synchronized
-	fun putLocalAll(manga: Collection<Manga>) {
+	fun putLocalAll(manga: Collection<Manga>, space: FavouriteSpace) {
 		for (item in manga) {
-			if (!item.isLocal || item.chapters.isNullOrEmpty()) continue
-			localSnapshots[item.id] = item
+			if (item.chapters.isNullOrEmpty()) continue
+			val copy = key(item, space) ?: continue
+			localSnapshots[copy] = item
 		}
 	}
 

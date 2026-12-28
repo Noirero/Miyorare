@@ -335,6 +335,9 @@ class LocalMangaRepository @Inject constructor(
 		return LocalMangaParser(chapter.url.toUri()).getPages(chapter)
 	}
 
+	internal suspend fun canOpenSnapshot(manga: Manga, space: FavouriteSpace): Boolean =
+		manga.isLocal && canAccessLocal(manga.url.toUri().toFile(), space, removing = false)
+
 	private suspend fun canAccessLocal(file: File, space: FavouriteSpace, removing: Boolean): Boolean {
 		val boundary = downloadDestinationStore.physicalBoundary(space) ?: return false
 		val path = runCatching { file.canonicalPath }.getOrNull() ?: return false

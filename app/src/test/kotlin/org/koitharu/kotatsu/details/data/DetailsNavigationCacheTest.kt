@@ -1,5 +1,8 @@
 package org.koitharu.kotatsu.details.data
 
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Test
@@ -13,6 +16,37 @@ import java.time.Instant
 
 class DetailsNavigationCacheTest {
 
+	private val normal = FavouriteSpace.NORMAL
+
+	@Test
+	fun `opening a copy checks its path and ownership and never replays Private after relock`() = runBlocking {
+		val cache = DetailsNavigationCache()
+		val first = manga(1L, LocalMangaSource, listOf(chapter(1L, LocalMangaSource)))
+		val second = first.copy(url = "file:///other/book", chapters = listOf(chapter(2L, LocalMangaSource)))
+		val privateSpace = FavouriteSpace.PRIVATE
+		cache.putLocalAll(listOf(second), privateSpace)
+		cache.putLocalAll(listOf(first), normal)
+		assertNull(cache.getLocalManga(second, normal))
+		assertNull(cache.getLocalManga(first, privateSpace))
+		cache.putLocalAll(listOf(second), normal)
+		var unlocked = true
+		assertTrue(privateSpace.canShowNavigation(unlocked))
+		suspend fun open(item: Manga?, space: FavouriteSpace) =
+			cache.checkedSnapshot(item?.copy(chapters = null), space) { _, _ -> unlocked }
+		assertSame(first, open(first, normal))
+		assertSame(second, open(second, normal))
+		assertNull(open(null, normal))
+		assertNull(open(second, privateSpace))
+		unlocked = false
+		assertFalse(privateSpace.canShowNavigation(unlocked))
+		assertTrue(normal.canShowNavigation(unlocked))
+		assertNull(open(second, privateSpace))
+		assertNull(open(first, normal))
+		unlocked = true
+		assertNull(open(second, privateSpace))
+		assertSame(first, open(first, normal))
+	}
+
 	@Test
 	fun `remote history hint does not retain chapter-bearing manga`() {
 		val cache = DetailsNavigationCache()
@@ -25,7 +59,7 @@ class DetailsNavigationCacheTest {
 		cache.updateHistory(listOf(1L), FavouriteSpace.PRIVATE) { history }
 		assertNull(cache.getHistory(1L))
 		assertSame(history, cache.getHistory(1L, FavouriteSpace.PRIVATE))
-		assertNull(cache.getLocalManga(1L))
+		assertNull(cache.getLocalManga(null, normal))
 	}
 
 	@Test
@@ -37,9 +71,9 @@ class DetailsNavigationCacheTest {
 			chapters = listOf(chapter(id = 6L)),
 		)
 
-		cache.putLocalAll(listOf(remote))
+		cache.putLocalAll(listOf(remote), normal)
 
-		assertNull(cache.getLocalManga(remote.id))
+		assertNull(cache.getLocalManga(remote, normal))
 	}
 
 	@Test
@@ -52,15 +86,15 @@ class DetailsNavigationCacheTest {
 		)
 		val history = history(chapterId = 11L)
 
-		cache.putLocalAll(listOf(local))
+		cache.putLocalAll(listOf(local), normal)
 		cache.updateHistory(listOf(local.id)) { history }
 
-		assertSame(local, cache.getLocalManga(local.id))
+		assertSame(local, cache.getLocalManga(local, normal))
 		assertSame(history, cache.getHistory(local.id))
 
 		cache.updateHistory(listOf(local.id)) { null }
 
-		assertSame(local, cache.getLocalManga(local.id))
+		assertSame(local, cache.getLocalManga(local, normal))
 		assertNull(cache.getHistory(local.id))
 	}
 
@@ -72,11 +106,11 @@ class DetailsNavigationCacheTest {
 			source = LocalMangaSource,
 			chapters = listOf(chapter(id = 31L, source = LocalMangaSource)),
 		)
-		cache.putLocalAll(listOf(local))
+		cache.putLocalAll(listOf(local), normal)
 
 		cache.updateHistory((100L..140L).toList()) { mangaId -> history(chapterId = mangaId) }
 
-		assertSame(local, cache.getLocalManga(local.id))
+		assertSame(local, cache.getLocalManga(local, normal))
 	}
 
 	@Test
@@ -88,9 +122,9 @@ class DetailsNavigationCacheTest {
 			chapters = null,
 		)
 
-		cache.putLocalAll(listOf(local))
+		cache.putLocalAll(listOf(local), normal)
 
-		assertNull(cache.getLocalManga(local.id))
+		assertNull(cache.getLocalManga(local, normal))
 	}
 
 	private fun history(chapterId: Long) = MangaHistory(
@@ -114,7 +148,7 @@ class DetailsNavigationCacheTest {
 		state = null,
 		rating = 0f,
 		contentRating = null,
-		url = "/manga-$id",
+		url = "file:///manga-$id",
 		publicUrl = "https://example.invalid/manga-$id",
 		coverUrl = null,
 		largeCoverUrl = null,
