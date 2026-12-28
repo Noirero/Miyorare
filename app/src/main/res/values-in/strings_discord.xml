@@ -11,6 +11,7 @@
     <string name="discord_button_view_miyorare">Lihat Miyorare</string>
 
     <string name="discord_rich_presence">Discord Rich Presence</string>
+    <string name="discord_restore_pending">Berbagi status dinonaktifkan sampai pembersihan setelan hasil pemulihan selesai. Mulai ulang aplikasi untuk mencoba lagi, lalu aktifkan sendiri jika diinginkan.</string>
     <string name="discord_connection_status">Status koneksi</string>
     <string name="discord_connected">Terhubung ke Discord</string>
     <string name="discord_off">Berbagi status mati</string>

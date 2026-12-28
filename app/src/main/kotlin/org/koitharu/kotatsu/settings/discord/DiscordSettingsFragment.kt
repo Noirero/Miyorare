@@ -121,7 +121,9 @@ private fun DiscordScreen(viewModel: DiscordSettingsViewModel) {
 	val pausedUntil by viewModel.pausedUntilMillis.collectAsState()
 	val isPaused = pausedUntil > System.currentTimeMillis()
 
-	var rpcEnabled by rememberBooleanPref(AppSettings.KEY_DISCORD_RPC, false)
+	// Do not read or migrate a restored switch while startup cleanup is blocked.
+	val rpc = if (viewModel.restorePending) null else rememberBooleanPref(AppSettings.KEY_DISCORD_RPC, false)
+	val rpcEnabled = rpc?.value == true
 	var skipNsfw by rememberBooleanPref(AppSettings.KEY_DISCORD_RPC_SKIP_NSFW, false)
 	var activity by rememberStringPref(AppSettings.KEY_DISCORD_ACTIVITY, DiscordActivity.WATCHING.name)
 	var memberDisplay by rememberStringPref(AppSettings.KEY_DISCORD_MEMBER_DISPLAY, DiscordMemberDisplay.TITLE.name)
@@ -170,20 +172,7 @@ private fun DiscordScreen(viewModel: DiscordSettingsViewModel) {
 	var tab by rememberSaveable { mutableStateOf(DiscordTab.APPEARANCE) }
 
 	SettingsScaffold {
-		item {
-			SettingsGroup {
-				item { pos ->
-					SwitchSettingsItem(
-						title = stringResource(R.string.discord_rich_presence),
-						subtitle = stringResource(R.string.discord_rpc_summary),
-						checked = rpcEnabled,
-						onCheckedChange = { rpcEnabled = it },
-						icon = R.drawable.ic_discord,
-						shape = pos.shape,
-					)
-				}
-			}
-		}
+		item { DiscordRpcSwitch(rpcEnabled, viewModel.restorePending) { rpc?.value = it } }
 		item {
 			DiscordOverview(status, rpcEnabled, isPaused, options, viewModel::toggleQuickPause, viewModel::testConnection)
 		}
@@ -471,6 +460,23 @@ private fun DiscordTransportStatus.message() = when (this) {
 	DiscordTransportStatus.DISCONNECTED -> R.string.discord_status_disconnected
 	DiscordTransportStatus.UPDATE_FAILED -> R.string.discord_failure_update
 	DiscordTransportStatus.CLOSED -> R.string.discord_status_closed
+}
+
+@Composable
+internal fun DiscordRpcSwitch(enabled: Boolean, restorePending: Boolean, onChange: (Boolean) -> Unit) {
+	SettingsGroup {
+		item { pos ->
+			SwitchSettingsItem(
+				title = stringResource(R.string.discord_rich_presence),
+				subtitle = stringResource(if (restorePending) R.string.discord_restore_pending else R.string.discord_rpc_summary),
+				checked = enabled && !restorePending,
+				enabled = !restorePending,
+				onCheckedChange = { if (!restorePending) onChange(it) },
+				icon = R.drawable.ic_discord,
+				shape = pos.shape,
+			)
+		}
+	}
 }
 
 @Composable

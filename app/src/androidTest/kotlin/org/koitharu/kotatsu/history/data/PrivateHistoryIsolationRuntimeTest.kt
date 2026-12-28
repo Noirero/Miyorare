@@ -7,8 +7,13 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import dagger.hilt.android.testing.HiltAndroidRule
 import dagger.hilt.android.testing.HiltAndroidTest
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.produceIn
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
@@ -28,6 +33,7 @@ import org.koitharu.kotatsu.favourites.domain.FavouritesRepository
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
 import org.koitharu.kotatsu.list.domain.ListSortOrder
 import org.koitharu.kotatsu.scrobbling.discord.DiscordSuppression
+import org.koitharu.kotatsu.scrobbling.discord.ui.DiscordPrivacyWatch
 import org.koitharu.kotatsu.scrobbling.discord.ui.observeDiscordLibraryPrivacy
 import javax.inject.Inject
 
@@ -90,6 +96,45 @@ class PrivateHistoryIsolationRuntimeTest {
 			listOf(manga.id),
 			dao.observeAll(ListSortOrder.NEWEST, emptySet(), 10).first().map { it.history.mangaId },
 		)
+	}
+
+	@Test
+	fun stationaryReaderResubscribesToRoomAfterTransientFailureAndDetectsPrivateOnly() = runBlocking {
+		val manga = SampleData.manga
+		suspend fun category(space: FavouriteSpace) = favouritesRepository.createCategory(
+			"Fixture ${space.dbValue}", ListSortOrder.NEWEST, isTrackerEnabled = false,
+			isNewChaptersDownloadEnabled = false, isVisibleOnShelf = true, space = space,
+		)
+		val normal = category(FavouriteSpace.NORMAL)
+		val hidden = category(FavouriteSpace.PRIVATE)
+		favouritesRepository.updateCategoryMemberships(listOf(manga), mapOf(normal.id to true))
+		favouritesRepository.updateCategoryMemberships(listOf(manga), mapOf(hidden.id to true), FavouriteSpace.PRIVATE)
+		val watch = DiscordPrivacyWatch()
+		val refreshes = Channel<Boolean>(Channel.UNLIMITED)
+		val changes = observeDiscordLibraryPrivacy(database, favouritesRepository, manga.id, setOf("archive"))
+		var firstSubscription = true
+		val observer = launch {
+			watch.observe(flow {
+				if (firstSubscription) {
+					firstSubscription = false
+					emit(changes.first())
+					throw android.database.sqlite.SQLiteException("Transient read failure")
+				}
+				emitAll(changes)
+			}, null) { refreshes.trySend(watch.unavailable) }
+		}
+		suspend fun blocked() = withTimeout(10_000) { refreshes.receive() }
+		try {
+			assertTrue(blocked())
+			assertFalse(blocked())
+			assertFalse(database.getPrivateFavouritesDao().isPrivateOnly(manga.id))
+			favouritesRepository.updateCategoryMemberships(listOf(manga), mapOf(normal.id to false))
+			assertFalse(blocked())
+			assertTrue(database.getPrivateFavouritesDao().isPrivateOnly(manga.id))
+		} finally {
+			observer.cancelAndJoin()
+			refreshes.close()
+		}
 	}
 
 	@Test

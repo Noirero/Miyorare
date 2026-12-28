@@ -78,7 +78,7 @@ import javax.inject.Singleton
 @Singleton
 class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 
-	private val discordRestorePending = DiscordRestore.pending(context).exists() &&
+	internal val discordRestorePending = DiscordRestore.pending(context).exists() &&
 		runCatching { DiscordRestore.sanitize(context) }.isFailure
 	private val prefs = PreferenceManager.getDefaultSharedPreferences(context)
 	private val mangaDetailsStyleLock = ReentrantLock()

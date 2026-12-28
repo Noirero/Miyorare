@@ -26,6 +26,7 @@ class DiscordSettingsViewModel @Inject constructor(
 ) : BaseViewModel() {
 
 	val status = transport.status
+	val restorePending = settings.discordRestorePending
 	internal val apps = transport.apps
 
 	/** Coarse on-device failure history (times and codes only). */

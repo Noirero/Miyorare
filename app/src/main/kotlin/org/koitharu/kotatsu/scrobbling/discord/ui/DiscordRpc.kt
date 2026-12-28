@@ -4,20 +4,23 @@ import android.content.Context
 import dagger.hilt.android.ViewModelLifecycle
 import dagger.hilt.android.lifecycle.RetainedLifecycle
 import dagger.hilt.android.scopes.ViewModelScoped
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.koitharu.kotatsu.core.LocalizedAppContext
@@ -74,15 +77,16 @@ class DiscordRpc @Inject constructor(
 	) {
 		stop()
 		lateinit var read: DiscordReading
+		val privacy = DiscordPrivacyWatch()
 		fun visible() = current === read && incognito.value == false && !peek.value
 		read = {
 			when {
-				current !== read || incognito.value == null -> null
+				current !== read || incognito.value == null || privacy.unavailable -> null
 				incognito.value == true -> DiscordSuppression.INCOGNITO
 				peek.value -> DiscordSuppression.PEEK
 				else -> pages.value?.let {
 					card(it.copy(incognito = false, isPeek = false))
-				}?.takeIf { visible() }
+				}?.takeIf { visible() && !privacy.unavailable }
 			}
 		}
 		current = read
@@ -103,8 +107,8 @@ class DiscordRpc @Inject constructor(
 			launch {
 				libraryCheck.collectLatest { check ->
 					if (check == null) return@collectLatest
-					observeDiscordLibraryPrivacy(database, favouritesRepository, check.mangaId, check.hidden)
-						.collect { if (it != check.decision) refresh() }
+					val decisions = observeDiscordLibraryPrivacy(database, favouritesRepository, check.mangaId, check.hidden)
+					privacy.observe(decisions, check.decision) { refresh() }
 				}
 			}
 			combine(settings.observe(*DISCORD_SETTING_KEYS), incognito, peek) { _, _, _ -> Unit }
@@ -251,20 +255,41 @@ private fun libraryDecision(isolated: Boolean, category: Boolean) = when {
 	else -> null
 }
 
-// These emissions only request a fresh read. Never authorize a send from a cached Room result.
+// One watch per Reader. A failed subscription blocks page and renewal reads too.
+internal class DiscordPrivacyWatch {
+	@Volatile var unavailable = false
+		private set
+
+	suspend fun observe(decisions: Flow<DiscordSuppression?>, initial: DiscordSuppression?, refresh: () -> Unit) {
+		decisions.retryWhen { cause, attempt ->
+			if (cause is CancellationException || cause !is Exception) throw cause
+			if (!unavailable) {
+				unavailable = true
+				refresh()
+			}
+			delay(1_000L shl attempt.coerceAtMost(4).toInt())
+			true
+		}.collect { decision ->
+			val recovering = unavailable
+			unavailable = false
+			if (recovering || decision != initial) refresh()
+		}
+	}
+}
+
+// Recreate both queries on retry. Only a fresh read can authorize a send.
 internal fun observeDiscordLibraryPrivacy(
 	database: MangaDatabase,
 	repository: FavouritesRepository,
 	mangaId: Long,
 	hidden: Set<String>,
-): Flow<DiscordSuppression?> {
-	val privateOnly = database.getPrivateFavouritesDao().observePrivateOnly(mangaId).catch { emit(true) }
+): Flow<DiscordSuppression?> = flow {
+	val privateOnly = database.getPrivateFavouritesDao().observePrivateOnly(mangaId)
 	val hiddenCategory = if (hidden.isEmpty()) flowOf(false) else {
 		repository.observeCategories(mangaId, FavouriteSpace.NORMAL)
 			.map { categories -> categories.any { it.title.trim().lowercase() in hidden } }
-			.catch { emit(true) }
 	}
-	return combine(privateOnly, hiddenCategory, ::libraryDecision).distinctUntilChanged()
+	emitAll(combine(privateOnly, hiddenCategory, ::libraryDecision).distinctUntilChanged())
 }
 
 internal fun Manga.discordTitle(displayTitle: String?): String {
