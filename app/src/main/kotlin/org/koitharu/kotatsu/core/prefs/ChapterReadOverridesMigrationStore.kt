@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.preference.PreferenceManager
 import dagger.Reusable
 import dagger.hilt.android.qualifiers.ApplicationContext
+import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import javax.inject.Inject
 
 /**
@@ -21,20 +22,20 @@ class ChapterReadOverridesMigrationStore @Inject constructor(
 	private val prefs = PreferenceManager.getDefaultSharedPreferences(context)
 
 	fun persistCurrent(mangaId: Long) {
-		val key = key(mangaId)
-		val current = prefs.all[key]
+		val snapshot = prefs.all
 		val editor = prefs.edit()
-		when (current) {
-			null -> editor.remove(key)
-			is Set<*> -> {
-				val strings = current.filterIsInstance<String>().toSet()
-				check(strings.size == current.size) { "Invalid chapter read override preference value" }
-				editor.putStringSet(key, strings)
+		for (space in FavouriteSpace.entries) {
+			val key = chapterReadKey(mangaId, space)
+			when (val current = snapshot[key]) {
+				null -> editor.remove(key)
+				is Set<*> -> {
+					val strings = current.filterIsInstance<String>().toSet()
+					check(strings.size == current.size) { "Invalid chapter read override preference value" }
+					editor.putStringSet(key, strings)
+				}
+				else -> error("Invalid chapter read override preference type")
 			}
-			else -> error("Invalid chapter read override preference type")
 		}
 		check(editor.commit()) { "Cannot persist chapter read override migration state" }
 	}
-
-	private fun key(mangaId: Long) = "chapter_read_overrides_$mangaId"
 }

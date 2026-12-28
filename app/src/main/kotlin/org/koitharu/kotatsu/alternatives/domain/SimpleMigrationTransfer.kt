@@ -5,7 +5,6 @@ import dagger.Reusable
 import kotlinx.coroutines.sync.withLock
 import org.koitharu.kotatsu.bookmarks.data.BookmarkEntity
 import org.koitharu.kotatsu.core.db.MangaDatabase
-import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.prefs.ChapterReadOverridesMigrationStore
 import org.koitharu.kotatsu.details.data.ChapterPersonalEntity
 import org.koitharu.kotatsu.details.data.MangaNotesRepository
@@ -28,7 +27,7 @@ import javax.inject.Inject
 @Reusable
 class SimpleMigrationTransfer @Inject constructor(
     private val database: MangaDatabase,
-    private val settings: AppSettings,
+    private val transfer: LosslessMigrationTransfer,
     private val notes: MangaNotesRepository,
     private val readerProfiles: MangaReaderProfileStore,
     private val overrideDurability: ChapterReadOverridesMigrationStore,
@@ -49,20 +48,8 @@ class SimpleMigrationTransfer @Inject constructor(
                 conflict("Destination manga has a different personal note", MigrationConflictReason.READER_SETTINGS)
             }
             val targets = chapterMap(oldManga, newManga)
-            val oldOverrides = settings.getChapterReadOverrides(oldId)
-            val originalTargetOverrides = settings.getChapterReadOverrides(newId)
-            val mergedOverrides = LinkedHashMap(originalTargetOverrides)
-            var preserved = false
-            for ((id, value) in oldOverrides) {
-                val targetId = targets[id]?.id
-                if (targetId == null ||
-                    (mergedOverrides[targetId] != null && mergedOverrides[targetId] != value)
-                ) {
-                    preserved = true
-                } else {
-                    mergedOverrides[targetId] = value
-                }
-            }
+            val overrides = transfer.readOverrides(oldManga, newManga, targets)
+            var preserved = overrides.any { it.preserved }
             val oldProfile = readerProfiles.get(oldId)
             val targetProfile = readerProfiles.get(newId)
             if (oldProfile != null && targetProfile != null && oldProfile != targetProfile) preserved = true
@@ -75,11 +62,8 @@ class SimpleMigrationTransfer @Inject constructor(
                 // The source copies are untouched until a successful commit.
                 preparedNote = notes.prepareMove(oldId, newId)
                 if (targetProfile == null) preparedProfile = readerProfiles.prepareMove(oldId, newId)
-                if (mergedOverrides != originalTargetOverrides) {
-                    settings.setChapterReadOverrides(newId, mergedOverrides)
-                    preparedOverrides = true
-                    overrideDurability.persistCurrent(newId)
-                }
+                preparedOverrides = transfer.writeReadOverrides(newId, overrides)
+                if (preparedOverrides) overrideDurability.persistCurrent(newId)
                 database.withTransaction {
                     if (!database.getMangaDao().isNormalMigrationFavourite(oldId) ||
                         database.getPrivateFavouritesDao().isPrivateOnly(newId)
@@ -96,7 +80,7 @@ class SimpleMigrationTransfer @Inject constructor(
             } catch (failure: Throwable) {
                 if (preparedOverrides) {
                     runCatching {
-                        settings.setChapterReadOverrides(newId, originalTargetOverrides)
+                        transfer.writeReadOverrides(newId, overrides, rollback = true)
                         overrideDurability.persistCurrent(newId)
                     }.onFailure(failure::addSuppressed)
                 }

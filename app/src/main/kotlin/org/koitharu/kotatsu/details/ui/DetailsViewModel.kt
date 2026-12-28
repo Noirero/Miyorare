@@ -232,7 +232,7 @@ class DetailsViewModel @Inject constructor(
 		?: PerformanceDiagnostics.currentTrace
 	private val intent = MangaIntent(savedStateHandle)
 	private val navigationManga = detailsNavigationCache.getLocalManga(intent.mangaId)
-	private val navigationHistory = detailsNavigationCache.getHistory(intent.mangaId)
+	private val navigationHistory = detailsNavigationCache.getHistory(intent.mangaId, favouriteSpace)
 	private var loadingJob: Job
 	private var expandedRelatedJob: Job? = null
 	private var expandedRelatedGeneration = 0L
@@ -276,7 +276,7 @@ class DetailsViewModel @Inject constructor(
 			.launchIn(viewModelScope + Dispatchers.Default)
 	}
 
-	val history = historyRepository.observeOne(mangaId)
+	val history = historyRepository.observeOne(mangaId, favouriteSpace)
 		.onEach { h ->
 			readingState.value = h?.let(::ReaderState)
 		}.withErrorHandling()
@@ -922,7 +922,7 @@ class DetailsViewModel @Inject constructor(
 					firstEmission = false
 					if (it.allChapters.isNotEmpty()) {
 						val manga = it.toManga()
-						val hist = PerformanceDiagnostics.measure("repository", "details_history", performanceTrace) { historyRepository.getOne(manga) }
+						val hist = PerformanceDiagnostics.measure("repository", "details_history", performanceTrace) { historyRepository.getOne(manga, favouriteSpace) }
 						val preferredBranch = manga.getPreferredBranch(hist)
 						val resolvedBranch = resolveSelectedBranch(
 							selectedBranch = selectedBranch.value,

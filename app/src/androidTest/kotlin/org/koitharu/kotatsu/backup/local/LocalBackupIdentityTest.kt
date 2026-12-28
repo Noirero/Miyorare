@@ -90,6 +90,8 @@ import org.koitharu.kotatsu.core.model.MissingMangaSource
 import org.koitharu.kotatsu.core.db.entity.MangaPrefsEntity
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.prefs.IsolatedPreferencesContext
+import org.koitharu.kotatsu.core.prefs.chapterReadKey
+import org.koitharu.kotatsu.core.prefs.portableSettings
 import org.koitharu.kotatsu.details.data.ChapterProgressEntity
 import org.koitharu.kotatsu.favourites.domain.FavouriteUnreadCounter
 import org.koitharu.kotatsu.favourites.data.FavouriteCategoryEntity
@@ -1042,6 +1044,79 @@ class LocalBackupIdentityTest {
 			prefs.edit().apply { keys.forEach { remove(it) }; putAll(previous) }.commit()
 			sourcePrefs.edit().apply { remove(dynamicKey); putAll(previousSource) }.commit()
 			file.delete()
+		}
+	}
+
+	@Test
+	fun explicitPrivateMihonRestoreKeepsNonSequentialFlagsOutOfNormal() = runTest {
+		val source = 910740000000043L
+		val url = "/fixture/non-sequential"
+		val id = mihonMangaId("MIHON_$source", url)
+		val item = MihonBackupManga(
+			source = source, url = url, title = "Reading flags", favorite = false,
+			chapters = listOf(
+				MihonBackupChapter(url = "/1", name = "First", read = true),
+				MihonBackupChapter(url = "/2", name = "Second", read = false),
+				MihonBackupChapter(url = "/3", name = "Third", read = true),
+			),
+			history = listOf(MihonBackupHistory(url = "/3", lastRead = 2000L, readDuration = 500L)),
+		)
+		val uri = writeReportingFixture(MihonBackup(backupManga = listOf(item)))
+		val prefs = PreferenceManager.getDefaultSharedPreferences(InstrumentationRegistry.getInstrumentation().targetContext)
+		val keys = FavouriteSpace.entries.map { chapterReadKey(id, it) }
+		val before = prefs.all.filterKeys { it in keys }
+		try {
+			appSettings.setChapterReadOverrides(id, mapOf(71L to true))
+			appSettings.setChapterReadOverrides(id, emptyMap(), FavouriteSpace.PRIVATE)
+			val options = MihonBackupManager.Options(appSettings = false, sourceSettings = false, extensionRepoSettings = false)
+			mihonBackupManagerProvider.get().restoreBackup(uri, options, MihonRestoreTarget.PRIVATE)
+			assertEquals(mapOf(71L to true), appSettings.getChapterReadOverrides(id))
+			val second = database.getChaptersDao().findAll(id).single { it.url == "/2" }
+			assertEquals(false, appSettings.getChapterReadOverrides(id, FavouriteSpace.PRIVATE)[second.chapterId])
+		} finally {
+			File(checkNotNull(uri.path)).delete()
+			check(prefs.edit().apply { keys.forEach { remove(it) }; putAll(before) }.commit())
+			assertEquals(before, prefs.all.filterKeys { it in keys })
+		}
+	}
+
+	@Test
+	fun normalSettingsZipAndDriveApplyOnlyNormalChapterFlags() = runTest {
+		val prefs = PreferenceManager.getDefaultSharedPreferences(InstrumentationRegistry.getInstrumentation().targetContext)
+		val id = -985031L
+		val normal = "chapter_read_overrides_$id"
+		val privateKey = chapterReadKey(id, FavouriteSpace.PRIVATE)
+		val keys = setOf(normal, privateKey)
+		val previous = prefs.all.filterKeys { it in keys }
+		try {
+			appSettings.setChapterReadOverrides(id, mapOf(17L to true))
+			appSettings.setChapterReadOverrides(id, mapOf(17L to false), FavouriteSpace.PRIVATE)
+			val backup = ByteArrayOutputStream()
+			ZipOutputStream(backup).use { repository.createBackup(it, null) }
+			ZipInputStream(backup.toByteArray().inputStream()).use { input ->
+				while (checkNotNull(input.nextEntry).name != BackupSection.SETTINGS.entryName) input.closeEntry()
+				val exported = input.readBytes().decodeToString()
+				assertTrue("\"$normal\"" in exported)
+				assertFalse(privateKey in exported)
+			}
+			val incoming = ByteArrayOutputStream()
+			ZipOutputStream(incoming).use { output ->
+				output.putNextEntry(ZipEntry(BackupSection.SETTINGS.entryName))
+				output.write("""{"$normal":{"_t":"string_set","v":["18:0"]},"$privateKey":{"_t":"string_set","v":["19:1"]}}""".encodeToByteArray())
+				output.closeEntry()
+			}
+			ZipInputStream(incoming.toByteArray().inputStream()).use { input ->
+				assertTrue(repository.restoreBackup(input, setOf(BackupSection.SETTINGS), null).isAllSuccess)
+			}
+			assertEquals(mapOf(18L to false), appSettings.getChapterReadOverrides(id))
+			assertEquals(mapOf(17L to false), appSettings.getChapterReadOverrides(id, FavouriteSpace.PRIVATE))
+			val remote = mapOf(normal to setOf("20:1"), privateKey to setOf("21:1"))
+			appSettings.upsertAll(remote.portableSettings())
+			assertEquals(mapOf(20L to true), appSettings.getChapterReadOverrides(id))
+			assertEquals(mapOf(17L to false), appSettings.getChapterReadOverrides(id, FavouriteSpace.PRIVATE))
+		} finally {
+			check(prefs.edit().apply { keys.forEach { remove(it) }; putAll(previous) }.commit())
+			assertEquals(previous, prefs.all.filterKeys { it in keys })
 		}
 	}
 

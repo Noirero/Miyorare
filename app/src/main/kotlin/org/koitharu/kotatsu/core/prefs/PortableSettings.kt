@@ -9,6 +9,7 @@ internal fun <T> Map<String, T>.portableSettings(): Map<String, T> = filterKeys 
 }
 
 private fun String.isPrivateLibraryPreference(): Boolean = when {
+	startsWith(CHAPTER_READ_PREFIX) -> !isNormalChapterReadKey()
 	this == MiyorareAppearance.KEY_PRIVATE_FAVOURITES_THEME ||
 		this == AppSettings.KEY_PRIVATE_DOWNLOAD_NOTIFICATION_DETAILS ||
 		this == "private_download_root" || this == "private_download_legacy_roots" ||
