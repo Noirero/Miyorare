@@ -1,5 +1,6 @@
 package org.koitharu.kotatsu.favourites.ui.list
 
+import android.app.Activity
 import android.content.DialogInterface
 import android.content.Intent
 import android.content.res.ColorStateList
@@ -21,6 +22,8 @@ import android.view.WindowManager
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.view.ActionMode
 import androidx.core.graphics.ColorUtils
 import androidx.core.view.isVisible
@@ -29,6 +32,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.ancestors
 import androidx.core.view.WindowInsetsCompat
 import androidx.fragment.app.viewModels
+import androidx.lifecycle.withResumed
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.ItemTouchHelper
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -49,6 +53,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -97,6 +102,7 @@ import org.koitharu.kotatsu.favourites.groups.ui.LibraryGroupManageAdapter
 import org.koitharu.kotatsu.favourites.groups.ui.LibraryGroupManageItem
 import org.koitharu.kotatsu.favourites.groups.ui.libraryGroupAD
 import org.koitharu.kotatsu.favourites.groups.ui.libraryGroupGridAD
+import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSession
 import org.koitharu.kotatsu.list.ui.MangaListFragment
 import org.koitharu.kotatsu.list.ui.adapter.ListItemType
 import org.koitharu.kotatsu.list.ui.adapter.configureCoverGlow
@@ -109,6 +115,7 @@ import org.koitharu.kotatsu.list.ui.model.ListModel
 import org.koitharu.kotatsu.list.ui.model.MangaListModel
 import org.koitharu.kotatsu.list.ui.size.DynamicItemSizeResolver
 import org.koitharu.kotatsu.local.domain.DeleteLocalMangaUseCase
+import org.koitharu.kotatsu.main.ui.protect.ProtectActivity
 import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
 import javax.inject.Inject
@@ -120,6 +127,7 @@ import com.google.android.material.R as materialR
 class FavouritesListFragment : MangaListFragment() {
 
 	@Inject lateinit var visualEffectPreferences: VisualEffectPreferences
+	@Inject lateinit var transferSession: PrivateFavouritesSession
 	@Inject lateinit var transferFavouritesToPrivateUseCase: TransferFavouritesToPrivateUseCase
 	@Inject lateinit var deleteLocalMangaUseCase: DeleteLocalMangaUseCase
 
@@ -273,6 +281,8 @@ class FavouritesListFragment : MangaListFragment() {
 	}
 
 	override fun onDestroyView() {
+		pendingTransfer = null
+		privateChooser?.dismiss()
 		listWorkOwner.onDestroyView()
 		updateWorkActivity()
 		viewBinding?.recyclerView?.let { recyclerView ->
@@ -298,6 +308,8 @@ class FavouritesListFragment : MangaListFragment() {
 	}
 
 	override fun onStop() {
+		privateChooser?.dismiss()
+		chooserLoad?.cancel()
 		listWorkOwner.onStop()
 		updateWorkActivity()
 		super.onStop()
@@ -835,16 +847,42 @@ class FavouritesListFragment : MangaListFragment() {
 						mode?.finish()
 						startPrivateTransfer(ids, PrivateTransferDestination.PreserveCategories)
 					}
-					1 -> showPrivateCategoryChooser(ids, mode)
+					1 -> requestPrivateCategoryChooser(ids, mode)
 				}
 			}
 			.setNegativeButton(android.R.string.cancel, null)
 			.show()
 	}
 
+	private var pendingTransfer: Pair<Set<Long>, ActionMode?>? = null
+	private var privateChooser: AlertDialog? = null
+	private var chooserLoad: Job? = null
+	private val unlockTransfer = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+		val pending = pendingTransfer
+		pendingTransfer = null
+		if (pending != null && result.resultCode == Activity.RESULT_OK && transferSession.isUnlocked.value) {
+			showPrivateCategoryChooser(pending.first, pending.second)
+		}
+	}
+
+	private fun requestPrivateCategoryChooser(ids: Set<Long>, mode: ActionMode?) {
+		if (transferSession.isUnlocked.value) return showPrivateCategoryChooser(ids, mode)
+		pendingTransfer = ids to mode
+		unlockTransfer.launch(
+			Intent(requireContext(), ProtectActivity::class.java)
+				.putExtra(ProtectActivity.EXTRA_PRIVATE_FAVOURITES, true)
+				.putExtra(ProtectActivity.EXTRA_OPEN_PRIVATE_ON_SUCCESS, false),
+		)
+	}
+
+	private fun canChoosePrivateCategory() = isResumed && transferSession.isUnlocked.value
+
 	private fun showPrivateCategoryChooser(ids: Set<Long>, mode: ActionMode?) {
-		viewLifecycleScope.launch {
+		chooserLoad?.cancel()
+		chooserLoad = viewLifecycleScope.launch {
+			if (!viewLifecycleOwner.lifecycle.withResumed { canChoosePrivateCategory() }) return@launch
 			val categoriesResult = runCatchingCancellable { transferFavouritesToPrivateUseCase.getPrivateCategories() }
+			if (!canChoosePrivateCategory()) return@launch
 			val categories = categoriesResult.getOrElse {
 				showPrivateOperationError(it, R.string.private_transfer_error)
 				return@launch
@@ -854,7 +892,7 @@ class FavouritesListFragment : MangaListFragment() {
 				return@launch
 			}
 			val selected = BooleanArray(categories.size)
-			MaterialAlertDialogBuilder(requireContext())
+			val dialog = MaterialAlertDialogBuilder(requireContext())
 				.setTitle(R.string.private_transfer_choose_category_title)
 				.setMultiChoiceItems(categories.map { it.title }.toTypedArray(), selected) { _, which, checked ->
 					selected[which] = checked
@@ -864,6 +902,7 @@ class FavouritesListFragment : MangaListFragment() {
 					val targetIds = categories.mapIndexedNotNullTo(LinkedHashSet()) { index, category ->
 						category.id.takeIf { selected[index] }
 					}
+					if (!canChoosePrivateCategory()) return@setPositiveButton
 					if (targetIds.isEmpty()) {
 						Toast.makeText(requireContext(), R.string.private_transfer_select_category, Toast.LENGTH_SHORT).show()
 					} else {
@@ -871,7 +910,18 @@ class FavouritesListFragment : MangaListFragment() {
 						startPrivateTransfer(ids, PrivateTransferDestination.PrivateCategories(targetIds))
 					}
 				}
-				.show()
+				.create()
+			dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+			privateChooser = dialog
+			val lockWatch = viewLifecycleScope.launch {
+				transferSession.isUnlocked.first { !it }
+				dialog.dismiss()
+			}
+			dialog.setOnDismissListener {
+				lockWatch.cancel()
+				if (privateChooser === dialog) privateChooser = null
+			}
+			dialog.show()
 		}
 	}
 

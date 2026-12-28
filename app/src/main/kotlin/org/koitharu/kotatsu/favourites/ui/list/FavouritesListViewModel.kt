@@ -60,6 +60,7 @@ import org.koitharu.kotatsu.favourites.domain.DownloadedFavouritesSortPreference
 import org.koitharu.kotatsu.favourites.domain.FavoritesListQuickFilter
 import org.koitharu.kotatsu.favourites.domain.FavouriteContentType
 import org.koitharu.kotatsu.favourites.domain.FavouriteContentTypeStore
+import org.koitharu.kotatsu.favourites.domain.FavouriteContextSearch
 import org.koitharu.kotatsu.favourites.domain.FavouriteDisplayPreferences
 import org.koitharu.kotatsu.favourites.domain.FavouriteShelfFilter
 import org.koitharu.kotatsu.favourites.domain.FavouriteListLoadingMode
@@ -78,6 +79,7 @@ import org.koitharu.kotatsu.favourites.groups.domain.LibraryGroupsRepository
 import org.koitharu.kotatsu.favourites.groups.ui.LibraryGroupGridModel
 import org.koitharu.kotatsu.favourites.groups.ui.LibraryGroupListModel
 import org.koitharu.kotatsu.favourites.groups.ui.LibraryGroupManageItem
+import org.koitharu.kotatsu.favourites.ui.FavouritesActivity
 import org.koitharu.kotatsu.favourites.ui.container.FavouritesContainerFragment
 import org.koitharu.kotatsu.favourites.ui.list.FavouritesListFragment.Companion.NO_ID
 import org.koitharu.kotatsu.history.domain.MarkAsReadUseCase
@@ -159,7 +161,15 @@ class FavouritesListViewModel @Inject constructor(
 	val favouriteSpace: FavouriteSpace = FavouriteSpace.fromArgument(
 		savedStateHandle[EXTRA_FAVOURITE_SPACE] ?: FavouriteSpace.NORMAL.dbValue,
 	)
-	private val shelfType = contentTypeStore.selectedType(favouriteSpace)
+	private val contextHandle = savedStateHandle.get<String>(FavouriteContextSearch.EXTRA)
+	private val shelfType = if (contextHandle == null) contentTypeStore.selectedType(favouriteSpace) else {
+		val requested = if (savedStateHandle.get<Boolean>(FavouritesActivity.EXTRA_CONTEXT_SEARCH_NOVEL) == true) {
+			FavouriteContentType.NOVEL
+		} else FavouriteContentType.MANGA
+		val filter = contentTypeStore.shelfFilter(favouriteSpace)
+		filter.map { it.fixedType ?: requested }
+			.stateIn(viewModelScope, SharingStarted.Eagerly, filter.value.fixedType ?: requested)
+	}
 	private val activeSetCategoryIds: StateFlow<List<Long>?> = if (categoryId == NO_ID) setSelection.observe(favouriteSpace, shelfType)
 		.flatMapLatest { set ->
 			combine(repository.observeCategoriesForLibrary(set.setId, favouriteSpace), shelfType, contentTypeStore.novelCategoryIds) { categories, type, _ ->
@@ -206,7 +216,10 @@ class FavouritesListViewModel @Inject constructor(
 	private var lastSortOrder: ListSortOrder? = null
 	private var lastFilters: Set<ListFilterOption>? = null
 	private var lastContentType: FavouriteContentType? = null
-	private var lastSearchQuery = FavouritesContainerFragment.queryFor(favouriteSpace).value.trim()
+	private val rawSearchQuery = contextHandle?.let {
+		MutableStateFlow(FavouriteContextSearch.requests.take(favouriteSpace, it).orEmpty())
+	} ?: FavouritesContainerFragment.queryFor(favouriteSpace)
+	private var lastSearchQuery = rawSearchQuery.value.trim()
 	private val emptyCardSnapshot = FavouriteUnreadCounter.Snapshot(emptyMap(), emptyMap())
 	private val cardEnrichment = MutableStateFlow<CardEnrichment?>(null)
 	private val cardEnrichmentRevision = AtomicLong()
@@ -262,7 +275,6 @@ class FavouritesListViewModel @Inject constructor(
 		}
 	}
 
-	private val rawSearchQuery = FavouritesContainerFragment.queryFor(favouriteSpace)
 	private val searchQuery = rawSearchQuery
 		.debounceFavouritesSearch()
 		.onEach { query ->

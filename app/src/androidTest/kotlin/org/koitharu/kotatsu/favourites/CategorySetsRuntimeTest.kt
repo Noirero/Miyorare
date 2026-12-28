@@ -46,6 +46,7 @@ class CategorySetsRuntimeTest {
 	@Inject lateinit var security: PrivateFavouritesSecurityStore
 	@Inject lateinit var sync: GoogleDriveSyncRepository
 	@Inject lateinit var syncSettings: SyncSettings
+	@Inject lateinit var sessionProvider: javax.inject.Provider<org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSession>
 	@Inject lateinit var transfer: TransferFavouritesToPrivateUseCase
 	private val normal = FavouriteSpace.NORMAL
 	private val privateSpace = FavouriteSpace.PRIVATE
@@ -71,6 +72,28 @@ class CategorySetsRuntimeTest {
 	}
 	private suspend fun members(vararg ids: Long, space: FavouriteSpace = normal) = repository.updateCategoryMemberships(listOf(manga), ids.associateWith { true }, space)
 	private suspend fun ids(set: FavouriteCategorySetEntity) = repository.observeCategoriesInSet(set.setId, FavouriteSpace.fromDb(set.space)).first().map { it.id }
+
+	@Test fun lockedPrivateTransferCannotReadNamesOrConfirmAStaleChoice() = runBlocking {
+		val instrumentation = InstrumentationRegistry.getInstrumentation()
+		lateinit var session: org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSession
+		instrumentation.runOnMainSync { session = sessionProvider.get() }
+		val original = session.isUnlocked.value
+		try {
+			members(category("Public", main()))
+			val id = category("Confidential", main(privateSpace))
+			session.lock()
+			assertTrue(runCatching { transfer.getPrivateCategories() }.exceptionOrNull() is IllegalStateException)
+			session.unlock()
+			assertTrue(transfer.getPrivateCategories().any { it.id == id })
+			session.lock()
+			val destination = PrivateTransferDestination.PrivateCategories(setOf(id))
+			assertTrue(runCatching { transfer.transfer(setOf(manga.id), destination) }.exceptionOrNull() is IllegalStateException)
+			assertFalse(repository.isFavorite(manga.id, privateSpace))
+			assertTrue(repository.isFavorite(manga.id, normal))
+		} finally {
+			if (original) session.unlock() else session.lock()
+		}
+	}
 
 	@Test fun undoRestoresOnlyThisRemovalAndStatisticsUseActiveMemberships() = runBlocking {
 		val a = category("A", main())
