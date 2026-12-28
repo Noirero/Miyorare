@@ -33,6 +33,7 @@ import org.koitharu.kotatsu.sync.data.GoogleDriveApi
 import org.koitharu.kotatsu.sync.data.GoogleDriveAuth
 import org.koitharu.kotatsu.sync.data.SyncSettings
 import org.koitharu.kotatsu.favourites.data.FavouriteCategorySetAssignmentEntity
+import org.koitharu.kotatsu.favourites.data.FavouriteEntity
 import org.koitharu.kotatsu.favourites.domain.FavouriteContentTypeStore
 import org.koitharu.kotatsu.favourites.domain.FavouriteContentType
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
@@ -166,6 +167,8 @@ class GoogleDriveSyncRepository @Inject constructor(
 			val canonical = if (migratingStoredSnapshot) null else active.firstOrNull()?.first
 			val baseVersion = canonical?.version
 			val remotes = decoded.map { it.second }.readableSnapshots().map(::normalHistoryOnly)
+			// Capture membership versions before the first ownership read on every attempt.
+			val baseline = if (SyncContent.FAVOURITES in enabled) favouriteVersions() else null
 			// Old/staging builds may already have uploaded metadata for a title that is now Private-only.
 			// Scrub those rows BEFORE every merge/apply. Privacy deliberately overrides per-section sync
 			// toggles and deletion-sync preferences: a disabled section may be preserved in the cloud, but
@@ -196,11 +199,11 @@ class GoogleDriveSyncRepository @Inject constructor(
 				"merged: fav=${merged.favourites.size} hist=${merged.history.size} cat=${merged.categories.size} " +
 					"feed=${merged.feed.size} cfgRev=${merged.config?.revision} remoteCfgWon=${configResult.remoteWon}",
 			)
-			applyToDatabase(merged, configResult.remoteWon, enabled)
+			val applied = applyToDatabase(merged, configResult.remoteWon, enabled, baseline)
 
 			// Trim tombstones past the retention horizon from what we upload so the file can't grow
 			// without bound; local rows are GC'd to match just below.
-			val upload = pruneTombstones(merged, now).scrubPrivateOnly(database.getMangaDao().privateOnlyExportIds().toSet())
+			val upload = pruneTombstones(applied, now).scrubPrivateOnly(database.getMangaDao().privateOnlyExportIds().toSet())
 
 			// Nothing to push (single readable file, byte-identical content)? Skip the upload entirely.
 			// A privacy scrub MUST force a write even if the sanitized in-memory snapshots are otherwise
@@ -396,7 +399,12 @@ class GoogleDriveSyncRepository @Inject constructor(
 		val propagateDeletions = !syncSettings.isDeletionSyncDisabled
 
 		val favouriteState = if (favEnabled) SyncMerger.mergeFavouriteState(
-			database.withTransaction { SyncSnapshot(categorySets = localCategorySets(), categories = localCategories(), favourites = localFavourites()) },
+			database.withTransaction {
+				SyncSnapshot(
+					categorySets = localCategorySets(), categories = localCategories(),
+					favourites = localFavourites(database.getFavouritesDao().findAllForSync()),
+				)
+			},
 			remote, propagateDeletions, database.getFavouriteCategoriesDao().getAllIds().toHashSet(),
 		) else null
 		val categories = favouriteState?.categories ?: remote?.categories.orEmpty()
@@ -581,14 +589,18 @@ class GoogleDriveSyncRepository @Inject constructor(
 
 	// region apply to DB
 
+	internal suspend fun favouriteVersions() = database.getFavouritesDao().findAllForSync()
+		.associateBy { it.mangaId to it.categoryId }
+
 	internal suspend fun applyToDatabase(
-		merged: SyncSnapshot,
+		candidate: SyncSnapshot,
 		remoteConfigWon: Boolean,
 		enabled: Set<SyncContent>,
-	) {
-		if (SyncContent.FAVOURITES in enabled) {
+		baseline: Map<Pair<Long, Long>, FavouriteEntity>? = null,
+	): SyncSnapshot {
+		val merged = if (SyncContent.FAVOURITES in enabled) {
 			val typesToApply = LinkedHashMap<Long, FavouriteContentType>()
-			PrivateFavouritesIsolation.withConditionalSearchVisibilityMutation { beginMutation ->
+			val applied = PrivateFavouritesIsolation.withConditionalSearchVisibilityMutation { beginMutation ->
 				database.withTransaction {
 					val dao = database.getFavouriteCategorySetsDao()
 					// Re-read inside the write transaction: a local edit or a Private insert may have happened
@@ -598,13 +610,19 @@ class GoogleDriveSyncRepository @Inject constructor(
 					val currentCategories = localCategories()
 					val locallyDeletedCategories = if (preserveLocalDeletions) currentCategories
 						.filter { it.deletedAt != 0L }.mapTo(HashSet()) { it.categoryId } else emptySet()
-					val currentFavourites = if (merged.favourites.isEmpty()) emptyMap() else database.getFavouritesDao()
-						.findAllForSync().associateBy { it.mangaId to it.categoryId }
+					val currentFavourites = favouriteVersions()
+					val isolated = database.getMangaDao().privateOnlyExportIds().toSet()
+					val safe = candidate.scrubPrivateOnly(isolated)
+					// A membership may have moved to another category or been restored with the
+					// original creation time. No remote clock can order those local transitions.
+					val edited = changedFavouriteKeys(baseline, currentFavourites)
+					val localChanges = localFavourites(edited.mapNotNull(currentFavourites::get), isolated)
 					val locallyDeletedFavourites = if (preserveLocalDeletions) currentFavourites.values
 						.filter { it.deletedAt != 0L }.mapTo(HashSet()) { it.mangaId to it.categoryId } else emptySet()
 					val state = SyncMerger.mergeFavouriteState(
-						SyncSnapshot(categorySets = currentSets, categories = currentCategories), merged,
-						!preserveLocalDeletions, database.getFavouriteCategoriesDao().getAllIds().toHashSet(),
+						SyncSnapshot(categorySets = currentSets, categories = currentCategories, favourites = localChanges),
+						safe, !preserveLocalDeletions, database.getFavouriteCategoriesDao().getAllIds().toHashSet(),
+						locallyEdited = edited,
 					)
 					val locallyDeletedSetKeys = if (preserveLocalDeletions) currentSets.filter { it.deletedAt != 0L }.mapTo(HashSet()) { it.syncKey } else emptySet()
 					for (set in state.sets) {
@@ -630,27 +648,30 @@ class GoogleDriveSyncRepository @Inject constructor(
 					val categoryIds = state.categories.mapTo(HashSet()) { it.categoryId.toLong() }
 					for (favourite in state.favourites) {
 						require(favourite.categoryId in categoryIds) { "Unmapped Normal sync membership" }
-						if (favourite.categoryId.toInt() !in locallyDeletedCategories && (favourite.mangaId to favourite.categoryId) !in locallyDeletedFavourites) {
-							// Only a real membership transition needs a new Search visibility revision.
-							val existing = currentFavourites[favourite.mangaId to favourite.categoryId]
-							if (favourite.manga == null) {
-								// A deletion applies only to an existing older Normal membership.
-								if (existing == null || maxOf(existing.createdAt, existing.deletedAt) >= favourite.deletedAt) continue
-								if (existing.deletedAt == 0L) beginMutation()
-								database.getFavouritesDao().upsert(existing.copy(deletedAt = favourite.deletedAt))
-								continue
-							}
-							val wasActive = existing?.deletedAt == 0L
-							if (wasActive != (favourite.deletedAt == 0L)) beginMutation()
-							upsertManga(favourite.manga)
-							database.getFavouritesDao().upsert(favourite.toEntity())
+						val key = favourite.mangaId to favourite.categoryId
+						if (key in edited || key in locallyDeletedFavourites || favourite.categoryId.toInt() in locallyDeletedCategories) continue
+						// Only a real membership transition needs a new Search visibility revision.
+						val existing = currentFavourites[key]
+						if (favourite.manga == null) {
+							// A deletion applies only to an existing older Normal membership.
+							if (existing == null || maxOf(existing.createdAt, existing.deletedAt) >= favourite.deletedAt) continue
+							if (existing.deletedAt == 0L) beginMutation()
+							database.getFavouritesDao().upsert(existing.copy(deletedAt = favourite.deletedAt))
+							continue
 						}
+						val wasActive = existing?.deletedAt == 0L
+						if (wasActive != (favourite.deletedAt == 0L)) beginMutation()
+						upsertManga(favourite.manga)
+						database.getFavouritesDao().upsert(favourite.toEntity())
 					}
+					// Use the reconciled snapshot for upload. Local-only deletions still leave
+					// existing cloud rows alone when deletion propagation is disabled.
+					safe.copy(categorySets = state.sets, categories = state.categories, favourites = state.favourites)
 				}
 			}
 			for ((id, type) in typesToApply) contentTypeStore.setCategoryType(id, type)
-
-		}
+			applied
+		} else candidate
 		if (SyncContent.HISTORY in enabled) {
 			val conflicts = database.withTransaction {
 				val dao = database.getHistoryDao()
@@ -715,6 +736,7 @@ class GoogleDriveSyncRepository @Inject constructor(
 		if (remoteConfigWon) {
 			merged.config?.let { applyConfig(it, enabled) }
 		}
+		return merged
 	}
 
 	private suspend fun applyConfig(config: SyncConfig, enabled: Set<SyncContent>) {
@@ -817,14 +839,18 @@ class GoogleDriveSyncRepository @Inject constructor(
 		}
 	}
 
-	private suspend fun localFavourites(): List<SyncFavourite> {
+	private suspend fun localFavourites(
+		rows: List<FavouriteEntity>,
+		isolated: Set<Long> = emptySet(),
+	): List<SyncFavourite> {
 		val mangaCache = HashMap<Long, MangaBackup>()
-		return database.getFavouritesDao().findAllForSync().mapNotNull { entity ->
+		return rows.mapNotNull { entity ->
+			if (entity.mangaId in isolated) {
+				if (entity.deletedAt == 0L) return@mapNotNull null
+				return@mapNotNull SyncFavourite(entity.mangaId, entity.categoryId, 0, false, 0, entity.deletedAt, null)
+			}
 			val manga = mangaCache.getOrPut(entity.mangaId) {
-				database.getMangaDao().find(entity.mangaId)?.toBackup() ?: run {
-					Log.w(TAG, "sync: skipping favourite(mangaId=${entity.mangaId}) — manga row missing")
-					return@mapNotNull null
-				}
+				database.getMangaDao().find(entity.mangaId)?.toBackup() ?: return@mapNotNull null
 			}
 			SyncFavourite(entity, manga)
 		}
