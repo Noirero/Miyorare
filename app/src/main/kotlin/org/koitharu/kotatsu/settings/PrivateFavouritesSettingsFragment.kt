@@ -51,7 +51,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.documentfile.provider.DocumentFile
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.withResumed
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -59,6 +61,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.koitharu.kotatsu.R
+import org.koitharu.kotatsu.backup.local.data.RestoreQuarantine
 import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.core.nav.router
 import org.koitharu.kotatsu.core.os.OpenDocumentTreeHelper
@@ -109,6 +112,7 @@ class PrivateFavouritesSettingsFragment : BaseComposeSettingsFragment(R.string.p
 
 	private val protectionState = MutableStateFlow(PrivateFavouritesProtection.BIOMETRIC)
 	private val hasPinState = MutableStateFlow(false)
+	private val batches = MutableStateFlow<List<Pair<RestoreQuarantine, RestoreQuarantine.State>>>(emptyList())
 	private val backupState = MutableStateFlow(false)
 	private val screenshotsState = MutableStateFlow(false)
 	private val privatePagesDirState = MutableStateFlow<String?>(null)
@@ -130,6 +134,7 @@ class PrivateFavouritesSettingsFragment : BaseComposeSettingsFragment(R.string.p
 			MiyorareSettingsTheme("private") {
 				val protection by protectionState.collectAsState()
 				val hasPin by hasPinState.collectAsState()
+				val held by batches.collectAsState()
 				val includeBackup by backupState.collectAsState()
 				val allowScreenshots by screenshotsState.collectAsState()
 				val privateTheme = LocalPrivateSettingsThemeSnapshot.current?.theme ?: appearance.themePreset
@@ -157,6 +162,11 @@ class PrivateFavouritesSettingsFragment : BaseComposeSettingsFragment(R.string.p
 						Toast.makeText(requireContext(), R.string.private_favourites_lock_now, Toast.LENGTH_SHORT).show()
 					},
 					onIncludeBackupChange = ::changeBackupInclusion,
+					recovery = {
+						held.forEach { (batch, status) ->
+							RestoreQuarantineItem(status) { recoverBackup(batch) }
+						}
+					},
 					onAllowScreenshotsChange = ::changePrivateScreenshots,
 					onPrivatePagesDirectoryClick = ::launchPrivatePagesDirectoryPicker,
 					onDownloadsDirectoryClick = { router.showDirectorySelectDialog(FavouriteSpace.PRIVATE) },
@@ -169,6 +179,34 @@ class PrivateFavouritesSettingsFragment : BaseComposeSettingsFragment(R.string.p
 	override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
 		super.onViewCreated(view, savedInstanceState)
 		settings.subscribe(this)
+		val app = requireContext().applicationContext
+		viewLifecycleOwner.lifecycleScope.launch {
+			batches.value = withContext(Dispatchers.IO) {
+				RestoreQuarantine.list(app).map { it to it.state() }
+			}
+		}
+	}
+
+	private fun recoverBackup(batch: RestoreQuarantine) {
+		if (!security.isConfigured || security.protection == PrivateFavouritesProtection.NONE || !session.isUnlocked.value) {
+			Toast.makeText(requireContext(), R.string.android_restore_unlock, Toast.LENGTH_LONG).show()
+			return
+		}
+		val owner = viewLifecycleOwner
+		val app = requireContext().applicationContext
+		authenticateForSecurityChange {
+			owner.lifecycleScope.launch {
+				owner.lifecycle.withResumed { }
+				val success = withContext(Dispatchers.IO) {
+					val ok = batch.recover(app, database, security) {
+						owner.lifecycle.currentState == Lifecycle.State.RESUMED && session.canExportLegacyJourney()
+					}
+					batches.value = batches.value.map { it.first to it.first.state() }
+					ok
+				}
+				if (!success) Toast.makeText(app, R.string.android_restore_failed, Toast.LENGTH_LONG).show()
+			}
+		}
 	}
 
 	override fun onResume() {
@@ -457,6 +495,41 @@ class PrivateFavouritesSettingsFragment : BaseComposeSettingsFragment(R.string.p
 }
 
 @Composable
+internal fun RestoreQuarantineItem(status: RestoreQuarantine.State, onRecover: () -> Unit) {
+	val sanctuary = rememberPrivateSanctuary(LocalPrivateSettingsThemeSnapshot.current)
+	val action = status == RestoreQuarantine.State.AVAILABLE || status == RestoreQuarantine.State.HELD
+	val message = when (status) {
+		RestoreQuarantine.State.INCOMPLETE -> R.string.android_restore_incomplete
+		RestoreQuarantine.State.HELD -> R.string.android_restore_held
+		RestoreQuarantine.State.AVAILABLE -> R.string.android_restore_available
+		RestoreQuarantine.State.NORMAL_ONLY -> R.string.android_restore_normal
+		RestoreQuarantine.State.RECOVERED -> R.string.android_restore_recovered
+	}
+	Spacer(Modifier.height(8.dp))
+	SettingsGroup {
+		item { pos ->
+			SettingsItem(
+				title = stringResource(R.string.android_restore_title),
+				subtitle = stringResource(message) + "\n" + stringResource(R.string.android_restore_retention),
+				shape = pos.shape,
+				surfaceOverride = sanctuary?.surface(SanctuaryRole.STANDARD),
+			)
+		}
+		if (action) {
+			item { pos ->
+				SettingsItem(
+					title = stringResource(R.string.android_restore_action),
+					subtitle = stringResource(R.string.android_restore_scope),
+					shape = pos.shape,
+					surfaceOverride = sanctuary?.surface(SanctuaryRole.STANDARD),
+					onClick = onRecover,
+				)
+			}
+		}
+	}
+}
+
+@Composable
 internal fun PrivateFavouritesSettingsScreen(
 	protection: PrivateFavouritesProtection,
 	hasPin: Boolean,
@@ -476,6 +549,7 @@ internal fun PrivateFavouritesSettingsScreen(
 	onDownloadsDirectoryClick: () -> Unit,
 	onDisablePrivate: () -> Unit,
 	showDestinationWarning: Boolean = false,
+	recovery: @Composable () -> Unit = {},
 ) {
 	val sanctuary = rememberPrivateSanctuary(LocalPrivateSettingsThemeSnapshot.current)
 	val protectionTitle = when (protection) {
@@ -614,6 +688,7 @@ internal fun PrivateFavouritesSettingsScreen(
 				}
 			}
 		}
+		item { Column { recovery() } }
 		item { Spacer(Modifier.height(8.dp).fillMaxWidth()) }
 		item {
 			SettingsGroup(title = stringResource(R.string.private_favourites_disable_group), headingDecoration = sanctuary != null) {

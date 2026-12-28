@@ -33,6 +33,7 @@ import org.koitharu.kotatsu.core.db.entity.MangaEntity
 import org.koitharu.kotatsu.core.db.entity.TagEntity
 import org.koitharu.kotatsu.core.exceptions.BadBackupFormatException
 import org.koitharu.kotatsu.core.prefs.AppSettings
+import org.koitharu.kotatsu.core.prefs.chapterReadKey
 import org.koitharu.kotatsu.core.prefs.SourceSettings
 import org.koitharu.kotatsu.core.util.progress.Progress
 import org.koitharu.kotatsu.favourites.data.FavouriteCategoryEntity
@@ -936,9 +937,9 @@ class MihonBackupManager @Inject constructor(
         }
         if (shouldRestoreProgress) {
           item.history?.let { historyDao.upsert(it) }
+          overridesToApply[item.manga.id] = item.readOverrides
           if (target == MihonRestoreTarget.NORMAL) {
             item.stats?.let { db.getStatsDao().upsert(it) }
-            overridesToApply[item.manga.id] = item.readOverrides
           }
         }
         if (target == MihonRestoreTarget.NORMAL) item.note?.let { notesToApply[item.manga.id] = it }
@@ -958,7 +959,7 @@ class MihonBackupManager @Inject constructor(
 
     // The Room transaction has returned successfully, even if the following UI-state write fails.
     if (pending.isNotEmpty()) accumulator.writeState.markDatabaseCommitted()
-    applyBatchUiState(overridesToApply, notesToApply)
+    applyBatchUiState(overridesToApply, notesToApply, favouriteSpaceForMihonRestoreTarget(target))
     accumulator.restoredTrackingCount += restoredTracking
     accumulator.restoredMangaCount += pending.size
     return pending.sumOf { it.chapters.size }
@@ -967,11 +968,12 @@ class MihonBackupManager @Inject constructor(
   private fun applyBatchUiState(
     chapterReadOverrides: Map<Long, Map<Long, Boolean>>,
     notes: Map<Long, String>,
+    space: FavouriteSpace,
   ) {
     if (chapterReadOverrides.isNotEmpty()) {
       PreferenceManager.getDefaultSharedPreferences(context).edit {
         chapterReadOverrides.forEach { (mangaId, overrides) ->
-          val key = "chapter_read_overrides_$mangaId"
+          val key = chapterReadKey(mangaId, space)
           if (overrides.isEmpty()) {
             remove(key)
           } else {

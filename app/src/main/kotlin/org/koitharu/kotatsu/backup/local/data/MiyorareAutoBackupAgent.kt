@@ -4,6 +4,7 @@ import android.app.backup.BackupAgent
 import android.app.backup.BackupDataInput
 import android.app.backup.BackupDataOutput
 import android.app.backup.FullBackupDataOutput
+import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.os.ParcelFileDescriptor
 import androidx.preference.PreferenceManager
@@ -20,7 +21,7 @@ import java.io.IOException
 /** Publish one allowlisted database. A directory walk would also send unscoped preferences and files. */
 open class MiyorareAutoBackupAgent : BackupAgent() {
 
-	private var incoming: File? = null
+	private var incoming: RestoreQuarantine? = null
 
 	override fun onFullBackup(data: FullBackupDataOutput) {
 		val source = getDatabasePath(LIVE)
@@ -37,77 +38,22 @@ open class MiyorareAutoBackupAgent : BackupAgent() {
 	}
 
 	internal fun prepareNormalCopy(source: File, scratch: File, staged: File) {
-		copyAndValidate(source, scratch)
-		SQLiteDatabase.deleteDatabase(staged)
-		check(!staged.exists())
-		withDatabase(staged) { db ->
-			db.execSQL("ATTACH DATABASE ? AS original", arrayOf(scratch.path))
-			copyNormalRows(db)
-			db.execSQL("DETACH DATABASE original")
-			db.execSQL("VACUUM")
-			validate(db)
-		}
-	}
-
-	private fun withDatabase(file: File, block: (SupportSQLiteDatabase) -> Unit) {
-		val room = Room.databaseBuilder(this, MangaDatabase::class.java, file.absolutePath)
-			.addMigrations(*getDatabaseMigrations(this))
-			.setJournalMode(RoomDatabase.JournalMode.TRUNCATE)
-			.build()
-		try {
-			block(room.openHelper.writableDatabase)
-		} finally {
-			room.close()
-		}
-	}
-
-	private fun copyAndValidate(source: File, scratch: File) {
-		SQLiteDatabase.deleteDatabase(scratch)
-		for (suffix in PARTS) {
-			val part = File(source.path + suffix)
-			if (suffix.isEmpty() || part.isFile) part.copyTo(File(scratch.path + suffix))
-		}
-		// Reject an empty or corrupt file before SQLiteOpenHelper can recreate it as an empty database.
-		SQLiteDatabase.openDatabase(scratch.path, null, SQLiteDatabase.OPEN_READWRITE) {
-			throw IOException("Corrupt database backup")
-		}.use { db ->
-			check(db.version > 0)
-			db.rawQuery("PRAGMA quick_check", null).use { check(it.moveToFirst() && it.getString(0) == "ok") }
-		}
-		// Only open the disposable copy. Room migrates and checks schema identity.
-		withDatabase(scratch, ::validate)
-	}
-
-	private fun validate(db: SupportSQLiteDatabase) {
-		db.query("PRAGMA quick_check").use { check(it.moveToFirst() && it.getString(0) == "ok") }
-		db.query("PRAGMA foreign_key_check").use { check(!it.moveToFirst()) }
+		val copies = DatabaseCopies(this)
+		copies.copyAndValidate(source, scratch)
+		copies.projectNormal(scratch, staged)
 	}
 
 	override fun onRestoreFile(data: ParcelFileDescriptor, size: Long, destination: File, type: Int, mode: Long, mtime: Long) {
 		// The framework's default implementation would discard the pre-upgrade name under today's XML.
 		val name = destination.name
-		if (type != TYPE_FILE || (name != NORMAL_COPY && PARTS.none { name == LIVE + it }) ||
+		if (type != TYPE_FILE || !isRestorePart(name) ||
 			destination.canonicalFile != getDatabasePath(name).canonicalFile
 		) {
 			super.onRestoreFile(data, size, destination, type, mode, mtime)
 			return
 		}
-		val dir = incoming ?: java.nio.file.Files.createTempDirectory(noBackupFilesDir.toPath(), "restore-")
-			.toFile().also { incoming = it }
-		val part = File(dir, name)
-		check(size >= 0 && part.createNewFile())
-		ParcelFileDescriptor.AutoCloseInputStream(ParcelFileDescriptor.dup(data.fileDescriptor)).use { input ->
-			part.outputStream().use { output ->
-				var remaining = size
-				val bytes = ByteArray(DEFAULT_BUFFER_SIZE)
-				while (remaining > 0) {
-					val count = input.read(bytes, 0, minOf(remaining, bytes.size.toLong()).toInt())
-					if (count <= 0) throw IOException("Incomplete database backup")
-					output.write(bytes, 0, count)
-					remaining -= count
-				}
-			}
-		}
+		val batch = incoming ?: RestoreQuarantine.start(this).also { incoming = it }
+		batch.receive(name, data, size)
 	}
 
 	override fun onBackup(oldState: ParcelFileDescriptor?, data: BackupDataOutput?, newState: ParcelFileDescriptor?) = Unit
@@ -129,25 +75,67 @@ open class MiyorareAutoBackupAgent : BackupAgent() {
 	}
 
 	internal fun finishDatabaseRestore() {
-		val dir = incoming ?: return
-		val target = getDatabasePath(LIVE)
-		val legacy = File(dir, LIVE)
-		val normal = File(dir, NORMAL_COPY)
-		check(legacy.isFile xor normal.isFile)
-		val scratch = File(dir, "checked")
-		copyAndValidate(if (legacy.isFile) legacy else normal, scratch)
-		target.parentFile?.mkdirs()
-		if ((PARTS + "-shm").any { File(target.path + it).exists() } || !scratch.renameTo(target)) {
-			throw IOException("Cannot install database backup")
-		}
+		val batch = incoming ?: return
 		incoming = null
-		dir.deleteRecursively()
+		batch.finish(this, getDatabasePath(LIVE))
+	}
+}
+
+internal const val LIVE = "kotatsu-db"
+internal const val NORMAL_COPY = "miyorare-normal-copy"
+internal val PARTS = listOf("", "-wal", "-journal")
+
+/** Only disposable files may be opened by SQLite, including during recovery. */
+internal class DatabaseCopies(private val context: Context) {
+	fun projectNormal(scratch: File, staged: File, verify: (SupportSQLiteDatabase) -> Unit = {}) {
+		SQLiteDatabase.deleteDatabase(staged)
+		check(!staged.exists())
+		withDatabase(staged) { db ->
+			db.execSQL("ATTACH DATABASE ? AS original", arrayOf(scratch.path))
+			copyNormalRows(db)
+			verify(db)
+			db.execSQL("DETACH DATABASE original")
+			db.execSQL("VACUUM")
+			validate(db)
+		}
 	}
 
-	private companion object {
-		const val LIVE = "kotatsu-db"
-		val PARTS = listOf("", "-wal", "-journal")
-		const val NORMAL_COPY = "miyorare-normal-copy"
+	private fun withDatabase(file: File, block: (SupportSQLiteDatabase) -> Unit) {
+		val room = openCopy(file)
+		try {
+			block(room.openHelper.writableDatabase)
+		} finally {
+			room.close()
+		}
+	}
+
+	fun openCopy(file: File) = Room.databaseBuilder(context, MangaDatabase::class.java, file.absolutePath)
+		.addMigrations(*getDatabaseMigrations(context))
+		.setJournalMode(RoomDatabase.JournalMode.TRUNCATE)
+		.build()
+
+	fun copyAndValidate(source: File, scratch: File): Int {
+		SQLiteDatabase.deleteDatabase(scratch)
+		for (suffix in PARTS) {
+			val part = File(source.path + suffix)
+			if (suffix.isEmpty() || part.isFile) part.copyTo(File(scratch.path + suffix))
+		}
+		// Reject an empty or corrupt file before SQLiteOpenHelper can recreate it as an empty database.
+		val version = SQLiteDatabase.openDatabase(scratch.path, null, SQLiteDatabase.OPEN_READWRITE) {
+			throw IOException("Corrupt database backup")
+		}.use { db ->
+			check(db.version > 0)
+			db.rawQuery("PRAGMA quick_check", null).use { check(it.moveToFirst() && it.getString(0) == "ok") }
+			db.version
+		}
+		// Only open the disposable copy. Room migrates and checks schema identity.
+		withDatabase(scratch, ::validate)
+		return version
+	}
+
+	private fun validate(db: SupportSQLiteDatabase) {
+		db.query("PRAGMA quick_check").use { check(it.moveToFirst() && it.getString(0) == "ok") }
+		db.query("PRAGMA foreign_key_check").use { check(!it.moveToFirst()) }
 	}
 }
 

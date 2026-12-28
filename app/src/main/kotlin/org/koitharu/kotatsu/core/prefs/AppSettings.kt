@@ -45,6 +45,7 @@ import org.koitharu.kotatsu.core.util.ext.putEnumValue
 import org.koitharu.kotatsu.core.util.ext.takeIfReadable
 import org.koitharu.kotatsu.core.util.ext.toUriOrNull
 import org.koitharu.kotatsu.explore.data.SourcesSortOrder
+import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.favourites.domain.FavouriteListLoadingMode
 import org.koitharu.kotatsu.list.domain.ListSortOrder
 import org.koitharu.kotatsu.parsers.model.SortOrder
@@ -334,8 +335,8 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		get() = prefs.getBoolean(KEY_TITLE_TAP_TO_READ, false)
 		set(value) = prefs.edit { putBoolean(KEY_TITLE_TAP_TO_READ, value) }
 
-	fun getChapterReadOverrides(mangaId: Long): Map<Long, Boolean> {
-		val key = "chapter_read_overrides_$mangaId"
+	fun getChapterReadOverrides(mangaId: Long, space: FavouriteSpace = FavouriteSpace.NORMAL): Map<Long, Boolean> {
+		val key = chapterReadKey(mangaId, space)
 		return prefs.getStringSet(key, emptySet()).orEmpty().mapNotNull { entry ->
 			val separator = entry.lastIndexOf(':')
 			if (separator <= 0) return@mapNotNull null
@@ -349,8 +350,12 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		}.toMap()
 	}
 
-	fun setChapterReadOverride(mangaId: Long, chapterId: Long, isRead: Boolean) {
-		val key = "chapter_read_overrides_$mangaId"
+	fun shouldResetChapterPage(mangaId: Long, chapterId: Long, space: FavouriteSpace): Boolean =
+		getChapterReadOverrides(mangaId, space)[chapterId] == false ||
+			getChapterPageResetStamp(mangaId, chapterId, space.dbValue) < 0
+
+	fun setChapterReadOverride(mangaId: Long, chapterId: Long, isRead: Boolean, space: FavouriteSpace = FavouriteSpace.NORMAL) {
+		val key = chapterReadKey(mangaId, space)
 		val prefix = "$chapterId:"
 		val values = prefs.getStringSet(key, emptySet()).orEmpty().toMutableSet()
 		values.removeAll { it.startsWith(prefix) }
@@ -392,8 +397,8 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
         }
     }
 
-	fun setChapterReadOverrides(mangaId: Long, overrides: Map<Long, Boolean>) {
-		val key = "chapter_read_overrides_$mangaId"
+	fun setChapterReadOverrides(mangaId: Long, overrides: Map<Long, Boolean>, space: FavouriteSpace = FavouriteSpace.NORMAL) {
+		val key = chapterReadKey(mangaId, space)
 		prefs.edit {
 			if (overrides.isEmpty()) {
 				remove(key)

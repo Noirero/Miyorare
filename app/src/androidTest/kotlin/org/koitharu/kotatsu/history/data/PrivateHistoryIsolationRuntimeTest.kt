@@ -19,6 +19,7 @@ import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -46,11 +47,34 @@ class PrivateHistoryIsolationRuntimeTest {
 
 	@Inject lateinit var database: MangaDatabase
 	@Inject lateinit var favouritesRepository: FavouritesRepository
+	@Inject lateinit var history: HistoryRepository
 
 	@Before
 	fun prepare() = runBlocking {
 		hilt.inject()
 		database.clearAllTables()
+	}
+
+	@Test
+	fun manualMarkCannotReplaceTheOtherSpacesReaderCursor() = runBlocking {
+		val dao = database.getHistoryDao()
+		for (owner in FavouriteSpace.entries) {
+			val other = FavouriteSpace.entries.single { it != owner }
+			val manga = SampleData.mangaDetails.copy(id = 985020L + owner.dbValue)
+			database.getMangaDao().upsert(manga.toEntity())
+			val chapters = checkNotNull(manga.chapters)
+			val cursor = HistoryEntity(
+				mangaId = manga.id, createdAt = 1L, updatedAt = 2L, chapterId = chapters.first().id,
+				page = 7, scroll = 3f, percent = .5f, deletedAt = 0L, chaptersCount = chapters.size,
+				space = owner.dbValue,
+			)
+			dao.insert(cursor)
+			history.addOrUpdate(manga, chapters.last().id, 25, 0, 1f, force = true, space = other, manualMark = true)
+			assertEquals(cursor, dao.find(manga.id))
+			assertNull(history.getOne(manga, other))
+			assertNull(history.observeOne(manga.id, other).first())
+			assertEquals(7, history.getOne(manga, owner)?.page)
+		}
 	}
 
 	@Test
