@@ -65,12 +65,16 @@ open class MiyorareAutoBackupAgent : BackupAgent() {
 	override fun onRestoreFinished() {
 		super.onRestoreFinished()
 		val prefs = PreferenceManager.getDefaultSharedPreferences(this)
-		val tokenKey = AppSettings.KEY_DISCORD_TOKEN
-		// Old Android backups contain the token in this file. Clear the restored key before
-		// normal startup can mistake it for a token from an in-place app upgrade.
-		val oldName = AppSettings.KEY_DISCORD_ACTIVITY_NAME
-		if (prefs.contains(tokenKey) || prefs.contains(oldName)) {
-			check(prefs.edit().remove(tokenKey).remove(oldName).commit()) { "Could not sanitize restored Discord settings" }
+		// Older snapshots may contain both the selected package and its local confirmation.
+		// Sanitize on restore only: ordinary app updates retain the user's choices.
+		check(prefs.edit()
+			.remove(AppSettings.KEY_DISCORD_TOKEN)
+			.remove(AppSettings.KEY_DISCORD_ACTIVITY_NAME)
+			.remove(AppSettings.KEY_DISCORD_RPC)
+			.remove(AppSettings.KEY_DISCORD_PROVIDER)
+			.commit()) { "Could not sanitize restored Discord settings" }
+		check(getSharedPreferences("discord_provider", MODE_PRIVATE).edit().clear().commit()) {
+			"Could not reset Discord recipient confirmation"
 		}
 	}
 

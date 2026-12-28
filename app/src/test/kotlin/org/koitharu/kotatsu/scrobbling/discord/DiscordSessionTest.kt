@@ -4,6 +4,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
@@ -17,6 +18,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -130,6 +132,140 @@ class DiscordSessionTest {
 			else assertEquals(DiscordFailureCode.CLEAR_FAILED, failures.single())
 			failures.clear()
 		}
+	}
+
+	@Test
+	fun unconfirmedReplacementKeepsTheOldRemovalEvenWhenItsSendWasQueued() = runTest {
+		for (outcome in listOf("rejected", "timeout", "disconnect", "private", "invalid")) {
+			val queue = ArrayDeque<Runnable>()
+			val oldCalls = Executor { queue.addLast(it) }.asCoroutineDispatcher()
+			fun drainOldCalls() {
+				while (queue.isNotEmpty()) queue.removeFirst().run()
+			}
+			val first = links.size
+			val session = session { if (links.size == first + 1) oldCalls else Dispatchers.Unconfined }
+			session.update(DiscordPresence("Old"))
+			val old = links.last()
+			old.accept()
+			runCurrent()
+			drainOldCalls()
+			old.reply()
+			runCurrent()
+			session.stop(read)
+			var hidden = false
+			val replacement: DiscordReading = { if (hidden) DiscordSuppression.PRIVATE else DiscordPresence("New") }
+			session.update(replacement)
+			val current = links.last()
+			current.accept()
+			runCurrent()
+			assertEquals("New", current.activity().getString("details"))
+			assertEquals(DiscordTransportStatus.CLEARING, session.status.value)
+			when (outcome) {
+				"rejected" -> current.reject()
+				"disconnect" -> current.listener.closed(0)
+				"invalid" -> current.reply("null")
+				"private" -> {
+					hidden = true
+					session.update(replacement)
+					assertTrue(JSONObject(current.frames.last()).getJSONObject("args").isNull("activity"))
+				}
+			}
+			runCurrent()
+			drainOldCalls()
+			assertEquals(outcome, 2, old.frames.size)
+			assertTrue(JSONObject(old.frames.last()).getJSONObject("args").isNull("activity"))
+			if (outcome != "timeout") old.reject()
+			else advanceTimeBy(10_000)
+			runCurrent()
+			assertEquals(outcome, DiscordTransportStatus.CLEAR_FAILED, session.status.value)
+			assertTrue(DiscordFailureCode.CLEAR_FAILED in failures)
+			if (outcome == "timeout") assertTrue(DiscordFailureCode.UPDATE_TIMEOUT in failures)
+			session.stop(replacement)
+			if (outcome == "private" || outcome == "rejected") {
+				current.reply("null")
+				runCurrent()
+				assertFalse(session.status.value == DiscordTransportStatus.CLEAR_FAILED)
+			}
+			drainOldCalls()
+			advanceUntilIdle()
+			failures.clear()
+		}
+	}
+
+	@Test
+	fun readerFailureWaitsForRemovalAndCannotHideItsFailureInEitherOrder() = runTest {
+		for (outcome in listOf("accepted", "rejected", "timeout")) {
+			val session = session()
+			var broken = false
+			val reading: DiscordReading = { if (broken) error("lookup failed") else illustrated }
+			session.update(reading)
+			val link = links.last()
+			link.accept()
+			runCurrent()
+			link.reply()
+			runCurrent()
+			broken = true
+			session.update(reading)
+			assertEquals(DiscordTransportStatus.CLEARING, session.status.value)
+			when (outcome) {
+				"accepted" -> link.reply("null")
+				"rejected" -> link.reject()
+			}
+			advanceUntilIdle()
+			val expected = if (outcome == "accepted") DiscordTransportStatus.UPDATE_FAILED else DiscordTransportStatus.CLEAR_FAILED
+			assertEquals(expected, session.status.value)
+			session.update(reading)
+			assertEquals(expected, session.status.value)
+			assertTrue(DiscordFailureCode.UPDATE_FAILED in failures)
+			assertEquals(outcome != "accepted", DiscordFailureCode.CLEAR_FAILED in failures)
+			failures.clear()
+		}
+	}
+
+	@Test
+	fun stoppingTheSuppressedReaderForgetsItsReasonEvenWhenRemovalFinishesLater() = runTest {
+		for (reason in DiscordSuppression.entries) {
+			val session = session()
+			var hidden = false
+			val reading: DiscordReading = { if (hidden) reason else illustrated }
+			session.update(reading)
+			val link = links.last()
+			link.accept()
+			runCurrent()
+			hidden = true
+			session.update(reading)
+			session.stop(reading)
+			assertEquals(DiscordTransportStatus.CLEARING, session.status.value)
+			link.reply("null")
+			advanceUntilIdle()
+			assertEquals(DiscordTransportStatus.CLOSED, session.status.value)
+			session.update(reading)
+			session.stop(reading)
+			assertEquals(DiscordTransportStatus.CLOSED, session.status.value)
+		}
+	}
+
+	@Test
+	fun ackFromAnotherRecipientCannotResolveAnOldRemovalFailure() = runTest {
+		val session = session()
+		session.update(illustrated)
+		val old = links.single()
+		old.accept()
+		runCurrent()
+		preferred = variant.packageName
+		session.refresh()
+		session.update(DiscordPresence("New"))
+		val current = links.last()
+		current.accept()
+		runCurrent()
+		current.reply()
+		old.reject()
+		runCurrent()
+		assertEquals(DiscordTransportStatus.CLEAR_FAILED, session.status.value)
+		session.stop(read)
+		current.reply("null")
+		advanceUntilIdle()
+		assertEquals(DiscordTransportStatus.CLEAR_FAILED, session.status.value)
 	}
 
 	@Test
@@ -710,7 +846,12 @@ class DiscordSessionTest {
 		links.last().accept()
 		runCurrent()
 		gate = open.copy(isPrivateOnly = true)
-		links.last().reject()
+		val detailed = links.last()
+		detailed.reject()
+		runCurrent()
+		assertTrue(JSONObject(detailed.frames.last()).getJSONObject("args").isNull("activity"))
+		detailed.reply("null")
+		links.last().accept()
 		runCurrent()
 		val generic = links.last().activity()
 		assertEquals("Reading", generic.getString("details"))
@@ -736,6 +877,36 @@ class DiscordSessionTest {
 		assertFalse(activity.has("buttons"))
 		assertFalse(activity.toString().contains("Secret"))
 		session.stop(reading)
+	}
+
+	@Test
+	fun privateTransitionOnTheSameReaderKeepsRemovalUntilAGenericCardIsConfirmed() = runTest {
+		val session = session()
+		session.update(illustrated)
+		val old = links.single()
+		old.accept()
+		runCurrent()
+		old.reply()
+		runCurrent()
+		session.update(DiscordPresence("Reading", isGeneric = true))
+		assertTrue(JSONObject(old.frames.last()).getJSONObject("args").isNull("activity"))
+		val generic = links.last()
+		generic.accept()
+		runCurrent()
+		assertEquals("Reading", generic.activity().getString("details"))
+		generic.reject()
+		old.reject()
+		runCurrent()
+		assertEquals(DiscordTransportStatus.CLEAR_FAILED, session.status.value)
+		advanceTimeBy(2_000)
+		runCurrent()
+		assertEquals(DiscordTransportStatus.CLEAR_FAILED, session.status.value)
+		generic.reply()
+		runCurrent()
+		assertEquals(DiscordTransportStatus.CONNECTED, session.status.value)
+		session.stop(read)
+		generic.reply("null")
+		advanceUntilIdle()
 	}
 
 	@Test

@@ -271,6 +271,34 @@ class DiscordPresenceTest {
 	}
 
 	@Test
+	fun privateGenericNeverOverridesPublicationFilters() {
+		val options = DiscordPresenceOptions()
+		val base = DiscordGateInput(
+			enabled = true, pausedUntilMillis = 0, nowMillis = 1, scheduleEnabled = false,
+			scheduleStartMinute = 0, scheduleEndMinute = 0, minuteOfDay = 0,
+			isPrivateSpace = true, isPrivateOnly = false, privateBehaviour = DiscordPrivateBehaviour.GENERIC,
+			isIncognito = false, isPeek = false, isNsfw = true, skipNsfw = false,
+			sourceCandidates = listOf("Source", "SOURCE_ID"), hiddenSources = emptySet(),
+			categoryNames = listOf("Normal"), hiddenCategories = emptySet(),
+		)
+		for (privateGate in listOf(base, base.copy(isPrivateSpace = false, isPrivateOnly = true),
+			base.copy(isPrivateOnly = true))) {
+			assertEquals(DiscordGateDecision.SHOW_GENERIC, DiscordPresenceGate.evaluate(privateGate).decision)
+			for ((blocked, reason) in listOf(
+				privateGate.copy(skipNsfw = true) to DiscordSuppression.NSFW,
+				privateGate.copy(hiddenSources = setOf("source")) to DiscordSuppression.SOURCE,
+				privateGate.copy(hiddenSources = setOf("source_id")) to DiscordSuppression.SOURCE,
+				privateGate.copy(hiddenCategories = setOf("normal")) to DiscordSuppression.CATEGORY,
+				privateGate.copy(isIncognito = true, skipNsfw = true) to DiscordSuppression.INCOGNITO,
+				privateGate.copy(isPeek = true, skipNsfw = true) to DiscordSuppression.PEEK,
+				privateGate.copy(privateBehaviour = DiscordPrivateBehaviour.EMPTY) to DiscordSuppression.PRIVATE,
+			)) {
+				assertEquals(reason, DiscordPresenceGate.card(blocked, input(), options, labels))
+			}
+		}
+	}
+
+	@Test
 	fun activityAndClearPayloads() {
 		val payload = JSONObject(
 			DiscordIpcProtocol.setActivityPayload(
