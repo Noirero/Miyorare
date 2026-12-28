@@ -39,7 +39,8 @@ import org.koitharu.kotatsu.core.prefs.MiyorareThemePreset
 import org.koitharu.kotatsu.core.prefs.VisualEffectLevel
 import org.koitharu.kotatsu.core.prefs.VisualEffectPreferences
 import org.koitharu.kotatsu.core.ui.LocalMiyorareVisualPalette
-import org.koitharu.kotatsu.core.ui.paletteTagTint
+import org.koitharu.kotatsu.core.ui.semanticContrastRatio
+import org.koitharu.kotatsu.core.ui.warningTagColors
 import org.koitharu.kotatsu.core.ui.resolveClassicPaletteForMode
 import org.koitharu.kotatsu.core.ui.resolveMiyorareClassicDerivedColorScheme
 import org.koitharu.kotatsu.core.ui.resolveMiyorareThemeColors
@@ -136,21 +137,24 @@ class OnboardingAppearanceIntegrationTest {
                 val derived = checkNotNull(context.resolveMiyorareClassicDerivedColorScheme(source, dark))
                 assertEquals(direct.primary, derived.primary)
                 assertEquals(direct.error, derived.error)
+                val warning = Color(context.getColor(R.color.miyorare_palette_warning))
+                val tag = warningTagColors(direct.surface, direct.onSurface, warning)
+                assertEquals(tag, warningTagColors(derived.surface, derived.onSurface, warning))
+                assertTrue(semanticContrastRatio(tag.text, tag.fill) >= 4.5f)
+                assertTrue(semanticContrastRatio(tag.text, tag.end) >= 4.5f)
             }
             settings.setMiyorareDesignStyle(MiyorareDesignStyle.CLASSIC)
             settings.setColorScheme(scheme)
             settings.setMiyorareModernPaletteSource(MiyorareModernPaletteSource.CLASSIC_SKY)
             assertEquals(scheme, AppSettings(context).colorScheme)
-            assertEquals(R.color.miyorare_palette_warning, context.paletteTagTint(R.color.warning))
             settings.setMiyorareDesignStyle(MiyorareDesignStyle.MODERN)
-            assertEquals(R.color.warning, context.paletteTagTint(R.color.warning))
+            assertEquals(MiyorareModernPaletteSource.CLASSIC_SKY, AppSettings(context).miyorareModernPaletteSource)
             settings.setMiyorareModernPaletteSource(source)
             settings.setColorScheme(ColorScheme.KANADE)
             assertEquals(source, AppSettings(context).miyorareModernPaletteSource)
-            assertEquals(R.color.miyorare_palette_warning, context.paletteTagTint(R.color.warning))
             settings.setMiyorareDesignStyle(MiyorareDesignStyle.CLASSIC)
             assertEquals(ColorScheme.KANADE, AppSettings(context).colorScheme)
-            assertEquals(R.color.warning, context.paletteTagTint(R.color.warning))
+            assertEquals(source, AppSettings(context).miyorareModernPaletteSource)
         }
     }
 
