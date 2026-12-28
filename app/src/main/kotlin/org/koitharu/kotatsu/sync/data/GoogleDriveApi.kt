@@ -6,6 +6,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import okhttp3.Call
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -25,14 +26,13 @@ import javax.inject.Singleton
  * [GoogleDriveAuth].
  */
 @Singleton
-class GoogleDriveApi @Inject constructor(
-	@BaseHttpClient baseHttpClient: OkHttpClient,
-) {
+class GoogleDriveApi internal constructor(private val httpClient: Call.Factory) {
 
 	// A clean client for Google APIs: reuse the base DNS/proxy/timeouts but drop the manga-oriented
 	// interceptors (Cloudflare, rate-limit, gzip) and the response cache, which can interfere with
 	// these REST calls (e.g. returning stale results or mangling request/response bodies).
-	private val httpClient = baseHttpClient.newBuilder().apply {
+	@Inject
+	constructor(@BaseHttpClient baseHttpClient: OkHttpClient) : this(httpClient = baseHttpClient.newBuilder().apply {
 		interceptors().clear()
 		networkInterceptors().clear()
 		cache(null)
@@ -40,7 +40,7 @@ class GoogleDriveApi @Inject constructor(
 		readTimeout(30, TimeUnit.SECONDS)
 		writeTimeout(30, TimeUnit.SECONDS)
 		callTimeout(60, TimeUnit.SECONDS)
-	}.build()
+	}.build())
 
 	private val json = Json { ignoreUnknownKeys = true }
 
@@ -67,7 +67,11 @@ class GoogleDriveApi @Inject constructor(
 	)
 
 	@Serializable
-	private class FileList(@SerialName("files") val files: List<DriveFile> = emptyList())
+	private class FileList(
+		@SerialName("files") val files: List<DriveFile>? = null,
+		@SerialName("nextPageToken") val nextPageToken: String? = null,
+		@SerialName("incompleteSearch") val incompleteSearch: Boolean = false,
+	)
 
 	@Serializable
 	private class AboutResponse(@SerialName("user") val user: DriveUser? = null)
@@ -93,12 +97,29 @@ class GoogleDriveApi @Inject constructor(
 		val url = "$DRIVE_BASE/files".toHttpUrl().newBuilder()
 			.addQueryParameter("spaces", "appDataFolder")
 			.addQueryParameter("q", "name = '$FILE_NAME' and trashed = false")
-			.addQueryParameter("fields", "files(id,name,modifiedTime,createdTime,version)")
+			.addQueryParameter("fields", "nextPageToken,incompleteSearch,files(id,name,modifiedTime,createdTime,version)")
 			.addQueryParameter("orderBy", "createdTime")
 			.addQueryParameter("pageSize", "100")
 			.build()
-		val request = Request.Builder().url(url).get().authorize(token).build()
-		httpClient.newCall(request).await().parse<FileList>()?.files.orEmpty()
+		val files = linkedMapOf<String, DriveFile>()
+		val seen = mutableSetOf<String>()
+		var pageUrl = url
+		while (true) {
+			val request = Request.Builder().url(pageUrl).get().authorize(token).build()
+			val page = httpClient.newCall(request).await().use { response ->
+				if (response.code != 200) throw response.toError()
+				json.decodeFromString<FileList>(response.body.string())
+			}
+			check(!page.incompleteSearch)
+			for (file in checkNotNull(page.files)) {
+				check(file.name == FILE_NAME && file.id.isNotBlank() && file.id != "." && file.id != "..")
+				files[file.id] = file
+			}
+			val next = page.nextPageToken ?: break
+			check(next.isNotBlank() && seen.add(next))
+			pageUrl = url.newBuilder().addQueryParameter("pageToken", next).build()
+		}
+		files.values.toList()
 	}
 
 	/**
@@ -178,7 +199,7 @@ class GoogleDriveApi @Inject constructor(
 
 	suspend fun delete(token: String, fileId: String) = withContext(Dispatchers.IO) {
 		val request = Request.Builder()
-			.url("$DRIVE_BASE/files/$fileId")
+			.url("$DRIVE_BASE/files".toHttpUrl().newBuilder().addPathSegment(fileId).build())
 			.delete()
 			.authorize(token)
 			.build()

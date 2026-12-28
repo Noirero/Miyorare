@@ -122,6 +122,12 @@ class SyncSettings @Inject constructor(@ApplicationContext context: Context) {
 		get() = prefs.getStringSet(KEY_FEED_BASELINE, null).orEmpty()
 		set(value) = prefs.edit { putStringSet(KEY_FEED_BASELINE, value) }
 
+	internal fun resetDeletedSnapshot() = prefs.edit {
+		remove(KEY_LAST_SYNC)
+		remove(KEY_CONFIG_REVISION)
+		remove(KEY_CONFIG_HASH)
+	}
+
 	fun clearAccount() = prefs.edit {
 		remove(KEY_ACCOUNT_EMAIL)
 		remove(KEY_ACCOUNT_NAME)
