@@ -41,7 +41,7 @@ import org.koitharu.kotatsu.core.util.ext.observeEvent
 import org.koitharu.kotatsu.settings.SettingsActivity
 import org.koitharu.kotatsu.settings.compose.ActionSettingsItem
 import org.koitharu.kotatsu.settings.compose.BaseComposeSettingsFragment
-import org.koitharu.kotatsu.settings.compose.CategoryPalette
+import org.koitharu.kotatsu.settings.compose.classicDetailIconColors
 import org.koitharu.kotatsu.settings.compose.MiyorareSettingsTheme
 import org.koitharu.kotatsu.settings.compose.SettingsGroup
 import org.koitharu.kotatsu.settings.compose.SettingsScaffold
@@ -109,8 +109,7 @@ class DiagnosticsFragment : BaseComposeSettingsFragment(R.string.diagnostics_tit
 		var pending by remember(state.info, state.phase) { mutableStateOf<Action?>(null) }
 		val logger = model.appLogger
 		val recording = state.phase == Phase.RECORDING
-		val colors = CategoryPalette.forKey("downloads")
-		val tools = CategoryPalette.forKey("extensions")
+		val colors = classicDetailIconColors()
 		val summary = when {
 			recording -> stringResource(R.string.about_verbose_logging_enabled_summary, date(state.endsAt)) +
 				if (state.capturePartial) "\n" + stringResource(R.string.about_verbose_logging_recording_partial) else ""
@@ -189,7 +188,7 @@ class DiagnosticsFragment : BaseComposeSettingsFragment(R.string.diagnostics_tit
 						ActionSettingsItem(
 							title = stringResource(R.string.developer_testing_tools),
 							subtitle = stringResource(R.string.developer_testing_tools_summary),
-							icon = R.drawable.ic_timer_run, iconColors = tools, shape = pos.shape,
+							icon = R.drawable.ic_timer_run, iconColors = colors, shape = pos.shape,
 							onClick = {
 								(activity as? SettingsActivity)?.openFragment(DeveloperToolsFragment::class.java, null, isFromRoot = false)
 							},

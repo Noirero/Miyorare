@@ -73,15 +73,11 @@ fun SegmentedSettingsItem(
 					when {
 						iconStyle.usesModernIcons(modern) -> SettingsIconModern(
 							iconRes = icon, palette = visualPalette, enabled = enabled, tintIcon = true,
-							tintOverride = if (modern) visualPalette.primary else null,
 							applyImageAlpha = false,
 						)
 						iconStyle == MiyorareSettingsIconStyle.MATERIAL_3 && modern -> SettingsIconBubble(
 							iconRes = icon,
-							colors = CategoryIconColors(
-								MaterialTheme.colorScheme.primaryContainer,
-								MaterialTheme.colorScheme.onPrimaryContainer,
-							),
+							colors = MaterialTheme.colorScheme.settingsIconColors(),
 							enabled = enabled,
 						)
 						else -> SettingsIconPlain(iconRes = icon, enabled = enabled, applyImageAlpha = false)

@@ -73,7 +73,7 @@ import org.koitharu.kotatsu.settings.SettingsActivity
 import org.koitharu.kotatsu.settings.about.changelog.ChangelogFragment
 import org.koitharu.kotatsu.settings.compose.ActionSettingsItem
 import org.koitharu.kotatsu.settings.compose.BaseComposeSettingsFragment
-import org.koitharu.kotatsu.settings.compose.CategoryPalette
+import org.koitharu.kotatsu.settings.compose.classicDetailIconColors
 import org.koitharu.kotatsu.settings.compose.MiyorareSettingsTheme
 import org.koitharu.kotatsu.settings.compose.SettingsGroup
 import org.koitharu.kotatsu.settings.compose.SettingsItem
@@ -199,10 +199,7 @@ private fun AboutScreen(
 	onOpenProjectCredits: () -> Unit,
 	onOpenDiagnostics: () -> Unit,
 ) {
-	val updateColors = CategoryPalette.forKey("downloads")
-	val whatsNewColors = CategoryPalette.forKey("favourites")
-	val changelogColors = CategoryPalette.forKey("services")
-	val loggingColors = CategoryPalette.forKey("downloads")
+	val iconColors = classicDetailIconColors()
 
 	SettingsScaffold {
 		item { AboutHero(appVersion = appVersion) }
@@ -214,7 +211,7 @@ private fun AboutScreen(
 						title = stringResource(R.string.check_for_updates),
 						subtitle = stringResource(R.string.about_check_updates_summary),
 						icon = R.drawable.ic_app_update,
-						iconColors = updateColors,
+						iconColors = iconColors,
 						shape = pos.shape,
 						enabled = checkUpdatesEnabled,
 						onClick = onCheckUpdates,
@@ -225,7 +222,7 @@ private fun AboutScreen(
 						title = stringResource(R.string.whats_new_title),
 						subtitle = stringResource(R.string.whats_new_about_summary),
 						icon = R.drawable.ic_info_outline,
-						iconColors = whatsNewColors,
+						iconColors = iconColors,
 						shape = pos.shape,
 						onClick = onWhatsNew,
 					)
@@ -235,7 +232,7 @@ private fun AboutScreen(
 						title = stringResource(R.string.changelog),
 						subtitle = stringResource(R.string.about_changelog_summary),
 						icon = R.drawable.ic_history,
-						iconColors = changelogColors,
+						iconColors = iconColors,
 						shape = pos.shape,
 						onClick = onChangelog,
 					)
@@ -252,7 +249,7 @@ private fun AboutScreen(
 						title = stringResource(R.string.diagnostics_title),
 						subtitle = stringResource(R.string.diagnostics_summary),
 						icon = R.drawable.ic_script,
-						iconColors = loggingColors,
+						iconColors = iconColors,
 						shape = pos.shape,
 						onClick = onOpenDiagnostics,
 					)

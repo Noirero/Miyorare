@@ -171,10 +171,7 @@ fun SettingsItem(
 					)
 					iconStyle == MiyorareSettingsIconStyle.MATERIAL_3 && modern -> SettingsIconBubble(
 						iconRes = icon,
-						colors = CategoryIconColors(
-							MaterialTheme.colorScheme.primaryContainer,
-							MaterialTheme.colorScheme.onPrimaryContainer,
-						),
+						colors = MaterialTheme.colorScheme.settingsIconColors(),
 						enabled = enabled,
 						tintIcon = tintIcon,
 					)
@@ -264,6 +261,14 @@ internal fun MiyorareVisualPalette.forSettingsIconSurface(colors: ColorScheme): 
 		borderHighlight = colors.outlineVariant,
 	)
 
+internal fun ColorScheme.settingsIconColors() = CategoryIconColors(primaryContainer, onPrimaryContainer)
+
+// Keep the existing circular Classic rows in About and Diagnostics. Modern draws its gradient.
+@Composable
+internal fun classicDetailIconColors(): CategoryIconColors? =
+	if (LocalSettingsIconStyle.current.usesModernIcons(LocalMiyorareVisualPalette.current.isModern)) null
+	else MaterialTheme.colorScheme.settingsIconColors()
+
 /**
  * Renders one settings glyph. When the active Icon Pack provides artwork for
  * [iconRes] (keyed by the drawable's entry name) and the caller wants the
@@ -309,21 +314,12 @@ internal fun SettingsIconModern(
 	palette: MiyorareVisualPalette,
 	enabled: Boolean,
 	tintIcon: Boolean,
-	tintOverride: Color? = null,
 	applyImageAlpha: Boolean = true,
 	colors: CategoryIconColors? = null,
 ) {
 	val alpha = if (enabled) 1f else 0.5f
 	val shape = RoundedCornerShape(13.dp)
-	// Explicit row colors win; otherwise the row inherits the category of
-	// the settings screen it sits on (provided via MiyorareSettingsTheme).
-	val effectiveColors = colors ?: LocalSettingsCategoryColors.current
-	if (effectiveColors != null) {
-		// Category treatment: the bubble takes the section's own category
-		// colors and the glyph is drawn in the paired on-container color at
-		// full strength, instead of bubble and glyph both coming from the
-		// theme palette (which reads flat). Rows without category colors
-		// keep the theme treatment below.
+	if (colors != null) {
 		Box(
 			modifier = Modifier
 				.size(40.dp)
@@ -331,19 +327,19 @@ internal fun SettingsIconModern(
 				.background(
 					Brush.linearGradient(
 						listOf(
-							effectiveColors.container.copy(alpha = alpha),
-							effectiveColors.container.copy(alpha = alpha * 0.8f),
+							colors.container.copy(alpha = alpha),
+							colors.container.copy(alpha = alpha * 0.8f),
 						),
 					),
 				)
-				.border(1.dp, effectiveColors.onContainer.copy(alpha = 0.10f * alpha), shape),
+				.border(1.dp, colors.onContainer.copy(alpha = 0.10f * alpha), shape),
 			contentAlignment = Alignment.Center,
 		) {
 			PackAwareSettingsIcon(
 				iconRes = iconRes,
 				modifier = Modifier.size(21.dp),
 				colorFilter = if (tintIcon) {
-					ColorFilter.tint(effectiveColors.onContainer.copy(alpha = alpha))
+					ColorFilter.tint(colors.onContainer.copy(alpha = alpha))
 				} else null,
 				alpha = if (applyImageAlpha) alpha else 1f,
 			)
@@ -361,7 +357,7 @@ internal fun SettingsIconModern(
 			iconRes = iconRes,
 			modifier = Modifier.size(21.dp),
 			colorFilter = if (tintIcon) {
-				ColorFilter.tint((tintOverride ?: if (palette.isModern) lerp(palette.primary, palette.secondary, 0.18f) else MaterialTheme.colorScheme.onPrimaryContainer).copy(alpha = alpha))
+				ColorFilter.tint(MaterialTheme.colorScheme.settingsIconColors().onContainer.copy(alpha = alpha))
 			} else null,
 			alpha = if (applyImageAlpha) alpha else 1f,
 		)

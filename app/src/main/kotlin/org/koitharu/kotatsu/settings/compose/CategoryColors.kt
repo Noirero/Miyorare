@@ -3,16 +3,7 @@ package org.koitharu.kotatsu.settings.compose
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
-import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.graphics.Color
-
-/**
- * The category colors of the settings screen currently being composed.
- * Provided once per screen (see MiyorareSettingsTheme) so every row inside
- * the screen inherits the screen's category identity; rows that pass their
- * own colors explicitly take precedence. Null outside settings screens.
- */
-val LocalSettingsCategoryColors = compositionLocalOf<CategoryIconColors?> { null }
 
 /**
  * Background + foreground tint pair used for the circular icon container on each
@@ -51,8 +42,10 @@ object CategoryPalette {
 	private val SyncDark = CategoryIconColors(Color(0xFF5F6368), Color(0xFFFFFFFF))
 
 	@Composable
-	fun forKey(key: String): CategoryIconColors {
-		val dark = MaterialTheme.colorScheme.surface.let {
+	fun forKey(key: String): CategoryIconColors = forKey(key, MaterialTheme.colorScheme.surface)
+
+	internal fun forKey(key: String, surface: Color): CategoryIconColors {
+		val dark = surface.let {
 			(it.red * 0.299f + it.green * 0.587f + it.blue * 0.114f) < 0.5f
 		}
 		return when (key) {
