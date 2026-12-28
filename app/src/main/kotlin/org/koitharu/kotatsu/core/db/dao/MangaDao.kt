@@ -150,6 +150,9 @@ abstract class MangaDao {
 	)
 	abstract suspend fun privateOnlyExportIds(): List<Long>
 
+	@Query(PRIVATE_CACHE_ONLY_IDS)
+	abstract suspend fun privateCacheOnlyIds(): List<Long>
+
 	/** No tag materialization or filesystem work for downloaded-card batches. */
 	@Query("SELECT manga_id AS mangaId, source FROM manga WHERE manga_id IN (:ids)")
 	abstract suspend fun findSourceNamesByIds(ids: Collection<Long>): List<MangaIdSource>
@@ -224,9 +227,7 @@ abstract class MangaDao {
 	@Query(
 		"""
 		SELECT * FROM manga AS item
-		WHERE (EXISTS(SELECT 1 FROM chapters WHERE chapters.manga_id = item.manga_id)
-				OR EXISTS(SELECT 1 FROM chapter_personal WHERE chapter_personal.manga_id = item.manga_id))
-			AND $NORMAL_EXPORT_OWNER
+		WHERE $NORMAL_CHAPTER_BACKUP_ITEM
 		ORDER BY manga_id
 		LIMIT :limit
 		""",
@@ -238,9 +239,7 @@ abstract class MangaDao {
 		"""
 		SELECT * FROM manga AS item
 		WHERE manga_id > :afterMangaId
-			AND (EXISTS(SELECT 1 FROM chapters WHERE chapters.manga_id = item.manga_id)
-				OR EXISTS(SELECT 1 FROM chapter_personal WHERE chapter_personal.manga_id = item.manga_id))
-			AND $NORMAL_EXPORT_OWNER
+			AND $NORMAL_CHAPTER_BACKUP_ITEM
 		ORDER BY manga_id
 		LIMIT :limit
 		""",
