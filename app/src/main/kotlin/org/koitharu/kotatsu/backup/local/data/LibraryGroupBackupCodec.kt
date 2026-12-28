@@ -30,8 +30,9 @@ class LibraryGroupBackupCodec @Inject constructor(
 	fun dump(space: FavouriteSpace = FavouriteSpace.NORMAL): Flow<LibraryGroupBackup> = flow {
 		val dao = database.getLibraryGroupsDao()
 		val trackingDao = database.getLibraryGroupTrackingDao()
+		val privateOnly = if (space == FavouriteSpace.NORMAL) database.getMangaDao().privateOnlyExportIds().toSet() else emptySet()
 		for (group in dao.findAllGroups(space.dbValue)) {
-			val members = dao.findMembers(group.groupId)
+			val members = dao.findMembers(group.groupId).filterNot { it.mangaId in privateOnly }
 			if (members.size < 2) continue
 			val encodedCover = coverCodec.read(group.coverUrl)
 			val categoryIds = dao.findCategories(group.groupId).map { it.categoryId }

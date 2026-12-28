@@ -1,0 +1,65 @@
+package org.koitharu.kotatsu.sync.domain
+
+import kotlinx.serialization.json.Json
+import org.koitharu.kotatsu.sync.data.model.SyncConfig
+import org.koitharu.kotatsu.sync.data.model.SyncFavouriteDeletion
+import org.koitharu.kotatsu.sync.data.model.SyncSnapshot
+
+/** Restore deletion keys before category remapping, conflict resolution and retention checks. */
+internal fun SyncSnapshot.expandFavouriteDeletions(): SyncSnapshot {
+	if (favouriteDeletions.isEmpty()) return this
+	return copy(
+		favourites = SyncMerger.mergeFavourites(favourites, favouriteDeletions.map { it.asFavourite() }),
+		favouriteDeletions = emptyList(),
+	)
+}
+
+/** Keep the original instance when the remote file needs no privacy rewrite. */
+internal fun SyncSnapshot.scrubPrivateOnly(ids: Set<Long>): SyncSnapshot {
+	val normal = normalJourneyOnly(ids)
+	if (ids.isEmpty()) return normal
+	var redacted = false
+	val memberships = favourites.mapNotNull { row ->
+		when {
+			row.manga == null -> row
+			row.mangaId !in ids && row.manga.id !in ids -> row
+			row.deletedAt <= 0 -> null
+			else -> {
+				redacted = true
+				row.copy(sortKey = 0, isPinned = false, createdAt = 0, manga = null)
+			}
+		}
+	}
+	val progress = history.filterNot { it.mangaId in ids || it.manga.id in ids }
+	val marks = bookmarks.filterNot { it.manga.id in ids || it.bookmarks.any { mark -> mark.mangaId in ids } }
+	val links = scrobblings.filterNot { it.mangaId in ids }
+	val tracking = tracks.filterNot { it.mangaId in ids || it.manga.id in ids }
+	val logs = feed.filterNot { it.mangaId in ids || it.manga.id in ids }
+	val safeConfig = config?.let { old ->
+		val prefs = old.mangaPrefs.filterNot { it.mangaId in ids }
+		if (prefs.size == old.mangaPrefs.size) old
+		else SyncConfig(old.revision, old.settings, old.readerGrid, old.sourceSettings, prefs)
+	}
+	if (!redacted && memberships.size == favourites.size && progress.size == history.size &&
+		marks.size == bookmarks.size && links.size == scrobblings.size && tracking.size == tracks.size &&
+		logs.size == feed.size && safeConfig === config
+	) return normal
+	return normal.copy(
+		favourites = memberships, history = progress, bookmarks = marks, scrobblings = links,
+		tracks = tracking, feed = logs, config = safeConfig,
+	)
+}
+
+/** Use the same partition for comparisons and uploads so a round trip cannot reorder deletions. */
+internal fun SyncSnapshot.forDrive(): SyncSnapshot {
+	if (favourites.none { it.manga == null }) return this
+	return copy(
+		favourites = favourites.filter { it.manga != null },
+		favouriteDeletions = favouriteDeletions + favourites.mapNotNull {
+			if (it.manga == null) SyncFavouriteDeletion(it.mangaId, it.categoryId, it.deletedAt) else null
+		},
+	)
+}
+
+internal fun Json.encodeDrivePayload(snapshot: SyncSnapshot, privateOnly: Set<Long>): ByteArray =
+	encodeToString(SyncSnapshot.serializer(), snapshot.scrubPrivateOnly(privateOnly).forDrive()).encodeToByteArray()

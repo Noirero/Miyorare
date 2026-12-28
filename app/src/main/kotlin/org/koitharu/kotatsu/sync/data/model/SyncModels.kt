@@ -42,6 +42,8 @@ data class SyncSnapshot(
 	@SerialName("reader_journey") val readerJourney: List<ReaderJourneyBackup> = emptyList(),
 	@SerialName("reader_achievements") val readerAchievements: List<ReaderAchievementBackup> = emptyList(),
 	@SerialName("config") val config: SyncConfig? = null,
+	// Older v6 readers ignore this extension and can still decode every ordinary membership.
+	@SerialName("favourite_deletions") val favouriteDeletions: List<SyncFavouriteDeletion> = emptyList(),
 ) {
 
 	companion object {
@@ -176,6 +178,19 @@ data class SyncCategory(
 }
 
 @Serializable
+data class SyncFavouriteDeletion(
+	@SerialName("manga_id") val mangaId: Long,
+	@SerialName("category_id") val categoryId: Long,
+	@SerialName("deleted_at") val deletedAt: Long,
+) {
+	init {
+		require(deletedAt > 0)
+	}
+
+	fun asFavourite() = SyncFavourite(mangaId, categoryId, 0, false, 0, deletedAt, null)
+}
+
+@Serializable
 data class SyncFavourite(
 	@SerialName("manga_id") val mangaId: Long,
 	@SerialName("category_id") val categoryId: Long,
@@ -183,8 +198,11 @@ data class SyncFavourite(
 	@SerialName("pinned") val isPinned: Boolean,
 	@SerialName("created_at") val createdAt: Long,
 	@SerialName("deleted_at") val deletedAt: Long,
-	@SerialName("manga") val manga: MangaBackup,
+	@SerialName("manga") val manga: MangaBackup?,
 ) {
+	init {
+		require(manga != null || deletedAt > 0)
+	}
 
 	constructor(entity: FavouriteEntity, manga: MangaBackup) : this(
 		mangaId = entity.mangaId,
