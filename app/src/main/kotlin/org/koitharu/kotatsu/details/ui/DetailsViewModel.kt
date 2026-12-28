@@ -58,6 +58,7 @@ import org.koitharu.kotatsu.core.util.ext.MutableEventFlow
 import org.koitharu.kotatsu.core.util.ext.call
 import org.koitharu.kotatsu.core.util.ext.computeSize
 import org.koitharu.kotatsu.details.data.DetailsNavigationCache
+import org.koitharu.kotatsu.details.data.canShowNavigation
 import org.koitharu.kotatsu.details.data.MangaDetails
 import org.koitharu.kotatsu.details.domain.BranchComparator
 import org.koitharu.kotatsu.details.domain.ContextualRecommendationUseCase
@@ -79,6 +80,7 @@ import org.koitharu.kotatsu.download.domain.DownloadDestinationStore
 import org.koitharu.kotatsu.download.ui.worker.DownloadWorker
 import org.koitharu.kotatsu.favourites.data.EXTRA_FAVOURITE_SPACE
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
+import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSession
 import org.koitharu.kotatsu.favourites.domain.DownloadedContentClassifier
 import org.koitharu.kotatsu.sources.compat.EhentaiSourceFamily
 import org.koitharu.kotatsu.history.data.HistoryRepository
@@ -159,6 +161,7 @@ class DetailsViewModel @Inject constructor(
 	private val database: MangaDatabase,
 	private val mangaDataRepository: MangaDataRepository,
 	private val detailsNavigationCache: DetailsNavigationCache,
+	private val navigationSession: PrivateFavouritesSession,
 	mangaRepositoryFactory: MangaRepository.Factory,
 	chapterListOptionsStore: ChapterListOptionsStore,
 	chapterPersonalRepository: ChapterPersonalRepository,
@@ -231,8 +234,7 @@ class DetailsViewModel @Inject constructor(
 	private val performanceTrace = PerformanceDiagnostics.trace(savedStateHandle.get<String>(PerformanceDiagnostics.TRACE_EXTRA))
 		?: PerformanceDiagnostics.currentTrace
 	private val intent = MangaIntent(savedStateHandle)
-	private val navigationManga = detailsNavigationCache.getLocalManga(intent.mangaId)
-	private val navigationHistory = detailsNavigationCache.getHistory(intent.mangaId, favouriteSpace)
+	private fun canShowNavigation() = favouriteSpace.canShowNavigation(navigationSession.isUnlocked.value)
 	private var loadingJob: Job
 	private var expandedRelatedJob: Job? = null
 	private var expandedRelatedGeneration = 0L
@@ -259,10 +261,13 @@ class DetailsViewModel @Inject constructor(
 		get() = relatedDiscoveryEnabled.value
 
 	init {
-		val initialDetails = (navigationManga ?: intent.manga)?.let(::MangaDetails)
+		// Local metadata must wait for the copy's ownership check, including after process restore.
+		val initialDetails = intent.manga?.takeIf { !it.isLocal && canShowNavigation() }?.let(::MangaDetails)
 		mangaDetails.value = initialDetails
 		if (initialDetails != null) PerformanceDiagnostics.milestone(performanceTrace, "navigation_snapshot_ready")
-		readingState.value = navigationHistory?.let(::ReaderState)
+		if (canShowNavigation()) {
+			readingState.value = detailsNavigationCache.getHistory(intent.mangaId, favouriteSpace)?.let(::ReaderState)
+		}
 		// Named scanlator/language branches have no null-key entry. Select a usable branch alongside
 		// the cached snapshot so the chapter count/list do not wait for the source refresh collector.
 		if (initialDetails != null && initialDetails.allChapters.isNotEmpty()) {
@@ -882,6 +887,19 @@ class DetailsViewModel @Inject constructor(
 	}
 
 	private fun doLoad(force: Boolean) = launchJob(Dispatchers.Default) {
+		if (!canShowNavigation()) return@launchJob
+		if (!force && intent.favouriteSpace == favouriteSpace.dbValue && intent.manga?.id == mangaId) {
+			val snapshot = runCatchingCancellable {
+				detailsNavigationCache.checkedSnapshot(intent.manga, favouriteSpace, localMangaRepository::canOpenSnapshot)
+			}.getOrNull()
+			if (snapshot != null) {
+				val details = MangaDetails(snapshot)
+				mangaDetails.value = details
+				val branches = details.chapters.keys
+				selectedBranch.value = if (null in branches) null else branches.firstOrNull()
+				PerformanceDiagnostics.milestone(performanceTrace, "navigation_snapshot_ready")
+			}
+		}
 		var localFromLoad = mangaDetails.value?.local
 		val work = PerformanceDiagnostics.begin("work", "details_load", performanceTrace)
 		var outcome = "complete"
@@ -900,6 +918,7 @@ class DetailsViewModel @Inject constructor(
 				}
 				.withErrorHandling()
 				.collect {
+					if (!canShowNavigation()) return@collect
 					val current = mangaDetails.value
 					// Keep presentation-only progressive snapshots from replacing an already renderable state.
 					// The first chapter-bearing emission is the local resolveIntent()/Room snapshot and may replace
@@ -933,6 +952,8 @@ class DetailsViewModel @Inject constructor(
 							selectedBranch.value = resolvedBranch
 						}
 					}
+					// Reading the preferred branch above may have suspended across a relock.
+					if (!canShowNavigation()) return@collect
 					mangaDetails.update { previous ->
 						val local = previous?.local
 						// A download or removal can supersede the load's earlier filesystem snapshot.
