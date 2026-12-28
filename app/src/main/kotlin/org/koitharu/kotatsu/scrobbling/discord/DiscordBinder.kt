@@ -9,12 +9,16 @@ import android.os.IBinder
 import android.os.Parcel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import org.koitharu.kotatsu.R
 
 internal const val RPC_SERVICE = "com.discord.socialsdk.rpc.IDiscordRpcService"
 private const val RPC_CALLBACK = "com.discord.socialsdk.rpc.IDiscordRpcCallback"
 private const val RPC_CONNECTION = "com.discord.socialsdk.rpc.IDiscordRpcConnection"
+
+// A stuck transaction cannot be interrupted. Bound concurrency across reconnects too.
+internal val discordBinderIo = Dispatchers.IO.limitedParallelism(4)
 
 @Suppress("DEPRECATION")
 internal fun Context.discordProviders(): List<DiscordProvider> =
@@ -97,7 +101,8 @@ internal class DiscordBinding(
 	private val listener: DiscordLink.Listener,
 ) : DiscordLink, ServiceConnection {
 	private val component = ComponentName(provider.packageName, provider.serviceName)
-	private var connection: IBinder? = null
+	@Volatile private var connection: IBinder? = null
+	private var opening: Job? = null
 	private var closed = false
 
 	override fun bind(): Boolean = context.bindService(
@@ -106,17 +111,19 @@ internal class DiscordBinding(
 
 	override fun onServiceConnected(name: ComponentName, service: IBinder) {
 		scope.launch {
-			if (closed || name != component) return@launch
+			if (closed || name != component || opening != null) return@launch
 			val callback = DiscordCallback(provider.uid, listener::frame, listener::closed)
 			// A synchronous remote open must not block the READY deadline or an unbind.
-			scope.launch(Dispatchers.IO) {
+			opening = scope.launch(discordBinderIo) {
 				val remote = runCatching {
 					service.openDiscordConnection(context.getString(R.string.discord_app_id).toLong(), callback)
 				}.getOrNull()
 				scope.launch {
 					when {
 						remote == null -> listener.closed(0)
-						closed || connection != null -> runCatching { remote.closeDiscordConnection() }
+						closed || connection != null -> scope.launch(discordBinderIo) {
+							runCatching { remote.closeDiscordConnection() }
+						}
 						else -> {
 							connection = remote
 							listener.opened()
@@ -135,13 +142,15 @@ internal class DiscordBinding(
 
 	override fun ping() = connection?.pingBinder() == true
 
-	override fun close() {
+	override fun unbind() {
 		closed = true
-		try {
-			connection?.closeDiscordConnection()
-		} finally {
-			connection = null
-			context.unbindService(this)
-		}
+		opening?.cancel()
+		context.unbindService(this)
+	}
+
+	override fun close() {
+		val remote = connection
+		connection = null
+		remote?.closeDiscordConnection()
 	}
 }

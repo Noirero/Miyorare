@@ -160,6 +160,7 @@ class DiscordRpc @Inject constructor(
 			chaptersTotal = state.chaptersTotal.takeIf { it > 0 },
 			pageNumber = (state.currentPage + 1).takeIf { state.totalPages > 0 },
 			pagesTotal = state.totalPages.takeIf { it > 0 },
+			chapterPercent = discordChapterPercent(state.isEpub, state.isEpubPaged, state.currentPage),
 			sourceName = sourceTitle,
 			sourceUrl = manga.publicUrl.takeUnless { manga.isLocal },
 			coverUrl = coverUrl,
@@ -236,6 +237,10 @@ class DiscordRpc @Inject constructor(
 		)
 	}
 }
+
+// The continuous EPUB slider reports chapter permille, even for a downloaded novel.
+internal fun discordChapterPercent(isEpub: Boolean, paged: Boolean, position: Int): Int? =
+	if (isEpub && !paged) position.coerceIn(0, 1000) / 10 else null
 
 private data class LibraryCheck(val mangaId: Long, val hidden: Set<String>, val decision: DiscordSuppression?)
 
