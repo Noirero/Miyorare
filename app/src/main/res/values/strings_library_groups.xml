@@ -28,6 +28,9 @@
 	<string name="library_group_remove_member_confirm">Remove this manga from the group? The manga itself will stay in your library.</string>
 	<string name="library_group_remove_member_dissolve_confirm">This group has only two manga. Removing this manga will dissolve the group, but both manga will stay in your library.</string>
 	<string name="library_group_open_member">Open manga</string>
+	<string name="library_group_open">Open group: %1$s</string>
+	<string name="library_group_pinned">Pinned</string>
+	<string name="library_group_not_pinned">Not pinned</string>
 	<string name="library_group_edit_member">Edit manga</string>
 	<string name="library_group_save_order">Save order</string>
 	<string name="library_group_created">Group created</string>

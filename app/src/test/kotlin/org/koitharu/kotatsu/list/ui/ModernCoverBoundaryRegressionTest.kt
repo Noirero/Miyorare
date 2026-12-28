@@ -68,6 +68,10 @@ class ModernCoverBoundaryRegressionTest {
 		assertTrue(favourites.contains("shouldDrawGlow = borderStyle.hasGlow"))
 		assertTrue(favourites.contains("otherRowsGlow = borderStyle.outsideBookGrid.hasGlow"))
 		assertTrue(favourites.contains("ListItemType.MANGA_GRID.ordinal"))
+		assertTrue(favourites.contains("ListItemType.LIBRARY_GROUP_GRID.ordinal -> shouldDrawGlow"))
+		val groups = source("favourites/groups/ui/GroupGridLayout.kt")
+		assertTrue(groups.contains("border = FavouritesCoverBorder("))
+		assertFalse(groups.contains("ValueAnimator"))
 	}
 
 	@Test fun overlayAndBorderHaveIndependentHostPolicies() {
