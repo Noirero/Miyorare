@@ -1204,6 +1204,40 @@ class UnifiedSearchSessionRuntimeTest {
 		}
 	}
 
+	@Test fun coveredSearchRetiresNormalRowsWhenTransferBecomesPrivateOnly(): Unit = runBlocking {
+		val moved = remote(820_095L, "Moved")
+		val kept = remote(820_096L, "Kept")
+		favourite(moved, FavouriteSpace.NORMAL)
+		favourite(kept, FavouriteSpace.NORMAL)
+		val copy = transfer.transfer(setOf(moved.id), PrivateTransferDestination.PreserveCategories)
+		assertTrue(copy.isComplete)
+		val intent = Intent(context, SearchActivity::class.java)
+			.putExtra(AppRouter.KEY_QUERY, query)
+			.putExtra(AppRouter.KEY_KIND, SearchKind.SIMPLE)
+			.putExtra(AppRouter.KEY_CATALOG_NOVEL_SCOPE, false)
+		ActivityScenario.launch<SearchActivity>(intent).use { scenario ->
+			lateinit var vm: SearchViewModel
+			scenario.onActivity { vm = ViewModelProvider(it)[SearchViewModel::class.java] }
+			fun SearchViewModel.RenderSnapshot.rows() = items.filterIsInstance<SearchResultsListModel>()
+				.filter { it.titleResId == R.string.favourites }.flatMap { it.list }
+			suspend fun awaitRows(vararg expected: Long) = withTimeout(20_000) {
+				vm.renderSnapshots.first {
+					!it.loading && vm.isVisibilitySnapshotCurrent(it) && it.rows().map { row -> row.id }.toSet() == expected.toSet()
+				}
+			}
+			val before = awaitRows(moved.id, kept.id)
+			scenario.moveToState(Lifecycle.State.CREATED)
+			transfer.removeFromNormal(copy)
+			assertTrue(db.getPrivateFavouritesDao().isPrivateOnly(moved.id))
+			assertFalse(vm.isVisibilitySnapshotCurrent(before))
+			scenario.moveToState(Lifecycle.State.RESUMED)
+			val after = awaitRows(kept.id)
+			assertEquals(before.epoch, after.epoch)
+			assertTrue(vm.authorizeActionItems(before.rows().filter { it.id == moved.id }).isEmpty())
+			assertEquals(listOf(kept.id), vm.authorizeActionItems(after.rows()).map { it.id })
+		}
+	}
+
 	@Test fun coveredSearchRejectsObsoletePrivateVisibilityOnReturn(): Unit = runBlocking {
 		val normal = remote(820_093L, "Covered normal")
 		val private = remote(820_094L, "Covered private")

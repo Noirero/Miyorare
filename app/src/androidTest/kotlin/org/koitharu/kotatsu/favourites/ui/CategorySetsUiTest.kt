@@ -2,7 +2,9 @@ package org.koitharu.kotatsu.favourites.ui
 
 import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.graphics.Rect
 import android.os.Build
+import android.view.View
 import android.view.ViewGroup
 import android.content.res.Configuration as AndroidConfiguration
 import androidx.core.view.doOnNextLayout
@@ -36,6 +38,8 @@ import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
 import androidx.test.runner.lifecycle.Stage
 import androidx.work.Configuration
 import androidx.work.WorkManager
+import com.google.android.material.button.MaterialButton
+import com.google.android.material.search.SearchBar
 import dagger.hilt.android.testing.HiltAndroidRule
 import dagger.hilt.android.testing.HiltAndroidTest
 import kotlinx.coroutines.flow.filterNotNull
@@ -55,10 +59,14 @@ import org.koitharu.kotatsu.core.nav.AppRouter
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.prefs.ListMode
 import org.koitharu.kotatsu.core.prefs.MiyorareAppearance
+import org.koitharu.kotatsu.core.prefs.MiyorareDesignStyle
 import org.koitharu.kotatsu.core.prefs.MiyorareModernPaletteSource
 import org.koitharu.kotatsu.core.prefs.MiyorareThemePreset
 import org.koitharu.kotatsu.core.prefs.NavItem
+import org.koitharu.kotatsu.core.prefs.SurfacePart
 import org.koitharu.kotatsu.core.ui.miyorareViewPaletteFromPreferences
+import org.koitharu.kotatsu.core.ui.neonGlass
+import org.koitharu.kotatsu.core.ui.surfaceMaterial
 import org.koitharu.kotatsu.download.domain.DownloadDestinationStore
 import org.koitharu.kotatsu.favourites.data.*
 import org.koitharu.kotatsu.favourites.domain.*
@@ -83,6 +91,7 @@ import org.koitharu.kotatsu.list.ui.adapter.MangaListAdapter
 import org.koitharu.kotatsu.list.ui.adapter.QuickFilterClickListener
 import org.koitharu.kotatsu.list.ui.model.ExtensionFilter
 import org.koitharu.kotatsu.list.ui.model.MangaGridModel
+import org.koitharu.kotatsu.list.ui.model.MangaListModel
 import org.koitharu.kotatsu.local.data.output.LocalMangaOutput
 import org.koitharu.kotatsu.main.ui.MainActivity
 import java.io.File
@@ -984,6 +993,130 @@ class CategorySetsUiTest {
 					assertEquals(tab, types.selectedType(FavouriteSpace.NORMAL).value)
 				} finally {
 					scenario.onActivity { dialog.dismiss() }
+				}
+			}
+		}
+	}
+
+	@Test fun expandedShelfTabsUseCustomRed() = checkShelfTabs(FavouriteSpace.NORMAL, MiyorareThemePreset.CUSTOM)
+
+	@Test fun collapsedShelfTabsUseEmerald() = checkShelfTabs(FavouriteSpace.NORMAL, MiyorareThemePreset.EMERALD, collapsed = true)
+
+	@Test fun privateShelfTabsKeepThePrivateHeading() = checkShelfTabs(FavouriteSpace.PRIVATE, MiyorareThemePreset.EMERALD)
+
+	@Test fun classicShelfTabsKeepTheClassicHeader() = checkShelfTabs(FavouriteSpace.NORMAL, null)
+
+	private fun checkShelfTabs(space: FavouriteSpace, preset: MiyorareThemePreset?, collapsed: Boolean = false) {
+		val privateSpace = space == FavouriteSpace.PRIVATE
+		val other = FavouriteSpace.entries.single { it != space }
+		val (mangaId, novelId, emptyId) = categoryIds.getValue(space).first()
+		val novels = (1..2).map { manga.copy(id = manga.id + it, title = "Novel $it", source = MangaSource("LN_SHELF"), url = "/novel/$it") }
+		runBlocking {
+			types.awaitPrivateRestore()
+			types.setCategoryType(novelId, FavouriteContentType.NOVEL)
+			repository.updateCategoryMemberships(listOf(manga), mapOf(mangaId to true), space)
+			repository.updateCategoryMemberships(novels, mapOf(novelId to true, emptyId to true), space)
+		}
+		val otherFilter = types.shelfFilter(other).value
+		val otherQuery = FavouritesContainerFragment.queryFor(other).value
+		val config = ListConfigViewModel(
+			SavedStateHandle(mapOf(AppRouter.KEY_LIST_SECTION to ListConfigSection.Favorites(0L, space))),
+			settings, types, display,
+		)
+		fun select(filter: FavouriteShelfFilter) {
+			instrumentation.runOnMainSync { config.setShelfFilter(filter) }
+			await { types.shelfFilter(space).value == filter }
+		}
+		select(FavouriteShelfFilter.BOTH)
+		types.setSelectedType(FavouriteContentType.MANGA, space)
+		for (type in FavouriteContentType.entries) types.setLastCategoryId(type, FavouritesListFragment.NO_ID, space)
+		FavouriteHeadingPreferences.setCollapsed(context, collapsed)
+		if (preset == null) {
+			settings.setMiyorareDesignStyle(MiyorareDesignStyle.CLASSIC)
+		} else {
+			settings.setMiyorareModernPaletteSource(MiyorareModernPaletteSource.MATCH_THEME)
+			settings.isMiyorareCustomBackgroundColorSync = false
+			assertTrue(settings.setMiyorareCustomAccent("#FF0000"))
+			settings.setMiyorareThemePreset(preset)
+		}
+		val intent = if (privateSpace) Intent(context, FavouritesActivity::class.java)
+			.putExtra(EXTRA_FAVOURITE_SPACE, space.dbValue) else Intent(context, MainActivity::class.java)
+		ActivityScenario.launch<FragmentActivity>(intent).use { scenario ->
+			awaitWindowFocus(scenario)
+			for (filter in listOf(FavouriteShelfFilter.BOTH, FavouriteShelfFilter.MANGA, FavouriteShelfFilter.NOVEL, FavouriteShelfFilter.BOTH)) {
+				select(filter)
+				val novel = filter == FavouriteShelfFilter.NOVEL
+				val both = filter == FavouriteShelfFilter.BOTH
+				val expected = if (novel) novels.map { it.id } else listOf(manga.id)
+				await {
+					var ready = false
+					scenario.onActivity { activity ->
+						val host = descendants(activity.supportFragmentManager.fragments)
+							.filterIsInstance<FavouritesContainerFragment>().firstOrNull() ?: return@onActivity
+						val pager = host.view?.findViewById<ViewPager2>(R.id.pager) ?: return@onActivity
+						val adapter = pager.adapter as? FavouritesContainerAdapter ?: return@onActivity
+						val tabs = (0 until adapter.itemCount).map { adapter.getItem(it) }.associate { it.id to it.count }
+						val rows = (host.recyclerView?.adapter as? MangaListAdapter)?.items ?: return@onActivity
+						val active = activity.findViewById<MaterialButton>(if (novel) R.id.button_content_novel else R.id.button_content_manga)
+						val sibling = activity.findViewById<MaterialButton>(if (novel) R.id.button_content_manga else R.id.button_content_novel)
+						ready = active.isShown && active.isChecked && (if (both) sibling.isShown else sibling.visibility == View.GONE) &&
+							(both || active.width > (active.parent as View).width / 2) &&
+							tabs[0L] == expected.size && tabs[if (novel) novelId else mangaId] == expected.size &&
+							(novel || tabs[emptyId] == 0) && rows.filterIsInstance<MangaListModel>().map { it.id }.sorted() == expected
+					}
+					ready
+				}
+				scenario.onActivity { activity ->
+					val active = activity.findViewById<MaterialButton>(if (novel) R.id.button_content_novel else R.id.button_content_manga)
+					assertEquals(activity.getString(if (novel) R.string.content_type_novel else R.string.content_type_manga), active.text.toString())
+					if (!both) assertEquals(activity.getString(if (novel) R.string.favourites_tab_novel else R.string.favourites_tab_manga), active.contentDescription)
+					val hint = if (privateSpace) activity.findViewById<EditText>(R.id.private_search).hint
+						else activity.findViewById<SearchBar>(R.id.search_bar).hint
+					assertEquals(activity.getString(if (novel) R.string.search_novel else R.string.search_manga), hint.toString())
+					val controls = preset != null && !privateSpace
+					val show = activity.findViewById<View>(R.id.button_favourites_heading_show)
+					val toolbar = activity.findViewById<View>(R.id.landscape_favourites_heading)?.isShown == true
+					val hide = activity.findViewById<View>(if (toolbar) R.id.button_landscape_favourites_heading_hide else R.id.button_favourites_heading_hide)
+					val copy = activity.findViewById<View>(if (toolbar) R.id.landscape_favourites_copy else R.id.favourites_heading_copy)
+					assertEquals(controls && collapsed, show.isShown)
+					assertEquals(controls && !collapsed, hide.isShown)
+					assertEquals(preset != null && !collapsed, copy.isShown)
+					assertEquals(collapsed, FavouriteHeadingPreferences.isCollapsed(activity))
+					if (controls) {
+						val palette = checkNotNull(activity.miyorareViewPaletteFromPreferences())
+						assertEquals(preset, palette.preset)
+						if (preset == MiyorareThemePreset.CUSTOM) assertEquals(android.graphics.Color.RED, palette.customAccentIdentity)
+						assertEquals(active.surfaceMaterial(SurfacePart.SEARCH, palette)?.selectedInk ?: palette.neonGlass().content, active.currentTextColor)
+						val last = if (both) activity.findViewById<View>(R.id.button_content_novel) else active
+						val anchor = if (collapsed) last else activity.findViewById<View>(
+							if (toolbar) R.id.text_landscape_favourites_title else R.id.text_favourites_title,
+						)
+						val control = if (collapsed) show else hide
+						val left = Rect().also { assertTrue(anchor.getGlobalVisibleRect(it)) }
+						val right = Rect().also { assertTrue(control.getGlobalVisibleRect(it)) }
+						assertTrue(left.right <= right.left && left.top < right.bottom && right.top < left.bottom)
+						assertTrue(control.hasOnClickListeners())
+						val target = (48 * activity.resources.displayMetrics.density + .5f).toInt()
+						assertEquals(target, control.width)
+						assertEquals(target, control.height)
+					}
+					if (privateSpace) assertTrue(activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
+					assertEquals(otherFilter, types.shelfFilter(other).value)
+					assertEquals(otherQuery, FavouritesContainerFragment.queryFor(other).value)
+				}
+				if (collapsed && !both) await {
+					var revealed = false
+					scenario.onActivity { activity ->
+						val show = activity.findViewById<View>(R.id.button_favourites_heading_show)
+						if (show.alpha != 0f || show.contentDescription != activity.getString(R.string.favourites_heading_reveal_control)) return@onActivity
+						val faded = Rect().also(show::getHitRect)
+						assertTrue(show.performClick())
+						assertEquals(activity.getString(R.string.favourites_heading_show), show.contentDescription)
+						assertEquals(faded, Rect().also(show::getHitRect))
+						assertTrue(FavouriteHeadingPreferences.isCollapsed(activity))
+						revealed = true
+					}
+					revealed
 				}
 			}
 		}

@@ -1181,8 +1181,11 @@ class FavouritesListFragment : MangaListFragment() {
 		viewLifecycleScope.launch {
 			val result = runCatchingCancellable {
 				withContext(NonCancellable) {
-					if (transfer != null) transferFavouritesToPrivateUseCase.verifyNormalRemoval(transfer)
-					val removedDownloads = deleteLocalMangaUseCase(transfer?.verifiedIds ?: ids, viewModel.favouriteSpace)
+					if (transfer != null) {
+						check(viewModel.favouriteSpace == FavouriteSpace.NORMAL && ids == transfer.verifiedIds)
+						transferFavouritesToPrivateUseCase.verifyNormalRemoval(transfer)
+					}
+					val removedDownloads = deleteLocalMangaUseCase(ids, viewModel.favouriteSpace)
 					if (transfer != null) {
 						transferFavouritesToPrivateUseCase.removeFromNormal(transfer)
 					} else {

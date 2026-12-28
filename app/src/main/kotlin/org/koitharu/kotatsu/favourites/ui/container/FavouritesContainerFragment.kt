@@ -37,6 +37,11 @@ import androidx.lifecycle.lifecycleScope
 import androidx.preference.PreferenceManager
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import androidx.transition.ChangeBounds
+import androidx.transition.Fade
+import androidx.transition.TransitionManager
+import androidx.transition.TransitionSet
+import androidx.transition.doOnEnd
 import androidx.viewpager2.widget.ViewPager2
 import com.google.android.material.appbar.AppBarLayout
 import com.google.android.material.snackbar.Snackbar
@@ -391,26 +396,8 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 		binding.textFavouritesTitle.setOnClickListener { switchFavouritesSpace() }
 		binding.stubEmpty.setOnInflateListener(this)
 		val filter = contentTypeStore.shelfFilter(space)
-		// The inactive segment becomes a reset action. Only a real click can clear the
-		// restriction, never restoring a checked button or a programmatic tab change.
-		fun resetShelf() {
-			contentTypeStore.setShelfFilter(space, FavouriteShelfFilter.BOTH)
-			onContentTypeChanged(shelfType.value)
-		}
-		binding.buttonContentManga.setOnClickListener {
-			if (filter.value == FavouriteShelfFilter.NOVEL) resetShelf()
-		}
-		binding.buttonContentNovel.setOnClickListener {
-			if (filter.value == FavouriteShelfFilter.MANGA) resetShelf()
-		}
-		filter.observe(viewLifecycleOwner) { value ->
-			binding.buttonContentManga.setText(
-				if (value == FavouriteShelfFilter.NOVEL) R.string.favourites_shelf_reset else R.string.content_type_manga,
-			)
-			binding.buttonContentNovel.setText(
-				if (value == FavouriteShelfFilter.MANGA) R.string.favourites_shelf_reset else R.string.content_type_novel,
-			)
-		}
+		// Both -> Manga only can leave the selected type unchanged. Observe the shelf itself.
+		filter.observe(viewLifecycleOwner) { binding.showShelfTabs(it) }
 		binding.toggleContentType.addOnButtonCheckedListener { group, checkedId, isChecked ->
 			val rail = group.parent as? View
 			if (rail?.background is StyledSurface) rail.invalidate()
@@ -632,6 +619,26 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 		when (v.id) {
 			R.id.button_retry -> router.openFavoriteCategories(viewModel.favouriteSpace)
 		}
+	}
+
+	private fun FragmentFavouritesContainerBinding.showShelfTabs(filter: FavouriteShelfFilter) {
+		val manga = filter != FavouriteShelfFilter.NOVEL
+		val novel = filter != FavouriteShelfFilter.MANGA
+		// Animate only the weighted buttons. The heading and its reveal target own their geometry.
+		if (toggleContentType.isLaidOut) TransitionManager.endTransitions(toggleContentType)
+		if (toggleContentType.isLaidOut && toggleContentType.isShown) {
+			val transition = TransitionSet().addTransition(ChangeBounds()).addTransition(Fade()).apply {
+				duration = 160L
+				// The styled rail draws selection from the checked button's final bounds.
+				doOnEnd { favouritesContentControls.invalidate() }
+			}
+			TransitionManager.beginDelayedTransition(toggleContentType, transition)
+		}
+		buttonContentManga.isVisible = manga
+		buttonContentNovel.isVisible = novel
+		buttonContentManga.contentDescription = if (novel) null else getString(R.string.favourites_tab_manga)
+		buttonContentNovel.contentDescription = if (manga) null else getString(R.string.favourites_tab_novel)
+		favouritesContentControls.invalidate()
 	}
 
 	internal fun onContentTypeChanged(type: FavouriteContentType) {

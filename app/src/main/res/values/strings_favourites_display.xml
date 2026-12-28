@@ -17,7 +17,8 @@
 	<string name="favourites_shelf_manga">Manga only</string>
 	<string name="favourites_shelf_novel">Novels only</string>
 	<string name="favourites_shelf_summary">Choose Both to keep separate tabs and see both types together in Local. Category counts follow the selected type and count each title in a group.</string>
-	<string name="favourites_shelf_reset">Show both</string>
+	<string name="favourites_tab_manga">Manga tab</string>
+	<string name="favourites_tab_novel">Novel tab</string>
 	<string name="favourites_shelf_empty_manga">No manga match here. Choose Both in Display options to see both shelves.</string>
 	<string name="favourites_shelf_empty_novel">No novels match here. Choose Both in Display options to see both shelves.</string>
 </resources>
