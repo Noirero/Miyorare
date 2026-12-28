@@ -481,7 +481,7 @@ class LocalBackupRepository @Inject constructor(
 									sql.preparePendingStats()
 									for (row in pending) sql.execSQL(
 										"INSERT OR REPLACE INTO pending_normal_stats VALUES (?,?,?,?,?)",
-										arrayOf(row.mangaId, row.startedAt, row.duration, row.pages, row.chapters),
+										arrayOf<Any>(row.mangaId, row.startedAt, row.duration, row.pages, row.chapters),
 									)
 									diagnostics.pendingStatsSessions += pending.size
 								}
