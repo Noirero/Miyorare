@@ -38,7 +38,8 @@ internal class LibraryGroupReaderNavigationController private constructor(
 	private val groupSpace = activity.intent.getIntExtra(ReaderIntent.EXTRA_LIBRARY_GROUP_SPACE, readerSpace)
 	private val favouriteSpace = FavouriteSpace.fromArgument(groupSpace)
 	private val groupId = activity.intent.getLongExtra(ReaderIntent.EXTRA_LIBRARY_GROUP_ID, 0L)
-		.takeIf { it != 0L && (!activity.intent.hasExtra(EXTRA_FAVOURITE_SPACE) || readerSpace == groupSpace) }
+		.takeIf { it != 0L && groupSpace == favouriteSpace.dbValue &&
+			(!activity.intent.hasExtra(EXTRA_FAVOURITE_SPACE) || readerSpace == groupSpace) }
 
 	private val entryPoint by lazy {
 		EntryPointAccessors.fromApplication<LibraryGroupReaderNavigationEntryPoint>(
@@ -218,9 +219,12 @@ internal class LibraryGroupReaderNavigationController private constructor(
 }
 
 // Older group launches may carry only the group key. Neither key can downgrade the other.
+internal fun SavedStateHandle.readerFavouriteSpace(): FavouriteSpace =
+	if (requiresPrivateReading()) FavouriteSpace.PRIVATE else FavouriteSpace.NORMAL
+
 internal fun SavedStateHandle.requiresPrivateReading(): Boolean =
-	(get<Int>(EXTRA_FAVOURITE_SPACE) ?: FavouriteSpace.NORMAL.dbValue) != FavouriteSpace.NORMAL.dbValue ||
-		(get<Int>(ReaderIntent.EXTRA_LIBRARY_GROUP_SPACE) ?: FavouriteSpace.NORMAL.dbValue) != FavouriteSpace.NORMAL.dbValue
+	(get<Any>(EXTRA_FAVOURITE_SPACE) ?: FavouriteSpace.NORMAL.dbValue) != FavouriteSpace.NORMAL.dbValue ||
+		(get<Any>(ReaderIntent.EXTRA_LIBRARY_GROUP_SPACE) ?: FavouriteSpace.NORMAL.dbValue) != FavouriteSpace.NORMAL.dbValue
 
 /** Only an explicitly scheduled chapter can activate cross-manga reading navigation. */
 internal fun groupTimelineChapterIndex(

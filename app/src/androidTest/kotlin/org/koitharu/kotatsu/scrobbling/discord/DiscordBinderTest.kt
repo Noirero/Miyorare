@@ -1,5 +1,6 @@
 package org.koitharu.kotatsu.scrobbling.discord
 
+import android.content.Intent
 import android.os.Binder
 import android.os.IBinder
 import android.os.Parcel
@@ -22,12 +23,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.koitharu.kotatsu.core.model.MissingMangaSource
 import org.koitharu.kotatsu.core.nav.MangaIntent
 import org.koitharu.kotatsu.core.nav.ReaderIntent
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.prefs.IsolatedPreferencesContext
 import org.koitharu.kotatsu.favourites.data.EXTRA_FAVOURITE_SPACE
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
+import org.koitharu.kotatsu.parsers.model.Manga
+import org.koitharu.kotatsu.reader.ui.readerFavouriteSpace
+import org.koitharu.kotatsu.reader.ui.readerLoadErrorHandler
+import org.koitharu.kotatsu.reader.ui.readerParentIntent
 import org.koitharu.kotatsu.reader.ui.requiresPrivateReading
 
 @RunWith(AndroidJUnit4::class)
@@ -85,25 +91,67 @@ class DiscordBinderTest {
 		}
 	}
 
+	private fun frame(state: SavedStateHandle, onlyPrivate: Boolean, mode: DiscordPrivateBehaviour): JSONObject? {
+		val labels = DiscordPresenceLabels("Reading", { "Manga" }, { "Ch. $it" }, { _, _ -> "Pages" }, { "Page" }, "View")
+		val input = DiscordPresenceInput("BookMarker", DiscordContentKind.MANGA, chapterNumber = 12,
+			sourceName = "SourceMarker", sourceUrl = "https://example.com/SourceMarker", coverUrl = "https://example.com/CoverMarker")
+		val gate = DiscordGateInput(
+			enabled = true, pausedUntilMillis = 0, nowMillis = 1, scheduleEnabled = false,
+			scheduleStartMinute = 0, scheduleEndMinute = 0, minuteOfDay = 0,
+			isPrivateSpace = state.requiresPrivateReading(), isPrivateOnly = onlyPrivate, privateBehaviour = mode,
+			isIncognito = false, isPeek = false, isNsfw = false, skipNsfw = false,
+			sourceCandidates = emptyList(), hiddenSources = emptySet(), categoryNames = emptyList(), hiddenCategories = emptySet(),
+		)
+		val card = DiscordPresenceGate.card(gate, input, DiscordPresenceOptions(), labels) as? DiscordPresence ?: return null
+		return JSONObject(DiscordIpcProtocol.setActivityPayload(card, 42, "n")).getJSONObject("args").getJSONObject("activity")
+	}
+
+	@Test
+	fun failedChapterCloseKeepsPrivateOnlyAndDualReadsPrivateThroughDetails() {
+		val context = InstrumentationRegistry.getInstrumentation().targetContext
+		val manga = Manga(
+			id = 42L, title = "Fixture", altTitles = emptySet(), authors = emptySet(),
+			url = "/fixture", publicUrl = "https://fixture.invalid/", rating = -1f, contentRating = null,
+			coverUrl = null, largeCoverUrl = null, tags = emptySet(), state = null, description = null,
+			chapters = emptyList(), source = MissingMangaSource("fixture"),
+		)
+		val normal = FavouriteSpace.NORMAL.dbValue
+		val hidden = FavouriteSpace.PRIVATE.dbValue
+		for ((reader, group, expected) in listOf(
+			Triple(hidden, null, hidden), Triple(null, hidden, hidden),
+			Triple(normal, hidden, hidden), Triple(hidden, normal, hidden),
+			Triple(hidden, hidden, hidden), Triple(99, null, hidden),
+			Triple(normal, null, normal), Triple(null, null, normal),
+		)) {
+			val state = SavedStateHandle(mapOf(EXTRA_FAVOURITE_SPACE to reader, ReaderIntent.EXTRA_LIBRARY_GROUP_SPACE to group))
+			var parent: Intent? = null
+			val close = readerLoadErrorHandler({ false }, { error("Unexpected reload") }) {
+				parent = readerParentIntent(context, manga, state.readerFavouriteSpace())
+			}
+			close.accept(false)
+			val detailsSpace = requireNotNull(parent).getIntExtra(EXTRA_FAVOURITE_SPACE, -1)
+			assertEquals(expected, detailsSpace)
+			val again = ReaderIntent.Builder(context).mangaForRead(manga, manga).favouriteSpace(detailsSpace).build().intent
+			val reopened = SavedStateHandle(mapOf(EXTRA_FAVOURITE_SPACE to again.getIntExtra(EXTRA_FAVOURITE_SPACE, -1)))
+			if (expected == normal) {
+				assertTrue(frame(reopened, false, DiscordPrivateBehaviour.EMPTY)?.has("details") == true)
+				continue
+			}
+			for (onlyPrivate in listOf(true, false)) {
+				assertTrue(frame(reopened, onlyPrivate, DiscordPrivateBehaviour.EMPTY) == null)
+				val generic = requireNotNull(frame(reopened, onlyPrivate, DiscordPrivateBehaviour.GENERIC))
+				assertTrue(generic.getString("details") == "Reading")
+				assertTrue(generic.getJSONObject("assets").getString("large_image") == DISCORD_LOGO)
+				assertFalse(generic.has("state") || generic.has("buttons") || "Marker" in generic.toString())
+			}
+		}
+	}
+
 	@Test
 	fun privateGroupRoundTripProtectsEveryFrameIncludingTheFirstForDualMembers() {
 		val context = InstrumentationRegistry.getInstrumentation().targetContext
 		val space = FavouriteSpace.PRIVATE
 		val normal = FavouriteSpace.NORMAL.dbValue
-		val labels = DiscordPresenceLabels("Reading", { "Manga" }, { "Ch. $it" }, { _, _ -> "Pages" }, { "Page" }, "View")
-		val input = DiscordPresenceInput("BookMarker", DiscordContentKind.MANGA, chapterNumber = 12,
-			sourceName = "SourceMarker", sourceUrl = "https://example.com/SourceMarker", coverUrl = "https://example.com/CoverMarker")
-		fun frame(state: SavedStateHandle, onlyPrivate: Boolean, mode: DiscordPrivateBehaviour): JSONObject? {
-			val gate = DiscordGateInput(
-				enabled = true, pausedUntilMillis = 0, nowMillis = 1, scheduleEnabled = false,
-				scheduleStartMinute = 0, scheduleEndMinute = 0, minuteOfDay = 0,
-				isPrivateSpace = state.requiresPrivateReading(), isPrivateOnly = onlyPrivate, privateBehaviour = mode,
-				isIncognito = false, isPeek = false, isNsfw = false, skipNsfw = false,
-				sourceCandidates = emptyList(), hiddenSources = emptySet(), categoryNames = emptyList(), hiddenCategories = emptySet(),
-			)
-			val card = DiscordPresenceGate.card(gate, input, DiscordPresenceOptions(), labels) as? DiscordPresence ?: return null
-			return JSONObject(DiscordIpcProtocol.setActivityPayload(card, 42, "n")).getJSONObject("args").getJSONObject("activity")
-		}
 		for (mode in DiscordPrivateBehaviour.entries) {
 			for (dual in listOf(false, true)) {
 				for (id in listOf(10L, 20L, 10L)) {
