@@ -7,7 +7,7 @@ import androidx.room.Query
 import androidx.room.Transaction
 import androidx.room.Upsert
 import kotlinx.coroutines.flow.Flow
-import org.koitharu.kotatsu.core.db.dao.NORMAL_CACHE_EXPORT_OWNER
+import org.koitharu.kotatsu.core.db.dao.NORMAL_JOURNEY_EXPORT_OWNER
 import org.koitharu.kotatsu.readerjourney.data.ReaderJourneyChapterEntity.Companion.LEGACY
 import org.koitharu.kotatsu.readerjourney.data.ReaderJourneyChapterEntity.Companion.NORMAL
 import org.koitharu.kotatsu.readerjourney.data.ReaderJourneyChapterEntity.Companion.PRIVATE
@@ -23,7 +23,7 @@ abstract class ReaderJourneyDao {
 
 	// Journey export never inherits the app-wide option to show Private in other surfaces.
 	@Query(
-		"""SELECT * FROM reader_journey_chapters AS item WHERE space = 0 AND $NORMAL_CACHE_EXPORT_OWNER
+		"""SELECT * FROM reader_journey_chapters AS item WHERE space = 0 AND $NORMAL_JOURNEY_EXPORT_OWNER
 			ORDER BY manga_id, chapter_id""",
 	)
 	abstract suspend fun normalAwardsForExport(): List<ReaderJourneyChapterEntity>

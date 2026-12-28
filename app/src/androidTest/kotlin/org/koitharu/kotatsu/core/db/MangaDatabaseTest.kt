@@ -42,14 +42,15 @@ class MangaDatabaseTest {
 				sql.execSQL("DROP TABLE private_chapter_cache")
 				// 1 and 2 model a Normal cache and an unread Private import. Both have
 				// the same ownership evidence in v58: no history and no membership.
-				for (id in 1..4) {
+				for (id in 1..6) {
 					sql.execSQL("""INSERT INTO manga(manga_id,title,url,public_url,rating,nsfw,cover_url,source)
-						VALUES ($id,'Fixture','/fixture','/fixture',0,0,'','MIHON_123')""")
+						VALUES ($id,'Fixture','/fixture','/fixture',0,0,'','FIXTURE')""")
 					sql.execSQL("""INSERT INTO chapters(manga_id,chapter_id,name,number,volume,url,upload_date,source,`index`)
-						VALUES ($id,1,'Unread',1,0,'/fixture/1',0,'MIHON_123',0)""")
+						VALUES ($id,1,'Unread',1,0,'/fixture/1',0,'FIXTURE',0)""")
 				}
 				sql.execSQL("""INSERT INTO history(manga_id,created_at,updated_at,chapter_id,page,scroll,percent,deleted_at,chapters,space)
-					VALUES (3,1,1,1,0,0,0,0,1,1), (4,1,1,1,0,0,0,2,1,1)""")
+					VALUES (3,1,1,1,0,0,0,0,1,1), (4,1,1,1,0,0,0,2,1,1),
+						(5,1,1,1,0,0,0,0,1,0), (6,1,1,1,0,0,0,0,1,0)""")
 				sql.execSQL("PRAGMA user_version = 58")
 			} finally {
 				old.close()
@@ -58,10 +59,12 @@ class MangaDatabaseTest {
 			try {
 				val dao = upgraded.getMangaDao()
 				assertEquals(setOf(3L, 4L), dao.privateCacheOnlyIds().toSet())
-				assertEquals(1L, dao.findFirstForBackup(1).single().manga.id)
-				assertEquals(2L, dao.findAllForBackup(1L, 10).single().manga.id)
+				assertEquals(5L, dao.findFirstForBackup(1).single().manga.id)
+				assertEquals(6L, dao.findAllForBackup(5L, 10).single().manga.id)
+				assertEquals(listOf(5L, 6L), dao.findAllForBackup(0L, 10).map { it.manga.id })
 				upgraded.getHistoryDao().gc(3L)
-				assertEquals(listOf(1L, 2L), dao.findFirstForBackup(10).map { it.manga.id })
+				assertEquals(listOf(5L, 6L), dao.findFirstForBackup(10).map { it.manga.id })
+				for (id in 1L..2L) assertEquals("/fixture/1", upgraded.getChaptersDao().findAll(id).single().url)
 				assertEquals(4, upgraded.getChaptersDao().findAll(listOf(1L, 2L, 3L, 4L)).size)
 				upgraded.getChaptersDao().replaceAll(4L, emptyList())
 				assertEquals(listOf(3L), dao.privateCacheOnlyIds())
