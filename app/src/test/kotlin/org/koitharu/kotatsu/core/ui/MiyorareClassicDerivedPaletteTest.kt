@@ -21,6 +21,36 @@ import javax.xml.parsers.DocumentBuilderFactory
 class MiyorareClassicDerivedPaletteTest {
 
 	@Test
+	fun warningTagsMeetTextContrastOnCustomRedAndEmerald() {
+		val root = File("src/main/res").takeIf { it.isDirectory } ?: File("app/src/main/res")
+		val parser = DocumentBuilderFactory.newInstance().newDocumentBuilder()
+		val warnings = listOf("values", "values-night").map { folder ->
+			val colors = parser.parse(File(root, "$folder/colors.xml")).getElementsByTagName("color")
+			val token = (0 until colors.length).map { colors.item(it) as Element }
+				.single { it.getAttribute("name") == "miyorare_palette_warning" }
+			Color(token.textContent.removePrefix("#").toInt(16) or 0xFF000000.toInt())
+		}
+		for (preset in listOf(MiyorareThemePreset.CUSTOM, MiyorareThemePreset.EMERALD)) {
+			for (level in VisualEffectLevel.entries) for (dark in listOf(false, true)) {
+				for (amoled in if (dark) listOf(false, true) else listOf(false)) {
+					val scheme = resolveMiyorareThemeColors(
+						MiyorareModernPaletteSource.MATCH_THEME, preset, "#D62232",
+						darkTheme = dark, amoled = amoled, effectLevel = level,
+					).colorScheme
+					// Private may force a dark surface while resources are still in day mode.
+					for (warning in warnings) {
+						val colors = warningTagColors(scheme.surface, scheme.onSurface, warning)
+						for (stop in listOf(colors.fill, colors.end)) {
+							assertEquals(1f, stop.alpha, 0f)
+							assertTrue("$preset $dark $level", semanticContrastRatio(colors.text, stop) >= 4.5f)
+						}
+					}
+				}
+			}
+		}
+	}
+
+	@Test
 	fun `Classic round trips every authored role through Compose in both modes`() {
 		for (dark in listOf(false, true)) {
 			// Distinct colors catch swapped roles even when the XML uses similar shades.

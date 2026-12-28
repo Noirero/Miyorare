@@ -5,7 +5,9 @@ import org.junit.Test
 import org.koitharu.kotatsu.favourites.ui.container.BadgeGroup
 import org.koitharu.kotatsu.favourites.ui.container.visibleCardCount
 import org.koitharu.kotatsu.R
+import org.koitharu.kotatsu.favourites.ui.list.FavouriteEmptyReason
 import org.koitharu.kotatsu.favourites.ui.list.emptyShelfMessage
+import org.koitharu.kotatsu.favourites.ui.list.forShelf
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 
 class FavouriteShelfFilterTest {
@@ -95,6 +97,26 @@ class FavouriteShelfFilterTest {
 	@Test fun filteredEmptyStatesIdentifyTheSelectedShelf() {
 		assertEquals(R.string.favourites_shelf_empty_manga, FavouriteShelfFilter.MANGA.emptyShelfMessage())
 		assertEquals(R.string.favourites_shelf_empty_novel, FavouriteShelfFilter.NOVEL.emptyShelfMessage())
+	}
+
+	@Test fun onlyAnOrdinaryEmptyShelfUsesTheMangaOrNovelHint() {
+		val plain = FavouriteEmptyReason.SHELF.row(R.string.you_have_not_favourites_yet)
+		assertSame(plain, plain.forShelf(FavouriteShelfFilter.BOTH))
+		for (filter in listOf(FavouriteShelfFilter.MANGA, FavouriteShelfFilter.NOVEL)) {
+			assertEquals(filter.emptyShelfMessage(), plain.forShelf(filter).textSecondary)
+			for ((row, label) in listOf(
+				FavouriteEmptyReason.SEARCH.row() to 0,
+				FavouriteEmptyReason.FILTERED.row() to R.string.reset_filter,
+				FavouriteEmptyReason.FILTERED.row(R.string.favorites_no_groups) to R.string.reset_filter,
+				FavouriteEmptyReason.FILTERED.row(R.string.favorites_no_novel_groups) to R.string.reset_filter,
+				FavouriteEmptyReason.FILTERED.row(R.string.favorites_no_ungrouped) to R.string.reset_filter,
+				FavouriteEmptyReason.DOWNLOADS.row() to R.string.favourites_rescan_downloads,
+				FavouriteEmptyReason.SIMILAR_TITLES.row() to R.string.library_scan_back_to_favourites,
+			)) {
+				assertSame(row, row.forShelf(filter))
+				assertEquals(label, row.actionStringRes)
+			}
+		}
 	}
 
 	@Test fun localFilteringPreservesOrderAndCountBeforePaging() {

@@ -408,11 +408,25 @@ abstract class HistoryDao : MangaQueryBuilder.ConditionCallback {
 
 	suspend fun recover(mangaId: Long) = setDeletedAt(mangaId, 0L)
 
+	@Transaction
+	open suspend fun gc(maxDeletionTime: Long) {
+		rememberPrivateCaches(maxDeletionTime)
+		deleteExpired(maxDeletionTime)
+	}
+
+	@Query(
+		"""INSERT OR IGNORE INTO private_chapter_cache(manga_id)
+			SELECT h.manga_id FROM history h WHERE h.space = 1
+			AND h.deleted_at != 0 AND h.deleted_at < :maxDeletionTime
+			AND EXISTS(SELECT 1 FROM chapters c WHERE c.manga_id = h.manga_id)""",
+	)
+	protected abstract suspend fun rememberPrivateCaches(maxDeletionTime: Long)
+
 	@Query(
         "DELETE FROM history WHERE deleted_at != 0 AND deleted_at < :maxDeletionTime " +
             "AND manga_id NOT IN (SELECT manga_id FROM manga WHERE preserved_to_manga_id IS NOT NULL)"
     )
-	abstract suspend fun gc(maxDeletionTime: Long)
+	protected abstract suspend fun deleteExpired(maxDeletionTime: Long)
 
 	suspend fun deleteAfter(minDate: Long) = setDeletedAtAfter(minDate, System.currentTimeMillis())
 

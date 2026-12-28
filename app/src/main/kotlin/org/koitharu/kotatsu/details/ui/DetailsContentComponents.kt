@@ -66,7 +66,7 @@ import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.prefs.VisualEffectLevel
 import org.koitharu.kotatsu.core.ui.LocalMiyorareVisualPalette
 import org.koitharu.kotatsu.core.ui.MiyorareVisualTokens
-import org.koitharu.kotatsu.core.ui.paletteTagTint
+import org.koitharu.kotatsu.core.ui.warningTagColors
 import org.koitharu.kotatsu.core.ui.widgets.ChipsView
 import org.koitharu.kotatsu.settings.compose.rememberBooleanPref
 import org.koitharu.kotatsu.core.util.FileSize
@@ -510,7 +510,14 @@ private fun GenreTagChip(
 ) {
 	val palette = LocalMiyorareVisualPalette.current
 	val mangaTag = tag.data as? MangaTag
-	val warningColor = if (tag.tint != 0) colorResource(LocalContext.current.paletteTagTint(tag.tint)) else null
+	val warning = if (tag.tint == R.color.warning) {
+		warningTagColors(
+			MaterialTheme.colorScheme.surface,
+			MaterialTheme.colorScheme.onSurface,
+			colorResource(R.color.miyorare_palette_warning),
+		)
+	} else null
+	val warningColor = warning?.text ?: if (tag.tint != 0) colorResource(tag.tint) else null
 	val semanticColor = warningColor ?: actionColor
 	val chipShape = RoundedCornerShape(if (palette.isModern) 10.dp else 15.dp)
 	val chipContent: @Composable () -> Unit = {
@@ -557,7 +564,7 @@ private fun GenreTagChip(
 		Surface(
 			modifier = modifier,
 			shape = chipShape,
-			color = semanticColor.copy(alpha = 0.16f),
+			color = warning?.fill ?: semanticColor.copy(alpha = 0.16f),
 			border = BorderStroke(0.75.dp, semanticColor.copy(alpha = 0.38f)),
 			onClick = { if (mangaTag != null) onTagClick(mangaTag) },
 		) {
@@ -569,7 +576,9 @@ private fun GenreTagChip(
 	val neutralTarget = if (MaterialTheme.colorScheme.background.luminanceIsLight()) Color.White else Color.Black
 	val neutralFill = androidx.compose.ui.graphics.lerp(MaterialTheme.colorScheme.surfaceContainer, neutralTarget, 0.10f)
 	val glowElevation = if (warningColor != null && palette.effectLevel == VisualEffectLevel.FULL) 4.dp else 0.dp
-	val fillBrush = if (warningColor != null) {
+	val fillBrush = if (warning != null) {
+		Brush.horizontalGradient(0f to warning.fill, 1f to warning.end)
+	} else if (warningColor != null) {
 		Brush.horizontalGradient(
 			0f to androidx.compose.ui.graphics.lerp(neutralFill, warningColor, if (palette.effectLevel == VisualEffectLevel.FULL) 0.18f else 0.10f).copy(alpha = 0.92f),
 			1f to androidx.compose.ui.graphics.lerp(neutralFill, warningColor, if (palette.effectLevel == VisualEffectLevel.FULL) 0.09f else 0.05f).copy(alpha = 0.88f),
