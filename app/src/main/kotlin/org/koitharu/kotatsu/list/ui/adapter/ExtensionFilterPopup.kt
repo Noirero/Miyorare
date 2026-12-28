@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.GradientDrawable
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
@@ -19,7 +20,8 @@ import com.google.android.material.button.MaterialButton
 import com.google.android.material.checkbox.MaterialCheckBox
 import com.google.android.material.radiobutton.MaterialRadioButton
 import org.koitharu.kotatsu.R
-import org.koitharu.kotatsu.core.ui.applyNormalChoiceColors
+import org.koitharu.kotatsu.core.ui.MiyorareViewPalette
+import org.koitharu.kotatsu.core.ui.choiceTints
 import org.koitharu.kotatsu.core.model.getTitle
 import org.koitharu.kotatsu.core.model.isExternalSource
 import org.koitharu.kotatsu.core.model.unwrap
@@ -42,17 +44,19 @@ internal object ExtensionFilterPopup {
 		anchor: View,
 		filter: ExtensionFilter,
 		listener: QuickFilterClickListener,
-	) {
+	): PopupWindow {
 		val context = anchor.context
-		val modernPalette = context.miyorareViewPaletteFromPreferences()
+		val modernPalette = context.miyorareViewPaletteFromPreferences(filter.privateFavourites)
 		val popupWidth = resolvePopupWidth(context, filter)
 		val rows = ArrayList<Row>(filter.options.size)
 		val selectedSourceNames = filter.selectedOptions.mapTo(HashSet()) { it.mangaSource.name }
-		val resetButton = createResetButton(context)
-		var popupWindow: PopupWindow? = null
+		val resetButton = createResetButton(context, modernPalette)
+		lateinit var popupWindow: PopupWindow
 		var selectedProgress: ListFilterOption? = filter.readingProgress
 		var selectedPublicationState: ListFilterOption? = filter.publicationState
 		var selectedDownloadStatus: ListFilterOption? = filter.downloadStatus
+		var selectedGroup: ListFilterOption? = filter.group
+		var groupChoices: ChoiceGroup? = null
 		var progressGroup: ChoiceGroup? = null
 		var publicationGroup: ChoiceGroup? = null
 		var downloadStatusGroup: ChoiceGroup? = null
@@ -60,7 +64,8 @@ internal object ExtensionFilterPopup {
 
 		fun updateResetState() {
 			val isEnabled = if (filter.isAdvanced) {
-				selectedProgress != null || selectedPublicationState != null || selectedDownloadStatus != null || selectedSourceNames.isNotEmpty()
+				selectedProgress != null || selectedPublicationState != null || selectedDownloadStatus != null ||
+					selectedGroup != null || selectedSourceNames.isNotEmpty()
 			} else {
 				selectedSourceNames.isNotEmpty()
 			}
@@ -71,19 +76,27 @@ internal object ExtensionFilterPopup {
 			orientation = LinearLayout.VERTICAL
 			layoutParams = ViewGroup.LayoutParams(popupWidth, ViewGroup.LayoutParams.WRAP_CONTENT)
 			if (modernPalette != null) {
-				background = context.createMiyorareOverlayBackground(radiusDp = 28f)
+				if (filter.privateFavourites) {
+					background = GradientDrawable().apply {
+						setColor(modernPalette.surfaceContainerHigh)
+						cornerRadius = context.resources.resolveDp(28).toFloat()
+					}
+				} else {
+					background = context.createMiyorareOverlayBackground(radiusDp = 28f)
+				}
 				setPadding(context.resources.resolveDp(6), context.resources.resolveDp(6), context.resources.resolveDp(6), context.resources.resolveDp(6))
 			}
 			addView(
-				createHeader(context, if (filter.isAdvanced) R.string.favorites_filter else R.string.extension_filters),
+				createHeader(context, if (filter.isAdvanced) R.string.favorites_filter else R.string.extension_filters, modernPalette),
 				LinearLayout.LayoutParams.MATCH_PARENT,
 				ViewGroup.LayoutParams.WRAP_CONTENT,
 			)
 
 			if (filter.isAdvanced) {
-				addView(createSectionHeader(context, R.string.favorites_reading_progress))
+				addView(createSectionHeader(context, R.string.favorites_reading_progress, modernPalette))
 				progressGroup = addChoiceRows(
 					context = context,
+					palette = modernPalette,
 					selected = filter.readingProgress,
 					options = ListFilterOption.ReadingProgress.entries.toList(),
 					onSelection = { option ->
@@ -95,10 +108,11 @@ internal object ExtensionFilterPopup {
 				)
 
 				if (filter.isDownloadStatusAvailable) {
-					addView(createSectionHeader(context, R.string.favorites_download_status))
+					addView(createSectionHeader(context, R.string.favorites_download_status, modernPalette))
 					val downloadOptions = listOf(ListFilterOption.Downloaded, ListFilterOption.NOT_DOWNLOADED)
 					downloadStatusGroup = addChoiceRows(
 						context = context,
+						palette = modernPalette,
 						selected = filter.downloadStatus,
 						options = downloadOptions,
 						titleResId = { option ->
@@ -113,10 +127,11 @@ internal object ExtensionFilterPopup {
 					)
 				}
 
-				addView(createSectionHeader(context, R.string.favorites_publication_status))
+				addView(createSectionHeader(context, R.string.favorites_publication_status, modernPalette))
 				val stateOptions = ListFilterOption.State.CYCLE.map { ListFilterOption.State(it) }
 				publicationGroup = addChoiceRows(
 					context = context,
+					palette = modernPalette,
 					selected = filter.publicationState,
 					options = stateOptions,
 					onSelection = { option ->
@@ -126,14 +141,24 @@ internal object ExtensionFilterPopup {
 						updateResetState()
 					},
 				)
-			}
-
-			if (filter.isAdvanced) {
-				addView(createSectionHeader(context, R.string.favorites_source))
+				addView(createSectionHeader(context, R.string.favorites_group, modernPalette))
+				groupChoices = addChoiceRows(
+					context = context,
+					palette = modernPalette,
+					selected = filter.group,
+					options = ListFilterOption.Group.entries,
+					onSelection = { option ->
+						if (option == null) listener.onFilterOptionsCleared(ListFilterOption.Group.entries)
+						else listener.onFilterOptionChanged(option, true)
+						selectedGroup = option
+						updateResetState()
+					},
+				)
+				addView(createSectionHeader(context, R.string.favorites_source, modernPalette))
 			}
 			if (filter.options.isNotEmpty() || filter.selectedOptions.isNotEmpty()) {
 				if (filter.isAdvanced) {
-					allSourcesRow = createAllSourcesRow(context, selectedSourceNames.isEmpty()) {
+					allSourcesRow = createChoiceRow(context, modernPalette, R.string.favorites_all, selectedSourceNames.isEmpty()) {
 						selectedSourceNames.clear()
 						rows.forEach { it.checkBox.isChecked = false }
 						listener.onFilterOptionsCleared(filter.options + filter.selectedOptions)
@@ -145,6 +170,7 @@ internal object ExtensionFilterPopup {
 				for (option in filter.options) {
 					val row = createRow(
 						context = context,
+						palette = modernPalette,
 						option = option,
 						selectedSourceNames = selectedSourceNames,
 						listener = listener,
@@ -157,7 +183,7 @@ internal object ExtensionFilterPopup {
 					addView(row.view, LinearLayout.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
 				}
 			} else if (filter.isAdvanced) {
-				addView(createUnavailableSourcesRow(context))
+				addView(createUnavailableSourcesRow(context, modernPalette))
 			}
 
 			addView(
@@ -177,6 +203,7 @@ internal object ExtensionFilterPopup {
 				addAll(filter.selectedOptions)
 				if (filter.isAdvanced) {
 					addAll(ListFilterOption.ReadingProgress.entries)
+					addAll(ListFilterOption.Group.entries)
 					if (filter.isDownloadStatusAvailable) {
 						add(ListFilterOption.Downloaded)
 						add(ListFilterOption.NOT_DOWNLOADED)
@@ -189,6 +216,8 @@ internal object ExtensionFilterPopup {
 				selectedProgress = null
 				selectedPublicationState = null
 				selectedDownloadStatus = null
+				selectedGroup = null
+				groupChoices?.select(null)
 				selectedSourceNames.clear()
 				progressGroup?.select(null)
 				downloadStatusGroup?.select(null)
@@ -197,7 +226,7 @@ internal object ExtensionFilterPopup {
 				allSourcesRow?.isChecked = true
 				updateResetState()
 			} else {
-				popupWindow?.dismiss()
+				popupWindow.dismiss()
 			}
 		}
 		updateResetState()
@@ -217,10 +246,12 @@ internal object ExtensionFilterPopup {
 			elevation = if (modernPalette != null) 0f else context.resources.resolveDp(8).toFloat()
 			showAsDropDown(anchor, 0, context.resources.resolveDp(4), Gravity.NO_GRAVITY)
 		}
+		return popupWindow
 	}
 
 	private fun LinearLayout.addChoiceRows(
 		context: Context,
+		palette: MiyorareViewPalette?,
 		selected: ListFilterOption?,
 		options: List<ListFilterOption>,
 		titleResId: (ListFilterOption) -> Int = { it.titleResId },
@@ -228,7 +259,7 @@ internal object ExtensionFilterPopup {
 	): ChoiceGroup {
 		val group = ChoiceGroup()
 		fun addChoice(option: ListFilterOption?, @StringRes titleResId: Int) {
-			val row = createChoiceRow(context, titleResId, selected == option) {
+			val row = createChoiceRow(context, palette, titleResId, selected == option) {
 				group.select(option)
 				onSelection(option)
 			}
@@ -244,11 +275,11 @@ internal object ExtensionFilterPopup {
 
 	private fun createChoiceRow(
 		context: Context,
+		palette: MiyorareViewPalette?,
 		@StringRes titleResId: Int,
 		isChecked: Boolean,
 		onClick: () -> Unit,
 	): MaterialRadioButton = MaterialRadioButton(context).apply {
-		val palette = context.miyorareViewPaletteFromPreferences()
 		setText(titleResId)
 		this.isChecked = isChecked
 		minimumHeight = context.resources.getDimensionPixelSize(R.dimen.menu_popup_item_min_height)
@@ -272,15 +303,9 @@ internal object ExtensionFilterPopup {
 		setOnClickListener { onClick() }
 	}
 
-	private fun createAllSourcesRow(
-		context: Context,
-		isChecked: Boolean,
-		onClick: () -> Unit,
-	): MaterialRadioButton = createChoiceRow(context, R.string.favorites_all, isChecked, onClick)
-
-	private fun createUnavailableSourcesRow(context: Context): View = TextView(context).apply {
+	private fun createUnavailableSourcesRow(context: Context, palette: MiyorareViewPalette?): View = TextView(context).apply {
 		setText(R.string.favorites_no_sources)
-		setTextColor(context.getThemeColor(android.R.attr.textColorSecondary, Color.GRAY))
+		palette?.let { setTextColor(it.onSurfaceVariant) }
 		setPadding(
 			context.resources.getDimensionPixelSize(R.dimen.menu_popup_item_padding_horizontal),
 			context.resources.resolveDp(8),
@@ -289,11 +314,10 @@ internal object ExtensionFilterPopup {
 		)
 	}
 
-	private fun createHeader(context: Context, @StringRes titleResId: Int): View = TextView(context).apply {
-		val palette = context.miyorareViewPaletteFromPreferences()
+	private fun createHeader(context: Context, @StringRes titleResId: Int, palette: MiyorareViewPalette?): View = TextView(context).apply {
 		setText(titleResId)
 		setTextAppearanceAttr(materialR.attr.textAppearanceTitleMedium)
-		setTextColor(palette?.onSurface ?: context.getThemeColor(android.R.attr.textColorPrimary, Color.BLACK))
+		setTextColor(palette?.onSurface ?: context.getThemeColor(android.R.attr.textColorPrimary, currentTextColor))
 		gravity = Gravity.CENTER_VERTICAL
 		minimumHeight = context.resources.resolveDp(48)
 		setPadding(
@@ -302,11 +326,10 @@ internal object ExtensionFilterPopup {
 		)
 	}
 
-	private fun createSectionHeader(context: Context, @StringRes titleResId: Int): View = TextView(context).apply {
-		val palette = context.miyorareViewPaletteFromPreferences()
+	private fun createSectionHeader(context: Context, @StringRes titleResId: Int, palette: MiyorareViewPalette?): View = TextView(context).apply {
 		setText(titleResId)
 		setTextAppearanceAttr(materialR.attr.textAppearanceLabelLarge)
-		setTextColor(palette?.primary ?: context.getThemeColor(android.R.attr.textColorSecondary, Color.GRAY))
+		setTextColor(palette?.primary ?: context.getThemeColor(android.R.attr.textColorSecondary, currentTextColor))
 		setPadding(
 			context.resources.getDimensionPixelSize(R.dimen.menu_popup_item_padding_horizontal),
 			context.resources.resolveDp(10),
@@ -315,15 +338,15 @@ internal object ExtensionFilterPopup {
 		)
 	}
 
-	private fun createResetButton(context: Context): MaterialButton =
+	private fun createResetButton(context: Context, palette: MiyorareViewPalette?): MaterialButton =
 		MaterialButton(context, null, materialR.attr.materialButtonTonalStyle).apply {
-			val palette = context.miyorareViewPaletteFromPreferences()
 			setText(R.string.reset)
 			gravity = Gravity.CENTER
 			minimumHeight = context.resources.resolveDp(48)
 			minimumWidth = context.resources.getDimensionPixelSize(R.dimen.menu_popup_min_width)
 			if (palette != null) {
 				backgroundTintList = ColorStateList.valueOf(palette.selectedSurface)
+				rippleColor = ColorStateList.valueOf(palette.borderHighlight)
 				setTextColor(palette.onSurface)
 				strokeColor = ColorStateList.valueOf(palette.borderHighlight)
 				strokeWidth = context.resources.resolveDp(1)
@@ -333,6 +356,7 @@ internal object ExtensionFilterPopup {
 
 	private fun createRow(
 		context: Context,
+		palette: MiyorareViewPalette?,
 		option: ListFilterOption.Source,
 		selectedSourceNames: MutableSet<String>,
 		listener: QuickFilterClickListener,
@@ -356,13 +380,16 @@ internal object ExtensionFilterPopup {
 		val title = TextView(context).apply {
 			text = option.getMenuTitle(context)
 			setTextAppearanceAttr(appcompatR.attr.textAppearanceLargePopupMenu)
-			setTextColor(context.getThemeColor(android.R.attr.textColorPrimary, Color.BLACK))
+			palette?.let { setTextColor(it.onSurface) }
 			isSingleLine = true
 			ellipsize = TextUtils.TruncateAt.END
 			maxWidth = context.resources.displayMetrics.widthPixels - context.resources.resolveDp(144)
 		}
 		val checkBox = MaterialCheckBox(context).apply {
-			applyNormalChoiceColors()
+			if (palette != null) {
+				buttonTintList = choiceTints(palette.primary, palette.onSurfaceVariant, palette.onSurface)
+				buttonIconTintList = choiceTints(palette.onPrimary, palette.onPrimary, palette.surface)
+			}
 			isClickable = false
 			isFocusable = false
 			isChecked = option.mangaSource.name in selectedSourceNames
