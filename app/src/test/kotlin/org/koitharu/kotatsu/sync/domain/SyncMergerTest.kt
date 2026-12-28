@@ -9,6 +9,7 @@ import org.junit.Test
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
+import org.koitharu.kotatsu.backup.local.data.model.BackupPrimitive
 import org.koitharu.kotatsu.backup.local.data.model.BookmarkBackup
 import org.koitharu.kotatsu.backup.local.data.model.MangaBackup
 import org.koitharu.kotatsu.backup.local.data.model.ReaderAchievementBackup
@@ -25,6 +26,34 @@ import org.koitharu.kotatsu.sync.data.model.SyncSnapshot
 import org.koitharu.kotatsu.sync.data.model.SyncTrack
 
 class SyncMergerTest {
+
+	@Test
+	fun `Drive strips legacy private settings even without owners and rechecks pin values at upload`() {
+		val json = Json { encodeDefaults = true }
+		val pins = "fav_pinned_order_42"
+		val group = "fav_pinned_order_${1L shl 61}"
+		val local = mapOf(
+			pins to BackupPrimitive.StringValue("101,102,103,102,-7"),
+			group to BackupPrimitive.StringValue("102"),
+			"chapter_page_reset_stamp_101_1" to BackupPrimitive.LongValue(-3),
+		)
+		val old = SyncSnapshot(config = SyncConfig(revision = 9, settings = local + mapOf(
+			"details_chapter_options_v1_novel_private_grouping" to BackupPrimitive.StringValue("blocked"),
+			"chapter_page_reset_stamp_101_1_1" to BackupPrimitive.LongValue(1),
+			"fav_pinned_order_0" to BackupPrimitive.LongValue(102),
+		)))
+		val safe = old.normalConfigOnly(emptySet())
+		assertEquals(local, safe.config?.settings)
+		assertSame(safe, safe.scrubPrivateOnly(emptySet()))
+		val wire = json.encodeDrivePayload(old, emptySet()).decodeToString()
+		assertEquals(local, json.decodeFromString<SyncSnapshot>(wire).config?.settings)
+		val combined = checkNotNull(SyncMerger.combine(listOf(SyncSnapshot(), safe)))
+		val payload = json.encodeDrivePayload(combined, setOf(102L)).decodeToString()
+		val received = checkNotNull(json.decodeFromString<SyncSnapshot>(payload).config)
+		assertEquals(9L, received.revision)
+		assertEquals(local + (pins to BackupPrimitive.StringValue("101,103,-7")), received.settings)
+		assertEquals(local[pins], old.config?.settings?.get(pins))
+	}
 
 	@Test
 	fun `final Drive payload removes private metadata and propagates only the deletion key`() {

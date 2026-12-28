@@ -20,13 +20,14 @@ import org.koitharu.kotatsu.backup.local.data.model.ReaderJourneyBackup
 import org.koitharu.kotatsu.backup.local.data.model.ScrobblingBackup
 import org.koitharu.kotatsu.backup.local.data.model.SourceSettingsBackup
 import org.koitharu.kotatsu.backup.local.data.model.StatsBackup
+import org.koitharu.kotatsu.backup.local.data.normalAppSettings
+import org.koitharu.kotatsu.backup.local.data.restoreNormalSettings
 import org.koitharu.kotatsu.backup.local.domain.CustomCoverCodec
 import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.core.db.entity.MangaWithTags
 import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
 import org.koitharu.kotatsu.sync.data.model.SyncTrack
 import org.koitharu.kotatsu.core.prefs.AppSettings
-import org.koitharu.kotatsu.core.prefs.portableSettings
 import org.koitharu.kotatsu.core.prefs.SourceSettings
 import org.koitharu.kotatsu.reader.data.TapGridSettings
 import org.koitharu.kotatsu.sync.data.GoogleDriveApi
@@ -171,12 +172,12 @@ class GoogleDriveSyncRepository @Inject constructor(
 			// toggles and deletion-sync preferences: a disabled section may be preserved in the cloud, but
 			// it must never preserve a title the current device has explicitly isolated in Private.
 			val privateOnlyIds = database.getMangaDao().privateOnlyExportIds().toSet()
-			val safeRemotes = remotes.map { it.normalJourneyOnly(privateOnlyIds) }
+			val safeRemotes = remotes.map { it.normalJourneyOnly(privateOnlyIds).normalConfigOnly(privateOnlyIds) }
 			val combinedRemote = SyncMerger.combine(safeRemotes)
 			val scrubbedRemote = combinedRemote?.scrubPrivateOnly(privateOnlyIds)
-			val privacyScrubbed = scrubbedRemote !== combinedRemote || active.any {
-				it.second.normalJourneyOnly(privateOnlyIds) !== it.second
-			}
+			// Only a single active file can qualify for the unchanged fast path below.
+			val privacyScrubbed = scrubbedRemote !== combinedRemote ||
+				(active.size == 1 && safeRemotes.none { it === active.single().second })
 
 			// Remap BEFORE the merge and the unchanged-check: remote category ids come from another
 			// device's autoincrement sequence, so a raw id match means nothing. Doing it here also
@@ -189,7 +190,7 @@ class GoogleDriveSyncRepository @Inject constructor(
 				"remote: files=${files.size} readable=${remotes.size}",
 			)
 
-			val configResult = buildMergedConfig(remote?.config, enabled, now)
+			val configResult = buildMergedConfig(remote?.config, enabled, now, privateOnlyIds)
 			val merged = buildMergedSnapshot(remote, configResult.config, now).scrubPrivateOnly(privateOnlyIds)
 			Log.i(
 				TAG,
@@ -480,11 +481,12 @@ class GoogleDriveSyncRepository @Inject constructor(
 		remote: SyncConfig?,
 		enabled: Set<SyncContent>,
 		now: Long,
+		privateOnly: Set<Long>,
 	): ConfigMergeResult {
 		val settingsEnabled = SyncContent.SETTINGS in enabled
 		val coversEnabled = SyncContent.CUSTOM_COVERS in enabled
 
-		val local = dumpLocalConfig(enabled)
+		val local = dumpLocalConfig(enabled, privateOnly)
 		val currentHash = configContentHash(local)
 
 		val hasBaseline = syncSettings.configHash != null
@@ -497,8 +499,8 @@ class GoogleDriveSyncRepository @Inject constructor(
 
 		val merged = SyncConfig(
 			revision = maxOf(localRevision, remoteRevision, 0L),
-			settings = mergeConfigMap(local.settings, remote?.settings, remoteWon)
-				.portableSettings(),
+			// Both sides have already passed the same ownership check before choosing a winner.
+			settings = mergeConfigMap(local.settings, remote?.settings, remoteWon),
 			readerGrid = mergeReaderGrid(local.readerGrid, remote?.readerGrid, remoteWon),
 			sourceSettings = mergeConfigList(local.sourceSettings, remote?.sourceSettings, remoteWon) { it.source },
 			mangaPrefs = mergeConfigList(local.mangaPrefs, remote?.mangaPrefs, remoteWon) { it.mangaId },
@@ -506,12 +508,12 @@ class GoogleDriveSyncRepository @Inject constructor(
 		return ConfigMergeResult(merged, remoteWon)
 	}
 
-	private suspend fun dumpLocalConfig(enabled: Set<SyncContent>): SyncConfig {
+	private suspend fun dumpLocalConfig(enabled: Set<SyncContent>, privateOnly: Set<Long>? = null): SyncConfig {
 		val settingsEnabled = SyncContent.SETTINGS in enabled
 		val coversEnabled = SyncContent.CUSTOM_COVERS in enabled
 		return SyncConfig(
 			revision = 0L,
-			settings = if (settingsEnabled) dumpAppSettings() else emptyMap(),
+			settings = if (settingsEnabled) dumpAppSettings(privateOnly) else emptyMap(),
 			readerGrid = if (settingsEnabled) dumpReaderGrid() else emptyMap(),
 			sourceSettings = if (settingsEnabled) dumpSourceSettings() else emptyList(),
 			mangaPrefs = if (coversEnabled) dumpMangaPrefs() else emptyList(),
@@ -711,7 +713,7 @@ class GoogleDriveSyncRepository @Inject constructor(
 
 	private suspend fun applyConfig(config: SyncConfig, enabled: Set<SyncContent>) {
 		if (SyncContent.SETTINGS in enabled) {
-			appSettings.upsertAll(config.settings.portableSettings().mapValues { it.value.rawValue() })
+			appSettings.restoreNormalSettings(config.settings, database.getMangaDao().privateOnlyExportIds().toSet())
 			tapGridSettings.upsertAll(config.readerGrid.mapValues { it.value.rawValue() })
 			applySourceSettings(config.sourceSettings)
 		}
@@ -879,8 +881,9 @@ class GoogleDriveSyncRepository @Inject constructor(
 
 	private fun MangaWithTags.toBackup(): MangaBackup = MangaBackup(this)
 
-	private fun dumpAppSettings(): Map<String, BackupPrimitive> {
-		return appSettings.getAllValues().portableSettings().toSortedMap().mapNotNullValuesToBackup()
+	private suspend fun dumpAppSettings(privateOnly: Set<Long>?): Map<String, BackupPrimitive> {
+		return appSettings.getAllValues().toSortedMap().mapNotNullValuesToBackup()
+			.normalAppSettings(privateOnly ?: database.getMangaDao().privateOnlyExportIds().toSet())
 	}
 
 	private fun dumpReaderGrid(): Map<String, BackupPrimitive> =

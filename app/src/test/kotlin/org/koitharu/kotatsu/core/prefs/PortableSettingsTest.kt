@@ -5,6 +5,19 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PortableSettingsTest {
+	@Test fun onlyNormalAndLegacyResetStampsAndDetailsOptionsArePortable() {
+		val normal = listOf(
+			"chapter_page_reset_stamp_-42_1", "chapter_page_reset_stamp_1_-7_0",
+			"details_chapter_options_v1_manga_normal", "details_chapter_options_v1_novel_normal_grouping",
+		).associateWith { "normal" }
+		val blocked = listOf(
+			"chapter_page_reset_stamp_-42_1_1", "chapter_page_reset_stamp_1_-7_1",
+			"chapter_page_reset_stamp_1_2_3", "chapter_page_reset_stamp_1_2_1_extra",
+			"details_chapter_options_v1_manga_private", "details_chapter_options_v1_novel_private_grouping",
+		).associateWith { "blocked" }
+		assertEquals(normal, (normal + blocked).portableSettings())
+	}
+
 	@Test fun discordDisplayCanSyncWithoutSharingConsentOrRecipient() {
 		val display = mapOf(AppSettings.KEY_DISCORD_PROFILE to "COMPACT", AppSettings.KEY_DISCORD_SHOW_PAGE to false)
 		val oldBackup = display + mapOf(AppSettings.KEY_DISCORD_RPC to true, AppSettings.KEY_DISCORD_PROVIDER to "org.example.chat")

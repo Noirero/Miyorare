@@ -14,6 +14,9 @@ private fun String.isPrivateLibraryPreference(): Boolean = when {
 		this == "private_download_root" || this == "private_download_legacy_roots" ||
 		this == "private_pages_save_dir" -> true
 	startsWith("favourites_hidden_virtual_category_ids_private") -> true
+	startsWith("details_chapter_options_v1_") -> contains("_private")
+	// In older Normal keys the final number is the chapter ID, which can itself be 1.
+	startsWith("chapter_page_reset_stamp_") -> !NORMAL_RESET_STAMP.matches(this)
 	startsWith(AppSettings.KEY_FAVORITES_PINNED) -> {
 		// Allow known Normal ids. Checking bit 62 alone misclassifies negative and virtual ids.
 		val id = removePrefix(AppSettings.KEY_FAVORITES_PINNED).toLongOrNull()
@@ -25,3 +28,8 @@ private fun String.isPrivateLibraryPreference(): Boolean = when {
 }
 
 private const val NORMAL_GROUP_PINS = 1L shl 61
+private val NORMAL_RESET_STAMP = Regex("""chapter_page_reset_stamp_-?\d+_-?\d+(_0)?""")
+
+// Group pins contain group IDs, even when a number also identifies a Private manga.
+internal fun String.isMangaPinOrder(): Boolean = startsWith(AppSettings.KEY_FAVORITES_PINNED) &&
+	removePrefix(AppSettings.KEY_FAVORITES_PINNED).toLongOrNull() != NORMAL_GROUP_PINS
