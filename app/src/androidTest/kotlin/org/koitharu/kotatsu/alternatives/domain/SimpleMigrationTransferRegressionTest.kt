@@ -453,9 +453,11 @@ class SimpleMigrationTransferRegressionTest {
         }
     }
 
-    private fun transfer(db: MangaDatabase, settings: AppSettings, notes: MangaNotesRepository) =
-        SimpleMigrationTransfer(db, settings, notes, MangaReaderProfileStore(context),
+    private fun transfer(db: MangaDatabase, settings: AppSettings, notes: MangaNotesRepository): SimpleMigrationTransfer {
+        val profiles = MangaReaderProfileStore(context)
+        return SimpleMigrationTransfer(db, LosslessMigrationTransfer(db, settings, notes, profiles), notes, profiles,
             ChapterReadOverridesMigrationStore(context))
+    }
 
     private suspend fun seed(db: MangaDatabase, old: Manga, target: Manga, private: Boolean) {
         for (manga in listOf(old, target)) {

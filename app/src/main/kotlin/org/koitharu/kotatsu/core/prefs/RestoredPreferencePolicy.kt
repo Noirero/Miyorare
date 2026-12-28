@@ -14,6 +14,9 @@ internal object RestoredPreferencePolicy {
 
     fun filterNative(values: Map<String, *>): Map<String, *> =
         values.filter { (key, value) ->
+            if (key.startsWith(CHAPTER_READ_PREFIX)) {
+                return@filter key.isNormalChapterReadKey() && value is Set<*> && value.all { it is String }
+            }
             when (key) {
                 SurfaceStyles.KEY -> SurfaceStyles.parse(value) != null
                 in booleanKeys -> value is Boolean

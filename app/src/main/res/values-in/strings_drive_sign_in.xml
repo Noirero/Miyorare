@@ -6,4 +6,13 @@
 	<string name="sync_sign_in_gms_summary">Memerlukan Layanan Google Play. Mendukung sinkronisasi otomatis di latar belakang.</string>
 	<string name="sync_sign_in_required">Sinkronisasi dijeda. Masuk dengan Google untuk melanjutkan.</string>
 	<string name="sync_sign_in_required_text">Ketuk untuk membuka pengaturan sinkronisasi dan masuk kembali.</string>
+	<string name="sync_delete_data">Hapus semua data sinkronisasi</string>
+	<string name="sync_delete_data_summary">Hapus cadangan yang tersimpan di Google Drive</string>
+	<string name="sync_delete_confirm_message">Data sinkronisasi di Google Drive akan dihapus secara permanen. Data di perangkat Anda tetap tersimpan. Lanjutkan?</string>
+	<string name="sync_deleting">Menghapus data sinkronisasi dari Google Drive…</string>
+	<string name="sync_data_deleted">Data sinkronisasi telah dihapus dari Google Drive.</string>
+	<string name="sync_delete_unverified">Belum dapat dipastikan apakah semua file sinkronisasi di Google Drive sudah dihapus. Coba lagi.</string>
+	<plurals name="sync_files_remaining">
+		<item quantity="other">Masih ada %1$d file sinkronisasi di Google Drive. Coba lagi.</item>
+	</plurals>
 </resources>

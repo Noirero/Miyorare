@@ -51,49 +51,52 @@ class LosslessMigrationTransfer @Inject constructor(
 			conflict("Destination manga already has a different Reader profile", MigrationConflictReason.READER_SETTINGS)
 		}
 
-		val oldOverrides = settings.getChapterReadOverrides(oldManga.id)
-		val mappedOverrides = LinkedHashMap<Long, Boolean>(oldOverrides.size)
-		for ((oldChapterId, isRead) in oldOverrides) {
-			val newChapterId = mappedChapterId(chapterTargets, oldChapterId, "chapter read override")
-			val previous = mappedOverrides.put(newChapterId, isRead)
-			if (previous != null && previous != isRead) {
-				conflict("Chapter read overrides collapse onto conflicting target chapter $newChapterId", MigrationConflictReason.CHAPTER_MAPPING)
-			}
-		}
-		val targetOverrides = settings.getChapterReadOverrides(newManga.id)
-		val mergedOverrides = LinkedHashMap(targetOverrides)
-		for ((chapterId, value) in mappedOverrides) {
-			val previous = mergedOverrides[chapterId]
-			if (previous != null && previous != value) {
-				conflict("Destination manga already has a conflicting chapter read override for $chapterId", MigrationConflictReason.READER_SETTINGS)
-			}
-			mergedOverrides[chapterId] = value
-		}
+		return Plan(oldManga, newManga, chapterTargets, readOverrides(oldManga, newManga, chapterTargets, strict = true))
+	}
 
-		return Plan(
-			oldManga = oldManga,
-			newManga = newManga,
-			chapterTargets = chapterTargets,
-			oldReadOverrides = oldOverrides,
-			targetReadOverrides = targetOverrides,
-			mergedReadOverrides = mergedOverrides,
-		)
+	internal fun readOverrides(
+		oldManga: Manga,
+		newManga: Manga,
+		targets: Map<Long, MangaChapter> = buildConservativeChapterMap(oldManga, newManga),
+		strict: Boolean = false,
+	): List<ReadOverrides> = FavouriteSpace.entries.mapNotNull { space ->
+		val source = settings.getChapterReadOverrides(oldManga.id, space)
+		if (source.isEmpty()) return@mapNotNull null
+		val target = settings.getChapterReadOverrides(newManga.id, space)
+		val merged = LinkedHashMap(target)
+		var preserved = false
+		for ((id, value) in source) {
+			val chapterId = if (strict) mappedChapterId(targets, id, "chapter read override") else targets[id]?.id
+			if (chapterId == null || (merged[chapterId] != null && merged[chapterId] != value)) {
+				if (strict) conflict("Destination manga already has a conflicting chapter read override for $chapterId", MigrationConflictReason.READER_SETTINGS)
+				preserved = true
+			} else {
+				merged[chapterId] = value
+			}
+		}
+		ReadOverrides(space, target, merged, preserved)
 	}
 
 	fun prepareReadOverrides(plan: Plan): Boolean {
-		if (plan.oldReadOverrides.isEmpty() || plan.mergedReadOverrides == plan.targetReadOverrides) return false
-		settings.setChapterReadOverrides(plan.newManga.id, plan.mergedReadOverrides)
-		return true
+		return writeReadOverrides(plan.newManga.id, plan.readOverrides)
+	}
+
+	internal fun writeReadOverrides(id: Long, changes: List<ReadOverrides>, rollback: Boolean = false): Boolean {
+		val changed = changes.filter { it.target != it.merged }
+		for (change in changed) {
+			settings.setChapterReadOverrides(id, if (rollback) change.target else change.merged, change.space)
+		}
+		return changed.isNotEmpty()
 	}
 
 	fun rollbackReadOverrides(plan: Plan, prepared: Boolean) {
 		if (!prepared) return
-		settings.setChapterReadOverrides(plan.newManga.id, plan.targetReadOverrides)
+		writeReadOverrides(plan.newManga.id, plan.readOverrides, rollback = true)
 	}
 
 	fun finishReadOverrides(plan: Plan) {
-		if (plan.oldReadOverrides.isNotEmpty()) {
-			settings.setChapterReadOverrides(plan.oldManga.id, emptyMap())
+		for (change in plan.readOverrides) {
+			settings.setChapterReadOverrides(plan.oldManga.id, emptyMap(), change.space)
 		}
 	}
 
@@ -468,9 +471,14 @@ class LosslessMigrationTransfer @Inject constructor(
 		val oldManga: Manga,
 		val newManga: Manga,
 		val chapterTargets: Map<Long, MangaChapter>,
-		val oldReadOverrides: Map<Long, Boolean>,
-		val targetReadOverrides: Map<Long, Boolean>,
-		val mergedReadOverrides: Map<Long, Boolean>,
+		val readOverrides: List<ReadOverrides>,
+	)
+
+	data class ReadOverrides(
+		val space: FavouriteSpace,
+		val target: Map<Long, Boolean>,
+		val merged: Map<Long, Boolean>,
+		val preserved: Boolean,
 	)
 
 	data class Result(

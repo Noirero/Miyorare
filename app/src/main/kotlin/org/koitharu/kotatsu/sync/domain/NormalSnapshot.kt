@@ -1,6 +1,9 @@
 package org.koitharu.kotatsu.sync.domain
 
 import kotlinx.serialization.json.Json
+import org.koitharu.kotatsu.backup.local.data.normalAppSettings
+import org.koitharu.kotatsu.core.prefs.CHAPTER_READ_PREFIX
+import org.koitharu.kotatsu.core.prefs.isNormalChapterReadKey
 import org.koitharu.kotatsu.sync.data.model.SyncConfig
 import org.koitharu.kotatsu.sync.data.model.SyncFavouriteDeletion
 import org.koitharu.kotatsu.sync.data.model.SyncSnapshot
@@ -14,9 +17,18 @@ internal fun SyncSnapshot.expandFavouriteDeletions(): SyncSnapshot {
 	)
 }
 
+/** Even a device with no Private titles can receive Private settings from an older build. */
+internal fun SyncSnapshot.normalConfigOnly(ids: Set<Long>): SyncSnapshot {
+	val old = config ?: return this
+	val settings = old.settings.normalAppSettings(ids)
+	val prefs = old.mangaPrefs.filterNot { it.mangaId in ids }
+	if (settings == old.settings && prefs.size == old.mangaPrefs.size) return this
+	return copy(config = SyncConfig(old.revision, settings, old.readerGrid, old.sourceSettings, prefs))
+}
+
 /** Keep the original instance when the remote file needs no privacy rewrite. */
 internal fun SyncSnapshot.scrubPrivateOnly(ids: Set<Long>): SyncSnapshot {
-	val normal = normalJourneyOnly(ids)
+	val normal = normalJourneyOnly(ids).normalConfigOnly(ids)
 	if (ids.isEmpty()) return normal
 	var redacted = false
 	val memberships = favourites.mapNotNull { row ->
@@ -35,23 +47,28 @@ internal fun SyncSnapshot.scrubPrivateOnly(ids: Set<Long>): SyncSnapshot {
 	val links = scrobblings.filterNot { it.mangaId in ids }
 	val tracking = tracks.filterNot { it.mangaId in ids || it.manga.id in ids }
 	val logs = feed.filterNot { it.mangaId in ids || it.manga.id in ids }
-	val safeConfig = config?.let { old ->
-		val prefs = old.mangaPrefs.filterNot { it.mangaId in ids }
-		if (prefs.size == old.mangaPrefs.size) old
-		else SyncConfig(old.revision, old.settings, old.readerGrid, old.sourceSettings, prefs)
-	}
 	if (!redacted && memberships.size == favourites.size && progress.size == history.size &&
 		marks.size == bookmarks.size && links.size == scrobblings.size && tracking.size == tracks.size &&
-		logs.size == feed.size && safeConfig === config
+		logs.size == feed.size
 	) return normal
 	return normal.copy(
 		favourites = memberships, history = progress, bookmarks = marks, scrobblings = links,
-		tracks = tracking, feed = logs, config = safeConfig,
+		tracks = tracking, feed = logs,
 	)
 }
 
-/** Use the same partition for comparisons and uploads so a round trip cannot reorder deletions. */
 internal fun SyncSnapshot.forDrive(): SyncSnapshot {
+	val partitioned = partitionFavouriteDeletions()
+	val old = partitioned.config ?: return partitioned
+	val settings = old.settings.filterKeys { key ->
+		!key.startsWith(CHAPTER_READ_PREFIX) || key.isNormalChapterReadKey()
+	}
+	if (settings.size == old.settings.size) return partitioned
+	return partitioned.copy(config = SyncConfig(old.revision, settings, old.readerGrid, old.sourceSettings, old.mangaPrefs))
+}
+
+/** Keep remote flags visible during comparison so a stale Private key forces a clean upload. */
+internal fun SyncSnapshot.partitionFavouriteDeletions(): SyncSnapshot {
 	if (favourites.none { it.manga == null }) return this
 	return copy(
 		favourites = favourites.filter { it.manga != null },

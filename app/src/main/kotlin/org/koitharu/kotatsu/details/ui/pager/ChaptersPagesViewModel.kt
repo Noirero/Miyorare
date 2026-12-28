@@ -44,6 +44,7 @@ import org.koitharu.kotatsu.core.parser.MangaDataRepository
 import org.koitharu.kotatsu.core.parser.MangaRepository
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.prefs.TriStateOption
+import org.koitharu.kotatsu.core.prefs.chapterReadKey
 import org.koitharu.kotatsu.core.ui.BaseViewModel
 import org.koitharu.kotatsu.core.ui.util.ReversibleAction
 import org.koitharu.kotatsu.core.util.LocaleStringComparator
@@ -459,10 +460,10 @@ abstract class ChaptersPagesViewModel(
 				.flatMapLatest { mangaId ->
 					// Other screens can acknowledge a manual-unread chapter while this Details VM
 					// stays alive. Observe that preference instead of capturing a one-time snapshot.
-					settings.observe("chapter_read_overrides_$mangaId")
+					settings.observe(chapterReadKey(mangaId, favouriteSpace))
                         .onStart { emit(null) } // Restore stored overrides before observing later changes.
                         .map {
-						mangaId to settings.getChapterReadOverrides(mangaId)
+						mangaId to settings.getChapterReadOverrides(mangaId, favouriteSpace)
 					}
 				}
 				.collect { (id, overrides) ->
@@ -610,8 +611,7 @@ abstract class ChaptersPagesViewModel(
 	suspend fun getChapterResumeState(item: ChapterListItem): ReaderState {
 		val mangaId = mangaDetails.value?.id
 		if (mangaId != null && getMangaOrNull()?.isNovelContent != true &&
-			(settings.getChapterReadOverrides(mangaId)[item.chapter.id] == false ||
-                settings.getChapterPageResetStamp(mangaId, item.chapter.id, favouriteSpace.dbValue) < 0)
+			settings.shouldResetChapterPage(mangaId, item.chapter.id, favouriteSpace)
 		) return ReaderState(item.chapter.id, 0, 0)
 		val current = readingState.value
 		if (item.isCurrent && current?.chapterId == item.chapter.id) return current
@@ -625,8 +625,8 @@ abstract class ChaptersPagesViewModel(
 
 	/** A new normal-reader visit supersedes a previous manual-unread action on that chapter only. */
 	protected fun acknowledgeChapterVisit(mangaId: Long, chapterId: Long) {
-		if (settings.getChapterReadOverrides(mangaId)[chapterId] != false) return
-		settings.setChapterReadOverride(mangaId, chapterId, true)
+		if (settings.getChapterReadOverrides(mangaId, favouriteSpace)[chapterId] != false) return
+		settings.setChapterReadOverride(mangaId, chapterId, true, favouriteSpace)
 		if (mangaDetails.value?.id == mangaId) {
 			chapterReadOverrides.update { it + (chapterId to true) }
 		}
@@ -640,7 +640,7 @@ abstract class ChaptersPagesViewModel(
 		val details = mangaDetails.value ?: return ChapterOpenMode.NORMAL
 		val manga = details.toManga()
 		val history = runCatchingCancellable {
-			historyRepository.getOne(manga)
+			historyRepository.getOne(manga, favouriteSpace)
 		}.getOrNull() ?: return ChapterOpenMode.NORMAL
 		if (chapterId == history.chapterId) {
 			return ChapterOpenMode.NORMAL
@@ -676,7 +676,7 @@ abstract class ChaptersPagesViewModel(
 		val changed = chapters.value.filter { it.chapter.id in chapterIds && it.isUnread == isRead }
 		if (changed.isEmpty()) return
 		val updates = changed.associate { it.chapter.id to isRead }
-		settings.setChapterReadOverrides(mangaId, settings.getChapterReadOverrides(mangaId) + updates)
+		settings.setChapterReadOverrides(mangaId, settings.getChapterReadOverrides(mangaId, favouriteSpace) + updates, favouriteSpace)
 		chapterReadOverrides.update { it + updates }
 		if (!isRead && getMangaOrNull()?.isNovelContent != true) {
 			chapterProgressRepository.requestManualUnreadResets(

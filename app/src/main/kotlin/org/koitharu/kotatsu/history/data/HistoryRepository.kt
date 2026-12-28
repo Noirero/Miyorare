@@ -157,9 +157,9 @@ class HistoryRepository @Inject constructor(
 		}
 		.flattenLatest()
 
-	fun observeOne(id: Long): Flow<MangaHistory?> {
+	fun observeOne(id: Long, space: FavouriteSpace? = null): Flow<MangaHistory?> {
 		return db.getHistoryDao().observe(id).map {
-			it?.toMangaHistory()
+			it?.takeIf { row -> space == null || row.space == space.dbValue }?.toMangaHistory()
 		}
 	}
 
@@ -171,26 +171,31 @@ class HistoryRepository @Inject constructor(
 		percent: Float,
 		force: Boolean,
 		space: FavouriteSpace? = null,
+		manualMark: Boolean = false,
 	) {
 		if (!force && shouldSkip(manga)) return
 		assert(manga.chapters != null)
 		// Decide against the row read inside this transaction, not a stale preflight read.
 		// Retire Search visibility before ownership changes, and retain the barrier
 		// until the outer Room transaction has committed or rolled back.
-		PrivateFavouritesIsolation.withConditionalSearchVisibilityMutation { beginMutation ->
+		val updated = PrivateFavouritesIsolation.withConditionalSearchVisibilityMutation { beginMutation ->
 			db.withTransaction {
 				val previous = db.getHistoryDao().findIncludingDeleted(manga.id)
 				val resolvedSpace = space ?: previous?.let { FavouriteSpace.fromDb(it.space) }
 					?: FavouriteSpace.NORMAL
 				val changeSpace = previous != null && previous.space != resolvedSpace.dbValue
+				// Only an actual Reader visit may take over the other space's single History cursor.
+				if (manualMark && changeSpace) return@withTransaction false
 				val introducePrivate = resolvedSpace == FavouriteSpace.PRIVATE &&
 					(previous == null || previous.deletedAt != 0L)
 				if (changeSpace || introducePrivate) beginMutation()
 				addOrUpdateLocalLocked(
 					manga, chapterId, page, scroll, percent, resolvedSpace, changeSpace,
 				)
+				true
 			}
 		}
+		if (!updated) return
 		// Source checks and tracker requests can involve network I/O. Keeping them outside Room's
 		// transaction prevents a slow source/tracker from holding the database writer and stalling UI.
 		newChaptersUseCaseProvider.get()(manga, chapterId)
@@ -249,8 +254,7 @@ class HistoryRepository @Inject constructor(
 			// Never recreate an explicitly reset/unread position.
 			val previous = historyDao.find(manga.id)
 			if (previous != null && previous.chapterId != chapterId &&
-				settings.getChapterReadOverrides(manga.id)[previous.chapterId] != false &&
-				settings.getChapterPageResetStamp(manga.id, previous.chapterId, previous.space) >= 0
+				!settings.shouldResetChapterPage(manga.id, previous.chapterId, FavouriteSpace.fromDb(previous.space))
 			) {
 				val cached = db.getChaptersDao().findAll(manga.id).singleOrNull {
 					it.chapterId == previous.chapterId && it.source == manga.source.name
@@ -302,8 +306,9 @@ class HistoryRepository @Inject constructor(
 	private suspend fun isPrivateOnly(mangaId: Long): Boolean =
 		db.getPrivateFavouritesDao().isPrivateOnly(mangaId)
 
-	suspend fun getOne(manga: Manga): MangaHistory? {
-		return db.getHistoryDao().find(manga.id)?.recoverIfNeeded(manga)?.toMangaHistory()
+	suspend fun getOne(manga: Manga, space: FavouriteSpace? = null): MangaHistory? {
+		return db.getHistoryDao().find(manga.id)?.takeIf { space == null || it.space == space.dbValue }
+			?.recoverIfNeeded(manga)?.toMangaHistory()
 	}
 
 	suspend fun getProgress(mangaId: Long, mode: ProgressIndicatorMode): ReadingProgress? {

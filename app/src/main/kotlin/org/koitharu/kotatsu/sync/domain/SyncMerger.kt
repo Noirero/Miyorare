@@ -106,7 +106,13 @@ object SyncMerger {
 	data class FavouriteState(val sets: List<SyncCategorySet>, val categories: List<SyncCategory>, val favourites: List<SyncFavourite>)
 
 	/** Shared by Drive duplicate-file folding, two-way sync, and the transactional apply recheck. */
-	fun mergeFavouriteState(local: SyncSnapshot, remote: SyncSnapshot?, propagateDeletions: Boolean = true, reservedIds: Set<Int> = emptySet()): FavouriteState {
+	fun mergeFavouriteState(
+		local: SyncSnapshot,
+		remote: SyncSnapshot?,
+		propagateDeletions: Boolean = true,
+		reservedIds: Set<Int> = emptySet(),
+		locallyEdited: Set<Pair<Long, Long>> = emptySet(),
+	): FavouriteState {
 		val a = upgradeCategorySets(local)
 		val b = remote?.let(::upgradeCategorySets)
 		val remapped = remapRemoteCategories(b?.categories.orEmpty(), b?.favourites.orEmpty(), a.categories, reservedIds)
@@ -140,7 +146,11 @@ object SyncMerger {
 			if (c.deletedAt == 0L && set.deletedAt != 0L) c.copy(setSyncKey = fallback.syncKey, updatedAt = maxOf(c.updatedAt, set.deletedAt) + 1) else c
 		}
 		val deleted = repaired.filter { it.deletedAt != 0L }.associate { it.categoryId.toLong() to it.deletedAt }
-		val favourites = mergeFavourites(a.favourites, remapped.second, propagateDeletions).map { f ->
+		// Compare membership keys only after remote category IDs are in the local namespace.
+		val incoming = if (locallyEdited.isEmpty()) remapped.second else remapped.second.filterNot {
+			(it.mangaId to it.categoryId) in locallyEdited
+		}
+		val favourites = mergeFavourites(a.favourites, incoming, propagateDeletions).map { f ->
 			deleted[f.categoryId]?.let { f.copy(deletedAt = maxOf(it, f.deletedAt)) } ?: f
 		}
 		return FavouriteState(sets, repaired, favourites)

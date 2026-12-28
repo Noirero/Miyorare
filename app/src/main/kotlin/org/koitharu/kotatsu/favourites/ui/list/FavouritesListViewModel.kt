@@ -907,7 +907,7 @@ class FavouritesListViewModel @Inject constructor(
 
 	fun markAsRead(items: Set<Manga>) {
 		launchLoadingJob(Dispatchers.Default) {
-			markAsReadUseCase(items)
+			markAsReadUseCase(items, favouriteSpace)
 			onRefresh()
 		}
 	}
@@ -1099,7 +1099,7 @@ class FavouritesListViewModel @Inject constructor(
 						)) {
 							if (previous == null) deferredIds.clear() else deferredIds.removeAll(replace)
 							hasDeferredMetadata = deferredIds.isNotEmpty()
-							detailsNavigationCache.updateHistory(queryIds.takeLast(16), snapshot::getHistory)
+							detailsNavigationCache.updateHistory(queryIds.takeLast(16), favouriteSpace, snapshot::getHistory)
 							cardEnrichment.value = CardEnrichment(key, snapshot, downloadedIds)
 							pendingCardEnrichmentRequest = null
 							// A scroll during the query may have exposed a different batch.

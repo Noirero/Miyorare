@@ -84,6 +84,10 @@ class MigrateUseCase @Inject constructor(
 			null
 		}
 
+		// Compatibility moves retain the source and copy only unambiguous, non-conflicting flags.
+		val compatibleOverrides = if (losslessPlan == null && migrateProgress && oldDetails.id != newDetails.id) {
+			losslessMigrationTransfer.readOverrides(oldDetails, newDetails)
+		} else emptyList()
 		mangaDataRepository.storeManga(newDetails, replaceExisting = true)
 
 		var preparedReaderProfile = false
@@ -97,8 +101,9 @@ class MigrateUseCase @Inject constructor(
 			// so a later preparation failure cannot leave a half-owned destination copy behind.
 			preparedReaderProfile = mangaReaderProfileStore.prepareMove(oldDetails.id, newDetails.id)
 			preparedNote = mangaNotesRepository.prepareMove(oldDetails.id, newDetails.id)
-			preparedReadOverrides = losslessPlan?.let(losslessMigrationTransfer::prepareReadOverrides) ?: false
-			if (losslessPlan != null && losslessPlan.oldReadOverrides.isNotEmpty()) {
+			preparedReadOverrides = losslessPlan?.let(losslessMigrationTransfer::prepareReadOverrides)
+				?: losslessMigrationTransfer.writeReadOverrides(newDetails.id, compatibleOverrides)
+			if (preparedReadOverrides || !losslessPlan?.readOverrides.isNullOrEmpty()) {
 				// AppSettings uses apply() for normal UI writes. Migration needs a synchronous disk barrier
 				// before Room may commit so process death cannot lose the destination override copy.
 				chapterReadOverridesMigrationStore.persistCurrent(newDetails.id)
@@ -231,6 +236,12 @@ class MigrateUseCase @Inject constructor(
 			if (preparedNote) {
 				runCatching { mangaNotesRepository.rollbackPreparedMove(newDetails.id) }
 					.onFailure { rollbackError -> error.addSuppressed(rollbackError) }
+			}
+			if (losslessPlan == null && preparedReadOverrides) {
+				runCatching {
+					losslessMigrationTransfer.writeReadOverrides(newDetails.id, compatibleOverrides, rollback = true)
+					chapterReadOverridesMigrationStore.persistCurrent(newDetails.id)
+				}.onFailure(error::addSuppressed)
 			}
 			if (losslessPlan != null) {
 				runCatching { losslessMigrationTransfer.rollbackReadOverrides(losslessPlan, preparedReadOverrides) }

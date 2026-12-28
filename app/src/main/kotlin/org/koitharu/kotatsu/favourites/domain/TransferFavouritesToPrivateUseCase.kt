@@ -52,20 +52,26 @@ class TransferFavouritesToPrivateUseCase @Inject constructor(
 		}
 	}
 
-	suspend fun getPrivateCategories(): List<PrivateTransferCategory> = authenticated(0) {
-		val type = contentTypeStore.selectedType.value
-		db.getFavouriteCategoriesDao()
-			.findAllInSpace(FavouriteSpace.PRIVATE.dbValue)
-			.filter { contentTypeStore.isCategoryForType(it.categoryId.toLong(), type) }
-			.map { PrivateTransferCategory(it.categoryId.toLong(), it.title) }
-	}
+	suspend fun getPrivateCategories(): List<PrivateTransferCategory> =
+		destinationCategories(FavouriteSpace.PRIVATE, ::PrivateTransferCategory)
 
-	suspend fun getNormalCategories(): List<NormalTransferCategory> = authenticated(0) {
+	suspend fun getNormalCategories(): List<NormalTransferCategory> =
+		destinationCategories(FavouriteSpace.NORMAL, ::NormalTransferCategory)
+
+	private suspend fun <T> destinationCategories(space: FavouriteSpace, choice: (Long, String) -> T) = authenticated(0) {
 		val type = contentTypeStore.selectedType.value
-		db.getFavouriteCategoriesDao()
-			.findAll()
-			.filter { contentTypeStore.isCategoryForType(it.categoryId.toLong(), type) }
-			.map { NormalTransferCategory(it.categoryId.toLong(), it.title) }
+		db.withTransaction {
+			checkAccess()
+			val dao = db.getFavouriteCategorySetsDao()
+			val titles = dao.getSets(space.dbValue).associate { it.setId to it.title }
+			val assignments = dao.getAssignments(space.dbValue).associate { it.categoryId to it.setId }
+			db.getFavouriteCategoriesDao().findAllInSpace(space.dbValue).mapNotNull { category ->
+				val id = category.categoryId.toLong()
+				if (!contentTypeStore.isCategoryForType(id, type)) return@mapNotNull null
+				val setTitle = titles[assignments[id]] ?: return@mapNotNull null
+				choice(id, "$setTitle / ${category.title}")
+			}
+		}
 	}
 
 	suspend fun transfer(
