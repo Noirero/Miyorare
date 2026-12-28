@@ -1106,7 +1106,7 @@ class FavouritesListViewModel @Inject constructor(
 				quickFilter.filterItem(filters)?.let(result::add)
 				explicitGroups
 					.sortedWith(compareBy<LibraryGroup> { pinOrder[it.id] ?: Int.MAX_VALUE }.thenBy { it.title.lowercase() })
-					.mapTo(result) { group -> group.toUiModel(mode, group.id in pinnedGroupSet) }
+					.mapTo(result) { group -> group.toUiModel(display, group.id in pinnedGroupSet) }
 				return result
 			}
 			if (isSearchActive) {
@@ -1212,7 +1212,7 @@ class FavouritesListViewModel @Inject constructor(
 			models = result,
 			groups = groups,
 			explicitGroups = explicitGroups,
-			mode = mode,
+			display = display,
 			pinnedGroupIds = pinnedGroups,
 			elevatePinned = !isSearchActive && filters.all { it == ListFilterOption.SFW },
 		)
@@ -1222,7 +1222,7 @@ class FavouritesListViewModel @Inject constructor(
 		models: List<ListModel>,
 		groups: List<LibraryGroup>,
 		explicitGroups: List<LibraryGroup>,
-		mode: ListMode,
+		display: FavouriteDisplayPreferences.Options,
 		pinnedGroupIds: List<Long>,
 		elevatePinned: Boolean,
 	): List<ListModel> {
@@ -1241,7 +1241,7 @@ class FavouritesListViewModel @Inject constructor(
 			val groupsById = groups.associateBy { it.id }
 			for (groupId in pinnedGroupIds) {
 				val group = groupsById[groupId] ?: continue
-				if (emitted.add(group.id)) result += group.toUiModel(mode, true)
+				if (emitted.add(group.id)) result += group.toUiModel(display, true)
 			}
 		}
 
@@ -1255,19 +1255,29 @@ class FavouritesListViewModel @Inject constructor(
 			if (group == null) {
 				result += model
 			} else if (emitted.add(group.id)) {
-				result += group.toUiModel(mode, group.id in pinnedSet)
+				result += group.toUiModel(display, group.id in pinnedSet)
 			}
 		}
 		for (group in explicitGroups) {
-			if (emitted.add(group.id)) result += group.toUiModel(mode, group.id in pinnedSet)
+			if (emitted.add(group.id)) result += group.toUiModel(display, group.id in pinnedSet)
 		}
 		return result
 	}
 
-	private fun LibraryGroup.toUiModel(mode: ListMode, isPinned: Boolean): ListModel = when (mode) {
-		ListMode.COVER_ONLY, ListMode.GRID -> LibraryGroupGridModel(this, isPinned)
+	private fun LibraryGroup.toUiModel(
+		display: FavouriteDisplayPreferences.Options,
+		isPinned: Boolean,
+	): ListModel = when (display.listMode) {
+		ListMode.COVER_ONLY, ListMode.GRID -> if (preserveModernGroupSize()) {
+			LibraryGroupGridModel(this, isPinned, display.gridSize, display.gridSpacingIncreased)
+		} else {
+			LibraryGroupGridModel(this, isPinned)
+		}
 		ListMode.LIST, ListMode.DETAILED_LIST -> LibraryGroupListModel(this, isPinned)
 	}
+
+	private fun preserveModernGroupSize() = favouriteSpace == FavouriteSpace.NORMAL &&
+		settings.miyorareDesignStyle == MiyorareDesignStyle.MODERN
 
 	fun setPinned(ids: Set<Long>, isPinned: Boolean) {
 		val current = settings.getPinnedFavourites(pinnedPreferenceId)

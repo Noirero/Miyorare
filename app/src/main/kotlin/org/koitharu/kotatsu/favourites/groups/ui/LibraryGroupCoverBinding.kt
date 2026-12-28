@@ -15,9 +15,10 @@ internal class LibraryGroupCoverActions(
 	val selecting: () -> Boolean,
 	val openMember: (Long) -> Unit,
 ) {
+	val normalModern = style == MiyorareDesignStyle.MODERN && space == FavouriteSpace.NORMAL
+
 	fun enabled(group: LibraryGroup): Boolean =
-		style == MiyorareDesignStyle.MODERN && space == FavouriteSpace.NORMAL &&
-			group.space == space && group.coverUrl == null && group.members.size >= 2
+		normalModern && group.space == space && group.coverUrl == null && group.members.size >= 2
 }
 
 /** Keep the existing cover as the layout anchor and put the pager below badges and menus. */
