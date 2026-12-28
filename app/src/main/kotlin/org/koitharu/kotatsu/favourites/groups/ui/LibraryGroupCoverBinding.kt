@@ -67,6 +67,7 @@ internal class LibraryGroupCoverBinding(
 			canSwipe = { !actions.selecting() },
 		)
 		cover.setOnLongClickListener { card.performLongClick() }
+		cover.groupCard = card as? GroupGridLayout
 		parent.addView(cover, parent.indexOfChild(anchor) + 1, params)
 		return cover
 	}

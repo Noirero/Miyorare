@@ -14,7 +14,6 @@ import org.koitharu.kotatsu.history.data.HistoryEntity
 import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.parsers.model.MangaChapter
 import org.koitharu.kotatsu.reader.ui.config.MangaReaderProfileStore
-import org.koitharu.kotatsu.readerjourney.data.ReaderJourneyChapterEntity
 import org.koitharu.kotatsu.scrobbling.common.data.ScrobblingEntity
 import org.koitharu.kotatsu.tracker.data.TrackEntity
 import org.koitharu.kotatsu.tracker.data.TrackLogEntity
@@ -341,47 +340,11 @@ class LosslessMigrationTransfer @Inject constructor(
 	}
 
 	private suspend fun migrateReaderJourney(plan: Plan) {
-		val oldAwards = findReaderJourneyAwards(plan.oldManga.id)
-		if (oldAwards.isEmpty()) return
 		val dao = database.getReaderJourneyDao()
-		for (source in oldAwards) {
-			dao.mergeChapterAward(
-				source.copy(
-					mangaId = plan.newManga.id,
-					chapterId = mappedChapterId(plan.chapterTargets, source.chapterId, "Reader Journey"),
-				),
-			)
+		val targets = dao.awardsForTransfer(plan.oldManga.id).associate { source ->
+			source.chapterId to mappedChapterId(plan.chapterTargets, source.chapterId, "Reader Journey")
 		}
-		database.openHelper.writableDatabase.execSQL(
-			"DELETE FROM reader_journey_chapters WHERE manga_id = ?",
-			arrayOf(plan.oldManga.id),
-		)
-		dao.rebuildProfileFromLedger()
-	}
-
-	private fun findReaderJourneyAwards(mangaId: Long): List<ReaderJourneyChapterEntity> {
-		val result = ArrayList<ReaderJourneyChapterEntity>()
-		val cursor = database.openHelper.readableDatabase.query(
-			"SELECT manga_id, chapter_id, is_novel, reading_units, completion_count, awarded_xp, first_completed_at, last_completed_at, space " +
-				"FROM reader_journey_chapters WHERE manga_id = ?",
-			arrayOf(mangaId),
-		)
-		cursor.use {
-			while (it.moveToNext()) {
-				result += ReaderJourneyChapterEntity(
-					mangaId = it.getLong(0),
-					chapterId = it.getLong(1),
-					isNovel = it.getInt(2) != 0,
-					readingUnits = it.getInt(3),
-					completionCount = it.getInt(4),
-					awardedXp = it.getLong(5),
-					firstCompletedAt = it.getLong(6),
-					lastCompletedAt = it.getLong(7),
-					space = it.getInt(8),
-				)
-			}
-		}
-		return result
+		dao.transferAwards(plan.oldManga.id, plan.newManga.id, targets)
 	}
 
 	private suspend fun migrateDownloadOwnership(oldId: Long, newId: Long) {

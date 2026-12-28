@@ -65,14 +65,15 @@ class FavouritesCategoriesViewModel @Inject constructor(
 	)
 	private val scopedSet = MutableStateFlow<org.koitharu.kotatsu.favourites.data.FavouriteCategorySetEntity?>(null)
 	init {
-		savedStateHandle.get<String>(EXTRA_FAVOURITE_CONTENT_TYPE)
-			?.let { contentTypeStore.setSelectedType(FavouriteContentType.valueOf(it), favouriteSpace) }
 		// A Set argument scopes this screen only; it must not change the global selection.
 		savedStateHandle.get<Long>(EXTRA_FAVOURITE_SET_ID)?.let { id ->
 			launchJob(Dispatchers.IO) { scopedSet.value = repository.resolveSet(id, favouriteSpace) }
 		}
 	}
-	private val selectedType = contentTypeStore.selectedType(favouriteSpace)
+	// An explicit management target is independent of the library's single-shelf restriction.
+	private val selectedType = contentTypeStore.managementType(
+		favouriteSpace, savedStateHandle[EXTRA_FAVOURITE_CONTENT_TYPE],
+	)
 	val selectedContentType: FavouriteContentType
 		get() = selectedType.value
 
@@ -155,7 +156,6 @@ class FavouritesCategoriesViewModel @Inject constructor(
 			categoryCounts = counts,
 			showAll = showAll,
 			hasActions = hasActions,
-			type = state.type,
 			hiddenVirtualCategoryIds = state.hiddenVirtualCategoryIds,
 		)
 	}.withErrorHandling()
@@ -231,11 +231,9 @@ class FavouritesCategoriesViewModel @Inject constructor(
 		categoryCounts: Map<Long, Int>,
 		showAll: Boolean,
 		hasActions: Boolean,
-		type: FavouriteContentType,
 		hiddenVirtualCategoryIds: Set<Long>,
 	): List<ListModel> {
-		val systemCategoryCount = 1 +
-			(if (type == FavouriteContentType.MANGA) 1 else 0) +
+		val systemCategoryCount = 2 +
 			(if (favouriteSpace == FavouriteSpace.PRIVATE) 2 else 0)
 		val result = ArrayList<ListModel>(size + systemCategoryCount + 4)
 		result.add(
@@ -255,16 +253,14 @@ class FavouritesCategoriesViewModel @Inject constructor(
 				isActionsEnabled = hasActions,
 			),
 		)
-		if (type == FavouriteContentType.MANGA) {
-			result.add(
-				SystemCategoryListModel(
-					id = LOCAL_FAVOURITES_CATEGORY_ID,
-					title = LOCAL_FAVOURITES_CATEGORY_TITLE,
-					isVisible = LOCAL_FAVOURITES_CATEGORY_ID !in hiddenVirtualCategoryIds,
-					isActionsEnabled = hasActions,
-				),
-			)
-		}
+		result.add(
+			SystemCategoryListModel(
+				id = LOCAL_FAVOURITES_CATEGORY_ID,
+				title = LOCAL_FAVOURITES_CATEGORY_TITLE,
+				isVisible = LOCAL_FAVOURITES_CATEGORY_ID !in hiddenVirtualCategoryIds,
+				isActionsEnabled = hasActions,
+			),
+		)
 		if (favouriteSpace == FavouriteSpace.PRIVATE) {
 			result.add(
 				SystemCategoryListModel(

@@ -1,5 +1,6 @@
 package org.koitharu.kotatsu.favourites.ui.list
 
+import android.app.Activity
 import android.content.DialogInterface
 import android.content.Intent
 import android.content.res.ColorStateList
@@ -21,6 +22,8 @@ import android.view.WindowManager
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.view.ActionMode
 import androidx.core.graphics.ColorUtils
 import androidx.core.view.isVisible
@@ -29,6 +32,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.ancestors
 import androidx.core.view.WindowInsetsCompat
 import androidx.fragment.app.viewModels
+import androidx.lifecycle.withResumed
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.ItemTouchHelper
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -49,6 +53,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -97,6 +102,7 @@ import org.koitharu.kotatsu.favourites.groups.ui.LibraryGroupManageAdapter
 import org.koitharu.kotatsu.favourites.groups.ui.LibraryGroupManageItem
 import org.koitharu.kotatsu.favourites.groups.ui.libraryGroupAD
 import org.koitharu.kotatsu.favourites.groups.ui.libraryGroupGridAD
+import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSession
 import org.koitharu.kotatsu.list.ui.MangaListFragment
 import org.koitharu.kotatsu.list.ui.adapter.ListItemType
 import org.koitharu.kotatsu.list.ui.adapter.configureCoverGlow
@@ -104,11 +110,18 @@ import org.koitharu.kotatsu.list.ui.model.ModernCoverContext
 import org.koitharu.kotatsu.list.ui.adapter.MangaListAdapter
 import org.koitharu.kotatsu.list.ui.config.ListConfigSection
 import org.koitharu.kotatsu.list.ui.model.GridMetadataChange
+import androidx.core.view.doOnNextLayout
+import org.koitharu.kotatsu.list.ui.model.ButtonFooter
+import org.koitharu.kotatsu.list.ui.model.LoadingFooter
 import org.koitharu.kotatsu.list.ui.model.ListHeader
 import org.koitharu.kotatsu.list.ui.model.ListModel
 import org.koitharu.kotatsu.list.ui.model.MangaListModel
+import org.koitharu.kotatsu.favourites.groups.ui.GroupScrollMemory
+import org.koitharu.kotatsu.favourites.groups.ui.ScrollAnchor
+import org.koitharu.kotatsu.favourites.groups.ui.LibraryGroupUiModel
 import org.koitharu.kotatsu.list.ui.size.DynamicItemSizeResolver
 import org.koitharu.kotatsu.local.domain.DeleteLocalMangaUseCase
+import org.koitharu.kotatsu.main.ui.protect.ProtectActivity
 import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
 import javax.inject.Inject
@@ -120,6 +133,7 @@ import com.google.android.material.R as materialR
 class FavouritesListFragment : MangaListFragment() {
 
 	@Inject lateinit var visualEffectPreferences: VisualEffectPreferences
+	@Inject lateinit var transferSession: PrivateFavouritesSession
 	@Inject lateinit var transferFavouritesToPrivateUseCase: TransferFavouritesToPrivateUseCase
 	@Inject lateinit var deleteLocalMangaUseCase: DeleteLocalMangaUseCase
 
@@ -134,7 +148,7 @@ class FavouritesListFragment : MangaListFragment() {
 			settings.miyorareDesignStyle == MiyorareDesignStyle.MODERN
 
 	// Start loading the next adaptive chunk before a fast fling reaches the current adapter tail.
-	override val paginationOffset = 32
+	override val paginationOffset = 0
 
 	private val coverPrefetchSemaphore = Semaphore(2)
 	private val coverPrefetchHistory = CoverPrefetchHistory(MAX_REMEMBERED_COVERS, SystemClock::elapsedRealtime)
@@ -146,14 +160,61 @@ class FavouritesListFragment : MangaListFragment() {
 			pendingCoverPrefetchItems?.let(::prefetchCovers)
 		}
 	}
+	private var restoreScroll = false
+
+	private fun rememberScroll() {
+		if (!workActive || restoreScroll) return
+		val scope = viewModel.scrollScope() ?: return
+		val list = viewBinding?.recyclerView ?: return
+		val layout = list.layoutManager as? LinearLayoutManager ?: return
+		val first = layout.findFirstVisibleItemPosition()
+		val row = layout.findViewByPosition(first) ?: return
+		val offset = layout.getDecoratedTop(row) - list.paddingTop
+		GroupScrollMemory.session.save(scope, ScrollAnchor(first, offset))
+	}
+
+	private fun prefetchPage(list: RecyclerView) {
+		if (!workActive || list.hasPendingAdapterUpdates() || viewModel.isSimilarTitleScanActive) return
+		val layout = list.layoutManager as? LinearLayoutManager ?: return
+		if (restoreScroll) {
+			val items = (list.adapter as? MangaListAdapter)?.items ?: return
+			if (items.none { it is MangaListModel || it is LibraryGroupUiModel }) return
+			val anchor = viewModel.scrollScope()?.let(GroupScrollMemory.session::read)
+			val footer = items.lastOrNull()
+			if (footer is LoadingFooter) return
+			if (footer is ButtonFooter) {
+				layout.scrollToPosition(items.lastIndex)
+				return
+			}
+			if (anchor != null && anchor.index >= items.size && viewModel.hasNextPage) {
+				viewModel.requestMoreItems()
+				return
+			}
+			restoreScroll = false
+			if (anchor != null) {
+				list.post {
+					if (viewBinding?.recyclerView === list) {
+						layout.scrollToPositionWithOffset(anchor.index.coerceAtMost(layout.itemCount - 1), anchor.offset)
+					}
+				}
+				return
+			}
+		}
+		if (nearPageEnd(layout.findFirstVisibleItemPosition(), layout.findLastVisibleItemPosition(), layout.itemCount)) {
+			viewModel.requestMoreItems()
+		}
+	}
+
 	private val coverPrefetchScrollListener = object : RecyclerView.OnScrollListener() {
 		override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
 			if (workActive) updateVisibleCards(recyclerView, force = false)
+			prefetchPage(recyclerView)
 		}
 
 		override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
 			recyclerView.removeCallbacks(coverPrefetchRunnable)
 			if (newState == RecyclerView.SCROLL_STATE_IDLE) {
+				prefetchPage(recyclerView)
 				recyclerView.postDelayed(coverPrefetchRunnable, COVER_PREFETCH_IDLE_DELAY_MS)
 				if (PerformanceDiagnostics.enabled && diagnosticScrollSettles < 5) {
 					diagnosticScrollSettles++
@@ -217,6 +278,7 @@ class FavouritesListFragment : MangaListFragment() {
 
 	override fun onViewBindingCreated(binding: FragmentListBinding, savedInstanceState: Bundle?) {
 		super.onViewBindingCreated(binding, savedInstanceState)
+		restoreScroll = savedInstanceState == null && viewModel.scrollScope()?.let(GroupScrollMemory.session::read) != null
 		binding.recyclerView.isVP2BugWorkaroundEnabled = true
 		binding.recyclerView.addOnScrollListener(coverPrefetchScrollListener)
 		binding.recyclerView.addOnLayoutChangeListener(diagnosticLayoutListener)
@@ -273,6 +335,8 @@ class FavouritesListFragment : MangaListFragment() {
 	}
 
 	override fun onDestroyView() {
+		pendingTransfer = null
+		privateChooser?.dismiss()
 		listWorkOwner.onDestroyView()
 		updateWorkActivity()
 		viewBinding?.recyclerView?.let { recyclerView ->
@@ -298,6 +362,8 @@ class FavouritesListFragment : MangaListFragment() {
 	}
 
 	override fun onStop() {
+		privateChooser?.dismiss()
+		chooserLoad?.cancel()
 		listWorkOwner.onStop()
 		updateWorkActivity()
 		super.onStop()
@@ -329,6 +395,7 @@ class FavouritesListFragment : MangaListFragment() {
 		workActive = active
 		if (active) {
 			updateVisibleCards(recycler)
+			recycler.post { if (viewBinding?.recyclerView === recycler) prefetchPage(recycler) }
 		} else {
 			recycler.removeCallbacks(coverPrefetchRunnable)
 			coverPrefetchJob?.cancel()
@@ -359,6 +426,7 @@ class FavouritesListFragment : MangaListFragment() {
 	}
 
 	override fun onPause() {
+		rememberScroll()
 		selectAllJob?.cancel()
 		listWorkOwner.onPause()
 		updateWorkActivity()
@@ -535,7 +603,12 @@ class FavouritesListFragment : MangaListFragment() {
 			// Sorting and pinning can replace the visible IDs without moving either endpoint.
 			addListListener { _, _ ->
 				val recycler = viewBinding?.recyclerView
-				if (workActive && recycler != null && recycler.adapter === this) updateVisibleCards(recycler)
+				if (workActive && recycler != null && recycler.adapter === this) {
+					updateVisibleCards(recycler)
+					recycler.doOnNextLayout {
+						if (viewBinding?.recyclerView === recycler) prefetchPage(recycler)
+					}
+				}
 			}
 			addDelegate(
 				ListItemType.LIBRARY_GROUP,
@@ -558,17 +631,17 @@ class FavouritesListFragment : MangaListFragment() {
 	}
 
 	override fun onScrolledToEnd() {
-		if (!viewModel.isSimilarTitleScanActive) viewModel.requestMoreItems()
+		viewBinding?.recyclerView?.let(::prefetchPage)
 	}
 
 	override fun onFooterButtonClick() {
-		if (!viewModel.isSimilarTitleScanActive) viewModel.requestMoreItems(manual = true)
+		if (!viewModel.isSimilarTitleScanActive) viewModel.retryPage()
 	}
 
 	override fun onEmptyActionClick() {
 		when {
 			viewModel.isSimilarTitleScanActive -> viewModel.exitSimilarTitleScanMode()
-			viewModel.isDownloadedShelfCategory -> viewModel.rescanDownloadedShelf()
+			viewModel.shouldRescanOnEmpty -> viewModel.rescanDownloadedShelf()
 			else -> viewModel.clearFilter()
 		}
 	}
@@ -839,16 +912,42 @@ class FavouritesListFragment : MangaListFragment() {
 						mode?.finish()
 						startPrivateTransfer(ids, PrivateTransferDestination.PreserveCategories)
 					}
-					1 -> showPrivateCategoryChooser(ids, mode)
+					1 -> requestPrivateCategoryChooser(ids, mode)
 				}
 			}
 			.setNegativeButton(android.R.string.cancel, null)
 			.show()
 	}
 
+	private var pendingTransfer: Pair<Set<Long>, ActionMode?>? = null
+	private var privateChooser: AlertDialog? = null
+	private var chooserLoad: Job? = null
+	private val unlockTransfer = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+		val pending = pendingTransfer
+		pendingTransfer = null
+		if (pending != null && result.resultCode == Activity.RESULT_OK && transferSession.isUnlocked.value) {
+			showPrivateCategoryChooser(pending.first, pending.second)
+		}
+	}
+
+	private fun requestPrivateCategoryChooser(ids: Set<Long>, mode: ActionMode?) {
+		if (transferSession.isUnlocked.value) return showPrivateCategoryChooser(ids, mode)
+		pendingTransfer = ids to mode
+		unlockTransfer.launch(
+			Intent(requireContext(), ProtectActivity::class.java)
+				.putExtra(ProtectActivity.EXTRA_PRIVATE_FAVOURITES, true)
+				.putExtra(ProtectActivity.EXTRA_OPEN_PRIVATE_ON_SUCCESS, false),
+		)
+	}
+
+	private fun canChoosePrivateCategory() = isResumed && transferSession.isUnlocked.value
+
 	private fun showPrivateCategoryChooser(ids: Set<Long>, mode: ActionMode?) {
-		viewLifecycleScope.launch {
+		chooserLoad?.cancel()
+		chooserLoad = viewLifecycleScope.launch {
+			if (!viewLifecycleOwner.lifecycle.withResumed { canChoosePrivateCategory() }) return@launch
 			val categoriesResult = runCatchingCancellable { transferFavouritesToPrivateUseCase.getPrivateCategories() }
+			if (!canChoosePrivateCategory()) return@launch
 			val categories = categoriesResult.getOrElse {
 				showPrivateOperationError(it, R.string.private_transfer_error)
 				return@launch
@@ -858,7 +957,7 @@ class FavouritesListFragment : MangaListFragment() {
 				return@launch
 			}
 			val selected = BooleanArray(categories.size)
-			MaterialAlertDialogBuilder(requireContext())
+			val dialog = MaterialAlertDialogBuilder(requireContext())
 				.setTitle(R.string.private_transfer_choose_category_title)
 				.setMultiChoiceItems(categories.map { it.title }.toTypedArray(), selected) { _, which, checked ->
 					selected[which] = checked
@@ -868,6 +967,7 @@ class FavouritesListFragment : MangaListFragment() {
 					val targetIds = categories.mapIndexedNotNullTo(LinkedHashSet()) { index, category ->
 						category.id.takeIf { selected[index] }
 					}
+					if (!canChoosePrivateCategory()) return@setPositiveButton
 					if (targetIds.isEmpty()) {
 						Toast.makeText(requireContext(), R.string.private_transfer_select_category, Toast.LENGTH_SHORT).show()
 					} else {
@@ -875,7 +975,18 @@ class FavouritesListFragment : MangaListFragment() {
 						startPrivateTransfer(ids, PrivateTransferDestination.PrivateCategories(targetIds))
 					}
 				}
-				.show()
+				.create()
+			dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+			privateChooser = dialog
+			val lockWatch = viewLifecycleScope.launch {
+				transferSession.isUnlocked.first { !it }
+				dialog.dismiss()
+			}
+			dialog.setOnDismissListener {
+				lockWatch.cancel()
+				if (privateChooser === dialog) privateChooser = null
+			}
+			dialog.show()
 		}
 	}
 
@@ -1618,7 +1729,10 @@ class FavouritesListFragment : MangaListFragment() {
 				val child = parent.getChildAt(index)
 				if (child.id == R.id.empty_view || child.height < minCardHeight) continue
 				val viewType = parent.getChildViewHolder(child).itemViewType
-				val glow = if (viewType == ListItemType.MANGA_GRID.ordinal) shouldDrawGlow else otherRowsGlow
+				val glow = when (viewType) {
+					ListItemType.MANGA_GRID.ordinal, ListItemType.LIBRARY_GROUP_GRID.ordinal -> shouldDrawGlow
+					else -> otherRowsGlow
+				}
 				if (!glow && !shouldDrawStroke) continue
 				if (child.findViewById<View>(R.id.chips_tags) != null) continue
 				if (glow) {

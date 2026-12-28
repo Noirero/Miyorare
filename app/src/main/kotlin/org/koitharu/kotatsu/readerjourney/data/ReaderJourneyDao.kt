@@ -7,6 +7,7 @@ import androidx.room.Query
 import androidx.room.Transaction
 import androidx.room.Upsert
 import kotlinx.coroutines.flow.Flow
+import org.koitharu.kotatsu.core.db.dao.NORMAL_EXPORT_OWNER
 import org.koitharu.kotatsu.readerjourney.data.ReaderJourneyChapterEntity.Companion.LEGACY
 import org.koitharu.kotatsu.readerjourney.data.ReaderJourneyChapterEntity.Companion.NORMAL
 import org.koitharu.kotatsu.readerjourney.data.ReaderJourneyChapterEntity.Companion.PRIVATE
@@ -22,15 +23,7 @@ abstract class ReaderJourneyDao {
 
 	// Journey export never inherits the app-wide option to show Private in other surfaces.
 	@Query(
-		"""SELECT manga_id FROM private_favourites WHERE deleted_at = 0
-			EXCEPT SELECT manga_id FROM favourites WHERE deleted_at = 0""",
-	)
-	abstract suspend fun privateOnlyIds(): List<Long>
-
-	@Query(
-		"""SELECT * FROM reader_journey_chapters c WHERE space = 0 AND (
-			NOT EXISTS(SELECT 1 FROM private_favourites p WHERE p.manga_id = c.manga_id AND deleted_at = 0)
-			OR EXISTS(SELECT 1 FROM favourites f WHERE f.manga_id = c.manga_id AND deleted_at = 0))
+		"""SELECT * FROM reader_journey_chapters AS item WHERE space = 0 AND $NORMAL_EXPORT_OWNER
 			ORDER BY manga_id, chapter_id""",
 	)
 	abstract suspend fun normalAwardsForExport(): List<ReaderJourneyChapterEntity>
@@ -88,6 +81,18 @@ abstract class ReaderJourneyDao {
 	@Query("DELETE FROM reader_journey_chapters WHERE manga_id = :mangaId AND chapter_id = :chapterId AND space = 0")
 	protected abstract suspend fun removeNormal(mangaId: Long, chapterId: Long)
 
+	@Query("DELETE FROM reader_journey_chapters WHERE manga_id = :mangaId AND chapter_id = :chapterId AND space = :space")
+	protected abstract suspend fun removeAward(mangaId: Long, chapterId: Long, space: Int)
+
+	@Query("SELECT * FROM reader_journey_chapters WHERE manga_id = :mangaId")
+	abstract suspend fun awardsForTransfer(mangaId: Long): List<ReaderJourneyChapterEntity>
+
+	@Query("SELECT EXISTS(SELECT 1 FROM reader_journey_chapters WHERE prior_keys != '' AND space IN (0,2))")
+	protected abstract suspend fun hasTransfers(): Boolean
+
+	@Query("SELECT * FROM reader_journey_chapters WHERE space IN (0,2) AND instr(prior_keys, :key) > 0 LIMIT 1")
+	protected abstract suspend fun transferredAward(key: String): ReaderJourneyChapterEntity?
+
 	@Upsert
 	protected abstract suspend fun upsertChapterAward(entity: ReaderJourneyChapterEntity)
 
@@ -100,6 +105,37 @@ abstract class ReaderJourneyDao {
 	 */
 	@Transaction
 	open suspend fun mergeChapterAward(remote: ReaderJourneyChapterEntity) {
+		mergeChapterAwards(listOf(remote))
+	}
+
+	@Transaction
+	open suspend fun mergeChapterAwards(rows: List<ReaderJourneyChapterEntity>) {
+		if (rows.isEmpty()) return
+		val candidates = rows.filter { it.space != PRIVATE }
+		require(candidates.all { it.space == NORMAL || it.space == LEGACY })
+		if (candidates.isNotEmpty() && (candidates.any { it.priorKeys.isNotEmpty() } || hasTransfers())) {
+			val local = getAllChapterAwards() + legacyAwards()
+			val resolved = reconcileAwards(local + candidates)
+			val kept = resolved.toHashSet()
+			for (row in local) if (!kept.remove(row)) removeAward(row.mangaId, row.chapterId, row.space)
+			for (row in kept) upsertChapterAward(row)
+		} else {
+			for (row in candidates) mergeSameKey(row)
+		}
+		for (row in rows) if (row.space == PRIVATE) mergeSameKey(row)
+	}
+
+	@Transaction
+	open suspend fun transferAwards(mangaId: Long, target: Long, chapters: Map<Long, Long>) {
+		val original = awardsForTransfer(mangaId)
+		if (original.isEmpty()) return
+		val moved = original.map { it.moveTo(target, chapters.getValue(it.chapterId)) }
+		for (row in original) removeAward(row.mangaId, row.chapterId, row.space)
+		mergeChapterAwards(moved)
+		rebuildProfileFromLedger()
+	}
+
+	private suspend fun mergeSameKey(remote: ReaderJourneyChapterEntity) {
 		require(remote.space in NORMAL..LEGACY)
 		// An old ZIP and a new read may describe one completion, in either order.
 		// A mixed record must never become exportable.
@@ -148,12 +184,14 @@ abstract class ReaderJourneyDao {
 	 */
 	@Transaction
 	open suspend fun rebuildProfileFromLedger(restoredCarry: Long = 0L) {
-		require(restoredCarry >= 0)
+		// Leave headroom for future awards as well as the current ledger (SQLite promotes overflow to REAL).
+		require(restoredCarry in 0..Long.MAX_VALUE / 2)
 		val previous = getProfile()
 		val sum = sumAwardedXp()
 		// A transfer can coalesce two chapter identities. Preserve the difference once,
 		// independently of later awards, rather than swallowing new XP under a lifetime floor.
 		val carry = maxOf(restoredCarry, previous?.carriedXp ?: 0L, (previous?.totalXp ?: 0L) - sum)
+		require(Math.addExact(sum, carry) <= Long.MAX_VALUE - Int.MAX_VALUE)
 		upsertProfile(
 			ReaderJourneyProfileEntity(
 				totalXp = Math.addExact(sum, carry),
@@ -226,6 +264,13 @@ abstract class ReaderJourneyDao {
 		completedAt: Long,
 		privateRead: Boolean = false,
 	): ReaderJourneyAward {
+		if (!privateRead) {
+			val moved = transferredAward(journeyKey(mangaId, chapterId))
+			if (moved != null) {
+				return awardCompletion(moved.mangaId, moved.chapterId, isNovel, readingUnits, baseXp, completedAt,
+					privateRead = isPrivateOnly(moved.mangaId))
+			}
+		}
 		val legacy = findChapterAward(mangaId, chapterId, LEGACY)
 		if (privateRead) {
 			// Never spend a Normal reread, update its profile or emit a Normal celebration.
@@ -244,6 +289,7 @@ abstract class ReaderJourneyDao {
 		}
 		insertProfile(ReaderJourneyProfileEntity(updatedAt = completedAt))
 		val previousTotalXp = getProfile()?.totalXp ?: 0L
+		Math.addExact(previousTotalXp, maxOf(baseXp, ReaderJourneyRules.REREAD_XP).toLong())
 		val inserted = if (legacy != null) -1L else insertChapter(
 			ReaderJourneyChapterEntity(
 				mangaId = mangaId,
@@ -326,7 +372,7 @@ data class ReaderJourneyAward(
 	val totalXp: Long,
 )
 
-private fun minPositive(a: Long, b: Long): Long = when {
+internal fun minPositive(a: Long, b: Long): Long = when {
 	a <= 0L -> b
 	b <= 0L -> a
 	else -> minOf(a, b)

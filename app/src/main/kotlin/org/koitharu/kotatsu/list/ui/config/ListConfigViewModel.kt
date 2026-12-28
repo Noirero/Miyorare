@@ -28,7 +28,7 @@ class ListConfigViewModel @Inject constructor(
 		get() = section is ListConfigSection.Favorites
 
 	val isLocalFavouritesSection: Boolean
-		get() = section == ListConfigSection.LocalFavourites
+		get() = section == ListConfigSection.LocalFavourites || section == ListConfigSection.PrivateLocalFavourites
 
 	private val usesFavouriteCoverOptions: Boolean
 		get() = isFavouriteSection || isLocalFavouritesSection
@@ -46,8 +46,8 @@ class ListConfigViewModel @Inject constructor(
 	}
 
 	private val favouriteType: FavouriteContentType
-		get() = if (section is ListConfigSection.Favorites) {
-			contentTypeStore.selectedType(section.space).value
+		get() = if (section is ListConfigSection.Favorites || section == ListConfigSection.PrivateLocalFavourites) {
+			contentTypeStore.selectedType(requireNotNull(space)).value
 		} else {
 			FavouriteContentType.MANGA
 		}
@@ -57,21 +57,19 @@ class ListConfigViewModel @Inject constructor(
 	var listMode: ListMode
 		get() = when (section) {
 			is ListConfigSection.Favorites -> favouriteOptions().listMode
-			ListConfigSection.LocalFavourites -> settings.favoritesListMode
+			ListConfigSection.LocalFavourites, ListConfigSection.PrivateLocalFavourites -> settings.favoritesListMode
 			ListConfigSection.History -> settings.historyListMode
 			ListConfigSection.Suggestions -> settings.suggestionsListMode
-			ListConfigSection.PrivateLocalFavourites,
 			ListConfigSection.General,
 			ListConfigSection.Updated -> settings.listMode
 		}
 		set(value) {
 			when (section) {
 				is ListConfigSection.Favorites -> favouriteDisplayPreferences.setListMode(favouriteType, value)
-				ListConfigSection.LocalFavourites -> settings.favoritesListMode = value
+				ListConfigSection.LocalFavourites, ListConfigSection.PrivateLocalFavourites -> settings.favoritesListMode = value
 				ListConfigSection.History -> settings.historyListMode = value
 				ListConfigSection.Suggestions -> settings.suggestionsListMode = value
 				ListConfigSection.Updated,
-				ListConfigSection.PrivateLocalFavourites,
 				ListConfigSection.General -> settings.listMode = value
 			}
 		}

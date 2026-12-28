@@ -57,13 +57,11 @@ abstract class HistoryDao : MangaQueryBuilder.ConditionCallback {
 	@Query(
 		"""
 		SELECT * FROM history
-		WHERE deleted_at = 0
+		WHERE deleted_at = 0 AND history.space = 0
 			AND (
-				EXISTS(SELECT 1 FROM favourite_categories private_isolation_mode WHERE private_isolation_mode.category_id = -2147483000 AND private_isolation_mode.space = -1 AND private_isolation_mode.deleted_at = 0)
-				OR (
-					history.space != 1
-					AND NOT EXISTS(SELECT 1 FROM private_favourites pf WHERE pf.manga_id = history.manga_id AND pf.deleted_at = 0)
-				)
+				NOT EXISTS(SELECT 1 FROM private_favourites pf WHERE pf.manga_id = history.manga_id AND pf.deleted_at = 0)
+				OR (${PrivateFavouritesIsolation.DISABLED_MARKER_EXISTS_SQL}
+					AND EXISTS(SELECT 1 FROM favourites f WHERE f.manga_id = history.manga_id AND f.deleted_at = 0))
 			)
 		ORDER BY manga_id
 		LIMIT :limit
@@ -75,14 +73,12 @@ abstract class HistoryDao : MangaQueryBuilder.ConditionCallback {
 	@Query(
 		"""
 		SELECT * FROM history
-		WHERE deleted_at = 0
+		WHERE deleted_at = 0 AND history.space = 0
 			AND manga_id > :afterMangaId
 			AND (
-				EXISTS(SELECT 1 FROM favourite_categories private_isolation_mode WHERE private_isolation_mode.category_id = -2147483000 AND private_isolation_mode.space = -1 AND private_isolation_mode.deleted_at = 0)
-				OR (
-					history.space != 1
-					AND NOT EXISTS(SELECT 1 FROM private_favourites pf WHERE pf.manga_id = history.manga_id AND pf.deleted_at = 0)
-				)
+				NOT EXISTS(SELECT 1 FROM private_favourites pf WHERE pf.manga_id = history.manga_id AND pf.deleted_at = 0)
+				OR (${PrivateFavouritesIsolation.DISABLED_MARKER_EXISTS_SQL}
+					AND EXISTS(SELECT 1 FROM favourites f WHERE f.manga_id = history.manga_id AND f.deleted_at = 0))
 			)
 		ORDER BY manga_id
 		LIMIT :limit

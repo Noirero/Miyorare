@@ -3,6 +3,7 @@ package org.koitharu.kotatsu.core.ui
 import android.content.Context
 import android.content.res.Configuration
 import androidx.annotation.AttrRes
+import androidx.annotation.ColorRes
 import androidx.appcompat.view.ContextThemeWrapper
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.darkColorScheme
@@ -10,11 +11,37 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.core.content.res.use
+import androidx.preference.PreferenceManager
 import org.koitharu.kotatsu.R
+import org.koitharu.kotatsu.core.prefs.AppSettings
+import org.koitharu.kotatsu.core.prefs.MiyorareAppearance
+import org.koitharu.kotatsu.core.prefs.MiyorareDesignStyle
 import org.koitharu.kotatsu.core.prefs.MiyorareModernPaletteSource
+import org.koitharu.kotatsu.core.util.ext.findActivity
 import org.koitharu.kotatsu.core.prefs.ColorScheme as AppColorScheme
 import androidx.appcompat.R as appcompatR
 import com.google.android.material.R as materialR
+
+// Resolve at bind time: retained tag models can outlive the theme that created them.
+@ColorRes
+internal fun Context.paletteTagTint(@ColorRes tint: Int): Int {
+	if (tint != R.color.warning) return tint
+	val host = findActivity() as? BaseActivity<*>
+	if (host?.isPrivateThemeHost() ?: isPrivateFavouritesHost()) return tint
+	val prefs = PreferenceManager.getDefaultSharedPreferences(applicationContext)
+	val scheme = if (prefs.getString(MiyorareAppearance.KEY_DESIGN_STYLE, null) == MiyorareDesignStyle.MODERN.name) {
+		MiyorareModernPaletteSource.fromStoredValue(
+			prefs.getString(MiyorareAppearance.KEY_MODERN_PALETTE_SOURCE, null),
+		).classicScheme?.name
+	} else {
+		prefs.getString(AppSettings.KEY_COLOR_THEME, null)
+	}
+	return when (scheme) {
+		AppColorScheme.MONOCHROME.name, AppColorScheme.BLOOD_ECLIPSE.name, AppColorScheme.OCEAN_TRENCH.name ->
+			R.color.miyorare_palette_warning
+		else -> tint
+	}
+}
 
 /**
  * Resolve a Classic-authored semantic palette without changing the host Activity theme.

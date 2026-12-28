@@ -2,11 +2,28 @@ package org.koitharu.kotatsu.favourites.domain
 
 import org.junit.Assert.*
 import org.junit.Test
+import org.koitharu.kotatsu.favourites.ui.container.BadgeGroup
+import org.koitharu.kotatsu.favourites.ui.container.visibleCardCount
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.favourites.ui.list.emptyShelfMessage
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 
 class FavouriteShelfFilterTest {
+
+	@Test fun countsMatchSearchGroupsAfterSourceAndSafetyFiltering() {
+		val group = BadgeGroup(19L, "Moon stories", listOf(11L, 12L), setOf(5L))
+		val groups = listOf(group)
+		val visible = setOf(11L, 12L, 13L)
+		assertEquals(2, visible.visibleCardCount(null, null, groups, "", true))
+		assertEquals(1, visible.visibleCardCount(5L, emptySet(), groups, "MOON", true))
+		assertEquals(0, visible.visibleCardCount(6L, emptySet(), groups, "Moon", true))
+		assertEquals(1, visible.visibleCardCount(5L, setOf(11L, 12L), groups, "Moon", false))
+		assertEquals(0, setOf(13L).visibleCardCount(5L, emptySet(), groups, "Moon", false))
+		assertEquals(1, emptySet<Long>().visibleCardCount(5L, emptySet(), groups, "Moon", true))
+		assertEquals(0, emptySet<Long>().visibleCardCount(null, emptySet(), groups, "Moon", true))
+		assertEquals(1, visible.visibleCardCount(null, setOf(13L), emptyList(), "title", true))
+	}
+
 	@Test fun filterAndSearchCannotCrossSpacesOrPersistATitle() {
 		val normal = FavouriteSpace.NORMAL
 		val private = FavouriteSpace.PRIVATE

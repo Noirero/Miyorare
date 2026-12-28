@@ -12,6 +12,11 @@ import java.util.UUID
 internal class IsolatedPreferencesContext(base: Context) : ContextWrapper(base), Closeable {
 	private val prefix = "test_${UUID.randomUUID()}_"
 	private val files = mutableMapOf<SharedPreferences, String>()
+	private val isolatedDir = File(base.cacheDir, prefix)
+
+	override fun getNoBackupFilesDir(): File = isolatedDir.apply { mkdirs() }
+
+	override fun deleteSharedPreferences(name: String): Boolean = baseContext.deleteSharedPreferences(prefix + name)
 
 	val defaultPreferences: SharedPreferences
 		get() = PreferenceManager.getDefaultSharedPreferences(this)
@@ -29,5 +34,6 @@ internal class IsolatedPreferencesContext(base: Context) : ContextWrapper(base),
 			check(prefs.edit().clear().commit())
 			baseContext.deleteSharedPreferences(file)
 		}
+		check(isolatedDir.deleteRecursively())
 	}
 }

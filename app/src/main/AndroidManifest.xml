@@ -55,7 +55,7 @@
 	<application
 		android:name="org.koitharu.kotatsu.KotatsuApp"
 		android:allowBackup="true"
-		android:backupAgent="org.koitharu.kotatsu.backup.local.data.MiyorareAutoBackupAgent"
+		android:backupAgent="org.koitharu.kotatsu.backup.local.data.GuardedAutoBackupAgent"
 		android:dataExtractionRules="@xml/diagnostic_backup_rules"
 		android:fullBackupContent="@xml/diagnostic_legacy_backup_rules"
 		android:fullBackupOnly="true"

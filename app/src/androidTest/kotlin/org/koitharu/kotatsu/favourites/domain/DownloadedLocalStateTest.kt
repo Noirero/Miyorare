@@ -73,21 +73,30 @@ import org.koitharu.kotatsu.favourites.groups.domain.LibraryGroupsRepository
 import org.koitharu.kotatsu.favourites.groups.tracking.LibraryGroupTrackingRepository
 import org.koitharu.kotatsu.favourites.groups.ui.LibraryGroupDetailsViewModel
 import org.koitharu.kotatsu.favourites.groups.ui.LibraryGroupGridModel
+import org.koitharu.kotatsu.favourites.groups.ui.LibraryGroupUiModel
 import org.koitharu.kotatsu.favourites.ui.FavouritesActivity
 import org.koitharu.kotatsu.favourites.ui.container.FavouritesContainerFragment
 import org.koitharu.kotatsu.favourites.ui.list.FavouritesListViewModel
 import org.koitharu.kotatsu.history.data.HistoryEntity
 import org.koitharu.kotatsu.history.domain.MarkAsReadUseCase
 import org.koitharu.kotatsu.list.domain.ListFilterOption
+import org.koitharu.kotatsu.list.ui.config.ListConfigSection
+import org.koitharu.kotatsu.list.ui.config.ListConfigViewModel
 import org.koitharu.kotatsu.list.domain.ListSortOrder
 import org.koitharu.kotatsu.list.domain.MangaListMapper
 import org.koitharu.kotatsu.list.ui.MangaListViewModel
 import org.koitharu.kotatsu.list.ui.adapter.ListStateHolderListener
 import org.koitharu.kotatsu.list.ui.adapter.buttonFooterAD
 import org.koitharu.kotatsu.list.ui.model.ButtonFooter
+import org.koitharu.kotatsu.list.ui.model.LoadingFooter
+import org.koitharu.kotatsu.list.ui.adapter.loadingFooterAD
+import com.google.android.material.loadingindicator.LoadingIndicator
 import org.koitharu.kotatsu.list.ui.model.DownloadVerification
 import org.koitharu.kotatsu.list.ui.model.ListModel
+import org.koitharu.kotatsu.list.ui.model.EmptyState
 import org.koitharu.kotatsu.list.ui.model.MangaGridModel
+import org.koitharu.kotatsu.list.ui.model.MangaListModel
+import org.koitharu.kotatsu.list.ui.model.QuickFilter
 import org.koitharu.kotatsu.local.data.LocalMangaRepository
 import org.koitharu.kotatsu.local.data.LocalStorageChanges
 import org.koitharu.kotatsu.local.data.index.LocalMangaIndex
@@ -96,6 +105,7 @@ import org.koitharu.kotatsu.local.data.output.LocalMangaOutput
 import org.koitharu.kotatsu.local.domain.DeleteLocalMangaUseCase
 import org.koitharu.kotatsu.local.domain.model.LocalManga
 import org.koitharu.kotatsu.parsers.model.Manga
+import org.koitharu.kotatsu.parsers.model.MangaState
 import java.io.File
 import javax.inject.Inject
 
@@ -142,6 +152,7 @@ class DownloadedLocalStateTest {
 	private lateinit var root: File
 	private lateinit var privateRoot: File
 	private lateinit var savedPrefs: Map<String, *>
+	private lateinit var savedLibraryPrefs: Map<String, Map<String, *>>
 	private lateinit var savedRepairPrefs: Map<String, *>
 	private val ids = HashSet<Long>()
 
@@ -149,6 +160,9 @@ class DownloadedLocalStateTest {
 		runCatching { WorkManager.getInstance(context) }.getOrElse {
 			WorkManager.initialize(context, Configuration.Builder().build())
 		}
+		savedLibraryPrefs = listOf(
+			"favourite_content_types", "normal_favourite_category_memory", "favourite_set_navigation",
+		).associateWith { context.getSharedPreferences(it, Context.MODE_PRIVATE).all.toMap() }
 		hiltRule.inject()
 		db.clearAllTables()
 		// The cache directory can use Android's /data/user/0 alias, while ownership persists canonical
@@ -177,8 +191,15 @@ class DownloadedLocalStateTest {
 	@After fun tearDown() = runBlocking {
 		instrumentation.runOnMainSync { viewModels.clear() }
 		for (id in ids) index.delete(id)
+		for ((name, snapshot) in savedLibraryPrefs) {
+			val prefs = context.getSharedPreferences(name, Context.MODE_PRIVATE)
+			prefs.restore(snapshot)
+			check(prefs.all == snapshot)
+		}
 		PreferenceManager.getDefaultSharedPreferences(context).restore(savedPrefs)
+		check(PreferenceManager.getDefaultSharedPreferences(context).all == savedPrefs)
 		context.getSharedPreferences("legacy_favourite_download_reconcile", Context.MODE_PRIVATE).restore(savedRepairPrefs)
+		check(context.getSharedPreferences("legacy_favourite_download_reconcile", Context.MODE_PRIVATE).all == savedRepairPrefs)
 		root.deleteRecursively()
 		Unit
 	}
@@ -187,6 +208,62 @@ class DownloadedLocalStateTest {
 	 * Real filesystem + Room ownership regression for the destructive Downloads action.
 	 * An identical remote manga in the other favourites space must retain its own file.
 	 */
+	@Test fun badgeRowsFollowSourcesSafetyAndSpace() = runBlocking {
+		for (space in FavouriteSpace.entries) {
+			val first = 840_000L + space.dbValue * 10
+			val safe = remote(first)
+			favourite(safe, space)
+			favourite(remote(first + 1).copy(contentRating = org.koitharu.kotatsu.parsers.model.ContentRating.ADULT), space)
+			favourite(remote(first + 2).copy(source = MissingMangaSource("OTHER_FIXTURE")), space)
+			val filters = setOf(ListFilterOption.Source(safe.source), ListFilterOption.SFW)
+			assertEquals(setOf(first), repository.visibleMemberships(space, filters).map { it.mangaId }.toSet())
+		}
+	}
+
+	@Test fun privateLocalShortcutAndManagementRespectTheEffectiveShelf() = runBlocking {
+		val space = FavouriteSpace.PRIVATE
+		val prefs = context.getSharedPreferences("favourite_content_types", Context.MODE_PRIVATE)
+		val before = prefs.all.toMap()
+		contentType.awaitPrivateRestore()
+		val filters = contentType.shelfFilter(space)
+		val original = filters.value
+		val normal = contentType.shelfFilter(FavouriteSpace.NORMAL).value
+		val general = settings.listMode
+		suspend fun select(value: FavouriteShelfFilter) {
+			contentType.setShelfFilter(space, value)
+			withTimeout(5_000) {
+				filters.first { it == value }
+				value.fixedType?.let { target -> contentType.selectedType(space).first { it == target } }
+			}
+		}
+		try {
+			for (filter in FavouriteShelfFilter.entries) {
+				select(filter)
+				val active = contentType.selectedType(space).value
+				val other = FavouriteContentType.entries.single { it != active }
+				assertEquals(other, contentType.managementType(space, other.name).value)
+				contentType.setLastCategoryId(active, 15L, space)
+				contentType.requestPrivateLocal()
+				assertEquals(LOCAL_FAVOURITES_CATEGORY_ID, contentType.getLastCategoryId(active, space))
+				assertEquals(active, contentType.selectedType(space).value)
+				assertEquals(filter, filters.value)
+				assertEquals(normal, contentType.shelfFilter(FavouriteSpace.NORMAL).value)
+			}
+			val config = ListConfigViewModel(
+				SavedStateHandle(mapOf(AppRouter.KEY_LIST_SECTION to ListConfigSection.PrivateLocalFavourites)),
+				settings, contentType, display,
+			)
+			assertTrue(config.isLocalFavouritesSection)
+			val newMode = if (general == ListMode.GRID) ListMode.LIST else ListMode.GRID
+			config.listMode = newMode
+			assertEquals(newMode, settings.favoritesListMode)
+			assertEquals(general, settings.listMode)
+		} finally {
+			select(original)
+			prefs.restore(before)
+		}
+	}
+
 	@Test fun deletingNormalDownloadPreservesPrivateCopy() = runBlocking {
 		val manga = remote(810_041L)
 		favourite(manga, FavouriteSpace.NORMAL)
@@ -534,6 +611,126 @@ class DownloadedLocalStateTest {
 		assertTrue(privateCopy.file.exists())
 	}
 
+	@Test fun groupChoiceIsIndependentForEachSpaceAndContentType() {
+		val manga = FavouriteContentType.MANGA
+		val novel = FavouriteContentType.NOVEL
+		val normal = FavouriteSpace.NORMAL
+		val privateSpace = FavouriteSpace.PRIVATE
+		val only = ListFilterOption.Group.ONLY
+		val ungrouped = ListFilterOption.Group.UNGROUPED
+		assertNotSame(FavouritesContainerFragment.queryFor(normal), FavouritesContainerFragment.queryFor(privateSpace))
+		fun choice(space: FavouriteSpace, type: FavouriteContentType) =
+			quickFilters.state(space).value.filtersFor(type).filterIsInstance<ListFilterOption.Group>()
+		quickFilters.set(manga, only, true, normal)
+		assertTrue(choice(privateSpace, manga).isEmpty())
+		assertTrue(choice(normal, novel).isEmpty())
+		quickFilters.set(novel, ungrouped, true, normal)
+		quickFilters.set(manga, ungrouped, true, privateSpace)
+		quickFilters.set(novel, only, true, privateSpace)
+		assertEquals(listOf(only), choice(normal, manga))
+		quickFilters.set(manga, ungrouped, true, normal)
+		assertEquals(listOf(ungrouped), choice(normal, manga))
+		quickFilters.clear(manga, normal)
+		assertTrue(choice(normal, manga).isEmpty())
+		assertEquals(listOf(ungrouped), choice(normal, novel))
+		assertEquals(listOf(ungrouped), choice(privateSpace, manga))
+		assertEquals(listOf(only), choice(privateSpace, novel))
+	}
+
+	@Test fun groupFilterScopesCardsSearchAndSelectAllToTheVisibleLibrary() = runBlocking {
+		val normal = FavouriteSpace.NORMAL
+		val type = FavouriteContentType.MANGA
+		val first = repository.getSets(normal).first()
+		val second = repository.createSet("Other set", normal)
+		val a = repository.createCategory("A", ListSortOrder.NEWEST, false, false, true, normal, first.setId)
+		val b = repository.createCategory("B", ListSortOrder.NEWEST, false, false, true, normal, second.setId)
+		val p = repository.createCategory("Private", ListSortOrder.NEWEST, false, false, true, FavouriteSpace.PRIVATE)
+		val books = (812_001L..812_006L).map { remote(it).copy(state = MangaState.ONGOING) }
+		val categories = setOf(a.id, b.id)
+		val oldNovels = contentType.novelCategoryIds.value.intersect(categories)
+		val oldQuery = FavouritesContainerFragment.searchQuery.value
+		val oldShelf = contentType.shelfFilter(normal).value
+		val shelfPrefs = context.getSharedPreferences("favourite_content_types", Context.MODE_PRIVATE)
+		val oldShelfKey = shelfPrefs.getString("shelf_filter_normal", null)
+		val navigation = context.getSharedPreferences("favourite_set_navigation", Context.MODE_PRIVATE)
+		val oldNavigation = navigation.all.toMap()
+		try {
+			settings.setMiyorareDesignStyle(MiyorareDesignStyle.MODERN)
+			PreferenceManager.getDefaultSharedPreferences(context).edit(commit = true) { putBoolean(AppSettings.KEY_QUICK_FILTER, true) }
+			contentType.removeCategories(categories)
+			contentType.setShelfFilter(normal, FavouriteShelfFilter.MANGA)
+			display.setGridSize(type, 125)
+			display.setGridSpacingIncreased(type, true)
+			setSelection.select(first, normal, type)
+			FavouritesContainerFragment.searchQuery.value = ""
+			repository.updateCategoryMemberships(books.take(3), mapOf(a.id to true))
+			repository.updateCategoryMemberships(books.slice(3..4), mapOf(b.id to true))
+			repository.updateCategoryMemberships(listOf(books[2], books[5]), mapOf(p.id to true), FavouriteSpace.PRIVATE)
+			val here = groups.createGroup("Visible pair", books.take(2).map { it.id })
+			val there = groups.createGroup("Remote pair", books.slice(3..4).map { it.id }, categoryIds = listOf(b.id))
+			groups.createGroup("Secret pair", listOf(books[2].id, books[5].id), space = FavouriteSpace.PRIVATE)
+			val vm = favouritesViewModel()
+			vm.setLibraryGroupPinned(there, true)
+			fun List<ListModel>.groupIds() = filterIsInstance<LibraryGroupUiModel>().map { it.id }
+			fun List<ListModel>.titles() = filterIsInstance<MangaListModel>().map { it.id }
+			fun List<ListModel>.badge() = filterIsInstance<QuickFilter>().singleOrNull()?.items
+				?.firstOrNull { it.titleResId == R.string.favorites_filter }?.counter
+			vm.awaitContent("All") { it.groupIds() == listOf(here) && it.titles() == listOf(books[2].id) && it.badge() == 0 }
+			vm.setFilterOption(ListFilterOption.Group.ONLY, true)
+			vm.awaitContent("Groups only") { it.groupIds() == listOf(here) && it.titles().isEmpty() && it.badge() == 1 }
+			val card = vm.content.value.filterIsInstance<LibraryGroupGridModel>().single()
+			assertEquals(125, card.gridSize)
+			assertTrue(card.increasedSpacing)
+			assertEquals(emptySet<Long>(), vm.getAllSelectableIds())
+			for (option in listOf(
+				ListFilterOption.Source(MissingMangaSource("ABSENT_FIXTURE")),
+				ListFilterOption.ReadingProgress.COMPLETED,
+				ListFilterOption.Downloaded,
+				ListFilterOption.State(MangaState.PAUSED),
+			)) {
+				vm.setFilterOption(option, true)
+				vm.awaitContent("No matching members: $option") { it.badge() == 2 && it.any { row -> row is EmptyState } }
+				vm.setFilterOption(option, false)
+				vm.awaitContent("Remove $option") { it.badge() == 1 && it.groupIds() == listOf(here) }
+			}
+			FavouritesContainerFragment.searchQuery.value = "Secret pair"
+			vm.awaitContent("No Private group") { it.filterIsInstance<EmptyState>().singleOrNull()?.textSecondary == R.string.favorites_no_groups }
+			FavouritesContainerFragment.searchQuery.value = "Visible pair"
+			vm.awaitContent("Group title") { it.groupIds() == listOf(here) }
+			FavouritesContainerFragment.searchQuery.value = ""
+			vm.setFilterOption(ListFilterOption.Group.UNGROUPED, true)
+			vm.awaitContent("Private membership does not hide a Normal title") {
+				it.groupIds().isEmpty() && it.titles() == listOf(books[2].id) && it.badge() == 1
+			}
+			assertEquals(setOf(books[2].id), vm.getAllSelectableIds())
+			setSelection.select(second, normal, type)
+			vm.awaitContent("All titles grouped") { it.filterIsInstance<EmptyState>().singleOrNull()?.textSecondary == R.string.favorites_no_ungrouped }
+			vm.setFilterOption(ListFilterOption.Group.ONLY, true)
+			vm.awaitContent("Second set") { it.groupIds() == listOf(there) && it.titles().isEmpty() }
+			contentType.setShelfFilter(normal, FavouriteShelfFilter.NOVEL)
+			vm.awaitContent("Novel has its own default") {
+				it.filterIsInstance<EmptyState>().singleOrNull()?.textSecondary == R.string.favourites_shelf_empty_novel
+			}
+			vm.setFilterOption(ListFilterOption.Group.ONLY, true)
+			vm.awaitContent("Group message takes priority on the Novel shelf") {
+				it.badge() == 1 && it.groupIds().isEmpty() &&
+					it.filterIsInstance<EmptyState>().singleOrNull()?.textSecondary == R.string.favorites_no_novel_groups
+			}
+			vm.clearFilter()
+			contentType.setShelfFilter(normal, FavouriteShelfFilter.MANGA)
+			vm.awaitContent("Manga remembers Groups only") { it.badge() == 1 && it.groupIds() == listOf(there) }
+			vm.clearFilter()
+			vm.awaitContent("Reset") { it.badge() == 0 && it.groupIds() == listOf(there) }
+		} finally {
+			instrumentation.runOnMainSync { viewModels.clear() }
+			FavouritesContainerFragment.searchQuery.value = oldQuery
+			contentType.setShelfFilter(normal, oldShelf)
+			shelfPrefs.edit(commit = true) { putString("shelf_filter_normal", oldShelfKey) }
+			oldNovels.forEach { contentType.setCategoryType(it, FavouriteContentType.NOVEL) }
+			navigation.restore(oldNavigation)
+		}
+	}
+
 	@Test fun groupDetailsKeepsHiddenPlacementSelectedFromTheList() = runBlocking {
 		val a = repository.createCategory("A", ListSortOrder.NEWEST, false, false, true)
 		val b = repository.createCategory("B", ListSortOrder.NEWEST, false, false, false)
@@ -675,54 +872,89 @@ class DownloadedLocalStateTest {
 		}
 	}
 
-	@Test fun anOversizedGroupPausesUntilTheReaderRequestsAnotherBatch() = runBlocking {
-		settings.setMiyorareDesignStyle(MiyorareDesignStyle.MODERN)
-		val category = repository.createCategory("Long group", ListSortOrder.ALPHABETIC, false, false, true)
-		val titles = (831_000L..831_320L).map(::remote)
-		val previousQuery = FavouritesContainerFragment.searchQuery.value
-		try {
-			FavouritesContainerFragment.searchQuery.value = ""
-			repository.updateCategoryMemberships(titles, mapOf(category.id to true))
-			groups.createGroup("First 320", titles.dropLast(1).map { it.id })
-			val vm = favouritesViewModel(category.id)
-			vm.awaitContent("bounded continuation") { it.lastOrNull() is ButtonFooter }
-			vm.requestMoreItems()
-			assertNull(vm.content.value.grid(titles.last().id))
-			val footer = vm.content.value.last() as ButtonFooter
-			instrumentation.runOnMainSync {
-				val listener = object : ListStateHolderListener {
-					override fun onRetryClick(error: Throwable) = fail()
-					override fun onEmptyActionClick() = fail()
-					override fun onFooterButtonClick() = vm.requestMoreItems(manual = true)
+	@Test fun oversizedGroupContinuesAutomaticallyAndDetailsPageInBothSpaces() = runBlocking {
+		for (space in FavouriteSpace.entries) {
+			settings.setMiyorareDesignStyle(MiyorareDesignStyle.MODERN)
+			val category = repository.createCategory("Long group", ListSortOrder.ALPHABETIC, false, false, true, space)
+			val start = 831_000L + space.dbValue * 1000L
+			val titles = (start..start + 321L).map(::remote)
+			val query = FavouritesContainerFragment.queryFor(space)
+			val previous = query.value
+			val oldType = contentType.selectedType(space).value
+			try {
+				query.value = ""
+				contentType.setSelectedType(FavouriteContentType.MANGA, space)
+				repository.updateCategoryMemberships(titles, mapOf(category.id to true), space)
+				val id = groups.createGroup("Long", titles.dropLast(1).map { it.id }, space = space)
+				if (space == FavouriteSpace.PRIVATE) settings.setMiyorareDesignStyle(MiyorareDesignStyle.CLASSIC)
+				val vm = favouritesViewModel(category.id, space)
+				vm.awaitContent("automatic continuation") { rows ->
+					rows.grid(titles.last().id) != null && rows.none { it is ButtonFooter || it is LoadingFooter }
 				}
-				val adapter = ListDelegationAdapter(buttonFooterAD(listener, FavouriteSpace.NORMAL))
-				adapter.items = listOf(footer)
-				val themed = ContextThemeWrapper(context, R.style.Theme_Kotatsu)
-				val holder = adapter.createViewHolder(FrameLayout(themed), adapter.getItemViewType(0))
-				val button = holder.itemView.findViewById<MaterialButton>(R.id.button)
-				settings.setMiyorareModernPaletteSource(MiyorareModernPaletteSource.MATCH_THEME)
-				settings.isMiyorareCustomBackgroundColorSync = false
-				assertTrue(settings.setMiyorareCustomAccent("#FF0000"))
-				val fills = mutableSetOf<Int>()
-				for (preset in listOf(MiyorareThemePreset.CUSTOM, MiyorareThemePreset.EMERALD)) {
-					settings.setMiyorareThemePreset(preset)
-					adapter.bindViewHolder(holder, 0)
-					val palette = checkNotNull(themed.miyorareViewPaletteFromPreferences())
-					val fill = palette.favouritesControlFill(false)
-					assertEquals(preset, palette.preset)
-					assertEquals(fill, button.backgroundTintList?.defaultColor)
-					assertEquals(favouritesControlForeground(fill), button.currentTextColor)
-					fills += fill
+				assertEquals(321, vm.content.value.filterIsInstance<LibraryGroupUiModel>().single().memberCount)
+				settings.setMiyorareDesignStyle(MiyorareDesignStyle.CLASSIC)
+				lateinit var details: LibraryGroupDetailsViewModel
+				instrumentation.runOnMainSync {
+					details = LibraryGroupDetailsViewModel(
+						SavedStateHandle(mapOf(FavouritesActivity.EXTRA_LIBRARY_GROUP_ID to id, EXTRA_FAVOURITE_SPACE to space.dbValue)),
+						groups, repository, data, detailsLoad, covers, db, tracking, progress,
+					)
+					viewModels.put("group", details)
 				}
-				assertEquals(2, fills.size)
-				assertTrue(button.performClick())
+				val first = withTimeout(30_000) { details.state.first { !it.isLoading } }
+				assertEquals(320, first.members.size)
+				assertEquals(321, first.group?.members?.size)
+				details.loadNextMembers()
+				details.loadNextMembers()
+				val complete = withTimeout(10_000) { details.state.first { !it.loadingNext } }
+				assertEquals(titles.dropLast(1).map { it.id }, complete.members.map { it.member.mangaId })
+				assertFalse(complete.failedNext)
+			} finally {
+				query.value = previous
+				contentType.setSelectedType(oldType, space)
+				check(query.value == previous && contentType.selectedType(space).value == oldType)
 			}
-			vm.awaitContent("manual continuation") {
-				it.grid(titles.last().id) != null && it.lastOrNull() !is ButtonFooter
-			}
-		} finally {
-			FavouritesContainerFragment.searchQuery.value = previousQuery
 		}
+	}
+
+	@Test fun continuationRetryAndProgressFollowCustomRedAndEmerald() {
+		settings.setMiyorareDesignStyle(MiyorareDesignStyle.MODERN)
+		val footer = ButtonFooter(R.string.try_again)
+		var retried = false
+		instrumentation.runOnMainSync {
+			val listener = object : ListStateHolderListener {
+				override fun onRetryClick(error: Throwable) = fail()
+				override fun onEmptyActionClick() = fail()
+				override fun onFooterButtonClick() { retried = true }
+			}
+			val adapter = ListDelegationAdapter(buttonFooterAD(listener, FavouriteSpace.NORMAL))
+			adapter.items = listOf(footer)
+			val themed = ContextThemeWrapper(context, R.style.Theme_Kotatsu)
+			val holder = adapter.createViewHolder(FrameLayout(themed), adapter.getItemViewType(0))
+			val button = holder.itemView.findViewById<MaterialButton>(R.id.button)
+			settings.setMiyorareModernPaletteSource(MiyorareModernPaletteSource.MATCH_THEME)
+			settings.isMiyorareCustomBackgroundColorSync = false
+			assertTrue(settings.setMiyorareCustomAccent("#FF0000"))
+			val progressAdapter = ListDelegationAdapter(loadingFooterAD(FavouriteSpace.NORMAL))
+			progressAdapter.items = listOf(LoadingFooter())
+			val progressHolder = progressAdapter.createViewHolder(FrameLayout(themed), progressAdapter.getItemViewType(0))
+			val fills = mutableSetOf<Int>()
+			for (preset in listOf(MiyorareThemePreset.CUSTOM, MiyorareThemePreset.EMERALD)) {
+				settings.setMiyorareThemePreset(preset)
+				adapter.bindViewHolder(holder, 0)
+				val palette = checkNotNull(themed.miyorareViewPaletteFromPreferences())
+				val fill = palette.favouritesControlFill(false)
+				assertEquals(preset, palette.preset)
+				assertEquals(fill, button.backgroundTintList?.defaultColor)
+				assertEquals(favouritesControlForeground(fill), button.currentTextColor)
+				progressAdapter.bindViewHolder(progressHolder, 0)
+				assertEquals(palette.primary, progressHolder.itemView.findViewById<LoadingIndicator>(R.id.progressBar).indicatorColor.single())
+				fills += fill
+			}
+			assertEquals(2, fills.size)
+			assertTrue(button.performClick())
+		}
+		assertTrue(retried)
 	}
 
 	@Test fun modernGridMembershipMatchesFullProjectionAcrossWindowsAndSpaces() = runBlocking {
@@ -855,7 +1087,7 @@ class DownloadedLocalStateTest {
 		stage: String, predicate: (List<ListModel>) -> Boolean,
 	) {
 		val result = withTimeoutOrNull(10_000) { content.first(predicate) }
-		assertNotNull("$stage: content=${content.value}; downloaded=${classifier.getDownloadedIds(FavouriteSpace.NORMAL)}; roots=${destinations.readableRoots(FavouriteSpace.NORMAL)}", result)
+		assertNotNull("$stage (row count = ${content.value.size})", result)
 	}
 
 	private class GenericList(

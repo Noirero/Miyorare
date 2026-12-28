@@ -16,8 +16,11 @@ internal fun <T> List<T>.takeGroupPage(limit: Int, byMember: Map<Long, LibraryGr
 	}.take(limit).toList()
 }
 
-// Stop automatic reads after four extra source pages. A very large group may be the entire
-// library, so the next batch beyond this point requires an explicit request.
-internal fun nextGroupWindow(window: Int, limit: Int, pageSize: Int): Int =
-	minOf(window + 2L * pageSize, limit + 4L * pageSize, Int.MAX_VALUE.toLong()).toInt()
-		.coerceAtLeast(window)
+// The first three source reads reach 320, then continue in bounded increments.
+internal fun nextGroupWindow(window: Int, limit: Int, pageSize: Int): Int {
+	val step = if (window < limit.toLong() + 4L * pageSize) 2L * pageSize else 5L * pageSize
+	return (window + step).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+}
+
+internal fun nearPageEnd(first: Int, last: Int, size: Int): Boolean =
+	first >= 0 && last >= first && size > 0 && size - 1 - last <= 2L * (last - first + 1)
