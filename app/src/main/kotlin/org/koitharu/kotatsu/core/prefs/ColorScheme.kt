@@ -26,6 +26,9 @@ enum class ColorScheme(
 	LIME(R.style.ThemeOverlay_Kotatsu_Lime, R.string.theme_name_lime),
 	AMBER(R.style.ThemeOverlay_Kotatsu_Amber, R.string.theme_name_amber),
 	SKY(R.style.ThemeOverlay_Kotatsu_Sky, R.string.theme_name_sky),
+	MONOCHROME(R.style.ThemeOverlay_Kotatsu_Monochrome, R.string.theme_name_monochrome),
+	BLOOD_ECLIPSE(R.style.ThemeOverlay_Kotatsu_BloodEclipse, R.string.theme_name_blood_eclipse),
+	OCEAN_TRENCH(R.style.ThemeOverlay_Kotatsu_OceanTrench, R.string.theme_name_ocean_trench),
 	;
 
 	companion object {

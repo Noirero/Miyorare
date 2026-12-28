@@ -38,6 +38,7 @@ import org.koitharu.kotatsu.core.ui.MiyorareViewPalette
 import org.koitharu.kotatsu.core.ui.controlRipple
 import org.koitharu.kotatsu.core.ui.controlTint
 import org.koitharu.kotatsu.core.ui.image.ChipIconTarget
+import org.koitharu.kotatsu.core.ui.paletteTagTint
 import org.koitharu.kotatsu.core.util.ext.enqueueWith
 import org.koitharu.kotatsu.core.util.ext.getThemeColor
 import org.koitharu.kotatsu.core.util.ext.setProgressIcon
@@ -297,7 +298,7 @@ class ChipsView @JvmOverloads constructor(
 				chipStrokeColor = defaultStrokeColor
 				setTextColor(defaultTextColor)
 			} else {
-				val tint = ContextCompat.getColorStateList(context, model.tint)
+				val tint = ContextCompat.getColorStateList(context, context.paletteTagTint(model.tint))
 				chipStrokeColor = tint
 				setTextColor(tint)
 			}
