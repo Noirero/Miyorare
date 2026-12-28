@@ -411,7 +411,8 @@ class MigrationEndToEndRuntimeTest {
         assertTrue(database.getTrackLogsDao().findAllForManga(old.id).isEmpty())
         val journey = database.getReaderJourneyDao().getAllChapterAwards()
         assertFalse(journey.any { it.mangaId == old.id })
-        assertEquals(ReaderJourneyChapterEntity(target.id, chapter(target).id, false, 12, 1, 13, 90, 90),
+        assertEquals(ReaderJourneyChapterEntity(target.id, chapter(target).id, false, 12, 1, 13, 90, 90,
+            priorKeys = org.koitharu.kotatsu.readerjourney.data.journeyKey(old.id, chapter(old).id)),
             journey.single { it.mangaId == target.id })
         for ((groupId, position) in listOf(normalGroup to 9, privateGroup to 11)) {
             val members = database.getLibraryGroupsDao().findMembers(groupId)

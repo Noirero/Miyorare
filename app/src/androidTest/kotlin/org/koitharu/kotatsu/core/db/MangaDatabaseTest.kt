@@ -45,6 +45,7 @@ class MangaDatabaseTest {
 			sql.execSQL("INSERT INTO reader_journey_profile VALUES (0,100,1,1,0,200)")
 			sql.execSQL("INSERT INTO reader_journey_achievements VALUES ('FIRST_CHAPTER',100)")
 			Migration56To57().migrate(sql)
+			migrations.filter { it.startVersion >= 57 }.forEach { it.migrate(sql) }
 			val dao = database.getReaderJourneyDao()
 			assertEquals(100L, dao.getProfile()?.totalXp)
 			assertEquals(87L, dao.getProfile()?.carriedXp)

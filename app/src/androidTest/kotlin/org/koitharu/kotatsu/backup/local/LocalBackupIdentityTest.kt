@@ -1513,6 +1513,77 @@ class LocalBackupIdentityTest {
 	}
 
 	@Test
+	fun transferThenOldZipAndDriveReplayPreserveLifetimeXpAcrossInstall() = runTest {
+		val dao = database.getReaderJourneyDao()
+		val sections = setOf(BackupSection.STATS)
+		suspend fun export(): ByteArray {
+			val bytes = ByteArrayOutputStream()
+			ZipOutputStream(bytes).use { repository.createBackup(it, null, sections, exportLegacyJourney = { true }) }
+			return bytes.toByteArray()
+		}
+		suspend fun restore(bytes: ByteArray) = ZipInputStream(bytes.inputStream()).use {
+			repository.restoreBackup(it, sections, null, diagnostics = LocalBackupRepository.RestoreDiagnostics(),
+				restoreLegacyJourney = true)
+		}
+		dao.awardCompletion(1, 11, false, 0, 10, 100)
+		dao.awardCompletion(2, 22, false, 0, 10, 200)
+		val old = export()
+		val remote = dao.normalAwardsForExport().map { org.koitharu.kotatsu.backup.local.data.model.ReaderJourneyBackup(it) }
+		dao.transferAwards(1, 2, mapOf(11L to 22L))
+		val migrated = export()
+		for (first in listOf(null, migrated, old)) {
+			if (first != null) {
+				dao.clearJourney()
+				assertTrue(restore(first).isAllSuccess)
+				assertTrue(restore(migrated).isAllSuccess)
+			}
+			assertEquals(20L, dao.getProfile()?.totalXp)
+			assertTrue(restore(old).isAllSuccess)
+			val local = dao.normalAwardsForExport().map { org.koitharu.kotatsu.backup.local.data.model.ReaderJourneyBackup(it) }
+			val synced = org.koitharu.kotatsu.sync.domain.SyncMerger.mergeReaderJourney(local, remote)
+			assertEquals(2L, synced.single().mangaId)
+			dao.mergeChapterAwards(synced.map { it.toEntity() })
+			dao.rebuildProfileFromLedger()
+			assertTrue(restore(old).isAllSuccess)
+			assertEquals(20L, dao.getProfile()?.totalXp)
+			assertEquals(10L, dao.getProfile()?.carriedXp)
+		}
+		dao.transferAwards(2, 3, mapOf(22L to 33L))
+		assertTrue(restore(migrated).isAllSuccess)
+		assertEquals(20L, dao.getProfile()?.totalXp)
+		assertEquals(1, dao.awardCompletion(1, 11, false, 0, 10, 300).xp)
+		assertEquals(21L, dao.getProfile()?.totalXp)
+		assertEquals(3L, dao.getAllChapterAwards().single().mangaId)
+	}
+
+	@Test
+	fun unsafeLegacyCarryRejectsTheWholeJourneyInEitherEntryOrder() = runTest {
+		val dao = database.getReaderJourneyDao()
+		dao.awardCompletion(1, 1, false, 0, 10, 1)
+		val entries = listOf(
+			"reader_journey" to """[{"manga_id":2,"chapter_id":1,"is_novel":false,"reading_units":0,"completion_count":1,"awarded_xp":10,"first_completed_at":1,"last_completed_at":1,"normal_v57":true}]""",
+			"legacy_journey" to """{"carriedXp":${Long.MAX_VALUE},"chapters":[]}""",
+		)
+		for (order in listOf(entries, entries.reversed())) {
+			val bytes = ByteArrayOutputStream()
+			ZipOutputStream(bytes).use { output ->
+				for ((name, payload) in order) {
+					output.putNextEntry(ZipEntry(name))
+					output.write(payload.toByteArray())
+					output.closeEntry()
+				}
+			}
+			val result = ZipInputStream(bytes.toByteArray().inputStream()).use {
+				repository.restoreBackup(it, setOf(BackupSection.STATS), null,
+					diagnostics = LocalBackupRepository.RestoreDiagnostics(), restoreLegacyJourney = true)
+			}
+			assertFalse(result.isAllSuccess)
+			assertEquals(10L, dao.getProfile()?.totalXp)
+			assertEquals(1L, dao.getAllChapterAwards().single().mangaId)
+		}
+	}
+
+	@Test
 	fun unmarkedJourneyZipNeedsConsentAndBadRowsRollBackWithoutExposingTheRecord() = runTest {
 		val dao = database.getReaderJourneyDao()
 		val row = """{"manga_id":93427,"chapter_id":2,"is_novel":false,"reading_units":0,"completion_count":1,"awarded_xp":10,"first_completed_at":1,"last_completed_at":1}"""
