@@ -46,7 +46,7 @@ internal fun configureCoverGlow(
 
 /** Draw above the measured title, metadata and progress. No border layer handles input. */
 internal class FavouritesCoverBorder(
-	private val cover: ShapeableImageView,
+	private val cover: View,
 	private val colors: BorderColors,
 ) {
 	private var style: Border? = null
@@ -57,7 +57,7 @@ internal class FavouritesCoverBorder(
 	fun show(style: Border, ready: Boolean) {
 		if (this.style != style) {
 			layer?.let(parent::removeView)
-			cover.strokeWidth = 0f
+			(cover as? ShapeableImageView)?.strokeWidth = 0f
 			parent.clipChildren = style != Border.SHADOWBOX
 			layer = when {
 				!style.hasStroke -> null
@@ -84,7 +84,7 @@ internal class FavouritesCoverBorder(
 }
 
 internal class StaticCoverEdge(
-	private val cover: ShapeableImageView,
+	private val cover: View,
 	private val style: Border,
 	colors: BorderColors,
 ) : View(cover.context) {

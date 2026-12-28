@@ -42,14 +42,14 @@ internal class GroupCoverPager(
 	private val loader: ImageLoader,
 	private val compact: Boolean,
 	onMember: (Long) -> Unit,
-	onAll: () -> Unit,
+	private val onAll: () -> Unit,
 	private val canSwipe: () -> Boolean = { true },
 ) : View(context) {
 	private val radius = resources.displayMetrics.density * if (compact) 6f else 12f
-	private val border = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+	private val border = if (!compact) null else Paint(Paint.ANTI_ALIAS_FLAG).apply {
 		style = Paint.Style.STROKE
 		color = GroupCoverArtwork.ACCENT
-		strokeWidth = resources.displayMetrics.density * if (compact) 1f else 1.5f
+		strokeWidth = resources.displayMetrics.density
 	}
 	private val allLabel = resources.getString(R.string.all_short)
 	internal val panelColors = if (compact) GroupPanelColors(
@@ -83,6 +83,8 @@ internal class GroupCoverPager(
 	internal val activePage get() = (if (abs(offset) >= .5f) adjacent else current)?.index ?: 0
 	internal val isSettled get() = settling == null && offset == 0f
 	internal val failedCoverTitle get() = current?.failedTitle
+	internal var groupCard: GroupGridLayout? = null
+	private var startedOnLabel = false
 
 	init {
 		isFocusable = true
@@ -227,6 +229,7 @@ internal class GroupCoverPager(
 		current?.draw(canvas, art, x)
 		if (offset != 0f) adjacent?.draw(canvas, art, x + direction * offset.sign * width)
 		art.drawIndicator(canvas, activePage)
+		val border = border ?: return
 		border.color = art.accent(activePage)
 		val inset = border.strokeWidth / 2
 		canvas.drawRoundRect(inset, inset, width - inset, height - inset, radius - inset, radius - inset, border)
@@ -275,7 +278,11 @@ internal class GroupCoverPager(
 	private var fling = 0
 	private val gestures = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
 		override fun onDown(e: MotionEvent) = true
-		override fun onSingleTapUp(e: MotionEvent) = tracking && performClick()
+		override fun onSingleTapUp(e: MotionEvent): Boolean {
+			if (!tracking) return false
+			if (startedOnLabel) onAll() else performClick()
+			return true
+		}
 		override fun onLongPress(e: MotionEvent) {
 			if (tracking) performLongClick()
 		}
@@ -304,6 +311,7 @@ internal class GroupCoverPager(
 		if (event.actionMasked == MotionEvent.ACTION_DOWN) {
 			if (current == null || !canSwipe()) return false
 			settling?.end()
+			startedOnLabel = groupCard?.hitsGroupLabel(event.x, event.y) == true
 			tracking = true
 			horizontal = null
 			fling = 0
@@ -336,6 +344,14 @@ internal class GroupCoverPager(
 
 	override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
 		super.onInitializeAccessibilityNodeInfo(info)
+		groupCard?.let { card ->
+			val member = members.getOrNull(activePage).takeIf { canSwipe() }
+			val openGroup = context.getString(R.string.library_group_open, card.contentDescription)
+			info.contentDescription = "${card.contentDescription}, $contentDescription"
+			val action = if (member == null) openGroup else context.getString(R.string.library_group_open_member)
+			info.addAction(AccessibilityNodeInfo.AccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK, action))
+			if (member != null) info.addAction(AccessibilityNodeInfo.AccessibilityAction(R.id.card_cover, openGroup))
+		}
 		if (pageCount > 1 && canSwipe()) {
 			info.isScrollable = true
 			info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD)
@@ -344,6 +360,7 @@ internal class GroupCoverPager(
 	}
 
 	override fun performAccessibilityAction(action: Int, arguments: Bundle?): Boolean = when (action) {
+		R.id.card_cover -> groupCard?.performClick() == true
 		AccessibilityNodeInfo.ACTION_SCROLL_FORWARD -> advance(1)
 		AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD -> advance(-1)
 		else -> super.performAccessibilityAction(action, arguments)

@@ -1664,7 +1664,10 @@ class FavouritesListFragment : MangaListFragment() {
 				val child = parent.getChildAt(index)
 				if (child.id == R.id.empty_view || child.height < minCardHeight) continue
 				val viewType = parent.getChildViewHolder(child).itemViewType
-				val glow = if (viewType == ListItemType.MANGA_GRID.ordinal) shouldDrawGlow else otherRowsGlow
+				val glow = when (viewType) {
+					ListItemType.MANGA_GRID.ordinal, ListItemType.LIBRARY_GROUP_GRID.ordinal -> shouldDrawGlow
+					else -> otherRowsGlow
+				}
 				if (!glow && !shouldDrawStroke) continue
 				if (child.findViewById<View>(R.id.chips_tags) != null) continue
 				if (glow) {

@@ -40,6 +40,8 @@ data class LibraryGroupGridModel(
 	override val isPinned: Boolean = false,
 	val gridSize: Int = 100,
 	val increasedSpacing: Boolean = false,
+	val titleOverCover: Boolean = true,
+	val coverOnly: Boolean = false,
 ) : LibraryGroupUiModel {
 
 	internal val coverRatio: Float

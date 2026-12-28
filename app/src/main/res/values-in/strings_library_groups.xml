@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<string name="library_group_open_member">Buka manga</string>
+	<string name="library_group_open">Buka grup: %1$s</string>
+	<string name="library_group_pinned">Disematkan</string>
+	<string name="library_group_not_pinned">Tidak disematkan</string>
+	<string name="library_group_manage">Kelola grup</string>
+	<plurals name="library_group_members">
+		<item quantity="other">%1$d manga</item>
+	</plurals>
+</resources>

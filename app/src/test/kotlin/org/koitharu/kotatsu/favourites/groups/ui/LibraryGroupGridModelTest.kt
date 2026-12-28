@@ -9,7 +9,8 @@ class LibraryGroupGridModelTest {
 	private val item = LibraryGroupGridModel(LibraryGroup(1, "Group", null, emptyList(), 0))
 
 	@Test fun sizeAndSpacingRebindWithoutReplacingTheGroup() {
-		for (changed in listOf(item.copy(gridSize = 50), item.copy(increasedSpacing = true))) {
+		for (changed in listOf(item.copy(gridSize = 50), item.copy(increasedSpacing = true),
+			item.copy(titleOverCover = false), item.copy(coverOnly = true))) {
 			assertTrue(item.areItemsTheSame(changed))
 			assertNotEquals(item, changed)
 			assertNull(changed.getChangePayload(item))

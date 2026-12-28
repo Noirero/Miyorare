@@ -10,6 +10,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.isActive
+import org.koitharu.kotatsu.core.db.dao.NORMAL_EXPORT_OWNER
 import org.koitharu.kotatsu.core.db.entity.MangaWithTags
 
 @Dao
@@ -32,13 +33,9 @@ abstract class BookmarksDao {
 
 	@Query(
 		"""
-		SELECT DISTINCT bookmarks.manga_id FROM bookmarks
-		WHERE (
-			EXISTS(SELECT 1 FROM favourite_categories private_isolation_mode WHERE private_isolation_mode.category_id = -2147483000 AND private_isolation_mode.space = -1 AND private_isolation_mode.deleted_at = 0)
-			OR NOT EXISTS(SELECT 1 FROM private_favourites pf WHERE pf.manga_id = bookmarks.manga_id AND pf.deleted_at = 0)
-			OR EXISTS(SELECT 1 FROM favourites f WHERE f.manga_id = bookmarks.manga_id AND f.deleted_at = 0)
-		)
-		ORDER BY bookmarks.manga_id
+		SELECT DISTINCT item.manga_id FROM bookmarks AS item
+		WHERE $NORMAL_EXPORT_OWNER
+		ORDER BY item.manga_id
 		LIMIT :limit
 		""",
 	)
@@ -46,14 +43,9 @@ abstract class BookmarksDao {
 
 	@Query(
 		"""
-		SELECT DISTINCT bookmarks.manga_id FROM bookmarks
-		WHERE bookmarks.manga_id > :afterMangaId
-			AND (
-				EXISTS(SELECT 1 FROM favourite_categories private_isolation_mode WHERE private_isolation_mode.category_id = -2147483000 AND private_isolation_mode.space = -1 AND private_isolation_mode.deleted_at = 0)
-				OR NOT EXISTS(SELECT 1 FROM private_favourites pf WHERE pf.manga_id = bookmarks.manga_id AND pf.deleted_at = 0)
-				OR EXISTS(SELECT 1 FROM favourites f WHERE f.manga_id = bookmarks.manga_id AND f.deleted_at = 0)
-			)
-		ORDER BY bookmarks.manga_id
+		SELECT DISTINCT item.manga_id FROM bookmarks AS item
+		WHERE item.manga_id > :afterMangaId AND $NORMAL_EXPORT_OWNER
+		ORDER BY item.manga_id
 		LIMIT :limit
 		""",
 	)
@@ -62,9 +54,9 @@ abstract class BookmarksDao {
 	@Transaction
 	@Query(
 		"""
-		SELECT * FROM manga JOIN bookmarks ON bookmarks.manga_id = manga.manga_id
-		WHERE bookmarks.manga_id IN (:mangaIds)
-		ORDER BY bookmarks.manga_id, bookmarks.page_id
+		SELECT * FROM manga JOIN bookmarks AS item ON item.manga_id = manga.manga_id
+		WHERE item.manga_id IN (:mangaIds) AND $NORMAL_EXPORT_OWNER
+		ORDER BY item.manga_id, item.page_id
 		""",
 	)
 	abstract suspend fun findAllForBackup(

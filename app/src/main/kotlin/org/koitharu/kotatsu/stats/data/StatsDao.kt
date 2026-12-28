@@ -10,6 +10,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.isActive
+import org.koitharu.kotatsu.core.db.dao.NORMAL_EXPORT_OWNER
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
 
 @Dao
@@ -110,11 +111,8 @@ abstract class StatsDao {
 
 	@Query(
 		"""
-		SELECT * FROM stats
-		WHERE verified_normal = 1 AND (
-			NOT EXISTS(SELECT 1 FROM private_favourites pf WHERE pf.manga_id = stats.manga_id AND pf.deleted_at = 0)
-			OR EXISTS(SELECT 1 FROM favourites f WHERE f.manga_id = stats.manga_id AND f.deleted_at = 0)
-		)
+		SELECT * FROM stats AS item
+		WHERE verified_normal = 1 AND $NORMAL_EXPORT_OWNER
 		ORDER BY started_at, manga_id
 		LIMIT :limit
 		""",
@@ -123,12 +121,9 @@ abstract class StatsDao {
 
 	@Query(
 		"""
-		SELECT * FROM stats
+		SELECT * FROM stats AS item
 		WHERE verified_normal = 1 AND (started_at > :afterStartedAt OR (started_at = :afterStartedAt AND manga_id > :afterMangaId))
-			AND (
-				NOT EXISTS(SELECT 1 FROM private_favourites pf WHERE pf.manga_id = stats.manga_id AND pf.deleted_at = 0)
-				OR EXISTS(SELECT 1 FROM favourites f WHERE f.manga_id = stats.manga_id AND f.deleted_at = 0)
-			)
+			AND $NORMAL_EXPORT_OWNER
 		ORDER BY started_at, manga_id
 		LIMIT :limit
 		""",
