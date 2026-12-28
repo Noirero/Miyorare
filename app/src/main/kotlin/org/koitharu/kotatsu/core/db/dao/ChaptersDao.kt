@@ -104,6 +104,17 @@ abstract class ChaptersDao {
 	@Query("DELETE FROM chapters WHERE manga_id = :mangaId")
 	protected abstract suspend fun deleteAll(mangaId: Long)
 
+	@Query("INSERT OR IGNORE INTO private_chapter_cache(manga_id) VALUES (:mangaId)")
+	abstract suspend fun markPrivateCache(mangaId: Long)
+
+	@Query("""DELETE FROM private_chapter_cache WHERE NOT EXISTS
+		(SELECT 1 FROM chapters c WHERE c.manga_id = private_chapter_cache.manga_id)""")
+	protected abstract suspend fun clearExpiredOrigins()
+
+	@Query("""DELETE FROM private_chapter_cache WHERE manga_id IN (:ids) AND NOT EXISTS
+		(SELECT 1 FROM chapters c WHERE c.manga_id = private_chapter_cache.manga_id)""")
+	protected abstract suspend fun clearExpiredOrigins(ids: Collection<Long>)
+
 	/** Cached chapters are internal data; Private membership pins them just like History/Normal. */
 	@Query(
 		"""
@@ -128,6 +139,7 @@ abstract class ChaptersDao {
 	open suspend fun gc(recentDetailsCutoff: Long) {
 		resetInitializedForGcAll(recentDetailsCutoff)
 		gcAll(recentDetailsCutoff)
+		clearExpiredOrigins()
 	}
 
 	/**
@@ -149,6 +161,7 @@ abstract class ChaptersDao {
 		for (chunk in mangaIds.chunked(GC_CHUNK_SIZE)) {
 			resetInitializedForGcChunk(chunk, recentDetailsCutoff)
 			gcChunk(chunk, recentDetailsCutoff)
+			clearExpiredOrigins(chunk)
 		}
 	}
 
@@ -214,6 +227,8 @@ abstract class ChaptersDao {
 	open suspend fun replaceAll(mangaId: Long, entities: Collection<ChapterEntity>) {
 		deleteAll(mangaId)
 		insert(entities)
+		// A refresh or import can retain old chapters. Only an empty cache retires its origin.
+		if (entities.isEmpty()) clearExpiredOrigins(listOf(mangaId))
 		markInitialized(mangaId)
 	}
 

@@ -170,12 +170,12 @@ class GoogleDriveSyncRepository @Inject constructor(
 			// Scrub those rows BEFORE every merge/apply. Privacy deliberately overrides per-section sync
 			// toggles and deletion-sync preferences: a disabled section may be preserved in the cloud, but
 			// it must never preserve a title the current device has explicitly isolated in Private.
-			val privateOnlyIds = database.getMangaDao().privateOnlyExportIds().toSet()
-			val safeRemotes = remotes.map { it.normalJourneyOnly(privateOnlyIds) }
+			val (privateOnlyIds, privateCache) = database.driveExportOwners()
+			val safeRemotes = remotes.map { it.normalJourneyOnly(privateOnlyIds, privateCache) }
 			val combinedRemote = SyncMerger.combine(safeRemotes)
 			val scrubbedRemote = combinedRemote?.scrubPrivateOnly(privateOnlyIds)
 			val privacyScrubbed = scrubbedRemote !== combinedRemote || active.any {
-				it.second.normalJourneyOnly(privateOnlyIds) !== it.second
+				it.second.normalJourneyOnly(privateOnlyIds, privateCache) !== it.second
 			}
 
 			// Remap BEFORE the merge and the unchanged-check: remote category ids come from another
@@ -190,7 +190,7 @@ class GoogleDriveSyncRepository @Inject constructor(
 			)
 
 			val configResult = buildMergedConfig(remote?.config, enabled, now)
-			val merged = buildMergedSnapshot(remote, configResult.config, now).scrubPrivateOnly(privateOnlyIds)
+			val merged = buildMergedSnapshot(remote, configResult.config, now).scrubPrivateOnly(privateOnlyIds, privateCache)
 			Log.i(
 				TAG,
 				"merged: fav=${merged.favourites.size} hist=${merged.history.size} cat=${merged.categories.size} " +
@@ -200,7 +200,8 @@ class GoogleDriveSyncRepository @Inject constructor(
 
 			// Trim tombstones past the retention horizon from what we upload so the file can't grow
 			// without bound; local rows are GC'd to match just below.
-			val upload = pruneTombstones(merged, now).scrubPrivateOnly(database.getMangaDao().privateOnlyExportIds().toSet())
+			val (isolated, cache) = database.driveExportOwners()
+			val upload = pruneTombstones(merged, now).scrubPrivateOnly(isolated, cache)
 
 			// Nothing to push (single readable file, byte-identical content)? Skip the upload entirely.
 			// A privacy scrub MUST force a write even if the sanitized in-memory snapshots are otherwise
@@ -221,7 +222,8 @@ class GoogleDriveSyncRepository @Inject constructor(
 					}
 				}
 				// Ownership can change while the Drive version request is in flight.
-				val payload = json.encodeDrivePayload(upload, database.getMangaDao().privateOnlyExportIds().toSet())
+				val (finalIds, finalCache) = database.driveExportOwners()
+				val payload = json.encodeDrivePayload(upload, finalIds, finalCache)
 				val fileId = api.upload(token, payload, canonical?.id)
 				Log.i(TAG, "uploaded ${payload.size} bytes to $fileId")
 				// Collapse first-run duplicates, but ONLY ones we decoded — their data is now merged into
@@ -951,4 +953,10 @@ class GoogleDriveSyncRepository @Inject constructor(
 		/** Max times to re-merge when another device writes the file mid-sync, before a best-effort write. */
 		const val MAX_CONFLICT_RETRIES = 3
 	}
+}
+
+// A history GC can move evidence between the two lookups. Read them at the same instant.
+internal suspend fun MangaDatabase.driveExportOwners() = withTransaction {
+	val dao = getMangaDao()
+	dao.privateOnlyExportIds().toSet() to dao.privateCacheOnlyIds().toSet()
 }

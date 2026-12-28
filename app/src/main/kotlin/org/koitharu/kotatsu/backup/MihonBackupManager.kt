@@ -917,6 +917,10 @@ class MihonBackupManager @Inject constructor(
       val existingChapters = chaptersDao.findAll(ids).groupBy { it.mangaId }
       pending.forEach { item ->
         restoreChapters(item.manga.id, item.chapters, existingChapters[item.manga.id].orEmpty())
+        // Non-library entries with no progress create neither a favourite nor a history row.
+        if (target == MihonRestoreTarget.PRIVATE && item.chapters.isNotEmpty()) {
+          chaptersDao.markPrivateCache(item.manga.id)
+        }
       }
 
       val historyDao = db.getHistoryDao()

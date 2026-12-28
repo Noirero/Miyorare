@@ -80,6 +80,8 @@ import org.koitharu.kotatsu.backup.local.data.LocalBackupRepository
 import org.koitharu.kotatsu.backup.local.data.GuardedAutoBackupAgent
 import org.koitharu.kotatsu.backup.local.data.RestoredTrackerProgress
 import org.koitharu.kotatsu.backup.local.data.model.MangaBackup
+import org.koitharu.kotatsu.backup.local.data.model.MangaWithChaptersBackup
+import org.koitharu.kotatsu.backup.local.data.model.ReaderJourneyBackup
 import org.koitharu.kotatsu.backup.local.domain.BackupSection
 import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.bookmarks.data.BookmarkEntity
@@ -108,6 +110,7 @@ import org.koitharu.kotatsu.stats.ui.StatsViewModel
 import org.koitharu.kotatsu.sync.data.model.SyncFavourite
 import org.koitharu.kotatsu.sync.data.model.SyncSnapshot
 import org.koitharu.kotatsu.sync.domain.SyncMerger
+import org.koitharu.kotatsu.sync.domain.driveExportOwners
 import org.koitharu.kotatsu.sync.domain.encodeDrivePayload
 import org.koitharu.kotatsu.sync.domain.expandFavouriteDeletions
 import org.koitharu.kotatsu.tracker.data.TrackEntity
@@ -657,6 +660,113 @@ class LocalBackupIdentityTest {
 			assertTrue(database.getStatsDao().findAll(id).isEmpty())
 		} finally {
 			File(checkNotNull(uri.path)).delete()
+		}
+	}
+
+	@Test
+	fun normalExportsKeepCacheEvidenceAcrossHistoryGcAndAgreeOnJourneyAwards() = runTest {
+		val source = 910740000000042L
+		val item = MihonBackupManga(
+			source = source, url = "/fixture/unread", title = "UnlistedUnreadFixture", favorite = false,
+			chapters = listOf(MihonBackupChapter(url = "/fixture/unread/1", name = "UnreadFixtureChapter")),
+		)
+		val imported = mihonMangaId("MIHON_$source", item.url)
+		val uri = writeReportingFixture(MihonBackup(backupManga = listOf(item)))
+		try {
+			val options = MihonBackupManager.Options(appSettings = false, sourceSettings = false, extensionRepoSettings = false)
+			mihonBackupManagerProvider.get().restoreBackup(uri, options, MihonRestoreTarget.PRIVATE)
+		} finally {
+			File(checkNotNull(uri.path)).delete()
+		}
+		val history = database.getHistoryDao()
+		val chapters = database.getChaptersDao()
+		assertNull(history.findIncludingDeleted(imported))
+		assertTrue(database.getPrivateFavouritesDao().findCategoriesIds(imported).isEmpty())
+		assertEquals("UnreadFixtureChapter", chapters.findAll(imported).single().title)
+
+		val active = 81001L
+		val deleted = 81002L
+		val dual = 81003L
+		val normal = 81004L
+		val removedFavourite = 81005L
+		val unknown = 81006L
+		val privateOnly = 81007L
+		val normalCategory = database.getFavouriteCategoriesDao().insert(category("Normal fixture", 1))
+		val privateCategory = database.getFavouriteCategoriesDao().insert(category("Private fixture", 2, FavouriteSpace.PRIVATE))
+		for (id in active..privateOnly) {
+			val owner = manga(id, "Fixture$id", "/fixture/$id")
+			database.getMangaDao().upsert(owner)
+			chapters.replaceAll(id, listOf(ChapterEntity(id, id, "Chapter$id", 1f, 0, "/c/$id", null, 1, null, owner.source, 0)))
+			if (id == dual || id == normal) database.getFavouritesDao().upsert(FavouriteEntity(id, normalCategory, 1, false, 1, 0))
+			if (id == dual || id == removedFavourite || id == privateOnly) {
+				database.getPrivateFavouritesDao().upsert(
+					PrivateFavouriteEntity(id, privateCategory, 1, false, 1, if (id == removedFavourite) 5L else 0L),
+				)
+			}
+			if (id == active || id == deleted || id == dual) {
+				history.upsert(HistoryEntity(id, 1, 2, id, 1, 0f, 0f, 0, 1, 1))
+			}
+		}
+		history.delete(deleted)
+		chapters.markPrivateCache(dual)
+		val journey = database.getReaderJourneyDao()
+		for (id in (active..privateOnly).toList() + imported) journey.awardCompletion(id, 1, false, 0, 10, 123)
+		// A remote snapshot may still contain all the older Normal awards.
+		val stale = SyncSnapshot(readerJourney = journey.getAllChapterAwards().map(::ReaderJourneyBackup))
+		assertEquals(8, stale.readerJourney.size)
+		val allowed = setOf(dual, normal, removedFavourite, unknown)
+		val json = Json { encodeDefaults = true }
+		suspend fun checkExports() {
+			val entries = exportEntries()
+			val zip = json.decodeFromString<List<MangaWithChaptersBackup>>(entries.getValue("chapters"))
+			assertEquals(allowed, zip.map { it.manga.id }.toSet())
+			assertEquals(allowed, zip.map { it.chapters.single().mangaId }.toSet())
+			assertFalse(entries.values.any { item.url in it || item.title in it || "UnreadFixtureChapter" in it })
+			val awards = json.decodeFromString<List<ReaderJourneyBackup>>(entries.getValue("reader_journey"))
+			assertEquals(allowed, awards.map { it.mangaId }.toSet())
+			assertEquals(allowed, journey.normalAwardsForExport().map { it.mangaId }.toSet())
+			val (isolated, cache) = database.driveExportOwners()
+			val payload = json.encodeDrivePayload(stale, isolated, cache).decodeToString()
+			assertEquals(allowed, json.decodeFromString<SyncSnapshot>(payload).readerJourney.map { it.mangaId }.toSet())
+			checkAutoBackup(allowed, setOf(dual, normal))
+		}
+		assertTrue(checkNotNull(history.findIncludingDeleted(deleted)).deletedAt > 0)
+		checkExports()
+		history.gc(Long.MAX_VALUE)
+		assertNull(history.findIncludingDeleted(deleted))
+		assertTrue(chapters.hasAny(deleted))
+		checkExports()
+		chapters.replaceAll(imported, chapters.findAll(imported))
+		assertTrue(imported in database.getMangaDao().privateCacheOnlyIds())
+		chapters.gc(listOf(imported))
+		assertFalse(chapters.hasAny(imported))
+		assertEquals(listOf(deleted), database.getMangaDao().privateCacheOnlyIds())
+		chapters.gc(Long.MAX_VALUE)
+		assertFalse(chapters.hasAny(deleted))
+		assertTrue(database.getMangaDao().privateCacheOnlyIds().isEmpty())
+	}
+
+	private fun checkAutoBackup(awards: Set<Long>, cached: Set<Long>) {
+		val context = InstrumentationRegistry.getInstrumentation().targetContext
+		val dir = java.nio.file.Files.createTempDirectory(context.cacheDir.toPath(), "export").toFile()
+		val agent = object : GuardedAutoBackupAgent() {
+			init { attachBaseContext(context) }
+		}
+		try {
+			val source = File(checkNotNull(database.openHelper.readableDatabase.path))
+			val staged = File(dir, "staged")
+			agent.prepareNormalCopy(source, File(dir, "scratch"), staged)
+			android.database.sqlite.SQLiteDatabase.openDatabase(staged.path, null, android.database.sqlite.SQLiteDatabase.OPEN_READONLY).use { db ->
+				fun ids(table: String) = db.rawQuery("SELECT manga_id FROM $table", null).use { rows ->
+					buildSet { while (rows.moveToNext()) add(rows.getLong(0)) }
+				}
+				assertEquals(awards, ids("reader_journey_chapters"))
+				assertEquals(cached, ids("chapters"))
+				assertEquals(cached, ids("manga"))
+				assertTrue(ids("private_chapter_cache").isEmpty())
+			}
+		} finally {
+			dir.deleteRecursively()
 		}
 	}
 
