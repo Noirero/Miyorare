@@ -120,7 +120,7 @@ class ChapterProgressRepository @Inject constructor(
                 (isNewVisit && visitToken <= activeVisit.second) ||
                 (!isNewVisit && activeVisit != (stamp to visitToken) && !continuesNewVisit)
             )) return@withLock
-            if (settings.getChapterReadOverrides(manga.id)[state.chapterId] == false) return@withLock
+            if (settings.getChapterReadOverrides(manga.id, space)[state.chapterId] == false) return@withLock
             database.withTransaction {
                 if (!database.getMangaDao().contains(manga.id)) {
                     val tags = manga.tags.toEntities()

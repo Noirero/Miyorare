@@ -68,21 +68,20 @@ class KotatsuMangaMigrator @Inject constructor(
 			"Migration target manga already has a different note"
 		}
 
-		val migratedReadOverrides = LinkedHashMap<Long, Boolean>()
-		for ((oldChapterId, isRead) in settings.getChapterReadOverrides(oldId)) {
-			val migratedChapterId = migrateChapterId(oldChapterId)
-			val previous = migratedReadOverrides.put(migratedChapterId, isRead)
-			require(previous == null || previous == isRead) {
-				"Migration collapses conflicting chapter read overrides onto chapter id=$migratedChapterId"
+		val migratedReadOverrides = FavouriteSpace.entries.associateWith { space ->
+			val mapped = LinkedHashMap<Long, Boolean>()
+			for ((oldChapterId, isRead) in settings.getChapterReadOverrides(oldId, space)) {
+				val migratedChapterId = migrateChapterId(oldChapterId)
+				val previous = mapped.put(migratedChapterId, isRead)
+				require(previous == null || previous == isRead) {
+					"Migration collapses conflicting chapter read overrides onto chapter id=$migratedChapterId"
+				}
 			}
-		}
-		val targetReadOverrides = settings.getChapterReadOverrides(newId)
-		require(
-			migratedReadOverrides.isEmpty() ||
-				targetReadOverrides.isEmpty() ||
-				targetReadOverrides == migratedReadOverrides,
-		) {
-			"Migration target manga already has different chapter read overrides"
+			val target = settings.getChapterReadOverrides(newId, space)
+			require(mapped.isEmpty() || target.isEmpty() || target == mapped) {
+				"Migration target manga already has different chapter read overrides"
+			}
+			mapped
 		}
 
 		val newManga = oldManga.copy(id = newId, url = newUrl, source = newSource, chapters = migratedChapters)
@@ -276,10 +275,11 @@ class KotatsuMangaMigrator @Inject constructor(
 
 		if (oldNote != null) notesRepository.set(newId, oldNote)
 		notesRepository.set(oldId, null)
-		if (migratedReadOverrides.isNotEmpty()) {
-			settings.setChapterReadOverrides(newId, migratedReadOverrides)
+		for ((space, overrides) in migratedReadOverrides) {
+			if (overrides.isEmpty()) continue
+			settings.setChapterReadOverrides(newId, overrides, space)
+			settings.setChapterReadOverrides(oldId, emptyMap(), space)
 		}
-		settings.setChapterReadOverrides(oldId, emptyMap())
 		return newId
 	}
 }

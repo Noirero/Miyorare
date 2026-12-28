@@ -80,7 +80,7 @@ class MangaListMapper @Inject constructor(
 		val saved = if (options.isBadgeEnabled(SAVED)) downloads.getKnownDownloadedIds(space, manga.map { it.id }) else emptySet()
 		val sources = savedSources(saved)
 		val overrides = dataRepository.getOverrides()
-		val unreadSnapshot = getUnreadSnapshot(manga, mode, options, flags)
+		val unreadSnapshot = getUnreadSnapshot(manga, mode, options, flags, space)
 		manga.mapTo(destination) {
 			toListModelImpl(
 				manga = it,
@@ -286,17 +286,18 @@ class MangaListMapper @Inject constructor(
 		mode: ListMode,
 		@Options options: Int,
 		@Flags flags: Int,
+		space: FavouriteSpace = FavouriteSpace.NORMAL,
 	): FavouriteUnreadCounter.Snapshot? {
 		if (flags and NO_MODERN_READING_STATE != 0 || !options.isBadgeEnabled(PROGRESS)) return null
 		if (settings.progressIndicatorMode == CHAPTERS_READ) {
-			return favouriteUnreadCounter.getSnapshot(manga.map { it.id }, includeUnread = true,
+			return favouriteUnreadCounter.getSnapshot(manga.map { it.id }, includeUnread = true, space = space,
                 legacyNovelIds = manga.asSequence().filter { it.isNovelContent }.map { it.id }.toSet())
 		}
 		if (settings.miyorareDesignStyle != MiyorareDesignStyle.MODERN) {
 			return null
 		}
 		if (mode != ListMode.GRID && mode != ListMode.COVER_ONLY) return null
-		return favouriteUnreadCounter.getSnapshot(manga.map { it.id }, includeUnread = true,
+		return favouriteUnreadCounter.getSnapshot(manga.map { it.id }, includeUnread = true, space = space,
                 legacyNovelIds = manga.asSequence().filter { it.isNovelContent }.map { it.id }.toSet())
 	}
 

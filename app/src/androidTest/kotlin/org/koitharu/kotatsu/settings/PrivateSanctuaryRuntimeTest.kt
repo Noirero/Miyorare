@@ -3,53 +3,62 @@ package org.koitharu.kotatsu.settings
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.size
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
-import androidx.compose.ui.test.click
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.preference.PreferenceManager
 import androidx.test.platform.app.InstrumentationRegistry
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.koitharu.kotatsu.R
+import org.koitharu.kotatsu.backup.local.data.RestoreQuarantine
 import org.koitharu.kotatsu.core.prefs.MiyorareAppearance
 import org.koitharu.kotatsu.core.prefs.MiyorareDesignStyle
+import org.koitharu.kotatsu.core.prefs.MiyorareModernPaletteSource
+import org.koitharu.kotatsu.core.prefs.MiyorareThemePreset
 import org.koitharu.kotatsu.core.prefs.PrivateFavouritesThemePreset
 import org.koitharu.kotatsu.core.prefs.VisualEffectLevel
 import org.koitharu.kotatsu.core.ui.PrivateFavouritesVisualResolver
+import org.koitharu.kotatsu.core.ui.resolveMiyorareThemeColors
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesProtection
 import org.koitharu.kotatsu.settings.compose.LocalPrivateSettingsThemeSnapshot
 import org.koitharu.kotatsu.settings.compose.MiyorareSettingsTheme
-import org.koitharu.kotatsu.settings.compose.PrivateSettingsThemeSnapshot
 import org.koitharu.kotatsu.settings.compose.PrivateSanctuaryTreatment
+import org.koitharu.kotatsu.settings.compose.PrivateSettingsThemeSnapshot
 import org.koitharu.kotatsu.settings.compose.SanctuaryRole
 import org.koitharu.kotatsu.settings.compose.sanctuaryAssets
-import kotlin.math.abs
-import kotlin.math.roundToInt
 
 /** Synthetic presentation fixtures only: no changes to security stores or real Private data. */
 class PrivateSanctuaryRuntimeTest {
@@ -57,10 +66,51 @@ class PrivateSanctuaryRuntimeTest {
 	private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
 
 	@Test
+	fun customRedRestoreQuarantine() = checkRestoreQuarantine(MiyorareThemePreset.CUSTOM)
+
+	@Test
+	fun emeraldRestoreQuarantine() = checkRestoreQuarantine(MiyorareThemePreset.EMERALD)
+
+	private fun checkRestoreQuarantine(preset: MiyorareThemePreset) {
+		val colors = resolveMiyorareThemeColors(
+			MiyorareModernPaletteSource.MATCH_THEME, preset, "#D62232",
+			darkTheme = false, amoled = false, effectLevel = VisualEffectLevel.BALANCED,
+		).colorScheme
+		val state = mutableStateOf(RestoreQuarantine.State.AVAILABLE)
+		var requests = 0
+		compose.setContent {
+			MaterialTheme(colorScheme = colors) {
+				Column {
+					RestoreQuarantineItem(state.value) { requests++ }
+				}
+			}
+		}
+		fun textColor(text: String): Int {
+			val layouts = mutableListOf<TextLayoutResult>()
+			compose.onNodeWithText(text, useUnmergedTree = true)
+				.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+			return layouts.single().layoutInput.style.color.toArgb()
+		}
+		val action = context.getString(R.string.android_restore_action)
+		assertEquals(colors.onSurface.toArgb(), textColor(action))
+		assertEquals(colors.onSurfaceVariant.toArgb(), textColor(context.getString(R.string.android_restore_scope)))
+		compose.onNodeWithText(action).performClick()
+		compose.runOnIdle {
+			assertEquals(1, requests)
+			state.value = RestoreQuarantine.State.RECOVERED
+		}
+		compose.onNodeWithText(action).assertDoesNotExist()
+		compose.onNodeWithText(context.getString(R.string.android_restore_retention), substring = true).assertExists()
+		compose.runOnIdle { state.value = RestoreQuarantine.State.INCOMPLETE }
+		compose.onNodeWithText(action).assertDoesNotExist()
+	}
+
+	@Test
 	fun actualSettingsRowsKeepThemeSelectionAndControlledInteractions() {
 		val prefs = PreferenceManager.getDefaultSharedPreferences(context)
 		val key = MiyorareAppearance.KEY_DESIGN_STYLE
 		val old = prefs.getString(key, null)
+		val existed = prefs.contains(key)
 		val theme = mutableStateOf(PrivateFavouritesThemePreset.MIYORARE)
 		val protection = mutableStateOf(PrivateFavouritesProtection.NONE)
 		val allow = mutableStateOf(false)
@@ -112,7 +162,9 @@ class PrivateSanctuaryRuntimeTest {
 			compose.runOnIdle { assertEquals(1, downloadCallbacks) }
 			compose.onNodeWithText("/synthetic/private/download-root").assertExists()
 		} finally {
-			prefs.edit().apply { if (old == null) remove(key) else putString(key, old) }.commit()
+			assertTrue(prefs.edit().apply { if (!existed) remove(key) else putString(key, old) }.commit())
+			assertEquals(existed, prefs.contains(key))
+			assertEquals(old, prefs.getString(key, null))
 		}
 	}
 

@@ -409,8 +409,7 @@ class ReaderViewModel @Inject constructor(
     private suspend fun chapterResumeState(chapterId: Long): ReaderState {
         val manga = getMangaOrNull() ?: return ReaderState(chapterId, 0, 0)
         if ((!manga.isNovelContent || pdfUrl(chapterId) != null) &&
-            (settings.getChapterReadOverrides(manga.id)[chapterId] == false ||
-                settings.getChapterPageResetStamp(manga.id, chapterId, favouriteSpace.dbValue) < 0)
+            settings.shouldResetChapterPage(manga.id, chapterId, favouriteSpace)
         ) {
             return ReaderState(chapterId, 0, 0)
         }
@@ -421,7 +420,7 @@ class ReaderViewModel @Inject constructor(
         val saved = chapterProgressRepository.get(manga.id, favouriteSpace, key, chapterId)
         if (saved != null) return ReaderState(chapterId, saved.page, saved.scroll)
         // Only the current legacy History cursor is known; never infer visits to older chapters.
-        val history = historyRepository.getOne(manga)
+        val history = historyRepository.getOne(manga, favouriteSpace)
         return if (history?.chapterId == chapterId) ReaderState(history) else ReaderState(chapterId, 0, 0)
     }
 
@@ -1391,9 +1390,7 @@ class ReaderViewModel @Inject constructor(
             // Resume the selected physical version, never a cursor from another version or source.
             // An explicit valid chapter/page tap remains authoritative below.
             val chapterId = selectedChapter.id
-            if (settings.getChapterReadOverrides(manga.id)[chapterId] == false ||
-                settings.getChapterPageResetStamp(manga.id, chapterId, favouriteSpace.dbValue) < 0
-            ) return ReaderState(chapterId, 0, 0)
+            if (settings.shouldResetChapterPage(manga.id, chapterId, favouriteSpace)) return ReaderState(chapterId, 0, 0)
             val key = resolveChapterPersonalKey(selectedChapter, details.sourceManga.chapters.orEmpty())
             val saved = chapterProgressRepository.get(manga.id, favouriteSpace, key, chapterId)
             if (saved != null) return ReaderState(chapterId, saved.page, saved.scroll)
@@ -1409,8 +1406,7 @@ class ReaderViewModel @Inject constructor(
                     // Do not bypass manual unread by treating it as an explicit page.
                     val isHistoryResume = savedStateHandle.get<Boolean>(ReaderIntent.EXTRA_HISTORY_RESUME) == true
                     return if (isHistoryResume && (!manga.isNovelContent || pdfUrl(requestedState.chapterId) != null) &&
-                        (settings.getChapterReadOverrides(manga.id)[requestedState.chapterId] == false ||
-                            settings.getChapterPageResetStamp(manga.id, requestedState.chapterId, favouriteSpace.dbValue) < 0)
+                        settings.shouldResetChapterPage(manga.id, requestedState.chapterId, favouriteSpace)
                     ) ReaderState(requestedState.chapterId, 0, 0) else requestedState
                 }
                 !isLoaded -> return null
@@ -1419,12 +1415,11 @@ class ReaderViewModel @Inject constructor(
 
         val requestedBranch: String? = savedStateHandle[ReaderIntent.EXTRA_BRANCH]
         // continue reading
-        val history = historyRepository.getOne(manga)
+        val history = historyRepository.getOne(manga, favouriteSpace)
         if (history != null) {
             val chapter = manga.findChapterById(history.chapterId)
             val resume = if ((!manga.isNovelContent || pdfUrl(history.chapterId) != null) &&
-                (settings.getChapterReadOverrides(manga.id)[history.chapterId] == false ||
-                    settings.getChapterPageResetStamp(manga.id, history.chapterId, favouriteSpace.dbValue) < 0)
+                settings.shouldResetChapterPage(manga.id, history.chapterId, favouriteSpace)
             ) ReaderState(history.chapterId, 0, 0) else ReaderState(history)
             when {
                 chapter == null -> if (!isLoaded) return null

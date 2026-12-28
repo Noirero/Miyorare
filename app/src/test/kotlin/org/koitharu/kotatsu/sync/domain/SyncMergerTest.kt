@@ -9,6 +9,7 @@ import org.junit.Test
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
+import org.koitharu.kotatsu.backup.local.data.model.BackupPrimitive
 import org.koitharu.kotatsu.backup.local.data.model.BookmarkBackup
 import org.koitharu.kotatsu.backup.local.data.model.MangaBackup
 import org.koitharu.kotatsu.backup.local.data.model.ReaderAchievementBackup
@@ -25,6 +26,22 @@ import org.koitharu.kotatsu.sync.data.model.SyncSnapshot
 import org.koitharu.kotatsu.sync.data.model.SyncTrack
 
 class SyncMergerTest {
+
+	@Test
+	fun `Drive strips private chapter flags even for a shared title and a remote-only config`() {
+		val normal = "chapter_read_overrides_-72"
+		val flags = BackupPrimitive.StringSetValue(setOf("17:1"))
+		val remote = SyncSnapshot(config = SyncConfig(settings = mapOf(
+			normal to flags, "${normal}_1" to BackupPrimitive.StringSetValue(setOf("17:0")),
+		)))
+		val json = Json { encodeDefaults = true }
+		val payload = json.encodeDrivePayload(remote, emptySet()).decodeToString()
+		assertTrue("${normal}_1" in checkNotNull(remote.partitionFavouriteDeletions().config).settings)
+		assertFalse("17:0" in payload)
+		val received = json.decodeFromString<SyncSnapshot>(payload)
+		assertEquals(mapOf(normal to flags), received.config?.settings)
+		assertSame(received, received.scrubPrivateOnly(emptySet()))
+	}
 
 	@Test
 	fun `final Drive payload removes private metadata and propagates only the deletion key`() {

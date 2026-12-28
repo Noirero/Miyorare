@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="android_restore_title">Android backup in quarantine</string>
+    <string name="android_restore_retention">The original stays on this device, even after recovery. Backups exclude it. Clearing app data or uninstalling deletes it. Reinstalling cannot bring back this local copy.</string>
+    <string name="android_restore_available">Normal data was restored. Other data is held separately.</string>
+    <string name="android_restore_normal">Normal data was restored. No Private categories or older Journey balance were found for recovery.</string>
+    <string name="android_restore_held">Normal data could not be installed safely. You can try separate recovery below.</string>
+    <string name="android_restore_incomplete">The files are incomplete or ambiguous. Recovery requires a complete backup.</string>
+    <string name="android_restore_action">Recover Private and older XP</string>
+    <string name="android_restore_scope">Unlock protected Private and verify your identity on this device to add active Private categories and favourites and merge older Journey XP. History, groups and other data stay in quarantine.</string>
+    <string name="android_restore_unlock">Set up protection and unlock Private on this device first.</string>
+    <string name="android_restore_failed">Recovery failed. The original is still here. Check Private protection and the backup, then try again.</string>
+    <string name="android_restore_recovered">Recovery finished. Any remaining data stays in quarantine.</string>
+</resources>

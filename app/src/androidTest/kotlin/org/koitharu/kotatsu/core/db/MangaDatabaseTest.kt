@@ -13,6 +13,10 @@ import org.koitharu.kotatsu.core.db.migrations.Migration46To47
 import org.koitharu.kotatsu.core.db.migrations.Migration47To48
 import org.koitharu.kotatsu.core.db.migrations.Migration56To57
 import org.koitharu.kotatsu.backup.local.data.MiyorareAutoBackupAgent
+import org.koitharu.kotatsu.backup.local.data.RestoreQuarantine
+import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
+import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesProtection
+import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSecurityStore
 import java.io.File
 
 @RunWith(AndroidJUnit4::class)
@@ -37,12 +41,7 @@ class MangaDatabaseTest {
 		val source = File(dir, "source")
 		val database = Room.databaseBuilder(context, MangaDatabase::class.java, source.path)
 			.setJournalMode(androidx.room.RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING).build()
-		val agent = object : MiyorareAutoBackupAgent() {
-			init { attachBaseContext(this@MangaDatabaseTest.context) }
-			// Room passes the absolute staging path back through this context.
-			override fun getDatabasePath(name: String) = dir.resolve(name)
-			override fun getNoBackupFilesDir() = dir
-		}
+		val agent = agentFor(dir)
 		try {
 			val sql = database.openHelper.writableDatabase
 			for (table in listOf("reader_journey_chapters", "reader_journey_achievements", "reader_journey_profile")) {
@@ -65,17 +64,47 @@ class MangaDatabaseTest {
 			for (suffix in listOf("-wal", "")) {
 				val part = File(source.path + suffix)
 				assertTrue(part.length() > 0)
-				android.os.ParcelFileDescriptor.open(part, android.os.ParcelFileDescriptor.MODE_READ_ONLY).use {
-					agent.onRestoreFile(it, part.length(), File(dir, "kotatsu-db$suffix"),
-						android.app.backup.BackupAgent.TYPE_FILE, 0, 0)
-				}
+				agent.receive(part, "kotatsu-db$suffix")
 				assertTrue(!restored.exists())
 			}
 			agent.finishDatabaseRestore()
+			assertTrue(restored.isFile)
+			val batch = RestoreQuarantine.list(agent).single()
+			assertEquals(RestoreQuarantine.State.AVAILABLE, batch.state())
 			val installed = Room.databaseBuilder(context, MangaDatabase::class.java, restored.path).build()
 			try {
+				val security = PrivateFavouritesSecurityStore(agent)
+				assertTrue(!security.isConfigured)
+				assertTrue(!batch.recover(agent, installed, security) { true })
+				security.protection = PrivateFavouritesProtection.NONE
+				assertTrue(!batch.recover(agent, installed, security) { true })
+				security.protection = PrivateFavouritesProtection.BIOMETRIC
+				assertTrue(!batch.recover(agent, installed, security) { false })
+				assertTrue(!PrivateFavouritesIsolation.isDisabled(installed))
+				try {
+					PrivateFavouritesIsolation.setDisabled(installed, true)
+					assertTrue(!batch.recover(agent, installed, security) { true })
+				} finally {
+					PrivateFavouritesIsolation.setDisabled(installed, false)
+					assertTrue(!PrivateFavouritesIsolation.isDisabled(installed))
+				}
+				var checks = 0
+				assertTrue(!batch.recover(agent, installed, security) { ++checks < 3 })
+				assertEquals(3, checks)
+				assertTrue(installed.getPrivateFavouritesDao().findMemberships().isEmpty())
+				assertTrue(installed.getFavouriteCategoriesDao().findAllInSpace(1).isEmpty())
+				assertEquals(null, installed.getMangaDao().find(7))
+				assertEquals(null, installed.getReaderJourneyDao().getProfile())
+				assertTrue(batch.recover(agent, installed, security) { true })
 				assertEquals(100L, installed.getReaderJourneyDao().getProfile()?.totalXp)
-				assertEquals(1, installed.getHistoryDao().find(7)?.space)
+				assertEquals(87L, installed.getReaderJourneyDao().getProfile()?.carriedXp)
+				assertTrue(installed.getReaderJourneyDao().normalAwardsForExport().isEmpty())
+				assertEquals(1, installed.getPrivateFavouritesDao().findMemberships().size)
+				assertTrue(installed.getFavouriteCategoriesDao().findAll().isEmpty())
+				assertEquals(null, installed.getHistoryDao().find(7))
+				assertTrue(!batch.recover(agent, installed, security) { true })
+				assertEquals(RestoreQuarantine.State.RECOVERED, RestoreQuarantine.list(agent).single().state())
+				assertRetained(dir, source, "kotatsu-db", wal = true)
 			} finally {
 				installed.close()
 			}
@@ -111,6 +140,137 @@ class MangaDatabaseTest {
 		} finally {
 			database.close()
 			dir.deleteRecursively()
+		}
+	}
+
+	private fun agentFor(dir: File) = object : MiyorareAutoBackupAgent() {
+		init { attachBaseContext(this@MangaDatabaseTest.context) }
+		override fun getDatabasePath(name: String) = dir.resolve(name)
+		override fun getNoBackupFilesDir() = dir
+	}
+
+	private fun MiyorareAutoBackupAgent.receive(file: File, name: String, size: Long = file.length()) {
+		android.os.ParcelFileDescriptor.open(file, android.os.ParcelFileDescriptor.MODE_READ_ONLY).use {
+			onRestoreFile(it, size, getDatabasePath(name), android.app.backup.BackupAgent.TYPE_FILE, 0, 0)
+		}
+	}
+
+	private fun assertRetained(dir: File, source: File, name: String, wal: Boolean) {
+		val batch = dir.resolve("android-restore").listFiles()!!.single()
+		for (suffix in if (wal) listOf("", "-wal") else listOf("")) {
+			val part = batch.resolve(name + suffix)
+			assertTrue(File(source.path + suffix).readBytes().contentEquals(part.readBytes()))
+			assertEquals(0, android.system.Os.stat(part.path).st_mode and 63)
+		}
+	}
+
+	@Test
+	fun androidRestoreProjectsBothNamesWithAndWithoutWal() = runTest {
+		for (name in listOf("kotatsu-db", "miyorare-normal-copy")) {
+			for (wal in listOf(false, true)) {
+				for (mixed in listOf(false, true)) checkProjection(name, wal, mixed)
+			}
+		}
+	}
+
+	private suspend fun checkProjection(name: String, wal: Boolean, mixed: Boolean) {
+		val dir = java.nio.file.Files.createTempDirectory(context.cacheDir.toPath(), "projection").toFile()
+		val agent = agentFor(dir)
+		val live = agent.getDatabasePath("kotatsu-db")
+		val source = dir.resolve("source")
+		val database = Room.databaseBuilder(context, MangaDatabase::class.java, source.path)
+			.setJournalMode(if (wal) androidx.room.RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING else androidx.room.RoomDatabase.JournalMode.TRUNCATE)
+			.build()
+		try {
+			val sql = database.openHelper.writableDatabase
+			if (wal) sql.query("PRAGMA wal_checkpoint(TRUNCATE)").closeAfterReading()
+			sql.execSQL("INSERT INTO manga(manga_id,title,url,public_url,rating,nsfw,cover_url,source) VALUES (1,'Public','u','u',0,0,'','x')")
+			sql.execSQL("INSERT INTO history(manga_id,created_at,updated_at,chapter_id,page,scroll,percent,deleted_at,chapters,space) VALUES (1,1,1,8,1,0,0,0,1,0)")
+			if (mixed) {
+				sql.execSQL("INSERT INTO favourite_categories VALUES (3,1,0,'SyntheticVault','A',0,0,0,0,1)")
+				sql.execSQL("INSERT INTO manga(manga_id,title,url,public_url,rating,nsfw,cover_url,source) VALUES (2,'SyntheticHidden','v','v',0,0,'','x')")
+				sql.execSQL("INSERT INTO private_favourites VALUES (2,3,1,0,1,0)")
+			}
+			if (wal) {
+				val part = File(source.path + "-wal")
+				assertTrue(part.length() > 0)
+				agent.receive(part, name + "-wal")
+			}
+			agent.receive(source, name)
+			assertTrue(!live.exists())
+			agent.finishDatabaseRestore()
+			assertTrue("$name WAL=$wal mixed=$mixed", live.isFile)
+			assertTrue(!live.readBytes().decodeToString().contains("Synthetic"))
+			assertRetained(dir, source, name, wal)
+			val installed = Room.databaseBuilder(context, MangaDatabase::class.java, live.path).build()
+			try {
+				assertEquals("Public", installed.getMangaDao().find(1)?.manga?.title)
+				assertEquals(0, installed.getHistoryDao().find(1)?.space)
+				assertEquals(null, installed.getMangaDao().find(2))
+				assertTrue(installed.getPrivateFavouritesDao().findMemberships().isEmpty())
+				assertTrue(installed.getFavouriteCategoriesDao().findAllInSpace(1).isEmpty())
+				val expected = if (mixed) RestoreQuarantine.State.AVAILABLE else RestoreQuarantine.State.NORMAL_ONLY
+				assertEquals(expected, RestoreQuarantine.list(agent).single().state())
+			} finally {
+				installed.close()
+			}
+		} finally {
+			database.close()
+			dir.deleteRecursively()
+		}
+	}
+
+	@Test
+	fun androidRestoreRetainsRejectedInputsAndNeverReplacesLiveData() = runTest {
+		for (name in listOf("kotatsu-db", "miyorare-normal-copy")) {
+			for (failure in listOf("corrupt", "migration", "partial", "mixed", "occupied", "ambiguous")) {
+				val dir = java.nio.file.Files.createTempDirectory(context.cacheDir.toPath(), "rejected").toFile()
+				try {
+					val agent = agentFor(dir)
+					val source = dir.resolve("source")
+					val live = agent.getDatabasePath("kotatsu-db")
+					if (failure == "corrupt") {
+						source.writeText("invalid")
+					} else {
+						val db = Room.databaseBuilder(context, MangaDatabase::class.java, source.path).build()
+						try {
+							val sql = db.openHelper.writableDatabase
+							if (failure == "ambiguous") {
+								sql.execSQL("INSERT INTO manga(manga_id,title,url,public_url,rating,nsfw,cover_url,source) VALUES (2,'Fixture','u','u',0,0,'','x')")
+								sql.execSQL("INSERT INTO history(manga_id,created_at,updated_at,chapter_id,page,scroll,percent,deleted_at,chapters,space) VALUES (2,1,1,8,1,0,0,0,1,0)")
+								sql.execSQL("INSERT INTO chapter_progress VALUES (2,'x','private-url',1,1,0,10)")
+							}
+							if (failure == "migration") {
+								sql.execSQL("DROP TABLE reader_journey_chapters")
+								sql.execSQL("PRAGMA user_version = 56")
+							}
+						} finally {
+							db.close()
+						}
+					}
+					if (failure == "occupied") live.writeText("unchanged")
+					if (failure == "mixed") agent.receive(source, if (name == "kotatsu-db") "miyorare-normal-copy" else "kotatsu-db")
+					agent.receive(source, name, source.length() + if (failure == "partial") 1L else 0L)
+					agent.finishDatabaseRestore()
+					if (failure == "occupied") assertEquals("unchanged", live.readText()) else assertTrue(!live.exists())
+					val batch = RestoreQuarantine.list(agent).single()
+					val incomplete = failure in listOf("partial", "mixed")
+					assertEquals(if (incomplete) RestoreQuarantine.State.INCOMPLETE else RestoreQuarantine.State.HELD, batch.state())
+					if (failure != "occupied") {
+						val security = PrivateFavouritesSecurityStore(agent)
+						security.protection = PrivateFavouritesProtection.BIOMETRIC
+						val empty = Room.inMemoryDatabaseBuilder(context, MangaDatabase::class.java).build()
+						try {
+							assertTrue(!batch.recover(agent, empty, security) { true })
+						} finally {
+							empty.close()
+						}
+					}
+					assertRetained(dir, source, name, wal = false)
+				} finally {
+					dir.deleteRecursively()
+				}
+			}
 		}
 	}
 

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="android_restore_title">Cadangan Android dalam karantina</string>
+    <string name="android_restore_retention">Berkas asli tetap di perangkat ini setelah pemulihan dan tidak ikut dicadangkan. Menghapus data aplikasi atau mencopot aplikasi akan menghapusnya. Pemasangan ulang tidak mengembalikan salinan lokal ini.</string>
+    <string name="android_restore_available">Data Normal sudah dipulihkan. Data lainnya disimpan terpisah.</string>
+    <string name="android_restore_normal">Data Normal sudah dipulihkan. Tidak ditemukan kategori Private atau saldo Journey lama yang bisa dipulihkan.</string>
+    <string name="android_restore_held">Data Normal belum dapat dipasang dengan aman. Anda bisa mencoba pemulihan terpisah di bawah.</string>
+    <string name="android_restore_incomplete">Berkas tidak lengkap atau bercampur. Pemulihan memerlukan cadangan lengkap.</string>
+    <string name="android_restore_action">Pulihkan Private dan XP lama</string>
+    <string name="android_restore_scope">Buka kunci Private yang dilindungi dan verifikasi identitas di perangkat ini untuk menambahkan kategori dan Disukai Private yang aktif serta menggabungkan XP Journey lama. Riwayat, grup, dan data lainnya tetap di karantina.</string>
+    <string name="android_restore_unlock">Atur perlindungan dan buka kunci Private di perangkat ini terlebih dahulu.</string>
+    <string name="android_restore_failed">Pemulihan gagal. Berkas asli tetap tersimpan. Periksa perlindungan Private dan cadangan, lalu coba lagi.</string>
+    <string name="android_restore_recovered">Pemulihan selesai. Data yang tersisa tetap di karantina.</string>
+</resources>

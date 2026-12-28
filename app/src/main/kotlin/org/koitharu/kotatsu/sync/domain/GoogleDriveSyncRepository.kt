@@ -312,7 +312,7 @@ class GoogleDriveSyncRepository @Inject constructor(
 	/** Serialized form with volatile per-sync fields zeroed, for an exact "did anything change?" compare. */
 	private fun normalizedJson(snapshot: SyncSnapshot): String = json.encodeToString(
 		SyncSnapshot.serializer(),
-		snapshot.copy(deviceId = "", syncedAt = 0L).forDrive(),
+		snapshot.copy(deviceId = "", syncedAt = 0L).partitionFavouriteDeletions(),
 	)
 
 	/** Returns a copy with tombstones older than [TOMBSTONE_TTL_MS] dropped from the row sections. */

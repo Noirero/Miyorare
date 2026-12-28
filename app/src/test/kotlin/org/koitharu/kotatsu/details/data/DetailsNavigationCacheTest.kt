@@ -6,6 +6,7 @@ import org.junit.Test
 import org.koitharu.kotatsu.core.model.LocalMangaSource
 import org.koitharu.kotatsu.core.model.MangaHistory
 import org.koitharu.kotatsu.core.model.MangaSource
+import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.parsers.model.MangaChapter
 import java.time.Instant
@@ -20,6 +21,10 @@ class DetailsNavigationCacheTest {
 		cache.updateHistory(listOf(1L)) { history }
 
 		assertSame(history, cache.getHistory(1L))
+		assertNull(cache.getHistory(1L, FavouriteSpace.PRIVATE))
+		cache.updateHistory(listOf(1L), FavouriteSpace.PRIVATE) { history }
+		assertNull(cache.getHistory(1L))
+		assertSame(history, cache.getHistory(1L, FavouriteSpace.PRIVATE))
 		assertNull(cache.getLocalManga(1L))
 	}
 
