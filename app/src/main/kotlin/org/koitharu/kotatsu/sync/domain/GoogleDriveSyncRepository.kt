@@ -7,7 +7,6 @@ import androidx.room.withTransaction
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.toList
-import kotlinx.coroutines.sync.Mutex
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -87,7 +86,8 @@ class GoogleDriveSyncRepository @Inject constructor(
 
 	/** Whether a sync is currently running (so the UI can show progress and avoid overlap). */
 	val isSyncing = MutableStateFlow(false)
-	private val syncMutex = Mutex()
+	private val operations = DriveOperations(api, syncSettings)
+	val isDeleting = operations.isDeleting
 
 	/** Records the signed-in account. Email/name/photo come straight from GoogleSignIn — no network call. */
 	fun onSignedIn(email: String?, displayName: String?, photoUrl: String?) {
@@ -98,7 +98,10 @@ class GoogleDriveSyncRepository @Inject constructor(
 
 	suspend fun sync(): SyncResult {
 		if (!auth.hasUsableSession()) return SyncResult.SignInRequired
-		if (!syncMutex.tryLock()) return SyncResult.Success
+		return operations.sync { syncLocked() }
+	}
+
+	private suspend fun syncLocked(): SyncResult {
 		isSyncing.value = true
 		try {
 			var token = auth.requireAccessToken()
@@ -133,7 +136,6 @@ class GoogleDriveSyncRepository @Inject constructor(
 			return SyncResult.Error(e.message ?: e.javaClass.simpleName)
 		} finally {
 			isSyncing.value = false
-			syncMutex.unlock()
 		}
 	}
 
@@ -252,21 +254,9 @@ class GoogleDriveSyncRepository @Inject constructor(
 		}
 	}
 
-	/** Deletes the remote snapshot(s) from Drive and forgets local sync bookkeeping. */
-	suspend fun deleteRemoteData(): SyncResult = try {
+	internal suspend fun deleteRemoteData(): DriveDeletion = operations.delete {
 		if (!auth.hasUsableSession()) throw SyncSignInRequiredException()
-		val token = auth.requireAccessToken()
-		for (file in api.findSyncFiles(token)) {
-			runCatchingCancellable { api.delete(token, file.id) }
-		}
-		syncSettings.lastSyncTimestamp = 0L
-		syncSettings.configRevision = 0L
-		syncSettings.configHash = null
-		SyncResult.Success
-	} catch (e: SyncSignInRequiredException) {
-		SyncResult.SignInRequired
-	} catch (e: Exception) {
-		SyncResult.Error(e.message)
+		auth.requireAccessToken()
 	}
 
 	/**
