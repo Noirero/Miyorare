@@ -61,6 +61,7 @@ import org.koitharu.kotatsu.backup.local.domain.BackupSection
 import org.koitharu.kotatsu.backup.local.domain.CustomCoverCodec
 import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.core.prefs.AppSettings
+import org.koitharu.kotatsu.core.prefs.portableSettings
 import org.koitharu.kotatsu.download.domain.DownloadDestinationStore
 import org.koitharu.kotatsu.download.domain.maintenance.DownloadMaintenanceUseCase
 import org.koitharu.kotatsu.download.domain.maintenance.DownloadPathHint
@@ -1050,9 +1051,7 @@ class LocalBackupRepository @Inject constructor(
 		value?.let { runCatching { FavouriteContentType.valueOf(it) }.getOrNull() }
 
 	private fun dumpAppSettings(): Map<String, BackupPrimitive> {
-		val map = settings.getAllValues().toMutableMap()
-		AppSettings.SENSITIVE_BACKUP_KEYS.forEach { map.remove(it) }
-		return map.mapNotNullToBackupValues()
+		return settings.getAllValues().portableSettings().mapNotNullToBackupValues()
 	}
 
 	private fun dumpReaderGridSettings(): Map<String, BackupPrimitive> {
@@ -1503,9 +1502,8 @@ class LocalBackupRepository @Inject constructor(
 
 	private fun restoreAppSettings(input: InputStream): CompositeResult {
 		return runCatchingCancellable {
-			val map = json.decodeFromStream<Map<String, BackupPrimitive>>(input).toMutableMap()
-			AppSettings.SENSITIVE_BACKUP_KEYS.forEach { map.remove(it) }
-			settings.upsertAll(map.toRawMap())
+			val map = json.decodeFromStream<Map<String, BackupPrimitive>>(input)
+			settings.upsertAll(map.portableSettings().toRawMap())
 		}.let { CompositeResult.EMPTY + it }
 	}
 
