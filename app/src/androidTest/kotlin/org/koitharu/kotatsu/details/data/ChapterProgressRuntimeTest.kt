@@ -17,6 +17,9 @@ import org.junit.runner.RunWith
 import org.koitharu.kotatsu.SampleData
 import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.core.prefs.AppSettings
+import org.koitharu.kotatsu.core.prefs.ChapterReadOverridesMigrationStore
+import org.koitharu.kotatsu.core.prefs.IsolatedPreferencesContext
+import org.koitharu.kotatsu.core.prefs.chapterReadKey
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.reader.ui.ReaderState
 
@@ -25,6 +28,62 @@ import org.koitharu.kotatsu.reader.ui.ReaderState
 class ChapterProgressRuntimeTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
     private val settings by lazy { AppSettings(context) }
+
+    @Test fun manualUnreadAndReaderResumeStayInTheirOwnSpaceAfterReopen() = runTest {
+        val manga = SampleData.mangaDetails.copy(id = 995924L)
+        val key = ChapterPersonalKey("SOURCE", "/chapter/218")
+        for (owner in FavouriteSpace.entries) {
+            val other = FavouriteSpace.entries.single { it != owner }
+            IsolatedPreferencesContext(context).use { isolated ->
+                val prefs = isolated.defaultPreferences
+                val store = AppSettings(isolated)
+                val dbName = "chapter-space-${owner.dbValue}.db"
+                context.deleteDatabase(dbName)
+                try {
+                    val first = Room.databaseBuilder(context, MangaDatabase::class.java, dbName).build()
+                    try {
+                        val progress = ChapterProgressRepository(first, store)
+                        progress.record(manga, owner, key, ReaderState(218L, 6, 0), 30)
+                        store.setChapterReadOverride(manga.id, 218L, false, owner)
+                        assertEquals(true, store.shouldResetChapterPage(manga.id, 218L, owner))
+                        assertEquals(false, store.shouldResetChapterPage(manga.id, 218L, other))
+                        progress.requestManualUnreadReset(manga.id, owner, key, 218L).join()
+                        progress.record(manga, other, key, ReaderState(218L, 13, 4), 30)
+                        store.setChapterReadOverrides(manga.id, mapOf(218L to true), other)
+                        ChapterReadOverridesMigrationStore(isolated).persistCurrent(manga.id)
+                        val xml = isolated.fileFor(prefs).readText()
+                        for (space in FavouriteSpace.entries) {
+                            check("name=\"${chapterReadKey(manga.id, space)}\"" in xml)
+                        }
+                    } finally {
+                        first.close()
+                    }
+                    val reopened = AppSettings(isolated)
+                    val db = Room.databaseBuilder(context, MangaDatabase::class.java, dbName).build()
+                    try {
+                        val progress = ChapterProgressRepository(db, reopened)
+                        assertEquals(false, reopened.getChapterReadOverrides(manga.id, owner)[218L])
+                        assertEquals(true, reopened.getChapterReadOverrides(manga.id, other)[218L])
+                        assertEquals(false, reopened.shouldResetChapterPage(manga.id, 218L, other))
+                        assertEquals(0L, reopened.getChapterPageResetStamp(manga.id, 218L, other.dbValue))
+                        assertNull(progress.get(manga.id, owner, key, 218L))
+                        val saved = progress.get(manga.id, other, key, 218L)
+                        assertEquals(13, saved?.page)
+                        assertEquals(4, saved?.scroll)
+                        reopened.setChapterReadOverride(manga.id, 218L, true, owner)
+                        assertEquals(true, reopened.shouldResetChapterPage(manga.id, 218L, owner))
+                        progress.record(manga, owner, key, ReaderState(218L, 0, 0), 30, isNewVisit = true)
+                        assertEquals(false, reopened.shouldResetChapterPage(manga.id, 218L, owner))
+                        assertEquals(13, progress.get(manga.id, other, key, 218L)?.page)
+                    } finally {
+                        db.close()
+                    }
+                } finally {
+                    context.deleteDatabase(dbName)
+                }
+            }
+        }
+    }
 
     @Test fun lastPageForEachChapterSurvivesReopenAndCanMoveBackwards() = runTest {
         val dbName = "independent-chapter-progress-test.db"

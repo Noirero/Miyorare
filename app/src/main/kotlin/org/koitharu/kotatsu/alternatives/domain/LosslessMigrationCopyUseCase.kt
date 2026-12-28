@@ -48,7 +48,7 @@ class LosslessMigrationCopyUseCase @Inject constructor(
 			preparedReaderProfile = mangaReaderProfileStore.prepareMove(oldManga.id, newManga.id)
 			preparedNote = mangaNotesRepository.prepareMove(oldManga.id, newManga.id)
 			preparedReadOverrides = losslessMigrationTransfer.prepareReadOverrides(plan)
-			if (plan.oldReadOverrides.isNotEmpty()) {
+			if (plan.readOverrides.isNotEmpty()) {
 				chapterReadOverridesMigrationStore.persistCurrent(newManga.id)
 			}
 

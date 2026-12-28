@@ -234,7 +234,7 @@ class HistoryListViewModel @Inject constructor(
 
 	fun markAsRead(items: Set<Manga>) {
 		launchLoadingJob(Dispatchers.Default) {
-			markAsReadUseCase(items)
+			markAsReadUseCase(items, favouriteSpace)
 		}
 	}
 
