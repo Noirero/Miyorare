@@ -37,6 +37,12 @@ abstract class PrivateFavouritesDao : MangaQueryBuilder.ConditionCallback {
 	)
 	abstract suspend fun findMemberships(): List<FavouriteMembership>
 
+	suspend fun findVisibleMemberships(filters: Set<ListFilterOption>): List<FavouriteMembership> =
+		findFilteredMemberships(FavouriteSpace.PRIVATE.membershipQuery(this, filters))
+
+	@RawQuery
+	protected abstract suspend fun findFilteredMemberships(query: SupportSQLiteQuery): List<FavouriteMembership>
+
 	@Query(
 		"SELECT DISTINCT f.manga_id FROM private_favourites f INNER JOIN manga m ON m.manga_id = f.manga_id " +
 			"WHERE f.deleted_at = 0 AND f.manga_id IN (:ids)",

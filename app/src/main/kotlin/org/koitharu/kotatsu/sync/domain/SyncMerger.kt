@@ -6,6 +6,7 @@ import org.koitharu.kotatsu.backup.local.data.model.ReaderJourneyBackup
 import org.koitharu.kotatsu.backup.local.data.model.ScrobblingBackup
 import org.koitharu.kotatsu.backup.local.data.model.StatsBackup
 import org.koitharu.kotatsu.favourites.domain.CategorySetIdentity
+import org.koitharu.kotatsu.readerjourney.data.reconcileAwards
 import org.koitharu.kotatsu.sync.data.model.SyncCategorySet
 import org.koitharu.kotatsu.sync.data.model.SyncCategory
 import org.koitharu.kotatsu.sync.data.model.SyncConfig
@@ -155,6 +156,10 @@ object SyncMerger {
 			remote.filterDeleted(propagateDeletions) { it.deletedAt },
 			key = { it.mangaId to it.categoryId },
 			timestamp = { maxOf(it.createdAt, it.deletedAt) },
+			// A peer can still have a full local copy of this exact deletion.
+			preferOnTie = { incoming, existing ->
+				incoming.manga == null && incoming.deletedAt == existing.deletedAt
+			},
 		)
 
 	fun mergeHistory(
@@ -263,6 +268,10 @@ object SyncMerger {
 		local: List<ReaderJourneyBackup>,
 		remote: List<ReaderJourneyBackup>,
 	): List<ReaderJourneyBackup> {
+		if (local.any { it.priorKeys.isNotEmpty() } || remote.any { it.priorKeys.isNotEmpty() }) {
+			return reconcileAwards((local + remote).map { it.toEntity() }).map(::ReaderJourneyBackup)
+				.sortedWith(compareBy<ReaderJourneyBackup> { it.mangaId }.thenBy { it.chapterId })
+		}
 		val merged = LinkedHashMap<Pair<Long, Long>, ReaderJourneyBackup>(local.size + remote.size)
 		for (item in local + remote) {
 			val key = item.mangaId to item.chapterId
@@ -373,6 +382,7 @@ object SyncMerger {
 		remote: List<T>,
 		key: (T) -> K,
 		timestamp: (T) -> Long,
+		preferOnTie: (T, T) -> Boolean = { _, _ -> false },
 	): List<T> {
 		val merged = LinkedHashMap<K, T>(local.size + remote.size)
 		for (item in local) {
@@ -381,7 +391,9 @@ object SyncMerger {
 		for (item in remote) {
 			val k = key(item)
 			val existing = merged[k]
-			if (existing == null || timestamp(item) > timestamp(existing)) {
+			if (existing == null || timestamp(item) > timestamp(existing) ||
+				(timestamp(item) == timestamp(existing) && preferOnTie(item, existing))
+			) {
 				merged[k] = item
 			}
 		}

@@ -477,7 +477,10 @@ class StatsRepository @Inject constructor(
 	suspend fun clearStats() = yearReviewMutex.withLock {
 		// Once the delete starts, closing the initiating screen must not lose its invalidation.
 		withContext(NonCancellable) {
-			db.getStatsDao().clear()
+			db.withTransaction {
+				db.openHelper.writableDatabase.clearPendingStats()
+				db.getStatsDao().clear()
+			}
 			currentReview.value = YearInReview(LocalDate.now().year)
 			clearVersion.value++
 		}

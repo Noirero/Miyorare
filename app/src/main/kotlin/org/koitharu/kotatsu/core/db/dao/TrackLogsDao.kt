@@ -60,12 +60,8 @@ abstract class TrackLogsDao : MangaQueryBuilder.ConditionCallback {
 
 	@Query(
 		"""
-		SELECT * FROM track_logs
-		WHERE (
-			EXISTS(SELECT 1 FROM favourite_categories private_isolation_mode WHERE private_isolation_mode.category_id = -2147483000 AND private_isolation_mode.space = -1 AND private_isolation_mode.deleted_at = 0)
-			OR NOT EXISTS(SELECT 1 FROM private_favourites pf WHERE pf.manga_id = track_logs.manga_id AND pf.deleted_at = 0)
-			OR EXISTS(SELECT 1 FROM favourites f WHERE f.manga_id = track_logs.manga_id AND f.deleted_at = 0)
-		)
+		SELECT * FROM track_logs AS item
+		WHERE $NORMAL_EXPORT_OWNER
 		ORDER BY id
 		LIMIT :limit
 		""",
@@ -74,13 +70,9 @@ abstract class TrackLogsDao : MangaQueryBuilder.ConditionCallback {
 
 	@Query(
 		"""
-		SELECT * FROM track_logs
+		SELECT * FROM track_logs AS item
 		WHERE id > :afterId
-			AND (
-				EXISTS(SELECT 1 FROM favourite_categories private_isolation_mode WHERE private_isolation_mode.category_id = -2147483000 AND private_isolation_mode.space = -1 AND private_isolation_mode.deleted_at = 0)
-				OR NOT EXISTS(SELECT 1 FROM private_favourites pf WHERE pf.manga_id = track_logs.manga_id AND pf.deleted_at = 0)
-				OR EXISTS(SELECT 1 FROM favourites f WHERE f.manga_id = track_logs.manga_id AND f.deleted_at = 0)
-			)
+			AND $NORMAL_EXPORT_OWNER
 		ORDER BY id
 		LIMIT :limit
 		""",

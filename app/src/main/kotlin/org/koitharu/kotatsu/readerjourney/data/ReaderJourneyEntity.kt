@@ -17,6 +17,7 @@ data class ReaderJourneyChapterEntity(
 	@ColumnInfo(name = "first_completed_at") val firstCompletedAt: Long,
 	@ColumnInfo(name = "last_completed_at") val lastCompletedAt: Long,
 	@ColumnInfo(name = "space") val space: Int = NORMAL,
+	@ColumnInfo(name = "prior_keys", defaultValue = "''") val priorKeys: String = "",
 ) {
 	companion object {
 		const val NORMAL = 0

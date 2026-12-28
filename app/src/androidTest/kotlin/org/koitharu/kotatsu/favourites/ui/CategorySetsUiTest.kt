@@ -47,6 +47,7 @@ import org.junit.Assert.*
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.restoreDefaultNightMode
 import org.koitharu.kotatsu.SampleData
+import org.koitharu.kotatsu.settings.about.whatsnew.WhatsNewStateStore
 import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.core.model.MangaSource
 import org.koitharu.kotatsu.core.model.parcelable.ParcelableManga
@@ -111,11 +112,20 @@ class CategorySetsUiTest {
 	private val sets = HashMap<FavouriteSpace, List<FavouriteCategorySetEntity>>()
 	private val categoryIds = HashMap<FavouriteSpace, List<List<Long>>>()
 
+	@Inject lateinit var whatsNew: WhatsNewStateStore
+	private var fixture: CategoryUiFixture? = null
+
+	@After fun restoreFixture() {
+		fixture?.restore()
+	}
+
 	@Before fun prepare() {
+		fixture = CategoryUiFixture(instrumentation)
 		// Hilt's graph contains both a network provider that must be created off-main and the
 		// ProcessLifecycle-backed Private session that must be created on main. Keep each on its
 		// owning thread instead of forcing the whole graph onto either side.
 		hilt.inject()
+		checkNotNull(fixture).acknowledgeRelease(whatsNew)
 		imageLoaderProvider.get()
 		instrumentation.runOnMainSync {
 			privateSession = privateSessionProvider.get()

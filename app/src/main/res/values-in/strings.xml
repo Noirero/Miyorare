@@ -873,4 +873,5 @@
     <string name="manga_details_style_sample_stats">32 bab · 53 menit</string>
     <string name="manga_details_style_sample_range">1–16 · 0/16 dibaca</string>
     <string name="manga_details_style_sample_author">Mira Vale</string>
+    <string name="favourites_shelf_save_failed">Filter rak gagal disimpan. Filter sebelumnya tetap aktif.</string>
 </resources>

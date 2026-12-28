@@ -17,6 +17,18 @@ import org.koitharu.kotatsu.favourites.domain.FavouriteContentType
  */
 class CategoryRestoreDecisionTest {
 
+	@Test fun localShortcutRestoresOnNovelAfterDelayedTabs() {
+		val local = org.koitharu.kotatsu.favourites.domain.LOCAL_FAVOURITES_CATEGORY_ID
+		val pending = PendingCategoryRestore(novel, setA, local)
+		val delayed = resolveCategoryRestore(pending, tabs(setA, 1L))
+		assertTrue(delayed is CategoryRestoreDecision.KeepPendingOnFallback)
+		assertEquals(
+			CategoryRestoreDecision.Restore(1),
+			resolveCategoryRestore((delayed as CategoryRestoreDecision.KeepPendingOnFallback).pending, tabs(setA, 1L, local)),
+		)
+	}
+
+
 	private val novel = FavouriteContentType.NOVEL
 	private val setA = 1L
 	private val setB = 2L

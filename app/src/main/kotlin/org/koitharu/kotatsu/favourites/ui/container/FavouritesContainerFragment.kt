@@ -127,6 +127,7 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 	private var isActionModeActive = false
 	private val spaceQuery get() = queryFor(viewModel.favouriteSpace)
 	private val shelfType get() = contentTypeStore.selectedType(viewModel.favouriteSpace)
+	internal var openLocalOnAttach = false
 	private var displayedContentType: FavouriteContentType? = null
 	private var pendingCategoryRestore: PendingCategoryRestore? = null
 	private var observedSetId: Long? = null
@@ -352,6 +353,10 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 				}
 			}
 		}
+		if (openLocalOnAttach) {
+			viewModel.showLocalShortcut.value = shelfType.value
+			openLocalOnAttach = false
+		}
 		// Bind presentation to the fragment's immutable workspace, never the active-space facade.
 		val space = viewModel.favouriteSpace
 		if (space == FavouriteSpace.NORMAL) binding.categoryNavigationRow.applyCompactNormalSetGeometry()
@@ -518,6 +523,7 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 		pagerAdapter = null
 		categories = emptyList()
 		lastCommittedTabs = null
+		if (isDetached) viewModel.showLocalShortcut.value = null
 		displayedContentType = null
 		isActionModeActive = false
 		searchScopeActive.value = false
