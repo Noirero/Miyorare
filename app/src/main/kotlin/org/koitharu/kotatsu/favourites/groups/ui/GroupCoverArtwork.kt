@@ -11,6 +11,7 @@ import android.text.StaticLayout
 import android.text.TextPaint
 import android.text.TextUtils
 import androidx.core.graphics.ColorUtils
+import androidx.core.graphics.withSave
 import androidx.core.graphics.withTranslation
 import org.koitharu.kotatsu.favourites.groups.domain.LibraryGroupMember
 
@@ -25,6 +26,8 @@ internal class GroupPanelColors(surface: Int, inverseSurface: Int, primary: Int,
 	}
 	val accent = legible(tint)
 	val secondary = legible(ColorUtils.blendARGB(background, Color.WHITE, .74f))
+	val surfaceTint = ColorUtils.blendARGB(background, accent, .18f)
+	val memberAccent = legible(ColorUtils.blendARGB(accent, secondary, .24f))
 
 	private fun legible(color: Int): Int {
 		for (step in 0..10) {
@@ -60,15 +63,16 @@ internal class GroupCoverArtwork(
 		lineTo(ringX + .22f * radius, ringY)
 		lineTo(ringX - .16f * radius, ringY + .38f * radius)
 	}
-	private val dot = width * if (compact) .076f else .037f
-	private val dotY = height * if (compact) .87f else .925f
+	private val dot = if (compact) width * .076f else minOf(width * .027f, height * .05f)
+	private val dotY = if (compact) height * .87f else minOf(height * .14f, width * .115f)
 	private val pageCount = members.size + 1
 
 	// Constructed only for a visible page without an image. Text layout is reused during drags.
 	inner class TitleCover(title: String, private val index: Int) {
 		private val gradient = LinearGradient(
 			0f, 0f, 0f, height,
-			if (index % 2 == 0) PURPLE else BLUE, null, Shader.TileMode.CLAMP,
+			if (!compact) intArrayOf(panel.background, panel.surfaceTint, panel.background)
+			else if (index % 2 == 0) PURPLE else BLUE, null, Shader.TileMode.CLAMP,
 		)
 		private val layout = StaticLayout.Builder.obtain(
 			title, 0, title.length,
@@ -83,7 +87,7 @@ internal class GroupCoverArtwork(
 			.setEllipsize(TextUtils.TruncateAt.END)
 			.build()
 
-		fun draw(canvas: Canvas) {
+		fun draw(canvas: Canvas, bottom: Float) {
 			paint.color = Color.WHITE
 			paint.shader = gradient
 			canvas.drawRect(0f, 0f, width, height, paint)
@@ -92,14 +96,47 @@ internal class GroupCoverArtwork(
 			canvas.drawCircle(.86f * width, .11f * height, .34f * width, paint)
 			paint.color = 0x33000000
 			canvas.drawCircle(.08f * width, .47f * height, .29f * width, paint)
-			if (!compact) label(canvas, initials[index], .5f, .4f, .36f, Color.WHITE)
-			val top = if (compact) (.79f * height - layout.height) / 2 else .86f * height - layout.height
-			canvas.withTranslation(width * .05f, top) { layout.draw(this) }
+			if (compact) {
+				canvas.withTranslation(width * .05f, (.79f * height - layout.height) / 2) { layout.draw(this) }
+			} else {
+				inPreview(canvas, bottom, width * .46f + layout.height) {
+					label(canvas, initials[index], .5f, width * .2f / height, .36f, panel.secondary)
+					canvas.withTranslation(width * .05f, width * .46f) { layout.draw(this) }
+				}
+			}
 		}
 	}
 
-	fun drawAll(canvas: Canvas) {
+	private inline fun inPreview(canvas: Canvas, bottom: Float, contentHeight: Float, draw: () -> Unit) {
+		val top = dotY + 1.5f * dot
+		val end = if (bottom > 0f) bottom else height
+		val scale = minOf(1f, (end - top).coerceAtLeast(0f) / contentHeight)
+		canvas.withSave {
+			translate(0f, (top + end - contentHeight * scale) / 2)
+			scale(scale, scale, this@GroupCoverArtwork.width / 2f, 0f)
+			draw()
+		}
+	}
+
+	fun drawAll(canvas: Canvas, bottom: Float) {
 		canvas.drawColor(panel.background)
+		if (!compact && bottom > 0f) {
+			inPreview(canvas, bottom, width * .51f) {
+				canvas.withTranslation(0f, width * .17f - ringY) { drawArrow(this) }
+				label(canvas, all, .5f, width * .43f / height, .135f, panel.secondary)
+			}
+			return
+		}
+		drawArrow(canvas)
+		if (compact) {
+			label(canvas, count, .5f, .62f, .26f, Color.WHITE)
+		} else {
+			label(canvas, all, .5f, .565f, .135f, Color.WHITE)
+			label(canvas, count, .5f, .67f, .094f, panel.secondary)
+		}
+	}
+
+	private fun drawArrow(canvas: Canvas) {
 		paint.color = panel.accent
 		paint.style = Paint.Style.STROKE
 		paint.strokeWidth = width * if (compact) .031f else .012f
@@ -109,26 +146,24 @@ internal class GroupCoverArtwork(
 		paint.strokeJoin = Paint.Join.ROUND
 		canvas.drawPath(chevron, paint)
 		paint.style = Paint.Style.FILL
-		if (compact) {
-			label(canvas, count, .5f, .62f, .26f, Color.WHITE)
-		} else {
-			label(canvas, all, .5f, .565f, .135f, Color.WHITE)
-			label(canvas, count, .5f, .67f, .094f, panel.secondary)
-		}
 	}
 
-	fun accent(active: Int): Int = if (active == pageCount - 1) panel.accent else ACCENT
+	fun accent(active: Int): Int = when {
+		active == pageCount - 1 -> panel.accent
+		compact -> ACCENT
+		else -> panel.memberAccent
+	}
 
 	fun drawIndicator(canvas: Canvas, active: Int) {
 		val gap = dot
 		val length = (pageCount * 2 - 1 + .8f) * dot
 		var x = (width - length) / 2
-		paint.color = 0xB3000000.toInt()
+		paint.color = if (compact) 0xB3000000.toInt() else panel.background
 		canvas.drawRoundRect(x - gap, dotY - dot, x + length + gap, dotY + dot, dot, dot, paint)
 		for (i in 0 until pageCount) {
 			val selected = i == active
 			val right = x + if (selected) 1.8f * dot else dot
-			paint.color = if (selected) accent(active) else 0xFFD3C9CE.toInt()
+			paint.color = if (selected) accent(active) else if (compact) 0xFFD3C9CE.toInt() else panel.secondary
 			canvas.drawRoundRect(x, dotY - dot / 2, right, dotY + dot / 2, dot, dot, paint)
 			x = right + gap
 		}
