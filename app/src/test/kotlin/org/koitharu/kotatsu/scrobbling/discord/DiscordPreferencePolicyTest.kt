@@ -82,6 +82,46 @@ class DiscordPreferencePolicyTest {
 	}
 
 	@Test
+	fun restoreAttemptsBothStoresWhenEitherCommitFailsOrThrows() {
+		val dir = java.nio.file.Files.createTempDirectory("discord-restore").toFile()
+		try {
+			val marker = File(dir, "pending")
+			for (failed in listOf("settings", "recipient", "both")) {
+				for (throws in listOf(false, true)) {
+					val calls = mutableListOf<String>()
+					val restored = mutableSetOf("settings", "recipient")
+					fun clear(store: String): Boolean {
+						calls += store
+						if (store == failed || failed == "both") {
+							if (throws) throw java.io.IOException("Unavailable preferences")
+							return false
+						}
+						return restored.remove(store)
+					}
+					val result = runCatching {
+						DiscordRestore.sanitize(marker, { clear("settings") }, { clear("recipient") })
+					}
+					assertTrue(result.isFailure)
+					assertEquals(listOf("settings", "recipient"), calls)
+					assertEquals(if (failed == "both") setOf("settings", "recipient") else setOf(failed), restored)
+					assertTrue(marker.isFile)
+					DiscordRestore.sanitize(marker, {
+						restored.remove("settings")
+						true
+					}, {
+						restored.remove("recipient")
+						true
+					})
+					assertTrue(restored.isEmpty())
+					assertTrue(!marker.exists())
+				}
+			}
+		} finally {
+			check(dir.deleteRecursively())
+		}
+	}
+
+	@Test
 	fun androidBackupAndTransferExcludeBothRecipientFiles() {
 		val xml = listOf(File("src/main/res/xml"), File("app/src/main/res/xml")).first { it.isDirectory }
 		val parser = DocumentBuilderFactory.newInstance().newDocumentBuilder()

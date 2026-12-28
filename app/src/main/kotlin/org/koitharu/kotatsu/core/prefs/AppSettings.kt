@@ -65,6 +65,7 @@ import org.koitharu.kotatsu.scrobbling.discord.DiscordPreferencePolicy
 import org.koitharu.kotatsu.scrobbling.discord.DiscordPresenceOptions
 import org.koitharu.kotatsu.scrobbling.discord.DiscordPresenceProfile
 import org.koitharu.kotatsu.scrobbling.discord.DiscordPrivateBehaviour
+import org.koitharu.kotatsu.scrobbling.discord.DiscordRestore
 import java.io.File
 import java.net.Proxy
 import java.util.UUID
@@ -77,6 +78,8 @@ import javax.inject.Singleton
 @Singleton
 class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 
+	private val discordRestorePending = DiscordRestore.pending(context).exists() &&
+		runCatching { DiscordRestore.sanitize(context) }.isFailure
 	private val prefs = PreferenceManager.getDefaultSharedPreferences(context)
 	private val mangaDetailsStyleLock = ReentrantLock()
 	// Serialize active download-root publication with confirmed physical removal.
@@ -95,7 +98,7 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		purgeLegacyDiscordCredentials()
 		val repairs = DiscordPreferencePolicy.repairs(initial)
 		if (repairs.isNotEmpty()) prefs.edit { putAll(repairs) }
-		if (discordChoice.contains("package") && !prefs.contains(KEY_DISCORD_PROVIDER)) {
+		if (!discordRestorePending && discordChoice.contains("package") && !prefs.contains(KEY_DISCORD_PROVIDER)) {
 			prefs.edit { putString(KEY_DISCORD_PROVIDER, discordChoice.all["package"] as? String ?: "") }
 		}
 		val borderKey = MiyorareAppearance.KEY_FAVOURITES_CARD_BORDER_STYLE
@@ -1316,14 +1319,14 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 
 	val isDiscordRpcEnabled: Boolean
 		get() = try {
-			prefs.getBoolean(KEY_DISCORD_RPC, false)
+			!discordRestorePending && prefs.getBoolean(KEY_DISCORD_RPC, false)
 		} catch (_: ClassCastException) {
 			false
 		}
 
 	var discordProviderPackage: String?
 		get() = try {
-			prefs.getString(KEY_DISCORD_PROVIDER, null)
+			if (discordRestorePending) null else prefs.getString(KEY_DISCORD_PROVIDER, null)
 		} catch (_: ClassCastException) {
 			"" // A malformed restore must not switch the recipient.
 		}

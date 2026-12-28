@@ -44,6 +44,7 @@ import org.koitharu.kotatsu.backup.model.MihonStringPreferenceValue
 import org.koitharu.kotatsu.core.prefs.RestoredPreferencePolicy
 import org.koitharu.kotatsu.scrobbling.discord.DiscordActivity
 import org.koitharu.kotatsu.scrobbling.discord.DiscordMemberDisplay
+import org.koitharu.kotatsu.scrobbling.discord.DiscordRestore
 import org.koitharu.kotatsu.core.prefs.SourceSettings
 import org.koitharu.kotatsu.core.util.ext.putAll
 import org.koitharu.kotatsu.mihon.model.mihonMangaId
@@ -75,7 +76,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.koitharu.kotatsu.backup.local.data.LocalBackupRepository
-import org.koitharu.kotatsu.backup.local.data.MiyorareAutoBackupAgent
+import org.koitharu.kotatsu.backup.local.data.GuardedAutoBackupAgent
 import org.koitharu.kotatsu.backup.local.data.RestoredTrackerProgress
 import org.koitharu.kotatsu.backup.local.domain.BackupSection
 import org.koitharu.kotatsu.core.db.MangaDatabase
@@ -1049,13 +1050,67 @@ class LocalBackupIdentityTest {
 	}
 
 	@Test
+	fun databaseFailuresCannotBypassDiscordSanitization() {
+		val app = InstrumentationRegistry.getInstrumentation().targetContext
+		for (failure in listOf(
+			android.database.sqlite.SQLiteDatabaseCorruptException("Corrupt database"),
+			java.io.IOException("Destination occupied"),
+			IllegalStateException("Migration failed"),
+		)) {
+			IsolatedPreferencesContext(app).use { context ->
+				val prefs = context.defaultPreferences
+				val choice = context.getSharedPreferences("discord_provider", Context.MODE_PRIVATE)
+				check(choice.edit().putString("package", "org.example.chat").commit())
+				val backup = File(context.fileFor(choice).path + ".bak")
+				context.fileFor(choice).copyTo(backup)
+				check(prefs.edit().putBoolean(AppSettings.KEY_DISCORD_RPC, true)
+					.putString(AppSettings.KEY_DISCORD_PROVIDER, "org.example.chat").commit())
+				val agent = object : GuardedAutoBackupAgent() {
+					init { attachBaseContext(context) }
+					override fun finishRestore() {
+						assertFalse(prefs.contains(AppSettings.KEY_DISCORD_RPC))
+						assertFalse(prefs.contains(AppSettings.KEY_DISCORD_PROVIDER))
+						assertTrue(choice.all.isEmpty())
+						assertFalse(backup.exists())
+						throw failure
+					}
+				}
+				assertTrue(runCatching { agent.onRestoreFinished() }.exceptionOrNull() === failure)
+				val restored = AppSettings(context)
+				assertFalse(restored.isDiscordRpcEnabled)
+				assertNull(restored.discordProviderPackage)
+				assertNull(restored.confirmedDiscordProvider)
+			}
+		}
+	}
+
+	@Test
+	fun interruptedRestoreRetriesCleanupBeforeLegacyRecipientMigration() {
+		val app = InstrumentationRegistry.getInstrumentation().targetContext
+		IsolatedPreferencesContext(app).use { context ->
+			val prefs = context.defaultPreferences
+			val choice = context.getSharedPreferences("discord_provider", Context.MODE_PRIVATE)
+			check(choice.edit().putString("package", "org.example.chat").commit())
+			check(prefs.edit().putBoolean(AppSettings.KEY_DISCORD_RPC, true).commit())
+			val marker = DiscordRestore.pending(context)
+			DiscordRestore.begin(marker)
+			val restored = AppSettings(context)
+			assertFalse(restored.isDiscordRpcEnabled)
+			assertNull(restored.confirmedDiscordProvider)
+			assertFalse(marker.exists())
+			assertFalse(prefs.contains(AppSettings.KEY_DISCORD_PROVIDER))
+			assertTrue(choice.all.isEmpty())
+		}
+	}
+
+	@Test
 	fun androidRestoreDropsDiscordConsentAndLegacyTokenButAnUpdateKeepsConsent() {
 		val app = InstrumentationRegistry.getInstrumentation().targetContext
-		assertEquals(MiyorareAutoBackupAgent::class.java.name, app.applicationInfo.backupAgentName)
+		assertEquals(GuardedAutoBackupAgent::class.java.name, app.applicationInfo.backupAgentName)
 		IsolatedPreferencesContext(app).use { context ->
 			val prefs = context.defaultPreferences
 			val choice = context.getSharedPreferences("discord_provider", android.content.Context.MODE_PRIVATE)
-			val agent = object : MiyorareAutoBackupAgent() {
+			val agent = object : GuardedAutoBackupAgent() {
 				init { attachBaseContext(context) }
 			}
 			AppSettings(context).discordProviderPackage = "org.example.chat"

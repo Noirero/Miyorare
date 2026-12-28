@@ -773,11 +773,128 @@ class DiscordSessionTest {
 			runCurrent()
 		}
 		advanceUntilIdle()
-		assertEquals(DiscordTransportStatus.UPDATE_TIMEOUT, session.status.value)
-		assertEquals(listOf(DiscordFailureCode.UPDATE_FAILED, DiscordFailureCode.UPDATE_TIMEOUT), failures)
+		assertEquals(DiscordTransportStatus.CLEAR_FAILED, session.status.value)
+		assertEquals(listOf(DiscordFailureCode.UPDATE_FAILED, DiscordFailureCode.UPDATE_TIMEOUT,
+			DiscordFailureCode.CLEAR_FAILED), failures)
 		assertEquals(5, links.size)
 		assertTrue(links.all { it.closed })
 		session.stop(read)
+	}
+
+	@Test
+	fun disconnectBeforePrivateKeepsWarningThroughProbeAndOtherRecipients() = runTest {
+		val session = session()
+		var result: DiscordReadingResult = illustrated
+		val reader: DiscordReading = { result }
+		session.update(reader)
+		val original = links.single()
+		original.accept()
+		runCurrent()
+		original.reply()
+		runCurrent()
+		assertEquals(DiscordTransportStatus.CONNECTED, session.status.value)
+		original.listener.closed(0)
+		runCurrent()
+		result = DiscordSuppression.PRIVATE
+		session.update(reader)
+		advanceUntilIdle()
+		assertEquals(DiscordTransportStatus.CLEAR_FAILED, session.status.value)
+		assertEquals(1, links.size)
+		session.stop(reader)
+		session.testConnection()
+		links.last().accept()
+		advanceUntilIdle()
+		assertTrue(links.last().frames.isEmpty())
+		assertEquals(DiscordTransportStatus.CLEAR_FAILED, session.status.value)
+
+		result = DiscordPresence("Reading", isGeneric = true)
+		for (other in listOf(official.copy(uid = 102), variant.copy(uid = official.uid))) {
+			providers = listOf(other)
+			preferred = other.packageName
+			session.refresh()
+			session.update(reader)
+			val replacement = links.last()
+			replacement.accept()
+			runCurrent()
+			replacement.reply()
+			runCurrent()
+			assertEquals(DiscordTransportStatus.CLEAR_FAILED, session.status.value)
+			session.stop(reader)
+			replacement.reply("null")
+			runCurrent()
+			assertEquals(DiscordTransportStatus.CLEAR_FAILED, session.status.value)
+		}
+		providers = listOf(official)
+		preferred = null
+		session.refresh()
+		session.update(reader)
+		val same = links.last()
+		same.accept()
+		runCurrent()
+		original.reply()
+		runCurrent()
+		assertEquals(DiscordTransportStatus.CLEAR_FAILED, session.status.value)
+		same.reply()
+		runCurrent()
+		assertEquals(DiscordTransportStatus.CONNECTED, session.status.value)
+		session.stop(reader)
+		same.reply("null")
+		advanceUntilIdle()
+		assertEquals(DiscordTransportStatus.ENDED, session.status.value)
+	}
+
+	@Test
+	fun timeoutThenStopBeforeReconnectRetainsRemovalWithoutWakingService() = runTest {
+		val session = session()
+		session.update(DiscordPresence("Normal"))
+		val link = links.single()
+		link.accept()
+		runCurrent()
+		link.reply()
+		runCurrent()
+		assertEquals(DiscordTransportStatus.CONNECTED, session.status.value)
+		session.update(DiscordPresence("Updated"))
+		advanceTimeBy(10_000)
+		runCurrent()
+		assertEquals(DiscordTransportStatus.UPDATE_TIMEOUT, session.status.value)
+		session.stop(read)
+		link.reply()
+		advanceUntilIdle()
+		assertTrue(link.closed)
+		assertEquals(1, links.size)
+		assertEquals(DiscordTransportStatus.CLEAR_FAILED, session.status.value)
+		assertEquals(listOf(DiscordFailureCode.UPDATE_TIMEOUT, DiscordFailureCode.CLEAR_FAILED), failures)
+	}
+
+	@Test
+	fun genericDuringBackoffCannotLoseWarningOnRejectedOrTimedOutUpdate() = runTest {
+		val session = session()
+		session.update(illustrated)
+		val old = links.single()
+		old.accept()
+		runCurrent()
+		old.reply()
+		runCurrent()
+		old.listener.closed(0)
+		runCurrent()
+		session.update(DiscordPresence("Reading", isGeneric = true))
+		assertEquals(DiscordTransportStatus.CLEAR_FAILED, session.status.value)
+		advanceTimeBy(2_000)
+		runCurrent()
+		val current = links.last()
+		current.accept()
+		runCurrent()
+		assertEquals("Reading", current.activity().getString("details"))
+		assertFalse(current.activity().has("state"))
+		assertFalse(current.activity().has("buttons"))
+		current.reject()
+		runCurrent()
+		assertEquals(DiscordTransportStatus.CLEAR_FAILED, session.status.value)
+		advanceUntilIdle()
+		assertEquals(4, links.size)
+		assertTrue(links.all { it.closed })
+		assertTrue(DiscordFailureCode.UPDATE_REJECTED in failures)
+		assertEquals(DiscordTransportStatus.CLEAR_FAILED, session.status.value)
 	}
 
 	@Test

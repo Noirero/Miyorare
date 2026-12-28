@@ -8,6 +8,7 @@ import android.database.sqlite.SQLiteDatabase
 import android.os.ParcelFileDescriptor
 import androidx.preference.PreferenceManager
 import org.koitharu.kotatsu.core.prefs.AppSettings
+import org.koitharu.kotatsu.scrobbling.discord.DiscordRestore
 import java.io.File
 import java.io.IOException
 
@@ -63,22 +64,29 @@ open class MiyorareAutoBackupAgent : BackupAgent() {
 	override fun onRestore(data: BackupDataInput?, appVersionCode: Int, newState: ParcelFileDescriptor?) = Unit
 
 	override fun onRestoreFinished() {
+		DiscordRestore.sanitize(this)
+		finishRestore()
+	}
+
+	internal open fun finishRestore() {
 		super.onRestoreFinished()
 		val prefs = PreferenceManager.getDefaultSharedPreferences(this)
-		// Older snapshots may contain both the selected package and its local confirmation.
-		// Sanitize on restore only: ordinary app updates retain the user's choices.
-		check(prefs.edit()
-			.remove(AppSettings.KEY_DISCORD_TOKEN)
-			.remove(AppSettings.KEY_DISCORD_ACTIVITY_NAME)
-			.remove(AppSettings.KEY_DISCORD_RPC)
-			.remove(AppSettings.KEY_DISCORD_PROVIDER)
-			.commit()) { "Could not sanitize restored Discord settings" }
-		check(getSharedPreferences("discord_provider", MODE_PRIVATE).edit().clear().commit()) {
-			"Could not reset Discord recipient confirmation"
+		check(!prefs.contains(AppSettings.KEY_DISCORD_RPC) && !prefs.contains(AppSettings.KEY_DISCORD_PROVIDER)) {
+			"Discord consent reappeared during restore"
 		}
 	}
 
 	private companion object {
 		const val NORMAL_COPY = "miyorare-normal-copy"
+	}
+}
+
+/** Mark legacy preferences before Android writes them, even if the restore never reaches its final callback. */
+open class GuardedAutoBackupAgent : MiyorareAutoBackupAgent() {
+	override fun onRestoreFile(data: ParcelFileDescriptor, size: Long, destination: File, type: Int, mode: Long, mtime: Long) {
+		if (destination.parentFile?.name == "shared_prefs") {
+			DiscordRestore.begin(DiscordRestore.pending(this))
+		}
+		super.onRestoreFile(data, size, destination, type, mode, mtime)
 	}
 }

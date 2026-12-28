@@ -138,6 +138,9 @@ internal class DiscordSession(
 	private var sequence = 0L
 	private val removals = mutableSetOf<Attempt>()
 	private val failedRemovals = mutableMapOf<Pair<String, Int>, Long>()
+	// Losing the binding does not prove the last activity disappeared. Keep only
+	// recipient and sequence while the normal reconnect budget is still available.
+	private val disconnectedCards = mutableMapOf<Pair<String, Int>, Long>()
 	// A new connection, probe or update failure says nothing about an older card.
 	private var phase = DiscordTransportStatus.NOT_TRIED
 		set(value) {
@@ -266,6 +269,7 @@ internal class DiscordSession(
 			}
 			// The same reader can become Private while open. A rejected generic card
 			// must not leave the previous detailed activity without a removal request.
+			if (presence.isGeneric) reportDisconnectedCards()
 			if (presence.isGeneric && active?.sentDetails == true) {
 				clear()
 				latest = read
@@ -317,7 +321,18 @@ internal class DiscordSession(
 		}
 	}
 
+	private fun reportDisconnectedCards() {
+		if (disconnectedCards.isEmpty()) return
+		for ((recipient, order) in disconnectedCards) {
+			failedRemovals[recipient] = maxOf(order, failedRemovals[recipient] ?: 0L)
+		}
+		disconnectedCards.clear()
+		refreshStatus()
+		record(DiscordFailureCode.CLEAR_FAILED)
+	}
+
 	fun clear() {
+		reportDisconnectedCards()
 		stopped = false
 		awaitingPage = false
 		probing = false
@@ -466,6 +481,7 @@ internal class DiscordSession(
 		// Only a matching ACK for the same recipient supersedes older removals.
 		// Stop queued sends; already dispatched Binder calls can still report their outcome.
 		fun confirmReplacement() {
+			if ((disconnectedCards[recipient] ?: 0L) < order) disconnectedCards.remove(recipient)
 			if ((failedRemovals[recipient] ?: 0L) < order) failedRemovals.remove(recipient)
 			removals.removeAll { prior ->
 				if (prior.recipient != recipient || prior.order >= order) return@removeAll false
@@ -603,6 +619,7 @@ internal class DiscordSession(
 	private fun release() {
 		cancelPending()
 		val attempt = active
+		if (published && attempt != null) disconnectedCards[attempt.recipient] = attempt.order
 		active = null
 		published = false
 		attempt?.close()
@@ -610,6 +627,7 @@ internal class DiscordSession(
 
 	private fun rejected(notLoggedIn: Boolean) {
 		release()
+		reportDisconnectedCards()
 		probing = false
 		stopped = latest != null
 		phase = if (notLoggedIn) DiscordTransportStatus.NOT_LOGGED_IN else DiscordTransportStatus.REJECTED
@@ -638,12 +656,13 @@ internal class DiscordSession(
 			else -> DiscordTransportStatus.UPDATE_FAILED
 		}
 		record(code)
-		if (logoOnlyStart == null) retry()
+		if (logoOnlyStart == null) retry() else reportDisconnectedCards()
 	}
 
 	private fun retry() {
 		if (latest == null && !probing) return
 		if (retries >= 3 || (!probing && !allowed())) {
+			reportDisconnectedCards()
 			probing = false
 			retries = 0
 			if (latest != null) {
