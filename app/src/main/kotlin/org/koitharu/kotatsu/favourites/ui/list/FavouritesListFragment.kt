@@ -111,9 +111,15 @@ import org.koitharu.kotatsu.list.ui.adapter.MangaListAdapter
 import org.koitharu.kotatsu.list.ui.config.ListConfigSection
 import org.koitharu.kotatsu.list.ui.model.EmptyState
 import org.koitharu.kotatsu.list.ui.model.GridMetadataChange
+import androidx.core.view.doOnNextLayout
+import org.koitharu.kotatsu.list.ui.model.ButtonFooter
+import org.koitharu.kotatsu.list.ui.model.LoadingFooter
 import org.koitharu.kotatsu.list.ui.model.ListHeader
 import org.koitharu.kotatsu.list.ui.model.ListModel
 import org.koitharu.kotatsu.list.ui.model.MangaListModel
+import org.koitharu.kotatsu.favourites.groups.ui.GroupScrollMemory
+import org.koitharu.kotatsu.favourites.groups.ui.ScrollAnchor
+import org.koitharu.kotatsu.favourites.groups.ui.LibraryGroupUiModel
 import org.koitharu.kotatsu.list.ui.size.DynamicItemSizeResolver
 import org.koitharu.kotatsu.local.domain.DeleteLocalMangaUseCase
 import org.koitharu.kotatsu.main.ui.protect.ProtectActivity
@@ -143,7 +149,7 @@ class FavouritesListFragment : MangaListFragment() {
 			settings.miyorareDesignStyle == MiyorareDesignStyle.MODERN
 
 	// Start loading the next adaptive chunk before a fast fling reaches the current adapter tail.
-	override val paginationOffset = 32
+	override val paginationOffset = 0
 
 	private val coverPrefetchSemaphore = Semaphore(2)
 	private val coverPrefetchHistory = CoverPrefetchHistory(MAX_REMEMBERED_COVERS, SystemClock::elapsedRealtime)
@@ -155,14 +161,61 @@ class FavouritesListFragment : MangaListFragment() {
 			pendingCoverPrefetchItems?.let(::prefetchCovers)
 		}
 	}
+	private var restoreScroll = false
+
+	private fun rememberScroll() {
+		if (!workActive || restoreScroll) return
+		val scope = viewModel.scrollScope() ?: return
+		val list = viewBinding?.recyclerView ?: return
+		val layout = list.layoutManager as? LinearLayoutManager ?: return
+		val first = layout.findFirstVisibleItemPosition()
+		val row = layout.findViewByPosition(first) ?: return
+		val offset = layout.getDecoratedTop(row) - list.paddingTop
+		GroupScrollMemory.session.save(scope, ScrollAnchor(first, offset))
+	}
+
+	private fun prefetchPage(list: RecyclerView) {
+		if (!workActive || list.hasPendingAdapterUpdates() || viewModel.isSimilarTitleScanActive) return
+		val layout = list.layoutManager as? LinearLayoutManager ?: return
+		if (restoreScroll) {
+			val items = (list.adapter as? MangaListAdapter)?.items ?: return
+			if (items.none { it is MangaListModel || it is LibraryGroupUiModel }) return
+			val anchor = viewModel.scrollScope()?.let(GroupScrollMemory.session::read)
+			val footer = items.lastOrNull()
+			if (footer is LoadingFooter) return
+			if (footer is ButtonFooter) {
+				layout.scrollToPosition(items.lastIndex)
+				return
+			}
+			if (anchor != null && anchor.index >= items.size && viewModel.hasNextPage) {
+				viewModel.requestMoreItems()
+				return
+			}
+			restoreScroll = false
+			if (anchor != null) {
+				list.post {
+					if (viewBinding?.recyclerView === list) {
+						layout.scrollToPositionWithOffset(anchor.index.coerceAtMost(layout.itemCount - 1), anchor.offset)
+					}
+				}
+				return
+			}
+		}
+		if (nearPageEnd(layout.findFirstVisibleItemPosition(), layout.findLastVisibleItemPosition(), layout.itemCount)) {
+			viewModel.requestMoreItems()
+		}
+	}
+
 	private val coverPrefetchScrollListener = object : RecyclerView.OnScrollListener() {
 		override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
 			if (workActive) updateVisibleCards(recyclerView, force = false)
+			prefetchPage(recyclerView)
 		}
 
 		override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
 			recyclerView.removeCallbacks(coverPrefetchRunnable)
 			if (newState == RecyclerView.SCROLL_STATE_IDLE) {
+				prefetchPage(recyclerView)
 				recyclerView.postDelayed(coverPrefetchRunnable, COVER_PREFETCH_IDLE_DELAY_MS)
 				if (PerformanceDiagnostics.enabled && diagnosticScrollSettles < 5) {
 					diagnosticScrollSettles++
@@ -226,6 +279,7 @@ class FavouritesListFragment : MangaListFragment() {
 
 	override fun onViewBindingCreated(binding: FragmentListBinding, savedInstanceState: Bundle?) {
 		super.onViewBindingCreated(binding, savedInstanceState)
+		restoreScroll = savedInstanceState == null && viewModel.scrollScope()?.let(GroupScrollMemory.session::read) != null
 		binding.recyclerView.isVP2BugWorkaroundEnabled = true
 		binding.recyclerView.addOnScrollListener(coverPrefetchScrollListener)
 		binding.recyclerView.addOnLayoutChangeListener(diagnosticLayoutListener)
@@ -342,6 +396,7 @@ class FavouritesListFragment : MangaListFragment() {
 		workActive = active
 		if (active) {
 			updateVisibleCards(recycler)
+			recycler.post { if (viewBinding?.recyclerView === recycler) prefetchPage(recycler) }
 		} else {
 			recycler.removeCallbacks(coverPrefetchRunnable)
 			coverPrefetchJob?.cancel()
@@ -372,6 +427,7 @@ class FavouritesListFragment : MangaListFragment() {
 	}
 
 	override fun onPause() {
+		rememberScroll()
 		selectAllJob?.cancel()
 		listWorkOwner.onPause()
 		updateWorkActivity()
@@ -548,7 +604,12 @@ class FavouritesListFragment : MangaListFragment() {
 			// Sorting and pinning can replace the visible IDs without moving either endpoint.
 			addListListener { _, _ ->
 				val recycler = viewBinding?.recyclerView
-				if (workActive && recycler != null && recycler.adapter === this) updateVisibleCards(recycler)
+				if (workActive && recycler != null && recycler.adapter === this) {
+					updateVisibleCards(recycler)
+					recycler.doOnNextLayout {
+						if (viewBinding?.recyclerView === recycler) prefetchPage(recycler)
+					}
+				}
 			}
 			addDelegate(
 				ListItemType.LIBRARY_GROUP,
@@ -571,7 +632,11 @@ class FavouritesListFragment : MangaListFragment() {
 	}
 
 	override fun onScrolledToEnd() {
-		if (!viewModel.isSimilarTitleScanActive) viewModel.requestMoreItems()
+		viewBinding?.recyclerView?.let(::prefetchPage)
+	}
+
+	override fun onFooterButtonClick() {
+		if (!viewModel.isSimilarTitleScanActive) viewModel.retryPage()
 	}
 
 	override fun onEmptyActionClick(item: EmptyState) = viewModel.onEmptyActionClick(item)

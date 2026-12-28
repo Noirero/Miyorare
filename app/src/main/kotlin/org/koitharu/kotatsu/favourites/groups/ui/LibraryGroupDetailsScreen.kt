@@ -1,6 +1,5 @@
 package org.koitharu.kotatsu.favourites.groups.ui
 
-
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -19,6 +18,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.material3.ButtonDefaults
+import kotlinx.coroutines.flow.distinctUntilChanged
+import org.koitharu.kotatsu.favourites.ui.list.nearPageEnd
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
@@ -78,6 +84,7 @@ private data class ReadingTimelineRowUi(
 fun LibraryGroupDetailsScreen(
 	state: LibraryGroupDetailsState,
 	onRetry: () -> Unit,
+	onLoadNext: (Boolean) -> Unit,
 	onToggleMember: (Long) -> Unit,
 	onRefreshMember: (Long) -> Unit,
 	onOpenMember: (LibraryGroupDetailsMemberUi) -> Unit,
@@ -97,6 +104,7 @@ fun LibraryGroupDetailsScreen(
 		state.group == null -> GroupErrorState(state.error, onRetry)
 		else -> GroupContent(
 			state = state,
+			onLoadNext = onLoadNext,
 			onToggleMember = onToggleMember,
 			onRefreshMember = onRefreshMember,
 			onOpenMember = onOpenMember,
@@ -139,6 +147,7 @@ private fun GroupErrorState(error: String?, onRetry: () -> Unit) {
 
 @Composable
 private fun GroupContent(
+	onLoadNext: (Boolean) -> Unit,
 	state: LibraryGroupDetailsState,
 	onToggleMember: (Long) -> Unit,
 	onRefreshMember: (Long) -> Unit,
@@ -157,8 +166,45 @@ private fun GroupContent(
 	val group = requireNotNull(state.group)
 	var showSources by remember { mutableStateOf(false) }
 	var showTimeline by rememberSaveable(group.id) { mutableStateOf(false) }
-	val membersById = state.members.associateBy { it.member.mangaId }
-	val availableChapterIds = state.members.flatMapTo(HashSet()) { member ->
+	val scope = ScrollScope(group.space, group.id)
+	val saved = remember(scope) { GroupScrollMemory.session.read(scope) }
+	val list = rememberLazyListState()
+	var restoring by remember(scope) { mutableStateOf(saved != null) }
+	val more = state.members.size < group.members.size
+	DisposableEffect(scope, list) {
+		onDispose {
+			if (!restoring && list.layoutInfo.totalItemsCount > 0) {
+				GroupScrollMemory.session.save(scope, ScrollAnchor(list.firstVisibleItemIndex, list.firstVisibleItemScrollOffset))
+			}
+		}
+	}
+	LaunchedEffect(scope, state.members.size, state.failedNext, state.isLoading) {
+		if (state.isLoading) return@LaunchedEffect
+		if (state.failedNext && restoring) {
+			list.scrollToItem(state.members.size + 2)
+			return@LaunchedEffect
+		}
+		if (restoring && saved != null) {
+			// Header and section heading precede the first member. Never clamp a saved
+			// position to the temporary footer while its page is still being restored.
+			if (more && saved.index >= state.members.size + 2) {
+				onLoadNext(false)
+				return@LaunchedEffect
+			}
+			list.scrollToItem(saved.index, saved.offset)
+			restoring = false
+		}
+		if (!more || state.failedNext) return@LaunchedEffect
+		snapshotFlow {
+			val last = list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+			nearPageEnd(list.firstVisibleItemIndex, last, state.members.size + 2)
+		}.distinctUntilChanged().collect { nearEnd ->
+			if (nearEnd) onLoadNext(false)
+		}
+	}
+	val timelineMembers = listOfNotNull(state.resumeMember) + state.members
+	val membersById = timelineMembers.associateBy { it.member.mangaId }
+	val availableChapterIds = timelineMembers.flatMapTo(HashSet()) { member ->
 		member.chapters.map { member.member.mangaId to it.id }
 	}
 	val missingTimelineCount = unresolvedGroupTimelineCount(state.timeline, availableChapterIds)
@@ -174,6 +220,7 @@ private fun GroupContent(
 	}
 
 	LazyColumn(
+		state = list,
 		modifier = Modifier.fillMaxSize(),
 		contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
 		verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -181,7 +228,6 @@ private fun GroupContent(
 		item(key = "group_header") {
 			GroupHeader(
 				group = group,
-				members = state.members,
 				onEditGroup = onEditGroup,
 				onManageMembers = onManageMembers,
 			onAddMembers = onAddMembers,
@@ -211,6 +257,10 @@ private fun GroupContent(
 		}
 		items(state.members, key = { "member_${it.member.mangaId}" }) { member ->
 			GroupMemberRow(member = member, onOpen = { onOpenMember(member) })
+		}
+		if (more) {
+			item(key = "member_page") { MemberPageFooter(state.failedNext, onLoadNext) }
+			return@LazyColumn
 		}
 		item(key = "source_entries") {
 			TextButton(onClick = { showSources = true }) {
@@ -280,6 +330,9 @@ private fun GroupContent(
 
 	if (showSources) {
 		SourceEntriesSheet(
+			more = more,
+			failed = state.failedNext,
+			onLoadNext = onLoadNext,
 			members = state.members,
 			onDismiss = { showSources = false },
 			onToggleMember = onToggleMember,
@@ -291,9 +344,24 @@ private fun GroupContent(
 }
 
 @Composable
+private fun MemberPageFooter(failed: Boolean, onLoadNext: (Boolean) -> Unit) {
+	val colors = MaterialTheme.colorScheme
+	Box(Modifier.fillMaxWidth().padding(8.dp), contentAlignment = Alignment.Center) {
+		if (failed) {
+			TextButton(onClick = { onLoadNext(true) }, colors = ButtonDefaults.textButtonColors(contentColor = colors.primary)) {
+				Text(stringResource(R.string.try_again))
+			}
+		} else {
+			CircularProgressIndicator(
+				Modifier.size(22.dp), color = colors.primary, trackColor = colors.surfaceVariant, strokeWidth = 2.dp,
+			)
+		}
+	}
+}
+
+@Composable
 private fun GroupHeader(
 	group: LibraryGroup,
-	members: List<LibraryGroupDetailsMemberUi>,
 	onEditGroup: () -> Unit,
 	onManageMembers: () -> Unit,
 	onAddMembers: () -> Unit,
@@ -343,7 +411,7 @@ private fun GroupHeader(
 				group.author?.let { MetadataLine(stringResource(R.string.library_group_author), it) }
 				group.artist?.let { MetadataLine(stringResource(R.string.library_group_artist), it) }
 				Text(
-					text = context.resources.getQuantityString(R.plurals.library_group_members, members.size, members.size),
+					text = context.resources.getQuantityString(R.plurals.library_group_members, group.members.size, group.members.size),
 					style = MaterialTheme.typography.bodyMedium,
 					color = MaterialTheme.colorScheme.primary,
 				)
@@ -575,6 +643,9 @@ private fun ReadingTimelineRow(row: ReadingTimelineRowUi, onClick: () -> Unit) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SourceEntriesSheet(
+	more: Boolean,
+	failed: Boolean,
+	onLoadNext: (Boolean) -> Unit,
 	members: List<LibraryGroupDetailsMemberUi>,
 	onDismiss: () -> Unit,
 	onToggleMember: (Long) -> Unit,
@@ -588,7 +659,20 @@ private fun SourceEntriesSheet(
 			Spacer(Modifier.height(4.dp))
 			Text(text = stringResource(R.string.library_group_source_entries_summary), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
 			Spacer(Modifier.height(12.dp))
+			val sources = rememberLazyListState()
+			LaunchedEffect(members.size, failed, more) {
+				if (failed || !more) return@LaunchedEffect
+				snapshotFlow {
+					val layout = sources.layoutInfo
+					nearPageEnd(
+						sources.firstVisibleItemIndex,
+						layout.visibleItemsInfo.lastOrNull()?.index ?: -1,
+						layout.totalItemsCount - 1,
+					)
+				}.collect { if (it) onLoadNext(false) }
+			}
 			LazyColumn(
+				state = sources,
 				modifier = Modifier.fillMaxWidth().heightIn(max = 620.dp),
 				verticalArrangement = Arrangement.spacedBy(8.dp),
 				contentPadding = PaddingValues(bottom = 24.dp),
@@ -612,6 +696,9 @@ private fun SourceEntriesSheet(
 							}
 						}
 					}
+				}
+				if (more) item(key = "more_sources") {
+					MemberPageFooter(failed, onLoadNext)
 				}
 			}
 		}
