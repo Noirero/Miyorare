@@ -76,7 +76,6 @@ import org.koitharu.kotatsu.details.ui.pager.ChaptersPagesViewModel
 import org.koitharu.kotatsu.details.ui.pager.EmptyMangaReason
 import org.koitharu.kotatsu.download.domain.DownloadDestinationStore
 import org.koitharu.kotatsu.download.ui.worker.DownloadWorker
-import org.koitharu.kotatsu.favourites.data.EXTRA_FAVOURITE_SPACE
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.history.data.HistoryRepository
 import org.koitharu.kotatsu.history.domain.HistoryUpdateUseCase
@@ -160,11 +159,7 @@ class ReaderViewModel @Inject constructor(
     historyRepository = historyRepository,
     downloadScheduler = downloadScheduler,
     downloadDestinationStore = downloadDestinationStore,
-    favouriteSpace = FavouriteSpace.fromArgument(
-        savedStateHandle.get<Int>(EXTRA_FAVOURITE_SPACE)
-            ?: savedStateHandle.get<Int>(ReaderIntent.EXTRA_LIBRARY_GROUP_SPACE)
-            ?: FavouriteSpace.NORMAL.dbValue,
-    ),
+    favouriteSpace = savedStateHandle.readerFavouriteSpace(),
     deleteLocalMangaUseCase = deleteLocalMangaUseCase,
     localStorageChanges = localStorageChanges,
     mangaDataRepository = dataRepository,
@@ -589,7 +584,7 @@ class ReaderViewModel @Inject constructor(
     }
 
     fun startDiscordPresence() {
-        val privateReading = savedStateHandle.requiresPrivateReading()
+        val privateReading = favouriteSpace == FavouriteSpace.PRIVATE
         discordRpc.start(uiState, isIncognitoMode, isPeekMode) { state ->
             val details = mangaDetails.value ?: return@start null
             val title = details.toManga()
