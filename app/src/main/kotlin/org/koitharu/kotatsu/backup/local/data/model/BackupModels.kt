@@ -384,6 +384,7 @@ class ReaderJourneyBackup(
 	@SerialName("first_completed_at") val firstCompletedAt: Long,
 	@SerialName("last_completed_at") val lastCompletedAt: Long,
 	@SerialName("normal_v57") val verifiedNormal: Boolean = false,
+	@SerialName("prior_keys") val priorKeys: String = "",
 ) {
 
 	constructor(entity: ReaderJourneyChapterEntity) : this(
@@ -396,11 +397,15 @@ class ReaderJourneyBackup(
 		firstCompletedAt = entity.firstCompletedAt,
 		lastCompletedAt = entity.lastCompletedAt,
 		verifiedNormal = entity.space == ReaderJourneyChapterEntity.NORMAL,
+		priorKeys = entity.priorKeys,
 	) {
 		require(entity.space != ReaderJourneyChapterEntity.PRIVATE)
 	}
 
 	fun isValid(): Boolean {
+		if (priorKeys.isNotEmpty() && priorKeys.split(',').any { key ->
+				key.length != 64 || key.any { it !in '0'..'9' && it !in 'a'..'f' }
+			}) return false
 		if (completionCount !in 1..(1 + ReaderJourneyRules.MAX_REREAD_AWARDS) || readingUnits < 0) return false
 		val maxBase = if (isNovel) ReaderJourneyRules.novelCompletionXp(readingUnits) else ReaderJourneyRules.MANGA_COMPLETION_XP
 		val maxXp = maxBase + (completionCount - 1) * ReaderJourneyRules.REREAD_XP
@@ -417,6 +422,7 @@ class ReaderJourneyBackup(
 		firstCompletedAt = firstCompletedAt,
 		lastCompletedAt = lastCompletedAt,
 		space = if (verifiedNormal) ReaderJourneyChapterEntity.NORMAL else ReaderJourneyChapterEntity.LEGACY,
+		priorKeys = priorKeys,
 	)
 }
 

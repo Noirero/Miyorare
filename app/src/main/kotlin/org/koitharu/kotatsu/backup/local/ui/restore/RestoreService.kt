@@ -133,6 +133,12 @@ class RestoreService : BaseBackupRestoreService() {
 					diagnostics.skippedStatsSessions.takeIf { it > 0 }?.let {
 						getString(R.string.restore_report_skipped_sessions, it)
 					},
+					diagnostics.unverifiedStatsSessions.takeIf { it > 0 }?.let {
+						getString(R.string.stats_unverified_restore, it)
+					},
+					diagnostics.pendingStatsSessions.takeIf { it > 0 }?.let {
+						getString(R.string.stats_pending_restore, it)
+					},
 				).joinToString("\n").takeIf { it.isNotEmpty() }
 				val failureDetails = if (!result.isAllSuccess) {
 					if (!result.isAllFailed) getString(R.string.data_restored_with_errors)

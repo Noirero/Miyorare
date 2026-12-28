@@ -33,6 +33,9 @@ import org.koitharu.kotatsu.history.data.HistoryEntity
 import androidx.core.net.toUri
 import androidx.lifecycle.SavedStateHandle
 import androidx.room.Room
+import androidx.room.withTransaction
+import kotlinx.coroutines.CompletableDeferred
+import org.koitharu.kotatsu.readerjourney.domain.launchJourneyCommit
 import androidx.preference.PreferenceManager
 import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.sqlite.db.SupportSQLiteOpenHelper
@@ -139,6 +142,40 @@ class ChapterPersistenceRegressionTest {
 	@javax.inject.Inject lateinit var trackerNetworkState: Provider<NetworkState>
 
 	private val context = InstrumentationRegistry.getInstrumentation().targetContext
+
+	@Test
+	fun delayedJourneyCommitSurvivesReaderScopeCancellation() = runBlocking {
+		val db = Room.inMemoryDatabaseBuilder(context, MangaDatabase::class.java).build()
+		val entered = CompletableDeferred<Unit>()
+		val release = CompletableDeferred<Unit>()
+		val committed = CompletableDeferred<Unit>()
+		try {
+			val reader = launch {
+				val pending = launchJourneyCommit {
+					db.withTransaction {
+						entered.complete(Unit)
+						release.await()
+						db.getReaderJourneyDao().awardCompletion(71, 8, false, 0, 10, 100)
+					}
+					committed.complete(Unit)
+				}
+				pending.start()
+				pending.join()
+			}
+			withTimeout(10_000) {
+				entered.await()
+				reader.cancel()
+				reader.join()
+				release.complete(Unit)
+				committed.await()
+			}
+			assertEquals(10L, db.getReaderJourneyDao().getProfile()?.totalXp)
+			assertEquals(1, db.getReaderJourneyDao().getAllChapterAwards().single().completionCount)
+		} finally {
+			release.complete(Unit)
+			db.close()
+		}
+	}
 
 	/** Default PR Android 15 DB suite must exercise newly added per-chapter regressions. */
 	@Test

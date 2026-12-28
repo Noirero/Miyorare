@@ -72,6 +72,9 @@ import org.koitharu.kotatsu.favourites.domain.LibraryDuplicateScanUseCase
 import org.koitharu.kotatsu.favourites.domain.PRIVATE_COMPLETED_CATEGORY_ID
 import org.koitharu.kotatsu.favourites.domain.PRIVATE_IN_PROGRESS_CATEGORY_ID
 import org.koitharu.kotatsu.favourites.domain.debounceFavouritesSearch
+import org.koitharu.kotatsu.favourites.domain.groupedIds
+import org.koitharu.kotatsu.favourites.domain.groupsInScope
+import org.koitharu.kotatsu.favourites.domain.matchingGroupCards
 import org.koitharu.kotatsu.favourites.groups.domain.LibraryGroup
 import org.koitharu.kotatsu.favourites.groups.domain.LibraryGroupAddResult
 import org.koitharu.kotatsu.favourites.groups.domain.LibraryGroupsRepository
@@ -160,17 +163,17 @@ class FavouritesListViewModel @Inject constructor(
 		savedStateHandle[EXTRA_FAVOURITE_SPACE] ?: FavouriteSpace.NORMAL.dbValue,
 	)
 	private val shelfType = contentTypeStore.selectedType(favouriteSpace)
-	private val activeSetCategoryIds: StateFlow<List<Long>?> = if (categoryId == NO_ID) setSelection.observe(favouriteSpace, shelfType)
+	private val activeSetCategoryIds: StateFlow<List<Long>?> = if (categoryId <= NO_ID) setSelection.observe(favouriteSpace, shelfType)
 		.flatMapLatest { set ->
 			combine(repository.observeCategoriesForLibrary(set.setId, favouriteSpace), shelfType, contentTypeStore.novelCategoryIds) { categories, type, _ ->
 				categories.filter { contentTypeStore.isCategoryForType(it.id, type) }.map { it.id }
 			}
-		}.stateIn(viewModelScope, SharingStarted.WhileSubscribed(replayExpirationMillis = 0), null) else MutableStateFlow(emptyList())
+		}.stateIn(viewModelScope, SharingStarted.WhileSubscribed(replayExpirationMillis = 0), null) else MutableStateFlow(listOf(categoryId))
 
 	private val isDownloadedShelf = categoryId == DOWNLOADED_FAVOURITES_CATEGORY_ID
 
-	/** True when this page is the virtual Downloaded shelf; used by the fragment's empty-state action. */
-	val isDownloadedShelfCategory: Boolean get() = isDownloadedShelf
+	val shouldRescanOnEmpty: Boolean
+		get() = isDownloadedShelf && effectiveFilters.value.none { it is ListFilterOption.Group }
 	private val usesIndexedDownloadedShelf = isDownloadedShelf && favouriteSpace == FavouriteSpace.NORMAL
 	private val isLocalShelf = categoryId == LOCAL_FAVOURITES_CATEGORY_ID
 	private val usesSpaceScopedDownloadStatus = !isLocalShelf
@@ -420,7 +423,8 @@ class FavouritesListViewModel @Inject constructor(
 			displayAndCard to scan
 		},
 	) contentTransform@{ listGroupsAndPins, _, scalingTip, pinned, displayAndCardAndScan ->
-		val (list, allGroups, groupPins) = listGroupsAndPins
+		val (page, allGroups, groupPins) = listGroupsAndPins
+		val (list, filters, categoryIds) = page
 		val (displayAndCardEnrichment, scanState) = displayAndCardAndScan
 		val (display, currentCardEnrichment) = displayAndCardEnrichment
 		if (scanState != null && display.type == FavouriteContentType.MANGA) {
@@ -471,10 +475,10 @@ class FavouritesListViewModel @Inject constructor(
 			)
 			return@contentTransform listOf(header) + mapped
 		}
-		val filters = effectiveFilters.value
-		val categoryGroups = groupsForCurrentCategory(allGroups)
-		val activeGroups = if (display.type.supportsGroups && isLibraryGroupingAvailable) {
-			if (ListFilterOption.SFW in filters) categoryGroups.filterNot { it.containsNsfw } else categoryGroups
+		val groupsOnly = ListFilterOption.Group.ONLY in filters
+		val ungrouped = ListFilterOption.Group.UNGROUPED in filters
+		val activeGroups = if (!ungrouped && display.type.supportsGroups && (groupsOnly || isLibraryGroupingAvailable)) {
+			allGroups.groupsInScope(favouriteSpace, categoryIds, ListFilterOption.SFW in filters)
 		} else {
 			emptyList()
 		}
@@ -491,7 +495,7 @@ class FavouritesListViewModel @Inject constructor(
 			it is ListFilterOption.Inverted && it.option == ListFilterOption.Downloaded
 		}
 		val filterDownloadedIds = when {
-			usesIndexedDownloadedShelf -> canonicalCandidates.mapTo(HashSet()) { it.id }
+			usesIndexedDownloadedShelf && !groupsOnly -> canonicalCandidates.mapTo(HashSet()) { it.id }
 			usesSpaceScopedDownloadStatus && (hasDownloadedFilter || hasNotDownloadedFilter) ->
 				downloadedContentClassifier.getKnownDownloadedIds(favouriteSpace, canonicalCandidates.map { it.id })
 			else -> null
@@ -502,8 +506,27 @@ class FavouritesListViewModel @Inject constructor(
 			hasNotDownloadedFilter -> canonicalCandidates.filterNot { it.id in filterDownloadedIds }
 			else -> canonicalCandidates
 		}
-		val typed = statusFiltered.filter { manga -> display.type.includes(manga.isNovelContent) }
+		val excluded = if (ungrouped) allGroups.groupedIds(favouriteSpace) else emptySet()
+		val typed = statusFiltered.filter { manga -> display.type.includes(manga.isNovelContent) && manga.id !in excluded }
 		val searched = searchWithLibraryGroups(typed, display.query, activeGroups)
+		if (groupsOnly) {
+			val cards = activeGroups.matchingGroupCards(
+				matchingIds = searched.asSequence().map { it.id },
+				includePlacements = categoryId >= NO_ID && filters.all { it == ListFilterOption.SFW || it == ListFilterOption.Group.ONLY },
+				query = display.query.trim(),
+				pins = groupPins,
+			)
+			maybeExpandDatabaseWindow(candidates.size, cards.size, minOf(display.limit, activeGroups.size))
+			if (cards.isEmpty()) {
+				val message = if (display.type.supportsGroups) R.string.favorites_no_groups else R.string.favorites_no_novel_groups
+				return@contentTransform listOfNotNull(quickFilter.filterItem(filters), groupEmptyState(message))
+			}
+			val pinnedSet = groupPins.toSet()
+			return@contentTransform buildList<ListModel> {
+				quickFilter.filterItem(filters)?.let(::add)
+				cards.take(display.limit).mapTo(this) { it.toUiModel(display.options, it.id in pinnedSet) }
+			}
+		}
 		maybeExpandDatabaseWindow(
 			loadedCount = candidates.size,
 			matchingCount = searched.size,
@@ -550,7 +573,11 @@ class FavouritesListViewModel @Inject constructor(
 		)
 	}.combine(contentTypeStore.shelfFilter(favouriteSpace)) { rows, filter ->
 		if (filter == FavouriteShelfFilter.BOTH || rows.lastOrNull() !is EmptyState) rows else rows.map {
-			if (it is EmptyState) it.copy(textSecondary = filter.emptyShelfMessage()) else it
+			if (it !is EmptyState) return@map it
+			when (it.textSecondary) {
+				R.string.favorites_no_groups, R.string.favorites_no_ungrouped, R.string.favorites_no_novel_groups -> it
+				else -> it.copy(textSecondary = filter.emptyShelfMessage())
+			}
 		}
 	}.distinctUntilChanged().onEach {
 		isPaginationReady.set(true)
@@ -749,14 +776,16 @@ class FavouritesListViewModel @Inject constructor(
 	}
 
 	private suspend fun querySelectableIds(scope: SelectionContext): Set<Long> {
+		if (ListFilterOption.Group.ONLY in scope.filters) return emptySet()
+		val ungrouped = ListFilterOption.Group.UNGROUPED in scope.filters
+		val excluded = if (ungrouped) libraryGroupsRepository.observeGroups(favouriteSpace).first().groupedIds(favouriteSpace) else emptySet()
+		val filters = systemShelfFilters(scope.filters - ListFilterOption.Group.UNGROUPED)
 		if (usesIndexedDownloadedShelf) {
-			val wantNovel = scope.type == FavouriteContentType.NOVEL
-			val entries = repository.getDownloadedEntries(favouriteSpace, scope.filters)
-				.filter { MangaSource(it.source).isNovelSource == wantNovel }
+			val entries = repository.getDownloadedEntries(favouriteSpace, filters)
+				.filter { it.mangaId !in excluded && scope.type.includes(MangaSource(it.source).isNovelSource) }
 			return searchMatcher.matchingIds(entries, scope.query)
 		}
 		val order = sortOrder.filterNotNull().first()
-		val filters = systemShelfFilters(scope.filters)
 		val queryFilters = scopeDownloadStatusFilters(filters)
 		val allItems = when (categoryId) {
 			DOWNLOADED_FAVOURITES_CATEGORY_ID -> repository.observeAll(
@@ -811,8 +840,10 @@ class FavouritesListViewModel @Inject constructor(
 		} else {
 			canonicalItems
 		}
-		val typed = scopedItems.filter { manga -> scope.type.includes(isNovelContent(manga)) }
-		val groups = activeGroupsFor(filters)
+		val typed = scopedItems.filter { manga -> scope.type.includes(isNovelContent(manga)) && manga.id !in excluded }
+		val groups = if (!ungrouped && scope.type.supportsGroups && isLibraryGroupingAvailable) {
+			libraryGroups.value.groupsInScope(favouriteSpace, scope.categoryIds.orEmpty(), ListFilterOption.SFW in filters)
+		} else emptyList()
 		val matched = searchWithLibraryGroups(typed, scope.query, groups)
 		val hiddenGroupMembers = groups.flatMapTo(HashSet()) { it.memberIds }
 		return matched.mapNotNullTo(LinkedHashSet(matched.size)) {
@@ -944,13 +975,6 @@ class FavouritesListViewModel @Inject constructor(
 		return result
 	}
 
-	private fun groupsForCurrentCategory(groups: List<LibraryGroup>): List<LibraryGroup> {
-		if (categoryId == NO_ID) return groups
-		return groups.filter { group ->
-			group.categoryIds.isEmpty() || categoryId in group.categoryIds
-		}
-	}
-
 	private fun LibraryGroup.isExplicitlyPlacedHere(): Boolean =
 		categoryId != NO_ID && categoryIds.isNotEmpty() && categoryId in categoryIds
 
@@ -964,16 +988,6 @@ class FavouritesListViewModel @Inject constructor(
 		return groups.filter { group ->
 			group.isExplicitlyPlacedHere() &&
 				(!isSearchActive || group.title.contains(query, ignoreCase = true))
-		}
-	}
-
-	private fun activeGroupsFor(filters: Set<ListFilterOption>): List<LibraryGroup> {
-		if (!isLibraryGroupingAvailable) return emptyList()
-		val groups = groupsForCurrentCategory(libraryGroups.value)
-		return if (ListFilterOption.SFW in filters) {
-			groups.filterNot { it.containsNsfw }
-		} else {
-			groups
 		}
 	}
 
@@ -1097,6 +1111,9 @@ class FavouritesListViewModel @Inject constructor(
 		val explicitGroups = explicitGroupsForRender(groups, filters, isSearchActive)
 		val pinnedGroupSet = pinnedGroups.toSet()
 		if (isEmpty()) {
+			if (ListFilterOption.Group.UNGROUPED in filters) {
+				return listOfNotNull(quickFilter.filterItem(filters), groupEmptyState(R.string.favorites_no_ungrouped))
+			}
 			if (explicitGroups.isNotEmpty()) {
 				val pinOrder = pinnedGroups.withIndex().associate { (index, id) -> id to index }
 				val result = ArrayList<ListModel>(explicitGroups.size + 2)
@@ -1118,7 +1135,7 @@ class FavouritesListViewModel @Inject constructor(
 					),
 				)
 			}
-			return if (filters.isEmpty()) {
+			return if (filters.all { it == ListFilterOption.SFW }) {
 				listOf(getEmptyState(false))
 			} else {
 				listOfNotNull(quickFilter.filterItem(filters), getEmptyState(true))
@@ -1235,10 +1252,12 @@ class FavouritesListViewModel @Inject constructor(
 		val firstMangaIndex = models.indexOfFirst { it is MangaListModel }.let { if (it < 0) models.size else it }
 		for (index in 0 until firstMangaIndex) result += models[index]
 
-		if (elevatePinned) {
+		if (elevatePinned && pinnedGroupIds.isNotEmpty()) {
+			val present = models.mapNotNullTo(HashSet()) { (it as? MangaListModel)?.id }
 			val groupsById = groups.associateBy { it.id }
 			for (groupId in pinnedGroupIds) {
 				val group = groupsById[groupId] ?: continue
+				if (group !in explicitGroups && group.members.none { it.mangaId in present }) continue
 				if (emitted.add(group.id)) result += group.toUiModel(display, true)
 			}
 		}
@@ -1328,11 +1347,15 @@ class FavouritesListViewModel @Inject constructor(
 		// Query/window changes must not consume the pagination permit. requestMoreItems() owns the
 		// false -> true handshake; a DB-window refresh can map to the same visible list and be dropped
 		// by distinctUntilChanged(), which previously left the permit stuck false forever.
-		val categoryFilters = systemShelfFilters(filters)
+		val categoryFilters = systemShelfFilters(filters.filterNotTo(LinkedHashSet()) { it is ListFilterOption.Group })
 		val queryFilters = scopeDownloadStatusFilters(categoryFilters)
 		val effectivePinned = if (bottom) emptyList() else pinned.takeIfDefaultState(categoryFilters)
 		val queryOrder = if (bottom) order.type.toSortOrder(!order.isAscending) else order
-		when (categoryId) {
+		val rows = if (categoryId < NO_ID && ListFilterOption.Group.ONLY in filters) {
+			// Virtual shelves normally span sets. Group cards still need a member in the active set.
+			val scoped = if (isDownloadedShelf) scopeDownloadStatusFilters(categoryFilters + ListFilterOption.Downloaded) else queryFilters
+			repository.observeInCategories(setCategoryIds, queryOrder, scoped, effectiveLimit, effectivePinned, favouriteSpace)
+		} else when (categoryId) {
 			DOWNLOADED_FAVOURITES_CATEGORY_ID -> if (usesIndexedDownloadedShelf) {
 				repository.observeDownloaded(queryOrder, categoryFilters, effectiveLimit, effectivePinned, favouriteSpace)
 			} else {
@@ -1361,7 +1384,11 @@ class FavouritesListViewModel @Inject constructor(
 				effectivePinned,
 				favouriteSpace,
 			)
-		}.let { PerformanceDiagnostics.firstResult(it, "favourites_subscription_first_result") }
+		}
+		PerformanceDiagnostics.firstResult(rows, "favourites_subscription_first_result").map {
+			// Keep placements and filters paired with the Room window that produced the matches.
+			Triple(it, filters, setCategoryIds)
+		}
 	}.flattenLatest()
 
 	/**
@@ -1441,6 +1468,13 @@ class FavouritesListViewModel @Inject constructor(
 
 	private fun List<Long>.takeIfDefaultState(filters: Set<ListFilterOption>): List<Long> =
 		if (filters.all { it == ListFilterOption.SFW }) this else emptyList()
+
+	private fun groupEmptyState(message: Int) = EmptyState(
+		icon = R.drawable.ic_empty_favourites,
+		textPrimary = R.string.nothing_found,
+		textSecondary = message,
+		actionStringRes = R.string.reset_filter,
+	)
 
 	private fun getEmptyState(hasFilters: Boolean) = if (hasFilters) {
 		EmptyState(

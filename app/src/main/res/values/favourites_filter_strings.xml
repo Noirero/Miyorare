@@ -13,6 +13,12 @@
     <string name="favorites_reading_completed">Completed</string>
     <string name="favorites_publication_status">Publication status</string>
     <string name="favorites_source">Source</string>
+    <string name="favorites_group">Group</string>
+    <string name="favorites_groups_only">Groups only</string>
+    <string name="favorites_ungrouped">Ungrouped titles</string>
+    <string name="favorites_no_groups">No groups match this view in the current category set.</string>
+    <string name="favorites_no_ungrouped">No ungrouped titles match this view.</string>
+    <string name="favorites_no_novel_groups">Novels can’t be grouped yet. Choose All to see your novels.</string>
     <string name="favorites_all">All</string>
     <string name="favorites_no_sources">No source filter available</string>
 </resources>

@@ -26,6 +26,7 @@ import org.koitharu.kotatsu.core.db.entity.MangaWithTags
 import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
 import org.koitharu.kotatsu.sync.data.model.SyncTrack
 import org.koitharu.kotatsu.core.prefs.AppSettings
+import org.koitharu.kotatsu.core.prefs.portableSettings
 import org.koitharu.kotatsu.core.prefs.SourceSettings
 import org.koitharu.kotatsu.reader.data.TapGridSettings
 import org.koitharu.kotatsu.sync.data.GoogleDriveApi
@@ -155,17 +156,16 @@ class GoogleDriveSyncRepository @Inject constructor(
 			// then written into a newly-created canonical Miyorare sync file.
 			// Download + decode every file. A download failure THROWS out of here — we must never let a
 			// transient network/auth error look like "no remote" and overwrite good cloud data locally.
+			val partial = HashSet<String>()
 			val decoded = files.mapNotNull { file ->
-				decodeSnapshot(api.download(token, file.id))?.let { file to it }
+				decodeSnapshot(api.download(token, file.id)) { partial.add(file.id) }?.let { file to it }
 			}
 			// Keep pre-isolation files intact. Only seed from them once, or their stale sections
 			// could resurrect deleted records every time another device syncs.
-			val active = decoded.filter { (_, snapshot) ->
-				snapshot.schemaVersion >= 6 && snapshot.normalJourneyOnly() === snapshot
-			}
+			val active = decoded.filter { (file, snapshot) -> file.id !in partial && snapshot.canReplace() }
 			val canonical = if (migratingStoredSnapshot) null else active.firstOrNull()?.first
 			val baseVersion = canonical?.version
-			val remotes = active.ifEmpty { decoded }.map { it.second }
+			val remotes = decoded.map { it.second }.readableSnapshots()
 			// Old/staging builds may already have uploaded metadata for a title that is now Private-only.
 			// Scrub those rows BEFORE every merge/apply. Privacy deliberately overrides per-section sync
 			// toggles and deletion-sync preferences: a disabled section may be preserved in the cloud, but
@@ -175,7 +175,9 @@ class GoogleDriveSyncRepository @Inject constructor(
 			val combinedRemote = SyncMerger.combine(safeRemotes)
 			val privateOnlyIds = privateOnlyMangaIds()
 			val scrubbedRemote = combinedRemote?.scrubPrivateOnly(privateOnlyIds)
-			val privacyScrubbed = scrubbedRemote !== combinedRemote || remotes.indices.any { safeRemotes[it] !== remotes[it] }
+			val privacyScrubbed = scrubbedRemote !== combinedRemote || active.any {
+				it.second.normalJourneyOnly(journeyPrivate) !== it.second
+			}
 
 			// Remap BEFORE the merge and the unchanged-check: remote category ids come from another
 			// device's autoincrement sequence, so a raw id match means nothing. Doing it here also
@@ -204,8 +206,8 @@ class GoogleDriveSyncRepository @Inject constructor(
 			// Nothing to push (single readable file, byte-identical content)? Skip the upload entirely.
 			// A privacy scrub MUST force a write even if the sanitized in-memory snapshots are otherwise
 			// identical, because the canonical file on Drive still contains the removed rows.
-			val unchanged = canonical != null && !privacyScrubbed && active.size == 1 && remote != null &&
-				normalizedJson(upload) == normalizedJson(remote)
+			val unchanged = canonical != null && !privacyScrubbed && active.size == 1 &&
+				normalizedJson(upload) == normalizedJson(active.single().second)
 			if (unchanged) {
 				Log.i(TAG, "no changes to push; skipping upload")
 			} else {
@@ -273,7 +275,7 @@ class GoogleDriveSyncRepository @Inject constructor(
 	 * than this build understands — so we abort rather than overwrite newer data. Returns null for
 	 * same-schema corruption, which the caller safely treats as "no usable remote".
 	 */
-	private fun decodeSnapshot(bytes: ByteArray): SyncSnapshot? {
+	private fun decodeSnapshot(bytes: ByteArray, onPartial: () -> Unit): SyncSnapshot? {
 		val text = bytes.decodeToString()
 		if (text.isBlank()) return null
 		// Probe the schema first: a newer format may also fail the full decode, but we still must
@@ -289,6 +291,12 @@ class GoogleDriveSyncRepository @Inject constructor(
 			// A missing schema must not inherit the current default and become replaceable.
 			if (version == null || version <= 0) snapshot.copy(schemaVersion = 1) else snapshot
 		} catch (e: Exception) {
+			if (version == 6) {
+				json.recoverJourneyRows(text)?.let {
+					onPartial()
+					return it
+				}
+			}
 			Log.w(TAG, "Skipping unreadable remote snapshot")
 			null
 		}
@@ -573,7 +581,7 @@ class GoogleDriveSyncRepository @Inject constructor(
 		val merged = SyncConfig(
 			revision = maxOf(localRevision, remoteRevision, 0L),
 			settings = mergeConfigMap(local.settings, remote?.settings, remoteWon)
-				.filterKeys { it !in EXCLUDED_SETTINGS_KEYS },
+				.portableSettings(),
 			readerGrid = mergeReaderGrid(local.readerGrid, remote?.readerGrid, remoteWon),
 			sourceSettings = mergeConfigList(local.sourceSettings, remote?.sourceSettings, remoteWon) { it.source },
 			mangaPrefs = mergeConfigList(local.mangaPrefs, remote?.mangaPrefs, remoteWon) { it.mangaId },
@@ -764,7 +772,7 @@ class GoogleDriveSyncRepository @Inject constructor(
 		if (SyncContent.STATS in enabled) {
 			database.withTransaction {
 				val journeyDao = database.getReaderJourneyDao()
-				for (entry in merged.readerJourney) journeyDao.mergeChapterAward(entry.toEntity())
+				journeyDao.mergeChapterAwards(merged.readerJourney.map { it.toEntity() })
 				for (entry in merged.readerAchievements) journeyDao.mergeAchievement(entry.toEntity())
 				journeyDao.rebuildProfileFromLedger()
 			}
@@ -778,9 +786,7 @@ class GoogleDriveSyncRepository @Inject constructor(
 
 	private suspend fun applyConfig(config: SyncConfig, enabled: Set<SyncContent>) {
 		if (SyncContent.SETTINGS in enabled) {
-			val settings = config.settings.toMutableMap()
-			EXCLUDED_SETTINGS_KEYS.forEach { settings.remove(it) }
-			appSettings.upsertAll(settings.mapValues { it.value.rawValue() })
+			appSettings.upsertAll(config.settings.portableSettings().mapValues { it.value.rawValue() })
 			tapGridSettings.upsertAll(config.readerGrid.mapValues { it.value.rawValue() })
 			applySourceSettings(config.sourceSettings)
 		}
@@ -948,9 +954,7 @@ class GoogleDriveSyncRepository @Inject constructor(
 	private fun MangaWithTags.toBackup(): MangaBackup = MangaBackup(this)
 
 	private fun dumpAppSettings(): Map<String, BackupPrimitive> {
-		val map = appSettings.getAllValues().toMutableMap()
-		EXCLUDED_SETTINGS_KEYS.forEach { map.remove(it) }
-		return map.toSortedMap().mapNotNullValuesToBackup()
+		return appSettings.getAllValues().portableSettings().toSortedMap().mapNotNullValuesToBackup()
 	}
 
 	private fun dumpReaderGrid(): Map<String, BackupPrimitive> =
@@ -1020,7 +1024,5 @@ class GoogleDriveSyncRepository @Inject constructor(
 
 		/** Max times to re-merge when another device writes the file mid-sync, before a best-effort write. */
 		const val MAX_CONFLICT_RETRIES = 3
-
-		val EXCLUDED_SETTINGS_KEYS = AppSettings.SENSITIVE_BACKUP_KEYS
 	}
 }
