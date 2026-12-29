@@ -2,7 +2,7 @@
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
     <item android:drawable="@color/miyorare_splash_background" />
     <item
-        android:width="148dp"
+        android:width="140dp"
         android:height="140dp"
         android:gravity="center">
         <bitmap

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <integer name="launcher_bloom_duration">450</integer>
+    <item type="drawable" name="scrobbler_avatar_fallback">@drawable/ic_shortcut_default</item>
+    <string name="url_miyorare_rpc_icon" translatable="false">https://raw.githubusercontent.com/Noirero/Miyorare/main/assets/icon.png</string>
+</resources>
