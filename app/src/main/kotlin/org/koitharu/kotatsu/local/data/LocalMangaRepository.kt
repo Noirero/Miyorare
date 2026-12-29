@@ -667,7 +667,7 @@ class LocalMangaRepository @Inject constructor(
 
 	/** Check before parsing or registering an alias. A matching title or a global index hit is only a hint. */
 	internal suspend fun acceptsDownload(remote: Manga, space: FavouriteSpace, file: File): Boolean {
-		val boundary = downloadDestinationStore.physicalBoundary(space) ?: return false
+		val boundary = downloadDestinationStore.physicalBoundary(space, forDownloads = true) ?: return false
 		val path = runCatching { file.canonicalPath }.getOrNull() ?: return false
 		val dao = database.getFavouriteDownloadIndexDao()
 		val owners = dao.findEntriesByPaths(listOf(path, file.absoluteFile.normalize().path).distinct())
@@ -714,6 +714,91 @@ class LocalMangaRepository @Inject constructor(
 			localMangaId = localManga.manga.id,
 			file = localManga.file,
 		)
+	}
+
+	/**
+	 * A favourite has one ownership row, but its chapters can span the original directory
+	 * and a numbered copy. Project only actual remote chapters; never publish this combined
+	 * view as a physical index, ownership record or removal target.
+	 */
+	internal suspend fun chapterCopies(
+		remote: Manga,
+		space: FavouriteSpace,
+		roots: List<File>,
+		primary: LocalManga?,
+	): LocalManga? = withContext(Dispatchers.IO) {
+		if (remote.isLocal || remote.source.isNovelSource || remote.chapters.isNullOrEmpty() ||
+			org.koitharu.kotatsu.sources.compat.EhentaiSourceFamily.supportsTitleMatchedDownloads(remote.source.name) ||
+			primary != null && !primary.file.isDirectory) return@withContext primary
+		val remoteIds = remote.chapters.orEmpty().mapTo(HashSet()) { it.id }
+		val original = if (space == FavouriteSpace.NORMAL && primary != null && primary.file.name.endsWith("_1")) {
+			NormalFolderRecovery.confirmedOriginal(database, downloadDestinationStore, remote, primary.file, roots, this@LocalMangaRepository)
+		} else null
+		val chapters = primary?.manga?.chapters.orEmpty().toMutableList()
+		if (original != null) {
+			val confirmed = original.manga.chapters.orEmpty()
+			val confirmedIds = confirmed.mapTo(HashSet()) { it.id }
+			chapters.removeAll { it.id in confirmedIds }
+			chapters.addAll(0, confirmed)
+		}
+		val seen = chapters.mapTo(HashSet()) { it.id }
+		// A numbered owner can already contain every chapter. Still check the original
+		// sibling before settling on the numbered copy for reading.
+		val numbered = primary?.file?.takeIf { original == null && it.name.endsWith("_1") }
+		var complete = seen.containsAll(remoteIds)
+		if (complete && numbered == null && original == null) return@withContext primary
+		val owner = database.getFavouriteDownloadIndexDao().findEntry(space.dbValue, remote.id)?.path?.let(::File)
+		val anchor = owner ?: primary?.file
+		var result = primary
+		rootsLoop@ for (root in roots) {
+			for (folder in LocalMangaOutput.chapterDirectories(root, remote, owner)) {
+				val isOriginal = numbered != null && numbered.name == "${folder.name}_1" &&
+					runCatching { numbered.parentFile?.canonicalFile == folder.parentFile?.canonicalFile }.getOrDefault(false)
+				if (complete && !isOriginal) continue
+				val copy = runCatchingCancellable {
+					if (!folder.isDirectory || folder.canonicalFile == primary?.file?.canonicalFile ||
+						!acceptsDownload(remote, space, folder)) return@runCatchingCancellable null
+					val boundary = downloadDestinationStore.physicalBoundary(space) ?: return@runCatchingCancellable null
+					val index = File(folder, LocalMangaOutput.ENTRY_NAME_INDEX)
+					if (index.exists()) {
+						if (java.nio.file.Files.isSymbolicLink(index.toPath())) return@runCatchingCancellable null
+						val info = MangaIndex.read(index)?.getMangaInfo() ?: return@runCatchingCancellable null
+						if (info.id != remote.id || info.source.name != remote.source.name) return@runCatchingCancellable null
+					} else {
+						// Without a sidecar, a similarly named directory elsewhere or a literal
+						// title ending in "_1" must not become a second copy by name alone.
+						if (anchor != null && anchor.parentFile?.canonicalFile != folder.parentFile?.canonicalFile)
+							return@runCatchingCancellable null
+						if (folder.name.endsWith("_1") && folder.name != remote.title &&
+							anchor?.name != folder.name && anchor?.name != folder.name.removeSuffix("_1"))
+							return@runCatchingCancellable null
+					}
+					val local = findSavedMangaAtPath(remote, folder, rememberIdentity = false) ?: return@runCatchingCancellable null
+					val matched = local.manga.chapters.orEmpty().filter { chapter ->
+						if (chapter.id !in remoteIds || chapter.source != LocalMangaSource) return@filter false
+						val file = chapterDownloadFile(folder, chapter.url) ?: return@filter false
+						file.isFile && boundary.allowsFile(file, owned = true)
+					}
+					if (matched.isEmpty() || !acceptsDownload(remote, space, folder)) return@runCatchingCancellable null
+					val byPath = matched.associateBy { requireNotNull(chapterDownloadFile(folder, it.url)).canonicalPath }
+					val conflicts = byPath.keys.chunked(500).flatMap { database.getFavouriteDownloadIndexDao().findEntriesByPaths(it) }
+						.filter { it.space != space.dbValue || it.mangaId != remote.id }.mapTo(HashSet()) { it.path }
+					val safe = byPath.filterKeys { it !in conflicts }.values.toList()
+					if (safe.isEmpty()) return@runCatchingCancellable null
+					local.copy(manga = local.manga.copy(chapters = safe))
+				}.getOrNull() ?: continue
+				if (isOriginal) {
+					val ids = copy.manga.chapters.orEmpty().mapTo(HashSet()) { it.id }
+					chapters.removeAll { it.id in ids }
+					seen.removeAll(ids)
+				}
+				if (result == null) result = copy
+				for (chapter in copy.manga.chapters.orEmpty()) if (seen.add(chapter.id)) chapters += chapter
+				complete = seen.containsAll(remoteIds)
+				if (complete && (numbered == null || isOriginal)) break@rootsLoop
+			}
+		}
+		result?.let { it.copy(manga = it.manga.copy(chapters = chapters)) }
 	}
 
 	suspend fun findSavedMangaAtPath(
@@ -1009,7 +1094,7 @@ class LocalMangaRepository @Inject constructor(
 	 * Legacy/hashed/ambiguous layouts deliberately fall through to the full parser and compatibility
 	 * matcher; this fast path accepts only exact current Miyorare filenames.
 	 */
-	private fun buildFastMangaDirectoryCopy(remoteManga: Manga, root: File): LocalManga? {
+	internal fun buildFastMangaDirectoryCopy(remoteManga: Manga, root: File): LocalManga? {
 		val filesByName = root.listFiles { file ->
 			file.isFile && file.extension.equals("cbz", ignoreCase = true)
 		}?.associateBy { it.name.lowercase(Locale.ROOT) }.orEmpty()

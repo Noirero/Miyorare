@@ -1413,7 +1413,7 @@ class UnifiedSearchSessionRuntimeTest {
 		val cache = MangaRepository.Factory::class.java.getDeclaredField("cache")
 			.apply { isAccessible = true }.get(repositories) as MutableMap<MangaSource, java.lang.ref.WeakReference<MangaRepository>>
 		var fixtureSource: MangaSource? = null
-		val oldMode = settings.listMode
+		val oldMode = prefs.getString(AppSettings.KEY_LIST_MODE, null)
 		val oldBadges = prefs.getStringSet(AppSettings.KEY_MANGA_LIST_BADGES, null)?.toSet()
 		try {
 			settings.listMode = mode
@@ -1474,7 +1474,7 @@ class UnifiedSearchSessionRuntimeTest {
 					while (!withContext(Dispatchers.Main) { !list.isLayoutRequested && !list.hasPendingAdapterUpdates() && ready() }) delay(16)
 				}
 				awaitUi { cards().size == 60 }
-				withContext(Dispatchers.Main) { vm.loadNextPage(userDriven = true) }
+				withContext(Dispatchers.Main) { list.scrollToPosition(adapter.itemCount - 1) }
 				awaitUi { cards().size == 120 }
 				val position = 63
 				val layout = withContext(Dispatchers.Main) { list.layoutManager as LinearLayoutManager }
@@ -1714,9 +1714,13 @@ class UnifiedSearchSessionRuntimeTest {
 			}
 		} finally {
 			fixtureSource?.let { cache.remove(it) }
-			settings.listMode = oldMode
-			prefs.edit(commit = true) { putStringSet(AppSettings.KEY_MANGA_LIST_BADGES, oldBadges) }
+			prefs.edit(commit = true) {
+				putString(AppSettings.KEY_LIST_MODE, oldMode)
+				putStringSet(AppSettings.KEY_MANGA_LIST_BADGES, oldBadges)
+			}
 			if (manager.isInstalled(pluginId)) manager.uninstall(pluginId)
+			assertEquals(oldMode, prefs.getString(AppSettings.KEY_LIST_MODE, null))
+			assertEquals(oldBadges, prefs.getStringSet(AppSettings.KEY_MANGA_LIST_BADGES, null))
 		}
 	}
 

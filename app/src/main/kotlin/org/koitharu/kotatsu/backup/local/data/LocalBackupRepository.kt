@@ -312,6 +312,7 @@ class LocalBackupRepository @Inject constructor(
 		require(BackupSection.FAVOURITES !in sections || BackupSection.CATEGORIES in sections) {
 			"Favourites restore requires Categories so category-to-manga identity can be remapped safely"
 		}
+		if (restorePrivateFavourites) downloadDestinations.invalidateUnusedFallback()
 		progress?.emit(Progress.INDETERMINATE)
 		var commonProgress = Progress(0, sections.size + if (restorePrivateFavourites) 1 else 0)
 		var entry = input.nextEntry
@@ -355,12 +356,16 @@ class LocalBackupRepository @Inject constructor(
 			if (entry.name.equals(DOWNLOAD_PATHS_ENTRY, ignoreCase = true)) {
 				downloadPathHints = runCatchingCancellable {
 					input.readJsonArray<DownloadPathHintBackup>(serializer()).toList()
-				}.getOrDefault(emptyList())
+				}.onFailure { downloadDestinations.invalidateUnusedFallback() }.getOrDefault(emptyList())
+				if (downloadPathHints.any { it.space != FavouriteSpace.NORMAL.dbValue }) {
+					downloadDestinations.invalidateUnusedFallback()
+				}
 				input.closeEntry()
 				entry = input.nextEntry
 				continue
 			}
 			if (entry.name.equals(PRIVATE_FAVOURITES_ENTRY, ignoreCase = true)) {
+				downloadDestinations.invalidateUnusedFallback()
 				privateFavouritesEntrySeen = true
 				// Restore-time inclusion is deliberately independent from the persistent backup switch.
 				// The caller must opt in for this specific restore operation.

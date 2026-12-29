@@ -147,8 +147,10 @@ class RemoteListFragment : MangaListFragment(), FilterCoordinator.Owner {
         }
     }
 
+    override val recheckPendingPage = true
+
     override fun onScrolledToEnd() {
-        if (!isDiscoveryActionCurrent()) return
+        if (!isResumed || !isDiscoveryActionCurrent()) return
         val scrolling = viewBinding?.recyclerView?.scrollState?.let { it != RecyclerView.SCROLL_STATE_IDLE } == true
         viewModel.loadNextPage(userDriven = scrolling)
     }

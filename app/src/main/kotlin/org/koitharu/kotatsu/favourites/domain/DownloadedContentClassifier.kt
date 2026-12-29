@@ -37,7 +37,7 @@ class DownloadedContentClassifier @Inject constructor(
 	 */
 	suspend fun getDownloadedIds(space: FavouriteSpace): Set<Long> {
 		val allowedRoots = getDownloadRoots(space)
-		val boundary = downloadDestinationStore.indexBoundary(space)
+		val boundary = downloadDestinationStore.indexBoundary(space, forDownloads = true)
 		if (allowedRoots.isEmpty()) return emptySet()
 		val legacyRoots = getActiveLegacyExhentaiIndexRoots(space)
 		val candidates = ArrayList<Pair<Long, File>>()
@@ -64,7 +64,7 @@ class DownloadedContentClassifier @Inject constructor(
 	suspend fun getDownloadedIds(space: FavouriteSpace, mangaIds: Collection<Long>): Set<Long> {
 		if (mangaIds.isEmpty()) return emptySet()
 		val roots = getDownloadRoots(space)
-		val boundary = downloadDestinationStore.indexBoundary(space)
+		val boundary = downloadDestinationStore.indexBoundary(space, forDownloads = true)
 		if (roots.isEmpty()) return emptySet()
 		val legacyRoots = getActiveLegacyExhentaiIndexRoots(space)
 		val candidates = ArrayList<Pair<Long, File>>()
@@ -103,7 +103,7 @@ class DownloadedContentClassifier @Inject constructor(
 	 * the two spaces have distinct roots; on a shared root its path carries no Normal/Private identity.
 	 */
 	fun getDownloadedCondition(space: FavouriteSpace, mangaIdColumn: String): String {
-		val boundary = downloadDestinationStore.indexBoundary(space)
+		val boundary = downloadDestinationStore.indexBoundary(space, forDownloads = true)
 		val defaultCondition = downloadDestinationStore.readableRoots(space).distinct().map { dir ->
 			val root = dir.normalizedAbsolutePath()
 			val downloads = File(dir, LocalMangaOutput.DOWNLOADS_DIR_NAME).normalizedAbsolutePath()

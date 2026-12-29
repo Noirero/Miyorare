@@ -9,6 +9,9 @@ import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
 import org.koitharu.kotatsu.local.data.output.LocalMangaOutput
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.StandardOpenOption
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -131,6 +134,33 @@ class DownloadDestinationStore @Inject constructor(
 	internal fun <T> withDestinationMutationLock(block: () -> T): T =
 		synchronized(settings.downloadDestinationMutationLock, block)
 
+	// Consume before the first possible Private write, including partial and interrupted downloads.
+	// A missing marker (upgrade, previous use or unknown history) always keeps the old boundary.
+	internal fun invalidateUnusedFallback() {
+		withDestinationMutationLock { Files.deleteIfExists(unusedFallback(context).toPath()) }
+	}
+
+	/** Bind first setup to an explicit local selection; restored paths alone cannot establish it. */
+	private fun recordNormalSelection(root: File?) {
+		val marker = unusedFallback(context)
+		if (!Files.isRegularFile(marker.toPath(), LinkOption.NOFOLLOW_LINKS)) return
+		runCatching {
+			// Never recreate a marker consumed by a Private operation.
+			val selection = root?.let { it.canonicalPath + '\u0000' }.orEmpty()
+			Files.write(marker.toPath(), selection.toByteArray(), StandardOpenOption.TRUNCATE_EXISTING, LinkOption.NOFOLLOW_LINKS)
+		}.onFailure { invalidateUnusedFallback() }
+	}
+
+	private fun consumeUnusedFallback(previous: File?, next: File?): Boolean {
+		val marker = unusedFallback(context)
+		// The terminator prevents a truncated write matching a parent path.
+		val matches = next != null && previous != null && !privateUsesOwnRoot() &&
+			readLegacyRoots(FavouriteSpace.PRIVATE).isEmpty() &&
+			Files.isRegularFile(marker.toPath(), LinkOption.NOFOLLOW_LINKS) &&
+			runCatching { previous.isDirectory && marker.readText() == previous.canonicalPath + '\u0000' }.getOrDefault(false)
+		return Files.deleteIfExists(marker.toPath()) && matches
+	}
+
 	fun setRoot(space: FavouriteSpace, root: File?) {
 		// Validate/create the new target first. If this fails, neither the active preference nor the
 		// legacy-root history is changed.
@@ -142,7 +172,8 @@ class DownloadDestinationStore @Inject constructor(
 		PrivateFavouritesIsolation.withSearchVisibilityMutationSync {
 			withDestinationMutationLock {
 				val previousEffective = effectiveRoot(space)
-				if (previousEffective != null && !previousEffective.samePathAs(root)) {
+				val unusedDefault = space == FavouriteSpace.PRIVATE && consumeUnusedFallback(previousEffective, root)
+				if (!unusedDefault && previousEffective != null && !previousEffective.samePathAs(root)) {
 					rememberLegacyRoot(space, previousEffective)
 				}
 				if (root != null) {
@@ -152,7 +183,10 @@ class DownloadDestinationStore @Inject constructor(
 					forgetLegacyRoot(space, root)
 				}
 				when (space) {
-					FavouriteSpace.NORMAL -> settings.mangaStorageDir = root
+					FavouriteSpace.NORMAL -> {
+						recordNormalSelection(root)
+						settings.mangaStorageDir = root
+					}
 					FavouriteSpace.PRIVATE -> prefs.edit {
 						if (root == null) remove(KEY_PRIVATE_DOWNLOAD_ROOT) else putString(KEY_PRIVATE_DOWNLOAD_ROOT, root.path)
 					}
@@ -169,20 +203,29 @@ class DownloadDestinationStore @Inject constructor(
 
 	fun privateUsesOwnRoot(): Boolean = prefs.contains(KEY_PRIVATE_DOWNLOAD_ROOT)
 
+	// A second copy is a local read grant, never a portable preference or a write target.
+	internal fun originalCopyGrant(id: Long) = File(context.noBackupFilesDir, "normal_original_$id")
+
 	private fun other(space: FavouriteSpace) =
 		if (space == FavouriteSpace.NORMAL) FavouriteSpace.PRIVATE else FavouriteSpace.NORMAL
 
 	/** Index projections use stored paths only. Opening or changing a file requires a physical check. */
-	internal fun indexBoundary(space: FavouriteSpace) = withDestinationMutationLock {
+	internal fun indexBoundary(space: FavouriteSpace, forDownloads: Boolean = false) = withDestinationMutationLock {
+		fun path(file: File) = file.absoluteFile.normalize().path
 		DownloadSpaceBoundary(
-			readableRoots(space).map { it.absoluteFile.normalize().path },
-			readableRoots(other(space)).map { it.absoluteFile.normalize().path },
+			readableRoots(space).map(::path),
+			readableRoots(other(space)).map(::path),
+			active = if (forDownloads) effectiveRoot(space)?.let(::path) else null,
+			otherActive = if (forDownloads) effectiveRoot(other(space))?.let(::path) else null,
 		)
 	}
 
-	internal fun physicalBoundary(space: FavouriteSpace): DownloadSpaceBoundary? {
-		val (own, foreign) = withDestinationMutationLock { readableRoots(space) to readableRoots(other(space)) }
-		return DownloadSpaceBoundary.physical(own, foreign, context.cacheDir)
+	internal fun physicalBoundary(space: FavouriteSpace, forDownloads: Boolean = false): DownloadSpaceBoundary? {
+		val (own, foreign, active) = withDestinationMutationLock {
+			Triple(readableRoots(space), readableRoots(other(space)),
+				if (forDownloads) effectiveRoot(space) to effectiveRoot(other(space)) else null)
+		}
+		return DownloadSpaceBoundary.physical(own, foreign, context.cacheDir, active)
 	}
 
 
@@ -233,6 +276,13 @@ class DownloadDestinationStore @Inject constructor(
 	private fun File.canonicalOrAbsolute(): String = runCatching { canonicalPath }.getOrDefault(absolutePath)
 
 	companion object {
+		private fun unusedFallback(context: Context) = File(context.noBackupFilesDir, "unused_private_download_fallback")
+
+		internal fun initializeUnusedFallback(context: Context) {
+			// Only the fresh-install path can establish non-use. Settings backups cannot assert it.
+			runCatching { unusedFallback(context).createNewFile() }
+		}
+
 		const val KEY_PRIVATE_DOWNLOAD_ROOT = "private_download_root"
 		private const val KEY_NORMAL_LEGACY_DOWNLOAD_ROOTS = "normal_download_legacy_roots"
 		private const val KEY_PRIVATE_LEGACY_DOWNLOAD_ROOTS = "private_download_legacy_roots"
