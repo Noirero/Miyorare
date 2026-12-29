@@ -203,6 +203,9 @@ class DownloadDestinationStore @Inject constructor(
 
 	fun privateUsesOwnRoot(): Boolean = prefs.contains(KEY_PRIVATE_DOWNLOAD_ROOT)
 
+	// A second copy is a local read grant, never a portable preference or a write target.
+	internal fun originalCopyGrant(id: Long) = File(context.noBackupFilesDir, "normal_original_$id")
+
 	private fun other(space: FavouriteSpace) =
 		if (space == FavouriteSpace.NORMAL) FavouriteSpace.PRIVATE else FavouriteSpace.NORMAL
 

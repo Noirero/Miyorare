@@ -108,6 +108,7 @@ class DownloadMaintenanceRegressionTest {
 	@Inject lateinit var sizeResolver: DownloadSizeResolver
 	@Inject lateinit var performanceSettings: DownloadPerformanceSettings
 	@Inject lateinit var maintenance: DownloadMaintenanceUseCase
+	@Inject lateinit var recovery: org.koitharu.kotatsu.local.data.NormalFolderRecovery
 	@Inject lateinit var settings: AppSettings
 	@Inject lateinit var backup: LocalBackupRepository
 	@Inject lateinit var exhentaiPresenceDiscovery: ExhentaiPresenceDiscovery
@@ -798,6 +799,146 @@ class DownloadMaintenanceRegressionTest {
 			assertFalse(case, boundary.canPrepareTarget(book, owned = false))
 			assertTrue(case, boundary.allowsFile(book, owned = true))
 		}
+	}
+
+	@Test fun upgradeAndRestoredNormalRequireConfirmationBeforeReusingOriginal() = runBlocking {
+		val normal = FavouriteSpace.NORMAL
+		val privateSpace = FavouriteSpace.PRIVATE
+		val remote = remote()
+		data.storeManga(remote, replaceExisting = true, detailsFetched = true)
+		val owners = db.getFavouriteDownloadIndexDao()
+		for (restored in listOf(false, true)) {
+			val sd = folder("card-$restored")
+			val original = folder("card-$restored/downloads/Maintenance")
+			val archive = File(original, "Chapter 1.cbz")
+			writeOfflinePage(archive)
+			val before = archive.readBytes()
+			prefs.edit(commit = true) {
+				remove(DownloadDestinationStore.KEY_PRIVATE_DOWNLOAD_ROOT)
+				remove("private_download_legacy_roots")
+				if (restored) putString(AppSettings.KEY_LOCAL_STORAGE, sd.path)
+			}
+			val store = setupDestinations(fresh = restored)
+			if (!restored) store.setRoot(normal, sd)
+			store.setRoot(privateSpace, folder("vault-$restored"))
+			assertTrue(sd in store.readableRoots(privateSpace))
+			assertNull(resolver.findSavedManga(remote, normal, forExhentaiDetails = true))
+			val review = requireNotNull(recovery.review(original))
+			assertFalse(recovery.confirm(review) { false })
+			assertNull(owners.findEntry(normal.dbValue, remote.id))
+			assertTrue(recovery.confirm(review) { true })
+			assertEquals(original.path, owners.findEntry(normal.dbValue, remote.id)?.path)
+			val saved = requireNotNull(resolver.findSavedManga(remote, normal, forExhentaiDetails = true))
+			assertEquals(original, saved.file.canonicalFile)
+			assertOfflinePage(saved.manga.chapters!!.single())
+			assertNull(resolver.findSavedManga(remote, privateSpace, forExhentaiDetails = true))
+			val boundary = requireNotNull(store.physicalBoundary(normal))
+			LocalMangaOutput.getOrCreate(sd, remote, DownloadFormat.MULTIPLE_CBZ) {
+				boundary.canPrepareTarget(it, owned = owners.findEntry(normal.dbValue, remote.id)?.path == it.canonicalPath)
+			}.use { assertEquals(original, it.rootFile) }
+			assertFalse(File(original.parentFile, "Maintenance_1").exists())
+			assertArrayEquals(before, archive.readBytes())
+			owners.delete(normal.dbValue, remote.id)
+		}
+	}
+
+	@Test fun privateFirstKeepsNormalOutsidePrivateHistoryOnUpgrade() = runBlocking {
+		prefs.edit(commit = true) { remove(DownloadDestinationStore.KEY_PRIVATE_DOWNLOAD_ROOT) }
+		val store = setupDestinations(fresh = false)
+		store.setRoot(FavouriteSpace.PRIVATE, folder("vault"))
+		val sd = folder("card")
+		store.setRoot(FavouriteSpace.NORMAL, sd)
+		val original = folder("card/downloads/Maintenance")
+		writeOfflinePage(File(original, "Chapter 1.cbz"))
+		val remote = remote()
+		data.storeManga(remote, replaceExisting = true, detailsFetched = true)
+		assertFalse(sd in store.readableRoots(FavouriteSpace.PRIVATE))
+		assertTrue(local.acceptsDownload(remote, FavouriteSpace.NORMAL, original))
+		assertFalse(local.acceptsDownload(remote, FavouriteSpace.PRIVATE, original))
+		assertNull(recovery.review(original))
+	}
+
+	@Test fun confirmedOriginalWinsClassicDuplicateAndAddsChaptersWithoutChangingNumberedOwner() = runBlocking {
+		settings.setMiyorareDesignStyle(MiyorareDesignStyle.CLASSIC)
+		assertTrue(settings.saveMangaDetailsVisualStyle(MangaDetailsVisualStyle.CLASSIC))
+		val normal = FavouriteSpace.NORMAL
+		val privateSpace = FavouriteSpace.PRIVATE
+		val remote = remote()
+		data.storeManga(remote, replaceExisting = true, detailsFetched = true)
+		val original = folder("downloads/Maintenance")
+		val numbered = folder("downloads/Maintenance_1")
+		val first = File(original, "Chapter 1.cbz")
+		val second = File(numbered, first.name)
+		writeOfflinePage(first)
+		first.copyTo(second)
+		val before = first.readBytes()
+		val owners = db.getFavouriteDownloadIndexDao()
+		val row = FavouriteDownloadIndexEntity(remote.id, normal.dbValue, numbered.path)
+		owners.upsert(row)
+		prefs.edit(commit = true) { putStringSet("private_download_legacy_roots", setOf(root.path)) }
+		suspend fun chapters(manga: Manga) = requireNotNull(resolver.findSavedManga(manga, null, forExhentaiDetails = true))
+			.let { MangaDetails(manga).copy(localManga = it).mapChapters(-1, 0, null, emptyList(), false, true) }
+			.filter { it.isDownloaded }.map { it.chapter }
+		val grant = destinationStore.originalCopyGrant(remote.id)
+		try {
+			assertEquals(second, DownloadIndexRepair.artifact(numbered, chapters(remote).single()))
+			val review = requireNotNull(recovery.review(original))
+			assertTrue(recovery.confirm(review) { true })
+			val chapter = chapters(remote).single()
+			assertEquals(first, DownloadIndexRepair.artifact(original, chapter))
+			assertOfflinePage(chapter)
+			assertNull(resolver.findSavedManga(remote, privateSpace, forExhentaiDetails = true))
+			assertEquals(row, owners.findEntry(normal.dbValue, remote.id))
+			assertEquals(numbered, resolver.findSavedManga(remote, normal)?.file?.canonicalFile)
+			val boundary = requireNotNull(destinationStore.physicalBoundary(normal))
+			LocalMangaOutput.getOrCreate(root, remote, DownloadFormat.MULTIPLE_CBZ) {
+				boundary.canPrepareTarget(it, owned = row.path == it.canonicalPath)
+			}.use { assertEquals(numbered, it.rootFile) }
+			assertFalse(File(root, "downloads/Maintenance_2").exists())
+			assertArrayEquals(before, first.readBytes())
+			assertArrayEquals(before, second.readBytes())
+			val extra = remote.chapters!!.single().copy(id = 102, number = 2f, title = "Chapter 2", url = "https://example.invalid/2")
+			val updated = remote.copy(chapters = remote.chapters.orEmpty() + extra)
+			data.storeManga(updated, replaceExisting = true, detailsFetched = true)
+			writeOfflinePage(File(original, "Chapter 2.cbz"))
+			assertFalse(recovery.confirm(review) { true })
+			assertEquals(listOf(101L), chapters(updated).map { it.id })
+			assertTrue(recovery.confirm(requireNotNull(recovery.review(original))) { true })
+			assertEquals(setOf(101L, 102L), chapters(updated).map { it.id }.toSet())
+			val primary = local.findSavedMangaInRoot(updated, root, space = normal)
+			assertEquals(setOf(101L, 102L), local.chapterCopies(updated, normal, listOf(root), primary)?.manga?.chapters?.map { it.id }?.toSet())
+			owners.upsert(row.copy(space = privateSpace.dbValue, path = original.path))
+			assertNull(recovery.review(original))
+			assertEquals(listOf(101L), chapters(updated).map { it.id })
+			assertEquals(row, owners.findEntry(normal.dbValue, remote.id))
+		} finally {
+			grant.delete()
+		}
+	}
+
+	@Test fun reviewRejectsPrivateOwnerNestedRootAndChangedSelection() = runBlocking {
+		val remote = remote()
+		data.storeManga(remote, replaceExisting = true, detailsFetched = true)
+		val original = folder("downloads/Maintenance")
+		val chapter = File(original, "Chapter 1.cbz")
+		writeOfflinePage(chapter)
+		prefs.edit(commit = true) { putStringSet("private_download_legacy_roots", setOf(root.path)) }
+		val review = requireNotNull(recovery.review(original))
+		val owners = db.getFavouriteDownloadIndexDao()
+		val row = FavouriteDownloadIndexEntity(remote.id, FavouriteSpace.PRIVATE.dbValue, chapter.path)
+		owners.upsert(row)
+		assertFalse(recovery.confirm(review) { true })
+		owners.upsert(row.copy(path = original.path))
+		assertNull(recovery.review(original))
+		assertNull(resolver.findSavedManga(remote, FavouriteSpace.NORMAL, forExhentaiDetails = true))
+		assertEquals(original, resolver.findSavedManga(remote, FavouriteSpace.PRIVATE, forExhentaiDetails = true)?.file?.canonicalFile)
+		owners.delete(row.space, row.mangaId)
+		for (privateRoot in listOf(root, original.parentFile!!, original)) {
+			prefs.edit(commit = true) { putString(DownloadDestinationStore.KEY_PRIVATE_DOWNLOAD_ROOT, privateRoot.path) }
+			assertNull(recovery.review(original))
+			assertFalse(recovery.confirm(review) { true })
+		}
+		assertNull(owners.findEntry(FavouriteSpace.NORMAL.dbValue, remote.id))
 	}
 
 	@Test fun classicReadsOriginalAndNumberedChaptersWithoutTransferringOwnership() = runBlocking {
