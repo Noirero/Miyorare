@@ -13,7 +13,7 @@ internal class MaintenanceLocations(private val onUnavailable: (File) -> Unit = 
 	val roots = LinkedHashSet<File>()
 	val unavailable = LinkedHashSet<File>()
 
-	private fun failed(location: File) {
+	fun failed(location: File) {
 		if (unavailable.add(location)) onUnavailable(location)
 	}
 

@@ -139,8 +139,18 @@ class DownloadMaintenanceUseCase @Inject constructor(
 				val destinationRoots = destinationsByPath.values.flatten().distinct()
 					.filter { it in locations.roots && it !in locations.unavailable }
 				val downloadAreas = destinationRoots.map { File(it, LocalMangaOutput.DOWNLOADS_DIR_NAME) }
-				val activeTasks = if (locations.unavailable.isEmpty()) activeDownloadTasks() else null
+				val activeTasks = if (locations.unavailable.isEmpty()) try {
+					activeDownloadTasks()
+				} catch (_: CancellationException) {
+					currentCoroutineContext().ensureActive()
+					null
+				} else null
 				val nowMs = System.currentTimeMillis()
+				val scanContext = currentCoroutineContext()
+				val stagingFailure: (File) -> Unit = { location ->
+					scanContext.ensureActive()
+					locations.failed(location)
+				}
 				val sweep = if (activeTasks == null) {
 					DownloadStagingSweep.sweep(
 						containers = files,
@@ -150,6 +160,7 @@ class DownloadMaintenanceUseCase @Inject constructor(
 						protectedSourcePaths = emptySet(),
 						nowMs = nowMs,
 						deleteStale = false,
+						onUnavailable = stagingFailure,
 					)
 				} else {
 					val activeIds = activeTasks.mapTo(HashSet()) { it.mangaId }
@@ -160,7 +171,7 @@ class DownloadMaintenanceUseCase @Inject constructor(
 					for (task in activeTasks) {
 						val manga = byId[task.mangaId] ?: continue
 						val taskRoots = task.destination?.let { listOf(it) } ?: rootsBySpace[task.favouriteSpace].orEmpty()
-						for (root in taskRoots) {
+						for (root in taskRoots) locations.read(root) {
 							val expectedPaths = LocalMangaOutput.expectedDownloadContainerPaths(root, manga)
 							expectedPaths.forEach { protectedContainerPaths += it.canonicalPath }
 							if (ExhentaiDownloadedCopy.isOfficial(manga)) {
@@ -175,15 +186,19 @@ class DownloadMaintenanceUseCase @Inject constructor(
 						protectedContainerPaths = protectedContainerPaths,
 						protectedSourcePaths = protectedSourcePaths,
 						nowMs = nowMs,
+						deleteStale = locations.unavailable.isEmpty(),
+						onUnavailable = stagingFailure,
 					)
 				}
 				sweptStagingFiles = sweep.sweptFiles
 				unaccountedBytes += sweep.remainingStaleStagingBytes
-				DownloadStagingSweep.pruneResumeCacheIfActiveKnown(
-					context.cacheDir,
-					activeTasks?.mapTo(HashSet()) { it.mangaId },
-					nowMs,
-				)
+				if (locations.unavailable.isEmpty()) locations.read(context.cacheDir) {
+					DownloadStagingSweep.pruneResumeCacheIfActiveKnown(
+						context.cacheDir,
+						activeTasks?.mapTo(HashSet()) { it.mangaId },
+						nowMs,
+					)
+				}
 				// Backup path hints are candidates only: the folder must exist inside
 				// a readable root, and verify() must prove identity exactly as for a
 				// discovered folder. A hint is never durable identity (knownPaths).
@@ -208,9 +223,7 @@ class DownloadMaintenanceUseCase @Inject constructor(
 					val (path, file) = entry
 					val pathIds = expected[path].orEmpty().map { it.id } + knownPaths[path].orEmpty()
 					val pathOwners = ownersByPath[path].orEmpty()
-					val provenNormal = FavouriteSpace.NORMAL.dbValue in pathOwners || pathIds.any {
-						it in memberships.getValue(FavouriteSpace.NORMAL) && it !in memberships.getValue(FavouriteSpace.PRIVATE)
-					}
+					val provenNormal = FavouriteSpace.NORMAL.dbValue in pathOwners
 					val isPrivate = privateUnknown || FavouriteSpace.PRIVATE.dbValue in pathOwners || pathIds.any {
 						it in memberships.getValue(FavouriteSpace.PRIVATE) && it !in memberships.getValue(FavouriteSpace.NORMAL)
 					} || (!provenNormal && privateRoots.any { path == it.path || path.startsWith(it.path.trimEnd('/') + "/") })
@@ -508,20 +521,34 @@ internal object DownloadStagingSweep {
 		protectedSourcePaths: Set<String>,
 		nowMs: Long,
 		deleteStale: Boolean = true,
+		onUnavailable: (File) -> Unit = {},
 	): SweepResult {
+		var complete = true
+		fun inspect(location: File, block: () -> Unit) {
+			try {
+				block()
+			} catch (error: Exception) {
+				if (error !is java.io.IOException && error !is SecurityException && error !is java.util.concurrent.CancellationException &&
+					error !is java.nio.file.DirectoryIteratorException) throw error
+				complete = false
+				onUnavailable(location)
+			}
+		}
 		val staging = LinkedHashMap<String, File>()
 		fun collect(file: File) {
-			if (!file.isFile || !isStagingFile(file.name)) return
+			if (!isRegularStaging(file)) return
 			if (destinationRoots.none { file.inside(it) }) return
-			staging[file.canonicalPath] = file.canonicalFile
+			staging[file.absolutePath] = file
 		}
 		fun collectTree(root: File, maxDepth: Int) {
-			if (!root.isDirectory) return
-			root.walkTopDown().maxDepth(maxDepth).forEach(::collect)
+			if (!root.exists()) return
+			root.walkTopDown().maxDepth(maxDepth)
+				.onEnter { !java.nio.file.Files.isSymbolicLink(it.toPath()) }
+				.onFail { _, error -> throw error }.forEach(::collect)
 		}
-		for (root in destinationRoots) {
+		for (root in destinationRoots) inspect(root) {
 			collectTree(File(root, LocalMangaOutput.DOWNLOADS_DIR_NAME), maxDepth = 4)
-			root.listFiles()?.forEach { child ->
+			for (child in root.listFiles() ?: throw AccessDeniedException(root)) {
 				when {
 					child.isFile -> collect(child)
 					child.isDirectory && child.name == LocalMangaOutput.NOVEL_DIR_NAME -> collectTree(child, maxDepth = 3)
@@ -532,17 +559,18 @@ internal object DownloadStagingSweep {
 			}
 		}
 		val listed = HashSet<File>()
-		for (container in containers) {
-			if (destinationRoots.none { container.inside(it) }) continue
-			val directory = if (container.isDirectory) container else container.parentFile ?: continue
-			if (listed.add(directory)) directory.listFiles()?.forEach(::collect)
+		for (container in containers) inspect(container) {
+			if (destinationRoots.none { container.inside(it) }) return@inspect
+			val directory = if (container.isDirectory) container else container.parentFile ?: return@inspect
+			if (listed.add(directory)) (directory.listFiles() ?: throw AccessDeniedException(directory)).forEach(::collect)
 		}
 		var swept = 0
 		var remainingBytes = 0L
 		val remainingPaths = HashSet<String>()
-		for (file in staging.values) {
+		for (file in staging.values) inspect(file) {
+			if (!isRegularStaging(file)) return@inspect
 			val stale = nowMs - file.lastModified() > STALE_STAGING_MS
-			if (deleteStale && stale && !isProtected(file, protectedContainerPaths, protectedSourcePaths) && file.delete()) {
+			if (deleteStale && complete && stale && !isProtected(file, protectedContainerPaths, protectedSourcePaths) && file.delete()) {
 				swept++
 			} else if (stale && downloadAreas.any { file.inside(it) }) {
 				// Stale staging is unaccounted wherever it remains in a downloads
@@ -563,6 +591,11 @@ internal object DownloadStagingSweep {
 		if (File(parent, containerName).canonicalPath in protectedContainerPaths) return true
 		return file.name.startsWith(".miyorare-exhentai-") && parentPath in protectedSourcePaths
 	}
+
+	// Never turn an alias with a staging suffix into permission to delete its target.
+	fun isRegularStaging(file: File): Boolean = isStagingFile(file.name) &&
+		java.nio.file.Files.isRegularFile(file.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS) &&
+		file.canonicalFile == file.absoluteFile
 
 	fun isStagingFile(name: String): Boolean {
 		val lower = name.lowercase()

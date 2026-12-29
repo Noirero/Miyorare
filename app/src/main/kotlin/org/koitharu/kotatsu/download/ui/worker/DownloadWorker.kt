@@ -326,7 +326,6 @@ class DownloadWorker @AssistedInject constructor(
 						return@withLock
 					}
 				}
-				val chaptersToSkip = if (isExhentai) mutableSetOf<Long>() else getDoneChapters(manga, destination).toMutableSet()
 				if (isExhentai && !task.downloadSeparateCopy && !manga.chapters.isNullOrEmpty() &&
 					publishExistingExhentaiCopy(manga, destination, task)) {
 					isCompleted = true
@@ -341,6 +340,7 @@ class DownloadWorker @AssistedInject constructor(
 					manga
 				}
 				val format = task.format ?: settings.preferredDownloadFormat
+				val chaptersToSkip = if (isExhentai) mutableSetOf<Long>() else getDoneChapters(mangaDetails, destination).toMutableSet()
 				if (isExhentai && task.downloadSeparateCopy) {
 					check(org.koitharu.kotatsu.sources.compat.EhentaiSourceFamily.galleryId(mangaDetails.publicUrl, mangaDetails.url)?.let { it > 0 } == true) {
 						"Cannot identify the ExHentai gallery for a separate copy"
@@ -1039,7 +1039,8 @@ class DownloadWorker @AssistedInject constructor(
 	}
 
 	private suspend fun getDoneChapters(manga: Manga, destination: File) = runCatchingCancellable {
-		localMangaRepository.findSavedMangaInRoot(manga, destination, withDetails = true, space = task.favouriteSpace)
+		val primary = localMangaRepository.findSavedMangaInRoot(manga, destination, withDetails = true, space = task.favouriteSpace)
+		localMangaRepository.chapterCopies(manga, task.favouriteSpace, listOf(destination), primary)
 			?.manga
 			?.chapters
 			?.ids()

@@ -17,6 +17,8 @@ import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.parsers.model.MangaChapter
 import org.koitharu.kotatsu.parsers.util.nullIfEmpty
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.util.zip.Deflater
 
 class LocalMangaDirOutput private constructor(
@@ -45,17 +47,8 @@ class LocalMangaDirOutput private constructor(
 		// The readable Mihon-style manga title directory may not exist yet for a new download.
 		// Create it before ZipOutput tries to create Chapter.cbz.tmp inside it.
 		check(rootFile.exists() || rootFile.mkdirs()) { "Cannot create manga directory $rootFile" }
-		if (prepareForDownload) {
-			// Old Miyorare metadata/cover files can make a pre-existing Mihon-style folder take the
-			// indexed path. Remove them only when a download is actually about to write; read-only
-			// lookup must never mutate a user's legacy folder.
-			File(rootFile, ENTRY_NAME_INDEX).delete()
-			rootFile.listFiles()?.forEach { file ->
-				if (file.isFile && file.name.substringBeforeLast('.', file.name).equals("cover", ignoreCase = true)) {
-					file.delete()
-				}
-			}
-		}
+		// A legacy index and cover may still describe offline-only chapters.
+		if (prepareForDownload) check(rootFile.isDirectory && !Files.isSymbolicLink(rootFile.toPath()))
 		if (!manga.isLocal) {
 			index.setMangaInfo(manga)
 		}
@@ -71,7 +64,9 @@ class LocalMangaDirOutput private constructor(
 		mutex.withLock {
 			val output = chaptersOutput.getOrPut(chapter.value) {
 				ZipOutput(
-					newArchive?.staging ?: File(rootFile, chapterFileName(chapter) + SUFFIX_TMP),
+					newArchive?.staging ?: File(rootFile, chapterFileName(chapter) + SUFFIX_TMP).apply {
+						check(createNewFile()) { "Chapter staging is already occupied" }
+					},
 					compressionLevel = Deflater.NO_COMPRESSION,
 					archiveComment = archiveComment,
 				)
@@ -201,13 +196,9 @@ class LocalMangaDirOutput private constructor(
 				return@runInterruptible
 			}
 			val resFile = File(file.absolutePath.removeSuffix(SUFFIX_TMP))
-			if (!file.renameTo(resFile)) {
-				// Some Android/external-storage stacks can reject rename even inside one directory.
-				// Falling back to a copy keeps a fully written CBZ instead of silently reporting success
-				// while only the .tmp archive remains.
-				file.copyTo(resFile, overwrite = true)
-				check(file.delete() || !file.exists()) { "Cannot remove temporary CBZ $file" }
-			}
+			// An external writer may have filled the name while the pages were downloading.
+			check(Files.isRegularFile(file.toPath(), LinkOption.NOFOLLOW_LINKS))
+			Files.move(file.toPath(), resFile.toPath())
 			check(resFile.isFile && resFile.length() > 0L) { "CBZ was not finalized: $resFile" }
 		} else {
 			file.delete()
@@ -239,7 +230,7 @@ class LocalMangaDirOutput private constructor(
 		var i = 0
 		while (true) {
 			val name = (if (i == 0) baseName else "$baseName ($i)") + ".cbz"
-			if (!File(rootFile, name).exists()) {
+			if (!Files.exists(File(rootFile, name).toPath(), LinkOption.NOFOLLOW_LINKS)) {
 				return name
 			}
 			i++

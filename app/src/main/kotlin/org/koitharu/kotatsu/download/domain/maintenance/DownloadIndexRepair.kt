@@ -56,6 +56,7 @@ internal object DownloadIndexRepair {
 		val represented = entries.values.map { safeChild(root, it.second)?.canonicalPath }.toSet()
 		val artifacts = root.listFiles() ?: return Plan(null, false, recognized, physicalChapters.size)
 		val unrepresented = artifacts.any { file ->
+			if (DownloadStagingSweep.isStagingFile(file.name)) return@any !DownloadStagingSweep.isRegularStaging(file)
 			!file.isHidden && file.name != "index.json" && file.name != "index.json.bak" && file.name != "index.json.new" &&
 				file != old?.getCoverEntry()?.let { safeChild(root, it) } &&
 				file.extension.lowercase() !in setOf("jpg", "jpeg", "png", "webp", "gif") &&
