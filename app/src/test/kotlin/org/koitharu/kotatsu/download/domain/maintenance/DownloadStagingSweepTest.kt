@@ -23,6 +23,42 @@ class DownloadStagingSweepTest {
 		}
 	}
 
+	@Test fun inaccessibleSecondListingKeepsStagingAndContinuesWithOtherRoots() {
+		val good = temp.newFolder("sd")
+		val stage = file(good, "Chapter.cbz.tmp", 12, 2 * day)
+		for (failure in listOf(SecurityException(), java.io.IOException(), null)) {
+			val old = object : File(temp.newFolder().path) {
+				override fun listFiles(): Array<File>? {
+					if (failure != null) throw failure
+					return null
+				}
+			}
+			val failed = mutableListOf<File>()
+			val result = DownloadStagingSweep.sweep(emptyList(), listOf(old, good), listOf(good),
+				emptySet(), emptySet(), now, onUnavailable = { failed += it })
+			assertEquals(listOf(old), failed)
+			assertEquals(setOf(stage.canonicalPath), result.remainingStaleStagingPaths)
+			assertEquals(0, result.sweptFiles)
+			assertTrue(stage.exists())
+		}
+	}
+
+	@Test fun stagingInventoryNeverFollowsLinksOrTreatsDirectoriesAsPartials() {
+		val book = temp.newFolder("book")
+		val original = file(book, "Chapter.cbz", 21, 2 * day)
+		val link = java.nio.file.Files.createSymbolicLink(File(book, "fake.cbz.tmp").toPath(), original.toPath())
+		val directory = File(book, "dir.cbz.tmp").apply { mkdir() }
+		val other = file(book, "unknown.tmp", 11, 2 * day)
+		val result = DownloadStagingSweep.sweep(listOf(book), listOf(temp.root), listOf(temp.root),
+			emptySet(), emptySet(), now, deleteStale = false)
+		assertTrue(result.remainingStaleStagingPaths.isEmpty())
+		assertFalse(DownloadStagingSweep.isRegularStaging(link.toFile()))
+		assertFalse(DownloadStagingSweep.isRegularStaging(directory))
+		assertFalse(DownloadStagingSweep.isRegularStaging(other))
+		assertEquals(21L, original.length())
+		assertTrue(java.nio.file.Files.isSymbolicLink(link))
+	}
+
 	@Test fun siblingArchivesShareOneStagingListing() {
 		var listings = 0
 		val source = object : File(temp.newFolder("source").path) {

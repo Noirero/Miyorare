@@ -291,6 +291,23 @@ sealed class LocalMangaOutput(
 		}
 
 		/** Candidate paths only, never identity proof. No output is opened, recovered, or modified. */
+		internal fun chapterDirectories(root: File, manga: Manga, owner: File?): Set<File> {
+			val current = getSourceDirectory(File(root, DOWNLOADS_DIR_NAME), manga)
+			val names = setOf(manga.title.toReadableFileName(), manga.title.toLegacyReadableFileName())
+			val parents = linkedSetOf(current).apply { addAll(legacySourceDirectories(root, manga)) }
+			// A cold source can lack the display name used to create its source directory.
+			if (owner != null && owner.toPath().startsWith(root.toPath()) &&
+				names.any { owner.name == it || owner.name == "${it}_1" }) owner.parentFile?.let(parents::add)
+			return buildSet {
+				for (parent in parents) {
+					for (name in names) {
+						add(File(parent, name))
+						add(File(parent, "${name}_1"))
+					}
+				}
+			}
+		}
+
 		internal fun maintenanceCandidates(root: File, manga: Manga, index: MaintenanceDirectoryIndex): List<File> {
 			val downloads = File(root, DOWNLOADS_DIR_NAME)
 			val current = getSourceDirectory(if (manga.source.isNovelSource) File(downloads, NOVEL_DIR_NAME) else downloads, manga)
