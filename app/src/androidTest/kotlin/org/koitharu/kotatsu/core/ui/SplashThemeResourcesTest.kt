@@ -1,6 +1,8 @@
 package org.koitharu.kotatsu.core.ui
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.drawable.InsetDrawable
 import android.graphics.drawable.LayerDrawable
@@ -9,6 +11,7 @@ import android.view.ContextThemeWrapper
 import androidx.core.content.res.use
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.filters.SdkSuppress
+import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -18,6 +21,33 @@ import org.koitharu.kotatsu.R
 /** Validates real Android resource resolution, including the inherited existing splash icon. */
 @SdkSuppress(minSdkVersion = Build.VERSION_CODES.S)
 class SplashThemeResourcesTest {
+
+    @Test fun appCanvasDrawsDistinctOpenFoldedAndBloomingFrames() {
+        if (BuildConfig.BUILD_TYPE == "preview") return
+        val app = ApplicationProvider.getApplicationContext<Context>()
+        val images = requireNotNull(decodeMekarPetals(app.resources))
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            val flower = MekarView(app)
+            flower.layout(0, 0, 500, 900)
+            val bitmap = Bitmap.createBitmap(500, 900, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bitmap)
+            val pixels = IntArray(500 * 900)
+            fun visiblePixels(ms: Int): Int {
+                bitmap.eraseColor(Color.TRANSPARENT)
+                flower.elapsed = ms
+                flower.draw(canvas)
+                bitmap.getPixels(pixels, 0, 500, 0, 0, 500, 900)
+                return pixels.count { Color.alpha(it) >= 128 }
+            }
+            // A draw before decoding finishes must not discard the later animation.
+            assertEquals(0, visiblePixels(0))
+            flower.petals = images
+            val open = visiblePixels(0)
+            val folded = visiblePixels(220)
+            val bloom = visiblePixels(690)
+            assertTrue(folded > 0 && open > folded * 3 && bloom > folded * 3)
+        }
+    }
 
     @Test fun platformSplashResolvesTheCorrectArtworkForThisBuild() {
         val app = ApplicationProvider.getApplicationContext<Context>()
