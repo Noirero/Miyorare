@@ -731,9 +731,18 @@ class LocalMangaRepository @Inject constructor(
 			org.koitharu.kotatsu.sources.compat.EhentaiSourceFamily.supportsTitleMatchedDownloads(remote.source.name) ||
 			primary != null && !primary.file.isDirectory) return@withContext primary
 		val remoteIds = remote.chapters.orEmpty().mapTo(HashSet()) { it.id }
+		val original = if (space == FavouriteSpace.NORMAL && primary != null && primary.file.name.endsWith("_1")) {
+			NormalFolderRecovery.confirmedOriginal(database, downloadDestinationStore, remote, primary.file, roots, this@LocalMangaRepository)
+		} else null
 		val chapters = primary?.manga?.chapters.orEmpty().toMutableList()
+		if (original != null) {
+			val confirmed = original.manga.chapters.orEmpty()
+			val confirmedIds = confirmed.mapTo(HashSet()) { it.id }
+			chapters.removeAll { it.id in confirmedIds }
+			chapters.addAll(0, confirmed)
+		}
 		val seen = chapters.mapTo(HashSet()) { it.id }
-		if (seen.containsAll(remoteIds)) return@withContext primary
+		if (seen.containsAll(remoteIds) && original == null) return@withContext primary
 		val owner = database.getFavouriteDownloadIndexDao().findEntry(space.dbValue, remote.id)?.path?.let(::File)
 		val anchor = owner ?: primary?.file
 		var result = primary
@@ -1072,7 +1081,7 @@ class LocalMangaRepository @Inject constructor(
 	 * Legacy/hashed/ambiguous layouts deliberately fall through to the full parser and compatibility
 	 * matcher; this fast path accepts only exact current Miyorare filenames.
 	 */
-	private fun buildFastMangaDirectoryCopy(remoteManga: Manga, root: File): LocalManga? {
+	internal fun buildFastMangaDirectoryCopy(remoteManga: Manga, root: File): LocalManga? {
 		val filesByName = root.listFiles { file ->
 			file.isFile && file.extension.equals("cbz", ignoreCase = true)
 		}?.associateBy { it.name.lowercase(Locale.ROOT) }.orEmpty()

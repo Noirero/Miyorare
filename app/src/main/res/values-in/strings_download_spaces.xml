@@ -12,4 +12,10 @@
     <string name="download_destination_detection_warning">Folder unduhan Normal dan Private sama atau bertingkat. Pisahkan folder agar unduhan lama lebih mudah dikenali setelah instalasi ulang atau pemulihan cadangan.</string>
     <string name="download_destination_follow_warning">Private mengikuti folder Normal. Pisahkan folder agar unduhan lama lebih mudah dikenali setelah instalasi ulang atau pemulihan cadangan.</string>
     <string name="download_destination_shared_detection_warning">Unduhan Normal dan Private bercampur di folder yang sama. Pisahkan folder agar unduhan lama lebih mudah dikenali setelah instalasi ulang atau pemulihan cadangan.</string>
+    <string name="normal_recovery_title">Pulihkan unduhan Normal</string>
+    <string name="normal_recovery_summary">Jika lokasi yang kini terpisah pernah berbagi folder, pilih folder manga asli berisi berkas CBZ. Buka judulnya dahulu agar daftar bab tersimpan.</string>
+    <string name="normal_recovery_confirm">%1$s\n\n%2$s · %3$s\nBab yang cocok: %4$d\n\nPastikan seluruh folder ini milik Normal. Bab akan terlihat tanpa membuka kunci Private. Berkas tetap di tempatnya. Jika salinan bernomor sudah milik Normal, unduhan baru tetap masuk ke sana.</string>
+    <string name="normal_recovery_accept">Konfirmasi Normal</string>
+    <string name="normal_recovery_failed">Folder belum dapat diverifikasi. Periksa lokasi dan daftar bab yang tersimpan, lalu pilih folder asli tanpa konflik kepemilikan.</string>
+    <string name="normal_recovery_done">Folder dikonfirmasi. Buka kembali judul untuk melihat bab yang diunduh.</string>
 </resources>

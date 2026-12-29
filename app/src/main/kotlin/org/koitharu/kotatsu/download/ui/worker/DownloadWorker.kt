@@ -297,6 +297,7 @@ class DownloadWorker @AssistedInject constructor(
 			val requestedRoot = task.destination ?: destinationStore.effectiveRoot(task.favouriteSpace)
 			val destination = localMangaRepository.getOutputDir(manga, requestedRoot)
 			checkNotNull(destination) { applicationContext.getString(R.string.cannot_find_available_storage) }
+			if (task.favouriteSpace == FavouriteSpace.PRIVATE) destinationStore.invalidateUnusedFallback()
 			check(destinationStore.effectiveRoot(task.favouriteSpace)?.canonicalFile == destination.canonicalFile &&
 				destinationStore.physicalBoundary(task.favouriteSpace)?.allowsFile(destination, owned = true) == true) {
 				applicationContext.getString(R.string.cannot_find_available_storage)
