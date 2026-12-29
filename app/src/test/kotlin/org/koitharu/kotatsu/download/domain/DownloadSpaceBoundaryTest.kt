@@ -31,6 +31,26 @@ class DownloadSpaceBoundaryTest {
 			.allows("/library/private/downloads/a", owned = true))
 	}
 
+	@Test fun unownedSharedCopiesBlockOnlyOccupiedNamesEvenAfterPrivateMoves() {
+		val root = temp.newFolder("books")
+		val nested = File(root, "private").apply { mkdir() }
+		val existing = File(root, "Book").apply { mkdir() }
+		val pending = File(root, "Book_1.cbz")
+		File(pending.path + ".bak.tmp").writeText("recoverable")
+		for (other in listOf(listOf(root), listOf(nested, root))) {
+			val normal = DownloadSpaceBoundary.physical(listOf(root), other)!!
+			assertFalse(normal.allowsFile(existing))
+			assertFalse(normal.canPrepareTarget(existing, owned = false))
+			assertFalse(normal.canPrepareTarget(pending, owned = false))
+			assertTrue(normal.canPrepareTarget(existing, owned = true))
+			assertTrue(normal.canPrepareTarget(File(root, "Book_2"), owned = false))
+		}
+		val separate = DownloadSpaceBoundary.physical(listOf(root), listOf(nested))!!
+		assertTrue(separate.allowsFile(existing))
+		assertTrue(separate.canPrepareTarget(existing, owned = false))
+		assertFalse(separate.canPrepareTarget(File(nested, "Book"), owned = true))
+	}
+
 	@Test fun platformCacheAliasDoesNotAuthorizeChildLinksOrPrivateFiles() {
 		val cache = temp.newFolder("data")
 		val alias = Files.createSymbolicLink(File(temp.root, "user").toPath(), cache.toPath()).toFile()

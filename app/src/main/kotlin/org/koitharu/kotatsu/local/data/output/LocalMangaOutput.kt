@@ -81,7 +81,7 @@ sealed class LocalMangaOutput(
 			root: File,
 			manga: Manga,
 			format: DownloadFormat,
-			checkTarget: suspend (File) -> Unit = {},
+			checkTarget: suspend (File) -> Boolean = { true },
 		): LocalMangaOutput = withContext(Dispatchers.IO) {
 			val targetFormat = if (format == DownloadFormat.AUTOMATIC) {
 				DownloadFormat.MULTIPLE_CBZ
@@ -96,14 +96,14 @@ sealed class LocalMangaOutput(
 			getImpl(sourceRoot, manga, onlyIfExists = true, format = targetFormat, prepareForDownload = true, checkTarget = checkTarget)
 				?: findLegacy(root, manga, targetFormat, prepareForDownload = true, checkTarget = checkTarget)
 				?: run {
-					if (!sourceRoot.exists()) checkTarget(sourceRoot)
+					if (!sourceRoot.exists()) check(checkTarget(sourceRoot))
 					check(sourceRoot.exists() || sourceRoot.mkdirs()) {
 						"Cannot create source directory $sourceRoot"
 					}
 					if (sourceRoot != contentRoot) {
 						val marker = File(sourceRoot, SOURCE_DIR_MARKER)
 						if (!marker.exists()) {
-							checkTarget(marker)
+							check(checkTarget(marker))
 							marker.createNewFile()
 						}
 					}
@@ -154,7 +154,11 @@ sealed class LocalMangaOutput(
 			}
 		}
 
-		suspend fun get(root: File, manga: Manga): LocalMangaOutput? = withContext(Dispatchers.IO) {
+		suspend fun get(
+			root: File,
+			manga: Manga,
+			checkTarget: suspend (File) -> Boolean = { true },
+		): LocalMangaOutput? = withContext(Dispatchers.IO) {
 			val isNovel = manga.source.isNovelSource
 			val downloadsRoot = File(root, DOWNLOADS_DIR_NAME)
 			val contentRoot = if (isNovel) File(downloadsRoot, NOVEL_DIR_NAME) else downloadsRoot
@@ -165,7 +169,8 @@ sealed class LocalMangaOutput(
 				onlyIfExists = true,
 				format = DownloadFormat.AUTOMATIC,
 				prepareForDownload = false,
-			) ?: findLegacy(root, manga, DownloadFormat.AUTOMATIC, prepareForDownload = false)
+				checkTarget = checkTarget,
+			) ?: findLegacy(root, manga, DownloadFormat.AUTOMATIC, prepareForDownload = false, checkTarget = checkTarget)
 		}
 
 		/** Bounded title candidates. Suffixed paths are recovery-only, never legacy identity. */
@@ -245,7 +250,7 @@ sealed class LocalMangaOutput(
 			manga: Manga,
 			format: DownloadFormat,
 			prepareForDownload: Boolean,
-			checkTarget: suspend (File) -> Unit = {},
+			checkTarget: suspend (File) -> Boolean = { true },
 		): LocalMangaOutput? {
 			val candidates = legacySourceDirectories(root, manga)
 
@@ -286,18 +291,12 @@ sealed class LocalMangaOutput(
 		}
 
 		/** Candidate paths only, never identity proof. No output is opened, recovered, or modified. */
-		internal fun maintenanceCandidates(root: File, manga: Manga, directoryCache: MutableMap<String, List<File>> = HashMap()): List<File> {
+		internal fun maintenanceCandidates(root: File, manga: Manga, index: MaintenanceDirectoryIndex): List<File> {
 			val downloads = File(root, DOWNLOADS_DIR_NAME)
 			val current = getSourceDirectory(if (manga.source.isNovelSource) File(downloads, NOVEL_DIR_NAME) else downloads, manga)
 			val parents = linkedSetOf(current).apply { addAll(legacySourceDirectories(root, manga)) }
 			val bases = setOf(manga.title.toReadableFileName(), manga.title.toLegacyReadableFileName(), manga.title.toFileNameSafe())
-			return parents.flatMap { parent ->
-				directoryCache.getOrPut(parent.canonicalPath) { parent.listFiles().orEmpty().toList() }.filter { file ->
-					val stem = if (file.isDirectory) file.name else file.nameWithoutExtension
-					(bases.any { base -> stem == base || stem.removePrefix(base + "_").toIntOrNull()?.let { stem.startsWith(base + "_") && it > 0 } == true }) &&
-						(file.isDirectory || file.extension.lowercase(Locale.ROOT) in setOf("cbz", "zip", "epub", "pdf"))
-				}.orEmpty()
-			}.distinctBy { it.canonicalPath }
+			return parents.flatMap { index.find(it, bases) }.distinctBy { it.canonicalPath }
 		}
 
 		/**
@@ -397,7 +396,7 @@ sealed class LocalMangaOutput(
 			prepareForDownload: Boolean,
 			lookupTitle: String = manga.title,
 			recoverReplacement: Boolean = true,
-			checkTarget: suspend (File) -> Unit = {},
+			checkTarget: suspend (File) -> Boolean = { true },
 		): LocalMangaOutput? {
 			mutex.withLock {
 				// New downloads use the bounded, non-hidden name. Containers written before the
@@ -423,7 +422,7 @@ sealed class LocalMangaOutput(
 			format: DownloadFormat,
 			prepareForDownload: Boolean,
 			recoverReplacement: Boolean,
-			checkTarget: suspend (File) -> Unit,
+			checkTarget: suspend (File) -> Boolean,
 		): LocalMangaOutput? {
 			var i = 0
 			val isNovel = manga.source.isNovelSource
@@ -432,12 +431,17 @@ sealed class LocalMangaOutput(
 				val dir = File(root, fileName)
 				val zip = File(root, "$fileName.cbz")
 				val epub = File(root, "$fileName.epub")
-				if (dir.isDirectory || !onlyIfExists && (isNovel || format == DownloadFormat.MULTIPLE_CBZ)) checkTarget(dir)
-				if (epub.isFile && isNovel) checkTarget(epub)
-				if (zip.isFile || File(zip.path + ".bak" + SUFFIX_TMP).exists() ||
-					!onlyIfExists && format == DownloadFormat.SINGLE_CBZ) checkTarget(zip)
-				if (recoverReplacement) recoverInterruptedRootReplacement(zip)
 				i++
+				// Skip the whole occupied name before opening, adopting or recovering any sibling.
+				if (dir.isDirectory && !checkTarget(dir)) continue
+				if (isNovel && epub.isFile && !checkTarget(epub)) continue
+				val hasZip = zip.isFile || File(zip.path + ".bak" + SUFFIX_TMP).exists()
+				if (hasZip && !checkTarget(zip)) continue
+				if (!onlyIfExists) {
+					if (!dir.isDirectory && (isNovel || format == DownloadFormat.MULTIPLE_CBZ)) check(checkTarget(dir))
+					if (!hasZip && format == DownloadFormat.SINGLE_CBZ) check(checkTarget(zip))
+				}
+				if (recoverReplacement) recoverInterruptedRootReplacement(zip)
 				if (isNovel) {
 					return when {
 						dir.isDirectory -> {
