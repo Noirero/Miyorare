@@ -29,9 +29,12 @@ import org.koitharu.kotatsu.SampleData
 import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.core.db.entity.toEntity
 import org.koitharu.kotatsu.core.db.migrations.Migration50To51
+import org.koitharu.kotatsu.core.model.UnknownMangaSource
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.favourites.domain.FavouritesRepository
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
+import org.koitharu.kotatsu.list.domain.ListFilterOption
+import org.koitharu.kotatsu.list.domain.ListFilterOption.ReadingProgress
 import org.koitharu.kotatsu.list.domain.ListSortOrder
 import org.koitharu.kotatsu.scrobbling.discord.DiscordSuppression
 import org.koitharu.kotatsu.scrobbling.discord.ui.DiscordPrivacyWatch
@@ -53,6 +56,57 @@ class PrivateHistoryIsolationRuntimeTest {
 	fun prepare() = runBlocking {
 		hilt.inject()
 		database.clearAllTables()
+	}
+
+	@Test
+	fun dualMembershipUsesOnlyActiveOwnedProgressAcrossLibraryProjections() = runBlocking {
+		// Downloaded selects canonical rows and excludes the LOCAL source in SampleData.
+		val books = (0..5).map {
+			SampleData.manga.copy(
+				id = 986000L + it, title = "Fixture $it", url = "/fixture/$it",
+				source = UnknownMangaSource, tags = emptySet(),
+			)
+		}
+		for (space in FavouriteSpace.entries) {
+			val category = favouritesRepository.createCategory("Fixture", ListSortOrder.NEWEST, false, false, true, space)
+			favouritesRepository.updateCategoryMemberships(books, mapOf(category.id to true), space)
+		}
+		for ((i, book) in books.withIndex()) {
+			// The first three rows use the legacy Normal default. Deleted rows would sort first by date.
+			val row = HistoryEntity(book.id, 1L, 2L + i, 1L, 0, 0f, if (i % 3 == 0) .4f else 1f,
+				if (i % 3 == 2) 99L else 0L, 10)
+			database.getHistoryDao().insert(if (i < 3) row else row.copy(space = FavouriteSpace.PRIVATE.dbValue))
+		}
+		val dao = database.getFavouritesDao()
+		for (space in FavouriteSpace.entries) {
+			val start = if (space == FavouriteSpace.NORMAL) 0 else 3
+			val reading = books[start].id
+			val done = books[start + 1].id
+			val unread = books.map { it.id }.toSet() - reading - done
+			val cases = mapOf<ListFilterOption, Set<Long>>(
+				ReadingProgress.IN_PROGRESS to setOf(reading),
+				ReadingProgress.COMPLETED to setOf(done),
+				ListFilterOption.Macro.COMPLETED to setOf(done),
+				ReadingProgress.UNREAD to unread,
+			)
+			for ((option, expected) in cases) {
+				val filters = setOf(option)
+				val list = favouritesRepository.observeAll(ListSortOrder.NEWEST, filters, 10, space = space).first()
+				assertTrue(list.map { it.id }.toSet() == expected)
+				assertTrue(favouritesRepository.visibleMemberships(space, filters).map { it.mangaId }.toSet() == expected)
+				// Hold download eligibility constant to isolate the history predicate.
+				assertTrue(dao.findDownloadedSearchEntries(space, "1", filters).map { it.mangaId }.toSet() == expected)
+				assertTrue(dao.observeDownloaded(space, "1", ListSortOrder.NEWEST, filters, 10).first()
+					.map { it.manga.id }.toSet() == expected)
+			}
+			for (order in listOf(ListSortOrder.PROGRESS, ListSortOrder.LAST_READ)) {
+				val expected = listOf(done, reading)
+				assertTrue(favouritesRepository.observeAll(order, emptySet(), 2, space = space).first()
+					.map { it.id } == expected)
+				assertTrue(dao.observeDownloaded(space, "1", order, emptySet(), 2).first()
+					.map { it.manga.id } == expected)
+			}
+		}
 	}
 
 	@Test
