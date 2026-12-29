@@ -557,7 +557,7 @@ class DownloadedMangaResolver @Inject constructor(
 			.withConditionalSearchVisibilityTransaction(database) { beginMutation ->
 				if (dao.findEntry(space.dbValue, mangaId) != null ||
 					dao.findEntriesByPath(path).any { it.space != space.dbValue } ||
-					downloadDestinationStore.physicalBoundary(space)?.allowsFile(file) != true
+					downloadDestinationStore.physicalBoundary(space, forDownloads = true)?.allowsFile(file) != true
 				) return@withConditionalSearchVisibilityTransaction
 				beginMutation()
 				dao.upsert(FavouriteDownloadIndexEntity(mangaId, space.dbValue, path))

@@ -31,7 +31,24 @@ class DownloadSpaceBoundaryTest {
 			.allows("/library/private/downloads/a", owned = true))
 	}
 
-	@Test fun unownedSharedCopiesBlockOnlyOccupiedNamesEvenAfterPrivateMoves() {
+	@Test fun downloadLookupUsesActiveDestinationsAndStillRejectsRedirects() {
+		val root = temp.newFolder("library")
+		val vault = File(root, "private").apply { mkdir() }
+		val old = temp.newFolder("old")
+		val folder = File(root, "Book").apply { mkdir() }
+		val link = Files.createSymbolicLink(File(root, "alias").toPath(), folder.toPath()).toFile()
+		val normal = DownloadSpaceBoundary.physical(listOf(root, old), listOf(vault, root, old), active = root to vault)!!
+		assertTrue(normal.allowsFile(folder))
+		assertTrue(normal.canPrepareTarget(folder, owned = false))
+		assertFalse(normal.allowsFile(link))
+		assertFalse(normal.allowsFile(vault, owned = true))
+		assertFalse(normal.allowsFile(old))
+		val shared = DownloadSpaceBoundary.physical(listOf(root), listOf(root), active = root to root)!!
+		assertFalse(shared.allowsFile(folder))
+		assertFalse(shared.canPrepareTarget(folder, owned = false))
+	}
+
+	@Test fun strictBoundaryStillProtectsOccupiedNamesEvenAfterPrivateMoves() {
 		val root = temp.newFolder("books")
 		val nested = File(root, "private").apply { mkdir() }
 		val existing = File(root, "Book").apply { mkdir() }

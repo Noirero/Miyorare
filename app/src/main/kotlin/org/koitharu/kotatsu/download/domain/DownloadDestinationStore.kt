@@ -210,16 +210,22 @@ class DownloadDestinationStore @Inject constructor(
 		if (space == FavouriteSpace.NORMAL) FavouriteSpace.PRIVATE else FavouriteSpace.NORMAL
 
 	/** Index projections use stored paths only. Opening or changing a file requires a physical check. */
-	internal fun indexBoundary(space: FavouriteSpace) = withDestinationMutationLock {
+	internal fun indexBoundary(space: FavouriteSpace, forDownloads: Boolean = false) = withDestinationMutationLock {
+		fun path(file: File) = file.absoluteFile.normalize().path
 		DownloadSpaceBoundary(
-			readableRoots(space).map { it.absoluteFile.normalize().path },
-			readableRoots(other(space)).map { it.absoluteFile.normalize().path },
+			readableRoots(space).map(::path),
+			readableRoots(other(space)).map(::path),
+			active = if (forDownloads) effectiveRoot(space)?.let(::path) else null,
+			otherActive = if (forDownloads) effectiveRoot(other(space))?.let(::path) else null,
 		)
 	}
 
-	internal fun physicalBoundary(space: FavouriteSpace): DownloadSpaceBoundary? {
-		val (own, foreign) = withDestinationMutationLock { readableRoots(space) to readableRoots(other(space)) }
-		return DownloadSpaceBoundary.physical(own, foreign, context.cacheDir)
+	internal fun physicalBoundary(space: FavouriteSpace, forDownloads: Boolean = false): DownloadSpaceBoundary? {
+		val (own, foreign, active) = withDestinationMutationLock {
+			Triple(readableRoots(space), readableRoots(other(space)),
+				if (forDownloads) effectiveRoot(space) to effectiveRoot(other(space)) else null)
+		}
+		return DownloadSpaceBoundary.physical(own, foreign, context.cacheDir, active)
 	}
 
 

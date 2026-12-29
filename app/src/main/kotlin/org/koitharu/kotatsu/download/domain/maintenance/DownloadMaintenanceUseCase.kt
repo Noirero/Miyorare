@@ -431,7 +431,7 @@ class DownloadMaintenanceUseCase @Inject constructor(
 			existing.filter { File(it.path).canonicalPath == path }.mapTo(HashSet()) { FavouriteSpace.fromDb(it.space) })
 		val space = plan?.singleOrNull() ?: return@withTransaction false to false
 		if (dao.findEntriesByPath(path).any { it.space != space.dbValue } ||
-			destinations.physicalBoundary(space)?.allowsFile(file, owned = existing.any {
+			destinations.physicalBoundary(space, forDownloads = true)?.allowsFile(file, owned = existing.any {
 				it.space == space.dbValue && it.path == path
 			}) != true) return@withTransaction false to false
 		val previous = existing.firstOrNull { it.space == space.dbValue }
