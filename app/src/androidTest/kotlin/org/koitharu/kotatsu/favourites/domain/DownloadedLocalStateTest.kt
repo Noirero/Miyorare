@@ -58,9 +58,11 @@ import org.koitharu.kotatsu.core.prefs.MiyorareDesignStyle
 import org.koitharu.kotatsu.core.prefs.MiyorareModernPaletteSource
 import org.koitharu.kotatsu.core.prefs.MiyorareThemePreset
 import org.koitharu.kotatsu.core.prefs.ProgressIndicatorMode
+import org.koitharu.kotatsu.core.prefs.VisualEffectLevel
 import org.koitharu.kotatsu.core.ui.favouritesControlFill
 import org.koitharu.kotatsu.core.ui.favouritesControlForeground
 import org.koitharu.kotatsu.core.ui.miyorareViewPaletteFromPreferences
+import org.koitharu.kotatsu.core.ui.resolveMiyorareThemeColors
 import org.koitharu.kotatsu.core.ui.widgets.IconsView
 import org.koitharu.kotatsu.core.util.ext.MimeType
 import org.koitharu.kotatsu.details.data.ChapterProgressRepository
@@ -76,7 +78,9 @@ import org.koitharu.kotatsu.favourites.groups.domain.LibraryGroupsRepository
 import org.koitharu.kotatsu.favourites.groups.tracking.LibraryGroupTrackingRepository
 import org.koitharu.kotatsu.favourites.groups.ui.LibraryGroupDetailsViewModel
 import org.koitharu.kotatsu.favourites.groups.ui.LibraryGroupGridModel
+import org.koitharu.kotatsu.favourites.groups.ui.LibraryGroupTimelineEditorItem
 import org.koitharu.kotatsu.favourites.groups.ui.LibraryGroupUiModel
+import org.koitharu.kotatsu.favourites.groups.ui.groupContinueColors
 import org.koitharu.kotatsu.favourites.ui.FavouritesActivity
 import org.koitharu.kotatsu.favourites.ui.container.FavouritesContainerFragment
 import org.koitharu.kotatsu.favourites.ui.list.FavouriteEmptyReason
@@ -1079,6 +1083,73 @@ class DownloadedLocalStateTest {
 			assertEquals(192, vm.content.value.filterIsInstance<LibraryGroupGridModel>().single().memberCount)
 		} finally {
 			FavouritesContainerFragment.searchQuery.value = previousQuery
+		}
+	}
+
+	@Test fun continueReadingFollowsReaderAndTimelineEditsBeyondFirstPage() = runBlocking {
+		for (space in FavouriteSpace.entries) {
+			val category = repository.createCategory("Resume", ListSortOrder.ALPHABETIC, false, false, true, space)
+			val titles = (1L..402L).map { remote(840_000L + space.dbValue * 1000L + it) }
+			repository.updateCategoryMemberships(titles, mapOf(category.id to true), space)
+			val order = listOf(399, 400, 401, 0).map { index ->
+				val book = titles[index]
+				data.storeManga(book, replaceExisting = true)
+				LibraryGroupTimelineEditorItem(book.id, book.title, index, book.chapters.orEmpty().single(), 0)
+			}
+			val id = groups.createGroup("Resume", titles.map { it.id }, space = space)
+			lateinit var vm: LibraryGroupDetailsViewModel
+			instrumentation.runOnMainSync {
+				vm = LibraryGroupDetailsViewModel(
+					SavedStateHandle(mapOf(FavouritesActivity.EXTRA_LIBRARY_GROUP_ID to id, EXTRA_FAVOURITE_SPACE to space.dbValue)),
+					groups, repository, data, detailsLoad, covers, db, tracking, progress,
+				)
+				viewModels.put("group", vm)
+			}
+			val initial = withTimeout(30_000) { vm.state.first { !it.isLoading } }
+			assertEquals(320, initial.members.size)
+			fun checkTarget(entry: LibraryGroupTimelineEditorItem) {
+				val state = vm.state.value
+				assertEquals(320, state.members.size)
+				assertEquals(entry.mangaId, state.timeline[state.continuePosition].mangaId)
+				assertEquals(entry.mangaId, state.resumeMember?.member?.mangaId)
+				assertEquals(entry.chapter.id, state.resumeMember?.chapters?.single()?.id)
+			}
+			vm.saveTimeline(order)
+			checkTarget(order[0])
+			suspend fun visit(index: Int, time: Long) {
+				val entry = order[index]
+				db.getHistoryDao().insert(HistoryEntity(entry.mangaId, 1, time, entry.chapter.id, 0, 0f, 0f, 0, 1, space.dbValue))
+			}
+			visit(1, 20)
+			vm.refreshReadingProgress()
+			withTimeout(10_000) { vm.state.first { it.continuePosition == 1 } }
+			checkTarget(order[1])
+			visit(2, 30)
+			vm.refreshReadingProgress()
+			vm.saveTimeline(order.reversed())
+			checkTarget(order[2])
+			visit(3, 40)
+			vm.refreshReadingProgress()
+			val visible = withTimeout(10_000) { vm.state.first { it.continuePosition == 0 } }
+			assertEquals(order[3].mangaId, visible.timeline.first().mangaId)
+			assertNull(visible.resumeMember)
+			assertEquals(320, visible.members.size)
+		}
+	}
+
+	@Test fun continueButtonUsesCustomRedAndEmerald() {
+		for (dark in listOf(false, true)) {
+			val fills = listOf(MiyorareThemePreset.CUSTOM, MiyorareThemePreset.EMERALD).map { preset ->
+				val scheme = resolveMiyorareThemeColors(
+					paletteSource = MiyorareModernPaletteSource.MATCH_THEME, preset = preset,
+					customAccent = "#FF0000", darkTheme = dark, amoled = false, effectLevel = VisualEffectLevel.BALANCED,
+				).colorScheme
+				val colors = scheme.groupContinueColors()
+				assertEquals(scheme.onPrimary, colors.contentColor)
+				assertEquals(scheme.primary, colors.containerColor)
+				colors.containerColor
+			}
+			assertNotEquals(fills.first(), fills.last())
 		}
 	}
 

@@ -9,6 +9,10 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.koitharu.kotatsu.core.model.MangaSource
+import org.koitharu.kotatsu.core.db.entity.toEntity
+import org.koitharu.kotatsu.core.db.entity.toManga
+import org.koitharu.kotatsu.core.model.isNovelContent
+import org.koitharu.kotatsu.local.data.LocalShelfEntry
 import org.koitharu.kotatsu.favourites.domain.FavouriteShelfFilter
 import org.koitharu.kotatsu.local.data.toShelfEntry
 import org.koitharu.kotatsu.local.data.visibleLocalItems
@@ -42,6 +46,14 @@ class DownloadedNovelRoundTripProbeTest {
 			val local = requireNotNull(LocalMangaParser.getOrNull(folder)).getManga(withDetails = false)
 			assertEquals(folder, local.file)
 			assertTrue(local.manga.chapters.isNullOrEmpty())
+			val details = LocalMangaParser(folder).getManga(withDetails = true).manga
+			assertTrue(details.isNovelContent)
+			assertEquals(local.manga.id, details.id)
+			assertEquals(folder.toUri().toString(), details.url)
+			val restored = local.manga.toEntity().toManga(emptySet(), null)
+			assertTrue(restored.isNovelContent)
+			assertTrue(LocalShelfEntry(restored).isNovel)
+			assertFalse(restored.copy(publicUrl = restored.url).isNovelContent)
 			val entries = listOf(local.toShelfEntry())
 			for (filter in FavouriteShelfFilter.entries) {
 				val expected = if (filter == FavouriteShelfFilter.MANGA) emptyList() else listOf(local.manga)

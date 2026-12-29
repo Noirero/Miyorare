@@ -161,6 +161,7 @@ class UnifiedSearchSessionRuntimeTest {
 	@Inject lateinit var resolver: DownloadedMangaResolver
 	@Inject lateinit var classifier: DownloadedContentClassifier
 	@Inject lateinit var transfer: TransferFavouritesToPrivateUseCase
+	@Inject lateinit var transferSession: javax.inject.Provider<org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSession>
 	@Inject lateinit var notifications: DownloadNotificationFactory.Factory
 	@Inject lateinit var favourites: FavouritesRepository
 	@Inject lateinit var history: HistoryRepository
@@ -2072,7 +2073,16 @@ class UnifiedSearchSessionRuntimeTest {
 		val ownerDao = db.getFavouriteDownloadIndexDao()
 		val before = ownerDao.findEntriesByPath(copy.file.canonicalPath).toSet()
 		assertTrue(before.any { it.mangaId == book.id && it.space == FavouriteSpace.PRIVATE.dbValue })
-		val result = transfer.transferToNormal(setOf(book.id), NormalTransferDestination.PreserveCategories)
+		lateinit var session: org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSession
+		InstrumentationRegistry.getInstrumentation().runOnMainSync { session = transferSession.get() }
+		val original = session.isUnlocked.value
+		val result = try {
+			session.unlock()
+			transfer.transferToNormal(setOf(book.id), NormalTransferDestination.PreserveCategories)
+		} finally {
+			if (original) session.unlock() else session.lock()
+			check(session.isUnlocked.value == original)
+		}
 		assertTrue(result.isComplete)
 		assertTrue(favourites.isFavorite(book.id, FavouriteSpace.NORMAL))
 		assertTrue(favourites.getDownloadedCountsBySource(FavouriteSpace.NORMAL).isEmpty())

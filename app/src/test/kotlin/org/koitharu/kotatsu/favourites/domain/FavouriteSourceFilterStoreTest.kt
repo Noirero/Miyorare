@@ -6,10 +6,36 @@ import org.junit.Test
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.favourites.groups.domain.LibraryGroup
 import org.koitharu.kotatsu.favourites.groups.domain.LibraryGroupMember
+import org.koitharu.kotatsu.favourites.ui.container.BadgeGroup
+import org.koitharu.kotatsu.favourites.ui.container.visibleCardCount
 import org.koitharu.kotatsu.list.domain.ListFilterOption
 import org.koitharu.kotatsu.list.ui.model.ExtensionFilter
 
 class FavouriteSourceFilterStoreTest {
+
+	@Test fun categoryBadgesFollowGroupModePlacementAndSpaceBeforePaging() {
+		for (space in FavouriteSpace.entries) {
+			val placed = group(1, 11, 12).copy(categoryIds = setOf(101), space = space)
+			val elsewhere = group(2, 21, 22).copy(categoryIds = setOf(102), space = space)
+			val foreign = group(3, 31, 32).copy(space = FavouriteSpace.entries.single { it != space })
+			val hidden = group(4, 41, 42).let { g -> g.copy(space = space, members = g.members.map { it.copy(isNsfw = true) }) }
+			val groups = listOf(placed, elsewhere, foreign, hidden)
+			val scoped = groups.groupsInScope(space, listOf(101), hideNsfw = true)
+			val badges = scoped.map { BadgeGroup(it.id, it.title, it.memberIds, it.categoryIds) }
+			val ids = setOf(11L, 12L, 21L, 22L, 31L, 41L)
+			val only = ListFilterOption.Group.ONLY
+			val ungrouped = ListFilterOption.Group.UNGROUPED
+			assertEquals(5, ids.visibleCardCount(null, null, badges, "", true))
+			assertEquals(scoped.matchingGroupCards(ids.asSequence(), true, "", emptyList()).size,
+				ids.visibleCardCount(null, null, badges, "", true, only))
+			assertEquals(1, ids.visibleCardCount(101, null, badges, "", true, ungrouped, groups.groupedIds(space)))
+			assertEquals(0, ids.visibleCardCount(101, setOf(21), badges, "Pair 2", true, only))
+			assertEquals(1, emptySet<Long>().visibleCardCount(null, null, badges, "", true, only))
+			assertEquals(0, emptySet<Long>().visibleCardCount(null, null, badges, "", false, only))
+			assertEquals(1, ids.visibleCardCount(null, emptySet(), badges, "PAIR 1", false, only))
+			assertEquals(0, ids.visibleCardCount(null, null, emptyList(), "", true, only))
+		}
+	}
 
 	@Test fun `only matching groups in the current space and set can be pinned or searched`() {
 		val placed = group(1, 11, 12).copy(categoryIds = setOf(101))

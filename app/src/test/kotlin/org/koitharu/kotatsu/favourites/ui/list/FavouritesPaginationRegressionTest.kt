@@ -58,7 +58,9 @@ class FavouritesPaginationRegressionTest {
 		assertTrue(
 			source.contains("if(!isPaginationReady.compareAndSet(true,false))return"),
 		)
-		val projection = source.substringAfter("overridevalcontent=combine(").substringBefore(".distinctUntilChanged()")
+		val projection = source.substringAfter("overridevalcontent", missingDelimiterValue = "")
+			.substringAfter("combine(observeFavorites(),", missingDelimiterValue = "")
+			.substringBefore(".distinctUntilChanged()")
 		assertTrue(projection.contains("queryWindow==databaseWindow.value"))
 		assertTrue(projection.contains("isPaginationReady.set(visible.size==display.limit)"))
 	}

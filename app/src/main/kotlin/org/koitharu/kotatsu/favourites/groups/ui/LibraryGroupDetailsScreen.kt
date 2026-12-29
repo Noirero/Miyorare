@@ -22,7 +22,9 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.material3.ButtonColors
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ColorScheme
 import kotlinx.coroutines.flow.distinctUntilChanged
 import org.koitharu.kotatsu.favourites.ui.list.nearPageEnd
 import androidx.compose.foundation.lazy.items
@@ -359,6 +361,13 @@ private fun MemberPageFooter(failed: Boolean, onLoadNext: (Boolean) -> Unit) {
 	}
 }
 
+internal fun ColorScheme.groupContinueColors() = ButtonColors(
+	containerColor = primary,
+	contentColor = onPrimary,
+	disabledContainerColor = surfaceVariant,
+	disabledContentColor = onSurfaceVariant,
+)
+
 @Composable
 private fun GroupHeader(
 	group: LibraryGroup,
@@ -420,6 +429,7 @@ private fun GroupHeader(
 		if (onContinueReading != null) {
 			Button(
 				onClick = onContinueReading,
+				colors = MaterialTheme.colorScheme.groupContinueColors(),
 				modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
 			) { Text(stringResource(R.string.library_group_continue_reading)) }
 			Spacer(Modifier.height(12.dp))

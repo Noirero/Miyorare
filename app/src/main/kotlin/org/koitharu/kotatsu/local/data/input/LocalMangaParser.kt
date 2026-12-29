@@ -33,6 +33,7 @@ import org.koitharu.kotatsu.local.data.hasEpubExtension
 import org.koitharu.kotatsu.local.data.hasMangaContent
 import org.koitharu.kotatsu.local.data.hasPdfExtension
 import org.koitharu.kotatsu.local.data.hasZipExtension
+import org.koitharu.kotatsu.core.model.asLocalEpubCollection
 import org.koitharu.kotatsu.local.data.isEpubFile
 import org.koitharu.kotatsu.local.data.isPdfFile
 import org.koitharu.kotatsu.local.data.isZipArchive
@@ -89,7 +90,10 @@ class LocalMangaParser(
 			if (rootFile.isDirectory) {
 				val collection = getIndexedEpubCollectionManga(epubFiles, withDetails)
 					?: getEpubManga(epubFiles, withDetails)
-				return@runInterruptible collection.copy(isEpubCollection = true)
+				return@runInterruptible collection.copy(
+					manga = collection.manga.asLocalEpubCollection(),
+					isEpubCollection = true,
+				)
 			}
 			return@runInterruptible getEpubManga(epubFiles, withDetails)
 		}

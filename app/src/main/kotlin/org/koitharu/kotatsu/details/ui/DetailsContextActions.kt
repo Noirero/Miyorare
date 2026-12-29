@@ -1,9 +1,6 @@
 package org.koitharu.kotatsu.details.ui
 
 import android.content.Intent
-import androidx.activity.ComponentActivity
-import androidx.lifecycle.DefaultLifecycleObserver
-import androidx.lifecycle.LifecycleOwner
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.model.getTitle
 import org.koitharu.kotatsu.core.model.isLocal
@@ -26,7 +23,7 @@ internal enum class DetailsTextActionKind {
 }
 
 internal fun showDetailsTextActions(
-	context: ComponentActivity,
+	context: DetailsExpressiveActivity,
 	space: () -> FavouriteSpace?,
 	router: AppRouter,
 	manga: Manga,
@@ -46,15 +43,11 @@ internal fun showDetailsTextActions(
 				context.getString(R.string.search_on_s, context.getString(libraryName)),
 			) {
 				if (space() != origin) return@DialogAction
-				val handle = FavouriteContextSearch.requests.offer(origin, query)
-				context.lifecycle.addObserver(object : DefaultLifecycleObserver {
-					override fun onDestroy(owner: LifecycleOwner) {
-						FavouriteContextSearch.requests.take(origin, handle)
-					}
-				})
+				val handle = context.pendingFavouriteSearch.offer(origin, query)
 				context.startActivity(
 					Intent(context, FavouritesActivity::class.java)
 						.putExtra(EXTRA_FAVOURITE_SPACE, origin.dbValue)
+						.putExtra(FavouriteContextSearch.REQUESTED, true)
 						.putExtra(FavouriteContextSearch.EXTRA, handle)
 						.putExtra(FavouritesActivity.EXTRA_CONTEXT_SEARCH_NOVEL, isNovel),
 				)

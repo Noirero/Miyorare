@@ -14,6 +14,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import org.koitharu.kotatsu.core.model.asLocalEpubCollection
 import org.koitharu.kotatsu.core.model.isLocal
 import org.koitharu.kotatsu.core.model.isNovelContent
 import org.koitharu.kotatsu.core.util.AlphanumComparator
@@ -54,6 +56,7 @@ class LocalFavouritesRepository @Inject constructor(
 	private val favouritesRepository: FavouritesRepository,
 	private val downloadDestinationStore: DownloadDestinationStore,
 	private val localMangaIndex: LocalMangaIndex,
+	private val localMangaRepository: LocalMangaRepository,
 ) {
 
 	private val mutex = Mutex()
@@ -157,7 +160,15 @@ class LocalFavouritesRepository @Inject constructor(
 			// Once such a folder exists, the filesystem becomes authoritative for this space.
 			val fallback = favouritesRepository.getAllManga(FavouriteSpace.PRIVATE)
 				.filter { manga -> manga.source.isLocal }
-			publish(space, fallback.map { LocalShelfEntry(it) })
+			val restored = withContext(Dispatchers.IO) {
+				fallback.map { manga ->
+					val epub = !manga.isNovelContent && runCatchingCancellable {
+						localMangaRepository.hasLocalEpubChildren(manga, space)
+					}.getOrDefault(false)
+					if (epub) LocalShelfEntry(manga.asLocalEpubCollection(), isNovel = true) else LocalShelfEntry(manga)
+				}
+			}
+			publish(space, restored)
 			initializedSpaces += space
 			snapshotInitializedSpaces += space
 			return

@@ -322,6 +322,14 @@ class LocalMangaRepository @Inject constructor(
 		return LocalMangaParser(file).getManga(withDetails = true).manga
 	}
 
+	/** Legacy Private membership rows lack the parser hint. Only probe on an explicit Local load. */
+	internal suspend fun hasLocalEpubChildren(manga: Manga, space: FavouriteSpace): Boolean {
+		if (!manga.isLocal || !manga.url.startsWith("file:///")) return false
+		val folder = manga.url.toUri().toFile()
+		return canAccessLocal(folder, space, removing = false) && folder.isDirectory &&
+			folder.listFiles()?.any { it.isEpubFile && it.isFile && it.canonicalFile.parentFile == folder.canonicalFile } == true
+	}
+
 	override suspend fun getPages(chapter: MangaChapter): List<MangaPage> {
 		val componentUrls = LegacySplitChapterCompat.componentUrls(chapter.url)
 		if (componentUrls != null) {
