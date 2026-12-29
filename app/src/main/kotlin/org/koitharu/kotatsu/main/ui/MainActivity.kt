@@ -131,6 +131,7 @@ class MainActivity : BaseActivity<ActivityMainBinding>(), AppBarOwner, BottomNav
 	private var exploreWarmupStarted = false
 	private var backgroundWarmupStarted = false
 	private var appBackgroundKey: String? = null
+	private var prepareLaunchWallpaper = false
 	private var defaultLandscapeSearchBottomPadding = 0
 	private val exploreWarmupRunnable = Runnable { runExploreWarmupIfIdle() }
 	private val backgroundWarmupRunnable = Runnable { runBackgroundWarmupIfIdle() }
@@ -160,7 +161,10 @@ class MainActivity : BaseActivity<ActivityMainBinding>(), AppBarOwner, BottomNav
 			return
 		}
 		setContentView(ActivityMainBinding.inflate(layoutInflater))
-		if (showMekar) installMekarSplash()
+		if (showMekar) {
+			prepareLaunchWallpaper = true
+			installMekarSplash()
+		}
 		// Wire global search before destination fragments install inline handlers.
 		// SearchView.Behavior binds the anchored bar during layout only when it is
 		// not yet set up; early setup prevents it from replacing an inline owner.
@@ -714,13 +718,27 @@ class MainActivity : BaseActivity<ActivityMainBinding>(), AppBarOwner, BottomNav
 			append(':')
 			append(palette.customBackgroundRevision)
 		}
-		if (appBackgroundKey != key || backgroundView.background == null) {
-			backgroundView.background = MiyorareHeaderShapeDrawable(
+		if (appBackgroundKey != key) {
+			val wallpaper = MiyorareHeaderShapeDrawable(
 				palette = palette,
 				variant = variant,
 				density = resources.displayMetrics.density,
 			)
 			appBackgroundKey = key
+			// Decode the first bundled portrait behind Mekar instead of in View.draw().
+			// Custom files can change on disk while the screen is being recreated.
+			val preload = prepareLaunchWallpaper && palette.customBackgroundPath == null
+			prepareLaunchWallpaper = false
+			if (preload) {
+				lifecycleScope.launch {
+					withContext(Dispatchers.IO) { wallpaper.prepareLaunchWallpaper() }
+					if (appBackgroundKey == key && backgroundView.background == null) {
+						backgroundView.background = wallpaper
+					}
+				}
+			} else {
+				backgroundView.background = wallpaper
+			}
 		}
 		backgroundView.isVisible = true
 	}

@@ -89,6 +89,11 @@ class MiyorareHeaderShapeDrawable(
 		}
 	}
 
+	/** Only before attachment: these lazy bitmaps are confined to one thread at a time. */
+	internal fun prepareLaunchWallpaper() {
+		if (variant == Variant.APP_BACKGROUND) blurredFavouritesArtwork else favouritesArtwork
+	}
+
 	override fun draw(canvas: Canvas) {
 		val b = bounds
 		if (b.isEmpty) return
