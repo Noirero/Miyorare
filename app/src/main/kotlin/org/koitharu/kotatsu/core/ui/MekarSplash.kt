@@ -7,74 +7,68 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Paint
-import android.os.Build
 import android.view.View
+import android.view.ViewGroup
 import android.view.animation.LinearInterpolator
-import androidx.annotation.RequiresApi
 import androidx.core.animation.doOnEnd
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.koitharu.kotatsu.R
 
-/** Animate only a real platform splash. Never wait for decoding or hold the first draw. */
-@RequiresApi(Build.VERSION_CODES.S)
-internal fun FragmentActivity.installMekarSplash(): () -> Boolean {
-	var obscured = false
-	var petals: List<Bitmap>? = null
-	val loading = lifecycleScope.launch {
-		petals = withContext(Dispatchers.Default) { decodeMekarPetals(resources) }
-	}
+internal const val EXTRA_MEKAR_LAUNCH = "org.koitharu.kotatsu.extra.MEKAR_LAUNCH"
+
+/** The first visible activity owns the animation, independent of the system splash callback. */
+internal fun FragmentActivity.installMekarSplash() {
+	val content = findViewById<ViewGroup>(android.R.id.content) ?: return
+	val flower = MekarView(this)
+	flower.setBackgroundResource(R.drawable.miyorare_splash_window)
+	content.addView(flower, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
 	val durationMs = resources.getInteger(R.integer.launcher_bloom_duration)
 	val animator = ValueAnimator.ofInt(0, durationMs)
-	val platform = splashScreen
-	platform.setOnExitAnimationListener { splash ->
-		platform.clearOnExitAnimationListener()
-		val icon = splash.iconView
-		val images = petals
-		petals = null
-		loading.cancel()
-		if (images == null || splash.width == 0 || splash.height == 0 ||
-			isFinishing || isDestroyed || !ValueAnimator.areAnimatorsEnabled()
-		) {
-			splash.remove()
-			return@setOnExitAnimationListener
+	animator.duration = durationMs.toLong()
+	animator.interpolator = LinearInterpolator()
+	animator.addUpdateListener {
+		flower.elapsed = it.animatedValue as Int
+		flower.alpha = MekarBloom.opacity(it.animatedFraction)
+		flower.invalidate()
+	}
+	val loading = lifecycleScope.launch(start = CoroutineStart.LAZY) {
+		val images = withContext(Dispatchers.Default) { decodeMekarPetals(resources) }
+		if (images == null || isFinishing || isDestroyed || !ValueAnimator.areAnimatorsEnabled()) {
+			animator.end()
+			return@launch
 		}
-
-		val flower = MekarView(this, images)
-		// The platform icon box varies by launcher and may clip a window-sized bloom.
-		flower.layout(0, 0, splash.width, splash.height)
-		splash.overlay.add(flower)
-		animator.duration = durationMs.toLong()
-		animator.interpolator = LinearInterpolator()
-		animator.addUpdateListener {
-			val ms = it.animatedValue as Int
-			flower.elapsed = ms
-			flower.invalidate()
-			icon?.alpha = 1f - (ms / 245f).coerceAtMost(1f)
-			val t = it.animatedFraction
-			splash.alpha = 1f - t * t * t
-			obscured = splash.alpha > .5f
-		}
-		animator.doOnEnd {
-			obscured = false
-			splash.overlay.remove(flower)
-			splash.remove()
-			animator.removeAllUpdateListeners()
-			animator.removeAllListeners()
-		}
+		flower.setBackgroundColor(getColor(R.color.miyorare_splash_background))
+		flower.petals = images
+		flower.invalidate()
+	}
+	val observer = object : DefaultLifecycleObserver {
+		override fun onPause(owner: LifecycleOwner) = animator.end()
+		override fun onDestroy(owner: LifecycleOwner) = animator.end()
+	}
+	lifecycle.addObserver(observer)
+	flower.setOnClickListener { animator.end() }
+	// Fail open if a stalled decoder or a window without focus never produces a frame.
+	val timeout = Runnable { animator.end() }
+	flower.postDelayed(timeout, 2000L)
+	flower.onFirstVisibleFrame = {
+		flower.removeCallbacks(timeout)
 		animator.start()
 	}
-	return {
-		// Android may still hand over an attached splash. Keep its removal callback.
-		val wasObscured = obscured
+	animator.doOnEnd {
+		lifecycle.removeObserver(observer)
 		loading.cancel()
-		petals = null
-		animator.cancel()
-		wasObscured
+		flower.removeCallbacks(timeout)
+		flower.onFirstVisibleFrame = null
+		content.removeView(flower)
 	}
+	loading.start()
 }
 
 internal fun decodeMekarPetals(resources: Resources): List<Bitmap>? {
@@ -91,17 +85,33 @@ internal fun decodeMekarPetals(resources: Resources): List<Bitmap>? {
 	}
 }
 
-private class MekarView(context: Context, private val petals: List<Bitmap>) : View(context) {
+internal class MekarView(context: Context) : View(context) {
 	private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
 	private val bloom = MekarBloom()
+	var petals: List<Bitmap> = emptyList()
+	var onFirstVisibleFrame: (() -> Unit)? = null
 	var elapsed = 0
 
+	override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+		super.onWindowFocusChanged(hasWindowFocus)
+		if (hasWindowFocus && onFirstVisibleFrame != null) invalidate()
+	}
+
 	override fun onDraw(canvas: Canvas) {
+		if (petals.isEmpty()) return
+		if (onFirstVisibleFrame != null && hasWindowFocus() && isShown) {
+			postOnAnimation {
+				if (isAttachedToWindow && hasWindowFocus() && isShown) {
+					onFirstVisibleFrame?.invoke()
+					onFirstVisibleFrame = null
+				}
+			}
+		}
 		val unit = MekarBloom.scaleForWindow(width, height)
 		canvas.save()
 		canvas.translate(width * .5f, height * .5f)
 		for (i in petals.indices) {
-			bloom.sample(i, elapsed)
+			bloom.sampleLaunch(i, elapsed)
 			if (bloom.alpha == 0) continue
 			canvas.save()
 			canvas.rotate(bloom.rotation)

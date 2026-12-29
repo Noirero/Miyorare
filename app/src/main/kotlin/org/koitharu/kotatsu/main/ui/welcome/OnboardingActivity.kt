@@ -28,6 +28,8 @@ import org.koitharu.kotatsu.core.prefs.ColorScheme
 import org.koitharu.kotatsu.core.prefs.VisualEffectPreferences
 import org.koitharu.kotatsu.core.ui.MiyorareCustomBackgroundStore
 import org.koitharu.kotatsu.core.ui.BaseActivity
+import org.koitharu.kotatsu.core.ui.EXTRA_MEKAR_LAUNCH
+import org.koitharu.kotatsu.core.ui.installMekarSplash
 import org.koitharu.kotatsu.core.ui.dialog.buildAlertDialog
 import org.koitharu.kotatsu.core.ui.SplashThemeController
 import org.koitharu.kotatsu.core.util.ext.getDisplayMessage
@@ -84,6 +86,9 @@ class OnboardingActivity : BaseActivity<ActivityOnboardingBinding>() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(ActivityOnboardingBinding.inflate(layoutInflater))
+        if (savedInstanceState == null && intent?.getBooleanExtra(EXTRA_MEKAR_LAUNCH, false) == true) {
+            installMekarSplash()
+        }
         WindowCompat.setDecorFitsSystemWindows(window, false)
         updateSystemBarAppearance()
 

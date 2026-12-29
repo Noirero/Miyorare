@@ -56,6 +56,7 @@ import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.BuildConfig
+import org.koitharu.kotatsu.core.ui.EXTRA_MEKAR_LAUNCH
 import org.koitharu.kotatsu.core.ui.installMekarSplash
 import org.koitharu.kotatsu.settings.about.whatsnew.WhatsNewCoordinator
 import org.koitharu.kotatsu.settings.about.whatsnew.traceWhatsNew
@@ -119,7 +120,6 @@ class MainActivity : BaseActivity<ActivityMainBinding>(), AppBarOwner, BottomNav
 	@Inject lateinit var appProtectHelper: AppProtectHelper
 
 	private val viewModel by viewModels<MainViewModel>()
-	private var dismissMekar: (() -> Boolean)? = null
 	private val searchSuggestionViewModel by viewModels<SearchSuggestionViewModel>()
 	private lateinit var navigationDelegate: MainNavigationDelegate
 	private var pendingNormalFavouritesNavigation = false
@@ -149,19 +149,18 @@ class MainActivity : BaseActivity<ActivityMainBinding>(), AppBarOwner, BottomNav
 
 	override fun onCreate(savedInstanceState: Bundle?) {
 		super.onCreate(savedInstanceState)
+		val showMekar = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && BuildConfig.BUILD_TYPE != "preview" &&
+			savedInstanceState == null && intent?.action == Intent.ACTION_MAIN &&
+			(isTaskRoot || intent?.hasCategory(Intent.CATEGORY_LAUNCHER) == true) &&
+			android.animation.ValueAnimator.areAnimatorsEnabled() &&
+			!(supportsSurfaceStyles() && surfaceStyles.reduceMotion)
 		if (!settings.isOnboardingCompleted) {
-			startActivity(Intent(this, OnboardingActivity::class.java))
+			startActivity(Intent(this, OnboardingActivity::class.java).putExtra(EXTRA_MEKAR_LAUNCH, showMekar))
 			finish()
 			return
 		}
-		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && BuildConfig.BUILD_TYPE != "preview" &&
-			savedInstanceState == null && intent?.action == Intent.ACTION_MAIN && isTaskRoot &&
-			android.animation.ValueAnimator.areAnimatorsEnabled() &&
-			!(supportsSurfaceStyles() && surfaceStyles.reduceMotion)
-		) {
-			dismissMekar = installMekarSplash()
-		}
 		setContentView(ActivityMainBinding.inflate(layoutInflater))
+		if (showMekar) installMekarSplash()
 		// Wire global search before destination fragments install inline handlers.
 		// SearchView.Behavior binds the anchored bar during layout only when it is
 		// not yet set up; early setup prevents it from replacing an inline owner.
@@ -360,12 +359,6 @@ class MainActivity : BaseActivity<ActivityMainBinding>(), AppBarOwner, BottomNav
 	// A fresh touch must not reach an outgoing visual-only page. Complete only
 	// the custom settlement; the navbar still owns its original gesture stream.
 	override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
-		if (ev.actionMasked == MotionEvent.ACTION_DOWN && dismissMekar != null) {
-			// Dismiss immediately, without activating a control hidden behind the splash.
-			val obscured = dismissMekar?.invoke()
-			dismissMekar = null
-			if (obscured == true) return true
-		}
 		if (ev.actionMasked == MotionEvent.ACTION_DOWN && ::navigationDelegate.isInitialized) {
 			navigationDelegate.finishCustomTransitionOnTouch()
 		}
@@ -373,8 +366,6 @@ class MainActivity : BaseActivity<ActivityMainBinding>(), AppBarOwner, BottomNav
 	}
 
 	override fun onPause() {
-		dismissMekar?.invoke()
-		dismissMekar = null
 		if (::navigationDelegate.isInitialized) navigationDelegate.cancelTabDrag()
 		super.onPause()
 	}
