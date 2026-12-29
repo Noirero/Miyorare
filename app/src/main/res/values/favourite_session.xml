@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="favourite_search_expired">This search has expired</string>
+    <string name="private_transfer_interrupted">Private locked. Operation interrupted after processing %1$d of %2$d titles. Check both libraries before retrying.</string>
+</resources>

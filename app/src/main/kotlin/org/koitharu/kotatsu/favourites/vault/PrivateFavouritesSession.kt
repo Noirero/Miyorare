@@ -6,6 +6,7 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -21,6 +22,21 @@ class PrivateFavouritesSession @Inject constructor(
 ) : DefaultLifecycleObserver {
 	private val mutableUnlocked = MutableStateFlow(security.protection == PrivateFavouritesProtection.NONE)
 	val isUnlocked = mutableUnlocked.asStateFlow()
+	private val generation = MutableStateFlow(0L)
+
+	/** A later unlock must never resume a dialog or transfer from an earlier session. */
+	internal inner class Access {
+		private val openedAt = generation.value
+		private val granted = isUnlocked.value
+
+		fun isValid() = granted &&
+			isFreshUnlock(isUnlocked.value, backgroundedAtElapsedRealtime, SystemClock.elapsedRealtime()) &&
+			generation.value == openedAt
+
+		suspend fun awaitRevocation() {
+			if (isValid()) generation.first { it != openedAt }
+		}
+	}
 
 	@Volatile
 	private var backgroundedAtElapsedRealtime: Long? = null
@@ -35,6 +51,7 @@ class PrivateFavouritesSession @Inject constructor(
 
 	fun lock() {
 		mutableUnlocked.value = false
+		generation.value++
 	}
 
 	internal fun canExportLegacyJourney() = security.permitsLegacyExport {

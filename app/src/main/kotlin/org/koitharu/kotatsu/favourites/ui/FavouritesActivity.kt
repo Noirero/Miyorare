@@ -46,7 +46,8 @@ class FavouritesActivity : FragmentContainerActivity(FavouritesListFragment::cla
 	@Inject lateinit var libraryGroupsRepository: LibraryGroupsRepository
 	@Inject lateinit var privateSession: PrivateFavouritesSession
 
-	private val isContextSearch get() = intent.hasExtra(FavouriteContextSearch.EXTRA)
+	private val isContextSearch get() = intent.hasExtra(FavouriteContextSearch.EXTRA) ||
+		intent.getBooleanExtra(FavouriteContextSearch.REQUESTED, false)
 	private var privateScopeActive = false
 	private var privateReauthShowing = false
 	private var privateExitConfirmationShowing = false

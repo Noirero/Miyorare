@@ -732,6 +732,7 @@ class FavouritesRepository @Inject constructor(
 		mangas: Collection<Manga>,
 		changes: Map<Long, Boolean>,
 		space: FavouriteSpace = FavouriteSpace.NORMAL,
+		authorize: () -> Boolean = { true },
 	) {
 		if (mangas.isEmpty() || changes.isEmpty()) return
 
@@ -739,6 +740,7 @@ class FavouritesRepository @Inject constructor(
 		for (manga in mangas) mangaById[manga.id] = manga
 		val mangaIds = mangaById.keys.toList()
 		PrivateFavouritesIsolation.withConditionalSearchVisibilityTransaction(db) { beginMutation ->
+			check(authorize())
 			// Fail closed if a caller accidentally mixes Normal/Private category ids.
 			val validChanges = LinkedHashMap<Long, Boolean>()
 			for ((categoryId, checked) in changes) {
@@ -790,6 +792,8 @@ class FavouritesRepository @Inject constructor(
 				// The old per-category path ran this once for every unchecked category.
 				db.getChaptersDao().gc(mangaIds)
 			}
+			// Roll the whole edit back if the dialog lost access while Room was suspended.
+			check(authorize())
 		}
 	}
 
