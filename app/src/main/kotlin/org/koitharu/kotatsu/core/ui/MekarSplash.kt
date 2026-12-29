@@ -8,7 +8,7 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.PixelFormat
-import android.graphics.PorterDuff
+import android.graphics.drawable.Drawable
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.SystemClock
@@ -32,7 +32,7 @@ internal const val EXTRA_MEKAR_LAUNCH = "org.koitharu.kotatsu.extra.MEKAR_LAUNCH
 internal fun FragmentActivity.installMekarSplash() {
 	val content = findViewById<ViewGroup>(android.R.id.content) ?: return
 	val overlay = FrameLayout(this)
-	overlay.setBackgroundResource(R.color.miyorare_splash_background)
+	overlay.setBackgroundResource(R.drawable.miyorare_splash_waiting)
 	val flower = MekarSurface(this)
 	val wrap = ViewGroup.LayoutParams.WRAP_CONTENT
 	overlay.addView(flower, FrameLayout.LayoutParams(wrap, wrap, Gravity.CENTER))
@@ -72,7 +72,9 @@ internal fun decodeMekarPetals(resources: Resources): List<Bitmap>? {
 /** Only the flower needs its own buffer. Startup work can block the activity's draw loop. */
 private class MekarSurface(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
 	lateinit var dismiss: Runnable
-	private var playback: MekarPlayback? = null
+	private val playback = MekarPlayback(resources)
+	private val backdrop = MekarBackdrop(context)
+	private var started = false
 	private var ready = false
 	@Volatile private var unit = 0f
 	@Volatile var hasFrame = false
@@ -87,7 +89,7 @@ private class MekarSurface(context: Context) : SurfaceView(context), SurfaceHold
 	override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
 		unit = MekarBloom.scaleForWindow(MeasureSpec.getSize(widthMeasureSpec), MeasureSpec.getSize(heightMeasureSpec))
 		// Include the overshoot and rotation beyond the 512 px artboard.
-		val side = ceil(unit * 560f).toInt()
+		val side = maxOf(ceil(unit * 560f).toInt(), backdrop.budSize)
 		setMeasuredDimension(side, side)
 	}
 
@@ -109,14 +111,13 @@ private class MekarSurface(context: Context) : SurfaceView(context), SurfaceHold
 	}
 
 	private fun startIfReady() {
-		if (!ready || !hasWindowFocus() || playback != null) return
+		if (!ready || !hasWindowFocus() || started) return
+		started = true
 		val target = holder
-		val player = MekarPlayback(resources)
-		playback = player
-		player.start({ renderer, ms ->
+		playback.start({ renderer, ms ->
 			val canvas = target.lockCanvas() ?: return@start false
 			try {
-				canvas.drawColor(0, PorterDuff.Mode.CLEAR)
+				backdrop.draw(canvas, ms)
 				renderer.draw(canvas, unit, ms)
 			} finally {
 				target.unlockCanvasAndPost(canvas)
@@ -137,8 +138,23 @@ private class MekarSurface(context: Context) : SurfaceView(context), SurfaceHold
 	fun stop() {
 		ready = false
 		holder.removeCallback(this)
-		playback?.stop()
-		playback = null
+		playback.stop()
+	}
+}
+
+/** Cover the waiting layer with the same bud until the moving front petals take over. */
+internal class MekarBackdrop(context: Context) {
+	private val color = context.getColor(R.color.miyorare_splash_background)
+	private val bud: Drawable = requireNotNull(context.getDrawable(R.drawable.miyorare_splash_icon)).mutate()
+	val budSize = bud.intrinsicWidth
+
+	fun draw(canvas: Canvas, ms: Int) {
+		canvas.drawColor(color)
+		// Let the front petals become visible before fading the stationary bud (140–225 ms).
+		if (ms >= 225) return
+		bud.setBounds(0, 0, canvas.width, canvas.height)
+		bud.alpha = ((225 - ms) * 255 / 85).coerceAtMost(255)
+		bud.draw(canvas)
 	}
 }
 
@@ -147,17 +163,22 @@ internal class MekarPlayback(private val resources: Resources) {
 	private val thread = HandlerThread("Mekar").apply { start() }
 	private val handler = Handler(thread.looper)
 	private var animator: ValueAnimator? = null
+	private var prepared: MekarRenderer? = null
 	@Volatile private var stopped = false
+
+	init {
+		// Decode during activity setup. The clock still waits for a focused surface.
+		handler.post { prepared = decodeMekarPetals(resources)?.let(::MekarRenderer) }
+	}
 
 	fun start(frame: (MekarRenderer, Int) -> Boolean, finished: () -> Unit) {
 		handler.post {
-			val petals = decodeMekarPetals(resources)
+			val renderer = prepared
 			if (stopped) return@post
-			if (petals == null || !ValueAnimator.areAnimatorsEnabled()) {
+			if (renderer == null || !ValueAnimator.areAnimatorsEnabled()) {
 				finished()
 				return@post
 			}
-			val renderer = MekarRenderer(petals)
 			val ms = resources.getInteger(R.integer.launcher_bloom_duration)
 			val clock = ValueAnimator.ofInt(0, ms)
 			animator = clock
@@ -190,9 +211,11 @@ internal class MekarPlayback(private val resources: Resources) {
 	}
 
 	fun stop() {
+		if (stopped) return
 		stopped = true
 		handler.post {
 			animator?.cancel()
+			prepared = null
 			thread.quit()
 		}
 	}

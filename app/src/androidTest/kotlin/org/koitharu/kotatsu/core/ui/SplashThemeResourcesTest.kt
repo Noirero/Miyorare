@@ -82,16 +82,7 @@ class SplashThemeResourcesTest {
         val app = ApplicationProvider.getApplicationContext<Context>()
         val icon = requireNotNull(app.getDrawable(R.drawable.miyorare_splash_icon))
         val preview = BuildConfig.BUILD_TYPE == "preview"
-        if (preview) {
-            assertTrue(icon is LayerDrawable)
-        } else {
-            val bitmap = Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888)
-            icon.setBounds(0, 0, 96, 96)
-            icon.draw(Canvas(bitmap))
-            val pixels = IntArray(96 * 96)
-            bitmap.getPixels(pixels, 0, 96, 0, 0, 96, 96)
-            assertTrue(pixels.all { Color.alpha(it) == 0 })
-        }
+        assertTrue(icon is LayerDrawable)
         assertEquals(if (preview) 450 else 954, app.resources.getInteger(R.integer.launcher_bloom_duration))
         if (!preview) {
             val petals = requireNotNull(decodeMekarPetals(app.resources))
@@ -104,6 +95,36 @@ class SplashThemeResourcesTest {
                 assertTrue(MekarBloom.y[i] + bitmap.height <= 512)
             }
         }
+    }
+
+    @Test fun budBridgesTheSystemIconAndTheFirstPetalsWithoutAnEmptyFrame() {
+        if (BuildConfig.BUILD_TYPE == "preview") return
+        val app = ApplicationProvider.getApplicationContext<Context>()
+        val icon = requireNotNull(app.getDrawable(R.drawable.miyorare_splash_icon))
+        val waiting = requireNotNull(app.getDrawable(R.drawable.miyorare_splash_waiting))
+        val background = app.getColor(R.color.miyorare_splash_background)
+        val backdrop = MekarBackdrop(app)
+        val flower = MekarRenderer(requireNotNull(decodeMekarPetals(app.resources)))
+        val expected = Bitmap.createBitmap(560, 560, Bitmap.Config.ARGB_8888)
+        val actual = Bitmap.createBitmap(560, 560, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(actual)
+        val pixels = IntArray(560 * 560)
+        expected.eraseColor(background)
+        icon.setBounds(0, 0, 560, 560)
+        icon.draw(Canvas(expected))
+        waiting.setBounds(0, 0, 560, 560)
+        waiting.draw(canvas)
+        assertTrue(expected.sameAs(actual))
+        for (ms in 0..225 step 15) {
+            backdrop.draw(canvas, ms)
+            flower.draw(canvas, 1f, ms)
+            if (ms == 0) assertTrue(expected.sameAs(actual))
+            actual.getPixels(pixels, 0, 560, 0, 0, 560, 560)
+            assertTrue("Empty startup frame at $ms ms", pixels.count { it != background } > 100)
+        }
+        expected.eraseColor(background)
+        flower.draw(Canvas(expected), 1f, 225)
+        assertTrue(expected.sameAs(actual))
     }
 
     @Test fun fixedLightAndDarkStylesPreserveTheExistingSplashIcon() {
