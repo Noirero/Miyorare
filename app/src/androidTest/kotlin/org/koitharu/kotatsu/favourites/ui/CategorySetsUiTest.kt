@@ -39,6 +39,8 @@ import androidx.test.runner.lifecycle.Stage
 import androidx.work.Configuration
 import androidx.work.WorkManager
 import com.google.android.material.button.MaterialButton
+import com.google.android.material.color.MaterialColors
+import com.google.android.material.R as materialR
 import com.google.android.material.search.SearchBar
 import dagger.hilt.android.testing.HiltAndroidRule
 import dagger.hilt.android.testing.HiltAndroidTest
@@ -66,7 +68,9 @@ import org.koitharu.kotatsu.core.prefs.NavItem
 import org.koitharu.kotatsu.core.prefs.SurfacePart
 import org.koitharu.kotatsu.core.ui.miyorareViewPaletteFromPreferences
 import org.koitharu.kotatsu.core.ui.neonGlass
+import org.koitharu.kotatsu.core.ui.readableActionText
 import org.koitharu.kotatsu.core.ui.surfaceMaterial
+import org.koitharu.kotatsu.core.util.ext.getThemeColor
 import org.koitharu.kotatsu.download.domain.DownloadDestinationStore
 import org.koitharu.kotatsu.details.ui.DetailsExpressiveActivity
 import org.koitharu.kotatsu.favourites.data.*
@@ -78,6 +82,7 @@ import org.koitharu.kotatsu.favourites.ui.categories.select.FavoriteDialogViewMo
 import org.koitharu.kotatsu.favourites.ui.container.FavouritesContainerAdapter
 import org.koitharu.kotatsu.favourites.ui.container.FavouritesContainerFragment
 import org.koitharu.kotatsu.favourites.ui.container.FavouritesContainerViewModel
+import org.koitharu.kotatsu.favourites.ui.container.LocalShortcut
 import org.koitharu.kotatsu.favourites.ui.list.FavouriteEmptyReason
 import org.koitharu.kotatsu.favourites.ui.list.FavouritesListFragment
 import org.koitharu.kotatsu.favourites.ui.list.FavouritesListViewModel
@@ -1240,6 +1245,130 @@ class CategorySetsUiTest {
 				is String -> editor.putString(key, value)
 			}
 			assertTrue(editor.commit())
+		}
+	}
+
+	@Test fun localShortcutSnackbarKeepsPrivatePreferencesHiddenInClassicAndModern() {
+		val space = FavouriteSpace.PRIVATE
+		runBlocking { types.awaitPrivateRestore() }
+		types.setShelfFilter(space, FavouriteShelfFilter.BOTH)
+		await { types.shelfFilter(space).value == FavouriteShelfFilter.BOTH }
+		for (style in listOf(MiyorareDesignStyle.CLASSIC, MiyorareDesignStyle.MODERN)) {
+			settings.setMiyorareDesignStyle(style)
+			instrumentation.runOnMainSync { privateSession.unlock() }
+			val intent = Intent(context, FavouritesActivity::class.java).putExtra(EXTRA_FAVOURITE_SPACE, space.dbValue)
+			ActivityScenario.launch<FavouritesActivity>(intent).use { scenario ->
+				awaitWindowFocus(scenario)
+				val model = containerModel(scenario, space)
+				for (type in FavouriteContentType.entries) {
+					scenario.onActivity {
+						assertTrue(it.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
+						types.setSelectedType(type, space)
+						display.setVirtualCategoryVisible(space, type, LOCAL_FAVOURITES_CATEGORY_ID, false)
+						model.showLocalShortcut.value = null
+					}
+					model.awaitLocal(type, false)
+					val before = hiddenTabPreferences()
+					// Supply the visit at the same boundary as openLocalOnAttach.
+					val visit = LocalShortcut(type)
+					model.showLocalShortcut.value = visit
+					model.awaitLocal(type, true)
+					scenario.onActivity { model.hide(LOCAL_FAVOURITES_CATEGORY_ID) }
+					model.awaitLocal(type, false)
+					assertEquals(before, hiddenTabPreferences())
+					tapLocalUndo(scenario)
+					model.awaitLocal(type, true)
+					assertSame(visit, model.showLocalShortcut.value)
+					assertTrue(LOCAL_FAVOURITES_CATEGORY_ID in display.currentHiddenVirtualCategoryIds(space, type))
+					assertEquals(before, hiddenTabPreferences())
+				}
+			}
+		}
+	}
+
+	@Test fun normalLocalSnackbarRestoresOnlyTheOriginalTypeInCustomRedAndEmerald() {
+		val space = FavouriteSpace.NORMAL
+		types.setShelfFilter(space, FavouriteShelfFilter.BOTH)
+		settings.setMiyorareModernPaletteSource(MiyorareModernPaletteSource.MATCH_THEME)
+		settings.isMiyorareCustomBackgroundColorSync = false
+		assertTrue(settings.setMiyorareCustomAccent("#FF0000"))
+		for (preset in listOf(MiyorareThemePreset.CUSTOM, MiyorareThemePreset.EMERALD)) {
+			settings.setMiyorareThemePreset(preset)
+			val type = if (preset == MiyorareThemePreset.CUSTOM) FavouriteContentType.MANGA else FavouriteContentType.NOVEL
+			val other = FavouriteContentType.entries.single { it != type }
+			types.setSelectedType(type, space)
+			display.setVirtualCategoryVisible(space, type, LOCAL_FAVOURITES_CATEGORY_ID, true)
+			display.setVirtualCategoryVisible(space, other, LOCAL_FAVOURITES_CATEGORY_ID, false)
+			val before = hiddenTabPreferences()
+			ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java)).use { scenario ->
+				awaitWindowFocus(scenario)
+				val model = containerModel(scenario, space)
+				model.awaitLocal(type, true)
+				scenario.onActivity { model.hide(LOCAL_FAVOURITES_CATEGORY_ID) }
+				model.awaitLocal(type, false)
+				assertTrue(LOCAL_FAVOURITES_CATEGORY_ID in display.currentHiddenVirtualCategoryIds(space, type))
+				tapLocalUndo(scenario, preset) { types.setSelectedType(other, space) }
+				model.awaitLocal(other, false)
+				await { LOCAL_FAVOURITES_CATEGORY_ID !in display.currentHiddenVirtualCategoryIds(space, type) }
+				assertEquals(before, hiddenTabPreferences())
+				scenario.onActivity { types.setSelectedType(type, space) }
+				model.awaitLocal(type, true)
+			}
+		}
+	}
+
+	private fun hiddenTabPreferences() = PreferenceManager.getDefaultSharedPreferences(context).all
+		.filterKeys { it.startsWith("favourites_hidden_virtual_category_ids") }
+
+	private fun <A : FragmentActivity> containerModel(scenario: ActivityScenario<A>, space: FavouriteSpace): FavouritesContainerViewModel {
+		var model: FavouritesContainerViewModel? = null
+		await {
+			scenario.onActivity { activity ->
+				val host = descendants(activity.supportFragmentManager.fragments)
+					.filterIsInstance<FavouritesContainerFragment>().firstOrNull { it.isResumed } ?: return@onActivity
+				model = ViewModelProvider(host)[FavouritesContainerViewModel::class.java]
+			}
+			model?.favouriteSpace == space
+		}
+		return checkNotNull(model)
+	}
+
+	private fun FavouritesContainerViewModel.awaitLocal(type: FavouriteContentType, visible: Boolean) = await {
+		val tabs = categories.value ?: return@await false
+		tabs.type == type && tabs.items.any { it.id == LOCAL_FAVOURITES_CATEGORY_ID } == visible
+	}
+
+	private fun <A : FragmentActivity> tapLocalUndo(
+		scenario: ActivityScenario<A>,
+		preset: MiyorareThemePreset? = null,
+		beforeClick: () -> Unit = {},
+	) {
+		var clicked = false
+		await {
+			scenario.onActivity { activity ->
+				val action = activity.findViewById<TextView>(materialR.id.snackbar_action) ?: return@onActivity
+				if (!action.isShown || action.text.toString() != activity.getString(R.string.undo)) return@onActivity
+				assertEquals(activity.getString(R.string.category_hidden_done),
+					checkNotNull(activity.findViewById<TextView>(materialR.id.snackbar_text)).text.toString())
+				if (preset != null) {
+					val palette = checkNotNull(activity.miyorareViewPaletteFromPreferences())
+					assertEquals(preset, palette.preset)
+					if (preset == MiyorareThemePreset.CUSTOM) assertEquals(android.graphics.Color.RED, palette.customAccentIdentity)
+					assertEquals(readableActionText(
+						activity.getThemeColor(materialR.attr.colorPrimaryInverse),
+						MaterialColors.getColor(action, materialR.attr.colorOnSurfaceInverse),
+						MaterialColors.getColor(action, materialR.attr.colorSurfaceInverse),
+					), action.currentTextColor)
+				}
+				beforeClick()
+				clicked = action.performClick()
+			}
+			clicked
+		}
+		await {
+			var gone = false
+			scenario.onActivity { gone = it.findViewById<View>(materialR.id.snackbar_action) == null }
+			gone
 		}
 	}
 

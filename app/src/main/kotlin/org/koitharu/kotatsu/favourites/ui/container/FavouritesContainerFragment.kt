@@ -359,7 +359,7 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 			}
 		}
 		if (openLocalOnAttach) {
-			viewModel.showLocalShortcut.value = shelfType.value
+			viewModel.showLocalShortcut.value = LocalShortcut(shelfType.value)
 			openLocalOnAttach = false
 		}
 		// Bind presentation to the fragment's immutable workspace, never the active-space facade.
