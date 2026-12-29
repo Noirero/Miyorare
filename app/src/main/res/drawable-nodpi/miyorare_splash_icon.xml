@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Android controls the starting icon bounds until the app can draw the petals. -->
-<inset xmlns:android="http://schemas.android.com/apk/res/android"
-    android:drawable="@drawable/ic_launcher_main_foreground"
-    android:inset="@fraction/miyorare_splash_inset" />
+<!-- Match the prototype at 0 ms. Omitting the icon would show the open launcher flower. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android">
+    <solid android:color="@android:color/transparent" />
+</shape>

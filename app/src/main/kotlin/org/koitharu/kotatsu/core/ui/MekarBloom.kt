@@ -11,17 +11,6 @@ internal class MekarBloom {
 	var alpha = 0
 		private set
 
-	// Fold the open Android icon into the bloom without an empty first frame.
-	fun sampleLaunch(index: Int, elapsed: Int) {
-		sample(index, elapsed)
-		if (elapsed < 220) {
-			val fold = smooth(elapsed / 220f)
-			scale = 1f + (scale - 1f) * fold
-			rotation *= fold
-			alpha = 255 - ((255 - alpha) * fold).roundToInt()
-		}
-	}
-
 	fun sample(index: Int, elapsed: Int) {
 		val age = elapsed - delays[index]
 		val back = index < 5
@@ -40,9 +29,6 @@ internal class MekarBloom {
 	}
 
 	companion object {
-		// Keep the flower opaque through the bounce, then reveal the app.
-		fun opacity(progress: Float): Float = ((1f - progress) / .24f).coerceIn(0f, 1f)
-
 		// The settled artwork spans x = [10, 502) on the 512 px canvas.
 		// Leave room for the bounce in unusually short split-screen windows.
 		fun scaleForWindow(width: Int, height: Int): Float =
