@@ -2,6 +2,7 @@ package org.koitharu.kotatsu.core.ui
 
 import android.content.Context
 import android.graphics.Color
+import android.graphics.drawable.AnimatedImageDrawable
 import android.os.Build
 import android.view.ContextThemeWrapper
 import androidx.core.content.res.use
@@ -9,11 +10,21 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.filters.SdkSuppress
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import org.koitharu.kotatsu.BuildConfig
 import org.koitharu.kotatsu.R
 
 /** Validates real Android resource resolution, including the inherited existing splash icon. */
 @SdkSuppress(minSdkVersion = Build.VERSION_CODES.S)
 class SplashThemeResourcesTest {
+
+    @Test fun platformSplashResolvesTheCorrectArtworkForThisBuild() {
+        val app = ApplicationProvider.getApplicationContext<Context>()
+        val icon = requireNotNull(app.getDrawable(R.drawable.miyorare_splash_icon))
+        val preview = BuildConfig.BUILD_TYPE == "preview"
+        assertEquals(!preview, icon is AnimatedImageDrawable)
+        assertEquals(if (preview) 450 else 954, app.resources.getInteger(R.integer.launcher_bloom_duration))
+        if (icon is AnimatedImageDrawable) assertEquals(0, icon.repeatCount)
+    }
 
     @Test fun fixedLightAndDarkStylesPreserveTheExistingSplashIcon() {
         val app = ApplicationProvider.getApplicationContext<Context>()
