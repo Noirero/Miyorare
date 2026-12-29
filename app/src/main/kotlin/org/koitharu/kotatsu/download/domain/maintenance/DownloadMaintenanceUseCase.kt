@@ -35,6 +35,7 @@ import org.koitharu.kotatsu.local.data.MangaIndex
 import org.koitharu.kotatsu.local.data.index.LocalMangaIndex
 import org.koitharu.kotatsu.local.data.input.LocalMangaParser
 import org.koitharu.kotatsu.local.data.output.LocalMangaOutput
+import org.koitharu.kotatsu.local.data.output.MaintenanceDirectoryIndex
 import org.koitharu.kotatsu.local.domain.MangaLock
 import org.koitharu.kotatsu.local.domain.model.LocalManga
 import org.koitharu.kotatsu.parsers.model.Manga
@@ -101,11 +102,18 @@ class DownloadMaintenanceUseCase @Inject constructor(
 				fun remember(id: Long, path: String) { knownPaths.getOrPut(File(path).canonicalPath) { LinkedHashSet() }.add(id) }
 				localIndex.getDownloadAliasPaths(byId.keys).forEach { (id, path) -> remember(id, path) }
 				database.getLocalMangaIndexDao().findAllEntries().forEach { if (it.mangaId in byId) remember(it.mangaId, it.path) }
-				val ownershipRows = FavouriteSpace.entries.flatMap { database.getFavouriteDownloadIndexDao().findEntries(it.dbValue) }
-				ownershipRows.forEach { remember(it.mangaId, it.path) }
+				// This snapshot only classifies report rows. Verify and repair recheck live owners.
+				val ownersByPath = HashMap<String, MutableSet<Int>>()
+				for (space in FavouriteSpace.entries) {
+					for (row in database.getFavouriteDownloadIndexDao().findEntries(space.dbValue)) {
+						val path = File(row.path).canonicalPath
+						knownPaths.getOrPut(path) { LinkedHashSet() }.add(row.mangaId)
+						ownersByPath.getOrPut(path) { HashSet() }.add(row.space)
+					}
+				}
 				// These are canonical path candidates, never source identity inferred from a similar name.
 				val expected = HashMap<String, MutableList<Manga>>()
-				val directoryCache = HashMap<String, List<File>>()
+				val directoryCache = MaintenanceDirectoryIndex()
 				for (manga in candidates) {
 					currentCoroutineContext().ensureActive()
 					for (root in roots) for (file in LocalMangaOutput.maintenanceCandidates(root, manga, directoryCache)) {
@@ -187,7 +195,7 @@ class DownloadMaintenanceUseCase @Inject constructor(
 					phase(DownloadMaintenancePhase.VERIFYING)
 					val path = file.canonicalPath
 					val pathIds = expected[path].orEmpty().map { it.id } + knownPaths[path].orEmpty()
-					val pathOwners = ownershipRows.filter { File(it.path).canonicalPath == path }.map { it.space }.toSet()
+					val pathOwners = ownersByPath[path].orEmpty()
 					val provenNormal = FavouriteSpace.NORMAL.dbValue in pathOwners || pathIds.any {
 						it in memberships.getValue(FavouriteSpace.NORMAL) && it !in memberships.getValue(FavouriteSpace.PRIVATE)
 					}
@@ -246,7 +254,7 @@ class DownloadMaintenanceUseCase @Inject constructor(
 
 		// Absence can retire a discovery hint, but cannot revoke a durable ownership record.
 		// Local-source content and other Local index owners are outside this maintenance scope.
-		val staleLocal = localDao.findEntries(favouriteIds)
+		val staleLocal = favouriteIds.chunked(500).flatMap { localDao.findEntries(it) }
 			.filter { entry ->
 				entry.mangaId in favouriteIds && roots.any { root -> File(entry.path).inside(File(root, LocalMangaOutput.DOWNLOADS_DIR_NAME)) } &&
 					DownloadMaintenanceAbsence.isConfirmedMissing(entry.path, scannedPaths, roots, emptyContainers)
@@ -508,10 +516,11 @@ internal object DownloadStagingSweep {
 				}
 			}
 		}
+		val listed = HashSet<File>()
 		for (container in containers) {
 			if (destinationRoots.none { container.inside(it) }) continue
-			val directory = if (container.isDirectory) container else container.parentFile
-			directory?.listFiles()?.forEach(::collect)
+			val directory = if (container.isDirectory) container else container.parentFile ?: continue
+			if (listed.add(directory)) directory.listFiles()?.forEach(::collect)
 		}
 		var swept = 0
 		var remainingBytes = 0L

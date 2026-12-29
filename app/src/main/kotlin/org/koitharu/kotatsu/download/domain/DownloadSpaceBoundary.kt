@@ -27,6 +27,12 @@ internal class DownloadSpaceBoundary(
 		allowsTarget(file, owned, allowUnmanaged)
 	}.getOrDefault(false)
 
+	/** Treat a recoverable archive as occupied even if its final name is temporarily absent. */
+	fun canPrepareTarget(file: File, owned: Boolean): Boolean {
+		val occupied = file.exists() || file.name.endsWith(".cbz") && File(file.path + ".bak.tmp").exists()
+		return allowsTarget(file, owned = owned || !occupied)
+	}
+
 	/** Validate the final path before the output factory creates a missing directory or archive. */
 	fun allowsTarget(file: File, owned: Boolean, allowUnmanaged: Boolean = false): Boolean = runCatching {
 		val path = file.absoluteFile.normalize().path

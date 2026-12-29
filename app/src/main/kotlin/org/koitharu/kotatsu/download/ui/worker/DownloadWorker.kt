@@ -746,7 +746,8 @@ class DownloadWorker @AssistedInject constructor(
 		)?.takeIf { it.verified }?.local
 	}
 
-	private suspend fun checkDestination(task: DownloadTask, file: File, preparing: Boolean = false) {
+	/** Only an unclaimed, occupied name in a shared root can be skipped during selection. */
+	private suspend fun checkDestination(task: DownloadTask, file: File, preparing: Boolean = false): Boolean {
 		val boundary = checkNotNull(destinationStore.physicalBoundary(task.favouriteSpace))
 		val active = checkNotNull(destinationStore.effectiveRoot(task.favouriteSpace)).canonicalFile
 		val path = file.canonicalPath
@@ -758,10 +759,15 @@ class DownloadWorker @AssistedInject constructor(
 			check(sources.size == conflicts.size && sources.all { it.source == org.koitharu.kotatsu.core.model.LocalMangaSource.name })
 		}
 		check(active.isDirectory && file.canonicalFile.toPath().startsWith(active.toPath()) &&
-			boundary.allowsTarget(file, owned = !preparing || !file.exists() || known) &&
+			boundary.allowsTarget(file, owned = true) &&
 			owners.none { it.space != task.favouriteSpace.dbValue }) {
 			applicationContext.getString(R.string.cannot_find_available_storage)
 		}
+		if (preparing && !boundary.canPrepareTarget(file, known)) {
+			check(owners.isEmpty()) { applicationContext.getString(R.string.cannot_find_available_storage) }
+			return false
+		}
+		return true
 	}
 
 	// Keep the directory open between chapter flushes. Its inode cannot be reused while pinned.

@@ -30,7 +30,7 @@ suspend fun LocalMangaRepository.findSavedMangaInRoot(
 	if (ExhentaiDownloadedCopy.isOfficial(remoteManga)) {
 		return@runCatchingCancellable findExhentaiInRoots(remoteManga, listOf(root), withDetails, space = space)
 	}
-	val output = LocalMangaOutput.get(root, remoteManga)
+	val output = LocalMangaOutput.get(root, remoteManga) { acceptsDownload(remoteManga, space, it) }
 		?: LocalMangaOutput.findLegacyExhentaiTitle(root, remoteManga)
 	if (output != null) {
 		val local = try {

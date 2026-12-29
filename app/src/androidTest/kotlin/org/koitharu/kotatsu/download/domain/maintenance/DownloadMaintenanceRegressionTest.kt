@@ -36,12 +36,15 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.koitharu.kotatsu.SampleData
+import org.koitharu.kotatsu.backup.local.data.LocalBackupRepository
+import org.koitharu.kotatsu.backup.local.domain.BackupSection
 import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.core.model.MissingMangaSource
 import org.koitharu.kotatsu.core.model.LocalMangaSource
 import org.koitharu.kotatsu.core.parser.MangaDataRepository
 import org.koitharu.kotatsu.core.parser.MangaRepository
 import org.koitharu.kotatsu.core.prefs.AppSettings
+import org.koitharu.kotatsu.core.util.ext.MimeType
 import org.koitharu.kotatsu.download.domain.DownloadDestinationStore
 import org.koitharu.kotatsu.download.ui.list.DownloadSizeResolver
 import org.koitharu.kotatsu.download.ui.list.observeDownloadChapterInvalidations
@@ -51,6 +54,7 @@ import org.koitharu.kotatsu.download.ui.list.DownloadsViewModel
 import org.koitharu.kotatsu.download.ui.worker.DownloadPerformanceSettings
 import org.koitharu.kotatsu.download.ui.worker.DownloadTask
 import org.koitharu.kotatsu.download.ui.worker.DownloadWorker
+import org.koitharu.kotatsu.download.ui.worker.persistDownloadOwner
 import org.koitharu.kotatsu.download.ui.worker.EXHENTAI_COMMITTED_PATH
 import org.koitharu.kotatsu.details.data.MangaDetails
 import org.koitharu.kotatsu.details.ui.mapChapters
@@ -73,6 +77,7 @@ import org.koitharu.kotatsu.parsers.model.MangaChapter
 import org.koitharu.kotatsu.sources.compat.EhentaiSourceFamily
 import org.koitharu.kotatsu.sources.compat.ExhentaiChapterOwnership
 import java.io.File
+import java.io.ByteArrayOutputStream
 import java.util.UUID
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
@@ -81,6 +86,7 @@ import org.koitharu.kotatsu.local.data.output.LocalMangaOutput
 import org.koitharu.kotatsu.local.domain.DeleteLocalMangaUseCase
 import java.util.zip.ZipFile
 import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 import javax.inject.Inject
 import javax.inject.Provider
@@ -94,6 +100,7 @@ class DownloadMaintenanceRegressionTest {
 	@Inject lateinit var sizeResolver: DownloadSizeResolver
 	@Inject lateinit var performanceSettings: DownloadPerformanceSettings
 	@Inject lateinit var maintenance: DownloadMaintenanceUseCase
+	@Inject lateinit var backup: LocalBackupRepository
 	@Inject lateinit var exhentaiPresenceDiscovery: ExhentaiPresenceDiscovery
 	@Inject lateinit var destinationStore: DownloadDestinationStore
 	@Inject lateinit var db: MangaDatabase
@@ -150,6 +157,7 @@ class DownloadMaintenanceRegressionTest {
 			}
 		}
 		root.deleteRecursively()
+		assertEquals(savedPrefs, prefs.all)
 		Unit
 	}
 
@@ -596,6 +604,73 @@ class DownloadMaintenanceRegressionTest {
 		maintenance.run()
 		assertTrue(db.getFavouriteDownloadIndexDao().findEntries(listOf(remote.id)).isEmpty())
 		assertEquals(DownloadMaintenanceReason.OWNERSHIP_UNKNOWN, result(folder).reason)
+	}
+
+	@Test fun restoreInSameDedicatedFolderRechecksOfflineChaptersAndFinishesScan() = runBlocking {
+		val remote = remote()
+		val copy = folder("downloads/Maintenance")
+		val chapter = chapterFile(copy, "Chapter 1.cbz")
+		val before = chapter.readBytes()
+		File(copy, "index.json").writeText(MangaIndex(null).apply {
+			setMangaInfo(remote)
+			addChapter(IndexedValue(0, remote.chapters!!.single()), chapter.name)
+		}.toString())
+		data.storeManga(remote, replaceExisting = true, detailsFetched = true)
+		val category = favourites.createCategory(
+			"Restore", org.koitharu.kotatsu.list.domain.ListSortOrder.NEWEST, false, false, true, FavouriteSpace.NORMAL,
+		)
+		favourites.updateCategoryMemberships(listOf(remote), mapOf(category.id to true), FavouriteSpace.NORMAL)
+		val owners = db.getFavouriteDownloadIndexDao()
+		owners.upsert(FavouriteDownloadIndexEntity(remote.id, FavouriteSpace.NORMAL.dbValue, copy.path))
+		val sections = setOf(BackupSection.CATEGORIES, BackupSection.FAVOURITES)
+		val bytes = ByteArrayOutputStream()
+		ZipOutputStream(bytes).use { backup.createBackup(it, null, sections) }
+		db.clearAllTables()
+		val restored = ZipInputStream(bytes.toByteArray().inputStream()).use { backup.restoreBackup(it, sections, null) }
+		assertTrue(restored.failures.toString(), restored.isAllSuccess)
+		assertEquals(copy.path, owners.findEntry(FavouriteSpace.NORMAL.dbValue, remote.id)?.path)
+		maintenance.run()
+		val state = maintenance.state.value
+		assertFalse(state.running)
+		assertTrue(state.scanned > 0 && state.scanned == state.total)
+		assertEquals(DownloadMaintenanceReason.VERIFIED, result(copy).reason)
+		val saved = requireNotNull(resolver.findSavedManga(remote, FavouriteSpace.NORMAL))
+		assertEquals(101L, saved.manga.chapters!!.single().id)
+		assertNull(resolver.findSavedManga(remote, FavouriteSpace.PRIVATE))
+		assertArrayEquals(before, chapter.readBytes())
+	}
+
+	@Test fun historicalSharedCopiesStayUntouchedWhenWritingAndReopeningANewCopy() = runBlocking {
+		val remote = remote()
+		data.storeManga(remote, replaceExisting = true, detailsFetched = true)
+		prefs.edit(commit = true) { putStringSet("private_download_legacy_roots", setOf(root.path)) }
+		val old = folder("downloads/Maintenance")
+		val first = chapterFile(old, "Chapter 1.cbz")
+		val second = chapterFile(old.parentFile!!, "Maintenance_1.cbz")
+		val before = listOf(first, second).map { it.readBytes() }
+		val cover = File(old, "cover.jpg").apply { writeText("preserve") }
+		val boundary = requireNotNull(destinationStore.physicalBoundary(FavouriteSpace.NORMAL))
+		assertNull(local.findSavedMangaInRoot(remote, root))
+		val output = LocalMangaOutput.getOrCreate(root, remote, DownloadFormat.MULTIPLE_CBZ) {
+			boundary.canPrepareTarget(it, owned = false)
+		}
+		val target = output.rootFile
+		try {
+			assertEquals(File(root, "downloads/Maintenance_2"), target)
+			val page = File(root, "page.jpg").apply { writeBytes(byteArrayOf(4, 5, 6)) }
+			val chapter = remote.chapters!!.single()
+			output.addPage(IndexedValue(0, chapter), page, 0, MimeType("image/jpeg"))
+			assertTrue(output.flushChapter(chapter))
+			output.finish()
+		} finally {
+			output.close()
+		}
+		persistDownloadOwner(db, remote.id, FavouriteSpace.NORMAL, target, strict = true, destinations = destinationStore)
+		assertEquals(target, local.findSavedMangaInRoot(remote, root)?.file?.canonicalFile)
+		assertNull(local.findSavedMangaInRoot(remote, root, space = FavouriteSpace.PRIVATE))
+		assertArrayEquals(before[0], first.readBytes())
+		assertArrayEquals(before[1], second.readBytes())
+		assertEquals("preserve", cover.readText())
 	}
 
 	@Test fun concurrentTriggersShareOneRunAndDoNotPublishDuplicateRows() = runBlocking {

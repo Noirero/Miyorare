@@ -23,6 +23,23 @@ class DownloadStagingSweepTest {
 		}
 	}
 
+	@Test fun siblingArchivesShareOneStagingListing() {
+		var listings = 0
+		val source = object : File(temp.newFolder("source").path) {
+			override fun listFiles(): Array<File>? {
+				listings++
+				return super.listFiles()
+			}
+		}
+		val archives = List(32) { i ->
+			object : File(source, "$i.cbz") {
+				override fun getParentFile(): File = source
+			}.apply { createNewFile() }
+		}
+		DownloadStagingSweep.sweep(archives, listOf(temp.root), listOf(temp.root), emptySet(), emptySet(), now)
+		assertEquals(1, listings)
+	}
+
 	@Test
 	fun `only stale staging files are swept and active containers are skipped`() {
 		val manga = temp.newFolder("Manga A")
