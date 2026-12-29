@@ -223,6 +223,33 @@ class FavouritesPaginationRegressionTest {
 		}
 	}
 
+	@Test fun groupsOnlyKeepsPlacementOnlyCardsAtTheEndWhenPagingFromBottom() {
+		for (space in FavouriteSpace.entries) {
+			val groups = (1L..66L).map { id ->
+				val members = listOf(id * 2 - 1, id * 2).mapIndexed { i, book ->
+					LibraryGroupMember(book, i, "$book", null, false, null, "test")
+				}
+				// Group 10 also has matching members and must keep its position.
+				val placement = if (id == 10L || id >= 65L) setOf(8L) else emptySet()
+				LibraryGroup(id, "Pair $id", null, members, 0, space = space, categoryIds = placement)
+			}
+			fun page(count: Int, limit: Int, pins: List<Long>, bottom: Boolean = true) =
+				groups.take(count).matchingGroupCards(
+					(if (bottom) 128L downTo 1L else 1L..128L).asSequence(), true, "pAIR", pins, bottom, limit,
+				).map { it.id }
+			for (count in 65..66) {
+				val all = (1L..count.toLong()).toList()
+				assertEquals(all, page(count, 128, emptyList(), bottom = false))
+				for (limit in listOf(64, 128, 1)) {
+					val tail = all.takeLast(limit)
+					assertEquals(tail, page(count, limit, emptyList()))
+					val pins = listOf(50L, 1L)
+					assertEquals(pins.filter { it in tail } + (tail - pins.toSet()), page(count, limit, pins))
+				}
+			}
+		}
+	}
+
 	@Test fun threeIdenticalPagesDoNotHideTheNextTitle() {
 		val rows = (1L..10_000L).toList()
 		val members = rows.take(192).mapIndexed { i, id -> LibraryGroupMember(id, i, "$id", null, false, null, "test") }

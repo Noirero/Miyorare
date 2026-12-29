@@ -334,6 +334,7 @@ class FavouritesListFragment : MangaListFragment() {
 			}
 		}
 		viewModel.selectionContextChanges.drop(1).observe(viewLifecycleOwner) {
+			pendingScrollPosition = null
 			selectAllJob?.cancel()
 			clearListSelection()
 		}
@@ -349,6 +350,7 @@ class FavouritesListFragment : MangaListFragment() {
 	}
 
 	override fun onDestroyView() {
+		pendingScrollPosition = null
 		pendingTransfer = null
 		privateChooser?.dismiss()
 		listWorkOwner.onDestroyView()
@@ -709,10 +711,10 @@ class FavouritesListFragment : MangaListFragment() {
 		restoreScroll = false
 		if (viewModel.requestTopPage()) {
 			pendingScrollPosition = PendingScroll.TOP
-		} else {
-			(viewBinding?.recyclerView?.layoutManager as? LinearLayoutManager)
-				?.scrollToPositionWithOffset(0, 0)
 		}
+		// As with Bottom, identical rows produce no adapter commit to finish the jump.
+		(viewBinding?.recyclerView?.layoutManager as? LinearLayoutManager)
+			?.scrollToPositionWithOffset(0, 0)
 	}
 
 	fun scrollToBottom() {

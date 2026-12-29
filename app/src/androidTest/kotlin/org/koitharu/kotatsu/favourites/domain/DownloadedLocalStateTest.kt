@@ -1015,6 +1015,55 @@ class DownloadedLocalStateTest {
 		}
 	}
 
+	@Test fun groupsOnlyBottomIncludesPlacementsOutsideTheMemberWindow() = runBlocking {
+		val type = FavouriteContentType.MANGA
+		for (space in FavouriteSpace.entries) {
+			val shelf = repository.createCategory("Pairs", ListSortOrder.ALPHABETIC, false, false, true, space)
+			val other = repository.createCategory("Other", ListSortOrder.ALPHABETIC, false, false, true, space)
+			val books = (1L..130L).map { remote(860_000L + space.dbValue * 1000L + it) }
+			repository.updateCategoryMemberships(books.take(128), mapOf(shelf.id to true), space)
+			repository.updateCategoryMemberships(books.takeLast(2), mapOf(other.id to true), space)
+			val pairs = books.chunked(2).mapIndexed { index, pair ->
+				groups.createGroup(
+					"Pair $index", pair.map { it.id },
+					categoryIds = if (index == 64) listOf(shelf.id) else emptyList(), space = space,
+				)
+			}
+			val query = FavouritesContainerFragment.queryFor(space)
+			val previous = query.value
+			val oldType = contentType.selectedType(space).value
+			try {
+				query.value = ""
+				contentType.setSelectedType(type, space)
+				quickFilters.clear(type, space)
+				quickFilters.set(type, ListFilterOption.Group.ONLY, true, space)
+				for (style in listOf(MiyorareDesignStyle.CLASSIC, MiyorareDesignStyle.MODERN)) {
+					settings.setMiyorareDesignStyle(style)
+					val vm = favouritesViewModel(shelf.id, space)
+					val pin = pairs[49]
+					vm.setLibraryGroupPinned(pin, false)
+					assertTrue(vm.requestBottomPage())
+					suspend fun expect(stage: String, expected: List<Long>) {
+						vm.awaitContent("$space $style $stage") { rows ->
+							rows.lastOrNull() !is LoadingFooter &&
+								rows.filterIsInstance<LibraryGroupUiModel>().map { it.id } == expected
+						}
+					}
+					expect("bottom", pairs.takeLast(64))
+					vm.setLibraryGroupPinned(pin, true)
+					expect("pinned bottom", listOf(pin) + (pairs.takeLast(64) - pin))
+					vm.requestMoreItems()
+					expect("expanded", listOf(pin) + (pairs - pin))
+					vm.setWorkActive(false)
+				}
+			} finally {
+				query.value = previous
+				quickFilters.clear(type, space)
+				contentType.setSelectedType(oldType, space)
+			}
+		}
+	}
+
 	@Test fun bottomKeepsDistantMembersWithPlacementPinsAndSearch() = runBlocking {
 		settings.allFavoritesSortOrder = ListSortOrder.ALPHABETIC
 		for (space in FavouriteSpace.entries) {
