@@ -55,6 +55,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 import org.koitharu.kotatsu.R
+import org.koitharu.kotatsu.BuildConfig
+import org.koitharu.kotatsu.core.ui.installMekarSplash
 import org.koitharu.kotatsu.settings.about.whatsnew.WhatsNewCoordinator
 import org.koitharu.kotatsu.settings.about.whatsnew.traceWhatsNew
 import org.koitharu.kotatsu.main.ui.protect.AppProtectHelper
@@ -117,6 +119,7 @@ class MainActivity : BaseActivity<ActivityMainBinding>(), AppBarOwner, BottomNav
 	@Inject lateinit var appProtectHelper: AppProtectHelper
 
 	private val viewModel by viewModels<MainViewModel>()
+	private var dismissMekar: (() -> Boolean)? = null
 	private val searchSuggestionViewModel by viewModels<SearchSuggestionViewModel>()
 	private lateinit var navigationDelegate: MainNavigationDelegate
 	private var pendingNormalFavouritesNavigation = false
@@ -150,6 +153,13 @@ class MainActivity : BaseActivity<ActivityMainBinding>(), AppBarOwner, BottomNav
 			startActivity(Intent(this, OnboardingActivity::class.java))
 			finish()
 			return
+		}
+		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && BuildConfig.BUILD_TYPE != "preview" &&
+			savedInstanceState == null && intent?.action == Intent.ACTION_MAIN && isTaskRoot &&
+			android.animation.ValueAnimator.areAnimatorsEnabled() &&
+			!(supportsSurfaceStyles() && surfaceStyles.reduceMotion)
+		) {
+			dismissMekar = installMekarSplash()
 		}
 		setContentView(ActivityMainBinding.inflate(layoutInflater))
 		// Wire global search before destination fragments install inline handlers.
@@ -350,6 +360,12 @@ class MainActivity : BaseActivity<ActivityMainBinding>(), AppBarOwner, BottomNav
 	// A fresh touch must not reach an outgoing visual-only page. Complete only
 	// the custom settlement; the navbar still owns its original gesture stream.
 	override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+		if (ev.actionMasked == MotionEvent.ACTION_DOWN && dismissMekar != null) {
+			// Dismiss immediately, without activating a control hidden behind the splash.
+			val obscured = dismissMekar?.invoke()
+			dismissMekar = null
+			if (obscured == true) return true
+		}
 		if (ev.actionMasked == MotionEvent.ACTION_DOWN && ::navigationDelegate.isInitialized) {
 			navigationDelegate.finishCustomTransitionOnTouch()
 		}
@@ -357,6 +373,8 @@ class MainActivity : BaseActivity<ActivityMainBinding>(), AppBarOwner, BottomNav
 	}
 
 	override fun onPause() {
+		dismissMekar?.invoke()
+		dismissMekar = null
 		if (::navigationDelegate.isInitialized) navigationDelegate.cancelTabDrag()
 		super.onPause()
 	}
