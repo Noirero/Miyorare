@@ -81,6 +81,7 @@ import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesProtection
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSecurityStore
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSession
 import org.koitharu.kotatsu.local.data.LocalStorageManager
+import org.koitharu.kotatsu.local.data.NormalFolderRecovery
 import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
 import org.koitharu.kotatsu.reader.domain.PageSaveDestinationStore
 import org.koitharu.kotatsu.settings.compose.BaseComposeSettingsFragment
@@ -108,6 +109,7 @@ class PrivateFavouritesSettingsFragment : BaseComposeSettingsFragment(R.string.p
 	@Inject lateinit var pageSaveDestinationStore: PageSaveDestinationStore
 	@Inject lateinit var storageManager: LocalStorageManager
 	@Inject lateinit var destinationStore: DownloadDestinationStore
+	@Inject lateinit var folderRecovery: NormalFolderRecovery
 	@Inject lateinit var settings: AppSettings
 
 	private val protectionState = MutableStateFlow(PrivateFavouritesProtection.BIOMETRIC)
@@ -122,6 +124,13 @@ class PrivateFavouritesSettingsFragment : BaseComposeSettingsFragment(R.string.p
 
 	private val pickPrivatePagesDirLauncher = OpenDocumentTreeHelper(this) {
 		if (it != null) onPrivatePagesDirectoryPicked(it)
+	}
+	private var recoveryAccess: PrivateFavouritesSession.Access? = null
+	private var recoveryDialog: androidx.appcompat.app.AlertDialog? = null
+	private val pickOriginal = OpenDocumentTreeHelper(this, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) { uri ->
+		val access = recoveryAccess
+		recoveryAccess = null
+		if (uri != null && access != null && access.isValid()) reviewOriginal(uri, access)
 	}
 
 	override fun onCreateView(
@@ -170,6 +179,7 @@ class PrivateFavouritesSettingsFragment : BaseComposeSettingsFragment(R.string.p
 					onAllowScreenshotsChange = ::changePrivateScreenshots,
 					onPrivatePagesDirectoryClick = ::launchPrivatePagesDirectoryPicker,
 					onDownloadsDirectoryClick = { router.showDirectorySelectDialog(FavouriteSpace.PRIVATE) },
+					onRecoverNormal = ::pickNormalFolder,
 					onDisablePrivate = ::confirmDisablePrivateFavourites,
 				)
 			}
@@ -209,6 +219,67 @@ class PrivateFavouritesSettingsFragment : BaseComposeSettingsFragment(R.string.p
 		}
 	}
 
+	private fun pickNormalFolder() {
+		val access = session.Access()
+		if (!security.isConfigured || security.protection == PrivateFavouritesProtection.NONE || !access.isValid()) {
+			Toast.makeText(requireContext(), R.string.android_restore_unlock, Toast.LENGTH_LONG).show()
+			return
+		}
+		recoveryAccess = access
+		if (!pickOriginal.tryLaunch(null)) {
+			recoveryAccess = null
+			Toast.makeText(requireContext(), R.string.operation_not_supported, Toast.LENGTH_LONG).show()
+		}
+	}
+
+	private fun reviewOriginal(uri: Uri, access: PrivateFavouritesSession.Access) {
+		val owner = viewLifecycleOwner
+		val app = requireContext().applicationContext
+		fun authorized() = access.isValid() && security.isConfigured &&
+			security.protection != PrivateFavouritesProtection.NONE && owner.lifecycle.currentState == Lifecycle.State.RESUMED
+		owner.lifecycleScope.launch {
+			val review = withContext(Dispatchers.IO) {
+				if (uri.authority == "com.android.externalstorage.documents") {
+					uri.resolveFile(app)?.let { folderRecovery.review(it) }
+				} else null
+			}
+			owner.lifecycle.withResumed {
+				if (!authorized()) return@withResumed
+				if (review == null) {
+					Toast.makeText(app, R.string.normal_recovery_failed, Toast.LENGTH_LONG).show()
+					return@withResumed
+				}
+				recoveryDialog = buildAlertDialog(requireContext(), isCentered = true) {
+					setTitle(R.string.normal_recovery_title)
+					setMessage(getString(R.string.normal_recovery_confirm, review.folder.path, review.title, review.source, review.count))
+					setNegativeButton(android.R.string.cancel, null)
+					setPositiveButton(R.string.normal_recovery_accept) { _, _ ->
+						if (authorized()) authenticateForSecurityChange {
+							owner.lifecycleScope.launch {
+								owner.lifecycle.withResumed { }
+								val ok = folderRecovery.confirm(review, ::authorized)
+								if (authorized()) Toast.makeText(app, if (ok) R.string.normal_recovery_done else R.string.normal_recovery_failed, Toast.LENGTH_LONG).show()
+							}
+						}
+					}
+				}.also { dialog ->
+					dialog.window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+					dialog.show()
+					owner.lifecycleScope.launch {
+						access.awaitRevocation()
+						dialog.dismiss()
+					}.let { job -> dialog.setOnDismissListener { job.cancel() } }
+				}
+			}
+		}
+	}
+
+	override fun onPause() {
+		recoveryDialog?.dismiss()
+		recoveryDialog = null
+		super.onPause()
+	}
+
 	override fun onResume() {
 		super.onResume()
 		refreshState()
@@ -216,6 +287,7 @@ class PrivateFavouritesSettingsFragment : BaseComposeSettingsFragment(R.string.p
 	}
 
 	override fun onDestroyView() {
+		recoveryAccess = null
 		settings.unsubscribe(this)
 		downloadsRefreshJob?.cancel()
 		super.onDestroyView()
@@ -548,6 +620,7 @@ internal fun PrivateFavouritesSettingsScreen(
 	onPrivatePagesDirectoryClick: () -> Unit,
 	onDownloadsDirectoryClick: () -> Unit,
 	onDisablePrivate: () -> Unit,
+	onRecoverNormal: () -> Unit,
 	showDestinationWarning: Boolean = false,
 	recovery: @Composable () -> Unit = {},
 ) {
@@ -659,6 +732,17 @@ internal fun PrivateFavouritesSettingsScreen(
 						icon = R.drawable.ic_storage,
 						shape = pos.shape,
 						onClick = onDownloadsDirectoryClick,
+					)
+				}
+				item { pos ->
+					SettingsItem(
+						title = stringResource(R.string.normal_recovery_title),
+						subtitle = stringResource(R.string.normal_recovery_summary),
+						surfaceOverride = sanctuary?.surface(SanctuaryRole.STANDARD),
+						iconColors = sanctuary?.iconColors(SanctuaryRole.STANDARD),
+						icon = R.drawable.ic_storage,
+						shape = pos.shape,
+						onClick = onRecoverNormal,
 					)
 				}
 				if (showDestinationWarning) {

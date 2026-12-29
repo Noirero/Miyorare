@@ -68,14 +68,17 @@ import org.koitharu.kotatsu.core.ui.miyorareViewPaletteFromPreferences
 import org.koitharu.kotatsu.core.ui.neonGlass
 import org.koitharu.kotatsu.core.ui.surfaceMaterial
 import org.koitharu.kotatsu.download.domain.DownloadDestinationStore
+import org.koitharu.kotatsu.details.ui.DetailsExpressiveActivity
 import org.koitharu.kotatsu.favourites.data.*
 import org.koitharu.kotatsu.favourites.domain.*
 import org.koitharu.kotatsu.favourites.ui.categories.FavouriteCategoriesActivity
 import org.koitharu.kotatsu.favourites.ui.categories.edit.FavouritesCategoryEditActivity
 import org.koitharu.kotatsu.favourites.ui.categories.select.FavoriteDialog
+import org.koitharu.kotatsu.favourites.ui.categories.select.FavoriteDialogViewModel
 import org.koitharu.kotatsu.favourites.ui.container.FavouritesContainerAdapter
 import org.koitharu.kotatsu.favourites.ui.container.FavouritesContainerFragment
 import org.koitharu.kotatsu.favourites.ui.container.FavouritesContainerViewModel
+import org.koitharu.kotatsu.favourites.ui.list.FavouriteEmptyReason
 import org.koitharu.kotatsu.favourites.ui.list.FavouritesListFragment
 import org.koitharu.kotatsu.favourites.ui.list.FavouritesListViewModel
 import org.koitharu.kotatsu.favourites.ui.list.LocalFavouritesListFragment
@@ -114,6 +117,7 @@ class CategorySetsUiTest {
 	@Inject lateinit var privateSessionProvider: javax.inject.Provider<PrivateFavouritesSession>
 	@Inject lateinit var imageLoaderProvider: javax.inject.Provider<coil3.ImageLoader>
 	private lateinit var privateSession: PrivateFavouritesSession
+	private var originalUnlock: Boolean? = null
 	private val instrumentation = InstrumentationRegistry.getInstrumentation()
 	private val context get() = instrumentation.targetContext
 	private val manga get() = SampleData.manga.copy(id = 9_900_001L, title = "SET_ONLY_MAIN", source = MangaSource("MIHON_123"), coverUrl = "", tags = emptySet(), contentRating = null)
@@ -125,7 +129,16 @@ class CategorySetsUiTest {
 	private var fixture: CategoryUiFixture? = null
 
 	@After fun restoreFixture() {
-		fixture?.restore()
+		try {
+			fixture?.restore()
+		} finally {
+			originalUnlock?.let { initial ->
+				instrumentation.runOnMainSync {
+					if (initial) privateSession.unlock() else privateSession.lock()
+					check(privateSession.isUnlocked.value == initial)
+				}
+			}
+		}
 	}
 
 	@Before fun prepare() {
@@ -138,6 +151,7 @@ class CategorySetsUiTest {
 		imageLoaderProvider.get()
 		instrumentation.runOnMainSync {
 			privateSession = privateSessionProvider.get()
+			originalUnlock = privateSession.isUnlocked.value
 			runCatching { WorkManager.getInstance(context) }.getOrElse { WorkManager.initialize(context, Configuration.Builder().build()) }
 		}
 		runBlocking {
@@ -315,6 +329,110 @@ class CategorySetsUiTest {
 			closed(scenario)
 			assertEquals(setOf(first[0], second[0]), memberships())
 		}
+	}
+
+	@Test fun privatePickerOnNormalDetailsClosesAndRejectsSaveAfterRelock() {
+		val space = FavouriteSpace.PRIVATE
+		val id = categoryIds.getValue(space)[0][0]
+		val normal = categoryIds.getValue(FavouriteSpace.NORMAL)[0][0]
+		runBlocking { repository.updateCategoryMemberships(listOf(manga), mapOf(normal to true)) }
+		val intent = AppRouter.detailsIntent(context, manga, FavouriteSpace.NORMAL)
+		var pending = ""
+		ActivityScenario.launch<DetailsExpressiveActivity>(intent).use { scenario ->
+			awaitWindowFocus(scenario)
+			scenario.onActivity { activity ->
+				val lifecycle = activity.lifecycle as androidx.lifecycle.LifecycleRegistry
+				val count = lifecycle.observerCount
+				repeat(50) {
+					val handle = activity.pendingFavouriteSearch.offer(space, "Fixture")
+					assertEquals("Fixture", FavouriteContextSearch.requests.take(space, handle))
+				}
+				pending = activity.pendingFavouriteSearch.offer(space, "Pending")
+				assertEquals(count, lifecycle.observerCount)
+				FavoriteDialog().apply {
+					arguments = Bundle().apply {
+						putParcelableArrayList(AppRouter.KEY_MANGA_LIST, arrayListOf(ParcelableManga(manga)))
+						putInt(EXTRA_FAVOURITE_SPACE, space.dbValue)
+					}
+				}.showNow(activity.supportFragmentManager, "private-picker")
+			}
+			await { compose.onAllNodesWithTag("category-checkbox:$id", true).fetchSemanticsNodes().isNotEmpty() }
+			checkbox(id).performClick()
+			scenario.onActivity { activity ->
+				val picker = activity.supportFragmentManager.findFragmentByTag("private-picker") as FavoriteDialog
+				val model = ViewModelProvider(picker)[FavoriteDialogViewModel::class.java]
+				assertTrue(model.hasAccess())
+				privateSession.lock()
+				model.save()
+				assertFalse(model.hasAccess())
+				assertFalse(model.isSaving.value)
+				privateSession.unlock()
+				assertFalse(model.hasAccess())
+			}
+			await {
+				var closed = false
+				scenario.onActivity { closed = it.supportFragmentManager.findFragmentByTag("private-picker") == null }
+				closed
+			}
+			compose.onNodeWithTag("category-checkbox:$id", true).assertDoesNotExist()
+			assertTrue(memberships(space).isEmpty())
+			assertEquals(setOf(normal), memberships())
+		}
+		assertNull(FavouriteContextSearch.requests.take(space, pending))
+	}
+
+	@Test fun expiredDetailsSearchShowsOnlyBackInCustomRedAndEmerald() {
+		val normal = FavouriteSpace.NORMAL
+		val first = categoryIds.getValue(normal)[0][0]
+		runBlocking { repository.updateCategoryMemberships(listOf(manga), mapOf(first to true)) }
+		settings.setMiyorareModernPaletteSource(MiyorareModernPaletteSource.MATCH_THEME)
+		settings.isMiyorareCustomBackgroundColorSync = false
+		assertTrue(settings.setMiyorareCustomAccent("#FF0000"))
+		val requests = FavouriteContextSearch.requests
+		val wrong = requests.offer(FavouriteSpace.PRIVATE, "Hidden fixture")
+		val used = requests.offer(normal, manga.title)
+		assertEquals(manga.title, requests.take(normal, used))
+		for ((index, token) in listOf(null, wrong, used, null).withIndex()) {
+			val space = if (index == 3) FavouriteSpace.PRIVATE else normal
+			val preset = if (index == 1) MiyorareThemePreset.EMERALD else MiyorareThemePreset.CUSTOM
+			settings.setMiyorareThemePreset(preset)
+			val intent = Intent(context, FavouritesActivity::class.java)
+				.putExtra(FavouriteContextSearch.REQUESTED, true)
+				.putExtra(EXTRA_FAVOURITE_SPACE, space.dbValue)
+			if (token != null) intent.putExtra(FavouriteContextSearch.EXTRA, token)
+			ActivityScenario.launch<FavouritesActivity>(intent).use { scenario ->
+				awaitWindowFocus(scenario)
+				await {
+					var ready = false
+					scenario.onActivity { ready = it.findViewById<View>(R.id.button_retry)?.isShown == true }
+					ready
+				}
+				scenario.onActivity { activity ->
+					val fragment = activity.supportFragmentManager.findFragmentById(R.id.container) as FavouritesListFragment
+					val model = ViewModelProvider(fragment)[FavouritesListViewModel::class.java]
+					assertTrue(model.isContextSearchExpired)
+					assertEquals(space, model.favouriteSpace)
+					assertEquals(1, model.content.value.size)
+					val message = activity.findViewById<TextView>(R.id.textPrimary)
+					val back = activity.findViewById<MaterialButton>(R.id.button_retry)
+					val palette = checkNotNull(activity.miyorareViewPaletteFromPreferences(space == FavouriteSpace.PRIVATE))
+					if (space == normal) {
+						assertEquals(preset, palette.preset)
+						if (preset == MiyorareThemePreset.CUSTOM) assertEquals(android.graphics.Color.RED, palette.customAccentIdentity)
+					}
+					assertEquals(activity.getString(R.string.favourite_search_expired), message.text.toString())
+					assertEquals(activity.getString(R.string.back), back.text.toString())
+					assertEquals(palette.onSurface, message.currentTextColor)
+					assertEquals(palette.primary, back.backgroundTintList?.defaultColor)
+					assertEquals(palette.onPrimary, back.currentTextColor)
+					fragment.onEmptyActionClick(FavouriteEmptyReason.FILTERED.row())
+					assertFalse(activity.isFinishing)
+					assertTrue(back.performClick())
+					assertTrue(activity.isFinishing)
+				}
+			}
+		}
+		assertNull(requests.take(FavouriteSpace.PRIVATE, wrong))
 	}
 
 	@Test fun privateEquivalentHasIndependentSetsMembershipAndSecureWindow() {
@@ -1122,6 +1240,48 @@ class CategorySetsUiTest {
 				is String -> editor.putString(key, value)
 			}
 			assertTrue(editor.commit())
+		}
+	}
+
+	@Test fun shortShelfReturnsToTopWithoutAnAdapterChange() {
+		val type = FavouriteContentType.MANGA
+		val oldMode = display.current(type).listMode
+		val query = FavouritesContainerFragment.searchQuery
+		val oldQuery = query.value
+		val books = (1..32).map { manga.copy(id = 9_946_000L + it, title = "Short $it", url = "/short/$it") }
+		val category = categoryIds.getValue(FavouriteSpace.NORMAL).first().first()
+		runBlocking { repository.updateCategoryMemberships(books, mapOf(category to true)) }
+		try {
+			query.value = ""
+			display.setListMode(type, ListMode.LIST)
+			settings.allFavoritesSortOrder = ListSortOrder.ALPHABETIC
+			settings.setPinnedFavourites(FavouritesListFragment.NO_ID, emptyList())
+			val intent = Intent(context, FavouritesActivity::class.java).putExtra(AppRouter.KEY_ID, FavouritesListFragment.NO_ID)
+			ActivityScenario.launch<FavouritesActivity>(intent).use { scenario ->
+				awaitWindowFocus(scenario)
+				fun atEdge(bottom: Boolean, action: (FavouritesListFragment) -> Unit) = await {
+					var reached = false
+					scenario.onActivity { activity ->
+						val page = activity.supportFragmentManager.findFragmentById(R.id.container) as? FavouritesListFragment
+							?: return@onActivity
+						val list = page.recyclerView ?: return@onActivity
+						val layout = list.layoutManager as? LinearLayoutManager ?: return@onActivity
+						val rows = (list.adapter as? MangaListAdapter)?.items ?: return@onActivity
+						if (list.hasPendingAdapterUpdates() || rows.count { it is MangaListModel } != books.size) return@onActivity
+						reached = if (bottom) {
+							layout.findFirstVisibleItemPosition() > 0 && layout.findLastVisibleItemPosition() == rows.lastIndex
+						} else layout.findFirstVisibleItemPosition() == 0
+						if (reached) action(page)
+					}
+					reached
+				}
+				atEdge(false) { it.scrollToBottom() }
+				atEdge(true) { it.scrollToTop() }
+				atEdge(false) { }
+			}
+		} finally {
+			display.setListMode(type, oldMode)
+			query.value = oldQuery
 		}
 	}
 

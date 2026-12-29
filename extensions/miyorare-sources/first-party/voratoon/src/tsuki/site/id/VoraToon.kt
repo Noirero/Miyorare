@@ -232,10 +232,8 @@ internal class VoraToon(context: MangaLoaderContext) :
             }
         }
 
-        val html = runCatching {
-            webClient.httpGet(url, getRequestHeaders()).parseRaw()
-        }.getOrNull() ?: return emptyList()
-
+        // Let the catalog retry a failed request at the same offset.
+        val html = webClient.httpGet(url, getRequestHeaders()).parseRaw()
         val pageData = NextJsData.findPage(html, "series", "seriesMeta")
             ?: return emptyList()
         val seriesArray = pageData.data.optJSONArray("series") ?: return emptyList()

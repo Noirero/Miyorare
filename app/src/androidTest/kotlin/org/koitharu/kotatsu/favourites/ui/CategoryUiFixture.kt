@@ -31,7 +31,8 @@ internal class CategoryUiFixture(private val instrumentation: Instrumentation) {
 		val keys = setOf(
 			AppSettings.KEY_THEME, AppSettings.KEY_APP_LOCALE, AppSettings.KEY_NAV_MAIN,
 			AppSettings.KEY_ONBOARDING_COMPLETED, AppSettings.KEY_ONBOARDING_INSTALL_ID,
-			AppSettings.KEY_ALL_FAVOURITES_VISIBLE, AppSettings.KEY_LIST_MODE, AppSettings.KEY_LIST_MODE_FAVORITES,
+			AppSettings.KEY_ALL_FAVOURITES_VISIBLE, AppSettings.KEY_FAVORITES_ORDER,
+			AppSettings.KEY_LIST_MODE, AppSettings.KEY_LIST_MODE_FAVORITES,
 			MiyorareAppearance.KEY_DESIGN_STYLE, MiyorareAppearance.KEY_THEME_PRESET,
 			MiyorareAppearance.KEY_MODERN_PALETTE_SOURCE, MiyorareAppearance.KEY_CUSTOM_ACCENT,
 			MiyorareAppearance.KEY_CUSTOM_BACKGROUND_COLOR_SYNC,

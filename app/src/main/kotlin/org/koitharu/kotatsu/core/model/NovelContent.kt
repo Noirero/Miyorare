@@ -26,10 +26,20 @@ fun String.isNovelContentPath(): Boolean {
 		clean.endsWith(".epub", ignoreCase = true)
 }
 
+// Local folders have no website. Persist the parser's decision in the local URI fragment
+// carried by Room and ParcelableManga, leaving the file URL, ID and chapter paths untouched.
+private const val EPUB_FOLDER_FRAGMENT = "#epub-collection"
+
+internal fun Manga.asLocalEpubCollection(): Manga =
+	if (source.isLocal && url.startsWith("file:///") && publicUrl == url) {
+		copy(publicUrl = url + EPUB_FOLDER_FRAGMENT)
+	} else this
+
 /** True when this item belongs to the Novel domain rather than the Manga domain. */
 val Manga.isNovelContent: Boolean
 	get() {
 		if (source.isNovelContentSource) return true
 		if (!source.isLocal) return false
-		return url.isNovelContentPath()
+		return url.isNovelContentPath() ||
+			(publicUrl.endsWith(EPUB_FOLDER_FRAGMENT) && publicUrl == url + EPUB_FOLDER_FRAGMENT)
 	}

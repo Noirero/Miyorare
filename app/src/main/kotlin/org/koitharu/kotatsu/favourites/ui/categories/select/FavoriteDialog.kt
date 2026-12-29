@@ -60,6 +60,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.viewModels
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import com.google.android.material.checkbox.MaterialCheckBox
@@ -85,6 +87,12 @@ class FavoriteDialog : ComposeAlertDialogFragment() {
 
 	override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
 		super.onViewCreated(view, savedInstanceState)
+		viewModel.privateAccess?.let { access ->
+			viewLifecycleOwner.lifecycleScope.launch {
+				access.awaitRevocation()
+				closeLockedDialog()
+			}
+		}
 		viewModel.onError.observeEvent(viewLifecycleOwner) { e ->
 			Toast.makeText(context ?: return@observeEvent, e.getDisplayMessage(resources), Toast.LENGTH_SHORT).show()
 		}
@@ -94,9 +102,17 @@ class FavoriteDialog : ComposeAlertDialogFragment() {
 	override fun onStart() {
 		super.onStart()
 		if (viewModel.favouriteSpace == FavouriteSpace.PRIVATE) dialog?.window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+		if (!viewModel.hasAccess()) closeLockedDialog()
+	}
+
+	private fun closeLockedDialog() {
+		dialog?.window?.decorView?.visibility = View.INVISIBLE
+		viewModel.discardPrivateSelection()
+		dismissAllowingStateLoss()
 	}
 
 	private fun openCategoryCreate() {
+		if (!viewModel.hasAccess()) return
 		viewModel.prepareCategoryManagement()
 		router.openFavoriteCategoryCreate(viewModel.favouriteSpace, viewModel.activeSet.value?.setId, viewModel.contentType)
 
@@ -104,6 +120,7 @@ class FavoriteDialog : ComposeAlertDialogFragment() {
 
 	@Composable
 	override fun Content() {
+		if (!viewModel.hasAccess()) return
 		val context = LocalContext.current
 		val dialogContent by viewModel.content.collectAsState()
 		val isSaving by viewModel.isSaving.collectAsState()
@@ -135,8 +152,10 @@ class FavoriteDialog : ComposeAlertDialogFragment() {
 						Spacer(Modifier.height(HEADER_CONTENT_GAP.dp))
 					}
 					CategorySetSelector(sets, activeSet, !isSaving, viewModel::selectSet) { create ->
+						if (!viewModel.hasAccess()) return@CategorySetSelector
 						viewModel.prepareCategoryManagement()
-						showCategorySets(parentFragmentManager, viewModel.favouriteSpace, create, viewModel.contentType)
+						val manager = if (viewModel.privateAccess == null) parentFragmentManager else childFragmentManager
+						showCategorySets(manager, viewModel.favouriteSpace, create, viewModel.contentType)
 					}
 					OutlinedTextField(
 						value = query, onValueChange = { viewModel.searchQuery.value = it }, enabled = !isSaving,

@@ -7,6 +7,7 @@ import com.google.android.material.checkbox.MaterialCheckBox
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -37,6 +38,7 @@ import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.favourites.domain.FavouriteContentType
 import org.koitharu.kotatsu.favourites.domain.FavouriteContentTypeStore
 import org.koitharu.kotatsu.favourites.domain.FavouritesRepository
+import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSession
 import org.koitharu.kotatsu.favourites.ui.categories.select.model.MangaCategoryItem
 import org.koitharu.kotatsu.list.ui.model.EmptyState
 import org.koitharu.kotatsu.list.ui.model.ListModel
@@ -50,6 +52,7 @@ class FavoriteDialogViewModel @Inject constructor(
 	settings: AppSettings,
 	private val contentTypeStore: FavouriteContentTypeStore,
 	private val setSelection: org.koitharu.kotatsu.favourites.domain.FavouriteSetSelectionStore,
+	session: dagger.Lazy<PrivateFavouritesSession>,
 	@ApplicationContext appContext: Context,
 ) : BaseViewModel() {
 
@@ -59,6 +62,25 @@ class FavoriteDialogViewModel @Inject constructor(
 	val favouriteSpace: FavouriteSpace = FavouriteSpace.fromArgument(
 		savedStateHandle[EXTRA_FAVOURITE_SPACE] ?: FavouriteSpace.NORMAL.dbValue,
 	)
+	internal val privateAccess = if (favouriteSpace == FavouriteSpace.PRIVATE) session.get().Access() else null
+	internal fun hasAccess() = privateAccess?.isValid() != false
+
+	init {
+		if (!hasAccess()) viewModelScope.cancel()
+	}
+
+	private val privatePages = mutableMapOf<Long, Int>()
+
+	internal fun discardPrivateSelection() {
+		if (privateAccess == null) return
+		viewModelScope.cancel()
+		pendingChanges.value = emptyMap()
+		privatePages.clear()
+		selectedSet.value = null
+		searchQuery.value = ""
+		savedStateHandle.remove<LongArray>("pending_category_changes")
+		savedStateHandle.remove<Long>(DIALOG_SET_ID)
+	}
 	val contentType = if (manga.firstOrNull()?.isNovelContent == true) {
 		FavouriteContentType.NOVEL
 	} else {
@@ -77,7 +99,7 @@ class FavoriteDialogViewModel @Inject constructor(
 
 	init {
 		launchJob {
-			selectedSet.value = savedStateHandle.get<Long>(DIALOG_SET_ID)
+			selectedSet.value = savedStateHandle.get<Long>(DIALOG_SET_ID)?.takeIf { privateAccess == null }
 				?.let { favouritesRepository.resolveSet(it, favouriteSpace) }
 				?: setSelection.observe(favouriteSpace, flowOf(contentType)).first()
 		}
@@ -89,20 +111,26 @@ class FavoriteDialogViewModel @Inject constructor(
 
 
 	fun selectSet(set: org.koitharu.kotatsu.favourites.data.FavouriteCategorySetEntity) {
-		if (isSaving.value) return
+		if (!hasAccess() || isSaving.value) return
 		searchQuery.value = ""
-		savedStateHandle[DIALOG_SET_ID] = set.setId
+		if (privateAccess == null) savedStateHandle[DIALOG_SET_ID] = set.setId
 		selectedSet.value = set
 	}
-	fun getPage(setId: Long): Int = savedStateHandle["set_page:$setId"] ?: 0
-	fun rememberPage(setId: Long, page: Int) { if (searchQuery.value.isBlank()) savedStateHandle["set_page:$setId"] = page }
+	fun getPage(setId: Long): Int = if (privateAccess != null) privatePages[setId] ?: 0
+		else savedStateHandle["set_page:$setId"] ?: 0
+
+	fun rememberPage(setId: Long, page: Int) {
+		if (!hasAccess() || searchQuery.value.isNotBlank()) return
+		if (privateAccess != null) privatePages[setId] = page else savedStateHandle["set_page:$setId"] = page
+	}
 
 	private val isSingleNormalFavourite = favouriteSpace == FavouriteSpace.NORMAL && manga.size == 1
 	private val categoryMemory = appContext.getSharedPreferences(CATEGORY_MEMORY_PREFS, Context.MODE_PRIVATE)
 	private val restoredCategoryIds = MutableStateFlow<Set<Long>>(emptySet())
 
 	private val pendingChanges = MutableStateFlow<Map<Long, Boolean>>(
-		(savedStateHandle.get<LongArray>("pending_category_changes") ?: longArrayOf()).associate { kotlin.math.abs(it) to (it > 0) },
+		if (privateAccess != null) emptyMap() else
+			(savedStateHandle.get<LongArray>("pending_category_changes") ?: longArrayOf()).associate { kotlin.math.abs(it) to (it > 0) },
 	)
 	val isSaving = MutableStateFlow(false)
 	val onSaved = MutableEventFlow<Boolean>()
@@ -184,13 +212,14 @@ class FavoriteDialogViewModel @Inject constructor(
 	}.stateIn(viewModelScope + Dispatchers.Default, SharingStarted.Eagerly, emptyList())
 
 	fun setChecked(categoryId: Long, isChecked: Boolean) {
-		if (isSaving.value) return
+		if (!hasAccess() || isSaving.value) return
 		pendingChanges.update { it + (categoryId to isChecked) }
+		if (privateAccess != null) return
 		savedStateHandle["pending_category_changes"] = pendingChanges.value.map { (id, checked) -> if (checked) id else -id }.toLongArray()
 	}
 
 	fun save(openCategoryManagement: Boolean = false) {
-		if (!isSaving.compareAndSet(expect = false, update = true)) return
+		if (!hasAccess() || !isSaving.compareAndSet(expect = false, update = true)) return
 		val pending = pendingChanges.value
 		val restored = restoredCategoryIds.value
 		val changes = LinkedHashMap<Long, Boolean>(restored.size + pending.size).apply {
@@ -203,6 +232,7 @@ class FavoriteDialogViewModel @Inject constructor(
 					mangas = manga,
 					changes = changes,
 					space = favouriteSpace,
+					authorize = ::hasAccess,
 				)
 				if (isSingleNormalFavourite) {
 					val mangaId = manga.single().id

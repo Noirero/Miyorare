@@ -117,6 +117,7 @@ class PrivateSanctuaryRuntimeTest {
 		var screenshotCallbacks = 0
 		var pinCallbacks = 0
 		var downloadCallbacks = 0
+		var recoveryCallbacks = 0
 		try {
 			prefs.edit().putString(key, MiyorareDesignStyle.MODERN.name).commit()
 			compose.setContent {
@@ -132,6 +133,7 @@ class PrivateSanctuaryRuntimeTest {
 							onChangePin = { pinCallbacks++ }, onLockNow = {}, onIncludeBackupChange = {},
 							onAllowScreenshotsChange = { screenshotCallbacks++ },
 							onPrivatePagesDirectoryClick = {}, onDownloadsDirectoryClick = { downloadCallbacks++ },
+							onRecoverNormal = { recoveryCallbacks++ },
 							onDisablePrivate = {},
 						)
 					}
@@ -161,6 +163,11 @@ class PrivateSanctuaryRuntimeTest {
 			compose.onNodeWithText(context.getString(R.string.manga_save_location)).performScrollTo().performClick()
 			compose.runOnIdle { assertEquals(1, downloadCallbacks) }
 			compose.onNodeWithText("/synthetic/private/download-root").assertExists()
+			compose.onNodeWithText(context.getString(R.string.normal_recovery_title)).performScrollTo().performClick()
+			compose.runOnIdle {
+				assertEquals(1, recoveryCallbacks)
+				assertEquals(1, downloadCallbacks)
+			}
 		} finally {
 			assertTrue(prefs.edit().apply { if (!existed) remove(key) else putString(key, old) }.commit())
 			assertEquals(existed, prefs.contains(key))

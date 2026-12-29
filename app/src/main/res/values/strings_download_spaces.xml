@@ -12,4 +12,10 @@
     <string name="download_destination_detection_warning">Normal and Private download folders are shared or nested. Use separate folders to help recognize existing downloads after reinstalling or restoring a backup.</string>
     <string name="download_destination_follow_warning">Private follows the Normal folder. Use separate folders to help recognize existing downloads after reinstalling or restoring a backup.</string>
     <string name="download_destination_shared_detection_warning">Normal and Private downloads are mixed in one folder. Use separate folders to help recognize existing downloads after reinstalling or restoring a backup.</string>
+    <string name="normal_recovery_title">Recover a Normal download</string>
+    <string name="normal_recovery_summary">If separate destinations used to share a folder, select the original manga folder containing the CBZ files. Open the title first to cache its chapters.</string>
+    <string name="normal_recovery_confirm">%1$s\n\n%2$s · %3$s\nMatched chapters: %4$d\n\nConfirm that this entire folder belongs to Normal. Its chapters will be visible without unlocking Private. Existing files will stay in place. If a numbered copy already belongs to Normal, new downloads will still go there.</string>
+    <string name="normal_recovery_accept">Confirm Normal</string>
+    <string name="normal_recovery_failed">Could not verify this folder. Check the destinations and cached chapters, then select an original folder without conflicting owners.</string>
+    <string name="normal_recovery_done">Folder confirmed. Reopen the title to see its downloaded chapters.</string>
 </resources>

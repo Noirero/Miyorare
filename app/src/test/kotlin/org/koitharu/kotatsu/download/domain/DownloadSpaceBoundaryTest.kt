@@ -31,6 +31,43 @@ class DownloadSpaceBoundaryTest {
 			.allows("/library/private/downloads/a", owned = true))
 	}
 
+	@Test fun downloadLookupUsesActiveDestinationsAndStillRejectsRedirects() {
+		val root = temp.newFolder("library")
+		val vault = File(root, "private").apply { mkdir() }
+		val old = temp.newFolder("old")
+		val folder = File(root, "Book").apply { mkdir() }
+		val link = Files.createSymbolicLink(File(root, "alias").toPath(), folder.toPath()).toFile()
+		val normal = DownloadSpaceBoundary.physical(listOf(root, old), listOf(vault, root, old), active = root to vault)!!
+		assertTrue(normal.allowsFile(folder))
+		assertTrue(normal.canPrepareTarget(folder, owned = false))
+		assertFalse(normal.allowsFile(link))
+		assertFalse(normal.allowsFile(vault, owned = true))
+		assertFalse(normal.allowsFile(old))
+		val shared = DownloadSpaceBoundary.physical(listOf(root), listOf(root), active = root to root)!!
+		assertFalse(shared.allowsFile(folder))
+		assertFalse(shared.canPrepareTarget(folder, owned = false))
+	}
+
+	@Test fun strictBoundaryStillProtectsOccupiedNamesEvenAfterPrivateMoves() {
+		val root = temp.newFolder("books")
+		val nested = File(root, "private").apply { mkdir() }
+		val existing = File(root, "Book").apply { mkdir() }
+		val pending = File(root, "Book_1.cbz")
+		File(pending.path + ".bak.tmp").writeText("recoverable")
+		for (other in listOf(listOf(root), listOf(nested, root))) {
+			val normal = DownloadSpaceBoundary.physical(listOf(root), other)!!
+			assertFalse(normal.allowsFile(existing))
+			assertFalse(normal.canPrepareTarget(existing, owned = false))
+			assertFalse(normal.canPrepareTarget(pending, owned = false))
+			assertTrue(normal.canPrepareTarget(existing, owned = true))
+			assertTrue(normal.canPrepareTarget(File(root, "Book_2"), owned = false))
+		}
+		val separate = DownloadSpaceBoundary.physical(listOf(root), listOf(nested))!!
+		assertTrue(separate.allowsFile(existing))
+		assertTrue(separate.canPrepareTarget(existing, owned = false))
+		assertFalse(separate.canPrepareTarget(File(nested, "Book"), owned = true))
+	}
+
 	@Test fun platformCacheAliasDoesNotAuthorizeChildLinksOrPrivateFiles() {
 		val cache = temp.newFolder("data")
 		val alias = Files.createSymbolicLink(File(temp.root, "user").toPath(), cache.toPath()).toFile()
