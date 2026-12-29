@@ -338,6 +338,7 @@ abstract class MangaListFragment :
 
 	override fun onResume() {
 		super.onResume()
+		if (recheckPendingPage) recyclerView?.let { paginationListener?.postInvalidate(it) }
 		val fullTitle = settings.exhentaiFullTitle
 		if (lastExhentaiFullTitle?.let { it != fullTitle } == true) {
 			listAdapter?.let { adapter ->
