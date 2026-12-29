@@ -39,6 +39,7 @@ import org.koitharu.kotatsu.core.network.DoHProvider
 import org.koitharu.kotatsu.core.prefs.DetailsUiMode.COMPACT
 import org.koitharu.kotatsu.core.util.ext.connectivityManager
 import org.koitharu.kotatsu.core.util.ext.getEnumValue
+import org.koitharu.kotatsu.core.util.ext.observe
 import org.koitharu.kotatsu.core.util.ext.observeChanges
 import org.koitharu.kotatsu.core.util.ext.putAll
 import org.koitharu.kotatsu.core.util.ext.putEnumValue
@@ -1585,6 +1586,8 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 	}
 
 	fun observeChanges() = prefs.observeChanges()
+
+	internal fun <T> observeValue(key: String, read: () -> T) = prefs.observe(key) { read() }
 
 	fun observe(vararg keys: String): Flow<String?> = prefs.observeChanges()
 		.filter { key -> key == null || key in keys }

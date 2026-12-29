@@ -1243,6 +1243,48 @@ class CategorySetsUiTest {
 		}
 	}
 
+	@Test fun shortShelfReturnsToTopWithoutAnAdapterChange() {
+		val type = FavouriteContentType.MANGA
+		val oldMode = display.current(type).listMode
+		val query = FavouritesContainerFragment.searchQuery
+		val oldQuery = query.value
+		val books = (1..32).map { manga.copy(id = 9_946_000L + it, title = "Short $it", url = "/short/$it") }
+		val category = categoryIds.getValue(FavouriteSpace.NORMAL).first().first()
+		runBlocking { repository.updateCategoryMemberships(books, mapOf(category to true)) }
+		try {
+			query.value = ""
+			display.setListMode(type, ListMode.LIST)
+			settings.allFavoritesSortOrder = ListSortOrder.ALPHABETIC
+			settings.setPinnedFavourites(FavouritesListFragment.NO_ID, emptyList())
+			val intent = Intent(context, FavouritesActivity::class.java).putExtra(AppRouter.KEY_ID, FavouritesListFragment.NO_ID)
+			ActivityScenario.launch<FavouritesActivity>(intent).use { scenario ->
+				awaitWindowFocus(scenario)
+				fun atEdge(bottom: Boolean, action: (FavouritesListFragment) -> Unit) = await {
+					var reached = false
+					scenario.onActivity { activity ->
+						val page = activity.supportFragmentManager.findFragmentById(R.id.container) as? FavouritesListFragment
+							?: return@onActivity
+						val list = page.recyclerView ?: return@onActivity
+						val layout = list.layoutManager as? LinearLayoutManager ?: return@onActivity
+						val rows = (list.adapter as? MangaListAdapter)?.items ?: return@onActivity
+						if (list.hasPendingAdapterUpdates() || rows.count { it is MangaListModel } != books.size) return@onActivity
+						reached = if (bottom) {
+							layout.findFirstVisibleItemPosition() > 0 && layout.findLastVisibleItemPosition() == rows.lastIndex
+						} else layout.findFirstVisibleItemPosition() == 0
+						if (reached) action(page)
+					}
+					reached
+				}
+				atEdge(false) { it.scrollToBottom() }
+				atEdge(true) { it.scrollToTop() }
+				atEdge(false) { }
+			}
+		} finally {
+			display.setListMode(type, oldMode)
+			query.value = oldQuery
+		}
+	}
+
 	@Test fun exposedPageKeepsScrollAndStopsNeighboursInCustomRedAndEmerald() {
 		val (a, b) = categoryIds.getValue(FavouriteSpace.NORMAL).first()
 		val books = (0 until 60).map { manga.copy(id = 9_945_000L + it, title = "Window $it", url = "/window/$it") }

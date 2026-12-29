@@ -22,6 +22,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.onEach
@@ -92,6 +93,7 @@ import org.koitharu.kotatsu.list.domain.ListSortOrder
 import org.koitharu.kotatsu.list.domain.MangaListMapper
 import org.koitharu.kotatsu.list.domain.QuickFilterListener
 import org.koitharu.kotatsu.list.ui.MangaListViewModel
+import org.koitharu.kotatsu.list.ui.model.ButtonFooter
 import org.koitharu.kotatsu.list.ui.model.EmptyState
 import org.koitharu.kotatsu.list.ui.model.ListHeader
 import org.koitharu.kotatsu.list.ui.model.ListModel
@@ -214,6 +216,7 @@ class FavouritesListViewModel @Inject constructor(
 	private val effectiveListLimit = limit
 	private val effectiveDatabaseWindow = databaseWindow
 	private val fromBottom = MutableStateFlow(false)
+	internal val pagingFromBottom get() = fromBottom.value
 	private val append = PageAppend()
 	private val isPaginationReady = AtomicBoolean(false)
 	private var lastSortOrder: ListSortOrder? = null
@@ -419,6 +422,16 @@ class FavouritesListViewModel @Inject constructor(
 		settings.getPinnedFavourites(groupPinnedPreferenceId),
 	)
 
+	private val pageContext = combine(selectionContext, sortOrder.filterNotNull(), fromBottom) { selection, order, bottom ->
+		Triple(selection, order, bottom)
+	}.distinctUntilChanged().onEach { (selection, _, _) ->
+		isPaginationReady.set(false)
+		if (selection.scan != null) {
+			limit.value = PAGE_SIZE
+			databaseWindow.value = DATABASE_WINDOW_INITIAL
+		}
+	}
+
 	val isLibraryGroupingAvailable: Boolean
 		get() = shelfType.value.supportsGroups &&
 			categoryId != DOWNLOADED_FAVOURITES_CATEGORY_ID &&
@@ -448,7 +461,7 @@ class FavouritesListViewModel @Inject constructor(
 		},
 	) contentTransform@{ listGroupsAndPins, _, scalingTip, pinned, displayAndCardAndScan ->
 		val (page, allGroups, groupPins) = listGroupsAndPins
-		val (list, filters, categoryIds, queryWindow) = page
+		val (list, filters, categoryIds, queryWindow, bottom) = page
 		val (displayAndCardEnrichment, scanState) = displayAndCardAndScan
 		val (display, currentCardEnrichment) = displayAndCardEnrichment
 		if (scanState != null && display.type == FavouriteContentType.MANGA) {
@@ -501,9 +514,10 @@ class FavouritesListViewModel @Inject constructor(
 		}
 		val currentWindow = effectiveDatabaseWindow.value
 		// A new display limit can arrive before Room has emitted the corresponding window.
-		if (queryWindow != currentWindow || display.limit != limit.value) return@contentTransform null
-		val windowed = if (list.size <= currentWindow) list else list.take(currentWindow)
-		val candidates = if (display.fromBottom) windowed.asReversed() else windowed
+		if (queryWindow != currentWindow || display.limit != limit.value ||
+			bottom != display.fromBottom || bottom != fromBottom.value
+		) return@contentTransform null
+		val candidates = if (list.size <= currentWindow) list else list.take(currentWindow)
 		val canonicalCandidates = separateLocalFromFavourites(candidates)
 		val hasDownloadedFilter = isDownloadedShelf || ListFilterOption.Downloaded in filters
 		val hasNotDownloadedFilter = filters.any {
@@ -523,13 +537,15 @@ class FavouritesListViewModel @Inject constructor(
 		}
 		val excluded = if (ungrouped) allGroups.groupedIds(favouriteSpace) else emptySet()
 		val typed = statusFiltered.filter { manga -> display.type.includes(manga.isNovelContent) && manga.id !in excluded }
-		val searched = searchWithLibraryGroups(typed, display.query, activeGroups)
+		val searched = searchWithLibraryGroups(typed, display.query, activeGroups, bottom)
 		if (groupsOnly) {
 			val cards = activeGroups.matchingGroupCards(
 				matchingIds = searched.asSequence().map { it.id },
 				includePlacements = categoryId >= NO_ID && filters.all { it == ListFilterOption.SFW || it == ListFilterOption.Group.ONLY },
 				query = display.query.trim(),
 				pins = groupPins,
+				fromBottom = bottom,
+				limit = display.limit,
 			)
 			maybeExpandDatabaseWindow(candidates.size, cards.size, minOf(display.limit, activeGroups.size))
 			if (queryWindow == databaseWindow.value && display.limit == limit.value) {
@@ -543,11 +559,11 @@ class FavouritesListViewModel @Inject constructor(
 			val pinnedSet = groupPins.toSet()
 			return@contentTransform buildList<ListModel> {
 				quickFilter.filterItem(filters)?.let(::add)
-				cards.take(display.limit).mapTo(this) { it.toUiModel(display.options, it.id in pinnedSet) }
+				cards.mapTo(this) { it.toUiModel(display.options, it.id in pinnedSet) }
 			}
 		}
 		val byMember = activeGroups.groupsByMember()
-		val visible = searched.takeGroupPage(display.limit, byMember) { it.id }
+		val visible = searched.takeGroupPage(display.limit, byMember, bottom) { it.id }
 		maybeExpandDatabaseWindow(candidates.size, visible.size, display.limit)
 		val enrichmentKey = cardEnrichmentKey(
 			display = display,
@@ -599,7 +615,7 @@ class FavouritesListViewModel @Inject constructor(
 			if (it !is EmptyState) return@map it
 			it.forShelf(filter)
 		}
-	}.let(append::observe).distinctUntilChanged().catch {
+	}.let { append.observe(it, pageContext) }.distinctUntilChanged().catch {
 		emit(listOf(it.toErrorState(canRetry = true)))
 	}.onStart { observeViewport() }.let(listWorkScope::whileActive)
 		.stateIn(viewModelScope + Dispatchers.Default, SharingStarted.Eagerly, listOf(LoadingState))
@@ -619,10 +635,9 @@ class FavouritesListViewModel @Inject constructor(
 		if (hasDeferredMetadata) viewportChanges.trySend(Unit)
 	}
 
-	fun retryPage() = append.retry()
+	fun retryPage(button: ButtonFooter) = append.retry(button)
 
 	override fun onRefresh() {
-		append.retry()
 		invalidateCardEnrichment()
 		refreshTrigger.value = Any()
 	}
@@ -993,9 +1008,17 @@ class FavouritesListViewModel @Inject constructor(
 		items: List<Manga>,
 		query: String,
 		groups: List<LibraryGroup>,
+		fromBottom: Boolean = false,
 	): List<Manga> {
 		val searched = searchMatcher.filter(items, query)
 		if (query.isBlank() || groups.isEmpty()) return searched
+		if (fromBottom) {
+			val matches = searched.mapTo(HashSet()) { it.id }
+			for (group in groups) {
+				if (group.title.contains(query, ignoreCase = true)) matches.addAll(group.memberIds)
+			}
+			return items.filter { it.id in matches }
+		}
 		val byId = items.associateBy { it.id }
 		val seen = searched.mapTo(HashSet(searched.size)) { it.id }
 		val result = ArrayList<Manga>(searched.size + groups.size)
@@ -1349,6 +1372,7 @@ class FavouritesListViewModel @Inject constructor(
 		val filters: Set<ListFilterOption>,
 		val categories: List<Long>,
 		val window: Int,
+		val bottom: Boolean,
 	)
 
 	private fun observeFavorites() = combine(
@@ -1363,6 +1387,10 @@ class FavouritesListViewModel @Inject constructor(
 	) { order, filters, pinnedAndBottom, queryLimit, scope ->
 		val (contentType, setCategoryIds) = scope
 		val (pinned, bottom) = pinnedAndBottom
+		// Scan results already own their rows. Do not repeat a failed shelf read to display them.
+		if (isSimilarTitleScanActive) {
+			return@combine flowOf(FavouritePage(emptyList(), filters, setCategoryIds, queryLimit, bottom))
+		}
 		val configurationChanged =
 			(lastSortOrder != null && lastSortOrder != order) ||
 				(lastFilters != null && lastFilters != filters) ||
@@ -1421,7 +1449,7 @@ class FavouritesListViewModel @Inject constructor(
 		}
 		PerformanceDiagnostics.firstResult(rows, "favourites_subscription_first_result").map {
 			// Keep placements and filters paired with the Room window that produced the matches.
-			FavouritePage(it, filters, setCategoryIds, effectiveLimit)
+			FavouritePage(it, filters, setCategoryIds, effectiveLimit, bottom)
 		}
 	}.flattenLatest()
 
