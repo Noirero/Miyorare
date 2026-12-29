@@ -135,10 +135,23 @@ class CategorySetsRuntimeTest {
 		instrumentation.runOnMainSync { session = sessionProvider.get() }
 		val original = session.isUnlocked.value
 		try {
-			members(category("Public", main()))
+			val publicId = category("Public", main())
+			members(publicId)
 			val id = category("Confidential", main(privateSpace))
 			session.lock()
 			assertTrue(runCatching { transfer.getPrivateCategories() }.exceptionOrNull() is IllegalStateException)
+			assertTrue(runCatching { transfer.getNormalCategories() }.exceptionOrNull() is TransferSessionExpired)
+			assertTrue(runCatching {
+				transfer.transferToNormal(setOf(manga.id), NormalTransferDestination.NormalCategories(setOf(publicId)))
+			}.exceptionOrNull() is TransferSessionExpired)
+			assertTrue(runCatching {
+				transfer.transfer(setOf(manga.id), PrivateTransferDestination.PreserveCategories)
+			}.exceptionOrNull() is IllegalStateException)
+			assertTrue(runCatching {
+				transfer.transferToNormal(setOf(manga.id), NormalTransferDestination.PreserveCategories)
+			}.exceptionOrNull() is IllegalStateException)
+			assertTrue(runCatching { transfer.removeFromNormal(setOf(manga.id)) }.exceptionOrNull() is IllegalStateException)
+			assertTrue(runCatching { transfer.removeFromPrivate(setOf(manga.id)) }.exceptionOrNull() is IllegalStateException)
 			session.unlock()
 			assertTrue(transfer.getPrivateCategories().any { it.id == id })
 			session.lock()
@@ -150,6 +163,55 @@ class CategorySetsRuntimeTest {
 			if (original) session.unlock() else session.lock()
 			check(session.isUnlocked.value == original)
 		}
+	}
+
+	@Test fun relockStopsBothTransferDirectionsAfterTheCommittedBatch() = runBlocking {
+		lateinit var session: org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSession
+		InstrumentationRegistry.getInstrumentation().runOnMainSync { session = sessionProvider.get() }
+		val original = session.isUnlocked.value
+		try {
+			for (space in listOf(normal, privateSpace)) {
+				session.unlock()
+				val offset = if (space == normal) 900_000L else 910_000L
+				val seed = manga
+				val books = List(301) { seed.copy(id = offset + it) }
+				val source = category("Source$offset", main(space))
+				repository.updateCategoryMemberships(books, mapOf(source to true), space)
+				val ids = books.mapTo(linkedSetOf()) { it.id }
+				val progress = mutableListOf<Int>()
+				val stop: (PrivateTransferProgress) -> Unit = {
+					progress += it.processed
+					session.lock()
+					// A new unlock cannot authorize a stale in-flight operation.
+					if (space == privateSpace) session.unlock()
+				}
+				val error = runCatching {
+					if (space == normal) transfer.transfer(ids, PrivateTransferDestination.PreserveCategories, stop)
+					else transfer.transferToNormal(ids, NormalTransferDestination.PreserveCategories, stop)
+				}.exceptionOrNull() as TransferSessionExpired
+				assertEquals(listOf(300), progress)
+				assertEquals(300, error.processed)
+				assertEquals(301, error.requested)
+				session.unlock()
+				val target = if (space == normal) privateSpace else normal
+				assertEquals(300, repository.getCategoryCountsForMangaIds(ids, target).values.sum())
+				assertEquals(301, repository.getCategoryCountsForMangaIds(ids, space).values.sum())
+			}
+		} finally {
+			if (original) session.unlock() else session.lock()
+			check(session.isUnlocked.value == original)
+		}
+	}
+
+	@Test fun aRevokedDialogSaveRollsBackInsideRoom() = runBlocking {
+		val id = category("Hidden", main(privateSpace))
+		var checks = 0
+		val result = runCatching {
+			repository.updateCategoryMemberships(listOf(manga), mapOf(id to true), privateSpace) { ++checks == 1 }
+		}
+		assertTrue(result.exceptionOrNull() is IllegalStateException)
+		assertEquals(2, checks)
+		assertFalse(repository.isFavorite(manga.id, privateSpace))
 	}
 
 	@Test fun undoRestoresOnlyThisRemovalAndStatisticsUseActiveMemberships() = runBlocking {
@@ -464,6 +526,15 @@ class CategorySetsRuntimeTest {
 	}
 
 	@Test fun preserveCategoryTransferKeepsSameNamedCategoriesInSeparateSetsAndSpaces() = runBlocking {
+		InstrumentationRegistry.getInstrumentation().runOnMainSync {
+			val session = sessionProvider.get()
+			val original = session.isUnlocked.value
+			restoreSettings.add {
+				if (original) session.unlock() else session.lock()
+				check(session.isUnlocked.value == original)
+			}
+			session.unlock()
+		}
 		val first = main()
 		val second = repository.createSet("Second", normal)
 		val a = category("Favorite", first)
@@ -475,6 +546,14 @@ class CategorySetsRuntimeTest {
 		assertEquals(2, privateIds.size)
 		val privateSets = privateIds.map { repository.getCategorySet(it, privateSpace) }
 		assertEquals(setOf("Utama", "Second"), privateSets.map { it.title }.toSet())
+		assertEquals(
+			mapOf(a to "Utama / Favorite", b to "Second / Favorite"),
+			transfer.getNormalCategories().associate { it.id to it.title },
+		)
+		assertEquals(
+			privateIds.associateWith { "${repository.getCategorySet(it, privateSpace).title} / Favorite" },
+			transfer.getPrivateCategories().associate { it.id to it.title },
+		)
 		assertEquals(2, privateSets.map { it.syncKey }.toSet().size)
 		assertTrue(privateSets.none { target -> repository.getSets(normal).any { it.syncKey == target.syncKey } })
 		assertEquals(setOf(a, b), repository.getCategoriesIds(manga.id, normal))
