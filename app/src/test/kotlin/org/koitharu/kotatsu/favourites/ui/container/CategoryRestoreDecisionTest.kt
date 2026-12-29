@@ -23,20 +23,34 @@ class CategoryRestoreDecisionTest {
 			val other = FavouriteContentType.entries.single { it != type }
 			val visit = LocalShortcut(type)
 			val shortcut = MutableStateFlow<LocalShortcut?>(visit)
-			assertEquals(null, shortcut.hideShortcut(other))
-			val undo = checkNotNull(shortcut.hideShortcut(type))
+			val selected = MutableStateFlow(other)
+			assertEquals(null, shortcut.hideShortcut(selected))
+			selected.value = type
+			val undo = checkNotNull(shortcut.hideShortcut(selected))
 			assertFalse(checkNotNull(shortcut.value).visible)
 			undo()
 			assertTrue(shortcut.value === visit)
-			val late = checkNotNull(shortcut.hideShortcut(type))
+			val late = checkNotNull(shortcut.hideShortcut(selected))
 			undo()
 			assertFalse(checkNotNull(shortcut.value).visible)
 			shortcut.value = null
 			late()
 			assertEquals(null, shortcut.value)
 			shortcut.value = LocalShortcut(type)
-			checkNotNull(shortcut.hideShortcut(type))
+			checkNotNull(shortcut.hideShortcut(selected))
 			late()
+			assertFalse(checkNotNull(shortcut.value).visible)
+		}
+	}
+
+	@Test fun undoWhileViewingTheOtherTypeCannotRevealLocalOnReturn() {
+		for (type in FavouriteContentType.entries) {
+			val selected = MutableStateFlow(type)
+			val shortcut = MutableStateFlow<LocalShortcut?>(LocalShortcut(type))
+			val undo = checkNotNull(shortcut.hideShortcut(selected))
+			selected.value = FavouriteContentType.entries.single { it != type }
+			undo()
+			selected.value = type
 			assertFalse(checkNotNull(shortcut.value).visible)
 		}
 	}

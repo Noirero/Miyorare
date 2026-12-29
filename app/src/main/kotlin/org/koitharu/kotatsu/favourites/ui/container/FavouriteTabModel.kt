@@ -1,17 +1,20 @@
 package org.koitharu.kotatsu.favourites.ui.container
 
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import org.koitharu.kotatsu.favourites.domain.FavouriteContentType
 import org.koitharu.kotatsu.list.ui.model.ListModel
 
 // Identity distinguishes two visits to the same shelf and two successive Hide actions.
 internal class LocalShortcut(val type: FavouriteContentType, val visible: Boolean = true)
 
-internal fun MutableStateFlow<LocalShortcut?>.hideShortcut(type: FavouriteContentType): (() -> Unit)? {
+internal fun MutableStateFlow<LocalShortcut?>.hideShortcut(selected: StateFlow<FavouriteContentType>): (() -> Unit)? {
+	val type = selected.value
 	val visit = value?.takeIf { it.visible && it.type == type } ?: return null
 	val hidden = LocalShortcut(type, visible = false)
 	if (!compareAndSet(visit, hidden)) return null
-	return { compareAndSet(hidden, visit) }
+	// The snackbar can outlive a Manga/Novel switch within the same visit.
+	return { if (selected.value == type) compareAndSet(hidden, visit) }
 }
 
 internal data class FavouriteTabs(

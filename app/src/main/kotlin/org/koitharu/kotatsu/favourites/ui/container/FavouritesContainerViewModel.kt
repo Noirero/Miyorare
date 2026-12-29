@@ -435,9 +435,10 @@ class FavouritesContainerViewModel @Inject constructor(
 			categoryId == PRIVATE_IN_PROGRESS_CATEGORY_ID ||
 			categoryId == PRIVATE_COMPLETED_CATEGORY_ID
 		) {
-			val type = contentTypeStore.selectedType(favouriteSpace).value
+			val selected = contentTypeStore.selectedType(favouriteSpace)
+			val type = selected.value
 			val alreadyHidden = categoryId in displayPreferences.currentHiddenVirtualCategoryIds(favouriteSpace, type)
-			val undoShortcut = if (categoryId == LOCAL_FAVOURITES_CATEGORY_ID) showLocalShortcut.hideShortcut(type) else null
+			val undoShortcut = if (categoryId == LOCAL_FAVOURITES_CATEGORY_ID) showLocalShortcut.hideShortcut(selected) else null
 			if (alreadyHidden && undoShortcut == null) return
 			if (!alreadyHidden) displayPreferences.setVirtualCategoryVisible(favouriteSpace, type, categoryId, false)
 			val reverse = ReversibleHandle {
