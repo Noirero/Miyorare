@@ -749,7 +749,7 @@ class DownloadWorker @AssistedInject constructor(
 
 	/** Only an unclaimed, occupied name in a shared root can be skipped during selection. */
 	private suspend fun checkDestination(task: DownloadTask, file: File, preparing: Boolean = false): Boolean {
-		val boundary = checkNotNull(destinationStore.physicalBoundary(task.favouriteSpace))
+		val boundary = checkNotNull(destinationStore.physicalBoundary(task.favouriteSpace, forDownloads = true))
 		val active = checkNotNull(destinationStore.effectiveRoot(task.favouriteSpace)).canonicalFile
 		val path = file.canonicalPath
 		val owners = database.getFavouriteDownloadIndexDao().findEntriesByPaths(listOf(path, file.absolutePath))

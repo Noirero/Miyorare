@@ -667,7 +667,7 @@ class LocalMangaRepository @Inject constructor(
 
 	/** Check before parsing or registering an alias. A matching title or a global index hit is only a hint. */
 	internal suspend fun acceptsDownload(remote: Manga, space: FavouriteSpace, file: File): Boolean {
-		val boundary = downloadDestinationStore.physicalBoundary(space) ?: return false
+		val boundary = downloadDestinationStore.physicalBoundary(space, forDownloads = true) ?: return false
 		val path = runCatching { file.canonicalPath }.getOrNull() ?: return false
 		val dao = database.getFavouriteDownloadIndexDao()
 		val owners = dao.findEntriesByPaths(listOf(path, file.absoluteFile.normalize().path).distinct())
@@ -742,13 +742,19 @@ class LocalMangaRepository @Inject constructor(
 			chapters.addAll(0, confirmed)
 		}
 		val seen = chapters.mapTo(HashSet()) { it.id }
-		if (seen.containsAll(remoteIds) && original == null) return@withContext primary
+		// A numbered owner can already contain every chapter. Still check the original
+		// sibling before settling on the numbered copy for reading.
+		val numbered = primary?.file?.takeIf { original == null && it.name.endsWith("_1") }
+		var complete = seen.containsAll(remoteIds)
+		if (complete && numbered == null && original == null) return@withContext primary
 		val owner = database.getFavouriteDownloadIndexDao().findEntry(space.dbValue, remote.id)?.path?.let(::File)
 		val anchor = owner ?: primary?.file
 		var result = primary
-		for (root in roots) {
+		rootsLoop@ for (root in roots) {
 			for (folder in LocalMangaOutput.chapterDirectories(root, remote, owner)) {
-				if (seen.containsAll(remoteIds)) break
+				val isOriginal = numbered != null && numbered.name == "${folder.name}_1" &&
+					runCatching { numbered.parentFile?.canonicalFile == folder.parentFile?.canonicalFile }.getOrDefault(false)
+				if (complete && !isOriginal) continue
 				val copy = runCatchingCancellable {
 					if (!folder.isDirectory || folder.canonicalFile == primary?.file?.canonicalFile ||
 						!acceptsDownload(remote, space, folder)) return@runCatchingCancellable null
@@ -781,8 +787,15 @@ class LocalMangaRepository @Inject constructor(
 					if (safe.isEmpty()) return@runCatchingCancellable null
 					local.copy(manga = local.manga.copy(chapters = safe))
 				}.getOrNull() ?: continue
+				if (isOriginal) {
+					val ids = copy.manga.chapters.orEmpty().mapTo(HashSet()) { it.id }
+					chapters.removeAll { it.id in ids }
+					seen.removeAll(ids)
+				}
 				if (result == null) result = copy
 				for (chapter in copy.manga.chapters.orEmpty()) if (seen.add(chapter.id)) chapters += chapter
+				complete = seen.containsAll(remoteIds)
+				if (complete && (numbered == null || isOriginal)) break@rootsLoop
 			}
 		}
 		result?.let { it.copy(manga = it.manga.copy(chapters = chapters)) }
