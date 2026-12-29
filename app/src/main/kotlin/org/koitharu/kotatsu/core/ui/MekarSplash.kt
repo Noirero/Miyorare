@@ -36,7 +36,7 @@ internal fun FragmentActivity.installMekarSplash(): () -> Boolean {
 		val images = petals
 		petals = null
 		loading.cancel()
-		if (images == null || icon == null || icon.width == 0 || icon.height == 0 ||
+		if (images == null || splash.width == 0 || splash.height == 0 ||
 			isFinishing || isDestroyed || !ValueAnimator.areAnimatorsEnabled()
 		) {
 			splash.remove()
@@ -44,7 +44,8 @@ internal fun FragmentActivity.installMekarSplash(): () -> Boolean {
 		}
 
 		val flower = MekarView(this, images)
-		flower.layout(icon.left, icon.top, icon.right, icon.bottom)
+		// The platform icon box varies by launcher and may clip a window-sized bloom.
+		flower.layout(0, 0, splash.width, splash.height)
 		splash.overlay.add(flower)
 		animator.duration = durationMs.toLong()
 		animator.interpolator = LinearInterpolator()
@@ -52,8 +53,7 @@ internal fun FragmentActivity.installMekarSplash(): () -> Boolean {
 			val ms = it.animatedValue as Int
 			flower.elapsed = ms
 			flower.invalidate()
-			// Crossfade the compact starting icon into the five leading petals.
-			icon.alpha = 1f - (ms / 245f).coerceAtMost(1f)
+			icon?.alpha = 1f - (ms / 245f).coerceAtMost(1f)
 			val t = it.animatedFraction
 			splash.alpha = 1f - t * t * t
 			obscured = splash.alpha > .5f
@@ -97,7 +97,7 @@ private class MekarView(context: Context, private val petals: List<Bitmap>) : Vi
 	var elapsed = 0
 
 	override fun onDraw(canvas: Canvas) {
-		val unit = minOf(width, height) * (307f / 576f) / 512f
+		val unit = MekarBloom.scaleForWindow(width, height)
 		canvas.save()
 		canvas.translate(width * .5f, height * .5f)
 		for (i in petals.indices) {

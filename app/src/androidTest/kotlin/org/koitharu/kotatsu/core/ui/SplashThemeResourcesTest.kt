@@ -28,6 +28,9 @@ class SplashThemeResourcesTest {
         if (!preview) {
             val petals = requireNotNull(decodeMekarPetals(app.resources))
             assertEquals(10, petals.size)
+            val left = petals.indices.minOf { MekarBloom.x[it] }
+            val right = petals.indices.maxOf { MekarBloom.x[it] + petals[it].width }
+            assertEquals(320f, (right - left) * MekarBloom.scaleForWindow(1000, 2000), .01f)
             petals.forEachIndexed { i, bitmap ->
                 assertTrue(MekarBloom.x[i] + bitmap.width <= 512)
                 assertTrue(MekarBloom.y[i] + bitmap.height <= 512)

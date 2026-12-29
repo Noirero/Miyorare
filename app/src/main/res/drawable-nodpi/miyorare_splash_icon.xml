@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- A small static flower while Android starts the process, before Canvas is available. -->
+<!-- Android controls the starting icon bounds until the app can draw the petals. -->
 <inset xmlns:android="http://schemas.android.com/apk/res/android"
     android:drawable="@drawable/ic_launcher_main_foreground"
-    android:inset="30%" />
+    android:inset="@fraction/miyorare_splash_inset" />

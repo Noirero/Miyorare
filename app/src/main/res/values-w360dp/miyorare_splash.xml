@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <dimen name="miyorare_splash_size">130dp</dimen>
+    <fraction name="miyorare_splash_inset">9%</fraction>
+</resources>
