@@ -719,6 +719,87 @@ class DownloadMaintenanceRegressionTest {
 		}
 	}
 
+	// Use the real destination preferences and isolate this install's one-shot setup state.
+	private fun setupDestinations(fresh: Boolean): DownloadDestinationStore {
+		val isolated = object : android.content.ContextWrapper(context) {
+			override fun getNoBackupFilesDir() = folder("install")
+		}
+		if (fresh) DownloadDestinationStore.initializeUnusedFallback(isolated)
+		return DownloadDestinationStore(isolated, settings)
+	}
+
+	@Test fun selectingNormalBeforePrivateKeepsTheOriginalSidecarFreeChapter() = runBlocking {
+		val normal = FavouriteSpace.NORMAL
+		val privateSpace = FavouriteSpace.PRIVATE
+		val sd = folder("card")
+		val original = folder("card/downloads/Maintenance")
+		val archive = File(original, "Chapter 1.cbz")
+		writeOfflinePage(archive)
+		val bytes = archive.readBytes()
+		val remote = remote()
+		data.storeManga(remote, replaceExisting = true, detailsFetched = true)
+		prefs.edit(commit = true) { remove(DownloadDestinationStore.KEY_PRIVATE_DOWNLOAD_ROOT) }
+		val first = setupDestinations(fresh = true)
+		first.setRoot(normal, sd)
+		assertFalse(requireNotNull(first.physicalBoundary(normal)).allowsFile(original))
+		val sections = setOf(BackupSection.SETTINGS)
+		val snapshot = ByteArrayOutputStream()
+		ZipOutputStream(snapshot).use { backup.createBackup(it, null, sections) }
+		prefs.edit(commit = true) { remove(AppSettings.KEY_LOCAL_STORAGE) }
+		ZipInputStream(snapshot.toByteArray().inputStream()).use {
+			val restored = backup.restoreBackup(it, sections, null)
+			assertTrue(restored.failures.toString(), restored.isAllSuccess)
+		}
+		// Recreate the store between selections, as on a process restart.
+		val next = setupDestinations(fresh = false)
+		assertEquals(sd, next.effectiveRoot(normal))
+		next.setRoot(privateSpace, folder("vault"))
+		assertFalse(sd in next.readableRoots(privateSpace))
+		val saved = requireNotNull(resolver.findSavedManga(remote, normal, forExhentaiDetails = true))
+		assertEquals(original, saved.file.canonicalFile)
+		val chapter = saved.manga.chapters!!.single()
+		assertEquals(archive, DownloadIndexRepair.artifact(original, chapter))
+		assertOfflinePage(chapter)
+		assertNull(resolver.findSavedManga(remote, privateSpace, forExhentaiDetails = true))
+		val boundary = requireNotNull(next.physicalBoundary(normal))
+		LocalMangaOutput.getOrCreate(sd, remote, DownloadFormat.MULTIPLE_CBZ) {
+			boundary.canPrepareTarget(it, owned = false)
+		}.use { assertEquals(original, it.rootFile) }
+		assertFalse(File(sd, "downloads/Maintenance_1").exists())
+		assertArrayEquals(bytes, archive.readBytes())
+	}
+
+	@Test fun sharedOrUnprovenDestinationsStillRequireOwnershipAfterPrivateMoves() {
+		val normal = FavouriteSpace.NORMAL
+		val privateSpace = FavouriteSpace.PRIVATE
+		for (case in listOf("upgrade", "worker", "explicit", "follow", "history", "restore", "changed")) {
+			val sd = folder("$case/card")
+			prefs.edit(commit = true) {
+				remove(DownloadDestinationStore.KEY_PRIVATE_DOWNLOAD_ROOT)
+				putString(AppSettings.KEY_LOCAL_STORAGE, root.path)
+				remove("private_download_legacy_roots")
+			}
+			val store = setupDestinations(fresh = case != "upgrade")
+			if (case != "restore") store.setRoot(normal, sd)
+			when (case) {
+				"worker" -> store.invalidateUnusedFallback()
+				"explicit" -> store.setRoot(privateSpace, sd)
+				"follow" -> store.setRoot(privateSpace, null)
+				"history" -> prefs.edit(commit = true) { putStringSet("private_download_legacy_roots", setOf(sd.path)) }
+				"restore" -> prefs.edit(commit = true) { putString(AppSettings.KEY_LOCAL_STORAGE, sd.path) }
+				"changed" -> prefs.edit(commit = true) { putString(AppSettings.KEY_LOCAL_STORAGE, folder("changed/other").path) }
+			}
+			val active = requireNotNull(store.effectiveRoot(normal))
+			val book = File(active, "downloads/Maintenance").apply { check(mkdirs()) }
+			store.setRoot(privateSpace, folder("$case/vault"))
+			val boundary = requireNotNull(store.physicalBoundary(normal))
+			assertTrue(case, active in store.readableRoots(privateSpace))
+			assertFalse(case, boundary.allowsFile(book))
+			assertFalse(case, boundary.canPrepareTarget(book, owned = false))
+			assertTrue(case, boundary.allowsFile(book, owned = true))
+		}
+	}
+
 	@Test fun classicReadsOriginalAndNumberedChaptersWithoutTransferringOwnership() = runBlocking {
 		settings.setMiyorareDesignStyle(MiyorareDesignStyle.CLASSIC)
 		assertTrue(settings.saveMangaDetailsVisualStyle(MangaDetailsVisualStyle.CLASSIC))
