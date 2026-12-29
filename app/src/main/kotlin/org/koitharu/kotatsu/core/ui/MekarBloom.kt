@@ -29,6 +29,11 @@ internal class MekarBloom {
 	}
 
 	companion object {
+		// The settled artwork spans x = [10, 502) on the 512 px canvas.
+		// Leave room for the bounce in unusually short split-screen windows.
+		fun scaleForWindow(width: Int, height: Int): Float =
+			minOf(width * .32f, height * .85f) / 492f
+
 		val x = intArrayOf(309, 344, 203, 10, 97, 196, 266, 259, 97, 10)
 		val y = intArrayOf(44, 260, 351, 260, 44, 0, 150, 262, 264, 150)
 		private val delays = intArrayOf(144, 170, 206, 188, 158, 0, 28, 64, 84, 43)

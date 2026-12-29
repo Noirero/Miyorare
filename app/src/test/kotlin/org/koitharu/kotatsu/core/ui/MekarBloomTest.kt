@@ -5,6 +5,18 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MekarBloomTest {
+	@Test fun visibleFlowerSpans32PercentOfWindowWidth() {
+		for ((width, height) in listOf(896 to 2000, 1080 to 2400, 1600 to 2560, 2400 to 1080)) {
+			val scale = MekarBloom.scaleForWindow(width, height)
+			assertEquals(width * .32f, 492f * scale, .01f)
+		}
+	}
+
+	@Test fun shortWindowsHaveRoomForThePetalBounce() {
+		val scale = MekarBloom.scaleForWindow(1800, 400)
+		assertTrue(scale > 0f && 512f * scale * 1.035f < 400f)
+	}
+
 	@Test fun frontPetalsOpenFirstAndAllPetalsSettleAtTheOriginalSize() {
 		val bloom = MekarBloom()
 		for (i in 0 until 10) {
