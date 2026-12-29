@@ -2,13 +2,15 @@ package org.koitharu.kotatsu.core.ui
 
 import android.content.Context
 import android.graphics.Color
-import android.graphics.drawable.AnimatedImageDrawable
+import android.graphics.drawable.InsetDrawable
+import android.graphics.drawable.LayerDrawable
 import android.os.Build
 import android.view.ContextThemeWrapper
 import androidx.core.content.res.use
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.filters.SdkSuppress
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.koitharu.kotatsu.BuildConfig
 import org.koitharu.kotatsu.R
@@ -21,9 +23,16 @@ class SplashThemeResourcesTest {
         val app = ApplicationProvider.getApplicationContext<Context>()
         val icon = requireNotNull(app.getDrawable(R.drawable.miyorare_splash_icon))
         val preview = BuildConfig.BUILD_TYPE == "preview"
-        assertEquals(!preview, icon is AnimatedImageDrawable)
+        assertTrue(if (preview) icon is LayerDrawable else icon is InsetDrawable)
         assertEquals(if (preview) 450 else 954, app.resources.getInteger(R.integer.launcher_bloom_duration))
-        if (icon is AnimatedImageDrawable) assertEquals(0, icon.repeatCount)
+        if (!preview) {
+            val petals = requireNotNull(decodeMekarPetals(app.resources))
+            assertEquals(10, petals.size)
+            petals.forEachIndexed { i, bitmap ->
+                assertTrue(MekarBloom.x[i] + bitmap.width <= 512)
+                assertTrue(MekarBloom.y[i] + bitmap.height <= 512)
+            }
+        }
     }
 
     @Test fun fixedLightAndDarkStylesPreserveTheExistingSplashIcon() {
