@@ -12,8 +12,10 @@ import android.graphics.drawable.LayerDrawable
 import android.os.Build
 import android.os.Looper
 import android.view.ContextThemeWrapper
+import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.widget.FrameLayout
 import android.widget.ImageView
 import androidx.activity.ComponentActivity
 import androidx.core.content.res.use
@@ -25,6 +27,7 @@ import androidx.test.filters.SdkSuppress
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.koitharu.kotatsu.BuildConfig
@@ -95,6 +98,45 @@ class SplashThemeResourcesTest {
                 if (ValueAnimator.areAnimatorsEnabled()) assertTrue("No native frame", flower.hasFrame)
             }
         }
+    }
+
+    @Test fun exitClearsTheCenterBeforeRevealingThePageEvenWithAnimatorsDisabled() {
+        val app = ApplicationProvider.getApplicationContext<Context>()
+        val splash = app.getColor(R.color.miyorare_splash_background)
+        val page = app.getThemeColor(android.R.attr.colorBackground, splash)
+        val overlay = FrameLayout(app).apply { setBackgroundColor(splash) }
+        val tint = ColorDrawable(page)
+        overlay.foreground = tint
+        val still = ImageView(app).apply {
+            setImageBitmap(Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888).apply {
+                eraseColor(splash)
+                setPixel(4, 4, Color.WHITE)
+            })
+        }
+        overlay.addView(still, FrameLayout.LayoutParams(8, 8, Gravity.CENTER))
+        val size = View.MeasureSpec.makeMeasureSpec(16, View.MeasureSpec.EXACTLY)
+        overlay.measure(size, size)
+        overlay.layout(0, 0, 16, 16)
+        val frame = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(frame)
+        val channels = listOf<(Int) -> Int>(Color::red, Color::green, Color::blue)
+        for (step in 0..100) {
+            MekarExit.applyFrame(step / 100f, overlay, still, tint)
+            overlay.draw(canvas)
+            // Compositing the same background twice can round a channel by one level.
+            val outside = frame.getPixel(0, 0)
+            val edge = frame.getPixel(4, 4)
+            for (channel in channels) {
+                assertEquals("Bitmap edge at $step", channel(outside).toDouble(), channel(edge).toDouble(), 1.0)
+            }
+            if (step == 0) assertNotEquals(frame.getPixel(0, 0), frame.getPixel(8, 8))
+            if (overlay.alpha < 1f) {
+                assertEquals("Logo over page at $step", 0f, still.alpha, 0f)
+                assertEquals(frame.getPixel(0, 0), frame.getPixel(8, 8))
+            }
+        }
+        assertEquals(0f, overlay.alpha, 0f)
+        assertEquals(page, frame.getPixel(0, 0))
     }
 
     @Test fun canvasStartsEmptyAndSettlesOnTheFullyOpenFlower() {

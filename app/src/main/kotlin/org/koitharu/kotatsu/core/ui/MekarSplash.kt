@@ -8,6 +8,7 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.PixelFormat
+import android.graphics.drawable.ColorDrawable
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.SystemClock
@@ -39,6 +40,21 @@ internal const val EXTRA_MEKAR_LAUNCH = "org.koitharu.kotatsu.extra.MEKAR_LAUNCH
 internal fun mekarBackgroundAttr(night: Boolean) =
 	if (night) android.R.attr.colorBackground else materialR.attr.colorSurfaceInverse
 
+// One clock keeps the handoff ordered even if a busy frame skips the crossover.
+internal object MekarExit {
+	const val DURATION_MS = 150L
+	private const val CROSSOVER = .4f
+
+	fun flowerAlpha(progress: Float) = (1f - progress / CROSSOVER).coerceAtLeast(0f)
+	fun overlayAlpha(progress: Float) = ((1f - progress) / (1f - CROSSOVER)).coerceAtMost(1f)
+
+	fun applyFrame(progress: Float, overlay: FrameLayout, still: ImageView, tint: ColorDrawable) {
+		still.alpha = flowerAlpha(progress)
+		tint.alpha = (255 * progress).toInt()
+		overlay.alpha = overlayAlpha(progress)
+	}
+}
+
 internal fun ComponentActivity.installMekarSplash() {
 	// Keep the surface outside android.R.id.content: AppCompat replaces its children
 	// when the launcher installs the main layout after the first traversal.
@@ -50,10 +66,11 @@ internal fun ComponentActivity.installMekarSplash() {
 	val wrap = ViewGroup.LayoutParams.WRAP_CONTENT
 	overlay.addView(flower, FrameLayout.LayoutParams(wrap, wrap, Gravity.CENTER))
 	val dismiss = object : DefaultLifecycleObserver, Runnable, ViewTreeObserver.OnPreDrawListener {
+		val exit = ValueAnimator.ofFloat(0f, 1f)
 		val timeout = Runnable { if (!flower.hasFrame) run() }
 		val reveal = Runnable {
 			overlay.viewTreeObserver.removeOnPreDrawListener(this)
-			overlay.animate().alpha(0f).setDuration(150L).withEndAction(this).start()
+			exit.start()
 		}
 		override fun onPause(owner: LifecycleOwner) = run()
 		override fun onDestroy(owner: LifecycleOwner) = run()
@@ -61,7 +78,8 @@ internal fun ComponentActivity.installMekarSplash() {
 			overlay.removeCallbacks(timeout)
 			overlay.removeCallbacks(reveal)
 			overlay.viewTreeObserver.removeOnPreDrawListener(this)
-			overlay.animate().cancel()
+			exit.removeAllListeners()
+			exit.cancel()
 			lifecycle.removeObserver(this)
 			flower.stop()
 			content.removeView(overlay)
@@ -81,10 +99,18 @@ internal fun ComponentActivity.installMekarSplash() {
 					if (overlay.parent == null) return@postOnAnimation
 					flower.stop()
 					overlay.removeView(flower)
+					// Tint the whole frame, including the background baked into the bitmap.
+					// Changing only the overlay background would expose a dark square in light mode.
+					val tint = ColorDrawable(getThemeColor(android.R.attr.colorBackground, color))
+					tint.alpha = 0
+					overlay.foreground = tint
+					exit.duration = MekarExit.DURATION_MS
+					exit.addUpdateListener { MekarExit.applyFrame(it.animatedFraction, overlay, still, tint) }
+					exit.doOnEnd { run() }
 					overlay.viewTreeObserver.addOnPreDrawListener(this)
 					overlay.invalidate()
-					// Fail open if the first screen never supplies its background.
-					overlay.postDelayed(reveal, 1000L)
+					// Give a late wallpaper at most one exit duration to arrive.
+					overlay.postDelayed(reveal, MekarExit.DURATION_MS)
 				}
 			}
 		}
