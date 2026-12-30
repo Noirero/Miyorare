@@ -1,0 +1,46 @@
+name: Android 15 cellular boot comparison
+on:
+  push:
+    branches: [ci/cellular-1305-ab]
+
+permissions:
+  actions: read
+  contents: read
+  pull-requests: read
+
+jobs:
+  compare:
+    if: github.repository == 'Noirero/Miyorare' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - name: Verify the PR and original runtime inputs from run 52729322358, attempt 1
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api repos/Noirero/Miyorare/pulls/1305 | jq -e '
+            .state == "open" and .head.sha == "e6511dfa974b60f8e5ded5b4deeb63fa521006ee" and
+            .base.ref == "Amain2" and .base.sha == "bcad1fec645a730f8db3467ad43f25e5e2533667"'
+          gh api repos/Noirero/Miyorare/actions/artifacts/18232064140/zip > inputs.zip
+          echo '6f391a0c9136a8e7eb1ff3663c97114e223789a74b15a2382b866186e1adecfc  inputs.zip' | sha256sum -c -
+          unzip -p inputs.zip app/build/outputs/apk/debug/app-debug.apk > app.apk
+          unzip -p inputs.zip app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk > test.apk
+          echo '9cec2f9daa62e84a9d83d073ac66b395fdebd12a6b1dbbd6679202daca9aba29  app.apk' | sha256sum -c -
+          echo 'c446a46e559c5b63a659882b0a025adc7fd39570f36e180ac96ba10367c7c557  test.apk' | sha256sum -c -
+      - run: sudo chmod 666 /dev/kvm
+      - name: Generate one clean Quick Boot image using the PR configuration
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_2
+          disable-animations: false
+          emulator-options: -no-window -gpu lavapipe -noaudio -no-boot-anim -camera-back none
+          script: echo "Clean boot complete"
+      - name: Compare snapshot and cold boot on the same host
+        run: python3 -u .github/scripts/cellular_1305.py
