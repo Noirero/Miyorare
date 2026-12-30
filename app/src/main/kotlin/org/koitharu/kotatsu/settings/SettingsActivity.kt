@@ -80,8 +80,7 @@ class SettingsActivity :
 		get() = viewBinding.containerMaster != null
 
 	private val isPrivateSettings: Boolean
-		get() = intent?.action == AppRouter.ACTION_PRIVATE_FAVOURITES_SETTINGS ||
-			intent?.action == AppRouter.ACTION_PRIVATE_EXTENSIONS_SETTINGS
+		get() = intent?.action == AppRouter.ACTION_PRIVATE_EXTENSIONS_SETTINGS
 
 	private val viewModel: SettingsSearchViewModel by viewModels()
 
@@ -95,6 +94,8 @@ class SettingsActivity :
 	}
 
 	override fun onCreate(savedInstanceState: Bundle?) {
+		// Old shortcuts must resolve to ordinary Settings before the base host selects its theme.
+		if (intent.action == AppRouter.ACTION_PRIVATE_FAVOURITES_SETTINGS) intent.action = null
 		if (isPrivateSettings) {
 			window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
 		}
@@ -122,14 +123,6 @@ class SettingsActivity :
 	}
 
 	override fun isPrivateVaultContent(): Flow<Boolean> = flowOf(isPrivateSettings)
-
-	internal fun refreshPrivateFavouritesSettingsChrome() {
-		if (intent?.action == AppRouter.ACTION_PRIVATE_FAVOURITES_SETTINGS &&
-			settings.miyorareDesignStyle == MiyorareDesignStyle.MODERN &&
-			supportFragmentManager.findFragmentById(R.id.container) is PrivateFavouritesSettingsFragment) {
-			applyModernSettingsChrome(visualEffectPreferences.level.value)
-		}
-	}
 
 	/** Normal Modern Settings shares the blurred Favourites wallpaper; Private keeps its own surface. */
 	private fun applyModernSettingsChrome(level: VisualEffectLevel) {
@@ -243,6 +236,7 @@ class SettingsActivity :
     }
 
 	fun openFragment(fragmentClass: Class<out Fragment>, args: Bundle?, isFromRoot: Boolean) {
+		if (fragmentClass == PrivateFavouritesSettingsFragment::class.java) return
 		viewModel.discardSearch()
 		val fm = supportFragmentManager
 		val current = fm.findFragmentById(R.id.container)
@@ -291,7 +285,6 @@ class SettingsActivity :
 			WhatsNewDestinationRouter.ACTION_OPEN -> FeatureDestination.parse(
 				intent.getStringExtra(WhatsNewDestinationRouter.EXTRA_DESTINATION),
 			)?.let(WhatsNewDestinationRouter::settingsFragment)
-			AppRouter.ACTION_PRIVATE_FAVOURITES_SETTINGS -> PrivateFavouritesSettingsFragment()
 			AppRouter.ACTION_PRIVATE_EXTENSIONS_SETTINGS -> ExtensionsSettingsFragment()
 			AppRouter.ACTION_APP_FONT_SETTINGS -> FontSettingsFragment()
 			AppRouter.ACTION_READER -> ReaderSettingsFragment()

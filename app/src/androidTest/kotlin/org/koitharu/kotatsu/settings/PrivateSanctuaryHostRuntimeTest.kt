@@ -1,9 +1,24 @@
 package org.koitharu.kotatsu.settings
 
+import android.content.ContextWrapper
 import android.content.Intent
+import android.content.pm.ActivityInfo
+import android.content.res.Configuration as DeviceConfiguration
+import android.net.Uri
 import android.os.SystemClock
 import android.util.Log
 import android.view.WindowManager
+import androidx.compose.ui.test.assertHasClickAction
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasAnyDescendant
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.preference.PreferenceManager
@@ -12,6 +27,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import androidx.work.Configuration
 import androidx.work.WorkManager
 import com.google.android.material.bottomnavigation.BottomNavigationView
+import dagger.hilt.android.testing.BindValue
 import dagger.hilt.android.testing.HiltAndroidRule
 import dagger.hilt.android.testing.HiltAndroidTest
 import kotlinx.coroutines.CoroutineScope
@@ -22,7 +38,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
+import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -32,8 +50,11 @@ import org.koitharu.kotatsu.core.nav.AppRouter
 import org.koitharu.kotatsu.core.network.BaseHttpClient
 import org.koitharu.kotatsu.core.prefs.MiyorareAppearance
 import org.koitharu.kotatsu.core.prefs.MiyorareDesignStyle
+import org.koitharu.kotatsu.core.prefs.MiyorareModernPaletteSource
+import org.koitharu.kotatsu.core.prefs.MiyorareThemePreset
 import org.koitharu.kotatsu.core.prefs.PrivateFavouritesThemePreset
 import org.koitharu.kotatsu.core.ui.MiyorarePrivateFavouritesHeaderDrawable
+import org.koitharu.kotatsu.core.ui.miyorareViewPaletteFromPreferences
 import org.koitharu.kotatsu.favourites.data.EXTRA_FAVOURITE_SPACE
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.favourites.ui.FavouritesActivity
@@ -41,6 +62,9 @@ import org.koitharu.kotatsu.favourites.ui.PrivateWorkspaceFragment
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesProtection
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSecurityStore
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSession
+import org.koitharu.kotatsu.main.ui.protect.ProtectActivity
+import org.koitharu.kotatsu.settings.search.SettingsSearchHelper
+import java.io.File
 import java.util.concurrent.ConcurrentLinkedQueue
 import javax.inject.Inject
 import javax.inject.Provider
@@ -48,13 +72,23 @@ import javax.inject.Provider
 /** Actual hosts, synthetic test-session state only. Never relax window capture to collect evidence. */
 @HiltAndroidTest
 class PrivateSanctuaryHostRuntimeTest {
-	@get:Rule val hilt = HiltAndroidRule(this)
-	@Inject lateinit var security: PrivateFavouritesSecurityStore
+	@get:Rule(order = 0) val hilt = HiltAndroidRule(this)
+	@get:Rule(order = 1) val compose = createEmptyComposeRule()
+	private val securityDir = File(context.cacheDir, "private-host-${System.nanoTime()}")
+	private val isolated = object : ContextWrapper(context) {
+		override fun getNoBackupFilesDir() = securityDir
+	}
+	@BindValue @JvmField val security = PrivateFavouritesSecurityStore(isolated)
 	@Inject lateinit var session: PrivateFavouritesSession
 	@Inject @BaseHttpClient lateinit var baseHttpClient: Provider<OkHttpClient>
 
 	private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
 	private val context get() = instrumentation.targetContext
+
+	@After fun cleanUp() {
+		instrumentation.runOnMainSync { ProcessLifecycleOwner.get().lifecycle.removeObserver(session) }
+		securityDir.deleteRecursively()
+	}
 
 	@Before
 	fun setUp() {
@@ -88,32 +122,164 @@ class PrivateSanctuaryHostRuntimeTest {
 			awaitWorkspace(scenario, settings = true, fade = true)
 			scenario.recreate()
 			awaitWorkspace(scenario, settings = true, fade = true)
+			scenario.onActivity { it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE }
+			await {
+				var landscape = false
+				scenario.onActivity { landscape = it.resources.configuration.orientation == DeviceConfiguration.ORIENTATION_LANDSCAPE }
+				landscape
+			}
+			awaitWorkspace(scenario, settings = true, fade = true)
+			scenario.onActivity { selectTheme(PrivateFavouritesThemePreset.CYAN) }
+			awaitWorkspace(scenario, settings = true, fade = true)
+			compose.onNodeWithText(context.getString(R.string.private_favourites_security)).assertHasClickAction()
 			scenario.onActivity {
 				assertTrue(session.isUnlocked.value)
 				assertTrue(it.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
+				it.onBackPressedDispatcher.onBackPressed()
+			}
+			awaitWorkspace(scenario, settings = false, fade = false)
+		}
+	}
+
+	@Test
+	fun generalSettingsRejectsLegacyActionAndStaleSearchResultsEvenWhenUnlocked() = withPrivateFixture {
+		val index = SettingsSearchHelper(context).inflatePreferences()
+		assertTrue(index.any { it.fragmentClass == PrivacySecuritySettingsFragment::class.java })
+		assertFalse(index.any { it.key == "private_favourites" || it.fragmentClass == PrivateFavouritesSettingsFragment::class.java })
+		for (locked in listOf(true, false)) {
+			if (locked) session.lock() else session.unlock()
+			val intent = Intent(context, SettingsActivity::class.java).setAction(AppRouter.ACTION_PRIVATE_FAVOURITES_SETTINGS)
+			ActivityScenario.launch<SettingsActivity>(intent).use { scenario ->
+				scenario.onActivity {
+					val fm = it.supportFragmentManager
+					assertFalse(fm.fragments.any { f -> f is PrivateFavouritesSettingsFragment })
+					it.openFragment(PrivacySecuritySettingsFragment::class.java, null, true)
+					fm.executePendingTransactions()
+					for (fromRoot in listOf(true, false)) {
+						it.openFragment(PrivateFavouritesSettingsFragment::class.java, null, fromRoot)
+						fm.executePendingTransactions()
+						assertTrue(fm.findFragmentById(R.id.container) is PrivacySecuritySettingsFragment)
+						assertFalse(fm.findFragmentById(R.id.container_master) is PrivateFavouritesSettingsFragment)
+					}
+				}
+				scenario.recreate()
+				scenario.onActivity {
+					val config = it.resources.configuration
+					if (config.screenWidthDp >= 840 ||
+						(config.screenWidthDp >= 600 && config.orientation == DeviceConfiguration.ORIENTATION_LANDSCAPE)
+					) {
+						assertTrue(it.supportFragmentManager.findFragmentById(R.id.container_master) is RootSettingsFragment)
+					}
+				}
+				compose.onNodeWithText(context.getString(R.string.screenshots_policy)).assertExists()
+				compose.onNodeWithText(context.getString(R.string.private_favourites)).assertDoesNotExist()
+				compose.onNodeWithText(context.getString(R.string.private_favourites_security)).assertDoesNotExist()
+				assertEquals(!locked, session.isUnlocked.value)
 			}
 		}
 	}
 
 	@Test
-	fun dedicatedSettingsRouteRemainsPrivateAndSecureOnThemeSwitch() = withPrivateFixture {
-		val intent = Intent(context, SettingsActivity::class.java).setAction(AppRouter.ACTION_PRIVATE_FAVOURITES_SETTINGS)
+	fun viewIntentAndRestoredFragmentCannotRenderPrivateValues() = withPrivateFixture {
+		val intent = Intent(context, SettingsActivity::class.java)
+			.setAction(Intent.ACTION_VIEW).setData(Uri.parse("miyorare://private_favourites"))
 		ActivityScenario.launch<SettingsActivity>(intent).use { scenario ->
-			await {
-				var ready = false
-				scenario.onActivity {
-					ready = it.supportFragmentManager.findFragmentById(R.id.container) is PrivateFavouritesSettingsFragment
-				}
-				ready
-			}
-			scenario.onActivity { selectTheme(PrivateFavouritesThemePreset.CYAN) }
-			instrumentation.waitForIdleSync()
 			scenario.onActivity {
-				assertTrue(it.supportFragmentManager.findFragmentById(R.id.container) is PrivateFavouritesSettingsFragment)
-				assertTrue(session.isUnlocked.value)
-				assertTrue(it.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
+				val fm = it.supportFragmentManager
+				assertFalse(fm.fragments.any { f -> f is PrivateFavouritesSettingsFragment })
+				// Bypass the router, as FragmentManager does when restoring an old back stack.
+				val stale = PrivateFavouritesSettingsFragment()
+				fm.beginTransaction().replace(R.id.container, stale).commitNow()
+				assertTrue(stale.view == null)
+			}
+			await { scenario.state == Lifecycle.State.DESTROYED }
+		}
+	}
+
+	@Test
+	fun firstSetupAndCancelledPinLeaveManagementClosedUntilUnlock() = withPrivateFixture {
+		security.protection = PrivateFavouritesProtection.PIN
+		session.lock()
+		val intent = Intent(context, ProtectActivity::class.java)
+			.putExtra(ProtectActivity.EXTRA_PRIVATE_FAVOURITES, true)
+			.putExtra(ProtectActivity.EXTRA_OPEN_PRIVATE_ON_SUCCESS, false)
+		assertFalse(security.isConfigured)
+		val pin = kotlin.random.Random.nextInt(100000, 1000000).toString()
+		ActivityScenario.launch<ProtectActivity>(intent).use { scenario ->
+			compose.onNodeWithText(context.getString(R.string.create_pin)).assertExists()
+			compose.onNodeWithText(context.getString(R.string.private_favourites_security)).assertDoesNotExist()
+			assertFalse(session.isUnlocked.value)
+			// The unlock field in the activity behind the setup dialog must stay untouched.
+			fun enterPin(title: Int, button: Int) {
+				val setup = hasAnyAncestor(hasAnyDescendant(hasText(context.getString(title))))
+				compose.onNode(hasSetTextAction() and setup).performTextInput(pin)
+				compose.onNodeWithText(context.getString(button)).performClick()
+			}
+			enterPin(R.string.create_pin, R.string.next)
+			enterPin(R.string.confirm_pin, R.string.confirm)
+			await { scenario.state == Lifecycle.State.DESTROYED }
+			assertTrue(security.isConfigured && session.isUnlocked.value)
+		}
+		session.lock()
+		ActivityScenario.launch<ProtectActivity>(intent).use { scenario ->
+			compose.onNodeWithText(context.getString(android.R.string.cancel)).performClick()
+			await { scenario.state == Lifecycle.State.DESTROYED }
+			assertFalse(session.isUnlocked.value)
+		}
+		ActivityScenario.launch<ProtectActivity>(intent).use { scenario ->
+			compose.onNode(hasSetTextAction()).performTextInput(pin)
+			compose.onNodeWithText(context.getString(R.string.unlock_app)).performClick()
+			await { scenario.state == Lifecycle.State.DESTROYED }
+			assertTrue(session.isUnlocked.value)
+		}
+		val workspace = Intent(context, FavouritesActivity::class.java)
+			.putExtra(EXTRA_FAVOURITE_SPACE, FavouriteSpace.PRIVATE.dbValue)
+		ActivityScenario.launch<FavouritesActivity>(workspace).use { scenario ->
+			navigate(scenario, R.id.private_nav_settings)
+			awaitWorkspace(scenario, settings = true, fade = true)
+			compose.onNodeWithText(context.getString(R.string.private_favourites_security)).assertHasClickAction()
+			compose.onNodeWithText(context.getString(R.string.private_favourites_allow_screenshots)).performScrollTo().performClick()
+			scenario.onActivity {
+				// A new process has the persisted mode but no in-memory grant.
+				val fresh = PrivateFavouritesSession(PrivateFavouritesSecurityStore(isolated))
+				try {
+					assertFalse(fresh.Access().isValid())
+				} finally {
+					ProcessLifecycleOwner.get().lifecycle.removeObserver(fresh)
+				}
+				session.lock()
+			}
+			await { scenario.state == Lifecycle.State.DESTROYED }
+			assertFalse(session.isUnlocked.value)
+			assertFalse(security.allowPrivateScreenshots)
+		}
+	}
+
+	@Test
+	fun followNormalUsesActiveCustomRedAndEmeraldInPrivateSettings() = withPrivateFixture {
+		val prefs = PreferenceManager.getDefaultSharedPreferences(context)
+		val colors = mutableSetOf<Int>()
+		for (preset in listOf(MiyorareThemePreset.CUSTOM, MiyorareThemePreset.EMERALD)) {
+			prefs.edit().putString(MiyorareAppearance.KEY_THEME_PRESET, preset.name)
+				.putString(MiyorareAppearance.KEY_CUSTOM_ACCENT, "#D62232")
+				.putString(MiyorareAppearance.KEY_MODERN_PALETTE_SOURCE, MiyorareModernPaletteSource.MATCH_THEME.name)
+				.putString(MiyorareAppearance.KEY_PRIVATE_FAVOURITES_THEME, PrivateFavouritesThemePreset.FOLLOW_NORMAL.name)
+				.commit()
+			val intent = Intent(context, FavouritesActivity::class.java)
+				.putExtra(EXTRA_FAVOURITE_SPACE, FavouriteSpace.PRIVATE.dbValue)
+			ActivityScenario.launch<FavouritesActivity>(intent).use { scenario ->
+				navigate(scenario, R.id.private_nav_settings)
+				awaitWorkspace(scenario, settings = true, fade = false)
+				scenario.onActivity {
+					val nav = it.findViewById<BottomNavigationView>(R.id.private_workspace_navigation)
+					val checked = intArrayOf(android.R.attr.state_checked)
+					val actual = checkNotNull(nav.itemIconTintList).getColorForState(checked, 0)
+					assertEquals(checkNotNull(it.miyorareViewPaletteFromPreferences()).primary, actual)
+					colors.add(actual)
+				}
 			}
 		}
+		assertEquals(2, colors.size)
 	}
 
 	private fun selectTheme(theme: PrivateFavouritesThemePreset) {
@@ -150,7 +316,11 @@ class PrivateSanctuaryHostRuntimeTest {
 
 	private fun withPrivateFixture(block: () -> Unit) {
 		val prefs = PreferenceManager.getDefaultSharedPreferences(context)
-		val keys = listOf(MiyorareAppearance.KEY_DESIGN_STYLE, MiyorareAppearance.KEY_PRIVATE_FAVOURITES_THEME)
+		val keys = listOf(
+			MiyorareAppearance.KEY_DESIGN_STYLE, MiyorareAppearance.KEY_PRIVATE_FAVOURITES_THEME,
+			MiyorareAppearance.KEY_THEME_PRESET, MiyorareAppearance.KEY_CUSTOM_ACCENT,
+			MiyorareAppearance.KEY_MODERN_PALETTE_SOURCE,
+		)
 		val old = keys.associateWith { prefs.getString(it, null) }
 		val oldProtection = security.protection
 		val oldScreenshots = security.allowPrivateScreenshots

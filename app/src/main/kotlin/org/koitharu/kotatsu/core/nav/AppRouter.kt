@@ -410,10 +410,6 @@ class AppRouter private constructor(
 
     fun openSettings() = startActivity(SettingsActivity::class.java)
 
-    fun openPrivateFavouritesSettings() {
-        startActivity(privateFavouritesSettingsIntent(contextOrNull() ?: return))
-    }
-
     fun openPrivateExtensionsSettings() {
         startActivity(privateExtensionsSettingsIntent(contextOrNull() ?: return))
     }
@@ -999,10 +995,6 @@ class AppRouter private constructor(
         fun mangaUpdatesIntent(context: Context) = Intent(context, UpdatesActivity::class.java)
 
         fun trackerDebugIntent(context: Context) = Intent(context, TrackerDebugActivity::class.java)
-
-        fun privateFavouritesSettingsIntent(context: Context) =
-            Intent(context, SettingsActivity::class.java)
-                .setAction(ACTION_PRIVATE_FAVOURITES_SETTINGS)
 
         fun privateExtensionsSettingsIntent(context: Context) =
             Intent(context, SettingsActivity::class.java)
