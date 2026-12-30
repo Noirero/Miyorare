@@ -54,6 +54,19 @@ class RuntimeReportTest(unittest.TestCase):
     def render(self, status="", diff=(PREF_FILE,), history=None):
         return report.render(report.executions(self.root, status), diff, BASE, history or ("UNKNOWN", {}))
 
+    def check_network(self, probe):
+        self.elapsed = 0
+
+        def advance(seconds):
+            self.elapsed += seconds
+
+        def run(*args, timeout):
+            self.assertGreater(timeout, 0)
+            self.assertLessEqual(timeout, min(8, 30 - self.elapsed))
+            return probe(*args)
+
+        return network.check_network(self.diag, run, clock=lambda: self.elapsed, pause=advance)
+
     def test_broken_guest_dns_stops_before_isolation_and_reports_no_main_passes(self):
         def offline(*args):
             if args[0] == "dumpsys":
@@ -62,10 +75,12 @@ class RuntimeReportTest(unittest.TestCase):
                 return 0, "default via 10.0.2.2 dev wlan0 table wlan0"
             return 2, "unknown host"
 
-        self.assertFalse(network.check_network(self.diag, offline))
+        self.assertFalse(self.check_network(offline))
+        self.assertEqual(30, self.elapsed)
         evidence = (self.diag / "network-preflight.txt").read_text()
-        for value in (*network.CONTROLS, "BROKEN", "default via", network.FAILED):
+        for value in (*network.CONTROLS, "BROKEN", "default via", "unknown host", "elapsed=30.000s", network.FAILED):
             self.assertIn(value, evidence)
+        self.assertTrue(evidence.rstrip().endswith(network.FAILED))
         summary = self.root / "summary.md"
         with patch.dict(os.environ, RUNNER_TEMP=str(self.root), BASE_SHA=BASE,
                         GITHUB_STEP_SUMMARY=str(summary), RUNTIME_OUTCOME="failure"), \
@@ -88,10 +103,43 @@ class RuntimeReportTest(unittest.TestCase):
             return 0, ""
 
         route = (2, "Network is unreachable")
-        self.assertFalse(network.check_network(self.diag, probe))
+        self.assertFalse(self.check_network(probe))
         route = (0, "192.0.2.1 via 10.0.2.2 dev wlan0")
-        self.assertTrue(network.check_network(self.diag, probe))
+        self.assertTrue(self.check_network(probe))
+        self.assertEqual(0, self.elapsed)
         self.assertNotIn(network.FAILED, (self.diag / "network-preflight.txt").read_text())
+
+    def test_network_waits_for_both_dns_and_a_usable_route_after_boot(self):
+        def probe(*args):
+            if args[0] in ("ping", "ping6"):
+                if self.elapsed < 3:
+                    return 2, "unknown host"
+                return 0, f"PING {args[-1]} (192.0.2.1)"
+            if "get" in args:
+                return 0, "192.0.2.1 dev " + ("dummy0" if self.elapsed < 6 else "wlan0")
+            return 0, ""
+
+        self.assertTrue(self.check_network(probe))
+        self.assertEqual(6, self.elapsed)
+        evidence = (self.diag / "network-preflight.txt").read_text()
+        for value in ("unknown host", "dev dummy0", "dev wlan0", "elapsed=6.000s"):
+            self.assertIn(value, evidence)
+        self.assertNotIn(network.FAILED, evidence)
+
+    def test_slow_adb_commands_share_the_network_deadline(self):
+        def stalled(*args, timeout):
+            calls.append(timeout)
+            self.elapsed += timeout
+            return -1, "TimeoutExpired"
+
+        calls = []
+        self.elapsed = 0
+        self.assertFalse(network.check_network(self.diag, stalled, clock=lambda: self.elapsed, pause=self.fail))
+        self.assertEqual([8, 8, 8, 6], calls)
+        self.assertEqual(30, self.elapsed)
+        evidence = (self.diag / "network-preflight.txt").read_text()
+        self.assertIn("TimeoutExpired", evidence)
+        self.assertTrue(evidence.rstrip().endswith(network.FAILED))
 
     def test_real_failures_direct_source_test_area_and_no_overlap(self):
         # 49927505825 attempt 2, with the affected paths from the follow-up fixes.
