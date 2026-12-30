@@ -801,7 +801,8 @@ internal fun NavigationDot(normalModern: Boolean) {
 	}
 	val scheme = MaterialTheme.colorScheme
 	Badge(
-		modifier = Modifier.testTag("navigation-dot").border(1.dp, scheme.surface, CircleShape).size(8.dp),
+		// Keep the small badge size: BadgedBox positions wider badges over the icon.
+		modifier = Modifier.testTag("navigation-dot").border(.65.dp, scheme.surface, CircleShape),
 		containerColor = scheme.primary,
 	)
 }

@@ -90,6 +90,14 @@ class FloatingBottomNavigationView @JvmOverloads constructor(
 
 	internal fun layoutFor(settings: AppSettings) = settings.bottomNavLayout(normalHost != null)
 
+	internal fun reservePreviewHeight() {
+		if (normalHost == null) return
+		// In a scrolling Settings column the native minimum can cap an unspecified height.
+		val height = MiyorareFavouritesVisualSpec.BOTTOM_NAV_SELECTED_HEIGHT_DP + 2 * 6f +
+			2 * MiyorareFavouritesVisualSpec.BOTTOM_NAV_VERTICAL_MARGIN_DP
+		minimumHeight = kotlin.math.ceil(height * resources.displayMetrics.density).toInt()
+	}
+
 	internal fun applyLayout(settings: AppSettings) {
 		setNavLayout(layoutFor(settings))
 		// Respect a pre-existing icon-only setting until the user chooses a labelled layout.

@@ -847,6 +847,24 @@ class DiscoveryNavigationRuntimeTest {
 				assertFalse(settings.isNavLabelsVisible)
 			}
 			writeNavigationCapture("layout-picker")
+			scenario.onActivity { activity ->
+				fun samples(view: View): List<FloatingBottomNavigationView> = when (view) {
+					is FloatingBottomNavigationView -> listOf(view)
+					is ViewGroup -> (0 until view.childCount).flatMap { samples(view.getChildAt(it)) }
+					else -> emptyList()
+				}
+				val previews = samples(activity.window.decorView)
+				assertEquals(3, previews.size)
+				for (bar in previews) {
+					assertTrue("Preview clips stacked labels", bar.height >= 86 * bar.resources.displayMetrics.density)
+				}
+			}
+			compose.onNodeWithText(app.getString(R.string.nav_layout_restore)).performScrollTo().performClick()
+			compose.waitUntil(5000) { !raw.contains(AppSettings.KEY_NORMAL_NAV_LAYOUT) }
+			assertEquals(BottomNavLayout.LEGACY, settings.bottomNavLayout(true))
+			assertFalse(settings.isNavLabelsVisible)
+			compose.onNodeWithContentDescription(app.getString(R.string.nav_layout_below)).performScrollTo().performClick()
+			compose.waitUntil(5000) { settings.bottomNavLayout(true) == BottomNavLayout.BELOW }
 		}
 		launch().use { scenario ->
 			compose.waitForIdle()

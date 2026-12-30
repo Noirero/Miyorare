@@ -1026,6 +1026,7 @@ internal fun NavigationSample(layout: BottomNavLayout, solid: Boolean, labels: B
     AndroidView(
         factory = { context ->
             FloatingBottomNavigationView(context).apply {
+                reservePreviewHeight()
                 val items = listOf(NavItem.FAVORITES, NavItem.DISCOVERY_HUB, NavItem.EXPLORE)
                 for (item in items) {
                     menu.add(Menu.NONE, item.id, Menu.NONE, item.title).setIcon(item.icon)

@@ -40,6 +40,7 @@ internal class NavigationTransitionPreview(context: Context) : LinearLayout(cont
 		clipChildren = true
 		pages.clipChildren = true
 		addView(pages, LayoutParams(LayoutParams.MATCH_PARENT, dp(152)))
+		bar.reservePreviewHeight()
 		addView(bar, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
 		for (item in items) {
 			val page = dummyPage(item)
