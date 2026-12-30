@@ -114,6 +114,7 @@ import org.koitharu.kotatsu.list.ui.model.GridMetadataChange
 import androidx.core.view.doOnNextLayout
 import org.koitharu.kotatsu.list.ui.model.ButtonFooter
 import org.koitharu.kotatsu.list.ui.model.LoadingFooter
+import org.koitharu.kotatsu.list.ui.model.LoadingState
 import org.koitharu.kotatsu.list.ui.model.ListHeader
 import org.koitharu.kotatsu.list.ui.model.ListModel
 import org.koitharu.kotatsu.list.ui.model.MangaListModel
@@ -275,6 +276,14 @@ class FavouritesListFragment : MangaListFragment() {
 	private var modernSelectionPopupItems: List<MenuItem> = emptyList()
 	private val listWorkOwner = FavouritesListWorkOwner()
 	private var workActive = false
+	private val prepareGridCard = object : Runnable {
+		override fun run() {
+			val grid = viewBinding?.recyclerView ?: return
+			if (!workActive || !isResumed || !grid.isShown || grid.scrollState != RecyclerView.SCROLL_STATE_IDLE) return
+			if (viewModel.content.value.singleOrNull() !== LoadingState) return
+			if (grid.prepareNextGridCard()) grid.postOnAnimation(this)
+		}
+	}
 	private var firstVisible = RecyclerView.NO_POSITION
 	private var lastVisible = RecyclerView.NO_POSITION
 
@@ -413,11 +422,17 @@ class FavouritesListFragment : MangaListFragment() {
 			updateVisibleCards(recycler)
 			recycler.post { if (viewBinding?.recyclerView === recycler) prefetchPage(recycler) }
 		} else {
+			recycler.removeCallbacks(prepareGridCard)
 			recycler.removeCallbacks(coverPrefetchRunnable)
 			coverPrefetchJob?.cancel()
 			coverPrefetchJob = null
 		}
 		viewModel.setWorkActive(active)
+		if (active && viewModel.favouriteSpace == FavouriteSpace.NORMAL && categoryId >= NO_ID &&
+			viewModel.content.value.singleOrNull() === LoadingState
+		) {
+			recycler.postOnAnimation(prepareGridCard)
+		}
 	}
 
 	private fun updateVisibleCards(recycler: RecyclerView, force: Boolean = true) {
@@ -1853,6 +1868,20 @@ class FavouritesListFragment : MangaListFragment() {
 			putLong(AppRouter.KEY_ID, categoryId)
 		}
 	}
+}
+
+// Prepare at most one unbound card per loading frame. Holders capture this page's listeners
+// and size resolver, so only its own RecyclerView may reuse them.
+internal fun RecyclerView.prepareNextGridCard(): Boolean {
+	val grid = layoutManager as? GridLayoutManager ?: return false
+	val source = adapter ?: return false
+	val type = ListItemType.MANGA_GRID.ordinal
+	val target = minOf(grid.spanCount, 3)
+	val pool = recycledViewPool
+	val count = pool.getRecycledViewCount(type)
+	if (count >= target) return false
+	pool.putRecycledView(source.createViewHolder(this, type))
+	return count + 1 < target
 }
 
 internal class GridMetadataObserver(private val grid: RecyclerView) : RecyclerView.AdapterDataObserver() {

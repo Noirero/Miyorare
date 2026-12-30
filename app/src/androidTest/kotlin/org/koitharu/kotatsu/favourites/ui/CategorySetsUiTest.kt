@@ -88,12 +88,14 @@ import org.koitharu.kotatsu.favourites.ui.list.FavouritesListFragment
 import org.koitharu.kotatsu.favourites.ui.list.FavouritesListViewModel
 import org.koitharu.kotatsu.favourites.ui.list.LocalFavouritesListFragment
 import org.koitharu.kotatsu.favourites.ui.list.LocalFavouritesListViewModel
+import org.koitharu.kotatsu.favourites.ui.list.prepareNextGridCard
 import org.koitharu.kotatsu.list.ui.config.ListConfigSection
 import org.koitharu.kotatsu.list.ui.config.ListConfigViewModel
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSession
 import org.koitharu.kotatsu.list.domain.ListFilterOption
 import org.koitharu.kotatsu.list.domain.ListSortOrder
 import org.koitharu.kotatsu.list.ui.adapter.ExtensionFilterPopup
+import org.koitharu.kotatsu.list.ui.adapter.ListItemType
 import org.koitharu.kotatsu.list.ui.adapter.MangaListAdapter
 import org.koitharu.kotatsu.list.ui.adapter.QuickFilterClickListener
 import org.koitharu.kotatsu.list.ui.model.ExtensionFilter
@@ -1411,6 +1413,44 @@ class CategorySetsUiTest {
 		} finally {
 			display.setListMode(type, oldMode)
 			query.value = oldQuery
+		}
+	}
+
+	@Test fun gridReusesPreparedCardsWithoutBindingRowsEarly() {
+		instrumentation.runOnMainSync {
+			val type = ListItemType.MANGA_GRID.ordinal
+			var creates = 0
+			val bound = mutableListOf<Int>()
+			val grid = RecyclerView(context)
+			grid.layoutManager = LinearLayoutManager(context)
+			grid.adapter = object : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
+				override fun getItemCount() = 3
+				override fun getItemViewType(position: Int) = type
+				override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
+					assertEquals(type, viewType)
+					creates++
+					return object : RecyclerView.ViewHolder(View(parent.context).apply { minimumHeight = 40 }) {}
+				}
+				override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
+					bound.add(position)
+				}
+			}
+			assertFalse(grid.prepareNextGridCard())
+			assertEquals(0, creates)
+			grid.layoutManager = GridLayoutManager(context, 3)
+			repeat(3) { index ->
+				assertEquals(index < 2, grid.prepareNextGridCard())
+				assertEquals(index + 1, grid.recycledViewPool.getRecycledViewCount(type))
+			}
+			assertFalse(grid.prepareNextGridCard())
+			assertEquals(3, creates)
+			assertTrue(bound.isEmpty())
+			val size = View.MeasureSpec.makeMeasureSpec(300, View.MeasureSpec.EXACTLY)
+			grid.measure(size, size)
+			grid.layout(0, 0, 300, 300)
+			assertEquals(listOf(0, 1, 2), bound)
+			assertEquals(3, creates)
+			assertEquals(0, grid.recycledViewPool.getRecycledViewCount(type))
 		}
 	}
 
