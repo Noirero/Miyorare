@@ -1,5 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
-    <item android:drawable="@drawable/mekar_splash_954" android:gravity="center"
-        android:width="@dimen/miyorare_splash_size" android:height="@dimen/miyorare_splash_size" />
-</layer-list>

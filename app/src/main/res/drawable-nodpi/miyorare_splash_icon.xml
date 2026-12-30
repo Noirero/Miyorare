@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The five front petals at their starting angle, before the app can draw. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:width="36dp" android:height="36dp" android:gravity="center">
+        <bitmap android:src="@drawable/miyorare_splash_bud" android:gravity="fill" />
+    </item>
+</layer-list>

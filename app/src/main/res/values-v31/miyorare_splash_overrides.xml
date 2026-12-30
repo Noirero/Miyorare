@@ -15,17 +15,4 @@
         <item name="android:windowBackground">@color/miyorare_splash_fixed_dark</item>
         <item name="android:windowSplashScreenBackground">@color/miyorare_splash_fixed_dark</item>
     </style>
-
-    <style name="Theme.Miyorare.Splash.Still" parent="Theme.Miyorare.Splash">
-        <item name="android:windowSplashScreenAnimatedIcon">@drawable/miyorare_splash_still</item>
-        <item name="android:windowSplashScreenAnimationDuration">0</item>
-    </style>
-    <style name="Theme.Miyorare.Splash.Light.Still" parent="Theme.Miyorare.Splash.Light">
-        <item name="android:windowSplashScreenAnimatedIcon">@drawable/miyorare_splash_still</item>
-        <item name="android:windowSplashScreenAnimationDuration">0</item>
-    </style>
-    <style name="Theme.Miyorare.Splash.Dark.Still" parent="Theme.Miyorare.Splash.Dark">
-        <item name="android:windowSplashScreenAnimatedIcon">@drawable/miyorare_splash_still</item>
-        <item name="android:windowSplashScreenAnimationDuration">0</item>
-    </style>
 </resources>

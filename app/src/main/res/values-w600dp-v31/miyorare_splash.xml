@@ -1,5 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <!-- Keep the expanded petals inside the system icon mask on wide screens. -->
-    <dimen name="miyorare_splash_size">180dp</dimen>
-</resources>
