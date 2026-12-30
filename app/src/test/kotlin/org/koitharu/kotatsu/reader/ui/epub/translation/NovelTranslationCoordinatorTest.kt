@@ -82,6 +82,29 @@ class NovelTranslationCoordinatorTest {
 	}
 
 	@Test
+	fun `a provider pause outlives the retry ceiling without retrying local rejections`() = runTest {
+		val policy = NovelTranslationRetryPolicy()
+		val limits = capabilities().copy(maxRetryDelayMillis = 15_000L)
+		fun delayFor(seconds: String) = policy.retryDelayMillis(
+			NovelTranslationFailure(NovelTranslationFailureCategory.RATE_LIMITED, 429, seconds, "fixture"), 1, limits,
+		)
+		assertEquals(15_000L, delayFor("15"))
+		assertNull(delayFor("16"))
+		assertNull(delayFor("45"))
+		var calls = 0
+		val coordinator = coordinator(
+			engine = engine {
+				calls++
+				throw NovelTranslationFailure(NovelTranslationFailureCategory.CIRCUIT_OPEN, 429, "2", "fixture")
+			},
+			sleep = { fail("Local rejection must not schedule a retry") },
+		)
+		val result = runCatching { coordinator.translate(operation("hello")) }
+		assertEquals(429, result.exceptionOrNull()?.toNovelTranslationFailure()?.statusCode)
+		assertEquals(1, calls)
+	}
+
+	@Test
 	fun `timeout retries and then succeeds`() = runTest {
 		var calls = 0
 		val coordinator = coordinator(

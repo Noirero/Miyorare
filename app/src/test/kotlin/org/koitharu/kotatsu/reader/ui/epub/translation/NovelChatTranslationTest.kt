@@ -10,11 +10,16 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
 import okio.buffer
 import okio.source
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.koitharu.kotatsu.R
 
@@ -134,5 +139,80 @@ class NovelChatTranslationTest {
 		val failure = checkNotNull(post("$key $source $output", status = 401).exceptionOrNull())
 		assertEquals(TranslationFeedback(R.string.novel_translation_bad_key), failure.translationFeedback())
 		assertFalse(failure.stackTraceToString().contains(key))
+	}
+
+	@Test fun geminiCatalogAndTranslationReportIndependent404s() = runBlocking {
+		val config = NovelAiTranslationConfiguration(NovelAiProvider.GEMINI, " models/gemini-2.5-flash ", "", true)
+		val base = "https://generativelanguage.googleapis.com/v1beta/openai"
+		for (catalogMissing in listOf(true, false)) {
+			val paths = mutableListOf<String>()
+			val fixture = client.newBuilder().addInterceptor { chain ->
+				val request = chain.request()
+				paths += "${request.method} ${request.url}"
+				val catalog = request.method == "GET"
+				if (catalog) {
+					check(request.body == null)
+				} else {
+					val body = Buffer().also { checkNotNull(request.body).writeTo(it) }.readUtf8()
+					check(Json.parseToJsonElement(body).jsonObject.getValue("model").jsonPrimitive.content == "gemini-2.5-flash")
+				}
+				val missing = catalogMissing == catalog
+				val text = when {
+					missing -> "$source $key"
+					catalog -> """{"data":[{"id":"gemini-2.5-flash"}]}"""
+					else -> """{"choices":[{"message":{"content":"ok"}}]}"""
+				}
+				Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+					.code(if (missing) 404 else 200).message("fixture").body(text.toResponseBody()).build()
+			}.build()
+			val models = runCatching { fixture.fetchTranslationModels(config.modelsUrl(), key) }
+			val translated = runCatching {
+				fixture.requestChatTranslation(config.requireBase().toString(), key, config.requireModel(), "translate", source)
+			}
+			assertEquals(listOf("GET $base/models", "POST $base/chat/completions"), paths)
+			if (catalogMissing) {
+				for (testOnly in listOf(false, true)) {
+					assertEquals(TranslationFeedback(R.string.novel_translation_catalog_not_found), models.catalogFeedback(testOnly))
+				}
+				assertEquals("ok", translated.getOrThrow())
+			} else {
+				assertEquals(TranslationFeedback(R.string.novel_translation_catalog_ok), models.catalogFeedback(true))
+				val failure = checkNotNull(translated.exceptionOrNull()).toNovelTranslationFailure()
+				assertEquals(TranslationFeedback(R.string.novel_translation_not_found), failure.translationFeedback())
+				assertFalse(failure.stackTraceToString().contains(key))
+			}
+		}
+	}
+
+	@Test fun rejectsOperationUrlsButKeepsTenantPathsAndProviderDefaults() {
+		val custom = NovelAiTranslationConfiguration(NovelAiProvider.CUSTOM, "vendor/model:free", "", true)
+		assertNull(custom.validatedBase())
+		for (provider in NovelAiProvider.entries - NovelAiProvider.CUSTOM) {
+			val config = custom.copy(provider = provider)
+			assertEquals(provider.defaultBaseUrl, config.requireBase().toString())
+		}
+		val base = "https://example.invalid/tenant/models/v1"
+		assertEquals("$base/models", custom.copy(baseUrlOverride = " $base/// ").modelsUrl().toString())
+		for (url in listOf("$base/chat/completions/", "$base/models", "$base/%6dodels", "$base?x=1",
+			"$base#x", "https:example.invalid", "https:///example.invalid", "https://$base", "$base/bad path")) {
+			val failure = checkNotNull(runCatching { custom.copy(baseUrlOverride = url).modelsUrl() }.exceptionOrNull())
+			assertEquals(TranslationFeedback(R.string.novel_translation_base_url_required), failure.translationFeedback())
+		}
+		assertNull(custom.copy(provider = NovelAiProvider.CLAUDE, baseUrlOverride = "$base/messages").validatedBase())
+		assertNull(custom.copy(provider = NovelAiProvider.DEEPL, baseUrlOverride = "$base/translate").validatedBase())
+		assertNull(custom.copy(provider = NovelAiProvider.GEMINI, baseUrlOverride = "$base/models/id:generateContent").validatedBase())
+	}
+
+	@Test fun validatesManualIdsWithoutRequiringACatalogMatch() {
+		val config = NovelAiTranslationConfiguration(NovelAiProvider.GEMINI, "models/gemini-new", "", true)
+		assertEquals("gemini-new", config.requireModel())
+		assertEquals("gemini-new", config.copy(model = " gemini-new ").requireModel())
+		assertEquals("vendor/model:free", NovelAiProvider.CUSTOM.normalizedTranslationModel("vendor/model:free"))
+		for (id in listOf(" ", "models/", "models/models/gemini-new", "bad name", "a\nb", "https://host/model", "a?x", "a#b")) {
+			assertFalse(config.copy(model = id).hasRequiredModel())
+		}
+		assertFalse(config.copy(provider = NovelAiProvider.CUSTOM, model = "vendor//model").hasRequiredModel())
+		assertFalse(config.copy(model = "models/id:generateContent").hasRequiredModel())
+		assertTrue(config.copy(provider = NovelAiProvider.DEEPL, model = "").hasRequiredModel())
 	}
 }
