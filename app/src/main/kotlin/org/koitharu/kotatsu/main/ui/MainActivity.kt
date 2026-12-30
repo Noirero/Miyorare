@@ -56,8 +56,6 @@ import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.BuildConfig
-import org.koitharu.kotatsu.core.ui.EXTRA_MEKAR_LAUNCH
-import org.koitharu.kotatsu.core.ui.installMekarSplash
 import org.koitharu.kotatsu.settings.about.whatsnew.WhatsNewCoordinator
 import org.koitharu.kotatsu.settings.about.whatsnew.traceWhatsNew
 import org.koitharu.kotatsu.main.ui.protect.AppProtectHelper
@@ -150,21 +148,15 @@ class MainActivity : BaseActivity<ActivityMainBinding>(), AppBarOwner, BottomNav
 
 	override fun onCreate(savedInstanceState: Bundle?) {
 		super.onCreate(savedInstanceState)
-		val showMekar = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && BuildConfig.BUILD_TYPE != "preview" &&
-			savedInstanceState == null && intent?.action == Intent.ACTION_MAIN &&
-			(isTaskRoot || intent?.hasCategory(Intent.CATEGORY_LAUNCHER) == true) &&
-			android.animation.ValueAnimator.areAnimatorsEnabled() &&
-			!(supportsSurfaceStyles() && surfaceStyles.reduceMotion)
 		if (!settings.isOnboardingCompleted) {
-			startActivity(Intent(this, OnboardingActivity::class.java).putExtra(EXTRA_MEKAR_LAUNCH, showMekar))
+			startActivity(Intent(this, OnboardingActivity::class.java))
 			finish()
 			return
 		}
+		// Android owns the entire bloom. Never cover the first usable frame to replay it.
+		prepareLaunchWallpaper = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+			BuildConfig.BUILD_TYPE != "preview" && savedInstanceState == null && intent?.action == Intent.ACTION_MAIN
 		setContentView(ActivityMainBinding.inflate(layoutInflater))
-		if (showMekar) {
-			prepareLaunchWallpaper = true
-			installMekarSplash()
-		}
 		// Wire global search before destination fragments install inline handlers.
 		// SearchView.Behavior binds the anchored bar during layout only when it is
 		// not yet set up; early setup prevents it from replacing an inline owner.
