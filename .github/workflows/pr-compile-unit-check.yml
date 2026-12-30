@@ -102,6 +102,7 @@ jobs:
         run: |
           python3 -m unittest discover -s .github/scripts -p 'test_ci_exact_head_reuse.py'
           python3 -m unittest discover -s .github/scripts -p 'test_ci_android_runtime_reuse.py'
+          python3 -m unittest discover -s .github/scripts -p 'test_android_cellular_ready.py'
           python3 -m unittest discover -s .github/scripts -p 'test_android_runtime_report.py'
           python3 -m unittest discover -s .github/scripts -p 'test_android_runtime_shards.py'
           python3 -m unittest discover -s .github/scripts -p 'test_prewarm_jitpack_parsers.py'
@@ -367,7 +368,7 @@ jobs:
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: ~/.android/avd
-          key: avd-${{ runner.os }}-${{ runner.arch }}-35-google_apis-x86_64-pixel_2-lavapipe-v1
+          key: avd-${{ runner.os }}-${{ runner.arch }}-35-google_apis-x86_64-pixel_2-lavapipe-cellular-v2
 
       - name: Enable KVM for clean boot
         if: steps.android-proof.outputs.reuse != 'true' && steps.avd.outputs.cache-hit != 'true'
@@ -383,7 +384,8 @@ jobs:
           profile: pixel_2
           disable-animations: false
           emulator-options: -no-window -gpu lavapipe -noaudio -no-boot-anim -camera-back none
-          script: echo "Clean boot complete"
+          # A failed probe fails this job, so actions/cache cannot publish an unready AVD.
+          script: python3 .github/scripts/android_cellular_ready.py
 
   android-shard:
     name: Android 15 shard ${{ matrix.index }}
@@ -441,7 +443,7 @@ jobs:
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: ~/.android/avd
-          key: avd-${{ runner.os }}-${{ runner.arch }}-35-google_apis-x86_64-pixel_2-lavapipe-v1
+          key: avd-${{ runner.os }}-${{ runner.arch }}-35-google_apis-x86_64-pixel_2-lavapipe-cellular-v2
 
       - name: Enable KVM
         run: sudo chmod 666 /dev/kvm

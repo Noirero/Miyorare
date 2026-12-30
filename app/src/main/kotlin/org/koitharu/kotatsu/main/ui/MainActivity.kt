@@ -67,6 +67,7 @@ import org.koitharu.kotatsu.core.exceptions.resolve.SnackbarErrorObserver
 import org.koitharu.kotatsu.core.nav.router
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.prefs.MiyorareDesignStyle
+import org.koitharu.kotatsu.core.prefs.BottomNavLayout
 import org.koitharu.kotatsu.core.ui.MiyorareHeaderShapeDrawable
 import org.koitharu.kotatsu.core.ui.MiyorareMenuEntry
 import org.koitharu.kotatsu.core.ui.showMiyorareGlassMenu
@@ -269,7 +270,7 @@ class MainActivity : BaseActivity<ActivityMainBinding>(), AppBarOwner, BottomNav
 		viewModel.onError.observeEvent(this, SnackbarErrorObserver(viewBinding.container, null))
 		viewModel.isLoading.observe(this, this::onLoadingStateChanged)
 		viewModel.isResumeEnabled.observe(this, this::onResumeEnabledChanged)
-		settings.observe(AppSettings.KEY_NAV_LEGACY).observe(this) { adjustFabVisibility() }
+		settings.observe(AppSettings.KEY_NAV_LEGACY, AppSettings.KEY_NORMAL_NAV_LAYOUT).observe(this) { adjustFabVisibility() }
 		settings.observe(AppSettings.KEY_NAV_CONTINUE_POSITION).observe(this) {
 			viewBinding.bottomNav?.setContinueButtonOnLeft(settings.isContinueButtonOnLeft)
 		}
@@ -817,7 +818,7 @@ class MainActivity : BaseActivity<ActivityMainBinding>(), AppBarOwner, BottomNav
 		// standalone circular button (handled below), so it must never appear as a FAB. In legacy
 		// navigation mode — or on the tablet nav rail, which has no floating bar — it keeps the old
 		// behaviour of a FAB shown only inside the history tab.
-		val useFloatingContinue = viewBinding.bottomNav != null && !settings.isLegacyNavigationBar
+		val useFloatingContinue = viewBinding.bottomNav?.let { it.layoutFor(settings) != BottomNavLayout.LEGACY } == true
 		if (!useFloatingContinue && isResumeEnabled && !actionModeDelegate.isActionModeStarted &&
 			!isSearchOpened && fragment is HistoryListFragment
 		) {

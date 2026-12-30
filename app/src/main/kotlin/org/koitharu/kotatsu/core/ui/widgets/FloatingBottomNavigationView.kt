@@ -1,7 +1,8 @@
 package org.koitharu.kotatsu.core.ui.widgets
 
-import org.koitharu.kotatsu.core.ui.surfaceMaterial
-import org.koitharu.kotatsu.core.prefs.SurfacePart
+import org.koitharu.kotatsu.core.prefs.AppSettings
+import org.koitharu.kotatsu.core.prefs.BottomNavLayout
+import org.koitharu.kotatsu.core.ui.BaseActivity
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
@@ -70,7 +71,7 @@ class FloatingBottomNavigationView @JvmOverloads constructor(
 	private val navColorsState = MutableStateFlow(readNavColors())
 	private val continueVisibleState = MutableStateFlow(false)
 	private val continueOnLeftState = MutableStateFlow(false)
-	private val legacyNavigationState = MutableStateFlow(false)
+	private val layoutState = MutableStateFlow(BottomNavLayout.SIDE)
 	private val solidBackgroundState = MutableStateFlow(false)
 	private var continueClickListener: (() -> Unit)? = null
 	private var continueLongClickListener: (() -> Unit)? = null
@@ -78,11 +79,30 @@ class FloatingBottomNavigationView @JvmOverloads constructor(
 	private val sourceItems = mutableListOf<NavItem>()
 	private val hiddenIds = mutableSetOf<Int>()
 	private val badgeCounts = mutableMapOf<Int, Int>()
-	private var useLegacyNavigation = false
 	private val privateFavouritesHost = context.findActivity()?.intent?.getIntExtra(
 		EXTRA_FAVOURITE_SPACE,
 		FavouriteSpace.NORMAL.dbValue,
 	) == FavouriteSpace.PRIVATE.dbValue
+	private val normalHost = (context.findActivity() as? BaseActivity<*>)?.takeIf {
+		!privateFavouritesHost && it.supportsSurfaceStyles()
+	}
+	internal val reduceMotion = normalHost?.surfaceStyles?.reduceMotion == true
+
+	internal fun layoutFor(settings: AppSettings) = settings.bottomNavLayout(normalHost != null)
+
+	internal fun reservePreviewHeight() {
+		if (normalHost == null) return
+		// In a scrolling Settings column the native minimum can cap an unspecified height.
+		val height = MiyorareFavouritesVisualSpec.BOTTOM_NAV_SELECTED_HEIGHT_DP + 2 * 6f +
+			2 * MiyorareFavouritesVisualSpec.BOTTOM_NAV_VERTICAL_MARGIN_DP
+		minimumHeight = kotlin.math.ceil(height * resources.displayMetrics.density).toInt()
+	}
+
+	internal fun applyLayout(settings: AppSettings) {
+		setNavLayout(layoutFor(settings))
+		// Respect a pre-existing icon-only setting until the user chooses a labelled layout.
+		setComposeLabeled((normalHost != null && settings.hasNormalNavLayout) || settings.isNavLabelsVisible)
+	}
 
 	private val tabDrag = NavigationTabDrag(
 		host = this,
@@ -100,6 +120,7 @@ class FloatingBottomNavigationView @JvmOverloads constructor(
 		onIndicatorChanged = { movingIndicator.value = it },
 		onVisualFrameChanged = { motionFrame.intValue++ },
 		surfaceColor = { navColorsState.value.container },
+		reduceMotion = reduceMotion,
 	)
 
 	private val composeView: ComposeView = ComposeView(context).apply {
@@ -116,7 +137,7 @@ class FloatingBottomNavigationView @JvmOverloads constructor(
 				val navColors by navColorsState.collectAsState()
 				val showContinue by continueVisibleState.collectAsState()
 				val continueOnLeft by continueOnLeftState.collectAsState()
-				val useLegacy by legacyNavigationState.collectAsState()
+				val layout by layoutState.collectAsState()
 				val solidBackground by solidBackgroundState.collectAsState()
 				// Normal navigation keeps the approved Favourites glass/geometry on every destination.
 				// selectedId still moves the active indicator; only the container style remains stable.
@@ -134,7 +155,9 @@ class FloatingBottomNavigationView @JvmOverloads constructor(
 					modifier = Modifier
 						.fillMaxWidth()
 						.padding(
-							horizontal = if (emphasizeFavourites) {
+							horizontal = if (normalHost != null && layout != BottomNavLayout.LEGACY) {
+								0.dp // Modern bars reserve the book button before assigning margins.
+							} else if (emphasizeFavourites) {
 								MiyorareFavouritesVisualSpec.BOTTOM_NAV_HORIZONTAL_MARGIN_DP.dp
 							} else {
 								12.dp
@@ -147,9 +170,11 @@ class FloatingBottomNavigationView @JvmOverloads constructor(
 						),
 					contentAlignment = Alignment.Center,
 				) {
-					if (useLegacy) {
+					if (layout == BottomNavLayout.LEGACY) {
 						LegacyGlowNavBar(
 							items = items,
+							normalModern = normalHost != null,
+							reduceMotion = reduceMotion,
 							selectedId = selectedId,
 							showLabels = labeled,
 							colors = navColors,
@@ -164,11 +189,14 @@ class FloatingBottomNavigationView @JvmOverloads constructor(
 							previewId = previewId,
 							indicatorMoving = indicatorMoving,
 							motionDecoration = motionDecoration,
-							onTabBounds = { id, bounds -> if (useLegacyNavigation) tabBounds[id] = bounds },
+							onTabBounds = { id, bounds -> if (layoutState.value == layout) tabBounds[id] = bounds },
 						)
 					} else {
 						FloatingNavBar(
 							items = items,
+							normalModern = normalHost != null,
+							labelsBelow = layout == BottomNavLayout.BELOW,
+							reduceMotion = reduceMotion,
 							selectedId = selectedId,
 							showLabels = labeled,
 							colors = navColors,
@@ -187,7 +215,7 @@ class FloatingBottomNavigationView @JvmOverloads constructor(
 							previewId = previewId,
 							indicatorMoving = indicatorMoving,
 							motionDecoration = motionDecoration,
-							onTabBounds = { id, bounds -> if (!useLegacyNavigation) tabBounds[id] = bounds },
+							onTabBounds = { id, bounds -> if (layoutState.value == layout) tabBounds[id] = bounds },
 						)
 					}
 				}
@@ -233,8 +261,7 @@ class FloatingBottomNavigationView @JvmOverloads constructor(
 	}
 
 	internal fun setNavigationMotion(motion: NavigationMotion) {
-		val reduce = !privateFavouritesHost && surfaceMaterial(SurfacePart.NAVIGATION)?.reduceMotion == true
-		tabDrag.setMotion(if (reduce) NavigationMotion.CLASSIC_GLIDE else motion)
+		tabDrag.setMotion(if (reduceMotion) NavigationMotion.CLASSIC_GLIDE else motion)
 	}
 	internal val isRefractionActive: Boolean get() = tabDrag.isRefractionActive
 
@@ -300,13 +327,12 @@ class FloatingBottomNavigationView @JvmOverloads constructor(
 		get() = solidBackgroundState.value
 		set(value) { solidBackgroundState.value = value && !privateFavouritesHost }
 
-	fun setUseLegacyNavigation(value: Boolean) {
-		if (useLegacyNavigation == value) return
+	internal fun setNavLayout(value: BottomNavLayout) {
+		if (layoutState.value == value) return
 		cancelTabDrag()
 		tabBounds.clear()
 		tabDrag.setMotionViewport(null)
-		useLegacyNavigation = value
-		legacyNavigationState.value = value
+		layoutState.value = value
 		updateNavigationMode()
 	}
 

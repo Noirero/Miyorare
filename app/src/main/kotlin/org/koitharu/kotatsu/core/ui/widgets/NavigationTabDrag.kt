@@ -34,6 +34,7 @@ internal class NavigationTabDrag(
 	private val canStart: (Float, Rect) -> Boolean = { _, _ -> true },
 	private val onVisualFrameChanged: () -> Unit = {},
 	private val surfaceColor: () -> Int = { host.context.getThemeColor(materialR.attr.colorSurface) },
+	private val reduceMotion: Boolean = false,
 ) {
 	var preview: ((Int?) -> Boolean)? = null
 	var commit: ((Int) -> Unit)? = null
@@ -82,7 +83,7 @@ internal class NavigationTabDrag(
 	}
 
 	fun animateSelection(fromId: Int, toId: Int) {
-		if (motion == NavigationMotion.CLASSIC_GLIDE || fromId == toId || !host.context.isAnimationsEnabled) return
+		if (reduceMotion || motion == NavigationMotion.CLASSIC_GLIDE || fromId == toId || !host.context.isAnimationsEnabled) return
 		val from = visibleSlots().firstOrNull { it.first == fromId }?.second ?: return
 		if (visibleSlots().none { it.first == toId }) return
 		clearIndicator()
@@ -122,7 +123,7 @@ internal class NavigationTabDrag(
 		val action = event.actionMasked
 		if (action == MotionEvent.ACTION_DOWN) {
 			reset()
-			motionEnabled = host.context.isAnimationsEnabled
+			motionEnabled = !reduceMotion && host.context.isAnimationsEnabled
 			if (preview != null) {
 				host.getLocationInWindow(origin)
 				val x = event.x + origin[0]
@@ -178,6 +179,7 @@ internal class NavigationTabDrag(
 					pressed = true
 					val rect = slot.second
 					emitSlideFrame(drag, axis, slot.first)
+					if (reduceMotion) return true
 					val first = drag.slots.minOf { center(it.second) }
 					val last = drag.slots.maxOf { center(it.second) }
 					edgePull = if (vertical) 0f else EnhancedNavigationMotionGeometry.edgePull(axis / density, first / density, last / density)

@@ -28,7 +28,23 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
+import androidx.appcompat.app.AppCompatDelegate
+import androidx.core.graphics.ColorUtils
 import androidx.compose.ui.platform.ComposeView
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.geometry.Offset
@@ -65,10 +81,17 @@ import org.junit.Test
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.restoreDefaultNightMode
 import org.koitharu.kotatsu.core.prefs.*
+import org.koitharu.kotatsu.core.ui.readableActionText
 import org.koitharu.kotatsu.discovery.data.*
 import org.koitharu.kotatsu.discovery.domain.*
 import org.koitharu.kotatsu.discovery.ui.DiscoveryHubFragment
 import org.koitharu.kotatsu.main.ui.MainActivity
+import org.koitharu.kotatsu.main.ui.nav.FloatingNavBar
+import org.koitharu.kotatsu.main.ui.nav.FloatingNavBarColors
+import org.koitharu.kotatsu.main.ui.nav.FloatingNavBarItem
+import org.koitharu.kotatsu.main.ui.nav.LegacyGlowNavBar
+import org.koitharu.kotatsu.settings.AppearanceAdvancedSettingsFragment
+import org.koitharu.kotatsu.settings.compose.MiyorareThemePreview
 import org.koitharu.kotatsu.settings.SettingsActivity
 import org.koitharu.kotatsu.settings.AppearanceSettingsFragment
 import org.koitharu.kotatsu.settings.nav.NavigationTransitionPreview
@@ -76,6 +99,8 @@ import org.koitharu.kotatsu.settings.nav.NavigationTransitionSettingsFragment
 import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.scrobbling.common.domain.model.ScrobblerService as Service
 import javax.inject.Inject
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 @HiltAndroidTest
@@ -804,6 +829,231 @@ class DiscoveryNavigationRuntimeTest {
 				assertEquals(selected, activity.bottomNav!!.selectedItemId)
 			}
 		}
+	}
+
+	@Test fun normalLayoutPickerPreservesSharedPreferenceAndUpdatesTheRealBar() {
+		settings.setMiyorareDesignStyle(MiyorareDesignStyle.MODERN)
+		val raw = PreferenceManager.getDefaultSharedPreferences(app)
+		assertTrue(raw.edit().putBoolean(AppSettings.KEY_NAV_LEGACY, true)
+			.putBoolean(AppSettings.KEY_NAV_LABELS, false).putInt(AppSettings.KEY_NORMAL_NAV_LAYOUT, 7).commit())
+		assertEquals(BottomNavLayout.LEGACY, settings.bottomNavLayout(true))
+		ActivityScenario.launch<SettingsActivity>(Intent(app, SettingsActivity::class.java)).use { scenario ->
+			scenario.onActivity { it.openFragment(AppearanceAdvancedSettingsFragment::class.java, null, false) }
+			val legacy = app.getString(R.string.nav_layout_legacy)
+			compose.waitUntil(10000) { compose.onAllNodesWithContentDescription(legacy).fetchSemanticsNodes().isNotEmpty() }
+			compose.onNodeWithContentDescription(legacy).assertIsSelected()
+			assertEquals(7, raw.getInt(AppSettings.KEY_NORMAL_NAV_LAYOUT, -1))
+			for (layout in listOf(BottomNavLayout.SIDE, BottomNavLayout.LEGACY, BottomNavLayout.BELOW)) {
+				val option = compose.onNodeWithContentDescription(app.getString(layout.title))
+				option.performScrollTo().performClick()
+				compose.waitUntil(5000) { settings.bottomNavLayout(true) == layout }
+				option.assertIsSelected()
+				assertEquals(BottomNavLayout.LEGACY, settings.bottomNavLayout(false))
+				assertFalse(settings.isNavLabelsVisible)
+			}
+			writeNavigationCapture("layout-picker")
+			scenario.onActivity { activity ->
+				fun samples(view: View): List<FloatingBottomNavigationView> = when (view) {
+					is FloatingBottomNavigationView -> listOf(view)
+					is ViewGroup -> (0 until view.childCount).flatMap { samples(view.getChildAt(it)) }
+					else -> emptyList()
+				}
+				val previews = samples(activity.window.decorView)
+				assertEquals(3, previews.size)
+				for (bar in previews) {
+					assertTrue("Preview clips stacked labels", bar.height >= 86 * bar.resources.displayMetrics.density)
+				}
+			}
+			compose.onNodeWithText(app.getString(R.string.nav_layout_restore)).performScrollTo().performClick()
+			compose.waitUntil(5000) { !raw.contains(AppSettings.KEY_NORMAL_NAV_LAYOUT) }
+			assertEquals(BottomNavLayout.LEGACY, settings.bottomNavLayout(true))
+			assertFalse(settings.isNavLabelsVisible)
+			compose.onNodeWithContentDescription(app.getString(R.string.nav_layout_below)).performScrollTo().performClick()
+			compose.waitUntil(5000) { settings.bottomNavLayout(true) == BottomNavLayout.BELOW }
+		}
+		launch().use { scenario ->
+			compose.waitForIdle()
+			val tab = compose.onNodeWithContentDescription(app.getString(NavItem.HISTORY.navTitle))
+			tab.assertTextContains(app.getString(NavItem.HISTORY.navTitle)).performClick()
+			compose.waitForIdle()
+			scenario.onActivity { activity ->
+				val bar = checkNotNull(activity.bottomNav)
+				assertEquals(NavItem.HISTORY.id, bar.selectedItemId)
+				val history = activity.supportFragmentManager.fragments
+					.filterIsInstance<org.koitharu.kotatsu.history.ui.HistoryListFragment>().single()
+				val list = checkNotNull(history.requireView().findViewById<RecyclerView>(R.id.recyclerView))
+				assertTrue("History needs bottom clearance", list.paddingBottom >= bar.height && bar.height > 0)
+			}
+			for (layout in BottomNavLayout.entries) {
+				assertTrue(raw.edit().putString(AppSettings.KEY_NORMAL_NAV_LAYOUT, layout.name).commit())
+				compose.waitForIdle()
+				tab.assertIsSelected()
+			}
+		}
+	}
+
+	@Test fun reducedMotionKeepsNormalLayoutTapsStaticWithSystemAnimationsEnabled() = withFractionalTabPreview {
+		settings.setMiyorareDesignStyle(MiyorareDesignStyle.MODERN)
+		val raw = PreferenceManager.getDefaultSharedPreferences(app)
+		assertTrue(raw.edit().putString(SurfaceStyles.KEY, SurfaceStyles(reduceMotion = true).encode()).commit())
+		NavigationTransitionPreferences(app).setTransition(ScreenTransition.CROSSFADE)
+		launch().use { scenario ->
+			for (layout in BottomNavLayout.entries) {
+				assertTrue(raw.edit().putString(AppSettings.KEY_NORMAL_NAV_LAYOUT, layout.name).commit())
+				compose.waitForIdle()
+				scenario.onActivity { activity ->
+					val bar = checkNotNull(activity.bottomNav as? FloatingBottomNavigationView)
+					assertTrue(bar.reduceMotion)
+					bar.selectFromUser(R.id.nav_favorites)
+					bar.selectFromUser(R.id.nav_history)
+					val pages = activity.supportFragmentManager.fragments.filter { it.id == R.id.container && it.isAdded }
+					val history = pages.single { !it.isHidden }.requireView()
+					assertEquals(R.id.nav_history, bar.selectedItemId)
+					assertEquals(View.VISIBLE, history.visibility)
+					assertEquals(1f, history.alpha, 0f)
+					assertEquals(0f, history.translationX, 0f)
+					assertNull(history.animation)
+					assertTrue(pages.filter { it.isHidden }.none { it.view?.visibility == View.VISIBLE })
+				}
+				captureSelectedTab(scenario, NavItem.HISTORY, "layout-static-${layout.name}")
+			}
+		}
+	}
+
+	@Test fun navigationLayoutsKeepExploreDotAndSlotsOnNarrowCustomRedAndEmeraldBars() {
+		settings.setMiyorareDesignStyle(MiyorareDesignStyle.MODERN)
+		settings.setMiyorareModernPaletteSource(MiyorareModernPaletteSource.MATCH_THEME)
+		assertTrue(settings.setMiyorareCustomAccent("#FC0000"))
+		settings.isMiyorareCustomBackgroundColorSync = false
+		assertTrue(PreferenceManager.getDefaultSharedPreferences(app).edit()
+			.putString(AppSettings.KEY_NORMAL_NAV_LAYOUT, BottomNavLayout.BELOW.name).commit())
+		val instrumentation = InstrumentationRegistry.getInstrumentation()
+		val previousNight = AppCompatDelegate.getDefaultNightMode()
+		try {
+			for (dark in listOf(false, true)) {
+				instrumentation.runOnMainSync {
+					AppCompatDelegate.setDefaultNightMode(if (dark) AppCompatDelegate.MODE_NIGHT_YES else AppCompatDelegate.MODE_NIGHT_NO)
+				}
+				checkLayoutColors(dark)
+			}
+		} finally {
+			instrumentation.restoreDefaultNightMode(previousNight)
+		}
+	}
+
+	private fun checkLayoutColors(dark: Boolean) {
+		val tabs = listOf(NavItem.FAVORITES, NavItem.HISTORY, NavItem.DISCOVERY_HUB, NavItem.LOCAL, NavItem.EXPLORE)
+		val items = tabs.map { FloatingNavBarItem(it.id, it.navTitle, it.icon, if (it == NavItem.EXPLORE) -1 else 0) }
+		for (preset in listOf(MiyorareThemePreset.CUSTOM, MiyorareThemePreset.EMERALD)) {
+			settings.setMiyorareThemePreset(preset)
+			val mode = if (dark) "dark" else "light"
+			var selected = 0
+			var inactive = 0
+			ActivityScenario.launch<SettingsActivity>(Intent(app, SettingsActivity::class.java)).use { scenario ->
+				val scale = androidx.compose.runtime.mutableStateOf(1f)
+				val slots = mutableMapOf<Int, SlotRect>()
+				var primary = 0
+				var pill = 0
+				var surface = 0
+				scenario.onActivity { host ->
+					host.addContentView(ComposeView(host).apply {
+						setContent {
+							MiyorareThemePreview(dark) {
+								val cs = MaterialTheme.colorScheme
+								primary = cs.primary.toArgb()
+								pill = cs.primaryContainer.toArgb()
+								surface = cs.surface.toArgb()
+								selected = readableActionText(primary, cs.onPrimaryContainer.toArgb(), pill)
+								inactive = cs.onSurface.toArgb()
+								val colors = FloatingNavBarColors(cs.surface.toArgb(), cs.primaryContainer.toArgb(),
+									cs.onPrimaryContainer.toArgb(), cs.onSurface.toArgb())
+								val backdrop = if (scale.value == 1f) Modifier.background(cs.background)
+								else Modifier.background(Brush.linearGradient(List(25) {
+									if (it % 2 == 0) cs.surface else cs.inverseSurface
+								}))
+								CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, scale.value)) {
+									Column(Modifier.fillMaxSize().then(backdrop), Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+										Alignment.CenterHorizontally) {
+										// Reference paths followed by the three choices, with identical sample data.
+										for (normal in listOf(false, true)) {
+											LegacyGlowNavBar(items, tabs.first().id, true, colors, {}, {}, Modifier.width(284.dp),
+												emphasizeFavourites = true, normalModern = normal, reduceMotion = normal)
+											FloatingNavBar(items, tabs.first().id, true, colors, {}, {},
+												Modifier.width(if (normal) 320.dp else 284.dp), showContinue = true,
+												continueOnLeft = dark, emphasizeFavourites = true, normalModern = normal, reduceMotion = normal)
+										}
+										FloatingNavBar(items, tabs.first().id, true, colors, {}, {}, Modifier.width(320.dp),
+											showContinue = true, continueOnLeft = dark, emphasizeFavourites = true,
+											normalModern = true, labelsBelow = true, reduceMotion = true,
+											onTabBounds = { id, bounds -> slots[id] = bounds })
+									}
+								}
+							}
+						}
+					}, ViewGroup.LayoutParams(-1, -1))
+				}
+				compose.waitForIdle()
+				val initial = compose.runOnIdle { tabs.map { slots.getValue(it.id) } }
+				for (ink in listOf(primary, selected)) {
+					val red = android.graphics.Color.red(ink)
+					val green = android.graphics.Color.green(ink)
+					assertTrue("$preset $mode: ${ink.toUInt().toString(16)}",
+						if (preset == MiyorareThemePreset.EMERALD) green > red else red > green)
+				}
+				assertTrue(ColorUtils.calculateContrast(selected, pill) >= 4.5)
+				assertTrue(ColorUtils.calculateContrast(selected, surface) >= 4.5)
+				assertTrue(ColorUtils.calculateContrast(inactive, surface) >= 4.5)
+				assertTrue(initial.all { it.width > 0 && it.height > 0 })
+				assertTrue(initial.zipWithNext().all { (a, b) -> a.right <= b.left })
+				for (font in listOf(1f, 2f)) {
+					compose.runOnIdle { scale.value = font }
+					compose.waitForIdle()
+					compose.onAllNodesWithTag("navigation-dot", useUnmergedTree = true).assertCountEquals(3)
+					for (i in 0..2) compose.onAllNodesWithTag("navigation-dot", useUnmergedTree = true)[i].assertIsDisplayed()
+					assertEquals(initial, compose.runOnIdle { tabs.map { slots.getValue(it.id) } })
+					writeNavigationCapture("layouts-$preset-$mode-$font") { bitmap ->
+						assertTabInk(bitmap, initial[0], selected)
+						assertTabInk(bitmap, initial[1], inactive)
+					}
+				}
+			}
+			ActivityScenario.launch<SettingsActivity>(Intent(app, SettingsActivity::class.java)).use { scenario ->
+				scenario.onActivity {
+					assertEquals(dark, (it.resources.configuration.uiMode and AndroidConfiguration.UI_MODE_NIGHT_MASK) ==
+						AndroidConfiguration.UI_MODE_NIGHT_YES)
+					it.openFragment(AppearanceAdvancedSettingsFragment::class.java, null, false)
+				}
+				val option = app.getString(R.string.nav_layout_below)
+				compose.waitUntil(10000) { compose.onAllNodesWithContentDescription(option).fetchSemanticsNodes().isNotEmpty() }
+				compose.onNodeWithText(app.getString(R.string.nav_layout_restore)).performScrollTo()
+				val row = compose.onNodeWithContentDescription(option).assertIsSelected().fetchSemanticsNode().boundsInWindow
+				// The 60 dp tabs are centered inside the 88 dp preview at the bottom of the option.
+				val density = app.resources.displayMetrics.density
+				val top = row.bottom - 74 * density
+				val bottom = row.bottom - 14 * density
+				writeNavigationCapture("layout-picker-$preset-$mode") { bitmap ->
+					assertTabInk(bitmap, SlotRect(row.left, top, row.left + row.width / 3, bottom), selected)
+					assertTabInk(bitmap, SlotRect(row.left + row.width / 3, top, row.right - row.width / 3, bottom), inactive)
+				}
+			}
+		}
+	}
+
+	private fun assertTabInk(bitmap: android.graphics.Bitmap, slot: SlotRect, ink: Int) {
+		// Check the actual icon and label separately, excluding the pill outline and badge.
+		val inset = (slot.width * .12f).toInt()
+		var icon = 0
+		var label = 0
+		for (y in slot.top.toInt() + 1 until slot.bottom.toInt() - 1) {
+			for (x in slot.left.toInt() + inset until slot.right.toInt() - inset) {
+				val pixel = bitmap.getPixel(x, y)
+				if (kotlin.math.abs(android.graphics.Color.red(pixel) - android.graphics.Color.red(ink)) > 3 ||
+					kotlin.math.abs(android.graphics.Color.green(pixel) - android.graphics.Color.green(ink)) > 3 ||
+					kotlin.math.abs(android.graphics.Color.blue(pixel) - android.graphics.Color.blue(ink)) > 3) continue
+				if (y < slot.center.y) icon++ else label++
+			}
+		}
+		assertTrue("Missing ${ink.toUInt().toString(16)}: icon=$icon label=$label", icon >= 10 && label >= 10)
 	}
 
 	@Test fun navigationPreferenceFallbackAndResetAreIsolated() {
@@ -2076,14 +2326,32 @@ class DiscoveryNavigationRuntimeTest {
 					scenario.onActivity { inactive = !(it.bottomNav as FloatingBottomNavigationView).isRefractionActive }
 					inactive
 				}
-				capture("settled")
+				captureSelectedTab(scenario, NavItem.LOCAL, "$prefix-settled")
 			} finally {
 				if (!released) send(MotionEvent.ACTION_CANCEL, 0f, 192)
 			}
 		}
 	}
 
-	private fun writeNavigationCapture(name: String) {
+	private fun captureSelectedTab(scenario: ActivityScenario<MainActivity>, item: NavItem, name: String) {
+		val title = app.getString(item.navTitle)
+		compose.onNodeWithContentDescription(title).assertIsSelected().assertTextContains(title)
+		// Fragment commit can precede the first frame with the updated Compose label.
+		if (Build.VERSION.SDK_INT >= 29) {
+			val frame = CountDownLatch(1)
+			scenario.onActivity { activity ->
+				val bar = checkNotNull(activity.bottomNav)
+				if (bar.isHardwareAccelerated) {
+					bar.viewTreeObserver.registerFrameCommitCallback { frame.countDown() }
+					bar.postInvalidateOnAnimation()
+				} else frame.countDown()
+			}
+			assertTrue("No committed frame for $name", frame.await(10, TimeUnit.SECONDS))
+		}
+		writeNavigationCapture(name)
+	}
+
+	private fun writeNavigationCapture(name: String, verify: ((android.graphics.Bitmap) -> Unit)? = null) {
 		if (android.os.Build.VERSION.SDK_INT < 29) return
 		val instrumentation = InstrumentationRegistry.getInstrumentation()
 		instrumentation.waitForIdleSync()
@@ -2102,6 +2370,11 @@ class DiscoveryNavigationRuntimeTest {
 			resolver.openOutputStream(uri, "w").use {
 				assertTrue(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, checkNotNull(it)))
 			}
+			if (verify == null) return
+			if (bitmap.config == android.graphics.Bitmap.Config.HARDWARE) {
+				val pixels = bitmap.copy(android.graphics.Bitmap.Config.ARGB_8888, false)
+				try { verify(checkNotNull(pixels)) } finally { pixels?.recycle() }
+			} else verify(bitmap)
 		} finally {
 			bitmap.recycle()
 		}

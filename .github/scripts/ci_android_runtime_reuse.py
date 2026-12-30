@@ -29,6 +29,7 @@ PROOF_ARTIFACT = "android-runtime-scope-proof"
 PROOF_FILE = "android-runtime-scope-proof.json"
 APK_ARTIFACT = "on-device-cover-debug-apk"
 MACHINERY = frozenset({
+    ".github/scripts/android_cellular_ready.py",
     ".github/scripts/android_network_preflight.py",
     ".github/scripts/android_runtime_shards.py",
     ".github/scripts/android_runtime_metrics.py",
@@ -44,6 +45,7 @@ MACHINERY = frozenset({
     ".github/scripts/check-discovery-focus-stall.py",
 })
 EXECUTION_INPUTS = (
+    ".github/scripts/android_cellular_ready.py",
     ".github/scripts/android_network_preflight.py",
     ".github/scripts/android_runtime_shards.py",
     ".github/scripts/android_runtime_metrics.py",

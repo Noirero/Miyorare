@@ -11,6 +11,10 @@ import androidx.core.content.edit
 import androidx.preference.PreferenceManager
 import org.koitharu.kotatsu.core.prefs.ProgressIndicatorMode
 import org.koitharu.kotatsu.core.prefs.AppSettings
+import org.koitharu.kotatsu.core.prefs.BottomNavLayout
+import org.koitharu.kotatsu.core.prefs.readNormalNavLayout
+import org.koitharu.kotatsu.core.ui.BaseActivity
+import org.koitharu.kotatsu.core.util.ext.findActivity
 import org.koitharu.kotatsu.search.domain.SearchResultCache
 
 /**
@@ -21,6 +25,25 @@ import org.koitharu.kotatsu.search.domain.SearchResultCache
  * Use these inside a settings screen so toggles/dialogs feel instantly responsive while
  * staying source-of-truth-consistent with the rest of the app.
  */
+
+@Composable
+internal fun normalNavLayoutsAvailable() =
+	(LocalContext.current.findActivity() as? BaseActivity<*>)?.supportsSurfaceStyles() == true
+
+@Composable
+internal fun rememberNormalNavChoice(): MutableState<String?> = rememberPrefValue(
+	key = AppSettings.KEY_NORMAL_NAV_LAYOUT,
+	read = { it.readNormalNavLayout() },
+	write = { prefs, value -> prefs.edit { putString(AppSettings.KEY_NORMAL_NAV_LAYOUT, value) } },
+)
+
+@Composable
+internal fun explicitNavLayout(): BottomNavLayout? =
+	if (normalNavLayoutsAvailable()) BottomNavLayout.explicit(rememberNormalNavChoice().value) else null
+
+@Composable
+internal fun previousNavLayout(): BottomNavLayout =
+	BottomNavLayout.resolve(false, null, rememberBooleanPref(AppSettings.KEY_NAV_LEGACY, false).value)
 
 @Composable
 fun rememberBooleanPref(key: String, defaultValue: Boolean): MutableState<Boolean> =

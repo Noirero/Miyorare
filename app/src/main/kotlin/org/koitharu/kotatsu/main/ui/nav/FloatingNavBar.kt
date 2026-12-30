@@ -16,6 +16,10 @@ import android.widget.ImageView
 import androidx.annotation.DrawableRes
 import androidx.annotation.IdRes
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.spring
@@ -30,7 +34,10 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -72,6 +79,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -79,6 +87,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -92,6 +101,7 @@ import org.koitharu.kotatsu.core.ui.MiyorareFavouritesVisualSpec
 import org.koitharu.kotatsu.core.ui.MiyorareVisualTokens
 import org.koitharu.kotatsu.core.ui.miyorareViewPaletteFromPreferences
 import org.koitharu.kotatsu.core.ui.normalFavouritesLuminousAccent
+import org.koitharu.kotatsu.core.ui.readableActionText
 import org.koitharu.kotatsu.core.util.ext.HapticEffect
 import org.koitharu.kotatsu.core.util.ext.getEnumValue
 import org.koitharu.kotatsu.core.util.ext.rememberHapticEffect
@@ -144,6 +154,9 @@ fun FloatingNavBar(
 	onTabBounds: (Int, Rect) -> Unit = { _, _ -> },
 	motionDecoration: Modifier = Modifier,
 	solidBackground: Boolean = false,
+	normalModern: Boolean = false,
+	labelsBelow: Boolean = false,
+	reduceMotion: Boolean = false,
 ) {
 	if (items.isEmpty()) return
 	val context = LocalContext.current
@@ -167,6 +180,11 @@ fun FloatingNavBar(
 	val artwork = rememberNavigationArtwork(material)
 	val effectiveColors = if (material != null) {
 		FloatingNavBarColors(material.fill, material.selection, material.selectedInk, material.ink)
+	} else if (labelsBelow && blackCustomIdentity == null) {
+		FloatingNavBarColors(
+			cs.surface.toArgb(), cs.primaryContainer.toArgb(),
+			cs.onPrimaryContainer.toArgb(), cs.onSurface.toArgb(),
+		)
 	} else if (isMiyorareModern) {
 		val primary = cs.primary.toArgb()
 		if (emphasizeFavourites && blackCustomIdentity != null) {
@@ -231,6 +249,22 @@ fun FloatingNavBar(
 	} else {
 		colors
 	}
+	// Only the stacked tabs use accent ink. Keep the separate book's original color pair.
+	val accentTabs = labelsBelow && blackCustomIdentity == null
+	val tabColors = if (accentTabs) remember(effectiveColors, cs) {
+		effectiveColors.copy(
+			selectedContainer = cs.primaryContainer.toArgb(),
+			selectedContent = readableActionText(cs.primary.toArgb(), cs.onPrimaryContainer.toArgb(), cs.primaryContainer.toArgb()),
+		)
+	} else effectiveColors
+	// Keep the whole selected gradient on the readable side of the checked container,
+	// even when a bright wallpaper shows through the rest of the bar.
+	val highlight = if (accentTabs) ColorUtils.blendARGB(
+		cs.surface.toArgb(), tabColors.selectedContainer, MiyorareFavouritesVisualSpec.BOTTOM_NAV_SELECTED_CENTER_ILLUMINATION_ALPHA,
+	) else null
+	val tabMaterial = if (highlight != null && material != null) remember(material, tabColors, highlight) {
+		material.copy(selectedFace = tabColors.selectedContainer, selectedCrest = highlight, selectedInk = tabColors.selectedContent)
+	} else material
 	val barShape = if (isMiyorareModern) {
 		RoundedCornerShape(
 			if (emphasizeFavourites) MiyorareFavouritesVisualSpec.BOTTOM_NAV_RADIUS_DP.dp
@@ -327,9 +361,9 @@ fun FloatingNavBar(
 	val continueAction: @Composable () -> Unit = {
 		AnimatedVisibility(
 			visible = showContinue,
-			enter = fadeIn(animationSpec = FloatSpec_Float) +
+			enter = if (reduceMotion) EnterTransition.None else fadeIn(animationSpec = FloatSpec_Float) +
 				expandHorizontally(animationSpec = FloatSpec_Size, expandFrom = Alignment.Start),
-			exit = fadeOut(animationSpec = FloatSpec_Float) +
+			exit = if (reduceMotion) ExitTransition.None else fadeOut(animationSpec = FloatSpec_Float) +
 				shrinkHorizontally(animationSpec = FloatSpec_Size, shrinkTowards = Alignment.Start),
 		) {
 			FloatingContinueButton(
@@ -349,11 +383,7 @@ fun FloatingNavBar(
 		}
 	}
 
-	Row(
-		modifier = modifier.wrapContentWidth(),
-		horizontalArrangement = Arrangement.spacedBy(if (isMiyorareModern) 6.dp else 8.dp),
-		verticalAlignment = Alignment.CenterVertically,
-	) {
+	NavigationRow(modifier, normalModern, isMiyorareModern, items.size, showContinue, labelsBelow) { sideWeight ->
 		if (continueOnLeft) continueAction()
 		val normalFavouritesGlow = if (isMiyorareModern && emphasizeFavourites) {
 			// Two low-alpha static halos create bloom without making the perimeter a thick solid line.
@@ -378,14 +408,15 @@ fun FloatingNavBar(
 			modifier = Modifier
 				.then(if (material == null) normalFavouritesGlow else Modifier)
 				.shadow(if (isMiyorareModern) if (emphasizeFavourites) 0.dp else 4.dp else 8.dp, barShape, clip = false)
-				.wrapContentWidth(),
+				.then(if (normalModern) Modifier.weight(1f) else Modifier.wrapContentWidth()),
 			shape = barShape,
-			color = Color(navigationBackgroundColor(effectiveColors.container, normalFavouritesGlassBrush != null, solidBackground)),
+			color = if (labelsBelow && !solidBackground) Color(effectiveColors.container).copy(alpha = .82f)
+				else Color(navigationBackgroundColor(effectiveColors.container, normalFavouritesGlassBrush != null, solidBackground)),
 			contentColor = cs.onSurface,
 			border = barOutline,
 			artwork = artwork,
-			glass = normalFavouritesGlassBrush,
-			material = material,
+			glass = if (labelsBelow) null else normalFavouritesGlassBrush,
+			material = tabMaterial,
 		) {
 			Row(
 				modifier = Modifier
@@ -404,25 +435,37 @@ fun FloatingNavBar(
 						horizontal = if (isMiyorareModern) 6.dp else 8.dp,
 						vertical = if (isMiyorareModern) 6.dp else 8.dp,
 					)
-					.animateContentSize(animationSpec = FloatSpec_Size),
+					.then(if (normalModern) Modifier else Modifier.animateContentSize(animationSpec = FloatSpec_Size)),
 				horizontalArrangement = Arrangement.spacedBy(if (isMiyorareModern) 2.dp else 4.dp),
 				verticalAlignment = Alignment.CenterVertically,
 			) {
 				items.forEach { item ->
+					// Reserve every destination before measuring text, even during a selection change.
+					val slot = if (normalModern) {
+						val weight by animateFloatAsState(
+							if (!labelsBelow && showLabels && item.id == selectedId) sideWeight else 1f,
+							if (reduceMotion) snap() else FloatSpec_Float, label = "navSlot",
+						)
+						Modifier.weight(weight)
+					} else Modifier
 					FloatingNavItem(
-						material = material,
+						material = tabMaterial,
+						highlight = highlight,
 						item = item,
 						selected = item.id == (previewId ?: selectedId),
 						showSelectionChrome = !indicatorMoving,
 						layoutSelected = item.id == selectedId,
 						hideLabel = previewId != null && previewId != selectedId,
-						modifier = Modifier.onGloballyPositioned {
+						modifier = slot.onGloballyPositioned {
 							val area = it.boundsInWindow()
 							if (material != null) tabAreas[item.id] = area
 							onTabBounds(item.id, area)
 						},
 						showLabel = showLabels,
-						colors = effectiveColors,
+						labelsBelow = labelsBelow,
+						normalModern = normalModern,
+						reduceMotion = reduceMotion,
+						colors = tabColors,
 						isMiyorareModern = isMiyorareModern,
 						emphasizeFavourites = emphasizeFavourites,
 						onClick = {
@@ -437,6 +480,34 @@ fun FloatingNavBar(
 			}
 		}
 		if (!continueOnLeft) continueAction()
+	}
+}
+
+@Composable
+private fun NavigationRow(
+	modifier: Modifier,
+	normalModern: Boolean,
+	modern: Boolean,
+	count: Int,
+	book: Boolean,
+	below: Boolean,
+	content: @Composable RowScope.(Float) -> Unit,
+) {
+	if (!normalModern) {
+		Row(modifier.wrapContentWidth(), Arrangement.spacedBy(if (modern) 6.dp else 8.dp), Alignment.CenterVertically) {
+			content(1f)
+		}
+		return
+	}
+	BoxWithConstraints(modifier) {
+		// Match the strip padding, gaps and separate 54dp book with its 6dp gap.
+		val available = maxWidth - (12 + 2 * (count - 1) + if (book) 60 else 0).dp
+		val margin = ((available - (48 * count + if (below) 0 else 48).dp) / 2)
+			.coerceIn(0.dp, MiyorareFavouritesVisualSpec.BOTTOM_NAV_HORIZONTAL_MARGIN_DP.dp)
+		val sideWeight = ((available - margin * 2) / 48.dp - (count - 1)).coerceIn(1.7f, 2.6f)
+		Row(Modifier.padding(horizontal = margin), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
+			content(sideWeight)
+		}
 	}
 }
 
@@ -542,12 +613,16 @@ private fun FloatingContinueButton(
 @Composable
 private fun FloatingNavItem(
 	material: SurfaceMaterial?,
+	highlight: Int?,
 	item: FloatingNavBarItem,
 	selected: Boolean,
 	showSelectionChrome: Boolean,
 	layoutSelected: Boolean,
 	hideLabel: Boolean,
 	showLabel: Boolean,
+	labelsBelow: Boolean,
+	normalModern: Boolean,
+	reduceMotion: Boolean,
 	colors: FloatingNavBarColors,
 	isMiyorareModern: Boolean,
 	emphasizeFavourites: Boolean,
@@ -557,12 +632,12 @@ private fun FloatingNavItem(
 ) {
 	val container by animateColorAsState(
 		targetValue = if (selected && showSelectionChrome) Color(colors.selectedContainer) else Color.Transparent,
-		animationSpec = FloatSpec_Color,
+		animationSpec = if (reduceMotion) snap() else FloatSpec_Color,
 		label = "navItemContainer",
 	)
 	val content by animateColorAsState(
 		targetValue = if (selected) Color(colors.selectedContent) else Color(colors.unselectedContent),
-		animationSpec = FloatSpec_Color,
+		animationSpec = if (reduceMotion) snap() else FloatSpec_Color,
 		label = "navItemContent",
 	)
 	val title = stringResource(item.titleRes)
@@ -618,7 +693,8 @@ private fun FloatingNavItem(
 		Brush.horizontalGradient(
 			listOf(
 				container,
-				selectedCore.copy(alpha = MiyorareFavouritesVisualSpec.BOTTOM_NAV_SELECTED_CENTER_ILLUMINATION_ALPHA),
+				if (highlight != null) Color(highlight) else
+					selectedCore.copy(alpha = MiyorareFavouritesVisualSpec.BOTTOM_NAV_SELECTED_CENTER_ILLUMINATION_ALPHA),
 				container,
 			),
 		)
@@ -651,15 +727,11 @@ private fun FloatingNavItem(
 			},
 		contentAlignment = Alignment.Center,
 	) {
-		Row(
-			modifier = Modifier.padding(horizontal = if (isMiyorareModern) 12.dp else 14.dp),
-			verticalAlignment = Alignment.CenterVertically,
-			horizontalArrangement = Arrangement.Center,
-		) {
+		val icon: @Composable () -> Unit = {
 			BadgedBox(
 				badge = {
 					if (item.badgeCount > 0) Badge { Text(if (item.badgeCount > 99) "99+" else item.badgeCount.toString()) }
-					else if (item.badgeCount < 0) Badge()
+					else if (item.badgeCount < 0) NavigationDot(normalModern)
 				},
 			) {
 				NavIcon(
@@ -668,6 +740,7 @@ private fun FloatingNavItem(
 					tint = content,
 					modifier = Modifier.size(
 						when {
+							labelsBelow -> MiyorareFavouritesVisualSpec.BOTTOM_NAV_SELECTED_ICON_DP.dp
 							isMiyorareModern && emphasizeFavourites && layoutSelected ->
 								MiyorareFavouritesVisualSpec.BOTTOM_NAV_SELECTED_ICON_DP.dp
 							isMiyorareModern && emphasizeFavourites ->
@@ -676,15 +749,42 @@ private fun FloatingNavItem(
 							else -> 24.dp
 						},
 					),
+					reduceMotion = reduceMotion,
 				)
 			}
+		}
+		if (labelsBelow) {
+			Column(
+				modifier = Modifier.fillMaxSize().padding(top = 6.dp),
+				horizontalAlignment = Alignment.CenterHorizontally,
+				verticalArrangement = Arrangement.spacedBy(2.dp),
+			) {
+				icon()
+				Text(
+					text = title,
+					color = content,
+					style = MaterialTheme.typography.labelMedium,
+					fontSize = 11.sp,
+					lineHeight = 14.sp,
+					maxLines = 1,
+					overflow = TextOverflow.Ellipsis,
+				)
+			}
+			return@Box
+		}
+		Row(
+			modifier = Modifier.padding(horizontal = if (normalModern) 2.dp else if (isMiyorareModern) 12.dp else 14.dp),
+			verticalAlignment = Alignment.CenterVertically,
+			horizontalArrangement = Arrangement.Center,
+		) {
+			icon()
 			AnimatedVisibility(
 				// Keep the committed label's space until UP so the hit regions and
 				// the icons agree throughout the gesture.
 				visible = layoutSelected && showLabel,
-				enter = expandHorizontally(animationSpec = FloatSpec_Size, expandFrom = Alignment.Start) +
+				enter = if (reduceMotion) EnterTransition.None else expandHorizontally(animationSpec = FloatSpec_Size, expandFrom = Alignment.Start) +
 					fadeIn(animationSpec = FloatSpec_Float),
-				exit = shrinkHorizontally(animationSpec = FloatSpec_Size, shrinkTowards = Alignment.Start) +
+				exit = if (reduceMotion) ExitTransition.None else shrinkHorizontally(animationSpec = FloatSpec_Size, shrinkTowards = Alignment.Start) +
 					fadeOut(animationSpec = FloatSpec_Float),
 			) {
 				Text(
@@ -703,6 +803,7 @@ private fun FloatingNavItem(
 						else -> 20.sp
 					},
 					maxLines = 1,
+					overflow = if (normalModern) TextOverflow.Ellipsis else TextOverflow.Clip,
 					modifier = Modifier
 						.alpha(if (hideLabel) 0f else 1f)
 						.padding(start = if (isMiyorareModern) 6.dp else 8.dp),
@@ -710,6 +811,20 @@ private fun FloatingNavItem(
 			}
 		}
 	}
+}
+
+@Composable
+internal fun NavigationDot(normalModern: Boolean) {
+	if (!normalModern) {
+		Badge()
+		return
+	}
+	val scheme = MaterialTheme.colorScheme
+	Badge(
+		// Keep the small badge size: BadgedBox positions wider badges over the icon.
+		modifier = Modifier.testTag("navigation-dot").border(.65.dp, scheme.surface, CircleShape),
+		containerColor = scheme.primary,
+	)
 }
 
 private val SELECTOR_STATE_CHECKED = intArrayOf(android.R.attr.state_checked)
@@ -721,6 +836,7 @@ private fun NavIcon(
 	selected: Boolean,
 	tint: Color,
 	modifier: Modifier = Modifier,
+	reduceMotion: Boolean = false,
 ) {
 	AndroidView(
 		modifier = modifier,
@@ -748,6 +864,7 @@ private fun NavIcon(
 				iv.isSelected = selected
 				iv.isActivated = selected
 				iv.setImageState(targetState, false)
+				if (reduceMotion) iv.jumpDrawablesToCurrentState()
 			}
 			val tintColor = tint.toArgb()
 			iv.imageTintList = ColorStateList.valueOf(tintColor)

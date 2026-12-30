@@ -306,6 +306,13 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 	val isLegacyNavigationBar: Boolean
 		get() = prefs.getBoolean(KEY_NAV_LEGACY, false)
 
+	internal fun bottomNavLayout(normalModern: Boolean) = BottomNavLayout.resolve(
+		normalModern, if (normalModern) prefs.readNormalNavLayout() else null, isLegacyNavigationBar,
+	)
+
+	internal val hasNormalNavLayout: Boolean
+		get() = BottomNavLayout.explicit(prefs.readNormalNavLayout()) != null
+
 	val isMainFabEnabled: Boolean
 		get() = prefs.getBoolean(KEY_MAIN_FAB, true)
 
@@ -1835,6 +1842,7 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		const val KEY_NAV_PINNED = "nav_pinned"
 		const val KEY_NAV_CONTINUE_POSITION = "nav_continue_position"
 		const val KEY_NAV_LEGACY = "nav_legacy"
+		const val KEY_NORMAL_NAV_LAYOUT = "normal_nav_layout"
 		const val KEY_MAIN_FAB = "main_fab"
 		const val KEY_UPDATE_PROMPT_DISMISSED = "update_prompt_dismissed"
 		const val KEY_32BIT_COLOR = "enhanced_colors"
