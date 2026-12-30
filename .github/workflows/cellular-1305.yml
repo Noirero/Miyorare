@@ -1,4 +1,4 @@
-name: Android 15 cellular boot comparison
+name: Android 15 snapshot radio and VPN milestones
 on:
   push:
     branches: [ci/cellular-1305-ab]
@@ -42,5 +42,5 @@ jobs:
           disable-animations: false
           emulator-options: -no-window -gpu lavapipe -noaudio -no-boot-anim -camera-back none
           script: echo "Clean boot complete"
-      - name: Compare snapshot and cold boot on the same host
+      - name: Locate the last VPN milestone on a restored AVD
         run: python3 -u .github/scripts/cellular_1305.py

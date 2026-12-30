@@ -1,8 +1,7 @@
-"""One paired observation of the original VPN assertion. Never emit raw device output."""
+"""Locate the last VPN milestone on a restored AVD without emitting raw device output."""
 import os
 from pathlib import Path
 import re
-import shutil
 import subprocess as sp
 import tempfile
 import time
@@ -25,8 +24,16 @@ def last(pattern, text):
 
 def observe(label):
     sim = adb("shell", "getprop", "gsm.sim.state")
-    radio = adb("logcat", "-b", "radio", "-d", "-v", "brief", "-s",
+    radio = adb("logcat", "-b", "main,system,radio", "-d", "-v", "time", "-s",
                 "CarrierConfigLoader:V", "MultiSimSettingController:V", "SMSVC:V", "DNC-0:V", "*:S")
+    if label == "pre-test":
+        for line in radio.splitlines():
+            event = re.search(r"EVENT_SYSTEM_UNLOCKED|EVENT_FETCH_DEFAULT_DONE|Received response for stale request"
+                              r"|Fetch config for|Default data subId changed|onDataNetworkConnected"
+                              r"|MultiSimSettingController.*?onCarrierConfigChanged .*?subId \d+", line)
+            if event:
+                print(last(r"\b(\d\d:\d\d:\d\d\.\d{3})\b", line),
+                      "active sub callback" if "onCarrierConfigChanged" in event[0] else event[0])
     registry = adb("shell", "dumpsys", "telephony.registry")
     sub = adb("shell", "settings", "get", "global", "multi_sim_data_call")
     net = adb("shell", "dumpsys", "connectivity")
@@ -44,7 +51,17 @@ def observe(label):
 
 
 def verdict(result, log):
+    print("status", re.findall(r"^INSTRUMENTATION_STATUS_CODE: (-?\d{1,2})$", result, re.M)[:6],
+          "frames", re.findall(r"\b((?:VpnRouteRuntimeTest|EmulatorVpn|EmulatorRadios)\.kt:\d{1,4})\)", result)[:8],
+          "failure", re.findall(r"\b(IllegalStateException|AssertionError|IOException|SocketTimeoutException"
+                                r"|SecurityException|TimeoutException|NullPointerException|Process crashed"
+                                r"|INSTRUMENTATION_FAILED|INSTRUMENTATION_ABORTED|FAILURES!!!)", result)[:4])
     for line in log.splitlines():
+        milestone = re.search(r"before-consent held|permission=(?:requested|existing|confirmed)|system dialog positive"
+                              r"|TUN established|descriptor closed|onRevoke=received|revocation held"
+                              r"|network-restored held|off-after-revocation direct controls", line)
+        if milestone:
+            print(last(r"\b(\d\d:\d\d:\d\d\.\d{3})\b", line), milestone[0])
         phase = re.search(r"Radio baseline|Wi-Fi to cellular observed|airplane on observed|Radio readback", line)
         transports = re.search(r"transports=\[((?:(?:wifi|cellular)(?:, )?)*)\]", line)
         if phase and transports:
@@ -56,11 +73,11 @@ def verdict(result, log):
     return passed and switched and "Radio baseline:" in log and "FAILURES!!!" not in result
 
 
-def run(cold):
-    print("arm", "cold" if cold else "snapshot")
+def run():
+    print("arm snapshot")
     with tempfile.TemporaryFile() as output:
-        process = sp.Popen(["stdbuf", "-oL", "-eL", EMU, "-port", "5554", "-avd", "test", *OPTIONS,
-                            *(["-no-snapshot-load"] if cold else [])], stdout=output, stderr=sp.STDOUT)
+        process = sp.Popen(["stdbuf", "-oL", "-eL", EMU, "-port", "5554", "-avd", "test", *OPTIONS],
+                           stdout=output, stderr=sp.STDOUT)
         try:
             deadline = time.monotonic() + 600
             while process.poll() is None and time.monotonic() < deadline:
@@ -91,7 +108,7 @@ def run(cold):
             print("secondsAfterBoot", round(time.monotonic() - started, 1))
             result = adb("shell", "am", "instrument", "-w", "-r", "-e", "class", TARGET, RUNNER, timeout=180)
             ok = verdict(result, adb("logcat", "-d", "-v", "time", "-s", "MiyoVpnProbe:I", "*:S"))
-            return ok and loaded != cold
+            return ok and loaded
         finally:
             if process.poll() is None:
                 adb("emu", "kill")
@@ -103,11 +120,5 @@ if __name__ == "__main__":
     sp.run(["timeout", "90", "bash", "-c", "while pgrep -f '^/[^ ]+/qemu-system-x86_64(-headless)? ' >/dev/null; do sleep 1; done"], check=True)
     if not (avd / "snapshots/default_boot/snapshot.pb").is_file():
         raise RuntimeError("Missing clean snapshot")
-    seed = avd.with_name("untouched")
-    shutil.copytree(avd, seed, symlinks=True)
-    snapshot_ok = run(False)
-    avd.rename(avd.with_name("used"))
-    seed.rename(avd)
-    cold_ok = run(True)
-    if not (snapshot_ok and cold_ok):
-        raise SystemExit("Incomplete or failed VPN comparison")
+    if not run():
+        raise SystemExit("Incomplete or failed snapshot observation")
