@@ -2,15 +2,19 @@ package org.koitharu.kotatsu.core.ui
 
 import android.animation.ValueAnimator
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.LayerDrawable
 import android.os.Build
 import android.os.Looper
 import android.view.ContextThemeWrapper
 import android.view.View
 import android.view.ViewGroup
+import android.widget.ImageView
 import androidx.activity.ComponentActivity
 import androidx.core.content.res.use
 import androidx.core.view.doOnDetach
@@ -25,16 +29,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.koitharu.kotatsu.BuildConfig
 import org.koitharu.kotatsu.R
+import org.koitharu.kotatsu.core.util.ext.getThemeColor
 
-/** Validates real Android resource resolution, including the inherited existing splash icon. */
-@SdkSuppress(minSdkVersion = Build.VERSION_CODES.S)
 class SplashThemeResourcesTest {
 
+    @SdkSuppress(minSdkVersion = Build.VERSION_CODES.S)
     @Test fun nativeSurfaceSurvivesContentInstallationAndDismissesItself() {
         // The Compose test manifest provides this host in Debug.
         if (BuildConfig.BUILD_TYPE != "debug") return
         val detached = CountDownLatch(1)
         val installed = CountDownLatch(1)
+        val settled = CountDownLatch(1)
         lateinit var flower: MekarSurface
         lateinit var content: View
         ActivityScenario.launch(ComponentActivity::class.java).use { scenario ->
@@ -42,9 +47,27 @@ class SplashThemeResourcesTest {
                 val decor = activity.window.decorView as ViewGroup
                 activity.installMekarSplash()
                 val overlay = decor.getChildAt(decor.childCount - 1) as ViewGroup
+                val color = activity.getThemeColor(android.R.attr.colorBackground,
+                    activity.getColor(R.color.miyorare_splash_background))
+                assertEquals(color, (overlay.background as ColorDrawable).color)
                 flower = overlay.getChildAt(0) as MekarSurface
                 overlay.doOnDetach { detached.countDown() }
-                content = View(activity)
+                content = View(activity).apply { id = R.id.app_background }
+                overlay.setOnHierarchyChangeListener(object : ViewGroup.OnHierarchyChangeListener {
+                    override fun onChildViewAdded(parent: View, child: View) {
+                        if (child !is ImageView) return
+                        val frame = (child.drawable as BitmapDrawable).bitmap
+                        assertEquals(flower.width, frame.width)
+                        assertEquals(color, frame.getPixel(0, 0))
+                        assertEquals(1f, overlay.alpha, 0f)
+                        child.doOnPreDraw {
+                            assertEquals(flower.left, child.left)
+                            assertEquals(flower.top, child.top)
+                            settled.countDown()
+                        }
+                    }
+                    override fun onChildViewRemoved(parent: View, child: View) = Unit
+                })
                 decor.doOnPreDraw {
                     decor.post {
                         activity.setContentView(content)
@@ -53,6 +76,10 @@ class SplashThemeResourcesTest {
                 }
             }
             assertTrue("Content was never installed", installed.await(10, TimeUnit.SECONDS))
+            if (ValueAnimator.areAnimatorsEnabled()) {
+                assertTrue("Missing final frame", settled.await(15, TimeUnit.SECONDS))
+                scenario.onActivity { content.setBackgroundColor(Color.BLACK) }
+            }
             assertTrue("Splash blocked the activity", detached.await(15, TimeUnit.SECONDS))
             scenario.onActivity {
                 assertTrue(content.isShown)
@@ -107,6 +134,7 @@ class SplashThemeResourcesTest {
                 assertEquals(0, times.first())
                 assertTrue(times.any { it in 1 until duration })
                 assertEquals(duration, times.last())
+                assertTrue(times.zipWithNext().all { (before, after) -> after >= before })
             } else {
                 assertTrue(times.isEmpty())
             }
@@ -115,11 +143,12 @@ class SplashThemeResourcesTest {
         }
     }
 
+    @SdkSuppress(minSdkVersion = Build.VERSION_CODES.S)
     @Test fun platformSplashResolvesTheCorrectArtworkForThisBuild() {
         val app = ApplicationProvider.getApplicationContext<Context>()
         val icon = requireNotNull(app.getDrawable(R.drawable.miyorare_splash_icon))
         val preview = BuildConfig.BUILD_TYPE == "preview"
-        assertTrue(icon is LayerDrawable)
+        if (preview) assertTrue(icon is LayerDrawable)
         assertEquals(if (preview) 450 else 954, app.resources.getInteger(R.integer.launcher_bloom_duration))
         if (!preview) {
             val petals = requireNotNull(decodeMekarPetals(app.resources))
@@ -134,36 +163,33 @@ class SplashThemeResourcesTest {
         }
     }
 
-    @Test fun budBridgesTheSystemIconAndTheFirstPetalsWithoutAnEmptyFrame() {
+    @Test fun dayAndNightStartAtTheFirstNativeSampleOrUseTheStaticLogo() {
         if (BuildConfig.BUILD_TYPE == "preview") return
         val app = ApplicationProvider.getApplicationContext<Context>()
-        val icon = requireNotNull(app.getDrawable(R.drawable.miyorare_splash_icon))
-        val waiting = requireNotNull(app.getDrawable(R.drawable.miyorare_splash_waiting))
-        val background = app.getColor(R.color.miyorare_splash_background)
-        val backdrop = MekarBackdrop(app)
-        val flower = MekarRenderer(requireNotNull(decodeMekarPetals(app.resources)))
-        val expected = Bitmap.createBitmap(560, 560, Bitmap.Config.ARGB_8888)
-        val actual = Bitmap.createBitmap(560, 560, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(actual)
-        val pixels = IntArray(560 * 560)
-        expected.eraseColor(background)
-        icon.setBounds(0, 0, 560, 560)
-        icon.draw(Canvas(expected))
-        waiting.setBounds(0, 0, 560, 560)
-        waiting.draw(canvas)
-        assertTrue(expected.sameAs(actual))
-        for (ms in 0..225 step 15) {
-            backdrop.draw(canvas, ms)
-            flower.draw(canvas, 1f, ms)
-            if (ms == 0) assertTrue(expected.sameAs(actual))
-            actual.getPixels(pixels, 0, 560, 0, 0, 560, 560)
-            assertTrue("Empty startup frame at $ms ms", pixels.count { it != background } > 100)
+        for (night in listOf(Configuration.UI_MODE_NIGHT_NO, Configuration.UI_MODE_NIGHT_YES)) {
+            val context = app.createConfigurationContext(Configuration(app.resources.configuration).apply {
+                uiMode = (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or night
+            })
+            val color = context.getColor(R.color.miyorare_splash_background)
+            assertEquals(night == Configuration.UI_MODE_NIGHT_YES, Color.luminance(color) < .5f)
+            val expected = Bitmap.createBitmap(720, 1280, Bitmap.Config.ARGB_8888)
+            expected.eraseColor(color)
+            fun render(id: Int): Bitmap = expected.copy(Bitmap.Config.ARGB_8888, true).also {
+                val drawable = requireNotNull(context.getDrawable(id))
+                drawable.setBounds(0, 0, it.width, it.height)
+                drawable.draw(Canvas(it))
+            }
+            val legacy = render(R.drawable.miyorare_splash_window)
+            assertEquals(color, legacy.getPixel(0, 0))
+            assertTrue(!expected.sameAs(legacy))
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                assertTrue(expected.sameAs(render(R.drawable.miyorare_splash_icon)))
+                assertTrue(legacy.sameAs(render(R.drawable.miyorare_splash_still)))
+            }
         }
-        expected.eraseColor(background)
-        flower.draw(Canvas(expected), 1f, 225)
-        assertTrue(expected.sameAs(actual))
     }
 
+    @SdkSuppress(minSdkVersion = Build.VERSION_CODES.S)
     @Test fun fixedLightAndDarkStylesPreserveTheExistingSplashIcon() {
         val app = ApplicationProvider.getApplicationContext<Context>()
         for ((style, color) in listOf(

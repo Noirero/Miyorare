@@ -9,6 +9,17 @@ import org.koitharu.kotatsu.R
 
 class SplashThemeControllerTest {
 
+    @Test fun disablingMotionPreservesAllThreeColorModes() {
+        for ((mode, theme) in listOf(
+            AppCompatDelegate.MODE_NIGHT_YES to R.style.Theme_Miyorare_Splash_Dark_Still,
+            AppCompatDelegate.MODE_NIGHT_NO to R.style.Theme_Miyorare_Splash_Light_Still,
+            AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM to R.style.Theme_Miyorare_Splash_Still,
+        )) {
+            assertEquals(theme, SplashThemeController.themeForDisplayMode(mode, still = true))
+            assertNotEquals(theme, SplashThemeController.themeForDisplayMode(mode, still = false))
+        }
+    }
+
     @Test fun explicitDarkUsesFixedDarkSplashEvenWhenSystemIsLight() {
         assertEquals(
             R.style.Theme_Miyorare_Splash_Dark,
