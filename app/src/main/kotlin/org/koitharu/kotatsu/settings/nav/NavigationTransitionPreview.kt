@@ -115,6 +115,7 @@ internal class NavigationTransitionPreview(context: Context) : LinearLayout(cont
 
 	private fun render(id: Int) {
 		if (detached || id == visible) return
+		if (bar.reduceMotion) return restoreCommitted()
 		val incoming = pageViews[id] ?: return
 		val outgoing = pageViews[visible] ?: return
 		val from = items.indexOfFirst { it.id == visible }

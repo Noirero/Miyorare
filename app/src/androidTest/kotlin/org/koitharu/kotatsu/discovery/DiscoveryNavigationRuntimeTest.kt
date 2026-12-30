@@ -96,6 +96,8 @@ import org.koitharu.kotatsu.settings.nav.NavigationTransitionSettingsFragment
 import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.scrobbling.common.domain.model.ScrobblerService as Service
 import javax.inject.Inject
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 @HiltAndroidTest
@@ -883,6 +885,34 @@ class DiscoveryNavigationRuntimeTest {
 				assertTrue(raw.edit().putString(AppSettings.KEY_NORMAL_NAV_LAYOUT, layout.name).commit())
 				compose.waitForIdle()
 				tab.assertIsSelected()
+			}
+		}
+	}
+
+	@Test fun reducedMotionKeepsNormalLayoutTapsStaticWithSystemAnimationsEnabled() = withFractionalTabPreview {
+		settings.setMiyorareDesignStyle(MiyorareDesignStyle.MODERN)
+		val raw = PreferenceManager.getDefaultSharedPreferences(app)
+		assertTrue(raw.edit().putString(SurfaceStyles.KEY, SurfaceStyles(reduceMotion = true).encode()).commit())
+		NavigationTransitionPreferences(app).setTransition(ScreenTransition.CROSSFADE)
+		launch().use { scenario ->
+			for (layout in BottomNavLayout.entries) {
+				assertTrue(raw.edit().putString(AppSettings.KEY_NORMAL_NAV_LAYOUT, layout.name).commit())
+				compose.waitForIdle()
+				scenario.onActivity { activity ->
+					val bar = checkNotNull(activity.bottomNav as? FloatingBottomNavigationView)
+					assertTrue(bar.reduceMotion)
+					bar.selectFromUser(R.id.nav_favorites)
+					bar.selectFromUser(R.id.nav_history)
+					val pages = activity.supportFragmentManager.fragments.filter { it.id == R.id.container && it.isAdded }
+					val history = pages.single { !it.isHidden }.requireView()
+					assertEquals(R.id.nav_history, bar.selectedItemId)
+					assertEquals(View.VISIBLE, history.visibility)
+					assertEquals(1f, history.alpha, 0f)
+					assertEquals(0f, history.translationX, 0f)
+					assertNull(history.animation)
+					assertTrue(pages.filter { it.isHidden }.none { it.view?.visibility == View.VISIBLE })
+				}
+				captureSelectedTab(scenario, NavItem.HISTORY, "layout-static-${layout.name}")
 			}
 		}
 	}
@@ -2223,11 +2253,29 @@ class DiscoveryNavigationRuntimeTest {
 					scenario.onActivity { inactive = !(it.bottomNav as FloatingBottomNavigationView).isRefractionActive }
 					inactive
 				}
-				capture("settled")
+				captureSelectedTab(scenario, NavItem.LOCAL, "$prefix-settled")
 			} finally {
 				if (!released) send(MotionEvent.ACTION_CANCEL, 0f, 192)
 			}
 		}
+	}
+
+	private fun captureSelectedTab(scenario: ActivityScenario<MainActivity>, item: NavItem, name: String) {
+		val title = app.getString(item.navTitle)
+		compose.onNodeWithContentDescription(title).assertIsSelected().assertTextContains(title)
+		// Fragment commit can precede the first frame with the updated Compose label.
+		if (Build.VERSION.SDK_INT >= 29) {
+			val frame = CountDownLatch(1)
+			scenario.onActivity { activity ->
+				val bar = checkNotNull(activity.bottomNav)
+				if (bar.isHardwareAccelerated) {
+					bar.viewTreeObserver.registerFrameCommitCallback { frame.countDown() }
+					bar.postInvalidateOnAnimation()
+				} else frame.countDown()
+			}
+			assertTrue("No committed frame for $name", frame.await(10, TimeUnit.SECONDS))
+		}
+		writeNavigationCapture(name)
 	}
 
 	private fun writeNavigationCapture(name: String) {

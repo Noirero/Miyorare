@@ -525,10 +525,11 @@ class MainNavigationDelegate(
 				.firstOrNull { fragmentClassForItem(it) == fragmentClass }
 			if (targetId != null) slideDirection(getItemId(current), targetId) else 0
 		} else 0
-		val customTap = userNavbar && direction != 0 && !dragPreviewMatched && navBar.context.isAnimationsEnabled &&
-			effect != ScreenTransition.DIRECTIONAL_SLIDE
+		val animateTap = userNavbar && direction != 0 && !dragPreviewMatched &&
+			(navBar as? FloatingBottomNavigationView)?.reduceMotion != true && navBar.context.isAnimationsEnabled
+		val customTap = animateTap && effect != ScreenTransition.DIRECTIONAL_SLIDE
 		val outgoingView = if (customTap) current?.view else null
-		if (userNavbar && direction != 0 && !dragPreviewMatched && navBar.context.isAnimationsEnabled && !customTap) {
+		if (animateTap && !customTap) {
 			val animations = DirectionalSlide.animations(direction)
 			transaction.setCustomAnimations(animations.first, animations.second)
 		} else if (!userNavbar && !involvesFavourites && !committingTabDrag) {
