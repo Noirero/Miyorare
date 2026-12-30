@@ -1,15 +1,16 @@
-"""Locate the last VPN milestone on a restored AVD without emitting raw device output."""
+"""One clean, cellular-ready snapshot, one restore and one original VPN test."""
 import os
 from pathlib import Path
 import re
 import subprocess as sp
 import tempfile
 import time
+import android_cellular_ready
 
 TARGET = "org.koitharu.kotatsu.core.network.vpn.lab.VpnRouteRuntimeTest#systemConsentTunnelLossAndPermissionTakeover"
 RUNNER = "org.noirero.miyorare.debug.test/org.koitharu.kotatsu.HiltTestRunner"
 EMU = Path(os.environ["ANDROID_HOME"]) / "emulator/emulator"
-OPTIONS = "-no-snapshot-save -no-window -gpu lavapipe -noaudio -no-boot-anim -camera-back none".split()
+OPTIONS = "-no-window -gpu lavapipe -noaudio -no-boot-anim -camera-back none".split()
 
 
 def adb(*args, timeout=15):
@@ -70,14 +71,18 @@ def verdict(result, log):
     switched = bool(re.search(r"Wi-Fi to cellular observed: .*transports=\[cellular\]", log))
     print("methodOK", passed, "switchObserved", switched,
           "missingSwitch", "Missing Android VPN evidence: Wi-Fi to cellular" in result)
-    return passed and switched and "Radio baseline:" in log and "FAILURES!!!" not in result
+    baseline = re.search(r"Radio baseline: .*transports=\[(wifi, cellular|cellular, wifi)\]", log)
+    return passed and switched and bool(baseline) and "FAILURES!!!" not in result
 
 
-def run():
-    print("arm snapshot")
+def run(seed):
+    print("create" if seed else "recover", "default_boot")
+    launch = time.monotonic()
     with tempfile.TemporaryFile() as output:
-        process = sp.Popen(["stdbuf", "-oL", "-eL", EMU, "-port", "5554", "-avd", "test", *OPTIONS],
+        process = sp.Popen(["stdbuf", "-oL", "-eL", EMU, "-port", "5554", "-avd", "test",
+                            "-no-snapshot-load" if seed else "-no-snapshot-save", *OPTIONS],
                            stdout=output, stderr=sp.STDOUT)
+        ready = False
         try:
             deadline = time.monotonic() + 600
             while process.poll() is None and time.monotonic() < deadline:
@@ -90,35 +95,51 @@ def run():
             else:
                 raise RuntimeError("Boot incomplete")
             started = time.monotonic()
+            print("launchToBootSeconds", round(started - launch, 3))
             if adb("shell", "getprop", "ro.build.version.sdk") != "35":
                 raise RuntimeError("API mismatch")
             adb("shell", "input", "keyevent", "82")
+            if seed:
+                android_cellular_ready.wait(started=started)
+                ready = True
+                return
             for key in ("window_animation_scale", "transition_animation_scale", "animator_duration_scale"):
                 adb("shell", "settings", "put", "global", key, "0.0")
             observe("boot")
             for apk in ("app.apk", "test.apk"):
                 if "Success" not in adb("install", "-r", "-t", apk, timeout=120):
                     raise RuntimeError("Installation failed")
-            # Fixed sampling point in both arms, independent of radio readiness.
+            # Retain the sampling point used for both historical arms.
             time.sleep(max(0, started + 60 - time.monotonic()))
             observe("pre-test")
+            state = android_cellular_ready.sample(adb)
+            print("restoredState", state)
             boot_log = os.pread(output.fileno(), 1024 * 1024, 0)
             loaded = b"Successfully loaded snapshot 'default_boot'" in boot_log
-            print("loadedDefaultBoot", loaded, "api", 35)
+            print("loadedDefaultBoot", loaded, "api", 35, "loadMs",
+                  last(r"Successfully loaded snapshot 'default_boot' using (\d+) ms", boot_log.decode(errors="replace")))
             print("secondsAfterBoot", round(time.monotonic() - started, 1))
             result = adb("shell", "am", "instrument", "-w", "-r", "-e", "class", TARGET, RUNNER, timeout=180)
             ok = verdict(result, adb("logcat", "-d", "-v", "time", "-s", "MiyoVpnProbe:I", "*:S"))
-            return ok and loaded
+            return ok and loaded and all(state.values())
         finally:
             if process.poll() is None:
-                adb("emu", "kill")
+                if seed and not ready:
+                    process.kill()  # Do not autosave a failed seed on graceful emulator shutdown.
+                else:
+                    adb("emu", "kill")
             process.wait(timeout=60)
+            if seed and ready:
+                text = os.pread(output.fileno(), 1024 * 1024, 0).decode(errors="replace")
+                print("emulator", last(r"Android emulator version ([0-9.]+)", text),
+                      "saveMs", last(r"Saving snapshot 'default_boot' took (\d+) ms", text),
+                      "launchThroughShutdownSeconds", round(time.monotonic() - launch, 3))
 
 
 if __name__ == "__main__":
     avd = Path.home() / ".android/avd/test.avd"
-    sp.run(["timeout", "90", "bash", "-c", "while pgrep -f '^/[^ ]+/qemu-system-x86_64(-headless)? ' >/dev/null; do sleep 1; done"], check=True)
+    run(True)
     if not (avd / "snapshots/default_boot/snapshot.pb").is_file():
         raise RuntimeError("Missing clean snapshot")
-    if not run():
+    if not run(False):
         raise SystemExit("Incomplete or failed snapshot observation")
