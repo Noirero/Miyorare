@@ -1,8 +1,10 @@
 package org.koitharu.kotatsu.core.ui
 
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.koitharu.kotatsu.core.prefs.MiyorareAppearance
 import org.koitharu.kotatsu.core.prefs.MiyorareModernPaletteSource
@@ -12,6 +14,22 @@ import androidx.appcompat.R as appcompatR
 import com.google.android.material.R as materialR
 
 class MiyorareViewSemanticBridgeTest {
+
+	@Test
+	fun `Mekar background uses the active Custom red and Emerald roles in both modes`() {
+		for (dark in listOf(false, true)) {
+			for (preset in listOf(MiyorareThemePreset.CUSTOM, MiyorareThemePreset.EMERALD)) {
+				val colors = resolveMiyorareThemeColors(
+					paletteSource = MiyorareModernPaletteSource.MATCH_THEME,
+					preset = preset, customAccent = "#FC0000", darkTheme = dark,
+					amoled = false, effectLevel = VisualEffectLevel.BALANCED,
+				).colorScheme
+				val expected = if (dark) colors.background else colors.inverseSurface
+				assertEquals(expected.toArgb(), colors.miyorareColorForViewAttr(mekarBackgroundAttr(dark)))
+				assertTrue(expected.luminance() < .1f)
+			}
+		}
+	}
 
 	@Test
 	fun `Android View attrs map to the same resolved semantic roles as Compose`() {

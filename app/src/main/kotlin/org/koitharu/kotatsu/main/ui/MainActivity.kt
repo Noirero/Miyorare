@@ -21,6 +21,7 @@ import androidx.core.view.MenuProvider
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.children
+import androidx.core.view.doOnPreDraw
 import androidx.core.view.inputmethod.EditorInfoCompat
 import androidx.core.view.isInvisible
 import androidx.core.view.isVisible
@@ -55,6 +56,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 import org.koitharu.kotatsu.R
+import org.koitharu.kotatsu.BuildConfig
+import org.koitharu.kotatsu.core.ui.EXTRA_MEKAR_LAUNCH
+import org.koitharu.kotatsu.core.ui.installMekarSplash
 import org.koitharu.kotatsu.settings.about.whatsnew.WhatsNewCoordinator
 import org.koitharu.kotatsu.settings.about.whatsnew.traceWhatsNew
 import org.koitharu.kotatsu.main.ui.protect.AppProtectHelper
@@ -128,6 +132,7 @@ class MainActivity : BaseActivity<ActivityMainBinding>(), AppBarOwner, BottomNav
 	private var exploreWarmupStarted = false
 	private var backgroundWarmupStarted = false
 	private var appBackgroundKey: String? = null
+	private var prepareLaunchWallpaper = false
 	private var defaultLandscapeSearchBottomPadding = 0
 	private val exploreWarmupRunnable = Runnable { runExploreWarmupIfIdle() }
 	private val backgroundWarmupRunnable = Runnable { runBackgroundWarmupIfIdle() }
@@ -141,11 +146,42 @@ class MainActivity : BaseActivity<ActivityMainBinding>(), AppBarOwner, BottomNav
 
 	override fun onCreate(savedInstanceState: Bundle?) {
 		super.onCreate(savedInstanceState)
+		val showMekar = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && BuildConfig.BUILD_TYPE != "preview" &&
+			savedInstanceState == null && intent?.action == Intent.ACTION_MAIN &&
+			(isTaskRoot || intent?.hasCategory(Intent.CATEGORY_LAUNCHER) == true) &&
+			android.animation.ValueAnimator.areAnimatorsEnabled()
 		if (!settings.isOnboardingCompleted) {
-			startActivity(Intent(this, OnboardingActivity::class.java))
+			startActivity(Intent(this, OnboardingActivity::class.java).putExtra(EXTRA_MEKAR_LAUNCH, showMekar))
 			finish()
 			return
 		}
+		prepareLaunchWallpaper = showMekar
+		if (showMekar && !settings.isAppProtectionEnabled && intent?.hasCategory(Intent.CATEGORY_LAUNCHER) == true) {
+			installMekarSplash()
+			// Submit the small launch window first. Inflate the actual screen behind the
+			// running surface on the next main-loop turn, without waiting for the bloom.
+			window.decorView.doOnPreDraw { launchMainContent() }
+			return
+		}
+		createMainContent(savedInstanceState)
+		if (showMekar) installMekarSplash()
+	}
+
+	private fun launchMainContent() {
+		lifecycleScope.launch(Dispatchers.Main) {
+			lifecycle.withResumed {
+				if (isFinishing) return@withResumed
+				createMainContent(null)
+				ViewCompat.requestApplyInsets(viewBinding.root)
+				// The first resume and focus callbacks may have preceded navigation setup.
+				deliverPendingNormalFavouritesNavigation()
+				deliverDiscoveryRequest()
+				requestWhatsNew()
+			}
+		}
+	}
+
+	private fun createMainContent(savedInstanceState: Bundle?) {
 		setContentView(ActivityMainBinding.inflate(layoutInflater))
 		// Wire global search before destination fragments install inline handlers.
 		// SearchView.Behavior binds the anchored bar during layout only when it is
@@ -700,13 +736,27 @@ class MainActivity : BaseActivity<ActivityMainBinding>(), AppBarOwner, BottomNav
 			append(':')
 			append(palette.customBackgroundRevision)
 		}
-		if (appBackgroundKey != key || backgroundView.background == null) {
-			backgroundView.background = MiyorareHeaderShapeDrawable(
+		if (appBackgroundKey != key) {
+			val wallpaper = MiyorareHeaderShapeDrawable(
 				palette = palette,
 				variant = variant,
 				density = resources.displayMetrics.density,
 			)
 			appBackgroundKey = key
+			// Decode the first bundled portrait behind Mekar instead of in View.draw().
+			// Custom files can change on disk while the screen is being recreated.
+			val preload = prepareLaunchWallpaper && palette.customBackgroundPath == null
+			prepareLaunchWallpaper = false
+			if (preload) {
+				lifecycleScope.launch {
+					withContext(Dispatchers.IO) { wallpaper.prepareLaunchWallpaper() }
+					if (appBackgroundKey == key && backgroundView.background == null) {
+						backgroundView.background = wallpaper
+					}
+				}
+			} else {
+				backgroundView.background = wallpaper
+			}
 		}
 		backgroundView.isVisible = true
 	}
