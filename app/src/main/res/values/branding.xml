@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Last petal starts at 206 ms, opens for 485 ms and settles for 263 ms. -->
+    <integer name="launcher_bloom_duration">954</integer>
+    <item type="drawable" name="scrobbler_avatar_fallback">@drawable/ic_account_circle</item>
+</resources>

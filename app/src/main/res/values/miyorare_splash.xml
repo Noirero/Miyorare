@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="miyorare_splash_background">#FFF8FC</color>
+    <!-- Android draws this before the app can resolve the user's palette. -->
+    <color name="miyorare_splash_background">@color/kotatsu_inverseSurface</color>
+    <!-- Android 8–11: approximate 32% with the static PNG. -->
+    <dimen name="miyorare_splash_size">118dp</dimen>
 
     <style name="Theme.Miyorare.Splash" parent="Theme.Kotatsu">
         <item name="android:windowBackground">@drawable/miyorare_splash_window</item>

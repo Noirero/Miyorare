@@ -98,17 +98,16 @@ abstract class BaseActivity<B : ViewBinding> :
 
 	override fun attachBaseContext(newBase: Context) {
 		entryPoint = EntryPointAccessors.fromApplication<BaseActivityEntryPoint>(newBase.applicationContext)
-		// Resolve the active Font Pack before any view inflation happens, so
-		// AppFontHolder is populated when the inflater factory starts working.
-		entryPoint.fontPackRepository
-		// Same for the active Icon Pack: constructing the repository loads the
-		// pack's rendered glyphs into IconPackHolder for the settings screens.
-		entryPoint.iconPackRepository
+		// Built-in fonts and icons need no install-directory scan. Active packs
+		// still populate their holders before inflation; Preview keeps its existing path.
+		val settings = entryPoint.settings
+		if (BuildConfig.BUILD_TYPE == "preview" || settings.appFontPackId != null) entryPoint.fontPackRepository
+		if (BuildConfig.BUILD_TYPE == "preview" || settings.appIconPackId != null) entryPoint.iconPackRepository
 		if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-			AppCompatDelegate.setApplicationLocales(entryPoint.settings.appLocales)
+			AppCompatDelegate.setApplicationLocales(settings.appLocales)
 		}
 		super.attachBaseContext(
-			AppFontContextWrapper.wrap(newBase.withUiScale(entryPoint.settings.uiScalePercent)),
+			AppFontContextWrapper.wrap(newBase.withUiScale(settings.uiScalePercent)),
 		)
 	}
 

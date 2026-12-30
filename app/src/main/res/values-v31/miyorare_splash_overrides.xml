@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Fixed colors are intentional: the Android 12+ starting window is drawn
-         before AppCompat applies the app's saved night mode. -->
-    <color name="miyorare_splash_fixed_light">#FFF8FC</color>
-    <color name="miyorare_splash_fixed_dark">#09060E</color>
+    <!-- Both persisted themes need a dark starting surface even when the system
+         and app modes disagree. Preview supplies its original fixed colors. -->
+    <color name="miyorare_splash_fixed_light">@color/miyorare_splash_background</color>
+    <color name="miyorare_splash_fixed_dark">@color/miyorare_splash_background</color>
 
     <!-- Stable style names: Android persists the name of the selected splash theme. -->
     <style name="Theme.Miyorare.Splash.Light" parent="Theme.Miyorare.Splash">
@@ -14,5 +14,18 @@
     <style name="Theme.Miyorare.Splash.Dark" parent="Theme.Miyorare.Splash">
         <item name="android:windowBackground">@color/miyorare_splash_fixed_dark</item>
         <item name="android:windowSplashScreenBackground">@color/miyorare_splash_fixed_dark</item>
+    </style>
+
+    <style name="Theme.Miyorare.Splash.Still" parent="Theme.Miyorare.Splash">
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/miyorare_splash_still</item>
+        <item name="android:windowSplashScreenAnimationDuration">0</item>
+    </style>
+    <style name="Theme.Miyorare.Splash.Light.Still" parent="Theme.Miyorare.Splash.Light">
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/miyorare_splash_still</item>
+        <item name="android:windowSplashScreenAnimationDuration">0</item>
+    </style>
+    <style name="Theme.Miyorare.Splash.Dark.Still" parent="Theme.Miyorare.Splash.Dark">
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/miyorare_splash_still</item>
+        <item name="android:windowSplashScreenAnimationDuration">0</item>
     </style>
 </resources>

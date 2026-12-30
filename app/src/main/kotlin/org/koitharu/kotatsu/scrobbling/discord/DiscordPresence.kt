@@ -1,6 +1,7 @@
 package org.koitharu.kotatsu.scrobbling.discord
 
 import android.content.Context
+import org.koitharu.kotatsu.BuildConfig
 import org.koitharu.kotatsu.R
 import java.net.URI
 
@@ -15,8 +16,12 @@ enum class DiscordActivity(val type: Int) { PLAYING(0), WATCHING(3), LISTENING(2
 enum class DiscordMemberDisplay(val field: Int) { NAME(0), TITLE(2), CHAPTER(1) }
 
 const val DEFAULT_DISCORD_NAME = "🌸 Miyorare 🌸"
-internal const val DISCORD_LOGO = "https://raw.githubusercontent.com/Noirero/Miyorare/" +
-	"60380149b7ef36f9b3c0d861dee4729813b53b76/app/src/main/res/drawable-nodpi/ic_launcher_main_art.webp"
+private const val ART_ROOT = "https://raw.githubusercontent.com/Noirero/Miyorare/"
+internal val DISCORD_LOGO = if (BuildConfig.BUILD_TYPE == "preview") {
+	ART_ROOT + "60380149b7ef36f9b3c0d861dee4729813b53b76/app/src/main/res/drawable-nodpi/ic_launcher_main_art.webp"
+} else {
+	ART_ROOT + "9af53182033ec6e2f16f43f78328e5cbf19357c3/assets/mekar.png"
+}
 
 data class DiscordPresenceOptions(
 	val profile: DiscordPresenceProfile = DiscordPresenceProfile.FULL,

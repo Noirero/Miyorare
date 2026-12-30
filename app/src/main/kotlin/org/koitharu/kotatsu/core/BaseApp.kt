@@ -238,16 +238,17 @@ open class BaseApp : Application(), Configuration.Provider {
 
 	private fun cleanupDownloadedExtensionApks() {
 		runCatching {
-			cacheDir.listFiles()?.forEach { file ->
-				if (file.isFile && file.name.startsWith(EXTENSION_APK_PREFIX)) {
+			// Filter names before allocating File objects and stat'ing unrelated cache entries.
+			cacheDir.listFiles { _, name -> name.startsWith(EXTENSION_APK_PREFIX) }?.forEach { file ->
+				if (file.isFile) {
 					file.delete()
 				}
 			}
 			// Older builds downloaded extensions into the external files dir; drop the leftovers.
 			getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
-				?.listFiles()
+				?.listFiles { _, name -> name.endsWith(".apk", ignoreCase = true) }
 				?.forEach { file ->
-					if (file.isFile && file.name.endsWith(".apk", ignoreCase = true)) {
+					if (file.isFile) {
 						file.delete()
 					}
 				}
