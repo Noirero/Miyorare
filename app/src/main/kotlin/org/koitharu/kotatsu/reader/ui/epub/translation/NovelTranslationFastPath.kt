@@ -1,12 +1,14 @@
 package org.koitharu.kotatsu.reader.ui.epub.translation
 
 import java.util.LinkedHashMap
+import java.util.LinkedList
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -46,17 +48,29 @@ internal class NovelTranslationPriorityQueue<T>(
 	items: Collection<T>,
 	private val segmentOf: (T) -> NovelTranslationSegment,
 	private val priorityController: NovelTranslationPriorityController?,
+	private val representative: ((T, IntRange?) -> T)? = null,
 ) {
 	private val mutex = Mutex()
-	private val pending = items.toMutableList()
+	private val pending = LinkedList(items)
+	private var sorted = false
+	private var sortedRange: IntRange? = null
 
 	suspend fun takeBatch(maxItems: Int, maxChars: Int, charCount: (T) -> Int): List<T> = mutex.withLock {
 		if (pending.isEmpty()) return@withLock emptyList()
 		val visible = priorityController?.visibleRange
-		pending.sortWith(
-			compareBy<T> { NovelTranslationPrioritizer.score(segmentOf(it), visible) }
-				.thenBy { segmentOf(it).start },
-		)
+		if (!sorted || visible != sortedRange) {
+			// A repeated paragraph's most relevant occurrence can change as the reader moves.
+			if (representative != null) {
+				val iterator = pending.listIterator()
+				while (iterator.hasNext()) iterator.set(representative.invoke(iterator.next(), visible))
+			}
+			pending.sortWith(
+				compareBy<T> { NovelTranslationPrioritizer.score(segmentOf(it), visible) }
+					.thenBy { segmentOf(it).start },
+			)
+			sortedRange = visible
+			sorted = true
+		}
 		val result = ArrayList<T>(maxItems.coerceAtLeast(1))
 		var chars = 0
 		val itemLimit = maxItems.coerceAtLeast(1)
@@ -240,19 +254,23 @@ class NovelTranslationWriteBehindCache(
 	}
 
 	internal suspend fun flushNow() = flushMutex.withLock {
+		val caller = currentCoroutineContext()[Job]
 		val snapshot = synchronized(lock) {
-			if (pending.isEmpty()) {
-				flushJob = null
-				return@withLock
-			}
+			// A manual boundary flush supersedes its timer, including on a partial failure.
+			if (flushJob !== caller) flushJob?.cancel()
+			flushJob = null
+			if (pending.isEmpty()) return@withLock
 			LinkedHashMap(pending).also {
 				pending.clear()
-				flushJob = null
 			}
 		}
 		try {
-			persistent.writeMany(snapshot)
-			synchronized(lock) { consecutiveFailures = 0 }
+			val failed = persistent.writeMany(snapshot)
+			if (failed.isEmpty()) {
+				synchronized(lock) { consecutiveFailures = 0 }
+			} else {
+				requeue(snapshot.filterKeys { it in failed }, retryAutomatically = true)
+			}
 		} catch (error: CancellationException) {
 			requeue(snapshot, retryAutomatically = false)
 			throw error

@@ -1,8 +1,6 @@
 package org.koitharu.kotatsu.reader.ui.epub.translation
 
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -11,7 +9,6 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import okhttp3.Call
@@ -29,7 +26,6 @@ import org.koitharu.kotatsu.core.network.RateLimitInterceptor
 import java.io.IOException
 import java.net.Proxy
 import java.util.concurrent.TimeUnit
-import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 /** A single text segment requested by the Novel reader. */
@@ -108,14 +104,13 @@ class MiyorareOnlineTranslationEngine(
 			.addQueryParameter("dt", "t")
 			.addQueryParameter("q", request.text)
 			.build()
-		val response = client.newCall(
+		return client.newCall(
 			Request.Builder()
 				.url(url)
 				.header("User-Agent", USER_AGENT)
 				.get()
 				.build(),
-		).await()
-		response.use {
+		).awaitBody {
 			it.requireOnlineSuccessful()
 			val root = parseJson(it.body.string()).jsonArray
 			val segments = root.getOrNull(0)?.jsonArray
@@ -126,7 +121,7 @@ class MiyorareOnlineTranslationEngine(
 			if (translated.isBlank() && request.text.isNotBlank()) {
 				throw NovelTranslationException.InvalidResponse("Online translator returned an empty result")
 			}
-			return translated
+			translated
 		}
 	}
 
@@ -233,7 +228,7 @@ class NovelAiTranslationEngine(
 				})
 			})
 		}
-		val response = client.newCall(
+		return client.newCall(
 			Request.Builder()
 				.url(baseUrl.toHttpUrl().newBuilder().addPathSegment("messages").build())
 				.header("x-api-key", apiKey)
@@ -241,15 +236,9 @@ class NovelAiTranslationEngine(
 				.header("User-Agent", USER_AGENT)
 				.post(body.toString().toRequestBody(JSON_MEDIA_TYPE))
 				.build(),
-		).await()
-		response.use {
+		).awaitBody {
 			it.requireSuccessful()
-			val root = parseJson(it.body.string()).jsonObject
-			val content = root["content"]?.jsonArray.orEmpty()
-				.mapNotNull { part -> part.jsonObject["text"]?.jsonPrimitive?.contentOrNull }
-				.joinToString("")
-			if (content.isBlank()) throw NovelTranslationException.InvalidResponse("Claude returned an empty result")
-			return content.trim()
+			it.readClaudeTranslation().checkedTranslation(apiKey)
 		}
 	}
 
@@ -260,46 +249,17 @@ class NovelAiTranslationEngine(
 		requests: List<NovelTranslationRequest>,
 	): List<String> {
 		if (requests.isEmpty()) return emptyList()
-		val first = requests.first()
-		val target = first.targetLanguage.trim()
-		if (target.isEmpty()) throw NovelTranslationException.Configuration("Target language is required")
-		if (requests.any { !it.targetLanguage.equals(first.targetLanguage, ignoreCase = true) }) {
-			throw NovelTranslationException.Configuration("Batch translation requires one target language")
-		}
-		val normalizedSource = first.sourceLanguage.takeUnless {
-			it.isBlank() || it == NovelTranslationSettings.LANGUAGE_AUTO
-		}?.uppercase()
-		if (requests.any { request ->
-			val source = request.sourceLanguage.takeUnless {
-				it.isBlank() || it == NovelTranslationSettings.LANGUAGE_AUTO
-			}?.uppercase()
-			source != normalizedSource
-		}) {
-			throw NovelTranslationException.Configuration("Batch translation requires one source language policy")
-		}
-		val body = buildJsonObject {
-			put("text", buildJsonArray { requests.forEach { add(JsonPrimitive(it.text)) } })
-			put("target_lang", target.uppercase())
-			normalizedSource?.let { put("source_lang", it) }
-		}
-		val response = client.newCall(
+		val body = deepLRequestBody(requests)
+		return client.newCall(
 			Request.Builder()
 				.url(config.resolvedBaseUrl.toHttpUrl().newBuilder().addPathSegment("translate").build())
 				.header("Authorization", "DeepL-Auth-Key $apiKey")
 				.header("User-Agent", USER_AGENT)
 				.post(body.toString().toRequestBody(JSON_MEDIA_TYPE))
 				.build(),
-		).await()
-		response.use {
+		).awaitBody {
 			it.requireSuccessful()
-			val root = parseJson(it.body.string()).jsonObject
-			val translated = root["translations"]?.jsonArray.orEmpty().map { item ->
-				item.jsonObject["text"]?.jsonPrimitive?.contentOrNull.orEmpty()
-			}
-			if (translated.size != requests.size || translated.any { it.isBlank() }) {
-				throw NovelTranslationException.InvalidResponse("DeepL returned an incomplete batch result")
-			}
-			return translated
+			parseDeepLBatch(it.body.string(), requests.size, apiKey)
 		}
 	}
 
@@ -333,7 +293,7 @@ class NovelAiTranslationEngine(
 	private fun userPrompt(request: NovelTranslationRequest): String = buildString {
 		if (request.contextAware && request.beforeContext.isNotBlank()) {
 			append("<context_before>\n")
-			append(request.beforeContext.take(MAX_CONTEXT_CHARS))
+			append(request.beforeContext)
 			append("\n</context_before>\n")
 		}
 		append("<translate>\n")
@@ -341,14 +301,13 @@ class NovelAiTranslationEngine(
 		append("\n</translate>")
 		if (request.contextAware && request.afterContext.isNotBlank()) {
 			append("\n<context_after>\n")
-			append(request.afterContext.take(MAX_CONTEXT_CHARS))
+			append(request.afterContext)
 			append("\n</context_after>")
 		}
 	}
 
 	companion object {
 		private const val ANTHROPIC_VERSION = "2023-06-01"
-		private const val MAX_CONTEXT_CHARS = 4000
 		private val GEMINI_NON_TEXT_MODEL_MARKERS = listOf(
 			"image",
 			"audio",
@@ -358,6 +317,50 @@ class NovelAiTranslationEngine(
 			"embedding",
 			"live",
 		)
+	}
+}
+
+// Clip once before computing the cache key, retaining the text closest to the current segment.
+internal fun String.translationContext(before: Boolean): String {
+	val limit = 4000
+	var start = if (before) (length - limit).coerceAtLeast(0) else 0
+	var end = if (before) length else length.coerceAtMost(limit)
+	if (start < end && this[start].isLowSurrogate()) start++
+	if (start < end && this[end - 1].isHighSurrogate()) end--
+	return substring(start, end).ifBlank { "" }
+}
+
+private fun String.checkedTranslation(apiKey: String): String {
+	if (containsTranslationKey(apiKey)) throw NovelTranslationException.InvalidResponse("Unsafe translation response")
+	return this
+}
+
+internal fun deepLRequestBody(requests: List<NovelTranslationRequest>): JsonObject {
+	fun NovelTranslationRequest.source() = sourceLanguage.trim().uppercase()
+		.takeUnless { it.isEmpty() || it.equals(NovelTranslationSettings.LANGUAGE_AUTO, ignoreCase = true) }
+	val source = requests.first().source()
+	val target = requests.first().targetLanguage.trim().uppercase()
+	if (target.isEmpty() || requests.any { it.targetLanguage.trim().uppercase() != target || it.source() != source }) {
+		throw NovelTranslationException.Configuration("DeepL requires one language pair per batch")
+	}
+	return buildJsonObject {
+		put("text", buildJsonArray { requests.forEach { add(JsonPrimitive(it.text)) } })
+		put("target_lang", target)
+		source?.let { put("source_lang", it) }
+	}
+}
+
+internal fun parseDeepLBatch(body: String, expected: Int, apiKey: String): List<String> {
+	val entries = (parseJson(body) as? JsonObject)?.get("translations") as? JsonArray
+	if (entries == null || entries.size != expected) {
+		throw NovelTranslationException.InvalidResponse("DeepL returned an incomplete batch result")
+	}
+	return entries.map { item ->
+		val text = (item as? JsonObject)?.get("text") as? JsonPrimitive
+		if (text == null || !text.isString || text.content.isBlank()) {
+			throw NovelTranslationException.InvalidResponse("DeepL returned invalid text")
+		}
+		text.content.checkedTranslation(apiKey)
 	}
 }
 
@@ -389,44 +392,26 @@ internal suspend fun OkHttpClient.requestChatTranslation(
 		.header("User-Agent", USER_AGENT)
 		.post(body.toString().toRequestBody(JSON_MEDIA_TYPE))
 		.build()
-	// Keep cancellation attached until the last event, including while waiting for body bytes.
-	return suspendCancellableCoroutine { continuation ->
-		val call = newCall(request)
-		continuation.invokeOnCancellation { call.cancel() }
-		call.enqueue(object : Callback {
-			override fun onFailure(call: Call, e: IOException) {
-				continuation.resumeWithException(e)
-			}
-
-			override fun onResponse(call: Call, response: Response) {
-				continuation.resumeWith(runCatching {
-					response.use {
-						it.requireSuccessful()
-						it.readChatTranslation()
-					}
-				})
-			}
-		})
+	return newCall(request).awaitBody {
+		it.requireSuccessful()
+		it.readChatTranslation().checkedTranslation(apiKey)
 	}
 }
 
 internal fun NovelAiTranslationConfiguration.modelsUrl() =
 	resolvedBaseUrl.normalizedTranslationBase().toHttpUrl().newBuilder().addPathSegment("models").build()
 
-// Both dialog actions start on Main. OkHttp resumes await() as soon as the
-// headers arrive, so reading the remaining bytes and parsing must stay on IO.
-internal suspend fun OkHttpClient.fetchTranslationModels(url: HttpUrl, apiKey: String): List<String> =
-	withContext(Dispatchers.IO) {
-		val request = Request.Builder()
-			.url(url)
-			.header("Authorization", "Bearer $apiKey")
-			.header("User-Agent", USER_AGENT)
-			.build()
-		newCall(request).await().use { response ->
-			response.requireSuccessful()
-			parseTranslationModels(response.body.string(), apiKey)
-		}
+internal suspend fun OkHttpClient.fetchTranslationModels(url: HttpUrl, apiKey: String): List<String> {
+	val request = Request.Builder()
+		.url(url)
+		.header("Authorization", "Bearer $apiKey")
+		.header("User-Agent", USER_AGENT)
+		.build()
+	return newCall(request).awaitBody { response ->
+		response.requireSuccessful()
+		parseTranslationModels(response.body.string(), apiKey)
 	}
+}
 
 private fun parseTranslationModels(body: String, apiKey: String): List<String> {
 	// Only id is required. Ignore nested metadata, including created and owned_by.
@@ -499,7 +484,8 @@ internal fun OkHttpClient.aiTranslationClient(): OkHttpClient = translationClien
 	}
 }.build()
 
-private suspend fun Call.await(): Response = suspendCancellableCoroutine { continuation ->
+// Keep cancellation attached through the last byte. The OkHttp callback owns and closes the response.
+private suspend fun <T> Call.awaitBody(read: (Response) -> T): T = suspendCancellableCoroutine { continuation ->
 	continuation.invokeOnCancellation { cancel() }
 	enqueue(object : Callback {
 		override fun onFailure(call: Call, e: IOException) {
@@ -507,7 +493,11 @@ private suspend fun Call.await(): Response = suspendCancellableCoroutine { conti
 		}
 
 		override fun onResponse(call: Call, response: Response) {
-			if (continuation.isActive) continuation.resume(response) else response.close()
+			if (!continuation.isActive) {
+				response.close()
+				return
+			}
+			continuation.resumeWith(runCatching { response.use(read) })
 		}
 	})
 }

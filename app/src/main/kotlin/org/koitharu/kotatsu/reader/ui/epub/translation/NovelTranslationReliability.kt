@@ -79,10 +79,15 @@ interface NovelTranslationResultCache {
 		keys.forEach { key -> read(key)?.let { put(key, it) } }
 	}
 
-	suspend fun writeMany(values: Map<NovelTranslationSemanticKey, String>): Int {
-		var stored = 0
-		values.forEach { (key, value) -> if (write(key, value)) stored++ }
-		return stored
+	/** Return only entries worth retrying. Successful and permanently ineligible entries leave the queue. */
+	suspend fun writeMany(values: Map<NovelTranslationSemanticKey, String>): Set<NovelTranslationSemanticKey> = buildSet {
+		values.forEach { (key, value) ->
+			try {
+				if (!write(key, value)) add(key)
+			} catch (_: IOException) {
+				add(key)
+			}
+		}
 	}
 }
 
@@ -95,7 +100,7 @@ object NoOpNovelTranslationResultCache : NovelTranslationResultCache {
 	override suspend fun read(key: NovelTranslationSemanticKey): String? = null
 	override suspend fun write(key: NovelTranslationSemanticKey, translatedText: String): Boolean = false
 	override suspend fun readMany(keys: Collection<NovelTranslationSemanticKey>) = emptyMap<NovelTranslationSemanticKey, String>()
-	override suspend fun writeMany(values: Map<NovelTranslationSemanticKey, String>) = 0
+	override suspend fun writeMany(values: Map<NovelTranslationSemanticKey, String>) = emptySet<NovelTranslationSemanticKey>()
 }
 
 internal class NovelTranslationCacheCorruptionException(
@@ -144,15 +149,15 @@ class NovelTranslationSemanticCache internal constructor(
 		}
 	}
 
-	override suspend fun writeMany(values: Map<NovelTranslationSemanticKey, String>): Int = withContext(Dispatchers.IO) {
+	override suspend fun writeMany(values: Map<NovelTranslationSemanticKey, String>): Set<NovelTranslationSemanticKey> = withContext(Dispatchers.IO) {
 		mutex.withLock {
 			initializeLocked()
-			var stored = 0
-			values.forEach { (key, value) ->
-				val bytes = value.toByteArray(Charsets.UTF_8)
-				if (bytes.isNotEmpty() && bytes.size <= MAX_ENTRY_BYTES && writeLocked(key, bytes)) stored++
+			buildSet {
+				values.forEach { (key, value) ->
+					val bytes = value.toByteArray(Charsets.UTF_8)
+					if (bytes.isNotEmpty() && bytes.size <= MAX_ENTRY_BYTES && !writeLocked(key, bytes)) add(key)
+				}
 			}
-			stored
 		}
 	}
 
@@ -216,7 +221,11 @@ class NovelTranslationSemanticCache internal constructor(
 			touchLocked(target)
 			return true
 		}
-		val temporary = File.createTempFile("translation-", PARTIAL_SUFFIX, directory)
+		val temporary = try {
+			File.createTempFile("translation-", PARTIAL_SUFFIX, directory)
+		} catch (_: IOException) {
+			return false
+		}
 		return try {
 			temporary.outputStream().use { stream ->
 				val output = DataOutputStream(stream)

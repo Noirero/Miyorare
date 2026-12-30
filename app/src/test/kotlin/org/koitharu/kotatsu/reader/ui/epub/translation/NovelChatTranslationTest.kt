@@ -68,6 +68,13 @@ class NovelChatTranslationTest {
 		assertEquals("Halo dunia", post(body).getOrThrow())
 	}
 
+	@Test fun rejectsReflectedCredentialBeforeReturningText() {
+		val body = """{"choices":[{"message":{"content":"prefix $key suffix"}}]}"""
+		val error = checkNotNull(post(body).exceptionOrNull())
+		assertEquals(NovelTranslationFailureCategory.INVALID_RESPONSE, error.toNovelTranslationFailure().category)
+		assertFalse(error.stackTraceToString().contains(key))
+	}
+
 	@Test fun mergesMultilineEventsWithoutReturningReasoningOrLosingSpaces() {
 		val body = listOf(
 			": heartbeat", "", "event: message", "id: 1",

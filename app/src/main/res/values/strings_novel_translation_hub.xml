@@ -83,6 +83,7 @@
     <string name="novel_translation_context_aware">Context-aware</string>
     <string name="novel_translation_context_aware_summary">Use surrounding text for better references and tone. May use more API tokens.</string>
     <string name="novel_translation_context_cost_warning">Context-aware can send surrounding text and use more provider quota/cost.</string>
+    <string name="novel_translation_chapter_segments">This chapter has %1$d segments before cache lookup. Translating the whole chapter may use more quota than translating a page.</string>
     <string name="novel_translation_deepl_free">DeepL API Free endpoint</string>
     <string name="novel_translation_save">Save</string>
     <string name="novel_translation_clear_key">Delete API key</string>

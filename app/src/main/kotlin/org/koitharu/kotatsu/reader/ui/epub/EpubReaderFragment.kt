@@ -498,6 +498,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			fragment = this,
 			httpClient = httpClient,
 			state = translationSheetState(chapter),
+			chapterSource = { sourceText(chapter).toString() },
 			mangaId = mangaId,
 			pagedReader = pagerView != null,
 			onRestoreOriginal = ::restoreOriginalTranslation,

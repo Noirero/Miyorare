@@ -15,6 +15,20 @@ class NovelTranslationSemanticCacheSchemaTest {
 	val temporary = TemporaryFolder()
 
 	@Test
+	fun `disk batch reports only failed eligible keys`() = runBlocking {
+		val directory = temporary.newFolder()
+		val cache = NovelTranslationSemanticCache(directory)
+		val good = NovelTranslationSemanticKey("good")
+		val blocked = NovelTranslationSemanticKey("blocked")
+		val oversized = NovelTranslationSemanticKey("oversized")
+		check(directory.resolve("blocked.translation").mkdir())
+		val failed = cache.writeMany(mapOf(good to "ok", blocked to "retry", oversized to "a".repeat(1_048_577)))
+		assertEquals(setOf(blocked), failed)
+		assertEquals("ok", NovelTranslationSemanticCache(directory).read(good))
+		assertNull(cache.read(oversized))
+	}
+
+	@Test
 	fun `semantic cache v2 does not reuse legacy v1 entries`() = runBlocking {
 		val directory = temporary.newFolder()
 		val cache = NovelTranslationSemanticCache(directory)
