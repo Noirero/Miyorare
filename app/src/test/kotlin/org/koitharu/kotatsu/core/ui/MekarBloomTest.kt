@@ -5,6 +5,25 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MekarBloomTest {
+	@Test fun flowerDisappearsBeforeThePageShowsThrough() {
+		var lastFlower = 1f
+		var lastOverlay = 1f
+		for (step in 0..1000) {
+			val progress = step / 1000f
+			val flower = MekarExit.flowerAlpha(progress)
+			val overlay = MekarExit.overlayAlpha(progress)
+			assertTrue(flower in 0f..lastFlower)
+			assertTrue(overlay in 0f..lastOverlay)
+			assertTrue("Overlap at $progress", flower == 0f || overlay == 1f)
+			lastFlower = flower
+			lastOverlay = overlay
+		}
+		assertEquals(1f, MekarExit.flowerAlpha(0f), 0f)
+		assertEquals(0f, lastOverlay, 0f)
+		assertEquals(.5f, MekarExit.flowerAlpha(.2f), .001f)
+		assertEquals(.5f, MekarExit.overlayAlpha(.7f), .001f)
+	}
+
 	@Test fun petalsOnlyGrowUntilTheirBounceAndNeverFadeOut() {
 		val bloom = MekarBloom()
 		for (i in 0 until 10) {
