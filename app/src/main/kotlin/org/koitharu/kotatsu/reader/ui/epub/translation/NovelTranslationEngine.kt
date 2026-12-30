@@ -59,6 +59,7 @@ data class NovelAiTranslationConfiguration(
 	val model: String,
 	val baseUrlOverride: String,
 	val deeplFreeApi: Boolean,
+	val credentialVersion: String = "",
 ) {
 	val resolvedBaseUrl: String
 		get() = when {
@@ -67,9 +68,18 @@ data class NovelAiTranslationConfiguration(
 			else -> provider.defaultBaseUrl.trimEnd('/')
 		}
 
+	// A fresh, non-secret version ties the encrypted record to the same settings write.
+	internal fun credentialBinding(): String? {
+		val endpoint = resolvedBaseUrl.translationBase()?.takeIf { it.allowedForTranslation } ?: return null
+		if (credentialVersion.isBlank()) return null
+		return novelTranslationDigest(provider.id, endpoint.toString(), credentialVersion)
+	}
+
 	companion object {
-		fun from(settings: NovelTranslationSettings): NovelAiTranslationConfiguration {
-			val provider = settings.provider
+		fun from(
+			settings: NovelTranslationSettings,
+			provider: NovelAiProvider = settings.provider,
+		): NovelAiTranslationConfiguration {
 			val rawModel = settings.model(provider).trim()
 			val model = if (provider == NovelAiProvider.GEMINI) rawModel.removePrefix("models/") else rawModel
 			return NovelAiTranslationConfiguration(
@@ -77,6 +87,7 @@ data class NovelAiTranslationConfiguration(
 				model = model,
 				baseUrlOverride = settings.baseUrlOverride(provider).trim().trimEnd('/'),
 				deeplFreeApi = settings.deeplFreeApi,
+				credentialVersion = settings.credentialVersion(provider),
 			)
 		}
 	}
@@ -138,56 +149,36 @@ class MiyorareOnlineTranslationEngine(
 /** Optional remote AI/BYOK engine used by the shared translation runtime. */
 class NovelAiTranslationEngine(
 	httpClient: OkHttpClient,
-	private val settings: NovelTranslationSettings,
 	private val secrets: NovelTranslationSecrets,
-	private val configuration: NovelAiTranslationConfiguration? = null,
+	private val configuration: NovelAiTranslationConfiguration,
 ) : NovelTranslationEngine, NovelTranslationBatchEngine {
 
 	private val client = httpClient.aiTranslationClient()
 
 	override suspend fun translate(request: NovelTranslationRequest): String {
 		if (request.text.isBlank()) return request.text
-		val config = currentConfiguration()
-		val provider = config.provider
-		return when (provider.protocol) {
-			NovelAiProtocol.OPENAI_COMPATIBLE -> {
-				val apiKey = secrets.get(provider)
-					?: throw NovelTranslationException.Configuration("API key is not configured for ${provider.displayName}")
-				translateOpenAiCompatible(config, apiKey, request)
-			}
-			NovelAiProtocol.ANTHROPIC -> {
-				val apiKey = secrets.get(provider)
-					?: throw NovelTranslationException.Configuration("API key is not configured for ${provider.displayName}")
-				translateAnthropic(config, apiKey, request)
-			}
-			NovelAiProtocol.DEEPL -> {
-				val apiKey = secrets.get(provider)
-					?: throw NovelTranslationException.Configuration("API key is not configured for ${provider.displayName}")
-				translateDeepLBatch(config, apiKey, listOf(request)).single()
-			}
+		val apiKey = requireKey()
+		return when (configuration.provider.protocol) {
+			NovelAiProtocol.OPENAI_COMPATIBLE -> translateOpenAiCompatible(configuration, apiKey, request)
+			NovelAiProtocol.ANTHROPIC -> translateAnthropic(configuration, apiKey, request)
+			NovelAiProtocol.DEEPL -> translateDeepLBatch(configuration, apiKey, listOf(request)).single()
 		}
 	}
 
 	override suspend fun translateBatch(requests: List<NovelTranslationRequest>): List<String> {
 		if (requests.isEmpty()) return emptyList()
-		val config = currentConfiguration()
-		val provider = config.provider
-		if (provider.protocol != NovelAiProtocol.DEEPL) {
+		if (configuration.provider.protocol != NovelAiProtocol.DEEPL) {
 			// Capability metadata prevents this path for non-batch providers. Keep a safe semantic
 			// fallback so a future custom resolver cannot accidentally drop work.
 			return requests.map { translate(it) }
 		}
-		val apiKey = secrets.get(provider)
-			?: throw NovelTranslationException.Configuration("API key is not configured for ${provider.displayName}")
-		return translateDeepLBatch(config, apiKey, requests)
+		return translateDeepLBatch(configuration, requireKey(), requests)
 	}
 
-	override suspend fun listModels(): List<String> {
-		val config = currentConfiguration()
-		return listModels(config, secrets.get(config.provider) ?: return emptyList())
-	}
+	override suspend fun listModels(): List<String> = listModels(requireKey())
 
-	internal suspend fun listModels(config: NovelAiTranslationConfiguration, apiKey: String): List<String> {
+	internal suspend fun listModels(apiKey: String): List<String> {
+		val config = configuration
 		val provider = config.provider
 		if (!provider.supportsModelDiscovery || provider.protocol != NovelAiProtocol.OPENAI_COMPATIBLE) return emptyList()
 		val baseUrl = config.resolvedBaseUrl
@@ -303,8 +294,8 @@ class NovelAiTranslationEngine(
 		}
 	}
 
-	private fun currentConfiguration(): NovelAiTranslationConfiguration =
-		configuration ?: NovelAiTranslationConfiguration.from(settings)
+	private fun requireKey(): String = secrets.get(configuration)
+		?: throw NovelTranslationException.Configuration("API key is unavailable for this endpoint")
 
 	private fun normalizeModelId(provider: NovelAiProvider, rawModel: String): String {
 		val value = rawModel.trim()
@@ -476,7 +467,13 @@ private fun OkHttpClient.translationClient(): OkHttpClient = newBuilder().apply 
 	callTimeout(75, TimeUnit.SECONDS)
 }.build()
 
+private val platformTls by lazy { OkHttpClient() }
+
 internal fun OkHttpClient.aiTranslationClient(): OkHttpClient = translationClient().newBuilder().apply {
+	// Keep the app's routing, but never inherit a source's permissive TLS or disk cache.
+	sslSocketFactory(platformTls.sslSocketFactory, checkNotNull(platformTls.x509TrustManager))
+	hostnameVerifier(platformTls.hostnameVerifier)
+	cache(null)
 	// Source interceptors label uncompressed requests as gzip and consume HTTP 429.
 	// Keep the AI request and its response intact, including Retry-After.
 	interceptors().removeAll { it is GZipInterceptor || it is RateLimitInterceptor }

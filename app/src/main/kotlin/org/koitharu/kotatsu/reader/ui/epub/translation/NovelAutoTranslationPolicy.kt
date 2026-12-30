@@ -33,6 +33,9 @@ internal object NovelAutoTranslationPolicy {
 	fun shouldRetainProjection(chapterIndex: Int, currentIndex: Int, radius: Int): Boolean =
 		kotlin.math.abs(chapterIndex - currentIndex) <= radius.coerceAtLeast(0)
 
-	fun providerBinding(engine: NovelTranslationEngineKind, provider: NovelAiProvider): String =
-		if (engine == NovelTranslationEngineKind.AI) "ai:${provider.id}" else NovelTranslationEngineKind.ONLINE.id
+	fun providerBinding(engine: NovelTranslationEngineKind, config: NovelAiTranslationConfiguration?): String? {
+		if (engine == NovelTranslationEngineKind.ONLINE) return engine.id
+		val binding = config?.credentialBinding() ?: return null
+		return "ai:${config.provider.id}:$binding"
+	}
 }
