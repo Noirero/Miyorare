@@ -1,7 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The five front petals at their starting angle, before the app can draw. -->
-<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
-    <item android:width="36dp" android:height="36dp" android:gravity="center">
-        <bitmap android:src="@drawable/miyorare_splash_bud" android:gravity="fill" />
-    </item>
-</layer-list>
+<!-- Match the transparent first sample. Omitting the icon lets Android substitute the launcher. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android">
+    <size android:width="108dp" android:height="108dp" />
+    <solid android:color="@android:color/transparent" />
+</shape>

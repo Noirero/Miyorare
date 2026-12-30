@@ -14,6 +14,20 @@ import com.google.android.material.R as materialR
 class MiyorareViewSemanticBridgeTest {
 
 	@Test
+	fun `Mekar background uses the active Custom red and Emerald roles in both modes`() {
+		for (dark in listOf(false, true)) {
+			for (preset in listOf(MiyorareThemePreset.CUSTOM, MiyorareThemePreset.EMERALD)) {
+				val colors = resolveMiyorareThemeColors(
+					paletteSource = MiyorareModernPaletteSource.MATCH_THEME,
+					preset = preset, customAccent = "#FC0000", darkTheme = dark,
+					amoled = false, effectLevel = VisualEffectLevel.BALANCED,
+				).colorScheme
+				assertEquals(colors.background.toArgb(), colors.miyorareColorForViewAttr(android.R.attr.colorBackground))
+			}
+		}
+	}
+
+	@Test
 	fun `Android View attrs map to the same resolved semantic roles as Compose`() {
 		for (preset in listOf(
 			MiyorareThemePreset.MIYORARE,

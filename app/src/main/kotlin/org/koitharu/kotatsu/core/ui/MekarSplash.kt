@@ -8,7 +8,6 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.PixelFormat
-import android.graphics.drawable.Drawable
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.SystemClock
@@ -16,15 +15,20 @@ import android.util.Log
 import android.view.Gravity
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import android.view.View
 import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import android.view.animation.LinearInterpolator
 import android.widget.FrameLayout
+import android.widget.ImageView
 import androidx.activity.ComponentActivity
 import androidx.core.animation.doOnEnd
+import androidx.core.view.doOnPreDraw
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import org.koitharu.kotatsu.BuildConfig
 import org.koitharu.kotatsu.R
+import org.koitharu.kotatsu.core.util.ext.getThemeColor
 import kotlin.math.ceil
 
 internal const val EXTRA_MEKAR_LAUNCH = "org.koitharu.kotatsu.extra.MEKAR_LAUNCH"
@@ -33,27 +37,67 @@ internal fun ComponentActivity.installMekarSplash() {
 	// Keep the surface outside android.R.id.content: AppCompat replaces its children
 	// when the launcher installs the main layout after the first traversal.
 	val content = window.decorView as? ViewGroup ?: return
+	val color = getThemeColor(android.R.attr.colorBackground, getColor(R.color.miyorare_splash_background))
 	val overlay = FrameLayout(this)
-	overlay.setBackgroundResource(R.drawable.miyorare_splash_waiting)
-	val flower = MekarSurface(this)
+	overlay.setBackgroundColor(color)
+	val flower = MekarSurface(this, color)
 	val wrap = ViewGroup.LayoutParams.WRAP_CONTENT
 	overlay.addView(flower, FrameLayout.LayoutParams(wrap, wrap, Gravity.CENTER))
-	val dismiss = object : DefaultLifecycleObserver, Runnable {
+	val dismiss = object : DefaultLifecycleObserver, Runnable, ViewTreeObserver.OnPreDrawListener {
 		val timeout = Runnable { if (!flower.hasFrame) run() }
+		val reveal = Runnable {
+			overlay.viewTreeObserver.removeOnPreDrawListener(this)
+			overlay.animate().alpha(0f).setDuration(150L).withEndAction(this).start()
+		}
 		override fun onPause(owner: LifecycleOwner) = run()
 		override fun onDestroy(owner: LifecycleOwner) = run()
 		override fun run() {
 			overlay.removeCallbacks(timeout)
+			overlay.removeCallbacks(reveal)
+			overlay.viewTreeObserver.removeOnPreDrawListener(this)
+			overlay.animate().cancel()
 			lifecycle.removeObserver(this)
 			flower.stop()
 			content.removeView(overlay)
 		}
+
+		fun finish(frame: Bitmap) {
+			if (overlay.parent == null) return
+			// A separate SurfaceView cannot reliably fade with its parent before Android 14.
+			// Submit the exact last buffer underneath it before retiring the surface.
+			val still = ImageView(overlay.context).apply {
+				scaleType = ImageView.ScaleType.CENTER
+				setImageBitmap(frame)
+			}
+			overlay.addView(still, FrameLayout.LayoutParams(frame.width, frame.height, Gravity.CENTER))
+			still.doOnPreDraw {
+				overlay.postOnAnimation {
+					if (overlay.parent == null) return@postOnAnimation
+					flower.stop()
+					overlay.removeView(flower)
+					overlay.viewTreeObserver.addOnPreDrawListener(this)
+					overlay.invalidate()
+					// Fail open if the first screen never supplies its background.
+					overlay.postDelayed(reveal, 1000L)
+				}
+			}
+		}
+
+		override fun onPreDraw(): Boolean {
+			// Observe existing draws only. Never veto a traversal or delay screen setup.
+			val background = content.findViewById<View>(R.id.app_background)
+			if (background?.isShown == true && background.background == null) return true
+			overlay.removeCallbacks(reveal)
+			reveal.run()
+			return true
+		}
 	}
 	flower.dismiss = dismiss
+	flower.finish = dismiss::finish
 	overlay.setOnClickListener { dismiss.run() }
 	lifecycle.addObserver(dismiss)
 	content.addView(overlay, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-	// A window that never gains focus must not leave an opaque layer over the app.
+	// A window without a drawable surface must not leave an opaque layer over the app.
 	overlay.postDelayed(dismiss.timeout, 2000L)
 }
 
@@ -72,10 +116,10 @@ internal fun decodeMekarPetals(resources: Resources): List<Bitmap>? {
 }
 
 /** Only the flower needs its own buffer. Startup work can block the activity's draw loop. */
-internal class MekarSurface(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
+internal class MekarSurface(context: Context, private val color: Int) : SurfaceView(context), SurfaceHolder.Callback {
 	lateinit var dismiss: Runnable
+	lateinit var finish: (Bitmap) -> Unit
 	private val playback = MekarPlayback(resources)
-	private val backdrop = MekarBackdrop(context)
 	private var started = false
 	@Volatile private var unit = 0f
 	@Volatile var hasFrame = false
@@ -90,7 +134,7 @@ internal class MekarSurface(context: Context) : SurfaceView(context), SurfaceHol
 	override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
 		unit = MekarBloom.scaleForWindow(MeasureSpec.getSize(widthMeasureSpec), MeasureSpec.getSize(heightMeasureSpec))
 		// Include the overshoot and rotation beyond the 512 px artboard.
-		val side = maxOf(ceil(unit * 560f).toInt(), backdrop.budSize)
+		val side = ceil(unit * 560f).toInt()
 		setMeasuredDimension(side, side)
 	}
 
@@ -109,11 +153,22 @@ internal class MekarSurface(context: Context) : SurfaceView(context), SurfaceHol
 	private fun startPlayback() {
 		started = true
 		val target = holder
+		val duration = resources.getInteger(R.integer.launcher_bloom_duration)
+		var lastFrame: Bitmap? = null
 		playback.start({ renderer, ms ->
 			val canvas = target.lockCanvas() ?: return@start false
 			try {
-				backdrop.draw(canvas, ms)
-				renderer.draw(canvas, unit, ms)
+				if (ms == duration) {
+					val frame = Bitmap.createBitmap(canvas.width, canvas.height, Bitmap.Config.ARGB_8888)
+					frame.density = Bitmap.DENSITY_NONE
+					frame.eraseColor(color)
+					renderer.draw(Canvas(frame), unit, ms)
+					canvas.drawBitmap(frame, 0f, 0f, null)
+					lastFrame = frame
+				} else {
+					canvas.drawColor(color)
+					renderer.draw(canvas, unit, ms)
+				}
 			} finally {
 				target.unlockCanvasAndPost(canvas)
 			}
@@ -125,7 +180,7 @@ internal class MekarSurface(context: Context) : SurfaceView(context), SurfaceHol
 				if (BuildConfig.BUILD_TYPE == "debug") {
 					Log.d("Mekar", "dismissDelayMs=${SystemClock.uptimeMillis() - submitted}")
 				}
-				dismiss.run()
+				lastFrame?.let(finish) ?: dismiss.run()
 			}
 		}
 	}
@@ -133,22 +188,6 @@ internal class MekarSurface(context: Context) : SurfaceView(context), SurfaceHol
 	fun stop() {
 		holder.removeCallback(this)
 		playback.stop()
-	}
-}
-
-/** Cover the waiting layer with the same bud until the moving front petals take over. */
-internal class MekarBackdrop(context: Context) {
-	private val color = context.getColor(R.color.miyorare_splash_background)
-	private val bud: Drawable = requireNotNull(context.getDrawable(R.drawable.miyorare_splash_icon)).mutate()
-	val budSize = bud.intrinsicWidth
-
-	fun draw(canvas: Canvas, ms: Int) {
-		canvas.drawColor(color)
-		// Let the front petals become visible before fading the stationary bud (140–225 ms).
-		if (ms >= 225) return
-		bud.setBounds(0, 0, canvas.width, canvas.height)
-		bud.alpha = ((225 - ms) * 255 / 85).coerceAtMost(255)
-		bud.draw(canvas)
 	}
 }
 
