@@ -81,8 +81,8 @@ fun showPinSetupDialog(
 	activity: FragmentActivity,
 	onPinConfirmed: (String) -> Unit,
 	onCancel: () -> Unit = {},
-) {
-	showDialog(activity) { dismiss ->
+): ComponentDialog {
+	return showDialog(activity) { dismiss ->
 		PrivatePinDialogContent(
 			onPinConfirmed = { pin ->
 				dismiss()
@@ -99,7 +99,7 @@ fun showPinSetupDialog(
 private fun showDialog(
 	activity: FragmentActivity,
 	content: @Composable (dismiss: () -> Unit) -> Unit,
-) {
+): ComponentDialog {
 	val dialog = ComponentDialog(activity)
 	dialog.setContentView(
 		ComposeView(activity).apply {
@@ -120,6 +120,7 @@ private fun showDialog(
 	activity.lifecycle.addObserver(observer)
 	dialog.setOnDismissListener { activity.lifecycle.removeObserver(observer) }
 	dialog.show()
+	return dialog
 }
 
 @Composable

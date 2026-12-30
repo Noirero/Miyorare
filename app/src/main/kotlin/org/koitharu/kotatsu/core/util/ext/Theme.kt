@@ -153,7 +153,6 @@ private fun Context.getMiyorareModernThemeColors(): MiyorareThemeColors? {
 		EXTRA_FAVOURITE_SPACE,
 		FavouriteSpace.NORMAL.dbValue,
 	) == FavouriteSpace.PRIVATE.dbValue ||
-		hostIntent?.action == AppRouter.ACTION_PRIVATE_FAVOURITES_SETTINGS ||
 		hostIntent?.action == AppRouter.ACTION_PRIVATE_EXTENSIONS_SETTINGS
 	val privateTheme = if (privateHost) {
 		prefs.getString(MiyorareAppearance.KEY_PRIVATE_FAVOURITES_THEME, null)

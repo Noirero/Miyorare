@@ -226,7 +226,6 @@ internal fun Context.isPrivateFavouritesHost(): Boolean {
 	val activity = findActivity() ?: return false
 	return activity.intent?.getIntExtra(EXTRA_FAVOURITE_SPACE, FavouriteSpace.NORMAL.dbValue) ==
 		FavouriteSpace.PRIVATE.dbValue ||
-		activity.intent?.action == AppRouter.ACTION_PRIVATE_FAVOURITES_SETTINGS ||
 		activity.intent?.action == AppRouter.ACTION_PRIVATE_EXTENSIONS_SETTINGS
 }
 

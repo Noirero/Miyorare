@@ -19,6 +19,7 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.work.Configuration
 import androidx.work.WorkManager
+import com.google.android.material.bottomnavigation.BottomNavigationView
 import dagger.hilt.android.testing.HiltAndroidRule
 import dagger.hilt.android.testing.HiltAndroidTest
 import kotlinx.coroutines.Dispatchers
@@ -35,7 +36,10 @@ import org.koitharu.kotatsu.core.nav.AppRouter
 import org.koitharu.kotatsu.core.network.BaseHttpClient
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.download.domain.DownloadDestinationStore
+import org.koitharu.kotatsu.favourites.data.EXTRA_FAVOURITE_SPACE
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
+import org.koitharu.kotatsu.favourites.ui.FavouritesActivity
+import org.koitharu.kotatsu.favourites.ui.PrivateWorkspaceFragment
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesProtection
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSecurityStore
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSession
@@ -174,7 +178,8 @@ class DownloadDestinationSettingsTest {
 		val fixture = File(context.cacheDir, "private-download-settings-${System.nanoTime()}")
 		val normal = File(fixture, "normal")
 		val privateRoot = File(fixture, "unavailable-private")
-		val intent = Intent(context, SettingsActivity::class.java).setAction(AppRouter.ACTION_PRIVATE_FAVOURITES_SETTINGS)
+		val intent = Intent(context, FavouritesActivity::class.java)
+			.putExtra(EXTRA_FAVOURITE_SPACE, FavouriteSpace.PRIVATE.dbValue)
 		try {
 			check(normal.mkdirs())
 			security.protection = PrivateFavouritesProtection.BIOMETRIC
@@ -186,12 +191,16 @@ class DownloadDestinationSettingsTest {
 			}
 			val privateSummary = context.getString(R.string.download_destination_summary_unavailable, privateRoot.path)
 			val normalSummary = runBlocking { storage.getDirectoryDisplayName(normal, isFullPath = true) }
-			ActivityScenario.launch<SettingsActivity>(intent).use { scenario ->
+			ActivityScenario.launch<FavouritesActivity>(intent).use { scenario ->
+				scenario.onActivity {
+					it.findViewById<BottomNavigationView>(R.id.private_workspace_navigation).selectedItemId = R.id.private_nav_settings
+				}
 				awaitSummary(privateSummary)
 				compose.onNodeWithText(context.getString(R.string.manga_save_location)).performScrollTo().performClick()
 				awaitSummary(context.getString(R.string.download_destination_preview, privateRoot.path))
 				scenario.onActivity {
-					val settings = it.supportFragmentManager.findFragmentById(R.id.container) as PrivateFavouritesSettingsFragment
+					val workspace = it.supportFragmentManager.findFragmentById(R.id.container) as PrivateWorkspaceFragment
+					val settings = workspace.childFragmentManager.primaryNavigationFragment as PrivateFavouritesSettingsFragment
 					val dialog = settings.childFragmentManager.fragments.filterIsInstance<MangaDirectorySelectDialog>().single()
 					val window = checkNotNull(dialog.dialog?.window)
 					assertTrue(window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0)

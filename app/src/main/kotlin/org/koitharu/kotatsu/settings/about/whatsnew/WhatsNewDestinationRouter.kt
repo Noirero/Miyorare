@@ -38,8 +38,7 @@ internal object WhatsNewDestinationRouter {
     fun isAvailable(host: FragmentActivity, destination: FeatureDestination): Boolean {
         if (host.isFinishing || host.isDestroyed) return false
         if (host is MainActivity && !host.appProtectHelper.isUnlockedFlow.value) return false
-        if (host is SettingsActivity && (host.intent.action == AppRouter.ACTION_PRIVATE_FAVOURITES_SETTINGS ||
-                host.intent.action == AppRouter.ACTION_PRIVATE_EXTENSIONS_SETTINGS)) return false
+        if (host is SettingsActivity && host.intent.action == AppRouter.ACTION_PRIVATE_EXTENSIONS_SETTINGS) return false
         val activity = when (destination) {
             FeatureDestination.DOWNLOADS -> DownloadsActivity::class.java
             FeatureDestination.READER_JOURNEY -> StatsActivity::class.java

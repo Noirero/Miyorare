@@ -32,7 +32,6 @@ import org.koitharu.kotatsu.settings.DownloadsSettingsFragment
 import org.koitharu.kotatsu.settings.FeedAppearanceSettingsFragment
 import org.koitharu.kotatsu.settings.InsightsSettingsFragment
 import org.koitharu.kotatsu.settings.NetworkSettingsFragment
-import org.koitharu.kotatsu.settings.PrivateFavouritesSettingsFragment
 import org.koitharu.kotatsu.settings.PrivacySecuritySettingsFragment
 import org.koitharu.kotatsu.settings.ProxySettingsFragment
 import org.koitharu.kotatsu.settings.ReaderAdvancedSettingsFragment
@@ -407,9 +406,6 @@ class SettingsSearchHelper @Inject constructor(
                 addItem(AppSettings.KEY_PROTECT_APP, R.string.require_unlock, R.string.require_unlock_summary, crumbs, PrivacySecuritySettingsFragment::class.java)
                 addItem(AppSettings.KEY_PROTECT_APP_TIMEOUT, R.string.require_unlock_after, breadcrumbs = crumbs, fragmentClass = PrivacySecuritySettingsFragment::class.java)
                 addItem(AppSettings.KEY_SCREENSHOTS_POLICY, R.string.screenshots_policy, breadcrumbs = crumbs, fragmentClass = PrivacySecuritySettingsFragment::class.java, keywordArrayRes = intArrayOf(R.array.screenshots_policy))
-            }
-            group(sectionCrumbs, R.string.settings_private_collection) { crumbs ->
-                addItem("private_favourites", R.string.private_favourites, R.string.settings_private_favourites_entry_summary, crumbs, PrivateFavouritesSettingsFragment::class.java)
             }
         }
 
