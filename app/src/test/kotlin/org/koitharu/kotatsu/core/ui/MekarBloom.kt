@@ -2,7 +2,7 @@ package org.koitharu.kotatsu.core.ui
 
 import kotlin.math.roundToInt
 
-/** Shared centre and crop offsets on the original 512 px flower, back petals first. */
+/** Reference motion for the system splash. Exported offline by app/src/test/mekar/render.py. */
 internal class MekarBloom {
 	var scale = 0f
 		private set
@@ -37,5 +37,13 @@ internal class MekarBloom {
 		val x = intArrayOf(309, 344, 203, 10, 97, 196, 266, 259, 97, 10)
 		val y = intArrayOf(44, 260, 351, 260, 44, 0, 150, 262, 264, 150)
 		private val delays = intArrayOf(144, 170, 206, 188, 158, 0, 28, 64, 84, 43)
+
+		@JvmStatic fun main(args: Array<String>) {
+			val bloom = MekarBloom()
+			for (ms in 0..954) for (i in x.indices) {
+				bloom.sample(i, ms)
+				println("$ms,$i,${x[i]},${y[i]},${bloom.scale},${bloom.rotation},${bloom.alpha}")
+			}
+		}
 	}
 }
