@@ -22,7 +22,6 @@ import com.google.android.material.textfield.TextInputLayout
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.ui.applyActionColors
@@ -31,6 +30,7 @@ import org.koitharu.kotatsu.core.ui.applyNormalFieldColors
 import org.koitharu.kotatsu.core.ui.applyNormalInputColors
 import org.koitharu.kotatsu.core.ui.normalChoicePalette
 import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
+import java.util.UUID
 
 /** Selection returned to the reader. Presentation mode is intentionally not part of cache identity. */
 data class NovelTranslationSelection(
@@ -41,6 +41,7 @@ data class NovelTranslationSelection(
 	val contextAware: Boolean,
 	val displayMode: NovelTranslationDisplayMode = NovelTranslationDisplayMode.TRANSLATED_ONLY,
 	val scope: NovelTranslationScope = NovelTranslationScope.CHAPTER,
+	val aiConfiguration: NovelAiTranslationConfiguration? = null,
 )
 
 data class NovelTranslationSheetState(
@@ -452,23 +453,15 @@ class NovelTranslationDialogController(
 		settings.engine = engine
 		settings.bilingual = displayMode == NovelTranslationDisplayMode.BILINGUAL
 		onTranslate(
-			NovelTranslationSelection(
-				engine = engine,
-				sourceLanguage = source,
-				targetLanguage = target,
-				style = settings.style,
-				contextAware = engine == NovelTranslationEngineKind.AI && settings.contextAware,
-				displayMode = displayMode,
+			settings.currentSelection().copy(
 				scope = if (isActiveTextSelectionInvocation()) NovelTranslationScope.CHAPTER else settings.manualScope,
 			),
 		)
 	}
 
 	private fun isAiConfigured(): Boolean {
-		val provider = settings.provider
-		return secrets.has(provider) &&
-			(provider.protocol == NovelAiProtocol.DEEPL || settings.model(provider).isNotBlank()) &&
-			settings.resolvedBaseUrl(provider).isNotBlank()
+		val config = NovelAiTranslationConfiguration.from(settings)
+		return config.hasRequiredModel() && secrets.get(config) != null
 	}
 
 	private fun languageLabel(code: String, source: Boolean): String {
@@ -632,7 +625,8 @@ class NovelTranslationDialogController(
 			modelInput.setText(settings.model(provider))
 			baseInput.setText(settings.baseUrlOverride(provider))
 			keyInput.text?.clear()
-			keyInput.hint = if (secrets.has(provider)) "••••••••" else null
+			val saved = NovelAiTranslationConfiguration.from(settings, provider)
+			keyInput.hint = if (secrets.get(saved) != null) "••••••••" else null
 			val usesModel = provider.protocol != NovelAiProtocol.DEEPL
 			modelField.isEnabled = usesModel
 			modelInput.isEnabled = usesModel
@@ -659,6 +653,7 @@ class NovelTranslationDialogController(
 				model = modelInput.text?.toString().orEmpty().trim(),
 				baseUrlOverride = baseUrl.normalizedTranslationBase(),
 				deeplFreeApi = deeplSwitch.isChecked,
+				credentialVersion = settings.credentialVersion(provider),
 			)
 			val endpoint = config.resolvedBaseUrl.translationBase()
 			if (endpoint == null || (baseUrl.isNotEmpty() && config.baseUrlOverride.isEmpty())) {
@@ -669,14 +664,8 @@ class NovelTranslationDialogController(
 				Toast.makeText(context, R.string.novel_translation_cleartext, Toast.LENGTH_LONG).show()
 				return null
 			}
-			// Require explicit input on origin changes, even if the key store is temporarily unavailable.
-			val saved = config.copy(
-				baseUrlOverride = settings.baseUrlOverride(provider).trim().trimEnd('/'),
-				deeplFreeApi = settings.deeplFreeApi,
-			).resolvedBaseUrl.toHttpUrlOrNull()
-			if (keyInput.text.isNullOrBlank() &&
-				(saved == null || saved.scheme != endpoint.scheme || saved.host != endpoint.host || saved.port != endpoint.port)
-			) {
+			val saved = NovelAiTranslationConfiguration.from(settings, provider)
+			if (keyInput.text.isNullOrBlank() && saved.resolvedBaseUrl.translationBase() != endpoint) {
 				Toast.makeText(context, R.string.novel_translation_key_new_endpoint, Toast.LENGTH_LONG).show()
 				return null
 			}
@@ -686,7 +675,7 @@ class NovelTranslationDialogController(
 		fun enteredKey() = keyInput.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }
 
 		fun validKey(config: NovelAiTranslationConfiguration, input: String?): String? {
-			val key = input ?: secrets.get(config.provider)
+			val key = input ?: secrets.get(config)
 			if (key == null) {
 				Toast.makeText(context, R.string.novel_translation_ai_setup_required, Toast.LENGTH_LONG).show()
 				return null
@@ -728,7 +717,7 @@ class NovelTranslationDialogController(
 			loadModels.setText(R.string.novel_translation_model_loading)
 			discovery = fragment.viewLifecycleOwner.lifecycleScope.launch {
 				val result = runCatchingCancellable {
-					NovelAiTranslationEngine(httpClient, settings, secrets).listModels(config, key)
+					NovelAiTranslationEngine(httpClient, secrets, config).listModels(key)
 				}
 				if (!isActive || !dialog.isShowing) return@launch
 				providerSpinner.isEnabled = true
@@ -763,7 +752,10 @@ class NovelTranslationDialogController(
 		dialog.setOnShowListener {
 			dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
 				val provider = selectedProvider()
-				secrets.clear(provider)
+				if (!secrets.clear(provider)) {
+					Toast.makeText(context, R.string.novel_translation_key_clear_failed, Toast.LENGTH_LONG).show()
+					return@setOnClickListener
+				}
 				keyInput.text?.clear()
 				keyInput.hint = null
 				onSettingsChanged()
@@ -777,12 +769,13 @@ class NovelTranslationDialogController(
 					Toast.makeText(context, R.string.novel_translation_ai_setup_required, Toast.LENGTH_LONG).show()
 					return@setOnClickListener
 				}
-				if (key != null && runCatching { secrets.put(config.provider, key) }.isFailure) {
+				val saved = if (key == null) config else config.copy(credentialVersion = UUID.randomUUID().toString())
+				if (key != null && runCatching { secrets.put(saved, key) }.isFailure) {
 					Toast.makeText(context, R.string.novel_translation_key_save_failed, Toast.LENGTH_LONG).show()
 					return@setOnClickListener
 				}
 				settings.saveAiSettings(
-					config, styles[styleSpinner.selectedItemPosition.coerceIn(styles.indices)], contextSwitch.isChecked,
+					saved, styles[styleSpinner.selectedItemPosition.coerceIn(styles.indices)], contextSwitch.isChecked,
 				)
 				onSettingsChanged()
 				dialog.dismiss()

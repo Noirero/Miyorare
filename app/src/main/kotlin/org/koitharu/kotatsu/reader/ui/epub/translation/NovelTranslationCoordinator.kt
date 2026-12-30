@@ -101,11 +101,12 @@ class DefaultNovelTranslationProviderResolver(
 				),
 			)
 		}
-		NovelTranslationEngineKind.AI -> resolveAiProvider()
+		NovelTranslationEngineKind.AI -> resolveAiProvider(
+			selection.aiConfiguration ?: throw NovelTranslationException.Configuration("Missing AI configuration"),
+		)
 	}
 
-	private fun resolveAiProvider(): NovelTranslationProvider {
-		val configuration = NovelAiTranslationConfiguration.from(settings)
+	private fun resolveAiProvider(configuration: NovelAiTranslationConfiguration): NovelTranslationProvider {
 		val provider = configuration.provider
 		val providerId = "ai:${provider.id}"
 		val configurationFingerprint = novelTranslationDigest(
@@ -119,7 +120,6 @@ class DefaultNovelTranslationProviderResolver(
 		return NovelTranslationProvider(
 			engine = NovelAiTranslationEngine(
 				httpClient = reliableHttpClient,
-				settings = settings,
 				secrets = secrets,
 				configuration = configuration,
 			),
