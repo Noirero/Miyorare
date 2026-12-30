@@ -30,6 +30,8 @@ import org.junit.Test
 import org.koitharu.kotatsu.BuildConfig
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.util.ext.getThemeColor
+import org.koitharu.kotatsu.core.util.ext.isNightMode
+import com.google.android.material.R as materialR
 
 class SplashThemeResourcesTest {
 
@@ -44,11 +46,18 @@ class SplashThemeResourcesTest {
         lateinit var content: View
         ActivityScenario.launch(ComponentActivity::class.java).use { scenario ->
             scenario.onActivity { activity ->
+                // The test host uses a fixed platform light theme, even on night devices.
+                activity.setTheme(R.style.Theme_Kotatsu)
                 val decor = activity.window.decorView as ViewGroup
                 activity.installMekarSplash()
                 val overlay = decor.getChildAt(decor.childCount - 1) as ViewGroup
-                val color = activity.getThemeColor(android.R.attr.colorBackground,
-                    activity.getColor(R.color.miyorare_splash_background))
+                val attr = if (activity.resources.isNightMode) {
+                    android.R.attr.colorBackground
+                } else {
+                    materialR.attr.colorSurfaceInverse
+                }
+                val color = activity.getThemeColor(attr, activity.getColor(R.color.miyorare_splash_background))
+                assertTrue(Color.luminance(color) < .1f)
                 assertEquals(color, (overlay.background as ColorDrawable).color)
                 flower = overlay.getChildAt(0) as MekarSurface
                 overlay.doOnDetach { detached.countDown() }
@@ -171,7 +180,8 @@ class SplashThemeResourcesTest {
                 uiMode = (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or night
             })
             val color = context.getColor(R.color.miyorare_splash_background)
-            assertEquals(night == Configuration.UI_MODE_NIGHT_YES, Color.luminance(color) < .5f)
+            assertEquals(255, Color.alpha(color))
+            assertTrue(Color.luminance(color) < .1f)
             val expected = Bitmap.createBitmap(720, 1280, Bitmap.Config.ARGB_8888)
             expected.eraseColor(color)
             fun render(id: Int): Bitmap = expected.copy(Bitmap.Config.ARGB_8888, true).also {
@@ -190,19 +200,35 @@ class SplashThemeResourcesTest {
     }
 
     @SdkSuppress(minSdkVersion = Build.VERSION_CODES.S)
-    @Test fun fixedLightAndDarkStylesPreserveTheExistingSplashIcon() {
+    @Test fun startingWindowAndPlatformSplashAgreeAcrossSystemAndAppModes() {
         val app = ApplicationProvider.getApplicationContext<Context>()
-        for ((style, color) in listOf(
-            R.style.Theme_Miyorare_Splash_Light to Color.rgb(0xFF, 0xF8, 0xFC),
-            R.style.Theme_Miyorare_Splash_Dark to Color.rgb(0x09, 0x06, 0x0E),
-        )) {
-            val themed = ContextThemeWrapper(app, style)
-            themed.obtainStyledAttributes(intArrayOf(
-                android.R.attr.windowSplashScreenBackground,
-                android.R.attr.windowSplashScreenAnimatedIcon,
-            )).use { attrs ->
-                assertEquals(color, attrs.getColor(0, Color.TRANSPARENT))
-                assertEquals(R.drawable.miyorare_splash_icon, attrs.getResourceId(1, 0))
+        val preview = BuildConfig.BUILD_TYPE == "preview"
+        for (night in listOf(Configuration.UI_MODE_NIGHT_NO, Configuration.UI_MODE_NIGHT_YES)) {
+            val context = app.createConfigurationContext(Configuration(app.resources.configuration).apply {
+                uiMode = (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or night
+            })
+            val background = context.getColor(R.color.miyorare_splash_background)
+            fun checkStyle(style: Int, still: Boolean, color: Int) {
+                ContextThemeWrapper(context, style).obtainStyledAttributes(intArrayOf(
+                    android.R.attr.windowBackground,
+                    android.R.attr.windowSplashScreenBackground,
+                    android.R.attr.windowSplashScreenAnimatedIcon,
+                    android.R.attr.windowSplashScreenAnimationDuration,
+                )).use { attrs ->
+                    assertEquals(color, attrs.getColor(0, Color.TRANSPARENT))
+                    assertEquals(color, attrs.getColor(1, Color.TRANSPARENT))
+                    val icon = if (still) R.drawable.miyorare_splash_still else R.drawable.miyorare_splash_icon
+                    assertEquals(icon, attrs.getResourceId(2, 0))
+                    assertEquals(if (still) 0 else if (preview) 450 else 954, attrs.getInt(3, -1))
+                }
+            }
+            checkStyle(R.style.Theme_Miyorare_Splash, false, background)
+            checkStyle(R.style.Theme_Miyorare_Splash_Light, false, if (preview) Color.rgb(255, 248, 252) else background)
+            checkStyle(R.style.Theme_Miyorare_Splash_Dark, false, if (preview) Color.rgb(9, 6, 14) else background)
+            if (!preview) {
+                checkStyle(R.style.Theme_Miyorare_Splash_Still, true, background)
+                checkStyle(R.style.Theme_Miyorare_Splash_Light_Still, true, background)
+                checkStyle(R.style.Theme_Miyorare_Splash_Dark_Still, true, background)
             }
         }
     }

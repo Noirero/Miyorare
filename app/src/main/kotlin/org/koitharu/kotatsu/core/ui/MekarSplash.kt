@@ -29,15 +29,21 @@ import androidx.lifecycle.LifecycleOwner
 import org.koitharu.kotatsu.BuildConfig
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.util.ext.getThemeColor
+import org.koitharu.kotatsu.core.util.ext.isNightMode
 import kotlin.math.ceil
+import com.google.android.material.R as materialR
 
 internal const val EXTRA_MEKAR_LAUNCH = "org.koitharu.kotatsu.extra.MEKAR_LAUNCH"
+
+// Keep the empty first sample and the flower on a dark surface in either app mode.
+internal fun mekarBackgroundAttr(night: Boolean) =
+	if (night) android.R.attr.colorBackground else materialR.attr.colorSurfaceInverse
 
 internal fun ComponentActivity.installMekarSplash() {
 	// Keep the surface outside android.R.id.content: AppCompat replaces its children
 	// when the launcher installs the main layout after the first traversal.
 	val content = window.decorView as? ViewGroup ?: return
-	val color = getThemeColor(android.R.attr.colorBackground, getColor(R.color.miyorare_splash_background))
+	val color = getThemeColor(mekarBackgroundAttr(resources.isNightMode), getColor(R.color.miyorare_splash_background))
 	val overlay = FrameLayout(this)
 	overlay.setBackgroundColor(color)
 	val flower = MekarSurface(this, color)
