@@ -46,7 +46,6 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.koitharu.kotatsu.R
-import org.koitharu.kotatsu.core.nav.AppRouter
 import org.koitharu.kotatsu.core.network.BaseHttpClient
 import org.koitharu.kotatsu.core.prefs.MiyorareAppearance
 import org.koitharu.kotatsu.core.prefs.MiyorareDesignStyle
@@ -54,6 +53,7 @@ import org.koitharu.kotatsu.core.prefs.MiyorareModernPaletteSource
 import org.koitharu.kotatsu.core.prefs.MiyorareThemePreset
 import org.koitharu.kotatsu.core.prefs.PrivateFavouritesThemePreset
 import org.koitharu.kotatsu.core.ui.MiyorarePrivateFavouritesHeaderDrawable
+import org.koitharu.kotatsu.core.ui.isPrivateFavouritesHost
 import org.koitharu.kotatsu.core.ui.miyorareViewPaletteFromPreferences
 import org.koitharu.kotatsu.favourites.data.EXTRA_FAVOURITE_SPACE
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
@@ -148,9 +148,12 @@ class PrivateSanctuaryHostRuntimeTest {
 		assertFalse(index.any { it.key == "private_favourites" || it.fragmentClass == PrivateFavouritesSettingsFragment::class.java })
 		for (locked in listOf(true, false)) {
 			if (locked) session.lock() else session.unlock()
-			val intent = Intent(context, SettingsActivity::class.java).setAction(AppRouter.ACTION_PRIVATE_FAVOURITES_SETTINGS)
+			val legacyAction = "${context.packageName}.action.MANAGE_PRIVATE_FAVOURITES"
+			val intent = Intent(context, SettingsActivity::class.java).setAction(legacyAction)
 			ActivityScenario.launch<SettingsActivity>(intent).use { scenario ->
 				scenario.onActivity {
+					assertEquals(legacyAction, it.intent.action)
+					assertFalse(it.isPrivateFavouritesHost())
 					val fm = it.supportFragmentManager
 					assertFalse(fm.fragments.any { f -> f is PrivateFavouritesSettingsFragment })
 					it.openFragment(PrivacySecuritySettingsFragment::class.java, null, true)

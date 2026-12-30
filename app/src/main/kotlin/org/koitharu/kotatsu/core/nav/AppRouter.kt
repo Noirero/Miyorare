@@ -1093,7 +1093,6 @@ class AppRouter private constructor(
         const val KEY_SUCCESS_COOKIE_URL = "success_cookie_url"
         const val KEY_SUCCESS_COOKIE_NAME = "success_cookie_name"
 
-        const val ACTION_PRIVATE_FAVOURITES_SETTINGS = "${BuildConfig.APPLICATION_ID}.action.MANAGE_PRIVATE_FAVOURITES"
         const val ACTION_PRIVATE_EXTENSIONS_SETTINGS = "${BuildConfig.APPLICATION_ID}.action.MANAGE_PRIVATE_EXTENSIONS"
         const val ACTION_APP_FONT_SETTINGS = "${BuildConfig.APPLICATION_ID}.action.APP_FONT_SETTINGS"
         const val ACTION_MANAGE_DOWNLOADS = "${BuildConfig.APPLICATION_ID}.action.MANAGE_DOWNLOADS"

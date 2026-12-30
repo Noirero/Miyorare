@@ -94,8 +94,6 @@ class SettingsActivity :
 	}
 
 	override fun onCreate(savedInstanceState: Bundle?) {
-		// Old shortcuts must resolve to ordinary Settings before the base host selects its theme.
-		if (intent.action == AppRouter.ACTION_PRIVATE_FAVOURITES_SETTINGS) intent.action = null
 		if (isPrivateSettings) {
 			window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
 		}
