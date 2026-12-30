@@ -136,6 +136,16 @@ class MangaDatabaseTest {
 				var checks = 0
 				assertTrue(!batch.recover(agent, installed, security) { ++checks < 3 })
 				assertEquals(3, checks)
+				var confirmations = 0
+				assertTrue(!batch.recover(agent, installed, security) {
+					if (++confirmations == 3) {
+						security.protection = PrivateFavouritesProtection.NONE
+						security.protection = PrivateFavouritesProtection.BIOMETRIC
+					}
+					true
+				})
+				assertEquals(3, confirmations)
+				assertEquals(RestoreQuarantine.State.AVAILABLE, batch.state())
 				assertTrue(installed.getPrivateFavouritesDao().findMemberships().isEmpty())
 				assertTrue(installed.getFavouriteCategoriesDao().findAllInSpace(1).isEmpty())
 				assertEquals(null, installed.getMangaDao().find(7))

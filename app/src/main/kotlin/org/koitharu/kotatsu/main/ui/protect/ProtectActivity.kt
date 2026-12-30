@@ -5,6 +5,7 @@ import android.content.Intent
 import android.os.Bundle
 import android.view.View
 import android.view.WindowManager
+import android.widget.Toast
 import androidx.biometric.AuthenticationRequest
 import androidx.biometric.AuthenticationRequest.Biometric
 import androidx.biometric.AuthenticationResult
@@ -18,7 +19,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.view.WindowInsetsCompat
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.withResumed
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -51,6 +54,7 @@ class ProtectActivity :
 	private var isAutoPromptPending = true
 	private var isPromptShowing = false
 	private var isPrivateSetupShowing = false
+	private var privatePrompt: PrivateFavouritesSession.Challenge? = null
 	private var forcePrivatePin by mutableStateOf(false)
 
 	private val isPrivateMode: Boolean
@@ -64,7 +68,8 @@ class ProtectActivity :
 
 	private val isPinMode: Boolean
 		get() = if (isPrivateMode) {
-			privateProtection == PrivateFavouritesProtection.PIN || forcePrivatePin
+			privateProtection == PrivateFavouritesProtection.PIN ||
+				(privateProtection == PrivateFavouritesProtection.BIOMETRIC_PIN && forcePrivatePin)
 		} else {
 			settings.isAppPasswordSet
 		}
@@ -73,7 +78,7 @@ class ProtectActivity :
 		super.onCreate(savedInstanceState)
 		window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
 		if (isPrivateMode && privateSecurity.isConfigured &&
-			(privateSession.isUnlocked.value || privateProtection == PrivateFavouritesProtection.NONE)
+			(privateSession.Access().isValid() || privateProtection == PrivateFavouritesProtection.NONE)
 		) {
 			privateSession.unlock()
 			finishPrivateUnlock()
@@ -85,9 +90,19 @@ class ProtectActivity :
 				ProtectScreen(
 					isPinMode = isPinMode,
 					onVerifyPin = { pin, onResult ->
+						val challenge = if (isPrivateMode) privateSession.Challenge() else null
 						lifecycleScope.launch {
 							val valid = withContext(Dispatchers.Default) {
 								if (isPrivateMode) privateSecurity.verifyPin(pin) else settings.verifyAppPassword(pin)
+							}
+							if (challenge != null) {
+								lifecycle.withResumed {
+									if (!isFinishing && challenge.isCurrent() && isPinMode && privateSecurity.isConfigured) {
+										onResult(valid)
+										if (valid) unlockAndFinish()
+									} else finish()
+								}
+								return@launch
 							}
 							onResult(valid)
 							if (valid) unlockAndFinish()
@@ -105,6 +120,7 @@ class ProtectActivity :
 
 	override fun onStart() {
 		super.onStart()
+		if (isFinishing) return
 		if (!isPinMode && !isPrivateSetupShowing && isAutoPromptPending) {
 			isAutoPromptPending = false
 			viewBinding.root.post { startUnlockFlow() }
@@ -120,6 +136,22 @@ class ProtectActivity :
 
 	override fun onAuthResult(result: AuthenticationResult) {
 		isPromptShowing = false
+		if (isPrivateMode) {
+			val challenge = privatePrompt ?: return
+			privatePrompt = null
+			lifecycleScope.launch {
+				lifecycle.withResumed {
+					if (!isFinishing && challenge.isCurrent() && privateSecurity.isConfigured) {
+						handleAuthResult(result)
+					} else finish()
+				}
+			}
+			return
+		}
+		handleAuthResult(result)
+	}
+
+	private fun handleAuthResult(result: AuthenticationResult) {
 		if (result.isSuccess()) {
 			unlockAndFinish()
 		} else if (
@@ -155,18 +187,23 @@ class ProtectActivity :
 
 	private fun showPrivatePinSetup(target: PrivateFavouritesProtection) {
 		if (isPrivateSetupShowing || isFinishing) return
+		val challenge = privateSession.Challenge()
 		isPrivateSetupShowing = true
 		isAutoPromptPending = false
 		viewBinding.root.post {
 			if (isFinishing || isDestroyed) return@post
+			if (privateSecurity.isConfigured || !challenge.isCurrent()) {
+				finish()
+				return@post
+			}
 			showPinSetupDialog(
 				activity = this,
 				onPinConfirmed = { pin ->
 					isPrivateSetupShowing = false
-					privateSecurity.setPin(pin)
-					privateSecurity.protection = target
-					privateSession.unlock()
-					finishPrivateUnlock()
+					val saved = privateSecurity.setupPin(target, pin) {
+						!isFinishing && lifecycle.currentState == Lifecycle.State.RESUMED && challenge.isCurrent()
+					}
+					if (saved) unlockAndFinish() else finish()
 				},
 				onCancel = {
 					isPrivateSetupShowing = false
@@ -206,13 +243,18 @@ class ProtectActivity :
 		BiometricManager.from(this).canAuthenticate(BIOMETRIC_WEAK or DEVICE_CREDENTIAL) == BIOMETRIC_SUCCESS
 
 	private fun startUnlockFlow(): Boolean {
+		if (isPrivateMode && (isFinishing || isDestroyed || isPrivateSetupShowing || isPromptShowing || isPinMode)) return false
 		if (!isAuthenticationSupported()) {
 			if (isPrivateMode) {
-				if (privateSecurity.hasPin) {
+				if (privateProtection == PrivateFavouritesProtection.BIOMETRIC_PIN && privateSecurity.hasPin) {
 					forcePrivatePin = true
 					return false
 				}
-				showPrivatePinSetup(PrivateFavouritesProtection.PIN)
+				// Losing device authentication must not turn an existing lock into first-time setup.
+				if (privateSecurity.isConfigured) {
+					Toast.makeText(this, R.string.private_favourites_security_unavailable, Toast.LENGTH_LONG).show()
+					finish()
+				} else showPrivatePinSetup(PrivateFavouritesProtection.PIN)
 				return false
 			}
 			finishAffinity()
@@ -224,6 +266,12 @@ class ProtectActivity :
 		) {
 			setMinStrength(Biometric.Strength.Class2)
 			setIsConfirmationRequired(false)
+		}
+		if (isPrivateMode) {
+			if (privateProtection != PrivateFavouritesProtection.BIOMETRIC &&
+				privateProtection != PrivateFavouritesProtection.BIOMETRIC_PIN
+			) return false
+			privatePrompt = privateSession.Challenge()
 		}
 		isPromptShowing = true
 		biometricPrompt.launch(request)
