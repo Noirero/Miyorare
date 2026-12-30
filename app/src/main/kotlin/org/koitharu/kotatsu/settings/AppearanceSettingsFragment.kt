@@ -58,6 +58,7 @@ import org.koitharu.kotatsu.core.prefs.ListMode
 import org.koitharu.kotatsu.core.prefs.MiyorareAppearance
 import org.koitharu.kotatsu.core.prefs.MiyorareCustomBackgroundIntensity
 import org.koitharu.kotatsu.core.prefs.MiyorareDesignStyle
+import org.koitharu.kotatsu.core.prefs.BottomNavLayout
 import org.koitharu.kotatsu.core.prefs.MiyorareFavouritesCardBorderStyle
 import org.koitharu.kotatsu.core.prefs.MiyorareModernPaletteSource
 import org.koitharu.kotatsu.core.prefs.MiyorareSettingsIconStyle
@@ -107,6 +108,9 @@ import org.koitharu.kotatsu.settings.compose.SettingsScaffold
 import org.koitharu.kotatsu.settings.compose.SliderSettingsItem
 import org.koitharu.kotatsu.settings.compose.SwitchSettingsItem
 import org.koitharu.kotatsu.settings.compose.rememberBooleanPref
+import org.koitharu.kotatsu.settings.compose.explicitNavLayout
+import org.koitharu.kotatsu.settings.compose.previousNavLayout
+import org.koitharu.kotatsu.settings.compose.normalNavLayoutsAvailable
 import org.koitharu.kotatsu.settings.compose.rememberIntPref
 import org.koitharu.kotatsu.settings.compose.rememberReadingIndicatorPref
 import org.koitharu.kotatsu.settings.compose.rememberStringPref
@@ -845,7 +849,8 @@ private fun HomePage(target: Int, open: (Class<out Fragment>) -> Unit) {
     var continuePosition by rememberStringPref(AppSettings.KEY_NAV_CONTINUE_POSITION, "RIGHT")
     var navLabels by rememberBooleanPref(AppSettings.KEY_NAV_LABELS, true)
     var solidNavBackground by rememberBooleanPref(AppSettings.KEY_NAV_SOLID_BACKGROUND, false)
-    val legacyNavigation by rememberBooleanPref(AppSettings.KEY_NAV_LEGACY, false)
+    val chosen = explicitNavLayout()
+    val navLayout = chosen ?: previousNavLayout()
 
     TopicRows(AppearanceTopic.HOME, target) { control, shape ->
         when (control) {
@@ -904,11 +909,13 @@ private fun HomePage(target: Int, open: (Class<out Fragment>) -> Unit) {
                 shape = shape,
             )
             R.string.navigation_bar_background_preview -> NavigationBackgroundPreview(
-                solidNavBackground, legacyNavigation, navLabels, shape,
+                solidNavBackground, navLayout, chosen != null || navLabels, shape,
             )
             R.string.show_labels_in_navbar -> SwitchSettingsItem(
                 title = stringResource(control),
-                checked = navLabels,
+                checked = chosen != null || navLabels,
+                enabled = chosen == null,
+                subtitle = if (chosen != null) stringResource(chosen.title) else null,
                 onCheckedChange = { navLabels = it },
                 icon = R.drawable.ic_title,
                 shape = shape,
@@ -921,7 +928,8 @@ private fun HomePage(target: Int, open: (Class<out Fragment>) -> Unit) {
             )
             R.string.settings_advanced -> NavigationSettingsItem(
                 title = stringResource(control),
-                subtitle = stringResource(R.string.settings_advanced_appearance_summary),
+                subtitle = if (normalNavLayoutsAvailable()) stringResource(R.string.nav_layout_advanced_summary)
+                    else stringResource(R.string.settings_advanced_appearance_summary),
                 icon = R.drawable.ic_script,
                 shape = shape,
                 onClick = { open(AppearanceAdvancedSettingsFragment::class.java) },
@@ -997,7 +1005,7 @@ private fun HapticsPage(target: Int) {
 
 /** Uses the real navbar renderer on a local sample backdrop, without app navigation or data. */
 @Composable
-private fun NavigationBackgroundPreview(solid: Boolean, legacy: Boolean, labels: Boolean, shape: Shape) {
+private fun NavigationBackgroundPreview(solid: Boolean, layout: BottomNavLayout, labels: Boolean, shape: Shape) {
     val colors = MaterialTheme.colorScheme
     Column {
         Text(
@@ -1006,30 +1014,38 @@ private fun NavigationBackgroundPreview(solid: Boolean, legacy: Boolean, labels:
             color = colors.onSurfaceVariant,
             modifier = Modifier.padding(start = 12.dp, top = 4.dp, bottom = 4.dp),
         )
-        AndroidView(
-            factory = { context ->
-                FloatingBottomNavigationView(context).apply {
-                    val items = listOf(NavItem.FAVORITES, NavItem.DISCOVERY_HUB, NavItem.EXPLORE)
-                    for (item in items) {
-                        menu.add(Menu.NONE, item.id, Menu.NONE, item.title).setIcon(item.icon)
-                    }
-                    setComposeItems(items)
-                    selectedItemId = items.first().id
-                    setOnItemSelectedListener { false }
-                    setOnItemReselectedListener { }
-                    setOnItemLongClickListener { }
-                }
-            },
-            update = { bar ->
-                bar.setUseLegacyNavigation(legacy)
-                bar.setComposeLabeled(labels)
-                bar.solidBackground = solid
-            },
-            modifier = Modifier.fillMaxWidth().clip(shape).background(
-                Brush.horizontalGradient(listOf(colors.primary, colors.surface, colors.secondary)),
-            ),
-        )
+        NavigationSample(layout, solid, labels, Modifier.fillMaxWidth().clip(shape).background(
+            Brush.horizontalGradient(listOf(colors.primary, colors.surface, colors.secondary)),
+        ))
     }
+}
+
+@Composable
+internal fun NavigationSample(layout: BottomNavLayout, solid: Boolean, labels: Boolean, modifier: Modifier) {
+    val normal = normalNavLayoutsAvailable()
+    AndroidView(
+        factory = { context ->
+            FloatingBottomNavigationView(context).apply {
+                reservePreviewHeight()
+                val items = listOf(NavItem.FAVORITES, NavItem.DISCOVERY_HUB, NavItem.EXPLORE)
+                for (item in items) {
+                    menu.add(Menu.NONE, item.id, Menu.NONE, item.title).setIcon(item.icon)
+                }
+                setComposeItems(items)
+                selectedItemId = items.first().id
+                if (normal) setComposeBadge(NavItem.EXPLORE.id, -1)
+                setOnItemSelectedListener { false }
+                setOnItemReselectedListener { }
+                setOnItemLongClickListener { }
+            }
+        },
+        update = { bar ->
+            bar.setNavLayout(layout)
+            bar.setComposeLabeled(labels)
+            bar.solidBackground = solid
+        },
+        modifier = modifier,
+    )
 }
 
 @Composable

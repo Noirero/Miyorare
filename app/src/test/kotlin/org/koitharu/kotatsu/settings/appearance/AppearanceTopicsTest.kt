@@ -9,6 +9,15 @@ import org.koitharu.kotatsu.core.prefs.ListMode
 
 class AppearanceTopicsTest {
 
+    @Test fun bothLayoutNamesFindAdvancedOnlyInNormalModern() {
+        val labels = mapOf(R.string.nav_layout_below to "Modern bawah", R.string.nav_layout_side to "Modern with side label")
+        val languages = listOf<(Int) -> String>({ labels[it].orEmpty() })
+        for (query in labels.values) {
+            assertTrue(appearanceIndex(languages, false).matching(query).isEmpty())
+            assertEquals(R.string.settings_advanced, appearanceIndex(languages, true).matching(query).single().control)
+        }
+    }
+
     @Test fun allOriginalControlsHaveExactlyOneDoor() {
         val expected = mapOf(
             AppearanceTopic.THEME to listOf(

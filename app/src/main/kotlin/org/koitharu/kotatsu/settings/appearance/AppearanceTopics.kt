@@ -63,10 +63,10 @@ internal data class AppearanceResult(
 private val separators = Regex("[^\\p{L}\\p{N}]+")
 private fun String.normalized() = lowercase().replace(separators, " ").trim()
 
-internal fun appearanceIndex(languages: List<(Int) -> String>): List<AppearanceResult> =
+internal fun appearanceIndex(languages: List<(Int) -> String>, normalModern: Boolean = false): List<AppearanceResult> =
     AppearanceTopic.entries.flatMap { topic ->
         topic.controls.map { control ->
-            val terms = listOf(control, topic.title) + relatedLabels(control)
+            val terms = listOf(control, topic.title) + relatedLabels(control, normalModern)
             val keywords = languages.joinToString(" ") { lookup -> terms.joinToString(" ") { lookup(it) } }
             AppearanceResult(topic, control, keywords.normalized())
         }
@@ -79,7 +79,7 @@ internal fun List<AppearanceResult>.matching(query: String): List<AppearanceResu
 }
 
 // Match names on previews and deeper screens to the existing row that opens them.
-private fun relatedLabels(control: Int): List<Int> = when (control) {
+private fun relatedLabels(control: Int, normalModern: Boolean): List<Int> = when (control) {
     R.string.black_dark_theme -> listOf(R.string.black_dark_theme_summary)
     R.string.miyorare_modern_visual_theme -> MiyorareThemePreset.entries.map { it.titleResId }
     R.string.miyorare_custom_background_choose -> listOf(R.string.miyorare_custom_background_preview)
@@ -94,7 +94,9 @@ private fun relatedLabels(control: Int): List<Int> = when (control) {
     R.string.settings_advanced -> listOf(
         R.string.hide_status_bar, R.string.use_legacy_navigation_bar, R.string.pin_navigation_ui,
         R.string.exit_confirmation, R.string.history_shortcuts,
-    )
+    ) + if (normalModern) listOf(
+        R.string.nav_layout_title, R.string.nav_layout_legacy, R.string.nav_layout_side, R.string.nav_layout_below,
+    ) else emptyList()
     R.string.font_title -> listOf(R.string.appearance_topic_font)
     R.string.icon_title -> listOf(R.string.appearance_topic_icons)
     else -> emptyList()

@@ -1,5 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="nav_layout_title">Model bilah navigasi bawah</string>
+    <string name="nav_layout_advanced_summary">Bilah status, model navigasi, konfirmasi keluar, dan pintasan</string>
+    <string name="nav_layout_legacy">Lama</string>
+    <string name="nav_layout_side">Modern samping</string>
+    <string name="nav_layout_below">Modern bawah</string>
+    <string name="nav_layout_restore">Pulihkan model dan pengaturan label sebelumnya</string>
     <string name="navigation_bar_background">Latar bilah navigasi</string>
     <string name="navigation_bar_background_transparent">Transparan</string>
     <string name="navigation_bar_background_solid">Solid</string>

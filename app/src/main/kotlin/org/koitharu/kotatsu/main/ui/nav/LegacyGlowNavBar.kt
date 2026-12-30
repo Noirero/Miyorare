@@ -78,6 +78,8 @@ fun LegacyGlowNavBar(
 	indicatorMoving: Boolean = false,
 	onTabBounds: (Int, Rect) -> Unit = { _, _ -> },
 	motionDecoration: Modifier = Modifier,
+	normalModern: Boolean = false,
+	reduceMotion: Boolean = false,
 	solidBackground: Boolean = false,
 ) {
 	val visibleItems = items.take(MAX_LEGACY_ITEMS)
@@ -259,6 +261,8 @@ fun LegacyGlowNavBar(
 						emphasizeFavourites = emphasizeFavourites,
 						lightMode = lightMode,
 						compactLabel = visibleItems.size >= MAX_LEGACY_ITEMS,
+						normalModern = normalModern,
+						reduceMotion = reduceMotion,
 						modifier = Modifier.weight(1f)
 							.onGloballyPositioned {
 								val area = it.boundsInWindow()
@@ -289,6 +293,8 @@ private fun LegacyGlowNavItem(
 	emphasizeFavourites: Boolean,
 	lightMode: Boolean,
 	compactLabel: Boolean,
+	normalModern: Boolean,
+	reduceMotion: Boolean,
 	modifier: Modifier,
 	onClick: () -> Unit,
 	onLongClick: () -> Unit,
@@ -447,12 +453,13 @@ private fun LegacyGlowNavItem(
 								Text(if (item.badgeCount > 99) "99+" else item.badgeCount.toString())
 							}
 						} else if (item.badgeCount < 0) {
-							Badge()
+							NavigationDot(normalModern)
 						}
 					},
 				) {
 					LegacyNavIcon(
 						resId = item.icon,
+						reduceMotion = reduceMotion,
 						selected = selected,
 						tint = content,
 						modifier = Modifier.size(
@@ -496,6 +503,7 @@ private val LEGACY_SELECTOR_STATE_UNCHECKED = intArrayOf(-android.R.attr.state_c
 @Composable
 private fun LegacyNavIcon(
 	@DrawableRes resId: Int,
+	reduceMotion: Boolean,
 	selected: Boolean,
 	tint: Color,
 	modifier: Modifier = Modifier,
@@ -526,6 +534,7 @@ private fun LegacyNavIcon(
 				iv.isSelected = selected
 				iv.isActivated = selected
 				iv.setImageState(targetState, false)
+				if (reduceMotion) iv.jumpDrawablesToCurrentState()
 			}
 			val tintColor = tint.toArgb()
 			iv.imageTintList = ColorStateList.valueOf(tintColor)

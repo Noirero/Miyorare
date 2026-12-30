@@ -1,5 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="nav_layout_title">Bottom navigation layout</string>
+    <string name="nav_layout_advanced_summary">Status bar, navigation layout, exit confirmation and shortcuts</string>
+    <string name="nav_layout_legacy">Legacy</string>
+    <string name="nav_layout_side">Modern with side label</string>
+    <string name="nav_layout_below">Modern with labels below</string>
+    <string name="nav_layout_restore">Restore previous layout and label settings</string>
     <string name="navigation_bar_background">Navigation bar background</string>
     <string name="navigation_bar_background_transparent">Transparent</string>
     <string name="navigation_bar_background_solid">Solid</string>

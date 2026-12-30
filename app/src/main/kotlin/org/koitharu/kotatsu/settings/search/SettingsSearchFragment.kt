@@ -40,6 +40,7 @@ class SettingsSearchFragment : BaseFragment<FragmentSearchSuggestionBinding>(),
 		binding.root.isFastScrollerEnabled = false
 		binding.root.adapter = adapter
 		binding.root.setHasFixedSize(true)
+		viewModel.setNormalModern((activity as? org.koitharu.kotatsu.core.ui.BaseActivity<*>)?.supportsSurfaceStyles() == true)
 		viewModel.content.observe(viewLifecycleOwner, adapter)
 	}
 
