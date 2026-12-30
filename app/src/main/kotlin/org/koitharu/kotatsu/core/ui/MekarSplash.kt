@@ -8,7 +8,6 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.PixelFormat
-import android.graphics.drawable.ColorDrawable
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.SystemClock
@@ -48,9 +47,8 @@ internal object MekarExit {
 	fun flowerAlpha(progress: Float) = (1f - progress / CROSSOVER).coerceAtLeast(0f)
 	fun overlayAlpha(progress: Float) = ((1f - progress) / (1f - CROSSOVER)).coerceAtMost(1f)
 
-	fun applyFrame(progress: Float, overlay: FrameLayout, still: ImageView, tint: ColorDrawable) {
+	fun applyFrame(progress: Float, overlay: FrameLayout, still: ImageView) {
 		still.alpha = flowerAlpha(progress)
-		tint.alpha = (255 * progress).toInt()
 		overlay.alpha = overlayAlpha(progress)
 	}
 }
@@ -99,13 +97,9 @@ internal fun ComponentActivity.installMekarSplash() {
 					if (overlay.parent == null) return@postOnAnimation
 					flower.stop()
 					overlay.removeView(flower)
-					// Tint the whole frame, including the background baked into the bitmap.
-					// Changing only the overlay background would expose a dark square in light mode.
-					val tint = ColorDrawable(getThemeColor(android.R.attr.colorBackground, color))
-					tint.alpha = 0
-					overlay.foreground = tint
+					// Keep the bitmap's palette background until the page itself shows through.
 					exit.duration = MekarExit.DURATION_MS
-					exit.addUpdateListener { MekarExit.applyFrame(it.animatedFraction, overlay, still, tint) }
+					exit.addUpdateListener { MekarExit.applyFrame(it.animatedFraction, overlay, still) }
 					exit.doOnEnd { run() }
 					overlay.viewTreeObserver.addOnPreDrawListener(this)
 					overlay.invalidate()

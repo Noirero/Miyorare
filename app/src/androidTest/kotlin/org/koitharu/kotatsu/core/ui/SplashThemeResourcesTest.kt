@@ -103,26 +103,26 @@ class SplashThemeResourcesTest {
     @Test fun exitClearsTheCenterBeforeRevealingThePageEvenWithAnimatorsDisabled() {
         val app = ApplicationProvider.getApplicationContext<Context>()
         val splash = app.getColor(R.color.miyorare_splash_background)
-        val page = app.getThemeColor(android.R.attr.colorBackground, splash)
+        val pageColor = app.getColor(if (app.resources.isNightMode) R.color.kotatsu_inverseSurface else R.color.kotatsu_background)
+        val page = FrameLayout(app).apply { setBackgroundColor(pageColor) }
         val overlay = FrameLayout(app).apply { setBackgroundColor(splash) }
-        val tint = ColorDrawable(page)
-        overlay.foreground = tint
+        page.addView(overlay)
         val still = ImageView(app).apply {
             setImageBitmap(Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888).apply {
                 eraseColor(splash)
-                setPixel(4, 4, Color.WHITE)
+                setPixel(4, 4, app.getColor(R.color.kotatsu_primary))
             })
         }
         overlay.addView(still, FrameLayout.LayoutParams(8, 8, Gravity.CENTER))
         val size = View.MeasureSpec.makeMeasureSpec(16, View.MeasureSpec.EXACTLY)
-        overlay.measure(size, size)
-        overlay.layout(0, 0, 16, 16)
+        page.measure(size, size)
+        page.layout(0, 0, 16, 16)
         val frame = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(frame)
         val channels = listOf<(Int) -> Int>(Color::red, Color::green, Color::blue)
         for (step in 0..100) {
-            MekarExit.applyFrame(step / 100f, overlay, still, tint)
-            overlay.draw(canvas)
+            MekarExit.applyFrame(step / 100f, overlay, still)
+            page.draw(canvas)
             // Compositing the same background twice can round a channel by one level.
             val outside = frame.getPixel(0, 0)
             val edge = frame.getPixel(4, 4)
@@ -133,10 +133,12 @@ class SplashThemeResourcesTest {
             if (overlay.alpha < 1f) {
                 assertEquals("Logo over page at $step", 0f, still.alpha, 0f)
                 assertEquals(frame.getPixel(0, 0), frame.getPixel(8, 8))
+            } else {
+                assertEquals("Flash before reveal at $step", splash, outside)
             }
         }
         assertEquals(0f, overlay.alpha, 0f)
-        assertEquals(page, frame.getPixel(0, 0))
+        assertEquals(pageColor, frame.getPixel(0, 0))
     }
 
     @Test fun canvasStartsEmptyAndSettlesOnTheFullyOpenFlower() {
