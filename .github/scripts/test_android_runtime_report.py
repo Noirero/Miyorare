@@ -14,6 +14,7 @@ import zipfile
 
 import android_runtime_metrics as metrics
 import android_runtime_report as report
+import android_network_preflight as network
 
 ROOT = "org.koitharu.kotatsu."
 NAV = ROOT + "discovery.DiscoveryNavigationRuntimeTest."
@@ -52,6 +53,45 @@ class RuntimeReportTest(unittest.TestCase):
 
     def render(self, status="", diff=(PREF_FILE,), history=None):
         return report.render(report.executions(self.root, status), diff, BASE, history or ("UNKNOWN", {}))
+
+    def test_broken_guest_dns_stops_before_isolation_and_reports_no_main_passes(self):
+        def offline(*args):
+            if args[0] == "dumpsys":
+                return 0, "  10.0.2.3 (12, 0, 12, 0, 0, -1ms, 1s) BROKEN"
+            if args[0] == "ip":
+                return 0, "default via 10.0.2.2 dev wlan0 table wlan0"
+            return 2, "unknown host"
+
+        self.assertFalse(network.check_network(self.diag, offline))
+        evidence = (self.diag / "network-preflight.txt").read_text()
+        for value in (*network.CONTROLS, "BROKEN", "default via", network.FAILED):
+            self.assertIn(value, evidence)
+        summary = self.root / "summary.md"
+        with patch.dict(os.environ, RUNNER_TEMP=str(self.root), BASE_SHA=BASE,
+                        GITHUB_STEP_SUMMARY=str(summary), RUNTIME_OUTCOME="failure"), \
+                patch.object(report, "selected_total", return_value=277), \
+                patch.object(report, "executions", return_value=[]), \
+                patch.object(report, "read", return_value=evidence):
+            report.main()
+        self.assertIn("Isolation not started", summary.read_text())
+        self.assertIn("not started · 0/277 finished · 0 passed", summary.read_text())
+
+    def test_route_required_but_icmp_and_live_source_are_not_preflight_gates(self):
+        def probe(*args):
+            if args[0] in ("ping", "ping6"):
+                self.assertIn(args[-1], network.CONTROLS)
+                if args[-1] == network.CONTROLS[0]:
+                    return 1, "unknown host"
+                return 1, f"PING {args[-1]} (192.0.2.1) 56(84) bytes of data.\n100% packet loss"
+            if "get" in args:
+                return route
+            return 0, ""
+
+        route = (2, "Network is unreachable")
+        self.assertFalse(network.check_network(self.diag, probe))
+        route = (0, "192.0.2.1 via 10.0.2.2 dev wlan0")
+        self.assertTrue(network.check_network(self.diag, probe))
+        self.assertNotIn(network.FAILED, (self.diag / "network-preflight.txt").read_text())
 
     def test_real_failures_direct_source_test_area_and_no_overlap(self):
         # 49927505825 attempt 2, with the affected paths from the follow-up fixes.

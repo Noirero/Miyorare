@@ -258,46 +258,34 @@ internal class EmulatorVpn(
 			val result = instrumentation.uiAutomation.executeShellCommand(command)
 			return ParcelFileDescriptor.AutoCloseInputStream(result).bufferedReader().use { it.readText().trim() }
 		}
-		fun has(type: Int) = manager.allNetworks.any {
-			manager.getNetworkCapabilities(it)?.hasTransport(type) == true
-		}
-		fun waitFor(label: String, predicate: () -> Boolean) {
-			val end = SystemClock.elapsedRealtime() + 5000
-			while (!predicate() && SystemClock.elapsedRealtime() < end) SystemClock.sleep(100)
-			evidence("$label observed=${predicate()}")
-		}
 		check(revoked.count == 0L && networks().isEmpty())
-		if (shell("settings get global airplane_mode_on") != "0") {
-			evidence("airplane baseline unknown, no radio changes")
-			return
-		}
-		val wifi = has(NetworkCapabilities.TRANSPORT_WIFI)
-		val online = manager.activeNetwork != null
-		try {
-			if (wifi) {
-				shell("svc wifi disable")
-				waitFor("Wi-Fi to cellular") {
-					!has(NetworkCapabilities.TRANSPORT_WIFI) && has(NetworkCapabilities.TRANSPORT_CELLULAR)
-				}
-				checkHeld("Wi-Fi disabled")
-			} else evidence("Wi-Fi transport absent at baseline")
-			shell("cmd connectivity airplane-mode enable")
-			waitFor("airplane on") {
-				shell("settings get global airplane_mode_on") == "1" &&
-					!has(NetworkCapabilities.TRANSPORT_CELLULAR) && !has(NetworkCapabilities.TRANSPORT_WIFI)
+		fun transport(network: Network): String? {
+			val caps = manager.getNetworkCapabilities(network) ?: return null
+			return when {
+				caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
+				caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "cellular"
+				caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "ethernet"
+				else -> "other"
 			}
-			checkHeld("airplane")
-		} finally {
-			shell("cmd connectivity airplane-mode disable")
-			if (wifi) shell("svc wifi enable")
-			awaitEvidence("emulator network restored", 20000) {
-				shell("settings get global airplane_mode_on") == "0" &&
-					(!online || manager.activeNetwork != null) &&
-					(!wifi || has(NetworkCapabilities.TRANSPORT_WIFI))
-			}
-			evidence("emulator network restored")
 		}
-		checkHeld("network-restored")
+		fun snapshot(): RadioState {
+			val status = shell("cmd wifi status").lines()
+			return RadioState(
+				airplane = shell("settings get global airplane_mode_on"),
+				wifiSetting = shell("settings get global wifi_on"),
+				mobileData = shell("settings get global mobile_data"),
+				wifiEnabled = when (status.first()) {
+					"Wifi is enabled" -> true
+					"Wifi is disabled" -> false
+					else -> null
+				},
+				association = status.firstOrNull { it.startsWith("Wifi is connected to ") },
+				transports = manager.allNetworks.mapNotNull(::transport).toSet(),
+				active = manager.activeNetwork?.let { transport(it) ?: "unknown" },
+			)
+		}
+		EmulatorRadios(::snapshot, ::shell, SystemClock::elapsedRealtime, SystemClock::sleep, ::evidence)
+			.exercise(checkHeld)
 	}
 
 	fun off() {

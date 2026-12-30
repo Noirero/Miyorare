@@ -15,6 +15,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 
 from check_android_runtime_inventory import ROOT, declarations
+from android_network_preflight import FAILED as NETWORK_FAILED
 
 CONNECTED = "outputs/androidTest-results/connected"
 DIAGNOSTICS = "reports/android-runtime-diagnostics"
@@ -372,7 +373,7 @@ def render(suites, changed, base, history, phase="", planned=None):
         lines.extend(["", "</details>", ""])
     if not any(s.label == "Main suite" for s in suites):
         before = any(s.label in ("Launcher recovery check", "Migration") for s in suites)
-        if planned and (before or phase.startswith("Runtime APK build failed")):
+        if planned and (before or phase.startswith(("Runtime APK build failed", NETWORK_FAILED))):
             lines.extend([f"**Main suite** — not started · 0/{planned} finished · 0 passed · 0 failed · 0 skipped", ""])
         else:
             lines.extend(["**Main suite** — no execution evidence. Counts UNKNOWN.", ""])
@@ -409,6 +410,8 @@ def main():
         phase = "Failure outside the emulator step. See the failed job step."
     elif exit_code == "124":
         phase = "Runtime deadline reached (exit 124)."
+    elif not suites and read(Path("app/build") / DIAGNOSTICS / "network-preflight.txt").rstrip().endswith(NETWORK_FAILED):
+        phase = NETWORK_FAILED + ". Isolation not started. See `network-preflight.txt` in Android evidence."
     elif not suites:
         phase = "Emulator step failed without a test result. Cause UNKNOWN."
     history = (UNKNOWN, {})
