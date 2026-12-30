@@ -1,5 +1,7 @@
 package org.koitharu.kotatsu.settings.nav
 
+import org.koitharu.kotatsu.core.prefs.BottomNavLayout
+
 import android.content.Context
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
@@ -70,7 +72,7 @@ internal class NavigationTransitionPreview(context: Context) : LinearLayout(cont
 		)
 	}
 
-	fun configure(nextMotion: NavigationMotion, nextTransition: ScreenTransition, legacy: Boolean, labels: Boolean) {
+	fun configure(nextMotion: NavigationMotion, nextTransition: ScreenTransition, layout: BottomNavLayout, labels: Boolean) {
 		if (motion != nextMotion || transition != nextTransition) {
 			bar.cancelTabDrag()
 			restoreCommitted()
@@ -78,7 +80,7 @@ internal class NavigationTransitionPreview(context: Context) : LinearLayout(cont
 			transition = nextTransition
 			bar.setNavigationMotion(motion)
 		}
-		bar.setUseLegacyNavigation(legacy)
+		bar.setNavLayout(layout)
 		bar.setComposeLabeled(labels)
 	}
 

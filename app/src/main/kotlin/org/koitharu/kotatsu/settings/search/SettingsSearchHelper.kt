@@ -60,7 +60,7 @@ class SettingsSearchHelper @Inject constructor(
     @LocalizedAppContext private val context: Context,
 ) {
 
-    fun inflatePreferences(): List<SettingsItem> {
+    fun inflatePreferences(normalModern: Boolean = false): List<SettingsItem> {
         val result = ArrayList<SettingsItem>()
         val ctx = context
 
@@ -195,7 +195,14 @@ class SettingsSearchHelper @Inject constructor(
                 addItem(AppSettings.KEY_FEED_COUNTER_DOT, R.string.feed_counter_dot, R.string.feed_counter_dot_summary, feedCrumbs, FeedAppearanceSettingsFragment::class.java)
                 val advancedCrumbs = crumbs + ctx.getString(R.string.settings_advanced)
                 addItem(AppSettings.KEY_HIDE_STATUS_BAR, R.string.hide_status_bar, R.string.hide_status_bar_summary, advancedCrumbs, AppearanceAdvancedSettingsFragment::class.java)
-                addItem(AppSettings.KEY_NAV_LEGACY, R.string.use_legacy_navigation_bar, R.string.use_legacy_navigation_bar_summary, advancedCrumbs, AppearanceAdvancedSettingsFragment::class.java)
+                if (normalModern) {
+                    addItem(AppSettings.KEY_NORMAL_NAV_LAYOUT, R.string.nav_layout_title, breadcrumbs = advancedCrumbs,
+                        fragmentClass = AppearanceAdvancedSettingsFragment::class.java, keywordRes = intArrayOf(
+                            R.string.use_legacy_navigation_bar, R.string.nav_layout_legacy, R.string.nav_layout_side, R.string.nav_layout_below,
+                        ))
+                } else {
+                    addItem(AppSettings.KEY_NAV_LEGACY, R.string.use_legacy_navigation_bar, R.string.use_legacy_navigation_bar_summary, advancedCrumbs, AppearanceAdvancedSettingsFragment::class.java)
+                }
                 addItem(AppSettings.KEY_NAV_PINNED, R.string.pin_navigation_ui, R.string.pin_navigation_ui_summary, advancedCrumbs, AppearanceAdvancedSettingsFragment::class.java)
                 addItem(AppSettings.KEY_EXIT_CONFIRM, R.string.exit_confirmation, R.string.exit_confirmation_summary, advancedCrumbs, AppearanceAdvancedSettingsFragment::class.java)
                 addItem(AppSettings.KEY_SHORTCUTS, R.string.history_shortcuts, R.string.history_shortcuts_summary, advancedCrumbs, AppearanceAdvancedSettingsFragment::class.java)

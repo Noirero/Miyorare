@@ -162,12 +162,14 @@ class MainNavigationDelegate(
 		(navBar as? FloatingBottomNavigationView)?.let { floating ->
 			floating.setTabDragListeners(::previewTab, ::commitTabDrag, ::seekTabSlide)
 			floating.setComposeItems(settings.mainNavItems)
-			floating.setComposeLabeled(settings.isNavLabelsVisible)
-			floating.setUseLegacyNavigation(settings.isLegacyNavigationBar)
+			floating.applyLayout(settings)
 			floating.solidBackground = settings.isNavBackgroundSolid
 			// Appearance changes must not rebuild menus or trigger tab selection.
-			settings.observe(AppSettings.KEY_NAV_SOLID_BACKGROUND)
-				.onEach { floating.solidBackground = settings.isNavBackgroundSolid }
+			settings.observe(AppSettings.KEY_NAV_SOLID_BACKGROUND, AppSettings.KEY_NORMAL_NAV_LAYOUT)
+				.onEach {
+					floating.solidBackground = settings.isNavBackgroundSolid
+					floating.applyLayout(settings)
+				}
 				.launchIn(lifecycleOwner.lifecycleScope)
 			floating.setOnItemLongClickListener { itemId ->
 				if (itemId == R.id.nav_favorites) openPrivateFavourites()
@@ -664,7 +666,6 @@ class MainNavigationDelegate(
 					} else navBar.selectedItemId = items.first().id
 				}
 				setNavbarIsLabeled(settings.isNavLabelsVisible)
-				(navBar as? FloatingBottomNavigationView)?.setUseLegacyNavigation(settings.isLegacyNavigationBar)
 			}.launchIn(lifecycleOwner.lifecycleScope)
 	}
 
@@ -687,7 +688,7 @@ class MainNavigationDelegate(
 			)
 		}
 		(navBar as? DragNavigationRailView)?.cancelTabDrag()
-		(navBar as? FloatingBottomNavigationView)?.setComposeLabeled(value)
+		(navBar as? FloatingBottomNavigationView)?.applyLayout(settings)
 		navRailHeader?.buttonExpand?.isVisible = value
 		if (!value) {
 			setNavbarIsExpanded(false)

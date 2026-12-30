@@ -79,8 +79,9 @@ internal fun AppearanceDirectory(
     val context = LocalContext.current
     val focus = LocalFocusManager.current
     var query by rememberSaveable { mutableStateOf("") }
-    val index = remember(context, LocalConfiguration.current) {
-        appearanceIndex(listOf(context::getString, context.lookup("id"), context.lookup("en")))
+    val normalModern = org.koitharu.kotatsu.settings.compose.normalNavLayoutsAvailable()
+    val index = remember(context, LocalConfiguration.current, normalModern) {
+        appearanceIndex(listOf(context::getString, context.lookup("id"), context.lookup("en")), normalModern)
     }
     val results = remember(index, query) { index.matching(query) }
     SettingsScaffold {

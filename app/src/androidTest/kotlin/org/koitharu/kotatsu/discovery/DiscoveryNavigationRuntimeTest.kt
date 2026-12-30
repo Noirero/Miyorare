@@ -29,6 +29,20 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import androidx.compose.ui.platform.ComposeView
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.geometry.Offset
@@ -69,6 +83,12 @@ import org.koitharu.kotatsu.discovery.data.*
 import org.koitharu.kotatsu.discovery.domain.*
 import org.koitharu.kotatsu.discovery.ui.DiscoveryHubFragment
 import org.koitharu.kotatsu.main.ui.MainActivity
+import org.koitharu.kotatsu.main.ui.nav.FloatingNavBar
+import org.koitharu.kotatsu.main.ui.nav.FloatingNavBarColors
+import org.koitharu.kotatsu.main.ui.nav.FloatingNavBarItem
+import org.koitharu.kotatsu.main.ui.nav.LegacyGlowNavBar
+import org.koitharu.kotatsu.settings.AppearanceAdvancedSettingsFragment
+import org.koitharu.kotatsu.settings.compose.MiyorareThemePreview
 import org.koitharu.kotatsu.settings.SettingsActivity
 import org.koitharu.kotatsu.settings.AppearanceSettingsFragment
 import org.koitharu.kotatsu.settings.nav.NavigationTransitionPreview
@@ -802,6 +822,115 @@ class DiscoveryNavigationRuntimeTest {
 			scenario.onActivity { activity ->
 				assertTrue(checkNotNull(activity.bottomNav as? FloatingBottomNavigationView).solidBackground)
 				assertEquals(selected, activity.bottomNav!!.selectedItemId)
+			}
+		}
+	}
+
+	@Test fun normalLayoutPickerPreservesSharedPreferenceAndUpdatesTheRealBar() {
+		settings.setMiyorareDesignStyle(MiyorareDesignStyle.MODERN)
+		val raw = PreferenceManager.getDefaultSharedPreferences(app)
+		assertTrue(raw.edit().putBoolean(AppSettings.KEY_NAV_LEGACY, true)
+			.putBoolean(AppSettings.KEY_NAV_LABELS, false).putInt(AppSettings.KEY_NORMAL_NAV_LAYOUT, 7).commit())
+		assertEquals(BottomNavLayout.LEGACY, settings.bottomNavLayout(true))
+		ActivityScenario.launch<SettingsActivity>(Intent(app, SettingsActivity::class.java)).use { scenario ->
+			scenario.onActivity { it.openFragment(AppearanceAdvancedSettingsFragment::class.java, null, false) }
+			val legacy = app.getString(R.string.nav_layout_legacy)
+			compose.waitUntil(10000) { compose.onAllNodesWithContentDescription(legacy).fetchSemanticsNodes().isNotEmpty() }
+			compose.onNodeWithContentDescription(legacy).assertIsSelected()
+			assertEquals(7, raw.getInt(AppSettings.KEY_NORMAL_NAV_LAYOUT, -1))
+			for (layout in listOf(BottomNavLayout.SIDE, BottomNavLayout.LEGACY, BottomNavLayout.BELOW)) {
+				val option = compose.onNodeWithContentDescription(app.getString(layout.title))
+				option.performScrollTo().performClick()
+				compose.waitUntil(5000) { settings.bottomNavLayout(true) == layout }
+				option.assertIsSelected()
+				assertEquals(BottomNavLayout.LEGACY, settings.bottomNavLayout(false))
+				assertFalse(settings.isNavLabelsVisible)
+			}
+			writeNavigationCapture("layout-picker")
+		}
+		launch().use { scenario ->
+			compose.waitForIdle()
+			val tab = compose.onNodeWithContentDescription(app.getString(NavItem.HISTORY.navTitle))
+			tab.assertTextContains(app.getString(NavItem.HISTORY.navTitle)).performClick()
+			compose.waitForIdle()
+			scenario.onActivity { activity ->
+				val bar = checkNotNull(activity.bottomNav)
+				assertEquals(NavItem.HISTORY.id, bar.selectedItemId)
+				val history = activity.supportFragmentManager.fragments
+					.filterIsInstance<org.koitharu.kotatsu.history.ui.HistoryListFragment>().single()
+				val list = checkNotNull(history.requireView().findViewById<RecyclerView>(R.id.recyclerView))
+				assertTrue("History needs bottom clearance", list.paddingBottom >= bar.height && bar.height > 0)
+			}
+			for (layout in BottomNavLayout.entries) {
+				assertTrue(raw.edit().putString(AppSettings.KEY_NORMAL_NAV_LAYOUT, layout.name).commit())
+				compose.waitForIdle()
+				tab.assertIsSelected()
+			}
+		}
+	}
+
+	@Test fun navigationLayoutsKeepExploreDotAndSlotsOnNarrowCustomRedAndEmeraldBars() {
+		settings.setMiyorareDesignStyle(MiyorareDesignStyle.MODERN)
+		settings.setMiyorareModernPaletteSource(MiyorareModernPaletteSource.MATCH_THEME)
+		assertTrue(settings.setMiyorareCustomAccent("#FC0000"))
+		settings.isMiyorareCustomBackgroundColorSync = false
+		val tabs = listOf(NavItem.FAVORITES, NavItem.HISTORY, NavItem.DISCOVERY_HUB, NavItem.LOCAL, NavItem.EXPLORE)
+		val items = tabs.map { FloatingNavBarItem(it.id, it.navTitle, it.icon, if (it == NavItem.EXPLORE) -1 else 0) }
+		for (preset in listOf(MiyorareThemePreset.CUSTOM, MiyorareThemePreset.EMERALD)) {
+			settings.setMiyorareThemePreset(preset)
+			val dark = preset == MiyorareThemePreset.EMERALD
+			ActivityScenario.launch<SettingsActivity>(Intent(app, SettingsActivity::class.java)).use { scenario ->
+				val scale = androidx.compose.runtime.mutableStateOf(1f)
+				val slots = mutableMapOf<Int, SlotRect>()
+				var primary = 0
+				scenario.onActivity { host ->
+					host.addContentView(ComposeView(host).apply {
+						setContent {
+							MiyorareThemePreview(dark) {
+								val cs = MaterialTheme.colorScheme
+								primary = cs.primary.toArgb()
+								val colors = FloatingNavBarColors(cs.surface.toArgb(), cs.primaryContainer.toArgb(),
+									cs.onPrimaryContainer.toArgb(), cs.onSurface.toArgb())
+								val backdrop = if (scale.value == 1f) Modifier.background(cs.background)
+								else Modifier.background(Brush.linearGradient(List(25) {
+									if (it % 2 == 0) cs.surface else cs.inverseSurface
+								}))
+								CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, scale.value)) {
+									Column(Modifier.fillMaxSize().then(backdrop), Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+										Alignment.CenterHorizontally) {
+										// Reference paths followed by the three choices, with identical sample data.
+										for (normal in listOf(false, true)) {
+											LegacyGlowNavBar(items, tabs.first().id, true, colors, {}, {}, Modifier.width(284.dp),
+												emphasizeFavourites = true, normalModern = normal, reduceMotion = normal)
+											FloatingNavBar(items, tabs.first().id, true, colors, {}, {},
+												Modifier.width(if (normal) 320.dp else 284.dp), showContinue = true,
+												continueOnLeft = dark, emphasizeFavourites = true, normalModern = normal, reduceMotion = normal)
+										}
+										FloatingNavBar(items, tabs.first().id, true, colors, {}, {}, Modifier.width(320.dp),
+											showContinue = true, continueOnLeft = dark, emphasizeFavourites = true,
+											normalModern = true, labelsBelow = true, reduceMotion = true,
+											onTabBounds = { id, bounds -> slots[id] = bounds })
+									}
+								}
+							}
+						}
+					}, ViewGroup.LayoutParams(-1, -1))
+				}
+				compose.waitForIdle()
+				val initial = compose.runOnIdle { tabs.map { slots.getValue(it.id) } }
+				val red = android.graphics.Color.red(primary)
+				val green = android.graphics.Color.green(primary)
+				assertTrue("Palette $preset: ${primary.toUInt().toString(16)}", if (dark) green > red else red > green)
+				assertTrue(initial.all { it.width > 0 && it.height > 0 })
+				assertTrue(initial.zipWithNext().all { (a, b) -> a.right <= b.left })
+				for (font in listOf(1f, 2f)) {
+					compose.runOnIdle { scale.value = font }
+					compose.waitForIdle()
+					compose.onAllNodesWithTag("navigation-dot", useUnmergedTree = true).assertCountEquals(3)
+					for (i in 0..2) compose.onAllNodesWithTag("navigation-dot", useUnmergedTree = true)[i].assertIsDisplayed()
+					assertEquals(initial, compose.runOnIdle { tabs.map { slots.getValue(it.id) } })
+					writeNavigationCapture("layouts-$preset-$font")
+				}
 			}
 		}
 	}
