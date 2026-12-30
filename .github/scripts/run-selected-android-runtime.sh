@@ -33,6 +33,7 @@ if [[ "${ANDROID_PREBUILT_APKS:-false}" == true ]]; then
 fi
 
 if [[ "${RUN_RUNTIME_ISOLATION:-false}" == "true" ]]; then
+  python3 .github/scripts/android_network_preflight.py
   bash .github/scripts/run-kotatsu-runtime-isolation-test.sh "${connected[@]}"
 fi
 

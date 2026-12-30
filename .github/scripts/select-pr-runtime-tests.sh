@@ -318,6 +318,7 @@ add_full_suite() {
   add_class org.koitharu.kotatsu.core.db.ChapterProgressMigrationTest
   add_class org.koitharu.kotatsu.core.db.MangaDatabaseTest
   add_class org.koitharu.kotatsu.core.network.vpn.lab.VpnRouteRuntimeTest
+  add_class org.koitharu.kotatsu.core.network.vpn.lab.EmulatorRadiosTest
   add_class org.koitharu.kotatsu.core.os.AppShortcutManagerTest
   add_class org.koitharu.kotatsu.core.ui.SplashThemeResourcesTest
   add_class org.koitharu.kotatsu.core.ui.widgets.SlidingBottomNavigationViewTest
