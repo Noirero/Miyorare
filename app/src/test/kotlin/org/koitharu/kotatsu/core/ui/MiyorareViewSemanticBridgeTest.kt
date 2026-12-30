@@ -1,8 +1,10 @@
 package org.koitharu.kotatsu.core.ui
 
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.koitharu.kotatsu.core.prefs.MiyorareAppearance
 import org.koitharu.kotatsu.core.prefs.MiyorareModernPaletteSource
@@ -22,7 +24,9 @@ class MiyorareViewSemanticBridgeTest {
 					preset = preset, customAccent = "#FC0000", darkTheme = dark,
 					amoled = false, effectLevel = VisualEffectLevel.BALANCED,
 				).colorScheme
-				assertEquals(colors.background.toArgb(), colors.miyorareColorForViewAttr(android.R.attr.colorBackground))
+				val expected = if (dark) colors.background else colors.inverseSurface
+				assertEquals(expected.toArgb(), colors.miyorareColorForViewAttr(mekarBackgroundAttr(dark)))
+				assertTrue(expected.luminance() < .1f)
 			}
 		}
 	}
