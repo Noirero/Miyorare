@@ -101,6 +101,7 @@ import org.koitharu.kotatsu.core.ui.MiyorareFavouritesVisualSpec
 import org.koitharu.kotatsu.core.ui.MiyorareVisualTokens
 import org.koitharu.kotatsu.core.ui.miyorareViewPaletteFromPreferences
 import org.koitharu.kotatsu.core.ui.normalFavouritesLuminousAccent
+import org.koitharu.kotatsu.core.ui.readableActionText
 import org.koitharu.kotatsu.core.util.ext.HapticEffect
 import org.koitharu.kotatsu.core.util.ext.getEnumValue
 import org.koitharu.kotatsu.core.util.ext.rememberHapticEffect
@@ -248,6 +249,22 @@ fun FloatingNavBar(
 	} else {
 		colors
 	}
+	// Only the stacked tabs use accent ink. Keep the separate book's original color pair.
+	val accentTabs = labelsBelow && blackCustomIdentity == null
+	val tabColors = if (accentTabs) remember(effectiveColors, cs) {
+		effectiveColors.copy(
+			selectedContainer = cs.primaryContainer.toArgb(),
+			selectedContent = readableActionText(cs.primary.toArgb(), cs.onPrimaryContainer.toArgb(), cs.primaryContainer.toArgb()),
+		)
+	} else effectiveColors
+	// Keep the whole selected gradient on the readable side of the checked container,
+	// even when a bright wallpaper shows through the rest of the bar.
+	val highlight = if (accentTabs) ColorUtils.blendARGB(
+		cs.surface.toArgb(), tabColors.selectedContainer, MiyorareFavouritesVisualSpec.BOTTOM_NAV_SELECTED_CENTER_ILLUMINATION_ALPHA,
+	) else null
+	val tabMaterial = if (highlight != null && material != null) remember(material, tabColors, highlight) {
+		material.copy(selectedFace = tabColors.selectedContainer, selectedCrest = highlight, selectedInk = tabColors.selectedContent)
+	} else material
 	val barShape = if (isMiyorareModern) {
 		RoundedCornerShape(
 			if (emphasizeFavourites) MiyorareFavouritesVisualSpec.BOTTOM_NAV_RADIUS_DP.dp
@@ -399,7 +416,7 @@ fun FloatingNavBar(
 			border = barOutline,
 			artwork = artwork,
 			glass = if (labelsBelow) null else normalFavouritesGlassBrush,
-			material = material,
+			material = tabMaterial,
 		) {
 			Row(
 				modifier = Modifier
@@ -432,7 +449,8 @@ fun FloatingNavBar(
 						Modifier.weight(weight)
 					} else Modifier
 					FloatingNavItem(
-						material = material,
+						material = tabMaterial,
+						highlight = highlight,
 						item = item,
 						selected = item.id == (previewId ?: selectedId),
 						showSelectionChrome = !indicatorMoving,
@@ -447,7 +465,7 @@ fun FloatingNavBar(
 						labelsBelow = labelsBelow,
 						normalModern = normalModern,
 						reduceMotion = reduceMotion,
-						colors = effectiveColors,
+						colors = tabColors,
 						isMiyorareModern = isMiyorareModern,
 						emphasizeFavourites = emphasizeFavourites,
 						onClick = {
@@ -595,6 +613,7 @@ private fun FloatingContinueButton(
 @Composable
 private fun FloatingNavItem(
 	material: SurfaceMaterial?,
+	highlight: Int?,
 	item: FloatingNavBarItem,
 	selected: Boolean,
 	showSelectionChrome: Boolean,
@@ -674,7 +693,8 @@ private fun FloatingNavItem(
 		Brush.horizontalGradient(
 			listOf(
 				container,
-				selectedCore.copy(alpha = MiyorareFavouritesVisualSpec.BOTTOM_NAV_SELECTED_CENTER_ILLUMINATION_ALPHA),
+				if (highlight != null) Color(highlight) else
+					selectedCore.copy(alpha = MiyorareFavouritesVisualSpec.BOTTOM_NAV_SELECTED_CENTER_ILLUMINATION_ALPHA),
 				container,
 			),
 		)
