@@ -34,6 +34,42 @@ import org.koitharu.kotatsu.download.domain.maintenance.DownloadMaintenanceReaso
 import org.koitharu.kotatsu.download.domain.maintenance.DownloadMaintenanceState
 import org.koitharu.kotatsu.download.domain.maintenance.DownloadMaintenanceStatus
 import org.koitharu.kotatsu.settings.compose.ActionSettingsItem
+import org.koitharu.kotatsu.favourites.ui.container.RefreshStatus
+import org.koitharu.kotatsu.favourites.ui.container.progressText
+import org.koitharu.kotatsu.favourites.ui.container.summaryText
+
+@Composable
+internal fun ReindexDownloadsItem(
+	status: StateFlow<RefreshStatus?>, shape: Shape, start: () -> Unit, cancel: () -> Unit, dismiss: () -> Unit,
+) {
+	val current by status.collectAsState()
+	Column {
+		ActionSettingsItem(
+			title = stringResource(R.string.category_scan_reindex),
+			modifier = Modifier.semantics(mergeDescendants = true) { if (current != null) disabled() },
+			subtitle = stringResource(R.string.category_scan_fast),
+			icon = R.drawable.ic_sync,
+			shape = shape,
+			enabled = current == null,
+			onClick = start,
+		)
+		current?.let { state ->
+			val terminal = state.terminalMessage
+			val context = LocalContext.current
+			Column(Modifier.padding(horizontal = 24.dp).semantics { liveRegion = LiveRegionMode.Polite }) {
+				Text(
+					if (terminal == null) state.counts.progressText(context)
+					else stringResource(terminal) + "\n" + state.counts.summaryText(context),
+					color = MaterialTheme.colorScheme.onSurface,
+				)
+				TextButton(onClick = if (terminal == null) cancel else dismiss) {
+					Text(stringResource(if (terminal == null) android.R.string.cancel else android.R.string.ok),
+						color = MaterialTheme.colorScheme.primary)
+				}
+			}
+		}
+	}
+}
 
 @Composable
 internal fun DownloadMaintenanceSettingsItem(stateFlow: StateFlow<DownloadMaintenanceState>, shape: Shape, onStart: () -> Unit) {

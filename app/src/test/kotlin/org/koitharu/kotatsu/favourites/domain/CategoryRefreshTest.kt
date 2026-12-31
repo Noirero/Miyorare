@@ -10,6 +10,15 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CategoryRefreshTest {
+	@Test fun balancedReusesPositiveAndNegativeChecksOnlyAtTheSameKnownTimestamp() {
+		for (cached in listOf(0L, 5L, -5L, 6L)) {
+			assertEquals(false, DownloadScanMode.FAST.needsChapterCheck(5, cached))
+			assertEquals(true, DownloadScanMode.THOROUGH.needsChapterCheck(5, cached))
+			assertEquals(cached != 5L && cached != -5L, DownloadScanMode.BALANCED.needsChapterCheck(5, cached))
+			assertEquals(true, DownloadScanMode.BALANCED.needsChapterCheck(0, cached))
+		}
+	}
+
 	@Test fun modesOnlyVisitTheSelectedTitlesOnce() = runBlocking {
 		for (mode in RefreshMode.entries) {
 			val web = mutableListOf<Long>()

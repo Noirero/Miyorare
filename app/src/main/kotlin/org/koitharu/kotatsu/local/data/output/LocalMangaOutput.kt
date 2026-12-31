@@ -20,6 +20,7 @@ import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.parsers.model.MangaChapter
 import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
 import org.koitharu.kotatsu.sources.compat.EhentaiSourceFamily
+import org.koitharu.kotatsu.sources.compat.EhentaiLegacyDownloadResolver
 import org.koitharu.kotatsu.sources.compat.ExhentaiChapterFileName
 import org.koitharu.kotatsu.sources.compat.ExhentaiChapterOwnership
 import org.koitharu.kotatsu.sources.compat.ExhentaiTitlePolicy
@@ -179,6 +180,7 @@ sealed class LocalMangaOutput(
 			manga: Manga,
 			recoverSuffixes: Boolean = false,
 			preferFullTitle: Boolean = false,
+			scanIndex: MaintenanceDirectoryIndex? = null,
 		): List<File> {
 			val rootPath = root.canonicalFile.toPath()
 			val downloads = File(root, DOWNLOADS_DIR_NAME)
@@ -200,7 +202,9 @@ sealed class LocalMangaOutput(
 			val candidates = if (preferFullTitle && !recoverSuffixes) {
 				names.flatMap { name -> safeParents.flatMap { parent -> listOf(File(parent, name), File(parent, "$name.cbz")) } }
 			} else safeParents.flatMap { parent ->
-				if (recoverSuffixes) {
+				if (recoverSuffixes && scanIndex != null) {
+					scanIndex.numberedCopies(parent, names, ExhentaiNewArchive.MAX_CANDIDATES)
+				} else if (recoverSuffixes) {
 					parent.listFiles { child ->
 						val stem = child.name.removeSuffix(".cbz")
 						val base = stem.substringBeforeLast('_', "")
@@ -314,6 +318,21 @@ sealed class LocalMangaOutput(
 			val parents = linkedSetOf(current).apply { addAll(legacySourceDirectories(root, manga)) }
 			val bases = setOf(manga.title.toReadableFileName(), manga.title.toLegacyReadableFileName(), manga.title.toFileNameSafe())
 			return parents.flatMap { index.find(it, bases) }.distinctBy { it.canonicalPath }
+		}
+
+		/** Shallow discovery only. Keep the active destination and the legacy language buckets. */
+		internal fun presenceCandidates(root: File, manga: Manga, index: MaintenanceDirectoryIndex): List<File> {
+			if (!EhentaiSourceFamily.supportsTitleMatchedDownloads(manga.source.name)) {
+				return maintenanceCandidates(root, manga, index)
+			}
+			val titles = EhentaiLegacyDownloadResolver.titleKeys(manga.title)
+			val sources = EhentaiSourceFamily.legacySourceDirectoryNames + "ExHentai (OTHER)"
+			val downloads = File(root, DOWNLOADS_DIR_NAME)
+			val parents = linkedSetOf(getSourceDirectory(downloads, manga), downloads)
+			for (folder in listOf(downloads, root)) {
+				parents.addAll(index.sourceDirectories(folder, sources))
+			}
+			return parents.flatMap { index.find(it, titles, EhentaiLegacyDownloadResolver::normalizedTitle) }.distinct()
 		}
 
 		/**

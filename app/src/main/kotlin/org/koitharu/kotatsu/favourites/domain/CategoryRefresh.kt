@@ -12,6 +12,13 @@ internal enum class RefreshMode(val chapters: Boolean, val downloads: Boolean) {
 
 internal enum class RefreshResult { CHECKED, UPDATED, SKIPPED, FAILED }
 
+internal enum class DownloadScanMode {
+	FAST, BALANCED, THOROUGH;
+
+	fun needsChapterCheck(stamp: Long, cached: Long): Boolean =
+		this == THOROUGH || this == BALANCED && (stamp <= 0 || (cached != stamp && cached != -stamp))
+}
+
 internal class RefreshOffline : IllegalStateException()
 
 internal data class RefreshCounts(
@@ -20,6 +27,7 @@ internal data class RefreshCounts(
 	val updated: Int = 0,
 	val skipped: Int = 0,
 	val failed: Int = 0,
+	val unverifiedFiles: Int = 0,
 ) {
 	val done get() = checked + updated + skipped + failed
 	val remaining get() = total - done

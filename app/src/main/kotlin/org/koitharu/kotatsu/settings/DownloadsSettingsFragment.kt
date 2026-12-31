@@ -56,6 +56,7 @@ import org.koitharu.kotatsu.download.ui.worker.DownloadWorker
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.favourites.domain.ExhentaiPresenceDiscovery
 import org.koitharu.kotatsu.favourites.domain.ExhentaiPresenceScanState
+import org.koitharu.kotatsu.favourites.ui.container.CategoryRefreshViewModel
 import org.koitharu.kotatsu.local.data.LocalStorageManager
 import org.koitharu.kotatsu.parsers.util.names
 import org.koitharu.kotatsu.settings.compose.ActionSettingsItem
@@ -88,6 +89,7 @@ class DownloadsSettingsFragment :
 	lateinit var settings: AppSettings
 
 	private val maintenanceViewModel: DownloadMaintenanceViewModel by viewModels()
+	private val reindexModel: CategoryRefreshViewModel by viewModels()
 
 	private var refreshJob: Job? = null
 	private val storageSummary = MutableStateFlow<String?>(null)
@@ -126,7 +128,8 @@ class DownloadsSettingsFragment :
 					onPickPagesDir = ::launchPagesDirPicker,
 					onIgnoreDoze = ::startIgnoreDoseActivity,
 					maintenanceState = maintenanceViewModel.state,
-					onRebuildDownloadsIndex = maintenanceViewModel::start,
+					reindex = reindexModel,
+					onRepair = maintenanceViewModel::start,
 					presenceState = maintenanceViewModel.presenceState,
 					onFullExhentaiScan = maintenanceViewModel::scanExhentaiPresenceFull,
 				)
@@ -263,7 +266,8 @@ private fun DownloadsScreen(
 	onPickPagesDir: () -> Unit,
 	onIgnoreDoze: () -> Unit,
 	maintenanceState: StateFlow<DownloadMaintenanceState>,
-	onRebuildDownloadsIndex: () -> Unit,
+	reindex: CategoryRefreshViewModel,
+	onRepair: () -> Unit,
 	presenceState: StateFlow<ExhentaiPresenceScanState>,
 	onFullExhentaiScan: () -> Unit,
 ) {
@@ -435,7 +439,10 @@ private fun DownloadsScreen(
 					)
 				}
 				item { pos ->
-					DownloadMaintenanceSettingsItem(maintenanceState, pos.shape, onRebuildDownloadsIndex)
+					ReindexDownloadsItem(reindex.status, pos.shape, reindex::reindexNormal, { reindex.cancel() }, reindex::dismiss)
+				}
+				item { pos ->
+					DownloadMaintenanceSettingsItem(maintenanceState, pos.shape, onRepair)
 				}
 				if (showDoze) {
 					item { pos ->

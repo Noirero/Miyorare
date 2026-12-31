@@ -1,6 +1,8 @@
 package org.koitharu.kotatsu.favourites.domain
 
+import android.content.Context
 import androidx.room.withTransaction
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -16,6 +18,7 @@ import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.download.domain.DownloadDestinationStore
 import org.koitharu.kotatsu.download.ui.worker.DownloadTask
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
+import org.koitharu.kotatsu.favourites.data.categoryPresence
 import org.koitharu.kotatsu.local.data.output.LocalMangaOutput
 import org.koitharu.kotatsu.local.data.output.MaintenanceDirectoryIndex
 import org.koitharu.kotatsu.local.domain.MangaLock
@@ -31,6 +34,7 @@ import javax.inject.Singleton
 
 @Singleton
 internal class RefreshCategoryTitles @Inject constructor(
+	@ApplicationContext private val context: Context,
 	private val favourites: FavouritesRepository,
 	private val data: MangaDataRepository,
 	private val sources: MangaRepository.Factory,
@@ -45,7 +49,10 @@ internal class RefreshCategoryTitles @Inject constructor(
 ) {
 	private fun offline() = network.isOfflineOrRestricted() || (settings.isTrackerWifiOnly && network.isMetered())
 
-	private suspend fun eligible(id: Long, space: FavouriteSpace, category: Long, setId: Long?) = when {
+	suspend fun normalLibraryIds() = database.getFavouritesDao().findMemberships().mapTo(linkedSetOf()) { it.mangaId }
+
+	private suspend fun eligible(id: Long, space: FavouriteSpace, category: Long?, setId: Long?) = when {
+		category == null -> space == FavouriteSpace.NORMAL && favourites.isFavorite(id, space)
 		category == LOCAL_FAVOURITES_CATEGORY_ID -> false // Imports have no remote source or download owner.
 		category == DOWNLOADED_FAVOURITES_CATEGORY_ID -> favourites.getDownloadedEntries(
 			space, setOf(ListFilterOption.SqlCondition("manga.manga_id = $id", ListFilterOption.Downloaded)),
@@ -61,15 +68,27 @@ internal class RefreshCategoryTitles @Inject constructor(
 	suspend fun run(
 		ids: Set<Long>,
 		space: FavouriteSpace,
-		category: Long,
+		category: Long?,
 		mode: RefreshMode,
 		authorized: () -> Boolean,
 		setId: Long? = null,
+		scanMode: DownloadScanMode = DownloadScanMode.BALANCED,
 		fetch: suspend (Manga) -> Manga = ::fetchDetails,
 		progress: (RefreshCounts) -> Unit,
 	) {
+		require(category != null || (space == FavouriteSpace.NORMAL && mode == RefreshMode.DOWNLOADS && scanMode == DownloadScanMode.FAST))
 		val root = if (mode.downloads) destinations.effectiveRoot(space) else null
 		val index = MaintenanceDirectoryIndex(root?.let { File(it, LocalMangaOutput.DOWNLOADS_DIR_NAME) })
+		val presence = if (root != null && scanMode != DownloadScanMode.THOROUGH && authorized()) {
+			CategoryDownloadScan(database, destinations, space, root, context.noBackupFilesDir, scanMode)
+		} else null
+		// Both mode must see the just-refreshed title. Downloads-only can batch metadata without chapters.
+		val batches = if (presence != null && !mode.chapters) ids.chunked(500).iterator() else null
+		var batch = emptyMap<Long, Manga>()
+		var position = 0
+		val priorHints = if (root != null && scanMode == DownloadScanMode.THOROUGH && authorized()) {
+			database.getExhentaiPresenceDao().findForSpace(space.categoryPresence).mapTo(hashSetOf()) { it.mangaId }
+		} else emptySet()
 		val unavailable = mutableSetOf<String>()
 		runCategoryRefresh(ids, mode, chapters = check@{ id ->
 			val manga = data.findMangaById(id, withChapters = false)?.takeUnless { it.isLocal }
@@ -79,21 +98,38 @@ internal class RefreshCategoryTitles @Inject constructor(
 			ChapterCheckLimits.withSource(source) {
 				if (offline()) throw RefreshOffline()
 				try {
-					checkTitle(manga, space, category, authorized, fetch, setId = setId)
+					checkTitle(manga, space, checkNotNull(category), authorized, fetch, setId = setId)
 				} catch (_: java.net.UnknownHostException) {
 					unavailable.add(source)
 					RefreshResult.FAILED
 				}
 			}
 		}, downloads = { id ->
+			if (batches != null && position++ % 500 == 0 && authorized()) {
+				batch = data.findMangaByIds(batches.next()).associateBy { it.id }
+			}
 			mangaLock.withLock(id) {
 				when {
 					!authorized() || !eligible(id, space, category, setId) -> RefreshResult.SKIPPED
 					root == null || root != destinations.effectiveRoot(space) -> RefreshResult.FAILED
-					else -> downloads.scanTitle(id, space, index) { eligible(id, space, category, setId) && authorized() }
+					presence != null -> {
+						val title = if (batches == null) data.findMangaById(id, false) else batch[id]
+						if (title == null) RefreshResult.SKIPPED
+						else presence.scan(title, authorized) { eligible(id, space, category, setId) }
+					}
+					scanMode == DownloadScanMode.THOROUGH -> {
+						val result = downloads.scanTitle(id, space, index) { eligible(id, space, category, setId) && authorized() }
+						if (id in priorHints && (result == RefreshResult.CHECKED || result == RefreshResult.UPDATED) &&
+							authorized() && destinations.effectiveRoot(space) == root) {
+							database.getExhentaiPresenceDao().clearTitle(space.categoryPresence, id)
+						}
+						result
+					}
+					else -> RefreshResult.SKIPPED
 				}
 			}
-		}, progress)
+		}) { counts -> progress(counts.copy(unverifiedFiles = presence?.unverifiedFiles ?: 0)) }
+		if (authorized()) presence?.finish()
 	}
 
 	private suspend fun fetchDetails(manga: Manga): Manga {

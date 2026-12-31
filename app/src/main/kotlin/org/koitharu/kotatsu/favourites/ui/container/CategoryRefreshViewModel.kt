@@ -22,6 +22,7 @@ import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.util.ext.checkNotificationPermission
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.favourites.domain.RefreshCategoryTitles
+import org.koitharu.kotatsu.favourites.domain.DownloadScanMode
 import org.koitharu.kotatsu.favourites.domain.RefreshCounts
 import org.koitharu.kotatsu.favourites.domain.RefreshMode
 import org.koitharu.kotatsu.favourites.domain.RefreshOffline
@@ -29,21 +30,26 @@ import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSession
 import java.io.File
 import javax.inject.Inject
 
-internal data class RefreshChoice(val mode: RefreshMode = RefreshMode.CHAPTERS, val skipPrompt: Boolean = false)
+internal data class RefreshChoice(
+	val mode: RefreshMode = RefreshMode.CHAPTERS,
+	val skipPrompt: Boolean = false,
+	val scanMode: DownloadScanMode = DownloadScanMode.BALANCED,
+)
 
 /** Device-local in both spaces. A preferences import cannot alter or enable unattended refresh. */
 internal class RefreshChoices(context: Context, space: FavouriteSpace) {
 	private val file = AtomicFile(File(context.noBackupFilesDir, "category_refresh_${space.dbValue}"))
 
 	fun read(): RefreshChoice = runCatching {
-		val (mode, skip) = file.readFully().decodeToString().split(':')
-		RefreshChoice(RefreshMode.valueOf(mode), skip.toBooleanStrict())
+		val fields = file.readFully().decodeToString().split(':')
+		RefreshChoice(RefreshMode.valueOf(fields[0]), fields[1].toBooleanStrict(),
+			fields.getOrNull(2)?.let { DownloadScanMode.valueOf(it) } ?: DownloadScanMode.BALANCED)
 	}.getOrDefault(RefreshChoice())
 
 	fun save(choice: RefreshChoice) {
 		val stream = file.startWrite()
 		try {
-			stream.write("${choice.mode}:${choice.skipPrompt}".encodeToByteArray())
+			stream.write("${choice.mode}:${choice.skipPrompt}:${choice.scanMode}".encodeToByteArray())
 			file.finishWrite(stream)
 		} catch (e: Exception) {
 			file.failWrite(stream)
@@ -83,15 +89,22 @@ internal class CategoryRefreshViewModel @Inject constructor(
 
 	fun cancel() = job?.cancel()
 
-	fun start(ids: Set<Long>, space: FavouriteSpace, category: Long, mode: RefreshMode, setId: Long? = null) {
-		if ((space == FavouriteSpace.PRIVATE) != (access != null) || !valid() || ids.isEmpty() || job?.isCompleted == false) return
-		val initial = RefreshCounts(mode.steps(ids.size))
+	fun reindexNormal() {
+		if (open(FavouriteSpace.NORMAL)) start(null, FavouriteSpace.NORMAL, null, RefreshMode.DOWNLOADS, scanMode = DownloadScanMode.FAST)
+	}
+
+	fun start(
+		ids: Set<Long>?, space: FavouriteSpace, category: Long?, mode: RefreshMode, setId: Long? = null,
+		scanMode: DownloadScanMode = DownloadScanMode.BALANCED,
+	) {
+		if ((space == FavouriteSpace.PRIVATE) != (access != null) || !valid() || ids?.isEmpty() == true || job?.isCompleted == false) return
+		val initial = RefreshCounts(mode.steps(ids?.size ?: 0))
 		if (!running.tryLock()) {
 			mutableStatus.value = RefreshStatus(initial, R.string.category_refresh_busy)
 			return
 		}
 		mutableStatus.value = RefreshStatus(initial)
-		val notifications = RefreshNotifications(context)
+		val notifications = if (space == FavouriteSpace.NORMAL) RefreshNotifications(context) else null
 		job = viewModelScope.launch {
 			val watch = access?.let { token ->
 				launch {
@@ -103,10 +116,15 @@ internal class CategoryRefreshViewModel @Inject constructor(
 			var message = R.string.category_refresh_done
 			try {
 				withContext(Dispatchers.IO) {
-					refresh.get().run(ids, space, category, mode, ::valid, setId) { counts ->
+					val titles = ids ?: refresh.get().normalLibraryIds()
+					if (titles.isEmpty()) {
+						message = R.string.category_refresh_empty
+						return@withContext
+					}
+					refresh.get().run(titles, space, category, mode, ::valid, setId, scanMode) { counts ->
 						if (!valid()) throw CancellationException()
 						mutableStatus.value = RefreshStatus(counts)
-						if (counts.remaining > 0) notifications.update(counts.percent)
+						if (counts.remaining > 0) notifications?.update(counts.percent)
 					}
 				}
 			} catch (_: RefreshOffline) {
@@ -117,7 +135,7 @@ internal class CategoryRefreshViewModel @Inject constructor(
 				message = R.string.category_refresh_error
 			} finally {
 				watch?.cancel()
-				notifications.clear()
+				notifications?.clear()
 				running.unlock()
 				mutableStatus.value = if (valid()) mutableStatus.value?.copy(terminalMessage = message) else null
 			}

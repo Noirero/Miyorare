@@ -607,6 +607,7 @@ class LocalMangaRepository @Inject constructor(
 		withDetails: Boolean,
 		space: FavouriteSpace? = null,
 		request: java.util.UUID? = null,
+		scanIndex: org.koitharu.kotatsu.local.data.output.MaintenanceDirectoryIndex? = null,
 	): LocalManga? = withContext(Dispatchers.IO) {
 		// Inference uses the artifact's path, not just whether active roots differ. Historical
 		// roots can still overlap even after Normal and Private are configured separately.
@@ -643,7 +644,7 @@ class LocalMangaRepository @Inject constructor(
 		// only one independently verified artifact; never guess between same-gallery copies.
 		val recovered = LinkedHashMap<File, LocalManga>()
 		for (root in roots) {
-			for (path in LocalMangaOutput.exhentaiReadCandidates(root, remote, recoverSuffixes = true)) {
+			for (path in LocalMangaOutput.exhentaiReadCandidates(root, remote, recoverSuffixes = true, scanIndex = scanIndex)) {
 				val match = findExhentaiAtPath(remote, path, withDetails, space, request) ?: continue
 				if (!match.verified || !match.allowed()) continue
 				recovered[match.local.file.canonicalFile] = match.local

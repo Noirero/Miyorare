@@ -22,6 +22,8 @@ import org.koitharu.kotatsu.core.ui.choiceTints
 import org.koitharu.kotatsu.core.ui.miyorareViewPalette
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.favourites.domain.RefreshMode
+import org.koitharu.kotatsu.favourites.domain.DownloadScanMode
+import org.koitharu.kotatsu.favourites.domain.RefreshCounts
 import org.koitharu.kotatsu.favourites.ui.list.applyTransferPalette
 import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
 
@@ -48,14 +50,14 @@ internal class CategoryRefreshUi(
 			when {
 				ids == null -> message(R.string.category_refresh_error)
 				!settings && ids.isEmpty() -> message(R.string.category_refresh_empty)
-				!settings && choice.skipPrompt -> model.start(ids, space, category, choice.mode, setId)
+				!settings && choice.skipPrompt -> model.start(ids, space, category, choice.mode, setId, choice.scanMode)
 				else -> show(refreshChoiceDialog(context, palette, ids.size, choice, settings) { selected ->
 					if (current() && model.valid()) {
 						preparing = scope.launch {
 							val saved = runCatchingCancellable { withContext(Dispatchers.IO) { store.save(selected) } }
 							if (current() && model.valid()) {
 								if (saved.isFailure) message(R.string.category_refresh_error)
-								else if (!settings) model.start(ids, space, category, selected.mode, setId)
+								else if (!settings) model.start(ids, space, category, selected.mode, setId, selected.scanMode)
 							}
 						}
 					}
@@ -74,7 +76,7 @@ internal class CategoryRefreshUi(
 		val counts = status.counts
 		val terminal = status.terminalMessage
 		if (terminal == null) {
-			val text = context.getString(R.string.category_refresh_progress, counts.percent, counts.done, counts.total)
+			val text = counts.progressText(context)
 			if (progressVisible && dialog != null) {
 				dialog?.setMessage(text)
 				return
@@ -84,8 +86,7 @@ internal class CategoryRefreshUi(
 				.setCancelable(false).setNegativeButton(android.R.string.cancel) { _, _ -> model.cancel() }.create())
 		} else {
 			progressVisible = false
-			val text = context.getString(R.string.category_refresh_summary, counts.updated, counts.checked,
-				counts.failed, counts.skipped, counts.remaining)
+			val text = counts.summaryText(context)
 			show(builder().setTitle(terminal).setMessage(text)
 				.setPositiveButton(android.R.string.ok) { _, _ -> model.dismiss() }
 				.setOnCancelListener { model.dismiss() }.create())
@@ -127,6 +128,14 @@ internal class CategoryRefreshUi(
 	}
 }
 
+internal fun RefreshCounts.progressText(context: Context): String =
+	if (total == 0) context.getString(R.string.download_maintenance_preparing)
+	else context.getString(R.string.category_refresh_progress, if (done > 0 && percent == 0) "<1" else percent.toString(), done, total)
+
+internal fun RefreshCounts.summaryText(context: Context): String =
+	context.getString(R.string.category_refresh_summary, updated, checked, failed, skipped, remaining) +
+		if (unverifiedFiles > 0) "\n" + context.getString(R.string.category_scan_unverified, unverifiedFiles) else ""
+
 internal fun refreshChoiceDialog(
 	context: Context,
 	palette: MiyorareViewPalette,
@@ -145,22 +154,30 @@ internal fun refreshChoiceDialog(
 	val modes = RadioGroup(context)
 	val labels = listOf(R.string.category_refresh_chapters, R.string.category_refresh_downloads, R.string.category_refresh_both)
 	val tint = choiceTints(palette.primary, palette.onSurfaceVariant, palette.onSurface)
-	for (mode in RefreshMode.entries) {
-		val button = RadioButton(context).apply {
+	fun option(label: Int) = RadioButton(context).apply {
 			id = View.generateViewId()
-			setText(labels[mode.ordinal])
+			setText(label)
 			setTextColor(palette.onSurface)
 			buttonTintList = tint
 			(background?.mutate() as? android.graphics.drawable.RippleDrawable)
 				?.setColor(android.content.res.ColorStateList.valueOf(palette.surfaceContainerHigh))
 			minimumHeight = padding * 2
-		}
+	}
+	for (mode in RefreshMode.entries) {
+		val button = option(labels[mode.ordinal])
 		modes.addView(button)
 		if (mode == choice.mode) modes.check(button.id)
 	}
 	panel.addView(modes)
+	val scans = RadioGroup(context)
+	for (label in listOf(R.string.category_scan_fast, R.string.category_scan_balanced, R.string.category_scan_thorough)) {
+		scans.addView(option(label))
+	}
+	scans.check(scans.getChildAt(choice.scanMode.ordinal).id)
+	panel.addView(scans)
 	fun selected() = RefreshMode.entries[modes.indexOfChild(modes.findViewById(modes.checkedRadioButtonId))]
 	fun updateEstimate() {
+		scans.visibility = if (selected().downloads) View.VISIBLE else View.GONE
 		estimate.text = if (settings) context.getString(R.string.category_refresh_default) else {
 			val mode = selected()
 			context.getString(R.string.category_refresh_load, count, if (mode.chapters) count else 0, if (mode.downloads) count else 0)
@@ -176,12 +193,13 @@ internal fun refreshChoiceDialog(
 		isChecked = choice.skipPrompt
 		minimumHeight = padding * 2
 	}
-	if (settings) panel.addView(skip)
+	panel.addView(skip)
 	return MaterialAlertDialogBuilder(context).apply { background?.mutate()?.setTint(palette.surface) }
 		.setTitle(if (settings) R.string.category_refresh_settings else R.string.category_refresh)
 		.setView(ScrollView(context).apply { addView(panel) })
 		.setNegativeButton(android.R.string.cancel, null)
 		.setPositiveButton(if (settings) R.string.save else R.string.category_refresh_start) { _, _ ->
-			confirm(RefreshChoice(selected(), skip.isChecked))
+			val scan = DownloadScanMode.entries[scans.indexOfChild(scans.findViewById(scans.checkedRadioButtonId))]
+			confirm(RefreshChoice(selected(), skip.isChecked, scan))
 		}.create()
 }

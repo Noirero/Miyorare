@@ -120,7 +120,7 @@ class LegacyFavouriteDownloadReconciler @Inject constructor(
 		val remote = mangaDataRepository.findMangaById(id, withChapters = true) ?: return RefreshResult.SKIPPED
 		if (remote.isLocal) return RefreshResult.SKIPPED
 		val linked = if (ExhentaiDownloadedCopy.isOfficial(remote)) {
-			val recovered = localMangaRepository.findExhentaiInRoots(remote, readable, withDetails = true, space = space)
+			val recovered = localMangaRepository.findExhentaiInRoots(remote, readable, withDetails = true, space = space, scanIndex = index)
 				?: return RefreshResult.CHECKED
 			val proof = localMangaRepository.findExhentaiAtPath(remote, recovered.file, withDetails = false, space = space)
 			if (proof?.verified != true || (!distinctRoots && proof.receipt?.space != space)) return RefreshResult.SKIPPED

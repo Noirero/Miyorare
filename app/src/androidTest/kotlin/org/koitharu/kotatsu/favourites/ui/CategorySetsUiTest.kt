@@ -1203,8 +1203,10 @@ class CategorySetsUiTest {
 		val prefs = PreferenceManager.getDefaultSharedPreferences(context)
 		assertFalse(prefs.all.keys.any { it.startsWith("category_refresh_") })
 		try {
-			val normal = RefreshChoice(RefreshMode.DOWNLOADS, true)
-			val hidden = RefreshChoice(RefreshMode.BOTH, false)
+			File(context.noBackupFilesDir, "category_refresh_0").writeText("DOWNLOADS:true")
+			assertEquals(RefreshChoice(RefreshMode.DOWNLOADS, true, DownloadScanMode.BALANCED), RefreshChoices(context, FavouriteSpace.NORMAL).read())
+			val normal = RefreshChoice(RefreshMode.DOWNLOADS, true, DownloadScanMode.FAST)
+			val hidden = RefreshChoice(RefreshMode.BOTH, false, DownloadScanMode.THOROUGH)
 			RefreshChoices(context, FavouriteSpace.NORMAL).save(normal)
 			RefreshChoices(context, FavouriteSpace.PRIVATE).save(hidden)
 			assertFalse(settings.getAllValues().keys.any { it.startsWith("category_refresh_") })
@@ -1245,7 +1247,18 @@ class CategorySetsUiTest {
 								dialog.show()
 								dialog.applyTransferPalette(palette)
 								val choices = (checkNotNull(dialog.window).decorView as ViewGroup).descendants.filterIsInstance<RadioButton>().toList()
-								assertEquals(3, choices.size)
+								assertEquals(6, choices.size)
+								assertEquals(activity.getString(R.string.category_scan_fast), choices[3].text.toString())
+								assertTrue(choices[4].isChecked)
+								for (option in choices.drop(3)) {
+									assertEquals(palette.onSurface, option.currentTextColor)
+									option.performClick()
+									assertEquals(palette.primary, option.buttonTintList?.getColorForState(option.drawableState, 0))
+								}
+								choices[0].performClick()
+								assertEquals(View.GONE, (choices[3].parent as View).visibility)
+								choices[1].performClick()
+								assertEquals(View.VISIBLE, (choices[3].parent as View).visibility)
 								assertTrue(choices[1].isChecked)
 								assertEquals(palette.onSurface, choices[1].currentTextColor)
 								assertTrue(choices[1].isEnabled)
@@ -1263,7 +1276,7 @@ class CategorySetsUiTest {
 						}
 					}
 					instrumentation.waitForIdleSync()
-					assertEquals(listOf(true to RefreshChoice(RefreshMode.BOTH)), calls)
+					assertEquals(listOf(true to RefreshChoice(RefreshMode.BOTH, scanMode = DownloadScanMode.THOROUGH)), calls)
 				}
 			}
 		}

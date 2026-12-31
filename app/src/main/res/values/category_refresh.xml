@@ -11,7 +11,12 @@
 	<string name="category_refresh_empty">This category is empty. There is nothing to refresh.</string>
 	<string name="category_refresh_busy">Another refresh is in progress</string>
 	<string name="category_refresh_offline">Offline or network restricted. Connect to an allowed network to check chapters.</string>
-	<string name="category_refresh_progress">%1$d%% · %2$d of %3$d checks</string>
+	<string name="category_refresh_progress">%1$s%% · %2$d of %3$d checks</string>
+	<string name="category_scan_fast">Fast — Check for files only. Damaged files or the wrong chapters may still appear as downloaded.</string>
+	<string name="category_scan_balanced">Balanced — Mark files as downloaded when present. Check chapter matches only for new files or when the modification time changes.</string>
+	<string name="category_scan_thorough">Thorough — Recheck chapters and ownership to repair links to older downloads.</string>
+	<string name="category_scan_unverified">Files that could not be matched to chapters: %1$d. Files still count as downloaded when present.</string>
+	<string name="category_scan_reindex">Reindex Normal Favorites downloads</string>
 	<string name="category_refresh_done">Refresh finished</string>
 	<string name="category_refresh_cancelled">Refresh cancelled</string>
 	<string name="category_refresh_error">Refresh interrupted. Check the category and try again.</string>
