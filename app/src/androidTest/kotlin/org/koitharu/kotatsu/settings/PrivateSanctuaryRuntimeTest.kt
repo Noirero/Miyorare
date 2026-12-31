@@ -59,11 +59,54 @@ import org.koitharu.kotatsu.settings.compose.PrivateSanctuaryTreatment
 import org.koitharu.kotatsu.settings.compose.PrivateSettingsThemeSnapshot
 import org.koitharu.kotatsu.settings.compose.SanctuaryRole
 import org.koitharu.kotatsu.settings.compose.sanctuaryAssets
+import org.koitharu.kotatsu.tracker.domain.LegacyFeedItem
+import org.koitharu.kotatsu.tracker.domain.ReviewDecision
 
 /** Synthetic presentation fixtures only: no changes to security stores or real Private data. */
 class PrivateSanctuaryRuntimeTest {
 	@get:Rule val compose = createComposeRule()
 	private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
+
+	@Test
+	fun feedReviewUsesCustomRedAndEmeraldAndConfirmsOnlyExplicitSelections() {
+		val preset = mutableStateOf(MiyorareThemePreset.CUSTOM)
+		val rows = listOf(
+			LegacyFeedItem("one", 1, "Title", "Fixture", "/1", chapters = "Chapter A"),
+			LegacyFeedItem("two", 1, "Title", "Fixture", "/1", count = 4),
+		)
+		val calls = mutableListOf<Pair<List<LegacyFeedItem>, ReviewDecision>>()
+		fun scheme() = resolveMiyorareThemeColors(
+			MiyorareModernPaletteSource.MATCH_THEME, preset.value, "#D62232",
+			darkTheme = false, amoled = false, effectLevel = VisualEffectLevel.BALANCED,
+		).colorScheme
+		compose.setContent {
+			MaterialTheme(colorScheme = scheme()) {
+				FeedReviewContent(rows, false, null, {}) { selected, action -> calls.add(selected to action) }
+			}
+		}
+		val accents = mutableSetOf<Int>()
+		for (theme in listOf(MiyorareThemePreset.CUSTOM, MiyorareThemePreset.EMERALD)) {
+			compose.runOnIdle { preset.value = theme }
+			val layouts = mutableListOf<TextLayoutResult>()
+			compose.onNodeWithText(context.getString(R.string.feed_review_close), useUnmergedTree = true)
+				.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+			val color = layouts.single().layoutInput.style.color.toArgb()
+			assertEquals(scheme().primary.toArgb(), color)
+			accents.add(color)
+			val bulk = theme == MiyorareThemePreset.EMERALD
+			compose.onNodeWithText(if (bulk) context.getString(R.string.feed_review_all) else "Chapter A").performClick()
+			compose.onNodeWithText(context.getString(R.string.feed_review_selected, if (bulk) 2 else 1)).performClick()
+			val action = context.getString(if (bulk) R.string.feed_review_private else R.string.feed_review_normal)
+			compose.onNodeWithText(action).performScrollTo().performClick()
+			compose.runOnIdle { assertEquals(if (bulk) 1 else 0, calls.size) }
+			compose.onNodeWithText(action).performScrollTo().performClick()
+			compose.runOnIdle {
+				assertEquals(if (bulk) rows else rows.take(1), calls.last().first)
+				assertEquals(if (bulk) ReviewDecision.PRIVATE else ReviewDecision.NORMAL, calls.last().second)
+			}
+		}
+		assertEquals(2, accents.size)
+	}
 
 	@Test
 	fun customRedRestoreQuarantine() = checkRestoreQuarantine(MiyorareThemePreset.CUSTOM)

@@ -129,6 +129,10 @@ import org.koitharu.kotatsu.sync.domain.encodeDrivePayload
 import org.koitharu.kotatsu.sync.domain.expandFavouriteDeletions
 import org.koitharu.kotatsu.tracker.data.TrackEntity
 import org.koitharu.kotatsu.tracker.data.TrackLogEntity
+import org.koitharu.kotatsu.tracker.data.HeldFeedRow
+import org.koitharu.kotatsu.tracker.domain.LegacyFeedReview
+import org.koitharu.kotatsu.tracker.domain.ReviewDecision
+import org.koitharu.kotatsu.tracker.domain.ReviewResult
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.zip.ZipEntry
@@ -1016,6 +1020,125 @@ class LocalBackupIdentityTest {
 	}
 
 	@Test
+	fun legacyReviewMovesOnlySelectedDualTitleRowsAndRollsBackOnExpiry() = runTest {
+		val ids = seedHistoryOwners(891100000L).map { it.mangaId }
+		val logs = database.getTrackLogsDao()
+		val tracks = database.getTracksDao()
+		val sql = database.openHelper.writableDatabase
+		val review = LegacyFeedReview(database) { true }
+		for ((space, decision) in listOf(0 to ReviewDecision.NORMAL, 1 to ReviewDecision.PRIVATE)) {
+			val id = ids[space]
+			tracks.upsert(TrackEntity(id, 41, 3, 50, 60, 0, null, feedSpace = 0))
+			tracks.setCounter(id, 7, 1)
+			sql.execSQL("INSERT INTO feed_counters VALUES ($id,-1,19)")
+			val old = "legacy:$id"
+			val logId = logs.insert(TrackLogEntity(mangaId = id, chapters = "Old$id", chapterIds = "41",
+				createdAt = 12, isUnread = true, eventId = old))
+			val rows = review.load()
+			assertEquals(2, rows.size)
+			assertEquals(19, rows.single { it.count != null }.count)
+			assertEquals(12L, rows.single { it.chapters != null }.time)
+			assertEquals(space + 1, logs.physicalSize())
+			assertEquals(0, logs.findAllForSync().count { it.mangaId == id })
+			assertEquals(ReviewResult.DONE, review.decide(rows, ReviewDecision.KEEP))
+			assertEquals(rows, review.load())
+			var revoked = false
+			val expires = LegacyFeedReview(database) {
+				// Revoke only after Room has changed the event in this transaction.
+				if (sql.inTransaction()) sql.query("SELECT space FROM track_logs WHERE id=$logId").use {
+					if (it.moveToFirst() && it.getInt(0) == space) revoked = true
+				}
+				!revoked
+			}
+			try {
+				expires.decide(rows, decision)
+				error("Expected revoked review to abort")
+			} catch (_: CancellationException) {
+				assertTrue(revoked)
+			}
+			assertEquals(rows, review.load())
+			assertEquals(3, tracks.findNewChapters(id, 0))
+			assertEquals(7, tracks.findNewChapters(id, 1))
+			assertEquals(ReviewResult.DONE, review.decide(rows, decision))
+			assertEquals(ReviewResult.CHANGED, review.decide(rows, decision))
+			val event = checkNotNull(logs.findById(logId))
+			assertEquals(space, event.space)
+			assertTrue(SyncFeedEntry.EVENT_ID.matches(event.eventId))
+			assertEquals("41", event.chapterIds)
+			assertEquals(if (space == 0) 22 else 3, tracks.findNewChapters(id, 0))
+			assertEquals(if (space == 1) 26 else 7, tracks.findNewChapters(id, 1))
+			assertEquals(tracks.findNewChapters(id, 0), tracks.find(id)?.newChapters)
+			assertEquals(41L, tracks.find(id)?.lastChapterId)
+			assertTrue(review.load().isEmpty())
+		}
+		assertEquals(listOf(ids[0]), logs.findAllForSync().map { it.mangaId })
+		assertEquals(1, logs.observeUnreadCount(0).first())
+		assertEquals(1, logs.observeUnreadCount(1).first())
+		val zip = exportEntries().getValue(BackupSection.FEED.entryName)
+		assertTrue("Old${ids[0]}" in zip && "Old${ids[1]}" !in zip)
+		assertTrue(logs.deletions().isEmpty())
+	}
+
+	@Test
+	fun legacyReviewDefersFullBatchAndDeletesWithoutNormalTombstones() = runTest {
+		val id = seedHistoryOwners(891200000L).first().mangaId
+		val title = MangaBackup(checkNotNull(database.getMangaDao().find(id)))
+		val logs = database.getTrackLogsDao()
+		val review = LegacyFeedReview(database) { true }
+		val original = logs.insert(TrackLogEntity(mangaId = id, chapters = "LocalOld", createdAt = 42, isUnread = true))
+		database.openHelper.writableDatabase.execSQL("INSERT INTO feed_counters VALUES ($id,-1,5)")
+		repeat(119) { logs.insert(TrackLogEntity(mangaId = id, chapters = "Protected", createdAt = 1, isUnread = true, space = 1)) }
+		logs.hold(HeldFeedRow.archive("log", 0, Json.encodeToString(SyncFeedEntry(id, "ImportedOld", "45", 3, true, title))))
+		logs.hold(HeldFeedRow.archive("track", 0, Json.encodeToString(SyncTrack(id, 41, 8, 1, 2, 0, manga = title))))
+		val rows = review.load()
+		assertEquals(4, rows.size)
+		assertEquals(0, logs.count())
+		assertEquals(0, logs.observeUnreadCount(0).first())
+		assertEquals(ReviewResult.FULL, review.decide(rows, ReviewDecision.NORMAL))
+		assertEquals(rows, review.load())
+		assertEquals(120, logs.physicalSize())
+		assertEquals(ReviewResult.DONE, review.decide(rows.filter { it.payload == null }, ReviewDecision.DELETE))
+		assertNull(logs.findById(original))
+		assertEquals(119, logs.physicalSize())
+		assertEquals(ReviewResult.DONE, review.decide(review.load(), ReviewDecision.PRIVATE))
+		assertEquals(120, logs.physicalSize())
+		assertEquals(119, logs.findAllForManga(id).count { it.chapters == "Protected" })
+		assertEquals(1, logs.findAllForManga(id).single { it.chapters == "ImportedOld" }.space)
+		assertEquals(8, database.getTracksDao().findNewChapters(id, 1))
+		assertTrue(review.load().isEmpty())
+		logs.hold(HeldFeedRow.archive("log", 1, "invalid"))
+		val broken = review.load()
+		assertFalse(broken.single().readable)
+		assertEquals(ReviewResult.UNAVAILABLE, review.decide(broken, ReviewDecision.PRIVATE))
+		assertEquals(ReviewResult.DONE, review.decide(broken, ReviewDecision.DELETE))
+		assertTrue(logs.heldForReview().isEmpty())
+		assertTrue(logs.deletions().isEmpty())
+	}
+
+	@Test
+	fun legacyReviewRestoresOnlyConfirmedArchiveParentsAndRejectsCollisions() = runTest {
+		val id = 891300000L
+		val title = MangaBackup(id, "Held title", url = "/held", publicUrl = "/held", coverUrl = "", source = "MIHON_123")
+		val logs = database.getTrackLogsDao()
+		val review = LegacyFeedReview(database) { true }
+		logs.hold(HeldFeedRow.archive("log", 1, Json.encodeToString(SyncFeedEntry(id, "Detached", "12", 3, true, title))))
+		logs.hold(HeldFeedRow.archive("track", 2, Json.encodeToString(SyncTrack(id, 42, 11, 9, 8, 0, manga = title))))
+		val rows = review.load()
+		assertNull(database.getMangaDao().find(id))
+		assertEquals(ReviewResult.DONE, review.decide(rows, ReviewDecision.NORMAL))
+		assertEquals("Held title", database.getMangaDao().find(id)?.manga?.title)
+		assertEquals(11, database.getTracksDao().findNewChapters(id))
+		assertEquals(0L, database.getTracksDao().find(id)?.lastChapterId)
+		assertEquals("Detached", logs.findAllForSync().single().chapters)
+		val other = MangaBackup(id, "Other", url = "/other", publicUrl = "/other", coverUrl = "", source = "MIHON_999")
+		logs.hold(HeldFeedRow.archive("log", 3, Json.encodeToString(SyncFeedEntry(id, "Collision", "45", 4, true, other))))
+		assertEquals(ReviewResult.UNAVAILABLE, review.decide(review.load(), ReviewDecision.NORMAL))
+		assertEquals("Held title", database.getMangaDao().find(id)?.manga?.title)
+		assertEquals("Collision", review.load().single().chapters)
+		assertEquals(1, logs.physicalSize())
+	}
+
+	@Test
 	fun mixedFeedArchiveHoldsUnassignedRowsWithoutImportingTheirCounters() = runTest {
 		val id = 890009900L
 		database.getMangaDao().upsert(manga(id, "Fixture", "/fixture/$id"))
@@ -1040,6 +1163,22 @@ class LocalBackupIdentityTest {
 				check(it.moveToFirst()); assertEquals(4, it.getInt(0))
 			}
 		}
+		val review = LegacyFeedReview(database) { true }
+		val rows = review.load()
+		assertEquals(4, rows.size)
+		assertEquals(90, rows.single { it.count != null }.count)
+		val feed = exportEntries().getValue(BackupSection.FEED.entryName)
+		assertTrue("\"normal\"" in feed)
+		for (label in listOf("old", "unknown", "private")) assertFalse("\"$label\"" in feed)
+		assertFalse("\"chapters_new\":90" in feed)
+		assertEquals(1, database.getTrackLogsDao().observeUnreadCount().first())
+		val selected = rows.filter { it.chapters == "old" || it.count != null }
+		assertEquals(ReviewResult.UNAVAILABLE, review.decide(selected, ReviewDecision.PRIVATE))
+		assertEquals(rows, review.load())
+		assertEquals(ReviewResult.DONE, review.decide(selected, ReviewDecision.NORMAL))
+		assertEquals(90, database.getTracksDao().findNewChapters(id))
+		assertEquals(setOf("unknown", "private"), review.load().map { it.chapters }.toSet())
+		assertEquals(setOf("normal", "old"), database.getTrackLogsDao().findAllForSync().map { it.chapters }.toSet())
 	}
 
 	@Test

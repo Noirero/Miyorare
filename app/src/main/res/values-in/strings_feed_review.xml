@@ -1,0 +1,29 @@
+<resources>
+    <string name="feed_review_title">Tinjau Feed lama</string>
+    <string name="feed_review_summary">Verifikasi identitas untuk menentukan ruang bagi pembaruan dan jumlah bab lama.</string>
+    <string name="feed_review_close">Tutup tinjauan</string>
+    <string name="feed_review_busy">Harap tunggu…</string>
+    <string name="feed_review_help">Ruang asal data ini belum diketahui. Pilih pembaruan dan jumlah bab yang ingin diproses bersama. Jumlah bab berlaku untuk satu judul, bukan satu pembaruan tertentu.</string>
+    <string name="feed_review_held">Ditahan untuk ditinjau setelah impor</string>
+    <string name="feed_review_count">Jumlah bab baru yang tercatat dulu: %1$d</string>
+    <string name="feed_review_no_chapter">Nama bab tidak tersedia</string>
+    <string name="feed_review_invalid">Data impor tidak terbaca. Anda dapat menyimpan atau menghapusnya.</string>
+    <string name="feed_review_all">Pilih semua</string>
+    <string name="feed_review_none">Batalkan pilihan</string>
+    <string name="feed_review_selected">Tinjau pilihan (%1$d)</string>
+    <string name="feed_review_normal">Pindahkan ke Normal</string>
+    <string name="feed_review_private">Pindahkan ke Private</string>
+    <string name="feed_review_keep">Biarkan tanpa ruang</string>
+    <string name="feed_review_delete">Hapus permanen</string>
+    <string name="feed_review_public_warning">Data ini akan terlihat di Normal dan dapat masuk ke cadangan atau sinkronisasi. Jumlah bab yang dipilih akan ditambahkan ke jumlah saat ini di Normal. Tindakan ini tidak dapat dibatalkan.</string>
+    <string name="feed_review_private_warning">Hanya judul di Favorit Private yang dapat dipindahkan ke Private. Jumlah bab yang dipilih akan ditambahkan ke jumlah saat ini di Private. Tindakan ini tidak dapat dibatalkan.</string>
+    <string name="feed_review_keep_warning">Data ini tetap terpisah dari kedua ruang. Anda bisa meninjaunya lagi saat membuka layar ini nanti.</string>
+    <string name="feed_review_delete_warning">Hapus pembaruan dan jumlah bab yang dipilih dari perangkat ini? Tindakan ini tidak dapat dibatalkan.</string>
+    <string name="feed_review_done">Pilihan selesai diproses.</string>
+    <string name="feed_review_kept">Data disimpan untuk ditinjau lagi nanti.</string>
+    <string name="feed_review_empty">Tidak ada lagi data untuk ditinjau saat ini.</string>
+    <string name="feed_review_full">Ruang di Feed tidak cukup. Tidak ada perubahan. Kosongkan sebagian ruang atau kurangi pilihan pembaruan dari impor.</string>
+    <string name="feed_review_changed">Data berubah. Pilihan belum diterapkan. Periksa kembali daftar terbaru.</string>
+    <string name="feed_review_unavailable">Tidak ada perubahan. Pastikan setiap judul bisa masuk ke ruang yang dipilih serta judul dan jumlah bab hasil impor valid.</string>
+    <string name="feed_review_error">Peninjauan gagal. Tutup layar ini lalu coba lagi.</string>
+</resources>

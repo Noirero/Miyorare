@@ -36,7 +36,7 @@ import javax.inject.Inject
 
 private const val NO_ID = 0L
 // Existing global Feed retention limit, shared by tracker writes and maintenance cleanup.
-private const val MAX_LOG_SIZE = 120
+internal const val MAX_LOG_SIZE = 120
 
 /** Captured before confirmation or dispatch. Undo must use the very same grant. */
 internal class FeedAction private constructor(

@@ -144,6 +144,7 @@ class PrivateSanctuaryHostRuntimeTest {
 	@Test
 	fun generalSettingsRejectsLegacyActionAndStaleSearchResultsEvenWhenUnlocked() = withPrivateFixture {
 		val index = SettingsSearchHelper(context).inflatePreferences()
+		assertFalse(index.any { it.titleRes == R.string.feed_review_title || it.title == context.getString(R.string.feed_review_title) })
 		assertTrue(index.any { it.fragmentClass == PrivacySecuritySettingsFragment::class.java })
 		assertFalse(index.any { it.key == "private_favourites" || it.fragmentClass == PrivateFavouritesSettingsFragment::class.java })
 		for (locked in listOf(true, false)) {
@@ -177,6 +178,8 @@ class PrivateSanctuaryHostRuntimeTest {
 				compose.onNodeWithText(context.getString(R.string.screenshots_policy)).assertExists()
 				compose.onNodeWithText(context.getString(R.string.private_favourites)).assertDoesNotExist()
 				compose.onNodeWithText(context.getString(R.string.private_favourites_security)).assertDoesNotExist()
+				compose.onNodeWithText(context.getString(R.string.feed_review_title)).assertDoesNotExist()
+				compose.onNodeWithText(context.getString(R.string.feed_review_summary)).assertDoesNotExist()
 				assertEquals(!locked, session.isUnlocked.value)
 			}
 		}
@@ -347,6 +350,38 @@ class PrivateSanctuaryHostRuntimeTest {
 		assertTrue(security.Change(access).backup(false))
 		assertTrue(security.Change(access).disable(keepPrivate = true))
 		assertFalse(PrivateFavouritesSecurityStore(isolated).includePrivateInBackup)
+	}
+
+	@Test
+	fun feedReviewRequiresFreshPinAndClosesOnRevocation() = withPrivateFixture {
+		val pin = kotlin.random.Random.nextInt(100000, 1000000).toString()
+		assertTrue(security.Change(session.Access()).protection(PrivateFavouritesProtection.PIN, pin))
+		val workspace = Intent(context, FavouritesActivity::class.java)
+			.putExtra(EXTRA_FAVOURITE_SPACE, FavouriteSpace.PRIVATE.dbValue)
+		ActivityScenario.launch<FavouritesActivity>(workspace).use { scenario ->
+			navigate(scenario, R.id.private_nav_settings)
+			awaitWorkspace(scenario, settings = true, fade = true)
+			val title = context.getString(R.string.feed_review_title)
+			val close = context.getString(R.string.feed_review_close)
+			val unlock = context.getString(R.string.unlock_app)
+			compose.onNodeWithText(title).performScrollTo().performClick()
+			compose.onNodeWithText(close).assertDoesNotExist()
+			compose.onNode(hasSetTextAction()).performTextInput("000000")
+			compose.onNodeWithText(unlock).performClick()
+			compose.waitUntil(15_000) { compose.onAllNodes(hasText(context.getString(R.string.wrong_pin))).fetchSemanticsNodes().isNotEmpty() }
+			compose.onNodeWithText(close).assertDoesNotExist()
+			compose.onNodeWithText(context.getString(android.R.string.cancel)).performClick()
+			compose.onNodeWithText(title).performScrollTo().performClick()
+			compose.onNode(hasSetTextAction()).performTextInput(pin)
+			compose.onNodeWithText(unlock).performClick()
+			compose.waitUntil(15_000) { compose.onAllNodes(hasText(close)).fetchSemanticsNodes().isNotEmpty() }
+			scenario.onActivity { security.allowPrivateScreenshots = false }
+			compose.onNodeWithText(close).assertDoesNotExist()
+			compose.onNodeWithText(title).performScrollTo().performClick()
+			compose.onNodeWithText(unlock).assertExists()
+			scenario.onActivity { session.lock(); session.unlock() }
+			await { scenario.state == Lifecycle.State.DESTROYED }
+		}
 	}
 
 	@Test
