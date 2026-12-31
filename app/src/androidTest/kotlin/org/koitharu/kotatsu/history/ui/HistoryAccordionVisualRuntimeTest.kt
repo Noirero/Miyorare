@@ -54,6 +54,7 @@ class HistoryAccordionVisualRuntimeTest {
 		val keys = listOf(
 			MiyorareAppearance.KEY_DESIGN_STYLE,
 			MiyorareAppearance.KEY_THEME_PRESET,
+			MiyorareAppearance.KEY_CUSTOM_ACCENT,
 			MiyorareAppearance.KEY_MODERN_PALETTE_SOURCE,
 		)
 		val saved = keys.associateWith { preferences.getString(it, null) }
@@ -63,12 +64,15 @@ class HistoryAccordionVisualRuntimeTest {
 					Scene("en-light", Configuration.UI_MODE_NIGHT_NO, Locale.ENGLISH, MiyorareThemePreset.MIYORARE, 1f),
 					Scene("id-dark", Configuration.UI_MODE_NIGHT_YES, Locale.forLanguageTag("id-ID"), MiyorareThemePreset.CYAN, 1f),
 					Scene("en-dark-custom-large-font", Configuration.UI_MODE_NIGHT_YES, Locale.ENGLISH, MiyorareThemePreset.CUSTOM, 1.5f),
+					Scene("en-dark-emerald-large-font", Configuration.UI_MODE_NIGHT_YES, Locale.ENGLISH, MiyorareThemePreset.EMERALD, 1.5f),
 				)
 				val paletteIds = mutableSetOf<Int>()
+				val customAndEmerald = mutableSetOf<Int>()
 				for (scene in scenes) {
 					preferences.edit()
 						.putString(MiyorareAppearance.KEY_DESIGN_STYLE, MiyorareDesignStyle.MODERN.name)
 						.putString(MiyorareAppearance.KEY_THEME_PRESET, scene.preset.name)
+						.putString(MiyorareAppearance.KEY_CUSTOM_ACCENT, "#D62232")
 						.putString(MiyorareAppearance.KEY_MODERN_PALETTE_SOURCE, MiyorareModernPaletteSource.MATCH_THEME.name)
 						.commit()
 					val configuration = Configuration(app.resources.configuration).apply {
@@ -82,6 +86,9 @@ class HistoryAccordionVisualRuntimeTest {
 					}
 					val palette = requireNotNull(themed.miyorareViewPaletteFromPreferences())
 					paletteIds += palette.primary
+					if (scene.preset == MiyorareThemePreset.CUSTOM || scene.preset == MiyorareThemePreset.EMERALD) {
+						customAndEmerald += palette.primary
+					}
 					val clicked = mutableListOf<HistoryHeaderAction>()
 					val rows: List<ListModel> = listOf(
 						HistoryAccordionItem(key = "bucket:middle", kind = HistoryAccordionItem.Kind.DAYS_BUCKET,
@@ -139,6 +146,7 @@ class HistoryAccordionVisualRuntimeTest {
 				}
 				assertTrue("Different theme presets should produce different semantic primary colors",
 					paletteIds.size > 1)
+				assertEquals(2, customAndEmerald.size)
 			}
 		} finally {
 			val editor = preferences.edit()

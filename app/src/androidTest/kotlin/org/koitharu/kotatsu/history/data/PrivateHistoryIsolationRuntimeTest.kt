@@ -59,6 +59,91 @@ class PrivateHistoryIsolationRuntimeTest {
 	}
 
 	@Test
+	fun bulkRemovalAndUndoFollowCursorOwnershipInBothDirections() = runBlocking {
+		val dao = database.getHistoryDao()
+		val books = (0..11).map { SampleData.manga.copy(id = 987000L + it, url = "/history/$it") }
+		for (book in books) database.getMangaDao().upsert(book.toEntity())
+		for (space in FavouriteSpace.entries) {
+			val category = favouritesRepository.createCategory("History $space", ListSortOrder.NEWEST, false, false, true, space)
+			// Pairs: no favourite, dual, opposite shelf only, own shelf only, tombstones, unknown.
+			val members = listOf(books[2], books[3], books[5 - space.dbValue], books[6 + space.dbValue])
+			favouritesRepository.updateCategoryMemberships(members, mapOf(category.id to true), space)
+		}
+		val rows = books.mapIndexed { i, book ->
+			val created = listOf(35L, 20L, 10L, 30L, 40L, 40L)[i / 2]
+			val owner = when (i) {
+				10 -> -1
+				11 -> 2
+				else -> i % 2
+			}
+			HistoryEntity(book.id, created, 50L, 1L, 3, 0f, .5f, if (i in 8..9) 60L else 0L, 5, owner)
+		}
+		for (row in rows) dao.insert(row)
+		assertFalse(dao.observeAll(ListSortOrder.NEWEST, emptySet(), 20).first().any { it.history.mangaId == books[1].id })
+		assertFalse(dao.observeAllPrivate(ListSortOrder.NEWEST, emptySet(), 20).first().any { it.history.mangaId == books[0].id })
+		for (space in FavouriteSpace.entries) {
+			suspend fun checkRemoval(expectedPairs: Set<Int>, since: Long? = null, notFavorite: Boolean = false) {
+				val undo = checkNotNull(history.clear(space, since, notFavorite))
+				for ((i, row) in rows.withIndex()) {
+					val current = checkNotNull(dao.findIncludingDeleted(row.mangaId))
+					if (row.space == space.dbValue && i / 2 in expectedPairs) {
+						assertTrue(current.deletedAt > 0L)
+						assertEquals(row, current.copy(deletedAt = 0L))
+					} else assertEquals(row, current)
+				}
+				undo.reverse()
+				for (row in rows) assertEquals(row, dao.findIncludingDeleted(row.mangaId))
+			}
+			checkRemoval(setOf(0, 3), since = 30L)
+			checkRemoval(setOf(0, 1, 3), since = 20L)
+			checkRemoval(setOf(0, 2), notFavorite = true)
+			checkRemoval(setOf(0, 1, 2, 3))
+			PrivateFavouritesIsolation.setDisabled(database, true)
+			try {
+				checkRemoval(setOf(0, 1, 2, 3))
+			} finally {
+				PrivateFavouritesIsolation.setDisabled(database, false)
+			}
+		}
+	}
+
+	@Test
+	fun undoIgnoresPreexistingDeletionsReplacedCursorsAndNewerActions() = runBlocking {
+		val dao = database.getHistoryDao()
+		val normal = FavouriteSpace.NORMAL
+		val hidden = FavouriteSpace.PRIVATE
+		val rows = (0..5).map { i ->
+			val book = SampleData.manga.copy(id = 987100L + i, url = "/undo/$i")
+			database.getMangaDao().upsert(book.toEntity())
+			HistoryEntity(book.id, 1L, 2L, 3L, 4, 0f, .5f, if (i == 3) 8L else 0L, 9,
+				when (i) { 4 -> hidden.dbValue; 5 -> 42; else -> normal.dbValue })
+		}
+		for (row in rows) dao.insert(row)
+		val ids = rows.map { it.mangaId }
+		val first = checkNotNull(history.clear(normal))
+		assertNull(history.delete(ids, normal))
+		dao.updateSpace(ids[1], hidden.dbValue)
+		dao.upsert(rows[2].copy(updatedAt = 20L))
+		val second = checkNotNull(history.delete(ids + ids, normal))
+		val newer = checkNotNull(dao.findIncludingDeleted(ids[2]))
+		assertTrue(newer.deletedAt > 0L)
+		first.reverse()
+		assertEquals(rows[0], dao.find(ids[0]))
+		assertNull(dao.find(ids[1]))
+		assertEquals(hidden.dbValue, dao.findIncludingDeleted(ids[1])?.space)
+		assertEquals(newer, dao.findIncludingDeleted(ids[2]))
+		second.reverse()
+		assertEquals(rows[2].copy(updatedAt = 20L), dao.find(ids[2]))
+		for (i in 3..5) assertEquals(rows[i], dao.findIncludingDeleted(ids[i]))
+		val selected = checkNotNull(history.delete(ids, hidden))
+		assertNull(dao.find(ids[4]))
+		assertEquals(rows[0], dao.find(ids[0]))
+		selected.reverse()
+		assertEquals(rows[4], dao.find(ids[4]))
+		assertNull(dao.find(ids[1]))
+	}
+
+	@Test
 	fun dualMembershipUsesOnlyActiveOwnedProgressAcrossLibraryProjections() = runBlocking {
 		// Downloaded selects canonical rows and excludes the LOCAL source in SampleData.
 		val books = (0..5).map {

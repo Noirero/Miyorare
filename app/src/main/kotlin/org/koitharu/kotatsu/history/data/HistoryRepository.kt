@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import org.koitharu.kotatsu.core.db.DetailsCachePolicy
 import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.core.db.entity.toEntity
 import org.koitharu.kotatsu.core.db.entity.toManga
@@ -321,31 +322,42 @@ class HistoryRepository @Inject constructor(
 		).takeIf { it.isValid() }
 	}
 
-	suspend fun clear() {
-		db.getHistoryDao().clear()
-	}
-
 	suspend fun delete(manga: Manga) = db.withTransaction {
 		db.getHistoryDao().delete(manga.id)
 		mangaRepository.gcChaptersCache(setOf(manga.id))
 	}
 
-	suspend fun deleteAfter(minDate: Long) = db.withTransaction {
-		db.getHistoryDao().deleteAfter(minDate)
-		mangaRepository.gcChaptersCache()
-	}
+	suspend fun clear(space: FavouriteSpace, minDate: Long? = null, notFavorite: Boolean = false) =
+		removeHistory(space, selected = null, minDate, notFavorite)
 
-	suspend fun deleteNotFavorite() = db.withTransaction {
-		db.getHistoryDao().deleteNotFavorite()
-		mangaRepository.gcChaptersCache()
-	}
+	suspend fun delete(ids: Collection<Long>, space: FavouriteSpace) =
+		removeHistory(space, ids.toSet(), minDate = null, notFavorite = false)
 
-	suspend fun delete(ids: Collection<Long>): ReversibleHandle {
-		db.withTransaction {
-			for (id in ids) db.getHistoryDao().delete(id)
-			mangaRepository.gcChaptersCache(ids)
+	private suspend fun removeHistory(
+		space: FavouriteSpace,
+		selected: Set<Long>?,
+		minDate: Long?,
+		notFavorite: Boolean,
+	): ReversibleHandle? = db.withTransaction {
+		val dao = db.getHistoryDao()
+		val owner = space.dbValue
+		val ids = selected?.chunked(500)?.flatMap { dao.selectedRemovalIds(owner, it) }
+			?: dao.removalIds(owner, minDate, notFavorite)
+		if (ids.isEmpty()) return@withTransaction null
+		val stamp = dao.nextDeletionTime()
+		for (chunk in ids.chunked(500)) {
+			check(dao.changeDeletion(chunk, owner, 0L, stamp) == chunk.size)
 		}
-		return ReversibleHandle { recover(ids) }
+		// Keep the existing retention window for range cleanup. Clear-all only marks history.
+		when {
+			selected != null -> mangaRepository.gcChaptersCache(ids)
+			minDate != null || notFavorite -> db.getChaptersDao().gc(ids, DetailsCachePolicy.recentDetailsCutoff())
+		}
+		ReversibleHandle {
+			db.withTransaction {
+				for (chunk in ids.chunked(500)) dao.changeDeletion(chunk, owner, stamp, 0L)
+			}
+		}
 	}
 
 	suspend fun deleteOrSwap(manga: Manga, alternative: Manga?) {
@@ -364,12 +376,6 @@ class HistoryRepository @Inject constructor(
 		return settings.observe(AppSettings.KEY_INCOGNITO_MODE, AppSettings.KEY_INCOGNITO_NSFW)
 			.map { shouldSkip(manga) }
 			.distinctUntilChanged()
-	}
-
-	private suspend fun recover(ids: Collection<Long>) {
-		db.withTransaction {
-			for (id in ids) db.getHistoryDao().recover(id)
-		}
 	}
 
 	private suspend fun HistoryEntity.recoverIfNeeded(manga: Manga): HistoryEntity {
