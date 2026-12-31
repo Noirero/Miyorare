@@ -1241,8 +1241,10 @@ class CategorySetsUiTest {
 						val host = descendants(activity.supportFragmentManager.fragments)
 							.filterIsInstance<FavouritesContainerFragment>().first { it.isResumed }
 						val pager = host.requireView().findViewById<ViewPager2>(R.id.pager)
-						val picker = host.requireView().findViewById<View>(R.id.button_category_picker)
-						ready = pager.isUserInputEnabled == mode.allowsSwipe && picker.isClickable == mode.allowsTap
+						// Normal moves the category row into the activity's shared app bar.
+						val picker = activity.findViewById<View>(R.id.button_category_picker)
+						ready = picker.isShown && pager.isUserInputEnabled == mode.allowsSwipe &&
+							picker.isClickable == mode.allowsTap
 					}
 					ready
 				}
