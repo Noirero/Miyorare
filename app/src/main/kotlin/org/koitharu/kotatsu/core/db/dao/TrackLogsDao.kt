@@ -13,10 +13,17 @@ import org.koitharu.kotatsu.core.db.MangaQueryBuilder
 import org.koitharu.kotatsu.favourites.data.FavouriteCategoryEntity
 import org.koitharu.kotatsu.favourites.data.FavouriteEntity
 import org.koitharu.kotatsu.favourites.data.PrivateFavouriteEntity
-import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
+import org.koitharu.kotatsu.tracker.data.HeldFeedRow
 import org.koitharu.kotatsu.list.domain.ListFilterOption
 import org.koitharu.kotatsu.tracker.data.TrackLogEntity
 import org.koitharu.kotatsu.tracker.data.TrackLogWithManga
+
+private const val NORMAL_LOG = """space = 0 AND (
+	EXISTS(SELECT 1 FROM favourites f WHERE f.manga_id = track_logs.manga_id AND f.deleted_at = 0)
+	OR (NOT EXISTS(SELECT 1 FROM private_favourites p WHERE p.manga_id = track_logs.manga_id AND p.deleted_at = 0)
+	AND NOT EXISTS(SELECT 1 FROM history h WHERE h.manga_id = track_logs.manga_id AND h.space != 0)))"""
+private const val PRIVATE_LOG = """space = 1 AND EXISTS(
+	SELECT 1 FROM private_favourites p WHERE p.manga_id = track_logs.manga_id AND p.deleted_at = 0)"""
 
 @Dao
 abstract class TrackLogsDao : MangaQueryBuilder.ConditionCallback {
@@ -26,7 +33,7 @@ abstract class TrackLogsDao : MangaQueryBuilder.ConditionCallback {
 		filterOptions: Set<ListFilterOption>,
 	): Flow<List<TrackLogWithManga>> = observeAllImpl(
 		MangaQueryBuilder("track_logs", this)
-			.where(PRIVATE_SAFE_CONDITION)
+			.where(NORMAL_LOG)
 			.filters(filterOptions)
 			.limit(limit)
 			.orderBy("created_at DESC, id DESC")
@@ -38,30 +45,41 @@ abstract class TrackLogsDao : MangaQueryBuilder.ConditionCallback {
 		filterOptions: Set<ListFilterOption>,
 	): Flow<List<TrackLogWithManga>> = observeAllImpl(
 		MangaQueryBuilder("track_logs", this)
-			.where("EXISTS(SELECT 1 FROM private_favourites pf WHERE pf.manga_id = track_logs.manga_id AND pf.deleted_at = 0)")
+			.where(PRIVATE_LOG)
 			.filters(filterOptions)
 			.limit(limit)
 			.orderBy("created_at DESC, id DESC")
 			.build(),
 	)
 
-	@Query("DELETE FROM track_logs")
-	abstract suspend fun clear()
+	@Query("DELETE FROM track_logs WHERE $NORMAL_LOG")
+	protected abstract suspend fun clearNormal()
 
-	@Query(
-		"""
-		SELECT * FROM track_logs
-		WHERE EXISTS(SELECT 1 FROM favourite_categories private_isolation_mode WHERE private_isolation_mode.category_id = -2147483000 AND private_isolation_mode.space = -1 AND private_isolation_mode.deleted_at = 0)
-			OR NOT EXISTS(SELECT 1 FROM private_favourites pf WHERE pf.manga_id = track_logs.manga_id AND pf.deleted_at = 0)
-			OR EXISTS(SELECT 1 FROM favourites f WHERE f.manga_id = track_logs.manga_id AND f.deleted_at = 0)
-		""",
-	)
+	@Query("INSERT OR IGNORE INTO feed_deletions SELECT event_id FROM track_logs WHERE $NORMAL_LOG AND (:id IS NULL OR id = :id)")
+	protected abstract suspend fun recordDeletion(id: Long?)
+
+	@Transaction
+	open suspend fun clear() {
+		recordDeletion(null)
+		clearNormal()
+	}
+
+	@Query("SELECT identity FROM feed_deletions")
+	abstract suspend fun deletions(): List<String>
+
+	@Query("DELETE FROM feed_deletions WHERE identity = :identity")
+	abstract suspend fun undoDeletion(identity: String)
+
+	@Insert(onConflict = OnConflictStrategy.IGNORE)
+	abstract suspend fun hold(row: HeldFeedRow)
+
+	@Query("SELECT * FROM track_logs WHERE $NORMAL_LOG")
 	abstract suspend fun findAllForSync(): List<TrackLogEntity>
 
 	@Query(
 		"""
 		SELECT * FROM track_logs AS item
-		WHERE $NORMAL_EXPORT_OWNER
+		WHERE space = 0 AND $NORMAL_EXPORT_OWNER
 		ORDER BY id
 		LIMIT :limit
 		""",
@@ -71,7 +89,7 @@ abstract class TrackLogsDao : MangaQueryBuilder.ConditionCallback {
 	@Query(
 		"""
 		SELECT * FROM track_logs AS item
-		WHERE id > :afterId
+		WHERE id > :afterId AND space = 0
 			AND $NORMAL_EXPORT_OWNER
 		ORDER BY id
 		LIMIT :limit
@@ -85,57 +103,71 @@ abstract class TrackLogsDao : MangaQueryBuilder.ConditionCallback {
 	@Query("SELECT * FROM track_logs WHERE manga_id = :mangaId ORDER BY id")
 	abstract suspend fun findAllForManga(mangaId: Long): List<TrackLogEntity>
 
-	@Insert(onConflict = OnConflictStrategy.REPLACE)
+	@Insert
 	abstract suspend fun insert(entity: TrackLogEntity): Long
 
-	@Query("DELETE FROM track_logs WHERE id = :id")
-	abstract suspend fun delete(id: Long)
+	@Query("UPDATE track_logs SET manga_id = :target, chapter_ids = :chapters WHERE id = :id")
+	abstract suspend fun rekey(id: Long, target: Long, chapters: String)
+
+	@Query("SELECT * FROM track_logs WHERE event_id = :eventId")
+	abstract suspend fun findEvent(eventId: String): TrackLogEntity?
+
+	@Query("DELETE FROM track_logs WHERE id = :id AND space = :space AND (($NORMAL_LOG) OR ($PRIVATE_LOG))")
+	protected abstract suspend fun deleteOwned(id: Long, space: Int): Int
+
+	@Transaction
+	open suspend fun delete(id: Long, space: Int = 0): Int {
+		if (space == 0) recordDeletion(id)
+		return deleteOwned(id, space)
+	}
 
 	@Query("SELECT * FROM track_logs WHERE id = :id")
 	abstract suspend fun findById(id: Long): TrackLogEntity?
 
-	@Query("UPDATE track_logs SET unread = 0 WHERE manga_id = :mangaId AND unread = 1")
-	abstract suspend fun markAsRead(mangaId: Long)
+	@Query("UPDATE track_logs SET unread = 0 WHERE manga_id = :mangaId AND unread = 1 AND space = :space AND space IN (0,1)")
+	abstract suspend fun markAsRead(mangaId: Long, space: Int = 0)
 
-	@Query("SELECT id FROM track_logs WHERE manga_id = :mangaId AND unread = 1")
-	abstract suspend fun findUnreadIds(mangaId: Long): LongArray
+	@Query("SELECT id FROM track_logs WHERE manga_id = :mangaId AND unread = 1 AND space = :space AND space IN (0,1)")
+	abstract suspend fun findUnreadIds(mangaId: Long, space: Int = 0): LongArray
 
-	@Query("SELECT * FROM track_logs WHERE manga_id = :mangaId AND unread = 1")
-	abstract suspend fun findUnreadByManga(mangaId: Long): List<TrackLogEntity>
+	@Query("SELECT * FROM track_logs WHERE manga_id = :mangaId AND unread = 1 AND space = :space AND space IN (0,1)")
+	abstract suspend fun findUnreadByManga(mangaId: Long, space: Int = 0): List<TrackLogEntity>
 
-	@Query("UPDATE track_logs SET unread = 0 WHERE id = :id")
-	abstract suspend fun markLogAsRead(id: Long)
+	@Query("UPDATE track_logs SET unread = 0 WHERE id = :id AND space = :space AND space IN (0,1)")
+	abstract suspend fun markLogAsRead(id: Long, space: Int = 0)
 
-	@Query("UPDATE track_logs SET unread = 1 WHERE id IN (:ids)")
-	abstract suspend fun markUnread(ids: Collection<Long>)
+	@Query("UPDATE track_logs SET unread = 1 WHERE id IN (:ids) AND space = :space AND space IN (0,1)")
+	abstract suspend fun markUnread(ids: Collection<Long>, space: Int = 0)
 
-	@Query("DELETE FROM track_logs WHERE manga_id NOT IN (SELECT manga_id FROM tracks)")
+	@Query("DELETE FROM track_logs WHERE $NORMAL_LOG AND manga_id NOT IN (SELECT manga_id FROM tracks)")
 	abstract suspend fun gc()
 
-	@Query("DELETE FROM track_logs WHERE id IN (SELECT id FROM track_logs ORDER BY created_at DESC, id DESC LIMIT -1 OFFSET :size)")
-	abstract suspend fun trim(size: Int)
+	@Query("SELECT COUNT(*) FROM track_logs")
+	abstract suspend fun physicalSize(): Int
 
-	@Query(
-		"""
-		SELECT COUNT(*) FROM track_logs
-		WHERE EXISTS(SELECT 1 FROM favourite_categories private_isolation_mode WHERE private_isolation_mode.category_id = -2147483000 AND private_isolation_mode.space = -1 AND private_isolation_mode.deleted_at = 0)
-			OR NOT EXISTS(SELECT 1 FROM private_favourites pf WHERE pf.manga_id = track_logs.manga_id AND pf.deleted_at = 0)
-			OR EXISTS(SELECT 1 FROM favourites f WHERE f.manga_id = track_logs.manga_id AND f.deleted_at = 0)
-		""",
-	)
+	@Query("""SELECT id FROM track_logs WHERE space = :space AND (($NORMAL_LOG) OR ($PRIVATE_LOG))
+		ORDER BY created_at, id LIMIT :limit""")
+	protected abstract suspend fun oldest(space: Int, limit: Int): List<Long>
+
+	@Query("DELETE FROM track_logs WHERE id IN (:ids) AND space = :space AND space IN (0,1)")
+	protected abstract suspend fun evict(ids: List<Long>, space: Int)
+
+	/** Reserve the entire slot or evict nothing. Caller holds the insertion transaction. */
+	@Transaction
+	open suspend fun trim(size: Int, space: Int = 0): Boolean {
+		require(space in 0..1 && size >= 0)
+		val excess = physicalSize() - size
+		if (excess <= 0) return true
+		val victims = oldest(space, excess)
+		if (victims.size != excess) return false
+		for (batch in victims.chunked(500)) evict(batch, space)
+		return true
+	}
+
+	@Query("SELECT COUNT(*) FROM track_logs WHERE $NORMAL_LOG")
 	abstract suspend fun count(): Int
 
-	@Query(
-		"""
-		SELECT COUNT(*) FROM track_logs
-		WHERE unread = 1
-			AND (
-				EXISTS(SELECT 1 FROM favourite_categories private_isolation_mode WHERE private_isolation_mode.category_id = -2147483000 AND private_isolation_mode.space = -1 AND private_isolation_mode.deleted_at = 0)
-				OR NOT EXISTS(SELECT 1 FROM private_favourites pf WHERE pf.manga_id = track_logs.manga_id AND pf.deleted_at = 0)
-				OR EXISTS(SELECT 1 FROM favourites f WHERE f.manga_id = track_logs.manga_id AND f.deleted_at = 0)
-			)
-		""",
-	)
+	@Query("SELECT COUNT(*) FROM track_logs WHERE unread = 1 AND $NORMAL_LOG")
 	abstract fun observeUnreadCount(): Flow<Int>
 
 	@Transaction
@@ -155,10 +187,4 @@ abstract class TrackLogsDao : MangaQueryBuilder.ConditionCallback {
 		else -> null
 	}
 
-	private companion object {
-		val PRIVATE_SAFE_CONDITION =
-			"(" + PrivateFavouritesIsolation.DISABLED_MARKER_EXISTS_SQL +
-				" OR NOT EXISTS(SELECT 1 FROM private_favourites pf WHERE pf.manga_id = track_logs.manga_id AND pf.deleted_at = 0) " +
-				"OR EXISTS(SELECT 1 FROM favourites f WHERE f.manga_id = track_logs.manga_id AND f.deleted_at = 0))"
-	}
 }

@@ -83,6 +83,7 @@ class MangaListMapper @Inject constructor(
 		val unreadSnapshot = getUnreadSnapshot(manga, mode, options, flags, space)
 		manga.mapTo(destination) {
 			toListModelImpl(
+				space = space,
 				manga = it,
 				mode = mode,
 				options = if (sources[it.id] == it.source.name) options else options and SAVED.inv(),
@@ -205,6 +206,7 @@ class MangaListMapper @Inject constructor(
 	}
 
 	private suspend fun toCompactListModel(
+		space: FavouriteSpace,
 		manga: Manga,
 		@Options options: Int,
 		override: MangaOverride?,
@@ -212,11 +214,12 @@ class MangaListMapper @Inject constructor(
 		manga = manga,
 		override = override,
 		subtitle = manga.tags.joinToString(", ") { it.title },
-		counter = getCounter(manga.id, options),
+		counter = getCounter(manga.id, options, space),
 		isFavorite = isFavorite(manga.id, options),
 	)
 
 	private suspend fun toDetailedListModel(
+		space: FavouriteSpace,
 		manga: Manga,
 		@Options options: Int,
 		override: MangaOverride?,
@@ -225,7 +228,7 @@ class MangaListMapper @Inject constructor(
 		subtitle = manga.altTitles.firstOrNull(),
 		manga = manga,
 		override = override,
-		counter = getCounter(manga.id, options),
+		counter = getCounter(manga.id, options, space),
 		progress = getProgress(manga.id, options, chapterReadingProgress),
 		isFavorite = isFavorite(manga.id, options),
 		isSaved = options.isBadgeEnabled(SAVED),
@@ -233,6 +236,7 @@ class MangaListMapper @Inject constructor(
 	)
 
 	private suspend fun toGridModel(
+		space: FavouriteSpace,
 		manga: Manga,
 		@Options options: Int,
 		override: MangaOverride?,
@@ -242,7 +246,7 @@ class MangaListMapper @Inject constructor(
 	) = MangaGridModel(
 		manga = manga,
 		override = override,
-		counter = getCounter(manga.id, options),
+		counter = getCounter(manga.id, options, space),
 		progress = getProgress(manga.id, options, chapterReadingProgress),
 		isFavorite = isFavorite(manga.id, options),
 		isSaved = options.isBadgeEnabled(SAVED),
@@ -259,16 +263,17 @@ class MangaListMapper @Inject constructor(
 		override: MangaOverride?,
 		unreadCount: Int?,
 		chapterReadingProgress: ReadingProgress?,
+		space: FavouriteSpace = FavouriteSpace.NORMAL,
 	): MangaListModel = when (mode) {
-		ListMode.LIST -> toCompactListModel(manga, options, override)
-		ListMode.DETAILED_LIST -> toDetailedListModel(manga, options, override, chapterReadingProgress)
-		ListMode.GRID -> toGridModel(manga, options, override, false, unreadCount, chapterReadingProgress)
-		ListMode.COVER_ONLY -> toGridModel(manga, options, override, true, unreadCount, chapterReadingProgress)
+		ListMode.LIST -> toCompactListModel(space, manga, options, override)
+		ListMode.DETAILED_LIST -> toDetailedListModel(space, manga, options, override, chapterReadingProgress)
+		ListMode.GRID -> toGridModel(space, manga, options, override, false, unreadCount, chapterReadingProgress)
+		ListMode.COVER_ONLY -> toGridModel(space, manga, options, override, true, unreadCount, chapterReadingProgress)
 	}
 
-	private suspend fun getCounter(mangaId: Long, @Options options: Int): Int {
+	private suspend fun getCounter(mangaId: Long, @Options options: Int, space: FavouriteSpace): Int {
 		return if (options.isBadgeEnabled(COUNTER) && settings.isTrackerEnabled) {
-			trackingRepository.getNewChaptersCount(mangaId)
+			trackingRepository.getNewChaptersCount(mangaId, space)
 		} else {
 			0
 		}

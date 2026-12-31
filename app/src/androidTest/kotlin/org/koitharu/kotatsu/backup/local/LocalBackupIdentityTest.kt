@@ -115,6 +115,8 @@ import org.koitharu.kotatsu.stats.data.StatsEntity
 import org.koitharu.kotatsu.stats.data.StatsRepository
 import org.koitharu.kotatsu.stats.ui.StatsViewModel
 import org.koitharu.kotatsu.sync.data.model.SyncFavourite
+import org.koitharu.kotatsu.sync.data.model.SyncFeedEntry
+import org.koitharu.kotatsu.sync.data.model.SyncTrack
 import org.koitharu.kotatsu.sync.data.model.SyncConfig
 import org.koitharu.kotatsu.sync.data.model.SyncContent
 import org.koitharu.kotatsu.sync.data.model.SyncHistory
@@ -987,8 +989,10 @@ class LocalBackupIdentityTest {
 			))
 			database.getPreferencesDao().upsert(MangaPrefsEntity(id, 1, 0f, 0f, false, false, false, "Override$id", null, null))
 			database.getBookmarksDao().upsert(listOf(BookmarkEntity(id, id, chapter, 1, 0, "/image/$id", 1, 0f, "Note$id")))
-			database.getTracksDao().upsert(TrackEntity(id, chapter, 1, 1, 1, 0, null))
-			database.getTrackLogsDao().insert(TrackLogEntity(mangaId = id, chapters = "Feed$id", createdAt = 1, isUnread = true))
+			database.getTracksDao().upsert(TrackEntity(id, chapter, 1, 1, 1, 0, null, feedSpace = 0))
+			database.getTrackLogsDao().insert(TrackLogEntity(mangaId = id, chapters = "Feed$id", createdAt = 1, isUnread = true, space = 0))
+			for (space in listOf(-1, 1)) database.getTrackLogsDao().insert(
+				TrackLogEntity(mangaId = id, chapters = "Protected$id", createdAt = 1, isUnread = true, space = space))
 			database.getScrobblingDao().upsert(ScrobblingEntity(5, 3, id, 4, null, 1, "Link$id", 0f))
 			database.getStatsDao().upsert(StatsEntity(id, 1, 500, 1))
 		}
@@ -1002,10 +1006,39 @@ class LocalBackupIdentityTest {
 				assertTrue(section.name, id.toString() in entries.getValue(section.entryName))
 			}
 			val feed = entries.getValue(BackupSection.FEED.entryName)
+			assertFalse("Protected" in feed)
+			assertTrue("\"logs_v2\"" in feed && "\"tracks_v2\"" in feed && "\"logs\":" !in feed)
 			assertTrue("Feed$id" in feed && (id + 100).toString() in feed)
 		}
 		assertTrue(publicId.toString() in entries.getValue(BackupSection.HISTORY.entryName))
 		assertFalse(dualId.toString() in entries.getValue(BackupSection.HISTORY.entryName))
+	}
+
+	@Test
+	fun mixedFeedArchiveHoldsUnassignedRowsWithoutImportingTheirCounters() = runTest {
+		val id = 890009900L
+		database.getMangaDao().upsert(manga(id, "Fixture", "/fixture/$id"))
+		val title = MangaBackup(checkNotNull(database.getMangaDao().find(id)))
+		val json = Json { encodeDefaults = true }
+		fun log(owner: Int, name: String) = json.encodeToString(SyncFeedEntry.serializer(),
+			SyncFeedEntry( id, name, "41", 1, true, title, owner, java.util.UUID.randomUUID().toString()))
+		val legacy = json.encodeToString(SyncTrack.serializer(), SyncTrack(id, 41, 90, 1, 1, 0, manga = title))
+		val archive = ByteArrayOutputStream()
+		ZipOutputStream(archive).use { zip ->
+			zip.putNextEntry(ZipEntry(BackupSection.FEED.entryName))
+			zip.write("""{"tracks":[$legacy],"logs":[${log(0, "old")}],
+				"logs_v2":[${log(0, "normal")},${log(-1, "unknown")},${log(1, "private")}]}""".toByteArray())
+		}
+		repeat(2) {
+			ZipInputStream(archive.toByteArray().inputStream()).use {
+				assertTrue(repository.restoreBackup(it, setOf(BackupSection.FEED), null).failures.isEmpty())
+			}
+			assertEquals(listOf("normal"), database.getTrackLogsDao().findAllForManga(id).map { it.chapters })
+			assertEquals(0, database.getTracksDao().findNewChapters(id))
+			database.openHelper.writableDatabase.query("SELECT COUNT(*) FROM feed_quarantine").use {
+				check(it.moveToFirst()); assertEquals(4, it.getInt(0))
+			}
+		}
 	}
 
 	@Test

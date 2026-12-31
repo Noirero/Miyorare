@@ -431,7 +431,7 @@ class DetailsLoadUseCase @Inject constructor(
 		}
 
 		runCatchingCancellable {
-			checkNewChaptersUseCase.get().invoke(remoteDetails)
+			checkNewChaptersUseCase.get().invoke(remoteDetails, favouriteSpace ?: FavouriteSpace.NORMAL)
 		}.onFailure { e ->
 			e.printStackTraceDebug()
 		}

@@ -390,7 +390,7 @@ abstract class PrivateFavouritesDao : MangaQueryBuilder.ConditionCallback {
 
 	override fun getCondition(option: ListFilterOption): String? = when (option) {
 		ListFilterOption.Macro.COMPLETED -> FavouriteSpace.PRIVATE.progressCondition(ListFilterOption.ReadingProgress.COMPLETED)
-		ListFilterOption.Macro.NEW_CHAPTERS -> "(SELECT chapters_new FROM tracks WHERE tracks.manga_id = private_favourites.manga_id) > 0"
+		ListFilterOption.Macro.NEW_CHAPTERS -> "(SELECT count FROM feed_counters WHERE space = 1 AND manga_id = private_favourites.manga_id) > 0"
 		ListFilterOption.Macro.NSFW -> "manga.nsfw = 1"
 		is ListFilterOption.ReadingProgress -> FavouriteSpace.PRIVATE.progressCondition(option)
 		is ListFilterOption.Tag -> "EXISTS(SELECT * FROM manga_tags WHERE private_favourites.manga_id = manga_tags.manga_id AND tag_id = ${option.tagId})"

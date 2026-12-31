@@ -16,7 +16,6 @@ import org.koitharu.kotatsu.parsers.model.MangaChapter
 import org.koitharu.kotatsu.parsers.model.MangaSource
 import org.koitharu.kotatsu.scrobbling.common.data.ScrobblingEntity
 import org.koitharu.kotatsu.tracker.data.TrackEntity
-import org.koitharu.kotatsu.tracker.data.TrackLogEntity
 import javax.inject.Inject
 
 /**
@@ -162,16 +161,7 @@ class KotatsuMangaMigrator @Inject constructor(
 					.joinToString("\n") { raw ->
 						raw.toLongOrNull()?.let(::migrateChapterId)?.toString() ?: raw
 					}
-				logsDao.insert(
-					TrackLogEntity(
-						id = log.id,
-						mangaId = newId,
-						chapters = log.chapters,
-						chapterIds = migratedChapterIds,
-						createdAt = log.createdAt,
-						isUnread = log.isUnread,
-					),
-				)
+				logsDao.rekey(log.id, newId, migratedChapterIds)
 			}
 
 			// Preserve download discovery/ownership rows. Paths remain valid because re-keying changes
@@ -222,6 +212,7 @@ class KotatsuMangaMigrator @Inject constructor(
 
 			// tracker
 			val tracksDao = database.getTracksDao()
+			tracksDao.rekeyProtectedCounters(oldId, newId)
 			tracksDao.find(oldId)?.let { t ->
 				tracksDao.upsert(
 					TrackEntity(
@@ -232,6 +223,7 @@ class KotatsuMangaMigrator @Inject constructor(
 						lastChapterDate = t.lastChapterDate,
 						lastResult = t.lastResult,
 						lastError = t.lastError,
+						feedSpace = t.feedSpace,
 					),
 				)
 			}

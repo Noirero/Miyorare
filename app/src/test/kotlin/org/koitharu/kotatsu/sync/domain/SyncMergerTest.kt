@@ -112,7 +112,7 @@ class SyncMergerTest {
 	}
 
 	@Test
-	fun `partially readable v6 contributes safe rows alongside canonical but cannot replace it`() {
+	fun `partially readable snapshot contributes safe rows alongside canonical but cannot replace it`() {
 		val good = ReaderJourneyBackup(11, 12, false, 0, 1, 10, 1, 1, true)
 		val bad = ReaderJourneyBackup(13, 14, false, 0, 1, 999, 1, 1, true)
 		val damaged = SyncSnapshot(readerJourney = listOf(good, bad), stats = listOf(StatsBackup(11, 1, 500, 5, 1, true)))
@@ -253,6 +253,28 @@ class SyncMergerTest {
 
 		assertSame(remote, categories.single())
 		assertSame(remoteFavourites, favourites)
+	}
+
+	@Test
+	fun `legacy private and withheld events never arbitrate or upload as Normal`() {
+		val normal = feed("shared")
+		val old = SyncSnapshot(schemaVersion = 6, feed = listOf(normal))
+		assertFalse(old.canReplace())
+		assertTrue(old.normalFeedOnly().feed.isEmpty())
+		val unknown = SyncFeedEntry(MANGA_ID, "legacy", createdAt = 10, isUnread = false, manga = manga())
+		val hidden = SyncFeedEntry(MANGA_ID, "private", createdAt = 10, isUnread = false,
+			manga = manga(), space = 1, eventId = normal.eventId)
+		val mixed = SyncSnapshot(feed = listOf(normal, hidden, unknown),
+			tracks = listOf(SyncTrack(MANGA_ID, 1, 99, 3, 4, 0, manga = manga())))
+		assertSame(normal, SyncMerger.mergeFeed(listOf(normal), listOf(hidden, unknown)).single())
+		assertTrue(mixed.normalFeedOnly(setOf(MANGA_ID)).feed.isEmpty())
+		val bytes = Json { encodeDefaults = true }.encodeDrivePayload(mixed, emptySet())
+		val received = Json.decodeFromString<SyncSnapshot>(bytes.decodeToString())
+		assertEquals(7, received.schemaVersion)
+		assertTrue(received.tracks.isEmpty())
+		assertEquals(normal.eventId, received.feed.single().eventId)
+		assertEquals(1, SyncMerger.mergeFeed(emptyList(), received.feed, setOf("$MANGA_ID:shared")).size)
+		assertTrue(SyncMerger.mergeFeed(emptyList(), received.feed, setOf(normal.eventId)).isEmpty())
 	}
 
 	@Test
@@ -407,6 +429,8 @@ class SyncMergerTest {
 		createdAt: Long = 100L,
 		unread: Boolean = true,
 	) = SyncFeedEntry(
+		space = 0,
+		eventId = java.util.UUID.nameUUIDFromBytes(chapters.lines().map { it.trim().lowercase() }.sorted().toString().toByteArray()).toString(),
 		mangaId = MANGA_ID,
 		chapters = chapters,
 		chapterIds = chapterIds,
