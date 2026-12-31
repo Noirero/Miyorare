@@ -75,6 +75,7 @@ import org.koitharu.kotatsu.core.ui.isPrivateFavouritesHost
 import org.koitharu.kotatsu.core.ui.miyorareViewPaletteFromPreferences
 import org.koitharu.kotatsu.core.util.ext.putAll
 import org.koitharu.kotatsu.explore.ui.adapter.ExploreAdapter
+import org.koitharu.kotatsu.explore.ui.adapter.ExploreSourceLanguageHeaderPayload
 import org.koitharu.kotatsu.explore.ui.model.MangaSourceItem
 import org.koitharu.kotatsu.favourites.data.EXTRA_FAVOURITE_SPACE
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
@@ -84,6 +85,7 @@ import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesProtection
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSecurityStore
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSession
 import org.koitharu.kotatsu.list.ui.model.EmptyState
+import org.koitharu.kotatsu.list.ui.model.ListHeader
 import org.koitharu.kotatsu.main.ui.protect.ProtectActivity
 import org.koitharu.kotatsu.mihon.model.MihonMangaSource
 import org.koitharu.kotatsu.scrobbling.discord.DiscordPrivateBehaviour
@@ -215,18 +217,32 @@ class PrivateSanctuaryHostRuntimeTest {
 					assertFalse(field.isSaveEnabled)
 					adapter = it.findViewById<ViewGroup>(R.id.pager).descendants
 						.filterIsInstance<RecyclerView>().mapNotNull { view -> view.adapter as? ExploreAdapter }.first()
+					adapter.sourcesExpanded = true
 					adapter.submitSourceItems(rows)
-					field.setText("  mApLe ")
 				}
 				fun visible() = adapter.items.filterIsInstance<MangaSourceItem>()
+				fun groups() = adapter.items.filterIsInstance<ListHeader>()
+					.mapNotNull { it.payload as? ExploreSourceLanguageHeaderPayload }
+				// Only the preferred language starts expanded. Search reveals matches in both groups.
+				until { groups().sumOf { group -> group.sourceCount } == rows.size }
+				lateinit var originalGroups: List<ExploreSourceLanguageHeaderPayload>
+				lateinit var originalRows: List<MangaSourceItem>
+				scenario.onActivity { activity ->
+					originalGroups = groups()
+					originalRows = visible()
+					assertEquals(2, originalGroups.size)
+					assertEquals(1, originalGroups.count { it.expanded })
+					checkNotNull(activity.input()).setText("  mApLe ")
+				}
 				until { visible().toSet() == rows.take(2).toSet() }
 				scenario.onActivity { checkNotNull(it.input()).setText("missing") }
 				until { visible().isEmpty() && adapter.items.any { row -> row is EmptyState } }
 				scenario.onActivity {
 					val row = checkNotNull(it.input()).parent as ViewGroup
 					row.descendants.single { child -> child.contentDescription == context.getString(R.string.clear) }.performClick()
+					assertTrue(checkNotNull(it.input()).text.isNullOrEmpty())
 				}
-				until { visible().toSet() == rows.toSet() }
+				until { groups() == originalGroups && visible() == originalRows }
 				scenario.onActivity { checkNotNull(it.input()).setText("Birch") }
 				until { visible() == rows.takeLast(1) }
 				scenario.onActivity {
@@ -234,7 +250,7 @@ class PrivateSanctuaryHostRuntimeTest {
 					assertTrue(it.input() == null)
 					assertEquals(R.id.private_nav_explore, it.findViewById<BottomNavigationView>(R.id.private_workspace_navigation).selectedItemId)
 				}
-				until { visible().toSet() == rows.toSet() }
+				until { groups() == originalGroups && visible() == originalRows }
 			}
 		}
 	}
