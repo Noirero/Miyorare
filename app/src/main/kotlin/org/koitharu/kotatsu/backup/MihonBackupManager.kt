@@ -166,6 +166,8 @@ class MihonBackupManager @Inject constructor(
     val undecodedAppPreferences: Int = 0,
     val undecodedSourcePreferences: Int = 0,
     val undecodedExtensionRepos: Int = 0,
+    val skippedSourcePreferenceGroups: Int = 0,
+    val skippedExtensionRepos: Int = 0,
   ) {
     val hasCompatibilityWarnings: Boolean
       get() = missingSources.isNotEmpty() || missingTrackers.isNotEmpty() ||
@@ -177,6 +179,10 @@ class MihonBackupManager @Inject constructor(
       if (restoredSettingsCount > 0 || skippedSettingsCount > 0) {
         append('\n')
         append(context.getString(R.string.restore_report_app_settings, restoredSettingsCount, skippedSettingsCount))
+      }
+      if (skippedSourcePreferenceGroups > 0 || skippedExtensionRepos > 0) {
+        append('\n')
+        append(context.getString(R.string.restore_report_skipped_global_settings, skippedSourcePreferenceGroups, skippedExtensionRepos))
       }
       if (restoredTrackingCount > 0 || missingTrackers.isNotEmpty()) {
         append('\n')
@@ -392,7 +398,9 @@ class MihonBackupManager @Inject constructor(
   ): RestoreReport {
     return withContext(Dispatchers.IO) {
       val scan = scanBackup(uri, options)
-      runCatching { mihonExtensionManager.ensureReady() }
+      if (options.libraryEntries || target == MihonRestoreTarget.NORMAL) {
+        runCatching { mihonExtensionManager.ensureReady() }
+      }
       val accumulator = buildDiagnostics(scan, options, writeState)
 
       if (options.libraryEntries) {
@@ -413,6 +421,16 @@ class MihonBackupManager @Inject constructor(
         if (target == MihonRestoreTarget.NORMAL) {
           removeEmptyReadLaterCategory()
         }
+      }
+
+      // Default options select every section. Only a Normal import may write shared settings.
+      if (target != MihonRestoreTarget.NORMAL) {
+        applyRestoredUiState(accumulator)
+        return@withContext accumulator.toReport().copy(
+          skippedSettingsCount = scan.preferences.size + scan.undecodedAppPreferences,
+          skippedSourcePreferenceGroups = scan.sourcePreferences.size,
+          skippedExtensionRepos = scan.extensionRepos.size,
+        )
       }
 
       if (options.appSettings) {
