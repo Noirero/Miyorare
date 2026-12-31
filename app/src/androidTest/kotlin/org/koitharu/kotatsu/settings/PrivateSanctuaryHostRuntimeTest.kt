@@ -1,5 +1,7 @@
 package org.koitharu.kotatsu.settings
 
+import android.app.Activity
+import android.app.Instrumentation
 import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.ActivityInfo
@@ -51,6 +53,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.backup.MihonRestoreTarget
+import org.koitharu.kotatsu.backup.local.ui.restore.RestoreDialogFragment
 import org.koitharu.kotatsu.core.nav.AppRouter
 import org.koitharu.kotatsu.core.network.BaseHttpClient
 import org.koitharu.kotatsu.core.prefs.AppSettings
@@ -75,6 +78,8 @@ import org.koitharu.kotatsu.scrobbling.discord.DiscordPrivateBehaviour
 import org.koitharu.kotatsu.settings.search.SettingsSearchHelper
 import java.io.File
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 import javax.inject.Inject
 import javax.inject.Provider
 
@@ -528,6 +533,67 @@ class PrivateSanctuaryHostRuntimeTest {
 	}
 
 	@Test
+	fun mixedZipOffersPrivateRestoreOnlyInTheLiveWorkspace() = withPrivateFixture {
+		val archive = File.createTempFile("mixed_", ".zip", context.cacheDir)
+		val uri = Uri.fromFile(archive)
+		val monitor = object : Instrumentation.ActivityMonitor() {
+			override fun onStartActivity(intent: Intent): Instrumentation.ActivityResult? {
+				if (intent.action != Intent.ACTION_OPEN_DOCUMENT) return null
+				return Instrumentation.ActivityResult(Activity.RESULT_OK, Intent().setData(uri))
+			}
+		}
+		instrumentation.addMonitor(monitor)
+		try {
+			ZipOutputStream(archive.outputStream()).use { out ->
+				fun entry(name: String, data: String) {
+					out.putNextEntry(ZipEntry(name))
+					out.write(data.encodeToByteArray())
+					out.closeEntry()
+				}
+				entry("index", """[{"app_id":"org.noirero.miyorare","app_version":1,"created_at":1}]""")
+				entry("miyorare_metadata", "1")
+				entry("history", "[]")
+				entry("private_favourites", """{"categories":[],"favourites":[]}""")
+			}
+			val title = context.getString(R.string.private_favourites_restore)
+			val prompt = context.getString(R.string.private_zip_confirm)
+			fun waitFor(text: String) {
+				compose.waitUntil(5000) { compose.onAllNodes(hasText(text)).fetchSemanticsNodes().isNotEmpty() }
+			}
+			ActivityScenario.launch<SettingsActivity>(Intent(context, SettingsActivity::class.java)).use { scenario ->
+				scenario.onActivity { RestoreDialogFragment.show(it.supportFragmentManager, uri) }
+				waitFor(context.getString(R.string.backup_include_source_settings))
+				compose.onNodeWithText(title).assertDoesNotExist()
+				compose.onNodeWithText(context.getString(R.string.private_favourites_restore_summary)).assertDoesNotExist()
+			}
+			val workspace = Intent(context, FavouritesActivity::class.java)
+				.putExtra(EXTRA_FAVOURITE_SPACE, FavouriteSpace.PRIVATE.dbValue)
+			ActivityScenario.launch<FavouritesActivity>(workspace).use { scenario ->
+				navigate(scenario, R.id.private_nav_settings)
+				awaitWorkspace(scenario, settings = true, fade = true)
+				fun choose() {
+					compose.onNodeWithText(title).performScrollTo().performClick()
+					waitFor(prompt)
+				}
+				choose()
+				compose.onNodeWithText(context.getString(android.R.string.cancel)).performClick()
+				compose.onNodeWithText(prompt).assertDoesNotExist()
+				choose()
+				compose.onNodeWithText(context.getString(R.string.restore_backup)).performClick()
+				waitFor(context.getString(R.string.restore_report_completed))
+				compose.onNodeWithText(context.getString(android.R.string.ok)).performClick()
+				choose()
+				scenario.onActivity { session.lock(); session.unlock() }
+				await { scenario.state == Lifecycle.State.DESTROYED }
+				assertFalse(security.includePrivateInBackup)
+			}
+		} finally {
+			instrumentation.removeMonitor(monitor)
+			archive.delete()
+		}
+	}
+
+	@Test
 	fun staleBackupConfirmationCannotEnableBackupInANewSession() = withPrivateFixture {
 		val workspace = Intent(context, FavouritesActivity::class.java)
 			.putExtra(EXTRA_FAVOURITE_SPACE, FavouriteSpace.PRIVATE.dbValue)
@@ -560,14 +626,15 @@ class PrivateSanctuaryHostRuntimeTest {
 				navigate(scenario, R.id.private_nav_settings)
 				awaitWorkspace(scenario, settings = true, fade = false)
 				val layouts = mutableListOf<TextLayoutResult>()
-				for (id in listOf(R.string.private_download_notification_details_summary, R.string.discord_private_behaviour_summary)) {
+				for (id in listOf(R.string.private_download_notification_details_summary, R.string.discord_private_behaviour_summary,
+					R.string.private_favourites_restore_summary)) {
 					compose.onNodeWithText(context.getString(id), useUnmergedTree = true)
 						.performScrollTo().performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
 				}
 				scenario.onActivity {
 					val nav = it.findViewById<BottomNavigationView>(R.id.private_workspace_navigation)
 					val expected = checkNotNull(it.miyorareViewPaletteFromPreferences()).onSurfaceVariant
-					assertEquals(listOf(expected, expected), layouts.map { layout -> layout.layoutInput.style.color.toArgb() })
+					assertEquals(listOf(expected, expected, expected), layouts.map { layout -> layout.layoutInput.style.color.toArgb() })
 					val checked = intArrayOf(android.R.attr.state_checked)
 					val actual = checkNotNull(nav.itemIconTintList).getColorForState(checked, 0)
 					assertEquals(checkNotNull(it.miyorareViewPaletteFromPreferences()).primary, actual)

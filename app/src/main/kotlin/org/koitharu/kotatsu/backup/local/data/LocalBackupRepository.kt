@@ -8,7 +8,9 @@ import androidx.core.content.edit
 import androidx.room.withTransaction
 import dagger.Reusable
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.FlowCollector
@@ -61,7 +63,6 @@ import org.koitharu.kotatsu.backup.local.domain.BackupSection
 import org.koitharu.kotatsu.backup.local.domain.CustomCoverCodec
 import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.core.prefs.AppSettings
-import org.koitharu.kotatsu.core.prefs.isMangaPinOrder
 import org.koitharu.kotatsu.download.domain.DownloadDestinationStore
 import org.koitharu.kotatsu.download.domain.maintenance.DownloadMaintenanceUseCase
 import org.koitharu.kotatsu.download.domain.maintenance.DownloadPathHint
@@ -96,6 +97,11 @@ import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 import javax.inject.Inject
 import org.koitharu.kotatsu.backup.local.data.model.ChapterPersonalBackup
+
+internal suspend fun PrivateFavouritesSecurityStore.Change.requireRestoreAccess() {
+	currentCoroutineContext().ensureActive()
+	if (!isValid()) throw CancellationException("Private restore access expired")
+}
 
 @Reusable
 class LocalBackupRepository @Inject constructor(
@@ -296,29 +302,40 @@ class LocalBackupRepository @Inject constructor(
 		input: ZipInputStream,
 		sections: Set<BackupSection>,
 		progress: FlowCollector<Progress>?,
-		restorePrivateFavourites: Boolean = false,
+		diagnostics: RestoreDiagnostics = RestoreDiagnostics(),
+		restoreLegacyJourney: Boolean = false,
 		itemProgress: (suspend (BackupSection, Int) -> Unit)? = null,
-	): CompositeResult = restoreBackup(input, sections, progress, restorePrivateFavourites, RestoreDiagnostics(), itemProgress = itemProgress)
+	): CompositeResult = restoreArchive(input, sections, progress, diagnostics, restoreLegacyJourney, itemProgress, null)
 
-	suspend fun restoreBackup(
+	// No public sections, preferences or migration pass are selectable from the Private workspace.
+	internal suspend fun restorePrivateBackup(
+		input: ZipInputStream,
+		change: PrivateFavouritesSecurityStore.Change,
+		diagnostics: RestoreDiagnostics = RestoreDiagnostics(),
+	): CompositeResult = restoreArchive(input, emptySet(), null, diagnostics, false, null, change)
+
+	private suspend fun restoreArchive(
 		input: ZipInputStream,
 		sections: Set<BackupSection>,
 		progress: FlowCollector<Progress>?,
-		restorePrivateFavourites: Boolean = false,
 		diagnostics: RestoreDiagnostics,
-		restoreLegacyJourney: Boolean = false,
-		itemProgress: (suspend (BackupSection, Int) -> Unit)? = null,
+		restoreLegacyJourney: Boolean,
+		itemProgress: (suspend (BackupSection, Int) -> Unit)?,
+		privateChange: PrivateFavouritesSecurityStore.Change?,
 	): CompositeResult {
 		require(BackupSection.FAVOURITES !in sections || BackupSection.CATEGORIES in sections) {
 			"Favourites restore requires Categories so category-to-manga identity can be remapped safely"
 		}
-		if (restorePrivateFavourites) downloadDestinations.invalidateUnusedFallback()
+		if (privateChange != null) {
+			require(sections.isEmpty())
+			privateChange.requireRestoreAccess()
+			downloadDestinations.invalidateUnusedFallback()
+		}
 		progress?.emit(Progress.INDETERMINATE)
-		var commonProgress = Progress(0, sections.size + if (restorePrivateFavourites) 1 else 0)
+		var commonProgress = Progress(0, sections.size)
 		var entry = input.nextEntry
 		var result = CompositeResult.EMPTY
 		var privateFavouritesEntrySeen = false
-		val pendingPins = if (restorePrivateFavourites) mutableMapOf<String, BackupPrimitive>() else null
 		var downloadPathHints = emptyList<DownloadPathHintBackup>()
 		val restoredMangaIds = HashSet<Long>()
 		val restoredLinks = HashMap<Long, MutableSet<RestoredLink>>()
@@ -326,11 +343,12 @@ class LocalBackupRepository @Inject constructor(
 		val normalCategoryIdMap = HashMap<Long, Long>()
 		val journey = JourneyRestore()
 		while (entry != null) {
+			privateChange?.requireRestoreAccess()
 			if (entry.name.equals(CATEGORY_SETS_ENTRY, ignoreCase = true)) {
 				if (BackupSection.CATEGORIES in sections) {
 					diagnostics.writeState.markWriteAttempt()
 					result += CompositeResult.EMPTY + runCatchingCancellable {
-						restoreSets(input.readJsonArray<CategorySetBackup>(serializer()).toList(), FavouriteSpace.NORMAL)
+						restoreSets(input.readJsonArray<CategorySetBackup>(serializer()).toList())
 					}
 				}
 				input.closeEntry()
@@ -366,14 +384,12 @@ class LocalBackupRepository @Inject constructor(
 			}
 			if (entry.name.equals(PRIVATE_FAVOURITES_ENTRY, ignoreCase = true)) {
 				downloadDestinations.invalidateUnusedFallback()
-				privateFavouritesEntrySeen = true
-				// Restore-time inclusion is deliberately independent from the persistent backup switch.
-				// The caller must opt in for this specific restore operation.
-				if (restorePrivateFavourites) {
-					diagnostics.writeState.markWriteAttempt()
-					result += restorePrivateFavourites(input)
-					commonProgress++
-					progress?.emit(commonProgress)
+				if (privateChange != null) {
+					if (privateFavouritesEntrySeen) {
+						return result + CompositeResult.failure(IllegalArgumentException("Duplicate Private payload"))
+					}
+					privateFavouritesEntrySeen = true
+					result += restorePrivateFavourites(input, privateChange, diagnostics.writeState)
 				}
 				input.closeEntry()
 				entry = input.nextEntry
@@ -432,7 +448,6 @@ class LocalBackupRepository @Inject constructor(
 
 					BackupSection.LIBRARY_GROUPS -> libraryGroupBackupCodec.restore(
 						items = input.readJsonArray<LibraryGroupBackup>(serializer()),
-						space = FavouriteSpace.NORMAL,
 						categoryIdMap = normalCategoryIdMap,
 					)
 
@@ -451,7 +466,7 @@ class LocalBackupRepository @Inject constructor(
 						}
 					}
 
-					BackupSection.SETTINGS -> restoreAppSettings(input, pendingPins)
+					BackupSection.SETTINGS -> restoreAppSettings(input)
 					BackupSection.SETTINGS_READER_GRID -> restoreReaderGridSettings(input)
 
 					BackupSection.SOURCES -> input.readJsonArray<SourceBackup>(serializer()).restoreToDb(onBatchProcessed = { count -> reportProcessed(count) }) {
@@ -541,14 +556,12 @@ class LocalBackupRepository @Inject constructor(
 			diagnostics.writeState.markWriteAttempt()
 			result += journey.commit()
 		}
-		if (restorePrivateFavourites && !privateFavouritesEntrySeen) {
-			result += CompositeResult.failure(IllegalStateException("Private favourites payload is missing from this backup"))
-		}
-		// A ZIP may list settings before Private memberships. Check again once both are known.
-		if (!pendingPins.isNullOrEmpty()) {
-			result += CompositeResult.EMPTY + runCatchingCancellable {
-				settings.restoreNormalSettings(pendingPins, database.getMangaDao().privateOnlyExportIds().toSet())
+		if (privateChange != null) {
+			privateChange.requireRestoreAccess()
+			if (!privateFavouritesEntrySeen) {
+				return CompositeResult.failure(IllegalStateException("Private favourites payload is missing from this backup"))
 			}
+			if (!result.isAllSuccess) return result
 		}
 		if (restoredLinks.isNotEmpty() || historyConflicts.isNotEmpty()) {
 			restoredLinks.keys.retainAll(restoredMangaIds)
@@ -561,7 +574,7 @@ class LocalBackupRepository @Inject constructor(
 			for (failure in restored.failures) result += CompositeResult.failure(failure)
 			trackerProgress.restore(restoredLinks, historyConflicts) { result += CompositeResult.failure(it) }
 		}
-		val hintSpaces = DownloadPathHintPolicy.spacesToRestore(sections, restorePrivateFavourites)
+		val hintSpaces = DownloadPathHintPolicy.spacesToRestore(sections, privateChange != null)
 		if (downloadPathHints.isNotEmpty() && hintSpaces.isNotEmpty()) {
 			// Hints only seed maintenance candidates; a folder is marked downloaded
 			// solely after maintenance verifies it exists and belongs to the manga.
@@ -569,6 +582,7 @@ class LocalBackupRepository @Inject constructor(
 			if (resolved.isNotEmpty()) {
 				diagnostics.writeState.markWriteAttempt()
 				result += CompositeResult.EMPTY + runCatchingCancellable {
+					privateChange?.requireRestoreAccess()
 					downloadMaintenance.run(resolved)
 				}
 			}
@@ -800,8 +814,11 @@ class LocalBackupRepository @Inject constructor(
 
 	private fun OutputStream.write(str: String) = write(str.toByteArray())
 
-	private suspend fun restorePrivateFavourites(input: InputStream): CompositeResult {
-		val restoredTypes = LinkedHashMap<Long, FavouriteContentType>()
+	private suspend fun restorePrivateFavourites(
+		input: InputStream,
+		change: PrivateFavouritesSecurityStore.Change,
+		writeState: RestoreWriteState,
+	): CompositeResult {
 		val idMap = HashMap<Long, Long>()
 		val categoriesDao = database.getFavouriteCategoriesDao()
 		val privateCategories = categoriesDao.findAllInSpace(FavouriteSpace.PRIVATE.dbValue)
@@ -815,23 +832,35 @@ class LocalBackupRepository @Inject constructor(
 		}
 		val legacyOccurrences = HashMap<String, Int>()
 		val claimedIds = HashSet<Int>()
-		var categoriesSeen = false
+		val seen = HashSet<String>()
 		var result = CompositeResult.EMPTY
 		val reader = JsonReader(InputStreamReader(input, Charsets.UTF_8))
 		try {
 			reader.beginObject()
 			while (reader.hasNext()) {
-				when (reader.nextName()) {
+				change.requireRestoreAccess()
+				val field = reader.nextName()
+				require(seen.add(field)) { "Duplicate Private section" }
+				when (field) {
 					"sets" -> reader.readJsonArrayBatches(serializer<CategorySetBackup>()) { batch ->
-						restoreSets(batch, FavouriteSpace.PRIVATE)
+						change.requireRestoreAccess()
+						writeState.markWriteAttempt()
+						restoreSets(batch, change)
+						writeState.markDatabaseCommitted()
+						result += CompositeResult.success()
 					}
 					"categories" -> {
-						categoriesSeen = true
 						reader.readJsonArrayBatches(serializer<PrivateCategoryBackup>()) { batch ->
+							change.requireRestoreAccess()
+							val restoredTypes = LinkedHashMap<Long, FavouriteContentType>()
+							writeState.markWriteAttempt()
 							val restored = runCatchingCancellable {
 								database.withTransaction {
+									change.requireRestoreAccess()
+									if (batch.any { it.setSyncKey == null }) database.ensureCategorySets(FavouriteSpace.PRIVATE)
 									for (category in batch) {
 										val oldId = category.categoryId.toLong()
+										require(oldId !in idMap) { "Duplicate Private category id" }
 										val type = parseContentType(category.contentType) ?: FavouriteContentType.MANGA
 										val identity = categoryRestoreIdentity(category.createdAt, category.title, type)
 										val normalizedTitle = CategorySetIdentity.normalizeTitle(category.title)
@@ -871,36 +900,52 @@ class LocalBackupRepository @Inject constructor(
 											)
 										}
 										restoreCategoryAssignment(mappedId, syncKey, category.setSyncKey, FavouriteSpace.PRIVATE)
-										claimedIds += restoredEntity.categoryId
+										require(claimedIds.add(restoredEntity.categoryId)) { "Duplicate Private category identity" }
 										privateById[restoredEntity.categoryId] = restoredEntity
 										privateByIdentity[identity] = restoredEntity
 										idMap[oldId] = mappedId
 										restoredTypes[mappedId] = type
 									}
+									change.requireRestoreAccess()
 								}
 							}
-							result += CompositeResult.EMPTY + restored
+							// Never use mappings from a rolled-back transaction in later batches.
+							restored.getOrThrow()
+							writeState.markDatabaseCommitted()
+							result += restored
+							for ((categoryId, type) in restoredTypes) {
+								change.requireRestoreAccess()
+								favouriteContentTypeStore.setCategoryType(categoryId, type)
+							}
 						}
 					}
 					"favourites" -> {
-						require(categoriesSeen) { "Private backup categories must precede favourites" }
+						require("categories" in seen) { "Private backup categories must precede favourites" }
 						reader.readJsonArrayBatches(serializer<PrivateFavouriteItemBackup>()) { batch ->
-							result += restorePrivateFavouriteBatch(batch, idMap)
+							change.requireRestoreAccess()
+							writeState.markWriteAttempt()
+							val restored = restorePrivateFavouriteBatch(batch, idMap, change)
+							if (restored.isAllSuccess) writeState.markDatabaseCommitted()
+							result += restored
 						}
 					}
 					"library_groups" -> {
-						require(categoriesSeen) { "Private backup categories must precede library groups" }
+						require("categories" in seen) { "Private backup categories must precede library groups" }
 						reader.beginArray()
 						while (reader.hasNext()) {
 							val group = json.decodeFromString(
 								serializer<LibraryGroupBackup>(),
 								reader.readCurrentJsonValue(),
 							)
-							result += libraryGroupBackupCodec.restore(
+							change.requireRestoreAccess()
+							writeState.markWriteAttempt()
+							val restored = libraryGroupBackupCodec.restore(
 								items = sequenceOf(group),
-								space = FavouriteSpace.PRIVATE,
+								privateChange = change,
 								categoryIdMap = idMap,
 							)
+							if (restored.isAllSuccess) writeState.markDatabaseCommitted()
+							result += restored
 						}
 						reader.endArray()
 					}
@@ -908,11 +953,13 @@ class LocalBackupRepository @Inject constructor(
 				}
 			}
 			reader.endObject()
-		} catch (e: Throwable) {
+			require("categories" in seen && "favourites" in seen && reader.peek() == JsonToken.END_DOCUMENT) {
+				"Incomplete Private payload"
+			}
+		} catch (e: CancellationException) {
+			throw e
+		} catch (e: Exception) {
 			result += CompositeResult.failure(e)
-		}
-		for ((categoryId, type) in restoredTypes) {
-			favouriteContentTypeStore.setCategoryType(categoryId, type)
 		}
 		return result
 	}
@@ -920,11 +967,13 @@ class LocalBackupRepository @Inject constructor(
 	private suspend fun restorePrivateFavouriteBatch(
 		batch: List<PrivateFavouriteItemBackup>,
 		idMap: Map<Long, Long>,
+		change: PrivateFavouritesSecurityStore.Change,
 	): CompositeResult {
 		if (batch.isEmpty()) return CompositeResult.EMPTY
 		val restored = runCatchingCancellable {
 			PrivateFavouritesIsolation.withConditionalSearchVisibilityMutation { beginMutation ->
 				database.withTransaction {
+					change.requireRestoreAccess()
 					val mangaById = LinkedHashMap<Long, MangaBackup>()
 					for (item in batch) {
 						requireNotNull(idMap[item.categoryId]) {
@@ -932,7 +981,7 @@ class LocalBackupRepository @Inject constructor(
 						}
 						requireMangaReference("PRIVATE_FAVOURITES", item.manga.id, item.mangaId)
 						val previous = mangaById.putIfAbsent(item.manga.id, item.manga)
-						require(previous == null || previous.source == item.manga.source) {
+						require(previous == null || (previous.source == item.manga.source && previous.url == item.manga.url)) {
 							"Private backup contains conflicting manga snapshots for id=${item.manga.id}"
 						}
 					}
@@ -941,13 +990,21 @@ class LocalBackupRepository @Inject constructor(
 					if (batch.any { idMap.getValue(it.categoryId) !in privateDao.findCategoriesIds(it.manga.id) }) {
 						beginMutation()
 					}
-					val existingSourceById = database.getMangaDao().findByIds(mangaById.keys)
-						.associate { it.manga.id to it.manga.source }
+					val existingById = database.getMangaDao().findByIds(mangaById.keys)
+						.associate { it.manga.id to it.manga }
 					val inserted = HashSet<Long>()
 					for (item in batch) {
 						val categoryId = checkNotNull(idMap[item.categoryId])
 						if (inserted.add(item.manga.id)) {
-							database.upsertMangaBackup(item.manga, existingSourceById[item.manga.id])
+							val existing = existingById[item.manga.id]
+							if (existing == null) {
+								database.upsertMangaBackup(item.manga, null)
+							} else {
+								// A shared title may already be used by Normal. Preserve its local snapshot.
+								require(existing.source == item.manga.source && existing.url == item.manga.url) {
+									"Private backup manga identity collision"
+								}
+							}
 						}
 						privateDao.upsert(
 							item.toEntity().copy(mangaId = item.manga.id, categoryId = categoryId),
@@ -956,6 +1013,7 @@ class LocalBackupRepository @Inject constructor(
 							database.getChapterPersonalDao().upsert(annotation.toEntity(item.manga.id))
 						}
 					}
+					change.requireRestoreAccess()
 				}
 			}
 		}
@@ -1059,13 +1117,19 @@ class LocalBackupRepository @Inject constructor(
 		}
 	}
 
-	private suspend fun restoreSets(items: List<CategorySetBackup>, space: FavouriteSpace) = database.withTransaction {
+	private suspend fun restoreSets(
+		items: List<CategorySetBackup>,
+		privateChange: PrivateFavouritesSecurityStore.Change? = null,
+	) = database.withTransaction {
+		privateChange?.requireRestoreAccess()
+		val space = if (privateChange == null) FavouriteSpace.NORMAL else FavouriteSpace.PRIVATE
 		val dao = database.getFavouriteCategorySetsDao()
 		for (item in items) {
 			require(item.space == space.dbValue && item.syncKey.isNotBlank() && item.title.isNotBlank()) { "Invalid backup Set space or identity" }
 			val existing = dao.findSetByKey(item.syncKey, space.dbValue)
 			dao.upsert(item.toEntity(existing?.setId ?: 0).copy(updatedAt = maxOf(item.updatedAt, (existing?.updatedAt ?: 0) + 1, System.currentTimeMillis())))
 		}
+		privateChange?.requireRestoreAccess()
 	}
 
 	private suspend fun restoreCategoryAssignment(id: Long, key: String?, setKey: String?, space: FavouriteSpace) {
@@ -1584,16 +1648,11 @@ class LocalBackupRepository @Inject constructor(
 		return result
 	}
 
-	private suspend fun restoreAppSettings(input: InputStream, pendingPins: MutableMap<String, BackupPrimitive>?): CompositeResult {
+	private suspend fun restoreAppSettings(input: InputStream): CompositeResult {
 		return runCatchingCancellable {
 			val map = json.decodeFromStream<Map<String, BackupPrimitive>>(input)
 			val privateOnly = database.getMangaDao().privateOnlyExportIds().toSet()
-			if (pendingPins == null) {
-				settings.restoreNormalSettings(map, privateOnly)
-			} else {
-				pendingPins.putAll(map.filterKeys { it.isMangaPinOrder() }.normalAppSettings(privateOnly))
-				settings.restoreNormalSettings(map.filterKeys { !it.isMangaPinOrder() }, privateOnly)
-			}
+			settings.restoreNormalSettings(map, privateOnly)
 		}.let { CompositeResult.EMPTY + it }
 	}
 

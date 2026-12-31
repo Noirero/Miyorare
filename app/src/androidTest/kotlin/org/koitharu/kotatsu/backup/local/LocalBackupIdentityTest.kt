@@ -6,11 +6,13 @@ import android.content.ContextWrapper
 import android.content.SharedPreferences
 import android.net.Uri
 import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.preference.PreferenceManager
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.work.Configuration
 import androidx.work.WorkManager
+import dagger.hilt.android.testing.BindValue
 import dagger.hilt.android.testing.HiltAndroidRule
 import dagger.hilt.android.testing.HiltAndroidTest
 import eu.kanade.tachiyomi.source.CatalogueSource
@@ -83,6 +85,9 @@ import org.koitharu.kotatsu.backup.local.data.LocalBackupRepository
 import org.koitharu.kotatsu.backup.local.data.GuardedAutoBackupAgent
 import org.koitharu.kotatsu.backup.local.data.RestoredTrackerProgress
 import org.koitharu.kotatsu.backup.local.data.model.MangaBackup
+import org.koitharu.kotatsu.backup.local.data.model.PrivateCategoryBackup
+import org.koitharu.kotatsu.backup.local.data.model.PrivateFavouriteItemBackup
+import org.koitharu.kotatsu.backup.local.data.model.PrivateFavouritesBackup
 import org.koitharu.kotatsu.backup.local.data.model.BackupPrimitive
 import org.koitharu.kotatsu.backup.local.data.model.BookmarkBackup
 import org.koitharu.kotatsu.backup.local.data.model.HistoryBackup
@@ -109,6 +114,7 @@ import org.koitharu.kotatsu.favourites.data.FavouriteDownloadIndexEntity
 import org.koitharu.kotatsu.download.domain.DownloadDestinationStore
 import org.koitharu.kotatsu.favourites.data.PrivateFavouriteEntity
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSecurityStore
+import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesProtection
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSession
 import org.koitharu.kotatsu.history.data.HistoryEntity
 import org.koitharu.kotatsu.scrobbling.common.data.ScrobblingEntity
@@ -157,8 +163,20 @@ class LocalBackupIdentityTest {
 	@Inject
 	lateinit var database: MangaDatabase
 
-	@Inject
-	lateinit var privateSecurity: PrivateFavouritesSecurityStore
+	private val securityContext = IsolatedPreferencesContext(InstrumentationRegistry.getInstrumentation().targetContext)
+	@BindValue @JvmField val privateSecurity = PrivateFavouritesSecurityStore(securityContext)
+	@Inject lateinit var sessions: Provider<PrivateFavouritesSession>
+	private var zipSession: PrivateFavouritesSession? = null
+
+	private fun unlockZipSession(): PrivateFavouritesSession {
+		if (zipSession == null) {
+			privateSecurity.protection = PrivateFavouritesProtection.BIOMETRIC
+			InstrumentationRegistry.getInstrumentation().runOnMainSync { zipSession = sessions.get() }
+		}
+		return checkNotNull(zipSession).also { it.unlock() }
+	}
+
+	private fun zipGrant() = privateSecurity.Change(unlockZipSession().Access())
 
 	@Inject
 	lateinit var appSettings: AppSettings
@@ -197,10 +215,17 @@ class LocalBackupIdentityTest {
 
 	@After
 	fun restorePrivateBackupSetting() {
+		zipSession?.let { session ->
+			InstrumentationRegistry.getInstrumentation().runOnMainSync {
+				session.lock()
+				ProcessLifecycleOwner.get().lifecycle.removeObserver(session)
+			}
+		}
 		originalPrivateBackup?.let {
 			if (privateSecurity.includePrivateInBackup != it) privateSecurity.includePrivateInBackup = it
 			assertEquals(it, privateSecurity.includePrivateInBackup)
 		}
+		securityContext.close()
 	}
 
 	// Both memberships are active. Only the History row determines who owns the cursor.
@@ -1777,7 +1802,8 @@ class LocalBackupIdentityTest {
 		val rpc = AppSettings.KEY_DISCORD_RPC
 		val provider = AppSettings.KEY_DISCORD_PROVIDER
 		val activity = AppSettings.KEY_DISCORD_ACTIVITY
-		val keys = setOf(key, rpc, provider, activity)
+		val details = AppSettings.KEY_PRIVATE_DOWNLOAD_NOTIFICATION_DETAILS
+		val keys = setOf(key, rpc, provider, activity, details)
 		val previous = prefs.all.filterKeys { it in keys }
 		val zipJson = Json { classDiscriminator = "_t" }
 		try {
@@ -1788,16 +1814,18 @@ class LocalBackupIdentityTest {
 				"EMPTY" to BackupPrimitive.IntValue(7),
 			)) {
 				val old = mapOf<String, BackupPrimitive>(
+					details to BackupPrimitive.BoolValue(true),
 					key to incoming, rpc to BackupPrimitive.BoolValue(true),
 					provider to BackupPrimitive.StringValue("org.example.chat"),
 					activity to BackupPrimitive.StringValue("LISTENING"),
 				)
 				fun seed() {
-					check(prefs.edit().putString(key, local).putBoolean(rpc, false)
+					check(prefs.edit().putString(key, local).putBoolean(rpc, false).putBoolean(details, false)
 						.putString(provider, "com.discord").putString(activity, "WATCHING").commit())
 				}
 				fun verify() {
 					assertEquals(local, prefs.all[key])
+					assertEquals(false, prefs.all[details])
 					assertFalse(appSettings.isDiscordRpcEnabled)
 					assertEquals("com.discord", appSettings.confirmedDiscordProvider)
 					assertEquals(DiscordActivity.LISTENING, appSettings.discordPresenceOptions().activity)
@@ -2283,6 +2311,131 @@ class LocalBackupIdentityTest {
 
 
 	@Test
+	fun unmarkedMixedZipRestoresOnlyTheChosenSpaceAndRemapsDuplicateNamesOnRetry() = runTest {
+		val dao = database.getFavouriteCategoriesDao()
+		val normal = dao.insert(category("Same", 7))
+		val other = normal + 1
+		val original = manga(401, "Local title", "/401")
+		database.getMangaDao().upsert(original)
+		database.getFavouritesDao().upsert(FavouriteEntity(original.id, normal, 0, false, 1, 0))
+		val payload = PrivateFavouritesBackup(
+			categories = listOf(normal, other).map { PrivateCategoryBackup(it.toInt(), 7, 1, "Same") },
+			favourites = listOf(zipItem(401, normal), zipItem(402, other)),
+		)
+		val archive = mixedZip(zipJson.encodeToString(payload))
+		val before = appSettings.getAllValues().filterKeys { it in zipSettings.keys }
+		repeat(2) {
+			val result = ZipInputStream(archive.inputStream()).use { repository.restorePrivateBackup(it, zipGrant()) }
+			assertTrue(result.failures.toString(), result.isAllSuccess)
+			assertEquals(before, appSettings.getAllValues().filterKeys { it in zipSettings.keys })
+			assertFalse(privateSecurity.includePrivateInBackup)
+			assertEquals(listOf(normal), database.getFavouritesDao().findCategoriesIds(401))
+			assertEquals(original.title, database.getMangaDao().find(401)?.manga?.title)
+			assertTrue(database.getFavouritesDao().findCategoriesIds(402).isEmpty())
+			val first = database.getPrivateFavouritesDao().findCategoriesIds(401).single()
+			val second = database.getPrivateFavouritesDao().findCategoriesIds(402).single()
+			assertTrue(first != second && normal !in listOf(first, second))
+			assertEquals(2, dao.findAllInSpace(FavouriteSpace.PRIVATE.dbValue).count { it.title == "Same" })
+		}
+	}
+
+	@Test
+	fun privateZipRejectsMissingBrokenAndCollidingPayloadsAndKeepsCommittedBatches() = runTest {
+		val category = PrivateCategoryBackup(15, 1, 1, "Private")
+		val valid = PrivateFavouritesBackup(categories = listOf(category), favourites = listOf(zipItem(11, 15)))
+		suspend fun restore(payload: String?, diagnostics: LocalBackupRepository.RestoreDiagnostics) =
+			ZipInputStream(mixedZip(payload, marked = true).inputStream()).use {
+				repository.restorePrivateBackup(it, zipGrant(), diagnostics)
+			}
+		for (bad in listOf(null, "{", "{}", """{"favourites":[]}""",
+			zipJson.encodeToString(valid.copy(categories = listOf(category, category.copy(title = "Other")))))) {
+			val state = LocalBackupRepository.RestoreDiagnostics()
+			assertFalse(restore(bad, state).isAllSuccess)
+			assertTrue(database.getFavouriteCategoriesDao().findAllInSpace(1).isEmpty())
+			if (bad == null) assertNull(state.writeState.interruptionMessageRes)
+		}
+		val local = manga(257, "Unrelated", "/elsewhere")
+		database.getMangaDao().upsert(local)
+		val twoBatches = valid.copy(favourites = (1L..257L).map { zipItem(it, 15) })
+		val state = LocalBackupRepository.RestoreDiagnostics()
+		val result = restore(zipJson.encodeToString(twoBatches), state)
+		assertFalse(result.isAllSuccess)
+		assertFalse(result.isAllFailed)
+		assertEquals(R.string.restore_report_partial_committed, state.writeState.interruptionMessageRes)
+		assertTrue(database.getPrivateFavouritesDao().findCategoriesIds(256).isNotEmpty())
+		assertTrue(database.getPrivateFavouritesDao().findCategoriesIds(257).isEmpty())
+		assertEquals(local.url, database.getMangaDao().find(257)?.manga?.url)
+	}
+
+	@Test
+	fun privateZipRejectsStaleAccessAndStopsBetweenBatchesOnRevocation() = runTest {
+		val session = unlockZipSession()
+		val payload = PrivateFavouritesBackup(
+			categories = (1..257).map { PrivateCategoryBackup(it, 1, it, "Category $it") },
+			favourites = listOf(zipItem(7, 1)),
+		)
+		val archive = mixedZip(zipJson.encodeToString(payload))
+		suspend fun cancelled(grant: PrivateFavouritesSecurityStore.Change, state: LocalBackupRepository.RestoreDiagnostics) {
+			val failure = runCatching {
+				ZipInputStream(archive.inputStream()).use { repository.restorePrivateBackup(it, grant, state) }
+			}.exceptionOrNull()
+			assertTrue("Expected cancellation, got $failure", failure is CancellationException)
+		}
+		val before = LocalBackupRepository.RestoreDiagnostics()
+		val stale = privateSecurity.Change(session.Access())
+		session.lock()
+		val locked = privateSecurity.Change(session.Access())
+		session.unlock()
+		cancelled(locked, before)
+		cancelled(stale, before)
+		val oldRevision = privateSecurity.Change(session.Access())
+		privateSecurity.protection = PrivateFavouritesProtection.NONE
+		cancelled(oldRevision, before)
+		assertNull(before.writeState.interruptionMessageRes)
+		assertTrue(database.getFavouriteCategoriesDao().findAllInSpace(1).isEmpty())
+		val state = LocalBackupRepository.RestoreDiagnostics()
+		val grant = privateSecurity.Change(session.Access()) {
+			if (state.writeState.interruptionMessageRes == R.string.restore_report_partial_committed) {
+				session.lock()
+				session.unlock()
+			}
+			true
+		}
+		cancelled(grant, state)
+		assertEquals(256, database.getFavouriteCategoriesDao().findAllInSpace(1).size)
+		assertTrue(database.getPrivateFavouritesDao().findCategoriesIds(7).isEmpty())
+		assertFalse(privateSecurity.includePrivateInBackup)
+	}
+
+	private val zipJson = Json { encodeDefaults = true; classDiscriminator = "_t" }
+	private val zipSettings = mapOf<String, BackupPrimitive>(
+		AppSettings.KEY_PRIVATE_DOWNLOAD_NOTIFICATION_DETAILS to BackupPrimitive.BoolValue(true),
+		AppSettings.KEY_DISCORD_PRIVATE_BEHAVIOUR to BackupPrimitive.StringValue("EMPTY"),
+		AppSettings.KEY_DISCORD_RPC to BackupPrimitive.BoolValue(true),
+		AppSettings.KEY_DISCORD_PROVIDER to BackupPrimitive.StringValue("org.example.chat"),
+		AppSettings.KEY_DOWNLOADS_FORMAT to BackupPrimitive.StringValue("fixture"),
+	)
+
+	private fun zipItem(id: Long, categoryId: Long) = PrivateFavouriteItemBackup(
+		mangaId = id, categoryId = categoryId, createdAt = 1,
+		manga = MangaBackup(id, "Archived", url = "/$id", publicUrl = "/$id", coverUrl = "", source = "MIHON_123"),
+	)
+
+	private fun mixedZip(payload: String?, marked: Boolean = false): ByteArray = ByteArrayOutputStream().also { buffer ->
+		ZipOutputStream(buffer).use { out ->
+			fun entry(name: String, text: String) {
+				out.putNextEntry(ZipEntry(name))
+				out.write(text.encodeToByteArray())
+				out.closeEntry()
+			}
+			if (marked) entry(LocalBackupRepository.MIYORARE_METADATA_ENTRY, "1")
+			entry(BackupSection.SETTINGS.entryName, zipJson.encodeToString(zipSettings))
+			entry(BackupSection.SOURCE_SETTINGS.entryName, "invalid unselected section")
+			if (payload != null) entry(LocalBackupRepository.PRIVATE_FAVOURITES_ENTRY, payload)
+		}
+	}.toByteArray()
+
+	@Test
 	fun nativeBackupRoundTripPreservesLargeLibraryHistoryChaptersBookmarksAndPrivatePolicy() = runTest {
 		val categoriesDao = database.getFavouriteCategoriesDao()
 		val normalCategoryId = categoriesDao.insert(category("Acceptance Normal", 1))
@@ -2426,14 +2579,12 @@ class LocalBackupIdentityTest {
 				BackupSection.CHAPTERS,
 				BackupSection.BOOKMARKS,
 			)
-			val restored = ZipInputStream(backupFile.inputStream()).use { input ->
-				repository.restoreBackup(
-					input = input,
-					sections = sections,
-					progress = null,
-					restorePrivateFavourites = true,
-				)
+			suspend fun restoreBoth() = ZipInputStream(backupFile.inputStream()).use { input ->
+				repository.restoreBackup(input, sections, null)
+			} + ZipInputStream(backupFile.inputStream()).use { input ->
+				repository.restorePrivateBackup(input, zipGrant())
 			}
+			val restored = restoreBoth()
 			assertTrue("Full native restore reported failures: ${restored.failures}", restored.isAllSuccess)
 
 			val restoredNormal = checkNotNull(
@@ -2466,14 +2617,7 @@ class LocalBackupIdentityTest {
 			assertTrue(database.getPrivateFavouritesDao().isPrivateOnly(privateManga.id))
 
 			// Retry the same restore to prove idempotence: rows must not multiply.
-			val retry = ZipInputStream(backupFile.inputStream()).use { input ->
-				repository.restoreBackup(
-					input = input,
-					sections = sections,
-					progress = null,
-					restorePrivateFavourites = true,
-				)
-			}
+			val retry = restoreBoth()
 			assertTrue("Retry restore reported failures: ${retry.failures}", retry.isAllSuccess)
 			assertEquals(
 				1,
@@ -2950,7 +3094,7 @@ class LocalBackupIdentityTest {
 		ZipOutputStream(bytes).use { repository.createBackup(it, null) }
 		database.clearAllTables()
 		val result = ZipInputStream(bytes.toByteArray().inputStream()).use {
-			repository.restoreBackup(it, emptySet(), null, restorePrivateFavourites = true)
+			repository.restorePrivateBackup(it, zipGrant())
 		}
 		assertTrue(result.failures.toString(), result.isAllSuccess)
 		assertEquals(annotation, database.getChapterPersonalDao().findAll(listOf(owner.id)).single())

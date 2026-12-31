@@ -11,8 +11,10 @@
     <string name="private_favourites_include_backup">Include Private favourites in backup</string>
     <string name="private_favourites_include_backup_summary">Off by default. Enable only when you explicitly want Private categories, memberships and library groups in local backups.</string>
     <string name="private_favourites_include_backup_warning">Private category names, memberships and library groups will be stored inside local backup files. The PIN and security method are never included.</string>
-    <string name="private_favourites_restore">Restore Private favourites</string>
-    <string name="private_favourites_restore_summary">Restore Private categories, memberships and library groups separately from Normal. Off by default for every restore.</string>
+    <string name="private_favourites_restore">Restore Private favourites from ZIP</string>
+    <string name="private_favourites_restore_summary">Choose a ZIP to restore only Private categories, favourites and library groups. Restore Normal separately from Backup settings.</string>
+    <string name="private_zip_confirm">Restore the Private section of this ZIP? Normal sections and shared settings will be skipped. Stay on this screen. Cancelling or leaving keeps any batches already saved.</string>
+    <string name="private_zip_failed">Could not read a complete Private section. Choose a ZIP that includes Private favourites.</string>
     <string name="private_favourites_security">Private favourites security</string>
     <string name="private_favourites_security_summary">Choose how the hidden library is unlocked</string>
     <string name="private_favourites_security_none">None</string>
