@@ -500,6 +500,43 @@ class DownloadMaintenanceRegressionTest {
 		assertEquals(listOf(missing), unavailable)
 	}
 
+	@Test fun interruptedRootKeepsIndexedBookAndRescanFindsNewBooks() = runBlocking {
+		val source = folder("downloads/Legacy")
+		val book = folder("downloads/Legacy/Book")
+		val chapter = File(book, "Chapter 1.cbz").also(::writeOfflinePage)
+		val before = chapter.readBytes()
+		val dao = db.getLocalMangaIndexDao()
+		val remote = remote()
+		val metadata = MangaIndex(null).apply { setMangaInfo(remote) }.toString()
+		File(book, "index.json").writeText(metadata)
+		val id = remote.id
+		index.update()
+		assertEquals(book.path, dao.findPath(id))
+
+		val duplicate = folder("private/downloads/Copy")
+		File(duplicate, "index.json").writeText(metadata)
+		writeOfflinePage(File(duplicate, "Chapter 1.cbz"))
+		assertEquals(id, LocalMangaParser(duplicate).getManga(false).manga.id)
+		val added = folder("downloads/Legacy/Added")
+		writeOfflinePage(File(added, "Chapter 1.cbz"))
+		val addedId = LocalMangaParser(added).getManga(false).manga.id
+		ids += addedId
+		try {
+			assertTrue(source.setReadable(false, false))
+			assertFalse(source.canRead())
+			index.update()
+			assertEquals(book.path, dao.findPath(id))
+			assertNull(dao.findPath(addedId))
+		} finally {
+			assertTrue(source.setReadable(true, false))
+		}
+		assertTrue(duplicate.renameTo(File(duplicate.parentFile, ".offline")))
+		index.update()
+		assertEquals(book.path, dao.findPath(id))
+		assertEquals(added.path, dao.findPath(addedId))
+		assertArrayEquals(before, chapter.readBytes())
+	}
+
 	@Test fun mandatoryPartialMatchCannotInstallAnIndexHidingPhysicalChapters() = runBlocking {
 		val remote = remote()
 		val folder = folder("Direct")
