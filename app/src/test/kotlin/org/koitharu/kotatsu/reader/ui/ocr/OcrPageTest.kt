@@ -132,9 +132,43 @@ class OcrPageTest {
 		val shuffled = listOf(second, lower, first)
 		assertEquals(listOf(first, second, lower), readingOrder(shuffled, true))
 		assertEquals(listOf(second, first, lower), readingOrder(shuffled, false))
+	}
+
+	@Test fun separateCaptionsDoNotJoinAcrossAnIllustration() {
 		val gray = ByteArray(400 * 120) { -1 }
 		assertTrue(textRegions(gray, 400, 120, false).isEmpty())
-		for (x in listOf(15, 30, 200, 215)) for (y in 20..39) gray[y * 400 + x] = 0
-		assertEquals(2, textRegions(gray, 400, 120, false).size)
+		for (x in 3..390 step 11) for (y in 80..105) gray[y * 400 + x] = 0
+		assertTrue(textRegions(gray, 400, 120, false).isEmpty())
+		for (left in listOf(20, 85)) {
+			for (x in left..left + 62) for (y in 10..60) {
+				if (x == left || x == left + 62 || y == 10 || y == 60 ||
+					y in 20..39 && (x - left) in 5..58 && (x - left) % 10 < 3 + (x - left) / 20) gray[y * 400 + x] = 0
+			}
+		}
+		val original = gray.clone()
+		val regions = textRegions(gray, 400, 120, false)
+		assertEquals(2, regions.size)
+		assertTrue(regions[0].right < regions[1].left)
+		assertTrue(regions.all { it.bottom < 60 })
+		assertArrayEquals(original, gray)
+	}
+
+	@Test fun invalidImageDimensionsFailBeforeAllocatingLabels() {
+		assertThrows(IllegalArgumentException::class.java) { textRegions(ByteArray(1), 2049, 2049, false) }
+	}
+
+	@Test fun enclosedSeamsAreNotCaptionsAndVerticalInkStaysInItsColumn() {
+		val gray = ByteArray(400 * 400) { -1 }
+		for (y in 50..320) for (x in 40..260) {
+			if (x == 40 || x == 260 || y == 50 || y == 320 ||
+				y in 90..105 && x in 60..235 && x % 12 < 4) gray[y * 400 + x] = 0
+		}
+		assertTrue(textRegions(gray, 400, 400, false).isEmpty())
+		for (y in 150..261) for (x in 160..179) {
+			if (y % 30 < 18 && x < 166 + (y / 30 - 5) * 2) gray[y * 400 + x] = 0
+		}
+		val column = textRegions(gray, 400, 400, true).single()
+		assertTrue(column.isTallColumn())
+		assertTrue(column.left > 140 && column.right < 200 && column.top > 120)
 	}
 }

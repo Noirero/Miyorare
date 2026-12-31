@@ -17,7 +17,7 @@
     <string name="ocr_reading">Reading text on this device…</string>
     <string name="ocr_unavailable">Cannot read this page. Try a loaded, single still image with fewer details.</string>
     <string name="ocr_unsupported_abi">Page OCR requires a 64-bit ARM device in this build. You can keep reading normally.</string>
-    <string name="ocr_empty">No text found. Try a different writing direction.</string>
+    <string name="ocr_empty">Could not read text in a speech bubble or caption. Try a page with clearer borders or a different writing direction.</string>
     <string name="ocr_too_long">Too much text for one request. Nothing was sent.</string>
     <string name="ocr_show">Show numbered layer</string>
     <string name="ocr_disable">Turn off layer</string>

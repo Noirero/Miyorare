@@ -123,6 +123,8 @@ internal object PageRecognition {
 			currentCoroutineContext().ensureActive()
 			val vertical = script == Script.VERTICAL
 			val areas = textRegions(gray, width, height, vertical)
+			currentCoroutineContext().ensureActive()
+			if (areas.isEmpty()) return@withLock emptyList<Block>()
 			val api = TessBaseAPI()
 			try {
 				check(api.init(root(context).absolutePath, script.code))
@@ -188,57 +190,4 @@ internal fun rotateColumn(gray: ByteArray, stride: Int, area: Block): ByteArray 
 		for (y in area.top until area.bottom) column[index++] = gray[y * stride + x]
 	}
 	return column
-}
-
-// Group nearby ink into candidate text regions. Keep frame lines and large artwork out of the
-// component list; the recognizer always sees the original pixels inside each rectangle.
-internal fun textRegions(gray: ByteArray, w: Int, h: Int, vertical: Boolean): List<Block> {
-	val seen = BooleanArray(gray.size)
-	val queue = IntArray(gray.size)
-	val boxes = mutableListOf<Block>()
-	val dx = w / if (vertical) 60 else 24
-	val dy = w / if (vertical) 24 else 60
-	for (start in gray.indices) {
-		if (seen[start] || (gray[start].toInt() and 255) >= 145) continue
-		var left = start % w
-		var right = left
-		var top = start / w
-		var bottom = top
-		var count = 0
-		fun visit(index: Int) {
-			if (!seen[index] && (gray[index].toInt() and 255) < 145) {
-				seen[index] = true
-				queue[count++] = index
-			}
-		}
-		visit(start)
-		var cursor = 0
-		while (cursor < count) {
-			val i = queue[cursor++]
-			val x = i % w
-			left = minOf(left, x)
-			right = maxOf(right, x)
-			bottom = maxOf(bottom, i / w)
-			if (x > 0) visit(i - 1)
-			if (x < w - 1) visit(i + 1)
-			if (i >= w) visit(i - w)
-			if (i < gray.size - w) visit(i + w)
-		}
-		if (count < 8 || maxOf(right - left, bottom - top) > w / 10) continue
-		for (i in boxes.indices.reversed()) {
-			val other = boxes[i]
-			if (left > other.right + dx || other.left > right + dx ||
-				top > other.bottom + dy || other.top > bottom + dy) continue
-			left = minOf(left, other.left)
-			right = maxOf(right, other.right)
-			top = minOf(top, other.top)
-			bottom = maxOf(bottom, other.bottom)
-			boxes.removeAt(i)
-		}
-		check(boxes.size < 512)
-		boxes.add(Block(left, top, right, bottom, ""))
-	}
-	return boxes.filter { maxOf(it.right - it.left, it.bottom - it.top) >= 16 }.map {
-		Block(maxOf(0, it.left - 6), maxOf(0, it.top - 6), minOf(w, it.right + 7), minOf(h, it.bottom + 7), "")
-	}.also { check(it.size <= 64) }
 }

@@ -11,6 +11,7 @@ import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
 import android.util.TypedValue
+import androidx.core.graphics.ColorUtils
 import com.davemorrissey.labs.subscaleview.SubsamplingScaleImageView
 import org.koitharu.kotatsu.core.ui.miyorareViewPaletteFromPreferences
 import org.koitharu.kotatsu.core.util.ext.getThemeColor
@@ -35,6 +36,10 @@ internal class OcrLayer(
 	private val metrics = view.resources.displayMetrics
 	private val dp = metrics.density
 	private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+	private val frames = Array(blocks.size) { RectF() }
+	private val markers = Array(blocks.size) { RectF() }
+	private val useAccent = (colors.accent ushr 24) == 255 &&
+		ColorUtils.calculateContrast(colors.onAccent, colors.accent) >= 4.5
 	private val layouts = arrayOfNulls<StaticLayout>(blocks.size)
 	private var lastScale = -1f
 
@@ -45,13 +50,17 @@ internal class OcrLayer(
 			layouts.fill(null)
 		}
 		blocks.forEachIndexed { i, block ->
-			val a = view.sourceToViewCoord(block.left.toFloat(), block.top.toFloat()) ?: return@forEachIndexed
-			val b = view.sourceToViewCoord(block.right.toFloat(), block.bottom.toFloat()) ?: return@forEachIndexed
-			val box = RectF(a.x, a.y, b.x, b.y)
+			val a = view.sourceToViewCoord(block.left.toFloat(), block.top.toFloat()) ?: return
+			val b = view.sourceToViewCoord(block.right.toFloat(), block.bottom.toFloat()) ?: return
+			frames[i].set(a.x, a.y, b.x, b.y)
+			markers[i].setEmpty()
+		}
+		blocks.forEachIndexed { i, block ->
+			val box = frames[i]
 			if (!box.intersects(0f, 0f, view.width.toFloat(), view.height.toFloat())) return@forEachIndexed
 			val label = "${i + 1}"
 			paint.style = Paint.Style.STROKE
-			paint.strokeWidth = 2 * dp
+			paint.strokeWidth = dp
 			paint.color = colors.accent
 			canvas.drawRect(box, paint)
 			paint.style = Paint.Style.FILL
@@ -68,13 +77,28 @@ internal class OcrLayer(
 					return@forEachIndexed
 				}
 			}
-			// Small boxes keep their number. The menu also offers the complete, scrollable text.
-			paint.textSize = sp(14)
-			val radius = maxOf(paint.textSize, paint.measureText(label) / 2 + 4 * dp)
-			val x = box.left + radius
-			val y = box.top + radius
+			// Keep numbers in the margin. If every side is occupied the list still has the ID.
+			paint.textSize = sp(11)
+			val radius = maxOf(9 * dp, paint.measureText(label) / 2 + 2 * dp, paint.textSize * 0.7f)
+			val badge = markers[i]
+			fun place(x: Float, y: Float): Boolean {
+				badge.set(x - radius, y - radius, x + radius, y + radius)
+				return badge.left >= 0 && badge.top >= 0 && badge.right <= view.width && badge.bottom <= view.height &&
+					frames.none { RectF.intersects(it, badge) } && (0 until i).none { RectF.intersects(markers[it], badge) }
+			}
+			val gap = radius + 2 * dp
+			val top = maxOf(radius, box.top + radius)
+			val left = maxOf(radius, box.left + radius)
+			if (!place(box.left - gap, top) && !place(box.right + gap, top) &&
+				!place(left, box.top - gap) && !place(left, box.bottom + gap)) {
+				badge.setEmpty()
+				return@forEachIndexed
+			}
+			val x = badge.centerX()
+			val y = badge.centerY()
+			paint.color = if (useAccent) colors.accent else colors.surface
 			canvas.drawCircle(x, y, radius, paint)
-			paint.color = colors.onAccent
+			paint.color = if (useAccent) colors.onAccent else colors.ink
 			canvas.drawText(label, x - paint.measureText(label) / 2, y - (paint.ascent() + paint.descent()) / 2, paint)
 		}
 	}

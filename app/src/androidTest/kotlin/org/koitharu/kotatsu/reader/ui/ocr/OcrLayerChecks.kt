@@ -99,6 +99,21 @@ internal object OcrLayerChecks {
 				assertEquals(colors.ink, frame.getPixel(corner.x.toInt() - 12, corner.y.toInt() - 12))
 			}
 			view.overlay.remove(layer)
+			val numbers = OcrLayer(view, listOf(box), colors, false) { true }
+			numbers.setBounds(0, 0, 720, 720)
+			view.overlay.add(numbers)
+			view.draw(canvas)
+			val corner = requireNotNull(view.sourceToViewCoord(240f, 240f))
+			val x = corner.x.toInt()
+			val y = corner.y.toInt()
+			// The margin has a marker; the top-left text underneath it stays untouched.
+			assertTrue((y until y + 96).any { row ->
+				(0 until x - 5).any { col -> frame.getPixel(col, row) != colors.ink }
+			})
+			assertTrue((y + 5 until y + 96).all { row ->
+				(x + 5 until x + 96).all { col -> frame.getPixel(col, row) == colors.ink }
+			})
+			view.overlay.remove(numbers)
 			view.draw(canvas)
 			assertTrue(frame.sameAs(original))
 		} finally {
