@@ -107,6 +107,7 @@ class LocalMangaIndex @Inject constructor(
 
 	private suspend fun rebuildIndexLocked() = withContext(Dispatchers.IO) {
 		val configuredRoots = localStorageManager.scanRoots()
+		// A second listing during discovery could silently omit a root that just went offline.
 		val readableRoots = localStorageManager.getReadableDirs().toSet()
 		val incomplete = AtomicBoolean(readableRoots.isEmpty() || !readableRoots.containsAll(configuredRoots))
 		val dao = db.getLocalMangaIndexDao()
@@ -118,7 +119,7 @@ class LocalMangaIndex @Inject constructor(
 		val scanned = LinkedHashMap<Long, LocalManga>()
 		LocalPdfCache.withoutCoverRendering {
 			localMangaRepositoryProvider.get()
-				.getRawListAsFlow { incomplete.set(true) }
+				.getRawListAsFlow(readableRoots) { incomplete.set(true) }
 				.collect { manga ->
 					// When a configured root is nested inside another configured root, the ancestor
 					// scanner may surface the nested folder itself as a synthetic manga/container.
@@ -131,6 +132,13 @@ class LocalMangaIndex @Inject constructor(
 		// Only the operation that recorded these ids knows the old paths and the space of the owner.
 		val pending = journal.pendingIds()
 		scanned.keys.removeAll(pending)
+		if (incomplete.get()) {
+			// A surviving copy with the same ID cannot displace a path we could not verify.
+			for (entry in preserved) {
+				val copy = scanned[entry.mangaId] ?: continue
+				if (copy.file.path != entry.path) scanned.remove(entry.mangaId)
+			}
+		}
 		val scannedIds = scanned.keys
 
 		// Persist manga rows outside the index swap transaction. Calling MangaDataRepository.storeManga()
