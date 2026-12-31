@@ -19,7 +19,10 @@ import dagger.hilt.android.AndroidEntryPoint
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.exceptions.resolve.SnackbarErrorObserver
 import org.koitharu.kotatsu.core.nav.router
+import org.koitharu.kotatsu.core.prefs.AppSettings
+import org.koitharu.kotatsu.core.prefs.VisualEffectPreferences
 import org.koitharu.kotatsu.core.ui.BaseFragment
+import org.koitharu.kotatsu.core.ui.miyorareViewPalette
 import org.koitharu.kotatsu.core.ui.list.ListSelectionController
 import org.koitharu.kotatsu.core.ui.list.OnListItemClickListener
 import org.koitharu.kotatsu.core.ui.list.PaginationScrollListener
@@ -33,7 +36,6 @@ import org.koitharu.kotatsu.core.util.ext.findAppCompatDelegate
 import org.koitharu.kotatsu.core.util.ext.observe
 import org.koitharu.kotatsu.core.util.ext.observeEvent
 import org.koitharu.kotatsu.databinding.FragmentListBinding
-import org.koitharu.kotatsu.favourites.data.EXTRA_FAVOURITE_SPACE
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.list.domain.ListFilterOption
 import org.koitharu.kotatsu.list.ui.adapter.MangaListListener
@@ -61,6 +63,8 @@ class FeedFragment :
 
 	@Inject
 	lateinit var coil: ImageLoader
+	@Inject lateinit var settings: AppSettings
+	@Inject lateinit var effects: VisualEffectPreferences
 
 	private val viewModel by viewModels<FeedViewModel>()
 	private var selectionController: ListSelectionController? = null
@@ -147,9 +151,9 @@ class FeedFragment :
 			updateSwipeAttachment()
 		}
 		binding.swipeRefreshLayout.setOnRefreshListener(this)
-		if (!isPrivateWorkspace()) {
-			addMenuProvider(FeedMenuProvider(binding.recyclerView, viewModel, router))
-		}
+		addMenuProvider(FeedMenuProvider(binding.recyclerView, viewModel, router) {
+			requireContext().miyorareViewPalette(settings, effects.level.value)
+		})
 
 		viewModel.content.observe(viewLifecycleOwner, feedAdapter)
 		viewModel.onError.observeEvent(viewLifecycleOwner, SnackbarErrorObserver(binding.recyclerView, this))
@@ -239,9 +243,7 @@ class FeedFragment :
 		}
 	}
 
-	private fun isPrivateWorkspace(): Boolean = FavouriteSpace.fromArgument(
-		arguments?.getInt(EXTRA_FAVOURITE_SPACE) ?: FavouriteSpace.NORMAL.dbValue,
-	) == FavouriteSpace.PRIVATE
+	private fun isPrivateWorkspace(): Boolean = viewModel.favouriteSpace == FavouriteSpace.PRIVATE
 
 	override fun onFilterOptionClick(option: ListFilterOption) {
 		// Changing the result set must not carry a previous bulk-action selection into it.

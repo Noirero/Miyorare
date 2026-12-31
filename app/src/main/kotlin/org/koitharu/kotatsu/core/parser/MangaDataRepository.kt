@@ -212,7 +212,11 @@ class MangaDataRepository @Inject constructor(
 		val dao = db.getMangaDao()
 		val broken = dao.findAllBySourceIncludingPrivate(LocalMangaSource.name)
 			.filter { x -> x.manga.url.toUri().toFileOrNull()?.exists() == false }
-		if (broken.isNotEmpty()) dao.delete(broken.map { it.manga })
+		if (broken.isNotEmpty()) db.withTransaction {
+			for (batch in broken.chunked(500)) {
+				dao.cleanupMissingLocal(batch.map { it.manga.id }, LocalMangaSource.name)
+			}
+		}
 	}
 
 	suspend fun cleanupDatabase() {

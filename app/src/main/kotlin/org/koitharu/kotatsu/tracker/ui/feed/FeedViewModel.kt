@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.plus
 import org.koitharu.kotatsu.R
+import org.koitharu.kotatsu.core.nav.AppRouter
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.prefs.observeAsFlow
 import org.koitharu.kotatsu.core.ui.BaseViewModel
@@ -26,6 +27,7 @@ import org.koitharu.kotatsu.core.util.ext.groupByDateBucket
 import org.koitharu.kotatsu.core.util.ext.call
 import org.koitharu.kotatsu.favourites.data.EXTRA_FAVOURITE_SPACE
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
+import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSession
 import org.koitharu.kotatsu.list.domain.ListFilterOption
 import org.koitharu.kotatsu.list.domain.MangaListMapper
 import org.koitharu.kotatsu.list.domain.QuickFilterListener
@@ -36,6 +38,7 @@ import org.koitharu.kotatsu.list.ui.model.QuickFilter
 import org.koitharu.kotatsu.list.ui.model.LoadingState
 import org.koitharu.kotatsu.list.ui.model.TipModel
 import org.koitharu.kotatsu.list.ui.model.toErrorState
+import org.koitharu.kotatsu.tracker.domain.FeedAction
 import org.koitharu.kotatsu.tracker.domain.TrackingRepository
 import org.koitharu.kotatsu.tracker.domain.UpdatesListQuickFilter
 import org.koitharu.kotatsu.tracker.domain.model.TrackingLogItem
@@ -53,12 +56,16 @@ class FeedViewModel @Inject constructor(
 	private val scheduler: TrackWorker.Scheduler,
 	private val mangaListMapper: MangaListMapper,
 	private val quickFilter: UpdatesListQuickFilter,
+	private val session: javax.inject.Provider<PrivateFavouritesSession>,
 	savedStateHandle: SavedStateHandle,
 ) : BaseViewModel(), QuickFilterListener by quickFilter {
 
-	val favouriteSpace = FavouriteSpace.fromArgument(
-		savedStateHandle[EXTRA_FAVOURITE_SPACE] ?: FavouriteSpace.NORMAL.dbValue,
-	)
+	// Only the main bottom tab is a Normal Feed. PrivateWorkspace passes its own explicit argument.
+	val favouriteSpace = when {
+		savedStateHandle.get<Boolean>(AppRouter.KEY_IS_BOTTOMTAB) == true -> FavouriteSpace.NORMAL
+		savedStateHandle.get<Int>(EXTRA_FAVOURITE_SPACE) == FavouriteSpace.PRIVATE.dbValue -> FavouriteSpace.PRIVATE
+		else -> error("Missing Feed destination")
+	}
 
 	init {
 		quickFilter.isStateFilterEnabled = false
@@ -122,17 +129,19 @@ class FeedViewModel @Inject constructor(
 
 	init {
 		if (favouriteSpace == FavouriteSpace.NORMAL) {
-			launchJob(Dispatchers.Default) { repository.gc() }
+			launchJob(Dispatchers.Default) { repository.gcNormal() }
 		}
 	}
 
-	fun clearFeed(clearCounters: Boolean) {
-		if (favouriteSpace != FavouriteSpace.NORMAL) return
+	internal suspend fun captureAction(): FeedAction = when (favouriteSpace) {
+		FavouriteSpace.NORMAL -> FeedAction.Normal
+		FavouriteSpace.PRIVATE -> repository.privateFeedAction(session.get().Access())
+	}
+
+	internal fun clearFeed(action: FeedAction, clearCounters: Boolean) {
+		if (action.space != favouriteSpace) return
 		launchLoadingJob(Dispatchers.Default) {
-			repository.clearLogs()
-			if (clearCounters) {
-				repository.clearCounters()
-			}
+			repository.clearFeed(action, clearCounters)
 			onActionDone.call(ReversibleAction(R.string.updates_feed_cleared, null))
 		}
 	}
@@ -155,8 +164,8 @@ class FeedViewModel @Inject constructor(
 	fun markAsRead(item: FeedItem) = markAsRead(setOf(item.id))
 
 	fun markAsRead(ids: Set<Long>) {
-		launchJob(Dispatchers.Default) {
-			val handle = repository.markLogsRead(ids, favouriteSpace) ?: return@launchJob
+		launchJob {
+			val handle = repository.markLogsRead(ids, captureAction()) ?: return@launchJob
 			onActionDone.call(ReversibleAction(R.string.marked_as_read, handle))
 		}
 	}
@@ -164,15 +173,15 @@ class FeedViewModel @Inject constructor(
 	fun markAsUnread(item: FeedItem) = markAsUnread(setOf(item.id))
 
 	fun markAsUnread(ids: Set<Long>) {
-		launchJob(Dispatchers.Default) {
-			val handle = repository.markLogsUnread(ids, favouriteSpace) ?: return@launchJob
+		launchJob {
+			val handle = repository.markLogsUnread(ids, captureAction()) ?: return@launchJob
 			onActionDone.call(ReversibleAction(R.string.marked_as_unread, handle))
 		}
 	}
 
 	fun remove(ids: Set<Long>) {
-		launchJob(Dispatchers.Default) {
-			val handle = repository.removeLogs(ids, favouriteSpace) ?: return@launchJob
+		launchJob {
+			val handle = repository.removeLogs(ids, captureAction()) ?: return@launchJob
 			onActionDone.call(ReversibleAction(R.string.feed_entry_removed, handle))
 		}
 	}
