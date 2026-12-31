@@ -194,7 +194,6 @@ abstract class TracksDao : MangaQueryBuilder.ConditionCallback {
 		filterOptions: Set<ListFilterOption>,
 	): Flow<List<MangaWithTrack>> = observeMangaImpl(
 		MangaQueryBuilder(UPDATES, this)
-			.where("1")
 			.filters(filterOptions)
 			.limit(limit)
 			.orderBy("last_chapter_date DESC, manga_id")

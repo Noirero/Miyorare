@@ -53,9 +53,7 @@ class CheckNewChaptersUseCase @Inject constructor(
 	internal suspend fun detailsRequest(id: Long, space: FavouriteSpace): FeedRequest? {
 		if (!settings.isTrackerEnabled) return null
 		val valid = access(space)
-		return repository.request(id, space, { settings.isTrackerEnabled && valid() })?.takeIf {
-			space == FavouriteSpace.NORMAL || it.memberships.substringAfter('/').isNotEmpty() || historyRepository.hasPrivateHistory(id)
-		}
+		return repository.request(id, space, { settings.isTrackerEnabled && valid() }, details = true)
 	}
 
 	internal suspend operator fun invoke(manga: Manga, request: FeedRequest): MangaUpdates = mutex.withLock(manga.id) {
@@ -66,10 +64,11 @@ class CheckNewChaptersUseCase @Inject constructor(
 		invokeImpl(tracking, request)
 	}
 
-	suspend operator fun invoke(track: MangaTracking): MangaUpdates = mutex.withLock(track.manga.id) {
+	internal suspend operator fun invoke(track: MangaTracking, privateAccess: (() -> Boolean)? = null): MangaUpdates = mutex.withLock(track.manga.id) {
 		// A queued worker snapshot may predate a Details or reader update under this same lock.
 		val selection = track.selection ?: return@withLock MangaUpdates.Failure(track.manga, null)
-		val request = repository.request(track.manga.id, selection.space, access(selection.space), selection)
+		val authorized = { selection.space == FavouriteSpace.NORMAL || privateAccess?.invoke() == true }
+		val request = repository.request(track.manga.id, selection.space, authorized, selection)
 			?: return@withLock MangaUpdates.Failure(track.manga, null)
 		val current = repository.getTrackOrNull(track.manga, selection.space)
 			?: return@withLock MangaUpdates.Failure(manga = track.manga, error = null)

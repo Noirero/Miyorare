@@ -44,6 +44,8 @@ internal class FeedRequest(
 	val authorized: () -> Boolean,
 	val selection: TrackSelection?,
 	val readerChapter: Long?,
+	val details: Boolean,
+	val historyOwner: Int?,
 )
 
 private fun MangaUpdates.Success.eventId(space: FavouriteSpace): String {
@@ -68,14 +70,19 @@ class TrackingRepository @Inject constructor(
 
 	internal suspend fun request(
 		id: Long, space: FavouriteSpace, authorized: () -> Boolean,
-		selection: TrackSelection? = null, readerChapter: Long? = null,
+		selection: TrackSelection? = null, readerChapter: Long? = null, details: Boolean = false,
 	): FeedRequest? = db.withTransaction {
-		val request = FeedRequest(id, space, db.getTracksDao().memberships(id), authorized, selection, readerChapter)
+		val historyOwner = if (details) db.getHistoryDao().find(id)?.space else null
+		if (details && space == FavouriteSpace.PRIVATE && historyOwner != space.dbValue &&
+			db.getPrivateFavouritesDao().findCategoriesIds(id).isEmpty()) return@withTransaction null
+		val request = FeedRequest(id, space, db.getTracksDao().memberships(id), authorized, selection,
+			readerChapter, details, historyOwner)
 		request.takeIf { current(it) }
 	}
 
 	internal suspend fun current(request: FeedRequest): Boolean = with(request) {
 		if (!authorized() || memberships != db.getTracksDao().memberships(id)) return false
+		if (details && db.getHistoryDao().find(id)?.space != historyOwner) return false
 		if (space == FavouriteSpace.NORMAL && !db.getTracksDao().canExport(id)) return false
 		if (readerChapter != null && db.getHistoryDao().find(id)?.let {
 				it.space == space.dbValue && it.chapterId == readerChapter

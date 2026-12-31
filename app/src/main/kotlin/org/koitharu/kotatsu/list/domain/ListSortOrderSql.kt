@@ -33,7 +33,7 @@ fun ListSortOrder.toOrderBy(
 		// tracks.last_chapter_date is only filled in for tracked manga, so the cached chapters win
 		ListSortOrder.Type.LATEST_CHAPTER ->
 			"IFNULL((SELECT MAX(upload_date) FROM chapters WHERE chapters.manga_id = manga.manga_id), " +
-				"IFNULL((SELECT last_chapter_date FROM tracks WHERE tracks.manga_id = manga.manga_id), 0))"
+				"IFNULL((SELECT last_chapter_date FROM tracks WHERE tracks.manga_id = manga.manga_id AND feed_space = ${space.dbValue}), 0))"
 
 		ListSortOrder.Type.DATE_ADDED -> dateAdded
 

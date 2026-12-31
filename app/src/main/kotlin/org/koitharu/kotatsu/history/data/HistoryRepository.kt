@@ -292,6 +292,7 @@ class HistoryRepository @Inject constructor(
 		// avoid a visibility mutation for ordinary progress-only updates.
 		if (changeSpace) historyDao.updateSpace(manga.id, space.dbValue)
 		if (feedAccess == null || !feedAccess()) return
+		if (space == FavouriteSpace.NORMAL && !db.getTracksDao().canExport(manga.id)) return
 		val logs = db.getTrackLogsDao()
 		if (logs.findUnreadIds(manga.id, space.dbValue).isEmpty()) return
 		val chapters = db.getChaptersDao().findAll(manga.id)

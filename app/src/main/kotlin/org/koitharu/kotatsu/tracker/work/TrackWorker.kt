@@ -120,17 +120,18 @@ class TrackWorker @AssistedInject constructor(
 			return Result.success()
 		}
 		migrateLegacyDownloadStrategy()
+		val privateAccess = if (isFullRun) null else checkNewChaptersUseCase.access(FavouriteSpace.PRIVATE)
 		val tracks = getTracksUseCase(if (isFullRun) Int.MAX_VALUE else BATCH_SIZE, manual = isFullRun)
 		if (tracks.isEmpty()) {
 			return Result.success()
 		}
 
-		checkUpdatesAsync(tracks)
+		checkUpdatesAsync(tracks, privateAccess)
 		return Result.success()
 	}
 
 	@CheckResult
-	private suspend fun checkUpdatesAsync(tracks: List<MangaTracking>) {
+	private suspend fun checkUpdatesAsync(tracks: List<MangaTracking>, privateAccess: (() -> Boolean)?) {
 		val groupNotifications = mutableListOf<Pair<MangaUpdates.Success, NotificationInfo>>()
 		val failures = mutableListOf<MangaUpdates.Failure>()
 		var isCancelled = false
@@ -146,7 +147,7 @@ class TrackWorker @AssistedInject constructor(
 							for (track in sourceTracks) {
 								send(
 									runCatchingCancellable {
-										checkNewChaptersUseCase.invoke(track)
+										checkNewChaptersUseCase.invoke(track, privateAccess)
 									}.getOrElse { error ->
 										MangaUpdates.Failure(
 											manga = track.manga,
@@ -182,11 +183,8 @@ class TrackWorker @AssistedInject constructor(
 					is MangaUpdates.Success -> {
 						processDownload(it)
 
-						if (tracking.canPublish(it)) {
-							val notificationInfo = notificationHelper.createNotification(
-								manga = it.manga,
-								newChapters = it.newChapters,
-							)
+						if (applicationContext.checkNotificationPermission(TrackerNotificationHelper.CHANNEL_ID)) {
+							val notificationInfo = notificationHelper.createNotification(it)
 
 							if (notificationInfo != null &&
 								applicationContext.checkNotificationPermission(TrackerNotificationHelper.CHANNEL_ID) &&

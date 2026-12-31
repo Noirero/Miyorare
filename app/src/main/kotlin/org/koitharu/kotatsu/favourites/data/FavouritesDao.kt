@@ -459,6 +459,7 @@ abstract class FavouritesDao : MangaQueryBuilder.ConditionCallback {
 			"manga.details_updated_at"
 		}
 		val mangaOrderBy = sortOrder.toOrderBy(
+			space = space,
 			dateAdded = dateAdded,
 			lastRead = space.historySortValue("updated_at"),
 			progress = space.historySortValue("percent"),
@@ -476,7 +477,7 @@ abstract class FavouritesDao : MangaQueryBuilder.ConditionCallback {
 
 	private fun getDownloadedCondition(option: ListFilterOption, space: FavouriteSpace): String? = when (option) {
 		ListFilterOption.Macro.COMPLETED -> space.progressCondition(ListFilterOption.ReadingProgress.COMPLETED)
-		ListFilterOption.Macro.NEW_CHAPTERS -> "(SELECT count FROM feed_counters WHERE space = 0 AND manga_id = manga.manga_id) > 0"
+		ListFilterOption.Macro.NEW_CHAPTERS -> "(SELECT count FROM feed_counters WHERE space = ${space.dbValue} AND manga_id = manga.manga_id) > 0"
 		ListFilterOption.Macro.FAVORITE -> "EXISTS(SELECT * FROM favourites WHERE favourites.manga_id = manga.manga_id AND favourites.deleted_at = 0)"
 		ListFilterOption.Macro.NSFW -> "manga.nsfw = 1"
 		is ListFilterOption.ReadingProgress -> space.progressCondition(option)

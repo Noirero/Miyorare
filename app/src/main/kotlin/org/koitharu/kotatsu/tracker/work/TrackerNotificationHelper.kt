@@ -26,7 +26,8 @@ import org.koitharu.kotatsu.core.util.ext.toBitmapOrNull
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.favourites.domain.FavouritesRepository
 import org.koitharu.kotatsu.parsers.model.Manga
-import org.koitharu.kotatsu.parsers.model.MangaChapter
+import org.koitharu.kotatsu.tracker.domain.TrackingRepository
+import org.koitharu.kotatsu.tracker.domain.model.MangaUpdates
 import javax.inject.Inject
 
 class TrackerNotificationHelper @Inject constructor(
@@ -34,6 +35,7 @@ class TrackerNotificationHelper @Inject constructor(
 	private val settings: AppSettings,
 	private val coil: ImageLoader,
 	private val favouritesRepository: FavouritesRepository,
+	private val tracking: TrackingRepository,
 ) {
 
 	fun getAreNotificationsEnabled(): Boolean {
@@ -43,8 +45,10 @@ class TrackerNotificationHelper @Inject constructor(
 		return channel == null || channel.importance != NotificationManager.IMPORTANCE_NONE
 	}
 
-	suspend fun createNotification(manga: Manga, newChapters: List<MangaChapter>): NotificationInfo? {
-		if (newChapters.isEmpty() || !applicationContext.checkNotificationPermission(CHANNEL_ID)) return null
+	internal suspend fun createNotification(update: MangaUpdates.Success): NotificationInfo? {
+		val manga = update.manga
+		val newChapters = update.newChapters
+		if (!tracking.canPublish(update)) return null
 		// A tracker batch can already be in flight when the user moves a title from Normal to Private.
 		// Re-check at the final outward-facing boundary so neither title, cover nor chapter names escape
 		// into a notification from that stale batch.
@@ -72,6 +76,7 @@ class TrackerNotificationHelper @Inject constructor(
 						.build(),
 				).toBitmapOrNull(),
 			)
+			if (!tracking.canPublish(update)) return null
 			setSmallIcon(R.drawable.read_notification)
 			setGroup(GROUP_NEW_CHAPTERS)
 			val style = NotificationCompat.InboxStyle(this)

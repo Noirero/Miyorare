@@ -1,5 +1,6 @@
 package org.koitharu.kotatsu.tracker.ui.feed.model
 
+import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.model.withOverride
 import org.koitharu.kotatsu.core.ui.model.MangaOverride
 import org.koitharu.kotatsu.list.ui.ListModelDiffCallback
@@ -27,7 +28,13 @@ data class FeedItem(
 	val count: Int
 		get() = chapters.size
 
-	fun showsNewIcon(chapter: TrackingLogItem.Chapter) = isUnread && isNew && chapter.isNew
+	val statusIcon: Int get() = when {
+		isUnread && isNew -> R.drawable.ic_new
+		isUnread -> R.drawable.ic_eye_off
+		else -> R.drawable.ic_eye_check
+	}
+
+	fun showsNewIcon(chapter: TrackingLogItem.Chapter) = statusIcon == R.drawable.ic_new && chapter.isNew
 
 	val imageUrl: String?
 		get() = override?.coverUrl.ifNullOrEmpty { manga.coverUrl }
