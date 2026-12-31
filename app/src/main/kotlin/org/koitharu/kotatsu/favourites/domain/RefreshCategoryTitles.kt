@@ -1,6 +1,8 @@
 package org.koitharu.kotatsu.favourites.domain
 
 import androidx.room.withTransaction
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.core.model.getPreferredBranch
 import org.koitharu.kotatsu.core.model.isLocal
@@ -11,6 +13,7 @@ import org.koitharu.kotatsu.core.parser.MangaDataRepository
 import org.koitharu.kotatsu.core.parser.MangaRepository
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.download.domain.DownloadDestinationStore
+import org.koitharu.kotatsu.download.ui.worker.DownloadTask
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.local.data.output.LocalMangaOutput
 import org.koitharu.kotatsu.local.data.output.MaintenanceDirectoryIndex
@@ -41,6 +44,15 @@ internal class RefreshCategoryTitles @Inject constructor(
 ) {
 	private fun offline() = network.isOfflineOrRestricted() || (settings.isTrackerWifiOnly && network.isMetered())
 
+	private suspend fun eligible(id: Long, space: FavouriteSpace, category: Long) = when {
+		category == LOCAL_FAVOURITES_CATEGORY_ID -> false // Imports have no remote source or download owner.
+		category == DOWNLOADED_FAVOURITES_CATEGORY_ID -> favourites.getDownloadedEntries(
+			space, setOf(ListFilterOption.SqlCondition("manga.manga_id = $id", ListFilterOption.Downloaded)),
+		).any { it.mangaId == id }
+		category > 0 -> category in favourites.getCategoriesIds(id, space)
+		else -> favourites.isFavorite(id, space)
+	}
+
 	suspend fun run(
 		ids: Set<Long>,
 		space: FavouriteSpace,
@@ -52,14 +64,6 @@ internal class RefreshCategoryTitles @Inject constructor(
 		val root = if (mode.downloads) destinations.effectiveRoot(space) else null
 		val index = MaintenanceDirectoryIndex(root?.let { File(it, LocalMangaOutput.DOWNLOADS_DIR_NAME) })
 		val unavailable = mutableSetOf<String>()
-		suspend fun eligible(id: Long) = authorized() && when {
-			category == LOCAL_FAVOURITES_CATEGORY_ID -> false // Imports have no remote source or download owner.
-			category == DOWNLOADED_FAVOURITES_CATEGORY_ID -> favourites.getDownloadedEntries(
-				space, setOf(ListFilterOption.SqlCondition("manga.manga_id = $id", ListFilterOption.Downloaded)),
-			).any { it.mangaId == id }
-			category > 0 -> category in favourites.getCategoriesIds(id, space)
-			else -> favourites.isFavorite(id, space)
-		}
 		runCategoryRefresh(ids, mode, chapters = check@{ id ->
 			val manga = data.findMangaById(id, withChapters = false)?.takeUnless { it.isLocal }
 				?: return@check RefreshResult.SKIPPED
@@ -67,13 +71,8 @@ internal class RefreshCategoryTitles @Inject constructor(
 			if (source in unavailable) return@check RefreshResult.SKIPPED
 			ChapterCheckLimits.withSource(source) {
 				if (offline()) throw RefreshOffline()
-				if (!eligible(id)) return@withSource RefreshResult.SKIPPED
 				try {
-					val sourceRepo = sources.create(manga.source)
-					val fresh = if (sourceRepo is FreshMangaDetailsRepository) sourceRepo.getFreshDetails(manga)
-					else sourceRepo.getDetails(manga)
-					if (fresh.id != id || fresh.source.name != source) return@withSource RefreshResult.FAILED
-					applyChapterDetails(fresh, space) { eligible(id) }
+					checkTitle(manga, space, category, authorized)
 				} catch (_: java.net.UnknownHostException) {
 					unavailable.add(source)
 					RefreshResult.FAILED
@@ -82,7 +81,7 @@ internal class RefreshCategoryTitles @Inject constructor(
 		}, downloads = { id ->
 			mangaLock.withLock(id) {
 				when {
-					!eligible(id) -> RefreshResult.SKIPPED
+					!authorized() || !eligible(id, space, category) -> RefreshResult.SKIPPED
 					root == null || root != destinations.effectiveRoot(space) -> RefreshResult.FAILED
 					downloads.scanTitle(id, space, index) -> RefreshResult.UPDATED
 					else -> RefreshResult.CHECKED
@@ -91,18 +90,35 @@ internal class RefreshCategoryTitles @Inject constructor(
 		}, progress)
 	}
 
+	private suspend fun fetchDetails(manga: Manga): Manga {
+		val source = sources.create(manga.source)
+		return if (source is FreshMangaDetailsRepository) source.getFreshDetails(manga) else source.getDetails(manga)
+	}
+
 	// Use the space-aware writer directly: worker checks select an automatic subscription,
 	// while the interactive tracker entry point rebuilds subscriptions across the library.
-	internal suspend fun applyChapterDetails(fresh: Manga, space: FavouriteSpace, eligible: suspend () -> Boolean): RefreshResult {
-		if (fresh.isLocal || fresh.chapters.isNullOrEmpty()) return RefreshResult.FAILED
-		val id = fresh.id
+	internal suspend fun checkTitle(
+		manga: Manga,
+		space: FavouriteSpace,
+		category: Long,
+		authorized: () -> Boolean,
+		fetch: suspend (Manga) -> Manga = ::fetchDetails,
+		enqueue: suspend (Manga, DownloadTask) -> Unit = autoDownload::schedule,
+	): RefreshResult {
+		val id = manga.id
+		if (!authorized() || !eligible(id, space, category)) return RefreshResult.SKIPPED
+		val fresh = fetch(manga)
+		currentCoroutineContext().ensureActive()
+		if (fresh.id != id || fresh.source.name != manga.source.name || fresh.isLocal || fresh.chapters.isNullOrEmpty()) {
+			return RefreshResult.FAILED
+		}
 		var download: MangaUpdates.Success? = null
 		val result = database.withTransaction {
-			if (!eligible()) return@withTransaction RefreshResult.SKIPPED
+			if (!eligible(id, space, category) || !authorized()) return@withTransaction RefreshResult.SKIPPED
 			val merged = data.isScanlatorsMerged(id)
 			val details = if (merged) fresh.withMergedBranches() else fresh
 			val track = database.getTracksDao().find(id)
-			val cursor = track?.takeIf { it.feedSpace == space.dbValue || it.feedSpace == -1 }
+			val cursor = track?.takeIf { it.feedSpace == space.dbValue }
 				?.lastChapterId?.takeUnless { it == 0L }
 			val history = database.getHistoryDao().find(id)?.takeIf { it.space == space.dbValue }
 			val chapters = details.chapters.orEmpty()
@@ -117,7 +133,7 @@ internal class RefreshCategoryTitles @Inject constructor(
 			val offset = current.indexOfLast { it.id == last }
 			val added = if (offset < 0) emptyList() else current.drop(offset + 1)
 			val update = MangaUpdates.Success(details, branch, added, isValid = offset >= 0)
-			if (added.isNotEmpty() || cursor != null) {
+			if (added.isNotEmpty() || cursor != null && offset < 0) {
 				if (!tracking.saveUpdates(update, space)) return@withTransaction RefreshResult.SKIPPED
 			}
 			data.storeManga(fresh, replaceExisting = true, stripAppliedOverride = false, detailsFetched = true)
@@ -126,7 +142,15 @@ internal class RefreshCategoryTitles @Inject constructor(
 			if (space == FavouriteSpace.NORMAL && settings.isTrackerEnabled) download = update
 			RefreshResult.UPDATED
 		}
-		download?.let { if (eligible() && tracking.automaticSpace(id) == FavouriteSpace.NORMAL) autoDownload(it) }
+		download?.let { update ->
+			autoDownload(update) { title, task ->
+				// A Private preference cannot authorize a Normal download of a shared title.
+				if (authorized() && eligible(id, space, category) &&
+					tracking.automaticSpace(id) == FavouriteSpace.NORMAL &&
+					database.getFavouritesDao().isNewChaptersDownloadEnabled(id)
+				) enqueue(title, task)
+			}
+		}
 		return result
 	}
 }

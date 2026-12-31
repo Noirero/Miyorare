@@ -60,6 +60,7 @@ import org.koitharu.kotatsu.download.ui.worker.DownloadTask
 import org.koitharu.kotatsu.download.ui.worker.DownloadWorker
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.favourites.domain.FavouritesRepository
+import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
 import org.koitharu.kotatsu.parsers.util.toIntUp
 import org.koitharu.kotatsu.settings.work.PeriodicWorkScheduler
@@ -414,7 +415,10 @@ class NewChapterDownload @Inject constructor(
 	private val downloadDestinationStore: DownloadDestinationStore,
 	private val downloadSchedulerLazy: Lazy<DownloadWorker.Scheduler>,
 ) {
-	suspend operator fun invoke(mangaUpdates: MangaUpdates.Success) {
+	suspend operator fun invoke(
+		mangaUpdates: MangaUpdates.Success,
+		enqueue: suspend (Manga, DownloadTask) -> Unit = ::schedule,
+	) {
 		if (!mangaUpdates.isValid || mangaUpdates.newChapters.isEmpty()) return
 		// Recheck Normal membership after the network response, including moves to Private.
 		if (!favouritesRepository.isNewChaptersDownloadEnabled(mangaUpdates.manga.id)) return
@@ -429,8 +433,11 @@ class NewChapterDownload @Inject constructor(
 			favouriteSpace = FavouriteSpace.NORMAL,
 			allowDiagnosticExport = !settings.isIncognitoModeEnabled,
 		)
-		downloadSchedulerLazy.get().schedule(setOf(mangaUpdates.manga to task))
+		enqueue(mangaUpdates.manga, task)
 	}
+
+	internal suspend fun schedule(manga: Manga, task: DownloadTask) =
+		downloadSchedulerLazy.get().schedule(setOf(manga to task))
 }
 
 internal fun isTrackerWorkActive(state: WorkInfo.State, tags: Set<String>): Boolean {

@@ -24,6 +24,8 @@ import dagger.hilt.android.testing.HiltAndroidRule
 import dagger.hilt.android.testing.HiltAndroidTest
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -93,6 +95,8 @@ import org.koitharu.kotatsu.list.ui.config.ListConfigSection
 import org.koitharu.kotatsu.list.ui.config.ListConfigViewModel
 import org.koitharu.kotatsu.list.domain.ListSortOrder
 import org.koitharu.kotatsu.list.domain.MangaListMapper
+import org.koitharu.kotatsu.download.ui.worker.DownloadTask
+import org.koitharu.kotatsu.tracker.domain.TrackingRepository
 import org.koitharu.kotatsu.list.ui.MangaListViewModel
 import org.koitharu.kotatsu.list.ui.adapter.ListStateHolderListener
 import org.koitharu.kotatsu.list.ui.adapter.buttonFooterAD
@@ -138,6 +142,7 @@ class DownloadedLocalStateTest {
 	@Inject lateinit var classifier: DownloadedContentClassifier
 	@Inject lateinit var reconciler: LegacyFavouriteDownloadReconciler
 	@Inject internal lateinit var refreshTitles: RefreshCategoryTitles
+	@Inject lateinit var feedRepository: TrackingRepository
 	@Inject lateinit var refreshSession: javax.inject.Provider<org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSession>
 	@Inject lateinit var refreshLock: org.koitharu.kotatsu.local.domain.MangaLock
 	@Inject lateinit var repository: FavouritesRepository
@@ -530,30 +535,109 @@ class DownloadedLocalStateTest {
 		val normal = FavouriteSpace.NORMAL
 		val vault = FavouriteSpace.PRIVATE
 		val title = remote(810_095L)
+		PreferenceManager.getDefaultSharedPreferences(context).edit(commit = true) {
+			putBoolean(AppSettings.KEY_TRACKER_ENABLED, true)
+			putStringSet(AppSettings.KEY_TRACK_SOURCES, setOf(AppSettings.TRACK_FAVOURITES))
+		}
 		favourite(title, vault)
+		val privateId = repository.getCategoriesIds(title.id, vault).single()
+		val normalId = repository.createCategory("Shared", ListSortOrder.NEWEST, true, true, true, normal).id
 		val first = title.chapters!!.single()
 		val second = first.copy(id = first.id + 1, number = 2f, title = "Chapter 2", url = "/refresh/2")
 		val third = first.copy(id = first.id + 2, number = 3f, title = "Chapter 3", url = "/refresh/3")
+		val fourth = first.copy(id = first.id + 3, number = 4f, title = "Chapter 4", url = "/refresh/4")
 		val privateUpdate = title.copy(chapters = listOf(first, second))
 		val normalUpdate = title.copy(chapters = listOf(first, second, third))
-		val logs = db.getTrackLogsDao()
-		val tracks = db.getTracksDao()
-		assertEquals(RefreshResult.UPDATED, refreshTitles.applyChapterDetails(privateUpdate, vault) { true })
-		assertEquals(RefreshResult.CHECKED, refreshTitles.applyChapterDetails(privateUpdate, vault) { true })
-		assertEquals(1, tracks.findNewChapters(title.id, vault.dbValue))
-		assertEquals(0, tracks.findNewChapters(title.id, normal.dbValue))
-		assertEquals(second.id.toString(), logs.observeAllPrivate(10, emptySet()).first().single().trackLog.chapterIds)
-		assertTrue(logs.observeAll(10, emptySet()).first().isEmpty())
-		val category = repository.createCategory("Shared", ListSortOrder.NEWEST, false, false, true, normal)
-		repository.updateCategoryMemberships(listOf(privateUpdate), mapOf(category.id to true), normal)
-		assertTrue(logs.observeAll(10, emptySet()).first().isEmpty())
-		assertEquals(RefreshResult.SKIPPED, refreshTitles.applyChapterDetails(normalUpdate, normal) { false })
+		val next = title.copy(chapters = listOf(first, second, third, fourth))
+		val scheduled = mutableListOf<DownloadTask>()
+		suspend fun check(space: FavouriteSpace, response: Manga, during: suspend () -> Unit = {}) =
+			refreshTitles.checkTitle(title, space, if (space == normal) normalId else privateId, { true },
+				fetch = { during(); response }, enqueue = { _, task -> scheduled.add(task) })
+		suspend fun feed(space: FavouriteSpace) = feedRepository.observeTrackingLog(10, emptySet(), space).first()
+			.map { mapper.toFeedItem(it) }
+		suspend fun assertBadge(space: FavouriteSpace, expected: Int) {
+			assertEquals(expected, feedRepository.getNewChaptersCount(title.id, space))
+			if (space == normal) {
+				// MainViewModel's navigation badge counts unread Normal events.
+				assertEquals(expected, feedRepository.observeUnreadUpdatesCount().first())
+			} else {
+				assertEquals(expected, (mapper.toListModel(title, ListMode.GRID, space = space) as MangaGridModel).counter)
+			}
+		}
+		// Reject actual writes, including an upsert of the other counter with its previous value.
+		suspend fun protect(space: FavouriteSpace, block: suspend () -> Unit) {
+			val sql = db.openHelper.writableDatabase
+			val operations = listOf("INSERT", "UPDATE", "DELETE")
+			val tables = listOf("feed_counters", "track_logs")
+			try {
+				for (table in tables) for (op in operations) {
+					val row = if (op == "DELETE") "OLD" else "NEW"
+					sql.execSQL("CREATE TEMP TRIGGER guard_${table}_$op BEFORE $op ON $table " +
+						"WHEN $row.manga_id=${title.id} AND $row.space=${space.dbValue} " +
+						"BEGIN SELECT RAISE(ABORT, 'cross-space $table write'); END")
+				}
+				block()
+			} finally {
+				for (table in tables) for (op in operations) sql.execSQL("DROP TRIGGER IF EXISTS temp.guard_${table}_$op")
+			}
+		}
+		protect(normal) {
+			assertEquals(RefreshResult.UPDATED, check(vault, privateUpdate))
+			assertEquals(RefreshResult.CHECKED, check(vault, privateUpdate))
+		}
+		assertBadge(vault, 1)
+		assertTrue(feed(normal).isEmpty())
+		repository.updateCategoryMemberships(listOf(privateUpdate), mapOf(normalId to true), normal)
+		assertBadge(normal, 0)
+		assertTrue(feed(normal).isEmpty())
+		assertTrue(scheduled.isEmpty())
+		// A response after the title leaves the selected category cannot switch to the other space.
+		for ((space, category) in listOf(normal to normalId, vault to privateId)) {
+			assertEquals(RefreshResult.SKIPPED, check(space, normalUpdate) {
+				repository.updateCategoryMemberships(listOf(privateUpdate), mapOf(category to false), space)
+			})
+			repository.updateCategoryMemberships(listOf(privateUpdate), mapOf(category to true), space)
+			val job = launch { check(space, normalUpdate) { currentCoroutineContext().cancel() } }
+			job.join()
+			assertTrue(job.isCancelled)
+			assertBadge(normal, 0)
+			assertBadge(vault, 1)
+			assertTrue(feed(normal).isEmpty())
+			assertEquals(second.id, feed(vault).single().chapters.single().id)
+			assertTrue(scheduled.isEmpty())
+		}
 		assertEquals(second.id, data.findMangaById(title.id, withChapters = true)?.chapters?.last()?.id)
-		assertEquals(RefreshResult.UPDATED, refreshTitles.applyChapterDetails(normalUpdate, normal) { true })
-		assertEquals(third.id.toString(), logs.observeAll(10, emptySet()).first().single().trackLog.chapterIds)
-		assertEquals(second.id.toString(), logs.observeAllPrivate(10, emptySet()).first().single().trackLog.chapterIds)
-		assertEquals(1, tracks.findNewChapters(title.id, normal.dbValue))
-		assertEquals(1, tracks.findNewChapters(title.id, vault.dbValue))
+		protect(vault) { assertEquals(RefreshResult.UPDATED, check(normal, normalUpdate)) }
+		assertBadge(normal, 1)
+		assertBadge(vault, 1)
+		protect(normal) { assertEquals(RefreshResult.UPDATED, check(vault, next)) }
+		assertBadge(normal, 1)
+		assertBadge(vault, 2)
+		val task = scheduled.single()
+		assertEquals(normal, task.favouriteSpace)
+		assertEquals(root, task.destination)
+		assertEquals(listOf(third.id), task.chaptersIds?.toList())
+		val normalEvent = feed(normal).single()
+		assertEquals(third.id, normalEvent.chapters.single().id)
+		val privateEvents = feed(vault)
+		assertEquals(setOf(second.id, fourth.id), privateEvents.map { it.chapters.single().id }.toSet())
+		val privateIds = privateEvents.map { it.id }.toSet()
+		assertNull(feedRepository.markLogsRead(privateIds, normal))
+		assertNull(feedRepository.markLogsRead(setOf(normalEvent.id), vault))
+		protect(normal) {
+			val undo = checkNotNull(feedRepository.markLogsRead(privateIds, vault))
+			assertTrue(feed(vault).none { it.isUnread })
+			assertTrue(feed(normal).single().isUnread)
+			assertBadge(normal, 1)
+			assertBadge(vault, 0)
+			undo.reverse()
+		}
+		assertBadge(vault, 2)
+		protect(vault) { assertNotNull(feedRepository.markLogsRead(setOf(normalEvent.id), normal)) }
+		assertFalse(feed(normal).single().isUnread)
+		assertTrue(feed(vault).all { it.isUnread })
+		assertBadge(normal, 0)
+		assertBadge(vault, 2)
 	}
 
 	@Test fun categoryScanReconnectsLegacyFolderWithoutTouchingOtherTitlesOrSpaces() = runBlocking {
