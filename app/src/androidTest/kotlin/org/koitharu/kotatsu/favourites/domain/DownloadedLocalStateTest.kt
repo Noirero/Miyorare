@@ -533,6 +533,102 @@ class DownloadedLocalStateTest {
 		}
 	}
 
+	@Test fun allRefreshFollowsTitlesAcrossRetainedCategoryTabsInBothSpaces() = runBlocking {
+		val type = FavouriteContentType.MANGA
+		val oldUnread = display.current(type).showUnread
+		PreferenceManager.getDefaultSharedPreferences(context).edit(commit = true) {
+			putBoolean(AppSettings.KEY_OFFLINE_DISABLED, true)
+			putBoolean(AppSettings.KEY_TRACKER_WIFI_ONLY, false)
+		}
+		try {
+			display.setShowUnread(type, true)
+			for (space in FavouriteSpace.entries) {
+				val other = if (space == FavouriteSpace.NORMAL) FavouriteSpace.PRIVATE else FavouriteSpace.NORMAL
+				val active = repository.createSet("Selected", space)
+				val outside = repository.getSets(space).first { it.setId != active.setId }
+				val a = repository.createCategory("A", ListSortOrder.NEWEST, false, false, true, space, active.setId)
+				val b = repository.createCategory("B", ListSortOrder.NEWEST, false, false, true, space, active.setId)
+				val c = repository.createCategory("C", ListSortOrder.NEWEST, false, false, true, space, outside.setId)
+				val title = remote(811_100L + space.dbValue * 10)
+				val excluded = remote(title.id + 1)
+				val first = title.chapters!!.single()
+				val second = first.copy(id = first.id + 1, number = 2f, title = "Chapter 2", url = "/all/2")
+				val fresh = title.copy(chapters = listOf(first, second))
+				data.storeManga(title, replaceExisting = true)
+				repository.updateCategoryMemberships(listOf(title), mapOf(a.id to true, b.id to true), space)
+				repository.updateCategoryMemberships(listOf(excluded), mapOf(c.id to true), space)
+				favourite(remote(title.id + 2), other)
+				val destination = if (space == FavouriteSpace.NORMAL) root else privateRoot
+				download(destination, title)
+				download(destination, excluded)
+				val query = FavouritesContainerFragment.queryFor(space)
+				val oldQuery = query.value
+				val oldType = contentType.selectedType(space).value
+				try {
+					query.value = ""
+					contentType.setSelectedType(type, space)
+					quickFilters.clear(type, space)
+					sources.clear(type, space)
+					setSelection.select(active, space, type)
+					val visible = listOf(title.id)
+					suspend fun FavouritesListViewModel.show(label: String, count: Int, saved: Boolean) {
+						updateVisibleCards(visible)
+						setWorkActive(true)
+						awaitContent("$space $label: $count chapters, saved=$saved", {
+							val card = content.value.grid(title.id)
+							"unread=${card?.unreadCount}, download=${card?.downloadVerification}"
+						}) {
+							val card = it.grid(title.id)
+							card != null && card.unreadCount == count && card.counter == count && card.isSaved == saved &&
+								card.downloadVerification != DownloadVerification.UNRESOLVED
+						}
+					}
+					val regular = favouritesViewModel(b.id, space, storeKey = "regular")
+					regular.show("B before", 1, false)
+					regular.setWorkActive(false)
+					val all = favouritesViewModel(space = space, storeKey = "all")
+					all.show("All before", 1, false)
+					val ids = checkNotNull(all.categoryRefreshIds())
+					assertEquals(setOf(title.id), ids)
+					val calls = mutableListOf<Long>()
+					var counts = RefreshCounts(0)
+					refreshTitles.run(ids, space, 0L, RefreshMode.BOTH, { true }, active.setId, fetch = {
+						calls.add(it.id)
+						fresh
+					}) { counts = it }
+					assertEquals(RefreshCounts(2, updated = 2), counts)
+					all.onRefresh() // The container invalidates only the page that completed the refresh.
+					for ((label, page) in listOf("All" to all, "B" to regular, "All again" to all)) {
+						page.show(label, 2, true)
+						assertEquals(second.id, data.findMangaById(title.id, withChapters = true)?.chapters?.last()?.id)
+						assertEquals(1, feedRepository.getNewChaptersCount(title.id, space))
+						val items = feedRepository.observeTrackingLog(10, emptySet(), space).first()
+						assertEquals(second.id, items.single { it.manga.id == title.id }.chapters.single().id)
+						assertEquals(0, feedRepository.getNewChaptersCount(title.id, other))
+						assertTrue(feedRepository.observeTrackingLog(10, emptySet(), other).first().none { it.manga.id == title.id })
+						page.setWorkActive(false)
+					}
+					assertEquals(visible, calls)
+					assertEquals(setOf(title.id), classifier.getDownloadedIds(space, visible + excluded.id))
+					assertTrue(classifier.getDownloadedIds(other, visible).isEmpty())
+					// Moving both categories preserves membership in the space but removes it from this All.
+					val third = second.copy(id = second.id + 1, number = 3f, title = "Chapter 3", url = "/all/3")
+					assertEquals(RefreshResult.SKIPPED, refreshTitles.checkTitle(fresh, space, 0L, { true }, fetch = {
+						assertEquals(2, repository.moveCategoriesToSet(listOf(a.id, b.id), outside.setId, space, active.setId))
+						title.copy(chapters = listOf(first, second, third))
+					}, setId = active.setId))
+					assertEquals(1, feedRepository.getNewChaptersCount(title.id, space))
+					assertEquals(second.id, data.findMangaById(title.id, withChapters = true)?.chapters?.last()?.id)
+				} finally {
+					query.value = oldQuery
+					contentType.setSelectedType(oldType, space)
+				}
+			}
+		} finally {
+			display.setShowUnread(type, oldUnread)
+		}
+	}
+
 	@Test fun categoryChapterUpdatesPublishOnlyToTheRequestedSpace() = runBlocking {
 		val normal = FavouriteSpace.NORMAL
 		val vault = FavouriteSpace.PRIVATE
@@ -1667,6 +1763,7 @@ class DownloadedLocalStateTest {
 		space: FavouriteSpace = FavouriteSpace.NORMAL,
 		requested: FavouriteContentType? = null,
 		types: FavouriteContentTypeStore = contentType,
+		storeKey: String = "favourites",
 	): FavouritesListViewModel {
 		lateinit var vm: FavouritesListViewModel
 		instrumentation.runOnMainSync {
@@ -1681,7 +1778,7 @@ class DownloadedLocalStateTest {
 				settings, data, events, search, types, display, index, classifier, unread, sources,
 				detailsCache, downloadedSort, groups, duplicates, setSelection, downloadMaintenance,
 			)
-			viewModels.put("favourites", vm)
+			viewModels.put(storeKey, vm)
 			// Mirror the visible Fragment: list production is suspended until its UI is active.
 			vm.setWorkActive(true)
 		}

@@ -146,8 +146,11 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 			page !== findCurrentFragment() || viewBinding?.pager?.scrollState != ViewPager2.SCROLL_STATE_IDLE) return
 		val type = shelfType.value
 		val category = currentCategory()?.id ?: return
-		refreshUi?.request(category, preferences, current = {
+		val setId = lastCommittedTabs?.setId ?: return
+		if (setId != viewModel.activeSet.value?.setId) return
+		refreshUi?.request(category, setId, preferences, current = {
 			isResumed && !isHidden && page.isResumed && page === findCurrentFragment() &&
+				setId == viewModel.activeSet.value?.setId && setId == lastCommittedTabs?.setId &&
 				currentCategory()?.id == category && shelfType.value == type
 		}) {
 			when (page) {

@@ -39,7 +39,7 @@ internal class CategoryRefreshUi(
 	private var observingLock: Job? = null
 	private var progressVisible = false
 
-	fun request(category: Long, settings: Boolean, current: () -> Boolean, select: suspend () -> Set<Long>?) {
+	fun request(category: Long, setId: Long, settings: Boolean, current: () -> Boolean, select: suspend () -> Set<Long>?) {
 		if (dialog != null || preparing?.isActive == true || !model.open(space)) return
 		preparing = scope.launch {
 			val ids = if (settings) emptySet() else runCatchingCancellable { select() }.getOrNull()
@@ -48,14 +48,14 @@ internal class CategoryRefreshUi(
 			when {
 				ids == null -> message(R.string.category_refresh_error)
 				!settings && ids.isEmpty() -> message(R.string.category_refresh_empty)
-				!settings && choice.skipPrompt -> model.start(ids, space, category, choice.mode)
+				!settings && choice.skipPrompt -> model.start(ids, space, category, choice.mode, setId)
 				else -> show(refreshChoiceDialog(context, palette, ids.size, choice, settings) { selected ->
 					if (current() && model.valid()) {
 						preparing = scope.launch {
 							val saved = runCatchingCancellable { withContext(Dispatchers.IO) { store.save(selected) } }
 							if (current() && model.valid()) {
 								if (saved.isFailure) message(R.string.category_refresh_error)
-								else if (!settings) model.start(ids, space, category, selected.mode)
+								else if (!settings) model.start(ids, space, category, selected.mode, setId)
 							}
 						}
 					}

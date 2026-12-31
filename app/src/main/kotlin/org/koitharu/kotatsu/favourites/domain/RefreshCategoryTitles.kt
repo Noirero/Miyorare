@@ -45,12 +45,16 @@ internal class RefreshCategoryTitles @Inject constructor(
 ) {
 	private fun offline() = network.isOfflineOrRestricted() || (settings.isTrackerWifiOnly && network.isMetered())
 
-	private suspend fun eligible(id: Long, space: FavouriteSpace, category: Long) = when {
+	private suspend fun eligible(id: Long, space: FavouriteSpace, category: Long, setId: Long?) = when {
 		category == LOCAL_FAVOURITES_CATEGORY_ID -> false // Imports have no remote source or download owner.
 		category == DOWNLOADED_FAVOURITES_CATEGORY_ID -> favourites.getDownloadedEntries(
 			space, setOf(ListFilterOption.SqlCondition("manga.manga_id = $id", ListFilterOption.Downloaded)),
 		).any { it.mangaId == id }
 		category > 0 -> category in favourites.getCategoriesIds(id, space)
+		// All belongs to the set that was visible when the user confirmed the refresh.
+		category == 0L -> setId != null && favourites.getCategoriesIds(id, space).any {
+			database.getFavouriteCategorySetsDao().getAssignment(it)?.setId == setId
+		}
 		else -> favourites.isFavorite(id, space)
 	}
 
@@ -60,6 +64,8 @@ internal class RefreshCategoryTitles @Inject constructor(
 		category: Long,
 		mode: RefreshMode,
 		authorized: () -> Boolean,
+		setId: Long? = null,
+		fetch: suspend (Manga) -> Manga = ::fetchDetails,
 		progress: (RefreshCounts) -> Unit,
 	) {
 		val root = if (mode.downloads) destinations.effectiveRoot(space) else null
@@ -73,7 +79,7 @@ internal class RefreshCategoryTitles @Inject constructor(
 			ChapterCheckLimits.withSource(source) {
 				if (offline()) throw RefreshOffline()
 				try {
-					checkTitle(manga, space, category, authorized)
+					checkTitle(manga, space, category, authorized, fetch, setId = setId)
 				} catch (_: java.net.UnknownHostException) {
 					unavailable.add(source)
 					RefreshResult.FAILED
@@ -82,9 +88,9 @@ internal class RefreshCategoryTitles @Inject constructor(
 		}, downloads = { id ->
 			mangaLock.withLock(id) {
 				when {
-					!authorized() || !eligible(id, space, category) -> RefreshResult.SKIPPED
+					!authorized() || !eligible(id, space, category, setId) -> RefreshResult.SKIPPED
 					root == null || root != destinations.effectiveRoot(space) -> RefreshResult.FAILED
-					else -> downloads.scanTitle(id, space, index) { eligible(id, space, category) && authorized() }
+					else -> downloads.scanTitle(id, space, index) { eligible(id, space, category, setId) && authorized() }
 				}
 			}
 		}, progress)
@@ -104,9 +110,10 @@ internal class RefreshCategoryTitles @Inject constructor(
 		authorized: () -> Boolean,
 		fetch: suspend (Manga) -> Manga = ::fetchDetails,
 		enqueue: suspend (Manga, DownloadTask) -> Unit = autoDownload::schedule,
+		setId: Long? = null,
 	): RefreshResult {
 		val id = manga.id
-		if (!authorized() || !eligible(id, space, category)) return RefreshResult.SKIPPED
+		if (!authorized() || !eligible(id, space, category, setId)) return RefreshResult.SKIPPED
 		val fresh = fetch(manga)
 		currentCoroutineContext().ensureActive()
 		if (fresh.id != id || fresh.source.name != manga.source.name || fresh.isLocal || fresh.chapters.isNullOrEmpty()) {
@@ -114,7 +121,7 @@ internal class RefreshCategoryTitles @Inject constructor(
 		}
 		var download: MangaUpdates.Success? = null
 		val result = database.withTransaction {
-			if (!eligible(id, space, category) || !authorized()) return@withTransaction RefreshResult.SKIPPED
+			if (!eligible(id, space, category, setId) || !authorized()) return@withTransaction RefreshResult.SKIPPED
 			val merged = data.isScanlatorsMerged(id)
 			val details = if (merged) fresh.withMergedBranches() else fresh
 			val track = database.getTracksDao().find(id)
@@ -148,7 +155,7 @@ internal class RefreshCategoryTitles @Inject constructor(
 		download?.let { update ->
 			autoDownload(update) { title, task ->
 				// A Private preference cannot authorize a Normal download of a shared title.
-				if (authorized() && eligible(id, space, category) &&
+				if (authorized() && eligible(id, space, category, setId) &&
 					tracking.automaticSpace(id) == FavouriteSpace.NORMAL &&
 					database.getFavouritesDao().isNewChaptersDownloadEnabled(id)
 				) enqueue(title, task)

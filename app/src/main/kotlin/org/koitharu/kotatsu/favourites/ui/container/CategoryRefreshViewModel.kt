@@ -83,7 +83,7 @@ internal class CategoryRefreshViewModel @Inject constructor(
 
 	fun cancel() = job?.cancel()
 
-	fun start(ids: Set<Long>, space: FavouriteSpace, category: Long, mode: RefreshMode) {
+	fun start(ids: Set<Long>, space: FavouriteSpace, category: Long, mode: RefreshMode, setId: Long? = null) {
 		if ((space == FavouriteSpace.PRIVATE) != (access != null) || !valid() || ids.isEmpty() || job?.isCompleted == false) return
 		val initial = RefreshCounts(mode.steps(ids.size))
 		if (!running.tryLock()) {
@@ -103,7 +103,7 @@ internal class CategoryRefreshViewModel @Inject constructor(
 			var message = R.string.category_refresh_done
 			try {
 				withContext(Dispatchers.IO) {
-					refresh.get().run(ids, space, category, mode, ::valid) { counts ->
+					refresh.get().run(ids, space, category, mode, ::valid, setId) { counts ->
 						if (!valid()) throw CancellationException()
 						mutableStatus.value = RefreshStatus(counts)
 						if (counts.remaining > 0) notifications.update(counts.percent)
