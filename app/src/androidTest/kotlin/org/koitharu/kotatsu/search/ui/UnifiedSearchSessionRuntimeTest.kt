@@ -1,5 +1,7 @@
 package org.koitharu.kotatsu.search.ui
 
+import android.app.Notification
+import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -2097,6 +2099,73 @@ class UnifiedSearchSessionRuntimeTest {
 		assertEquals(before, ownerDao.findEntriesByPath(copy.file.canonicalPath).toSet())
 	}
 
+	@Test
+	@Suppress("RestrictedApi")
+	fun runningPrivateWorkerRefreshesDetailsWithoutAnotherDownloadedPage(): Unit = runBlocking {
+		val manager = checkNotNull(context.getSystemService(NotificationManager::class.java))
+		if (android.os.Build.VERSION.SDK_INT >= 33 && !manager.areNotificationsEnabled()) {
+			// Only grant the instrumented app notification access on a disposable emulator.
+			check(android.os.Build.HARDWARE in setOf("ranchu", "goldfish"))
+			InstrumentationRegistry.getInstrumentation().uiAutomation.grantRuntimePermission(
+				context.packageName, android.Manifest.permission.POST_NOTIFICATIONS,
+			)
+		}
+		val book = remote(820_232L, "paused").copy(coverUrl = Uri.fromFile(fixtureImage()).toString())
+		data.storeManga(book, replaceExisting = true)
+		val task = DownloadTask(
+			book.id, isPaused = true, isSilent = true, chaptersIds = null, destination = privateRoot,
+			format = DownloadFormat.MULTIPLE_CBZ, allowMeteredNetwork = true, favouriteSpace = FavouriteSpace.PRIVATE,
+		)
+		val id = java.util.UUID.randomUUID()
+		val executor = java.util.concurrent.Executor { it.run() }
+		val paused = CompletableDeferred<Unit>()
+		val parameters = WorkerParameters(
+			id, task.toData(), emptyList(), WorkerParameters.RuntimeExtras(), 0, 0,
+			executor, Dispatchers.IO, WorkManagerTaskExecutor(executor), workers,
+			{ _, _, progress ->
+				if (DownloadState.isPaused(progress)) paused.complete(Unit)
+				Futures.immediateVoidFuture()
+			},
+			{ _, _, _ -> Futures.immediateVoidFuture() },
+		)
+		val worker = workers.createWorker(context, DownloadWorker::class.java.name, parameters) as DownloadWorker
+		val key = AppSettings.KEY_PRIVATE_DOWNLOAD_NOTIFICATION_DETAILS
+		val old = prefs.all[key] as? Boolean
+		prefs.edit(commit = true) { remove(key) }
+		val running = launch(Dispatchers.IO) { worker.doWork() }
+		try {
+			withTimeout(15_000) { paused.await() }
+			for (enabled in listOf(null, true, false)) {
+				if (enabled != null) prefs.edit(commit = true) { putBoolean(key, enabled) }
+				assertEquals(enabled == true, settings.isPrivateDownloadNotificationDetailsEnabled)
+				val expected = if (enabled == true) book.title else context.getString(R.string.manga_downloading_)
+				withTimeout(15_000) {
+					while (true) {
+						check(running.isActive)
+						val card = manager.activeNotifications.singleOrNull { it.id == id.hashCode() }?.notification
+						if (card != null && card.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() == expected) {
+							if (enabled == true) {
+								assertNotNull(card.getLargeIcon())
+							} else {
+								assertEquals(Notification.VISIBILITY_SECRET, card.visibility)
+								assertNull(card.getLargeIcon())
+								assertNull(card.publicVersion)
+								assertEquals(0, card.extras.getInt(Notification.EXTRA_PROGRESS_MAX))
+								assertEquals(expected, card.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
+							}
+							break
+						}
+						delay(50)
+					}
+				}
+			}
+		} finally {
+			running.cancelAndJoin()
+			manager.cancel(id.hashCode())
+			prefs.edit(commit = true) { if (old == null) remove(key) else putBoolean(key, old) }
+		}
+	}
+
 	@Test fun privateTaskWithoutMembershipRedactsProgressAndCompletion(): Unit = runBlocking {
 		val (book, copy) = nestedCopy()
 		assertFalse(db.getPrivateFavouritesDao().isPrivateOnly(book.id))
@@ -2108,11 +2177,19 @@ class UnifiedSearchSessionRuntimeTest {
 			val state = DownloadState(book, isIndeterminate = false, overallTotalPages = 37, currentPage = 19)
 			for (snapshot in listOf(state, state.copy(localManga = copy))) {
 				val notification = factory.create(snapshot)
-				assertEquals(android.app.Notification.VISIBILITY_SECRET, notification.visibility)
-				assertEquals(0, notification.extras.getInt(android.app.Notification.EXTRA_PROGRESS_MAX))
-				assertFalse(notification.extras.getCharSequence(android.app.Notification.EXTRA_TITLE).toString().contains(book.title))
+				assertEquals(Notification.VISIBILITY_SECRET, notification.visibility)
+				assertEquals(0, notification.extras.getInt(Notification.EXTRA_PROGRESS_MAX))
+				assertFalse(notification.extras.getCharSequence(Notification.EXTRA_TITLE).toString().contains(book.title))
 				assertNull(notification.getLargeIcon())
 			}
+			favourite(book, FavouriteSpace.PRIVATE)
+			assertTrue(db.getPrivateFavouritesDao().isPrivateOnly(book.id))
+			val normalTask = notifications.create(java.util.UUID.randomUUID(), FavouriteSpace.NORMAL, true)
+			val card = normalTask.create(state)
+			assertEquals(Notification.VISIBILITY_SECRET, card.visibility)
+			assertEquals(context.getString(R.string.manga_downloading_), card.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
+			assertEquals(0, card.extras.getInt(Notification.EXTRA_PROGRESS_MAX))
+			assertNull(card.getLargeIcon())
 		} finally {
 			prefs.edit(commit = true) { if (old == null) remove(key) else putBoolean(key, old) }
 		}

@@ -8,6 +8,8 @@ import android.net.Uri
 import android.os.SystemClock
 import android.util.Log
 import android.view.WindowManager
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasAnyDescendant
@@ -17,7 +19,9 @@ import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ProcessLifecycleOwner
@@ -46,7 +50,9 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.koitharu.kotatsu.R
+import org.koitharu.kotatsu.core.nav.AppRouter
 import org.koitharu.kotatsu.core.network.BaseHttpClient
+import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.prefs.MiyorareAppearance
 import org.koitharu.kotatsu.core.prefs.MiyorareDesignStyle
 import org.koitharu.kotatsu.core.prefs.MiyorareModernPaletteSource
@@ -138,6 +144,49 @@ class PrivateSanctuaryHostRuntimeTest {
 				it.onBackPressedDispatcher.onBackPressed()
 			}
 			awaitWorkspace(scenario, settings = false, fade = false)
+		}
+	}
+
+	@Test
+	fun downloadDetailsStayInPrivateAndReuseTheOriginalPreference() = withPrivateFixture {
+		val prefs = PreferenceManager.getDefaultSharedPreferences(context)
+		val key = "private_download_notification_details"
+		assertEquals(key, AppSettings.KEY_PRIVATE_DOWNLOAD_NOTIFICATION_DETAILS)
+		val old = prefs.all[key] as? Boolean
+		val title = context.getString(R.string.private_download_notification_details)
+		val summary = context.getString(R.string.private_download_notification_details_summary)
+		for (modern in listOf(false, true)) {
+			val index = SettingsSearchHelper(context).inflatePreferences(normalModern = modern)
+			assertTrue(index.any { it.key == AppSettings.KEY_DOWNLOADS_FORMAT })
+			assertFalse(index.any { it.key == key || it.title == title || it.searchText.contains(summary) })
+		}
+		val downloads = Intent(context, SettingsActivity::class.java).setAction(AppRouter.ACTION_MANAGE_DOWNLOADS)
+		ActivityScenario.launch<SettingsActivity>(downloads).use {
+			compose.onNodeWithText(context.getString(R.string.preferred_download_format)).assertExists()
+			compose.onNodeWithText(title).assertDoesNotExist()
+			compose.onNodeWithText(summary).assertDoesNotExist()
+		}
+		val workspace = Intent(context, FavouritesActivity::class.java)
+			.putExtra(EXTRA_FAVOURITE_SPACE, FavouriteSpace.PRIVATE.dbValue)
+		fun seed(value: Boolean?) {
+			check(prefs.edit().apply { if (value == null) remove(key) else putBoolean(key, value) }.commit())
+		}
+		try {
+			for (legacy in listOf(null, true, false)) {
+				seed(legacy)
+				ActivityScenario.launch<FavouritesActivity>(workspace).use { scenario ->
+					navigate(scenario, R.id.private_nav_settings)
+					awaitWorkspace(scenario, settings = true, fade = true)
+					compose.onNodeWithText(summary).assertExists()
+					assertEquals(legacy, prefs.all[key])
+					compose.onNodeWithText(title).performScrollTo().performClick()
+					assertEquals(legacy != true, prefs.all[key])
+					compose.onNodeWithText(title).performClick()
+					assertEquals(legacy == true, prefs.all[key])
+				}
+			}
+		} finally {
+			seed(old)
 		}
 	}
 
@@ -416,8 +465,12 @@ class PrivateSanctuaryHostRuntimeTest {
 			ActivityScenario.launch<FavouritesActivity>(intent).use { scenario ->
 				navigate(scenario, R.id.private_nav_settings)
 				awaitWorkspace(scenario, settings = true, fade = false)
+				val layouts = mutableListOf<TextLayoutResult>()
+				compose.onNodeWithText(context.getString(R.string.private_download_notification_details_summary), useUnmergedTree = true)
+					.performScrollTo().performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
 				scenario.onActivity {
 					val nav = it.findViewById<BottomNavigationView>(R.id.private_workspace_navigation)
+					assertEquals(checkNotNull(it.miyorareViewPaletteFromPreferences()).onSurfaceVariant, layouts.single().layoutInput.style.color.toArgb())
 					val checked = intArrayOf(android.R.attr.state_checked)
 					val actual = checkNotNull(nav.itemIconTintList).getColorForState(checked, 0)
 					assertEquals(checkNotNull(it.miyorareViewPaletteFromPreferences()).primary, actual)

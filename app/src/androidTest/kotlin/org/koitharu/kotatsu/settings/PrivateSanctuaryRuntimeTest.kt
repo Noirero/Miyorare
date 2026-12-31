@@ -157,6 +157,7 @@ class PrivateSanctuaryRuntimeTest {
 		val theme = mutableStateOf(PrivateFavouritesThemePreset.MIYORARE)
 		val protection = mutableStateOf(PrivateFavouritesProtection.NONE)
 		val allow = mutableStateOf(false)
+		val notificationDetails = mutableStateOf(false)
 		var screenshotCallbacks = 0
 		var pinCallbacks = 0
 		var downloadCallbacks = 0
@@ -171,10 +172,12 @@ class PrivateSanctuaryRuntimeTest {
 						PrivateFavouritesSettingsScreen(
 							protection = protection.value, hasPin = false, includeBackup = false,
 							allowScreenshots = allow.value, privateTheme = theme.value, privatePagesDirectory = null,
+							notificationDetails = notificationDetails.value,
 							downloadsDirectory = "/synthetic/private/download-root",
 							onThemeClick = {}, onThemeSelect = { theme.value = it }, onProtectionClick = {},
 							onChangePin = { pinCallbacks++ }, onLockNow = {}, onIncludeBackupChange = {},
 							onAllowScreenshotsChange = { screenshotCallbacks++ },
+							onNotificationDetailsChange = { notificationDetails.value = it },
 							onPrivatePagesDirectoryClick = {}, onDownloadsDirectoryClick = { downloadCallbacks++ },
 							onRecoverNormal = { recoveryCallbacks++ },
 							onDisablePrivate = {},
@@ -203,6 +206,11 @@ class PrivateSanctuaryRuntimeTest {
 				allow.value = true
 			}
 			toggle.assertIsOn()
+			compose.onNodeWithText(context.getString(R.string.private_download_notification_details)).performScrollTo().performClick()
+			compose.runOnIdle {
+				assertTrue(notificationDetails.value)
+				assertEquals(2, screenshotCallbacks)
+			}
 			compose.onNodeWithText(context.getString(R.string.manga_save_location)).performScrollTo().performClick()
 			compose.runOnIdle { assertEquals(1, downloadCallbacks) }
 			compose.onNodeWithText("/synthetic/private/download-root").assertExists()

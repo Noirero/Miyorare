@@ -104,6 +104,7 @@ import org.koitharu.kotatsu.settings.compose.SettingsGroup
 import org.koitharu.kotatsu.settings.compose.SettingsItem
 import org.koitharu.kotatsu.settings.compose.SettingsScaffold
 import org.koitharu.kotatsu.settings.compose.SwitchSettingsItem
+import org.koitharu.kotatsu.settings.compose.rememberBooleanPref
 import org.koitharu.kotatsu.settings.protect.showPinSetupDialog
 import javax.inject.Inject
 
@@ -266,6 +267,7 @@ class PrivateFavouritesSettingsFragment : Fragment(), SharedPreferences.OnShared
 				val held by batches.collectAsState()
 				val includeBackup by backupState.collectAsState()
 				val allowScreenshots by screenshotsState.collectAsState()
+				var notificationDetails by rememberBooleanPref(AppSettings.KEY_PRIVATE_DOWNLOAD_NOTIFICATION_DETAILS, false)
 				val privateTheme = LocalPrivateSettingsThemeSnapshot.current?.theme ?: appearance.themePreset
 				val privatePagesDirectory by privatePagesDirState.collectAsState()
 				val downloadsDirectory by downloadsDirState.collectAsState()
@@ -275,6 +277,7 @@ class PrivateFavouritesSettingsFragment : Fragment(), SharedPreferences.OnShared
 					hasPin = hasPin,
 					includeBackup = includeBackup,
 					allowScreenshots = allowScreenshots,
+					notificationDetails = notificationDetails,
 					privateTheme = privateTheme,
 					privatePagesDirectory = privatePagesDirectory,
 					downloadsDirectory = downloadsDirectory,
@@ -296,6 +299,7 @@ class PrivateFavouritesSettingsFragment : Fragment(), SharedPreferences.OnShared
 						}
 					},
 					onAllowScreenshotsChange = { if (canEdit(access)) changePrivateScreenshots(it) },
+					onNotificationDetailsChange = { if (canEdit(access)) notificationDetails = it },
 					onPrivatePagesDirectoryClick = { if (canEdit(access)) launchPrivatePagesDirectoryPicker() },
 					onDownloadsDirectoryClick = { if (canEdit(access)) router.showDirectorySelectDialog(FavouriteSpace.PRIVATE) },
 					onRecoverNormal = { if (canEdit(access)) pickNormalFolder() },
@@ -782,6 +786,7 @@ internal fun PrivateFavouritesSettingsScreen(
 	hasPin: Boolean,
 	includeBackup: Boolean,
 	allowScreenshots: Boolean,
+	notificationDetails: Boolean,
 	privateTheme: PrivateFavouritesThemePreset,
 	privatePagesDirectory: String?,
 	downloadsDirectory: String?,
@@ -792,6 +797,7 @@ internal fun PrivateFavouritesSettingsScreen(
 	onLockNow: () -> Unit,
 	onIncludeBackupChange: (Boolean) -> Unit,
 	onAllowScreenshotsChange: (Boolean) -> Unit,
+	onNotificationDetailsChange: (Boolean) -> Unit,
 	onPrivatePagesDirectoryClick: () -> Unit,
 	onDownloadsDirectoryClick: () -> Unit,
 	onDisablePrivate: () -> Unit,
@@ -890,6 +896,18 @@ internal fun PrivateFavouritesSettingsScreen(
 						checked = allowScreenshots,
 						onCheckedChange = onAllowScreenshotsChange,
 						icon = R.drawable.ic_lock,
+						shape = pos.shape,
+					)
+				}
+				item { pos ->
+					SwitchSettingsItem(
+						title = stringResource(R.string.private_download_notification_details),
+						subtitle = stringResource(R.string.private_download_notification_details_summary),
+						surfaceOverride = sanctuary?.surface(SanctuaryRole.ACCENTED_STANDARD),
+						iconColors = sanctuary?.iconColors(SanctuaryRole.ACCENTED_STANDARD),
+						checked = notificationDetails,
+						onCheckedChange = onNotificationDetailsChange,
+						icon = R.drawable.ic_notification,
 						shape = pos.shape,
 					)
 				}
