@@ -526,6 +526,36 @@ class DownloadedLocalStateTest {
 		}
 	}
 
+	@Test fun categoryChapterUpdatesPublishOnlyToTheRequestedSpace() = runBlocking {
+		val normal = FavouriteSpace.NORMAL
+		val vault = FavouriteSpace.PRIVATE
+		val title = remote(810_095L)
+		favourite(title, vault)
+		val first = title.chapters!!.single()
+		val second = first.copy(id = first.id + 1, number = 2f, title = "Chapter 2", url = "/refresh/2")
+		val third = first.copy(id = first.id + 2, number = 3f, title = "Chapter 3", url = "/refresh/3")
+		val privateUpdate = title.copy(chapters = listOf(first, second))
+		val normalUpdate = title.copy(chapters = listOf(first, second, third))
+		val logs = db.getTrackLogsDao()
+		val tracks = db.getTracksDao()
+		assertEquals(RefreshResult.UPDATED, refreshTitles.applyChapterDetails(privateUpdate, vault) { true })
+		assertEquals(RefreshResult.CHECKED, refreshTitles.applyChapterDetails(privateUpdate, vault) { true })
+		assertEquals(1, tracks.findNewChapters(title.id, vault.dbValue))
+		assertEquals(0, tracks.findNewChapters(title.id, normal.dbValue))
+		assertEquals(second.id.toString(), logs.observeAllPrivate(10, emptySet()).first().single().trackLog.chapterIds)
+		assertTrue(logs.observeAll(10, emptySet()).first().isEmpty())
+		val category = repository.createCategory("Shared", ListSortOrder.NEWEST, false, false, true, normal)
+		repository.updateCategoryMemberships(listOf(privateUpdate), mapOf(category.id to true), normal)
+		assertTrue(logs.observeAll(10, emptySet()).first().isEmpty())
+		assertEquals(RefreshResult.SKIPPED, refreshTitles.applyChapterDetails(normalUpdate, normal) { false })
+		assertEquals(second.id, data.findMangaById(title.id, withChapters = true)?.chapters?.last()?.id)
+		assertEquals(RefreshResult.UPDATED, refreshTitles.applyChapterDetails(normalUpdate, normal) { true })
+		assertEquals(third.id.toString(), logs.observeAll(10, emptySet()).first().single().trackLog.chapterIds)
+		assertEquals(second.id.toString(), logs.observeAllPrivate(10, emptySet()).first().single().trackLog.chapterIds)
+		assertEquals(1, tracks.findNewChapters(title.id, normal.dbValue))
+		assertEquals(1, tracks.findNewChapters(title.id, vault.dbValue))
+	}
+
 	@Test fun categoryScanReconnectsLegacyFolderWithoutTouchingOtherTitlesOrSpaces() = runBlocking {
 		val selected = remote(810_081L)
 		val other = remote(810_082L)
@@ -544,14 +574,19 @@ class DownloadedLocalStateTest {
 		val ids = listOf(selected.id, other.id, hidden.id)
 		var summary = RefreshCounts(0)
 		val category = repository.getCategoriesIds(selected.id).single()
-		refreshTitles.run(ids.toSet(), FavouriteSpace.NORMAL, category, RefreshMode.DOWNLOADS) { summary = it }
+		refreshTitles.run(ids.toSet(), FavouriteSpace.NORMAL, category, RefreshMode.DOWNLOADS, { true }) { summary = it }
 		assertEquals(RefreshCounts(3, updated = 1, skipped = 2), summary)
 		assertEquals(setOf(selected.id), classifier.getDownloadedIds(FavouriteSpace.NORMAL, ids))
 		assertTrue(classifier.getDownloadedIds(FavouriteSpace.PRIVATE, ids).isEmpty())
 		val privateCategory = repository.getCategoriesIds(hidden.id, FavouriteSpace.PRIVATE).single()
-		refreshTitles.run(ids.toSet(), FavouriteSpace.PRIVATE, privateCategory, RefreshMode.DOWNLOADS) { summary = it }
+		refreshTitles.run(ids.toSet(), FavouriteSpace.PRIVATE, privateCategory, RefreshMode.DOWNLOADS, { false }) { summary = it }
+		assertEquals(RefreshCounts(3, skipped = 3), summary)
+		assertTrue(classifier.getDownloadedIds(FavouriteSpace.PRIVATE, ids).isEmpty())
+		refreshTitles.run(ids.toSet(), FavouriteSpace.PRIVATE, privateCategory, RefreshMode.DOWNLOADS, { true }) { summary = it }
 		assertEquals(RefreshCounts(3, updated = 1, skipped = 2), summary)
 		assertEquals(setOf(hidden.id), classifier.getDownloadedIds(FavouriteSpace.PRIVATE, ids))
+		assertEquals(setOf(selected.id), favouritesViewModel(DOWNLOADED_FAVOURITES_CATEGORY_ID).categoryRefreshIds())
+		assertEquals(setOf(hidden.id), favouritesViewModel(DOWNLOADED_FAVOURITES_CATEGORY_ID, FavouriteSpace.PRIVATE).categoryRefreshIds())
 		assertEquals(before, snapshot())
 	}
 

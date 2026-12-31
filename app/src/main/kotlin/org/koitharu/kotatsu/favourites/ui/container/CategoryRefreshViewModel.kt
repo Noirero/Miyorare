@@ -103,7 +103,7 @@ internal class CategoryRefreshViewModel @Inject constructor(
 			var message = R.string.category_refresh_done
 			try {
 				withContext(Dispatchers.IO) {
-					refresh.get().run(ids, space, category, mode) { counts ->
+					refresh.get().run(ids, space, category, mode, ::valid) { counts ->
 						if (!valid()) throw CancellationException()
 						mutableStatus.value = RefreshStatus(counts)
 						if (counts.remaining > 0) notifications.update(counts.percent)
