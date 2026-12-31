@@ -155,13 +155,13 @@ internal fun refreshChoiceDialog(
 	val labels = listOf(R.string.category_refresh_chapters, R.string.category_refresh_downloads, R.string.category_refresh_both)
 	val tint = choiceTints(palette.primary, palette.onSurfaceVariant, palette.onSurface)
 	fun option(label: Int) = RadioButton(context).apply {
-			id = View.generateViewId()
-			setText(label)
-			setTextColor(palette.onSurface)
-			buttonTintList = tint
-			(background?.mutate() as? android.graphics.drawable.RippleDrawable)
-				?.setColor(android.content.res.ColorStateList.valueOf(palette.surfaceContainerHigh))
-			minimumHeight = padding * 2
+		id = View.generateViewId()
+		setText(label)
+		setTextColor(palette.onSurface)
+		buttonTintList = tint
+		(background?.mutate() as? android.graphics.drawable.RippleDrawable)
+			?.setColor(android.content.res.ColorStateList.valueOf(palette.surfaceContainerHigh))
+		minimumHeight = padding * 2
 	}
 	for (mode in RefreshMode.entries) {
 		val button = option(labels[mode.ordinal])

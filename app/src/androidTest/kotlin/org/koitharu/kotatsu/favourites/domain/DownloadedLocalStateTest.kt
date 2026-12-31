@@ -309,6 +309,13 @@ class DownloadedLocalStateTest {
 		val normal = download(root, manga)
 		val private = download(privateRoot, manga)
 		assertNotEquals(normal.file.canonicalPath, private.file.canonicalPath)
+		val presence = db.getExhentaiPresenceDao()
+		for (space in FavouriteSpace.entries) {
+			val category = repository.getCategoriesIds(manga.id, space).single()
+			refreshTitles.run(setOf(manga.id), space, category, RefreshMode.DOWNLOADS,
+				{ true }, scanMode = DownloadScanMode.FAST) {}
+			assertEquals(1, presence.findForSpace(space.categoryPresence).size)
+		}
 		db.getFavouriteDownloadIndexDao().upsert(
 			listOf(
 				FavouriteDownloadIndexEntity(manga.id, FavouriteSpace.NORMAL.dbValue, normal.file.canonicalPath),
@@ -318,6 +325,8 @@ class DownloadedLocalStateTest {
 		deleteLocal.deleteOwnedDownloadAtRoot(manga, root, FavouriteSpace.NORMAL)
 		assertFalse("Selected Normal download should be deleted", normal.file.exists())
 		assertTrue("Private copy must survive", private.file.exists())
+		assertTrue(presence.findForSpace(FavouriteSpace.NORMAL.categoryPresence).isEmpty())
+		assertEquals(1, presence.findForSpace(FavouriteSpace.PRIVATE.categoryPresence).size)
 		assertNull(db.getFavouriteDownloadIndexDao().findEntry(FavouriteSpace.NORMAL.dbValue, manga.id))
 		assertEquals(
 			private.file.canonicalPath,
@@ -1230,10 +1239,11 @@ class DownloadedLocalStateTest {
 		job.join()
 		assertTrue(job.isCancelled)
 		assertEquals(one.id, dao.findForSpace(normal.categoryPresence).single().mangaId)
-		val model = org.koitharu.kotatsu.favourites.ui.container.CategoryRefreshViewModel(
-			context, dagger.Lazy { refreshTitles }, refreshSession.get(),
-		)
-		instrumentation.runOnMainSync { model.reindexNormal() }
+		val model = withContext(Dispatchers.Main) {
+			org.koitharu.kotatsu.favourites.ui.container.CategoryRefreshViewModel(
+				context, dagger.Lazy { refreshTitles }, refreshSession.get(),
+			).also { it.reindexNormal() }
+		}
 		val end = withTimeout(10_000) { model.status.first { it?.terminalMessage != null } }
 		assertEquals(RefreshCounts(2, checked = 1, updated = 1), end?.counts)
 		assertEquals(setOf(one.id, two.id), dao.findForSpace(normal.categoryPresence).map { it.mangaId }.toSet())

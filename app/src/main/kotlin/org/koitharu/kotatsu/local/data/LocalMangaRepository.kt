@@ -35,6 +35,7 @@ import org.koitharu.kotatsu.core.util.ext.withChildren
 import org.koitharu.kotatsu.core.util.ext.toZipUri
 import org.koitharu.kotatsu.download.domain.DownloadDestinationStore
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
+import org.koitharu.kotatsu.favourites.data.categoryPresence
 import org.koitharu.kotatsu.favourites.data.VERIFIED_DOWNLOAD
 import org.koitharu.kotatsu.favourites.domain.FavouriteDownloadOwnershipIndex
 import org.koitharu.kotatsu.favourites.domain.FavouritesRepository
@@ -378,7 +379,12 @@ class LocalMangaRepository @Inject constructor(
 	}
 
 	private suspend fun clearDeletedMangaState(file: File) {
-		database.getExhentaiPresenceDao().deleteByPath(file.canonicalPath)
+		val presence = database.getExhentaiPresenceDao()
+		val spaces = FavouriteSpace.entries.map { it.categoryPresence }
+		for (path in setOf(file.canonicalPath, file.absoluteFile.normalize().path)) {
+			presence.deleteByPath(path)
+			presence.clearDeletedChildren(spaces, path + File.separator)
+		}
 		localMangaIndex.removeExactPaths(setOf(file.absolutePath, file.canonicalPath))
 		favouriteDownloadOwnershipIndex.removePath(file)
 		localStorageChanges.emit(null)

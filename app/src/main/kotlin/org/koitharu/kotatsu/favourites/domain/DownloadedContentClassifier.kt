@@ -97,7 +97,7 @@ class DownloadedContentClassifier @Inject constructor(
 		return indexed + found
 	}
 
-	/** A favourite can read its active destination without acquiring the other library's receipt. */
+	/** Badge and shelf classification only. Presence does not authorize reading or deletion. */
 	suspend fun getKnownDownloadedIds(space: FavouriteSpace, mangaIds: Collection<Long>): Set<Long> {
 		val owned = getDownloadedIds(space, mangaIds)
 		val missing = mangaIds.toSet() - owned
@@ -122,7 +122,7 @@ class DownloadedContentClassifier @Inject constructor(
 		"(${getDownloadedCondition(space, column)} OR ${destinationReadCondition(space, column)})"
 
 	// Keep historical roots, History, maintenance and destructive lookup on their own policies.
-	// Require the same remote identity in the active downloads tree, never a title-only match.
+	// Verified paths require the same remote identity. Explicit scan hints are space-specific.
 	private fun destinationReadCondition(space: FavouriteSpace, column: String): String {
 		val root = downloadDestinationStore.effectiveRoot(space)?.absoluteFile?.normalize()?.path ?: return "0"
 		val downloads = File(root, LocalMangaOutput.DOWNLOADS_DIR_NAME).path

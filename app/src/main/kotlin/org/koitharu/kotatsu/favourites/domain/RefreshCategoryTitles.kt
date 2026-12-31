@@ -82,7 +82,8 @@ internal class RefreshCategoryTitles @Inject constructor(
 		val presence = if (root != null && scanMode != DownloadScanMode.THOROUGH && authorized()) {
 			CategoryDownloadScan(database, destinations, space, root, context.noBackupFilesDir, scanMode)
 		} else null
-		// Both mode must see the just-refreshed title. Downloads-only can batch metadata without chapters.
+		// Both uses the metadata already loaded by the preceding chapter step.
+		var currentTitle: Manga? = null
 		val batches = if (presence != null && !mode.chapters) ids.chunked(500).iterator() else null
 		var batch = emptyMap<Long, Manga>()
 		var position = 0
@@ -91,14 +92,21 @@ internal class RefreshCategoryTitles @Inject constructor(
 		} else emptySet()
 		val unavailable = mutableSetOf<String>()
 		runCategoryRefresh(ids, mode, chapters = check@{ id ->
+			currentTitle = null
 			val manga = data.findMangaById(id, withChapters = false)?.takeUnless { it.isLocal }
 				?: return@check RefreshResult.SKIPPED
+			currentTitle = manga
 			val source = manga.source.name
 			if (source in unavailable) return@check RefreshResult.SKIPPED
 			ChapterCheckLimits.withSource(source) {
 				if (offline()) throw RefreshOffline()
 				try {
-					checkTitle(manga, space, checkNotNull(category), authorized, fetch, setId = setId)
+					var fetched: Manga? = null
+					val result = checkTitle(manga, space, checkNotNull(category), authorized, {
+						fetch(it).also { details -> fetched = details }
+					}, setId = setId)
+					if (result == RefreshResult.UPDATED || result == RefreshResult.CHECKED) currentTitle = fetched
+					result
 				} catch (_: java.net.UnknownHostException) {
 					unavailable.add(source)
 					RefreshResult.FAILED
@@ -113,7 +121,7 @@ internal class RefreshCategoryTitles @Inject constructor(
 					!authorized() || !eligible(id, space, category, setId) -> RefreshResult.SKIPPED
 					root == null || root != destinations.effectiveRoot(space) -> RefreshResult.FAILED
 					presence != null -> {
-						val title = if (batches == null) data.findMangaById(id, false) else batch[id]
+						val title = if (mode.chapters) currentTitle?.takeIf { it.id == id } else batch[id]
 						if (title == null) RefreshResult.SKIPPED
 						else presence.scan(title, authorized) { eligible(id, space, category, setId) }
 					}

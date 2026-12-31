@@ -73,7 +73,7 @@ internal class CategoryDownloadScan(
 		val records = files.map { ExhentaiPresenceEntity(space.categoryPresence, manga.id, rootPath, it.absoluteFile.normalize().path) }
 		var failures = 0
 		if (checks != null) {
-			var remote: Manga? = null
+			var remote = manga.takeUnless { it.chapters.isNullOrEmpty() }
 			for (file in files) {
 				currentCoroutineContext().ensureActive()
 				if (!authorized() || !current()) return RefreshResult.SKIPPED
@@ -111,13 +111,14 @@ internal class CategoryDownloadScan(
 	private fun verifyChapter(manga: Manga, file: File): Boolean = runCatchingCancellable {
 		val chapters = manga.chapters.orEmpty()
 		if (chapters.isEmpty() || file.extension.equals("pdf", true)) return@runCatchingCancellable false
-		if (EhentaiSourceFamily.supportsTitleMatchedDownloads(manga.source.name)) {
+		val gallery = EhentaiSourceFamily.supportsTitleMatchedDownloads(manga.source.name)
+		if (gallery) {
 			val proof = ExhentaiChapterOwnership.inspectDestination(file)
 			if (proof is ExhentaiChapterOwnership.Evidence.Owned) {
 				return@runCatchingCancellable proof.galleryId == EhentaiSourceFamily.galleryId(manga.publicUrl, manga.url)
 			}
 			if (proof is ExhentaiChapterOwnership.Evidence.Unusable) return@runCatchingCancellable false
-			val comic = EhentaiComicInfo.inspect(file)
+			val comic = EhentaiComicInfo.inspect(file, ::visible)
 			if (comic is EhentaiComicInfo.Evidence.Gallery) {
 				return@runCatchingCancellable comic.id == EhentaiSourceFamily.galleryId(manga.publicUrl, manga.url)
 			}
@@ -131,7 +132,7 @@ internal class CategoryDownloadScan(
 					archive.getInputStream(embedded).bufferedReader().use { it.readText() }
 				embedded == null && visible(sidecar) && sidecar.isFile && sidecar.length() in 1..MAX_INDEX_BYTES ->
 					sidecar.readText()
-				embedded == null && !sidecar.exists() && file.extension.equals("cbz", true) -> {
+				!gallery && embedded == null && !sidecar.exists() && file.extension.equals("cbz", true) -> {
 					// Directory downloads may contain only chapter archives. Reject ambiguous names.
 					val artifact = chapters.first().copy(url = android.net.Uri.fromFile(file).toString())
 					return@use archive.entries().asSequence().any { !it.isDirectory && it.size > 0 } &&

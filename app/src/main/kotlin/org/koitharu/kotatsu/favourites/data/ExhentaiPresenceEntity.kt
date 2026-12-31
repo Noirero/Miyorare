@@ -40,6 +40,9 @@ interface ExhentaiPresenceDao {
 	@Query("DELETE FROM exhentai_presence WHERE space = :space AND mangaId = :id")
 	suspend fun clearTitle(space: Int, id: Long)
 
+	@Query("DELETE FROM exhentai_presence WHERE space IN (:spaces) AND instr(path, :prefix) = 1")
+	suspend fun clearDeletedChildren(spaces: List<Int>, prefix: String)
+
     @Query("SELECT path FROM exhentai_presence WHERE space = :space AND root = :root AND mangaId = :mangaId")
     suspend fun findPaths(space: Int, root: String, mangaId: Long): List<String>
 
