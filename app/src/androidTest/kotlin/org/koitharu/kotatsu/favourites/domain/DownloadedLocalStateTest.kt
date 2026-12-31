@@ -98,6 +98,7 @@ import org.koitharu.kotatsu.list.domain.ListFilterOption
 import org.koitharu.kotatsu.list.ui.adapter.emptyStateListAD
 import org.koitharu.kotatsu.list.ui.config.ListConfigSection
 import org.koitharu.kotatsu.list.ui.config.ListConfigViewModel
+import org.koitharu.kotatsu.list.ui.sort.ListSortViewModel
 import org.koitharu.kotatsu.list.domain.ListSortOrder
 import org.koitharu.kotatsu.list.domain.MangaListMapper
 import org.koitharu.kotatsu.download.ui.worker.DownloadTask
@@ -173,7 +174,7 @@ class DownloadedLocalStateTest {
 	@Inject lateinit var unread: FavouriteUnreadCounter
 	@Inject lateinit var sources: FavouriteSourceFilterStore
 	@Inject lateinit var detailsCache: DetailsNavigationCache
-	@Inject lateinit var downloadedSort: DownloadedFavouritesSortPreferences
+	@Inject lateinit var shelfNavigation: FavouriteNavigationPreferences
 	@Inject lateinit var groups: LibraryGroupsRepository
 	@Inject lateinit var detailsLoad: DetailsLoadUseCase
 	@Inject lateinit var covers: CustomCoverCodec
@@ -193,6 +194,8 @@ class DownloadedLocalStateTest {
 	private lateinit var savedRepairPrefs: Map<String, *>
 	private val layoutFile get() = File(context.noBackupFilesDir, FavouriteDisplayPreferences.PRIVATE_DISPLAY_FILE)
 	private var previousLayout: ByteArray? = null
+	private val navigationFile get() = File(context.noBackupFilesDir, FavouriteNavigationPreferences.PRIVATE_FILE)
+	private var previousNavigation: ByteArray? = null
 	private val filterFile get() = File(context.noBackupFilesDir, "favourites_private_shelf_filter")
 	private var previousFilter: ByteArray? = null
 	private val ids = HashSet<Long>()
@@ -205,6 +208,7 @@ class DownloadedLocalStateTest {
 			"favourite_content_types", "normal_favourite_category_memory", "favourite_set_navigation",
 		).associateWith { context.getSharedPreferences(it, Context.MODE_PRIVATE).all.toMap() }
 		previousLayout = layoutFile.takeIf { it.exists() }?.readBytes()
+		previousNavigation = navigationFile.takeIf { it.exists() }?.readBytes()
 		previousFilter = filterFile.takeIf { it.exists() }?.readBytes()
 		hiltRule.inject()
 		db.clearAllTables()
@@ -237,6 +241,8 @@ class DownloadedLocalStateTest {
 	@After fun tearDown() = runBlocking {
 		instrumentation.runOnMainSync { viewModels.clear() }
 		display.awaitPrivateWrites()
+		shelfNavigation.awaitPrivateWrites()
+		previousNavigation?.let { navigationFile.writeBytes(it) } ?: check(!navigationFile.exists() || navigationFile.delete())
 		previousLayout?.let { layoutFile.writeBytes(it) } ?: check(!layoutFile.exists() || layoutFile.delete())
 		previousFilter?.let { filterFile.writeBytes(it) } ?: check(!filterFile.exists() || filterFile.delete())
 		for (id in ids) index.delete(id)
@@ -300,7 +306,7 @@ class DownloadedLocalStateTest {
 			}
 			val config = ListConfigViewModel(
 				SavedStateHandle(mapOf(AppRouter.KEY_LIST_SECTION to ListConfigSection.PrivateLocalFavourites)),
-				settings, contentType, display,
+				settings, contentType, display, shelfNavigation,
 			)
 			assertTrue(config.isLocalFavouritesSection)
 			val active = contentType.selectedType(space).value
@@ -321,6 +327,91 @@ class DownloadedLocalStateTest {
 			select(original)
 			prefs.restore(before)
 		}
+	}
+
+	@Test fun navigationUpgradeKeepsPrivateChoicesAndSeedsMissingValuesOnlyOnce() = runBlocking {
+		IsolatedPreferencesContext(context).use { isolated ->
+			val app = AppSettings(isolated)
+			val normal = FavouriteSpace.NORMAL
+			val vault = FavouriteSpace.PRIVATE
+			val modeKey = "favourites_category_navigation_mode"
+			val downloadedKey = "favourites_downloaded_sort_order"
+			app.isAllFavouritesVisible = false
+			app.allFavoritesSortOrder = ListSortOrder.OLDEST
+			isolated.defaultPreferences.edit(commit = true) {
+				putString(modeKey, "TAP")
+				putString(downloadedKey, "ALPHABETIC")
+			}
+			val file = File(isolated.noBackupFilesDir, FavouriteNavigationPreferences.PRIVATE_FILE)
+			file.writeText("""{"$modeKey":"SWIPE"}""")
+			fun reopen() = FavouriteNavigationPreferences(isolated, app)
+			val first = reopen()
+			assertEquals(FavouriteCategoryNavigationMode.TAP, first.mode(normal).value)
+			assertEquals(FavouriteCategoryNavigationMode.SWIPE, first.mode(vault).value)
+			assertFalse(first.allVisible(vault).first())
+			assertEquals(ListSortOrder.OLDEST, first.allOrder(vault))
+			assertEquals(ListSortOrder.ALPHABETIC, first.downloadedOrder(vault).value)
+			first.setMode(normal, FavouriteCategoryNavigationMode.TAP_AND_SWIPE)
+			first.setAllVisible(normal, true)
+			first.setAllOrder(normal, ListSortOrder.NEWEST)
+			first.setDownloadedOrder(normal, ListSortOrder.LAST_READ)
+			first.awaitPrivateWrites()
+			val next = reopen()
+			assertFalse(next.allVisible(vault).first())
+			assertEquals(ListSortOrder.OLDEST, next.allOrder(vault))
+			assertEquals(ListSortOrder.ALPHABETIC, next.downloadedOrder(vault).value)
+			val original = app.getAllValues()
+			next.setAllVisible(vault, true)
+			next.setMode(vault, FavouriteCategoryNavigationMode.TAP)
+			next.setAllOrder(vault, ListSortOrder.PROGRESS)
+			next.setDownloadedOrder(vault, ListSortOrder.TOTAL_CHAPTERS)
+			next.awaitPrivateWrites()
+			assertEquals(original, app.getAllValues())
+			app.upsertAll(mapOf(AppSettings.KEY_ALL_FAVOURITES_VISIBLE to false, modeKey to "SWIPE"))
+			val restored = reopen()
+			assertFalse(restored.allVisible(normal).first())
+			assertTrue(restored.allVisible(vault).first())
+			assertEquals(FavouriteCategoryNavigationMode.SWIPE, restored.mode(normal).value)
+			assertEquals(FavouriteCategoryNavigationMode.TAP, restored.mode(vault).value)
+			assertEquals(ListSortOrder.NEWEST, restored.allOrder(normal))
+			assertEquals(ListSortOrder.PROGRESS, restored.allOrder(vault))
+			assertEquals(ListSortOrder.LAST_READ, restored.downloadedOrder(normal).value)
+			assertEquals(ListSortOrder.TOTAL_CHAPTERS, restored.downloadedOrder(vault).value)
+		}
+	}
+
+	@Test fun virtualSortSheetsUpdateOnlyTheOwningSpaceWhileListsStayAlive() = runBlocking {
+		val normal = FavouriteSpace.NORMAL
+		val vault = FavouriteSpace.PRIVATE
+		val history = settings.historySortOrder
+		val downloaded = DOWNLOADED_FAVOURITES_CATEGORY_ID
+		fun sheet(section: ListConfigSection) = ListSortViewModel(
+			SavedStateHandle(mapOf(AppRouter.KEY_LIST_SECTION to section)), settings, repository, shelfNavigation,
+		)
+		for (space in FavouriteSpace.entries) {
+			shelfNavigation.setAllOrder(space, ListSortOrder.NEWEST)
+			shelfNavigation.setDownloadedOrder(space, ListSortOrder.ALPHABETIC)
+		}
+		val main = favouritesViewModel(space = normal, storeKey = "normal")
+		val privateList = favouritesViewModel(space = vault, storeKey = "private")
+		val normalDownloads = favouritesViewModel(downloaded, normal, storeKey = "normalDownloads")
+		val privateDownloads = favouritesViewModel(downloaded, vault, storeKey = "privateDownloads")
+		val progress = sheet(ListConfigSection.Favorites(PRIVATE_IN_PROGRESS_CATEGORY_ID, vault))
+		progress.onTypeClick(ListSortOrder.Type.DATE_ADDED)
+		assertEquals(ListSortOrder.OLDEST, privateList.sortOrder.value)
+		assertEquals(ListSortOrder.OLDEST, sheet(ListConfigSection.Favorites(PRIVATE_COMPLETED_CATEGORY_ID, vault)).sortOrder.value)
+		assertEquals(ListSortOrder.NEWEST, settings.allFavoritesSortOrder)
+		sheet(ListConfigSection.Favorites(downloaded, vault)).onTypeClick(ListSortOrder.Type.ALPHABETICAL)
+		assertEquals(ListSortOrder.ALPHABETIC_REVERSE, privateDownloads.sortOrder.value)
+		assertEquals(ListSortOrder.ALPHABETIC, normalDownloads.sortOrder.value)
+		assertEquals(ListSortOrder.ALPHABETIC_REVERSE, sheet(ListConfigSection.PrivateLocalFavourites).sortOrder.value)
+		sheet(ListConfigSection.Favorites(0L, normal)).onTypeClick(ListSortOrder.Type.LAST_READ)
+		sheet(ListConfigSection.LocalFavourites).onTypeClick(ListSortOrder.Type.DATE_ADDED)
+		withTimeout(5_000) { main.sortOrder.first { it == ListSortOrder.LAST_READ } }
+		assertEquals(ListSortOrder.OLDEST, normalDownloads.sortOrder.value)
+		assertEquals(ListSortOrder.OLDEST, privateList.sortOrder.value)
+		assertEquals(ListSortOrder.ALPHABETIC_REVERSE, privateDownloads.sortOrder.value)
+		assertEquals(history, settings.historySortOrder)
 	}
 
 	@Test fun displayUpgradeCopiesBothTypesOnceAndKeepsPrivateOutOfSettings() = runBlocking {
@@ -354,9 +445,11 @@ class DownloadedLocalStateTest {
 			val layouts = reopen()
 			assertEquals(seed, layouts.state(space).value)
 			val before = app.getAllValues()
+			val navigation = FavouriteNavigationPreferences(isolated, app)
+			navigation.awaitPrivateWrites()
 			val sheet = ListConfigViewModel(
 				SavedStateHandle(mapOf(AppRouter.KEY_LIST_SECTION to ListConfigSection.Favorites(0L, space, novel))),
-				app, types, layouts,
+				app, types, layouts, navigation,
 			)
 			with(sheet) {
 				listMode = ListMode.DETAILED_LIST
@@ -1428,6 +1521,13 @@ class DownloadedLocalStateTest {
 		}
 		assertEquals(expected, vm.getAllSelectableIds())
 		assertEquals(expected, vm.categoryRefreshIds())
+		val outside = repository.createSet("Empty set", FavouriteSpace.NORMAL)
+		setSelection.select(outside, FavouriteSpace.NORMAL, FavouriteContentType.MANGA)
+		shelfNavigation.setDownloadedOrder(FavouriteSpace.NORMAL, ListSortOrder.ALPHABETIC_REVERSE)
+		vm.awaitContent("Downloads still span sets after sorting") { cards ->
+			cards.filterIsInstance<MangaGridModel>().map { it.id } == owned.map { it.id }.reversed()
+		}
+		assertEquals(expected, vm.getAllSelectableIds())
 		try {
 			FavouritesContainerFragment.searchQuery.value = keptFile.title
 			vm.awaitContent("Downloaded search") { cards ->
@@ -1942,6 +2042,7 @@ class DownloadedLocalStateTest {
 
 	@Test fun bottomKeepsDistantMembersWithPlacementPinsAndSearch() = runBlocking {
 		settings.allFavoritesSortOrder = ListSortOrder.ALPHABETIC
+		shelfNavigation.setAllOrder(FavouriteSpace.PRIVATE, ListSortOrder.ALPHABETIC)
 		for (space in FavouriteSpace.entries) {
 			val category = repository.createCategory("Bottom", ListSortOrder.ALPHABETIC, false, false, true, space)
 			val titles = (1L..160L).map { remote(850_000L + space.dbValue * 1000L + it) }
@@ -2293,7 +2394,7 @@ class DownloadedLocalStateTest {
 				handle,
 				repository, mapper, markAsRead, filters,
 				settings, data, events, search, types, display, index, classifier, unread, sources,
-				detailsCache, downloadedSort, groups, duplicates, setSelection, downloadMaintenance,
+				detailsCache, shelfNavigation, groups, duplicates, setSelection, downloadMaintenance,
 			)
 			viewModels.put(storeKey, vm)
 			// Mirror the visible Fragment: list production is suspended until its UI is active.

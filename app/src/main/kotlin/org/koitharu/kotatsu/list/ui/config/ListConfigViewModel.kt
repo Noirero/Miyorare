@@ -12,6 +12,7 @@ import org.koitharu.kotatsu.favourites.domain.FavouriteCategoryNavigationMode
 import org.koitharu.kotatsu.favourites.domain.FavouriteContentType
 import org.koitharu.kotatsu.favourites.domain.FavouriteContentTypeStore
 import org.koitharu.kotatsu.favourites.domain.FavouriteDisplayPreferences
+import org.koitharu.kotatsu.favourites.domain.FavouriteNavigationPreferences
 import org.koitharu.kotatsu.favourites.domain.FavouriteShelfFilter
 import javax.inject.Inject
 
@@ -21,6 +22,7 @@ class ListConfigViewModel @Inject constructor(
 	private val settings: AppSettings,
 	private val contentTypeStore: FavouriteContentTypeStore,
 	private val favouriteDisplayPreferences: FavouriteDisplayPreferences,
+	private val navigation: FavouriteNavigationPreferences,
 ) : BaseViewModel() {
 
 	val section = savedStateHandle.require<ListConfigSection>(AppRouter.KEY_LIST_SECTION)
@@ -145,9 +147,11 @@ class ListConfigViewModel @Inject constructor(
 		get() = favouriteOptions().showCategoryCounts
 		set(value) = favouriteDisplayPreferences.setShowCategoryCounts(favouriteType, value, requireNotNull(space))
 
-	var categoryNavigationMode: FavouriteCategoryNavigationMode
-		get() = favouriteDisplayPreferences.categoryNavigationMode.value
-		set(value) = favouriteDisplayPreferences.setCategoryNavigationMode(value)
+	val categoryNavigationMode = space?.let(navigation::mode)
+
+	fun setCategoryNavigationMode(value: FavouriteCategoryNavigationMode) {
+		navigation.setMode(requireNotNull(space), value)
+	}
 
 	val isGroupingSupported: Boolean
 		get() = section == ListConfigSection.History || section == ListConfigSection.Updated

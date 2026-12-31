@@ -507,7 +507,7 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 		displayPreferences.state(space).observe(viewLifecycleOwner) {
 			applyCategoryNavigation(shelfLayout)
 		}
-		displayPreferences.categoryNavigationMode.observe(viewLifecycleOwner) {
+		viewModel.categoryNavigationMode.observe(viewLifecycleOwner) {
 			applyCategoryNavigation(shelfLayout)
 		}
 		visualEffectPreferences.level.observe(viewLifecycleOwner, ::applyVisualFoundation)
@@ -895,7 +895,7 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 
 	private fun applyCategoryInteraction() {
 		val binding = viewBinding ?: return
-		val navigationMode = displayPreferences.categoryNavigationMode.value
+		val navigationMode = viewModel.categoryNavigationMode.value
 		val canTap = !isActionModeActive && navigationMode.allowsTap
 		val canSwipe = !isActionModeActive && navigationMode.allowsSwipe
 
@@ -1127,7 +1127,7 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 	}
 
 	private fun showCategoryPicker() {
-		if (!displayPreferences.categoryNavigationMode.value.allowsTap) return
+		if (!viewModel.categoryNavigationMode.value.allowsTap) return
 		val binding = viewBinding ?: return
 		val options = shelfLayout
 		val menuTabs = lastCommittedTabs ?: return

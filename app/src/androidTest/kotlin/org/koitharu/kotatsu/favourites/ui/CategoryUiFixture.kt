@@ -11,6 +11,7 @@ import org.koitharu.kotatsu.BuildConfig
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.prefs.MiyorareAppearance
 import org.koitharu.kotatsu.favourites.domain.FavouriteDisplayPreferences
+import org.koitharu.kotatsu.favourites.domain.FavouriteNavigationPreferences
 import org.koitharu.kotatsu.restoreDefaultNightMode
 import org.koitharu.kotatsu.settings.about.whatsnew.ReleaseIdentity
 import org.koitharu.kotatsu.settings.about.whatsnew.WhatsNewEligibility
@@ -47,6 +48,7 @@ internal class CategoryUiFixture(private val instrumentation: Instrumentation) {
 		captureFile("favourites_private_shelf_filter")
 		captureFile(FavouriteDisplayPreferences.PRIVATE_MENU_SET_FILE)
 		captureFile(FavouriteDisplayPreferences.PRIVATE_DISPLAY_FILE)
+		captureFile(FavouriteNavigationPreferences.PRIVATE_FILE)
 	}
 
 	fun acknowledgeRelease(store: WhatsNewStateStore) = synchronized(store) {

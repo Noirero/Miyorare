@@ -78,6 +78,8 @@ import org.koitharu.kotatsu.details.ui.DetailsExpressiveActivity
 import org.koitharu.kotatsu.favourites.data.*
 import org.koitharu.kotatsu.favourites.domain.*
 import org.koitharu.kotatsu.favourites.ui.categories.FavouriteCategoriesActivity
+import org.koitharu.kotatsu.favourites.ui.categories.FavouritesCategoriesViewModel
+import org.koitharu.kotatsu.favourites.ui.categories.adapter.AllCategoriesListModel
 import org.koitharu.kotatsu.favourites.ui.categories.edit.FavouritesCategoryEditActivity
 import org.koitharu.kotatsu.favourites.ui.categories.select.FavoriteDialog
 import org.koitharu.kotatsu.favourites.ui.categories.select.FavoriteDialogViewModel
@@ -126,6 +128,7 @@ class CategorySetsUiTest {
 	@Inject lateinit var quickFilters: FavouriteQuickFilterStore
 	@Inject lateinit var sourceFilters: FavouriteSourceFilterStore
 	@Inject lateinit var display: FavouriteDisplayPreferences
+	@Inject lateinit var navigation: FavouriteNavigationPreferences
 	@Inject lateinit var destinations: DownloadDestinationStore
 	@Inject lateinit var privateSessionProvider: javax.inject.Provider<PrivateFavouritesSession>
 	@Inject lateinit var imageLoaderProvider: javax.inject.Provider<coil3.ImageLoader>
@@ -144,6 +147,7 @@ class CategorySetsUiTest {
 	@After fun restoreFixture() {
 		try {
 			if (::display.isInitialized) runBlocking { display.awaitPrivateWrites() }
+			if (::navigation.isInitialized) runBlocking { navigation.awaitPrivateWrites() }
 			fixture?.restore()
 		} finally {
 			originalUnlock?.let { initial ->
@@ -180,6 +184,7 @@ class CategorySetsUiTest {
 				display.setShowCategoryTabs(type, true, space)
 			}
 			settings.isAllFavouritesVisible = true
+			navigation.setAllVisible(FavouriteSpace.PRIVATE, true)
 			settings.mainNavItems = listOf(NavItem.FAVORITES, NavItem.UPDATED, NavItem.HISTORY, NavItem.EXPLORE)
 			for (space in FavouriteSpace.entries) {
 				types.setSelectedType(FavouriteContentType.MANGA, space)
@@ -722,7 +727,7 @@ class CategorySetsUiTest {
 				scenario.onActivity {
 					val config = ListConfigViewModel(
 						SavedStateHandle(mapOf(AppRouter.KEY_LIST_SECTION to ListConfigSection.LocalFavourites)),
-						settings, types, display,
+						settings, types, display, navigation,
 					)
 					assertEquals(ListMode.GRID, config.listMode)
 					assertNull(config.gridColumns)
@@ -1023,9 +1028,9 @@ class CategorySetsUiTest {
 		types.setCategoryType(markerB, type)
 		types.setSelectedType(type, space)
 		types.setLastCategoryId(type, remembered, space)
-		val previousMode = display.categoryNavigationMode.value
+		val previousMode = navigation.mode(space).value
 		val previousCounts = display.current(type).showCategoryCounts
-		display.setCategoryNavigationMode(FavouriteCategoryNavigationMode.TAP)
+		navigation.setMode(space, FavouriteCategoryNavigationMode.TAP)
 		display.setShowCategoryCounts(type, false)
 		try {
 			ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java)).use { scenario ->
@@ -1077,7 +1082,7 @@ class CategorySetsUiTest {
 				assertEquals(all, types.getLastCategoryId(type, space))
 			}
 		} finally {
-			display.setCategoryNavigationMode(previousMode)
+			navigation.setMode(space, previousMode)
 			display.setShowCategoryCounts(type, previousCounts)
 		}
 	}
@@ -1105,7 +1110,7 @@ class CategorySetsUiTest {
 		val otherQuery = FavouritesContainerFragment.queryFor(other).value
 		val config = ListConfigViewModel(
 			SavedStateHandle(mapOf(AppRouter.KEY_LIST_SECTION to ListConfigSection.Favorites(0L, space))),
-			settings, types, display,
+			settings, types, display, navigation,
 		)
 		fun select(filter: FavouriteShelfFilter) {
 			instrumentation.runOnMainSync { config.setShelfFilter(filter) }
@@ -1226,6 +1231,74 @@ class CategorySetsUiTest {
 				updated
 			}
 			assertEquals(otherLayouts, display.state(other).value)
+			val model = containerModel(scenario, space)
+			val otherMode = navigation.mode(other).value
+			for (mode in FavouriteCategoryNavigationMode.entries) {
+				scenario.onActivity { config.setCategoryNavigationMode(mode) }
+				await {
+					var ready = false
+					scenario.onActivity { activity ->
+						val host = descendants(activity.supportFragmentManager.fragments)
+							.filterIsInstance<FavouritesContainerFragment>().first { it.isResumed }
+						val pager = host.requireView().findViewById<ViewPager2>(R.id.pager)
+						// Normal moves the category row into the activity's shared app bar.
+						val picker = activity.findViewById<View>(R.id.button_category_picker)
+						ready = picker.isShown && pager.isUserInputEnabled == mode.allowsSwipe &&
+							picker.isClickable == mode.allowsTap
+					}
+					ready
+				}
+				assertEquals(otherMode, navigation.mode(other).value)
+			}
+			lateinit var manager: FavouritesCategoriesViewModel
+			scenario.onActivity {
+				manager = ViewModelProvider(it)[FavouritesCategoriesViewModel::class.java]
+				assertEquals(space, manager.favouriteSpace)
+				model.hide(FavouritesListFragment.NO_ID)
+			}
+			fun awaitAll(visible: Boolean) = await {
+				val tabs = model.categories.value?.items ?: return@await false
+				val all = manager.content.value.filterIsInstance<AllCategoriesListModel>().singleOrNull()
+				all?.isVisible == visible && tabs.any { it.id == FavouritesListFragment.NO_ID } == visible &&
+					tabs.any { it.id == DOWNLOADED_FAVOURITES_CATEGORY_ID } && tabs.any { it.id == LOCAL_FAVOURITES_CATEGORY_ID }
+			}
+			awaitAll(false)
+			assertTrue(runBlocking { navigation.allVisible(other).first() })
+			scenario.onActivity { manager.setAllCategoriesVisible(true) }
+			awaitAll(true)
+			assertTrue(runBlocking { navigation.allVisible(other).first() })
+		}
+	}
+
+	@Test fun privateSortShortcutChangesOnlyPrivateAllAndProgress() {
+		val space = FavouriteSpace.PRIVATE
+		runBlocking { types.awaitPrivateRestore() }
+		types.setShelfFilter(space, FavouriteShelfFilter.MANGA)
+		await { types.shelfFilter(space).value == FavouriteShelfFilter.MANGA }
+		types.setLastCategoryId(FavouriteContentType.MANGA, FavouritesListFragment.NO_ID, space)
+		navigation.setAllOrder(space, ListSortOrder.NEWEST)
+		settings.allFavoritesSortOrder = ListSortOrder.ALPHABETIC
+		val layout = display.state(space).value
+		val intent = Intent(context, FavouritesActivity::class.java).putExtra(EXTRA_FAVOURITE_SPACE, space.dbValue)
+		ActivityScenario.launch<FavouritesActivity>(intent).use { scenario ->
+			awaitWindowFocus(scenario)
+			var opened = false
+			await {
+				scenario.onActivity { activity ->
+					val page = descendants(activity.supportFragmentManager.fragments)
+						.filterIsInstance<FavouritesListFragment>()
+						.firstOrNull { it.isResumed && it.categoryId == FavouritesListFragment.NO_ID } ?: return@onActivity
+					page.onFilterClick(null)
+					opened = true
+				}
+				opened
+			}
+			val title = context.getString(R.string.favourites_all_sort_private)
+			await { compose.onAllNodesWithText(title).fetchSemanticsNodes().isNotEmpty() }
+			compose.onNodeWithText(context.getString(R.string.by_name)).performClick()
+			await { navigation.allOrder(space) == ListSortOrder.ALPHABETIC_REVERSE }
+			assertEquals(ListSortOrder.ALPHABETIC, settings.allFavoritesSortOrder)
+			assertEquals(layout, display.state(space).value)
 		}
 	}
 

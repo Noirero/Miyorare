@@ -131,7 +131,6 @@ class ListConfigBottomSheet : BaseAdaptiveSheet<SheetListModeBinding>() {
 		var showContinueReading by remember { mutableStateOf(viewModel.showContinueReading) }
 		var showCategoryTabs by remember { mutableStateOf(viewModel.showCategoryTabs) }
 		var showCategoryCounts by remember { mutableStateOf(viewModel.showCategoryCounts) }
-		var categoryNavigationMode by remember { mutableStateOf(viewModel.categoryNavigationMode) }
 		var isGroupingEnabled by remember { mutableStateOf(viewModel.isGroupingEnabled) }
 		val isGroupingAvailable = viewModel.isGroupingAvailable
 		val isGridMode = mode == ListMode.GRID || mode == ListMode.COVER_ONLY
@@ -297,6 +296,7 @@ class ListConfigBottomSheet : BaseAdaptiveSheet<SheetListModeBinding>() {
 			}
 			if (viewModel.isFavouriteSection) {
 				Spacer(Modifier.height(8.dp))
+				val categoryNavigationMode by requireNotNull(viewModel.categoryNavigationMode).collectAsState()
 				val categoryNavigationModes = FavouriteCategoryNavigationMode.entries
 				val categoryNavigationLabels = categoryNavigationModes.map { navigationMode ->
 					when (navigationMode) {
@@ -305,7 +305,10 @@ class ListConfigBottomSheet : BaseAdaptiveSheet<SheetListModeBinding>() {
 						FavouriteCategoryNavigationMode.TAP_AND_SWIPE -> stringResource(R.string.favourites_category_navigation_tap_and_swipe)
 					}
 				}
-				SheetSection(title = stringResource(R.string.favourites_category_navigation)) {
+				SheetSection(title = stringResource(
+					if (viewModel.space == FavouriteSpace.PRIVATE) R.string.favourites_navigation_private
+					else R.string.favourites_navigation_normal,
+				)) {
 					SheetChips(
 						chips = categoryNavigationModes.mapIndexed { index, navigationMode ->
 							SheetChip(
@@ -313,11 +316,7 @@ class ListConfigBottomSheet : BaseAdaptiveSheet<SheetListModeBinding>() {
 								isChecked = navigationMode == categoryNavigationMode,
 							)
 						},
-						onClick = { index ->
-							val value = categoryNavigationModes[index]
-							categoryNavigationMode = value
-							viewModel.categoryNavigationMode = value
-						},
+						onClick = { index -> viewModel.setCategoryNavigationMode(categoryNavigationModes[index]) },
 						modifier = Modifier.padding(horizontal = SheetContentPadding),
 					)
 				}

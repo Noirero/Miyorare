@@ -30,15 +30,6 @@ import java.io.IOException
 import javax.inject.Inject
 import javax.inject.Singleton
 
-enum class FavouriteCategoryNavigationMode(
-	val allowsTap: Boolean,
-	val allowsSwipe: Boolean,
-) {
-	TAP(allowsTap = true, allowsSwipe = false),
-	SWIPE(allowsTap = false, allowsSwipe = true),
-	TAP_AND_SWIPE(allowsTap = true, allowsSwipe = true),
-}
-
 /**
  * Display-only preferences for the Favourites screen.
  *
@@ -86,9 +77,6 @@ class FavouriteDisplayPreferences @Inject constructor(
 	private val writer = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
 	private val privateLayouts = MutableStateFlow(loadPrivateLayouts())
 	private var lastWrite: Job? = null
-	private val mutableCategoryNavigationMode = MutableStateFlow(loadCategoryNavigationMode())
-	val categoryNavigationMode: StateFlow<FavouriteCategoryNavigationMode> =
-		mutableCategoryNavigationMode.asStateFlow()
 	private val mutableHiddenVirtualCategoryIds = MutableStateFlow(loadHiddenVirtualCategoryIds())
 	val hiddenVirtualCategoryIds: StateFlow<Map<FavouriteSpace, Map<FavouriteContentType, Set<Long>>>> =
 		mutableHiddenVirtualCategoryIds.asStateFlow()
@@ -201,12 +189,6 @@ class FavouriteDisplayPreferences @Inject constructor(
 			privateMenuSetFile.failWrite(output)
 			false
 		}
-	}
-
-	fun setCategoryNavigationMode(value: FavouriteCategoryNavigationMode) {
-		if (mutableCategoryNavigationMode.value == value) return
-		prefs.edit { putString(KEY_CATEGORY_NAVIGATION_MODE, value.name) }
-		mutableCategoryNavigationMode.value = value
 	}
 
 	/**
@@ -332,12 +314,6 @@ class FavouriteDisplayPreferences @Inject constructor(
 			false
 		}
 	}
-
-	private fun loadCategoryNavigationMode(): FavouriteCategoryNavigationMode = runCatching {
-		FavouriteCategoryNavigationMode.valueOf(
-			prefs.getString(KEY_CATEGORY_NAVIGATION_MODE, null).orEmpty(),
-		)
-	}.getOrDefault(FavouriteCategoryNavigationMode.TAP_AND_SWIPE)
 
 	private fun loadHiddenVirtualCategoryIds(): Map<FavouriteSpace, Map<FavouriteContentType, Set<Long>>> {
 		val legacyGlobal = prefs.getStringSet(KEY_HIDDEN_VIRTUAL_CATEGORY_IDS, emptySet()).orEmpty()
@@ -476,7 +452,6 @@ class FavouriteDisplayPreferences @Inject constructor(
 		internal const val KEY_MENU_SET_COLLAPSED = "favourites_normal_menu_set_collapsed"
 		internal const val PRIVATE_MENU_SET_FILE = "miyorare_private_menu_set_layout"
 		internal const val PRIVATE_DISPLAY_FILE = "miyorare_private_favourites_display.json"
-		private const val KEY_CATEGORY_NAVIGATION_MODE = "favourites_category_navigation_mode"
 		private const val KEY_HIDDEN_VIRTUAL_CATEGORY_IDS = "favourites_hidden_virtual_category_ids"
 	}
 }

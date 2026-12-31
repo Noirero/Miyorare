@@ -36,6 +36,7 @@ import dagger.hilt.android.AndroidEntryPoint
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.ui.sheet.BaseAdaptiveSheet
 import org.koitharu.kotatsu.core.ui.sheet.SheetContentPadding
+import org.koitharu.kotatsu.core.ui.sheet.SheetSection
 import org.koitharu.kotatsu.core.util.ext.consume
 import org.koitharu.kotatsu.databinding.SheetSortOrderBinding
 import org.koitharu.kotatsu.settings.compose.MiyorareTheme
@@ -76,6 +77,7 @@ class ListSortSheet : BaseAdaptiveSheet<SheetSortOrderBinding>() {
 	private fun Content() {
 		val current by viewModel.sortOrder.collectAsState()
 		Column(modifier = Modifier.padding(vertical = 8.dp)) {
+			viewModel.virtualSortTitle?.let { SheetSection(title = stringResource(it)) {} }
 			viewModel.types.forEach { type ->
 				SortRow(
 					title = stringResource(type.titleResId),
