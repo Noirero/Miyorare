@@ -5,7 +5,7 @@ import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Deterministic cleanup paths. Only VpnRouteRuntimeTest changes real emulator radios. */
+/** Deterministic cleanup paths using a simulated guest. */
 class EmulatorRadiosTest {
 	private val cellular = RadioState("0", "0", "1", false, null, setOf("cellular"), "cellular")
 	private val searching = cellular.copy(wifiEnabled = true, wifiSetting = "1")
