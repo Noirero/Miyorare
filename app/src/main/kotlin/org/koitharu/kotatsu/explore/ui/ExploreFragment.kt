@@ -23,6 +23,7 @@ import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
 import org.koitharu.kotatsu.favourites.data.EXTRA_FAVOURITE_SPACE
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.list.ui.model.ListModel
+import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
@@ -427,38 +428,66 @@ class ExploreFragment :
 	}
 
 	private fun openSourceSearch(initialQuery: String, showKeyboard: Boolean) {
-		val host = activity as? MainActivity ?: return
 		if (isHidden || !isResumed) return
-		val bar = host.findViewById<SearchBar>(R.id.search_bar) ?: return
-		val parent = bar.parent as? LinearLayout ?: return
-		val density = bar.resources.displayMetrics.density
-		val field = AppCompatEditText(bar.context).apply {
+		val host = activity as? MainActivity
+		val bar = host?.findViewById<SearchBar>(R.id.search_bar)
+		// Private Explore has its own app bar and no shared MainActivity search slot.
+		val parent = when {
+			bar != null -> bar.parent as? LinearLayout
+			arguments?.getInt(EXTRA_FAVOURITE_SPACE) == FavouriteSpace.PRIVATE.dbValue -> viewBinding?.exploreAppBar
+			else -> null
+		} ?: return
+		val context = bar?.context ?: parent.context
+		val density = context.resources.displayMetrics.density
+		val palette = if (bar == null) context.miyorareViewPaletteFromPreferences(privateFavourites = true) else null
+		val inputColor = bar?.textView?.currentTextColor ?: palette?.onSurface
+			?: context.getThemeColor(materialR.attr.colorOnSurface)
+		val field = AppCompatEditText(context).apply {
 			layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
 			hint = getString(R.string.explore_search_sources)
-			setTextColor(bar.textView.currentTextColor)
-			setHintTextColor(bar.textView.currentHintTextColor)
-			setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, bar.textView.textSize)
+			setTextColor(inputColor)
+			if (bar != null) {
+				setHintTextColor(bar.textView.currentHintTextColor)
+				setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, bar.textView.textSize)
+			} else {
+				isSaveEnabled = false
+				importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+				imeOptions = imeOptions or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+				setHintTextColor(palette?.onSurfaceVariant ?: context.getThemeColor(materialR.attr.colorOnSurfaceVariant))
+				compoundDrawableTintList = hintTextColors
+				val accent = palette?.primary ?: context.getThemeColor(appcompatR.attr.colorPrimary)
+				highlightColor = ColorUtils.setAlphaComponent(accent, 56)
+				if (android.os.Build.VERSION.SDK_INT >= 29) {
+					textCursorDrawable = textCursorDrawable?.mutate()?.apply { setTint(accent) }
+				}
+			}
 			setSingleLine(true)
 			background = null
 			setPadding(0, 0, 0, 0)
 			setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.ic_search, 0, 0, 0)
 			compoundDrawablePadding = resources.getDimensionPixelOffset(R.dimen.margin_small)
 		}
-		val clearButton = AppCompatImageButton(bar.context).apply {
+		val clearButton = AppCompatImageButton(context).apply {
 			val size = (48 * density).toInt()
 			layoutParams = LinearLayout.LayoutParams(size, size)
 			background = null
 			setImageResource(R.drawable.ic_close)
-			imageTintList = ColorStateList.valueOf(bar.textView.currentTextColor)
+			imageTintList = ColorStateList.valueOf(inputColor)
 			contentDescription = getString(R.string.clear)
 			isVisible = false
 			setOnClickListener { field.text?.clear() }
 		}
-		val searchRow = LinearLayout(bar.context).apply {
-			layoutParams = LinearLayout.LayoutParams(bar.layoutParams as LinearLayout.LayoutParams)
+		val searchRow = LinearLayout(context).apply {
+			if (bar != null) {
+				layoutParams = LinearLayout.LayoutParams(bar.layoutParams as LinearLayout.LayoutParams)
+				background = bar.background?.constantState?.newDrawable(resources)?.mutate()
+			} else {
+				layoutParams = AppBarLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+					.apply { scrollFlags = 0 }
+				setBackgroundColor(palette?.surfaceContainerLow ?: context.getThemeColor(materialR.attr.colorSurface))
+			}
 			gravity = Gravity.CENTER_VERTICAL
-			minimumHeight = bar.height.coerceAtLeast((48 * density).toInt())
-			background = bar.background?.constantState?.newDrawable(resources)?.mutate()
+			minimumHeight = (bar?.height ?: 0).coerceAtLeast((48 * density).toInt())
 			setPaddingRelative((16 * density).toInt(), 0, 0, 0)
 			addView(field)
 			addView(clearButton)
@@ -472,17 +501,17 @@ class ExploreFragment :
 				applySourceQuery(text?.toString().orEmpty())
 			}
 		}
-		host.installSharedSearchBarOwner(this, getString(R.string.explore_search_sources)) { focusSourceSearch() }
+		host?.installSharedSearchBarOwner(this, getString(R.string.explore_search_sources)) { focusSourceSearch() }
 		sourceSearchField = field
 		sourceSearchSessionQuery = initialQuery
 		if (initialQuery.isNotEmpty()) {
 			field.setText(initialQuery)
 			field.setSelection(initialQuery.length)
 		}
-		parent.addView(searchRow, parent.indexOfChild(bar) + 1)
-		bar.isVisible = false
+		parent.addView(searchRow, if (bar == null) parent.childCount else parent.indexOfChild(bar) + 1)
+		bar?.isVisible = false
 		sourceSearchBackCallback?.isEnabled = true
-		host.findViewById<AppBarLayout>(R.id.appbar)?.setExpanded(true, false)
+		activity?.findViewById<AppBarLayout>(R.id.appbar)?.setExpanded(true, false)
 		viewBinding?.exploreAppBar?.setExpanded(true, false)
 		resetSourcePageScrollPositions()
 		if (showKeyboard) focusSourceSearch()

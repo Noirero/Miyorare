@@ -10,7 +10,9 @@ import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.util.Log
+import android.view.ViewGroup
 import android.view.WindowManager
+import androidx.appcompat.widget.AppCompatEditText
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertHasClickAction
@@ -25,18 +27,24 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.core.view.descendants
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.preference.PreferenceManager
+import androidx.recyclerview.widget.GridLayoutManager
+import androidx.recyclerview.widget.RecyclerView
+import androidx.viewpager2.widget.ViewPager2
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.work.Configuration
 import androidx.work.WorkManager
+import com.google.android.material.appbar.MaterialToolbar
 import com.google.android.material.bottomnavigation.BottomNavigationView
 import dagger.hilt.android.testing.BindValue
 import dagger.hilt.android.testing.HiltAndroidRule
 import dagger.hilt.android.testing.HiltAndroidTest
+import eu.kanade.tachiyomi.source.CatalogueSource
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -55,9 +63,11 @@ import org.junit.Test
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.backup.MihonRestoreTarget
 import org.koitharu.kotatsu.backup.local.ui.restore.RestoreDialogFragment
+import org.koitharu.kotatsu.core.model.MangaSourceInfo
 import org.koitharu.kotatsu.core.nav.AppRouter
 import org.koitharu.kotatsu.core.network.BaseHttpClient
 import org.koitharu.kotatsu.core.prefs.AppSettings
+import org.koitharu.kotatsu.core.prefs.ListMode
 import org.koitharu.kotatsu.core.prefs.MiyorareAppearance
 import org.koitharu.kotatsu.core.prefs.MiyorareDesignStyle
 import org.koitharu.kotatsu.core.prefs.MiyorareModernPaletteSource
@@ -67,6 +77,12 @@ import org.koitharu.kotatsu.core.ui.MiyorarePrivateFavouritesHeaderDrawable
 import org.koitharu.kotatsu.core.ui.isPrivateFavouritesHost
 import org.koitharu.kotatsu.core.ui.miyorareViewPaletteFromPreferences
 import org.koitharu.kotatsu.core.util.ext.putAll
+import org.koitharu.kotatsu.explore.ui.ExploreFragment
+import org.koitharu.kotatsu.explore.ui.ExploreGridSpanSizeLookup
+import org.koitharu.kotatsu.explore.ui.adapter.ExploreAdapter
+import org.koitharu.kotatsu.explore.ui.adapter.ExploreSourceFiltersItem
+import org.koitharu.kotatsu.explore.ui.adapter.ExploreSourceLanguageHeaderPayload
+import org.koitharu.kotatsu.explore.ui.model.MangaSourceItem
 import org.koitharu.kotatsu.favourites.data.EXTRA_FAVOURITE_SPACE
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.favourites.ui.FavouritesActivity
@@ -74,7 +90,10 @@ import org.koitharu.kotatsu.favourites.ui.PrivateWorkspaceFragment
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesProtection
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSecurityStore
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSession
+import org.koitharu.kotatsu.list.ui.model.EmptyState
+import org.koitharu.kotatsu.list.ui.model.ListHeader
 import org.koitharu.kotatsu.main.ui.protect.ProtectActivity
+import org.koitharu.kotatsu.mihon.model.MihonMangaSource
 import org.koitharu.kotatsu.scrobbling.discord.DiscordPrivateBehaviour
 import org.koitharu.kotatsu.settings.search.SettingsSearchHelper
 import java.io.ByteArrayOutputStream
@@ -155,6 +174,101 @@ class PrivateSanctuaryHostRuntimeTest {
 				it.onBackPressedDispatcher.onBackPressed()
 			}
 			awaitWorkspace(scenario, settings = false, fade = false)
+		}
+	}
+
+	@Test
+	fun privateExploreSearchOpensFromMenuFiltersSourcesAndClearsOnBack() = withPrivateFixture {
+		val workspace = Intent(context, FavouritesActivity::class.java)
+			.putExtra(EXTRA_FAVOURITE_SPACE, FavouriteSpace.PRIVATE.dbValue)
+		fun source(number: Long, title: String, language: String): MangaSourceItem {
+			val extension = MihonMangaSource(object : CatalogueSource {
+				override val id = number
+				override val name = title
+				override val lang = language
+			}, "fixture.explore")
+			return MangaSourceItem(MangaSourceInfo(extension, true, false), ListMode.GRID)
+		}
+		val rows = listOf(source(901, "Maple", "id"), source(902, "Maple", "en"), source(903, "Birch", "en"))
+		val prefs = PreferenceManager.getDefaultSharedPreferences(context)
+		for (preset in listOf(MiyorareThemePreset.CUSTOM, MiyorareThemePreset.EMERALD)) {
+			prefs.edit().putString(MiyorareAppearance.KEY_THEME_PRESET, preset.name)
+				.putString(MiyorareAppearance.KEY_CUSTOM_ACCENT, "#D62232")
+				.putString(MiyorareAppearance.KEY_MODERN_PALETTE_SOURCE, MiyorareModernPaletteSource.MATCH_THEME.name)
+				.putString(MiyorareAppearance.KEY_PRIVATE_FAVOURITES_THEME, PrivateFavouritesThemePreset.FOLLOW_NORMAL.name)
+				.commit()
+			ActivityScenario.launch<FavouritesActivity>(workspace).use { scenario ->
+				navigate(scenario, R.id.private_nav_explore)
+				awaitWorkspace(scenario, settings = false, fade = false)
+				fun FavouritesActivity.input() = (window.decorView as ViewGroup).descendants
+					.filterIsInstance<AppCompatEditText>().singleOrNull { it.isShown && it.hint.toString() == getString(R.string.explore_search_sources) }
+				fun until(predicate: (FavouritesActivity) -> Boolean) = await {
+					var ready = false
+					scenario.onActivity { ready = predicate(it) }
+					ready
+				}
+				until { it.findViewById<MaterialToolbar>(R.id.toolbar).menu.findItem(R.id.action_source_search)?.isVisible == true }
+				lateinit var adapter: ExploreAdapter
+				scenario.onActivity {
+					val menu = it.findViewById<MaterialToolbar>(R.id.toolbar).menu
+					assertTrue(menu.performIdentifierAction(R.id.action_source_search, 0))
+				}
+				instrumentation.waitForIdleSync()
+				scenario.onActivity {
+					val field = checkNotNull(it.input()) { "Private Explore consumed Search sources without opening an input" }
+					val palette = checkNotNull(it.miyorareViewPaletteFromPreferences())
+					assertEquals(preset, palette.preset)
+					assertEquals(palette.onSurface, field.currentTextColor)
+					assertEquals(palette.onSurfaceVariant, field.currentHintTextColor)
+					assertEquals(androidx.core.graphics.ColorUtils.setAlphaComponent(palette.primary, 56), field.highlightColor)
+					assertFalse(field.isSaveEnabled)
+					val host = it.supportFragmentManager.findFragmentById(R.id.container) as PrivateWorkspaceFragment
+					val explore = host.childFragmentManager.primaryNavigationFragment as ExploreFragment
+					val pager = explore.requireView().findViewById<ViewPager2>(R.id.pager)
+					val page = (pager.getChildAt(0) as RecyclerView).findViewHolderForAdapterPosition(pager.currentItem)
+					val list = checkNotNull(page).itemView.findViewById<RecyclerView>(R.id.recyclerView)
+					// Keep the real page and filtering code, but isolate the fixture from live source discovery.
+					adapter = ExploreAdapter(explore, explore, { _, _ -> }, {})
+					list.adapter = adapter
+					(list.layoutManager as? GridLayoutManager)?.let { grid ->
+						grid.spanSizeLookup = ExploreGridSpanSizeLookup(adapter, grid)
+					}
+					adapter.submitSourceItems(rows)
+				}
+				fun visible() = adapter.items.filterIsInstance<MangaSourceItem>()
+				fun groups() = adapter.items.filterIsInstance<ListHeader>()
+					.mapNotNull { it.payload as? ExploreSourceLanguageHeaderPayload }
+				fun searching() = adapter.items.filterIsInstance<ExploreSourceFiltersItem>().single().searching
+				// Only the preferred language starts expanded. Search reveals matches in both groups.
+				until { groups().sumOf { group -> group.sourceCount } == rows.size }
+				lateinit var originalGroups: List<ExploreSourceLanguageHeaderPayload>
+				lateinit var originalRows: List<MangaSourceItem>
+				scenario.onActivity { activity ->
+					originalGroups = groups()
+					originalRows = visible()
+					assertEquals(2, originalGroups.size)
+					assertEquals(1, originalGroups.count { it.expanded })
+					checkNotNull(activity.input()).setText("  mApLe ")
+				}
+				until { visible().toSet() == rows.take(2).toSet() }
+				scenario.onActivity { checkNotNull(it.input()).setText("missing") }
+				until { visible().isEmpty() && adapter.items.any { row -> row is EmptyState } }
+				scenario.onActivity {
+					val row = checkNotNull(it.input()).parent as ViewGroup
+					row.descendants.single { child -> child.contentDescription == context.getString(R.string.clear) }.performClick()
+					assertTrue(checkNotNull(it.input()).text.isNullOrEmpty())
+				}
+				until { !searching() && groups() == originalGroups && visible() == originalRows }
+				scenario.onActivity { checkNotNull(it.input()).setText("Birch") }
+				until { visible() == rows.takeLast(1) }
+				scenario.onActivity {
+					assertTrue(searching())
+					it.onBackPressedDispatcher.onBackPressed()
+					assertTrue(it.input() == null)
+					assertEquals(R.id.private_nav_explore, it.findViewById<BottomNavigationView>(R.id.private_workspace_navigation).selectedItemId)
+				}
+				until { !searching() && groups() == originalGroups && visible() == originalRows }
+			}
 		}
 	}
 
