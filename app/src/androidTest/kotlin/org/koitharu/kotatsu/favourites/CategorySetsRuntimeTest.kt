@@ -150,8 +150,6 @@ class CategorySetsRuntimeTest {
 			assertTrue(runCatching {
 				transfer.transferToNormal(setOf(manga.id), NormalTransferDestination.PreserveCategories)
 			}.exceptionOrNull() is IllegalStateException)
-			assertTrue(runCatching { transfer.removeFromNormal(setOf(manga.id)) }.exceptionOrNull() is IllegalStateException)
-			assertTrue(runCatching { transfer.removeFromPrivate(setOf(manga.id)) }.exceptionOrNull() is IllegalStateException)
 			session.unlock()
 			assertTrue(transfer.getPrivateCategories().any { it.id == id })
 			session.lock()
@@ -163,6 +161,111 @@ class CategorySetsRuntimeTest {
 			if (original) session.unlock() else session.lock()
 			check(session.isUnlocked.value == original)
 		}
+	}
+
+	private fun unlockTransferSession(): org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSession {
+		lateinit var session: org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSession
+		InstrumentationRegistry.getInstrumentation().runOnMainSync { session = sessionProvider.get() }
+		val original = session.isUnlocked.value
+		restoreSettings.add { if (original) session.unlock() else session.lock() }
+		session.unlock()
+		return session
+	}
+
+	@Test fun everyRequestedTitleAndCategoryMustSurviveUntilRemovalInBothDirections() = runBlocking {
+		val session = unlockTransferSession()
+		for (from in FavouriteSpace.entries) {
+			val to = FavouriteSpace.entries.single { it != from }
+			val book = manga.copy(id = 912_000L + from.dbValue)
+			val source = category("Source $from", main(from))
+			val a = category("A", main(to))
+			val b = category("B", main(to))
+			val unrelated = category("Other", main(to))
+			repository.updateCategoryMemberships(listOf(book), mapOf(source to true), from)
+			repository.updateCategoryMemberships(listOf(book), mapOf(unrelated to true), to)
+			suspend fun copy(ids: Set<Long> = setOf(book.id)) = if (from == normal) {
+				transfer.transfer(ids, PrivateTransferDestination.PrivateCategories(setOf(a, b)))
+			} else transfer.transferToNormal(ids, NormalTransferDestination.NormalCategories(setOf(a, b)))
+			val partial = copy(setOf(book.id, 999_991L))
+			assertFalse(partial.isComplete)
+			assertTrue(runCatching { partial.removeSource() }.isFailure)
+			val copied = copy()
+			assertTrue(copied.isComplete)
+			assertEquals(setOf(a, b, unrelated), repository.getCategoriesIds(book.id, to))
+			repository.updateCategoryMemberships(listOf(book), mapOf(b to false), to)
+			var deleted = false
+			assertTrue(runCatching {
+				if (from == normal) copied.removeSource { _, _ -> deleted = true; 1 } else copied.removeSource()
+			}.isFailure)
+			assertFalse(deleted)
+			assertEquals(setOf(source), repository.getCategoriesIds(book.id, from))
+			val expired = copy()
+			session.lock()
+			session.unlock()
+			assertTrue(runCatching { expired.removeSource() }.exceptionOrNull() is TransferSessionExpired)
+			val changed = copy()
+			val extra = category("New $from", main(from))
+			repository.updateCategoryMemberships(listOf(book), mapOf(extra to true), from)
+			assertTrue(runCatching { changed.removeSource() }.isFailure)
+			assertEquals(setOf(source, extra), repository.getCategoriesIds(book.id, from))
+			val final = copy()
+			final.removeSource()
+			assertTrue(repository.getCategoriesIds(book.id, from).isEmpty())
+			assertEquals(setOf(a, b, unrelated), repository.getCategoriesIds(book.id, to))
+			assertTrue(runCatching { final.removeSource() }.isFailure)
+		}
+	}
+
+	@Test fun keepCategoriesDoesNotRestoreAnUnrequestedPairOrChangeTheSelectedTab() = runBlocking {
+		unlockTransferSession()
+		for (from in FavouriteSpace.entries) {
+			val to = FavouriteSpace.entries.single { it != from }
+			val first = manga.copy(id = 913_000L + from.dbValue * 2)
+			val second = manga.copy(id = first.id + 1)
+			val a = category("Novel A $from", main(from), novel = true)
+			val b = category("Novel B $from", main(from), novel = true)
+			val targetA = category("Novel A $from", main(to), novel = true)
+			repository.updateCategoryMemberships(listOf(first), mapOf(a to true), from)
+			repository.updateCategoryMemberships(listOf(second), mapOf(b to true), from)
+			repository.updateCategoryMemberships(listOf(second), mapOf(targetA to true), to)
+			repository.updateCategoryMemberships(listOf(second), mapOf(targetA to false), to)
+			val ids = setOf(first.id, second.id)
+			val result = if (from == normal) transfer.transfer(ids, PrivateTransferDestination.PreserveCategories)
+				else transfer.transferToNormal(ids, NormalTransferDestination.PreserveCategories)
+			assertTrue(result.isComplete)
+			assertEquals(setOf(targetA), repository.getCategoriesIds(first.id, to))
+			val targetB = repository.getCategoriesIds(second.id, to).single()
+			assertNotEquals(targetA, targetB)
+			assertTrue(types.isCategoryForType(targetB, FavouriteContentType.NOVEL))
+			assertEquals(FavouriteContentType.MANGA, types.selectedType(to).value)
+		}
+	}
+
+	@Test fun cancellationAndChangesBetweenFileConfirmationsKeepAllSourceRows() = runBlocking {
+		unlockTransferSession()
+		val source = category("Source", main())
+		val target = category("Target", main(privateSpace))
+		val books = listOf(manga, manga.copy(id = 914_002L))
+		repository.updateCategoryMemberships(books, mapOf(source to true), normal)
+		val ids = books.mapTo(linkedSetOf()) { it.id }
+		val destination = PrivateTransferDestination.PrivateCategories(setOf(target))
+		assertTrue(runCatching {
+			transfer.transfer(ids, destination) { throw kotlinx.coroutines.CancellationException() }
+		}.exceptionOrNull() is kotlinx.coroutines.CancellationException)
+		val copy = transfer.transfer(ids, destination)
+		val called = mutableListOf<Long>()
+		assertTrue(runCatching {
+			copy.removeSource { id, verify ->
+				verify()
+				called += id
+				repository.updateCategoryMemberships(books.take(1), mapOf(target to false), privateSpace)
+				1
+			}
+		}.isFailure)
+		assertEquals(listOf(books.first().id), called)
+		val retry = transfer.transfer(ids, destination)
+		assertTrue(runCatching { retry.removeSource { _, _ -> 0 } }.isFailure)
+		assertEquals(ids, repository.getMembershipIds(normal, ids.toList()))
 	}
 
 	@Test fun relockStopsBothTransferDirectionsAfterTheCommittedBatch() = runBlocking {

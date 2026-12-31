@@ -1,11 +1,15 @@
 package org.koitharu.kotatsu.favourites.domain
 
 import android.database.DatabaseUtils.sqlEscapeString
+import androidx.sqlite.db.SimpleSQLiteQuery
 import dagger.Reusable
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.core.model.isNovelContentPath
 import org.koitharu.kotatsu.download.domain.DownloadDestinationStore
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
+import org.koitharu.kotatsu.favourites.data.VERIFIED_DOWNLOAD
 import org.koitharu.kotatsu.local.data.LocalStorageManager
 import org.koitharu.kotatsu.local.data.index.LocalMangaIndexEntity
 import org.koitharu.kotatsu.local.data.output.LocalMangaOutput
@@ -92,9 +96,50 @@ class DownloadedContentClassifier @Inject constructor(
 		return indexed + found
 	}
 
-	/** Fast alias used by interactive counts/cards; always index-only and filesystem-free. */
-	suspend fun getKnownDownloadedIds(space: FavouriteSpace, mangaIds: Collection<Long>): Set<Long> =
-		getDownloadedIds(space, mangaIds)
+	/** A favourite can read its active destination without acquiring the other library's receipt. */
+	suspend fun getKnownDownloadedIds(space: FavouriteSpace, mangaIds: Collection<Long>): Set<Long> {
+		val owned = getDownloadedIds(space, mangaIds)
+		val missing = mangaIds.toSet() - owned
+		if (missing.isEmpty()) return owned
+		return withContext(Dispatchers.IO) {
+			val result = owned.toMutableSet()
+			val condition = destinationReadCondition(space, "manga.manga_id")
+			for (chunk in missing.chunked(INDEX_QUERY_CHUNK_SIZE)) {
+				val query = SimpleSQLiteQuery(
+					"SELECT manga_id FROM manga WHERE manga_id IN (${chunk.joinToString { "?" }}) AND $condition",
+					chunk.toTypedArray(),
+				)
+				db.openHelper.readableDatabase.query(query).use { cursor ->
+					while (cursor.moveToNext()) result += cursor.getLong(0)
+				}
+			}
+			result
+		}
+	}
+
+	internal fun favouriteCondition(space: FavouriteSpace, column: String): String =
+		"(${getDownloadedCondition(space, column)} OR ${destinationReadCondition(space, column)})"
+
+	// Keep historical roots, History, maintenance and destructive lookup on their own policies.
+	// Require the same remote identity in the active downloads tree, never a title-only match.
+	private fun destinationReadCondition(space: FavouriteSpace, column: String): String {
+		val root = downloadDestinationStore.effectiveRoot(space)?.absoluteFile?.normalize()?.path ?: return "0"
+		val downloads = File(root, LocalMangaOutput.DOWNLOADS_DIR_NAME).path
+		val excluded = downloadDestinationStore.indexBoundary(space, forDownloads = true).exclusions(root, owned = true)
+		val table = if (space == FavouriteSpace.NORMAL) "favourites" else "private_favourites"
+		fun match(index: String, identity: String = "candidate.manga_id = $column"): String {
+			val path = sqlPathPredicate("candidate.path", listOf(downloads), excluded)
+			return "EXISTS(SELECT 1 FROM $index candidate WHERE $identity AND $path " +
+				"AND candidate.path != ${sqlEscapeString(downloads)} " +
+				"AND NOT EXISTS(SELECT 1 FROM favourite_download_index conflict " +
+				"JOIN manga other ON other.manga_id = conflict.manga_id WHERE conflict.path = candidate.path " +
+				"AND conflict.manga_id != $column AND other.source != 'LOCAL'))"
+		}
+		val verified = match("exhentai_presence", "candidate.mangaId = $column AND " +
+			"candidate.space = $VERIFIED_DOWNLOAD AND candidate.root = ${sqlEscapeString(root)}")
+		return "(EXISTS(SELECT 1 FROM $table member WHERE member.manga_id = $column AND member.deleted_at = 0) " +
+			"AND (${match("favourite_download_index")} OR ${match("local_index")} OR $verified))"
+	}
 
 	/**
 	 * Space-scoped persisted-download predicate used as a coarse SQL filter.
