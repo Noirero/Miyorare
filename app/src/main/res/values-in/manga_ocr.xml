@@ -16,6 +16,7 @@
     <string name="ocr_reading">Membaca teks di perangkat…</string>
     <string name="ocr_unavailable">Halaman ini belum bisa dibaca. Coba satu gambar diam yang sudah dimuat dan lebih sederhana.</string>
     <string name="ocr_empty">Teks tidak ditemukan. Coba arah tulisan lain.</string>
+    <string name="ocr_too_long">Teks terlalu panjang untuk satu permintaan. Tidak ada yang dikirim.</string>
     <string name="ocr_show">Tampilkan lapisan bernomor</string>
     <string name="ocr_disable">Matikan lapisan</string>
     <string name="ocr_translate">Terjemahkan dengan AI</string>

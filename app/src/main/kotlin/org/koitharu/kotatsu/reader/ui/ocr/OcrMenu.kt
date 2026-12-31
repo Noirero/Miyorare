@@ -96,7 +96,7 @@ internal class OcrMenu(
 
 	override fun onPause(owner: LifecycleOwner) = stop()
 
-	private fun stop() {
+	fun stop() {
 		job?.cancel()
 		job = null
 		dialog?.dismiss()
@@ -268,6 +268,7 @@ internal class OcrMenu(
 				data.url, script.code)
 			val consent = PageConsent(isPrivate, identity, selection)
 			val batch = OcrPage(blocks, consent)
+			if (!batch.fitsRequest) return@work message(R.string.ocr_too_long)
 			val hit = cache.read(batch.key)
 			if (!valid()) return@work stop()
 			if (hit != null) return@work show(batch.decode(hit), true)

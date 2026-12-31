@@ -46,6 +46,10 @@ class OcrPageTest {
 			assertTrue(runCatching { page.translate(wrong, engine) }.exceptionOrNull() is IllegalArgumentException)
 		}
 		assertTrue(sent.isEmpty())
+		val oversized = OcrPage(listOf(first.copy(text = "a".repeat(8000))), consent)
+		assertFalse(oversized.fitsRequest)
+		assertTrue(runCatching { oversized.translate(consent, engine) }.exceptionOrNull() is IllegalArgumentException)
+		assertTrue(sent.isEmpty())
 		val output = page.decode(page.translate(consent, engine))
 		assertEquals(listOf(first.copy(text = "A"), second.copy(text = "B")), output)
 		val body = sent.single()

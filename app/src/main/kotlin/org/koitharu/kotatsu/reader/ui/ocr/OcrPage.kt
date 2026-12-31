@@ -35,6 +35,7 @@ internal data class PageConsent(val privateSpace: Boolean, val page: String, val
 internal class OcrPage(val blocks: List<Block>, val consent: PageConsent) {
 	private val selection = consent.selection
 	private val input = encode(blocks.map { it.text })
+	val fitsRequest = input.length <= DefaultNovelTranslationProviderResolver.AI_SEGMENT_CHARS
 	private val config = requireNotNull(selection.aiConfiguration)
 	val key = NovelTranslationSemanticKey(
 		novelTranslationDigest(
@@ -74,7 +75,7 @@ internal class OcrPage(val blocks: List<Block>, val consent: PageConsent) {
 
 	suspend fun translate(approved: PageConsent?, engine: NovelTranslationEngine): String {
 		require(approved == consent && blocks.isNotEmpty())
-		require(input.length <= DefaultNovelTranslationProviderResolver.AI_SEGMENT_CHARS)
+		require(fitsRequest)
 		val reply = engine.translate(
 			NovelTranslationRequest(
 				input, selection.sourceLanguage, selection.targetLanguage, selection.style, numberedPage = true,

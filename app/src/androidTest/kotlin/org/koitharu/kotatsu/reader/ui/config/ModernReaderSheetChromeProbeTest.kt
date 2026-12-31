@@ -22,6 +22,7 @@ import org.koitharu.kotatsu.core.prefs.MiyorareModernPaletteSource
 import org.koitharu.kotatsu.core.prefs.MiyorareThemePreset
 import org.koitharu.kotatsu.core.ui.miyorareViewPaletteFromPreferences
 import org.koitharu.kotatsu.databinding.SheetReaderConfigBinding
+import org.koitharu.kotatsu.reader.ui.ocr.OcrLayerChecks
 import androidx.appcompat.R as appcompatR
 import com.google.android.material.R as materialR
 
@@ -32,6 +33,22 @@ import com.google.android.material.R as materialR
  */
 @RunWith(AndroidJUnit4::class)
 class ModernReaderSheetChromeProbeTest {
+
+    @Test fun pageOcrStartsOff() {
+        OcrLayerChecks.inactiveMenuDoesNotStartWorkOrReadPrivateSettings()
+    }
+
+    @Test fun pageOcrUsesCustomRedAndEmerald() {
+        OcrLayerChecks.customRedAndEmeraldUseTheCurrentPalette()
+    }
+
+    @Test fun pageOcrFollowsZoomAndRestoresPixels() {
+        OcrLayerChecks.drawAndRemove()
+    }
+
+    @Test fun pageOcrLoadsNativeReader() {
+        OcrLayerChecks.loadNativeReader()
+    }
 
     @Test fun touchLockPreservesWebtoonScaleAndBlocksScaleGestures() {
         org.koitharu.kotatsu.reader.ui.ReaderTouchLockRuntimeChecks.webtoonScale()

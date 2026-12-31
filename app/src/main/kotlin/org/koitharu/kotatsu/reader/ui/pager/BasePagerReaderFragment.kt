@@ -71,16 +71,21 @@ abstract class BasePagerReaderFragment : BaseReaderFragment<FragmentReaderPagerB
 		super.onViewBindingCreated(binding, savedInstanceState)
 		val host = activity as? ReaderActivity
 		if (host != null) {
+			val inPrivateSpace = { viewModel.favouriteSpace == FavouriteSpace.PRIVATE || host.isPrivateThemeHost() }
 			val menu = OcrMenu(
 				host, viewLifecycleOwner,
 				current = {
 					if (binding.pager.scrollState == ViewPager2.SCROLL_STATE_IDLE && !viewModel.isTouchLocked.value &&
+						(!inPrivateSpace() || host.privateFavouritesSession.isUnlocked.value) &&
 						viewModel.getMangaOrNull()?.isNovelContent == false
 					) binding.pager.findCurrentViewHolder() as? PageHolder else null
 				},
-				privateSpace = { viewModel.favouriteSpace == FavouriteSpace.PRIVATE || host.isPrivateThemeHost() },
+				privateSpace = inPrivateSpace,
 			)
 			host.addMenuProvider(menu, viewLifecycleOwner, Lifecycle.State.RESUMED)
+			host.privateFavouritesSession.isUnlocked.observe(viewLifecycleOwner) { unlocked ->
+				if (!unlocked && inPrivateSpace()) menu.stop()
+			}
 		}
 		with(binding.pager) {
 			onInitPager(this)
