@@ -91,7 +91,8 @@ class DownloadedMangaResolver @Inject constructor(
 			val space = favouriteSpace ?: FavouriteSpace.NORMAL
 			val remote = if (manga.chapters.isNullOrEmpty()) mangaDataRepository.findMangaById(manga.id, withChapters = true)
 				?.takeIf { it.source.name == manga.source.name && !it.chapters.isNullOrEmpty() } ?: manga else manga
-			val primary = resolveSavedManga(remote, space, detailsTitleRead = false)
+			val primary = localMangaRepository.destinationReadCopy(remote, space)
+				?: resolveSavedManga(remote, space, detailsTitleRead = false)
 			return localMangaRepository.chapterCopies(remote, space, downloadDestinationStore.readableRoots(space), primary)
 		}
 		if (!BuildConfig.DEBUG || !ExhentaiDownloadedCopy.isOfficial(manga)) {
