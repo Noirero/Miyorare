@@ -50,6 +50,7 @@ class FeedNotificationReadStateRuntimeTest {
 	)
 
 	private fun log(id: Long, unread: Boolean) = TrackLogEntity(
+		space = 0,
 		id = id, mangaId = 10L, chapters = "Chapter $id",
 		chapterIds = id.toString(), createdAt = id, isUnread = unread,
 	)
@@ -57,12 +58,39 @@ class FeedNotificationReadStateRuntimeTest {
 	private suspend fun unread(id: Long) = checkNotNull(db.getTrackLogsDao().findById(id)).isUnread
 	private suspend fun counter() = db.getTracksDao().findNewChapters(10L)
 
+	@Test fun protectedRowsNeverBecomeDeletionKeysOrMakeRoomForAnotherSpace() = runBlocking {
+		val dao = db.getTrackLogsDao()
+		dao.clear()
+		val deleted = dao.deletions().toSet()
+		for (owner in listOf(-1, 1)) {
+			db.openHelper.writableDatabase.execSQL("DELETE FROM track_logs")
+			db.withTransaction {
+				for (i in 1..121) {
+					dao.insert(TrackLogEntity(mangaId = 10, chapters = "same", createdAt = 1, isUnread = true, space = owner))
+					if (i >= 119) assertEquals(i == 119, dao.trim(119, 0))
+				}
+			}
+			val ids = dao.findAllForManga(10L).mapTo(HashSet()) { it.id }
+			assertEquals(121, ids.size)
+			assertNull(db.updateFeedReadState(ids, read = true))
+			dao.clear()
+			dao.gc()
+			assertEquals(0, dao.count())
+			assertEquals(0, dao.observeUnreadCount().first())
+			assertTrue(dao.findAllForSync().isEmpty())
+			assertEquals(deleted, dao.deletions().toSet())
+			assertEquals(ids, dao.findAllForManga(10L).map { it.id }.toSet())
+			assertTrue(dao.findAllForManga(10L).all { it.isUnread })
+		}
+	}
+
 	@Test fun trimRetainsNewestLogsAtProductionLimit() = runBlocking {
 		val dao = db.getTrackLogsDao()
 		dao.clear()
 		db.withTransaction {
 			for (id in 1000L until 2000L) {
 				dao.insert(TrackLogEntity(
+					space = 0,
 					id = id, mangaId = 10L, chapters = "Chapter $id",
 					chapterIds = id.toString(), createdAt = id / 5L, isUnread = id % 2L == 0L,
 				))
@@ -79,11 +107,13 @@ class FeedNotificationReadStateRuntimeTest {
 		val dao = db.getTrackLogsDao()
 		for (id in 103L..105L) {
 			dao.insert(TrackLogEntity(
+				space = 0,
 				id = id, mangaId = 10L, chapters = "Chapter $id",
 				chapterIds = id.toString(), createdAt = 200L, isUnread = true,
 			))
 		}
 		dao.insert(TrackLogEntity(
+			space = 0,
 			id = 106L, mangaId = 10L, chapters = "Older chapter",
 			chapterIds = "106", createdAt = 1L, isUnread = false,
 		))

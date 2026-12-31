@@ -50,11 +50,11 @@ class DetailsInteractor @Inject constructor(
 		return favouritesRepository.observeCategories(mangaId, space)
 	}
 
-	fun observeNewChapters(mangaId: Long): Flow<Int> {
+	fun observeNewChapters(mangaId: Long, space: FavouriteSpace): Flow<Int> {
 		return settings.observeAsFlow(AppSettings.KEY_TRACKER_ENABLED) { isTrackerEnabled }
 			.flatMapLatest { isEnabled ->
 				if (isEnabled) {
-					trackingRepository.observeNewChaptersCount(mangaId)
+					trackingRepository.observeNewChaptersCount(mangaId, space)
 				} else {
 					flowOf(0)
 				}

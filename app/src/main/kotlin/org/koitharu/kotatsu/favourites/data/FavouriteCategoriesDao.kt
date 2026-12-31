@@ -105,12 +105,9 @@ abstract class FavouriteCategoriesDao {
 
 	@SuppressWarnings(RoomWarnings.QUERY_MISMATCH)
 	@Query(
-		"SELECT favourite_categories.*, (SELECT SUM(chapters_new) FROM tracks WHERE tracks.manga_id IN (" +
-			"SELECT manga_id FROM favourites WHERE favourites.category_id = favourite_categories.category_id " +
-			"UNION SELECT manga_id FROM private_favourites WHERE private_favourites.category_id = favourite_categories.category_id" +
-			")) AS new_chapters FROM favourite_categories WHERE track = 1 AND show_in_lib = 1 AND deleted_at = 0 AND (" +
-			"space = 0 OR (space = 1 AND EXISTS(SELECT 1 FROM favourite_categories private_isolation_mode " +
-			"WHERE private_isolation_mode.category_id = -2147483000 AND private_isolation_mode.space = -1 AND private_isolation_mode.deleted_at = 0))) " +
+		"SELECT favourite_categories.*, (SELECT SUM(count) FROM feed_counters WHERE feed_counters.space = 0 AND manga_id IN (" +
+			"SELECT manga_id FROM favourites WHERE favourites.category_id = favourite_categories.category_id AND favourites.deleted_at = 0" +
+			")) AS new_chapters FROM favourite_categories WHERE track = 1 AND show_in_lib = 1 AND deleted_at = 0 AND space = 0 " +
 			"AND new_chapters > 0 ORDER BY new_chapters DESC LIMIT :limit",
 	)
 	abstract suspend fun getMostUpdatedCategories(limit: Int): List<FavouriteCategoryEntity>

@@ -43,6 +43,7 @@ import org.koitharu.kotatsu.sync.data.model.SyncConfig
 import org.koitharu.kotatsu.sync.data.model.SyncContent
 import org.koitharu.kotatsu.sync.data.model.SyncFavourite
 import org.koitharu.kotatsu.sync.data.model.SyncFeedEntry
+import org.koitharu.kotatsu.tracker.data.HeldFeedRow
 import org.koitharu.kotatsu.sync.data.model.SyncHistory
 import org.koitharu.kotatsu.sync.data.model.SyncMangaPrefs
 import org.koitharu.kotatsu.sync.data.model.SyncSnapshot
@@ -178,7 +179,8 @@ class GoogleDriveSyncRepository @Inject constructor(
 			// it must never preserve a title the current device has explicitly isolated in Private.
 			val (privateOnlyIds, privateCache) = database.driveExportOwners()
 			val safeRemotes = remotes.map {
-				it.normalJourneyOnly(privateOnlyIds, privateCache).normalConfigOnly(privateOnlyIds)
+				if (SyncContent.FEED in enabled) holdLegacyFeed(it)
+				it.normalFeedOnly(privateOnlyIds).normalJourneyOnly(privateOnlyIds, privateCache).normalConfigOnly(privateOnlyIds)
 			}
 			val combinedRemote = SyncMerger.combine(safeRemotes)
 			val scrubbedRemote = combinedRemote?.scrubPrivateOnly(privateOnlyIds, privateCache)
@@ -216,6 +218,7 @@ class GoogleDriveSyncRepository @Inject constructor(
 			// identical, because the canonical file on Drive still contains the removed rows.
 			val unchanged = canonical != null && !privacyScrubbed && active.size == 1 &&
 				normalizedJson(upload) == normalizedJson(active.single().second)
+			var published = upload
 			if (unchanged) {
 				Log.i(TAG, "no changes to push; skipping upload")
 			} else {
@@ -231,7 +234,8 @@ class GoogleDriveSyncRepository @Inject constructor(
 				}
 				// Ownership can change while the Drive version request is in flight.
 				val (finalIds, finalCache) = database.driveExportOwners()
-				val payload = json.encodeDrivePayload(upload, finalIds, finalCache)
+				published = upload.normalFeedOnly(finalIds)
+				val payload = json.encodeDrivePayload(published, finalIds, finalCache)
 				val fileId = api.upload(token, payload, canonical?.id)
 				Log.i(TAG, "uploaded ${payload.size} bytes to $fileId")
 				// Collapse first-run duplicates, but ONLY ones we decoded — their data is now merged into
@@ -255,9 +259,9 @@ class GoogleDriveSyncRepository @Inject constructor(
 			// Re-hash the ACTUAL local config after applying, so the next sync's change-detection has a
 			// truthful baseline (a freshly-adopted remote config must not look "locally changed").
 			syncSettings.configHash = configContentHash(dumpLocalConfig(enabled))
-			// Record the feed we just converged on as the baseline; next sync diffs against it to tell
-			// which feed items were deleted locally. Set only on success so retries keep detecting them.
-			syncSettings.lastSyncedFeedIds = merged.feed.mapTo(HashSet(merged.feed.size)) { SyncMerger.feedIdentity(it) }
+			if (SyncContent.FEED in enabled) {
+				syncSettings.syncedNormalEvents = published.feed.mapTo(HashSet()) { it.eventId }
+			}
 			return
 		}
 	}
@@ -288,7 +292,7 @@ class GoogleDriveSyncRepository @Inject constructor(
 			// A missing schema must not inherit the current default and become replaceable.
 			if (version == null || version <= 0) snapshot.copy(schemaVersion = 1) else snapshot
 		} catch (e: Exception) {
-			if (version == 6) {
+			if (version == 6 || version == SyncSnapshot.SCHEMA_VERSION) {
 				json.recoverJourneyRows(text)?.let {
 					onPartial()
 					return it
@@ -431,10 +435,8 @@ class GoogleDriveSyncRepository @Inject constructor(
 		}
 		val feed = if (SyncContent.FEED in enabled) {
 			val localFeedList = localFeed()
-			// Entries present at last sync but gone now were deleted on this device (feed has no
-			// tombstones); honour those deletions instead of letting the remote copy resurrect them.
-			val localFeedIds = localFeedList.mapTo(HashSet(localFeedList.size)) { SyncMerger.feedIdentity(it) }
-			val deletedHere = syncSettings.lastSyncedFeedIds - localFeedIds
+			// Only explicit Normal actions populate this ledger. Visibility loss is not deletion.
+			val deletedHere = database.getTrackLogsDao().deletions().intersect(syncSettings.syncedNormalEvents)
 			SyncMerger.mergeFeed(localFeedList, remote?.feed.orEmpty(), deletedHere, propagateDeletions)
 		} else {
 			remote?.feed.orEmpty()
@@ -701,8 +703,11 @@ class GoogleDriveSyncRepository @Inject constructor(
 			for (track in merged.tracks) {
 				runCatchingCancellable {
 					database.withTransaction {
+						val dao = database.getTracksDao()
+						if (!track.isNormal() || !dao.canExport(track.mangaId)) return@withTransaction
+						if (dao.find(track.mangaId)?.feedSpace == 1) return@withTransaction
 						upsertManga(track.manga)
-						database.getTracksDao().upsert(track.toEntity())
+						dao.upsert(track.toEntity())
 					}
 				}
 			}
@@ -762,23 +767,32 @@ class GoogleDriveSyncRepository @Inject constructor(
 		}
 	}
 
+	private suspend fun holdLegacyFeed(snapshot: SyncSnapshot) {
+		val dao = database.getTrackLogsDao()
+		val legacy = snapshot.schemaVersion < SyncSnapshot.SCHEMA_VERSION
+		snapshot.feed.forEachIndexed { i, row ->
+			if (legacy || !row.isNormal()) dao.hold(HeldFeedRow.archive("log", i, json.encodeToString(SyncFeedEntry.serializer(), row)))
+		}
+		snapshot.tracks.forEachIndexed { i, row ->
+			if (legacy || !row.isNormal()) dao.hold(HeldFeedRow.archive("track", i, json.encodeToString(SyncTrack.serializer(), row)))
+		}
+	}
+
 	private suspend fun applyFeed(feed: List<SyncFeedEntry>) {
 		val dao = database.getTrackLogsDao()
-		val localByIdentity = dao.findAllForSync().groupBy { entity ->
-			SyncMerger.feedIdentity(entity.mangaId, entity.chapters)
-		}.toMutableMap()
+		val deleted = dao.deletions().intersect(syncSettings.syncedNormalEvents)
 		for (entry in feed) {
+			if (entry.eventId in deleted) continue
 			runCatchingCancellable {
 				database.withTransaction {
-					upsertManga(entry.manga)
-					val identity = SyncMerger.feedIdentity(entry)
-					val matches = localByIdentity.remove(identity).orEmpty()
-					val keepId = matches.minOfOrNull { it.id } ?: 0L
-					dao.insert(entry.toEntity(keepId))
-					for (duplicate in matches) {
-						if (duplicate.id != keepId) {
-							dao.delete(duplicate.id)
-						}
+					if (!entry.isNormal() || !database.getTracksDao().canExport(entry.mangaId)) return@withTransaction
+					val existing = dao.findEvent(entry.eventId)
+					if (existing == null) {
+						if (dao.physicalSize() >= 120) return@withTransaction
+						upsertManga(entry.manga)
+						dao.insert(entry.toEntity())
+					} else if (existing.space == 0 && existing.mangaId == entry.mangaId && !entry.isUnread) {
+						dao.markLogAsRead(existing.id)
 					}
 				}
 			}

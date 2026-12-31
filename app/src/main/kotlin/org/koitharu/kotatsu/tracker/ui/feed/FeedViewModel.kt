@@ -130,6 +130,7 @@ class FeedViewModel @Inject constructor(
 	}
 
 	fun clearFeed(clearCounters: Boolean) {
+		if (favouriteSpace != FavouriteSpace.NORMAL) return
 		launchLoadingJob(Dispatchers.Default) {
 			repository.clearLogs()
 			if (clearCounters) {
@@ -158,7 +159,7 @@ class FeedViewModel @Inject constructor(
 
 	fun markAsRead(ids: Set<Long>) {
 		launchJob(Dispatchers.Default) {
-			val handle = repository.markLogsRead(ids) ?: return@launchJob
+			val handle = repository.markLogsRead(ids, favouriteSpace) ?: return@launchJob
 			onActionDone.call(ReversibleAction(R.string.marked_as_read, handle))
 		}
 	}
@@ -167,14 +168,14 @@ class FeedViewModel @Inject constructor(
 
 	fun markAsUnread(ids: Set<Long>) {
 		launchJob(Dispatchers.Default) {
-			val handle = repository.markLogsUnread(ids) ?: return@launchJob
+			val handle = repository.markLogsUnread(ids, favouriteSpace) ?: return@launchJob
 			onActionDone.call(ReversibleAction(R.string.marked_as_unread, handle))
 		}
 	}
 
 	fun remove(ids: Set<Long>) {
 		launchJob(Dispatchers.Default) {
-			val handle = repository.removeLogs(ids) ?: return@launchJob
+			val handle = repository.removeLogs(ids, favouriteSpace) ?: return@launchJob
 			onActionDone.call(ReversibleAction(R.string.feed_entry_removed, handle))
 		}
 	}

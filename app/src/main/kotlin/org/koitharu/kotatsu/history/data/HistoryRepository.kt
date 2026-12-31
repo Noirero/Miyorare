@@ -186,20 +186,20 @@ class HistoryRepository @Inject constructor(
 					?: FavouriteSpace.NORMAL
 				val changeSpace = previous != null && previous.space != resolvedSpace.dbValue
 				// Only an actual Reader visit may take over the other space's single History cursor.
-				if (manualMark && changeSpace) return@withTransaction false
+				if (manualMark && changeSpace) return@withTransaction null
 				val introducePrivate = resolvedSpace == FavouriteSpace.PRIVATE &&
 					(previous == null || previous.deletedAt != 0L)
 				if (changeSpace || introducePrivate) beginMutation()
 				addOrUpdateLocalLocked(
 					manga, chapterId, page, scroll, percent, resolvedSpace, changeSpace,
 				)
-				true
+				resolvedSpace
 			}
 		}
-		if (!updated) return
+		if (updated == null) return
 		// Source checks and tracker requests can involve network I/O. Keeping them outside Room's
 		// transaction prevents a slow source/tracker from holding the database writer and stalling UI.
-		newChaptersUseCaseProvider.get()(manga, chapterId)
+		newChaptersUseCaseProvider.get()(manga, chapterId, updated)
 		if (space != FavouriteSpace.PRIVATE && !isPrivateOnly(manga.id) && !hasPrivateHistory(manga.id)) {
 			scrobblers.forEach { it.tryScrobble(manga, chapterId) }
 		}
@@ -230,7 +230,7 @@ class HistoryRepository @Inject constructor(
 			true
 		}
 		if (advanced) {
-			newChaptersUseCaseProvider.get()(manga, chapters[targetIndex].id)
+			newChaptersUseCaseProvider.get()(manga, chapters[targetIndex].id, FavouriteSpace.NORMAL)
 		}
 		return advanced
 	}
@@ -287,7 +287,7 @@ class HistoryRepository @Inject constructor(
 		// Generic upserts preserve existing ownership. Tracking and implicit reads retain it;
 		// avoid a visibility mutation for ordinary progress-only updates.
 		if (changeSpace) historyDao.updateSpace(manga.id, space.dbValue)
-		val unreadLogs = db.getTrackLogsDao().findUnreadByManga(manga.id)
+		val unreadLogs = db.getTrackLogsDao().findUnreadByManga(manga.id, space.dbValue)
 		if (unreadLogs.isNotEmpty()) {
 			val allChapters = db.getChaptersDao().findAll(manga.id)
 			val lastReadChapterIndex = allChapters.indexOfFirst { it.chapterId == chapterId }
@@ -298,7 +298,7 @@ class HistoryRepository @Inject constructor(
 						val chIndex = allChapters.indexOfFirst { it.chapterId == chId }
 						chIndex != -1 && chIndex <= lastReadChapterIndex
 					}
-					if (allLogChaptersRead) db.getTrackLogsDao().markLogAsRead(log.id)
+					if (allLogChaptersRead) db.getTrackLogsDao().markLogAsRead(log.id, space.dbValue)
 				}
 			}
 		}

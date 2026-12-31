@@ -289,7 +289,7 @@ abstract class ChaptersPagesViewModel(
 		.distinctUntilChanged()
 		.flatMapLatest { key ->
 			if (key != null && !key.second) {
-				interactor.observeNewChapters(key.first)
+				interactor.observeNewChapters(key.first, favouriteSpace)
 			} else {
 				flowOf(0)
 			}

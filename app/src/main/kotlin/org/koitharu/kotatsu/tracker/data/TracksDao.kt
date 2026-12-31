@@ -83,10 +83,7 @@ abstract class TracksDao : MangaQueryBuilder.ConditionCallback {
 	@Transaction
 	@Query(
 		"""
-		SELECT * FROM tracks
-		WHERE EXISTS(SELECT 1 FROM favourite_categories private_isolation_mode WHERE private_isolation_mode.category_id = -2147483000 AND private_isolation_mode.space = -1 AND private_isolation_mode.deleted_at = 0)
-			OR NOT EXISTS(SELECT 1 FROM private_favourites pf WHERE pf.manga_id = tracks.manga_id AND pf.deleted_at = 0)
-			OR EXISTS(SELECT 1 FROM favourites f WHERE f.manga_id = tracks.manga_id AND f.deleted_at = 0)
+		SELECT * FROM tracks AS item WHERE feed_space = 0 AND $NORMAL_EXPORT_OWNER
 		ORDER BY last_check_time DESC
 		""",
 	)
@@ -97,10 +94,7 @@ abstract class TracksDao : MangaQueryBuilder.ConditionCallback {
 
 	@Query(
 		"""
-		SELECT * FROM tracks
-		WHERE EXISTS(SELECT 1 FROM favourite_categories private_isolation_mode WHERE private_isolation_mode.category_id = -2147483000 AND private_isolation_mode.space = -1 AND private_isolation_mode.deleted_at = 0)
-			OR NOT EXISTS(SELECT 1 FROM private_favourites pf WHERE pf.manga_id = tracks.manga_id AND pf.deleted_at = 0)
-			OR EXISTS(SELECT 1 FROM favourites f WHERE f.manga_id = tracks.manga_id AND f.deleted_at = 0)
+		SELECT * FROM tracks AS item WHERE feed_space = 0 AND $NORMAL_EXPORT_OWNER
 		""",
 	)
 	abstract suspend fun findAllForSync(): List<TrackEntity>
@@ -108,7 +102,7 @@ abstract class TracksDao : MangaQueryBuilder.ConditionCallback {
 	@Query(
 		"""
 		SELECT * FROM tracks AS item
-		WHERE $NORMAL_EXPORT_OWNER
+		WHERE feed_space = 0 AND $NORMAL_EXPORT_OWNER
 		ORDER BY manga_id
 		LIMIT :limit
 		""",
@@ -118,7 +112,7 @@ abstract class TracksDao : MangaQueryBuilder.ConditionCallback {
 	@Query(
 		"""
 		SELECT * FROM tracks AS item
-		WHERE manga_id > :afterMangaId
+		WHERE manga_id > :afterMangaId AND feed_space = 0
 			AND $NORMAL_EXPORT_OWNER
 		ORDER BY manga_id
 		LIMIT :limit
@@ -132,8 +126,19 @@ abstract class TracksDao : MangaQueryBuilder.ConditionCallback {
 	@Query("SELECT * FROM tracks WHERE manga_id IN (:mangaIds)")
 	abstract suspend fun findByIds(mangaIds: Collection<Long>): List<TrackEntity>
 
-	@Query("SELECT IFNULL(chapters_new,0) FROM tracks WHERE manga_id = :mangaId")
-	abstract suspend fun findNewChapters(mangaId: Long): Int
+	@Query("SELECT IFNULL((SELECT count FROM feed_counters WHERE manga_id = :mangaId AND space = :space AND space IN (0,1)),0)")
+	abstract suspend fun findNewChapters(mangaId: Long, space: Int = 0): Int
+
+	@Query("""SELECT EXISTS(SELECT 1 FROM (SELECT :mangaId AS manga_id) AS item WHERE $NORMAL_EXPORT_OWNER)""")
+	abstract suspend fun canExport(mangaId: Long): Boolean
+
+	/** A worker needs a current subscription in the selected space, independent of display mode. */
+	@Query("""SELECT (:history AND EXISTS(SELECT 1 FROM history WHERE manga_id=:id AND deleted_at=0 AND space=:space))
+		OR (:favourites AND EXISTS(SELECT 1 FROM favourite_categories c WHERE c.deleted_at=0
+		AND c.space=:space AND (c.track=1 OR c.download_new_chapters=1) AND (
+			(:space=0 AND EXISTS(SELECT 1 FROM favourites f WHERE f.manga_id=:id AND f.category_id=c.category_id AND f.deleted_at=0))
+			OR (:space=1 AND EXISTS(SELECT 1 FROM private_favourites p WHERE p.manga_id=:id AND p.category_id=c.category_id AND p.deleted_at=0)))))""")
+	abstract suspend fun subscribed(id: Long, space: Int, history: Boolean, favourites: Boolean): Boolean
 
 	@Query(
 		"""
@@ -145,8 +150,8 @@ abstract class TracksDao : MangaQueryBuilder.ConditionCallback {
 	)
 	abstract suspend fun getTracksCount(): Int
 
-	@Query("SELECT IFNULL(chapters_new, 0) FROM tracks WHERE manga_id = :mangaId")
-	abstract fun observeNewChapters(mangaId: Long): Flow<Int>
+	@Query("SELECT IFNULL((SELECT count FROM feed_counters WHERE manga_id = :mangaId AND space = :space AND space IN (0,1)),0)")
+	abstract fun observeNewChapters(mangaId: Long, space: Int = 0): Flow<Int>
 
 	@Transaction
 	@Query(
@@ -189,25 +194,76 @@ abstract class TracksDao : MangaQueryBuilder.ConditionCallback {
 	)
 
 	@Query("DELETE FROM tracks")
-	abstract suspend fun clear()
+	protected abstract suspend fun clearTracks()
+
+	@Transaction
+	open suspend fun clear() {
+		clearCounters()
+		clearTracks()
+	}
 
 	@Query("UPDATE tracks SET chapters_new = 0")
-	abstract suspend fun clearCounters()
+	protected abstract suspend fun clearProjection()
 
-	@Query("UPDATE tracks SET chapters_new = 0 WHERE manga_id = :mangaId")
-	abstract suspend fun clearCounter(mangaId: Long)
+	@Query("DELETE FROM feed_counters WHERE space = 0")
+	protected abstract suspend fun clearNormal()
+
+	@Transaction
+	open suspend fun clearCounters() {
+		clearNormal()
+		clearProjection()
+	}
+
+	suspend fun clearCounter(mangaId: Long, space: Int = 0) = setCounter(mangaId, 0, space)
 
 	@Query("UPDATE tracks SET chapters_new = :count WHERE manga_id = :mangaId")
-	abstract suspend fun setCounter(mangaId: Long, count: Int)
-
-	@Query("DELETE FROM tracks WHERE manga_id = :mangaId")
-	abstract suspend fun delete(mangaId: Long)
-
-	@Query("DELETE FROM tracks WHERE manga_id NOT IN (SELECT manga_id FROM history WHERE history.deleted_at = 0 UNION SELECT manga_id FROM favourites WHERE favourites.deleted_at = 0 AND category_id IN (SELECT category_id FROM favourite_categories WHERE favourite_categories.deleted_at = 0 AND track = 1) UNION SELECT manga_id FROM private_favourites WHERE private_favourites.deleted_at = 0 AND EXISTS(SELECT 1 FROM favourite_categories private_isolation_mode WHERE private_isolation_mode.category_id = -2147483000 AND private_isolation_mode.space = -1 AND private_isolation_mode.deleted_at = 0) UNION SELECT manga_id FROM track_logs)")
-	abstract suspend fun gc()
+	protected abstract suspend fun projectNormal(mangaId: Long, count: Int)
 
 	@Upsert
-	abstract suspend fun upsert(entity: TrackEntity)
+	protected abstract suspend fun writeCounter(counter: FeedCounter)
+
+	@Transaction
+	open suspend fun setCounter(mangaId: Long, count: Int, space: Int = 0) {
+		require(space in 0..1)
+		writeCounter(FeedCounter(mangaId, space, count))
+		if (space == 0) projectNormal(mangaId, count)
+	}
+
+	@Query("UPDATE feed_counters SET manga_id = :target WHERE manga_id = :source AND space != 0")
+	abstract suspend fun rekeyProtectedCounters(source: Long, target: Long)
+
+	@Query("DELETE FROM tracks WHERE manga_id = :mangaId")
+	protected abstract suspend fun deleteTrack(mangaId: Long)
+
+	@Query("DELETE FROM feed_counters WHERE manga_id = :mangaId AND space = 0")
+	protected abstract suspend fun deleteNormal(mangaId: Long)
+
+	@Transaction
+	open suspend fun delete(mangaId: Long) {
+		deleteNormal(mangaId)
+		deleteTrack(mangaId)
+	}
+
+	@Query("DELETE FROM tracks WHERE manga_id NOT IN (SELECT manga_id FROM history WHERE history.deleted_at = 0 UNION SELECT manga_id FROM favourites WHERE favourites.deleted_at = 0 AND category_id IN (SELECT category_id FROM favourite_categories WHERE favourite_categories.deleted_at = 0 AND track = 1) UNION SELECT manga_id FROM private_favourites WHERE private_favourites.deleted_at = 0 AND EXISTS(SELECT 1 FROM favourite_categories private_isolation_mode WHERE private_isolation_mode.category_id = -2147483000 AND private_isolation_mode.space = -1 AND private_isolation_mode.deleted_at = 0) UNION SELECT manga_id FROM track_logs)")
+	protected abstract suspend fun collectTracks()
+
+	@Query("DELETE FROM feed_counters WHERE space = 0 AND manga_id NOT IN (SELECT manga_id FROM tracks)")
+	protected abstract suspend fun collectNormal()
+
+	@Transaction
+	open suspend fun gc() {
+		collectTracks()
+		collectNormal()
+	}
+
+	@Upsert
+	protected abstract suspend fun writeTrack(entity: TrackEntity)
+
+	@Transaction
+	open suspend fun upsert(entity: TrackEntity) {
+		writeTrack(entity)
+		writeCounter(FeedCounter(entity.mangaId, 0, entity.newChapters))
+	}
 
 	@Transaction
 	@RawQuery(observedEntities = [TrackEntity::class, FavouriteEntity::class, PrivateFavouriteEntity::class, FavouriteCategoryEntity::class])

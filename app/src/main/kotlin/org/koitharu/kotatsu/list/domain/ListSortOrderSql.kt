@@ -1,5 +1,7 @@
 package org.koitharu.kotatsu.list.domain
 
+import org.koitharu.kotatsu.favourites.data.FavouriteSpace
+
 /**
  * Builds the `ORDER BY` clause for a sorted manga list. Every query that uses it must join `manga`.
  *
@@ -10,6 +12,7 @@ fun ListSortOrder.toOrderBy(
 	dateAdded: String,
 	lastRead: String,
 	progress: String,
+	space: FavouriteSpace = FavouriteSpace.NORMAL,
 ): String {
 	val direction = if (isAscending) "ASC" else "DESC"
 	val titleOrder = "LOWER(manga.title) COLLATE LOCALIZED"
@@ -37,7 +40,7 @@ fun ListSortOrder.toOrderBy(
 		ListSortOrder.Type.PROGRESS -> progress
 
 		ListSortOrder.Type.NEW_CHAPTERS ->
-			"IFNULL((SELECT chapters_new FROM tracks WHERE tracks.manga_id = manga.manga_id), 0)"
+			"IFNULL((SELECT count FROM feed_counters WHERE manga_id = manga.manga_id AND space = ${space.dbValue}), 0)"
 	}
 	// Mihon always applies an ascending PRIMARY-strength locale Collator to titles after the primary
 	// comparator. Mihon restore precomputes that exact title rank into sort_key, so Date Added ties
