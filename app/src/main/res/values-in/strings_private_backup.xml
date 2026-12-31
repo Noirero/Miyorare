@@ -4,4 +4,5 @@
     <string name="private_favourites_restore_summary">Pilih ZIP untuk memulihkan kategori, judul yang disukai, dan grup pustaka Private saja. Pulihkan Normal secara terpisah dari pengaturan Cadangan.</string>
     <string name="private_zip_confirm">Pulihkan bagian Private dari ZIP ini? Bagian Normal dan pengaturan bersama akan dilewati. Tetap di layar ini. Jika Anda membatalkan atau keluar, data yang sudah tersimpan akan tetap ada.</string>
     <string name="private_zip_failed">Bagian Private tidak dapat dibaca secara lengkap. Pilih ZIP yang menyertakan Disukai Private.</string>
+    <string name="private_zip_timeout">Pembacaan ZIP terhenti selama 30 detik. Simpan salinan di perangkat ini, lalu coba pulihkan kembali.</string>
 </resources>

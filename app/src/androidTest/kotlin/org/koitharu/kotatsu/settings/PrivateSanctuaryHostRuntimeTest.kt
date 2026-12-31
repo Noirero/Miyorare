@@ -639,6 +639,7 @@ class PrivateSanctuaryHostRuntimeTest {
 				compose.waitUntil("Stalled ZIP read must leave loading while the writer is still open", 40_000) {
 					compose.onAllNodes(hasText(ok)).fetchSemanticsNodes().isNotEmpty()
 				}
+				compose.onNodeWithText(context.getString(R.string.private_zip_timeout)).assertExists()
 				compose.onNodeWithText(context.getString(R.string.restore_report_completed)).assertDoesNotExist()
 				compose.onNodeWithText(ok).performClick()
 				uri = Uri.fromFile(archive)
