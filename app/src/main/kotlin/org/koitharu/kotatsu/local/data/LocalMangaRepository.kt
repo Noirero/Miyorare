@@ -35,6 +35,7 @@ import org.koitharu.kotatsu.core.util.ext.withChildren
 import org.koitharu.kotatsu.core.util.ext.toZipUri
 import org.koitharu.kotatsu.download.domain.DownloadDestinationStore
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
+import org.koitharu.kotatsu.favourites.data.VERIFIED_DOWNLOAD
 import org.koitharu.kotatsu.favourites.domain.FavouriteDownloadOwnershipIndex
 import org.koitharu.kotatsu.favourites.domain.FavouritesRepository
 import org.koitharu.kotatsu.local.data.index.LocalMangaIndex
@@ -377,6 +378,7 @@ class LocalMangaRepository @Inject constructor(
 	}
 
 	private suspend fun clearDeletedMangaState(file: File) {
+		database.getExhentaiPresenceDao().deleteByPath(file.canonicalPath)
 		localMangaIndex.removeExactPaths(setOf(file.absolutePath, file.canonicalPath))
 		favouriteDownloadOwnershipIndex.removePath(file)
 		localStorageChanges.emit(null)
@@ -678,7 +680,7 @@ class LocalMangaRepository @Inject constructor(
 		if (remote.isLocal || remote.chapters.isNullOrEmpty()) return@withContext null
 		val owners = database.getFavouriteDownloadIndexDao().findEntries(listOf(remote.id))
 		val paths = owners.sortedByDescending { it.space == space.dbValue }.map { it.path } +
-			listOfNotNull(database.getLocalMangaIndexDao().findPath(remote.id))
+			listOfNotNull(database.getLocalMangaIndexDao().findPath(remote.id)) + verifiedPaths(remote, space)
 		val ids = remote.chapters.orEmpty().mapTo(HashSet()) { it.id }
 		for (path in paths.distinct()) {
 			val file = File(path)
@@ -702,6 +704,11 @@ class LocalMangaRepository @Inject constructor(
 		null
 	}
 
+	private suspend fun verifiedPaths(remote: Manga, space: FavouriteSpace): List<String> {
+		val root = downloadDestinationStore.effectiveRoot(space)?.absoluteFile?.normalize()?.path ?: return emptyList()
+		return database.getExhentaiPresenceDao().findPaths(VERIFIED_DOWNLOAD, root, remote.id)
+	}
+
 	internal suspend fun acceptsDestinationRead(remote: Manga, space: FavouriteSpace, file: File): Boolean {
 		val root = downloadDestinationStore.effectiveRoot(space) ?: return false
 		val downloads = File(root, LocalMangaOutput.DOWNLOADS_DIR_NAME)
@@ -712,7 +719,8 @@ class LocalMangaRepository @Inject constructor(
 		if (!boundary.allowsFile(file, owned = true)) return false
 		val paths = listOf(file.absolutePath, runCatching { file.canonicalPath }.getOrNull() ?: return false).distinct()
 		val owners = database.getFavouriteDownloadIndexDao().findEntriesByPaths(paths)
-		if (owners.none { it.mangaId == remote.id } && database.getLocalMangaIndexDao().findPath(remote.id) !in paths) return false
+		if (owners.none { it.mangaId == remote.id } && database.getLocalMangaIndexDao().findPath(remote.id) !in paths &&
+			verifiedPaths(remote, space).none { it in paths }) return false
 		// A physical Local row may accompany the canonical remote ID. Reject a different remote.
 		val sources = database.getMangaDao().findSourceNamesByIds((owners.map { it.mangaId } + remote.id).distinct())
 		if (sources.any { it.source != LocalMangaSource.name &&

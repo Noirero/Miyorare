@@ -9,6 +9,7 @@ import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.core.model.isNovelContentPath
 import org.koitharu.kotatsu.download.domain.DownloadDestinationStore
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
+import org.koitharu.kotatsu.favourites.data.VERIFIED_DOWNLOAD
 import org.koitharu.kotatsu.local.data.LocalStorageManager
 import org.koitharu.kotatsu.local.data.index.LocalMangaIndexEntity
 import org.koitharu.kotatsu.local.data.output.LocalMangaOutput
@@ -126,16 +127,18 @@ class DownloadedContentClassifier @Inject constructor(
 		val downloads = File(root, LocalMangaOutput.DOWNLOADS_DIR_NAME).path
 		val excluded = downloadDestinationStore.indexBoundary(space, forDownloads = true).exclusions(root, owned = true)
 		val table = if (space == FavouriteSpace.NORMAL) "favourites" else "private_favourites"
-		fun match(index: String): String {
+		fun match(index: String, identity: String = "candidate.manga_id = $column"): String {
 			val path = sqlPathPredicate("candidate.path", listOf(downloads), excluded)
-			return "EXISTS(SELECT 1 FROM $index candidate WHERE candidate.manga_id = $column AND $path " +
+			return "EXISTS(SELECT 1 FROM $index candidate WHERE $identity AND $path " +
 				"AND candidate.path != ${sqlEscapeString(downloads)} " +
 				"AND NOT EXISTS(SELECT 1 FROM favourite_download_index conflict " +
 				"JOIN manga other ON other.manga_id = conflict.manga_id WHERE conflict.path = candidate.path " +
 				"AND conflict.manga_id != $column AND other.source != 'LOCAL'))"
 		}
+		val verified = match("exhentai_presence", "candidate.mangaId = $column AND " +
+			"candidate.space = $VERIFIED_DOWNLOAD AND candidate.root = ${sqlEscapeString(root)}")
 		return "(EXISTS(SELECT 1 FROM $table member WHERE member.manga_id = $column AND member.deleted_at = 0) " +
-			"AND (${match("favourite_download_index")} OR ${match("local_index")}))"
+			"AND (${match("favourite_download_index")} OR ${match("local_index")} OR $verified))"
 	}
 
 	/**

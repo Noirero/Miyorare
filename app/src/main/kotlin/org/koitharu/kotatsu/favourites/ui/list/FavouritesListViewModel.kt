@@ -118,7 +118,7 @@ private const val PAGE_SIZE = 64
 private const val DOWNLOADED_REINDEX_THROTTLE_MS = 5 * 60_000L
 
 @Volatile
-private var lastDownloadedReindexAtElapsedRealtime = 0L
+private var lastDownloadedReindexAtElapsedRealtime = -DOWNLOADED_REINDEX_THROTTLE_MS
 private const val PAGINATION_MEDIUM_THRESHOLD = 512
 private const val PAGINATION_LARGE_THRESHOLD = 2048
 private const val DATABASE_WINDOW_INITIAL = PAGE_SIZE
@@ -646,20 +646,19 @@ class FavouritesListViewModel @Inject constructor(
 	override fun onRetry() = onRefresh()
 
 	/**
-	 * Downloaded shelf entries come from the persisted favourite_download_index, never from a
+	 * Downloaded shelf entries come from persisted indexes, never from a
 	 * filesystem scan during list rendering. If an index row was lost, the downloaded file is
 	 * invisible here even though it still exists on disk. Opening the shelf is a deliberate user
 	 * action, so it may trigger maintenance (throttled process-wide); the empty state's action
 	 * forces the same maintenance without the throttle. The shelf rescan runs the full download
 	 * maintenance — ownership repair and missing-folder reconciliation, the same work as the
-	 * Settings action — plus the local index rebuild, so both "rescans" have the same power.
+	 * Settings action — plus a local index rebuild only when its version requires one.
 	 * A folder deleted in a file manager is therefore noticed here; a renamed folder is still
 	 * treated as missing plus rediscovery, exactly as before.
 	 */
 	fun onDownloadedShelfOpened() {
 		val now = SystemClock.elapsedRealtime()
 		if (now - lastDownloadedReindexAtElapsedRealtime < DOWNLOADED_REINDEX_THROTTLE_MS) return
-		lastDownloadedReindexAtElapsedRealtime = now
 		rescanDownloadedShelf()
 	}
 
