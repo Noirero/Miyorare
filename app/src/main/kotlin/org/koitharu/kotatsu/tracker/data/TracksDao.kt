@@ -13,6 +13,7 @@ import androidx.sqlite.db.SupportSQLiteQuery
 import kotlinx.coroutines.flow.Flow
 import org.koitharu.kotatsu.core.db.MangaQueryBuilder
 import org.koitharu.kotatsu.core.db.dao.NORMAL_EXPORT_OWNER
+import org.koitharu.kotatsu.core.db.dao.PRIVATE_FEED_OWNERS
 import org.koitharu.kotatsu.favourites.data.FavouriteCategoryEntity
 import org.koitharu.kotatsu.favourites.data.FavouriteEntity
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
@@ -74,6 +75,13 @@ abstract class TracksDao : MangaQueryBuilder.ConditionCallback {
 
 	@Query("SELECT $MEMBERSHIPS FROM (SELECT :id AS manga_id) item")
 	abstract suspend fun memberships(id: Long): String
+
+	@Query("""SELECT item.manga_id || ':' || $MEMBERSHIPS FROM manga item
+		WHERE item.manga_id IN ($PRIVATE_FEED_OWNERS) ORDER BY item.manga_id""")
+	abstract suspend fun privateFeedMemberships(): List<String>
+
+	@Query("SELECT :id IN ($PRIVATE_FEED_OWNERS)")
+	abstract suspend fun isPrivateFeedOwner(id: Long): Boolean
 
 	@Transaction
 	@Query(
@@ -217,23 +225,31 @@ abstract class TracksDao : MangaQueryBuilder.ConditionCallback {
 
 	@Transaction
 	open suspend fun clear() {
-		clearCounters()
+		clearCounters(FavouriteSpace.NORMAL.dbValue)
 		clearTracks()
 	}
 
-	@Query("UPDATE tracks SET chapters_new = 0")
+	@Query("UPDATE tracks SET chapters_new = 0 WHERE chapters_new != 0")
 	protected abstract suspend fun clearProjection()
 
 	@Query("DELETE FROM feed_counters WHERE space = 0")
 	protected abstract suspend fun clearNormal()
 
+	@Query("DELETE FROM feed_counters WHERE space = 1 AND manga_id IN ($PRIVATE_FEED_OWNERS)")
+	protected abstract suspend fun clearPrivate()
+
 	@Transaction
-	open suspend fun clearCounters() {
-		clearNormal()
-		clearProjection()
+	open suspend fun clearCounters(space: Int) {
+		require(space in 0..1)
+		if (space == 1) {
+			clearPrivate()
+		} else {
+			clearNormal()
+			clearProjection()
+		}
 	}
 
-	suspend fun clearCounter(mangaId: Long, space: Int = 0) = setCounter(mangaId, 0, space)
+	suspend fun clearCounter(mangaId: Long, space: Int) = setCounter(mangaId, 0, space)
 
 	@Query("UPDATE tracks SET chapters_new = :count WHERE manga_id = :mangaId")
 	protected abstract suspend fun projectNormal(mangaId: Long, count: Int)
@@ -263,7 +279,13 @@ abstract class TracksDao : MangaQueryBuilder.ConditionCallback {
 		deleteTrack(mangaId)
 	}
 
-	@Query("DELETE FROM tracks WHERE manga_id NOT IN (SELECT manga_id FROM history WHERE history.deleted_at = 0 UNION SELECT manga_id FROM favourites WHERE favourites.deleted_at = 0 AND category_id IN (SELECT category_id FROM favourite_categories WHERE favourite_categories.deleted_at = 0 AND track = 1) UNION SELECT manga_id FROM private_favourites WHERE private_favourites.deleted_at = 0 AND EXISTS(SELECT 1 FROM favourite_categories private_isolation_mode WHERE private_isolation_mode.category_id = -2147483000 AND private_isolation_mode.space = -1 AND private_isolation_mode.deleted_at = 0) UNION SELECT manga_id FROM track_logs)")
+	@Query("""DELETE FROM tracks WHERE feed_space != 1 AND manga_id NOT IN (
+		SELECT manga_id FROM history WHERE deleted_at = 0
+		UNION SELECT manga_id FROM favourites WHERE deleted_at = 0 AND category_id IN (
+			SELECT category_id FROM favourite_categories WHERE deleted_at = 0 AND track = 1)
+		UNION SELECT manga_id FROM private_favourites WHERE deleted_at = 0 AND $PRIVATE_ISOLATION_DISABLED
+		UNION SELECT manga_id FROM track_logs
+		UNION SELECT manga_id FROM feed_counters WHERE space != 0)""")
 	protected abstract suspend fun collectTracks()
 
 	@Query("DELETE FROM feed_counters WHERE space = 0 AND manga_id NOT IN (SELECT manga_id FROM tracks)")
