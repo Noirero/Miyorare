@@ -19,7 +19,10 @@ import dagger.hilt.android.AndroidEntryPoint
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.exceptions.resolve.SnackbarErrorObserver
 import org.koitharu.kotatsu.core.nav.router
+import org.koitharu.kotatsu.core.prefs.AppSettings
+import org.koitharu.kotatsu.core.prefs.VisualEffectPreferences
 import org.koitharu.kotatsu.core.ui.BaseFragment
+import org.koitharu.kotatsu.core.ui.miyorareViewPalette
 import org.koitharu.kotatsu.core.ui.list.ListSelectionController
 import org.koitharu.kotatsu.core.ui.list.OnListItemClickListener
 import org.koitharu.kotatsu.core.ui.list.PaginationScrollListener
@@ -60,6 +63,8 @@ class FeedFragment :
 
 	@Inject
 	lateinit var coil: ImageLoader
+	@Inject lateinit var settings: AppSettings
+	@Inject lateinit var effects: VisualEffectPreferences
 
 	private val viewModel by viewModels<FeedViewModel>()
 	private var selectionController: ListSelectionController? = null
@@ -146,7 +151,9 @@ class FeedFragment :
 			updateSwipeAttachment()
 		}
 		binding.swipeRefreshLayout.setOnRefreshListener(this)
-		addMenuProvider(FeedMenuProvider(binding.recyclerView, viewModel, router))
+		addMenuProvider(FeedMenuProvider(binding.recyclerView, viewModel, router) {
+			requireContext().miyorareViewPalette(settings, effects.level.value)
+		})
 
 		viewModel.content.observe(viewLifecycleOwner, feedAdapter)
 		viewModel.onError.observeEvent(viewLifecycleOwner, SnackbarErrorObserver(binding.recyclerView, this))

@@ -402,6 +402,13 @@ class ChapterPersistenceRegressionTest {
 			assertEquals("replacement", dao.findById(2)?.chapters)
 			assertEquals("entry 3", dao.findById(3)?.chapters)
 			assertNull(dao.findById(99))
+
+			val stale = checkNotNull(repository.removeLogs(setOf(3L), FeedAction.Normal))
+			database.getHistoryDao().upsert(HistoryEntity(manga.id, 1L, 1L, 1L, 0, 0f, .25f, 0L, 1,
+				FavouriteSpace.PRIVATE.dbValue))
+			stale.reverse()
+			assertNull(dao.findById(3))
+			assertEquals(2, dao.deletions().size)
 		}
 	}
 
@@ -505,6 +512,12 @@ class ChapterPersistenceRegressionTest {
 			assertEquals(203L, repository.getTrackOrNull(normal)?.lastChapterId)
 			assertEquals(102, repository.getNewChaptersCount(normal.id))
 			assertEquals(listOf("203"), dao.findAllForManga(normal.id).map { it.chapterIds })
+			assertEquals(120, dao.physicalSize())
+			val last = dao.findAllForManga(normal.id).single()
+			val fullUndo = checkNotNull(repository.removeLogs(setOf(last.id), FeedAction.Normal))
+			dao.insert(TrackLogEntity(mangaId = privateManga.id, chapters = "held", createdAt = 1, isUnread = true))
+			fullUndo.reverse()
+			assertNull(dao.findEvent(last.eventId))
 			assertEquals(120, dao.physicalSize())
 			val sql = database.openHelper.writableDatabase
 			for (owner in listOf(-1, 1)) {

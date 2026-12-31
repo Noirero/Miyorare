@@ -46,8 +46,8 @@ internal class FeedAction private constructor(
 ) {
 	suspend fun checkAccess(db: MangaDatabase) {
 		currentCoroutineContext().ensureActive()
-		if (!authorized() || space == FavouriteSpace.PRIVATE &&
-			(memberships != db.getTracksDao().privateFeedMemberships() || !authorized())) {
+		if (space == FavouriteSpace.NORMAL) return
+		if (!authorized() || memberships != db.getTracksDao().privateFeedMemberships() || !authorized()) {
 			throw CancellationException("Feed access expired")
 		}
 	}
@@ -57,7 +57,9 @@ internal class FeedAction private constructor(
 
 		suspend fun privateFeed(db: MangaDatabase, authorized: () -> Boolean): FeedAction {
 			if (!authorized()) throw CancellationException("Feed access expired")
-			return FeedAction(FavouriteSpace.PRIVATE, authorized, db.getTracksDao().privateFeedMemberships())
+			val memberships = db.getTracksDao().privateFeedMemberships()
+			if (!authorized()) throw CancellationException("Feed access expired")
+			return FeedAction(FavouriteSpace.PRIVATE, authorized, memberships)
 		}
 	}
 }

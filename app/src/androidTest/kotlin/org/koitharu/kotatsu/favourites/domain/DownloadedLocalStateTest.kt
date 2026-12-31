@@ -67,6 +67,7 @@ import org.koitharu.kotatsu.core.prefs.ProgressIndicatorMode
 import org.koitharu.kotatsu.core.prefs.VisualEffectLevel
 import org.koitharu.kotatsu.core.ui.favouritesControlFill
 import org.koitharu.kotatsu.core.ui.favouritesControlForeground
+import org.koitharu.kotatsu.core.ui.miyorareViewPalette
 import org.koitharu.kotatsu.core.ui.miyorareViewPaletteFromPreferences
 import org.koitharu.kotatsu.core.ui.resolveMiyorareThemeColors
 import org.koitharu.kotatsu.core.ui.widgets.IconsView
@@ -106,6 +107,7 @@ import org.koitharu.kotatsu.tracker.data.TrackLogEntity
 import org.koitharu.kotatsu.tracker.domain.FeedAction
 import org.koitharu.kotatsu.tracker.domain.TrackingRepository
 import org.koitharu.kotatsu.tracker.domain.model.MangaUpdates
+import org.koitharu.kotatsu.tracker.ui.feed.showClearFeedDialog
 import org.koitharu.kotatsu.list.ui.MangaListViewModel
 import org.koitharu.kotatsu.list.ui.adapter.ListStateHolderListener
 import org.koitharu.kotatsu.list.ui.adapter.buttonFooterAD
@@ -691,6 +693,45 @@ class DownloadedLocalStateTest {
 		assertFalse(feedRepository.canPublish(failure))
 		assertNull(notices.createGroupNotification(feedRepository.publishable(entries)))
 		assertEquals(listOf(b.id), feedRepository.publishable(entries).map { it.manga.id })
+	}
+
+	@Test fun clearFeedDialogUsesCustomRedAndEmerald() {
+		settings.setMiyorareModernPaletteSource(MiyorareModernPaletteSource.MATCH_THEME)
+		settings.isMiyorareCustomBackgroundColorSync = false
+		assertTrue(settings.setMiyorareCustomAccent("#FF0000"))
+		for (style in listOf(MiyorareDesignStyle.CLASSIC, MiyorareDesignStyle.MODERN)) {
+			settings.setMiyorareDesignStyle(style)
+			for (preset in listOf(MiyorareThemePreset.CUSTOM, MiyorareThemePreset.EMERALD)) {
+				settings.setMiyorareThemePreset(preset)
+				ActivityScenario.launch(MangaUpdatesAuthActivity::class.java).use { scenario ->
+					val calls = mutableListOf<Boolean>()
+					scenario.onActivity { activity ->
+						val palette = activity.miyorareViewPalette(settings, VisualEffectLevel.BALANCED)
+						assertEquals(preset, palette.preset)
+						if (preset == MiyorareThemePreset.CUSTOM) assertEquals(android.graphics.Color.RED, palette.customAccentIdentity)
+						for (confirm in listOf(false, true)) {
+							val dialog = showClearFeedDialog(activity, palette) { calls.add(it) }
+							try {
+								val box = checkNotNull(dialog.findViewById<android.widget.CheckBox>(R.id.checkbox))
+								assertTrue(box.isChecked)
+								assertEquals(palette.onSurface, box.currentTextColor)
+								assertEquals(palette.primary, box.buttonTintList?.getColorForState(box.drawableState, 0))
+								box.performClick()
+								assertEquals(palette.onSurfaceVariant, box.buttonTintList?.getColorForState(box.drawableState, 0))
+								val button = dialog.getButton(if (confirm) android.content.DialogInterface.BUTTON_POSITIVE
+									else android.content.DialogInterface.BUTTON_NEGATIVE)
+								assertEquals(palette.primary, button.currentTextColor)
+								button.performClick()
+							} finally {
+								dialog.dismiss()
+							}
+						}
+					}
+					instrumentation.waitForIdleSync()
+					assertEquals(listOf(false), calls)
+				}
+			}
+		}
 	}
 
 	@Test fun clearFeedAndUndoWriteOnlyTheChosenSpace() = runBlocking {
