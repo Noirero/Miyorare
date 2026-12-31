@@ -595,7 +595,7 @@ class DownloadedLocalStateTest {
 		assertEquals(newestFirst.take(2), ordered(ListSortOrder.NEWEST, limit = 2))
 	}
 
-	@Test fun sharedDestinationShelfRequiresOwnershipAndHonorsVaultMembership() = runBlocking {
+	@Test fun sharedDestinationShelfHonorsVaultMembershipWithoutTransferringOwnership() = runBlocking {
 		PreferenceManager.getDefaultSharedPreferences(context).edit(commit = true) {
 			remove(DownloadDestinationStore.KEY_PRIVATE_DOWNLOAD_ROOT)
 		}
@@ -618,7 +618,7 @@ class DownloadedLocalStateTest {
 		val owners = db.getFavouriteDownloadIndexDao()
 		owners.upsert(FavouriteDownloadIndexEntity(privateTitle.id, FavouriteSpace.NORMAL.dbValue, privateCopy.file.canonicalPath))
 		assertEquals(listOf(normalTitle.id), repository.getDownloadedEntries().map { it.mangaId })
-		assertTrue(repository.getDownloadedEntries(FavouriteSpace.PRIVATE).isEmpty())
+		assertEquals(listOf(privateTitle.id), repository.getDownloadedEntries(FavouriteSpace.PRIVATE).map { it.mangaId })
 		assertEquals(2, owners.findEntriesByPath(privateCopy.file.canonicalPath).size)
 		assertTrue(privateCopy.file.exists())
 	}

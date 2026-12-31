@@ -20,6 +20,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import okhttp3.Interceptor
+import okhttp3.Response
 
 /** Output-affecting provider identity. Raw endpoint/model data is reduced to a digest before storage. */
 data class NovelTranslationProviderSemanticIdentity(
@@ -389,6 +391,50 @@ class NovelTranslationSingleFlight(
 	}
 }
 
+internal fun Long.retrySeconds(): Long = this / 1000L + if (this % 1000L == 0L) 0L else 1L
+
+/** Share a provider's pause across catalog, manual and automatic requests, including queued work. */
+internal class NovelTranslationRateLimits(
+	private val elapsedMillis: () -> Long = { System.nanoTime() / 1_000_000L },
+	private val wallMillis: () -> Long = System::currentTimeMillis,
+) : Interceptor {
+	private data class Pause(val start: Long, val duration: Long) {
+		fun remaining(now: Long) = duration - (now - start)
+	}
+
+	private val pauses = mutableMapOf<String, Pause>()
+
+	override fun intercept(chain: Interceptor.Chain): Response {
+		val request = chain.request()
+		val url = request.url
+		// All AI routes append one path component except Chat Completions.
+		val base = url.encodedPath.removeSuffix("/chat/completions")
+			.takeIf { it != url.encodedPath } ?: url.encodedPath.substringBeforeLast('/')
+		val endpoint = novelTranslationDigest(url.scheme, url.host, url.port.toString(), base)
+		synchronized(pauses) {
+			val remaining = pauses[endpoint]?.remaining(elapsedMillis()) ?: 0L
+			if (remaining > 0L) throw NovelTranslationFailure(
+				category = NovelTranslationFailureCategory.CIRCUIT_OPEN,
+				statusCode = 429,
+				retryAfter = remaining.retrySeconds().toString(),
+				message = "Translation endpoint is cooling down",
+			)
+			pauses.remove(endpoint)
+		}
+		val response = chain.proceed(request)
+		if (response.code == 429) {
+			val delay = parseRetryAfterMillis(response.header("Retry-After"), wallMillis()) ?: DEFAULT_TRANSLATION_BACKOFF_MS
+			synchronized(pauses) {
+				val now = elapsedMillis()
+				pauses.entries.removeAll { it.value.remaining(now) <= 0L }
+				// A second in-flight response must never shorten an existing pause.
+				if (delay > (pauses[endpoint]?.remaining(now) ?: 0L)) pauses[endpoint] = Pause(now, delay)
+			}
+		}
+		return response
+	}
+}
+
 enum class NovelTranslationCircuitState { CLOSED, OPEN, HALF_OPEN }
 
 class NovelTranslationCircuitBreaker(
@@ -533,6 +579,7 @@ class NovelTranslationReliabilityServices(
 
 /** Process-shared reliability state; disk results survive process/Reader recreation independently. */
 object NovelTranslationProcessReliability {
+	internal val rateLimits = NovelTranslationRateLimits()
 	private val singleFlight = NovelTranslationSingleFlight()
 	private val circuitBreaker = NovelTranslationCircuitBreaker()
 	private val diagnostics = NovelTranslationDiagnostics()

@@ -1,5 +1,8 @@
 package org.koitharu.kotatsu.reader.ui.epub.translation
 
+import java.time.Instant
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
@@ -11,6 +14,10 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.yield
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -20,11 +27,70 @@ import org.junit.Assert.fail
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import org.koitharu.kotatsu.R
 
 class NovelTranslationReliabilityTest {
 
 	@get:Rule
 	val temporary = TemporaryFolder()
+
+	@Test fun `429 on catalog blocks a new translation at the same base until expiry`() = runBlocking {
+		var elapsed = 0L
+		val limits = NovelTranslationRateLimits(elapsedMillis = { elapsed })
+		val calls = mutableListOf<String>()
+		fun client() = OkHttpClient.Builder().addInterceptor(limits).addInterceptor { chain ->
+			val request = chain.request()
+			calls += request.url.encodedPath
+			val first = calls.size == 1
+			Response.Builder().request(request).protocol(Protocol.HTTP_1_1).message("fixture")
+				.code(if (first) 429 else 200).header("Retry-After", "45")
+				.body("""{"choices":[{"message":{"content":"ok"}}]}""".toResponseBody()).build()
+		}.build()
+		val base = "https://example.invalid/tenant/v1"
+		val config = NovelAiTranslationConfiguration(NovelAiProvider.CUSTOM, "manual", base, true)
+		val failure = runCatching { client().fetchTranslationModels(config.modelsUrl(), "fixture-key") }
+		assertEquals(TranslationFeedback(R.string.novel_translation_retry_seconds, 45L), failure.catalogFeedback(true))
+		suspend fun translate(url: String) = client().requestChatTranslation(url, "fixture-key", "manual", "test", "hello")
+		assertEquals("ok", translate("https://example.invalid/other/v1"))
+		elapsed = 44_001L
+		val blocked = checkNotNull(runCatching { translate(base) }.exceptionOrNull()).toNovelTranslationFailure()
+		assertEquals(TranslationFeedback(R.string.novel_translation_retry_seconds, 1L), blocked.translationFeedback())
+		assertEquals(NovelTranslationFailureCategory.CIRCUIT_OPEN, blocked.category)
+		assertEquals(2, calls.size)
+		elapsed = 45_000L
+		assertEquals("ok", translate(base))
+		assertEquals(listOf("/tenant/v1/models", "/other/v1/chat/completions", "/tenant/v1/chat/completions"), calls)
+	}
+
+	@Test fun `429 on translation pauses discovery with HTTP date zero and malformed headers`() = runBlocking {
+		val now = Instant.parse("2026-10-25T13:00:00Z")
+		val date = DateTimeFormatter.RFC_1123_DATE_TIME.format(now.plusSeconds(16).atZone(ZoneOffset.UTC))
+		for ((header, duration) in listOf(date to 15_750L, "0" to 0L, "bad" to 750L, "-1" to 750L)) {
+			var elapsed = 0L
+			val limits = NovelTranslationRateLimits({ elapsed }, { now.toEpochMilli() + 250 })
+			var calls = 0
+			val client = OkHttpClient.Builder().addInterceptor(limits).addInterceptor { chain ->
+				calls++
+				Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).message("fixture")
+					.code(if (calls == 1) 429 else 200).header("Retry-After", header)
+					.body("""[{"id":"available"}]""".toResponseBody()).build()
+			}.build()
+			val config = NovelAiTranslationConfiguration(NovelAiProvider.GEMINI, "fixture", "", true)
+			val failure = runCatching {
+				client.requestChatTranslation(config.resolvedBaseUrl, "fixture-key", "fixture", "test", "hello")
+			}
+			assertEquals(429, failure.exceptionOrNull()?.toNovelTranslationFailure()?.statusCode)
+			if (duration > 0) {
+				elapsed = duration - 1
+				val result = runCatching { client.fetchTranslationModels(config.modelsUrl(), "fixture-key") }
+				assertEquals(TranslationFeedback(R.string.novel_translation_retry_seconds, 1L), result.catalogFeedback(false))
+				assertEquals(1, calls)
+			}
+			elapsed = duration
+			assertEquals(listOf("available"), client.fetchTranslationModels(config.modelsUrl(), "fixture-key"))
+			assertEquals(2, calls)
+		}
+	}
 
 	@Test
 	fun `persistent cache survives recreation and corruption becomes miss`() = runBlocking {
