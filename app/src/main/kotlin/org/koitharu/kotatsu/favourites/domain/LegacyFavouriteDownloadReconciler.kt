@@ -124,13 +124,19 @@ class LegacyFavouriteDownloadReconciler @Inject constructor(
 			val files = index?.let { LocalMangaOutput.maintenanceCandidates(readable.single(), remote, it) }
 			localMangaRepository.findSavedMangaIndexedByTitle(remote, roots, space, files) ?: return false
 		}
-		return PrivateFavouritesIsolation.withSearchVisibilityMutation {
-			if (index != null && (downloadDestinationStore.effectiveRoot(space) != readable.single() ||
-				!favouritesRepository.isFavorite(id, space) ||
-				!localMangaRepository.acceptsDownload(remote, space, linked.file))) return@withSearchVisibilityMutation false
+		val path = linked.file.canonicalPath
+		if (index != null && !localMangaRepository.acceptsDownload(remote, space, linked.file)) return false
+		return PrivateFavouritesIsolation.withConditionalSearchVisibilityTransaction(database) { begin ->
+			if (index != null) {
+				val other = if (space == FavouriteSpace.NORMAL) FavouriteSpace.PRIVATE else FavouriteSpace.NORMAL
+				if (downloadDestinationStore.effectiveRoot(space) != readable.single() ||
+					!favouritesRepository.isFavorite(id, space) || favouritesRepository.isFavorite(id, other) != shared
+				) return@withConditionalSearchVisibilityTransaction false
+			}
 			val dao = database.getFavouriteDownloadIndexDao()
-			if (dao.findEntry(space.dbValue, id) != null) return@withSearchVisibilityMutation false
-			dao.upsert(listOf(FavouriteDownloadIndexEntity(id, space.dbValue, linked.file.canonicalPath)))
+			if (dao.findEntry(space.dbValue, id) != null) return@withConditionalSearchVisibilityTransaction false
+			begin()
+			dao.upsert(listOf(FavouriteDownloadIndexEntity(id, space.dbValue, path)))
 			true
 		}.also { added ->
 			if (added) localStorageChanges.emit(linked.copy(file = linked.file.canonicalFile))

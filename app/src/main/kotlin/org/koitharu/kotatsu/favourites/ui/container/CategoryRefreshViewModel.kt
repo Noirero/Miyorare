@@ -7,6 +7,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import dagger.Lazy
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
@@ -15,6 +16,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.util.ext.checkNotificationPermission
@@ -55,7 +57,7 @@ internal data class RefreshStatus(val counts: RefreshCounts, val terminalMessage
 @HiltViewModel
 internal class CategoryRefreshViewModel @Inject constructor(
 	@ApplicationContext private val context: Context,
-	private val refresh: RefreshCategoryTitles,
+	private val refresh: Lazy<RefreshCategoryTitles>,
 	private val session: PrivateFavouritesSession,
 ) : ViewModel() {
 	private val mutableStatus = MutableStateFlow<RefreshStatus?>(null)
@@ -81,10 +83,10 @@ internal class CategoryRefreshViewModel @Inject constructor(
 
 	fun cancel() = job?.cancel()
 
-	fun start(ids: Set<Long>, space: FavouriteSpace, mode: RefreshMode) {
-		if (!valid() || ids.isEmpty() || job?.isCompleted == false) return
+	fun start(ids: Set<Long>, space: FavouriteSpace, category: Long, mode: RefreshMode) {
+		if ((space == FavouriteSpace.PRIVATE) != (access != null) || !valid() || ids.isEmpty() || job?.isCompleted == false) return
 		val initial = RefreshCounts(mode.steps(ids.size))
-		if (!refresh.running.tryLock()) {
+		if (!running.tryLock()) {
 			mutableStatus.value = RefreshStatus(initial, R.string.category_refresh_busy)
 			return
 		}
@@ -101,7 +103,7 @@ internal class CategoryRefreshViewModel @Inject constructor(
 			var message = R.string.category_refresh_done
 			try {
 				withContext(Dispatchers.IO) {
-					refresh.run(ids, space, mode) { counts ->
+					refresh.get().run(ids, space, category, mode) { counts ->
 						if (!valid()) throw CancellationException()
 						mutableStatus.value = RefreshStatus(counts)
 						if (counts.remaining > 0) notifications.update(counts.percent)
@@ -116,10 +118,14 @@ internal class CategoryRefreshViewModel @Inject constructor(
 			} finally {
 				watch?.cancel()
 				notifications.clear()
-				refresh.running.unlock()
+				running.unlock()
 				mutableStatus.value = if (valid()) mutableStatus.value?.copy(terminalMessage = message) else null
 			}
 		}
+	}
+
+	private companion object {
+		val running = Mutex()
 	}
 }
 

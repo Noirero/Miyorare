@@ -146,7 +146,7 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 			page !== findCurrentFragment() || viewBinding?.pager?.scrollState != ViewPager2.SCROLL_STATE_IDLE) return
 		val type = shelfType.value
 		val category = currentCategory()?.id ?: return
-		refreshUi?.request(preferences, current = {
+		refreshUi?.request(category, preferences, current = {
 			isResumed && !isHidden && page.isResumed && page === findCurrentFragment() &&
 				currentCategory()?.id == category && shelfType.value == type
 		}) {
@@ -354,7 +354,12 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 			viewLifecycleOwner.lifecycleScope.launch {
 				viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
 					try {
-						refreshModel.status.collect { if (!isHidden) ui.render(it) }
+						refreshModel.status.collect {
+							if (!isHidden) {
+								if (it?.terminalMessage != null && it.counts.done > 0) currentFavouritesList()?.refreshBadges()
+								ui.render(it)
+							}
+						}
 					} finally {
 						ui.close()
 					}

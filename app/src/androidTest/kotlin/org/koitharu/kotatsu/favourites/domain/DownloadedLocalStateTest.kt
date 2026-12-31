@@ -137,6 +137,9 @@ class DownloadedLocalStateTest {
 	@Inject lateinit var downloadMaintenance: DownloadMaintenanceUseCase
 	@Inject lateinit var classifier: DownloadedContentClassifier
 	@Inject lateinit var reconciler: LegacyFavouriteDownloadReconciler
+	@Inject internal lateinit var refreshTitles: RefreshCategoryTitles
+	@Inject lateinit var refreshSession: javax.inject.Provider<org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSession>
+	@Inject lateinit var refreshLock: org.koitharu.kotatsu.local.domain.MangaLock
 	@Inject lateinit var repository: FavouritesRepository
 	@Inject lateinit var mapper: MangaListMapper
 	@Inject lateinit var markAsRead: MarkAsReadUseCase
@@ -450,6 +453,79 @@ class DownloadedLocalStateTest {
 		Unit
 	}
 
+	@Test fun categoryRefreshRejectsDuplicatesAndDropsTransientProgressOnRecreation() = runBlocking {
+		val selected = remote(810_090L)
+		favourite(selected)
+		val space = FavouriteSpace.NORMAL
+		val category = repository.getCategoriesIds(selected.id).single()
+		val denied = object : android.content.ContextWrapper(context) {
+			override fun checkPermission(permission: String, pid: Int, uid: Int): Int =
+				if (permission == android.Manifest.permission.POST_NOTIFICATIONS) android.content.pm.PackageManager.PERMISSION_DENIED
+				else super.checkPermission(permission, pid, uid)
+		}
+		fun create() = org.koitharu.kotatsu.favourites.ui.container.CategoryRefreshViewModel(
+			denied, dagger.Lazy { refreshTitles }, refreshSession.get(),
+		)
+		lateinit var model: org.koitharu.kotatsu.favourites.ui.container.CategoryRefreshViewModel
+		refreshLock.lock(selected.id)
+		try {
+			instrumentation.runOnMainSync {
+				model = create()
+				assertTrue(model.open(space))
+				model.start(setOf(selected.id), space, category, RefreshMode.DOWNLOADS)
+				assertFalse(model.open(space))
+				assertEquals(0, model.status.value?.counts?.percent)
+				assertNull(create().status.value)
+				model.cancel()
+			}
+			val end = withTimeout(10_000) { model.status.first { it?.terminalMessage != null } }
+			assertEquals(R.string.category_refresh_cancelled, end?.terminalMessage)
+			assertEquals(1, end?.counts?.remaining)
+		} finally {
+			refreshLock.unlock(selected.id)
+		}
+		instrumentation.runOnMainSync {
+			model.dismiss()
+			assertTrue(model.open(space))
+			model.start(setOf(selected.id), space, category, RefreshMode.DOWNLOADS)
+		}
+		val end = withTimeout(10_000) { model.status.first { it?.terminalMessage != null } }
+		assertEquals(R.string.category_refresh_done, end?.terminalMessage)
+		assertEquals(100, end?.counts?.percent)
+		assertEquals(0, end?.counts?.failed)
+	}
+
+	@Test fun categoryRefreshTargetsRespectTypeSpaceAndEmptyCategories() = runBlocking {
+		val selected = remote(810_091L)
+		val hidden = remote(810_092L)
+		val novel = remote(810_093L).copy(source = MissingMangaSource("LN_REFRESH"))
+		favourite(selected)
+		favourite(hidden, FavouriteSpace.PRIVATE)
+		favourite(novel)
+		favourite(remote(810_094L))
+		val normal = repository.getCategoriesIds(selected.id).single()
+		val privateId = repository.getCategoriesIds(hidden.id, FavouriteSpace.PRIVATE).single()
+		val books = repository.getCategoriesIds(novel.id).single()
+		val empty = repository.createCategory("Empty", ListSortOrder.NEWEST, false, false, true)
+		val previous = contentType.novelCategoryIds.value
+		try {
+			contentType.setCategoryType(normal, FavouriteContentType.MANGA)
+			contentType.setCategoryType(privateId, FavouriteContentType.MANGA)
+			contentType.setCategoryType(books, FavouriteContentType.NOVEL)
+			assertEquals(setOf(selected.id), favouritesViewModel(normal).categoryRefreshIds())
+			assertEquals(emptySet<Long>(), favouritesViewModel(empty.id).categoryRefreshIds())
+			contentType.setSelectedType(FavouriteContentType.MANGA, FavouriteSpace.PRIVATE)
+			assertEquals(setOf(hidden.id), favouritesViewModel(privateId, FavouriteSpace.PRIVATE).categoryRefreshIds())
+			contentType.setSelectedType(FavouriteContentType.NOVEL, FavouriteSpace.NORMAL)
+			assertEquals(setOf(novel.id), favouritesViewModel(books).categoryRefreshIds())
+		} finally {
+			contentType.setSelectedType(FavouriteContentType.MANGA, FavouriteSpace.NORMAL)
+			for (id in listOf(normal, privateId, books)) {
+				contentType.setCategoryType(id, if (id in previous) FavouriteContentType.NOVEL else FavouriteContentType.MANGA)
+			}
+		}
+	}
+
 	@Test fun categoryScanReconnectsLegacyFolderWithoutTouchingOtherTitlesOrSpaces() = runBlocking {
 		val selected = remote(810_081L)
 		val other = remote(810_082L)
@@ -465,12 +541,16 @@ class DownloadedLocalStateTest {
 		fun snapshot() = listOf(root, privateRoot).flatMap { it.walkTopDown().filter(File::isFile).toList() }
 			.associate { it.path to (it.lastModified() to it.readBytes().toList()) }
 		val before = snapshot()
-		val index = org.koitharu.kotatsu.local.data.output.MaintenanceDirectoryIndex()
 		val ids = listOf(selected.id, other.id, hidden.id)
-		assertTrue(reconciler.scanTitle(selected.id, FavouriteSpace.NORMAL, index))
+		var summary = RefreshCounts(0)
+		val category = repository.getCategoriesIds(selected.id).single()
+		refreshTitles.run(ids.toSet(), FavouriteSpace.NORMAL, category, RefreshMode.DOWNLOADS) { summary = it }
+		assertEquals(RefreshCounts(3, updated = 1, skipped = 2), summary)
 		assertEquals(setOf(selected.id), classifier.getDownloadedIds(FavouriteSpace.NORMAL, ids))
 		assertTrue(classifier.getDownloadedIds(FavouriteSpace.PRIVATE, ids).isEmpty())
-		assertTrue(reconciler.scanTitle(hidden.id, FavouriteSpace.PRIVATE, index))
+		val privateCategory = repository.getCategoriesIds(hidden.id, FavouriteSpace.PRIVATE).single()
+		refreshTitles.run(ids.toSet(), FavouriteSpace.PRIVATE, privateCategory, RefreshMode.DOWNLOADS) { summary = it }
+		assertEquals(RefreshCounts(3, updated = 1, skipped = 2), summary)
 		assertEquals(setOf(hidden.id), classifier.getDownloadedIds(FavouriteSpace.PRIVATE, ids))
 		assertEquals(before, snapshot())
 	}

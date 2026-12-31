@@ -166,6 +166,7 @@ class FavouritesListFragment : MangaListFragment() {
 	override val isSwipeRefreshEnabled get() = parentFragment is FavouritesContainerFragment
 
 	internal suspend fun categoryRefreshIds() = viewModel.categoryRefreshIds()
+	internal fun refreshBadges() = viewModel.onRefresh()
 
 	override fun onRefresh() {
 		requireViewBinding().swipeRefreshLayout.isRefreshing = false
