@@ -2,8 +2,10 @@ package org.koitharu.kotatsu.local.data
 
 import org.koitharu.kotatsu.core.util.ext.withChildren
 import org.koitharu.kotatsu.local.data.output.LocalMangaOutput
-import java.io.File
 import org.koitharu.kotatsu.sources.compat.EhentaiSourceFamily
+import java.io.File
+import java.io.IOException
+import java.nio.file.DirectoryIteratorException
 import java.util.Locale
 
 /** Canonical, read-only current/legacy container discovery. Used only at explicit scan boundaries. */
@@ -13,26 +15,50 @@ internal object LocalDownloadScanner {
 	}
 
 	fun scanVisible(roots: Collection<File>, visible: (File) -> Boolean, unavailable: (File) -> Unit): List<File> {
-		val result = ArrayList<File>()
+		val prefixes = ArrayList<String>()
+		val result = LinkedHashMap<String, File>()
 		for (root in roots) {
-			if (!visible(root) || !root.isDirectory || !root.canRead()) {
+			val found = ArrayList<File>()
+			val paths = readDirectory {
+				if (!visible(root) || !root.isDirectory || !root.canRead()) return@readDirectory null
+				root.scanChildren { children ->
+					children.filter(visible).filterNot { it.isHidden || it.shouldSkip() }.forEach { child ->
+						if (child.isDirectory && child.name == LocalMangaOutput.DOWNLOADS_DIR_NAME) scanDownloadRoot(child, found, visible)
+						else scanLegacyEntry(child, found, visible)
+					}
+				}
+				val canonical = found.map { it.canonicalPath }
+				prefixes += root.canonicalPath.trimEnd(File.separatorChar) + File.separator
+				canonical
+			}
+			if (paths == null) {
 				unavailable(root)
 				continue
 			}
-			try {
-				root.withChildren { children ->
-					children.filter(visible).filterNot { it.isHidden || it.shouldSkip() }.forEach { child ->
-						if (child.isDirectory && child.name == LocalMangaOutput.DOWNLOADS_DIR_NAME) scanDownloadRoot(child, result, visible)
-						else scanLegacyEntry(child, result, visible)
-					}
-				}
-			} catch (_: java.io.IOException) { unavailable(root) }
+			paths.forEachIndexed { i, path -> result.putIfAbsent(path, found[i]) }
 		}
-		return result.filter { file -> roots.any { root -> file.canonicalPath.startsWith(root.canonicalPath.trimEnd(File.separatorChar) + File.separator) } }.distinctBy { it.canonicalPath }
+		return result.mapNotNull { (path, file) -> file.takeIf { prefixes.any { path.startsWith(it) } } }
+	}
+
+	private inline fun <T> File.scanChildren(block: (Sequence<File>) -> T): T {
+		val result = withChildren(block)
+		// Some filesystems report end of stream when the open directory disappears.
+		if (!isDirectory) throw IOException("Directory disappeared during scan")
+		return result
+	}
+
+	private inline fun <T> readDirectory(block: () -> T): T? = try {
+		block()
+	} catch (_: DirectoryIteratorException) {
+		null
+	} catch (_: IOException) {
+		null
+	} catch (_: SecurityException) {
+		null
 	}
 
 	private fun scanDownloadRoot(downloads: File, result: MutableList<File>, visible: (File) -> Boolean) {
-		downloads.withChildren { children ->
+		downloads.scanChildren { children ->
 			children.filter(visible).filterNot { it.isHidden || it.shouldSkip() }.forEach { child ->
 				scanLegacyEntry(child, result, visible)
 			}
@@ -40,10 +66,10 @@ internal object LocalDownloadScanner {
 	}
 
 	private fun scanNovelRoot(novelRoot: File, result: MutableList<File>, visible: (File) -> Boolean) {
-		novelRoot.withChildren { children ->
+		novelRoot.scanChildren { children ->
 			children.filter(visible).filterNot { it.isHidden || it.shouldSkip() }.forEach { child ->
 				if (child.isDirectory && child.isDownloadSourceDirectory(visible)) {
-					child.withChildren { novels -> novels.filter(visible).filterNot { it.isHidden || it.shouldSkip() }.forEach(result::add) }
+					child.scanChildren { novels -> novels.filter(visible).filterNot { it.isHidden || it.shouldSkip() }.forEach(result::add) }
 				} else result.add(child)
 			}
 		}
@@ -52,7 +78,7 @@ internal object LocalDownloadScanner {
 	private fun scanLegacyEntry(child: File, result: MutableList<File>, visible: (File) -> Boolean) {
 		when {
 			child.isDirectory && child.name == LocalMangaOutput.NOVEL_DIR_NAME -> scanNovelRoot(child, result, visible)
-			child.isDirectory && child.isDownloadSourceDirectory(visible) -> child.withChildren { sourceChildren ->
+			child.isDirectory && child.isDownloadSourceDirectory(visible) -> child.scanChildren { sourceChildren ->
 				sourceChildren.filter(visible).filterNot { it.isHidden || it.shouldSkip() }.forEach(result::add)
 			}
 			else -> result.add(child)
@@ -67,11 +93,11 @@ internal object LocalDownloadScanner {
 		) return true
 		if (File(this, LocalMangaOutput.SOURCE_DIR_MARKER).isFile) return true
 		// Structural fallback keeps downloads from older Miyorare builds readable after marker renames.
-		return withChildren { titles ->
+		return scanChildren { titles ->
 			val sample = titles.filter(visible).filterNot { it.isHidden || it.shouldSkip() }.take(LEGACY_SOURCE_PROBE_LIMIT).toList()
-			if (sample.any { it.isFile && isSupportedArtifact(it) }) return@withChildren false
+			if (sample.any { it.isFile && isSupportedArtifact(it) }) return@scanChildren false
 			sample.any { title ->
-				title.isDirectory && title.withChildren { artifacts -> artifacts.filter(visible).any { it.isFile && isSupportedArtifact(it) } }
+				title.isDirectory && title.scanChildren { artifacts -> artifacts.filter(visible).any { it.isFile && isSupportedArtifact(it) } }
 			} || sample.isNotEmpty() && sample.all { it.isDirectory }
 		}
 	}

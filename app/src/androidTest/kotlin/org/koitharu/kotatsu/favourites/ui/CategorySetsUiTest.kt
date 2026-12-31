@@ -86,6 +86,8 @@ import org.koitharu.kotatsu.favourites.ui.container.LocalShortcut
 import org.koitharu.kotatsu.favourites.ui.list.FavouriteEmptyReason
 import org.koitharu.kotatsu.favourites.ui.list.FavouritesListFragment
 import org.koitharu.kotatsu.favourites.ui.list.FavouritesListViewModel
+import org.koitharu.kotatsu.favourites.ui.list.applyTransferPalette
+import org.koitharu.kotatsu.core.ui.miyorareViewPalette
 import org.koitharu.kotatsu.favourites.ui.list.LocalFavouritesListFragment
 import org.koitharu.kotatsu.favourites.ui.list.LocalFavouritesListViewModel
 import org.koitharu.kotatsu.list.ui.config.ListConfigSection
@@ -1176,6 +1178,36 @@ class CategorySetsUiTest {
 						revealed = true
 					}
 					revealed
+				}
+			}
+		}
+	}
+
+	@Test fun transferConfirmationUsesCustomRedAndEmeraldInBothDesigns() {
+		settings.setMiyorareModernPaletteSource(MiyorareModernPaletteSource.MATCH_THEME)
+		settings.isMiyorareCustomBackgroundColorSync = false
+		assertTrue(settings.setMiyorareCustomAccent("#FF0000"))
+		for (style in listOf(MiyorareDesignStyle.CLASSIC, MiyorareDesignStyle.MODERN)) {
+			settings.setMiyorareDesignStyle(style)
+			for (preset in listOf(MiyorareThemePreset.CUSTOM, MiyorareThemePreset.EMERALD)) {
+				settings.setMiyorareThemePreset(preset)
+				launch().use { scenario ->
+					scenario.onActivity { activity ->
+						val palette = activity.miyorareViewPalette(settings, org.koitharu.kotatsu.core.prefs.VisualEffectLevel.BALANCED)
+						assertEquals(preset, palette.preset)
+						if (preset == MiyorareThemePreset.CUSTOM) assertEquals(android.graphics.Color.RED, palette.customAccentIdentity)
+						val dialog = com.google.android.material.dialog.MaterialAlertDialogBuilder(activity)
+							.setTitle(R.string.private_transfer_title).setMessage(R.string.private_transfer_storage_note)
+							.setPositiveButton(R.string._continue, null).setNegativeButton(android.R.string.cancel, null).show()
+						try {
+							dialog.applyTransferPalette(palette)
+							assertEquals(palette.onSurface, checkNotNull(dialog.findViewById<TextView>(android.R.id.message)).currentTextColor)
+							assertEquals(palette.primary, dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).currentTextColor)
+							assertEquals(palette.primary, dialog.getButton(android.content.DialogInterface.BUTTON_NEGATIVE).currentTextColor)
+						} finally {
+							dialog.dismiss()
+						}
+					}
 				}
 			}
 		}

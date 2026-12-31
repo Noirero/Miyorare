@@ -69,6 +69,10 @@ import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.favourites.domain.ExhentaiPresenceDiscovery
 import org.koitharu.kotatsu.favourites.domain.FavouriteDownloadOwnershipIndex
 import org.koitharu.kotatsu.favourites.domain.FavouritesRepository
+import org.koitharu.kotatsu.favourites.domain.NormalTransferDestination
+import org.koitharu.kotatsu.favourites.domain.PrivateTransferDestination
+import org.koitharu.kotatsu.favourites.domain.TransferFavouritesToPrivateUseCase
+import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSession
 import org.koitharu.kotatsu.local.data.LegacyChapterDownloadCompat
 import org.koitharu.kotatsu.local.data.LocalDownloadScanner
 import org.koitharu.kotatsu.local.data.LocalMangaRepository
@@ -120,6 +124,8 @@ class DownloadMaintenanceRegressionTest {
 	@Inject lateinit var resolver: DownloadedMangaResolver
 	@Inject lateinit var deleteLocal: DeleteLocalMangaUseCase
 	@Inject lateinit var favourites: FavouritesRepository
+	@Inject lateinit var transfer: TransferFavouritesToPrivateUseCase
+	@Inject lateinit var sessionProvider: Provider<PrivateFavouritesSession>
 	@Inject lateinit var ownershipIndex: FavouriteDownloadOwnershipIndex
 	@Inject lateinit var classifier: org.koitharu.kotatsu.favourites.domain.DownloadedContentClassifier
 	@Inject @org.koitharu.kotatsu.local.data.LocalStorageChanges lateinit var events: kotlinx.coroutines.flow.MutableSharedFlow<LocalManga?>
@@ -492,6 +498,43 @@ class DownloadMaintenanceRegressionTest {
 		val scanned = LocalDownloadScanner.scan(listOf(root, missing), unavailable::add)
 		assertTrue(scanned.map { it.canonicalPath }.containsAll(folders.map { it.canonicalPath }))
 		assertEquals(listOf(missing), unavailable)
+	}
+
+	@Test fun interruptedRootKeepsIndexedBookAndRescanFindsNewBooks() = runBlocking {
+		val source = folder("downloads/Legacy")
+		val book = folder("downloads/Legacy/Book")
+		val chapter = File(book, "Chapter 1.cbz").also(::writeOfflinePage)
+		val before = chapter.readBytes()
+		val dao = db.getLocalMangaIndexDao()
+		val remote = remote()
+		val metadata = MangaIndex(null).apply { setMangaInfo(remote) }.toString()
+		File(book, "index.json").writeText(metadata)
+		val id = remote.id
+		index.update()
+		assertEquals(book.path, dao.findPath(id))
+
+		val duplicate = folder("private/downloads/Copy")
+		File(duplicate, "index.json").writeText(metadata)
+		writeOfflinePage(File(duplicate, "Chapter 1.cbz"))
+		assertEquals(id, LocalMangaParser(duplicate).getManga(false).manga.id)
+		val added = folder("downloads/Legacy/Added")
+		writeOfflinePage(File(added, "Chapter 1.cbz"))
+		val addedId = LocalMangaParser(added).getManga(false).manga.id
+		ids += addedId
+		try {
+			assertTrue(source.setReadable(false, false))
+			assertFalse(source.canRead())
+			index.update()
+			assertEquals(book.path, dao.findPath(id))
+			assertNull(dao.findPath(addedId))
+		} finally {
+			assertTrue(source.setReadable(true, false))
+		}
+		assertTrue(duplicate.renameTo(File(duplicate.parentFile, ".offline")))
+		index.update()
+		assertEquals(book.path, dao.findPath(id))
+		assertEquals(added.path, dao.findPath(addedId))
+		assertArrayEquals(before, chapter.readBytes())
 	}
 
 	@Test fun mandatoryPartialMatchCannotInstallAnIndexHidingPhysicalChapters() = runBlocking {
@@ -1403,7 +1446,209 @@ class DownloadMaintenanceRegressionTest {
 		}
 	}
 
-	/** A shared physical root cannot transfer one space's download to the other. */
+	@Test fun normalTransferReadsOnlyTheSelectedPrivateFolder() = checkTransferFolder(FavouriteSpace.NORMAL)
+
+	@Test fun privateTransferReadsOnlyTheSelectedNormalFolder() = checkTransferFolder(FavouriteSpace.PRIVATE)
+
+	@Test fun sharedSidecarFreeCopyIsReadableFromBothSpacesUntilTheLastChapterDisappears() =
+		checkReconciledCopies(shared = true)
+
+	@Test fun separateSidecarFreeCopiesSurviveLossOfOnlyOneDestination() = checkReconciledCopies(shared = false)
+
+	private fun checkReconciledCopies(shared: Boolean) = runBlocking {
+		val book = remote()
+		data.storeManga(book, replaceExisting = true, detailsFetched = true)
+		val normal = folder("normal")
+		val privateRoot = if (shared) normal else folder("private")
+		prefs.edit(commit = true) {
+			putString(AppSettings.KEY_LOCAL_STORAGE, normal.path)
+			putString(DownloadDestinationStore.KEY_PRIVATE_DOWNLOAD_ROOT, privateRoot.path)
+		}
+		val copies = FavouriteSpace.entries.associateWith { space ->
+			val category = favourites.createCategory("Copies", org.koitharu.kotatsu.list.domain.ListSortOrder.NEWEST,
+				false, false, true, space, favourites.getSets(space).first().setId)
+			favourites.updateCategoryMemberships(listOf(book), mapOf(category.id to true), space)
+			File(destinationStore.effectiveRoot(space), "downloads/Maintenance").apply { mkdirs() }
+		}
+		val bytes = copies.values.distinct().associateWith { copy ->
+			File(copy, "Chapter 1.cbz").also(::writeOfflinePage).readBytes()
+		}
+		suspend fun checkStatus(space: FavouriteSpace, present: Boolean) {
+			assertEquals(present, book.id in classifier.getKnownDownloadedIds(space, listOf(book.id)))
+			assertEquals(present, favourites.getDownloadedEntries(space).any { it.mangaId == book.id })
+		}
+		for (space in FavouriteSpace.entries) checkStatus(space, false)
+		maintenance.run()
+		val owners = db.getFavouriteDownloadIndexDao()
+		for ((space, copy) in copies) {
+			checkStatus(space, true)
+			val saved = requireNotNull(resolver.findSavedManga(book, space, forExhentaiDetails = true))
+			assertEquals(copy, saved.file.canonicalFile)
+			val rows = MangaDetails(book).copy(localManga = saved).mapChapters(-1L, 0, null, emptyList(), false, false)
+			assertTrue(rows.any { it.chapter.id == 101L && it.isDownloaded })
+			assertOfflinePage(saved.manga.chapters!!.single())
+			assertArrayEquals(bytes.getValue(copy), File(copy, "Chapter 1.cbz").readBytes())
+			assertFalse(File(copy, "index.json").exists())
+		}
+		assertTrue(owners.findEntries(listOf(book.id)).isEmpty())
+		for ((space, copy) in copies) {
+			if (!File(copy, "Chapter 1.cbz").exists()) continue
+			owners.upsert(FavouriteDownloadIndexEntity(book.id, space.dbValue, copy.path))
+			check(File(copy, "Chapter 1.cbz").delete())
+			if (!shared) check(copy.delete())
+			val offline = File(root, "offline")
+			prefs.edit(commit = true) { putStringSet("normal_download_legacy_roots", setOf(offline.path)) }
+			maintenance.run()
+			assertEquals(copy.path, owners.findEntry(space.dbValue, book.id)?.path)
+			checkStatus(space, true)
+			check(offline.isDirectory || offline.mkdir())
+			maintenance.run()
+			assertNull(owners.findEntry(space.dbValue, book.id))
+			for ((target, folder) in copies) checkStatus(target, File(folder, "Chapter 1.cbz").exists())
+			assertNull(local.destinationReadCopy(book, space))
+			check(offline.delete())
+		}
+	}
+
+	@Test fun sharedNovelChaptersUseTheEmbeddedIdentityWithoutChangingTheReceipt() = runBlocking {
+		val source = MissingMangaSource("LN_MAINTENANCE_TEST")
+		val book = remote().let { it.copy(source = source, chapters = it.chapters!!.map { ch -> ch.copy(source = source) }) }
+		data.storeManga(book, replaceExisting = true, detailsFetched = true)
+		prefs.edit(commit = true) { putString(DownloadDestinationStore.KEY_PRIVATE_DOWNLOAD_ROOT, root.path) }
+		val copy = folder("downloads/00.Novel/Source (EN)/Maintenance")
+		val file = File(copy, "Chapter 1.epub")
+		val embedded = MangaIndex(null).apply {
+			setMangaInfo(book)
+			addChapter(IndexedValue(0, book.chapters!!.single()), "OEBPS/chapter.xhtml")
+		}
+		ZipOutputStream(file.outputStream()).use { zip ->
+			for ((name, text) in listOf("index.json" to embedded.toString(), "OEBPS/chapter.xhtml" to "<html>Offline</html>")) {
+				zip.putNextEntry(ZipEntry(name))
+				zip.write(text.toByteArray())
+				zip.closeEntry()
+			}
+		}
+		val before = file.readBytes()
+		val owners = db.getFavouriteDownloadIndexDao()
+		val receipt = FavouriteDownloadIndexEntity(book.id, FavouriteSpace.NORMAL.dbValue, copy.path)
+		owners.upsert(receipt)
+		for (space in FavouriteSpace.entries) {
+			val category = favourites.createCategory("Novel", org.koitharu.kotatsu.list.domain.ListSortOrder.NEWEST,
+				false, false, true, space, favourites.getSets(space).first().setId)
+			favourites.updateCategoryMemberships(listOf(book), mapOf(category.id to true), space)
+			assertTrue(book.id in classifier.getKnownDownloadedIds(space, listOf(book.id)))
+			assertTrue(favourites.getDownloadedEntries(space).any { it.mangaId == book.id })
+			val saved = requireNotNull(resolver.findSavedManga(book, space, forExhentaiDetails = true))
+			val chapter = saved.manga.chapters!!.single()
+			assertEquals(LocalMangaSource, chapter.source)
+			assertEquals(101L, chapter.id)
+			val url = chapter.url.toUri()
+			assertEquals(file.canonicalPath, url.path)
+			ZipFile(file).use { zip ->
+				val entry = requireNotNull(zip.getEntry(requireNotNull(url.fragment)))
+				assertEquals("<html>Offline</html>", zip.getInputStream(entry).bufferedReader().use { it.readText() })
+			}
+		}
+		assertEquals(listOf(receipt), owners.findEntriesByPath(copy.path))
+		assertArrayEquals(before, file.readBytes())
+		owners.delete(receipt.space, book.id)
+		maintenance.run()
+		for (space in FavouriteSpace.entries) {
+			assertTrue(book.id in classifier.getKnownDownloadedIds(space, listOf(book.id)))
+			assertTrue(favourites.getDownloadedEntries(space).any { it.mangaId == book.id })
+			val saved = requireNotNull(resolver.findSavedManga(book, space, forExhentaiDetails = true))
+			assertEquals(file.path, saved.manga.chapters!!.single().url.toUri().path)
+		}
+		assertTrue(owners.findEntries(listOf(book.id)).isEmpty())
+		assertArrayEquals(before, file.readBytes())
+		check(file.delete())
+		maintenance.run()
+		for (space in FavouriteSpace.entries) {
+			assertFalse(book.id in classifier.getKnownDownloadedIds(space, listOf(book.id)))
+			assertFalse(favourites.getDownloadedEntries(space).any { it.mangaId == book.id })
+		}
+	}
+
+	private fun checkTransferFolder(from: FavouriteSpace) = runBlocking {
+		lateinit var session: PrivateFavouritesSession
+		InstrumentationRegistry.getInstrumentation().runOnMainSync { session = sessionProvider.get() }
+		val unlocked = session.isUnlocked.value
+		try {
+			session.unlock()
+			val to = FavouriteSpace.entries.single { it != from }
+			val book = remote()
+			data.storeManga(book, replaceExisting = true, detailsFetched = true)
+			val category = favourites.createCategory("Transfer", org.koitharu.kotatsu.list.domain.ListSortOrder.NEWEST,
+				false, false, true, from, favourites.getSets(from).first().setId)
+			favourites.updateCategoryMemberships(listOf(book), mapOf(category.id to true), from)
+			val original = folder("original")
+			val empty = folder("empty")
+			val independent = folder("independent")
+			fun select(space: FavouriteSpace, path: File) = prefs.edit(commit = true) {
+				putString(if (space == FavouriteSpace.NORMAL) AppSettings.KEY_LOCAL_STORAGE
+					else DownloadDestinationStore.KEY_PRIVATE_DOWNLOAD_ROOT, path.path)
+			}
+			select(from, original)
+			select(to, empty)
+			val stored = folder("original/downloads/Source (EN)/Maintenance")
+			val chapter = File(stored, "Chapter 1.cbz")
+			writeOfflinePage(chapter)
+			val bytes = chapter.readBytes()
+			val dao = db.getFavouriteDownloadIndexDao()
+			val receipt = FavouriteDownloadIndexEntity(book.id, from.dbValue, stored.path)
+			dao.upsert(receipt)
+			val result = if (from == FavouriteSpace.NORMAL) {
+				transfer.transfer(setOf(book.id), PrivateTransferDestination.PreserveCategories)
+			} else transfer.transferToNormal(setOf(book.id), NormalTransferDestination.PreserveCategories)
+			assertTrue(result.isComplete)
+			suspend fun checkDestination(expected: File?) {
+				val present = expected != null
+				assertEquals(present, favourites.getDownloadedEntries(to).any { it.mangaId == book.id })
+				assertEquals(present, book.id in classifier.getKnownDownloadedIds(to, listOf(book.id)))
+				val saved = resolver.findSavedManga(book, to, forExhentaiDetails = true)
+				assertEquals(expected, saved?.file?.canonicalFile)
+				val rows = MangaDetails(book).copy(localManga = saved).mapChapters(-1L, 0, null, emptyList(), false, false)
+				assertEquals(present, rows.any { it.chapter.id == 101L && it.isDownloaded })
+				if (saved != null) assertOfflinePage(saved.manga.chapters!!.single())
+				assertArrayEquals(bytes, chapter.readBytes())
+				assertEquals(receipt, dao.findEntry(from.dbValue, book.id))
+			}
+			checkDestination(null)
+			result.removeSource()
+			assertFalse(favourites.isFavorite(book.id, from))
+			assertTrue(favourites.isFavorite(book.id, to))
+			checkDestination(null)
+			select(to, original)
+			checkDestination(stored)
+			assertNull(dao.findEntry(to.dbValue, book.id))
+			assertNull(resolver.findSavedManga(book, to))
+			select(to, empty)
+			checkDestination(null)
+			val second = folder("independent/downloads/Source (EN)/Maintenance")
+			writeOfflinePage(File(second, "Chapter 1.cbz"))
+			dao.upsert(FavouriteDownloadIndexEntity(book.id, to.dbValue, second.path))
+			select(to, independent)
+			checkDestination(second)
+			select(to, original)
+			checkDestination(stored)
+			assertEquals(second.path, dao.findEntry(to.dbValue, book.id)?.path)
+			// Retain the destination's own prior folder across an A → B → A change.
+			select(to, empty)
+			prefs.edit(commit = true) {
+				putStringSet(if (to == FavouriteSpace.NORMAL) "normal_download_legacy_roots"
+					else "private_download_legacy_roots", setOf(independent.path))
+			}
+			maintenance.run()
+			checkDestination(second)
+			select(to, independent)
+			checkDestination(second)
+			assertEquals(second.path, dao.findEntry(to.dbValue, book.id)?.path)
+		} finally {
+			if (unlocked) session.unlock() else session.lock()
+		}
+	}
+
+	/** A shared read must not promote a file into a worker or deletion target. */
 	@Test fun sharedRootRequiresExplicitOwnershipEvenWhenGlobalIndexAndAliasExist() = runBlocking {
 		val remote = remote()
 		data.storeManga(remote, replaceExisting = true, detailsFetched = true)
