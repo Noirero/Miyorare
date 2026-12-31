@@ -13,9 +13,10 @@ import org.koitharu.kotatsu.core.db.MangaQueryBuilder
 import org.koitharu.kotatsu.favourites.data.FavouriteCategoryEntity
 import org.koitharu.kotatsu.favourites.data.FavouriteEntity
 import org.koitharu.kotatsu.favourites.data.PrivateFavouriteEntity
-import org.koitharu.kotatsu.tracker.data.HeldFeedRow
 import org.koitharu.kotatsu.history.data.HistoryEntity
 import org.koitharu.kotatsu.list.domain.ListFilterOption
+import org.koitharu.kotatsu.tracker.data.FeedCounter
+import org.koitharu.kotatsu.tracker.data.HeldFeedRow
 import org.koitharu.kotatsu.tracker.data.TrackLogEntity
 import org.koitharu.kotatsu.tracker.data.TrackLogWithManga
 
@@ -26,6 +27,8 @@ private const val NORMAL_LOG = """space = 0 AND (
 internal const val PRIVATE_FEED_OWNERS = """SELECT p.manga_id FROM private_favourites p
 	JOIN favourite_categories c USING(category_id) WHERE p.deleted_at=0 AND c.deleted_at=0 AND c.space=1"""
 private const val PRIVATE_LOG = "space = 1 AND manga_id IN ($PRIVATE_FEED_OWNERS)"
+
+class ReviewTitle(val id: Long, val title: String, val source: String, val url: String)
 
 @Dao
 abstract class TrackLogsDao : MangaQueryBuilder.ConditionCallback {
@@ -81,6 +84,31 @@ abstract class TrackLogsDao : MangaQueryBuilder.ConditionCallback {
 
 	@Insert(onConflict = OnConflictStrategy.IGNORE)
 	abstract suspend fun hold(row: HeldFeedRow)
+
+	@Query("SELECT * FROM feed_quarantine ORDER BY `key`")
+	abstract suspend fun heldForReview(): List<HeldFeedRow>
+
+	@Query("SELECT manga_id AS id, title, source, url FROM manga WHERE manga_id IN (:ids)")
+	abstract suspend fun reviewTitles(ids: List<Long>): List<ReviewTitle>
+
+	@Query("SELECT * FROM track_logs WHERE space = -1 ORDER BY created_at DESC, id DESC")
+	abstract suspend fun logsForReview(): List<TrackLogEntity>
+
+	@Query("SELECT * FROM feed_counters WHERE space = -1 ORDER BY manga_id")
+	abstract suspend fun countersForReview(): List<FeedCounter>
+
+	@Query("DELETE FROM feed_quarantine WHERE `key` = :key AND payload = :payload")
+	abstract suspend fun removeHeld(key: String, payload: String): Int
+
+	@Query("DELETE FROM feed_counters WHERE manga_id = :id AND space = -1 AND count = :count")
+	abstract suspend fun removeLegacyCounter(id: Long, count: Int): Int
+
+	@Query("DELETE FROM track_logs WHERE id = :id AND space = -1 AND event_id = :event")
+	abstract suspend fun removeUnknown(id: Long, event: String): Int
+
+	@Query("""UPDATE track_logs SET space = :space, event_id = :identity
+		WHERE id = :id AND space = -1 AND event_id = :event AND :space IN (0,1)""")
+	abstract suspend fun assignUnknown(id: Long, event: String, space: Int, identity: String): Int
 
 	@Query("SELECT * FROM track_logs WHERE $NORMAL_LOG")
 	abstract suspend fun findAllForSync(): List<TrackLogEntity>

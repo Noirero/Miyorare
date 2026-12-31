@@ -29,9 +29,9 @@ class PrivateFavouritesSecurityStore @Inject constructor(
 	private val file = File(context.noBackupFilesDir, FILE_NAME)
 	private val lock = Any()
 	private val properties = readFromDisk()
-	@Volatile
-	internal var revision = 0L
-		private set
+	private val revisions = MutableStateFlow(0L)
+	internal val revision get() = revisions.value
+	internal val revisionFlow = revisions.asStateFlow()
 	private val allowPrivateScreenshotsState = MutableStateFlow(
 		properties.getProperty(KEY_ALLOW_SCREENSHOTS)?.toBooleanStrictOrNull() ?: false,
 	)
@@ -209,7 +209,7 @@ class PrivateFavouritesSecurityStore @Inject constructor(
 
 	/** Must be called with [lock] held. */
 	private fun persistLocked() {
-		revision++
+		revisions.value++
 		file.parentFile?.mkdirs()
 		val temp = File(file.parentFile, file.name + ".tmp")
 		temp.outputStream().use { properties.store(it, null) }

@@ -136,6 +136,8 @@ class PrivateFavouritesSettingsFragment : Fragment(), SharedPreferences.OnShared
 	private var stoppedAt: Long? = null
 	@Volatile private var currentAction: Any? = null
 	private var pagesChange: PrivateFavouritesSecurityStore.Change? = null
+	private var feedPrompt by mutableStateOf<PrivateFavouritesSecurityStore.Change?>(null)
+	private var feedReview by mutableStateOf<PrivateFavouritesSecurityStore.Change?>(null)
 
 	private fun isPrivateDestination(): Boolean {
 		val host = activity as? FavouritesActivity ?: return false
@@ -165,12 +167,35 @@ class PrivateFavouritesSettingsFragment : Fragment(), SharedPreferences.OnShared
 
 	private fun cancelSettingsActions() {
 		currentAction = null
+		feedPrompt = null
+		feedReview = null
 		val prompt = authentication
 		authentication = null
 		prompt?.cancelAuthentication()
 		settingsDialog?.dismiss()
 		settingsDialog = null
 		pagesChange = null
+	}
+
+	private fun closeFeedReview() {
+		if (feedPrompt != null || feedReview != null) {
+			currentAction = null
+			feedPrompt = null
+			feedReview = null
+		}
+	}
+
+	private fun requestFeedReview() {
+		if (authentication != null || feedPrompt != null || feedReview != null) return
+		val change = beginChange() ?: return
+		when (security.protection) {
+			PrivateFavouritesProtection.NONE ->
+				Toast.makeText(requireContext(), R.string.android_restore_unlock, Toast.LENGTH_LONG).show()
+			PrivateFavouritesProtection.PIN, PrivateFavouritesProtection.BIOMETRIC_PIN -> feedPrompt = change
+			PrivateFavouritesProtection.BIOMETRIC -> authenticateForSecurityChange {
+				if (change.isValid()) feedReview = change
+			}
+		}
 	}
 
 	private val pickPrivatePagesDirLauncher = OpenDocumentTreeHelper(this) {
@@ -213,6 +238,29 @@ class PrivateFavouritesSettingsFragment : Fragment(), SharedPreferences.OnShared
 			val access = screenAccess ?: return@setContent
 			if (!access.isValid() || !isPrivateDestination()) return@setContent
 			MiyorareSettingsTheme("private") {
+				val prompt = feedPrompt
+				val review = feedReview
+				if (prompt != null || review != null) {
+					val revision by security.revisionFlow.collectAsState()
+					androidx.compose.runtime.LaunchedEffect(revision) {
+						if ((prompt ?: review)?.isValid() != true) closeFeedReview()
+					}
+					if (prompt != null && prompt.isValid()) {
+						FeedReviewPin(onClose = ::closeFeedReview) { pin, result ->
+							viewLifecycleOwner.lifecycleScope.launch {
+								val valid = withContext(Dispatchers.Default) { security.verifyPin(pin) }
+								if (feedPrompt !== prompt || !prompt.isValid()) return@launch
+								result(valid)
+								if (valid) {
+									feedPrompt = null
+									feedReview = prompt
+								}
+							}
+						}
+					} else if (review != null && review.isValid()) {
+						FeedReviewDialog(database, review, ::closeFeedReview)
+					}
+				}
 				val protection by protectionState.collectAsState()
 				val hasPin by hasPinState.collectAsState()
 				val held by batches.collectAsState()
@@ -251,6 +299,7 @@ class PrivateFavouritesSettingsFragment : Fragment(), SharedPreferences.OnShared
 					onPrivatePagesDirectoryClick = { if (canEdit(access)) launchPrivatePagesDirectoryPicker() },
 					onDownloadsDirectoryClick = { if (canEdit(access)) router.showDirectorySelectDialog(FavouriteSpace.PRIVATE) },
 					onRecoverNormal = { if (canEdit(access)) pickNormalFolder() },
+					onReviewFeed = { if (canEdit(access)) requestFeedReview() },
 					onDisablePrivate = { if (canEdit(access)) confirmDisablePrivateFavourites() },
 				)
 			}
@@ -361,6 +410,7 @@ class PrivateFavouritesSettingsFragment : Fragment(), SharedPreferences.OnShared
 	}
 
 	override fun onPause() {
+		closeFeedReview()
 		recoveryDialog?.dismiss()
 		recoveryDialog = null
 		super.onPause()
@@ -746,6 +796,7 @@ internal fun PrivateFavouritesSettingsScreen(
 	onDownloadsDirectoryClick: () -> Unit,
 	onDisablePrivate: () -> Unit,
 	onRecoverNormal: () -> Unit,
+	onReviewFeed: () -> Unit = {},
 	showDestinationWarning: Boolean = false,
 	recovery: @Composable () -> Unit = {},
 ) {
@@ -819,6 +870,17 @@ internal fun PrivateFavouritesSettingsScreen(
 		item { Spacer(Modifier.height(8.dp).fillMaxWidth()) }
 		item {
 			SettingsGroup(title = stringResource(R.string.private_favourites_privacy_group), headingDecoration = sanctuary != null) {
+				item { pos ->
+					SettingsItem(
+						title = stringResource(R.string.feed_review_title),
+						subtitle = stringResource(R.string.feed_review_summary),
+						surfaceOverride = sanctuary?.surface(SanctuaryRole.STANDARD),
+						iconColors = sanctuary?.iconColors(SanctuaryRole.STANDARD),
+						icon = R.drawable.ic_lock,
+						shape = pos.shape,
+						onClick = onReviewFeed,
+					)
+				}
 				item { pos ->
 					SwitchSettingsItem(
 						title = stringResource(R.string.private_favourites_allow_screenshots),
