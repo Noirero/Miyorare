@@ -2099,8 +2099,8 @@ class UnifiedSearchSessionRuntimeTest {
 		assertEquals(before, ownerDao.findEntriesByPath(copy.file.canonicalPath).toSet())
 	}
 
-	@Test
 	@Suppress("RestrictedApi")
+	@Test
 	fun runningPrivateWorkerRefreshesDetailsWithoutAnotherDownloadedPage(): Unit = runBlocking {
 		val manager = checkNotNull(context.getSystemService(NotificationManager::class.java))
 		if (android.os.Build.VERSION.SDK_INT >= 33 && !manager.areNotificationsEnabled()) {
