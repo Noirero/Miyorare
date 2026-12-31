@@ -88,6 +88,7 @@
     <string name="novel_translation_save">Simpan</string>
     <string name="novel_translation_clear_key">Hapus API key</string>
     <string name="novel_translation_key_cleared">API key dihapus</string>
+    <string name="novel_translation_key_clear_failed">Penghapusan API key belum dapat dikonfirmasi. Coba lagi.</string>
     <string name="novel_translation_ai_setup">Pengaturan Terjemahan AI</string>
     <string name="novel_translation_ai_setup_required">Atur API key dan model sebelum menggunakan Terjemahan AI.</string>
     <string name="novel_translation_scope">Cakupan terjemahan manual</string>

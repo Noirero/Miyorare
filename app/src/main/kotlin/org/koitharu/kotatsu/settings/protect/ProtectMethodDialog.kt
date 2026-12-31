@@ -3,6 +3,7 @@ package org.koitharu.kotatsu.settings.protect
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.view.ViewGroup
+import android.view.WindowManager
 import androidx.activity.ComponentDialog
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -82,7 +83,7 @@ fun showPinSetupDialog(
 	onPinConfirmed: (String) -> Unit,
 	onCancel: () -> Unit = {},
 ): ComponentDialog {
-	return showDialog(activity) { dismiss ->
+	return showDialog(activity, secure = true) { dismiss ->
 		PrivatePinDialogContent(
 			onPinConfirmed = { pin ->
 				dismiss()
@@ -98,9 +99,11 @@ fun showPinSetupDialog(
 
 private fun showDialog(
 	activity: FragmentActivity,
+	secure: Boolean = false,
 	content: @Composable (dismiss: () -> Unit) -> Unit,
 ): ComponentDialog {
 	val dialog = ComponentDialog(activity)
+	if (secure) dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
 	dialog.setContentView(
 		ComposeView(activity).apply {
 			setContent {

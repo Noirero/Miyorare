@@ -105,16 +105,17 @@ class NovelTranslationSettings(context: Context) {
 		mangaId > 0L && prefs.getBoolean(autoTranslateKey(mangaId), false)
 
 	/**
-	 * Auto-translate is opt-in per novel and bound to the selected provider boundary. Changing
-	 * Online -> AI or switching AI providers therefore requires an explicit opt-in again.
+	 * Each novel needs a fresh opt-in after an AI provider, endpoint or key change.
 	 */
-	fun isAutoTranslateActive(mangaId: Long): Boolean =
-		isAutoTranslateEnabled(mangaId) &&
-			prefs.getString(autoTranslateBindingKey(mangaId), null) == currentAutoProviderBinding()
+	fun isAutoTranslateActive(mangaId: Long, selection: NovelTranslationSelection = currentSelection()): Boolean {
+		if (!isAutoTranslateEnabled(mangaId)) return false
+		val saved = prefs.getString(autoTranslateBindingKey(mangaId), null) ?: return false
+		return saved == NovelAutoTranslationPolicy.providerBinding(selection.engine, selection.aiConfiguration)
+	}
 
 	/** Legacy opt-ins without a stored mode remain chapter-scoped. */
-	fun autoTranslateMode(mangaId: Long): NovelAutoTranslationMode =
-		if (!isAutoTranslateActive(mangaId)) NovelAutoTranslationMode.OFF
+	fun autoTranslateMode(mangaId: Long, selection: NovelTranslationSelection = currentSelection()): NovelAutoTranslationMode =
+		if (!isAutoTranslateActive(mangaId, selection)) NovelAutoTranslationMode.OFF
 		else NovelAutoTranslationMode.fromStored(prefs.getString(autoTranslateModeKey(mangaId), null))
 
 	fun setAutoTranslateMode(mangaId: Long, mode: NovelAutoTranslationMode) {
@@ -124,7 +125,9 @@ class NovelTranslationSettings(context: Context) {
 			putBoolean(autoTranslateKey(mangaId), enabled)
 			if (enabled) {
 				putString(autoTranslateModeKey(mangaId), mode.id)
-				putString(autoTranslateBindingKey(mangaId), currentAutoProviderBinding())
+				val selection = currentSelection()
+				val binding = NovelAutoTranslationPolicy.providerBinding(selection.engine, selection.aiConfiguration)
+				putString(autoTranslateBindingKey(mangaId), binding)
 			} else {
 				remove(autoTranslateBindingKey(mangaId))
 			}
@@ -144,6 +147,7 @@ class NovelTranslationSettings(context: Context) {
 			style = style,
 			contextAware = selectedEngine == NovelTranslationEngineKind.AI && contextAware,
 			displayMode = if (bilingual) NovelTranslationDisplayMode.BILINGUAL else NovelTranslationPresentationPolicy.defaultDisplayMode,
+			aiConfiguration = if (selectedEngine == NovelTranslationEngineKind.AI) NovelAiTranslationConfiguration.from(this) else null,
 		)
 	}
 
@@ -190,6 +194,7 @@ class NovelTranslationSettings(context: Context) {
 	internal fun saveAiSettings(config: NovelAiTranslationConfiguration, style: NovelTranslationStyle, contextAware: Boolean) {
 		prefs.edit().apply {
 			putString(KEY_PROVIDER, config.provider.id)
+			putString(providerKey(KEY_CREDENTIAL_VERSION_PREFIX, config.provider), config.credentialVersion)
 			putString(providerKey(KEY_MODEL_PREFIX, config.provider), config.model)
 			putString(providerKey(KEY_BASE_URL_PREFIX, config.provider), config.baseUrlOverride)
 			if (config.provider.protocol == NovelAiProtocol.DEEPL) {
@@ -201,10 +206,8 @@ class NovelTranslationSettings(context: Context) {
 		}.apply()
 	}
 
-	fun resolvedBaseUrl(provider: NovelAiProvider = this.provider): String {
-		val override = baseUrlOverride(provider).trim().trimEnd('/')
-		return if (override.isNotEmpty()) override else provider.defaultBaseUrl.trimEnd('/')
-	}
+	internal fun credentialVersion(provider: NovelAiProvider): String =
+		prefs.getString(providerKey(KEY_CREDENTIAL_VERSION_PREFIX, provider), null).orEmpty()
 
 	private fun migrateRemovedBuiltInStateIfNeeded() {
 		if (prefs.getBoolean(KEY_BUILT_IN_REMOVAL_MIGRATED, false)) return
@@ -243,7 +246,6 @@ class NovelTranslationSettings(context: Context) {
 	private fun autoTranslateKey(mangaId: Long) = "$KEY_AUTO_TRANSLATE_PREFIX$mangaId"
 	private fun autoTranslateBindingKey(mangaId: Long) = "$KEY_AUTO_TRANSLATE_BINDING_PREFIX$mangaId"
 	private fun autoTranslateModeKey(mangaId: Long) = "$KEY_AUTO_TRANSLATE_MODE_PREFIX$mangaId"
-	private fun currentAutoProviderBinding() = NovelAutoTranslationPolicy.providerBinding(engine, provider)
 
 	companion object {
 		const val LANGUAGE_AUTO = "auto"
@@ -265,6 +267,7 @@ class NovelTranslationSettings(context: Context) {
 		private const val KEY_AUTO_TRANSLATE_MODE_PREFIX = "auto_translate_mode_"
 		private const val KEY_MODEL_PREFIX = "model_"
 		private const val KEY_BASE_URL_PREFIX = "base_url_"
+		private const val KEY_CREDENTIAL_VERSION_PREFIX = "credential_version_"
 		private const val KEY_STYLE = "style"
 		private const val KEY_CONTEXT_AWARE = "context_aware"
 		private const val KEY_DEEPL_FREE = "deepl_free_api"

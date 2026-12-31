@@ -21,17 +21,16 @@ enum class DisablePrivateFavouritesDestination {
  */
 class DisablePrivateFavouritesUseCase @Inject constructor(
 	private val database: MangaDatabase,
-	private val security: PrivateFavouritesSecurityStore,
 	private val session: PrivateFavouritesSession,
 ) {
-	suspend operator fun invoke(destination: DisablePrivateFavouritesDestination, authorized: () -> Boolean) {
-		// KEEP_PRIVATE must not silently opt the collection into backup. Preserve the user's explicit
-		// choice made in Private settings; MOVE_TO_NORMAL no longer needs a separate Private payload.
-		val includePrivateInBackup =
-			destination == DisablePrivateFavouritesDestination.KEEP_PRIVATE && security.includePrivateInBackup
+	internal suspend operator fun invoke(
+		destination: DisablePrivateFavouritesDestination,
+		change: PrivateFavouritesSecurityStore.Change,
+	) {
+		check(change.isValid())
 		PrivateFavouritesIsolation.withSearchVisibilityMutation {
 			database.withTransaction {
-				check(authorized())
+				check(change.isValid())
 				when (destination) {
 					DisablePrivateFavouritesDestination.KEEP_PRIVATE -> {
 						// Keep every Private membership/category/group exactly where it is. The database marker
@@ -45,12 +44,11 @@ class DisablePrivateFavouritesUseCase @Inject constructor(
 						movePrivateCollectionToNormal()
 					}
 				}
-				check(authorized())
+				check(change.isValid())
 			}
 		}
 
-		check(authorized())
-		security.disableAllPrivateProtection(includePrivateInBackup = includePrivateInBackup)
+		check(change.disable(keepPrivate = destination == DisablePrivateFavouritesDestination.KEEP_PRIVATE))
 		session.unlock()
 	}
 

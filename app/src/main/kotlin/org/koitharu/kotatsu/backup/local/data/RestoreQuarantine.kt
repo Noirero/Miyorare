@@ -122,10 +122,19 @@ internal class RestoreQuarantine private constructor(private val dir: File) {
 		destination: MangaDatabase,
 		security: PrivateFavouritesSecurityStore,
 		unlocked: () -> Boolean,
-	): Boolean = recoveryLock.withLock {
-		val protection = security.protection
-		fun authorized() = protection != PrivateFavouritesProtection.NONE &&
-			security.permitsLegacyExport(unlocked) && security.protection == protection
+	): Boolean {
+		// A queued request must not inherit a new grant, even if the same method is selected again.
+		val revision = security.revision
+		fun authorized() = security.protection != PrivateFavouritesProtection.NONE &&
+			security.permitsLegacyExport(unlocked) && security.revision == revision
+		return recoveryLock.withLock { recoverAuthorized(context, destination, ::authorized) }
+	}
+
+	private suspend fun recoverAuthorized(
+		context: Context,
+		destination: MangaDatabase,
+		authorized: () -> Boolean,
+	): Boolean =
 		try {
 			check(authorized() && state() in listOf(State.HELD, State.AVAILABLE))
 			workingCopy(context) { work ->
@@ -134,7 +143,7 @@ internal class RestoreQuarantine private constructor(private val dir: File) {
 				copies.copyAndValidate(source(), checked)
 				val db = copies.openCopy(checked)
 				try {
-					destination.recoverPrivateRows(db, dir.name, ::authorized)
+					destination.recoverPrivateRows(db, dir.name, authorized)
 				} finally {
 					db.close()
 				}
@@ -145,7 +154,6 @@ internal class RestoreQuarantine private constructor(private val dir: File) {
 		} catch (_: Exception) {
 			false
 		}
-	}
 
 	private inline fun workingCopy(context: Context, block: (File) -> Unit) {
 		val work = Files.createTempDirectory(context.noBackupFilesDir.toPath(), "restore-work-").toFile()

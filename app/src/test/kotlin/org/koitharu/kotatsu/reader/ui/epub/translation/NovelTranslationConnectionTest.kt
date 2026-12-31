@@ -13,6 +13,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.runBlocking
+import okhttp3.Cache
 import okhttp3.Call
 import okhttp3.EventListener
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -26,12 +27,15 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.network.GZipInterceptor
 import org.koitharu.kotatsu.core.network.RateLimitInterceptor
 
 class NovelTranslationConnectionTest {
+	@get:Rule val folder = TemporaryFolder()
 	private val key = "fake-credential-42"
 	private val base = "http://127.0.0.1:20128/v1"
 	private val draft = NovelAiTranslationConfiguration(NovelAiProvider.CUSTOM, "manual-model", "$base///", true)
@@ -107,11 +111,18 @@ class NovelTranslationConnectionTest {
 		assertFalse(draft.exposesKey(key))
 		assertFalse(draft.copy(model = " ").hasRequiredModel())
 	}
-	@Test fun bothDialogActionsCanRead42ModelsOffTheCallingThread() = runBlocking {
+	@Test fun bothDialogActionsCanRead42ModelsOffTheCallingThread() = Cache(folder.newFolder(), 1024L * 1024).use { cache ->
+		checkCatalog(cache)
+		assertEquals(0, cache.writeSuccessCount())
+		assertFalse(cache.directory.walkTopDown().filter { it.isFile }.any { it.readText().contains(key) })
+	}
+
+	private fun checkCatalog(cache: Cache) = runBlocking {
 		val caller = Thread.currentThread()
 		val readingThread = AtomicReference<Thread>()
 		val client = OkHttpClient.Builder()
 			.proxy(Proxy.NO_PROXY)
+			.cache(cache)
 			.addInterceptor(GZipInterceptor())
 			.addInterceptor(RateLimitInterceptor())
 			.eventListener(object : EventListener() {
@@ -139,6 +150,7 @@ class NovelTranslationConnectionTest {
 						check(headers.none { it.startsWith("Content-Encoding:", ignoreCase = true) })
 						socket.getOutputStream().apply {
 							write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n".toByteArray())
+							write("Cache-Control: max-age=3600\r\nVary: Authorization\r\n".toByteArray())
 							write("Content-Length: ${bytes.size}\r\nConnection: close\r\n\r\n".toByteArray())
 							write(bytes)
 							flush()
