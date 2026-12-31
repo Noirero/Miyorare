@@ -6,6 +6,9 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Looper
 import android.os.SystemClock
+import android.system.Os
+import android.system.OsConstants
+import android.system.StructPollfd
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -71,7 +74,9 @@ import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.koitharu.kotatsu.R
@@ -119,8 +124,42 @@ import org.koitharu.kotatsu.settings.compose.SettingsScaffold
 import org.koitharu.kotatsu.settings.compose.SwitchSettingsItem
 import org.koitharu.kotatsu.settings.compose.rememberBooleanPref
 import org.koitharu.kotatsu.settings.protect.showPinSetupDialog
+import java.io.FileInputStream
+import java.io.FilterInputStream
+import java.io.InterruptedIOException
 import java.util.zip.ZipInputStream
 import javax.inject.Inject
+
+// A document provider may return a pipe and leave it open indefinitely. Only time the
+// wait for the next bytes, never decompression, database transactions or the whole ZIP.
+private class PrivateZipInput(input: FileInputStream, private val job: Job) : FilterInputStream(input) {
+	private val poll = arrayOf(StructPollfd().apply {
+		fd = input.fd
+		events = OsConstants.POLLIN.toShort()
+	})
+	var timedOut = false
+		private set
+
+	private fun awaitReadable() {
+		val deadline = SystemClock.elapsedRealtime() + 30_000
+		while (!timedOut) {
+			job.ensureActive()
+			if (Os.poll(poll, 500) > 0) return // Read also handles EOF and provider errors.
+			timedOut = SystemClock.elapsedRealtime() >= deadline
+		}
+		throw InterruptedIOException("Private ZIP read timed out")
+	}
+
+	override fun read(): Int {
+		awaitReadable()
+		return super.read()
+	}
+
+	override fun read(bytes: ByteArray, offset: Int, length: Int): Int {
+		if (length > 0) awaitReadable()
+		return super.read(bytes, offset, length)
+	}
+}
 
 @AndroidEntryPoint
 class PrivateFavouritesSettingsFragment : Fragment(), SharedPreferences.OnSharedPreferenceChangeListener {
@@ -249,19 +288,26 @@ class PrivateFavouritesSettingsFragment : Fragment(), SharedPreferences.OnShared
 						val resolver = requireContext().contentResolver
 						scope.launch {
 							val diagnostics = LocalBackupRepository.RestoreDiagnostics()
-							val success = withContext(Dispatchers.IO) {
-								runCatchingCancellable {
+							val result = withContext(Dispatchers.IO) {
+								var stream: PrivateZipInput? = null
+								val success = runCatchingCancellable {
 									change.requireRestoreAccess()
-									val input = checkNotNull(resolver.openInputStream(uri))
-									ZipInputStream(input.buffered()).use {
-										backup.restorePrivateBackup(it, change, diagnostics).isAllSuccess
+									checkNotNull(resolver.openInputStream(uri)).use { input ->
+										val source = if (input is FileInputStream) {
+											PrivateZipInput(input, coroutineContext.job).also { stream = it }
+										} else input
+										ZipInputStream(source.buffered()).use {
+											backup.restorePrivateBackup(it, change, diagnostics).isAllSuccess
+										}
 									}
 								}.getOrDefault(false)
+								when {
+									stream?.timedOut == true -> diagnostics.writeState.interruptionMessageRes ?: R.string.private_zip_timeout
+									success -> R.string.restore_report_completed
+									else -> diagnostics.writeState.interruptionMessageRes ?: R.string.private_zip_failed
+								}
 							}
-							if (change.isValid()) {
-								message = if (success) R.string.restore_report_completed
-								else diagnostics.writeState.interruptionMessageRes ?: R.string.private_zip_failed
-							}
+							if (change.isValid()) message = result
 						}
 					}
 				}
