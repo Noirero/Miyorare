@@ -57,7 +57,9 @@ import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.BuildConfig
+import org.koitharu.kotatsu.KotatsuApp
 import org.koitharu.kotatsu.core.ui.EXTRA_MEKAR_LAUNCH
+import org.koitharu.kotatsu.core.ui.MekarHandoff
 import org.koitharu.kotatsu.core.ui.installMekarSplash
 import org.koitharu.kotatsu.settings.about.whatsnew.WhatsNewCoordinator
 import org.koitharu.kotatsu.settings.about.whatsnew.traceWhatsNew
@@ -134,6 +136,7 @@ class MainActivity : BaseActivity<ActivityMainBinding>(), AppBarOwner, BottomNav
 	private var backgroundWarmupStarted = false
 	private var appBackgroundKey: String? = null
 	private var prepareLaunchWallpaper = false
+	private var launchHandoff: MekarHandoff? = null
 	private var defaultLandscapeSearchBottomPadding = 0
 	private val exploreWarmupRunnable = Runnable { runExploreWarmupIfIdle() }
 	private val backgroundWarmupRunnable = Runnable { runBackgroundWarmupIfIdle() }
@@ -151,6 +154,8 @@ class MainActivity : BaseActivity<ActivityMainBinding>(), AppBarOwner, BottomNav
 	}
 
 	override fun onCreate(savedInstanceState: Bundle?) {
+		// Activity.onCreate notifies the application's lifecycle callbacks inside super.
+		val firstActivity = (application as? KotatsuApp)?.hasCreatedActivity == false
 		super.onCreate(savedInstanceState)
 		val showMekar = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && BuildConfig.BUILD_TYPE != "preview" &&
 			savedInstanceState == null && intent?.action == Intent.ACTION_MAIN &&
@@ -164,7 +169,13 @@ class MainActivity : BaseActivity<ActivityMainBinding>(), AppBarOwner, BottomNav
 		}
 		prepareLaunchWallpaper = showMekar
 		if (showMekar && !settings.isAppProtectionEnabled && intent?.hasCategory(Intent.CATEGORY_LAUNCHER) == true) {
-			installMekarSplash()
+			launchHandoff = MekarHandoff.forLaunch(
+				firstActivity = firstActivity,
+				directLauncher = intent.data == null && !intent.hasExtra(EXTRA_OPEN_WHATS_NEW_DISCOVERY) &&
+					!intent.hasExtra(EXTRA_OPEN_NORMAL_FAVOURITES),
+				startsInFavourites = settings.mainNavItems.firstOrNull() == NavItem.FAVORITES,
+			)
+			installMekarSplash(launchHandoff)
 			// Submit the small launch window first. Inflate the actual screen behind the
 			// running surface on the next main-loop turn, without waiting for the bloom.
 			window.decorView.doOnPreDraw { launchMainContent() }
@@ -306,6 +317,10 @@ class MainActivity : BaseActivity<ActivityMainBinding>(), AppBarOwner, BottomNav
 
 	override fun onNewIntent(intent: Intent) {
 		super.onNewIntent(intent)
+		if (launchHandoff?.waiting == true) {
+			launchHandoff?.cancelWait()
+			window.decorView.invalidate()
+		}
 		setIntent(intent)
 		openNormalFavouritesIfRequested(intent)
 		deliverDiscoveryRequest()
@@ -420,6 +435,15 @@ class MainActivity : BaseActivity<ActivityMainBinding>(), AppBarOwner, BottomNav
 	}
 
 	override fun onFragmentChanged(fragment: Fragment, fromUser: Boolean) {
+		launchHandoff?.takeIf { it.waiting }?.let { handoff ->
+			if (fragment is FavouritesContainerFragment && fragment.isNormalLaunchPage) {
+				handoff.bind {
+					navigationDelegate.primaryFragment === fragment && fragment.isLaunchPageReady()
+				}
+			} else {
+				handoff.cancelWait()
+			}
+		}
 		if ((fragment is FavouritesContainerFragment || fragment is HistoryListFragment) &&
 			viewBinding.searchView.isShowing
 		) {

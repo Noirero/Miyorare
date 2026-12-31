@@ -3,6 +3,7 @@ package org.koitharu.kotatsu.favourites.ui
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration as DisplayConfiguration
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -54,16 +55,32 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.koitharu.kotatsu.R
+import org.koitharu.kotatsu.SampleData
 import org.koitharu.kotatsu.core.network.BaseHttpClient
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.prefs.MiyorareDesignStyle
+import org.koitharu.kotatsu.core.prefs.MiyorareAppearance
+import org.koitharu.kotatsu.core.prefs.MiyorareModernPaletteSource
+import org.koitharu.kotatsu.core.prefs.MiyorareThemePreset
 import org.koitharu.kotatsu.core.prefs.NavItem
 import org.koitharu.kotatsu.core.ui.FavouritesTitleView
+import org.koitharu.kotatsu.core.ui.MekarExit
+import org.koitharu.kotatsu.core.ui.miyorareViewPaletteFromPreferences
 import org.koitharu.kotatsu.core.ui.titleClusters
 import org.koitharu.kotatsu.favourites.data.EXTRA_FAVOURITE_SPACE
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.favourites.domain.FavouriteHeadingPreferences
 import org.koitharu.kotatsu.favourites.domain.FavouriteTitleMotion
+import org.koitharu.kotatsu.favourites.groups.domain.LibraryGroup
+import org.koitharu.kotatsu.favourites.groups.ui.LibraryGroupListModel
+import org.koitharu.kotatsu.favourites.ui.container.FavouritesContainerFragment
+import org.koitharu.kotatsu.list.ui.isLaunchContentAt
+import org.koitharu.kotatsu.list.ui.model.EmptyState
+import org.koitharu.kotatsu.list.ui.model.ErrorState
+import org.koitharu.kotatsu.list.ui.model.LoadingFooter
+import org.koitharu.kotatsu.list.ui.model.LoadingState
+import org.koitharu.kotatsu.list.ui.model.MangaCompactListModel
+import org.koitharu.kotatsu.list.ui.model.MangaGridModel
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesProtection
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSecurityStore
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSession
@@ -117,6 +134,96 @@ class FavouritesTitleNavigationTest {
 		if (previous == null) edit.remove(FavouriteHeadingPreferences.KEY_COLLAPSED)
 		else edit.putBoolean(FavouriteHeadingPreferences.KEY_COLLAPSED, previous)
 		check(edit.commit())
+	}
+
+	@Test fun onlyTheActiveNormalPageCanSupplyLaunchContent() {
+		val privatePage = FavouritesContainerFragment().apply {
+			arguments = android.os.Bundle().apply { putInt(EXTRA_FAVOURITE_SPACE, FavouriteSpace.PRIVATE.dbValue) }
+		}
+		assertFalse(privatePage.isNormalLaunchPage)
+		assertFalse(privatePage.isLaunchPageReady())
+		val empty = EmptyState(0, R.string.you_have_not_favourites_yet, 0, 0)
+		val error = ErrorState(IllegalStateException(), 0, true, R.string.try_again, 0)
+		val group = LibraryGroupListModel(LibraryGroup(42, "Group", null, emptyList(), 0))
+		for (row in listOf(empty, error, group)) {
+			assertTrue(listOf(row).isLaunchContentAt(0, listOf(row)))
+			assertFalse(listOf(LoadingState).isLaunchContentAt(0, listOf(row)))
+			assertFalse(listOf(row).isLaunchContentAt(0, listOf(LoadingState)))
+		}
+		assertFalse(listOf(empty, LoadingFooter()).isLaunchContentAt(0, listOf(empty)))
+		ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java)).use { scenario ->
+			val ready = java.util.concurrent.CountDownLatch(1)
+			scenario.onActivity { activity ->
+				val root = activity.window.decorView
+				root.viewTreeObserver.addOnPreDrawListener(object : android.view.ViewTreeObserver.OnPreDrawListener {
+					override fun onPreDraw(): Boolean {
+						val page = activity.supportFragmentManager.findFragmentByTag(FavouritesContainerFragment::class.java.name)
+						if ((page as? FavouritesContainerFragment)?.isLaunchPageReady() == true) {
+							root.viewTreeObserver.removeOnPreDrawListener(this)
+							ready.countDown()
+						}
+						return true
+					}
+				})
+				root.invalidate()
+			}
+			assertTrue("No drawable Normal page", ready.await(15, java.util.concurrent.TimeUnit.SECONDS))
+		}
+	}
+
+	@Test fun launchRevealsGridAndListWithTheCurrentPalette() {
+		val keys = listOf(MiyorareAppearance.KEY_DESIGN_STYLE, MiyorareAppearance.KEY_THEME_PRESET,
+			MiyorareAppearance.KEY_MODERN_PALETTE_SOURCE, MiyorareAppearance.KEY_CUSTOM_ACCENT)
+		val saved = keys.associateWith { headingPrefs.getString(it, null) }
+		val sync = MiyorareAppearance.KEY_CUSTOM_BACKGROUND_COLOR_SYNC
+		val oldSync = if (headingPrefs.contains(sync)) headingPrefs.getBoolean(sync, true) else null
+		val grid = MangaGridModel(SampleData.manga, null, 0, null, false, false, readingMetadataPending = true)
+		val list = MangaCompactListModel(SampleData.manga, null, "", 0)
+		try {
+			for (style in listOf(MiyorareDesignStyle.CLASSIC, MiyorareDesignStyle.MODERN)) {
+				for (preset in listOf(MiyorareThemePreset.CUSTOM, MiyorareThemePreset.EMERALD)) {
+					headingPrefs.edit().putString(keys[0], style.name).putString(keys[1], preset.name)
+						.putString(keys[2], MiyorareModernPaletteSource.MATCH_THEME.name)
+						.putString(keys[3], "#FF0000").putBoolean(sync, false).apply()
+					for (night in listOf(DisplayConfiguration.UI_MODE_NIGHT_NO, DisplayConfiguration.UI_MODE_NIGHT_YES)) {
+						val config = DisplayConfiguration(context.resources.configuration)
+						config.uiMode = (config.uiMode and DisplayConfiguration.UI_MODE_NIGHT_MASK.inv()) or night
+						val host = context.createConfigurationContext(config)
+						val palette = host.miyorareViewPaletteFromPreferences()
+						if (style == MiyorareDesignStyle.CLASSIC) assertEquals(null, palette) else {
+							assertEquals(preset, palette?.preset)
+							if (preset == MiyorareThemePreset.CUSTOM) assertEquals(Color.RED, palette?.customAccentIdentity)
+						}
+						val color = palette?.background ?: host.getColor(R.color.kotatsu_background)
+						val page = FrameLayout(host).apply { setBackgroundColor(color) }
+						val splash = host.getColor(R.color.miyorare_splash_background)
+						val overlay = FrameLayout(host).apply { setBackgroundColor(splash) }
+						val logo = android.widget.ImageView(host)
+						page.addView(overlay)
+						overlay.addView(logo)
+						val spec = View.MeasureSpec.makeMeasureSpec(8, View.MeasureSpec.EXACTLY)
+						page.measure(spec, spec)
+						page.layout(0, 0, 8, 8)
+						val frame = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888)
+						val canvas = Canvas(frame)
+						for (row in listOf(grid, list)) {
+							assertTrue(listOf(row).isLaunchContentAt(0, listOf(row)))
+							MekarExit.applyFrame(0f, overlay, logo)
+							page.draw(canvas)
+							assertEquals(splash, frame.getPixel(4, 4))
+							MekarExit.applyFrame(1f, overlay, logo)
+							page.draw(canvas)
+							assertEquals(color, frame.getPixel(4, 4))
+						}
+					}
+				}
+			}
+		} finally {
+			val edit = headingPrefs.edit()
+			saved.forEach { (key, value) -> edit.putString(key, value) }
+			if (oldSync == null) edit.remove(sync) else edit.putBoolean(sync, oldSync)
+			edit.apply()
+		}
 	}
 
 	@Test fun headingCollapsePersistsAndChevronDoesNotSelectContent() {

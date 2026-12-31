@@ -18,6 +18,24 @@ import org.koitharu.kotatsu.favourites.domain.FavouriteContentType
  */
 class CategoryRestoreDecisionTest {
 
+	@Test fun launchMustMatchTheCommittedSetTypeAndActivePageButNotCounts() {
+		val committed = tabs(setA, 0L, remembered)
+		val counted = committed.copy(items = committed.items.map { it.copy(count = 23) })
+		assertTrue(committed.matchesLaunchPage(counted, setA, novel, 1, null))
+		assertFalse(committed.matchesLaunchPage(null, setA, novel, 1, null))
+		assertFalse(committed.matchesLaunchPage(counted, setB, novel, 1, null))
+		assertFalse(committed.matchesLaunchPage(tabs(setB, 0L, remembered), setA, novel, 1, null))
+		assertFalse(committed.matchesLaunchPage(counted, setA, FavouriteContentType.MANGA, 1, null))
+		assertFalse(committed.matchesLaunchPage(tabs(setA, remembered, 0L), setA, novel, 1, null))
+		assertFalse(committed.matchesLaunchPage(counted, setA, novel, 2, null))
+		val pending = PendingCategoryRestore(novel, setA, remembered)
+		assertFalse(committed.matchesLaunchPage(counted, setA, novel, 0, pending))
+		val fallback = tabs(setA, 0L)
+		assertTrue(fallback.matchesLaunchPage(fallback, setA, novel, 0, pending.copy(targetCommitted = true)))
+		assertFalse(fallback.matchesLaunchPage(counted, setA, novel, 0, pending.copy(targetCommitted = true)))
+		assertTrue(tabs(setA).matchesLaunchPage(tabs(setA), setA, novel, 0, null))
+	}
+
 	@Test fun temporaryLocalUndoIsBoundToTheOriginalVisitAndType() {
 		for (type in FavouriteContentType.entries) {
 			val other = FavouriteContentType.entries.single { it != type }

@@ -23,6 +23,24 @@ internal data class FavouriteTabs(
 	val items: List<FavouriteTabModel>,
 )
 
+// Counts can still be arriving. Only the selected destination matters for the launch frame.
+internal fun FavouriteTabs.matchesLaunchPage(
+	latest: FavouriteTabs?,
+	activeSetId: Long?,
+	activeType: FavouriteContentType,
+	position: Int,
+	pending: PendingCategoryRestore?,
+): Boolean {
+	if (setId != activeSetId || type != activeType || latest?.setId != setId || latest.type != type) return false
+	if (pending != null) {
+		if (!pending.targetCommitted || pending.type != type || (pending.setId != null && pending.setId != setId)) return false
+		if (latest.items.any { it.id == pending.categoryId }) return false
+	}
+	if (items.isEmpty()) return latest.items.isEmpty()
+	val category = items.getOrNull(position) ?: return false
+	return latest.items.getOrNull(position)?.id == category.id
+}
+
 /**
  * A category restore waiting for its target Set's tabs to commit.
  *
