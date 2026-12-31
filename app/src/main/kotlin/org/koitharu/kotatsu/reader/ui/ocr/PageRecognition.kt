@@ -3,6 +3,8 @@ package org.koitharu.kotatsu.reader.ui.ocr
 import android.content.Context
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Build
+import android.os.Process
 import com.googlecode.tesseract.android.TessBaseAPI
 import com.googlecode.tesseract.android.TessBaseAPI.PageIteratorLevel.RIL_BLOCK
 import kotlinx.coroutines.Dispatchers
@@ -27,6 +29,8 @@ internal data class PageImage(
 )
 
 internal object PageRecognition {
+	val supported: Boolean
+		get() = supportsPageOcr(Build.SUPPORTED_ABIS.firstOrNull(), Process.is64Bit())
 	private val lock = Mutex()
 	private const val MODELS = "https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/88169441a5a6de8aa40939d709b3db1ab4270774/"
 	private val downloads by lazy { OkHttpClient.Builder().followRedirects(false).build() }
@@ -85,6 +89,7 @@ internal object PageRecognition {
 
 	suspend fun read(context: Context, page: PageImage, script: Script) = withContext(Dispatchers.Default) {
 		lock.withLock {
+			check(supported)
 			require(page.uri.scheme == "file" || page.uri.scheme == "content")
 			val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
 			fun decode() = context.contentResolver.openInputStream(page.uri)?.use { BitmapFactory.decodeStream(it, null, options) }
@@ -125,10 +130,32 @@ internal object PageRecognition {
 					else TessBaseAPI.PageSegMode.PSM_SINGLE_BLOCK
 				api.setImage(gray, width, height, 1, width)
 				val result = mutableListOf<Block>()
+				fun addBlock(rect: Block, text: String) {
+					fun x(n: Int) = (n * w / width - page.cropX).coerceIn(0, page.width)
+					fun y(n: Int) = (n * h / height - page.cropY).coerceIn(0, page.height)
+					val block = Block(x(rect.left), y(rect.top), x(rect.right), y(rect.bottom), text)
+					if (block.left < block.right && block.top < block.bottom) result.add(block)
+					check(result.size <= 64)
+				}
 				for (area in areas) {
 					currentCoroutineContext().ensureActive()
 					api.setRectangle(area.left, area.top, area.right - area.left, area.bottom - area.top)
-					if (api.getUTF8Text().isNullOrBlank()) continue
+					if (api.getUTF8Text().isNullOrBlank()) {
+						if (vertical && area.isTallColumn()) {
+							currentCoroutineContext().ensureActive()
+							val column = rotateColumn(gray, width, area)
+							val lineWidth = area.bottom - area.top
+							val lineHeight = area.right - area.left
+							// jpn_vert reads a counterclockwise line. Raw line bypasses block rejection.
+							api.setImage(column, lineWidth, lineHeight, 1, lineWidth)
+							api.pageSegMode = TessBaseAPI.PageSegMode.PSM_RAW_LINE
+							val value = api.getUTF8Text()?.trim().orEmpty()
+							api.setImage(gray, width, height, 1, width)
+							api.pageSegMode = TessBaseAPI.PageSegMode.PSM_SINGLE_BLOCK_VERT_TEXT
+							if (value.isNotEmpty()) addBlock(area, value)
+						}
+						continue
+					}
 					val iterator = api.resultIterator ?: continue
 					try {
 						iterator.begin()
@@ -136,11 +163,7 @@ internal object PageRecognition {
 							val text = iterator.getUTF8Text(RIL_BLOCK)?.trim().orEmpty()
 							if (text.isBlank()) continue
 							val rect = iterator.getBoundingRect(RIL_BLOCK) ?: continue
-							fun x(n: Int) = (n * w / width - page.cropX).coerceIn(0, page.width)
-							fun y(n: Int) = (n * h / height - page.cropY).coerceIn(0, page.height)
-							val block = Block(x(rect.left), y(rect.top), x(rect.right), y(rect.bottom), text)
-							if (block.left < block.right && block.top < block.bottom) result.add(block)
-							check(result.size <= 64)
+							addBlock(Block(rect.left, rect.top, rect.right, rect.bottom, ""), text)
 						} while (iterator.next(RIL_BLOCK))
 					} finally {
 						iterator.delete()
@@ -152,6 +175,19 @@ internal object PageRecognition {
 			}
 		}
 	}
+}
+
+internal fun supportsPageOcr(abi: String?, process64: Boolean) = process64 && abi == "arm64-v8a"
+
+internal fun Block.isTallColumn() = bottom - top >= 2 * (right - left)
+
+internal fun rotateColumn(gray: ByteArray, stride: Int, area: Block): ByteArray {
+	val column = ByteArray((area.bottom - area.top) * (area.right - area.left))
+	var index = 0
+	for (x in area.right - 1 downTo area.left) {
+		for (y in area.top until area.bottom) column[index++] = gray[y * stride + x]
+	}
+	return column
 }
 
 // Group nearby ink into candidate text regions. Keep frame lines and large artwork out of the

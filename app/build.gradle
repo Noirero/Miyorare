@@ -112,6 +112,12 @@ android {
 			// GitHub releases are universal APKs, so compress native libraries to avoid
 			// shipping every ABI at its full on-disk size. Android extracts them at install.
 			useLegacyPackaging = true
+			// Keep the universal APK and all existing reader ABIs. Only the optional OCR engine is arm64.
+			['armeabi-v7a', 'x86', 'x86_64'].each { abi ->
+				['jpeg', 'pngx', 'leptonica', 'tesseract'].each { library ->
+					excludes.add("**/${abi}/lib${library}.so".toString())
+				}
+			}
 		}
 	}
 	sourceSets {
@@ -204,11 +210,16 @@ tasks.matching { it.name == 'assembleDebug' }.configureEach {
 			apk.eachByte(65536) { buffer, count -> digest.update(buffer, 0, count) }
 			println "Debug APK ${apk.name}: ${apk.length()} bytes, SHA-256 ${digest.digest().encodeHex()}"
 			new java.util.zip.ZipFile(apk).withCloseable { zip ->
+				def counts = [:].withDefault { 0 }
 				zip.entries().each { entry ->
+					if (entry.name.startsWith('lib/') && entry.name.endsWith('.so')) {
+						counts[entry.name.split('/')[1]]++
+					}
 					if (entry.name ==~ /lib\/[^\/]+\/lib(jpeg|pngx|leptonica|tesseract)\.so/) {
 						println "${entry.name}: ${entry.compressedSize} compressed bytes"
 					}
 				}
+				println "Packaged native libraries by ABI: ${counts}"
 			}
 		}
 	}

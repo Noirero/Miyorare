@@ -25,9 +25,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import org.koitharu.kotatsu.R
+import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSession
 import org.koitharu.kotatsu.reader.ui.epub.translation.NovelAiProtocol
 import org.koitharu.kotatsu.reader.ui.epub.translation.NovelAiTranslationEngine
 import org.koitharu.kotatsu.reader.ui.epub.translation.NovelTranslationSecrets
+import org.koitharu.kotatsu.reader.ui.epub.translation.NovelTranslationResultCache
 import org.koitharu.kotatsu.reader.ui.epub.translation.NovelTranslationSemanticCache
 import org.koitharu.kotatsu.reader.ui.epub.translation.NovelTranslationSettings
 import org.koitharu.kotatsu.reader.ui.epub.translation.allowedForTranslation
@@ -38,21 +40,23 @@ import org.koitharu.kotatsu.reader.ui.epub.translation.validatedBase
 import org.koitharu.kotatsu.reader.ui.pager.standard.PageHolder
 import java.io.File
 
-internal fun ocrCacheDirectory(root: File, privateSpace: Boolean) =
-	File(root, if (privateSpace) "ocr-private" else "ocr-normal")
-
 internal class OcrMenu(
 	private val host: Context,
 	private val owner: LifecycleOwner,
 	private val current: () -> PageHolder?,
 	private val privateSpace: () -> Boolean,
+	private val privateAccess: () -> PrivateFavouritesSession.Access,
 ) : MenuProvider, DefaultLifecycleObserver {
 	private var active: Session? = null
 	private var dialog: Dialog? = null
 	private var job: Job? = null
+	private var privateCache: PrivateOcrCache? = null
+	private var revocation: Job? = null
+	private val normal by lazy { caches.getOrPut(host.noBackupFilesDir) { normalOcrCache(host.noBackupFilesDir) } }
 
 	init {
 		owner.lifecycle.addObserver(this)
+		owner.lifecycleScope.launch { removeOldPrivateResults(host.noBackupFilesDir) }
 	}
 
 	override fun onCreateMenu(menu: Menu, menuInflater: MenuInflater) {
@@ -69,6 +73,10 @@ internal class OcrMenu(
 	override fun onMenuItemSelected(menuItem: MenuItem): Boolean {
 		if (menuItem.itemId != R.id.action_manga_ocr) return false
 		val holder = current() ?: return true
+		if (!PageRecognition.supported) {
+			message(R.string.ocr_unsupported_abi)
+			return true
+		}
 		val session = active
 		if (session != null && session.valid()) {
 			session.options()
@@ -84,9 +92,10 @@ internal class OcrMenu(
 			val page = PageImage(uri, view.sWidth, view.sHeight, state.crop.left, state.crop.top)
 			val isPrivate = privateSpace()
 			val data = holder.boundData ?: return true
-			val fresh = Session(holder, page, isPrivate) {
+			val memory = if (isPrivate) unlockedCache() ?: return true else null
+			val fresh = Session(holder, page, memory) {
 				current() === holder && holder.boundData === data && holder.shownForOcr() === state &&
-					view.isAttachedToWindow && isPrivate == privateSpace()
+					view.isAttachedToWindow && isPrivate == privateSpace() && memory?.isOpen() != false
 			}
 			active = fresh
 			fresh.options()
@@ -94,9 +103,29 @@ internal class OcrMenu(
 		return true
 	}
 
-	override fun onPause(owner: LifecycleOwner) = stop()
+	private fun unlockedCache(): PrivateOcrCache? {
+		privateCache?.takeIf { it.isOpen() }?.let { return it }
+		val access = privateAccess()
+		if (!access.isValid()) return null
+		val cache = PrivateOcrCache(access::isValid)
+		privateCache = cache
+		revocation?.cancel()
+		revocation = owner.lifecycleScope.launch {
+			cache.watch(access)
+			if (active?.memory === cache) stop()
+		}
+		return cache
+	}
 
-	fun stop() {
+	override fun onPause(owner: LifecycleOwner) {
+		privateCache?.close()
+		privateCache = null
+		revocation?.cancel()
+		revocation = null
+		stop()
+	}
+
+	private fun stop() {
 		job?.cancel()
 		job = null
 		dialog?.dismiss()
@@ -145,11 +174,12 @@ internal class OcrMenu(
 	}
 
 	private inner class Session(
-		val holder: PageHolder, val page: PageImage, val isPrivate: Boolean, val valid: () -> Boolean,
+		val holder: PageHolder, val page: PageImage, val memory: PrivateOcrCache?, val valid: () -> Boolean,
 	) : ViewTreeObserver.OnPreDrawListener {
 		private val view = holder.ocrView
 		private val observer = view.viewTreeObserver
-		private val cache by lazy { cacheFor(host.noBackupFilesDir, isPrivate) }
+		private val isPrivate = memory != null
+		private val cache: NovelTranslationResultCache get() = memory ?: normal
 		private var blocks = emptyList<Block>()
 		private var script = Script.ENGLISH
 		private var translated = false
@@ -211,8 +241,12 @@ internal class OcrMenu(
 		}
 
 		private fun clear() = work(R.string.ocr_clearing) {
-			cache.clear()
-			check(cache.entryCount() == 0)
+			if (memory != null) {
+				memory.clear()
+			} else {
+				normal.clear()
+				check(normal.entryCount() == 0)
+			}
 			message(R.string.ocr_cleared)
 		}
 
@@ -292,8 +326,5 @@ internal class OcrMenu(
 	private companion object {
 		val client by lazy { OkHttpClient.Builder().retryOnConnectionFailure(false).build() }
 		private val caches = mutableMapOf<File, NovelTranslationSemanticCache>()
-		fun cacheFor(root: File, isPrivate: Boolean) = caches.getOrPut(ocrCacheDirectory(root, isPrivate)) {
-			NovelTranslationSemanticCache(ocrCacheDirectory(root, isPrivate), maxEntries = 64, maxBytes = 2L * 1024 * 1024)
-		}
 	}
 }

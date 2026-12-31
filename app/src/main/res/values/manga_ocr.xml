@@ -16,6 +16,7 @@
     <string name="ocr_model_error">Could not download or verify the model. Check your connection and storage.</string>
     <string name="ocr_reading">Reading text on this device…</string>
     <string name="ocr_unavailable">Cannot read this page. Try a loaded, single still image with fewer details.</string>
+    <string name="ocr_unsupported_abi">Page OCR requires a 64-bit ARM device in this build. You can keep reading normally.</string>
     <string name="ocr_empty">No text found. Try a different writing direction.</string>
     <string name="ocr_too_long">Too much text for one request. Nothing was sent.</string>
     <string name="ocr_show">Show numbered layer</string>
@@ -24,7 +25,7 @@
     <string name="ocr_checking">Checking saved translations…</string>
     <string name="ocr_setup">Select a chat model in Novel AI Translation first. Page OCR needs a model that can return numbered text.</string>
     <string name="ocr_consent">Send the detected text on this page to %1$s (%2$s) for translation to %3$s? The image stays here. Translations are cached on this device.</string>
-    <string name="ocr_private_consent">Private page. Send its detected text to your selected provider %1$s (%2$s) for translation to %3$s? The image stays here. Translations are cached separately on this device.</string>
+    <string name="ocr_private_consent">Private page. Send its detected text to your selected provider %1$s (%2$s) for translation to %3$s? The image stays here. Translations stay in memory until you leave the reader or lock Private.</string>
     <string name="ocr_send">Send text once</string>
     <string name="ocr_sending">Translating this page…</string>
 </resources>

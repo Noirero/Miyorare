@@ -81,11 +81,9 @@ abstract class BasePagerReaderFragment : BaseReaderFragment<FragmentReaderPagerB
 					) binding.pager.findCurrentViewHolder() as? PageHolder else null
 				},
 				privateSpace = inPrivateSpace,
+				privateAccess = { host.privateFavouritesSession.Access() },
 			)
 			host.addMenuProvider(menu, viewLifecycleOwner, Lifecycle.State.RESUMED)
-			host.privateFavouritesSession.isUnlocked.observe(viewLifecycleOwner) { unlocked ->
-				if (!unlocked && inPrivateSpace()) menu.stop()
-			}
 		}
 		with(binding.pager) {
 			onInitPager(this)

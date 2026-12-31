@@ -70,14 +70,61 @@ class OcrPageTest {
 		val normal = OcrPage(blocks, consent.copy(privateSpace = false))
 		assertNotEquals(page.key, normal.key)
 		assertNotEquals(page.key, OcrPage(blocks.reversed(), consent).key)
-		val a = NovelTranslationSemanticCache(ocrCacheDirectory(folder.root, true))
-		val b = NovelTranslationSemanticCache(ocrCacheDirectory(folder.root, false))
+		val a = PrivateOcrCache { true }
+		val b = normalOcrCache(folder.root)
 		assertTrue(a.write(page.key, reply))
+		assertTrue(folder.root.listFiles().orEmpty().isEmpty())
 		assertNull(b.read(page.key))
+		assertTrue(b.write(normal.key, reply))
+		b.clear()
+		assertNull(b.read(normal.key))
+		assertEquals(reply, a.read(page.key))
 		assertTrue(b.write(normal.key, reply))
 		a.clear()
 		assertNull(a.read(page.key))
 		assertEquals(reply, b.read(normal.key))
+	}
+
+	@Test fun revokedCacheRejectsLateResultsAndHasNoPersistentState() = runBlocking {
+		var unlocked = true
+		val cache = PrivateOcrCache { unlocked }
+		repeat(10) { assertTrue(cache.write(NovelTranslationSemanticKey("fixture-$it"), reply)) }
+		assertEquals(8, cache.size)
+		unlocked = false
+		assertNull(cache.read(NovelTranslationSemanticKey("fixture-9")))
+		assertEquals(0, cache.size)
+		unlocked = true
+		assertFalse(cache.write(page.key, reply))
+		assertNull(PrivateOcrCache { true }.read(page.key))
+	}
+
+	@Test fun discardEarlierPrivateFilesWithoutAffectingNormal() = runBlocking {
+		val old = File(folder.root, "ocr-private")
+		val normal = normalOcrCache(folder.root)
+		assertTrue(normal.write(page.key, reply))
+		assertTrue(NovelTranslationSemanticCache(old).write(page.key, reply))
+		File(old, "fixture.partial").writeText("fixture")
+		removeOldPrivateResults(folder.root)
+		assertTrue(old.listFiles().orEmpty().isEmpty())
+		assertEquals(reply, normal.read(page.key))
+	}
+
+	@Test fun nativeOcrRequiresArm64Process() {
+		assertTrue(supportsPageOcr("arm64-v8a", true))
+		assertFalse(supportsPageOcr("arm64-v8a", false))
+		for (abi in listOf("armeabi-v7a", "x86", "x86_64", null)) {
+			assertFalse(supportsPageOcr(abi, true))
+			assertFalse(supportsPageOcr(abi, false))
+		}
+	}
+
+	@Test fun rotateOnlyTheSelectedTallColumnCounterclockwise() {
+		val pixels = ByteArray(24) { it.toByte() }
+		val column = Block(1, 1, 3, 5, "")
+		assertTrue(column.isTallColumn())
+		assertFalse(column.copy(bottom = 4).isTallColumn())
+		assertArrayEquals(byteArrayOf(6, 10, 14, 18, 5, 9, 13, 17), rotateColumn(pixels, 4, column))
+		assertArrayEquals(ByteArray(24) { it.toByte() }, pixels)
 	}
 
 	@Test fun numberedRowsKeepDirectionAndLowerPanelsLast() {

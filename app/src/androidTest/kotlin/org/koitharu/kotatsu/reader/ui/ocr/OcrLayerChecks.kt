@@ -1,33 +1,80 @@
 package org.koitharu.kotatsu.reader.ui.ocr
 
 import android.content.Context
+import android.content.ContextWrapper
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.PointF
+import android.os.Build
+import android.os.Process
 import android.view.ContextThemeWrapper
 import android.view.MenuInflater
 import android.view.View
 import android.widget.PopupMenu
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.preference.PreferenceManager
 import androidx.test.core.app.ApplicationProvider
 import com.davemorrissey.labs.subscaleview.ImageSource
 import com.davemorrissey.labs.subscaleview.SubsamplingScaleImageView
 import com.googlecode.tesseract.android.TessBaseAPI
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.koitharu.kotatsu.R
+import org.koitharu.kotatsu.backup.local.data.LocalBackupRepository
 import org.koitharu.kotatsu.core.prefs.MiyorareAppearance
 import org.koitharu.kotatsu.core.prefs.MiyorareDesignStyle
 import org.koitharu.kotatsu.core.prefs.MiyorareModernPaletteSource
 import org.koitharu.kotatsu.core.prefs.MiyorareThemePreset
 import org.koitharu.kotatsu.core.ui.miyorareViewPaletteFromPreferences
+import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSecurityStore
+import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSession
+import org.koitharu.kotatsu.reader.ui.epub.translation.NovelTranslationSemanticKey
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.nio.file.Files
+import java.util.UUID
+import java.util.zip.ZipFile
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 
 internal object OcrLayerChecks {
+	fun checkBackup(context: Context, backups: LocalBackupRepository) = runBlocking {
+		val memory = PrivateOcrCache { true }
+		val marker = UUID.randomUUID().toString()
+		val key = NovelTranslationSemanticKey(marker)
+		val root = Files.createTempDirectory(context.noBackupFilesDir.toPath(), "ocr-export-").toFile()
+		try {
+			assertTrue(memory.write(key, marker))
+			assertTrue(normalOcrCache(root).write(key, marker))
+			val bytes = ByteArrayOutputStream()
+			ZipOutputStream(bytes).use { backups.createBackup(it, null) }
+			var count = 0
+			ZipInputStream(bytes.toByteArray().inputStream()).use { input ->
+				while (true) {
+					val entry = input.nextEntry ?: break
+					count++
+					assertFalse(entry.name.contains(marker))
+					assertFalse(input.readBytes().decodeToString().contains(marker))
+				}
+			}
+			assertTrue(count > 0)
+			assertTrue(memory.read(key) == marker)
+		} finally {
+			memory.close()
+			root.deleteRecursively()
+		}
+	}
+
 	fun drawAndRemove() = runBlocking(Dispatchers.Main) {
 		val context = ContextThemeWrapper(ApplicationProvider.getApplicationContext<Context>(), R.style.Theme_Kotatsu)
 		val colors = OcrColors(context, false)
@@ -61,8 +108,51 @@ internal object OcrLayerChecks {
 		}
 	}
 
-	fun loadNativeReader() {
-		TessBaseAPI().recycle()
+	fun checkArchitecture() {
+		val context = ApplicationProvider.getApplicationContext<Context>()
+		val abi = Build.SUPPORTED_ABIS.first()
+		val expected = abi == "arm64-v8a" && Process.is64Bit()
+		assertEquals(expected, PageRecognition.supported)
+		ZipFile(context.applicationInfo.sourceDir).use { zip ->
+			for (lib in listOf("jpeg", "leptonica", "pngx", "tesseract")) {
+				val paths = zip.entries().asSequence().map { it.name }.filter { it.endsWith("/lib$lib.so") }.toList()
+				assertEquals(listOf("lib/arm64-v8a/lib$lib.so"), paths)
+			}
+		}
+		if (expected) TessBaseAPI().recycle()
+		else assertTrue(context.getString(R.string.ocr_unsupported_abi).contains("ARM"))
+	}
+
+	fun lockDiscardsPrivateResults() = runBlocking(Dispatchers.Main) {
+		val context = ApplicationProvider.getApplicationContext<Context>()
+		val root = Files.createTempDirectory(context.noBackupFilesDir.toPath(), "ocr-test-").toFile()
+		val isolated = object : ContextWrapper(context) {
+			override fun getNoBackupFilesDir(): File = root
+		}
+		val session = PrivateFavouritesSession(PrivateFavouritesSecurityStore(isolated))
+		try {
+			session.unlock()
+			val access = session.Access()
+			val memory = PrivateOcrCache(access::isValid)
+			val watcher = launch(start = CoroutineStart.UNDISPATCHED) { memory.watch(access) }
+			val key = NovelTranslationSemanticKey("fixture")
+			assertTrue(memory.write(key, "fixture"))
+			assertEquals(1, memory.size)
+			assertTrue(root.listFiles().orEmpty().isEmpty())
+			session.lock()
+			session.unlock()
+			withTimeout(3000) { watcher.join() }
+			assertEquals(0, memory.size)
+			assertNull(memory.read(key))
+			assertFalse(memory.write(key, "late"))
+			val normal = normalOcrCache(isolated.noBackupFilesDir)
+			assertTrue(normal.write(key, "fixture"))
+			assertTrue(File(root, "ocr-normal").isDirectory)
+			assertFalse(File(root, "ocr-private").exists())
+		} finally {
+			ProcessLifecycleOwner.get().lifecycle.removeObserver(session)
+			root.deleteRecursively()
+		}
 	}
 
 	fun inactiveMenuDoesNotStartWorkOrReadPrivateSettings() = runBlocking(Dispatchers.Main) {
@@ -71,7 +161,8 @@ internal object OcrLayerChecks {
 			override val lifecycle = LifecycleRegistry(this)
 		}
 		val menu = PopupMenu(context, View(context)).menu
-		val provider = OcrMenu(context, owner, current = { null }, privateSpace = { error("unexpected read") })
+		val provider = OcrMenu(context, owner, current = { null }, privateSpace = { error("unexpected read") },
+			privateAccess = { error("unexpected access") })
 		provider.onCreateMenu(menu, MenuInflater(context))
 		provider.onPrepareMenu(menu)
 		val action = requireNotNull(menu.findItem(R.id.action_manga_ocr))
