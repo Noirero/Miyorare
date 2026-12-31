@@ -7,12 +7,14 @@ import org.koitharu.kotatsu.parsers.util.ifZero
 sealed interface MangaUpdates {
 
 	val manga: Manga
+	val selection: TrackSelection?
 
 	data class Success(
 		override val manga: Manga,
 		val branch: String?,
 		val newChapters: List<MangaChapter>,
 		val isValid: Boolean,
+		override val selection: TrackSelection? = null,
 	) : MangaUpdates {
 
 		fun isNotEmpty() = newChapters.isNotEmpty()
@@ -27,6 +29,8 @@ sealed interface MangaUpdates {
 	data class Failure(
 		override val manga: Manga,
 		val error: Throwable?,
+		override val selection: TrackSelection? = null,
+		val checkedAt: Long = System.currentTimeMillis(),
 	) : MangaUpdates {
 
 	}

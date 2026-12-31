@@ -27,6 +27,7 @@ import org.koitharu.kotatsu.list.domain.ListSortOrder
 import org.koitharu.kotatsu.local.data.index.LocalMangaIndexEntity
 import org.koitharu.kotatsu.list.domain.toOrderBy
 import org.koitharu.kotatsu.tracker.data.TrackEntity
+import org.koitharu.kotatsu.tracker.data.FeedCounter
 
 @Dao
 abstract class FavouritesDao : MangaQueryBuilder.ConditionCallback {
@@ -394,14 +395,14 @@ abstract class FavouritesDao : MangaQueryBuilder.ConditionCallback {
 	abstract suspend fun upsert(entity: FavouriteEntity)
 
 	@Transaction
-	@RawQuery(observedEntities = [FavouriteEntity::class, HistoryEntity::class])
+	@RawQuery(observedEntities = [FavouriteEntity::class, HistoryEntity::class, FeedCounter::class])
 	protected abstract fun observeAllImpl(query: SupportSQLiteQuery): Flow<List<FavouriteManga>>
 
 	@Transaction
 	@RawQuery(observedEntities = [
 		LocalMangaIndexEntity::class, FavouriteDownloadIndexEntity::class, ExhentaiPresenceEntity::class, MangaEntity::class,
 		FavouriteEntity::class, PrivateFavouriteEntity::class, FavouriteCategoryEntity::class,
-		HistoryEntity::class, TrackEntity::class, MangaTagsEntity::class,
+		HistoryEntity::class, TrackEntity::class, FeedCounter::class, MangaTagsEntity::class,
 	])
 	protected abstract fun observeDownloadedImpl(query: SupportSQLiteQuery): Flow<List<MangaWithTags>>
 
@@ -458,6 +459,7 @@ abstract class FavouritesDao : MangaQueryBuilder.ConditionCallback {
 			"manga.details_updated_at"
 		}
 		val mangaOrderBy = sortOrder.toOrderBy(
+			space = space,
 			dateAdded = dateAdded,
 			lastRead = space.historySortValue("updated_at"),
 			progress = space.historySortValue("percent"),
@@ -475,7 +477,7 @@ abstract class FavouritesDao : MangaQueryBuilder.ConditionCallback {
 
 	private fun getDownloadedCondition(option: ListFilterOption, space: FavouriteSpace): String? = when (option) {
 		ListFilterOption.Macro.COMPLETED -> space.progressCondition(ListFilterOption.ReadingProgress.COMPLETED)
-		ListFilterOption.Macro.NEW_CHAPTERS -> "(SELECT chapters_new FROM tracks WHERE tracks.manga_id = manga.manga_id) > 0"
+		ListFilterOption.Macro.NEW_CHAPTERS -> "(SELECT count FROM feed_counters WHERE space = ${space.dbValue} AND manga_id = manga.manga_id) > 0"
 		ListFilterOption.Macro.FAVORITE -> "EXISTS(SELECT * FROM favourites WHERE favourites.manga_id = manga.manga_id AND favourites.deleted_at = 0)"
 		ListFilterOption.Macro.NSFW -> "manga.nsfw = 1"
 		is ListFilterOption.ReadingProgress -> space.progressCondition(option)
@@ -488,7 +490,7 @@ abstract class FavouritesDao : MangaQueryBuilder.ConditionCallback {
 
 	override fun getCondition(option: ListFilterOption): String? = when (option) {
 		ListFilterOption.Macro.COMPLETED -> FavouriteSpace.NORMAL.progressCondition(ListFilterOption.ReadingProgress.COMPLETED)
-		ListFilterOption.Macro.NEW_CHAPTERS -> "(SELECT chapters_new FROM tracks WHERE tracks.manga_id = favourites.manga_id) > 0"
+		ListFilterOption.Macro.NEW_CHAPTERS -> "(SELECT count FROM feed_counters WHERE space = 0 AND manga_id = favourites.manga_id) > 0"
 		ListFilterOption.Macro.NSFW -> "manga.nsfw = 1"
 		is ListFilterOption.ReadingProgress -> FavouriteSpace.NORMAL.progressCondition(option)
 		is ListFilterOption.Tag -> "EXISTS(SELECT * FROM manga_tags WHERE favourites.manga_id = manga_tags.manga_id AND tag_id = ${option.tagId})"

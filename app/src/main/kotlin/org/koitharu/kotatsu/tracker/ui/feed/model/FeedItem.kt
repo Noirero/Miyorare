@@ -1,5 +1,6 @@
 package org.koitharu.kotatsu.tracker.ui.feed.model
 
+import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.model.withOverride
 import org.koitharu.kotatsu.core.ui.model.MangaOverride
 import org.koitharu.kotatsu.list.ui.ListModelDiffCallback
@@ -27,6 +28,14 @@ data class FeedItem(
 	val count: Int
 		get() = chapters.size
 
+	val statusIcon: Int get() = when {
+		isUnread && isNew -> R.drawable.ic_new
+		isUnread -> R.drawable.ic_eye_off
+		else -> R.drawable.ic_eye_check
+	}
+
+	fun showsNewIcon(chapter: TrackingLogItem.Chapter) = statusIcon == R.drawable.ic_new && chapter.isNew
+
 	val imageUrl: String?
 		get() = override?.coverUrl.ifNullOrEmpty { manga.coverUrl }
 
@@ -43,6 +52,7 @@ data class FeedItem(
 		previousState !is FeedItem -> null
 		isUnread != previousState.isUnread -> ListModelDiffCallback.PAYLOAD_ANYTHING_CHANGED
 		isNew != previousState.isNew -> ListModelDiffCallback.PAYLOAD_ANYTHING_CHANGED
+		chapters != previousState.chapters -> ListModelDiffCallback.PAYLOAD_ANYTHING_CHANGED
 		isExpanded != previousState.isExpanded -> ListModelDiffCallback.PAYLOAD_ANYTHING_CHANGED
 		else -> super.getChangePayload(previousState)
 	}

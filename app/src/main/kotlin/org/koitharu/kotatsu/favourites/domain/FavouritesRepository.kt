@@ -839,8 +839,8 @@ class FavouritesRepository @Inject constructor(
 		.map { it.order }
 		.distinctUntilChanged()
 
-	suspend fun getMostUpdatedCategories(limit: Int): List<FavouriteCategory> =
-		db.getFavouriteCategoriesDao().getMostUpdatedCategories(limit).map { it.toFavouriteCategory() }
+	suspend fun getMostUpdatedCategories(limit: Int, space: FavouriteSpace): List<FavouriteCategory> =
+		db.getFavouriteCategoriesDao().getMostUpdatedCategories(limit, space.dbValue).map { it.toFavouriteCategory() }
 
 	/** Actual Private membership is retained even when app-wide isolation is disabled. */
 	private companion object {

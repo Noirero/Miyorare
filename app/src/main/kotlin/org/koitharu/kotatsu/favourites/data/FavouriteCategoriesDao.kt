@@ -105,12 +105,13 @@ abstract class FavouriteCategoriesDao {
 
 	@SuppressWarnings(RoomWarnings.QUERY_MISMATCH)
 	@Query(
-		"SELECT favourite_categories.*, (SELECT SUM(count) FROM feed_counters WHERE feed_counters.space = 0 AND manga_id IN (" +
-			"SELECT manga_id FROM favourites WHERE favourites.category_id = favourite_categories.category_id AND favourites.deleted_at = 0" +
-			")) AS new_chapters FROM favourite_categories WHERE track = 1 AND show_in_lib = 1 AND deleted_at = 0 AND space = 0 " +
+		"SELECT favourite_categories.*, (SELECT SUM(count) FROM feed_counters WHERE feed_counters.space = :space AND manga_id IN (" +
+			"SELECT manga_id FROM favourites WHERE :space = 0 AND category_id = favourite_categories.category_id AND deleted_at = 0 " +
+			"UNION ALL SELECT manga_id FROM private_favourites WHERE :space = 1 AND category_id = favourite_categories.category_id AND deleted_at = 0" +
+			")) AS new_chapters FROM favourite_categories WHERE track = 1 AND show_in_lib = 1 AND deleted_at = 0 AND space = :space " +
 			"AND new_chapters > 0 ORDER BY new_chapters DESC LIMIT :limit",
 	)
-	abstract suspend fun getMostUpdatedCategories(limit: Int): List<FavouriteCategoryEntity>
+	abstract suspend fun getMostUpdatedCategories(limit: Int, space: Int): List<FavouriteCategoryEntity>
 
 	suspend fun getNextSortKey(): Int = (getMaxSortKey() ?: 0) + 1
 

@@ -101,19 +101,19 @@ internal class RefreshCategoryTitles @Inject constructor(
 		return if (source is FreshMangaDetailsRepository) source.getFreshDetails(manga) else source.getDetails(manga)
 	}
 
-	// Use the space-aware writer directly: worker checks select an automatic subscription,
-	// while the interactive tracker entry point rebuilds subscriptions across the library.
+	// A manually selected category establishes the origin even for a dual subscription.
 	internal suspend fun checkTitle(
 		manga: Manga,
 		space: FavouriteSpace,
 		category: Long,
 		authorized: () -> Boolean,
 		fetch: suspend (Manga) -> Manga = ::fetchDetails,
-		enqueue: suspend (Manga, DownloadTask) -> Unit = autoDownload::schedule,
+		enqueue: (suspend (Manga, DownloadTask) -> Unit)? = null,
 		setId: Long? = null,
 	): RefreshResult {
 		val id = manga.id
 		if (!authorized() || !eligible(id, space, category, setId)) return RefreshResult.SKIPPED
+		val request = tracking.request(id, space, authorized) ?: return RefreshResult.SKIPPED
 		val fresh = fetch(manga)
 		currentCoroutineContext().ensureActive()
 		if (fresh.id != id || fresh.source.name != manga.source.name || fresh.isLocal || fresh.chapters.isNullOrEmpty()) {
@@ -121,7 +121,7 @@ internal class RefreshCategoryTitles @Inject constructor(
 		}
 		var download: MangaUpdates.Success? = null
 		val result = database.withTransaction {
-			if (!eligible(id, space, category, setId) || !authorized()) return@withTransaction RefreshResult.SKIPPED
+			if (!eligible(id, space, category, setId) || !tracking.current(request)) return@withTransaction RefreshResult.SKIPPED
 			val merged = data.isScanlatorsMerged(id)
 			val details = if (merged) fresh.withMergedBranches() else fresh
 			val track = database.getTracksDao().find(id)
@@ -141,7 +141,7 @@ internal class RefreshCategoryTitles @Inject constructor(
 			val added = if (offset < 0) emptyList() else current.drop(offset + 1)
 			val update = MangaUpdates.Success(details, branch, added, isValid = offset >= 0)
 			if (added.isNotEmpty() || cursor != null && offset < 0) {
-				if (!tracking.saveUpdates(update, space)) return@withTransaction RefreshResult.SKIPPED
+				if (!tracking.saveUpdates(update, request)) return@withTransaction RefreshResult.SKIPPED
 			}
 			data.storeManga(fresh, replaceExisting = true, stripAppliedOverride = false, detailsFetched = true)
 			if (space == FavouriteSpace.PRIVATE) database.getChaptersDao().markPrivateCache(id)
@@ -149,16 +149,14 @@ internal class RefreshCategoryTitles @Inject constructor(
 			currentCoroutineContext().ensureActive()
 			if (!authorized()) throw CancellationException()
 			if (added.isEmpty()) return@withTransaction RefreshResult.CHECKED
-			if (space == FavouriteSpace.NORMAL && settings.isTrackerEnabled) download = update
+			if (space == FavouriteSpace.NORMAL && settings.isTrackerEnabled) {
+				download = tracking.manualSelection(id)?.let { update.copy(selection = it) }
+			}
 			RefreshResult.UPDATED
 		}
 		download?.let { update ->
-			autoDownload(update) { title, task ->
-				// A Private preference cannot authorize a Normal download of a shared title.
-				if (authorized() && eligible(id, space, category, setId) &&
-					tracking.automaticSpace(id) == FavouriteSpace.NORMAL &&
-					database.getFavouritesDao().isNewChaptersDownloadEnabled(id)
-				) enqueue(title, task)
+			autoDownload(update, enqueue) {
+				eligible(id, space, category, setId) && tracking.current(request)
 			}
 		}
 		return result
