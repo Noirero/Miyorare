@@ -1,6 +1,7 @@
 package org.koitharu.kotatsu.favourites.domain
 
 import androidx.room.withTransaction
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import org.koitharu.kotatsu.core.db.MangaDatabase
@@ -83,8 +84,7 @@ internal class RefreshCategoryTitles @Inject constructor(
 				when {
 					!authorized() || !eligible(id, space, category) -> RefreshResult.SKIPPED
 					root == null || root != destinations.effectiveRoot(space) -> RefreshResult.FAILED
-					downloads.scanTitle(id, space, index) -> RefreshResult.UPDATED
-					else -> RefreshResult.CHECKED
+					else -> downloads.scanTitle(id, space, index) { eligible(id, space, category) && authorized() }
 				}
 			}
 		}, progress)
@@ -138,6 +138,9 @@ internal class RefreshCategoryTitles @Inject constructor(
 			}
 			data.storeManga(fresh, replaceExisting = true, stripAppliedOverride = false, detailsFetched = true)
 			if (space == FavouriteSpace.PRIVATE) database.getChaptersDao().markPrivateCache(id)
+			// Revocation during a suspending write must roll back the entire publication.
+			currentCoroutineContext().ensureActive()
+			if (!authorized()) throw CancellationException()
 			if (added.isEmpty()) return@withTransaction RefreshResult.CHECKED
 			if (space == FavouriteSpace.NORMAL && settings.isTrackerEnabled) download = update
 			RefreshResult.UPDATED

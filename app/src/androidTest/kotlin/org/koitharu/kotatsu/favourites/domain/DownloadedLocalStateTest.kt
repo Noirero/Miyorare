@@ -22,6 +22,7 @@ import com.google.android.material.button.MaterialButton
 import com.hannesdorfmann.adapterdelegates4.ListDelegationAdapter
 import dagger.hilt.android.testing.HiltAndroidRule
 import dagger.hilt.android.testing.HiltAndroidTest
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
@@ -116,6 +117,7 @@ import org.koitharu.kotatsu.local.data.LocalStorageChanges
 import org.koitharu.kotatsu.local.data.index.LocalMangaIndex
 import org.koitharu.kotatsu.local.data.input.LocalMangaParser
 import org.koitharu.kotatsu.local.data.output.LocalMangaOutput
+import org.koitharu.kotatsu.local.data.output.MaintenanceDirectoryIndex
 import org.koitharu.kotatsu.local.domain.DeleteLocalMangaUseCase
 import org.koitharu.kotatsu.local.domain.model.LocalManga
 import org.koitharu.kotatsu.parsers.model.Manga
@@ -591,6 +593,27 @@ class DownloadedLocalStateTest {
 		assertBadge(normal, 0)
 		assertTrue(feed(normal).isEmpty())
 		assertTrue(scheduled.isEmpty())
+		var unlocked = true
+		protect(normal) {
+			assertEquals(RefreshResult.SKIPPED, refreshTitles.checkTitle(title, vault, privateId, { unlocked },
+				fetch = { unlocked = false; normalUpdate }, enqueue = { _, _ -> fail("Revoked access") }))
+		}
+		assertFalse(unlocked)
+		// Revoke only after the second Private event becomes visible to the transaction's writer.
+		val sql = db.openHelper.writableDatabase
+		protect(normal) {
+			val publication = runCatching {
+				refreshTitles.checkTitle(title, vault, privateId, authorized = {
+					sql.query("SELECT COUNT(*) FROM track_logs WHERE manga_id=${title.id} AND space=${vault.dbValue}")
+						.use { it.moveToFirst() && it.getInt(0) == 1 }
+				}, fetch = { normalUpdate }, enqueue = { _, _ -> fail("Rolled back update") })
+			}
+			assertTrue(publication.exceptionOrNull() is CancellationException)
+		}
+		assertEquals(second.id, feed(vault).single().chapters.single().id)
+		assertEquals(second.id, data.findMangaById(title.id, withChapters = true)?.chapters?.last()?.id)
+		assertBadge(normal, 0)
+		assertBadge(vault, 1)
 		// A response after the title leaves the selected category cannot switch to the other space.
 		for ((space, category) in listOf(normal to normalId, vault to privateId)) {
 			assertEquals(RefreshResult.SKIPPED, check(space, normalUpdate) {
@@ -633,10 +656,16 @@ class DownloadedLocalStateTest {
 			undo.reverse()
 		}
 		assertBadge(vault, 2)
-		protect(vault) { assertNotNull(feedRepository.markLogsRead(setOf(normalEvent.id), normal)) }
-		assertFalse(feed(normal).single().isUnread)
-		assertTrue(feed(vault).all { it.isUnread })
-		assertBadge(normal, 0)
+		protect(vault) {
+			val undo = checkNotNull(feedRepository.markLogsRead(setOf(normalEvent.id), normal))
+			assertFalse(feed(normal).single().isUnread)
+			assertTrue(feed(vault).all { it.isUnread })
+			assertBadge(normal, 0)
+			assertBadge(vault, 2)
+			undo.reverse()
+		}
+		assertTrue(feed(normal).single().isUnread)
+		assertBadge(normal, 1)
 		assertBadge(vault, 2)
 	}
 
@@ -663,6 +692,15 @@ class DownloadedLocalStateTest {
 		assertEquals(setOf(selected.id), classifier.getDownloadedIds(FavouriteSpace.NORMAL, ids))
 		assertTrue(classifier.getDownloadedIds(FavouriteSpace.PRIVATE, ids).isEmpty())
 		val privateCategory = repository.getCategoriesIds(hidden.id, FavouriteSpace.PRIVATE).single()
+		// The folder matches, but the session expires between parsing and the ownership write.
+		val directory = MaintenanceDirectoryIndex(File(privateRoot, LocalMangaOutput.DOWNLOADS_DIR_NAME))
+		var checkedAtWrite = false
+		assertEquals(RefreshResult.SKIPPED, reconciler.scanTitle(hidden.id, FavouriteSpace.PRIVATE, directory) {
+			checkedAtWrite = true
+			false
+		})
+		assertTrue(checkedAtWrite)
+		assertNull(db.getFavouriteDownloadIndexDao().findEntry(FavouriteSpace.PRIVATE.dbValue, hidden.id))
 		refreshTitles.run(ids.toSet(), FavouriteSpace.PRIVATE, privateCategory, RefreshMode.DOWNLOADS, { false }) { summary = it }
 		assertEquals(RefreshCounts(3, skipped = 3), summary)
 		assertTrue(classifier.getDownloadedIds(FavouriteSpace.PRIVATE, ids).isEmpty())

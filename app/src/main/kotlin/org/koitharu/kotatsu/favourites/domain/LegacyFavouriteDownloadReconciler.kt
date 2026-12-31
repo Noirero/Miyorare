@@ -94,11 +94,16 @@ class LegacyFavouriteDownloadReconciler @Inject constructor(
 	}
 
 	/** Explicit refresh never starts the global index rebuild or consumes the migration marker. */
-	internal suspend fun scanTitle(id: Long, space: FavouriteSpace, index: MaintenanceDirectoryIndex): Boolean {
+	internal suspend fun scanTitle(
+		id: Long,
+		space: FavouriteSpace,
+		index: MaintenanceDirectoryIndex,
+		canPublish: suspend () -> Boolean,
+	): RefreshResult {
 		val root = checkNotNull(downloadDestinationStore.effectiveRoot(space))
 		check(root.isDirectory && root.canRead())
 		val other = if (space == FavouriteSpace.NORMAL) FavouriteSpace.PRIVATE else FavouriteSpace.NORMAL
-		return reconcile(id, space, listOf(root), favouritesRepository.isFavorite(id, other), index)
+		return reconcile(id, space, listOf(root), favouritesRepository.isFavorite(id, other), index, canPublish)
 	}
 
 	private suspend fun reconcile(
@@ -107,17 +112,18 @@ class LegacyFavouriteDownloadReconciler @Inject constructor(
 		readable: List<File>,
 		shared: Boolean,
 		index: MaintenanceDirectoryIndex? = null,
-	): Boolean {
+		canPublish: suspend () -> Boolean = { true },
+	): RefreshResult {
 		val distinctRoots = downloadDestinationStore.privateUsesOwnRoot() && !downloadDestinationStore.rootsOverlap()
 		// A shared physical root cannot disambiguate membership in both spaces.
-		if (!distinctRoots && shared) return false
-		val remote = mangaDataRepository.findMangaById(id, withChapters = true) ?: return false
-		if (remote.isLocal) return false
+		if (!distinctRoots && shared) return RefreshResult.SKIPPED
+		val remote = mangaDataRepository.findMangaById(id, withChapters = true) ?: return RefreshResult.SKIPPED
+		if (remote.isLocal) return RefreshResult.SKIPPED
 		val linked = if (ExhentaiDownloadedCopy.isOfficial(remote)) {
 			val recovered = localMangaRepository.findExhentaiInRoots(remote, readable, withDetails = true, space = space)
-				?: return false
+				?: return RefreshResult.CHECKED
 			val proof = localMangaRepository.findExhentaiAtPath(remote, recovered.file, withDetails = false, space = space)
-			if (proof?.verified != true || (!distinctRoots && proof.receipt?.space != space)) return false
+			if (proof?.verified != true || (!distinctRoots && proof.receipt?.space != space)) return RefreshResult.SKIPPED
 			recovered
 		} else {
 			val roots = readable.map { File(it, LocalMangaOutput.DOWNLOADS_DIR_NAME) }
@@ -128,24 +134,25 @@ class LegacyFavouriteDownloadReconciler @Inject constructor(
 				}
 				space == FavouriteSpace.NORMAL -> localMangaRepository.findSavedMangaIndexedByTitle(remote, roots)
 				else -> localMangaRepository.findSavedMangaIndexedByTitle(remote, roots, space)
-			} ?: return false
+			} ?: return RefreshResult.CHECKED
 		}
 		val path = linked.file.canonicalPath
-		if (index != null && !localMangaRepository.acceptsDownload(remote, space, linked.file)) return false
+		if (index != null && !localMangaRepository.acceptsDownload(remote, space, linked.file)) return RefreshResult.SKIPPED
 		return PrivateFavouritesIsolation.withConditionalSearchVisibilityTransaction(database) { begin ->
 			if (index != null) {
 				val other = if (space == FavouriteSpace.NORMAL) FavouriteSpace.PRIVATE else FavouriteSpace.NORMAL
 				if (downloadDestinationStore.effectiveRoot(space) != readable.single() ||
 					!favouritesRepository.isFavorite(id, space) || favouritesRepository.isFavorite(id, other) != shared
-				) return@withConditionalSearchVisibilityTransaction false
+				) return@withConditionalSearchVisibilityTransaction RefreshResult.SKIPPED
 			}
 			val dao = database.getFavouriteDownloadIndexDao()
-			if (dao.findEntry(space.dbValue, id) != null) return@withConditionalSearchVisibilityTransaction false
+			if (dao.findEntry(space.dbValue, id) != null) return@withConditionalSearchVisibilityTransaction RefreshResult.CHECKED
+			if (!canPublish()) return@withConditionalSearchVisibilityTransaction RefreshResult.SKIPPED
 			begin()
 			dao.upsert(listOf(FavouriteDownloadIndexEntity(id, space.dbValue, path)))
-			true
-		}.also { added ->
-			if (added) localStorageChanges.emit(linked.copy(file = linked.file.canonicalFile))
+			RefreshResult.UPDATED
+		}.also { result ->
+			if (result == RefreshResult.UPDATED) localStorageChanges.emit(linked.copy(file = linked.file.canonicalFile))
 		}
 	}
 
