@@ -81,6 +81,7 @@ import org.koitharu.kotatsu.core.util.ext.setTextAndVisible
 import org.koitharu.kotatsu.databinding.FragmentFavouritesContainerBinding
 import org.koitharu.kotatsu.databinding.ItemEmptyStateBinding
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
+import org.koitharu.kotatsu.favourites.data.EXTRA_FAVOURITE_SPACE
 import org.koitharu.kotatsu.favourites.domain.FavouriteCategoryNavigationMode
 import org.koitharu.kotatsu.favourites.domain.FavouriteContentType
 import org.koitharu.kotatsu.favourites.domain.FavouriteContentTypeStore
@@ -94,10 +95,13 @@ import org.koitharu.kotatsu.favourites.domain.FavouriteTitleLoop
 import org.koitharu.kotatsu.favourites.domain.FavouriteTitleMotion
 import org.koitharu.kotatsu.favourites.domain.FavouriteTitleVisit
 import org.koitharu.kotatsu.favourites.domain.DOWNLOADED_FAVOURITES_CATEGORY_ID
+import org.koitharu.kotatsu.favourites.domain.LOCAL_FAVOURITES_CATEGORY_ID
 import kotlinx.coroutines.flow.filterNotNull
 import org.koitharu.kotatsu.favourites.ui.list.FavouritePageWindow
 import org.koitharu.kotatsu.favourites.ui.list.FavouritesListFragment
 import org.koitharu.kotatsu.favourites.ui.list.FavouritesListWorkOwner
+import org.koitharu.kotatsu.favourites.ui.list.LocalFavouritesListFragment
+import org.koitharu.kotatsu.list.ui.MangaListFragment
 import org.koitharu.kotatsu.main.ui.MainActivity
 import org.koitharu.kotatsu.main.ui.installSharedSearchBarOwner
 import org.koitharu.kotatsu.main.ui.releaseSharedSearchBarOwner
@@ -215,6 +219,36 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 	private val workPages = FavouritePageWindow()
 
 	internal fun isPageExposed(categoryId: Long) = categoryId in workPages
+
+	internal val isNormalLaunchPage: Boolean
+		get() = (arguments?.getInt(EXTRA_FAVOURITE_SPACE) ?: FavouriteSpace.NORMAL.dbValue) == FavouriteSpace.NORMAL.dbValue
+
+	/** Sample the current pager at window pre-draw; never retain a signal from a neighbouring page. */
+	internal fun isLaunchPageReady(): Boolean {
+		if (!isNormalLaunchPage || !isResumed || !isVisible || viewModel.favouriteSpace != FavouriteSpace.NORMAL) return false
+		val binding = viewBinding ?: return false
+		val pager = binding.pager
+		val tabs = lastCommittedTabs ?: return false
+		val type = shelfType.value
+		if (pager.scrollState != ViewPager2.SCROLL_STATE_IDLE || displayedContentType != type) return false
+		if (!tabs.matchesLaunchPage(
+				viewModel.categories.value, viewModel.activeSet.value?.setId, type, pager.currentItem, pendingCategoryRestore,
+			)
+		) return false
+		if (tabs.items.isEmpty()) return isEmptyState && !pager.isVisible && binding.root.isLaidOut && !binding.root.isLayoutRequested
+		val category = currentCategory()?.id ?: return false
+		if (!isPageExposed(category) || pager.adapter?.getItemId(pager.currentItem) != category) return false
+		val page = findCurrentFragment() as? MangaListFragment ?: return false
+		if (!page.isVisible || !page.isResumed ||
+			page.arguments?.getInt(EXTRA_FAVOURITE_SPACE, -1) != FavouriteSpace.NORMAL.dbValue
+		) return false
+		when (page) {
+			is FavouritesListFragment -> if (page.categoryId != category || !page.isListWorkActive) return false
+			is LocalFavouritesListFragment -> if (category != LOCAL_FAVOURITES_CATEGORY_ID) return false
+			else -> return false
+		}
+		return page.hasDrawableLaunchContent()
+	}
 
 	private fun updateWorkPages(position: Int, betweenPages: Boolean = false) {
 		val adapter = pagerAdapter ?: return

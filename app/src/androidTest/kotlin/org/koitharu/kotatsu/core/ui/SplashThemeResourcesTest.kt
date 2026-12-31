@@ -21,12 +21,14 @@ import androidx.activity.ComponentActivity
 import androidx.core.content.res.use
 import androidx.core.view.doOnDetach
 import androidx.core.view.doOnPreDraw
+import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.filters.SdkSuppress
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -37,6 +39,68 @@ import org.koitharu.kotatsu.core.util.ext.isNightMode
 import com.google.android.material.R as materialR
 
 class SplashThemeResourcesTest {
+
+    @SdkSuppress(minSdkVersion = Build.VERSION_CODES.S)
+    @Test fun launchChecksThePageOnlyAfterTheLastFlowerFrameAndReleasesOnce() {
+        if (BuildConfig.BUILD_TYPE != "debug" || !ValueAnimator.areAnimatorsEnabled()) return
+        val gate = MekarHandoff()
+        val checked = CountDownLatch(1)
+        val detached = CountDownLatch(1)
+        var ready = false
+        var removals = 0
+        ActivityScenario.launch(ComponentActivity::class.java).use { scenario ->
+            scenario.onActivity { activity ->
+                activity.setTheme(R.style.Theme_Kotatsu)
+                activity.installMekarSplash(gate)
+                val decor = activity.window.decorView as ViewGroup
+                val overlay = decor.getChildAt(decor.childCount - 1) as ViewGroup
+                overlay.doOnDetach { removals++; detached.countDown() }
+                gate.bind {
+                    assertTrue(overlay.getChildAt(0) is ImageView)
+                    assertEquals(1f, overlay.alpha, 0f)
+                    checked.countDown()
+                    ready
+                }
+            }
+            assertTrue(checked.await(10, TimeUnit.SECONDS))
+            scenario.onActivity {
+                assertEquals(0, removals)
+                ready = true
+                it.window.decorView.invalidate()
+            }
+            assertTrue(detached.await(10, TimeUnit.SECONDS))
+            scenario.onActivity {
+                assertFalse(gate.waiting)
+                assertEquals(1, removals)
+            }
+        }
+    }
+
+    @SdkSuppress(minSdkVersion = Build.VERSION_CODES.S)
+    @Test fun pauseAndRecreationDiscardLaunchChecks() {
+        if (BuildConfig.BUILD_TYPE != "debug") return
+        ActivityScenario.launch(ComponentActivity::class.java).use { scenario ->
+            for (recreate in listOf(false, true)) {
+                val gate = MekarHandoff()
+                var removals = 0
+                scenario.onActivity { activity ->
+                    activity.setTheme(R.style.Theme_Kotatsu)
+                    activity.installMekarSplash(gate)
+                    val decor = activity.window.decorView as ViewGroup
+                    decor.getChildAt(decor.childCount - 1).doOnDetach { removals++ }
+                    gate.bind { false }
+                }
+                if (recreate) scenario.recreate() else {
+                    scenario.moveToState(Lifecycle.State.STARTED)
+                    scenario.moveToState(Lifecycle.State.RESUMED)
+                }
+                scenario.onActivity {
+                    assertFalse(gate.waiting)
+                    assertEquals(1, removals)
+                }
+            }
+        }
+    }
 
     @SdkSuppress(minSdkVersion = Build.VERSION_CODES.S)
     @Test fun nativeSurfaceSurvivesContentInstallationAndDismissesItself() {

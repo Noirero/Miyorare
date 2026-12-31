@@ -57,6 +57,8 @@ import org.koitharu.kotatsu.list.ui.adapter.TypedListSpacingDecoration
 import org.koitharu.kotatsu.list.ui.model.ListHeader
 import org.koitharu.kotatsu.favourites.groups.ui.LibraryGroupUiModel
 import org.koitharu.kotatsu.list.ui.model.EmptyState
+import org.koitharu.kotatsu.list.ui.model.ErrorState
+import org.koitharu.kotatsu.list.ui.model.LoadingFooter
 import org.koitharu.kotatsu.list.ui.model.ModernCoverContext
 import org.koitharu.kotatsu.list.ui.model.ListModel
 import org.koitharu.kotatsu.list.ui.model.MangaGridModel
@@ -336,6 +338,25 @@ abstract class MangaListFragment :
 		it is MangaListModel || it is LibraryGroupUiModel || it is EmptyState
 	}
 
+	internal fun hasDrawableLaunchContent(): Boolean {
+		val list = recyclerView ?: return false
+		val adapter = listAdapter ?: return false
+		if (!list.isShown || !list.isLaidOut || list.adapter !== adapter || list.hasPendingAdapterUpdates()) return false
+		val rows = adapter.items
+		val latest = viewModel.content.value
+		if (rows.size != latest.size) return false
+		var drawable = false
+		for (i in 0 until list.childCount) {
+			val child = list.getChildAt(i)
+			if (!child.isShown || child.width == 0 || child.height == 0 || child.bottom <= 0 || child.top >= list.height) continue
+			val position = list.getChildAdapterPosition(child)
+			val row = rows.getOrNull(position) ?: continue
+			if (row !== latest[position] && !row.areItemsTheSame(latest[position])) return false
+			if (rows.isLaunchContentAt(position, latest)) drawable = true
+		}
+		return drawable
+	}
+
 	override fun onResume() {
 		super.onResume()
 		if (recheckPendingPage) recyclerView?.let { paginationListener?.postInvalidate(it) }
@@ -608,5 +629,15 @@ abstract class MangaListFragment :
 			invalidateSpanGroupIndexCache()
 			invalidateSpanIndexCache()
 		}
+	}
+}
+
+internal fun List<ListModel>.isLaunchContentAt(position: Int, latest: List<ListModel>): Boolean {
+	val current = latest.getOrNull(position) ?: return false
+	return when (val row = getOrNull(position)) {
+		is MangaListModel, is LibraryGroupUiModel -> row.areItemsTheSame(current)
+		is ErrorState -> row == current
+		is EmptyState -> row == current && lastOrNull() !is LoadingFooter && latest.lastOrNull() !is LoadingFooter
+		else -> false
 	}
 }

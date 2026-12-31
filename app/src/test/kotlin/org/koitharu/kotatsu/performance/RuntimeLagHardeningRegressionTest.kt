@@ -9,6 +9,31 @@ import java.io.File
 class RuntimeLagHardeningRegressionTest {
 
 	@Test
+	fun `only a direct unprotected launch with motion can wait for the Normal adapter`() {
+		val root = "kotlin/org/koitharu/kotatsu"
+		val launch = source("$root/main/ui/MainActivity.kt").substringAfter("override fun onCreate(")
+			.substringBefore("private fun launchMainContent()")
+		val beforeWait = launch.substringBefore("MekarHandoff.forLaunch(")
+		assertTrue(launch.contains("installMekarSplash(launchHandoff)"))
+		assertTrue(beforeWait.contains("savedInstanceState == null && intent?.action == Intent.ACTION_MAIN"))
+		assertTrue(beforeWait.contains("ValueAnimator.areAnimatorsEnabled()"))
+		assertTrue(beforeWait.contains("!(supportsSurfaceStyles() && surfaceStyles.reduceMotion)"))
+		assertTrue(beforeWait.substringAfter("if (!settings.isOnboardingCompleted)").substringBefore("prepareLaunchWallpaper =").contains("return"))
+		assertTrue(beforeWait.contains("showMekar && !settings.isAppProtectionEnabled && intent?.hasCategory(Intent.CATEGORY_LAUNCHER) == true"))
+		val page = source("$root/favourites/ui/container/FavouritesContainerFragment.kt")
+			.substringAfter("internal fun isLaunchPageReady()").substringBefore("private fun updateWorkPages")
+		val rows = source("$root/list/ui/MangaListFragment.kt")
+			.substringAfter("internal fun hasDrawableLaunchContent()").substringBefore("\n\t}")
+		assertTrue(page.indexOf("!isNormalLaunchPage") in 0 until page.indexOf("viewModel.favouriteSpace"))
+		assertTrue(page.contains("page.arguments?.getInt(EXTRA_FAVOURITE_SPACE, -1) != FavouriteSpace.NORMAL.dbValue"))
+		assertTrue(rows.contains("adapter.items") && rows.contains("viewModel.content.value"))
+		val path = source("$root/core/ui/MekarHandoff.kt") + page + rows
+		for (forbidden in listOf("FavouriteSpace.PRIVATE", "Repository", "Snapshot", ".toList(", "File(", "SharedPreferences")) {
+			assertFalse(forbidden, path.contains(forbidden))
+		}
+	}
+
+	@Test
 	fun `reader prefetch cannot occupy every foreground page-load slot`() {
 		val source = source("kotlin/org/koitharu/kotatsu/reader/domain/PageLoader.kt")
 			.replace(Regex("\\s+"), "")

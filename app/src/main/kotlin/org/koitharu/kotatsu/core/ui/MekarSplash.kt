@@ -53,7 +53,7 @@ internal object MekarExit {
 	}
 }
 
-internal fun ComponentActivity.installMekarSplash() {
+internal fun ComponentActivity.installMekarSplash(handoff: MekarHandoff? = null) {
 	// Keep the surface outside android.R.id.content: AppCompat replaces its children
 	// when the launcher installs the main layout after the first traversal.
 	val content = window.decorView as? ViewGroup ?: return
@@ -66,15 +66,35 @@ internal fun ComponentActivity.installMekarSplash() {
 	val dismiss = object : DefaultLifecycleObserver, Runnable, ViewTreeObserver.OnPreDrawListener {
 		val exit = ValueAnimator.ofFloat(0f, 1f)
 		val timeout = Runnable { if (!flower.hasFrame) run() }
-		val reveal = Runnable {
+		var wallpaperExpired = false
+		val deadline = Runnable {
+			if (handoff?.waiting == true) {
+				// Even a stalled surface must not leave a launcher window covering the app.
+				if (flower.parent == null) reveal() else run()
+			}
+		}
+		val wallpaperTimeout = Runnable {
+			wallpaperExpired = true
+			if (handoff?.waiting == true) overlay.invalidate() else reveal()
+		}
+
+		fun reveal() {
+			if (overlay.parent == null || exit.isStarted) return
+			handoff?.cancelWait()
+			overlay.removeCallbacks(deadline)
+			overlay.removeCallbacks(wallpaperTimeout)
 			overlay.viewTreeObserver.removeOnPreDrawListener(this)
 			exit.start()
 		}
+
 		override fun onPause(owner: LifecycleOwner) = run()
 		override fun onDestroy(owner: LifecycleOwner) = run()
 		override fun run() {
+			if (overlay.parent == null) return
+			handoff?.cancelWait()
 			overlay.removeCallbacks(timeout)
-			overlay.removeCallbacks(reveal)
+			overlay.removeCallbacks(deadline)
+			overlay.removeCallbacks(wallpaperTimeout)
 			overlay.viewTreeObserver.removeOnPreDrawListener(this)
 			exit.removeAllListeners()
 			exit.cancel()
@@ -104,7 +124,7 @@ internal fun ComponentActivity.installMekarSplash() {
 					overlay.viewTreeObserver.addOnPreDrawListener(this)
 					overlay.invalidate()
 					// Give a late wallpaper at most one exit duration to arrive.
-					overlay.postDelayed(reveal, MekarExit.DURATION_MS)
+					overlay.postDelayed(wallpaperTimeout, MekarExit.DURATION_MS)
 				}
 			}
 		}
@@ -112,15 +132,18 @@ internal fun ComponentActivity.installMekarSplash() {
 		override fun onPreDraw(): Boolean {
 			// Observe existing draws only. Never veto a traversal or delay screen setup.
 			val background = content.findViewById<View>(R.id.app_background)
-			if (background?.isShown == true && background.background == null) return true
-			overlay.removeCallbacks(reveal)
-			reveal.run()
+			val ready = wallpaperExpired || background?.isShown != true || background.background != null
+			if (!(handoff?.canReveal(SystemClock.uptimeMillis(), ready) ?: ready)) return true
+			reveal()
 			return true
 		}
 	}
 	flower.dismiss = dismiss
 	flower.finish = dismiss::finish
-	overlay.setOnClickListener { dismiss.run() }
+	if (handoff != null) overlay.doOnPreDraw {
+		if (handoff.waiting) overlay.postDelayed(dismiss.deadline, handoff.start(SystemClock.uptimeMillis()))
+	}
+	overlay.setOnClickListener { if (handoff?.waiting != true) dismiss.run() }
 	lifecycle.addObserver(dismiss)
 	content.addView(overlay, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
 	// A window without a drawable surface must not leave an opaque layer over the app.

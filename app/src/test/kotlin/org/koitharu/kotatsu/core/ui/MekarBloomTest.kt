@@ -1,10 +1,63 @@
 package org.koitharu.kotatsu.core.ui
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MekarBloomTest {
+	@Test fun warmLaunchRedirectsAndOtherInitialTabsHaveNoWait() {
+		assertEquals(null, MekarHandoff.forLaunch(false, true, true))
+		assertEquals(null, MekarHandoff.forLaunch(true, false, true))
+		assertEquals(null, MekarHandoff.forLaunch(true, true, false))
+		assertTrue(checkNotNull(MekarHandoff.forLaunch(true, true, true)).waiting)
+	}
+
+	@Test fun earlyPageStillWaitsForTheWallpaperAfterBloom() {
+		val gate = MekarHandoff()
+		gate.start(100L)
+		gate.bind { true }
+		assertFalse(gate.canReveal(1_054L, wallpaperReady = false))
+		assertTrue(gate.canReveal(1_055L, wallpaperReady = true))
+	}
+
+	@Test fun onlyTheInitialDestinationCanReleaseTheWait() {
+		val gate = MekarHandoff()
+		var ready = false
+		gate.start(400L)
+		assertFalse(gate.canReveal(1_500L, true))
+		gate.bind { ready }
+		gate.bind { true }
+		assertFalse(gate.canReveal(1_600L, true))
+		ready = true
+		assertTrue(gate.canReveal(3_399L, true))
+	}
+
+	@Test fun deadlineIncludesTheBloomAndDoesNotRestartOnLaterFrames() {
+		val gate = MekarHandoff()
+		assertEquals(3_000L, gate.start(800L))
+		assertEquals(2_046L, gate.start(1_754L))
+		gate.bind { false }
+		assertFalse(gate.canReveal(3_799L, true))
+		assertTrue(gate.canReveal(3_800L, false))
+	}
+
+	@Test fun cancellationCannotArmAnotherPageOrARecreatedWindow() {
+		val first = MekarHandoff()
+		first.bind { error("stale page") }
+		first.cancelWait()
+		first.cancelWait()
+		first.bind { false }
+		assertFalse(first.waiting)
+		assertFalse(first.canReveal(4_000L, false))
+		assertTrue(first.canReveal(4_000L, true))
+		val recreated = MekarHandoff()
+		recreated.start(5_000L)
+		assertFalse(recreated.canReveal(5_900L, true))
+		recreated.bind { error("view destroyed") }
+		assertTrue(recreated.canReveal(6_000L, true))
+	}
+
 	@Test fun flowerDisappearsBeforeThePageShowsThrough() {
 		var lastFlower = 1f
 		var lastOverlay = 1f
