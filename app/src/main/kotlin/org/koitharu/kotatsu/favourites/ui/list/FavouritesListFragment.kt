@@ -91,9 +91,8 @@ import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.favourites.ui.container.FavouritesContainerFragment
 import org.koitharu.kotatsu.favourites.domain.DOWNLOADED_FAVOURITES_CATEGORY_ID
 import org.koitharu.kotatsu.favourites.domain.NormalTransferDestination
-import org.koitharu.kotatsu.favourites.domain.NormalTransferResult
+import org.koitharu.kotatsu.favourites.domain.TransferResult
 import org.koitharu.kotatsu.favourites.domain.PrivateTransferDestination
-import org.koitharu.kotatsu.favourites.domain.PrivateTransferResult
 import org.koitharu.kotatsu.favourites.domain.TransferSessionExpired
 import org.koitharu.kotatsu.favourites.domain.TransferFavouritesToPrivateUseCase
 import org.koitharu.kotatsu.favourites.groups.domain.LibraryGroup
@@ -129,6 +128,27 @@ import javax.inject.Inject
 import kotlin.math.roundToInt
 import androidx.appcompat.R as appcompatR
 import com.google.android.material.R as materialR
+
+internal fun AlertDialog.applyTransferPalette(palette: org.koitharu.kotatsu.core.ui.MiyorareViewPalette) {
+	findViewById<android.widget.TextView>(appcompatR.id.alertTitle)?.setTextColor(palette.onSurface)
+	findViewById<android.widget.TextView>(android.R.id.message)?.setTextColor(palette.onSurface)
+	for (which in listOf(DialogInterface.BUTTON_POSITIVE, DialogInterface.BUTTON_NEGATIVE)) {
+		getButton(which)?.apply {
+			setTextColor(palette.primary)
+			(background as? android.graphics.drawable.RippleDrawable)?.setColor(ColorStateList.valueOf(palette.surfaceContainerHigh))
+		}
+	}
+	listView?.apply {
+		setSelector(android.graphics.drawable.ColorDrawable(palette.surfaceContainerHigh))
+		addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+			for (i in 0 until childCount) {
+				val label = getChildAt(i) as? android.widget.TextView ?: continue
+				label.setTextColor(palette.onSurface)
+				(label as? android.widget.CheckedTextView)?.checkMarkTintList = ColorStateList.valueOf(palette.primary)
+			}
+		}
+	}
+}
 
 @AndroidEntryPoint
 class FavouritesListFragment : MangaListFragment() {
@@ -912,18 +932,18 @@ class FavouritesListFragment : MangaListFragment() {
 
 	private fun showMoveToPrivateDialog(ids: Set<Long>, mode: ActionMode?) {
 		if (ids.isEmpty()) return
-		MaterialAlertDialogBuilder(requireContext())
+		transferDialog()
 			.setTitle(R.string.private_transfer_title)
 			.setMessage(R.string.private_transfer_storage_note)
 			.setNegativeButton(android.R.string.cancel, null)
 			.setPositiveButton(R.string._continue) { _, _ ->
 				showPrivateTransferDestinationDialog(ids, mode)
 			}
-			.show()
+			.showWithPalette()
 	}
 
 	private fun showPrivateTransferDestinationDialog(ids: Set<Long>, mode: ActionMode?) {
-		MaterialAlertDialogBuilder(requireContext())
+		transferDialog()
 			.setTitle(R.string.private_transfer_title)
 			.setItems(
 				arrayOf(
@@ -939,7 +959,7 @@ class FavouritesListFragment : MangaListFragment() {
 				}
 			}
 			.setNegativeButton(android.R.string.cancel, null)
-			.show()
+			.showWithPalette()
 	}
 
 	private var pendingTransfer: (() -> Unit)? = null
@@ -972,7 +992,7 @@ class FavouritesListFragment : MangaListFragment() {
 		chooserLoad?.cancel()
 		chooserLoad = viewLifecycleScope.launch {
 			if (!viewLifecycleOwner.lifecycle.withResumed { access.isValid() }) return@launch
-			val categoriesResult = runCatchingCancellable { transferFavouritesToPrivateUseCase.getPrivateCategories() }
+			val categoriesResult = runCatchingCancellable { transferFavouritesToPrivateUseCase.getPrivateCategories(viewModel.transferType) }
 			if (!isResumed || !access.isValid()) return@launch
 			val categories = categoriesResult.getOrElse {
 				showPrivateOperationError(it, R.string.private_transfer_error)
@@ -983,7 +1003,7 @@ class FavouritesListFragment : MangaListFragment() {
 				return@launch
 			}
 			val selected = BooleanArray(categories.size)
-			val dialog = MaterialAlertDialogBuilder(requireContext())
+			val dialog = transferDialog()
 				.setTitle(R.string.private_transfer_choose_category_title)
 				.setMultiChoiceItems(categories.map { it.title }.toTypedArray(), selected) { _, which, checked ->
 					selected[which] = checked
@@ -998,12 +1018,23 @@ class FavouritesListFragment : MangaListFragment() {
 						Toast.makeText(requireContext(), R.string.private_transfer_select_category, Toast.LENGTH_SHORT).show()
 					} else {
 						mode?.finish()
-						startPrivateTransfer(ids, PrivateTransferDestination.PrivateCategories(targetIds))
+						startPrivateTransfer(ids, PrivateTransferDestination.PrivateCategories(targetIds, categories))
 					}
 				}
 				.create()
 			showTransferDialog(dialog, access)
 		}
+	}
+
+	private fun transferPalette() = requireContext().miyorareViewPalette(settings, visualEffectPreferences.level.value)
+
+	private fun transferDialog() = MaterialAlertDialogBuilder(requireContext()).apply {
+		background?.mutate()?.setTint(transferPalette().surface)
+	}
+
+	private fun AlertDialog.Builder.showWithPalette() = create().also {
+		it.show()
+		it.applyTransferPalette(transferPalette())
 	}
 
 	private fun showTransferDialog(dialog: AlertDialog, access: PrivateFavouritesSession.Access) {
@@ -1019,16 +1050,17 @@ class FavouritesListFragment : MangaListFragment() {
 			if (privateChooser === dialog) privateChooser = null
 		}
 		dialog.show()
+		dialog.applyTransferPalette(transferPalette())
 	}
 
 	private fun startPrivateTransfer(ids: Set<Long>, destination: PrivateTransferDestination) {
 		val access = transferSession.Access()
-		val progressDialog = MaterialAlertDialogBuilder(requireContext())
+		val progressDialog = transferDialog()
 			.setTitle(R.string.private_transfer_title)
 			.setMessage(getString(R.string.private_transfer_preparing, ids.size))
 			.setCancelable(false)
 			.create()
-		progressDialog.show()
+		showTransferDialog(progressDialog, access)
 		viewLifecycleScope.launch {
 			val result = runCatchingCancellable {
 				transferFavouritesToPrivateUseCase.transfer(ids, destination) { progress ->
@@ -1052,36 +1084,36 @@ class FavouritesListFragment : MangaListFragment() {
 		}
 	}
 
-	private fun showPrivateTransferResult(ids: Set<Long>, result: PrivateTransferResult, access: PrivateFavouritesSession.Access) {
-		val builder = MaterialAlertDialogBuilder(requireContext())
+	private fun showPrivateTransferResult(ids: Set<Long>, result: TransferResult, access: PrivateFavouritesSession.Access) {
+		val builder = transferDialog()
 			.setTitle(R.string.private_transfer_title)
 			.setNegativeButton(R.string.close, null)
 		if (result.isComplete) {
 			builder
 				.setMessage(getString(R.string.private_transfer_success, result.verifiedCount, result.sourceCount))
 				.setPositiveButton(R.string.private_transfer_remove_normal) { _, _ ->
-					if (access.isValid()) showRemoveMangaDialog(ids, mode = null, transferAccess = access)
+					if (access.isValid()) showRemoveMangaDialog(ids, mode = null, transferAccess = access, transfer = result)
 				}
 		} else {
-			builder.setMessage(getString(R.string.private_transfer_partial, result.verifiedCount, result.sourceCount))
+			builder.setMessage(getString(R.string.private_transfer_partial, result.verifiedCount, result.requestedCount))
 		}
 		showTransferDialog(builder.create(), access)
 	}
 
 	private fun showMoveToNormalDialog(ids: Set<Long>, mode: ActionMode?) {
 		if (ids.isEmpty()) return
-		MaterialAlertDialogBuilder(requireContext())
+		transferDialog()
 			.setTitle(R.string.normal_transfer_title)
 			.setMessage(R.string.normal_transfer_exposure_warning)
 			.setNegativeButton(android.R.string.cancel, null)
 			.setPositiveButton(R.string._continue) { _, _ ->
 				showNormalTransferDestinationDialog(ids, mode)
 			}
-			.show()
+			.showWithPalette()
 	}
 
 	private fun showNormalTransferDestinationDialog(ids: Set<Long>, mode: ActionMode?) {
-		MaterialAlertDialogBuilder(requireContext())
+		transferDialog()
 			.setTitle(R.string.normal_transfer_title)
 			.setItems(
 				arrayOf(
@@ -1097,14 +1129,14 @@ class FavouritesListFragment : MangaListFragment() {
 				}
 			}
 			.setNegativeButton(android.R.string.cancel, null)
-			.show()
+			.showWithPalette()
 	}
 
 	private fun showNormalCategoryChooser(ids: Set<Long>, mode: ActionMode?) {
 		val access = transferSession.Access()
 		chooserLoad?.cancel()
 		chooserLoad = viewLifecycleScope.launch {
-			val categoriesResult = runCatchingCancellable { transferFavouritesToPrivateUseCase.getNormalCategories() }
+			val categoriesResult = runCatchingCancellable { transferFavouritesToPrivateUseCase.getNormalCategories(viewModel.transferType) }
 			if (!isResumed || !access.isValid()) return@launch
 			val categories = categoriesResult.getOrElse {
 				showPrivateOperationError(it, R.string.normal_transfer_error)
@@ -1115,7 +1147,7 @@ class FavouritesListFragment : MangaListFragment() {
 				return@launch
 			}
 			val selected = BooleanArray(categories.size)
-			val dialog = MaterialAlertDialogBuilder(requireContext())
+			val dialog = transferDialog()
 				.setTitle(R.string.normal_transfer_choose_category_title)
 				.setMultiChoiceItems(categories.map { it.title }.toTypedArray(), selected) { _, which, checked ->
 					selected[which] = checked
@@ -1130,7 +1162,7 @@ class FavouritesListFragment : MangaListFragment() {
 						Toast.makeText(requireContext(), R.string.normal_transfer_select_category, Toast.LENGTH_SHORT).show()
 					} else {
 						mode?.finish()
-						startNormalTransfer(ids, NormalTransferDestination.NormalCategories(targetIds))
+						startNormalTransfer(ids, NormalTransferDestination.NormalCategories(targetIds, categories))
 					}
 				}
 				.create()
@@ -1140,12 +1172,12 @@ class FavouritesListFragment : MangaListFragment() {
 
 	private fun startNormalTransfer(ids: Set<Long>, destination: NormalTransferDestination) {
 		val access = transferSession.Access()
-		val progressDialog = MaterialAlertDialogBuilder(requireContext())
+		val progressDialog = transferDialog()
 			.setTitle(R.string.normal_transfer_title)
 			.setMessage(getString(R.string.normal_transfer_preparing, ids.size))
 			.setCancelable(false)
 			.create()
-		progressDialog.show()
+		showTransferDialog(progressDialog, access)
 		viewLifecycleScope.launch {
 			val result = runCatchingCancellable {
 				transferFavouritesToPrivateUseCase.transferToNormal(ids, destination) { progress ->
@@ -1161,7 +1193,7 @@ class FavouritesListFragment : MangaListFragment() {
 			if (progressDialog.isShowing) progressDialog.dismiss()
 			result.onSuccess { copy ->
 				viewLifecycleOwner.lifecycle.withResumed {
-					if (access.isValid()) showNormalTransferResult(ids, copy, access)
+					if (access.isValid()) showNormalTransferResult(copy, access)
 					else showPrivateOperationError(TransferSessionExpired(copy.sourceCount, ids.size), R.string.normal_transfer_error)
 				}
 			}
@@ -1169,8 +1201,8 @@ class FavouritesListFragment : MangaListFragment() {
 		}
 	}
 
-	private fun showNormalTransferResult(ids: Set<Long>, result: NormalTransferResult, access: PrivateFavouritesSession.Access) {
-		val builder = MaterialAlertDialogBuilder(requireContext())
+	private fun showNormalTransferResult(result: TransferResult, access: PrivateFavouritesSession.Access) {
+		val builder = transferDialog()
 			.setTitle(R.string.normal_transfer_title)
 			.setNegativeButton(R.string.close, null)
 		if (result.isComplete) {
@@ -1179,7 +1211,7 @@ class FavouritesListFragment : MangaListFragment() {
 				.setPositiveButton(R.string.normal_transfer_remove_private) { _, _ ->
 					if (!access.isValid()) return@setPositiveButton
 					viewLifecycleScope.launch {
-						runCatchingCancellable { transferFavouritesToPrivateUseCase.removeFromPrivate(ids) }
+						runCatchingCancellable { result.removeSource() }
 							.onSuccess {
 								viewModel.onRefresh()
 								Toast.makeText(requireContext(), R.string.normal_transfer_removed_private, Toast.LENGTH_SHORT).show()
@@ -1188,7 +1220,7 @@ class FavouritesListFragment : MangaListFragment() {
 					}
 				}
 		} else {
-			builder.setMessage(getString(R.string.normal_transfer_partial, result.verifiedCount, result.sourceCount))
+			builder.setMessage(getString(R.string.normal_transfer_partial, result.verifiedCount, result.requestedCount))
 		}
 		showTransferDialog(builder.create(), access)
 	}
@@ -1197,9 +1229,10 @@ class FavouritesListFragment : MangaListFragment() {
 		ids: Set<Long>,
 		mode: ActionMode?,
 		transferAccess: PrivateFavouritesSession.Access? = null,
+		transfer: TransferResult? = null,
 	) {
 		if (ids.isEmpty()) return
-		val dialog = MaterialAlertDialogBuilder(requireContext())
+		val dialog = transferDialog()
 			.setTitle(R.string.private_remove_title)
 			.setMessage(
 				resources.getQuantityString(R.plurals.favourites_remove_selected_count, ids.size, ids.size) +
@@ -1207,18 +1240,22 @@ class FavouritesListFragment : MangaListFragment() {
 			)
 			.setNegativeButton(android.R.string.cancel, null)
 			.setPositiveButton(R.string.delete) { _, _ ->
-				showRemoveMangaOptionsDialog(ids, mode, transferAccess)
+				showRemoveMangaOptionsDialog(ids, mode, transferAccess, transfer)
 			}
 			.create()
-		if (transferAccess == null) dialog.show() else showTransferDialog(dialog, transferAccess)
+		if (transferAccess == null) {
+			dialog.show()
+			dialog.applyTransferPalette(transferPalette())
+		} else showTransferDialog(dialog, transferAccess)
 	}
 
 	private fun showRemoveMangaOptionsDialog(
 		ids: Set<Long>,
 		mode: ActionMode?,
 		transferAccess: PrivateFavouritesSession.Access?,
+		transfer: TransferResult?,
 	) {
-		val dialog = MaterialAlertDialogBuilder(requireContext())
+		val dialog = transferDialog()
 			.setTitle(R.string.private_remove_title)
 			.setItems(
 				arrayOf(
@@ -1229,22 +1266,25 @@ class FavouritesListFragment : MangaListFragment() {
 				if (transferAccess?.isValid() == false) return@setItems
 				mode?.finish()
 				when (which) {
-					0 -> removeFavouritesOnly(ids, transferAccess != null)
-					1 -> removeFavouritesWithDownloads(ids, transferAccess)
+					0 -> removeFavouritesOnly(ids, transfer)
+					1 -> removeFavouritesWithDownloads(ids, transfer)
 				}
 			}
 			.setNegativeButton(android.R.string.cancel, null)
 			.create()
-		if (transferAccess == null) dialog.show() else showTransferDialog(dialog, transferAccess)
+		if (transferAccess == null) {
+			dialog.show()
+			dialog.applyTransferPalette(transferPalette())
+		} else showTransferDialog(dialog, transferAccess)
 	}
 
-	private fun removeFavouritesOnly(ids: Set<Long>, removeWholeNormal: Boolean) {
-		if (!removeWholeNormal) {
+	private fun removeFavouritesOnly(ids: Set<Long>, transfer: TransferResult?) {
+		if (transfer == null) {
 			viewModel.removeFromFavourites(ids)
 			return
 		}
 		viewLifecycleScope.launch {
-			runCatchingCancellable { transferFavouritesToPrivateUseCase.removeFromNormal(ids) }
+			runCatchingCancellable { transfer.removeSource() }
 				.onSuccess {
 					Toast.makeText(requireContext(), R.string.removed_from_favourites, Toast.LENGTH_SHORT).show()
 				}
@@ -1252,28 +1292,18 @@ class FavouritesListFragment : MangaListFragment() {
 		}
 	}
 
-	private fun removeFavouritesWithDownloads(ids: Set<Long>, transferAccess: PrivateFavouritesSession.Access?) {
-		// Do not trap the user behind a non-cancelable modal while storage is slow. Once destructive
-		// deletion is confirmed the file + membership sequence itself is non-cancellable, preventing
-		// navigation/view recreation from leaving the operation half-applied.
+	private fun removeFavouritesWithDownloads(ids: Set<Long>, transfer: TransferResult?) {
 		Toast.makeText(requireContext(), R.string.private_remove_downloads_progress, Toast.LENGTH_SHORT).show()
 		viewLifecycleScope.launch {
 			val result = runCatchingCancellable {
-				withContext(NonCancellable) {
-					if (transferAccess != null) {
-						var removed = 0
-						for ((index, id) in ids.withIndex()) {
-							if (!transferAccess.isValid()) throw TransferSessionExpired(index, ids.size)
-							removed += deleteLocalMangaUseCase(setOf(id), viewModel.favouriteSpace)
-						}
-						if (!transferAccess.isValid()) throw TransferSessionExpired(ids.size, ids.size)
-						transferFavouritesToPrivateUseCase.removeFromNormal(ids)
-						removed
-					} else {
-						val removedDownloads = deleteLocalMangaUseCase(ids, viewModel.favouriteSpace)
-						viewModel.removeFromFavouritesAndWait(ids)
-						removedDownloads
+				if (transfer != null) {
+					transfer.removeSource { id, verify ->
+						deleteLocalMangaUseCase(setOf(id), FavouriteSpace.NORMAL, beforeDelete = verify)
 					}
+				} else withContext(NonCancellable) {
+					val removedDownloads = deleteLocalMangaUseCase(ids, viewModel.favouriteSpace)
+					viewModel.removeFromFavouritesAndWait(ids)
+					removedDownloads
 				}
 			}
 			if (!isAdded) return@launch
@@ -1300,7 +1330,7 @@ class FavouritesListFragment : MangaListFragment() {
 		}
 		Toast.makeText(
 			requireContext(),
-			error.message?.takeIf { it.isNotBlank() } ?: getString(fallback),
+			getString(fallback),
 			Toast.LENGTH_LONG,
 		).show()
 	}

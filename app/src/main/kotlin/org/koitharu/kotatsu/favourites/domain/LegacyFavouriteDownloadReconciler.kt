@@ -83,7 +83,7 @@ class LegacyFavouriteDownloadReconciler @Inject constructor(
 			val roots = readable.map { File(it, LocalMangaOutput.DOWNLOADS_DIR_NAME) }
 			if (roots.isEmpty()) continue
 			val candidates = favouritesBySpace.getValue(space)
-			val knownIds = downloadedContentClassifier.getKnownDownloadedIds(space, candidates.map { it.id })
+			val knownIds = downloadedContentClassifier.getDownloadedIds(space, candidates.map { it.id })
 			val otherSpace = if (space == FavouriteSpace.NORMAL) FavouriteSpace.PRIVATE else FavouriteSpace.NORMAL
 			for (candidate in candidates) {
 				// Current downloads already have authoritative ownership; never parse them during repair.

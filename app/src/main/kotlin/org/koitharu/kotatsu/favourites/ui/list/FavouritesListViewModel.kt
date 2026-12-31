@@ -169,6 +169,7 @@ class FavouritesListViewModel @Inject constructor(
 	)
 	private val isContextSearch = savedStateHandle.contains(FavouriteContextSearch.EXTRA) ||
 		savedStateHandle.get<Boolean>(FavouriteContextSearch.REQUESTED) == true
+	internal val transferType get() = shelfType.value
 	private val shelfType = if (!isContextSearch) contentTypeStore.selectedType(favouriteSpace) else {
 		val requested = if (savedStateHandle.get<Boolean>(FavouritesActivity.EXTRA_CONTEXT_SEARCH_NOVEL) == true) {
 			FavouriteContentType.NOVEL
@@ -1468,7 +1469,7 @@ class FavouritesListViewModel @Inject constructor(
 		} else {
 			"favourites.manga_id"
 		}
-		val scopedDownloadedCondition = downloadedContentClassifier.getDownloadedCondition(favouriteSpace, mangaIdColumn)
+		val scopedDownloadedCondition = downloadedContentClassifier.favouriteCondition(favouriteSpace, mangaIdColumn)
 		val anyDownloadedCondition = downloadedContentClassifier.getAnyDownloadedCondition(mangaIdColumn)
 		return filters.mapTo(LinkedHashSet(filters.size)) { option ->
 			when {
