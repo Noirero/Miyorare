@@ -152,12 +152,19 @@ class DiscoveryNavigationRuntimeTest {
 		PreferenceManager.getDefaultSharedPreferences(app).edit().putBoolean(AppSettings.KEY_TRACKER_ENABLED, true).commit()
 	}
 	@After fun cleanup() {
-		val edit = PreferenceManager.getDefaultSharedPreferences(app).edit().clear()
+		val prefs = PreferenceManager.getDefaultSharedPreferences(app)
+		val edit = prefs.edit().clear()
 		for ((key, value) in previous) when (value) {
 			is String -> edit.putString(key, value); is Boolean -> edit.putBoolean(key, value); is Int -> edit.putInt(key, value); is Long -> edit.putLong(key, value); is Float -> edit.putFloat(key, value)
 			is Set<*> -> { @Suppress("UNCHECKED_CAST") edit.putStringSet(key, value as Set<String>) }
 		}
-		edit.commit()
+		assertTrue(edit.commit())
+		val appearance = setOf(
+			MiyorareAppearance.KEY_DESIGN_STYLE, MiyorareAppearance.KEY_THEME_PRESET,
+			MiyorareAppearance.KEY_MODERN_PALETTE_SOURCE, MiyorareAppearance.KEY_CUSTOM_ACCENT,
+			MiyorareAppearance.KEY_CUSTOM_BACKGROUND_COLOR_SYNC, AppSettings.KEY_NORMAL_NAV_LAYOUT,
+		)
+		assertEquals(previous.filterKeys { it in appearance }, prefs.all.filterKeys { it in appearance })
 	}
 	private fun launch() = ActivityScenario.launch<MainActivity>(Intent(app, MainActivity::class.java))
 	private fun showHub(scenario: ActivityScenario<MainActivity>) {
@@ -929,6 +936,7 @@ class DiscoveryNavigationRuntimeTest {
 			.putString(AppSettings.KEY_NORMAL_NAV_LAYOUT, BottomNavLayout.BELOW.name).commit())
 		val instrumentation = InstrumentationRegistry.getInstrumentation()
 		val previousNight = AppCompatDelegate.getDefaultNightMode()
+		val previousUiMode = app.resources.configuration.uiMode
 		try {
 			for (dark in listOf(false, true)) {
 				instrumentation.runOnMainSync {
@@ -938,6 +946,7 @@ class DiscoveryNavigationRuntimeTest {
 			}
 		} finally {
 			instrumentation.restoreDefaultNightMode(previousNight)
+			assertEquals(previousUiMode, app.resources.configuration.uiMode)
 		}
 	}
 
@@ -1026,17 +1035,65 @@ class DiscoveryNavigationRuntimeTest {
 				val option = app.getString(R.string.nav_layout_below)
 				compose.waitUntil(10000) { compose.onAllNodesWithContentDescription(option).fetchSemanticsNodes().isNotEmpty() }
 				compose.onNodeWithText(app.getString(R.string.nav_layout_restore)).performScrollTo()
-				val row = compose.onNodeWithContentDescription(option).assertIsSelected().fetchSemanticsNode().boundsInWindow
-				// The 60 dp tabs are centered inside the 88 dp preview at the bottom of the option.
-				val density = app.resources.displayMetrics.density
-				val top = row.bottom - 74 * density
-				val bottom = row.bottom - 14 * density
-				writeNavigationCapture("layout-picker-$preset-$mode") { bitmap ->
+				val choice = compose.onNodeWithContentDescription(option).assertIsSelected()
+				lateinit var window: Window
+				scenario.onActivity { window = it.window }
+				val name = "layout-picker-$preset-$mode"
+				val position = settledPickerPosition(window, choice)
+				writeNavigationCapture(name, window) { bitmap ->
+					val after = pickerPosition(window, choice)
+					Log.i("NavigationPicker", "$name before=$position after=$after size=${bitmap.width}x${bitmap.height}")
+					assertEquals("Picker moved during $name", position, after)
+					val row = position.row
+					// The 60 dp tabs are centered inside the 88 dp preview at the bottom of the option.
+					val density = app.resources.displayMetrics.density
+					val top = row.bottom - 74 * density
+					val bottom = row.bottom - 14 * density
 					assertTabInk(bitmap, SlotRect(row.left, top, row.left + row.width / 3, bottom), selected)
 					assertTabInk(bitmap, SlotRect(row.left + row.width / 3, top, row.right - row.width / 3, bottom), inactive)
 				}
 			}
 		}
+	}
+
+	private data class PickerPosition(val scroll: Float, val row: SlotRect)
+
+	private fun pickerPosition(window: Window, choice: SemanticsNodeInteraction): PickerPosition {
+		val node = choice.assertIsDisplayed().fetchSemanticsNode()
+		return compose.runOnIdle {
+			val range = generateSequence(node.parent) { it.parent }.firstNotNullOf {
+				it.config.getOrNull(SemanticsProperties.VerticalScrollAxisRange)
+			}
+			val row = node.boundsInWindow
+			// Older Android versions capture the entire display, including the window offset.
+			val bounds = if (Build.VERSION.SDK_INT >= 34) row else {
+				val decor = window.decorView
+				val screen = IntArray(2).also(decor::getLocationOnScreen)
+				val local = IntArray(2).also(decor::getLocationInWindow)
+				row.translate((screen[0] - local[0]).toFloat(), (screen[1] - local[1]).toFloat())
+			}
+			PickerPosition(range.value(), bounds)
+		}
+	}
+
+	private fun settledPickerPosition(window: Window, choice: SemanticsNodeInteraction): PickerPosition {
+		if (Build.VERSION.SDK_INT < 29) return pickerPosition(window, choice)
+		var position: PickerPosition? = null
+		// Compare two committed frames: the app bar can move the row even at a fixed scroll value.
+		compose.waitUntil(10_000) {
+			val committed = CountDownLatch(1)
+			compose.runOnIdle {
+				val decor = window.decorView
+				check(decor.isHardwareAccelerated && decor.isAttachedToWindow)
+				decor.viewTreeObserver.registerFrameCommitCallback { committed.countDown() }
+				decor.invalidate()
+			}
+			assertTrue("No committed Settings frame at $position", committed.await(10, TimeUnit.SECONDS))
+			val before = position
+			position = pickerPosition(window, choice)
+			position == before
+		}
+		return checkNotNull(position)
 	}
 
 	private fun assertTabInk(bitmap: android.graphics.Bitmap, slot: SlotRect, ink: Int) {
@@ -2351,11 +2408,18 @@ class DiscoveryNavigationRuntimeTest {
 		writeNavigationCapture(name)
 	}
 
-	private fun writeNavigationCapture(name: String, verify: ((android.graphics.Bitmap) -> Unit)? = null) {
+	private fun writeNavigationCapture(
+		name: String,
+		window: Window? = null,
+		verify: ((android.graphics.Bitmap) -> Unit)? = null,
+	) {
 		if (android.os.Build.VERSION.SDK_INT < 29) return
 		val instrumentation = InstrumentationRegistry.getInstrumentation()
 		instrumentation.waitForIdleSync()
-		val bitmap = checkNotNull(instrumentation.uiAutomation.takeScreenshot())
+		// Window capture flushes pending compositor transactions and matches boundsInWindow.
+		val bitmap = checkNotNull(if (window != null && Build.VERSION.SDK_INT >= 34) {
+			instrumentation.uiAutomation.takeScreenshot(window)
+		} else instrumentation.uiAutomation.takeScreenshot())
 		try {
 			val resolver = app.contentResolver
 			val path = "Download/miyorare-navigation-motion/"
