@@ -121,8 +121,14 @@ class LegacyFavouriteDownloadReconciler @Inject constructor(
 			recovered
 		} else {
 			val roots = readable.map { File(it, LocalMangaOutput.DOWNLOADS_DIR_NAME) }
-			val files = index?.let { LocalMangaOutput.maintenanceCandidates(readable.single(), remote, it) }
-			localMangaRepository.findSavedMangaIndexedByTitle(remote, roots, space, files) ?: return false
+			when {
+				index != null -> {
+					val files = LocalMangaOutput.maintenanceCandidates(readable.single(), remote, index)
+					localMangaRepository.findSavedMangaIndexedByTitle(remote, roots, space, files)
+				}
+				space == FavouriteSpace.NORMAL -> localMangaRepository.findSavedMangaIndexedByTitle(remote, roots)
+				else -> localMangaRepository.findSavedMangaIndexedByTitle(remote, roots, space)
+			} ?: return false
 		}
 		val path = linked.file.canonicalPath
 		if (index != null && !localMangaRepository.acceptsDownload(remote, space, linked.file)) return false
