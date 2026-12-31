@@ -151,6 +151,7 @@ import org.koitharu.kotatsu.reader.ui.epub.translation.NovelTranslationSelection
 import org.koitharu.kotatsu.reader.ui.epub.translation.NovelTranslationSettings
 import org.koitharu.kotatsu.reader.ui.epub.translation.NovelTranslationSheetState
 import org.koitharu.kotatsu.reader.ui.epub.translation.translationFeedback
+import org.koitharu.kotatsu.reader.ui.epub.translation.retrySeconds
 import org.koitharu.kotatsu.reader.ui.tts.ReaderTts
 import org.koitharu.kotatsu.reader.ui.pager.BaseReaderAdapter
 import org.koitharu.kotatsu.reader.ui.pager.BaseReaderFragment
@@ -497,6 +498,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			fragment = this,
 			httpClient = httpClient,
 			state = translationSheetState(chapter),
+			chapterSource = { sourceText(chapter).toString() },
 			mangaId = mangaId,
 			pagedReader = pagerView != null,
 			onRestoreOriginal = ::restoreOriginalTranslation,
@@ -706,22 +708,18 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 								if (!automatic) {
 									withContext(Dispatchers.Main) {
 										if (generation == translationGeneration && isAdded) {
-											when (progress) {
-												is NovelTranslationProgress.Translating -> updateTranslationStatus(
-													getString(
-														R.string.epub_translate_translating_progress,
-														progress.completedSegments,
-														progress.totalSegments,
-													),
-												)
-												is NovelTranslationProgress.WaitingToRetry -> updateTranslationStatus(
-													getString(
-														R.string.epub_translate_translating_progress,
-														progress.completedSegments,
-														progress.totalSegments,
-													),
+											val status = if (selection.engine == NovelTranslationEngineKind.AI &&
+												progress is NovelTranslationProgress.WaitingToRetry && progress.failure.statusCode == 429
+											) {
+												getString(R.string.novel_translation_retry_wait, progress.delayMillis.retrySeconds())
+											} else {
+												getString(
+													R.string.epub_translate_translating_progress,
+													progress.completedSegments,
+													progress.totalSegments,
 												)
 											}
+											updateTranslationStatus(status)
 										}
 									}
 								}

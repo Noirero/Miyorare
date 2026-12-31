@@ -7,9 +7,6 @@
             android:exported="true"
             android:process=":cold_rpc_fixture" />
         <activity
-            android:name="org.koitharu.kotatsu.core.network.vpn.lab.SecondVpnConsentActivity"
-            android:exported="true" />
-        <activity
             android:name="org.koitharu.kotatsu.local.library.CoverFixtureGrantActivity"
             android:exported="true" />
         <provider

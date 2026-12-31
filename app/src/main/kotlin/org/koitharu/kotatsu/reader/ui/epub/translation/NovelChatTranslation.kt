@@ -25,6 +25,26 @@ internal enum class ChatProblem(val messageId: Int) {
 internal class ChatReplyFailure(val status: Int, val kind: ChatBody, val reason: ChatProblem) :
 	NovelTranslationException("HTTP $status $kind $reason")
 
+internal fun Response.readClaudeTranslation(): String {
+	fun fail(reason: ChatProblem): Nothing = throw ChatReplyFailure(code, ChatBody.JSON, reason)
+	val root = try {
+		Json.parseToJsonElement(body.string()) as? JsonObject
+	} catch (_: IllegalArgumentException) {
+		fail(ChatProblem.MALFORMED)
+	} ?: fail(ChatProblem.MALFORMED)
+	if ("error" in root && root["error"] != JsonNull) fail(ChatProblem.PROVIDER_ERROR)
+	// This Messages request specifies neither stop sequences nor tools.
+	if ((root["stop_reason"] as? JsonPrimitive)?.content != "end_turn") fail(ChatProblem.INCOMPLETE)
+	val blocks = root["content"] as? JsonArray ?: fail(ChatProblem.NO_TEXT)
+	return blocks.joinToString("") { block ->
+		val part = block as? JsonObject ?: fail(ChatProblem.MALFORMED)
+		if ((part["type"] as? JsonPrimitive)?.content != "text") return@joinToString ""
+		val text = part["text"] as? JsonPrimitive
+		if (text == null || !text.isString) fail(ChatProblem.MALFORMED)
+		text.content
+	}.trim().ifEmpty { fail(ChatProblem.NO_TEXT) }
+}
+
 internal fun Response.readChatTranslation(): String {
 	val reader = body.charStream().buffered()
 	val first = generateSequence { reader.readLine() }

@@ -20,6 +20,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import okhttp3.Interceptor
+import okhttp3.Response
 
 /** Output-affecting provider identity. Raw endpoint/model data is reduced to a digest before storage. */
 data class NovelTranslationProviderSemanticIdentity(
@@ -79,10 +81,15 @@ interface NovelTranslationResultCache {
 		keys.forEach { key -> read(key)?.let { put(key, it) } }
 	}
 
-	suspend fun writeMany(values: Map<NovelTranslationSemanticKey, String>): Int {
-		var stored = 0
-		values.forEach { (key, value) -> if (write(key, value)) stored++ }
-		return stored
+	/** Return only entries worth retrying. Successful and permanently ineligible entries leave the queue. */
+	suspend fun writeMany(values: Map<NovelTranslationSemanticKey, String>): Set<NovelTranslationSemanticKey> = buildSet {
+		values.forEach { (key, value) ->
+			try {
+				if (!write(key, value)) add(key)
+			} catch (_: IOException) {
+				add(key)
+			}
+		}
 	}
 }
 
@@ -95,7 +102,7 @@ object NoOpNovelTranslationResultCache : NovelTranslationResultCache {
 	override suspend fun read(key: NovelTranslationSemanticKey): String? = null
 	override suspend fun write(key: NovelTranslationSemanticKey, translatedText: String): Boolean = false
 	override suspend fun readMany(keys: Collection<NovelTranslationSemanticKey>) = emptyMap<NovelTranslationSemanticKey, String>()
-	override suspend fun writeMany(values: Map<NovelTranslationSemanticKey, String>) = 0
+	override suspend fun writeMany(values: Map<NovelTranslationSemanticKey, String>) = emptySet<NovelTranslationSemanticKey>()
 }
 
 internal class NovelTranslationCacheCorruptionException(
@@ -144,15 +151,15 @@ class NovelTranslationSemanticCache internal constructor(
 		}
 	}
 
-	override suspend fun writeMany(values: Map<NovelTranslationSemanticKey, String>): Int = withContext(Dispatchers.IO) {
+	override suspend fun writeMany(values: Map<NovelTranslationSemanticKey, String>): Set<NovelTranslationSemanticKey> = withContext(Dispatchers.IO) {
 		mutex.withLock {
 			initializeLocked()
-			var stored = 0
-			values.forEach { (key, value) ->
-				val bytes = value.toByteArray(Charsets.UTF_8)
-				if (bytes.isNotEmpty() && bytes.size <= MAX_ENTRY_BYTES && writeLocked(key, bytes)) stored++
+			buildSet {
+				values.forEach { (key, value) ->
+					val bytes = value.toByteArray(Charsets.UTF_8)
+					if (bytes.isNotEmpty() && bytes.size <= MAX_ENTRY_BYTES && !writeLocked(key, bytes)) add(key)
+				}
 			}
-			stored
 		}
 	}
 
@@ -216,7 +223,11 @@ class NovelTranslationSemanticCache internal constructor(
 			touchLocked(target)
 			return true
 		}
-		val temporary = File.createTempFile("translation-", PARTIAL_SUFFIX, directory)
+		val temporary = try {
+			File.createTempFile("translation-", PARTIAL_SUFFIX, directory)
+		} catch (_: IOException) {
+			return false
+		}
 		return try {
 			temporary.outputStream().use { stream ->
 				val output = DataOutputStream(stream)
@@ -380,6 +391,50 @@ class NovelTranslationSingleFlight(
 	}
 }
 
+internal fun Long.retrySeconds(): Long = this / 1000L + if (this % 1000L == 0L) 0L else 1L
+
+/** Share a provider's pause across catalog, manual and automatic requests, including queued work. */
+internal class NovelTranslationRateLimits(
+	private val elapsedMillis: () -> Long = { System.nanoTime() / 1_000_000L },
+	private val wallMillis: () -> Long = System::currentTimeMillis,
+) : Interceptor {
+	private data class Pause(val start: Long, val duration: Long) {
+		fun remaining(now: Long) = duration - (now - start)
+	}
+
+	private val pauses = mutableMapOf<String, Pause>()
+
+	override fun intercept(chain: Interceptor.Chain): Response {
+		val request = chain.request()
+		val url = request.url
+		// All AI routes append one path component except Chat Completions.
+		val base = url.encodedPath.removeSuffix("/chat/completions")
+			.takeIf { it != url.encodedPath } ?: url.encodedPath.substringBeforeLast('/')
+		val endpoint = novelTranslationDigest(url.scheme, url.host, url.port.toString(), base)
+		synchronized(pauses) {
+			val remaining = pauses[endpoint]?.remaining(elapsedMillis()) ?: 0L
+			if (remaining > 0L) throw NovelTranslationFailure(
+				category = NovelTranslationFailureCategory.CIRCUIT_OPEN,
+				statusCode = 429,
+				retryAfter = remaining.retrySeconds().toString(),
+				message = "Translation endpoint is cooling down",
+			)
+			pauses.remove(endpoint)
+		}
+		val response = chain.proceed(request)
+		if (response.code == 429) {
+			val delay = parseRetryAfterMillis(response.header("Retry-After"), wallMillis()) ?: DEFAULT_TRANSLATION_BACKOFF_MS
+			synchronized(pauses) {
+				val now = elapsedMillis()
+				pauses.entries.removeAll { it.value.remaining(now) <= 0L }
+				// A second in-flight response must never shorten an existing pause.
+				if (delay > (pauses[endpoint]?.remaining(now) ?: 0L)) pauses[endpoint] = Pause(now, delay)
+			}
+		}
+		return response
+	}
+}
+
 enum class NovelTranslationCircuitState { CLOSED, OPEN, HALF_OPEN }
 
 class NovelTranslationCircuitBreaker(
@@ -524,6 +579,7 @@ class NovelTranslationReliabilityServices(
 
 /** Process-shared reliability state; disk results survive process/Reader recreation independently. */
 object NovelTranslationProcessReliability {
+	internal val rateLimits = NovelTranslationRateLimits()
 	private val singleFlight = NovelTranslationSingleFlight()
 	private val circuitBreaker = NovelTranslationCircuitBreaker()
 	private val diagnostics = NovelTranslationDiagnostics()
