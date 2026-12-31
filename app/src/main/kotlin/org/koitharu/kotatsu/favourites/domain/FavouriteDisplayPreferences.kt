@@ -2,14 +2,26 @@ package org.koitharu.kotatsu.favourites.domain
 
 import android.content.Context
 import android.util.AtomicFile
+import android.widget.Toast
 import androidx.core.content.edit
 import androidx.preference.PreferenceManager
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.jsonObject
+import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.prefs.ListMode
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
@@ -30,17 +42,17 @@ enum class FavouriteCategoryNavigationMode(
 /**
  * Display-only preferences for the Favourites screen.
  *
- * Manga and Novel deliberately keep separate snapshots so changing a grid, card overlay or
- * category-tab option on one shelf never changes the other shelf. Existing global list settings are
- * only used as migration defaults; after a shelf is changed its values are stored independently.
+ * Normal retains the original per-type keys. Private starts with both effective layouts once,
+ * before either shelf can be edited, and keeps subsequent changes outside portable preferences.
  */
 @Singleton
 class FavouriteDisplayPreferences @Inject constructor(
-	@ApplicationContext context: Context,
+	@ApplicationContext private val context: Context,
 	private val appSettings: AppSettings,
 	private val contentTypeStore: FavouriteContentTypeStore,
 ) {
 
+	@Serializable
 	data class Options(
 		val listMode: ListMode,
 		val gridColumns: Int,
@@ -54,6 +66,10 @@ class FavouriteDisplayPreferences @Inject constructor(
 		val showContinueReading: Boolean,
 		val showCategoryTabs: Boolean,
 		val showCategoryCounts: Boolean,
+		// Local previously used the legacy list mode, global scale and automatic columns.
+		val localListMode: ListMode,
+		val localGridSize: Int,
+		val localGridColumns: Int?,
 	)
 
 	private val prefs = PreferenceManager.getDefaultSharedPreferences(context)
@@ -65,8 +81,11 @@ class FavouriteDisplayPreferences @Inject constructor(
 	)
 
 	fun menuSetCollapsed(space: FavouriteSpace): StateFlow<Boolean> = menuSetStates.getValue(space).asStateFlow()
-	private val mutableState = MutableStateFlow(loadAll())
-	val state: StateFlow<Map<FavouriteContentType, Options>> = mutableState.asStateFlow()
+	private val normal = MutableStateFlow(FavouriteContentType.entries.associateWith(::load))
+	private val privateFile = AtomicFile(File(context.noBackupFilesDir, PRIVATE_DISPLAY_FILE))
+	private val writer = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
+	private val privateLayouts = MutableStateFlow(loadPrivateLayouts())
+	private var lastWrite: Job? = null
 	private val mutableCategoryNavigationMode = MutableStateFlow(loadCategoryNavigationMode())
 	val categoryNavigationMode: StateFlow<FavouriteCategoryNavigationMode> =
 		mutableCategoryNavigationMode.asStateFlow()
@@ -79,58 +98,72 @@ class FavouriteDisplayPreferences @Inject constructor(
 		migrateLegacyHiddenVirtualCategoryIds()
 	}
 
-	fun observe(type: FavouriteContentType) = state
-		.map { it.getValue(type) }
-		.distinctUntilChanged()
+	fun state(space: FavouriteSpace): StateFlow<Map<FavouriteContentType, Options>> = when (space) {
+		FavouriteSpace.NORMAL -> normal
+		FavouriteSpace.PRIVATE -> privateLayouts
+	}
 
-	fun current(type: FavouriteContentType): Options = state.value.getValue(type)
+	fun current(type: FavouriteContentType, space: FavouriteSpace = FavouriteSpace.NORMAL): Options =
+		state(space).value.getValue(type)
 
 	fun currentHiddenVirtualCategoryIds(space: FavouriteSpace, type: FavouriteContentType): Set<Long> =
 		hiddenVirtualCategoryIds.value[space]?.get(type).orEmpty()
 
-	fun setListMode(type: FavouriteContentType, value: ListMode) = update(type) { copy(listMode = value) }
+	fun setListMode(type: FavouriteContentType, value: ListMode, space: FavouriteSpace = FavouriteSpace.NORMAL) =
+		update(space, type) { copy(listMode = value) }
 
-	fun setGridColumns(type: FavouriteContentType, value: Int) = update(type) {
+	fun setLocalListMode(type: FavouriteContentType, value: ListMode, space: FavouriteSpace) =
+		update(space, type) { copy(localListMode = value) }
+
+	fun setLocalGridSize(type: FavouriteContentType, value: Int, space: FavouriteSpace) = update(space, type) {
+		copy(localGridSize = value.coerceIn(MIN_GRID_SIZE, MAX_GRID_SIZE))
+	}
+
+	fun setLocalGridColumns(type: FavouriteContentType, value: Int?, space: FavouriteSpace) = update(space, type) {
+		copy(localGridColumns = value?.coerceIn(MIN_GRID_COLUMNS, MAX_GRID_COLUMNS))
+	}
+
+	fun setGridColumns(type: FavouriteContentType, value: Int, space: FavouriteSpace = FavouriteSpace.NORMAL) = update(space, type) {
 		copy(gridColumns = value.coerceIn(MIN_GRID_COLUMNS, MAX_GRID_COLUMNS))
 	}
 
-	fun setGridSize(type: FavouriteContentType, value: Int) = update(type) {
+	fun setGridSize(type: FavouriteContentType, value: Int, space: FavouriteSpace = FavouriteSpace.NORMAL) = update(space, type) {
 		copy(gridSize = value.coerceIn(MIN_GRID_SIZE, MAX_GRID_SIZE))
 	}
 
-	fun setTitleOverCover(type: FavouriteContentType, value: Boolean) = update(type) {
+	fun setTitleOverCover(type: FavouriteContentType, value: Boolean, space: FavouriteSpace = FavouriteSpace.NORMAL) = update(space, type) {
 		copy(titleOverCover = value)
 	}
 
-	fun setGridSpacingIncreased(type: FavouriteContentType, value: Boolean) = update(type) {
+	fun setGridSpacingIncreased(type: FavouriteContentType, value: Boolean, space: FavouriteSpace = FavouriteSpace.NORMAL) = update(space, type) {
 		copy(gridSpacingIncreased = value)
 	}
 
-	fun setShowDownloaded(type: FavouriteContentType, value: Boolean) = update(type) {
+	fun setShowDownloaded(type: FavouriteContentType, value: Boolean, space: FavouriteSpace = FavouriteSpace.NORMAL) = update(space, type) {
 		copy(showDownloaded = value)
 	}
 
-	fun setShowUnread(type: FavouriteContentType, value: Boolean) = update(type) {
+	fun setShowUnread(type: FavouriteContentType, value: Boolean, space: FavouriteSpace = FavouriteSpace.NORMAL) = update(space, type) {
 		copy(showUnread = value)
 	}
 
-	fun setShowLocalSource(type: FavouriteContentType, value: Boolean) = update(type) {
+	fun setShowLocalSource(type: FavouriteContentType, value: Boolean, space: FavouriteSpace = FavouriteSpace.NORMAL) = update(space, type) {
 		copy(showLocalSource = value)
 	}
 
-	fun setShowLanguage(type: FavouriteContentType, value: Boolean) = update(type) {
+	fun setShowLanguage(type: FavouriteContentType, value: Boolean, space: FavouriteSpace = FavouriteSpace.NORMAL) = update(space, type) {
 		copy(showLanguage = value)
 	}
 
-	fun setShowContinueReading(type: FavouriteContentType, value: Boolean) = update(type) {
+	fun setShowContinueReading(type: FavouriteContentType, value: Boolean, space: FavouriteSpace = FavouriteSpace.NORMAL) = update(space, type) {
 		copy(showContinueReading = value)
 	}
 
-	fun setShowCategoryTabs(type: FavouriteContentType, value: Boolean) = update(type) {
+	fun setShowCategoryTabs(type: FavouriteContentType, value: Boolean, space: FavouriteSpace = FavouriteSpace.NORMAL) = update(space, type) {
 		copy(showCategoryTabs = value)
 	}
 
-	fun setShowCategoryCounts(type: FavouriteContentType, value: Boolean) = update(type) {
+	fun setShowCategoryCounts(type: FavouriteContentType, value: Boolean, space: FavouriteSpace = FavouriteSpace.NORMAL) = update(space, type) {
 		copy(showCategoryCounts = value)
 	}
 
@@ -220,13 +253,85 @@ class FavouriteDisplayPreferences @Inject constructor(
 		}
 	}
 
-	private inline fun update(type: FavouriteContentType, transform: Options.() -> Options) {
-		val next = current(type).transform()
-		persist(type, next)
-		mutableState.value = mutableState.value.toMutableMap().apply { put(type, next) }
+	@Synchronized
+	private fun update(space: FavouriteSpace, type: FavouriteContentType, transform: Options.() -> Options) {
+		val current = current(type, space)
+		val next = current.transform()
+		if (space == FavouriteSpace.NORMAL) {
+			persist(type, next)
+			normal.value = normal.value + (type to next)
+		} else if (next != current) {
+			val snapshot = privateLayouts.value + (type to next)
+			privateLayouts.value = snapshot
+			// A drag can emit many sizes. Serialize writes and skip superseded snapshots.
+			lastWrite = writer.launch {
+				if (privateLayouts.value === snapshot && !writePrivateLayouts(snapshot)) {
+					showSaveError()
+				}
+			}
+		}
 	}
 
-	private fun loadAll(): Map<FavouriteContentType, Options> = FavouriteContentType.entries.associateWith(::load)
+	internal suspend fun awaitPrivateWrites() = synchronized(this) { lastWrite }?.join()
+
+	private suspend fun showSaveError() = withContext(Dispatchers.Main) {
+		Toast.makeText(context, R.string.favourites_layout_save_failed, Toast.LENGTH_LONG).show()
+	}
+
+	private fun loadPrivateLayouts(): Map<FavouriteContentType, Options> {
+		val saved: Map<String, JsonElement> = try {
+			Json.parseToJsonElement(privateFile.readFully().decodeToString()).jsonObject
+		} catch (_: java.io.FileNotFoundException) {
+			emptyMap()
+		} catch (_: IOException) {
+			return FavouriteContentType.entries.associateWith { defaultLayout() }
+		} catch (_: IllegalArgumentException) {
+			return FavouriteContentType.entries.associateWith { defaultLayout() }
+		}
+		val layouts = FavouriteContentType.entries.associateWith { type ->
+			val entry = saved[type.name] ?: return@associateWith normal.value.getValue(type)
+			try {
+				val layout = Json.decodeFromJsonElement<Options>(entry)
+				layout.copy(
+					gridColumns = layout.gridColumns.coerceIn(MIN_GRID_COLUMNS, MAX_GRID_COLUMNS),
+					gridSize = layout.gridSize.coerceIn(MIN_GRID_SIZE, MAX_GRID_SIZE),
+					localGridColumns = layout.localGridColumns?.coerceIn(MIN_GRID_COLUMNS, MAX_GRID_COLUMNS),
+					localGridSize = layout.localGridSize.coerceIn(MIN_GRID_SIZE, MAX_GRID_SIZE),
+				)
+			} catch (_: IllegalArgumentException) {
+				defaultLayout()
+			}
+		}
+		if (layouts.keys.any { it.name !in saved } && !writePrivateLayouts(layouts)) {
+			writer.launch { showSaveError() }
+		}
+		return layouts
+	}
+
+	private fun defaultLayout() = Options(
+		listMode = ListMode.GRID, gridColumns = DEFAULT_GRID_COLUMNS, gridSize = 100,
+		titleOverCover = true, gridSpacingIncreased = false, showDownloaded = true, showUnread = true,
+		showLocalSource = true, showLanguage = true, showContinueReading = false,
+		showCategoryTabs = true, showCategoryCounts = true,
+		localListMode = ListMode.GRID, localGridSize = 100, localGridColumns = null,
+	)
+
+	private fun writePrivateLayouts(layouts: Map<FavouriteContentType, Options>): Boolean {
+		val bytes = Json.encodeToString(layouts.mapKeys { it.key.name }).encodeToByteArray()
+		val output = try {
+			privateFile.startWrite()
+		} catch (_: IOException) {
+			return false
+		}
+		return try {
+			output.write(bytes)
+			privateFile.finishWrite(output)
+			privateFile.readFully().contentEquals(bytes)
+		} catch (_: IOException) {
+			privateFile.failWrite(output)
+			false
+		}
+	}
 
 	private fun loadCategoryNavigationMode(): FavouriteCategoryNavigationMode = runCatching {
 		FavouriteCategoryNavigationMode.valueOf(
@@ -301,6 +406,13 @@ class FavouriteDisplayPreferences @Inject constructor(
 			showContinueReading = prefs.getBoolean(prefix + KEY_SHOW_CONTINUE_READING, false),
 			showCategoryTabs = prefs.getBoolean(prefix + KEY_SHOW_CATEGORY_TABS, true),
 			showCategoryCounts = prefs.getBoolean(prefix + KEY_SHOW_CATEGORY_COUNTS, true),
+			localListMode = runCatching {
+				ListMode.valueOf(prefs.getString(prefix + KEY_LOCAL_LIST_MODE, null).orEmpty())
+			}.getOrDefault(fallbackMode),
+			localGridSize = prefs.getInt(prefix + KEY_LOCAL_GRID_SIZE, appSettings.gridSize)
+				.coerceIn(MIN_GRID_SIZE, MAX_GRID_SIZE),
+			localGridColumns = prefs.getInt(prefix + KEY_LOCAL_GRID_COLUMNS, 0)
+				.takeIf { it in MIN_GRID_COLUMNS..MAX_GRID_COLUMNS },
 		)
 	}
 
@@ -319,6 +431,9 @@ class FavouriteDisplayPreferences @Inject constructor(
 			putBoolean(prefix + KEY_SHOW_CONTINUE_READING, options.showContinueReading)
 			putBoolean(prefix + KEY_SHOW_CATEGORY_TABS, options.showCategoryTabs)
 			putBoolean(prefix + KEY_SHOW_CATEGORY_COUNTS, options.showCategoryCounts)
+			putString(prefix + KEY_LOCAL_LIST_MODE, options.localListMode.name)
+			putInt(prefix + KEY_LOCAL_GRID_SIZE, options.localGridSize)
+			putInt(prefix + KEY_LOCAL_GRID_COLUMNS, options.localGridColumns ?: 0)
 		}
 	}
 
@@ -344,6 +459,9 @@ class FavouriteDisplayPreferences @Inject constructor(
 		const val MAX_GRID_SIZE = 150
 
 		private const val KEY_LIST_MODE = "list_mode"
+		private const val KEY_LOCAL_LIST_MODE = "local_list_mode"
+		private const val KEY_LOCAL_GRID_SIZE = "local_grid_size"
+		private const val KEY_LOCAL_GRID_COLUMNS = "local_grid_columns"
 		private const val KEY_GRID_COLUMNS = "grid_columns"
 		private const val KEY_GRID_SIZE = "grid_size"
 		private const val KEY_TITLE_OVER_COVER = "title_over_cover"
@@ -357,6 +475,7 @@ class FavouriteDisplayPreferences @Inject constructor(
 		private const val KEY_SHOW_CATEGORY_COUNTS = "show_category_counts"
 		internal const val KEY_MENU_SET_COLLAPSED = "favourites_normal_menu_set_collapsed"
 		internal const val PRIVATE_MENU_SET_FILE = "miyorare_private_menu_set_layout"
+		internal const val PRIVATE_DISPLAY_FILE = "miyorare_private_favourites_display.json"
 		private const val KEY_CATEGORY_NAVIGATION_MODE = "favourites_category_navigation_mode"
 		private const val KEY_HIDDEN_VIRTUAL_CATEGORY_IDS = "favourites_hidden_virtual_category_ids"
 	}

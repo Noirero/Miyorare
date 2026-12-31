@@ -1,5 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+	<string name="favourites_automatic_columns">Sesuaikan jumlah kolom dengan lebar layar</string>
+	<string name="favourites_layout_normal">Normal · %1$s</string>
+	<string name="favourites_layout_private">Private · %1$s</string>
+	<string name="favourites_layout_save_failed">Tampilan Private gagal disimpan. Perubahan mungkin hilang saat aplikasi dimulai ulang.</string>
 	<string name="favourites_items_per_row">Item per baris</string>
 	<string name="favourites_card_information">Informasi pada kartu</string>
 	<string name="favourites_show_downloaded">Diunduh</string>
