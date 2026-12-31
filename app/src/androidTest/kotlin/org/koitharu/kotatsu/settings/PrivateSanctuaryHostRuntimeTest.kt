@@ -210,6 +210,8 @@ class PrivateSanctuaryHostRuntimeTest {
 					val palette = checkNotNull(it.miyorareViewPaletteFromPreferences())
 					assertEquals(preset, palette.preset)
 					assertEquals(palette.onSurface, field.currentTextColor)
+					assertEquals(palette.onSurfaceVariant, field.currentHintTextColor)
+					assertEquals(androidx.core.graphics.ColorUtils.setAlphaComponent(palette.primary, 56), field.highlightColor)
 					assertFalse(field.isSaveEnabled)
 					adapter = it.findViewById<ViewGroup>(R.id.pager).descendants
 						.filterIsInstance<RecyclerView>().mapNotNull { view -> view.adapter as? ExploreAdapter }.first()
@@ -220,6 +222,11 @@ class PrivateSanctuaryHostRuntimeTest {
 				until { visible().toSet() == rows.take(2).toSet() }
 				scenario.onActivity { checkNotNull(it.input()).setText("missing") }
 				until { visible().isEmpty() && adapter.items.any { row -> row is EmptyState } }
+				scenario.onActivity {
+					val row = checkNotNull(it.input()).parent as ViewGroup
+					row.descendants.single { child -> child.contentDescription == context.getString(R.string.clear) }.performClick()
+				}
+				until { visible().toSet() == rows.toSet() }
 				scenario.onActivity { checkNotNull(it.input()).setText("Birch") }
 				until { visible() == rows.takeLast(1) }
 				scenario.onActivity {
@@ -227,6 +234,7 @@ class PrivateSanctuaryHostRuntimeTest {
 					assertTrue(it.input() == null)
 					assertEquals(R.id.private_nav_explore, it.findViewById<BottomNavigationView>(R.id.private_workspace_navigation).selectedItemId)
 				}
+				until { visible().toSet() == rows.toSet() }
 			}
 		}
 	}
