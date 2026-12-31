@@ -1,0 +1,28 @@
+<resources>
+    <string name="ocr_off">OCR halaman (percobaan) · Mati</string>
+    <string name="ocr_on">OCR halaman · Baca teks atau matikan</string>
+    <string name="ocr_choose">Baca halaman ini di perangkat. Pilih arah tulisan. Buka lagi OCR halaman untuk membaca kotak kecil atau mematikan lapisan.</string>
+    <string name="ocr_vertical">Jepang · vertikal, kanan ke kiri</string>
+    <string name="ocr_horizontal">Jepang · horizontal</string>
+    <string name="ocr_latin">Inggris · huruf Latin</string>
+    <string name="ocr_clear">Bersihkan terjemahan halaman di ruang ini</string>
+    <string name="ocr_clearing">Membersihkan terjemahan…</string>
+    <string name="ocr_cleared">Terjemahan halaman sudah dibersihkan.</string>
+    <string name="ocr_cache_error">Cache halaman di perangkat gagal diperbarui.</string>
+    <string name="ocr_download_prompt">Model pengenal teks belum tersedia. Unduh %1$d byte dari GitHub? Isi halaman tidak dikirim. Setelah itu OCR bisa dipakai luring tanpa Google Play services.</string>
+    <string name="ocr_download">Unduh model</string>
+    <string name="ocr_downloading">Mengunduh model pengenal teks…</string>
+    <string name="ocr_model_error">Model gagal diunduh atau diverifikasi. Periksa koneksi dan ruang penyimpanan.</string>
+    <string name="ocr_reading">Membaca teks di perangkat…</string>
+    <string name="ocr_unavailable">Halaman ini belum bisa dibaca. Coba satu gambar diam yang sudah dimuat dan lebih sederhana.</string>
+    <string name="ocr_empty">Teks tidak ditemukan. Coba arah tulisan lain.</string>
+    <string name="ocr_show">Tampilkan lapisan bernomor</string>
+    <string name="ocr_disable">Matikan lapisan</string>
+    <string name="ocr_translate">Terjemahkan dengan AI</string>
+    <string name="ocr_checking">Memeriksa terjemahan tersimpan…</string>
+    <string name="ocr_setup">Pilih model percakapan di Terjemahan AI novel terlebih dahulu. OCR halaman memerlukan model yang bisa mengembalikan teks bernomor.</string>
+    <string name="ocr_consent">Kirim teks yang terbaca di halaman ini ke %1$s (%2$s) untuk diterjemahkan ke %3$s? Gambar tetap di perangkat. Terjemahan disimpan di cache perangkat.</string>
+    <string name="ocr_private_consent">Halaman Private. Kirim teks yang terbaca ke penyedia pilihan Anda, %1$s (%2$s), untuk diterjemahkan ke %3$s? Gambar tetap di perangkat. Terjemahan disimpan di cache terpisah di perangkat ini.</string>
+    <string name="ocr_send">Kirim teks sekali</string>
+    <string name="ocr_sending">Menerjemahkan halaman ini…</string>
+</resources>

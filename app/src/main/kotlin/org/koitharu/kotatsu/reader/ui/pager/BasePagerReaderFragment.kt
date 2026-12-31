@@ -9,6 +9,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import androidx.core.view.children
+import androidx.lifecycle.Lifecycle
 import androidx.recyclerview.widget.RecyclerView
 import androidx.viewpager2.widget.ViewPager2
 import androidx.viewpager2.widget.ViewPager2.PageTransformer
@@ -19,6 +20,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.yield
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.os.NetworkState
+import org.koitharu.kotatsu.core.model.isNovelContent
+import org.koitharu.kotatsu.favourites.data.FavouriteSpace
+import org.koitharu.kotatsu.reader.ui.ocr.OcrMenu
 import org.koitharu.kotatsu.core.prefs.ReaderAnimation
 import org.koitharu.kotatsu.core.ui.list.lifecycle.PagerLifecycleDispatcher
 import org.koitharu.kotatsu.core.util.ext.HapticEffect
@@ -65,6 +69,19 @@ abstract class BasePagerReaderFragment : BaseReaderFragment<FragmentReaderPagerB
 		savedInstanceState: Bundle?,
 	) {
 		super.onViewBindingCreated(binding, savedInstanceState)
+		val host = activity as? ReaderActivity
+		if (host != null) {
+			val menu = OcrMenu(
+				host, viewLifecycleOwner,
+				current = {
+					if (binding.pager.scrollState == ViewPager2.SCROLL_STATE_IDLE && !viewModel.isTouchLocked.value &&
+						viewModel.getMangaOrNull()?.isNovelContent == false
+					) binding.pager.findCurrentViewHolder() as? PageHolder else null
+				},
+				privateSpace = { viewModel.favouriteSpace == FavouriteSpace.PRIVATE || host.isPrivateThemeHost() },
+			)
+			host.addMenuProvider(menu, viewLifecycleOwner, Lifecycle.State.RESUMED)
+		}
 		with(binding.pager) {
 			onInitPager(this)
 			doOnPageChanged(::notifyPageChanged)

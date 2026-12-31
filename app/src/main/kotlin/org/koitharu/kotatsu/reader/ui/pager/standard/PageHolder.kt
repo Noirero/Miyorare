@@ -29,6 +29,7 @@ import org.koitharu.kotatsu.reader.domain.PageLoader
 import org.koitharu.kotatsu.reader.ui.config.ReaderSettings
 import org.koitharu.kotatsu.reader.ui.pager.BasePageHolder
 import org.koitharu.kotatsu.reader.ui.pager.ReaderPage
+import org.koitharu.kotatsu.reader.ui.pager.vm.PageState
 
 open class PageHolder(
 	owner: LifecycleOwner,
@@ -48,6 +49,13 @@ open class PageHolder(
 
 	override val ssiv = binding.ssiv
 	override val animatedImageView = binding.animatedImage
+
+	internal val ocrView get() = ssiv
+
+	internal fun shownForOcr(): PageState.Shown? =
+		(viewModel.state.value as? PageState.Shown)?.takeIf {
+			!it.isAnimatedImage && imagePage === boundData && ssiv.isReady && ssiv.orientation == 0
+		}
 
 	init {
 		ViewCompat.setOnApplyWindowInsetsListener(binding.root, this)

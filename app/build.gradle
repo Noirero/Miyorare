@@ -310,6 +310,7 @@ dependencies {
 	implementation libs.coil.svg
 	implementation libs.avif.decoder
 	implementation libs.ssiv
+	implementation 'cz.adaptech.tesseract4android:tesseract4android:4.9.0'
 	implementation libs.disk.lru.cache
 	implementation libs.markwon
 
