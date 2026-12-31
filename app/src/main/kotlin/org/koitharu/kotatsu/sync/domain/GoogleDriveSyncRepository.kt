@@ -218,6 +218,7 @@ class GoogleDriveSyncRepository @Inject constructor(
 			// identical, because the canonical file on Drive still contains the removed rows.
 			val unchanged = canonical != null && !privacyScrubbed && active.size == 1 &&
 				normalizedJson(upload) == normalizedJson(active.single().second)
+			var published = upload
 			if (unchanged) {
 				Log.i(TAG, "no changes to push; skipping upload")
 			} else {
@@ -233,7 +234,8 @@ class GoogleDriveSyncRepository @Inject constructor(
 				}
 				// Ownership can change while the Drive version request is in flight.
 				val (finalIds, finalCache) = database.driveExportOwners()
-				val payload = json.encodeDrivePayload(upload, finalIds, finalCache)
+				published = upload.normalFeedOnly(finalIds)
+				val payload = json.encodeDrivePayload(published, finalIds, finalCache)
 				val fileId = api.upload(token, payload, canonical?.id)
 				Log.i(TAG, "uploaded ${payload.size} bytes to $fileId")
 				// Collapse first-run duplicates, but ONLY ones we decoded — their data is now merged into
@@ -257,6 +259,9 @@ class GoogleDriveSyncRepository @Inject constructor(
 			// Re-hash the ACTUAL local config after applying, so the next sync's change-detection has a
 			// truthful baseline (a freshly-adopted remote config must not look "locally changed").
 			syncSettings.configHash = configContentHash(dumpLocalConfig(enabled))
+			if (SyncContent.FEED in enabled) {
+				syncSettings.syncedNormalEvents = published.feed.mapTo(HashSet()) { it.eventId }
+			}
 			return
 		}
 	}
@@ -287,7 +292,7 @@ class GoogleDriveSyncRepository @Inject constructor(
 			// A missing schema must not inherit the current default and become replaceable.
 			if (version == null || version <= 0) snapshot.copy(schemaVersion = 1) else snapshot
 		} catch (e: Exception) {
-			if (version == 6) {
+			if (version == 6 || version == SyncSnapshot.SCHEMA_VERSION) {
 				json.recoverJourneyRows(text)?.let {
 					onPartial()
 					return it
@@ -431,7 +436,7 @@ class GoogleDriveSyncRepository @Inject constructor(
 		val feed = if (SyncContent.FEED in enabled) {
 			val localFeedList = localFeed()
 			// Only explicit Normal actions populate this ledger. Visibility loss is not deletion.
-			val deletedHere = database.getTrackLogsDao().deletions().toSet()
+			val deletedHere = database.getTrackLogsDao().deletions().intersect(syncSettings.syncedNormalEvents)
 			SyncMerger.mergeFeed(localFeedList, remote?.feed.orEmpty(), deletedHere, propagateDeletions)
 		} else {
 			remote?.feed.orEmpty()
@@ -775,7 +780,9 @@ class GoogleDriveSyncRepository @Inject constructor(
 
 	private suspend fun applyFeed(feed: List<SyncFeedEntry>) {
 		val dao = database.getTrackLogsDao()
+		val deleted = dao.deletions().intersect(syncSettings.syncedNormalEvents)
 		for (entry in feed) {
+			if (entry.eventId in deleted) continue
 			runCatchingCancellable {
 				database.withTransaction {
 					if (!entry.isNormal() || !database.getTracksDao().canExport(entry.mangaId)) return@withTransaction

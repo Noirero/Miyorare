@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.isActive
 import org.intellij.lang.annotations.Language
 import org.koitharu.kotatsu.core.db.MangaQueryBuilder
+import org.koitharu.kotatsu.tracker.data.FeedCounter
 import org.koitharu.kotatsu.core.db.TABLE_PRIVATE_FAVOURITES
 import org.koitharu.kotatsu.core.db.entity.MangaEntity
 import org.koitharu.kotatsu.core.db.entity.MangaWithTags
@@ -346,7 +347,7 @@ abstract class PrivateFavouritesDao : MangaQueryBuilder.ConditionCallback {
 	abstract suspend fun gc(maxDeletionTime: Long)
 
 	@Transaction
-	@RawQuery(observedEntities = [PrivateFavouriteEntity::class, HistoryEntity::class])
+	@RawQuery(observedEntities = [PrivateFavouriteEntity::class, HistoryEntity::class, FeedCounter::class])
 	protected abstract fun observeAllImpl(query: SupportSQLiteQuery): Flow<List<PrivateFavouriteManga>>
 
 	@RawQuery
@@ -383,6 +384,7 @@ abstract class PrivateFavouritesDao : MangaQueryBuilder.ConditionCallback {
 	}
 
 	private fun getOrderBy(sortOrder: ListSortOrder) = sortOrder.toOrderBy(
+		space = FavouriteSpace.PRIVATE,
 		dateAdded = "private_favourites.created_at",
 		lastRead = FavouriteSpace.PRIVATE.historySortValue("updated_at"),
 		progress = FavouriteSpace.PRIVATE.historySortValue("percent"),

@@ -16,11 +16,13 @@ class Migration59To60(private val context: Context) : Migration(59, 60) {
 			check(db.inTransaction())
 			preserveDatabase(live, context.noBackupFilesDir)
 		}
-		// Some migration fixtures reset user_version on a current database.
+		// A restored schema can already contain the new columns. Never reassign a scoped row.
 		if (db.query("SELECT 1 FROM sqlite_master WHERE name='feed_counters'").use { it.moveToFirst() }) {
-			check(db.query("SELECT 1 FROM track_logs WHERE event_id = '' LIMIT 1").use { !it.moveToFirst() })
+			check(db.query("SELECT 1 FROM track_logs WHERE event_id = '' OR space NOT IN (-1,0,1) LIMIT 1")
+				.use { !it.moveToFirst() })
 			return
 		}
+		val before = db.query("SELECT COUNT(*) FROM track_logs").use { check(it.moveToFirst()); it.getLong(0) }
 		db.execSQL("ALTER TABLE track_logs ADD COLUMN space INTEGER NOT NULL DEFAULT -1")
 		db.execSQL("ALTER TABLE track_logs ADD COLUMN event_id TEXT NOT NULL DEFAULT ''")
 		db.execSQL("UPDATE track_logs SET event_id = 'legacy:' || id")
@@ -36,11 +38,15 @@ class Migration59To60(private val context: Context) : Migration(59, 60) {
 			WHERE c.count IS NOT t.chapters_new UNION ALL SELECT 1 FROM track_logs
 			WHERE space != -1 OR event_id != 'legacy:' || id LIMIT 1""").use { check(!it.moveToFirst()) }
 		db.execSQL("UPDATE tracks SET chapters_new = 0")
+		db.query("SELECT COUNT(*) FROM track_logs WHERE space = -1").use {
+			check(it.moveToFirst() && it.getLong(0) == before)
+		}
+		db.query("PRAGMA foreign_key_check").use { check(!it.moveToFirst()) }
 	}
 }
 
 /** SQLiteOpenHelper holds the upgrade writer lock. Recover journals only on the private copy. */
-internal fun preserveDatabase(source: File, root: File): File {
+private fun preserveDatabase(source: File, root: File) {
 	val dir = Files.createTempDirectory(root.toPath(), "pre-feed-").toFile()
 	try {
 		Os.chmod(dir.path, 448) // 0700, credential-protected noBackupFilesDir
@@ -63,7 +69,6 @@ internal fun preserveDatabase(source: File, root: File): File {
 			checked.rawQuery("PRAGMA foreign_key_check", null).use { check(!it.moveToFirst()) }
 		}
 		check(dir.resolve("verified").createNewFile())
-		return copy
 	} catch (failure: Exception) {
 		dir.deleteRecursively()
 		throw failure

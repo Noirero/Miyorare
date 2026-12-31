@@ -2357,6 +2357,12 @@ class ChapterPersistenceRegressionTest {
 				database.getFavouritesDao().insert(FavouriteEntity(
 					mangaId = manga.id, categoryId = 1L, sortKey = 0, isPinned = false, createdAt = 1L, deletedAt = 0L,
 				))
+				database.getFavouriteCategoriesDao().upsert(FavouriteCategoryEntity(
+					categoryId = 2, createdAt = 1L, sortKey = 0, title = "Private tracker", order = "NEWEST",
+					track = true, downloadNewChapters = false, isVisibleInLibrary = true, deletedAt = 0L, space = 1,
+				))
+				database.getPrivateFavouritesDao().insert(PrivateFavouriteEntity(manga.id, 2, 0, false, 1, 0))
+				assertEquals(FavouriteSpace.NORMAL, repository.automaticSpace(manga.id))
 				database.getTracksDao().upsert(TrackEntity(
 					mangaId = manga.id, lastChapterId = 10L, newChapters = 0, lastCheckTime = 1L,
 					lastChapterDate = 1L, lastResult = TrackEntity.RESULT_NO_UPDATE, lastError = null,
@@ -2393,6 +2399,8 @@ class ChapterPersistenceRegressionTest {
 					logs.map { it.chapterIds } to repository.getNewChaptersCount(manga.id),
 				)
 				assertTrue(logs.all { it.isUnread })
+				assertTrue(logs.all { it.space == 0 })
+				assertEquals(0, repository.getNewChaptersCount(manga.id, FavouriteSpace.PRIVATE))
 				assertEquals(expectedEvents.size, repository.observeUnreadUpdatesCount().first())
 				assertEquals(expectedWorkerChapterIds, workerUpdate.newChapters.map { it.id })
 			} finally {

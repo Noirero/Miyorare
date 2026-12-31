@@ -342,7 +342,7 @@ object SyncMerger {
 	 * Folding is associative enough for this purpose — ties are vanishingly rare across duplicates.
 	 */
 	fun combine(snapshots: List<SyncSnapshot>): SyncSnapshot? =
-		snapshots.map { upgradeCategorySets(it.normalJourneyOnly()) }.reduceOrNull(::mergeSnapshots)
+		snapshots.map { upgradeCategorySets(it.normalFeedOnly().normalJourneyOnly()) }.reduceOrNull(::mergeSnapshots)
 
 	private fun mergeSnapshots(a: SyncSnapshot, b: SyncSnapshot): SyncSnapshot {
 		val config = when {

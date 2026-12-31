@@ -14,6 +14,7 @@ import org.koitharu.kotatsu.favourites.data.FavouriteCategoryEntity
 import org.koitharu.kotatsu.favourites.data.FavouriteEntity
 import org.koitharu.kotatsu.favourites.data.PrivateFavouriteEntity
 import org.koitharu.kotatsu.tracker.data.HeldFeedRow
+import org.koitharu.kotatsu.history.data.HistoryEntity
 import org.koitharu.kotatsu.list.domain.ListFilterOption
 import org.koitharu.kotatsu.tracker.data.TrackLogEntity
 import org.koitharu.kotatsu.tracker.data.TrackLogWithManga
@@ -171,7 +172,7 @@ abstract class TrackLogsDao : MangaQueryBuilder.ConditionCallback {
 	abstract fun observeUnreadCount(): Flow<Int>
 
 	@Transaction
-	@RawQuery(observedEntities = [TrackLogEntity::class, FavouriteEntity::class, PrivateFavouriteEntity::class, FavouriteCategoryEntity::class])
+	@RawQuery(observedEntities = [TrackLogEntity::class, HistoryEntity::class, FavouriteEntity::class, PrivateFavouriteEntity::class, FavouriteCategoryEntity::class])
 	protected abstract fun observeAllImpl(query: SupportSQLiteQuery): Flow<List<TrackLogWithManga>>
 
 	override fun getCondition(option: ListFilterOption): String? = when (option) {

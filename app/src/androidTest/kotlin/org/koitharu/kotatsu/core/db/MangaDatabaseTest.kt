@@ -2,7 +2,6 @@ package org.koitharu.kotatsu.core.db
 
 import androidx.room.Room
 import kotlinx.coroutines.flow.first
-import org.koitharu.kotatsu.core.db.migrations.preserveDatabase
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.test.runTest
@@ -30,8 +29,10 @@ class MangaDatabaseTest {
 	@Test
 	fun upgradeFrom59RetriesAfterInterruptedWriteAndConservesFeed() = runTest {
 		val dir = java.nio.file.Files.createTempDirectory(context.noBackupFilesDir.toPath(), "feed-test").toFile()
-		val file = dir.resolve("fixture")
-		fun open() = Room.databaseBuilder(context, MangaDatabase::class.java, file.path).addMigrations(*migrations).build()
+		val file = dir.resolve("kotatsu-db")
+		val isolated = agentFor(dir)
+		fun open() = Room.databaseBuilder(context, MangaDatabase::class.java, file.path)
+			.addMigrations(*getDatabaseMigrations(isolated)).build()
 		try {
 			val fixture = open()
 			try {
@@ -57,13 +58,13 @@ class MangaDatabaseTest {
 			} finally {
 				fixture.close()
 			}
-			val recovery = preserveDatabase(file, dir)
 			val interrupted = open()
 			try {
 				assertTrue(runCatching { interrupted.openHelper.writableDatabase }.isFailure)
 			} finally {
 				interrupted.close()
 			}
+			val recovery = dir.listFiles().orEmpty().first { it.resolve("verified").isFile }.resolve("database")
 			for (source in listOf(file, recovery)) {
 				android.database.sqlite.SQLiteDatabase.openDatabase(source.path, null, 0).use { db ->
 					assertEquals(59, db.version)

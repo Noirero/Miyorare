@@ -262,21 +262,17 @@ class TrackingRepository @Inject constructor(
 		dao.gc()
 		val ids = dao.findAllIds().toMutableSet()
 		val size = ids.size
+		val subscriptions = HashSet<Long>()
 		if (AppSettings.TRACK_HISTORY in settings.trackSources) {
-			val historyIds = db.getHistoryDao().findAllIds()
-			for (mangaId in historyIds) {
-				if (!ids.remove(mangaId)) dao.upsert(TrackEntity.create(mangaId))
-			}
+			subscriptions.addAll(db.getHistoryDao().findAllIds().asList())
 		}
 		if (AppSettings.TRACK_FAVOURITES in settings.trackSources) {
-			val favoritesIds = db.getFavouritesDao().findIdsWithTrackOrNewChaptersDownload()
-			for (mangaId in favoritesIds) {
-				if (!ids.remove(mangaId)) dao.upsert(TrackEntity.create(mangaId))
-			}
-			val privateIds = db.getPrivateFavouritesDao().findIdsWithTrackOrNewChaptersDownload()
-			for (mangaId in privateIds) {
-				if (!ids.remove(mangaId)) dao.upsert(TrackEntity.create(mangaId))
-			}
+			subscriptions.addAll(db.getFavouritesDao().findIdsWithTrackOrNewChaptersDownload().asList())
+			subscriptions.addAll(db.getPrivateFavouritesDao().findIdsWithTrackOrNewChaptersDownload().asList())
+		}
+		// Repeated membership must not recreate the tracker and erase a deferred delta.
+		for (mangaId in subscriptions) {
+			if (!ids.remove(mangaId)) dao.upsert(TrackEntity.create(mangaId))
 		}
 		for (mangaId in db.getTrackLogsDao().findMangaIds()) ids.remove(mangaId)
 		for (mangaId in ids) dao.delete(mangaId)

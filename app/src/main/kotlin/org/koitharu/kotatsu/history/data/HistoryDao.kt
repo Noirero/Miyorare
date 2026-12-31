@@ -14,6 +14,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.isActive
 import org.koitharu.kotatsu.core.db.MangaQueryBuilder
+import org.koitharu.kotatsu.favourites.data.FavouriteSpace
+import org.koitharu.kotatsu.tracker.data.FeedCounter
 import org.koitharu.kotatsu.core.db.TABLE_HISTORY
 import org.koitharu.kotatsu.core.db.entity.MangaEntity
 import org.koitharu.kotatsu.core.db.entity.MangaWithTags
@@ -213,7 +215,7 @@ abstract class HistoryDao : MangaQueryBuilder.ConditionCallback {
 		contentPredicate: String? = null,
 		maxUpdatedAtExclusive: Long? = null,
 	): Flow<List<HistoryWithManga>> = observeAllImpl(
-		MangaQueryBuilder(TABLE_HISTORY, this)
+		MangaQueryBuilder(TABLE_HISTORY, conditionsFor(FavouriteSpace.PRIVATE))
 			.join("LEFT JOIN manga ON history.manga_id = manga.manga_id")
 			.where("history.deleted_at = 0")
 			.where(
@@ -226,6 +228,7 @@ abstract class HistoryDao : MangaQueryBuilder.ConditionCallback {
 			.filters(filterOptions)
 			.orderBy(
 				orderBy = order.toOrderBy(
+					space = FavouriteSpace.PRIVATE,
 					dateAdded = "history.created_at",
 					lastRead = "history.updated_at",
 					progress = "history.percent",
@@ -239,13 +242,13 @@ abstract class HistoryDao : MangaQueryBuilder.ConditionCallback {
 	/** Lightweight date index. Uses the same filter, section predicate and privacy scope as History rows. */
 	fun observeHistoryTimestamps(
 		filterOptions: Set<ListFilterOption>,
-		space: org.koitharu.kotatsu.favourites.data.FavouriteSpace,
+		space: FavouriteSpace,
 		contentPredicate: String?,
 	): Flow<List<Long>> {
-		val query = MangaQueryBuilder(TABLE_HISTORY, this)
+		val query = MangaQueryBuilder(TABLE_HISTORY, conditionsFor(space))
 			.join("LEFT JOIN manga ON history.manga_id = manga.manga_id")
 			.where("history.deleted_at = 0")
-			.where(if (space == org.koitharu.kotatsu.favourites.data.FavouriteSpace.PRIVATE) {
+			.where(if (space == FavouriteSpace.PRIVATE) {
 				"(history.space = 1 OR EXISTS(SELECT 1 FROM private_favourites pf " +
 					"WHERE pf.manga_id = history.manga_id AND pf.deleted_at = 0))"
 			} else {
@@ -264,7 +267,7 @@ abstract class HistoryDao : MangaQueryBuilder.ConditionCallback {
 
 	@RawQuery(
 		observedEntities = [
-			HistoryEntity::class, MangaEntity::class, FavouriteEntity::class,
+			HistoryEntity::class, MangaEntity::class, FavouriteEntity::class, FeedCounter::class,
 			PrivateFavouriteEntity::class, FavouriteCategoryEntity::class,
 		],
 	)
@@ -500,14 +503,19 @@ abstract class HistoryDao : MangaQueryBuilder.ConditionCallback {
 			FavouriteEntity::class,
 			PrivateFavouriteEntity::class,
 			FavouriteCategoryEntity::class,
+			FeedCounter::class,
 		],
 	)
 	protected abstract fun observeAllImpl(query: SupportSQLiteQuery): Flow<List<HistoryWithManga>>
 
-	override fun getCondition(option: ListFilterOption): String? = when (option) {
+	private fun conditionsFor(space: FavouriteSpace) = MangaQueryBuilder.ConditionCallback { condition(it, space) }
+
+	override fun getCondition(option: ListFilterOption): String? = condition(option, FavouriteSpace.NORMAL)
+
+	private fun condition(option: ListFilterOption, space: FavouriteSpace): String? = when (option) {
 		is ListFilterOption.Favorite -> "EXISTS(SELECT * FROM favourites WHERE history.manga_id = favourites.manga_id AND category_id = ${option.category.id})"
 		ListFilterOption.Macro.COMPLETED -> "percent >= $PROGRESS_COMPLETED"
-		ListFilterOption.Macro.NEW_CHAPTERS -> "(SELECT count FROM feed_counters WHERE space = history.space AND space IN (0,1) AND manga_id = history.manga_id) > 0"
+		ListFilterOption.Macro.NEW_CHAPTERS -> "(SELECT count FROM feed_counters WHERE space = ${space.dbValue} AND manga_id = history.manga_id) > 0"
 		ListFilterOption.Macro.FAVORITE -> "EXISTS(SELECT * FROM favourites WHERE history.manga_id = favourites.manga_id)"
 		ListFilterOption.Macro.NSFW -> "manga.nsfw = 1"
 		is ListFilterOption.Tag -> "EXISTS(SELECT * FROM manga_tags WHERE history.manga_id = manga_tags.manga_id AND tag_id = ${option.tagId})"
