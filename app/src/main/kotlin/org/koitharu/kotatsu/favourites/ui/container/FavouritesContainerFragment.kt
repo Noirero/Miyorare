@@ -34,6 +34,10 @@ import androidx.core.widget.doAfterTextChanged
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.viewModels
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.launch
+import org.koitharu.kotatsu.databinding.FragmentListBinding
 import androidx.preference.PreferenceManager
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
@@ -127,6 +131,32 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 	@Inject lateinit var settings: AppSettings
 
 	private val viewModel: FavouritesContainerViewModel by viewModels()
+	private val refreshModel by viewModels<CategoryRefreshViewModel>()
+	private var refreshUi: CategoryRefreshUi? = null
+
+	internal fun bindCategoryPull(binding: FragmentListBinding) {
+		binding.swipeRefreshLayout.setIndicatorColor(binding.root.context.miyorareViewPalette(settings, visualEffectPreferences.level.value).primary)
+		binding.swipeRefreshLayout.categoryPullAllowed = {
+			!isActionModeActive && viewBinding?.pager?.scrollState == ViewPager2.SCROLL_STATE_IDLE
+		}
+	}
+
+	internal fun requestCategoryRefresh(page: Fragment? = findCurrentFragment(), preferences: Boolean = false) {
+		if (!isResumed || isHidden || isActionModeActive || page == null || !page.isResumed ||
+			page !== findCurrentFragment() || viewBinding?.pager?.scrollState != ViewPager2.SCROLL_STATE_IDLE) return
+		val type = shelfType.value
+		val category = currentCategory()?.id ?: return
+		refreshUi?.request(preferences, current = {
+			isResumed && !isHidden && page.isResumed && page === findCurrentFragment() &&
+				currentCategory()?.id == category && shelfType.value == type
+		}) {
+			when (page) {
+				is FavouritesListFragment -> page.categoryRefreshIds()
+				is LocalFavouritesListFragment -> page.categoryRefreshIds()
+				else -> null
+			}
+		}
+	}
 	private var inlineSearchEdit: AppCompatEditText? = null
 	private var inlineSearchActive = false
 	private var searchBackCallback: OnBackPressedCallback? = null
@@ -320,6 +350,17 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 
 	override fun onViewBindingCreated(binding: FragmentFavouritesContainerBinding, savedInstanceState: Bundle?) {
 		super.onViewBindingCreated(binding, savedInstanceState)
+		refreshUi = CategoryRefreshUi(this, refreshModel, viewModel.favouriteSpace).also { ui ->
+			viewLifecycleOwner.lifecycleScope.launch {
+				viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+					try {
+						refreshModel.status.collect { if (!isHidden) ui.render(it) }
+					} finally {
+						ui.close()
+					}
+				}
+			}
+		}
 		val shouldRestoreInlineSearch = savedInstanceState?.getBoolean(STATE_INLINE_SEARCH_ACTIVE)
 			?: searchSessionActive.value
 		if (viewModel.favouriteSpace == FavouriteSpace.NORMAL) {
@@ -473,6 +514,7 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 				onGoToBottom = { currentFavouritesList()?.scrollToBottom() },
 				isSimilarTitleScanVisible = ::isSimilarTitleScanVisible,
 				onScanSimilarTitles = ::launchSimilarTitleScanner,
+				onRefresh = { requestCategoryRefresh(preferences = it) },
 			),
 		)
 		viewModel.onActionDone.observeEvent(viewLifecycleOwner, ReversibleActionObserver(binding.pager))
@@ -526,6 +568,8 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 	}
 
 	override fun onDestroyView() {
+		refreshUi?.close()
+		refreshUi = null
 		stopTitleMotion()
 		titleTransitioning = null
 		isTabPreviewVisible = false
@@ -597,6 +641,7 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 
 	override fun onHiddenChanged(hidden: Boolean) {
 		super.onHiddenChanged(hidden)
+		if (hidden) refreshUi?.close() else if (isResumed) refreshUi?.render(refreshModel.status.value)
 		updateListWorkActivity()
 		searchScopeActive.value = !hidden
 		if (hidden) {

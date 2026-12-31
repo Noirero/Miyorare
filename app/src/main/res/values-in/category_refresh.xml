@@ -1,0 +1,19 @@
+<resources>
+	<string name="category_refresh">Perbarui kategori ini</string>
+	<string name="category_refresh_settings">Pengaturan pembaruan kategori</string>
+	<string name="category_refresh_default">Pilih tindakan saat memperbarui kategori di ruang ini.</string>
+	<string name="category_refresh_load">%1$d judul · Maksimal %2$d pemeriksaan daring dan %3$d pemindaian lokal. Pemeriksaan daring dapat memakai data seluler.</string>
+	<string name="category_refresh_chapters">Perbarui chapter saja</string>
+	<string name="category_refresh_downloads">Pindai unduhan saja</string>
+	<string name="category_refresh_both">Keduanya: perbarui chapter dan pindai unduhan</string>
+	<string name="category_refresh_skip">Gunakan pilihan ini dan jangan tanya lagi</string>
+	<string name="category_refresh_start">Mulai</string>
+	<string name="category_refresh_empty">Kategori ini kosong. Tidak ada yang perlu diperbarui.</string>
+	<string name="category_refresh_busy">Pembaruan lain sedang berjalan</string>
+	<string name="category_refresh_offline">Offline atau akses jaringan dibatasi. Sambungkan ke jaringan yang diizinkan untuk memeriksa chapter.</string>
+	<string name="category_refresh_progress">%1$d%% · %2$d dari %3$d pemeriksaan</string>
+	<string name="category_refresh_done">Pembaruan selesai</string>
+	<string name="category_refresh_cancelled">Pembaruan dibatalkan</string>
+	<string name="category_refresh_error">Pembaruan terhenti. Periksa kategori dan coba lagi.</string>
+	<string name="category_refresh_summary">Hasil pemeriksaan: %1$d diperbarui, %2$d tetap, %3$d gagal, %4$d dilewati, %5$d belum selesai. Perubahan yang sudah tersimpan dipertahankan.</string>
+</resources>

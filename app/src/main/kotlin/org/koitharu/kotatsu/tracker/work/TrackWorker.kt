@@ -84,8 +84,7 @@ class TrackWorker @AssistedInject constructor(
 	private val checkNewChaptersUseCase: CheckNewChaptersUseCase,
 	private val workManager: WorkManager,
 	private val favouritesRepository: FavouritesRepository,
-	private val downloadDestinationStore: DownloadDestinationStore,
-	private val downloadSchedulerLazy: Lazy<DownloadWorker.Scheduler>,
+	private val processDownload: NewChapterDownload,
 ) : CoroutineWorker(context, workerParams) {
 
 	private val notificationManager by lazy { NotificationManagerCompat.from(applicationContext) }
@@ -302,29 +301,6 @@ class TrackWorker @AssistedInject constructor(
 		}
 	}.build()
 
-	private suspend fun processDownload(mangaUpdates: MangaUpdates.Success) {
-		if (!mangaUpdates.isValid || mangaUpdates.newChapters.isEmpty()) {
-			return
-		}
-		// This DAO path is Normal-only, so a manga moved to Private-only while a check is running
-		// cannot spawn a hidden automatic download from that stale result.
-		if (!favouritesRepository.isNewChaptersDownloadEnabled(mangaUpdates.manga.id)) {
-			return
-		}
-		val task = DownloadTask(
-			mangaId = mangaUpdates.manga.id,
-			isPaused = false,
-			isSilent = false,
-			chaptersIds = mangaUpdates.newChapters.ids().toLongArray(),
-			destination = downloadDestinationStore.effectiveRoot(FavouriteSpace.NORMAL),
-			format = null,
-			allowMeteredNetwork = settings.allowDownloadOnMeteredNetwork != TriStateOption.DISABLED,
-			favouriteSpace = FavouriteSpace.NORMAL,
-			allowDiagnosticExport = !settings.isIncognitoModeEnabled,
-		)
-		downloadSchedulerLazy.get().schedule(setOf(mangaUpdates.manga to task))
-	}
-
 	private suspend fun isPrivateOnly(mangaId: Long): Boolean = runCatchingCancellable {
 		val isPrivate = favouritesRepository.isFavorite(mangaId, FavouriteSpace.PRIVATE)
 		isPrivate && !favouritesRepository.isFavorite(mangaId, FavouriteSpace.NORMAL)
@@ -420,6 +396,32 @@ class TrackWorker @AssistedInject constructor(
 		const val MAX_PARALLELISM = 6
 		val BATCH_SIZE = if (BuildConfig.DEBUG) 20 else 46
 		const val SETTINGS_ACTION_CODE = 5
+	}
+}
+
+/** Shared by scheduled tracking and a user-initiated Normal category check. */
+class NewChapterDownload @Inject constructor(
+	private val settings: AppSettings,
+	private val favouritesRepository: FavouritesRepository,
+	private val downloadDestinationStore: DownloadDestinationStore,
+	private val downloadSchedulerLazy: Lazy<DownloadWorker.Scheduler>,
+) {
+	suspend operator fun invoke(mangaUpdates: MangaUpdates.Success) {
+		if (!mangaUpdates.isValid || mangaUpdates.newChapters.isEmpty()) return
+		// Recheck Normal membership after the network response, including moves to Private.
+		if (!favouritesRepository.isNewChaptersDownloadEnabled(mangaUpdates.manga.id)) return
+		val task = DownloadTask(
+			mangaId = mangaUpdates.manga.id,
+			isPaused = false,
+			isSilent = false,
+			chaptersIds = mangaUpdates.newChapters.ids().toLongArray(),
+			destination = downloadDestinationStore.effectiveRoot(FavouriteSpace.NORMAL),
+			format = null,
+			allowMeteredNetwork = settings.allowDownloadOnMeteredNetwork != TriStateOption.DISABLED,
+			favouriteSpace = FavouriteSpace.NORMAL,
+			allowDiagnosticExport = !settings.isIncognitoModeEnabled,
+		)
+		downloadSchedulerLazy.get().schedule(setOf(mangaUpdates.manga to task))
 	}
 }
 

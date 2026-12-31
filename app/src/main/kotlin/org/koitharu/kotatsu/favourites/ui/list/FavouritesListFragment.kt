@@ -163,7 +163,14 @@ class FavouritesListFragment : MangaListFragment() {
 	override val offersContinueReadingInSelection: Boolean
 		get() = viewModel.favouriteSpace == FavouriteSpace.NORMAL
 
-	override val isSwipeRefreshEnabled = false
+	override val isSwipeRefreshEnabled get() = parentFragment is FavouritesContainerFragment
+
+	internal suspend fun categoryRefreshIds() = viewModel.categoryRefreshIds()
+
+	override fun onRefresh() {
+		requireViewBinding().swipeRefreshLayout.isRefreshing = false
+		(parentFragment as? FavouritesContainerFragment)?.requestCategoryRefresh(this)
+	}
 	override val preserveGridRowAtTopPadding: Boolean
 		get() = viewModel.favouriteSpace == FavouriteSpace.NORMAL &&
 			settings.miyorareDesignStyle == MiyorareDesignStyle.MODERN
@@ -308,6 +315,7 @@ class FavouritesListFragment : MangaListFragment() {
 		super.onViewBindingCreated(binding, savedInstanceState)
 		restoreScroll = savedInstanceState == null && viewModel.scrollScope()?.let(GroupScrollMemory.session::read) != null
 		binding.recyclerView.isVP2BugWorkaroundEnabled = true
+		(parentFragment as? FavouritesContainerFragment)?.bindCategoryPull(binding)
 		binding.recyclerView.addOnScrollListener(coverPrefetchScrollListener)
 		binding.recyclerView.addOnLayoutChangeListener(diagnosticLayoutListener)
 		logListGeometry("view_created", binding.recyclerView)

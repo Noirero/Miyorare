@@ -17,6 +17,7 @@ class FavouritesContainerMenuProvider(
 	private val onGoToBottom: () -> Unit,
 	private val isSimilarTitleScanVisible: () -> Boolean,
 	private val onScanSimilarTitles: () -> Unit,
+	private val onRefresh: (settings: Boolean) -> Unit,
 ) : MenuProvider {
 
 	override fun onCreateMenu(menu: Menu, menuInflater: MenuInflater) {
@@ -39,6 +40,8 @@ class FavouritesContainerMenuProvider(
 
 	override fun onMenuItemSelected(menuItem: MenuItem): Boolean {
 		when (menuItem.itemId) {
+			R.id.action_category_refresh -> onRefresh(false)
+			R.id.action_category_refresh_settings -> onRefresh(true)
 			R.id.action_favourites_to_top -> onGoToTop()
 			R.id.action_favourites_to_bottom -> onGoToBottom()
 			R.id.action_manage -> router.openFavoriteCategories(favouriteSpace)

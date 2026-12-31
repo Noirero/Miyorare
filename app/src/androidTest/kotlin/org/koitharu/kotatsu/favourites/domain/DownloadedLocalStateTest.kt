@@ -577,6 +577,7 @@ class DownloadedLocalStateTest {
 			cards.filterIsInstance<MangaGridModel>().map { it.id }.toSet() == expected
 		}
 		assertEquals(expected, vm.getAllSelectableIds())
+		assertEquals(expected, vm.categoryRefreshIds())
 		try {
 			FavouritesContainerFragment.searchQuery.value = keptFile.title
 			vm.awaitContent("Downloaded search") { cards ->

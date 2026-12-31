@@ -83,6 +83,9 @@ import org.koitharu.kotatsu.favourites.ui.container.FavouritesContainerAdapter
 import org.koitharu.kotatsu.favourites.ui.container.FavouritesContainerFragment
 import org.koitharu.kotatsu.favourites.ui.container.FavouritesContainerViewModel
 import org.koitharu.kotatsu.favourites.ui.container.LocalShortcut
+import org.koitharu.kotatsu.favourites.ui.container.RefreshChoice
+import org.koitharu.kotatsu.favourites.ui.container.RefreshChoices
+import org.koitharu.kotatsu.favourites.ui.container.refreshChoiceDialog
 import org.koitharu.kotatsu.favourites.ui.list.FavouriteEmptyReason
 import org.koitharu.kotatsu.favourites.ui.list.FavouritesListFragment
 import org.koitharu.kotatsu.favourites.ui.list.FavouritesListViewModel
@@ -1178,6 +1181,67 @@ class CategorySetsUiTest {
 						revealed = true
 					}
 					revealed
+				}
+			}
+		}
+	}
+
+	@Test fun categoryRefreshChoicesStayInTheirSpaceAcrossRecreation() {
+		val saved = FavouriteSpace.entries.associate {
+			val file = File(context.noBackupFilesDir, "category_refresh_${it.dbValue}")
+			file to file.takeIf(File::exists)?.readBytes()
+		}
+		try {
+			val normal = RefreshChoice(RefreshMode.DOWNLOADS, true)
+			val hidden = RefreshChoice(RefreshMode.BOTH, false)
+			RefreshChoices(context, FavouriteSpace.NORMAL).save(normal)
+			RefreshChoices(context, FavouriteSpace.PRIVATE).save(hidden)
+			assertEquals(normal, RefreshChoices(context, FavouriteSpace.NORMAL).read())
+			assertEquals(hidden, RefreshChoices(context, FavouriteSpace.PRIVATE).read())
+			RefreshChoices(context, FavouriteSpace.NORMAL).save(RefreshChoice())
+			assertEquals(hidden, RefreshChoices(context, FavouriteSpace.PRIVATE).read())
+			assertFalse(PreferenceManager.getDefaultSharedPreferences(context).all.keys.any { it.startsWith("category_refresh_") })
+		} finally {
+			for ((file, bytes) in saved) if (bytes == null) file.delete() else file.writeBytes(bytes)
+		}
+	}
+
+	@Test fun categoryRefreshConfirmsOrCancelsInCustomRedAndEmerald() {
+		settings.setMiyorareModernPaletteSource(MiyorareModernPaletteSource.MATCH_THEME)
+		settings.isMiyorareCustomBackgroundColorSync = false
+		assertTrue(settings.setMiyorareCustomAccent("#FF0000"))
+		for (style in listOf(MiyorareDesignStyle.CLASSIC, MiyorareDesignStyle.MODERN)) {
+			settings.setMiyorareDesignStyle(style)
+			for (preset in listOf(MiyorareThemePreset.CUSTOM, MiyorareThemePreset.EMERALD)) {
+				settings.setMiyorareThemePreset(preset)
+				launch().use { scenario ->
+					val calls = mutableListOf<Pair<Boolean, RefreshChoice>>()
+					scenario.onActivity { activity ->
+						val palette = activity.miyorareViewPalette(settings, org.koitharu.kotatsu.core.prefs.VisualEffectLevel.BALANCED)
+						assertEquals(preset, palette.preset)
+						for (confirm in listOf(false, true)) {
+							val dialog = refreshChoiceDialog(activity, palette, 17, RefreshChoice(RefreshMode.DOWNLOADS), false) {
+								calls.add(confirm to it)
+							}
+							try {
+								dialog.show()
+								dialog.applyTransferPalette(palette)
+								val choices = (checkNotNull(dialog.window).decorView as ViewGroup).descendants.filterIsInstance<RadioButton>().toList()
+								assertEquals(3, choices.size)
+								assertTrue(choices[1].isChecked)
+								assertEquals(palette.onSurface, choices[1].currentTextColor)
+								assertEquals(palette.primary, choices[1].buttonTintList?.getColorForState(intArrayOf(android.R.attr.state_checked), 0))
+								choices[2].performClick()
+								val button = dialog.getButton(if (confirm) android.content.DialogInterface.BUTTON_POSITIVE else android.content.DialogInterface.BUTTON_NEGATIVE)
+								assertEquals(palette.primary, button.currentTextColor)
+								button.performClick()
+							} finally {
+								dialog.dismiss()
+							}
+						}
+					}
+					instrumentation.waitForIdleSync()
+					assertEquals(listOf(true to RefreshChoice(RefreshMode.BOTH)), calls)
 				}
 			}
 		}

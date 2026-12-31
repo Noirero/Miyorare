@@ -120,6 +120,8 @@ open class BaseApp : Application(), Configuration.Provider {
 		if (ACRA.isACRASenderServiceProcess()) {
 			return
 		}
+		// A category refresh lives only as long as its in-memory job.
+		org.koitharu.kotatsu.favourites.ui.container.RefreshNotifications(this).clear()
 		// Link handling is no longer a setting; re-enable the alias for users who turned it off before.
 		val linksAlias = ComponentName(this, "org.koitharu.kotatsu.details.ui.DetailsByLinkActivity")
 		if (packageManager.getComponentEnabledSetting(linksAlias) == PackageManager.COMPONENT_ENABLED_STATE_DISABLED) {
