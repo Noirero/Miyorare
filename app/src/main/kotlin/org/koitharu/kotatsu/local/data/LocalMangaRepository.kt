@@ -1015,7 +1015,7 @@ class LocalMangaRepository @Inject constructor(
 		return true
 	}
 
-	fun getRawListAsFlow(incomplete: () -> Unit = {}): Flow<LocalManga> = channelFlow {
+	fun getRawListAsFlow(roots: Collection<File>, incomplete: () -> Unit): Flow<LocalManga> = channelFlow {
 		val queue = Channel<File>(FILE_SCAN_QUEUE_CAPACITY)
 		val dispatcher = Dispatchers.IO.limitedParallelism(MAX_PARALLELISM)
 		repeat(MAX_PARALLELISM) {
@@ -1031,7 +1031,7 @@ class LocalMangaRepository @Inject constructor(
 			}
 		}
 		try {
-			for (file in LocalDownloadScanner.scan(storageManager.getReadableDirs()) { incomplete() }) queue.send(file)
+			for (file in LocalDownloadScanner.scan(roots) { incomplete() }) queue.send(file)
 		} finally {
 			queue.close()
 		}
