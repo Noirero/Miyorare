@@ -19,6 +19,7 @@ import org.koitharu.kotatsu.local.data.LocalMangaRepository
 import org.koitharu.kotatsu.local.data.LocalStorageChanges
 import org.koitharu.kotatsu.local.data.index.LocalMangaIndex
 import org.koitharu.kotatsu.local.data.output.LocalMangaOutput
+import org.koitharu.kotatsu.local.data.output.MaintenanceDirectoryIndex
 import org.koitharu.kotatsu.local.domain.model.LocalManga
 import org.koitharu.kotatsu.parsers.model.Manga
 
@@ -71,9 +72,6 @@ class LegacyFavouriteDownloadReconciler @Inject constructor(
 		val membershipBySpace = favouritesBySpace.mapValues { (_, mangas) ->
 			mangas.mapTo(HashSet()) { it.id }
 		}
-		val canInferSpaceFromPath =
-			downloadDestinationStore.privateUsesOwnRoot() && !downloadDestinationStore.rootsOverlap()
-
 		var allRootsReadable = true
 		for (space in FavouriteSpace.entries) {
 			// Use the same ownership boundary as interactive badges, including historical roots.
@@ -88,36 +86,55 @@ class LegacyFavouriteDownloadReconciler @Inject constructor(
 			for (candidate in candidates) {
 				// Current downloads already have authoritative ownership; never parse them during repair.
 				if (candidate.id in knownIds || candidate.isLocal || !candidate.hasLegacyTitleCandidate(localTitles)) continue
-				// A shared physical root contains no Normal/Private identity. If the same title belongs to
-				// both spaces, assigning its legacy artifact to either side would be a guess, so leave it
-				// unresolved until an explicit ownership-producing action occurs.
-				if (!canInferSpaceFromPath && candidate.id in membershipBySpace.getValue(otherSpace)) continue
-				val remote = mangaDataRepository.findMangaById(candidate.id, withChapters = true) ?: continue
-				val linked = if (ExhentaiDownloadedCopy.isOfficial(remote)) {
-					val recovered = localMangaRepository.findExhentaiInRoots(remote, readable, withDetails = true, space = space)
-						?: continue
-					val proof = localMangaRepository.findExhentaiAtPath(remote, recovered.file, withDetails = false, space = space)
-					if (proof?.verified != true || (!canInferSpaceFromPath && proof.receipt?.space != space)) continue
-					recovered
-				} else if (space == FavouriteSpace.NORMAL) {
-					localMangaRepository.findSavedMangaIndexedByTitle(remote, roots) ?: continue
-				} else localMangaRepository.findSavedMangaIndexedByTitle(remote, roots, space) ?: continue
-				if (database.getFavouriteDownloadIndexDao().findEntry(space.dbValue, remote.id) != null) continue
-				// Persist verified ownership before publishing/marking completion, as DownloadWorker does.
-				// SharedFlow delivery alone does not guarantee its asynchronous index collector has committed.
-				PrivateFavouritesIsolation.withSearchVisibilityMutation {
-					database.getFavouriteDownloadIndexDao().upsert(listOf(
-						FavouriteDownloadIndexEntity(remote.id, space.dbValue, linked.file.canonicalPath),
-					))
-				}
-				// Publish the verified remote identity through the normal storage pipeline so both the Local
-				// index and favourite_download_index update and active Favorites screens invalidate naturally.
-				// Match the canonical alias path so the Local index cannot overwrite remote metadata.
-				localStorageChanges.emit(linked.copy(file = linked.file.canonicalFile))
+				reconcile(candidate.id, space, readable, candidate.id in membershipBySpace.getValue(otherSpace))
 			}
 		}
 		// Unavailable storage must not make a one-shot repair permanently forget its candidates.
 		if (allRootsReadable) prefs.edit { putBoolean(KEY_COMPLETE, true) }
+	}
+
+	/** Explicit refresh never starts the global index rebuild or consumes the migration marker. */
+	internal suspend fun scanTitle(id: Long, space: FavouriteSpace, index: MaintenanceDirectoryIndex): Boolean {
+		val root = checkNotNull(downloadDestinationStore.effectiveRoot(space))
+		check(root.isDirectory && root.canRead())
+		val other = if (space == FavouriteSpace.NORMAL) FavouriteSpace.PRIVATE else FavouriteSpace.NORMAL
+		return reconcile(id, space, listOf(root), favouritesRepository.isFavorite(id, other), index)
+	}
+
+	private suspend fun reconcile(
+		id: Long,
+		space: FavouriteSpace,
+		readable: List<File>,
+		shared: Boolean,
+		index: MaintenanceDirectoryIndex? = null,
+	): Boolean {
+		val distinctRoots = downloadDestinationStore.privateUsesOwnRoot() && !downloadDestinationStore.rootsOverlap()
+		// A shared physical root cannot disambiguate membership in both spaces.
+		if (!distinctRoots && shared) return false
+		val remote = mangaDataRepository.findMangaById(id, withChapters = true) ?: return false
+		if (remote.isLocal) return false
+		val linked = if (ExhentaiDownloadedCopy.isOfficial(remote)) {
+			val recovered = localMangaRepository.findExhentaiInRoots(remote, readable, withDetails = true, space = space)
+				?: return false
+			val proof = localMangaRepository.findExhentaiAtPath(remote, recovered.file, withDetails = false, space = space)
+			if (proof?.verified != true || (!distinctRoots && proof.receipt?.space != space)) return false
+			recovered
+		} else {
+			val roots = readable.map { File(it, LocalMangaOutput.DOWNLOADS_DIR_NAME) }
+			val files = index?.let { LocalMangaOutput.maintenanceCandidates(readable.single(), remote, it) }
+			localMangaRepository.findSavedMangaIndexedByTitle(remote, roots, space, files) ?: return false
+		}
+		return PrivateFavouritesIsolation.withSearchVisibilityMutation {
+			if (index != null && (downloadDestinationStore.effectiveRoot(space) != readable.single() ||
+				!favouritesRepository.isFavorite(id, space) ||
+				!localMangaRepository.acceptsDownload(remote, space, linked.file))) return@withSearchVisibilityMutation false
+			val dao = database.getFavouriteDownloadIndexDao()
+			if (dao.findEntry(space.dbValue, id) != null) return@withSearchVisibilityMutation false
+			dao.upsert(listOf(FavouriteDownloadIndexEntity(id, space.dbValue, linked.file.canonicalPath)))
+			true
+		}.also { added ->
+			if (added) localStorageChanges.emit(linked.copy(file = linked.file.canonicalFile))
+		}
 	}
 
 	private fun Manga.hasLegacyTitleCandidate(keys: Set<String>): Boolean =

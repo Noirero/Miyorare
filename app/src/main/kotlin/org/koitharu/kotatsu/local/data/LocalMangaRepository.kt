@@ -880,6 +880,7 @@ class LocalMangaRepository @Inject constructor(
 		file: File,
 		withDetails: Boolean = true,
 		rememberIdentity: Boolean = true,
+		quiet: Boolean = false,
 	): LocalManga? = withContext(Dispatchers.IO) {
 		runCatchingCancellable {
 			if (!file.exists()) return@runCatchingCancellable null
@@ -896,7 +897,7 @@ class LocalMangaRepository @Inject constructor(
 				?: return@runCatchingCancellable null
 			if (rememberIdentity) rememberDownloadedIdentity(remoteManga, local)
 			linkDownloadedChapters(remoteManga, local)
-		}.onFailure { it.printStackTraceDebug() }.getOrNull()
+		}.onFailure { if (!quiet) it.printStackTraceDebug() }.getOrNull()
 	}
 
 	/**
@@ -909,6 +910,7 @@ class LocalMangaRepository @Inject constructor(
 		remoteManga: Manga,
 		roots: Collection<File>,
 		space: FavouriteSpace = FavouriteSpace.NORMAL,
+		scannedFiles: List<File>? = null,
 	): LocalManga? = withContext(Dispatchers.IO) {
 		runCatchingCancellable {
 			if (ExhentaiDownloadedCopy.isOfficial(remoteManga)) {
@@ -916,35 +918,34 @@ class LocalMangaRepository @Inject constructor(
 			}
 			val remoteIds = remoteManga.chapters.orEmpty().mapTo(HashSet()) { it.id }
 			if (remoteIds.isEmpty() || roots.isEmpty()) return@runCatchingCancellable null
-			val candidatesByPath = LinkedHashMap<String, LocalManga>()
+			val candidatesByPath = LinkedHashMap<String, File>()
 			val candidateTitles = sequenceOf(remoteManga.title)
 				.plus(remoteManga.altTitles.asSequence())
 				.map { it.trim() }
 				.filter { it.isNotEmpty() }
 				.distinct()
-			for (title in candidateTitles) {
-				for (local in localMangaIndex.findByTitle(title)) {
-					if (!local.file.exists() || !local.file.isInsideAny(roots)) continue
-					if (!acceptsDownload(remoteManga, space, local.file)) continue
-					val path = runCatching { local.file.canonicalPath }.getOrDefault(local.file.absolutePath)
-					candidatesByPath.putIfAbsent(path, local)
-				}
+			val indexed = if (scannedFiles == null) candidateTitles.toList().flatMap { localMangaIndex.findByTitle(it) } else emptyList()
+			for (file in scannedFiles ?: indexed.map { it.file }) {
+				if (!file.isInsideAny(roots) || !file.exists() || !acceptsDownload(remoteManga, space, file)) continue
+				val path = runCatching { file.canonicalPath }.getOrDefault(file.absolutePath)
+				candidatesByPath.putIfAbsent(path, file)
 			}
 			if (candidatesByPath.size != 1) return@runCatchingCancellable null
 			val candidate = candidatesByPath.values.single()
 			val linked = findSavedMangaAtPath(
 				remoteManga = remoteManga,
-				file = candidate.file,
+				file = candidate,
 				withDetails = true,
 				rememberIdentity = false,
+				quiet = scannedFiles != null,
 			) ?: return@runCatchingCancellable null
 			val hasLinkedArtifact = linked.manga.chapters.orEmpty().any { chapter ->
 				chapter.source == LocalMangaSource && chapter.id in remoteIds
 			}
 			if (!hasLinkedArtifact) return@runCatchingCancellable null
-			rememberDownloadedIdentity(remoteManga, candidate)
+			if (scannedFiles == null) rememberDownloadedIdentity(remoteManga, indexed.first { it.file == candidate })
 			linked
-		}.onFailure { it.printStackTraceDebug() }.getOrNull()
+		}.onFailure { if (scannedFiles == null) it.printStackTraceDebug() }.getOrNull()
 	}
 
 	/**

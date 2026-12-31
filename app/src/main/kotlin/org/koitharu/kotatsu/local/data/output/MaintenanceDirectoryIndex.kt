@@ -3,10 +3,11 @@ package org.koitharu.kotatsu.local.data.output
 import java.io.File
 
 /** One scan only. Names narrow the candidates; verification still decides identity and ownership. */
-internal class MaintenanceDirectoryIndex {
+internal class MaintenanceDirectoryIndex(private val root: File? = null) {
 	private val directories = HashMap<String, Map<String, List<File>>>()
 
 	fun find(parent: File, bases: Set<String>): List<File> {
+		if (root != null && !parent.canonicalFile.toPath().startsWith(root.canonicalFile.toPath())) return emptyList()
 		val byName = directories.getOrPut(parent.canonicalPath) {
 			val entries = HashMap<String, MutableList<File>>()
 			for (file in parent.listFiles().orEmpty()) {

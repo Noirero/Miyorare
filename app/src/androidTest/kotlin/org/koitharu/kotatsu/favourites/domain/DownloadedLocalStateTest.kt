@@ -450,6 +450,31 @@ class DownloadedLocalStateTest {
 		Unit
 	}
 
+	@Test fun categoryScanReconnectsLegacyFolderWithoutTouchingOtherTitlesOrSpaces() = runBlocking {
+		val selected = remote(810_081L)
+		val other = remote(810_082L)
+		val hidden = remote(810_083L)
+		favourite(selected)
+		favourite(other)
+		favourite(hidden, FavouriteSpace.PRIVATE)
+		val current = download(root, selected)
+		val legacy = File(File(root, LocalMangaOutput.DOWNLOADS_DIR_NAME), current.file.name)
+		assertEquals(legacy, current.file)
+		download(root, other)
+		download(privateRoot, hidden)
+		fun snapshot() = listOf(root, privateRoot).flatMap { it.walkTopDown().filter(File::isFile).toList() }
+			.associate { it.path to (it.lastModified() to it.readBytes().toList()) }
+		val before = snapshot()
+		val index = org.koitharu.kotatsu.local.data.output.MaintenanceDirectoryIndex()
+		val ids = listOf(selected.id, other.id, hidden.id)
+		assertTrue(reconciler.scanTitle(selected.id, FavouriteSpace.NORMAL, index))
+		assertEquals(setOf(selected.id), classifier.getDownloadedIds(FavouriteSpace.NORMAL, ids))
+		assertTrue(classifier.getDownloadedIds(FavouriteSpace.PRIVATE, ids).isEmpty())
+		assertTrue(reconciler.scanTitle(hidden.id, FavouriteSpace.PRIVATE, index))
+		assertEquals(setOf(hidden.id), classifier.getDownloadedIds(FavouriteSpace.PRIVATE, ids))
+		assertEquals(before, snapshot())
+	}
+
 	@Test fun legacyRepairRequiresChapterEvidenceAndPreservesSpaceOwnership() = runBlocking {
 		val normal = remote(810_013L)
 		val privateManga = remote(810_014L)
