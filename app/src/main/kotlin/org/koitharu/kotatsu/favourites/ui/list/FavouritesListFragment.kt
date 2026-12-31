@@ -707,7 +707,7 @@ class FavouritesListFragment : MangaListFragment() {
 	}
 
 	override fun onFilterClick(view: View?) {
-		router.showListSortSheet(ListConfigSection.Favorites(categoryId))
+		router.showListSortSheet(ListConfigSection.Favorites(categoryId, viewModel.favouriteSpace))
 	}
 
 	fun showSimilarTitleScanner() {

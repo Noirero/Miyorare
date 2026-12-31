@@ -45,6 +45,7 @@ import org.koitharu.kotatsu.favourites.domain.DownloadedContentClassifier
 import org.koitharu.kotatsu.favourites.domain.FavouriteContentType
 import org.koitharu.kotatsu.favourites.domain.FavouriteContentTypeStore
 import org.koitharu.kotatsu.favourites.domain.FavouriteDisplayPreferences
+import org.koitharu.kotatsu.favourites.domain.FavouriteNavigationPreferences
 import org.koitharu.kotatsu.favourites.domain.FavouriteQuickFilterStore
 import org.koitharu.kotatsu.favourites.domain.FavouriteShelfFilter
 import org.koitharu.kotatsu.favourites.domain.FavouriteSourceFilterStore
@@ -74,6 +75,7 @@ class FavouritesContainerViewModel @Inject constructor(
 	private val contentTypeStore: FavouriteContentTypeStore,
 	private val localFavouritesRepository: LocalFavouritesRepository,
 	private val displayPreferences: FavouriteDisplayPreferences,
+	private val navigation: FavouriteNavigationPreferences,
 	private val downloadedContentClassifier: DownloadedContentClassifier,
 	groupsRepository: LibraryGroupsRepository,
 	private val filterStore: FavouriteQuickFilterStore,
@@ -85,6 +87,7 @@ class FavouritesContainerViewModel @Inject constructor(
 		savedStateHandle[EXTRA_FAVOURITE_SPACE] ?: FavouriteSpace.NORMAL.dbValue,
 	)
 
+	val categoryNavigationMode = navigation.mode(favouriteSpace)
 	val deletedCategoryIds = favouritesRepository.observeDeletedCategoryIds(favouriteSpace)
 		.map { it.toSet() }.distinctUntilChanged()
 
@@ -153,7 +156,7 @@ class FavouritesContainerViewModel @Inject constructor(
 
 	private val categoryStructure = combine(
 		categoriesStateFlow.filterNotNull(),
-		observeAllFavouritesVisibility(),
+		navigation.allVisible(favouriteSpace),
 		contentTypeStore.novelCategoryIds,
 		displayPreferences.hiddenVirtualCategoryIds,
 		showLocalShortcut,
@@ -448,16 +451,16 @@ class FavouritesContainerViewModel @Inject constructor(
 			onActionDone.call(ReversibleAction(R.string.category_hidden_done, reverse))
 			return
 		}
+		if (categoryId == NO_ID) {
+			navigation.setAllVisible(favouriteSpace, false)
+			return
+		}
 		launchJob(Dispatchers.Default) {
-			if (categoryId == NO_ID) {
-				settings.isAllFavouritesVisible = false
-			} else {
-				favouritesRepository.updateCategory(categoryId, isVisibleInLibrary = false)
-				val reverse = ReversibleHandle {
-					favouritesRepository.updateCategory(categoryId, isVisibleInLibrary = true)
-				}
-				onActionDone.call(ReversibleAction(R.string.category_hidden_done, reverse))
+			favouritesRepository.updateCategory(categoryId, isVisibleInLibrary = false)
+			val reverse = ReversibleHandle {
+				favouritesRepository.updateCategory(categoryId, isVisibleInLibrary = true)
 			}
+			onActionDone.call(ReversibleAction(R.string.category_hidden_done, reverse))
 		}
 	}
 
@@ -472,11 +475,6 @@ class FavouritesContainerViewModel @Inject constructor(
 			contentTypeStore.removeCategories(setOf(categoryId))
 		}
 	}
-
-	private fun observeAllFavouritesVisibility() = settings.observeAsFlow(
-		key = AppSettings.KEY_ALL_FAVOURITES_VISIBLE,
-		valueProducer = { isAllFavouritesVisible },
-	)
 
 	private fun Set<ListFilterOption>.downloadStatus(): DownloadStatus? = when {
 		ListFilterOption.Downloaded in this -> DownloadStatus.DOWNLOADED

@@ -1,6 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-	<string name="favourites_category_navigation">Category navigation</string>
+	<string name="favourites_navigation_normal">Normal · Category navigation for Manga and Novel</string>
+	<string name="favourites_navigation_private">Private · Category navigation for Manga and Novel</string>
+	<string name="favourites_all_sort_normal">Normal · Sort all favourites</string>
+	<string name="favourites_all_sort_private">Private · Sort all favourites and reading progress shelves</string>
+	<string name="favourites_downloaded_sort_normal">Normal · Sort downloads</string>
+	<string name="favourites_downloaded_sort_private">Private · Sort downloads</string>
+	<string name="favourites_navigation_save_failed">Could not save Private navigation and sorting. Changes may be lost when the app restarts.</string>
 	<string name="favourites_category_navigation_tap">Tap categories</string>
 	<string name="favourites_category_navigation_swipe">Swipe categories</string>
 	<string name="favourites_category_navigation_tap_and_swipe">Tap + swipe</string>

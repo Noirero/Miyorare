@@ -57,7 +57,7 @@ import org.koitharu.kotatsu.favourites.data.EXTRA_FAVOURITE_SPACE
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.favourites.domain.DOWNLOADED_FAVOURITES_CATEGORY_ID
 import org.koitharu.kotatsu.favourites.domain.DownloadedContentClassifier
-import org.koitharu.kotatsu.favourites.domain.DownloadedFavouritesSortPreferences
+import org.koitharu.kotatsu.favourites.domain.FavouriteNavigationPreferences
 import org.koitharu.kotatsu.favourites.domain.FavoritesListQuickFilter
 import org.koitharu.kotatsu.favourites.domain.FavouriteContentType
 import org.koitharu.kotatsu.favourites.domain.FavouriteContentTypeStore
@@ -156,7 +156,7 @@ class FavouritesListViewModel @Inject constructor(
 	private val unreadCounter: FavouriteUnreadCounter,
 	private val sourceFilterStore: FavouriteSourceFilterStore,
 	private val detailsNavigationCache: DetailsNavigationCache,
-	private val downloadedSortPreferences: DownloadedFavouritesSortPreferences,
+	private val navigation: FavouriteNavigationPreferences,
 	private val libraryGroupsRepository: LibraryGroupsRepository,
 	private val libraryDuplicateScanUseCase: LibraryDuplicateScanUseCase,
 	private val setSelection: org.koitharu.kotatsu.favourites.domain.FavouriteSetSelectionStore,
@@ -386,21 +386,14 @@ class FavouritesListViewModel @Inject constructor(
 	val sortOrder: StateFlow<ListSortOrder?> = when (categoryId) {
 		DOWNLOADED_FAVOURITES_CATEGORY_ID,
 		LOCAL_FAVOURITES_CATEGORY_ID,
-		-> downloadedSortPreferences.state
-			.map { it as ListSortOrder? }
-			.stateIn(
-				viewModelScope + Dispatchers.Default,
-				SharingStarted.Eagerly,
-				downloadedSortPreferences.state.value,
-			)
+		-> navigation.downloadedOrder(favouriteSpace)
 		NO_ID, PRIVATE_IN_PROGRESS_CATEGORY_ID, PRIVATE_COMPLETED_CATEGORY_ID ->
-			settings.observeAsFlow(AppSettings.KEY_FAVORITES_ORDER) { allFavoritesSortOrder }
-				.map { it as ListSortOrder? }
-				.stateIn(
-					viewModelScope + Dispatchers.Default,
-					SharingStarted.Eagerly,
-					settings.allFavoritesSortOrder,
-				)
+			if (favouriteSpace == FavouriteSpace.PRIVATE) {
+				navigation.privateAllOrder
+			} else {
+				settings.observeAsFlow(AppSettings.KEY_FAVORITES_ORDER) { allFavoritesSortOrder }
+					.stateIn(viewModelScope + Dispatchers.Default, SharingStarted.Eagerly, settings.allFavoritesSortOrder)
+			}
 		else -> repository.observeCategory(categoryId, favouriteSpace)
 			.withErrorHandling()
 			.map { it?.order }

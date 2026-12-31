@@ -16,7 +16,7 @@ sealed interface ListConfigSection : Parcelable {
 	@Parcelize
 	data class Favorites(
 		val categoryId: Long,
-		val space: FavouriteSpace = FavouriteSpace.NORMAL,
+		val space: FavouriteSpace,
 		val searchType: FavouriteContentType? = null,
 	) : ListConfigSection
 
