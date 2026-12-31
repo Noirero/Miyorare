@@ -51,6 +51,8 @@ import kotlinx.coroutines.withTimeout
 import org.junit.*
 import org.junit.Assert.*
 import org.koitharu.kotatsu.R
+import org.koitharu.kotatsu.backup.local.data.model.BackupPrimitive
+import org.koitharu.kotatsu.backup.local.data.restoreNormalSettings
 import org.koitharu.kotatsu.restoreDefaultNightMode
 import org.koitharu.kotatsu.SampleData
 import org.koitharu.kotatsu.settings.about.whatsnew.WhatsNewStateStore
@@ -83,6 +85,10 @@ import org.koitharu.kotatsu.favourites.ui.container.FavouritesContainerAdapter
 import org.koitharu.kotatsu.favourites.ui.container.FavouritesContainerFragment
 import org.koitharu.kotatsu.favourites.ui.container.FavouritesContainerViewModel
 import org.koitharu.kotatsu.favourites.ui.container.LocalShortcut
+import org.koitharu.kotatsu.favourites.ui.container.RefreshChoice
+import org.koitharu.kotatsu.favourites.ui.container.RefreshChoices
+import org.koitharu.kotatsu.favourites.ui.container.RefreshNotifications
+import org.koitharu.kotatsu.favourites.ui.container.refreshChoiceDialog
 import org.koitharu.kotatsu.favourites.ui.list.FavouriteEmptyReason
 import org.koitharu.kotatsu.favourites.ui.list.FavouritesListFragment
 import org.koitharu.kotatsu.favourites.ui.list.FavouritesListViewModel
@@ -1178,6 +1184,86 @@ class CategorySetsUiTest {
 						revealed = true
 					}
 					revealed
+				}
+			}
+		}
+	}
+
+	@Test fun categoryRefreshChoicesStayInTheirSpaceAcrossRecreation() {
+		val notification = RefreshNotifications(context).build(37)
+		assertEquals(android.app.Notification.VISIBILITY_SECRET, notification.visibility)
+		assertEquals(context.getString(R.string.category_refresh), notification.extras.getCharSequence(android.app.Notification.EXTRA_TITLE))
+		assertEquals("37%", notification.extras.getCharSequence(android.app.Notification.EXTRA_TEXT))
+		assertEquals(37, notification.extras.getInt(android.app.Notification.EXTRA_PROGRESS))
+		assertEquals(100, notification.extras.getInt(android.app.Notification.EXTRA_PROGRESS_MAX))
+		val saved = FavouriteSpace.entries.associate {
+			val file = File(context.noBackupFilesDir, "category_refresh_${it.dbValue}")
+			file to file.takeIf(File::exists)?.readBytes()
+		}
+		val prefs = PreferenceManager.getDefaultSharedPreferences(context)
+		assertFalse(prefs.all.keys.any { it.startsWith("category_refresh_") })
+		try {
+			val normal = RefreshChoice(RefreshMode.DOWNLOADS, true)
+			val hidden = RefreshChoice(RefreshMode.BOTH, false)
+			RefreshChoices(context, FavouriteSpace.NORMAL).save(normal)
+			RefreshChoices(context, FavouriteSpace.PRIVATE).save(hidden)
+			assertFalse(settings.getAllValues().keys.any { it.startsWith("category_refresh_") })
+			settings.restoreNormalSettings(saved.keys.associate { it.name to BackupPrimitive.StringValue("CHAPTERS:true") }, emptySet())
+			assertEquals(normal, RefreshChoices(context, FavouriteSpace.NORMAL).read())
+			assertEquals(hidden, RefreshChoices(context, FavouriteSpace.PRIVATE).read())
+			RefreshChoices(context, FavouriteSpace.NORMAL).save(RefreshChoice())
+			assertEquals(hidden, RefreshChoices(context, FavouriteSpace.PRIVATE).read())
+		} finally {
+			prefs.edit().apply { for (file in saved.keys) remove(file.name) }.commit()
+			for ((file, bytes) in saved) if (bytes == null) file.delete() else file.writeBytes(bytes)
+		}
+	}
+
+	@Test fun categoryRefreshConfirmsOrCancelsInCustomRedAndEmerald() {
+		settings.setMiyorareModernPaletteSource(MiyorareModernPaletteSource.MATCH_THEME)
+		settings.isMiyorareCustomBackgroundColorSync = false
+		assertTrue(settings.setMiyorareCustomAccent("#FF0000"))
+		for (style in listOf(MiyorareDesignStyle.CLASSIC, MiyorareDesignStyle.MODERN)) {
+			settings.setMiyorareDesignStyle(style)
+			for (preset in listOf(MiyorareThemePreset.CUSTOM, MiyorareThemePreset.EMERALD)) {
+				settings.setMiyorareThemePreset(preset)
+				launch().use { scenario ->
+					val calls = mutableListOf<Pair<Boolean, RefreshChoice>>()
+					scenario.onActivity { activity ->
+						val menu = android.widget.PopupMenu(activity, activity.window.decorView).apply {
+							inflate(R.menu.opt_favourites_container)
+						}.menu
+						assertEquals(activity.getString(R.string.category_refresh), menu.findItem(R.id.action_category_refresh).title)
+						assertEquals(activity.getString(R.string.category_refresh_settings), menu.findItem(R.id.action_category_refresh_settings).title)
+						val palette = activity.miyorareViewPalette(settings, org.koitharu.kotatsu.core.prefs.VisualEffectLevel.BALANCED)
+						assertEquals(preset, palette.preset)
+						for (confirm in listOf(false, true)) {
+							val dialog = refreshChoiceDialog(activity, palette, 17, RefreshChoice(RefreshMode.DOWNLOADS), false) {
+								calls.add(confirm to it)
+							}
+							try {
+								dialog.show()
+								dialog.applyTransferPalette(palette)
+								val choices = (checkNotNull(dialog.window).decorView as ViewGroup).descendants.filterIsInstance<RadioButton>().toList()
+								assertEquals(3, choices.size)
+								assertTrue(choices[1].isChecked)
+								assertEquals(palette.onSurface, choices[1].currentTextColor)
+								assertTrue(choices[1].isEnabled)
+								assertEquals(palette.primary, choices[1].buttonTintList?.getColorForState(choices[1].drawableState, 0))
+								assertEquals(palette.onSurfaceVariant, choices[2].buttonTintList?.getColorForState(choices[2].drawableState, 0))
+								choices[2].performClick()
+								assertTrue(choices[2].isChecked)
+								assertEquals(palette.primary, choices[2].buttonTintList?.getColorForState(choices[2].drawableState, 0))
+								val button = dialog.getButton(if (confirm) android.content.DialogInterface.BUTTON_POSITIVE else android.content.DialogInterface.BUTTON_NEGATIVE)
+								assertEquals(palette.primary, button.currentTextColor)
+								button.performClick()
+							} finally {
+								dialog.dismiss()
+							}
+						}
+					}
+					instrumentation.waitForIdleSync()
+					assertEquals(listOf(true to RefreshChoice(RefreshMode.BOTH)), calls)
 				}
 			}
 		}

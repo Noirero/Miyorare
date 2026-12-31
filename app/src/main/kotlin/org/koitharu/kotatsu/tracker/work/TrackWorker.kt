@@ -49,6 +49,7 @@ import org.koitharu.kotatsu.core.model.ids
 import org.koitharu.kotatsu.core.nav.AppRouter
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.prefs.TriStateOption
+import org.koitharu.kotatsu.core.util.MultiMutex
 import org.koitharu.kotatsu.core.util.ext.awaitUniqueWorkInfoByName
 import org.koitharu.kotatsu.core.util.ext.checkNotificationPermission
 import org.koitharu.kotatsu.core.util.ext.onEachIndexed
@@ -59,6 +60,7 @@ import org.koitharu.kotatsu.download.ui.worker.DownloadTask
 import org.koitharu.kotatsu.download.ui.worker.DownloadWorker
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.favourites.domain.FavouritesRepository
+import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
 import org.koitharu.kotatsu.parsers.util.toIntUp
 import org.koitharu.kotatsu.settings.work.PeriodicWorkScheduler
@@ -84,8 +86,7 @@ class TrackWorker @AssistedInject constructor(
 	private val checkNewChaptersUseCase: CheckNewChaptersUseCase,
 	private val workManager: WorkManager,
 	private val favouritesRepository: FavouritesRepository,
-	private val downloadDestinationStore: DownloadDestinationStore,
-	private val downloadSchedulerLazy: Lazy<DownloadWorker.Scheduler>,
+	private val processDownload: NewChapterDownload,
 ) : CoroutineWorker(context, workerParams) {
 
 	private val notificationManager by lazy { NotificationManagerCompat.from(applicationContext) }
@@ -126,19 +127,18 @@ class TrackWorker @AssistedInject constructor(
 
 	@CheckResult
 	private suspend fun checkUpdatesAsync(tracks: List<MangaTracking>) {
-		val semaphore = Semaphore(MAX_PARALLELISM)
 		val groupNotifications = mutableListOf<NotificationInfo>()
 		var failedChecks = 0
 		var isCancelled = false
 
 		try {
 			channelFlow {
-				// Match Mihon's library updater: different sources may run concurrently, but titles
+				// Different sources may run concurrently, but titles
 				// from the same extension are checked sequentially. Several extensions keep mutable
 				// request state and sites commonly rate-limit concurrent requests from one source.
-				for (sourceTracks in tracks.groupBy { it.manga.source.name }.values) {
+				for ((source, sourceTracks) in tracks.groupBy { it.manga.source.name }) {
 					launch {
-						semaphore.withPermit {
+						ChapterCheckLimits.withSource(source) {
 							for (track in sourceTracks) {
 								send(
 									runCatchingCancellable {
@@ -302,29 +302,6 @@ class TrackWorker @AssistedInject constructor(
 		}
 	}.build()
 
-	private suspend fun processDownload(mangaUpdates: MangaUpdates.Success) {
-		if (!mangaUpdates.isValid || mangaUpdates.newChapters.isEmpty()) {
-			return
-		}
-		// This DAO path is Normal-only, so a manga moved to Private-only while a check is running
-		// cannot spawn a hidden automatic download from that stale result.
-		if (!favouritesRepository.isNewChaptersDownloadEnabled(mangaUpdates.manga.id)) {
-			return
-		}
-		val task = DownloadTask(
-			mangaId = mangaUpdates.manga.id,
-			isPaused = false,
-			isSilent = false,
-			chaptersIds = mangaUpdates.newChapters.ids().toLongArray(),
-			destination = downloadDestinationStore.effectiveRoot(FavouriteSpace.NORMAL),
-			format = null,
-			allowMeteredNetwork = settings.allowDownloadOnMeteredNetwork != TriStateOption.DISABLED,
-			favouriteSpace = FavouriteSpace.NORMAL,
-			allowDiagnosticExport = !settings.isIncognitoModeEnabled,
-		)
-		downloadSchedulerLazy.get().schedule(setOf(mangaUpdates.manga to task))
-	}
-
 	private suspend fun isPrivateOnly(mangaId: Long): Boolean = runCatchingCancellable {
 		val isPrivate = favouritesRepository.isFavorite(mangaId, FavouriteSpace.PRIVATE)
 		isPrivate && !favouritesRepository.isFavorite(mangaId, FavouriteSpace.NORMAL)
@@ -417,10 +394,50 @@ class TrackWorker @AssistedInject constructor(
 		const val WORKER_NOTIFICATION_ID = 35
 		const val TAG = "tracking"
 		const val TAG_ONESHOT = TAG_ONESHOT_VALUE
-		const val MAX_PARALLELISM = 6
 		val BATCH_SIZE = if (BuildConfig.DEBUG) 20 else 46
 		const val SETTINGS_ACTION_CODE = 5
 	}
+}
+
+/** Share the same six slots and per-source serialization across overlapping update requests. */
+internal object ChapterCheckLimits {
+	private val sources = MultiMutex<String>()
+	private val slots = Semaphore(6)
+
+	suspend fun <T> withSource(source: String, block: suspend () -> T): T =
+		sources.withLock(source) { slots.withPermit { block() } }
+}
+
+/** Shared by scheduled tracking and a user-initiated Normal category check. */
+class NewChapterDownload @Inject constructor(
+	private val settings: AppSettings,
+	private val favouritesRepository: FavouritesRepository,
+	private val downloadDestinationStore: DownloadDestinationStore,
+	private val downloadSchedulerLazy: Lazy<DownloadWorker.Scheduler>,
+) {
+	suspend operator fun invoke(
+		mangaUpdates: MangaUpdates.Success,
+		enqueue: suspend (Manga, DownloadTask) -> Unit = ::schedule,
+	) {
+		if (!mangaUpdates.isValid || mangaUpdates.newChapters.isEmpty()) return
+		// Recheck Normal membership after the network response, including moves to Private.
+		if (!favouritesRepository.isNewChaptersDownloadEnabled(mangaUpdates.manga.id)) return
+		val task = DownloadTask(
+			mangaId = mangaUpdates.manga.id,
+			isPaused = false,
+			isSilent = false,
+			chaptersIds = mangaUpdates.newChapters.ids().toLongArray(),
+			destination = downloadDestinationStore.effectiveRoot(FavouriteSpace.NORMAL),
+			format = null,
+			allowMeteredNetwork = settings.allowDownloadOnMeteredNetwork != TriStateOption.DISABLED,
+			favouriteSpace = FavouriteSpace.NORMAL,
+			allowDiagnosticExport = !settings.isIncognitoModeEnabled,
+		)
+		enqueue(mangaUpdates.manga, task)
+	}
+
+	internal suspend fun schedule(manga: Manga, task: DownloadTask) =
+		downloadSchedulerLazy.get().schedule(setOf(manga to task))
 }
 
 internal fun isTrackerWorkActive(state: WorkInfo.State, tags: Set<String>): Boolean {

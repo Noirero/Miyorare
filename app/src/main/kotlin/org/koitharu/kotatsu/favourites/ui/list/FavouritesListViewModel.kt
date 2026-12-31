@@ -824,7 +824,17 @@ class FavouritesListViewModel @Inject constructor(
 		ids.takeIf { selectionContext.first() == scope }
 	}
 
-	private suspend fun querySelectableIds(scope: SelectionContext): Set<Long> {
+	internal suspend fun categoryRefreshIds(): Set<Long>? = withContext(Dispatchers.Default) {
+		if (isContextSearch) return@withContext null
+		val scope = selectionContext.first()
+		// Refresh the category, including collapsed groups and pages beyond the viewport.
+		val filters = scope.filters.filterTo(mutableSetOf()) { it == ListFilterOption.SFW }
+		if (isDownloadedShelf) filters.add(ListFilterOption.Downloaded)
+		val ids = querySelectableIds(scope.copy(query = "", filters = filters, scan = null), includeGrouped = true)
+		ids.takeIf { selectionContext.first() == scope }
+	}
+
+	private suspend fun querySelectableIds(scope: SelectionContext, includeGrouped: Boolean = false): Set<Long> {
 		if (ListFilterOption.Group.ONLY in scope.filters) return emptySet()
 		val ungrouped = ListFilterOption.Group.UNGROUPED in scope.filters
 		val excluded = if (ungrouped) libraryGroupsRepository.observeGroups(favouriteSpace).first().groupedIds(favouriteSpace) else emptySet()
@@ -890,6 +900,7 @@ class FavouritesListViewModel @Inject constructor(
 			canonicalItems
 		}
 		val typed = scopedItems.filter { manga -> scope.type.includes(isNovelContent(manga)) && manga.id !in excluded }
+		if (includeGrouped) return typed.mapTo(LinkedHashSet()) { it.id }
 		val groups = if (!ungrouped && scope.type.supportsGroups && isLibraryGroupingAvailable) {
 			libraryGroups.value.groupsInScope(favouriteSpace, scope.categoryIds.orEmpty(), ListFilterOption.SFW in filters)
 		} else emptyList()

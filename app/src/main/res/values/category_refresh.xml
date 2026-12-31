@@ -1,0 +1,19 @@
+<resources>
+	<string name="category_refresh">Refresh this category</string>
+	<string name="category_refresh_settings">Category refresh settings</string>
+	<string name="category_refresh_default">Choose what a refresh does in this space.</string>
+	<string name="category_refresh_load">%1$d titles · Up to %2$d online checks and %3$d local scans. Online checks may use mobile data.</string>
+	<string name="category_refresh_chapters">Check chapters only</string>
+	<string name="category_refresh_downloads">Scan downloads only</string>
+	<string name="category_refresh_both">Check chapters and scan downloads</string>
+	<string name="category_refresh_skip">Use this choice without asking again</string>
+	<string name="category_refresh_start">Start</string>
+	<string name="category_refresh_empty">This category is empty. There is nothing to refresh.</string>
+	<string name="category_refresh_busy">Another refresh is in progress</string>
+	<string name="category_refresh_offline">Offline or network restricted. Connect to an allowed network to check chapters.</string>
+	<string name="category_refresh_progress">%1$d%% · %2$d of %3$d checks</string>
+	<string name="category_refresh_done">Refresh finished</string>
+	<string name="category_refresh_cancelled">Refresh cancelled</string>
+	<string name="category_refresh_error">Refresh interrupted. Check the category and try again.</string>
+	<string name="category_refresh_summary">Checks: %1$d updated, %2$d unchanged, %3$d failed, %4$d skipped, %5$d unfinished. Completed changes are kept.</string>
+</resources>

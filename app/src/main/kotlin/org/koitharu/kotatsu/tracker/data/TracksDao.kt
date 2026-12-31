@@ -12,6 +12,7 @@ import org.koitharu.kotatsu.core.db.MangaQueryBuilder
 import org.koitharu.kotatsu.core.db.dao.NORMAL_EXPORT_OWNER
 import org.koitharu.kotatsu.favourites.data.FavouriteCategoryEntity
 import org.koitharu.kotatsu.favourites.data.FavouriteEntity
+import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.favourites.data.PrivateFavouriteEntity
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
 import org.koitharu.kotatsu.list.domain.ListFilterOption
@@ -262,7 +263,10 @@ abstract class TracksDao : MangaQueryBuilder.ConditionCallback {
 	@Transaction
 	open suspend fun upsert(entity: TrackEntity) {
 		writeTrack(entity)
-		writeCounter(FeedCounter(entity.mangaId, 0, entity.newChapters))
+		// Private updates already wrote their own counter. Do not create or rewrite a Normal row.
+		if (entity.feedSpace != FavouriteSpace.PRIVATE.dbValue) {
+			writeCounter(FeedCounter(entity.mangaId, FavouriteSpace.NORMAL.dbValue, entity.newChapters))
+		}
 	}
 
 	@Transaction

@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -266,6 +267,11 @@ class LocalFavouritesListViewModel @Inject constructor(
 
 	private fun String.isLocalFolderName(): Boolean =
 		equals("local", ignoreCase = true) || equals("lokal", ignoreCase = true)
+
+	internal suspend fun categoryRefreshIds(): Set<Long> {
+		val (items, _, visibility) = localItemsWithSkipped.first()
+		return items.visibleLocalItems(visibility.first, visibility.second).mapTo(LinkedHashSet()) { it.id }
+	}
 
 	override fun onRefresh() {
 		launchLoadingJob(Dispatchers.IO) {
