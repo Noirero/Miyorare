@@ -338,6 +338,9 @@ abstract class HistoryDao : MangaQueryBuilder.ConditionCallback {
 	@Query("SELECT * FROM history WHERE manga_id = :id AND deleted_at = 0")
 	abstract suspend fun find(id: Long): HistoryEntity?
 
+	@Query("SELECT chapter_id FROM history WHERE manga_id = :id AND deleted_at = 0 AND space = :space")
+	abstract suspend fun feedChapter(id: Long, space: Int): Long?
+
 	@Query("SELECT * FROM history WHERE manga_id IN (:ids) AND deleted_at = 0")
 	abstract suspend fun findByIds(ids: Collection<Long>): List<HistoryEntity>
 

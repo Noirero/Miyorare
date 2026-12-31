@@ -776,6 +776,8 @@ abstract class ChaptersPagesViewModel(
 				scroll = 0,
 				percent = percent,
 				force = true,
+				space = favouriteSpace,
+				manualMark = true,
 			)
 		}
 	}

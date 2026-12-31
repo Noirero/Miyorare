@@ -25,6 +25,7 @@ import dagger.hilt.android.testing.HiltAndroidTest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -98,6 +99,7 @@ import org.koitharu.kotatsu.list.domain.ListSortOrder
 import org.koitharu.kotatsu.list.domain.MangaListMapper
 import org.koitharu.kotatsu.download.ui.worker.DownloadTask
 import org.koitharu.kotatsu.tracker.domain.TrackingRepository
+import org.koitharu.kotatsu.tracker.domain.model.MangaUpdates
 import org.koitharu.kotatsu.list.ui.MangaListViewModel
 import org.koitharu.kotatsu.list.ui.adapter.ListStateHolderListener
 import org.koitharu.kotatsu.list.ui.adapter.buttonFooterAD
@@ -145,6 +147,9 @@ class DownloadedLocalStateTest {
 	@Inject lateinit var reconciler: LegacyFavouriteDownloadReconciler
 	@Inject internal lateinit var refreshTitles: RefreshCategoryTitles
 	@Inject lateinit var feedRepository: TrackingRepository
+	@Inject lateinit var feedChecks: org.koitharu.kotatsu.tracker.domain.CheckNewChaptersUseCase
+	@Inject lateinit var feedHistory: org.koitharu.kotatsu.history.data.HistoryRepository
+	@Inject lateinit var autoDownload: org.koitharu.kotatsu.tracker.work.NewChapterDownload
 	@Inject lateinit var refreshSession: javax.inject.Provider<org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSession>
 	@Inject lateinit var refreshLock: org.koitharu.kotatsu.local.domain.MangaLock
 	@Inject lateinit var repository: FavouritesRepository
@@ -668,6 +673,8 @@ class DownloadedLocalStateTest {
 			val operations = listOf("INSERT", "UPDATE", "DELETE")
 			val tables = listOf("feed_counters", "track_logs")
 			try {
+				if (space == normal) sql.execSQL("CREATE TEMP TRIGGER guard_projection BEFORE UPDATE OF chapters_new ON tracks " +
+					"WHEN NEW.manga_id=${title.id} BEGIN SELECT RAISE(ABORT, 'Normal projection write'); END")
 				for (table in tables) for (op in operations) {
 					val row = if (op == "DELETE") "OLD" else "NEW"
 					sql.execSQL("CREATE TEMP TRIGGER guard_${table}_$op BEFORE $op ON $table " +
@@ -676,6 +683,7 @@ class DownloadedLocalStateTest {
 				}
 				block()
 			} finally {
+				sql.execSQL("DROP TRIGGER IF EXISTS temp.guard_projection")
 				for (table in tables) for (op in operations) sql.execSQL("DROP TRIGGER IF EXISTS temp.guard_${table}_$op")
 			}
 		}
@@ -763,6 +771,95 @@ class DownloadedLocalStateTest {
 		assertTrue(feed(normal).single().isUnread)
 		assertBadge(normal, 1)
 		assertBadge(vault, 2)
+
+		// One cursor, two successive owners. A cursor from the other space must not hide an icon.
+		val history = db.getHistoryDao()
+		history.insert(HistoryEntity(title.id, 1, 2, third.id, 0, 0f, .75f, 0, 4, normal.dbValue))
+		suspend fun icon(space: FavouriteSpace, chapter: Long, expected: Boolean) {
+			val item = feed(space).single { it.chapters.single().id == chapter }
+			assertEquals(expected, item.isNew)
+			assertEquals(expected, item.chapters.single().isNew)
+			assertEquals(expected, item.showsNewIcon(item.chapters.single()))
+		}
+		icon(normal, third.id, false)
+		icon(vault, second.id, true)
+		history.updateSpace(title.id, vault.dbValue)
+		history.update(checkNotNull(history.find(title.id)).copy(chapterId = fourth.id, percent = 1f))
+		icon(normal, third.id, true)
+		icon(vault, second.id, false)
+		icon(vault, fourth.id, false)
+		assertEquals(2, feedRepository.observeUnreadUpdatesCount(vault).first())
+		val selection = checkNotNull(feedRepository.manualSelection(title.id))
+		val notice = MangaUpdates.Success(normalUpdate, third.branch, listOf(third), true, selection)
+		val foreign = notice.copy(newChapters = listOf(second))
+		assertTrue(feedRepository.canPublish(notice))
+		assertFalse(feedRepository.canPublish(foreign))
+		assertEquals(listOf("visible"), feedRepository.publishable(listOf(notice to "visible", foreign to "hidden")))
+		autoDownload(foreign, { _, _ -> fail("Private event scheduled") })
+		autoDownload(notice, { _, _ -> fail("Revoked before enqueue") }) {
+			db.getFavouriteCategoriesDao().updateNewChaptersDownload(normalId, false)
+			true
+		}
+		assertFalse(feedRepository.canPublish(notice))
+		db.getFavouriteCategoriesDao().updateNewChaptersDownload(normalId, true)
+		assertEquals(1, feedRepository.observeUpdatedManga(10, emptySet()).first().single().newChapters)
+		val newOnly = setOf(ListFilterOption.Macro.NEW_CHAPTERS)
+		assertTrue(history.observeAllPrivate(ListSortOrder.NEW_CHAPTERS, newOnly, 10).first().isNotEmpty())
+		assertTrue(db.getPrivateFavouritesDao().findVisibleMemberships(newOnly).isNotEmpty())
+		assertTrue(db.getFavouritesDao().findVisibleMemberships(newOnly).isNotEmpty())
+		assertEquals(normalId, repository.getMostUpdatedCategories(4, normal).single().id)
+		db.getFavouriteCategoriesDao().updateTracking(privateId, true)
+		assertEquals(privateId, repository.getMostUpdatedCategories(4, vault).single().id)
+		db.getFavouriteCategoriesDao().updateTracking(privateId, false)
+
+		val session = withContext(Dispatchers.Main) { refreshSession.get() }
+		val wasUnlocked = session.isUnlocked.value
+		try {
+			session.unlock()
+			val privateRequest = checkNotNull(feedChecks.detailsRequest(title.id, vault))
+			session.lock()
+			session.unlock()
+			val fifth = first.copy(id = first.id + 4, title = "Chapter 5", url = "/refresh/5", number = 5f)
+			val more = next.copy(chapters = next.chapters.orEmpty() + fifth)
+			protect(normal) { feedChecks(more, privateRequest) }
+			assertBadge(vault, 2)
+			protect(normal) { feedChecks(more, checkNotNull(feedChecks.detailsRequest(title.id, vault))) }
+			assertBadge(vault, 3)
+			val sixth = fifth.copy(id = first.id + 5, title = "Chapter 6", url = "/refresh/6", number = 6f)
+			val all = more.copy(chapters = more.chapters.orEmpty() + sixth)
+			val stale = checkNotNull(feedChecks.detailsRequest(title.id, normal))
+			repository.updateCategoryMemberships(listOf(next), mapOf(normalId to false), normal)
+			feedChecks(all, stale)
+			assertEquals(fifth.id, db.getTracksDao().find(title.id)?.lastChapterId)
+			repository.updateCategoryMemberships(listOf(next), mapOf(normalId to true), normal)
+			protect(vault) { feedChecks(all, checkNotNull(feedChecks.detailsRequest(title.id, normal))) }
+			assertBadge(normal, 2)
+
+			data.storeManga(all, replaceExisting = true)
+			val logs = db.getTrackLogsDao()
+			for (bad in listOf("", "bad", "${sixth.id}\nbad", "0", "9999999")) {
+				logs.insert(org.koitharu.kotatsu.tracker.data.TrackLogEntity(
+					mangaId = title.id, chapters = "bad", chapterIds = bad, createdAt = 1, isUnread = true, space = 0,
+				))
+			}
+			protect(vault) {
+				feedHistory.addOrUpdate(all, sixth.id, 1, 0, 1f, force = true, space = normal)
+			}
+			assertEquals(5, logs.findUnreadIds(title.id, 0).size)
+			assertTrue(feedRepository.getNewChaptersCount(title.id, normal) > 0)
+			assertBadge(vault, 3)
+			protect(normal) {
+				feedHistory.addOrUpdate(all, sixth.id, 1, 0, 1f, force = true, space = vault)
+			}
+			assertEquals(0, logs.findUnreadIds(title.id, 1).size)
+			assertBadge(vault, 0)
+			assertEquals(5, logs.findUnreadIds(title.id, 0).size)
+			assertTrue(history.observeAllPrivate(ListSortOrder.NEW_CHAPTERS, newOnly, 10).first().isEmpty())
+			assertTrue(db.getPrivateFavouritesDao().findVisibleMemberships(newOnly).isEmpty())
+			assertTrue(db.getFavouritesDao().findVisibleMemberships(newOnly).isNotEmpty())
+		} finally {
+			if (!wasUnlocked) session.lock()
+		}
 	}
 
 	@Test fun categoryScanReconnectsLegacyFolderWithoutTouchingOtherTitlesOrSpaces() = runBlocking {

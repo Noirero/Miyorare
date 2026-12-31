@@ -27,6 +27,8 @@ data class FeedItem(
 	val count: Int
 		get() = chapters.size
 
+	fun showsNewIcon(chapter: TrackingLogItem.Chapter) = isUnread && isNew && chapter.isNew
+
 	val imageUrl: String?
 		get() = override?.coverUrl.ifNullOrEmpty { manga.coverUrl }
 
@@ -43,6 +45,7 @@ data class FeedItem(
 		previousState !is FeedItem -> null
 		isUnread != previousState.isUnread -> ListModelDiffCallback.PAYLOAD_ANYTHING_CHANGED
 		isNew != previousState.isNew -> ListModelDiffCallback.PAYLOAD_ANYTHING_CHANGED
+		chapters != previousState.chapters -> ListModelDiffCallback.PAYLOAD_ANYTHING_CHANGED
 		isExpanded != previousState.isExpanded -> ListModelDiffCallback.PAYLOAD_ANYTHING_CHANGED
 		else -> super.getChangePayload(previousState)
 	}

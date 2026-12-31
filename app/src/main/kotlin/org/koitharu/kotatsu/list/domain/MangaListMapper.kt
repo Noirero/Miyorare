@@ -168,14 +168,15 @@ class MangaListMapper @Inject constructor(
 
 	suspend fun toFeedItem(logItem: TrackingLogItem): FeedItem {
 		val override = dataRepository.getOverride(logItem.manga.id)
-		val history = db.getHistoryDao().find(logItem.manga.id)
-		val chapters = if (history != null) {
+		val cursor = db.getHistoryDao().feedChapter(logItem.manga.id, logItem.space.dbValue)
+		val chapters = if (cursor != null) {
 			val allChapters = db.getChaptersDao().findAll(logItem.manga.id)
-			val lastReadChapterIndex = allChapters.indexOfFirst { it.chapterId == history.chapterId }
+			val lastReadChapterIndex = allChapters.indexOfFirst { it.chapterId == cursor }
 			if (lastReadChapterIndex != -1) {
 				logItem.chapters.map { chapter ->
 					val chapterIndex = allChapters.indexOfFirst { it.chapterId == chapter.id }
-					val isNew = chapterIndex == -1 || chapterIndex > lastReadChapterIndex
+					val isNew = chapterIndex == -1 || chapterIndex > lastReadChapterIndex ||
+						allChapters[chapterIndex].branch != allChapters[lastReadChapterIndex].branch
 					chapter.copy(isNew = isNew)
 				}
 			} else {

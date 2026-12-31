@@ -151,7 +151,7 @@ fun feedItemAD(
 					false,
 				) as TextView
 				textView.text = chapter.name
-				val drawable = if (item.isNew && chapter.isNew) {
+				val drawable = if (item.showsNewIcon(chapter)) {
 					ContextCompat.getDrawable(context, R.drawable.ic_new)
 				} else {
 					transparentIndicator

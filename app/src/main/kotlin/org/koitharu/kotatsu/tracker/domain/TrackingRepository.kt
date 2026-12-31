@@ -1,12 +1,15 @@
 package org.koitharu.kotatsu.tracker.domain
 
-import androidx.annotation.VisibleForTesting
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import androidx.room.withTransaction
 import dagger.Reusable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.onStart
 import org.koitharu.kotatsu.core.db.MangaDatabase
+import org.koitharu.kotatsu.core.model.isLocal
 import org.koitharu.kotatsu.history.data.HistoryEntity
 import org.koitharu.kotatsu.core.db.entity.toManga
 import org.koitharu.kotatsu.core.db.entity.toMangaTags
@@ -20,9 +23,11 @@ import org.koitharu.kotatsu.list.domain.ListFilterOption
 import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.parsers.util.ifZero
 import org.koitharu.kotatsu.tracker.data.TrackEntity
+import org.koitharu.kotatsu.tracker.data.CheckCandidate
 import org.koitharu.kotatsu.tracker.data.TrackLogEntity
 import org.koitharu.kotatsu.tracker.data.toTrackingLogItem
 import org.koitharu.kotatsu.tracker.domain.model.MangaTracking
+import org.koitharu.kotatsu.tracker.domain.model.TrackSelection
 import org.koitharu.kotatsu.tracker.domain.model.MangaUpdates
 import org.koitharu.kotatsu.tracker.domain.model.TrackingLogItem
 import java.util.concurrent.atomic.AtomicBoolean
@@ -31,6 +36,20 @@ import javax.inject.Inject
 private const val NO_ID = 0L
 // Existing global Feed retention limit, shared by tracker writes and maintenance cleanup.
 private const val MAX_LOG_SIZE = 120
+
+internal class FeedRequest(
+	val id: Long,
+	val space: FavouriteSpace,
+	val memberships: String,
+	val authorized: () -> Boolean,
+	val selection: TrackSelection?,
+	val readerChapter: Long?,
+)
+
+private fun MangaUpdates.Success.eventId(space: FavouriteSpace): String {
+	val key = "${space.dbValue}:${manga.id}:${newChapters.map { it.id }.sorted().joinToString()}"
+	return java.util.UUID.nameUUIDFromBytes(key.toByteArray()).toString()
+}
 
 @Reusable
 class TrackingRepository @Inject constructor(
@@ -47,20 +66,56 @@ class TrackingRepository @Inject constructor(
 	fun observeNewChaptersCount(mangaId: Long, space: FavouriteSpace = FavouriteSpace.NORMAL): Flow<Int> =
 		db.getTracksDao().observeNewChapters(mangaId, space.dbValue)
 
-	/** One proven subscription per worker check. Never infer an old event from today's membership. */
-	internal suspend fun automaticSpace(id: Long): FavouriteSpace? {
-		val sources = settings.trackSources
-		val dao = db.getTracksDao()
-		suspend fun subscribed(space: FavouriteSpace) = dao.subscribed(id, space.dbValue,
-			AppSettings.TRACK_HISTORY in sources, AppSettings.TRACK_FAVOURITES in sources)
-		return when {
-			subscribed(FavouriteSpace.NORMAL) && dao.canExport(id) -> FavouriteSpace.NORMAL
-			subscribed(FavouriteSpace.PRIVATE) -> FavouriteSpace.PRIVATE
-			else -> null
-		}
+	internal suspend fun request(
+		id: Long, space: FavouriteSpace, authorized: () -> Boolean,
+		selection: TrackSelection? = null, readerChapter: Long? = null,
+	): FeedRequest? = db.withTransaction {
+		val request = FeedRequest(id, space, db.getTracksDao().memberships(id), authorized, selection, readerChapter)
+		request.takeIf { current(it) }
 	}
 
-	fun observeUnreadUpdatesCount(): Flow<Int> = db.getTrackLogsDao().observeUnreadCount()
+	internal suspend fun current(request: FeedRequest): Boolean = with(request) {
+		if (!authorized() || memberships != db.getTracksDao().memberships(id)) return false
+		if (space == FavouriteSpace.NORMAL && !db.getTracksDao().canExport(id)) return false
+		if (readerChapter != null && db.getHistoryDao().find(id)?.let {
+				it.space == space.dbValue && it.chapterId == readerChapter
+			} != true) return false
+		selection == null || (selection.space == space && selected(id, selection, beforeWrite = true))
+	}
+
+	private suspend fun selected(id: Long, selection: TrackSelection, beforeWrite: Boolean): Boolean {
+		if (!settings.isTrackerEnabled) return false
+		val candidate = candidates(0, 1, selection.manual, id, beforeWrite).singleOrNull() ?: return false
+		return candidate.origin == selection.space.dbValue && candidate.reason == selection.reason &&
+			candidate.memberships == selection.memberships
+	}
+
+	internal suspend fun canPublish(update: MangaUpdates, download: Boolean = false): Boolean = db.withTransaction {
+		val id = update.manga.id
+		val selection = update.selection ?: return@withTransaction false
+		if (selection.space != FavouriteSpace.NORMAL || !selected(id, selection, beforeWrite = false)) return@withTransaction false
+		if (update is MangaUpdates.Failure) {
+			val track = db.getTracksDao().find(id)
+			return@withTransaction !download && update.error != null && track?.lastResult == TrackEntity.RESULT_FAILED &&
+				track.lastCheckTime == update.checkedAt && track.feedSpace == -1
+		}
+		if (update !is MangaUpdates.Success || !update.isValid || !update.isNotEmpty()) return@withTransaction false
+		val event = db.getTrackLogsDao().findEvent(update.eventId(FavouriteSpace.NORMAL)) ?: return@withTransaction false
+		event.space == 0 && event.mangaId == id && event.chapterIds == update.newChapters.joinToString("\n") { it.id.toString() } &&
+			if (download) db.getFavouritesDao().isNewChaptersDownloadEnabled(id) else event.isUnread
+	}
+
+	internal suspend fun <T> publishable(entries: List<Pair<MangaUpdates, T>>): List<T> = db.withTransaction {
+		entries.filter { canPublish(it.first) }.map { it.second }
+	}
+
+	internal suspend fun manualSelection(id: Long): TrackSelection? =
+		candidates(0, 1, manual = true, onlyId = id, beforeWrite = false).singleOrNull()?.let {
+			TrackSelection(FavouriteSpace.NORMAL, it.reason, manual = true, memberships = it.memberships)
+		}
+
+	fun observeUnreadUpdatesCount(space: FavouriteSpace = FavouriteSpace.NORMAL): Flow<Int> =
+		db.getTrackLogsDao().observeUnreadCount(space.dbValue)
 
 	fun observeUpdatedManga(limit: Int, filterOptions: Set<ListFilterOption>): Flow<List<MangaTracking>> {
 		return db.getTracksDao().observeUpdatedManga(limit, filterOptions)
@@ -76,8 +131,10 @@ class TrackingRepository @Inject constructor(
 			.onStart { gcIfNotCalled() }
 	}
 
-	suspend fun getTracks(offset: Int, limit: Int): List<MangaTracking> {
-		val smartUpdateRules = settings.trackerSmartUpdateRules
+	private suspend fun candidates(
+		offset: Int, limit: Int, manual: Boolean, onlyId: Long?, beforeWrite: Boolean,
+	): List<CheckCandidate> {
+		val smartUpdateRules = if (beforeWrite) settings.trackerSmartUpdateRules else emptySet()
 		return db.getTracksDao().findAllForChecking(
 			trackHistory = AppSettings.TRACK_HISTORY in settings.trackSources,
 			trackFavourites = AppSettings.TRACK_FAVOURITES in settings.trackSources,
@@ -86,16 +143,24 @@ class TrackingRepository @Inject constructor(
 			skipUnread = AppSettings.SMART_UPDATE_SKIP_UNREAD in smartUpdateRules,
 			offset = offset,
 			limit = limit,
-		).map {
+			manual = manual,
+			onlyId = onlyId,
+		)
+	}
+
+	suspend fun getTracks(offset: Int, limit: Int, manual: Boolean): List<MangaTracking> =
+		candidates(offset, limit, manual, null, beforeWrite = true).map { candidate ->
+			val it = candidate.row
 			MangaTracking(
 				manga = it.manga.toManga(emptySet(), null),
 				lastChapterId = it.track.lastChapterId,
 				lastCheck = it.track.lastCheckTime.toInstantOrNull(),
 				lastChapterDate = it.track.lastChapterDate.toInstantOrNull(),
-				newChapters = it.track.newChapters,
+				newChapters = candidate.pending,
+				selection = TrackSelection(FavouriteSpace.entries.single { s -> s.dbValue == candidate.origin },
+					candidate.reason, manual, candidate.memberships),
 			)
 		}
-	}
 
 	suspend fun getTrackOrNull(manga: Manga, space: FavouriteSpace = FavouriteSpace.NORMAL): MangaTracking? {
 		val track = db.getTracksDao().find(manga.id) ?: return null
@@ -106,6 +171,18 @@ class TrackingRepository @Inject constructor(
 			lastChapterDate = track.lastChapterDate.toInstantOrNull(),
 			newChapters = getNewChaptersCount(manga.id, space),
 		)
+	}
+
+	internal suspend fun interactiveTrack(manga: Manga, request: FeedRequest): MangaTracking? = db.withTransaction {
+		if (manga.id != request.id || !current(request)) return@withTransaction null
+		val sources = settings.trackSources
+		val subscribed = db.getTracksDao().subscribed(manga.id, request.space.dbValue,
+			AppSettings.TRACK_HISTORY in sources, AppSettings.TRACK_FAVOURITES in sources)
+		if (!subscribed && db.getTrackLogsDao().findAllForManga(manga.id).none { it.space == request.space.dbValue }) {
+			return@withTransaction null
+		}
+		if (db.getTracksDao().find(manga.id) == null) db.getTracksDao().initialize(TrackEntity.create(manga.id))
+		getTrackOrNull(manga, request.space)
 	}
 
 	fun observeTrackingLog(
@@ -179,23 +256,22 @@ class TrackingRepository @Inject constructor(
 		db.getTrackLogsDao().gc()
 	}
 
-	suspend fun saveUpdates(updates: MangaUpdates, space: FavouriteSpace, automatic: Boolean = false): Boolean {
+	internal suspend fun saveUpdates(updates: MangaUpdates, request: FeedRequest, expectedCursor: Long? = null): Boolean {
+		val space = request.space
 		val hasNewChapters = updates is MangaUpdates.Success &&
 			updates.isValid &&
 			updates.newChapters.isNotEmpty()
-		// Progress refresh may fetch source details. Complete it before opening the short write
-		// transaction so a slow network response cannot block unrelated database readers/writers.
 		val id = updates.manga.id
-		if (hasNewChapters && db.getHistoryDao().find(id)?.space == space.dbValue) progressUpdateUseCase(updates.manga)
+		if (id != request.id || !request.authorized()) return false
 		return db.withTransaction {
-			if (automatic && automaticSpace(id) != space) return@withTransaction false
+			currentCoroutineContext().ensureActive()
+			if (!current(request)) return@withTransaction false
 			val tracks = db.getTracksDao()
-			if (space == FavouriteSpace.NORMAL && !tracks.canExport(id)) return@withTransaction false
 			val before = getOrCreateTrack(id)
+			if (expectedCursor != null && before.lastChapterId != expectedCursor) return@withTransaction false
 			if (hasNewChapters) {
 				val ids = updates.newChapters.map { it.id }
-				val key = "${space.dbValue}:$id:${ids.sorted().joinToString()}"
-				val eventId = java.util.UUID.nameUUIDFromBytes(key.toByteArray()).toString()
+				val eventId = updates.eventId(space)
 				val logs = db.getTrackLogsDao()
 				if (logs.findEvent(eventId) != null) return@withTransaction false
 				// No cursor or counter advance on refusal. The next ordinary check retries the same delta.
@@ -210,11 +286,15 @@ class TrackingRepository @Inject constructor(
 					isUnread = true,
 				)
 				logs.insert(logEntity)
-				if (space == FavouriteSpace.PRIVATE) {
-					tracks.setCounter(id, getNewChaptersCount(id, space) + ids.size, space.dbValue)
-				}
 			}
-			tracks.upsert(before.mergeWith(updates, space))
+			tracks.saveCursor(before.mergeWith(updates, space))
+			if (hasNewChapters) {
+				tracks.setCounter(id, getNewChaptersCount(id, space) + updates.newChapters.size, space.dbValue)
+				if (!updates.manga.isLocal && !updates.manga.chapters.isNullOrEmpty() &&
+					db.getHistoryDao().find(id)?.space == space.dbValue) progressUpdateUseCase(updates.manga)
+			}
+			currentCoroutineContext().ensureActive()
+			if (!request.authorized()) throw CancellationException("Feed access expired")
 			true
 		}
 	}
@@ -229,22 +309,28 @@ class TrackingRepository @Inject constructor(
 		}
 	}
 
-	suspend fun mergeWith(tracking: MangaTracking, space: FavouriteSpace) = db.withTransaction {
+	internal suspend fun mergeWith(tracking: MangaTracking, request: FeedRequest, readIds: Set<Long>, expectedCursor: Long) = db.withTransaction {
+		val space = request.space
 		val tracks = db.getTracksDao()
-		if (db.getHistoryDao().find(tracking.manga.id)?.space != space.dbValue) return@withTransaction
+		val id = tracking.manga.id
+		if (id != request.id || request.readerChapter == null || request.readerChapter !in readIds || !current(request) ||
+			tracks.find(id)?.lastChapterId != expectedCursor) return@withTransaction
+		val acknowledged = db.getTrackLogsDao().acknowledgeThrough(id, space.dbValue, readIds)
+		val prior = getNewChaptersCount(id, space)
+		val count = if (!acknowledged && tracking.newChapters == 0) prior else minOf(prior, tracking.newChapters)
 		val entity = TrackEntity(
 			mangaId = tracking.manga.id,
 			lastChapterId = tracking.lastChapterId,
-			newChapters = if (space == FavouriteSpace.NORMAL) tracking.newChapters else getNewChaptersCount(tracking.manga.id),
+			newChapters = if (space == FavouriteSpace.NORMAL) count else getNewChaptersCount(id),
 			feedSpace = space.dbValue,
 			lastCheckTime = tracking.lastCheck?.toEpochMilli() ?: 0L,
 			lastChapterDate = tracking.lastChapterDate?.toEpochMilli() ?: 0L,
 			lastResult = TrackEntity.RESULT_EXTERNAL_MODIFICATION,
 			lastError = null,
 		)
-		tracks.upsert(entity)
-		if (space == FavouriteSpace.PRIVATE) tracks.setCounter(tracking.manga.id, tracking.newChapters, space.dbValue)
-		if (tracking.newChapters == 0) db.getTrackLogsDao().markAsRead(tracking.manga.id, space.dbValue)
+		tracks.saveCursor(entity)
+		if (prior != count) tracks.setCounter(id, count, space.dbValue)
+		if (!request.authorized()) throw CancellationException("Feed access expired")
 	}
 
 	suspend fun getCategoriesCount(): IntArray {
@@ -272,7 +358,7 @@ class TrackingRepository @Inject constructor(
 		}
 		// Repeated membership must not recreate the tracker and erase a deferred delta.
 		for (mangaId in subscriptions) {
-			if (!ids.remove(mangaId)) dao.upsert(TrackEntity.create(mangaId))
+			if (!ids.remove(mangaId)) dao.initialize(TrackEntity.create(mangaId))
 		}
 		for (mangaId in db.getTrackLogsDao().findMangaIds()) ids.remove(mangaId)
 		for (mangaId in ids) dao.delete(mangaId)
@@ -289,7 +375,7 @@ class TrackingRepository @Inject constructor(
 				mangaId = mangaId,
 				lastChapterId = lastChapterId,
 				newChapters = newChapters,
-				lastCheckTime = System.currentTimeMillis(),
+				lastCheckTime = updates.checkedAt,
 				lastChapterDate = lastChapterDate,
 				lastResult = TrackEntity.RESULT_FAILED,
 				lastError = updates.error?.toString(),

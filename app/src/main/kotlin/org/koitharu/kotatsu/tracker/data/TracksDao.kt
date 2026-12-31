@@ -2,6 +2,9 @@ package org.koitharu.kotatsu.tracker.data
 
 import android.database.DatabaseUtils
 import androidx.room.Dao
+import androidx.room.Embedded
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.RawQuery
 import androidx.room.Transaction
@@ -14,11 +17,63 @@ import org.koitharu.kotatsu.favourites.data.FavouriteCategoryEntity
 import org.koitharu.kotatsu.favourites.data.FavouriteEntity
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.favourites.data.PrivateFavouriteEntity
-import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
+import org.koitharu.kotatsu.favourites.data.PRIVATE_ISOLATION_DISABLED
+import org.koitharu.kotatsu.history.data.HistoryEntity
 import org.koitharu.kotatsu.list.domain.ListFilterOption
+
+class CheckCandidate(
+	@Embedded val row: TrackWithManga,
+	val origin: Int,
+	val reason: Int,
+	val pending: Int,
+	val memberships: String,
+)
+
+private const val MEMBERSHIPS = """IFNULL((SELECT group_concat(f.category_id || ':' || f.created_at || ':' || c.track || ':' || c.download_new_chapters)
+	FROM favourites f JOIN favourite_categories c USING(category_id)
+	WHERE f.manga_id=item.manga_id AND f.deleted_at=0 AND c.deleted_at=0 AND c.space=0),'') || '/' ||
+	IFNULL((SELECT group_concat(p.category_id || ':' || p.created_at || ':' || c.track || ':' || c.download_new_chapters)
+	FROM private_favourites p JOIN favourite_categories c USING(category_id)
+	WHERE p.manga_id=item.manga_id AND p.deleted_at=0 AND c.deleted_at=0 AND c.space=1),'')"""
+
+// Keep the reason (history, favourite, or both) from selection through publication.
+// Decide ambiguity before skip rules: an unread counter cannot choose the other space.
+private const val CHECKS = """
+	WITH reasons AS (
+		SELECT item.*, $MEMBERSHIPS AS memberships,
+			(:trackHistory AND EXISTS(SELECT 1 FROM history h WHERE h.manga_id=item.manga_id AND h.deleted_at=0 AND h.space=0))
+			+ 2 * (:trackFavourites AND EXISTS(SELECT 1 FROM favourites f JOIN favourite_categories c USING(category_id)
+				WHERE f.manga_id=item.manga_id AND f.deleted_at=0 AND c.deleted_at=0 AND c.space=0 AND (c.track OR c.download_new_chapters))) AS normal_reason,
+			(:trackHistory AND EXISTS(SELECT 1 FROM history h WHERE h.manga_id=item.manga_id AND h.deleted_at=0 AND h.space=1))
+			+ 2 * (:trackFavourites AND EXISTS(SELECT 1 FROM private_favourites p JOIN favourite_categories c USING(category_id)
+				WHERE p.manga_id=item.manga_id AND p.deleted_at=0 AND c.deleted_at=0 AND c.space=1 AND (c.track OR c.download_new_chapters))) AS private_reason
+		FROM tracks item WHERE (:onlyId IS NULL OR item.manga_id=:onlyId)
+	), selected AS (
+		SELECT item.*, CASE
+			WHEN normal_reason>0 AND (:manual OR private_reason=0) AND $NORMAL_EXPORT_OWNER THEN 0
+			WHEN NOT :manual AND normal_reason=0 AND private_reason>0 AND $PRIVATE_ISOLATION_DISABLED THEN 1
+		END AS origin FROM reasons item
+	)
+	SELECT manga_id,last_chapter_id,chapters_new,last_check_time,last_chapter_date,last_result,last_error,feed_space,
+		origin, memberships, CASE origin WHEN 0 THEN normal_reason ELSE private_reason END AS reason,
+		IFNULL((SELECT count FROM feed_counters fc WHERE fc.manga_id=selected.manga_id AND fc.space=selected.origin),0) AS pending
+	FROM selected WHERE origin IS NOT NULL
+"""
+
+// Updates is a Normal-only destination. Its grouping key and counter must come from
+// the same space even when Private was the last writer of the shared tracker cursor.
+private const val UPDATES = """(SELECT item.manga_id, item.last_chapter_id, fc.count AS chapters_new,
+	item.last_check_time, IFNULL((SELECT MAX(created_at) FROM track_logs l
+	WHERE l.manga_id=item.manga_id AND l.space=0),0) AS last_chapter_date,
+	item.last_result,item.last_error,item.feed_space FROM tracks item
+	JOIN feed_counters fc ON fc.manga_id=item.manga_id AND fc.space=0 AND fc.count>0
+	WHERE $NORMAL_EXPORT_OWNER) AS tracks"""
 
 @Dao
 abstract class TracksDao : MangaQueryBuilder.ConditionCallback {
+
+	@Query("SELECT $MEMBERSHIPS FROM (SELECT :id AS manga_id) item")
+	abstract suspend fun memberships(id: Long): String
 
 	@Transaction
 	@Query(
@@ -34,41 +89,11 @@ abstract class TracksDao : MangaQueryBuilder.ConditionCallback {
 
 	@Transaction
 	@Query(
-		"""
-		SELECT * FROM tracks
-		WHERE (
-			EXISTS(SELECT 1 FROM favourite_categories private_isolation_mode WHERE private_isolation_mode.category_id = -2147483000 AND private_isolation_mode.space = -1 AND private_isolation_mode.deleted_at = 0)
-			OR NOT EXISTS(SELECT 1 FROM private_favourites pf WHERE pf.manga_id = tracks.manga_id AND pf.deleted_at = 0)
-			OR EXISTS(SELECT 1 FROM favourites nf WHERE nf.manga_id = tracks.manga_id AND nf.deleted_at = 0)
-		)
-		AND (
-			(:trackHistory AND manga_id IN (SELECT manga_id FROM history WHERE deleted_at = 0))
-			OR (
-				:trackFavourites AND (
-					manga_id IN (
-						SELECT DISTINCT manga_id FROM favourites
-						WHERE deleted_at = 0 AND category_id IN (
-							SELECT category_id FROM favourite_categories
-							WHERE (`track` = 1 OR download_new_chapters = 1) AND deleted_at = 0 AND space = 0
-						)
-					)
-					OR (
-						EXISTS(SELECT 1 FROM favourite_categories private_isolation_mode WHERE private_isolation_mode.category_id = -2147483000 AND private_isolation_mode.space = -1 AND private_isolation_mode.deleted_at = 0)
-						AND manga_id IN (
-							SELECT DISTINCT pf.manga_id FROM private_favourites pf
-							WHERE pf.deleted_at = 0 AND pf.category_id IN (
-								SELECT category_id FROM favourite_categories
-								WHERE (`track` = 1 OR download_new_chapters = 1) AND deleted_at = 0 AND space = 1
-							)
-						)
-					)
-				)
-			)
-		)
+		"""$CHECKS
 		AND (NOT :skipCompleted OR manga_id NOT IN (SELECT manga_id FROM manga WHERE state = 'FINISHED'))
-		AND (NOT :skipUnstarted OR manga_id IN (SELECT manga_id FROM history WHERE deleted_at = 0 AND percent > 0))
-		AND (NOT :skipUnread OR IFNULL(chapters_new, 0) = 0)
-		ORDER BY last_check_time ASC LIMIT :limit OFFSET :offset
+		AND (NOT :skipUnstarted OR manga_id IN (SELECT manga_id FROM history WHERE deleted_at = 0 AND percent > 0 AND space=selected.origin))
+		AND (NOT :skipUnread OR pending = 0)
+		ORDER BY last_check_time ASC, manga_id LIMIT :limit OFFSET :offset
 		""",
 	)
 	abstract suspend fun findAllForChecking(
@@ -79,7 +104,9 @@ abstract class TracksDao : MangaQueryBuilder.ConditionCallback {
 		skipUnread: Boolean,
 		offset: Int,
 		limit: Int,
-	): List<TrackWithManga>
+		manual: Boolean,
+		onlyId: Long? = null,
+	): List<CheckCandidate>
 
 	@Transaction
 	@Query(
@@ -157,14 +184,7 @@ abstract class TracksDao : MangaQueryBuilder.ConditionCallback {
 	@Transaction
 	@Query(
 		"""
-		SELECT * FROM tracks
-		WHERE chapters_new > 0
-			AND (
-				EXISTS(SELECT 1 FROM favourite_categories private_isolation_mode WHERE private_isolation_mode.category_id = -2147483000 AND private_isolation_mode.space = -1 AND private_isolation_mode.deleted_at = 0)
-				OR NOT EXISTS(SELECT 1 FROM private_favourites pf WHERE pf.manga_id = tracks.manga_id AND pf.deleted_at = 0)
-				OR EXISTS(SELECT 1 FROM favourites f WHERE f.manga_id = tracks.manga_id AND f.deleted_at = 0)
-			)
-		ORDER BY last_chapter_date DESC
+		SELECT * FROM $UPDATES ORDER BY last_chapter_date DESC, manga_id
 		""",
 	)
 	abstract fun observeUpdatedManga(): Flow<List<MangaWithTrack>>
@@ -173,12 +193,11 @@ abstract class TracksDao : MangaQueryBuilder.ConditionCallback {
 		limit: Int,
 		filterOptions: Set<ListFilterOption>,
 	): Flow<List<MangaWithTrack>> = observeMangaImpl(
-		MangaQueryBuilder("tracks", this)
-			.where("chapters_new > 0")
-			.where(PRIVATE_SAFE_CONDITION)
+		MangaQueryBuilder(UPDATES, this)
+			.where("1")
 			.filters(filterOptions)
 			.limit(limit)
-			.orderBy("last_chapter_date DESC")
+			.orderBy("last_chapter_date DESC, manga_id")
 			.build(),
 	)
 
@@ -260,6 +279,20 @@ abstract class TracksDao : MangaQueryBuilder.ConditionCallback {
 	@Upsert
 	protected abstract suspend fun writeTrack(entity: TrackEntity)
 
+	@Insert(onConflict = OnConflictStrategy.IGNORE)
+	abstract suspend fun initialize(entity: TrackEntity)
+
+	@Query("""UPDATE tracks SET last_chapter_id=:chapter, last_check_time=:checked,
+		last_chapter_date=:date, last_result=:result, last_error=:error, feed_space=:space WHERE manga_id=:id""")
+	protected abstract suspend fun updateCursor(id: Long, chapter: Long, checked: Long, date: Long, result: Int, error: String?, space: Int)
+
+	@Transaction
+	open suspend fun saveCursor(entity: TrackEntity) {
+		if (find(entity.mangaId) == null) initialize(entity)
+		else updateCursor(entity.mangaId, entity.lastChapterId, entity.lastCheckTime, entity.lastChapterDate,
+			entity.lastResult, entity.lastError, entity.feedSpace)
+	}
+
 	@Transaction
 	open suspend fun upsert(entity: TrackEntity) {
 		writeTrack(entity)
@@ -270,7 +303,7 @@ abstract class TracksDao : MangaQueryBuilder.ConditionCallback {
 	}
 
 	@Transaction
-	@RawQuery(observedEntities = [TrackEntity::class, FavouriteEntity::class, PrivateFavouriteEntity::class, FavouriteCategoryEntity::class])
+	@RawQuery(observedEntities = [TrackEntity::class, FeedCounter::class, TrackLogEntity::class, HistoryEntity::class, FavouriteEntity::class, PrivateFavouriteEntity::class, FavouriteCategoryEntity::class])
 	protected abstract fun observeMangaImpl(query: SupportSQLiteQuery): Flow<List<MangaWithTrack>>
 
 	override fun getCondition(option: ListFilterOption): String? = when (option) {
@@ -286,9 +319,6 @@ abstract class TracksDao : MangaQueryBuilder.ConditionCallback {
 	}
 
 	private companion object {
-		val PRIVATE_SAFE_CONDITION =
-			"(" + PrivateFavouritesIsolation.DISABLED_MARKER_EXISTS_SQL +
-				" OR NOT EXISTS(SELECT 1 FROM private_favourites pf WHERE pf.manga_id = tracks.manga_id AND pf.deleted_at = 0) " +
-				"OR EXISTS(SELECT 1 FROM favourites f WHERE f.manga_id = tracks.manga_id AND f.deleted_at = 0))"
+		val PRIVATE_SAFE_CONDITION = NORMAL_EXPORT_OWNER.replace("item.manga_id", "tracks.manga_id")
 	}
 }

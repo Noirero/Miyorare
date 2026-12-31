@@ -288,6 +288,8 @@ class DetailsLoadUseCase @Inject constructor(
 
 		// Capture the DB generation before joining the single-flight. If another refresh finishes in the
 		// small window before this caller becomes the owner, the owner block reuses that atomic snapshot.
+		val tracker = checkNewChaptersUseCase.get()
+		val feedRequest = tracker.detailsRequest(manga.id, favouriteSpace ?: FavouriteSpace.NORMAL)
 		val observedRefreshAt = mangaDataRepository.getDetailsUpdatedAt(manga.id)
 		var progressiveDescription: CharSequence? = null
 		val refreshKey = RefreshKey(manga.source.name, manga.id)
@@ -431,7 +433,7 @@ class DetailsLoadUseCase @Inject constructor(
 		}
 
 		runCatchingCancellable {
-			checkNewChaptersUseCase.get().invoke(remoteDetails, favouriteSpace ?: FavouriteSpace.NORMAL)
+			if (feedRequest != null && remoteDetails.source.name == manga.source.name) tracker(remoteDetails, feedRequest)
 		}.onFailure { e ->
 			e.printStackTraceDebug()
 		}

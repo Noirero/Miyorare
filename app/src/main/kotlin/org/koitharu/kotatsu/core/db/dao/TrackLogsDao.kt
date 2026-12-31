@@ -134,6 +134,23 @@ abstract class TrackLogsDao : MangaQueryBuilder.ConditionCallback {
 	@Query("SELECT * FROM track_logs WHERE manga_id = :mangaId AND unread = 1 AND space = :space AND space IN (0,1)")
 	abstract suspend fun findUnreadByManga(mangaId: Long, space: Int = 0): List<TrackLogEntity>
 
+	/** A partial or malformed list is not evidence that the whole event was read. */
+	@Transaction
+	open suspend fun acknowledgeThrough(mangaId: Long, space: Int, readIds: Set<Long>): Boolean {
+		val unread = findUnreadByManga(mangaId, space)
+		var remaining = false
+		for (log in unread) {
+			val ids = log.chapterIds.split('\n')
+			if (ids.size == log.chapters.split('\n').size && ids.distinct().size == ids.size &&
+				ids.all { value -> value.toLongOrNull()?.let { it.toString() == value && it != 0L && it in readIds } == true }) {
+				markLogAsRead(log.id, space)
+			} else {
+				remaining = true
+			}
+		}
+		return !remaining
+	}
+
 	@Query("UPDATE track_logs SET unread = 0 WHERE id = :id AND space = :space AND space IN (0,1)")
 	abstract suspend fun markLogAsRead(id: Long, space: Int = 0)
 
@@ -168,8 +185,8 @@ abstract class TrackLogsDao : MangaQueryBuilder.ConditionCallback {
 	@Query("SELECT COUNT(*) FROM track_logs WHERE $NORMAL_LOG")
 	abstract suspend fun count(): Int
 
-	@Query("SELECT COUNT(*) FROM track_logs WHERE unread = 1 AND $NORMAL_LOG")
-	abstract fun observeUnreadCount(): Flow<Int>
+	@Query("SELECT COUNT(*) FROM track_logs WHERE unread = 1 AND space = :space AND (($NORMAL_LOG) OR ($PRIVATE_LOG))")
+	abstract fun observeUnreadCount(space: Int = 0): Flow<Int>
 
 	@Transaction
 	@RawQuery(observedEntities = [TrackLogEntity::class, HistoryEntity::class, FavouriteEntity::class, PrivateFavouriteEntity::class, FavouriteCategoryEntity::class])
@@ -177,8 +194,8 @@ abstract class TrackLogsDao : MangaQueryBuilder.ConditionCallback {
 
 	override fun getCondition(option: ListFilterOption): String? = when (option) {
 		ListFilterOption.Macro.FEED_UNREAD -> "track_logs.unread = 1"
-		ListFilterOption.Macro.FAVORITE -> "EXISTS(SELECT * FROM favourites WHERE favourites.manga_id = track_logs.manga_id)"
-		is ListFilterOption.Favorite -> "EXISTS(SELECT * FROM favourites WHERE favourites.manga_id = track_logs.manga_id AND favourites.category_id = ${option.category.id})"
+		ListFilterOption.Macro.FAVORITE -> membership("")
+		is ListFilterOption.Favorite -> membership(" AND f.category_id = ${option.category.id}")
 		is ListFilterOption.Tag -> "EXISTS(SELECT * FROM manga_tags WHERE manga_tags.manga_id = track_logs.manga_id AND tag_id = ${option.tagId})"
 		ListFilterOption.Macro.NSFW -> "(SELECT nsfw FROM manga WHERE manga.manga_id = track_logs.manga_id) = 1"
 		is ListFilterOption.State -> option.state?.let {
@@ -187,5 +204,9 @@ abstract class TrackLogsDao : MangaQueryBuilder.ConditionCallback {
 
 		else -> null
 	}
+
+	private fun membership(category: String) = """(
+		(track_logs.space = 0 AND EXISTS(SELECT 1 FROM favourites f WHERE f.manga_id = track_logs.manga_id AND f.deleted_at = 0 $category))
+		OR (track_logs.space = 1 AND EXISTS(SELECT 1 FROM private_favourites f WHERE f.manga_id = track_logs.manga_id AND f.deleted_at = 0 $category)))"""
 
 }

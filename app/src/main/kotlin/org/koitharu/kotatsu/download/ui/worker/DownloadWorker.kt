@@ -1154,7 +1154,7 @@ class DownloadWorker @AssistedInject constructor(
 			}
 		}
 
-		suspend fun schedule(tasks: Collection<Pair<Manga, DownloadTask>>) {
+		suspend fun schedule(tasks: Collection<Pair<Manga, DownloadTask>>, admit: suspend () -> Boolean = { true }) {
 			if (tasks.isEmpty()) return
 			val requests = LinkedHashMap<String, androidx.work.OneTimeWorkRequest>(tasks.size)
 			for ((manga, task) in tasks) {
@@ -1169,7 +1169,8 @@ class DownloadWorker @AssistedInject constructor(
 					.build()
 				requests.putIfAbsent(task.uniqueWorkName(), request)
 			}
-			val operations = requests.map { (uniqueName, request) ->
+			val operations = requests.mapNotNull { (uniqueName, request) ->
+				if (!admit()) return@mapNotNull null
 				workManager.enqueueUniqueWork(uniqueName, ExistingWorkPolicy.KEEP, request)
 			}
 			for (operation in operations) operation.await()
