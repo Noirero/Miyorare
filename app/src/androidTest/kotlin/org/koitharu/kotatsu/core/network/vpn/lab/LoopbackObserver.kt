@@ -175,10 +175,9 @@ internal class LoopbackObserver : Closeable {
 	}
 }
 
-internal fun exchangeTcpDns(socket: Socket, type: Int, sent: () -> Unit = {}) {
+private fun exchangeTcpDns(socket: Socket, type: Int) {
 	val query = DnsFixture.question(type)
 	socket.getOutputStream().write(byteArrayOf(0, query.size.toByte()) + query)
-	sent()
 	val input = DataInputStream(socket.getInputStream())
 	check(input.readUnsignedShort() == query.size)
 	val answer = ByteArray(query.size).also { input.readFully(it) }

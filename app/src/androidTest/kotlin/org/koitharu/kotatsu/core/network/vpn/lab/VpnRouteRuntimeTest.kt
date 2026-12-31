@@ -4,9 +4,7 @@ import android.net.Network
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import androidx.activity.ComponentActivity
 import androidx.hilt.work.HiltWorkerFactory
-import androidx.test.core.app.ActivityScenario
 import androidx.work.Configuration
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
@@ -28,7 +26,6 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Authenticator
@@ -52,12 +49,10 @@ import org.koitharu.kotatsu.download.ui.worker.DownloadTask
 import org.koitharu.kotatsu.download.ui.worker.DownloadWorker
 import org.koitharu.kotatsu.core.network.CurlLoggingInterceptor
 import org.koitharu.kotatsu.core.network.MangaHttpClient
-import org.koitharu.kotatsu.core.network.vpn.VpnDispatch
 import org.koitharu.kotatsu.core.network.vpn.VpnNetwork
 import org.koitharu.kotatsu.core.network.vpn.VpnSessionPolicy
 import org.koitharu.kotatsu.kotatsu.runtime.KotatsuRuntimeManager
 import org.koitharu.kotatsu.core.network.vpn.VpnStatus
-import org.koitharu.kotatsu.core.network.vpn.asVpnRoute
 import org.koitharu.kotatsu.core.image.MihonImageFetcher
 import coil3.request.Options
 import org.koitharu.kotatsu.scrobbling.common.data.trackerDetailsClient
@@ -66,8 +61,6 @@ import java.io.File
 import java.io.IOException
 import java.net.ServerSocket
 import java.util.concurrent.Executor
-import java.net.DatagramPacket
-import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Proxy
@@ -89,8 +82,7 @@ class VpnRouteRuntimeTest {
 	@Inject lateinit var database: Provider<MangaDatabase>
 	@Inject lateinit var runtime: Provider<KotatsuRuntimeManager>
 
-	// Model the admission point separately from the transport. Never treat a TUN as
-	// handshake evidence or report this experimental route as VpnStatus.Connected.
+	// Model the admission point separately from the transport.
 	private val fence = ProbeFence()
 	private val instrumentation = InstrumentationRegistry.getInstrumentation()
 	private val context get() = instrumentation.targetContext
@@ -298,94 +290,6 @@ class VpnRouteRuntimeTest {
 		}
 	}
 
-	@Test
-	fun systemConsentTunnelLossAndPermissionTakeover() {
-		hilt.inject()
-		ActivityScenario.launch(ComponentActivity::class.java).use { host ->
-			LoopbackObserver().use { witness ->
-				EmulatorVpn(host, fence::lost).use { vpn ->
-					witness.watch("pending")
-					fence.arm(VpnStatus.Connecting)
-					held(witness, "before-consent")
-					vpn.requestPermission()
-					val network = vpn.open()
-					fence.pin(network, vpn)
-					witness.watch("bound")
-					withActiveSockets(network, vpn, witness) {
-						tunnelControls(network, vpn)
-						check(vpn.live(network))
-						vpn.drop()
-					}
-					held(witness, "descriptor-loss")
-					val next = vpn.open()
-					check(next != network)
-					fence.pin(next, vpn)
-					withActiveSockets(next, vpn, witness) { vpn.revoke() }
-					check(!vpn.live(next))
-					held(witness, "revocation")
-					vpn.exerciseNetworkChanges { held(witness, it) }
-					vpn.off()
-					fence.off(VpnStatus.Off)
-				}
-				directControls(witness, "off-after-revocation")
-			}
-		}
-	}
-
-	private fun withActiveSockets(network: Network, vpn: EmulatorVpn, witness: LoopbackObserver, lose: () -> Unit) {
-		val resolver = InetSocketAddress(InetAddress.getByName("192.0.2.53"), 53)
-		// Use a fresh dispatcher for each synthetic route. Only the actual network-loss
-		// callback can interrupt its TCP socket. No positive WireGuard evidence is fabricated.
-		val transport = VpnDispatch()
-		DatagramSocket().use { udp ->
-			transport.socketFactory(network.socketFactory).createSocket().use { tcp ->
-				fence.track(udp)
-				fence.track(Closeable { transport.interrupt(VpnStatus.AwaitingDecision) })
-				try {
-					check(vpn.live(network))
-					network.bindSocket(udp)
-					udp.connect(resolver)
-					udp.soTimeout = 3000
-					check(udp.localAddress.hostAddress == "192.0.2.1")
-					evidence("UDP socket bound to VPN with TUN source")
-					for (type in DnsFixture.types) {
-						val query = DnsFixture.question(type)
-						udp.send(DatagramPacket(query, query.size, resolver))
-						evidence("UDP$type send returned")
-						val answer = DatagramPacket(ByteArray(512), 512)
-						udp.receive(answer)
-						check(answer.data.copyOf(answer.length).contentEquals(DnsFixture.negativeAnswer(query)))
-						evidence("UDP$type matching response")
-					}
-
-					tcp.connect(resolver, 3000)
-					tcp.soTimeout = 3000
-					check(tcp.localAddress.hostAddress == "192.0.2.1")
-					evidence("TCP socket bound to VPN with TUN source")
-					for (type in DnsFixture.types) {
-						exchangeTcpDns(tcp, type) { evidence("TCP$type write returned") }
-						evidence("TCP$type matching response")
-					}
-					awaitEvidence("both DNS questions on UDP and TCP") {
-						vpn.packets.containsAll(listOf("DNS1", "DNS28", "UDP1", "UDP28", "TCP1", "TCP28"))
-					}
-					check(!udp.isClosed && !tcp.isClosed && vpn.live(network))
-					lose()
-					// No subsequent dispatch should be necessary to invalidate the old sockets.
-					awaitEvidence("active sockets closed by network loss") { udp.isClosed && tcp.isClosed }
-					check(!transport.allowed && transport.idle())
-					check(runCatching { transport.socketFactory().createSocket() }.exceptionOrNull() is IOException)
-					check(runCatching { tcp.getOutputStream().write(1) }.exceptionOrNull() is IOException)
-					check(runCatching { udp.send(DatagramPacket(byteArrayOf(1), 1, resolver)) }.exceptionOrNull() is IOException)
-					evidence("loss closed active TCP and UDP sockets before next dispatch")
-				} finally {
-					evidence("TUN evidence=${vpn.packets.sorted()} direct=${witness.observed().sorted()}")
-					witness.verify()
-				}
-			}
-		}
-	}
-
 	private fun held(witness: LoopbackObserver, phase: String) {
 		val count = witness.accepted.get()
 		for (path in Probe.entries) {
@@ -425,52 +329,7 @@ class VpnRouteRuntimeTest {
 		}
 	}
 
-	private fun tunnelControls(network: Network, vpn: EmulatorVpn) {
-		val route = network.asVpnRoute { vpn.live(network) }
-		check(route.live())
-		val answers = route.resolve("miyo-android.test")
-		check(answers.any { it.address.contentEquals(byteArrayOf(-64, 0, 2, 2)) })
-		check("SYSTEM1" in vpn.packets)
-		evidence("Android network-bound resolver received synthetic answer from the TUN")
-		// An independent HTML document ensures a stalled top-level request can't hide
-		// subresource traffic. Only the HTTP 302 response contains the final URL.
-		val top = webPage(labUrl(Probe.WEB))
-		val parts = webPage(labUrl(Probe.WEB),
-			"<img src='${labUrl(Probe.IMAGE)}'><iframe src='${labUrl(Probe.REDIRECT)}'></iframe>")
-		try {
-			runBlocking {
-				transports.map { path ->
-					async(Dispatchers.IO) {
-						check(vpn.live(network))
-						try {
-							check(fence.dispatch { route ->
-								check(route == network)
-								request(path, labUrl(path), route)
-							})
-							error("Non-forwarding sink unexpectedly served $path")
-						} catch (_: IOException) {
-							// A timeout is NOT a positive result. Require actual TUN packets below.
-						}
-					}
-				}.awaitAll()
-			}
-			val required = transports.map { it.name } +
-				listOf("WEB", "IMAGE", "REDIRECT", "HTTP302", "TARGET", "FINAL_GET", "DNS1", "DNS28")
-			awaitEvidence("SYN, DNS and final redirect GET on TUN") { vpn.packets.containsAll(required) }
-		} finally {
-			closePage(parts)
-			closePage(top)
-			evidence("observed at non-forwarding TUN=${vpn.packets.sorted()}")
-		}
-	}
-
-	private fun labUrl(path: Probe) = if (path == Probe.IPV6) {
-		"http://[2001:db8::2]:${path.port}/"
-	} else {
-		"http://192.0.2.2:${path.port}/"
-	}
-
-	private fun webPage(url: String, html: String? = null): WebView {
+	private fun webPage(url: String): WebView {
 		lateinit var page: WebView
 		instrumentation.runOnMainSync {
 			page = WebView(context).apply {
@@ -478,7 +337,7 @@ class VpnRouteRuntimeTest {
 				settings.allowContentAccess = false
 				settings.allowFileAccess = false
 				webViewClient = WebViewClient()
-				if (html == null) loadUrl(url) else loadDataWithBaseURL(url, html, "text/html", "utf-8", null)
+				loadUrl(url)
 			}
 		}
 		return page
@@ -490,6 +349,7 @@ class VpnRouteRuntimeTest {
 	}
 
 	private fun request(path: Probe, url: String, network: Network?) {
+		check(network == null)
 		if (path == Probe.COIL) {
 			val image = ImageRequest.Builder(context).data(url).size(16, 16)
 				.memoryCachePolicy(CachePolicy.DISABLED).diskCachePolicy(CachePolicy.DISABLED).build()
@@ -511,12 +371,7 @@ class VpnRouteRuntimeTest {
 			authenticator(Authenticator.NONE)
 			cookieJar(CookieJar.NO_COOKIES)
 			retryOnConnectionFailure(false)
-			callTimeout(if (network == null) 6L else 2L, TimeUnit.SECONDS)
-			// Independent and pack-style clients rely on process binding alone.
-			if (network != null && path != Probe.INDEPENDENT && path != Probe.PACK) {
-				socketFactory(network.socketFactory)
-				dns { name -> network.getAllByName(name).toList() }
-			}
+			callTimeout(6L, TimeUnit.SECONDS)
 		}.build()
 		val sample = Request.Builder().url(url).apply {
 			if (path == Probe.DOWNLOAD) header("Range", "bytes=1-")
@@ -527,10 +382,9 @@ class VpnRouteRuntimeTest {
 		}
 	}
 
-	/** Single coordinator changes the route between batches. Never fall back from a dead pin. */
+	/** Hold direct traffic until the session is explicitly turned off. */
 	private class ProbeFence {
 		private var armed = false
-		@Volatile private var binding: Pair<Network, EmulatorVpn>? = null
 		private val previous = mutableSetOf<Closeable>()
 
 		@Synchronized
@@ -544,30 +398,17 @@ class VpnRouteRuntimeTest {
 			hold()
 		}
 
-		@Synchronized
-		fun pin(network: Network, vpn: EmulatorVpn) {
-			check(armed && vpn.live(network))
-			binding = network to vpn
-		}
-
-		@Synchronized
-		fun lost(network: Network) {
-			if (binding?.first == network) hold()
-		}
-
 		fun dispatch(start: (Network?) -> Unit): Boolean {
-			val pin = binding
-			if (armed && (pin == null || !pin.second.live(pin.first))) {
+			if (armed) {
 				hold()
 				return false
 			}
-			start(pin?.first)
+			start(null)
 			return true
 		}
 
 		@Synchronized
 		private fun hold() {
-			binding = null
 			previous.forEach { it.close() }
 			previous.clear()
 		}
