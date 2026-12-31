@@ -22,16 +22,23 @@ import org.koitharu.kotatsu.core.parser.MangaRepository
 import org.koitharu.kotatsu.download.domain.DownloadDestinationStore
 import org.koitharu.kotatsu.download.ui.worker.DownloadTask
 import org.koitharu.kotatsu.download.ui.worker.DownloadWorker
+import org.koitharu.kotatsu.favourites.data.ExhentaiPresenceEntity
 import org.koitharu.kotatsu.favourites.data.FavouriteDownloadIndexEntity
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
+import org.koitharu.kotatsu.favourites.data.VERIFIED_DOWNLOAD
 import org.koitharu.kotatsu.favourites.domain.FavouritesRepository
+import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
 import org.koitharu.kotatsu.local.data.ExhentaiDownloadedCopy
+import org.koitharu.kotatsu.local.data.LocalDownloadScanner
 import org.koitharu.kotatsu.local.data.LocalMangaRepository
+import org.koitharu.kotatsu.local.data.hasChapterArtifacts
+import org.koitharu.kotatsu.sources.compat.EhentaiSourceFamily
 import org.koitharu.kotatsu.sources.compat.ExhentaiChapterOwnership
 import org.koitharu.kotatsu.local.data.LocalStorageChanges
 import org.koitharu.kotatsu.local.data.LocalStorageManager
 import org.koitharu.kotatsu.local.data.MangaIndex
 import org.koitharu.kotatsu.local.data.index.LocalMangaIndex
+import org.koitharu.kotatsu.local.data.index.LocalMangaIndexEntity
 import org.koitharu.kotatsu.local.data.input.LocalMangaParser
 import org.koitharu.kotatsu.local.data.output.LocalMangaOutput
 import org.koitharu.kotatsu.local.data.output.MaintenanceDirectoryIndex
@@ -42,6 +49,8 @@ import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
 import org.koitharu.kotatsu.sources.compat.StoredSourceIdentity
 import org.koitharu.kotatsu.sources.compat.VerifiedSourceAliases
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.LinkOption
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -102,7 +111,7 @@ class DownloadMaintenanceUseCase @Inject constructor(
 				val files = scanned.values.toList()
 				mutableState.value = mutableState.value.copy(total = scanned.size)
 				phase(DownloadMaintenancePhase.IDENTIFYING)
-				val memberships = FavouriteSpace.entries.associateWith { space -> favourites.getAllManga(space).mapTo(HashSet()) { it.id } }
+				val memberships = FavouriteSpace.entries.associateWith { space -> favourites.getMemberships(space).mapTo(HashSet()) { it.mangaId } }
 				val candidates = database.getMangaDao().findDownloadMaintenanceCandidates().map { it.toManga() }
 				val byId = candidates.associateBy { it.id }
 				val knownPaths = HashMap<String, MutableSet<Long>>()
@@ -115,12 +124,10 @@ class DownloadMaintenanceUseCase @Inject constructor(
 					if (owner != null) ownersByPath.getOrPut(canonical) { HashSet() }.add(owner)
 				}
 				localIndex.getDownloadAliasPaths(byId.keys).forEach { (id, path) -> remember(id, path) }
-				database.getLocalMangaIndexDao().findAllEntries().forEach { if (it.mangaId in byId) remember(it.mangaId, it.path) }
-				for (space in FavouriteSpace.entries) {
-					for (row in database.getFavouriteDownloadIndexDao().findEntries(space.dbValue)) {
-						remember(row.mangaId, row.path, row.space)
-					}
-				}
+				val indexed = database.getLocalMangaIndexDao().findAllEntries().filter { it.mangaId in byId }
+				indexed.forEach { remember(it.mangaId, it.path) }
+				val owners = FavouriteSpace.entries.flatMap { database.getFavouriteDownloadIndexDao().findEntries(it.dbValue) }
+				owners.forEach { remember(it.mangaId, it.path, it.space) }
 				// These are canonical path candidates, never source identity inferred from a similar name.
 				val expected = HashMap<String, MutableList<Manga>>()
 				val directoryCache = MaintenanceDirectoryIndex()
@@ -212,8 +219,8 @@ class DownloadMaintenanceUseCase @Inject constructor(
 						expected.getOrPut(file.path) { ArrayList() }.add(manga)
 					}
 				}
-				val duplicateIds = expected.flatMap { (path, mangas) -> mangas.map { it.id to path } }
-					.groupBy({ it.first }, { it.second }).filterValues { it.distinct().size > 1 }.keys
+				val duplicatePaths = expected.flatMap { (path, mangas) -> mangas.map { it.id to path } }
+					.groupBy({ it.first }, { it.second }).mapValues { it.value.distinct() }.filterValues { it.size > 1 }
 				val emptyContainers = HashSet<String>()
 				var verificationComplete = true
 				mutableState.value = mutableState.value.copy(total = scanned.size)
@@ -230,7 +237,7 @@ class DownloadMaintenanceUseCase @Inject constructor(
 					val result = try {
 						if (file.canonicalPath != path) {
 							DownloadMaintenanceItem(path, DownloadMaintenanceStatus.UNRESOLVED, DownloadMaintenanceReason.STORAGE_CHANGED)
-						} else verify(file, byId, knownPaths[path].orEmpty(), expected[path].orEmpty().distinctBy { it.id }, duplicateIds, memberships, rootsBySpace)
+						} else verify(file, byId, knownPaths[path].orEmpty(), expected[path].orEmpty().distinctBy { it.id }, duplicatePaths, memberships, rootsBySpace)
 					} catch (error: Exception) {
 						currentCoroutineContext().ensureActive()
 						error.printStackTraceDebug()
@@ -239,8 +246,10 @@ class DownloadMaintenanceUseCase @Inject constructor(
 					if (result.status == DownloadMaintenanceStatus.FAILED ||
 						result.reason == DownloadMaintenanceReason.STORAGE_UNAVAILABLE ||
 						result.reason == DownloadMaintenanceReason.STORAGE_CHANGED) verificationComplete = false
-					if (result.reason == DownloadMaintenanceReason.UNSUPPORTED_ARTIFACT &&
-						result.status == DownloadMaintenanceStatus.UNRESOLVED) emptyContainers += path
+					// Conflicting receipts prevent repair, but can also outlive the last chapter.
+					if ((result.reason == DownloadMaintenanceReason.UNSUPPORTED_ARTIFACT ||
+						result.reason == DownloadMaintenanceReason.OWNERSHIP_UNKNOWN && pathOwners.isNotEmpty()) &&
+						locations.read(file) { file.isDirectory && !hasChapterArtifacts(file) } == true) emptyContainers += path
 					items += result.copy(isPrivate = isPrivate)
 					unaccountedBytes += locations.read(file) {
 						DownloadStagingSweep.unaccountedBytesOf(file, result.status, downloadAreas, sweep.remainingStaleStagingPaths)
@@ -248,8 +257,10 @@ class DownloadMaintenanceUseCase @Inject constructor(
 					mutableState.value = mutableState.value.copy(scanned = position + 1)
 				}
 				phase(DownloadMaintenancePhase.FINALIZING)
-				if (locations.unavailable.isEmpty() && verificationComplete) {
-					reconcileMissingDownloads(scanned.values.toList(), rootsBySpace, emptyContainers)
+				if (locations.unavailable.isEmpty() && verificationComplete && activeTasks != null &&
+					rootsBySpace.all { (space, roots) -> roots == destinations.readableRoots(space) }) {
+					reconcileMissingDownloads(scanned.keys, destinationRoots, emptyContainers,
+						activeTasks.mapTo(HashSet()) { it.mangaId }, owners, indexed)
 				}
 				// A completed scan must invalidate cards even when no verified artifact changed.
 				// The event is also used by the existing Favorites index-backed refresh pipeline.
@@ -269,27 +280,35 @@ class DownloadMaintenanceUseCase @Inject constructor(
 
 	/** Remove only entries whose physical container is confirmed absent in a fully readable destination. */
 	private suspend fun reconcileMissingDownloads(
-		files: List<File>,
-		rootsBySpace: Map<FavouriteSpace, List<File>>,
-		emptyContainers: Set<String> = emptySet(),
+		scannedPaths: Set<String>,
+		roots: List<File>,
+		emptyContainers: Set<String>,
+		activeIds: Set<Long>,
+		owners: List<FavouriteDownloadIndexEntity>,
+		indexed: List<LocalMangaIndexEntity>,
 	) {
-		val scannedPaths = files.mapTo(HashSet()) { it.canonicalPath }
 		val localDao = database.getLocalMangaIndexDao()
-		val favouriteIds = FavouriteSpace.entries.flatMapTo(HashSet()) { space ->
-			favourites.getAllManga(space).map { it.id }
-		}
-		val roots = rootsBySpace.values.flatten().distinctBy { it.canonicalPath }
+		val ownerDao = database.getFavouriteDownloadIndexDao()
+		val presence = database.getExhentaiPresenceDao()
+		val areas = roots.map { File(it, LocalMangaOutput.DOWNLOADS_DIR_NAME).path + File.separator }
+		fun missing(id: Long, path: String) = id !in activeIds && (path !in scannedPaths || path in emptyContainers) &&
+			areas.any { path.startsWith(it) } &&
+			DownloadMaintenanceAbsence.isConfirmedMissing(path, scannedPaths, roots, emptyContainers)
 
-		// Absence can retire a discovery hint, but cannot revoke a durable ownership record.
-		// Local-source content and other Local index owners are outside this maintenance scope.
-		val staleLocal = favouriteIds.chunked(500).flatMap { localDao.findEntries(it) }
-			.filter { entry ->
-				entry.mangaId in favouriteIds && roots.any { root -> File(entry.path).inside(File(root, LocalMangaOutput.DOWNLOADS_DIR_NAME)) } &&
-					DownloadMaintenanceAbsence.isConfirmedMissing(entry.path, scannedPaths, roots, emptyContainers)
+		val copies = (FavouriteSpace.entries.map { it.dbValue } + VERIFIED_DOWNLOAD).flatMap { presence.findForSpace(it) }
+		val staleLocal = indexed.filter { missing(it.mangaId, it.path) }
+		val staleOwners = owners.filter { missing(it.mangaId, it.path) }
+		val staleCopies = copies.filter { missing(it.mangaId, it.path) }
+		val affected = staleLocal.map { it.mangaId } + staleOwners.map { it.mangaId } + staleCopies.map { it.mangaId }
+		if (affected.isEmpty()) return
+		// A worker may have published at the same path since discovery. Check again under its
+		// lock, and compare the stored path in SQL so a replacement elsewhere always survives.
+		mangaLock.withIds(affected) {
+			PrivateFavouritesIsolation.withSearchVisibilityTransaction(database) {
+				for (row in staleLocal) if (missing(row.mangaId, row.path)) localDao.deleteIfPath(row.mangaId, row.path)
+				for (row in staleOwners) if (missing(row.mangaId, row.path)) ownerDao.deleteIfPath(row.space, row.mangaId, row.path)
+				for (row in staleCopies) if (missing(row.mangaId, row.path)) presence.deleteIfPath(row.space, row.mangaId, row.path)
 			}
-		if (staleLocal.isEmpty()) return
-		database.withTransaction {
-			for (entry in staleLocal) localDao.deleteIfPath(entry.mangaId, entry.path)
 		}
 	}
 
@@ -298,7 +317,7 @@ class DownloadMaintenanceUseCase @Inject constructor(
 		byId: Map<Long, Manga>,
 		knownIds: Set<Long>,
 		expected: List<Manga>,
-		duplicateIds: Set<Long>,
+		duplicatePaths: Map<Long, List<String>>,
 		memberships: Map<FavouriteSpace, Set<Long>>,
 		rootsBySpace: Map<FavouriteSpace, List<File>>,
 	): DownloadMaintenanceItem {
@@ -322,11 +341,18 @@ class DownloadMaintenanceUseCase @Inject constructor(
 			return item(DownloadMaintenanceStatus.NO_CHANGE_REQUIRED, DownloadMaintenanceReason.VERIFIED)
 		}
 		val initialSnapshot = if (file.isDirectory) snapshot(file) else emptyList()
-		val parser = LocalMangaParser.getOrNull(file) ?: return item(DownloadMaintenanceStatus.NO_CHANGE_REQUIRED, DownloadMaintenanceReason.UNSUPPORTED_ARTIFACT)
+		var incomplete = false
+		val parser = LocalMangaParser.getOrNull(file, incomplete = { incomplete = true })
+		if (incomplete) return item(DownloadMaintenanceStatus.UNAVAILABLE_STORAGE, DownloadMaintenanceReason.STORAGE_UNAVAILABLE)
+		if (parser == null) {
+			return item(DownloadMaintenanceStatus.NO_CHANGE_REQUIRED, DownloadMaintenanceReason.UNSUPPORTED_ARTIFACT)
+		}
 		val indexFile = File(file, LocalMangaOutput.ENTRY_NAME_INDEX)
 		if (file.isDirectory && indexFile.exists() && indexFile.canonicalFile.parentFile != file.canonicalFile) {
 			return item(DownloadMaintenanceStatus.AMBIGUOUS, DownloadMaintenanceReason.IDENTITY_UNKNOWN)
 		}
+		if (file.isDirectory && indexFile.isFile && initialSnapshot.none { LocalDownloadScanner.isSupportedArtifact(File(it.first)) } &&
+			!hasChapterArtifacts(file)) return item(DownloadMaintenanceStatus.UNRESOLVED, DownloadMaintenanceReason.UNSUPPORTED_ARTIFACT)
 		val oldText = if (file.isDirectory && indexFile.isFile) indexFile.readText() else null
 		val old = oldText?.let { runCatching { MangaIndex(it) }.getOrNull() }
 		val storedInfo = old?.getMangaInfo() ?: runCatchingCancellable { parser.getMangaInfo() }.getOrNull()
@@ -354,10 +380,22 @@ class DownloadMaintenanceUseCase @Inject constructor(
 			if (expected.isEmpty() && oldText == null) DownloadMaintenanceReason.LOCAL_CONTENT else if (oldText != null) DownloadMaintenanceReason.CORRUPT_INDEX else DownloadMaintenanceReason.IDENTITY_UNKNOWN,
 		)
 		val selected = identity
-		if (selected.id in duplicateIds && knownIds.isEmpty() && storedInfo == null) return item(DownloadMaintenanceStatus.AMBIGUOUS, DownloadMaintenanceReason.DUPLICATE_CONTAINER)
+		val duplicates = duplicatePaths[selected.id].orEmpty()
+		val ambiguous = duplicates.isNotEmpty() && knownIds.isEmpty() && storedInfo == null
+		if (ambiguous && (oldText != null || duplicates.size != 2)) {
+			return item(DownloadMaintenanceStatus.AMBIGUOUS, DownloadMaintenanceReason.DUPLICATE_CONTAINER)
+		}
 		return mangaLock.withLock(selected) {
 			if (file.isDirectory && initialSnapshot != snapshot(file)) return@withLock item(DownloadMaintenanceStatus.UNRESOLVED, DownloadMaintenanceReason.STORAGE_CHANGED)
 			val cached = data.findMangaById(selected.id, withChapters = true)?.takeIf { sameSource(it.source.name, selected.source.name) } ?: selected
+			if (ambiguous) {
+				// Different destinations can each have a copy. Never pick a winner for ownership,
+				// aliasing or repair, and never fetch metadata to resolve this ambiguity.
+				if (cached.chapters?.isNotEmpty() == true) {
+					rememberReadCopy(cached, file, localRepository.linkDownloadedChapters(cached, physical), memberships, duplicates)
+				}
+				return@withLock item(DownloadMaintenanceStatus.AMBIGUOUS, DownloadMaintenanceReason.DUPLICATE_CONTAINER)
+			}
 			val metadata = DownloadMaintenanceMetadata.resolve(cached, storedInfo) { repositories.create(it.source).getDetails(it) }
 			val remote = metadata.manga
 			if (metadata.fetched) data.storeManga(remote, replaceExisting = true, detailsFetched = true)
@@ -391,12 +429,15 @@ class DownloadMaintenanceUseCase @Inject constructor(
 				} else localIndex.put(published.copy(file = file.canonicalFile))
 				changed = changed || previousPath != file.canonicalPath
 			}
-			if (remote.id !in duplicateIds) {
+			if (remote.id !in duplicatePaths) {
 				val priorAlias = localIndex.getDownloadAliasPaths(listOf(remote.id))[remote.id]
 				localRepository.rememberDownloadedIdentity(remote, published.copy(file = file.canonicalFile))
 				changed = changed || (remote.id != published.manga.id && priorAlias != file.canonicalPath)
 			}
 			val ownership = repairOwnership(remote.id, file, memberships, rootsBySpace)
+			if (!ownership.second && recognized > 0 && (storedInfo == null || storedInfo.id == remote.id)) {
+				rememberReadCopy(remote, file, linked, memberships, emptyList())
+			}
 			changed = changed || ownership.first
 			// Match DownloadWorker: publish the physical identity, not the temporary remote re-key.
 			// Otherwise the incremental Local collector can replace an alias belonging to another copy.
@@ -406,6 +447,45 @@ class DownloadMaintenanceUseCase @Inject constructor(
 				!ownership.second -> item(DownloadMaintenanceStatus.UNRESOLVED, DownloadMaintenanceReason.OWNERSHIP_UNKNOWN, recognized, physical.manga.chapters.orEmpty().size)
 				else -> item(if (changed) DownloadMaintenanceStatus.REPAIRED else DownloadMaintenanceStatus.HEALTHY, DownloadMaintenanceReason.VERIFIED, recognized, physical.manga.chapters.orEmpty().size)
 			}
+		}
+	}
+
+	private suspend fun rememberReadCopy(
+		remote: Manga,
+		file: File,
+		linked: LocalManga,
+		memberships: Map<FavouriteSpace, Set<Long>>,
+		duplicates: List<String>,
+	) {
+		if (remote.isLocal || EhentaiSourceFamily.supportsTitleMatchedDownloads(remote.source.name)) return
+		val path = file.canonicalPath
+		val ids = remote.chapters.orEmpty().mapTo(HashSet()) { it.id }
+		for (space in FavouriteSpace.entries) {
+			if (remote.id !in memberships.getValue(space)) continue
+			val root = destinations.effectiveRoot(space)?.absoluteFile?.normalize() ?: continue
+			val downloads = File(root, LocalMangaOutput.DOWNLOADS_DIR_NAME)
+			if (!file.inside(downloads)) continue
+			if (duplicates.isNotEmpty()) {
+				val other = FavouriteSpace.entries.single { it != space }
+				val otherRoot = destinations.effectiveRoot(other) ?: continue
+				val otherDownloads = File(otherRoot, LocalMangaOutput.DOWNLOADS_DIR_NAME)
+				if (!DownloadMaintenancePresence.separateCopies(path, downloads, otherDownloads, duplicates)) continue
+			}
+			val boundary = destinations.physicalBoundary(space, forDownloads = true) ?: continue
+			if (!boundary.allowsFile(file, owned = true)) continue
+			val artifact = linked.manga.chapters.orEmpty().firstNotNullOfOrNull { chapter ->
+				if (chapter.id in ids) DownloadIndexRepair.artifact(file, chapter) else null
+			} ?: continue
+			if (!artifact.isFile || !boundary.allowsFile(artifact, owned = true)) continue
+			val presence = database.getExhentaiPresenceDao()
+			database.withTransaction {
+				if (root != destinations.effectiveRoot(space)?.absoluteFile?.normalize() ||
+					!boundary.allowsFile(artifact, owned = true)) return@withTransaction
+				if (path !in presence.findPaths(VERIFIED_DOWNLOAD, root.path, remote.id)) {
+					presence.insertAll(listOf(ExhentaiPresenceEntity(VERIFIED_DOWNLOAD, remote.id, root.path, path)))
+				}
+			}
+			return
 		}
 	}
 
@@ -476,11 +556,27 @@ internal object DownloadMaintenanceOwnership {
 
 private fun File.inside(root: File): Boolean = canonicalPath == root.canonicalPath || canonicalPath.startsWith(root.canonicalPath.trimEnd(File.separatorChar) + File.separator)
 
-/** Pure absence policy: a missing file is not evidence when its destination is unavailable. */
+internal object DownloadMaintenancePresence {
+	fun separateCopies(path: String, downloads: File, other: File, duplicates: List<String>): Boolean {
+		val here = downloads.canonicalPath + File.separator
+		val there = other.canonicalPath + File.separator
+		if (here.startsWith(there) || there.startsWith(here)) return false
+		return path.startsWith(here) && path in duplicates && duplicates.singleOrNull { it != path }?.startsWith(there) == true
+	}
+}
+
+/** A missing file is not evidence when its destination is unavailable. */
 internal object DownloadMaintenanceAbsence {
 	fun isConfirmedMissing(path: String, scannedPaths: Set<String>, roots: List<File>, emptyContainers: Set<String> = emptySet()): Boolean {
 		val file = File(path)
-		if (file.canonicalPath !in emptyContainers && (file.canonicalPath in scannedPaths || file.exists())) return false
+		val canonical = file.canonicalPath
+		if (canonical != file.absoluteFile.normalize().path) return false
+		if (canonical in emptyContainers) {
+			if (!file.isDirectory || file.list()?.any(DownloadStagingSweep::isStagingFile) != false ||
+				hasChapterArtifacts(file)) return false
+		} else if (canonical in scannedPaths || !Files.notExists(file.toPath(), LinkOption.NOFOLLOW_LINKS) ||
+			!Files.notExists(File("$path.tmp").toPath(), LinkOption.NOFOLLOW_LINKS) ||
+			!Files.notExists(File("$path.bak.tmp").toPath(), LinkOption.NOFOLLOW_LINKS)) return false
 		val matching = roots.filter { root -> file.inside(root) }
 		return matching.isNotEmpty() && matching.all { it.isDirectory && it.canRead() }
 	}

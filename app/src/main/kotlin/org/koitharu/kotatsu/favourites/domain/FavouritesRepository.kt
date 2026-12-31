@@ -138,7 +138,7 @@ class FavouritesRepository @Inject constructor(
 		db.getFavouritesDao().findDownloadedSearchEntries(space, downloadedShelfCondition(space), filterOptions)
 
 	private fun downloadedShelfCondition(space: FavouriteSpace): String {
-		val ownership = downloadedContentClassifier.getDownloadedCondition(space, "manga.manga_id")
+		val ownership = downloadedContentClassifier.favouriteCondition(space, "manga.manga_id")
 		val inPrivate = "EXISTS(SELECT 1 FROM private_favourites WHERE " +
 			"private_favourites.manga_id = manga.manga_id AND private_favourites.deleted_at = 0)"
 		if (space == FavouriteSpace.PRIVATE) return "$ownership AND $inPrivate"
@@ -251,7 +251,7 @@ class FavouritesRepository @Inject constructor(
 	// Apply the space predicate before LIMIT and keep the favourite's own metadata.
 	private fun scopedFilters(filters: Set<ListFilterOption>, space: FavouriteSpace): Set<ListFilterOption> {
 		if (ListFilterOption.Downloaded !in filters && ListFilterOption.NOT_DOWNLOADED !in filters) return filters
-		val condition = downloadedContentClassifier.getDownloadedCondition(space, "manga.manga_id")
+		val condition = downloadedContentClassifier.favouriteCondition(space, "manga.manga_id")
 		return filters.mapTo(LinkedHashSet()) { option ->
 			when (option) {
 				ListFilterOption.Downloaded -> ListFilterOption.SqlCondition(condition, option)
