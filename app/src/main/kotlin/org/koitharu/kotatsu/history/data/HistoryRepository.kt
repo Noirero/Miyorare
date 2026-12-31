@@ -173,7 +173,9 @@ class HistoryRepository @Inject constructor(
 		force: Boolean,
 		space: FavouriteSpace? = null,
 		manualMark: Boolean = false,
+		feedAuthorized: (() -> Boolean)? = null,
 	) {
+		val access = feedAuthorized ?: space?.let { newChaptersUseCaseProvider.get().access(it) }
 		if (!force && shouldSkip(manga)) return
 		assert(manga.chapters != null)
 		// Decide against the row read inside this transaction, not a stale preflight read.
@@ -191,7 +193,7 @@ class HistoryRepository @Inject constructor(
 					(previous == null || previous.deletedAt != 0L)
 				if (changeSpace || introducePrivate) beginMutation()
 				addOrUpdateLocalLocked(
-					manga, chapterId, page, scroll, percent, resolvedSpace, changeSpace,
+					manga, chapterId, page, scroll, percent, resolvedSpace, changeSpace, access.takeIf { space != null },
 				)
 				resolvedSpace
 			}
@@ -199,7 +201,7 @@ class HistoryRepository @Inject constructor(
 		if (updated == null) return
 		// Source checks and tracker requests can involve network I/O. Keeping them outside Room's
 		// transaction prevents a slow source/tracker from holding the database writer and stalling UI.
-		newChaptersUseCaseProvider.get()(manga, chapterId, updated)
+		if (access != null && access()) newChaptersUseCaseProvider.get().reader(manga, chapterId, updated, access)
 		if (space != FavouriteSpace.PRIVATE && !isPrivateOnly(manga.id) && !hasPrivateHistory(manga.id)) {
 			scrobblers.forEach { it.tryScrobble(manga, chapterId) }
 		}
@@ -225,12 +227,13 @@ class HistoryRepository @Inject constructor(
 				page = 0,
 				scroll = 0,
 				percent = (targetIndex + 1) / chapters.size.toFloat(),
-				space = history?.let { FavouriteSpace.fromDb(it.space) } ?: FavouriteSpace.NORMAL,
+				space = FavouriteSpace.NORMAL,
+				feedAccess = { true },
 			)
 			true
 		}
 		if (advanced) {
-			newChaptersUseCaseProvider.get()(manga, chapters[targetIndex].id, FavouriteSpace.NORMAL)
+			newChaptersUseCaseProvider.get().reader(manga, chapters[targetIndex].id, FavouriteSpace.NORMAL) { true }
 		}
 		return advanced
 	}
@@ -244,6 +247,7 @@ class HistoryRepository @Inject constructor(
 		percent: Float,
 		space: FavouriteSpace,
 		changeSpace: Boolean = false,
+		feedAccess: (() -> Boolean)? = null,
 	) {
 		mangaRepository.storeManga(manga.copy(chapters = null), replaceExisting = true)
 		val branch = manga.chapters?.findById(chapterId)?.branch
@@ -287,21 +291,17 @@ class HistoryRepository @Inject constructor(
 		// Generic upserts preserve existing ownership. Tracking and implicit reads retain it;
 		// avoid a visibility mutation for ordinary progress-only updates.
 		if (changeSpace) historyDao.updateSpace(manga.id, space.dbValue)
-		val unreadLogs = db.getTrackLogsDao().findUnreadByManga(manga.id, space.dbValue)
-		if (unreadLogs.isNotEmpty()) {
-			val allChapters = db.getChaptersDao().findAll(manga.id)
-			val lastReadChapterIndex = allChapters.indexOfFirst { it.chapterId == chapterId }
-			if (lastReadChapterIndex != -1) {
-				for (log in unreadLogs) {
-					val logChapterIds = log.chapterIds.split('\n').mapNotNull { it.toLongOrNull() }
-					val allLogChaptersRead = logChapterIds.all { chId ->
-						val chIndex = allChapters.indexOfFirst { it.chapterId == chId }
-						chIndex != -1 && chIndex <= lastReadChapterIndex
-					}
-					if (allLogChaptersRead) db.getTrackLogsDao().markLogAsRead(log.id, space.dbValue)
-				}
-			}
+		if (feedAccess == null || !feedAccess()) return
+		if (space == FavouriteSpace.NORMAL && !db.getTracksDao().canExport(manga.id)) return
+		val logs = db.getTrackLogsDao()
+		if (logs.findUnreadIds(manga.id, space.dbValue).isEmpty()) return
+		val chapters = db.getChaptersDao().findAll(manga.id)
+		val cursor = chapters.singleOrNull { it.chapterId == chapterId } ?: return
+		val readIds = chapters.filter { it.branch == cursor.branch && it.index <= cursor.index }.mapTo(HashSet()) { it.chapterId }
+		if (logs.acknowledgeThrough(manga.id, space.dbValue, readIds)) {
+			db.getTracksDao().clearCounter(manga.id, space.dbValue)
 		}
+		if (!feedAccess()) throw kotlinx.coroutines.CancellationException("Reader access expired")
 	}
 
 	private suspend fun isPrivateOnly(mangaId: Long): Boolean =

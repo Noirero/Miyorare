@@ -8,10 +8,10 @@ class GetTracksUseCase @Inject constructor(
 	private val smartUpdatePolicy: SmartUpdatePolicy,
 ) {
 
-	suspend operator fun invoke(limit: Int): List<MangaTracking> {
+	suspend operator fun invoke(limit: Int, manual: Boolean = false): List<MangaTracking> {
 		repository.updateTracks()
 		if (limit == Int.MAX_VALUE) {
-			return repository.getTracks(offset = 0, limit = Int.MAX_VALUE)
+			return repository.getTracks(offset = 0, limit = Int.MAX_VALUE, manual = manual)
 		}
 		if (limit <= 0) return emptyList()
 
@@ -22,7 +22,7 @@ class GetTracksUseCase @Inject constructor(
 		val selected = ArrayList<MangaTracking>(limit)
 		var offset = 0
 		while (selected.size < limit) {
-			val candidates = repository.getTracks(offset = offset, limit = CANDIDATE_WINDOW_SIZE)
+			val candidates = repository.getTracks(offset = offset, limit = CANDIDATE_WINDOW_SIZE, manual = manual)
 			if (candidates.isEmpty()) break
 			selected += smartUpdatePolicy.select(candidates, limit - selected.size)
 			offset += candidates.size

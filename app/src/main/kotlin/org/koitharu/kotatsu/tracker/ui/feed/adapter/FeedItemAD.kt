@@ -96,11 +96,7 @@ fun feedItemAD(
 			if (item.isUnread) materialR.attr.colorTertiary else androidx.appcompat.R.attr.colorPrimary,
 		)
 		binding.textViewSummary.setTextColor(statusColor)
-		val statusIcon = when {
-			item.isUnread && item.isNew -> R.drawable.ic_new
-			item.isUnread -> R.drawable.ic_eye_off
-			else -> R.drawable.ic_eye_check
-		}
+		val statusIcon = item.statusIcon
 		val indicator = ContextCompat.getDrawable(context, statusIcon)?.mutate()?.apply {
 			if (statusIcon != R.drawable.ic_new) setTint(statusColor)
 		}
@@ -151,7 +147,7 @@ fun feedItemAD(
 					false,
 				) as TextView
 				textView.text = chapter.name
-				val drawable = if (item.isNew && chapter.isNew) {
+				val drawable = if (item.showsNewIcon(chapter)) {
 					ContextCompat.getDrawable(context, R.drawable.ic_new)
 				} else {
 					transparentIndicator

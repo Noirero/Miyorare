@@ -24,7 +24,6 @@ import org.koitharu.kotatsu.core.ui.util.ReversibleAction
 import org.koitharu.kotatsu.core.util.ext.MutableEventFlow
 import org.koitharu.kotatsu.core.util.ext.groupByDateBucket
 import org.koitharu.kotatsu.core.util.ext.call
-import org.koitharu.kotatsu.history.data.HistoryRepository
 import org.koitharu.kotatsu.favourites.data.EXTRA_FAVOURITE_SPACE
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.list.domain.ListFilterOption
@@ -54,7 +53,6 @@ class FeedViewModel @Inject constructor(
 	private val scheduler: TrackWorker.Scheduler,
 	private val mangaListMapper: MangaListMapper,
 	private val quickFilter: UpdatesListQuickFilter,
-	private val historyRepository: HistoryRepository,
 	savedStateHandle: SavedStateHandle,
 ) : BaseViewModel(), QuickFilterListener by quickFilter {
 
@@ -90,8 +88,7 @@ class FeedViewModel @Inject constructor(
 			isSwipeGesturesEnabled,
 		) { tip, swipe -> tip && swipe },
 		expandedIds,
-		historyRepository.observeAll(),
-	) { (filters, list), isTipVisible, expanded, _ ->
+	) { (filters, list), isTipVisible, expanded ->
 		// Render the selected state from the same query snapshot as the visible notifications.
 		val unreadOnly = ListFilterOption.Macro.FEED_UNREAD in filters
 		val result = ArrayList<ListModel>((list.size * 1.4).toInt().coerceAtLeast(3))

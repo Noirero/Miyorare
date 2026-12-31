@@ -66,6 +66,9 @@ import org.koitharu.kotatsu.parsers.util.toIntUp
 import org.koitharu.kotatsu.settings.work.PeriodicWorkScheduler
 import org.koitharu.kotatsu.tracker.domain.CheckNewChaptersUseCase
 import org.koitharu.kotatsu.tracker.domain.GetTracksUseCase
+import org.koitharu.kotatsu.tracker.domain.TrackingRepository
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import org.koitharu.kotatsu.tracker.domain.model.MangaTracking
 import org.koitharu.kotatsu.tracker.domain.model.MangaUpdates
 import org.koitharu.kotatsu.tracker.work.TrackerNotificationHelper.NotificationInfo
@@ -87,6 +90,7 @@ class TrackWorker @AssistedInject constructor(
 	private val workManager: WorkManager,
 	private val favouritesRepository: FavouritesRepository,
 	private val processDownload: NewChapterDownload,
+	private val tracking: TrackingRepository,
 ) : CoroutineWorker(context, workerParams) {
 
 	private val notificationManager by lazy { NotificationManagerCompat.from(applicationContext) }
@@ -116,19 +120,20 @@ class TrackWorker @AssistedInject constructor(
 			return Result.success()
 		}
 		migrateLegacyDownloadStrategy()
-		val tracks = getTracksUseCase(if (isFullRun) Int.MAX_VALUE else BATCH_SIZE)
+		val privateAccess = if (isFullRun) null else checkNewChaptersUseCase.access(FavouriteSpace.PRIVATE)
+		val tracks = getTracksUseCase(if (isFullRun) Int.MAX_VALUE else BATCH_SIZE, manual = isFullRun)
 		if (tracks.isEmpty()) {
 			return Result.success()
 		}
 
-		checkUpdatesAsync(tracks)
+		checkUpdatesAsync(tracks, privateAccess)
 		return Result.success()
 	}
 
 	@CheckResult
-	private suspend fun checkUpdatesAsync(tracks: List<MangaTracking>) {
-		val groupNotifications = mutableListOf<NotificationInfo>()
-		var failedChecks = 0
+	private suspend fun checkUpdatesAsync(tracks: List<MangaTracking>, privateAccess: (() -> Boolean)?) {
+		val groupNotifications = mutableListOf<Pair<MangaUpdates.Success, NotificationInfo>>()
+		val failures = mutableListOf<MangaUpdates.Failure>()
 		var isCancelled = false
 
 		try {
@@ -142,7 +147,7 @@ class TrackWorker @AssistedInject constructor(
 							for (track in sourceTracks) {
 								send(
 									runCatchingCancellable {
-										checkNewChaptersUseCase.invoke(track)
+										checkNewChaptersUseCase.invoke(track, privateAccess)
 									}.getOrElse { error ->
 										MangaUpdates.Failure(
 											manga = track.manga,
@@ -155,7 +160,7 @@ class TrackWorker @AssistedInject constructor(
 					}
 				}
 			}.onEachIndexed { index, it ->
-				if (applicationContext.checkNotificationPermission(WORKER_CHANNEL_ID)) {
+				if (TAG_ONESHOT in tags && applicationContext.checkNotificationPermission(WORKER_CHANNEL_ID)) {
 					notificationManager.notify(
 						WORKER_NOTIFICATION_ID,
 						createWorkerNotification(tracks.size, index + 1)
@@ -166,8 +171,8 @@ class TrackWorker @AssistedInject constructor(
 					is MangaUpdates.Failure -> {
 						// A batch may already be running when this manga is moved to Private. Do not let
 						// its stale failure affect the outward failed-count or launch a source captcha flow.
-						if (!isPrivateOnly(it.manga.id)) {
-							failedChecks++
+						if (tracking.canPublish(it)) {
+							failures.add(it)
 							val e = it.error
 							if (e is CloudFlareException) {
 								captchaHandler.handle(e, tryAutoResolve = false)
@@ -178,23 +183,20 @@ class TrackWorker @AssistedInject constructor(
 					is MangaUpdates.Success -> {
 						processDownload(it)
 
-						if (it.isValid && it.isNotEmpty()) {
-							val notificationInfo = notificationHelper.createNotification(
-								manga = it.manga,
-								newChapters = it.newChapters,
-							)
+						if (applicationContext.checkNotificationPermission(TrackerNotificationHelper.CHANNEL_ID)) {
+							val notificationInfo = notificationHelper.createNotification(it)
 
 							if (notificationInfo != null &&
-								applicationContext.checkNotificationPermission(TrackerNotificationHelper.CHANNEL_ID)) {
+								applicationContext.checkNotificationPermission(TrackerNotificationHelper.CHANNEL_ID) &&
+								tracking.canPublish(it)) {
+								currentCoroutineContext().ensureActive()
 								notificationManager.notify(
 									notificationInfo.tag,
 									notificationInfo.id,
 									notificationInfo.notification
 								)
 
-								synchronized(groupNotifications) {
-									groupNotifications.add(notificationInfo)
-								}
+								groupNotifications.add(it to notificationInfo)
 							}
 						}
 					}
@@ -203,13 +205,15 @@ class TrackWorker @AssistedInject constructor(
 
 		} catch (e: CancellationException) {
 			isCancelled = true
-			e.printStackTraceDebug()
+			throw e
 		} finally {
-			withContext(NonCancellable) {
+			if (!isCancelled) {
 				if (groupNotifications.size > 1 &&
 					applicationContext.checkNotificationPermission(TrackerNotificationHelper.CHANNEL_ID)) {
-					val groupNotification = notificationHelper.createGroupNotification(groupNotifications)
-					if (groupNotification != null) {
+					val visible = tracking.publishable(groupNotifications)
+					val groupNotification = notificationHelper.createGroupNotification(visible)
+					if (groupNotification != null && visible == tracking.publishable(groupNotifications)) {
+						currentCoroutineContext().ensureActive()
 						notificationManager.notify(
 							TAG,
 							TrackerNotificationHelper.GROUP_NOTIFICATION_ID,
@@ -217,9 +221,12 @@ class TrackWorker @AssistedInject constructor(
 						)
 					}
 				}
-				if (!isCancelled && failedChecks > 0 &&
+				val failedChecks = tracking.publishable(failures.map { it to Unit }).size
+				if (failedChecks > 0 &&
 					applicationContext.checkNotificationPermission(TrackerNotificationHelper.CHANNEL_ID)) {
 					notificationHelper.createFailedChecksNotification(failedChecks)?.let { notification ->
+						if (tracking.publishable(failures.map { it to Unit }).size != failedChecks) return@let
+						currentCoroutineContext().ensureActive()
 						notificationManager.notify(
 							TrackerNotificationHelper.TAG_FAILED_CHECKS,
 							TrackerNotificationHelper.FAILED_CHECKS_NOTIFICATION_ID,
@@ -301,11 +308,6 @@ class TrackWorker @AssistedInject constructor(
 			)
 		}
 	}.build()
-
-	private suspend fun isPrivateOnly(mangaId: Long): Boolean = runCatchingCancellable {
-		val isPrivate = favouritesRepository.isFavorite(mangaId, FavouriteSpace.PRIVATE)
-		isPrivate && !favouritesRepository.isFavorite(mangaId, FavouriteSpace.NORMAL)
-	}.getOrDefault(true)
 
 	private suspend fun migrateLegacyDownloadStrategy() {
 		if (settings.consumeLegacyTrackerDownloadStrategy()) {
@@ -411,17 +413,18 @@ internal object ChapterCheckLimits {
 /** Shared by scheduled tracking and a user-initiated Normal category check. */
 class NewChapterDownload @Inject constructor(
 	private val settings: AppSettings,
-	private val favouritesRepository: FavouritesRepository,
+	private val tracking: TrackingRepository,
 	private val downloadDestinationStore: DownloadDestinationStore,
 	private val downloadSchedulerLazy: Lazy<DownloadWorker.Scheduler>,
 ) {
 	suspend operator fun invoke(
 		mangaUpdates: MangaUpdates.Success,
-		enqueue: suspend (Manga, DownloadTask) -> Unit = ::schedule,
+		enqueue: (suspend (Manga, DownloadTask) -> Unit)? = null,
+		authorized: suspend () -> Boolean = { true },
 	) {
 		if (!mangaUpdates.isValid || mangaUpdates.newChapters.isEmpty()) return
 		// Recheck Normal membership after the network response, including moves to Private.
-		if (!favouritesRepository.isNewChaptersDownloadEnabled(mangaUpdates.manga.id)) return
+		if (!tracking.canPublish(mangaUpdates, download = true)) return
 		val task = DownloadTask(
 			mangaId = mangaUpdates.manga.id,
 			isPaused = false,
@@ -433,11 +436,17 @@ class NewChapterDownload @Inject constructor(
 			favouriteSpace = FavouriteSpace.NORMAL,
 			allowDiagnosticExport = !settings.isIncognitoModeEnabled,
 		)
-		enqueue(mangaUpdates.manga, task)
+		suspend fun admit(): Boolean {
+			val allowed = authorized() && tracking.canPublish(mangaUpdates, download = true)
+			currentCoroutineContext().ensureActive()
+			return allowed
+		}
+		if (enqueue != null) {
+			if (admit()) enqueue(mangaUpdates.manga, task)
+		} else {
+			downloadSchedulerLazy.get().schedule(setOf(mangaUpdates.manga to task), ::admit)
+		}
 	}
-
-	internal suspend fun schedule(manga: Manga, task: DownloadTask) =
-		downloadSchedulerLazy.get().schedule(setOf(manga to task))
 }
 
 internal fun isTrackerWorkActive(state: WorkInfo.State, tags: Set<String>): Boolean {
