@@ -3,6 +3,7 @@ package org.koitharu.kotatsu.backup
 import android.content.Context
 import android.net.Uri
 import androidx.documentfile.provider.DocumentFile
+import androidx.room.withTransaction
 import dagger.Reusable
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
@@ -16,7 +17,9 @@ import org.koitharu.kotatsu.backup.model.MihonBackupSource
 import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.core.db.entity.ChapterEntity
 import org.koitharu.kotatsu.core.db.entity.MangaEntity
+import org.koitharu.kotatsu.core.db.entity.MangaWithTags
 import org.koitharu.kotatsu.core.db.entity.TagEntity
+import org.koitharu.kotatsu.favourites.data.FavouriteManga
 import org.koitharu.kotatsu.history.data.HistoryEntity
 import org.koitharu.kotatsu.kotatsumigration.data.KotatsuSourceMap
 import org.koitharu.kotatsu.kotatsumigration.domain.toMihonUrl
@@ -70,20 +73,23 @@ class MihonBackupExporter @Inject constructor(
 				val mangaDao = db.getMangaDao()
 				var afterMangaId: Long? = null
 				while (true) {
-					val batch = afterMangaId?.let { mangaDao.findAllForMihonExport(it, EXPORT_DB_BATCH_SIZE) }
-						?: mangaDao.findFirstForMihonExport(EXPORT_DB_BATCH_SIZE)
+					// Read membership and progress from the same snapshot. Keep file I/O outside Room.
+					val batch: List<ExportRow> = db.withTransaction {
+						val items = afterMangaId?.let { mangaDao.findAllForMihonExport(it, EXPORT_DB_BATCH_SIZE) }
+							?: mangaDao.findFirstForMihonExport(EXPORT_DB_BATCH_SIZE)
+						if (items.isEmpty()) return@withTransaction emptyList()
+						val ids = items.map { it.manga.id }
+						val favourites = db.getFavouritesDao().findByIds(ids).groupBy { it.favourite.mangaId }
+						val history = db.getHistoryDao().findNormalForMihonExport(ids).associateBy { it.mangaId }
+						val chapters = db.getChaptersDao().findAll(ids).groupBy { it.mangaId }
+						items.map { item ->
+							val id = item.manga.id
+							ExportRow(item, favourites[id].orEmpty(), history[id], chapters[id].orEmpty())
+						}
+					}
 					if (batch.isEmpty()) break
-
-					val ids = batch.map { it.manga.id }
-					val favouritesByManga = db.getFavouritesDao().findByIds(ids)
-						.groupBy { it.favourite.mangaId }
-					val historyByManga = db.getHistoryDao().findByIds(ids).associateBy { it.mangaId }
-					val chaptersByManga = db.getChaptersDao().findAll(ids).groupBy { it.mangaId }
-
-					for (item in batch) {
+					for ((item, favourites, history, chapters) in batch) {
 						val manga = item.manga
-						val favourites = favouritesByManga[manga.id].orEmpty()
-						val history = historyByManga[manga.id]
 						if (favourites.isEmpty() && history == null) continue
 
 						val directSourceId = parseMihonSourceId(manga.source)
@@ -113,7 +119,7 @@ class MihonBackupExporter @Inject constructor(
 							manga = manga,
 							tags = item.tags,
 							history = history,
-							allChapters = chaptersByManga[manga.id].orEmpty(),
+							allChapters = chapters,
 							sourceId = sourceId,
 							normalizeLegacyUrls = mappedLegacy != null,
 							categories = categoryOrders.toList(),
@@ -128,7 +134,7 @@ class MihonBackupExporter @Inject constructor(
 						)
 						exported++
 					}
-					afterMangaId = batch.last().manga.id
+					afterMangaId = batch.last().item.manga.id
 				}
 
 				if (exported == 0) {
@@ -177,6 +183,13 @@ class MihonBackupExporter @Inject constructor(
 			tempFile.delete()
 		}
 	}
+
+	private data class ExportRow(
+		val item: MangaWithTags,
+		val favourites: List<FavouriteManga>,
+		val history: HistoryEntity?,
+		val chapters: List<ChapterEntity>,
+	)
 
 	private fun toBackupManga(
 		manga: MangaEntity,

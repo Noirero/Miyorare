@@ -15,6 +15,15 @@ import org.koitharu.kotatsu.core.db.entity.MangaTagsEntity
 import org.koitharu.kotatsu.core.db.entity.MangaWithTags
 import org.koitharu.kotatsu.core.db.entity.TagEntity
 import org.koitharu.kotatsu.details.data.ReleasePredictionManga
+import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
+
+// A Normal favourite can qualify a title independently of who owns its reading progress.
+private const val NORMAL_LIBRARY_IDS = """
+	SELECT manga_id FROM favourites WHERE deleted_at = 0
+	UNION SELECT h.manga_id FROM history h WHERE h.space = 0 AND h.deleted_at = 0
+		AND (${PrivateFavouritesIsolation.DISABLED_MARKER_EXISTS_SQL}
+			OR NOT EXISTS(SELECT 1 FROM private_favourites pf WHERE pf.manga_id = h.manga_id AND pf.deleted_at = 0))
+"""
 
 data class LibrarySourceUsage(
 	val source: String,
@@ -254,15 +263,7 @@ abstract class MangaDao {
 	@Query(
 		"""
 		SELECT * FROM manga
-		WHERE manga_id IN (
-			SELECT manga_id FROM favourites WHERE deleted_at = 0
-			UNION SELECT manga_id FROM history WHERE deleted_at = 0
-		)
-			AND (
-				EXISTS(SELECT 1 FROM favourite_categories private_isolation_mode WHERE private_isolation_mode.category_id = -2147483000 AND private_isolation_mode.space = -1 AND private_isolation_mode.deleted_at = 0)
-				OR NOT EXISTS(SELECT 1 FROM private_favourites pf WHERE pf.manga_id = manga.manga_id AND pf.deleted_at = 0)
-				OR EXISTS(SELECT 1 FROM favourites f WHERE f.manga_id = manga.manga_id AND f.deleted_at = 0)
-			)
+		WHERE manga_id IN ($NORMAL_LIBRARY_IDS)
 		ORDER BY manga_id
 		LIMIT :limit
 		""",
@@ -274,15 +275,7 @@ abstract class MangaDao {
 		"""
 		SELECT * FROM manga
 		WHERE manga_id > :afterMangaId
-			AND manga_id IN (
-				SELECT manga_id FROM favourites WHERE deleted_at = 0
-				UNION SELECT manga_id FROM history WHERE deleted_at = 0
-			)
-			AND (
-				EXISTS(SELECT 1 FROM favourite_categories private_isolation_mode WHERE private_isolation_mode.category_id = -2147483000 AND private_isolation_mode.space = -1 AND private_isolation_mode.deleted_at = 0)
-				OR NOT EXISTS(SELECT 1 FROM private_favourites pf WHERE pf.manga_id = manga.manga_id AND pf.deleted_at = 0)
-				OR EXISTS(SELECT 1 FROM favourites f WHERE f.manga_id = manga.manga_id AND f.deleted_at = 0)
-			)
+			AND manga_id IN ($NORMAL_LIBRARY_IDS)
 		ORDER BY manga_id
 		LIMIT :limit
 		""",
@@ -342,15 +335,7 @@ abstract class MangaDao {
 		"""
 		SELECT DISTINCT source FROM manga
 		WHERE (source LIKE 'MIHON\_%' ESCAPE '\' OR source LIKE 'LN\_%' ESCAPE '\')
-			AND manga_id IN (
-				SELECT manga_id FROM favourites WHERE deleted_at = 0
-				UNION SELECT manga_id FROM history WHERE deleted_at = 0
-			)
-			AND (
-				EXISTS(SELECT 1 FROM favourite_categories private_isolation_mode WHERE private_isolation_mode.category_id = -2147483000 AND private_isolation_mode.space = -1 AND private_isolation_mode.deleted_at = 0)
-				OR NOT EXISTS(SELECT 1 FROM private_favourites pf WHERE pf.manga_id = manga.manga_id AND pf.deleted_at = 0)
-				OR EXISTS(SELECT 1 FROM favourites f WHERE f.manga_id = manga.manga_id AND f.deleted_at = 0)
-			)
+			AND manga_id IN ($NORMAL_LIBRARY_IDS)
 		""",
 	)
 	abstract suspend fun findExternalSourcesInLibrary(): List<String>
