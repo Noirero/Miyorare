@@ -88,7 +88,7 @@ internal class RefreshCategoryTitles @Inject constructor(
 			return when (val update = checkChapters(track)) {
 				is MangaUpdates.Failure -> update.error?.let { throw it } ?: RefreshResult.SKIPPED
 				is MangaUpdates.Success -> {
-					autoDownload(update)
+					if (eligible() && favourites.isFavorite(id, FavouriteSpace.NORMAL)) autoDownload(update)
 					if (update.isValid && update.isNotEmpty()) RefreshResult.UPDATED else RefreshResult.CHECKED
 				}
 			}

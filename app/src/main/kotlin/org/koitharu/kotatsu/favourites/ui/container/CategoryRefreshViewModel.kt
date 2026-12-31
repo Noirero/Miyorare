@@ -144,16 +144,17 @@ internal class RefreshNotifications(private val context: Context) {
 			}
 			last = percent
 			if (!context.checkNotificationPermission(CHANNEL)) return
-			val notification = NotificationCompat.Builder(context, CHANNEL)
-				.setContentTitle(context.getString(R.string.category_refresh))
-				.setSmallIcon(R.drawable.general_notification)
-				.setContentText("$percent%")
-				.setProgress(100, percent, false)
-				.setOnlyAlertOnce(true).setSilent(true).setTimeoutAfter(60_000L)
-				.setVisibility(NotificationCompat.VISIBILITY_SECRET).build()
-			manager.notify(CHANNEL, 1, notification)
+			manager.notify(CHANNEL, 1, build(percent))
 		}
 	}
+
+	internal fun build(percent: Int) = NotificationCompat.Builder(context, CHANNEL)
+		.setContentTitle(context.getString(R.string.category_refresh))
+		.setSmallIcon(R.drawable.general_notification)
+		.setContentText("$percent%")
+		.setProgress(100, percent, false)
+		.setOnlyAlertOnce(true).setSilent(true).setTimeoutAfter(60_000L)
+		.setVisibility(NotificationCompat.VISIBILITY_SECRET).build()
 
 	fun clear() {
 		runCatching { manager.cancel(CHANNEL, 1) }

@@ -48,7 +48,7 @@ class LocalFavouritesListFragment : MangaListFragment() {
 
 			override fun onMenuItemSelected(menuItem: MenuItem): Boolean {
 				return if (menuItem.itemId == R.id.action_refresh) {
-					onRefresh()
+					viewModel.onRefresh()
 					true
 				} else {
 					false
