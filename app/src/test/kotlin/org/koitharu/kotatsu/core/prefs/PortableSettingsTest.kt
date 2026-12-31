@@ -20,7 +20,11 @@ class PortableSettingsTest {
 
 	@Test fun discordDisplayCanSyncWithoutSharingConsentOrRecipient() {
 		val display = mapOf(AppSettings.KEY_DISCORD_PROFILE to "COMPACT", AppSettings.KEY_DISCORD_SHOW_PAGE to false)
-		val oldBackup = display + mapOf(AppSettings.KEY_DISCORD_RPC to true, AppSettings.KEY_DISCORD_PROVIDER to "org.example.chat")
+		val oldBackup = display + mapOf(
+			AppSettings.KEY_DISCORD_RPC to true,
+			AppSettings.KEY_DISCORD_PROVIDER to "org.example.chat",
+			AppSettings.KEY_DISCORD_PRIVATE_BEHAVIOUR to "GENERIC",
+		)
 		assertEquals(display, oldBackup.portableSettings())
 	}
 

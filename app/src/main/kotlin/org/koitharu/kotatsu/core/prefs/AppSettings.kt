@@ -1362,10 +1362,15 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 			prefs.getEnumValue(KEY_DISCORD_PROFILE, DiscordPresenceProfile.HIDDEN)
 		} else DiscordPresenceProfile.FULL
 
-	val discordPrivateBehaviour: DiscordPrivateBehaviour
-		get() = if (prefs.contains(KEY_DISCORD_PRIVATE_BEHAVIOUR)) {
-			prefs.getEnumValue(KEY_DISCORD_PRIVATE_BEHAVIOUR, DiscordPrivateBehaviour.EMPTY)
-		} else DiscordPrivateBehaviour.GENERIC
+	var discordPrivateBehaviour: DiscordPrivateBehaviour
+		get() = try {
+			if (prefs.contains(KEY_DISCORD_PRIVATE_BEHAVIOUR)) {
+				prefs.getEnumValue(KEY_DISCORD_PRIVATE_BEHAVIOUR, DiscordPrivateBehaviour.EMPTY)
+			} else DiscordPrivateBehaviour.GENERIC
+		} catch (_: ClassCastException) {
+			DiscordPrivateBehaviour.EMPTY
+		}
+		set(value) = prefs.edit { putEnumValue(KEY_DISCORD_PRIVATE_BEHAVIOUR, value) }
 
 	/** Current presence content choices, shared by the reader and the preview. */
 	fun discordPresenceOptions(): DiscordPresenceOptions = DiscordPresenceOptions(
@@ -1943,6 +1948,7 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 			KEY_DISCORD_ACTIVITY_NAME,
 			KEY_DISCORD_RPC,
 			KEY_DISCORD_PROVIDER,
+			KEY_DISCORD_PRIVATE_BEHAVIOUR,
 			KEY_DISCORD_PAUSED_UNTIL,
 			KEY_DISCORD_FAILURE_HISTORY,
 			KEY_INCOGNITO_MODE,

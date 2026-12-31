@@ -1729,10 +1729,62 @@ class LocalBackupIdentityTest {
 	}
 
 	@Test
+	fun legacyZipAndWinningDriveConfigCannotReplacePrivateDiscordChoices() = runTest {
+		val prefs = PreferenceManager.getDefaultSharedPreferences(InstrumentationRegistry.getInstrumentation().targetContext)
+		val key = AppSettings.KEY_DISCORD_PRIVATE_BEHAVIOUR
+		val rpc = AppSettings.KEY_DISCORD_RPC
+		val provider = AppSettings.KEY_DISCORD_PROVIDER
+		val activity = AppSettings.KEY_DISCORD_ACTIVITY
+		val keys = setOf(key, rpc, provider, activity)
+		val previous = prefs.all.filterKeys { it in keys }
+		val zipJson = Json { classDiscriminator = "_t" }
+		try {
+			for ((local, incoming) in listOf(
+				"EMPTY" to BackupPrimitive.StringValue("GENERIC"),
+				"GENERIC" to BackupPrimitive.StringValue("EMPTY"),
+				null to BackupPrimitive.StringValue("EMPTY"),
+				"EMPTY" to BackupPrimitive.IntValue(7),
+			)) {
+				val old = mapOf<String, BackupPrimitive>(
+					key to incoming, rpc to BackupPrimitive.BoolValue(true),
+					provider to BackupPrimitive.StringValue("org.example.chat"),
+					activity to BackupPrimitive.StringValue("LISTENING"),
+				)
+				fun seed() {
+					check(prefs.edit().putString(key, local).putBoolean(rpc, false)
+						.putString(provider, "com.discord").putString(activity, "WATCHING").commit())
+				}
+				fun verify() {
+					assertEquals(local, prefs.all[key])
+					assertFalse(appSettings.isDiscordRpcEnabled)
+					assertEquals("com.discord", appSettings.confirmedDiscordProvider)
+					assertEquals(DiscordActivity.LISTENING, appSettings.discordPresenceOptions().activity)
+				}
+				seed()
+				val zip = ByteArrayOutputStream()
+				ZipOutputStream(zip).use {
+					it.putNextEntry(ZipEntry(BackupSection.SETTINGS.entryName))
+					it.write(zipJson.encodeToString(old).encodeToByteArray())
+				}
+				ZipInputStream(zip.toByteArray().inputStream()).use {
+					assertTrue(repository.restoreBackup(it, setOf(BackupSection.SETTINGS), null).isAllSuccess)
+				}
+				verify()
+				seed()
+				val remote = SyncSnapshot(config = SyncConfig(revision = 9, settings = old))
+				drive.applyToDatabase(remote, remoteConfigWon = true, enabled = setOf(SyncContent.SETTINGS))
+				verify()
+			}
+		} finally {
+			check(prefs.edit().apply { keys.forEach { remove(it) }; putAll(previous) }.commit())
+		}
+	}
+
+	@Test
 	fun discordAppearanceDefaultsAndSettingsBackupRoundTrip() = runTest {
 		val context = InstrumentationRegistry.getInstrumentation().targetContext
 		val prefs = PreferenceManager.getDefaultSharedPreferences(context)
-		val keys = setOf(AppSettings.KEY_DISCORD_ACTIVITY, AppSettings.KEY_DISCORD_ACTIVITY_NAME,
+		val keys = setOf(AppSettings.KEY_DISCORD_ACTIVITY, AppSettings.KEY_DISCORD_ACTIVITY_NAME, AppSettings.KEY_DISCORD_PRIVATE_BEHAVIOUR,
 			AppSettings.KEY_DISCORD_MEMBER_DISPLAY, AppSettings.KEY_DISCORD_PROVIDER, AppSettings.KEY_DISCORD_RPC)
 		val previous = prefs.all.filterKeys { it in keys }
 		val oldProvider = context.getSharedPreferences("discord_provider", android.content.Context.MODE_PRIVATE)
@@ -1752,6 +1804,7 @@ class LocalBackupIdentityTest {
 			settings.discordProviderPackage = "org.example.chat"
 			prefs.edit()
 				.putBoolean(AppSettings.KEY_DISCORD_RPC, false)
+				.putString(AppSettings.KEY_DISCORD_PRIVATE_BEHAVIOUR, "EMPTY")
 				.putString(AppSettings.KEY_DISCORD_ACTIVITY, DiscordActivity.LISTENING.name)
 				.putString(AppSettings.KEY_DISCORD_ACTIVITY_NAME, "{title} · {source}")
 				.putString(AppSettings.KEY_DISCORD_MEMBER_DISPLAY, DiscordMemberDisplay.CHAPTER.name)
@@ -1763,6 +1816,7 @@ class LocalBackupIdentityTest {
 				val exported = input.readBytes().toString(Charsets.UTF_8)
 				assertFalse(exported.contains("\"${AppSettings.KEY_DISCORD_RPC}\""))
 				assertFalse(exported.contains(AppSettings.KEY_DISCORD_PROVIDER))
+				assertFalse(exported.contains(AppSettings.KEY_DISCORD_PRIVATE_BEHAVIOUR))
 			}
 			oldProvider.edit().remove("package").commit()
 			prefs.edit().apply { keys.forEach { remove(it) } }.commit()

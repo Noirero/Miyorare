@@ -92,9 +92,8 @@
     <string name="discord_source_summary">Show the source name and link to the title when a public link is available</string>
     <string name="discord_show_button">Show “View Miyorare” button</string>
     <string name="discord_show_button_summary">Adds a button linking to the Miyorare website</string>
-    <string name="discord_private_behaviour">While reading Private content</string>
-    <string name="discord_private_generic">Show generic status only</string>
-    <string name="discord_private_empty">Show nothing</string>
+    <string name="discord_private_behaviour">Show a generic Discord status</string>
+    <string name="discord_private_behaviour_summary">If sharing is enabled, show only that you’re reading. Private titles, chapters and sources stay hidden. Turn this off to hide Private activity entirely.</string>
 
     <string name="discord_privacy_filters">Privacy filters</string>
     <string name="discord_hidden_sources">Hidden sources</string>

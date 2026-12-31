@@ -47,7 +47,7 @@ class DiscordPreferencePolicyTest {
 			val fresh = DiscordPreferencePolicy.forRestore(incoming) { empty }
 			assertEquals(false, fresh[AppSettings.KEY_DISCORD_RPC])
 			assertEquals("HIDDEN", fresh[AppSettings.KEY_DISCORD_PROFILE])
-			assertEquals("EMPTY", fresh[AppSettings.KEY_DISCORD_PRIVATE_BEHAVIOUR])
+			assertTrue(AppSettings.KEY_DISCORD_PRIVATE_BEHAVIOUR !in fresh)
 		}
 	}
 
@@ -77,7 +77,8 @@ class DiscordPreferencePolicyTest {
 		for (values in listOf(empty, mapOf(AppSettings.KEY_DISCORD_RPC to true), valid)) {
 			assertTrue(DiscordPreferencePolicy.repairs(values).isEmpty())
 			val restored = DiscordPreferencePolicy.forRestore(values) { error("unexpected repair") }
-			assertEquals(values - AppSettings.KEY_DISCORD_RPC - AppSettings.KEY_DISCORD_PROVIDER, restored)
+			assertEquals(values - AppSettings.KEY_DISCORD_RPC - AppSettings.KEY_DISCORD_PROVIDER -
+				AppSettings.KEY_DISCORD_PRIVATE_BEHAVIOUR, restored)
 		}
 	}
 

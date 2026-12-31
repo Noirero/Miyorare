@@ -95,6 +95,7 @@ import org.koitharu.kotatsu.local.data.LocalStorageManager
 import org.koitharu.kotatsu.local.data.NormalFolderRecovery
 import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
 import org.koitharu.kotatsu.reader.domain.PageSaveDestinationStore
+import org.koitharu.kotatsu.scrobbling.discord.DiscordPrivateBehaviour
 import org.koitharu.kotatsu.settings.compose.MiyorareSettingsTheme
 import org.koitharu.kotatsu.settings.compose.LocalPrivateSettingsThemeSnapshot
 import org.koitharu.kotatsu.settings.compose.SanctuaryRole
@@ -127,6 +128,7 @@ class PrivateFavouritesSettingsFragment : Fragment(), SharedPreferences.OnShared
 	private val batches = MutableStateFlow<List<Pair<RestoreQuarantine, RestoreQuarantine.State>>>(emptyList())
 	private val backupState = MutableStateFlow(false)
 	private val screenshotsState = MutableStateFlow(false)
+	private val discordState = MutableStateFlow(DiscordPrivateBehaviour.EMPTY)
 	private val privatePagesDirState = MutableStateFlow<String?>(null)
 	private val downloadsDirState = MutableStateFlow<String?>(null)
 	private val showDestinationWarning = MutableStateFlow(false)
@@ -267,6 +269,7 @@ class PrivateFavouritesSettingsFragment : Fragment(), SharedPreferences.OnShared
 				val held by batches.collectAsState()
 				val includeBackup by backupState.collectAsState()
 				val allowScreenshots by screenshotsState.collectAsState()
+				val discordBehaviour by discordState.collectAsState()
 				var notificationDetails by rememberBooleanPref(AppSettings.KEY_PRIVATE_DOWNLOAD_NOTIFICATION_DETAILS, false)
 				val privateTheme = LocalPrivateSettingsThemeSnapshot.current?.theme ?: appearance.themePreset
 				val privatePagesDirectory by privatePagesDirState.collectAsState()
@@ -278,6 +281,7 @@ class PrivateFavouritesSettingsFragment : Fragment(), SharedPreferences.OnShared
 					includeBackup = includeBackup,
 					allowScreenshots = allowScreenshots,
 					notificationDetails = notificationDetails,
+					genericDiscordStatus = discordBehaviour == DiscordPrivateBehaviour.GENERIC,
 					privateTheme = privateTheme,
 					privatePagesDirectory = privatePagesDirectory,
 					downloadsDirectory = downloadsDirectory,
@@ -300,6 +304,11 @@ class PrivateFavouritesSettingsFragment : Fragment(), SharedPreferences.OnShared
 					},
 					onAllowScreenshotsChange = { if (canEdit(access)) changePrivateScreenshots(it) },
 					onNotificationDetailsChange = { if (canEdit(access)) notificationDetails = it },
+					onGenericDiscordStatusChange = { show ->
+						if (canEdit(access)) {
+							settings.discordPrivateBehaviour = if (show) DiscordPrivateBehaviour.GENERIC else DiscordPrivateBehaviour.EMPTY
+						}
+					},
 					onPrivatePagesDirectoryClick = { if (canEdit(access)) launchPrivatePagesDirectoryPicker() },
 					onDownloadsDirectoryClick = { if (canEdit(access)) router.showDirectorySelectDialog(FavouriteSpace.PRIVATE) },
 					onRecoverNormal = { if (canEdit(access)) pickNormalFolder() },
@@ -454,6 +463,9 @@ class PrivateFavouritesSettingsFragment : Fragment(), SharedPreferences.OnShared
 	}
 
 	override fun onSharedPreferenceChanged(prefs: SharedPreferences?, key: String?) {
+		if (key == null || key == AppSettings.KEY_DISCORD_PRIVATE_BEHAVIOUR) {
+			discordState.value = settings.discordPrivateBehaviour
+		}
 		when (key) {
 			null, AppSettings.KEY_LOCAL_STORAGE, DownloadDestinationStore.KEY_PRIVATE_DOWNLOAD_ROOT ->
 				refreshDownloadsDirectory()
@@ -489,6 +501,7 @@ class PrivateFavouritesSettingsFragment : Fragment(), SharedPreferences.OnShared
 		hasPinState.value = security.hasPin
 		backupState.value = security.includePrivateInBackup
 		screenshotsState.value = security.allowPrivateScreenshots
+		discordState.value = settings.discordPrivateBehaviour
 		val privatePagesDir = pageSaveDestinationStore.getDirectory(FavouriteSpace.PRIVATE)
 		privatePagesDirState.value = privatePagesDir?.uri?.resolveFile(requireContext())?.path
 			?: privatePagesDir?.uri?.toString()
@@ -787,6 +800,7 @@ internal fun PrivateFavouritesSettingsScreen(
 	includeBackup: Boolean,
 	allowScreenshots: Boolean,
 	notificationDetails: Boolean,
+	genericDiscordStatus: Boolean,
 	privateTheme: PrivateFavouritesThemePreset,
 	privatePagesDirectory: String?,
 	downloadsDirectory: String?,
@@ -798,6 +812,7 @@ internal fun PrivateFavouritesSettingsScreen(
 	onIncludeBackupChange: (Boolean) -> Unit,
 	onAllowScreenshotsChange: (Boolean) -> Unit,
 	onNotificationDetailsChange: (Boolean) -> Unit,
+	onGenericDiscordStatusChange: (Boolean) -> Unit,
 	onPrivatePagesDirectoryClick: () -> Unit,
 	onDownloadsDirectoryClick: () -> Unit,
 	onDisablePrivate: () -> Unit,
@@ -908,6 +923,18 @@ internal fun PrivateFavouritesSettingsScreen(
 						checked = notificationDetails,
 						onCheckedChange = onNotificationDetailsChange,
 						icon = R.drawable.ic_notification,
+						shape = pos.shape,
+					)
+				}
+				item { pos ->
+					SwitchSettingsItem(
+						title = stringResource(R.string.discord_private_behaviour),
+						subtitle = stringResource(R.string.discord_private_behaviour_summary),
+						surfaceOverride = sanctuary?.surface(SanctuaryRole.ACCENTED_STANDARD),
+						iconColors = sanctuary?.iconColors(SanctuaryRole.ACCENTED_STANDARD),
+						checked = genericDiscordStatus,
+						onCheckedChange = onGenericDiscordStatusChange,
+						icon = R.drawable.ic_discord,
 						shape = pos.shape,
 					)
 				}

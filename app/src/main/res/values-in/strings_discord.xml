@@ -92,9 +92,8 @@
     <string name="discord_source_summary">Tampilkan nama sumber dan tautan ke halaman bacaan jika tersedia tautan publik</string>
     <string name="discord_show_button">Tampilkan tombol “Lihat Miyorare”</string>
     <string name="discord_show_button_summary">Menambah tombol menuju situs Miyorare</string>
-    <string name="discord_private_behaviour">Saat membaca konten Private</string>
-    <string name="discord_private_generic">Tampilkan status umum saja</string>
-    <string name="discord_private_empty">Tidak tampilkan apa pun</string>
+    <string name="discord_private_behaviour">Tampilkan status umum di Discord</string>
+    <string name="discord_private_behaviour_summary">Jika berbagi status aktif, tampilkan hanya bahwa kamu sedang membaca. Judul, bab, dan sumber Private tetap tersembunyi. Matikan untuk menyembunyikan seluruh aktivitas Private.</string>
 
     <string name="discord_privacy_filters">Filter privasi</string>
     <string name="discord_hidden_sources">Sumber tersembunyi</string>

@@ -50,10 +50,13 @@ internal object DiscordPreferencePolicy {
 	// A partial import could combine an enabled switch with a different device's filters.
 	// Reject the entire malformed group, keep local choices and require explicit re-enabling.
 	fun forRestore(values: Map<String, *>, local: () -> Map<String, *>): Map<String, *> {
-		if (values.none { (key, value) -> replacement(key, value) != null }) {
+		val restored = if (values.none { (key, value) -> replacement(key, value) != null }) {
 			// A valid import may change presentation, never the local switch or recipient.
-			return values - AppSettings.KEY_DISCORD_RPC - AppSettings.KEY_DISCORD_PROVIDER
+			values - AppSettings.KEY_DISCORD_RPC - AppSettings.KEY_DISCORD_PROVIDER
+		} else {
+			values.filterKeys { !it.startsWith("discord_") } + repairs(local(), disable = true)
 		}
-		return values.filterKeys { !it.startsWith("discord_") } + repairs(local(), disable = true)
+		// Even a repair must leave the local Private choice (including an absent key) alone.
+		return restored - AppSettings.KEY_DISCORD_PRIVATE_BEHAVIOUR
 	}
 }

@@ -38,6 +38,9 @@ class SyncMergerTest {
 			"chapter_page_reset_stamp_101_1" to BackupPrimitive.LongValue(-3),
 		)
 		val old = SyncSnapshot(config = SyncConfig(revision = 9, settings = local + mapOf(
+			"discord_private_behaviour" to BackupPrimitive.StringValue("GENERIC"),
+			"discord_rpc" to BackupPrimitive.BoolValue(true),
+			"discord_provider_package" to BackupPrimitive.StringValue("org.example.chat"),
 			"details_chapter_options_v1_novel_private_grouping" to BackupPrimitive.StringValue("blocked"),
 			"chapter_page_reset_stamp_101_1_1" to BackupPrimitive.LongValue(1),
 			"fav_pinned_order_0" to BackupPrimitive.LongValue(102),

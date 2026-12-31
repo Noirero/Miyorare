@@ -70,7 +70,6 @@ import org.koitharu.kotatsu.scrobbling.discord.DiscordPresenceFormatter
 import org.koitharu.kotatsu.scrobbling.discord.DiscordPresenceInput
 import org.koitharu.kotatsu.scrobbling.discord.DiscordPresenceOptions
 import org.koitharu.kotatsu.scrobbling.discord.DiscordPresenceProfile
-import org.koitharu.kotatsu.scrobbling.discord.DiscordPrivateBehaviour
 import org.koitharu.kotatsu.scrobbling.discord.DiscordTransportStatus
 import org.koitharu.kotatsu.scrobbling.discord.discordPresenceLabels
 import org.koitharu.kotatsu.settings.compose.ActionSettingsItem
@@ -131,10 +130,6 @@ private fun DiscordScreen(viewModel: DiscordSettingsViewModel) {
 		AppSettings.KEY_DISCORD_PROFILE,
 		DiscordPresenceProfile.FULL.name,
 	)
-	var privateBehaviourName by rememberStringPref(
-		AppSettings.KEY_DISCORD_PRIVATE_BEHAVIOUR,
-		DiscordPrivateBehaviour.GENERIC.name,
-	)
 	var showTitle by rememberBooleanPref(AppSettings.KEY_DISCORD_SHOW_TITLE, true)
 	var showChapter by rememberBooleanPref(AppSettings.KEY_DISCORD_SHOW_CHAPTER, true)
 	var showPage by rememberBooleanPref(AppSettings.KEY_DISCORD_SHOW_PAGE, true)
@@ -149,8 +144,6 @@ private fun DiscordScreen(viewModel: DiscordSettingsViewModel) {
 
 	val profile = DiscordPresenceProfile.entries.firstOrNull { it.name == profileName }
 		?: DiscordPresenceProfile.HIDDEN
-	val privateBehaviour = DiscordPrivateBehaviour.entries
-		.firstOrNull { it.name == privateBehaviourName } ?: DiscordPrivateBehaviour.EMPTY
 	val options = DiscordPresenceOptions(
 		activity = DiscordActivity.entries.firstOrNull { it.name == activity } ?: DiscordActivity.WATCHING,
 		memberDisplay = DiscordMemberDisplay.entries.firstOrNull { it.name == memberDisplay } ?: DiscordMemberDisplay.TITLE,
@@ -161,7 +154,6 @@ private fun DiscordScreen(viewModel: DiscordSettingsViewModel) {
 		showCover = showCover,
 		showSource = showSource,
 		showButton = showButton,
-		privateBehaviour = privateBehaviour,
 	)
 
 	var editingHiddenSources by remember { mutableStateOf(false) }
@@ -261,20 +253,6 @@ private fun DiscordScreen(viewModel: DiscordSettingsViewModel) {
 		}
 		if (tab == DiscordTab.PRIVACY) item {
 			SettingsGroup {
-				item { pos ->
-					ListSettingsItem(
-						title = stringResource(R.string.discord_private_behaviour),
-						entries = listOf(
-							stringResource(R.string.discord_private_generic),
-							stringResource(R.string.discord_private_empty),
-						),
-						entryValues = DiscordPrivateBehaviour.entries.map { it.name },
-						selectedValue = privateBehaviour.name,
-						onValueChange = { privateBehaviourName = it },
-						icon = R.drawable.ic_eye_off,
-						shape = pos.shape,
-					)
-				}
 				item { pos ->
 					SwitchSettingsItem(
 						title = stringResource(R.string.disable_nsfw),
