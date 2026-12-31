@@ -204,21 +204,16 @@ class HistoryListViewModel @Inject constructor(
 
 	fun clearHistory(minDate: Instant?) {
 		launchJob(Dispatchers.Default) {
-			val stringRes = if (minDate == null) {
-				repository.clear()
-				R.string.history_cleared
-			} else {
-				repository.deleteAfter(minDate.toEpochMilli())
-				R.string.removed_from_history
-			}
-			onActionDone.call(ReversibleAction(stringRes, null))
+			val handle = repository.clear(favouriteSpace, minDate?.toEpochMilli())
+			val stringRes = if (minDate == null) R.string.history_cleared else R.string.removed_from_history
+			onActionDone.call(ReversibleAction(stringRes, handle))
 		}
 	}
 
 	fun removeNotFavorite() {
 		launchJob(Dispatchers.Default) {
-			repository.deleteNotFavorite()
-			onActionDone.call(ReversibleAction(R.string.removed_from_history, null))
+			val handle = repository.clear(favouriteSpace, notFavorite = true)
+			onActionDone.call(ReversibleAction(R.string.removed_from_history, handle))
 		}
 	}
 
@@ -226,8 +221,9 @@ class HistoryListViewModel @Inject constructor(
 		if (ids.isEmpty()) {
 			return
 		}
+		val selection = ids.toSet()
 		launchJob(Dispatchers.Default) {
-			val handle = repository.delete(ids)
+			val handle = repository.delete(selection, favouriteSpace) ?: return@launchJob
 			onActionDone.call(ReversibleAction(R.string.removed_from_history, handle))
 		}
 	}

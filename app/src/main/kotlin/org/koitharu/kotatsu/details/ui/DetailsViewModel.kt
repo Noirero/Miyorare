@@ -870,7 +870,7 @@ class DetailsViewModel @Inject constructor(
 
 	fun removeFromHistory() {
 		launchJob(Dispatchers.Default) {
-			val handle = historyRepository.delete(setOf(mangaId))
+			val handle = historyRepository.delete(setOf(mangaId), favouriteSpace) ?: return@launchJob
 			onActionDone.call(ReversibleAction(R.string.removed_from_history, handle))
 		}
 	}

@@ -404,7 +404,16 @@ abstract class HistoryDao : MangaQueryBuilder.ConditionCallback {
 	@Query("UPDATE history SET space = :space WHERE manga_id = :mangaId")
 	protected abstract suspend fun updateSpaceRaw(mangaId: Long, space: Int)
 
-	suspend fun delete(mangaId: Long) = setDeletedAt(mangaId, System.currentTimeMillis())
+	// An older Undo must not match a later deletion in the same millisecond.
+	private var lastDeletion = 0L
+
+	@Synchronized
+	fun nextDeletionTime(): Long {
+		lastDeletion = maxOf(System.currentTimeMillis(), lastDeletion + 1)
+		return lastDeletion
+	}
+
+	suspend fun delete(mangaId: Long) = setDeletedAt(mangaId, nextDeletionTime())
 
 	suspend fun recover(mangaId: Long) = setDeletedAt(mangaId, 0L)
 
@@ -427,12 +436,6 @@ abstract class HistoryDao : MangaQueryBuilder.ConditionCallback {
             "AND manga_id NOT IN (SELECT manga_id FROM manga WHERE preserved_to_manga_id IS NOT NULL)"
     )
 	protected abstract suspend fun deleteExpired(maxDeletionTime: Long)
-
-	suspend fun deleteAfter(minDate: Long) = setDeletedAtAfter(minDate, System.currentTimeMillis())
-
-	suspend fun deleteNotFavorite() = setDeletedAtNotFavorite(System.currentTimeMillis())
-
-	suspend fun clear() = setDeletedAtAfter(0L, System.currentTimeMillis())
 
 	suspend fun update(entity: HistoryEntity) = update(
 		mangaId = entity.mangaId,
@@ -462,18 +465,28 @@ abstract class HistoryDao : MangaQueryBuilder.ConditionCallback {
 	@Query("UPDATE history SET deleted_at = :deletedAt WHERE manga_id = :mangaId")
 	protected abstract suspend fun setDeletedAt(mangaId: Long, deletedAt: Long)
 
-	@Query("UPDATE history SET deleted_at = :deletedAt WHERE created_at >= :minDate AND deleted_at = 0")
-	protected abstract suspend fun setDeletedAtAfter(minDate: Long, deletedAt: Long)
-
+	// Visibility and cursor ownership can differ for dual membership and KEEP_PRIVATE.
 	@Query(
 		"""
-		UPDATE history SET deleted_at = :deletedAt
-		WHERE deleted_at = 0
-			AND NOT EXISTS(SELECT 1 FROM favourites f WHERE history.manga_id = f.manga_id AND f.deleted_at = 0)
-			AND NOT EXISTS(SELECT 1 FROM private_favourites pf WHERE history.manga_id = pf.manga_id AND pf.deleted_at = 0)
+		SELECT manga_id FROM history
+		WHERE deleted_at = 0 AND space = :space AND space IN (0, 1)
+			AND (:minDate IS NULL OR created_at >= :minDate)
+			AND (:notFavorite = 0 OR CASE space
+				WHEN 0 THEN NOT EXISTS(SELECT 1 FROM favourites f WHERE f.manga_id = history.manga_id AND f.deleted_at = 0)
+				WHEN 1 THEN NOT EXISTS(SELECT 1 FROM private_favourites pf WHERE pf.manga_id = history.manga_id AND pf.deleted_at = 0)
+				ELSE 0 END)
 		""",
 	)
-	protected abstract suspend fun setDeletedAtNotFavorite(deletedAt: Long)
+	abstract suspend fun removalIds(space: Int, minDate: Long?, notFavorite: Boolean): List<Long>
+
+	@Query("SELECT manga_id FROM history WHERE manga_id IN (:ids) AND deleted_at = 0 AND space = :space AND space IN (0, 1)")
+	abstract suspend fun selectedRemovalIds(space: Int, ids: Collection<Long>): List<Long>
+
+	@Query(
+		"""UPDATE history SET deleted_at = :replacement
+			WHERE manga_id IN (:ids) AND space = :space AND space IN (0, 1) AND deleted_at = :expected""",
+	)
+	abstract suspend fun changeDeletion(ids: Collection<Long>, space: Int, expected: Long, replacement: Long): Int
 
 	/** Re-query the known source namespace whenever the manga metadata table changes. */
 	@Query("SELECT DISTINCT source FROM manga")
