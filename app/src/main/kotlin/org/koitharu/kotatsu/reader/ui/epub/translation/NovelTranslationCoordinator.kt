@@ -30,6 +30,7 @@ import okhttp3.Response
 internal const val MIYORARE_ONLINE_PROVIDER_ID = "miyorare-online"
 internal const val MIYORARE_ONLINE_MAX_CONCURRENCY = 1
 internal const val MIYORARE_ONLINE_REQUEST_GAP_MS = 750L
+internal const val DEFAULT_TRANSLATION_BACKOFF_MS = 750L
 
 /** Explicit provider behavior used by the reliability/fast-path layer. */
 data class NovelTranslationProviderCapabilities(
@@ -44,7 +45,7 @@ data class NovelTranslationProviderCapabilities(
 	val maxConcurrency: Int = 1,
 	val minRequestGapMillis: Long = 0L,
 	val maxAttempts: Int = 3,
-	val initialBackoffMillis: Long = 750L,
+	val initialBackoffMillis: Long = DEFAULT_TRANSLATION_BACKOFF_MS,
 	val maxRetryDelayMillis: Long = 15_000L,
 )
 
@@ -383,10 +384,9 @@ class NovelTranslationRetryPolicy(
 		failedAttempt: Int,
 		capabilities: NovelTranslationProviderCapabilities,
 	): Long? {
-		if (failedAttempt >= capabilities.maxAttempts) return null
+		if (failedAttempt >= capabilities.maxAttempts || !error.isRetryable()) return null
 		val retryAfter = error.retryAfter?.let { parseRetryAfterMillis(it, nowMillis()) }
 		if (retryAfter != null) return retryAfter.takeIf { it <= capabilities.maxRetryDelayMillis }
-		if (!error.isRetryable()) return null
 		val shift = (failedAttempt - 1).coerceIn(0, MAX_BACKOFF_SHIFT)
 		val exponential = capabilities.initialBackoffMillis * (1L shl shift)
 		val base = exponential.coerceAtMost(capabilities.maxRetryDelayMillis)
@@ -796,6 +796,11 @@ class NovelTranslationCoordinator(
 				throw error
 			} catch (error: Throwable) {
 				val typed = error.toNovelTranslationFailure()
+				if (typed.category == NovelTranslationFailureCategory.CIRCUIT_OPEN) {
+					// A local rejection never reached the provider. Release any half-open probe.
+					reliability.circuitBreaker.onCancellation(provider.semanticIdentity.circuitKey)
+					throw typed
+				}
 				val pressureChanged = healthController.onFailure(provider.capabilities.providerId, typed)
 				if (pressureChanged) {
 					scheduler.policyChanged(provider.capabilities)
@@ -1035,6 +1040,11 @@ private class NovelTranslationReliabilityInterceptor : Interceptor {
 
 internal fun Throwable.toNovelTranslationFailure(): NovelTranslationFailure = when (this) {
 	is NovelTranslationFailure -> this
+	is InvalidTranslationInput -> NovelTranslationFailure(
+		NovelTranslationFailureCategory.CONFIGURATION,
+		message = "Invalid translation configuration",
+		cause = this,
+	)
 	is TranslationCleartextDenied -> NovelTranslationFailure(
 		NovelTranslationFailureCategory.CONFIGURATION,
 		message = "Insecure translation endpoint",

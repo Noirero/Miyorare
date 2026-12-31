@@ -655,7 +655,7 @@ class NovelTranslationDialogController(
 				deeplFreeApi = deeplSwitch.isChecked,
 				credentialVersion = settings.credentialVersion(provider),
 			)
-			val endpoint = config.resolvedBaseUrl.translationBase()
+			val endpoint = config.validatedBase()
 			if (endpoint == null || (baseUrl.isNotEmpty() && config.baseUrlOverride.isEmpty())) {
 				Toast.makeText(context, R.string.novel_translation_base_url_required, Toast.LENGTH_LONG).show()
 				return null
@@ -733,7 +733,7 @@ class NovelTranslationDialogController(
 					val detail = feedback.text(context)
 					MaterialAlertDialogBuilder(context)
 						.setTitle(if (testOnly) R.string.novel_translation_test_connection else R.string.novel_translation_model_discover)
-						.setMessage("$detail\n\n${config.modelsUrl()}")
+						.setMessage(detail)
 						.setPositiveButton(android.R.string.ok, null)
 						.show()
 				} else {
@@ -766,7 +766,7 @@ class NovelTranslationDialogController(
 				val key = enteredKey()
 				validKey(config, key) ?: return@setOnClickListener
 				if (!config.hasRequiredModel()) {
-					Toast.makeText(context, R.string.novel_translation_ai_setup_required, Toast.LENGTH_LONG).show()
+					Toast.makeText(context, R.string.novel_translation_invalid_model, Toast.LENGTH_LONG).show()
 					return@setOnClickListener
 				}
 				val saved = if (key == null) config else config.copy(credentialVersion = UUID.randomUUID().toString())

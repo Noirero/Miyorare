@@ -81,7 +81,7 @@ data class NovelAiTranslationConfiguration(
 			provider: NovelAiProvider = settings.provider,
 		): NovelAiTranslationConfiguration {
 			val rawModel = settings.model(provider).trim()
-			val model = if (provider == NovelAiProvider.GEMINI) rawModel.removePrefix("models/") else rawModel
+			val model = provider.normalizedTranslationModel(rawModel).orEmpty()
 			return NovelAiTranslationConfiguration(
 				provider = provider,
 				model = model,
@@ -153,7 +153,9 @@ class NovelAiTranslationEngine(
 	private val configuration: NovelAiTranslationConfiguration,
 ) : NovelTranslationEngine, NovelTranslationBatchEngine {
 
-	private val client = httpClient.aiTranslationClient()
+	private val client = httpClient.aiTranslationClient().newBuilder()
+		.addInterceptor(NovelTranslationProcessReliability.rateLimits)
+		.build()
 
 	override suspend fun translate(request: NovelTranslationRequest): String {
 		if (request.text.isBlank()) return request.text
@@ -181,11 +183,8 @@ class NovelAiTranslationEngine(
 		val config = configuration
 		val provider = config.provider
 		if (!provider.supportsModelDiscovery || provider.protocol != NovelAiProtocol.OPENAI_COMPATIBLE) return emptyList()
-		val baseUrl = config.resolvedBaseUrl
-		if (baseUrl.isBlank()) return emptyList()
 		return client.fetchTranslationModels(config.modelsUrl(), apiKey)
-			.map { normalizeModelId(provider, it) }
-			.filter { it.isNotBlank() }
+			.mapNotNull { provider.normalizedTranslationModel(it) }
 			.filter { provider != NovelAiProvider.GEMINI || isGeminiTextModelCandidate(it) }
 			.distinct()
 			.sorted()
@@ -196,12 +195,9 @@ class NovelAiTranslationEngine(
 		apiKey: String,
 		request: NovelTranslationRequest,
 	): String {
-		val provider = config.provider
-		val baseUrl = config.resolvedBaseUrl
-		if (baseUrl.isBlank()) throw NovelTranslationException.Configuration("Base URL is required")
-		val model = normalizeModelId(provider, config.model)
-		if (model.isEmpty()) throw NovelTranslationException.Configuration("Select or enter a model")
-		return client.requestChatTranslation(baseUrl, apiKey, model, systemPrompt(request), userPrompt(request))
+		return client.requestChatTranslation(
+			config.requireBase().toString(), apiKey, config.requireModel(), systemPrompt(request), userPrompt(request),
+		)
 	}
 
 	private suspend fun translateAnthropic(
@@ -209,10 +205,8 @@ class NovelAiTranslationEngine(
 		apiKey: String,
 		request: NovelTranslationRequest,
 	): String {
-		val provider = config.provider
-		val model = config.model.trim()
-		if (model.isEmpty()) throw NovelTranslationException.Configuration("Select or enter a Claude model")
-		val baseUrl = config.resolvedBaseUrl
+		val model = config.requireModel()
+		val baseUrl = config.requireBase()
 		val body = buildJsonObject {
 			put("model", model)
 			put("max_tokens", 4096)
@@ -226,7 +220,7 @@ class NovelAiTranslationEngine(
 		}
 		val response = client.newCall(
 			Request.Builder()
-				.url(baseUrl.toHttpUrl().newBuilder().addPathSegment("messages").build())
+				.url(baseUrl.newBuilder().addPathSegment("messages").build())
 				.header("x-api-key", apiKey)
 				.header("anthropic-version", ANTHROPIC_VERSION)
 				.header("User-Agent", USER_AGENT)
@@ -275,7 +269,7 @@ class NovelAiTranslationEngine(
 		}
 		val response = client.newCall(
 			Request.Builder()
-				.url(config.resolvedBaseUrl.toHttpUrl().newBuilder().addPathSegment("translate").build())
+				.url(config.requireBase().newBuilder().addPathSegment("translate").build())
 				.header("Authorization", "DeepL-Auth-Key $apiKey")
 				.header("User-Agent", USER_AGENT)
 				.post(body.toString().toRequestBody(JSON_MEDIA_TYPE))
@@ -296,11 +290,6 @@ class NovelAiTranslationEngine(
 
 	private fun requireKey(): String = secrets.get(configuration)
 		?: throw NovelTranslationException.Configuration("API key is unavailable for this endpoint")
-
-	private fun normalizeModelId(provider: NovelAiProvider, rawModel: String): String {
-		val value = rawModel.trim()
-		return if (provider == NovelAiProvider.GEMINI) value.removePrefix("models/") else value
-	}
 
 	private fun isGeminiTextModelCandidate(model: String): Boolean {
 		if (!model.startsWith("gemini-", ignoreCase = true)) return false
@@ -402,7 +391,7 @@ internal suspend fun OkHttpClient.requestChatTranslation(
 }
 
 internal fun NovelAiTranslationConfiguration.modelsUrl() =
-	resolvedBaseUrl.normalizedTranslationBase().toHttpUrl().newBuilder().addPathSegment("models").build()
+	requireBase().newBuilder().addPathSegment("models").build()
 
 // Both dialog actions start on Main. OkHttp resumes await() as soon as the
 // headers arrive, so reading the remaining bytes and parsing must stay on IO.
@@ -527,7 +516,7 @@ private fun Response.requireSuccessful() {
 	when (code) {
 		401, 403 -> throw NovelTranslationException.Authentication(code)
 		429 -> throw NovelTranslationException.RateLimited(
-			parseRetryAfterMillis(headers["Retry-After"], System.currentTimeMillis())?.let { it / 1000 },
+			parseRetryAfterMillis(headers["Retry-After"], System.currentTimeMillis())?.retrySeconds(),
 		)
 		in 500..599 -> throw NovelTranslationException.ProviderUnavailable(code)
 		else -> throw NovelTranslationException.RequestRejected(code)

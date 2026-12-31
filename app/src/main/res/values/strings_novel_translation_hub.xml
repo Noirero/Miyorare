@@ -57,7 +57,8 @@
     <string name="novel_translation_catalog_empty">Connected, but no models are available. You can enter a model manually. Translation was not tested.</string>
     <string name="novel_translation_bad_key">401 · API key rejected. Check whether it is correct and still valid.</string>
     <string name="novel_translation_forbidden">403 · Access denied. Check account and model permissions.</string>
-    <string name="novel_translation_not_found">404 · Check the base URL and model name. The requested route or model was not found.</string>
+    <string name="novel_translation_catalog_not_found">404 · Model list not found. Check the base URL and whether the provider supports listing models. The selected model was not tested.</string>
+    <string name="novel_translation_not_found">404 · Translation endpoint or model not found. Check the base URL and your access to the selected model.</string>
     <string name="novel_translation_timeout">Connection timed out. Check the server and try again.</string>
     <string name="novel_translation_limit">429 · Too many requests or quota exhausted. Check your quota or try later.</string>
     <string name="novel_translation_retry_seconds">429 · Rate or quota limit reached. Try again in %1$d seconds.</string>
@@ -73,7 +74,9 @@
     <string name="novel_translation_model_empty">No model list was returned. Enter a model manually.</string>
     <string name="novel_translation_base_url">Base URL (optional)</string>
     <string name="novel_translation_base_url_hint">Leave empty to use the provider default</string>
-    <string name="novel_translation_base_url_required">Enter a valid base URL without credentials, query parameters or a fragment.</string>
+    <string name="novel_translation_base_url_required">Enter the base URL without the operation path, credentials, query or fragment.</string>
+    <string name="novel_translation_invalid_model">Enter a model ID without spaces or select one from the list. Do not paste a URL.</string>
+    <string name="novel_translation_retry_wait">429 · Rate limit reached. Retrying in %1$d s.</string>
     <string name="novel_translation_key_new_endpoint">Enter an API key for the new server.</string>
     <string name="novel_translation_key_save_failed">Could not save the API key. Settings were not changed.</string>
     <string name="novel_translation_style">Translation style</string>
