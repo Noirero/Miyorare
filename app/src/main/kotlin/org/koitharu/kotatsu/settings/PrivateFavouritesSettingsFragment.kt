@@ -4,9 +4,12 @@ import android.app.Dialog
 import android.content.SharedPreferences
 import android.net.Uri
 import android.os.Bundle
+import android.os.Looper
+import android.os.SystemClock
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.widget.Toast
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_WEAK
@@ -59,6 +62,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.withResumed
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -128,7 +132,10 @@ class PrivateFavouritesSettingsFragment : Fragment(), SharedPreferences.OnShared
 	private var downloadsRefreshJob: Job? = null
 	private var screenAccess by mutableStateOf<PrivateFavouritesSession.Access?>(null)
 	private var settingsDialog: Dialog? = null
-	private var pagesAccess: PrivateFavouritesSession.Access? = null
+	private var authentication: BiometricPrompt? = null
+	private var stoppedAt: Long? = null
+	@Volatile private var currentAction: Any? = null
+	private var pagesChange: PrivateFavouritesSecurityStore.Change? = null
 
 	private fun isPrivateDestination(): Boolean {
 		val host = activity as? FavouritesActivity ?: return false
@@ -143,14 +150,37 @@ class PrivateFavouritesSettingsFragment : Fragment(), SharedPreferences.OnShared
 		access != null && access === screenAccess && access.isValid() && security.isConfigured &&
 			isResumed && !isStateSaved && isPrivateDestination()
 
+	private fun beginChange(): PrivateFavouritesSecurityStore.Change? {
+		val access = screenAccess ?: return null
+		if (!canEdit(access)) return null
+		val lifecycle = viewLifecycleOwner.lifecycle
+		val action = Any()
+		currentAction = action
+		return security.Change(access) {
+			// Room and quarantine checks run off Main. Never traverse FragmentManager there.
+			currentAction === action && lifecycle.currentState == Lifecycle.State.RESUMED &&
+				(Looper.myLooper() != Looper.getMainLooper() || canEdit(access))
+		}
+	}
+
+	private fun cancelSettingsActions() {
+		currentAction = null
+		val prompt = authentication
+		authentication = null
+		prompt?.cancelAuthentication()
+		settingsDialog?.dismiss()
+		settingsDialog = null
+		pagesChange = null
+	}
+
 	private val pickPrivatePagesDirLauncher = OpenDocumentTreeHelper(this) {
-		val access = pagesAccess
-		pagesAccess = null
-		if (it != null && access != null) {
+		val change = pagesChange
+		pagesChange = null
+		if (it != null && change != null) {
 			val owner = viewLifecycleOwner
 			owner.lifecycleScope.launch {
 				owner.lifecycle.withResumed {
-					if (canEdit(access)) onPrivatePagesDirectoryPicked(it)
+					if (change.isValid()) onPrivatePagesDirectoryPicked(it)
 				}
 			}
 		}
@@ -246,7 +276,7 @@ class PrivateFavouritesSettingsFragment : Fragment(), SharedPreferences.OnShared
 			if (screenAccess !== access) return@launch
 			screenAccess = null
 			view.visibility = View.INVISIBLE
-			settingsDialog?.dismiss()
+			cancelSettingsActions()
 			childFragmentManager.fragments.filterIsInstance<DialogFragment>().forEach { it.dismissAllowingStateLoss() }
 			// Background expiry is handled by the existing workspace re-authentication flow.
 			if (isResumed) activity?.finish()
@@ -254,7 +284,8 @@ class PrivateFavouritesSettingsFragment : Fragment(), SharedPreferences.OnShared
 	}
 
 	private fun recoverBackup(batch: RestoreQuarantine) {
-		if (!security.isConfigured || security.protection == PrivateFavouritesProtection.NONE || !session.isUnlocked.value) {
+		val change = beginChange() ?: return
+		if (security.protection == PrivateFavouritesProtection.NONE) {
 			Toast.makeText(requireContext(), R.string.android_restore_unlock, Toast.LENGTH_LONG).show()
 			return
 		}
@@ -262,14 +293,13 @@ class PrivateFavouritesSettingsFragment : Fragment(), SharedPreferences.OnShared
 		val app = requireContext().applicationContext
 		authenticateForSecurityChange {
 			owner.lifecycleScope.launch {
-				owner.lifecycle.withResumed { }
-				val success = withContext(Dispatchers.IO) {
-					val ok = batch.recover(app, database, security) {
-						owner.lifecycle.currentState == Lifecycle.State.RESUMED && session.canExportLegacyJourney()
-					}
-					batches.value = batches.value.map { it.first to it.first.state() }
-					ok
+				if (!change.isValid()) return@launch
+				val (success, states) = withContext(Dispatchers.IO) {
+					val ok = batch.recover(app, database, security, change::isValid)
+					ok to batches.value.map { it.first to it.first.state() }
 				}
+				if (!change.isValid()) return@launch
+				batches.value = states
 				if (!success) Toast.makeText(app, R.string.android_restore_failed, Toast.LENGTH_LONG).show()
 			}
 		}
@@ -336,8 +366,18 @@ class PrivateFavouritesSettingsFragment : Fragment(), SharedPreferences.OnShared
 		super.onPause()
 	}
 
+	override fun onStop() {
+		stoppedAt = SystemClock.elapsedRealtime()
+		super.onStop()
+	}
+
 	override fun onResume() {
 		super.onResume()
+		// NONE keeps the workspace open, but a pending confirmation still has a time limit.
+		if (!PrivateFavouritesSession.isFreshUnlock(true, stoppedAt, SystemClock.elapsedRealtime())) {
+			cancelSettingsActions()
+		}
+		stoppedAt = null
 		val root = view ?: return
 		val access = screenAccess?.takeIf { it.isValid() } ?: session.Access()
 		if (!isPrivateDestination() || !security.isConfigured || !access.isValid()) {
@@ -352,9 +392,7 @@ class PrivateFavouritesSettingsFragment : Fragment(), SharedPreferences.OnShared
 
 	override fun onDestroyView() {
 		screenAccess = null
-		pagesAccess = null
-		settingsDialog?.dismiss()
-		settingsDialog = null
+		cancelSettingsActions()
 		recoveryAccess = null
 		settings.unsubscribe(this)
 		downloadsRefreshJob?.cancel()
@@ -416,9 +454,9 @@ class PrivateFavouritesSettingsFragment : Fragment(), SharedPreferences.OnShared
 
 	private fun launchPrivatePagesDirectoryPicker() {
 		val current = pageSaveDestinationStore.getDirectory(FavouriteSpace.PRIVATE)?.uri
-		pagesAccess = screenAccess
+		pagesChange = beginChange() ?: return
 		if (!pickPrivatePagesDirLauncher.tryLaunch(current)) {
-			pagesAccess = null
+			pagesChange = null
 			Toast.makeText(requireContext(), R.string.operation_not_supported, Toast.LENGTH_SHORT).show()
 		}
 	}
@@ -439,6 +477,7 @@ class PrivateFavouritesSettingsFragment : Fragment(), SharedPreferences.OnShared
 	}
 
 	private fun Dialog.showSettingsDialog() {
+		window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
 		settingsDialog = this
 		show()
 	}
@@ -448,7 +487,7 @@ class PrivateFavouritesSettingsFragment : Fragment(), SharedPreferences.OnShared
 	}
 
 	private fun showProtectionChooser() {
-		val access = screenAccess
+		val change = beginChange() ?: return
 		val modes = arrayOf(
 			PrivateFavouritesProtection.BIOMETRIC,
 			PrivateFavouritesProtection.BIOMETRIC_PIN,
@@ -466,41 +505,35 @@ class PrivateFavouritesSettingsFragment : Fragment(), SharedPreferences.OnShared
 			setTitle(R.string.private_favourites_security)
 			setSingleChoiceItems(labels, checked) { dialog, which ->
 				dialog.dismiss()
-				if (canEdit(access)) applyProtection(modes[which])
+				if (change.isValid()) applyProtection(modes[which], change)
 			}
 			setNegativeButton(android.R.string.cancel, null)
 		}.showSettingsDialog()
 	}
 
-	private fun applyProtection(mode: PrivateFavouritesProtection) {
+	private fun applyProtection(mode: PrivateFavouritesProtection, change: PrivateFavouritesSecurityStore.Change) {
 		when (mode) {
-			PrivateFavouritesProtection.NONE -> confirmDisableProtection()
-			PrivateFavouritesProtection.PIN -> setupPinFor(PrivateFavouritesProtection.PIN)
+			PrivateFavouritesProtection.NONE -> confirmDisableProtection(change)
+			PrivateFavouritesProtection.PIN -> setupPinFor(mode, change)
 			PrivateFavouritesProtection.BIOMETRIC -> {
 				authenticateForSecurityChange {
-					restoreIsolationAnd {
-						security.clearPin()
-						security.protection = PrivateFavouritesProtection.BIOMETRIC
-						session.lock()
-					}
+					restoreIsolationAndProtect(change, mode)
 				}
 			}
 			PrivateFavouritesProtection.BIOMETRIC_PIN -> {
 				authenticateForSecurityChange {
-					setupPinFor(PrivateFavouritesProtection.BIOMETRIC_PIN)
+					if (change.isValid()) setupPinFor(mode, change)
 				}
 			}
 		}
 	}
 
-	private fun confirmDisableProtection() {
-		val access = screenAccess
+	private fun confirmDisableProtection(change: PrivateFavouritesSecurityStore.Change) {
 		buildAlertDialog(requireContext(), isCentered = true) {
 			setTitle(R.string.private_favourites_security_disable_title)
 			setMessage(R.string.private_favourites_security_disable_message)
 			setPositiveButton(android.R.string.ok) { _, _ ->
-				if (!canEdit(access)) return@setPositiveButton
-				security.protection = PrivateFavouritesProtection.NONE
+				if (!change.protection(PrivateFavouritesProtection.NONE)) return@setPositiveButton
 				session.unlock()
 				refreshState()
 			}
@@ -509,15 +542,15 @@ class PrivateFavouritesSettingsFragment : Fragment(), SharedPreferences.OnShared
 	}
 
 	private fun confirmDisablePrivateFavourites() {
-		val access = screenAccess ?: return
+		val change = beginChange() ?: return
 		buildAlertDialog(requireContext(), isCentered = true) {
 			setTitle(R.string.private_favourites_disable_all_title)
 			setMessage(R.string.private_favourites_disable_all_message)
 			setPositiveButton(R.string.private_favourites_disable_keep_private) { _, _ ->
-				disableAllPrivateSecurity(DisablePrivateFavouritesDestination.KEEP_PRIVATE, access)
+				disableAllPrivateSecurity(DisablePrivateFavouritesDestination.KEEP_PRIVATE, change)
 			}
 			setNeutralButton(R.string.private_favourites_disable_move_normal) { _, _ ->
-				disableAllPrivateSecurity(DisablePrivateFavouritesDestination.MOVE_TO_NORMAL, access)
+				disableAllPrivateSecurity(DisablePrivateFavouritesDestination.MOVE_TO_NORMAL, change)
 			}
 			setNegativeButton(android.R.string.cancel, null)
 		}.showSettingsDialog()
@@ -525,15 +558,14 @@ class PrivateFavouritesSettingsFragment : Fragment(), SharedPreferences.OnShared
 
 	private fun disableAllPrivateSecurity(
 		destination: DisablePrivateFavouritesDestination,
-		access: PrivateFavouritesSession.Access,
+		change: PrivateFavouritesSecurityStore.Change,
 	) {
-		if (!canEdit(access)) return
+		if (!change.isValid()) return
+		val access = screenAccess
 		val owner = viewLifecycleOwner
 		owner.lifecycleScope.launch {
 			val result = runCatchingCancellable {
-				disablePrivateFavouritesUseCase(destination) {
-					access.isValid() && owner.lifecycle.currentState == Lifecycle.State.RESUMED
-				}
+				disablePrivateFavouritesUseCase(destination, change)
 			}
 			if (!canEdit(access)) return@launch
 			if (result.isSuccess) {
@@ -556,88 +588,66 @@ class PrivateFavouritesSettingsFragment : Fragment(), SharedPreferences.OnShared
 	}
 
 	private fun changePin() {
+		val change = beginChange() ?: return
 		val mode = when (security.protection) {
 			PrivateFavouritesProtection.BIOMETRIC_PIN -> PrivateFavouritesProtection.BIOMETRIC_PIN
-			else -> PrivateFavouritesProtection.PIN
+			PrivateFavouritesProtection.PIN -> PrivateFavouritesProtection.PIN
+			else -> return
 		}
-		setupPinFor(mode)
+		setupPinFor(mode, change)
 	}
 
-	private fun setupPinFor(mode: PrivateFavouritesProtection) {
-		val access = screenAccess
+	private fun setupPinFor(mode: PrivateFavouritesProtection, change: PrivateFavouritesSecurityStore.Change) {
 		settingsDialog = showPinSetupDialog(
 			activity = requireActivity(),
-			onPinConfirmed = { pin ->
-				if (!canEdit(access)) return@showPinSetupDialog
-				restoreIsolationAnd {
-					security.setPin(pin)
-					security.protection = mode
-					session.lock()
-				}
-			},
+			onPinConfirmed = { pin -> restoreIsolationAndProtect(change, mode, pin) },
 		)
 	}
 
 	/** Re-enabling an authentication method must also restore the app-wide Private isolation boundary. */
-	private fun restoreIsolationAnd(action: () -> Unit) {
-		val access = screenAccess ?: return
-		val owner = viewLifecycleOwner
-		owner.lifecycleScope.launch {
+	private fun restoreIsolationAndProtect(
+		change: PrivateFavouritesSecurityStore.Change,
+		mode: PrivateFavouritesProtection,
+		pin: String? = null,
+	) {
+		if (!change.isValid()) return
+		viewLifecycleOwner.lifecycleScope.launch {
 			PrivateFavouritesIsolation.withSearchVisibilityTransaction(database) {
-				if (access.isValid() && owner.lifecycle.currentState == Lifecycle.State.RESUMED) {
-					PrivateFavouritesIsolation.setDisabledInCurrentTransaction(database, disabled = false)
-					true
-				} else false
-			}.let { restored ->
-				if (restored && canEdit(access)) action()
+				if (!change.isValid()) throw CancellationException()
+				PrivateFavouritesIsolation.setDisabledInCurrentTransaction(database, disabled = false)
+				if (!change.isValid()) throw CancellationException()
 			}
+			if (change.protection(mode, pin)) session.lock()
 		}
 	}
 
 	private fun changePrivateScreenshots(allow: Boolean) {
-		val access = screenAccess
-		if (!allow) {
-			security.allowPrivateScreenshots = false
-			refreshState()
-			return
-		}
-		if (security.privateScreenshotWarningAcknowledged) {
-			security.allowPrivateScreenshots = true
-			refreshState()
+		val change = beginChange() ?: return
+		if (!allow || security.privateScreenshotWarningAcknowledged) {
+			if (change.screenshots(allow)) refreshState()
 			return
 		}
 		buildAlertDialog(requireContext(), isCentered = true) {
 			setTitle(R.string.private_favourites_screenshot_warning_title)
 			setMessage(R.string.private_favourites_screenshot_warning_message)
 			setPositiveButton(R.string.private_favourites_screenshot_allow_button) { _, _ ->
-				if (!canEdit(access)) return@setPositiveButton
-				security.privateScreenshotWarningAcknowledged = true
-				security.allowPrivateScreenshots = true
-				refreshState()
+				if (change.screenshots(true)) refreshState()
 			}
 			setNegativeButton(android.R.string.cancel, null)
 		}.showSettingsDialog()
 	}
 
 	private fun changeBackupInclusion(include: Boolean) {
-		val access = screenAccess
+		val change = beginChange() ?: return
 		if (!include) {
-			security.includePrivateInBackup = false
-			refreshState()
-			return
-		}
-		if (security.protection != PrivateFavouritesProtection.NONE && !session.isUnlocked.value) {
-			Toast.makeText(requireContext(), R.string.private_favourites_unlock, Toast.LENGTH_LONG).show()
-			refreshState()
+			if (change.backup(false)) refreshState()
 			return
 		}
 		buildAlertDialog(requireContext(), isCentered = true) {
 			setTitle(R.string.private_favourites_backup_title)
 			setMessage(R.string.private_favourites_include_backup_warning)
 			setPositiveButton(android.R.string.ok) { _, _ ->
-				if (!canEdit(access)) return@setPositiveButton
-				security.includePrivateInBackup = true
-				refreshState()
+				if (change.backup(true)) refreshState()
 			}
 			setNegativeButton(android.R.string.cancel, null)
 		}.showSettingsDialog()
@@ -646,16 +656,24 @@ class PrivateFavouritesSettingsFragment : Fragment(), SharedPreferences.OnShared
 	private fun authenticateForSecurityChange(onSuccess: () -> Unit) {
 		val access = screenAccess
 		val owner = viewLifecycleOwner
+		if (authentication != null || !canEdit(access)) return
 		if (!isAuthenticationSupported()) {
 			Toast.makeText(requireContext(), R.string.private_favourites_security_unavailable, Toast.LENGTH_LONG).show()
 			return
 		}
 		val executor = ContextCompat.getMainExecutor(requireContext())
-		val prompt = BiometricPrompt(this, executor, object : BiometricPrompt.AuthenticationCallback() {
+		lateinit var prompt: BiometricPrompt
+		prompt = BiometricPrompt(this, executor, object : BiometricPrompt.AuthenticationCallback() {
 			override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+				if (authentication !== prompt) return
+				authentication = null
 				owner.lifecycleScope.launch {
 					owner.lifecycle.withResumed { if (canEdit(access)) onSuccess() }
 				}
+			}
+
+			override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+				if (authentication === prompt) authentication = null
 			}
 		})
 		val info = BiometricPrompt.PromptInfo.Builder()
@@ -664,6 +682,7 @@ class PrivateFavouritesSettingsFragment : Fragment(), SharedPreferences.OnShared
 			.setAllowedAuthenticators(BIOMETRIC_WEAK or DEVICE_CREDENTIAL)
 			.setConfirmationRequired(false)
 			.build()
+		authentication = prompt
 		prompt.authenticate(info)
 	}
 

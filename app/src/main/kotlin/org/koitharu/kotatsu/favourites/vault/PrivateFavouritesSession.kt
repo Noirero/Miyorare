@@ -24,6 +24,17 @@ class PrivateFavouritesSession @Inject constructor(
 	val isUnlocked = mutableUnlocked.asStateFlow()
 	private val generation = MutableStateFlow(0L)
 
+	/** Unlock and first setup start while locked. Never accept a result from an older challenge. */
+	internal inner class Challenge {
+		private val openedAt = generation.value
+		private val revision = security.revision
+		private val initiallyUnlocked = isUnlocked.value
+
+		fun isCurrent() = generation.value == openedAt && initiallyUnlocked == isUnlocked.value &&
+			revision == security.revision &&
+			isFreshUnlock(true, backgroundedAtElapsedRealtime, SystemClock.elapsedRealtime())
+	}
+
 	/** A later unlock must never resume a dialog or transfer from an earlier session. */
 	internal inner class Access {
 		private val openedAt = generation.value
@@ -64,9 +75,7 @@ class PrivateFavouritesSession @Inject constructor(
 			return
 		}
 		val backgroundedAt = backgroundedAtElapsedRealtime
-		if (backgroundedAt != null &&
-			SystemClock.elapsedRealtime() - backgroundedAt > BACKGROUND_GRACE_MS
-		) {
+		if (!isFreshUnlock(true, backgroundedAt, SystemClock.elapsedRealtime())) {
 			lock()
 		}
 		backgroundedAtElapsedRealtime = null

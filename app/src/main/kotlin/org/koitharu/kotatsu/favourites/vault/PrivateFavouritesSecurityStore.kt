@@ -29,6 +29,9 @@ class PrivateFavouritesSecurityStore @Inject constructor(
 	private val file = File(context.noBackupFilesDir, FILE_NAME)
 	private val lock = Any()
 	private val properties = readFromDisk()
+	@Volatile
+	internal var revision = 0L
+		private set
 	private val allowPrivateScreenshotsState = MutableStateFlow(
 		properties.getProperty(KEY_ALLOW_SCREENSHOTS)?.toBooleanStrictOrNull() ?: false,
 	)
@@ -85,38 +88,87 @@ class PrivateFavouritesSecurityStore @Inject constructor(
 			allowPrivateScreenshotsState.value = value
 		}
 
-	var privateScreenshotWarningAcknowledged: Boolean
+	val privateScreenshotWarningAcknowledged: Boolean
 		get() = synchronized(lock) {
 			properties.getProperty(KEY_SCREENSHOT_WARNING_ACK)?.toBooleanStrictOrNull() ?: false
-		}
-		set(value) = synchronized(lock) {
-			properties.setProperty(KEY_SCREENSHOT_WARNING_ACK, value.toString())
-			persistLocked()
 		}
 
 	val hasPin: Boolean
 		get() = synchronized(lock) { hasPin(properties) }
 
-	fun setPin(pin: String) {
+	/** Capture the original grant before showing a prompt, including when the current mode is NONE. */
+	internal inner class Change(
+		private val access: PrivateFavouritesSession.Access,
+		private val active: () -> Boolean = { true },
+	) {
+		private val openedAt = revision
+		private val granted = isConfigured && active() && access.isValid()
+
+		fun isValid(): Boolean = granted && active() && access.isValid() && revision == openedAt
+
+		fun protection(mode: PrivateFavouritesProtection, pin: String? = null): Boolean {
+			val needsPin = mode == PrivateFavouritesProtection.PIN || mode == PrivateFavouritesProtection.BIOMETRIC_PIN
+			require(needsPin == (pin != null))
+			if (!isValid()) return false
+			val verifier = pin?.let(::preparePin)
+			return commit {
+				if (verifier != null) {
+					storePin(verifier)
+				} else if (mode == PrivateFavouritesProtection.BIOMETRIC) {
+					properties.remove(KEY_PIN_SALT)
+					properties.remove(KEY_PIN_HASH)
+				}
+				properties.setProperty(KEY_PROTECTION, mode.name)
+				persistLocked()
+			}
+		}
+
+		fun screenshots(allow: Boolean) = commit {
+			if (allow) properties.setProperty(KEY_SCREENSHOT_WARNING_ACK, true.toString())
+			allowPrivateScreenshots = allow
+		}
+
+		fun backup(include: Boolean) = commit { includePrivateInBackup = include }
+
+		fun disable(keepPrivate: Boolean) = commit {
+			disableAllPrivateProtection(keepPrivate && includePrivateInBackup)
+		}
+
+		private fun commit(write: () -> Unit): Boolean = synchronized(lock) {
+			// PIN derivation and database work can outlive the dialog that started them.
+			if (!isValid()) return@synchronized false
+			write()
+			true
+		}
+	}
+
+	private fun preparePin(pin: String): Pair<String, String> {
 		require(pin.length in MIN_PIN_LENGTH..MAX_PIN_LENGTH)
 		require(pin.all(Char::isDigit))
 		val salt = ByteArray(SALT_BYTES).also(SecureRandom()::nextBytes)
 		val hash = derive(pin, salt)
-		synchronized(lock) {
-			properties.setProperty(KEY_PIN_SALT, Base64.encodeToString(salt, Base64.NO_WRAP))
-			properties.setProperty(KEY_PIN_HASH, Base64.encodeToString(hash, Base64.NO_WRAP))
+		return Base64.encodeToString(salt, Base64.NO_WRAP) to Base64.encodeToString(hash, Base64.NO_WRAP)
+	}
+
+	private fun storePin(verifier: Pair<String, String>) {
+		properties.setProperty(KEY_PIN_SALT, verifier.first)
+		properties.setProperty(KEY_PIN_HASH, verifier.second)
+	}
+
+	internal fun setupPin(mode: PrivateFavouritesProtection, pin: String, authorized: () -> Boolean): Boolean {
+		require(mode == PrivateFavouritesProtection.PIN || mode == PrivateFavouritesProtection.BIOMETRIC_PIN)
+		val verifier = preparePin(pin)
+		return synchronized(lock) {
+			if (isConfigured || !authorized()) return@synchronized false
+			storePin(verifier)
+			properties.setProperty(KEY_PROTECTION, mode.name)
 			persistLocked()
+			true
 		}
 	}
 
-	fun clearPin() = synchronized(lock) {
-		properties.remove(KEY_PIN_SALT)
-		properties.remove(KEY_PIN_HASH)
-		persistLocked()
-	}
-
 	/** Clears every Private-specific security setting while preserving user content. */
-	fun disableAllPrivateProtection(includePrivateInBackup: Boolean) = synchronized(lock) {
+	private fun disableAllPrivateProtection(includePrivateInBackup: Boolean) {
 		properties.setProperty(KEY_PROTECTION, PrivateFavouritesProtection.NONE.name)
 		properties.remove(KEY_PIN_SALT)
 		properties.remove(KEY_PIN_HASH)
@@ -157,6 +209,7 @@ class PrivateFavouritesSecurityStore @Inject constructor(
 
 	/** Must be called with [lock] held. */
 	private fun persistLocked() {
+		revision++
 		file.parentFile?.mkdirs()
 		val temp = File(file.parentFile, file.name + ".tmp")
 		temp.outputStream().use { properties.store(it, null) }

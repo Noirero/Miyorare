@@ -259,6 +259,114 @@ class PrivateSanctuaryHostRuntimeTest {
 	}
 
 	@Test
+	fun lockAndUnlockCannotReviveAnyPendingSecurityChange() {
+		security.protection = PrivateFavouritesProtection.BIOMETRIC
+		session.lock()
+		val denied = session.Access()
+		val priorPrompt = session.Challenge()
+		session.unlock()
+		assertFalse(priorPrompt.isCurrent())
+		assertFalse(security.Change(denied).backup(true))
+		val access = session.Access()
+		val pending = security.Change(access)
+		val challenge = session.Challenge()
+		assertTrue(pending.isValid())
+		session.lock()
+		session.unlock()
+		assertFalse(challenge.isCurrent())
+		assertFalse(pending.protection(PrivateFavouritesProtection.PIN, "123456"))
+		assertFalse(pending.protection(PrivateFavouritesProtection.NONE))
+		assertFalse(pending.screenshots(true))
+		assertFalse(pending.backup(true))
+		assertFalse(pending.disable(keepPrivate = true))
+		assertFalse(pending.disable(keepPrivate = false))
+		val persisted = PrivateFavouritesSecurityStore(isolated)
+		assertEquals(PrivateFavouritesProtection.BIOMETRIC, persisted.protection)
+		assertFalse(persisted.hasPin)
+		assertFalse(persisted.allowPrivateScreenshots)
+		assertFalse(persisted.privateScreenshotWarningAcknowledged)
+		assertFalse(persisted.includePrivateInBackup)
+	}
+
+	@Test
+	fun changedMethodOrPinInvalidatesEarlierDialogsAndFirstSetup() {
+		val firstSetup = session.Challenge()
+		assertTrue(security.setupPin(PrivateFavouritesProtection.PIN, "123456", firstSetup::isCurrent))
+		assertFalse(firstSetup.isCurrent())
+		assertFalse(security.setupPin(PrivateFavouritesProtection.PIN, "987654") { true })
+		session.unlock()
+		val access = session.Access()
+		val pending = security.Change(access)
+		val challenge = session.Challenge()
+		assertTrue(security.Change(access).protection(PrivateFavouritesProtection.PIN, "654321"))
+		assertFalse(challenge.isCurrent())
+		assertFalse(pending.disable(keepPrivate = false))
+		assertTrue(PrivateFavouritesSecurityStore(isolated).verifyPin("654321"))
+		assertFalse(security.verifyPin("123456"))
+		val backup = security.Change(access)
+		assertTrue(security.Change(access).protection(PrivateFavouritesProtection.NONE))
+		assertTrue(security.hasPin)
+		assertTrue(security.Change(access).protection(PrivateFavouritesProtection.BIOMETRIC))
+		assertFalse(security.hasPin)
+		assertFalse(backup.backup(true))
+		assertFalse(security.includePrivateInBackup)
+	}
+
+	@Test
+	fun pinCommitRechecksAfterDerivationAndDoesNotWriteOnRevocation() {
+		security.protection = PrivateFavouritesProtection.BIOMETRIC
+		session.unlock()
+		val access = session.Access()
+		var checks = 0
+		val pending = security.Change(access) {
+			if (++checks == 3) session.lock()
+			true
+		}
+		assertFalse(pending.protection(PrivateFavouritesProtection.BIOMETRIC_PIN, "123456"))
+		assertFalse(session.isUnlocked.value)
+		val persisted = PrivateFavouritesSecurityStore(isolated)
+		assertFalse(persisted.hasPin)
+		assertEquals(PrivateFavouritesProtection.BIOMETRIC, persisted.protection)
+	}
+
+	@Test
+	fun noneRequiresLiveActionsAndKeepPreservesExplicitBackupChoice() {
+		security.protection = PrivateFavouritesProtection.NONE
+		session.unlock()
+		val access = session.Access()
+		val backup = security.Change(access)
+		assertTrue(backup.backup(true))
+		assertFalse(backup.backup(false))
+		assertTrue(security.Change(access).screenshots(true))
+		assertTrue(security.privateScreenshotWarningAcknowledged)
+		assertTrue(security.Change(access).screenshots(false))
+		assertTrue(security.Change(access).disable(keepPrivate = true))
+		assertTrue(security.includePrivateInBackup)
+		assertTrue(security.allowPrivateScreenshots)
+		assertFalse(security.privateScreenshotWarningAcknowledged)
+		assertTrue(security.Change(access).backup(false))
+		assertTrue(security.Change(access).disable(keepPrivate = true))
+		assertFalse(PrivateFavouritesSecurityStore(isolated).includePrivateInBackup)
+	}
+
+	@Test
+	fun staleBackupConfirmationCannotEnableBackupInANewSession() = withPrivateFixture {
+		val workspace = Intent(context, FavouritesActivity::class.java)
+			.putExtra(EXTRA_FAVOURITE_SPACE, FavouriteSpace.PRIVATE.dbValue)
+		ActivityScenario.launch<FavouritesActivity>(workspace).use { scenario ->
+			navigate(scenario, R.id.private_nav_settings)
+			awaitWorkspace(scenario, settings = true, fade = true)
+			compose.onNodeWithText(context.getString(R.string.private_favourites_include_backup)).performScrollTo().performClick()
+			scenario.onActivity {
+				session.lock()
+				session.unlock()
+			}
+			await { scenario.state == Lifecycle.State.DESTROYED }
+			assertFalse(PrivateFavouritesSecurityStore(isolated).includePrivateInBackup)
+		}
+	}
+
+	@Test
 	fun followNormalUsesActiveCustomRedAndEmeraldInPrivateSettings() = withPrivateFixture {
 		val prefs = PreferenceManager.getDefaultSharedPreferences(context)
 		val colors = mutableSetOf<Int>()
