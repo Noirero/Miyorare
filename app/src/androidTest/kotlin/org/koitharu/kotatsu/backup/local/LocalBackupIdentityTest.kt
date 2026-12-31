@@ -2368,6 +2368,25 @@ class LocalBackupIdentityTest {
 	}
 
 	@Test
+	fun largeMixedZipRestoresEveryPrivateBatchWithAndWithoutMetadata() = runTest {
+		val payload = PrivateFavouritesBackup(
+			categories = listOf(PrivateCategoryBackup(15, 1, 1, "Private")),
+			favourites = (1L..1025L).map { zipItem(it, 15) },
+		)
+		val before = appSettings.getAllValues().filterKeys { it in zipSettings.keys }
+		for (marked in listOf(false, true)) {
+			val archive = mixedZip(zipJson.encodeToString(payload), marked)
+			val result = ZipInputStream(archive.inputStream()).use { repository.restorePrivateBackup(it, zipGrant()) }
+			assertTrue(result.failures.toString(), result.isAllSuccess)
+			assertEquals(before, appSettings.getAllValues().filterKeys { it in zipSettings.keys })
+			for (id in listOf(1L, 256L, 257L, 512L, 768L, 1024L, 1025L)) {
+				assertEquals(1, database.getPrivateFavouritesDao().findCategoriesIds(id).size)
+				assertTrue(database.getFavouritesDao().findCategoriesIds(id).isEmpty())
+			}
+		}
+	}
+
+	@Test
 	fun privateZipRejectsStaleAccessAndStopsBetweenBatchesOnRevocation() = runTest {
 		val session = unlockZipSession()
 		val payload = PrivateFavouritesBackup(

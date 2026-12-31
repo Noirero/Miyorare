@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration as DeviceConfiguration
 import android.net.Uri
+import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.util.Log
 import android.view.WindowManager
@@ -76,6 +77,7 @@ import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSession
 import org.koitharu.kotatsu.main.ui.protect.ProtectActivity
 import org.koitharu.kotatsu.scrobbling.discord.DiscordPrivateBehaviour
 import org.koitharu.kotatsu.settings.search.SettingsSearchHelper
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.zip.ZipEntry
@@ -589,6 +591,65 @@ class PrivateSanctuaryHostRuntimeTest {
 			}
 		} finally {
 			instrumentation.removeMonitor(monitor)
+			archive.delete()
+		}
+	}
+
+	@Test
+	fun privateZipStopsWaitingForAStalledDocumentAndCanRetry() = withPrivateFixture {
+		val bytes = ByteArrayOutputStream().also { buffer ->
+			ZipOutputStream(buffer).use { zip ->
+				zip.putNextEntry(ZipEntry("history"))
+				zip.write("[]".encodeToByteArray())
+				zip.putNextEntry(ZipEntry("private_favourites"))
+				zip.write("""{"categories":[],"favourites":[]}""".encodeToByteArray())
+			}
+		}.toByteArray()
+		val archive = File.createTempFile("retry_", ".zip", context.cacheDir)
+		val pipe = ParcelFileDescriptor.createPipe()
+		val read = ParcelFileDescriptor.AutoCloseInputStream(pipe[0])
+		val write = ParcelFileDescriptor.AutoCloseOutputStream(pipe[1])
+		var uri = Uri.fromFile(File("/proc/self/fd/${pipe[0].fd}"))
+		val monitor = object : Instrumentation.ActivityMonitor() {
+			override fun onStartActivity(intent: Intent): Instrumentation.ActivityResult? {
+				if (intent.action != Intent.ACTION_OPEN_DOCUMENT) return null
+				return Instrumentation.ActivityResult(Activity.RESULT_OK, Intent().setData(uri))
+			}
+		}
+		instrumentation.addMonitor(monitor)
+		try {
+			archive.writeBytes(bytes)
+			// Supply a real ZIP header, but keep the writer open without delivering the rest.
+			write.write(bytes, 0, 20)
+			assertEquals(20, read.available())
+			val workspace = Intent(context, FavouritesActivity::class.java)
+				.putExtra(EXTRA_FAVOURITE_SPACE, FavouriteSpace.PRIVATE.dbValue)
+			ActivityScenario.launch<FavouritesActivity>(workspace).use { scenario ->
+				navigate(scenario, R.id.private_nav_settings)
+				awaitWorkspace(scenario, settings = true, fade = true)
+				fun restore() {
+					compose.onNodeWithText(context.getString(R.string.private_favourites_restore)).performScrollTo().performClick()
+					compose.waitUntil(5000) { compose.onAllNodes(hasText(context.getString(R.string.private_zip_confirm))).fetchSemanticsNodes().isNotEmpty() }
+					compose.onNodeWithText(context.getString(R.string.restore_backup)).performClick()
+				}
+				restore()
+				await { read.available() == 0 }
+				compose.onNodeWithText(context.getString(R.string.restoring_backup)).assertExists()
+				val ok = context.getString(android.R.string.ok)
+				compose.waitUntil("Stalled ZIP read must leave loading while the writer is still open", 40_000) {
+					compose.onAllNodes(hasText(ok)).fetchSemanticsNodes().isNotEmpty()
+				}
+				compose.onNodeWithText(context.getString(R.string.private_zip_timeout)).assertExists()
+				compose.onNodeWithText(context.getString(R.string.restore_report_completed)).assertDoesNotExist()
+				compose.onNodeWithText(ok).performClick()
+				uri = Uri.fromFile(archive)
+				restore()
+				compose.waitUntil(5000) { compose.onAllNodes(hasText(context.getString(R.string.restore_report_completed))).fetchSemanticsNodes().isNotEmpty() }
+			}
+		} finally {
+			instrumentation.removeMonitor(monitor)
+			write.close()
+			read.close()
 			archive.delete()
 		}
 	}
