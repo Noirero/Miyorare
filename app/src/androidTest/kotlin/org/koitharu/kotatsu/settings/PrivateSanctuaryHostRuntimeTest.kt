@@ -61,6 +61,7 @@ import org.koitharu.kotatsu.core.prefs.PrivateFavouritesThemePreset
 import org.koitharu.kotatsu.core.ui.MiyorarePrivateFavouritesHeaderDrawable
 import org.koitharu.kotatsu.core.ui.isPrivateFavouritesHost
 import org.koitharu.kotatsu.core.ui.miyorareViewPaletteFromPreferences
+import org.koitharu.kotatsu.core.util.ext.putAll
 import org.koitharu.kotatsu.favourites.data.EXTRA_FAVOURITE_SPACE
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.favourites.ui.FavouritesActivity
@@ -69,6 +70,7 @@ import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesProtection
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSecurityStore
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSession
 import org.koitharu.kotatsu.main.ui.protect.ProtectActivity
+import org.koitharu.kotatsu.scrobbling.discord.DiscordPrivateBehaviour
 import org.koitharu.kotatsu.settings.search.SettingsSearchHelper
 import java.io.File
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -86,6 +88,7 @@ class PrivateSanctuaryHostRuntimeTest {
 	}
 	@BindValue @JvmField val security = PrivateFavouritesSecurityStore(isolated)
 	@Inject lateinit var session: PrivateFavouritesSession
+	@Inject lateinit var settings: AppSettings
 	@Inject @BaseHttpClient lateinit var baseHttpClient: Provider<OkHttpClient>
 
 	private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
@@ -187,6 +190,55 @@ class PrivateSanctuaryHostRuntimeTest {
 			}
 		} finally {
 			seed(old)
+		}
+	}
+
+	@Test
+	fun discordStatusStaysInPrivateWithoutEnablingSharing() = withPrivateFixture {
+		val prefs = PreferenceManager.getDefaultSharedPreferences(context)
+		val key = "discord_private_behaviour"
+		assertEquals(key, AppSettings.KEY_DISCORD_PRIVATE_BEHAVIOUR)
+		val keys = setOf(key, AppSettings.KEY_DISCORD_RPC)
+		val old = prefs.all.filterKeys { it in keys }
+		val title = context.getString(R.string.discord_private_behaviour)
+		val summary = context.getString(R.string.discord_private_behaviour_summary)
+		for (modern in listOf(false, true)) {
+			val index = SettingsSearchHelper(context).inflatePreferences(normalModern = modern)
+			assertTrue(index.any { it.key == AppSettings.KEY_DISCORD_SCHEDULE_ENABLED })
+			assertFalse(index.any { it.key == key || it.title == title || it.searchText.contains(summary) })
+		}
+		try {
+			check(prefs.edit().putBoolean(AppSettings.KEY_DISCORD_RPC, false).remove(key).commit())
+			val general = Intent(context, SettingsActivity::class.java).setAction(AppRouter.ACTION_MANAGE_DISCORD)
+			ActivityScenario.launch<SettingsActivity>(general).use {
+				compose.onNodeWithText(context.getString(R.string.discord_privacy)).performScrollTo().performClick()
+				compose.onNodeWithText(context.getString(R.string.discord_hidden_sources)).assertExists()
+				compose.onNodeWithText(context.getString(R.string.discord_schedule)).assertExists()
+				compose.onNodeWithText(title).assertDoesNotExist()
+				compose.onNodeWithText(summary).assertDoesNotExist()
+				assertFalse(prefs.contains(key))
+			}
+			val workspace = Intent(context, FavouritesActivity::class.java)
+				.putExtra(EXTRA_FAVOURITE_SPACE, FavouriteSpace.PRIVATE.dbValue)
+			ActivityScenario.launch<FavouritesActivity>(workspace).use { scenario ->
+				navigate(scenario, R.id.private_nav_settings)
+				awaitWorkspace(scenario, settings = true, fade = true)
+				compose.onNodeWithText(summary).assertExists()
+				for (legacy in listOf(null, "GENERIC", "EMPTY", "unknown", 7)) {
+					check(prefs.edit().apply { remove(key); putAll(mapOf(key to legacy)) }.commit())
+					compose.waitForIdle()
+					val generic = legacy == null || legacy == "GENERIC"
+					assertEquals(legacy, prefs.all[key])
+					assertEquals(generic, settings.discordPresenceOptions().privateBehaviour == DiscordPrivateBehaviour.GENERIC)
+					compose.onNodeWithText(title).performScrollTo().performClick()
+					assertEquals(if (generic) "EMPTY" else "GENERIC", prefs.all[key])
+					compose.onNodeWithText(title).performClick()
+					assertEquals(if (generic) "GENERIC" else "EMPTY", prefs.all[key])
+					assertFalse(settings.isDiscordRpcEnabled)
+				}
+			}
+		} finally {
+			check(prefs.edit().apply { keys.forEach { remove(it) }; putAll(old) }.commit())
 		}
 	}
 
@@ -466,11 +518,14 @@ class PrivateSanctuaryHostRuntimeTest {
 				navigate(scenario, R.id.private_nav_settings)
 				awaitWorkspace(scenario, settings = true, fade = false)
 				val layouts = mutableListOf<TextLayoutResult>()
-				compose.onNodeWithText(context.getString(R.string.private_download_notification_details_summary), useUnmergedTree = true)
-					.performScrollTo().performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+				for (id in listOf(R.string.private_download_notification_details_summary, R.string.discord_private_behaviour_summary)) {
+					compose.onNodeWithText(context.getString(id), useUnmergedTree = true)
+						.performScrollTo().performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+				}
 				scenario.onActivity {
 					val nav = it.findViewById<BottomNavigationView>(R.id.private_workspace_navigation)
-					assertEquals(checkNotNull(it.miyorareViewPaletteFromPreferences()).onSurfaceVariant, layouts.single().layoutInput.style.color.toArgb())
+					val expected = checkNotNull(it.miyorareViewPaletteFromPreferences()).onSurfaceVariant
+					assertEquals(listOf(expected, expected), layouts.map { layout -> layout.layoutInput.style.color.toArgb() })
 					val checked = intArrayOf(android.R.attr.state_checked)
 					val actual = checkNotNull(nav.itemIconTintList).getColorForState(checked, 0)
 					assertEquals(checkNotNull(it.miyorareViewPaletteFromPreferences()).primary, actual)

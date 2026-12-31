@@ -284,6 +284,14 @@ class DiscordPresenceTest {
 		for (privateGate in listOf(base, base.copy(isPrivateSpace = false, isPrivateOnly = true),
 			base.copy(isPrivateOnly = true))) {
 			assertEquals(DiscordGateDecision.SHOW_GENERIC, DiscordPresenceGate.evaluate(privateGate).decision)
+			for (mode in DiscordPrivateBehaviour.entries) {
+				val disabled = privateGate.copy(enabled = false, privateBehaviour = mode)
+				assertNull(DiscordPresenceGate.card(disabled, input(), options, labels))
+			}
+			val generic = DiscordPresenceGate.card(privateGate, input(), options, labels) as DiscordPresence
+			assertEquals(labels.generic, generic.details)
+			val payload = activity(generic).toString()
+			assertFalse(listOf("Sample", "Ch. 12", "Source", "example.com").any { it in payload })
 			for ((blocked, reason) in listOf(
 				privateGate.copy(skipNsfw = true) to DiscordSuppression.NSFW,
 				privateGate.copy(hiddenSources = setOf("source")) to DiscordSuppression.SOURCE,
