@@ -274,7 +274,6 @@ private fun MiyorareTheme(darkOverride: Boolean?, content: @Composable () -> Uni
 		EXTRA_FAVOURITE_SPACE,
 		FavouriteSpace.NORMAL.dbValue,
 	) == FavouriteSpace.PRIVATE.dbValue ||
-		hostActivity?.intent?.action == AppRouter.ACTION_PRIVATE_FAVOURITES_SETTINGS ||
 		hostActivity?.intent?.action == AppRouter.ACTION_PRIVATE_EXTENSIONS_SETTINGS
 	// FOLLOW_NORMAL is intentionally unchanged; explicit Private themes own their preset and dark foundation.
 	val privateSpec = if (privateHost) PrivateFavouritesVisualResolver.resolve(privateTheme) else null
