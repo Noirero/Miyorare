@@ -70,8 +70,7 @@ class RestoreService : BaseBackupRestoreService() {
 		) { name ->
 			runCatching { BackupSection.valueOf(name) }.getOrNull()
 		}.orEmpty()
-		val restorePrivateFavourites = intent.getBooleanExtra(EXTRA_RESTORE_PRIVATE_FAVOURITES, false)
-		if (sections.isEmpty() && !restorePrivateFavourites) {
+		if (sections.isEmpty()) {
 			val error = IllegalArgumentException("No backup sections selected")
 			BackupOperationTracker.failed(BackupOperationTracker.Kind.LOCAL_RESTORE, error)
 			throw error
@@ -104,7 +103,6 @@ class RestoreService : BaseBackupRestoreService() {
 						input = input,
 						sections = sections,
 						progress = progress,
-						restorePrivateFavourites = restorePrivateFavourites,
 						diagnostics = diagnostics,
 						restoreLegacyJourney = intent.getBooleanExtra(EXTRA_LEGACY_JOURNEY, false),
 					) { section, processed ->
@@ -186,15 +184,11 @@ class RestoreService : BaseBackupRestoreService() {
 				if (details != null) throw RestoreFailureWithDetails(e, details)
 				throw e
 			}
-			// Private-only restore is a native Miyorare operation and never needs source migration.
-			// For public sections preserve the previous compatibility pass for other Kotatsu forks.
-			if (sections.isNotEmpty()) {
-				runCatching {
-					if (migrationUseCase.scan().isNotEmpty()) {
-						KotatsuMigrationService.start(applicationContext)
-					}
-				}.onFailure { it.printStackTraceDebug() }
-			}
+			runCatching {
+				if (migrationUseCase.scan().isNotEmpty()) {
+					KotatsuMigrationService.start(applicationContext)
+				}
+			}.onFailure { it.printStackTraceDebug() }
 		}
 	}
 
@@ -235,7 +229,6 @@ class RestoreService : BaseBackupRestoreService() {
 
 		private const val TAG = "RESTORE"
 		private const val FOREGROUND_NOTIFICATION_ID = 39
-		private const val EXTRA_RESTORE_PRIVATE_FAVOURITES = "restore_private_favourites"
 		private const val EXTRA_LEGACY_JOURNEY = "restore_legacy_journey"
 
 		@CheckResult
@@ -243,14 +236,12 @@ class RestoreService : BaseBackupRestoreService() {
 			context: Context,
 			uri: Uri,
 			sections: Set<BackupSection>,
-			restorePrivateFavourites: Boolean = false,
 			restoreLegacyJourney: Boolean = false,
 		): Boolean = try {
-			require(sections.isNotEmpty() || restorePrivateFavourites)
+			require(sections.isNotEmpty())
 			val intent = Intent(context, RestoreService::class.java)
 			intent.putExtra(AppRouter.KEY_DATA, uri.toString())
 			intent.putExtra(AppRouter.KEY_ENTRIES, sections.map { it.name }.toTypedArray())
-			intent.putExtra(EXTRA_RESTORE_PRIVATE_FAVOURITES, restorePrivateFavourites)
 			intent.putExtra(EXTRA_LEGACY_JOURNEY, restoreLegacyJourney)
 			ContextCompat.startForegroundService(context, intent)
 			true

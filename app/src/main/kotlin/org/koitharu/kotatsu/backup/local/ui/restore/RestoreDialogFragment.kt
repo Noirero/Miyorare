@@ -79,8 +79,6 @@ class RestoreDialogFragment : ComposeAlertDialogFragment() {
 			entries.none { it.section == BackupSection.HISTORY && it.isChecked }
 		var confirmWithoutHistory by rememberSaveable { mutableStateOf(false) }
 		val backupDate by viewModel.backupDate.collectAsState()
-		val hasPrivateFavourites by viewModel.hasPrivateFavourites.collectAsState()
-		val restorePrivateFavourites by viewModel.restorePrivateFavourites.collectAsState()
 		val subtitle = when {
 			isLoading -> stringResource(R.string.processing_)
 			backupDate != null -> formatBackupDate(backupDate!!)
@@ -126,22 +124,13 @@ class RestoreDialogFragment : ComposeAlertDialogFragment() {
 							onClick = { restoreLegacy = !restoreLegacy },
 						)
 					}
-					if (hasPrivateFavourites) {
-						RestoreOptionRow(
-							checked = restorePrivateFavourites,
-							enabled = true,
-							title = stringResource(R.string.private_favourites_restore),
-							summary = stringResource(R.string.private_favourites_restore_summary),
-							onClick = { viewModel.setRestorePrivateFavourites(!restorePrivateFavourites) },
-						)
-					}
 				}
 			}
 			Spacer(Modifier.size(16.dp))
 			ExpressivePillButton(
 				text = stringResource(R.string.restore_backup),
 				primary = true,
-				enabled = !isLoading && (entries.any { it.isChecked } || restorePrivateFavourites),
+				enabled = !isLoading && entries.any { it.isChecked },
 			) {
 				val selected = viewModel.getCheckedSections()
 				if (needsHistory) {
@@ -232,7 +221,7 @@ class RestoreDialogFragment : ComposeAlertDialogFragment() {
 	private fun startRestore(selected: Set<BackupSection>) {
 		val ctx = context ?: return
 		val started = viewModel.uri?.let { uri ->
-			RestoreService.start(ctx, uri, selected, viewModel.shouldRestorePrivateFavourites(),
+			RestoreService.start(ctx, uri, selected,
 				restoreLegacyJourney = restoreLegacy && BackupSection.STATS in selected)
 		} == true
 		Toast.makeText(ctx, if (started) R.string.restoring_backup else R.string.error_occurred, Toast.LENGTH_SHORT).show()

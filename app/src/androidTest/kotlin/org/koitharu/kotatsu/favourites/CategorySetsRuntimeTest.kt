@@ -3,6 +3,7 @@ package org.koitharu.kotatsu.favourites
 import androidx.room.withTransaction
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import dagger.hilt.android.testing.BindValue
 import dagger.hilt.android.testing.HiltAndroidRule
 import dagger.hilt.android.testing.HiltAndroidTest
 import kotlinx.coroutines.CompletableDeferred
@@ -25,9 +26,11 @@ import org.koitharu.kotatsu.backup.local.data.model.CategorySetBackup
 import org.koitharu.kotatsu.backup.local.data.model.MangaBackup
 import org.koitharu.kotatsu.backup.local.domain.BackupSection
 import org.koitharu.kotatsu.core.db.MangaDatabase
+import org.koitharu.kotatsu.core.prefs.IsolatedPreferencesContext
 import org.koitharu.kotatsu.favourites.data.*
 import org.koitharu.kotatsu.favourites.domain.*
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
+import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesProtection
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSecurityStore
 import org.koitharu.kotatsu.history.data.HistoryEntity
 import org.koitharu.kotatsu.list.domain.ListSortOrder
@@ -55,7 +58,8 @@ class CategorySetsRuntimeTest {
 	@Inject lateinit var backup: LocalBackupRepository
 	@Inject lateinit var types: FavouriteContentTypeStore
 	@Inject lateinit var selection: FavouriteSetSelectionStore
-	@Inject lateinit var security: PrivateFavouritesSecurityStore
+	private val securityContext = IsolatedPreferencesContext(InstrumentationRegistry.getInstrumentation().targetContext)
+	@BindValue @JvmField val security = PrivateFavouritesSecurityStore(securityContext)
 	@Inject lateinit var sync: GoogleDriveSyncRepository
 	@Inject lateinit var syncSettings: SyncSettings
 	@Inject lateinit var sessionProvider: javax.inject.Provider<org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSession>
@@ -102,8 +106,9 @@ class CategorySetsRuntimeTest {
 		restoreSettings.add {
 			if (security.includePrivateInBackup != includePrivate) security.includePrivateInBackup = includePrivate
 			check(security.includePrivateInBackup == includePrivate)
-			check(PrivateFavouritesSecurityStore(context).includePrivateInBackup == includePrivate)
+			check(PrivateFavouritesSecurityStore(securityContext).includePrivateInBackup == includePrivate)
 		}
+		restoreSettings.add { securityContext.close() }
 		database.clearAllTables()
 		types.removeCategories(types.novelCategoryIds.value)
 		types.setSelectedType(FavouriteContentType.MANGA, normal)
@@ -505,8 +510,8 @@ class CategorySetsRuntimeTest {
 	private fun entries(bytes: ByteArray): Map<String, String> = ZipInputStream(bytes.inputStream()).use { input ->
 		buildMap { var entry = input.nextEntry; while (entry != null) { put(entry.name, input.readBytes().decodeToString()); entry = input.nextEntry } }
 	}
-	private suspend fun restore(bytes: ByteArray, privateEnabled: Boolean = false) {
-		val result = ZipInputStream(bytes.inputStream()).use { backup.restoreBackup(it, setOf(BackupSection.CATEGORIES, BackupSection.FAVOURITES), null, privateEnabled) }
+	private suspend fun restore(bytes: ByteArray) {
+		val result = ZipInputStream(bytes.inputStream()).use { backup.restoreBackup(it, setOf(BackupSection.CATEGORIES, BackupSection.FAVOURITES), null) }
 		assertTrue("Restore errors: ${result.failures}", result.isAllSuccess)
 	}
 
@@ -617,9 +622,12 @@ class CategorySetsRuntimeTest {
 		val data = zip()
 		assertTrue(entries(data).getValue("private_favourites").contains("SECRET_EMPTY_SET"))
 		database.clearAllTables(); repository.getSets(normal); repository.getSets(privateSpace)
-		restore(data, false)
+		restore(data)
 		assertTrue(repository.getSets(privateSpace).none { it.syncKey == secret.syncKey })
-		restore(data, true)
+		security.protection = PrivateFavouritesProtection.BIOMETRIC
+		val grant = security.Change(unlockTransferSession().Access())
+		val result = ZipInputStream(data.inputStream()).use { backup.restorePrivateBackup(it, grant) }
+		assertTrue(result.failures.toString(), result.isAllSuccess)
 		assertTrue(repository.getSets(normal).none { it.syncKey == secret.syncKey })
 		assertTrue(ids(repository.getSets(privateSpace).first { it.syncKey == empty.syncKey }).isEmpty())
 		val restoredCategory = repository.observeCategories(privateSpace).first().single()

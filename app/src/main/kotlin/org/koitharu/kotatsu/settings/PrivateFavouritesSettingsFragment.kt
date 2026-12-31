@@ -11,6 +11,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_WEAK
 import androidx.biometric.BiometricManager.Authenticators.DEVICE_CREDENTIAL
@@ -38,9 +39,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -54,6 +58,8 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.core.content.ContextCompat
 import androidx.documentfile.provider.DocumentFile
 import androidx.fragment.app.DialogFragment
@@ -69,13 +75,19 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.koitharu.kotatsu.R
+import org.koitharu.kotatsu.backup.local.data.LocalBackupRepository
 import org.koitharu.kotatsu.backup.local.data.RestoreQuarantine
+import org.koitharu.kotatsu.backup.local.data.requireRestoreAccess
+import org.koitharu.kotatsu.backup.local.domain.BackupUtils
 import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.core.nav.router
 import org.koitharu.kotatsu.core.os.OpenDocumentTreeHelper
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.prefs.PrivateFavouritesThemePreset
 import org.koitharu.kotatsu.core.ui.PrivateFavouritesVisualResolver
+import org.koitharu.kotatsu.core.ui.dialog.ExpressiveDialogCard
+import org.koitharu.kotatsu.core.ui.dialog.ExpressiveDialogTextButton
+import org.koitharu.kotatsu.core.ui.dialog.ExpressivePillButton
 import org.koitharu.kotatsu.core.ui.dialog.buildAlertDialog
 import org.koitharu.kotatsu.core.util.ext.resolveFile
 import org.koitharu.kotatsu.core.util.ext.tryLaunch
@@ -107,6 +119,7 @@ import org.koitharu.kotatsu.settings.compose.SettingsScaffold
 import org.koitharu.kotatsu.settings.compose.SwitchSettingsItem
 import org.koitharu.kotatsu.settings.compose.rememberBooleanPref
 import org.koitharu.kotatsu.settings.protect.showPinSetupDialog
+import java.util.zip.ZipInputStream
 import javax.inject.Inject
 
 @AndroidEntryPoint
@@ -122,6 +135,7 @@ class PrivateFavouritesSettingsFragment : Fragment(), SharedPreferences.OnShared
 	@Inject lateinit var destinationStore: DownloadDestinationStore
 	@Inject lateinit var folderRecovery: NormalFolderRecovery
 	@Inject lateinit var settings: AppSettings
+	@Inject lateinit var backup: LocalBackupRepository
 
 	private val protectionState = MutableStateFlow(PrivateFavouritesProtection.BIOMETRIC)
 	private val hasPinState = MutableStateFlow(false)
@@ -139,6 +153,8 @@ class PrivateFavouritesSettingsFragment : Fragment(), SharedPreferences.OnShared
 	private var stoppedAt: Long? = null
 	@Volatile private var currentAction: Any? = null
 	private var pagesChange: PrivateFavouritesSecurityStore.Change? = null
+	private var zipPickerChange: PrivateFavouritesSecurityStore.Change? = null
+	private var zipRequest by mutableStateOf<Pair<Uri, PrivateFavouritesSecurityStore.Change>?>(null)
 	private var feedPrompt by mutableStateOf<PrivateFavouritesSecurityStore.Change?>(null)
 	private var feedReview by mutableStateOf<PrivateFavouritesSecurityStore.Change?>(null)
 
@@ -178,6 +194,84 @@ class PrivateFavouritesSettingsFragment : Fragment(), SharedPreferences.OnShared
 		settingsDialog?.dismiss()
 		settingsDialog = null
 		pagesChange = null
+		zipPickerChange = null
+		zipRequest = null
+	}
+
+	// The original grant never goes into a Bundle or an Intent. A recreated screen discards the result.
+	private val pickPrivateZip = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+		val change = zipPickerChange
+		zipPickerChange = null
+		if (uri != null && change != null) {
+			val owner = viewLifecycleOwner
+			owner.lifecycleScope.launch {
+				owner.lifecycle.withResumed {
+					if (change.isValid()) zipRequest = uri to change
+				}
+			}
+		}
+	}
+
+	private fun choosePrivateZip() {
+		if (zipPickerChange != null || zipRequest != null) return
+		zipPickerChange = beginChange() ?: return
+		if (!pickPrivateZip.tryLaunch(arrayOf(BackupUtils.MIME_TYPE, "application/*", "*/*"))) {
+			zipPickerChange = null
+			Toast.makeText(requireContext(), R.string.operation_not_supported, Toast.LENGTH_LONG).show()
+		}
+	}
+
+	private fun closePrivateZip() {
+		if (zipRequest == null) return
+		currentAction = null
+		zipRequest = null
+	}
+
+	@Composable
+	private fun PrivateZipDialog(uri: Uri, change: PrivateFavouritesSecurityStore.Change) {
+		val revision by security.revisionFlow.collectAsState()
+		LaunchedEffect(revision) { if (!change.isValid()) closePrivateZip() }
+		val scope = rememberCoroutineScope()
+		var message by remember(change) { mutableStateOf(R.string.private_zip_confirm) }
+		androidx.compose.ui.window.Dialog(
+			onDismissRequest = ::closePrivateZip,
+			properties = DialogProperties(usePlatformDefaultWidth = false, securePolicy = SecureFlagPolicy.SecureOn),
+		) {
+			ExpressiveDialogCard(
+				icon = painterResource(R.drawable.ic_backup_restore),
+				title = stringResource(R.string.private_favourites_restore),
+				message = stringResource(message),
+			) {
+				if (message == R.string.private_zip_confirm) {
+					ExpressivePillButton(text = stringResource(R.string.restore_backup)) {
+						if (message != R.string.private_zip_confirm || !change.isValid()) return@ExpressivePillButton
+						message = R.string.restoring_backup
+						val resolver = requireContext().contentResolver
+						scope.launch {
+							val diagnostics = LocalBackupRepository.RestoreDiagnostics()
+							val success = withContext(Dispatchers.IO) {
+								runCatchingCancellable {
+									change.requireRestoreAccess()
+									val input = checkNotNull(resolver.openInputStream(uri))
+									ZipInputStream(input.buffered()).use {
+										backup.restorePrivateBackup(it, change, diagnostics).isAllSuccess
+									}
+								}.getOrDefault(false)
+							}
+							if (change.isValid()) {
+								message = if (success) R.string.restore_report_completed
+								else diagnostics.writeState.interruptionMessageRes ?: R.string.private_zip_failed
+							}
+						}
+					}
+				}
+				val canCancel = message == R.string.private_zip_confirm || message == R.string.restoring_backup
+				ExpressiveDialogTextButton(
+					text = stringResource(if (canCancel) android.R.string.cancel else android.R.string.ok),
+					onClick = ::closePrivateZip,
+				)
+			}
+		}
 	}
 
 	private fun closeFeedReview() {
@@ -241,6 +335,7 @@ class PrivateFavouritesSettingsFragment : Fragment(), SharedPreferences.OnShared
 			val access = screenAccess ?: return@setContent
 			if (!access.isValid() || !isPrivateDestination()) return@setContent
 			MiyorareSettingsTheme("private") {
+				zipRequest?.let { (uri, change) -> PrivateZipDialog(uri, change) }
 				val prompt = feedPrompt
 				val review = feedReview
 				if (prompt != null || review != null) {
@@ -297,6 +392,7 @@ class PrivateFavouritesSettingsFragment : Fragment(), SharedPreferences.OnShared
 						}
 					},
 					onIncludeBackupChange = { if (canEdit(access)) changeBackupInclusion(it) },
+					onRestoreZip = { if (canEdit(access)) choosePrivateZip() },
 					recovery = {
 						held.forEach { (batch, status) ->
 							RestoreQuarantineItem(status) { if (canEdit(access)) recoverBackup(batch) }
@@ -423,6 +519,7 @@ class PrivateFavouritesSettingsFragment : Fragment(), SharedPreferences.OnShared
 	}
 
 	override fun onPause() {
+		closePrivateZip()
 		closeFeedReview()
 		recoveryDialog?.dismiss()
 		recoveryDialog = null
@@ -818,6 +915,7 @@ internal fun PrivateFavouritesSettingsScreen(
 	onDisablePrivate: () -> Unit,
 	onRecoverNormal: () -> Unit,
 	onReviewFeed: () -> Unit = {},
+	onRestoreZip: () -> Unit = {},
 	showDestinationWarning: Boolean = false,
 	recovery: @Composable () -> Unit = {},
 ) {
@@ -1000,6 +1098,17 @@ internal fun PrivateFavouritesSettingsScreen(
 						onCheckedChange = onIncludeBackupChange,
 						icon = R.drawable.ic_download,
 						shape = pos.shape,
+					)
+				}
+				item { pos ->
+					SettingsItem(
+						title = stringResource(R.string.private_favourites_restore),
+						subtitle = stringResource(R.string.private_favourites_restore_summary),
+						surfaceOverride = sanctuary?.surface(SanctuaryRole.STANDARD),
+						iconColors = sanctuary?.iconColors(SanctuaryRole.STANDARD),
+						icon = R.drawable.ic_backup_restore,
+						shape = pos.shape,
+						onClick = onRestoreZip,
 					)
 				}
 			}

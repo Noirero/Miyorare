@@ -83,7 +83,7 @@ class BackupScaleIntegrityRegressionTest {
 	fun `private backup and restore stay streaming`() {
 		val backup = source("org/koitharu/kotatsu/backup/local/data/LocalBackupRepository.kt")
 		val restore = backup
-			.substringAfter("privatesuspendfunrestorePrivateFavourites(input:InputStream):CompositeResult")
+			.substringAfter("privatesuspendfunrestorePrivateFavourites(")
 			.substringBefore("privatesuspendfunrestorePrivateFavouriteBatch")
 
 		assertTrue(backup.contains("output.writePrivateFavourites()"))
