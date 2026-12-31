@@ -31,7 +31,9 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.preference.PreferenceManager
+import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import androidx.viewpager2.widget.ViewPager2
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.work.Configuration
@@ -74,7 +76,10 @@ import org.koitharu.kotatsu.core.ui.MiyorarePrivateFavouritesHeaderDrawable
 import org.koitharu.kotatsu.core.ui.isPrivateFavouritesHost
 import org.koitharu.kotatsu.core.ui.miyorareViewPaletteFromPreferences
 import org.koitharu.kotatsu.core.util.ext.putAll
+import org.koitharu.kotatsu.explore.ui.ExploreFragment
+import org.koitharu.kotatsu.explore.ui.ExploreGridSpanSizeLookup
 import org.koitharu.kotatsu.explore.ui.adapter.ExploreAdapter
+import org.koitharu.kotatsu.explore.ui.adapter.ExploreSourceFiltersItem
 import org.koitharu.kotatsu.explore.ui.adapter.ExploreSourceLanguageHeaderPayload
 import org.koitharu.kotatsu.explore.ui.model.MangaSourceItem
 import org.koitharu.kotatsu.favourites.data.EXTRA_FAVOURITE_SPACE
@@ -215,14 +220,23 @@ class PrivateSanctuaryHostRuntimeTest {
 					assertEquals(palette.onSurfaceVariant, field.currentHintTextColor)
 					assertEquals(androidx.core.graphics.ColorUtils.setAlphaComponent(palette.primary, 56), field.highlightColor)
 					assertFalse(field.isSaveEnabled)
-					adapter = it.findViewById<ViewGroup>(R.id.pager).descendants
-						.filterIsInstance<RecyclerView>().mapNotNull { view -> view.adapter as? ExploreAdapter }.first()
-					adapter.sourcesExpanded = true
+					val host = it.supportFragmentManager.findFragmentById(R.id.container) as PrivateWorkspaceFragment
+					val explore = host.childFragmentManager.primaryNavigationFragment as ExploreFragment
+					val pager = explore.requireView().findViewById<ViewPager2>(R.id.pager)
+					val page = (pager.getChildAt(0) as RecyclerView).findViewHolderForAdapterPosition(pager.currentItem)
+					val list = checkNotNull(page).itemView.findViewById<RecyclerView>(R.id.recyclerView)
+					// Keep the real page and filtering code, but isolate the fixture from live source discovery.
+					adapter = ExploreAdapter(explore, explore, { _, _ -> }, {})
+					list.adapter = adapter
+					(list.layoutManager as? GridLayoutManager)?.let { grid ->
+						grid.spanSizeLookup = ExploreGridSpanSizeLookup(adapter, grid)
+					}
 					adapter.submitSourceItems(rows)
 				}
 				fun visible() = adapter.items.filterIsInstance<MangaSourceItem>()
 				fun groups() = adapter.items.filterIsInstance<ListHeader>()
 					.mapNotNull { it.payload as? ExploreSourceLanguageHeaderPayload }
+				fun searching() = adapter.items.filterIsInstance<ExploreSourceFiltersItem>().single().searching
 				// Only the preferred language starts expanded. Search reveals matches in both groups.
 				until { groups().sumOf { group -> group.sourceCount } == rows.size }
 				lateinit var originalGroups: List<ExploreSourceLanguageHeaderPayload>
@@ -242,15 +256,16 @@ class PrivateSanctuaryHostRuntimeTest {
 					row.descendants.single { child -> child.contentDescription == context.getString(R.string.clear) }.performClick()
 					assertTrue(checkNotNull(it.input()).text.isNullOrEmpty())
 				}
-				until { groups() == originalGroups && visible() == originalRows }
+				until { !searching() && groups() == originalGroups && visible() == originalRows }
 				scenario.onActivity { checkNotNull(it.input()).setText("Birch") }
 				until { visible() == rows.takeLast(1) }
 				scenario.onActivity {
+					assertTrue(searching())
 					it.onBackPressedDispatcher.onBackPressed()
 					assertTrue(it.input() == null)
 					assertEquals(R.id.private_nav_explore, it.findViewById<BottomNavigationView>(R.id.private_workspace_navigation).selectedItemId)
 				}
-				until { groups() == originalGroups && visible() == originalRows }
+				until { !searching() && groups() == originalGroups && visible() == originalRows }
 			}
 		}
 	}
