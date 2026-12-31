@@ -26,6 +26,7 @@ import org.koitharu.kotatsu.local.data.CacheDir
 import org.koitharu.kotatsu.local.data.LocalStorageManager
 import org.koitharu.kotatsu.local.domain.DeleteReadChaptersUseCase
 import org.koitharu.kotatsu.search.domain.MangaSearchRepository
+import org.koitharu.kotatsu.tracker.domain.FeedAction
 import org.koitharu.kotatsu.tracker.domain.TrackingRepository
 import java.util.EnumMap
 import javax.inject.Inject
@@ -70,7 +71,7 @@ class DataCleanupSettingsViewModel @Inject constructor(
             searchHistoryCount.value = searchRepository.getSearchHistoryCount()
         }
         launchJob(Dispatchers.Default) {
-            feedItemsCount.value = trackingRepository.getLogsCount()
+            feedItemsCount.value = trackingRepository.getNormalLogsCount()
         }
         CacheDir.entries.forEach { cache ->
             launchJob(Dispatchers.Default) {
@@ -177,8 +178,8 @@ class DataCleanupSettingsViewModel @Inject constructor(
         launchJob(Dispatchers.Default) {
             try {
                 loadingKeys.update { it + AppSettings.KEY_UPDATES_FEED_CLEAR }
-                trackingRepository.clearLogs()
-                feedItemsCount.value = trackingRepository.getLogsCount()
+                trackingRepository.clearFeed(FeedAction.Normal, clearCounters = false)
+                feedItemsCount.value = trackingRepository.getNormalLogsCount()
                 onActionDone.call(ReversibleAction(R.string.updates_feed_cleared, null))
             } finally {
                 loadingKeys.update { it - AppSettings.KEY_UPDATES_FEED_CLEAR }
@@ -190,7 +191,7 @@ class DataCleanupSettingsViewModel @Inject constructor(
         launchJob(Dispatchers.Default) {
             try {
                 loadingKeys.update { it + AppSettings.KEY_CLEAR_MANGA_DATA }
-                trackingRepository.gc()
+                trackingRepository.gcNormal()
                 val repository = mangaDataRepositoryProvider.get()
                 repository.cleanupLocalManga()
                 repository.cleanupDatabase()

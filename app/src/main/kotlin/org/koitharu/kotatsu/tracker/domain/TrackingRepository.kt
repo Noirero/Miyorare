@@ -19,6 +19,7 @@ import org.koitharu.kotatsu.core.util.ext.mapItems
 import org.koitharu.kotatsu.core.util.ext.toInstantOrNull
 import org.koitharu.kotatsu.details.domain.ProgressUpdateUseCase
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
+import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSession
 import org.koitharu.kotatsu.list.domain.ListFilterOption
 import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.parsers.util.ifZero
@@ -36,6 +37,30 @@ import javax.inject.Inject
 private const val NO_ID = 0L
 // Existing global Feed retention limit, shared by tracker writes and maintenance cleanup.
 private const val MAX_LOG_SIZE = 120
+
+/** Captured before confirmation or dispatch. Undo must use the very same grant. */
+internal class FeedAction private constructor(
+	val space: FavouriteSpace,
+	private val authorized: () -> Boolean,
+	private val memberships: List<String>,
+) {
+	suspend fun checkAccess(db: MangaDatabase) {
+		currentCoroutineContext().ensureActive()
+		if (!authorized() || space == FavouriteSpace.PRIVATE &&
+			(memberships != db.getTracksDao().privateFeedMemberships() || !authorized())) {
+			throw CancellationException("Feed access expired")
+		}
+	}
+
+	companion object {
+		val Normal = FeedAction(FavouriteSpace.NORMAL, { true }, emptyList())
+
+		suspend fun privateFeed(db: MangaDatabase, authorized: () -> Boolean): FeedAction {
+			if (!authorized()) throw CancellationException("Feed access expired")
+			return FeedAction(FavouriteSpace.PRIVATE, authorized, db.getTracksDao().privateFeedMemberships())
+		}
+	}
+}
 
 internal class FeedRequest(
 	val id: Long,
@@ -220,45 +245,67 @@ class TrackingRepository @Inject constructor(
 			.onStart { gcIfNotCalled() }
 	}
 
-	suspend fun getLogsCount() = db.getTrackLogsDao().count()
-	suspend fun clearLogs() = db.getTrackLogsDao().clear()
+	suspend fun getNormalLogsCount() = db.getTrackLogsDao().count()
 
-	suspend fun removeLog(id: Long): ReversibleHandle? = removeLogs(setOf(id))
+	internal suspend fun privateFeedAction(access: PrivateFavouritesSession.Access) =
+		FeedAction.privateFeed(db, access::isValid)
 
-	suspend fun removeLogs(ids: Set<Long>, space: FavouriteSpace = FavouriteSpace.NORMAL): ReversibleHandle? {
+	internal suspend fun clearFeed(action: FeedAction, clearCounters: Boolean) = db.withTransaction {
+		action.checkAccess(db)
+		db.getTrackLogsDao().clear(action.space.dbValue)
+		if (clearCounters) db.getTracksDao().clearCounters(action.space.dbValue)
+		action.checkAccess(db)
+	}
+
+	internal suspend fun removeLogs(ids: Set<Long>, action: FeedAction): ReversibleHandle? {
 		if (ids.isEmpty()) return null
 		val dao = db.getTrackLogsDao()
-		val removed = db.withTransaction {
-			ids.mapNotNull { id ->
-				val row = dao.findById(id) ?: return@mapNotNull null
-				row.takeIf { dao.delete(id, space.dbValue) == 1 }
+		val tracks = db.getTracksDao()
+		val space = action.space.dbValue
+		val (removed, capacity) = db.withTransaction {
+			action.checkAccess(db)
+			// An imported archive may already exceed the tracker limit. Never evict to make room for Undo.
+			val capacity = maxOf(MAX_LOG_SIZE, dao.physicalSize())
+			val rows = ids.mapNotNull { id ->
+				val row = dao.findOwned(id, space) ?: return@mapNotNull null
+				if (dao.delete(id, space) != 1) return@mapNotNull null
+				row to tracks.memberships(row.mangaId)
 			}
+			action.checkAccess(db)
+			rows to capacity
 		}
 		if (removed.isEmpty()) return null
 		return ReversibleHandle {
 			db.withTransaction {
-				for (row in removed) {
+				action.checkAccess(db)
+				var remaining = capacity - dao.physicalSize()
+				for ((row, membership) in removed) {
+					if (remaining <= 0) break
+					if (row.space != space || membership != tracks.memberships(row.mangaId)) continue
+					if (action.space == FavouriteSpace.PRIVATE) {
+						if (!tracks.isPrivateFeedOwner(row.mangaId)) continue
+					} else if (!tracks.canExport(row.mangaId) || !dao.wasDeleted(row.eventId)) continue
 					// Import can reuse an ID before Undo; never replace a newer notification.
 					if (dao.findById(row.id) == null && dao.findEvent(row.eventId) == null && row.mangaId in db.getMangaDao()) {
 						dao.insert(row)
-						dao.undoDeletion(row.eventId)
+						if (action.space == FavouriteSpace.NORMAL) dao.undoDeletion(row.eventId)
+						remaining--
 					}
 				}
+				action.checkAccess(db)
 			}
 		}
 	}
 
 	/** Explicit Feed acknowledgement: only selected notification IDs, never reading history. */
-	suspend fun markLogsRead(ids: Set<Long>, space: FavouriteSpace = FavouriteSpace.NORMAL): ReversibleHandle? =
-		db.updateFeedReadState(ids, read = true, space = space.dbValue)
+	internal suspend fun markLogsRead(ids: Set<Long>, action: FeedAction): ReversibleHandle? =
+		db.updateFeedReadState(ids, read = true, action)
 
 	/** Re-open selected Feed notifications without touching reading history or chapter progress. */
-	suspend fun markLogsUnread(ids: Set<Long>, space: FavouriteSpace = FavouriteSpace.NORMAL): ReversibleHandle? =
-		db.updateFeedReadState(ids, read = false, space = space.dbValue)
+	internal suspend fun markLogsUnread(ids: Set<Long>, action: FeedAction): ReversibleHandle? =
+		db.updateFeedReadState(ids, read = false, action)
 
-	suspend fun clearCounters() = db.getTracksDao().clearCounters()
-
-	suspend fun gc() = db.withTransaction {
+	suspend fun gcNormal() = db.withTransaction {
 		db.getTracksDao().gc()
 		db.getTrackLogsDao().gc()
 	}
@@ -306,12 +353,14 @@ class TrackingRepository @Inject constructor(
 		}
 	}
 
-	suspend fun clearUpdates(ids: Collection<Long>) {
+	suspend fun clearUpdates(ids: Collection<Long>, space: FavouriteSpace) {
+		require(space == FavouriteSpace.NORMAL) // Updates is a Normal-only destination.
 		if (ids.isEmpty()) return
 		db.withTransaction {
 			for (id in ids) {
-				db.getTracksDao().clearCounter(id)
-				db.getTrackLogsDao().markAsRead(id)
+				if (!db.getTracksDao().canExport(id) || getNewChaptersCount(id, space) == 0) continue
+				db.getTracksDao().clearCounter(id, space.dbValue)
+				db.getTrackLogsDao().markAsRead(id, space.dbValue)
 			}
 		}
 	}
@@ -402,7 +451,7 @@ class TrackingRepository @Inject constructor(
 	}
 
 	private suspend fun gcIfNotCalled() {
-		if (isGcCalled.compareAndSet(false, true)) gc()
+		if (isGcCalled.compareAndSet(false, true)) gcNormal()
 	}
 }
 
@@ -442,14 +491,16 @@ private data class FeedStatusChange(
  * "clear update counter" behavior; Undo restores that counter only if no newer tracking,
  * history or log-set change has occurred.
  */
-internal suspend fun MangaDatabase.updateFeedReadState(ids: Set<Long>, read: Boolean, space: Int = 0): ReversibleHandle? {
-	if (ids.isEmpty() || space !in 0..1) return null
+internal suspend fun MangaDatabase.updateFeedReadState(ids: Set<Long>, read: Boolean, action: FeedAction): ReversibleHandle? {
+	if (ids.isEmpty()) return null
+	val space = action.space.dbValue
 	val logsDao = getTrackLogsDao()
 	val tracksDao = getTracksDao()
 	val historyDao = getHistoryDao()
 	val change = withTransaction {
+		action.checkAccess(this)
 		val originalLogs = ids.mapNotNull { id ->
-			logsDao.findById(id)?.takeIf { it.space == space && it.isUnread == read }
+			logsDao.findOwned(id, space)?.takeIf { it.isUnread == read }
 		}
 		if (originalLogs.isEmpty()) return@withTransaction null
 
@@ -481,11 +532,13 @@ internal suspend fun MangaDatabase.updateFeedReadState(ids: Set<Long>, read: Boo
 				counterResets += FeedCounterReset(track, count, historyByManga[mangaId], logIds, changedIds)
 			}
 		}
+		action.checkAccess(this)
 		FeedStatusChange(originalLogs, historyByManga, trackerByManga, counterResets)
 	} ?: return null
 
 	return ReversibleHandle {
 		withTransaction {
+			action.checkAccess(this)
 			// A real Reader write after the Feed action takes precedence over a stale Undo.
 			val historyUnchanged = change.historyByManga.mapValues { (mangaId, snapshot) ->
 				historyDao.findIncludingDeleted(mangaId) == snapshot
@@ -501,7 +554,7 @@ internal suspend fun MangaDatabase.updateFeedReadState(ids: Set<Long>, read: Boo
 				if (historyUnchanged[original.mangaId] != true ||
 					trackerUnchanged[original.mangaId] != true
 				) return@filter false
-				val current = logsDao.findById(original.id)
+				val current = logsDao.findOwned(original.id, space)
 				current != null && current.isUnread != read && current.matchesFeedLog(original)
 			}
 			if (restoring.isNotEmpty()) {
@@ -521,6 +574,7 @@ internal suspend fun MangaDatabase.updateFeedReadState(ids: Set<Long>, read: Boo
 					tracksDao.setCounter(previous.mangaId, counter.count, space)
 				}
 			}
+			action.checkAccess(this)
 		}
 	}
 }

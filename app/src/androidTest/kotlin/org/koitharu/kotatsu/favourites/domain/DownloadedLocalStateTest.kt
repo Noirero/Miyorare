@@ -50,6 +50,8 @@ import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.SampleData
 import org.koitharu.kotatsu.backup.local.domain.CustomCoverCodec
 import org.koitharu.kotatsu.core.db.MangaDatabase
+import org.koitharu.kotatsu.core.db.entity.toEntity
+import org.koitharu.kotatsu.core.model.LocalMangaSource
 import org.koitharu.kotatsu.core.model.MissingMangaSource
 import org.koitharu.kotatsu.core.nav.AppRouter
 import org.koitharu.kotatsu.core.parser.MangaDataRepository
@@ -98,6 +100,10 @@ import org.koitharu.kotatsu.list.ui.config.ListConfigViewModel
 import org.koitharu.kotatsu.list.domain.ListSortOrder
 import org.koitharu.kotatsu.list.domain.MangaListMapper
 import org.koitharu.kotatsu.download.ui.worker.DownloadTask
+import org.koitharu.kotatsu.tracker.data.HeldFeedRow
+import org.koitharu.kotatsu.tracker.data.TrackEntity
+import org.koitharu.kotatsu.tracker.data.TrackLogEntity
+import org.koitharu.kotatsu.tracker.domain.FeedAction
 import org.koitharu.kotatsu.tracker.domain.TrackingRepository
 import org.koitharu.kotatsu.tracker.domain.model.MangaUpdates
 import org.koitharu.kotatsu.list.ui.MangaListViewModel
@@ -687,6 +693,160 @@ class DownloadedLocalStateTest {
 		assertEquals(listOf(b.id), feedRepository.publishable(entries).map { it.manga.id })
 	}
 
+	@Test fun clearFeedAndUndoWriteOnlyTheChosenSpace() = runBlocking {
+		val title = remote(810_097L)
+		val id = title.id
+		val sql = db.openHelper.writableDatabase
+		val logs = db.getTrackLogsDao()
+		val tracks = db.getTracksDao()
+		favourite(title, FavouriteSpace.NORMAL)
+		favourite(title, FavouriteSpace.PRIVATE)
+		tracks.initialize(TrackEntity.create(id))
+		tracks.setCounter(id, 3, 0)
+		tracks.setCounter(id, 7, 1)
+		sql.execSQL("INSERT INTO feed_counters VALUES ($id,-1,19)")
+		logs.hold(HeldFeedRow("held", "untouched"))
+		suspend fun add(space: Int) = logs.insert(TrackLogEntity(mangaId = id, chapters = "same",
+			chapterIds = "41", createdAt = 1L, isUnread = true, space = space))
+		val unknown = add(-1)
+		val normal = add(0)
+		val hidden = add(1)
+		val normalKey = checkNotNull(logs.findById(normal)).eventId
+		val hiddenKey = checkNotNull(logs.findById(hidden)).eventId
+		val privateAction = FeedAction.privateFeed(db) { true }
+		val both = setOf(unknown, normal, hidden)
+		suspend fun guard(space: Int, block: suspend () -> Unit) {
+			val guards = mutableListOf<String>()
+			fun reject(table: String, op: String, condition: String) {
+				val name = "feed_protect_${guards.size}"
+				sql.execSQL("CREATE TEMP TRIGGER $name BEFORE $op ON $table WHEN $condition " +
+					"BEGIN SELECT RAISE(ABORT, 'protected $table write'); END")
+				guards += name
+			}
+			try {
+				for (op in listOf("INSERT", "UPDATE", "DELETE")) {
+					val row = if (op == "INSERT") "NEW" else "OLD"
+					for (table in listOf("track_logs", "feed_counters")) reject(table, op, "$row.space != $space")
+					reject("feed_quarantine", op, "1")
+					if (space == 1) reject("feed_deletions", op, "1")
+				}
+				if (space == 1) reject("tracks", "UPDATE OF chapters_new", "1")
+				block()
+			} finally {
+				for (name in guards) sql.execSQL("DROP TRIGGER temp.$name")
+			}
+		}
+		guard(1) {
+			val undo = checkNotNull(feedRepository.removeLogs(both, privateAction))
+			assertNull(logs.findById(hidden))
+			undo.reverse()
+			assertEquals(hiddenKey, logs.findById(hidden)?.eventId)
+			checkNotNull(feedRepository.markLogsRead(both, privateAction)).reverse()
+			feedRepository.clearFeed(privateAction, clearCounters = false)
+			assertEquals(7, tracks.findNewChapters(id, 1))
+			assertNull(logs.findById(hidden))
+			feedRepository.clearFeed(privateAction, clearCounters = true)
+		}
+		assertEquals(0, tracks.findNewChapters(id, 1))
+		assertEquals(3, tracks.find(id)?.newChapters)
+		assertTrue(logs.deletions().isEmpty())
+		val other = add(1)
+		tracks.setCounter(id, 7, 1)
+		guard(0) {
+			feedRepository.clearUpdates(listOf(id), FavouriteSpace.NORMAL)
+			assertFalse(checkNotNull(logs.findById(normal)).isUnread)
+			assertEquals(0, tracks.findNewChapters(id, 0))
+			tracks.setCounter(id, 3, 0)
+			assertEquals(1, feedRepository.getNormalLogsCount())
+			feedRepository.clearFeed(FeedAction.Normal, clearCounters = false)
+			assertEquals(3, tracks.find(id)?.newChapters)
+			assertEquals(0, feedRepository.getNormalLogsCount())
+			feedRepository.clearFeed(FeedAction.Normal, clearCounters = true)
+		}
+		assertEquals(0, tracks.find(id)?.newChapters)
+		assertEquals(0, tracks.findNewChapters(id, 0))
+		assertEquals(7, tracks.findNewChapters(id, 1))
+		assertEquals(listOf(normalKey), logs.deletions())
+		assertEquals(listOf(unknown, other), logs.findAllForManga(id).map { it.id })
+		assertTrue(logs.findAllForManga(id).all { it.isUnread })
+		assertFalse(logs.trim(1, 0))
+		sql.query("SELECT count, payload FROM feed_counters, feed_quarantine WHERE space=-1").use {
+			assertTrue(it.moveToFirst()); assertEquals(19, it.getInt(0)); assertEquals("untouched", it.getString(1))
+		}
+	}
+
+	@Test fun expiredOrChangedPrivateFeedCannotClearOrUndo() = runBlocking {
+		val title = remote(810_098L)
+		favourite(title, FavouriteSpace.PRIVATE)
+		val logs = db.getTrackLogsDao()
+		val tracks = db.getTracksDao()
+		val id = logs.insert(TrackLogEntity(mangaId = title.id, chapters = "Private", createdAt = 1, isUnread = true, space = 1))
+		tracks.initialize(TrackEntity.create(title.id))
+		tracks.setCounter(title.id, 2, 1)
+		val session = withContext(Dispatchers.Main) { refreshSession.get() }
+		val initial = session.isUnlocked.value
+		suspend fun denied(block: suspend () -> Unit) {
+			assertTrue(runCatching { block() }.exceptionOrNull() is CancellationException)
+		}
+		try {
+			session.unlock()
+			val stale = feedRepository.privateFeedAction(session.Access())
+			session.lock()
+			denied { feedRepository.clearFeed(stale, true) }
+			session.unlock()
+			denied { feedRepository.removeLogs(setOf(id), stale) }
+			denied { feedRepository.markLogsRead(setOf(id), stale) }
+			val sql = db.openHelper.writableDatabase
+			val revoked = FeedAction.privateFeed(db) {
+				sql.query("SELECT id FROM track_logs WHERE id=$id").use { it.moveToFirst() }
+			}
+			denied { feedRepository.clearFeed(revoked, true) }
+			assertEquals(2, tracks.findNewChapters(title.id, 1))
+			assertTrue(checkNotNull(logs.findById(id)).isUnread)
+			val current = feedRepository.privateFeedAction(session.Access())
+			val read = checkNotNull(feedRepository.markLogsRead(setOf(id), current))
+			session.lock()
+			session.unlock()
+			denied { read.reverse() }
+			assertFalse(checkNotNull(logs.findById(id)).isUnread)
+			val changed = feedRepository.privateFeedAction(session.Access())
+			val remove = checkNotNull(feedRepository.removeLogs(setOf(id), changed))
+			db.getPrivateFavouritesDao().delete(title.id)
+			denied { remove.reverse() }
+			denied { feedRepository.clearFeed(changed, true) }
+			assertNull(logs.findById(id))
+			assertTrue(logs.deletions().isEmpty())
+		} finally {
+			if (!initial) session.lock()
+		}
+	}
+
+	@Test fun missingLocalCleanupPreservesFeedParents() = runBlocking {
+		val manga = db.getMangaDao()
+		val sql = db.openHelper.writableDatabase
+		for (id in 810101L..810105L) {
+			val uri = android.net.Uri.fromFile(File(root, "missing-$id")).toString()
+			manga.upsert(remote(id).toEntity().copy(source = LocalMangaSource.name, url = uri))
+		}
+		val logs = db.getTrackLogsDao()
+		for (space in listOf(-1, 1)) logs.insert(TrackLogEntity(
+			mangaId = 810101L, chapters = "protected", createdAt = 1, isUnread = true, space = space,
+		))
+		sql.execSQL("INSERT INTO feed_counters VALUES (810102,-1,29)")
+		db.getTracksDao().setCounter(810103L, 5, 1)
+		db.getTracksDao().initialize(TrackEntity.create(810105L))
+		sql.execSQL("UPDATE tracks SET feed_space=1 WHERE manga_id=810105")
+		feedRepository.gcNormal()
+		data.cleanupLocalManga()
+		data.cleanupDatabase()
+		assertEquals(listOf(-1, 1), logs.findAllForManga(810101L).map { it.space })
+		assertNotNull(manga.find(810102L))
+		assertEquals(5, db.getTracksDao().findNewChapters(810103L, 1))
+		assertNull(manga.find(810104L))
+		assertEquals(1, db.getTracksDao().find(810105L)?.feedSpace)
+		assertTrue(logs.deletions().isEmpty())
+	}
+
 	@Test fun categoryChapterUpdatesPublishOnlyToTheRequestedSpace() = runBlocking {
 		val normal = FavouriteSpace.NORMAL
 		val vault = FavouriteSpace.PRIVATE
@@ -803,10 +963,11 @@ class DownloadedLocalStateTest {
 		val privateEvents = feed(vault)
 		assertEquals(setOf(second.id, fourth.id), privateEvents.map { it.chapters.single().id }.toSet())
 		val privateIds = privateEvents.map { it.id }.toSet()
-		assertNull(feedRepository.markLogsRead(privateIds, normal))
-		assertNull(feedRepository.markLogsRead(setOf(normalEvent.id), vault))
+		val privateAction = FeedAction.privateFeed(db) { true }
+		assertNull(feedRepository.markLogsRead(privateIds, FeedAction.Normal))
+		assertNull(feedRepository.markLogsRead(setOf(normalEvent.id), privateAction))
 		protect(normal) {
-			val undo = checkNotNull(feedRepository.markLogsRead(privateIds, vault))
+			val undo = checkNotNull(feedRepository.markLogsRead(privateIds, privateAction))
 			assertTrue(feed(vault).none { it.isUnread })
 			assertTrue(feed(normal).single().isUnread)
 			assertBadge(normal, 1)
@@ -815,7 +976,7 @@ class DownloadedLocalStateTest {
 		}
 		assertBadge(vault, 2)
 		protect(vault) {
-			val undo = checkNotNull(feedRepository.markLogsRead(setOf(normalEvent.id), normal))
+			val undo = checkNotNull(feedRepository.markLogsRead(setOf(normalEvent.id), FeedAction.Normal))
 			assertFalse(feed(normal).single().isUnread)
 			assertTrue(feed(vault).all { it.isUnread })
 			assertBadge(normal, 0)

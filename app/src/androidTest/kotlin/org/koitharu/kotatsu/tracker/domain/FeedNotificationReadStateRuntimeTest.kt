@@ -60,7 +60,7 @@ class FeedNotificationReadStateRuntimeTest {
 
 	@Test fun protectedRowsNeverBecomeDeletionKeysOrMakeRoomForAnotherSpace() = runBlocking {
 		val dao = db.getTrackLogsDao()
-		dao.clear()
+		dao.clear(0)
 		val deleted = dao.deletions().toSet()
 		for (owner in listOf(-1, 1)) {
 			db.openHelper.writableDatabase.execSQL("DELETE FROM track_logs")
@@ -72,8 +72,8 @@ class FeedNotificationReadStateRuntimeTest {
 			}
 			val ids = dao.findAllForManga(10L).mapTo(HashSet()) { it.id }
 			assertEquals(121, ids.size)
-			assertNull(db.updateFeedReadState(ids, read = true))
-			dao.clear()
+			assertNull(db.updateFeedReadState(ids, read = true, FeedAction.Normal))
+			dao.clear(0)
 			dao.gc()
 			assertEquals(0, dao.count())
 			assertEquals(0, dao.observeUnreadCount().first())
@@ -86,7 +86,7 @@ class FeedNotificationReadStateRuntimeTest {
 
 	@Test fun trimRetainsNewestLogsAtProductionLimit() = runBlocking {
 		val dao = db.getTrackLogsDao()
-		dao.clear()
+		dao.clear(0)
 		db.withTransaction {
 			for (id in 1000L until 2000L) {
 				dao.insert(TrackLogEntity(
@@ -137,7 +137,7 @@ class FeedNotificationReadStateRuntimeTest {
 	}
 
 	@Test fun individualReadOnlyChangesTheChosenNotificationAndNeverAdvancesHistory() = runBlocking {
-		val h = db.updateFeedReadState(setOf(101L), read = true)
+		val h = db.updateFeedReadState(setOf(101L), read = true, FeedAction.Normal)
 		assertNotNull(h)
 		assertFalse(unread(101L)); assertTrue(unread(102L))
 		assertEquals(4, counter())
@@ -148,8 +148,8 @@ class FeedNotificationReadStateRuntimeTest {
 	}
 
 	@Test fun individualUnreadOnlyChangesTheChosenNotificationAndUndoRestoresIt() = runBlocking {
-		val first = checkNotNull(db.updateFeedReadState(setOf(101L), read = true))
-		val h = checkNotNull(db.updateFeedReadState(setOf(101L), read = false))
+		val first = checkNotNull(db.updateFeedReadState(setOf(101L), read = true, FeedAction.Normal))
+		val h = checkNotNull(db.updateFeedReadState(setOf(101L), read = false, FeedAction.Normal))
 		assertTrue(unread(101L)); assertTrue(unread(102L))
 		h.reverse()
 		assertFalse(unread(101L)); assertTrue(unread(102L))
@@ -159,7 +159,7 @@ class FeedNotificationReadStateRuntimeTest {
 
 	@Test fun explicitlySelectedBatchDoesNotAcknowledgeAnUnselectedLog() = runBlocking {
 		db.getTrackLogsDao().insert(log(103L, unread = true))
-		val h = checkNotNull(db.updateFeedReadState(setOf(101L, 102L), read = true))
+		val h = checkNotNull(db.updateFeedReadState(setOf(101L, 102L), read = true, FeedAction.Normal))
 		assertFalse(unread(101L)); assertFalse(unread(102L)); assertTrue(unread(103L))
 		assertEquals(4, counter())
 		h.reverse()
@@ -167,7 +167,7 @@ class FeedNotificationReadStateRuntimeTest {
 	}
 
 	@Test fun finalAcknowledgementClearsCounterAndUndoSafelyRestoresIt() = runBlocking {
-		val h = checkNotNull(db.updateFeedReadState(setOf(101L, 102L), read = true))
+		val h = checkNotNull(db.updateFeedReadState(setOf(101L, 102L), read = true, FeedAction.Normal))
 		assertFalse(unread(101L)); assertFalse(unread(102L))
 		assertEquals(0, counter())
 		h.reverse()
@@ -176,7 +176,7 @@ class FeedNotificationReadStateRuntimeTest {
 	}
 
 	@Test fun undoNeverClobbersNewerTrackerCounterOrNewLog() = runBlocking {
-		val h = checkNotNull(db.updateFeedReadState(setOf(101L, 102L), read = true))
+		val h = checkNotNull(db.updateFeedReadState(setOf(101L, 102L), read = true, FeedAction.Normal))
 		db.getTracksDao().upsert(track(7, lastCheck = 30L))
 		db.getTrackLogsDao().insert(log(103L, unread = true))
 		h.reverse()
@@ -187,17 +187,17 @@ class FeedNotificationReadStateRuntimeTest {
 
 
 	@Test fun undoCannotReverseANewerTrackerAcknowledgement() = runBlocking {
-		val h = checkNotNull(db.updateFeedReadState(setOf(101L, 102L), read = true))
+		val h = checkNotNull(db.updateFeedReadState(setOf(101L, 102L), read = true, FeedAction.Normal))
 		// External tracker updates metadata and affirms the acknowledged state.
 		db.getTracksDao().upsert(track(0, lastCheck = 99L))
-		db.getTrackLogsDao().markAsRead(10L)
+		db.getTrackLogsDao().markAsRead(10L, 0)
 		h.reverse()
 		assertFalse(unread(101L)); assertFalse(unread(102L))
 		assertEquals(0, counter())
 	}
 
 	@Test fun undoDoesNotReopenLogOrCounterAfterReaderProgressChanges() = runBlocking {
-		val h = checkNotNull(db.updateFeedReadState(setOf(101L, 102L), read = true))
+		val h = checkNotNull(db.updateFeedReadState(setOf(101L, 102L), read = true, FeedAction.Normal))
 		db.getHistoryDao().upsert(HistoryEntity(
 			mangaId = 10L, createdAt = 50L, updatedAt = 51L, chapterId = 102L,
 			page = 5, scroll = 0.2f, percent = 0.75f, deletedAt = 0L, chaptersCount = 2,
@@ -209,10 +209,10 @@ class FeedNotificationReadStateRuntimeTest {
 	}
 
 	@Test fun noOpReadDoesNotClearCounterOrOfferUndo() = runBlocking {
-		assertNull(db.updateFeedReadState(setOf(9999L), read = true))
+		assertNull(db.updateFeedReadState(setOf(9999L), read = true, FeedAction.Normal))
 		assertEquals(4, counter())
-		val read = checkNotNull(db.updateFeedReadState(setOf(101L), read = true))
-		assertNull(db.updateFeedReadState(setOf(101L), read = true))
+		val read = checkNotNull(db.updateFeedReadState(setOf(101L), read = true, FeedAction.Normal))
+		assertNull(db.updateFeedReadState(setOf(101L), read = true, FeedAction.Normal))
 		assertEquals(4, counter())
 		read.reverse()
 	}

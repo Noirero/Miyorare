@@ -33,7 +33,6 @@ import org.koitharu.kotatsu.core.util.ext.findAppCompatDelegate
 import org.koitharu.kotatsu.core.util.ext.observe
 import org.koitharu.kotatsu.core.util.ext.observeEvent
 import org.koitharu.kotatsu.databinding.FragmentListBinding
-import org.koitharu.kotatsu.favourites.data.EXTRA_FAVOURITE_SPACE
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.list.domain.ListFilterOption
 import org.koitharu.kotatsu.list.ui.adapter.MangaListListener
@@ -147,9 +146,7 @@ class FeedFragment :
 			updateSwipeAttachment()
 		}
 		binding.swipeRefreshLayout.setOnRefreshListener(this)
-		if (!isPrivateWorkspace()) {
-			addMenuProvider(FeedMenuProvider(binding.recyclerView, viewModel, router))
-		}
+		addMenuProvider(FeedMenuProvider(binding.recyclerView, viewModel, router))
 
 		viewModel.content.observe(viewLifecycleOwner, feedAdapter)
 		viewModel.onError.observeEvent(viewLifecycleOwner, SnackbarErrorObserver(binding.recyclerView, this))
@@ -239,9 +236,7 @@ class FeedFragment :
 		}
 	}
 
-	private fun isPrivateWorkspace(): Boolean = FavouriteSpace.fromArgument(
-		arguments?.getInt(EXTRA_FAVOURITE_SPACE) ?: FavouriteSpace.NORMAL.dbValue,
-	) == FavouriteSpace.PRIVATE
+	private fun isPrivateWorkspace(): Boolean = viewModel.favouriteSpace == FavouriteSpace.PRIVATE
 
 	override fun onFilterOptionClick(option: ListFilterOption) {
 		// Changing the result set must not carry a previous bulk-action selection into it.

@@ -23,8 +23,9 @@ private const val NORMAL_LOG = """space = 0 AND (
 	EXISTS(SELECT 1 FROM favourites f WHERE f.manga_id = track_logs.manga_id AND f.deleted_at = 0)
 	OR (NOT EXISTS(SELECT 1 FROM private_favourites p WHERE p.manga_id = track_logs.manga_id AND p.deleted_at = 0)
 	AND NOT EXISTS(SELECT 1 FROM history h WHERE h.manga_id = track_logs.manga_id AND h.space != 0)))"""
-private const val PRIVATE_LOG = """space = 1 AND EXISTS(
-	SELECT 1 FROM private_favourites p WHERE p.manga_id = track_logs.manga_id AND p.deleted_at = 0)"""
+internal const val PRIVATE_FEED_OWNERS = """SELECT p.manga_id FROM private_favourites p
+	JOIN favourite_categories c USING(category_id) WHERE p.deleted_at=0 AND c.deleted_at=0 AND c.space=1"""
+private const val PRIVATE_LOG = "space = 1 AND manga_id IN ($PRIVATE_FEED_OWNERS)"
 
 @Dao
 abstract class TrackLogsDao : MangaQueryBuilder.ConditionCallback {
@@ -53,20 +54,27 @@ abstract class TrackLogsDao : MangaQueryBuilder.ConditionCallback {
 			.build(),
 	)
 
-	@Query("DELETE FROM track_logs WHERE $NORMAL_LOG")
-	protected abstract suspend fun clearNormal()
+	@Query("DELETE FROM track_logs WHERE space = :space AND (($NORMAL_LOG) OR ($PRIVATE_LOG))")
+	protected abstract suspend fun clearOwned(space: Int)
+
+	@Query("SELECT * FROM track_logs WHERE id = :id AND space = :space AND (($NORMAL_LOG) OR ($PRIVATE_LOG))")
+	abstract suspend fun findOwned(id: Long, space: Int): TrackLogEntity?
 
 	@Query("INSERT OR IGNORE INTO feed_deletions SELECT event_id FROM track_logs WHERE $NORMAL_LOG AND (:id IS NULL OR id = :id)")
 	protected abstract suspend fun recordDeletion(id: Long?)
 
 	@Transaction
-	open suspend fun clear() {
-		recordDeletion(null)
-		clearNormal()
+	open suspend fun clear(space: Int) {
+		require(space in 0..1)
+		if (space == 0) recordDeletion(null)
+		clearOwned(space)
 	}
 
 	@Query("SELECT identity FROM feed_deletions")
 	abstract suspend fun deletions(): List<String>
+
+	@Query("SELECT EXISTS(SELECT 1 FROM feed_deletions WHERE identity = :identity)")
+	abstract suspend fun wasDeleted(identity: String): Boolean
 
 	@Query("DELETE FROM feed_deletions WHERE identity = :identity")
 	abstract suspend fun undoDeletion(identity: String)
@@ -117,7 +125,7 @@ abstract class TrackLogsDao : MangaQueryBuilder.ConditionCallback {
 	protected abstract suspend fun deleteOwned(id: Long, space: Int): Int
 
 	@Transaction
-	open suspend fun delete(id: Long, space: Int = 0): Int {
+	open suspend fun delete(id: Long, space: Int): Int {
 		if (space == 0) recordDeletion(id)
 		return deleteOwned(id, space)
 	}
@@ -126,7 +134,7 @@ abstract class TrackLogsDao : MangaQueryBuilder.ConditionCallback {
 	abstract suspend fun findById(id: Long): TrackLogEntity?
 
 	@Query("UPDATE track_logs SET unread = 0 WHERE manga_id = :mangaId AND unread = 1 AND space = :space AND space IN (0,1)")
-	abstract suspend fun markAsRead(mangaId: Long, space: Int = 0)
+	abstract suspend fun markAsRead(mangaId: Long, space: Int)
 
 	@Query("SELECT id FROM track_logs WHERE manga_id = :mangaId AND unread = 1 AND space = :space AND space IN (0,1)")
 	abstract suspend fun findUnreadIds(mangaId: Long, space: Int = 0): LongArray
@@ -152,10 +160,10 @@ abstract class TrackLogsDao : MangaQueryBuilder.ConditionCallback {
 	}
 
 	@Query("UPDATE track_logs SET unread = 0 WHERE id = :id AND space = :space AND space IN (0,1)")
-	abstract suspend fun markLogAsRead(id: Long, space: Int = 0)
+	abstract suspend fun markLogAsRead(id: Long, space: Int)
 
 	@Query("UPDATE track_logs SET unread = 1 WHERE id IN (:ids) AND space = :space AND space IN (0,1)")
-	abstract suspend fun markUnread(ids: Collection<Long>, space: Int = 0)
+	abstract suspend fun markUnread(ids: Collection<Long>, space: Int)
 
 	@Query("DELETE FROM track_logs WHERE $NORMAL_LOG AND manga_id NOT IN (SELECT manga_id FROM tracks)")
 	abstract suspend fun gc()

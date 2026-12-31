@@ -780,19 +780,20 @@ class GoogleDriveSyncRepository @Inject constructor(
 
 	private suspend fun applyFeed(feed: List<SyncFeedEntry>) {
 		val dao = database.getTrackLogsDao()
-		val deleted = dao.deletions().intersect(syncSettings.syncedNormalEvents)
+		val baseline = syncSettings.syncedNormalEvents
 		for (entry in feed) {
-			if (entry.eventId in deleted) continue
 			runCatchingCancellable {
 				database.withTransaction {
 					if (!entry.isNormal() || !database.getTracksDao().canExport(entry.mangaId)) return@withTransaction
+					// A user can clear the Feed between two entries in this batch.
+					if (entry.eventId in baseline && dao.wasDeleted(entry.eventId)) return@withTransaction
 					val existing = dao.findEvent(entry.eventId)
 					if (existing == null) {
 						if (dao.physicalSize() >= 120) return@withTransaction
 						upsertManga(entry.manga)
 						dao.insert(entry.toEntity())
 					} else if (existing.space == 0 && existing.mangaId == entry.mangaId && !entry.isUnread) {
-						dao.markLogAsRead(existing.id)
+						dao.markLogAsRead(existing.id, entry.space)
 					}
 				}
 			}

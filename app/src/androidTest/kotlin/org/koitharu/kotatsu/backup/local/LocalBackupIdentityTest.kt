@@ -118,6 +118,7 @@ import org.koitharu.kotatsu.sync.data.model.SyncFavourite
 import org.koitharu.kotatsu.sync.data.model.SyncFeedEntry
 import org.koitharu.kotatsu.sync.data.model.SyncTrack
 import org.koitharu.kotatsu.sync.data.model.SyncConfig
+import org.koitharu.kotatsu.sync.data.SyncSettings
 import org.koitharu.kotatsu.sync.data.model.SyncContent
 import org.koitharu.kotatsu.sync.data.model.SyncHistory
 import org.koitharu.kotatsu.sync.data.model.SyncSnapshot
@@ -1038,6 +1039,40 @@ class LocalBackupIdentityTest {
 			database.openHelper.writableDatabase.query("SELECT COUNT(*) FROM feed_quarantine").use {
 				check(it.moveToFirst()); assertEquals(4, it.getInt(0))
 			}
+		}
+	}
+
+	@Test
+	fun driveRechecksExplicitNormalDeletionBetweenFeedEntries() = runTest {
+		val id = 890009901L
+		database.getMangaDao().upsert(manga(id, "Feed", "/fixture/$id"))
+		val title = MangaBackup(checkNotNull(database.getMangaDao().find(id)))
+		val logs = database.getTrackLogsDao()
+		val settings = SyncSettings(InstrumentationRegistry.getInstrumentation().targetContext)
+		val old = settings.syncedNormalEvents
+		fun event() = SyncFeedEntry(id, "Chapter", "41", 1, true, title, 0, java.util.UUID.randomUUID().toString())
+		val first = event()
+		val next = event()
+		val cleared = event()
+		val sql = database.openHelper.writableDatabase
+		try {
+			settings.syncedNormalEvents = setOf(next.eventId, cleared.eventId)
+			logs.insert(cleared.toEntity())
+			logs.clear(0)
+			val remote = listOf(first, next, cleared)
+			val deleted = logs.deletions().intersect(settings.syncedNormalEvents)
+			assertEquals(setOf(cleared.eventId), deleted)
+			assertEquals(listOf(first, next), SyncMerger.mergeFeed(emptyList(), remote, deleted))
+			// Model an explicit deletion committed after the batch starts and before the next entry.
+			sql.execSQL("""CREATE TEMP TRIGGER delete_next AFTER INSERT ON track_logs
+				WHEN NEW.event_id='${first.eventId}' BEGIN
+				INSERT INTO feed_deletions(identity) VALUES ('${next.eventId}'); END""")
+			drive.applyToDatabase(SyncSnapshot(feed = remote), false, setOf(SyncContent.FEED))
+			assertEquals(listOf(first.eventId), logs.findAllForSync().map { it.eventId })
+			assertEquals(settings.syncedNormalEvents, logs.deletions().toSet())
+		} finally {
+			sql.execSQL("DROP TRIGGER IF EXISTS temp.delete_next")
+			settings.syncedNormalEvents = old
 		}
 	}
 

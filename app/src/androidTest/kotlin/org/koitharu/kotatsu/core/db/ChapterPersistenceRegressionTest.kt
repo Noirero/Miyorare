@@ -110,6 +110,7 @@ import org.koitharu.kotatsu.details.ui.pager.ChapterSortMode
 import org.koitharu.kotatsu.tracker.data.TrackEntity
 import org.koitharu.kotatsu.tracker.data.TrackLogEntity
 import org.koitharu.kotatsu.tracker.domain.CheckNewChaptersUseCase
+import org.koitharu.kotatsu.tracker.domain.FeedAction
 import org.koitharu.kotatsu.tracker.domain.GetTracksUseCase
 import org.koitharu.kotatsu.tracker.domain.SmartUpdatePolicy
 import org.koitharu.kotatsu.tracker.domain.TrackingRepository
@@ -385,15 +386,18 @@ class ChapterPersistenceRegressionTest {
 			val sql = database.openHelper.writableDatabase
 			sql.execSQL("CREATE TRIGGER fail_second BEFORE DELETE ON track_logs WHEN OLD.id = 2 BEGIN SELECT RAISE(ABORT, 'test failure'); END")
 			val selection = linkedSetOf(1L, 99L, 2L)
-			val failure = runCatching { repository.removeLogs(selection) }.exceptionOrNull()
+			val failure = runCatching { repository.removeLogs(selection, FeedAction.Normal) }.exceptionOrNull()
 			assertTrue(failure is android.database.sqlite.SQLiteException)
+			assertTrue(dao.deletions().isEmpty())
 			assertEquals(listOf(1L, 2L, 3L), dao.findAllForManga(manga.id).map { it.id })
 			sql.execSQL("DROP TRIGGER fail_second")
-			val undo = checkNotNull(repository.removeLogs(selection))
+			val undo = checkNotNull(repository.removeLogs(selection, FeedAction.Normal))
+			assertEquals(2, dao.deletions().size)
 			assertEquals(listOf(3L), dao.findAllForManga(manga.id).map { it.id })
-			assertNull(repository.removeLogs(selection))
+			assertNull(repository.removeLogs(selection, FeedAction.Normal))
 			dao.insert(row(2, "replacement"))
 			undo.reverse()
+			assertEquals(1, dao.deletions().size)
 			assertEquals(false, dao.findById(1)?.isUnread)
 			assertEquals("replacement", dao.findById(2)?.chapters)
 			assertEquals("entry 3", dao.findById(3)?.chapters)
@@ -467,7 +471,7 @@ class ChapterPersistenceRegressionTest {
 				mangaId = normal.id, chapters = "Imported entry", chapterIds = "999", createdAt = 1L, isUnread = false,
 			))
 			assertEquals(121, allLogs().size)
-			val undo = checkNotNull(repository.removeLog(importedId))
+			val undo = checkNotNull(repository.removeLogs(setOf(importedId), FeedAction.Normal))
 			assertNull(dao.findById(importedId))
 			undo.reverse()
 			assertEquals(121, allLogs().size)
@@ -488,7 +492,7 @@ class ChapterPersistenceRegressionTest {
 			assertEquals(100, repository.getNewChaptersCount(privateManga.id, FavouriteSpace.PRIVATE))
 
 			// A blocked write must not advance the tracker or duplicate its delta on retry.
-			dao.clear()
+			dao.clear(0)
 			while (dao.physicalSize() < 120) {
 				dao.insert(TrackLogEntity(mangaId = privateManga.id, chapters = "protected", createdAt = 1, isUnread = true, space = 1))
 			}
@@ -581,7 +585,7 @@ class ChapterPersistenceRegressionTest {
 			assertEquals(4, database.getTracksDao().findNewChapters(normal.id))
 			assertNull(database.getHistoryDao().findIncludingDeleted(normal.id))
 
-			val undo = checkNotNull(database.updateFeedReadState(setOf(1L, 2L), read = true))
+			val undo = checkNotNull(database.updateFeedReadState(setOf(1L, 2L), read = true, FeedAction.Normal))
 			assertTrue(normalIds(20, safeUnread).isEmpty())
 			assertEquals(listOf(3L), privateIds(unreadOnly))
 			assertEquals(0, database.getTracksDao().findNewChapters(normal.id))

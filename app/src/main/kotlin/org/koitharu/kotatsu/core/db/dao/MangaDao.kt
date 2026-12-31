@@ -580,9 +580,17 @@ abstract class MangaDao {
 	@Delete
 	abstract suspend fun delete(subjects: Collection<MangaEntity>)
 
+	// A missing file is not a request to delete its Feed through the manga foreign key.
+	@Query("""DELETE FROM manga WHERE manga_id IN (:ids) AND source = :source
+		AND NOT EXISTS(SELECT 1 FROM tracks WHERE tracks.manga_id = manga.manga_id AND feed_space = 1)
+		AND NOT EXISTS(SELECT 1 FROM track_logs WHERE track_logs.manga_id = manga.manga_id)
+		AND NOT EXISTS(SELECT 1 FROM feed_counters WHERE feed_counters.manga_id = manga.manga_id)""")
+	abstract suspend fun cleanupMissingLocal(ids: List<Long>, source: String)
+
 	@Query(
 		"""
 		DELETE FROM manga WHERE NOT EXISTS(SELECT * FROM history WHERE history.manga_id == manga.manga_id)
+			AND NOT EXISTS(SELECT 1 FROM tracks WHERE tracks.manga_id = manga.manga_id AND feed_space = 1)
 			AND NOT EXISTS(SELECT 1 FROM track_logs WHERE track_logs.manga_id = manga.manga_id)
 			AND NOT EXISTS(SELECT 1 FROM feed_counters WHERE feed_counters.manga_id = manga.manga_id)
 			AND NOT EXISTS(SELECT * FROM favourites WHERE favourites.manga_id == manga.manga_id)
