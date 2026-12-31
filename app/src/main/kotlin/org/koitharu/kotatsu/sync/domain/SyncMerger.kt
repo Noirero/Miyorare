@@ -185,11 +185,10 @@ object SyncMerger {
 		)
 
 	fun mergeTracks(local: List<SyncTrack>, remote: List<SyncTrack>): List<SyncTrack> =
-		mergeBy(local, remote, key = { it.mangaId }, timestamp = { it.lastCheckTime })
+		mergeBy(local.filter { it.isNormal() }, remote.filter { it.isNormal() }, key = { it.mangaId }, timestamp = { it.lastCheckTime })
 
 	/**
-	 * Feed ids are local-only. Events are instead identified by manga plus their normalized chapter
-	 * titles, so the same update detected independently on two devices still becomes one row.
+	 * Only merge a verified Normal event with the same stable identity.
 	 */
 	fun mergeFeed(
 		local: List<SyncFeedEntry>,
@@ -199,12 +198,16 @@ object SyncMerger {
 	): List<SyncFeedEntry> {
 		val merged = LinkedHashMap<String, SyncFeedEntry>(local.size + remote.size)
 		for (item in local + remote) {
+			if (!item.isNormal()) continue
 			val key = feedIdentity(item)
 			val existing = merged[key]
+			if (existing != null && existing.mangaId != item.mangaId) continue
 			merged[key] = if (existing == null) {
 				item
 			} else {
 				SyncFeedEntry(
+					eventId = item.eventId,
+					space = 0,
 					mangaId = existing.mangaId,
 					chapters = existing.chapters,
 					chapterIds = when {
@@ -230,21 +233,7 @@ object SyncMerger {
 		return merged.values.toList()
 	}
 
-	fun feedIdentity(item: SyncFeedEntry): String = feedIdentity(item.mangaId, item.chapters)
-
-	fun feedIdentity(mangaId: Long, chapters: String): String = buildString {
-		append(mangaId)
-		append(':')
-		append(
-			chapters.lineSequence()
-				.map(String::trim)
-				.filter(String::isNotEmpty)
-				.map(String::lowercase)
-				.distinct()
-				.sorted()
-				.joinToString("\n"),
-		)
-	}
+	fun feedIdentity(item: SyncFeedEntry): String = item.eventId
 
 	fun mergeStats(local: List<StatsBackup>, remote: List<StatsBackup>): List<StatsBackup> =
 		mergeBy(local, remote, key = { it.mangaId to it.startedAt }, timestamp = { it.startedAt })
@@ -353,7 +342,7 @@ object SyncMerger {
 	 * Folding is associative enough for this purpose — ties are vanishingly rare across duplicates.
 	 */
 	fun combine(snapshots: List<SyncSnapshot>): SyncSnapshot? =
-		snapshots.map { upgradeCategorySets(it.normalJourneyOnly()) }.reduceOrNull(::mergeSnapshots)
+		snapshots.map { upgradeCategorySets(it.normalFeedOnly().normalJourneyOnly()) }.reduceOrNull(::mergeSnapshots)
 
 	private fun mergeSnapshots(a: SyncSnapshot, b: SyncSnapshot): SyncSnapshot {
 		val config = when {

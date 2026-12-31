@@ -1,6 +1,7 @@
 package org.koitharu.kotatsu.core.db
 
 import androidx.room.Room
+import kotlinx.coroutines.flow.first
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.test.runTest
@@ -24,6 +25,94 @@ class MangaDatabaseTest {
 
 	private val context = InstrumentationRegistry.getInstrumentation().targetContext
 	private val migrations = getDatabaseMigrations(context)
+
+	@Test
+	fun upgradeFrom59RetriesAfterInterruptedWriteAndConservesFeed() = runTest {
+		val dir = java.nio.file.Files.createTempDirectory(context.noBackupFilesDir.toPath(), "feed-test").toFile()
+		val file = dir.resolve("kotatsu-db")
+		val isolated = agentFor(dir)
+		fun open() = Room.databaseBuilder(context, MangaDatabase::class.java, file.path)
+			.addMigrations(*getDatabaseMigrations(isolated)).build()
+		try {
+			val fixture = open()
+			try {
+				val sql = fixture.openHelper.writableDatabase
+				for (table in listOf("feed_counters", "feed_quarantine", "feed_deletions", "track_logs", "tracks")) {
+					sql.execSQL("DROP TABLE $table")
+				}
+				sql.execSQL("""CREATE TABLE tracks(manga_id INTEGER NOT NULL PRIMARY KEY, last_chapter_id INTEGER NOT NULL,
+					chapters_new INTEGER NOT NULL, last_check_time INTEGER NOT NULL, last_chapter_date INTEGER NOT NULL,
+					last_result INTEGER NOT NULL, last_error TEXT, FOREIGN KEY(manga_id) REFERENCES manga(manga_id) ON DELETE CASCADE)""")
+				sql.execSQL("""CREATE TABLE track_logs(id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, manga_id INTEGER NOT NULL,
+					chapters TEXT NOT NULL, chapter_ids TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, unread INTEGER NOT NULL,
+					FOREIGN KEY(manga_id) REFERENCES manga(manga_id) ON DELETE CASCADE)""")
+				sql.execSQL("CREATE INDEX index_track_logs_manga_id ON track_logs(manga_id)")
+				sql.execSQL("""INSERT INTO manga(manga_id,title,url,public_url,rating,nsfw,cover_url,source)
+					VALUES (1,'Fixture','/fixture','/fixture',0,0,'','FIXTURE')""")
+				sql.execSQL("""INSERT INTO history(manga_id,created_at,updated_at,chapter_id,page,scroll,percent,deleted_at,chapters,space)
+					VALUES (1,2,3,41,5,0,0,0,6,0)""")
+				sql.execSQL("INSERT INTO tracks VALUES(1,41,37,3,2,1,NULL)")
+				sql.execSQL("INSERT INTO track_logs VALUES(8,1,'same','41',1,1),(9,1,'same','41',1,0)")
+				sql.execSQL("CREATE TRIGGER fail_feed BEFORE UPDATE ON tracks BEGIN SELECT RAISE(ABORT,'interrupt'); END")
+				sql.execSQL("PRAGMA user_version = 59")
+			} finally {
+				fixture.close()
+			}
+			val interrupted = open()
+			try {
+				assertTrue(runCatching { interrupted.openHelper.writableDatabase }.isFailure)
+			} finally {
+				interrupted.close()
+			}
+			val recovery = dir.listFiles().orEmpty().first { it.resolve("verified").isFile }.resolve("database")
+			for (source in listOf(file, recovery)) {
+				android.database.sqlite.SQLiteDatabase.openDatabase(source.path, null, 0).use { db ->
+					assertEquals(59, db.version)
+					db.rawQuery("SELECT chapters_new FROM tracks", null).use { check(it.moveToFirst()); assertEquals(37, it.getInt(0)) }
+					db.rawQuery("SELECT COUNT(*) FROM sqlite_master WHERE name='feed_counters'", null).closeAfterReading()
+					if (source == file) db.execSQL("DROP TRIGGER fail_feed")
+				}
+			}
+			repeat(2) {
+				val db = open()
+				try {
+					val dao = db.getTrackLogsDao()
+					assertEquals(0, dao.count())
+					assertEquals(0, dao.observeUnreadCount().first())
+					assertTrue(dao.observeAll(20, emptySet()).first().isEmpty())
+					assertTrue(dao.observeAllPrivate(20, emptySet()).first().isEmpty())
+					assertTrue(dao.findAllForSync().isEmpty() && dao.findFirstForBackup(10).isEmpty())
+					assertTrue(db.getTracksDao().findAllForSync().isEmpty() && db.getTracksDao().findFirstForBackup(10).isEmpty())
+					assertEquals(0, db.getTracksDao().findNewChapters(1))
+					assertEquals(0, db.getTracksDao().findNewChapters(1, 1))
+					dao.clear()
+					dao.gc()
+					dao.trim(0)
+					db.getTracksDao().clearCounters()
+					db.getMangaDao().cleanup(emptySet())
+					val rows = dao.findAllForManga(1)
+					assertEquals(listOf("legacy:8", "legacy:9"), rows.map { it.eventId })
+					assertEquals(listOf(true, false), rows.map { it.isUnread })
+					assertTrue(rows.all { it.space == -1 && it.chapters == "same" && it.chapterIds == "41" && it.createdAt == 1L })
+					assertEquals(41L, db.getHistoryDao().find(1)?.chapterId)
+					db.openHelper.writableDatabase.query("SELECT count FROM feed_counters WHERE space=-1").use {
+						check(it.moveToFirst()); assertEquals(37, it.getInt(0))
+					}
+				} finally {
+					db.close()
+				}
+			}
+			val staged = dir.resolve("projected")
+			agentFor(dir).prepareNormalCopy(file, dir.resolve("scratch"), staged)
+			android.database.sqlite.SQLiteDatabase.openDatabase(staged.path, null, 0).use { db ->
+				for (table in listOf("tracks", "track_logs", "feed_counters", "feed_quarantine", "feed_deletions")) {
+					db.rawQuery("SELECT COUNT(*) FROM $table", null).closeAfterReading()
+				}
+			}
+		} finally {
+			dir.deleteRecursively()
+		}
+	}
 
 	@Test
 	fun versions() {

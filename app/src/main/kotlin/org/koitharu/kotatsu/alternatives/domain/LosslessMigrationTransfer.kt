@@ -16,7 +16,6 @@ import org.koitharu.kotatsu.parsers.model.MangaChapter
 import org.koitharu.kotatsu.reader.ui.config.MangaReaderProfileStore
 import org.koitharu.kotatsu.scrobbling.common.data.ScrobblingEntity
 import org.koitharu.kotatsu.tracker.data.TrackEntity
-import org.koitharu.kotatsu.tracker.data.TrackLogEntity
 import java.io.File
 import javax.inject.Inject
 
@@ -206,6 +205,7 @@ class LosslessMigrationTransfer @Inject constructor(
 				lastChapterDate = track.lastChapterDate,
 				lastResult = track.lastResult,
 				lastError = track.lastError,
+				feedSpace = track.feedSpace,
 			)
 		}
 		val targetTrack = tracksDao.find(newId)
@@ -284,21 +284,13 @@ class LosslessMigrationTransfer @Inject constructor(
 
 	private suspend fun migrateTrackLogs(plan: Plan) {
 		val dao = database.getTrackLogsDao()
+		database.getTracksDao().rekeyProtectedCounters(plan.oldManga.id, plan.newManga.id)
 		for (source in dao.findAllForManga(plan.oldManga.id)) {
 			val chapterIds = source.chapterIds.split('\n').joinToString("\n") { raw ->
 				val id = raw.toLongOrNull() ?: return@joinToString raw
 				if (id == 0L) raw else mappedChapterId(plan.chapterTargets, id, "new-chapter feed log").toString()
 			}
-			dao.insert(
-				TrackLogEntity(
-					id = source.id,
-					mangaId = plan.newManga.id,
-					chapters = source.chapters,
-					chapterIds = chapterIds,
-					createdAt = source.createdAt,
-					isUnread = source.isUnread,
-				),
-			)
+			dao.rekey(source.id, plan.newManga.id, chapterIds)
 		}
 	}
 

@@ -15,6 +15,7 @@ import org.koitharu.kotatsu.core.util.MultiMutex
 import org.koitharu.kotatsu.core.util.ext.printStackTraceDebug
 import org.koitharu.kotatsu.core.util.ext.toInstantOrNull
 import org.koitharu.kotatsu.history.data.HistoryRepository
+import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.local.data.LocalMangaRepository
 import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.parsers.util.findById
@@ -38,32 +39,33 @@ class CheckNewChaptersUseCase @Inject constructor(
 
 	private val mutex = MultiMutex<Long>()
 
-	suspend operator fun invoke(manga: Manga): MangaUpdates = mutex.withLock(manga.id) {
+	suspend operator fun invoke(manga: Manga, space: FavouriteSpace = FavouriteSpace.NORMAL): MangaUpdates = mutex.withLock(manga.id) {
 		if (!settings.isTrackerEnabled) {
 			return@withLock MangaUpdates.Failure(manga = manga, error = null)
 		}
 		repository.updateTracks()
-		val tracking = repository.getTrackOrNull(manga) ?: return@withLock MangaUpdates.Failure(
+		val tracking = repository.getTrackOrNull(manga, space) ?: return@withLock MangaUpdates.Failure(
 			manga = manga,
 			error = null,
 		)
-		invokeImpl(tracking)
+		invokeImpl(tracking, space, automatic = false)
 	}
 
 	suspend operator fun invoke(track: MangaTracking): MangaUpdates = mutex.withLock(track.manga.id) {
 		// A queued worker snapshot may predate a Details or reader update under this same lock.
-		val current = repository.getTrackOrNull(track.manga)
+		val space = repository.automaticSpace(track.manga.id) ?: return@withLock MangaUpdates.Failure(track.manga, null)
+		val current = repository.getTrackOrNull(track.manga, space)
 			?: return@withLock MangaUpdates.Failure(manga = track.manga, error = null)
-		invokeImpl(current)
+		invokeImpl(current, space, automatic = true)
 	}
 
-	suspend operator fun invoke(manga: Manga, currentChapterId: Long) = mutex.withLock(manga.id) {
+	suspend operator fun invoke(manga: Manga, currentChapterId: Long, space: FavouriteSpace) = mutex.withLock(manga.id) {
 		runCatchingCancellable {
 			repository.updateTracks()
 			val details = getFullManga(manga).let {
 				if (mangaDataRepository.isScanlatorsMerged(manga.id)) it.withMergedBranches() else it
 			}
-			var track = repository.getTrackOrNull(manga) ?: return@withLock
+			var track = repository.getTrackOrNull(manga, space) ?: return@withLock
 			val branch = checkNotNull(details.chapters?.findById(currentChapterId)).branch
 			val chapters = details.getChapters(branch)
 			if (!track.isEmpty()) {
@@ -71,8 +73,8 @@ class CheckNewChaptersUseCase @Inject constructor(
 				// re-baselined below without ever reaching the updates feed
 				val unseen = chapters.takeLastWhile { x -> x.id != track.lastChapterId }
 				if (unseen.isNotEmpty() && unseen.size < chapters.size) {
-					repository.saveUpdates(MangaUpdates.Success(details, branch, unseen, isValid = true))
-					track = repository.getTrackOrNull(manga) ?: return@withLock
+					if (!repository.saveUpdates(MangaUpdates.Success(details, branch, unseen, isValid = true), space)) return@withLock
+					track = repository.getTrackOrNull(manga, space) ?: return@withLock
 				}
 			}
 			val chapterIndex = chapters.indexOfFirst { x -> x.id == currentChapterId }
@@ -90,25 +92,25 @@ class CheckNewChaptersUseCase @Inject constructor(
 					else -> track.newChapters
 				},
 			)
-			repository.mergeWith(tracking)
+			repository.mergeWith(tracking, space)
 		}.onFailure { e ->
 			e.printStackTraceDebug()
 		}.isSuccess
 	}
 
-	private suspend fun invokeImpl(track: MangaTracking): MangaUpdates {
+	private suspend fun invokeImpl(track: MangaTracking, space: FavouriteSpace, automatic: Boolean): MangaUpdates {
 		val startedAt = SystemClock.elapsedRealtime()
 		return runCatchingCancellable {
 			val isMerged = mangaDataRepository.isScanlatorsMerged(track.manga.id)
 			val details = getFullManga(track.manga).let { if (isMerged) it.withMergedBranches() else it }
-			val branch = if (isMerged) null else getBranch(details, track.lastChapterId)
+			val branch = if (isMerged) null else getBranch(details, track.lastChapterId, space)
 			compare(track, details, branch)
 		}.getOrElse { error ->
 			MangaUpdates.Failure(
 				manga = track.manga,
 				error = error,
 			)
-		}.also { updates ->
+		}.let { updates ->
 			if (!track.manga.isLocal) {
 				val latency = SystemClock.elapsedRealtime() - startedAt
 				when (updates) {
@@ -118,12 +120,16 @@ class CheckNewChaptersUseCase @Inject constructor(
 					}
 				}
 			}
-			repository.saveUpdates(updates)
+			val accepted = repository.saveUpdates(updates, space, automatic)
+			// The worker only publishes successful Normal updates (notification and auto-download).
+			if (!accepted || (automatic && space == FavouriteSpace.PRIVATE)) {
+				MangaUpdates.Success(track.manga, null, emptyList(), isValid = false)
+			} else updates
 		}
 	}
 
-	private suspend fun getBranch(manga: Manga, trackChapterId: Long): String? {
-		historyRepository.getOne(manga)?.let {
+	private suspend fun getBranch(manga: Manga, trackChapterId: Long, space: FavouriteSpace): String? {
+		historyRepository.getOne(manga, space)?.let {
 			manga.chapters?.findById(it.chapterId)
 		}?.let {
 			return it.branch

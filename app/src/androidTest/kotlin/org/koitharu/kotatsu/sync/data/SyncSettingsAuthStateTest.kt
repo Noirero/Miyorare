@@ -206,6 +206,18 @@ class SyncSettingsAuthStateTest {
 	}
 
 	@Test
+	fun normalFeedBaselineIsSeparateFromOldKeysAndClearedOnSignOut() {
+		val settings = SyncSettings(context)
+		settings.lastSyncedFeedIds = setOf("old:chapter")
+		assertTrue(settings.syncedNormalEvents.isEmpty())
+		settings.syncedNormalEvents = setOf("event")
+		assertEquals(setOf("event"), SyncSettings(context).syncedNormalEvents)
+		assertEquals(setOf("old:chapter"), settings.lastSyncedFeedIds)
+		settings.clearAccount()
+		assertTrue(SyncSettings(context).syncedNormalEvents.isEmpty())
+	}
+
+	@Test
 	fun browserUpgradeRequiresGoogleSignInAndPreservesSyncState() {
 		val first = SyncSettings(context)
 		first.accountEmail = "reader@example.com"

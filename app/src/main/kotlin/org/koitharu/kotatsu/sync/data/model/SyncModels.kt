@@ -49,15 +49,14 @@ data class SyncSnapshot(
 
 	companion object {
 
-		// Older clients cannot round-trip Journey provenance. They must reject this snapshot.
-		const val SCHEMA_VERSION = 6
+		// v6 would drop Feed ownership and merge distinct events by chapter title.
+		const val SCHEMA_VERSION = 7
 	}
 }
 
 /**
  * A visible entry in the new-chapters feed. Local database ids are deliberately not synced because
- * they are auto-generated independently on every device. [mangaId] plus the normalized [chapters]
- * list is the stable cross-device identity used by the merger.
+ * they are auto-generated independently on every device. Missing provenance is unassigned.
  */
 @Serializable
 class SyncFeedEntry(
@@ -67,7 +66,14 @@ class SyncFeedEntry(
 	@SerialName("created_at") val createdAt: Long,
 	@SerialName("unread") val isUnread: Boolean,
 	@SerialName("manga") val manga: MangaBackup,
+	@SerialName("space") val space: Int = -1,
+	@SerialName("event_id") val eventId: String = "",
 ) {
+	fun isNormal() = space == 0 && mangaId == manga.id && eventId.matches(EVENT_ID)
+
+	companion object {
+		val EVENT_ID = Regex("[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}")
+	}
 
 	constructor(entity: TrackLogEntity, manga: MangaBackup) : this(
 		mangaId = entity.mangaId,
@@ -76,6 +82,8 @@ class SyncFeedEntry(
 		createdAt = entity.createdAt,
 		isUnread = entity.isUnread,
 		manga = manga,
+		space = entity.space,
+		eventId = entity.eventId,
 	)
 
 	fun toEntity(id: Long = 0L) = TrackLogEntity(
@@ -85,6 +93,8 @@ class SyncFeedEntry(
 		chapterIds = chapterIds,
 		createdAt = createdAt,
 		isUnread = isUnread,
+		space = space,
+		eventId = eventId,
 	)
 }
 
@@ -98,7 +108,9 @@ class SyncTrack(
 	@SerialName("last_result") val lastResult: Int,
 	@SerialName("last_error") val lastError: String? = null,
 	@SerialName("manga") val manga: MangaBackup,
+	@SerialName("space") val space: Int = -1,
 ) {
+	fun isNormal() = space == 0 && mangaId == manga.id && newChapters >= 0
 
 	constructor(entity: TrackEntity, manga: MangaBackup) : this(
 		mangaId = entity.mangaId,
@@ -109,6 +121,7 @@ class SyncTrack(
 		lastResult = entity.lastResult,
 		lastError = entity.lastError,
 		manga = manga,
+		space = entity.feedSpace,
 	)
 
 	fun toEntity() = TrackEntity(
@@ -119,6 +132,7 @@ class SyncTrack(
 		lastChapterDate = lastChapterDate,
 		lastResult = lastResult,
 		lastError = lastError,
+		feedSpace = space,
 	)
 }
 

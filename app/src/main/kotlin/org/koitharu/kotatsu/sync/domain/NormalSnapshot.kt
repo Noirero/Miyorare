@@ -8,6 +8,12 @@ import org.koitharu.kotatsu.sync.data.model.SyncConfig
 import org.koitharu.kotatsu.sync.data.model.SyncFavouriteDeletion
 import org.koitharu.kotatsu.sync.data.model.SyncSnapshot
 
+internal fun SyncSnapshot.normalFeedOnly(blocked: Set<Long> = emptySet()): SyncSnapshot {
+	val logs = feed.filter { schemaVersion == SyncSnapshot.SCHEMA_VERSION && it.isNormal() && it.mangaId !in blocked }
+	val counters = tracks.filter { schemaVersion == SyncSnapshot.SCHEMA_VERSION && it.isNormal() && it.mangaId !in blocked }
+	return if (logs.size == feed.size && counters.size == tracks.size) this else copy(feed = logs, tracks = counters)
+}
+
 /** Restore deletion keys before category remapping, conflict resolution and retention checks. */
 internal fun SyncSnapshot.expandFavouriteDeletions(): SyncSnapshot {
 	if (favouriteDeletions.isEmpty()) return this
@@ -83,5 +89,5 @@ internal fun Json.encodeDrivePayload(
 	privateOnly: Set<Long>,
 	privateCache: Set<Long> = emptySet(),
 ): ByteArray = encodeToString(
-	SyncSnapshot.serializer(), snapshot.scrubPrivateOnly(privateOnly, privateCache).forDrive(),
+	SyncSnapshot.serializer(), snapshot.normalFeedOnly(privateOnly).scrubPrivateOnly(privateOnly, privateCache).forDrive(),
 ).encodeToByteArray()

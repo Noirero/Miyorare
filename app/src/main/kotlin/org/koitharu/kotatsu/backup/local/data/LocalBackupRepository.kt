@@ -84,7 +84,7 @@ import org.koitharu.kotatsu.reader.data.TapGridSettings
 import org.koitharu.kotatsu.sync.data.model.SyncFeedEntry
 import org.koitharu.kotatsu.sync.data.model.SyncMangaPrefs
 import org.koitharu.kotatsu.sync.data.model.SyncTrack
-import org.koitharu.kotatsu.sync.domain.SyncMerger
+import org.koitharu.kotatsu.tracker.data.HeldFeedRow
 import java.io.InputStream
 import java.io.InputStreamReader
 import java.io.OutputStream
@@ -1155,9 +1155,10 @@ class LocalBackupRepository @Inject constructor(
 	private suspend fun ZipOutputStream.writeFeed() {
 		putNextEntry(ZipEntry(BackupSection.FEED.entryName))
 		try {
-			write("{\"tracks\":")
+			// Previous readers skip unknown keys. Never give them unscoped rows to import.
+			write("{\"tracks_v2\":")
 			writeJsonArrayPayload(dumpFeedTracks(), serializer())
-			write(",\"logs\":")
+			write(",\"logs_v2\":")
 			writeJsonArrayPayload(dumpFeedLogs(), serializer())
 			write("}")
 		} finally {
@@ -1176,7 +1177,9 @@ class LocalBackupRepository @Inject constructor(
 			if (batch.isEmpty()) break
 			val mangaById = mangaDao.findByIds(batch.map { it.mangaId }).associateBy { it.manga.id }
 			batch.forEach { entity ->
-				mangaById[entity.mangaId]?.let { emit(SyncTrack(entity, MangaBackup(it))) }
+				if (tracksDao.canExport(entity.mangaId)) {
+					mangaById[entity.mangaId]?.let { emit(SyncTrack(entity, MangaBackup(it))) }
+				}
 			}
 			afterMangaId = batch.last().mangaId
 		}
@@ -1192,7 +1195,9 @@ class LocalBackupRepository @Inject constructor(
 			if (batch.isEmpty()) break
 			val mangaById = mangaDao.findByIds(batch.map { it.mangaId }.distinct()).associateBy { it.manga.id }
 			batch.forEach { entity ->
-				mangaById[entity.mangaId]?.let { emit(SyncFeedEntry(entity, MangaBackup(it))) }
+				if (database.getTracksDao().canExport(entity.mangaId)) {
+					mangaById[entity.mangaId]?.let { emit(SyncFeedEntry(entity, MangaBackup(it))) }
+				}
 			}
 			afterId = batch.last().id
 		}
@@ -1232,27 +1237,42 @@ class LocalBackupRepository @Inject constructor(
 	): CompositeResult {
 		var result = CompositeResult.EMPTY
 		val logsDao = database.getTrackLogsDao()
-		val existingLogs = logsDao.findAllForSync()
-			.mapTo(HashSet()) { SyncMerger.feedIdentity(it.mangaId, it.chapters) }
+		var trackIndex = 0
+		var logIndex = 0
 		val reader = JsonReader(InputStreamReader(input, Charsets.UTF_8))
 		return try {
 			reader.beginObject()
 			while (reader.hasNext()) {
-				when (reader.nextName()) {
-					"tracks" -> reader.readJsonArrayBatches(serializer<SyncTrack>()) { batch ->
-						result += batch.asSequence().restoreMangaToDb(
+				when (val key = reader.nextName()) {
+					"tracks", "tracks_v2" -> reader.readJsonArrayBatches(serializer<SyncTrack>()) { batch ->
+						val normal = batch.filter { row ->
+							val index = trackIndex++
+							val allowed = key == "tracks_v2" && row.isNormal() &&
+								database.getTracksDao().canExport(row.mangaId)
+							if (!allowed) logsDao.hold(HeldFeedRow.archive("track", index, json.encodeToString(SyncTrack.serializer(), row)))
+							allowed
+						}
+						result += normal.asSequence().restoreMangaToDb(
 							restoredMangaIds = restoredMangaIds,
 							onBatchProcessed = onBatchProcessed,
 							mangaOf = { it.manga },
 							validateIdentity = { item, manga ->
 								requireMangaReference("FEED_TRACK", manga.id, item.mangaId)
 							},
-						) { item -> getTracksDao().upsert(item.toEntity()) }
+						) { item ->
+							val dao = getTracksDao()
+							check(dao.canExport(item.mangaId) && dao.find(item.mangaId)?.feedSpace != 1)
+							dao.upsert(item.toEntity())
+						}
 					}
-					"logs" -> reader.readJsonArrayBatches(serializer<SyncFeedEntry>()) { batch ->
-						val unique = batch.asSequence()
-							.filter { existingLogs.add(SyncMerger.feedIdentity(it)) }
-							.toList()
+					"logs", "logs_v2" -> reader.readJsonArrayBatches(serializer<SyncFeedEntry>()) { batch ->
+						val unique = batch.filter { row ->
+							val index = logIndex++
+							val allowed = key == "logs_v2" && row.isNormal() &&
+								database.getTracksDao().canExport(row.mangaId)
+							if (!allowed) logsDao.hold(HeldFeedRow.archive("log", index, json.encodeToString(SyncFeedEntry.serializer(), row)))
+							allowed
+						}
 						if (unique.isNotEmpty()) {
 							result += unique.asSequence().restoreMangaToDb(
 								restoredMangaIds = restoredMangaIds,
@@ -1261,7 +1281,13 @@ class LocalBackupRepository @Inject constructor(
 								validateIdentity = { item, manga ->
 									requireMangaReference("FEED_LOG", manga.id, item.mangaId)
 								},
-							) { item -> logsDao.insert(item.toEntity()) }
+							) { item ->
+								check(getTracksDao().canExport(item.mangaId))
+								if (logsDao.findEvent(item.eventId) == null) {
+									logsDao.insert(item.toEntity())
+									logsDao.undoDeletion(item.eventId)
+								}
+							}
 						} else {
 							onBatchProcessed(batch.size)
 						}
