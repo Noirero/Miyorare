@@ -3,6 +3,7 @@ package org.koitharu.kotatsu.list.ui.config
 import android.os.Parcelable
 import kotlinx.parcelize.Parcelize
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
+import org.koitharu.kotatsu.favourites.domain.FavouriteContentType
 
 sealed interface ListConfigSection : Parcelable {
 
@@ -16,6 +17,7 @@ sealed interface ListConfigSection : Parcelable {
 	data class Favorites(
 		val categoryId: Long,
 		val space: FavouriteSpace = FavouriteSpace.NORMAL,
+		val searchType: FavouriteContentType? = null,
 	) : ListConfigSection
 
 	@Parcelize

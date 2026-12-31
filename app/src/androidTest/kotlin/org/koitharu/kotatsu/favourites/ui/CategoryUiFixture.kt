@@ -46,6 +46,7 @@ internal class CategoryUiFixture(private val instrumentation: Instrumentation) {
 		captureFile("onboarding_install_id")
 		captureFile("favourites_private_shelf_filter")
 		captureFile(FavouriteDisplayPreferences.PRIVATE_MENU_SET_FILE)
+		captureFile(FavouriteDisplayPreferences.PRIVATE_DISPLAY_FILE)
 	}
 
 	fun acknowledgeRelease(store: WhatsNewStateStore) = synchronized(store) {

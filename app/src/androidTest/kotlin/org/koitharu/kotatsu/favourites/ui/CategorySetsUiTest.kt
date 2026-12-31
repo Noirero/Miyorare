@@ -143,6 +143,7 @@ class CategorySetsUiTest {
 
 	@After fun restoreFixture() {
 		try {
+			if (::display.isInitialized) runBlocking { display.awaitPrivateWrites() }
 			fixture?.restore()
 		} finally {
 			originalUnlock?.let { initial ->
@@ -175,8 +176,9 @@ class CategorySetsUiTest {
 			for (space in FavouriteSpace.entries) display.setMenuSetCollapsed(space, false)
 			settings.isOnboardingCompleted = true
 			settings.setMiyorareDesignStyle(org.koitharu.kotatsu.core.prefs.MiyorareDesignStyle.MODERN)
-			display.setShowCategoryTabs(FavouriteContentType.MANGA, true)
-			display.setShowCategoryTabs(FavouriteContentType.NOVEL, true)
+			for (space in FavouriteSpace.entries) for (type in FavouriteContentType.entries) {
+				display.setShowCategoryTabs(type, true, space)
+			}
 			settings.isAllFavouritesVisible = true
 			settings.mainNavItems = listOf(NavItem.FAVORITES, NavItem.UPDATED, NavItem.HISTORY, NavItem.EXPLORE)
 			for (space in FavouriteSpace.entries) {
@@ -692,11 +694,18 @@ class CategorySetsUiTest {
 		}
 	}
 
-	@Test fun localListModeUsesItsExistingPreferenceAndUpdatesTheList() {
+	@Test fun localLayoutUpdatesTheListWithoutChangingPrivateOrGlobalPreferences() {
 		val previousGlobal = settings.listMode
 		val previousLocal = settings.favoritesListMode
+		val type = FavouriteContentType.MANGA
+		val normal = FavouriteSpace.NORMAL
+		val privateLayout = display.current(type, FavouriteSpace.PRIVATE)
+		val mainMode = display.current(type).listMode
 		settings.listMode = ListMode.COVER_ONLY
 		settings.favoritesListMode = ListMode.GRID
+		types.setShelfFilter(normal, FavouriteShelfFilter.MANGA)
+		display.setLocalListMode(type, ListMode.GRID, normal)
+		display.setLocalGridColumns(type, null, normal)
 		types.setLastCategoryId(FavouriteContentType.MANGA, LOCAL_FAVOURITES_CATEGORY_ID, FavouriteSpace.NORMAL)
 		try {
 			ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java)).use { scenario ->
@@ -716,10 +725,18 @@ class CategorySetsUiTest {
 						settings, types, display,
 					)
 					assertEquals(ListMode.GRID, config.listMode)
+					assertNull(config.gridColumns)
+					config.gridColumns = 4
+					config.gridSize = 125
 					config.listMode = ListMode.LIST
 				}
-				await { local.get()?.listMode?.value == ListMode.LIST }
-				assertEquals(ListMode.LIST, settings.favoritesListMode)
+				await {
+					local.get()?.listMode?.value == ListMode.LIST &&
+						local.get()?.gridColumns?.value == 4 && local.get()?.gridScale?.value == 1.25f
+				}
+				assertEquals(privateLayout, display.current(type, FavouriteSpace.PRIVATE))
+				assertEquals(mainMode, display.current(type).listMode)
+				assertEquals(ListMode.GRID, settings.favoritesListMode)
 				assertEquals(ListMode.COVER_ONLY, settings.listMode)
 			}
 		} finally {
@@ -1186,6 +1203,29 @@ class CategorySetsUiTest {
 					revealed
 				}
 			}
+			val otherLayouts = display.state(other).value
+			scenario.onActivity {
+				config.showCategoryCounts = false
+				config.showCategoryTabs = false
+			}
+			val label = AtomicReference<String>()
+			await {
+				scenario.onActivity {
+					val picker = it.findViewById<TextView>(R.id.button_category_picker)
+					if (picker.isShown) label.set(picker.text.toString())
+				}
+				!label.get().isNullOrBlank()
+			}
+			scenario.onActivity { config.showCategoryCounts = true }
+			await {
+				var updated = false
+				scenario.onActivity {
+					val picker = it.findViewById<TextView>(R.id.button_category_picker)
+					updated = picker.isShown && picker.text.toString() != label.get()
+				}
+				updated
+			}
+			assertEquals(otherLayouts, display.state(other).value)
 		}
 	}
 

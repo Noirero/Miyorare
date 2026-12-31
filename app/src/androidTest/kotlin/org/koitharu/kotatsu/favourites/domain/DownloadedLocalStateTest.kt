@@ -191,6 +191,10 @@ class DownloadedLocalStateTest {
 	private lateinit var savedPrefs: Map<String, *>
 	private lateinit var savedLibraryPrefs: Map<String, Map<String, *>>
 	private lateinit var savedRepairPrefs: Map<String, *>
+	private val layoutFile get() = File(context.noBackupFilesDir, FavouriteDisplayPreferences.PRIVATE_DISPLAY_FILE)
+	private var previousLayout: ByteArray? = null
+	private val filterFile get() = File(context.noBackupFilesDir, "favourites_private_shelf_filter")
+	private var previousFilter: ByteArray? = null
 	private val ids = HashSet<Long>()
 
 	@Before fun setUp() = runBlocking {
@@ -200,6 +204,8 @@ class DownloadedLocalStateTest {
 		savedLibraryPrefs = listOf(
 			"favourite_content_types", "normal_favourite_category_memory", "favourite_set_navigation",
 		).associateWith { context.getSharedPreferences(it, Context.MODE_PRIVATE).all.toMap() }
+		previousLayout = layoutFile.takeIf { it.exists() }?.readBytes()
+		previousFilter = filterFile.takeIf { it.exists() }?.readBytes()
 		hiltRule.inject()
 		db.clearAllTables()
 		// The cache directory can use Android's /data/user/0 alias, while ownership persists canonical
@@ -222,11 +228,17 @@ class DownloadedLocalStateTest {
 		contentType.setSelectedType(FavouriteContentType.MANGA, FavouriteSpace.NORMAL)
 		display.setListMode(FavouriteContentType.MANGA, ListMode.GRID)
 		display.setShowDownloaded(FavouriteContentType.MANGA, true)
+		display.setListMode(FavouriteContentType.MANGA, ListMode.GRID, FavouriteSpace.PRIVATE)
+		display.setShowDownloaded(FavouriteContentType.MANGA, true, FavouriteSpace.PRIVATE)
+		display.setShowUnread(FavouriteContentType.MANGA, true, FavouriteSpace.PRIVATE)
 		quickFilters.clear(FavouriteContentType.MANGA)
 	}
 
 	@After fun tearDown() = runBlocking {
 		instrumentation.runOnMainSync { viewModels.clear() }
+		display.awaitPrivateWrites()
+		previousLayout?.let { layoutFile.writeBytes(it) } ?: check(!layoutFile.exists() || layoutFile.delete())
+		previousFilter?.let { filterFile.writeBytes(it) } ?: check(!filterFile.exists() || filterFile.delete())
 		for (id in ids) index.delete(id)
 		for ((name, snapshot) in savedLibraryPrefs) {
 			val prefs = context.getSharedPreferences(name, Context.MODE_PRIVATE)
@@ -291,13 +303,128 @@ class DownloadedLocalStateTest {
 				settings, contentType, display,
 			)
 			assertTrue(config.isLocalFavouritesSection)
-			val newMode = if (general == ListMode.GRID) ListMode.LIST else ListMode.GRID
+			val active = contentType.selectedType(space).value
+			val legacy = settings.favoritesListMode
+			val other = display.current(active)
+			val newMode = if (config.listMode == ListMode.GRID) ListMode.LIST else ListMode.GRID
 			config.listMode = newMode
-			assertEquals(newMode, settings.favoritesListMode)
+			config.gridColumns = 5
+			config.gridSize = 115
+			val layout = display.current(active, space)
+			assertEquals(newMode, layout.localListMode)
+			assertEquals(5, layout.localGridColumns)
+			assertEquals(115, layout.localGridSize)
+			assertEquals(other, display.current(active))
+			assertEquals(legacy, settings.favoritesListMode)
 			assertEquals(general, settings.listMode)
 		} finally {
 			select(original)
 			prefs.restore(before)
+		}
+	}
+
+	@Test fun displayUpgradeCopiesBothTypesOnceAndKeepsPrivateOutOfSettings() = runBlocking {
+		IsolatedPreferencesContext(context).use { isolated ->
+			val prefs = isolated.defaultPreferences
+			val app = AppSettings(isolated)
+			val types = FavouriteContentTypeStore(isolated)
+			types.awaitPrivateRestore()
+			val space = FavouriteSpace.PRIVATE
+			val manga = FavouriteContentType.MANGA
+			val novel = FavouriteContentType.NOVEL
+			app.favoritesListMode = ListMode.LIST
+			app.gridSize = 115
+			prefs.edit(commit = true) {
+				putString("favourites_display_manga_list_mode", "COVER_ONLY")
+				putInt("favourites_display_manga_grid_size", 120)
+				putInt("favourites_display_novel_grid_columns", 5)
+			}
+			fun reopen() = FavouriteDisplayPreferences(isolated, app, types)
+			val first = reopen()
+			val seed = first.state(space).value
+			assertEquals(first.state(FavouriteSpace.NORMAL).value, seed)
+			assertEquals(ListMode.COVER_ONLY, seed.getValue(manga).listMode)
+			assertEquals(120, seed.getValue(manga).gridSize)
+			assertEquals(ListMode.LIST, seed.getValue(manga).localListMode)
+			assertEquals(115, seed.getValue(manga).localGridSize)
+			assertNull(seed.getValue(manga).localGridColumns)
+			assertEquals(5, seed.getValue(novel).gridColumns)
+			first.setGridColumns(novel, 2)
+			first.setGridSize(manga, 90)
+			val layouts = reopen()
+			assertEquals(seed, layouts.state(space).value)
+			val before = app.getAllValues()
+			val sheet = ListConfigViewModel(
+				SavedStateHandle(mapOf(AppRouter.KEY_LIST_SECTION to ListConfigSection.Favorites(0L, space, novel))),
+				app, types, layouts,
+			)
+			with(sheet) {
+				listMode = ListMode.DETAILED_LIST
+				gridColumns = 4
+				gridSize = 130
+				isTitleOverCover = false
+				isGridSpacingIncreased = true
+				showDownloaded = false
+				showUnread = false
+				showLocalSource = false
+				showLanguage = false
+				showContinueReading = true
+				showCategoryTabs = false
+				showCategoryCounts = false
+			}
+			layouts.awaitPrivateWrites()
+			val expected = seed.getValue(novel).copy(
+				listMode = ListMode.DETAILED_LIST, gridColumns = 4, gridSize = 130,
+				titleOverCover = false, gridSpacingIncreased = true, showDownloaded = false,
+				showUnread = false, showLocalSource = false, showLanguage = false,
+				showContinueReading = true, showCategoryTabs = false, showCategoryCounts = false,
+			)
+			assertEquals(expected, layouts.current(novel, space))
+			assertEquals(seed.getValue(manga), layouts.current(manga, space))
+			assertEquals(before, app.getAllValues())
+			app.upsertAll(mapOf("favourites_display_novel_grid_columns" to 6))
+			val restarted = reopen()
+			assertEquals(6, restarted.current(novel).gridColumns)
+			assertEquals(expected, restarted.current(novel, space))
+			assertEquals(seed.getValue(manga), restarted.current(manga, space))
+		}
+	}
+
+	@Test fun emptyShelvesObserveOnlyTheirOwnLayoutAcrossSpaceAndTypeSwitches() = runBlocking {
+		val normal = FavouriteSpace.NORMAL
+		val vault = FavouriteSpace.PRIVATE
+		val manga = FavouriteContentType.MANGA
+		val novel = FavouriteContentType.NOVEL
+		contentType.awaitPrivateRestore()
+		for (space in FavouriteSpace.entries) {
+			contentType.setShelfFilter(space, FavouriteShelfFilter.BOTH)
+			withTimeout(5_000) { contentType.shelfFilter(space).first { it == FavouriteShelfFilter.BOTH } }
+			contentType.setSelectedType(manga, space)
+			display.setGridColumns(manga, 3, space)
+			display.setGridColumns(novel, 2, space)
+		}
+		val main = favouritesViewModel(space = normal, storeKey = "normal")
+		val privateList = favouritesViewModel(space = vault, storeKey = "private")
+		for (model in listOf(main, privateList)) {
+			model.awaitContent("Empty shelf") { it.lastOrNull() is EmptyState }
+		}
+		withTimeout(10_000) {
+			contentType.activateSpace(vault)
+			display.setGridColumns(manga, 5, vault)
+			privateList.gridColumns.first { it == 5 }
+			assertEquals(3, main.gridColumns.value)
+			contentType.activateSpace(normal)
+			display.setGridColumns(manga, 4, normal)
+			main.gridColumns.first { it == 4 }
+			assertEquals(5, privateList.gridColumns.value)
+			contentType.activateSpace(vault)
+			contentType.setSelectedType(novel, vault)
+			privateList.gridColumns.first { it == 2 }
+			display.setGridSize(novel, 135, vault)
+			privateList.gridScale.first { it == 1.35f }
+			contentType.setSelectedType(manga, vault)
+			privateList.gridColumns.first { it == 5 }
+			assertEquals(4, main.gridColumns.value)
 		}
 	}
 

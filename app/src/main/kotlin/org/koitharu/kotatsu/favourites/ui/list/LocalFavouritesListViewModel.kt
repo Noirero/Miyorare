@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -28,7 +29,6 @@ import org.koitharu.kotatsu.core.prefs.observeAsFlow
 import org.koitharu.kotatsu.details.data.DetailsNavigationCache
 import org.koitharu.kotatsu.favourites.data.EXTRA_FAVOURITE_SPACE
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
-import org.koitharu.kotatsu.favourites.domain.FavouriteContentType
 import org.koitharu.kotatsu.favourites.domain.FavouriteContentTypeStore
 import org.koitharu.kotatsu.favourites.domain.FavouriteDisplayPreferences
 import org.koitharu.kotatsu.favourites.domain.FavouriteUnreadCounter
@@ -99,8 +99,18 @@ class LocalFavouritesListViewModel @Inject constructor(
 			lastSearchQuery,
 		)
 
-	override val listMode = settings.observeAsFlow(AppSettings.KEY_LIST_MODE_FAVORITES) { favoritesListMode }
-		.stateIn(viewModelScope + Dispatchers.Default, SharingStarted.Eagerly, settings.favoritesListMode)
+	private val shelfType = contentTypeStore.selectedType(favouriteSpace)
+	private val displayOptions = combine(shelfType, displayPreferences.state(favouriteSpace)) { type, state ->
+		state.getValue(type)
+	}.distinctUntilChanged()
+
+	private val initialDisplay = displayPreferences.current(shelfType.value, favouriteSpace)
+	override val listMode = displayOptions.map { it.localListMode }
+		.stateIn(viewModelScope, SharingStarted.Eagerly, initialDisplay.localListMode)
+	override val gridScale = displayOptions.map { it.localGridSize / 100f }
+		.stateIn(viewModelScope, SharingStarted.Eagerly, initialDisplay.localGridSize / 100f)
+	override val gridColumns = displayOptions.map { it.localGridColumns }
+		.stateIn(viewModelScope, SharingStarted.Eagerly, initialDisplay.localGridColumns)
 
 	val pinnedIds: StateFlow<List<Long>> = settings.observeAsFlow(
 		AppSettings.KEY_FAVORITES_PINNED + pinnedPreferenceId,
@@ -109,13 +119,6 @@ class LocalFavouritesListViewModel @Inject constructor(
 		SharingStarted.Eagerly,
 		settings.getPinnedFavourites(pinnedPreferenceId),
 	)
-
-	private val displayOptions = combine(
-		contentTypeStore.selectedType(favouriteSpace),
-		displayPreferences.state,
-	) { type, state ->
-		state.getValue(if (favouriteSpace == FavouriteSpace.NORMAL) FavouriteContentType.MANGA else type)
-	}.distinctUntilChanged()
 
 	private val pagingState = combine(pinnedIds, limit) { pinned, pageLimit -> pinned to pageLimit }
 
@@ -132,7 +135,8 @@ class LocalFavouritesListViewModel @Inject constructor(
 		searchQuery,
 		pagingState,
 		displayOptions,
-	) { itemsWithSkipped, mode, query, paging, display ->
+	) { itemsWithSkipped, _, query, paging, display ->
+		val mode = display.localListMode
 		val (items, skippedFolders, visibility) = itemsWithSkipped
 		val (filter, hideNsfw) = visibility
 		val (pinned, pageLimit) = paging

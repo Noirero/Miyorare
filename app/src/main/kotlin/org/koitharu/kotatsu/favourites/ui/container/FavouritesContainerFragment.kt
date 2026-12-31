@@ -169,6 +169,7 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 	private var isActionModeActive = false
 	private val spaceQuery get() = queryFor(viewModel.favouriteSpace)
 	private val shelfType get() = contentTypeStore.selectedType(viewModel.favouriteSpace)
+	private val shelfLayout get() = displayPreferences.current(shelfType.value, viewModel.favouriteSpace)
 	internal var openLocalOnAttach = false
 	private var displayedContentType: FavouriteContentType? = null
 	private var pendingCategoryRestore: PendingCategoryRestore? = null
@@ -378,7 +379,7 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 		val adapter = FavouritesContainerAdapter(
 			fragment = this,
 			showCategoryCounts = {
-				displayPreferences.current(shelfType.value).showCategoryCounts
+				shelfLayout.showCategoryCounts
 			},
 			onListCommitted = ::onCategoriesCommitted,
 			runProgrammaticPageChange = ::runProgrammaticPageChange,
@@ -503,11 +504,11 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 		viewModel.categories.filterNotNull().observe(viewLifecycleOwner, adapter)
 		viewModel.isEmpty.observe(viewLifecycleOwner, ::onEmptyStateChanged)
 		shelfType.observe(viewLifecycleOwner, ::onContentTypeChanged)
-		displayPreferences.state.observe(viewLifecycleOwner) {
-			applyCategoryNavigation(displayPreferences.current(shelfType.value))
+		displayPreferences.state(space).observe(viewLifecycleOwner) {
+			applyCategoryNavigation(shelfLayout)
 		}
 		displayPreferences.categoryNavigationMode.observe(viewLifecycleOwner) {
-			applyCategoryNavigation(displayPreferences.current(shelfType.value))
+			applyCategoryNavigation(shelfLayout)
 		}
 		visualEffectPreferences.level.observe(viewLifecycleOwner, ::applyVisualFoundation)
 		addMenuProvider(
@@ -767,7 +768,7 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 			(activity as? MainActivity)?.updateSharedSearchBarHint(this, hint)
 			if (activity !is MainActivity) activity?.findViewById<SearchBar>(R.id.search_bar)?.hint = hint
 		}
-		applyCategoryNavigation(displayPreferences.current(type))
+		applyCategoryNavigation(displayPreferences.current(type, viewModel.favouriteSpace))
 	}
 
 	private fun runProgrammaticPageChange(block: () -> Unit) {
@@ -847,7 +848,7 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 			}
 		}
 		if (binding.pager.scrollState == ViewPager2.SCROLL_STATE_IDLE) updateWorkPages(binding.pager.currentItem)
-		applyCategoryNavigation(displayPreferences.current(shelfType.value))
+		applyCategoryNavigation(shelfLayout)
 		PerformanceDiagnostics.milestone(this, "favourites_set_tabs_committed")
 		if (PerformanceDiagnostics.enabled) {
 			logPagerDiagnostic(
@@ -870,15 +871,13 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 			toggleContentType.isVisible = true
 			privateHubContainer.isVisible = isPrivate
 		}
-		applyCategoryNavigation(displayPreferences.current(shelfType.value))
+		applyCategoryNavigation(shelfLayout)
 	}
 
 	private fun applyCategoryNavigation(options: FavouriteDisplayPreferences.Options) {
 		val binding = viewBinding ?: return
 		val hasCategories = categories.isNotEmpty()
 		val hasMultipleCategories = categories.size > 1
-		// Category navigation is a shared Favourites capability. Private obeys the same user preference
-		// as Normal; only the data source and privacy boundary differ.
 		binding.tabs.isVisible = hasMultipleCategories && !isEmptyState && options.showCategoryTabs
 		binding.buttonCategoryPicker.isVisible = !isEmptyState && hasCategories && !options.showCategoryTabs
 		for (index in 0 until binding.tabs.tabCount) {
@@ -1111,7 +1110,7 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 	}
 
 	private fun updateCategoryPickerLabel(
-		options: FavouriteDisplayPreferences.Options = displayPreferences.current(shelfType.value),
+		options: FavouriteDisplayPreferences.Options = shelfLayout,
 	) {
 		val binding = viewBinding ?: return
 		val item = categories.getOrNull(binding.pager.currentItem) ?: categories.firstOrNull() ?: return
@@ -1130,7 +1129,7 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 	private fun showCategoryPicker() {
 		if (!displayPreferences.categoryNavigationMode.value.allowsTap) return
 		val binding = viewBinding ?: return
-		val options = displayPreferences.current(shelfType.value)
+		val options = shelfLayout
 		val menuTabs = lastCommittedTabs ?: return
 		PopupMenu(requireContext(), binding.buttonCategoryPicker).apply {
 			categories.forEachIndexed { index, item ->

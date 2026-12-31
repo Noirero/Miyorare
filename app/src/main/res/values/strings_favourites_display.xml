@@ -1,5 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+	<string name="favourites_automatic_columns">Fit columns to screen width</string>
+	<string name="favourites_layout_normal">Normal · %1$s</string>
+	<string name="favourites_layout_private">Private · %1$s</string>
+	<string name="favourites_layout_save_failed">Could not save the Private layout. Changes may be lost when the app restarts.</string>
 	<string name="favourites_items_per_row">Items per row</string>
 	<string name="favourites_card_information">Card information</string>
 	<string name="favourites_show_downloaded">Downloaded</string>

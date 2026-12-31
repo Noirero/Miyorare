@@ -48,7 +48,10 @@ import org.koitharu.kotatsu.core.ui.sheet.SheetSegmentedSelector
 import org.koitharu.kotatsu.core.ui.sheet.SheetSwitchRow
 import org.koitharu.kotatsu.core.util.ext.consume
 import org.koitharu.kotatsu.databinding.SheetListModeBinding
+import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.favourites.domain.FavouriteCategoryNavigationMode
+import org.koitharu.kotatsu.favourites.domain.FavouriteContentType
+import org.koitharu.kotatsu.favourites.domain.FavouriteDisplayPreferences
 import org.koitharu.kotatsu.settings.compose.MiyorareTheme
 import javax.inject.Inject
 import kotlin.math.roundToInt
@@ -103,10 +106,11 @@ class ListConfigBottomSheet : BaseAdaptiveSheet<SheetListModeBinding>() {
 	@Composable
 	private fun Content() {
 		val filter = viewModel.shelfFilter?.collectAsState()?.value
+		val type = viewModel.selectedType?.collectAsState()?.value
 		Column {
 			if (filter != null) FavouriteShelfPicker(filter, viewModel::setShelfFilter)
 			// A shelf change can switch the layout settings while this sheet remains open.
-			key(filter) { LayoutOptions() }
+			key(filter, type) { LayoutOptions() }
 		}
 	}
 
@@ -116,7 +120,10 @@ class ListConfigBottomSheet : BaseAdaptiveSheet<SheetListModeBinding>() {
 		var isTitleOverCover by remember { mutableStateOf(viewModel.isTitleOverCover) }
 		var isGridSpacingIncreased by remember { mutableStateOf(viewModel.isGridSpacingIncreased) }
 		var gridSize by remember { mutableFloatStateOf(viewModel.gridSize.toFloat()) }
-		var gridColumns by remember { mutableFloatStateOf(viewModel.gridColumns.toFloat()) }
+		var automaticColumns by remember { mutableStateOf(viewModel.gridColumns == null) }
+		var gridColumns by remember {
+			mutableFloatStateOf((viewModel.gridColumns ?: FavouriteDisplayPreferences.DEFAULT_GRID_COLUMNS).toFloat())
+		}
 		var showDownloaded by remember { mutableStateOf(viewModel.showDownloaded) }
 		var showUnread by remember { mutableStateOf(viewModel.showUnread) }
 		var showLocalSource by remember { mutableStateOf(viewModel.showLocalSource) }
@@ -128,11 +135,17 @@ class ListConfigBottomSheet : BaseAdaptiveSheet<SheetListModeBinding>() {
 		var isGroupingEnabled by remember { mutableStateOf(viewModel.isGroupingEnabled) }
 		val isGroupingAvailable = viewModel.isGroupingAvailable
 		val isGridMode = mode == ListMode.GRID || mode == ListMode.COVER_ONLY
-		val useModernFavouritesLayout = viewModel.isFavouriteSection &&
+		val useModernFavouritesLayout = viewModel.usesFavouriteCoverOptions && !automaticColumns &&
 			settings.miyorareDesignStyle == MiyorareDesignStyle.MODERN
+		val layoutScope = viewModel.space?.let { space ->
+			stringResource(
+				if (space == FavouriteSpace.PRIVATE) R.string.favourites_layout_private else R.string.favourites_layout_normal,
+				stringResource(if (viewModel.favouriteType == FavouriteContentType.NOVEL) R.string.content_type_novel else R.string.content_type_manga),
+			)
+		}
 
 		Column(modifier = Modifier.padding(bottom = 16.dp)) {
-			SheetSection(title = stringResource(R.string.list_mode)) {
+			SheetSection(title = stringResource(R.string.list_mode), value = layoutScope) {
 				SheetSegmentedSelector(
 					options = LIST_MODES.map { (_, labelRes, iconRes) ->
 						SheetSegment(label = stringResource(labelRes), icon = painterResource(iconRes))
@@ -153,6 +166,17 @@ class ListConfigBottomSheet : BaseAdaptiveSheet<SheetListModeBinding>() {
 				exit = shrinkVertically() + fadeOut(),
 			) {
 				Column {
+					if (viewModel.isLocalFavouritesSection) {
+						SheetSwitchRow(
+							icon = painterResource(R.drawable.ic_grid),
+							title = stringResource(R.string.favourites_automatic_columns),
+							checked = automaticColumns,
+							onCheckedChange = {
+								automaticColumns = it
+								viewModel.gridColumns = if (it) null else gridColumns.roundToInt()
+							},
+						)
+					}
 					if (useModernFavouritesLayout) {
 						FavouritesLayoutSizeControls(
 							gridColumns = gridColumns,
@@ -166,7 +190,7 @@ class ListConfigBottomSheet : BaseAdaptiveSheet<SheetListModeBinding>() {
 								viewModel.gridSize = it.roundToInt()
 							},
 						)
-					} else if (viewModel.isFavouriteSection) {
+					} else if (viewModel.usesFavouriteCoverOptions && !automaticColumns) {
 						SheetSection(
 							title = stringResource(R.string.favourites_items_per_row),
 							value = gridColumns.roundToInt().toString(),
@@ -203,7 +227,7 @@ class ListConfigBottomSheet : BaseAdaptiveSheet<SheetListModeBinding>() {
 							viewModel.isGridSpacingIncreased = it
 						},
 					)
-					if (!useModernFavouritesLayout && !viewModel.isLocalFavouritesSection) {
+					if (!useModernFavouritesLayout) {
 						SheetSection(
 							title = stringResource(R.string.grid_size),
 							value = "${gridSize.roundToInt()}%",
@@ -222,7 +246,7 @@ class ListConfigBottomSheet : BaseAdaptiveSheet<SheetListModeBinding>() {
 				}
 			}
 
-			if (viewModel.isFavouriteSection) {
+			if (viewModel.usesFavouriteCoverOptions) {
 				Spacer(Modifier.height(8.dp))
 				SheetSection(title = stringResource(R.string.favourites_card_information)) {}
 				SheetSwitchRow(
@@ -270,7 +294,8 @@ class ListConfigBottomSheet : BaseAdaptiveSheet<SheetListModeBinding>() {
 						viewModel.showContinueReading = it
 					},
 				)
-
+			}
+			if (viewModel.isFavouriteSection) {
 				Spacer(Modifier.height(8.dp))
 				val categoryNavigationModes = FavouriteCategoryNavigationMode.entries
 				val categoryNavigationLabels = categoryNavigationModes.map { navigationMode ->

@@ -302,14 +302,14 @@ class FavouritesListViewModel @Inject constructor(
 
 	private val activeDisplayOptions = combine(
 		shelfType,
-		displayPreferences.state,
+		displayPreferences.state(favouriteSpace),
 	) { type, state -> state.getValue(type) }.distinctUntilChanged()
 
 	private val displayState = combine(
 		searchQuery.filterNotNull(),
 		shelfType,
 		effectiveListLimit,
-		displayPreferences.state,
+		displayPreferences.state(favouriteSpace),
 		fromBottom,
 	) { query, type, pageLimit, preferences, bottom ->
 		DisplayState(query, type, pageLimit, preferences.getValue(type), bottom)
@@ -364,7 +364,7 @@ class FavouritesListViewModel @Inject constructor(
 		.stateIn(
 			viewModelScope + Dispatchers.Default,
 			SharingStarted.Eagerly,
-			displayPreferences.current(shelfType.value).listMode,
+			displayPreferences.current(shelfType.value, favouriteSpace).listMode,
 		)
 
 	override val gridScale: StateFlow<Float> = activeDisplayOptions
@@ -372,7 +372,7 @@ class FavouritesListViewModel @Inject constructor(
 		.stateIn(
 			viewModelScope + Dispatchers.Default,
 			SharingStarted.Eagerly,
-			displayPreferences.current(shelfType.value).gridSize / 100f,
+			displayPreferences.current(shelfType.value, favouriteSpace).gridSize / 100f,
 		)
 
 	override val gridColumns: StateFlow<Int?> = activeDisplayOptions
@@ -380,7 +380,7 @@ class FavouritesListViewModel @Inject constructor(
 		.stateIn(
 			viewModelScope + Dispatchers.Default,
 			SharingStarted.Eagerly,
-			displayPreferences.current(shelfType.value).gridColumns,
+			displayPreferences.current(shelfType.value, favouriteSpace).gridColumns,
 		)
 
 	val sortOrder: StateFlow<ListSortOrder?> = when (categoryId) {
