@@ -310,9 +310,6 @@ class SettingsSearchHelper @Inject constructor(
             group(sectionCrumbs, R.string.settings_group_on_device_files) { crumbs ->
                 addItem(AppSettings.KEY_LOCAL_MANGA_DIRS, R.string.local_manga_directories, breadcrumbs = crumbs, fragmentClass = DownloadsSettingsFragment::class.java)
             }
-            group(sectionCrumbs, R.string.notifications) { crumbs ->
-                addItem(AppSettings.KEY_PRIVATE_DOWNLOAD_NOTIFICATION_DETAILS, R.string.private_download_notification_details, R.string.private_download_notification_details_summary, crumbs, DownloadsSettingsFragment::class.java)
-            }
             group(sectionCrumbs, R.string.download_performance) { crumbs ->
                 addItem("downloads_performance_mode", R.string.download_performance_mode, breadcrumbs = crumbs, fragmentClass = DownloadsSettingsFragment::class.java)
                 addItem(DownloadPerformanceSettings.KEY_PARALLEL_SOURCES, R.string.parallel_downloads, breadcrumbs = crumbs, fragmentClass = DownloadsSettingsFragment::class.java)
