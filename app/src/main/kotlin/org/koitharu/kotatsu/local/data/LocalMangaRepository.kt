@@ -35,6 +35,7 @@ import org.koitharu.kotatsu.core.util.ext.withChildren
 import org.koitharu.kotatsu.core.util.ext.toZipUri
 import org.koitharu.kotatsu.download.domain.DownloadDestinationStore
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
+import org.koitharu.kotatsu.favourites.data.VERIFIED_DOWNLOAD
 import org.koitharu.kotatsu.favourites.domain.FavouriteDownloadOwnershipIndex
 import org.koitharu.kotatsu.favourites.domain.FavouritesRepository
 import org.koitharu.kotatsu.local.data.index.LocalMangaIndex
@@ -361,11 +362,14 @@ class LocalMangaRepository @Inject constructor(
 			allowUnmanaged = space == FavouriteSpace.NORMAL && !download)
 	}
 
-	suspend fun delete(manga: Manga, space: FavouriteSpace = FavouriteSpace.NORMAL): Boolean = exhentaiRemovalMutex.withLock {
+	suspend fun delete(
+		manga: Manga, space: FavouriteSpace = FavouriteSpace.NORMAL, beforeDelete: (suspend () -> Unit)? = null,
+	): Boolean = exhentaiRemovalMutex.withLock {
 		val file = manga.url.toUri().toFile()
 		// Local IDs may refer to the same physical archive (or an enclosing directory).
 		// A preceding confirmed removal must not be reported as another successful delete.
 		if (!canAccessLocal(file, space, removing = true)) return@withLock false
+		beforeDelete?.invoke()
 		val result = file.deleteAwait()
 		if (result) {
 			clearDeletedMangaState(file)
@@ -374,6 +378,7 @@ class LocalMangaRepository @Inject constructor(
 	}
 
 	private suspend fun clearDeletedMangaState(file: File) {
+		database.getExhentaiPresenceDao().deleteByPath(file.canonicalPath)
 		localMangaIndex.removeExactPaths(setOf(file.absolutePath, file.canonicalPath))
 		favouriteDownloadOwnershipIndex.removePath(file)
 		localStorageChanges.emit(null)
@@ -538,9 +543,11 @@ class LocalMangaRepository @Inject constructor(
 		local: LocalManga,
 		cleanupEmptyLegacyParent: Boolean = false,
 		confirmedRemoteMangaId: Long? = null,
+		beforeDelete: (suspend () -> Unit)? = null,
 	): Boolean = exhentaiRemovalMutex.withLock {
 		val file = local.file.canonicalFile
 		// A preceding confirmed removal may have consumed this physical target.
+		beforeDelete?.invoke()
 		if (!file.isFile || !file.deleteAwait()) return@withLock false
 		val indexed = localMangaIndex.findIndexedPath(local.manga.id)?.canonicalFile
 		if (indexed == file) localMangaIndex.delete(local.manga.id)
@@ -663,6 +670,73 @@ class LocalMangaRepository @Inject constructor(
 		// XML evidence identifies a gallery for reading, never file ownership or an arbitrary
 		// winner among multiple distinct copies in EN/ALL. No title-only online status.
 		metadataCandidates.values.singleOrNull()
+	}
+
+	/**
+	 * Details and Reader may use an indexed copy in the selected destination even if the other
+	 * library downloaded it. Keep this separate from worker completion, aliases and deletion.
+	 */
+	internal suspend fun destinationReadCopy(remote: Manga, space: FavouriteSpace): LocalManga? = withContext(Dispatchers.IO) {
+		if (remote.isLocal || remote.chapters.isNullOrEmpty()) return@withContext null
+		val owners = database.getFavouriteDownloadIndexDao().findEntries(listOf(remote.id))
+		val paths = owners.sortedByDescending { it.space == space.dbValue }.map { it.path } +
+			listOfNotNull(database.getLocalMangaIndexDao().findPath(remote.id)) + verifiedPaths(remote, space)
+		val ids = remote.chapters.orEmpty().mapTo(HashSet()) { it.id }
+		for (path in paths.distinct()) {
+			val file = File(path)
+			if (!acceptsDestinationRead(remote, space, file)) continue
+			val local = findSavedMangaAtPath(remote, file, rememberIdentity = false) ?: continue
+			val boundary = downloadDestinationStore.physicalBoundary(space, forDownloads = true) ?: continue
+			val linked = local.manga.chapters.orEmpty().filter { chapter ->
+				if (chapter.id !in ids || chapter.source != LocalMangaSource) return@filter false
+				val uri = chapter.url.toUri()
+				val base = uri.path?.let(::File) ?: return@filter false
+				val artifact = if (base == file && file.isDirectory) {
+					File(file, uri.fragment ?: return@filter false)
+				} else base
+				(artifact == file || artifact.parentFile == file) && artifact.isFile &&
+					boundary.allowsFile(artifact, owned = true)
+			}
+			if (linked.isNotEmpty() && acceptsDestinationRead(remote, space, file)) {
+				return@withContext local.copy(manga = local.manga.copy(chapters = linked))
+			}
+		}
+		null
+	}
+
+	private suspend fun verifiedPaths(remote: Manga, space: FavouriteSpace): List<String> {
+		val root = downloadDestinationStore.effectiveRoot(space)?.absoluteFile?.normalize()?.path ?: return emptyList()
+		return database.getExhentaiPresenceDao().findPaths(VERIFIED_DOWNLOAD, root, remote.id)
+	}
+
+	internal suspend fun acceptsDestinationRead(remote: Manga, space: FavouriteSpace, file: File): Boolean {
+		val root = downloadDestinationStore.effectiveRoot(space) ?: return false
+		val downloads = File(root, LocalMangaOutput.DOWNLOADS_DIR_NAME)
+		val path = file.absoluteFile.normalize().toPath()
+		val folder = downloads.absoluteFile.normalize().toPath()
+		if (path == folder || !path.startsWith(folder)) return false
+		val boundary = downloadDestinationStore.physicalBoundary(space, forDownloads = true) ?: return false
+		if (!boundary.allowsFile(file, owned = true)) return false
+		val paths = listOf(file.absolutePath, runCatching { file.canonicalPath }.getOrNull() ?: return false).distinct()
+		val owners = database.getFavouriteDownloadIndexDao().findEntriesByPaths(paths)
+		if (owners.none { it.mangaId == remote.id } && database.getLocalMangaIndexDao().findPath(remote.id) !in paths &&
+			verifiedPaths(remote, space).none { it in paths }) return false
+		// A physical Local row may accompany the canonical remote ID. Reject a different remote.
+		val sources = database.getMangaDao().findSourceNamesByIds((owners.map { it.mangaId } + remote.id).distinct())
+		if (sources.any { it.source != LocalMangaSource.name &&
+				(it.mangaId != remote.id || it.source != remote.source.name) }) return false
+		val members = if (space == FavouriteSpace.NORMAL) database.getFavouritesDao().findMembershipIds(listOf(remote.id))
+			else database.getPrivateFavouritesDao().findMembershipIds(listOf(remote.id))
+		if (remote.id !in members) return false
+		if (file.isDirectory) {
+			val index = File(file, LocalMangaOutput.ENTRY_NAME_INDEX)
+			if (index.exists()) {
+				if (!boundary.allowsFile(index, owned = true)) return false
+				val info = runCatching { MangaIndex.read(index)?.getMangaInfo() }.getOrNull() ?: return false
+				if (info.id != remote.id || info.source.name != remote.source.name) return false
+			}
+		}
+		return root == downloadDestinationStore.effectiveRoot(space)
 	}
 
 	/** Check before parsing or registering an alias. A matching title or a global index hit is only a hint. */
@@ -941,7 +1015,7 @@ class LocalMangaRepository @Inject constructor(
 		return true
 	}
 
-	fun getRawListAsFlow(incomplete: () -> Unit = {}): Flow<LocalManga> = channelFlow {
+	fun getRawListAsFlow(roots: Collection<File>, incomplete: () -> Unit): Flow<LocalManga> = channelFlow {
 		val queue = Channel<File>(FILE_SCAN_QUEUE_CAPACITY)
 		val dispatcher = Dispatchers.IO.limitedParallelism(MAX_PARALLELISM)
 		repeat(MAX_PARALLELISM) {
@@ -957,7 +1031,7 @@ class LocalMangaRepository @Inject constructor(
 			}
 		}
 		try {
-			for (file in LocalDownloadScanner.scan(storageManager.getReadableDirs()) { incomplete() }) queue.send(file)
+			for (file in LocalDownloadScanner.scan(roots) { incomplete() }) queue.send(file)
 		} finally {
 			queue.close()
 		}

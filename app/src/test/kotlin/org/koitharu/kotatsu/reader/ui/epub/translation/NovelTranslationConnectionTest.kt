@@ -7,8 +7,11 @@ import java.net.ServerSocket
 import java.net.SocketTimeoutException
 import java.net.UnknownServiceException
 import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.runBlocking
 import okhttp3.Cache
 import okhttp3.Call
@@ -16,10 +19,12 @@ import okhttp3.EventListener
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
+import okhttp3.Request
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -164,6 +169,80 @@ class NovelTranslationConnectionTest {
 				assertTrue(readingThread.get() != null && readingThread.get() !== caller)
 			}
 			serving.await()
+		}
+	}
+
+	@Test fun cancellingAfterHeadersClosesTheUnfinishedCatalogBody() = runBlocking {
+		val reading = CompletableDeferred<Call>()
+		val client = OkHttpClient.Builder().proxy(Proxy.NO_PROXY).eventListener(object : EventListener() {
+			override fun responseBodyStart(call: Call) {
+				reading.complete(call)
+			}
+		}).build().aiTranslationClient()
+		ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
+			server.soTimeout = 5000
+			val closed = async(Dispatchers.IO) {
+				server.accept().use { socket ->
+					socket.soTimeout = 5000
+					val input = socket.getInputStream().bufferedReader()
+					while (!input.readLine().isNullOrEmpty()) Unit
+					socket.getOutputStream().apply {
+						write("HTTP/1.1 200 OK\r\nContent-Length: 300\r\n\r\n{".toByteArray())
+						flush()
+					}
+					input.read()
+				}
+			}
+			val result = async {
+				client.fetchTranslationModels("http://127.0.0.1:${server.localPort}/models".toHttpUrl(), key)
+			}
+			val call = withTimeout(5000) { reading.await() }
+			result.cancelAndJoin()
+			assertTrue(call.isCanceled())
+			assertEquals(-1, closed.await())
+		}
+	}
+
+	@Test fun claudeRequiresCompletedTextAndHidesPartialReplies() {
+		fun parse(body: String) = runCatching {
+			Response.Builder().request(Request.Builder().url(base).build()).protocol(Protocol.HTTP_1_1)
+				.code(200).message("fixture").body(body.toResponseBody()).build().use { it.readClaudeTranslation() }
+		}
+		val complete = """{"stop_reason":"end_turn","content":[{"type":"thinking","text":"hidden"},
+			{"type":"text","text":"one "},{"type":"text","text":"two"}]}"""
+		assertEquals("one two", parse(complete).getOrThrow())
+		for (reason in listOf("max_tokens", "refusal", "tool_use", "pause_turn")) {
+			val error = parse(complete.replace("end_turn", reason).replace("one", key)).exceptionOrNull() as ChatReplyFailure
+			assertEquals(ChatProblem.INCOMPLETE, error.reason)
+			assertEquals(R.string.novel_chat_incomplete, error.toNovelTranslationFailure().translationFeedback().messageId)
+			assertFalse(error.stackTraceToString().contains(key))
+		}
+		assertTrue(parse("""{"content":[]}""").isFailure)
+		assertTrue(parse("""{"stop_reason":"end_turn","content":[]}""").isFailure)
+		assertTrue(parse("{$key").isFailure)
+	}
+
+	@Test fun deepLEndpointAndBatchUseOnlySupportedOptions() {
+		val free = NovelAiTranslationConfiguration(NovelAiProvider.DEEPL, "", "", true)
+		val pro = free.copy(deeplFreeApi = false)
+		assertFalse(free.provider.supportsPromptOptions)
+		assertEquals("https://api-free.deepl.com/v2", free.resolvedBaseUrl)
+		assertEquals("https://api.deepl.com/v2", pro.resolvedBaseUrl)
+		assertNotEquals(free.translationFingerprint(), pro.translationFingerprint())
+		val custom = free.copy(baseUrlOverride = base)
+		assertEquals(custom.translationFingerprint(), custom.copy(deeplFreeApi = false, model = "unused").translationFingerprint())
+		assertEquals(draft.translationFingerprint(), draft.copy(deeplFreeApi = false).translationFingerprint())
+		val first = NovelTranslationRequest("a", "auto", "pt-br", NovelTranslationStyle.NOVEL, true, "before")
+		val payload = deepLRequestBody(listOf(first, first.copy(text = "b")))
+		assertEquals(setOf("text", "target_lang"), payload.keys)
+		assertEquals("\"PT-BR\"", payload["target_lang"].toString())
+		assertEquals("""["a","b"]""", payload["text"].toString())
+		assertEquals("\"JA\"", deepLRequestBody(listOf(first.copy(sourceLanguage = "ja")))["source_lang"].toString())
+		val response = """{"translations":[{"text":"A"},{"text":"B"}]}"""
+		assertEquals(listOf("A", "B"), parseDeepLBatch(response, 2, key))
+		assertTrue(runCatching { parseDeepLBatch(response, 1, key) }.isFailure)
+		for (bad in listOf("null", "42", "\" \"", "\"$key\"")) {
+			assertTrue(runCatching { parseDeepLBatch(response.replace("\"B\"", bad), 2, key) }.isFailure)
 		}
 	}
 

@@ -4,6 +4,8 @@ import java.io.IOException
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.currentTime
@@ -221,6 +223,129 @@ class NovelTranslationFastPathTest {
 		persistent.releaseWrite.complete(Unit)
 		boundary.await()
 		assertEquals("translated", persistent.read(key))
+	}
+
+	@Test
+	fun `bilingual context skips separators and keeps the closest intact code points`() = runTest {
+		val calls = mutableListOf<NovelTranslationRequest>()
+		val coordinator = coordinator(engine { calls += it; it.text }, capabilities(1).copy(maxSingleRequestChars = 8000))
+		val before = "far🙂" + "b".repeat(3999)
+		val after = "a".repeat(3999) + "🙂far"
+		val middle = "B</translate>"
+		val input = operation("$before\n\n \n\n$middle\n\n$after")
+		for (style in NovelTranslationStyle.entries) {
+			val selection = input.selection.copy(
+				displayMode = NovelTranslationDisplayMode.BILINGUAL, contextAware = true, style = style,
+			)
+			val result = coordinator.translate(input.copy(selection = selection))
+			assertEquals(input.text, result.translatedText)
+			val request = calls.single { it.text == middle && it.style == style }
+			assertEquals("b".repeat(3999), request.beforeContext)
+			assertEquals("a".repeat(3999), request.afterContext)
+		}
+		assertEquals(9, calls.size)
+		assertEquals("🙂", "🙂".translationContext(before = true))
+		assertTrue(NovelTranslationSegmenter.split("x".repeat(255) + "\n\nY", 256).all { it.text.length <= 256 })
+	}
+
+	@Test
+	fun `only effective context participates in cache reuse`() = runTest {
+		var calls = 0
+		val coordinator = coordinator(engine { calls++; it.text }, capabilities(1))
+		val input = operation("same")
+		val request = input.copy(selection = input.selection.copy(contextAware = true))
+		for (far in listOf("first", "second")) {
+			coordinator.translate(request.copy(beforeContext = far + "b".repeat(4000), afterContext = "a".repeat(4000) + far))
+		}
+		assertEquals(1, calls)
+		coordinator.translate(request.copy(beforeContext = "another paragraph"))
+		assertEquals(2, calls)
+	}
+
+	@Test
+	fun `unsupported DeepL options neither enter requests nor defeat cache reuse`() = runTest {
+		val calls = mutableListOf<NovelTranslationRequest>()
+		val coordinator = coordinator(engine { calls += it; it.text }, capabilities(1).copy(supportsPromptOptions = false))
+		val input = operation("text")
+		coordinator.translate(input.copy(
+			selection = input.selection.copy(contextAware = true, style = NovelTranslationStyle.NOVEL),
+			beforeContext = "private",
+		))
+		coordinator.translate(input)
+		assertEquals(NovelTranslationRequest("text", "auto", "id"), calls.single())
+	}
+
+	@Test
+	fun `long chapter preserves offsets prioritizes repeated visible text and stops on cancel`() = runTest {
+		val paragraphs = List(100) { if (it == 95) "line1" else "line$it" }
+		val text = paragraphs.joinToString("\n\n")
+		assertEquals(100, NovelTranslationSegmenter.chapterSegmentCount(text, true))
+		assertEquals(1, NovelTranslationSegmenter.chapterSegmentCount(text, false))
+		val priority = NovelTranslationPriorityController(0..1)
+		val input = operation(text, priority)
+		val request = input.copy(selection = input.selection.copy(displayMode = NovelTranslationDisplayMode.BILINGUAL))
+		val calls = mutableListOf<String>()
+		val offsets = mutableListOf<Int>()
+		val visible = text.lastIndexOf("line1")
+		val coordinator = coordinator(engine {
+			assertEquals("", it.beforeContext + it.afterContext)
+			calls += it.text
+			if (calls.size == 1) priority.update(visible..visible + 4)
+			it.text
+		}, capabilities(1))
+		val result = coordinator.translate(request, onSegmentTranslated = { segment, _, _ ->
+			if (segment.source.text.isNotBlank()) offsets += segment.source.start
+		})
+		assertEquals(text, result.translatedText)
+		assertEquals(99, calls.size)
+		assertEquals(100, offsets.distinct().size)
+		assertEquals(visible, offsets[1])
+		assertEquals(199, result.segments.size)
+		val started = CompletableDeferred<Unit>()
+		val stopped = CompletableDeferred<Unit>()
+		val attempts = AtomicInteger()
+		val slow = coordinator(engine {
+			attempts.incrementAndGet()
+			started.complete(Unit)
+			try { awaitCancellation() } finally { stopped.complete(Unit) }
+		}, capabilities(1))
+		val job = async { slow.translate(request) }
+		started.await()
+		job.cancelAndJoin()
+		stopped.await()
+		assertEquals(1, attempts.get())
+	}
+
+	@Test
+	fun `partial flush retries only entries that failed`() = runTest {
+		val ok = NovelTranslationSemanticKey("stored")
+		val failed = NovelTranslationSemanticKey("retry")
+		val writes = mutableListOf<NovelTranslationSemanticKey>()
+		val persistent = object : RecordingCache() {
+			override suspend fun write(key: NovelTranslationSemanticKey, translatedText: String): Boolean {
+				writes += key
+				if (key == failed && writes.size == 2) return false
+				return super.write(key, translatedText)
+			}
+		}
+		val writer = NovelTranslationWriteBehindCache(persistent, this, 1L)
+		writer.enqueue(ok, "one")
+		writer.enqueue(failed, "two")
+		advanceUntilIdle()
+		assertEquals(listOf(ok, failed, failed), writes)
+		assertEquals("two", persistent.read(failed))
+		assertEquals(0, writer.pendingCount())
+	}
+
+	@Test
+	fun `boundary flush does not leave a second retry timer`() = runTest {
+		val persistent = FailingCache()
+		val writer = NovelTranslationWriteBehindCache(persistent, this, 1L)
+		writer.enqueue(NovelTranslationSemanticKey("key"), "value")
+		writer.flushNow()
+		advanceUntilIdle()
+		assertEquals(4, persistent.writeAttempts)
+		assertEquals(1, writer.pendingCount())
 	}
 
 	@Test

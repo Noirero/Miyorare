@@ -19,7 +19,9 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.textfield.TextInputEditText
 import com.google.android.material.textfield.TextInputLayout
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
@@ -64,6 +66,7 @@ class NovelTranslationDialogController(
 	private val state: NovelTranslationSheetState = NovelTranslationSheetState(),
 	private val mangaId: Long? = null,
 	private val pagedReader: Boolean = false,
+	private val chapterSource: (() -> String)? = null,
 	private val onRestoreOriginal: () -> Unit,
 	private val onShowTranslation: (NovelTranslationDisplayMode) -> Unit = {},
 	private val onAutoTranslateChanged: (Boolean) -> Unit = {},
@@ -262,6 +265,38 @@ class NovelTranslationDialogController(
 			settings.engine = selectedEngine()
 		}
 
+		fun desiredMode(): NovelTranslationDisplayMode =
+			NovelTranslationSheetModePolicy.translatedMode(selectedMode, settings.bilingual)
+		fun desiredScope(): NovelTranslationScope =
+			if (manualScopeSelector?.selectedItemPosition == 0) NovelTranslationScope.PAGE else NovelTranslationScope.CHAPTER
+
+		val estimate = visuals.label("", 12f, subdued = true).apply { visibility = View.GONE }
+		root.addView(estimate, matchWidth().apply { bottomMargin = dp(5) })
+		var estimateJob: Job? = null
+		val source by lazy { chapterSource?.invoke().orEmpty() }
+		val counts = mutableMapOf<Boolean, Int>()
+		var estimating: Boolean? = null
+		fun updateEstimate() {
+			val bilingual = desiredMode() == NovelTranslationDisplayMode.BILINGUAL
+			val show = !selectionInvocation && chapterSource != null && desiredScope() == NovelTranslationScope.CHAPTER &&
+				selectedService() == NovelTranslationService.AI
+			if (show && estimating == bilingual) return
+			estimateJob?.cancel()
+			estimate.visibility = View.GONE
+			estimating = bilingual.takeIf { show }
+			if (!show) return
+			val text = source
+			estimateJob = fragment.viewLifecycleOwner.lifecycleScope.launch {
+				val count = counts[bilingual] ?: withContext(Dispatchers.Default) {
+					NovelTranslationSegmenter.chapterSegmentCount(text, bilingual)
+				}.also { counts[bilingual] = it }
+				if (count > 1) {
+					estimate.text = context.getString(R.string.novel_translation_chapter_segments, count)
+					estimate.visibility = View.VISIBLE
+				}
+			}
+		}
+
 		var updatingAutoSelector = false
 		fun updateAutoUi() {
 			val id = autoMangaId ?: return
@@ -277,11 +312,14 @@ class NovelTranslationDialogController(
 		fun updateServiceUi() {
 			applySelectedService()
 			val remoteAi = selectedService() == NovelTranslationService.AI
-			contextSwitch.isEnabled = remoteAi
-			contextSwitch.alpha = if (remoteAi) 1f else 0.5f
+			val supportsContext = remoteAi && settings.provider.supportsPromptOptions
+			contextSwitch.isEnabled = supportsContext
+			contextSwitch.isChecked = supportsContext && settings.contextAware
+			contextSwitch.alpha = if (supportsContext) 1f else 0.5f
 			advancedButton.isEnabled = remoteAi
 			advancedButton.alpha = if (remoteAi) 1f else 0.6f
 			updateAutoUi()
+			updateEstimate()
 		}
 		serviceSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
 			override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
@@ -320,7 +358,9 @@ class NovelTranslationDialogController(
 			override fun onNothingSelected(parent: AdapterView<*>?) = Unit
 		}
 
-		contextSwitch.setOnCheckedChangeListener { _, checked -> settings.contextAware = checked }
+		contextSwitch.setOnCheckedChangeListener { button, checked ->
+			if (button.isEnabled) settings.contextAware = checked
+		}
 
 		advancedButton.setOnClickListener {
 			showAiSettings(continueToTranslate = false, onSettingsChanged = {
@@ -331,8 +371,6 @@ class NovelTranslationDialogController(
 					}
 					updateAutoUi()
 				}
-				// Advanced settings writes the same preference used by the compact toggle.
-				contextSwitch.isChecked = settings.contextAware
 				updateServiceUi()
 			})
 		}
@@ -350,12 +388,10 @@ class NovelTranslationDialogController(
 		root.addView(toggleOriginal, matchWidth().apply { topMargin = dp(7) })
 
 		val dialog = BottomSheetDialog(context)
-		fun desiredMode(): NovelTranslationDisplayMode =
-			NovelTranslationSheetModePolicy.translatedMode(selectedMode, settings.bilingual)
-		fun desiredScope(): NovelTranslationScope =
-			if (manualScopeSelector?.selectedItemPosition == 0) NovelTranslationScope.PAGE else NovelTranslationScope.CHAPTER
+		dialog.setOnDismissListener { estimateJob?.cancel() }
 
 		fun refreshPrimaryAction() {
+			updateEstimate()
 			val visibleOnly = desiredScope() == NovelTranslationScope.PAGE
 			primary.setText(
 				when {
@@ -621,6 +657,7 @@ class NovelTranslationDialogController(
 		fun selectedProvider(): NovelAiProvider =
 			providers[providerSpinner.selectedItemPosition.coerceIn(providers.indices)]
 
+		var draftContext = settings.contextAware
 		fun applyProviderUi(provider: NovelAiProvider) {
 			modelInput.setText(settings.model(provider))
 			baseInput.setText(settings.baseUrlOverride(provider))
@@ -632,8 +669,10 @@ class NovelTranslationDialogController(
 			modelInput.isEnabled = usesModel
 			testConnection.visibility = if (provider.supportsModelDiscovery) View.VISIBLE else View.GONE
 			loadModels.isEnabled = usesModel && provider.supportsModelDiscovery
-			styleSpinner.isEnabled = usesModel
-			contextSwitch.isEnabled = usesModel
+			if (contextSwitch.isEnabled) draftContext = contextSwitch.isChecked
+			styleSpinner.isEnabled = provider.supportsPromptOptions
+			contextSwitch.isEnabled = provider.supportsPromptOptions
+			contextSwitch.isChecked = provider.supportsPromptOptions && draftContext
 			deeplSwitch.isEnabled = provider == NovelAiProvider.DEEPL
 		}
 
@@ -655,7 +694,7 @@ class NovelTranslationDialogController(
 				deeplFreeApi = deeplSwitch.isChecked,
 				credentialVersion = settings.credentialVersion(provider),
 			)
-			val endpoint = config.resolvedBaseUrl.translationBase()
+			val endpoint = config.validatedBase()
 			if (endpoint == null || (baseUrl.isNotEmpty() && config.baseUrlOverride.isEmpty())) {
 				Toast.makeText(context, R.string.novel_translation_base_url_required, Toast.LENGTH_LONG).show()
 				return null
@@ -733,7 +772,7 @@ class NovelTranslationDialogController(
 					val detail = feedback.text(context)
 					MaterialAlertDialogBuilder(context)
 						.setTitle(if (testOnly) R.string.novel_translation_test_connection else R.string.novel_translation_model_discover)
-						.setMessage("$detail\n\n${config.modelsUrl()}")
+						.setMessage(detail)
 						.setPositiveButton(android.R.string.ok, null)
 						.show()
 				} else {
@@ -766,7 +805,7 @@ class NovelTranslationDialogController(
 				val key = enteredKey()
 				validKey(config, key) ?: return@setOnClickListener
 				if (!config.hasRequiredModel()) {
-					Toast.makeText(context, R.string.novel_translation_ai_setup_required, Toast.LENGTH_LONG).show()
+					Toast.makeText(context, R.string.novel_translation_invalid_model, Toast.LENGTH_LONG).show()
 					return@setOnClickListener
 				}
 				val saved = if (key == null) config else config.copy(credentialVersion = UUID.randomUUID().toString())
