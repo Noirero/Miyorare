@@ -86,6 +86,7 @@
     <string name="novel_translation_context_aware">Peka konteks</string>
     <string name="novel_translation_context_aware_summary">Gunakan teks sekitar agar rujukan dan nada lebih tepat. Dapat memakai token API lebih banyak.</string>
     <string name="novel_translation_context_cost_warning">Mode peka konteks dapat mengirim teks sekitar dan memakai kuota/biaya penyedia lebih banyak.</string>
+    <string name="novel_translation_chapter_segments">Bab ini terdiri dari %1$d segmen sebelum pemeriksaan cache. Menerjemahkan seluruh bab dapat memakai lebih banyak kuota daripada satu halaman.</string>
     <string name="novel_translation_deepl_free">Endpoint DeepL API Free</string>
     <string name="novel_translation_save">Simpan</string>
     <string name="novel_translation_clear_key">Hapus API key</string>
