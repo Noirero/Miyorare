@@ -46,7 +46,9 @@ import org.koitharu.kotatsu.backup.local.domain.BackupUtils
 import org.koitharu.kotatsu.backup.local.ui.backup.BackupService
 import org.koitharu.kotatsu.backup.local.ui.periodical.PeriodicalBackupSettingsFragment
 import org.koitharu.kotatsu.backup.local.ui.restore.RestoreDialogFragment
+import org.koitharu.kotatsu.core.ui.dialog.DialogAction
 import org.koitharu.kotatsu.core.ui.dialog.buildAlertDialog
+import org.koitharu.kotatsu.core.ui.dialog.showActionChoiceDialog
 import org.koitharu.kotatsu.core.util.ext.checkNotificationPermission
 import org.koitharu.kotatsu.core.util.ext.observeEvent
 import org.koitharu.kotatsu.core.util.ext.printStackTraceDebug
@@ -84,7 +86,9 @@ class BackupSettingsFragment : BaseComposeSettingsFragment(R.string.backup_resto
 		ActivityResultContracts.OpenDocument(),
 	) { uri ->
 		if (uri != null) {
-			showMihonRestoreTargetDialog(uri)
+			showMihonRestoreTargetDialog(requireContext()) { target ->
+				runMihonRestoreJob(uri, options = Options(), target = target)
+			}
 		}
 	}
 
@@ -205,22 +209,6 @@ class BackupSettingsFragment : BaseComposeSettingsFragment(R.string.backup_resto
 					Toast.makeText(requireContext(), R.string.kotatsu_migration_running, Toast.LENGTH_SHORT).show()
 				}
 			}
-		}.show()
-	}
-
-	private fun showMihonRestoreTargetDialog(uri: Uri) {
-		buildAlertDialog(requireContext()) {
-			setTitle(R.string.mihon_restore_target_title)
-			setItems(
-				arrayOf(
-					getString(R.string.mihon_restore_target_normal),
-					getString(R.string.mihon_restore_target_private),
-				),
-			) { _, which ->
-				val target = if (which == 1) MihonRestoreTarget.PRIVATE else MihonRestoreTarget.NORMAL
-				runMihonRestoreJob(uri, options = Options(), target = target)
-			}
-			setNegativeButton(android.R.string.cancel, null)
 		}.show()
 	}
 
@@ -401,6 +389,20 @@ class BackupSettingsFragment : BaseComposeSettingsFragment(R.string.backup_resto
 		private const val RESTORE_CHANNEL_ID = "backup_restore"
 		private const val RESTORE_NOTIFICATION_ID = 7002
 	}
+}
+
+internal fun showMihonRestoreTargetDialog(context: Context, select: (MihonRestoreTarget) -> Unit) {
+	showActionChoiceDialog(
+		context = context,
+		icon = R.drawable.ic_revert,
+		title = context.getString(R.string.mihon_restore_target_title),
+		message = context.getString(R.string.mihon_restore_target_settings),
+		actions = listOf(
+			DialogAction(context.getString(R.string.mihon_restore_target_normal)) { select(MihonRestoreTarget.NORMAL) },
+			DialogAction(context.getString(R.string.mihon_restore_target_private)) { select(MihonRestoreTarget.PRIVATE) },
+		),
+		dismissLabel = context.getString(android.R.string.cancel),
+	)
 }
 
 @Composable

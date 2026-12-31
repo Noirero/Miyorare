@@ -50,6 +50,7 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.koitharu.kotatsu.R
+import org.koitharu.kotatsu.backup.MihonRestoreTarget
 import org.koitharu.kotatsu.core.nav.AppRouter
 import org.koitharu.kotatsu.core.network.BaseHttpClient
 import org.koitharu.kotatsu.core.prefs.AppSettings
@@ -240,6 +241,47 @@ class PrivateSanctuaryHostRuntimeTest {
 		} finally {
 			check(prefs.edit().apply { keys.forEach { remove(it) }; putAll(old) }.commit())
 		}
+	}
+
+	@Test
+	fun importDialogUsesActiveColorsAndOnlyDispatchesTheChosenDestination() = withPrivateFixture {
+		val prefs = PreferenceManager.getDefaultSharedPreferences(context)
+		val accents = mutableSetOf<Int>()
+		for (preset in listOf(MiyorareThemePreset.CUSTOM, MiyorareThemePreset.EMERALD)) {
+			check(prefs.edit().putString(MiyorareAppearance.KEY_THEME_PRESET, preset.name)
+				.putString(MiyorareAppearance.KEY_CUSTOM_ACCENT, "#D62232")
+				.putString(MiyorareAppearance.KEY_MODERN_PALETTE_SOURCE, MiyorareModernPaletteSource.MATCH_THEME.name)
+				.commit())
+			ActivityScenario.launch<SettingsActivity>(Intent(context, SettingsActivity::class.java)).use { scenario ->
+				val choices = mutableListOf<MihonRestoreTarget>()
+				fun color(id: Int): Int {
+					val layouts = mutableListOf<TextLayoutResult>()
+					compose.onNodeWithText(context.getString(id), useUnmergedTree = true)
+						.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+					return layouts.single().layoutInput.style.color.toArgb()
+				}
+				for (id in listOf(android.R.string.cancel, R.string.mihon_restore_target_private, R.string.mihon_restore_target_normal)) {
+					scenario.onActivity { activity -> showMihonRestoreTargetDialog(activity) { choices.add(it) } }
+					val message = color(R.string.mihon_restore_target_settings)
+					val accent = color(android.R.string.cancel)
+					scenario.onActivity {
+						val palette = checkNotNull(it.miyorareViewPaletteFromPreferences())
+						assertEquals(preset, palette.preset)
+						assertEquals(palette.onSurfaceVariant, message)
+						assertEquals(palette.primary, accent)
+					}
+					accents.add(accent)
+					compose.onNodeWithText(context.getString(id)).performClick()
+					compose.onNodeWithText(context.getString(R.string.mihon_restore_target_settings)).assertDoesNotExist()
+					when (id) {
+						android.R.string.cancel -> assertTrue(choices.isEmpty())
+						R.string.mihon_restore_target_private -> assertEquals(listOf(MihonRestoreTarget.PRIVATE), choices)
+						else -> assertEquals(listOf(MihonRestoreTarget.PRIVATE, MihonRestoreTarget.NORMAL), choices)
+					}
+				}
+			}
+		}
+		assertEquals(2, accents.size)
 	}
 
 	@Test

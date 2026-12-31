@@ -33,6 +33,7 @@ import org.koitharu.kotatsu.backup.MihonBackupManager
 import org.koitharu.kotatsu.backup.RestoreWriteState
 import org.koitharu.kotatsu.backup.MihonRestoreTarget
 import org.koitharu.kotatsu.backup.model.MihonBackup
+import org.koitharu.kotatsu.backup.model.MihonBackupExtensionRepo
 import org.koitharu.kotatsu.backup.model.MihonBackupPreference
 import org.koitharu.kotatsu.backup.model.MihonBackupManga
 import org.koitharu.kotatsu.backup.model.MihonBackupCategory
@@ -482,6 +483,15 @@ class LocalBackupIdentityTest {
 			assertEquals(1, report.undecodedExtensionRepos)
 			assertEquals(1, report.restoredMangaCount)
 			assertEquals(0L, report.unsupportedTopLevelFields)
+			val privateReport = backupManager.restoreBackup(Uri.fromFile(file), target = MihonRestoreTarget.PRIVATE)
+			assertEquals(1, privateReport.restoredMangaCount)
+			assertEquals(0, privateReport.restoredSettingsCount)
+			assertEquals(1, privateReport.skippedSettingsCount)
+			assertEquals(0, privateReport.skippedSourcePreferenceGroups)
+			assertEquals(0, privateReport.skippedExtensionRepos)
+			assertTrue(privateReport.formatDetails(context).contains(
+				context.getString(R.string.restore_report_optional_decode_counts, 1, 1, 1),
+			))
 			val unselected = backupManager.restoreBackup(Uri.fromFile(file), MihonBackupManager.Options(
 				appSettings = false, sourceSettings = false, extensionRepoSettings = false,
 			))
@@ -1533,20 +1543,23 @@ class LocalBackupIdentityTest {
 	fun externalWireRestoreRejectsCollisionAndPreservesNormalPrivateAndDynamicSettings() = runTest {
 		val instrumentation = InstrumentationRegistry.getInstrumentation()
 		val context = instrumentation.targetContext
-		val backupManager = mihonBackupManagerProvider.get()
-		val prefs = PreferenceManager.getDefaultSharedPreferences(context)
+		val isolated = IsolatedPreferencesContext(context)
+		val settings = AppSettings(isolated)
+		val registry = ExtensionStoreRegistry(isolated, settings)
+		val backupManager = MihonBackupManager(
+			isolated, database, settings, mihonExtensionManager, mihonExtensionLoader, registry, favouriteContentTypeStore,
+		)
+		val prefs = isolated.defaultPreferences
 		val key = AppSettings.KEY_AUTO_UPDATE_EXTENSIONS
 		val full = AppSettings.KEY_READER_FULLSCREEN
 		val screen = AppSettings.KEY_READER_SCREEN_ON
 		val volume = AppSettings.KEY_READER_VOLUME_BUTTONS
 		val protectedKey = AppSettings.KEY_ONBOARDING_INSTALL_ID
 		val foreignKeys = setOf("fullscreen", "pref_keep_screen_on_key", "reader_volume_keys", "automatic_ext_updates", "fixture_unknown")
-		val keys = foreignKeys + setOf(key, full, screen, volume, protectedKey)
-		val previous = prefs.all.filterKeys { it in keys }
 		val sourceId = 93286123L
-		val sourcePrefs = context.getSharedPreferences(SourceSettings.getStorageName("MIHON_$sourceId"), Context.MODE_PRIVATE)
+		val sourcePrefs = isolated.getSharedPreferences(SourceSettings.getStorageName("MIHON_$sourceId"), Context.MODE_PRIVATE)
 		val dynamicKey = "fixture_extension_setting"
-		val previousSource = sourcePrefs.all.filterKeys { it == dynamicKey }
+		val repo = "https://fixture.example/index.min.json"
 		val readError = AtomicReference<Throwable?>()
 		val callbackCount = AtomicInteger()
 		val listener = SharedPreferences.OnSharedPreferenceChangeListener { store, changed ->
@@ -1570,12 +1583,14 @@ class LocalBackupIdentityTest {
 					MihonBackupPreference("fixture_unknown", MihonStringPreferenceValue("foreign")),
 				),
 				backupSourcePreferences = listOf(MihonBackupSourcePreferences("source_$sourceId", listOf(MihonBackupPreference(dynamicKey, MihonStringPreferenceValue("portable"))))),
+				backupExtensionRepo = listOf(MihonBackupExtensionRepo(repo, "Fixture repository")),
 			)
 			GZIPOutputStream(file.outputStream()).use { it.write(ProtoBuf.encodeToByteArray(MihonBackup.serializer(), fixture)) }
 			val uri = Uri.fromFile(file)
 			val mangaId = mihonMangaId("MIHON_$sourceId", "https://fixture.example/manga/1")
-			for (target in listOf(MihonRestoreTarget.NORMAL, MihonRestoreTarget.PRIVATE)) {
+			for (target in listOf(MihonRestoreTarget.PRIVATE, MihonRestoreTarget.NORMAL)) {
 				database.clearAllTables()
+				sourcePrefs.edit().putString(dynamicKey, "local").commit()
 				prefs.edit().apply {
 					foreignKeys.forEach { remove(it) }
 					putBoolean(key, true).putBoolean(full, true).putBoolean(screen, true).putBoolean(volume, false)
@@ -1586,24 +1601,42 @@ class LocalBackupIdentityTest {
 				readError.set(null)
 				prefs.registerOnSharedPreferenceChangeListener(listener)
 				try {
-					val report = backupManager.restoreBackup(uri, MihonBackupManager.Options(extensionRepoSettings = false), target)
+					val report = backupManager.restoreBackup(uri, target = target)
 					instrumentation.waitForIdleSync()
 					assertNull(readError.get())
-					assertTrue(callbackCount.get() > 0)
 					assertEquals(true, prefs.all[key])
-					assertEquals(false, prefs.all[full])
-					assertEquals(false, prefs.all[screen])
-					assertEquals(true, prefs.all[volume])
 					assertEquals("local-install-id", prefs.getString(protectedKey, null))
 					assertTrue(foreignKeys.none { prefs.contains(it) })
-					assertEquals("portable", sourcePrefs.getString(dynamicKey, null))
-					assertEquals(3, report.restoredSettingsCount)
-					assertEquals(4, report.skippedSettingsCount)
 					assertEquals(1, report.restoredMangaCount)
 					if (target == MihonRestoreTarget.NORMAL) {
+						assertTrue(callbackCount.get() > 0)
+						assertEquals(false, prefs.all[full])
+						assertEquals(false, prefs.all[screen])
+						assertEquals(true, prefs.all[volume])
+						assertEquals("portable", sourcePrefs.getString(dynamicKey, null))
+						assertTrue(registry.state.stores.any { it.indexUrl == repo })
+						assertEquals(3, report.restoredSettingsCount)
+						assertEquals(4, report.skippedSettingsCount)
+						assertEquals(0, report.skippedSourcePreferenceGroups)
+						assertEquals(0, report.skippedExtensionRepos)
 						assertTrue(database.getFavouritesDao().findCategoriesIds(mangaId).isNotEmpty())
 						assertTrue(database.getPrivateFavouritesDao().findCategoriesIds(mangaId).isEmpty())
 					} else {
+						assertEquals(0, callbackCount.get())
+						assertEquals(true, prefs.all[full])
+						assertEquals(true, prefs.all[screen])
+						assertEquals(false, prefs.all[volume])
+						assertEquals("local", sourcePrefs.getString(dynamicKey, null))
+						assertFalse(settings.isExtensionStoreMigrationComplete)
+						assertTrue(registry.state.stores.isEmpty())
+						assertEquals(0, report.restoredSettingsCount)
+						assertEquals(7, report.skippedSettingsCount)
+						assertEquals(1, report.skippedSourcePreferenceGroups)
+						assertEquals(1, report.skippedExtensionRepos)
+						val details = report.formatDetails(context)
+						assertTrue(details.contains(context.getString(R.string.restore_report_app_settings, 0, 7)))
+						assertTrue(details.contains(context.getString(R.string.restore_report_skipped_global_settings, 1, 1)))
+						assertFalse(details.contains(repo) || details.contains(dynamicKey) || details.contains("Fixture repository"))
 						assertTrue(database.getPrivateFavouritesDao().findCategoriesIds(mangaId).isNotEmpty())
 						assertTrue(database.getFavouritesDao().findCategoriesIds(mangaId).isEmpty())
 					}
@@ -1616,10 +1649,19 @@ class LocalBackupIdentityTest {
 			assertEquals(true, prefs.all[full])
 			assertEquals(0, report.restoredSettingsCount)
 			assertEquals(0, report.skippedSettingsCount)
+			val state = RestoreWriteState()
+			val before = prefs.all
+			val skipped = backupManager.restoreBackup(uri, MihonBackupManager.Options(libraryEntries = false),
+				MihonRestoreTarget.PRIVATE, state)
+			assertNull(state.interruptionMessageRes)
+			assertEquals(before, prefs.all)
+			assertEquals(0, skipped.restoredMangaCount)
+			assertEquals(7, skipped.skippedSettingsCount)
+			assertEquals(1, skipped.skippedSourcePreferenceGroups)
+			assertEquals(1, skipped.skippedExtensionRepos)
 		} finally {
 			prefs.unregisterOnSharedPreferenceChangeListener(listener)
-			prefs.edit().apply { keys.forEach { remove(it) }; putAll(previous) }.commit()
-			sourcePrefs.edit().apply { remove(dynamicKey); putAll(previousSource) }.commit()
+			isolated.close()
 			file.delete()
 		}
 	}
