@@ -16,6 +16,9 @@ import org.koitharu.kotatsu.core.prefs.MiyorareAppearance
 import org.koitharu.kotatsu.core.prefs.MiyorareFavouritesCardBorderStyle
 import org.koitharu.kotatsu.core.prefs.MiyorareSettingsIconStyle
 import org.koitharu.kotatsu.core.prefs.MiyorareThemePreset
+import org.koitharu.kotatsu.core.prefs.NavigationMotion
+import org.koitharu.kotatsu.core.prefs.NavigationTransitionPreferences
+import org.koitharu.kotatsu.core.prefs.ScreenTransition
 import org.koitharu.kotatsu.core.prefs.VisualEffectPreferences
 import org.koitharu.kotatsu.download.ui.worker.DownloadPerformanceSettings
 import org.koitharu.kotatsu.favourites.domain.FavouriteHeaderScrollMode
@@ -25,7 +28,6 @@ import org.koitharu.kotatsu.settings.AdvancedNetworkSettingsFragment
 import org.koitharu.kotatsu.settings.AppearanceAdvancedSettingsFragment
 import org.koitharu.kotatsu.settings.AppearanceSettingsFragment
 import org.koitharu.kotatsu.settings.nav.NavigationTransitionSettingsFragment
-import org.koitharu.kotatsu.core.prefs.NavigationTransitionPreferences
 import org.koitharu.kotatsu.settings.BackupSettingsFragment
 import org.koitharu.kotatsu.settings.ConnectedServicesSettingsFragment
 import org.koitharu.kotatsu.settings.DownloadsSettingsFragment
@@ -181,8 +183,12 @@ class SettingsSearchHelper @Inject constructor(
                 addItem(AppSettings.KEY_NAV_MAIN, R.string.main_screen_sections, breadcrumbs = crumbs, fragmentClass = AppearanceSettingsFragment::class.java)
                 addItem("navigation_transition", R.string.navigation_transition_title, R.string.navigation_transition_summary, crumbs, AppearanceSettingsFragment::class.java)
                 val motionCrumbs = crumbs + ctx.getString(R.string.navigation_transition_title)
-                addItem(NavigationTransitionPreferences.KEY_MOTION, R.string.navigation_motion_title, breadcrumbs = motionCrumbs, fragmentClass = NavigationTransitionSettingsFragment::class.java, keywordRes = intArrayOf(R.string.navigation_motion_classic, R.string.navigation_motion_elastic, R.string.navigation_motion_fluid))
-                addItem(NavigationTransitionPreferences.KEY_TRANSITION, R.string.navigation_screen_transition_title, breadcrumbs = motionCrumbs, fragmentClass = NavigationTransitionSettingsFragment::class.java, keywordRes = intArrayOf(R.string.navigation_transition_directional))
+                addItem(NavigationTransitionPreferences.KEY_MOTION, R.string.navigation_motion_title, breadcrumbs = motionCrumbs,
+                    fragmentClass = NavigationTransitionSettingsFragment::class.java,
+                    keywordText = NavigationMotion.entries.map { ctx.getString(it.labelRes) })
+                addItem(NavigationTransitionPreferences.KEY_TRANSITION, R.string.navigation_screen_transition_title, breadcrumbs = motionCrumbs,
+                    fragmentClass = NavigationTransitionSettingsFragment::class.java,
+                    keywordText = ScreenTransition.entries.map { ctx.getString(it.labelRes) })
                 addItem(AppSettings.KEY_MAIN_FAB, R.string.main_screen_fab, R.string.main_screen_fab_summary, crumbs, AppearanceSettingsFragment::class.java)
                 addItem(AppSettings.KEY_NAV_CONTINUE_POSITION, R.string.main_continue_button_position, breadcrumbs = crumbs, fragmentClass = AppearanceSettingsFragment::class.java)
                 addItem(AppSettings.KEY_NAV_LABELS, R.string.show_labels_in_navbar, breadcrumbs = crumbs, fragmentClass = AppearanceSettingsFragment::class.java)

@@ -6,6 +6,7 @@ import android.content.res.Configuration as AndroidConfiguration
 import org.koitharu.kotatsu.core.ui.widgets.DragNavigationRailView
 import org.koitharu.kotatsu.core.ui.widgets.NavigationTabDrag
 import org.koitharu.kotatsu.core.ui.widgets.FloatingBottomNavigationView
+import org.koitharu.kotatsu.core.ui.widgets.DirectionalSlide
 import org.koitharu.kotatsu.core.ui.widgets.DirectionalSlidePresentation
 import org.koitharu.kotatsu.core.ui.widgets.InteractiveTabSlidePresentation
 import org.koitharu.kotatsu.core.ui.widgets.TabSlideFrame
@@ -42,6 +43,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
@@ -91,11 +93,13 @@ import org.koitharu.kotatsu.main.ui.nav.FloatingNavBarColors
 import org.koitharu.kotatsu.main.ui.nav.FloatingNavBarItem
 import org.koitharu.kotatsu.main.ui.nav.LegacyGlowNavBar
 import org.koitharu.kotatsu.settings.AppearanceAdvancedSettingsFragment
+import org.koitharu.kotatsu.settings.compose.MiyorareTheme
 import org.koitharu.kotatsu.settings.compose.MiyorareThemePreview
 import org.koitharu.kotatsu.settings.SettingsActivity
 import org.koitharu.kotatsu.settings.AppearanceSettingsFragment
 import org.koitharu.kotatsu.settings.nav.NavigationTransitionPreview
 import org.koitharu.kotatsu.settings.nav.NavigationTransitionSettingsFragment
+import org.koitharu.kotatsu.settings.search.SettingsSearchHelper
 import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.scrobbling.common.domain.model.ScrobblerService as Service
 import javax.inject.Inject
@@ -770,6 +774,10 @@ class DiscoveryNavigationRuntimeTest {
 				val bar = checkNotNull(activity.bottomNav as? FloatingBottomNavigationView)
 				val fm = activity.supportFragmentManager
 				assertEquals(200, activity.resources.getInteger(R.integer.navigation_slide_duration))
+				for (effect in ScreenTransition.entries) {
+					val duration = activity.resources.getInteger(DirectionalSlide.durationResource(effect))
+					assertEquals(effect.name, if (effect == ScreenTransition.CUBE_3D) 240 else 200, duration)
+				}
 				assertEquals(R.id.nav_favorites, bar.selectedItemId)
 				bar.selectFromUser(R.id.nav_local)
 				assertEquals(R.id.nav_local, bar.selectedItemId)
@@ -1239,10 +1247,15 @@ class DiscoveryNavigationRuntimeTest {
 					it.scaleX, it.scaleY, it.alpha, it.pivotX, it.pivotY, it.translationZ, it.visibility.toFloat(), it.clipBounds) }
 				seek(0.25f)
 				if (effect == ScreenTransition.CUBE_3D) {
-					assertEquals(-3f, first.rotationY, 0.01f)
-					assertEquals(9f, second.rotationY, 0.01f)
-					assertEquals(0.6f, first.alpha, 0.01f)
-					assertEquals(0.25f, second.alpha, 0.01f)
+					assertEquals(-22.5f, first.rotationY, 0.01f)
+					assertEquals(67.5f, second.rotationY, 0.01f)
+					assertEquals(-72f, first.translationX, 0.01f)
+					assertEquals(225f, second.translationX, 0.01f)
+					assertEquals(300f, first.pivotX, 0.01f)
+					assertEquals(0f, second.pivotX, 0.01f)
+					assertEquals(1200f, first.cameraDistance, 0.01f)
+					assertEquals(0.8f, first.alpha, 0.01f)
+					assertEquals(1f, second.alpha, 0.01f)
 				}
 				val initial = visual()
 				seek(0.75f)
@@ -1936,6 +1949,65 @@ class DiscoveryNavigationRuntimeTest {
 		return null
 	}
 
+	@Test fun navigationChoicesStaySelectableInCustomRedAndEmerald() {
+		settings.setMiyorareDesignStyle(MiyorareDesignStyle.MODERN)
+		settings.setMiyorareModernPaletteSource(MiyorareModernPaletteSource.MATCH_THEME)
+		assertTrue(settings.setMiyorareCustomAccent("#FC0000"))
+		settings.isMiyorareCustomBackgroundColorSync = false
+		val prefs = NavigationTransitionPreferences(app)
+		val index = SettingsSearchHelper(app).inflatePreferences(normalModern = true)
+		for (preset in listOf(MiyorareThemePreset.CUSTOM, MiyorareThemePreset.EMERALD)) {
+			settings.setMiyorareThemePreset(preset)
+			prefs.setMotion(NavigationMotion.REFRACT_GLASS)
+			prefs.setTransition(ScreenTransition.CURTAIN_REVEAL)
+			ActivityScenario.launch<SettingsActivity>(Intent(app, SettingsActivity::class.java)).use { scenario ->
+				var primary = 0
+				var ink = 0
+				scenario.onActivity { host ->
+					host.addContentView(ComposeView(host).apply {
+						setContent {
+							MiyorareTheme {
+								primary = MaterialTheme.colorScheme.primary.toArgb()
+								ink = MaterialTheme.colorScheme.onSurface.toArgb()
+							}
+						}
+					}, ViewGroup.LayoutParams(1, 1))
+					host.openFragment(NavigationTransitionSettingsFragment::class.java, null, false)
+				}
+				compose.waitForIdle()
+				fun checkChoices(title: Int, labels: List<Int>, current: () -> Int) {
+					val search = index.single { it.titleRes == title }.searchText
+					fun open() = compose.onNodeWithText(app.getString(title)).performScrollTo().performClick()
+					val rows = isSelectable() and hasAnyAncestor(isDialog())
+					fun option(id: Int) = compose.onNode(rows and hasText(app.getString(id)))
+					open()
+					compose.onAllNodes(rows).assertCountEquals(labels.size)
+					val active = option(current()).assertIsSelected().assertIsDisplayed()
+					val pixels = active.captureToImage().toPixelMap()
+					for (color in listOf(primary, ink)) {
+						assertTrue("Missing $preset color ${color.toUInt().toString(16)}", (0 until pixels.height).any { y ->
+							(0 until pixels.width).any { x -> pixels[x, y].toArgb() == color }
+						})
+					}
+					active.performClick()
+					compose.onAllNodes(rows).assertCountEquals(0)
+					assertEquals(labels.last(), current())
+					for (label in labels) {
+						assertTrue(search.contains(app.getString(label)))
+						open()
+						option(current()).assertIsSelected()
+						option(label).performScrollTo().assertIsDisplayed().performClick()
+						compose.waitForIdle()
+						assertEquals(label, current())
+						compose.onNodeWithText(app.getString(label)).assertIsDisplayed()
+					}
+				}
+				checkChoices(R.string.navigation_motion_title, NavigationMotion.entries.map { it.labelRes }) { prefs.motion.labelRes }
+				checkChoices(R.string.navigation_screen_transition_title, ScreenTransition.entries.map { it.labelRes }) { prefs.transition.labelRes }
+			}
+		}
+	}
+
 	@Test fun navigationSettingsPreviewLocalGestureAndReset() {
 		val instrumentation = InstrumentationRegistry.getInstrumentation()
 		fun shell(command: String) = android.os.ParcelFileDescriptor.AutoCloseInputStream(
@@ -2001,7 +2073,7 @@ class DiscoveryNavigationRuntimeTest {
 					NavigationMotion.REFRACT_GLASS to R.string.navigation_motion_refract,
 					NavigationMotion.CLASSIC_GLIDE to R.string.navigation_motion_classic)) {
 					compose.onNodeWithText(motionTitle).performScrollTo().performClick()
-					compose.onNodeWithText(app.getString(option)).performClick()
+					compose.onNode(isSelectable() and hasText(app.getString(option))).performScrollTo().performClick()
 					compose.waitUntil(5000) { prefs.motion == motion }
 					assertEquals(ScreenTransition.DIRECTIONAL_SLIDE, prefs.transition)
 					// Use the actual preview bar's selection callback; no app route.
@@ -2064,7 +2136,7 @@ class DiscoveryNavigationRuntimeTest {
 					ScreenTransition.CURTAIN_REVEAL to R.string.navigation_transition_curtain_reveal,
 				)) {
 					compose.onNodeWithText(app.getString(R.string.navigation_screen_transition_title)).performScrollTo().performClick()
-					compose.onNodeWithText(app.getString(option)).performClick()
+					compose.onNode(isSelectable() and hasText(app.getString(option))).performScrollTo().performClick()
 					compose.waitUntil(5000) { prefs.transition == effect }
 					compose.onNodeWithText(app.getString(R.string.navigation_transition_preview)).performScrollTo()
 					compose.waitForIdle()
