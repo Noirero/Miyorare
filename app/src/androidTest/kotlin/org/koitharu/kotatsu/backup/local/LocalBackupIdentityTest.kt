@@ -300,12 +300,14 @@ class LocalBackupIdentityTest {
 				}
 				val sections = mutableSetOf(BackupSection.HISTORY)
 				if (mode != 0) sections += BackupSection.SCROBBLING
+				val diagnostics = LocalBackupRepository.RestoreDiagnostics()
 				val result = ZipInputStream(archive.toByteArray().inputStream()).use {
-					repository.restoreBackup(it, sections, null)
+					repository.restoreBackup(it, sections, null, diagnostics)
 				}
 				assertEquals(List(5) { "Skipped history: incompatible reading space" }, result.failures.map { it.message })
 				assertHistoryOwners(rows)
-				if (mode == 2) assertEquals(3, database.getScrobblingDao().find(2, rows[5].mangaId)?.chapter)
+				assertEquals(mode == 2, diagnostics.skippedPersonalData)
+				for (row in rows) assertNull(database.getScrobblingDao().find(2, row.mangaId))
 			}
 		} finally {
 			val edit = prefs.edit()

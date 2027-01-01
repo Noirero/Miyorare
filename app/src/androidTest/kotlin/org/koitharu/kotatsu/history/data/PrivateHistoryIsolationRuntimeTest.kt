@@ -30,6 +30,7 @@ import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.core.db.entity.toEntity
 import org.koitharu.kotatsu.core.db.migrations.Migration50To51
 import org.koitharu.kotatsu.core.model.UnknownMangaSource
+import org.koitharu.kotatsu.download.ui.dialog.downloadOptions
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.favourites.domain.FavouritesRepository
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
@@ -72,13 +73,13 @@ class PrivateHistoryIsolationRuntimeTest {
 			val last = checkNotNull(book.chapters).last().id
 			val cursor = HistoryEntity(book.id, 1, 2, last, 4, 0f, 1f, 0, 10, 1)
 			database.getHistoryDao().insert(cursor)
-			assertNull(history.getOne(book, FavouriteSpace.NORMAL))
-			assertEquals(last, history.getOne(book, FavouriteSpace.PRIVATE)?.chapterId)
+			assertNull(history.downloadOptions(listOf(book), FavouriteSpace.NORMAL).unreadChapters)
+			assertEquals(0, history.downloadOptions(listOf(book), FavouriteSpace.PRIVATE).unreadChapters?.maxAvailableCount)
 			assertEquals(0, cleanup.get()(book))
 			assertEquals(cursor, database.getHistoryDao().find(book.id))
 			database.getHistoryDao().updateSpace(book.id, 0)
-			assertNull(history.getOne(book, FavouriteSpace.PRIVATE))
-			assertEquals(last, history.getOne(book, FavouriteSpace.NORMAL)?.chapterId)
+			assertNull(history.downloadOptions(listOf(book), FavouriteSpace.PRIVATE).unreadChapters)
+			assertEquals(0, history.downloadOptions(listOf(book), FavouriteSpace.NORMAL).unreadChapters?.maxAvailableCount)
 		}
 	}
 

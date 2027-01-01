@@ -378,7 +378,7 @@ class HistoryRepository @Inject constructor(
 			.distinctUntilChanged()
 	}
 
-	private suspend fun HistoryEntity.recoverIfNeeded(manga: Manga): HistoryEntity {
+	private suspend fun HistoryEntity.recoverIfNeeded(manga: Manga): HistoryEntity? {
 		val chapters = manga.chapters
 		if (manga.isLocal || chapters.isNullOrEmpty() || chapters.findById(chapterId) != null) return this
 		// A missing projected CBZ chapter/version is historical, not a source reorder.
@@ -386,9 +386,13 @@ class HistoryRepository @Inject constructor(
 			manga.source.name == "TSUKI:GEKKOUSHI:gekkoushi:EXHENTAI") return this
 		val index = ceil(chapters.size * percent.toDouble()).toInt() - 1
 		val newChapterId = chapters.getOrNull(index.coerceIn(chapters.indices))?.id ?: return this
-		val newEntity = copy(chapterId = newChapterId)
-		db.getHistoryDao().update(newEntity)
-		return newEntity
+		// The shared cursor can change hands between lookup and chapter recovery. An update
+		// preserves the current owner, so writing a stale position here would cross spaces.
+		return db.withTransaction {
+			val dao = db.getHistoryDao()
+			if (dao.find(manga.id) != this@recoverIfNeeded) return@withTransaction null
+			copy(chapterId = newChapterId).also { dao.update(it) }
+		}
 	}
 
 	private fun HistoryWithManga.toManga() = manga.toManga(tags.toMangaTags(), null)
