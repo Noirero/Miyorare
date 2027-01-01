@@ -10,6 +10,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.os.Build
+import android.os.SystemClock
 import android.text.Layout
 import android.text.SpannableString
 import android.text.StaticLayout
@@ -17,14 +18,19 @@ import android.text.TextPaint
 import android.text.style.ForegroundColorSpan
 import android.text.style.LeadingMarginSpan
 import android.view.LayoutInflater
+import android.view.MotionEvent
+import android.view.ViewConfiguration
 import android.view.View
 import android.view.ViewGroup
 import android.view.inspector.WindowInspector
 import android.widget.ImageView
+import android.widget.FrameLayout
 import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.appcompat.view.ContextThemeWrapper
 import androidx.core.graphics.ColorUtils
+import androidx.core.graphics.Insets
+import androidx.core.view.ViewCompat
 import androidx.core.view.ancestors
 import androidx.core.view.descendants
 import androidx.core.view.doOnNextLayout
@@ -38,6 +44,8 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
 import com.google.android.material.textfield.TextInputEditText
+import com.google.android.material.button.MaterialButton
+import com.google.android.material.materialswitch.MaterialSwitch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
@@ -66,6 +74,9 @@ import org.koitharu.kotatsu.reader.ui.epub.translation.NovelAiProvider
 import org.koitharu.kotatsu.reader.ui.epub.translation.NovelAiTranslationConfiguration
 import org.koitharu.kotatsu.reader.ui.epub.translation.NovelAutoTranslationMode
 import org.koitharu.kotatsu.reader.ui.epub.translation.NovelTranslationDialogController
+import org.koitharu.kotatsu.reader.ui.epub.translation.NovelTranslationButton
+import org.koitharu.kotatsu.reader.ui.epub.translation.NovelTranslationScope
+import org.koitharu.kotatsu.reader.ui.epub.translation.TranslationButtonState
 import org.koitharu.kotatsu.reader.ui.epub.translation.NovelTranslationDisplayMode
 import org.koitharu.kotatsu.reader.ui.epub.translation.NovelTranslationDisplaySegment
 import org.koitharu.kotatsu.reader.ui.epub.translation.NovelTranslationEngineKind
@@ -94,6 +105,102 @@ class ReaderCustomTintRuntimeTest {
 
     @After fun cleanup() {
         context.deleteDatabase(name)
+    }
+
+    @Test fun translationButtonGesturesAndRotationFollowDayAndNightPalettes() {
+        for (night in listOf(Configuration.UI_MODE_NIGHT_NO, Configuration.UI_MODE_NIGHT_YES)) {
+            withTranslationSheet(night) { host, settings, preset ->
+                val themed = host.requireContext()
+                var requests = 0
+                var panels = 0
+                lateinit var control: NovelTranslationButton
+                lateinit var button: MaterialButton
+                val longPress = CountDownLatch(1)
+                var down = 0L
+                fun touch(action: Int, x: Float = 24f, y: Float = 24f) {
+                    val now = SystemClock.uptimeMillis()
+                    if (action == MotionEvent.ACTION_DOWN) down = now
+                    val event = MotionEvent.obtain(down, now, action, x, y, 0)
+                    assertTrue(button.dispatchTouchEvent(event))
+                    event.recycle()
+                }
+                fun tap() {
+                    touch(MotionEvent.ACTION_DOWN)
+                    touch(MotionEvent.ACTION_UP)
+                }
+                fun mount(width: Int, height: Int) {
+                    val activity = (themed as ContextThemeWrapper).baseContext as ComponentActivity
+                    val frame = FrameLayout(themed)
+                    activity.setContentView(frame, ViewGroup.LayoutParams(width, height))
+                    button = MaterialButton(themed)
+                    frame.addView(button, 96, 96)
+                    control = NovelTranslationButton(button, FavouriteSpace.NORMAL, null, null,
+                        openSettings = { panels++; longPress.countDown() },
+                        translate = { requests++; control.render(TranslationButtonState.WORKING) },
+                    )
+                    control.insets = Insets.of(12, 30, 16, 40)
+                    frame.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                        View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
+                    frame.layout(0, 0, width, height)
+                }
+                ui {
+                    mount(480, 800)
+                    val palette = checkNotNull(themed.miyorareViewPaletteFromPreferences())
+                    assertEquals(preset, palette.preset)
+                    assertEquals(night, themed.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK)
+                    assertEquals(themed.getString(R.string.translation_button_direct_action), button.contentDescription)
+                    val startX = button.x
+                    val startY = button.y
+                    touch(MotionEvent.ACTION_DOWN)
+                    touch(MotionEvent.ACTION_MOVE, 177f, -201f)
+                    touch(MotionEvent.ACTION_UP)
+                    assertEquals(startX + 153f, button.x, 1f)
+                    assertEquals(startY - 225f, button.y, 1f)
+                    assertEquals(0, requests + panels)
+                    val saved = settings.buttonPreferences
+                    assertTrue(saved.x in 0.1f..0.9f && saved.y in 0.1f..0.9f)
+                    mount(800, 480)
+                    val margin = 8 * themed.resources.displayMetrics.density
+                    assertEquals(12 + margin + saved.x * (800 - 96 - 28 - 2 * margin), button.x, 1f)
+                    assertEquals(30 + margin + saved.y * (480 - 96 - 70 - 2 * margin), button.y, 1f)
+                    touch(MotionEvent.ACTION_DOWN)
+                    touch(MotionEvent.ACTION_MOVE, -2000f, 2000f)
+                    assertTrue(button.x >= 12 && button.y + button.height <= 440)
+                    touch(MotionEvent.ACTION_CANCEL)
+                    assertTrue(button.x > 12 + margin)
+                    tap()
+                    tap()
+                    assertEquals(1, requests)
+                    assertEquals(0, panels)
+                    for (state in listOf(TranslationButtonState.WORKING, TranslationButtonState.DONE, TranslationButtonState.FAILED)) {
+                        control.render(state)
+                        assertEquals(themed.getString(state.label), ViewCompat.getStateDescription(button))
+                        assertEquals(palette.button, button.backgroundTintList?.defaultColor)
+                        assertEquals(palette.onButton, button.iconTint?.defaultColor)
+                    }
+                    touch(MotionEvent.ACTION_DOWN)
+                }
+                assertTrue(longPress.await(ViewConfiguration.getLongPressTimeout() + 2000L, TimeUnit.MILLISECONDS))
+                ui {
+                    touch(MotionEvent.ACTION_UP)
+                    assertEquals(1, requests)
+                    assertEquals(1, panels)
+                    settings.buttonPreferences.direct = false
+                    mount(340, 420)
+                    assertEquals(themed.getString(R.string.translation_button_panel_action), button.contentDescription)
+                    assertTrue(button.x >= 12 && button.x + button.width <= 324)
+                    assertTrue(button.y >= 30 && button.y + button.height <= 380)
+                    tap()
+                    assertEquals(2, panels)
+                    assertEquals(1, requests)
+                    val privatePrefs = NovelTranslationSettings(themed, FavouriteSpace.PRIVATE).buttonPreferences
+                    assertTrue(privatePrefs.direct)
+                    assertEquals(0f, privatePrefs.x, 0f)
+                    privatePrefs.save(1f, 0f)
+                    assertTrue(settings.buttonPreferences.x < 1f)
+                }
+            }
+        }
     }
 
     @Test fun translatedPageOverflowFollowsCustomRedAndEmeraldAtLargeFont() {
@@ -250,6 +357,12 @@ class ReaderCustomTintRuntimeTest {
                 assertEquals(message, error.text.toString())
                 assertEquals(palette.onSurface, error.currentTextColor)
                 assertEquals(palette.button, primary.backgroundTintList?.defaultColor)
+                val toggle = windows().filterIsInstance<MaterialSwitch>().single {
+                    it.contentDescription == themed.getString(R.string.translation_button_direct)
+                }
+                assertTrue(toggle.isChecked)
+                toggle.performClick()
+                assertFalse(NovelTranslationSettings(themed, FavouriteSpace.NORMAL).buttonPreferences.direct)
                 assertTrue(sent.isEmpty())
                 assertTrue(settings.bilingual)
                 assertEquals("EN", settings.sourceLanguage)
@@ -277,6 +390,10 @@ class ReaderCustomTintRuntimeTest {
             assertEquals(NovelTranslationSettings.LANGUAGE_AUTO, selection.sourceLanguage)
             assertEquals("en", selection.targetLanguage)
             assertEquals(NovelTranslationDisplayMode.BILINGUAL, selection.displayMode)
+            assertEquals(NovelTranslationScope.PAGE, selection.scope)
+            assertEquals(selection, settings.manualSelection())
+            settings.manualScope = NovelTranslationScope.CHAPTER
+            assertEquals(selection.copy(scope = NovelTranslationScope.CHAPTER), settings.manualSelection())
         }
     }
 
@@ -348,7 +465,7 @@ class ReaderCustomTintRuntimeTest {
         InstrumentationRegistry.getInstrumentation().waitForIdleSync()
     }
 
-    private fun withTranslationSheet(test: (Fragment, NovelTranslationSettings, MiyorareThemePreset) -> Unit) {
+    private fun withTranslationSheet(night: Int = 0, test: (Fragment, NovelTranslationSettings, MiyorareThemePreset) -> Unit) {
         for (preset in listOf(MiyorareThemePreset.CUSTOM, MiyorareThemePreset.EMERALD)) {
             IsolatedPreferencesContext(context).use { isolated ->
                 isolated.defaultPreferences.edit()
@@ -363,6 +480,10 @@ class ReaderCustomTintRuntimeTest {
                             override fun getApplicationContext(): Context = isolated
                         }.apply {
                             applyOverrideConfiguration(Configuration().apply {
+                                if (night != 0) {
+                                    uiMode = night
+                                    fontScale = 1.8f
+                                }
                                 setLocale(if (preset == MiyorareThemePreset.CUSTOM) Locale.ENGLISH else Locale.forLanguageTag("id"))
                             })
                         }

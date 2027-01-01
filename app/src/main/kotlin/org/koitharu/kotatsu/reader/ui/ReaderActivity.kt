@@ -74,6 +74,7 @@ import org.koitharu.kotatsu.core.util.IdlingDetector
 import org.koitharu.kotatsu.core.util.ext.HapticEffect
 import org.koitharu.kotatsu.core.util.ext.hapticFeedback
 import org.koitharu.kotatsu.core.util.ext.getThemeColor
+import org.koitharu.kotatsu.core.ui.miyorareViewPaletteFromPreferences
 import org.koitharu.kotatsu.core.util.ext.getThemeDimensionPixelOffset
 import org.koitharu.kotatsu.core.util.ext.hasGlobalPoint
 import org.koitharu.kotatsu.core.util.ext.isAnimationsEnabled
@@ -99,6 +100,8 @@ import org.koitharu.kotatsu.reader.ui.upscale.UpscalePreviewDialog
 import org.koitharu.kotatsu.reader.ui.config.ReaderConfigSheet
 import org.koitharu.kotatsu.reader.ui.epub.EpubBookSettingsStore
 import org.koitharu.kotatsu.reader.ui.epub.EpubReaderFragment
+import org.koitharu.kotatsu.reader.ui.epub.translation.NovelTranslationButton
+import org.koitharu.kotatsu.reader.ui.epub.translation.TranslationButtonState
 import org.koitharu.kotatsu.reader.ui.tts.ReaderTts
 import org.koitharu.kotatsu.reader.ui.tts.ReaderTtsService
 import org.koitharu.kotatsu.reader.ui.pager.ReaderPage
@@ -159,7 +162,9 @@ class ReaderActivity :
     internal var exhentaiFileChangeDialog: androidx.appcompat.app.AlertDialog? = null
         private set
 
-    internal fun canShowExhentaiFileDetails(space: org.koitharu.kotatsu.favourites.data.FavouriteSpace): Boolean {
+    internal fun canShowExhentaiFileDetails(space: FavouriteSpace): Boolean = canAccessReaderContent(space)
+
+    private fun canAccessReaderContent(space: FavouriteSpace): Boolean {
         val privateContent = space == org.koitharu.kotatsu.favourites.data.FavouriteSpace.PRIVATE ||
             entryPoint.screenshotPolicyHelper.isPrivateContent(this)
         return !privateContent || privateFavouritesSession.isUnlocked.value
@@ -188,6 +193,9 @@ class ReaderActivity :
     private lateinit var touchHelper: TapGridDispatcher
     private lateinit var controlDelegate: ReaderControlDelegate
     private var gestureInsets: Insets = Insets.NONE
+    private var translationInsets = Insets.NONE
+    private var translationButton: NovelTranslationButton? = null
+    private var translationTouch = false
     private var dockedToolbarHeight = 0
     private var isPanelOffsetAnimating = false
     // Set when a long-press action consumed the gesture; the remainder of the touch stream is
@@ -275,7 +283,6 @@ class ReaderActivity :
         viewBinding.zoomControl.listener = this
         viewBinding.actionsView.listener = this
         viewBinding.buttonTimer?.setOnClickListener(this)
-        viewBinding.buttonTranslate.setOnClickListener(this)
         idlingDetector.bindToLifecycle(this)
         screenOrientationHelper.applySettings()
         viewModel.isBookmarkAdded.observe(this) { viewBinding.actionsView.isBookmarkAdded = it }
@@ -581,7 +588,6 @@ class ReaderActivity :
     override fun onClick(v: View) {
         if (viewModel.isTouchLocked.value) return
         when (v.id) {
-            R.id.button_translate -> onTranslateClick()
             // One floating button for both: whichever of the two is running owns it.
             R.id.button_timer -> if (tts.isPlaying.value) {
                 viewBinding.ttsControl.showOrHide()
@@ -754,9 +760,14 @@ class ReaderActivity :
     }
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
-        touchHelper.dispatchTouchEvent(ev)
-        if (!viewBinding.timerControl.hasGlobalPoint(ev.rawX.toInt(), ev.rawY.toInt())) {
-            scrollTimer.onTouchEvent(ev)
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
+            translationTouch = viewBinding.buttonTranslate.hasGlobalPoint(ev.rawX.toInt(), ev.rawY.toInt())
+        }
+        if (!translationTouch) {
+            touchHelper.dispatchTouchEvent(ev)
+            if (!viewBinding.timerControl.hasGlobalPoint(ev.rawX.toInt(), ev.rawY.toInt())) {
+                scrollTimer.onTouchEvent(ev)
+            }
         }
         if (isTouchCancelled) {
             if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) {
@@ -950,6 +961,9 @@ class ReaderActivity :
 
     override fun onApplyWindowInsets(v: View, insets: WindowInsetsCompat): WindowInsetsCompat {
         gestureInsets = insets.getInsets(WindowInsetsCompat.Type.systemGestures())
+        translationInsets = insets.getInsets(WindowInsetsCompat.Type.systemBars() or
+            WindowInsetsCompat.Type.displayCutout() or WindowInsetsCompat.Type.systemGestures())
+        translationButton?.insets = translationInsets
         val systemBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
         val tappableInsets = insets.getInsets(WindowInsetsCompat.Type.tappableElement())
         val unlockMargin = resources.getDimensionPixelSize(R.dimen.screen_padding)
@@ -1129,8 +1143,28 @@ class ReaderActivity :
     }
 
     override fun onTranslateClick() {
-        if (viewModel.isTouchLocked.value) return
+        if (viewModel.isTouchLocked.value || !canAccessReaderContent(viewModel.favouriteSpace)) return
         (readerManager.currentReader as? EpubReaderFragment)?.showTranslationDialog()
+    }
+
+    internal fun updateTranslationButton(reader: EpubReaderFragment, state: TranslationButtonState, message: String? = null) {
+        if (readerManager.currentReader !== reader) return
+        if (!canAccessReaderContent(viewModel.favouriteSpace)) {
+            translationButton?.render(TranslationButtonState.IDLE)
+            return
+        }
+        translationButton?.render(state)
+        if (message != null && reader.isResumed) {
+            val notice = Snackbar.make(viewBinding.container, message, Snackbar.LENGTH_LONG).setTextMaxLines(5)
+            miyorareViewPaletteFromPreferences(viewModel.favouriteSpace == FavouriteSpace.PRIVATE)?.let {
+                notice.setBackgroundTint(it.surfaceContainerHighest).setTextColor(it.onSurface)
+            }
+            notice.show()
+        }
+    }
+
+    internal fun refreshTranslationLabel() {
+        translationButton?.updateLabel()
     }
 
 	private var pdfSearchDialog: PdfSearchDialog? = null
@@ -1289,8 +1323,7 @@ class ReaderActivity :
     private fun updateTimerPanelOffset(animate: Boolean) {
         // Tablet layouts anchor the panel to the top app bar, so there is nothing to dodge.
         if (viewBinding.toolbarDocked == null) return
-        // The floating button rides along: with the dock up it would otherwise sit behind it.
-        val panels = listOfNotNull<View>(viewBinding.timerControl, viewBinding.ttsControl, viewBinding.buttonTimer, viewBinding.buttonTranslate)
+        val panels = listOfNotNull<View>(viewBinding.timerControl, viewBinding.ttsControl, viewBinding.buttonTimer)
         // Hiding the system bars makes insets settle over several frames, and every one of those
         // callbacks lands here. Without this guard they snap translationY straight to the target
         // mid-flight, so the panel appears to jump while the toolbar is still sliding.
@@ -1321,6 +1354,20 @@ class ReaderActivity :
     private fun updateScrollTimerButton() {
         viewBinding.buttonTranslate.isVisible = displayedPdf == null && readerManager.isEpub && !viewModel.isTouchLocked.value &&
             !viewBinding.timerControl.isVisible && !viewBinding.ttsControl.isVisible
+        if (viewBinding.buttonTranslate.isVisible) {
+            if (translationButton == null) {
+                translationButton = NovelTranslationButton(
+                    viewBinding.buttonTranslate, viewModel.favouriteSpace, viewBinding.appbarTop, viewBinding.toolbarDocked,
+                    openSettings = ::onTranslateClick,
+                    translate = {
+                        if (!viewModel.isTouchLocked.value && isReaderResumed() && canAccessReaderContent(viewModel.favouriteSpace)) {
+                            (readerManager.currentReader as? EpubReaderFragment)?.translateFromButton()
+                        }
+                    },
+                ).also { it.insets = translationInsets }
+            }
+            translationButton?.layout()
+        }
         val button = viewBinding.buttonTimer ?: return
         if (viewModel.isTouchLocked.value) {
             button.animate().cancel()
