@@ -792,12 +792,12 @@ class ReaderActivity :
 
     override fun onBookmarkSelected(bookmark: Bookmark): Boolean {
         val reader = readerManager.currentReader
-        return if (bookmark.epubHighlight != null) {
-            // epub highlights keep the exact character offset in `page`; scroll is only a coarse permille
+        return if (bookmark.epubHighlight != null || (readerManager.isEpub && displayedPdf == null)) {
+            val target = ReaderState.fromBookmark(bookmark)
             jumpToChapter(
-                bookmark.chapterId,
-                page = 0,
-                scroll = ReaderState.encodeEpubOffset(bookmark.page),
+                target.chapterId,
+                page = target.page,
+                scroll = target.scroll,
                 isPeekPreferred = true,
             )
             true

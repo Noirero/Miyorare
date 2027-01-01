@@ -102,6 +102,7 @@ import org.koitharu.kotatsu.reader.domain.PageMetadataRecovery
 import org.koitharu.kotatsu.reader.domain.PageMetadataRecoverySession
 import org.koitharu.kotatsu.readerjourney.domain.ReaderJourneyCollector
 import org.koitharu.kotatsu.reader.ui.config.ReaderSettings
+import org.koitharu.kotatsu.reader.ui.epub.translation.NovelTranslationSnapshot
 import org.koitharu.kotatsu.reader.ui.pager.ReaderPage
 import org.koitharu.kotatsu.reader.ui.pager.ReaderUiState
 import org.koitharu.kotatsu.scrobbling.discord.DiscordContentKind
@@ -168,7 +169,10 @@ class ReaderViewModel @Inject constructor(
     chapterProgressRepository = chapterProgressRepository,
     localContentReader = localContentReader,
 ) {
+    internal val rotatedTranslations = java.util.concurrent.ConcurrentHashMap<Pair<Long, Long>, NovelTranslationSnapshot>()
+
     override fun onCleared() {
+        rotatedTranslations.clear()
         // Let the process-scoped consumer drain the last position during reader teardown.
         chapterProgressWrites.close()
         pageLoader.diagnostics = null

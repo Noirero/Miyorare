@@ -2,6 +2,8 @@ package org.koitharu.kotatsu.reader.ui
 
 import android.os.Parcelable
 import kotlinx.parcelize.Parcelize
+import org.koitharu.kotatsu.bookmarks.domain.Bookmark
+import org.koitharu.kotatsu.bookmarks.domain.epubHighlight
 import org.koitharu.kotatsu.core.model.MangaHistory
 import org.koitharu.kotatsu.parsers.model.Manga
 
@@ -27,6 +29,13 @@ data class ReaderState(
 	)
 
 	companion object {
+
+		fun fromBookmark(bookmark: Bookmark): ReaderState {
+			// Highlights store the exact character in page; ordinary EPUB marks encode it in scroll.
+			val highlight = bookmark.epubHighlight
+			return if (highlight != null) ReaderState(bookmark.chapterId, 0, encodeEpubOffset(highlight.start))
+			else ReaderState(bookmark.chapterId, bookmark.page, bookmark.scroll)
+		}
 
 		// EPUB progress: scroll >= 0 is a legacy 0..1000 permille value, negative values
 		// encode an exact character offset within the chapter (lossless restore)

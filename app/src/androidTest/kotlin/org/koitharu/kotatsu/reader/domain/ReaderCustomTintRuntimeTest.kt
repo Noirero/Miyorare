@@ -59,6 +59,7 @@ import org.koitharu.kotatsu.core.ui.readableActionText
 import org.koitharu.kotatsu.databinding.ItemPageBinding
 import org.koitharu.kotatsu.databinding.LayoutPageInfoBinding
 import org.koitharu.kotatsu.reader.ui.epub.styleBilingualPairs
+import org.koitharu.kotatsu.reader.ui.epub.NovelPageScrollView
 import org.koitharu.kotatsu.reader.ui.epub.translation.NovelAiProvider
 import org.koitharu.kotatsu.reader.ui.epub.translation.NovelAiTranslationConfiguration
 import org.koitharu.kotatsu.reader.ui.epub.translation.NovelAutoTranslationMode
@@ -91,6 +92,57 @@ class ReaderCustomTintRuntimeTest {
 
     @After fun cleanup() {
         context.deleteDatabase(name)
+    }
+
+    @Test fun translatedPageOverflowFollowsCustomRedAndEmeraldAtLargeFont() {
+        withTranslationSheet { host, _, preset ->
+            ui {
+                val themed = host.requireContext()
+                val palette = checkNotNull(themed.miyorareViewPaletteFromPreferences())
+                assertEquals(preset, palette.preset)
+                val accent = readableActionText(palette.primary, Color.BLACK, Color.WHITE)
+                val density = themed.resources.displayMetrics.density
+                val width = (260 * density).toInt()
+                val height = (180 * density).toInt()
+                val exact = View.MeasureSpec.EXACTLY
+                for (direction in listOf(View.LAYOUT_DIRECTION_LTR, View.LAYOUT_DIRECTION_RTL)) {
+                    val page = NovelPageScrollView(themed)
+                    page.layoutDirection = direction
+                    page.applyColors(Color.BLACK, Color.WHITE)
+                    val text = TextView(themed).apply {
+                        textSize = 36f
+                        setTextColor(Color.BLACK)
+                        setPadding((24 * density).toInt(), 0, (24 * density).toInt(), 0)
+                    }
+                    val size = text.textSize
+                    page.addView(text, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                    fun bind(value: String) {
+                        text.text = value
+                        page.measure(View.MeasureSpec.makeMeasureSpec(width, exact), View.MeasureSpec.makeMeasureSpec(height, exact))
+                        page.layout(0, 0, width, height)
+                    }
+                    fun hasHint(): Boolean {
+                        val image = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                        page.draw(Canvas(image))
+                        val pixels = IntArray(width * height)
+                        image.getPixels(pixels, 0, width, 0, 0, width, height)
+                        image.recycle()
+                        return accent in pixels
+                    }
+                    bind("Ya")
+                    assertFalse(page.canScrollVertically(1))
+                    assertFalse(hasHint())
+                    bind("Dialog panjang ".repeat(40))
+                    assertTrue(page.canScrollVertically(1))
+                    assertTrue(hasHint())
+                    page.scrollTo(0, text.height)
+                    assertTrue(page.scrollY > 0)
+                    assertFalse(page.canScrollVertically(1))
+                    assertFalse(hasHint())
+                    assertEquals(size, text.textSize, 0f)
+                }
+            }
+        }
     }
 
     @Test fun bilingualMarkersFollowCustomRedAndEmeraldInBothDirections() {

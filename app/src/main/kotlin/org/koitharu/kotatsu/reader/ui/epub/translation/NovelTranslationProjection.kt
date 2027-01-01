@@ -1,5 +1,7 @@
 package org.koitharu.kotatsu.reader.ui.epub.translation
 
+import java.text.BreakIterator
+
 /** Presentation-only state. Original source text remains canonical in every mode. */
 enum class NovelTranslationDisplayMode {
 	ORIGINAL,
@@ -11,6 +13,16 @@ internal data class NovelTranslationDisplaySegment(
 	val start: Int,
 	val end: Int,
 	val translatedText: String,
+)
+
+/** Plain data only. Retained in the current reader's ViewModel across configuration changes. */
+internal data class NovelTranslationSnapshot(
+	val source: String,
+	val items: List<NovelTranslationDisplaySegment>,
+	val mode: NovelTranslationDisplayMode,
+	val identity: String,
+	val complete: Boolean,
+	val automatic: Boolean,
 )
 
 /** Half-open display ranges for paired source and derived translation text. */
@@ -26,6 +38,47 @@ internal data class NovelBilingualPairRange(
  * Translation text is derived presentation; every mapping is anchored in source offsets.
  */
 internal object NovelTranslationProjection {
+
+	/**
+	 * A chapter result has segment offsets, but no word alignment. Partition crossing segments
+	 * once, using the same proportional mapping as replacement mode, near a word boundary.
+	 * Keep the provider result intact so a different layout can start from it again.
+	 */
+	fun forPages(
+		segments: List<NovelTranslationDisplaySegment>,
+		pageEnds: List<Int>,
+	): List<NovelTranslationDisplaySegment> {
+		if (pageEnds.size < 2 || segments.isEmpty()) return segments
+		val result = ArrayList<NovelTranslationDisplaySegment>(segments.size)
+		var page = 0
+		for (item in segments) {
+			while (page < pageEnds.size && pageEnds[page] <= item.start) page++
+			if (page >= pageEnds.size || pageEnds[page] >= item.end) {
+				result += item
+				continue
+			}
+			val text = item.translatedText
+			val characters = BreakIterator.getCharacterInstance().apply { setText(text) }
+			var start = item.start
+			var from = 0
+			while (page < pageEnds.size && pageEnds[page] < item.end) {
+				val end = pageEnds[page++]
+				val target = ((end - item.start).toLong() * text.length / (item.end - item.start)).toInt()
+				val cut = ((target - 16).coerceAtLeast(from + 1)..minOf(target + 16, text.lastIndex))
+					.filter { text[it - 1].isWhitespace() && !text[it].isWhitespace() }
+					.minByOrNull { kotlin.math.abs(it - target) }
+					?: if (characters.isBoundary(target)) target else characters.following(target)
+				// If there are fewer graphemes than pages, leave the unmatched source visible.
+				if (cut > from && text.substring(from, cut).isNotBlank() && text.substring(cut).isNotBlank()) {
+					result += NovelTranslationDisplaySegment(start, end, text.substring(from, cut))
+					from = cut
+				}
+				start = end
+			}
+			result += NovelTranslationDisplaySegment(start, item.end, text.substring(from))
+		}
+		return result
+	}
 
 	fun displayText(
 		original: CharSequence,

@@ -137,7 +137,7 @@ import org.koitharu.kotatsu.reader.ui.epub.translation.NovelTranslatedSegment
 import org.koitharu.kotatsu.reader.ui.epub.translation.NovelTranslationCoordinator
 import org.koitharu.kotatsu.reader.ui.epub.translation.NovelTranslationDialogController
 import org.koitharu.kotatsu.reader.ui.epub.translation.NovelTranslationDisplayMode
-import org.koitharu.kotatsu.reader.ui.epub.translation.NovelTranslationDisplaySegment
+import org.koitharu.kotatsu.reader.ui.epub.translation.NovelTranslationDisplaySegment as InlineTranslation
 import org.koitharu.kotatsu.reader.ui.epub.translation.NovelTranslationEngineKind
 import org.koitharu.kotatsu.reader.ui.epub.translation.hasRequiredModel
 import org.koitharu.kotatsu.reader.ui.epub.translation.NovelTranslationOperationRequest
@@ -150,6 +150,7 @@ import org.koitharu.kotatsu.reader.ui.epub.translation.NovelTranslationSecrets
 import org.koitharu.kotatsu.reader.ui.epub.translation.NovelTranslationSelection
 import org.koitharu.kotatsu.reader.ui.epub.translation.NovelTranslationSettings
 import org.koitharu.kotatsu.reader.ui.epub.translation.NovelTranslationSheetState
+import org.koitharu.kotatsu.reader.ui.epub.translation.NovelTranslationSnapshot
 import org.koitharu.kotatsu.reader.ui.epub.translation.translationFeedback
 import org.koitharu.kotatsu.reader.ui.epub.translation.retrySeconds
 import org.koitharu.kotatsu.reader.ui.tts.ReaderTts
@@ -247,6 +248,8 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 	private val ttsHighlightSpan = HighlightColorSpan(0)
 	private val translationOriginals = ConcurrentHashMap<Long, Spanned>()
 	private val inlineTranslations = ConcurrentHashMap<Long, List<InlineTranslation>>()
+	private val pageTranslations = mutableMapOf<Long, List<InlineTranslation>>()
+	private val rotatedTranslations by lazy { viewModel.rotatedTranslations }
 	private val translationDisplayModes = ConcurrentHashMap<Long, NovelTranslationDisplayMode>()
 	private var translationJob: Job? = null
 	private var translationGeneration = 0
@@ -313,7 +316,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 				val recycler = verticalView ?: (pagerView?.getChildAt(0) as? RecyclerView)
 				if (recycler != null) {
 					for (i in 0 until recycler.childCount) {
-						(recycler.getChildAt(i) as? EpubSelectableTextView)?.cancelTouchInteraction()
+						(recycler.textAt(i) as? EpubSelectableTextView)?.cancelTouchInteraction()
 					}
 				}
 			}
@@ -427,10 +430,8 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 
 	private fun bringTtsPositionIntoView(position: ReaderTts.Position): Boolean {
 		val pager = pagerView ?: return true
-		val chapter = chapters.getOrNull(position.chapter) ?: return true
-		val displayStart = sourceToDisplayOffset(chapter.id, position.start, afterBoundary = true)
 		val target = pages.indexOfFirst {
-			it.chapter == position.chapter && displayStart in it.start until it.end
+			it.chapter == position.chapter && position.start in it.start until it.end
 		}
 		if (target < 0) {
 			goTo(Locator(position.chapter, position.start), smooth = true)
@@ -464,8 +465,8 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		val nativeChapter = chapters.getOrNull(chapter) ?: return null
 		val displayOffset = sourceToDisplayOffset(nativeChapter.id, offset, afterBoundary = true)
 		for (index in 0 until recycler.childCount) {
-			val textView = recycler.getChildAt(index) as? TextView ?: continue
-			if (visiblePage != null && recycler.getChildAdapterPosition(textView) != visiblePage) continue
+			val textView = recycler.textAt(index) ?: continue
+			if (visiblePage != null && recycler.getChildAdapterPosition(recycler.getChildAt(index)) != visiblePage) continue
 			val location = textView.tag as? TextLocation ?: continue
 			if (location.chapter == chapter && displayOffset - location.baseOffset in 0 until textView.text.length) return textView
 		}
@@ -473,11 +474,15 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 	}
 
 	private fun followTtsLine(host: TextView, offsetInView: Int) {
-		val recycler = verticalView ?: return
 		val layout = host.layout ?: return
 		val line = layout.getLineForOffset(offsetInView)
 		val top = host.top + host.paddingTop + layout.getLineTop(line)
 		val bottom = host.top + host.paddingTop + layout.getLineBottom(line)
+		(host.parent as? NovelPageScrollView)?.let {
+			if (top < it.scrollY || bottom > it.scrollY + it.height) it.smoothScrollTo(0, top)
+			return
+		}
+		val recycler = verticalView ?: return
 		val visibleTop = recycler.paddingTop
 		val visibleBottom = recycler.height - recycler.paddingBottom
 		if (top >= visibleTop && bottom <= visibleBottom) return
@@ -611,10 +616,10 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 				Toast.makeText(requireContext(), R.string.novel_translation_page_not_ready, Toast.LENGTH_SHORT).show()
 				return
 			}
-			NovelTranslationPageScope.expandToWordBoundaries(original, visible)
+			if (pagerView != null) visible else NovelTranslationPageScope.expandToWordBoundaries(original, visible)
 		} else null
 		// Drop any in-flight progressive projection before deciding what is still missing.
-		cancelActiveTranslation(incrementGeneration = false)
+		cancelActiveTranslation(incrementGeneration = true)
 		val baseItemsBeforeStart = if (sameIdentity) inlineTranslations[chapter.id].orEmpty() else emptyList()
 		val requestRanges = if (visibleOnly) {
 			val range = sourceRange ?: return
@@ -628,7 +633,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			if (!automatic) showCachedTranslation(selection.displayMode)
 			else if (translationDisplayMode(chapter.id) != selection.displayMode && !inlineTranslations[chapter.id].isNullOrEmpty()) {
 				applyTranslationProjection(chapter, selection.displayMode)
-				refreshReader(locator)
+				refreshTranslation(locator.chapter, locator)
 			}
 			return
 		}
@@ -759,13 +764,14 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			val items = if (visibleOnly && sameIdentity) {
 				baseItems.orEmpty().plus(translated).sortedBy { it.start }
 			} else translated
+			// Capture the live location while the old display mapping is still valid.
+			val current = currentLocator().clamped()
 			inlineTranslations[chapter.id] = items
 			chapterTranslationIdentities[chapter.id] = selectionIdentity
 			if (!visibleOnly) completedChapterTranslations += chapter.id
 			else if (!sameIdentity) completedChapterTranslations.remove(chapter.id)
 			if (automatic) autoTranslatedChapterIds += chapter.id
-			// Capture the user's *current* page before the translated text changes pagination.
-			val current = currentLocator().clamped()
+			// A result can arrive after a page turn or a chapter jump.
 			val stillOnRequestedPage = visibleOnly && sourceRange != null &&
 				NovelTranslationPageScope.isSameReadingViewport(
 					locator.chapter, current.chapter, sourceRange.first, current.offset,
@@ -774,9 +780,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 				translatedTextAnchor
 			} else current
 			applyTranslationProjection(chapter, selection.displayMode)
-			if ((!visibleOnly && !automatic) || current.chapter == locator.chapter) {
-				refreshReader(if (visibleOnly || automatic) restoreAt else locator)
-			}
+			refreshTranslation(locator.chapter, restoreAt)
 			if (automatic) continueAutoTranslationFromCurrent(locator.chapter, selection.scope)
 			else Toast.makeText(requireContext(), R.string.epub_translate_inline_done, Toast.LENGTH_SHORT).show()
 		}
@@ -829,7 +833,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		inlineTranslations[chapter.id] = updated
 		starts.forEach(translationStagedSegments::remove)
 		applyTranslationProjection(chapter, mode)
-		refreshReader(anchor)
+		refreshTranslation(chapterIndex, anchor)
 		dismissTranslationProgressUi()
 	}
 
@@ -844,10 +848,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		val pager = pagerView ?: return null
 		val page = pages.getOrNull(pager.currentItem) ?: return null
 		if (page.chapter != locator.chapter) return null
-		val chapter = chapters.getOrNull(locator.chapter) ?: return null
-		val start = displayToSourceOffset(chapter.id, page.start)
-		val endExclusive = displayToSourceOffset(chapter.id, page.end).coerceAtLeast(start + 1)
-		return start..(endExclusive - 1)
+		return (page.start until page.end).takeUnless { it.isEmpty() }
 	}
 
 	private fun scrollTranslationVisibleRange(locator: Locator): IntRange? {
@@ -876,7 +877,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 	private fun rollbackProgressiveTranslation(chapterId: Long) {
 		if (chapterId <= 0L || chapterId != translationProgressiveChapterId) return
 		val chapterIndex = chapters.indexOfFirst { it.id == chapterId }
-		val anchor = currentLocator().clamped().takeIf { it.chapter == chapterIndex }
+		val anchor = currentLocator().clamped()
 		val baseItems = translationProgressiveBaseItems
 		if (baseItems.isNullOrEmpty()) inlineTranslations.remove(chapterId) else inlineTranslations[chapterId] = baseItems
 		val baseMode = translationProgressiveBaseMode
@@ -888,7 +889,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			)
 		}
 		clearProgressiveTranslationState()
-		if (anchor != null && chapterIndex >= 0) refreshReader(anchor)
+		if (chapterIndex >= 0) refreshTranslation(chapterIndex, anchor)
 	}
 
 	private fun clearProgressiveTranslationState() {
@@ -986,12 +987,13 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			val items = prior.filterNot { it.start < end && it.end > start }
 				.plus(InlineTranslation(start, end, translated))
 				.sortedBy { it.start }
+			val anchor = currentLocator()
 			inlineTranslations[chapter.id] = items
 			chapterTranslationIdentities[chapter.id] = selectionIdentity
 			// Replacing an overlapping chapter segment can invalidate complete-chapter coverage.
 			completedChapterTranslations.remove(chapter.id)
 			applyTranslationProjection(chapter, translationSelection.displayMode)
-			refreshReader(Locator(selection.chapter, start))
+			refreshTranslation(selection.chapter, anchor)
 			Toast.makeText(requireContext(), R.string.epub_translate_inline_done, Toast.LENGTH_SHORT).show()
 		}
 	}
@@ -1050,7 +1052,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		}
 		cancelActiveTranslation(incrementGeneration = true)
 		applyTranslationProjection(chapter, NovelTranslationDisplayMode.ORIGINAL)
-		refreshReader(locator)
+		refreshTranslation(locator.chapter, locator)
 	}
 
 	private fun showCachedTranslation(mode: NovelTranslationDisplayMode) {
@@ -1059,7 +1061,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		if (translationOriginals[chapter.id] == null || inlineTranslations[chapter.id].isNullOrEmpty()) return
 		cancelActiveTranslation(incrementGeneration = true)
 		applyTranslationProjection(chapter, mode)
-		refreshReader(locator)
+		refreshTranslation(locator.chapter, locator)
 	}
 
 	private fun translationSheetState(chapter: NativeChapter): NovelTranslationSheetState {
@@ -1078,9 +1080,25 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		if (inlineTranslations[chapterId].isNullOrEmpty()) NovelTranslationDisplayMode.ORIGINAL
 		else translationDisplayModes[chapterId] ?: NovelTranslationDisplayMode.BILINGUAL
 
+	private fun refreshTranslation(chapterIndex: Int, anchor: Locator) {
+		if (pagerView != null) {
+			// Rebind only. Rebuilding the pager would select a page and report a reading event.
+			val pager = pagerView ?: return
+			pager.post { if (pagerView === pager) notifyPagedChapterChanged(chapterIndex) }
+		} else if (verticalView != null) {
+			verticalView?.adapter?.notifyItemChanged(chapterIndex)
+			if (anchor.chapter == chapterIndex) positionVertical(anchor, reportProgress = false)
+		}
+	}
+
 	private fun applyTranslationProjection(chapter: NativeChapter, mode: NovelTranslationDisplayMode) {
 		val original = sourceText(chapter)
-		val items = inlineTranslations[chapter.id].orEmpty()
+		val cached = inlineTranslations[chapter.id].orEmpty()
+		pageTranslations.remove(chapter.id)
+		val items = if (isPagedMode && cached.isNotEmpty()) {
+			val ends = pages.filter { chapters.getOrNull(it.chapter) === chapter }.map { it.end }
+			NovelTranslationProjection.forPages(cached, ends).also { pageTranslations[chapter.id] = it }
+		} else cached
 		val effectiveMode = if (items.isEmpty()) NovelTranslationDisplayMode.ORIGINAL else mode
 		translationDisplayModes[chapter.id] = effectiveMode
 		chapter.content = when (effectiveMode) {
@@ -1090,7 +1108,14 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		}
 	}
 
-	private data class InlineTranslation(val start: Int, val end: Int, val translatedText: String)
+	private fun projectLoadedChapters(range: IntRange) {
+		for (index in range) {
+			val chapter = chapters[index]
+			if (inlineTranslations.containsKey(chapter.id)) {
+				applyTranslationProjection(chapter, translationDisplayMode(chapter.id))
+			}
+		}
+	}
 
 	private fun paragraphBounds(text: CharSequence, selectionStart: Int, selectionEnd: Int): Pair<Int, Int> {
 		val plain = text.toString()
@@ -1137,8 +1162,8 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 	private fun inlineTranslationBlock(item: InlineTranslation): String =
 		"\n${item.translatedText.trim()}\n"
 
-	private fun translationDisplaySegments(chapterId: Long): List<NovelTranslationDisplaySegment> =
-		inlineTranslations[chapterId].orEmpty().map { NovelTranslationDisplaySegment(it.start, it.end, it.translatedText) }
+	private fun translationDisplaySegments(chapterId: Long): List<InlineTranslation> =
+		pageTranslations[chapterId] ?: inlineTranslations[chapterId].orEmpty()
 
 	private fun sourceText(chapter: NativeChapter): Spanned =
 		translationOriginals[chapter.id] ?: chapter.text
@@ -1199,6 +1224,22 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 	}
 
 	override fun onDestroyView() {
+		if (activity?.isChangingConfigurations == true && pdfChapterId == null) {
+			for ((id, original) in translationOriginals) {
+				val pending = id == translationProgressiveChapterId
+				val items = if (pending) translationProgressiveBaseItems else inlineTranslations[id]
+				if (items.isNullOrEmpty()) continue
+				val mode = if (pending) translationProgressiveBaseMode else translationDisplayMode(id)
+				rotatedTranslations[bookSettingsMangaId to id] = NovelTranslationSnapshot(
+					source = original.toString(),
+					items = items,
+					mode = mode ?: NovelTranslationDisplayMode.BILINGUAL,
+					identity = chapterTranslationIdentities[id] ?: continue,
+					complete = id in completedChapterTranslations,
+					automatic = id in autoTranslatedChapterIds,
+				)
+			}
+		}
 		activeTextSelectionMode?.finish()
 		activeTextSelectionMode = null
 		activity?.window?.let { window ->
@@ -1233,6 +1274,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		translationIsAutomatic = false
 		autoTranslationInFlightChapterId = 0L
 		translationOriginals.clear()
+		pageTranslations.clear()
 		inlineTranslations.clear()
 		translationDisplayModes.clear()
 		bookSettingsJob?.cancel()
@@ -1344,9 +1386,13 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 				android.widget.Toast.makeText(requireContext(), R.string.error_corrupted_file, android.widget.Toast.LENGTH_LONG).show()
 				return
 			}
+			if (pagerView == null && isPagedMode && !inlineTranslations[state.chapterId].isNullOrEmpty()) {
+				autoPageLastChapterId = state.chapterId
+				autoPageOpenedPending = false
+			}
 			val offset = ReaderState.decodeEpubOffset(state.scroll)
-				?: (chapters[chapter].text.length.toLong() * state.scroll.coerceIn(0, 1000) / 1000).toInt()
-			renderMode(Locator(chapter, offset), state.page.takeIf { isPagedMode && pdf == null })
+				?: (sourceTextLength(chapters[chapter]).toLong() * state.scroll.coerceIn(0, 1000) / 1000).toInt()
+			renderMode(Locator(chapter, offset), state.page.takeIf { isPagedMode && pdf == null && state.scroll >= 0 })
 			hasRenderedContent = true
 		} finally {
 			setChapterLoading(false)
@@ -1358,6 +1404,8 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 	private fun attachBookSettings(mangaId: Long) {
 		if (bookSettingsMangaId == mangaId && bookSettings != null) return
 		bookSettingsMangaId = mangaId
+		// Resolve the activity-scoped map on the main thread, before chapter loading starts.
+		rotatedTranslations.keys.removeAll { it.first != mangaId }
 		bookSettings = epubBookSettingsStore.forBook(mangaId)
 		tts.attachBook(mangaId)
 		bookSettingsJob?.cancel()
@@ -1462,8 +1510,22 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
             }
             if (raw.isNullOrBlank()) return false
 			val parsed = runCatching { parseChapter(chapter, raw) }.getOrNull() ?: return false
-			chapter.content = parsed
 			chapter.readingUnits = estimateReadingUnits(parsed)
+			val snapshot = rotatedTranslations.remove(bookSettingsMangaId to chapter.id)
+			if (snapshot != null && snapshot.source.contentEquals(parsed)) {
+				translationOriginals[chapter.id] = parsed
+				inlineTranslations[chapter.id] = snapshot.items
+				translationDisplayModes[chapter.id] = snapshot.mode
+				chapterTranslationIdentities[chapter.id] = snapshot.identity
+				if (snapshot.complete) completedChapterTranslations += chapter.id
+				if (snapshot.automatic) autoTranslatedChapterIds += chapter.id
+				// Paged layout will project again using the new source page ends.
+				chapter.content = when (snapshot.mode) {
+					NovelTranslationDisplayMode.ORIGINAL -> parsed
+					NovelTranslationDisplayMode.BILINGUAL -> buildInlineTranslatedSpanned(parsed, snapshot.items)
+					NovelTranslationDisplayMode.TRANSLATED_ONLY -> buildTranslatedOnlySpanned(parsed, snapshot.items)
+				}
+			} else chapter.content = parsed
 			return true
 		}
 	}
@@ -1632,6 +1694,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			val chapter = chapters.firstOrNull { it.id == chapterId }
 			val original = translationOriginals.remove(chapterId)
 			inlineTranslations.remove(chapterId)
+			pageTranslations.remove(chapterId)
 			translationDisplayModes.remove(chapterId)
 			autoTranslatedChapterIds.remove(chapterId)
 			completedChapterTranslations.remove(chapterId)
@@ -1692,7 +1755,11 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		fun recolor(recycler: RecyclerView?) {
 			recycler?.setBackgroundColor(background)
 			if (recycler != null) for (index in 0 until recycler.childCount) {
-				(recycler.getChildAt(index) as? TextView)?.apply { setBackgroundColor(background); setTextColor(foreground) }
+				recycler.textAt(index)?.apply {
+					setBackgroundColor(background)
+					setTextColor(foreground)
+					(parent as? NovelPageScrollView)?.applyColors(foreground, background)
+				}
 			}
 		}
 		recolor(verticalView)
@@ -1700,13 +1767,16 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		recolor(pagerView?.getChildAt(0) as? RecyclerView)
 	}
 
+	private fun RecyclerView.textAt(index: Int): TextView? =
+		(getChildAt(index)?.let { getChildViewHolder(it) } as? TextHolder)?.text
+
 	private fun firstVisibleTextView(): TextView? =
-		(verticalView?.getChildAt(0) as? TextView) ?: ((pagerView?.getChildAt(0) as? RecyclerView)?.getChildAt(0) as? TextView)
+		verticalView?.textAt(0) ?: (pagerView?.getChildAt(0) as? RecyclerView)?.textAt(0)
 
 	private fun refreshHighlightColors() {
 		fun recolor(recycler: RecyclerView?) {
 			if (recycler != null) for (index in 0 until recycler.childCount) {
-				val textView = recycler.getChildAt(index) as? TextView ?: continue
+				val textView = recycler.textAt(index) ?: continue
 				val text = textView.text as? Spanned ?: continue
 				text.getSpans(0, text.length, HighlightColorSpan::class.java).forEach { it.color = highlightColor }
 				textView.invalidate()
@@ -1719,7 +1789,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 	private fun refreshAlignment() {
 		fun update(recycler: RecyclerView?) {
 			if (recycler != null) for (index in 0 until recycler.childCount) {
-				(recycler.getChildAt(index) as? TextView)?.let(::applyTextAlignment)
+				recycler.textAt(index)?.let(::applyTextAlignment)
 			}
 		}
 		update(verticalView)
@@ -1730,7 +1800,8 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		if (chapters.isEmpty()) return
 		val locator = currentLocator()
 		// Switching from Scroll to LTR/RTL presents a new actual page.
-		if (isPagedMode) autoPageOpenedPending = true
+		if (verticalView != null && isPagedMode) autoPageOpenedPending = true
+		if (!isPagedMode && pageTranslations.isNotEmpty()) projectLoadedChapters(chapters.indices)
 		viewBinding?.root?.removeCallbacks(rebuildRunnable)
 		reflowLocator = null
 		paginationKey = null
@@ -1761,9 +1832,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			return
 		}
 		if (isPagedMode && pagerView != null && pages.any {
-				val chapter = chapters.getOrNull(lastLocator.chapter)
-				val displayOffset = chapter?.let { sourceToDisplayOffset(it.id, lastLocator.offset, afterBoundary = true) } ?: lastLocator.offset
-				it.chapter == lastLocator.chapter && displayOffset in it.start until it.end
+				it.chapter == lastLocator.chapter && lastLocator.offset in it.start until it.end
 			}) {
 			goTo(lastLocator)
 			return
@@ -1825,6 +1894,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			val newPages = withContext(Dispatchers.Default) { paginate(container.width, container.height, range) }
 			if (generation != renderGeneration || !isPagedMode || viewBinding?.readerContainer !== container) return@launch
 			pages = newPages
+			projectLoadedChapters(range)
 			paginationKey = key
 			pageRange = range
 			renderPagedReady(container, locator, pageInChapter)
@@ -1848,7 +1918,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			isFocusable = false
 			registerOnPageChangeCallback(object : ViewPager2.OnPageChangeCallback() {
 				override fun onPageSelected(position: Int) {
-					if (!restoring) {
+					if (!restoring && position != observedPagePosition) {
 						// Ignore a delayed initial callback or the same page after a reflow.
 						if (observedPagePosition >= 0 && position != observedPagePosition) autoPageOpenedPending = true
 						notifyProgress()
@@ -1866,9 +1936,9 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		pagerView = pager
 		container.addView(pager)
 		val sourceChapter = chapters[locator.chapter]
-		val displayOffset = sourceToDisplayOffset(sourceChapter.id, locator.offset, afterBoundary = true)
+		lastLocator = locator.clamped()
 		val locatorTarget = pages.indexOfFirst {
-			it.chapter == locator.chapter && displayOffset >= it.start && displayOffset < it.end
+			it.chapter == locator.chapter && locator.offset in it.start until it.end
 		}.takeIf { it >= 0 } ?: pages.indexOfLast { it.chapter <= locator.chapter }.coerceAtLeast(0)
 		val firstChapterPage = pages.indexOfFirst { it.chapter == locator.chapter }
 		val chapterPageCount = pages.count { it.chapter == locator.chapter }
@@ -1876,11 +1946,12 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			?.let { firstChapterPage + it }?.takeIf { index ->
 				val savedPage = pages[index]
 				val tolerance = sourceTextLength(sourceChapter) / 1000 + 1
-				displayOffset in savedPage.start until savedPage.end || kotlin.math.abs(displayOffset - savedPage.start) <= tolerance
+				locator.offset in savedPage.start until savedPage.end || kotlin.math.abs(locator.offset - savedPage.start) <= tolerance
 			}
 		pager.setCurrentItem(savedTarget ?: locatorTarget, false)
 
 		pager.post {
+			if (pagerView !== pager) return@post
 			restoring = false
 			observedPagePosition = pager.currentItem
 			// Rendering/reflow must not count as a new page visit in the same chapter.
@@ -1914,6 +1985,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 						val livePosition = pager.currentItem
 						restoring = true
 						pages = added + pages
+						projectLoadedChapters(target..target)
 						pageRange = target..range.last
 						adapter.notifyItemRangeInserted(0, added.size)
 						pager.setCurrentItem((livePosition + added.size).coerceAtMost(pages.lastIndex), false)
@@ -1921,6 +1993,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 					} else {
 						val start = pages.size
 						pages = pages + added
+						projectLoadedChapters(target..target)
 						pageRange = range.first..target
 						adapter.notifyItemRangeInserted(start, added.size)
 					}
@@ -1946,7 +2019,8 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		val height = (viewHeight - verticalTop - verticalBottom - bottomSafety).coerceAtLeast(1)
 		val result = ArrayList<NativePage>()
 		range.forEach { chapterIndex ->
-			val chapterText = styledChapterText(chapterIndex)
+			val source = sourceText(chapters[chapterIndex])
+			val chapterText = styledTextRange(chapterIndex, 0, source.length, measuringSource = true)
 			val layout = StaticLayout.Builder.obtain(chapterText, 0, chapterText.length, paint, width)
 				.setAlignment(textAlignment)
 				.setTextDirection(if (isRtlPagedMode) TextDirectionHeuristics.RTL else TextDirectionHeuristics.FIRSTSTRONG_LTR)
@@ -1966,7 +2040,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		}
 		return result.ifEmpty {
 			val chapter = range.first.coerceIn(chapters.indices)
-			listOf(NativePage(chapter, 0, chapters[chapter].text.length))
+			listOf(NativePage(chapter, 0, sourceTextLength(chapters[chapter])))
 		}
 	}
 
@@ -1991,9 +2065,9 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 	 * Paginated pages must style only their own display slice on the UI thread.
 	 * Pagination itself styles the full chapter off-main on Dispatchers.Default.
 	 */
-	private fun styledTextRange(chapterIndex: Int, requestedStart: Int, requestedEnd: Int): Spanned {
+	private fun styledTextRange(chapterIndex: Int, requestedStart: Int, requestedEnd: Int, measuringSource: Boolean = false): Spanned {
 		val chapter = chapters[chapterIndex]
-		val source = chapter.text
+		val source = if (measuringSource) sourceText(chapter) else chapter.text
 		val from = requestedStart.coerceIn(0, source.length)
 		val to = requestedEnd.coerceIn(from, source.length)
 		val text = SpannableString(source.subSequence(from, to))
@@ -2005,13 +2079,14 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			text.getSpans(0, text.length, RelativeSizeSpan::class.java).forEach(text::removeSpan)
 			text.getSpans(0, text.length, TypefaceSpan::class.java).forEach(text::removeSpan)
 		}
-		applyBilingualReaderStyling(text, chapter, from)
+		if (!measuringSource) applyBilingualReaderStyling(text, chapter, from)
 		applyParagraphSpacing(text, source, from)
 		if (activeBionicReading) {
 			EpubBionicText.prefixRanges(source, from, to).forEach { range ->
 				text.setSpan(StyleSpan(Typeface.BOLD), range.first, range.last + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
 			}
 		}
+		if (measuringSource) return text
 		highlights.forEach { bookmark ->
 			if (bookmark.chapterId != chapter.id) return@forEach
 			val highlight = bookmark.epubHighlight ?: return@forEach
@@ -2376,8 +2451,8 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		if (restoring) return lastLocator.clamped()
 		pagerView?.let { pager ->
 			return pages.getOrNull(pager.currentItem)?.let { page ->
-				val chapter = chapters.getOrNull(page.chapter) ?: return@let lastLocator
-				Locator(page.chapter, displayToSourceOffset(chapter.id, page.start))
+				lastLocator.takeIf { it.chapter == page.chapter && it.offset in page.start until page.end }
+					?: Locator(page.chapter, page.start)
 			} ?: lastLocator
 		}
 		verticalView?.let { recycler ->
@@ -2510,14 +2585,15 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		if (isPagedMode && currentLocator().clamped() != locator.clamped()) autoPageOpenedPending = true
 		lastLocator = locator.clamped()
 		if (pagerView != null) {
-			val chapter = chapters.getOrNull(lastLocator.chapter)
-			val displayOffset = chapter?.let { sourceToDisplayOffset(it.id, lastLocator.offset, afterBoundary = true) } ?: lastLocator.offset
-			val page = pages.indexOfFirst { it.chapter == lastLocator.chapter && displayOffset in it.start until it.end }
-			if (page >= 0) pagerView?.setCurrentItem(page, smooth && isAnimationEnabled()) else renderMode(lastLocator)
+			val page = pages.indexOfFirst { it.chapter == lastLocator.chapter && lastLocator.offset in it.start until it.end }
+			if (page < 0) renderMode(lastLocator) else {
+				pagerView?.setCurrentItem(page, smooth && isAnimationEnabled())
+				revealPageOffset(page, lastLocator)
+			}
 		} else positionVertical(lastLocator)
 	}
 
-	private fun positionVertical(locator: Locator) {
+	private fun positionVertical(locator: Locator, reportProgress: Boolean = true) {
 		val target = locator.clamped()
 		val recycler = verticalView ?: return
 		val manager = recycler.layoutManager as LinearLayoutManager
@@ -2533,7 +2609,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 				recycler.scrollBy(0, layout.getLineTop(layout.getLineForOffset(offset)))
 			}
 			restoring = false
-			notifyProgress()
+			if (reportProgress) notifyProgress()
 		}
 		manager.scrollToPositionWithOffset(target.chapter, 0)
 	}
@@ -2736,27 +2812,89 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 	}
 
 	private inner class PageAdapter : RecyclerView.Adapter<TextHolder>() {
-		override fun onCreateViewHolder(parent: ViewGroup, viewType: Int) = TextHolder(createTextView(parent, true))
+		override fun getItemViewType(position: Int): Int {
+			val chapter = chapters[pages[position].chapter]
+			return if (translationDisplayMode(chapter.id) == NovelTranslationDisplayMode.ORIGINAL) 0 else 1
+		}
+
+		override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): TextHolder {
+			val text = createTextView(parent, true)
+			if (viewType == 0) return TextHolder(text)
+			val scroll = NovelPageScrollView(parent.context).apply {
+				layoutParams = RecyclerView.LayoutParams(-1, -1)
+				addView(text, FrameLayout.LayoutParams(-1, -2))
+			}
+			return TextHolder(text, scroll)
+		}
+
 		override fun getItemCount() = pages.size
 		override fun onBindViewHolder(holder: TextHolder, position: Int) {
 			val page = pages[position]
 			applyTextStyle(holder.text, true)
+			val scroll = holder.itemView as? NovelPageScrollView
+			val savedY = scroll?.scrollY?.takeIf { holder.page == page }
+			holder.page = page
+			if (scroll != null) {
+				scroll.onReaderScroll = null
+				scroll.restoreScroll(0)
+				scroll.applyColors(foregroundColor, backgroundColor)
+				scroll.setPadding(0, holder.text.paddingTop, 0, holder.text.paddingBottom)
+				holder.text.updatePadding(top = 0, bottom = 0)
+			}
 			if (chapters.getOrNull(page.chapter)?.content == null) {
 				holder.text.tag = TextLocation(page.chapter, 0)
 				holder.text.text = EMPTY_CHAPTER_TEXT
 				loadPagedChapter(page.chapter)
 				return
 			}
-			val chapterText = chapters[page.chapter].text
-			val safeStart = page.start.coerceIn(0, chapterText.length)
-			val safeEnd = page.end.coerceIn(safeStart, chapterText.length)
+			val chapter = chapters[page.chapter]
+			val chapterText = chapter.text
+			val safeStart = sourceToDisplayOffset(chapter.id, page.start, afterBoundary = true).coerceIn(0, chapterText.length)
+			val safeEnd = sourceToDisplayOffset(chapter.id, page.end, afterBoundary = true).coerceIn(safeStart, chapterText.length)
 			val visibleStart = (safeStart until safeEnd).firstOrNull { !chapterText[it].isWhitespace() } ?: safeStart
 			holder.text.tag = TextLocation(page.chapter, visibleStart)
-			holder.text.text = styledTextRange(page.chapter, visibleStart, safeEnd)
+			val display = styledTextRange(page.chapter, visibleStart, safeEnd)
+			val restoreY = savedY?.takeIf { holder.text.text.toString() == display.toString() }
+			holder.text.text = display
+			if (scroll == null) return
+			scroll.doOnNextLayout {
+				if (holder.page != page) return@doOnNextLayout
+				if (restoreY != null) scroll.restoreScroll(restoreY)
+				else if (page.chapter == lastLocator.chapter && lastLocator.offset in page.start until page.end) {
+					holder.showOffset(lastLocator.offset)
+				}
+			}
+			scroll.onReaderScroll = {
+				val layout = holder.text.layout
+				if (!restoring && layout != null && holder.bindingAdapterPosition == pagerView?.currentItem) {
+					val line = layout.getLineForVertical(scroll.scrollY)
+					val source = if (line == 0) page.start else
+						displayToSourceOffset(chapter.id, visibleStart + layout.getLineStart(line))
+					lastLocator = Locator(page.chapter, source.coerceIn(page.start, maxOf(page.start, page.end - 1)))
+					scheduleProgress()
+				}
+			}
 		}
 	}
 
-	private class TextHolder(val text: TextView) : RecyclerView.ViewHolder(text)
+	private fun revealPageOffset(position: Int, locator: Locator) {
+		val recycler = pagerView?.getChildAt(0) as? RecyclerView ?: return
+		val holder = recycler.findViewHolderForAdapterPosition(position) as? TextHolder ?: return
+		holder.showOffset(locator.offset)
+	}
+
+	private fun TextHolder.showOffset(offset: Int) {
+		val scroll = itemView as? NovelPageScrollView ?: return
+		val location = text.tag as? TextLocation ?: return
+		val layout = text.layout ?: return
+		val display = sourceToDisplayOffset(chapters[location.chapter].id, offset, afterBoundary = true)
+		val line = layout.getLineForOffset((display - location.baseOffset).coerceIn(0, text.length()))
+		scroll.restoreScroll(layout.getLineTop(line))
+	}
+
+	private class TextHolder(val text: TextView, root: View = text) : RecyclerView.ViewHolder(root) {
+		var page: NativePage? = null
+	}
 	private class HighlightColorSpan(var color: Int) : CharacterStyle(), UpdateAppearance {
 		override fun updateDrawState(tp: TextPaint) { tp.bgColor = color }
 	}
