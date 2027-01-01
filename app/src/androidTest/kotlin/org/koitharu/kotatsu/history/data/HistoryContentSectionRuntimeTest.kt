@@ -14,6 +14,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.koitharu.kotatsu.SampleData
 import org.koitharu.kotatsu.core.db.MangaDatabase
+import org.koitharu.kotatsu.core.db.entity.MangaPrefsEntity
 import org.koitharu.kotatsu.core.db.entity.toEntity
 import org.koitharu.kotatsu.core.model.LocalMangaSource
 import org.koitharu.kotatsu.core.model.MangaNovelSection
@@ -31,6 +32,33 @@ class HistoryContentSectionRuntimeTest {
 	@Before fun setup() = runBlocking {
 		hilt.inject()
 		db.clearAllTables()
+	}
+
+	@Test fun editedAndOriginalTitlesStayInsideTheirHistorySpace() = runBlocking {
+		val dao = db.getHistoryDao()
+		val normal = SampleData.manga.toEntity().copy(id = 88101L, title = "Original name", source = "LN_visible")
+		val hidden = normal.copy(id = 88102L, title = "Private name", source = "LN_hidden")
+		for ((book, space, alias) in listOf(
+			Triple(normal, FavouriteSpace.NORMAL, "Reader's 50%_edit"),
+			Triple(hidden, FavouriteSpace.PRIVATE, "Secret edit"),
+		)) {
+			db.getMangaDao().upsert(book)
+			dao.insert(HistoryEntity(book.id, 1L, book.id, 1L, 0, 0f, .3f, 0L, 2, space.dbValue))
+			db.getPreferencesDao().upsert(MangaPrefsEntity(book.id, 1, 0f, 0f, false, false, false, alias, null, null))
+		}
+		for (query in listOf("Original name", "Reader's 50%_edit", "edit")) {
+			val predicate = historyTitleSearchPredicate(query)
+			assertEquals(listOf(normal.id), dao.observeAll(ListSortOrder.NEWEST, emptySet(), 1, contentPredicate = predicate)
+				.first().map { it.history.mangaId })
+			assertEquals(listOf(normal.id), dao.observeHistoryTimestamps(emptySet(), FavouriteSpace.NORMAL, predicate).first())
+			assertEquals(listOf(normal.id), dao.searchByTitle("%$query%", 1).map { it.manga.id })
+		}
+		val secret = historyTitleSearchPredicate("Secret edit")
+		assertTrue(dao.observeAll(ListSortOrder.NEWEST, emptySet(), 10, contentPredicate = secret).first().isEmpty())
+		assertTrue(dao.searchByTitle("%Secret edit%", 10).isEmpty())
+		assertEquals(listOf(hidden.id), dao.observeAllPrivate(ListSortOrder.NEWEST, emptySet(), 10, contentPredicate = secret)
+			.first().map { it.history.mangaId })
+		assertEquals(listOf(normal.source), db.getMangaDao().findExternalSourcesInLibrary())
 	}
 
 	@Test fun mangaAndNovelPaginationFiltersBeforeLimitAndRespectsPrivateSpace() = runBlocking {

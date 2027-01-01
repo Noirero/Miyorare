@@ -20,6 +20,7 @@ import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.tracker.data.FeedCounter
 import org.koitharu.kotatsu.core.db.TABLE_HISTORY
 import org.koitharu.kotatsu.core.db.entity.MangaEntity
+import org.koitharu.kotatsu.core.db.entity.MangaPrefsEntity
 import org.koitharu.kotatsu.core.db.entity.MangaWithTags
 import org.koitharu.kotatsu.core.db.entity.TagEntity
 import org.koitharu.kotatsu.favourites.data.FavouriteCategoryEntity
@@ -94,7 +95,10 @@ abstract class HistoryDao : MangaQueryBuilder.ConditionCallback {
 	@Query(
 		"""
 		SELECT manga.* FROM history LEFT JOIN manga ON manga.manga_id = history.manga_id
-		WHERE history.deleted_at = 0 AND (manga.title LIKE :query OR manga.alt_title LIKE :query)
+		WHERE history.deleted_at = 0 AND (
+				manga.title LIKE :query OR manga.alt_title LIKE :query
+				OR EXISTS(SELECT 1 FROM preferences p WHERE p.manga_id = manga.manga_id AND p.title_override LIKE :query)
+			)
 			AND (
 				EXISTS(SELECT 1 FROM favourite_categories private_isolation_mode WHERE private_isolation_mode.category_id = -2147483000 AND private_isolation_mode.space = -1 AND private_isolation_mode.deleted_at = 0)
 				OR (
@@ -270,7 +274,7 @@ abstract class HistoryDao : MangaQueryBuilder.ConditionCallback {
 	@RawQuery(
 		observedEntities = [
 			HistoryEntity::class, MangaEntity::class, FavouriteEntity::class, FeedCounter::class,
-			PrivateFavouriteEntity::class, FavouriteCategoryEntity::class,
+			PrivateFavouriteEntity::class, FavouriteCategoryEntity::class, MangaPrefsEntity::class,
 		],
 	)
 	protected abstract fun observeHistoryTimestampsImpl(query: SupportSQLiteQuery): Flow<List<Long>>
@@ -508,6 +512,7 @@ abstract class HistoryDao : MangaQueryBuilder.ConditionCallback {
 		observedEntities = [
 			HistoryEntity::class,
 			MangaEntity::class,
+			MangaPrefsEntity::class,
 			FavouriteEntity::class,
 			PrivateFavouriteEntity::class,
 			FavouriteCategoryEntity::class,

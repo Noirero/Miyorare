@@ -442,5 +442,7 @@ internal fun historyTitleSearchPredicate(rawQuery: String): String? {
 	val query = rawQuery.trim().takeIf { it.isNotEmpty() } ?: return null
 	val escaped = query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 	val pattern = "'%" + escaped.replace("'", "''") + "%'"
-	return "(manga.title LIKE $pattern ESCAPE char(92) OR manga.alt_title LIKE $pattern ESCAPE char(92))"
+	return "(manga.title LIKE $pattern ESCAPE char(92) OR manga.alt_title LIKE $pattern ESCAPE char(92) " +
+		"OR EXISTS(SELECT 1 FROM preferences p WHERE p.manga_id = manga.manga_id " +
+		"AND p.title_override LIKE $pattern ESCAPE char(92)))"
 }
