@@ -1,6 +1,7 @@
 package org.koitharu.kotatsu.reader.domain
 
 import android.content.Context
+import android.content.res.Configuration
 import android.database.sqlite.SQLiteDatabase
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -9,14 +10,28 @@ import android.graphics.Paint
 import android.os.Build
 import android.view.LayoutInflater
 import android.view.View
+import android.view.ViewGroup
+import android.view.inspector.WindowInspector
 import android.widget.ImageView
+import android.widget.TextView
+import androidx.activity.ComponentActivity
 import androidx.appcompat.view.ContextThemeWrapper
+import androidx.core.view.ancestors
+import androidx.core.view.descendants
+import androidx.core.view.doOnNextLayout
+import androidx.fragment.app.Fragment
 import androidx.preference.PreferenceManager
+import androidx.recyclerview.widget.RecyclerView
 import androidx.room.Room
+import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.filters.SdkSuppress
+import androidx.test.platform.app.InstrumentationRegistry
+import com.google.android.material.textfield.TextInputEditText
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
+import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Test
@@ -26,6 +41,7 @@ import org.koitharu.kotatsu.SampleData
 import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.core.db.entity.MangaPrefsEntity
 import org.koitharu.kotatsu.core.db.entity.toEntity
+import org.koitharu.kotatsu.core.prefs.IsolatedPreferencesContext
 import org.koitharu.kotatsu.core.prefs.MiyorareAppearance
 import org.koitharu.kotatsu.core.prefs.MiyorareDesignStyle
 import org.koitharu.kotatsu.core.prefs.MiyorareModernPaletteSource
@@ -34,6 +50,15 @@ import org.koitharu.kotatsu.core.ui.actionText
 import org.koitharu.kotatsu.core.ui.miyorareViewPaletteFromPreferences
 import org.koitharu.kotatsu.databinding.ItemPageBinding
 import org.koitharu.kotatsu.databinding.LayoutPageInfoBinding
+import org.koitharu.kotatsu.reader.ui.epub.translation.NovelAiProvider
+import org.koitharu.kotatsu.reader.ui.epub.translation.NovelAiTranslationConfiguration
+import org.koitharu.kotatsu.reader.ui.epub.translation.NovelAutoTranslationMode
+import org.koitharu.kotatsu.reader.ui.epub.translation.NovelTranslationDialogController
+import org.koitharu.kotatsu.reader.ui.epub.translation.NovelTranslationDisplayMode
+import org.koitharu.kotatsu.reader.ui.epub.translation.NovelTranslationEngineKind
+import org.koitharu.kotatsu.reader.ui.epub.translation.NovelTranslationSecrets
+import org.koitharu.kotatsu.reader.ui.epub.translation.NovelTranslationSelection
+import org.koitharu.kotatsu.reader.ui.epub.translation.NovelTranslationSettings
 import org.koitharu.kotatsu.reader.ui.pager.applyPageErrorPalette
 import org.koitharu.kotatsu.core.db.migrations.Migration52To53
 import org.koitharu.kotatsu.core.db.migrations.Migration53To54
@@ -44,6 +69,9 @@ import org.koitharu.kotatsu.core.db.migrations.Migration57To58
 import org.koitharu.kotatsu.core.db.migrations.Migration58To59
 import org.koitharu.kotatsu.core.db.migrations.Migration59To60
 import kotlinx.coroutines.test.runTest
+import java.util.Locale
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 @RunWith(AndroidJUnit4::class)
 class ReaderCustomTintRuntimeTest {
@@ -52,6 +80,155 @@ class ReaderCustomTintRuntimeTest {
 
     @After fun cleanup() {
         context.deleteDatabase(name)
+    }
+
+    @SdkSuppress(minSdkVersion = 29)
+    @Test fun translationKeepsInvalidPairOpenInCustomRedAndEmerald() {
+        withTranslationSheet { host, settings, preset ->
+            settings.sourceLanguage = "EN"
+            settings.targetLanguage = "en"
+            val sent = mutableListOf<NovelTranslationSelection>()
+            val themed = host.requireContext()
+            ui {
+                NovelTranslationDialogController(
+                    host, OkHttpClient(), onRestoreOriginal = {}, onTranslate = { sent.add(it) },
+                ).show()
+            }
+            lateinit var primary: TextView
+            lateinit var error: TextView
+            ui {
+                primary = label(themed, R.string.novel_translation_translate_page)
+                error = label(themed, R.string.novel_translation_invalid_pair)
+                assertEquals(View.GONE, error.visibility)
+                label(themed, R.string.novel_translation_state_bilingual).performClick()
+                primary.performClick()
+            }
+            ui {
+                val palette = checkNotNull(themed.miyorareViewPaletteFromPreferences())
+                assertEquals(preset, palette.preset)
+                assertTrue(error.isShown && primary.isAttachedToWindow)
+                val message = if (preset == MiyorareThemePreset.CUSTOM) "Source and target languages must be different"
+                    else "Bahasa sumber dan tujuan harus berbeda"
+                assertEquals(message, error.text.toString())
+                assertEquals(palette.onSurface, error.currentTextColor)
+                assertEquals(palette.button, primary.backgroundTintList?.defaultColor)
+                assertTrue(sent.isEmpty())
+                assertTrue(settings.bilingual)
+                assertEquals("EN", settings.sourceLanguage)
+                assertEquals("en", settings.targetLanguage)
+                val sheet = primary.rootView as ViewGroup
+                sheet.descendants.filterIsInstance<TextView>().first { it.text.endsWith("(en)") }.performClick()
+            }
+            val scrolled = CountDownLatch(1)
+            ui {
+                val languages = windows().filterIsInstance<RecyclerView>().single()
+                languages.doOnNextLayout { scrolled.countDown() }
+                languages.scrollToPosition(0)
+            }
+            assertTrue(scrolled.await(5, TimeUnit.SECONDS))
+            ui {
+                val languages = windows().filterIsInstance<RecyclerView>().single()
+                checkNotNull(languages.findViewHolderForAdapterPosition(0)).itemView.performClick()
+            }
+            ui {
+                assertEquals(View.GONE, error.visibility)
+                primary.performClick()
+            }
+            ui { assertFalse(primary.isAttachedToWindow) }
+            val selection = sent.single()
+            assertEquals(NovelTranslationSettings.LANGUAGE_AUTO, selection.sourceLanguage)
+            assertEquals("en", selection.targetLanguage)
+            assertEquals(NovelTranslationDisplayMode.BILINGUAL, selection.displayMode)
+        }
+    }
+
+    @SdkSuppress(minSdkVersion = 29)
+    @Test fun translationSaveKeepsAutoModeUntilTheCredentialChanges() {
+        withTranslationSheet { host, settings, preset ->
+            val themed = host.requireContext()
+            val mode = if (preset == MiyorareThemePreset.CUSTOM) NovelAutoTranslationMode.PAGE else NovelAutoTranslationMode.CHAPTER
+            settings.setAutoTranslateMode(42L, mode)
+            val changes = mutableListOf<Boolean>()
+            ui {
+                NovelTranslationDialogController(
+                    host, OkHttpClient(), mangaId = 42L, pagedReader = true, onRestoreOriginal = {},
+                    onAutoTranslateChanged = { changes.add(it) }, onTranslate = {},
+                ).show()
+            }
+            fun save(input: String?) {
+                ui {
+                    label(themed, R.string.novel_translation_advanced_settings)
+                        .ancestors.filterIsInstance<View>().first { it.isClickable }.performClick()
+                }
+                lateinit var saveButton: TextView
+                ui {
+                    saveButton = label(themed, R.string.novel_translation_save)
+                    val key = (saveButton.rootView as ViewGroup).descendants.filterIsInstance<TextInputEditText>().first()
+                    assertFalse(key.isSaveEnabled)
+                    if (input != null) key.setText(input)
+                    saveButton.performClick()
+                }
+                ui { assertFalse(saveButton.isAttachedToWindow) }
+            }
+            for (input in listOf(null, "synthetic-original")) {
+                save(input)
+                assertEquals(mode, settings.autoTranslateMode(42L))
+                assertTrue(changes.isEmpty())
+            }
+            save("synthetic-replacement")
+            assertEquals(NovelAutoTranslationMode.OFF, settings.autoTranslateMode(42L))
+            assertEquals(listOf(false), changes)
+            save(null)
+            assertEquals(NovelAutoTranslationMode.OFF, settings.autoTranslateMode(42L))
+            assertEquals(listOf(false), changes)
+            ui { label(themed, R.string.novel_translation_translate_page).performClick() }
+        }
+    }
+
+    @androidx.annotation.RequiresApi(29)
+    private fun windows() = WindowInspector.getGlobalWindowViews().asSequence()
+        .filterIsInstance<ViewGroup>().flatMap { it.descendants }
+
+    @androidx.annotation.RequiresApi(29)
+    private fun label(context: Context, res: Int) =
+        windows().filterIsInstance<TextView>().single { it.text.toString() == context.getString(res) }
+
+    private fun ui(action: () -> Unit) {
+        runBlocking(Dispatchers.Main) { action() }
+        InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+    }
+
+    private fun withTranslationSheet(test: (Fragment, NovelTranslationSettings, MiyorareThemePreset) -> Unit) {
+        for (preset in listOf(MiyorareThemePreset.CUSTOM, MiyorareThemePreset.EMERALD)) {
+            IsolatedPreferencesContext(context).use { isolated ->
+                isolated.defaultPreferences.edit()
+                    .putString(MiyorareAppearance.KEY_DESIGN_STYLE, MiyorareDesignStyle.MODERN.name)
+                    .putString(MiyorareAppearance.KEY_THEME_PRESET, preset.name)
+                    .putString(MiyorareAppearance.KEY_MODERN_PALETTE_SOURCE, MiyorareModernPaletteSource.MATCH_THEME.name)
+                    .putString(MiyorareAppearance.KEY_CUSTOM_ACCENT, "#D62232").commit()
+                ActivityScenario.launch(ComponentActivity::class.java).use { scenario ->
+                    lateinit var themed: Context
+                    scenario.onActivity { activity ->
+                        themed = object : ContextThemeWrapper(activity, R.style.Theme_Kotatsu) {
+                            override fun getApplicationContext(): Context = isolated
+                        }.apply {
+                            applyOverrideConfiguration(Configuration().apply {
+                                setLocale(if (preset == MiyorareThemePreset.CUSTOM) Locale.ENGLISH else Locale.forLanguageTag("id"))
+                            })
+                        }
+                    }
+                    val host = object : Fragment() {
+                        override fun getContext(): Context = themed
+                    }
+                    val settings = NovelTranslationSettings(themed)
+                    settings.engine = NovelTranslationEngineKind.AI
+                    val config = NovelAiTranslationConfiguration(NovelAiProvider.GEMINI, "models/fixture", "", true, "fixture")
+                    NovelTranslationSecrets(themed).put(config, "synthetic-original")
+                    settings.saveAiSettings(config, settings.style, true)
+                    test(host, settings, preset)
+                }
+            }
+        }
     }
 
     @Test fun pageErrorUsesCustomRedAndEmerald() = runBlocking(Dispatchers.Main) {

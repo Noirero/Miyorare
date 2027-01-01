@@ -191,7 +191,19 @@ class NovelTranslationSettings(context: Context) {
 		get() = prefs.getBoolean(KEY_DEEPL_FREE, true)
 		set(value) = prefs.edit().putBoolean(KEY_DEEPL_FREE, value).apply()
 
-	internal fun saveAiSettings(config: NovelAiTranslationConfiguration, style: NovelTranslationStyle, contextAware: Boolean) {
+	/** Only an effective change should interrupt automatic translation. */
+	internal fun saveAiSettings(config: NovelAiTranslationConfiguration, style: NovelTranslationStyle, contextAware: Boolean): Boolean {
+		val current = NovelAiTranslationConfiguration.from(this)
+		val sameOptions = if (config.provider.supportsPromptOptions) {
+			current.model == config.provider.normalizedTranslationModel(config.model) &&
+				this.style == style && this.contextAware == contextAware
+		} else {
+			current.deeplFreeApi == config.deeplFreeApi
+		}
+		if (current.provider == config.provider && current.credentialVersion == config.credentialVersion &&
+			current.resolvedBaseUrl.translationBase() == config.resolvedBaseUrl.translationBase() && sameOptions
+		) return false
+
 		prefs.edit().apply {
 			putString(KEY_PROVIDER, config.provider.id)
 			putString(providerKey(KEY_CREDENTIAL_VERSION_PREFIX, config.provider), config.credentialVersion)
@@ -204,6 +216,7 @@ class NovelTranslationSettings(context: Context) {
 				putBoolean(KEY_CONTEXT_AWARE, contextAware)
 			}
 		}.apply()
+		return true
 	}
 
 	internal fun credentialVersion(provider: NovelAiProvider): String =
