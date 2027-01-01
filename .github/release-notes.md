@@ -1,66 +1,70 @@
-## Miyorare v1.4.33
+## Miyorare v1.5.0
 
-Read PDFs on your device, pick up a series in Explore and give Favourites a new look. You can also set up a WireGuard connection just for Miyorare.
+Choose what belongs in Normal and Private, refresh a single category and manage files on your device.
+
+**Back up your data before updating.** Drive sync now uses schema 7. Older versions cannot continue syncing from new snapshots. Drive sign-in requires Google Play services. Update all your devices before you resume syncing. The Room database moves to version 60. The app keeps a pre-migration recovery copy with no automatic cleanup.
 
 ### ✨ What's New
 
-- **Read local PDFs** — Import a PDF and read its original pages. Filter your collection by PDF to find it again. Password-protected and encrypted files are unsupported.
-- **Find your way through a PDF** — On Android 15 or later, search embedded text, follow internal page links and read suitable text chapters in a flowing layout. Switch back to the original page to see the full layout.
-- **Continue in Explore** — Find tracked series with unread chapters in the Continue row. You can hide the row in settings.
-- **Manga Showcase** — Slide from the end of Explore to browse Top Picks and Your Taste. Pick a genre to load popular titles from supported sources, starting with your pinned sources.
-- **Search Appearance settings** — Browse settings by topic or search in English or Indonesian. If a setting is unavailable, check which theme or option it needs.
-- **Personalize Modern Favourites** — Preview a title animation and choose whether it repeats. In the grid, try still or animated cover borders and adjust the shading behind titles. Moving borders can use more battery.
-- **Swipe through group covers** — In Modern Favourites in the Normal space, swipe through up to four covers and tap to open a title. This works for groups with at least two titles and no custom cover.
-- **Miyorare VPN** — Import or paste a WireGuard profile and test it. Only Miyorare uses this VPN. Wait for “VPN connected” before starting new connections. Existing connections may stay direct. Connecting may replace another VPN and pause downloads.
-- **Mark a problem in a log** — Start a recording in Diagnostics and mark the moment an issue occurs. Recording stops after 24 hours or when you turn it off. Review the log before sharing it.
+- **Refresh one category** — Check for new chapters, scan existing downloads or do both. Normal and Private can remember different choices.
+- **Choose your shelves** — Show manga, novels or both in Favourites. Filter manga by group and choose which details appear on each card.
+- **Separate download folders** — Private uses the Normal folder until you choose another one. Choosing a new folder leaves existing files where they are.
+- **Review older Feed items** — Choose where older updates and chapter counts belong. You can leave uncertain items unassigned and review them later.
+- **Manage local files** — Browse folders, move or copy files and find large files on your phone or SD card. Full file management requires shared storage access.
+- **Customize Modern surfaces** — Preview different finishes for navigation, search and dialogs. Use Economy mode to turn off blur or Reduce Motion to limit effects.
+- **Choose a bottom bar layout** — In the Normal space with Modern enabled, keep the legacy bar or place labels beside or below the icons.
+- **Follow downloads while browsing** — Turn on the floating indicator to see progress without leaving the current screen. Tap it to open Downloads.
 
 ### 🚀 Improvements
 
-- **Swipe to your collection** — Move between the on-device overview and your collection with a swipe. Search, sort and filter titles on the collection page.
-- **Choose a source layout** — In Explore, choose a compact list, detailed list, grid or covers only. Explore remembers whether you left Sources open or closed.
-- **Suggestions closer to your taste** — Explore gives more space to suggestions that match your reading preferences. Your Taste also respects which sources you choose to show.
-- **More consistent theme colors** — Search, selection controls and reader tools in the Normal space follow your theme more closely across Modern and Classic screens.
-- **Installing multiple extensions** — When you install several extensions manually, Miyorare limits simultaneous downloads and the number of files waiting for installation.
+- **Restore Private separately** — Restore Private categories, titles and groups from a ZIP and follow each stage. Cancelling keeps batches already saved.
+- **Keep reading activity separate** — Reading in Private no longer adds XP to your Normal Journey or uses up Normal reread awards. Feed updates and counts stay in their own space.
+- **Choose when to include older XP** — Include older Journey records for one ZIP at a time. Keep that file private because chapter IDs, dates and reread counts may reveal Private activity.
+- **Try new colors and a new opening animation** — Choose Monochrome, Blood Eclipse or Ocean Trench. The new Mekar animation clears the flower before revealing your first screen.
+- **Control what Discord shows** — Connect through a compatible Discord app. Preview your reading status, hide sources or categories and pause sharing for an hour.
+- **Check the translation connection** — Check access to the model list before translating a novel. Messages now distinguish rejected keys, quota limits and incomplete replies. The connection check does not translate text.
 
 ### 🐞 Fixes
 
-- **Return to the right spot in Webtoon** — Opening a bookmark inside the reader restores your position within the page. Leaving before the image finishes loading also preserves the position being restored.
-- **Adjust pages as you read** — Changes to cropping now update still images in place. Adjusting the tint in Webtoon keeps your reading position.
-- **Keep browsing during updates** — The catalog and Details stay visible while download badges and Favourite status update.
-- **Read long genre names** — Expand shortened genre labels in Details to read their full names. Expansion controls stay hidden when all names already fit.
-- **Keep your place in Manga Showcase** — When you return from Details, Manga Showcase restores your browsing position.
+- **Keep chapter read status** — Exporting and restoring a .tachibk backup now preserves which manga chapters you marked as read or unread.
+- **Keep history changes in the right space** — Removing history or marking chapters as read in one space no longer changes the other space’s reading history for the same title.
+- **Keep your place in the catalog** — Download badges can update without making the chapter list flicker. If a catalog page fails to load, retry it without skipping ahead.
+- **Protect unavailable downloads** — When a download folder is unavailable, maintenance avoids treating its files as deleted. New downloads stay assigned to the selected space.
+- **Open the intended item** — On group cards with multiple covers, tap a member cover to open its title or the group name to open the group. Groups now load more consistently across page boundaries.
 
 <details>
 <summary><strong>🇮🇩 Bahasa Indonesia</strong></summary>
 
-Baca PDF di perangkatmu, lanjutkan bacaan lewat Jelajahi, dan ubah tampilan Favorit. Kamu juga bisa mengatur koneksi WireGuard khusus untuk Miyorare.
+Atur apa saja yang masuk ke ruang Normal dan Private, perbarui satu kategori, dan kelola berkas di perangkatmu.
+
+**Cadangkan data sebelum memperbarui aplikasi.** Sinkronisasi Drive kini memakai skema 7. Versi lama tidak bisa melanjutkan sinkronisasi dari snapshot baru. Masuk ke Drive memerlukan Layanan Google Play. Perbarui aplikasi di semua perangkat sebelum melanjutkan sinkronisasi. Basis data Room naik ke versi 60. Aplikasi menyimpan salinan pemulihan sebelum migrasi. Salinan ini belum dihapus secara otomatis.
 
 ### ✨ Yang Baru
 
-- **Baca PDF di perangkat** — Impor PDF dan baca halaman aslinya. Gunakan filter PDF untuk menemukannya kembali di koleksi. Berkas terenkripsi atau yang dilindungi kata sandi belum didukung.
-- **Telusuri isi PDF** — Di Android 15 atau lebih baru, cari teks yang tertanam dalam PDF, ikuti tautan antarhalaman, dan baca bab teks yang sesuai dalam mode teks mengalir. Buka halaman asli untuk melihat tata letak lengkap.
-- **Lanjutkan di Jelajahi** — Baris Lanjutkan menampilkan seri yang kamu ikuti dan masih punya bab yang belum dibaca. Kamu bisa menyembunyikan baris ini lewat pengaturan.
-- **Etalase Manga** — Geser dari ujung Jelajahi untuk melihat Pilihan Utama dan Seleramu. Pilih genre untuk memuat judul populer dari sumber yang mendukungnya, dimulai dari sumber yang kamu sematkan.
-- **Cari pengaturan Tampilan** — Telusuri pengaturan berdasarkan topik atau cari dalam bahasa Indonesia maupun Inggris. Jika suatu pilihan belum tersedia, lihat tema atau opsi yang diperlukan untuk mengaktifkannya.
-- **Sesuaikan Favorit Modern** — Pratinjau animasi judul dan pilih apakah animasinya berulang. Di kisi, coba bingkai sampul diam atau bergerak dan atur gelapnya latar judul. Bingkai bergerak bisa memakai lebih banyak daya.
-- **Geser sampul grup** — Di Favorit Modern dalam ruang Normal, geser hingga empat sampul dan ketuk untuk membuka judul. Fitur ini tersedia untuk grup berisi minimal dua judul tanpa sampul khusus.
-- **Miyorare VPN** — Impor atau tempel profil WireGuard lalu uji koneksinya. VPN ini hanya mencakup Miyorare. Tunggu status “VPN tersambung” sebelum memulai koneksi baru. Koneksi lama bisa tetap berjalan langsung. Menyambungkan VPN dapat menggantikan VPN lain dan menjeda unduhan.
-- **Tandai masalah di log** — Mulai perekaman di Diagnostik dan tandai saat masalah terjadi. Perekaman berhenti setelah 24 jam atau saat kamu mematikannya. Periksa log sebelum membagikannya.
+- **Perbarui satu kategori** — Cari bab baru, pindai unduhan yang sudah ada, atau lakukan keduanya. Normal dan Private bisa mengingat pilihan yang berbeda.
+- **Pilih rak bacaan** — Tampilkan manga, novel, atau keduanya di Disukai. Saring manga berdasarkan grup dan pilih informasi yang muncul pada kartu.
+- **Pisahkan folder unduhan** — Private memakai folder Normal sampai kamu memilih folder lain. Berkas yang sudah ada tetap di lokasi semula.
+- **Tinjau Feed lama** — Tentukan ruang untuk pembaruan dan jumlah bab lama. Jika ragu, biarkan dulu dan tinjau kembali nanti.
+- **Kelola berkas lokal** — Telusuri folder, pindahkan atau salin berkas, dan temukan berkas besar di ponsel atau kartu SD. Akses penyimpanan bersama diperlukan untuk memakai semua alat.
+- **Atur gaya permukaan Modern** — Pratinjau gaya navigasi, pencarian, dan dialog. Gunakan mode hemat untuk mematikan efek buram atau kurangi gerakan untuk membatasi efek.
+- **Pilih model navigasi bawah** — Di ruang Normal dengan tampilan Modern, gunakan bilah lama atau letakkan label di samping atau di bawah ikon.
+- **Pantau unduhan sambil menjelajah** — Aktifkan indikator melayang untuk melihat progres tanpa meninggalkan layar yang sedang dibuka. Ketuk indikator untuk membuka Unduhan.
 
 ### 🚀 Peningkatan
 
-- **Geser ke koleksi** — Geser untuk berpindah antara ringkasan perangkat dan koleksi. Cari, urutkan, dan saring judul di halaman koleksi.
-- **Pilih tampilan sumber** — Di Jelajahi, pilih daftar ringkas, daftar terperinci, kisi, atau sampul saja. Jelajahi mengingat apakah bagian Sumber terakhir kamu buka atau tutup.
-- **Saran yang lebih sesuai selera** — Jelajahi memberi lebih banyak ruang untuk saran yang sesuai dengan selera bacamu. Seleramu juga mengikuti pilihan sumber yang kamu tampilkan.
-- **Warna tema lebih serasi** — Di ruang Normal, warna pencarian, kontrol pilihan, dan alat baca lebih selaras dengan tema pada tampilan Modern dan Klasik.
-- **Memasang beberapa ekstensi** — Saat kamu memasang beberapa ekstensi secara manual, Miyorare membatasi jumlah unduhan serentak dan berkas yang menunggu pemasangan.
+- **Pulihkan Private secara terpisah** — Pulihkan kategori, judul, dan grup Private dari ZIP dan pantau setiap tahapnya. Jika dibatalkan, data yang sudah tersimpan tetap ada.
+- **Pisahkan aktivitas membaca** — Membaca di Private tidak lagi menambah XP Journey Normal atau mengurangi jatah XP baca ulang Normal. Pembaruan dan jumlah bab di Feed mengikuti ruang masing-masing.
+- **Pilih kapan XP lama ikut dicadangkan** — Sertakan catatan Journey lama untuk satu ZIP saja setiap kali mencadangkan. Jaga kerahasiaan berkas itu karena ID bab, tanggal, dan jumlah baca ulang bisa mengungkap aktivitas Private.
+- **Coba warna dan animasi pembuka baru** — Pilih Monokrom, Gerhana Darah, atau Palung Samudra. Pada animasi pembuka Mekar, bunga menghilang sebelum layar pertama muncul.
+- **Atur apa yang tampil di Discord** — Hubungkan lewat aplikasi Discord yang kompatibel. Pratinjau status bacaan, sembunyikan sumber atau kategori, dan jeda berbagi selama satu jam.
+- **Periksa koneksi penerjemah** — Periksa akses ke daftar model sebelum menerjemahkan novel. Pesan kini membedakan kunci ditolak, batas kuota, dan jawaban terpotong. Uji koneksi tidak menerjemahkan teks.
 
 ### 🐞 Perbaikan
 
-- **Kembali ke posisi baca di Webtoon** — Saat kamu membuka penanda dari Reader, posisi gulir di dalam halaman ikut dipulihkan. Jika kamu keluar sebelum gambar selesai dimuat, posisi yang sedang dipulihkan tetap tersimpan.
-- **Atur halaman sambil membaca** — Perubahan pemotongan halaman kini langsung terlihat pada gambar diam. Posisi bacamu di Webtoon tetap terjaga saat kamu mengubah rona warna.
-- **Tetap menjelajah saat ada pembaruan** — Katalog dan Detail tetap terlihat saat penanda unduhan dan status Favorit diperbarui.
-- **Baca nama genre yang panjang** — Perluas label genre yang terpotong di Detail untuk membaca nama lengkapnya. Tombol untuk memperluas daftar disembunyikan jika semua nama sudah terlihat.
-- **Posisi di Etalase Manga tetap terjaga** — Saat kamu kembali dari Detail, Etalase Manga memulihkan posisi penelusuranmu.
+- **Pertahankan status baca bab** — Ekspor dan pemulihan cadangan .tachibk kini mempertahankan penanda bab manga yang sudah atau belum dibaca.
+- **Ubah riwayat di ruang yang sesuai** — Menghapus riwayat atau menandai bab sebagai dibaca di satu ruang tidak lagi mengubah riwayat bacaan judul yang sama di ruang lain.
+- **Pertahankan posisi di katalog** — Status unduhan bisa berubah tanpa membuat daftar bab berkedip. Jika halaman katalog gagal dimuat, coba lagi tanpa melewati halaman itu.
+- **Jaga unduhan saat penyimpanan tidak tersedia** — Saat folder unduhan tidak tersedia, pemeliharaan tidak menganggap berkas di dalamnya sudah dihapus. Unduhan baru tetap mengikuti ruang yang dipilih.
+- **Buka pilihan yang tepat** — Pada kartu grup dengan beberapa sampul, ketuk sampul untuk membuka judulnya atau nama grup untuk membuka grup. Daftar grup kini dimuat lebih konsisten saat berganti halaman.
 
 </details>

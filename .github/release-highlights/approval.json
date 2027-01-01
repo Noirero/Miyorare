@@ -1,10 +1,11 @@
 {
   "schemaVersion": 1,
-  "version": "1.4.33",
-  "auditedSourceSha": "9c32023251a73ca1e75b0e9e364f92ff99b4240e",
-  "sourceFingerprint": "2c1f2517aeeb76c8d487f745d31ae03473dbffbe6182b6d519f43bc516c648f3",
-  "notesSha256": "8fb0d2984894366a1158cc120ce6ff574adb828ccce2d17f6795155ebedb6940",
+  "version": "1.5.0",
+  "auditedSourceSha": "e6b5c7262bc9ab9c41cc1f25019a8d092bf20e44",
+  "sourceFingerprint": "e9bfdd3b06b2e0a6c794cb9e0625f92937a4e4b5100cedb268ff1d7dc5beac50",
+  "notesSha256": "99639988506619e12fd514ba89b44cfb89a801d60bab69749e3b750d4f86116a",
   "catalogSha256": {
+    "1.5.0": "50f95adabb65c62c7dbc3802abb68f9d3e74ef7c29b657653e8443ff8ccc8c9e",
     "1.4.33": "b328b1ae50f0f40b33e99d1a601189584c4194f305fd300ef416eccc48ad7ec1",
     "1.4.32": "dc1f041f739f9e1a6e18a399b8d4f46fd3cbd55bb62e19793e768800af0f2e50",
     "1.4.31": "18e87fdf0ca8109f1d6d5e6504091c740e4e7c2888aab190164dca5c166bd108",
@@ -13,13 +14,22 @@
     "1.4.28": "bbd16b17cac15c14d3f4b4f46297c385047f7e6496602d20c8d111100f4e7458",
     "1.4.27": "86cc00eea4c4cb16d95592b8e8f6697231f0e07b529c0930ddd84077091c9b2f",
     "1.4.26": "203b0a11a19f1fb14beeb00acedf92ff559366c28b548ec32318f20e1aba2e3d",
-    "1.4.25": "0bbc9ef4519b59a3c8c902eaaee7e8f139d10266c016dab553c22afa5a6e64d7",
-    "1.4.24": "aaf98ee4cc056f8ecc7dfec01f698e2d151a006b159773bd95d98d7fefee1ef4"
+    "1.4.25": "0bbc9ef4519b59a3c8c902eaaee7e8f139d10266c016dab553c22afa5a6e64d7"
   },
   "changedVersions": [
-    "1.4.33"
+    "1.5.0"
   ],
   "inventory": {
+    "1.4.33": {
+      "releaseId": 492697678,
+      "assets": [
+        {
+          "id": 921214320,
+          "name": "Miyorare-v1.4.33.apk",
+          "digest": "sha256:374191626412cc158bcc18eabf6a1ccbd9a94356e3199e766a11895ec1eb0be5"
+        }
+      ]
+    },
     "1.4.32": {
       "releaseId": 481627462,
       "assets": [
@@ -97,16 +107,6 @@
           "id": 750911135,
           "name": "Miyorare-v1.4.25.apk",
           "digest": "sha256:d02a9a22203f11c422112b65092eec76dc37840f2bd2bacffeed30cd93e59fd0"
-        }
-      ]
-    },
-    "1.4.24": {
-      "releaseId": 444696217,
-      "assets": [
-        {
-          "id": 745050024,
-          "name": "Miyorare-v1.4.24.apk",
-          "digest": "sha256:7ef31a179dabcfa48f5a3ed1c9e9307810b3e151c0f8867403def9a1534531fd"
         }
       ]
     }
