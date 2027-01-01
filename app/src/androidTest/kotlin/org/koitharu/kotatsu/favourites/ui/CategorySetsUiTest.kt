@@ -1372,7 +1372,11 @@ class CategorySetsUiTest {
 			RefreshChoices(context, FavouriteSpace.NORMAL).save(normal)
 			RefreshChoices(context, FavouriteSpace.PRIVATE).save(hidden)
 			assertFalse(settings.getAllValues().keys.any { it.startsWith("category_refresh_") })
-			settings.restoreNormalSettings(saved.keys.associate { it.name to BackupPrimitive.StringValue("CHAPTERS:true") }, emptySet())
+			settings.restoreNormalSettings(
+				saved.keys.associate { it.name to BackupPrimitive.StringValue("CHAPTERS:true") },
+				privateOnly = emptySet(),
+				personalBlocked = emptySet(),
+			) { error("Category refresh choices are not personal book settings") }
 			assertEquals(normal, RefreshChoices(context, FavouriteSpace.NORMAL).read())
 			assertEquals(hidden, RefreshChoices(context, FavouriteSpace.PRIVATE).read())
 			RefreshChoices(context, FavouriteSpace.NORMAL).save(RefreshChoice())
