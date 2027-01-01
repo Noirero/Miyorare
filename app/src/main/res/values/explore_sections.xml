@@ -26,6 +26,7 @@
 	<string name="showcase_refresh_minute">You can refresh again in 1 minute</string>
 	<string name="showcase_source_one">From your top source</string>
 	<string name="showcase_empty">No manga available for these filters yet.</string>
+	<string name="showcase_empty_nsfw">No local manga qualifies for the NSFW showcase yet.</string>
 	<string name="showcase_action">Action</string>
 	<string name="showcase_adventure">Adventure</string>
 	<string name="showcase_comedy">Comedy</string>

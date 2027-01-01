@@ -27,6 +27,7 @@
 	<string name="showcase_refresh_minute">Bisa refresh lagi dalam 1 menit</string>
 	<string name="showcase_source_one">Dari 1 sumber teratasmu</string>
 	<string name="showcase_empty">Belum ada manga untuk filter ini.</string>
+	<string name="showcase_empty_nsfw">Belum ada manga lokal yang memenuhi syarat untuk tampil di Etalase NSFW.</string>
 	<string name="showcase_action">Aksi</string>
 	<string name="showcase_adventure">Petualangan</string>
 	<string name="showcase_comedy">Komedi</string>

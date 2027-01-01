@@ -44,6 +44,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil3.ImageLoader
 import coil3.compose.AsyncImage
@@ -54,6 +55,7 @@ import org.koitharu.kotatsu.core.model.getTitle
 import org.koitharu.kotatsu.explore.domain.PICKS_PREVIEW
 import org.koitharu.kotatsu.core.util.ext.mangaSourceExtra
 import org.koitharu.kotatsu.core.util.ext.stableMangaCoverKey
+import org.koitharu.kotatsu.explore.data.ExploreContentFilter
 import org.koitharu.kotatsu.explore.domain.Showcase
 import org.koitharu.kotatsu.explore.domain.ShowcaseGenre
 import org.koitharu.kotatsu.parsers.model.Manga
@@ -63,15 +65,24 @@ internal fun ShowcaseScreen(
 	data: Showcase?,
 	loader: ImageLoader,
 	navigation: ShowcaseNavigation = remember { ShowcaseNavigation() },
+	contentBottomPadding: Dp = 0.dp,
+	failed: Boolean = false,
 	open: (Manga) -> Unit,
 ) {
 	val colors = MaterialTheme.colorScheme
 	Surface(color = colors.background, contentColor = colors.onBackground) {
 		Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
 			when {
-				data == null -> CircularProgressIndicator()
-				data.top.isEmpty() -> Text(stringResource(R.string.showcase_empty), Modifier.padding(24.dp))
-				else -> ShowcaseRows(data, loader, navigation, open)
+				failed -> Text(stringResource(R.string.error_occurred), Modifier.padding(24.dp))
+				data == null -> CircularProgressIndicator(color = colors.primary)
+				data.top.isEmpty() -> {
+					val nsfw = data.options.visibility.state.filter == ExploreContentFilter.NSFW
+					Text(
+						stringResource(if (nsfw) R.string.showcase_empty_nsfw else R.string.showcase_empty),
+						Modifier.padding(24.dp),
+					)
+				}
+				else -> ShowcaseRows(data, loader, navigation, contentBottomPadding, open)
 			}
 		}
 	}
@@ -82,6 +93,7 @@ private fun ShowcaseRows(
 	data: Showcase,
 	loader: ImageLoader,
 	navigation: ShowcaseNavigation,
+	contentBottomPadding: Dp,
 	open: (Manga) -> Unit,
 ) {
 	val colors = MaterialTheme.colorScheme
@@ -106,7 +118,7 @@ private fun ShowcaseRows(
 	val full = rows.firstOrNull { (it.first?.name ?: ShowcaseNavigation.TASTE) == expanded }
 	if (full != null && full.first != null) {
 		val genre = requireNotNull(full.first)
-		GenrePicksList(genre, full.second, data.picks[genre], navigation, loader, actionColor, open)
+		GenrePicksList(genre, full.second, data.picks[genre], navigation, loader, actionColor, contentBottomPadding, open)
 		return
 	}
 	if (full != null) {
@@ -118,13 +130,13 @@ private fun ShowcaseRows(
 		}
 		navigation.track(slot, keys, grid) { grid.firstVisibleItemIndex to grid.firstVisibleItemScrollOffset }
 		Column(Modifier.fillMaxSize()) {
-			TextButton(onClick = { navigation.back() }) {
+			TextButton(onClick = { navigation.back() }, modifier = Modifier.padding(horizontal = 60.dp)) {
 				Text("‹  " + sectionName(full.first), color = actionColor)
 			}
 			LazyVerticalGrid(
 				columns = GridCells.Adaptive(108.dp),
 				state = grid,
-				contentPadding = PaddingValues(16.dp),
+				contentPadding = PaddingValues(16.dp, 16.dp, 16.dp, contentBottomPadding + 16.dp),
 				horizontalArrangement = Arrangement.spacedBy(12.dp),
 				verticalArrangement = Arrangement.spacedBy(16.dp),
 			) {
@@ -142,12 +154,12 @@ private fun ShowcaseRows(
 		Modifier.fillMaxSize(),
 		state = navigation.listState("main:$filter", sections),
 		verticalArrangement = Arrangement.spacedBy(12.dp),
-		contentPadding = PaddingValues(vertical = 12.dp),
+		contentPadding = PaddingValues(top = 16.dp, bottom = contentBottomPadding + 12.dp),
 	) {
 		item("picks") {
 			Text(
 				stringResource(R.string.showcase_top),
-				Modifier.padding(horizontal = 16.dp).semantics { heading() },
+				Modifier.padding(horizontal = 64.dp).semantics { heading() },
 				style = MaterialTheme.typography.titleLarge,
 			)
 			TopPicks(data.top, loader, navigation, open)

@@ -45,6 +45,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
@@ -68,6 +69,7 @@ internal fun GenrePicksList(
 	navigation: ShowcaseNavigation,
 	loader: ImageLoader,
 	actionColor: Color,
+	contentBottomPadding: Dp,
 	open: (Manga) -> Unit,
 ) {
 	val state = shelf?.state?.collectAsState()?.value ?: PickState(hasMore = false)
@@ -92,7 +94,7 @@ internal fun GenrePicksList(
 	val bottom = remember(grid, shelf) { PicksBottomScroll(grid) { request(PickAction.NEXT) } }
 
 	Column(Modifier.fillMaxSize()) {
-		TextButton(onClick = { navigation.back() }) {
+		TextButton(onClick = { navigation.back() }, modifier = Modifier.padding(horizontal = 60.dp)) {
 			Text("‹  " + sectionName(genre), color = actionColor)
 		}
 		SourcesNote(state.asked, actionColor)
@@ -111,7 +113,7 @@ internal fun GenrePicksList(
 					}
 				},
 				state = grid,
-				contentPadding = PaddingValues(16.dp),
+				contentPadding = PaddingValues(16.dp, 16.dp, 16.dp, contentBottomPadding + 16.dp),
 				horizontalArrangement = Arrangement.spacedBy(12.dp),
 				verticalArrangement = Arrangement.spacedBy(16.dp),
 			) {

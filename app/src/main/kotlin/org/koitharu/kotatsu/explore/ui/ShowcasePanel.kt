@@ -1,6 +1,7 @@
 package org.koitharu.kotatsu.explore.ui
 
 import android.animation.ValueAnimator
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
@@ -19,15 +20,19 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.compose.ui.unit.dp
 import androidx.core.animation.doOnEnd
+import androidx.core.graphics.ColorUtils
 import androidx.core.graphics.Insets
 import androidx.core.view.isInvisible
+import androidx.core.view.isVisible
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import coil3.ImageLoader
 import com.google.android.material.color.MaterialColors
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import org.koitharu.kotatsu.R
@@ -42,7 +47,7 @@ import org.koitharu.kotatsu.settings.compose.MiyorareTheme
 import kotlin.math.abs
 import com.google.android.material.R as materialR
 
-/** Two adjacent pages with one scroll owner each. Only a drag on a rail thumb can page horizontally. */
+/** Only the entry thumb and the floating return button can page horizontally. */
 internal class ShowcasePanel(
 	private val binding: FragmentExploreBinding,
 	owner: LifecycleOwner,
@@ -52,29 +57,38 @@ internal class ShowcasePanel(
 	dispatcher: OnBackPressedDispatcher,
 	private val navigation: ShowcaseNavigation = ShowcaseNavigation(),
 	private val onEntered: () -> Unit = {},
+	private val onActiveChanged: (Boolean) -> Unit = {},
+	private val onSettings: () -> Unit = {},
+	private val onOverflow: (View) -> Unit = {},
 	open: (Manga) -> Unit,
 ) : DefaultLifecycleObserver {
 	private val root = binding.root
 	private val panel = binding.showcasePanel
-	private val reverse = binding.showcaseReturn
+	private val returnButton = binding.showcaseReturn
+	private val returnMargin = (returnButton.layoutParams as FrameLayout.LayoutParams).bottomMargin
+	private val returnHint = binding.showcaseReturnHint
 	private val palette = root.context.miyorareViewPaletteFromPreferences()
 	private val railColors = ShowcaseRailColors(
 		palette?.primary ?: MaterialColors.getColor(root, androidx.appcompat.R.attr.colorPrimary),
 	)
 	private val motionEnabled get() = root.context.isAnimationsEnabled && ValueAnimator.areAnimatorsEnabled()
 	private val active = MutableStateFlow(false)
-	private var showing = false
+	private val showing get() = navigation.opened
 	private var resumed = false
 	private var stripes: ValueAnimator? = null
 	private var data by mutableStateOf<Showcase?>(null)
+	private var failed by mutableStateOf(false)
 	private var visible by mutableStateOf(false)
 	private var fraction = 0f
 	private var animator: ValueAnimator? = null
 	private var source: ItemExploreRailBinding? = null
+	private var returnDrag = false
+	private var returnTravel = 0f
+	private var contentBottomPadding by mutableStateOf(72.dp)
 	private var overlay: ItemExploreRailBinding? = null
 	private val back = object : OnBackPressedCallback(false) {
 		override fun handleOnBackPressed() {
-			if (!navigation.back()) settle(false)
+			if (!returnDrag && animator == null && !navigation.back()) settle(false)
 		}
 	}
 	private val guard = ViewTreeObserver.OnPreDrawListener {
@@ -88,15 +102,18 @@ internal class ShowcasePanel(
 	init {
 		dispatcher.addCallback(owner, back)
 		owner.lifecycle.addObserver(this)
-		configure(reverse, returning = true)
-		panel.setBackgroundColor(palette?.surface ?: MaterialColors.getColor(root, materialR.attr.colorSurface))
+		panel.setBackgroundColor(Color.TRANSPARENT)
+		binding.styleShowcaseControls()
+		binding.showcaseSettings.setOnClickListener { if (back.isEnabled) onSettings() }
+		binding.showcaseOverflow.setOnClickListener { if (back.isEnabled) onOverflow(it) }
+		configureDrag(returnButton, returnButton, null)
 		root.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> position(fraction) }
 		root.viewTreeObserver.addOnPreDrawListener(guard)
 		binding.showcaseContent.apply {
 			setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
 			setContent {
 				if (visible) MiyorareTheme {
-					ShowcaseScreen(data, loader, navigation) { manga ->
+					ShowcaseScreen(data, loader, navigation, contentBottomPadding, failed) { manga ->
 						val current = data
 						if (back.isEnabled && current != null && isCurrent(current)) open(manga)
 					}
@@ -106,7 +123,14 @@ internal class ShowcasePanel(
 		// Keep the same subscription and lazy lists across a detail Activity or a hidden tab.
 		// A fresh subscription emits a privacy reset before the first query. Real resets must
 		// still clear the screen, and closing the panel or destroying the view cancels the read.
-		active.flatMapLatest { if (it) updates else flowOf(null) }
+		active.flatMapLatest { enabled ->
+			failed = false
+			if (enabled) updates.catch {
+				if (it !is Exception) throw it
+				failed = true
+				emit(null)
+			} else flowOf(null)
+		}
 			.observe(owner) { value ->
 				data = value?.takeIf(isCurrent)?.also(navigation::reconcile)
 				binding.showcaseContent.isInvisible = data == null && !active.value
@@ -115,32 +139,46 @@ internal class ShowcasePanel(
 	}
 
 	fun applyInsets(insets: Insets) {
-		panel.setPadding(insets.left, 0, insets.right, insets.bottom)
+		// The host includes the floating navbar in bottom. Only controls and list ends need clearance.
+		panel.setPadding(insets.left, 0, insets.right, 0)
+		val params = returnButton.layoutParams as FrameLayout.LayoutParams
+		params.leftMargin = returnMargin + insets.left
+		params.rightMargin = returnMargin + insets.right
+		params.bottomMargin = returnMargin + insets.bottom
+		returnButton.layoutParams = params
+		returnHint.translationY = -insets.bottom.toFloat()
+		contentBottomPadding = 72.dp + (insets.bottom / root.resources.displayMetrics.density).dp
+		position(fraction)
 	}
 
-	fun bindEntry(rail: ItemExploreRailBinding) = configure(rail, returning = false)
+	fun bindEntry(rail: ItemExploreRailBinding) {
+		styleEntry(rail)
+		configureDrag(rail.root, rail.railThumb, rail)
+	}
 
-	private fun configure(rail: ItemExploreRailBinding, returning: Boolean) {
-		style(rail, returning)
-		val view = rail.root
+	private fun configureDrag(view: View, thumb: View, rail: ItemExploreRailBinding?) {
+		val returning = rail == null
 		val slop = ViewConfiguration.get(view.context).scaledTouchSlop
 		var startX = 0f
 		var startY = 0f
 		var drag: ShowcaseDrag? = null
 		// Keyboard and accessibility activation is independent of touch release/velocity.
 		view.setOnClickListener {
-			if (resumed && source == null && animator == null && returning == showing) settle(!returning)
+			if (resumed && source == null && !returnDrag && animator == null && showing == returning) {
+				settle(!returning)
+			}
 		}
 		view.setOnTouchListener { _, event ->
 			val dx = event.rawX - startX
 			when (event.actionMasked) {
 				MotionEvent.ACTION_DOWN -> {
 					drag = null
-					val thumb = rail.railThumb
-					val travel = view.width - thumb.width - 2 * (thumb.layoutParams as FrameLayout.LayoutParams).leftMargin
-					if (!resumed || animator != null || source != null || travel <= 0 || returning != showing ||
-						event.x < thumb.left || event.x > thumb.right
+					val margin = (thumb.layoutParams as FrameLayout.LayoutParams).leftMargin
+					val travel = if (returning) thumb.left - margin else view.width - thumb.width - 2 * margin
+					if (!resumed || animator != null || source != null || returnDrag || travel <= 0 || showing != returning ||
+						(!returning && (event.x < thumb.left || event.x > thumb.right))
 					) return@setOnTouchListener true
+					if (returning) returnTravel = travel.toFloat()
 					view.parent.requestDisallowInterceptTouchEvent(true)
 					thumb.setPressedScale(true)
 					startX = event.rawX
@@ -149,27 +187,35 @@ internal class ShowcasePanel(
 				}
 				MotionEvent.ACTION_MOVE -> {
 					val gesture = drag ?: return@setOnTouchListener true
-					if (!resumed) return@setOnTouchListener true
-					if (source == null) {
+					if (!resumed || showing != returning || animator != null) return@setOnTouchListener true
+					if (source == null && !returnDrag) {
 						val dy = abs(event.rawY - startY)
 						if (dy > slop && dy > abs(dx)) {
-							rail.railThumb.setPressedScale(false)
+							thumb.setPressedScale(false)
 							drag = null
 							view.parent.requestDisallowInterceptTouchEvent(false)
 							return@setOnTouchListener true
 						}
 						if (abs(dx) < slop) return@setOnTouchListener true
-						begin(rail, returning)
+						if (rail != null) {
+							begin(rail)
+						} else {
+							returnDrag = true
+							returnHint.isVisible = false
+							binding.layoutContent.isVisible = true
+						}
 					}
 					position(gesture.position(dx))
 				}
 				MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> {
 					val gesture = drag ?: return@setOnTouchListener true
 					drag = null
-					rail.railThumb.setPressedScale(false)
+					thumb.setPressedScale(false)
 					view.parent?.requestDisallowInterceptTouchEvent(false)
 					val cancelled = event.actionMasked != MotionEvent.ACTION_UP
-					if (resumed && (source === rail || (!cancelled && gesture.destination(dx, false) != returning))) {
+					if (resumed && showing == returning && animator == null &&
+						(returnDrag || source != null || gesture.destination(dx, cancelled) != showing)
+					) {
 						settle(gesture.destination(dx, cancelled))
 					}
 				}
@@ -178,18 +224,17 @@ internal class ShowcasePanel(
 		}
 	}
 
-	private fun style(rail: ItemExploreRailBinding, returning: Boolean) {
+	private fun styleEntry(rail: ItemExploreRailBinding) {
 		rail.root.background = ShowcaseTrack(
 			palette?.surfaceContainerHigh ?: MaterialColors.getColor(root, materialR.attr.colorSurfaceContainerHigh),
-			railColors, returning, root.resources.displayMetrics.density,
+			railColors, false, root.resources.displayMetrics.density,
 		)
-		rail.railLabel.setText(if (returning) R.string.showcase_return else R.string.showcase_open)
+		rail.railLabel.setText(R.string.showcase_open)
 		rail.railLabel.setTextColor(palette?.onSurface ?: MaterialColors.getColor(root, materialR.attr.colorOnSurface))
 		rail.root.contentDescription = rail.railLabel.text
 		rail.railThumb.apply {
-			(layoutParams as FrameLayout.LayoutParams).gravity = Gravity.CENTER_VERTICAL or
-				if (returning) Gravity.RIGHT else Gravity.LEFT
-			text = if (returning) "«" else "»"
+			(layoutParams as FrameLayout.LayoutParams).gravity = Gravity.CENTER_VERTICAL or Gravity.LEFT
+			text = "»"
 			background = GradientDrawable().apply {
 				shape = GradientDrawable.OVAL
 				setColor(Color.WHITE)
@@ -209,8 +254,9 @@ internal class ShowcasePanel(
 		}
 	}
 
-	private fun begin(rail: ItemExploreRailBinding, returning: Boolean) {
+	private fun begin(rail: ItemExploreRailBinding) {
 		source = rail
+		returnDrag = false
 		active.value = true
 		visible = true
 		panel.isInvisible = false
@@ -222,7 +268,7 @@ internal class ShowcasePanel(
 		val x = start[0] - origin[0]
 		val y = start[1] - origin[1]
 		overlay = ItemExploreRailBinding.inflate(LayoutInflater.from(root.context), root, false).also {
-			style(it, returning)
+			styleEntry(it)
 			it.root.measure(
 				View.MeasureSpec.makeMeasureSpec(view.width, View.MeasureSpec.EXACTLY),
 				View.MeasureSpec.makeMeasureSpec(view.height, View.MeasureSpec.EXACTLY),
@@ -244,21 +290,22 @@ internal class ShowcasePanel(
 			}
 		}
 		view.alpha = 0f
-		reverse.root.alpha = 0f
 	}
 
 	private fun position(value: Float) {
 		fraction = value
 		binding.layoutContent.translationX = -root.width * value
 		panel.translationX = root.width * (1f - value)
+		if (returnDrag) {
+			returnButton.translationX = -returnTravel * (1f - value)
+			return
+		}
 		overlay?.let { rail ->
 			val thumb = rail.railThumb
 			val travel = rail.root.width - thumb.width - 2 * (thumb.layoutParams as FrameLayout.LayoutParams).leftMargin
-			val returning = source === reverse
-			val progress = if (returning) 1f - value else value
-			thumb.translationX = travel * (if (returning) -progress else progress)
-			(rail.root.background as ShowcaseTrack).progress = progress
-			rail.railLabel.alpha = (1f - progress * 2f).coerceAtLeast(0f)
+			thumb.translationX = travel * value
+			(rail.root.background as ShowcaseTrack).progress = value
+			rail.railLabel.alpha = (1f - value * 2f).coerceAtLeast(0f)
 		}
 	}
 
@@ -276,7 +323,7 @@ internal class ShowcasePanel(
 		overlay?.railThumb?.setPressedScale(false)
 		val motion = ValueAnimator.ofFloat(fraction, end)
 		animator = motion
-		if (source != null && show == showing) {
+		if ((source != null || returnDrag) && show == showing) {
 			// Critical damping keeps the returning pages inside the viewport.
 			val spring = FloatSpringSpec(dampingRatio = 1f, stiffness = 360f, visibilityThreshold = 0.001f)
 			val nanos = spring.getDurationNanos(0f, 1f, 0f)
@@ -307,7 +354,10 @@ internal class ShowcasePanel(
 		overlay = null
 		source?.root?.alpha = 1f
 		source = null
-		reverse.root.alpha = 1f
+		returnDrag = false
+		returnButton.translationX = 0f
+		returnButton.isInvisible = !show
+		if (!show) returnHint.isVisible = false
 		position(if (show) 1f else 0f)
 		panel.isInvisible = !show
 		binding.layoutContent.isInvisible = show
@@ -315,16 +365,35 @@ internal class ShowcasePanel(
 		visible = show
 		val entering = show && !navigation.opened
 		navigation.commit(show)
-		showing = show
 		back.isEnabled = resumed && show
-		if (entering) onEntered()
+		if (entering) {
+			onEntered()
+			if (!navigation.returnHintShown) showReturnHint()
+		}
+		if (resumed) onActiveChanged(showing)
 	}
+
+	private fun showReturnHint() {
+		navigation.returnHintShown = true
+		returnHint.setBackground(GradientDrawable().apply {
+			shape = GradientDrawable.RECTANGLE
+			cornerRadius = 24f * root.resources.displayMetrics.density
+			setColor(palette?.surfaceContainerHigh ?: MaterialColors.getColor(root, materialR.attr.colorSurfaceContainerHigh))
+		})
+		returnHint.setTextColor(palette?.onSurface ?: MaterialColors.getColor(root, materialR.attr.colorOnSurface))
+		returnHint.isVisible = true
+		returnHint.removeCallbacks(hideReturnHint)
+		returnHint.postDelayed(hideReturnHint, RETURN_HINT_DURATION_MS)
+	}
+
+	private val hideReturnHint = Runnable { returnHint.isVisible = false }
 
 	// MainNavigationDelegate caps a hidden tab at STARTED. It must not own another tab's Back.
 	override fun onPause(owner: LifecycleOwner) {
 		resumed = false
 		back.isEnabled = false
-		if (source != null || animator != null) {
+		if (showing) onActiveChanged(false)
+		if (source != null || returnDrag || animator != null) {
 			stopAnimation()
 			finish(showing)
 		}
@@ -333,10 +402,31 @@ internal class ShowcasePanel(
 	override fun onResume(owner: LifecycleOwner) {
 		resumed = true
 		back.isEnabled = showing
+		onActiveChanged(showing)
 	}
 
 	override fun onDestroy(owner: LifecycleOwner) {
 		stopAnimation()
+		returnHint.removeCallbacks(hideReturnHint)
 		if (root.viewTreeObserver.isAlive) root.viewTreeObserver.removeOnPreDrawListener(guard)
+	}
+
+	private companion object {
+		const val RETURN_HINT_DURATION_MS = 2_500L
+	}
+}
+
+internal fun FragmentExploreBinding.styleShowcaseControls() {
+	val palette = root.context.miyorareViewPaletteFromPreferences()
+	val fill = palette?.primaryContainer ?: MaterialColors.getColor(root, materialR.attr.colorPrimaryContainer)
+	val ink = palette?.onPrimaryContainer ?: MaterialColors.getColor(root, materialR.attr.colorOnPrimaryContainer)
+	for (button in listOf(showcaseSettings, showcaseOverflow, showcaseReturn)) {
+		button.setInsetTop(0)
+		button.setInsetBottom(0)
+		button.cornerRadius = button.layoutParams.height / 2
+		button.backgroundTintList = ColorStateList.valueOf(fill)
+		button.iconTint = ColorStateList.valueOf(ink)
+		button.setTextColor(ink)
+		button.rippleColor = ColorStateList.valueOf(ColorUtils.setAlphaComponent(ink, 40))
 	}
 }

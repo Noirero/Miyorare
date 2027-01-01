@@ -5,13 +5,13 @@
      that could make vertical gestures feel delayed while preserving lazy/virtualized source rows. -->
 <FrameLayout
 	xmlns:android="http://schemas.android.com/apk/res/android"
+	xmlns:app="http://schemas.android.com/apk/res-auto"
 	android:id="@+id/scrollView"
 	android:layout_width="match_parent"
 	android:layout_height="match_parent"
 	android:clipChildren="true">
 
 	<androidx.coordinatorlayout.widget.CoordinatorLayout
-		xmlns:app="http://schemas.android.com/apk/res-auto"
 		android:id="@+id/layout_content"
 		android:layout_width="match_parent"
 		android:layout_height="match_parent"
@@ -67,23 +67,77 @@
 
 	</androidx.coordinatorlayout.widget.CoordinatorLayout>
 
-	<LinearLayout
+	<FrameLayout
 		android:id="@+id/showcase_panel"
 		android:layout_width="match_parent"
 		android:layout_height="match_parent"
-		android:orientation="vertical"
+		android:clipChildren="false"
+		android:clipToPadding="false"
 		android:visibility="invisible">
 
 		<androidx.compose.ui.platform.ComposeView
 			android:id="@+id/showcase_content"
 			android:layout_width="match_parent"
-			android:layout_height="0dp"
-			android:layout_weight="1" />
+			android:layout_height="match_parent" />
 
-		<include
-			android:id="@+id/showcase_return"
-			layout="@layout/item_explore_rail" />
+		<com.google.android.material.button.MaterialButton
+			android:id="@+id/showcase_settings"
+			style="?attr/materialIconButtonFilledTonalStyle"
+			android:layout_width="48dp"
+			android:layout_height="48dp"
+			android:layout_gravity="top|start"
+			android:layout_margin="8dp"
+			android:padding="0dp"
+			android:contentDescription="@string/settings"
+			app:icon="@drawable/ic_settings"
+			app:iconGravity="textStart"
+			app:iconPadding="0dp"
+			app:iconSize="24dp" />
 
-	</LinearLayout>
+		<com.google.android.material.button.MaterialButton
+			android:id="@+id/showcase_overflow"
+			style="?attr/materialIconButtonFilledTonalStyle"
+			android:layout_width="48dp"
+			android:layout_height="48dp"
+			android:layout_gravity="top|end"
+			android:layout_margin="8dp"
+			android:padding="0dp"
+			android:contentDescription="@string/more"
+			app:icon="@drawable/ic_more_vert"
+			app:iconGravity="textStart"
+			app:iconPadding="0dp"
+			app:iconSize="24dp" />
+
+		<TextView
+			android:id="@+id/showcase_return_hint"
+			android:layout_width="wrap_content"
+			android:layout_height="wrap_content"
+			android:layout_gravity="end|bottom"
+			android:layout_marginEnd="16dp"
+			android:layout_marginBottom="72dp"
+			android:importantForAccessibility="no"
+			android:maxLines="1"
+			android:paddingHorizontal="12dp"
+			android:paddingVertical="8dp"
+			android:text="@string/showcase_return"
+			android:textAppearance="?attr/textAppearanceLabelLarge"
+			android:visibility="gone" />
+	</FrameLayout>
+
+	<!-- A sibling stays under the finger while the two pages translate. -->
+	<com.google.android.material.button.MaterialButton
+		android:id="@+id/showcase_return"
+		style="?attr/materialIconButtonFilledTonalStyle"
+		android:layout_width="48dp"
+		android:layout_height="48dp"
+		android:layout_gravity="bottom|right"
+		android:layout_marginHorizontal="12dp"
+		android:layout_marginBottom="12dp"
+		android:contentDescription="@string/showcase_return"
+		android:includeFontPadding="false"
+		android:padding="0dp"
+		android:text="«"
+		android:textSize="24sp"
+		android:visibility="invisible" />
 
 </FrameLayout>

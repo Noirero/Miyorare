@@ -240,6 +240,9 @@ class ExploreFragment :
 						(pages[binding.pager.currentItem]?.adapter as? ExploreAdapter)?.selectedLanguage
 					if (sourceSearchSessionQuery?.isBlank() == true) closeSourceSearch()
 				},
+				onActiveChanged = { active -> (activity as? MainActivity)?.setShowcaseActive(active) },
+				onSettings = { router.openSettings() },
+				onOverflow = { anchor -> (activity as? MainActivity)?.showMainOverflowMenu(anchor) },
 			) {
 				router.openDetails(it)
 			}
