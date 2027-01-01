@@ -161,7 +161,10 @@ internal fun countReadChapters(
     visited: Set<ChapterPersonalKey>,
     readOverrides: Map<Long, Boolean>,
     historyChapterId: Long?,
-): Int = chapters.count { chapter ->
-    readOverrides[chapter.chapterId]
-        ?: (ChapterPersonalKey(chapter.source, chapter.url) in visited || chapter.chapterId == historyChapterId)
-}
+): Int = chapters.count { it.isMangaChapterRead(visited, readOverrides, historyChapterId) }
+
+internal fun ChapterEntity.isMangaChapterRead(
+    visited: Set<ChapterPersonalKey>,
+    readOverrides: Map<Long, Boolean>,
+    historyChapterId: Long?,
+): Boolean = readOverrides[chapterId] ?: (chapterId == historyChapterId || ChapterPersonalKey(source, url) in visited)
