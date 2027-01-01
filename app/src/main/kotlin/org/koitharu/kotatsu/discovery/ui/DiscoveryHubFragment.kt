@@ -103,8 +103,8 @@ class DiscoveryHubFragment : Fragment() {
 
 	override fun onResume() {
 		super.onResume()
-		viewModel.refreshAccount()
 		if (!isHidden) {
+			viewModel.refreshAccount()
 			viewModel.revalidateHome()
 			installDiscoverySearchHandler()
 		}
@@ -115,8 +115,7 @@ class DiscoveryHubFragment : Fragment() {
 		if (hidden) {
 			releaseDiscoverySearchHandler()
 		} else if (view != null) {
-			viewModel.refreshAccount()
-			viewModel.revalidateHome()
+			// Main navigation resumes the selected fragment. Refresh once there, after show().
 			installDiscoverySearchHandler()
 		}
 	}

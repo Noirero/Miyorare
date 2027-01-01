@@ -49,6 +49,7 @@ import org.koitharu.kotatsu.core.ui.widgets.DirectionalSlidePresentation
 import org.koitharu.kotatsu.core.ui.widgets.InteractiveTabSlidePresentation
 import org.koitharu.kotatsu.core.ui.widgets.TabSlideFrame
 import org.koitharu.kotatsu.core.util.ext.isAnimationsEnabled
+import org.koitharu.kotatsu.core.util.ext.isPowerSaveMode
 import org.koitharu.kotatsu.core.ui.widgets.FloatingBottomNavigationView
 import org.koitharu.kotatsu.core.ui.widgets.SlidingBottomNavigationView
 import org.koitharu.kotatsu.core.util.ext.HapticEffect
@@ -88,6 +89,13 @@ class MainNavigationDelegate(
 	private var dragPreviewMatched = false
 	private val transitionPreferences = NavigationTransitionPreferences(navBar.context)
 	private val slidePresentation = DirectionalSlidePresentation()
+	private var pendingTap: Int? = null
+	private val commitTap = Runnable { commitPendingTap() }
+	private val afterIndicatorFrame = Runnable { navBar.post(commitTap) }
+	private val motionAllowed: Boolean
+		get() = navBar.context.isAnimationsEnabled && !navBar.context.isPowerSaveMode() &&
+			(navBar as? FloatingBottomNavigationView)?.reduceMotion != true &&
+			(navBar as? DragNavigationRailView)?.reduceMotion != true
 	val navRailHeader = (navBar as? NavigationRailView)?.headerView?.let {
 		NavigationRailFabBinding.bind(it)
 	}
@@ -116,11 +124,27 @@ class MainNavigationDelegate(
 	}
 
 	override fun onNavigationItemSelected(item: MenuItem): Boolean {
-		val fromId = primaryFragment?.let(::getItemId)
+		val fromId = pendingTap ?: primaryFragment?.let(::getItemId)
 		val userNavbar = committingTabDrag || when (navBar) {
 			is FloatingBottomNavigationView -> navBar.isUserSelection
 			is DragNavigationRailView -> !navBar.isProgrammaticSelection && navBar.isLaidOut
 			else -> false
+		}
+		if (userNavbar && !previewTab(item.itemId)) return false
+		discardPendingTap()
+		if (userNavbar && !committingTabDrag && fromId != null && motionAllowed && navBar.isAttachedToWindow) {
+			// Let the bar draw the accepted selection before inflating a cold destination. A burst
+			// of taps owns one pending destination, never a queue of fragment transactions.
+			clearTabPreview()
+			item.isChecked = true
+			if (primaryFragment?.let(::getItemId) != item.itemId) {
+				pendingTap = item.itemId
+				navBar.postOnAnimation(afterIndicatorFrame)
+			}
+			isEnabled = item.itemId != firstItem()?.itemId
+			(navBar as? DragNavigationRailView)?.animateTabSelection(fromId, item.itemId)
+			navBar.hapticFeedback(HapticEffect.CONFIRM)
+			return true
 		}
 		return if (onNavigationItemSelected(item.itemId, userNavbar)) {
 			item.isChecked = true
@@ -135,6 +159,7 @@ class MainNavigationDelegate(
 	}
 
 	override fun onNavigationItemReselected(item: MenuItem) {
+		if (pendingTap == item.itemId) return
 		if (item.itemId == R.id.nav_explore) {
 			onExploreReselected?.invoke()
 		}
@@ -152,7 +177,24 @@ class MainNavigationDelegate(
 	}
 
 	override fun handleOnBackPressed() {
+		discardPendingTap()
 		navBar.selectedItemId = firstItem()?.itemId ?: return
+	}
+
+	private fun discardPendingTap() {
+		if (pendingTap == null) return
+		navBar.removeCallbacks(afterIndicatorFrame)
+		navBar.removeCallbacks(commitTap)
+		pendingTap = null
+	}
+
+	internal fun commitPendingTap() {
+		val id = pendingTap ?: return
+		discardPendingTap()
+		if (fragmentManager.isDestroyed || fragmentManager.isStateSaved) return
+		if (navBar.selectedItemId == id && previewTab(id)) {
+			fragmentClassForItem(id)?.let { setPrimaryFragment(it, userNavbar = true) }
+		} else syncSelectedItem()
 	}
 
 	fun onCreate(lifecycleOwner: LifecycleOwner, savedInstanceState: Bundle?) {
@@ -228,6 +270,7 @@ class MainNavigationDelegate(
 	/** Open the feature without changing the configured navigation shortcuts. */
 	internal fun showDiscoveryHub(): Boolean {
 		if (fragmentManager.isStateSaved) return false
+		commitPendingTap()
 		if (primaryFragment is DiscoveryHubFragment) return true
 		val item = navBar.menu.findItem(R.id.nav_discovery_hub)
 		if (item?.isVisible == true && item.isEnabled) {
@@ -340,7 +383,7 @@ class MainNavigationDelegate(
 	}
 
 	internal fun finishCustomTransitionOnTouch() {
-		if (slidePresentation.hasCustomTransition) slidePresentation.finish()
+		if (slidePresentation.isRunning) slidePresentation.finish()
 	}
 
 	private fun applyMotionPreference() {
@@ -436,6 +479,7 @@ class MainNavigationDelegate(
 	}
 
 	private fun seekTabSlide(frame: TabSlideFrame) {
+		if (pendingTap != null) commitPendingTap()
 		if (fragmentManager.isStateSaved) { clearTabPreview(); return }
 		val current = primaryFragment ?: return
 		val currentView = current.view ?: return
@@ -508,7 +552,8 @@ class MainNavigationDelegate(
 	}
 
 	private fun setPrimaryFragment(fragmentClass: Class<out Fragment>, userNavbar: Boolean = false): Boolean {
-		cancelTabDrag()
+		discardPendingTap()
+		if (userNavbar) clearTabPreview() else cancelTabDrag()
 		if (fragmentManager.isStateSaved || fragmentClass.isInstance(primaryFragment)) {
 			return false
 		}
@@ -525,14 +570,9 @@ class MainNavigationDelegate(
 				.firstOrNull { fragmentClassForItem(it) == fragmentClass }
 			if (targetId != null) slideDirection(getItemId(current), targetId) else 0
 		} else 0
-		val animateTap = userNavbar && direction != 0 && !dragPreviewMatched &&
-			(navBar as? FloatingBottomNavigationView)?.reduceMotion != true && navBar.context.isAnimationsEnabled
-		val customTap = animateTap && effect != ScreenTransition.DIRECTIONAL_SLIDE
-		val outgoingView = if (customTap) current?.view else null
-		if (animateTap && !customTap) {
-			val animations = DirectionalSlide.animations(direction)
-			transaction.setCustomAnimations(animations.first, animations.second)
-		} else if (!userNavbar && !involvesFavourites && !committingTabDrag) {
+		val animateTap = userNavbar && direction != 0 && !dragPreviewMatched && motionAllowed
+		val outgoingView = if (animateTap) current?.view else null
+		if (!userNavbar && !involvesFavourites && !committingTabDrag && motionAllowed) {
 			transaction.setCustomAnimations(
 				R.anim.m3_fade_through_enter,
 				R.anim.m3_fade_through_exit,
@@ -570,8 +610,7 @@ class MainNavigationDelegate(
 				}
 			}
 		}
-		// A direct user selection is accepted synchronously so a later gesture cannot read a stale primary tab.
-		// Programmatic, restore and back paths retain their existing transaction policy.
+		// Commit the chosen pair atomically, including a handoff from an interactive drag.
 		if (committingTabDrag || (userNavbar && current != null)) transaction.commitNow() else transaction.commit()
 		if (outgoingView != null) {
 			val incomingView = shownFragment.view

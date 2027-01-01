@@ -19,6 +19,8 @@ internal data class SurfaceStyles(
 	val economy: Boolean = false,
 	val reduceMotion: Boolean = false,
 ) {
+	val minimalNavigationMotion: Boolean get() = reduceMotion || economy
+
 	fun resolve(part: SurfacePart?) = part?.let { overrides[it] } ?: main
 
 	fun choose(part: SurfacePart?, choice: SurfaceChoice): SurfaceStyles = when (part) {

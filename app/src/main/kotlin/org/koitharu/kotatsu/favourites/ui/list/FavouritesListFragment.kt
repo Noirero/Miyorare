@@ -102,6 +102,7 @@ import org.koitharu.kotatsu.favourites.groups.ui.LibraryGroupManageItem
 import org.koitharu.kotatsu.favourites.groups.ui.libraryGroupAD
 import org.koitharu.kotatsu.favourites.groups.ui.libraryGroupGridAD
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSession
+import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
 import org.koitharu.kotatsu.list.ui.MangaListFragment
 import org.koitharu.kotatsu.list.ui.adapter.ListItemType
 import org.koitharu.kotatsu.list.ui.adapter.configureCoverGlow
@@ -109,10 +110,12 @@ import org.koitharu.kotatsu.list.ui.model.ModernCoverContext
 import org.koitharu.kotatsu.list.ui.adapter.MangaListAdapter
 import org.koitharu.kotatsu.list.ui.config.ListConfigSection
 import org.koitharu.kotatsu.list.ui.model.EmptyState
+import org.koitharu.kotatsu.list.ui.model.DiscoveryVisibilityList
 import org.koitharu.kotatsu.list.ui.model.GridMetadataChange
 import androidx.core.view.doOnNextLayout
 import org.koitharu.kotatsu.list.ui.model.ButtonFooter
 import org.koitharu.kotatsu.list.ui.model.LoadingFooter
+import org.koitharu.kotatsu.list.ui.model.LoadingState
 import org.koitharu.kotatsu.list.ui.model.ListHeader
 import org.koitharu.kotatsu.list.ui.model.ListModel
 import org.koitharu.kotatsu.list.ui.model.MangaListModel
@@ -303,6 +306,10 @@ class FavouritesListFragment : MangaListFragment() {
 	private var modernSelectionPopupItems: List<MenuItem> = emptyList()
 	private val listWorkOwner = FavouritesListWorkOwner()
 	private var workActive = false
+	private var displayedVisibility: PrivateFavouritesIsolation.SearchRevision? = null
+	private var visibilityGuard: android.view.ViewTreeObserver.OnPreDrawListener? = null
+	private var previewKey: RecentFavouritePages.Key? = null
+	private var clearPagePreview: (() -> Unit)? = null
 	private var firstVisible = RecyclerView.NO_POSITION
 	private var lastVisible = RecyclerView.NO_POSITION
 
@@ -311,9 +318,65 @@ class FavouritesListFragment : MangaListFragment() {
 
 	val isSimilarTitleScanAvailable: Boolean
 		get() = viewModel.isSimilarTitleScanAvailable
+	private fun currentPageKey() = (parentFragment as? FavouritesContainerFragment)?.activePageSet
+		?.let(viewModel::recentPageKey)
+
+	override suspend fun onListChanged(list: List<ListModel>) {
+		val host = parentFragment as? FavouritesContainerFragment
+		val live = list as? DiscoveryVisibilityList
+		if (live?.visibilityValid == false) return
+		val key = currentPageKey()
+		val grid = recyclerView
+		if (host != null && grid != null && key != null && key.isCurrent()) {
+			val preview = if (list.singleOrNull() === LoadingState) host.recentPages.read(key) else null
+			if (preview != null) {
+				// The snapshot is visual only until the live query commits. Retire it before
+				// drawing if a transfer or a filter change overtakes the asynchronous diff.
+				val accessibility = grid.importantForAccessibility
+				val touchGuard = object : RecyclerView.SimpleOnItemTouchListener() {
+					override fun onInterceptTouchEvent(rv: RecyclerView, e: android.view.MotionEvent) = true
+				}
+				grid.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+				grid.addOnItemTouchListener(touchGuard)
+				displayedVisibility = key.visibility
+				previewKey = key
+				clearPagePreview = {
+					grid.importantForAccessibility = accessibility
+					grid.removeOnItemTouchListener(touchGuard)
+					previewKey = null
+					clearPagePreview = null
+				}
+				super.onListChanged(preview)
+				return
+			}
+			if (live != null && live.revision == key.visibility && live.edit == key.edits) host.recentPages.save(key, list)
+		}
+		super.onListChanged(list)
+		if (grid === recyclerView) {
+			clearPagePreview?.invoke()
+			displayedVisibility = live?.revision
+			if (live?.visibilityValid != false && visibilityGuard != null) grid?.visibility = View.VISIBLE
+		}
+	}
 
 	override fun onViewBindingCreated(binding: FragmentListBinding, savedInstanceState: Bundle?) {
 		super.onViewBindingCreated(binding, savedInstanceState)
+		if (viewModel.favouriteSpace == FavouriteSpace.NORMAL && categoryId >= NO_ID) {
+			val grid = binding.recyclerView
+			grid.itemAnimator = null // Disappearing holders must not outlive their visibility proof.
+			visibilityGuard = android.view.ViewTreeObserver.OnPreDrawListener {
+				val revision = displayedVisibility
+				val preview = previewKey
+				if ((revision != null && revision != PrivateFavouritesIsolation.searchRevision.value) ||
+					(preview != null && (!preview.isCurrent() || preview != currentPageKey()))) {
+					if (grid.visibility == View.VISIBLE) {
+						grid.visibility = View.INVISIBLE
+						clearListSelection()
+					}
+				}
+				true
+			}.also(grid.viewTreeObserver::addOnPreDrawListener)
+		}
 		restoreScroll = savedInstanceState == null && viewModel.scrollScope()?.let(GroupScrollMemory.session::read) != null
 		binding.recyclerView.isVP2BugWorkaroundEnabled = true
 		(parentFragment as? FavouritesContainerFragment)?.bindCategoryPull(binding)
@@ -379,6 +442,12 @@ class FavouritesListFragment : MangaListFragment() {
 	}
 
 	override fun onDestroyView() {
+		clearPagePreview?.invoke()
+		visibilityGuard?.let { guard ->
+			recyclerView?.viewTreeObserver?.takeIf { it.isAlive }?.removeOnPreDrawListener(guard)
+		}
+		visibilityGuard = null
+		displayedVisibility = null
 		pendingScrollPosition = null
 		pendingTransfer = null
 		privateChooser?.dismiss()
@@ -437,6 +506,7 @@ class FavouritesListFragment : MangaListFragment() {
 		val recycler = viewBinding?.recyclerView ?: return
 		val active = isListWorkActive
 		if (active == workActive) return
+		if (!active && viewModel.favouriteSpace == FavouriteSpace.NORMAL) rememberScroll()
 		workActive = active
 		if (active) {
 			updateVisibleCards(recycler)

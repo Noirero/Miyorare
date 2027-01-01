@@ -65,6 +65,10 @@ import org.koitharu.kotatsu.core.prefs.MiyorareDesignStyle
 import org.koitharu.kotatsu.core.prefs.VisualEffectLevel
 import org.koitharu.kotatsu.core.prefs.VisualEffectPreferences
 import org.koitharu.kotatsu.core.ui.BaseFragment
+import org.koitharu.kotatsu.core.ui.readSurfaceStyles
+import org.koitharu.kotatsu.core.util.ext.isAnimationsEnabled
+import org.koitharu.kotatsu.core.util.ext.isPowerSaveMode
+import org.koitharu.kotatsu.favourites.ui.list.RecentFavouritePages
 import org.koitharu.kotatsu.core.ui.MiyorareVisualTokens
 import org.koitharu.kotatsu.core.ui.miyorareViewPalette
 import org.koitharu.kotatsu.core.ui.miyorareViewPaletteFromPreferences
@@ -131,6 +135,12 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 	@Inject lateinit var settings: AppSettings
 
 	private val viewModel: FavouritesContainerViewModel by viewModels()
+	internal val recentPages = RecentFavouritePages()
+	internal val activePageSet: Long?
+		get() = lastCommittedTabs?.takeIf {
+			viewModel.favouriteSpace == FavouriteSpace.NORMAL && it.type == shelfType.value &&
+				it.setId == viewModel.activeSet.value?.setId
+		}?.setId
 	private val refreshModel by viewModels<CategoryRefreshViewModel>()
 	private var refreshUi: CategoryRefreshUi? = null
 
@@ -387,6 +397,9 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 		pagerAdapter = adapter
 		binding.pager.adapter = adapter
 		binding.pager.offscreenPageLimit = 1
+		val normal = viewModel.favouriteSpace == FavouriteSpace.NORMAL
+		val animate = normal && requireContext().isAnimationsEnabled && !requireContext().isPowerSaveMode() &&
+			!requireContext().readSurfaceStyles().minimalNavigationMotion
 		binding.pager.recyclerView?.apply {
 			isNestedScrollingEnabled = false
 			itemAnimator = null
@@ -397,6 +410,8 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 		TabLayoutMediator(
 			binding.tabs,
 			binding.pager,
+			true,
+			!normal,
 			FavouritesTabConfigurationStrategy(
 				adapter = adapter,
 				viewModel = viewModel,
@@ -404,6 +419,25 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 				modern = settings.miyorareDesignStyle == MiyorareDesignStyle.MODERN,
 			),
 		).attach()
+		if (animate) {
+			// Jump directly to a tapped category instead of scrolling through intermediate pages.
+			// A finger-driven swipe already supplies its own continuous motion.
+			binding.pager.registerOnPageChangeCallback(object : ViewPager2.OnPageChangeCallback() {
+				private var last = binding.pager.currentItem
+				override fun onPageSelected(position: Int) {
+					val direction = position.compareTo(last)
+					last = position
+					val pager = binding.pager
+					if (direction == 0 || !pager.isLaidOut || !pager.isShown || programmaticPageChangeDepth != 0 ||
+						pager.scrollState != ViewPager2.SCROLL_STATE_IDLE || !pager.context.isAnimationsEnabled ||
+						pager.context.isPowerSaveMode()) return
+					pager.animate().cancel()
+					pager.translationX = pager.width * (if (pager.layoutDirection == View.LAYOUT_DIRECTION_RTL) -0.05f else 0.05f) * direction
+					pager.alpha = 0.85f
+					pager.animate().translationX(0f).alpha(1f).setDuration(resources.getInteger(R.integer.navigation_slide_duration).toLong()).start()
+				}
+			})
+		}
 		binding.buttonCategoryPicker.setOnClickListener { showCategoryPicker() }
 		binding.buttonCategorySet.setOnClickListener { anchor ->
 			org.koitharu.kotatsu.favourites.ui.sets.showCategorySetMenu(anchor, childFragmentManager, viewModel.sets.value, viewModel.activeSet.value?.setId, viewModel.favouriteSpace) { set ->
@@ -577,6 +611,8 @@ class FavouritesContainerFragment : BaseFragment<FragmentFavouritesContainerBind
 	}
 
 	override fun onDestroyView() {
+		recentPages.clear()
+		viewBinding?.pager?.animate()?.cancel()
 		refreshUi?.close()
 		refreshUi = null
 		stopTitleMotion()

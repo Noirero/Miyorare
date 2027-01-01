@@ -313,7 +313,7 @@ abstract class MangaListFragment :
 		}
 	}
 
-	private suspend fun onListChanged(list: List<ListModel>) {
+	protected open suspend fun onListChanged(list: List<ListModel>) {
 		if (guardsDiscoveryVisibility) {
 			submitDiscoveryContent(list)
 			return

@@ -22,6 +22,7 @@ import kotlin.math.abs
 import android.view.animation.DecelerateInterpolator
 import org.koitharu.kotatsu.core.prefs.NavigationMotion
 import org.koitharu.kotatsu.core.util.ext.isAnimationsEnabled
+import org.koitharu.kotatsu.core.util.ext.isPowerSaveMode
 
 /** One gesture owner for both bottom bars and the native rail. Preview is discrete; drawing isn't. */
 internal class NavigationTabDrag(
@@ -83,7 +84,8 @@ internal class NavigationTabDrag(
 	}
 
 	fun animateSelection(fromId: Int, toId: Int) {
-		if (reduceMotion || motion == NavigationMotion.CLASSIC_GLIDE || fromId == toId || !host.context.isAnimationsEnabled) return
+		if (reduceMotion || motion == NavigationMotion.CLASSIC_GLIDE || fromId == toId ||
+			!host.context.isAnimationsEnabled || host.context.isPowerSaveMode()) return
 		val from = visibleSlots().firstOrNull { it.first == fromId }?.second ?: return
 		if (visibleSlots().none { it.first == toId }) return
 		clearIndicator()
@@ -123,7 +125,7 @@ internal class NavigationTabDrag(
 		val action = event.actionMasked
 		if (action == MotionEvent.ACTION_DOWN) {
 			reset()
-			motionEnabled = !reduceMotion && host.context.isAnimationsEnabled
+			motionEnabled = !reduceMotion && host.context.isAnimationsEnabled && !host.context.isPowerSaveMode()
 			if (preview != null) {
 				host.getLocationInWindow(origin)
 				val x = event.x + origin[0]
@@ -251,11 +253,7 @@ internal class NavigationTabDrag(
 		settleId = targetId
 		progress = 0f
 		settle = ValueAnimator.ofFloat(0f, 1f).apply {
-			duration = when (motion) {
-				NavigationMotion.CLASSIC_GLIDE -> 210L
-				NavigationMotion.ELASTIC_GLIDE -> 310L
-				NavigationMotion.FLUID_LENS, NavigationMotion.REFRACT_GLASS -> 285L
-			}
+			duration = host.resources.getInteger(org.koitharu.kotatsu.R.integer.navigation_slide_duration).toLong()
 			interpolator = when (motion) {
 				NavigationMotion.CLASSIC_GLIDE -> OvershootInterpolator(0.8f)
 				NavigationMotion.ELASTIC_GLIDE -> OvershootInterpolator(1.15f)

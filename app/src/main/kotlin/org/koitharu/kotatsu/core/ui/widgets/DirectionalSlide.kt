@@ -9,7 +9,6 @@ import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.prefs.ScreenTransition
 import org.koitharu.kotatsu.core.util.ext.isAnimationsEnabled
 
-/** Candidate motion constants; physical reference calibration is still required. */
 internal object DirectionalSlide {
 	fun direction(from: Int, to: Int, rtl: Boolean = false): Int {
 		if (from < 0 || to < 0 || from == to) return 0
@@ -17,9 +16,6 @@ internal object DirectionalSlide {
 		return if (rtl) -sign else sign
 	}
 
-	fun animations(direction: Int): Pair<Int, Int> =
-		if (direction > 0) R.anim.navigation_slide_enter_right to R.anim.navigation_slide_exit_left
-		else R.anim.navigation_slide_enter_left to R.anim.navigation_slide_exit_right
 }
 
 /**
@@ -55,7 +51,6 @@ internal class DirectionalSlidePresentation {
 	private var animator: ValueAnimator? = null
 
 	val isRunning: Boolean get() = state != null
-	val hasCustomTransition: Boolean get() = state?.effect?.let { it != ScreenTransition.DIRECTIONAL_SLIDE } == true
 
 	fun start(outgoing: View, incoming: View, direction: Int, outgoingAfter: Int,
 		effect: ScreenTransition = ScreenTransition.DIRECTIONAL_SLIDE) {
@@ -68,7 +63,7 @@ internal class DirectionalSlidePresentation {
 			return
 		}
 		val distance = direction * width.toFloat()
-		val pair = pairState(outgoing, incoming, outgoingAfter, distance, effect)
+		val pair = pairState(outgoing, incoming, outgoingAfter, distance, effect, tap = true)
 		animate(pair, 0f, distance, outgoing.resources.getInteger(R.integer.navigation_slide_duration).toLong())
 	}
 
@@ -93,8 +88,10 @@ internal class DirectionalSlidePresentation {
 		animate(pair, handoff.outgoingOffset, handoff.incomingOffset, duration)
 	}
 
-	private fun pairState(outgoing: View, incoming: View, after: Int, distance: Float, effect: ScreenTransition): PairState {
-		val custom = effect != ScreenTransition.DIRECTIONAL_SLIDE
+	private fun pairState(outgoing: View, incoming: View, after: Int, distance: Float, effect: ScreenTransition,
+		tap: Boolean = false): PairState {
+		// A drag must continue from its actual pointer offset. Taps use a short slide and fade.
+		val custom = tap || effect != ScreenTransition.DIRECTIONAL_SLIDE
 		return PairState(outgoing, incoming, outgoing.translationX, incoming.translationX, after, distance,
 			effect, if (custom) ScreenTransitionRoot(outgoing) else null, if (custom) ScreenTransitionRoot(incoming) else null)
 	}

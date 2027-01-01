@@ -10,6 +10,8 @@ import androidx.compose.ui.geometry.Rect
 import com.google.android.material.navigationrail.NavigationRailView
 import org.koitharu.kotatsu.core.util.ext.getThemeColor
 import org.koitharu.kotatsu.core.prefs.NavigationMotion
+import org.koitharu.kotatsu.core.ui.BaseActivity
+import org.koitharu.kotatsu.core.util.ext.findActivity
 
 /** Preserves the Material rail, including header, labels, expand/collapse and accessibility. */
 class DragNavigationRailView @JvmOverloads constructor(
@@ -18,8 +20,12 @@ class DragNavigationRailView @JvmOverloads constructor(
 ) : NavigationRailView(context, attrs) {
 
 	private var restoreNativeIndicator = false
+	internal val reduceMotion = (context.findActivity() as? BaseActivity<*>)?.let {
+		it.supportsSurfaceStyles() && it.surfaceStyles.minimalNavigationMotion
+	} == true
 	private val drag = NavigationTabDrag(
 		host = this,
+		reduceMotion = reduceMotion,
 		vertical = true,
 		visibleSlots = ::visibleTabSlots,
 		selectedId = { selectedItemId },

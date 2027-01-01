@@ -20,10 +20,26 @@ import android.view.View
 import android.view.ViewGroup
 import androidx.core.content.res.ResourcesCompat
 import androidx.core.graphics.ColorUtils
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.prefs.MiyorareThemePreset
 import kotlin.math.min
 import kotlin.math.roundToInt
+
+/** Keep the current backdrop during a tab change. Never decode a cold portrait in View.draw(). */
+internal fun BaseActivity<*>.prepareNavigationBackground(
+	view: View,
+	palette: MiyorareViewPalette,
+	variant: MiyorareHeaderShapeDrawable.Variant,
+) = lifecycleScope.launch {
+	if (view.background == null) view.setBackgroundColor(palette.background)
+	val wallpaper = MiyorareHeaderShapeDrawable(palette, variant, resources.displayMetrics.density)
+	withContext(Dispatchers.IO) { wallpaper.prepareLaunchWallpaper() }
+	if (!isFinishing && !isDestroyed && !isPrivateThemeHost()) view.background = wallpaper
+}
 
 /**
  * Modern-only header renderer.

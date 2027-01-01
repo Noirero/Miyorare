@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<translate xmlns:android="http://schemas.android.com/apk/res/android"
-    android:fromXDelta="0%p"
-    android:toXDelta="-100%p"
+<set xmlns:android="http://schemas.android.com/apk/res/android"
     android:duration="@integer/navigation_slide_duration"
-    android:interpolator="@android:anim/decelerate_interpolator" />
+    android:interpolator="@android:anim/decelerate_interpolator">
+    <translate android:fromXDelta="0%p" android:toXDelta="-8%p" />
+    <alpha android:fromAlpha="1" android:toAlpha="0" />
+</set>
