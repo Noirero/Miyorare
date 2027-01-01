@@ -144,6 +144,8 @@ import org.koitharu.kotatsu.reader.ui.epub.translation.NovelTranslationOperation
 import org.koitharu.kotatsu.reader.ui.epub.translation.NovelTranslationPriorityController
 import org.koitharu.kotatsu.reader.ui.epub.translation.NovelTranslationPageScope
 import org.koitharu.kotatsu.reader.ui.epub.translation.NovelTranslationScope
+import org.koitharu.kotatsu.reader.ui.epub.translation.NovelTranslationUsage
+import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSecurityStore
 import org.koitharu.kotatsu.reader.ui.epub.translation.NovelTranslationProgress
 import org.koitharu.kotatsu.reader.ui.epub.translation.NovelTranslationProjection
 import org.koitharu.kotatsu.reader.ui.epub.translation.NovelTranslationSecrets
@@ -197,6 +199,14 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 
 	@Inject
 	lateinit var epubBookSettingsStore: EpubBookSettingsStore
+
+	@Inject lateinit var translationPrivacy: javax.inject.Provider<PrivateFavouritesSecurityStore>
+	private val translationUsage by lazy {
+		val security = translationPrivacy.get()
+		NovelTranslationUsage(requireContext().applicationContext.noBackupFilesDir, viewModel.favouriteSpace) {
+			!security.isConfigured
+		}
+	}
 
 	private var chapters: List<NativeChapter> = emptyList()
     private var pdfChapterId: Long? = null
@@ -502,11 +512,11 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		val chapter = chapters.getOrNull(currentLocator().chapter) ?: return
 		val mangaId = bookSettingsMangaId.takeIf { it > 0L } ?: viewModel.getMangaOrNull()?.id
 		NovelTranslationDialogController(
-			space = viewModel.favouriteSpace,
 			fragment = this,
 			httpClient = httpClient,
 			state = translationSheetState(chapter),
 			chapterSource = { sourceText(chapter).toString() },
+			usage = translationUsage,
 			mangaId = mangaId,
 			pagedReader = pagerView != null,
 			onRestoreOriginal = ::restoreOriginalTranslation,
@@ -527,6 +537,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 	private fun translationCoordinator(): NovelTranslationCoordinator =
 		novelTranslationCoordinator ?: NovelTranslationCoordinator(
 			providerResolver = DefaultNovelTranslationProviderResolver(
+				usage = translationUsage,
 				httpClient = httpClient,
 				settings = NovelTranslationSettings(requireContext().applicationContext, viewModel.favouriteSpace),
 				secrets = NovelTranslationSecrets(requireContext().applicationContext),
@@ -707,6 +718,17 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		}
 		translationJob = viewLifecycleOwner.lifecycleScope.launch {
 			val translated = runCatching {
+				if (!visibleOnly && selection.engine == NovelTranslationEngineKind.AI) {
+					selection.aiConfiguration?.let { config ->
+						val low = withContext(Dispatchers.IO) { translationUsage.read(config)?.low == true }
+						val warning = when {
+							translationUsage.quota(config)?.low == true -> R.string.translation_provider_low
+							low -> R.string.translation_estimate_low
+							else -> null
+						}
+						if (warning != null) Toast.makeText(requireContext(), warning, Toast.LENGTH_LONG).show()
+					}
+				}
 				withContext(Dispatchers.IO) {
 					val results = ArrayList<InlineTranslation>()
 					for (range in requestRanges) {
@@ -963,11 +985,11 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		if (!selection.sourceMapped) return
 		val chapter = chapters.getOrNull(selection.chapter) ?: return
 		NovelTranslationDialogController(
-			space = viewModel.favouriteSpace,
 			fragment = this,
 			httpClient = httpClient,
 			state = translationSheetState(chapter),
 			onRestoreOriginal = ::restoreOriginalTranslation,
+			usage = translationUsage,
 			onShowTranslation = ::showCachedTranslation,
 			onTranslate = { translateInlineRange(selection, paragraph, it) },
 		).show()

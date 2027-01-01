@@ -15,6 +15,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import com.google.android.material.button.MaterialButton
 import org.koitharu.kotatsu.core.ui.controlRipple
+import org.koitharu.kotatsu.core.ui.isPrivateFavouritesHost
 import org.koitharu.kotatsu.core.ui.miyorareViewPaletteFromPreferences
 import org.koitharu.kotatsu.core.ui.normalChoicePalette
 import org.koitharu.kotatsu.core.util.ext.getThemeColor
@@ -23,7 +24,7 @@ import com.google.android.material.R as materialR
 
 /** Sheet-only visual layer; Modern reads the active Miyorare palette, Classic reads theme attrs. */
 internal class NovelTranslationSheetVisuals(private val context: Context) {
-    private val modern = context.miyorareViewPaletteFromPreferences()
+    private val modern = context.miyorareViewPaletteFromPreferences(context.isPrivateFavouritesHost())
     private val density get() = context.resources.displayMetrics.density
 
     private val surface = modern?.surface ?: context.getThemeColor(materialR.attr.colorSurface)

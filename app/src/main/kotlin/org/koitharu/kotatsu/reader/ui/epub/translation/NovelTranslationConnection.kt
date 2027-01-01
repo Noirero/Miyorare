@@ -1,7 +1,11 @@
 package org.koitharu.kotatsu.reader.ui.epub.translation
 
 import android.content.Context
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.HttpUrl
+import okhttp3.Response
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.koitharu.kotatsu.R
 import java.net.UnknownServiceException
@@ -10,6 +14,29 @@ internal val HttpUrl.allowedForTranslation: Boolean
 	get() = isHttps || host == "127.0.0.1" || host == "localhost"
 
 internal class TranslationCleartextDenied : java.io.IOException("Insecure translation endpoint")
+
+// Terminal limits must reach the reader before the generic 429 retry policy. Never surface the body.
+internal fun Response.checkTranslationBudget(provider: NovelAiProvider) {
+	if (code !in 400..499) return
+	val error = runCatching {
+		val root = Json.parseToJsonElement(peekBody(16_384L).string()) as? JsonObject
+		root?.get("error") as? JsonObject ?: root
+	}.getOrNull()
+	val details = error?.get("details") as? JsonObject
+	val codes = listOfNotNull(error?.get("code"), error?.get("type"), details?.get("error_code"))
+		.mapNotNull { (it as? JsonPrimitive)?.content }
+	val message = when {
+		code == 456 && provider == NovelAiProvider.DEEPL -> R.string.translation_quota_exhausted
+		code == 402 || codes.any { it in setOf("insufficient_balance", "balance_not_enough", "credit_balance_too_low") } ||
+			(provider == NovelAiProvider.KIMI && "exceeded_current_quota_error" in codes) -> R.string.translation_balance_exhausted
+		codes.any { it in setOf("insufficient_quota", "quota_exceeded", "enforced_spend_limit_reached",
+			"billing_hard_limit_reached", "AllocationQuota.FreeTierOnly") } -> R.string.translation_quota_exhausted
+		else -> return
+	}
+	close()
+	throw NovelTranslationFailure(NovelTranslationFailureCategory.REQUEST_REJECTED, code,
+		message = "Translation budget exhausted", cause = InvalidTranslationInput(message))
+}
 
 internal fun String.normalizedTranslationBase() = trim().trimEnd('/')
 
