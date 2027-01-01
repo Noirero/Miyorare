@@ -1,11 +1,81 @@
 package org.koitharu.kotatsu.backup.local
 
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.koitharu.kotatsu.backup.BackupOperationTracker
+import org.koitharu.kotatsu.backup.BackupOperationTracker.Kind
+import org.koitharu.kotatsu.backup.BackupOperationTracker.State
+import org.koitharu.kotatsu.backup.local.domain.BackupSection
+import org.koitharu.kotatsu.backup.local.ui.restore.scanRestoreSections
+import org.koitharu.kotatsu.core.util.progress.Progress
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 
 class BackupScaleIntegrityRegressionTest {
+
+	@Test
+	fun onlyActualNormalEntriesAreOffered() {
+		fun scan(vararg names: String) = ByteArrayOutputStream().let { bytes ->
+			ZipOutputStream(bytes).use { zip ->
+				for (name in names) {
+					zip.putNextEntry(ZipEntry(name))
+					val value = if (name == "index") {
+						"""[{"app_id":"org.noirero.miyorare","app_version":1,"created_at":123}]"""
+					} else "[]"
+					zip.write(value.toByteArray())
+					zip.closeEntry()
+				}
+			}
+			ZipInputStream(bytes.toByteArray().inputStream()).use { it.scanRestoreSections() }
+		}
+		val partial = scan("index", "miyorare_metadata", "history", "private_favourites", "other")
+		assertEquals(setOf(BackupSection.HISTORY), partial.sections)
+		assertEquals(123L, partial.date?.time)
+		assertTrue(scan("index", "miyorare_metadata", "private_favourites", "other").sections.isEmpty())
+		assertTrue(scan().sections.isEmpty())
+		assertEquals(setOf(BackupSection.BOOKMARKS), scan("BOOKMARKS").sections)
+		assertFalse(scan("statistics").hasLegacyJourney)
+		assertTrue(scan("statistics", "reader_journey").hasLegacyJourney)
+		assertTrue(scan("statistics", "legacy_journey").hasLegacyJourney)
+	}
+
+	@Test
+	fun manualOperationsRejectOverlapAndIgnoreLateCallbacks() = with(BackupOperationTracker) {
+		val first = checkNotNull(start(Kind.LOCAL_RESTORE, 1))
+		assertNull(start(Kind.LOCAL_BACKUP, 2))
+		assertNull(startIsolated())
+		assertFalse(claimService(first, Kind.LOCAL_BACKUP))
+		assertTrue(claimService(first, Kind.LOCAL_RESTORE))
+		assertFalse(claimService(first, Kind.LOCAL_RESTORE))
+		cancelled(first)
+		val second = checkNotNull(start(Kind.LOCAL_RESTORE, 3))
+		assertFalse(claimService(first, Kind.LOCAL_RESTORE))
+		assertTrue(claimService(second, Kind.LOCAL_RESTORE))
+		updateStage(second, 4, Progress(2, 3))
+		updateDetails(first, 1, "late")
+		update(first, Progress(1, 1))
+		failed(first, IllegalStateException())
+		cancelled(first)
+		success(first)
+		assertEquals(State.Running(second, Kind.LOCAL_RESTORE, 4, Progress(2, 3)), state.value)
+		success(second)
+		acknowledge(first)
+		assertEquals(second, (state.value as State.Finished).id)
+		val isolated = checkNotNull(startIsolated())
+		finishIsolated(first)
+		assertNull(start(Kind.LOCAL_BACKUP, 5))
+		assertNull(startIsolated())
+		assertEquals(second, (state.value as State.Finished).id)
+		finishIsolated(isolated)
+		acknowledge(second)
+		assertEquals(State.Idle, state.value)
+	}
 
 	@Test
 	fun `large backup walks keysets instead of growing offsets`() {
@@ -216,7 +286,7 @@ class BackupScaleIntegrityRegressionTest {
 			.substringAfter("funupdateStage(")
 			.substringBefore("funsuccess(")
 
-		assertTrue(stage.contains("update(kind,progress,stageRes)"))
+		assertTrue(stage.contains("update(id,progress,stageRes)"))
 		assertFalse(stage.contains("LEGACY_MIHON_STAGE_TOTAL"))
 		assertFalse(tracker.contains("privateconstvalLEGACY_MIHON_STAGE_TOTAL"))
 	}

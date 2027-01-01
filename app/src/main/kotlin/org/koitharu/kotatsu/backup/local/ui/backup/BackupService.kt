@@ -9,10 +9,8 @@ import android.net.Uri
 import android.widget.Toast
 import androidx.annotation.CheckResult
 import androidx.core.app.NotificationCompat
-import androidx.core.content.ContextCompat
 import androidx.documentfile.provider.DocumentFile
 import dagger.hilt.android.AndroidEntryPoint
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -26,7 +24,6 @@ import org.koitharu.kotatsu.core.nav.AppRouter
 import org.koitharu.kotatsu.core.util.CompositeResult
 import org.koitharu.kotatsu.core.util.ext.checkNotificationPermission
 import org.koitharu.kotatsu.core.util.ext.powerManager
-import org.koitharu.kotatsu.core.util.ext.printStackTraceDebug
 import org.koitharu.kotatsu.core.util.ext.toUriOrNull
 import org.koitharu.kotatsu.core.util.ext.withPartialWakeLock
 import org.koitharu.kotatsu.core.util.progress.Progress
@@ -48,27 +45,21 @@ class BackupService : BaseBackupRestoreService() {
 	lateinit var repository: LocalBackupRepository
 	@Inject lateinit var session: PrivateFavouritesSession
 
-	override suspend fun IntentJobContext.processIntent(intent: Intent) {
-		BackupOperationTracker.start(
-			BackupOperationTracker.Kind.LOCAL_BACKUP,
-			R.string.backup_operation_preparing,
-		)
+	override suspend fun IntentJobContext.runOperation(intent: Intent, operationId: Long) {
 		setForeground(
 			FOREGROUND_NOTIFICATION_ID,
 			buildNotification(Progress.INDETERMINATE),
 			ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
 		)
 		val destination = intent.getStringExtra(AppRouter.KEY_DATA)?.toUriOrNull()
-			?: FileNotFoundException().also {
-				BackupOperationTracker.failed(BackupOperationTracker.Kind.LOCAL_BACKUP, it)
-			}.let { throw it }
+			?: throw FileNotFoundException()
 		applicationContext.powerManager.withPartialWakeLock(TAG) {
 			val progress = MutableStateFlow(Progress.INDETERMINATE)
 			val canNotify = applicationContext.checkNotificationPermission(CHANNEL_ID)
 			val progressUpdateJob = launch {
 				progress.collect { value ->
 					BackupOperationTracker.update(
-						BackupOperationTracker.Kind.LOCAL_BACKUP,
+						operationId,
 						value,
 						R.string.backup_operation_creating,
 					)
@@ -84,16 +75,8 @@ class BackupService : BaseBackupRestoreService() {
 						session::canExportLegacyJourney
 					} else null)
 				}
-			} catch (e: CancellationException) {
-				deletePartialBackup(destination, e)
-				BackupOperationTracker.cancelled(
-					BackupOperationTracker.Kind.LOCAL_BACKUP,
-					applicationContext.getString(R.string.backup_operation_cancelled_by_user),
-				)
-				throw e
 			} catch (e: Throwable) {
 				deletePartialBackup(destination, e)
-				BackupOperationTracker.failed(BackupOperationTracker.Kind.LOCAL_BACKUP, e)
 				throw e
 			} finally {
 				progressUpdateJob.cancelAndJoin()
@@ -101,7 +84,7 @@ class BackupService : BaseBackupRestoreService() {
 			contentResolver.notifyChange(destination, null)
 			showResultNotification(destination, CompositeResult.success())
 			BackupOperationTracker.success(
-				BackupOperationTracker.Kind.LOCAL_BACKUP,
+				operationId,
 				getFileDisplayName(destination),
 			)
 			withContext(Dispatchers.Main) {
@@ -154,20 +137,11 @@ class BackupService : BaseBackupRestoreService() {
 		private const val FOREGROUND_NOTIFICATION_ID = 33
 
 		@CheckResult
-		fun start(context: Context, uri: Uri, legacyJourney: Boolean = false): Boolean = try {
+		fun start(context: Context, uri: Uri, legacyJourney: Boolean = false): Boolean {
 			val intent = Intent(context, BackupService::class.java)
 			intent.putExtra(EXTRA_LEGACY_JOURNEY, legacyJourney)
 			intent.putExtra(AppRouter.KEY_DATA, uri.toString())
-			ContextCompat.startForegroundService(context, intent)
-			true
-		} catch (e: Exception) {
-			e.printStackTraceDebug()
-			BackupOperationTracker.start(
-				BackupOperationTracker.Kind.LOCAL_BACKUP,
-				R.string.backup_operation_preparing,
-			)
-			BackupOperationTracker.failed(BackupOperationTracker.Kind.LOCAL_BACKUP, e)
-			false
+			return BaseBackupRestoreService.startOperation(context, intent, BackupOperationTracker.Kind.LOCAL_BACKUP)
 		}
 	}
 }

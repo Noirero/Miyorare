@@ -58,7 +58,9 @@ class OnboardingActivity : BaseActivity<ActivityOnboardingBinding>() {
     private val restoreTachiyomiLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument(),
     ) { uri ->
-        if (uri != null) viewModel.restoreBackup(uri)
+        if (uri != null && !viewModel.restoreBackup(uri)) {
+            Toast.makeText(this, R.string.backup_operation_busy, Toast.LENGTH_SHORT).show()
+        }
     }
 
     private val restoreMiyorareLauncher = registerForActivityResult(

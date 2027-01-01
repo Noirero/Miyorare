@@ -21,8 +21,9 @@ internal fun Map<String, BackupPrimitive>.normalAppSettings(privateOnly: Set<Lon
 	}
 
 /** Replace only the Normal slots. A locally retained pin may be needed by Undo after a transfer. */
-internal fun AppSettings.restoreNormalSettings(incoming: Map<String, BackupPrimitive>, privateOnly: Set<Long>) {
+internal fun AppSettings.restoreNormalSettings(incoming: Map<String, BackupPrimitive>, privateOnly: Set<Long>): Boolean {
 	val safe = incoming.normalAppSettings(privateOnly)
+	if (safe.isEmpty()) return false
 	val local = getAllValues()
 	upsertAll(safe.mapValues { (key, value) ->
 		val current = local[key] as? String
@@ -35,4 +36,5 @@ internal fun AppSettings.restoreNormalSettings(incoming: Map<String, BackupPrimi
 			for (id in restored) add(id)
 		}.joinToString(",")
 	})
+	return true
 }

@@ -1,6 +1,5 @@
 package org.koitharu.kotatsu.backup.local.ui.periodical
 
-import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.text.format.DateUtils
@@ -43,7 +42,6 @@ import org.koitharu.kotatsu.settings.compose.rememberBooleanPref
 import org.koitharu.kotatsu.settings.compose.rememberIntPref
 import org.koitharu.kotatsu.settings.compose.rememberStringPref
 import java.util.Date
-import javax.inject.Inject
 
 @AndroidEntryPoint
 class PeriodicalBackupSettingsFragment :
@@ -52,10 +50,12 @@ class PeriodicalBackupSettingsFragment :
 
 	private val viewModel by viewModels<PeriodicalBackupSettingsViewModel>()
 
-	@Inject
-	lateinit var settings: AppSettings
-
 	private val outputSelectCall = OpenDocumentTreeHelper(this, this)
+
+	override fun onResume() {
+		super.onResume()
+		viewModel.updateSummaryData()
+	}
 
 	override fun onCreateView(
 		inflater: LayoutInflater,
@@ -65,7 +65,11 @@ class PeriodicalBackupSettingsFragment :
 		setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
 		setContent {
 			MiyorareTheme {
+				val denied by viewModel.permissionDenied.collectAsState()
+				val saving by viewModel.saving.collectAsState()
 				PeriodicalBackupScreen(
+					denied = denied,
+					saving = saving,
 					backupsDirectory = viewModel.backupsDirectory,
 					lastBackupDate = viewModel.lastBackupDate,
 					onPickDirectory = ::pickDirectory,
@@ -81,17 +85,14 @@ class PeriodicalBackupSettingsFragment :
 	}
 
 	override fun onActivityResult(result: Uri?) {
-		if (result != null) {
-			val takeFlags: Int = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-			context?.contentResolver?.takePersistableUriPermission(result, takeFlags)
-			settings.periodicalBackupDirectory = result
-			viewModel.updateSummaryData()
-		}
+		if (result != null) viewModel.selectDirectory(result)
 	}
 }
 
 @Composable
 private fun PeriodicalBackupScreen(
+	denied: Boolean,
+	saving: Boolean,
 	backupsDirectory: StateFlow<String?>,
 	lastBackupDate: StateFlow<Date?>,
 	onPickDirectory: () -> Unit,
@@ -108,10 +109,13 @@ private fun PeriodicalBackupScreen(
 	var trim by rememberBooleanPref(AppSettings.KEY_BACKUP_PERIODICAL_TRIM, true)
 	var maxCount by rememberIntPref(AppSettings.KEY_BACKUP_PERIODICAL_COUNT, 10)
 
-	val dirIsWarning = directory == null
+	val ready = !directory.isNullOrEmpty()
+	val active = enabled && ready
+	val checking = saving || directory == ""
+	val dirIsWarning = enabled && directory == null
 	val dirSubtitle = when (directory) {
-		null -> stringResource(R.string.invalid_value_message)
-		"" -> null
+		null -> stringResource(if (enabled) R.string.backup_folder_paused else R.string.backup_folder_required)
+		"" -> stringResource(R.string.processing_)
 		else -> directory
 	}
 
@@ -121,8 +125,10 @@ private fun PeriodicalBackupScreen(
 				item { pos ->
 					SwitchSettingsItem(
 						title = stringResource(R.string.periodic_backups_enable),
-						checked = enabled,
-						onCheckedChange = { enabled = it },
+						subtitle = if (denied) stringResource(R.string.backup_folder_denied) else null,
+						checked = active,
+						enabled = !checking,
+						onCheckedChange = { if (it && !ready) onPickDirectory() else enabled = it },
 						icon = R.drawable.ic_backup_restore,
 						shape = pos.shape,
 					)
@@ -133,9 +139,19 @@ private fun PeriodicalBackupScreen(
 						subtitle = dirSubtitle,
 						icon = if (dirIsWarning) R.drawable.ic_alert_outline else R.drawable.ic_folder_file,
 						shape = pos.shape,
-						enabled = enabled,
+						enabled = enabled && !checking,
 						onClick = onPickDirectory,
 					)
+				}
+				if (dirIsWarning) {
+					item { pos ->
+						ActionSettingsItem(
+							title = stringResource(R.string.backup_disable_schedule),
+							shape = pos.shape,
+							enabled = !checking,
+							onClick = { enabled = false },
+						)
+					}
 				}
 				item { pos ->
 					ListSettingsItem(
@@ -146,7 +162,7 @@ private fun PeriodicalBackupScreen(
 						onValueChange = { frequency = it },
 						icon = R.drawable.ic_timelapse,
 						shape = pos.shape,
-						enabled = enabled,
+						enabled = active,
 					)
 				}
 				item { pos ->
@@ -157,7 +173,7 @@ private fun PeriodicalBackupScreen(
 						onCheckedChange = { trim = it },
 						icon = R.drawable.ic_delete,
 						shape = pos.shape,
-						enabled = enabled,
+						enabled = active,
 					)
 				}
 				item { pos ->
@@ -170,7 +186,7 @@ private fun PeriodicalBackupScreen(
 						onValueChange = { maxCount = it },
 						icon = R.drawable.ic_storage,
 						shape = pos.shape,
-						enabled = enabled && trim,
+						enabled = active && trim,
 					)
 				}
 			}

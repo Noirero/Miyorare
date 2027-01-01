@@ -36,10 +36,14 @@ class RestoreViewModel @Inject constructor(
 
 	val availableEntries = MutableStateFlow<List<BackupSectionModel>>(emptyList())
 	val backupDate = MutableStateFlow<Date?>(null)
+	val loaded = MutableStateFlow(false)
+	var hasLegacyJourney = false
+		private set
 
 	init {
 		launchLoadingJob(Dispatchers.Default) {
 			loadBackupInfo()
+			loaded.value = true
 		}
 	}
 
@@ -48,35 +52,10 @@ class RestoreViewModel @Inject constructor(
 			val source = uri ?: throw FileNotFoundException()
 			val rawInput = contentResolver.openInputStream(source) ?: throw FileNotFoundException()
 			ZipInputStream(BufferedInputStream(rawInput, IO_BUFFER_SIZE)).use { stream ->
-				val result = EnumSet.noneOf(BackupSection::class.java)
-				var isMiyorareBackup = false
-				var entry = stream.nextEntry
-				while (entry != null) {
-					val section = BackupSection.of(entry)
-					when {
-						section != null -> {
-							result.add(section)
-							if (section == BackupSection.INDEX) {
-								val index = stream.readIndex()
-								backupDate.value = index?.createdAt?.let(::Date)
-								isMiyorareBackup = index?.appId.isMiyorareApplicationId()
-							}
-						}
-
-						isMiyorareBackup && entry.name.equals(
-							LocalBackupRepository.MIYORARE_METADATA_ENTRY,
-							ignoreCase = true,
-						) -> {
-							// New Miyorare backups place this one-byte marker directly after INDEX. This keeps
-							// restore-dialog startup constant even for very large libraries.
-							result.addAll(BackupSection.entries)
-							return@use result
-						}
-					}
-					stream.closeEntry()
-					entry = stream.nextEntry
-				}
-				result
+				val contents = stream.scanRestoreSections()
+				backupDate.value = contents.date
+				hasLegacyJourney = contents.hasLegacyJourney
+				contents.sections
 			}
 		}
 		val map = EnumMap<BackupSection, BackupSectionModel>(BackupSection::class.java)
@@ -89,7 +68,7 @@ class RestoreViewModel @Inject constructor(
 			)
 		}
 		map.validate()
-		availableEntries.value = map.values.sortedBy { it.section.ordinal }
+		availableEntries.value = if (map.values.any { it.isEnabled }) map.values.toList() else emptyList()
 	}
 
 	fun onItemClick(item: BackupSectionModel) {
@@ -117,26 +96,40 @@ class RestoreViewModel @Inject constructor(
 		}
 	}
 
-	private fun InputStream.readIndex(): BackupIndex? = runCatching {
-		val json = Json {
-			ignoreUnknownKeys = true
-			coerceInputValues = true
-		}
-		json.decodeFromStream<List<BackupIndex>>(this).firstOrNull()
-	}.onFailure { e ->
-		e.printStackTraceDebug()
-	}.getOrNull()
-
-	private fun String?.isMiyorareApplicationId(): Boolean =
-		this != null && this in MIYORARE_APPLICATION_IDS
-
 	private companion object {
 		const val IO_BUFFER_SIZE = 64 * 1024
-		val MIYORARE_APPLICATION_IDS = setOf(
-			"org.noirero.miyorare",
-			"org.noirero.miyorare.beta",
-			"org.noirero.miyorare.debug",
-			"org.noirero.miyorare.experimental",
-		)
 	}
 }
+
+internal data class RestoreContents(val sections: Set<BackupSection>, val date: Date?, val hasLegacyJourney: Boolean)
+
+internal fun ZipInputStream.scanRestoreSections(): RestoreContents {
+	val sections = EnumSet.noneOf(BackupSection::class.java)
+	var date: Date? = null
+	var legacy = false
+	var journey = false
+	var marked = false
+	while (true) {
+		val entry = nextEntry ?: break
+		val section = BackupSection.of(entry)
+		when {
+			section == BackupSection.INDEX -> date = readIndex()?.createdAt?.let(::Date)
+			section != null -> sections.add(section)
+			entry.name.equals(LocalBackupRepository.LEGACY_JOURNEY_ENTRY, true) -> legacy = true
+			entry.name.equals(LocalBackupRepository.READER_JOURNEY_ENTRY, true) -> journey = true
+			entry.name.equals(LocalBackupRepository.MIYORARE_METADATA_ENTRY, true) -> marked = true
+		}
+		closeEntry()
+	}
+	return RestoreContents(sections, date, legacy || (journey && !marked))
+}
+
+private fun InputStream.readIndex(): BackupIndex? = runCatching {
+	val json = Json {
+		ignoreUnknownKeys = true
+		coerceInputValues = true
+	}
+	json.decodeFromStream<List<BackupIndex>>(this).firstOrNull()
+}.onFailure { e ->
+	e.printStackTraceDebug()
+}.getOrNull()

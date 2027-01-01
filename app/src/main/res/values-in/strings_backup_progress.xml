@@ -3,6 +3,14 @@
     <string name="backup_operation_status">Progress pencadangan dan pemulihan</string>
     <string name="backup_operation_processing">Sedang memproses…</string>
     <string name="backup_operation_preparing">Menyiapkan file…</string>
+    <string name="backup_operation_busy">Pencadangan atau pemulihan lain sedang berjalan. Tunggu hingga selesai, lalu coba lagi.</string>
+    <string name="backup_no_sections">Berkas ini tidak memuat bagian yang dapat dipulihkan di sini. Pilih berkas ZIP cadangan lain.</string>
+    <string name="backup_choose_another">Pilih berkas lain</string>
+    <string name="backup_restore_no_data">Tidak ada data yang dipulihkan dari bagian yang dipilih.</string>
+    <string name="backup_folder_required">Pilih folder saat mengaktifkan pencadangan berkala.</string>
+    <string name="backup_folder_paused">Pencadangan dijeda karena folder belum dipilih atau tidak dapat diakses. Pilih folder untuk melanjutkan.</string>
+    <string name="backup_folder_denied">Izin baca dan tulis untuk folder ini tidak dapat disimpan. Pengaturan sebelumnya tetap berlaku. Pilih folder lain atau berikan izin lagi.</string>
+    <string name="backup_disable_schedule">Nonaktifkan jadwal pencadangan</string>
     <string name="backup_operation_creating">Sedang membuat cadangan…</string>
     <string name="backup_operation_restoring">Sedang memulihkan data…</string>
     <string name="backup_operation_verifying_favourites">Memeriksa Disukai hasil restore…</string>

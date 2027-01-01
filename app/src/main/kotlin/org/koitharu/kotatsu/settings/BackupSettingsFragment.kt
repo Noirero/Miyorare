@@ -214,21 +214,21 @@ class BackupSettingsFragment : BaseComposeSettingsFragment(R.string.backup_resto
 
 	private fun runMihonExportJob(uri: Uri) {
 		val appContext = requireContext().applicationContext
+		val id = BackupOperationTracker.start(
+			BackupOperationTracker.Kind.MIHON_EXPORT,
+			R.string.backup_operation_exporting_mihon,
+		) ?: return Toast.makeText(appContext, R.string.backup_operation_busy, Toast.LENGTH_SHORT).show()
 		runCatching {
 			appContext.contentResolver.takePersistableUriPermission(
 				uri,
 				Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
 			)
 		}
-		BackupOperationTracker.start(
-			BackupOperationTracker.Kind.MIHON_EXPORT,
-			R.string.backup_operation_exporting_mihon,
-		)
 		processLifecycleScope.launch(Dispatchers.Main.immediate) {
 			try {
 				val report = mihonExporter.export(uri)
 				BackupOperationTracker.success(
-					BackupOperationTracker.Kind.MIHON_EXPORT,
+					id,
 					appContext.getString(
 						R.string.backup_operation_exported_count,
 						report.exportedCount,
@@ -237,11 +237,11 @@ class BackupSettingsFragment : BaseComposeSettingsFragment(R.string.backup_resto
 				)
 			} catch (e: CancellationException) {
 				BackupOperationTracker.cancelled(
-					BackupOperationTracker.Kind.MIHON_EXPORT,
+					id,
 					appContext.getString(R.string.backup_operation_cancelled_by_user),
 				)
 			} catch (e: Throwable) {
-				BackupOperationTracker.failed(BackupOperationTracker.Kind.MIHON_EXPORT, e)
+				BackupOperationTracker.failed(id, e)
 			}
 		}
 	}
@@ -252,6 +252,10 @@ class BackupSettingsFragment : BaseComposeSettingsFragment(R.string.backup_resto
 		target: MihonRestoreTarget,
 	) {
 		val appContext = requireContext().applicationContext
+		val id = BackupOperationTracker.start(
+			BackupOperationTracker.Kind.MIHON_RESTORE,
+			R.string.backup_operation_restoring,
+		) ?: return Toast.makeText(appContext, R.string.backup_operation_busy, Toast.LENGTH_SHORT).show()
 		runCatching {
 			appContext.contentResolver.takePersistableUriPermission(
 				uri,
@@ -259,29 +263,25 @@ class BackupSettingsFragment : BaseComposeSettingsFragment(R.string.backup_resto
 			)
 		}
 
-		BackupOperationTracker.start(
-			BackupOperationTracker.Kind.MIHON_RESTORE,
-			R.string.backup_operation_restoring,
-		)
 		processLifecycleScope.launch(Dispatchers.Main.immediate) {
 			val writeState = RestoreWriteState()
 			val report = try {
 				BackupOperationTracker.updateStage(
-					BackupOperationTracker.Kind.MIHON_RESTORE,
+					id,
 					R.string.backup_operation_restoring,
 					Progress(0, 0),
 				)
 				// Restore is batched. Private membership/category writes stay in the Private workspace.
-				backupManager.restoreBackup(uri, options, target, writeState)
+				backupManager.restoreBackup(uri, options, target, writeState) { BackupOperationTracker.update(id, it) }
 			} catch (e: CancellationException) {
 				BackupOperationTracker.cancelled(
-					BackupOperationTracker.Kind.MIHON_RESTORE,
+					id,
 					writeState.interruptionMessageRes?.let(appContext::getString),
 				)
 				return@launch
 			} catch (e: Throwable) {
 				val details = writeState.interruptionMessageRes?.let(appContext::getString)
-				BackupOperationTracker.failed(BackupOperationTracker.Kind.MIHON_RESTORE, e, details)
+				BackupOperationTracker.failed(id, e, details)
 				if (details != null) {
 					runCatching {
 						showRestoreNotification(appContext, appContext.getString(R.string.backup_operation_failed_title), details)
@@ -290,7 +290,7 @@ class BackupSettingsFragment : BaseComposeSettingsFragment(R.string.backup_resto
 				return@launch
 			}
 			BackupOperationTracker.success(
-				BackupOperationTracker.Kind.MIHON_RESTORE,
+				id,
 				report.formatDetails(appContext),
 			)
 			// Result delivery must not turn a completed restore into a failed restore.
@@ -417,12 +417,14 @@ private fun BackupScreen(
 	onExportToMihon: () -> Unit,
 ) {
 	var includeLegacy by remember { mutableStateOf(false) }
+	val available = operationState !is BackupOperationTracker.State.Running
 	SettingsScaffold {
 		item {
 			SettingsGroup(title = stringResource(R.string.backup_restore)) {
 				item { pos ->
 					ActionSettingsItem(
 						title = stringResource(R.string.create_backup),
+						enabled = available,
 						subtitle = stringResource(R.string.create_backup_summary),
 						icon = R.drawable.ic_save,
 						shape = pos.shape,
@@ -444,6 +446,7 @@ private fun BackupScreen(
 				item { pos ->
 					ActionSettingsItem(
 						title = stringResource(R.string.restore_backup),
+						enabled = available,
 						subtitle = stringResource(R.string.restore_summary),
 						icon = R.drawable.ic_revert,
 						shape = pos.shape,
@@ -473,6 +476,7 @@ private fun BackupScreen(
 				item { pos ->
 					ActionSettingsItem(
 						title = stringResource(R.string.restore_from_tachiyomi),
+						enabled = available,
 						subtitle = stringResource(R.string.restore_tachiyomi_summary),
 						icon = R.drawable.ic_revert,
 						shape = pos.shape,
@@ -491,6 +495,7 @@ private fun BackupScreen(
 				item { pos ->
 					ActionSettingsItem(
 						title = stringResource(R.string.export_to_mihon),
+						enabled = available,
 						subtitle = stringResource(R.string.export_to_mihon_summary),
 						icon = R.drawable.ic_upload_file,
 						shape = pos.shape,

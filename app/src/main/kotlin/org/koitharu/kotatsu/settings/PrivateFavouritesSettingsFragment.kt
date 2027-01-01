@@ -84,6 +84,7 @@ import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.koitharu.kotatsu.R
+import org.koitharu.kotatsu.backup.BackupOperationTracker
 import org.koitharu.kotatsu.backup.local.data.LocalBackupRepository
 import org.koitharu.kotatsu.backup.local.data.PrivateRestoreProgress
 import org.koitharu.kotatsu.backup.local.data.PrivateRestoreStage
@@ -346,8 +347,13 @@ class PrivateFavouritesSettingsFragment : Fragment(), SharedPreferences.OnShared
 				if (valid && current == PrivateZipDialogState.Confirm) {
 					ExpressivePillButton(text = stringResource(R.string.restore_backup)) {
 						if (state != PrivateZipDialogState.Confirm || !change.isValid()) return@ExpressivePillButton
-						state = PrivateZipDialogState.Running(PrivateRestoreStage.CHECKING_ACCESS)
 						val resolver = requireContext().contentResolver
+						val id = BackupOperationTracker.startIsolated()
+						if (id == null) {
+							state = PrivateZipDialogState.Finished(R.string.backup_operation_busy, null)
+							return@ExpressivePillButton
+						}
+						state = PrivateZipDialogState.Running(PrivateRestoreStage.CHECKING_ACCESS)
 						privateRestoreJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
 							val diagnostics = LocalBackupRepository.RestoreDiagnostics()
 							try {
@@ -388,6 +394,7 @@ class PrivateFavouritesSettingsFragment : Fragment(), SharedPreferences.OnShared
 								)
 								throw e
 							} finally {
+								BackupOperationTracker.finishIsolated(id)
 								if (privateRestoreJob === coroutineContext.job) privateRestoreJob = null
 							}
 						}

@@ -12,6 +12,7 @@ import okio.buffer
 import okio.sink
 import okio.source
 import org.jetbrains.annotations.Blocking
+import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.util.ext.printStackTraceDebug
 import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
@@ -30,6 +31,16 @@ class ExternalBackupStorage @Inject constructor(
 
 	private fun key(uri: Uri, name: String) = backupReceiptKey(uri.toString(), name)
 
+	@Blocking
+	internal fun isAvailable(uri: Uri): Boolean {
+		val persisted = context.contentResolver.persistedUriPermissions.any {
+			it.uri == uri && it.isReadPermission && it.isWritePermission
+		}
+		if (!persisted) return false
+		val dir = DocumentFile.fromTreeUri(context, uri) ?: return false
+		return dir.isDirectory && dir.canRead() && dir.canWrite()
+	}
+
 	suspend fun list(): List<BackupFile> = runInterruptible(Dispatchers.IO) {
 		getRootOrThrow().listFiles().mapNotNull { df ->
 			val name = df.name ?: return@mapNotNull null
@@ -47,8 +58,12 @@ class ExternalBackupStorage @Inject constructor(
 	}.getOrNull()
 
 	suspend fun put(file: File): Uri = runInterruptible(Dispatchers.IO) {
+		val tree = checkNotNull(settings.periodicalBackupDirectory)
+		check(settings.isPeriodicalBackupEnabled && isAvailable(tree)) {
+			context.getString(R.string.backup_folder_paused)
+		}
 		val out = checkNotNull(
-			getRootOrThrow().createFile(BackupUtils.MIME_TYPE, file.name),
+			DocumentFile.fromTreeUri(context, tree)?.createFile(BackupUtils.MIME_TYPE, file.name),
 		) { "Cannot create target backup file" }
 		val fingerprint = try {
 			val digest = MessageDigest.getInstance("SHA-256")
@@ -84,7 +99,13 @@ class ExternalBackupStorage @Inject constructor(
 		true
 	}
 
-	suspend fun getLastBackupDate(): Date? = listOrNull()?.maxOfOrNull { it.dateTime }
+	suspend fun getLastBackupDate(): Date? = runInterruptible(Dispatchers.IO) {
+		getRootOrThrow().listFiles().mapNotNull { file ->
+			val name = file.name ?: return@mapNotNull null
+			if (!file.isFile) return@mapNotNull null
+			backupReceiptTime(receipts.getString(key(file.uri, name), null))
+		}.maxOrNull()?.let(::Date)
+	}
 
 	suspend fun trim(maxCount: Int, saved: Uri): BackupRetention = trimBackups(
 		maxCount, saved, {

@@ -3,6 +3,7 @@ package org.koitharu.kotatsu.core.ui
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.koitharu.kotatsu.backup.local.ui.restore.backupChoiceColor
+import org.koitharu.kotatsu.backup.local.ui.restore.backupActionLabel
 import org.koitharu.kotatsu.core.prefs.MiyorareModernPaletteSource
 import org.koitharu.kotatsu.core.prefs.MiyorareThemePreset
 import org.koitharu.kotatsu.core.prefs.VisualEffectLevel
@@ -19,6 +20,7 @@ class MiyorarePaletteSourceFoundationTest {
 					customAccent = "#FC0000", darkTheme = dark, amoled = false, effectLevel = VisualEffectLevel.BALANCED,
 				).colorScheme
 				assertEquals(scheme.primary, scheme.backupChoiceColor(true))
+				assertEquals(scheme.onPrimary, scheme.backupActionLabel())
 				assertEquals(scheme.onSurfaceVariant, scheme.backupChoiceColor(false))
 				scheme.backupChoiceColor(true)
 			}

@@ -6,7 +6,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.util.progress.Progress
-import java.util.concurrent.atomic.AtomicLong
 
 /** Shared progress/result state for every manual backup/restore entry point. */
 object BackupOperationTracker {
@@ -50,97 +49,101 @@ object BackupOperationTracker {
 		FAILED,
 	}
 
-	private val nextId = AtomicLong(1L)
+	private var nextId = kotlin.random.Random.nextLong(1, Long.MAX_VALUE)
+	private var pendingService: Long? = null
+	private var isolatedId: Long? = null
 	private val mutableState = MutableStateFlow<State>(State.Idle)
 	val state: StateFlow<State> = mutableState.asStateFlow()
 
-	fun start(kind: Kind, @StringRes stageRes: Int): Long {
-		val id = nextId.getAndIncrement()
+	// Onboarding and the secure dialog own their results. Never publish them to Settings.
+	@Synchronized
+	fun startIsolated(): Long? {
+		if (isolatedId != null || mutableState.value is State.Running) return null
+		val id = nextId++
+		isolatedId = id
+		return id
+	}
+
+	@Synchronized
+	fun finishIsolated(id: Long) {
+		if (isolatedId == id) isolatedId = null
+	}
+
+	@Synchronized
+	fun start(kind: Kind, @StringRes stageRes: Int): Long? {
+		if (isolatedId != null || mutableState.value is State.Running) return null
+		val id = nextId++
+		pendingService = if (kind == Kind.LOCAL_BACKUP || kind == Kind.LOCAL_RESTORE) id else null
 		mutableState.value = State.Running(id, kind, stageRes, Progress.INDETERMINATE)
 		return id
 	}
 
-	fun update(
-		kind: Kind,
-		progress: Progress,
-		@StringRes stageRes: Int = currentStage(kind),
-	) {
-		val current = mutableState.value as? State.Running ?: return
-		if (current.kind != kind) return
-		mutableState.value = current.copy(stageRes = stageRes, progress = progress)
+	@Synchronized
+	fun claimService(id: Long, kind: Kind): Boolean {
+		val current = mutableState.value as? State.Running ?: return false
+		if (pendingService != id || current.id != id || current.kind != kind) return false
+		pendingService = null
+		return true
 	}
 
+	@Synchronized
+	fun update(
+		id: Long,
+		progress: Progress,
+		@StringRes stageRes: Int? = null,
+	) {
+		val current = mutableState.value as? State.Running ?: return
+		if (current.id != id) return
+		mutableState.value = current.copy(stageRes = stageRes ?: current.stageRes, progress = progress)
+	}
+
+	@Synchronized
 	fun updateDetails(
-		kind: Kind,
+		id: Long,
 		@StringRes stageRes: Int,
 		details: String?,
 	) {
 		val current = mutableState.value as? State.Running ?: return
-		if (current.kind != kind) return
+		if (current.id != id) return
 		mutableState.value = current.copy(stageRes = stageRes, details = details)
 	}
 
 	fun updateStage(
-		kind: Kind,
+		id: Long,
 		@StringRes stageRes: Int,
 		progress: Progress = Progress.INDETERMINATE,
 	) {
-		update(kind, progress, stageRes)
+		update(id, progress, stageRes)
 	}
 
-	fun success(kind: Kind, details: String? = null) {
+	fun success(id: Long, details: String? = null) = finish(id, Outcome.SUCCESS, details)
+
+	fun cancelled(id: Long, details: String? = null) = finish(id, Outcome.CANCELLED, details)
+
+	fun failed(id: Long, error: Throwable, details: String? = null) = finish(id, Outcome.FAILED, details, error)
+
+	@Synchronized
+	private fun finish(id: Long, outcome: Outcome, details: String?, error: Throwable? = null) {
 		val current = mutableState.value as? State.Running ?: return
-		if (current.kind != kind) return
+		if (current.id != id) return
+		pendingService = null
+		val root = error?.let { generateSequence(it) { cause -> cause.cause }.last() }
 		mutableState.value = State.Finished(
-			id = current.id,
-			kind = kind,
-			outcome = Outcome.SUCCESS,
+			id = id,
+			kind = current.kind,
+			outcome = outcome,
 			stageRes = current.stageRes,
 			details = details,
+			errorType = root?.javaClass?.let { it.simpleName.ifBlank { it.name } },
+			errorMessage = root?.message?.takeIf { it.isNotBlank() },
+			errorLocation = error?.let(::findErrorLocation),
 		)
 	}
 
-	fun cancelled(kind: Kind, details: String? = null) {
-		val current = mutableState.value as? State.Running ?: return
-		if (current.kind != kind) return
-		mutableState.value = State.Finished(
-			id = current.id,
-			kind = kind,
-			outcome = Outcome.CANCELLED,
-			stageRes = current.stageRes,
-			details = details,
-		)
-	}
-
-	fun failed(kind: Kind, error: Throwable, details: String? = null) {
-		val current = mutableState.value as? State.Running ?: return
-		if (current.kind != kind) return
-		val root = generateSequence(error) { it.cause }.last()
-		mutableState.value = State.Finished(
-			id = current.id,
-			kind = kind,
-			outcome = Outcome.FAILED,
-			stageRes = current.stageRes,
-			details = details,
-			errorType = root.javaClass.simpleName.ifBlank { root.javaClass.name },
-			errorMessage = root.message?.takeIf { it.isNotBlank() },
-			errorLocation = findErrorLocation(error),
-		)
-	}
-
-	fun failCurrent(error: Throwable, details: String? = null) {
-		val current = mutableState.value as? State.Running ?: return
-		failed(current.kind, error, details)
-	}
-
+	@Synchronized
 	fun acknowledge(id: Long) {
 		val current = mutableState.value as? State.Finished ?: return
 		if (current.id == id) mutableState.value = State.Idle
-	}
-
-	private fun currentStage(kind: Kind): Int {
-		val running = mutableState.value as? State.Running
-		return running?.takeIf { it.kind == kind }?.stageRes ?: R.string.backup_operation_processing
 	}
 
 	private fun findErrorLocation(error: Throwable): String? {
