@@ -22,7 +22,7 @@ class BigButtonsAlertDialog private constructor(
 
 	fun show() = delegate.show()
 
-	class Builder(context: Context) {
+	class Builder(context: Context, tintNegativeButton: Boolean = false) {
 
 		private val binding = DialogTwoButtonsBinding.inflate(LayoutInflater.from(context))
 
@@ -31,8 +31,7 @@ class BigButtonsAlertDialog private constructor(
 
 		init {
 			// MaterialButton and XML drawable inflation bypass the semantic View colour bridge.
-			// Rebind only the positive/tonal actions and icon: the outlined negative button
-			// deliberately retains its existing appearance.
+			// Preserve the outlined action's original appearance unless explicitly requested.
 			context.miyorareViewPaletteFromPreferences()?.let { palette ->
 				binding.icon.imageTintList = ColorStateList.valueOf(palette.primary)
 				binding.icon.backgroundTintList = ColorStateList.valueOf(palette.primaryContainer)
@@ -41,6 +40,10 @@ class BigButtonsAlertDialog private constructor(
 				binding.button1.setTextColor(palette.onPrimary)
 				binding.button2.backgroundTintList = ColorStateList.valueOf(palette.primaryContainer)
 				binding.button2.setTextColor(palette.onPrimaryContainer)
+				if (tintNegativeButton) {
+					binding.button3.setTextColor(palette.primary)
+					binding.button3.strokeColor = ColorStateList.valueOf(palette.outline)
+				}
 				// Preserve Material's existing dialog shape, elevation and window insets.
 				(delegate.background as? MaterialShapeDrawable)
 					?.setFillColor(ColorStateList.valueOf(palette.surface))

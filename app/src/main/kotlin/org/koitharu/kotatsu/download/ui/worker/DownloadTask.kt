@@ -42,6 +42,20 @@ class DownloadTask(
 		allowDiagnosticExport = data.getBoolean(ALLOW_DIAGNOSTIC_EXPORT, false),
 	)
 
+	internal fun forRetry(allowMetered: Boolean) = DownloadTask(
+		mangaId = mangaId,
+		isPaused = false,
+		isSilent = isSilent,
+		chaptersIds = chaptersIds,
+		destination = destination,
+		format = format,
+		allowMeteredNetwork = allowMetered,
+		favouriteSpace = favouriteSpace,
+		appendGalleryIdToChapterFile = appendGalleryIdToChapterFile,
+		downloadSeparateCopy = downloadSeparateCopy,
+		allowDiagnosticExport = allowDiagnosticExport,
+	)
+
 	fun toData(): Data = Data.Builder()
 		.putLong(MANGA_ID, mangaId)
 		.putBoolean(START_PAUSED, isPaused)

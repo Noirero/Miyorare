@@ -12,6 +12,35 @@ import java.io.File
 class DownloadTaskTest {
 
 	@Test
+	fun `retry replaces the previous network grant and clears the initial pause in both spaces`() {
+		for (space in FavouriteSpace.entries) {
+			for (allow in listOf(false, true)) {
+				fun request(paused: Boolean, metered: Boolean) = task(
+					chapters = longArrayOf(3L, 7L), space = space, format = DownloadFormat.MULTIPLE_CBZ,
+					paused = paused, metered = metered, silent = true, appendGalleryId = true, separateCopy = true,
+				)
+				val previous = request(paused = true, metered = !allow)
+				val retry = DownloadTask(previous.toData()).forRetry(allow)
+				assertEquals(request(paused = false, metered = allow), DownloadTask(retry.toData()))
+				assertEquals(previous.uniqueWorkName(), retry.uniqueWorkName())
+			}
+		}
+	}
+
+	@Test
+	fun `retry does not inherit legacy metered default or a one time grant`() {
+		val legacy = DownloadTask(Data.Builder().putLong("manga_id", 42L).build())
+		val once = legacy.forRetry(true)
+		for (previous in listOf(legacy, once)) {
+			val retry = previous.forRetry(false)
+			assertEquals(false, retry.allowMeteredNetwork)
+			assertEquals(false, retry.isPaused)
+			assertNull(retry.chaptersIds)
+			assertEquals(previous.uniqueWorkName(), retry.uniqueWorkName())
+		}
+	}
+
+	@Test
 	fun `equivalent chapter requests share stable work identity`() {
 		val first = task(
 			chapters = longArrayOf(3L, 1L, 3L, 2L),

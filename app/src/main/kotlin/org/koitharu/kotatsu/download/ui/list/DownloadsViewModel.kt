@@ -360,7 +360,7 @@ class DownloadsViewModel @Inject constructor(
 		targets.forEach(workScheduler::resume)
 	}
 
-	fun retry(item: DownloadItemModel) {
+	fun retry(item: DownloadItemModel, allowMetered: Boolean) {
 		if (item.manga == null) return
 		val targets = rawWorks.value.orEmpty()
 			.filter {
@@ -376,7 +376,7 @@ class DownloadsViewModel @Inject constructor(
 				val task = workScheduler.getTask(target.id) ?: continue
 				// Only restart a task that provably belongs to this row's manga and space.
 				if (task.mangaId != manga.id || task.favouriteSpace != favouriteSpace) continue
-				tasks += manga to task
+				tasks += manga to task.forRetry(allowMetered)
 				rescheduledIds += target.id
 			}
 			if (tasks.isEmpty()) return@launchJob
