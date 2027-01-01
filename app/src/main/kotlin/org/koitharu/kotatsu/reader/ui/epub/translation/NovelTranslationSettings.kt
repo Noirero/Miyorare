@@ -67,6 +67,8 @@ private const val LEGACY_BUILT_IN_PROVIDER_ID = "built_in"
 class NovelTranslationSettings(context: Context, private val space: FavouriteSpace) {
 
 	internal val applicationContext: Context = context.applicationContext
+	internal val buttonPreferences by lazy { TranslationButtonPreferences(applicationContext, space) }
+	internal val isPrivate get() = space == FavouriteSpace.PRIVATE
 	private val prefs = applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
 	init {
@@ -139,6 +141,11 @@ class NovelTranslationSettings(context: Context, private val space: FavouriteSpa
 	/** Existing callers only disable automatic translation or enable the historical chapter mode. */
 	fun setAutoTranslateEnabled(mangaId: Long, enabled: Boolean) =
 		setAutoTranslateMode(mangaId, if (enabled) NovelAutoTranslationMode.CHAPTER else NovelAutoTranslationMode.OFF)
+
+	internal fun manualSelection(): NovelTranslationSelection = currentSelection().copy(scope = manualScope)
+
+	internal fun validLanguagePair(): Boolean =
+		sourceLanguage == LANGUAGE_AUTO || !sourceLanguage.equals(targetLanguage, ignoreCase = true)
 
 	fun currentSelection(): NovelTranslationSelection {
 		val selectedEngine = engine

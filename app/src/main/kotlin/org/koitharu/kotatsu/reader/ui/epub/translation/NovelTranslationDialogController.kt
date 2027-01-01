@@ -30,6 +30,8 @@ import okhttp3.OkHttpClient
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.ui.applyActionColors
 import org.koitharu.kotatsu.core.ui.applyNormalChoiceColors
+import org.koitharu.kotatsu.core.ui.choiceTints
+import org.koitharu.kotatsu.core.ui.miyorareViewPaletteFromPreferences
 import org.koitharu.kotatsu.core.ui.applyNormalFieldColors
 import org.koitharu.kotatsu.core.ui.applyNormalInputColors
 import org.koitharu.kotatsu.core.ui.normalChoicePalette
@@ -73,6 +75,7 @@ class NovelTranslationDialogController(
 	private val onRestoreOriginal: () -> Unit,
 	private val onShowTranslation: (NovelTranslationDisplayMode) -> Unit = {},
 	private val onAutoTranslateChanged: (Boolean) -> Unit = {},
+	private val onDirectTapChanged: () -> Unit = {},
 	private val onTranslate: (NovelTranslationSelection) -> Unit,
 ) {
 
@@ -169,10 +172,7 @@ class NovelTranslationDialogController(
 		}
 		root.addView(pairError, matchWidth().apply { bottomMargin = dp(10) })
 
-		fun validLanguagePair(): Boolean {
-			val source = settings.sourceLanguage
-			return source == NovelTranslationSettings.LANGUAGE_AUTO || !source.equals(settings.targetLanguage, true)
-		}
+		fun validLanguagePair() = settings.validLanguagePair()
 
 		fun refreshLanguageButtons() {
 			sourceButton.text = languageLabel(settings.sourceLanguage, source = true)
@@ -250,6 +250,27 @@ class NovelTranslationDialogController(
 		))
 
 		root.addView(visuals.optionsGrid(cards), matchWidth().apply { bottomMargin = dp(4) })
+		if (!selectionInvocation) {
+			val prefs = settings.buttonPreferences
+			val direct = MaterialSwitch(context).apply {
+				contentDescription = context.getString(R.string.translation_button_direct)
+				isChecked = prefs.direct
+				applyNormalChoiceColors()
+				context.miyorareViewPaletteFromPreferences(settings.isPrivate)?.let { palette ->
+					trackTintList = choiceTints(palette.primary, palette.surfaceContainerHigh, palette.onSurface, 31)
+					thumbTintList = choiceTints(palette.onPrimary, palette.onSurfaceVariant, palette.onSurface)
+				}
+				setOnCheckedChangeListener { _, checked ->
+					prefs.direct = checked
+					onDirectTapChanged()
+				}
+			}
+			root.addView(visuals.toggleCard(
+				context.getString(R.string.translation_button_direct),
+				context.getString(R.string.translation_button_summary),
+				R.drawable.ic_translate_noirero, direct,
+			), matchWidth().apply { bottomMargin = dp(8) })
+		}
 		if (autoTranslateSelector != null && !pagedReader) {
 			root.addView(visuals.label(context.getString(R.string.novel_translation_auto_page_requires_paged),
 				11f, subdued = true), matchWidth().apply { bottomMargin = dp(5) })
@@ -460,9 +481,7 @@ class NovelTranslationDialogController(
 				return
 			}
 			settings.bilingual = desiredMode() == NovelTranslationDisplayMode.BILINGUAL
-			onTranslate(settings.currentSelection().copy(
-				scope = if (selectionInvocation) NovelTranslationScope.CHAPTER else settings.manualScope,
-			))
+			onTranslate(if (selectionInvocation) settings.currentSelection() else settings.manualSelection())
 			dialog.dismiss()
 		}
 

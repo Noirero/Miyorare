@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="translation_button_direct">Translate on tap</string>
+    <string name="translation_button_summary">Tap the floating button to translate with your last settings. Turn this off to open the panel instead. Touch and hold for settings, or drag to move.</string>
+    <string name="translation_button_direct_action">Tap to translate with your last settings. Touch and hold for translation settings.</string>
+    <string name="translation_button_panel_action">Tap or touch and hold to open translation settings.</string>
+    <string name="translation_button_working">Translating…</string>
+    <string name="translation_button_done">Translation ready</string>
+    <string name="translation_button_failed">Translation failed</string>
+    <string name="translation_button_failed_retry">No translation received. Check the service and try again.</string>
+    <string name="translation_button_setup">%1$s Touch and hold the translation button to change settings.</string>
+</resources>

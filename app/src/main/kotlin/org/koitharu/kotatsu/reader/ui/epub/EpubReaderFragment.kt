@@ -153,6 +153,8 @@ import org.koitharu.kotatsu.reader.ui.epub.translation.NovelTranslationSelection
 import org.koitharu.kotatsu.reader.ui.epub.translation.NovelTranslationSettings
 import org.koitharu.kotatsu.reader.ui.epub.translation.NovelTranslationSheetState
 import org.koitharu.kotatsu.reader.ui.epub.translation.NovelTranslationSnapshot
+import org.koitharu.kotatsu.reader.ui.epub.translation.TranslationButtonState
+import org.koitharu.kotatsu.reader.ui.ReaderActivity
 import org.koitharu.kotatsu.reader.ui.epub.translation.translationFeedback
 import org.koitharu.kotatsu.reader.ui.epub.translation.retrySeconds
 import org.koitharu.kotatsu.reader.ui.tts.ReaderTts
@@ -527,7 +529,8 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 					maybeAutoTranslateCurrentChapter(currentLocator().chapter)
 				}
 			},
-			onTranslate = ::translateCurrentChapter,
+			onDirectTapChanged = { (activity as? ReaderActivity)?.refreshTranslationLabel() },
+			onTranslate = { translateCurrentChapter(it) },
 		).show()
 	}
 
@@ -541,8 +544,33 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			),
 		).also { novelTranslationCoordinator = it }
 
-	private fun translateCurrentChapter(selection: NovelTranslationSelection) {
-		translateChapter(currentLocator().clamped(), selection, automatic = false)
+	private fun buttonState(state: TranslationButtonState, message: String? = null) {
+		(activity as? ReaderActivity)?.updateTranslationButton(this, state, message)
+	}
+
+	internal fun translateFromButton() {
+		if (!isResumed || pdfChapterId != null || translationJob?.isActive == true) return
+		if (chapters.isEmpty()) {
+			buttonState(TranslationButtonState.FAILED, getString(R.string.novel_translation_page_not_ready))
+			return
+		}
+		val settings = NovelTranslationSettings(requireContext(), viewModel.favouriteSpace)
+		val selection = settings.manualSelection()
+		val error = when {
+			!settings.validLanguagePair() -> R.string.novel_translation_invalid_pair
+			!isTranslationProviderReady(selection) -> R.string.novel_translation_ai_setup_required
+			else -> null
+		}
+		if (error != null) {
+			buttonState(TranslationButtonState.FAILED, getString(R.string.translation_button_setup, getString(error)))
+			return
+		}
+		translateCurrentChapter(selection, direct = true)
+	}
+
+	private fun translateCurrentChapter(selection: NovelTranslationSelection, direct: Boolean = false) {
+		if (!translationIsAutomatic && translationJob?.isActive == true) return
+		translateChapter(currentLocator().clamped(), selection, automatic = false, direct = direct)
 	}
 
 	private fun maybeAutoTranslateCurrentChapter(chapterIndex: Int) {
@@ -576,7 +604,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			)
 		}
 		if (!eligible) return
-		if (!isAutoTranslationProviderReady(selection)) {
+		if (!isTranslationProviderReady(selection)) {
 			settings.setAutoTranslateEnabled(mangaId, false)
 			Toast.makeText(requireContext(), R.string.novel_translation_auto_disabled_config, Toast.LENGTH_LONG).show()
 			return
@@ -595,7 +623,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		), automatic = true)
 	}
 
-	private fun isAutoTranslationProviderReady(selection: NovelTranslationSelection): Boolean {
+	private fun isTranslationProviderReady(selection: NovelTranslationSelection): Boolean {
 		if (selection.engine != NovelTranslationEngineKind.AI) return true
 		val config = selection.aiConfiguration ?: return false
 		val secrets = NovelTranslationSecrets(requireContext().applicationContext)
@@ -616,25 +644,27 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		).joinToString(separator = "\u0000")
 	}
 
-	private fun translateChapter(locator: Locator, selection: NovelTranslationSelection, automatic: Boolean) {
-		val chapter = chapters.getOrNull(locator.chapter) ?: return
+	private fun translateChapter(locator: Locator, selection: NovelTranslationSelection, automatic: Boolean, direct: Boolean = false) {
+		fun unavailable() {
+			if (direct) buttonState(TranslationButtonState.FAILED, getString(R.string.novel_translation_page_not_ready))
+			else Toast.makeText(requireContext(), R.string.novel_translation_page_not_ready, Toast.LENGTH_SHORT).show()
+		}
+		val chapter = chapters.getOrNull(locator.chapter) ?: return unavailable()
 		val original = SpannedString(sourceText(chapter))
+		if (direct && original.isBlank()) return unavailable()
 		val selectionIdentity = translationIdentity(selection)
 		val sameIdentity = chapterTranslationIdentities[chapter.id] == selectionIdentity
 		val visibleOnly = selection.scope == NovelTranslationScope.PAGE
 		val sourceRange = if (visibleOnly) {
 			val visible = pagedTranslationVisibleRange(locator) ?: scrollTranslationVisibleRange(locator)
-			if (visible == null) {
-				Toast.makeText(requireContext(), R.string.novel_translation_page_not_ready, Toast.LENGTH_SHORT).show()
-				return
-			}
+			if (visible == null) return unavailable()
 			if (pagerView != null) visible else NovelTranslationPageScope.expandToWordBoundaries(original, visible)
 		} else null
 		// Drop any in-flight progressive projection before deciding what is still missing.
 		cancelActiveTranslation(incrementGeneration = true)
 		val baseItemsBeforeStart = if (sameIdentity) inlineTranslations[chapter.id].orEmpty() else emptyList()
 		val requestRanges = if (visibleOnly) {
-			val range = sourceRange ?: return
+			val range = sourceRange ?: return unavailable()
 			NovelTranslationPageScope.uncovered(
 				range,
 				baseItemsBeforeStart.map { it.start until it.end },
@@ -647,6 +677,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 				applyTranslationProjection(chapter, selection.displayMode)
 				refreshTranslation(locator.chapter, locator)
 			}
+			if (direct) buttonState(TranslationButtonState.DONE)
 			return
 		}
 		// A page may start inside the translated tail of the preceding paragraph.
@@ -671,7 +702,9 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		translationPriorityController = priorityController
 		val generation = ++translationGeneration
 		val coordinator = translationCoordinator()
-		if (!automatic) {
+		if (direct) {
+			buttonState(TranslationButtonState.WORKING)
+		} else if (!automatic) {
 			setChapterLoading(true)
 			showTranslationStatusDialog(
 				generation = generation,
@@ -733,7 +766,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 								}
 							},
 							onProgress = { progress ->
-								if (!automatic) {
+								if (!automatic && !direct) {
 									withContext(Dispatchers.Main) {
 										if (generation == translationGeneration && isAdded) {
 											val status = if (selection.engine == NovelTranslationEngineKind.AI &&
@@ -770,6 +803,10 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 					rollbackProgressiveTranslation(chapter.id)
 					if (automatic) releaseUntranslatedAutoSource(chapter.id)
 					finishTranslationUi()
+					if (direct) {
+						buttonState(TranslationButtonState.FAILED, error.translationFeedback().text(requireContext()))
+						return@launch
+					}
 					val detail = if (selection.engine == NovelTranslationEngineKind.AI) {
 						error.translationFeedback().text(requireContext())
 					} else error.localizedMessage?.takeIf { it.isNotBlank() }
@@ -783,6 +820,12 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 				return@launch
 			}
 			if (!isAdded || generation != translationGeneration) return@launch
+			if (direct && translated.isEmpty()) {
+				rollbackProgressiveTranslation(chapter.id)
+				finishTranslationUi()
+				buttonState(TranslationButtonState.FAILED, getString(R.string.translation_button_failed_retry))
+				return@launch
+			}
 			finishTranslationUi()
 			val items = if (visibleOnly && sameIdentity) {
 				baseItems.orEmpty().plus(translated).sortedBy { it.start }
@@ -805,6 +848,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			applyTranslationProjection(chapter, selection.displayMode)
 			refreshTranslation(locator.chapter, restoreAt)
 			if (automatic) continueAutoTranslationFromCurrent(locator.chapter, selection.scope)
+			else if (direct) buttonState(TranslationButtonState.DONE)
 			else Toast.makeText(requireContext(), R.string.epub_translate_inline_done, Toast.LENGTH_SHORT).show()
 		}
 	}
@@ -1051,6 +1095,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 	}
 
 	private fun cancelActiveTranslation(incrementGeneration: Boolean) {
+		if (translationJob != null) buttonState(TranslationButtonState.IDLE)
 		val abandonedAutoChapterId = if (translationIsAutomatic) autoTranslationInFlightChapterId else 0L
 		val progressiveChapterId = translationProgressiveChapterId
 		if (incrementGeneration) translationGeneration++
@@ -1282,6 +1327,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		colorAnimator?.cancel()
 		colorAnimator = null
 		translationGeneration++
+		buttonState(TranslationButtonState.IDLE)
 		translationJob?.cancel()
 		translationJob = null
 		translationStatusDialog?.dismiss()

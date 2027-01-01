@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="translation_button_direct">Terjemahkan saat diketuk</string>
+    <string name="translation_button_summary">Ketuk tombol melayang untuk menerjemahkan dengan pengaturan terakhir. Matikan untuk membuka panel saat diketuk. Tekan lama untuk membuka pengaturan atau geser untuk memindahkan tombol.</string>
+    <string name="translation_button_direct_action">Ketuk untuk menerjemahkan dengan pengaturan terakhir. Tekan lama untuk membuka pengaturan terjemahan.</string>
+    <string name="translation_button_panel_action">Ketuk atau tekan lama untuk membuka pengaturan terjemahan.</string>
+    <string name="translation_button_working">Menerjemahkan…</string>
+    <string name="translation_button_done">Terjemahan siap</string>
+    <string name="translation_button_failed">Terjemahan gagal</string>
+    <string name="translation_button_failed_retry">Terjemahan tidak diterima. Periksa layanan lalu coba lagi.</string>
+    <string name="translation_button_setup">%1$s Tekan lama tombol terjemahan untuk mengubah pengaturan.</string>
+</resources>
