@@ -67,6 +67,7 @@ import org.koitharu.kotatsu.core.prefs.VisualEffectLevel
 import org.koitharu.kotatsu.core.prefs.VisualEffectPreferences
 import org.koitharu.kotatsu.core.ui.BaseActivity
 import org.koitharu.kotatsu.core.ui.MiyorareHeaderShapeDrawable
+import org.koitharu.kotatsu.core.ui.prepareNavigationBackground
 import org.koitharu.kotatsu.core.ui.miyorareViewPalette
 import org.koitharu.kotatsu.core.ui.dialog.buildAlertDialog
 import org.koitharu.kotatsu.core.ui.util.MenuInvalidator
@@ -238,6 +239,9 @@ class DetailsExpressiveActivity :
 		super.onCreate(savedInstanceState)
 		// Schedule the fresh lookup before loadNote() initializes the ViewModel or the view is inflated.
 		val membershipState = privateContentStateFlow
+		if (savedInstanceState == null && viewModel.favouriteSpace == FavouriteSpace.NORMAL) {
+			applyNavigationTransition(opening = true)
+		}
 		setContentView(ActivityDetailsExpressiveBinding.inflate(layoutInflater))
 		WindowCompat.setDecorFitsSystemWindows(window, false)
 		isDarkTheme = ColorUtils.calculateLuminance(getThemeColor(android.R.attr.colorBackground)) <= 0.5
@@ -400,19 +404,26 @@ class DetailsExpressiveActivity :
 		}
 	}
 
+	private var backgroundJob: kotlinx.coroutines.Job? = null
+
 	private fun applyModernDetailsBackground(level: VisualEffectLevel) {
+		backgroundJob?.cancel()
 		val palette = miyorareViewPalette(settings, level)
-		if (viewModel.favouriteSpace == FavouriteSpace.PRIVATE) {
+		if (viewModel.favouriteSpace == FavouriteSpace.PRIVATE || isPrivateThemeHost()) {
 			viewBinding.root.setBackgroundColor(palette.background)
 		} else {
-			viewBinding.root.background = MiyorareHeaderShapeDrawable(
-				palette = palette,
-				variant = MiyorareHeaderShapeDrawable.Variant.APP_BACKGROUND,
-				density = resources.displayMetrics.density,
-			)
+			backgroundJob = prepareNavigationBackground(viewBinding.root, palette, MiyorareHeaderShapeDrawable.Variant.APP_BACKGROUND)
 		}
 	}
 
+
+	override fun finish() {
+		val normal = privateContentStateFlow.value.state == PrivateContentState.NORMAL &&
+			viewModel.favouriteSpace == FavouriteSpace.NORMAL
+		if (normal && android.os.Build.VERSION.SDK_INT >= 34) applyNavigationTransition(opening = false)
+		super.finish()
+		if (normal && android.os.Build.VERSION.SDK_INT < 34) applyNavigationTransition(opening = false)
+	}
 
 	override fun onStart() {
 		super.onStart()

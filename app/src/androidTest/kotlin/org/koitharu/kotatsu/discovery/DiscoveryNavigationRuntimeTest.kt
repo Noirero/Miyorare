@@ -758,6 +758,39 @@ class DiscoveryNavigationRuntimeTest {
 		assertTabDragPreviewsCustomTabAndHome(legacy = true)
 	}
 
+	@Test fun tapSelectsBeforeInflationAndOnlyLastColdDestinationIsCreated() = withFractionalTabPreview {
+		settings.setMiyorareDesignStyle(MiyorareDesignStyle.MODERN)
+		settings.mainNavItems = listOf(NavItem.LOCAL, NavItem.HISTORY, NavItem.EXPLORE)
+		val prefs = PreferenceManager.getDefaultSharedPreferences(app)
+		assertTrue(prefs.edit().putString(SurfaceStyles.KEY, SurfaceStyles().encode()).commit())
+		NavigationTransitionPreferences(app).setTransition(ScreenTransition.CUBE_3D)
+		launch().use { scenario ->
+			compose.waitForIdle()
+			scenario.onActivity { activity ->
+				val bar = checkNotNull(activity.bottomNav as? FloatingBottomNavigationView)
+				val fm = activity.supportFragmentManager
+				assertEquals(200, activity.resources.getInteger(R.integer.navigation_slide_duration))
+				assertEquals(R.id.nav_favorites, bar.selectedItemId)
+				bar.selectFromUser(R.id.nav_local)
+				assertEquals(R.id.nav_local, bar.selectedItemId)
+				bar.selectFromUser(R.id.nav_history)
+				bar.selectFromUser(R.id.nav_discovery_hub)
+				assertEquals(R.id.nav_discovery_hub, bar.selectedItemId)
+				assertTrue(fm.fragments.single { it.id == R.id.container && !it.isHidden } is FavouritesContainerFragment)
+			}
+			compose.waitUntil(10000) { compose.onAllNodesWithTag("catalog_spotlight").fetchSemanticsNodes().isNotEmpty() }
+			compose.waitForIdle()
+			scenario.onActivity { activity ->
+				val fm = activity.supportFragmentManager
+				val pages = fm.fragments.filter { it.id == R.id.container }
+				assertTrue(pages.none { it is LocalListFragment || it is org.koitharu.kotatsu.history.ui.HistoryListFragment })
+				assertTrue(pages.single { !it.isHidden } is DiscoveryHubFragment)
+				assertEquals(0, fm.backStackEntryCount)
+				assertEquals(1, calls.get())
+			}
+		}
+	}
+
 	@Test fun rapidUserTabSelectionsKeepLastDestinationWithoutExtraBackStack() {
 		settings.setMiyorareDesignStyle(MiyorareDesignStyle.MODERN)
 		settings.mainNavItems = listOf(NavItem.LOCAL, NavItem.HISTORY, NavItem.EXPLORE)
@@ -1205,6 +1238,12 @@ class DiscoveryNavigationRuntimeTest {
 				fun visual() = listOf(first, second).map { listOf(it.translationX, it.translationY, it.rotationY,
 					it.scaleX, it.scaleY, it.alpha, it.pivotX, it.pivotY, it.translationZ, it.visibility.toFloat(), it.clipBounds) }
 				seek(0.25f)
+				if (effect == ScreenTransition.CUBE_3D) {
+					assertEquals(-3f, first.rotationY, 0.01f)
+					assertEquals(9f, second.rotationY, 0.01f)
+					assertEquals(0.6f, first.alpha, 0.01f)
+					assertEquals(0.25f, second.alpha, 0.01f)
+				}
 				val initial = visual()
 				seek(0.75f)
 				assertNotEquals(effect.name, initial, visual())

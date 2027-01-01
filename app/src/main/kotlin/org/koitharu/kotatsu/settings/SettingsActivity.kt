@@ -38,6 +38,9 @@ import org.koitharu.kotatsu.core.prefs.VisualEffectLevel
 import org.koitharu.kotatsu.core.prefs.VisualEffectPreferences
 import org.koitharu.kotatsu.core.ui.BaseActivity
 import org.koitharu.kotatsu.core.ui.MiyorareHeaderShapeDrawable
+import org.koitharu.kotatsu.core.ui.prepareNavigationBackground
+import org.koitharu.kotatsu.core.util.ext.isAnimationsEnabled
+import org.koitharu.kotatsu.core.util.ext.isPowerSaveMode
 import org.koitharu.kotatsu.core.ui.miyorareViewPalette
 import org.koitharu.kotatsu.core.util.ext.bindExpandedSearchTitle
 import org.koitharu.kotatsu.core.util.ext.buildBundle
@@ -98,6 +101,7 @@ class SettingsActivity :
 			window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
 		}
 		super.onCreate(savedInstanceState)
+		if (!isPrivateSettings && savedInstanceState == null) applyNavigationTransition(opening = true)
 		setContentView(ActivitySettingsBinding.inflate(layoutInflater))
 		setDisplayHomeAsUp(isEnabled = true, showUpAsClose = false)
 		if (settings.miyorareDesignStyle == MiyorareDesignStyle.MODERN) {
@@ -122,17 +126,22 @@ class SettingsActivity :
 
 	override fun isPrivateVaultContent(): Flow<Boolean> = flowOf(isPrivateSettings)
 
+	override fun finish() {
+		if (!isPrivateSettings && android.os.Build.VERSION.SDK_INT >= 34) applyNavigationTransition(opening = false)
+		super.finish()
+		if (!isPrivateSettings && android.os.Build.VERSION.SDK_INT < 34) applyNavigationTransition(opening = false)
+	}
+
+	private var backgroundJob: kotlinx.coroutines.Job? = null
+
 	/** Normal Modern Settings shares the blurred Favourites wallpaper; Private keeps its own surface. */
 	private fun applyModernSettingsChrome(level: VisualEffectLevel) {
+		backgroundJob?.cancel()
 		val palette = miyorareViewPalette(settings, level)
 		if (isPrivateSettings) {
 			viewBinding.root.setBackgroundColor(palette.background)
 		} else {
-			viewBinding.root.background = MiyorareHeaderShapeDrawable(
-				palette = palette,
-				variant = MiyorareHeaderShapeDrawable.Variant.APP_BACKGROUND,
-				density = resources.displayMetrics.density,
-			)
+			backgroundJob = prepareNavigationBackground(viewBinding.root, palette, MiyorareHeaderShapeDrawable.Variant.APP_BACKGROUND)
 		}
 		val chromeSurface = if (isPrivateSettings) {
 			palette.surface
@@ -257,10 +266,13 @@ class SettingsActivity :
 		}
 	}
 
-	private fun settingsTransition(forward: Boolean) =
-		MaterialSharedAxis(MaterialSharedAxis.X, forward).apply {
-			duration = SETTINGS_NAV_TRANSITION_DURATION_MS
+	private fun settingsTransition(forward: Boolean): MaterialSharedAxis? {
+		if (!isPrivateSettings && (!isAnimationsEnabled || isPowerSaveMode() || surfaceStyles.minimalNavigationMotion)) return null
+		return MaterialSharedAxis(MaterialSharedAxis.X, forward).apply {
+			duration = if (isPrivateSettings) SETTINGS_NAV_TRANSITION_DURATION_MS
+				else resources.getInteger(R.integer.navigation_slide_duration).toLong()
 		}
+	}
 
 	private fun toggleSearchMode(isEnabled: Boolean) {
 		applySearchTitleOverlay(isEnabled)

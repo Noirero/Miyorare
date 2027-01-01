@@ -1645,6 +1645,91 @@ class CategorySetsUiTest {
 		}
 	}
 
+	@Test fun distantNormalCategoryRestoresRowsBeforeQueryAndRejectsPrivateTransfer() {
+		val normal = FavouriteSpace.NORMAL
+		val a = categoryIds.getValue(normal).first()[2]
+		val b = categoryIds.getValue(normal).first()[60]
+		val privateId = categoryIds.getValue(FavouriteSpace.PRIVATE).first()[2]
+		val query = FavouritesContainerFragment.searchQuery
+		val previous = query.value
+		try {
+			query.value = ""
+			types.setLastCategoryId(FavouriteContentType.MANGA, a, normal)
+			runBlocking {
+				repository.updateCategoryMemberships(listOf(manga), mapOf(a to true), normal)
+				repository.updateCategoryMemberships(listOf(otherManga), mapOf(b to true), normal)
+			}
+			ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java)).use { scenario ->
+				awaitPagerCategory(scenario, a, b)
+				lateinit var host: FavouritesContainerFragment
+				scenario.onActivity { host = it.supportFragmentManager.fragments.filterIsInstance<FavouritesContainerFragment>().single() }
+				fun select(id: Long) = scenario.onActivity {
+					val pager = host.requireView().findViewById<ViewPager2>(R.id.pager)
+					val adapter = pager.adapter as FavouritesContainerAdapter
+					pager.setCurrentItem((0 until adapter.itemCount).first { adapter.getItemId(it) == id }, false)
+				}
+				fun page(id: Long) = host.childFragmentManager.fragments.filterIsInstance<FavouritesListFragment>()
+					.firstOrNull { it.view != null && it.categoryId == id }
+				fun rows(fragment: FavouritesListFragment) = (fragment.recyclerView?.adapter as? MangaListAdapter)
+					?.items.orEmpty().filterIsInstance<MangaListModel>().map { it.id }
+				fun loaded(category: Long, title: Long) = await {
+					var ready = false
+					scenario.onActivity {
+						val current = page(category) ?: return@onActivity
+						ready = current.isResumed && rows(current) == listOf(title) &&
+							ViewModelProvider(current)[FavouritesListViewModel::class.java].content.value.any { it is MangaListModel }
+					}
+					ready
+				}
+				loaded(a, manga.id)
+				lateinit var key: org.koitharu.kotatsu.favourites.ui.list.RecentFavouritePages.Key
+				scenario.onActivity {
+					val model = ViewModelProvider(checkNotNull(page(a)))[FavouritesListViewModel::class.java]
+					key = checkNotNull(model.recentPageKey(checkNotNull(host.activePageSet)))
+					assertNotNull(host.recentPages.read(key))
+					assertNull(host.recentPages.read(key.copy(space = FavouriteSpace.PRIVATE)))
+					assertNull(host.recentPages.read(key.copy(set = sets.getValue(normal).last().setId)))
+				}
+				select(b)
+				loaded(b, otherManga.id)
+				val firstRows = AtomicReference<List<Long>>()
+				val callback = object : androidx.fragment.app.FragmentManager.FragmentLifecycleCallbacks() {
+					override fun onFragmentViewCreated(fm: androidx.fragment.app.FragmentManager, f: Fragment, v: View, savedInstanceState: android.os.Bundle?) {
+						if (f is FavouritesListFragment && f.categoryId == a) firstRows.set(rows(f))
+					}
+				}
+				scenario.onActivity { host.childFragmentManager.registerFragmentLifecycleCallbacks(callback, false) }
+				select(a)
+				loaded(a, manga.id)
+				scenario.onActivity {
+					host.childFragmentManager.unregisterFragmentLifecycleCallbacks(callback)
+					// ViewPager may retain the original holder. A newly created holder must also have rows immediately.
+					assertEquals(listOf(manga.id), firstRows.get() ?: rows(checkNotNull(page(a))))
+				}
+				select(b)
+				loaded(b, otherManga.id)
+				runBlocking {
+					repository.updateCategoryMemberships(listOf(manga), mapOf(privateId to true), FavouriteSpace.PRIVATE)
+					repository.updateCategoryMemberships(listOf(manga), mapOf(a to false), normal)
+				}
+				scenario.onActivity { assertNull(host.recentPages.read(key)) }
+				select(a)
+				await {
+					var ready = false
+					scenario.onActivity {
+						val current = page(a) ?: return@onActivity
+						if (current.isResumed) {
+							assertFalse(manga.id in rows(current))
+							ready = (current.recyclerView?.adapter as? MangaListAdapter)?.items.orEmpty()
+								.any { it is org.koitharu.kotatsu.list.ui.model.EmptyState }
+						}
+					}
+					ready
+				}
+			}
+		} finally { query.value = previous }
+	}
+
 	@Test fun exposedPageKeepsScrollAndStopsNeighboursInCustomRedAndEmerald() {
 		val (a, b) = categoryIds.getValue(FavouriteSpace.NORMAL).first()
 		val books = (0 until 60).map { manga.copy(id = 9_945_000L + it, title = "Window $it", url = "/window/$it") }

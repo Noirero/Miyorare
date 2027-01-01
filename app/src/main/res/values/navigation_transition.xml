@@ -1,4 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <integer name="navigation_slide_duration">240</integer>
+    <integer name="navigation_slide_duration">200</integer>
 </resources>

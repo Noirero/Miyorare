@@ -44,6 +44,8 @@ import org.koitharu.kotatsu.core.fonts.AppFontHolder
 import org.koitharu.kotatsu.core.nav.AppRouter
 import org.koitharu.kotatsu.core.ui.util.ActionModeDelegate
 import org.koitharu.kotatsu.core.ui.util.ActivityRecreationHandle
+import org.koitharu.kotatsu.core.util.ext.isAnimationsEnabled
+import org.koitharu.kotatsu.core.util.ext.isPowerSaveMode
 import org.koitharu.kotatsu.core.ui.util.applyTonalTopBarStyle
 import org.koitharu.kotatsu.core.util.ext.adjustPopupMenuIcons
 import org.koitharu.kotatsu.core.util.ext.isWebViewUnavailable
@@ -158,6 +160,20 @@ abstract class BaseActivity<B : ViewBinding> :
 			normalChoices != null && !isPrivateThemeHost()
 
 	internal val surfaceStyles by lazy(LazyThreadSafetyMode.NONE) { readSurfaceStyles() }
+
+	/** Only opt in on Normal detail/settings routes. Protected windows keep their own transition. */
+	@Suppress("DEPRECATION")
+	protected fun applyNavigationTransition(opening: Boolean) {
+		if (isPrivateThemeHost()) return
+		val animate = isAnimationsEnabled && !isPowerSaveMode() && !surfaceStyles.minimalNavigationMotion
+		val enter = if (!animate) 0 else if (opening) R.anim.navigation_slide_enter_right else R.anim.navigation_slide_enter_left
+		val exit = if (!animate) 0 else if (opening) R.anim.navigation_slide_exit_left else R.anim.navigation_slide_exit_right
+		if (Build.VERSION.SDK_INT >= 34) {
+			overrideActivityTransition(if (opening) OVERRIDE_TRANSITION_OPEN else OVERRIDE_TRANSITION_CLOSE, enter, exit)
+		} else {
+			overridePendingTransition(enter, exit)
+		}
+	}
 
 	internal fun normalChoicePalette(): MiyorareViewPalette? {
 		val choices = normalChoices ?: return null

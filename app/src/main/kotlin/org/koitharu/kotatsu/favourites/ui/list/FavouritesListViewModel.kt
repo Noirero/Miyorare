@@ -347,6 +347,13 @@ class FavouritesListViewModel @Inject constructor(
 		return ScrollScope(favouriteSpace, categoryId, shelfType.value.name + "/" + (group?.name ?: "ALL"))
 	}
 
+	internal fun recentPageKey(setId: Long): RecentFavouritePages.Key? {
+		if (favouriteSpace != FavouriteSpace.NORMAL || categoryId < NO_ID || scrollScope() == null) return null
+		val type = shelfType.value
+		return RecentFavouritePages.Key(favouriteSpace, categoryId, setId, type,
+			displayPreferences.current(type, favouriteSpace), effectiveFilters.value)
+	}
+
 	private val selectionContext = combine(
 		rawSearchQuery.filterNotNull(),
 		shelfType,

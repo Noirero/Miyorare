@@ -86,7 +86,7 @@ class FloatingBottomNavigationView @JvmOverloads constructor(
 	private val normalHost = (context.findActivity() as? BaseActivity<*>)?.takeIf {
 		!privateFavouritesHost && it.supportsSurfaceStyles()
 	}
-	internal val reduceMotion = normalHost?.surfaceStyles?.reduceMotion == true
+	internal val reduceMotion = normalHost?.surfaceStyles?.minimalNavigationMotion == true
 
 	internal fun layoutFor(settings: AppSettings) = settings.bottomNavLayout(normalHost != null)
 

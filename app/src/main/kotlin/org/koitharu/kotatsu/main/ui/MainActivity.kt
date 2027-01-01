@@ -71,6 +71,7 @@ import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.prefs.MiyorareDesignStyle
 import org.koitharu.kotatsu.core.prefs.BottomNavLayout
 import org.koitharu.kotatsu.core.ui.MiyorareHeaderShapeDrawable
+import org.koitharu.kotatsu.core.ui.prepareNavigationBackground
 import org.koitharu.kotatsu.core.ui.MiyorareMenuEntry
 import org.koitharu.kotatsu.core.ui.showMiyorareGlassMenu
 import org.koitharu.kotatsu.core.ui.applyMiyorareSharedMainChrome
@@ -135,7 +136,7 @@ class MainActivity : BaseActivity<ActivityMainBinding>(), AppBarOwner, BottomNav
 	private var exploreWarmupStarted = false
 	private var backgroundWarmupStarted = false
 	private var appBackgroundKey: String? = null
-	private var prepareLaunchWallpaper = false
+	private var backgroundJob: kotlinx.coroutines.Job? = null
 	private var launchHandoff: MekarHandoff? = null
 	private var defaultLandscapeSearchBottomPadding = 0
 	private val exploreWarmupRunnable = Runnable { runExploreWarmupIfIdle() }
@@ -167,7 +168,6 @@ class MainActivity : BaseActivity<ActivityMainBinding>(), AppBarOwner, BottomNav
 			finish()
 			return
 		}
-		prepareLaunchWallpaper = showMekar
 		if (showMekar && !settings.isAppProtectionEnabled && intent?.hasCategory(Intent.CATEGORY_LAUNCHER) == true) {
 			launchHandoff = MekarHandoff.forLaunch(
 				firstActivity = firstActivity,
@@ -410,12 +410,18 @@ class MainActivity : BaseActivity<ActivityMainBinding>(), AppBarOwner, BottomNav
 	}
 
 	override fun onPause() {
-		if (::navigationDelegate.isInitialized) navigationDelegate.cancelTabDrag()
+		if (::navigationDelegate.isInitialized) {
+			navigationDelegate.commitPendingTap()
+			navigationDelegate.cancelTabDrag()
+		}
 		super.onPause()
 	}
 
 	override fun onSaveInstanceState(outState: Bundle) {
-		if (::navigationDelegate.isInitialized) navigationDelegate.cancelTabDrag()
+		if (::navigationDelegate.isInitialized) {
+			navigationDelegate.commitPendingTap()
+			navigationDelegate.cancelTabDrag()
+		}
 		super.onSaveInstanceState(outState)
 	}
 
@@ -740,6 +746,8 @@ class MainActivity : BaseActivity<ActivityMainBinding>(), AppBarOwner, BottomNav
 			navigationDelegate.primaryFragment
 		}
 		if (settings.miyorareDesignStyle != MiyorareDesignStyle.MODERN || fragment == null) {
+			backgroundJob?.cancel()
+			appBackgroundKey = null
 			backgroundView.isVisible = false
 			return
 		}
@@ -768,26 +776,9 @@ class MainActivity : BaseActivity<ActivityMainBinding>(), AppBarOwner, BottomNav
 			append(palette.customBackgroundRevision)
 		}
 		if (appBackgroundKey != key) {
-			val wallpaper = MiyorareHeaderShapeDrawable(
-				palette = palette,
-				variant = variant,
-				density = resources.displayMetrics.density,
-			)
+			backgroundJob?.cancel()
 			appBackgroundKey = key
-			// Decode the first bundled portrait behind Mekar instead of in View.draw().
-			// Custom files can change on disk while the screen is being recreated.
-			val preload = prepareLaunchWallpaper && palette.customBackgroundPath == null
-			prepareLaunchWallpaper = false
-			if (preload) {
-				lifecycleScope.launch {
-					withContext(Dispatchers.IO) { wallpaper.prepareLaunchWallpaper() }
-					if (appBackgroundKey == key && backgroundView.background == null) {
-						backgroundView.background = wallpaper
-					}
-				}
-			} else {
-				backgroundView.background = wallpaper
-			}
+			backgroundJob = prepareNavigationBackground(backgroundView, palette, variant)
 		}
 		backgroundView.isVisible = true
 	}

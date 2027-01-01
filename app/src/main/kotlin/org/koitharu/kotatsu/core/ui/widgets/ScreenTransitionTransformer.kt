@@ -131,8 +131,10 @@ internal object ScreenTransitionTransformer {
 		right.view.visibility = if (p == 0f) View.INVISIBLE else View.VISIBLE
 		when (effect) {
 			ScreenTransition.DIRECTIONAL_SLIDE -> {
-				left.translate(-width * p)
-				right.translate(width * q)
+				left.translate(-width * 0.08f * p)
+				right.translate(width * 0.08f * q)
+				left.opacity(q)
+				right.opacity(p)
 			}
 			ScreenTransition.FLIP_3D -> {
 				val camera = maxOf(width, height) * 4f
@@ -146,11 +148,14 @@ internal object ScreenTransitionTransformer {
 				right.view.visibility = if (p >= 0.5f) View.VISIBLE else View.INVISIBLE
 			}
 			ScreenTransition.CUBE_3D -> {
-				val camera = maxOf(width, height) * 4f
-				left.translate(-width * p)
-				right.translate(width * q)
-				left.rotate(-90f * p, camera, width, height / 2f)
-				right.rotate(90f * q, camera, 0f, height / 2f)
+				// Keep the hinge, but avoid the nearly edge-on frame of a full quarter turn.
+				val camera = maxOf(width, height) * 6f
+				left.translate(-width * 0.12f * p)
+				right.translate(width * 0.12f * q)
+				left.rotate(-12f * p, camera, width, height / 2f)
+				right.rotate(12f * q, camera, 0f, height / 2f)
+				left.opacity(q)
+				right.opacity(p)
 			}
 			ScreenTransition.CROSSFADE -> {
 				left.opacity(q)

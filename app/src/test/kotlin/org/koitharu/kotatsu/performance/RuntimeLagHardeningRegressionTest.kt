@@ -18,7 +18,7 @@ class RuntimeLagHardeningRegressionTest {
 		assertTrue(beforeWait.contains("savedInstanceState == null && intent?.action == Intent.ACTION_MAIN"))
 		assertTrue(beforeWait.contains("ValueAnimator.areAnimatorsEnabled()"))
 		assertTrue(beforeWait.contains("!(supportsSurfaceStyles() && surfaceStyles.reduceMotion)"))
-		assertTrue(beforeWait.substringAfter("if (!settings.isOnboardingCompleted)").substringBefore("prepareLaunchWallpaper =").contains("return"))
+		assertTrue(beforeWait.substringAfter("if (!settings.isOnboardingCompleted)").substringBefore("if (showMekar").contains("return"))
 		assertTrue(beforeWait.contains("showMekar && !settings.isAppProtectionEnabled && intent?.hasCategory(Intent.CATEGORY_LAUNCHER) == true"))
 		val page = source("$root/favourites/ui/container/FavouritesContainerFragment.kt")
 			.substringAfter("internal fun isLaunchPageReady()").substringBefore("private fun updateWorkPages")
@@ -426,6 +426,9 @@ class RuntimeLagHardeningRegressionTest {
 		assertTrue(main.contains("valisFavourites=fragmentisFavouritesContainerFragment"))
 		assertTrue(main.contains("if(isFavourites){MiyorareHeaderShapeDrawable.Variant.FAVOURITES_TOP}else{MiyorareHeaderShapeDrawable.Variant.APP_BACKGROUND}"))
 		assertTrue(main.contains("append(if(isFavourites)\"favourites-sharp\"else\"shared-blur\")"))
+		assertTrue(main.contains("backgroundJob?.cancel()appBackgroundKey=keybackgroundJob=prepareNavigationBackground("))
+		assertTrue(drawable.contains("withContext(Dispatchers.IO){wallpaper.prepareLaunchWallpaper()}"))
+		assertTrue(drawable.contains("!isPrivateThemeHost())view.background=wallpaper"))
 		assertTrue(layout.contains("android:id=\"@+id/app_background\""))
 		assertTrue(explore.contains("binding.root.setBackgroundColor(Color.TRANSPARENT)"))
 	}
@@ -754,7 +757,8 @@ class RuntimeLagHardeningRegressionTest {
 		assertTrue(downloads.contains("if(isPrivateDownloads){viewBinding.root.setBackgroundColor(palette.background)}else{"))
 		assertTrue(downloads.contains("Variant.APP_BACKGROUND"))
 		assertTrue(stats.contains("Variant.APP_BACKGROUND"))
-		assertTrue(detailsActivity.contains("if(viewModel.favouriteSpace==FavouriteSpace.PRIVATE){"))
+		assertTrue(detailsActivity.contains("if(viewModel.favouriteSpace==FavouriteSpace.PRIVATE||isPrivateThemeHost()){" +
+			"viewBinding.root.setBackgroundColor(palette.background)}else{backgroundJob=prepareNavigationBackground("))
 		assertTrue(detailsActivity.contains("Variant.APP_BACKGROUND"))
 		assertTrue(detailsScreen.contains(".background(if(palette.isModern)Color.TransparentelsescreenSurface)"))
 		assertTrue("Manga-specific details backdrop must remain available above the shared fallback", detailsScreen.contains("ExpressiveBackdrop("))

@@ -5,6 +5,13 @@ import org.junit.Test
 import org.koitharu.kotatsu.core.prefs.*
 
 class SurfaceStylesTest {
+	@Test fun navigationRespectsBothMotionLimitsAfterRestoringPreferences() {
+		for (reduce in listOf(false, true)) for (economy in listOf(false, true)) {
+			val style = SurfaceStyles(reduceMotion = reduce, economy = economy)
+			assertEquals(reduce || economy, checkNotNull(SurfaceStyles.parse(style.encode())).minimalNavigationMotion)
+		}
+	}
+
 	private val nav = SurfacePart.NAVIGATION
 	private val glass = SurfaceChoice(SurfaceStyle.LIQUID)
 	private val soft = SurfaceChoice(SurfaceStyle.SOFT, 80)
