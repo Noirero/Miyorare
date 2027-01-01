@@ -81,13 +81,7 @@ value class ReaderIntent private constructor(
 
 		fun bookmark(bookmark: Bookmark) = manga(
 			bookmark.manga,
-		).state(
-			ReaderState(
-				chapterId = bookmark.chapterId,
-				page = bookmark.page,
-				scroll = bookmark.scroll,
-			),
-		)
+		).state(ReaderState.fromBookmark(bookmark))
 
 		fun build() = ReaderIntent(intent)
 	}

@@ -4,6 +4,12 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.koitharu.kotatsu.bookmarks.domain.Bookmark
+import org.koitharu.kotatsu.bookmarks.domain.epubHighlightUrl
+import org.koitharu.kotatsu.core.model.MangaSource
+import org.koitharu.kotatsu.parsers.model.Manga
+import org.koitharu.kotatsu.reader.ui.ReaderState
+import java.time.Instant
 
 class NovelTranslationProjectionTest {
 
@@ -12,6 +18,64 @@ class NovelTranslationProjectionTest {
 		NovelTranslationDisplaySegment(0, 5, "Halo"),
 		NovelTranslationDisplaySegment(6, 11, "dunia"),
 	)
+
+	@Test
+	fun `long and short translations end on their own source page in both modes`() {
+		for (translation in listOf("A", "Dialog terakhir. ".repeat(100).trim())) {
+			val items = NovelTranslationProjection.forPages(
+				listOf(NovelTranslationDisplaySegment(0, 5, translation)), listOf(5, original.length),
+			)
+			for (mode in listOf(NovelTranslationDisplayMode.TRANSLATED_ONLY, NovelTranslationDisplayMode.BILINGUAL)) {
+				val display = NovelTranslationProjection.displayText(original, items, mode)
+				val edge = NovelTranslationProjection.sourceToDisplayOffset(original.length, items, mode, 5, afterBoundary = true)
+				val first = if (mode == NovelTranslationDisplayMode.BILINGUAL) "Hello\n$translation\n" else translation
+				assertEquals(first, display.substring(0, edge))
+				assertEquals(" world!", display.substring(edge))
+				assertEquals(5, NovelTranslationProjection.displayToSourceOffset(original.length, items, mode, edge))
+			}
+		}
+	}
+
+	@Test
+	fun `chapter segments partition once across different page sizes without splitting a surrogate`() {
+		val translation = "Satu dua tiga empat lima enam tujuh delapan."
+		val cached = listOf(NovelTranslationDisplaySegment(0, original.length, translation))
+		for (ends in listOf(listOf(6, 12), listOf(3, 6, 9, 12), listOf(12))) {
+			val split = NovelTranslationProjection.forPages(cached, ends)
+			assertEquals(ends, split.map { it.end })
+			assertEquals(translation, split.joinToString("") { it.translatedText })
+			val pairs = NovelTranslationProjection.bilingualPairRanges(original.length, split)
+			val display = NovelTranslationProjection.displayText(original, split, NovelTranslationDisplayMode.BILINGUAL)
+			assertEquals(original, pairs.joinToString("") { display.substring(it.originalStart, it.originalEnd) })
+			assertEquals(translation, pairs.joinToString(" ") { display.substring(it.translationStart, it.translationEnd) })
+		}
+		assertEquals(translation, cached.single().translatedText)
+		val emoji = NovelTranslationDisplaySegment(0, 4, "a😀b")
+		val parts = NovelTranslationProjection.forPages(listOf(emoji), listOf(2, 4))
+		assertEquals(listOf("a😀", "b"), parts.map { it.translatedText })
+	}
+
+	@Test
+	fun `ordinary bookmark and highlight restore the same source character after repagination`() {
+		val manga = Manga(
+			id = 42L, title = "Novel", altTitles = emptySet(), url = "/42", publicUrl = "https://fixture.invalid/42",
+			rating = 0f, contentRating = null, coverUrl = null, tags = emptySet(), state = null,
+			authors = emptySet(), source = MangaSource("NOVEL"),
+		)
+		val mark = Bookmark(manga, 1L, 2L, 1, ReaderState.encodeEpubOffset(6), "", Instant.EPOCH, 0f)
+		val highlight = mark.copy(page = 6, scroll = 500, imageUrl = epubHighlightUrl(11, "world"))
+		for (bookmark in listOf(mark, highlight)) {
+			val offset = checkNotNull(ReaderState.decodeEpubOffset(ReaderState.fromBookmark(bookmark).scroll))
+			assertEquals(6, offset)
+			for (ends in listOf(listOf(6, 12), listOf(3, 6, 9, 12))) {
+				val items = NovelTranslationProjection.forPages(segments, ends)
+				for (mode in NovelTranslationDisplayMode.entries) {
+					val display = NovelTranslationProjection.sourceToDisplayOffset(12, items, mode, offset, true)
+					assertEquals(6, NovelTranslationProjection.displayToSourceOffset(12, items, mode, display))
+				}
+			}
+		}
+	}
 
 	@Test
 	fun `original projection is canonical text with identity mapping`() {
