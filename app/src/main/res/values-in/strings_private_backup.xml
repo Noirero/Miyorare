@@ -5,4 +5,18 @@
     <string name="private_zip_confirm">Pulihkan bagian Private dari ZIP ini? Bagian Normal dan pengaturan bersama akan dilewati. Tetap di layar ini. Jika Anda membatalkan atau keluar, data yang sudah tersimpan akan tetap ada.</string>
     <string name="private_zip_failed">Bagian Private tidak dapat dibaca secara lengkap. Pilih ZIP yang menyertakan Disukai Private.</string>
     <string name="private_zip_timeout">Pembacaan ZIP terhenti selama 30 detik. Simpan salinan di perangkat ini, lalu coba pulihkan kembali.</string>
+    <string name="private_zip_stage_reading">Membaca arsip ZIP…</string>
+    <string name="private_zip_stage_checking">Memeriksa izin Private…</string>
+    <string name="private_zip_stage_sets">Memulihkan grup kategori…</string>
+    <string name="private_zip_stage_categories">Memulihkan kategori…</string>
+    <string name="private_zip_stage_titles">Memulihkan manga dan novel…</string>
+    <string name="private_zip_stage_groups">Memulihkan grup pustaka…</string>
+    <string name="private_zip_progress_sets">Grup kategori dipulihkan: %1$d</string>
+    <string name="private_zip_progress_categories">Kategori dipulihkan: %1$d</string>
+    <string name="private_zip_progress_titles">Manga dan novel dipulihkan: %1$d</string>
+    <string name="private_zip_progress_groups">Grup pustaka dipulihkan: %1$d</string>
+    <string name="private_zip_progress_total">%1$s dari %2$d (%3$d%%)</string>
+    <string name="private_zip_cancelled">Pemulihan Private dibatalkan.</string>
+    <string name="private_zip_cancelling">Menghentikan pemulihan…</string>
+    <string name="private_zip_access_expired">Pemulihan berhenti karena izin Private berubah. Pilih kembali ZIP untuk mencoba lagi.</string>
 </resources>

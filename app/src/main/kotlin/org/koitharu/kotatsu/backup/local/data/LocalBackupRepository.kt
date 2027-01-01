@@ -98,6 +98,21 @@ import java.util.zip.ZipOutputStream
 import javax.inject.Inject
 import org.koitharu.kotatsu.backup.local.data.model.ChapterPersonalBackup
 
+internal enum class PrivateRestoreStage(val titleRes: Int, val countRes: Int? = null) {
+	READING_ARCHIVE(R.string.private_zip_stage_reading),
+	CHECKING_ACCESS(R.string.private_zip_stage_checking),
+	RESTORING_SETS(R.string.private_zip_stage_sets, R.string.private_zip_progress_sets),
+	RESTORING_CATEGORIES(R.string.private_zip_stage_categories, R.string.private_zip_progress_categories),
+	RESTORING_TITLES(R.string.private_zip_stage_titles, R.string.private_zip_progress_titles),
+	RESTORING_GROUPS(R.string.private_zip_stage_groups, R.string.private_zip_progress_groups),
+}
+
+internal data class PrivateRestoreProgress(
+	val stage: PrivateRestoreStage,
+	val processed: Int = 0,
+	val total: Int? = null,
+)
+
 internal suspend fun PrivateFavouritesSecurityStore.Change.requireRestoreAccess() {
 	currentCoroutineContext().ensureActive()
 	if (!isValid()) throw CancellationException("Private restore access expired")
@@ -312,7 +327,8 @@ class LocalBackupRepository @Inject constructor(
 		input: ZipInputStream,
 		change: PrivateFavouritesSecurityStore.Change,
 		diagnostics: RestoreDiagnostics = RestoreDiagnostics(),
-	): CompositeResult = restoreArchive(input, emptySet(), null, diagnostics, false, null, change)
+		progress: (suspend (PrivateRestoreProgress) -> Unit)? = null,
+	): CompositeResult = restoreArchive(input, emptySet(), null, diagnostics, false, null, change, progress)
 
 	private suspend fun restoreArchive(
 		input: ZipInputStream,
@@ -322,13 +338,16 @@ class LocalBackupRepository @Inject constructor(
 		restoreLegacyJourney: Boolean,
 		itemProgress: (suspend (BackupSection, Int) -> Unit)?,
 		privateChange: PrivateFavouritesSecurityStore.Change?,
+		privateProgress: (suspend (PrivateRestoreProgress) -> Unit)? = null,
 	): CompositeResult {
 		require(BackupSection.FAVOURITES !in sections || BackupSection.CATEGORIES in sections) {
 			"Favourites restore requires Categories so category-to-manga identity can be remapped safely"
 		}
 		if (privateChange != null) {
 			require(sections.isEmpty())
+			privateProgress?.invoke(PrivateRestoreProgress(PrivateRestoreStage.CHECKING_ACCESS))
 			privateChange.requireRestoreAccess()
+			privateProgress?.invoke(PrivateRestoreProgress(PrivateRestoreStage.READING_ARCHIVE))
 			downloadDestinations.invalidateUnusedFallback()
 		}
 		progress?.emit(Progress.INDETERMINATE)
@@ -389,7 +408,8 @@ class LocalBackupRepository @Inject constructor(
 						return result + CompositeResult.failure(IllegalArgumentException("Duplicate Private payload"))
 					}
 					privateFavouritesEntrySeen = true
-					result += restorePrivateFavourites(input, privateChange, diagnostics.writeState)
+					result += restorePrivateFavourites(input, privateChange, diagnostics.writeState, privateProgress)
+					privateProgress?.invoke(PrivateRestoreProgress(PrivateRestoreStage.READING_ARCHIVE))
 				}
 				input.closeEntry()
 				entry = input.nextEntry
@@ -818,6 +838,7 @@ class LocalBackupRepository @Inject constructor(
 		input: InputStream,
 		change: PrivateFavouritesSecurityStore.Change,
 		writeState: RestoreWriteState,
+		privateProgress: (suspend (PrivateRestoreProgress) -> Unit)?,
 	): CompositeResult {
 		val idMap = HashMap<Long, Long>()
 		val categoriesDao = database.getFavouriteCategoriesDao()
@@ -842,14 +863,25 @@ class LocalBackupRepository @Inject constructor(
 				val field = reader.nextName()
 				require(seen.add(field)) { "Duplicate Private section" }
 				when (field) {
-					"sets" -> reader.readJsonArrayBatches(serializer<CategorySetBackup>()) { batch ->
-						change.requireRestoreAccess()
-						writeState.markWriteAttempt()
-						restoreSets(batch, change)
-						writeState.markDatabaseCommitted()
-						result += CompositeResult.success()
+					"sets" -> {
+						var processed = 0
+						val stage = PrivateRestoreStage.RESTORING_SETS
+						privateProgress?.invoke(PrivateRestoreProgress(stage))
+						reader.readJsonArrayBatches(serializer<CategorySetBackup>()) { batch ->
+							change.requireRestoreAccess()
+							writeState.markWriteAttempt()
+							restoreSets(batch, change)
+							writeState.markDatabaseCommitted()
+							processed += batch.size
+							privateProgress?.invoke(PrivateRestoreProgress(stage, processed))
+							result += CompositeResult.success()
+						}
+						privateProgress?.invoke(PrivateRestoreProgress(stage, processed, processed))
 					}
 					"categories" -> {
+						var processed = 0
+						val stage = PrivateRestoreStage.RESTORING_CATEGORIES
+						privateProgress?.invoke(PrivateRestoreProgress(stage))
 						reader.readJsonArrayBatches(serializer<PrivateCategoryBackup>()) { batch ->
 							change.requireRestoreAccess()
 							val restoredTypes = LinkedHashMap<Long, FavouriteContentType>()
@@ -912,31 +944,53 @@ class LocalBackupRepository @Inject constructor(
 							// Never use mappings from a rolled-back transaction in later batches.
 							restored.getOrThrow()
 							writeState.markDatabaseCommitted()
+							processed += batch.size
 							result += restored
 							for ((categoryId, type) in restoredTypes) {
 								change.requireRestoreAccess()
 								favouriteContentTypeStore.setCategoryType(categoryId, type)
 							}
+							privateProgress?.invoke(PrivateRestoreProgress(stage, processed))
 						}
+						privateProgress?.invoke(PrivateRestoreProgress(stage, processed, processed))
 					}
 					"favourites" -> {
 						require("categories" in seen) { "Private backup categories must precede favourites" }
+						val stage = PrivateRestoreStage.RESTORING_TITLES
+						// A title can occur in multiple categories, even across batches.
+						val committedTitles = HashSet<Long>()
+						privateProgress?.invoke(PrivateRestoreProgress(stage))
 						reader.readJsonArrayBatches(serializer<PrivateFavouriteItemBackup>()) { batch ->
 							change.requireRestoreAccess()
 							writeState.markWriteAttempt()
 							val restored = restorePrivateFavouriteBatch(batch, idMap, change)
-							if (restored.isAllSuccess) writeState.markDatabaseCommitted()
+							if (restored.isAllSuccess) {
+								writeState.markDatabaseCommitted()
+								if (privateProgress != null) {
+									batch.mapTo(committedTitles) { it.manga.id }
+									privateProgress(PrivateRestoreProgress(stage, committedTitles.size))
+								}
+							}
 							result += restored
+						}
+						// Only a complete, successful array establishes the distinct title total.
+						if (result.isAllSuccess) {
+							privateProgress?.invoke(PrivateRestoreProgress(stage, committedTitles.size, committedTitles.size))
 						}
 					}
 					"library_groups" -> {
 						require("categories" in seen) { "Private backup categories must precede library groups" }
+						var processed = 0
+						val stage = PrivateRestoreStage.RESTORING_GROUPS
+						var read = 0
+						privateProgress?.invoke(PrivateRestoreProgress(stage))
 						reader.beginArray()
 						while (reader.hasNext()) {
 							val group = json.decodeFromString(
 								serializer<LibraryGroupBackup>(),
 								reader.readCurrentJsonValue(),
 							)
+							read++
 							change.requireRestoreAccess()
 							writeState.markWriteAttempt()
 							val restored = libraryGroupBackupCodec.restore(
@@ -944,10 +998,15 @@ class LocalBackupRepository @Inject constructor(
 								privateChange = change,
 								categoryIdMap = idMap,
 							)
-							if (restored.isAllSuccess) writeState.markDatabaseCommitted()
+							if (restored.isAllSuccess) {
+								writeState.markDatabaseCommitted()
+								processed++
+							}
+							privateProgress?.invoke(PrivateRestoreProgress(stage, processed))
 							result += restored
 						}
 						reader.endArray()
+						privateProgress?.invoke(PrivateRestoreProgress(stage, processed, read))
 					}
 					else -> reader.skipValue()
 				}

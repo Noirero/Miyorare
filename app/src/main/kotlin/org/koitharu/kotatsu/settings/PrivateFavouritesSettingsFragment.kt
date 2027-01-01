@@ -24,8 +24,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -46,6 +48,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -72,6 +75,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.withResumed
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
@@ -81,6 +85,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.backup.local.data.LocalBackupRepository
+import org.koitharu.kotatsu.backup.local.data.PrivateRestoreProgress
+import org.koitharu.kotatsu.backup.local.data.PrivateRestoreStage
 import org.koitharu.kotatsu.backup.local.data.RestoreQuarantine
 import org.koitharu.kotatsu.backup.local.data.requireRestoreAccess
 import org.koitharu.kotatsu.backup.local.domain.BackupUtils
@@ -194,6 +200,7 @@ class PrivateFavouritesSettingsFragment : Fragment(), SharedPreferences.OnShared
 	private var pagesChange: PrivateFavouritesSecurityStore.Change? = null
 	private var zipPickerChange: PrivateFavouritesSecurityStore.Change? = null
 	private var zipRequest by mutableStateOf<Pair<Uri, PrivateFavouritesSecurityStore.Change>?>(null)
+	private var privateRestoreJob: Job? = null
 	private var feedPrompt by mutableStateOf<PrivateFavouritesSecurityStore.Change?>(null)
 	private var feedReview by mutableStateOf<PrivateFavouritesSecurityStore.Change?>(null)
 
@@ -224,6 +231,7 @@ class PrivateFavouritesSettingsFragment : Fragment(), SharedPreferences.OnShared
 	}
 
 	private fun cancelSettingsActions() {
+		closePrivateZip()
 		currentAction = null
 		feedPrompt = null
 		feedReview = null
@@ -234,7 +242,6 @@ class PrivateFavouritesSettingsFragment : Fragment(), SharedPreferences.OnShared
 		settingsDialog = null
 		pagesChange = null
 		zipPickerChange = null
-		zipRequest = null
 	}
 
 	// The original grant never goes into a Bundle or an Intent. A recreated screen discards the result.
@@ -261,6 +268,8 @@ class PrivateFavouritesSettingsFragment : Fragment(), SharedPreferences.OnShared
 	}
 
 	private fun closePrivateZip() {
+		privateRestoreJob?.cancel()
+		privateRestoreJob = null
 		if (zipRequest == null) return
 		currentAction = null
 		zipRequest = null
@@ -269,55 +278,134 @@ class PrivateFavouritesSettingsFragment : Fragment(), SharedPreferences.OnShared
 	@Composable
 	private fun PrivateZipDialog(uri: Uri, change: PrivateFavouritesSecurityStore.Change) {
 		val revision by security.revisionFlow.collectAsState()
-		LaunchedEffect(revision) { if (!change.isValid()) closePrivateZip() }
 		val scope = rememberCoroutineScope()
-		var message by remember(change) { mutableStateOf(R.string.private_zip_confirm) }
+		var state by remember(change) { mutableStateOf<PrivateZipDialogState>(PrivateZipDialogState.Confirm) }
+		val counts = remember(change) { mutableStateMapOf<PrivateRestoreStage, PrivateRestoreProgress>() }
+		LaunchedEffect(revision) {
+			if (!change.isValid()) {
+				if (state == PrivateZipDialogState.Confirm) closePrivateZip()
+				else privateRestoreJob?.cancel()
+			}
+		}
+		val valid = change.isValid()
+		if (!valid && !canEdit(screenAccess)) return
+		val running = state is PrivateZipDialogState.Running || state == PrivateZipDialogState.Cancelling
+		fun dismiss() {
+			if (state is PrivateZipDialogState.Running) {
+				state = PrivateZipDialogState.Cancelling
+				privateRestoreJob?.cancel()
+			} else if (state != PrivateZipDialogState.Cancelling) closePrivateZip()
+		}
 		androidx.compose.ui.window.Dialog(
-			onDismissRequest = ::closePrivateZip,
+			onDismissRequest = ::dismiss,
 			properties = DialogProperties(usePlatformDefaultWidth = false, securePolicy = SecureFlagPolicy.SecureOn),
 		) {
+			val current = state
 			ExpressiveDialogCard(
 				icon = painterResource(R.drawable.ic_backup_restore),
 				title = stringResource(R.string.private_favourites_restore),
-				message = stringResource(message),
+				message = when (current) {
+					PrivateZipDialogState.Confirm -> stringResource(R.string.private_zip_confirm)
+					is PrivateZipDialogState.Running -> stringResource(if (valid) current.stage.titleRes else R.string.private_zip_access_expired)
+					PrivateZipDialogState.Cancelling -> stringResource(R.string.private_zip_cancelling)
+					is PrivateZipDialogState.Finished -> buildString {
+						append(stringResource(current.messageRes))
+						current.partialMessageRes?.let {
+							append("\n\n")
+							append(stringResource(it))
+						}
+					}
+				},
 			) {
-				if (message == R.string.private_zip_confirm) {
-					ExpressivePillButton(text = stringResource(R.string.restore_backup)) {
-						if (message != R.string.private_zip_confirm || !change.isValid()) return@ExpressivePillButton
-						message = R.string.restoring_backup
-						val resolver = requireContext().contentResolver
-						scope.launch {
-							val diagnostics = LocalBackupRepository.RestoreDiagnostics()
-							val result = withContext(Dispatchers.IO) {
-								var stream: PrivateZipInput? = null
-								val success = runCatchingCancellable {
-									change.requireRestoreAccess()
-									checkNotNull(resolver.openInputStream(uri)).use { input ->
-										val source = if (input is FileInputStream) {
-											PrivateZipInput(input, coroutineContext.job).also { stream = it }
-										} else input
-										ZipInputStream(source.buffered()).use {
-											backup.restorePrivateBackup(it, change, diagnostics).isAllSuccess
-										}
-									}
-								}.getOrDefault(false)
-								when {
-									stream?.timedOut == true -> diagnostics.writeState.interruptionMessageRes ?: R.string.private_zip_timeout
-									success -> R.string.restore_report_completed
-									else -> diagnostics.writeState.interruptionMessageRes ?: R.string.private_zip_failed
-								}
-							}
-							if (change.isValid()) message = result
+				if (valid && current is PrivateZipDialogState.Running) {
+					LinearProgressIndicator(
+						modifier = Modifier.fillMaxWidth(),
+						color = MaterialTheme.colorScheme.primary,
+						trackColor = MaterialTheme.colorScheme.surfaceVariant,
+					)
+				}
+				if (valid && counts.isNotEmpty() && (current is PrivateZipDialogState.Running ||
+						current is PrivateZipDialogState.Finished && current.messageRes == R.string.restore_report_completed)) {
+					Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+						for (stage in PrivateRestoreStage.entries) {
+							val progress = counts[stage] ?: continue
+							val label = stage.countRes ?: continue
+							val total = progress.total
+							val count = stringResource(label, progress.processed)
+							Text(
+								text = if (total != null && total > 0) {
+									stringResource(R.string.private_zip_progress_total, count, total, progress.processed * 100L / total)
+								} else count,
+								style = MaterialTheme.typography.bodySmall,
+								color = MaterialTheme.colorScheme.onSurfaceVariant,
+								modifier = Modifier.padding(top = 8.dp),
+							)
 						}
 					}
 				}
-				val canCancel = message == R.string.private_zip_confirm || message == R.string.restoring_backup
+				if (valid && current == PrivateZipDialogState.Confirm) {
+					ExpressivePillButton(text = stringResource(R.string.restore_backup)) {
+						if (state != PrivateZipDialogState.Confirm || !change.isValid()) return@ExpressivePillButton
+						state = PrivateZipDialogState.Running(PrivateRestoreStage.CHECKING_ACCESS)
+						val resolver = requireContext().contentResolver
+						privateRestoreJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+							val diagnostics = LocalBackupRepository.RestoreDiagnostics()
+							try {
+								val message = withContext(Dispatchers.IO) {
+									var stream: PrivateZipInput? = null
+									val success = runCatchingCancellable {
+										change.requireRestoreAccess()
+										checkNotNull(resolver.openInputStream(uri)).use { input ->
+											val source = if (input is FileInputStream) {
+												PrivateZipInput(input, coroutineContext.job).also { stream = it }
+											} else input
+											ZipInputStream(source.buffered()).use { zip ->
+												backup.restorePrivateBackup(zip, change, diagnostics) { progress ->
+													withContext(Dispatchers.Main.immediate) {
+														change.requireRestoreAccess()
+														state = PrivateZipDialogState.Running(progress.stage)
+														if (progress.stage.countRes != null) counts[progress.stage] = progress
+													}
+												}
+											}.isAllSuccess
+										}
+									}.getOrDefault(false)
+									when {
+										stream?.timedOut == true -> R.string.private_zip_timeout
+										success -> R.string.restore_report_completed
+										else -> R.string.private_zip_failed
+									}
+								}
+								change.requireRestoreAccess()
+								state = PrivateZipDialogState.Finished(
+									message,
+									if (message == R.string.restore_report_completed) null else diagnostics.writeState.interruptionMessageRes,
+								)
+							} catch (e: CancellationException) {
+								state = PrivateZipDialogState.Finished(
+									if (change.isValid()) R.string.private_zip_cancelled else R.string.private_zip_access_expired,
+									diagnostics.writeState.interruptionMessageRes,
+								)
+								throw e
+							} finally {
+								if (privateRestoreJob === coroutineContext.job) privateRestoreJob = null
+							}
+						}
+					}
+				}
 				ExpressiveDialogTextButton(
-					text = stringResource(if (canCancel) android.R.string.cancel else android.R.string.ok),
-					onClick = ::closePrivateZip,
+					text = stringResource(if (running || state == PrivateZipDialogState.Confirm) android.R.string.cancel else android.R.string.ok),
+					onClick = ::dismiss,
 				)
 			}
 		}
+	}
+
+	private sealed interface PrivateZipDialogState {
+		data object Confirm : PrivateZipDialogState
+		data class Running(val stage: PrivateRestoreStage) : PrivateZipDialogState
+		data object Cancelling : PrivateZipDialogState
+		data class Finished(val messageRes: Int, val partialMessageRes: Int?) : PrivateZipDialogState
 	}
 
 	private fun closeFeedReview() {

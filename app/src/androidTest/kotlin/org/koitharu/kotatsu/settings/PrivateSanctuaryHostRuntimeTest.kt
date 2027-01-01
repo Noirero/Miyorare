@@ -99,6 +99,7 @@ import org.koitharu.kotatsu.settings.search.SettingsSearchHelper
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.zip.CRC32
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import javax.inject.Inject
@@ -681,6 +682,7 @@ class PrivateSanctuaryHostRuntimeTest {
 				waitFor(context.getString(R.string.backup_include_source_settings))
 				compose.onNodeWithText(title).assertDoesNotExist()
 				compose.onNodeWithText(context.getString(R.string.private_favourites_restore_summary)).assertDoesNotExist()
+				compose.onNodeWithText(context.getString(R.string.private_zip_progress_titles, 0)).assertDoesNotExist()
 			}
 			val workspace = Intent(context, FavouritesActivity::class.java)
 				.putExtra(EXTRA_FAVOURITE_SPACE, FavouriteSpace.PRIVATE.dbValue)
@@ -697,6 +699,8 @@ class PrivateSanctuaryHostRuntimeTest {
 				choose()
 				compose.onNodeWithText(context.getString(R.string.restore_backup)).performClick()
 				waitFor(context.getString(R.string.restore_report_completed))
+				compose.onNodeWithText(context.getString(R.string.private_zip_progress_categories, 0)).assertExists()
+				compose.onNodeWithText(context.getString(R.string.private_zip_progress_titles, 0)).assertExists()
 				compose.onNodeWithText(context.getString(android.R.string.ok)).performClick()
 				choose()
 				scenario.onActivity { session.lock(); session.unlock() }
@@ -706,6 +710,88 @@ class PrivateSanctuaryHostRuntimeTest {
 		} finally {
 			instrumentation.removeMonitor(monitor)
 			archive.delete()
+		}
+	}
+
+	@Test
+	fun privateZipShowsStageAndCountsOnlyInsideThePrivateDialog() = withPrivateFixture {
+		val pipe = ParcelFileDescriptor.createPipe()
+		val read = ParcelFileDescriptor.AutoCloseInputStream(pipe[0])
+		val write = ParcelFileDescriptor.AutoCloseOutputStream(pipe[1])
+		val uri = Uri.fromFile(File("/proc/self/fd/${pipe[0].fd}"))
+		val monitor = object : Instrumentation.ActivityMonitor() {
+			override fun onStartActivity(intent: Intent): Instrumentation.ActivityResult? {
+				if (intent.action != Intent.ACTION_OPEN_DOCUMENT) return null
+				return Instrumentation.ActivityResult(Activity.RESULT_OK, Intent().setData(uri))
+			}
+		}
+		instrumentation.addMonitor(monitor)
+		try {
+			// Pause inside the favourites array after committing one category.
+			val prefix = """{"categories":[{"category_id":1,"created_at":1,"sort_key":1,"title":"HiddenFixture"}],"favourites":["""
+			val payload = (prefix.padEnd(8192) + "]}").encodeToByteArray()
+			val bytes = ByteArrayOutputStream()
+			val split: Int
+			ZipOutputStream(bytes).use { zip ->
+				zip.putNextEntry(ZipEntry("private_favourites").apply {
+					method = ZipEntry.STORED
+					size = payload.size.toLong()
+					compressedSize = size
+					crc = CRC32().apply { update(payload) }.value
+				})
+				split = bytes.size() + 8192
+				zip.write(payload)
+			}
+			val archive = bytes.toByteArray()
+			val categories = context.getString(R.string.private_zip_progress_categories, 1)
+			val total = context.getString(R.string.private_zip_progress_total, categories, 1, 100)
+			val titles = context.getString(R.string.private_zip_progress_titles, 0)
+			val notifications = checkNotNull(context.getSystemService(android.app.NotificationManager::class.java))
+			fun waitFor(text: String) {
+				compose.waitUntil(10_000) { compose.onAllNodes(hasText(text)).fetchSemanticsNodes().isNotEmpty() }
+			}
+			val workspace = Intent(context, FavouritesActivity::class.java)
+				.putExtra(EXTRA_FAVOURITE_SPACE, FavouriteSpace.PRIVATE.dbValue)
+			ActivityScenario.launch<FavouritesActivity>(workspace).use { scenario ->
+				navigate(scenario, R.id.private_nav_settings)
+				awaitWorkspace(scenario, settings = true, fade = true)
+				fun start() {
+					compose.onNodeWithText(context.getString(R.string.private_favourites_restore)).performScrollTo().performClick()
+					waitFor(context.getString(R.string.private_zip_confirm))
+					compose.onNodeWithText(context.getString(R.string.restore_backup)).performClick()
+					waitFor(context.getString(R.string.private_zip_stage_reading))
+					write.write(archive, 0, split)
+					waitFor(context.getString(R.string.private_zip_stage_titles))
+					compose.onNodeWithText(total).assertExists()
+					compose.onNodeWithText(titles).assertExists()
+					compose.onNodeWithText("HiddenFixture", substring = true).assertDoesNotExist()
+					assertFalse(notifications.activeNotifications.any { notification ->
+						val extras = notification.notification.extras
+						extras.keySet().any { key ->
+							val text = extras.get(key)?.toString().orEmpty()
+							text.contains("HiddenFixture") || text.contains(categories) || text.contains(titles)
+						}
+					})
+				}
+				fun stopped(reason: Int) {
+					waitFor(context.getString(reason) + "\n\n" + context.getString(R.string.restore_report_partial_committed))
+					compose.onNodeWithText(total).assertDoesNotExist()
+					compose.onNodeWithText(context.getString(android.R.string.ok)).performClick()
+				}
+				start()
+				compose.onNodeWithText(context.getString(android.R.string.cancel)).performClick()
+				stopped(R.string.private_zip_cancelled)
+				start()
+				scenario.onActivity { security.allowPrivateScreenshots = false }
+				stopped(R.string.private_zip_access_expired)
+				start()
+				write.close()
+				stopped(R.string.private_zip_failed)
+			}
+		} finally {
+			instrumentation.removeMonitor(monitor)
+			write.close()
+			read.close()
 		}
 	}
 
@@ -748,7 +834,7 @@ class PrivateSanctuaryHostRuntimeTest {
 				}
 				restore()
 				await { read.available() == 0 }
-				compose.onNodeWithText(context.getString(R.string.restoring_backup)).assertExists()
+				compose.onNodeWithText(context.getString(R.string.private_zip_stage_reading)).assertExists()
 				val ok = context.getString(android.R.string.ok)
 				compose.waitUntil("Stalled ZIP read must leave loading while the writer is still open", 40_000) {
 					compose.onAllNodes(hasText(ok)).fetchSemanticsNodes().isNotEmpty()
