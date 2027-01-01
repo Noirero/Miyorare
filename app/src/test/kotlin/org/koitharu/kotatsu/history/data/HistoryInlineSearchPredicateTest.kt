@@ -13,11 +13,13 @@ class HistoryInlineSearchPredicateTest {
 		assertNull(historyTitleSearchPredicate("   "))
 	}
 
-	@Test fun `title and alternate title match before pagination`() {
+	@Test fun `original alternate and edited titles match the same row before pagination`() {
 		val predicate = historyTitleSearchPredicate("  Naruto  ")
 		assertNotNull(predicate)
 		assertEquals(
-			"(manga.title LIKE '%Naruto%' ESCAPE char(92) OR manga.alt_title LIKE '%Naruto%' ESCAPE char(92))",
+			"(manga.title LIKE '%Naruto%' ESCAPE char(92) OR manga.alt_title LIKE '%Naruto%' ESCAPE char(92) " +
+				"OR EXISTS(SELECT 1 FROM preferences p WHERE p.manga_id = manga.manga_id " +
+				"AND p.title_override LIKE '%Naruto%' ESCAPE char(92)))",
 			predicate,
 		)
 	}
@@ -29,6 +31,7 @@ class HistoryInlineSearchPredicateTest {
 		assertTrue(predicate.contains("\\%"))
 		assertTrue(predicate.contains("\\_"))
 		assertTrue(predicate.contains("ESCAPE char(92)"))
+		assertTrue(predicate.contains("p.title_override LIKE '%O''Brien\\%\\_\\\\%' ESCAPE char(92)"))
 		assertFalse(predicate.contains("O'Brien%_"))
 	}
 }

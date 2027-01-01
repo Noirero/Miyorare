@@ -1,12 +1,32 @@
 package org.koitharu.kotatsu.settings.sources.catalog
 
 import eu.kanade.tachiyomi.source.CatalogueSource
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.koitharu.kotatsu.mihon.model.MihonMangaSource
 
 class InstalledExtensionLanguageFilterTest {
+
+	@Test
+	fun `recommendation candidates exclude hidden languages and restricted packages for both formats`() {
+		val apk = ExternalExtensionRepoEntry(
+			name = "Books", packageName = "extension.books", apkName = "books.apk", lang = "all",
+			versionCode = 1, versionName = "1", sources = listOf(ExternalExtensionRepoSource("12", "Books", "en")),
+		)
+		val plugin = LnStoreEntry(id = "novels", name = "Novels", lang = "ja", url = "novels.js").toRepoEntry()
+		val catalog = listOf(apk, plugin, apk.copy(packageName = "adult", isNsfw = 1),
+			plugin.copy(packageName = "restricted", isNsfw = 1))
+		assertEquals(listOf(apk), catalog.visibleCatalogEntries(emptyMap(), "en", true))
+		assertEquals(listOf(plugin), catalog.visibleCatalogEntries(emptyMap(), "ja", true))
+		assertEquals(listOf(apk, plugin), catalog.visibleCatalogEntries(emptyMap(), null, true))
+		assertEquals(catalog, catalog.visibleCatalogEntries(emptyMap(), null, false))
+		assertEquals(listOf(plugin, catalog.last()), catalog.visibleCatalogEntries(emptyMap(), "ja", false))
+		val installed = mapOf(apk.packageName to listOf(source(12, "ru")))
+		assertTrue(catalog.visibleCatalogEntries(installed, "en", true).isEmpty())
+		assertEquals(listOf(apk), catalog.visibleCatalogEntries(installed, "ru", true))
+	}
 
 	@Test
 	fun `multi-source apk matches every contained source language`() {

@@ -68,6 +68,21 @@ class ExtensionManagementDesignRegressionTest {
     }
 
     @Test
+    fun `media changes drop the old language before the new catalog can be filtered`() {
+        val model = source("kotlin/org/koitharu/kotatsu/settings/sources/catalog/SourcesCatalogViewModel.kt")
+        val switch = model.substringAfter("fun selectStoreContentType(").substringBefore("fun performSearch(")
+        val reset = switch.indexOf("setLocale(null)")
+        assertTrue(switch.indexOf("if (activeStoreContentType.value == contentType) return") in 0 until reset)
+        assertTrue(reset in 0 until switch.indexOf("activeStoreContentType.value = contentType"))
+        for (builder in listOf("buildExtensionsList", "buildPrivateExtensionsList")) {
+            val page = model.substringAfter("fun $builder(").substringBefore("\n\t}")
+            assertTrue(page.contains("val available = storeState.catalog.visibleCatalogEntries("))
+            assertTrue(page.substringAfter("computeRecommendedExtensions(").contains("catalog = available,"))
+            assertTrue(page.contains("for (entry in available)"))
+        }
+    }
+
+    @Test
     fun `media tabs keep real pages and theme-derived selection`() {
         val screen = source("res/layout/activity_sources_catalog.xml")
         val activity = source("kotlin/org/koitharu/kotatsu/settings/sources/catalog/SourcesCatalogActivity.kt")

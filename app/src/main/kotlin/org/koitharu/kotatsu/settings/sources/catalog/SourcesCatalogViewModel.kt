@@ -35,6 +35,7 @@ import org.koitharu.kotatsu.lnreader.model.langCode
 import org.koitharu.kotatsu.lnreader.model.languageLabel
 import org.koitharu.kotatsu.mihon.MihonExtensionLoader
 import org.koitharu.kotatsu.mihon.MihonExtensionManager
+import org.koitharu.kotatsu.mihon.model.MihonMangaSource
 import org.koitharu.kotatsu.parsers.model.ContentType
 import java.util.Comparator
 import java.util.EnumSet
@@ -303,6 +304,8 @@ class SourcesCatalogViewModel @Inject constructor(
 
 	fun selectStoreContentType(contentType: ExtensionStoreContentType) {
 		if (activeStoreContentType.value == contentType) return
+		// The next family may have no language chip with which to clear this selection.
+		setLocale(null)
 		activeStoreContentType.value = contentType
 		activePageId.value = ExtensionCatalogPage.Available.id
 	}
@@ -724,41 +727,30 @@ class SourcesCatalogViewModel @Inject constructor(
 		}
 	}
 
+	private fun installedSourcesByPackage() =
+		mihonSources.value.groupBy { it.pkgName } + allMihonSources.value.groupBy { it.pkgName }
+
 	private suspend fun buildExtensionsList(
 		filter: SourcesCatalogFilter,
 		query: String?,
 		storeState: ExtensionStoreState,
 	): List<ListModel> {
 		val repoUrl = storeState.store.indexUrl
-		val available = storeState.catalog
+		val sourcesByPackage = installedSourcesByPackage()
+		val available = storeState.catalog.visibleCatalogEntries(sourcesByPackage, filter.locale, settings.isNsfwContentDisabled)
 		val installed = mihonExtensionLoader.getInstalledExtensions(appContext).associateBy { it.pkgName }
-		val installedSourcesByPkg = mihonSources.value.groupBy { it.pkgName }
-		val allInstalledSourcesByPkg = allMihonSources.value.groupBy { it.pkgName }
 
 		val availableItems = ArrayList<SourceCatalogItem.Extension>()
-		val locale = filter.locale
 		val q = query?.takeIf { it.isNotBlank() }
 		val inProgressPackages = installingPackages.value
 
 		val installedIds = allMihonSources.value.mapTo(HashSet()) { it.sourceId }
-		// id -> (package, display name) for every source the configured repo offers, so a
-		// MIHON_<id> library entry from ANY origin (Miyorare/GDrive/Kotatsu/Mihon backup) can be
-		// recommended even if it isn't in the baked migration map.
-		val repoSourceIndex = HashMap<Long, Pair<String, String>>()
-		for (entry in available) {
-			val fallbackName = extensionDisplayName(entry.name)
-			for (src in entry.sources) {
-				val sid = src.id.toLongOrNull() ?: continue
-				repoSourceIndex.putIfAbsent(sid, entry.packageName to src.name.ifBlank { fallbackName })
-			}
-		}
 		val recommended = computeRecommendedExtensions(
 			installedPkgs = installed.keys,
 			installedIds = installedIds,
 			inProgress = inProgressPackages,
 			query = q,
 			repoUrl = repoUrl,
-			repoSourceIndex = repoSourceIndex,
 			storeId = storeState.store.id,
 			action = SourceCatalogItem.Extension.Action.INSTALL,
 			isPrivateMode = false,
@@ -774,8 +766,6 @@ class SourcesCatalogViewModel @Inject constructor(
 
 		for (entry in available) {
 			if (entry.packageName in recommendedPackages) continue // surfaced in the Recommended section
-			if (settings.isNsfwContentDisabled && entry.isNsfw != 0) continue
-			if (!extensionEntryMatchesLanguage(entry, allInstalledSourcesByPkg[entry.packageName] ?: installedSourcesByPkg[entry.packageName], locale)) continue
 			if (!matchesExtensionQuery(q, entry.name, entry.packageName)) continue
 
 			if (entry.isLnPlugin) {
@@ -796,7 +786,7 @@ class SourcesCatalogViewModel @Inject constructor(
 			val local = installed[entry.packageName]
 			val localOwner = local?.let { storeManager.owner(ExtensionInstallMode.SYSTEM, it) }
 			if (!isStoreInstallCandidate(local != null, localOwner?.id, storeState.store.id)) continue
-			val pkgSources = allInstalledSourcesByPkg[entry.packageName] ?: installedSourcesByPkg[entry.packageName]
+			val pkgSources = sourcesByPackage[entry.packageName]
 			val source = pkgSources?.firstOrNull { it.language == entry.lang } ?: pkgSources?.firstOrNull()
 			val subtitle = buildString {
 				append(getExternalExtensionLanguageDisplayName(entry.lang.orEmpty()))
@@ -869,7 +859,6 @@ class SourcesCatalogViewModel @Inject constructor(
 		inProgress: Set<String>,
 		query: String?,
 		repoUrl: String?,
-		repoSourceIndex: Map<Long, Pair<String, String>>,
 		storeId: String,
 		action: SourceCatalogItem.Extension.Action,
 		isPrivateMode: Boolean,
@@ -901,6 +890,14 @@ class SourcesCatalogViewModel @Inject constructor(
 				websiteUrls = entry.previewWebsiteUrls(),
 			)
 		}
+		val repoSourceIndex = HashMap<Long, Pair<String, String>>()
+		for (entry in catalog) {
+			val fallbackName = extensionDisplayName(entry.name)
+			for (src in entry.sources) {
+				val sid = src.id.toLongOrNull() ?: continue
+				repoSourceIndex.putIfAbsent(sid, entry.packageName to src.name.ifBlank { fallbackName })
+			}
+		}
 		for ((pkg, displayName) in collectRecommendedExtensionRefs(sources, installedIds, installedPkgs, repoSourceIndex)) {
 			if (!matchesExtensionQuery(query, displayName, pkg)) continue
 			out += SourceCatalogItem.Extension(
@@ -930,32 +927,21 @@ class SourcesCatalogViewModel @Inject constructor(
 		storeState: ExtensionStoreState,
 	): List<ListModel> {
 		val repoUrl = storeState.store.indexUrl
-		val available = storeState.catalog
+		val sourcesByPackage = installedSourcesByPackage()
+		val available = storeState.catalog.visibleCatalogEntries(sourcesByPackage, filter.locale, settings.isNsfwContentDisabled)
 
 		val installed = mihonExtensionLoader.getInstalledExtensions(appContext, privateMode = true)
 			.associateBy { it.pkgName }
-		val installedSourcesByPkg = mihonSources.value.groupBy { it.pkgName }
-		val allInstalledSourcesByPkg = allMihonSources.value.groupBy { it.pkgName }
 		val inProgressPackages = installingPackages.value
-		val locale = filter.locale
 		val q = query?.takeIf { it.isNotBlank() }
 
 		val installedIds = allMihonSources.value.mapTo(HashSet()) { it.sourceId }
-		val repoSourceIndex = HashMap<Long, Pair<String, String>>()
-		for (entry in available) {
-			val fallbackName = extensionDisplayName(entry.name)
-			for (src in entry.sources) {
-				val sid = src.id.toLongOrNull() ?: continue
-				repoSourceIndex.putIfAbsent(sid, entry.packageName to src.name.ifBlank { fallbackName })
-			}
-		}
 		val recommended = computeRecommendedExtensions(
 			installedPkgs = installed.keys,
 			installedIds = installedIds,
 			inProgress = inProgressPackages,
 			query = q,
 			repoUrl = repoUrl,
-			repoSourceIndex = repoSourceIndex,
 			storeId = storeState.store.id,
 			action = SourceCatalogItem.Extension.Action.ENABLE,
 			isPrivateMode = true,
@@ -976,7 +962,6 @@ class SourcesCatalogViewModel @Inject constructor(
 			if (entry.isLnPlugin) {
 				val installedVersion = lnPluginManager.getById(entry.packageName)?.plugin?.version
 				if (installedVersion != null && !isNewerPluginVersion(entry.versionName, installedVersion)) continue
-				if (!extensionEntryMatchesLanguage(entry, allInstalledSourcesByPkg[entry.packageName] ?: installedSourcesByPkg[entry.packageName], locale)) continue
 				if (!matchesExtensionQuery(q, entry.name, entry.packageName)) continue
 				disabledItems += entry.toLnCatalogItem(
 					storeId = storeState.store.id,
@@ -1000,10 +985,8 @@ class SourcesCatalogViewModel @Inject constructor(
 			) {
 				continue
 			}
-			if (settings.isNsfwContentDisabled && entry.isNsfw != 0) continue
-			if (!extensionEntryMatchesLanguage(entry, allInstalledSourcesByPkg[entry.packageName] ?: installedSourcesByPkg[entry.packageName], locale)) continue
 			if (!matchesExtensionQuery(q, entry.name, entry.packageName)) continue
-			val pkgSources = allInstalledSourcesByPkg[entry.packageName] ?: installedSourcesByPkg[entry.packageName]
+			val pkgSources = sourcesByPackage[entry.packageName]
 			val source = pkgSources?.firstOrNull { it.language == entry.lang } ?: pkgSources?.firstOrNull()
 			val subtitle = buildString {
 				append(getExternalExtensionLanguageDisplayName(entry.lang.orEmpty()))
@@ -1255,6 +1238,16 @@ internal fun installedExtensionMatchesLanguage(
 	} else {
 		sources.any { extensionLanguageMatches(it.language, selectedLanguage) }
 	}
+}
+
+// Filter before building either recommendation index or removing promoted rows from the list.
+internal fun List<ExternalExtensionRepoEntry>.visibleCatalogEntries(
+	sourcesByPackage: Map<String, List<MihonMangaSource>>,
+	locale: String?,
+	nsfwDisabled: Boolean,
+): List<ExternalExtensionRepoEntry> = if (locale == null && !nsfwDisabled) this else filter { entry ->
+	(!nsfwDisabled || entry.isNsfw == 0) &&
+		extensionEntryMatchesLanguage(entry, sourcesByPackage[entry.packageName], locale)
 }
 
 internal fun extensionEntryMatchesLanguage(

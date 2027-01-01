@@ -265,7 +265,10 @@ class HistoryListFragment : MangaListFragment() {
 		else viewModel.toggleHistoryGroup(action.key)
 	}
 
-	override fun onEmptyActionClick() = viewModel.clearFilter()
+	override fun onEmptyActionClick() {
+		if (viewModel.searchQuery.value.isNotEmpty()) exitInlineSearch()
+		viewModel.clearFilter()
+	}
 
 	override fun onCreateActionMode(
 		controller: ListSelectionController,

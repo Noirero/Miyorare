@@ -6,6 +6,7 @@ import android.content.Intent
 import android.os.Looper
 import android.view.View
 import android.widget.LinearLayout
+import android.widget.TextView
 import androidx.recyclerview.widget.RecyclerView
 import androidx.appcompat.widget.AppCompatEditText
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -13,6 +14,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ViewModelProvider
 import androidx.preference.PreferenceManager
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
@@ -36,7 +38,11 @@ import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.alternatives.domain.AlternativeSearchEvent
 import org.koitharu.kotatsu.core.network.BaseHttpClient
 import org.koitharu.kotatsu.core.prefs.AppSettings
+import org.koitharu.kotatsu.core.prefs.MiyorareDesignStyle
+import org.koitharu.kotatsu.core.prefs.MiyorareModernPaletteSource
+import org.koitharu.kotatsu.core.prefs.MiyorareThemePreset
 import org.koitharu.kotatsu.core.prefs.NavItem
+import org.koitharu.kotatsu.core.ui.miyorareViewPaletteFromPreferences
 import org.koitharu.kotatsu.discovery.data.CatalogSnapshotStore
 import org.koitharu.kotatsu.discovery.data.TrackerCatalogRepository
 import org.koitharu.kotatsu.discovery.domain.*
@@ -48,6 +54,8 @@ import org.koitharu.kotatsu.databinding.ItemExploreRailBinding
 import org.koitharu.kotatsu.explore.ui.ExploreFragment
 import org.koitharu.kotatsu.explore.ui.dragReturn
 import org.koitharu.kotatsu.explore.ui.dragThumb
+import org.koitharu.kotatsu.history.ui.HistoryListFragment
+import org.koitharu.kotatsu.history.ui.HistoryListViewModel
 import org.koitharu.kotatsu.main.ui.ownsSharedSearchBar
 import org.koitharu.kotatsu.main.ui.MainActivity
 import org.koitharu.kotatsu.parsers.model.Manga
@@ -125,7 +133,8 @@ class DiscoverySearchBarOwnershipRuntimeTest {
 			is Float -> edit.putFloat(key, value)
 			is Set<*> -> { @Suppress("UNCHECKED_CAST") edit.putStringSet(key, value as Set<String>) }
 		}
-		edit.commit()
+		assertTrue(edit.commit())
+		assertTrue("Preferences were not restored", previous == PreferenceManager.getDefaultSharedPreferences(app).all)
 	}
 
 	@Test fun homeOwnsSharedSearchOnlyWhileActiveAndScopeTracksProvider() {
@@ -199,6 +208,54 @@ class DiscoverySearchBarOwnershipRuntimeTest {
 
 	@Test fun firstVisitHistorySearchUsesInlineOnFirstTap() {
 		assertFirstSearchTap(NavItem.HISTORY, expectInline = true)
+	}
+
+	@Test fun historyResetClearsTheInlineQueryWithCustomRedAndEmerald() {
+		settings.setMiyorareDesignStyle(MiyorareDesignStyle.MODERN)
+		settings.setMiyorareModernPaletteSource(MiyorareModernPaletteSource.MATCH_THEME)
+		assertTrue(settings.setMiyorareCustomAccent("#FF0000"))
+		settings.isMiyorareCustomBackgroundColorSync = false
+		val instrumentation = InstrumentationRegistry.getInstrumentation()
+		for (preset in listOf(MiyorareThemePreset.CUSTOM, MiyorareThemePreset.EMERALD)) {
+			settings.setMiyorareThemePreset(preset)
+			ActivityScenario.launch<MainActivity>(Intent(app, MainActivity::class.java)).use { scenario ->
+				instrumentation.waitForIdleSync()
+				scenario.onActivity { it.bottomNav!!.selectedItemId = R.id.nav_history }
+				instrumentation.waitForIdleSync()
+				lateinit var history: HistoryListFragment
+				lateinit var input: AppCompatEditText
+				lateinit var model: HistoryListViewModel
+				scenario.onActivity { activity ->
+					history = activity.supportFragmentManager.fragments.filterIsInstance<HistoryListFragment>().single()
+					model = ViewModelProvider(history)[HistoryListViewModel::class.java]
+					val bar = activity.viewBinding.searchBar
+					bar.performClick()
+					val parent = bar.parent as LinearLayout
+					input = parent.getChildAt(parent.indexOfChild(bar) + 1) as AppCompatEditText
+					assertEquals(preset, activity.miyorareViewPaletteFromPreferences()?.preset)
+					assertEquals(bar.textView.currentTextColor, input.currentTextColor)
+					input.setText("no-match-4812057")
+					assertEquals("no-match-4812057", model.searchQuery.value)
+				}
+				compose.waitUntil(15_000) {
+					var clicked = false
+					scenario.onActivity {
+						val reset = history.requireView().findViewById<TextView>(R.id.button_retry)
+						if (reset?.isShown == true && reset.text.toString() == it.getString(R.string.reset_filter)) {
+							clicked = reset.performClick()
+						}
+					}
+					clicked
+				}
+				scenario.onActivity { activity ->
+					assertEquals("", model.searchQuery.value)
+					assertTrue(activity.viewBinding.searchBar.isShown)
+					activity.viewBinding.searchBar.performClick()
+					assertTrue(input.isShown)
+					assertEquals("", input.text.toString())
+				}
+			}
+		}
 	}
 
 	@Test fun firstVisitExploreSearchStillUsesGlobalSearch() {
