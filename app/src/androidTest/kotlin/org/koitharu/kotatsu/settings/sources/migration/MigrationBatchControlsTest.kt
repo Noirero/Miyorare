@@ -2,12 +2,17 @@ package org.koitharu.kotatsu.settings.sources.migration
 
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -21,13 +26,47 @@ import org.koitharu.kotatsu.alternatives.domain.MigrationSelection
 import org.koitharu.kotatsu.alternatives.domain.MigrationSourceStrategy
 import org.koitharu.kotatsu.alternatives.domain.migrationConfigKey
 import org.koitharu.kotatsu.core.model.MangaSource
+import org.koitharu.kotatsu.core.prefs.MiyorareModernPaletteSource
+import org.koitharu.kotatsu.core.prefs.MiyorareThemePreset
+import org.koitharu.kotatsu.core.prefs.VisualEffectLevel
+import org.koitharu.kotatsu.core.ui.resolveMiyorareThemeColors
+import org.koitharu.kotatsu.kotatsumigration.domain.MigrationState
 import org.koitharu.kotatsu.parsers.model.Manga
+import org.koitharu.kotatsu.settings.LibraryMigrationItem
 
 class MigrationBatchControlsTest {
 	@get:Rule val compose = createComposeRule()
 	private val context = InstrumentationRegistry.getInstrumentation().targetContext
 	private val destination = MangaSource("NEW")
 	private val configKey = migrationConfigKey(listOf(destination.name), MigrationSourceStrategy.FIRST_MATCH, null)
+
+	@Test fun cancelledLibraryMigrationInCustomRed() = checkCancelledMigration(MiyorareThemePreset.CUSTOM)
+	@Test fun cancelledLibraryMigrationInEmerald() = checkCancelledMigration(MiyorareThemePreset.EMERALD)
+
+	private fun checkCancelledMigration(preset: MiyorareThemePreset) {
+		val colors = resolveMiyorareThemeColors(
+			MiyorareModernPaletteSource.MATCH_THEME, preset, "#D62232",
+			darkTheme = false, amoled = false, effectLevel = VisualEffectLevel.BALANCED,
+		).colorScheme
+		val state = mutableStateOf<MigrationState>(MigrationState.Running(1, 3, 1))
+		var retries = 0
+		compose.setContent {
+			MaterialTheme(colorScheme = colors) {
+				LibraryMigrationItem(state.value, MaterialTheme.shapes.medium) { retries++ }
+			}
+		}
+		val progress = context.getString(R.string.kotatsu_migration_progress, 1, 3)
+		compose.onNodeWithText(progress).assertExists()
+		compose.runOnIdle { state.value = MigrationState.Cancelled }
+		compose.onNodeWithText(progress).assertDoesNotExist()
+		val cancelled = context.getString(R.string.canceled)
+		val layouts = mutableListOf<TextLayoutResult>()
+		compose.onNodeWithText(cancelled, useUnmergedTree = true)
+			.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+		assertEquals(colors.onSurfaceVariant.toArgb(), layouts.single().layoutInput.style.color.toArgb())
+		compose.onNodeWithText(cancelled).performClick()
+		compose.runOnIdle { assertEquals(1, retries) }
+	}
 
 	private fun manga(id: Long) = Manga(
 		id = id,

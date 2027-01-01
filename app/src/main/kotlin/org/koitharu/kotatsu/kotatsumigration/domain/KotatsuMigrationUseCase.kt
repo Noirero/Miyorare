@@ -59,12 +59,8 @@ class KotatsuMigrationUseCase @Inject constructor(
 			?: MissingMangaSource("MIHON_${target.sourceId}", target.sourceName)
 		val oldManga = mangaDataRepository.findMangaById(legacy.id, withChapters = true)
 			?: return Outcome.Failed("Manga ${legacy.id} not found")
-		return try {
-			migrator(oldManga, newSource)
-			if (installed != null) Outcome.Migrated else Outcome.ConvertedPendingExtension(target)
-		} catch (e: Exception) {
-			Outcome.Failed(e.message)
-		}
+		migrator(oldManga, newSource) ?: return Outcome.NoMapping
+		return if (installed != null) Outcome.Migrated else Outcome.ConvertedPendingExtension(target)
 	}
 
 	/**
@@ -86,11 +82,7 @@ class KotatsuMigrationUseCase @Inject constructor(
 		if (!httpSource.isUrlBroken(oldManga)) {
 			return Outcome.Failed("${source.displayName} owns its absolute urls, skipped ${oldManga.title}")
 		}
-		return try {
-			if (migrator(oldManga, source) != null) Outcome.Migrated else Outcome.NoMapping
-		} catch (e: Exception) {
-			Outcome.Failed(e.message)
-		}
+		return if (migrator(oldManga, source) != null) Outcome.Migrated else Outcome.NoMapping
 	}
 
 	/**

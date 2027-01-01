@@ -1,6 +1,12 @@
 package org.koitharu.kotatsu.kotatsumigration.domain
 
 import androidx.room.withTransaction
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.job
+import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.core.parser.MangaDataRepository
@@ -47,6 +53,16 @@ class KotatsuMangaMigrator @Inject constructor(
 	 * @return the new manga id, or null if nothing changed (already migrated).
 	 */
 	suspend operator fun invoke(oldManga: Manga, newSource: MangaSource): Long? {
+		val batchJob = currentCoroutineContext().job
+		batchJob.ensureActive()
+		// Cancellation can race Room returning a successful commit. Finish the matching
+		// notes and read flags before handing cancellation back to the batch.
+		val result = withContext(NonCancellable) { migrateEntry(oldManga, newSource, batchJob) }
+		batchJob.ensureActive()
+		return result
+	}
+
+	private suspend fun migrateEntry(oldManga: Manga, newSource: MangaSource, batchJob: Job): Long? {
 		val oldId = oldManga.id
 		val newUrl = oldManga.url.toMihonUrl()
 		val newId = mihonMangaId(newSource.name, newUrl)
@@ -84,14 +100,15 @@ class KotatsuMangaMigrator @Inject constructor(
 		}
 
 		val newManga = oldManga.copy(id = newId, url = newUrl, source = newSource, chapters = migratedChapters)
-		database.getMangaDao().find(newId)?.manga?.let { existing ->
-			require(existing.source == newSource.name && existing.url == newUrl) {
-				"Migration target identity collision for id=$newId: existing=${existing.source}:${existing.url}, target=${newSource.name}:$newUrl"
-			}
-		}
-		mangaDataRepository.storeManga(newManga, replaceExisting = true)
-
 		database.withTransaction {
+			batchJob.ensureActive()
+			database.getMangaDao().find(newId)?.manga?.let { existing ->
+				require(existing.source == newSource.name && existing.url == newUrl) {
+					"Migration target identity collision for id=$newId: existing=${existing.source}:${existing.url}, target=${newSource.name}:$newUrl"
+				}
+			}
+			mangaDataRepository.storeManga(newManga, replaceExisting = true)
+
 			// favourites — copy onto the new id (old rows fall away with the old manga via CASCADE)
 			val favouritesDao = database.getFavouritesDao()
 			for (f in favouritesDao.findAllRaw(oldId)) {
@@ -263,6 +280,8 @@ class KotatsuMangaMigrator @Inject constructor(
 			database.getMangaDao().find(oldId)?.manga?.let { oldEntity ->
 				database.getMangaDao().delete(listOf(oldEntity))
 			}
+			// A cancellation observed before commit rolls back the entire entry, including the new row.
+			batchJob.ensureActive()
 		}
 
 		if (oldNote != null) notesRepository.set(newId, oldNote)

@@ -22,6 +22,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.res.stringResource
@@ -137,21 +138,6 @@ class BackupSettingsFragment : BaseComposeSettingsFragment(R.string.backup_resto
 				LaunchedEffect(operationState) {
 					(operationState as? BackupOperationTracker.State.Finished)?.let(::showOperationResultDialog)
 				}
-				val migrationSubtitle = when (val s = migrationState) {
-					is MigrationState.Running -> stringResource(
-						R.string.kotatsu_migration_progress,
-						s.done,
-						s.total,
-					)
-
-					is MigrationState.Finished -> stringResource(
-						R.string.kotatsu_migration_result,
-						s.summary.converted,
-						s.summary.total,
-					)
-
-					MigrationState.Idle -> stringResource(R.string.migrate_from_kotatsu_summary)
-				}
 				BackupScreen(
 					operationState = operationState,
 					onCreateBackup = { legacy ->
@@ -175,7 +161,7 @@ class BackupSettingsFragment : BaseComposeSettingsFragment(R.string.backup_resto
 					onRestoreFromTachiyomi = {
 						restoreMihonBackupLauncher.launch(arrayOf("application/*", "*/*"))
 					},
-					migrationSubtitle = migrationSubtitle,
+					migrationState = migrationState,
 					onMigrateFromKotatsu = ::confirmAndStartKotatsuMigration,
 					onExportToMihon = {
 						exportMihonBackupLauncher.launch(MihonBackupExporter.generateFileName())
@@ -406,13 +392,36 @@ internal fun showMihonRestoreTargetDialog(context: Context, select: (MihonRestor
 }
 
 @Composable
+internal fun LibraryMigrationItem(state: MigrationState, shape: Shape, onClick: () -> Unit) {
+	val subtitle = when (state) {
+		MigrationState.Idle -> stringResource(R.string.migrate_from_kotatsu_summary)
+		MigrationState.Cancelled -> stringResource(R.string.canceled)
+		is MigrationState.Running -> if (state.total == 0) {
+			stringResource(R.string.kotatsu_migration_running)
+		} else {
+			stringResource(R.string.kotatsu_migration_progress, state.done, state.total)
+		}
+		is MigrationState.Finished -> stringResource(
+			R.string.kotatsu_migration_result, state.summary.converted, state.summary.total,
+		)
+	}
+	ActionSettingsItem(
+		title = stringResource(R.string.migrate_from_kotatsu),
+		subtitle = subtitle,
+		icon = R.drawable.ic_backup_restore,
+		shape = shape,
+		onClick = onClick,
+	)
+}
+
+@Composable
 private fun BackupScreen(
 	operationState: BackupOperationTracker.State,
 	onCreateBackup: (Boolean) -> Unit,
 	onRestoreLocal: () -> Unit,
 	onOpenPeriodic: () -> Unit,
 	onRestoreFromTachiyomi: () -> Unit,
-	migrationSubtitle: String,
+	migrationState: MigrationState,
 	onMigrateFromKotatsu: () -> Unit,
 	onExportToMihon: () -> Unit,
 ) {
@@ -484,13 +493,7 @@ private fun BackupScreen(
 					)
 				}
 				item { pos ->
-					ActionSettingsItem(
-						title = stringResource(R.string.migrate_from_kotatsu),
-						subtitle = migrationSubtitle,
-						icon = R.drawable.ic_backup_restore,
-						shape = pos.shape,
-						onClick = onMigrateFromKotatsu,
-					)
+					LibraryMigrationItem(migrationState, pos.shape, onMigrateFromKotatsu)
 				}
 				item { pos ->
 					ActionSettingsItem(
