@@ -70,6 +70,7 @@ class DownloadDialogViewModel @Inject constructor(
 	private val explicitSpace = savedStateHandle.get<Int>(EXTRA_FAVOURITE_SPACE)?.let {
 		FavouriteSpace.fromArgument(it)
 	}
+	private val dialogSpace = suspendLazy { resolveFavouriteSpace() }
 	private val mangaDetails = suspendLazy {
 		coroutineScope {
 			manga.map { m ->
@@ -126,7 +127,7 @@ class DownloadDialogViewModel @Inject constructor(
 				onNoMatchingChapters.call(Unit)
 				return@launchLoadingJob
 			}
-			val space = resolveFavouriteSpace()
+			val space = dialogSpace.get()
 			val configuredRoot = destinationStore.effectiveRoot(space)
 			val selectedRoot = destination?.file ?: configuredRoot
 			if (selectedRoot != null && !selectedRoot.isWriteable()) {
@@ -195,8 +196,9 @@ class DownloadDialogViewModel @Inject constructor(
 		val preferredBranches = ArraySet<String?>(details.size)
 		val currentChaptersIds = MutableLongLongMap(details.size)
 
+		val space = dialogSpace.get()
 		details.forEach { m ->
-			val history = historyRepository.getOne(m)
+			val history = historyRepository.getOne(m, space)
 			if (history != null) {
 				currentChaptersIds[m.id] = history.chapterId
 				val unreadChaptersCount = m.chapters
@@ -247,7 +249,7 @@ class DownloadDialogViewModel @Inject constructor(
 	}
 
 	private fun loadAvailableDestinations() = launchJob(Dispatchers.Default) {
-		val space = resolveFavouriteSpace()
+		val space = dialogSpace.get()
 		val configuredRoot = destinationStore.effectiveRoot(space)
 		val defaultDir = if (space == FavouriteSpace.PRIVATE && destinationStore.privateUsesOwnRoot()) {
 			configuredRoot

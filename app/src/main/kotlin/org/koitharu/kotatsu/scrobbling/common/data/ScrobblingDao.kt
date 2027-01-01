@@ -5,7 +5,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.isActive
-import org.koitharu.kotatsu.core.db.dao.NORMAL_EXPORT_OWNER
+import org.koitharu.kotatsu.core.db.dao.NORMAL_PERSONAL_OWNER
 
 @Dao
 abstract class ScrobblingDao {
@@ -57,7 +57,7 @@ abstract class ScrobblingDao {
 	@Query(
 		"""
 		SELECT * FROM scrobblings AS item
-		WHERE $NORMAL_EXPORT_OWNER
+		WHERE $NORMAL_PERSONAL_OWNER
 		ORDER BY scrobbler, id, manga_id
 		LIMIT :limit
 		""",
@@ -72,7 +72,7 @@ abstract class ScrobblingDao {
 			(scrobbler = :afterScrobbler AND id > :afterId) OR
 			(scrobbler = :afterScrobbler AND id = :afterId AND manga_id > :afterMangaId)
 		)
-			AND $NORMAL_EXPORT_OWNER
+			AND $NORMAL_PERSONAL_OWNER
 		ORDER BY scrobbler, id, manga_id
 		LIMIT :limit
 		""",

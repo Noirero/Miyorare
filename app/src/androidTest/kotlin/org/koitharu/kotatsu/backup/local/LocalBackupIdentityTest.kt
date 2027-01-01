@@ -132,6 +132,8 @@ import org.koitharu.kotatsu.sync.data.model.SyncFavourite
 import org.koitharu.kotatsu.sync.data.model.SyncFeedEntry
 import org.koitharu.kotatsu.sync.data.model.SyncTrack
 import org.koitharu.kotatsu.sync.data.model.SyncConfig
+import org.koitharu.kotatsu.sync.data.model.SyncMangaPrefs
+import org.koitharu.kotatsu.details.data.ChapterPersonalEntity
 import org.koitharu.kotatsu.sync.data.SyncSettings
 import org.koitharu.kotatsu.sync.data.model.SyncContent
 import org.koitharu.kotatsu.sync.data.model.SyncHistory
@@ -1263,6 +1265,7 @@ class LocalBackupIdentityTest {
 			))
 			database.getPreferencesDao().upsert(MangaPrefsEntity(id, 1, 0f, 0f, false, false, false, "Override$id", null, null))
 			database.getBookmarksDao().upsert(listOf(BookmarkEntity(id, id, chapter, 1, 0, "/image/$id", 1, 0f, "Note$id")))
+			database.getChapterPersonalDao().upsert(ChapterPersonalEntity(id, owner.source, "/chapter/$id", 5, "Rating$id"))
 			database.getTracksDao().upsert(TrackEntity(id, chapter, 1, 1, 1, 0, null, feedSpace = 0))
 			database.getTrackLogsDao().insert(TrackLogEntity(mangaId = id, chapters = "Feed$id", createdAt = 1, isUnread = true, space = 0))
 			for (space in listOf(-1, 1)) database.getTrackLogsDao().insert(
@@ -1275,10 +1278,13 @@ class LocalBackupIdentityTest {
 			assertFalse(hiddenId.toString() in text || unlistedId.toString() in text || "HiddenFixtureCategory" in text)
 		}
 		for (id in listOf(publicId, dualId)) {
-			for (section in listOf(BackupSection.CHAPTERS, BackupSection.MANGA_PREFS, BackupSection.BOOKMARKS,
-				BackupSection.FEED, BackupSection.SCROBBLING, BackupSection.FAVOURITES, BackupSection.STATS)) {
+			for (section in listOf(BackupSection.CHAPTERS, BackupSection.FEED, BackupSection.FAVOURITES, BackupSection.STATS)) {
 				assertTrue(section.name, id.toString() in entries.getValue(section.entryName))
 			}
+			for (section in listOf(BackupSection.MANGA_PREFS, BackupSection.BOOKMARKS, BackupSection.SCROBBLING)) {
+				assertEquals(section.name, id == publicId, id.toString() in entries.getValue(section.entryName))
+			}
+			assertEquals(id == publicId, "Rating$id" in entries.getValue(BackupSection.CHAPTERS.entryName))
 			val feed = entries.getValue(BackupSection.FEED.entryName)
 			assertFalse("Protected" in feed)
 			assertTrue("\"logs_v2\"" in feed && "\"tracks_v2\"" in feed && "\"logs\":" !in feed)
@@ -1286,6 +1292,51 @@ class LocalBackupIdentityTest {
 		}
 		assertTrue(publicId.toString() in entries.getValue(BackupSection.HISTORY.entryName))
 		assertFalse(dualId.toString() in entries.getValue(BackupSection.HISTORY.entryName))
+	}
+
+	@Test
+	fun replayCannotReplaceSharedOrPrivatePersonalData() = runTest {
+		val normal = database.getFavouriteCategoriesDao().insert(category("Normal", 1))
+		val hidden = database.getFavouriteCategoriesDao().insert(category("Private", 2, FavouriteSpace.PRIVATE))
+		val ids = listOf(891200001L, 891200002L)
+		val sections = setOf(BackupSection.CHAPTERS, BackupSection.BOOKMARKS, BackupSection.MANGA_PREFS)
+		val titles = ids.map { id ->
+			val owner = manga(id, "Fixture$id", "/fixture/$id")
+			database.getMangaDao().upsert(owner)
+			database.getBookmarksDao().insert(BookmarkEntity(id, 7, 9, 1, 0, "", 1, 0f, "old"))
+			database.getChapterPersonalDao().upsert(ChapterPersonalEntity(id, owner.source, "/c", 1, "old"))
+			database.getPreferencesDao().upsert(MangaPrefsEntity(id, 1, 0f, 0f, false, false, false, "old", null, null))
+			MangaBackup(checkNotNull(database.getMangaDao().find(id)))
+		}
+		val archive = ByteArrayOutputStream()
+		assertFalse(ZipOutputStream(archive).use { repository.createBackup(it, null, sections) })
+		val stale = SyncSnapshot(
+			bookmarks = titles.map { BookmarkBackup(it, listOf(BookmarkBackup.Item(it.id, 7, 9, 1, 0, "", 1, 0f, "old"))) },
+			config = SyncConfig(mangaPrefs = ids.map { SyncMangaPrefs(checkNotNull(database.getPreferencesDao().find(it))) }),
+		)
+		for (title in titles) {
+			val id = title.id
+			if (id == ids.first()) database.getFavouritesDao().upsert(FavouriteEntity(id, normal, 1, false, 1, 0))
+			database.getPrivateFavouritesDao().upsert(PrivateFavouriteEntity(id, hidden, 1, false, 1, 0))
+			database.getBookmarksDao().upsert(listOf(BookmarkEntity(id, 7, 9, 1, 0, "", 1, 0f, "keep")))
+			database.getChapterPersonalDao().upsert(ChapterPersonalEntity(id, title.source, "/c", 5, "keep"))
+			database.getPreferencesDao().upsert(MangaPrefsEntity(id, 1, 0f, 0f, false, false, false, "keep", null, null))
+		}
+		assertTrue(ZipOutputStream(ByteArrayOutputStream()).use { repository.createBackup(it, null, sections) })
+		val report = LocalBackupRepository.RestoreDiagnostics()
+		ZipInputStream(archive.toByteArray().inputStream()).use {
+			assertTrue(repository.restoreBackup(it, sections, null, report).failures.isEmpty())
+		}
+		assertTrue(report.skippedPersonalData)
+		var skipped = false
+		drive.applyToDatabase(stale, true, setOf(SyncContent.BOOKMARKS, SyncContent.CUSTOM_COVERS), onSkip = { skipped = true })
+		assertTrue(skipped)
+		for (title in titles) {
+			assertEquals("keep", database.getBookmarksDao().findAll(title.id).single().note)
+			assertEquals("keep", database.getPreferencesDao().find(title.id)?.titleOverride)
+			assertEquals(ChapterPersonalEntity(title.id, title.source, "/c", 5, "keep"),
+				database.getChapterPersonalDao().findAll(listOf(title.id)).single())
+		}
 	}
 
 	@Test
@@ -1533,6 +1584,7 @@ class LocalBackupIdentityTest {
 		val legacy = "chapter_page_reset_stamp_101_1"
 		val expected = buildMap<String, BackupPrimitive> {
 			put(pins, BackupPrimitive.StringValue("101,103"))
+			put("epub_book_settings.101.theme", BackupPrimitive.StringValue("normal"))
 			put(legacy, BackupPrimitive.LongValue(-4))
 			put("chapter_page_reset_stamp_103_2_0", BackupPrimitive.LongValue(5))
 			for (type in listOf("manga", "novel")) {
@@ -1541,6 +1593,8 @@ class LocalBackupIdentityTest {
 			}
 		}
 		val blocked = buildMap<String, BackupPrimitive> {
+			put("epub_book_settings.103.theme", BackupPrimitive.StringValue("shared"))
+			put("epub_book_settings.104.theme", BackupPrimitive.StringValue("private"))
 			put("chapter_page_reset_stamp_101_1_1", BackupPrimitive.LongValue(-8))
 			for (type in listOf("manga", "novel")) {
 				put("details_chapter_options_v1_${type}_private", BackupPrimitive.StringValue("blocked"))
@@ -1561,7 +1615,7 @@ class LocalBackupIdentityTest {
 			val original = old.mapValues { it.value.rawValue() }
 			replace(original)
 			val zip = ByteArrayOutputStream()
-			ZipOutputStream(zip).use { repository.createBackup(it, null, setOf(BackupSection.SETTINGS)) }
+			assertTrue(ZipOutputStream(zip).use { repository.createBackup(it, null, setOf(BackupSection.SETTINGS)) })
 			ZipInputStream(zip.toByteArray().inputStream()).use { input ->
 				while (checkNotNull(input.nextEntry).name != BackupSection.SETTINGS.entryName) input.closeEntry()
 				val settings = zipJson.decodeFromString<Map<String, BackupPrimitive>>(input.readBytes().decodeToString())
@@ -1570,7 +1624,7 @@ class LocalBackupIdentityTest {
 			val remote = SyncSnapshot(config = SyncConfig(revision = 7, settings = old))
 			val owners = database.getMangaDao().privateOnlyExportIds().toSet()
 			assertEquals(setOf(102L, 104L), owners)
-			val payload = driveJson.encodeDrivePayload(remote, owners)
+			val payload = driveJson.encodeDrivePayload(remote, owners, personalBlocked = database.getMangaDao().personalBlockedIds().toSet())
 			assertEquals(expected, driveJson.decodeFromString<SyncSnapshot>(payload.decodeToString()).config?.settings)
 			check(snapshot() == original)
 
@@ -3412,6 +3466,16 @@ class LocalBackupIdentityTest {
 		}
 		assertTrue(result.failures.toString(), result.isAllSuccess)
 		assertEquals(annotation, database.getChapterPersonalDao().findAll(listOf(owner.id)).single())
+		val normal = database.getFavouriteCategoriesDao().insert(category("Normal annotations", 43))
+		database.getFavouritesDao().upsert(FavouriteEntity(owner.id, normal, 1, false, 1, 0))
+		val local = annotation.copy(note = "Keep local")
+		database.getChapterPersonalDao().upsert(local)
+		val report = LocalBackupRepository.RestoreDiagnostics()
+		ZipInputStream(bytes.toByteArray().inputStream()).use {
+			assertTrue(repository.restorePrivateBackup(it, zipGrant(), report).isAllSuccess)
+		}
+		assertTrue(report.skippedPersonalData)
+		assertEquals(local, database.getChapterPersonalDao().findAll(listOf(owner.id)).single())
 	}
 
 	private fun category(title: String, sortKey: Int, space: FavouriteSpace = FavouriteSpace.NORMAL) = FavouriteCategoryEntity(

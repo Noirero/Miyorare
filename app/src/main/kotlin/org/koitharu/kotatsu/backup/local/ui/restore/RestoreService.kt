@@ -116,6 +116,7 @@ class RestoreService : BaseBackupRestoreService() {
 				}
 				progressUpdateJob.cancelAndJoin()
 				val warning = listOfNotNull(
+					if (diagnostics.skippedPersonalData) getString(R.string.personal_data_skipped) else null,
 					diagnostics.unsupportedSections.takeIf { it > 0 }?.let {
 						getString(R.string.restore_report_unsupported_sections, it)
 					},

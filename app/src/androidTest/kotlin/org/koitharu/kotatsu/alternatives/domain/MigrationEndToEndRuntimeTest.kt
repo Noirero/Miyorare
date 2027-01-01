@@ -242,11 +242,16 @@ class MigrationEndToEndRuntimeTest {
         val manualOld = manga(989001, "P5_OLD")
         val manualNew = manga(989002, "P5_NEW")
         seed(manualOld, manualNew)
+        database.getHistoryDao().insert(history(manualOld))
+        database.getStatsDao().upsert(StatsEntity(manualOld.id, 40, 1200, 12, 1))
         val ambiguous = discovery(manualOld, manualNew, manga(989003, "P5_OTHER"))
         assertEquals(MigrationMatchState.NEEDS_REVIEW, ambiguous.assessment?.state)
         assertNull(MigrationExecutionPolicy.select(ambiguous, MigrationSelection.of(manualNew), false))
         val reviewed = checkNotNull(MigrationExecutionPolicy.select(ambiguous, MigrationSelection.of(manualNew), true))
         migrateProvider.get()(manualOld, reviewed, lossless = true, requireLibraryEntry = true)
+        assertEquals(history(manualNew), database.getHistoryDao().find(manualNew.id))
+        assertEquals(StatsEntity(manualNew.id, 40, 1200, 12, 1), database.getStatsDao().findAll(manualNew.id).single())
+        assertTrue(database.getStatsDao().findAll(manualOld.id).isEmpty())
         assertEquals("P5 note", notes.get(manualNew.id))
         assertFalse(database.getMangaDao().isMigrationEntryVisible(manualOld.id))
 
@@ -254,19 +259,26 @@ class MigrationEndToEndRuntimeTest {
         val privateNew = manga(990002, "P5_NEW")
         seed(privateOld, privateNew, privateMembership = true)
         database.getHistoryDao().insert(history(privateOld))
+        for (lossless in listOf(false, true)) {
+            val shared = runCatching { migrateProvider.get()(privateOld, privateNew, lossless = lossless) }
+            assertTrue(shared.exceptionOrNull() is MigrateUseCase.SourceChangedException)
+            assertEquals(history(privateOld), database.getHistoryDao().find(privateOld.id))
+        }
+        database.getHistoryDao().updateSpace(privateOld.id, 1)
         database.getFavouritesDao().delete(privateOld.id)
         assertFalse(database.getMangaDao().isMigrationEntryVisible(privateOld.id))
         val veto = runCatching { migrateProvider.get()(privateOld, privateNew, lossless = true, requireLibraryEntry = true) }.exceptionOrNull()
         assertTrue(veto is MigrateUseCase.SourceChangedException)
         assertEquals("P5 note", notes.get(privateOld.id))
         assertNull(notes.get(privateNew.id))
-        // An authorized private context can use the lossless engine without the public admission opt-in.
-        migrateProvider.get()(privateOld, privateNew, lossless = true)
-        assertTrue(database.getPrivateFavouritesDao().isPrivateOnly(privateNew.id))
-        assertTrue(database.getFavouritesDao().findAllRaw(privateNew.id).isEmpty())
-        assertEquals("P5 note", notes.get(privateNew.id))
-        assertEquals(history(privateNew), database.getHistoryDao().find(privateNew.id))
-        assertNull(database.getHistoryDao().find(privateOld.id))
+        for (progress in listOf(false, true)) {
+            val blocked = runCatching { migrateProvider.get()(privateOld, privateNew, migrateProgress = progress) }
+            assertTrue(blocked.exceptionOrNull() is MigrateUseCase.SourceChangedException)
+        }
+        assertTrue(database.getPrivateFavouritesDao().isPrivateOnly(privateOld.id))
+        assertEquals("P5 note", notes.get(privateOld.id))
+        assertEquals(history(privateOld).copy(space = 1), database.getHistoryDao().find(privateOld.id))
+        assertNull(database.getHistoryDao().find(privateNew.id))
         assertFalse(database.getMangaDao().isMigrationEntryVisible(privateNew.id))
 
         val publicOld = manga(993001, "P5_OLD")
@@ -350,11 +362,11 @@ class MigrationEndToEndRuntimeTest {
         profiles.saveCurrent(manga.id, settings)
         settings.setChapterReadOverrides(manga.id, mapOf(chapter(manga).id to true))
         ChapterReadOverridesMigrationStore(context).persistCurrent(manga.id)
-        database.getHistoryDao().insert(history(manga))
+        // The mixed library fixture can move without a cursor. History and its stats are
+        // exercised by the Normal-only replacement in verifyManualReviewAndPrivateBoundary.
         database.getBookmarksDao().insert(bookmark(manga, 987301))
         database.getPreferencesDao().upsert(preferences(manga.id))
         database.getChapterPersonalDao().upsert(ChapterPersonalEntity(manga.id, manga.source.name, chapter(manga).url, 5, "Chapter note"))
-        database.getStatsDao().upsert(StatsEntity(manga.id, 40, 1200, 12, 1))
         database.getScrobblingDao().upsert(ScrobblingEntity(909123, 1, manga.id, 1234, "READING", 7, "Personal tracker note", 0.8f))
         database.getTracksDao().upsert(TrackEntity(manga.id, chapter(manga).id, 2, 60, 70, TrackEntity.RESULT_HAS_UPDATE, null))
         database.getTrackLogsDao().insert(TrackLogEntity(987401, manga.id, "Chapter 7", chapter(manga).id.toString(), 80, true))
@@ -369,7 +381,7 @@ class MigrationEndToEndRuntimeTest {
         assertTrue(database.getPrivateFavouritesDao().findAllRaw(old.id).isEmpty())
         assertEquals(listOf(privateFavourite(target.id)), database.getPrivateFavouritesDao().findAllRaw(target.id))
         assertNull(database.getHistoryDao().find(old.id))
-        assertEquals(history(target), database.getHistoryDao().find(target.id))
+        assertNull(database.getHistoryDao().find(target.id))
         assertEquals(listOf(bookmark(target, 987301)), database.getBookmarksDao().findAll(target.id))
         assertTrue(database.getBookmarksDao().findAll(old.id).isEmpty())
         assertEquals(preferences(target.id), database.getPreferencesDao().find(target.id))
@@ -384,8 +396,6 @@ class MigrationEndToEndRuntimeTest {
         assertEquals(5, personal.rating)
         assertEquals("Chapter note", personal.note)
         assertTrue(database.getChapterPersonalDao().findAll(listOf(old.id)).isEmpty())
-        assertEquals(StatsEntity(target.id, 40, 1200, 12, 1), database.getStatsDao().findAll(target.id).single())
-        assertTrue(database.getStatsDao().findAll(old.id).isEmpty())
         val scrobbling = checkNotNull(database.getScrobblingDao().find(909123, target.id))
         assertEquals(1, scrobbling.id)
         assertEquals(target.id, scrobbling.mangaId)

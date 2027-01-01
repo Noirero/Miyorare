@@ -26,6 +26,16 @@ import org.koitharu.kotatsu.scrobbling.common.domain.model.ScrobblingStatus
 import org.koitharu.kotatsu.tracker.data.TrackEntity
 import javax.inject.Inject
 
+// History predates space ownership. A default Normal value on a shared title is ambiguous.
+// Abort before moving memberships or retiring the source, even for a move without progress.
+internal suspend fun MangaDatabase.requireMigratableHistory(oldId: Long, newId: Long) {
+	val history = getHistoryDao()
+	if (history.findIncludingDeleted(oldId) == null && history.findIncludingDeleted(newId) == null) return
+	if (getMangaDao().blocksPersonalData(oldId) || getMangaDao().blocksPersonalData(newId)) {
+		throw MigrateUseCase.SourceChangedException()
+	}
+}
+
 class MigrateUseCase @Inject constructor(
 	private val mangaRepositoryFactory: MangaRepository.Factory,
 	private val mangaDataRepository: MangaDataRepository,
@@ -49,6 +59,7 @@ class MigrateUseCase @Inject constructor(
 		// Serialize all consumers across instances: SharedPreferences preparation cannot join Room.
 		// Only the new public Migration paths opt into the live library/privacy admission check.
 		if (requireLibraryEntry) checkLibraryAdmission(oldManga.id, newManga.id)
+		database.requireMigratableHistory(oldManga.id, newManga.id)
 		performMigration(oldManga, newManga, migrateProgress, lossless, requireLibraryEntry)
 	}
 
@@ -133,6 +144,7 @@ class MigrateUseCase @Inject constructor(
 					)
 				}
 
+				database.requireMigratableHistory(oldDetails.id, newDetails.id)
 				val favoritesDao = database.getFavouritesDao()
 				val privateFavoritesDao = database.getPrivateFavouritesDao()
 				val oldFavourites = favoritesDao.findAllRaw(oldDetails.id)
@@ -269,13 +281,11 @@ class MigrateUseCase @Inject constructor(
 			localMangaIndex.finishPreparedDownloadIdentityMove(oldDetails.id, preparedDownloadIdentity)
 		}
 
-		// All Room state is committed before tracker/source I/O starts. Private-only skips this entire
-		// block; Normal+Private remains public by design. Each Scrobbler also re-checks privacy at its
-		// own outbound boundary, covering membership changes while this loop is running.
+		// A new Private membership or cursor can appear while a tracker request is in flight.
 		if (migrateProgress && !state.wasPrivateOnly) {
 			for (scrobbler in scrobblers) {
 				if (!scrobbler.isEnabled || scrobbler.scrobblerService.id !in state.migratedScrobblers) continue
-				if (database.getPrivateFavouritesDao().isPrivateOnly(newDetails.id)) break
+				if (database.getMangaDao().blocksPersonalData(newDetails.id)) break
 				val prevInfo = scrobbler.getLocalScrobblingInfoOrNull(newDetails.id) ?: continue
 				val status = prevInfo.status ?: when {
 					state.newHistory == null -> ScrobblingStatus.PLANNED
@@ -291,7 +301,9 @@ class MigrateUseCase @Inject constructor(
 						comment = prevInfo.comment,
 					)
 					state.newHistory?.let { history ->
-						scrobbler.scrobble(newDetails, history.chapterId)
+						if (!database.getMangaDao().blocksPersonalData(newDetails.id)) {
+							scrobbler.scrobble(newDetails, history.chapterId)
+						}
 					}
 				}.onFailure { it.printStackTraceDebug() }
 			}
@@ -301,7 +313,7 @@ class MigrateUseCase @Inject constructor(
 		// replacement chapter coverage can turn partial progress into completion after Room commits.
 		// Ordinary Alternatives/Duplicates/Downloads consumers retain their compatibility behavior.
 		if (!lossless) {
-			runCatchingCancellable { progressUpdateUseCase(newManga) }
+			runCatchingCancellable { progressUpdateUseCase(newManga, migration = true) }
 				.onFailure { it.printStackTraceDebug() }
 		}
 	}

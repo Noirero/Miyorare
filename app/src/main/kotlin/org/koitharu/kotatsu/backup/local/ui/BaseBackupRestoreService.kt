@@ -90,8 +90,9 @@ abstract class BaseBackupRestoreService : CoroutineIntentService() {
 				} else {
 					notification
 						.setContentTitle(getString(R.string.backup_saved))
-						.setContentText(fileUri?.let { getFileDisplayName(it) })
+						.setContentText(restoreWarning ?: fileUri?.let { getFileDisplayName(it) })
 						.setSubText(null)
+					if (restoreWarning != null) notification.setStyle(NotificationCompat.BigTextStyle().bigText(restoreWarning))
 				}
 				notification.setSmallIcon(R.drawable.general_notification)
 			}

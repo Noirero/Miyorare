@@ -14,6 +14,7 @@ import org.koitharu.kotatsu.core.parser.MangaRepository
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.util.ext.printStackTraceDebug
 import org.koitharu.kotatsu.history.data.HistoryRepository
+import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.local.data.LocalMangaRepository
 import org.koitharu.kotatsu.local.domain.model.LocalManga
 import org.koitharu.kotatsu.parsers.model.Manga
@@ -71,7 +72,8 @@ class DeleteReadChaptersUseCase @Inject constructor(
 	}
 
 	private suspend fun getDeletionTask(manga: LocalManga): DeletionTask? {
-		val history = historyRepository.getOne(manga.manga) ?: return null
+		// Both the cleanup worker and local storage screen delete from Normal storage.
+		val history = historyRepository.getOne(manga.manga, FavouriteSpace.NORMAL) ?: return null
 		val chapters = getAllChapters(manga).let {
 			if (mangaDataRepository.isScanlatorsMerged(manga.manga.id)) it.mergedBranches() else it
 		}

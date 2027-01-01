@@ -103,6 +103,7 @@ class LosslessMigrationTransfer @Inject constructor(
 	suspend fun applyRoom(plan: Plan): Result {
 		val oldId = plan.oldManga.id
 		val newId = plan.newManga.id
+		database.requireMigratableHistory(oldId, newId)
 
 		val favouritesDao = database.getFavouritesDao()
 		val privateFavouritesDao = database.getPrivateFavouritesDao()

@@ -568,6 +568,7 @@ class MangaUpdatesRepositoryTest {
 
 	@Test fun selectorRetriesTheFailedPageAndNeverLinksAnotherServicesSelection() = runBlocking {
 		manga()
+		db.getHistoryDao().insert(org.koitharu.kotatsu.history.data.HistoryEntity(41, 1, 2, 3, 4, 0f, 1f, 0, 1, 1))
 		val repo = repository()
 		val links = Collections.synchronizedList(mutableListOf<Pair<ScrobblerService, Long>>())
 		val linked = CompletableDeferred<Unit>()
@@ -599,7 +600,7 @@ class MangaUpdatesRepositoryTest {
 			ScrobblingSelectorViewModel(
 				SavedStateHandle(mapOf(AppRouter.KEY_MANGA to ParcelableManga(selectorManga()))),
 				linkedSetOf(tracker(ScrobblerService.ANILIST), tracker(ScrobblerService.MAL)),
-				readHistory = { null }, database = db,
+				readHistory = { error("A Private cursor must not supply status or chapter during linking") }, database = db,
 			).also { store.put("selector", it) }
 		}
 		try {

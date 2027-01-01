@@ -37,6 +37,7 @@ class SimpleMigrationTransfer @Inject constructor(
             require(oldManga.id != newManga.id) { "Replacement must use a distinct manga identity" }
             val oldId = oldManga.id
             val newId = newManga.id
+            database.requireMigratableHistory(oldId, newId)
             if (database.getPrivateFavouritesDao().findAllRaw(oldId).isNotEmpty() &&
                 database.getFavouritesDao().findAllRaw(oldId).isEmpty()
             ) {
@@ -68,6 +69,7 @@ class SimpleMigrationTransfer @Inject constructor(
                     if (!database.getMangaDao().isNormalMigrationFavourite(oldId) ||
                         database.getPrivateFavouritesDao().isPrivateOnly(newId)
                     ) throw MigrateUseCase.SourceChangedException()
+                    database.requireMigratableHistory(oldId, newId)
                     val corePreserved = transferCore(oldManga, newManga, targets)
                     val optionalPreserved = transferOptional(oldManga, newManga, targets)
                     val additionalPreserved = preservesAdditionalState(oldId)

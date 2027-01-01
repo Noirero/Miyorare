@@ -10,7 +10,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.isActive
-import org.koitharu.kotatsu.core.db.dao.NORMAL_EXPORT_OWNER
+import org.koitharu.kotatsu.core.db.dao.NORMAL_PERSONAL_OWNER
 import org.koitharu.kotatsu.core.db.entity.MangaWithTags
 
 @Dao
@@ -34,7 +34,7 @@ abstract class BookmarksDao {
 	@Query(
 		"""
 		SELECT DISTINCT item.manga_id FROM bookmarks AS item
-		WHERE $NORMAL_EXPORT_OWNER
+		WHERE $NORMAL_PERSONAL_OWNER
 		ORDER BY item.manga_id
 		LIMIT :limit
 		""",
@@ -44,7 +44,7 @@ abstract class BookmarksDao {
 	@Query(
 		"""
 		SELECT DISTINCT item.manga_id FROM bookmarks AS item
-		WHERE item.manga_id > :afterMangaId AND $NORMAL_EXPORT_OWNER
+		WHERE item.manga_id > :afterMangaId AND $NORMAL_PERSONAL_OWNER
 		ORDER BY item.manga_id
 		LIMIT :limit
 		""",
@@ -55,7 +55,7 @@ abstract class BookmarksDao {
 	@Query(
 		"""
 		SELECT * FROM manga JOIN bookmarks AS item ON item.manga_id = manga.manga_id
-		WHERE item.manga_id IN (:mangaIds) AND $NORMAL_EXPORT_OWNER
+		WHERE item.manga_id IN (:mangaIds) AND $NORMAL_PERSONAL_OWNER
 		ORDER BY item.manga_id, item.page_id
 		""",
 	)

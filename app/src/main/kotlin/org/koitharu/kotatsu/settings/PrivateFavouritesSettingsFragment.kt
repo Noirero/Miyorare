@@ -385,7 +385,11 @@ class PrivateFavouritesSettingsFragment : Fragment(), SharedPreferences.OnShared
 								change.requireRestoreAccess()
 								state = PrivateZipDialogState.Finished(
 									message,
-									if (message == R.string.restore_report_completed) null else diagnostics.writeState.interruptionMessageRes,
+									when {
+										message != R.string.restore_report_completed -> diagnostics.writeState.interruptionMessageRes
+										diagnostics.skippedPersonalData -> R.string.personal_data_skipped
+										else -> null
+									},
 								)
 							} catch (e: CancellationException) {
 								state = PrivateZipDialogState.Finished(

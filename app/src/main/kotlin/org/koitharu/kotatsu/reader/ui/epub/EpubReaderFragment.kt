@@ -495,6 +495,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		val chapter = chapters.getOrNull(currentLocator().chapter) ?: return
 		val mangaId = bookSettingsMangaId.takeIf { it > 0L } ?: viewModel.getMangaOrNull()?.id
 		NovelTranslationDialogController(
+			space = viewModel.favouriteSpace,
 			fragment = this,
 			httpClient = httpClient,
 			state = translationSheetState(chapter),
@@ -519,7 +520,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		novelTranslationCoordinator ?: NovelTranslationCoordinator(
 			providerResolver = DefaultNovelTranslationProviderResolver(
 				httpClient = httpClient,
-				settings = NovelTranslationSettings(requireContext().applicationContext),
+				settings = NovelTranslationSettings(requireContext().applicationContext, viewModel.favouriteSpace),
 				secrets = NovelTranslationSecrets(requireContext().applicationContext),
 			),
 		).also { novelTranslationCoordinator = it }
@@ -533,7 +534,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		val readerActive = lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
 		if (!isAdded || translationJob?.isActive == true) return
 		val mangaId = bookSettingsMangaId.takeIf { it > 0L } ?: viewModel.getMangaOrNull()?.id ?: return
-		val settings = NovelTranslationSettings(requireContext().applicationContext)
+		val settings = NovelTranslationSettings(requireContext().applicationContext, viewModel.favouriteSpace)
 		val chapter = chapters.getOrNull(chapterIndex) ?: return
 		val selection = settings.currentSelection()
 		val mode = settings.autoTranslateMode(mangaId, selection)
@@ -917,6 +918,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		if (!selection.sourceMapped) return
 		val chapter = chapters.getOrNull(selection.chapter) ?: return
 		NovelTranslationDialogController(
+			space = viewModel.favouriteSpace,
 			fragment = this,
 			httpClient = httpClient,
 			state = translationSheetState(chapter),

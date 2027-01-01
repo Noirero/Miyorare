@@ -36,6 +36,7 @@ import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
 import org.koitharu.kotatsu.list.domain.ListFilterOption
 import org.koitharu.kotatsu.list.domain.ListFilterOption.ReadingProgress
 import org.koitharu.kotatsu.list.domain.ListSortOrder
+import org.koitharu.kotatsu.local.domain.DeleteReadChaptersUseCase
 import org.koitharu.kotatsu.scrobbling.discord.DiscordSuppression
 import org.koitharu.kotatsu.scrobbling.discord.ui.DiscordPrivacyWatch
 import org.koitharu.kotatsu.scrobbling.discord.ui.observeDiscordLibraryPrivacy
@@ -51,11 +52,34 @@ class PrivateHistoryIsolationRuntimeTest {
 	@Inject lateinit var database: MangaDatabase
 	@Inject lateinit var favouritesRepository: FavouritesRepository
 	@Inject lateinit var history: HistoryRepository
+	@Inject lateinit var cleanup: javax.inject.Provider<DeleteReadChaptersUseCase>
 
 	@Before
 	fun prepare() = runBlocking {
 		hilt.inject()
 		database.clearAllTables()
+	}
+
+	@Test
+	fun downloadProgressAndCleanupIgnoreTheOtherSpace() = runBlocking {
+		val books = (0..1).map { SampleData.mangaDetails.copy(id = 983800L + it, url = "file:///fixture-$it.cbz") }
+		for (space in FavouriteSpace.entries) {
+			val category = favouritesRepository.createCategory("Downloads", ListSortOrder.NEWEST, false, false, true, space)
+			val members = if (space == FavouriteSpace.NORMAL) books.take(1) else books
+			favouritesRepository.updateCategoryMemberships(members, mapOf(category.id to true), space)
+		}
+		for (book in books) {
+			val last = checkNotNull(book.chapters).last().id
+			val cursor = HistoryEntity(book.id, 1, 2, last, 4, 0f, 1f, 0, 10, 1)
+			database.getHistoryDao().insert(cursor)
+			assertNull(history.getOne(book, FavouriteSpace.NORMAL))
+			assertEquals(last, history.getOne(book, FavouriteSpace.PRIVATE)?.chapterId)
+			assertEquals(0, cleanup.get()(book))
+			assertEquals(cursor, database.getHistoryDao().find(book.id))
+			database.getHistoryDao().updateSpace(book.id, 0)
+			assertNull(history.getOne(book, FavouriteSpace.PRIVATE))
+			assertEquals(last, history.getOne(book, FavouriteSpace.NORMAL)?.chapterId)
+		}
 	}
 
 	@Test

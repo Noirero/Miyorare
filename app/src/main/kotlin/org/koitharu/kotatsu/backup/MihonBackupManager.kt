@@ -169,14 +169,16 @@ class MihonBackupManager @Inject constructor(
     val undecodedExtensionRepos: Int = 0,
     val skippedSourcePreferenceGroups: Int = 0,
     val skippedExtensionRepos: Int = 0,
+    val skippedPersonalData: Boolean = false,
   ) {
     val hasCompatibilityWarnings: Boolean
-      get() = missingSources.isNotEmpty() || missingTrackers.isNotEmpty() ||
+      get() = skippedPersonalData || missingSources.isNotEmpty() || missingTrackers.isNotEmpty() ||
         unsupportedTopLevelFields > 0 || undecodedAppPreferences > 0 ||
         undecodedSourcePreferences > 0 || undecodedExtensionRepos > 0
 
     fun formatDetails(context: Context): String = buildString {
       append(context.getString(R.string.backup_operation_restored_count, restoredMangaCount))
+      if (skippedPersonalData) append('\n').append(context.getString(R.string.personal_data_skipped))
       if (restoredSettingsCount > 0 || skippedSettingsCount > 0) {
         append('\n')
         append(context.getString(R.string.restore_report_app_settings, restoredSettingsCount, skippedSettingsCount))
@@ -229,6 +231,7 @@ class MihonBackupManager @Inject constructor(
     var restoredTrackingCount = 0
     var restoredSettingsCount = 0
     var skippedSettingsCount = 0
+    var skippedPersonalData = false
 
     fun toReport() = RestoreReport(
       restoredMangaCount = restoredMangaCount,
@@ -237,6 +240,7 @@ class MihonBackupManager @Inject constructor(
       missingTrackers = missingTrackers.sorted(),
       restoredSettingsCount = restoredSettingsCount,
       skippedSettingsCount = skippedSettingsCount,
+      skippedPersonalData = skippedPersonalData,
       unsupportedTopLevelFields = scan.unsupportedTopLevelFields,
       undecodedAppPreferences = scan.undecodedAppPreferences,
       undecodedSourcePreferences = scan.undecodedSourcePreferences,
@@ -887,7 +891,9 @@ class MihonBackupManager @Inject constructor(
       pending.forEach { item ->
         if (target == MihonRestoreTarget.NORMAL) item.track?.let { restoredTrack ->
           val existingTrack = existingTracks[item.manga.id]
-          if (existingTrack == null || restoredTrack.lastChapterDate > existingTrack.lastChapterDate) {
+          if (existingTrack != null && existingTrack.feedSpace != restoredTrack.feedSpace) {
+            accumulator.skippedPersonalData = true
+          } else if (existingTrack == null || restoredTrack.lastChapterDate > existingTrack.lastChapterDate) {
             tracksDao.upsert(restoredTrack)
           }
         }
@@ -941,7 +947,6 @@ class MihonBackupManager @Inject constructor(
         .groupBy({ it.mangaId }, { it.key() })
       pending.forEach { item ->
         val id = item.manga.id
-        if (target == MihonRestoreTarget.NORMAL) item.note?.let { notesToApply[id] = it }
         val incoming = item.history ?: return@forEach
         val existing = existingHistory[id]
         // The history key is shared and update() preserves its old owner, even for tombstones.
@@ -961,6 +966,12 @@ class MihonBackupManager @Inject constructor(
 
       // Bookmarks and tracking links have no Private namespace.
       if (target == MihonRestoreTarget.NORMAL) pending.forEach { item ->
+        if (item.note == null && item.bookmarks.isEmpty() && item.scrobblings.isEmpty()) return@forEach
+        if (mangaDao.blocksPersonalData(item.manga.id)) {
+          accumulator.skippedPersonalData = true
+          return@forEach
+        }
+        item.note?.let { notesToApply[item.manga.id] = it }
         if (item.bookmarks.isNotEmpty()) {
           db.getBookmarksDao().upsert(item.bookmarks)
         }
@@ -973,7 +984,12 @@ class MihonBackupManager @Inject constructor(
 
     // The Room transaction has returned successfully, even if the following UI-state write fails.
     if (pending.isNotEmpty()) accumulator.writeState.markDatabaseCommitted()
-    applyBatchUiState(overridesToApply, notesToApply, favouriteSpaceForMihonRestoreTarget(target))
+    if (notesToApply.isNotEmpty()) db.withTransaction {
+      val safeNotes = notesToApply.filterKeys { !db.getMangaDao().blocksPersonalData(it) }
+      if (safeNotes.size != notesToApply.size) accumulator.skippedPersonalData = true
+      applyBatchUiState(emptyMap(), safeNotes, FavouriteSpace.NORMAL)
+    }
+    applyBatchUiState(overridesToApply, emptyMap(), favouriteSpaceForMihonRestoreTarget(target))
     accumulator.restoredTrackingCount += restoredTracking
     accumulator.restoredMangaCount += pending.size
     return pending.sumOf { it.chapters.size }

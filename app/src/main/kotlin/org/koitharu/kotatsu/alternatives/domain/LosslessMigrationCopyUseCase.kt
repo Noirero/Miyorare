@@ -76,6 +76,7 @@ class LosslessMigrationCopyUseCase @Inject constructor(
 	}
 
 	private suspend fun checkLibraryAdmission(oldId: Long, newId: Long) {
+		database.requireMigratableHistory(oldId, newId)
 		if (!database.getMangaDao().isMigrationEntryVisible(oldId) || database.getPrivateFavouritesDao().isPrivateOnly(newId)) {
 			throw MigrateUseCase.SourceChangedException()
 		}

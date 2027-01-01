@@ -1,5 +1,7 @@
 package org.koitharu.kotatsu.reader.ui.epub.translation
 
+import org.koitharu.kotatsu.favourites.data.FavouriteSpace
+
 import android.content.Context
 
 internal data class NovelTranslationPresentationMigration(
@@ -62,7 +64,7 @@ private const val LEGACY_BUILT_IN_PROVIDER_ID = "built_in"
  * must not add work to application startup. Secrets are never stored here; see
  * [NovelTranslationSecrets].
  */
-class NovelTranslationSettings(context: Context) {
+class NovelTranslationSettings(context: Context, private val space: FavouriteSpace) {
 
 	internal val applicationContext: Context = context.applicationContext
 	private val prefs = applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -256,9 +258,10 @@ class NovelTranslationSettings(context: Context) {
 	}
 
 	private fun providerKey(prefix: String, provider: NovelAiProvider) = "$prefix${provider.id}"
-	private fun autoTranslateKey(mangaId: Long) = "$KEY_AUTO_TRANSLATE_PREFIX$mangaId"
-	private fun autoTranslateBindingKey(mangaId: Long) = "$KEY_AUTO_TRANSLATE_BINDING_PREFIX$mangaId"
-	private fun autoTranslateModeKey(mangaId: Long) = "$KEY_AUTO_TRANSLATE_MODE_PREFIX$mangaId"
+	// Legacy consent has no owner. Leave it inert until the reader opts in within each space.
+	private fun autoTranslateKey(mangaId: Long) = "$KEY_AUTO_TRANSLATE_PREFIX${space.dbValue}_$mangaId"
+	private fun autoTranslateBindingKey(mangaId: Long) = "$KEY_AUTO_TRANSLATE_BINDING_PREFIX${space.dbValue}_$mangaId"
+	private fun autoTranslateModeKey(mangaId: Long) = "$KEY_AUTO_TRANSLATE_MODE_PREFIX${space.dbValue}_$mangaId"
 
 	companion object {
 		const val LANGUAGE_AUTO = "auto"
