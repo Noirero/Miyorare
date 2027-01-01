@@ -588,6 +588,14 @@ class ExplorePrivatePaletteRuntimeTest {
 	}
 
 	private fun checkNormalWidgets(host: MangaUpdatesAuthActivity, palette: MiyorareViewPalette) {
+		val explore = org.koitharu.kotatsu.databinding.FragmentExploreBinding.inflate(host.layoutInflater)
+		explore.styleShowcaseControls()
+		for (control in listOf(explore.showcaseSettings, explore.showcaseOverflow, explore.showcaseReturn)) {
+			assertEquals(palette.primaryContainer, control.backgroundTintList!!.defaultColor)
+			assertEquals(palette.onPrimaryContainer, control.currentTextColor)
+			assertEquals(palette.onPrimaryContainer, control.iconTint!!.defaultColor)
+			assertEquals(control.layoutParams.height / 2, control.cornerRadius)
+		}
 		val badge = FloatingDownloadView(host)
 		assertEquals(palette.primary, badge.badgeColors.accent)
 		assertEquals(palette.onPrimary, badge.badgeColors.onAccent)

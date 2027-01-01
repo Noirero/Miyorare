@@ -16,6 +16,7 @@ import org.koitharu.kotatsu.explore.domain.ShowcaseGenre
 internal class ShowcaseNavigation(saved: Bundle? = null) {
 	var opened = saved?.getBoolean("opened") == true
 		private set
+	var returnHintShown = saved?.getBoolean("hint") == true
 	var genre by mutableStateOf(ShowcaseGenre.entries.find { it.name == saved?.getString("genre") })
 		private set
 	var expanded by mutableStateOf(saved?.getString("expanded"))
@@ -25,22 +26,20 @@ internal class ShowcaseNavigation(saved: Bundle? = null) {
 
 	fun save(): Bundle = Bundle().apply {
 		putBoolean("opened", opened)
-		if (opened) {
-			putString("genre", genre?.name)
-			putString("expanded", expanded)
-			putBundle("positions", Bundle(positions).also { copy ->
-				readers.forEach { (slot, read) -> copy.putBundle(slot, read()) }
-			})
-		}
+		putBoolean("hint", returnHintShown)
+		putString("genre", genre?.name)
+		putString("expanded", expanded)
+		putBundle("positions", Bundle(positions).also { copy ->
+			if (opened) readers.forEach { (slot, read) -> copy.putBundle(slot, read()) }
+		})
 	}
 
 	fun commit(show: Boolean) {
-		opened = show
-		if (!show) {
-			select(null)
-			positions.clear()
-			readers.clear()
+		if (opened && !show) {
+			// Capture before the off-screen composition is disposed. A cancelled preview owns no anchors.
+			readers.forEach { (slot, read) -> positions.putBundle(slot, read()) }
 		}
+		opened = show
 	}
 
 	fun select(value: ShowcaseGenre?) {

@@ -118,21 +118,30 @@ internal fun ComposeTestRule.checkShowcaseHeadings(loader: ImageLoader) {
 }
 
 // Local coordinates avoid injecting input into a different window during emulator transitions.
-internal fun ItemExploreRailBinding.dragThumb(returning: Boolean, shortBy: Int = 0) {
+internal fun ItemExploreRailBinding.dragThumb(shortBy: Int = 0) {
 	val start = railThumb.left + railThumb.width / 2f
-	val end = root.width - start + if (returning) shortBy else -shortBy
+	root.dragAcross(start, root.width - start - shortBy)
+}
+
+internal fun FragmentExploreBinding.dragReturn(shortBy: Int = 0, cancel: Boolean = false) {
+	val margin = (showcaseReturn.layoutParams as FrameLayout.LayoutParams).leftMargin
+	val start = showcaseReturn.width / 2f
+	showcaseReturn.dragAcross(start, start - showcaseReturn.left + margin + shortBy, cancel)
+}
+
+private fun View.dragAcross(start: Float, end: Float, cancel: Boolean = false) {
 	val now = SystemClock.uptimeMillis()
 	fun send(action: Int, x: Float) {
-		val event = MotionEvent.obtain(now, now, action, x, root.height / 2f, 0)
+		val event = MotionEvent.obtain(now, now, action, x, height / 2f, 0)
 		try {
-			assertTrue(root.dispatchTouchEvent(event))
+			assertTrue(dispatchTouchEvent(event))
 		} finally {
 			event.recycle()
 		}
 	}
 	send(MotionEvent.ACTION_DOWN, start)
 	send(MotionEvent.ACTION_MOVE, end)
-	send(MotionEvent.ACTION_UP, end)
+	send(if (cancel) MotionEvent.ACTION_CANCEL else MotionEvent.ACTION_UP, end)
 }
 
 internal fun ComposeTestRule.checkShowcaseContinuity(loader: ImageLoader) {
@@ -141,10 +150,13 @@ internal fun ComposeTestRule.checkShowcaseContinuity(loader: ImageLoader) {
 	val dispatcher = OnBackPressedDispatcher()
 	val navigation = ShowcaseNavigation()
 	var subscriptions = 0
+	var clearance = 0
 	var opened: String? = null
 	val updates = flow<Showcase?> {
 		subscriptions++
 		emit(null)
+		if (subscriptions == 4) awaitCancellation()
+		if (subscriptions == 5) error("offline")
 		emit(data)
 		awaitCancellation()
 	}
@@ -164,12 +176,15 @@ internal fun ComposeTestRule.checkShowcaseContinuity(loader: ImageLoader) {
 			entry = ItemExploreRailBinding.inflate(host.layoutInflater, binding.pagerContainer, false)
 			binding.pagerContainer.addView(entry.root)
 			panel.bindEntry(entry)
-			val overlay = host.resources.getDimensionPixelSize(R.dimen.list_spacing_large) * 3
-			panel.applyInsets(Insets.of(0, 0, 0, overlay))
-			assertEquals(overlay, binding.showcasePanel.paddingBottom)
+			clearance = host.resources.getDimensionPixelSize(R.dimen.list_spacing_large) * 3
+			panel.applyInsets(Insets.of(0, 0, 0, clearance))
+			assertEquals(0, binding.showcasePanel.paddingBottom)
 		}
 		waitUntil(5_000) { entry.root.isLaidOut }
-		scenario.onActivity { entry.dragThumb(returning = false) }
+		scenario.onActivity {
+			entry.dragThumb()
+			assertTrue(binding.showcaseReturnHint.isShown)
+		}
 		waitUntil(5_000) { dispatcher.hasEnabledCallbacks() }
 		// Picks, chips, taste, horror, psychological and then drama.
 		showcaseList().performScrollToIndex(5)
@@ -220,19 +235,58 @@ internal fun ComposeTestRule.checkShowcaseContinuity(loader: ImageLoader) {
 		assertEquals(before, position(), 0f)
 		scenario.onActivity {
 			assertEquals(1, subscriptions)
-			val safeBottom = binding.showcasePanel.height - binding.showcasePanel.paddingBottom
-			val rail = binding.showcaseReturn.root
-			assertTrue(rail.height > 0 && rail.top >= 0 && rail.bottom <= safeBottom)
-			assertTrue(binding.showcaseReturn.railThumb.bottom <= rail.height)
-			binding.showcaseReturn.dragThumb(returning = true, shortBy = 1)
+			val button = binding.showcaseReturn
+			assertTrue(button.isShown && button.width == button.height && button.width < binding.root.width / 2)
+			assertTrue(button.left > binding.root.width / 2 && button.bottom <= binding.root.height - clearance)
+			assertEquals(it.getString(R.string.showcase_return), button.contentDescription)
+			assertEquals(binding.root.height, binding.showcaseContent.height)
+			button.dragAcross(1f, 1f)
+			assertTrue(navigation.opened)
+			assertEquals(View.INVISIBLE, binding.layoutContent.visibility)
+			binding.dragReturn(cancel = true)
 		}
+		waitUntil(5_000) { binding.layoutContent.visibility == View.INVISIBLE }
+		scenario.onActivity { binding.dragReturn(shortBy = 1) }
 		waitUntil(5_000) { binding.layoutContent.visibility == View.INVISIBLE }
 		assertEquals(before, position(), 0f)
 		scenario.onActivity {
 			assertTrue(dispatcher.hasEnabledCallbacks())
-			binding.showcaseReturn.dragThumb(returning = true)
+			binding.dragReturn()
 			assertFalse(dispatcher.hasEnabledCallbacks())
 			assertEquals(View.VISIBLE, binding.layoutContent.visibility)
+			assertFalse(binding.showcaseReturn.isShown)
+		}
+		waitForIdle()
+		scenario.onActivity { entry.dragThumb() }
+		waitUntil(5_000) { dispatcher.hasEnabledCallbacks() }
+		assertEquals(before, position(), 0f)
+		runOnIdle {
+			assertFalse(binding.showcaseReturnHint.isShown)
+			navigation.select(ShowcaseGenre.DRAMA)
+		}
+		scenario.onActivity { binding.dragReturn() }
+		waitForIdle()
+		scenario.onActivity { entry.dragThumb() }
+		waitUntil(5_000) { dispatcher.hasEnabledCallbacks() }
+		runOnIdle {
+			assertEquals(ShowcaseGenre.DRAMA, navigation.genre)
+			assertTrue(binding.showcaseReturn.performClick())
+		}
+		waitUntil(5_000) { !dispatcher.hasEnabledCallbacks() }
+		// The return control is independent of the data flow, even when a read stalls or fails.
+		for (attempt in 4..5) {
+			scenario.onActivity { entry.dragThumb() }
+			waitUntil(5_000) { dispatcher.hasEnabledCallbacks() && subscriptions == attempt }
+			if (attempt == 5) {
+				onNodeWithText(InstrumentationRegistry.getInstrumentation().targetContext.getString(R.string.error_occurred))
+					.assertIsDisplayed()
+			}
+			scenario.onActivity {
+				assertTrue(binding.showcaseReturn.isShown)
+				binding.dragReturn()
+				assertFalse(navigation.opened)
+			}
+			waitForIdle()
 		}
 	}
 }
@@ -287,7 +341,13 @@ internal fun ComposeTestRule.checkShowcaseAnchors(loader: ImageLoader) {
 		val ids = books.map { it.id.toString() }
 		val before = runOnIdle { nav.value.position(slot, ids) }
 		assertTrue(before.first > 0)
-		runOnIdle { nav.value = ShowcaseNavigation(nav.value.save()) }
+		runOnIdle {
+			nav.value.commit(false)
+			nav.value = ShowcaseNavigation(nav.value.save()).apply {
+				assertFalse(opened)
+				commit(true)
+			}
+		}
 		runOnIdle {
 			val restored = nav.value
 			assertTrue(restored.opened)
@@ -336,6 +396,15 @@ internal fun ComposeTestRule.checkShowcaseAnchors(loader: ImageLoader) {
 			assertEquals(null, state.expanded)
 		}
 		onNodeWithText(InstrumentationRegistry.getInstrumentation().targetContext.getString(R.string.showcase_empty))
+			.assertIsDisplayed()
+		runOnIdle {
+			val options = data.value.options
+			data.value = data.value.copy(options = options.copy(
+				visibility = options.visibility.copy(state = ExploreContentState(ExploreContentFilter.NSFW, true), disableNsfw = false),
+				excludeAdult = false,
+			))
+		}
+		onNodeWithText(InstrumentationRegistry.getInstrumentation().targetContext.getString(R.string.showcase_empty_nsfw))
 			.assertIsDisplayed()
 	}
 }

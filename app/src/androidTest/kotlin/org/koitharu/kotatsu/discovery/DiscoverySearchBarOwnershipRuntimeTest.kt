@@ -46,7 +46,9 @@ import org.koitharu.kotatsu.discovery.ui.TrackerCatalogActivity
 import org.koitharu.kotatsu.databinding.FragmentExploreBinding
 import org.koitharu.kotatsu.databinding.ItemExploreRailBinding
 import org.koitharu.kotatsu.explore.ui.ExploreFragment
+import org.koitharu.kotatsu.explore.ui.dragReturn
 import org.koitharu.kotatsu.explore.ui.dragThumb
+import org.koitharu.kotatsu.main.ui.ownsSharedSearchBar
 import org.koitharu.kotatsu.main.ui.MainActivity
 import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.scrobbling.common.domain.model.ScrobblerService
@@ -271,29 +273,49 @@ class DiscoverySearchBarOwnershipRuntimeTest {
 			awaitView { entry() != null }
 			scenario.onActivity { activity ->
 				assertEquals("", sourceSearchInput(activity).text.toString())
-				activity.entry()!!.dragThumb(returning = false, shortBy = 1)
+				activity.entry()!!.dragThumb(shortBy = 1)
 			}
 			awaitView { binding().showcasePanel.visibility == View.INVISIBLE && entry() != null }
 			scenario.onActivity { activity ->
 				assertEquals("", sourceSearchInput(activity).text.toString())
-				activity.entry()!!.dragThumb(returning = false)
+				assertTrue(activity.ownsSharedSearchBar(activity.explore()))
+				assertTrue(activity.viewBinding.layoutSearch.isShown)
+				activity.entry()!!.dragThumb()
 				assertEquals(View.INVISIBLE, activity.binding().layoutContent.visibility)
-				assertTrue(activity.viewBinding.searchBar.isShown)
+				assertFalse(activity.ownsSharedSearchBar(activity.explore()))
+				assertFalse(activity.viewBinding.searchBar.isShown)
 				activity.explore().toggleSourceSearch()
-				assertTrue(activity.viewBinding.searchBar.isShown)
+				assertFalse(activity.viewBinding.layoutSearch.isShown)
 				assertEquals(View.VISIBLE, activity.binding().showcasePanel.visibility)
 			}
+			scenario.moveToState(Lifecycle.State.CREATED)
+			scenario.moveToState(Lifecycle.State.RESUMED)
+			awaitView { binding().showcaseReturn.isShown && !viewBinding.searchBar.isShown }
+			scenario.onActivity { it.bottomNav!!.selectedItemId = R.id.nav_history }
+			awaitView { viewBinding.searchBar.isShown && viewBinding.searchBar.hint.toString() == getString(R.string.search_manga) }
+			scenario.onActivity { it.bottomNav!!.selectedItemId = R.id.nav_explore }
+			awaitView { binding().showcaseReturn.isShown && !viewBinding.searchBar.isShown }
+			scenario.onActivity { it.binding().dragReturn(shortBy = 1) }
+			awaitView { binding().layoutContent.visibility == View.INVISIBLE && !viewBinding.searchBar.isShown }
+			scenario.onActivity { it.binding().dragReturn() }
+			awaitView { viewBinding.searchBar.isShown && entry() != null }
+			scenario.onActivity { it.entry()!!.dragThumb() }
 			scenario.recreate()
 			scenario.onActivity { activity ->
 				assertEquals(R.id.nav_explore, activity.bottomNav!!.selectedItemId)
 				assertEquals(View.VISIBLE, activity.binding().showcasePanel.visibility)
 				assertEquals(View.INVISIBLE, activity.binding().layoutContent.visibility)
+				assertFalse(activity.viewBinding.searchBar.isShown)
+				assertTrue(activity.binding().showcaseSettings.isShown)
+				assertTrue(activity.binding().showcaseOverflow.isShown)
+				assertTrue(activity.binding().showcaseReturn.isShown)
 				activity.onBackPressedDispatcher.onBackPressed()
 			}
 			awaitView { binding().showcasePanel.visibility == View.INVISIBLE }
 			scenario.onActivity { activity ->
 				assertEquals(R.id.nav_explore, activity.bottomNav!!.selectedItemId)
 				assertEquals(View.VISIBLE, activity.binding().layoutContent.visibility)
+				assertTrue(activity.viewBinding.searchBar.isShown)
 				activity.explore().toggleSourceSearch()
 				assertEquals("", sourceSearchInput(activity).text.toString())
 			}

@@ -129,6 +129,7 @@ class MainActivity : BaseActivity<ActivityMainBinding>(), AppBarOwner, BottomNav
 	private lateinit var navigationDelegate: MainNavigationDelegate
 	private var pendingNormalFavouritesNavigation = false
 	private lateinit var fadingAppbarMediator: FadingAppbarMediator
+	private var showcaseActive = false
 	private val overflowMenuProviders = mutableListOf<OverflowMenuProviderEntry>()
 	private var isSearchFullyShown = false
 	private var mainFabModeKey: String? = null
@@ -293,7 +294,7 @@ class MainActivity : BaseActivity<ActivityMainBinding>(), AppBarOwner, BottomNav
 			// The dot stays for as long as the update does; only the bubble honours the dismissal.
 			viewBinding.badgeSettingsUpdate.visibility = if (update != null) View.VISIBLE else View.GONE
 			viewBinding.layoutUpdatePrompt.isVisible =
-				update != null && update.name != settings.dismissedUpdateVersion
+				!showcaseActive && update != null && update.name != settings.dismissedUpdateVersion
 		}
 		viewModel.isBottomNavPinned.observe(this, ::setNavbarPinned)
 		searchSuggestionViewModel.isIncognitoModeEnabled.observe(this, this::onIncognitoModeChanged)
@@ -520,7 +521,19 @@ class MainActivity : BaseActivity<ActivityMainBinding>(), AppBarOwner, BottomNav
 		)
 	}
 
-	private fun showMainOverflowMenu(anchor: View) {
+	internal fun setShowcaseActive(active: Boolean) {
+		if (showcaseActive == active) return
+		showcaseActive = active
+		// Leave the status inset in the app bar. Search ownership stays with the destination.
+		viewBinding.layoutSearch.isVisible = !active
+		val update = viewModel.appUpdate.value
+		viewBinding.layoutUpdatePrompt.isVisible = !active && update != null && update.name != settings.dismissedUpdateVersion
+		viewBinding.appbar.setExpanded(true, false)
+		setNavbarPinned(settings.isNavBarPinned)
+		if (active) bottomNav?.show()
+	}
+
+	internal fun showMainOverflowMenu(anchor: View) {
 		val providers = overflowMenuProviders
 			.filter { it.isActive }
 			.map { it.provider }
@@ -952,7 +965,7 @@ class MainActivity : BaseActivity<ActivityMainBinding>(), AppBarOwner, BottomNav
 			FavouriteHeaderScrollMode.current(this) == FavouriteHeaderScrollMode.PINNED
 		for (view in viewBinding.appbar.children) {
 			val lp = view.layoutParams as? AppBarLayout.LayoutParams ?: continue
-			val scrollFlags = if (isPinned || favouritesHeaderPinned) {
+			val scrollFlags = if (isPinned || favouritesHeaderPinned || showcaseActive) {
 				lp.scrollFlags and SCROLL_FLAG_SCROLL.inv()
 			} else {
 				lp.scrollFlags or SCROLL_FLAG_SCROLL
