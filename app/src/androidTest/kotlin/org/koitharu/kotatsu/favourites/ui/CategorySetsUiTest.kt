@@ -2274,6 +2274,8 @@ class CategorySetsUiTest {
 
 	@Test fun privateFavouritesUsesIntegratedRailForMangaAndNovelWithoutNormalNames() {
 		val space = FavouriteSpace.PRIVATE
+		fun normalTabs() = FavouriteContentType.entries.associateWith { display.current(it, FavouriteSpace.NORMAL).showCategoryTabs }
+		val before = normalTabs()
 		val selected = sets.getValue(space)[1]
 		runBlocking { repository.renameSet(sets.getValue(FavouriteSpace.NORMAL)[0].setId, "NORMAL_ONLY", FavouriteSpace.NORMAL) }
 		types.setCategoryType(categoryIds.getValue(space)[1][0], FavouriteContentType.NOVEL)
@@ -2283,7 +2285,7 @@ class CategorySetsUiTest {
 			for (type in FavouriteContentType.entries) {
 				instrumentation.runOnMainSync { types.setSelectedType(type, space) }
 				for (tabs in listOf(true, false)) {
-					instrumentation.runOnMainSync { display.setShowCategoryTabs(type, tabs) }
+					instrumentation.runOnMainSync { display.setShowCategoryTabs(type, tabs, space) }
 					await {
 						var ready = false
 						scenario.onActivity { activity ->
@@ -2292,6 +2294,8 @@ class CategorySetsUiTest {
 						ready
 					}
 					scenario.onActivity { activity ->
+						assertEquals(tabs, display.current(type, space).showCategoryTabs)
+						assertEquals(before, normalTabs())
 						assertNavigationGeometry(activity, tabs)
 						assertTrue(activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
 						assertTrue(activity.findViewById<android.view.View>(R.id.private_search).isShown)

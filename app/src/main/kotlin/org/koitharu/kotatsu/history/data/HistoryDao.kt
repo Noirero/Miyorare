@@ -14,6 +14,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.isActive
 import org.koitharu.kotatsu.core.db.MangaQueryBuilder
+import org.koitharu.kotatsu.core.db.TABLE_FAVOURITES
+import org.koitharu.kotatsu.core.db.TABLE_PRIVATE_FAVOURITES
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.tracker.data.FeedCounter
 import org.koitharu.kotatsu.core.db.TABLE_HISTORY
@@ -518,11 +520,20 @@ abstract class HistoryDao : MangaQueryBuilder.ConditionCallback {
 
 	override fun getCondition(option: ListFilterOption): String? = condition(option, FavouriteSpace.NORMAL)
 
+	private fun favouriteCondition(space: FavouriteSpace, categoryId: Long? = null): String {
+		val table = when (space) {
+			FavouriteSpace.NORMAL -> TABLE_FAVOURITES
+			FavouriteSpace.PRIVATE -> TABLE_PRIVATE_FAVOURITES
+		}
+		val category = categoryId?.let { " AND f.category_id = $it" }.orEmpty()
+		return "EXISTS(SELECT 1 FROM $table f WHERE f.manga_id = history.manga_id AND f.deleted_at = 0$category)"
+	}
+
 	private fun condition(option: ListFilterOption, space: FavouriteSpace): String? = when (option) {
-		is ListFilterOption.Favorite -> "EXISTS(SELECT * FROM favourites WHERE history.manga_id = favourites.manga_id AND category_id = ${option.category.id})"
+		is ListFilterOption.Favorite -> favouriteCondition(space, option.category.id)
 		ListFilterOption.Macro.COMPLETED -> "percent >= $PROGRESS_COMPLETED"
 		ListFilterOption.Macro.NEW_CHAPTERS -> "(SELECT count FROM feed_counters WHERE space = ${space.dbValue} AND manga_id = history.manga_id) > 0"
-		ListFilterOption.Macro.FAVORITE -> "EXISTS(SELECT * FROM favourites WHERE history.manga_id = favourites.manga_id)"
+		ListFilterOption.Macro.FAVORITE -> favouriteCondition(space)
 		ListFilterOption.Macro.NSFW -> "manga.nsfw = 1"
 		is ListFilterOption.Tag -> "EXISTS(SELECT * FROM manga_tags WHERE history.manga_id = manga_tags.manga_id AND tag_id = ${option.tagId})"
 		ListFilterOption.Downloaded -> "EXISTS(SELECT * FROM local_index WHERE local_index.manga_id = history.manga_id)"
