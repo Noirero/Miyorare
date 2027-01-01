@@ -19,7 +19,11 @@ import org.koitharu.kotatsu.core.db.entity.ChapterEntity
 import org.koitharu.kotatsu.core.db.entity.MangaEntity
 import org.koitharu.kotatsu.core.db.entity.MangaWithTags
 import org.koitharu.kotatsu.core.db.entity.TagEntity
+import org.koitharu.kotatsu.core.prefs.AppSettings
+import org.koitharu.kotatsu.details.data.ChapterPersonalKey
 import org.koitharu.kotatsu.favourites.data.FavouriteManga
+import org.koitharu.kotatsu.favourites.data.FavouriteSpace
+import org.koitharu.kotatsu.favourites.domain.isMangaChapterRead
 import org.koitharu.kotatsu.history.data.HistoryEntity
 import org.koitharu.kotatsu.kotatsumigration.data.KotatsuSourceMap
 import org.koitharu.kotatsu.kotatsumigration.domain.toMihonUrl
@@ -49,6 +53,7 @@ class MihonBackupExporter @Inject constructor(
 	private val db: MangaDatabase,
 	private val mihonExtensionManager: MihonExtensionManager,
 	private val kotatsuSourceMap: KotatsuSourceMap,
+	private val settings: AppSettings,
 ) {
 
 	data class Report(
@@ -82,13 +87,18 @@ class MihonBackupExporter @Inject constructor(
 						val favourites = db.getFavouritesDao().findByIds(ids).groupBy { it.favourite.mangaId }
 						val history = db.getHistoryDao().findNormalForMihonExport(ids).associateBy { it.mangaId }
 						val chapters = db.getChaptersDao().findAll(ids).groupBy { it.mangaId }
+						val visited = db.getChapterProgressDao().findAll(ids, FavouriteSpace.NORMAL.dbValue)
+							.groupBy({ it.mangaId }, { it.key() })
 						items.map { item ->
 							val id = item.manga.id
-							ExportRow(item, favourites[id].orEmpty(), history[id], chapters[id].orEmpty())
+							ExportRow(
+								item, favourites[id].orEmpty(), history[id], chapters[id].orEmpty(),
+								visited[id].orEmpty().toHashSet(), settings.getChapterReadOverrides(id, FavouriteSpace.NORMAL),
+							)
 						}
 					}
 					if (batch.isEmpty()) break
-					for ((item, favourites, history, chapters) in batch) {
+					for ((item, favourites, history, chapters, visited, readOverrides) in batch) {
 						val manga = item.manga
 						if (favourites.isEmpty() && history == null) continue
 
@@ -120,6 +130,8 @@ class MihonBackupExporter @Inject constructor(
 							tags = item.tags,
 							history = history,
 							allChapters = chapters,
+							visited = visited,
+							readOverrides = readOverrides,
 							sourceId = sourceId,
 							normalizeLegacyUrls = mappedLegacy != null,
 							categories = categoryOrders.toList(),
@@ -189,6 +201,8 @@ class MihonBackupExporter @Inject constructor(
 		val favourites: List<FavouriteManga>,
 		val history: HistoryEntity?,
 		val chapters: List<ChapterEntity>,
+		val visited: Set<ChapterPersonalKey>,
+		val readOverrides: Map<Long, Boolean>,
 	)
 
 	private fun toBackupManga(
@@ -196,6 +210,8 @@ class MihonBackupExporter @Inject constructor(
 		tags: List<TagEntity>,
 		history: HistoryEntity?,
 		allChapters: List<ChapterEntity>,
+		visited: Set<ChapterPersonalKey>,
+		readOverrides: Map<Long, Boolean>,
 		sourceId: Long,
 		normalizeLegacyUrls: Boolean,
 		categories: List<Long>,
@@ -206,6 +222,7 @@ class MihonBackupExporter @Inject constructor(
 			allChapters.indexOfFirst { it.chapterId == current.chapterId }
 		} ?: -1
 		val currentChapter = allChapters.getOrNull(currentIndex)
+		val isNovel = MihonExtensionManager.isNovelSourceId(sourceId)
 		val lastRead = history?.updatedAt ?: 0L
 		val mangaUrl = if (normalizeLegacyUrls) manga.url.toMihonUrl() else manga.url
 
@@ -221,7 +238,9 @@ class MihonBackupExporter @Inject constructor(
 			chapters = allChapters.mapIndexed { index, chapter ->
 				chapter.toBackupChapter(
 					sourceOrder = (allChapters.size - 1 - index).toLong(),
-					isRead = currentIndex >= 0 && index < currentIndex,
+					isRead = if (isNovel) index < currentIndex else chapter.isMangaChapterRead(
+						visited, readOverrides, history?.chapterId,
+					),
 					lastPageRead = if (index == currentIndex) history?.page?.toLong() ?: 0L else 0L,
 					lastRead = if (index == currentIndex) lastRead else 0L,
 					normalizeLegacyUrl = normalizeLegacyUrls,

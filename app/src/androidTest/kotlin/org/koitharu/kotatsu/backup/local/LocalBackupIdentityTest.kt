@@ -111,6 +111,8 @@ import org.koitharu.kotatsu.core.prefs.IsolatedPreferencesContext
 import org.koitharu.kotatsu.core.prefs.chapterReadKey
 import org.koitharu.kotatsu.core.prefs.portableSettings
 import org.koitharu.kotatsu.details.data.ChapterProgressEntity
+import org.koitharu.kotatsu.details.data.MangaDetails
+import org.koitharu.kotatsu.details.ui.mapChapters
 import org.koitharu.kotatsu.favourites.domain.FavouriteUnreadCounter
 import org.koitharu.kotatsu.favourites.data.FavouriteCategoryEntity
 import org.koitharu.kotatsu.favourites.data.FavouriteEntity
@@ -798,6 +800,169 @@ class LocalBackupIdentityTest {
 			}
 		} finally {
 			File(checkNotNull(seed.path)).delete()
+		}
+	}
+
+	@Test
+	fun mihonChapterFlagsSurviveExportAndCleanRestore() = runTest {
+		val source = 910740000000044L
+		val patterns = listOf(
+			listOf(true, false, true),
+			listOf(true, true, true),
+			listOf(false, false, true),
+			listOf(true, false, false),
+		)
+		val titles = patterns.mapIndexed { index, flags ->
+			val url = "/fixture/flags/$index"
+			MihonBackupManga(
+				source = source, url = url, title = "Flags $index", favorite = true,
+				chapters = flags.mapIndexed { i, read ->
+					MihonBackupChapter(
+						url = "$url/$i", name = "Chapter $i", sourceOrder = 2L - i, read = read,
+						lastPageRead = if (i == 2) 7L else 0L,
+					)
+				},
+				history = listOf(MihonBackupHistory("$url/2", 2000L)),
+			)
+		}
+		val ids = titles.map { mihonMangaId("MIHON_$source", it.url) }
+		val prefs = PreferenceManager.getDefaultSharedPreferences(InstrumentationRegistry.getInstrumentation().targetContext)
+		val keys = ids.flatMap { id -> FavouriteSpace.entries.map { chapterReadKey(id, it) } }
+		val before = prefs.all.filterKeys { it in keys }
+		val uri = writeReportingFixture(MihonBackup(backupManga = titles))
+		val file = File.createTempFile("flags_", ".tachibk", securityContext.cacheDir)
+		val manager = mihonBackupManagerProvider.get()
+		val options = MihonBackupManager.Options(appSettings = false, sourceSettings = false, extensionRepoSettings = false)
+		try {
+			check(prefs.edit().apply { keys.forEach { remove(it) } }.commit())
+			manager.restoreBackup(uri, options)
+			for ((index, id) in ids.withIndex()) {
+				assertMihonFlags(id, patterns[index], FavouriteSpace.NORMAL)
+				// Rebuild the source state independently from visits, manual marks and the cursor.
+				val chapters = database.getChaptersDao().findAll(id)
+				val (first, second, current) = chapters
+				val visits = database.getChapterProgressDao()
+				if (index != 2) {
+					visits.upsert(ChapterProgressEntity(id, first.source, first.url, 0, 3, 0, 12))
+				}
+				if (index == 0) visits.upsert(ChapterProgressEntity(id, second.source, second.url, 0, 5, 0, 12))
+				val marks = when (index) {
+					0 -> mapOf(second.chapterId to false)
+					1 -> mapOf(second.chapterId to true)
+					2 -> emptyMap()
+					else -> mapOf(current.chapterId to false)
+				}
+				appSettings.setChapterReadOverrides(id, marks)
+				visits.upsert(ChapterProgressEntity(id, first.source, first.url, FavouriteSpace.PRIVATE.dbValue, 8, 0, 12))
+				appSettings.setChapterReadOverrides(id, mapOf(second.chapterId to true), FavouriteSpace.PRIVATE)
+				assertMihonFlags(id, patterns[index], FavouriteSpace.NORMAL)
+			}
+			assertEquals(ids.size, mihonExporter.get().export(Uri.fromFile(file)).exportedCount)
+			val exported = GZIPInputStream(file.inputStream()).use {
+				ProtoBuf.decodeFromByteArray(MihonBackup.serializer(), it.readBytes())
+			}
+			for ((index, title) in titles.withIndex()) {
+				val saved = exported.backupManga.single { it.url == title.url }
+				assertEquals(patterns[index], saved.chapters.map { it.read })
+				assertEquals(title.history, saved.history)
+				assertEquals(listOf(0L, 0L, 7L), saved.chapters.map { it.lastPageRead })
+			}
+			database.clearAllTables()
+			ids.forEach { appSettings.setChapterReadOverrides(it, emptyMap()) }
+			manager.restoreBackup(Uri.fromFile(file), options)
+			for ((index, id) in ids.withIndex()) {
+				assertMihonFlags(id, patterns[index], FavouriteSpace.NORMAL)
+				val chapters = database.getChaptersDao().findAll(id)
+				val cursor = checkNotNull(database.getHistoryDao().find(id))
+				assertEquals(chapters.last().chapterId, cursor.chapterId)
+				assertEquals(7, cursor.page)
+				assertEquals(2000L, cursor.updatedAt)
+				assertEquals(mapOf(chapters[1].chapterId to true), appSettings.getChapterReadOverrides(id, FavouriteSpace.PRIVATE))
+			}
+		} finally {
+			File(checkNotNull(uri.path)).delete()
+			file.delete()
+			check(prefs.edit().apply { keys.forEach { remove(it) }; putAll(before) }.commit())
+		}
+	}
+
+	private suspend fun assertMihonFlags(id: Long, expected: List<Boolean>, space: FavouriteSpace) {
+		val cursor = checkNotNull(database.getHistoryDao().find(id))
+		assertEquals(space.dbValue, cursor.space)
+		val chapters = database.getChaptersDao().findAll(id)
+		val manga = checkNotNull(database.getMangaDao().find(id)).toManga(chapters)
+		val visits = database.getChapterProgressDao().findAll(listOf(id), space.dbValue)
+		val rows = MangaDetails(manga).mapChapters(
+			cursor.chapterId, 0, null, emptyList(), false, false,
+			readOverrides = appSettings.getChapterReadOverrides(id, space),
+			progressByKey = visits.associateBy { it.key() },
+		)
+		assertEquals(expected, rows.map { !it.isUnread })
+		val snapshot = FavouriteUnreadCounter(database, appSettings).getSnapshot(listOf(id), true, space)
+		assertEquals(expected.count { !it }, snapshot.getUnreadCountOrNull(id))
+	}
+
+	@Test
+	fun mihonRestoreProtectsNewerLocalProgressAndOtherHistoryOwners() = runTest {
+		val source = 910740000000045L
+		val url = "/fixture/local-progress"
+		val id = mihonMangaId("MIHON_$source", url)
+		val title = MihonBackupManga(
+			source = source, url = url, title = "Local", favorite = false,
+			chapters = listOf(
+				MihonBackupChapter(url = "/1", name = "First", read = true, sourceOrder = 1),
+				MihonBackupChapter(url = "/2", name = "Second"),
+			),
+			history = listOf(MihonBackupHistory("/1", 2000L)),
+		)
+		val uri = writeReportingFixture(MihonBackup(backupManga = listOf(title)))
+		val options = MihonBackupManager.Options(appSettings = false, sourceSettings = false, extensionRepoSettings = false)
+		val manager = mihonBackupManagerProvider.get()
+		val history = database.getHistoryDao()
+		val prefs = PreferenceManager.getDefaultSharedPreferences(InstrumentationRegistry.getInstrumentation().targetContext)
+		val keys = FavouriteSpace.entries.map { chapterReadKey(id, it) }
+		val before = prefs.all.filterKeys { it in keys }
+		try {
+			check(prefs.edit().apply { keys.forEach { remove(it) } }.commit())
+			manager.restoreBackup(uri, options)
+			val (first, second) = database.getChaptersDao().findAll(id)
+			val local = checkNotNull(history.find(id)).copy(updatedAt = 3000L, chapterId = second.chapterId, page = 9)
+			history.upsert(local)
+			val marks = mapOf(first.chapterId to false, 71L to true)
+			appSettings.setChapterReadOverrides(id, marks)
+			val visit = ChapterProgressEntity(id, second.source, second.url, 0, 9, 0, 12)
+			database.getChapterProgressDao().upsert(visit)
+			manager.restoreBackup(uri, options)
+			assertEquals(local, history.find(id))
+			assertEquals(marks, appSettings.getChapterReadOverrides(id))
+			assertMihonFlags(id, listOf(false, true), FavouriteSpace.NORMAL)
+
+			history.upsert(local.copy(updatedAt = 1000L))
+			manager.restoreBackup(uri, options, MihonRestoreTarget.PRIVATE)
+			assertTrue(appSettings.getChapterReadOverrides(id, FavouriteSpace.PRIVATE).isEmpty())
+			assertEquals(local.copy(updatedAt = 1000L), history.find(id))
+			manager.restoreBackup(uri, options)
+			assertMihonFlags(id, listOf(true, false), FavouriteSpace.NORMAL)
+			assertEquals(true, appSettings.getChapterReadOverrides(id)[71L])
+			assertEquals(visit, database.getChapterProgressDao().findAll(listOf(id), 0).single())
+			history.delete(id)
+			val deleted = checkNotNull(history.findIncludingDeleted(id))
+			for (target in MihonRestoreTarget.entries) {
+				manager.restoreBackup(uri, options, target)
+				assertEquals(deleted, history.findIncludingDeleted(id))
+				assertTrue(appSettings.getChapterReadOverrides(id, FavouriteSpace.PRIVATE).isEmpty())
+			}
+			database.clearAllTables()
+			appSettings.setChapterReadOverrides(id, marks)
+			manager.restoreBackup(uri, options, MihonRestoreTarget.PRIVATE)
+			val privateCursor = checkNotNull(history.find(id))
+			manager.restoreBackup(uri, options)
+			assertEquals(privateCursor, history.find(id))
+			assertEquals(marks, appSettings.getChapterReadOverrides(id))
+			assertMihonFlags(id, listOf(true, false), FavouriteSpace.PRIVATE)
+		} finally {
+			File(checkNotNull(uri.path)).delete()
+			check(prefs.edit().apply { keys.forEach { remove(it) }; putAll(before) }.commit())
 		}
 	}
 
@@ -1784,6 +1949,7 @@ class LocalBackupIdentityTest {
 			val options = MihonBackupManager.Options(appSettings = false, sourceSettings = false, extensionRepoSettings = false)
 			mihonBackupManagerProvider.get().restoreBackup(uri, options, MihonRestoreTarget.PRIVATE)
 			assertEquals(mapOf(71L to true), appSettings.getChapterReadOverrides(id))
+			assertMihonFlags(id, listOf(true, false, true), FavouriteSpace.PRIVATE)
 			val second = database.getChaptersDao().findAll(id).single { it.url == "/2" }
 			assertEquals(false, appSettings.getChapterReadOverrides(id, FavouriteSpace.PRIVATE)[second.chapterId])
 		} finally {
