@@ -223,6 +223,15 @@
     <string name="backup_restore">Pencadangan dan pemulihan</string>
     <string name="yesterday">Kemarin</string>
     <string name="restore_backup">Pulihkan dari cadangan</string>
+    <string name="export_to_mihon_done">%1$d judul berhasil diekspor.</string>
+    <string name="export_to_mihon_done_partial">%1$d judul berhasil diekspor. %2$d judul dilewati karena tidak ada ekstensi yang sesuai.</string>
+    <string name="kotatsu_migration_complete">Migrasi selesai</string>
+    <string name="kotatsu_migration_missing_extensions">Untuk membaca manga ini, pasang ekstensi berikut: %1$s</string>
+    <string name="kotatsu_migration_done_all">%1$d manga berhasil dipindahkan ke ekstensi yang sudah terpasang.</string>
+    <string name="kotatsu_migration_done_pending">%1$d dari %2$d manga berhasil dipindahkan. Beberapa manga memerlukan ekstensi tambahan agar bisa dibaca. Pasang ekstensi berikut di bagian “Disarankan untuk koleksi Anda” di Toko Ekstensi:\n\n%3$s</string>
+    <string name="extensions_to_install_title">Pasang ekstensi</string>
+    <string name="extensions_to_install_message">Cadangan Anda menggunakan sumber berikut. Pasang ekstensi yang sesuai di bagian “Disarankan untuk koleksi Anda” di Toko Ekstensi:\n\n%1$s</string>
+    <string name="backup_include_source_settings">Pengaturan sumber</string>
     <string name="file_not_found">Berkas tidak ditemukan</string>
     <string name="preparing_">Mempersiapkan…</string>
     <string name="text_clear_updates_feed_prompt">Bersihkan semua riwayat pembaruan secara permanen\?</string>

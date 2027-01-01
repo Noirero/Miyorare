@@ -1,5 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="downloads_remove_dialog_title">Hapus unduhan</string>
+    <string name="downloads_remove_dialog_prompt">Apakah Anda juga ingin menghapus berkas manga yang dipilih?</string>
+    <string name="downloads_remove_list_only">Hapus dari daftar saja</string>
+    <string name="downloads_remove_list_only_description">Manga tidak lagi muncul di daftar Unduhan. Berkasnya tetap tersimpan di perangkat ini.</string>
+    <string name="downloads_remove_with_files">Hapus dari daftar beserta berkasnya</string>
+    <string name="downloads_remove_with_files_description">Berkas unduhan manga yang dipilih juga akan dihapus dari perangkat ini.</string>
+    <string name="downloads_remove_files_confirm_title">Hapus berkas unduhan?</string>
+    <string name="downloads_remove_files_confirm_message">Berkas unduhan manga yang dipilih akan dihapus dari perangkat ini. Tindakan ini tidak dapat dibatalkan.</string>
+    <string name="downloads_remove_none">Tidak ada grup unduhan yang dihapus.</string>
+    <string name="downloads_remove_count_list">%1$d grup unduhan dihapus dari daftar.</string>
+    <string name="downloads_remove_count_with_files">%1$d grup unduhan dihapus beserta berkasnya.</string>
+    <string name="downloads_remove_skipped_active">%1$d grup unduhan tetap disimpan karena masih aktif.</string>
+    <string name="downloads_remove_skipped_unavailable">%1$d grup unduhan lainnya tetap disimpan karena tidak tersedia.</string>
     <string name="downloads_remove_unverified">Penghapusan aman tidak dapat diverifikasi: %1$d. Gunakan hapus dari daftar saja untuk membersihkan riwayat tanpa menghapus berkas.</string>
     <string name="downloads_remove_missing_file">Berkas hilang atau tidak tersedia: %1$d. Periksa folder unduhan asalnya.</string>
     <string name="downloads_remove_failed">Penghapusan gagal: %1$d. Periksa akses penyimpanan dan riwayat tersisa sebelum mencoba lagi.</string>
