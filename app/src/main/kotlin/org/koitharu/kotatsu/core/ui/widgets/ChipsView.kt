@@ -37,7 +37,11 @@ import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.ui.MiyorareViewPalette
 import org.koitharu.kotatsu.core.ui.controlRipple
 import org.koitharu.kotatsu.core.ui.controlTint
+import org.koitharu.kotatsu.core.ui.explicitPrivateViewPaletteFromPreferences
 import org.koitharu.kotatsu.core.ui.image.ChipIconTarget
+import org.koitharu.kotatsu.core.ui.warningTagColors
+import androidx.compose.ui.graphics.Color as ComposeColor
+import androidx.compose.ui.graphics.toArgb
 import org.koitharu.kotatsu.core.util.ext.enqueueWith
 import org.koitharu.kotatsu.core.util.ext.getThemeColor
 import org.koitharu.kotatsu.core.util.ext.setProgressIcon
@@ -82,6 +86,13 @@ class ChipsView @JvmOverloads constructor(
 	var onChipLongClickListener: OnChipLongClickListener? = null
 
 	// Only filter rows opt in. Collection chips and explicit model tints keep their own styling.
+	internal var translucentFilter = false
+		set(value) {
+			if (field == value) return
+			field = value
+			// Drawable style is fixed at construction. Rebind only if the surface policy changed.
+			removeAllViews()
+		}
 	internal var filterPalette: MiyorareViewPalette? = null
 
 	// Cover accent shared from the details page; recolors the checked chip to match the rest of the UI.
@@ -220,7 +231,8 @@ class ChipsView @JvmOverloads constructor(
 		private var defaultGravity = Gravity.CENTER_VERTICAL
 
 		init {
-			val drawable = ChipDrawable.createFromAttributes(context, null, 0, chipStyle)
+			val style = if (translucentFilter) R.style.Widget_Kotatsu_Chip_SurfaceFilter else chipStyle
+			val drawable = ChipDrawable.createFromAttributes(context, null, 0, style)
 			setChipDrawable(drawable)
 			defaultCloseIconTint = closeIconTint
 			defaultRippleColor = rippleColor
@@ -246,6 +258,7 @@ class ChipsView @JvmOverloads constructor(
 
 		fun bind(model: ChipModel) {
 			if (this.model == model) {
+				if (model.tint == R.color.warning) applyAccent()
 				return
 			}
 			this.model = model
@@ -288,7 +301,7 @@ class ChipsView @JvmOverloads constructor(
 			if (model.tint == 0) {
 				chipStrokeColor = defaultStrokeColor
 				setTextColor(defaultTextColor)
-			} else {
+			} else if (model.tint != R.color.warning) {
 				val tint = ContextCompat.getColorStateList(context, model.tint)
 				chipStrokeColor = tint
 				setTextColor(tint)
@@ -318,7 +331,19 @@ class ChipsView @JvmOverloads constructor(
 				closeIconTint = defaultCloseIconTint
 				rippleColor = defaultRippleColor
 			}
-			if (palette != null && accent == null && model?.tint == 0) {
+			if (model?.tint == R.color.warning) {
+				val active = palette ?: context.explicitPrivateViewPaletteFromPreferences()
+				val colors = warningTagColors(
+					ComposeColor(active?.surface ?: context.getThemeColor(materialR.attr.colorSurface)),
+					ComposeColor(active?.onSurface ?: context.getThemeColor(materialR.attr.colorOnSurface)),
+					ComposeColor(context.getColor(R.color.miyorare_palette_warning)),
+				)
+				val ink = ColorStateList.valueOf(colors.text.toArgb())
+				chipBackgroundColor = ColorStateList.valueOf(colors.fill.toArgb())
+				chipStrokeColor = ink
+				setTextColor(ink)
+				checkedIconTint = ink
+			} else if (palette != null && accent == null && model?.tint == 0) {
 				chipBackgroundColor = palette.controlTint(Color.TRANSPARENT, palette.primaryContainer, 31)
 				val foreground = palette.controlTint(palette.onSurfaceVariant, palette.onPrimaryContainer)
 				setTextColor(foreground)

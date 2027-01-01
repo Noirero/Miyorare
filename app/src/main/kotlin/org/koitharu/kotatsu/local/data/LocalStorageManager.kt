@@ -96,6 +96,10 @@ class LocalStorageManager @Inject constructor(
 		getConfiguredStorageDirs()
 	}
 
+	/** Absence checks must include saved locations even when settings hides an offline card. */
+	internal suspend fun scanRoots(): Set<File> = getConfiguredDirs() + settings.configuredMangaDirectories +
+		FavouriteSpace.entries.flatMap { downloadDestinationStore.readableRoots(it) }
+
 	suspend fun getWriteableDirs(): List<File> = runInterruptible(Dispatchers.IO) {
 		getConfiguredStorageDirs()
 			.filter { it.isWriteable() }

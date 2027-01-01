@@ -5,6 +5,7 @@ import android.graphics.Canvas
 import android.util.AttributeSet
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.widget.ImageView
 import androidx.annotation.ColorInt
 import androidx.core.view.isVisible
@@ -32,6 +33,32 @@ class LoadingIndicatorSwipeRefreshLayout @JvmOverloads constructor(
 		context.normalChoicePalette()?.let { setIndicatorColor(it.primary) }
 	}
 	private var pauseIdleIndicator = false
+	internal var categoryPullAllowed: (() -> Boolean)? = null
+	private var downX = 0f
+	private var downY = 0f
+	private var blockedPull = false
+
+	override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+		categoryPullAllowed?.let { allowed ->
+			when (ev.actionMasked) {
+				MotionEvent.ACTION_DOWN -> {
+					downX = ev.x
+					downY = ev.y
+					blockedPull = !allowed() || super.canChildScrollUp()
+				}
+				MotionEvent.ACTION_MOVE -> {
+					val dx = kotlin.math.abs(ev.x - downX)
+					if (dx > ViewConfiguration.get(context).scaledTouchSlop && dx > kotlin.math.abs(ev.y - downY)) {
+						blockedPull = true
+					}
+				}
+			}
+		}
+		return super.dispatchTouchEvent(ev)
+	}
+
+	override fun canChildScrollUp(): Boolean =
+		(categoryPullAllowed != null && (blockedPull || categoryPullAllowed?.invoke() != true)) || super.canChildScrollUp()
 
 	// When true, syncIndicator() keeps the indicator hidden even if the native circle
 	// is still marked VISIBLE (i.e. stuck after a cancelled drag). Reset when a new

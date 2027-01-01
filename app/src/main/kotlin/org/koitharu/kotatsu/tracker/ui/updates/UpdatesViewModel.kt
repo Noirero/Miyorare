@@ -18,6 +18,7 @@ import org.koitharu.kotatsu.core.prefs.observeAsFlow
 import org.koitharu.kotatsu.core.ui.model.DateTimeAgo
 import org.koitharu.kotatsu.core.util.ext.calculateTimeAgo
 import org.koitharu.kotatsu.core.util.ext.onFirst
+import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.list.domain.ListFilterOption
 import org.koitharu.kotatsu.list.domain.MangaListMapper
 import org.koitharu.kotatsu.list.domain.QuickFilterListener
@@ -81,7 +82,7 @@ class UpdatesViewModel @Inject constructor(
 
 	init {
 		launchJob(Dispatchers.Default) {
-			repository.gc()
+			repository.gcNormal()
 		}
 	}
 
@@ -91,7 +92,7 @@ class UpdatesViewModel @Inject constructor(
 
 	fun remove(ids: Set<Long>) {
 		launchJob(Dispatchers.Default) {
-			repository.clearUpdates(ids)
+			repository.clearUpdates(ids, FavouriteSpace.NORMAL)
 		}
 	}
 

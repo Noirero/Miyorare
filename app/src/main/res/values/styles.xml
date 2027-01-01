@@ -226,6 +226,11 @@
 
 	<style name="Widget.Kotatsu.Chip.Filter" parent="Widget.Material3.Chip.Filter" />
 
+	<!-- Draw the wallpaper underneath the native chip, including its otherwise opaque base. -->
+	<style name="Widget.Kotatsu.Chip.SurfaceFilter" parent="Widget.Kotatsu.Chip.Filter">
+		<item name="chipSurfaceColor">@android:color/transparent</item>
+	</style>
+
 	<style name="Widget.Kotatsu.Chip.Assist" parent="Widget.Material3.Chip.Assist" />
 
 	<style name="Widget.Kotatsu.Chip.Dropdown" parent="Widget.Material3.Chip.Assist">

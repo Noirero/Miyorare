@@ -62,7 +62,7 @@ class LocalChaptersRemoveService : CoroutineIntentService() {
 		)
 		powerManager.withPartialWakeLock(TAG) {
 			val mangaWithChapters = if (manga.isLocal) {
-				localMangaRepository.getDetails(manga)
+				localMangaRepository.getDetails(manga, favouriteSpace)
 			} else {
 				// ParcelableManga deliberately omits chapters. Reload the canonical remote snapshot,
 				// then resolve the physical copy inside the space that launched the action. Without
@@ -82,7 +82,7 @@ class LocalChaptersRemoveService : CoroutineIntentService() {
 				}
 				saved.manga
 			}
-			localMangaRepository.deleteChapters(mangaWithChapters, chaptersIds)
+			localMangaRepository.deleteChapters(mangaWithChapters, chaptersIds, favouriteSpace)
 		}
 	}
 

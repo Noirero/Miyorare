@@ -1,5 +1,6 @@
 package org.koitharu.kotatsu.backup.local.data.model
 
+import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import org.koitharu.kotatsu.BuildConfig
@@ -16,6 +17,8 @@ import org.koitharu.kotatsu.history.data.HistoryEntity
 import org.koitharu.kotatsu.history.data.HistoryWithManga
 import org.koitharu.kotatsu.readerjourney.data.ReaderJourneyAchievementEntity
 import org.koitharu.kotatsu.readerjourney.data.ReaderJourneyChapterEntity
+import org.koitharu.kotatsu.readerjourney.domain.ReaderAchievementId
+import org.koitharu.kotatsu.readerjourney.domain.ReaderJourneyRules
 import org.koitharu.kotatsu.scrobbling.common.data.ScrobblingEntity
 import org.koitharu.kotatsu.stats.data.StatsEntity
 import org.koitharu.kotatsu.sync.data.model.SyncFeedEntry
@@ -258,6 +261,8 @@ class HistoryBackup(
 	@SerialName("percent") val percent: Float = 0f,
 	@SerialName("chapters") val chaptersCount: Int = 0,
 	@SerialName("manga") val manga: MangaBackup,
+	// Legacy rows omit space. Preserve explicit claims for validation, never emit a new default.
+	@EncodeDefault(EncodeDefault.Mode.NEVER) @SerialName("space") val space: Int? = 0,
 ) {
 
 	constructor(entity: HistoryWithManga) : this(
@@ -270,6 +275,7 @@ class HistoryBackup(
 		percent = entity.history.percent,
 		chaptersCount = entity.history.chaptersCount,
 		manga = MangaBackup(MangaWithTags(entity.manga, entity.tags)),
+		space = entity.history.space,
 	)
 
 	fun toEntity() = HistoryEntity(
@@ -282,6 +288,7 @@ class HistoryBackup(
 		percent = percent,
 		deletedAt = 0L,
 		chaptersCount = chaptersCount,
+		space = space ?: -1,
 	)
 }
 
@@ -345,6 +352,7 @@ class StatsBackup(
 	@SerialName("duration") val duration: Long,
 	@SerialName("pages") val pages: Int,
 	@SerialName("chapters") val chapters: Int = 0,
+	@SerialName("normal_v57") val verifiedNormal: Boolean = false,
 ) {
 
 	constructor(entity: StatsEntity) : this(
@@ -353,6 +361,7 @@ class StatsBackup(
 		duration = entity.duration,
 		pages = entity.pages,
 		chapters = entity.chapters,
+		verifiedNormal = entity.verifiedNormal,
 	)
 
 	fun toEntity() = StatsEntity(
@@ -361,9 +370,13 @@ class StatsBackup(
 		duration = duration,
 		pages = pages,
 		chapters = chapters,
+		verifiedNormal = verifiedNormal,
 	)
 }
 
+
+@Serializable
+internal class LegacyJourneyBackup(val carriedXp: Long, val chapters: List<ReaderJourneyBackup>)
 
 @Serializable
 class ReaderJourneyBackup(
@@ -375,6 +388,8 @@ class ReaderJourneyBackup(
 	@SerialName("awarded_xp") val awardedXp: Long,
 	@SerialName("first_completed_at") val firstCompletedAt: Long,
 	@SerialName("last_completed_at") val lastCompletedAt: Long,
+	@SerialName("normal_v57") val verifiedNormal: Boolean = false,
+	@SerialName("prior_keys") val priorKeys: String = "",
 ) {
 
 	constructor(entity: ReaderJourneyChapterEntity) : this(
@@ -386,7 +401,21 @@ class ReaderJourneyBackup(
 		awardedXp = entity.awardedXp,
 		firstCompletedAt = entity.firstCompletedAt,
 		lastCompletedAt = entity.lastCompletedAt,
-	)
+		verifiedNormal = entity.space == ReaderJourneyChapterEntity.NORMAL,
+		priorKeys = entity.priorKeys,
+	) {
+		require(entity.space != ReaderJourneyChapterEntity.PRIVATE)
+	}
+
+	fun isValid(): Boolean {
+		if (priorKeys.isNotEmpty() && priorKeys.split(',').any { key ->
+				key.length != 64 || key.any { it !in '0'..'9' && it !in 'a'..'f' }
+			}) return false
+		if (completionCount !in 1..(1 + ReaderJourneyRules.MAX_REREAD_AWARDS) || readingUnits < 0) return false
+		val maxBase = if (isNovel) ReaderJourneyRules.novelCompletionXp(readingUnits) else ReaderJourneyRules.MANGA_COMPLETION_XP
+		val maxXp = maxBase + (completionCount - 1) * ReaderJourneyRules.REREAD_XP
+		return awardedXp in 1L..maxXp.toLong() && firstCompletedAt >= 0 && lastCompletedAt >= 0
+	}
 
 	fun toEntity() = ReaderJourneyChapterEntity(
 		mangaId = mangaId,
@@ -397,6 +426,8 @@ class ReaderJourneyBackup(
 		awardedXp = awardedXp,
 		firstCompletedAt = firstCompletedAt,
 		lastCompletedAt = lastCompletedAt,
+		space = if (verifiedNormal) ReaderJourneyChapterEntity.NORMAL else ReaderJourneyChapterEntity.LEGACY,
+		priorKeys = priorKeys,
 	)
 }
 
@@ -405,16 +436,21 @@ class ReaderJourneyBackup(
 class ReaderAchievementBackup(
 	@SerialName("achievement_id") val achievementId: String,
 	@SerialName("unlocked_at") val unlockedAt: Long,
+	@SerialName("normal_v57") val verifiedNormal: Boolean = false,
 ) {
 
 	constructor(entity: ReaderJourneyAchievementEntity) : this(
 		achievementId = entity.achievementId,
 		unlockedAt = entity.unlockedAt,
+		verifiedNormal = entity.verifiedNormal,
 	)
+
+	fun canShare(): Boolean = verifiedNormal && unlockedAt >= 0 && ReaderAchievementId.entries.any { it.name == achievementId }
 
 	fun toEntity() = ReaderJourneyAchievementEntity(
 		achievementId = achievementId,
 		unlockedAt = unlockedAt,
+		verifiedNormal = verifiedNormal,
 	)
 }
 

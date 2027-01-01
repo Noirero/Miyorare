@@ -12,13 +12,15 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.plus
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.model.getLanguageCode
-import org.koitharu.kotatsu.core.model.isNovelContent
+import org.koitharu.kotatsu.local.data.visibleLocalItems
 import org.koitharu.kotatsu.core.parser.MangaDataRepository
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.prefs.ListMode
@@ -27,7 +29,6 @@ import org.koitharu.kotatsu.core.prefs.observeAsFlow
 import org.koitharu.kotatsu.details.data.DetailsNavigationCache
 import org.koitharu.kotatsu.favourites.data.EXTRA_FAVOURITE_SPACE
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
-import org.koitharu.kotatsu.favourites.domain.FavouriteContentType
 import org.koitharu.kotatsu.favourites.domain.FavouriteContentTypeStore
 import org.koitharu.kotatsu.favourites.domain.FavouriteDisplayPreferences
 import org.koitharu.kotatsu.favourites.domain.FavouriteUnreadCounter
@@ -38,7 +39,6 @@ import org.koitharu.kotatsu.favourites.domain.debounceFavouritesSearch
 import org.koitharu.kotatsu.favourites.ui.container.FavouritesContainerFragment
 import org.koitharu.kotatsu.list.domain.MangaListMapper
 import org.koitharu.kotatsu.list.ui.MangaListViewModel
-import org.koitharu.kotatsu.list.ui.model.EmptyState
 import org.koitharu.kotatsu.list.ui.model.ListModel
 import org.koitharu.kotatsu.list.ui.model.ListHeader
 import org.koitharu.kotatsu.list.ui.model.LoadingState
@@ -84,8 +84,8 @@ class LocalFavouritesListViewModel @Inject constructor(
 	}
 	private val limit = MutableStateFlow(LOCAL_SEARCH_PAGE_SIZE)
 	private var detailsPrefetchJob: Job? = null
-	private var lastSearchQuery = FavouritesContainerFragment.searchQuery.value.trim()
-	private val searchQuery = FavouritesContainerFragment.searchQuery
+	private var lastSearchQuery = FavouritesContainerFragment.queryFor(favouriteSpace).value.trim()
+	private val searchQuery = FavouritesContainerFragment.queryFor(favouriteSpace)
 		.debounceFavouritesSearch()
 		.onEach { query ->
 			if (query != lastSearchQuery) {
@@ -99,8 +99,18 @@ class LocalFavouritesListViewModel @Inject constructor(
 			lastSearchQuery,
 		)
 
-	override val listMode = settings.observeAsFlow(AppSettings.KEY_LIST_MODE_FAVORITES) { favoritesListMode }
-		.stateIn(viewModelScope + Dispatchers.Default, SharingStarted.Eagerly, settings.favoritesListMode)
+	private val shelfType = contentTypeStore.selectedType(favouriteSpace)
+	private val displayOptions = combine(shelfType, displayPreferences.state(favouriteSpace)) { type, state ->
+		state.getValue(type)
+	}.distinctUntilChanged()
+
+	private val initialDisplay = displayPreferences.current(shelfType.value, favouriteSpace)
+	override val listMode = displayOptions.map { it.localListMode }
+		.stateIn(viewModelScope, SharingStarted.Eagerly, initialDisplay.localListMode)
+	override val gridScale = displayOptions.map { it.localGridSize / 100f }
+		.stateIn(viewModelScope, SharingStarted.Eagerly, initialDisplay.localGridSize / 100f)
+	override val gridColumns = displayOptions.map { it.localGridColumns }
+		.stateIn(viewModelScope, SharingStarted.Eagerly, initialDisplay.localGridColumns)
 
 	val pinnedIds: StateFlow<List<Long>> = settings.observeAsFlow(
 		AppSettings.KEY_FAVORITES_PINNED + pinnedPreferenceId,
@@ -110,19 +120,14 @@ class LocalFavouritesListViewModel @Inject constructor(
 		settings.getPinnedFavourites(pinnedPreferenceId),
 	)
 
-	private val displayOptions = combine(
-		contentTypeStore.selectedType,
-		displayPreferences.state,
-	) { type, state ->
-		state.getValue(if (favouriteSpace == FavouriteSpace.NORMAL) FavouriteContentType.MANGA else type)
-	}.distinctUntilChanged()
-
 	private val pagingState = combine(pinnedIds, limit) { pinned, pageLimit -> pinned to pageLimit }
 
 	private val localItemsWithSkipped = combine(
-		localFavouritesRepository.items(favouriteSpace),
+		localFavouritesRepository.shelfEntries(favouriteSpace),
 		localFavouritesRepository.skippedFolderCount(favouriteSpace),
-	) { items, skipped -> items to skipped }
+		contentTypeStore.shelfFilter(favouriteSpace),
+		settings.observeAsFlow(AppSettings.KEY_DISABLE_NSFW) { isNsfwContentDisabled },
+	) { items, skipped, filter, hideNsfw -> Triple(items, skipped, filter to hideNsfw) }
 
 	override val content = combine(
 		localItemsWithSkipped,
@@ -130,10 +135,13 @@ class LocalFavouritesListViewModel @Inject constructor(
 		searchQuery,
 		pagingState,
 		displayOptions,
-	) { itemsWithSkipped, mode, query, paging, display ->
-		val (items, skippedFolders) = itemsWithSkipped
+	) { itemsWithSkipped, _, query, paging, display ->
+		val mode = display.localListMode
+		val (items, skippedFolders, visibility) = itemsWithSkipped
+		val (filter, hideNsfw) = visibility
 		val (pinned, pageLimit) = paging
-		val searched = searchMatcher.filter(items.skipNsfwIfNeeded(), query)
+		val matching = items.visibleLocalItems(filter, hideNsfw)
+		val searched = searchMatcher.filter(matching, query)
 		val pinnedSet = pinned.toHashSet()
 		val ordered = if (pinnedSet.isEmpty()) {
 			searched
@@ -158,20 +166,7 @@ class LocalFavouritesListViewModel @Inject constructor(
 				} else {
 					null
 				},
-				EmptyState(
-					icon = R.drawable.ic_empty_favourites,
-					textPrimary = if (query.isBlank()) {
-						R.string.text_empty_holder_primary
-					} else {
-						R.string.nothing_found
-					},
-					textSecondary = if (query.isBlank()) {
-						R.string.favourites_category_empty
-					} else {
-						R.string.text_empty_holder_secondary_filtered
-					},
-					actionStringRes = 0,
-				),
+				if (query.isBlank()) FavouriteEmptyReason.SHELF.row().forShelf(filter) else FavouriteEmptyReason.SEARCH.row(),
 			)
 		} else {
 			val visible = ordered.take(pageLimit)
@@ -179,12 +174,13 @@ class LocalFavouritesListViewModel @Inject constructor(
 				(mode == ListMode.GRID || mode == ListMode.COVER_ONLY)
 			val libraryIds = if (usePermanentStatus) favouritesRepository.getMemberships(favouriteSpace)
 				.mapTo(HashSet()) { it.mangaId } else emptySet()
-			prefetchDetailsSnapshots(visible)
+			val novelIds = items.asSequence().filter { it.isNovel }.map { it.manga.id }.toHashSet()
+			prefetchDetailsSnapshots(visible, novelIds)
 			val cardSnapshot = unreadCounter.getSnapshot(
 				mangaIds = visible.map { it.id },
 				includeUnread = display.showUnread || settings.progressIndicatorMode == org.koitharu.kotatsu.core.prefs.ProgressIndicatorMode.CHAPTERS_READ,
 				space = favouriteSpace,
-                legacyNovelIds = visible.asSequence().filter { it.isNovelContent }.map { it.id }.toSet(),
+                legacyNovelIds = visible.asSequence().filter { it.id in novelIds }.map { it.id }.toSet(),
 			)
 			ArrayList<ListModel>(visible.size).also { result ->
 				mangaListMapper.toListModelList(
@@ -192,6 +188,7 @@ class LocalFavouritesListViewModel @Inject constructor(
 					manga = visible,
 					mode = mode,
 					flags = MangaListMapper.NO_FAVORITE or MangaListMapper.NO_PROGRESS or MangaListMapper.NO_COUNTER,
+					space = favouriteSpace,
 				)
 				if (skippedFolders > 0) {
 					result.add(
@@ -275,6 +272,11 @@ class LocalFavouritesListViewModel @Inject constructor(
 	private fun String.isLocalFolderName(): Boolean =
 		equals("local", ignoreCase = true) || equals("lokal", ignoreCase = true)
 
+	internal suspend fun categoryRefreshIds(): Set<Long> {
+		val (items, _, visibility) = localItemsWithSkipped.first()
+		return items.visibleLocalItems(visibility.first, visibility.second).mapTo(LinkedHashSet()) { it.id }
+	}
+
 	override fun onRefresh() {
 		launchLoadingJob(Dispatchers.IO) {
 			localFavouritesRepository.refresh(favouriteSpace)
@@ -293,21 +295,16 @@ class LocalFavouritesListViewModel @Inject constructor(
 		settings.setPinnedFavourites(pinnedPreferenceId, updated)
 	}
 
-	private fun prefetchDetailsSnapshots(items: List<Manga>) {
-		val missing = items.filterNot { detailsNavigationCache.containsLocalManga(it.id) }
+	private fun prefetchDetailsSnapshots(items: List<Manga>, novelIds: Set<Long>) {
+		if (favouriteSpace == FavouriteSpace.PRIVATE) return
+		val missing = items.filterNot { it.id in novelIds || detailsNavigationCache.getLocalManga(it, favouriteSpace) != null }
 		if (missing.isEmpty()) return
 		detailsPrefetchJob?.cancel()
 		detailsPrefetchJob = viewModelScope.launch(Dispatchers.IO) {
 			val snapshots = missing.mapNotNull { item ->
-				if (item.isNovelContent) {
-					// Local EPUB collections can contain hundreds of chapter archives. Keep the lightweight
-					// list item in the navigation cache and parse the book only after the user opens it.
-					item
-				} else {
-					runCatchingCancellable { localMangaRepository.getDetails(item) }.getOrNull()
-				}
+				runCatchingCancellable { localMangaRepository.getDetails(item, favouriteSpace) }.getOrNull()
 			}
-			detailsNavigationCache.putLocalAll(snapshots)
+			detailsNavigationCache.putLocalAll(snapshots, favouriteSpace)
 		}
 	}
 }

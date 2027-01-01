@@ -1,0 +1,93 @@
+package org.koitharu.kotatsu.sync.domain
+
+import kotlinx.serialization.json.Json
+import org.koitharu.kotatsu.backup.local.data.normalAppSettings
+import org.koitharu.kotatsu.core.prefs.CHAPTER_READ_PREFIX
+import org.koitharu.kotatsu.core.prefs.isNormalChapterReadKey
+import org.koitharu.kotatsu.sync.data.model.SyncConfig
+import org.koitharu.kotatsu.sync.data.model.SyncFavouriteDeletion
+import org.koitharu.kotatsu.sync.data.model.SyncSnapshot
+
+internal fun SyncSnapshot.normalFeedOnly(blocked: Set<Long> = emptySet()): SyncSnapshot {
+	val logs = feed.filter { schemaVersion == SyncSnapshot.SCHEMA_VERSION && it.isNormal() && it.mangaId !in blocked }
+	val counters = tracks.filter { schemaVersion == SyncSnapshot.SCHEMA_VERSION && it.isNormal() && it.mangaId !in blocked }
+	return if (logs.size == feed.size && counters.size == tracks.size) this else copy(feed = logs, tracks = counters)
+}
+
+/** Restore deletion keys before category remapping, conflict resolution and retention checks. */
+internal fun SyncSnapshot.expandFavouriteDeletions(): SyncSnapshot {
+	if (favouriteDeletions.isEmpty()) return this
+	return copy(
+		favourites = SyncMerger.mergeFavourites(favourites, favouriteDeletions.map { it.asFavourite() }),
+		favouriteDeletions = emptyList(),
+	)
+}
+
+/** Even a device with no Private titles can receive Private settings from an older build. */
+internal fun SyncSnapshot.normalConfigOnly(ids: Set<Long>): SyncSnapshot {
+	val old = config ?: return this
+	val settings = old.settings.normalAppSettings(ids)
+	val prefs = old.mangaPrefs.filterNot { it.mangaId in ids }
+	if (settings == old.settings && prefs.size == old.mangaPrefs.size) return this
+	return copy(config = SyncConfig(old.revision, settings, old.readerGrid, old.sourceSettings, prefs))
+}
+
+/** Keep the original instance when the remote file needs no privacy rewrite. */
+internal fun SyncSnapshot.scrubPrivateOnly(ids: Set<Long>, privateCache: Set<Long> = emptySet()): SyncSnapshot {
+	val normal = normalJourneyOnly(ids, privateCache).normalConfigOnly(ids)
+	if (ids.isEmpty()) return normal
+	var redacted = false
+	val memberships = favourites.mapNotNull { row ->
+		when {
+			row.manga == null -> row
+			row.mangaId !in ids && row.manga.id !in ids -> row
+			row.deletedAt <= 0 -> null
+			else -> {
+				redacted = true
+				row.copy(sortKey = 0, isPinned = false, createdAt = 0, manga = null)
+			}
+		}
+	}
+	val progress = history.filterNot { it.mangaId in ids || it.manga.id in ids }
+	val marks = bookmarks.filterNot { it.manga.id in ids || it.bookmarks.any { mark -> mark.mangaId in ids } }
+	val links = scrobblings.filterNot { it.mangaId in ids }
+	val tracking = tracks.filterNot { it.mangaId in ids || it.manga.id in ids }
+	val logs = feed.filterNot { it.mangaId in ids || it.manga.id in ids }
+	if (!redacted && memberships.size == favourites.size && progress.size == history.size &&
+		marks.size == bookmarks.size && links.size == scrobblings.size && tracking.size == tracks.size &&
+		logs.size == feed.size
+	) return normal
+	return normal.copy(
+		favourites = memberships, history = progress, bookmarks = marks, scrobblings = links,
+		tracks = tracking, feed = logs,
+	)
+}
+
+internal fun SyncSnapshot.forDrive(): SyncSnapshot {
+	val partitioned = partitionFavouriteDeletions()
+	val old = partitioned.config ?: return partitioned
+	val settings = old.settings.filterKeys { key ->
+		!key.startsWith(CHAPTER_READ_PREFIX) || key.isNormalChapterReadKey()
+	}
+	if (settings.size == old.settings.size) return partitioned
+	return partitioned.copy(config = SyncConfig(old.revision, settings, old.readerGrid, old.sourceSettings, old.mangaPrefs))
+}
+
+/** Keep remote flags visible during comparison so a stale Private key forces a clean upload. */
+internal fun SyncSnapshot.partitionFavouriteDeletions(): SyncSnapshot {
+	if (favourites.none { it.manga == null }) return this
+	return copy(
+		favourites = favourites.filter { it.manga != null },
+		favouriteDeletions = favouriteDeletions + favourites.mapNotNull {
+			if (it.manga == null) SyncFavouriteDeletion(it.mangaId, it.categoryId, it.deletedAt) else null
+		},
+	)
+}
+
+internal fun Json.encodeDrivePayload(
+	snapshot: SyncSnapshot,
+	privateOnly: Set<Long>,
+	privateCache: Set<Long> = emptySet(),
+): ByteArray = encodeToString(
+	SyncSnapshot.serializer(), snapshot.normalFeedOnly(privateOnly).scrubPrivateOnly(privateOnly, privateCache).forDrive(),
+).encodeToByteArray()

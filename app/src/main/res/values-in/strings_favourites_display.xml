@@ -1,5 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+	<string name="favourites_automatic_columns">Sesuaikan jumlah kolom dengan lebar layar</string>
+	<string name="favourites_layout_normal">Normal · %1$s</string>
+	<string name="favourites_layout_private">Private · %1$s</string>
+	<string name="favourites_layout_save_failed">Tampilan Private gagal disimpan. Perubahan mungkin hilang saat aplikasi dimulai ulang.</string>
 	<string name="favourites_items_per_row">Item per baris</string>
 	<string name="favourites_card_information">Informasi pada kartu</string>
 	<string name="favourites_show_downloaded">Diunduh</string>
@@ -12,4 +16,13 @@
 	<string name="favourites_show_category_counts">Tampilkan jumlah item</string>
 	<string name="favourites_category_selector">Kategori: %1$s</string>
 	<string name="favourites_category_selector_with_count">Kategori: %1$s • %2$d</string>
+	<string name="favourites_shelf_title">Tampilkan di Disukai</string>
+	<string name="favourites_shelf_both">Keduanya</string>
+	<string name="favourites_shelf_manga">Manga saja</string>
+	<string name="favourites_shelf_novel">Novel saja</string>
+	<string name="favourites_shelf_summary">Keduanya menampilkan dua tab terpisah. Di Lokal, kedua jenis tampil bersama. Jika memilih satu jenis, angka kategori mengikuti pilihan itu. Tiap judul dalam grup dihitung terpisah.</string>
+	<string name="favourites_tab_manga">Tab Manga</string>
+	<string name="favourites_tab_novel">Tab Novel</string>
+	<string name="favourites_shelf_empty_manga">Tidak ada manga yang cocok di sini. Pilih Keduanya di Opsi daftar untuk membuka kedua tab.</string>
+	<string name="favourites_shelf_empty_novel">Tidak ada novel yang cocok di sini. Pilih Keduanya di Opsi daftar untuk membuka kedua tab.</string>
 </resources>

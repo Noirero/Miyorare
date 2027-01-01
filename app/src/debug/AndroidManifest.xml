@@ -16,18 +16,6 @@
             android:exported="false"
             android:isolatedProcess="true"
             android:process=":vpn_transport_probe" />
-        <!-- VPN ownership must be in the instrumented UID. Only the emulator test enables
-             this component temporarily. It never starts or establishes a VPN on its own. -->
-        <service
-            android:name="org.koitharu.kotatsu.core.network.vpn.VpnTestHost"
-            android:enabled="false"
-            android:exported="false"
-            android:permission="android.permission.BIND_VPN_SERVICE">
-            <intent-filter>
-                <action android:name="android.net.VpnService" />
-            </intent-filter>
-            <meta-data android:name="android.net.VpnService.SUPPORTS_ALWAYS_ON" android:value="false" />
-        </service>
         <activity
             android:name="org.koitharu.kotatsu.tsuki.GlobalValidationActivity"
             android:enabled="${globalValidationEnabled}"
@@ -41,21 +29,6 @@
         <activity
             android:name="org.koitharu.kotatsu.main.ui.MainActivity"
             android:theme="@style/Theme.Miyorare.Splash" />
-        <activity
-            android:name="org.koitharu.kotatsu.sync.ui.BrowserDriveAuthCallbackActivity"
-            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
-            android:excludeFromRecents="true"
-            android:exported="true"
-            android:launchMode="singleTop"
-            android:noHistory="true"
-            android:theme="@style/Theme.Kotatsu.Transparent">
-            <intent-filter>
-                <action android:name="android.intent.action.VIEW" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="miyorare" android:host="google-drive-auth" />
-            </intent-filter>
-        </activity>
     </application>
 
 </manifest>

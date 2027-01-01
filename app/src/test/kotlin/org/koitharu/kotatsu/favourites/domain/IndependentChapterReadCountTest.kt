@@ -8,6 +8,25 @@ import org.koitharu.kotatsu.history.data.HistoryEntity
 import org.koitharu.kotatsu.core.prefs.ProgressIndicatorMode.CHAPTERS_READ
 
 class IndependentChapterReadCountTest {
+    @Test fun refreshedWindowMatchesFullSnapshotAfterHistoryAndChapterRemoval() {
+        val first = HistoryEntity(37L, 1, 2, 201L, 0, 0f, 0.1f, 0L, 10)
+        val second = first.copy(mangaId = 38L)
+        val old = FavouriteUnreadCounter.Snapshot(
+            mapOf(37L to first, 38L to second), mapOf(37L to 9, 38L to 9),
+            setOf(37L, 38L), mapOf(37L to 1, 38L to 1), mapOf(37L to 10, 38L to 10), setOf(37L),
+        )
+        val removed = old.merge(FavouriteUnreadCounter.Snapshot(emptyMap(), emptyMap()), setOf(37L))
+        assertEquals(false, removed.hasHistory(37L))
+        assertEquals(null, removed.getProgress(37L, CHAPTERS_READ))
+        assertEquals(null, removed.getUnreadCountOrNull(37L))
+        assertEquals(old.getProgress(38L, CHAPTERS_READ), removed.getProgress(38L, CHAPTERS_READ))
+        val fresh = FavouriteUnreadCounter.Snapshot(
+            mapOf(38L to second.copy(percent = 0.7f)), mapOf(38L to 3),
+            setOf(38L), mapOf(38L to 7), mapOf(38L to 10),
+        )
+        assertEquals(fresh, removed.merge(fresh, setOf(38L)))
+    }
+
     private val chapters = (200..218).mapIndexed { index, number ->
         ChapterEntity(
             chapterId = number.toLong(), mangaId = 37L, title = "Chapter $number",

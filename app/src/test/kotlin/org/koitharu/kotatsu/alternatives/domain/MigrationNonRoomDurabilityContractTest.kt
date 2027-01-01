@@ -11,7 +11,7 @@ class MigrationNonRoomDurabilityContractTest {
 		val migration = source("org/koitharu/kotatsu/alternatives/domain/MigrateUseCase.kt")
 		val store = source("org/koitharu/kotatsu/core/prefs/ChapterReadOverridesMigrationStore.kt")
 
-		val prepare = migration.indexOf("preparedReadOverrides=losslessPlan?.let(losslessMigrationTransfer::prepareReadOverrides)?:false")
+		val prepare = migration.indexOf("preparedReadOverrides=losslessPlan?.let(losslessMigrationTransfer::prepareReadOverrides)?:losslessMigrationTransfer.writeReadOverrides(newDetails.id,compatibleOverrides)")
 		val barrier = migration.indexOf("chapterReadOverridesMigrationStore.persistCurrent(newDetails.id)", prepare)
 		val room = migration.indexOf("database.withTransaction{")
 		assertTrue(prepare >= 0 && barrier > prepare && room > barrier)

@@ -44,11 +44,11 @@ open class MangaListAdapter(
 			ListItemType.MANGA_GRID,
 			mangaGridItemAD(sizeResolver, listener, titleClickListener, gridVisualScaleProvider, coverContext, localCinematic, normalFavouritesCardBorder, debugHistoryOverlayBypass, favouritesSpace),
 		)
-		addDelegate(ListItemType.FOOTER_LOADING, loadingFooterAD())
+		addDelegate(ListItemType.FOOTER_LOADING, loadingFooterAD(favouritesSpace))
 		addDelegate(ListItemType.STATE_LOADING, loadingStateAD())
 		addDelegate(ListItemType.STATE_ERROR, errorStateListAD(listener))
 		addDelegate(ListItemType.FOOTER_ERROR, errorFooterAD(listener))
-		addDelegate(ListItemType.STATE_EMPTY, emptyStateListAD(listener, localCinematic))
+		addDelegate(ListItemType.STATE_EMPTY, emptyStateListAD(listener, localCinematic, favouritesSpace))
 		addDelegate(ListItemType.HEADER, listHeaderAD(listener, localCinematic, rowClickable = headerRowClickable))
 		addDelegate(ListItemType.SMART_LOCAL_PANEL, smartLocalPanelAD(listener))
 		addDelegate(ListItemType.SMART_LOCAL_RESUME, smartLocalResumeAD(listener))
@@ -57,6 +57,6 @@ open class MangaListAdapter(
 		addDelegate(ListItemType.QUICK_FILTER, quickFilterAD(listener))
 		addDelegate(ListItemType.TIP, tipAD(listener, onTipClose))
 		addDelegate(ListItemType.INFO, infoAD())
-		addDelegate(ListItemType.FOOTER_BUTTON, buttonFooterAD(listener))
+		addDelegate(ListItemType.FOOTER_BUTTON, buttonFooterAD(listener, favouritesSpace))
 	}
 }

@@ -25,8 +25,16 @@ fi
 
 reject_history_perf_class "${RUNTIME_CLASSES:-}"
 
+# Keep AGP's instrumentation, uninstall, XML and logcat handling. Only the
+# packaging tasks are replaced by the checked APKs and their output metadata.
+connected=(./gradlew connectedDebugAndroidTest)
+if [[ "${ANDROID_PREBUILT_APKS:-false}" == true ]]; then
+  connected+=(-x packageDebug -x packageDebugAndroidTest)
+fi
+
 if [[ "${RUN_RUNTIME_ISOLATION:-false}" == "true" ]]; then
-  bash .github/scripts/run-kotatsu-runtime-isolation-test.sh
+  python3 .github/scripts/android_network_preflight.py
+  bash .github/scripts/run-kotatsu-runtime-isolation-test.sh "${connected[@]}"
 fi
 
 if [[ "${RUN_MIGRATION_PERSISTENCE:-false}" == "true" ]]; then
@@ -77,7 +85,7 @@ if [[ "$launcher_anr" == true ]]; then
     fi
     echo 'Running targeted CategorySetsUiTest after launcher recovery.'
     bash .github/scripts/collect-android-runtime-diagnostics.sh \
-      ./gradlew connectedDebugAndroidTest --max-workers=4 --no-daemon --stacktrace \
+      "${connected[@]}" --max-workers=4 --no-daemon --stacktrace \
       '-Pandroid.testInstrumentationRunnerArguments.class=org.koitharu.kotatsu.favourites.ui.CategorySetsUiTest'
   elif [[ -z "$focus_lines" ]]; then
     echo 'Preflight failed: launcher ANR event present but window focus is undiagnosable.' >&2
@@ -101,7 +109,7 @@ if [[ ",${RUNTIME_CLASSES:-}," == *",$EXHENTAI_REQUIRED_CLASS,"* ]]; then
   # Preserve preflight results, and never classify stale XML.
   if [[ -e "$results" ]]; then mv "$results" "$diagnostic_dir/preflight-xml"; fi
   set +e
-  ./gradlew connectedDebugAndroidTest --max-workers=4 --no-daemon --stacktrace \
+  "${connected[@]}" --max-workers=4 --no-daemon --stacktrace \
     "-Pandroid.testInstrumentationRunnerArguments.class=$EXHENTAI_DIAGNOSTIC#confirmedDeleteRejectsReplacementAtRemovalBoundary" \
     2>&1 | tee "$diagnostic_dir/gradle.log"
   diagnostic_status=("${PIPESTATUS[@]}")
@@ -115,7 +123,7 @@ if [[ ",${RUNTIME_CLASSES:-}," == *",$EXHENTAI_REQUIRED_CLASS,"* ]]; then
     {
       echo "## T01 external replacement diagnostic - actual outcome"
       cat "$diagnostic_dir/outcome.txt"
-      echo "Raw XML, exact HEAD and Gradle exit are retained in android-runtime-evidence."
+      echo "Raw XML, exact HEAD and Gradle exit are retained in this shard's Android evidence."
     } >> "$GITHUB_STEP_SUMMARY"
   fi
 fi
@@ -123,7 +131,7 @@ fi
 if [[ -n "${RUNTIME_CLASSES:-}" ]]; then
   runtime_exit=0
   DISCOVERY_FOCUS_RECOVERY=true bash .github/scripts/collect-android-runtime-diagnostics.sh \
-    ./gradlew connectedDebugAndroidTest \
+    "${connected[@]}" \
     --max-workers=4 \
     --no-daemon \
     --stacktrace \

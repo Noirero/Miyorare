@@ -1,21 +1,25 @@
 package org.koitharu.kotatsu.main.ui.welcome
 
 import android.content.SharedPreferences
+import android.content.res.Configuration
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.preference.PreferenceManager
 import androidx.test.platform.app.InstrumentationRegistry
@@ -35,10 +39,17 @@ import org.koitharu.kotatsu.core.prefs.MiyorareThemePreset
 import org.koitharu.kotatsu.core.prefs.VisualEffectLevel
 import org.koitharu.kotatsu.core.prefs.VisualEffectPreferences
 import org.koitharu.kotatsu.core.ui.LocalMiyorareVisualPalette
+import org.koitharu.kotatsu.core.ui.semanticContrastRatio
+import org.koitharu.kotatsu.core.ui.warningTagColors
+import org.koitharu.kotatsu.core.ui.resolveClassicPaletteForMode
+import org.koitharu.kotatsu.core.ui.resolveMiyorareClassicDerivedColorScheme
 import org.koitharu.kotatsu.core.ui.resolveMiyorareThemeColors
+import org.koitharu.kotatsu.settings.compose.ColorSchemePickerRow
+import org.koitharu.kotatsu.settings.compose.MiyorarePalettePickerRow
 import org.koitharu.kotatsu.settings.compose.MiyorareTheme
 import org.koitharu.kotatsu.settings.compose.MiyorareVisualThemePickerRow
 import org.koitharu.kotatsu.settings.compose.rememberStringPref
+import java.util.Locale
 
 /** Integration against onboarding's actual AppSettings keys and the shared Compose renderer. */
 class OnboardingAppearanceIntegrationTest {
@@ -51,6 +62,101 @@ class OnboardingAppearanceIntegrationTest {
         MiyorareAppearance.KEY_MODERN_PALETTE_SOURCE, VisualEffectPreferences.KEY_LEVEL,
         AppSettings.KEY_ONBOARDING_COMPLETED, AppSettings.KEY_ONBOARDING_INSTALL_ID,
     )
+
+    @Test fun largeTextAndShortViewportKeepSurfaceDraftActionsAccessibleUntilApply() {
+        org.koitharu.kotatsu.settings.appearance.checkSurfaceEditor(compose)
+    }
+
+    @Test fun modernSurfacePreviewsHaveDistinctRenderedPixels() = restoringPrefs { prefs ->
+        prefs.edit()
+            .putString(MiyorareAppearance.KEY_DESIGN_STYLE, MiyorareDesignStyle.MODERN.name)
+            .putString(MiyorareAppearance.KEY_THEME_PRESET, MiyorareThemePreset.SAKURA.name)
+            .putString(MiyorareAppearance.KEY_MODERN_PALETTE_SOURCE, MiyorareModernPaletteSource.MATCH_THEME.name)
+            .commit()
+        org.koitharu.kotatsu.settings.appearance.checkSurfacePixels(compose)
+    }
+
+    @Test fun sharedPalettesCanBeSelectedInBothPickers() {
+        val modern = mutableStateOf(false)
+        val selection = mutableStateOf(ColorScheme.DEFAULT.name)
+        compose.setContent {
+            MiyorareTheme {
+                if (modern.value) {
+                    MiyorarePalettePickerRow(
+                        selectedValue = selection.value, onValueChange = { selection.value = it },
+                        visualPreset = MiyorareThemePreset.CUSTOM, customAccent = "#FF0000",
+                        adaptivePalette = null, darkTheme = isSystemInDarkTheme(), amoled = false,
+                        effectLevel = VisualEffectLevel.BALANCED,
+                    )
+                } else {
+                    ColorSchemePickerRow("Classic", selection.value, { selection.value = it })
+                }
+            }
+        }
+        for (useModern in listOf(false, true)) {
+            compose.runOnIdle { modern.value = useModern }
+            for (scheme in listOf(ColorScheme.MONOCHROME, ColorScheme.BLOOD_ECLIPSE, ColorScheme.OCEAN_TRENCH)) {
+                val label = context.getString(scheme.titleResId)
+                val key = if (useModern) checkNotNull(MiyorareModernPaletteSource.fromClassicScheme(scheme)).name else scheme.name
+                compose.onNode(hasScrollToIndexAction()).performScrollToKey(key)
+                if (useModern) {
+                    val title = context.getString(R.string.miyorare_palette_classic_format, label)
+                    compose.onNodeWithContentDescription(title).assertIsDisplayed().performClick().assertIsSelected()
+                } else {
+                    compose.onNodeWithText(label).assertIsDisplayed().performClick()
+                }
+                compose.runOnIdle { assertEquals(key, selection.value) }
+            }
+        }
+    }
+
+    @Test fun sharedPalettesResolveInBothPickersAndKeepIndependentSelections() = restoringPrefs {
+        val settings = AppSettings(context)
+        val classic = ColorScheme.getAvailableList()
+        val modern = MiyorareModernPaletteSource.getAvailableList()
+        assertEquals(listOf(null) + classic, modern.map { it.classicScheme })
+        val additions = listOf(ColorScheme.MONOCHROME, ColorScheme.BLOOD_ECLIPSE, ColorScheme.OCEAN_TRENCH)
+        assertEquals(listOf(ColorScheme.SKY) + additions, classic.takeLast(4))
+        for ((language, titles) in listOf(
+            "en" to listOf("Monochrome", "Blood Eclipse", "Ocean Trench"),
+            "id" to listOf("Monokrom", "Gerhana Darah", "Palung Samudra"),
+        )) {
+            val localized = context.createConfigurationContext(Configuration(context.resources.configuration).apply {
+                setLocale(Locale.forLanguageTag(language))
+            })
+            assertEquals(titles, additions.map { localized.getString(it.titleResId) })
+            val prefix = if (language == "id") "Klasik" else "Classic"
+            assertEquals(titles.map { "$prefix · $it" }, modern.takeLast(3).map {
+                localized.getString(R.string.miyorare_palette_classic_format, localized.getString(it.classicScheme!!.titleResId))
+            })
+        }
+        for (scheme in additions) {
+            val source = checkNotNull(MiyorareModernPaletteSource.fromClassicScheme(scheme))
+            for (dark in listOf(false, true)) {
+                val direct = context.resolveClassicPaletteForMode(scheme, dark)
+                val derived = checkNotNull(context.resolveMiyorareClassicDerivedColorScheme(source, dark))
+                assertEquals(direct.primary, derived.primary)
+                assertEquals(direct.error, derived.error)
+                val warning = Color(context.getColor(R.color.miyorare_palette_warning))
+                val tag = warningTagColors(direct.surface, direct.onSurface, warning)
+                assertEquals(tag, warningTagColors(derived.surface, derived.onSurface, warning))
+                assertTrue(semanticContrastRatio(tag.text, tag.fill) >= 4.5f)
+                assertTrue(semanticContrastRatio(tag.text, tag.end) >= 4.5f)
+            }
+            settings.setMiyorareDesignStyle(MiyorareDesignStyle.CLASSIC)
+            settings.setColorScheme(scheme)
+            settings.setMiyorareModernPaletteSource(MiyorareModernPaletteSource.CLASSIC_SKY)
+            assertEquals(scheme, AppSettings(context).colorScheme)
+            settings.setMiyorareDesignStyle(MiyorareDesignStyle.MODERN)
+            assertEquals(MiyorareModernPaletteSource.CLASSIC_SKY, AppSettings(context).miyorareModernPaletteSource)
+            settings.setMiyorareModernPaletteSource(source)
+            settings.setColorScheme(ColorScheme.KANADE)
+            assertEquals(source, AppSettings(context).miyorareModernPaletteSource)
+            settings.setMiyorareDesignStyle(MiyorareDesignStyle.CLASSIC)
+            assertEquals(ColorScheme.KANADE, AppSettings(context).colorScheme)
+            assertEquals(source, AppSettings(context).miyorareModernPaletteSource)
+        }
+    }
 
     @Test fun existingSelectionsWritesAndFinishPreserveSharedPreferences() = restoringPrefs { prefs ->
         prefs.edit()
@@ -265,7 +371,8 @@ class OnboardingAppearanceIntegrationTest {
                     else -> error("Unexpected stored type for $key")
                 }
             }
-            editor.commit()
+            assertTrue(editor.commit())
+            assertEquals(original, keys.associateWith { prefs.all[it] })
         }
     }
 

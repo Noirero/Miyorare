@@ -7,7 +7,6 @@ import androidx.room.withTransaction
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.toList
-import kotlinx.coroutines.sync.Mutex
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -20,6 +19,8 @@ import org.koitharu.kotatsu.backup.local.data.model.ReaderJourneyBackup
 import org.koitharu.kotatsu.backup.local.data.model.ScrobblingBackup
 import org.koitharu.kotatsu.backup.local.data.model.SourceSettingsBackup
 import org.koitharu.kotatsu.backup.local.data.model.StatsBackup
+import org.koitharu.kotatsu.backup.local.data.normalAppSettings
+import org.koitharu.kotatsu.backup.local.data.restoreNormalSettings
 import org.koitharu.kotatsu.backup.local.domain.CustomCoverCodec
 import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.core.db.entity.MangaWithTags
@@ -32,6 +33,7 @@ import org.koitharu.kotatsu.sync.data.GoogleDriveApi
 import org.koitharu.kotatsu.sync.data.GoogleDriveAuth
 import org.koitharu.kotatsu.sync.data.SyncSettings
 import org.koitharu.kotatsu.favourites.data.FavouriteCategorySetAssignmentEntity
+import org.koitharu.kotatsu.favourites.data.FavouriteEntity
 import org.koitharu.kotatsu.favourites.domain.FavouriteContentTypeStore
 import org.koitharu.kotatsu.favourites.domain.FavouriteContentType
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
@@ -41,6 +43,7 @@ import org.koitharu.kotatsu.sync.data.model.SyncConfig
 import org.koitharu.kotatsu.sync.data.model.SyncContent
 import org.koitharu.kotatsu.sync.data.model.SyncFavourite
 import org.koitharu.kotatsu.sync.data.model.SyncFeedEntry
+import org.koitharu.kotatsu.tracker.data.HeldFeedRow
 import org.koitharu.kotatsu.sync.data.model.SyncHistory
 import org.koitharu.kotatsu.sync.data.model.SyncMangaPrefs
 import org.koitharu.kotatsu.sync.data.model.SyncSnapshot
@@ -86,19 +89,22 @@ class GoogleDriveSyncRepository @Inject constructor(
 
 	/** Whether a sync is currently running (so the UI can show progress and avoid overlap). */
 	val isSyncing = MutableStateFlow(false)
-	private val syncMutex = Mutex()
+	private val operations = DriveOperations(api, syncSettings)
+	val isDeleting = operations.isDeleting
 
 	/** Records the signed-in account. Email/name/photo come straight from GoogleSignIn — no network call. */
 	fun onSignedIn(email: String?, displayName: String?, photoUrl: String?) {
 		syncSettings.accountEmail = email?.ifBlank { null } ?: "Google Drive"
 		syncSettings.accountName = displayName
 		syncSettings.accountPhotoUrl = photoUrl
-		Log.i(TAG, "signed in as ${syncSettings.accountEmail}")
 	}
 
 	suspend fun sync(): SyncResult {
-		if (!syncSettings.isSignedIn) return SyncResult.SignInRequired
-		if (!syncMutex.tryLock()) return SyncResult.Success
+		if (!auth.hasUsableSession()) return SyncResult.SignInRequired
+		return operations.sync { syncLocked() }
+	}
+
+	private suspend fun syncLocked(): SyncResult {
 		isSyncing.value = true
 		try {
 			var token = auth.requireAccessToken()
@@ -117,7 +123,7 @@ class GoogleDriveSyncRepository @Inject constructor(
 			}
 			return SyncResult.Success
 		} catch (e: SyncSignInRequiredException) {
-			Log.w(TAG, "sign-in required", e)
+			Log.w(TAG, "sign-in required")
 			// Persist the error like any other failure — otherwise a revoked/expired grant kills
 			// background sync forever while settings still claim everything is fine.
 			syncSettings.lastSyncError = context.getString(R.string.sync_sign_in_required)
@@ -133,7 +139,6 @@ class GoogleDriveSyncRepository @Inject constructor(
 			return SyncResult.Error(e.message ?: e.javaClass.simpleName)
 		} finally {
 			isSyncing.value = false
-			syncMutex.unlock()
 		}
 	}
 
@@ -154,29 +159,34 @@ class GoogleDriveSyncRepository @Inject constructor(
 			}
 			// Migration candidates are never overwritten in place. Valid data is merged first,
 			// then written into a newly-created canonical Miyorare sync file.
-			val canonical = if (migratingStoredSnapshot) null else files.firstOrNull()
-			val baseVersion = canonical?.version
-
 			// Download + decode every file. A download failure THROWS out of here — we must never let a
 			// transient network/auth error look like "no remote" and overwrite good cloud data locally.
-			val remotes = ArrayList<SyncSnapshot>(files.size)
-			val decodedIds = HashSet<String>(files.size)
-			for (file in files) {
-				val bytes = api.download(token, file.id)
-				val snapshot = decodeSnapshot(bytes) // null == same-schema corruption → ignored
-				if (snapshot != null) {
-					remotes += snapshot
-					decodedIds += file.id
-				}
+			val partial = HashSet<String>()
+			val decoded = files.mapNotNull { file ->
+				decodeSnapshot(api.download(token, file.id)) { partial.add(file.id) }?.let { file to it.expandFavouriteDeletions() }
 			}
+			// Keep pre-isolation files intact. Only seed from them once, or their stale sections
+			// could resurrect deleted records every time another device syncs.
+			val active = decoded.filter { (file, snapshot) -> file.id !in partial && snapshot.canReplace() }
+			val canonical = if (migratingStoredSnapshot) null else active.firstOrNull()?.first
+			val baseVersion = canonical?.version
+			val remotes = decoded.map { it.second }.readableSnapshots().map(::normalHistoryOnly)
+			// Capture membership versions before the first ownership read on every attempt.
+			val baseline = if (SyncContent.FAVOURITES in enabled) favouriteVersions() else null
 			// Old/staging builds may already have uploaded metadata for a title that is now Private-only.
 			// Scrub those rows BEFORE every merge/apply. Privacy deliberately overrides per-section sync
 			// toggles and deletion-sync preferences: a disabled section may be preserved in the cloud, but
 			// it must never preserve a title the current device has explicitly isolated in Private.
-			val combinedRemote = SyncMerger.combine(remotes)
-			val privateOnlyIds = privateOnlyMangaIds()
-			val scrubbedRemote = combinedRemote?.scrubPrivateOnly(privateOnlyIds)
-			val privacyScrubbed = combinedRemote != null && scrubbedRemote !== combinedRemote
+			val (privateOnlyIds, privateCache) = database.driveExportOwners()
+			val safeRemotes = remotes.map {
+				if (SyncContent.FEED in enabled) holdLegacyFeed(it)
+				it.normalFeedOnly(privateOnlyIds).normalJourneyOnly(privateOnlyIds, privateCache).normalConfigOnly(privateOnlyIds)
+			}
+			val combinedRemote = SyncMerger.combine(safeRemotes)
+			val scrubbedRemote = combinedRemote?.scrubPrivateOnly(privateOnlyIds, privateCache)
+			// Only a single active file can qualify for the unchanged fast path below.
+			val privacyScrubbed = scrubbedRemote !== combinedRemote ||
+				(active.size == 1 && safeRemotes.none { it === active.single().second })
 
 			// Remap BEFORE the merge and the unchanged-check: remote category ids come from another
 			// device's autoincrement sequence, so a raw id match means nothing. Doing it here also
@@ -186,28 +196,29 @@ class GoogleDriveSyncRepository @Inject constructor(
 			}
 			Log.i(
 				TAG,
-				"remote: files=${files.size} readable=${remotes.size} fav=${remote?.favourites?.size} " +
-					"hist=${remote?.history?.size} cat=${remote?.categories?.size} privacyScrubbed=$privacyScrubbed",
+				"remote: files=${files.size} readable=${remotes.size}",
 			)
 
-			val configResult = buildMergedConfig(remote?.config, enabled, now)
-			val merged = buildMergedSnapshot(remote, configResult.config, now)
+			val configResult = buildMergedConfig(remote?.config, enabled, now, privateOnlyIds)
+			val merged = buildMergedSnapshot(remote, configResult.config, now).scrubPrivateOnly(privateOnlyIds, privateCache)
 			Log.i(
 				TAG,
 				"merged: fav=${merged.favourites.size} hist=${merged.history.size} cat=${merged.categories.size} " +
 					"feed=${merged.feed.size} cfgRev=${merged.config?.revision} remoteCfgWon=${configResult.remoteWon}",
 			)
-			applyToDatabase(merged, configResult.remoteWon, enabled)
+			val applied = applyToDatabase(merged, configResult.remoteWon, enabled, baseline)
 
 			// Trim tombstones past the retention horizon from what we upload so the file can't grow
 			// without bound; local rows are GC'd to match just below.
-			val upload = pruneTombstones(merged, now)
+			val (isolated, cache) = database.driveExportOwners()
+			val upload = pruneTombstones(applied, now).scrubPrivateOnly(isolated, cache)
 
 			// Nothing to push (single readable file, byte-identical content)? Skip the upload entirely.
 			// A privacy scrub MUST force a write even if the sanitized in-memory snapshots are otherwise
 			// identical, because the canonical file on Drive still contains the removed rows.
-			val unchanged = !migratingStoredSnapshot && !privacyScrubbed && files.size == 1 && remote != null &&
-				normalizedJson(upload) == normalizedJson(remote)
+			val unchanged = canonical != null && !privacyScrubbed && active.size == 1 &&
+				normalizedJson(upload) == normalizedJson(active.single().second)
+			var published = upload
 			if (unchanged) {
 				Log.i(TAG, "no changes to push; skipping upload")
 			} else {
@@ -221,14 +232,17 @@ class GoogleDriveSyncRepository @Inject constructor(
 						continue
 					}
 				}
-				val payload = json.encodeToString(SyncSnapshot.serializer(), upload).encodeToByteArray()
+				// Ownership can change while the Drive version request is in flight.
+				val (finalIds, finalCache) = database.driveExportOwners()
+				published = upload.normalFeedOnly(finalIds)
+				val payload = json.encodeDrivePayload(published, finalIds, finalCache)
 				val fileId = api.upload(token, payload, canonical?.id)
 				Log.i(TAG, "uploaded ${payload.size} bytes to $fileId")
 				// Collapse first-run duplicates, but ONLY ones we decoded — their data is now merged into
 				// this write. An unreadable duplicate is left untouched rather than risk losing data we
 				// couldn't parse.
-				for (file in files) {
-					if (file.id != fileId && file.id in decodedIds) {
+				for ((file, _) in active) {
+					if (file.id != fileId && !migratingStoredSnapshot) {
 						runCatchingCancellable { api.delete(token, file.id) }
 							.onSuccess { Log.i(TAG, "removed duplicate sync file ${file.id}") }
 							.onFailure { Log.w(TAG, "failed to remove duplicate ${file.id}", it) }
@@ -245,27 +259,16 @@ class GoogleDriveSyncRepository @Inject constructor(
 			// Re-hash the ACTUAL local config after applying, so the next sync's change-detection has a
 			// truthful baseline (a freshly-adopted remote config must not look "locally changed").
 			syncSettings.configHash = configContentHash(dumpLocalConfig(enabled))
-			// Record the feed we just converged on as the baseline; next sync diffs against it to tell
-			// which feed items were deleted locally. Set only on success so retries keep detecting them.
-			syncSettings.lastSyncedFeedIds = merged.feed.mapTo(HashSet(merged.feed.size)) { SyncMerger.feedIdentity(it) }
+			if (SyncContent.FEED in enabled) {
+				syncSettings.syncedNormalEvents = published.feed.mapTo(HashSet()) { it.eventId }
+			}
 			return
 		}
 	}
 
-	/** Deletes the remote snapshot(s) from Drive and forgets local sync bookkeeping. */
-	suspend fun deleteRemoteData(): SyncResult = try {
-		val token = auth.requireAccessToken()
-		for (file in api.findSyncFiles(token)) {
-			runCatchingCancellable { api.delete(token, file.id) }
-		}
-		syncSettings.lastSyncTimestamp = 0L
-		syncSettings.configRevision = 0L
-		syncSettings.configHash = null
-		SyncResult.Success
-	} catch (e: SyncSignInRequiredException) {
-		SyncResult.SignInRequired
-	} catch (e: Exception) {
-		SyncResult.Error(e.message)
+	internal suspend fun deleteRemoteData(): DriveDeletion = operations.delete {
+		if (!auth.hasUsableSession()) throw SyncSignInRequiredException()
+		auth.requireAccessToken()
 	}
 
 	/**
@@ -273,7 +276,7 @@ class GoogleDriveSyncRepository @Inject constructor(
 	 * than this build understands — so we abort rather than overwrite newer data. Returns null for
 	 * same-schema corruption, which the caller safely treats as "no usable remote".
 	 */
-	private fun decodeSnapshot(bytes: ByteArray): SyncSnapshot? {
+	private fun decodeSnapshot(bytes: ByteArray, onPartial: () -> Unit): SyncSnapshot? {
 		val text = bytes.decodeToString()
 		if (text.isBlank()) return null
 		// Probe the schema first: a newer format may also fail the full decode, but we still must
@@ -285,33 +288,33 @@ class GoogleDriveSyncRepository @Inject constructor(
 			throw SyncSchemaException(version)
 		}
 		return try {
-			json.decodeFromString(SyncSnapshot.serializer(), text)
+			val snapshot = json.decodeFromString(SyncSnapshot.serializer(), text)
+			// A missing schema must not inherit the current default and become replaceable.
+			if (version == null || version <= 0) snapshot.copy(schemaVersion = 1) else snapshot
 		} catch (e: Exception) {
-			Log.w(TAG, "remote file unreadable (${e.message}); will overwrite with local data")
+			if (version == 6 || version == SyncSnapshot.SCHEMA_VERSION) {
+				json.recoverJourneyRows(text)?.let {
+					onPartial()
+					return it
+				}
+			}
+			Log.w(TAG, "Skipping unreadable remote snapshot")
 			null
 		}
+	}
+
+	// Reject foreign claims before timestamp arbitration, even when History sync is disabled.
+	internal fun normalHistoryOnly(snapshot: SyncSnapshot): SyncSnapshot {
+		val rows = snapshot.history.filter { it.space == 0 && it.mangaId == it.manga.id }
+		if (rows.size == snapshot.history.size) return snapshot
+		Log.w(TAG, "Skipped incompatible remote history rows: ${snapshot.history.size - rows.size}")
+		return snapshot.copy(history = rows)
 	}
 
 	/** Serialized form with volatile per-sync fields zeroed, for an exact "did anything change?" compare. */
 	private fun normalizedJson(snapshot: SyncSnapshot): String = json.encodeToString(
 		SyncSnapshot.serializer(),
-		SyncSnapshot(
-			schemaVersion = snapshot.schemaVersion,
-			deviceId = "",
-			syncedAt = 0L,
-			categorySets = snapshot.categorySets,
-			categories = snapshot.categories,
-			favourites = snapshot.favourites,
-			history = snapshot.history,
-			bookmarks = snapshot.bookmarks,
-			scrobblings = snapshot.scrobblings,
-			tracks = snapshot.tracks,
-			feed = snapshot.feed,
-			stats = snapshot.stats,
-			readerJourney = snapshot.readerJourney,
-			readerAchievements = snapshot.readerAchievements,
-			config = snapshot.config,
-		),
+		snapshot.copy(deviceId = "", syncedAt = 0L).partitionFavouriteDeletions(),
 	)
 
 	/** Returns a copy with tombstones older than [TOMBSTONE_TTL_MS] dropped from the row sections. */
@@ -384,81 +387,6 @@ class GoogleDriveSyncRepository @Inject constructor(
 		}
 	}
 
-	/**
-	 * Active Private membership minus active Normal membership. A manga that intentionally exists in
-	 * both spaces retains normal sync behaviour; only a genuinely Private-only title is cloud-hidden.
-	 */
-	private suspend fun privateOnlyMangaIds(): Set<Long> {
-		val result = database.getPrivateFavouritesDao().findActiveMangaIds().toMutableSet()
-		if (result.isEmpty()) return emptySet()
-		for (membership in database.getFavouritesDao().findMemberships()) {
-			result.remove(membership.mangaId)
-		}
-		return result
-	}
-
-	/**
-	 * Removes legacy/stale cloud rows for Private-only manga without deleting their local internal
-	 * history/bookmarks/stats/etc. Categories and global settings are intentionally untouched because
-	 * they carry no manga identity and guessing by title would risk deleting a legitimate Normal row.
-	 * Returning `this` by identity when unchanged lets performSync know whether Drive needs rewriting.
-	 */
-	private fun SyncSnapshot.scrubPrivateOnly(privateOnlyIds: Set<Long>): SyncSnapshot {
-		if (privateOnlyIds.isEmpty()) return this
-		val favourites = favourites.filterNot { it.mangaId in privateOnlyIds }
-		val history = history.filterNot { it.mangaId in privateOnlyIds }
-		val bookmarks = bookmarks.filterNot { it.manga.id in privateOnlyIds }
-		val scrobblings = scrobblings.filterNot { it.mangaId in privateOnlyIds }
-		val tracks = tracks.filterNot { it.mangaId in privateOnlyIds }
-		val feed = feed.filterNot { it.mangaId in privateOnlyIds }
-		val stats = stats.filterNot { it.mangaId in privateOnlyIds }
-		val readerJourney = readerJourney.filterNot { it.mangaId in privateOnlyIds }
-		val oldConfig = config
-		val mangaPrefs = oldConfig?.mangaPrefs?.filterNot { it.mangaId in privateOnlyIds }
-		val configChanged = oldConfig != null && mangaPrefs != null && mangaPrefs.size != oldConfig.mangaPrefs.size
-		val newConfig = if (configChanged) {
-			SyncConfig(
-				revision = oldConfig!!.revision,
-				settings = oldConfig.settings,
-				readerGrid = oldConfig.readerGrid,
-				sourceSettings = oldConfig.sourceSettings,
-				mangaPrefs = checkNotNull(mangaPrefs),
-			)
-		} else {
-			oldConfig
-		}
-		val changed = favourites.size != this.favourites.size ||
-			history.size != this.history.size ||
-			bookmarks.size != this.bookmarks.size ||
-			scrobblings.size != this.scrobblings.size ||
-			tracks.size != this.tracks.size ||
-			feed.size != this.feed.size ||
-			stats.size != this.stats.size ||
-			readerJourney.size != this.readerJourney.size ||
-			configChanged
-		if (!changed) return this
-		Log.i(
-			TAG,
-			"privacy scrub: hidden=${privateOnlyIds.size} " +
-				"fav=${this.favourites.size - favourites.size} hist=${this.history.size - history.size} " +
-				"bookmarks=${this.bookmarks.size - bookmarks.size} tracking=${this.scrobblings.size - scrobblings.size} " +
-				"tracks=${this.tracks.size - tracks.size} feed=${this.feed.size - feed.size} " +
-				"stats=${this.stats.size - stats.size} journey=${this.readerJourney.size - readerJourney.size} " +
-				"prefs=${if (configChanged) oldConfig!!.mangaPrefs.size - mangaPrefs!!.size else 0}",
-		)
-		return copy(
-			favourites = favourites,
-			history = history,
-			bookmarks = bookmarks,
-			scrobblings = scrobblings,
-			tracks = tracks,
-			feed = feed,
-			stats = stats,
-			readerJourney = readerJourney,
-			config = newConfig,
-		)
-	}
-
 	private suspend fun buildMergedSnapshot(
 		remote: SyncSnapshot?,
 		config: SyncConfig,
@@ -470,7 +398,12 @@ class GoogleDriveSyncRepository @Inject constructor(
 		val propagateDeletions = !syncSettings.isDeletionSyncDisabled
 
 		val favouriteState = if (favEnabled) SyncMerger.mergeFavouriteState(
-			database.withTransaction { SyncSnapshot(categorySets = localCategorySets(), categories = localCategories(), favourites = localFavourites()) },
+			database.withTransaction {
+				SyncSnapshot(
+					categorySets = localCategorySets(), categories = localCategories(),
+					favourites = localFavourites(database.getFavouritesDao().findAllForSync()),
+				)
+			},
 			remote, propagateDeletions, database.getFavouriteCategoriesDao().getAllIds().toHashSet(),
 		) else null
 		val categories = favouriteState?.categories ?: remote?.categories.orEmpty()
@@ -502,10 +435,8 @@ class GoogleDriveSyncRepository @Inject constructor(
 		}
 		val feed = if (SyncContent.FEED in enabled) {
 			val localFeedList = localFeed()
-			// Entries present at last sync but gone now were deleted on this device (feed has no
-			// tombstones); honour those deletions instead of letting the remote copy resurrect them.
-			val localFeedIds = localFeedList.mapTo(HashSet(localFeedList.size)) { SyncMerger.feedIdentity(it) }
-			val deletedHere = syncSettings.lastSyncedFeedIds - localFeedIds
+			// Only explicit Normal actions populate this ledger. Visibility loss is not deletion.
+			val deletedHere = database.getTrackLogsDao().deletions().intersect(syncSettings.syncedNormalEvents)
 			SyncMerger.mergeFeed(localFeedList, remote?.feed.orEmpty(), deletedHere, propagateDeletions)
 		} else {
 			remote?.feed.orEmpty()
@@ -562,11 +493,12 @@ class GoogleDriveSyncRepository @Inject constructor(
 		remote: SyncConfig?,
 		enabled: Set<SyncContent>,
 		now: Long,
+		privateOnly: Set<Long>,
 	): ConfigMergeResult {
 		val settingsEnabled = SyncContent.SETTINGS in enabled
 		val coversEnabled = SyncContent.CUSTOM_COVERS in enabled
 
-		val local = dumpLocalConfig(enabled)
+		val local = dumpLocalConfig(enabled, privateOnly)
 		val currentHash = configContentHash(local)
 
 		val hasBaseline = syncSettings.configHash != null
@@ -579,8 +511,8 @@ class GoogleDriveSyncRepository @Inject constructor(
 
 		val merged = SyncConfig(
 			revision = maxOf(localRevision, remoteRevision, 0L),
-			settings = mergeConfigMap(local.settings, remote?.settings, remoteWon)
-				.filterKeys { it !in EXCLUDED_SETTINGS_KEYS },
+			// Both sides have already passed the same ownership check before choosing a winner.
+			settings = mergeConfigMap(local.settings, remote?.settings, remoteWon),
 			readerGrid = mergeReaderGrid(local.readerGrid, remote?.readerGrid, remoteWon),
 			sourceSettings = mergeConfigList(local.sourceSettings, remote?.sourceSettings, remoteWon) { it.source },
 			mangaPrefs = mergeConfigList(local.mangaPrefs, remote?.mangaPrefs, remoteWon) { it.mangaId },
@@ -588,12 +520,12 @@ class GoogleDriveSyncRepository @Inject constructor(
 		return ConfigMergeResult(merged, remoteWon)
 	}
 
-	private suspend fun dumpLocalConfig(enabled: Set<SyncContent>): SyncConfig {
+	private suspend fun dumpLocalConfig(enabled: Set<SyncContent>, privateOnly: Set<Long>? = null): SyncConfig {
 		val settingsEnabled = SyncContent.SETTINGS in enabled
 		val coversEnabled = SyncContent.CUSTOM_COVERS in enabled
 		return SyncConfig(
 			revision = 0L,
-			settings = if (settingsEnabled) dumpAppSettings() else emptyMap(),
+			settings = if (settingsEnabled) dumpAppSettings(privateOnly) else emptyMap(),
 			readerGrid = if (settingsEnabled) dumpReaderGrid() else emptyMap(),
 			sourceSettings = if (settingsEnabled) dumpSourceSettings() else emptyList(),
 			mangaPrefs = if (coversEnabled) dumpMangaPrefs() else emptyList(),
@@ -655,14 +587,18 @@ class GoogleDriveSyncRepository @Inject constructor(
 
 	// region apply to DB
 
+	internal suspend fun favouriteVersions() = database.getFavouritesDao().findAllForSync()
+		.associateBy { it.mangaId to it.categoryId }
+
 	internal suspend fun applyToDatabase(
-		merged: SyncSnapshot,
+		candidate: SyncSnapshot,
 		remoteConfigWon: Boolean,
 		enabled: Set<SyncContent>,
-	) {
-		if (SyncContent.FAVOURITES in enabled) {
+		baseline: Map<Pair<Long, Long>, FavouriteEntity>? = null,
+	): SyncSnapshot {
+		val merged = if (SyncContent.FAVOURITES in enabled) {
 			val typesToApply = LinkedHashMap<Long, FavouriteContentType>()
-			PrivateFavouritesIsolation.withConditionalSearchVisibilityMutation { beginMutation ->
+			val applied = PrivateFavouritesIsolation.withConditionalSearchVisibilityMutation { beginMutation ->
 				database.withTransaction {
 					val dao = database.getFavouriteCategorySetsDao()
 					// Re-read inside the write transaction: a local edit or a Private insert may have happened
@@ -672,13 +608,19 @@ class GoogleDriveSyncRepository @Inject constructor(
 					val currentCategories = localCategories()
 					val locallyDeletedCategories = if (preserveLocalDeletions) currentCategories
 						.filter { it.deletedAt != 0L }.mapTo(HashSet()) { it.categoryId } else emptySet()
-					val currentFavourites = if (merged.favourites.isEmpty()) emptyMap() else database.getFavouritesDao()
-						.findAllForSync().associateBy { it.mangaId to it.categoryId }
+					val currentFavourites = favouriteVersions()
+					val (isolated, cache) = database.driveExportOwners()
+					val safe = candidate.scrubPrivateOnly(isolated, cache)
+					// A membership may have moved to another category or been restored with the
+					// original creation time. No remote clock can order those local transitions.
+					val edited = changedFavouriteKeys(baseline, currentFavourites)
+					val localChanges = localFavourites(edited.mapNotNull(currentFavourites::get), isolated)
 					val locallyDeletedFavourites = if (preserveLocalDeletions) currentFavourites.values
 						.filter { it.deletedAt != 0L }.mapTo(HashSet()) { it.mangaId to it.categoryId } else emptySet()
 					val state = SyncMerger.mergeFavouriteState(
-						SyncSnapshot(categorySets = currentSets, categories = currentCategories), merged,
-						!preserveLocalDeletions, database.getFavouriteCategoriesDao().getAllIds().toHashSet(),
+						SyncSnapshot(categorySets = currentSets, categories = currentCategories, favourites = localChanges),
+						safe, !preserveLocalDeletions, database.getFavouriteCategoriesDao().getAllIds().toHashSet(),
+						locallyEdited = edited,
 					)
 					val locallyDeletedSetKeys = if (preserveLocalDeletions) currentSets.filter { it.deletedAt != 0L }.mapTo(HashSet()) { it.syncKey } else emptySet()
 					for (set in state.sets) {
@@ -704,35 +646,46 @@ class GoogleDriveSyncRepository @Inject constructor(
 					val categoryIds = state.categories.mapTo(HashSet()) { it.categoryId.toLong() }
 					for (favourite in state.favourites) {
 						require(favourite.categoryId in categoryIds) { "Unmapped Normal sync membership" }
-						if (favourite.categoryId.toInt() !in locallyDeletedCategories && (favourite.mangaId to favourite.categoryId) !in locallyDeletedFavourites) {
-							// Only a real membership transition needs a new Search visibility revision.
-							val wasActive = currentFavourites[favourite.mangaId to favourite.categoryId]?.deletedAt == 0L
-							if (wasActive != (favourite.deletedAt == 0L)) beginMutation()
-							upsertManga(favourite.manga)
-							database.getFavouritesDao().upsert(favourite.toEntity())
+						val key = favourite.mangaId to favourite.categoryId
+						if (key in edited || key in locallyDeletedFavourites || favourite.categoryId.toInt() in locallyDeletedCategories) continue
+						// Only a real membership transition needs a new Search visibility revision.
+						val existing = currentFavourites[key]
+						if (favourite.manga == null) {
+							// A deletion applies only to an existing older Normal membership.
+							if (existing == null || maxOf(existing.createdAt, existing.deletedAt) >= favourite.deletedAt) continue
+							if (existing.deletedAt == 0L) beginMutation()
+							database.getFavouritesDao().upsert(existing.copy(deletedAt = favourite.deletedAt))
+							continue
 						}
+						val wasActive = existing?.deletedAt == 0L
+						if (wasActive != (favourite.deletedAt == 0L)) beginMutation()
+						upsertManga(favourite.manga)
+						database.getFavouritesDao().upsert(favourite.toEntity())
 					}
+					// Use the reconciled snapshot for upload. Local-only deletions still leave
+					// existing cloud rows alone when deletion propagation is disabled.
+					safe.copy(categorySets = state.sets, categories = state.categories, favourites = state.favourites)
 				}
 			}
 			for ((id, type) in typesToApply) contentTypeStore.setCategoryType(id, type)
-
-		}
+			applied
+		} else candidate
 		if (SyncContent.HISTORY in enabled) {
-			val locallyDeletedHistory = if (syncSettings.isDeletionSyncDisabled) {
-				database.getHistoryDao().findAllForSync()
-					.filterTo(HashSet()) { it.deletedAt != 0L }
-					.mapTo(HashSet()) { it.mangaId }
-			} else {
-				emptySet()
-			}
-			database.withTransaction {
+			val conflicts = database.withTransaction {
+				val dao = database.getHistoryDao()
+				val locallyDeletedHistory = if (syncSettings.isDeletionSyncDisabled) {
+					dao.findAllForSync().filter { it.deletedAt != 0L }.mapTo(HashSet()) { it.mangaId }
+				} else emptySet()
+				var skipped = 0
 				for (entry in merged.history) {
-					if (entry.mangaId !in locallyDeletedHistory) {
-						upsertManga(entry.manga)
-						database.getHistoryDao().upsertForSync(entry.toEntity())
-					}
+					if (entry.mangaId in locallyDeletedHistory) continue
+					if (entry.mangaId != entry.manga.id ||
+						!dao.upsertForSync(entry.toEntity()) { upsertManga(entry.manga) }
+					) skipped++
 				}
+				skipped
 			}
+			if (conflicts > 0) Log.w(TAG, "Skipped incompatible history rows: $conflicts")
 		}
 		if (SyncContent.BOOKMARKS in enabled) {
 			for (group in merged.bookmarks) {
@@ -750,8 +703,11 @@ class GoogleDriveSyncRepository @Inject constructor(
 			for (track in merged.tracks) {
 				runCatchingCancellable {
 					database.withTransaction {
+						val dao = database.getTracksDao()
+						if (!track.isNormal() || !dao.canExport(track.mangaId)) return@withTransaction
+						if (dao.find(track.mangaId)?.feedSpace == 1) return@withTransaction
 						upsertManga(track.manga)
-						database.getTracksDao().upsert(track.toEntity())
+						dao.upsert(track.toEntity())
 					}
 				}
 			}
@@ -769,27 +725,24 @@ class GoogleDriveSyncRepository @Inject constructor(
 			}
 		}
 		if (SyncContent.STATS in enabled) {
-			val journeyDao = database.getReaderJourneyDao()
-			for (entry in merged.readerJourney) {
-				runCatchingCancellable { journeyDao.mergeChapterAward(entry.toEntity()) }
+			database.withTransaction {
+				val journeyDao = database.getReaderJourneyDao()
+				journeyDao.mergeChapterAwards(merged.readerJourney.map { it.toEntity() })
+				for (entry in merged.readerAchievements) journeyDao.mergeAchievement(entry.toEntity())
+				journeyDao.rebuildProfileFromLedger()
 			}
-			for (entry in merged.readerAchievements) {
-				runCatchingCancellable { journeyDao.mergeAchievement(entry.toEntity()) }
-			}
-			runCatchingCancellable { journeyDao.rebuildProfileFromLedger() }
 		}
 		// Apply config locally only when the remote bundle won the merge; otherwise local already holds
 		// the newest config. We apply the MERGED config (not raw remote) so locally-unique keys survive.
 		if (remoteConfigWon) {
 			merged.config?.let { applyConfig(it, enabled) }
 		}
+		return merged
 	}
 
 	private suspend fun applyConfig(config: SyncConfig, enabled: Set<SyncContent>) {
 		if (SyncContent.SETTINGS in enabled) {
-			val settings = config.settings.toMutableMap()
-			EXCLUDED_SETTINGS_KEYS.forEach { settings.remove(it) }
-			appSettings.upsertAll(settings.mapValues { it.value.rawValue() })
+			appSettings.restoreNormalSettings(config.settings, database.getMangaDao().privateOnlyExportIds().toSet())
 			tapGridSettings.upsertAll(config.readerGrid.mapValues { it.value.rawValue() })
 			applySourceSettings(config.sourceSettings)
 		}
@@ -814,23 +767,33 @@ class GoogleDriveSyncRepository @Inject constructor(
 		}
 	}
 
+	private suspend fun holdLegacyFeed(snapshot: SyncSnapshot) {
+		val dao = database.getTrackLogsDao()
+		val legacy = snapshot.schemaVersion < SyncSnapshot.SCHEMA_VERSION
+		snapshot.feed.forEachIndexed { i, row ->
+			if (legacy || !row.isNormal()) dao.hold(HeldFeedRow.archive("log", i, json.encodeToString(SyncFeedEntry.serializer(), row)))
+		}
+		snapshot.tracks.forEachIndexed { i, row ->
+			if (legacy || !row.isNormal()) dao.hold(HeldFeedRow.archive("track", i, json.encodeToString(SyncTrack.serializer(), row)))
+		}
+	}
+
 	private suspend fun applyFeed(feed: List<SyncFeedEntry>) {
 		val dao = database.getTrackLogsDao()
-		val localByIdentity = dao.findAllForSync().groupBy { entity ->
-			SyncMerger.feedIdentity(entity.mangaId, entity.chapters)
-		}.toMutableMap()
+		val baseline = syncSettings.syncedNormalEvents
 		for (entry in feed) {
 			runCatchingCancellable {
 				database.withTransaction {
-					upsertManga(entry.manga)
-					val identity = SyncMerger.feedIdentity(entry)
-					val matches = localByIdentity.remove(identity).orEmpty()
-					val keepId = matches.minOfOrNull { it.id } ?: 0L
-					dao.insert(entry.toEntity(keepId))
-					for (duplicate in matches) {
-						if (duplicate.id != keepId) {
-							dao.delete(duplicate.id)
-						}
+					if (!entry.isNormal() || !database.getTracksDao().canExport(entry.mangaId)) return@withTransaction
+					// A user can clear the Feed between two entries in this batch.
+					if (entry.eventId in baseline && dao.wasDeleted(entry.eventId)) return@withTransaction
+					val existing = dao.findEvent(entry.eventId)
+					if (existing == null) {
+						if (dao.physicalSize() >= 120) return@withTransaction
+						upsertManga(entry.manga)
+						dao.insert(entry.toEntity())
+					} else if (existing.space == 0 && existing.mangaId == entry.mangaId && !entry.isUnread) {
+						dao.markLogAsRead(existing.id, entry.space)
 					}
 				}
 			}
@@ -887,14 +850,18 @@ class GoogleDriveSyncRepository @Inject constructor(
 		}
 	}
 
-	private suspend fun localFavourites(): List<SyncFavourite> {
+	private suspend fun localFavourites(
+		rows: List<FavouriteEntity>,
+		isolated: Set<Long> = emptySet(),
+	): List<SyncFavourite> {
 		val mangaCache = HashMap<Long, MangaBackup>()
-		return database.getFavouritesDao().findAllForSync().mapNotNull { entity ->
+		return rows.mapNotNull { entity ->
+			if (entity.mangaId in isolated) {
+				if (entity.deletedAt == 0L) return@mapNotNull null
+				return@mapNotNull SyncFavourite(entity.mangaId, entity.categoryId, 0, false, 0, entity.deletedAt, null)
+			}
 			val manga = mangaCache.getOrPut(entity.mangaId) {
-				database.getMangaDao().find(entity.mangaId)?.toBackup() ?: run {
-					Log.w(TAG, "sync: skipping favourite(mangaId=${entity.mangaId}) — manga row missing")
-					return@mapNotNull null
-				}
+				database.getMangaDao().find(entity.mangaId)?.toBackup() ?: return@mapNotNull null
 			}
 			SyncFavourite(entity, manga)
 		}
@@ -903,6 +870,7 @@ class GoogleDriveSyncRepository @Inject constructor(
 	private suspend fun localHistory(): List<SyncHistory> {
 		val mangaCache = HashMap<Long, MangaBackup>()
 		return database.getHistoryDao().findAllForSync().mapNotNull { entity ->
+			if (entity.space != 0) return@mapNotNull null
 			val manga = mangaCache.getOrPut(entity.mangaId) {
 				database.getMangaDao().find(entity.mangaId)?.toBackup() ?: run {
 					Log.w(TAG, "sync: skipping history(mangaId=${entity.mangaId}) — manga row missing")
@@ -923,7 +891,7 @@ class GoogleDriveSyncRepository @Inject constructor(
 		database.getStatsDao().dumpEnabled().toList().map(::StatsBackup)
 
 	private suspend fun localReaderJourney(): List<ReaderJourneyBackup> =
-		database.getReaderJourneyDao().getAllChapterAwards().map(::ReaderJourneyBackup)
+		database.getReaderJourneyDao().normalAwardsForExport().map(::ReaderJourneyBackup)
 
 	private suspend fun localReaderAchievements(): List<ReaderAchievementBackup> =
 		database.getReaderJourneyDao().getAllAchievements().map(::ReaderAchievementBackup)
@@ -956,10 +924,9 @@ class GoogleDriveSyncRepository @Inject constructor(
 
 	private fun MangaWithTags.toBackup(): MangaBackup = MangaBackup(this)
 
-	private fun dumpAppSettings(): Map<String, BackupPrimitive> {
-		val map = appSettings.getAllValues().toMutableMap()
-		EXCLUDED_SETTINGS_KEYS.forEach { map.remove(it) }
-		return map.toSortedMap().mapNotNullValuesToBackup()
+	private suspend fun dumpAppSettings(privateOnly: Set<Long>?): Map<String, BackupPrimitive> {
+		return appSettings.getAllValues().toSortedMap().mapNotNullValuesToBackup()
+			.normalAppSettings(privateOnly ?: database.getMangaDao().privateOnlyExportIds().toSet())
 	}
 
 	private fun dumpReaderGrid(): Map<String, BackupPrimitive> =
@@ -1029,7 +996,11 @@ class GoogleDriveSyncRepository @Inject constructor(
 
 		/** Max times to re-merge when another device writes the file mid-sync, before a best-effort write. */
 		const val MAX_CONFLICT_RETRIES = 3
-
-		val EXCLUDED_SETTINGS_KEYS = AppSettings.SENSITIVE_BACKUP_KEYS
 	}
+}
+
+// A history GC can move evidence between the two lookups. Read them at the same instant.
+internal suspend fun MangaDatabase.driveExportOwners() = withTransaction {
+	val dao = getMangaDao()
+	dao.privateOnlyExportIds().toSet() to dao.privateCacheOnlyIds().toSet()
 }

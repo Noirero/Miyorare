@@ -3,6 +3,16 @@
 	xmlns:android="http://schemas.android.com/apk/res/android">
 
 	<item
+		android:id="@+id/action_category_refresh"
+		android:orderInCategory="42"
+		android:title="@string/category_refresh" />
+
+	<item
+		android:id="@+id/action_category_refresh_settings"
+		android:orderInCategory="43"
+		android:title="@string/category_refresh_settings" />
+
+	<item
 		android:id="@+id/action_manage"
 		android:icon="@drawable/ic_list_group"
 		android:orderInCategory="48"

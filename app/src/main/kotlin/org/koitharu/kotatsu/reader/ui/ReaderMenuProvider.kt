@@ -15,6 +15,8 @@ class ReaderMenuProvider(
 	private val canSearchBook: () -> Boolean,
 	private val searchTitle: () -> Int,
 	private val isUpscaleActive: () -> Boolean,
+	private val onToggleDiscordPause: () -> Unit,
+	private val discordPauseTitle: () -> Int?,
 	private val isLandscape: Boolean,
 ) : MenuProvider {
 
@@ -30,6 +32,11 @@ class ReaderMenuProvider(
 			isVisible = canSearchBook()
 		}
 		menu.findItem(R.id.action_upscale_preview)?.isVisible = isUpscaleActive()
+		menu.findItem(R.id.action_discord_pause)?.apply {
+			val title = discordPauseTitle()
+			isVisible = title != null
+			if (title != null) setTitle(title)
+		}
 	}
 
 	override fun onMenuItemSelected(menuItem: MenuItem): Boolean {
@@ -51,6 +58,11 @@ class ReaderMenuProvider(
 
 			R.id.action_upscale_preview -> {
 				onShowUpscalePreview()
+				true
+			}
+
+			R.id.action_discord_pause -> {
+				onToggleDiscordPause()
 				true
 			}
 

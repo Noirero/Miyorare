@@ -2,6 +2,8 @@ package org.koitharu.kotatsu.stats.domain
 
 import androidx.collection.LongSparseArray
 import androidx.collection.set
+import androidx.lifecycle.SavedStateHandle
+import androidx.room.withTransaction
 import dagger.hilt.android.ViewModelLifecycle
 import dagger.hilt.android.scopes.ViewModelScoped
 import kotlinx.coroutines.Dispatchers
@@ -13,9 +15,9 @@ import kotlinx.coroutines.sync.withLock
 import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.util.RetainedLifecycleCoroutineScope
-import org.koitharu.kotatsu.core.util.ext.printStackTraceDebug
 import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
 import org.koitharu.kotatsu.reader.ui.ReaderState
+import org.koitharu.kotatsu.reader.ui.requiresPrivateReading
 import org.koitharu.kotatsu.stats.data.StatsEntity
 import javax.inject.Inject
 
@@ -24,8 +26,10 @@ class StatsCollector @Inject constructor(
 	private val db: MangaDatabase,
 	private val settings: AppSettings,
 	lifecycle: ViewModelLifecycle,
+	savedStateHandle: SavedStateHandle,
 ) {
 
+	private val privateRead = savedStateHandle.requiresPrivateReading()
 	private val viewModelScope = RetainedLifecycleCoroutineScope(lifecycle)
 	private val stats = LongSparseArray<Entry>(1)
 	private val commitJobs = LongSparseArray<Job>(1)
@@ -33,7 +37,7 @@ class StatsCollector @Inject constructor(
 
 	@Synchronized
 	fun onStateChanged(mangaId: Long, state: ReaderState, totalPages: Int) {
-		if (!settings.isStatsEnabled) {
+		if (privateRead || !settings.isStatsEnabled) {
 			return
 		}
 		val now = System.currentTimeMillis()
@@ -71,7 +75,7 @@ class StatsCollector @Inject constructor(
 
 	@Synchronized
 	fun onNovelProgress(mangaId: Long, chapterId: Long, progressPermille: Int) {
-		if (!settings.isStatsEnabled || progressPermille < NOVEL_COMPLETION_PERMILLE) {
+		if (privateRead || !settings.isStatsEnabled || progressPermille < NOVEL_COMPLETION_PERMILLE) {
 			return
 		}
 		val entry = stats[mangaId] ?: return
@@ -119,10 +123,12 @@ class StatsCollector @Inject constructor(
 			}
 			runCatchingCancellable {
 				commitMutex.withLock {
-					db.getStatsDao().upsert(entity)
+					db.withTransaction {
+						if (!db.getReaderJourneyDao().isPrivateOnly(mangaId)) db.getStatsDao().upsert(entity)
+					}
 				}
-			}.onFailure { e ->
-				e.printStackTraceDebug()
+			}.onFailure {
+				android.util.Log.w("StatsCollector", "Could not persist reading statistics")
 			}
 		}
 		commitJobs[mangaId] = job

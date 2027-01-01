@@ -1,16 +1,44 @@
 <?xml version="1.0" encoding="utf-8"?>
 <data-extraction-rules>
 	<cloud-backup>
+		<exclude domain="database" path="kotatsu-db" />
+		<exclude domain="database" path="kotatsu-db-wal" />
+		<exclude domain="database" path="kotatsu-db-shm" />
+		<exclude domain="database" path="kotatsu-db-journal" />
+		<exclude domain="sharedpref" path="reader_journey_profile.xml" />
+		<exclude domain="sharedpref" path="reader_journey_profile.xml.bak" />
+		<exclude domain="sharedpref" path="ANILIST.xml" />
+		<exclude domain="sharedpref" path="ANILIST.xml.bak" />
+		<exclude domain="sharedpref" path="MANGABAKA.xml" />
+		<exclude domain="sharedpref" path="MANGABAKA.xml.bak" />
+		<exclude domain="sharedpref" path="restored_tracker_links.xml" />
+		<exclude domain="sharedpref" path="restored_tracker_links.xml.bak" />
 		<exclude domain="file" path="logs" />
 		<exclude domain="sharedpref" path="miyorare_discord_credentials.xml" />
 		<exclude domain="sharedpref" path="miyorare_discord_credentials.xml.bak" />
+		<exclude domain="sharedpref" path="discord_provider.xml" />
+		<exclude domain="sharedpref" path="discord_provider.xml.bak" />
 		<!-- Private gallery-to-file selections must not be backed up or transferred. -->
 		<exclude domain="sharedpref" path="exhentai_read_choices.xml" />
 	</cloud-backup>
 	<device-transfer>
+		<exclude domain="database" path="kotatsu-db" />
+		<exclude domain="database" path="kotatsu-db-wal" />
+		<exclude domain="database" path="kotatsu-db-shm" />
+		<exclude domain="database" path="kotatsu-db-journal" />
+		<exclude domain="sharedpref" path="reader_journey_profile.xml" />
+		<exclude domain="sharedpref" path="reader_journey_profile.xml.bak" />
+		<exclude domain="sharedpref" path="ANILIST.xml" />
+		<exclude domain="sharedpref" path="ANILIST.xml.bak" />
+		<exclude domain="sharedpref" path="MANGABAKA.xml" />
+		<exclude domain="sharedpref" path="MANGABAKA.xml.bak" />
+		<exclude domain="sharedpref" path="restored_tracker_links.xml" />
+		<exclude domain="sharedpref" path="restored_tracker_links.xml.bak" />
 		<exclude domain="file" path="logs" />
 		<exclude domain="sharedpref" path="miyorare_discord_credentials.xml" />
 		<exclude domain="sharedpref" path="miyorare_discord_credentials.xml.bak" />
+		<exclude domain="sharedpref" path="discord_provider.xml" />
+		<exclude domain="sharedpref" path="discord_provider.xml.bak" />
 		<!-- Private gallery-to-file selections must not be backed up or transferred. -->
 		<exclude domain="sharedpref" path="exhentai_read_choices.xml" />
 	</device-transfer>

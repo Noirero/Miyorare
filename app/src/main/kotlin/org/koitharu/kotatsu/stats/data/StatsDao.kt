@@ -10,6 +10,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.isActive
+import org.koitharu.kotatsu.core.db.dao.NORMAL_EXPORT_OWNER
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
 
 @Dao
@@ -19,13 +20,13 @@ abstract class StatsDao {
 	@Query("SELECT * FROM stats WHERE manga_id = :mangaId ORDER BY started_at")
 	abstract suspend fun findAll(mangaId: Long): List<StatsEntity>
 
-	@Query("SELECT IFNULL(SUM(pages),0) FROM stats WHERE manga_id = :mangaId")
+	@Query("SELECT IFNULL(SUM(pages),0) FROM stats WHERE verified_normal = 1 AND manga_id = :mangaId")
 	abstract suspend fun getReadPagesCount(mangaId: Long): Int
 
 	@Query(
 		"""
 		SELECT IFNULL(SUM(duration), 0) FROM stats
-		WHERE chapters > 0
+		WHERE verified_normal = 1 AND chapters > 0
 			AND (
 				EXISTS(SELECT 1 FROM favourite_categories private_isolation_mode WHERE private_isolation_mode.category_id = -2147483000 AND private_isolation_mode.space = -1 AND private_isolation_mode.deleted_at = 0)
 				OR NOT EXISTS(SELECT 1 FROM private_favourites pf WHERE pf.manga_id = stats.manga_id AND pf.deleted_at = 0)
@@ -38,9 +39,9 @@ abstract class StatsDao {
 	@Query(
 		"""
 		SELECT IFNULL(SUM(chapters), 0) FROM stats
-		WHERE EXISTS(SELECT 1 FROM favourite_categories private_isolation_mode WHERE private_isolation_mode.category_id = -2147483000 AND private_isolation_mode.space = -1 AND private_isolation_mode.deleted_at = 0)
+		WHERE verified_normal = 1 AND (EXISTS(SELECT 1 FROM favourite_categories private_isolation_mode WHERE private_isolation_mode.category_id = -2147483000 AND private_isolation_mode.space = -1 AND private_isolation_mode.deleted_at = 0)
 			OR NOT EXISTS(SELECT 1 FROM private_favourites pf WHERE pf.manga_id = stats.manga_id AND pf.deleted_at = 0)
-			OR EXISTS(SELECT 1 FROM favourites f WHERE f.manga_id = stats.manga_id AND f.deleted_at = 0)
+			OR EXISTS(SELECT 1 FROM favourites f WHERE f.manga_id = stats.manga_id AND f.deleted_at = 0))
 		""",
 	)
 	abstract suspend fun getTotalReadChapters(): Int
@@ -48,7 +49,7 @@ abstract class StatsDao {
 	@Query(
 		"""
 		SELECT started_at, duration FROM stats
-		WHERE started_at + duration >= :fromDate
+		WHERE verified_normal = 1 AND started_at + duration >= :fromDate
 			AND (
 				EXISTS(SELECT 1 FROM favourite_categories private_isolation_mode WHERE private_isolation_mode.category_id = -2147483000 AND private_isolation_mode.space = -1 AND private_isolation_mode.deleted_at = 0)
 				OR NOT EXISTS(SELECT 1 FROM private_favourites pf WHERE pf.manga_id = stats.manga_id AND pf.deleted_at = 0)
@@ -62,7 +63,7 @@ abstract class StatsDao {
 	@Query("DELETE FROM stats")
 	abstract suspend fun clear()
 
-	@Query("SELECT COUNT(*) FROM stats WHERE manga_id = :mangaId")
+	@Query("SELECT COUNT(*) FROM stats WHERE verified_normal = 1 AND manga_id = :mangaId")
 	abstract fun observeRowCount(mangaId: Long): Flow<Int>
 
 	@Upsert
@@ -95,6 +96,7 @@ abstract class StatsDao {
 		val conditions = ArrayList<String>(4)
 		conditions.add("(SELECT deleted_at FROM history WHERE history.manga_id = stats.manga_id) = 0")
 		conditions.add("stats.started_at >= $fromDate")
+		conditions.add("stats.verified_normal = 1")
 		conditions.add(
 			"(" + PrivateFavouritesIsolation.DISABLED_MARKER_EXISTS_SQL +
 				" OR NOT EXISTS(SELECT 1 FROM private_favourites pf WHERE pf.manga_id = stats.manga_id AND pf.deleted_at = 0) " +
@@ -109,12 +111,8 @@ abstract class StatsDao {
 
 	@Query(
 		"""
-		SELECT * FROM stats
-		WHERE (
-			EXISTS(SELECT 1 FROM favourite_categories private_isolation_mode WHERE private_isolation_mode.category_id = -2147483000 AND private_isolation_mode.space = -1 AND private_isolation_mode.deleted_at = 0)
-			OR NOT EXISTS(SELECT 1 FROM private_favourites pf WHERE pf.manga_id = stats.manga_id AND pf.deleted_at = 0)
-			OR EXISTS(SELECT 1 FROM favourites f WHERE f.manga_id = stats.manga_id AND f.deleted_at = 0)
-		)
+		SELECT * FROM stats AS item
+		WHERE verified_normal = 1 AND $NORMAL_EXPORT_OWNER
 		ORDER BY started_at, manga_id
 		LIMIT :limit
 		""",
@@ -123,13 +121,9 @@ abstract class StatsDao {
 
 	@Query(
 		"""
-		SELECT * FROM stats
-		WHERE (started_at > :afterStartedAt OR (started_at = :afterStartedAt AND manga_id > :afterMangaId))
-			AND (
-				EXISTS(SELECT 1 FROM favourite_categories private_isolation_mode WHERE private_isolation_mode.category_id = -2147483000 AND private_isolation_mode.space = -1 AND private_isolation_mode.deleted_at = 0)
-				OR NOT EXISTS(SELECT 1 FROM private_favourites pf WHERE pf.manga_id = stats.manga_id AND pf.deleted_at = 0)
-				OR EXISTS(SELECT 1 FROM favourites f WHERE f.manga_id = stats.manga_id AND f.deleted_at = 0)
-			)
+		SELECT * FROM stats AS item
+		WHERE verified_normal = 1 AND (started_at > :afterStartedAt OR (started_at = :afterStartedAt AND manga_id > :afterMangaId))
+			AND $NORMAL_EXPORT_OWNER
 		ORDER BY started_at, manga_id
 		LIMIT :limit
 		""",

@@ -70,6 +70,11 @@ import org.koitharu.kotatsu.core.db.migrations.Migration50To51
 import org.koitharu.kotatsu.core.db.migrations.Migration51To52
 import org.koitharu.kotatsu.core.db.migrations.Migration53To54
 import org.koitharu.kotatsu.core.db.migrations.Migration55To56
+import org.koitharu.kotatsu.core.db.migrations.Migration56To57
+import org.koitharu.kotatsu.core.db.migrations.Migration57To58
+import org.koitharu.kotatsu.core.db.migrations.Migration58To59
+import org.koitharu.kotatsu.core.db.migrations.Migration59To60
+import org.koitharu.kotatsu.core.db.entity.PrivateChapterCacheEntity
 import org.koitharu.kotatsu.core.db.migrations.Migration54To55
 import org.koitharu.kotatsu.core.db.migrations.Migration52To53
 import org.koitharu.kotatsu.core.db.migrations.Migration2To3
@@ -118,16 +123,21 @@ import org.koitharu.kotatsu.suggestions.data.SuggestionDao
 import org.koitharu.kotatsu.suggestions.data.SuggestionEntity
 import org.koitharu.kotatsu.tracker.data.TrackEntity
 import org.koitharu.kotatsu.tracker.data.TrackLogEntity
+import org.koitharu.kotatsu.tracker.data.FeedCounter
+import org.koitharu.kotatsu.tracker.data.FeedDeletion
+import org.koitharu.kotatsu.tracker.data.HeldFeedRow
 import org.koitharu.kotatsu.tracker.data.TracksDao
 import org.koitharu.kotatsu.details.data.ChapterPersonalDao
 import org.koitharu.kotatsu.details.data.ChapterProgressDao
 import org.koitharu.kotatsu.details.data.ChapterProgressEntity
 import org.koitharu.kotatsu.details.data.ChapterPersonalEntity
 
-const val DATABASE_VERSION = 56
+const val DATABASE_VERSION = 60
 
 @Database(
 	entities = [
+		PrivateChapterCacheEntity::class,
+		FeedCounter::class, FeedDeletion::class, HeldFeedRow::class,
 		MangaEntity::class, TagEntity::class, HistoryEntity::class, MangaTagsEntity::class, ChapterEntity::class, ChapterPersonalEntity::class, ChapterProgressEntity::class,
 		FavouriteCategorySetEntity::class, FavouriteCategorySetAssignmentEntity::class,
 		FavouriteCategoryEntity::class, FavouriteEntity::class, PrivateFavouriteEntity::class, MangaPrefsEntity::class,
@@ -180,6 +190,10 @@ fun getDatabaseMigrations(context: Context): Array<Migration> = arrayOf(
 	Migration43To44(), Migration44To45(), Migration45To46(), Migration46To47(), Migration47To48(), Migration48To49(), Migration49To50(),
 	Migration50To51(),
     Migration51To52(), Migration52To53(), Migration53To54(), Migration54To55(), Migration55To56(),
+	Migration56To57(),
+	Migration57To58(),
+	Migration58To59(),
+	Migration59To60(context),
 )
 
 fun MangaDatabase(context: Context): MangaDatabase = Room

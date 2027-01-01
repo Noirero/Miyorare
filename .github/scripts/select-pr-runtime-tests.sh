@@ -72,6 +72,7 @@ add_mangaupdates_suite() {
 
 add_reader_custom_tint_suite() {
   add_class org.koitharu.kotatsu.reader.domain.ReaderCustomTintRuntimeTest
+  add_class org.koitharu.kotatsu.reader.domain.ReaderTileFailureRegressionTest
   MAPPED=true
 }
 
@@ -112,6 +113,7 @@ add_local_download_suite() {
   fi
   add_class org.koitharu.kotatsu.favourites.domain.DownloadedLocalStateTest
   add_class org.koitharu.kotatsu.local.data.LocalChapterDeleteStateTest
+  add_class org.koitharu.kotatsu.local.files.DeviceFilesTest
   add_class org.koitharu.kotatsu.details.domain.DetailsLiveLocalStateTest
   add_exhentai_presence_migration_test
   MAPPED=true
@@ -223,6 +225,7 @@ add_full_suite() {
   fi
   add_class org.koitharu.kotatsu.favourites.domain.DownloadedLocalStateTest
   add_class org.koitharu.kotatsu.local.data.LocalChapterDeleteStateTest
+  add_class org.koitharu.kotatsu.local.files.DeviceFilesTest
   add_class org.koitharu.kotatsu.details.domain.DetailsLiveLocalStateTest
   if [[ -f app/src/androidTest/kotlin/org/koitharu/kotatsu/details/ui/MangaNoteCardUiTest.kt ]]; then
     add_class org.koitharu.kotatsu.details.ui.MangaNoteCardUiTest
@@ -296,6 +299,9 @@ add_full_suite() {
   if [[ -f app/src/androidTest/kotlin/org/koitharu/kotatsu/favourites/ui/FavouritesTitleNavigationTest.kt ]]; then
     add_class org.koitharu.kotatsu.favourites.ui.FavouritesTitleNavigationTest
   fi
+  if [[ -f app/src/androidTest/kotlin/org/koitharu/kotatsu/favourites/ui/CategorySelectedOverlayTest.kt ]]; then
+    add_class org.koitharu.kotatsu.favourites.ui.CategorySelectedOverlayTest
+  fi
   if [[ -f app/src/androidTest/kotlin/org/koitharu/kotatsu/settings/about/whatsnew/WhatsNewRuntimeTest.kt ]]; then
     add_class org.koitharu.kotatsu.settings.about.whatsnew.WhatsNewRuntimeTest
   fi
@@ -312,6 +318,7 @@ add_full_suite() {
   add_class org.koitharu.kotatsu.core.db.ChapterProgressMigrationTest
   add_class org.koitharu.kotatsu.core.db.MangaDatabaseTest
   add_class org.koitharu.kotatsu.core.network.vpn.lab.VpnRouteRuntimeTest
+  add_class org.koitharu.kotatsu.core.network.vpn.lab.EmulatorRadiosTest
   add_class org.koitharu.kotatsu.core.os.AppShortcutManagerTest
   add_class org.koitharu.kotatsu.core.ui.SplashThemeResourcesTest
   add_class org.koitharu.kotatsu.core.ui.widgets.SlidingBottomNavigationViewTest
@@ -332,11 +339,13 @@ add_full_suite() {
   add_class org.koitharu.kotatsu.local.data.output.DownloadedNovelRoundTripProbeTest
   add_class org.koitharu.kotatsu.local.library.LocalBulkPersistenceTest
   add_class org.koitharu.kotatsu.remotelist.ui.CatalogViewportTest
+  add_class org.koitharu.kotatsu.scrobbling.discord.DiscordBinderTest
   add_class org.koitharu.kotatsu.settings.PrivateSanctuaryHostRuntimeTest
   add_class org.koitharu.kotatsu.settings.PrivateSanctuaryRuntimeTest
   add_class org.koitharu.kotatsu.settings.about.AboutProjectCommunityTest
   add_class org.koitharu.kotatsu.settings.appearance.MangaDetailsPreviewNavigationTest
   add_class org.koitharu.kotatsu.settings.backup.AppBackupAgentTest
+  add_class org.koitharu.kotatsu.settings.discord.DiscordConnectionColorsTest
   add_class org.koitharu.kotatsu.tracker.domain.FeedNotificationReadStateRuntimeTest
 
   RUN_RUNTIME_ISOLATION=true
@@ -367,7 +376,7 @@ plan_path() {
     app/src/main/kotlin/org/koitharu/kotatsu/reader/domain/PageLoader.kt|app/src/main/kotlin/org/koitharu/kotatsu/picker/ui/page/PagePickerViewModel.kt)
       add_local_reader_suite ;;
 
-    app/src/main/kotlin/org/koitharu/kotatsu/reader/domain/ReaderColorFilter.kt|app/src/main/kotlin/org/koitharu/kotatsu/reader/domain/ReaderCustomTint.kt|app/src/main/kotlin/org/koitharu/kotatsu/reader/ui/colorfilter/*|app/src/main/kotlin/org/koitharu/kotatsu/reader/ui/pager/*|app/src/androidTest/kotlin/org/koitharu/kotatsu/reader/domain/ReaderCustomTintRuntimeTest.kt)
+    app/src/main/kotlin/org/koitharu/kotatsu/reader/domain/ReaderColorFilter.kt|app/src/main/kotlin/org/koitharu/kotatsu/reader/domain/ReaderCustomTint.kt|app/src/main/kotlin/org/koitharu/kotatsu/reader/ui/colorfilter/*|app/src/main/kotlin/org/koitharu/kotatsu/reader/ui/pager/*|app/src/androidTest/kotlin/org/koitharu/kotatsu/reader/domain/ReaderCustomTintRuntimeTest.kt|app/src/androidTest/kotlin/org/koitharu/kotatsu/reader/domain/ReaderTileFailureRegressionTest.kt)
       add_reader_custom_tint_suite ;;
 
     app/src/main/kotlin/org/koitharu/kotatsu/core/logs/AppLogger.kt|app/src/main/kotlin/org/koitharu/kotatsu/core/logs/VerboseLogStore.kt|app/src/main/kotlin/org/koitharu/kotatsu/core/diagnostics/*|app/src/main/kotlin/org/koitharu/kotatsu/reader/domain/ReaderDiagnostics.kt|app/src/androidTest/kotlin/org/koitharu/kotatsu/core/logs/AppLoggerStopRecoveryRuntimeTest.kt)
@@ -397,6 +406,10 @@ plan_path() {
 
     app/src/main/kotlin/org/koitharu/kotatsu/discovery/*|app/src/androidTest/kotlin/org/koitharu/kotatsu/discovery/*)
       add_discovery_suite ;;
+
+    app/src/main/kotlin/org/koitharu/kotatsu/favourites/ui/container/FavouritesTabConfigurationStrategy.kt|app/src/main/kotlin/org/koitharu/kotatsu/core/ui/MiyorareHeaderLayouts.kt|app/src/androidTest/kotlin/org/koitharu/kotatsu/favourites/ui/CategorySelectedOverlayTest.kt)
+      add_class org.koitharu.kotatsu.favourites.ui.CategorySelectedOverlayTest
+      MAPPED=true ;;
 
     app/src/main/kotlin/org/koitharu/kotatsu/favourites/ui/sets/*|app/src/androidTest/kotlin/org/koitharu/kotatsu/favourites/ui/CategorySetsUiTest.kt|app/src/androidTest/kotlin/org/koitharu/kotatsu/favourites/CategorySetsRuntimeTest.kt|app/src/main/kotlin/org/koitharu/kotatsu/favourites/data/CategorySet*|app/src/main/kotlin/org/koitharu/kotatsu/core/db/migrations/CategorySetsSchema.kt|app/src/main/kotlin/org/koitharu/kotatsu/core/db/migrations/Migration49To50.kt)
       add_category_sets_ui_suite ;;
@@ -778,6 +791,8 @@ self_test() {
   grep -q 'SimpleMigrationTransferRegressionTest' <<<"$out"
   out="$(plan_from_paths false 'app/src/main/kotlin/org/koitharu/kotatsu/reader/domain/ReaderCustomTint.kt')"
   grep -q 'ReaderCustomTintRuntimeTest' <<<"$out"
+  out="$(plan_from_paths false 'app/src/main/kotlin/org/koitharu/kotatsu/reader/ui/pager/PageRender.kt')"
+  grep -q 'ReaderTileFailureRegressionTest' <<<"$out"
 
   out="$(plan_from_paths false 'kotatsu-runtime/src/main/kotlin/example/Foo.kt')"
   grep -q '^run_runtime_isolation=true$' <<<"$out"

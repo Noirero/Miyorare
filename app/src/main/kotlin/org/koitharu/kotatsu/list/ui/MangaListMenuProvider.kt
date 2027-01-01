@@ -7,7 +7,11 @@ import androidx.core.view.MenuProvider
 import androidx.fragment.app.Fragment
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.nav.router
+import org.koitharu.kotatsu.favourites.data.EXTRA_FAVOURITE_SPACE
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
+import org.koitharu.kotatsu.favourites.domain.FavouriteContentType
+import org.koitharu.kotatsu.favourites.domain.FavouriteContextSearch
+import org.koitharu.kotatsu.favourites.ui.FavouritesActivity
 import org.koitharu.kotatsu.favourites.ui.list.FavouritesListFragment
 import org.koitharu.kotatsu.favourites.ui.list.LocalFavouritesListFragment
 import org.koitharu.kotatsu.history.ui.HistoryListFragment
@@ -23,11 +27,21 @@ class MangaListMenuProvider(
 		get() = when (fragment) {
 			is HistoryListFragment -> ListConfigSection.History
 			is SuggestionsFragment -> ListConfigSection.Suggestions
-			is FavouritesListFragment -> ListConfigSection.Favorites(fragment.categoryId)
+			is FavouritesListFragment -> ListConfigSection.Favorites(
+				fragment.categoryId,
+				FavouriteSpace.fromArgument(fragment.arguments?.getInt(EXTRA_FAVOURITE_SPACE) ?: FavouriteSpace.NORMAL.dbValue),
+				searchType = fragment.arguments?.let { args ->
+					when {
+						!args.containsKey(FavouriteContextSearch.EXTRA) && !args.getBoolean(FavouriteContextSearch.REQUESTED) -> null
+						args.getBoolean(FavouritesActivity.EXTRA_CONTEXT_SEARCH_NOVEL) -> FavouriteContentType.NOVEL
+						else -> FavouriteContentType.MANGA
+					}
+				},
+			)
 			is LocalFavouritesListFragment -> if (fragment.favouriteSpace == FavouriteSpace.NORMAL) {
 				ListConfigSection.LocalFavourites
 			} else {
-				ListConfigSection.General
+				ListConfigSection.PrivateLocalFavourites
 			}
 			is UpdatesFragment -> ListConfigSection.Updated
 			else -> ListConfigSection.General

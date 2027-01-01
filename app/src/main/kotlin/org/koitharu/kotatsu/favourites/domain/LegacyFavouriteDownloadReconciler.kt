@@ -19,6 +19,7 @@ import org.koitharu.kotatsu.local.data.LocalMangaRepository
 import org.koitharu.kotatsu.local.data.LocalStorageChanges
 import org.koitharu.kotatsu.local.data.index.LocalMangaIndex
 import org.koitharu.kotatsu.local.data.output.LocalMangaOutput
+import org.koitharu.kotatsu.local.data.output.MaintenanceDirectoryIndex
 import org.koitharu.kotatsu.local.domain.model.LocalManga
 import org.koitharu.kotatsu.parsers.model.Manga
 
@@ -71,12 +72,6 @@ class LegacyFavouriteDownloadReconciler @Inject constructor(
 		val membershipBySpace = favouritesBySpace.mapValues { (_, mangas) ->
 			mangas.mapTo(HashSet()) { it.id }
 		}
-		val canInferSpaceFromPath =
-			downloadDestinationStore.privateUsesOwnRoot() && !downloadDestinationStore.rootsOverlap()
-		if (!canInferSpaceFromPath) {
-			repairSharedRootOwnership(membershipBySpace)
-		}
-
 		var allRootsReadable = true
 		for (space in FavouriteSpace.entries) {
 			// Use the same ownership boundary as interactive badges, including historical roots.
@@ -86,66 +81,78 @@ class LegacyFavouriteDownloadReconciler @Inject constructor(
 			val roots = readable.map { File(it, LocalMangaOutput.DOWNLOADS_DIR_NAME) }
 			if (roots.isEmpty()) continue
 			val candidates = favouritesBySpace.getValue(space)
-			val knownIds = downloadedContentClassifier.getKnownDownloadedIds(space, candidates.map { it.id })
+			val knownIds = downloadedContentClassifier.getDownloadedIds(space, candidates.map { it.id })
 			val otherSpace = if (space == FavouriteSpace.NORMAL) FavouriteSpace.PRIVATE else FavouriteSpace.NORMAL
 			for (candidate in candidates) {
 				// Current downloads already have authoritative ownership; never parse them during repair.
 				if (candidate.id in knownIds || candidate.isLocal || !candidate.hasLegacyTitleCandidate(localTitles)) continue
-				// A shared physical root contains no Normal/Private identity. If the same title belongs to
-				// both spaces, assigning its legacy artifact to either side would be a guess, so leave it
-				// unresolved until an explicit ownership-producing action occurs.
-				if (!canInferSpaceFromPath && candidate.id in membershipBySpace.getValue(otherSpace)) continue
-				val remote = mangaDataRepository.findMangaById(candidate.id, withChapters = true) ?: continue
-				val linked = if (ExhentaiDownloadedCopy.isOfficial(remote)) {
-					val recovered = localMangaRepository.findExhentaiInRoots(remote, readable, withDetails = true, space = space)
-						?: continue
-					val proof = localMangaRepository.findExhentaiAtPath(remote, recovered.file, withDetails = false, space = space)
-					if (proof?.verified != true || (!canInferSpaceFromPath && proof.receipt?.space != space)) continue
-					recovered
-				} else localMangaRepository.findSavedMangaIndexedByTitle(remote, roots) ?: continue
-				// Persist verified ownership before publishing/marking completion, as DownloadWorker does.
-				// SharedFlow delivery alone does not guarantee its asynchronous index collector has committed.
-				PrivateFavouritesIsolation.withSearchVisibilityMutation {
-					database.getFavouriteDownloadIndexDao().upsert(listOf(
-						FavouriteDownloadIndexEntity(remote.id, space.dbValue, linked.file.canonicalPath),
-					))
-				}
-				// Publish the verified remote identity through the normal storage pipeline so both the Local
-				// index and favourite_download_index update and active Favorites screens invalidate naturally.
-				// Match the canonical alias path so the Local index cannot overwrite remote metadata.
-				localStorageChanges.emit(linked.copy(file = linked.file.canonicalFile))
+				reconcile(candidate.id, space, readable, candidate.id in membershipBySpace.getValue(otherSpace))
 			}
 		}
 		// Unavailable storage must not make a one-shot repair permanently forget its candidates.
 		if (allRootsReadable) prefs.edit { putBoolean(KEY_COMPLETE, true) }
 	}
 
-	private suspend fun repairSharedRootOwnership(membershipBySpace: Map<FavouriteSpace, Set<Long>>) {
-		val normalIds = membershipBySpace.getValue(FavouriteSpace.NORMAL)
-		val privateIds = membershipBySpace.getValue(FavouriteSpace.PRIVATE)
-		val relevantIds = normalIds + privateIds
-		if (relevantIds.isEmpty()) return
-		val dao = database.getFavouriteDownloadIndexDao()
-		for (chunk in relevantIds.chunked(INDEX_QUERY_CHUNK_SIZE)) {
-			for ((mangaId, entries) in dao.findEntries(chunk).groupBy { it.mangaId }) {
-				if (entries.size < 2 || entries.map { it.path }.distinct().size != 1) continue
-				val inNormal = mangaId in normalIds
-				val inPrivate = mangaId in privateIds
-				// Retire published Search visibility before changing either historical ownership row.
-				PrivateFavouritesIsolation.withSearchVisibilityMutation {
-					when {
-						inNormal && !inPrivate -> dao.delete(FavouriteSpace.PRIVATE.dbValue, mangaId)
-						inPrivate && !inNormal -> dao.delete(FavouriteSpace.NORMAL.dbValue, mangaId)
-						inNormal && inPrivate -> {
-							// Historical path-derived rows cannot tell which destination was selected. Keeping either
-							// would preserve the leak, so make the ambiguous state unknown until an explicit action.
-							dao.delete(FavouriteSpace.NORMAL.dbValue, mangaId)
-							dao.delete(FavouriteSpace.PRIVATE.dbValue, mangaId)
-						}
-						else -> Unit
-					}
+	/** Explicit refresh never starts the global index rebuild or consumes the migration marker. */
+	internal suspend fun scanTitle(
+		id: Long,
+		space: FavouriteSpace,
+		index: MaintenanceDirectoryIndex,
+		canPublish: suspend () -> Boolean,
+	): RefreshResult {
+		val root = checkNotNull(downloadDestinationStore.effectiveRoot(space))
+		check(root.isDirectory && root.canRead())
+		val other = if (space == FavouriteSpace.NORMAL) FavouriteSpace.PRIVATE else FavouriteSpace.NORMAL
+		return reconcile(id, space, listOf(root), favouritesRepository.isFavorite(id, other), index, canPublish)
+	}
+
+	private suspend fun reconcile(
+		id: Long,
+		space: FavouriteSpace,
+		readable: List<File>,
+		shared: Boolean,
+		index: MaintenanceDirectoryIndex? = null,
+		canPublish: suspend () -> Boolean = { true },
+	): RefreshResult {
+		val distinctRoots = downloadDestinationStore.privateUsesOwnRoot() && !downloadDestinationStore.rootsOverlap()
+		// A shared physical root cannot disambiguate membership in both spaces.
+		if (!distinctRoots && shared) return RefreshResult.SKIPPED
+		val remote = mangaDataRepository.findMangaById(id, withChapters = true) ?: return RefreshResult.SKIPPED
+		if (remote.isLocal) return RefreshResult.SKIPPED
+		val linked = if (ExhentaiDownloadedCopy.isOfficial(remote)) {
+			val recovered = localMangaRepository.findExhentaiInRoots(remote, readable, withDetails = true, space = space)
+				?: return RefreshResult.CHECKED
+			val proof = localMangaRepository.findExhentaiAtPath(remote, recovered.file, withDetails = false, space = space)
+			if (proof?.verified != true || (!distinctRoots && proof.receipt?.space != space)) return RefreshResult.SKIPPED
+			recovered
+		} else {
+			val roots = readable.map { File(it, LocalMangaOutput.DOWNLOADS_DIR_NAME) }
+			when {
+				index != null -> {
+					val files = LocalMangaOutput.maintenanceCandidates(readable.single(), remote, index)
+					localMangaRepository.findSavedMangaIndexedByTitle(remote, roots, space, files)
 				}
+				space == FavouriteSpace.NORMAL -> localMangaRepository.findSavedMangaIndexedByTitle(remote, roots)
+				else -> localMangaRepository.findSavedMangaIndexedByTitle(remote, roots, space)
+			} ?: return RefreshResult.CHECKED
+		}
+		val path = linked.file.canonicalPath
+		if (index != null && !localMangaRepository.acceptsDownload(remote, space, linked.file)) return RefreshResult.SKIPPED
+		return PrivateFavouritesIsolation.withConditionalSearchVisibilityTransaction(database) { begin ->
+			if (index != null) {
+				val other = if (space == FavouriteSpace.NORMAL) FavouriteSpace.PRIVATE else FavouriteSpace.NORMAL
+				if (downloadDestinationStore.effectiveRoot(space) != readable.single() ||
+					!favouritesRepository.isFavorite(id, space) || favouritesRepository.isFavorite(id, other) != shared
+				) return@withConditionalSearchVisibilityTransaction RefreshResult.SKIPPED
 			}
+			val dao = database.getFavouriteDownloadIndexDao()
+			if (dao.findEntry(space.dbValue, id) != null) return@withConditionalSearchVisibilityTransaction RefreshResult.CHECKED
+			if (!canPublish()) return@withConditionalSearchVisibilityTransaction RefreshResult.SKIPPED
+			begin()
+			dao.upsert(listOf(FavouriteDownloadIndexEntity(id, space.dbValue, path)))
+			RefreshResult.UPDATED
+		}.also { result ->
+			if (result == RefreshResult.UPDATED) localStorageChanges.emit(linked.copy(file = linked.file.canonicalFile))
 		}
 	}
 
@@ -160,7 +167,6 @@ class LegacyFavouriteDownloadReconciler @Inject constructor(
 		// v3 intentionally reruns the one-shot repair for installations where the earlier v2 pass
 		// completed before the final indexed title/chapter-evidence compatibility path was available.
 		const val KEY_COMPLETE = "v3_all_spaces_complete"
-		const val INDEX_QUERY_CHUNK_SIZE = 500
 		val WHITESPACE = Regex("\\s+")
 	}
 }

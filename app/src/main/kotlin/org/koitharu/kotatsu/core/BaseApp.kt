@@ -38,6 +38,7 @@ import org.koitharu.kotatsu.core.prefs.MiyorareDesignStyle
 import org.koitharu.kotatsu.core.ui.dialog.CrashDialogActivity
 import org.koitharu.kotatsu.core.util.ext.printStackTraceDebug
 import org.koitharu.kotatsu.core.util.ext.processLifecycleScope
+import org.koitharu.kotatsu.download.domain.DownloadDestinationStore
 import org.koitharu.kotatsu.favourites.domain.FavouriteDownloadOwnershipIndex
 import org.koitharu.kotatsu.favourites.domain.LegacyFavouriteDownloadReconciler
 import org.koitharu.kotatsu.favourites.domain.ExhentaiPresenceDiscovery
@@ -119,6 +120,8 @@ open class BaseApp : Application(), Configuration.Provider {
 		if (ACRA.isACRASenderServiceProcess()) {
 			return
 		}
+		// A category refresh lives only as long as its in-memory job.
+		org.koitharu.kotatsu.favourites.ui.container.RefreshNotifications(this).clear()
 		// Link handling is no longer a setting; re-enable the alias for users who turned it off before.
 		val linksAlias = ComponentName(this, "org.koitharu.kotatsu.details.ui.DetailsByLinkActivity")
 		if (packageManager.getComponentEnabledSetting(linksAlias) == PackageManager.COMPONENT_ENABLED_STATE_DISABLED) {
@@ -174,7 +177,7 @@ open class BaseApp : Application(), Configuration.Provider {
 		super.attachBaseContext(base)
 		if (isIsolatedPdfWorker) return
 		VpnNetwork.gate.restore(base.noBackupFilesDir)
-		initializeMiyorareDesignStyleDefault(base)
+		initializeInstallDefaults(base)
 		if (ACRA.isACRASenderServiceProcess()) {
 			return
 		}
@@ -201,7 +204,7 @@ open class BaseApp : Application(), Configuration.Provider {
 	 * preference are pinned to Classic once so an upgrade never changes the user's established UI.
 	 * An already saved Classic/Modern choice always wins.
 	 */
-	private fun initializeMiyorareDesignStyleDefault(context: Context) {
+	private fun initializeInstallDefaults(context: Context) {
 		val prefs = PreferenceManager.getDefaultSharedPreferences(context)
 		if (prefs.contains(MiyorareAppearance.KEY_DESIGN_STYLE)) return
 
@@ -211,11 +214,9 @@ open class BaseApp : Application(), Configuration.Provider {
 				packageInfo.firstInstallTime == packageInfo.lastUpdateTime
 			}
 		}.getOrDefault(false)
-		val defaultStyle = if (!hadExistingPreferences && isFreshPackageInstall) {
-			MiyorareDesignStyle.MODERN
-		} else {
-			MiyorareDesignStyle.CLASSIC
-		}
+		val fresh = !hadExistingPreferences && isFreshPackageInstall
+		if (fresh) DownloadDestinationStore.initializeUnusedFallback(context)
+		val defaultStyle = if (fresh) MiyorareDesignStyle.MODERN else MiyorareDesignStyle.CLASSIC
 
 		// Persist synchronously because this runs before Hilt/AppSettings and Activity theme reads.
 		prefs.edit()

@@ -2,6 +2,7 @@ package org.koitharu.kotatsu.reader.ui.epub.translation
 
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -77,10 +78,17 @@ class NovelAutoTranslationPolicyTest {
 
 	@Test
 	fun `provider binding crosses cost boundary explicitly`() {
-		val online = NovelAutoTranslationPolicy.providerBinding(NovelTranslationEngineKind.ONLINE, NovelAiProvider.GEMINI)
-		val gemini = NovelAutoTranslationPolicy.providerBinding(NovelTranslationEngineKind.AI, NovelAiProvider.GEMINI)
-		val openAi = NovelAutoTranslationPolicy.providerBinding(NovelTranslationEngineKind.AI, NovelAiProvider.OPENAI)
+		val config = NovelAiTranslationConfiguration(NovelAiProvider.GEMINI, "fixture", "", true, "revision-1")
+		fun binding(value: NovelAiTranslationConfiguration) =
+			NovelAutoTranslationPolicy.providerBinding(NovelTranslationEngineKind.AI, value)
+		val online = NovelAutoTranslationPolicy.providerBinding(NovelTranslationEngineKind.ONLINE, null)
+		val gemini = checkNotNull(binding(config))
+		val openAi = binding(config.copy(provider = NovelAiProvider.OPENAI))
 		assertNotEquals(online, gemini)
 		assertNotEquals(gemini, openAi)
+		assertNotEquals("ai:gemini", gemini)
+		assertNotEquals(gemini, binding(config.copy(baseUrlOverride = "https://other.invalid/v1")))
+		assertNotEquals(gemini, binding(config.copy(credentialVersion = "revision-2")))
+		assertNull(binding(config.copy(credentialVersion = "")))
 	}
 }

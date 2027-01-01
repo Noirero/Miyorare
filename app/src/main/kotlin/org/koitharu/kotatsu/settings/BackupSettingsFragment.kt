@@ -18,6 +18,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
@@ -43,7 +46,9 @@ import org.koitharu.kotatsu.backup.local.domain.BackupUtils
 import org.koitharu.kotatsu.backup.local.ui.backup.BackupService
 import org.koitharu.kotatsu.backup.local.ui.periodical.PeriodicalBackupSettingsFragment
 import org.koitharu.kotatsu.backup.local.ui.restore.RestoreDialogFragment
+import org.koitharu.kotatsu.core.ui.dialog.DialogAction
 import org.koitharu.kotatsu.core.ui.dialog.buildAlertDialog
+import org.koitharu.kotatsu.core.ui.dialog.showActionChoiceDialog
 import org.koitharu.kotatsu.core.util.ext.checkNotificationPermission
 import org.koitharu.kotatsu.core.util.ext.observeEvent
 import org.koitharu.kotatsu.core.util.ext.printStackTraceDebug
@@ -61,6 +66,7 @@ import org.koitharu.kotatsu.settings.compose.NavigationSettingsItem
 import org.koitharu.kotatsu.settings.compose.SettingsGroup
 import org.koitharu.kotatsu.settings.compose.SettingsItem
 import org.koitharu.kotatsu.settings.compose.SettingsScaffold
+import org.koitharu.kotatsu.settings.compose.SwitchSettingsItem
 import java.text.NumberFormat
 import javax.inject.Inject
 
@@ -80,7 +86,9 @@ class BackupSettingsFragment : BaseComposeSettingsFragment(R.string.backup_resto
 		ActivityResultContracts.OpenDocument(),
 	) { uri ->
 		if (uri != null) {
-			showMihonRestoreTargetDialog(uri)
+			showMihonRestoreTargetDialog(requireContext()) { target ->
+				runMihonRestoreJob(uri, options = Options(), target = target)
+			}
 		}
 	}
 
@@ -88,6 +96,14 @@ class BackupSettingsFragment : BaseComposeSettingsFragment(R.string.backup_resto
 		ActivityResultContracts.CreateDocument(BackupUtils.MIME_TYPE),
 	) { uri ->
 		if (uri != null && BackupService.start(requireContext(), uri)) {
+			Toast.makeText(requireContext(), R.string.creating_backup, Toast.LENGTH_SHORT).show()
+		}
+	}
+
+	private val createLegacyBackupLauncher = registerForActivityResult(
+		ActivityResultContracts.CreateDocument(BackupUtils.MIME_TYPE),
+	) { uri ->
+		if (uri != null && BackupService.start(requireContext(), uri, legacyJourney = true)) {
 			Toast.makeText(requireContext(), R.string.creating_backup, Toast.LENGTH_SHORT).show()
 		}
 	}
@@ -138,8 +154,9 @@ class BackupSettingsFragment : BaseComposeSettingsFragment(R.string.backup_resto
 				}
 				BackupScreen(
 					operationState = operationState,
-					onCreateBackup = {
-						createLocalBackupLauncher.launch(
+					onCreateBackup = { legacy ->
+						val launcher = if (legacy) createLegacyBackupLauncher else createLocalBackupLauncher
+						launcher.launch(
 							BackupUtils.generateFileName(requireContext()),
 						)
 					},
@@ -192,22 +209,6 @@ class BackupSettingsFragment : BaseComposeSettingsFragment(R.string.backup_resto
 					Toast.makeText(requireContext(), R.string.kotatsu_migration_running, Toast.LENGTH_SHORT).show()
 				}
 			}
-		}.show()
-	}
-
-	private fun showMihonRestoreTargetDialog(uri: Uri) {
-		buildAlertDialog(requireContext()) {
-			setTitle(R.string.mihon_restore_target_title)
-			setItems(
-				arrayOf(
-					getString(R.string.mihon_restore_target_normal),
-					getString(R.string.mihon_restore_target_private),
-				),
-			) { _, which ->
-				val target = if (which == 1) MihonRestoreTarget.PRIVATE else MihonRestoreTarget.NORMAL
-				runMihonRestoreJob(uri, options = Options(), target = target)
-			}
-			setNegativeButton(android.R.string.cancel, null)
 		}.show()
 	}
 
@@ -390,10 +391,24 @@ class BackupSettingsFragment : BaseComposeSettingsFragment(R.string.backup_resto
 	}
 }
 
+internal fun showMihonRestoreTargetDialog(context: Context, select: (MihonRestoreTarget) -> Unit) {
+	showActionChoiceDialog(
+		context = context,
+		icon = R.drawable.ic_revert,
+		title = context.getString(R.string.mihon_restore_target_title),
+		message = context.getString(R.string.mihon_restore_target_settings),
+		actions = listOf(
+			DialogAction(context.getString(R.string.mihon_restore_target_normal)) { select(MihonRestoreTarget.NORMAL) },
+			DialogAction(context.getString(R.string.mihon_restore_target_private)) { select(MihonRestoreTarget.PRIVATE) },
+		),
+		dismissLabel = context.getString(android.R.string.cancel),
+	)
+}
+
 @Composable
 private fun BackupScreen(
 	operationState: BackupOperationTracker.State,
-	onCreateBackup: () -> Unit,
+	onCreateBackup: (Boolean) -> Unit,
 	onRestoreLocal: () -> Unit,
 	onOpenPeriodic: () -> Unit,
 	onRestoreFromTachiyomi: () -> Unit,
@@ -401,6 +416,7 @@ private fun BackupScreen(
 	onMigrateFromKotatsu: () -> Unit,
 	onExportToMihon: () -> Unit,
 ) {
+	var includeLegacy by remember { mutableStateOf(false) }
 	SettingsScaffold {
 		item {
 			SettingsGroup(title = stringResource(R.string.backup_restore)) {
@@ -410,7 +426,19 @@ private fun BackupScreen(
 						subtitle = stringResource(R.string.create_backup_summary),
 						icon = R.drawable.ic_save,
 						shape = pos.shape,
-						onClick = onCreateBackup,
+						onClick = {
+							onCreateBackup(includeLegacy)
+							includeLegacy = false
+						},
+					)
+				}
+				item { pos ->
+					SwitchSettingsItem(
+						title = stringResource(R.string.journey_legacy_export),
+						subtitle = stringResource(R.string.journey_legacy_export_warning),
+						checked = includeLegacy,
+						onCheckedChange = { includeLegacy = it },
+						shape = pos.shape,
 					)
 				}
 				item { pos ->

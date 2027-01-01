@@ -14,6 +14,16 @@ import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.prefs.RestoredPreferencePolicy
 
 class ExternalPreferenceImportPolicyTest {
+    @Test fun surfaceStyleBackupIsOneValidatedNativePreference() {
+        val key = org.koitharu.kotatsu.core.prefs.SurfaceStyles.KEY
+        val raw = "1|LIQUID:50|true|false|NAVIGATION:SOFT:80:true"
+        val native = mapOf(key to raw, "other" to 3)
+        assertEquals(native, RestoredPreferencePolicy.filterNative(native))
+        for (invalid in listOf(false, "1|BROKEN:99|true|false", "2|LIQUID:50|true|false")) {
+            assertEquals(mapOf("other" to 3), RestoredPreferencePolicy.filterNative(native + (key to invalid)))
+        }
+    }
+
 
     @Test
     fun mapsOnlyCompatibleBooleansAndSkipsUnsafeEntries() {

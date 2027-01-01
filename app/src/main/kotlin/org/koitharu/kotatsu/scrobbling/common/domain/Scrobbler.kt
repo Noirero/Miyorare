@@ -120,7 +120,14 @@ abstract class Scrobbler(
 
 	suspend fun refreshScrobblingOrNull(mangaId: Long): ScrobblingEntity? {
 		if (isPrivateOnly(mangaId)) return null
-		val entity = db.getScrobblingDao().find(scrobblerService.id, mangaId) ?: return null
+		val dao = db.getScrobblingDao()
+		val entity = when (scrobblerService) {
+			// A restore can leave two list entries for the same provider. Never pick one by row order.
+			ScrobblerService.ANILIST, ScrobblerService.MANGABAKA ->
+				dao.findAll(mangaId).singleOrNull { it.scrobbler == scrobblerService.id }
+					?.takeIf { it.id > 0 && it.targetId > 0 }
+			else -> dao.find(scrobblerService.id, mangaId)
+		} ?: return null
 		if (isPrivateOnly(mangaId)) return null
 		return repository.refreshRate(entity)
 	}

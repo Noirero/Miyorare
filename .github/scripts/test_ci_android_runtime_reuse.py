@@ -45,7 +45,7 @@ RUNNER_ACTION = b"    uses: reactivecircus/android-emulator-runner@a421e43855164
 
 def fixture_file(path):
     if path == ".github/workflows/pr-compile-unit-check.yml":
-        return RUNNER_ACTION
+        return b"  - name: Create clean Android 15 snapshot\n" + RUNNER_ACTION * 2
     return ("file:" + path).encode()
 
 def scope(changes=None):
@@ -68,9 +68,12 @@ def valid_run(**change):
     return result
 
 
-def job(*, status="completed", conclusion="success", step="success"):
-    return dict(name=ANDROID_JOB, status=status, conclusion=conclusion,
-                steps=[dict(name=REAL_STEP, status="completed", conclusion=step)])
+def jobs_fixture(*, status="completed", conclusion="success", step="success"):
+    return [dict(name=ANDROID_JOB, status="completed", conclusion="success")] + [
+        dict(name=f"Android 15 shard {i}", status=status, conclusion=conclusion,
+             steps=[dict(name=REAL_STEP, status="completed", conclusion=step),
+                    dict(name="Verify complete shard coverage", status="completed", conclusion="success")])
+        for i in range(1, 5)]
 
 
 def artifact_zip(name, contents):
@@ -100,7 +103,7 @@ class AndroidReuseTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             result = find_proof(
                 runs if runs is not None else [valid_run()],
-                lambda rid: jobs if jobs is not None else [job()],
+                lambda rid: jobs if jobs is not None else jobs_fixture(),
                 lambda rid: items, lambda aid: zips[aid],
                 current_id=100, workflow_id=500, scope=scope(),
                 require_owner_apk=apk, apk_destination=Path(folder),
@@ -153,15 +156,15 @@ class AndroidReuseTests(unittest.TestCase):
     def test_I_reject_failed_cancelled_skipped_or_inprogress(self):
         for conclusion in ("failure", "cancelled", "skipped", "neutral", None):
             with self.subTest(conclusion=conclusion):
-                self.assertIsNone(self.select(jobs=[job(conclusion=conclusion)]))
+                self.assertIsNone(self.select(jobs=jobs_fixture(conclusion=conclusion)))
                 self.assertIsNone(self.select(runs=[valid_run(conclusion=conclusion)]))
-        self.assertIsNone(self.select(jobs=[job(status="in_progress")]))
+        self.assertIsNone(self.select(jobs=jobs_fixture(status="in_progress")))
         self.assertIsNone(self.select(runs=[valid_run(status="in_progress")]))
 
     def test_J_real_step_must_have_success(self):
         for step in ("skipped", "failed", "cancelled", None):
             with self.subTest(step=step):
-                self.assertIsNone(self.select(jobs=[job(step=step)]))
+                self.assertIsNone(self.select(jobs=jobs_fixture(step=step)))
         self.assertIsNone(self.select(jobs=[dict(name=ANDROID_JOB, status="completed", conclusion="success", steps=[])]))
 
     def test_K_reuse_chain_never_accepted_and_original_always_preferred(self):
@@ -171,7 +174,7 @@ class AndroidReuseTests(unittest.TestCase):
         items, zips = proofs()
         with tempfile.TemporaryDirectory() as folder:
             result = find_proof([valid_run(id=90), valid_run(id=42)],
-                                lambda rid: [reused_job] if rid == 90 else [job()],
+                                lambda rid: [reused_job] if rid == 90 else jobs_fixture(),
                                 lambda rid: items,
                                 lambda aid: zips[aid],
                                 current_id=100, workflow_id=500, scope=scope(),
@@ -193,12 +196,22 @@ class AndroidReuseTests(unittest.TestCase):
         self.assertRaises(ValueError, build_scope,
                           {**env(), "RUNTIME_CLASSES": "org.test.Foo," + HISTORY_CLASS},
                           fixture_file)
-        self.assertTrue(real_android_job([job()]))
-        self.assertFalse(real_android_job([job(step="skipped")]))
-        self.assertFalse(real_android_job([job(step="failure")]))
+        self.assertTrue(real_android_job(jobs_fixture(), True))
+        self.assertFalse(real_android_job(jobs_fixture(step="skipped"), True))
+        self.assertFalse(real_android_job(jobs_fixture(step="failure"), True))
         self.assertNotIn(".github/scripts/run-history-scroll-benchmark.sh", MACHINERY)
 
-    def test_runtime_scope_requires_exactly_one_pinned_emulator(self):
+    def test_matrix_requires_every_original_shard_and_gate(self):
+        jobs = jobs_fixture()
+        self.assertTrue(real_android_job(jobs[:2], False))
+        for partial in (jobs[:2], jobs[1:], jobs[:-1], jobs + [jobs[-1]], jobs[:-1] + [jobs[1]]):
+            self.assertIsNone(self.select(jobs=partial))
+        jobs[-1]["steps"].pop()
+        self.assertIsNone(self.select(jobs=jobs))
+
+    def test_runtime_scope_requires_pinned_snapshot_and_emulator(self):
+        self.assertRaises(ValueError, build_scope, env(),
+                          lambda p: fixture_file(p) + RUNNER_ACTION)
         self.assertRaises(
             ValueError, build_scope, env(),
             lambda path: RUNNER_ACTION * 2 if path.endswith(".yml") else b"file:" + path.encode(),
@@ -214,7 +227,7 @@ class AndroidReuseTests(unittest.TestCase):
         self.assertTrue(machinery_changed(set()))
         self.assertFalse(machinery_changed({"app/src/main/kotlin/org/example/Foo.kt"}))
         self.assertRaises(ValueError, build_scope, env(), lambda _: b"uses: reactivecircus/android-emulator-runner@v2")
-        self.assertNotEqual(digest(scope()), digest(build_scope(env(), lambda path: RUNNER_ACTION if path.endswith(".yml") else b"changed")))
+        self.assertNotEqual(digest(scope()), digest(build_scope(env(), lambda path: fixture_file(path) if path.endswith(".yml") else b"changed")))
         self.assertRaises(ValueError, build_scope, {**env(), "RUNTIME_MODE": "targeted"}, fixture_file)
         self.assertRaises(ValueError, build_scope, {**env(), "RUNTIME_CLASSES": "a,a"}, fixture_file)
 

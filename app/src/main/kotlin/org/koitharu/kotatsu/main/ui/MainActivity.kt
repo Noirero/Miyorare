@@ -57,7 +57,9 @@ import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.BuildConfig
+import org.koitharu.kotatsu.KotatsuApp
 import org.koitharu.kotatsu.core.ui.EXTRA_MEKAR_LAUNCH
+import org.koitharu.kotatsu.core.ui.MekarHandoff
 import org.koitharu.kotatsu.core.ui.installMekarSplash
 import org.koitharu.kotatsu.settings.about.whatsnew.WhatsNewCoordinator
 import org.koitharu.kotatsu.settings.about.whatsnew.traceWhatsNew
@@ -67,6 +69,7 @@ import org.koitharu.kotatsu.core.exceptions.resolve.SnackbarErrorObserver
 import org.koitharu.kotatsu.core.nav.router
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.prefs.MiyorareDesignStyle
+import org.koitharu.kotatsu.core.prefs.BottomNavLayout
 import org.koitharu.kotatsu.core.ui.MiyorareHeaderShapeDrawable
 import org.koitharu.kotatsu.core.ui.MiyorareMenuEntry
 import org.koitharu.kotatsu.core.ui.showMiyorareGlassMenu
@@ -133,6 +136,7 @@ class MainActivity : BaseActivity<ActivityMainBinding>(), AppBarOwner, BottomNav
 	private var backgroundWarmupStarted = false
 	private var appBackgroundKey: String? = null
 	private var prepareLaunchWallpaper = false
+	private var launchHandoff: MekarHandoff? = null
 	private var defaultLandscapeSearchBottomPadding = 0
 	private val exploreWarmupRunnable = Runnable { runExploreWarmupIfIdle() }
 	private val backgroundWarmupRunnable = Runnable { runBackgroundWarmupIfIdle() }
@@ -144,12 +148,20 @@ class MainActivity : BaseActivity<ActivityMainBinding>(), AppBarOwner, BottomNav
 	override val bottomNav: SlidingBottomNavigationView?
 		get() = viewBinding.bottomNav
 
+	internal fun navigationCovers(): android.view.ViewGroup? {
+		if (!::navigationDelegate.isInitialized || !supportsSurfaceStyles()) return null
+		return (navigationDelegate.primaryFragment as? FavouritesContainerFragment)?.navigationCovers()
+	}
+
 	override fun onCreate(savedInstanceState: Bundle?) {
+		// Activity.onCreate notifies the application's lifecycle callbacks inside super.
+		val firstActivity = (application as? KotatsuApp)?.hasCreatedActivity == false
 		super.onCreate(savedInstanceState)
 		val showMekar = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && BuildConfig.BUILD_TYPE != "preview" &&
 			savedInstanceState == null && intent?.action == Intent.ACTION_MAIN &&
 			(isTaskRoot || intent?.hasCategory(Intent.CATEGORY_LAUNCHER) == true) &&
-			android.animation.ValueAnimator.areAnimatorsEnabled()
+			android.animation.ValueAnimator.areAnimatorsEnabled() &&
+			!(supportsSurfaceStyles() && surfaceStyles.reduceMotion)
 		if (!settings.isOnboardingCompleted) {
 			startActivity(Intent(this, OnboardingActivity::class.java).putExtra(EXTRA_MEKAR_LAUNCH, showMekar))
 			finish()
@@ -157,7 +169,13 @@ class MainActivity : BaseActivity<ActivityMainBinding>(), AppBarOwner, BottomNav
 		}
 		prepareLaunchWallpaper = showMekar
 		if (showMekar && !settings.isAppProtectionEnabled && intent?.hasCategory(Intent.CATEGORY_LAUNCHER) == true) {
-			installMekarSplash()
+			launchHandoff = MekarHandoff.forLaunch(
+				firstActivity = firstActivity,
+				directLauncher = intent.data == null && !intent.hasExtra(EXTRA_OPEN_WHATS_NEW_DISCOVERY) &&
+					!intent.hasExtra(EXTRA_OPEN_NORMAL_FAVOURITES),
+				startsInFavourites = settings.mainNavItems.firstOrNull() == NavItem.FAVORITES,
+			)
+			installMekarSplash(launchHandoff)
 			// Submit the small launch window first. Inflate the actual screen behind the
 			// running surface on the next main-loop turn, without waiting for the bloom.
 			window.decorView.doOnPreDraw { launchMainContent() }
@@ -263,7 +281,7 @@ class MainActivity : BaseActivity<ActivityMainBinding>(), AppBarOwner, BottomNav
 		viewModel.onError.observeEvent(this, SnackbarErrorObserver(viewBinding.container, null))
 		viewModel.isLoading.observe(this, this::onLoadingStateChanged)
 		viewModel.isResumeEnabled.observe(this, this::onResumeEnabledChanged)
-		settings.observe(AppSettings.KEY_NAV_LEGACY).observe(this) { adjustFabVisibility() }
+		settings.observe(AppSettings.KEY_NAV_LEGACY, AppSettings.KEY_NORMAL_NAV_LAYOUT).observe(this) { adjustFabVisibility() }
 		settings.observe(AppSettings.KEY_NAV_CONTINUE_POSITION).observe(this) {
 			viewBinding.bottomNav?.setContinueButtonOnLeft(settings.isContinueButtonOnLeft)
 		}
@@ -299,6 +317,10 @@ class MainActivity : BaseActivity<ActivityMainBinding>(), AppBarOwner, BottomNav
 
 	override fun onNewIntent(intent: Intent) {
 		super.onNewIntent(intent)
+		if (launchHandoff?.waiting == true) {
+			launchHandoff?.cancelWait()
+			window.decorView.invalidate()
+		}
 		setIntent(intent)
 		openNormalFavouritesIfRequested(intent)
 		deliverDiscoveryRequest()
@@ -413,6 +435,15 @@ class MainActivity : BaseActivity<ActivityMainBinding>(), AppBarOwner, BottomNav
 	}
 
 	override fun onFragmentChanged(fragment: Fragment, fromUser: Boolean) {
+		launchHandoff?.takeIf { it.waiting }?.let { handoff ->
+			if (fragment is FavouritesContainerFragment && fragment.isNormalLaunchPage) {
+				handoff.bind {
+					navigationDelegate.primaryFragment === fragment && fragment.isLaunchPageReady()
+				}
+			} else {
+				handoff.cancelWait()
+			}
+		}
 		if ((fragment is FavouritesContainerFragment || fragment is HistoryListFragment) &&
 			viewBinding.searchView.isShowing
 		) {
@@ -811,7 +842,7 @@ class MainActivity : BaseActivity<ActivityMainBinding>(), AppBarOwner, BottomNav
 		// standalone circular button (handled below), so it must never appear as a FAB. In legacy
 		// navigation mode — or on the tablet nav rail, which has no floating bar — it keeps the old
 		// behaviour of a FAB shown only inside the history tab.
-		val useFloatingContinue = viewBinding.bottomNav != null && !settings.isLegacyNavigationBar
+		val useFloatingContinue = viewBinding.bottomNav?.let { it.layoutFor(settings) != BottomNavLayout.LEGACY } == true
 		if (!useFloatingContinue && isResumeEnabled && !actionModeDelegate.isActionModeStarted &&
 			!isSearchOpened && fragment is HistoryListFragment
 		) {

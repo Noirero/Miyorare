@@ -30,6 +30,7 @@ import org.koitharu.kotatsu.core.util.ext.printStackTraceDebug
 import org.koitharu.kotatsu.core.util.ext.toUriOrNull
 import org.koitharu.kotatsu.core.util.ext.withPartialWakeLock
 import org.koitharu.kotatsu.core.util.progress.Progress
+import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSession
 import java.io.BufferedOutputStream
 import java.io.FileNotFoundException
 import java.util.zip.ZipOutputStream
@@ -45,6 +46,7 @@ class BackupService : BaseBackupRestoreService() {
 
 	@Inject
 	lateinit var repository: LocalBackupRepository
+	@Inject lateinit var session: PrivateFavouritesSession
 
 	override suspend fun IntentJobContext.processIntent(intent: Intent) {
 		BackupOperationTracker.start(
@@ -77,7 +79,10 @@ class BackupService : BaseBackupRestoreService() {
 			}
 			try {
 				ZipOutputStream(BufferedOutputStream(contentResolver.openOutputStream(destination) ?: throw FileNotFoundException(), 64 * 1024)).use { output ->
-					repository.createBackup(output, progress)
+					val consent = intent.getBooleanExtra(EXTRA_LEGACY_JOURNEY, false)
+					repository.createBackup(output, progress, exportLegacyJourney = if (consent) {
+						session::canExportLegacyJourney
+					} else null)
 				}
 			} catch (e: CancellationException) {
 				deletePartialBackup(destination, e)
@@ -145,11 +150,13 @@ class BackupService : BaseBackupRestoreService() {
 	companion object {
 
 		private const val TAG = "BACKUP"
+		private const val EXTRA_LEGACY_JOURNEY = "export_legacy_journey"
 		private const val FOREGROUND_NOTIFICATION_ID = 33
 
 		@CheckResult
-		fun start(context: Context, uri: Uri): Boolean = try {
+		fun start(context: Context, uri: Uri, legacyJourney: Boolean = false): Boolean = try {
 			val intent = Intent(context, BackupService::class.java)
+			intent.putExtra(EXTRA_LEGACY_JOURNEY, legacyJourney)
 			intent.putExtra(AppRouter.KEY_DATA, uri.toString())
 			ContextCompat.startForegroundService(context, intent)
 			true

@@ -1,5 +1,8 @@
 package org.koitharu.kotatsu.core.ui.dialog
 
+import org.koitharu.kotatsu.core.prefs.SurfacePart
+import org.koitharu.kotatsu.core.ui.rememberSurface
+import org.koitharu.kotatsu.core.ui.styledSurface
 import android.content.Context
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
@@ -107,6 +110,8 @@ fun ExpressiveDialogCard(
 	messageModifier: Modifier = Modifier,
 	content: @Composable ColumnScope.() -> Unit,
 ) {
+	val style = rememberSurface(SurfacePart.PANELS, solid = true)
+	val host = androidx.compose.ui.platform.LocalView.current
 	Box(
 		modifier = Modifier
 			.fillMaxWidth()
@@ -115,10 +120,9 @@ fun ExpressiveDialogCard(
 	) {
 		Surface(
 			shape = RoundedCornerShape(28.dp),
-			color = MaterialTheme.colorScheme.surfaceContainerHigh,
-			modifier = Modifier
-				.fillMaxWidth()
-				.widthIn(max = 400.dp),
+			color = if (style == null) MaterialTheme.colorScheme.surfaceContainerHigh else androidx.compose.ui.graphics.Color.Transparent,
+			modifier = if (style == null) Modifier.fillMaxWidth().widthIn(max = 400.dp)
+				else Modifier.widthIn(max = 400.dp).fillMaxWidth().styledSurface(style, 28.dp, host),
 		) {
 			Column(
 				modifier = Modifier.padding(24.dp),

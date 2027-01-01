@@ -12,19 +12,24 @@ import android.graphics.drawable.LayerDrawable
 import android.os.Build
 import android.os.Looper
 import android.view.ContextThemeWrapper
+import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.widget.FrameLayout
 import android.widget.ImageView
 import androidx.activity.ComponentActivity
 import androidx.core.content.res.use
 import androidx.core.view.doOnDetach
 import androidx.core.view.doOnPreDraw
+import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.filters.SdkSuppress
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.koitharu.kotatsu.BuildConfig
@@ -34,6 +39,68 @@ import org.koitharu.kotatsu.core.util.ext.isNightMode
 import com.google.android.material.R as materialR
 
 class SplashThemeResourcesTest {
+
+    @SdkSuppress(minSdkVersion = Build.VERSION_CODES.S)
+    @Test fun launchChecksThePageOnlyAfterTheLastFlowerFrameAndReleasesOnce() {
+        if (BuildConfig.BUILD_TYPE != "debug" || !ValueAnimator.areAnimatorsEnabled()) return
+        val gate = MekarHandoff()
+        val checked = CountDownLatch(1)
+        val detached = CountDownLatch(1)
+        var ready = false
+        var removals = 0
+        ActivityScenario.launch(ComponentActivity::class.java).use { scenario ->
+            scenario.onActivity { activity ->
+                activity.setTheme(R.style.Theme_Kotatsu)
+                activity.installMekarSplash(gate)
+                val decor = activity.window.decorView as ViewGroup
+                val overlay = decor.getChildAt(decor.childCount - 1) as ViewGroup
+                overlay.doOnDetach { removals++; detached.countDown() }
+                gate.bind {
+                    assertTrue(overlay.getChildAt(0) is ImageView)
+                    assertEquals(1f, overlay.alpha, 0f)
+                    checked.countDown()
+                    ready
+                }
+            }
+            assertTrue(checked.await(10, TimeUnit.SECONDS))
+            scenario.onActivity {
+                assertEquals(0, removals)
+                ready = true
+                it.window.decorView.invalidate()
+            }
+            assertTrue(detached.await(10, TimeUnit.SECONDS))
+            scenario.onActivity {
+                assertFalse(gate.waiting)
+                assertEquals(1, removals)
+            }
+        }
+    }
+
+    @SdkSuppress(minSdkVersion = Build.VERSION_CODES.S)
+    @Test fun pauseAndRecreationDiscardLaunchChecks() {
+        if (BuildConfig.BUILD_TYPE != "debug") return
+        ActivityScenario.launch(ComponentActivity::class.java).use { scenario ->
+            for (recreate in listOf(false, true)) {
+                val gate = MekarHandoff()
+                var removals = 0
+                scenario.onActivity { activity ->
+                    activity.setTheme(R.style.Theme_Kotatsu)
+                    activity.installMekarSplash(gate)
+                    val decor = activity.window.decorView as ViewGroup
+                    decor.getChildAt(decor.childCount - 1).doOnDetach { removals++ }
+                    gate.bind { false }
+                }
+                if (recreate) scenario.recreate() else {
+                    scenario.moveToState(Lifecycle.State.STARTED)
+                    scenario.moveToState(Lifecycle.State.RESUMED)
+                }
+                scenario.onActivity {
+                    assertFalse(gate.waiting)
+                    assertEquals(1, removals)
+                }
+            }
+        }
+    }
 
     @SdkSuppress(minSdkVersion = Build.VERSION_CODES.S)
     @Test fun nativeSurfaceSurvivesContentInstallationAndDismissesItself() {
@@ -95,6 +162,47 @@ class SplashThemeResourcesTest {
                 if (ValueAnimator.areAnimatorsEnabled()) assertTrue("No native frame", flower.hasFrame)
             }
         }
+    }
+
+    @Test fun exitClearsTheCenterBeforeRevealingThePageEvenWithAnimatorsDisabled() {
+        val app = ApplicationProvider.getApplicationContext<Context>()
+        val splash = app.getColor(R.color.miyorare_splash_background)
+        val pageColor = app.getColor(if (app.resources.isNightMode) R.color.kotatsu_inverseSurface else R.color.kotatsu_background)
+        val page = FrameLayout(app).apply { setBackgroundColor(pageColor) }
+        val overlay = FrameLayout(app).apply { setBackgroundColor(splash) }
+        page.addView(overlay)
+        val still = ImageView(app).apply {
+            setImageBitmap(Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888).apply {
+                eraseColor(splash)
+                setPixel(4, 4, app.getColor(R.color.kotatsu_primary))
+            })
+        }
+        overlay.addView(still, FrameLayout.LayoutParams(8, 8, Gravity.CENTER))
+        val size = View.MeasureSpec.makeMeasureSpec(16, View.MeasureSpec.EXACTLY)
+        page.measure(size, size)
+        page.layout(0, 0, 16, 16)
+        val frame = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(frame)
+        val channels = listOf<(Int) -> Int>(Color::red, Color::green, Color::blue)
+        for (step in 0..100) {
+            MekarExit.applyFrame(step / 100f, overlay, still)
+            page.draw(canvas)
+            // Compositing the same background twice can round a channel by one level.
+            val outside = frame.getPixel(0, 0)
+            val edge = frame.getPixel(4, 4)
+            for (channel in channels) {
+                assertEquals("Bitmap edge at $step", channel(outside).toDouble(), channel(edge).toDouble(), 1.0)
+            }
+            if (step == 0) assertNotEquals(frame.getPixel(0, 0), frame.getPixel(8, 8))
+            if (overlay.alpha < 1f) {
+                assertEquals("Logo over page at $step", 0f, still.alpha, 0f)
+                assertEquals(frame.getPixel(0, 0), frame.getPixel(8, 8))
+            } else {
+                assertEquals("Flash before reveal at $step", splash, outside)
+            }
+        }
+        assertEquals(0f, overlay.alpha, 0f)
+        assertEquals(pageColor, frame.getPixel(0, 0))
     }
 
     @Test fun canvasStartsEmptyAndSettlesOnTheFullyOpenFlower() {

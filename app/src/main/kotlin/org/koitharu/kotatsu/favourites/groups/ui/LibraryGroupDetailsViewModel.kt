@@ -7,6 +7,8 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -15,13 +17,14 @@ import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.koitharu.kotatsu.backup.local.domain.CustomCoverCodec
 import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.history.data.HistoryEntity
 import org.koitharu.kotatsu.core.model.FavouriteCategory
 import org.koitharu.kotatsu.core.model.withOverride
-import org.koitharu.kotatsu.core.nav.AppRouter
 import org.koitharu.kotatsu.core.nav.MangaIntent
 import org.koitharu.kotatsu.core.parser.MangaDataRepository
 import org.koitharu.kotatsu.details.domain.DetailsLoadUseCase
@@ -64,6 +67,9 @@ data class LibraryGroupDetailsState(
 	val tracking: List<LibraryGroupTracking> = emptyList(),
 	val trackingProgress: Int = 0,
 	val continuePosition: Int = 0,
+	val resumeMember: LibraryGroupDetailsMemberUi? = null,
+	val loadingNext: Boolean = false,
+	val failedNext: Boolean = false,
 	val isLoading: Boolean = true,
 	val error: String? = null,
 )
@@ -75,6 +81,7 @@ private data class LibraryGroupReloadData(
 	val tracking: List<LibraryGroupTracking>,
 	val progress: Int,
 	val continuePosition: Int,
+	val resumeMember: LibraryGroupDetailsMemberUi?,
 )
 
 @HiltViewModel
@@ -95,6 +102,9 @@ class LibraryGroupDetailsViewModel @Inject constructor(
 		savedStateHandle.get<Int>(EXTRA_FAVOURITE_SPACE) ?: FavouriteSpace.NORMAL.dbValue,
 	)
 	private val memberJobs = HashMap<Long, Job>()
+	// Read the current timeline inside the same lock as publication, including saves and reloads.
+	private val readingLock = Mutex()
+	private var progressJob: Job? = null
 	private val _state = MutableStateFlow(LibraryGroupDetailsState())
 	val state: StateFlow<LibraryGroupDetailsState> = _state.asStateFlow()
 
@@ -107,16 +117,11 @@ class LibraryGroupDetailsViewModel @Inject constructor(
 
 	/** Refresh only saved progress when returning from Reader; do not reload all member chapters. */
 	fun refreshReadingProgress() {
-		val snapshot = _state.value
-		if (snapshot.group == null) return
-		viewModelScope.launch(Dispatchers.Default) {
+		if (_state.value.group == null) return
+		progressJob?.cancel()
+		progressJob = viewModelScope.launch(Dispatchers.Default) {
 			try {
-				val tracking = calculateTrackingProgress(snapshot.timeline)
-				val reading = calculateContinuePosition(snapshot.timeline)
-				_state.update { current ->
-					if (current.group?.id != snapshot.group.id || current.timeline != snapshot.timeline) current
-					else current.copy(trackingProgress = tracking, continuePosition = reading)
-				}
+				readingLock.withLock { updateReadingProgress(state.value.timeline) }
 			} catch (cancelled: CancellationException) {
 				throw cancelled
 			} catch (_: Exception) {
@@ -125,36 +130,116 @@ class LibraryGroupDetailsViewModel @Inject constructor(
 		}
 	}
 
+	private suspend fun updateReadingProgress(timeline: List<LibraryGroupTimelineItem>) {
+		val snapshot = state.value
+		val group = snapshot.group ?: return
+		val tracking = calculateTrackingProgress(timeline)
+		val position = calculateContinuePosition(timeline)
+		val resume = resolveResumeMember(group, snapshot.members, timeline, position)
+		currentCoroutineContext().ensureActive()
+		_state.update { current ->
+			current.copy(
+				timeline = timeline,
+				trackingProgress = tracking,
+				continuePosition = position,
+				resumeMember = resume?.takeUnless { row -> current.members.any { it.member.mangaId == row.member.mangaId } },
+			)
+		}
+	}
+
+	private suspend fun resolveResumeMember(
+		group: LibraryGroup,
+		loaded: List<LibraryGroupDetailsMemberUi>,
+		timeline: List<LibraryGroupTimelineItem>,
+		position: Int,
+	): LibraryGroupDetailsMemberUi? {
+		val id = timeline.getOrNull(position)?.mangaId ?: return null
+		if (loaded.any { it.member.mangaId == id }) return null
+		return group.members.firstOrNull { it.mangaId == id }?.let { findRow(it) }
+	}
+
+	private var reloadJob: Job? = null
+	private var pageJob: Job? = null
+
+	private suspend fun loadRow(member: LibraryGroupMember) = requireNotNull(findRow(member))
+
+	private suspend fun findRow(member: LibraryGroupMember): LibraryGroupDetailsMemberUi? {
+		val source = mangaDataRepository.findMangaById(member.mangaId, withChapters = true) ?: return null
+		val manga = source.withOverride(mangaDataRepository.getOverride(member.mangaId))
+		return LibraryGroupDetailsMemberUi(member = member, manga = manga, chapters = manga.chapters.orEmpty())
+	}
+
+	// The editor must be able to reorder every member even if only the first page is visible.
+	internal suspend fun membersForManagement(group: LibraryGroup): List<LibraryGroupManageItem> =
+		withContext(Dispatchers.Default) {
+			val loaded = state.value.members.associateBy { it.member.mangaId }
+			group.members.map { member ->
+				val row = loaded[member.mangaId] ?: loadRow(member)
+				LibraryGroupManageItem(member, row.manga)
+			}
+		}
+
+	fun loadNextMembers(retry: Boolean = false) {
+		val before = state.value
+		val group = before.group ?: return
+		val start = before.members.size
+		if (before.isLoading || before.loadingNext || before.failedNext != retry || start >= group.members.size) return
+		if (!_state.compareAndSet(before, before.copy(loadingNext = true, failedNext = false))) return
+		pageJob = viewModelScope.launch(Dispatchers.Default) {
+			try {
+				val rows = loadMemberPage(group.members, start, ::loadRow)
+				_state.update { current ->
+					if (current.group?.members != group.members || !current.loadingNext) current
+					else current.copy(
+						members = current.members + rows,
+						resumeMember = current.resumeMember?.takeUnless { extra -> rows.any { it.member.mangaId == extra.member.mangaId } },
+						loadingNext = false,
+					)
+				}
+			} catch (cancelled: CancellationException) {
+				throw cancelled
+			} catch (_: Exception) {
+				_state.update { current ->
+					if (current.group?.members != group.members || !current.loadingNext) current
+					else current.copy(loadingNext = false, failedNext = true)
+				}
+			}
+		}
+	}
+
 	fun reload() {
-		viewModelScope.launch(Dispatchers.Default) {
-			_state.update { it.copy(isLoading = true, error = null) }
+		reloadJob?.cancel()
+		pageJob?.cancel()
+		_state.update { it.copy(isLoading = true, error = null, loadingNext = false, failedNext = false) }
+		reloadJob = viewModelScope.launch(Dispatchers.Default) {
+			readingLock.withLock { reloadGroup() }
+		}
+	}
+
+	private suspend fun reloadGroup() =
 			runCatching {
 				require(groupId != 0L) { "Missing library group id" }
 				groupsRepository.repairInvalidGroups(favouriteSpace)
 				val group = requireNotNull(groupsRepository.getGroup(groupId, favouriteSpace)) {
 					"Library group is no longer available"
 				}
-				val members = group.members.mapNotNull { member ->
-					val sourceManga = mangaDataRepository.findMangaById(member.mangaId, withChapters = true)
-						?: return@mapNotNull null
-					val manga = sourceManga.withOverride(mangaDataRepository.getOverride(member.mangaId))
-					LibraryGroupDetailsMemberUi(
-						member = member,
-						manga = manga,
-						chapters = manga.chapters.orEmpty(),
-					)
-				}
+				val end = maxOf(MEMBER_BATCH, state.value.members.size).coerceAtMost(group.members.size)
+				val members = group.members.take(end).map { loadRow(it) }
 				require(members.size >= 2) { "Library group no longer has enough members" }
 				val timeline = groupsRepository.getTimeline(groupId, favouriteSpace)
+				val position = calculateContinuePosition(timeline)
+				val resume = resolveResumeMember(group, members, timeline, position)
 				LibraryGroupReloadData(
 					group = group,
 					members = members,
 					timeline = timeline,
 					tracking = trackingRepository.get(groupId),
 					progress = calculateTrackingProgress(timeline),
-					continuePosition = calculateContinuePosition(timeline),
+					continuePosition = position,
+					resumeMember = resume,
 				)
 			}.onSuccess { data ->
+				currentCoroutineContext().ensureActive()
 				val firstId = data.members.first().member.mangaId
 				_state.value = LibraryGroupDetailsState(
 					group = data.group,
@@ -163,17 +248,18 @@ class LibraryGroupDetailsViewModel @Inject constructor(
 					tracking = data.tracking,
 					trackingProgress = data.progress,
 					continuePosition = data.continuePosition,
+					resumeMember = data.resumeMember,
 					isLoading = false,
 				)
 				if (data.members.first().chapters.isEmpty()) loadMember(firstId, force = false)
 			}.onFailure { error ->
+				if (error is CancellationException) throw error
+				currentCoroutineContext().ensureActive()
 				_state.value = LibraryGroupDetailsState(
 					isLoading = false,
 					error = error.message,
 				)
 			}
-		}
-	}
 
 	/** Keep group membership/order changes in the existing transactional repository. */
 	suspend fun reorderMembers(orderedIds: List<Long>) = withContext(Dispatchers.Default) {
@@ -343,9 +429,7 @@ class LibraryGroupDetailsViewModel @Inject constructor(
 		val memberSnapshot = _state.value.members.associateBy { it.member.mangaId }
 		val available = ArrayList<LibraryGroupTimelineEditorItem>()
 		group.members.forEachIndexed { memberPosition, groupMember ->
-			val original = requireNotNull(memberSnapshot[groupMember.mangaId]) {
-				"A group member is no longer available"
-			}
+			val original = memberSnapshot[groupMember.mangaId] ?: loadRow(groupMember)
 			val loaded = if (original.chapters.isNotEmpty()) original else loadMemberForTimeline(original)
 			loaded.chapters.distinctBy { it.id }.forEachIndexed { chapterIndex, chapter ->
 				available += LibraryGroupTimelineEditorItem(
@@ -372,6 +456,10 @@ class LibraryGroupDetailsViewModel @Inject constructor(
 	}
 
 	suspend fun saveTimeline(items: List<LibraryGroupTimelineEditorItem>) = withContext(Dispatchers.Default) {
+		readingLock.withLock { saveTimelineLocked(items) }
+	}
+
+	private suspend fun saveTimelineLocked(items: List<LibraryGroupTimelineEditorItem>) {
 		val latestSaved = groupsRepository.getTimeline(groupId, favouriteSpace)
 		requireGroupTimelineCoverage(
 			latestSaved, items.mapTo(HashSet()) { it.mangaId to it.chapter.id },
@@ -388,9 +476,7 @@ class LibraryGroupDetailsViewModel @Inject constructor(
 			orderedItems = orderedItems,
 			space = favouriteSpace,
 		)
-		val progress = calculateTrackingProgress(orderedItems)
-		val reading = calculateContinuePosition(orderedItems)
-		_state.update { it.copy(timeline = orderedItems, trackingProgress = progress, continuePosition = reading) }
+		updateReadingProgress(orderedItems)
 	}
 
 	private suspend fun calculateContinuePosition(timeline: List<LibraryGroupTimelineItem>): Int {
@@ -417,9 +503,7 @@ class LibraryGroupDetailsViewModel @Inject constructor(
 	}
 
 	private suspend fun loadMemberForTimeline(member: LibraryGroupDetailsMemberUi): LibraryGroupDetailsMemberUi {
-		val intent = MangaIntent(
-			SavedStateHandle(mapOf(AppRouter.KEY_ID to member.member.mangaId)),
-		)
+		val intent = MangaIntent.forGroupMember(member.member.mangaId, favouriteSpace)
 		val details = detailsLoadUseCase(intent, force = false).first { it.isLoaded }
 		val updated = member.copy(
 			manga = details.toManga(),
@@ -438,9 +522,7 @@ class LibraryGroupDetailsViewModel @Inject constructor(
 		memberJobs[mangaId] = viewModelScope.launch(Dispatchers.Default) {
 			updateMember(mangaId) { it.copy(isLoading = true, error = null) }
 			try {
-				val intent = MangaIntent(
-					SavedStateHandle(mapOf(AppRouter.KEY_ID to mangaId)),
-				)
+				val intent = MangaIntent.forGroupMember(mangaId, favouriteSpace)
 				detailsLoadUseCase(intent, force).collect { details ->
 					updateMember(mangaId) { member ->
 						member.copy(

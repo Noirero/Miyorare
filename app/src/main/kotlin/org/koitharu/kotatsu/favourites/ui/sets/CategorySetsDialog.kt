@@ -1,5 +1,8 @@
 package org.koitharu.kotatsu.favourites.ui.sets
 
+import org.koitharu.kotatsu.core.prefs.SurfacePart
+import org.koitharu.kotatsu.core.ui.rememberSurface
+import org.koitharu.kotatsu.core.ui.styledSurface
 import android.content.Intent
 import android.os.Bundle
 import android.view.LayoutInflater
@@ -24,6 +27,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -158,11 +162,13 @@ class CategorySetsDialog : BottomSheetDialogFragment() {
 		val enabled = !busy && !pending && !dragging
 		val maxHeight = (LocalConfiguration.current.screenHeightDp * 0.86f).dp
 		val sheetShape = RoundedCornerShape(topStart = 34.dp, topEnd = 34.dp)
+		val finish = if (viewModel.space == FavouriteSpace.NORMAL) rememberSurface(SurfacePart.PANELS, solid = true) else null
 		Box(
 			Modifier
 				.fillMaxWidth()
 				.heightIn(max = maxHeight)
-				.categorySetsGlass(palette, sheetShape, emphasis = 0.38f, glowWidth = 2.dp)
+				.then(if (finish == null) Modifier.categorySetsGlass(palette, sheetShape, emphasis = 0.38f, glowWidth = 2.dp)
+					else Modifier.clip(sheetShape).styledSurface(finish, 0.dp, androidx.compose.ui.platform.LocalView.current))
 				.imePadding()
 				.navigationBarsPadding()
 				.testTag("category-sets-sheet"),

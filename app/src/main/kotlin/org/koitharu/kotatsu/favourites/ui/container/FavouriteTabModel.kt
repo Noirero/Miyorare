@@ -1,13 +1,45 @@
 package org.koitharu.kotatsu.favourites.ui.container
 
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import org.koitharu.kotatsu.favourites.domain.FavouriteContentType
 import org.koitharu.kotatsu.list.ui.model.ListModel
+
+// Identity distinguishes two visits to the same shelf and two successive Hide actions.
+internal class LocalShortcut(val type: FavouriteContentType, val visible: Boolean = true)
+
+internal fun MutableStateFlow<LocalShortcut?>.hideShortcut(selected: StateFlow<FavouriteContentType>): (() -> Unit)? {
+	val type = selected.value
+	val visit = value?.takeIf { it.visible && it.type == type } ?: return null
+	val hidden = LocalShortcut(type, visible = false)
+	if (!compareAndSet(visit, hidden)) return null
+	// The snackbar can outlive a Manga/Novel switch within the same visit.
+	return { if (selected.value == type) compareAndSet(hidden, visit) }
+}
 
 internal data class FavouriteTabs(
 	val type: FavouriteContentType,
 	val setId: Long,
 	val items: List<FavouriteTabModel>,
 )
+
+// Counts can still be arriving. Only the selected destination matters for the launch frame.
+internal fun FavouriteTabs.matchesLaunchPage(
+	latest: FavouriteTabs?,
+	activeSetId: Long?,
+	activeType: FavouriteContentType,
+	position: Int,
+	pending: PendingCategoryRestore?,
+): Boolean {
+	if (setId != activeSetId || type != activeType || latest?.setId != setId || latest.type != type) return false
+	if (pending != null) {
+		if (!pending.targetCommitted || pending.type != type || (pending.setId != null && pending.setId != setId)) return false
+		if (latest.items.any { it.id == pending.categoryId }) return false
+	}
+	if (items.isEmpty()) return latest.items.isEmpty()
+	val category = items.getOrNull(position) ?: return false
+	return latest.items.getOrNull(position)?.id == category.id
+}
 
 /**
  * A category restore waiting for its target Set's tabs to commit.

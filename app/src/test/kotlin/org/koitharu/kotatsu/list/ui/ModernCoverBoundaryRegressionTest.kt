@@ -68,6 +68,10 @@ class ModernCoverBoundaryRegressionTest {
 		assertTrue(favourites.contains("shouldDrawGlow = borderStyle.hasGlow"))
 		assertTrue(favourites.contains("otherRowsGlow = borderStyle.outsideBookGrid.hasGlow"))
 		assertTrue(favourites.contains("ListItemType.MANGA_GRID.ordinal"))
+		assertTrue(favourites.contains("ListItemType.LIBRARY_GROUP_GRID.ordinal -> shouldDrawGlow"))
+		val groups = source("favourites/groups/ui/GroupGridLayout.kt")
+		assertTrue(groups.contains("border = FavouritesCoverBorder("))
+		assertFalse(groups.contains("ValueAnimator"))
 	}
 
 	@Test fun overlayAndBorderHaveIndependentHostPolicies() {
@@ -114,7 +118,8 @@ class ModernCoverBoundaryRegressionTest {
 		assertTrue(mapper.contains("flags and NO_MODERN_READING_STATE != 0"))
 		assertFalse(mapper.contains("unreadCount = getCounter"))
 		assertFalse(mapper.contains("unreadCount = trackingRepository"))
-		assertTrue(mapper.contains("trackingRepository.getNewChaptersCount(mangaId)"))
+		assertTrue(mapper.contains("trackingRepository.getNewChaptersCount(mangaId, space)"))
+		assertFalse(mapper.contains("trackingRepository.getNewChaptersCount(mangaId)"))
 		val unread = source("favourites/domain/FavouriteUnreadCounter.kt")
 		assertTrue(unread.contains("fun getUnreadCountOrNull(mangaId: Long): Int?"))
 		assertTrue(unread.contains("hasUnreadAuthority = mangaId in unreadAuthority"))

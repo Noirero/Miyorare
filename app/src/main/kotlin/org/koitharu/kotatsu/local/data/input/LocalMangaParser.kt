@@ -33,6 +33,7 @@ import org.koitharu.kotatsu.local.data.hasEpubExtension
 import org.koitharu.kotatsu.local.data.hasMangaContent
 import org.koitharu.kotatsu.local.data.hasPdfExtension
 import org.koitharu.kotatsu.local.data.hasZipExtension
+import org.koitharu.kotatsu.core.model.asLocalEpubCollection
 import org.koitharu.kotatsu.local.data.isEpubFile
 import org.koitharu.kotatsu.local.data.isPdfFile
 import org.koitharu.kotatsu.local.data.isZipArchive
@@ -87,9 +88,12 @@ class LocalMangaParser(
 		}
 		if (epubFiles.isNotEmpty()) {
 			if (rootFile.isDirectory) {
-				getIndexedEpubCollectionManga(epubFiles, withDetails)?.let {
-					return@runInterruptible it
-				}
+				val collection = getIndexedEpubCollectionManga(epubFiles, withDetails)
+					?: getEpubManga(epubFiles, withDetails)
+				return@runInterruptible collection.copy(
+					manga = collection.manga.asLocalEpubCollection(),
+					isEpubCollection = true,
+				)
 			}
 			return@runInterruptible getEpubManga(epubFiles, withDetails)
 		}
@@ -676,13 +680,16 @@ class LocalMangaParser(
 		private val REGEX_PARENT_PATH_PREFIX = Regex("^(/\\.\\.)+")
 
 		@Blocking
-		fun getOrNull(file: File, ignoreArchiveIndex: Boolean = false): LocalMangaParser? = if (
-			file.canRead() &&
-			(file.isZipArchive || file.isPdfFile || file.isEpubFile || (file.isDirectory && file.hasMangaContent()))
-		) {
-			LocalMangaParser(file, ignoreArchiveIndex = ignoreArchiveIndex)
-		} else {
-			null
+		fun getOrNull(file: File, ignoreArchiveIndex: Boolean = false, incomplete: () -> Unit = {}): LocalMangaParser? {
+			if (!file.canRead()) {
+				incomplete()
+				return null
+			}
+			if (file.isZipArchive || file.isPdfFile || file.isEpubFile ||
+				(file.isDirectory && file.hasMangaContent(incomplete = incomplete))) {
+				return LocalMangaParser(file, ignoreArchiveIndex = ignoreArchiveIndex)
+			}
+			return null
 		}
 
 		suspend fun find(roots: Iterable<File>, manga: Manga): LocalMangaParser? = channelFlow {

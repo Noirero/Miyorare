@@ -32,7 +32,6 @@ import org.koitharu.kotatsu.settings.DownloadsSettingsFragment
 import org.koitharu.kotatsu.settings.FeedAppearanceSettingsFragment
 import org.koitharu.kotatsu.settings.InsightsSettingsFragment
 import org.koitharu.kotatsu.settings.NetworkSettingsFragment
-import org.koitharu.kotatsu.settings.PrivateFavouritesSettingsFragment
 import org.koitharu.kotatsu.settings.PrivacySecuritySettingsFragment
 import org.koitharu.kotatsu.settings.ProxySettingsFragment
 import org.koitharu.kotatsu.settings.ReaderAdvancedSettingsFragment
@@ -60,7 +59,7 @@ class SettingsSearchHelper @Inject constructor(
     @LocalizedAppContext private val context: Context,
 ) {
 
-    fun inflatePreferences(): List<SettingsItem> {
+    fun inflatePreferences(normalModern: Boolean = false): List<SettingsItem> {
         val result = ArrayList<SettingsItem>()
         val ctx = context
 
@@ -195,7 +194,14 @@ class SettingsSearchHelper @Inject constructor(
                 addItem(AppSettings.KEY_FEED_COUNTER_DOT, R.string.feed_counter_dot, R.string.feed_counter_dot_summary, feedCrumbs, FeedAppearanceSettingsFragment::class.java)
                 val advancedCrumbs = crumbs + ctx.getString(R.string.settings_advanced)
                 addItem(AppSettings.KEY_HIDE_STATUS_BAR, R.string.hide_status_bar, R.string.hide_status_bar_summary, advancedCrumbs, AppearanceAdvancedSettingsFragment::class.java)
-                addItem(AppSettings.KEY_NAV_LEGACY, R.string.use_legacy_navigation_bar, R.string.use_legacy_navigation_bar_summary, advancedCrumbs, AppearanceAdvancedSettingsFragment::class.java)
+                if (normalModern) {
+                    addItem(AppSettings.KEY_NORMAL_NAV_LAYOUT, R.string.nav_layout_title, breadcrumbs = advancedCrumbs,
+                        fragmentClass = AppearanceAdvancedSettingsFragment::class.java, keywordRes = intArrayOf(
+                            R.string.use_legacy_navigation_bar, R.string.nav_layout_legacy, R.string.nav_layout_side, R.string.nav_layout_below,
+                        ))
+                } else {
+                    addItem(AppSettings.KEY_NAV_LEGACY, R.string.use_legacy_navigation_bar, R.string.use_legacy_navigation_bar_summary, advancedCrumbs, AppearanceAdvancedSettingsFragment::class.java)
+                }
                 addItem(AppSettings.KEY_NAV_PINNED, R.string.pin_navigation_ui, R.string.pin_navigation_ui_summary, advancedCrumbs, AppearanceAdvancedSettingsFragment::class.java)
                 addItem(AppSettings.KEY_EXIT_CONFIRM, R.string.exit_confirmation, R.string.exit_confirmation_summary, advancedCrumbs, AppearanceAdvancedSettingsFragment::class.java)
                 addItem(AppSettings.KEY_SHORTCUTS, R.string.history_shortcuts, R.string.history_shortcuts_summary, advancedCrumbs, AppearanceAdvancedSettingsFragment::class.java)
@@ -297,14 +303,12 @@ class SettingsSearchHelper @Inject constructor(
         section(R.string.settings_downloads_local_files, R.drawable.ic_download, "downloads") { sectionCrumbs ->
             group(sectionCrumbs, R.string.settings_group_downloads) { crumbs ->
                 addItem(AppSettings.KEY_LOCAL_STORAGE, R.string.manga_save_location, breadcrumbs = crumbs, fragmentClass = DownloadsSettingsFragment::class.java)
+                addItem(AppSettings.KEY_SHOW_FLOATING_DOWNLOAD, R.string.floating_download_setting, breadcrumbs = crumbs, fragmentClass = DownloadsSettingsFragment::class.java)
                 addItem(AppSettings.KEY_DOWNLOADS_FORMAT, R.string.preferred_download_format, breadcrumbs = crumbs, fragmentClass = DownloadsSettingsFragment::class.java, keywordArrayRes = intArrayOf(R.array.download_formats))
                 addItem(AppSettings.KEY_DOWNLOADS_METERED_NETWORK, R.string.download_over_cellular, breadcrumbs = crumbs, fragmentClass = DownloadsSettingsFragment::class.java, keywordArrayRes = intArrayOf(R.array.metered_network_options))
             }
             group(sectionCrumbs, R.string.settings_group_on_device_files) { crumbs ->
                 addItem(AppSettings.KEY_LOCAL_MANGA_DIRS, R.string.local_manga_directories, breadcrumbs = crumbs, fragmentClass = DownloadsSettingsFragment::class.java)
-            }
-            group(sectionCrumbs, R.string.notifications) { crumbs ->
-                addItem(AppSettings.KEY_PRIVATE_DOWNLOAD_NOTIFICATION_DETAILS, R.string.private_download_notification_details, R.string.private_download_notification_details_summary, crumbs, DownloadsSettingsFragment::class.java)
             }
             group(sectionCrumbs, R.string.download_performance) { crumbs ->
                 addItem("downloads_performance_mode", R.string.download_performance_mode, breadcrumbs = crumbs, fragmentClass = DownloadsSettingsFragment::class.java)
@@ -400,9 +404,6 @@ class SettingsSearchHelper @Inject constructor(
                 addItem(AppSettings.KEY_PROTECT_APP_TIMEOUT, R.string.require_unlock_after, breadcrumbs = crumbs, fragmentClass = PrivacySecuritySettingsFragment::class.java)
                 addItem(AppSettings.KEY_SCREENSHOTS_POLICY, R.string.screenshots_policy, breadcrumbs = crumbs, fragmentClass = PrivacySecuritySettingsFragment::class.java, keywordArrayRes = intArrayOf(R.array.screenshots_policy))
             }
-            group(sectionCrumbs, R.string.settings_private_collection) { crumbs ->
-                addItem("private_favourites", R.string.private_favourites, R.string.settings_private_favourites_entry_summary, crumbs, PrivateFavouritesSettingsFragment::class.java)
-            }
         }
 
         section(R.string.settings_insights_recommendations, R.drawable.ic_suggestion, "services") { sectionCrumbs ->
@@ -436,7 +437,9 @@ class SettingsSearchHelper @Inject constructor(
             group(sectionCrumbs, R.string.settings_group_external) { crumbs ->
                 addItem("discord_rpc", R.string.discord_rpc, R.string.discord_rpc_summary, crumbs, DiscordSettingsFragment::class.java)
                 val discordCrumbs = crumbs + ctx.getString(R.string.discord)
-                addItem("discord_token", R.string.discord_token, breadcrumbs = discordCrumbs, fragmentClass = DiscordSettingsFragment::class.java, keywordText = listOf("token", "sign in", "browser"))
+                addItem(AppSettings.KEY_DISCORD_PROFILE, R.string.discord_profile, breadcrumbs = discordCrumbs, fragmentClass = DiscordSettingsFragment::class.java, keywordText = listOf("presence", "status", "detail"))
+                addItem(AppSettings.KEY_DISCORD_PAUSED_UNTIL, R.string.discord_quick_pause, breadcrumbs = discordCrumbs, fragmentClass = DiscordSettingsFragment::class.java, keywordText = listOf("pause", "jeda", "hide"))
+                addItem(AppSettings.KEY_DISCORD_SCHEDULE_ENABLED, R.string.discord_schedule, breadcrumbs = discordCrumbs, fragmentClass = DiscordSettingsFragment::class.java, keywordText = listOf("schedule", "hours", "jam aktif"))
                 addItem("discord_skip_nsfw", R.string.disable_nsfw, R.string.rpc_skip_nsfw_summary, discordCrumbs, DiscordSettingsFragment::class.java)
             }
         }

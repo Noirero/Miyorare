@@ -27,6 +27,39 @@ import org.junit.Test
 class FavouritesListWorkScopeTest {
 
 	@Test
+	fun `only exposed pages work and cancelled swipes retain content without a neighbour subscription`() = runTest {
+		val window = FavouritePageWindow()
+		val ids = listOf(0L, 21L, 22L)
+		val work = ids.map { FavouritesListWorkScope() }
+		val databases = ids.map { MutableStateFlow(it) }
+		val selection = ids.map { MutableStateFlow(it) }
+		val content = work.mapIndexed { i, scope ->
+			backgroundScope.launch { scope.observeWhileActive(selection[i]).collect() }
+			scope.whileActive(databases[i]).stateIn(backgroundScope, SharingStarted.Eagerly, -1L)
+		}
+		fun move(first: Long?, second: Long?, expected: List<Int>) {
+			window.update(first, second)
+			work.forEachIndexed { i, scope -> scope.setActive(ids[i] in window) }
+			runCurrent()
+			assertEquals(expected, databases.map { it.subscriptionCount.value })
+			assertEquals(expected, selection.map { it.subscriptionCount.value })
+		}
+		move(0, null, listOf(1, 0, 0))
+		move(0, 21, listOf(1, 1, 0))
+		assertFalse(window.update(0, 21))
+		move(0, null, listOf(1, 0, 0))
+		databases[1].value = 31L
+		runCurrent()
+		assertEquals(21L, content[1].value)
+		move(21, null, listOf(0, 1, 0))
+		assertEquals(31L, content[1].value)
+		move(21, 22, listOf(0, 1, 1))
+		move(22, null, listOf(0, 0, 1))
+		move(21, null, listOf(0, 1, 0))
+		move(null, null, listOf(0, 0, 0))
+	}
+
+	@Test
 	fun `retained CREATED consumers cannot keep background database subscription active`() = runTest {
 		val work = FavouritesListWorkScope()
 		val database = MutableStateFlow(listOf(1, 2))

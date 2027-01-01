@@ -6,8 +6,11 @@ import android.content.res.Resources
 import android.os.Build
 import androidx.annotation.StyleRes
 import androidx.appcompat.app.AppCompatDelegate
+import androidx.preference.PreferenceManager
 import org.koitharu.kotatsu.BuildConfig
 import org.koitharu.kotatsu.R
+import org.koitharu.kotatsu.core.prefs.MiyorareAppearance
+import org.koitharu.kotatsu.core.prefs.MiyorareDesignStyle
 
 /**
  * Persist the next platform splash independently of Android's current system night mode.
@@ -29,10 +32,18 @@ internal object SplashThemeController {
     fun sync(activity: Activity, displayMode: Int) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
         // The starting window exists before application code can read motion preferences.
-        val still = BuildConfig.BUILD_TYPE != "preview" && !ValueAnimator.areAnimatorsEnabled()
+        val still = BuildConfig.BUILD_TYPE != "preview" &&
+            (!ValueAnimator.areAnimatorsEnabled() || reduceLauncherMotion(activity))
         val target = themeForDisplayMode(displayMode, still)
         if (lastAppliedTheme == target) return
         activity.splashScreen.setSplashScreenTheme(target)
         lastAppliedTheme = target
+    }
+
+    // This setting belongs to the next normal launcher screen, even when another activity syncs.
+    private fun reduceLauncherMotion(activity: Activity): Boolean {
+        if (!activity.readSurfaceStyles().reduceMotion) return false
+        val prefs = PreferenceManager.getDefaultSharedPreferences(activity.applicationContext)
+        return prefs.getString(MiyorareAppearance.KEY_DESIGN_STYLE, null) == MiyorareDesignStyle.MODERN.name
     }
 }

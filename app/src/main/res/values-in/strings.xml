@@ -93,8 +93,8 @@
     <string name="download">Unduh</string>
     <string name="download_chapter_progress">Bab %1$d/%2$d</string>
     <string name="download_page_progress">Halaman %1$d/%2$d</string>
-    <string name="private_download_notification_details">Tampilkan detail download Private di notifikasi</string>
-    <string name="private_download_notification_details_summary">Tampilkan judul, sampul, progres bab/halaman, dan status download Disukai Private di notifikasi Android</string>
+    <string name="private_download_notification_details">Tampilkan detail unduhan Private di notifikasi</string>
+    <string name="private_download_notification_details_summary">Tampilkan judul, sampul, progres bab dan halaman, serta status unduhan. Tergantung pengaturan perangkat, detail ini bisa terlihat di layar kunci.</string>
     <string name="chapter_download_start_now">Mulai download sekarang</string>
     <string name="notifications_settings">Pengaturan notifikasi</string>
     <string name="text_empty_holder_primary">Sepi juga di sini…</string>
@@ -681,6 +681,9 @@
     <string name="pick_custom_file">Pilih file khusus</string>
     <string name="change_cover">Ganti penutup</string>
     <string name="theme_name_expressive">Ekspresif (Test)</string>
+    <string name="theme_name_monochrome">Monokrom</string>
+    <string name="theme_name_blood_eclipse">Gerhana Darah</string>
+    <string name="theme_name_ocean_trench">Palung Samudra</string>
     <string name="page_switch_timer">Halaman akan berganti setiap ~%d detik</string>
     <string name="expand">Memperluas</string>
     <string name="details_notes">Catatan</string>
@@ -873,4 +876,5 @@
     <string name="manga_details_style_sample_stats">32 bab · 53 menit</string>
     <string name="manga_details_style_sample_range">1–16 · 0/16 dibaca</string>
     <string name="manga_details_style_sample_author">Mira Vale</string>
+    <string name="favourites_shelf_save_failed">Filter rak gagal disimpan. Filter sebelumnya tetap aktif.</string>
 </resources>

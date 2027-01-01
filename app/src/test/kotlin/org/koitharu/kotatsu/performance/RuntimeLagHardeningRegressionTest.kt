@@ -1,11 +1,37 @@
 package org.koitharu.kotatsu.performance
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 
 class RuntimeLagHardeningRegressionTest {
+
+	@Test
+	fun `only a direct unprotected launch with motion can wait for the Normal adapter`() {
+		val root = "kotlin/org/koitharu/kotatsu"
+		val launch = source("$root/main/ui/MainActivity.kt").substringAfter("override fun onCreate(")
+			.substringBefore("private fun launchMainContent()")
+		val beforeWait = launch.substringBefore("MekarHandoff.forLaunch(")
+		assertTrue(launch.contains("installMekarSplash(launchHandoff)"))
+		assertTrue(beforeWait.contains("savedInstanceState == null && intent?.action == Intent.ACTION_MAIN"))
+		assertTrue(beforeWait.contains("ValueAnimator.areAnimatorsEnabled()"))
+		assertTrue(beforeWait.contains("!(supportsSurfaceStyles() && surfaceStyles.reduceMotion)"))
+		assertTrue(beforeWait.substringAfter("if (!settings.isOnboardingCompleted)").substringBefore("prepareLaunchWallpaper =").contains("return"))
+		assertTrue(beforeWait.contains("showMekar && !settings.isAppProtectionEnabled && intent?.hasCategory(Intent.CATEGORY_LAUNCHER) == true"))
+		val page = source("$root/favourites/ui/container/FavouritesContainerFragment.kt")
+			.substringAfter("internal fun isLaunchPageReady()").substringBefore("private fun updateWorkPages")
+		val rows = source("$root/list/ui/MangaListFragment.kt")
+			.substringAfter("internal fun hasDrawableLaunchContent()").substringBefore("\n\t}")
+		assertTrue(page.indexOf("!isNormalLaunchPage") in 0 until page.indexOf("viewModel.favouriteSpace"))
+		assertTrue(page.contains("page.arguments?.getInt(EXTRA_FAVOURITE_SPACE, -1) != FavouriteSpace.NORMAL.dbValue"))
+		assertTrue(rows.contains("adapter.items") && rows.contains("viewModel.content.value"))
+		val path = source("$root/core/ui/MekarHandoff.kt") + page + rows
+		for (forbidden in listOf("FavouriteSpace.PRIVATE", "Repository", "Snapshot", ".toList(", "File(", "SharedPreferences")) {
+			assertFalse(forbidden, path.contains(forbidden))
+		}
+	}
 
 	@Test
 	fun `reader prefetch cannot occupy every foreground page-load slot`() {
@@ -184,8 +210,9 @@ class RuntimeLagHardeningRegressionTest {
 		assertFalse(destinationStore.contains("isLegacyIndexMigrationRequired"))
 		assertFalse(destinationStore.contains("markLegacyIndexMigrationComplete"))
 		assertFalse(viewModel.contains("getDownloadedIdsExact"))
-		assertTrue(viewModel.contains("valdeltaIds=key.ids.drop(reusedCount)"))
-		assertTrue(viewModel.contains("previous?.snapshot?.merge(deltaSnapshot)"))
+		assertTrue(viewModel.contains("val(queryIds,replace)=cardRefresh("))
+		assertTrue(viewModel.contains("previous?.snapshot?.merge(deltaSnapshot,replace)"))
+		assertTrue(viewModel.contains("getKnownDownloadedIds(favouriteSpace,queryIds)"))
 	}
 
 	@Test
@@ -237,11 +264,19 @@ class RuntimeLagHardeningRegressionTest {
 		)
 		assertTrue(tabs.contains("valseparator=isLastSystemTab(position)&&(!modern||privateFavourites)"))
 		val normalCategoryOverlay = tabs
-			.substringAfter("privatefuncreateNormalModernSelectedOverlay")
-			.substringBefore("privatefuncreateSystemTitle")
-		assertTrue(normalCategoryOverlay.contains("intArrayOf(selectedFillColor,Color.TRANSPARENT)"))
+			.substringAfter("internalfunnormalModernCategoryOverlay")
+			.substringBefore("privatefunView.setBackgroundKeepingPadding")
+		assertTrue(normalCategoryOverlay.contains("StateListDrawable()"))
+		assertTrue(normalCategoryOverlay.contains("addState(intArrayOf(android.R.attr.state_selected),pill(selectedFillColor))"))
+		assertTrue(normalCategoryOverlay.contains("addState(intArrayOf(),pill(Color.TRANSPARENT))"))
 		assertFalse(normalCategoryOverlay.contains("setStroke("))
 		assertFalse(normalCategoryOverlay.contains("LayerDrawable("))
+		assertTrue(
+			"Header presentation must not replace Normal tab backgrounds via setTabRippleColor; " +
+				"it wipes the selected-category pill after a style-switch recreate",
+			header.contains("if(privateFavourites){setTabRippleColor("),
+		)
+		assertEquals(1, header.split("setTabRippleColor(").size - 1)
 		assertTrue(list.contains("shouldDrawFill=false"))
 		assertTrue(list.contains("shouldDrawStroke=false"))
 		// Default retains glow; user-selectable Thin/None legitimately disable it.
@@ -792,7 +827,8 @@ class RuntimeLagHardeningRegressionTest {
 			"Privacy/session discard must cancel a pending stats write",
 			collector.contains("commitJobs[mangaId]?.cancel()"),
 		)
-		assertTrue(collector.contains("commitMutex.withLock{db.getStatsDao().upsert(entity)}"))
+		assertTrue(collector.contains("commitMutex.withLock{db.withTransaction{if(!db.getReaderJourneyDao().isPrivateOnly(mangaId))db.getStatsDao().upsert(entity)}}"))
+		assertTrue(collector.contains("if(privateRead||!settings.isStatsEnabled)"))
 	}
 
 	@Test

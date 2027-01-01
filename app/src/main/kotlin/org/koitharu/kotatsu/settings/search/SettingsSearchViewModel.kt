@@ -21,20 +21,20 @@ class SettingsSearchViewModel @Inject constructor(
 ) : BaseViewModel() {
 
 	private val query = MutableStateFlow<String?>(null)
-	private val allSettings by lazy {
-		searchHelper.inflatePreferences()
-	}
+	private val normalModern = MutableStateFlow(false)
+	fun setNormalModern(value: Boolean) { normalModern.value = value }
+	private val allSettings = normalModern.map { searchHelper.inflatePreferences(it) }
 
-	val content = query.map { q ->
+	val content = kotlinx.coroutines.flow.combine(query, allSettings) { q, settings ->
 		if (q == null) {
 			emptyList()
 		} else {
 			val normalizedQuery = q.normalizeSearchText()
 			if (normalizedQuery.isBlank()) {
-				buildBrowseList()
+				buildBrowseList(settings)
 			} else {
 				val tokens = normalizedQuery.split(' ').filter { it.isNotBlank() }
-				allSettings.asSequence()
+				settings.asSequence()
 					.mapNotNull { item ->
 						item.matchScore(normalizedQuery, tokens)?.let { score -> item to score }
 					}
@@ -76,7 +76,7 @@ class SettingsSearchViewModel @Inject constructor(
 		onNavigateToPreference.call(item)
 	}
 
-	private fun buildBrowseList(): List<ListModel> {
+	private fun buildBrowseList(allSettings: List<SettingsItem>): List<ListModel> {
 		val result = ArrayList<ListModel>()
 		var currentTitle: String? = null
 		var currentItems = ArrayList<SettingsItem>()

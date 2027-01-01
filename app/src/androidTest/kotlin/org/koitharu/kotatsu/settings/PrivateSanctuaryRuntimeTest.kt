@@ -3,53 +3,65 @@ package org.koitharu.kotatsu.settings
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.size
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
-import androidx.compose.ui.test.click
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.preference.PreferenceManager
 import androidx.test.platform.app.InstrumentationRegistry
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.koitharu.kotatsu.R
+import org.koitharu.kotatsu.backup.local.data.RestoreQuarantine
 import org.koitharu.kotatsu.core.prefs.MiyorareAppearance
 import org.koitharu.kotatsu.core.prefs.MiyorareDesignStyle
+import org.koitharu.kotatsu.core.prefs.MiyorareModernPaletteSource
+import org.koitharu.kotatsu.core.prefs.MiyorareThemePreset
 import org.koitharu.kotatsu.core.prefs.PrivateFavouritesThemePreset
 import org.koitharu.kotatsu.core.prefs.VisualEffectLevel
 import org.koitharu.kotatsu.core.ui.PrivateFavouritesVisualResolver
+import org.koitharu.kotatsu.core.ui.resolveMiyorareThemeColors
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesProtection
 import org.koitharu.kotatsu.settings.compose.LocalPrivateSettingsThemeSnapshot
 import org.koitharu.kotatsu.settings.compose.MiyorareSettingsTheme
-import org.koitharu.kotatsu.settings.compose.PrivateSettingsThemeSnapshot
 import org.koitharu.kotatsu.settings.compose.PrivateSanctuaryTreatment
+import org.koitharu.kotatsu.settings.compose.PrivateSettingsThemeSnapshot
 import org.koitharu.kotatsu.settings.compose.SanctuaryRole
 import org.koitharu.kotatsu.settings.compose.sanctuaryAssets
-import kotlin.math.abs
-import kotlin.math.roundToInt
+import org.koitharu.kotatsu.tracker.domain.LegacyFeedItem
+import org.koitharu.kotatsu.tracker.domain.ReviewDecision
 
 /** Synthetic presentation fixtures only: no changes to security stores or real Private data. */
 class PrivateSanctuaryRuntimeTest {
@@ -57,16 +69,101 @@ class PrivateSanctuaryRuntimeTest {
 	private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
 
 	@Test
+	fun feedReviewUsesCustomRedAndEmeraldAndConfirmsOnlyExplicitSelections() {
+		val preset = mutableStateOf(MiyorareThemePreset.CUSTOM)
+		val rows = listOf(
+			LegacyFeedItem("one", 1, "Title", "Fixture", "/1", chapters = "Chapter A"),
+			LegacyFeedItem("two", 1, "Title", "Fixture", "/1", count = 4),
+		)
+		val calls = mutableListOf<Pair<List<LegacyFeedItem>, ReviewDecision>>()
+		fun scheme() = resolveMiyorareThemeColors(
+			MiyorareModernPaletteSource.MATCH_THEME, preset.value, "#D62232",
+			darkTheme = false, amoled = false, effectLevel = VisualEffectLevel.BALANCED,
+		).colorScheme
+		compose.setContent {
+			MaterialTheme(colorScheme = scheme()) {
+				FeedReviewContent(rows, false, null, {}) { selected, action -> calls.add(selected to action) }
+			}
+		}
+		val accents = mutableSetOf<Int>()
+		for (theme in listOf(MiyorareThemePreset.CUSTOM, MiyorareThemePreset.EMERALD)) {
+			compose.runOnIdle { preset.value = theme }
+			val layouts = mutableListOf<TextLayoutResult>()
+			compose.onNodeWithText(context.getString(R.string.feed_review_close), useUnmergedTree = true)
+				.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+			val color = layouts.single().layoutInput.style.color.toArgb()
+			assertEquals(scheme().primary.toArgb(), color)
+			accents.add(color)
+			val bulk = theme == MiyorareThemePreset.EMERALD
+			compose.onNodeWithText(if (bulk) context.getString(R.string.feed_review_all) else "Chapter A").performClick()
+			compose.onNodeWithText(context.getString(R.string.feed_review_selected, if (bulk) 2 else 1)).performClick()
+			val action = context.getString(if (bulk) R.string.feed_review_private else R.string.feed_review_normal)
+			compose.onNodeWithText(action).performScrollTo().performClick()
+			compose.runOnIdle { assertEquals(if (bulk) 1 else 0, calls.size) }
+			compose.onNodeWithText(action).performScrollTo().performClick()
+			compose.runOnIdle {
+				assertEquals(if (bulk) rows else rows.take(1), calls.last().first)
+				assertEquals(if (bulk) ReviewDecision.PRIVATE else ReviewDecision.NORMAL, calls.last().second)
+			}
+		}
+		assertEquals(2, accents.size)
+	}
+
+	@Test
+	fun customRedRestoreQuarantine() = checkRestoreQuarantine(MiyorareThemePreset.CUSTOM)
+
+	@Test
+	fun emeraldRestoreQuarantine() = checkRestoreQuarantine(MiyorareThemePreset.EMERALD)
+
+	private fun checkRestoreQuarantine(preset: MiyorareThemePreset) {
+		val colors = resolveMiyorareThemeColors(
+			MiyorareModernPaletteSource.MATCH_THEME, preset, "#D62232",
+			darkTheme = false, amoled = false, effectLevel = VisualEffectLevel.BALANCED,
+		).colorScheme
+		val state = mutableStateOf(RestoreQuarantine.State.AVAILABLE)
+		var requests = 0
+		compose.setContent {
+			MaterialTheme(colorScheme = colors) {
+				Column {
+					RestoreQuarantineItem(state.value) { requests++ }
+				}
+			}
+		}
+		fun textColor(text: String): Int {
+			val layouts = mutableListOf<TextLayoutResult>()
+			compose.onNodeWithText(text, useUnmergedTree = true)
+				.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+			return layouts.single().layoutInput.style.color.toArgb()
+		}
+		val action = context.getString(R.string.android_restore_action)
+		assertEquals(colors.onSurface.toArgb(), textColor(action))
+		assertEquals(colors.onSurfaceVariant.toArgb(), textColor(context.getString(R.string.android_restore_scope)))
+		compose.onNodeWithText(action).performClick()
+		compose.runOnIdle {
+			assertEquals(1, requests)
+			state.value = RestoreQuarantine.State.RECOVERED
+		}
+		compose.onNodeWithText(action).assertDoesNotExist()
+		compose.onNodeWithText(context.getString(R.string.android_restore_retention), substring = true).assertExists()
+		compose.runOnIdle { state.value = RestoreQuarantine.State.INCOMPLETE }
+		compose.onNodeWithText(action).assertDoesNotExist()
+	}
+
+	@Test
 	fun actualSettingsRowsKeepThemeSelectionAndControlledInteractions() {
 		val prefs = PreferenceManager.getDefaultSharedPreferences(context)
 		val key = MiyorareAppearance.KEY_DESIGN_STYLE
 		val old = prefs.getString(key, null)
+		val existed = prefs.contains(key)
 		val theme = mutableStateOf(PrivateFavouritesThemePreset.MIYORARE)
 		val protection = mutableStateOf(PrivateFavouritesProtection.NONE)
 		val allow = mutableStateOf(false)
+		val notificationDetails = mutableStateOf(false)
+		val discordStatus = mutableStateOf(false)
 		var screenshotCallbacks = 0
 		var pinCallbacks = 0
 		var downloadCallbacks = 0
+		var recoveryCallbacks = 0
 		try {
 			prefs.edit().putString(key, MiyorareDesignStyle.MODERN.name).commit()
 			compose.setContent {
@@ -77,11 +174,16 @@ class PrivateSanctuaryRuntimeTest {
 						PrivateFavouritesSettingsScreen(
 							protection = protection.value, hasPin = false, includeBackup = false,
 							allowScreenshots = allow.value, privateTheme = theme.value, privatePagesDirectory = null,
+							notificationDetails = notificationDetails.value,
+							genericDiscordStatus = discordStatus.value,
 							downloadsDirectory = "/synthetic/private/download-root",
 							onThemeClick = {}, onThemeSelect = { theme.value = it }, onProtectionClick = {},
 							onChangePin = { pinCallbacks++ }, onLockNow = {}, onIncludeBackupChange = {},
 							onAllowScreenshotsChange = { screenshotCallbacks++ },
+							onNotificationDetailsChange = { notificationDetails.value = it },
+							onGenericDiscordStatusChange = { discordStatus.value = it },
 							onPrivatePagesDirectoryClick = {}, onDownloadsDirectoryClick = { downloadCallbacks++ },
+							onRecoverNormal = { recoveryCallbacks++ },
 							onDisablePrivate = {},
 						)
 					}
@@ -108,11 +210,30 @@ class PrivateSanctuaryRuntimeTest {
 				allow.value = true
 			}
 			toggle.assertIsOn()
+			compose.onNodeWithText(context.getString(R.string.private_download_notification_details)).performScrollTo().performClick()
+			compose.runOnIdle {
+				assertTrue(notificationDetails.value)
+				assertFalse(discordStatus.value)
+				assertEquals(2, screenshotCallbacks)
+			}
+			compose.onNodeWithText(context.getString(R.string.discord_private_behaviour)).performScrollTo().performClick()
+			compose.runOnIdle {
+				assertTrue(discordStatus.value)
+				assertTrue(notificationDetails.value)
+				assertEquals(2, screenshotCallbacks)
+			}
 			compose.onNodeWithText(context.getString(R.string.manga_save_location)).performScrollTo().performClick()
 			compose.runOnIdle { assertEquals(1, downloadCallbacks) }
 			compose.onNodeWithText("/synthetic/private/download-root").assertExists()
+			compose.onNodeWithText(context.getString(R.string.normal_recovery_title)).performScrollTo().performClick()
+			compose.runOnIdle {
+				assertEquals(1, recoveryCallbacks)
+				assertEquals(1, downloadCallbacks)
+			}
 		} finally {
-			prefs.edit().apply { if (old == null) remove(key) else putString(key, old) }.commit()
+			assertTrue(prefs.edit().apply { if (!existed) remove(key) else putString(key, old) }.commit())
+			assertEquals(existed, prefs.contains(key))
+			assertEquals(old, prefs.getString(key, null))
 		}
 	}
 

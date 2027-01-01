@@ -15,6 +15,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 
 from check_android_runtime_inventory import ROOT, declarations
+from android_network_preflight import FAILED as NETWORK_FAILED
 
 CONNECTED = "outputs/androidTest-results/connected"
 DIAGNOSTICS = "reports/android-runtime-diagnostics"
@@ -292,6 +293,31 @@ def github(path, *, binary=False, deadline=None):
     return data if binary else json.loads(data)
 
 
+def read_artifact(artifact, head, get, outcomes, preliminary):
+    if (artifact["expired"] or artifact["size_in_bytes"] > 200 * 1024 * 1024
+            or artifact["workflow_run"]["head_sha"] != head):
+        return False
+    data = get(f"actions/artifacts/{int(artifact['id'])}/zip", binary=True)
+    if "sha256:" + hashlib.sha256(data).hexdigest() != artifact.get("digest"):
+        return False
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        for info in archive.infolist():
+            if not Path(info.filename).match("TEST-*.xml") or info.file_size > 8 * 1024 * 1024:
+                continue
+            r1 = DIAGNOSTICS + "/exhentai-external-race/"
+            if info.filename.startswith((CONNECTED + "/", r1 + "xml/")):
+                target = outcomes
+            elif info.filename.startswith((r1 + "preflight-xml/", DIAGNOSTICS + "/isolation/")):
+                # Isolation also executes some main-suite tests. Prefer the main result.
+                target = preliminary
+            else:
+                continue
+            for case in parse_xml(archive.read(info)):
+                value = case.status if case.status in (PASS, FAIL) else UNKNOWN
+                target[case.name] = value if case.name not in target else UNKNOWN
+    return True
+
+
 def baseline(base, repo, get=github):
     """Only a completed run on Amain2's exact tree can supply a per-method result."""
     if not re.fullmatch(r"[0-9a-f]{40}", base):
@@ -314,36 +340,16 @@ def baseline(base, repo, get=github):
     for run in sorted(runs, key=lambda item: item["run_started_at"], reverse=True):
         run_id = int(run["id"])
         artifacts = get(f"actions/runs/{run_id}/artifacts")["artifacts"]
-        candidates = [a for a in artifacts if a["name"] == "android-runtime-evidence"
+        candidates = [a for a in artifacts if re.fullmatch(r"android-runtime-evidence(?:-shard-[1-4])?", a["name"])
                       and a["created_at"] >= run["run_started_at"]]
         if not candidates:
             continue
-        if len(candidates) != 1:
+        names = {a["name"] for a in candidates}
+        if len(names) != len(candidates) or ("android-runtime-evidence" in names and len(names) > 1):
             break
-        artifact = candidates[0]
-        if (artifact["expired"] or artifact["size_in_bytes"] > 200 * 1024 * 1024
-                or artifact["workflow_run"]["head_sha"] != run["head_sha"]):
+        outcomes, preliminary = {}, {}
+        if not all(read_artifact(a, run["head_sha"], get, outcomes, preliminary) for a in candidates):
             break
-        data = get(f"actions/artifacts/{int(artifact['id'])}/zip", binary=True)
-        if "sha256:" + hashlib.sha256(data).hexdigest() != artifact.get("digest"):
-            break
-        with zipfile.ZipFile(io.BytesIO(data)) as archive:
-            outcomes = {}
-            preliminary = {}
-            for info in archive.infolist():
-                if not Path(info.filename).match("TEST-*.xml") or info.file_size > 8 * 1024 * 1024:
-                    continue
-                r1 = DIAGNOSTICS + "/exhentai-external-race/"
-                if info.filename.startswith((CONNECTED + "/", r1 + "xml/")):
-                    target = outcomes
-                elif info.filename.startswith(r1 + "preflight-xml/"):
-                    # Isolation also executes some main-suite tests. Prefer the main result.
-                    target = preliminary
-                else:
-                    continue
-                for case in parse_xml(archive.read(info)):
-                    value = case.status if case.status in (PASS, FAIL) else UNKNOWN
-                    target[case.name] = value if case.name not in target else UNKNOWN
         link = f"https://github.com/{repo}/actions/runs/{run_id}/attempts/{int(run['run_attempt'])}"
         origin = "same tree, merged PR" if run["head_sha"] != base else "exact SHA"
         return f"[run {run_id}]({link}) ({origin})", preliminary | outcomes
@@ -367,7 +373,7 @@ def render(suites, changed, base, history, phase="", planned=None):
         lines.extend(["", "</details>", ""])
     if not any(s.label == "Main suite" for s in suites):
         before = any(s.label in ("Launcher recovery check", "Migration") for s in suites)
-        if planned and (before or phase.startswith("Runtime APK build failed")):
+        if planned and (before or phase.startswith(("Runtime APK build failed", NETWORK_FAILED))):
             lines.extend([f"**Main suite** — not started · 0/{planned} finished · 0 passed · 0 failed · 0 skipped", ""])
         else:
             lines.extend(["**Main suite** — no execution evidence. Counts UNKNOWN.", ""])
@@ -404,6 +410,8 @@ def main():
         phase = "Failure outside the emulator step. See the failed job step."
     elif exit_code == "124":
         phase = "Runtime deadline reached (exit 124)."
+    elif not suites and read(Path("app/build") / DIAGNOSTICS / "network-preflight.txt").rstrip().endswith(NETWORK_FAILED):
+        phase = NETWORK_FAILED + ". Isolation not started. See `network-preflight.txt` in Android evidence."
     elif not suites:
         phase = "Emulator step failed without a test result. Cause UNKNOWN."
     history = (UNKNOWN, {})
@@ -415,6 +423,8 @@ def main():
     except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError, ET.ParseError, zipfile.BadZipFile):
         pass  # Missing, expired, malformed or inaccessible evidence never implies a test outcome.
     with Path(env["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as summary:
+        if env.get("ANDROID_SHARD"):
+            summary.write(f"## Android 15 shard {inline(env['ANDROID_SHARD'])}\n\n")
         summary.write(render(suites, changed, base, history, phase, planned))
 
 

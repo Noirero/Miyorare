@@ -19,6 +19,9 @@ import org.koitharu.kotatsu.main.ui.MainActivity
 
 class KotatsuApp : BaseApp() {
 
+	internal var hasCreatedActivity = false
+		private set
+
 	@Volatile
 	private var recoveredCrashDialogShown = false
 	private val exitRecoveryComplete = CompletableDeferred<Unit>()
@@ -49,6 +52,7 @@ class KotatsuApp : BaseApp() {
 
 	private inner class RecoveredCrashDialogCallbacks : Application.ActivityLifecycleCallbacks {
 		override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
+			hasCreatedActivity = true
 			if (activity !is MainActivity) return
 			// Register against MainActivity's ActivityResultRegistry before the activity starts. Using
 			// Android's CreateDocument contract lets the user choose any writable folder without broad

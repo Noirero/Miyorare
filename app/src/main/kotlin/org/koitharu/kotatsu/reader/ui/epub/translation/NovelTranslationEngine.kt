@@ -9,11 +9,11 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -21,9 +21,11 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import org.koitharu.kotatsu.core.network.CurlLoggingInterceptor
+import org.koitharu.kotatsu.core.network.GZipInterceptor
+import org.koitharu.kotatsu.core.network.RateLimitInterceptor
 import java.io.IOException
+import java.net.Proxy
 import java.util.concurrent.TimeUnit
-import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 /** A single text segment requested by the Novel reader. */
@@ -53,6 +55,7 @@ data class NovelAiTranslationConfiguration(
 	val model: String,
 	val baseUrlOverride: String,
 	val deeplFreeApi: Boolean,
+	val credentialVersion: String = "",
 ) {
 	val resolvedBaseUrl: String
 		get() = when {
@@ -61,16 +64,26 @@ data class NovelAiTranslationConfiguration(
 			else -> provider.defaultBaseUrl.trimEnd('/')
 		}
 
+	// A fresh, non-secret version ties the encrypted record to the same settings write.
+	internal fun credentialBinding(): String? {
+		val endpoint = resolvedBaseUrl.translationBase()?.takeIf { it.allowedForTranslation } ?: return null
+		if (credentialVersion.isBlank()) return null
+		return novelTranslationDigest(provider.id, endpoint.toString(), credentialVersion)
+	}
+
 	companion object {
-		fun from(settings: NovelTranslationSettings): NovelAiTranslationConfiguration {
-			val provider = settings.provider
+		fun from(
+			settings: NovelTranslationSettings,
+			provider: NovelAiProvider = settings.provider,
+		): NovelAiTranslationConfiguration {
 			val rawModel = settings.model(provider).trim()
-			val model = if (provider == NovelAiProvider.GEMINI) rawModel.removePrefix("models/") else rawModel
+			val model = provider.normalizedTranslationModel(rawModel).orEmpty()
 			return NovelAiTranslationConfiguration(
 				provider = provider,
 				model = model,
 				baseUrlOverride = settings.baseUrlOverride(provider).trim().trimEnd('/'),
 				deeplFreeApi = settings.deeplFreeApi,
+				credentialVersion = settings.credentialVersion(provider),
 			)
 		}
 	}
@@ -102,14 +115,13 @@ class MiyorareOnlineTranslationEngine(
 			.addQueryParameter("dt", "t")
 			.addQueryParameter("q", request.text)
 			.build()
-		val response = client.newCall(
+		return client.newCall(
 			Request.Builder()
 				.url(url)
 				.header("User-Agent", USER_AGENT)
 				.get()
 				.build(),
-		).await()
-		response.use {
+		).awaitBody {
 			it.requireOnlineSuccessful()
 			val root = parseJson(it.body.string()).jsonArray
 			val segments = root.getOrNull(0)?.jsonArray
@@ -120,7 +132,7 @@ class MiyorareOnlineTranslationEngine(
 			if (translated.isBlank() && request.text.isNotBlank()) {
 				throw NovelTranslationException.InvalidResponse("Online translator returned an empty result")
 			}
-			return translated
+			translated
 		}
 	}
 
@@ -132,79 +144,45 @@ class MiyorareOnlineTranslationEngine(
 /** Optional remote AI/BYOK engine used by the shared translation runtime. */
 class NovelAiTranslationEngine(
 	httpClient: OkHttpClient,
-	private val settings: NovelTranslationSettings,
 	private val secrets: NovelTranslationSecrets,
-	private val configuration: NovelAiTranslationConfiguration? = null,
+	private val configuration: NovelAiTranslationConfiguration,
 ) : NovelTranslationEngine, NovelTranslationBatchEngine {
 
-	private val client = httpClient.translationClient()
+	private val client = httpClient.aiTranslationClient().newBuilder()
+		.addInterceptor(NovelTranslationProcessReliability.rateLimits)
+		.build()
 
 	override suspend fun translate(request: NovelTranslationRequest): String {
 		if (request.text.isBlank()) return request.text
-		val config = currentConfiguration()
-		val provider = config.provider
-		return when (provider.protocol) {
-			NovelAiProtocol.OPENAI_COMPATIBLE -> {
-				val apiKey = secrets.get(provider)
-					?: throw NovelTranslationException.Configuration("API key is not configured for ${provider.displayName}")
-				translateOpenAiCompatible(config, apiKey, request)
-			}
-			NovelAiProtocol.ANTHROPIC -> {
-				val apiKey = secrets.get(provider)
-					?: throw NovelTranslationException.Configuration("API key is not configured for ${provider.displayName}")
-				translateAnthropic(config, apiKey, request)
-			}
-			NovelAiProtocol.DEEPL -> {
-				val apiKey = secrets.get(provider)
-					?: throw NovelTranslationException.Configuration("API key is not configured for ${provider.displayName}")
-				translateDeepLBatch(config, apiKey, listOf(request)).single()
-			}
+		val apiKey = requireKey()
+		return when (configuration.provider.protocol) {
+			NovelAiProtocol.OPENAI_COMPATIBLE -> translateOpenAiCompatible(configuration, apiKey, request)
+			NovelAiProtocol.ANTHROPIC -> translateAnthropic(configuration, apiKey, request)
+			NovelAiProtocol.DEEPL -> translateDeepLBatch(configuration, apiKey, listOf(request)).single()
 		}
 	}
 
 	override suspend fun translateBatch(requests: List<NovelTranslationRequest>): List<String> {
 		if (requests.isEmpty()) return emptyList()
-		val config = currentConfiguration()
-		val provider = config.provider
-		if (provider.protocol != NovelAiProtocol.DEEPL) {
+		if (configuration.provider.protocol != NovelAiProtocol.DEEPL) {
 			// Capability metadata prevents this path for non-batch providers. Keep a safe semantic
 			// fallback so a future custom resolver cannot accidentally drop work.
 			return requests.map { translate(it) }
 		}
-		val apiKey = secrets.get(provider)
-			?: throw NovelTranslationException.Configuration("API key is not configured for ${provider.displayName}")
-		return translateDeepLBatch(config, apiKey, requests)
+		return translateDeepLBatch(configuration, requireKey(), requests)
 	}
 
-	override suspend fun listModels(): List<String> {
-		val config = currentConfiguration()
-		return listModels(config, secrets.get(config.provider) ?: return emptyList())
-	}
+	override suspend fun listModels(): List<String> = listModels(requireKey())
 
-	internal suspend fun listModels(config: NovelAiTranslationConfiguration, apiKey: String): List<String> {
+	internal suspend fun listModels(apiKey: String): List<String> {
+		val config = configuration
 		val provider = config.provider
 		if (!provider.supportsModelDiscovery || provider.protocol != NovelAiProtocol.OPENAI_COMPATIBLE) return emptyList()
-		val baseUrl = config.resolvedBaseUrl
-		if (baseUrl.isBlank()) return emptyList()
-		val response = client.newCall(
-			Request.Builder()
-				.url(baseUrl.toHttpUrl().newBuilder().addPathSegment("models").build())
-				.header("Authorization", "Bearer $apiKey")
-				.header("User-Agent", USER_AGENT)
-				.get()
-				.build(),
-		).await()
-		response.use {
-			it.requireSuccessful()
-			val root = parseJson(it.body.string()).jsonObject
-			return root["data"]?.jsonArray.orEmpty()
-				.mapNotNull { item -> item.jsonObject["id"]?.jsonPrimitive?.contentOrNull }
-				.map { normalizeModelId(provider, it) }
-				.filter { it.isNotBlank() }
-				.filter { provider != NovelAiProvider.GEMINI || isGeminiTextModelCandidate(it) }
-				.distinct()
-				.sorted()
-		}
+		return client.fetchTranslationModels(config.modelsUrl(), apiKey)
+			.mapNotNull { provider.normalizedTranslationModel(it) }
+			.filter { provider != NovelAiProvider.GEMINI || isGeminiTextModelCandidate(it) }
+			.distinct()
+			.sorted()
 	}
 
 	private suspend fun translateOpenAiCompatible(
@@ -212,44 +190,9 @@ class NovelAiTranslationEngine(
 		apiKey: String,
 		request: NovelTranslationRequest,
 	): String {
-		val provider = config.provider
-		val baseUrl = config.resolvedBaseUrl
-		if (baseUrl.isBlank()) throw NovelTranslationException.Configuration("Base URL is required")
-		val model = normalizeModelId(provider, config.model)
-		if (model.isEmpty()) throw NovelTranslationException.Configuration("Select or enter a model")
-		val body = buildJsonObject {
-			put("model", model)
-			put("messages", buildJsonArray {
-				add(buildJsonObject {
-					put("role", "system")
-					put("content", systemPrompt(request))
-				})
-				add(buildJsonObject {
-					put("role", "user")
-					put("content", userPrompt(request))
-				})
-			})
-		}
-		val response = client.newCall(
-			Request.Builder()
-				.url(baseUrl.toHttpUrl().newBuilder().addPathSegments("chat/completions").build())
-				.header("Authorization", "Bearer $apiKey")
-				.header("User-Agent", USER_AGENT)
-				.post(body.toString().toRequestBody(JSON_MEDIA_TYPE))
-				.build(),
-		).await()
-		response.use {
-			it.requireSuccessful()
-			val root = parseJson(it.body.string()).jsonObject
-			val content = root["choices"]?.jsonArray
-				?.firstOrNull()?.jsonObject
-				?.get("message")?.jsonObject
-				?.get("content")
-				?.let(::extractTextContent)
-				.orEmpty()
-			if (content.isBlank()) throw NovelTranslationException.InvalidResponse("${provider.displayName} returned an empty result")
-			return content.trim()
-		}
+		return client.requestChatTranslation(
+			config.requireBase().toString(), apiKey, config.requireModel(), systemPrompt(request), userPrompt(request),
+		)
 	}
 
 	private suspend fun translateAnthropic(
@@ -257,10 +200,8 @@ class NovelAiTranslationEngine(
 		apiKey: String,
 		request: NovelTranslationRequest,
 	): String {
-		val provider = config.provider
-		val model = config.model.trim()
-		if (model.isEmpty()) throw NovelTranslationException.Configuration("Select or enter a Claude model")
-		val baseUrl = config.resolvedBaseUrl
+		val model = config.requireModel()
+		val baseUrl = config.requireBase()
 		val body = buildJsonObject {
 			put("model", model)
 			put("max_tokens", 4096)
@@ -272,23 +213,17 @@ class NovelAiTranslationEngine(
 				})
 			})
 		}
-		val response = client.newCall(
+		return client.newCall(
 			Request.Builder()
-				.url(baseUrl.toHttpUrl().newBuilder().addPathSegment("messages").build())
+				.url(baseUrl.newBuilder().addPathSegment("messages").build())
 				.header("x-api-key", apiKey)
 				.header("anthropic-version", ANTHROPIC_VERSION)
 				.header("User-Agent", USER_AGENT)
 				.post(body.toString().toRequestBody(JSON_MEDIA_TYPE))
 				.build(),
-		).await()
-		response.use {
+		).awaitBody {
 			it.requireSuccessful()
-			val root = parseJson(it.body.string()).jsonObject
-			val content = root["content"]?.jsonArray.orEmpty()
-				.mapNotNull { part -> part.jsonObject["text"]?.jsonPrimitive?.contentOrNull }
-				.joinToString("")
-			if (content.isBlank()) throw NovelTranslationException.InvalidResponse("Claude returned an empty result")
-			return content.trim()
+			it.readClaudeTranslation().checkedTranslation(apiKey)
 		}
 	}
 
@@ -299,56 +234,22 @@ class NovelAiTranslationEngine(
 		requests: List<NovelTranslationRequest>,
 	): List<String> {
 		if (requests.isEmpty()) return emptyList()
-		val first = requests.first()
-		val target = first.targetLanguage.trim()
-		if (target.isEmpty()) throw NovelTranslationException.Configuration("Target language is required")
-		if (requests.any { !it.targetLanguage.equals(first.targetLanguage, ignoreCase = true) }) {
-			throw NovelTranslationException.Configuration("Batch translation requires one target language")
-		}
-		val normalizedSource = first.sourceLanguage.takeUnless {
-			it.isBlank() || it == NovelTranslationSettings.LANGUAGE_AUTO
-		}?.uppercase()
-		if (requests.any { request ->
-			val source = request.sourceLanguage.takeUnless {
-				it.isBlank() || it == NovelTranslationSettings.LANGUAGE_AUTO
-			}?.uppercase()
-			source != normalizedSource
-		}) {
-			throw NovelTranslationException.Configuration("Batch translation requires one source language policy")
-		}
-		val body = buildJsonObject {
-			put("text", buildJsonArray { requests.forEach { add(JsonPrimitive(it.text)) } })
-			put("target_lang", target.uppercase())
-			normalizedSource?.let { put("source_lang", it) }
-		}
-		val response = client.newCall(
+		val body = deepLRequestBody(requests)
+		return client.newCall(
 			Request.Builder()
-				.url(config.resolvedBaseUrl.toHttpUrl().newBuilder().addPathSegment("translate").build())
+				.url(config.requireBase().newBuilder().addPathSegment("translate").build())
 				.header("Authorization", "DeepL-Auth-Key $apiKey")
 				.header("User-Agent", USER_AGENT)
 				.post(body.toString().toRequestBody(JSON_MEDIA_TYPE))
 				.build(),
-		).await()
-		response.use {
+		).awaitBody {
 			it.requireSuccessful()
-			val root = parseJson(it.body.string()).jsonObject
-			val translated = root["translations"]?.jsonArray.orEmpty().map { item ->
-				item.jsonObject["text"]?.jsonPrimitive?.contentOrNull.orEmpty()
-			}
-			if (translated.size != requests.size || translated.any { it.isBlank() }) {
-				throw NovelTranslationException.InvalidResponse("DeepL returned an incomplete batch result")
-			}
-			return translated
+			parseDeepLBatch(it.body.string(), requests.size, apiKey)
 		}
 	}
 
-	private fun currentConfiguration(): NovelAiTranslationConfiguration =
-		configuration ?: NovelAiTranslationConfiguration.from(settings)
-
-	private fun normalizeModelId(provider: NovelAiProvider, rawModel: String): String {
-		val value = rawModel.trim()
-		return if (provider == NovelAiProvider.GEMINI) value.removePrefix("models/") else value
-	}
+	private fun requireKey(): String = secrets.get(configuration)
+		?: throw NovelTranslationException.Configuration("API key is unavailable for this endpoint")
 
 	private fun isGeminiTextModelCandidate(model: String): Boolean {
 		if (!model.startsWith("gemini-", ignoreCase = true)) return false
@@ -372,7 +273,7 @@ class NovelAiTranslationEngine(
 	private fun userPrompt(request: NovelTranslationRequest): String = buildString {
 		if (request.contextAware && request.beforeContext.isNotBlank()) {
 			append("<context_before>\n")
-			append(request.beforeContext.take(MAX_CONTEXT_CHARS))
+			append(request.beforeContext)
 			append("\n</context_before>\n")
 		}
 		append("<translate>\n")
@@ -380,22 +281,13 @@ class NovelAiTranslationEngine(
 		append("\n</translate>")
 		if (request.contextAware && request.afterContext.isNotBlank()) {
 			append("\n<context_after>\n")
-			append(request.afterContext.take(MAX_CONTEXT_CHARS))
+			append(request.afterContext)
 			append("\n</context_after>")
 		}
 	}
 
-	private fun extractTextContent(element: kotlinx.serialization.json.JsonElement): String = when (element) {
-		is JsonPrimitive -> element.contentOrNull.orEmpty()
-		is JsonArray -> element.mapNotNull { item ->
-			(item as? JsonObject)?.get("text")?.jsonPrimitive?.contentOrNull
-		}.joinToString("")
-		else -> ""
-	}
-
 	companion object {
 		private const val ANTHROPIC_VERSION = "2023-06-01"
-		private const val MAX_CONTEXT_CHARS = 4000
 		private val GEMINI_NON_TEXT_MODEL_MARKERS = listOf(
 			"image",
 			"audio",
@@ -408,9 +300,117 @@ class NovelAiTranslationEngine(
 	}
 }
 
+// Clip once before computing the cache key, retaining the text closest to the current segment.
+internal fun String.translationContext(before: Boolean): String {
+	val limit = 4000
+	var start = if (before) (length - limit).coerceAtLeast(0) else 0
+	var end = if (before) length else length.coerceAtMost(limit)
+	if (start < end && this[start].isLowSurrogate()) start++
+	if (start < end && this[end - 1].isHighSurrogate()) end--
+	return substring(start, end).ifBlank { "" }
+}
+
+private fun String.checkedTranslation(apiKey: String): String {
+	if (containsTranslationKey(apiKey)) throw NovelTranslationException.InvalidResponse("Unsafe translation response")
+	return this
+}
+
+internal fun deepLRequestBody(requests: List<NovelTranslationRequest>): JsonObject {
+	fun NovelTranslationRequest.source() = sourceLanguage.trim().uppercase()
+		.takeUnless { it.isEmpty() || it.equals(NovelTranslationSettings.LANGUAGE_AUTO, ignoreCase = true) }
+	val source = requests.first().source()
+	val target = requests.first().targetLanguage.trim().uppercase()
+	if (target.isEmpty() || requests.any { it.targetLanguage.trim().uppercase() != target || it.source() != source }) {
+		throw NovelTranslationException.Configuration("DeepL requires one language pair per batch")
+	}
+	return buildJsonObject {
+		put("text", buildJsonArray { requests.forEach { add(JsonPrimitive(it.text)) } })
+		put("target_lang", target)
+		source?.let { put("source_lang", it) }
+	}
+}
+
+internal fun parseDeepLBatch(body: String, expected: Int, apiKey: String): List<String> {
+	val entries = (parseJson(body) as? JsonObject)?.get("translations") as? JsonArray
+	if (entries == null || entries.size != expected) {
+		throw NovelTranslationException.InvalidResponse("DeepL returned an incomplete batch result")
+	}
+	return entries.map { item ->
+		val text = (item as? JsonObject)?.get("text") as? JsonPrimitive
+		if (text == null || !text.isString || text.content.isBlank()) {
+			throw NovelTranslationException.InvalidResponse("DeepL returned invalid text")
+		}
+		text.content.checkedTranslation(apiKey)
+	}
+}
+
+internal suspend fun OkHttpClient.requestChatTranslation(
+	baseUrl: String,
+	apiKey: String,
+	model: String,
+	system: String,
+	user: String,
+): String {
+	val body = buildJsonObject {
+		put("model", model)
+		put("stream", false)
+		put("messages", buildJsonArray {
+			add(buildJsonObject {
+				put("role", "system")
+				put("content", system)
+			})
+			add(buildJsonObject {
+				put("role", "user")
+				put("content", user)
+			})
+		})
+	}
+	val request = Request.Builder()
+		.url(baseUrl.toHttpUrl().newBuilder().addPathSegments("chat/completions").build())
+		.header("Authorization", "Bearer $apiKey")
+		.header("Accept", "application/json")
+		.header("User-Agent", USER_AGENT)
+		.post(body.toString().toRequestBody(JSON_MEDIA_TYPE))
+		.build()
+	return newCall(request).awaitBody {
+		it.requireSuccessful()
+		it.readChatTranslation().checkedTranslation(apiKey)
+	}
+}
+
+internal fun NovelAiTranslationConfiguration.modelsUrl() =
+	requireBase().newBuilder().addPathSegment("models").build()
+
+internal suspend fun OkHttpClient.fetchTranslationModels(url: HttpUrl, apiKey: String): List<String> {
+	val request = Request.Builder()
+		.url(url)
+		.header("Authorization", "Bearer $apiKey")
+		.header("User-Agent", USER_AGENT)
+		.build()
+	return newCall(request).awaitBody { response ->
+		response.requireSuccessful()
+		parseTranslationModels(response.body.string(), apiKey)
+	}
+}
+
+private fun parseTranslationModels(body: String, apiKey: String): List<String> {
+	// Only id is required. Ignore nested metadata, including created and owned_by.
+	val root = parseJson(body.removePrefix("\uFEFF"))
+	val data = (root as? JsonObject)?.get("data") as? JsonArray ?: root as? JsonArray
+		?: throw NovelTranslationException.InvalidResponse("Missing model list")
+	val ids = data.mapNotNull { item ->
+		val id = (item as? JsonObject)?.get("id") as? JsonPrimitive
+		id?.takeIf { it.isString }?.content?.trim()?.takeIf {
+			it.isNotEmpty() && !it.any(Char::isISOControl) && !it.containsTranslationKey(apiKey)
+		}
+	}
+	if (data.isNotEmpty() && ids.isEmpty()) throw NovelTranslationException.InvalidResponse("Invalid model list")
+	return ids
+}
+
 sealed class NovelTranslationException(message: String) : IOException(message) {
 	class Configuration(message: String) : NovelTranslationException(message)
-	class Authentication : NovelTranslationException("The translation API key was rejected")
+	class Authentication(val statusCode: Int = 401) : NovelTranslationException("The translation API key was rejected")
 	class RateLimited(val retryAfterSeconds: Long?) : NovelTranslationException(
 		retryAfterSeconds?.let { "Translation provider rate limit reached. Retry after ${it}s" }
 			?: "Translation provider rate limit reached",
@@ -441,7 +441,37 @@ private fun OkHttpClient.translationClient(): OkHttpClient = newBuilder().apply 
 	callTimeout(75, TimeUnit.SECONDS)
 }.build()
 
-private suspend fun Call.await(): Response = suspendCancellableCoroutine { continuation ->
+private val platformTls by lazy { OkHttpClient() }
+
+internal fun OkHttpClient.aiTranslationClient(): OkHttpClient = translationClient().newBuilder().apply {
+	// Keep the app's routing, but never inherit a source's permissive TLS or disk cache.
+	sslSocketFactory(platformTls.sslSocketFactory, checkNotNull(platformTls.x509TrustManager))
+	hostnameVerifier(platformTls.hostnameVerifier)
+	cache(null)
+	// Source interceptors label uncompressed requests as gzip and consume HTTP 429.
+	// Keep the AI request and its response intact, including Retry-After.
+	interceptors().removeAll { it is GZipInterceptor || it is RateLimitInterceptor }
+	followRedirects(false)
+	addInterceptor { chain ->
+		val request = chain.request()
+		if (!request.url.allowedForTranslation) throw TranslationCleartextDenied()
+		chain.proceed(request)
+	}
+	// Check the actual route before sending credentials, even with custom DNS or a proxy.
+	addNetworkInterceptor { chain ->
+		val request = chain.request()
+		if (!request.url.isHttps) {
+			val route = chain.connection()?.route()
+			if (!request.url.allowedForTranslation || route?.proxy?.type() != Proxy.Type.DIRECT ||
+				route.socketAddress.address?.isLoopbackAddress != true
+			) throw TranslationCleartextDenied()
+		}
+		chain.proceed(request)
+	}
+}.build()
+
+// Keep cancellation attached through the last byte. The OkHttp callback owns and closes the response.
+private suspend fun <T> Call.awaitBody(read: (Response) -> T): T = suspendCancellableCoroutine { continuation ->
 	continuation.invokeOnCancellation { cancel() }
 	enqueue(object : Callback {
 		override fun onFailure(call: Call, e: IOException) {
@@ -449,7 +479,11 @@ private suspend fun Call.await(): Response = suspendCancellableCoroutine { conti
 		}
 
 		override fun onResponse(call: Call, response: Response) {
-			if (continuation.isActive) continuation.resume(response) else response.close()
+			if (!continuation.isActive) {
+				response.close()
+				return
+			}
+			continuation.resumeWith(runCatching { response.use(read) })
 		}
 	})
 }
@@ -470,8 +504,10 @@ private fun Response.requireOnlineSuccessful() {
 private fun Response.requireSuccessful() {
 	if (isSuccessful) return
 	when (code) {
-		401, 403 -> throw NovelTranslationException.Authentication()
-		429 -> throw NovelTranslationException.RateLimited(headers["Retry-After"]?.toLongOrNull())
+		401, 403 -> throw NovelTranslationException.Authentication(code)
+		429 -> throw NovelTranslationException.RateLimited(
+			parseRetryAfterMillis(headers["Retry-After"], System.currentTimeMillis())?.retrySeconds(),
+		)
 		in 500..599 -> throw NovelTranslationException.ProviderUnavailable(code)
 		else -> throw NovelTranslationException.RequestRejected(code)
 	}

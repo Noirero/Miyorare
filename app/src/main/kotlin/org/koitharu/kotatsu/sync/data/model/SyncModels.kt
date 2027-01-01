@@ -1,5 +1,6 @@
 package org.koitharu.kotatsu.sync.data.model
 
+import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import org.koitharu.kotatsu.backup.local.data.model.BackupPrimitive
@@ -42,18 +43,20 @@ data class SyncSnapshot(
 	@SerialName("reader_journey") val readerJourney: List<ReaderJourneyBackup> = emptyList(),
 	@SerialName("reader_achievements") val readerAchievements: List<ReaderAchievementBackup> = emptyList(),
 	@SerialName("config") val config: SyncConfig? = null,
+	// Older v6 readers ignore this extension and can still decode every ordinary membership.
+	@SerialName("favourite_deletions") val favouriteDeletions: List<SyncFavouriteDeletion> = emptyList(),
 ) {
 
 	companion object {
 
-		const val SCHEMA_VERSION = 5
+		// v6 would drop Feed ownership and merge distinct events by chapter title.
+		const val SCHEMA_VERSION = 7
 	}
 }
 
 /**
  * A visible entry in the new-chapters feed. Local database ids are deliberately not synced because
- * they are auto-generated independently on every device. [mangaId] plus the normalized [chapters]
- * list is the stable cross-device identity used by the merger.
+ * they are auto-generated independently on every device. Missing provenance is unassigned.
  */
 @Serializable
 class SyncFeedEntry(
@@ -63,7 +66,14 @@ class SyncFeedEntry(
 	@SerialName("created_at") val createdAt: Long,
 	@SerialName("unread") val isUnread: Boolean,
 	@SerialName("manga") val manga: MangaBackup,
+	@SerialName("space") val space: Int = -1,
+	@SerialName("event_id") val eventId: String = "",
 ) {
+	fun isNormal() = space == 0 && mangaId == manga.id && eventId.matches(EVENT_ID)
+
+	companion object {
+		val EVENT_ID = Regex("[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}")
+	}
 
 	constructor(entity: TrackLogEntity, manga: MangaBackup) : this(
 		mangaId = entity.mangaId,
@@ -72,6 +82,8 @@ class SyncFeedEntry(
 		createdAt = entity.createdAt,
 		isUnread = entity.isUnread,
 		manga = manga,
+		space = entity.space,
+		eventId = entity.eventId,
 	)
 
 	fun toEntity(id: Long = 0L) = TrackLogEntity(
@@ -81,6 +93,8 @@ class SyncFeedEntry(
 		chapterIds = chapterIds,
 		createdAt = createdAt,
 		isUnread = isUnread,
+		space = space,
+		eventId = eventId,
 	)
 }
 
@@ -94,7 +108,9 @@ class SyncTrack(
 	@SerialName("last_result") val lastResult: Int,
 	@SerialName("last_error") val lastError: String? = null,
 	@SerialName("manga") val manga: MangaBackup,
+	@SerialName("space") val space: Int = -1,
 ) {
+	fun isNormal() = space == 0 && mangaId == manga.id && newChapters >= 0
 
 	constructor(entity: TrackEntity, manga: MangaBackup) : this(
 		mangaId = entity.mangaId,
@@ -105,6 +121,7 @@ class SyncTrack(
 		lastResult = entity.lastResult,
 		lastError = entity.lastError,
 		manga = manga,
+		space = entity.feedSpace,
 	)
 
 	fun toEntity() = TrackEntity(
@@ -115,6 +132,7 @@ class SyncTrack(
 		lastChapterDate = lastChapterDate,
 		lastResult = lastResult,
 		lastError = lastError,
+		feedSpace = space,
 	)
 }
 
@@ -175,6 +193,19 @@ data class SyncCategory(
 }
 
 @Serializable
+data class SyncFavouriteDeletion(
+	@SerialName("manga_id") val mangaId: Long,
+	@SerialName("category_id") val categoryId: Long,
+	@SerialName("deleted_at") val deletedAt: Long,
+) {
+	init {
+		require(deletedAt > 0)
+	}
+
+	fun asFavourite() = SyncFavourite(mangaId, categoryId, 0, false, 0, deletedAt, null)
+}
+
+@Serializable
 data class SyncFavourite(
 	@SerialName("manga_id") val mangaId: Long,
 	@SerialName("category_id") val categoryId: Long,
@@ -182,8 +213,11 @@ data class SyncFavourite(
 	@SerialName("pinned") val isPinned: Boolean,
 	@SerialName("created_at") val createdAt: Long,
 	@SerialName("deleted_at") val deletedAt: Long,
-	@SerialName("manga") val manga: MangaBackup,
+	@SerialName("manga") val manga: MangaBackup?,
 ) {
+	init {
+		require(manga != null || deletedAt > 0)
+	}
 
 	constructor(entity: FavouriteEntity, manga: MangaBackup) : this(
 		mangaId = entity.mangaId,
@@ -217,6 +251,7 @@ class SyncHistory(
 	@SerialName("deleted_at") val deletedAt: Long,
 	@SerialName("chapters") val chaptersCount: Int,
 	@SerialName("manga") val manga: MangaBackup,
+	@EncodeDefault(EncodeDefault.Mode.NEVER) @SerialName("space") val space: Int? = 0,
 ) {
 
 	constructor(entity: HistoryEntity, manga: MangaBackup) : this(
@@ -230,6 +265,7 @@ class SyncHistory(
 		deletedAt = entity.deletedAt,
 		chaptersCount = entity.chaptersCount,
 		manga = manga,
+		space = entity.space,
 	)
 
 	fun toEntity() = HistoryEntity(
@@ -242,6 +278,7 @@ class SyncHistory(
 		percent = percent,
 		deletedAt = deletedAt,
 		chaptersCount = chaptersCount,
+		space = space ?: -1,
 	)
 }
 

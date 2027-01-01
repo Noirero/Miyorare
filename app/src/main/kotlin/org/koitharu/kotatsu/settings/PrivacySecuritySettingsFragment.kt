@@ -33,7 +33,6 @@ import org.koitharu.kotatsu.parsers.util.names
 import org.koitharu.kotatsu.settings.compose.BaseComposeSettingsFragment
 import org.koitharu.kotatsu.settings.compose.MiyorareSettingsTheme
 import org.koitharu.kotatsu.settings.compose.ListSettingsItem
-import org.koitharu.kotatsu.settings.compose.NavigationSettingsItem
 import org.koitharu.kotatsu.settings.compose.SettingsGroup
 import org.koitharu.kotatsu.settings.compose.SettingsScaffold
 import org.koitharu.kotatsu.settings.compose.SwitchSettingsItem
@@ -58,10 +57,7 @@ class PrivacySecuritySettingsFragment : BaseComposeSettingsFragment(R.string.set
         setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
         setContent {
             MiyorareSettingsTheme("private") {
-                PrivacySecurityScreen(
-                    onProtectToggle = ::onProtectToggle,
-                    onOpenPrivateFavourites = ::openPrivateFavourites,
-                )
+                PrivacySecurityScreen(onProtectToggle = ::onProtectToggle)
             }
         }
     }
@@ -69,14 +65,6 @@ class PrivacySecuritySettingsFragment : BaseComposeSettingsFragment(R.string.set
     override fun onDestroyView() {
         pendingProtectState = null
         super.onDestroyView()
-    }
-
-    private fun openPrivateFavourites() {
-        (activity as? SettingsActivity)?.openFragment(
-            PrivateFavouritesSettingsFragment::class.java,
-            null,
-            isFromRoot = false,
-        )
     }
 
     private fun isAuthenticationSupported(): Boolean {
@@ -131,7 +119,6 @@ class PrivacySecuritySettingsFragment : BaseComposeSettingsFragment(R.string.set
 @Composable
 private fun PrivacySecurityScreen(
     onProtectToggle: (Boolean) -> Unit,
-    onOpenPrivateFavourites: () -> Unit,
 ) {
     val context = LocalContext.current
     val protectTimeoutEntries = remember {
@@ -187,20 +174,6 @@ private fun PrivacySecurityScreen(
                         onValueChange = { screenshotsPolicy = it },
                         icon = R.drawable.ic_eye,
                         shape = pos.shape,
-                    )
-                }
-            }
-        }
-        item { Spacer(Modifier.height(8.dp).fillMaxWidth()) }
-        item {
-            SettingsGroup(title = stringResource(R.string.settings_private_collection)) {
-                item { pos ->
-                    NavigationSettingsItem(
-                        title = stringResource(R.string.private_favourites),
-                        subtitle = stringResource(R.string.settings_private_favourites_entry_summary),
-                        icon = R.drawable.ic_lock,
-                        shape = pos.shape,
-                        onClick = onOpenPrivateFavourites,
                     )
                 }
             }

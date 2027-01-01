@@ -7,6 +7,10 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 
+// Reuse the existence-only index without changing the database version. Positive matches from
+// maintenance belong to a folder, not to either library or its separate ExHentai title scan.
+internal const val VERIFIED_DOWNLOAD = -1
+
 /** Existence only: no ownership, download completion, or physical delete authority. */
 @Entity(
     tableName = "exhentai_presence",
@@ -33,6 +37,9 @@ interface ExhentaiPresenceDao {
 
     @Query("DELETE FROM exhentai_presence WHERE path = :path")
     suspend fun deleteByPath(path: String)
+
+    @Query("DELETE FROM exhentai_presence WHERE space = :space AND mangaId = :id AND path = :path")
+    suspend fun deleteIfPath(space: Int, id: Long, path: String)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAll(rows: List<ExhentaiPresenceEntity>)

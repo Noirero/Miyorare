@@ -1,5 +1,7 @@
 package org.koitharu.kotatsu.core.ui.dialog
 
+import org.koitharu.kotatsu.core.prefs.SurfacePart
+import org.koitharu.kotatsu.core.ui.surfaceMaterial
 import android.content.Context
 import android.content.DialogInterface
 import android.content.res.ColorStateList
@@ -42,6 +44,12 @@ class BigButtonsAlertDialog private constructor(
 				// Preserve Material's existing dialog shape, elevation and window insets.
 				(delegate.background as? MaterialShapeDrawable)
 					?.setFillColor(ColorStateList.valueOf(palette.surface))
+				binding.root.surfaceMaterial(SurfacePart.PANELS, palette, solid = true)?.let { style ->
+					(delegate.background as? MaterialShapeDrawable)?.apply {
+						fillColor = ColorStateList.valueOf(style.solid)
+						setStroke(binding.root.resources.displayMetrics.density, style.edge)
+					}
+				}
 			}
 		}
 

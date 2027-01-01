@@ -35,6 +35,10 @@
 		tools:ignore="AllFilesAccessPolicy,ScopedStorage" />
 
 	<queries>
+		<package android:name="com.discord" />
+		<intent>
+			<action android:name="com.discord.socialsdk.rpc.IDiscordRpcService" />
+		</intent>
 		<package android:name="moe.shizuku.privileged.api" />
 		<intent>
 			<action android:name="android.intent.action.PROCESS_TEXT" />
@@ -51,7 +55,7 @@
 	<application
 		android:name="org.koitharu.kotatsu.KotatsuApp"
 		android:allowBackup="true"
-		android:backupAgent="org.koitharu.kotatsu.backup.local.data.MiyorareAutoBackupAgent"
+		android:backupAgent="org.koitharu.kotatsu.backup.local.data.GuardedAutoBackupAgent"
 		android:dataExtractionRules="@xml/diagnostic_backup_rules"
 		android:fullBackupContent="@xml/diagnostic_legacy_backup_rules"
 		android:fullBackupOnly="true"
@@ -309,10 +313,6 @@
 				<data android:mimeType="image/*" />
 			</intent-filter>
 		</activity>
-		<activity
-			android:name="org.koitharu.kotatsu.scrobbling.discord.ui.DiscordAuthActivity"
-			android:label="@string/discord" />
-
 		<service android:name="com.wireguard.android.backend.GoBackend$VpnService">
 			<meta-data android:name="android.net.VpnService.SUPPORTS_ALWAYS_ON" android:value="false" />
 		</service>

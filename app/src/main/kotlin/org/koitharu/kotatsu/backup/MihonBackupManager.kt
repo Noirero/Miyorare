@@ -33,8 +33,10 @@ import org.koitharu.kotatsu.core.db.entity.MangaEntity
 import org.koitharu.kotatsu.core.db.entity.TagEntity
 import org.koitharu.kotatsu.core.exceptions.BadBackupFormatException
 import org.koitharu.kotatsu.core.prefs.AppSettings
+import org.koitharu.kotatsu.core.prefs.chapterReadKey
 import org.koitharu.kotatsu.core.prefs.SourceSettings
 import org.koitharu.kotatsu.core.util.progress.Progress
+import org.koitharu.kotatsu.details.data.ChapterPersonalKey
 import org.koitharu.kotatsu.favourites.data.FavouriteCategoryEntity
 import org.koitharu.kotatsu.favourites.data.FavouriteEntity
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
@@ -165,6 +167,8 @@ class MihonBackupManager @Inject constructor(
     val undecodedAppPreferences: Int = 0,
     val undecodedSourcePreferences: Int = 0,
     val undecodedExtensionRepos: Int = 0,
+    val skippedSourcePreferenceGroups: Int = 0,
+    val skippedExtensionRepos: Int = 0,
   ) {
     val hasCompatibilityWarnings: Boolean
       get() = missingSources.isNotEmpty() || missingTrackers.isNotEmpty() ||
@@ -176,6 +180,10 @@ class MihonBackupManager @Inject constructor(
       if (restoredSettingsCount > 0 || skippedSettingsCount > 0) {
         append('\n')
         append(context.getString(R.string.restore_report_app_settings, restoredSettingsCount, skippedSettingsCount))
+      }
+      if (skippedSourcePreferenceGroups > 0 || skippedExtensionRepos > 0) {
+        append('\n')
+        append(context.getString(R.string.restore_report_skipped_global_settings, skippedSourcePreferenceGroups, skippedExtensionRepos))
       }
       if (restoredTrackingCount > 0 || missingTrackers.isNotEmpty()) {
         append('\n')
@@ -279,6 +287,7 @@ class MihonBackupManager @Inject constructor(
     val bookmarks: List<BookmarkEntity>,
     val scrobblings: List<ScrobblingEntity>,
     val track: TrackEntity?,
+    val contentType: FavouriteContentType,
     val readOverrides: Map<Long, Boolean>,
     val note: String?,
   )
@@ -391,7 +400,9 @@ class MihonBackupManager @Inject constructor(
   ): RestoreReport {
     return withContext(Dispatchers.IO) {
       val scan = scanBackup(uri, options)
-      runCatching { mihonExtensionManager.ensureReady() }
+      if (options.libraryEntries || target == MihonRestoreTarget.NORMAL) {
+        runCatching { mihonExtensionManager.ensureReady() }
+      }
       val accumulator = buildDiagnostics(scan, options, writeState)
 
       if (options.libraryEntries) {
@@ -412,6 +423,16 @@ class MihonBackupManager @Inject constructor(
         if (target == MihonRestoreTarget.NORMAL) {
           removeEmptyReadLaterCategory()
         }
+      }
+
+      // Default options select every section. Only a Normal import may write shared settings.
+      if (target != MihonRestoreTarget.NORMAL) {
+        applyRestoredUiState(accumulator)
+        return@withContext accumulator.toReport().copy(
+          skippedSettingsCount = scan.preferences.size + scan.undecodedAppPreferences,
+          skippedSourcePreferenceGroups = scan.sourcePreferences.size,
+          skippedExtensionRepos = scan.extensionRepos.size,
+        )
       }
 
       if (options.appSettings) {
@@ -721,6 +742,7 @@ class MihonBackupManager @Inject constructor(
         val updatedAt = currentHistory?.lastRead ?: 0L
         HistoryEntity(
           mangaId = mangaId,
+          space = favouriteSpaceForMihonRestoreTarget(target).dbValue,
           createdAt = updatedAt,
           updatedAt = updatedAt,
           chapterId = currentChapter.chapterId,
@@ -741,8 +763,14 @@ class MihonBackupManager @Inject constructor(
       val readOverrides = buildMap<Long, Boolean> {
         orderedBackupChapters.forEach { backupChapter ->
           val chapter = chapterByUrl[backupChapter.url] ?: return@forEach
-          val derivedRead = currentIndex != null && chapter.index <= currentIndex
-          if (backupChapter.read != derivedRead) {
+          val throughCursor = currentIndex != null && chapter.index <= currentIndex
+          // Manga needs an explicit mark for each read chapter. Keep gaps and an unread
+          // cursor explicit too, without inventing a page visit or marking the unread tail.
+          val keepFlag = when (contentType) {
+            FavouriteContentType.MANGA -> backupChapter.read || throughCursor
+            FavouriteContentType.NOVEL -> backupChapter.read != throughCursor
+          }
+          if (keepFlag) {
             put(chapter.chapterId, backupChapter.read)
           }
         }
@@ -768,6 +796,7 @@ class MihonBackupManager @Inject constructor(
           startedAt = (history.updatedAt - currentHistory!!.readDuration).coerceAtLeast(0L),
           duration = currentHistory.readDuration,
           pages = (history.page + 1).coerceAtLeast(1),
+          verifiedNormal = target == MihonRestoreTarget.NORMAL,
         )
       } else {
         null
@@ -826,6 +855,7 @@ class MihonBackupManager @Inject constructor(
         bookmarks = bookmarks,
         scrobblings = scrobblings,
         track = track,
+        contentType = contentType,
         readOverrides = readOverrides,
         note = item.notes.trim().takeIf { it.isNotEmpty() },
       )
@@ -872,7 +902,7 @@ class MihonBackupManager @Inject constructor(
       val tracksDao = db.getTracksDao()
       val existingTracks = tracksDao.findByIds(ids).associateBy { it.mangaId }
       pending.forEach { item ->
-        item.track?.let { restoredTrack ->
+        if (target == MihonRestoreTarget.NORMAL) item.track?.let { restoredTrack ->
           val existingTrack = existingTracks[item.manga.id]
           if (existingTrack == null || restoredTrack.lastChapterDate > existingTrack.lastChapterDate) {
             tracksDao.upsert(restoredTrack)
@@ -915,26 +945,39 @@ class MihonBackupManager @Inject constructor(
       val existingChapters = chaptersDao.findAll(ids).groupBy { it.mangaId }
       pending.forEach { item ->
         restoreChapters(item.manga.id, item.chapters, existingChapters[item.manga.id].orEmpty())
+        // Non-library entries with no progress create neither a favourite nor a history row.
+        if (target == MihonRestoreTarget.PRIVATE && item.chapters.isNotEmpty()) {
+          chaptersDao.markPrivateCache(item.manga.id)
+        }
       }
 
       val historyDao = db.getHistoryDao()
-      val existingHistory = historyDao.findIncludingDeletedByIds(ids).associateBy { it.mangaId }
+      val space = favouriteSpaceForMihonRestoreTarget(target)
+      val existingHistory = historyDao.findIncludingDeletedByIds(ids).associateByTo(HashMap()) { it.mangaId }
+      val visits = db.getChapterProgressDao().findAll(ids, space.dbValue)
+        .groupBy({ it.mangaId }, { it.key() })
       pending.forEach { item ->
-        val existing = existingHistory[item.manga.id]
-        val shouldRestoreProgress = when {
-          existing == null || existing.deletedAt != 0L -> true
-          item.history == null -> false
-          else -> item.history.updatedAt >= existing.updatedAt
+        val id = item.manga.id
+        if (target == MihonRestoreTarget.NORMAL) item.note?.let { notesToApply[id] = it }
+        val incoming = item.history ?: return@forEach
+        val existing = existingHistory[id]
+        // The history key is shared and update() preserves its old owner, even for tombstones.
+        if (existing != null) {
+          if (existing.space != space.dbValue) return@forEach
+          if (incoming.updatedAt < maxOf(existing.updatedAt, existing.deletedAt)) return@forEach
         }
-        if (shouldRestoreProgress) {
-          item.history?.let { historyDao.upsert(it) }
+        historyDao.upsert(incoming)
+        existingHistory[id] = incoming
+        val local = overridesToApply[id] ?: settings.getChapterReadOverrides(id, space)
+        val flags = item.mergeReadOverrides(local, visits[id].orEmpty(), existing)
+        if (flags != local) overridesToApply[id] = flags
+        if (target == MihonRestoreTarget.NORMAL) {
           item.stats?.let { db.getStatsDao().upsert(it) }
-          overridesToApply[item.manga.id] = item.readOverrides
         }
-        item.note?.let { notesToApply[item.manga.id] = it }
       }
 
-      pending.forEach { item ->
+      // Bookmarks and tracking links have no Private namespace.
+      if (target == MihonRestoreTarget.NORMAL) pending.forEach { item ->
         if (item.bookmarks.isNotEmpty()) {
           db.getBookmarksDao().upsert(item.bookmarks)
         }
@@ -947,20 +990,44 @@ class MihonBackupManager @Inject constructor(
 
     // The Room transaction has returned successfully, even if the following UI-state write fails.
     if (pending.isNotEmpty()) accumulator.writeState.markDatabaseCommitted()
-    applyBatchUiState(overridesToApply, notesToApply)
+    applyBatchUiState(overridesToApply, notesToApply, favouriteSpaceForMihonRestoreTarget(target))
     accumulator.restoredTrackingCount += restoredTracking
     accumulator.restoredMangaCount += pending.size
     return pending.sumOf { it.chapters.size }
   }
 
+  private fun PendingRestore.mergeReadOverrides(
+    local: Map<Long, Boolean>,
+    visits: List<ChapterPersonalKey>,
+    existing: HistoryEntity?,
+  ): Map<Long, Boolean> {
+    if (contentType == FavouriteContentType.NOVEL || (local.isEmpty() && visits.isEmpty())) return readOverrides
+    val visited = visits.toHashSet()
+    val flags = local.toMutableMap()
+    for (chapter in chapters) {
+      val id = chapter.chapterId
+      val hasVisit = ChapterPersonalKey(chapter.source, chapter.url) in visited
+      // Without a dated local cursor we cannot order a manual mark or visit against the archive.
+      if ((existing == null || existing.updatedAt == 0L) && (id in local || hasVisit)) continue
+      val flag = readOverrides[id]
+      when {
+        flag != null -> flags[id] = flag
+        hasVisit -> flags[id] = false // An older visit after the restored cursor would otherwise count as read.
+        else -> flags.remove(id)
+      }
+    }
+    return flags
+  }
+
   private fun applyBatchUiState(
     chapterReadOverrides: Map<Long, Map<Long, Boolean>>,
     notes: Map<Long, String>,
+    space: FavouriteSpace,
   ) {
     if (chapterReadOverrides.isNotEmpty()) {
       PreferenceManager.getDefaultSharedPreferences(context).edit {
         chapterReadOverrides.forEach { (mangaId, overrides) ->
-          val key = "chapter_read_overrides_$mangaId"
+          val key = chapterReadKey(mangaId, space)
           if (overrides.isEmpty()) {
             remove(key)
           } else {

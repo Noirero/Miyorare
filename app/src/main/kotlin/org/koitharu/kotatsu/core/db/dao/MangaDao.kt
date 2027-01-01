@@ -15,6 +15,15 @@ import org.koitharu.kotatsu.core.db.entity.MangaTagsEntity
 import org.koitharu.kotatsu.core.db.entity.MangaWithTags
 import org.koitharu.kotatsu.core.db.entity.TagEntity
 import org.koitharu.kotatsu.details.data.ReleasePredictionManga
+import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
+
+// A Normal favourite can qualify a title independently of who owns its reading progress.
+private const val NORMAL_LIBRARY_IDS = """
+	SELECT manga_id FROM favourites WHERE deleted_at = 0
+	UNION SELECT h.manga_id FROM history h WHERE h.space = 0 AND h.deleted_at = 0
+		AND (${PrivateFavouritesIsolation.DISABLED_MARKER_EXISTS_SQL}
+			OR NOT EXISTS(SELECT 1 FROM private_favourites pf WHERE pf.manga_id = h.manga_id AND pf.deleted_at = 0))
+"""
 
 data class LibrarySourceUsage(
 	val source: String,
@@ -93,7 +102,8 @@ abstract class MangaDao {
 		SELECT m.source, COUNT(*) AS sessions FROM stats s
 		JOIN history h ON h.manga_id = s.manga_id AND h.space = 0 AND h.deleted_at = 0
 		JOIN manga m ON m.manga_id = h.manga_id
-		WHERE NOT EXISTS (SELECT 1 FROM private_favourites pf WHERE pf.manga_id = m.manga_id AND pf.deleted_at = 0)
+		WHERE s.verified_normal = 1
+			AND NOT EXISTS (SELECT 1 FROM private_favourites pf WHERE pf.manga_id = m.manga_id AND pf.deleted_at = 0)
 		GROUP BY m.source
 		""",
 	)
@@ -137,6 +147,20 @@ abstract class MangaDao {
 	@Transaction
 	@Query("SELECT * FROM manga WHERE manga_id IN (:ids)")
 	abstract suspend fun findByIds(ids: Collection<Long>): List<MangaWithTags>
+
+	// Restrict the ownership lookup to potential Private rows, independent of the chapter cache size.
+	@Query(
+		"""SELECT manga_id FROM (
+			SELECT manga_id FROM private_favourites WHERE deleted_at = 0
+			UNION SELECT manga_id FROM history WHERE space = 1
+		) AS item WHERE NOT EXISTS (
+			SELECT 1 FROM favourites f WHERE f.manga_id = item.manga_id AND f.deleted_at = 0
+		)""",
+	)
+	abstract suspend fun privateOnlyExportIds(): List<Long>
+
+	@Query(PRIVATE_CACHE_ONLY_IDS)
+	abstract suspend fun privateCacheOnlyIds(): List<Long>
 
 	/** No tag materialization or filesystem work for downloaded-card batches. */
 	@Query("SELECT manga_id AS mangaId, source FROM manga WHERE manga_id IN (:ids)")
@@ -211,14 +235,8 @@ abstract class MangaDao {
 	@Transaction
 	@Query(
 		"""
-		SELECT * FROM manga
-		WHERE (EXISTS(SELECT 1 FROM chapters WHERE chapters.manga_id = manga.manga_id)
-				OR EXISTS(SELECT 1 FROM chapter_personal WHERE chapter_personal.manga_id = manga.manga_id))
-			AND (
-				EXISTS(SELECT 1 FROM favourite_categories private_isolation_mode WHERE private_isolation_mode.category_id = -2147483000 AND private_isolation_mode.space = -1 AND private_isolation_mode.deleted_at = 0)
-				OR NOT EXISTS(SELECT 1 FROM private_favourites pf WHERE pf.manga_id = manga.manga_id AND pf.deleted_at = 0)
-				OR EXISTS(SELECT 1 FROM favourites f WHERE f.manga_id = manga.manga_id AND f.deleted_at = 0)
-			)
+		SELECT * FROM manga AS item
+		WHERE $NORMAL_CHAPTER_BACKUP_ITEM
 		ORDER BY manga_id
 		LIMIT :limit
 		""",
@@ -228,15 +246,9 @@ abstract class MangaDao {
 	@Transaction
 	@Query(
 		"""
-		SELECT * FROM manga
+		SELECT * FROM manga AS item
 		WHERE manga_id > :afterMangaId
-			AND (EXISTS(SELECT 1 FROM chapters WHERE chapters.manga_id = manga.manga_id)
-				OR EXISTS(SELECT 1 FROM chapter_personal WHERE chapter_personal.manga_id = manga.manga_id))
-			AND (
-				EXISTS(SELECT 1 FROM favourite_categories private_isolation_mode WHERE private_isolation_mode.category_id = -2147483000 AND private_isolation_mode.space = -1 AND private_isolation_mode.deleted_at = 0)
-				OR NOT EXISTS(SELECT 1 FROM private_favourites pf WHERE pf.manga_id = manga.manga_id AND pf.deleted_at = 0)
-				OR EXISTS(SELECT 1 FROM favourites f WHERE f.manga_id = manga.manga_id AND f.deleted_at = 0)
-			)
+			AND $NORMAL_CHAPTER_BACKUP_ITEM
 		ORDER BY manga_id
 		LIMIT :limit
 		""",
@@ -251,15 +263,7 @@ abstract class MangaDao {
 	@Query(
 		"""
 		SELECT * FROM manga
-		WHERE manga_id IN (
-			SELECT manga_id FROM favourites WHERE deleted_at = 0
-			UNION SELECT manga_id FROM history WHERE deleted_at = 0
-		)
-			AND (
-				EXISTS(SELECT 1 FROM favourite_categories private_isolation_mode WHERE private_isolation_mode.category_id = -2147483000 AND private_isolation_mode.space = -1 AND private_isolation_mode.deleted_at = 0)
-				OR NOT EXISTS(SELECT 1 FROM private_favourites pf WHERE pf.manga_id = manga.manga_id AND pf.deleted_at = 0)
-				OR EXISTS(SELECT 1 FROM favourites f WHERE f.manga_id = manga.manga_id AND f.deleted_at = 0)
-			)
+		WHERE manga_id IN ($NORMAL_LIBRARY_IDS)
 		ORDER BY manga_id
 		LIMIT :limit
 		""",
@@ -271,15 +275,7 @@ abstract class MangaDao {
 		"""
 		SELECT * FROM manga
 		WHERE manga_id > :afterMangaId
-			AND manga_id IN (
-				SELECT manga_id FROM favourites WHERE deleted_at = 0
-				UNION SELECT manga_id FROM history WHERE deleted_at = 0
-			)
-			AND (
-				EXISTS(SELECT 1 FROM favourite_categories private_isolation_mode WHERE private_isolation_mode.category_id = -2147483000 AND private_isolation_mode.space = -1 AND private_isolation_mode.deleted_at = 0)
-				OR NOT EXISTS(SELECT 1 FROM private_favourites pf WHERE pf.manga_id = manga.manga_id AND pf.deleted_at = 0)
-				OR EXISTS(SELECT 1 FROM favourites f WHERE f.manga_id = manga.manga_id AND f.deleted_at = 0)
-			)
+			AND manga_id IN ($NORMAL_LIBRARY_IDS)
 		ORDER BY manga_id
 		LIMIT :limit
 		""",
@@ -339,15 +335,7 @@ abstract class MangaDao {
 		"""
 		SELECT DISTINCT source FROM manga
 		WHERE (source LIKE 'MIHON\_%' ESCAPE '\' OR source LIKE 'LN\_%' ESCAPE '\')
-			AND manga_id IN (
-				SELECT manga_id FROM favourites WHERE deleted_at = 0
-				UNION SELECT manga_id FROM history WHERE deleted_at = 0
-			)
-			AND (
-				EXISTS(SELECT 1 FROM favourite_categories private_isolation_mode WHERE private_isolation_mode.category_id = -2147483000 AND private_isolation_mode.space = -1 AND private_isolation_mode.deleted_at = 0)
-				OR NOT EXISTS(SELECT 1 FROM private_favourites pf WHERE pf.manga_id = manga.manga_id AND pf.deleted_at = 0)
-				OR EXISTS(SELECT 1 FROM favourites f WHERE f.manga_id = manga.manga_id AND f.deleted_at = 0)
-			)
+			AND manga_id IN ($NORMAL_LIBRARY_IDS)
 		""",
 	)
 	abstract suspend fun findExternalSourcesInLibrary(): List<String>
@@ -577,9 +565,19 @@ abstract class MangaDao {
 	@Delete
 	abstract suspend fun delete(subjects: Collection<MangaEntity>)
 
+	// A missing file is not a request to delete its Feed through the manga foreign key.
+	@Query("""DELETE FROM manga WHERE manga_id IN (:ids) AND source = :source
+		AND NOT EXISTS(SELECT 1 FROM tracks WHERE tracks.manga_id = manga.manga_id AND feed_space = 1)
+		AND NOT EXISTS(SELECT 1 FROM track_logs WHERE track_logs.manga_id = manga.manga_id)
+		AND NOT EXISTS(SELECT 1 FROM feed_counters WHERE feed_counters.manga_id = manga.manga_id)""")
+	abstract suspend fun cleanupMissingLocal(ids: List<Long>, source: String)
+
 	@Query(
 		"""
 		DELETE FROM manga WHERE NOT EXISTS(SELECT * FROM history WHERE history.manga_id == manga.manga_id)
+			AND NOT EXISTS(SELECT 1 FROM tracks WHERE tracks.manga_id = manga.manga_id AND feed_space = 1)
+			AND NOT EXISTS(SELECT 1 FROM track_logs WHERE track_logs.manga_id = manga.manga_id)
+			AND NOT EXISTS(SELECT 1 FROM feed_counters WHERE feed_counters.manga_id = manga.manga_id)
 			AND NOT EXISTS(SELECT * FROM favourites WHERE favourites.manga_id == manga.manga_id)
 			AND NOT EXISTS(SELECT * FROM private_favourites WHERE private_favourites.manga_id == manga.manga_id AND private_favourites.deleted_at = 0)
 			AND NOT EXISTS(SELECT * FROM bookmarks WHERE bookmarks.manga_id == manga.manga_id)

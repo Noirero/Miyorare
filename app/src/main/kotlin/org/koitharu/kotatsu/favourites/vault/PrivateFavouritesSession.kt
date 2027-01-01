@@ -6,6 +6,7 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -21,6 +22,32 @@ class PrivateFavouritesSession @Inject constructor(
 ) : DefaultLifecycleObserver {
 	private val mutableUnlocked = MutableStateFlow(security.protection == PrivateFavouritesProtection.NONE)
 	val isUnlocked = mutableUnlocked.asStateFlow()
+	private val generation = MutableStateFlow(0L)
+
+	/** Unlock and first setup start while locked. Never accept a result from an older challenge. */
+	internal inner class Challenge {
+		private val openedAt = generation.value
+		private val revision = security.revision
+		private val initiallyUnlocked = isUnlocked.value
+
+		fun isCurrent() = generation.value == openedAt && initiallyUnlocked == isUnlocked.value &&
+			revision == security.revision &&
+			isFreshUnlock(true, backgroundedAtElapsedRealtime, SystemClock.elapsedRealtime())
+	}
+
+	/** A later unlock must never resume a dialog or transfer from an earlier session. */
+	internal inner class Access {
+		private val openedAt = generation.value
+		private val granted = isUnlocked.value
+
+		fun isValid() = granted &&
+			isFreshUnlock(isUnlocked.value, backgroundedAtElapsedRealtime, SystemClock.elapsedRealtime()) &&
+			generation.value == openedAt
+
+		suspend fun awaitRevocation() {
+			if (isValid()) generation.first { it != openedAt }
+		}
+	}
 
 	@Volatile
 	private var backgroundedAtElapsedRealtime: Long? = null
@@ -35,6 +62,11 @@ class PrivateFavouritesSession @Inject constructor(
 
 	fun lock() {
 		mutableUnlocked.value = false
+		generation.value++
+	}
+
+	internal fun canExportLegacyJourney() = security.permitsLegacyExport {
+		isFreshUnlock(isUnlocked.value, backgroundedAtElapsedRealtime, SystemClock.elapsedRealtime())
 	}
 
 	override fun onStart(owner: LifecycleOwner) {
@@ -43,12 +75,10 @@ class PrivateFavouritesSession @Inject constructor(
 			return
 		}
 		val backgroundedAt = backgroundedAtElapsedRealtime
-		backgroundedAtElapsedRealtime = null
-		if (backgroundedAt != null &&
-			SystemClock.elapsedRealtime() - backgroundedAt > BACKGROUND_GRACE_MS
-		) {
+		if (!isFreshUnlock(true, backgroundedAt, SystemClock.elapsedRealtime())) {
 			lock()
 		}
+		backgroundedAtElapsedRealtime = null
 	}
 
 	override fun onStop(owner: LifecycleOwner) {
@@ -61,7 +91,10 @@ class PrivateFavouritesSession @Inject constructor(
 		}
 	}
 
-	private companion object {
-		const val BACKGROUND_GRACE_MS = 30_000L
+	internal companion object {
+		private const val BACKGROUND_GRACE_MS = 30_000L
+
+		fun isFreshUnlock(unlocked: Boolean, background: Long?, now: Long): Boolean =
+			unlocked && (background == null || now - background in 0L..BACKGROUND_GRACE_MS)
 	}
 }

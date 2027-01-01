@@ -73,7 +73,10 @@ value class ReaderIntent private constructor(
 		fun libraryGroup(groupId: Long, space: Int? = null) = apply {
 			require(groupId != 0L) { "Library group id cannot be zero" }
 			intent.putExtra(EXTRA_LIBRARY_GROUP_ID, groupId)
-			if (space != null) intent.putExtra(EXTRA_LIBRARY_GROUP_SPACE, space)
+			if (space != null) {
+				intent.putExtra(EXTRA_LIBRARY_GROUP_SPACE, space)
+				if (!intent.hasExtra(EXTRA_FAVOURITE_SPACE)) favouriteSpace(space)
+			}
 		}
 
 		fun bookmark(bookmark: Bookmark) = manga(

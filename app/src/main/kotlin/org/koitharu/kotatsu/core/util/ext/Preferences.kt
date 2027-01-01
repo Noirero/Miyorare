@@ -65,11 +65,18 @@ fun SharedPreferences.observeChanges(): Flow<String?> = callbackFlow {
 }.buffer(Channel.RENDEZVOUS)
 
 fun <T> SharedPreferences.observe(key: String, valueProducer: suspend () -> T): Flow<T> = flow {
-	emit(valueProducer())
-	observeChanges().collect { upstreamKey ->
-		if (upstreamKey == key) {
-			emit(valueProducer())
-		}
+	// Subscribe before the first read. Queue invalidations, never snapshots that can go stale.
+	val changes = Channel<Unit>(Channel.CONFLATED)
+	val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, changed ->
+		if (changed == key || changed == null) changes.trySend(Unit)
+	}
+	registerOnSharedPreferenceChangeListener(listener)
+	try {
+		emit(valueProducer())
+		for (ignored in changes) emit(valueProducer())
+	} finally {
+		unregisterOnSharedPreferenceChangeListener(listener)
+		changes.close()
 	}
 }.distinctUntilChanged()
 

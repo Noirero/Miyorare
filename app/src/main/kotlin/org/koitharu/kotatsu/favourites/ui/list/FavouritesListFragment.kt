@@ -1,5 +1,6 @@
 package org.koitharu.kotatsu.favourites.ui.list
 
+import android.app.Activity
 import android.content.DialogInterface
 import android.content.Intent
 import android.content.res.ColorStateList
@@ -21,6 +22,8 @@ import android.view.WindowManager
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.view.ActionMode
 import androidx.core.graphics.ColorUtils
 import androidx.core.view.isVisible
@@ -29,6 +32,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.ancestors
 import androidx.core.view.WindowInsetsCompat
 import androidx.fragment.app.viewModels
+import androidx.lifecycle.withResumed
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.ItemTouchHelper
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -69,6 +73,7 @@ import org.koitharu.kotatsu.core.ui.MiyorarePopupPlacement
 import org.koitharu.kotatsu.core.ui.MiyorareVisualTokens
 import org.koitharu.kotatsu.core.ui.dialog.setChoiceHeading
 import org.koitharu.kotatsu.core.ui.showMiyorareGlassMenu
+import org.koitharu.kotatsu.core.ui.list.FitHeightGridLayoutManager
 import org.koitharu.kotatsu.core.ui.list.ListSelectionController
 import org.koitharu.kotatsu.core.ui.miyorareViewPaletteFromPreferences
 import org.koitharu.kotatsu.core.ui.miyorareViewPalette
@@ -86,9 +91,9 @@ import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.favourites.ui.container.FavouritesContainerFragment
 import org.koitharu.kotatsu.favourites.domain.DOWNLOADED_FAVOURITES_CATEGORY_ID
 import org.koitharu.kotatsu.favourites.domain.NormalTransferDestination
-import org.koitharu.kotatsu.favourites.domain.NormalTransferResult
+import org.koitharu.kotatsu.favourites.domain.TransferResult
 import org.koitharu.kotatsu.favourites.domain.PrivateTransferDestination
-import org.koitharu.kotatsu.favourites.domain.PrivateTransferResult
+import org.koitharu.kotatsu.favourites.domain.TransferSessionExpired
 import org.koitharu.kotatsu.favourites.domain.TransferFavouritesToPrivateUseCase
 import org.koitharu.kotatsu.favourites.groups.domain.LibraryGroup
 import org.koitharu.kotatsu.favourites.groups.ui.LibraryGroupCoverActions
@@ -96,17 +101,27 @@ import org.koitharu.kotatsu.favourites.groups.ui.LibraryGroupManageAdapter
 import org.koitharu.kotatsu.favourites.groups.ui.LibraryGroupManageItem
 import org.koitharu.kotatsu.favourites.groups.ui.libraryGroupAD
 import org.koitharu.kotatsu.favourites.groups.ui.libraryGroupGridAD
+import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSession
 import org.koitharu.kotatsu.list.ui.MangaListFragment
 import org.koitharu.kotatsu.list.ui.adapter.ListItemType
 import org.koitharu.kotatsu.list.ui.adapter.configureCoverGlow
 import org.koitharu.kotatsu.list.ui.model.ModernCoverContext
 import org.koitharu.kotatsu.list.ui.adapter.MangaListAdapter
 import org.koitharu.kotatsu.list.ui.config.ListConfigSection
+import org.koitharu.kotatsu.list.ui.model.EmptyState
+import org.koitharu.kotatsu.list.ui.model.GridMetadataChange
+import androidx.core.view.doOnNextLayout
+import org.koitharu.kotatsu.list.ui.model.ButtonFooter
+import org.koitharu.kotatsu.list.ui.model.LoadingFooter
 import org.koitharu.kotatsu.list.ui.model.ListHeader
 import org.koitharu.kotatsu.list.ui.model.ListModel
 import org.koitharu.kotatsu.list.ui.model.MangaListModel
+import org.koitharu.kotatsu.favourites.groups.ui.GroupScrollMemory
+import org.koitharu.kotatsu.favourites.groups.ui.ScrollAnchor
+import org.koitharu.kotatsu.favourites.groups.ui.LibraryGroupUiModel
 import org.koitharu.kotatsu.list.ui.size.DynamicItemSizeResolver
 import org.koitharu.kotatsu.local.domain.DeleteLocalMangaUseCase
+import org.koitharu.kotatsu.main.ui.protect.ProtectActivity
 import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
 import javax.inject.Inject
@@ -114,10 +129,32 @@ import kotlin.math.roundToInt
 import androidx.appcompat.R as appcompatR
 import com.google.android.material.R as materialR
 
+internal fun AlertDialog.applyTransferPalette(palette: org.koitharu.kotatsu.core.ui.MiyorareViewPalette) {
+	findViewById<android.widget.TextView>(appcompatR.id.alertTitle)?.setTextColor(palette.onSurface)
+	findViewById<android.widget.TextView>(android.R.id.message)?.setTextColor(palette.onSurface)
+	for (which in listOf(DialogInterface.BUTTON_POSITIVE, DialogInterface.BUTTON_NEGATIVE)) {
+		getButton(which)?.apply {
+			setTextColor(palette.primary)
+			(background as? android.graphics.drawable.RippleDrawable)?.setColor(ColorStateList.valueOf(palette.surfaceContainerHigh))
+		}
+	}
+	listView?.apply {
+		setSelector(android.graphics.drawable.ColorDrawable(palette.surfaceContainerHigh))
+		addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+			for (i in 0 until childCount) {
+				val label = getChildAt(i) as? android.widget.TextView ?: continue
+				label.setTextColor(palette.onSurface)
+				(label as? android.widget.CheckedTextView)?.checkMarkTintList = ColorStateList.valueOf(palette.primary)
+			}
+		}
+	}
+}
+
 @AndroidEntryPoint
 class FavouritesListFragment : MangaListFragment() {
 
 	@Inject lateinit var visualEffectPreferences: VisualEffectPreferences
+	@Inject lateinit var transferSession: PrivateFavouritesSession
 	@Inject lateinit var transferFavouritesToPrivateUseCase: TransferFavouritesToPrivateUseCase
 	@Inject lateinit var deleteLocalMangaUseCase: DeleteLocalMangaUseCase
 
@@ -126,9 +163,21 @@ class FavouritesListFragment : MangaListFragment() {
 	override val offersContinueReadingInSelection: Boolean
 		get() = viewModel.favouriteSpace == FavouriteSpace.NORMAL
 
-	override val isSwipeRefreshEnabled = false
+	override val isSwipeRefreshEnabled get() = parentFragment is FavouritesContainerFragment
+
+	internal suspend fun categoryRefreshIds() = viewModel.categoryRefreshIds()
+	internal fun refreshBadges() = viewModel.onRefresh()
+
+	override fun onRefresh() {
+		requireViewBinding().swipeRefreshLayout.isRefreshing = false
+		(parentFragment as? FavouritesContainerFragment)?.requestCategoryRefresh(this)
+	}
+	override val preserveGridRowAtTopPadding: Boolean
+		get() = viewModel.favouriteSpace == FavouriteSpace.NORMAL &&
+			settings.miyorareDesignStyle == MiyorareDesignStyle.MODERN
+
 	// Start loading the next adaptive chunk before a fast fling reaches the current adapter tail.
-	override val paginationOffset = 32
+	override val paginationOffset = 0
 
 	private val coverPrefetchSemaphore = Semaphore(2)
 	private val coverPrefetchHistory = CoverPrefetchHistory(MAX_REMEMBERED_COVERS, SystemClock::elapsedRealtime)
@@ -136,14 +185,72 @@ class FavouritesListFragment : MangaListFragment() {
 	private var pendingCoverPrefetchItems: List<ListModel>? = null
 	private val coverPrefetchRunnable = Runnable {
 		val recyclerView = viewBinding?.recyclerView ?: return@Runnable
-		if (isResumed && recyclerView.scrollState == RecyclerView.SCROLL_STATE_IDLE) {
+		if (isResumed && workActive && recyclerView.scrollState == RecyclerView.SCROLL_STATE_IDLE) {
 			pendingCoverPrefetchItems?.let(::prefetchCovers)
 		}
 	}
+	private var restoreScroll = false
+
+	private fun rememberScroll() {
+		if (!workActive || restoreScroll) return
+		val scope = viewModel.scrollScope() ?: return
+		val list = viewBinding?.recyclerView ?: return
+		val layout = list.layoutManager as? LinearLayoutManager ?: return
+		val first = layout.findFirstVisibleItemPosition()
+		val row = layout.findViewByPosition(first) ?: return
+		val offset = layout.getDecoratedTop(row) - list.paddingTop
+		GroupScrollMemory.session.save(scope, ScrollAnchor(first, offset))
+	}
+
+	private fun prefetchPage(list: RecyclerView) {
+		if (!workActive || list.hasPendingAdapterUpdates() || viewModel.isSimilarTitleScanActive) return
+		val layout = list.layoutManager as? LinearLayoutManager ?: return
+		if (restoreScroll) {
+			val items = (list.adapter as? MangaListAdapter)?.items ?: return
+			if (items.none { it is MangaListModel || it is LibraryGroupUiModel }) return
+			val anchor = viewModel.scrollScope()?.let(GroupScrollMemory.session::read)
+			val footer = items.lastOrNull()
+			if (footer is LoadingFooter) return
+			if (footer is ButtonFooter) {
+				layout.scrollToPosition(items.lastIndex)
+				return
+			}
+			if (anchor != null && anchor.index >= items.size && viewModel.hasNextPage) {
+				viewModel.requestMoreItems()
+				return
+			}
+			restoreScroll = false
+			if (anchor != null) {
+				list.post {
+					if (viewBinding?.recyclerView === list) {
+						layout.scrollToPositionWithOffset(anchor.index.coerceAtMost(layout.itemCount - 1), anchor.offset)
+					}
+				}
+				return
+			}
+		}
+		val first = layout.findFirstVisibleItemPosition()
+		val last = layout.findLastVisibleItemPosition()
+		val size = layout.itemCount
+		val nearEdge = if (viewModel.pagingFromBottom) {
+			first >= 0 && last < size && nearPageEnd(size - 1 - last, size - 1 - first, size)
+		} else nearPageEnd(first, last, size)
+		if (nearEdge) {
+			viewModel.requestMoreItems()
+		}
+	}
+
 	private val coverPrefetchScrollListener = object : RecyclerView.OnScrollListener() {
+		override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
+			if (workActive) updateVisibleCards(recyclerView, force = false)
+			prefetchPage(recyclerView)
+		}
+
 		override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
+			if (newState == RecyclerView.SCROLL_STATE_DRAGGING) pendingScrollPosition = null
 			recyclerView.removeCallbacks(coverPrefetchRunnable)
 			if (newState == RecyclerView.SCROLL_STATE_IDLE) {
+				prefetchPage(recyclerView)
 				recyclerView.postDelayed(coverPrefetchRunnable, COVER_PREFETCH_IDLE_DELAY_MS)
 				if (PerformanceDiagnostics.enabled && diagnosticScrollSettles < 5) {
 					diagnosticScrollSettles++
@@ -195,6 +302,9 @@ class FavouritesListFragment : MangaListFragment() {
 	private var selectAllJob: Job? = null
 	private var modernSelectionPopupItems: List<MenuItem> = emptyList()
 	private val listWorkOwner = FavouritesListWorkOwner()
+	private var workActive = false
+	private var firstVisible = RecyclerView.NO_POSITION
+	private var lastVisible = RecyclerView.NO_POSITION
 
 	val categoryId
 		get() = viewModel.categoryId
@@ -204,11 +314,33 @@ class FavouritesListFragment : MangaListFragment() {
 
 	override fun onViewBindingCreated(binding: FragmentListBinding, savedInstanceState: Bundle?) {
 		super.onViewBindingCreated(binding, savedInstanceState)
+		restoreScroll = savedInstanceState == null && viewModel.scrollScope()?.let(GroupScrollMemory.session::read) != null
 		binding.recyclerView.isVP2BugWorkaroundEnabled = true
+		(parentFragment as? FavouritesContainerFragment)?.bindCategoryPull(binding)
 		binding.recyclerView.addOnScrollListener(coverPrefetchScrollListener)
 		binding.recyclerView.addOnLayoutChangeListener(diagnosticLayoutListener)
 		logListGeometry("view_created", binding.recyclerView)
+		if (viewModel.isContextSearchExpired) {
+			modernChildAttachListener = object : RecyclerView.OnChildAttachStateChangeListener {
+				override fun onChildViewAttachedToWindow(view: View) {
+					if (view.id != R.id.empty_view) return
+					val palette = view.context.miyorareViewPalette(settings, visualEffectPreferences.level.value)
+					view.setBackgroundColor(palette.surface)
+					view.findViewById<android.widget.TextView>(R.id.textPrimary).setTextColor(palette.onSurface)
+					view.findViewById<MaterialButton>(R.id.button_retry).apply {
+						backgroundTintList = ColorStateList.valueOf(palette.primary)
+						setTextColor(palette.onPrimary)
+					}
+				}
+
+				override fun onChildViewDetachedFromWindow(view: View) = Unit
+			}.also(binding.recyclerView::addOnChildAttachStateChangeListener)
+			return
+		}
 		if (settings.miyorareDesignStyle == MiyorareDesignStyle.MODERN) {
+			if (viewModel.favouriteSpace == FavouriteSpace.NORMAL) {
+				binding.recyclerView.adapter?.registerAdapterDataObserver(GridMetadataObserver(binding.recyclerView))
+			}
 			modernSurfaceDecoration = ModernLibrarySurfaceDecoration().also { decoration ->
 				binding.recyclerView.addItemDecoration(decoration, 0)
 			}
@@ -231,6 +363,7 @@ class FavouritesListFragment : MangaListFragment() {
 			}
 		}
 		viewModel.selectionContextChanges.drop(1).observe(viewLifecycleOwner) {
+			pendingScrollPosition = null
 			selectAllJob?.cancel()
 			clearListSelection()
 		}
@@ -242,21 +375,13 @@ class FavouritesListFragment : MangaListFragment() {
 				}
 			}
 			scheduleCoverPrefetch(items)
-			pendingScrollPosition?.let { target ->
-				pendingScrollPosition = null
-				binding.recyclerView.post {
-					val position = if (target == PendingScroll.BOTTOM) {
-						(binding.recyclerView.adapter?.itemCount ?: 0) - 1
-					} else {
-						0
-					}
-					if (position >= 0) binding.recyclerView.scrollToPosition(position)
-				}
-			}
 		}
 	}
 
 	override fun onDestroyView() {
+		pendingScrollPosition = null
+		pendingTransfer = null
+		privateChooser?.dismiss()
 		listWorkOwner.onDestroyView()
 		updateWorkActivity()
 		viewBinding?.recyclerView?.let { recyclerView ->
@@ -282,6 +407,8 @@ class FavouritesListFragment : MangaListFragment() {
 	}
 
 	override fun onStop() {
+		privateChooser?.dismiss()
+		chooserLoad?.cancel()
 		listWorkOwner.onStop()
 		updateWorkActivity()
 		super.onStop()
@@ -297,6 +424,7 @@ class FavouritesListFragment : MangaListFragment() {
 			// ViewPager2 pages inherit isHidden from their parent, even during a view-only preview.
 			// Standalone Favorites lists keep their existing lifecycle and hidden checks.
 			val container = parentFragment as? FavouritesContainerFragment
+			if (view == null || (container != null && !container.isPageExposed(categoryId))) return false
 			return listWorkOwner.isActive(
 				hasView = view != null,
 				hidden = isHidden,
@@ -306,18 +434,44 @@ class FavouritesListFragment : MangaListFragment() {
 		}
 
 	internal fun updateWorkActivity() {
-		if (view != null) viewModel.setWorkActive(isListWorkActive)
+		val recycler = viewBinding?.recyclerView ?: return
+		val active = isListWorkActive
+		if (active == workActive) return
+		workActive = active
+		if (active) {
+			updateVisibleCards(recycler)
+			recycler.post { if (viewBinding?.recyclerView === recycler) prefetchPage(recycler) }
+		} else {
+			recycler.removeCallbacks(coverPrefetchRunnable)
+			coverPrefetchJob?.cancel()
+			coverPrefetchJob = null
+		}
+		viewModel.setWorkActive(active)
+	}
+
+	private fun updateVisibleCards(recycler: RecyclerView, force: Boolean = true) {
+		val layout = recycler.layoutManager as? LinearLayoutManager ?: return
+		val first = layout.findFirstVisibleItemPosition()
+		val last = layout.findLastVisibleItemPosition()
+		if (!force && firstVisible == first && lastVisible == last) return
+		val items = (recycler.adapter as? MangaListAdapter)?.items ?: return
+		firstVisible = first
+		lastVisible = last
+		val ids = if (first < 0 || last < first) emptyList() else (first..last).mapNotNull {
+			(items.getOrNull(it) as? MangaListModel)?.manga?.id
+		}
+		viewModel.updateVisibleCards(ids)
 	}
 
 	override fun onResume() {
 		super.onResume()
 		listWorkOwner.onResume()
 		updateWorkActivity()
-		viewModel.refreshReadingStatusOnResume()
 		scheduleCoverPrefetch(viewModel.content.value)
 	}
 
 	override fun onPause() {
+		rememberScroll()
 		selectAllJob?.cancel()
 		listWorkOwner.onPause()
 		updateWorkActivity()
@@ -412,7 +566,7 @@ class FavouritesListFragment : MangaListFragment() {
 		pendingCoverPrefetchItems = items
 		val recyclerView = viewBinding?.recyclerView ?: return
 		recyclerView.removeCallbacks(coverPrefetchRunnable)
-		if (isResumed && recyclerView.scrollState == RecyclerView.SCROLL_STATE_IDLE) {
+		if (isResumed && workActive && recyclerView.scrollState == RecyclerView.SCROLL_STATE_IDLE) {
 			recyclerView.postDelayed(coverPrefetchRunnable, COVER_PREFETCH_IDLE_DELAY_MS)
 		}
 	}
@@ -491,6 +645,22 @@ class FavouritesListFragment : MangaListFragment() {
 			normalFavouritesCardBorder = viewModel.favouriteSpace == FavouriteSpace.NORMAL,
 			favouritesSpace = viewModel.favouriteSpace,
 		).apply {
+			// Sorting and pinning can replace the visible IDs without moving either endpoint.
+			addListListener { _, rows ->
+				val recycler = viewBinding?.recyclerView
+				if (workActive && recycler != null && recycler.adapter === this) {
+					// Wait for the adapter commit, including any automatic expansion of a short group page.
+					val target = pendingScrollPosition
+					if (target != null && rows.isNotEmpty() && rows.last() !is LoadingFooter && rows == viewModel.content.value) {
+						pendingScrollPosition = null
+						recycler.scrollToPosition(if (target == PendingScroll.BOTTOM) rows.lastIndex else 0)
+					}
+					updateVisibleCards(recycler)
+					recycler.doOnNextLayout {
+						if (viewBinding?.recyclerView === recycler) prefetchPage(recycler)
+					}
+				}
+			}
 			addDelegate(
 				ListItemType.LIBRARY_GROUP,
 				libraryGroupAD(::onLibraryGroupManage, ::onLibraryGroupLongClick, covers),
@@ -512,14 +682,18 @@ class FavouritesListFragment : MangaListFragment() {
 	}
 
 	override fun onScrolledToEnd() {
-		if (!viewModel.isSimilarTitleScanActive) viewModel.requestMoreItems()
+		viewBinding?.recyclerView?.let(::prefetchPage)
 	}
 
-	override fun onEmptyActionClick() {
-		when {
-			viewModel.isSimilarTitleScanActive -> viewModel.exitSimilarTitleScanMode()
-			viewModel.isDownloadedShelfCategory -> viewModel.rescanDownloadedShelf()
-			else -> viewModel.clearFilter()
+	override fun onFooterButtonClick(item: ButtonFooter) {
+		if (!viewModel.isSimilarTitleScanActive) viewModel.retryPage(item)
+	}
+
+	override fun onEmptyActionClick(item: EmptyState) {
+		if (viewModel.isContextSearchExpired) {
+			if (item in viewModel.content.value) requireActivity().finish()
+		} else {
+			viewModel.onEmptyActionClick(item)
 		}
 	}
 
@@ -533,7 +707,7 @@ class FavouritesListFragment : MangaListFragment() {
 	}
 
 	override fun onFilterClick(view: View?) {
-		router.showListSortSheet(ListConfigSection.Favorites(categoryId))
+		router.showListSortSheet(ListConfigSection.Favorites(categoryId, viewModel.favouriteSpace))
 	}
 
 	fun showSimilarTitleScanner() {
@@ -563,22 +737,24 @@ class FavouritesListFragment : MangaListFragment() {
 	}
 
 	fun scrollToTop() {
+		restoreScroll = false
 		if (viewModel.requestTopPage()) {
 			pendingScrollPosition = PendingScroll.TOP
-		} else {
-			(viewBinding?.recyclerView?.layoutManager as? LinearLayoutManager)
-				?.scrollToPositionWithOffset(0, 0)
 		}
+		// As with Bottom, identical rows produce no adapter commit to finish the jump.
+		(viewBinding?.recyclerView?.layoutManager as? LinearLayoutManager)
+			?.scrollToPositionWithOffset(0, 0)
 	}
 
 	fun scrollToBottom() {
+		restoreScroll = false
 		if (viewModel.requestBottomPage()) {
 			pendingScrollPosition = PendingScroll.BOTTOM
-		} else {
-			val recyclerView = viewBinding?.recyclerView ?: return
-			val last = (recyclerView.adapter?.itemCount ?: 0) - 1
-			if (last >= 0) recyclerView.scrollToPosition(last)
 		}
+		// A short list may be identical in both directions and never issue a diff.
+		val recyclerView = viewBinding?.recyclerView ?: return
+		val last = (recyclerView.adapter?.itemCount ?: 0) - 1
+		if (last >= 0) recyclerView.scrollToPosition(last)
 	}
 
 	override fun onCreateActionMode(
@@ -765,18 +941,18 @@ class FavouritesListFragment : MangaListFragment() {
 
 	private fun showMoveToPrivateDialog(ids: Set<Long>, mode: ActionMode?) {
 		if (ids.isEmpty()) return
-		MaterialAlertDialogBuilder(requireContext())
+		transferDialog()
 			.setTitle(R.string.private_transfer_title)
 			.setMessage(R.string.private_transfer_storage_note)
 			.setNegativeButton(android.R.string.cancel, null)
 			.setPositiveButton(R.string._continue) { _, _ ->
 				showPrivateTransferDestinationDialog(ids, mode)
 			}
-			.show()
+			.showWithPalette()
 	}
 
 	private fun showPrivateTransferDestinationDialog(ids: Set<Long>, mode: ActionMode?) {
-		MaterialAlertDialogBuilder(requireContext())
+		transferDialog()
 			.setTitle(R.string.private_transfer_title)
 			.setItems(
 				arrayOf(
@@ -784,21 +960,49 @@ class FavouritesListFragment : MangaListFragment() {
 					getString(R.string.private_transfer_choose_categories),
 				),
 			) { _, which ->
-				when (which) {
-					0 -> {
+				requestTransferAccess {
+					if (which == 0) {
 						mode?.finish()
 						startPrivateTransfer(ids, PrivateTransferDestination.PreserveCategories)
-					}
-					1 -> showPrivateCategoryChooser(ids, mode)
+					} else showPrivateCategoryChooser(ids, mode)
 				}
 			}
 			.setNegativeButton(android.R.string.cancel, null)
-			.show()
+			.showWithPalette()
+	}
+
+	private var pendingTransfer: (() -> Unit)? = null
+	private var privateChooser: AlertDialog? = null
+	private var chooserLoad: Job? = null
+	private val unlockTransfer = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+		val pending = pendingTransfer
+		pendingTransfer = null
+		if (pending != null && result.resultCode == Activity.RESULT_OK) {
+			viewLifecycleScope.launch {
+				viewLifecycleOwner.lifecycle.withResumed {
+					if (transferSession.Access().isValid()) pending()
+				}
+			}
+		}
+	}
+
+	private fun requestTransferAccess(action: () -> Unit) {
+		if (transferSession.Access().isValid()) return action()
+		pendingTransfer = action
+		unlockTransfer.launch(
+			Intent(requireContext(), ProtectActivity::class.java)
+				.putExtra(ProtectActivity.EXTRA_PRIVATE_FAVOURITES, true)
+				.putExtra(ProtectActivity.EXTRA_OPEN_PRIVATE_ON_SUCCESS, false),
+		)
 	}
 
 	private fun showPrivateCategoryChooser(ids: Set<Long>, mode: ActionMode?) {
-		viewLifecycleScope.launch {
-			val categoriesResult = runCatchingCancellable { transferFavouritesToPrivateUseCase.getPrivateCategories() }
+		val access = transferSession.Access()
+		chooserLoad?.cancel()
+		chooserLoad = viewLifecycleScope.launch {
+			if (!viewLifecycleOwner.lifecycle.withResumed { access.isValid() }) return@launch
+			val categoriesResult = runCatchingCancellable { transferFavouritesToPrivateUseCase.getPrivateCategories(viewModel.transferType) }
+			if (!isResumed || !access.isValid()) return@launch
 			val categories = categoriesResult.getOrElse {
 				showPrivateOperationError(it, R.string.private_transfer_error)
 				return@launch
@@ -808,7 +1012,7 @@ class FavouritesListFragment : MangaListFragment() {
 				return@launch
 			}
 			val selected = BooleanArray(categories.size)
-			MaterialAlertDialogBuilder(requireContext())
+			val dialog = transferDialog()
 				.setTitle(R.string.private_transfer_choose_category_title)
 				.setMultiChoiceItems(categories.map { it.title }.toTypedArray(), selected) { _, which, checked ->
 					selected[which] = checked
@@ -818,24 +1022,54 @@ class FavouritesListFragment : MangaListFragment() {
 					val targetIds = categories.mapIndexedNotNullTo(LinkedHashSet()) { index, category ->
 						category.id.takeIf { selected[index] }
 					}
+					if (!isResumed || !access.isValid()) return@setPositiveButton
 					if (targetIds.isEmpty()) {
 						Toast.makeText(requireContext(), R.string.private_transfer_select_category, Toast.LENGTH_SHORT).show()
 					} else {
 						mode?.finish()
-						startPrivateTransfer(ids, PrivateTransferDestination.PrivateCategories(targetIds))
+						startPrivateTransfer(ids, PrivateTransferDestination.PrivateCategories(targetIds, categories))
 					}
 				}
-				.show()
+				.create()
+			showTransferDialog(dialog, access)
 		}
 	}
 
+	private fun transferPalette() = requireContext().miyorareViewPalette(settings, visualEffectPreferences.level.value)
+
+	private fun transferDialog() = MaterialAlertDialogBuilder(requireContext()).apply {
+		background?.mutate()?.setTint(transferPalette().surface)
+	}
+
+	private fun AlertDialog.Builder.showWithPalette() = create().also {
+		it.show()
+		it.applyTransferPalette(transferPalette())
+	}
+
+	private fun showTransferDialog(dialog: AlertDialog, access: PrivateFavouritesSession.Access) {
+		if (!isResumed || !access.isValid()) return
+		dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+		privateChooser = dialog
+		val lockWatch = viewLifecycleScope.launch {
+			access.awaitRevocation()
+			dialog.dismiss()
+		}
+		dialog.setOnDismissListener {
+			lockWatch.cancel()
+			if (privateChooser === dialog) privateChooser = null
+		}
+		dialog.show()
+		dialog.applyTransferPalette(transferPalette())
+	}
+
 	private fun startPrivateTransfer(ids: Set<Long>, destination: PrivateTransferDestination) {
-		val progressDialog = MaterialAlertDialogBuilder(requireContext())
+		val access = transferSession.Access()
+		val progressDialog = transferDialog()
 			.setTitle(R.string.private_transfer_title)
 			.setMessage(getString(R.string.private_transfer_preparing, ids.size))
 			.setCancelable(false)
 			.create()
-		progressDialog.show()
+		showTransferDialog(progressDialog, access)
 		viewLifecycleScope.launch {
 			val result = runCatchingCancellable {
 				transferFavouritesToPrivateUseCase.transfer(ids, destination) { progress ->
@@ -849,41 +1083,46 @@ class FavouritesListFragment : MangaListFragment() {
 				}
 			}
 			if (progressDialog.isShowing) progressDialog.dismiss()
-			result.onSuccess { showPrivateTransferResult(ids, it) }
+			result.onSuccess { copy ->
+				viewLifecycleOwner.lifecycle.withResumed {
+					if (access.isValid()) showPrivateTransferResult(ids, copy, access)
+					else showPrivateOperationError(TransferSessionExpired(copy.sourceCount, ids.size), R.string.private_transfer_error)
+				}
+			}
 				.onFailure { showPrivateOperationError(it, R.string.private_transfer_error) }
 		}
 	}
 
-	private fun showPrivateTransferResult(ids: Set<Long>, result: PrivateTransferResult) {
-		val builder = MaterialAlertDialogBuilder(requireContext())
+	private fun showPrivateTransferResult(ids: Set<Long>, result: TransferResult, access: PrivateFavouritesSession.Access) {
+		val builder = transferDialog()
 			.setTitle(R.string.private_transfer_title)
 			.setNegativeButton(R.string.close, null)
 		if (result.isComplete) {
 			builder
 				.setMessage(getString(R.string.private_transfer_success, result.verifiedCount, result.sourceCount))
 				.setPositiveButton(R.string.private_transfer_remove_normal) { _, _ ->
-					showRemoveMangaDialog(ids, mode = null, removeWholeNormal = true)
+					if (access.isValid()) showRemoveMangaDialog(ids, mode = null, transferAccess = access, transfer = result)
 				}
 		} else {
-			builder.setMessage(getString(R.string.private_transfer_partial, result.verifiedCount, result.sourceCount))
+			builder.setMessage(getString(R.string.private_transfer_partial, result.verifiedCount, result.requestedCount))
 		}
-		builder.show()
+		showTransferDialog(builder.create(), access)
 	}
 
 	private fun showMoveToNormalDialog(ids: Set<Long>, mode: ActionMode?) {
 		if (ids.isEmpty()) return
-		MaterialAlertDialogBuilder(requireContext())
+		transferDialog()
 			.setTitle(R.string.normal_transfer_title)
 			.setMessage(R.string.normal_transfer_exposure_warning)
 			.setNegativeButton(android.R.string.cancel, null)
 			.setPositiveButton(R.string._continue) { _, _ ->
 				showNormalTransferDestinationDialog(ids, mode)
 			}
-			.show()
+			.showWithPalette()
 	}
 
 	private fun showNormalTransferDestinationDialog(ids: Set<Long>, mode: ActionMode?) {
-		MaterialAlertDialogBuilder(requireContext())
+		transferDialog()
 			.setTitle(R.string.normal_transfer_title)
 			.setItems(
 				arrayOf(
@@ -891,21 +1130,23 @@ class FavouritesListFragment : MangaListFragment() {
 					getString(R.string.normal_transfer_choose_categories),
 				),
 			) { _, which ->
-				when (which) {
-					0 -> {
+				requestTransferAccess {
+					if (which == 0) {
 						mode?.finish()
 						startNormalTransfer(ids, NormalTransferDestination.PreserveCategories)
-					}
-					1 -> showNormalCategoryChooser(ids, mode)
+					} else showNormalCategoryChooser(ids, mode)
 				}
 			}
 			.setNegativeButton(android.R.string.cancel, null)
-			.show()
+			.showWithPalette()
 	}
 
 	private fun showNormalCategoryChooser(ids: Set<Long>, mode: ActionMode?) {
-		viewLifecycleScope.launch {
-			val categoriesResult = runCatchingCancellable { transferFavouritesToPrivateUseCase.getNormalCategories() }
+		val access = transferSession.Access()
+		chooserLoad?.cancel()
+		chooserLoad = viewLifecycleScope.launch {
+			val categoriesResult = runCatchingCancellable { transferFavouritesToPrivateUseCase.getNormalCategories(viewModel.transferType) }
+			if (!isResumed || !access.isValid()) return@launch
 			val categories = categoriesResult.getOrElse {
 				showPrivateOperationError(it, R.string.normal_transfer_error)
 				return@launch
@@ -915,13 +1156,14 @@ class FavouritesListFragment : MangaListFragment() {
 				return@launch
 			}
 			val selected = BooleanArray(categories.size)
-			MaterialAlertDialogBuilder(requireContext())
+			val dialog = transferDialog()
 				.setTitle(R.string.normal_transfer_choose_category_title)
 				.setMultiChoiceItems(categories.map { it.title }.toTypedArray(), selected) { _, which, checked ->
 					selected[which] = checked
 				}
 				.setNegativeButton(android.R.string.cancel, null)
 				.setPositiveButton(android.R.string.ok) { _, _ ->
+					if (!isResumed || !access.isValid()) return@setPositiveButton
 					val targetIds = categories.mapIndexedNotNullTo(LinkedHashSet()) { index, category ->
 						category.id.takeIf { selected[index] }
 					}
@@ -929,20 +1171,22 @@ class FavouritesListFragment : MangaListFragment() {
 						Toast.makeText(requireContext(), R.string.normal_transfer_select_category, Toast.LENGTH_SHORT).show()
 					} else {
 						mode?.finish()
-						startNormalTransfer(ids, NormalTransferDestination.NormalCategories(targetIds))
+						startNormalTransfer(ids, NormalTransferDestination.NormalCategories(targetIds, categories))
 					}
 				}
-				.show()
+				.create()
+			showTransferDialog(dialog, access)
 		}
 	}
 
 	private fun startNormalTransfer(ids: Set<Long>, destination: NormalTransferDestination) {
-		val progressDialog = MaterialAlertDialogBuilder(requireContext())
+		val access = transferSession.Access()
+		val progressDialog = transferDialog()
 			.setTitle(R.string.normal_transfer_title)
 			.setMessage(getString(R.string.normal_transfer_preparing, ids.size))
 			.setCancelable(false)
 			.create()
-		progressDialog.show()
+		showTransferDialog(progressDialog, access)
 		viewLifecycleScope.launch {
 			val result = runCatchingCancellable {
 				transferFavouritesToPrivateUseCase.transferToNormal(ids, destination) { progress ->
@@ -956,21 +1200,27 @@ class FavouritesListFragment : MangaListFragment() {
 				}
 			}
 			if (progressDialog.isShowing) progressDialog.dismiss()
-			result.onSuccess { showNormalTransferResult(ids, it) }
+			result.onSuccess { copy ->
+				viewLifecycleOwner.lifecycle.withResumed {
+					if (access.isValid()) showNormalTransferResult(copy, access)
+					else showPrivateOperationError(TransferSessionExpired(copy.sourceCount, ids.size), R.string.normal_transfer_error)
+				}
+			}
 				.onFailure { showPrivateOperationError(it, R.string.normal_transfer_error) }
 		}
 	}
 
-	private fun showNormalTransferResult(ids: Set<Long>, result: NormalTransferResult) {
-		val builder = MaterialAlertDialogBuilder(requireContext())
+	private fun showNormalTransferResult(result: TransferResult, access: PrivateFavouritesSession.Access) {
+		val builder = transferDialog()
 			.setTitle(R.string.normal_transfer_title)
 			.setNegativeButton(R.string.close, null)
 		if (result.isComplete) {
 			builder
 				.setMessage(getString(R.string.normal_transfer_success, result.verifiedCount, result.sourceCount))
 				.setPositiveButton(R.string.normal_transfer_remove_private) { _, _ ->
+					if (!access.isValid()) return@setPositiveButton
 					viewLifecycleScope.launch {
-						runCatchingCancellable { transferFavouritesToPrivateUseCase.removeFromPrivate(ids) }
+						runCatchingCancellable { result.removeSource() }
 							.onSuccess {
 								viewModel.onRefresh()
 								Toast.makeText(requireContext(), R.string.normal_transfer_removed_private, Toast.LENGTH_SHORT).show()
@@ -979,18 +1229,19 @@ class FavouritesListFragment : MangaListFragment() {
 					}
 				}
 		} else {
-			builder.setMessage(getString(R.string.normal_transfer_partial, result.verifiedCount, result.sourceCount))
+			builder.setMessage(getString(R.string.normal_transfer_partial, result.verifiedCount, result.requestedCount))
 		}
-		builder.show()
+		showTransferDialog(builder.create(), access)
 	}
 
 	private fun showRemoveMangaDialog(
 		ids: Set<Long>,
 		mode: ActionMode?,
-		removeWholeNormal: Boolean = false,
+		transferAccess: PrivateFavouritesSession.Access? = null,
+		transfer: TransferResult? = null,
 	) {
 		if (ids.isEmpty()) return
-		MaterialAlertDialogBuilder(requireContext())
+		val dialog = transferDialog()
 			.setTitle(R.string.private_remove_title)
 			.setMessage(
 				resources.getQuantityString(R.plurals.favourites_remove_selected_count, ids.size, ids.size) +
@@ -998,17 +1249,22 @@ class FavouritesListFragment : MangaListFragment() {
 			)
 			.setNegativeButton(android.R.string.cancel, null)
 			.setPositiveButton(R.string.delete) { _, _ ->
-				showRemoveMangaOptionsDialog(ids, mode, removeWholeNormal)
+				showRemoveMangaOptionsDialog(ids, mode, transferAccess, transfer)
 			}
-			.show()
+			.create()
+		if (transferAccess == null) {
+			dialog.show()
+			dialog.applyTransferPalette(transferPalette())
+		} else showTransferDialog(dialog, transferAccess)
 	}
 
 	private fun showRemoveMangaOptionsDialog(
 		ids: Set<Long>,
 		mode: ActionMode?,
-		removeWholeNormal: Boolean,
+		transferAccess: PrivateFavouritesSession.Access?,
+		transfer: TransferResult?,
 	) {
-		MaterialAlertDialogBuilder(requireContext())
+		val dialog = transferDialog()
 			.setTitle(R.string.private_remove_title)
 			.setItems(
 				arrayOf(
@@ -1016,23 +1272,28 @@ class FavouritesListFragment : MangaListFragment() {
 					getString(R.string.private_remove_with_downloads),
 				),
 			) { _, which ->
+				if (transferAccess?.isValid() == false) return@setItems
 				mode?.finish()
 				when (which) {
-					0 -> removeFavouritesOnly(ids, removeWholeNormal)
-					1 -> removeFavouritesWithDownloads(ids, removeWholeNormal)
+					0 -> removeFavouritesOnly(ids, transfer)
+					1 -> removeFavouritesWithDownloads(ids, transfer)
 				}
 			}
 			.setNegativeButton(android.R.string.cancel, null)
-			.show()
+			.create()
+		if (transferAccess == null) {
+			dialog.show()
+			dialog.applyTransferPalette(transferPalette())
+		} else showTransferDialog(dialog, transferAccess)
 	}
 
-	private fun removeFavouritesOnly(ids: Set<Long>, removeWholeNormal: Boolean) {
-		if (!removeWholeNormal) {
+	private fun removeFavouritesOnly(ids: Set<Long>, transfer: TransferResult?) {
+		if (transfer == null) {
 			viewModel.removeFromFavourites(ids)
 			return
 		}
 		viewLifecycleScope.launch {
-			runCatchingCancellable { transferFavouritesToPrivateUseCase.removeFromNormal(ids) }
+			runCatchingCancellable { transfer.removeSource() }
 				.onSuccess {
 					Toast.makeText(requireContext(), R.string.removed_from_favourites, Toast.LENGTH_SHORT).show()
 				}
@@ -1040,20 +1301,17 @@ class FavouritesListFragment : MangaListFragment() {
 		}
 	}
 
-	private fun removeFavouritesWithDownloads(ids: Set<Long>, removeWholeNormal: Boolean) {
-		// Do not trap the user behind a non-cancelable modal while storage is slow. Once destructive
-		// deletion is confirmed the file + membership sequence itself is non-cancellable, preventing
-		// navigation/view recreation from leaving the operation half-applied.
+	private fun removeFavouritesWithDownloads(ids: Set<Long>, transfer: TransferResult?) {
 		Toast.makeText(requireContext(), R.string.private_remove_downloads_progress, Toast.LENGTH_SHORT).show()
 		viewLifecycleScope.launch {
 			val result = runCatchingCancellable {
-				withContext(NonCancellable) {
-					val removedDownloads = deleteLocalMangaUseCase(ids, viewModel.favouriteSpace)
-					if (removeWholeNormal) {
-						transferFavouritesToPrivateUseCase.removeFromNormal(ids)
-					} else {
-						viewModel.removeFromFavouritesAndWait(ids)
+				if (transfer != null) {
+					transfer.removeSource { id, verify ->
+						deleteLocalMangaUseCase(setOf(id), FavouriteSpace.NORMAL, beforeDelete = verify)
 					}
+				} else withContext(NonCancellable) {
+					val removedDownloads = deleteLocalMangaUseCase(ids, viewModel.favouriteSpace)
+					viewModel.removeFromFavouritesAndWait(ids)
 					removedDownloads
 				}
 			}
@@ -1070,9 +1328,18 @@ class FavouritesListFragment : MangaListFragment() {
 
 	private fun showPrivateOperationError(error: Throwable, fallback: Int) {
 		if (!isAdded) return
+		if (error is TransferSessionExpired) {
+			val message = getString(R.string.private_transfer_interrupted, error.processed, error.requested)
+			viewLifecycleScope.launch {
+				viewLifecycleOwner.lifecycle.withResumed {
+					Toast.makeText(requireContext(), message, Toast.LENGTH_LONG).show()
+				}
+			}
+			return
+		}
 		Toast.makeText(
 			requireContext(),
-			error.message?.takeIf { it.isNotBlank() } ?: getString(fallback),
+			getString(fallback),
 			Toast.LENGTH_LONG,
 		).show()
 	}
@@ -1568,7 +1835,10 @@ class FavouritesListFragment : MangaListFragment() {
 				val child = parent.getChildAt(index)
 				if (child.id == R.id.empty_view || child.height < minCardHeight) continue
 				val viewType = parent.getChildViewHolder(child).itemViewType
-				val glow = if (viewType == ListItemType.MANGA_GRID.ordinal) shouldDrawGlow else otherRowsGlow
+				val glow = when (viewType) {
+					ListItemType.MANGA_GRID.ordinal, ListItemType.LIBRARY_GROUP_GRID.ordinal -> shouldDrawGlow
+					else -> otherRowsGlow
+				}
 				if (!glow && !shouldDrawStroke) continue
 				if (child.findViewById<View>(R.id.chips_tags) != null) continue
 				if (glow) {
@@ -1622,6 +1892,20 @@ class FavouritesListFragment : MangaListFragment() {
 			putLong(AppRouter.KEY_ID, categoryId)
 		}
 	}
+}
+
+internal class GridMetadataObserver(private val grid: RecyclerView) : RecyclerView.AdapterDataObserver() {
+	private fun record(metadata: Boolean) {
+		(grid.layoutManager as? FitHeightGridLayoutManager)?.recordGridUpdate(metadata)
+	}
+
+	override fun onItemRangeChanged(positionStart: Int, itemCount: Int, payload: Any?) =
+		record(payload is GridMetadataChange)
+
+	override fun onChanged() = record(false)
+	override fun onItemRangeInserted(positionStart: Int, itemCount: Int) = record(false)
+	override fun onItemRangeRemoved(positionStart: Int, itemCount: Int) = record(false)
+	override fun onItemRangeMoved(fromPosition: Int, toPosition: Int, itemCount: Int) = record(false)
 }
 
 /** Equal list lengths do not prove the visible adapter item belongs to the incoming Set. */

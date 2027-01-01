@@ -7,8 +7,8 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import eu.kanade.tachiyomi.network.HttpException
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.StateFlow
@@ -17,6 +17,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import org.koitharu.kotatsu.core.model.isNsfw
 import org.koitharu.kotatsu.core.prefs.observeAsFlow
 import org.koitharu.kotatsu.favourites.domain.FavouritesRepository
+import org.koitharu.kotatsu.favourites.data.EXTRA_FAVOURITE_SPACE
+import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.favourites.domain.NormalLibraryMembership
 import org.koitharu.kotatsu.list.ui.model.DiscoveryVisibilityList
 import org.koitharu.kotatsu.list.ui.model.ListHeader
@@ -66,6 +68,7 @@ import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.tsuki.TsukiPluginManager
 import org.jsoup.HttpStatusException
 import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
 import javax.inject.Inject
 
 private const val FILTER_MIN_INTERVAL = 250L
@@ -120,6 +123,8 @@ open class RemoteListViewModel @Inject constructor(
 	private data class CatalogFrame(
 		val filter: FilterCoordinator.Snapshot,
 		val raw: List<Manga>? = null,
+		// Providers count returned entries, including duplicates suppressed in the grid.
+		val nextOffset: Int = 0,
 		val hasNext: Boolean = false,
 		val error: Throwable? = null,
 		val loading: Boolean = false,
@@ -228,6 +233,12 @@ open class RemoteListViewModel @Inject constructor(
 		// A newer Normal edit will remap this page. Never publish a stale mapping or a spinner for it.
 		if (!snapshot.visibilityValid) return@combine listOf(LoadingState)
 		if (!snapshot.isCurrent) return@combine null
+		// Storage and the committed index can both remap the same page. Keep the exact
+		// published snapshot (including its action and pagination identity) if nothing changed.
+		val previous = paginationProjection
+		if (previous != null && previous.frame === current && previous.rows.isCurrent && items == previous.rows) {
+			return@combine previous.rows
+		}
 		paginationProjection = PaginationProjection(current, snapshot)
 		snapshot
 	}.filterNotNull().stateIn(viewModelScope + Dispatchers.Default, SharingStarted.Lazily, listOf(LoadingState))
@@ -311,7 +322,7 @@ open class RemoteListViewModel @Inject constructor(
 			try {
 				val list = withContext(Dispatchers.Default) {
 					repository.getList(
-						offset = if (append) previous.raw.orEmpty().size else 0,
+						offset = if (append) previous.nextOffset else 0,
 						order = filterState.sortOrder,
 						filter = filterState.listFilter,
 					)
@@ -324,15 +335,17 @@ open class RemoteListViewModel @Inject constructor(
 				page.value = CatalogFrame(
 					filter = filterState,
 					raw = next,
-					hasNext = if (append) prevList != next else list.size > prevList.size || previous.hasNext,
+					nextOffset = (if (append) previous.nextOffset else 0) + list.size,
+					hasNext = if (append) next.size > prevList.size else next.isNotEmpty(),
 					listingGeneration = if (append) previous.listingGeneration else token,
 					visibilityGeneration = visibility.value.generation,
 					membershipAtPublication = libraryMembership.value,
 				)
-			} catch (e: CancellationException) {
-				throw e
-			} catch (e: Throwable) {
+			} catch (failure: Throwable) {
+				// A provider's own timeout leaves this job active. Navigation and filter changes cancel it.
+				ensureActive()
 				if (token != requestGeneration || filterState != filterCoordinator.snapshot()) return@launchLoadingJob
+				val e = if (failure is TimeoutCancellationException) SocketTimeoutException().initCause(failure) else failure
 				if (observation != null && !settings.isIncognitoModeEnabled) observation.report(ExtensionStep.list, e)
 				e.printStackTraceDebug()
 				if (filterState.hasSourceSort() && e.isNotFound()) {
@@ -344,7 +357,7 @@ open class RemoteListViewModel @Inject constructor(
 				page.value = previous.copy(error = e, hasNext = false, loading = false)
 				if (!previous.raw.isNullOrEmpty()) errorEvent.call(e)
 			} finally {
-				if (token == requestGeneration && page.value.loading) page.value = page.value.copy(loading = false)
+				if (token == requestGeneration && page.value.loading) page.value = previous
 			}
 		}
 		loadingJob = job
@@ -369,7 +382,8 @@ open class RemoteListViewModel @Inject constructor(
 		destination: MutableCollection<in ListModel>,
 		manga: Collection<Manga>,
 		mode: ListMode
-	) = mangaListMapper.toListModelList(destination, manga, mode)
+	) = mangaListMapper.toListModelList(destination, manga, mode,
+		space = FavouriteSpace.fromArgument(savedStateHandle.get<Int>(EXTRA_FAVOURITE_SPACE) ?: FavouriteSpace.NORMAL.dbValue))
 
 	protected open fun getFooter(): ButtonFooter? {
 		val filter = filterCoordinator.snapshot().listFilter

@@ -1,0 +1,29 @@
+<resources>
+    <string name="feed_review_title">Review old Feed items</string>
+    <string name="feed_review_summary">Verify your identity to choose where old updates and chapter counts belong.</string>
+    <string name="feed_review_close">Close review</string>
+    <string name="feed_review_busy">Please wait…</string>
+    <string name="feed_review_help">These items have no confirmed space. Select the updates and chapter counts you want to handle together. A count covers a title, not a specific update.</string>
+    <string name="feed_review_held">Held for review after import</string>
+    <string name="feed_review_count">Previously reported new chapters: %1$d</string>
+    <string name="feed_review_no_chapter">Chapter name unavailable</string>
+    <string name="feed_review_invalid">Unreadable import. You can keep or delete it.</string>
+    <string name="feed_review_all">Select all</string>
+    <string name="feed_review_none">Clear selection</string>
+    <string name="feed_review_selected">Review selection (%1$d)</string>
+    <string name="feed_review_normal">Move to Normal</string>
+    <string name="feed_review_private">Move to Private</string>
+    <string name="feed_review_keep">Keep unassigned</string>
+    <string name="feed_review_delete">Delete permanently</string>
+    <string name="feed_review_public_warning">These items will be visible in Normal and may be backed up or synced. Selected counts will be added to the current Normal counts. This cannot be undone.</string>
+    <string name="feed_review_private_warning">Only titles in Private Favourites can move to Private. Selected counts will be added to the current Private counts. This cannot be undone.</string>
+    <string name="feed_review_keep_warning">These items will stay separate from both spaces. You can review them again next time.</string>
+    <string name="feed_review_delete_warning">Delete the selected updates and counts from this device? This cannot be undone.</string>
+    <string name="feed_review_done">Selection processed.</string>
+    <string name="feed_review_kept">Kept for your next visit.</string>
+    <string name="feed_review_empty">No more items to review now.</string>
+    <string name="feed_review_full">The Feed has no room for these updates. Nothing changed. Free up space or select fewer imported updates.</string>
+    <string name="feed_review_changed">The items changed. Nothing was applied. Check the refreshed list.</string>
+    <string name="feed_review_unavailable">Nothing changed. Check that each title belongs in the chosen space and that the imported title and count are valid.</string>
+    <string name="feed_review_error">Review failed. Close this screen and try again.</string>
+</resources>

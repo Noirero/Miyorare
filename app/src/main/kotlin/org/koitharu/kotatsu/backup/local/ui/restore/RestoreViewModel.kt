@@ -36,8 +36,6 @@ class RestoreViewModel @Inject constructor(
 
 	val availableEntries = MutableStateFlow<List<BackupSectionModel>>(emptyList())
 	val backupDate = MutableStateFlow<Date?>(null)
-	val hasPrivateFavourites = MutableStateFlow(false)
-	val restorePrivateFavourites = MutableStateFlow(false)
 
 	init {
 		launchLoadingJob(Dispatchers.Default) {
@@ -46,8 +44,6 @@ class RestoreViewModel @Inject constructor(
 	}
 
 	private suspend fun loadBackupInfo() {
-		hasPrivateFavourites.value = false
-		restorePrivateFavourites.value = false
 		val sections = runInterruptible(Dispatchers.IO) {
 			val source = uri ?: throw FileNotFoundException()
 			val rawInput = contentResolver.openInputStream(source) ?: throw FileNotFoundException()
@@ -73,17 +69,8 @@ class RestoreViewModel @Inject constructor(
 						) -> {
 							// New Miyorare backups place this one-byte marker directly after INDEX. This keeps
 							// restore-dialog startup constant even for very large libraries.
-							hasPrivateFavourites.value = stream.read() == '1'.code
 							result.addAll(BackupSection.entries)
 							return@use result
-						}
-
-						isMiyorareBackup && entry.name.equals(
-							LocalBackupRepository.PRIVATE_FAVOURITES_ENTRY,
-							ignoreCase = true,
-						) -> {
-							// Compatibility path for older native backups created before the lightweight marker.
-							hasPrivateFavourites.value = true
 						}
 					}
 					stream.closeEntry()
@@ -112,17 +99,10 @@ class RestoreViewModel @Inject constructor(
 		availableEntries.value = map.values.sortedBy { it.section.ordinal }
 	}
 
-	fun setRestorePrivateFavourites(restore: Boolean) {
-		restorePrivateFavourites.value = restore && hasPrivateFavourites.value
-	}
-
 	fun getCheckedSections(): Set<BackupSection> = availableEntries.value
 		.mapNotNullTo(EnumSet.noneOf(BackupSection::class.java)) {
 			if (it.isChecked) it.section else null
 		}
-
-	fun shouldRestorePrivateFavourites(): Boolean =
-		hasPrivateFavourites.value && restorePrivateFavourites.value
 
 	/** Favorites require category records — keep the dependency consistent. */
 	private fun MutableMap<BackupSection, BackupSectionModel>.validate() {

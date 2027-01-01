@@ -1,5 +1,7 @@
 package org.koitharu.kotatsu.favourites.ui.container
 
+import org.koitharu.kotatsu.core.ui.surfaceMaterial
+import org.koitharu.kotatsu.core.prefs.SurfacePart
 import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Canvas
@@ -11,6 +13,7 @@ import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.InsetDrawable
 import android.graphics.drawable.LayerDrawable
 import android.graphics.drawable.RippleDrawable
+import android.graphics.drawable.StateListDrawable
 import android.os.Build
 import android.text.SpannableStringBuilder
 import android.text.Spanned
@@ -94,6 +97,17 @@ internal class FavouritesTabConfigurationStrategy(
 		PopupMenuMediator(
 			FavouriteTabPopupMenuProvider(view.context, router, viewModel, item.id),
 		).attach(view)
+		if (modern && !privateFavourites) {
+			// Tabs can be (re)configured after TabLayout already selected one, and
+			// setSelected() is a no-op when the flag is unchanged, so push the
+			// current drawable state into the fresh background explicitly. The
+			// posted pass covers selection applied later in the same populate.
+			view.background?.state = view.drawableState
+			view.post {
+				view.background?.state = view.drawableState
+				view.invalidate()
+			}
+		}
 	}
 
 	/**
@@ -171,6 +185,8 @@ internal class FavouritesTabConfigurationStrategy(
 		separator = false,
 	)
 
+	private fun Context.categoryMaterial() = surfaceMaterial(SurfacePart.CATEGORIES)
+
 	private fun createSystemBackground(context: Context, style: SystemStyle, separator: Boolean): Drawable {
 		if (modern && !privateFavourites) {
 			return createNormalModernSelectedOverlay(context)
@@ -241,31 +257,12 @@ internal class FavouritesTabConfigurationStrategy(
 		val palette = context.miyorareViewPaletteFromPreferences()
 		val glass = palette?.neonGlass()
 		val primary = context.getThemeColor(appcompatR.attr.colorPrimary, Color.WHITE)
-		val selectedFillColor = palette?.normalFavouritesSelectedFill()
+		val selectedFillColor = context.categoryMaterial()?.categoryOverlay ?: palette?.normalFavouritesSelectedFill()
 			?: ColorUtils.setAlphaComponent(primary, 48)
-		val selectedOverlay = MaterialShapeDrawable(
-			ShapeAppearanceModel.builder()
-				.setAllCornerSizes(MiyorareVisualTokens.RADIUS_SMALL_DP * density)
-				.build(),
-		).apply {
-			fillColor = ColorStateList(
-				arrayOf(intArrayOf(android.R.attr.state_selected), intArrayOf()),
-				intArrayOf(selectedFillColor, Color.TRANSPARENT),
-			)
-		}
-
-		return RippleDrawable(
-			ColorStateList.valueOf(
-				glass?.glow ?: ColorUtils.setAlphaComponent(primary, 16),
-			),
-			InsetDrawable(
-				selectedOverlay,
-				0,
-				(1f * density).roundToInt(),
-				0,
-				(1f * density).roundToInt(),
-			),
-			null,
+		return normalModernCategoryOverlay(
+			density = density,
+			selectedFillColor = selectedFillColor,
+			rippleColor = glass?.glow ?: ColorUtils.setAlphaComponent(primary, 16),
 		)
 	}
 
@@ -274,7 +271,7 @@ internal class FavouritesTabConfigurationStrategy(
 			DrawableCompat.wrap(drawable.mutate()).also {
 				val palette = if (modern && !privateFavourites) context.miyorareViewPaletteFromPreferences() else null
 				val tint = if (palette != null) {
-					if (style.iconRes == R.drawable.ic_heart_outline) palette.normalFavouritesControlAccent() else Color.WHITE
+					context.categoryMaterial()?.ink ?: if (style.iconRes == R.drawable.ic_heart_outline) palette.normalFavouritesControlAccent() else Color.WHITE
 				} else context.getThemeColor(style.accentAttr, Color.GRAY)
 				DrawableCompat.setTint(it, tint)
 				val size = ((if (modern) 13f else 16f) * context.resources.displayMetrics.density).roundToInt()
@@ -315,6 +312,42 @@ internal class FavouritesTabConfigurationStrategy(
 			this == PRIVATE_COMPLETED_CATEGORY_ID
 
 	private data class SystemStyle(val iconRes: Int, val containerAttr: Int, val accentAttr: Int)
+}
+
+/**
+ * Selected-category pill for Normal + Modern. A selector drawable, not a
+ * stateful fill colour: the pill must follow tab selection switches
+ * immediately, without an app restart. Relying on MaterialShapeDrawable
+ * resolving its fill ColorStateList through the Ripple/Inset wrappers left
+ * the marker missing until recreation.
+ */
+internal fun normalModernCategoryOverlay(
+	density: Float,
+	selectedFillColor: Int,
+	rippleColor: Int,
+): Drawable {
+	fun pill(fill: Int) = MaterialShapeDrawable(
+		ShapeAppearanceModel.builder()
+			.setAllCornerSizes(MiyorareVisualTokens.RADIUS_SMALL_DP * density)
+			.build(),
+	).apply { fillColor = ColorStateList.valueOf(fill) }
+	val selectedOverlay = StateListDrawable().apply {
+		addState(intArrayOf(android.R.attr.state_selected), pill(selectedFillColor))
+		addState(intArrayOf(), pill(Color.TRANSPARENT))
+	}
+	return RippleDrawable(
+		ColorStateList.valueOf(rippleColor),
+		// Inset on every side so the selected category reads as a pill
+		// inside the rail by shape as well as by colour.
+		InsetDrawable(
+			selectedOverlay,
+			(2f * density).roundToInt(),
+			(3f * density).roundToInt(),
+			(2f * density).roundToInt(),
+			(3f * density).roundToInt(),
+		),
+		null,
+	)
 }
 
 private fun View.setBackgroundKeepingPadding(drawable: Drawable?) {

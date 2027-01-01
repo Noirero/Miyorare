@@ -1,5 +1,7 @@
 package org.koitharu.kotatsu.settings.nav
 
+import org.koitharu.kotatsu.core.prefs.BottomNavLayout
+
 import android.content.Context
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
@@ -38,6 +40,7 @@ internal class NavigationTransitionPreview(context: Context) : LinearLayout(cont
 		clipChildren = true
 		pages.clipChildren = true
 		addView(pages, LayoutParams(LayoutParams.MATCH_PARENT, dp(152)))
+		bar.reservePreviewHeight()
 		addView(bar, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
 		for (item in items) {
 			val page = dummyPage(item)
@@ -70,7 +73,7 @@ internal class NavigationTransitionPreview(context: Context) : LinearLayout(cont
 		)
 	}
 
-	fun configure(nextMotion: NavigationMotion, nextTransition: ScreenTransition, legacy: Boolean, labels: Boolean) {
+	fun configure(nextMotion: NavigationMotion, nextTransition: ScreenTransition, layout: BottomNavLayout, labels: Boolean) {
 		if (motion != nextMotion || transition != nextTransition) {
 			bar.cancelTabDrag()
 			restoreCommitted()
@@ -78,7 +81,7 @@ internal class NavigationTransitionPreview(context: Context) : LinearLayout(cont
 			transition = nextTransition
 			bar.setNavigationMotion(motion)
 		}
-		bar.setUseLegacyNavigation(legacy)
+		bar.setNavLayout(layout)
 		bar.setComposeLabeled(labels)
 	}
 
@@ -112,6 +115,7 @@ internal class NavigationTransitionPreview(context: Context) : LinearLayout(cont
 
 	private fun render(id: Int) {
 		if (detached || id == visible) return
+		if (bar.reduceMotion) return restoreCommitted()
 		val incoming = pageViews[id] ?: return
 		val outgoing = pageViews[visible] ?: return
 		val from = items.indexOfFirst { it.id == visible }

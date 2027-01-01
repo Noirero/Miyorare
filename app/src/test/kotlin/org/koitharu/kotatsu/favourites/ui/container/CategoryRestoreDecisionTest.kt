@@ -1,5 +1,6 @@
 package org.koitharu.kotatsu.favourites.ui.container
 
+import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -16,6 +17,73 @@ import org.koitharu.kotatsu.favourites.domain.FavouriteContentType
  * sequence is injected here instead.
  */
 class CategoryRestoreDecisionTest {
+
+	@Test fun launchMustMatchTheCommittedSetTypeAndActivePageButNotCounts() {
+		val committed = tabs(setA, 0L, remembered)
+		val counted = committed.copy(items = committed.items.map { it.copy(count = 23) })
+		assertTrue(committed.matchesLaunchPage(counted, setA, novel, 1, null))
+		assertFalse(committed.matchesLaunchPage(null, setA, novel, 1, null))
+		assertFalse(committed.matchesLaunchPage(counted, setB, novel, 1, null))
+		assertFalse(committed.matchesLaunchPage(tabs(setB, 0L, remembered), setA, novel, 1, null))
+		assertFalse(committed.matchesLaunchPage(counted, setA, FavouriteContentType.MANGA, 1, null))
+		assertFalse(committed.matchesLaunchPage(tabs(setA, remembered, 0L), setA, novel, 1, null))
+		assertFalse(committed.matchesLaunchPage(counted, setA, novel, 2, null))
+		val pending = PendingCategoryRestore(novel, setA, remembered)
+		assertFalse(committed.matchesLaunchPage(counted, setA, novel, 0, pending))
+		val fallback = tabs(setA, 0L)
+		assertTrue(fallback.matchesLaunchPage(fallback, setA, novel, 0, pending.copy(targetCommitted = true)))
+		assertFalse(fallback.matchesLaunchPage(counted, setA, novel, 0, pending.copy(targetCommitted = true)))
+		assertTrue(tabs(setA).matchesLaunchPage(tabs(setA), setA, novel, 0, null))
+	}
+
+	@Test fun temporaryLocalUndoIsBoundToTheOriginalVisitAndType() {
+		for (type in FavouriteContentType.entries) {
+			val other = FavouriteContentType.entries.single { it != type }
+			val visit = LocalShortcut(type)
+			val shortcut = MutableStateFlow<LocalShortcut?>(visit)
+			val selected = MutableStateFlow(other)
+			assertEquals(null, shortcut.hideShortcut(selected))
+			selected.value = type
+			val undo = checkNotNull(shortcut.hideShortcut(selected))
+			assertFalse(checkNotNull(shortcut.value).visible)
+			undo()
+			assertTrue(shortcut.value === visit)
+			val late = checkNotNull(shortcut.hideShortcut(selected))
+			undo()
+			assertFalse(checkNotNull(shortcut.value).visible)
+			shortcut.value = null
+			late()
+			assertEquals(null, shortcut.value)
+			shortcut.value = LocalShortcut(type)
+			checkNotNull(shortcut.hideShortcut(selected))
+			late()
+			assertFalse(checkNotNull(shortcut.value).visible)
+		}
+	}
+
+	@Test fun undoWhileViewingTheOtherTypeCannotRevealLocalOnReturn() {
+		for (type in FavouriteContentType.entries) {
+			val selected = MutableStateFlow(type)
+			val shortcut = MutableStateFlow<LocalShortcut?>(LocalShortcut(type))
+			val undo = checkNotNull(shortcut.hideShortcut(selected))
+			selected.value = FavouriteContentType.entries.single { it != type }
+			undo()
+			selected.value = type
+			assertFalse(checkNotNull(shortcut.value).visible)
+		}
+	}
+
+	@Test fun localShortcutRestoresOnNovelAfterDelayedTabs() {
+		val local = org.koitharu.kotatsu.favourites.domain.LOCAL_FAVOURITES_CATEGORY_ID
+		val pending = PendingCategoryRestore(novel, setA, local)
+		val delayed = resolveCategoryRestore(pending, tabs(setA, 1L))
+		assertTrue(delayed is CategoryRestoreDecision.KeepPendingOnFallback)
+		assertEquals(
+			CategoryRestoreDecision.Restore(1),
+			resolveCategoryRestore((delayed as CategoryRestoreDecision.KeepPendingOnFallback).pending, tabs(setA, 1L, local)),
+		)
+	}
+
 
 	private val novel = FavouriteContentType.NOVEL
 	private val setA = 1L

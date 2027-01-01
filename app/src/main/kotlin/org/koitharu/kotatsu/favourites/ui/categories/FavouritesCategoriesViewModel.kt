@@ -7,7 +7,6 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
-import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -20,7 +19,6 @@ import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.model.FavouriteCategory
 import org.koitharu.kotatsu.core.model.isNovelContentSource
 import org.koitharu.kotatsu.core.prefs.AppSettings
-import org.koitharu.kotatsu.core.prefs.observeAsFlow
 import org.koitharu.kotatsu.core.ui.BaseViewModel
 import org.koitharu.kotatsu.core.util.ext.MutableEventFlow
 import org.koitharu.kotatsu.core.util.ext.call
@@ -34,6 +32,7 @@ import org.koitharu.kotatsu.favourites.domain.DOWNLOADED_FAVOURITES_CATEGORY_TIT
 import org.koitharu.kotatsu.favourites.domain.FavouriteContentType
 import org.koitharu.kotatsu.favourites.domain.FavouriteContentTypeStore
 import org.koitharu.kotatsu.favourites.domain.FavouriteDisplayPreferences
+import org.koitharu.kotatsu.favourites.domain.FavouriteNavigationPreferences
 import org.koitharu.kotatsu.favourites.domain.FavouritesRepository
 import org.koitharu.kotatsu.favourites.domain.LOCAL_FAVOURITES_CATEGORY_ID
 import org.koitharu.kotatsu.favourites.domain.LOCAL_FAVOURITES_CATEGORY_TITLE
@@ -57,6 +56,7 @@ class FavouritesCategoriesViewModel @Inject constructor(
 	private val settings: AppSettings,
 	private val contentTypeStore: FavouriteContentTypeStore,
 	private val displayPreferences: FavouriteDisplayPreferences,
+	private val navigation: FavouriteNavigationPreferences,
 	private val setSelection: org.koitharu.kotatsu.favourites.domain.FavouriteSetSelectionStore,
 ) : BaseViewModel() {
 
@@ -65,14 +65,15 @@ class FavouritesCategoriesViewModel @Inject constructor(
 	)
 	private val scopedSet = MutableStateFlow<org.koitharu.kotatsu.favourites.data.FavouriteCategorySetEntity?>(null)
 	init {
-		savedStateHandle.get<String>(EXTRA_FAVOURITE_CONTENT_TYPE)
-			?.let { contentTypeStore.setSelectedType(FavouriteContentType.valueOf(it), favouriteSpace) }
 		// A Set argument scopes this screen only; it must not change the global selection.
 		savedStateHandle.get<Long>(EXTRA_FAVOURITE_SET_ID)?.let { id ->
 			launchJob(Dispatchers.IO) { scopedSet.value = repository.resolveSet(id, favouriteSpace) }
 		}
 	}
-	private val selectedType = contentTypeStore.selectedType(favouriteSpace)
+	// An explicit management target is independent of the library's single-shelf restriction.
+	private val selectedType = contentTypeStore.managementType(
+		favouriteSpace, savedStateHandle[EXTRA_FAVOURITE_CONTENT_TYPE],
+	)
 	val selectedContentType: FavouriteContentType
 		get() = selectedType.value
 
@@ -126,7 +127,7 @@ class FavouritesCategoriesViewModel @Inject constructor(
 	 */
 	val content = combine(
 		activeSet.filterNotNull().flatMapLatest { repository.observeCategoriesWithCovers(favouriteSpace, it.setId) },
-		observeAllVisibility(),
+		navigation.allVisible(favouriteSpace),
 		isActionsEnabled,
 		contentTypeState,
 	) { cats, showAll, hasActions, state ->
@@ -155,7 +156,6 @@ class FavouritesCategoriesViewModel @Inject constructor(
 			categoryCounts = counts,
 			showAll = showAll,
 			hasActions = hasActions,
-			type = state.type,
 			hiddenVirtualCategoryIds = state.hiddenVirtualCategoryIds,
 		)
 	}.withErrorHandling()
@@ -174,7 +174,7 @@ class FavouritesCategoriesViewModel @Inject constructor(
 	}
 
 	fun setAllCategoriesVisible(isVisible: Boolean) {
-		settings.isAllFavouritesVisible = isVisible
+		navigation.setAllVisible(favouriteSpace, isVisible)
 	}
 
 	fun setVirtualCategoryVisible(categoryId: Long, isVisible: Boolean) {
@@ -231,11 +231,9 @@ class FavouritesCategoriesViewModel @Inject constructor(
 		categoryCounts: Map<Long, Int>,
 		showAll: Boolean,
 		hasActions: Boolean,
-		type: FavouriteContentType,
 		hiddenVirtualCategoryIds: Set<Long>,
 	): List<ListModel> {
-		val systemCategoryCount = 1 +
-			(if (type == FavouriteContentType.MANGA) 1 else 0) +
+		val systemCategoryCount = 2 +
 			(if (favouriteSpace == FavouriteSpace.PRIVATE) 2 else 0)
 		val result = ArrayList<ListModel>(size + systemCategoryCount + 4)
 		result.add(
@@ -255,16 +253,14 @@ class FavouritesCategoriesViewModel @Inject constructor(
 				isActionsEnabled = hasActions,
 			),
 		)
-		if (type == FavouriteContentType.MANGA) {
-			result.add(
-				SystemCategoryListModel(
-					id = LOCAL_FAVOURITES_CATEGORY_ID,
-					title = LOCAL_FAVOURITES_CATEGORY_TITLE,
-					isVisible = LOCAL_FAVOURITES_CATEGORY_ID !in hiddenVirtualCategoryIds,
-					isActionsEnabled = hasActions,
-				),
-			)
-		}
+		result.add(
+			SystemCategoryListModel(
+				id = LOCAL_FAVOURITES_CATEGORY_ID,
+				title = LOCAL_FAVOURITES_CATEGORY_TITLE,
+				isVisible = LOCAL_FAVOURITES_CATEGORY_ID !in hiddenVirtualCategoryIds,
+				isActionsEnabled = hasActions,
+			),
+		)
 		if (favouriteSpace == FavouriteSpace.PRIVATE) {
 			result.add(
 				SystemCategoryListModel(
@@ -297,10 +293,6 @@ class FavouritesCategoriesViewModel @Inject constructor(
 		}
 		return result
 	}
-
-	private fun observeAllVisibility(): Flow<Boolean> = settings.observeAsFlow(
-		AppSettings.KEY_ALL_FAVOURITES_VISIBLE,
-	) { isAllFavouritesVisible }
 
 	private data class CategoryContentState(
 		val type: FavouriteContentType,

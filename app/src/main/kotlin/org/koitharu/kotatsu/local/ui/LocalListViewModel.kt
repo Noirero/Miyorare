@@ -3,6 +3,7 @@ package org.koitharu.kotatsu.local.ui
 import android.content.Context
 import android.net.Uri
 import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
@@ -11,6 +12,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.collectLatest
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.core.parser.MangaDataRepository
@@ -19,6 +21,7 @@ import org.koitharu.kotatsu.core.prefs.ListMode
 import org.koitharu.kotatsu.core.util.ext.MutableEventFlow
 import org.koitharu.kotatsu.core.util.ext.call
 import org.koitharu.kotatsu.filter.ui.FilterCoordinator
+import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
 import org.koitharu.kotatsu.list.domain.MangaListMapper
 import org.koitharu.kotatsu.list.ui.MangaListViewModel
 import org.koitharu.kotatsu.list.ui.model.EmptyState
@@ -60,9 +63,11 @@ class LocalListViewModel @Inject constructor(
 	@LocalStorageChanges localStorageChanges: SharedFlow<LocalManga?>,
 	private val mangaListMapper: MangaListMapper,
 	val library: SmartLocalLibrary,
+	val deviceFiles: org.koitharu.kotatsu.local.files.DeviceFiles,
 	private val db: MangaDatabase,
 	@ApplicationContext private val context: Context,
 ) : MangaListViewModel(settings, mangaDataRepository, localStorageChanges), FilterCoordinator.Owner {
+	internal val fileEditor = org.koitharu.kotatsu.local.files.FileEditorState(viewModelScope)
 	override val content = MutableStateFlow<List<ListModel>>(listOf(LoadingState))
 	private val overviewRows = MutableStateFlow<List<ListModel>>(listOf(LoadingState))
 	val overview = overviewRows.asStateFlow()
@@ -97,12 +102,25 @@ class LocalListViewModel @Inject constructor(
 			if (library.state.value.roots.isNotEmpty() && library.state.value.books.isEmpty()) library.scan()
 		}
 		launchJob(Dispatchers.Default) {
-			combine(library.state, observeListModeWithTriggers(), localQuery, contentType, revision) { snapshot, mode, query, type, _ ->
-				CollectionState(snapshot, mode, query, type)
-			}.collect { state ->
-				val pages = buildContent(state.snapshot, state.mode, state.query, state.type)
-				overviewRows.value = pages.overview
-				content.value = pages.collection
+			PrivateFavouritesIsolation.searchRevision.collectLatest { generation ->
+				overviewRows.value = listOf(LoadingState)
+				content.value = listOf(LoadingState)
+				if (generation.mutations != 0) return@collectLatest
+				try {
+					library.initialize()
+				} catch (e: IllegalStateException) {
+					if (generation != PrivateFavouritesIsolation.searchRevision.value) return@collectLatest
+					throw e
+				}
+				combine(library.state, observeListModeWithTriggers(), localQuery, contentType, revision) { snapshot, mode, query, type, _ ->
+					CollectionState(snapshot, mode, query, type)
+				}.collect { state ->
+					val pages = buildContent(state.snapshot, state.mode, state.query, state.type)
+					PrivateFavouritesIsolation.publishIfCurrent(generation) {
+						overviewRows.value = pages.overview
+						content.value = pages.collection
+					}
+				}
 			}
 		}
 		launchJob(Dispatchers.Default) {

@@ -172,14 +172,24 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           ASSET_NAME: ${{ steps.payload.outputs.asset_name }}
+          RELEASE_NOTES: |-
+            **Internal Runtime Pack — Not a Miyorare Update**
+            This internal runtime package is managed automatically by Miyorare. You do not need to download or install it manually.
+
+            **Paket Runtime Internal — Bukan Pembaruan Miyorare**
+            Paket runtime internal ini dikelola otomatis oleh Miyorare. Anda tidak perlu mengunduh atau memasangnya secara manual.
+
+            Miyorare-managed Kotatsu parser runtime. Do not install manually.
         run: |
           set -euo pipefail
           # The APK is immutable/content-addressed and uploaded before the pointer manifest. Until
           # manifest.json is replaced, clients keep resolving the previous known-good immutable APK.
           # Any build, Android E2E, signer, payload, or APK-upload failure therefore leaves the old
           # manifest+APK pair valid. Replacing manifest.json is the only latest-pointer transition.
-          if ! gh release view kotatsu-runtime-latest >/dev/null 2>&1; then
-            gh release create kotatsu-runtime-latest --title 'Kotatsu Runtime Pack' --notes 'Miyorare-managed Kotatsu parser runtime. Do not install manually.'
+          if gh release view kotatsu-runtime-latest >/dev/null 2>&1; then
+            gh release edit kotatsu-runtime-latest --prerelease --latest=false --notes "$RELEASE_NOTES"
+          else
+            gh release create kotatsu-runtime-latest --title 'Kotatsu Runtime Pack' --prerelease --latest=false --notes "$RELEASE_NOTES"
           fi
           test -n "$ASSET_NAME"
           gh release upload kotatsu-runtime-latest \

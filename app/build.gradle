@@ -26,6 +26,11 @@ android {
 		}
 	}
 	namespace = 'org.koitharu.kotatsu'
+	externalNativeBuild {
+		ndkBuild {
+			path file('src/main/jni/Android.mk')
+		}
+	}
 
 	// Debug remains the normal instrumentation target. Golden visual CI can explicitly
 	// select Preview so it exercises the same Beta/release source set without changing other jobs.
@@ -307,7 +312,6 @@ dependencies {
 	implementation libs.ssiv
 	implementation libs.disk.lru.cache
 	implementation libs.markwon
-	implementation libs.kizzyrpc
 
 	implementation libs.acra.dialog
 

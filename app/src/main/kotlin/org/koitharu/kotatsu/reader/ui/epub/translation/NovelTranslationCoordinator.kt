@@ -30,6 +30,7 @@ import okhttp3.Response
 internal const val MIYORARE_ONLINE_PROVIDER_ID = "miyorare-online"
 internal const val MIYORARE_ONLINE_MAX_CONCURRENCY = 1
 internal const val MIYORARE_ONLINE_REQUEST_GAP_MS = 750L
+internal const val DEFAULT_TRANSLATION_BACKOFF_MS = 750L
 
 /** Explicit provider behavior used by the reliability/fast-path layer. */
 data class NovelTranslationProviderCapabilities(
@@ -44,8 +45,9 @@ data class NovelTranslationProviderCapabilities(
 	val maxConcurrency: Int = 1,
 	val minRequestGapMillis: Long = 0L,
 	val maxAttempts: Int = 3,
-	val initialBackoffMillis: Long = 750L,
+	val initialBackoffMillis: Long = DEFAULT_TRANSLATION_BACKOFF_MS,
 	val maxRetryDelayMillis: Long = 15_000L,
+	val supportsPromptOptions: Boolean = true,
 )
 
 data class NovelTranslationProvider(
@@ -61,6 +63,15 @@ data class NovelTranslationProvider(
 fun interface NovelTranslationProviderResolver {
 	fun resolve(selection: NovelTranslationSelection): NovelTranslationProvider
 }
+
+internal val NovelAiProvider.supportsPromptOptions: Boolean get() = protocol != NovelAiProtocol.DEEPL
+
+internal fun NovelAiTranslationConfiguration.translationFingerprint(): String = novelTranslationDigest(
+	provider.id,
+	provider.protocol.name,
+	if (provider.supportsPromptOptions) model else "",
+	resolvedBaseUrl,
+)
 
 internal interface NovelTranslationReliabilityServicesProvider {
 	fun reliabilityServices(): NovelTranslationReliabilityServices
@@ -101,31 +112,26 @@ class DefaultNovelTranslationProviderResolver(
 				),
 			)
 		}
-		NovelTranslationEngineKind.AI -> resolveAiProvider()
+		NovelTranslationEngineKind.AI -> resolveAiProvider(
+			selection.aiConfiguration ?: throw NovelTranslationException.Configuration("Missing AI configuration"),
+		)
 	}
 
-	private fun resolveAiProvider(): NovelTranslationProvider {
-		val configuration = NovelAiTranslationConfiguration.from(settings)
+	private fun resolveAiProvider(configuration: NovelAiTranslationConfiguration): NovelTranslationProvider {
 		val provider = configuration.provider
 		val providerId = "ai:${provider.id}"
-		val configurationFingerprint = novelTranslationDigest(
-			provider.id,
-			provider.protocol.name,
-			configuration.model,
-			configuration.resolvedBaseUrl,
-			configuration.deeplFreeApi.toString(),
-		)
+		val configurationFingerprint = configuration.translationFingerprint()
 		val supportsBatch = provider.protocol == NovelAiProtocol.DEEPL
 		return NovelTranslationProvider(
 			engine = NovelAiTranslationEngine(
 				httpClient = reliableHttpClient,
-				settings = settings,
 				secrets = secrets,
 				configuration = configuration,
 			),
 			capabilities = NovelTranslationProviderCapabilities(
 				providerId = providerId,
 				supportsBatch = supportsBatch,
+				supportsPromptOptions = provider.supportsPromptOptions,
 				maxBatchItems = if (supportsBatch) DEEPL_MAX_BATCH_ITEMS else 1,
 				maxBatchChars = if (supportsBatch) DEEPL_MAX_BATCH_CHARS else AI_SEGMENT_CHARS,
 				maxSingleRequestChars = AI_SEGMENT_CHARS,
@@ -135,7 +141,8 @@ class DefaultNovelTranslationProviderResolver(
 			),
 			semanticIdentity = NovelTranslationProviderSemanticIdentity(
 				configurationFingerprint = configurationFingerprint,
-				contractVersion = AI_PROMPT_CONTRACT_VERSION,
+				// Earlier outputs predate context clipping, Claude completion and credential echo checks.
+				contractVersion = "ai-prompt-v2",
 				circuitKey = "$providerId:${configurationFingerprint.take(16)}",
 			),
 		)
@@ -143,7 +150,7 @@ class DefaultNovelTranslationProviderResolver(
 
 	companion object {
 		private const val ONLINE_SEGMENT_CHARS = 1600
-		private const val AI_SEGMENT_CHARS = 8000
+		internal const val AI_SEGMENT_CHARS = 8000
 		private const val AI_REQUEST_GAP_MS = 150L
 		private const val DEEPL_MAX_BATCH_ITEMS = 10
 		// Well below DeepL's documented 128 KiB request-body ceiling even for 4-byte UTF-8 text.
@@ -151,7 +158,6 @@ class DefaultNovelTranslationProviderResolver(
 		private const val DEEPL_MAX_CONCURRENCY = 2
 		private const val DEEPL_REQUEST_GAP_MS = 75L
 		private const val ONLINE_CONTRACT_VERSION = "online-v1"
-		private const val AI_PROMPT_CONTRACT_VERSION = "ai-prompt-v1"
 	}
 }
 
@@ -206,6 +212,11 @@ sealed interface NovelTranslationProgress {
 /** Deterministic, source-offset-preserving segmentation for reader translation. */
 object NovelTranslationSegmenter {
 
+	internal fun chapterSegmentCount(text: CharSequence, bilingual: Boolean): Int {
+		val limit = DefaultNovelTranslationProviderResolver.AI_SEGMENT_CHARS
+		val segments = if (bilingual) splitByParagraph(text, limit) else split(text, limit)
+		return segments.count { it.text.isNotBlank() }
+	}
 
 	/**
 	 * Pair bilingual prose by paragraph. Whitespace separators remain source-only (free blank
@@ -257,7 +268,7 @@ object NovelTranslationSegmenter {
 	private fun preferredBreak(text: String, start: Int, hardEnd: Int, limit: Int): Int {
 		val paragraphFloor = (start + limit / 2).coerceAtMost(hardEnd)
 		val fallbackFloor = (start + limit * 2 / 3).coerceAtMost(hardEnd)
-		val paragraph = text.lastIndexOf("\n\n", hardEnd - 1).takeIf { it >= paragraphFloor }?.plus(2)
+		val paragraph = text.lastIndexOf("\n\n", hardEnd - 2).takeIf { it >= paragraphFloor }?.plus(2)
 		if (paragraph != null) return paragraph
 		val line = text.lastIndexOf('\n', hardEnd - 1).takeIf { it >= fallbackFloor }?.plus(1)
 		if (line != null) return line
@@ -383,10 +394,9 @@ class NovelTranslationRetryPolicy(
 		failedAttempt: Int,
 		capabilities: NovelTranslationProviderCapabilities,
 	): Long? {
-		if (failedAttempt >= capabilities.maxAttempts) return null
+		if (failedAttempt >= capabilities.maxAttempts || !error.isRetryable()) return null
 		val retryAfter = error.retryAfter?.let { parseRetryAfterMillis(it, nowMillis()) }
 		if (retryAfter != null) return retryAfter.takeIf { it <= capabilities.maxRetryDelayMillis }
-		if (!error.isRetryable()) return null
 		val shift = (failedAttempt - 1).coerceIn(0, MAX_BACKOFF_SHIFT)
 		val exponential = capabilities.initialBackoffMillis * (1L shl shift)
 		val base = exponential.coerceAtMost(capabilities.maxRetryDelayMillis)
@@ -448,6 +458,8 @@ class NovelTranslationCoordinator(
 		onProgress: suspend (NovelTranslationProgress) -> Unit = {},
 	): NovelTranslationOperationResult {
 		val provider = providerResolver.resolve(request.selection)
+		val selection = if (provider.capabilities.supportsPromptOptions) request.selection else
+			request.selection.copy(style = NovelTranslationStyle.NATURAL, contextAware = false)
 		val progressiveCallbacks = provider.capabilities.supportsProgressiveResultPublishing
 		val priorityController = request.priorityController.takeIf { progressiveCallbacks }
 		val segments = if (request.selection.displayMode == NovelTranslationDisplayMode.BILINGUAL) {
@@ -467,19 +479,22 @@ class NovelTranslationCoordinator(
 				novelTranslationDigest(request.text.toString()),
 			),
 		)
+		fun contextAt(index: Int, step: Int): String {
+			if (!selection.contextAware || segments[index].text.isBlank()) return ""
+			var neighbor = index + step
+			while (neighbor in segments.indices && segments[neighbor].text.isBlank()) neighbor += step
+			val external = if (step < 0) request.beforeContext else request.afterContext
+			return (segments.getOrNull(neighbor)?.text ?: external).translationContext(before = step < 0)
+		}
 		val work = segments.mapIndexed { index, segment ->
-			val beforeContext = if (request.selection.contextAware) {
-				segments.getOrNull(index - 1)?.text ?: request.beforeContext
-			} else ""
-			val afterContext = if (request.selection.contextAware) {
-				segments.getOrNull(index + 1)?.text ?: request.afterContext
-			} else ""
+			val beforeContext = contextAt(index, -1)
+			val afterContext = contextAt(index, 1)
 			WorkItem(
 				index = index,
 				segment = segment,
 				key = buildNovelTranslationSemanticKey(
 					provider = provider,
-					selection = request.selection,
+					selection = selection,
 					segmentText = segment.text,
 					beforeContext = beforeContext,
 					afterContext = afterContext,
@@ -493,6 +508,7 @@ class NovelTranslationCoordinator(
 		val firstVisibleRecorded = AtomicBoolean(false)
 
 		suspend fun publish(item: WorkItem, translatedText: String, cacheTier: String? = null) {
+			currentCoroutineContext().ensureActive()
 			val translated = NovelTranslatedSegment(item.segment, translatedText)
 			results[item.index] = translated
 			val done = completed.incrementAndGet()
@@ -526,7 +542,7 @@ class NovelTranslationCoordinator(
 			.forEach { publish(it, it.segment.text) }
 
 		val translatable = work.filterNot { it.segment.text.isBlank() }
-		val cached = safeCacheReadMany(translatable.map { it.key }, provider, segments.size)
+		val cached = safeCacheReadMany(translatable.mapTo(LinkedHashSet()) { it.key }, provider, segments.size)
 		val misses = ArrayList<WorkItem>()
 		translatable.forEach { item ->
 			val hit = cached[item.key]
@@ -545,12 +561,23 @@ class NovelTranslationCoordinator(
 		try {
 			if (misses.isNotEmpty()) {
 				val canBatch = provider.capabilities.supportsBatch && provider.engine is NovelTranslationBatchEngine
+				// Preserve every source range, but pay for each distinct prompt only once per operation.
+				val occurrences = misses.groupBy { it.key }
+				suspend fun publishMatches(item: WorkItem, value: String) {
+					publish(item, value)
+					for (other in occurrences.getValue(item.key)) {
+						if (other !== item) publish(other, value)
+					}
+				}
 				val queue = NovelTranslationPriorityQueue(
-					items = misses,
+					items = occurrences.values.map { it.first() },
 					segmentOf = WorkItem::segment,
 					priorityController = priorityController,
+					representative = { item, visible ->
+						occurrences.getValue(item.key).minBy { NovelTranslationPrioritizer.score(it.segment, visible) }
+					},
 				)
-				val workers = minOf(provider.capabilities.maxConcurrency.coerceAtLeast(1), misses.size)
+				val workers = minOf(provider.capabilities.maxConcurrency.coerceAtLeast(1), occurrences.size)
 				while (true) {
 					currentCoroutineContext().ensureActive()
 					val wave = ArrayList<List<WorkItem>>(workers)
@@ -571,24 +598,24 @@ class NovelTranslationCoordinator(
 									if (canBatch && batch.size > 1) {
 										val values = translateBatch(
 											provider = provider,
-											selection = request.selection,
+											selection = selection,
 											items = batch,
 											segmentCount = segments.size,
 											completed = completed,
 											onProgress = onProgress,
 										)
-										batch.zip(values).forEach { (item, value) -> publish(item, value) }
+										batch.zip(values).forEach { (item, value) -> publishMatches(item, value) }
 									} else {
 										val item = batch.single()
 										val value = translateSingle(
 											provider = provider,
-											selection = request.selection,
+											selection = selection,
 											item = item,
 											segmentCount = segments.size,
 											completed = completed,
 											onProgress = onProgress,
 										)
-										publish(item, value)
+										publishMatches(item, value)
 									}
 									null
 								} catch (error: NovelTranslationFailure) {
@@ -613,9 +640,7 @@ class NovelTranslationCoordinator(
 			)
 			return NovelTranslationOperationResult(finalSegments)
 		} finally {
-			// Segment writes stay off the request hot path, but by the operation boundary every
-			// completed segment must be reusable even when a later segment failed or the caller
-			// cancelled. This preserves the reliability contract without fsync-per-request.
+			// Best effort even on cancellation. Failed entries have a bounded retry budget.
 			withContext(NonCancellable) {
 				reliability.writeBehindCache.flushNow()
 			}
@@ -637,6 +662,7 @@ class NovelTranslationCoordinator(
 		val started = System.nanoTime()
 		try {
 			val value = translateMissingSegment(provider, selection, item, segmentCount, emit)
+			currentCoroutineContext().ensureActive()
 			cacheTranslatedValue(item.key, value, provider, segmentCount)
 			recordDiagnostic(
 				kind = NovelTranslationDiagnosticKind.SUCCESS,
@@ -683,6 +709,7 @@ class NovelTranslationCoordinator(
 		if (memoryHits.size == items.size) return@executeBatch items.map { checkNotNull(memoryHits[it.key]) }
 		val missing = items.filterNot { memoryHits.containsKey(it.key) }
 		val translatedMissing = translateMissingBatch(provider, selection, missing, segmentCount, emit)
+		currentCoroutineContext().ensureActive()
 		missing.zip(translatedMissing).forEach { (item, value) -> cacheTranslatedValue(item.key, value, provider, segmentCount) }
 		val translatedByKey = missing.zip(translatedMissing).associate { (item, value) -> item.key to value }
 		items.map { item -> memoryHits[item.key] ?: checkNotNull(translatedByKey[item.key]) }
@@ -796,6 +823,11 @@ class NovelTranslationCoordinator(
 				throw error
 			} catch (error: Throwable) {
 				val typed = error.toNovelTranslationFailure()
+				if (typed.category == NovelTranslationFailureCategory.CIRCUIT_OPEN) {
+					// A local rejection never reached the provider. Release any half-open probe.
+					reliability.circuitBreaker.onCancellation(provider.semanticIdentity.circuitKey)
+					throw typed
+				}
 				val pressureChanged = healthController.onFailure(provider.capabilities.providerId, typed)
 				if (pressureChanged) {
 					scheduler.policyChanged(provider.capabilities)
@@ -1035,6 +1067,16 @@ private class NovelTranslationReliabilityInterceptor : Interceptor {
 
 internal fun Throwable.toNovelTranslationFailure(): NovelTranslationFailure = when (this) {
 	is NovelTranslationFailure -> this
+	is InvalidTranslationInput -> NovelTranslationFailure(
+		NovelTranslationFailureCategory.CONFIGURATION,
+		message = "Invalid translation configuration",
+		cause = this,
+	)
+	is TranslationCleartextDenied -> NovelTranslationFailure(
+		NovelTranslationFailureCategory.CONFIGURATION,
+		message = "Insecure translation endpoint",
+		cause = this,
+	)
 	is NovelTranslationReliabilityHttpException -> when (statusCode) {
 		408 -> NovelTranslationFailure(
 			category = NovelTranslationFailureCategory.TIMEOUT,
@@ -1063,7 +1105,7 @@ internal fun Throwable.toNovelTranslationFailure(): NovelTranslationFailure = wh
 	)
 	is NovelTranslationException.Authentication -> NovelTranslationFailure(
 		NovelTranslationFailureCategory.AUTHENTICATION,
-		statusCode = 401,
+		statusCode = statusCode,
 		message = message ?: "Translation authorization failed",
 		cause = this,
 	)
@@ -1084,6 +1126,12 @@ internal fun Throwable.toNovelTranslationFailure(): NovelTranslationFailure = wh
 		if (statusCode == 408) NovelTranslationFailureCategory.TIMEOUT else NovelTranslationFailureCategory.REQUEST_REJECTED,
 		statusCode = statusCode,
 		message = message ?: "Translation request was rejected",
+		cause = this,
+	)
+	is ChatReplyFailure -> NovelTranslationFailure(
+		NovelTranslationFailureCategory.INVALID_RESPONSE,
+		statusCode = status,
+		message = message.orEmpty(),
 		cause = this,
 	)
 	is NovelTranslationException.InvalidResponse -> NovelTranslationFailure(

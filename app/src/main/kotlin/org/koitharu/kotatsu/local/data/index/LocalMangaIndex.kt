@@ -27,13 +27,18 @@ import org.koitharu.kotatsu.core.model.isLocal
 import org.koitharu.kotatsu.core.parser.MangaDataRepository
 import org.koitharu.kotatsu.core.util.ext.printStackTraceDebug
 import org.koitharu.kotatsu.core.util.ext.toFileOrNull
-import org.koitharu.kotatsu.favourites.domain.normalDownloadOwnersForAddition
+import org.koitharu.kotatsu.download.domain.ChapterPublications
+import org.koitharu.kotatsu.download.domain.DownloadDestinationStore
+import org.koitharu.kotatsu.favourites.data.FavouriteSpace
+import org.koitharu.kotatsu.favourites.data.FavouriteDownloadIndexEntity
+import org.koitharu.kotatsu.favourites.domain.downloadAddition
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
 import org.koitharu.kotatsu.local.data.LocalMangaRepository
 import org.koitharu.kotatsu.local.data.LocalStorageManager
 import org.koitharu.kotatsu.local.data.input.LocalMangaParser
 import org.koitharu.kotatsu.local.data.input.LocalPdfCache
 import org.koitharu.kotatsu.local.domain.model.LocalManga
+import org.koitharu.kotatsu.local.files.FileJournal
 import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
@@ -48,9 +53,11 @@ class LocalMangaIndex @Inject constructor(
 	@ApplicationContext context: Context,
 	private val localMangaRepositoryProvider: Provider<LocalMangaRepository>,
 	private val localStorageManager: LocalStorageManager,
+	private val destinations: DownloadDestinationStore,
 ) : FlowCollector<LocalManga?> {
 
 	private val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+	private val journal by lazy { FileJournal(FileJournal.directory(context)) }
 	private val mutex = Mutex()
 	private val rebuildScheduled = AtomicBoolean(false)
 	private val maintenanceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
@@ -63,7 +70,7 @@ class LocalMangaIndex @Inject constructor(
 
 	override suspend fun emit(value: LocalManga?) {
 		if (value != null) {
-			put(value)
+			put(value, storageEvent = true)
 		}
 	}
 
@@ -99,26 +106,20 @@ class LocalMangaIndex @Inject constructor(
 	}
 
 	private suspend fun rebuildIndexLocked() = withContext(Dispatchers.IO) {
-		val configuredRoots = localStorageManager.getConfiguredDirs()
+		val configuredRoots = localStorageManager.scanRoots()
+		// A second listing during discovery could silently omit a root that just went offline.
 		val readableRoots = localStorageManager.getReadableDirs().toSet()
-		val unavailableRoots = configuredRoots - readableRoots
+		val incomplete = AtomicBoolean(readableRoots.isEmpty() || !readableRoots.containsAll(configuredRoots))
 		val dao = db.getLocalMangaIndexDao()
 
 		// Read preserved entries before scanning. The old index remains intact while filesystem work is
 		// running, so a slow SD/PDF scan no longer holds a Room transaction or exposes a half-built index.
-		val preserved = if (unavailableRoots.isEmpty()) {
-			emptyList()
-		} else {
-			dao.findAllEntries().filter { entry ->
-				val file = File(entry.path)
-				unavailableRoots.any { root -> file.isInside(root) }
-			}
-		}
+		val preserved = dao.findAllEntries()
 
 		val scanned = LinkedHashMap<Long, LocalManga>()
 		LocalPdfCache.withoutCoverRendering {
 			localMangaRepositoryProvider.get()
-				.getRawListAsFlow()
+				.getRawListAsFlow(readableRoots) { incomplete.set(true) }
 				.collect { manga ->
 					// When a configured root is nested inside another configured root, the ancestor
 					// scanner may surface the nested folder itself as a synthetic manga/container.
@@ -127,6 +128,16 @@ class LocalMangaIndex @Inject constructor(
 						scanned[manga.manga.id] = manga
 					}
 				}
+		}
+		// Only the operation that recorded these ids knows the old paths and the space of the owner.
+		val pending = journal.pendingIds()
+		scanned.keys.removeAll(pending)
+		if (incomplete.get()) {
+			// A surviving copy with the same ID cannot displace a path we could not verify.
+			for (entry in preserved) {
+				val copy = scanned[entry.mangaId] ?: continue
+				if (copy.file.path != entry.path) scanned.remove(entry.mangaId)
+			}
 		}
 		val scannedIds = scanned.keys
 
@@ -142,7 +153,14 @@ class LocalMangaIndex @Inject constructor(
 
 		PrivateFavouritesIsolation.withSearchVisibilityMutation {
 			db.withTransaction {
-				dao.clear()
+				if (!incomplete.get()) {
+					for (entry in preserved) {
+						if (entry.mangaId !in pending && entry.mangaId !in scannedIds &&
+							readableRoots.any { File(entry.path).isInside(it) }) {
+							dao.deleteIfPath(entry.mangaId, entry.path)
+						}
+					}
+				}
 				// A file may be explicitly deleted while a long scan is still running. Do not resurrect
 				// an entry that the scanner saw before that deletion completed. The final swap writes only
 				// local_index rows; manga metadata has already been persisted above in bounded transactions.
@@ -151,11 +169,6 @@ class LocalMangaIndex @Inject constructor(
 						dao.upsert(manga.toEntity())
 					}
 				}
-				// A readable copy always wins over a preserved path from unavailable storage. This prevents
-				// an ejected SD-card entry from replacing a valid internal-storage copy with the same manga id.
-				preserved.asSequence()
-					.filterNot { it.mangaId in scannedIds }
-					.forEach { dao.upsert(it) }
 			}
 			currentVersion = VERSION
 			cachedList = null
@@ -167,7 +180,7 @@ class LocalMangaIndex @Inject constructor(
 	internal suspend fun findIndexedPath(mangaId: Long): File? =
 		(readDownloadAlias(mangaId)?.path ?: db.getLocalMangaIndexDao().findPath(mangaId))?.let(::File)
 
-	suspend fun get(mangaId: Long, withDetails: Boolean): LocalManga? {
+	suspend fun get(mangaId: Long, withDetails: Boolean, accept: suspend (File) -> Boolean = { true }): LocalManga? {
 		val dao = db.getLocalMangaIndexDao()
 		var path = dao.findPath(mangaId)
 		val alias = if (path == null) readDownloadAlias(mangaId) else null
@@ -181,34 +194,18 @@ class LocalMangaIndex @Inject constructor(
 			return null
 		}
 		val file = File(path)
+		if (!accept(file)) return null
 		val parsed = runCatchingCancellable {
 			LocalMangaParser(file).getManga(withDetails)
 		}.onFailure {
 			it.printStackTraceDebug()
 		}.getOrNull()
-		val result = when {
+		return when {
 			parsed == null -> null
-			alias == null -> parsed
+			alias == null -> parsed.takeIf { it.manga.id == mangaId }
 			parsed.manga.id != alias.localMangaId -> null
 			else -> rekeyMigrationChapters(parsed, alias, mangaId)
 		}
-		if (result == null && file.isOnReadableRoot()) {
-			// A parse failure on reachable storage means the exact row/alias is stale. Unavailable SD
-			// roots are deliberately retained so temporarily ejected storage is never forgotten.
-			mutex.withLock {
-				if (alias != null) {
-					if (readDownloadAlias(mangaId)?.path == path) {
-						removeDownloadAlias(mangaId)
-					}
-				} else if (dao.findPath(mangaId) == path) {
-					PrivateFavouritesIsolation.withSearchVisibilityMutation {
-						dao.delete(mangaId)
-						cachedList = null
-					}
-				}
-			}
-		}
-		return result
 	}
 
 
@@ -244,19 +241,17 @@ class LocalMangaIndex @Inject constructor(
 		hydrateIndexedManga(db.getLocalMangaIndexDao().findAllByTitle(title))
 
 	suspend fun getAll(): List<LocalManga> {
-		// Pagination repeatedly asks for the same snapshot. Once loaded, stay entirely in memory;
-		// filesystem pruning belongs only to cache misses/invalidation, never the paging hot path.
+		// A cache miss or a failed lookup is not a complete storage scan.
 		cachedList?.let { return it }
-		pruneMissingReadableEntries()
 		if (isUpdateRequired()) {
-			val stale = hydrateIndexedManga(db.getLocalMangaIndexDao().findAll())
-			if (stale.isNotEmpty()) {
+			val stale = listSnapshot()
+			if (stale.isNotEmpty() || db.getLocalMangaIndexDao().findAllEntries().isNotEmpty()) {
 				return stale.also { cachedList = it }
 			}
 		}
 		updateIfRequired()
 		return mutex.withLock {
-			cachedList ?: hydrateIndexedManga(db.getLocalMangaIndexDao().findAll())
+			cachedList ?: listSnapshot()
 				.also { cachedList = it }
 		}
 	}
@@ -460,7 +455,7 @@ class LocalMangaIndex @Inject constructor(
 			if (previous == alias) return@withLock
 			PrivateFavouritesIsolation.withConditionalSearchVisibilityTransaction(db) { beginMutation ->
 				if (previous != null || canonical == null ||
-					db.normalDownloadOwnersForAddition(localMangaId, canonical) != setOf(remoteMangaId)) {
+					db.downloadAddition(localMangaId, canonical, destinations)?.owners != setOf(remoteMangaId)) {
 					beginMutation()
 				}
 				prefs.edit { putString(aliasKey(remoteMangaId), alias.serialize()) }
@@ -490,6 +485,8 @@ class LocalMangaIndex @Inject constructor(
 				path = normalizePath(File(path)),
 			)
 		} ?: return@withLock null
+		val owners = db.getFavouriteDownloadIndexDao().findEntriesByPath(sourceAlias.path)
+		if (owners.map { it.space }.distinct().size > 1) return@withLock null
 		val migrationAlias = sourceAlias.forMigration(chapterTargets)
 		val targetAlias = readDownloadAlias(newRemoteMangaId)
 		// An indexed row takes precedence over aliases during lookup. It must describe the same
@@ -574,44 +571,56 @@ class LocalMangaIndex @Inject constructor(
 		}))
 
 
-	suspend fun put(manga: LocalManga): Unit = mutex.withLock {
+	suspend fun put(manga: LocalManga): Unit = put(manga, storageEvent = false)
+
+	private suspend fun put(manga: LocalManga, storageEvent: Boolean): Unit = mutex.withLock {
+		val publication = if (storageEvent) ChapterPublications.consume(manga) else null
 		val alias = readDownloadAlias(manga.manga.id)
-		if (alias?.path == manga.file.path) {
+		val id = manga.manga.id
+		val path = manga.file.path
+		if (alias?.path == path || db.getLocalMangaIndexDao().findPath(id) == path) {
+			// Independent storage publishers cannot prove continuity from an unchanged path.
+			if (storageEvent) {
+				val verified = alias == null && publication != null && publication.path == path &&
+					hasDownloadAlias(publication.remoteId, id, path) &&
+					db.withTransaction { publication.matches(db, destinations) }
+				if (verified) cachedList = null
+				else PrivateFavouritesIsolation.withSearchVisibilityMutation { cachedList = null }
+			}
 			return@withLock
 		}
 		if (alias != null) {
 			removeDownloadAlias(manga.manga.id)
 		}
-		val id = manga.manga.id
-		val path = manga.file.path
-		if (db.getLocalMangaIndexDao().findPath(id) == path) return@withLock
 		val canonical = runCatching { manga.file.canonicalPath }.getOrNull()
 		val addition = PrivateFavouritesIsolation.withConditionalSearchVisibilityTransaction(db) { beginMutation ->
-			val additive = alias == null && canonical == path && isNewNormalCopy(manga)
-			if (!additive) beginMutation()
+			val additive = if (alias == null && canonical == path) newCopySpace(manga) else null
+			if (additive == null) beginMutation()
 			upsert(manga)
 			cachedList = null
 			additive
 		}
 		// The storage event also reaches the UI independently, potentially before this commit.
-		if (addition) _normalDownloadAdditions.update { it + 1 }
+		if (addition == FavouriteSpace.NORMAL) _normalDownloadAdditions.update { it + 1 }
 	}
 
-	private suspend fun isNewNormalCopy(local: LocalManga): Boolean {
+	private fun hasDownloadAlias(remoteId: Long, localId: Long, path: String): Boolean {
+		if (remoteId == localId) return true
+		val alias = readDownloadAlias(remoteId) ?: return false
+		return alias.localMangaId == localId && alias.path == path
+	}
+
+	private suspend fun newCopySpace(local: LocalManga): FavouriteSpace? {
 		val manga = local.manga
-		if (!manga.isLocal) return false
+		if (!manga.isLocal) return null
 		val path = local.file.path
-		val owners = db.normalDownloadOwnersForAddition(manga.id, path) ?: return false
-		if (owners.isEmpty()) return false
-		for (id in owners) {
-			if (id == manga.id) continue
-			val alias = readDownloadAlias(id) ?: return false
-			if (alias.localMangaId != manga.id || alias.path != path) return false
-		}
+		val (space, owners) = db.downloadAddition(manga.id, path, destinations) ?: return null
+		if (owners.any { !hasDownloadAlias(it, manga.id, path) }) return null
 		// storeManga preserves a colliding remote row. A change to existing Local
 		// metadata (including rating) still needs the visibility barrier.
 		val existing = db.getMangaDao().find(manga.id)?.manga
-		return existing == null || existing.source != manga.source.name || existing == manga.toEntity()
+		if (existing != null && existing.source == manga.source.name && existing != manga.toEntity()) return null
+		return space
 	}
 
 	/** Maintenance has already verified this identity. Keep remote metadata and other copies intact. */
@@ -681,37 +690,11 @@ class LocalMangaIndex @Inject constructor(
 		}
 	}
 
-	private suspend fun pruneMissingReadableEntries() = withContext(Dispatchers.IO) {
-		mutex.withLock {
-			val readableRoots = localStorageManager.getReadableDirs()
-			if (readableRoots.isEmpty()) return@withLock
-			val dao = db.getLocalMangaIndexDao()
-			val missingEntries = dao.findAllEntries().filter { entry ->
-				val file = File(entry.path)
-				readableRoots.any { root -> file.isInside(root) } && !file.exists()
-			}
-			val staleAliasKeys = prefs.all.asSequence()
-				.filter { (key, value) ->
-					if (!key.startsWith(KEY_ALIAS_PREFIX)) return@filter false
-					val alias = DownloadPathAlias.parse(value as? String) ?: return@filter true
-					val file = File(alias.path)
-					readableRoots.any { root -> file.isInside(root) } && !file.exists()
-				}
-				.map { it.key }
-				.toList()
-			if (missingEntries.isNotEmpty() || staleAliasKeys.isNotEmpty()) {
-				PrivateFavouritesIsolation.withSearchVisibilityMutation {
-					for (entry in missingEntries) dao.deleteIfPath(entry.mangaId, entry.path)
-					if (staleAliasKeys.isNotEmpty()) prefs.edit { staleAliasKeys.forEach(::remove) }
-					cachedList = null
-					_rebuildEvents.tryEmit(Unit)
-				}
-			}
+	private suspend fun listSnapshot() = withContext(Dispatchers.IO) {
+		val readableRoots = localStorageManager.getReadableDirs()
+		hydrateIndexedManga(db.getLocalMangaIndexDao().findAll()).filterNot { entry ->
+			readableRoots.any { entry.file.isInside(it) } && !entry.file.exists()
 		}
-	}
-
-	private suspend fun File.isOnReadableRoot(): Boolean {
-		return localStorageManager.getReadableDirs().any { root -> isInside(root) }
 	}
 
 	private suspend fun upsert(manga: LocalManga) {
@@ -726,6 +709,71 @@ class LocalMangaIndex @Inject constructor(
 
 	private fun readDownloadAlias(mangaId: Long): DownloadPathAlias? =
 		DownloadPathAlias.parse(prefs.getString(aliasKey(mangaId), null))
+
+	internal fun fileAliases(): Map<Long, DownloadPathAlias> = prefs.all.mapNotNull { (key, value) ->
+		if (!key.startsWith(KEY_ALIAS_PREFIX)) return@mapNotNull null
+		val id = key.removePrefix(KEY_ALIAS_PREFIX).toLongOrNull() ?: return@mapNotNull null
+		id to (DownloadPathAlias.parse(value as? String) ?: return@mapNotNull null)
+	}.toMap()
+
+	/** Apply a verified physical change without replacing unrelated or offline index entries. */
+	internal suspend fun applyFileChanges(changes: List<FileReferenceChange>, checkAccess: () -> Unit) = mutex.withLock {
+		if (changes.isEmpty()) return@withLock
+		val local = db.getLocalMangaIndexDao()
+		val owners = db.getFavouriteDownloadIndexDao()
+		val space = FavouriteSpace.NORMAL.dbValue
+		// Sidecar-free Local ids are derived from the path. Parse the relocated file before
+		// swapping the index so its URL, cover and alias identity agree on the next cold start.
+		val relocated = LocalPdfCache.withoutCoverRendering {
+			changes.distinctBy { it.target to it.destinationId }.mapNotNull { (_, _, target, destinationId) ->
+				if (target == null) return@mapNotNull null
+				val parser = checkNotNull(LocalMangaParser.getOrNull(File(target)))
+				val parsed = parser.getManga(withDetails = false)
+				check(parsed.manga.id == destinationId)
+				target to parsed
+			}.toMap()
+		}
+		PrivateFavouritesIsolation.withConditionalSearchVisibilityMutation { begin ->
+			val edits = prefs.edit()
+			db.withTransaction {
+				checkAccess()
+				for (path in changes.mapNotNull { it.target }.distinct()) {
+					val file = File(path)
+					check(file.exists() && file.canRead() && file.canonicalPath == path)
+					check(owners.findEntriesByPath(path).none { it.space != space }) { "Conflicting download ownership" }
+				}
+				checkAccess()
+				begin()
+				for ((ref, expected, target, destinationId) in changes) {
+					val id = ref.id
+					when (ref.kind) {
+						FileReference.Kind.LOCAL -> if (local.findPath(id) == expected) {
+							val parsed = target?.let(relocated::get)
+							if (parsed != null && (destinationId == id || local.findPath(destinationId) == null)) {
+								upsert(parsed)
+								if (id != destinationId && expected != null) local.deleteIfPath(id, expected)
+							} else if (target == null && expected != null) local.deleteIfPath(id, expected)
+						}
+						FileReference.Kind.NORMAL -> if (owners.findEntry(space, id)?.path == expected) {
+							if (target != null) owners.upsert(FavouriteDownloadIndexEntity(id, space, target))
+							else if (expected != null) owners.deleteIfPath(space, id, expected)
+						}
+						FileReference.Kind.ALIAS -> {
+							val alias = requireNotNull(ref.alias)
+							if (readDownloadAlias(id) == expected?.let { alias.copy(path = it) }) {
+								if (target == null) edits.remove(aliasKey(id))
+								else edits.putString(aliasKey(id), alias.copy(localMangaId = destinationId, path = target).serialize())
+							}
+						}
+					}
+				}
+			}
+			cachedList = null
+			// Only publish aliases after Room commits. The operation journal retries an interrupted edit.
+			check(edits.commit())
+			_rebuildEvents.tryEmit(Unit)
+		}
+	}
 
 	private suspend fun removeDownloadAlias(mangaId: Long) = PrivateFavouritesIsolation.withSearchVisibilityMutation {
 		prefs.edit { remove(aliasKey(mangaId)) }
@@ -774,4 +822,12 @@ internal data class PreparedDownloadIdentityMove(
 	val createdTargetAlias: Boolean,
 	val sourceHadAlias: Boolean,
 	val sourceAlias: DownloadPathAlias? = null,
+)
+
+internal data class FileReference(val kind: Kind, val id: Long, val path: String, val alias: DownloadPathAlias? = null) {
+	enum class Kind { LOCAL, NORMAL, ALIAS }
+}
+
+internal data class FileReferenceChange(
+	val reference: FileReference, val expected: String?, val target: String?, val destinationId: Long,
 )

@@ -30,6 +30,12 @@
 		app:showAsAction="ifRoom" />
 
 	<item
+		android:id="@+id/action_discord_pause"
+		android:title="@string/discord_pause_menu"
+		android:visible="false"
+		app:showAsAction="never" />
+
+	<item
 		android:id="@+id/action_info"
 		android:icon="@drawable/ic_info_outline"
 		android:title="@string/details"

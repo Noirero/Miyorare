@@ -23,9 +23,11 @@
     <string name="backup_operation_exported_count">Exported: %1$d, skipped: %2$d</string>
     <string name="backup_operation_cancelled_by_user">Cancelled by user.</string>
     <string name="mihon_restore_target_title">Choose restore destination</string>
+    <string name="mihon_restore_target_settings">Normal can also restore app settings, source settings and extension repositories. Private skips all three.</string>
     <string name="mihon_restore_target_normal">Normal Favorites</string>
     <string name="mihon_restore_target_private">Private Favorites</string>
     <string name="restore_report_completed">Restore completed</string>
+    <string name="restore_report_skipped_global_settings">Source settings groups skipped: %1$d. Extension repositories skipped: %2$d.</string>
     <string name="restore_report_operation_completed">%1$s completed.</string>
     <string name="restore_report_completed_with_warnings">Restore completed with compatibility warnings</string>
     <string name="restore_report_tracking_counts">Tracking records restored: %1$d; unsupported tracker IDs: %2$d</string>

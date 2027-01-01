@@ -48,6 +48,8 @@ class MiyorareHeaderShapeDrawable(
 		APP_BACKGROUND,
 	}
 
+	internal val canFrost: Boolean get() = !privateStyle && (variant == Variant.FAVOURITES_TOP || variant == Variant.APP_BACKGROUND)
+
 	private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
 	private val motifPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
 	private val privatePaint = Paint(Paint.ANTI_ALIAS_FLAG)

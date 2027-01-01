@@ -1,5 +1,6 @@
 package org.koitharu.kotatsu.core.ui
 
+import org.koitharu.kotatsu.download.ui.floating.FloatingDownloads
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.components.SingletonComponent
@@ -12,6 +13,8 @@ import org.koitharu.kotatsu.main.ui.protect.ScreenshotPolicyHelper
 @EntryPoint
 @InstallIn(SingletonComponent::class)
 interface BaseActivityEntryPoint {
+
+	val floatingDownloads: FloatingDownloads
 
 	val settings: AppSettings
 

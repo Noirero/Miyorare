@@ -162,12 +162,14 @@ class MainNavigationDelegate(
 		(navBar as? FloatingBottomNavigationView)?.let { floating ->
 			floating.setTabDragListeners(::previewTab, ::commitTabDrag, ::seekTabSlide)
 			floating.setComposeItems(settings.mainNavItems)
-			floating.setComposeLabeled(settings.isNavLabelsVisible)
-			floating.setUseLegacyNavigation(settings.isLegacyNavigationBar)
+			floating.applyLayout(settings)
 			floating.solidBackground = settings.isNavBackgroundSolid
 			// Appearance changes must not rebuild menus or trigger tab selection.
-			settings.observe(AppSettings.KEY_NAV_SOLID_BACKGROUND)
-				.onEach { floating.solidBackground = settings.isNavBackgroundSolid }
+			settings.observe(AppSettings.KEY_NAV_SOLID_BACKGROUND, AppSettings.KEY_NORMAL_NAV_LAYOUT)
+				.onEach {
+					floating.solidBackground = settings.isNavBackgroundSolid
+					floating.applyLayout(settings)
+				}
 				.launchIn(lifecycleOwner.lifecycleScope)
 			floating.setOnItemLongClickListener { itemId ->
 				if (itemId == R.id.nav_favorites) openPrivateFavourites()
@@ -523,10 +525,11 @@ class MainNavigationDelegate(
 				.firstOrNull { fragmentClassForItem(it) == fragmentClass }
 			if (targetId != null) slideDirection(getItemId(current), targetId) else 0
 		} else 0
-		val customTap = userNavbar && direction != 0 && !dragPreviewMatched && navBar.context.isAnimationsEnabled &&
-			effect != ScreenTransition.DIRECTIONAL_SLIDE
+		val animateTap = userNavbar && direction != 0 && !dragPreviewMatched &&
+			(navBar as? FloatingBottomNavigationView)?.reduceMotion != true && navBar.context.isAnimationsEnabled
+		val customTap = animateTap && effect != ScreenTransition.DIRECTIONAL_SLIDE
 		val outgoingView = if (customTap) current?.view else null
-		if (userNavbar && direction != 0 && !dragPreviewMatched && navBar.context.isAnimationsEnabled && !customTap) {
+		if (animateTap && !customTap) {
 			val animations = DirectionalSlide.animations(direction)
 			transaction.setCustomAnimations(animations.first, animations.second)
 		} else if (!userNavbar && !involvesFavourites && !committingTabDrag) {
@@ -664,7 +667,6 @@ class MainNavigationDelegate(
 					} else navBar.selectedItemId = items.first().id
 				}
 				setNavbarIsLabeled(settings.isNavLabelsVisible)
-				(navBar as? FloatingBottomNavigationView)?.setUseLegacyNavigation(settings.isLegacyNavigationBar)
 			}.launchIn(lifecycleOwner.lifecycleScope)
 	}
 
@@ -687,7 +689,7 @@ class MainNavigationDelegate(
 			)
 		}
 		(navBar as? DragNavigationRailView)?.cancelTabDrag()
-		(navBar as? FloatingBottomNavigationView)?.setComposeLabeled(value)
+		(navBar as? FloatingBottomNavigationView)?.applyLayout(settings)
 		navRailHeader?.buttonExpand?.isVisible = value
 		if (!value) {
 			setNavbarIsExpanded(false)

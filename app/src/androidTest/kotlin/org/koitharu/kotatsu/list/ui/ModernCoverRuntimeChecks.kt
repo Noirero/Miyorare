@@ -9,6 +9,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Rect
 import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.view.ContextThemeWrapper
 import android.view.View
@@ -23,6 +24,7 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.setViewTreeLifecycleOwner
 import androidx.preference.PreferenceManager
+import androidx.recyclerview.widget.RecyclerView
 import coil3.request.ErrorResult
 import coil3.request.ImageRequest
 import com.hannesdorfmann.adapterdelegates4.ListDelegationAdapter
@@ -34,13 +36,20 @@ import org.koitharu.kotatsu.core.model.UnknownMangaSource
 import org.koitharu.kotatsu.core.model.isNovelContent
 import org.koitharu.kotatsu.core.prefs.MiyorareAppearance
 import org.koitharu.kotatsu.core.prefs.MiyorareDesignStyle
+import org.koitharu.kotatsu.core.prefs.MiyorareModernPaletteSource
+import org.koitharu.kotatsu.core.prefs.MiyorareThemePreset
 import org.koitharu.kotatsu.core.prefs.ProgressIndicatorMode
+import org.koitharu.kotatsu.core.prefs.SurfacePreset
+import org.koitharu.kotatsu.core.prefs.SurfaceStyles
 import org.koitharu.kotatsu.core.ui.MiyorareFavouritesVisualSpec
 import org.koitharu.kotatsu.core.ui.MiyorareVisualTokens
+import org.koitharu.kotatsu.core.ui.list.FitHeightGridLayoutManager
+import org.koitharu.kotatsu.core.ui.miyorareViewPaletteFromPreferences
 import org.koitharu.kotatsu.history.ui.util.ReadingProgressView
 import org.koitharu.kotatsu.favourites.data.EXTRA_FAVOURITE_SPACE
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.favourites.groups.ui.checkGroupCoverAdapters
+import org.koitharu.kotatsu.favourites.ui.list.GridMetadataObserver
 import org.koitharu.kotatsu.image.ui.CoverBorderRequestToken
 import org.koitharu.kotatsu.image.ui.CoverImageView
 import org.koitharu.kotatsu.image.ui.coverBorderRequestTokenKey
@@ -57,6 +66,7 @@ import org.koitharu.kotatsu.list.ui.adapter.mangaGridItemAD
 import org.koitharu.kotatsu.list.ui.model.MangaGridModel
 import org.koitharu.kotatsu.list.ui.model.MangaListModel
 import org.koitharu.kotatsu.list.ui.model.ModernCoverContext
+import org.koitharu.kotatsu.list.ui.model.ModernCoverReadingState
 import org.koitharu.kotatsu.list.ui.model.ModernCoverState
 import org.koitharu.kotatsu.list.ui.size.ItemSizeResolver
 import org.koitharu.kotatsu.parsers.model.Manga
@@ -68,6 +78,7 @@ import org.koitharu.kotatsu.core.prefs.MiyorareFavouritesCardBorderStyle as Bord
 internal object ModernCoverRuntimeChecks {
 	fun projectionAndRecycling(context: Context) {
 		val themed = ContextThemeWrapper(context, R.style.Theme_Kotatsu)
+		checkOverlayReuse(themed)
 		val cover = FavouriteCoverOverlayView(themed)
 		val model = model().copy(manga = model().manga.copy(source = LocalMangaSource), counter = 78,
 			isPinned = true, isLocalSource = true, languageLabel = "JA", showContinueReading = true, unreadCount = 115)
@@ -122,6 +133,71 @@ internal object ModernCoverRuntimeChecks {
 		assertFalse(cover.findViewById<View>(R.id.cover_chapter_counter).isVisible)
 		assertNull(cover.contentDescription)
 		assertFalse(cover.titleView.contentDescription.toString().contains("78"))
+	}
+
+	private fun checkOverlayReuse(context: Context) {
+		val prefs = PreferenceManager.getDefaultSharedPreferences(context.applicationContext)
+		val border = MiyorareAppearance.KEY_FAVOURITES_CARD_BORDER_STYLE
+		val preset = MiyorareAppearance.KEY_THEME_PRESET
+		val keys = listOf(border, preset, SurfaceStyles.KEY, MiyorareAppearance.KEY_DESIGN_STYLE,
+			MiyorareAppearance.KEY_CUSTOM_ACCENT, MiyorareAppearance.KEY_MODERN_PALETTE_SOURCE)
+		val before = keys.associateWith { prefs.getString(it, null) }
+		val sync = MiyorareAppearance.KEY_CUSTOM_BACKGROUND_COLOR_SYNC
+		val previousSync = if (prefs.contains(sync)) prefs.getBoolean(sync, true) else null
+		try {
+			prefs.edit().putString(MiyorareAppearance.KEY_DESIGN_STYLE, MiyorareDesignStyle.MODERN.name)
+				.putString(MiyorareAppearance.KEY_MODERN_PALETTE_SOURCE, MiyorareModernPaletteSource.MATCH_THEME.name)
+				.putString(MiyorareAppearance.KEY_CUSTOM_ACCENT, "#FF0000").putBoolean(sync, false)
+				.putString(preset, MiyorareThemePreset.CUSTOM.name).putString(border, Border.DEFAULT.name)
+				.putString(SurfaceStyles.KEY, SurfaceStyles().encode()).apply()
+			val cover = FavouriteCoverOverlayView(context)
+			val views = listOf(R.id.cover_unread, R.id.cover_unread_number, R.id.cover_caught_up,
+				R.id.cover_chapter_counter, R.id.cover_permanent_status, R.id.cover_library, R.id.cover_downloaded,
+				R.id.cover_pinned, R.id.cover_metadata, R.id.cover_local, R.id.cover_language, R.id.cover_continue)
+				.map { cover.findViewById<View>(it) }
+			val initial = ModernCoverState.from(model().copy(unreadCount = 1, showContinueReading = true), ModernCoverContext.COLLECTION)
+			val changed = initial.copy(title = "Other title", unreadCount = 999, readingState = ModernCoverReadingState.IN_PROGRESS,
+				isFavorite = true, isSaved = true, isPinned = true, isLocalSource = true, languageLabel = "EN")
+			var clicks = 0
+			fun render(state: ModernCoverState, height: Int = 344): List<Drawable> {
+				cover.bind(state) { clicks++ }
+				layout(cover, 194, height)
+				return views.map { checkNotNull(it.background) }
+			}
+			val red = checkNotNull(context.miyorareViewPaletteFromPreferences())
+			assertEquals(MiyorareThemePreset.CUSTOM, red.preset)
+			assertEquals(Color.RED, red.customAccentIdentity)
+			var last = render(initial)
+			fun checkBackgrounds(reuse: Boolean, state: ModernCoverState = changed, height: Int = 344) {
+				val next = render(state, height)
+				for (i in views.indices) assertEquals("Background ${views[i].id}", reuse, last[i] === next[i])
+				last = next
+			}
+			checkBackgrounds(true, initial.copy(title = "New title"))
+			checkBackgrounds(true)
+			val number = cover.findViewById<TextView>(R.id.cover_unread_number)
+			assertEquals(context.getColor(R.color.cover_reading_in_progress), (number.background as GradientDrawable).color?.defaultColor)
+			assertTrue(number.width >= number.paint.measureText("999"))
+			cover.bind(changed) { clicks += 10 }
+			assertTrue(cover.findViewById<View>(R.id.cover_continue).performClick())
+			assertEquals(10, clicks)
+			prefs.edit().putString(preset, MiyorareThemePreset.EMERALD.name).apply()
+			assertEquals(MiyorareThemePreset.EMERALD, context.miyorareViewPaletteFromPreferences()?.preset)
+			checkBackgrounds(false)
+			assertEquals(context.getColor(R.color.cover_reading_in_progress), (number.background as GradientDrawable).color?.defaultColor)
+			checkBackgrounds(true)
+			prefs.edit().putString(border, Border.SHADOWBOX.name).apply()
+			checkBackgrounds(false)
+			prefs.edit().putString(SurfaceStyles.KEY, SurfaceStyles(economy = true, reduceMotion = true).preset(SurfacePreset.FULL).encode()).apply()
+			checkBackgrounds(false)
+			checkBackgrounds(false, height = 345)
+			checkBackgrounds(true, height = 345)
+		} finally {
+			val restore = prefs.edit()
+			for ((key, value) in before) restore.putString(key, value)
+			if (previousSync == null) restore.remove(sync) else restore.putBoolean(sync, previousSync)
+			restore.apply()
+		}
 	}
 
 	fun counterCompactionAndThemes(context: Context) {
@@ -347,6 +423,7 @@ internal object ModernCoverRuntimeChecks {
 			activity.intent.putExtra(EXTRA_FAVOURITE_SPACE, FavouriteSpace.NORMAL.dbValue)
 			preferences.edit().putString(MiyorareAppearance.KEY_DESIGN_STYLE, MiyorareDesignStyle.MODERN.name).apply()
 			checkBookGridBorders(themed)
+			checkMetadataLayout(themed)
 			checkMotionVisibility(activity)
 			checkRimPixels()
 		} finally {
@@ -356,6 +433,48 @@ internal object ModernCoverRuntimeChecks {
 				if (oldStyle == null) remove(MiyorareAppearance.KEY_DESIGN_STYLE) else putString(MiyorareAppearance.KEY_DESIGN_STYLE, oldStyle)
 			}.commit()
 		}
+	}
+
+	private fun checkMetadataLayout(context: Context) {
+		val grid = RecyclerView(context)
+		val manager = FitHeightGridLayoutManager(context, 3).apply { preserveRowAtTopPadding = true }
+		val cards = gridAdapter(context, ModernCoverContext.COLLECTION, normal = true)
+		val pending = (1L..64L).map { id ->
+			model().copy(manga = model().manga.copy(id = id), readingMetadataPending = true)
+		}
+		cards.items = pending
+		grid.layoutManager = manager
+		grid.adapter = cards
+		cards.registerAdapterDataObserver(GridMetadataObserver(grid))
+		layout(grid, 390, 620)
+		val visible = grid.children.toList()
+		assertTrue(visible.size in 3..30)
+		assertTrue(manager.supportsPredictiveItemAnimations())
+		var extra = 0
+		grid.addOnChildAttachStateChangeListener(object : RecyclerView.OnChildAttachStateChangeListener {
+			override fun onChildViewAttachedToWindow(view: View) {
+				if (view !in visible) extra++
+			}
+			override fun onChildViewDetachedFromWindow(view: View) = Unit
+		})
+		val updated = pending.map { it.copy(readingMetadataPending = false, unreadCount = 3, counter = 3, isSaved = true) }
+		val payload = checkNotNull(updated.first().getChangePayload(pending.first()))
+		cards.items = updated
+		cards.notifyItemRangeChanged(0, updated.size, payload)
+		assertFalse(manager.supportsPredictiveItemAnimations())
+		layout(grid, 390, 620)
+		assertEquals("No speculative rows for a badge refresh", 0, extra)
+		assertEquals(visible, grid.children.toList())
+		assertTrue(manager.supportsPredictiveItemAnimations())
+		for (card in visible) {
+			assertEquals("3", card.findViewById<TextView>(R.id.cover_unread_number).text.toString())
+			assertTrue(card.findViewById<View>(R.id.cover_downloaded).isVisible)
+		}
+		cards.notifyItemChanged(0, payload)
+		cards.notifyItemChanged(1)
+		cards.notifyItemChanged(2, payload)
+		assertTrue("A full change wins over coalesced metadata", manager.supportsPredictiveItemAnimations())
+		grid.adapter = null
 	}
 
 	// Reuse one real holder across both content types, changes of style and late Coil callbacks.

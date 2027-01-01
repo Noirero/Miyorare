@@ -64,11 +64,15 @@ class BackupScaleIntegrityRegressionTest {
 		val models = source("org/koitharu/kotatsu/backup/local/data/model/BackupModels.kt")
 		val dao = source("org/koitharu/kotatsu/readerjourney/data/ReaderJourneyDao.kt")
 
-		assertTrue(backup.contains("output.writeReaderJourney()"))
+		assertTrue(backup.contains("output.writeReaderJourney(exportLegacyJourney)"))
+		assertTrue(backup.contains("valnormal=dao.normalAwardsForExport()"))
+		assertTrue(backup.contains("check(exportLegacyJourney?.invoke()==true)"))
+		assertTrue(backup.contains("if(!item.verifiedNormal&&!restoreLegacy)continue"))
 		assertTrue(backup.contains("READER_JOURNEY_ENTRY=\"reader_journey\""))
 		assertTrue(backup.contains("BackupSection.STATSinsections"))
-		assertTrue(backup.contains("getReaderJourneyDao().mergeChapterAward(item.toEntity())"))
-		assertTrue(backup.contains("getReaderJourneyDao().rebuildProfileFromLedger()"))
+		assertTrue(backup.contains("dao.mergeChapterAwards(chapters.map{it.toEntity()})"))
+		assertTrue(backup.contains("dao.rebuildProfileFromLedger(carry)"))
+		assertTrue(backup.contains("require(legacy.carriedXpin0..Long.MAX_VALUE/2)"))
 		assertTrue(models.contains("classReaderJourneyBackup("))
 		assertTrue(dao.contains("awardedXp=maxOf(local.awardedXp,remote.awardedXp)"))
 		assertTrue(dao.contains("completionCount=maxOf(local.completionCount,remote.completionCount)"))
@@ -79,7 +83,7 @@ class BackupScaleIntegrityRegressionTest {
 	fun `private backup and restore stay streaming`() {
 		val backup = source("org/koitharu/kotatsu/backup/local/data/LocalBackupRepository.kt")
 		val restore = backup
-			.substringAfter("privatesuspendfunrestorePrivateFavourites(input:InputStream):CompositeResult")
+			.substringAfter("privatesuspendfunrestorePrivateFavourites(")
 			.substringBefore("privatesuspendfunrestorePrivateFavouriteBatch")
 
 		assertTrue(backup.contains("output.writePrivateFavourites()"))

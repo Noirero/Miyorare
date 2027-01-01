@@ -489,7 +489,7 @@
     <string name="download_chapter_progress">Chapter %1$d/%2$d</string>
     <string name="download_page_progress">Page %1$d/%2$d</string>
     <string name="private_download_notification_details">Show Private download details in notifications</string>
-    <string name="private_download_notification_details_summary">Show titles, covers, chapter/page progress, and download status for Private favourites in Android notifications</string>
+    <string name="private_download_notification_details_summary">Show titles, covers, chapter and page progress, and download status. Depending on your device settings, these details may appear on the lock screen.</string>
     <string name="incognito_mode">Incognito mode</string>
     <string name="no_chapters">No chapters</string>
     <string name="automatic_scroll">Automatic scroll</string>
@@ -528,6 +528,9 @@
     <string name="theme_name_lime">Remon</string>
     <string name="theme_name_amber">Amber</string>
     <string name="theme_name_sky">Sky</string>
+    <string name="theme_name_monochrome">Monochrome</string>
+    <string name="theme_name_blood_eclipse">Blood Eclipse</string>
+    <string name="theme_name_ocean_trench">Ocean Trench</string>
     <string name="theme_name_asuka">Asuka</string>
     <string name="theme_name_mion">Mion</string>
     <string name="theme_name_rikka">Rikka</string>
@@ -1694,4 +1697,5 @@
     <string name="manga_details_style_sample_range">1–16 · 0/16 read</string>
     <string name="manga_details_style_sample_author">Mira Vale</string>
     <string name="reader_empty_chapter">No pages were found in this chapter.</string>
+    <string name="favourites_shelf_save_failed">Could not save the shelf filter. The previous filter is still active.</string>
 </resources>

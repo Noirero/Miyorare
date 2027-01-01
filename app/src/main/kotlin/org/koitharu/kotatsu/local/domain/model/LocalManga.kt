@@ -14,6 +14,7 @@ data class LocalManga(
 	val manga: Manga,
 	val file: File = manga.url.toUri().toFile(),
 	val exhentaiContentVersion: ExhentaiContentVersion? = null,
+	val isEpubCollection: Boolean = false,
 ) {
 
 	var createdAt: Long = -1L

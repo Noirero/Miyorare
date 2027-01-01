@@ -4,8 +4,16 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 
 class ListSortOrderTest {
+
+	@Test
+	fun newChaptersUseTheListSpaceEvenForSharedTitles() {
+		val order = ListSortOrder.Type.NEW_CHAPTERS.toSortOrder(isAscending = false)
+		assertTrue("space = 0" in orderBy(order))
+		assertTrue("space = 1" in order.toOrderBy("a", "b", "c", FavouriteSpace.PRIVATE))
+	}
 
 	@Test
 	fun everyTypeHasBothDirections() {

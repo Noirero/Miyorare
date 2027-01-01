@@ -17,6 +17,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -56,6 +58,7 @@ import java.util.Date
 class RestoreDialogFragment : ComposeAlertDialogFragment() {
 
 	private val viewModel: RestoreViewModel by viewModels()
+	private var restoreLegacy by mutableStateOf(false)
 
 	override fun onCreate(savedInstanceState: Bundle?) {
 		super.onCreate(savedInstanceState)
@@ -71,12 +74,11 @@ class RestoreDialogFragment : ComposeAlertDialogFragment() {
 	override fun Content() {
 		val isLoading by viewModel.isLoading.collectAsState()
 		val entries by viewModel.availableEntries.collectAsState()
+		val includesStats = entries.any { it.section == BackupSection.STATS && it.isChecked }
 		val needsHistory = entries.any { it.section == BackupSection.STATS && it.isChecked } &&
 			entries.none { it.section == BackupSection.HISTORY && it.isChecked }
 		var confirmWithoutHistory by rememberSaveable { mutableStateOf(false) }
 		val backupDate by viewModel.backupDate.collectAsState()
-		val hasPrivateFavourites by viewModel.hasPrivateFavourites.collectAsState()
-		val restorePrivateFavourites by viewModel.restorePrivateFavourites.collectAsState()
 		val subtitle = when {
 			isLoading -> stringResource(R.string.processing_)
 			backupDate != null -> formatBackupDate(backupDate!!)
@@ -107,16 +109,19 @@ class RestoreDialogFragment : ComposeAlertDialogFragment() {
 							checked = item.isChecked,
 							enabled = item.isEnabled,
 							title = stringResource(item.titleResId),
-							onClick = { viewModel.onItemClick(item) },
+							onClick = {
+								if (item.section == BackupSection.STATS) restoreLegacy = false
+								viewModel.onItemClick(item)
+							},
 						)
 					}
-					if (hasPrivateFavourites) {
+					if (includesStats) {
 						RestoreOptionRow(
-							checked = restorePrivateFavourites,
+							checked = restoreLegacy,
 							enabled = true,
-							title = stringResource(R.string.private_favourites_restore),
-							summary = stringResource(R.string.private_favourites_restore_summary),
-							onClick = { viewModel.setRestorePrivateFavourites(!restorePrivateFavourites) },
+							title = stringResource(R.string.journey_legacy_restore),
+							summary = stringResource(R.string.journey_legacy_restore_warning),
+							onClick = { restoreLegacy = !restoreLegacy },
 						)
 					}
 				}
@@ -125,7 +130,7 @@ class RestoreDialogFragment : ComposeAlertDialogFragment() {
 			ExpressivePillButton(
 				text = stringResource(R.string.restore_backup),
 				primary = true,
-				enabled = !isLoading && (entries.any { it.isChecked } || restorePrivateFavourites),
+				enabled = !isLoading && entries.any { it.isChecked },
 			) {
 				val selected = viewModel.getCheckedSections()
 				if (needsHistory) {
@@ -184,6 +189,11 @@ class RestoreDialogFragment : ComposeAlertDialogFragment() {
 			Checkbox(
 				checked = checked,
 				enabled = enabled,
+				colors = CheckboxDefaults.colors(
+					checkedColor = MaterialTheme.colorScheme.backupChoiceColor(true),
+					uncheckedColor = MaterialTheme.colorScheme.backupChoiceColor(false),
+					checkmarkColor = MaterialTheme.colorScheme.onPrimary,
+				),
 				onCheckedChange = { onClick() },
 			)
 			Spacer(Modifier.size(8.dp))
@@ -211,7 +221,8 @@ class RestoreDialogFragment : ComposeAlertDialogFragment() {
 	private fun startRestore(selected: Set<BackupSection>) {
 		val ctx = context ?: return
 		val started = viewModel.uri?.let { uri ->
-			RestoreService.start(ctx, uri, selected, viewModel.shouldRestorePrivateFavourites())
+			RestoreService.start(ctx, uri, selected,
+				restoreLegacyJourney = restoreLegacy && BackupSection.STATS in selected)
 		} == true
 		Toast.makeText(ctx, if (started) R.string.restoring_backup else R.string.error_occurred, Toast.LENGTH_SHORT).show()
 		dismiss()
@@ -244,3 +255,5 @@ class RestoreDialogFragment : ComposeAlertDialogFragment() {
 		}
 	}
 }
+
+internal fun ColorScheme.backupChoiceColor(checked: Boolean) = if (checked) primary else onSurfaceVariant

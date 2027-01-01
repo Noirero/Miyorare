@@ -9,6 +9,7 @@ import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -16,16 +17,18 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.catch
-import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.withIndex
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.plus
 import kotlinx.coroutines.withContext
@@ -54,11 +57,13 @@ import org.koitharu.kotatsu.favourites.data.EXTRA_FAVOURITE_SPACE
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.favourites.domain.DOWNLOADED_FAVOURITES_CATEGORY_ID
 import org.koitharu.kotatsu.favourites.domain.DownloadedContentClassifier
-import org.koitharu.kotatsu.favourites.domain.DownloadedFavouritesSortPreferences
+import org.koitharu.kotatsu.favourites.domain.FavouriteNavigationPreferences
 import org.koitharu.kotatsu.favourites.domain.FavoritesListQuickFilter
 import org.koitharu.kotatsu.favourites.domain.FavouriteContentType
 import org.koitharu.kotatsu.favourites.domain.FavouriteContentTypeStore
+import org.koitharu.kotatsu.favourites.domain.FavouriteContextSearch
 import org.koitharu.kotatsu.favourites.domain.FavouriteDisplayPreferences
+import org.koitharu.kotatsu.favourites.domain.FavouriteShelfFilter
 import org.koitharu.kotatsu.favourites.domain.FavouriteListLoadingMode
 import org.koitharu.kotatsu.favourites.domain.FavouriteSourceFilterStore
 import org.koitharu.kotatsu.favourites.domain.FavouriteUnreadCounter
@@ -69,12 +74,17 @@ import org.koitharu.kotatsu.favourites.domain.LibraryDuplicateScanUseCase
 import org.koitharu.kotatsu.favourites.domain.PRIVATE_COMPLETED_CATEGORY_ID
 import org.koitharu.kotatsu.favourites.domain.PRIVATE_IN_PROGRESS_CATEGORY_ID
 import org.koitharu.kotatsu.favourites.domain.debounceFavouritesSearch
+import org.koitharu.kotatsu.favourites.domain.groupedIds
+import org.koitharu.kotatsu.favourites.domain.groupsInScope
+import org.koitharu.kotatsu.favourites.domain.matchingGroupCards
 import org.koitharu.kotatsu.favourites.groups.domain.LibraryGroup
 import org.koitharu.kotatsu.favourites.groups.domain.LibraryGroupAddResult
 import org.koitharu.kotatsu.favourites.groups.domain.LibraryGroupsRepository
 import org.koitharu.kotatsu.favourites.groups.ui.LibraryGroupGridModel
 import org.koitharu.kotatsu.favourites.groups.ui.LibraryGroupListModel
+import org.koitharu.kotatsu.favourites.groups.ui.ScrollScope
 import org.koitharu.kotatsu.favourites.groups.ui.LibraryGroupManageItem
+import org.koitharu.kotatsu.favourites.ui.FavouritesActivity
 import org.koitharu.kotatsu.favourites.ui.container.FavouritesContainerFragment
 import org.koitharu.kotatsu.favourites.ui.list.FavouritesListFragment.Companion.NO_ID
 import org.koitharu.kotatsu.history.domain.MarkAsReadUseCase
@@ -83,6 +93,7 @@ import org.koitharu.kotatsu.list.domain.ListSortOrder
 import org.koitharu.kotatsu.list.domain.MangaListMapper
 import org.koitharu.kotatsu.list.domain.QuickFilterListener
 import org.koitharu.kotatsu.list.ui.MangaListViewModel
+import org.koitharu.kotatsu.list.ui.model.ButtonFooter
 import org.koitharu.kotatsu.list.ui.model.EmptyState
 import org.koitharu.kotatsu.list.ui.model.ListHeader
 import org.koitharu.kotatsu.list.ui.model.ListModel
@@ -107,7 +118,7 @@ private const val PAGE_SIZE = 64
 private const val DOWNLOADED_REINDEX_THROTTLE_MS = 5 * 60_000L
 
 @Volatile
-private var lastDownloadedReindexAtElapsedRealtime = 0L
+private var lastDownloadedReindexAtElapsedRealtime = -DOWNLOADED_REINDEX_THROTTLE_MS
 private const val PAGINATION_MEDIUM_THRESHOLD = 512
 private const val PAGINATION_LARGE_THRESHOLD = 2048
 private const val DATABASE_WINDOW_INITIAL = PAGE_SIZE
@@ -145,7 +156,7 @@ class FavouritesListViewModel @Inject constructor(
 	private val unreadCounter: FavouriteUnreadCounter,
 	private val sourceFilterStore: FavouriteSourceFilterStore,
 	private val detailsNavigationCache: DetailsNavigationCache,
-	private val downloadedSortPreferences: DownloadedFavouritesSortPreferences,
+	private val navigation: FavouriteNavigationPreferences,
 	private val libraryGroupsRepository: LibraryGroupsRepository,
 	private val libraryDuplicateScanUseCase: LibraryDuplicateScanUseCase,
 	private val setSelection: org.koitharu.kotatsu.favourites.domain.FavouriteSetSelectionStore,
@@ -156,17 +167,25 @@ class FavouritesListViewModel @Inject constructor(
 	val favouriteSpace: FavouriteSpace = FavouriteSpace.fromArgument(
 		savedStateHandle[EXTRA_FAVOURITE_SPACE] ?: FavouriteSpace.NORMAL.dbValue,
 	)
-	private val activeSetCategoryIds: StateFlow<List<Long>?> = if (categoryId == NO_ID) setSelection.observe(favouriteSpace, contentTypeStore.selectedType(favouriteSpace))
+	private val isContextSearch = savedStateHandle.contains(FavouriteContextSearch.EXTRA) ||
+		savedStateHandle.get<Boolean>(FavouriteContextSearch.REQUESTED) == true
+	internal val transferType get() = shelfType.value
+	private val shelfType = if (!isContextSearch) contentTypeStore.selectedType(favouriteSpace) else {
+		val requested = if (savedStateHandle.get<Boolean>(FavouritesActivity.EXTRA_CONTEXT_SEARCH_NOVEL) == true) {
+			FavouriteContentType.NOVEL
+		} else FavouriteContentType.MANGA
+		val filter = contentTypeStore.shelfFilter(favouriteSpace)
+		filter.map { it.fixedType ?: requested }
+			.stateIn(viewModelScope, SharingStarted.Eagerly, filter.value.fixedType ?: requested)
+	}
+	private val activeSetCategoryIds: StateFlow<List<Long>?> = if (categoryId <= NO_ID) setSelection.observe(favouriteSpace, shelfType)
 		.flatMapLatest { set ->
-			combine(repository.observeCategoriesForLibrary(set.setId, favouriteSpace), contentTypeStore.selectedType(favouriteSpace), contentTypeStore.novelCategoryIds) { categories, type, _ ->
+			combine(repository.observeCategoriesForLibrary(set.setId, favouriteSpace), shelfType, contentTypeStore.novelCategoryIds) { categories, type, _ ->
 				categories.filter { contentTypeStore.isCategoryForType(it.id, type) }.map { it.id }
 			}
-		}.stateIn(viewModelScope, SharingStarted.Eagerly, null) else MutableStateFlow(emptyList())
+		}.stateIn(viewModelScope, SharingStarted.WhileSubscribed(replayExpirationMillis = 0), null) else MutableStateFlow(listOf(categoryId))
 
 	private val isDownloadedShelf = categoryId == DOWNLOADED_FAVOURITES_CATEGORY_ID
-
-	/** True when this page is the virtual Downloaded shelf; used by the fragment's empty-state action. */
-	val isDownloadedShelfCategory: Boolean get() = isDownloadedShelf
 	private val usesIndexedDownloadedShelf = isDownloadedShelf && favouriteSpace == FavouriteSpace.NORMAL
 	private val isLocalShelf = categoryId == LOCAL_FAVOURITES_CATEGORY_ID
 	private val usesSpaceScopedDownloadStatus = !isLocalShelf
@@ -183,7 +202,7 @@ class FavouritesListViewModel @Inject constructor(
 	} else {
 		0L
 	}
-	private val quickFilter = quickFilterFactory.create(categoryId, favouriteSpace)
+	private val quickFilter = quickFilterFactory.create(categoryId, favouriteSpace, shelfType)
 	private val sourceFilterState = sourceFilterStore.state(favouriteSpace)
 	private val refreshTrigger = MutableStateFlow(Any())
 	private val similarTitleScanState = MutableStateFlow<SimilarTitleScanState?>(null)
@@ -198,11 +217,18 @@ class FavouritesListViewModel @Inject constructor(
 	private val effectiveListLimit = limit
 	private val effectiveDatabaseWindow = databaseWindow
 	private val fromBottom = MutableStateFlow(false)
+	internal val pagingFromBottom get() = fromBottom.value
+	private val append = PageAppend()
 	private val isPaginationReady = AtomicBoolean(false)
 	private var lastSortOrder: ListSortOrder? = null
 	private var lastFilters: Set<ListFilterOption>? = null
 	private var lastContentType: FavouriteContentType? = null
-	private var lastSearchQuery = FavouritesContainerFragment.searchQuery.value.trim()
+	private val rawSearchQuery: StateFlow<String?> = if (isContextSearch) {
+		val handle = savedStateHandle.get<String>(FavouriteContextSearch.EXTRA)
+		MutableStateFlow(handle?.let { FavouriteContextSearch.requests.take(favouriteSpace, it) }?.takeIf(String::isNotBlank))
+	} else FavouritesContainerFragment.queryFor(favouriteSpace)
+	val isContextSearchExpired = isContextSearch && rawSearchQuery.value == null
+	private var lastSearchQuery = rawSearchQuery.value?.trim()
 	private val emptyCardSnapshot = FavouriteUnreadCounter.Snapshot(emptyMap(), emptyMap())
 	private val cardEnrichment = MutableStateFlow<CardEnrichment?>(null)
 	private val cardEnrichmentRevision = AtomicLong()
@@ -210,41 +236,56 @@ class FavouritesListViewModel @Inject constructor(
 	private val cardEnrichmentGate = Any()
 	private var pendingCardEnrichmentRequest: CardEnrichmentRequest<CardEnrichmentKey>? = null
 	private var cardEnrichmentJob: Job? = null
+	private val viewportChanges = Channel<Unit>(Channel.CONFLATED)
+	@Volatile private var visibleCards: List<Long>? = null
+	@Volatile internal var hasDeferredMetadata = false
+		private set
+	private var deferredIds = hashSetOf<Long>()
+	private var requestedKey: CardEnrichmentKey? = null
 	private val listWorkScope = FavouritesListWorkScope {
 		synchronized(cardEnrichmentGate) {
 			cardEnrichmentJob = null
 			pendingCardEnrichmentRequest = null
+			requestedKey = null
+			// Keep the published list intact. Recheck retained IDs as they enter the viewport.
+			deferRetainedCards()
 		}
 	}
 
-	private val libraryGroups = libraryGroupsRepository.observeGroups(favouriteSpace).stateIn(
-		viewModelScope + Dispatchers.Default,
-		SharingStarted.Eagerly,
-		emptyList(),
-	)
+	private val libraryGroups = MutableStateFlow<List<LibraryGroup>>(emptyList())
 
-	init {
+	private var opened = false
+
+	private fun onFirstExposure() {
 		if (isDownloadedShelf) onDownloadedShelfOpened()
 		viewModelScope.launch(Dispatchers.Default) {
 			libraryGroupsRepository.repairInvalidGroups(favouriteSpace)
 		}
-		viewModelScope.launch(Dispatchers.Default) {
-			merge(
-				repository.observeDownloadedChanges(),
-				localStorageChanges,
-				LocalMangaIndex.rebuildEvents,
-			).collect {
-				// Concrete events can update an existing artifact without changing an index row.
-				// Preserve last-known verified statuses during revalidation, including unrelated downloads.
-				// The new revision refreshes the entire visible batch before publishing updated ownership.
-				invalidateCardEnrichment()
-				refreshTrigger.value = Any()
+	}
+
+	private fun deferRetainedCards() {
+		deferredIds = cardEnrichment.value?.key?.ids.orEmpty().toHashSet()
+		hasDeferredMetadata = deferredIds.isNotEmpty()
+	}
+
+	// Subscribe before the first query so an index write cannot fall between the read and registration.
+	// Room emits once on registration. Subsequent events can also change a file without changing its row.
+	private val downloadChanges = merge(
+		repository.observeDownloadedChanges(), localStorageChanges, LocalMangaIndex.rebuildEvents,
+	).withIndex().onEach { if (it.index > 0) invalidateCardEnrichment() }
+
+	private fun observeViewport() {
+		listWorkScope.launch(Dispatchers.Default) {
+			for (change in viewportChanges) {
+				synchronized(cardEnrichmentGate) {
+					if (hasDeferredMetadata) requestedKey?.let(::scheduleCardEnrichment)
+				}
 			}
 		}
 	}
 
-	private val rawSearchQuery = FavouritesContainerFragment.searchQuery
 	private val searchQuery = rawSearchQuery
+		.filterNotNull()
 		.debounceFavouritesSearch()
 		.onEach { query ->
 			if (query != lastSearchQuery) {
@@ -260,15 +301,15 @@ class FavouritesListViewModel @Inject constructor(
 		)
 
 	private val activeDisplayOptions = combine(
-		contentTypeStore.selectedType,
-		displayPreferences.state,
+		shelfType,
+		displayPreferences.state(favouriteSpace),
 	) { type, state -> state.getValue(type) }.distinctUntilChanged()
 
 	private val displayState = combine(
-		searchQuery,
-		contentTypeStore.selectedType,
+		searchQuery.filterNotNull(),
+		shelfType,
 		effectiveListLimit,
-		displayPreferences.state,
+		displayPreferences.state(favouriteSpace),
 		fromBottom,
 	) { query, type, pageLimit, preferences, bottom ->
 		DisplayState(query, type, pageLimit, preferences.getValue(type), bottom)
@@ -280,7 +321,7 @@ class FavouritesListViewModel @Inject constructor(
 
 	private val effectiveFilters = combine(
 		quickFilter.appliedOptions,
-		contentTypeStore.selectedType,
+		shelfType,
 		sourceFilterState,
 	) { localFilters, type, sourceSelections ->
 		mergeSourceFilters(
@@ -288,34 +329,42 @@ class FavouritesListViewModel @Inject constructor(
 			type = type,
 			sourceSelections = if (isLocalShelf) emptyMap() else sourceSelections,
 		)
-	}.stateIn(
+	}.combineWithSettings().stateIn(
 		viewModelScope + Dispatchers.Default,
 		SharingStarted.Eagerly,
 		mergeSourceFilters(
-			localFilters = quickFilter.appliedOptions.value,
-			type = contentTypeStore.selectedType.value,
+			localFilters = if (settings.isNsfwContentDisabled) {
+				quickFilter.appliedOptions.value + ListFilterOption.SFW
+			} else quickFilter.appliedOptions.value,
+			type = shelfType.value,
 			sourceSelections = if (isLocalShelf) emptyMap() else sourceFilterState.value,
 		),
 	)
 
+	internal fun scrollScope(): ScrollScope? {
+		if (isContextSearch || !rawSearchQuery.value.isNullOrBlank() || fromBottom.value || isSimilarTitleScanActive) return null
+		val group = effectiveFilters.value.filterIsInstance<ListFilterOption.Group>().firstOrNull()
+		return ScrollScope(favouriteSpace, categoryId, shelfType.value.name + "/" + (group?.name ?: "ALL"))
+	}
+
 	private val selectionContext = combine(
-		rawSearchQuery,
-		contentTypeStore.selectedType(favouriteSpace),
-		effectiveFilters.combineWithSettings(),
-		activeSetCategoryIds,
+		rawSearchQuery.filterNotNull(),
+		shelfType,
+		effectiveFilters,
+		activeSetCategoryIds.filterNotNull(),
 		similarTitleScanState,
 	) { query, type, filters, categoryIds, scan ->
-		SelectionContext(query.trim(), type, filters, categoryIds, scan)
+		SelectionContext(query.trim(), type, filters, categoryIds, scan.takeIf { type == FavouriteContentType.MANGA })
 	}.distinctUntilChanged()
 
-	internal val selectionContextChanges = selectionContext.map { Unit }
+	internal val selectionContextChanges = listWorkScope.observeWhileActive(selectionContext).distinctUntilChanged().map { Unit }
 
 	override val listMode: StateFlow<ListMode> = activeDisplayOptions
 		.map { it.listMode }
 		.stateIn(
 			viewModelScope + Dispatchers.Default,
 			SharingStarted.Eagerly,
-			displayPreferences.current(contentTypeStore.selectedType.value).listMode,
+			displayPreferences.current(shelfType.value, favouriteSpace).listMode,
 		)
 
 	override val gridScale: StateFlow<Float> = activeDisplayOptions
@@ -323,7 +372,7 @@ class FavouritesListViewModel @Inject constructor(
 		.stateIn(
 			viewModelScope + Dispatchers.Default,
 			SharingStarted.Eagerly,
-			displayPreferences.current(contentTypeStore.selectedType.value).gridSize / 100f,
+			displayPreferences.current(shelfType.value, favouriteSpace).gridSize / 100f,
 		)
 
 	override val gridColumns: StateFlow<Int?> = activeDisplayOptions
@@ -331,31 +380,24 @@ class FavouritesListViewModel @Inject constructor(
 		.stateIn(
 			viewModelScope + Dispatchers.Default,
 			SharingStarted.Eagerly,
-			displayPreferences.current(contentTypeStore.selectedType.value).gridColumns,
+			displayPreferences.current(shelfType.value, favouriteSpace).gridColumns,
 		)
 
 	val sortOrder: StateFlow<ListSortOrder?> = when (categoryId) {
 		DOWNLOADED_FAVOURITES_CATEGORY_ID,
 		LOCAL_FAVOURITES_CATEGORY_ID,
-		-> downloadedSortPreferences.state
-			.map { it as ListSortOrder? }
-			.stateIn(
-				viewModelScope + Dispatchers.Default,
-				SharingStarted.Eagerly,
-				downloadedSortPreferences.state.value,
-			)
+		-> navigation.downloadedOrder(favouriteSpace)
 		NO_ID, PRIVATE_IN_PROGRESS_CATEGORY_ID, PRIVATE_COMPLETED_CATEGORY_ID ->
-			settings.observeAsFlow(AppSettings.KEY_FAVORITES_ORDER) { allFavoritesSortOrder }
-				.map { it as ListSortOrder? }
-				.stateIn(
-					viewModelScope + Dispatchers.Default,
-					SharingStarted.Eagerly,
-					settings.allFavoritesSortOrder,
-				)
+			if (favouriteSpace == FavouriteSpace.PRIVATE) {
+				navigation.privateAllOrder
+			} else {
+				settings.observeAsFlow(AppSettings.KEY_FAVORITES_ORDER) { allFavoritesSortOrder }
+					.stateIn(viewModelScope + Dispatchers.Default, SharingStarted.Eagerly, settings.allFavoritesSortOrder)
+			}
 		else -> repository.observeCategory(categoryId, favouriteSpace)
 			.withErrorHandling()
 			.map { it?.order }
-			.stateIn(viewModelScope + Dispatchers.Default, SharingStarted.Eagerly, null)
+			.stateIn(viewModelScope + Dispatchers.Default, SharingStarted.WhileSubscribed(replayExpirationMillis = 0), null)
 	}
 
 	val pinnedIds: StateFlow<List<Long>> = settings.observeAsFlow(
@@ -374,17 +416,29 @@ class FavouritesListViewModel @Inject constructor(
 		settings.getPinnedFavourites(groupPinnedPreferenceId),
 	)
 
+	private val pageContext = combine(selectionContext, sortOrder.filterNotNull(), fromBottom) { selection, order, bottom ->
+		Triple(selection, order, bottom)
+	}.distinctUntilChanged().onEach { (selection, _, _) ->
+		isPaginationReady.set(false)
+		if (selection.scan != null) {
+			limit.value = PAGE_SIZE
+			databaseWindow.value = DATABASE_WINDOW_INITIAL
+		}
+	}
+
 	val isLibraryGroupingAvailable: Boolean
-		get() = settings.miyorareDesignStyle == MiyorareDesignStyle.MODERN &&
-			contentTypeStore.selectedType.value == FavouriteContentType.MANGA &&
+		get() = shelfType.value.supportsGroups &&
 			categoryId != DOWNLOADED_FAVOURITES_CATEGORY_ID &&
 			categoryId != LOCAL_FAVOURITES_CATEGORY_ID
 
 	val hasLibraryGroups: Boolean
 		get() = libraryGroups.value.isNotEmpty()
 
-	override val content = combine(
-		combine(observeFavorites(), libraryGroups, pinnedGroupIds) { items, groups, groupPins ->
+	override val content: StateFlow<List<ListModel>> = if (isContextSearchExpired) {
+		MutableStateFlow(listOf(EmptyState(0, R.string.favourite_search_expired, 0, R.string.back)))
+	} else combine(
+		combine(observeFavorites(), libraryGroupsRepository.observeGroups(favouriteSpace), pinnedGroupIds) { items, groups, groupPins ->
+			libraryGroups.value = groups
 			Triple(items, groups, groupPins)
 		},
 		combine(
@@ -400,10 +454,12 @@ class FavouritesListViewModel @Inject constructor(
 			displayAndCard to scan
 		},
 	) contentTransform@{ listGroupsAndPins, _, scalingTip, pinned, displayAndCardAndScan ->
-		val (list, allGroups, groupPins) = listGroupsAndPins
+		val (page, allGroups, groupPins) = listGroupsAndPins
+		val (list, filters, categoryIds, queryWindow, bottom) = page
 		val (displayAndCardEnrichment, scanState) = displayAndCardAndScan
 		val (display, currentCardEnrichment) = displayAndCardEnrichment
-		if (scanState != null) {
+		if (scanState != null && display.type == FavouriteContentType.MANGA) {
+			append.finish()
 			val scanned = searchMatcher.filter(scanState.mangas, display.query)
 			val enrichmentKey = cardEnrichmentKey(
 				display = display,
@@ -425,15 +481,7 @@ class FavouritesListViewModel @Inject constructor(
 				buttonStyle = ListHeader.ButtonStyle.OUTLINED,
 			)
 			if (scanned.isEmpty()) {
-				return@contentTransform listOf(
-					header,
-					EmptyState(
-						icon = R.drawable.ic_empty_favourites,
-						textPrimary = R.string.library_scan_none_title,
-						textSecondary = R.string.library_scan_none_message,
-						actionStringRes = R.string.library_scan_back_to_favourites,
-					),
-				)
+				return@contentTransform listOf(header, FavouriteEmptyReason.SIMILAR_TITLES.row())
 			}
 			val mapped = scanned.mapList(
 				display.options.listMode,
@@ -451,28 +499,26 @@ class FavouritesListViewModel @Inject constructor(
 			)
 			return@contentTransform listOf(header) + mapped
 		}
-		val filters = effectiveFilters.value
-		val wantNovel = display.type == FavouriteContentType.NOVEL
-		val categoryGroups = groupsForCurrentCategory(allGroups)
-		val activeGroups = if (isLibraryGroupingAvailable) {
-			if (ListFilterOption.SFW in filters) categoryGroups.filterNot { it.containsNsfw } else categoryGroups
+		val groupsOnly = ListFilterOption.Group.ONLY in filters
+		val ungrouped = ListFilterOption.Group.UNGROUPED in filters
+		val activeGroups = if (!ungrouped && display.type.supportsGroups && (groupsOnly || isLibraryGroupingAvailable)) {
+			allGroups.groupsInScope(favouriteSpace, categoryIds, ListFilterOption.SFW in filters)
 		} else {
 			emptyList()
 		}
 		val currentWindow = effectiveDatabaseWindow.value
-		val windowed = if (currentWindow == Int.MAX_VALUE || list.size <= currentWindow) {
-			list
-		} else {
-			list.take(currentWindow)
-		}
-		val candidates = if (display.fromBottom) windowed.asReversed() else windowed
+		// A new display limit can arrive before Room has emitted the corresponding window.
+		if (queryWindow != currentWindow || display.limit != limit.value ||
+			bottom != display.fromBottom || bottom != fromBottom.value
+		) return@contentTransform null
+		val candidates = if (list.size <= currentWindow) list else list.take(currentWindow)
 		val canonicalCandidates = separateLocalFromFavourites(candidates)
 		val hasDownloadedFilter = isDownloadedShelf || ListFilterOption.Downloaded in filters
 		val hasNotDownloadedFilter = filters.any {
 			it is ListFilterOption.Inverted && it.option == ListFilterOption.Downloaded
 		}
 		val filterDownloadedIds = when {
-			usesIndexedDownloadedShelf -> canonicalCandidates.mapTo(HashSet()) { it.id }
+			usesIndexedDownloadedShelf && !groupsOnly -> canonicalCandidates.mapTo(HashSet()) { it.id }
 			usesSpaceScopedDownloadStatus && (hasDownloadedFilter || hasNotDownloadedFilter) ->
 				downloadedContentClassifier.getKnownDownloadedIds(favouriteSpace, canonicalCandidates.map { it.id })
 			else -> null
@@ -483,14 +529,36 @@ class FavouritesListViewModel @Inject constructor(
 			hasNotDownloadedFilter -> canonicalCandidates.filterNot { it.id in filterDownloadedIds }
 			else -> canonicalCandidates
 		}
-		val typed = statusFiltered.filter { manga -> manga.isNovelContent == wantNovel }
-		val searched = searchWithLibraryGroups(typed, display.query, activeGroups)
-		maybeExpandDatabaseWindow(
-			loadedCount = candidates.size,
-			matchingCount = searched.size,
-			targetCount = display.limit,
-		)
-		val visible = searched.take(display.limit)
+		val excluded = if (ungrouped) allGroups.groupedIds(favouriteSpace) else emptySet()
+		val typed = statusFiltered.filter { manga -> display.type.includes(manga.isNovelContent) && manga.id !in excluded }
+		val searched = searchWithLibraryGroups(typed, display.query, activeGroups, bottom)
+		if (groupsOnly) {
+			val cards = activeGroups.matchingGroupCards(
+				matchingIds = searched.asSequence().map { it.id },
+				includePlacements = categoryId >= NO_ID && filters.all { it == ListFilterOption.SFW || it == ListFilterOption.Group.ONLY },
+				query = display.query.trim(),
+				pins = groupPins,
+				fromBottom = bottom,
+				limit = display.limit,
+			)
+			maybeExpandDatabaseWindow(candidates.size, cards.size, minOf(display.limit, activeGroups.size))
+			if (queryWindow == databaseWindow.value && display.limit == limit.value) {
+				append.finish()
+				isPaginationReady.set(cards.size >= display.limit && display.limit < activeGroups.size)
+			}
+			if (cards.isEmpty()) {
+				val message = if (display.type.supportsGroups) R.string.favorites_no_groups else R.string.favorites_no_novel_groups
+				return@contentTransform listOfNotNull(quickFilter.filterItem(filters), FavouriteEmptyReason.FILTERED.row(message))
+			}
+			val pinnedSet = groupPins.toSet()
+			return@contentTransform buildList<ListModel> {
+				quickFilter.filterItem(filters)?.let(::add)
+				cards.mapTo(this) { it.toUiModel(display.options, it.id in pinnedSet) }
+			}
+		}
+		val byMember = activeGroups.groupsByMember()
+		val visible = searched.takeGroupPage(display.limit, byMember, bottom) { it.id }
+		maybeExpandDatabaseWindow(candidates.size, visible.size, display.limit)
 		val enrichmentKey = cardEnrichmentKey(
 			display = display,
 			manga = visible,
@@ -515,7 +583,7 @@ class FavouritesListViewModel @Inject constructor(
             downloadedIds != null -> knownCardIds
             else -> emptySet()
         }
-		visible.mapList(
+		val rows = visible.mapList(
 			display.options.listMode,
 			filters,
 			pinned.takeIfDefaultState(filters),
@@ -528,20 +596,40 @@ class FavouritesListViewModel @Inject constructor(
 			downloadedIds,
 			knownCardIds,
 			knownDownloadedIds,
+			byMember,
 		)
-	}.distinctUntilChanged().onEach {
-		isPaginationReady.set(true)
-	}.catch {
+		// Completing a request is independent of whether DiffUtil has new cards to show.
+		if (display.limit == limit.value && queryWindow == databaseWindow.value) {
+			append.finish()
+			isPaginationReady.set(visible.size == display.limit)
+		}
+		rows
+	}.filterNotNull().combine(contentTypeStore.shelfFilter(favouriteSpace)) { rows, filter ->
+		if (filter == FavouriteShelfFilter.BOTH || rows.lastOrNull() !is EmptyState) rows else rows.map {
+			if (it !is EmptyState) return@map it
+			it.forShelf(filter)
+		}
+	}.let { append.observe(it, pageContext) }.distinctUntilChanged().catch {
 		emit(listOf(it.toErrorState(canRetry = true)))
-	}.let(listWorkScope::whileActive)
+	}.onStart { observeViewport() }.let(listWorkScope::whileActive)
 		.stateIn(viewModelScope + Dispatchers.Default, SharingStarted.Eagerly, listOf(LoadingState))
 
-	fun setWorkActive(active: Boolean) = listWorkScope.setActive(active)
-
-	/** Revalidate after returning from Reader/Details without discarding the last valid projection. */
-	fun refreshReadingStatusOnResume() {
-		invalidateCardEnrichment()
+	fun setWorkActive(active: Boolean) {
+		if (isContextSearchExpired) return
+		if (active && !opened) {
+			opened = true
+			onFirstExposure()
+		}
+		listWorkScope.setActive(active)
 	}
+
+	internal fun updateVisibleCards(ids: List<Long>) {
+		if (visibleCards == ids) return
+		visibleCards = ids
+		if (hasDeferredMetadata) viewportChanges.trySend(Unit)
+	}
+
+	fun retryPage(button: ButtonFooter) = append.retry(button)
 
 	override fun onRefresh() {
 		invalidateCardEnrichment()
@@ -551,24 +639,34 @@ class FavouritesListViewModel @Inject constructor(
 	override fun onRetry() = onRefresh()
 
 	/**
-	 * Downloaded shelf entries come from the persisted favourite_download_index, never from a
+	 * Downloaded shelf entries come from persisted indexes, never from a
 	 * filesystem scan during list rendering. If an index row was lost, the downloaded file is
 	 * invisible here even though it still exists on disk. Opening the shelf is a deliberate user
 	 * action, so it may trigger maintenance (throttled process-wide); the empty state's action
 	 * forces the same maintenance without the throttle. The shelf rescan runs the full download
 	 * maintenance — ownership repair and missing-folder reconciliation, the same work as the
-	 * Settings action — plus the local index rebuild, so both "rescans" have the same power.
+	 * Settings action — plus a local index rebuild only when its version requires one.
 	 * A folder deleted in a file manager is therefore noticed here; a renamed folder is still
 	 * treated as missing plus rediscovery, exactly as before.
 	 */
 	fun onDownloadedShelfOpened() {
 		val now = SystemClock.elapsedRealtime()
 		if (now - lastDownloadedReindexAtElapsedRealtime < DOWNLOADED_REINDEX_THROTTLE_MS) return
-		lastDownloadedReindexAtElapsedRealtime = now
 		rescanDownloadedShelf()
 	}
 
-	fun rescanDownloadedShelf() {
+	fun onEmptyActionClick(item: EmptyState) {
+		// Ignore a replaced row, but allow a loading or retry footer after it.
+		if (item !in content.value) return
+		when (item.reason as? FavouriteEmptyReason) {
+			FavouriteEmptyReason.FILTERED -> clearFilter()
+			FavouriteEmptyReason.DOWNLOADS -> rescanDownloadedShelf()
+			FavouriteEmptyReason.SIMILAR_TITLES -> exitSimilarTitleScanMode()
+			FavouriteEmptyReason.SEARCH, FavouriteEmptyReason.SHELF, null -> Unit
+		}
+	}
+
+	private fun rescanDownloadedShelf() {
 		lastDownloadedReindexAtElapsedRealtime = SystemClock.elapsedRealtime()
 		viewModelScope.launch(Dispatchers.IO) {
 			runCatchingCancellable {
@@ -584,7 +682,7 @@ class FavouritesListViewModel @Inject constructor(
 		if (option is ListFilterOption.Source) {
 			if (isLocalShelf) return
 			sourceFilterStore.set(
-				contentTypeStore.selectedType.value,
+				shelfType.value,
 				option.mangaSource.name,
 				isApplied,
 				favouriteSpace,
@@ -597,7 +695,7 @@ class FavouritesListViewModel @Inject constructor(
 	override fun toggleFilterOption(option: ListFilterOption) {
 		if (option is ListFilterOption.Source) {
 			if (isLocalShelf) return
-			val type = contentTypeStore.selectedType.value
+			val type = shelfType.value
 			val isSelected = option.mangaSource.name in sourceFilterState.value[type].orEmpty()
 			sourceFilterStore.set(type, option.mangaSource.name, !isSelected, favouriteSpace)
 		} else {
@@ -607,7 +705,7 @@ class FavouritesListViewModel @Inject constructor(
 
 	override fun clearFilter() {
 		quickFilter.clearFilter()
-		if (!isLocalShelf) sourceFilterStore.clear(contentTypeStore.selectedType.value, favouriteSpace)
+		if (!isLocalShelf) sourceFilterStore.clear(shelfType.value, favouriteSpace)
 	}
 
 	fun dismissScalingTip() {
@@ -615,13 +713,13 @@ class FavouritesListViewModel @Inject constructor(
 	}
 
 	val isSimilarTitleScanAvailable: Boolean
-		get() = contentTypeStore.selectedType.value == FavouriteContentType.MANGA &&
+		get() = shelfType.value == FavouriteContentType.MANGA &&
 			categoryId != DOWNLOADED_FAVOURITES_CATEGORY_ID &&
 			categoryId != LOCAL_FAVOURITES_CATEGORY_ID &&
 			(categoryId == NO_ID || categoryId > 0L)
 
 	val isSimilarTitleScanActive: Boolean
-		get() = similarTitleScanState.value != null
+		get() = isSimilarTitleScanAvailable && similarTitleScanState.value != null
 
 	suspend fun enterSimilarTitleScanMode(): Int = withContext(Dispatchers.Default) {
 		require(isSimilarTitleScanAvailable) { "Similar-title scan is unavailable for this shelf" }
@@ -709,6 +807,7 @@ class FavouritesListViewModel @Inject constructor(
 	}
 
 	suspend fun getAllSelectableIds(): Set<Long>? = withContext(Dispatchers.Default) {
+		if (isContextSearchExpired) return@withContext emptySet()
 		val scope = selectionContext.first()
 		val ids = if (scope.scan != null) {
 			searchMatcher.filter(scope.scan.mangas, scope.query).mapTo(LinkedHashSet()) { it.id }
@@ -718,15 +817,27 @@ class FavouritesListViewModel @Inject constructor(
 		ids.takeIf { selectionContext.first() == scope }
 	}
 
-	private suspend fun querySelectableIds(scope: SelectionContext): Set<Long> {
+	internal suspend fun categoryRefreshIds(): Set<Long>? = withContext(Dispatchers.Default) {
+		if (isContextSearch) return@withContext null
+		val scope = selectionContext.first()
+		// Refresh the category, including collapsed groups and pages beyond the viewport.
+		val filters = scope.filters.filterTo(mutableSetOf()) { it == ListFilterOption.SFW }
+		if (isDownloadedShelf) filters.add(ListFilterOption.Downloaded)
+		val ids = querySelectableIds(scope.copy(query = "", filters = filters, scan = null), includeGrouped = true)
+		ids.takeIf { selectionContext.first() == scope }
+	}
+
+	private suspend fun querySelectableIds(scope: SelectionContext, includeGrouped: Boolean = false): Set<Long> {
+		if (ListFilterOption.Group.ONLY in scope.filters) return emptySet()
+		val ungrouped = ListFilterOption.Group.UNGROUPED in scope.filters
+		val excluded = if (ungrouped) libraryGroupsRepository.observeGroups(favouriteSpace).first().groupedIds(favouriteSpace) else emptySet()
+		val filters = systemShelfFilters(scope.filters - ListFilterOption.Group.UNGROUPED)
 		if (usesIndexedDownloadedShelf) {
-			val wantNovel = scope.type == FavouriteContentType.NOVEL
-			val entries = repository.getDownloadedEntries(favouriteSpace, scope.filters)
-				.filter { MangaSource(it.source).isNovelSource == wantNovel }
+			val entries = repository.getDownloadedEntries(favouriteSpace, filters)
+				.filter { it.mangaId !in excluded && scope.type.includes(MangaSource(it.source).isNovelSource) }
 			return searchMatcher.matchingIds(entries, scope.query)
 		}
 		val order = sortOrder.filterNotNull().first()
-		val filters = systemShelfFilters(scope.filters)
 		val queryFilters = scopeDownloadStatusFilters(filters)
 		val allItems = when (categoryId) {
 			DOWNLOADED_FAVOURITES_CATEGORY_ID -> repository.observeAll(
@@ -781,9 +892,11 @@ class FavouritesListViewModel @Inject constructor(
 		} else {
 			canonicalItems
 		}
-		val wantNovel = scope.type == FavouriteContentType.NOVEL
-		val typed = scopedItems.filter { manga -> isNovelContent(manga) == wantNovel }
-		val groups = activeGroupsFor(filters)
+		val typed = scopedItems.filter { manga -> scope.type.includes(isNovelContent(manga)) && manga.id !in excluded }
+		if (includeGrouped) return typed.mapTo(LinkedHashSet()) { it.id }
+		val groups = if (!ungrouped && scope.type.supportsGroups && isLibraryGroupingAvailable) {
+			libraryGroups.value.groupsInScope(favouriteSpace, scope.categoryIds.orEmpty(), ListFilterOption.SFW in filters)
+		} else emptyList()
 		val matched = searchWithLibraryGroups(typed, scope.query, groups)
 		val hiddenGroupMembers = groups.flatMapTo(HashSet()) { it.memberIds }
 		return matched.mapNotNullTo(LinkedHashSet(matched.size)) {
@@ -810,7 +923,7 @@ class FavouritesListViewModel @Inject constructor(
 
 	fun markAsRead(items: Set<Manga>) {
 		launchLoadingJob(Dispatchers.Default) {
-			markAsReadUseCase(items)
+			markAsReadUseCase(items, favouriteSpace)
 			onRefresh()
 		}
 	}
@@ -838,7 +951,10 @@ class FavouritesListViewModel @Inject constructor(
 		}
 	}
 
+	internal val hasNextPage get() = isPaginationReady.get() || append.pending
+
 	fun requestMoreItems() {
+		if (append.pending) return
 		if (!isPaginationReady.compareAndSet(true, false)) return
 		val currentLimit = limit.value
 		val pageStep = if (loadingMode.value == FavouriteListLoadingMode.FULL) {
@@ -862,13 +978,12 @@ class FavouritesListViewModel @Inject constructor(
 			isPaginationReady.set(true)
 			return
 		}
+		append.start()
 		limit.value = nextLimit
 
 		// Keep only a small runway ahead of the visible models. This prevents a 6k+ library from being
 		// pulled into memory at once while still making fast flings much less likely to hit a dry end.
-		val preferredWindow = (nextLimit.toLong() + pageStep * 2L)
-			.coerceAtMost(Int.MAX_VALUE.toLong())
-			.toInt()
+		val preferredWindow = (nextLimit.toLong() + pageStep * 2L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
 		if (databaseWindow.value < preferredWindow) {
 			databaseWindow.value = preferredWindow
 		}
@@ -897,9 +1012,17 @@ class FavouritesListViewModel @Inject constructor(
 		items: List<Manga>,
 		query: String,
 		groups: List<LibraryGroup>,
+		fromBottom: Boolean = false,
 	): List<Manga> {
 		val searched = searchMatcher.filter(items, query)
 		if (query.isBlank() || groups.isEmpty()) return searched
+		if (fromBottom) {
+			val matches = searched.mapTo(HashSet()) { it.id }
+			for (group in groups) {
+				if (group.title.contains(query, ignoreCase = true)) matches.addAll(group.memberIds)
+			}
+			return items.filter { it.id in matches }
+		}
 		val byId = items.associateBy { it.id }
 		val seen = searched.mapTo(HashSet(searched.size)) { it.id }
 		val result = ArrayList<Manga>(searched.size + groups.size)
@@ -915,13 +1038,6 @@ class FavouritesListViewModel @Inject constructor(
 		return result
 	}
 
-	private fun groupsForCurrentCategory(groups: List<LibraryGroup>): List<LibraryGroup> {
-		if (categoryId == NO_ID) return groups
-		return groups.filter { group ->
-			group.categoryIds.isEmpty() || categoryId in group.categoryIds
-		}
-	}
-
 	private fun LibraryGroup.isExplicitlyPlacedHere(): Boolean =
 		categoryId != NO_ID && categoryIds.isNotEmpty() && categoryId in categoryIds
 
@@ -931,25 +1047,17 @@ class FavouritesListViewModel @Inject constructor(
 		isSearchActive: Boolean,
 	): List<LibraryGroup> {
 		if (filters.any { it != ListFilterOption.SFW }) return emptyList()
-		val query = searchQuery.value.trim()
+		val query = searchQuery.value?.trim() ?: return emptyList()
 		return groups.filter { group ->
 			group.isExplicitlyPlacedHere() &&
 				(!isSearchActive || group.title.contains(query, ignoreCase = true))
 		}
 	}
 
-	private fun activeGroupsFor(filters: Set<ListFilterOption>): List<LibraryGroup> {
-		if (!isLibraryGroupingAvailable) return emptyList()
-		val groups = groupsForCurrentCategory(libraryGroups.value)
-		return if (ListFilterOption.SFW in filters) {
-			groups.filterNot { it.containsNsfw }
-		} else {
-			groups
-		}
-	}
-
 	private fun scheduleCardEnrichment(key: CardEnrichmentKey) {
 		synchronized(cardEnrichmentGate) {
+			if (key.revision != cardEnrichmentRevision.get()) return
+			requestedKey = key
 			if (key.ids.isEmpty()) {
 				cardEnrichmentJob?.cancel()
 				cardEnrichmentJob = null
@@ -957,20 +1065,29 @@ class FavouritesListViewModel @Inject constructor(
 				// No visible IDs remain: the previous key cannot be treated as fresh if they return.
 				// Clearing here is safe; warm resume with visible IDs retains its last snapshot.
 				cardEnrichment.value = null
+				deferredIds.clear()
+				hasDeferredMetadata = false
 				return
 			}
-			if (cardEnrichment.value?.key == key || pendingCardEnrichmentRequest?.key == key) return
-
-			val previous = cardEnrichment.value?.takeIf { cached ->
-				cached.key.context == key.context &&
-					cached.key.revision == key.revision &&
-					key.ids.size >= cached.key.ids.size &&
-					key.ids.subList(0, cached.key.ids.size) == cached.key.ids
+			if (pendingCardEnrichmentRequest?.key == key) return
+			if (pendingCardEnrichmentRequest != null) {
+				cardEnrichmentJob?.cancel()
+				pendingCardEnrichmentRequest = null
 			}
-			val reusedCount = previous?.key?.ids?.size ?: 0
-			val deltaIds = key.ids.drop(reusedCount)
 
-			cardEnrichmentJob?.cancel()
+			val viewport = visibleCards
+			val previous = cardEnrichment.value?.takeIf { cached ->
+				cached.key.context == key.context && (cached.key.revision == key.revision || viewport != null)
+			}
+			if (previous?.key == key) {
+				requestedKey = previous.key
+				if (!hasDeferredMetadata || viewport.orEmpty().none { it in deferredIds }) return
+			}
+			val (queryIds, replace) = cardRefresh(
+				previous?.key?.ids.orEmpty(), key.ids, previous?.key?.legacyNovelIds.orEmpty(), key.legacyNovelIds,
+				viewport.orEmpty(), deferredIds,
+			)
+
 			val request = CardEnrichmentRequest(key)
 			pendingCardEnrichmentRequest = request
 			cardEnrichmentJob = listWorkScope.launch(Dispatchers.IO) {
@@ -979,23 +1096,23 @@ class FavouritesListViewModel @Inject constructor(
 				try {
 					val deltaSnapshot = PerformanceDiagnostics.measure("repository", "favourites_history_unread") {
 						unreadCounter.getSnapshot(
-							mangaIds = deltaIds,
+							mangaIds = queryIds,
 							includeUnread = key.includeUnread ||
 								key.context.progressMode == org.koitharu.kotatsu.core.prefs.ProgressIndicatorMode.CHAPTERS_READ,
 							space = favouriteSpace,
-							legacyNovelIds = key.legacyNovelIds.intersect(deltaIds.toSet()),
+							legacyNovelIds = key.legacyNovelIds.intersect(queryIds.toSet()),
 						)
 					}
-					val snapshot = previous?.snapshot?.merge(deltaSnapshot) ?: deltaSnapshot
+					val snapshot = previous?.snapshot?.merge(deltaSnapshot, replace) ?: deltaSnapshot
 					val deltaDownloadedIds = if (key.includeDownloaded) {
 						PerformanceDiagnostics.measure("repository", "favourites_download_state") {
-							downloadedContentClassifier.getKnownDownloadedIds(favouriteSpace, deltaIds)
+							downloadedContentClassifier.getKnownDownloadedIds(favouriteSpace, queryIds)
 						}
 					} else null
 					val downloadedIds = when {
 						!key.includeDownloaded -> null
 						previous == null -> deltaDownloadedIds.orEmpty()
-						else -> previous.downloadedIds.orEmpty() + deltaDownloadedIds.orEmpty()
+						else -> updatedDownloads(previous.downloadedIds.orEmpty(), deltaDownloadedIds.orEmpty(), replace)
 					}
 					// The history handoff is also generation-owned: never publish from cancelled work.
 					coroutineContext.ensureActive()
@@ -1004,8 +1121,13 @@ class FavouritesListViewModel @Inject constructor(
 								key.revision, cardEnrichmentRevision.get(),
 								pendingCardEnrichmentRequest === request, coroutineContext.isActive,
 						)) {
-							detailsNavigationCache.updateHistory(key.ids.takeLast(16), snapshot::getHistory)
+							if (previous == null) deferredIds.clear() else deferredIds.removeAll(replace)
+							hasDeferredMetadata = deferredIds.isNotEmpty()
+							detailsNavigationCache.updateHistory(queryIds.takeLast(16), favouriteSpace, snapshot::getHistory)
 							cardEnrichment.value = CardEnrichment(key, snapshot, downloadedIds)
+							pendingCardEnrichmentRequest = null
+							// A scroll during the query may have exposed a different batch.
+							if (hasDeferredMetadata && visibleCards.orEmpty().any { it in deferredIds }) viewportChanges.trySend(Unit)
 						} else {
 							outcome = "stale_generation_discard"
 						}
@@ -1030,6 +1152,7 @@ class FavouritesListViewModel @Inject constructor(
 			cardEnrichmentJob = null
 			pendingCardEnrichmentRequest = null
 			// Re-evaluate the published list without wiping last-known valid metadata.
+			deferRetainedCards()
 			cardEnrichmentEpoch.value = nextRevision
 		}
 	}
@@ -1047,10 +1170,14 @@ class FavouritesListViewModel @Inject constructor(
 		downloadedIds: Set<Long>?,
 		knownCardIds: Set<Long>,
 		knownDownloadedIds: Set<Long>,
+		byMember: Map<Long, LibraryGroup> = emptyMap(),
 	): List<ListModel> {
 		val explicitGroups = explicitGroupsForRender(groups, filters, isSearchActive)
 		val pinnedGroupSet = pinnedGroups.toSet()
 		if (isEmpty()) {
+			if (ListFilterOption.Group.UNGROUPED in filters) {
+				return listOfNotNull(quickFilter.filterItem(filters), FavouriteEmptyReason.FILTERED.row(R.string.favorites_no_ungrouped))
+			}
 			if (explicitGroups.isNotEmpty()) {
 				val pinOrder = pinnedGroups.withIndex().associate { (index, id) -> id to index }
 				val result = ArrayList<ListModel>(explicitGroups.size + 2)
@@ -1058,24 +1185,16 @@ class FavouritesListViewModel @Inject constructor(
 				quickFilter.filterItem(filters)?.let(result::add)
 				explicitGroups
 					.sortedWith(compareBy<LibraryGroup> { pinOrder[it.id] ?: Int.MAX_VALUE }.thenBy { it.title.lowercase() })
-					.mapTo(result) { group -> group.toUiModel(mode, group.id in pinnedGroupSet) }
+					.mapTo(result) { group -> group.toUiModel(display, group.id in pinnedGroupSet) }
 				return result
 			}
-			if (isSearchActive) {
-				return listOfNotNull(
-					quickFilter.filterItem(filters),
-					EmptyState(
-						icon = R.drawable.ic_empty_favourites,
-						textPrimary = R.string.nothing_found,
-						textSecondary = R.string.text_empty_holder_secondary_filtered,
-						actionStringRes = 0,
-					),
-				)
-			}
-			return if (filters.isEmpty()) {
-				listOf(getEmptyState(false))
-			} else {
-				listOfNotNull(quickFilter.filterItem(filters), getEmptyState(true))
+			return when {
+				isSearchActive -> listOfNotNull(quickFilter.filterItem(filters), FavouriteEmptyReason.SEARCH.row())
+				filters.any { it != ListFilterOption.SFW } ->
+					listOfNotNull(quickFilter.filterItem(filters), FavouriteEmptyReason.FILTERED.row())
+				isDownloadedShelf -> listOf(FavouriteEmptyReason.DOWNLOADS.row())
+				categoryId == NO_ID -> listOf(FavouriteEmptyReason.SHELF.row(R.string.you_have_not_favourites_yet))
+				else -> listOf(FavouriteEmptyReason.SHELF.row())
 			}
 		}
 
@@ -1086,14 +1205,19 @@ class FavouritesListViewModel @Inject constructor(
 			destination = result,
 			manga = this,
 			mode = mode,
-			flags = MangaListMapper.NO_FAVORITE or MangaListMapper.NO_PROGRESS or MangaListMapper.NO_COUNTER,
+			flags = MangaListMapper.NO_FAVORITE or MangaListMapper.NO_PROGRESS or MangaListMapper.NO_COUNTER or MangaListMapper.NO_SAVED,
+			space = favouriteSpace,
 		)
+		val localSaved = if (!usesSpaceScopedDownloadStatus && display.showDownloaded) {
+			if (favouriteSpace == FavouriteSpace.NORMAL) localMangaIndex.normalSearchSavedIds(map { it.id })
+			else downloadedContentClassifier.getKnownDownloadedIds(favouriteSpace, map { it.id })
+		} else emptySet()
 		val pinnedSet = pinned.toSet()
 		val usePermanentStatus = settings.miyorareDesignStyle == MiyorareDesignStyle.MODERN &&
 			(mode == ListMode.GRID || mode == ListMode.COVER_ONLY)
-		// Read the existing space-scoped projection once per mapping, never from a recycled holder.
-		val libraryIds = if (usePermanentStatus) repository.getMemberships(favouriteSpace)
-			.mapTo(HashSet()) { it.mangaId } else emptySet()
+		val libraryIds = if (usePermanentStatus) {
+			repository.getMembershipIds(favouriteSpace, map { it.id })
+		} else emptySet()
 		val persistedPins = if (usePermanentStatus) pinnedIds.value.toSet() else pinnedSet
 		for (i in result.indices) {
 			val model = result[i]
@@ -1112,7 +1236,7 @@ class FavouritesListViewModel @Inject constructor(
 			val isSaved = when {
 				!display.showDownloaded -> false
 				usesSpaceScopedDownloadStatus -> downloadKnown && mangaId in downloadedIds.orEmpty()
-				else -> mangaId in localMangaIndex
+				else -> mangaId in localSaved
 			}
 			val isLocalSource = display.showLocalSource && source.isLocal
 			val languageLabel = if (display.showLanguage) source.getLanguageCode() else null
@@ -1159,9 +1283,10 @@ class FavouritesListViewModel @Inject constructor(
 			models = result,
 			groups = groups,
 			explicitGroups = explicitGroups,
-			mode = mode,
+			display = display,
 			pinnedGroupIds = pinnedGroups,
 			elevatePinned = !isSearchActive && filters.all { it == ListFilterOption.SFW },
+			byMember = byMember,
 		)
 	}
 
@@ -1169,26 +1294,25 @@ class FavouritesListViewModel @Inject constructor(
 		models: List<ListModel>,
 		groups: List<LibraryGroup>,
 		explicitGroups: List<LibraryGroup>,
-		mode: ListMode,
+		display: FavouriteDisplayPreferences.Options,
 		pinnedGroupIds: List<Long>,
 		elevatePinned: Boolean,
+		byMember: Map<Long, LibraryGroup>,
 	): List<ListModel> {
 		if (groups.isEmpty()) return models
 		val pinnedSet = pinnedGroupIds.toSet()
-		val byMember = HashMap<Long, LibraryGroup>()
-		for (group in groups) {
-			for (member in group.members) byMember[member.mangaId] = group
-		}
 		val emitted = HashSet<Long>()
 		val result = ArrayList<ListModel>(models.size + explicitGroups.size + pinnedGroupIds.size)
 		val firstMangaIndex = models.indexOfFirst { it is MangaListModel }.let { if (it < 0) models.size else it }
 		for (index in 0 until firstMangaIndex) result += models[index]
 
-		if (elevatePinned) {
+		if (elevatePinned && pinnedGroupIds.isNotEmpty()) {
+			val present = models.mapNotNullTo(HashSet()) { (it as? MangaListModel)?.id }
 			val groupsById = groups.associateBy { it.id }
 			for (groupId in pinnedGroupIds) {
 				val group = groupsById[groupId] ?: continue
-				if (emitted.add(group.id)) result += group.toUiModel(mode, true)
+				if (group !in explicitGroups && group.members.none { it.mangaId in present }) continue
+				if (emitted.add(group.id)) result += group.toUiModel(display, true)
 			}
 		}
 
@@ -1202,19 +1326,32 @@ class FavouritesListViewModel @Inject constructor(
 			if (group == null) {
 				result += model
 			} else if (emitted.add(group.id)) {
-				result += group.toUiModel(mode, group.id in pinnedSet)
+				result += group.toUiModel(display, group.id in pinnedSet)
 			}
 		}
 		for (group in explicitGroups) {
-			if (emitted.add(group.id)) result += group.toUiModel(mode, group.id in pinnedSet)
+			if (emitted.add(group.id)) result += group.toUiModel(display, group.id in pinnedSet)
 		}
 		return result
 	}
 
-	private fun LibraryGroup.toUiModel(mode: ListMode, isPinned: Boolean): ListModel = when (mode) {
-		ListMode.COVER_ONLY, ListMode.GRID -> LibraryGroupGridModel(this, isPinned)
+	private fun LibraryGroup.toUiModel(
+		display: FavouriteDisplayPreferences.Options,
+		isPinned: Boolean,
+	): ListModel = when (display.listMode) {
+		ListMode.COVER_ONLY, ListMode.GRID -> if (preserveModernGroupSize()) {
+			LibraryGroupGridModel(
+				this, isPinned, display.gridSize, display.gridSpacingIncreased,
+				titleOverCover = display.titleOverCover, coverOnly = display.listMode == ListMode.COVER_ONLY,
+			)
+		} else {
+			LibraryGroupGridModel(this, isPinned)
+		}
 		ListMode.LIST, ListMode.DETAILED_LIST -> LibraryGroupListModel(this, isPinned)
 	}
+
+	private fun preserveModernGroupSize() = favouriteSpace == FavouriteSpace.NORMAL &&
+		settings.miyorareDesignStyle == MiyorareDesignStyle.MODERN
 
 	fun setPinned(ids: Set<Long>, isPinned: Boolean) {
 		val current = settings.getPinnedFavourites(pinnedPreferenceId)
@@ -1234,15 +1371,30 @@ class FavouritesListViewModel @Inject constructor(
 		settings.setPinnedFavourites(groupPinnedPreferenceId, updated)
 	}
 
+	private data class FavouritePage(
+		val items: List<Manga>,
+		val filters: Set<ListFilterOption>,
+		val categories: List<Long>,
+		val window: Int,
+		val bottom: Boolean,
+	)
+
 	private fun observeFavorites() = combine(
 		sortOrder.filterNotNull(),
-		effectiveFilters.combineWithSettings(),
+		effectiveFilters,
 		combine(pinnedIds, fromBottom) { pinned, bottom -> pinned to bottom },
 		effectiveDatabaseWindow,
-		combine(contentTypeStore.selectedType(favouriteSpace), refreshTrigger, activeSetCategoryIds.filterNotNull()) { contentType, _, ids -> contentType to ids },
+		combine(
+			shelfType, refreshTrigger,
+			activeSetCategoryIds.filterNotNull(), downloadChanges,
+		) { contentType, _, ids, _ -> contentType to ids },
 	) { order, filters, pinnedAndBottom, queryLimit, scope ->
 		val (contentType, setCategoryIds) = scope
 		val (pinned, bottom) = pinnedAndBottom
+		// Scan results already own their rows. Do not repeat a failed shelf read to display them.
+		if (isSimilarTitleScanActive) {
+			return@combine flowOf(FavouritePage(emptyList(), filters, setCategoryIds, queryLimit, bottom))
+		}
 		val configurationChanged =
 			(lastSortOrder != null && lastSortOrder != order) ||
 				(lastFilters != null && lastFilters != filters) ||
@@ -1261,11 +1413,15 @@ class FavouritesListViewModel @Inject constructor(
 		// Query/window changes must not consume the pagination permit. requestMoreItems() owns the
 		// false -> true handshake; a DB-window refresh can map to the same visible list and be dropped
 		// by distinctUntilChanged(), which previously left the permit stuck false forever.
-		val categoryFilters = systemShelfFilters(filters)
+		val categoryFilters = systemShelfFilters(filters.filterNotTo(LinkedHashSet()) { it is ListFilterOption.Group })
 		val queryFilters = scopeDownloadStatusFilters(categoryFilters)
 		val effectivePinned = if (bottom) emptyList() else pinned.takeIfDefaultState(categoryFilters)
 		val queryOrder = if (bottom) order.type.toSortOrder(!order.isAscending) else order
-		when (categoryId) {
+		val rows = if (categoryId < NO_ID && ListFilterOption.Group.ONLY in filters) {
+			// Virtual shelves normally span sets. Group cards still need a member in the active set.
+			val scoped = if (isDownloadedShelf) scopeDownloadStatusFilters(categoryFilters + ListFilterOption.Downloaded) else queryFilters
+			repository.observeInCategories(setCategoryIds, queryOrder, scoped, effectiveLimit, effectivePinned, favouriteSpace)
+		} else when (categoryId) {
 			DOWNLOADED_FAVOURITES_CATEGORY_ID -> if (usesIndexedDownloadedShelf) {
 				repository.observeDownloaded(queryOrder, categoryFilters, effectiveLimit, effectivePinned, favouriteSpace)
 			} else {
@@ -1294,7 +1450,11 @@ class FavouritesListViewModel @Inject constructor(
 				effectivePinned,
 				favouriteSpace,
 			)
-		}.let { PerformanceDiagnostics.firstResult(it, "favourites_subscription_first_result") }
+		}
+		PerformanceDiagnostics.firstResult(rows, "favourites_subscription_first_result").map {
+			// Keep placements and filters paired with the Room window that produced the matches.
+			FavouritePage(it, filters, setCategoryIds, effectiveLimit, bottom)
+		}
 	}.flattenLatest()
 
 	/**
@@ -1312,7 +1472,7 @@ class FavouritesListViewModel @Inject constructor(
 		} else {
 			"favourites.manga_id"
 		}
-		val scopedDownloadedCondition = downloadedContentClassifier.getDownloadedCondition(favouriteSpace, mangaIdColumn)
+		val scopedDownloadedCondition = downloadedContentClassifier.favouriteCondition(favouriteSpace, mangaIdColumn)
 		val anyDownloadedCondition = downloadedContentClassifier.getAnyDownloadedCondition(mangaIdColumn)
 		return filters.mapTo(LinkedHashSet(filters.size)) { option ->
 			when {
@@ -1362,41 +1522,15 @@ class FavouritesListViewModel @Inject constructor(
 		val current = databaseWindow.value
 		if (loadedCount < current || current == Int.MAX_VALUE) return
 
-		// Filters/search/content type can discard many rows. Grow geometrically only when the current
-		// query window is actually exhausted. There is deliberately no 4096 ceiling: a 6k+ library
-		// can continue to the real end without forcing Int.MAX_VALUE/full-library loading up front.
-		val doubled = (current.toLong() * 2L).coerceAtMost(Int.MAX_VALUE.toLong())
-		val minimumNeeded = (targetCount.toLong() + PAGE_SIZE * 2L)
-			.coerceAtMost(Int.MAX_VALUE.toLong())
-		val next = maxOf(doubled, minimumNeeded).toInt()
-		if (next != current) databaseWindow.value = next
+		val next = nextGroupWindow(current, targetCount, PAGE_SIZE)
+		if (next != current) {
+			append.start()
+			databaseWindow.compareAndSet(current, next)
+		}
 	}
 
 	private fun List<Long>.takeIfDefaultState(filters: Set<ListFilterOption>): List<Long> =
 		if (filters.all { it == ListFilterOption.SFW }) this else emptyList()
-
-	private fun getEmptyState(hasFilters: Boolean) = if (hasFilters) {
-		EmptyState(
-			icon = R.drawable.ic_empty_favourites,
-			textPrimary = R.string.nothing_found,
-			textSecondary = R.string.text_empty_holder_secondary_filtered,
-			actionStringRes = R.string.reset_filter,
-		)
-	} else if (isDownloadedShelf) {
-		EmptyState(
-			icon = R.drawable.ic_empty_favourites,
-			textPrimary = R.string.text_empty_holder_primary,
-			textSecondary = R.string.favourites_downloaded_empty_message,
-			actionStringRes = R.string.favourites_rescan_downloads,
-		)
-	} else {
-		EmptyState(
-			icon = R.drawable.ic_empty_favourites,
-			textPrimary = R.string.text_empty_holder_primary,
-			textSecondary = if (categoryId == NO_ID) R.string.you_have_not_favourites_yet else R.string.favourites_category_empty,
-			actionStringRes = 0,
-		)
-	}
 
 	private data class SimilarTitleScanState(
 		val mangas: List<Manga>,

@@ -45,6 +45,38 @@ class DownloadMaintenanceAbsenceTest {
 		))
 	}
 
+	@Test fun chapterOrStagingPublishedAfterEmptyScanKeepsTheReference() {
+		val root = temp.newFolder("downloads")
+		val folder = File(root, "Book").apply { mkdir() }
+		val snapshot = setOf(folder.canonicalPath)
+		for (name in listOf("1.epub.tmp", "1.cbz.tmp", "1.cbz", "1.epub")) {
+			val child = File(folder, name).apply { writeText("published") }
+			assertFalse(DownloadMaintenanceAbsence.isConfirmedMissing(folder.path, snapshot, listOf(root), snapshot))
+			child.delete()
+		}
+	}
+
+	@Test fun recoverableArchiveIsNotMissing() {
+		val root = temp.newFolder("downloads")
+		val archive = File(root, "Book.cbz")
+		File(root, "Book.cbz.bak.tmp").writeText("recoverable")
+		assertFalse(DownloadMaintenanceAbsence.isConfirmedMissing(archive.path, emptySet(), listOf(root)))
+	}
+
+	@Test fun duplicateNeedsOneCopyInEachDistinctDownloadTree() {
+		val a = temp.newFolder("a")
+		val b = temp.newFolder("b")
+		val first = File(a, "Book").canonicalPath
+		val second = File(b, "Book").canonicalPath
+		val copies = listOf(first, second)
+		assertTrue(DownloadMaintenancePresence.separateCopies(first, a, b, copies))
+		assertTrue(DownloadMaintenancePresence.separateCopies(second, b, a, copies))
+		assertFalse(DownloadMaintenancePresence.separateCopies(first, a, a, copies))
+		assertFalse(DownloadMaintenancePresence.separateCopies(first, a, b, copies + "${first}_1"))
+		assertFalse(DownloadMaintenancePresence.separateCopies(first, a, b, listOf(first, "${first}_1")))
+		assertFalse(DownloadMaintenancePresence.separateCopies(first, a, File(a, "nested"), copies))
+	}
+
 	@Test fun inaccessibleDestinationIsNotTreatedAsEmpty() {
 		val unavailable = File(temp.root, "unmounted")
 		assertFalse(DownloadMaintenanceAbsence.isConfirmedMissing(

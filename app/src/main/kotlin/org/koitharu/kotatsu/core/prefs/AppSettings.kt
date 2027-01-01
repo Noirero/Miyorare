@@ -39,12 +39,14 @@ import org.koitharu.kotatsu.core.network.DoHProvider
 import org.koitharu.kotatsu.core.prefs.DetailsUiMode.COMPACT
 import org.koitharu.kotatsu.core.util.ext.connectivityManager
 import org.koitharu.kotatsu.core.util.ext.getEnumValue
+import org.koitharu.kotatsu.core.util.ext.observe
 import org.koitharu.kotatsu.core.util.ext.observeChanges
 import org.koitharu.kotatsu.core.util.ext.putAll
 import org.koitharu.kotatsu.core.util.ext.putEnumValue
 import org.koitharu.kotatsu.core.util.ext.takeIfReadable
 import org.koitharu.kotatsu.core.util.ext.toUriOrNull
 import org.koitharu.kotatsu.explore.data.SourcesSortOrder
+import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.favourites.domain.FavouriteListLoadingMode
 import org.koitharu.kotatsu.list.domain.ListSortOrder
 import org.koitharu.kotatsu.parsers.model.SortOrder
@@ -56,6 +58,16 @@ import org.koitharu.kotatsu.reader.domain.ReaderColorFilter
 import org.koitharu.kotatsu.reader.domain.ReaderCustomTint
 import org.koitharu.kotatsu.reader.domain.ReaderTintBlendMode
 import org.koitharu.kotatsu.search.domain.SearchResultCache
+import org.koitharu.kotatsu.scrobbling.discord.DiscordActivity
+import org.koitharu.kotatsu.scrobbling.discord.DiscordFailureCode
+import org.koitharu.kotatsu.scrobbling.discord.DiscordFailureEntry
+import org.koitharu.kotatsu.scrobbling.discord.DiscordFailureLog
+import org.koitharu.kotatsu.scrobbling.discord.DiscordMemberDisplay
+import org.koitharu.kotatsu.scrobbling.discord.DiscordPreferencePolicy
+import org.koitharu.kotatsu.scrobbling.discord.DiscordPresenceOptions
+import org.koitharu.kotatsu.scrobbling.discord.DiscordPresenceProfile
+import org.koitharu.kotatsu.scrobbling.discord.DiscordPrivateBehaviour
+import org.koitharu.kotatsu.scrobbling.discord.DiscordRestore
 import java.io.File
 import java.net.Proxy
 import java.util.UUID
@@ -68,22 +80,29 @@ import javax.inject.Singleton
 @Singleton
 class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 
+	internal val discordRestorePending = DiscordRestore.pending(context).exists() &&
+		runCatching { DiscordRestore.sanitize(context) }.isFailure
 	private val prefs = PreferenceManager.getDefaultSharedPreferences(context)
 	private val mangaDetailsStyleLock = ReentrantLock()
 	// Serialize active download-root publication with confirmed physical removal.
 	internal val downloadDestinationMutationLock = Any()
 	private val discordCredentials = context.getSharedPreferences("miyorare_discord_credentials", Context.MODE_PRIVATE)
-	// Capture this before any migration/default writes below. Existing installs already have app
-	// preferences, while a true fresh install starts empty. That distinction lets Modern become the
-	// new-install default without forcing legacy users away from their previous Classic appearance.
-	private val hadExistingPreferencesOnInit = prefs.all.isNotEmpty()
+	private val discordChoice = context.getSharedPreferences("discord_provider", Context.MODE_PRIVATE)
 	private val json = Json { ignoreUnknownKeys = true }
 	private val onboardingInstallIdFile = File(context.noBackupFilesDir, "onboarding_install_id")
 	private val connectivityManager = context.connectivityManager
 	private val mangaListBadgesDefault = ArraySet(context.resources.getStringArray(R.array.values_list_badges))
 
 	init {
-		migrateDiscordToken()
+		// Capture before any migration/default writes to preserve the legacy appearance default.
+		val initial = prefs.all
+		val hadExistingPreferencesOnInit = initial.isNotEmpty()
+		purgeLegacyDiscordCredentials()
+		val repairs = DiscordPreferencePolicy.repairs(initial)
+		if (repairs.isNotEmpty()) prefs.edit { putAll(repairs) }
+		if (!discordRestorePending && discordChoice.contains("package") && !prefs.contains(KEY_DISCORD_PROVIDER)) {
+			prefs.edit { putString(KEY_DISCORD_PROVIDER, discordChoice.all["package"] as? String ?: "") }
+		}
 		val borderKey = MiyorareAppearance.KEY_FAVOURITES_CARD_BORDER_STYLE
 		if (MiyorareFavouritesCardBorderStyle.isRetired(prefs.getString(borderKey, null))) {
 			prefs.edit { putEnumValue(borderKey, MiyorareFavouritesCardBorderStyle.DEFAULT) }
@@ -215,6 +234,7 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 
 	/** Reset theme-only choices while preserving list, reader, navigation and content preferences. */
 	fun resetMiyorareAppearance() = prefs.edit {
+		putString(SurfaceStyles.KEY, SurfaceStyles().encode())
 		putEnumValue(MiyorareAppearance.KEY_DESIGN_STYLE, MiyorareDesignStyle.MODERN)
 		putEnumValue(MiyorareAppearance.KEY_SETTINGS_ICON_STYLE, MiyorareSettingsIconStyle.FOLLOW_THEME)
 		putInt(MiyorareAppearance.KEY_FAVOURITES_TITLE_BACKGROUND_OPACITY, MiyorareAppearance.DEFAULT_TITLE_OPACITY)
@@ -286,6 +306,13 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 	val isLegacyNavigationBar: Boolean
 		get() = prefs.getBoolean(KEY_NAV_LEGACY, false)
 
+	internal fun bottomNavLayout(normalModern: Boolean) = BottomNavLayout.resolve(
+		normalModern, if (normalModern) prefs.readNormalNavLayout() else null, isLegacyNavigationBar,
+	)
+
+	internal val hasNormalNavLayout: Boolean
+		get() = BottomNavLayout.explicit(prefs.readNormalNavLayout()) != null
+
 	val isMainFabEnabled: Boolean
 		get() = prefs.getBoolean(KEY_MAIN_FAB, true)
 
@@ -316,8 +343,8 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		get() = prefs.getBoolean(KEY_TITLE_TAP_TO_READ, false)
 		set(value) = prefs.edit { putBoolean(KEY_TITLE_TAP_TO_READ, value) }
 
-	fun getChapterReadOverrides(mangaId: Long): Map<Long, Boolean> {
-		val key = "chapter_read_overrides_$mangaId"
+	fun getChapterReadOverrides(mangaId: Long, space: FavouriteSpace = FavouriteSpace.NORMAL): Map<Long, Boolean> {
+		val key = chapterReadKey(mangaId, space)
 		return prefs.getStringSet(key, emptySet()).orEmpty().mapNotNull { entry ->
 			val separator = entry.lastIndexOf(':')
 			if (separator <= 0) return@mapNotNull null
@@ -331,8 +358,12 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		}.toMap()
 	}
 
-	fun setChapterReadOverride(mangaId: Long, chapterId: Long, isRead: Boolean) {
-		val key = "chapter_read_overrides_$mangaId"
+	fun shouldResetChapterPage(mangaId: Long, chapterId: Long, space: FavouriteSpace): Boolean =
+		getChapterReadOverrides(mangaId, space)[chapterId] == false ||
+			getChapterPageResetStamp(mangaId, chapterId, space.dbValue) < 0
+
+	fun setChapterReadOverride(mangaId: Long, chapterId: Long, isRead: Boolean, space: FavouriteSpace = FavouriteSpace.NORMAL) {
+		val key = chapterReadKey(mangaId, space)
 		val prefix = "$chapterId:"
 		val values = prefs.getStringSet(key, emptySet()).orEmpty().toMutableSet()
 		values.removeAll { it.startsWith(prefix) }
@@ -374,8 +405,8 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
         }
     }
 
-	fun setChapterReadOverrides(mangaId: Long, overrides: Map<Long, Boolean>) {
-		val key = "chapter_read_overrides_$mangaId"
+	fun setChapterReadOverrides(mangaId: Long, overrides: Map<Long, Boolean>, space: FavouriteSpace = FavouriteSpace.NORMAL) {
+		val key = chapterReadKey(mangaId, space)
 		prefs.edit {
 			if (overrides.isEmpty()) {
 				remove(key)
@@ -1053,6 +1084,9 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 	val isAdBlockEnabled: Boolean
 		get() = prefs.getBoolean(KEY_ADBLOCK, false)
 
+	internal val configuredMangaDirectories: Set<File>
+		get() = prefs.getStringSet(KEY_LOCAL_MANGA_DIRS, emptySet()).orEmpty().mapTo(LinkedHashSet(), ::File)
+
 	var userSpecifiedMangaDirectories: Set<File>
 		get() {
 			val set = prefs.getStringSet(KEY_LOCAL_MANGA_DIRS, emptySet()).orEmpty()
@@ -1297,35 +1331,116 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		get() = prefs.getBoolean(KEY_32BIT_COLOR, false)
 
 	val isDiscordRpcEnabled: Boolean
-		get() = prefs.getBoolean(KEY_DISCORD_RPC, false)
+		get() = try {
+			!discordRestorePending && prefs.getBoolean(KEY_DISCORD_RPC, false)
+		} catch (_: ClassCastException) {
+			false
+		}
+
+	var discordProviderPackage: String?
+		get() = try {
+			if (discordRestorePending) null else prefs.getString(KEY_DISCORD_PROVIDER, null)
+		} catch (_: ClassCastException) {
+			"" // A malformed restore must not switch the recipient.
+		}
+		set(value) {
+			discordChoice.edit { putString("package", value) }
+			prefs.edit { putString(KEY_DISCORD_PROVIDER, value) }
+		}
+
+	// Importing a settings file alone cannot authorize a different recipient.
+	val confirmedDiscordProvider: String?
+		get() = discordProviderPackage?.let {
+			if (it == "com.discord" || it == discordChoice.all["package"]) it else ""
+		}
 
 	val isDiscordRpcSkipNsfw: Boolean
 		get() = prefs.getBoolean(KEY_DISCORD_RPC_SKIP_NSFW, false)
 
-	var discordToken: String?
-		get() = synchronized(discordCredentials) {
-			(discordCredentials.getString(KEY_DISCORD_TOKEN, null) ?: legacyDiscordToken())?.trim()?.nullIfEmpty()
-		}
-		set(value) = synchronized(discordCredentials) {
-			discordCredentials.edit { putString(KEY_DISCORD_TOKEN, value?.trim()?.nullIfEmpty()) }
-			prefs.edit { remove(KEY_DISCORD_TOKEN) }
-		}
+	val discordPresenceProfile: DiscordPresenceProfile
+		get() = if (prefs.contains(KEY_DISCORD_PROFILE)) {
+			prefs.getEnumValue(KEY_DISCORD_PROFILE, DiscordPresenceProfile.HIDDEN)
+		} else DiscordPresenceProfile.FULL
 
-	fun observeDiscordTokenChanges(): Flow<String?> = discordCredentials.observeChanges()
-		.filter { it == null || it == KEY_DISCORD_TOKEN }
-		.onStart { emit(null) }
-		.flowOn(Dispatchers.IO)
-
-	private fun legacyDiscordToken(): String? =
-		if (prefs.contains(KEY_DISCORD_TOKEN)) prefs.all[KEY_DISCORD_TOKEN] as? String else null
-
-	private fun migrateDiscordToken() = synchronized(discordCredentials) {
-		if (!prefs.contains(KEY_DISCORD_TOKEN)) return@synchronized
-		val token = discordCredentials.getString(KEY_DISCORD_TOKEN, null) ?: legacyDiscordToken()
-		// Keep the legacy copy if the credential store could not be persisted.
-		if (discordCredentials.edit().putString(KEY_DISCORD_TOKEN, token).commit()) {
-			prefs.edit { remove(KEY_DISCORD_TOKEN) }
+	var discordPrivateBehaviour: DiscordPrivateBehaviour
+		get() = try {
+			if (prefs.contains(KEY_DISCORD_PRIVATE_BEHAVIOUR)) {
+				prefs.getEnumValue(KEY_DISCORD_PRIVATE_BEHAVIOUR, DiscordPrivateBehaviour.EMPTY)
+			} else DiscordPrivateBehaviour.GENERIC
+		} catch (_: ClassCastException) {
+			DiscordPrivateBehaviour.EMPTY
 		}
+		set(value) = prefs.edit { putEnumValue(KEY_DISCORD_PRIVATE_BEHAVIOUR, value) }
+
+	/** Current presence content choices, shared by the reader and the preview. */
+	fun discordPresenceOptions(): DiscordPresenceOptions = DiscordPresenceOptions(
+		activity = prefs.getEnumValue(KEY_DISCORD_ACTIVITY, DiscordActivity.WATCHING),
+		memberDisplay = prefs.getEnumValue(KEY_DISCORD_MEMBER_DISPLAY, DiscordMemberDisplay.TITLE),
+		profile = discordPresenceProfile,
+		showTitle = prefs.getBoolean(KEY_DISCORD_SHOW_TITLE, true),
+		showChapter = prefs.getBoolean(KEY_DISCORD_SHOW_CHAPTER, true),
+		showPage = prefs.getBoolean(KEY_DISCORD_SHOW_PAGE, true),
+		showCover = prefs.getBoolean(KEY_DISCORD_SHOW_COVER, true),
+		showSource = prefs.getBoolean(KEY_DISCORD_SHOW_SOURCE, true),
+		showButton = prefs.getBoolean(KEY_DISCORD_SHOW_BUTTON, false),
+		privateBehaviour = discordPrivateBehaviour,
+	)
+
+	val isDiscordScheduleEnabled: Boolean
+		get() = prefs.getBoolean(KEY_DISCORD_SCHEDULE_ENABLED, false)
+
+	/** Active-window bounds in minutes of day (0..1439). */
+	val discordScheduleStartMinute: Int
+		get() = prefs.getInt(KEY_DISCORD_SCHEDULE_START, 9 * 60).coerceIn(0, 24 * 60 - 1)
+
+	val discordScheduleEndMinute: Int
+		get() = prefs.getInt(KEY_DISCORD_SCHEDULE_END, 22 * 60).coerceIn(0, 24 * 60 - 1)
+
+	/** Raw user lists (one name per line); parsed by the presence gate. */
+	val discordHiddenSources: String
+		get() = prefs.getString(KEY_DISCORD_HIDDEN_SOURCES, null).orEmpty()
+
+	val discordHiddenCategories: String
+		get() = prefs.getString(KEY_DISCORD_HIDDEN_CATEGORIES, null).orEmpty()
+
+	/** Quick-pause deadline (epoch millis); 0 or past means not paused. Local-only state. */
+	var discordPausedUntilMillis: Long
+		get() = prefs.getLong(KEY_DISCORD_PAUSED_UNTIL, 0L)
+		set(value) = prefs.edit { putLong(KEY_DISCORD_PAUSED_UNTIL, value.coerceAtLeast(0L)) }
+
+	fun isDiscordPaused(nowMillis: Long = System.currentTimeMillis()): Boolean =
+		discordPausedUntilMillis > nowMillis
+
+	/** Records a coarse transport failure code; never stores reading data. */
+	fun recordDiscordFailure(code: DiscordFailureCode) {
+		val entries = DiscordFailureLog.append(
+			DiscordFailureLog.decode(prefs.getString(KEY_DISCORD_FAILURE_HISTORY, null)),
+			DiscordFailureEntry(System.currentTimeMillis(), code),
+		)
+		prefs.edit { putString(KEY_DISCORD_FAILURE_HISTORY, DiscordFailureLog.encode(entries)) }
+	}
+
+	fun discordFailureHistory(): List<DiscordFailureEntry> =
+		DiscordFailureLog.decode(prefs.getString(KEY_DISCORD_FAILURE_HISTORY, null))
+
+	fun clearDiscordFailureHistory() = prefs.edit { remove(KEY_DISCORD_FAILURE_HISTORY) }
+
+	/**
+	 * Discord presence no longer uses any account credential. Delete whatever
+	 * an older build stored, in both the dedicated credential file and the
+	 * legacy default preferences, without ever reading it back for use.
+	 */
+	private fun purgeLegacyDiscordCredentials() = synchronized(discordCredentials) {
+		if (prefs.contains(KEY_DISCORD_TOKEN) || prefs.contains(KEY_DISCORD_ACTIVITY_NAME)) {
+			prefs.edit {
+				remove(KEY_DISCORD_TOKEN)
+				remove(KEY_DISCORD_ACTIVITY_NAME)
+			}
+		}
+		if (discordCredentials.all.isNotEmpty()) {
+			discordCredentials.edit().clear().commit()
+		}
+		Unit
 	}
 
 	val isReadingTimeEstimationEnabled: Boolean
@@ -1472,6 +1587,8 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		return result
 	}
 
+	val showFloatingDownload: Boolean get() = prefs.getBoolean(KEY_SHOW_FLOATING_DOWNLOAD, true)
+
 	fun subscribe(listener: SharedPreferences.OnSharedPreferenceChangeListener) {
 		prefs.registerOnSharedPreferenceChangeListener(listener)
 	}
@@ -1481,6 +1598,8 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 	}
 
 	fun observeChanges() = prefs.observeChanges()
+
+	internal fun <T> observeValue(key: String, read: () -> T) = prefs.observe(key) { read() }
 
 	fun observe(vararg keys: String): Flow<String?> = prefs.observeChanges()
 		.filter { key -> key == null || key in keys }
@@ -1493,7 +1612,7 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 	// values over the current ones, not wipe everything first — clearing dropped local-only prefs
 	// (e.g. the per-install onboarding state) and sent the app back to the welcome screen.
 	fun upsertAll(m: Map<String, *>) {
-		val restored = RestoredPreferencePolicy.filterNative(m)
+		val restored = DiscordPreferencePolicy.forRestore(RestoredPreferencePolicy.filterNative(m)) { prefs.all }
 		val write = {
 			if (KEY_MANGA_DETAILS_VISUAL_STYLE in restored) {
 				mangaDetailsStyleLock.withLock { prefs.edit { putAll(restored) } }
@@ -1673,6 +1792,7 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		const val KEY_SUGGESTIONS_EXCLUDE_TAGS = "suggestions_exclude_tags"
 		const val KEY_SUGGESTIONS_NOTIFICATIONS = "suggestions_notifications"
 		const val KEY_DOWNLOADS_METERED_NETWORK = "downloads_metered_network"
+		const val KEY_SHOW_FLOATING_DOWNLOAD = "show_floating_download"
 		const val KEY_DOWNLOADS_FORMAT = "downloads_format"
 		const val KEY_PRIVATE_DOWNLOAD_NOTIFICATION_DETAILS = "private_download_notification_details"
 		const val KEY_ALL_FAVOURITES_VISIBLE = "all_favourites_visible"
@@ -1727,6 +1847,7 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		const val KEY_NAV_PINNED = "nav_pinned"
 		const val KEY_NAV_CONTINUE_POSITION = "nav_continue_position"
 		const val KEY_NAV_LEGACY = "nav_legacy"
+		const val KEY_NORMAL_NAV_LAYOUT = "normal_nav_layout"
 		const val KEY_MAIN_FAB = "main_fab"
 		const val KEY_UPDATE_PROMPT_DISMISSED = "update_prompt_dismissed"
 		const val KEY_32BIT_COLOR = "enhanced_colors"
@@ -1787,6 +1908,25 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		const val KEY_LAST_EXTENSION_UPDATE_NOTIFICATION_TIME = "last_extension_update_notification_time"
 		const val KEY_DISCORD_RPC = "discord_rpc"
 		const val KEY_DISCORD_RPC_SKIP_NSFW = "discord_rpc_skip_nsfw"
+		const val KEY_DISCORD_PROFILE = "discord_presence_profile"
+		const val KEY_DISCORD_ACTIVITY = "discord_activity"
+		const val KEY_DISCORD_ACTIVITY_NAME = "discord_activity_name"
+		const val KEY_DISCORD_PROVIDER = "discord_provider_package"
+		const val KEY_DISCORD_MEMBER_DISPLAY = "discord_member_display"
+		const val KEY_DISCORD_PRIVATE_BEHAVIOUR = "discord_private_behaviour"
+		const val KEY_DISCORD_SHOW_TITLE = "discord_show_title"
+		const val KEY_DISCORD_SHOW_CHAPTER = "discord_show_chapter"
+		const val KEY_DISCORD_SHOW_PAGE = "discord_show_page"
+		const val KEY_DISCORD_SHOW_COVER = "discord_show_cover"
+		const val KEY_DISCORD_SHOW_SOURCE = "discord_show_source"
+		const val KEY_DISCORD_SHOW_BUTTON = "discord_show_button"
+		const val KEY_DISCORD_SCHEDULE_ENABLED = "discord_schedule_enabled"
+		const val KEY_DISCORD_SCHEDULE_START = "discord_schedule_start_minute"
+		const val KEY_DISCORD_SCHEDULE_END = "discord_schedule_end_minute"
+		const val KEY_DISCORD_HIDDEN_SOURCES = "discord_hidden_sources"
+		const val KEY_DISCORD_HIDDEN_CATEGORIES = "discord_hidden_categories"
+		const val KEY_DISCORD_PAUSED_UNTIL = "discord_paused_until"
+		const val KEY_DISCORD_FAILURE_HISTORY = "discord_failure_history"
 		const val KEY_DISCORD_TOKEN = "discord_token"
 		const val KEY_ONBOARDING_COMPLETED = "onboarding_completed"
 		const val KEY_ONBOARDING_INSTALL_ID = "onboarding_install_id"
@@ -1805,6 +1945,12 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 			KEY_PROXY_PASSWORD,
 			KEY_PROXY_LOGIN,
 			KEY_DISCORD_TOKEN,
+			KEY_DISCORD_ACTIVITY_NAME,
+			KEY_DISCORD_RPC,
+			KEY_DISCORD_PROVIDER,
+			KEY_DISCORD_PRIVATE_BEHAVIOUR,
+			KEY_DISCORD_PAUSED_UNTIL,
+			KEY_DISCORD_FAILURE_HISTORY,
 			KEY_INCOGNITO_MODE,
 			KEY_ONBOARDING_COMPLETED,
 			KEY_ONBOARDING_INSTALL_ID,

@@ -72,7 +72,6 @@ import androidx.core.graphics.ColorUtils
 import android.graphics.Bitmap
 import android.graphics.Color
 import java.io.ByteArrayOutputStream
-import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -83,6 +82,7 @@ import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.SampleData
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.prefs.DetailsUiMode
+import org.koitharu.kotatsu.core.prefs.IsolatedPreferencesContext
 import org.koitharu.kotatsu.core.prefs.VisualEffectLevel
 import org.koitharu.kotatsu.core.ui.widgets.ChipsView
 import org.koitharu.kotatsu.details.data.ChapterPersonalMetadata
@@ -163,15 +163,8 @@ class TrackerPeopleSectionTest {
 	private fun withIsolatedMaterialPreferences(
 		verify: suspend (Context, SharedPreferences) -> Unit,
 	) = runBlocking {
-		val name = "manga_material_test_${UUID.randomUUID()}"
-		val prefs = context.getSharedPreferences(name, Context.MODE_PRIVATE)
-		val isolatedContext = object : ContextWrapper(context) {
-			override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences = prefs
-		}
-		try {
-			verify(isolatedContext, prefs)
-		} finally {
-			context.deleteSharedPreferences(name)
+		IsolatedPreferencesContext(context).use { isolated ->
+			verify(isolated, isolated.defaultPreferences)
 		}
 	}
 
@@ -225,7 +218,10 @@ class TrackerPeopleSectionTest {
 			}
 		}
 		val failingContext = object : ContextWrapper(isolatedContext) {
-			override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences = failingPrefs
+			override fun getSharedPreferences(name: String, mode: Int): SharedPreferences {
+				val requested = super.getSharedPreferences(name, mode)
+				return if (requested === prefs) failingPrefs else requested
+			}
 		}
 		val settings = AppSettings(failingContext)
 		coroutineScope {

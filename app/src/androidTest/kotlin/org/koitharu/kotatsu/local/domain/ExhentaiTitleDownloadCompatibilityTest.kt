@@ -12,6 +12,8 @@ import androidx.core.content.edit
 import androidx.preference.PreferenceManager
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.work.Configuration
+import androidx.work.WorkManager
 import dagger.hilt.android.testing.HiltAndroidRule
 import dagger.hilt.android.testing.HiltAndroidTest
 import kotlinx.coroutines.CoroutineScope
@@ -158,8 +160,13 @@ class ExhentaiTitleDownloadCompatibilityTest {
 	private lateinit var previousPrefs: Map<String, *>
 
 	@Before fun setUp() {
-		hilt.inject()
 		val context = InstrumentationRegistry.getInstrumentation().targetContext
+		// Shard runs may start with this class: the Hilt graph needs WorkManager,
+		// which HiltTestApplication does not initialize.
+		if (!WorkManager.isInitialized()) {
+			WorkManager.initialize(context, Configuration.Builder().build())
+		}
+		hilt.inject()
 		root = File(context.cacheDir, "exhentai-title-${System.nanoTime()}").canonicalFile
 		check(root.mkdirs())
 		check(File(root, "private").mkdirs())

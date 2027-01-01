@@ -49,16 +49,15 @@ private class FavouriteShelfFilterState(
 class FavoritesListQuickFilter @AssistedInject constructor(
 	@Assisted private val categoryId: Long,
 	@Assisted private val favouriteSpace: FavouriteSpace,
+	@Assisted private val contentType: StateFlow<FavouriteContentType>,
 	private val settings: AppSettings,
 	private val repository: FavouritesRepository,
 	private val filterStore: FavouriteQuickFilterStore,
-	private val contentTypeStore: FavouriteContentTypeStore,
 	private val mihonExtensionManager: MihonExtensionManager,
 ) : MangaListQuickFilter(settings) {
 
 	private val isDownloadedShelf = categoryId == DOWNLOADED_FAVOURITES_CATEGORY_ID
 	private val isLocalShelf = categoryId == LOCAL_FAVOURITES_CATEGORY_ID
-	private val contentType = contentTypeStore.selectedType(favouriteSpace)
 
 	private val categoryAppliedOptions: StateFlow<Set<ListFilterOption>> = FavouriteShelfFilterState(
 		delegate = filterStore.state(favouriteSpace),
@@ -139,28 +138,26 @@ class FavoritesListQuickFilter @AssistedInject constructor(
 		} else {
 			null
 		}
-		val advancedCount =
-			(if (selectedSources.isNotEmpty()) 1 else 0) +
-				(if (publicationState != null) 1 else 0) +
-				(if (progress != null && progress != continueReading) 1 else 0) +
-				(if (downloadStatus != null) 1 else 0)
+		val filter = ExtensionFilter(
+			options = options,
+			selectedOptions = selectedSources,
+			readingProgress = progress,
+			publicationState = publicationState,
+			downloadStatus = downloadStatus,
+			isDownloadStatusAvailable = !isDownloadedShelf && !isLocalShelf,
+			isAdvanced = true,
+			group = selectedOptions.filterIsInstance<ListFilterOption.Group>().firstOrNull(),
+			privateFavourites = favouriteSpace == FavouriteSpace.PRIVATE,
+		)
 		add(
 			ChipsView.ChipModel(
 				titleResId = R.string.favorites_filter,
 				icon = R.drawable.ic_filter_funnel,
-				counter = advancedCount,
-				isChecked = advancedCount > 0,
+				counter = filter.advancedCount,
+				isChecked = filter.advancedCount > 0,
 				isCheckedIconVisible = false,
 				isDropdown = true,
-				data = ExtensionFilter(
-					options = options,
-					selectedOptions = selectedSources,
-					readingProgress = progress,
-					publicationState = publicationState,
-					downloadStatus = downloadStatus,
-					isDownloadStatusAvailable = !isDownloadedShelf && !isLocalShelf,
-					isAdvanced = true,
-				),
+				data = filter,
 			),
 		)
 	}
@@ -191,6 +188,10 @@ class FavoritesListQuickFilter @AssistedInject constructor(
 
 	@AssistedFactory
 	interface Factory {
-		fun create(categoryId: Long, favouriteSpace: FavouriteSpace): FavoritesListQuickFilter
+		fun create(
+			categoryId: Long,
+			favouriteSpace: FavouriteSpace,
+			contentType: StateFlow<FavouriteContentType>,
+		): FavoritesListQuickFilter
 	}
 }

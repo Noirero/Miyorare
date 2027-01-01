@@ -1,16 +1,22 @@
 package org.koitharu.kotatsu.readerjourney.domain
 
+import androidx.lifecycle.SavedStateHandle
+import androidx.room.withTransaction
 import dagger.hilt.android.ViewModelLifecycle
 import dagger.hilt.android.scopes.ViewModelScoped
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.util.RetainedLifecycleCoroutineScope
 import org.koitharu.kotatsu.core.util.ext.MutableEventFlow
 import org.koitharu.kotatsu.core.util.ext.call
-import org.koitharu.kotatsu.core.util.ext.printStackTraceDebug
+import org.koitharu.kotatsu.core.util.ext.processLifecycleScope
 import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
+import org.koitharu.kotatsu.reader.ui.requiresPrivateReading
 import javax.inject.Inject
 
 /**
@@ -27,13 +33,16 @@ class ReaderJourneyCollector @Inject constructor(
 	private val settings: AppSettings,
 	private val achievementRepository: ReaderAchievementRepository,
 	lifecycle: ViewModelLifecycle,
+	savedStateHandle: SavedStateHandle,
 ) {
 
+	private val privateRead = savedStateHandle.requiresPrivateReading()
 	private val scope = RetainedLifecycleCoroutineScope(lifecycle)
 	val onMilestoneUnlocked = MutableEventFlow<Int>()
 	val onJourneyProgressed = MutableEventFlow<ReaderJourneyCelebration>()
 	private val entries = HashMap<Key, Entry>()
 	private val activeByManga = HashMap<Long, Key>()
+	private val pending = HashMap<Key, Job>()
 
 	@Synchronized
 	fun onMangaProgress(
@@ -90,11 +99,16 @@ class ReaderJourneyCollector @Inject constructor(
 				entries[key]?.let(::tryAward)
 			}
 		}
-		discard(mangaId)
+		clearEntries(mangaId)
 	}
 
 	@Synchronized
 	fun discard(mangaId: Long) {
+		pending.filterKeys { it.mangaId == mangaId }.values.forEach { it.cancel() }
+		clearEntries(mangaId)
+	}
+
+	private fun clearEntries(mangaId: Long) {
 		activeByManga.remove(mangaId)
 		entries.keys.removeAll { it.mangaId == mangaId }
 	}
@@ -169,27 +183,38 @@ class ReaderJourneyCollector @Inject constructor(
 
 	private fun award(entry: Entry) {
 		if (entry.awarded || !settings.isReaderJourneyEnabled) return
-		entry.awarded = true
+		if (entry.key in pending) return
 		val baseXp = if (entry.isNovel) {
 			ReaderJourneyRules.novelCompletionXp(entry.readingUnits)
 		} else {
 			ReaderJourneyRules.MANGA_COMPLETION_XP
 		}
-		scope.launch(Dispatchers.IO) {
+		val units = entry.readingUnits
+		val job = launchJourneyCommit {
 			runCatchingCancellable {
 				// The setting can change after the UI signal that completed the chapter but before
 				// this coroutine reaches persistent storage. Opt-out wins that race.
 				if (!settings.isReaderJourneyEnabled) return@runCatchingCancellable
 				val completedAt = System.currentTimeMillis()
-				val award = db.getReaderJourneyDao().awardCompletion(
-					mangaId = entry.key.mangaId,
-					chapterId = entry.key.chapterId,
-					isNovel = entry.isNovel,
-					readingUnits = entry.readingUnits,
-					baseXp = baseXp,
-					completedAt = completedAt,
-				)
-				if (award.xp > 0) {
+				val award = db.withTransaction {
+					val dao = db.getReaderJourneyDao()
+					val isolated = privateRead || dao.isPrivateOnly(entry.key.mangaId)
+					if (!settings.isReaderJourneyEnabled) return@withTransaction null
+					dao.awardCompletion(
+						mangaId = entry.key.mangaId,
+						chapterId = entry.key.chapterId,
+						isNovel = entry.isNovel,
+						readingUnits = units,
+						baseXp = baseXp,
+						completedAt = completedAt,
+						privateRead = isolated,
+					)
+				} ?: return@runCatchingCancellable
+				synchronized(this@ReaderJourneyCollector) {
+					entry.awarded = true
+					entries[entry.key]?.awarded = true
+				}
+				if (award.xp > 0 && scope.isActive) {
 					val before = ReaderJourneyRules.progress(award.previousTotalXp)
 					val after = ReaderJourneyRules.progress(award.totalXp)
 					if (after.level > before.level) {
@@ -206,15 +231,22 @@ class ReaderJourneyCollector @Inject constructor(
 							),
 						)
 					}
+				}
+				if (award.xp > 0) {
 					val achievementResult = achievementRepository.refreshWithResult(unlockedAt = completedAt)
-					if (achievementResult.newlyUnlocked.isNotEmpty()) {
+					if (scope.isActive && achievementResult.newlyUnlocked.isNotEmpty()) {
 						onMilestoneUnlocked.call(achievementResult.newlyUnlocked.size)
 					}
 				}
-			}.onFailure { error ->
-				error.printStackTraceDebug()
+			}.onFailure {
+				android.util.Log.w("ReaderJourney", "Could not persist reading progress")
 			}
 		}
+		pending[entry.key] = job
+		job.invokeOnCompletion {
+			synchronized(this@ReaderJourneyCollector) { pending.remove(entry.key, job) }
+		}
+		job.start()
 	}
 
 	private data class Key(
@@ -256,3 +288,7 @@ class ReaderJourneyCollector @Inject constructor(
 		const val NO_BUCKET = -1
 	}
 }
+
+/** Register the cancellable write before starting it. Closing the Reader only detaches UI events. */
+internal fun launchJourneyCommit(write: suspend () -> Unit): Job =
+	processLifecycleScope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) { write() }

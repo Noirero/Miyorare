@@ -7,12 +7,19 @@
     <string name="favorites_downloaded">Sudah diunduh</string>
     <string name="favorites_not_downloaded">Belum diunduh</string>
     <string name="favorites_filter">Filter</string>
+    <string name="favorites_no_filter_matches">Tidak ada judul yang cocok dengan filter yang dipilih.</string>
     <string name="favorites_reading_progress">Progres baca</string>
     <string name="favorites_unread">Belum dibaca</string>
     <string name="favorites_reading_in_progress">Sedang dibaca</string>
     <string name="favorites_reading_completed">Selesai dibaca</string>
     <string name="favorites_publication_status">Status publikasi</string>
     <string name="favorites_source">Sumber</string>
+    <string name="favorites_group">Group</string>
+    <string name="favorites_groups_only">Hanya group</string>
+    <string name="favorites_ungrouped">Tanpa group</string>
+    <string name="favorites_no_groups">Tidak ada group yang cocok di set kategori ini.</string>
+    <string name="favorites_no_ungrouped">Tidak ada judul tanpa group yang cocok di sini.</string>
+    <string name="favorites_no_novel_groups">Novel belum bisa dimasukkan ke group. Pilih Semua untuk melihat novel.</string>
     <string name="favorites_all">Semua</string>
     <string name="favorites_no_sources">Filter sumber tidak tersedia</string>
 </resources>

@@ -4,18 +4,161 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import org.koitharu.kotatsu.backup.local.data.model.BackupPrimitive
+import org.koitharu.kotatsu.backup.local.data.model.BookmarkBackup
 import org.koitharu.kotatsu.backup.local.data.model.MangaBackup
 import org.koitharu.kotatsu.backup.local.data.model.ReaderAchievementBackup
 import org.koitharu.kotatsu.backup.local.data.model.ReaderJourneyBackup
+import org.koitharu.kotatsu.backup.local.data.model.ScrobblingBackup
+import org.koitharu.kotatsu.backup.local.data.model.StatsBackup
 import org.koitharu.kotatsu.sync.data.model.SyncCategory
+import org.koitharu.kotatsu.sync.data.model.SyncConfig
 import org.koitharu.kotatsu.sync.data.model.SyncFavourite
 import org.koitharu.kotatsu.sync.data.model.SyncFeedEntry
+import org.koitharu.kotatsu.sync.data.model.SyncHistory
 import org.koitharu.kotatsu.sync.data.model.SyncMangaPrefs
 import org.koitharu.kotatsu.sync.data.model.SyncSnapshot
+import org.koitharu.kotatsu.sync.data.model.SyncTrack
 
 class SyncMergerTest {
+
+	@Test
+	fun `Drive strips legacy private settings even without owners and rechecks pin values at upload`() {
+		val json = Json { encodeDefaults = true }
+		val pins = "fav_pinned_order_42"
+		val group = "fav_pinned_order_${1L shl 61}"
+		val local = mapOf(
+			pins to BackupPrimitive.StringValue("101,102,103,102,-7"),
+			group to BackupPrimitive.StringValue("102"),
+			"chapter_page_reset_stamp_101_1" to BackupPrimitive.LongValue(-3),
+		)
+		val old = SyncSnapshot(config = SyncConfig(revision = 9, settings = local + mapOf(
+			"discord_private_behaviour" to BackupPrimitive.StringValue("GENERIC"),
+			"discord_rpc" to BackupPrimitive.BoolValue(true),
+			"discord_provider_package" to BackupPrimitive.StringValue("org.example.chat"),
+			"details_chapter_options_v1_novel_private_grouping" to BackupPrimitive.StringValue("blocked"),
+			"chapter_page_reset_stamp_101_1_1" to BackupPrimitive.LongValue(1),
+			"fav_pinned_order_0" to BackupPrimitive.LongValue(102),
+		)))
+		val safe = old.normalConfigOnly(emptySet())
+		assertEquals(local, safe.config?.settings)
+		assertSame(safe, safe.scrubPrivateOnly(emptySet()))
+		val wire = json.encodeDrivePayload(old, emptySet()).decodeToString()
+		assertEquals(local, json.decodeFromString<SyncSnapshot>(wire).config?.settings)
+		val combined = checkNotNull(SyncMerger.combine(listOf(SyncSnapshot(), safe)))
+		val payload = json.encodeDrivePayload(combined, setOf(102L)).decodeToString()
+		val received = checkNotNull(json.decodeFromString<SyncSnapshot>(payload).config)
+		assertEquals(9L, received.revision)
+		assertEquals(local + (pins to BackupPrimitive.StringValue("101,103,-7")), received.settings)
+		assertEquals(local[pins], old.config?.settings?.get(pins))
+	}
+
+	@Test
+	fun `Drive strips private chapter flags even for a shared title and a remote-only config`() {
+		val normal = "chapter_read_overrides_-72"
+		val flags = BackupPrimitive.StringSetValue(setOf("17:1"))
+		val remote = SyncSnapshot(config = SyncConfig(settings = mapOf(
+			normal to flags, "${normal}_1" to BackupPrimitive.StringSetValue(setOf("17:0")),
+		)))
+		val json = Json { encodeDefaults = true }
+		val payload = json.encodeDrivePayload(remote, emptySet()).decodeToString()
+		assertTrue("${normal}_1" in checkNotNull(remote.partitionFavouriteDeletions().config).settings)
+		assertFalse("17:0" in payload)
+		val received = json.decodeFromString<SyncSnapshot>(payload)
+		assertEquals(mapOf(normal to flags), received.config?.settings)
+		assertSame(received, received.scrubPrivateOnly(emptySet()))
+	}
+
+	@Test
+	fun `final Drive payload removes private metadata and propagates only the deletion key`() {
+		val json = Json { encodeDefaults = true }
+		val removed = favourite(200).copy(isPinned = true, sortKey = 7)
+		val snapshot = SyncSnapshot(
+			favourites = listOf(removed, favourite(0).copy(categoryId = 3)),
+			history = listOf(SyncHistory(MANGA_ID, 1, 2, 3, 4, 0f, 0f, 0, 5, manga())),
+			bookmarks = listOf(BookmarkBackup(manga(), emptyList())),
+			scrobblings = listOf(ScrobblingBackup(1, 2, MANGA_ID, 3, comment = "fixture")),
+			tracks = listOf(SyncTrack(MANGA_ID, 2, 1, 1, 1, 0, manga = manga())),
+			feed = listOf(feed("fixture")),
+			stats = listOf(StatsBackup(MANGA_ID, 1, 500, 5, 1, true)),
+			readerJourney = listOf(ReaderJourneyBackup(MANGA_ID, 2, false, 0, 1, 10, 1, 1, true)),
+			config = SyncConfig(mangaPrefs = listOf(SyncMangaPrefs(MANGA_ID, 1, 0f, 0f, false, false, false, titleOverride = "fixture"))),
+		)
+		assertSame(snapshot, snapshot.scrubPrivateOnly(emptySet()))
+		val payload = json.encodeDrivePayload(snapshot, setOf(MANGA_ID)).decodeToString()
+		val wire = json.parseToJsonElement(payload).jsonObject
+		for (name in listOf("favourites", "history", "bookmarks", "scrobblings", "tracks", "feed", "stats", "reader_journey")) {
+			assertTrue(name, wire.getValue(name).jsonArray.isEmpty())
+		}
+		assertTrue(wire.getValue("config").jsonObject.getValue("manga_prefs").jsonArray.isEmpty())
+		assertEquals(setOf("manga_id", "category_id", "deleted_at"),
+			wire.getValue("favourite_deletions").jsonArray.single().jsonObject.keys)
+		assertFalse(listOf("fixture", "example.com", "TEST", "Manga").any { it in payload })
+		val received = json.decodeFromString<SyncSnapshot>(payload).expandFavouriteDeletions().favourites
+		val key = received.single()
+		assertEquals(removed.mangaId, key.mangaId)
+		assertEquals(removed.categoryId, key.categoryId)
+		assertEquals(removed.deletedAt, key.deletedAt)
+		assertNull(key.manga)
+		val live = favourite(0)
+		assertEquals(key, SyncMerger.mergeFavourites(listOf(live), received).single())
+		assertEquals(live, SyncMerger.mergeFavourites(listOf(live), received, false).single())
+		assertEquals(key, SyncMerger.mergeFavourites(listOf(removed), received).single())
+		assertEquals(key, SyncMerger.mergeFavourites(received, listOf(removed)).single())
+		val newer = live.copy(createdAt = 201)
+		assertEquals(newer, SyncMerger.mergeFavourites(listOf(newer), received).single())
+	}
+
+	@Test
+	fun `partially readable snapshot contributes safe rows alongside canonical but cannot replace it`() {
+		val good = ReaderJourneyBackup(11, 12, false, 0, 1, 10, 1, 1, true)
+		val bad = ReaderJourneyBackup(13, 14, false, 0, 1, 999, 1, 1, true)
+		val damaged = SyncSnapshot(readerJourney = listOf(good, bad), stats = listOf(StatsBackup(11, 1, 500, 5, 1, true)))
+		val canonical = SyncSnapshot(readerJourney = listOf(ReaderJourneyBackup(15, 16, false, 0, 1, 10, 1, 1, true)))
+		assertFalse(damaged.canReplace())
+		for (files in listOf(listOf(damaged, canonical), listOf(canonical, damaged))) {
+			val readable = (files + SyncSnapshot(schemaVersion = 5)).readableSnapshots()
+			assertEquals(files, readable)
+			val merged = checkNotNull(SyncMerger.combine(readable.map { it.normalJourneyOnly() }))
+			assertEquals(setOf(11L, 15L), merged.readerJourney.map { it.mangaId }.toSet())
+			assertEquals(11L, merged.stats.single().mangaId)
+			assertEquals(listOf(canonical), files.filter { it.canReplace() })
+		}
+		val row = Json.encodeToString(ReaderJourneyBackup.serializer(), good)
+		val recovered = Json.recoverJourneyRows("""{"schema":6,"reader_journey":[{},$row]}""")
+		assertEquals(11L, checkNotNull(recovered).readerJourney.single().mangaId)
+	}
+
+	@Test
+	fun `legacy and duplicate snapshots cannot restore or relay unverified Journey records`() {
+		val old = SyncSnapshot(
+			schemaVersion = 5,
+			readerJourney = listOf(ReaderJourneyBackup(10, 20, false, 0, 4, 13, 1, 4)),
+			readerAchievements = listOf(ReaderAchievementBackup("FIRST_CHAPTER", 1)),
+			stats = listOf(StatsBackup(10, 1, 500, 5)),
+		)
+		val normal = ReaderJourneyBackup(10, 20, false, 0, 1, 10, 9, 9, verifiedNormal = true)
+		val clean = SyncSnapshot(readerJourney = listOf(normal))
+		for (stale in listOf(old, old.copy(schemaVersion = SyncSnapshot.SCHEMA_VERSION))) {
+			val only = checkNotNull(SyncMerger.combine(listOf(stale)))
+			assertEquals(emptyList<ReaderJourneyBackup>(), only.readerJourney)
+			assertEquals(emptyList<ReaderAchievementBackup>(), only.readerAchievements)
+			assertEquals(emptyList<StatsBackup>(), only.stats)
+			for (files in listOf(listOf(stale, clean), listOf(clean, stale))) {
+				val merged = checkNotNull(SyncMerger.combine(files))
+				assertEquals(10L, merged.readerJourney.single().awardedXp)
+				assertEquals(9L, merged.readerJourney.single().firstCompletedAt)
+				assertSame(merged, merged.normalJourneyOnly())
+				assertEquals(0, merged.normalJourneyOnly(setOf(10L)).readerJourney.size)
+			}
+		}
+		assertEquals(13L, old.readerJourney.single().awardedXp)
+	}
 
 	@Test
 	fun `deletion safety keeps the live remote favorite`() {
@@ -113,6 +256,28 @@ class SyncMergerTest {
 
 		assertSame(remote, categories.single())
 		assertSame(remoteFavourites, favourites)
+	}
+
+	@Test
+	fun `legacy private and withheld events never arbitrate or upload as Normal`() {
+		val normal = feed("shared")
+		val old = SyncSnapshot(schemaVersion = 6, feed = listOf(normal))
+		assertFalse(old.canReplace())
+		assertTrue(old.normalFeedOnly().feed.isEmpty())
+		val unknown = SyncFeedEntry(MANGA_ID, "legacy", createdAt = 10, isUnread = false, manga = manga())
+		val hidden = SyncFeedEntry(MANGA_ID, "private", createdAt = 10, isUnread = false,
+			manga = manga(), space = 1, eventId = normal.eventId)
+		val mixed = SyncSnapshot(feed = listOf(normal, hidden, unknown),
+			tracks = listOf(SyncTrack(MANGA_ID, 1, 99, 3, 4, 0, manga = manga())))
+		assertSame(normal, SyncMerger.mergeFeed(listOf(normal), listOf(hidden, unknown)).single())
+		assertTrue(mixed.normalFeedOnly(setOf(MANGA_ID)).feed.isEmpty())
+		val bytes = Json { encodeDefaults = true }.encodeDrivePayload(mixed, emptySet())
+		val received = Json.decodeFromString<SyncSnapshot>(bytes.decodeToString())
+		assertEquals(7, received.schemaVersion)
+		assertTrue(received.tracks.isEmpty())
+		assertEquals(normal.eventId, received.feed.single().eventId)
+		assertEquals(1, SyncMerger.mergeFeed(emptyList(), received.feed, setOf("$MANGA_ID:shared")).size)
+		assertTrue(SyncMerger.mergeFeed(emptyList(), received.feed, setOf(normal.eventId)).isEmpty())
 	}
 
 	@Test
@@ -267,6 +432,8 @@ class SyncMergerTest {
 		createdAt: Long = 100L,
 		unread: Boolean = true,
 	) = SyncFeedEntry(
+		space = 0,
+		eventId = java.util.UUID.nameUUIDFromBytes(chapters.lines().map { it.trim().lowercase() }.sorted().toString().toByteArray()).toString(),
 		mangaId = MANGA_ID,
 		chapters = chapters,
 		chapterIds = chapterIds,

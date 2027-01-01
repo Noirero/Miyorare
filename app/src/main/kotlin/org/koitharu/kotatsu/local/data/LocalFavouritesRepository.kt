@@ -4,6 +4,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -13,6 +14,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import org.koitharu.kotatsu.core.model.asLocalEpubCollection
 import org.koitharu.kotatsu.core.model.isLocal
 import org.koitharu.kotatsu.core.model.isNovelContent
 import org.koitharu.kotatsu.core.util.AlphanumComparator
@@ -20,6 +23,9 @@ import org.koitharu.kotatsu.core.util.ext.printStackTraceDebug
 import org.koitharu.kotatsu.download.domain.DownloadDestinationStore
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.favourites.domain.FavouritesRepository
+import org.koitharu.kotatsu.core.model.isNsfw
+import org.koitharu.kotatsu.favourites.domain.FavouriteShelfFilter
+import org.koitharu.kotatsu.local.domain.model.LocalManga
 import org.koitharu.kotatsu.local.data.input.LocalMangaParser
 import org.koitharu.kotatsu.local.data.index.LocalMangaIndex
 import org.koitharu.kotatsu.parsers.model.Manga
@@ -50,10 +56,11 @@ class LocalFavouritesRepository @Inject constructor(
 	private val favouritesRepository: FavouritesRepository,
 	private val downloadDestinationStore: DownloadDestinationStore,
 	private val localMangaIndex: LocalMangaIndex,
+	private val localMangaRepository: LocalMangaRepository,
 ) {
 
 	private val mutex = Mutex()
-	private val rawItems = FavouriteSpace.entries.associateWith { MutableStateFlow<List<Manga>>(emptyList()) }
+	private val rawItems = FavouriteSpace.entries.associateWith { MutableStateFlow<List<LocalShelfEntry>>(emptyList()) }
 
 	/**
 	 * Count of folders skipped by the last full refresh of each space because they could not be
@@ -66,7 +73,10 @@ class LocalFavouritesRepository @Inject constructor(
 	private val snapshotInitializedSpaces = HashSet<FavouriteSpace>()
 	private val initializedSpaces = HashSet<FavouriteSpace>()
 
-	fun items(space: FavouriteSpace): Flow<List<Manga>> {
+	fun items(space: FavouriteSpace): Flow<List<Manga>> =
+		shelfEntries(space).map { entries -> entries.map { it.manga } }
+
+	internal fun shelfEntries(space: FavouriteSpace): Flow<List<LocalShelfEntry>> {
 		val raw = rawItems.getValue(space)
 		if (space == FavouriteSpace.PRIVATE) return raw
 		return combine(
@@ -80,7 +90,7 @@ class LocalFavouritesRepository @Inject constructor(
 			if (privateIds.isEmpty()) return@combine localManga
 			val normalIds = favouritesRepository.getMemberships(FavouriteSpace.NORMAL)
 				.mapTo(HashSet()) { it.mangaId }
-			localManga.filterNot { manga -> manga.id in privateIds && manga.id !in normalIds }
+			localManga.filterNot { entry -> entry.manga.id in privateIds && entry.manga.id !in normalIds }
 		}.distinctUntilChanged()
 	}
 
@@ -109,29 +119,24 @@ class LocalFavouritesRepository @Inject constructor(
 			// Private must never inherit arbitrary Local files from Normal/shared roots during a cold-start
 			// approximation. Its historical membership projection is already durable and space-scoped.
 			favouritesRepository.getAllManga(FavouriteSpace.PRIVATE)
-				.filter { manga -> manga.source.isLocal && !manga.isNovelContent }
+				.filter { manga -> manga.source.isLocal }
+				.map { LocalShelfEntry(it) }
 		} else {
 			// Normal's persisted Local index is a stale-while-revalidate snapshot. Do not stat/prune paths
 			// here; stale entries are repaired only by the explicit Local shelf refresh/maintenance path.
 			// A dedicated Private-only root must never leak into Normal just because local_index is global.
-			val normalRoots = downloadDestinationStore.readableRoots(FavouriteSpace.NORMAL)
-			val privateRoots = if (downloadDestinationStore.privateUsesOwnRoot()) {
-				downloadDestinationStore.readableRoots(FavouriteSpace.PRIVATE)
-			} else {
-				emptyList()
-			}
+			val boundary = downloadDestinationStore.indexBoundary(space)
 			localMangaIndex.getPersistedSnapshot()
 				.asSequence()
 				.filter { local ->
 					val manga = local.manga
-					if (!manga.source.isLocal || manga.isNovelContent || !local.file.isInsideLocalFolderPath()) {
+					if (!manga.source.isLocal || !local.file.isInsideLocalFolderPath()) {
 						return@filter false
 					}
-					val inNormal = normalRoots.any { root -> local.file.isInside(root) }
-					val inPrivate = privateRoots.any { root -> local.file.isInside(root) }
-					!inPrivate || inNormal
+					val path = local.file.absoluteFile.normalize().path
+					boundary.outsideBoth(path) || boundary.allows(path, owned = true)
 				}
-				.map { it.manga }
+				.map { it.toShelfEntry() }
 				.toList()
 		}
 		publish(space, snapshot)
@@ -154,8 +159,16 @@ class LocalFavouritesRepository @Inject constructor(
 			// Preserve the old Private Local shelf until the active destination contains local/lokal.
 			// Once such a folder exists, the filesystem becomes authoritative for this space.
 			val fallback = favouritesRepository.getAllManga(FavouriteSpace.PRIVATE)
-				.filter { manga -> manga.source.isLocal && !manga.isNovelContent }
-			publish(space, fallback)
+				.filter { manga -> manga.source.isLocal }
+			val restored = withContext(Dispatchers.IO) {
+				fallback.map { manga ->
+					val epub = !manga.isNovelContent && runCatchingCancellable {
+						localMangaRepository.hasLocalEpubChildren(manga, space)
+					}.getOrDefault(false)
+					if (epub) LocalShelfEntry(manga.asLocalEpubCollection(), isNovel = true) else LocalShelfEntry(manga)
+				}
+			}
+			publish(space, restored)
 			initializedSpaces += space
 			snapshotInitializedSpaces += space
 			return
@@ -168,7 +181,10 @@ class LocalFavouritesRepository @Inject constructor(
 			storageManager.getReadableDirs()
 		}
 		val mangaFolders = runInterruptible(Dispatchers.IO) {
-			findMangaFolders(scanRoots).sortedWith(compareBy(AlphanumComparator()) { it.name })
+			val boundary = downloadDestinationStore.physicalBoundary(space)
+			findMangaFolders(scanRoots).filter {
+				boundary?.allowsFile(it, owned = true, allowUnmanaged = space == FavouriteSpace.NORMAL) == true
+			}.sortedWith(compareBy(AlphanumComparator()) { it.name })
 		}
 		if (mangaFolders.isEmpty()) {
 			skippedFolderCounts.getValue(space).value = 0
@@ -178,18 +194,18 @@ class LocalFavouritesRepository @Inject constructor(
 			return
 		}
 
-		val parsed = ArrayList<Manga>(mangaFolders.size)
+		val parsed = ArrayList<LocalShelfEntry>(mangaFolders.size)
 		val publishProgressively = rawItems.getValue(space).value.isEmpty()
 		val dispatcher = Dispatchers.IO.limitedParallelism(LOCAL_PARSE_PARALLELISM)
 		var skipped = 0
 		coroutineScope {
 			val folders = Channel<File>(LOCAL_PARSE_QUEUE_CAPACITY)
-			val results = Channel<Manga?>(LOCAL_PARSE_QUEUE_CAPACITY)
+			val results = Channel<LocalShelfEntry?>(LOCAL_PARSE_QUEUE_CAPACITY)
 			val workers = List(LOCAL_PARSE_PARALLELISM) {
 				launch(dispatcher) {
 					for (folder in folders) {
 						val manga = runCatchingCancellable {
-							LocalMangaParser.getOrNull(folder)?.getManga(withDetails = false)?.manga
+							LocalMangaParser.getOrNull(folder)?.getManga(withDetails = false)?.toShelfEntry()
 						}.onFailure {
 							it.printStackTraceDebug()
 						}.getOrNull()
@@ -229,10 +245,10 @@ class LocalFavouritesRepository @Inject constructor(
 		snapshotInitializedSpaces += space
 	}
 
-	private fun publish(space: FavouriteSpace, items: List<Manga>) {
+	private fun publish(space: FavouriteSpace, items: List<LocalShelfEntry>) {
 		rawItems.getValue(space).value = items
-			.distinctBy { it.url }
-			.sortedWith(compareBy(AlphanumComparator()) { it.title })
+			.distinctBy { it.manga.url }
+			.sortedWith(compareBy(AlphanumComparator()) { it.manga.title })
 	}
 
 	private fun findMangaFolders(roots: List<File>): List<File> {
@@ -266,13 +282,6 @@ class LocalFavouritesRepository @Inject constructor(
 	private fun File.isInsideLocalFolderPath(): Boolean =
 		generateSequence(parentFile) { it.parentFile }.any { it.name.isLocalFolderName() }
 
-	private fun File.isInside(root: File): Boolean {
-		// Cold-start snapshot filtering is deliberately lexical: canonicalPath may touch removable storage.
-		val rootPath = root.absolutePath.trimEnd(File.separatorChar)
-		val filePath = absolutePath
-		return filePath == rootPath || filePath.startsWith(rootPath + File.separator)
-	}
-
 	private fun String.isLocalFolderName(): Boolean =
 		equals(LOCAL_FOLDER_NAME, ignoreCase = true) || equals(LOCAL_FOLDER_NAME_ID, ignoreCase = true)
 
@@ -299,3 +308,13 @@ class LocalFavouritesRepository @Inject constructor(
 		const val LOCAL_PROGRESS_WINDOW = 64
 	}
 }
+
+/** Keep the parser's decision even when a lightweight directory row has no chapters or extension. */
+internal data class LocalShelfEntry(val manga: Manga, val isNovel: Boolean = manga.isNovelContent)
+
+internal fun LocalManga.toShelfEntry() = LocalShelfEntry(manga, isEpubCollection || manga.isNovelContent)
+
+internal fun List<LocalShelfEntry>.visibleLocalItems(filter: FavouriteShelfFilter, hideNsfw: Boolean): List<Manga> =
+	filter.filterLocal(this) { it.isNovel }.mapNotNull { entry ->
+		entry.manga.takeUnless { hideNsfw && it.isNsfw() }
+	}

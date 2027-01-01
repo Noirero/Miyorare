@@ -18,6 +18,7 @@ import org.koitharu.kotatsu.core.db.entity.toEntities
 import org.koitharu.kotatsu.core.db.entity.toEntity
 import org.koitharu.kotatsu.core.model.MissingMangaSource
 import org.koitharu.kotatsu.core.prefs.AppSettings
+import org.koitharu.kotatsu.core.prefs.IsolatedPreferencesContext
 import org.koitharu.kotatsu.details.data.ChapterPersonalEntity
 import org.koitharu.kotatsu.details.data.MangaNotesRepository
 import org.koitharu.kotatsu.favourites.data.FavouriteDownloadIndexEntity
@@ -37,6 +38,62 @@ import org.koitharu.kotatsu.tracker.data.TrackLogEntity
 class LosslessMigrationTransferRegressionTest {
 
 	private val context = InstrumentationRegistry.getInstrumentation().targetContext
+
+	@Test
+	fun legacyNormalAndPrivateOverridesRemapAndRollBackIndependently() = runTest {
+		IsolatedPreferencesContext(context).use { isolated ->
+			val db = Room.inMemoryDatabaseBuilder(context, MangaDatabase::class.java).build()
+			try {
+				val old = manga(985011L, "OLD", "/old", chapter(101L, 1f, "OLD", "/old/1"))
+				val new = manga(985012L, "NEW", "/new", chapter(202L, 1f, "NEW", "/new/1"))
+				val settings = AppSettings(isolated)
+				val legacy = "chapter_read_overrides_${old.id}"
+				check(isolated.defaultPreferences.edit().putStringSet(legacy, setOf("101:0")).commit())
+				assertEquals(mapOf(101L to false), settings.getChapterReadOverrides(old.id))
+				assertTrue(settings.getChapterReadOverrides(old.id, FavouriteSpace.PRIVATE).isEmpty())
+				settings.setChapterReadOverride(old.id, 101L, true, FavouriteSpace.PRIVATE)
+				assertEquals(setOf("101:0"), isolated.defaultPreferences.getStringSet(legacy, null))
+				settings.setChapterReadOverride(new.id, 303L, false, FavouriteSpace.PRIVATE)
+				val transfer = LosslessMigrationTransfer(db, settings,
+					MangaNotesRepository(isolated), MangaReaderProfileStore(isolated))
+				val plan = transfer.prepare(old, new)
+				transfer.rollbackReadOverrides(plan, transfer.prepareReadOverrides(plan))
+				assertTrue(settings.getChapterReadOverrides(new.id).isEmpty())
+				assertEquals(mapOf(303L to false), settings.getChapterReadOverrides(new.id, FavouriteSpace.PRIVATE))
+				assertTrue(transfer.prepareReadOverrides(plan))
+				transfer.finishReadOverrides(plan)
+				assertEquals(mapOf(202L to false), settings.getChapterReadOverrides(new.id))
+				assertEquals(mapOf(303L to false, 202L to true), settings.getChapterReadOverrides(new.id, FavouriteSpace.PRIVATE))
+				for (space in FavouriteSpace.entries) assertTrue(settings.getChapterReadOverrides(old.id, space).isEmpty())
+			} finally {
+				db.close()
+			}
+		}
+	}
+
+	@Test
+	fun sourceReplacementPreservesAmbiguousOwnersWithoutRekeyingThem() = runTest {
+		val database = Room.inMemoryDatabaseBuilder(context, MangaDatabase::class.java).build()
+		try {
+			val old = manga(985001L, "OLD", "/old", chapter(985101L, 1f, "OLD", "/old/1"))
+			val new = manga(985002L, "NEW", "/new", chapter(985201L, 1f, "NEW", "/new/1"))
+			persistManga(database, old)
+			persistManga(database, new)
+			val dao = database.getFavouriteDownloadIndexDao()
+			val path = "/fixture/normal/private/downloads/book"
+			for (space in FavouriteSpace.entries) {
+				dao.upsert(FavouriteDownloadIndexEntity(old.id, space.dbValue, path))
+			}
+			val transfer = LosslessMigrationTransfer(database, AppSettings(context),
+				MangaNotesRepository(context), MangaReaderProfileStore(context))
+			val plan = transfer.prepare(old, new)
+			database.withTransaction { transfer.applyRoom(plan) }
+			assertEquals(2, dao.findEntries(listOf(old.id)).size)
+			assertTrue(dao.findEntries(listOf(new.id)).isEmpty())
+		} finally {
+			database.close()
+		}
+	}
 
 	@Test
 	fun sourceReplacementRekeysDurableStateWithoutTouchingPhysicalDownload() = runTest {

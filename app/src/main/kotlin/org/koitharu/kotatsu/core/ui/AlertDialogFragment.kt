@@ -1,5 +1,6 @@
 package org.koitharu.kotatsu.core.ui
 
+import org.koitharu.kotatsu.core.prefs.SurfacePart
 import android.app.Dialog
 import android.os.Bundle
 import android.view.LayoutInflater
@@ -22,6 +23,14 @@ abstract class AlertDialogFragment<B : ViewBinding> : DialogFragment() {
 		return MaterialAlertDialogBuilder(requireContext(), theme)
 			.setView(binding.root)
 			.run(::onBuildDialog)
+			.apply {
+				binding.root.surfaceMaterial(SurfacePart.PANELS, solid = true)?.let { style ->
+					(background as? com.google.android.material.shape.MaterialShapeDrawable)?.apply {
+						fillColor = android.content.res.ColorStateList.valueOf(style.solid)
+						setStroke(binding.root.resources.displayMetrics.density, style.edge)
+					}
+				}
+			}
 			.create()
 			.also(::onDialogCreated)
 	}

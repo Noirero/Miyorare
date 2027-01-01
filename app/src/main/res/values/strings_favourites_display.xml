@@ -1,5 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+	<string name="favourites_automatic_columns">Fit columns to screen width</string>
+	<string name="favourites_layout_normal">Normal · %1$s</string>
+	<string name="favourites_layout_private">Private · %1$s</string>
+	<string name="favourites_layout_save_failed">Could not save the Private layout. Changes may be lost when the app restarts.</string>
 	<string name="favourites_items_per_row">Items per row</string>
 	<string name="favourites_card_information">Card information</string>
 	<string name="favourites_show_downloaded">Downloaded</string>
@@ -12,4 +16,13 @@
 	<string name="favourites_show_category_counts">Show item count</string>
 	<string name="favourites_category_selector">Category: %1$s</string>
 	<string name="favourites_category_selector_with_count">Category: %1$s • %2$d</string>
+	<string name="favourites_shelf_title">Show in Favourites</string>
+	<string name="favourites_shelf_both">Both</string>
+	<string name="favourites_shelf_manga">Manga only</string>
+	<string name="favourites_shelf_novel">Novels only</string>
+	<string name="favourites_shelf_summary">Choose Both to keep separate tabs and see both types together in Local. Category counts follow the selected type and count each title in a group.</string>
+	<string name="favourites_tab_manga">Manga tab</string>
+	<string name="favourites_tab_novel">Novel tab</string>
+	<string name="favourites_shelf_empty_manga">No manga match here. Choose Both in Display options to see both shelves.</string>
+	<string name="favourites_shelf_empty_novel">No novels match here. Choose Both in Display options to see both shelves.</string>
 </resources>

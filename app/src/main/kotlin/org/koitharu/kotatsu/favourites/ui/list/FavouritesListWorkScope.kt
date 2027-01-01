@@ -17,7 +17,22 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
 import org.koitharu.kotatsu.core.diagnostics.PerformanceDiagnostics
 
-/** Screen resume controls standalone lists; pager children keep their STARTED eligibility. */
+/** Stable category IDs keep the work window valid when tabs move or a swipe reverses. */
+internal class FavouritePageWindow {
+	private var first: Long? = null
+	private var second: Long? = null
+
+	fun update(page: Long?, exposedNeighbour: Long? = null): Boolean {
+		if (first == page && second == exposedNeighbour) return false
+		first = page
+		second = exposedNeighbour
+		return true
+	}
+
+	operator fun contains(categoryId: Long) = categoryId == first || categoryId == second
+}
+
+/** Screen resume controls standalone lists; exposed pager children may start before RESUMED. */
 internal class FavouritesListWorkOwner {
 
 	private var started = false
@@ -71,6 +86,10 @@ internal class FavouritesListWorkScope(private val onStopped: () -> Unit = {}) {
 		// Request cancellation before returning to the lifecycle callback; never join on the caller.
 		toCancel?.cancel()
 	}
+
+	/** A retained view can still collect selection changes after its page leaves the viewport. */
+	fun <T> observeWhileActive(source: Flow<T>): Flow<T> =
+		activation.flatMapLatest { if (it == null) emptyFlow() else source }
 
 	fun <T> whileActive(source: Flow<T>): Flow<T> = activation.flatMapLatest { token ->
 		if (token == null) {

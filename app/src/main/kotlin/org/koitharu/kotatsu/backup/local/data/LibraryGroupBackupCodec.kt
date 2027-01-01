@@ -17,6 +17,7 @@ import org.koitharu.kotatsu.favourites.groups.data.LibraryGroupCategoryEntity
 import org.koitharu.kotatsu.favourites.groups.data.LibraryGroupEntity
 import org.koitharu.kotatsu.favourites.groups.data.LibraryGroupMemberEntity
 import org.koitharu.kotatsu.favourites.groups.data.LibraryGroupTrackingEntity
+import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSecurityStore
 import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
 import org.koitharu.kotatsu.scrobbling.common.domain.model.ScrobblerService
 import javax.inject.Inject
@@ -30,8 +31,9 @@ class LibraryGroupBackupCodec @Inject constructor(
 	fun dump(space: FavouriteSpace = FavouriteSpace.NORMAL): Flow<LibraryGroupBackup> = flow {
 		val dao = database.getLibraryGroupsDao()
 		val trackingDao = database.getLibraryGroupTrackingDao()
+		val privateOnly = if (space == FavouriteSpace.NORMAL) database.getMangaDao().privateOnlyExportIds().toSet() else emptySet()
 		for (group in dao.findAllGroups(space.dbValue)) {
-			val members = dao.findMembers(group.groupId)
+			val members = dao.findMembers(group.groupId).filterNot { it.mangaId in privateOnly }
 			if (members.size < 2) continue
 			val encodedCover = coverCodec.read(group.coverUrl)
 			val categoryIds = dao.findCategories(group.groupId).map { it.categoryId }
@@ -48,19 +50,20 @@ class LibraryGroupBackupCodec @Inject constructor(
 		}
 	}
 
-	suspend fun restore(
+	internal suspend fun restore(
 		items: Sequence<LibraryGroupBackup>,
-		space: FavouriteSpace = FavouriteSpace.NORMAL,
+		privateChange: PrivateFavouritesSecurityStore.Change? = null,
 		categoryIdMap: Map<Long, Long> = emptyMap(),
 	): CompositeResult = items.fold(CompositeResult.EMPTY) { acc, backup ->
-		acc + runCatchingCancellable { restoreOne(backup, space, categoryIdMap) }
+		acc + runCatchingCancellable { restoreOne(backup, privateChange, categoryIdMap) }
 	}
 
 	private suspend fun restoreOne(
 		backup: LibraryGroupBackup,
-		space: FavouriteSpace,
+		privateChange: PrivateFavouritesSecurityStore.Change?,
 		categoryIdMap: Map<Long, Long>,
 	) {
+		val space = if (privateChange == null) FavouriteSpace.NORMAL else FavouriteSpace.PRIVATE
 		val orderedMembers = backup.members
 			.sortedWith(compareBy({ it.position }, { it.mangaId }))
 		val memberIds = orderedMembers.map { it.mangaId }
@@ -72,6 +75,7 @@ class LibraryGroupBackupCodec @Inject constructor(
 
 		val portableCover = backup.coverUrl?.takeIf(coverCodec::isPortableCoverUrl)
 		val prepared = database.withTransaction {
+			privateChange?.requireRestoreAccess()
 			val dao = database.getLibraryGroupsDao()
 			for (mangaId in memberIds) {
 				val categoriesCount = when (space) {
@@ -196,9 +200,11 @@ class LibraryGroupBackupCodec @Inject constructor(
 					)
 				}
 			if (restoredTracking.isNotEmpty()) trackingDao.upsertAll(restoredTracking)
+			privateChange?.requireRestoreAccess()
 			PreparedGroup(groupId, title, oldCover, provisionalCover)
 		}
 
+		privateChange?.requireRestoreAccess()
 		val restoredCover = when {
 			backup.coverData != null -> coverCodec.materialize(
 				mangaId = groupCoverStorageId(prepared.groupId),
@@ -211,7 +217,11 @@ class LibraryGroupBackupCodec @Inject constructor(
 			else -> prepared.provisionalCover
 		}
 		if (restoredCover != prepared.provisionalCover) {
-			database.getLibraryGroupsDao().updateGroup(prepared.groupId, prepared.title, restoredCover)
+			database.withTransaction {
+				privateChange?.requireRestoreAccess()
+				database.getLibraryGroupsDao().updateGroup(prepared.groupId, prepared.title, restoredCover)
+				privateChange?.requireRestoreAccess()
+			}
 		}
 	}
 

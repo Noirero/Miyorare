@@ -16,7 +16,6 @@ import org.koitharu.kotatsu.parsers.model.MangaChapter
 import org.koitharu.kotatsu.parsers.model.MangaSource
 import org.koitharu.kotatsu.scrobbling.common.data.ScrobblingEntity
 import org.koitharu.kotatsu.tracker.data.TrackEntity
-import org.koitharu.kotatsu.tracker.data.TrackLogEntity
 import javax.inject.Inject
 
 /**
@@ -68,21 +67,20 @@ class KotatsuMangaMigrator @Inject constructor(
 			"Migration target manga already has a different note"
 		}
 
-		val migratedReadOverrides = LinkedHashMap<Long, Boolean>()
-		for ((oldChapterId, isRead) in settings.getChapterReadOverrides(oldId)) {
-			val migratedChapterId = migrateChapterId(oldChapterId)
-			val previous = migratedReadOverrides.put(migratedChapterId, isRead)
-			require(previous == null || previous == isRead) {
-				"Migration collapses conflicting chapter read overrides onto chapter id=$migratedChapterId"
+		val migratedReadOverrides = FavouriteSpace.entries.associateWith { space ->
+			val mapped = LinkedHashMap<Long, Boolean>()
+			for ((oldChapterId, isRead) in settings.getChapterReadOverrides(oldId, space)) {
+				val migratedChapterId = migrateChapterId(oldChapterId)
+				val previous = mapped.put(migratedChapterId, isRead)
+				require(previous == null || previous == isRead) {
+					"Migration collapses conflicting chapter read overrides onto chapter id=$migratedChapterId"
+				}
 			}
-		}
-		val targetReadOverrides = settings.getChapterReadOverrides(newId)
-		require(
-			migratedReadOverrides.isEmpty() ||
-				targetReadOverrides.isEmpty() ||
-				targetReadOverrides == migratedReadOverrides,
-		) {
-			"Migration target manga already has different chapter read overrides"
+			val target = settings.getChapterReadOverrides(newId, space)
+			require(mapped.isEmpty() || target.isEmpty() || target == mapped) {
+				"Migration target manga already has different chapter read overrides"
+			}
+			mapped
 		}
 
 		val newManga = oldManga.copy(id = newId, url = newUrl, source = newSource, chapters = migratedChapters)
@@ -163,27 +161,27 @@ class KotatsuMangaMigrator @Inject constructor(
 					.joinToString("\n") { raw ->
 						raw.toLongOrNull()?.let(::migrateChapterId)?.toString() ?: raw
 					}
-				logsDao.insert(
-					TrackLogEntity(
-						id = log.id,
-						mangaId = newId,
-						chapters = log.chapters,
-						chapterIds = migratedChapterIds,
-						createdAt = log.createdAt,
-						isUnread = log.isUnread,
-					),
-				)
+				logsDao.rekey(log.id, newId, migratedChapterIds)
 			}
 
 			// Preserve download discovery/ownership rows. Paths remain valid because re-keying changes
 			// database identity only; it does not move downloaded files on disk.
 			val localIndexDao = database.getLocalMangaIndexDao()
 			for (entry in localIndexDao.findEntries(listOf(oldId))) {
+				require(localIndexDao.findPath(newId)?.let { it == entry.path } != false) {
+					"Migration target already has a different local copy"
+				}
 				localIndexDao.upsert(LocalMangaIndexEntity(mangaId = newId, path = entry.path))
 			}
 			val downloadIndexDao = database.getFavouriteDownloadIndexDao()
 			val downloadOwnership = downloadIndexDao.findEntries(listOf(oldId))
 			if (downloadOwnership.isNotEmpty()) {
+				for (owner in downloadOwnership) {
+					require(downloadIndexDao.findEntriesByPath(owner.path).all { it.space == owner.space } &&
+						downloadIndexDao.findEntry(owner.space, newId)?.let { it.path == owner.path } != false) {
+						"Migration cannot resolve conflicting download ownership"
+					}
+				}
 				downloadIndexDao.upsert(downloadOwnership.map { it.copy(mangaId = newId) })
 			}
 
@@ -201,6 +199,7 @@ class KotatsuMangaMigrator @Inject constructor(
 						percent = h.percent,
 						deletedAt = 0L,
 						chaptersCount = h.chaptersCount,
+						space = h.space,
 					),
 				)
 			}
@@ -213,6 +212,7 @@ class KotatsuMangaMigrator @Inject constructor(
 
 			// tracker
 			val tracksDao = database.getTracksDao()
+			tracksDao.rekeyProtectedCounters(oldId, newId)
 			tracksDao.find(oldId)?.let { t ->
 				tracksDao.upsert(
 					TrackEntity(
@@ -223,6 +223,7 @@ class KotatsuMangaMigrator @Inject constructor(
 						lastChapterDate = t.lastChapterDate,
 						lastResult = t.lastResult,
 						lastError = t.lastError,
+						feedSpace = t.feedSpace,
 					),
 				)
 			}
@@ -266,10 +267,11 @@ class KotatsuMangaMigrator @Inject constructor(
 
 		if (oldNote != null) notesRepository.set(newId, oldNote)
 		notesRepository.set(oldId, null)
-		if (migratedReadOverrides.isNotEmpty()) {
-			settings.setChapterReadOverrides(newId, migratedReadOverrides)
+		for ((space, overrides) in migratedReadOverrides) {
+			if (overrides.isEmpty()) continue
+			settings.setChapterReadOverrides(newId, overrides, space)
+			settings.setChapterReadOverrides(oldId, emptyMap(), space)
 		}
-		settings.setChapterReadOverrides(oldId, emptyMap())
 		return newId
 	}
 }

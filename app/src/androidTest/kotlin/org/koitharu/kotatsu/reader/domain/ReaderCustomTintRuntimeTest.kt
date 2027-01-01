@@ -7,23 +7,42 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.os.Build
+import android.view.LayoutInflater
 import android.view.View
 import android.widget.ImageView
+import androidx.appcompat.view.ContextThemeWrapper
+import androidx.preference.PreferenceManager
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.SampleData
 import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.core.db.entity.MangaPrefsEntity
 import org.koitharu.kotatsu.core.db.entity.toEntity
+import org.koitharu.kotatsu.core.prefs.MiyorareAppearance
+import org.koitharu.kotatsu.core.prefs.MiyorareDesignStyle
+import org.koitharu.kotatsu.core.prefs.MiyorareModernPaletteSource
+import org.koitharu.kotatsu.core.prefs.MiyorareThemePreset
+import org.koitharu.kotatsu.core.ui.actionText
+import org.koitharu.kotatsu.core.ui.miyorareViewPaletteFromPreferences
+import org.koitharu.kotatsu.databinding.ItemPageBinding
+import org.koitharu.kotatsu.databinding.LayoutPageInfoBinding
+import org.koitharu.kotatsu.reader.ui.pager.applyPageErrorPalette
 import org.koitharu.kotatsu.core.db.migrations.Migration52To53
 import org.koitharu.kotatsu.core.db.migrations.Migration53To54
 import org.koitharu.kotatsu.core.db.migrations.Migration54To55
 import org.koitharu.kotatsu.core.db.migrations.Migration55To56
+import org.koitharu.kotatsu.core.db.migrations.Migration56To57
+import org.koitharu.kotatsu.core.db.migrations.Migration57To58
+import org.koitharu.kotatsu.core.db.migrations.Migration58To59
+import org.koitharu.kotatsu.core.db.migrations.Migration59To60
 import kotlinx.coroutines.test.runTest
 
 @RunWith(AndroidJUnit4::class)
@@ -33,6 +52,35 @@ class ReaderCustomTintRuntimeTest {
 
     @After fun cleanup() {
         context.deleteDatabase(name)
+    }
+
+    @Test fun pageErrorUsesCustomRedAndEmerald() = runBlocking(Dispatchers.Main) {
+        val prefs = PreferenceManager.getDefaultSharedPreferences(context)
+        val keys = listOf(MiyorareAppearance.KEY_DESIGN_STYLE, MiyorareAppearance.KEY_THEME_PRESET,
+            MiyorareAppearance.KEY_MODERN_PALETTE_SOURCE, MiyorareAppearance.KEY_CUSTOM_ACCENT)
+        val saved = keys.associateWith { prefs.getString(it, null) }
+        val themed = ContextThemeWrapper(context, R.style.Theme_Kotatsu)
+        val info = LayoutPageInfoBinding.bind(ItemPageBinding.inflate(LayoutInflater.from(themed)).root)
+        try {
+            for (preset in listOf(MiyorareThemePreset.CUSTOM, MiyorareThemePreset.EMERALD)) {
+                prefs.edit()
+                    .putString(MiyorareAppearance.KEY_DESIGN_STYLE, MiyorareDesignStyle.MODERN.name)
+                    .putString(MiyorareAppearance.KEY_THEME_PRESET, preset.name)
+                    .putString(MiyorareAppearance.KEY_MODERN_PALETTE_SOURCE, MiyorareModernPaletteSource.MATCH_THEME.name)
+                    .putString(MiyorareAppearance.KEY_CUSTOM_ACCENT, "#D62232").commit()
+                val palette = requireNotNull(themed.miyorareViewPaletteFromPreferences())
+                info.applyPageErrorPalette()
+                assertEquals(preset, palette.preset)
+                assertEquals(palette.surface, info.layoutError.backgroundTintList?.defaultColor)
+                assertEquals(palette.onSurface, info.textViewError.currentTextColor)
+                assertEquals(palette.primary, info.buttonRetry.backgroundTintList?.defaultColor)
+                assertEquals(palette.onPrimary, info.buttonRetry.currentTextColor)
+                assertEquals(palette.actionText(), info.buttonCopy.currentTextColor)
+                assertEquals(palette.actionText(), info.buttonHelp.currentTextColor)
+            }
+        } finally {
+            prefs.edit().apply { saved.forEach { (key, value) -> putString(key, value) } }.commit()
+        }
     }
 
     @Test fun pixelTintUsesRealBlendFilterAndDoesNotChangeUnderlyingBitmap() {
@@ -97,7 +145,7 @@ class ReaderCustomTintRuntimeTest {
             sql.version = 52
         }
         val migrated = Room.databaseBuilder(context, MangaDatabase::class.java, name)
-            .addMigrations(Migration52To53(), Migration53To54(), Migration54To55(), Migration55To56()).build()
+            .addMigrations(Migration52To53(), Migration53To54(), Migration54To55(), Migration55To56(), Migration56To57(), Migration57To58(), Migration58To59(), Migration59To60(context)).build()
         try {
             val pref = checkNotNull(migrated.getPreferencesDao().find(manga.id))
             assertEquals(0.2f, pref.cfBrightness, 0f)

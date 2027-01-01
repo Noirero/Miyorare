@@ -1,79 +1,29 @@
 package org.koitharu.kotatsu.sync.domain
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import org.koitharu.kotatsu.sync.data.DriveAuthMode
+import java.io.File
 
 class SyncAuthPolicyTest {
-
 	@Test
-	fun accountSessionRequiresProviderSpecificLiveCredential() {
-		assertTrue(
-			SyncAuthPolicy.hasAccountSession(
-				DriveAuthMode.GMS,
-				hasAccountMetadata = true,
-				hasGoogleAccount = true,
-				hasBrowserSession = false,
-			),
-		)
-		assertTrue(
-			SyncAuthPolicy.hasAccountSession(
-				DriveAuthMode.BROWSER_TEMPORARY,
-				hasAccountMetadata = true,
-				hasGoogleAccount = false,
-				hasBrowserSession = true,
-			),
-		)
-		assertFalse(
-			SyncAuthPolicy.hasAccountSession(
-				DriveAuthMode.BROWSER_TEMPORARY,
-				hasAccountMetadata = true,
-				hasGoogleAccount = false,
-				hasBrowserSession = false,
-			),
-		)
+	fun foregroundAndBackgroundRequireBothProfileAndLiveGoogleAccount() {
+		for (metadata in listOf(true, false)) for (google in listOf(true, false)) {
+			assertEquals(metadata && google, SyncAuthPolicy.hasAccountSession(metadata, google))
+			assertEquals(metadata && google, SyncAuthPolicy.isAccountReady(metadata, google))
+			assertFalse(SyncAuthPolicy.isAccountReady(metadata, google, authorizationRequired = true))
+		}
 	}
 
 	@Test
-	fun onlyGmsSessionCanBeBackgroundReady() {
-		assertTrue(
-			SyncAuthPolicy.isBackgroundReady(
-				DriveAuthMode.GMS,
-				hasAccountMetadata = true,
-				hasGoogleAccount = true,
-				authorizationRequired = false,
-			),
-		)
-		assertFalse(
-			SyncAuthPolicy.isBackgroundReady(
-				DriveAuthMode.BROWSER_TEMPORARY,
-				hasAccountMetadata = true,
-				hasGoogleAccount = true,
-				authorizationRequired = false,
-			),
-		)
-		assertFalse(
-			SyncAuthPolicy.isBackgroundReady(
-				DriveAuthMode.GMS,
-				hasAccountMetadata = true,
-				hasGoogleAccount = true,
-				authorizationRequired = true,
-			),
-		)
-	}
-
-	@Test
-	fun legacyGmsHelpersPreservePreviousBehavior() {
-		assertTrue(SyncAuthPolicy.hasAccountSession(hasAccountMetadata = true, hasGoogleAccount = true))
-		assertFalse(SyncAuthPolicy.hasAccountSession(hasAccountMetadata = true, hasGoogleAccount = false))
-		assertTrue(
-			SyncAuthPolicy.isAccountReady(
-				hasAccountMetadata = true,
-				hasGoogleAccount = true,
-				authorizationRequired = false,
-			),
-		)
+	fun settingsOnlyOfferGoogleSignIn() {
+		val path = "src/main/kotlin/org/koitharu/kotatsu/sync/ui/SyncSettingsFragment.kt"
+		val screen = listOf(File(path), File("app", path)).first { it.isFile }.readText()
+		assertTrue(screen.contains("R.string.sync_sign_in)"))
+		assertTrue(screen.contains("onSignIn = viewModel::signIn"))
+		assertTrue(screen.contains("onClick = onSignIn"))
+		assertFalse(screen.contains("browser", ignoreCase = true))
 	}
 
 	@Test

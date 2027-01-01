@@ -39,6 +39,10 @@ class DetailsInteractor @Inject constructor(
 
 	internal val exhentaiDownloads get() = localMangaRepository.exhentaiDownloads
 
+	internal suspend fun acceptsDownload(manga: Manga, space: FavouriteSpace, file: File) =
+		localMangaRepository.acceptsDownload(manga, space, file) ||
+			localMangaRepository.acceptsDestinationRead(manga, space, file)
+
 	fun observeFavourite(
 		mangaId: Long,
 		space: FavouriteSpace = FavouriteSpace.NORMAL,
@@ -46,11 +50,11 @@ class DetailsInteractor @Inject constructor(
 		return favouritesRepository.observeCategories(mangaId, space)
 	}
 
-	fun observeNewChapters(mangaId: Long): Flow<Int> {
+	fun observeNewChapters(mangaId: Long, space: FavouriteSpace): Flow<Int> {
 		return settings.observeAsFlow(AppSettings.KEY_TRACKER_ENABLED) { isTrackerEnabled }
 			.flatMapLatest { isEnabled ->
 				if (isEnabled) {
-					trackingRepository.observeNewChaptersCount(mangaId)
+					trackingRepository.observeNewChaptersCount(mangaId, space)
 				} else {
 					flowOf(0)
 				}

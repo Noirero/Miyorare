@@ -290,8 +290,8 @@ private fun DownloadsScreen(
 		AppSettings.KEY_DOWNLOADS_METERED_NETWORK,
 		TriStateOption.ASK.name,
 	)
+	var floatingDownload by rememberBooleanPref(AppSettings.KEY_SHOW_FLOATING_DOWNLOAD, true)
 	var pagesDirAsk by rememberBooleanPref(AppSettings.KEY_PAGES_SAVE_ASK, true)
-	var privateNotificationDetails by rememberBooleanPref(AppSettings.KEY_PRIVATE_DOWNLOAD_NOTIFICATION_DETAILS, false)
 	var scanExhentaiOnResume by rememberBooleanPref(ExhentaiPresenceDiscovery.KEY_SCAN_ON_RESUME, true)
 	val presence by presenceState.collectAsState()
 
@@ -300,6 +300,16 @@ private fun DownloadsScreen(
 	SettingsScaffold {
 		item {
 			SettingsGroup(title = stringResource(R.string.settings_group_downloads)) {
+				item { pos ->
+					SwitchSettingsItem(
+						title = stringResource(R.string.floating_download_setting),
+						subtitle = stringResource(R.string.floating_download_setting_summary),
+						checked = floatingDownload,
+						onCheckedChange = { floatingDownload = it },
+						icon = R.drawable.ic_download,
+						shape = pos.shape,
+					)
+				}
 				item { pos ->
 					ActionSettingsItem(
 						title = stringResource(R.string.manga_save_location),
@@ -369,21 +379,6 @@ private fun DownloadsScreen(
 			}
 		}
 		item { DownloadStructureInfoItem(DownloadStructureInfo.LOCAL) }
-		item { Spacer(Modifier.height(8.dp).fillMaxWidth()) }
-		item {
-			SettingsGroup(title = stringResource(R.string.notifications)) {
-				item { pos ->
-					SwitchSettingsItem(
-						title = stringResource(R.string.private_download_notification_details),
-						subtitle = stringResource(R.string.private_download_notification_details_summary),
-						checked = privateNotificationDetails,
-						onCheckedChange = { privateNotificationDetails = it },
-						icon = R.drawable.ic_notification,
-						shape = pos.shape,
-					)
-				}
-			}
-		}
 		item { Spacer(Modifier.height(8.dp).fillMaxWidth()) }
 		item { DownloadPerformanceSettingsSection() }
 		item { Spacer(Modifier.height(8.dp).fillMaxWidth()) }

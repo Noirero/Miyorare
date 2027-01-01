@@ -6,6 +6,7 @@ import org.koitharu.kotatsu.backup.local.data.model.ReaderJourneyBackup
 import org.koitharu.kotatsu.backup.local.data.model.ScrobblingBackup
 import org.koitharu.kotatsu.backup.local.data.model.StatsBackup
 import org.koitharu.kotatsu.favourites.domain.CategorySetIdentity
+import org.koitharu.kotatsu.readerjourney.data.reconcileAwards
 import org.koitharu.kotatsu.sync.data.model.SyncCategorySet
 import org.koitharu.kotatsu.sync.data.model.SyncCategory
 import org.koitharu.kotatsu.sync.data.model.SyncConfig
@@ -105,7 +106,13 @@ object SyncMerger {
 	data class FavouriteState(val sets: List<SyncCategorySet>, val categories: List<SyncCategory>, val favourites: List<SyncFavourite>)
 
 	/** Shared by Drive duplicate-file folding, two-way sync, and the transactional apply recheck. */
-	fun mergeFavouriteState(local: SyncSnapshot, remote: SyncSnapshot?, propagateDeletions: Boolean = true, reservedIds: Set<Int> = emptySet()): FavouriteState {
+	fun mergeFavouriteState(
+		local: SyncSnapshot,
+		remote: SyncSnapshot?,
+		propagateDeletions: Boolean = true,
+		reservedIds: Set<Int> = emptySet(),
+		locallyEdited: Set<Pair<Long, Long>> = emptySet(),
+	): FavouriteState {
 		val a = upgradeCategorySets(local)
 		val b = remote?.let(::upgradeCategorySets)
 		val remapped = remapRemoteCategories(b?.categories.orEmpty(), b?.favourites.orEmpty(), a.categories, reservedIds)
@@ -139,7 +146,11 @@ object SyncMerger {
 			if (c.deletedAt == 0L && set.deletedAt != 0L) c.copy(setSyncKey = fallback.syncKey, updatedAt = maxOf(c.updatedAt, set.deletedAt) + 1) else c
 		}
 		val deleted = repaired.filter { it.deletedAt != 0L }.associate { it.categoryId.toLong() to it.deletedAt }
-		val favourites = mergeFavourites(a.favourites, remapped.second, propagateDeletions).map { f ->
+		// Compare membership keys only after remote category IDs are in the local namespace.
+		val incoming = if (locallyEdited.isEmpty()) remapped.second else remapped.second.filterNot {
+			(it.mangaId to it.categoryId) in locallyEdited
+		}
+		val favourites = mergeFavourites(a.favourites, incoming, propagateDeletions).map { f ->
 			deleted[f.categoryId]?.let { f.copy(deletedAt = maxOf(it, f.deletedAt)) } ?: f
 		}
 		return FavouriteState(sets, repaired, favourites)
@@ -155,6 +166,10 @@ object SyncMerger {
 			remote.filterDeleted(propagateDeletions) { it.deletedAt },
 			key = { it.mangaId to it.categoryId },
 			timestamp = { maxOf(it.createdAt, it.deletedAt) },
+			// A peer can still have a full local copy of this exact deletion.
+			preferOnTie = { incoming, existing ->
+				incoming.manga == null && incoming.deletedAt == existing.deletedAt
+			},
 		)
 
 	fun mergeHistory(
@@ -170,11 +185,10 @@ object SyncMerger {
 		)
 
 	fun mergeTracks(local: List<SyncTrack>, remote: List<SyncTrack>): List<SyncTrack> =
-		mergeBy(local, remote, key = { it.mangaId }, timestamp = { it.lastCheckTime })
+		mergeBy(local.filter { it.isNormal() }, remote.filter { it.isNormal() }, key = { it.mangaId }, timestamp = { it.lastCheckTime })
 
 	/**
-	 * Feed ids are local-only. Events are instead identified by manga plus their normalized chapter
-	 * titles, so the same update detected independently on two devices still becomes one row.
+	 * Only merge a verified Normal event with the same stable identity.
 	 */
 	fun mergeFeed(
 		local: List<SyncFeedEntry>,
@@ -184,12 +198,16 @@ object SyncMerger {
 	): List<SyncFeedEntry> {
 		val merged = LinkedHashMap<String, SyncFeedEntry>(local.size + remote.size)
 		for (item in local + remote) {
+			if (!item.isNormal()) continue
 			val key = feedIdentity(item)
 			val existing = merged[key]
+			if (existing != null && existing.mangaId != item.mangaId) continue
 			merged[key] = if (existing == null) {
 				item
 			} else {
 				SyncFeedEntry(
+					eventId = item.eventId,
+					space = 0,
 					mangaId = existing.mangaId,
 					chapters = existing.chapters,
 					chapterIds = when {
@@ -215,21 +233,7 @@ object SyncMerger {
 		return merged.values.toList()
 	}
 
-	fun feedIdentity(item: SyncFeedEntry): String = feedIdentity(item.mangaId, item.chapters)
-
-	fun feedIdentity(mangaId: Long, chapters: String): String = buildString {
-		append(mangaId)
-		append(':')
-		append(
-			chapters.lineSequence()
-				.map(String::trim)
-				.filter(String::isNotEmpty)
-				.map(String::lowercase)
-				.distinct()
-				.sorted()
-				.joinToString("\n"),
-		)
-	}
+	fun feedIdentity(item: SyncFeedEntry): String = item.eventId
 
 	fun mergeStats(local: List<StatsBackup>, remote: List<StatsBackup>): List<StatsBackup> =
 		mergeBy(local, remote, key = { it.mangaId to it.startedAt }, timestamp = { it.startedAt })
@@ -247,6 +251,7 @@ object SyncMerger {
 				ReaderAchievementBackup(
 					achievementId = item.achievementId,
 					unlockedAt = minPositive(existing.unlockedAt, item.unlockedAt),
+					verifiedNormal = existing.verifiedNormal && item.verifiedNormal,
 				)
 			}
 		}
@@ -262,6 +267,10 @@ object SyncMerger {
 		local: List<ReaderJourneyBackup>,
 		remote: List<ReaderJourneyBackup>,
 	): List<ReaderJourneyBackup> {
+		if (local.any { it.priorKeys.isNotEmpty() } || remote.any { it.priorKeys.isNotEmpty() }) {
+			return reconcileAwards((local + remote).map { it.toEntity() }).map(::ReaderJourneyBackup)
+				.sortedWith(compareBy<ReaderJourneyBackup> { it.mangaId }.thenBy { it.chapterId })
+		}
 		val merged = LinkedHashMap<Pair<Long, Long>, ReaderJourneyBackup>(local.size + remote.size)
 		for (item in local + remote) {
 			val key = item.mangaId to item.chapterId
@@ -278,6 +287,7 @@ object SyncMerger {
 					awardedXp = maxOf(existing.awardedXp, item.awardedXp),
 					firstCompletedAt = minPositive(existing.firstCompletedAt, item.firstCompletedAt),
 					lastCompletedAt = maxOf(existing.lastCompletedAt, item.lastCompletedAt),
+					verifiedNormal = existing.verifiedNormal && item.verifiedNormal,
 				)
 			}
 		}
@@ -331,11 +341,8 @@ object SyncMerger {
 	 * the same per-record rules. Row data is unioned; [SyncConfig] is taken from the higher revision.
 	 * Folding is associative enough for this purpose — ties are vanishingly rare across duplicates.
 	 */
-	fun combine(snapshots: List<SyncSnapshot>): SyncSnapshot? = when {
-		snapshots.isEmpty() -> null
-		snapshots.size == 1 -> upgradeCategorySets(snapshots.single())
-		else -> snapshots.map(::upgradeCategorySets).reduce(::mergeSnapshots)
-	}
+	fun combine(snapshots: List<SyncSnapshot>): SyncSnapshot? =
+		snapshots.map { upgradeCategorySets(it.normalFeedOnly().normalJourneyOnly()) }.reduceOrNull(::mergeSnapshots)
 
 	private fun mergeSnapshots(a: SyncSnapshot, b: SyncSnapshot): SyncSnapshot {
 		val config = when {
@@ -374,6 +381,7 @@ object SyncMerger {
 		remote: List<T>,
 		key: (T) -> K,
 		timestamp: (T) -> Long,
+		preferOnTie: (T, T) -> Boolean = { _, _ -> false },
 	): List<T> {
 		val merged = LinkedHashMap<K, T>(local.size + remote.size)
 		for (item in local) {
@@ -382,7 +390,9 @@ object SyncMerger {
 		for (item in remote) {
 			val k = key(item)
 			val existing = merged[k]
-			if (existing == null || timestamp(item) > timestamp(existing)) {
+			if (existing == null || timestamp(item) > timestamp(existing) ||
+				(timestamp(item) == timestamp(existing) && preferOnTie(item, existing))
+			) {
 				merged[k] = item
 			}
 		}

@@ -15,6 +15,7 @@ import org.koitharu.kotatsu.core.db.entity.toManga
 import org.koitharu.kotatsu.core.model.isNovelContent
 import org.koitharu.kotatsu.core.model.isNsfw
 import org.koitharu.kotatsu.core.prefs.AppSettings
+import org.koitharu.kotatsu.core.prefs.isNormalChapterReadKey
 import org.koitharu.kotatsu.core.prefs.observeAsFlow
 import org.koitharu.kotatsu.explore.data.ExploreContentClass
 import org.koitharu.kotatsu.explore.data.ExploreContentFilter
@@ -81,7 +82,7 @@ class ExploreContinue @Inject constructor(
 						changes,
 						settings.observeChanges().filter {
 							it == AppSettings.KEY_TRACK_SOURCES || it == AppSettings.KEY_TRACKER_ENABLED ||
-								it?.startsWith("chapter_read_overrides_") == true
+								it?.isNormalChapterReadKey() == true
 						}
 							.onStart { emit(null) },
 						settings.observeAsFlow(AppSettings.KEY_DISABLE_NSFW) { isNsfwContentDisabled },

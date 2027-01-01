@@ -9,6 +9,44 @@ import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.favourites.domain.FavouriteContentType
 
 class CardMetadataPresentationTest {
+    @Test fun `warm deep window checks only newly visible IDs and new page entries`() {
+        val cached = (1L..6_000L).toList()
+        val deferred = cached.toMutableSet()
+        val visible = (4_500L..4_514L).toList()
+        val first = cardRefresh(cached, cached, emptySet(), emptySet(), visible, deferred)
+        assertEquals(visible, first.queryIds)
+        deferred.removeAll(first.replace)
+        val next = cardRefresh(cached, cached + 6_001L, emptySet(), emptySet(), visible + 4_515L, deferred)
+        assertEquals(listOf(6_001L, 4_515L), next.queryIds)
+        assertEquals(setOf(4_515L), next.replace)
+        assertTrue(cardRefresh(cached, cached, emptySet(), emptySet(), visible, deferred).queryIds.isEmpty())
+    }
+
+    @Test fun `reorder deletion and novel change refresh only affected IDs`() {
+        val query = cardRefresh(listOf(1L, 2L, 3L, 4L), listOf(4L, 2L, 1L, 5L),
+            setOf(2L), emptySet(), listOf(1L, 3L), setOf(1L, 2L, 3L, 4L))
+        assertEquals(listOf(2L, 1L, 5L), query.queryIds)
+        assertEquals(setOf(1L, 2L, 3L), query.replace)
+        assertEquals(setOf(4L, 5L), updatedDownloads(setOf(1L, 2L, 3L, 4L), setOf(5L), query.replace))
+    }
+
+    @Test fun `partial download checks converge to a fresh full result in either scroll direction`() {
+        val ids = (1L..130L).toList()
+        val fresh = ids.filterTo(HashSet()) { it % 3L == 0L }
+        for (order in listOf(ids, ids.reversed())) {
+            val deferred = ids.toMutableSet()
+            var badges: Set<Long> = ids.filterTo(HashSet()) { it % 2L == 0L }
+            for (visible in order.windowed(16, 8, partialWindows = true)) {
+                val batch = cardRefresh(ids, ids, emptySet(), emptySet(), visible, deferred)
+                badges = updatedDownloads(badges, fresh.intersect(batch.queryIds.toSet()), batch.replace)
+                assertEquals(visible.filter { it in fresh }, visible.filter { it in badges })
+                deferred.removeAll(batch.replace)
+            }
+            assertEquals(fresh, badges)
+            assertTrue(deferred.isEmpty())
+        }
+    }
+
     private fun scope(
         space: FavouriteSpace = FavouriteSpace.NORMAL,
         categoryId: Long = 10L,

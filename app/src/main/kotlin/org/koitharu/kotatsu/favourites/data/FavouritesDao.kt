@@ -24,10 +24,10 @@ import org.koitharu.kotatsu.favourites.domain.model.Cover
 import org.koitharu.kotatsu.history.data.HistoryEntity
 import org.koitharu.kotatsu.list.domain.ListFilterOption
 import org.koitharu.kotatsu.list.domain.ListSortOrder
-import org.koitharu.kotatsu.list.domain.ReadingProgress.Companion.PROGRESS_COMPLETED
 import org.koitharu.kotatsu.local.data.index.LocalMangaIndexEntity
 import org.koitharu.kotatsu.list.domain.toOrderBy
 import org.koitharu.kotatsu.tracker.data.TrackEntity
+import org.koitharu.kotatsu.tracker.data.FeedCounter
 
 @Dao
 abstract class FavouritesDao : MangaQueryBuilder.ConditionCallback {
@@ -55,6 +55,18 @@ abstract class FavouritesDao : MangaQueryBuilder.ConditionCallback {
 	)
 	abstract suspend fun findMemberships(): List<FavouriteMembership>
 
+	suspend fun findVisibleMemberships(filters: Set<ListFilterOption>): List<FavouriteMembership> =
+		findFilteredMemberships(FavouriteSpace.NORMAL.membershipQuery(this, filters))
+
+	@RawQuery
+	protected abstract suspend fun findFilteredMemberships(query: SupportSQLiteQuery): List<FavouriteMembership>
+
+	@Query(
+		"SELECT DISTINCT f.manga_id FROM favourites f INNER JOIN manga m ON m.manga_id = f.manga_id " +
+			"WHERE f.deleted_at = 0 AND f.manga_id IN (:ids)",
+	)
+	abstract suspend fun findMembershipIds(ids: List<Long>): List<Long>
+
 	@Query(
 		"SELECT category_id, COUNT(DISTINCT manga_id) AS item_count FROM favourites " +
 			"WHERE deleted_at = 0 AND category_id IN (:categoryIds) GROUP BY category_id",
@@ -81,10 +93,11 @@ abstract class FavouritesDao : MangaQueryBuilder.ConditionCallback {
 	abstract suspend fun findSearchEntries(): List<FavouriteSearchEntry>
 
 	suspend fun findDownloadedSearchEntries(
+		space: FavouriteSpace,
 		ownershipCondition: String,
 		filterOptions: Set<ListFilterOption>,
 	): List<FavouriteSearchEntry> {
-		val query = downloadedQuery(ownershipCondition, filterOptions).build()
+		val query = downloadedQuery(space, ownershipCondition, filterOptions).build()
 		return findDownloadedSearchEntriesImpl(
 			SimpleSQLiteQuery("SELECT manga_id, title, author, description, source FROM (${query.sql})"),
 		)
@@ -155,14 +168,14 @@ abstract class FavouritesDao : MangaQueryBuilder.ConditionCallback {
 		limit: Int,
 		pinned: List<Long> = emptyList(),
 	): Flow<List<MangaWithTags>> = observeDownloadedImpl(
-		downloadedQuery(ownershipCondition, filterOptions)
+		downloadedQuery(space, ownershipCondition, filterOptions)
 			.orderBy("${getDownloadedOrderBy(order, pinned, space)}, manga.manga_id")
 			.limit(limit)
 			.build(),
 	)
 
-	private fun downloadedQuery(ownershipCondition: String, filterOptions: Set<ListFilterOption>) =
-		MangaQueryBuilder("manga", ::getDownloadedCondition)
+	private fun downloadedQuery(space: FavouriteSpace, ownershipCondition: String, filterOptions: Set<ListFilterOption>) =
+		MangaQueryBuilder("manga") { getDownloadedCondition(it, space) }
 			.where("manga.source != 'LOCAL'")
 			.where(ownershipCondition)
 			.filters(filterOptions - ListFilterOption.Downloaded - ListFilterOption.NOT_DOWNLOADED)
@@ -382,14 +395,14 @@ abstract class FavouritesDao : MangaQueryBuilder.ConditionCallback {
 	abstract suspend fun upsert(entity: FavouriteEntity)
 
 	@Transaction
-	@RawQuery(observedEntities = [FavouriteEntity::class])
+	@RawQuery(observedEntities = [FavouriteEntity::class, HistoryEntity::class, FeedCounter::class])
 	protected abstract fun observeAllImpl(query: SupportSQLiteQuery): Flow<List<FavouriteManga>>
 
 	@Transaction
 	@RawQuery(observedEntities = [
 		LocalMangaIndexEntity::class, FavouriteDownloadIndexEntity::class, ExhentaiPresenceEntity::class, MangaEntity::class,
 		FavouriteEntity::class, PrivateFavouriteEntity::class, FavouriteCategoryEntity::class,
-		HistoryEntity::class, TrackEntity::class, MangaTagsEntity::class,
+		HistoryEntity::class, TrackEntity::class, FeedCounter::class, MangaTagsEntity::class,
 	])
 	protected abstract fun observeDownloadedImpl(query: SupportSQLiteQuery): Flow<List<MangaWithTags>>
 
@@ -433,8 +446,8 @@ abstract class FavouritesDao : MangaQueryBuilder.ConditionCallback {
 
 	private fun getOrderBy(sortOrder: ListSortOrder) = sortOrder.toOrderBy(
 		dateAdded = "favourites.created_at",
-		lastRead = "IFNULL((SELECT updated_at FROM history WHERE history.manga_id = manga.manga_id), 0)",
-		progress = "IFNULL((SELECT percent FROM history WHERE history.manga_id = manga.manga_id), 0)",
+		lastRead = FavouriteSpace.NORMAL.historySortValue("updated_at"),
+		progress = FavouriteSpace.NORMAL.historySortValue("percent"),
 	)
 
 	private fun getDownloadedOrderBy(sortOrder: ListSortOrder, pinned: List<Long>, space: FavouriteSpace): String {
@@ -446,9 +459,10 @@ abstract class FavouritesDao : MangaQueryBuilder.ConditionCallback {
 			"manga.details_updated_at"
 		}
 		val mangaOrderBy = sortOrder.toOrderBy(
+			space = space,
 			dateAdded = dateAdded,
-			lastRead = "IFNULL((SELECT updated_at FROM history WHERE history.manga_id = manga.manga_id), 0)",
-			progress = "IFNULL((SELECT percent FROM history WHERE history.manga_id = manga.manga_id), 0)",
+			lastRead = space.historySortValue("updated_at"),
+			progress = space.historySortValue("percent"),
 		)
 		// Titles without a date come last in both directions, ordered by title and ID.
 		val orderBy = if (useFavouriteDate) "$dateAdded IS NULL, $mangaOrderBy" else mangaOrderBy
@@ -461,12 +475,12 @@ abstract class FavouritesDao : MangaQueryBuilder.ConditionCallback {
 		return "$case, $orderBy"
 	}
 
-	private fun getDownloadedCondition(option: ListFilterOption): String? = when (option) {
-		ListFilterOption.Macro.COMPLETED -> "EXISTS(SELECT * FROM history WHERE history.manga_id = manga.manga_id AND history.percent >= $PROGRESS_COMPLETED)"
-		ListFilterOption.Macro.NEW_CHAPTERS -> "(SELECT chapters_new FROM tracks WHERE tracks.manga_id = manga.manga_id) > 0"
+	private fun getDownloadedCondition(option: ListFilterOption, space: FavouriteSpace): String? = when (option) {
+		ListFilterOption.Macro.COMPLETED -> space.progressCondition(ListFilterOption.ReadingProgress.COMPLETED)
+		ListFilterOption.Macro.NEW_CHAPTERS -> "(SELECT count FROM feed_counters WHERE space = ${space.dbValue} AND manga_id = manga.manga_id) > 0"
 		ListFilterOption.Macro.FAVORITE -> "EXISTS(SELECT * FROM favourites WHERE favourites.manga_id = manga.manga_id AND favourites.deleted_at = 0)"
 		ListFilterOption.Macro.NSFW -> "manga.nsfw = 1"
-		is ListFilterOption.ReadingProgress -> getReadingProgressCondition(option, "manga.manga_id")
+		is ListFilterOption.ReadingProgress -> space.progressCondition(option)
 		is ListFilterOption.Tag -> "EXISTS(SELECT * FROM manga_tags WHERE manga.manga_id = manga_tags.manga_id AND tag_id = ${option.tagId})"
 		ListFilterOption.Downloaded -> "1"
 		is ListFilterOption.Source -> "manga.source = ${sqlEscapeString(option.mangaSource.name)}"
@@ -475,26 +489,14 @@ abstract class FavouritesDao : MangaQueryBuilder.ConditionCallback {
 	}
 
 	override fun getCondition(option: ListFilterOption): String? = when (option) {
-		ListFilterOption.Macro.COMPLETED -> "EXISTS(SELECT * FROM history WHERE history.manga_id = favourites.manga_id AND history.percent >= $PROGRESS_COMPLETED)"
-		ListFilterOption.Macro.NEW_CHAPTERS -> "(SELECT chapters_new FROM tracks WHERE tracks.manga_id = favourites.manga_id) > 0"
+		ListFilterOption.Macro.COMPLETED -> FavouriteSpace.NORMAL.progressCondition(ListFilterOption.ReadingProgress.COMPLETED)
+		ListFilterOption.Macro.NEW_CHAPTERS -> "(SELECT count FROM feed_counters WHERE space = 0 AND manga_id = favourites.manga_id) > 0"
 		ListFilterOption.Macro.NSFW -> "manga.nsfw = 1"
-		is ListFilterOption.ReadingProgress -> getReadingProgressCondition(option, "favourites.manga_id")
+		is ListFilterOption.ReadingProgress -> FavouriteSpace.NORMAL.progressCondition(option)
 		is ListFilterOption.Tag -> "EXISTS(SELECT * FROM manga_tags WHERE favourites.manga_id = manga_tags.manga_id AND tag_id = ${option.tagId})"
 		ListFilterOption.Downloaded -> "EXISTS(SELECT * FROM local_index WHERE local_index.manga_id = favourites.manga_id)"
 		is ListFilterOption.Source -> "manga.source = ${sqlEscapeString(option.mangaSource.name)}"
 		is ListFilterOption.State -> option.state?.let { "manga.state = ${sqlEscapeString(it.name)}" }
 		else -> null
-	}
-
-	private fun getReadingProgressCondition(
-		option: ListFilterOption.ReadingProgress,
-		mangaId: String,
-	): String = when (option) {
-		ListFilterOption.ReadingProgress.UNREAD ->
-			"NOT EXISTS(SELECT 1 FROM history WHERE history.manga_id = $mangaId AND history.percent > 0)"
-		ListFilterOption.ReadingProgress.IN_PROGRESS ->
-			"EXISTS(SELECT 1 FROM history WHERE history.manga_id = $mangaId AND history.percent > 0 AND history.percent < $PROGRESS_COMPLETED)"
-		ListFilterOption.ReadingProgress.COMPLETED ->
-			"EXISTS(SELECT 1 FROM history WHERE history.manga_id = $mangaId AND history.percent >= $PROGRESS_COMPLETED)"
 	}
 }

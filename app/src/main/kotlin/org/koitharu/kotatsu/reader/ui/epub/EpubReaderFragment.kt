@@ -131,7 +131,6 @@ import org.koitharu.kotatsu.parsers.model.MangaChapter
 import org.koitharu.kotatsu.core.model.getLocalizedTitle
 import org.koitharu.kotatsu.reader.ui.ReaderState
 import org.koitharu.kotatsu.reader.ui.epub.translation.DefaultNovelTranslationProviderResolver
-import org.koitharu.kotatsu.reader.ui.epub.translation.NovelAiTranslationConfiguration
 import org.koitharu.kotatsu.reader.ui.epub.translation.NovelAutoTranslationPolicy
 import org.koitharu.kotatsu.reader.ui.epub.translation.NovelAutoTranslationMode
 import org.koitharu.kotatsu.reader.ui.epub.translation.NovelTranslatedSegment
@@ -140,7 +139,7 @@ import org.koitharu.kotatsu.reader.ui.epub.translation.NovelTranslationDialogCon
 import org.koitharu.kotatsu.reader.ui.epub.translation.NovelTranslationDisplayMode
 import org.koitharu.kotatsu.reader.ui.epub.translation.NovelTranslationDisplaySegment
 import org.koitharu.kotatsu.reader.ui.epub.translation.NovelTranslationEngineKind
-import org.koitharu.kotatsu.reader.ui.epub.translation.NovelAiProtocol
+import org.koitharu.kotatsu.reader.ui.epub.translation.hasRequiredModel
 import org.koitharu.kotatsu.reader.ui.epub.translation.NovelTranslationOperationRequest
 import org.koitharu.kotatsu.reader.ui.epub.translation.NovelTranslationPriorityController
 import org.koitharu.kotatsu.reader.ui.epub.translation.NovelTranslationPageScope
@@ -151,6 +150,8 @@ import org.koitharu.kotatsu.reader.ui.epub.translation.NovelTranslationSecrets
 import org.koitharu.kotatsu.reader.ui.epub.translation.NovelTranslationSelection
 import org.koitharu.kotatsu.reader.ui.epub.translation.NovelTranslationSettings
 import org.koitharu.kotatsu.reader.ui.epub.translation.NovelTranslationSheetState
+import org.koitharu.kotatsu.reader.ui.epub.translation.translationFeedback
+import org.koitharu.kotatsu.reader.ui.epub.translation.retrySeconds
 import org.koitharu.kotatsu.reader.ui.tts.ReaderTts
 import org.koitharu.kotatsu.reader.ui.pager.BaseReaderAdapter
 import org.koitharu.kotatsu.reader.ui.pager.BaseReaderFragment
@@ -497,6 +498,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			fragment = this,
 			httpClient = httpClient,
 			state = translationSheetState(chapter),
+			chapterSource = { sourceText(chapter).toString() },
 			mangaId = mangaId,
 			pagedReader = pagerView != null,
 			onRestoreOriginal = ::restoreOriginalTranslation,
@@ -533,8 +535,8 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		val mangaId = bookSettingsMangaId.takeIf { it > 0L } ?: viewModel.getMangaOrNull()?.id ?: return
 		val settings = NovelTranslationSettings(requireContext().applicationContext)
 		val chapter = chapters.getOrNull(chapterIndex) ?: return
-		val mode = settings.autoTranslateMode(mangaId)
 		val selection = settings.currentSelection()
+		val mode = settings.autoTranslateMode(mangaId, selection)
 		val eligible = when (mode) {
 			NovelAutoTranslationMode.OFF -> false
 			NovelAutoTranslationMode.CHAPTER -> NovelAutoTranslationPolicy.shouldStart(
@@ -557,7 +559,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			)
 		}
 		if (!eligible) return
-		if (!isAutoTranslationProviderReady(settings)) {
+		if (!isAutoTranslationProviderReady(selection)) {
 			settings.setAutoTranslateEnabled(mangaId, false)
 			Toast.makeText(requireContext(), R.string.novel_translation_auto_disabled_config, Toast.LENGTH_LONG).show()
 			return
@@ -576,18 +578,16 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 		), automatic = true)
 	}
 
-	private fun isAutoTranslationProviderReady(settings: NovelTranslationSettings): Boolean {
-		if (settings.engine != NovelTranslationEngineKind.AI) return true
-		val provider = settings.provider
+	private fun isAutoTranslationProviderReady(selection: NovelTranslationSelection): Boolean {
+		if (selection.engine != NovelTranslationEngineKind.AI) return true
+		val config = selection.aiConfiguration ?: return false
 		val secrets = NovelTranslationSecrets(requireContext().applicationContext)
-		return secrets.has(provider) &&
-			(provider.protocol == NovelAiProtocol.DEEPL || settings.model(provider).isNotBlank()) &&
-			settings.resolvedBaseUrl(provider).isNotBlank()
+		return config.hasRequiredModel() && secrets.get(config) != null
 	}
 
 	private fun translationIdentity(selection: NovelTranslationSelection): String {
 		val providerIdentity = if (selection.engine == NovelTranslationEngineKind.AI) {
-			NovelAiTranslationConfiguration.from(NovelTranslationSettings(requireContext().applicationContext)).toString()
+			selection.aiConfiguration.toString()
 		} else "miyorare-online"
 		return listOf(
 			selection.engine.id,
@@ -708,22 +708,18 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 								if (!automatic) {
 									withContext(Dispatchers.Main) {
 										if (generation == translationGeneration && isAdded) {
-											when (progress) {
-												is NovelTranslationProgress.Translating -> updateTranslationStatus(
-													getString(
-														R.string.epub_translate_translating_progress,
-														progress.completedSegments,
-														progress.totalSegments,
-													),
-												)
-												is NovelTranslationProgress.WaitingToRetry -> updateTranslationStatus(
-													getString(
-														R.string.epub_translate_translating_progress,
-														progress.completedSegments,
-														progress.totalSegments,
-													),
+											val status = if (selection.engine == NovelTranslationEngineKind.AI &&
+												progress is NovelTranslationProgress.WaitingToRetry && progress.failure.statusCode == 429
+											) {
+												getString(R.string.novel_translation_retry_wait, progress.delayMillis.retrySeconds())
+											} else {
+												getString(
+													R.string.epub_translate_translating_progress,
+													progress.completedSegments,
+													progress.totalSegments,
 												)
 											}
+											updateTranslationStatus(status)
 										}
 									}
 								}
@@ -746,7 +742,9 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 					rollbackProgressiveTranslation(chapter.id)
 					if (automatic) releaseUntranslatedAutoSource(chapter.id)
 					finishTranslationUi()
-					val detail = error.localizedMessage?.takeIf { it.isNotBlank() }
+					val detail = if (selection.engine == NovelTranslationEngineKind.AI) {
+						error.translationFeedback().text(requireContext())
+					} else error.localizedMessage?.takeIf { it.isNotBlank() }
 					Toast.makeText(
 						requireContext(),
 						detail ?: getString(if (automatic) R.string.novel_translation_auto_failed else R.string.epub_translate_failed),
@@ -973,7 +971,9 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			}.getOrElse { error ->
 				if (generation == translationGeneration && isAdded) {
 					finishTranslationUi()
-					val detail = error.localizedMessage?.takeIf { it.isNotBlank() }
+					val detail = if (translationSelection.engine == NovelTranslationEngineKind.AI) {
+						error.translationFeedback().text(requireContext())
+					} else error.localizedMessage?.takeIf { it.isNotBlank() }
 					Toast.makeText(requireContext(), detail ?: getString(R.string.epub_translate_failed), Toast.LENGTH_LONG).show()
 				}
 				return@launch

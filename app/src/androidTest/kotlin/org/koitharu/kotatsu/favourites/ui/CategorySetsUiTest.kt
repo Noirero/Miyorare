@@ -2,9 +2,14 @@ package org.koitharu.kotatsu.favourites.ui
 
 import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.graphics.Rect
 import android.os.Build
+import android.view.View
 import android.view.ViewGroup
 import android.content.res.Configuration as AndroidConfiguration
+import androidx.core.view.doOnNextLayout
+import androidx.recyclerview.widget.GridLayoutManager
+import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import androidx.viewpager2.widget.ViewPager2
 import org.koitharu.kotatsu.core.util.ext.findCurrentPagerFragment
@@ -12,8 +17,14 @@ import org.koitharu.kotatsu.core.ui.list.fastscroll.FastScrollRecyclerView
 import android.os.Bundle
 import android.view.WindowManager
 import android.widget.EditText
+import android.widget.RadioButton
+import android.widget.TextView
+import androidx.core.view.descendants
+import androidx.preference.PreferenceManager
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
@@ -27,6 +38,10 @@ import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
 import androidx.test.runner.lifecycle.Stage
 import androidx.work.Configuration
 import androidx.work.WorkManager
+import com.google.android.material.button.MaterialButton
+import com.google.android.material.color.MaterialColors
+import com.google.android.material.R as materialR
+import com.google.android.material.search.SearchBar
 import dagger.hilt.android.testing.HiltAndroidRule
 import dagger.hilt.android.testing.HiltAndroidTest
 import kotlinx.coroutines.flow.filterNotNull
@@ -36,31 +51,64 @@ import kotlinx.coroutines.withTimeout
 import org.junit.*
 import org.junit.Assert.*
 import org.koitharu.kotatsu.R
+import org.koitharu.kotatsu.backup.local.data.model.BackupPrimitive
+import org.koitharu.kotatsu.backup.local.data.restoreNormalSettings
+import org.koitharu.kotatsu.restoreDefaultNightMode
 import org.koitharu.kotatsu.SampleData
+import org.koitharu.kotatsu.settings.about.whatsnew.WhatsNewStateStore
 import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.core.model.MangaSource
 import org.koitharu.kotatsu.core.model.parcelable.ParcelableManga
 import org.koitharu.kotatsu.core.nav.AppRouter
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.prefs.ListMode
+import org.koitharu.kotatsu.core.prefs.MiyorareAppearance
+import org.koitharu.kotatsu.core.prefs.MiyorareDesignStyle
+import org.koitharu.kotatsu.core.prefs.MiyorareModernPaletteSource
+import org.koitharu.kotatsu.core.prefs.MiyorareThemePreset
 import org.koitharu.kotatsu.core.prefs.NavItem
+import org.koitharu.kotatsu.core.prefs.SurfacePart
+import org.koitharu.kotatsu.core.ui.miyorareViewPaletteFromPreferences
+import org.koitharu.kotatsu.core.ui.neonGlass
+import org.koitharu.kotatsu.core.ui.readableActionText
+import org.koitharu.kotatsu.core.ui.surfaceMaterial
+import org.koitharu.kotatsu.core.util.ext.getThemeColor
 import org.koitharu.kotatsu.download.domain.DownloadDestinationStore
+import org.koitharu.kotatsu.details.ui.DetailsExpressiveActivity
 import org.koitharu.kotatsu.favourites.data.*
 import org.koitharu.kotatsu.favourites.domain.*
 import org.koitharu.kotatsu.favourites.ui.categories.FavouriteCategoriesActivity
+import org.koitharu.kotatsu.favourites.ui.categories.FavouritesCategoriesViewModel
+import org.koitharu.kotatsu.favourites.ui.categories.adapter.AllCategoriesListModel
 import org.koitharu.kotatsu.favourites.ui.categories.edit.FavouritesCategoryEditActivity
 import org.koitharu.kotatsu.favourites.ui.categories.select.FavoriteDialog
+import org.koitharu.kotatsu.favourites.ui.categories.select.FavoriteDialogViewModel
 import org.koitharu.kotatsu.favourites.ui.container.FavouritesContainerAdapter
 import org.koitharu.kotatsu.favourites.ui.container.FavouritesContainerFragment
 import org.koitharu.kotatsu.favourites.ui.container.FavouritesContainerViewModel
+import org.koitharu.kotatsu.favourites.ui.container.LocalShortcut
+import org.koitharu.kotatsu.favourites.ui.container.RefreshChoice
+import org.koitharu.kotatsu.favourites.ui.container.RefreshChoices
+import org.koitharu.kotatsu.favourites.ui.container.RefreshNotifications
+import org.koitharu.kotatsu.favourites.ui.container.refreshChoiceDialog
+import org.koitharu.kotatsu.favourites.ui.list.FavouriteEmptyReason
 import org.koitharu.kotatsu.favourites.ui.list.FavouritesListFragment
 import org.koitharu.kotatsu.favourites.ui.list.FavouritesListViewModel
+import org.koitharu.kotatsu.favourites.ui.list.applyTransferPalette
+import org.koitharu.kotatsu.core.ui.miyorareViewPalette
 import org.koitharu.kotatsu.favourites.ui.list.LocalFavouritesListFragment
 import org.koitharu.kotatsu.favourites.ui.list.LocalFavouritesListViewModel
 import org.koitharu.kotatsu.list.ui.config.ListConfigSection
 import org.koitharu.kotatsu.list.ui.config.ListConfigViewModel
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSession
+import org.koitharu.kotatsu.list.domain.ListFilterOption
 import org.koitharu.kotatsu.list.domain.ListSortOrder
+import org.koitharu.kotatsu.list.ui.adapter.ExtensionFilterPopup
+import org.koitharu.kotatsu.list.ui.adapter.MangaListAdapter
+import org.koitharu.kotatsu.list.ui.adapter.QuickFilterClickListener
+import org.koitharu.kotatsu.list.ui.model.ExtensionFilter
+import org.koitharu.kotatsu.list.ui.model.MangaGridModel
+import org.koitharu.kotatsu.list.ui.model.MangaListModel
 import org.koitharu.kotatsu.local.data.output.LocalMangaOutput
 import org.koitharu.kotatsu.main.ui.MainActivity
 import java.io.File
@@ -80,10 +128,12 @@ class CategorySetsUiTest {
 	@Inject lateinit var quickFilters: FavouriteQuickFilterStore
 	@Inject lateinit var sourceFilters: FavouriteSourceFilterStore
 	@Inject lateinit var display: FavouriteDisplayPreferences
+	@Inject lateinit var navigation: FavouriteNavigationPreferences
 	@Inject lateinit var destinations: DownloadDestinationStore
 	@Inject lateinit var privateSessionProvider: javax.inject.Provider<PrivateFavouritesSession>
 	@Inject lateinit var imageLoaderProvider: javax.inject.Provider<coil3.ImageLoader>
 	private lateinit var privateSession: PrivateFavouritesSession
+	private var originalUnlock: Boolean? = null
 	private val instrumentation = InstrumentationRegistry.getInstrumentation()
 	private val context get() = instrumentation.targetContext
 	private val manga get() = SampleData.manga.copy(id = 9_900_001L, title = "SET_ONLY_MAIN", source = MangaSource("MIHON_123"), coverUrl = "", tags = emptySet(), contentRating = null)
@@ -91,14 +141,35 @@ class CategorySetsUiTest {
 	private val sets = HashMap<FavouriteSpace, List<FavouriteCategorySetEntity>>()
 	private val categoryIds = HashMap<FavouriteSpace, List<List<Long>>>()
 
+	@Inject lateinit var whatsNew: WhatsNewStateStore
+	private var fixture: CategoryUiFixture? = null
+
+	@After fun restoreFixture() {
+		try {
+			if (::display.isInitialized) runBlocking { display.awaitPrivateWrites() }
+			if (::navigation.isInitialized) runBlocking { navigation.awaitPrivateWrites() }
+			fixture?.restore()
+		} finally {
+			originalUnlock?.let { initial ->
+				instrumentation.runOnMainSync {
+					if (initial) privateSession.unlock() else privateSession.lock()
+					check(privateSession.isUnlocked.value == initial)
+				}
+			}
+		}
+	}
+
 	@Before fun prepare() {
+		fixture = CategoryUiFixture(instrumentation)
 		// Hilt's graph contains both a network provider that must be created off-main and the
 		// ProcessLifecycle-backed Private session that must be created on main. Keep each on its
 		// owning thread instead of forcing the whole graph onto either side.
 		hilt.inject()
+		checkNotNull(fixture).acknowledgeRelease(whatsNew)
 		imageLoaderProvider.get()
 		instrumentation.runOnMainSync {
 			privateSession = privateSessionProvider.get()
+			originalUnlock = privateSession.isUnlocked.value
 			runCatching { WorkManager.getInstance(context) }.getOrElse { WorkManager.initialize(context, Configuration.Builder().build()) }
 		}
 		runBlocking {
@@ -109,9 +180,11 @@ class CategorySetsUiTest {
 			for (space in FavouriteSpace.entries) display.setMenuSetCollapsed(space, false)
 			settings.isOnboardingCompleted = true
 			settings.setMiyorareDesignStyle(org.koitharu.kotatsu.core.prefs.MiyorareDesignStyle.MODERN)
-			display.setShowCategoryTabs(FavouriteContentType.MANGA, true)
-			display.setShowCategoryTabs(FavouriteContentType.NOVEL, true)
+			for (space in FavouriteSpace.entries) for (type in FavouriteContentType.entries) {
+				display.setShowCategoryTabs(type, true, space)
+			}
 			settings.isAllFavouritesVisible = true
+			navigation.setAllVisible(FavouriteSpace.PRIVATE, true)
 			settings.mainNavItems = listOf(NavItem.FAVORITES, NavItem.UPDATED, NavItem.HISTORY, NavItem.EXPLORE)
 			for (space in FavouriteSpace.entries) {
 				types.setSelectedType(FavouriteContentType.MANGA, space)
@@ -276,6 +349,110 @@ class CategorySetsUiTest {
 			closed(scenario)
 			assertEquals(setOf(first[0], second[0]), memberships())
 		}
+	}
+
+	@Test fun privatePickerOnNormalDetailsClosesAndRejectsSaveAfterRelock() {
+		val space = FavouriteSpace.PRIVATE
+		val id = categoryIds.getValue(space)[0][0]
+		val normal = categoryIds.getValue(FavouriteSpace.NORMAL)[0][0]
+		runBlocking { repository.updateCategoryMemberships(listOf(manga), mapOf(normal to true)) }
+		val intent = AppRouter.detailsIntent(context, manga, FavouriteSpace.NORMAL)
+		var pending = ""
+		ActivityScenario.launch<DetailsExpressiveActivity>(intent).use { scenario ->
+			awaitWindowFocus(scenario)
+			scenario.onActivity { activity ->
+				val lifecycle = activity.lifecycle as androidx.lifecycle.LifecycleRegistry
+				val count = lifecycle.observerCount
+				repeat(50) {
+					val handle = activity.pendingFavouriteSearch.offer(space, "Fixture")
+					assertEquals("Fixture", FavouriteContextSearch.requests.take(space, handle))
+				}
+				pending = activity.pendingFavouriteSearch.offer(space, "Pending")
+				assertEquals(count, lifecycle.observerCount)
+				FavoriteDialog().apply {
+					arguments = Bundle().apply {
+						putParcelableArrayList(AppRouter.KEY_MANGA_LIST, arrayListOf(ParcelableManga(manga)))
+						putInt(EXTRA_FAVOURITE_SPACE, space.dbValue)
+					}
+				}.showNow(activity.supportFragmentManager, "private-picker")
+			}
+			await { compose.onAllNodesWithTag("category-checkbox:$id", true).fetchSemanticsNodes().isNotEmpty() }
+			checkbox(id).performClick()
+			scenario.onActivity { activity ->
+				val picker = activity.supportFragmentManager.findFragmentByTag("private-picker") as FavoriteDialog
+				val model = ViewModelProvider(picker)[FavoriteDialogViewModel::class.java]
+				assertTrue(model.hasAccess())
+				privateSession.lock()
+				model.save()
+				assertFalse(model.hasAccess())
+				assertFalse(model.isSaving.value)
+				privateSession.unlock()
+				assertFalse(model.hasAccess())
+			}
+			await {
+				var closed = false
+				scenario.onActivity { closed = it.supportFragmentManager.findFragmentByTag("private-picker") == null }
+				closed
+			}
+			compose.onNodeWithTag("category-checkbox:$id", true).assertDoesNotExist()
+			assertTrue(memberships(space).isEmpty())
+			assertEquals(setOf(normal), memberships())
+		}
+		assertNull(FavouriteContextSearch.requests.take(space, pending))
+	}
+
+	@Test fun expiredDetailsSearchShowsOnlyBackInCustomRedAndEmerald() {
+		val normal = FavouriteSpace.NORMAL
+		val first = categoryIds.getValue(normal)[0][0]
+		runBlocking { repository.updateCategoryMemberships(listOf(manga), mapOf(first to true)) }
+		settings.setMiyorareModernPaletteSource(MiyorareModernPaletteSource.MATCH_THEME)
+		settings.isMiyorareCustomBackgroundColorSync = false
+		assertTrue(settings.setMiyorareCustomAccent("#FF0000"))
+		val requests = FavouriteContextSearch.requests
+		val wrong = requests.offer(FavouriteSpace.PRIVATE, "Hidden fixture")
+		val used = requests.offer(normal, manga.title)
+		assertEquals(manga.title, requests.take(normal, used))
+		for ((index, token) in listOf(null, wrong, used, null).withIndex()) {
+			val space = if (index == 3) FavouriteSpace.PRIVATE else normal
+			val preset = if (index == 1) MiyorareThemePreset.EMERALD else MiyorareThemePreset.CUSTOM
+			settings.setMiyorareThemePreset(preset)
+			val intent = Intent(context, FavouritesActivity::class.java)
+				.putExtra(FavouriteContextSearch.REQUESTED, true)
+				.putExtra(EXTRA_FAVOURITE_SPACE, space.dbValue)
+			if (token != null) intent.putExtra(FavouriteContextSearch.EXTRA, token)
+			ActivityScenario.launch<FavouritesActivity>(intent).use { scenario ->
+				awaitWindowFocus(scenario)
+				await {
+					var ready = false
+					scenario.onActivity { ready = it.findViewById<View>(R.id.button_retry)?.isShown == true }
+					ready
+				}
+				scenario.onActivity { activity ->
+					val fragment = activity.supportFragmentManager.findFragmentById(R.id.container) as FavouritesListFragment
+					val model = ViewModelProvider(fragment)[FavouritesListViewModel::class.java]
+					assertTrue(model.isContextSearchExpired)
+					assertEquals(space, model.favouriteSpace)
+					assertEquals(1, model.content.value.size)
+					val message = activity.findViewById<TextView>(R.id.textPrimary)
+					val back = activity.findViewById<MaterialButton>(R.id.button_retry)
+					val palette = checkNotNull(activity.miyorareViewPaletteFromPreferences(space == FavouriteSpace.PRIVATE))
+					if (space == normal) {
+						assertEquals(preset, palette.preset)
+						if (preset == MiyorareThemePreset.CUSTOM) assertEquals(android.graphics.Color.RED, palette.customAccentIdentity)
+					}
+					assertEquals(activity.getString(R.string.favourite_search_expired), message.text.toString())
+					assertEquals(activity.getString(R.string.back), back.text.toString())
+					assertEquals(palette.onSurface, message.currentTextColor)
+					assertEquals(palette.primary, back.backgroundTintList?.defaultColor)
+					assertEquals(palette.onPrimary, back.currentTextColor)
+					fragment.onEmptyActionClick(FavouriteEmptyReason.FILTERED.row())
+					assertFalse(activity.isFinishing)
+					assertTrue(back.performClick())
+					assertTrue(activity.isFinishing)
+				}
+			}
+		}
+		assertNull(requests.take(FavouriteSpace.PRIVATE, wrong))
 	}
 
 	@Test fun privateEquivalentHasIndependentSetsMembershipAndSecureWindow() {
@@ -478,12 +655,26 @@ class CategorySetsUiTest {
 			assertEquals(beforeDrag, memberships())
 			awaitSelected("set-row:${third.setId}")
 			compose.onNodeWithTag("set-row:${third.setId}").assertIsSelected()
-			val upActions = compose.onNodeWithTag("set-row:${third.setId}").fetchSemanticsNode().config[SemanticsActions.CustomActions]
-			compose.runOnIdle { assertTrue(upActions.single { it.label == context.getString(R.string.category_set_up) }.action()) }
+			// A committed order can arrive before Compose updates the row's actions.
+			// Middle rows expose both moves. After moving up, only Down may remain.
+			val up = context.getString(R.string.category_set_up)
+			val down = context.getString(R.string.category_set_down)
+			fun awaitMoves(vararg expected: String): List<CustomAccessibilityAction> {
+				var actions = emptyList<CustomAccessibilityAction>()
+				await {
+					val row = compose.onAllNodesWithTag("set-row:${third.setId}").fetchSemanticsNodes().singleOrNull()
+					actions = row?.config?.getOrNull(SemanticsActions.CustomActions).orEmpty()
+					actions.map { it.label }.toSet() == expected.toSet()
+				}
+				return actions
+			}
+			val upActions = awaitMoves(up, down)
+			compose.runOnIdle { assertTrue(upActions.single { it.label == up }.action()) }
 			await { runBlocking { repository.getSets(normal).first().setId == third.setId } }
-			val downActions = compose.onNodeWithTag("set-row:${third.setId}").fetchSemanticsNode().config[SemanticsActions.CustomActions]
-			compose.runOnIdle { assertTrue(downActions.single { it.label == context.getString(R.string.category_set_down) }.action()) }
+			val downActions = awaitMoves(down)
+			compose.runOnIdle { assertTrue(downActions.single { it.label == down }.action()) }
 			await { runBlocking { repository.getSets(normal)[1].setId == third.setId } }
+			awaitMoves(up, down)
 			compose.onNodeWithTag("set-overflow:${second.setId}").performScrollTo().performClick()
 			capture("set-overflow")
 			compose.onNodeWithTag("set-delete:${second.setId}").performClick()
@@ -508,11 +699,18 @@ class CategorySetsUiTest {
 		}
 	}
 
-	@Test fun localListModeUsesItsExistingPreferenceAndUpdatesTheList() {
+	@Test fun localLayoutUpdatesTheListWithoutChangingPrivateOrGlobalPreferences() {
 		val previousGlobal = settings.listMode
 		val previousLocal = settings.favoritesListMode
+		val type = FavouriteContentType.MANGA
+		val normal = FavouriteSpace.NORMAL
+		val privateLayout = display.current(type, FavouriteSpace.PRIVATE)
+		val mainMode = display.current(type).listMode
 		settings.listMode = ListMode.COVER_ONLY
 		settings.favoritesListMode = ListMode.GRID
+		types.setShelfFilter(normal, FavouriteShelfFilter.MANGA)
+		display.setLocalListMode(type, ListMode.GRID, normal)
+		display.setLocalGridColumns(type, null, normal)
 		types.setLastCategoryId(FavouriteContentType.MANGA, LOCAL_FAVOURITES_CATEGORY_ID, FavouriteSpace.NORMAL)
 		try {
 			ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java)).use { scenario ->
@@ -529,13 +727,21 @@ class CategorySetsUiTest {
 				scenario.onActivity {
 					val config = ListConfigViewModel(
 						SavedStateHandle(mapOf(AppRouter.KEY_LIST_SECTION to ListConfigSection.LocalFavourites)),
-						settings, types, display,
+						settings, types, display, navigation,
 					)
 					assertEquals(ListMode.GRID, config.listMode)
+					assertNull(config.gridColumns)
+					config.gridColumns = 4
+					config.gridSize = 125
 					config.listMode = ListMode.LIST
 				}
-				await { local.get()?.listMode?.value == ListMode.LIST }
-				assertEquals(ListMode.LIST, settings.favoritesListMode)
+				await {
+					local.get()?.listMode?.value == ListMode.LIST &&
+						local.get()?.gridColumns?.value == 4 && local.get()?.gridScale?.value == 1.25f
+				}
+				assertEquals(privateLayout, display.current(type, FavouriteSpace.PRIVATE))
+				assertEquals(mainMode, display.current(type).listMode)
+				assertEquals(ListMode.GRID, settings.favoritesListMode)
 				assertEquals(ListMode.COVER_ONLY, settings.listMode)
 			}
 		} finally {
@@ -822,9 +1028,9 @@ class CategorySetsUiTest {
 		types.setCategoryType(markerB, type)
 		types.setSelectedType(type, space)
 		types.setLastCategoryId(type, remembered, space)
-		val previousMode = display.categoryNavigationMode.value
+		val previousMode = navigation.mode(space).value
 		val previousCounts = display.current(type).showCategoryCounts
-		display.setCategoryNavigationMode(FavouriteCategoryNavigationMode.TAP)
+		navigation.setMode(space, FavouriteCategoryNavigationMode.TAP)
 		display.setShowCategoryCounts(type, false)
 		try {
 			ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java)).use { scenario ->
@@ -876,10 +1082,679 @@ class CategorySetsUiTest {
 				assertEquals(all, types.getLastCategoryId(type, space))
 			}
 		} finally {
-			display.setCategoryNavigationMode(previousMode)
+			navigation.setMode(space, previousMode)
 			display.setShowCategoryCounts(type, previousCounts)
 		}
 	}
+
+	@Test fun expandedShelfTabsUseCustomRed() = checkShelfTabs(FavouriteSpace.NORMAL, MiyorareThemePreset.CUSTOM)
+
+	@Test fun collapsedShelfTabsUseEmerald() = checkShelfTabs(FavouriteSpace.NORMAL, MiyorareThemePreset.EMERALD, collapsed = true)
+
+	@Test fun privateShelfTabsKeepThePrivateHeading() = checkShelfTabs(FavouriteSpace.PRIVATE, MiyorareThemePreset.EMERALD)
+
+	@Test fun classicShelfTabsKeepTheClassicHeader() = checkShelfTabs(FavouriteSpace.NORMAL, null)
+
+	private fun checkShelfTabs(space: FavouriteSpace, preset: MiyorareThemePreset?, collapsed: Boolean = false) {
+		val privateSpace = space == FavouriteSpace.PRIVATE
+		val other = FavouriteSpace.entries.single { it != space }
+		val (mangaId, novelId, emptyId) = categoryIds.getValue(space).first()
+		val novels = (1..2).map { manga.copy(id = manga.id + it, title = "Novel $it", source = MangaSource("LN_SHELF"), url = "/novel/$it") }
+		runBlocking {
+			types.awaitPrivateRestore()
+			types.setCategoryType(novelId, FavouriteContentType.NOVEL)
+			repository.updateCategoryMemberships(listOf(manga), mapOf(mangaId to true), space)
+			repository.updateCategoryMemberships(novels, mapOf(novelId to true, emptyId to true), space)
+		}
+		val otherFilter = types.shelfFilter(other).value
+		val otherQuery = FavouritesContainerFragment.queryFor(other).value
+		val config = ListConfigViewModel(
+			SavedStateHandle(mapOf(AppRouter.KEY_LIST_SECTION to ListConfigSection.Favorites(0L, space))),
+			settings, types, display, navigation,
+		)
+		fun select(filter: FavouriteShelfFilter) {
+			instrumentation.runOnMainSync { config.setShelfFilter(filter) }
+			await { types.shelfFilter(space).value == filter }
+		}
+		select(FavouriteShelfFilter.BOTH)
+		types.setSelectedType(FavouriteContentType.MANGA, space)
+		for (type in FavouriteContentType.entries) types.setLastCategoryId(type, FavouritesListFragment.NO_ID, space)
+		FavouriteHeadingPreferences.setCollapsed(context, collapsed)
+		if (preset == null) {
+			settings.setMiyorareDesignStyle(MiyorareDesignStyle.CLASSIC)
+		} else {
+			settings.setMiyorareModernPaletteSource(MiyorareModernPaletteSource.MATCH_THEME)
+			settings.isMiyorareCustomBackgroundColorSync = false
+			assertTrue(settings.setMiyorareCustomAccent("#FF0000"))
+			settings.setMiyorareThemePreset(preset)
+		}
+		val intent = if (privateSpace) Intent(context, FavouritesActivity::class.java)
+			.putExtra(EXTRA_FAVOURITE_SPACE, space.dbValue) else Intent(context, MainActivity::class.java)
+		ActivityScenario.launch<FragmentActivity>(intent).use { scenario ->
+			awaitWindowFocus(scenario)
+			for (filter in listOf(FavouriteShelfFilter.BOTH, FavouriteShelfFilter.MANGA, FavouriteShelfFilter.NOVEL, FavouriteShelfFilter.BOTH)) {
+				select(filter)
+				val novel = filter == FavouriteShelfFilter.NOVEL
+				val both = filter == FavouriteShelfFilter.BOTH
+				val expected = if (novel) novels.map { it.id } else listOf(manga.id)
+				await {
+					var ready = false
+					scenario.onActivity { activity ->
+						val host = descendants(activity.supportFragmentManager.fragments)
+							.filterIsInstance<FavouritesContainerFragment>().firstOrNull() ?: return@onActivity
+						val pager = host.view?.findViewById<ViewPager2>(R.id.pager) ?: return@onActivity
+						val adapter = pager.adapter as? FavouritesContainerAdapter ?: return@onActivity
+						val tabs = (0 until adapter.itemCount).map { adapter.getItem(it) }.associate { it.id to it.count }
+						val rows = (host.recyclerView?.adapter as? MangaListAdapter)?.items ?: return@onActivity
+						val active = activity.findViewById<MaterialButton>(if (novel) R.id.button_content_novel else R.id.button_content_manga)
+						val sibling = activity.findViewById<MaterialButton>(if (novel) R.id.button_content_manga else R.id.button_content_novel)
+						ready = active.isShown && active.isChecked && (if (both) sibling.isShown else sibling.visibility == View.GONE) &&
+							(both || active.width > (active.parent as View).width / 2) &&
+							tabs[0L] == expected.size && tabs[if (novel) novelId else mangaId] == expected.size &&
+							(novel || tabs[emptyId] == 0) && rows.filterIsInstance<MangaListModel>().map { it.id }.sorted() == expected
+					}
+					ready
+				}
+				scenario.onActivity { activity ->
+					val active = activity.findViewById<MaterialButton>(if (novel) R.id.button_content_novel else R.id.button_content_manga)
+					assertEquals(activity.getString(if (novel) R.string.content_type_novel else R.string.content_type_manga), active.text.toString())
+					if (!both) assertEquals(activity.getString(if (novel) R.string.favourites_tab_novel else R.string.favourites_tab_manga), active.contentDescription)
+					val hint = if (privateSpace) activity.findViewById<EditText>(R.id.private_search).hint
+						else activity.findViewById<SearchBar>(R.id.search_bar).hint
+					assertEquals(activity.getString(if (novel) R.string.search_novel else R.string.search_manga), hint.toString())
+					val controls = preset != null && !privateSpace
+					val show = activity.findViewById<View>(R.id.button_favourites_heading_show)
+					val toolbar = activity.findViewById<View>(R.id.landscape_favourites_heading)?.isShown == true
+					val hide = activity.findViewById<View>(if (toolbar) R.id.button_landscape_favourites_heading_hide else R.id.button_favourites_heading_hide)
+					val copy = activity.findViewById<View>(if (toolbar) R.id.landscape_favourites_copy else R.id.favourites_heading_copy)
+					assertEquals(controls && collapsed, show.isShown)
+					assertEquals(controls && !collapsed, hide.isShown)
+					assertEquals(preset != null && !collapsed, copy.isShown)
+					assertEquals(collapsed, FavouriteHeadingPreferences.isCollapsed(activity))
+					if (controls) {
+						val palette = checkNotNull(activity.miyorareViewPaletteFromPreferences())
+						assertEquals(preset, palette.preset)
+						if (preset == MiyorareThemePreset.CUSTOM) assertEquals(android.graphics.Color.RED, palette.customAccentIdentity)
+						assertEquals(active.surfaceMaterial(SurfacePart.SEARCH, palette)?.selectedInk ?: palette.neonGlass().content, active.currentTextColor)
+						val last = if (both) activity.findViewById<View>(R.id.button_content_novel) else active
+						val anchor = if (collapsed) last else activity.findViewById<View>(
+							if (toolbar) R.id.text_landscape_favourites_title else R.id.text_favourites_title,
+						)
+						val control = if (collapsed) show else hide
+						val left = Rect().also { assertTrue(anchor.getGlobalVisibleRect(it)) }
+						val right = Rect().also { assertTrue(control.getGlobalVisibleRect(it)) }
+						assertTrue(left.right <= right.left && left.top < right.bottom && right.top < left.bottom)
+						assertTrue(control.hasOnClickListeners())
+						val target = (48 * activity.resources.displayMetrics.density + .5f).toInt()
+						assertEquals(target, control.width)
+						assertEquals(target, control.height)
+					}
+					if (privateSpace) assertTrue(activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
+					assertEquals(otherFilter, types.shelfFilter(other).value)
+					assertEquals(otherQuery, FavouritesContainerFragment.queryFor(other).value)
+				}
+				if (collapsed && !both) await {
+					var revealed = false
+					scenario.onActivity { activity ->
+						val show = activity.findViewById<View>(R.id.button_favourites_heading_show)
+						if (show.alpha != 0f || show.contentDescription != activity.getString(R.string.favourites_heading_reveal_control)) return@onActivity
+						val faded = Rect().also(show::getHitRect)
+						assertTrue(show.performClick())
+						assertEquals(activity.getString(R.string.favourites_heading_show), show.contentDescription)
+						assertEquals(faded, Rect().also(show::getHitRect))
+						assertTrue(FavouriteHeadingPreferences.isCollapsed(activity))
+						revealed = true
+					}
+					revealed
+				}
+			}
+			val otherLayouts = display.state(other).value
+			scenario.onActivity {
+				config.showCategoryCounts = false
+				config.showCategoryTabs = false
+			}
+			val label = AtomicReference<String>()
+			await {
+				scenario.onActivity {
+					val picker = it.findViewById<TextView>(R.id.button_category_picker)
+					if (picker.isShown) label.set(picker.text.toString())
+				}
+				!label.get().isNullOrBlank()
+			}
+			scenario.onActivity { config.showCategoryCounts = true }
+			await {
+				var updated = false
+				scenario.onActivity {
+					val picker = it.findViewById<TextView>(R.id.button_category_picker)
+					updated = picker.isShown && picker.text.toString() != label.get()
+				}
+				updated
+			}
+			assertEquals(otherLayouts, display.state(other).value)
+			val model = containerModel(scenario, space)
+			val otherMode = navigation.mode(other).value
+			for (mode in FavouriteCategoryNavigationMode.entries) {
+				scenario.onActivity { config.setCategoryNavigationMode(mode) }
+				await {
+					var ready = false
+					scenario.onActivity { activity ->
+						val host = descendants(activity.supportFragmentManager.fragments)
+							.filterIsInstance<FavouritesContainerFragment>().first { it.isResumed }
+						val pager = host.requireView().findViewById<ViewPager2>(R.id.pager)
+						// Normal moves the category row into the activity's shared app bar.
+						val picker = activity.findViewById<View>(R.id.button_category_picker)
+						ready = picker.isShown && pager.isUserInputEnabled == mode.allowsSwipe &&
+							picker.isClickable == mode.allowsTap
+					}
+					ready
+				}
+				assertEquals(otherMode, navigation.mode(other).value)
+			}
+			lateinit var manager: FavouritesCategoriesViewModel
+			scenario.onActivity {
+				manager = ViewModelProvider(it)[FavouritesCategoriesViewModel::class.java]
+				assertEquals(space, manager.favouriteSpace)
+				model.hide(FavouritesListFragment.NO_ID)
+			}
+			fun awaitAll(visible: Boolean) = await {
+				val tabs = model.categories.value?.items ?: return@await false
+				val all = manager.content.value.filterIsInstance<AllCategoriesListModel>().singleOrNull()
+				all?.isVisible == visible && tabs.any { it.id == FavouritesListFragment.NO_ID } == visible &&
+					tabs.any { it.id == DOWNLOADED_FAVOURITES_CATEGORY_ID } && tabs.any { it.id == LOCAL_FAVOURITES_CATEGORY_ID }
+			}
+			awaitAll(false)
+			assertTrue(runBlocking { navigation.allVisible(other).first() })
+			scenario.onActivity { manager.setAllCategoriesVisible(true) }
+			awaitAll(true)
+			assertTrue(runBlocking { navigation.allVisible(other).first() })
+		}
+	}
+
+	@Test fun privateSortShortcutChangesOnlyPrivateAllAndProgress() {
+		val space = FavouriteSpace.PRIVATE
+		runBlocking { types.awaitPrivateRestore() }
+		types.setShelfFilter(space, FavouriteShelfFilter.MANGA)
+		await { types.shelfFilter(space).value == FavouriteShelfFilter.MANGA }
+		types.setLastCategoryId(FavouriteContentType.MANGA, FavouritesListFragment.NO_ID, space)
+		navigation.setAllOrder(space, ListSortOrder.NEWEST)
+		settings.allFavoritesSortOrder = ListSortOrder.ALPHABETIC
+		val layout = display.state(space).value
+		val intent = Intent(context, FavouritesActivity::class.java).putExtra(EXTRA_FAVOURITE_SPACE, space.dbValue)
+		ActivityScenario.launch<FavouritesActivity>(intent).use { scenario ->
+			awaitWindowFocus(scenario)
+			var opened = false
+			await {
+				scenario.onActivity { activity ->
+					val page = descendants(activity.supportFragmentManager.fragments)
+						.filterIsInstance<FavouritesListFragment>()
+						.firstOrNull { it.isResumed && it.categoryId == FavouritesListFragment.NO_ID } ?: return@onActivity
+					page.onFilterClick(null)
+					opened = true
+				}
+				opened
+			}
+			val title = context.getString(R.string.favourites_all_sort_private)
+			await { compose.onAllNodesWithText(title).fetchSemanticsNodes().isNotEmpty() }
+			compose.onNodeWithText(context.getString(R.string.by_name)).performClick()
+			await { navigation.allOrder(space) == ListSortOrder.ALPHABETIC_REVERSE }
+			assertEquals(ListSortOrder.ALPHABETIC, settings.allFavoritesSortOrder)
+			assertEquals(layout, display.state(space).value)
+		}
+	}
+
+	@Test fun categoryRefreshChoicesStayInTheirSpaceAcrossRecreation() {
+		val notification = RefreshNotifications(context).build(37)
+		assertEquals(android.app.Notification.VISIBILITY_SECRET, notification.visibility)
+		assertEquals(context.getString(R.string.category_refresh), notification.extras.getCharSequence(android.app.Notification.EXTRA_TITLE))
+		assertEquals("37%", notification.extras.getCharSequence(android.app.Notification.EXTRA_TEXT))
+		assertEquals(37, notification.extras.getInt(android.app.Notification.EXTRA_PROGRESS))
+		assertEquals(100, notification.extras.getInt(android.app.Notification.EXTRA_PROGRESS_MAX))
+		val saved = FavouriteSpace.entries.associate {
+			val file = File(context.noBackupFilesDir, "category_refresh_${it.dbValue}")
+			file to file.takeIf(File::exists)?.readBytes()
+		}
+		val prefs = PreferenceManager.getDefaultSharedPreferences(context)
+		assertFalse(prefs.all.keys.any { it.startsWith("category_refresh_") })
+		try {
+			val normal = RefreshChoice(RefreshMode.DOWNLOADS, true)
+			val hidden = RefreshChoice(RefreshMode.BOTH, false)
+			RefreshChoices(context, FavouriteSpace.NORMAL).save(normal)
+			RefreshChoices(context, FavouriteSpace.PRIVATE).save(hidden)
+			assertFalse(settings.getAllValues().keys.any { it.startsWith("category_refresh_") })
+			settings.restoreNormalSettings(saved.keys.associate { it.name to BackupPrimitive.StringValue("CHAPTERS:true") }, emptySet())
+			assertEquals(normal, RefreshChoices(context, FavouriteSpace.NORMAL).read())
+			assertEquals(hidden, RefreshChoices(context, FavouriteSpace.PRIVATE).read())
+			RefreshChoices(context, FavouriteSpace.NORMAL).save(RefreshChoice())
+			assertEquals(hidden, RefreshChoices(context, FavouriteSpace.PRIVATE).read())
+		} finally {
+			prefs.edit().apply { for (file in saved.keys) remove(file.name) }.commit()
+			for ((file, bytes) in saved) if (bytes == null) file.delete() else file.writeBytes(bytes)
+		}
+	}
+
+	@Test fun categoryRefreshConfirmsOrCancelsInCustomRedAndEmerald() {
+		settings.setMiyorareModernPaletteSource(MiyorareModernPaletteSource.MATCH_THEME)
+		settings.isMiyorareCustomBackgroundColorSync = false
+		assertTrue(settings.setMiyorareCustomAccent("#FF0000"))
+		for (style in listOf(MiyorareDesignStyle.CLASSIC, MiyorareDesignStyle.MODERN)) {
+			settings.setMiyorareDesignStyle(style)
+			for (preset in listOf(MiyorareThemePreset.CUSTOM, MiyorareThemePreset.EMERALD)) {
+				settings.setMiyorareThemePreset(preset)
+				launch().use { scenario ->
+					val calls = mutableListOf<Pair<Boolean, RefreshChoice>>()
+					scenario.onActivity { activity ->
+						val menu = android.widget.PopupMenu(activity, activity.window.decorView).apply {
+							inflate(R.menu.opt_favourites_container)
+						}.menu
+						assertEquals(activity.getString(R.string.category_refresh), menu.findItem(R.id.action_category_refresh).title)
+						assertEquals(activity.getString(R.string.category_refresh_settings), menu.findItem(R.id.action_category_refresh_settings).title)
+						val palette = activity.miyorareViewPalette(settings, org.koitharu.kotatsu.core.prefs.VisualEffectLevel.BALANCED)
+						assertEquals(preset, palette.preset)
+						for (confirm in listOf(false, true)) {
+							val dialog = refreshChoiceDialog(activity, palette, 17, RefreshChoice(RefreshMode.DOWNLOADS), false) {
+								calls.add(confirm to it)
+							}
+							try {
+								dialog.show()
+								dialog.applyTransferPalette(palette)
+								val choices = (checkNotNull(dialog.window).decorView as ViewGroup).descendants.filterIsInstance<RadioButton>().toList()
+								assertEquals(3, choices.size)
+								assertTrue(choices[1].isChecked)
+								assertEquals(palette.onSurface, choices[1].currentTextColor)
+								assertTrue(choices[1].isEnabled)
+								assertEquals(palette.primary, choices[1].buttonTintList?.getColorForState(choices[1].drawableState, 0))
+								assertEquals(palette.onSurfaceVariant, choices[2].buttonTintList?.getColorForState(choices[2].drawableState, 0))
+								choices[2].performClick()
+								assertTrue(choices[2].isChecked)
+								assertEquals(palette.primary, choices[2].buttonTintList?.getColorForState(choices[2].drawableState, 0))
+								val button = dialog.getButton(if (confirm) android.content.DialogInterface.BUTTON_POSITIVE else android.content.DialogInterface.BUTTON_NEGATIVE)
+								assertEquals(palette.primary, button.currentTextColor)
+								button.performClick()
+							} finally {
+								dialog.dismiss()
+							}
+						}
+					}
+					instrumentation.waitForIdleSync()
+					assertEquals(listOf(true to RefreshChoice(RefreshMode.BOTH)), calls)
+				}
+			}
+		}
+	}
+
+	@Test fun transferConfirmationUsesCustomRedAndEmeraldInBothDesigns() {
+		settings.setMiyorareModernPaletteSource(MiyorareModernPaletteSource.MATCH_THEME)
+		settings.isMiyorareCustomBackgroundColorSync = false
+		assertTrue(settings.setMiyorareCustomAccent("#FF0000"))
+		for (style in listOf(MiyorareDesignStyle.CLASSIC, MiyorareDesignStyle.MODERN)) {
+			settings.setMiyorareDesignStyle(style)
+			for (preset in listOf(MiyorareThemePreset.CUSTOM, MiyorareThemePreset.EMERALD)) {
+				settings.setMiyorareThemePreset(preset)
+				launch().use { scenario ->
+					scenario.onActivity { activity ->
+						val palette = activity.miyorareViewPalette(settings, org.koitharu.kotatsu.core.prefs.VisualEffectLevel.BALANCED)
+						assertEquals(preset, palette.preset)
+						if (preset == MiyorareThemePreset.CUSTOM) assertEquals(android.graphics.Color.RED, palette.customAccentIdentity)
+						val dialog = com.google.android.material.dialog.MaterialAlertDialogBuilder(activity)
+							.setTitle(R.string.private_transfer_title).setMessage(R.string.private_transfer_storage_note)
+							.setPositiveButton(R.string._continue, null).setNegativeButton(android.R.string.cancel, null).show()
+						try {
+							dialog.applyTransferPalette(palette)
+							assertEquals(palette.onSurface, checkNotNull(dialog.findViewById<TextView>(android.R.id.message)).currentTextColor)
+							assertEquals(palette.primary, dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).currentTextColor)
+							assertEquals(palette.primary, dialog.getButton(android.content.DialogInterface.BUTTON_NEGATIVE).currentTextColor)
+						} finally {
+							dialog.dismiss()
+						}
+					}
+				}
+			}
+		}
+	}
+
+	@Test fun groupFilterUsesCustomRedAndEmeraldAndResetsToAll() {
+		val prefs = PreferenceManager.getDefaultSharedPreferences(context)
+		val keys = listOf(
+			MiyorareAppearance.KEY_THEME_PRESET, MiyorareAppearance.KEY_MODERN_PALETTE_SOURCE,
+			MiyorareAppearance.KEY_CUSTOM_ACCENT, MiyorareAppearance.KEY_CUSTOM_BACKGROUND_COLOR_SYNC,
+		)
+		val saved = prefs.all.filterKeys { it in keys }
+		try {
+			settings.setMiyorareModernPaletteSource(MiyorareModernPaletteSource.MATCH_THEME)
+			settings.isMiyorareCustomBackgroundColorSync = false
+			assertTrue(settings.setMiyorareCustomAccent("#FF0000"))
+			for (preset in listOf(MiyorareThemePreset.CUSTOM, MiyorareThemePreset.EMERALD)) {
+				settings.setMiyorareThemePreset(preset)
+				launch().use { scenario ->
+					scenario.onActivity { activity ->
+						val palette = checkNotNull(activity.miyorareViewPaletteFromPreferences())
+						assertEquals(preset, palette.preset)
+						if (preset == MiyorareThemePreset.CUSTOM) assertEquals(android.graphics.Color.RED, palette.customAccentIdentity)
+						val filter = ExtensionFilter(emptyList(), emptySet(), isAdvanced = true)
+						val listener = object : QuickFilterClickListener {
+							override fun onFilterOptionClick(option: ListFilterOption) = Unit
+							override fun onFilterOptionChanged(option: ListFilterOption, isApplied: Boolean) =
+								quickFilters.set(FavouriteContentType.MANGA, option, isApplied)
+							override fun onFilterOptionsCleared(options: Collection<ListFilterOption>) {
+								options.forEach { onFilterOptionChanged(it, false) }
+							}
+						}
+						// Use an attached Material view like the production chip. DecorView has a window context.
+						val anchor = checkNotNull(activity.findViewById<TextView>(R.id.button_category_set))
+						val popup = ExtensionFilterPopup.show(anchor, filter, listener)
+						try {
+							val labels = (popup.contentView as ViewGroup).descendants.filterIsInstance<TextView>().toList()
+							val header = labels.indexOfFirst { it.text.toString() == activity.getString(R.string.favorites_group) }
+							assertTrue(header >= 0)
+							assertEquals(palette.primary, labels[header].currentTextColor)
+							val (all, only, ungrouped) = labels.drop(header + 1).take(3).map { it as RadioButton }
+							val reset = labels.single { it.text.toString() == activity.getString(R.string.reset) }
+							assertTrue(all.isChecked)
+							assertFalse(reset.isEnabled)
+							for ((button, choice) in listOf(only to ListFilterOption.Group.ONLY, ungrouped to ListFilterOption.Group.UNGROUPED)) {
+								button.performClick()
+								assertTrue(button.isChecked && !all.isChecked && reset.isEnabled)
+								assertEquals(activity.getString(choice.titleResId), button.text.toString())
+								assertEquals(palette.onSurface, button.currentTextColor)
+								assertEquals(palette.primary, checkNotNull(button.buttonTintList).getColorForState(button.drawableState, 0))
+								assertEquals(setOf(choice), quickFilters.state.value.filtersFor(FavouriteContentType.MANGA))
+							}
+							reset.performClick()
+							assertTrue(all.isChecked && !only.isChecked && !ungrouped.isChecked && !reset.isEnabled)
+							assertTrue(quickFilters.state.value.filtersFor(FavouriteContentType.MANGA).isEmpty())
+						} finally {
+							popup.dismiss()
+						}
+					}
+				}
+			}
+		} finally {
+			val editor = prefs.edit()
+			for (key in keys) when (val value = saved[key]) {
+				null -> editor.remove(key)
+				is Boolean -> editor.putBoolean(key, value)
+				is String -> editor.putString(key, value)
+			}
+			assertTrue(editor.commit())
+		}
+	}
+
+	@Test fun localShortcutSnackbarKeepsPrivatePreferencesHiddenInClassicAndModern() {
+		val space = FavouriteSpace.PRIVATE
+		runBlocking { types.awaitPrivateRestore() }
+		types.setShelfFilter(space, FavouriteShelfFilter.BOTH)
+		await { types.shelfFilter(space).value == FavouriteShelfFilter.BOTH }
+		for (style in listOf(MiyorareDesignStyle.CLASSIC, MiyorareDesignStyle.MODERN)) {
+			settings.setMiyorareDesignStyle(style)
+			instrumentation.runOnMainSync { privateSession.unlock() }
+			val intent = Intent(context, FavouritesActivity::class.java).putExtra(EXTRA_FAVOURITE_SPACE, space.dbValue)
+			ActivityScenario.launch<FavouritesActivity>(intent).use { scenario ->
+				awaitWindowFocus(scenario)
+				val model = containerModel(scenario, space)
+				for (type in FavouriteContentType.entries) {
+					scenario.onActivity {
+						assertTrue(it.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
+						types.setSelectedType(type, space)
+						display.setVirtualCategoryVisible(space, type, LOCAL_FAVOURITES_CATEGORY_ID, false)
+						model.showLocalShortcut.value = null
+					}
+					model.awaitLocal(type, false)
+					val before = hiddenTabPreferences()
+					// Supply the visit at the same boundary as openLocalOnAttach.
+					val visit = LocalShortcut(type)
+					model.showLocalShortcut.value = visit
+					model.awaitLocal(type, true)
+					scenario.onActivity { model.hide(LOCAL_FAVOURITES_CATEGORY_ID) }
+					model.awaitLocal(type, false)
+					assertEquals(before, hiddenTabPreferences())
+					tapLocalUndo(scenario)
+					model.awaitLocal(type, true)
+					assertSame(visit, model.showLocalShortcut.value)
+					assertTrue(LOCAL_FAVOURITES_CATEGORY_ID in display.currentHiddenVirtualCategoryIds(space, type))
+					assertEquals(before, hiddenTabPreferences())
+				}
+			}
+		}
+	}
+
+	@Test fun normalLocalSnackbarRestoresOnlyTheOriginalTypeInCustomRedAndEmerald() {
+		val space = FavouriteSpace.NORMAL
+		types.setShelfFilter(space, FavouriteShelfFilter.BOTH)
+		settings.setMiyorareModernPaletteSource(MiyorareModernPaletteSource.MATCH_THEME)
+		settings.isMiyorareCustomBackgroundColorSync = false
+		assertTrue(settings.setMiyorareCustomAccent("#FF0000"))
+		for (preset in listOf(MiyorareThemePreset.CUSTOM, MiyorareThemePreset.EMERALD)) {
+			settings.setMiyorareThemePreset(preset)
+			val type = if (preset == MiyorareThemePreset.CUSTOM) FavouriteContentType.MANGA else FavouriteContentType.NOVEL
+			val other = FavouriteContentType.entries.single { it != type }
+			types.setSelectedType(type, space)
+			display.setVirtualCategoryVisible(space, type, LOCAL_FAVOURITES_CATEGORY_ID, true)
+			display.setVirtualCategoryVisible(space, other, LOCAL_FAVOURITES_CATEGORY_ID, false)
+			val before = hiddenTabPreferences()
+			ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java)).use { scenario ->
+				awaitWindowFocus(scenario)
+				val model = containerModel(scenario, space)
+				model.awaitLocal(type, true)
+				scenario.onActivity { model.hide(LOCAL_FAVOURITES_CATEGORY_ID) }
+				model.awaitLocal(type, false)
+				assertTrue(LOCAL_FAVOURITES_CATEGORY_ID in display.currentHiddenVirtualCategoryIds(space, type))
+				tapLocalUndo(scenario, preset) { types.setSelectedType(other, space) }
+				model.awaitLocal(other, false)
+				await { LOCAL_FAVOURITES_CATEGORY_ID !in display.currentHiddenVirtualCategoryIds(space, type) }
+				assertEquals(before, hiddenTabPreferences())
+				scenario.onActivity { types.setSelectedType(type, space) }
+				model.awaitLocal(type, true)
+			}
+		}
+	}
+
+	private fun hiddenTabPreferences() = PreferenceManager.getDefaultSharedPreferences(context).all
+		.filterKeys { it.startsWith("favourites_hidden_virtual_category_ids") }
+
+	private fun <A : FragmentActivity> containerModel(scenario: ActivityScenario<A>, space: FavouriteSpace): FavouritesContainerViewModel {
+		var model: FavouritesContainerViewModel? = null
+		await {
+			scenario.onActivity { activity ->
+				val host = descendants(activity.supportFragmentManager.fragments)
+					.filterIsInstance<FavouritesContainerFragment>().firstOrNull { it.isResumed } ?: return@onActivity
+				model = ViewModelProvider(host)[FavouritesContainerViewModel::class.java]
+			}
+			model?.favouriteSpace == space
+		}
+		return checkNotNull(model)
+	}
+
+	private fun FavouritesContainerViewModel.awaitLocal(type: FavouriteContentType, visible: Boolean) = await {
+		val tabs = categories.value ?: return@await false
+		tabs.type == type && tabs.items.any { it.id == LOCAL_FAVOURITES_CATEGORY_ID } == visible
+	}
+
+	private fun <A : FragmentActivity> tapLocalUndo(
+		scenario: ActivityScenario<A>,
+		preset: MiyorareThemePreset? = null,
+		beforeClick: () -> Unit = {},
+	) {
+		var clicked = false
+		await {
+			scenario.onActivity { activity ->
+				val action = activity.findViewById<TextView>(materialR.id.snackbar_action) ?: return@onActivity
+				if (!action.isShown || action.text.toString() != activity.getString(R.string.undo)) return@onActivity
+				assertEquals(activity.getString(R.string.category_hidden_done),
+					checkNotNull(activity.findViewById<TextView>(materialR.id.snackbar_text)).text.toString())
+				if (preset != null) {
+					val palette = checkNotNull(activity.miyorareViewPaletteFromPreferences())
+					assertEquals(preset, palette.preset)
+					if (preset == MiyorareThemePreset.CUSTOM) assertEquals(android.graphics.Color.RED, palette.customAccentIdentity)
+					assertEquals(readableActionText(
+						activity.getThemeColor(materialR.attr.colorPrimaryInverse),
+						MaterialColors.getColor(action, materialR.attr.colorOnSurfaceInverse),
+						MaterialColors.getColor(action, materialR.attr.colorSurfaceInverse),
+					), action.currentTextColor)
+				}
+				beforeClick()
+				clicked = action.performClick()
+			}
+			clicked
+		}
+		await {
+			var gone = false
+			scenario.onActivity { gone = it.findViewById<View>(materialR.id.snackbar_action) == null }
+			gone
+		}
+	}
+
+	@Test fun shortShelfReturnsToTopWithoutAnAdapterChange() {
+		val type = FavouriteContentType.MANGA
+		val oldMode = display.current(type).listMode
+		val query = FavouritesContainerFragment.searchQuery
+		val oldQuery = query.value
+		val books = (1..32).map { manga.copy(id = 9_946_000L + it, title = "Short $it", url = "/short/$it") }
+		val category = categoryIds.getValue(FavouriteSpace.NORMAL).first().first()
+		runBlocking { repository.updateCategoryMemberships(books, mapOf(category to true)) }
+		try {
+			query.value = ""
+			display.setListMode(type, ListMode.LIST)
+			settings.allFavoritesSortOrder = ListSortOrder.ALPHABETIC
+			settings.setPinnedFavourites(FavouritesListFragment.NO_ID, emptyList())
+			val intent = Intent(context, FavouritesActivity::class.java).putExtra(AppRouter.KEY_ID, FavouritesListFragment.NO_ID)
+			ActivityScenario.launch<FavouritesActivity>(intent).use { scenario ->
+				awaitWindowFocus(scenario)
+				fun atEdge(bottom: Boolean, action: (FavouritesListFragment) -> Unit) = await {
+					var reached = false
+					scenario.onActivity { activity ->
+						val page = activity.supportFragmentManager.findFragmentById(R.id.container) as? FavouritesListFragment
+							?: return@onActivity
+						val list = page.recyclerView ?: return@onActivity
+						val layout = list.layoutManager as? LinearLayoutManager ?: return@onActivity
+						val rows = (list.adapter as? MangaListAdapter)?.items ?: return@onActivity
+						if (list.hasPendingAdapterUpdates() || rows.count { it is MangaListModel } != books.size) return@onActivity
+						reached = if (bottom) {
+							layout.findFirstVisibleItemPosition() > 0 && layout.findLastVisibleItemPosition() == rows.lastIndex
+						} else layout.findFirstVisibleItemPosition() == 0
+						if (reached) action(page)
+					}
+					reached
+				}
+				atEdge(false) { it.scrollToBottom() }
+				atEdge(true) { it.scrollToTop() }
+				atEdge(false) { }
+			}
+		} finally {
+			display.setListMode(type, oldMode)
+			query.value = oldQuery
+		}
+	}
+
+	@Test fun exposedPageKeepsScrollAndStopsNeighboursInCustomRedAndEmerald() {
+		val (a, b) = categoryIds.getValue(FavouriteSpace.NORMAL).first()
+		val books = (0 until 60).map { manga.copy(id = 9_945_000L + it, title = "Window $it", url = "/window/$it") }
+		val type = FavouriteContentType.MANGA
+		val oldPreset = settings.miyorareThemePreset
+		val oldSource = settings.miyorareModernPaletteSource
+		val oldAccent = settings.miyorareCustomAccent
+		val oldSync = settings.isMiyorareCustomBackgroundColorSync
+		val oldDisplay = display.current(type)
+		val oldPins = settings.getPinnedFavourites(a)
+		val oldQuery = FavouritesContainerFragment.searchQuery.value
+		runBlocking {
+			repository.updateCategoryMemberships(books, mapOf(a to true))
+			repository.updateCategoryMemberships(listOf(otherManga), mapOf(b to true))
+		}
+		try {
+			FavouritesContainerFragment.searchQuery.value = ""
+			display.setListMode(type, ListMode.GRID)
+			display.setGridColumns(type, 3)
+			settings.setPinnedFavourites(a, listOf(books.first().id))
+			settings.setMiyorareModernPaletteSource(MiyorareModernPaletteSource.MATCH_THEME)
+			settings.isMiyorareCustomBackgroundColorSync = false
+			assertTrue(settings.setMiyorareCustomAccent("#FF0000"))
+			for (preset in listOf(MiyorareThemePreset.CUSTOM, MiyorareThemePreset.EMERALD)) {
+				settings.setMiyorareThemePreset(preset)
+				types.setLastCategoryId(type, a, FavouriteSpace.NORMAL)
+				ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java)).use { scenario ->
+					awaitPagerCategory(scenario, a, b)
+					fun onPage(id: Long, check: (RecyclerView, List<MangaGridModel>) -> Boolean) = await {
+						var matched = false
+						scenario.onActivity { activity ->
+							val host = descendants(activity.supportFragmentManager.fragments)
+								.filterIsInstance<FavouritesContainerFragment>().firstOrNull() ?: return@onActivity
+							val pager = host.view?.findViewById<ViewPager2>(R.id.pager) ?: return@onActivity
+							if (pager.scrollState != ViewPager2.SCROLL_STATE_IDLE) return@onActivity
+							val pages = host.childFragmentManager.fragments.filterIsInstance<FavouritesListFragment>()
+							val selected = pages.singleOrNull { it.isListWorkActive } ?: return@onActivity
+							if (selected.categoryId != id || !selected.isResumed || pages.none { it !== selected && it.isStartedForTest() }) return@onActivity
+							val grid = selected.recyclerView ?: return@onActivity
+							val cards = (grid.adapter as? MangaListAdapter)?.items?.filterIsInstance<MangaGridModel>() ?: return@onActivity
+							if (grid.childCount > 0 && !grid.hasPendingAdapterUpdates()) matched = check(grid, cards)
+						}
+						matched
+					}
+					fun select(id: Long) = scenario.onActivity { activity ->
+						val host = descendants(activity.supportFragmentManager.fragments).filterIsInstance<FavouritesContainerFragment>().first()
+						val pager = host.requireView().findViewById<ViewPager2>(R.id.pager)
+						val adapter = pager.adapter as FavouritesContainerAdapter
+						pager.setCurrentItem((0 until adapter.itemCount).first { adapter.getItemId(it) == id }, false)
+					}
+					var order = emptyList<Long>()
+					var first = -1
+					var offset = 0
+					var targetRow = -1
+					onPage(a) { grid, cards ->
+						if (cards.size != books.size || cards.none { it.isPinned }) return@onPage false
+						val palette = checkNotNull(grid.context.miyorareViewPaletteFromPreferences())
+						assertEquals(preset, palette.preset)
+						if (preset == MiyorareThemePreset.CUSTOM) assertEquals(android.graphics.Color.RED, palette.customAccentIdentity)
+						assertTrue(cards.all { it.isFavorite })
+						order = cards.map { it.manga.id }
+						val layout = grid.layoutManager as GridLayoutManager
+						targetRow = 24 - layout.spanSizeLookup.getSpanIndex(24, layout.spanCount)
+						layout.scrollToPositionWithOffset(24, 0)
+						true
+					}
+					onPage(a) { grid, _ ->
+						val layout = grid.layoutManager as LinearLayoutManager
+						first = layout.findFirstVisibleItemPosition()
+						offset = layout.findViewByPosition(first)?.top ?: return@onPage false
+						first > 0
+					}
+					assertEquals("$preset: row containing position 24", targetRow, first)
+					fun checkAnchor(stage: String) = onPage(a) { grid, cards ->
+						val layout = grid.layoutManager as LinearLayoutManager
+						assertEquals("$preset $stage: order", order, cards.map { it.manga.id })
+						assertEquals("$preset $stage: pin", books.first().id, cards.singleOrNull { it.isPinned }?.manga?.id)
+						assertEquals("$preset $stage: first row", first, layout.findFirstVisibleItemPosition())
+						assertEquals("$preset $stage: pixel offset", offset, layout.findViewByPosition(first)?.top)
+						true
+					}
+					// Force the boundary case independently of asynchronous cover/layout timing.
+					val laidOut = java.util.concurrent.atomic.AtomicBoolean()
+					onPage(a) { grid, _ ->
+						grid.doOnNextLayout { laidOut.set(true) }
+						grid.requestLayout()
+						true
+					}
+					await { laidOut.get() }
+					checkAnchor("after relayout")
+					select(b)
+					onPage(b) { _, cards -> cards.singleOrNull()?.manga?.id == otherManga.id }
+					select(a)
+					checkAnchor("after returning from B")
+				}
+			}
+		} finally {
+			FavouritesContainerFragment.searchQuery.value = oldQuery
+			settings.setMiyorareThemePreset(oldPreset)
+			settings.setMiyorareModernPaletteSource(oldSource)
+			settings.setMiyorareCustomAccent(oldAccent)
+			settings.isMiyorareCustomBackgroundColorSync = oldSync
+			settings.setPinnedFavourites(a, oldPins)
+			display.setGridColumns(type, oldDisplay.gridColumns)
+			display.setListMode(type, oldDisplay.listMode)
+		}
+	}
+
+	private fun FavouritesListFragment.isStartedForTest() =
+		lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
 
 	@Test fun normalDownloadedBadgeRefreshKeepsTheLastPrivateCategory() {
 		val normal = FavouriteSpace.NORMAL
@@ -899,7 +1774,10 @@ class CategorySetsUiTest {
 				.filterIsInstance<FavouritesContainerFragment>().firstOrNull() ?: return null
 			val pager = container.view?.findViewById<ViewPager2>(R.id.pager) ?: return null
 			val current = container.childFragmentManager.findCurrentPagerFragment(pager) as? FavouritesListFragment
-			return container.takeIf { current?.categoryId == categoryId }
+			return container.takeIf {
+				current?.categoryId == categoryId && current.isListWorkActive &&
+					container.childFragmentManager.fragments.filterIsInstance<FavouritesListFragment>().count { it.isListWorkActive } == 1
+			}
 		}
 
 		ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java)).use { normalScenario ->
@@ -1396,6 +2274,8 @@ class CategorySetsUiTest {
 
 	@Test fun privateFavouritesUsesIntegratedRailForMangaAndNovelWithoutNormalNames() {
 		val space = FavouriteSpace.PRIVATE
+		fun normalTabs() = FavouriteContentType.entries.associateWith { display.current(it, FavouriteSpace.NORMAL).showCategoryTabs }
+		val before = normalTabs()
 		val selected = sets.getValue(space)[1]
 		runBlocking { repository.renameSet(sets.getValue(FavouriteSpace.NORMAL)[0].setId, "NORMAL_ONLY", FavouriteSpace.NORMAL) }
 		types.setCategoryType(categoryIds.getValue(space)[1][0], FavouriteContentType.NOVEL)
@@ -1405,7 +2285,7 @@ class CategorySetsUiTest {
 			for (type in FavouriteContentType.entries) {
 				instrumentation.runOnMainSync { types.setSelectedType(type, space) }
 				for (tabs in listOf(true, false)) {
-					instrumentation.runOnMainSync { display.setShowCategoryTabs(type, tabs) }
+					instrumentation.runOnMainSync { display.setShowCategoryTabs(type, tabs, space) }
 					await {
 						var ready = false
 						scenario.onActivity { activity ->
@@ -1414,6 +2294,8 @@ class CategorySetsUiTest {
 						ready
 					}
 					scenario.onActivity { activity ->
+						assertEquals(tabs, display.current(type, space).showCategoryTabs)
+						assertEquals(before, normalTabs())
 						assertNavigationGeometry(activity, tabs)
 						assertTrue(activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
 						assertTrue(activity.findViewById<android.view.View>(R.id.private_search).isShown)
@@ -1554,7 +2436,7 @@ class CategorySetsUiTest {
 				}
 			}
 		} finally {
-			instrumentation.runOnMainSync { androidx.appcompat.app.AppCompatDelegate.setDefaultNightMode(initialNight) }
+			instrumentation.restoreDefaultNightMode(initialNight)
 		}
 	}
 

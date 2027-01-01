@@ -28,7 +28,7 @@ class ExtensionDetailsStages234RegressionTest {
 	fun `Stage 2 keeps Extension list metadata as immediate Details state`() {
 		val details = source("org/koitharu/kotatsu/details/ui/DetailsViewModel.kt")
 
-		assertTrue(details.contains("valinitialDetails=(navigationManga?:intent.manga)?.let(::MangaDetails)"))
+		assertTrue(details.contains("valinitialDetails=intent.manga?.takeIf{!it.isLocal&&canShowNavigation()}?.let(::MangaDetails)"))
 		assertTrue(details.contains("mangaDetails.value=initialDetails"))
 	}
 

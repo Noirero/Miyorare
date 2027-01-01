@@ -83,6 +83,17 @@ sealed interface ListFilterOption {
 			get() = "_reading_progress"
 	}
 
+	/** Favourites projects this choice onto cards after matching the underlying titles. */
+	enum class Group(@StringRes override val titleResId: Int) : ListFilterOption {
+		ONLY(R.string.favorites_groups_only),
+		UNGROUPED(R.string.favorites_ungrouped),
+		;
+
+		override val iconResId: Int get() = 0
+		override val titleText: CharSequence? get() = null
+		override val groupKey: String get() = "_group"
+	}
+
 	data class Branch(
 		override val titleText: String?,
 		val chaptersCount: Int,

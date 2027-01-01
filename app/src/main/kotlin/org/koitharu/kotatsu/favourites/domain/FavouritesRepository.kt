@@ -55,7 +55,6 @@ import javax.inject.Inject
 @Reusable
 class FavouritesRepository @Inject constructor(
 	private val db: MangaDatabase,
-	private val localObserver: LocalFavoritesObserver,
 	private val downloadedContentClassifier: DownloadedContentClassifier,
 ) {
 	/** Count-only access used by the library header; keeps full favourite entities off the hot path. */
@@ -100,6 +99,33 @@ class FavouritesRepository @Inject constructor(
 			db.getFavouritesDao().findMemberships()
 		}
 
+	internal suspend fun visibleMemberships(space: FavouriteSpace, filters: Set<ListFilterOption>): List<FavouriteMembership> =
+		if (space == FavouriteSpace.PRIVATE) {
+			db.getPrivateFavouritesDao().findVisibleMemberships(filters)
+		} else {
+			db.getFavouritesDao().findVisibleMemberships(filters)
+		}
+
+	/** Match getMemberships across all categories, but only for the current grid window. */
+	suspend fun getMembershipIds(space: FavouriteSpace, ids: List<Long>): Set<Long> {
+		if (ids.isEmpty()) return emptySet()
+		suspend fun read(batch: List<Long>) = if (space == FavouriteSpace.PRIVATE) {
+			db.getPrivateFavouritesDao().findMembershipIds(batch)
+		} else {
+			db.getFavouritesDao().findMembershipIds(batch)
+		}
+		val batchSize = 500
+		if (ids.size <= batchSize) return read(ids).toHashSet()
+		// Keep one membership snapshot when the window exceeds the SQLite bind budget.
+		return db.withTransaction {
+			val result = HashSet<Long>(ids.size)
+			for (start in ids.indices step batchSize) {
+				result.addAll(read(ids.subList(start, minOf(start + batchSize, ids.size))))
+			}
+			result
+		}
+	}
+
 	/** True only for the explicit "keep in Private, remove all isolation" mode. */
 	suspend fun isPrivateIsolationDisabled(): Boolean =
 		db.getPrivateFavouritesDao().isIsolationDisabled()
@@ -109,10 +135,10 @@ class FavouritesRepository @Inject constructor(
 		space: FavouriteSpace = FavouriteSpace.NORMAL,
 		filterOptions: Set<ListFilterOption> = emptySet(),
 	): List<FavouriteSearchEntry> =
-		db.getFavouritesDao().findDownloadedSearchEntries(downloadedShelfCondition(space), filterOptions)
+		db.getFavouritesDao().findDownloadedSearchEntries(space, downloadedShelfCondition(space), filterOptions)
 
 	private fun downloadedShelfCondition(space: FavouriteSpace): String {
-		val ownership = downloadedContentClassifier.getDownloadedCondition(space, "manga.manga_id")
+		val ownership = downloadedContentClassifier.favouriteCondition(space, "manga.manga_id")
 		val inPrivate = "EXISTS(SELECT 1 FROM private_favourites WHERE " +
 			"private_favourites.manga_id = manga.manga_id AND private_favourites.deleted_at = 0)"
 		if (space == FavouriteSpace.PRIVATE) return "$ownership AND $inPrivate"
@@ -184,16 +210,7 @@ class FavouritesRepository @Inject constructor(
 		limit: Int,
 		pinned: List<Long> = emptyList(),
 		space: FavouriteSpace = FavouriteSpace.NORMAL,
-	): Flow<List<Manga>> {
-		if (space == FavouriteSpace.PRIVATE) {
-			return db.getPrivateFavouritesDao().observeAll(order, filterOptions, limit, pinned)
-				.map { it.toPrivateMangaList() }
-		}
-		if (ListFilterOption.Downloaded in filterOptions) {
-			return localObserver.observeAll(order, filterOptions, limit)
-		}
-		return db.getFavouritesDao().observeAll(order, filterOptions, limit, pinned).map { it.toMangaList() }
-	}
+	): Flow<List<Manga>> = observeAll(0L, order, filterOptions, limit, pinned, space)
 
 	suspend fun getManga(categoryId: Long, space: FavouriteSpace = FavouriteSpace.NORMAL): List<Manga> {
 		return if (space == FavouriteSpace.PRIVATE) {
@@ -206,10 +223,13 @@ class FavouritesRepository @Inject constructor(
 	fun observeInCategories(
 		categoryIds: Collection<Long>, order: ListSortOrder, filters: Set<ListFilterOption>,
 		limit: Int, pinned: List<Long>, space: FavouriteSpace,
-	): Flow<List<Manga>> = if (space == FavouriteSpace.PRIVATE) {
-		db.getPrivateFavouritesDao().observeInCategories(categoryIds, order, filters, limit, pinned).map { it.toPrivateMangaList() }
-	} else {
-		db.getFavouritesDao().observeInCategories(categoryIds, order, filters, limit, pinned).map { it.toMangaList() }
+	): Flow<List<Manga>> {
+		val scoped = scopedFilters(filters, space)
+		return if (space == FavouriteSpace.PRIVATE) {
+			db.getPrivateFavouritesDao().observeInCategories(categoryIds, order, scoped, limit, pinned).map { it.toPrivateMangaList() }
+		} else {
+			db.getFavouritesDao().observeInCategories(categoryIds, order, scoped, limit, pinned).map { it.toMangaList() }
+		}
 	}
 
 	fun observeAll(
@@ -220,14 +240,25 @@ class FavouritesRepository @Inject constructor(
 		pinned: List<Long> = emptyList(),
 		space: FavouriteSpace = FavouriteSpace.NORMAL,
 	): Flow<List<Manga>> {
+		val scoped = scopedFilters(filterOptions, space)
 		if (space == FavouriteSpace.PRIVATE) {
-			return db.getPrivateFavouritesDao().observeAll(categoryId, order, filterOptions, limit, pinned)
+			return db.getPrivateFavouritesDao().observeAll(categoryId, order, scoped, limit, pinned)
 				.map { it.toPrivateMangaList() }
 		}
-		if (ListFilterOption.Downloaded in filterOptions) {
-			return localObserver.observeAll(categoryId, order, filterOptions, limit)
+		return db.getFavouritesDao().observeAll(categoryId, order, scoped, limit, pinned).map { it.toMangaList() }
+	}
+
+	// Apply the space predicate before LIMIT and keep the favourite's own metadata.
+	private fun scopedFilters(filters: Set<ListFilterOption>, space: FavouriteSpace): Set<ListFilterOption> {
+		if (ListFilterOption.Downloaded !in filters && ListFilterOption.NOT_DOWNLOADED !in filters) return filters
+		val condition = downloadedContentClassifier.favouriteCondition(space, "manga.manga_id")
+		return filters.mapTo(LinkedHashSet()) { option ->
+			when (option) {
+				ListFilterOption.Downloaded -> ListFilterOption.SqlCondition(condition, option)
+				ListFilterOption.NOT_DOWNLOADED -> ListFilterOption.SqlCondition("NOT($condition)", option)
+				else -> option
+			}
 		}
-		return db.getFavouritesDao().observeAll(categoryId, order, filterOptions, limit, pinned).map { it.toMangaList() }
 	}
 
 	fun observeAll(
@@ -701,6 +732,7 @@ class FavouritesRepository @Inject constructor(
 		mangas: Collection<Manga>,
 		changes: Map<Long, Boolean>,
 		space: FavouriteSpace = FavouriteSpace.NORMAL,
+		authorize: () -> Boolean = { true },
 	) {
 		if (mangas.isEmpty() || changes.isEmpty()) return
 
@@ -708,6 +740,7 @@ class FavouritesRepository @Inject constructor(
 		for (manga in mangas) mangaById[manga.id] = manga
 		val mangaIds = mangaById.keys.toList()
 		PrivateFavouritesIsolation.withConditionalSearchVisibilityTransaction(db) { beginMutation ->
+			check(authorize())
 			// Fail closed if a caller accidentally mixes Normal/Private category ids.
 			val validChanges = LinkedHashMap<Long, Boolean>()
 			for ((categoryId, checked) in changes) {
@@ -759,6 +792,8 @@ class FavouritesRepository @Inject constructor(
 				// The old per-category path ran this once for every unchecked category.
 				db.getChaptersDao().gc(mangaIds)
 			}
+			// Roll the whole edit back if the dialog lost access while Room was suspended.
+			check(authorize())
 		}
 	}
 
@@ -804,8 +839,8 @@ class FavouritesRepository @Inject constructor(
 		.map { it.order }
 		.distinctUntilChanged()
 
-	suspend fun getMostUpdatedCategories(limit: Int): List<FavouriteCategory> =
-		db.getFavouriteCategoriesDao().getMostUpdatedCategories(limit).map { it.toFavouriteCategory() }
+	suspend fun getMostUpdatedCategories(limit: Int, space: FavouriteSpace): List<FavouriteCategory> =
+		db.getFavouriteCategoriesDao().getMostUpdatedCategories(limit, space.dbValue).map { it.toFavouriteCategory() }
 
 	/** Actual Private membership is retained even when app-wide isolation is disabled. */
 	private companion object {

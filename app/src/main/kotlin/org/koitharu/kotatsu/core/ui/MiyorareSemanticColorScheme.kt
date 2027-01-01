@@ -1,8 +1,24 @@
 package org.koitharu.kotatsu.core.ui
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
+
+internal data class WarningTagColors(val text: Color, val fill: Color, val end: Color)
+
+// Resolve against the actual surface at bind time. Opaque stops keep artwork out of text contrast.
+internal fun warningTagColors(surface: Color, onSurface: Color, warning: Color): WarningTagColors {
+	val base = surface.copy(alpha = 1f)
+	val fill = warning.copy(alpha = 0.12f).compositeOver(base)
+	val end = warning.copy(alpha = 0.06f).compositeOver(base)
+	for (ink in listOf(warning, onSurface)) {
+		if (semanticContrastRatio(ink, fill) >= 4.5f && semanticContrastRatio(ink, end) >= 4.5f) {
+			return WarningTagColors(ink, fill, end)
+		}
+	}
+	return WarningTagColors(onSurface, base, base)
+}
 
 /**
  * Completes the Material semantic role set supported by the Compose dependency in this repository

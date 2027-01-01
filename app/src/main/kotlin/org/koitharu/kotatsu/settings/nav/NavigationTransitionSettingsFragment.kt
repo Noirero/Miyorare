@@ -33,6 +33,8 @@ import org.koitharu.kotatsu.settings.compose.MiyorareSettingsTheme
 import org.koitharu.kotatsu.settings.compose.SettingsGroup
 import org.koitharu.kotatsu.settings.compose.SettingsScaffold
 import org.koitharu.kotatsu.settings.compose.rememberBooleanPref
+import org.koitharu.kotatsu.settings.compose.explicitNavLayout
+import org.koitharu.kotatsu.settings.compose.previousNavLayout
 
 class NavigationTransitionSettingsFragment : BaseComposeSettingsFragment(R.string.navigation_transition_title) {
 	override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View =
@@ -44,7 +46,8 @@ class NavigationTransitionSettingsFragment : BaseComposeSettingsFragment(R.strin
 					val prefs = remember(context) { NavigationTransitionPreferences(context) }
 					var motion by remember(prefs) { mutableStateOf(prefs.motion) }
 					var transition by remember(prefs) { mutableStateOf(prefs.transition) }
-					val legacy by rememberBooleanPref(AppSettings.KEY_NAV_LEGACY, false)
+					val chosen = explicitNavLayout()
+					val layout = chosen ?: previousNavLayout()
 					val labels by rememberBooleanPref(AppSettings.KEY_NAV_LABELS, true)
 					DisposableEffect(prefs) {
 						val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
@@ -70,7 +73,7 @@ class NavigationTransitionSettingsFragment : BaseComposeSettingsFragment(R.strin
 						item {
 							AndroidView(
 								factory = { NavigationTransitionPreview(it) },
-								update = { it.configure(motion, transition, legacy, labels) },
+								update = { it.configure(motion, transition, layout, chosen != null || labels) },
 								modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
 							)
 						}
