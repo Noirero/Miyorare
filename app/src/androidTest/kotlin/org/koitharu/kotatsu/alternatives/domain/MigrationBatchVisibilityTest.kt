@@ -1,8 +1,14 @@
 package org.koitharu.kotatsu.alternatives.domain
 
 import androidx.room.Room
+import androidx.room.RoomDatabase
 import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.*
 import org.junit.Test
@@ -10,11 +16,91 @@ import org.koitharu.kotatsu.SampleData
 import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.core.db.entity.toEntity
 import org.koitharu.kotatsu.core.model.MissingMangaSource
+import org.koitharu.kotatsu.core.parser.MangaDataRepository
+import org.koitharu.kotatsu.core.prefs.AppSettings
+import org.koitharu.kotatsu.details.data.MangaNotesRepository
 import org.koitharu.kotatsu.favourites.data.*
+import org.koitharu.kotatsu.kotatsumigration.domain.KotatsuMangaMigrator
+import org.koitharu.kotatsu.kotatsumigration.domain.KotatsuMigrationManager
+import org.koitharu.kotatsu.kotatsumigration.domain.MigrationState
+import org.koitharu.kotatsu.kotatsumigration.domain.MigrationSummary
+import org.koitharu.kotatsu.mihon.model.mihonMangaId
+import java.util.concurrent.Executor
+import java.util.concurrent.atomic.AtomicReference
+import javax.inject.Provider
 
 class MigrationBatchVisibilityTest {
 	private val context = InstrumentationRegistry.getInstrumentation().targetContext
 	private fun category(id: Int, space: Int) = FavouriteCategoryEntity(id, 1, 0, "Fixture", "NAME", false, false, true, 0, space)
+
+	@Test fun cancelledLibraryEntryRollsBackAndRetriesWithoutMixingSpaces() = runBlocking {
+		val cancelAtDelete = AtomicReference<Job?>()
+		val database = Room.inMemoryDatabaseBuilder(context, MangaDatabase::class.java)
+			.setQueryCallback(RoomDatabase.QueryCallback { sql, _ ->
+				// Cancel synchronously at the last write, after both membership copies.
+				if (sql.replace("`", "").startsWith("DELETE FROM manga WHERE", ignoreCase = true)) {
+					cancelAtDelete.getAndSet(null)?.cancel()
+				}
+			}, Executor { it.run() })
+			.build()
+		val old = SampleData.manga.copy(
+			id = 985031L, source = MissingMangaSource("MIGRATION_OLD"), url = "/fixture/985031", chapters = null,
+		)
+		val target = MissingMangaSource("LN_MIGRATION_FIXTURE")
+		val newId = mihonMangaId(target.name, old.url)
+		val notes = MangaNotesRepository(context)
+		val settings = AppSettings(context)
+		val data = MangaDataRepository(database, Provider { error("unused") }, Provider { error("unused") })
+		val migrate = KotatsuMangaMigrator(data, database, settings, notes)
+		val manager = KotatsuMigrationManager()
+		val dao = database.getMangaDao()
+		suspend fun verifyEntry(id: Long) {
+			assertEquals(listOf(985131L), database.getFavouritesDao().findAllRaw(id).map { it.categoryId })
+			assertEquals(listOf(985132L), database.getPrivateFavouritesDao().findAllRaw(id).map { it.categoryId })
+			assertEquals("fixture", notes.get(id))
+			assertEquals(mapOf(7L to true), settings.getChapterReadOverrides(id, FavouriteSpace.NORMAL))
+			assertEquals(mapOf(7L to false), settings.getChapterReadOverrides(id, FavouriteSpace.PRIVATE))
+		}
+		try {
+			dao.upsert(old.toEntity())
+			database.getFavouriteCategoriesDao().upsert(category(985131, 0))
+			database.getFavouriteCategoriesDao().upsert(category(985132, 1))
+			database.getFavouritesDao().upsert(FavouriteEntity(old.id, 985131, 0, false, 1, 0))
+			database.getPrivateFavouritesDao().upsert(PrivateFavouriteEntity(old.id, 985132, 0, false, 1, 0))
+			notes.set(old.id, "fixture")
+			settings.setChapterReadOverrides(old.id, mapOf(7L to true), FavouriteSpace.NORMAL)
+			settings.setChapterReadOverrides(old.id, mapOf(7L to false), FavouriteSpace.PRIVATE)
+			val job = launch {
+				manager.runMigration {
+					cancelAtDelete.set(currentCoroutineContext().job)
+					migrate(old, target)
+					error("Cancelled entry returned normally")
+				}
+			}
+			job.join()
+			assertTrue(job.isCancelled)
+			assertEquals(MigrationState.Cancelled, manager.state.value)
+			assertNull(manager.onCompleted.value)
+			assertNull(dao.find(newId))
+			assertNull(notes.get(newId))
+			verifyEntry(old.id)
+			assertEquals(listOf(old.id), dao.findLegacyMangaWithUserData().map { it.id })
+			manager.runMigration {
+				assertEquals(newId, migrate(old, target))
+				MigrationSummary(1, 1, 0, emptySet())
+			}
+			assertNull(dao.find(old.id))
+			assertTrue(dao.findLegacyMangaWithUserData().isEmpty())
+			verifyEntry(newId)
+		} finally {
+			database.close()
+			for (id in listOf(old.id, newId)) {
+				notes.set(id, null)
+				for (space in FavouriteSpace.entries) settings.setChapterReadOverrides(id, emptyMap(), space)
+			}
+		}
+	}
+
 	@Test fun projectionAndAdmissionFollowLiveNormalPrivateAndIsolationState() = runTest {
 		val database = Room.inMemoryDatabaseBuilder(context, MangaDatabase::class.java).build()
 		try {

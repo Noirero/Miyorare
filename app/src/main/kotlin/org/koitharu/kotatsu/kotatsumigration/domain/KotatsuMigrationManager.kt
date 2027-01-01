@@ -1,8 +1,13 @@
 package org.koitharu.kotatsu.kotatsumigration.domain
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.koitharu.kotatsu.core.util.ext.MutableEventFlow
 import org.koitharu.kotatsu.core.util.ext.call
 import javax.inject.Inject
@@ -17,6 +22,7 @@ import javax.inject.Singleton
 @Singleton
 class KotatsuMigrationManager @Inject constructor() {
 
+	private val runMutex = Mutex()
 	private val _state = MutableStateFlow<MigrationState>(MigrationState.Idle)
 	val state: StateFlow<MigrationState> = _state.asStateFlow()
 
@@ -29,31 +35,40 @@ class KotatsuMigrationManager @Inject constructor() {
 	val isRunning: Boolean
 		get() = _state.value is MigrationState.Running
 
-	fun onStart(total: Int) {
+	// Keep a restarted service from scanning while the last entry is still settling.
+	internal suspend fun runMigration(block: suspend () -> MigrationSummary): MigrationSummary = runMutex.withLock {
+		onCompleted.value = null
+		_state.value = MigrationState.Running(done = 0, total = 0, migrated = 0)
+		try {
+			val summary = block()
+			currentCoroutineContext().ensureActive()
+			_state.value = MigrationState.Finished(summary)
+			if (summary.total > 0) onCompleted.call(summary)
+			summary
+		} catch (cancelled: CancellationException) {
+			_state.value = MigrationState.Cancelled
+			throw cancelled
+		} finally {
+			onStarted.value = null
+			if (isRunning) _state.value = MigrationState.Idle
+		}
+	}
+
+	internal fun onStart(total: Int) {
 		_state.value = MigrationState.Running(done = 0, total = total, migrated = 0)
 		if (total > 0) {
 			onStarted.call(total)
 		}
 	}
 
-	fun onProgress(done: Int, total: Int, migrated: Int) {
+	internal fun onProgress(done: Int, total: Int, migrated: Int) {
 		_state.value = MigrationState.Running(done = done, total = total, migrated = migrated)
-	}
-
-	fun onFinish(summary: MigrationSummary) {
-		_state.value = MigrationState.Finished(summary)
-		if (summary.total > 0) {
-			onCompleted.call(summary)
-		}
-	}
-
-	fun reset() {
-		_state.value = MigrationState.Idle
 	}
 }
 
 sealed interface MigrationState {
 	data object Idle : MigrationState
+	data object Cancelled : MigrationState
 	data class Running(val done: Int, val total: Int, val migrated: Int) : MigrationState
 	data class Finished(val summary: MigrationSummary) : MigrationState
 }

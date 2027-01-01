@@ -10,6 +10,8 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.ui.CoroutineIntentService
 import org.koitharu.kotatsu.core.util.ext.checkNotificationPermission
@@ -42,12 +44,17 @@ class KotatsuMigrationService : CoroutineIntentService() {
 
 	override suspend fun IntentJobContext.processIntent(intent: Intent) {
 		startForeground(this, done = 0, total = 0)
+		val summary = manager.runMigration { migrateLibrary() }
+		if (summary.total > 0) notifyResult(startId, summary)
+	}
+
+	private suspend fun IntentJobContext.migrateLibrary(): MigrationSummary {
 		val legacy = useCase.scan()
+		currentCoroutineContext().ensureActive()
 		manager.onStart(legacy.size)
 		if (legacy.isEmpty()) {
 			// Nothing to migrate (e.g. auto-run after restoring Miyorare's own backup) — finish silently.
-			manager.onFinish(MigrationSummary(total = 0, migrated = 0, pendingExtension = 0, missingExtensions = emptySet()))
-			return
+			return MigrationSummary(total = 0, migrated = 0, pendingExtension = 0, missingExtensions = emptySet())
 		}
 		useCase.prepare() // load installed extensions once before resolving
 		var migrated = 0
@@ -55,6 +62,7 @@ class KotatsuMigrationService : CoroutineIntentService() {
 		val missingExtensions = linkedSetOf<String>()
 		powerManager.withPartialWakeLock(TAG) {
 			legacy.forEachIndexed { index, item ->
+				currentCoroutineContext().ensureActive()
 				updateForeground(this, done = index, total = legacy.size)
 				manager.onProgress(done = index, total = legacy.size, migrated = migrated)
 				val outcome = runCatchingCancellable { useCase.migrate(item) }
@@ -70,18 +78,15 @@ class KotatsuMigrationService : CoroutineIntentService() {
 				}
 			}
 		}
-		val summary = MigrationSummary(
+		return MigrationSummary(
 			total = legacy.size,
 			migrated = migrated,
 			pendingExtension = pendingExtension,
 			missingExtensions = missingExtensions,
 		)
-		manager.onFinish(summary)
-		notifyResult(startId, summary)
 	}
 
 	override fun IntentJobContext.onError(error: Throwable) {
-		manager.reset()
 		if (checkNotificationPermission(CHANNEL_ID)) {
 			val notification = NotificationCompat.Builder(this@KotatsuMigrationService, CHANNEL_ID)
 				.setContentTitle(getString(R.string.error_occurred))
