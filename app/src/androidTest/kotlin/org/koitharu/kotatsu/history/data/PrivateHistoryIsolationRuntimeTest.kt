@@ -59,6 +59,42 @@ class PrivateHistoryIsolationRuntimeTest {
 	}
 
 	@Test
+	fun favouriteFiltersUseActiveMembershipInTheDisplayedSpaceForRowsAndDates() = runBlocking {
+		val dao = database.getHistoryDao()
+		val normal = FavouriteSpace.NORMAL
+		val privateSpace = FavouriteSpace.PRIVATE
+		val books = (0..4).map { SampleData.manga.copy(id = 985000L + it, url = "/history/filters/$it") }
+		val categories = FavouriteSpace.entries.associateWith { space ->
+			favouritesRepository.createCategory("Shelf", ListSortOrder.NEWEST, false, false, true, space)
+		}
+		// 0: Normal, 1: removed Normal, 2: Private, 3: removed Private, 4: Normal shelf with Private history.
+		for ((space, members) in listOf(normal to listOf(0, 1, 4), privateSpace to listOf(2, 3))) {
+			favouritesRepository.updateCategoryMemberships(members.map { books[it] }, mapOf(categories.getValue(space).id to true), space)
+			favouritesRepository.removeFromFavourites(setOf(books[members[1]].id), space)
+		}
+		for ((index, book) in books.withIndex()) {
+			val owner = if (index < 2) normal else privateSpace
+			dao.insert(HistoryEntity(book.id, 1, 100L + index, 1, 0, 0f, .5f, 0, 5, owner.dbValue))
+		}
+		suspend fun checkFilter(space: FavouriteSpace, option: ListFilterOption, vararg expected: Int) {
+			val filters = setOf(option)
+			val rows = when (space) {
+				normal -> dao.observeAll(ListSortOrder.LAST_READ, filters, 10)
+				else -> dao.observeAllPrivate(ListSortOrder.LAST_READ, filters, 10)
+			}.first()
+			assertEquals(expected.map { books[it].id }.sorted(), rows.map { it.history.mangaId }.sorted())
+			assertEquals(expected.map { 100L + it }.sorted(), dao.observeHistoryTimestamps(filters, space, null).first().sorted())
+		}
+		checkFilter(normal, ListFilterOption.Macro.FAVORITE, 0)
+		checkFilter(normal, ListFilterOption.NOT_FAVORITE, 1)
+		checkFilter(privateSpace, ListFilterOption.Macro.FAVORITE, 2)
+		checkFilter(privateSpace, ListFilterOption.NOT_FAVORITE, 3, 4)
+		checkFilter(normal, ListFilterOption.Favorite(categories.getValue(normal)), 0)
+		checkFilter(privateSpace, ListFilterOption.Favorite(categories.getValue(privateSpace)), 2)
+		checkFilter(privateSpace, ListFilterOption.Favorite(categories.getValue(normal)))
+	}
+
+	@Test
 	fun bulkRemovalAndUndoFollowCursorOwnershipInBothDirections() = runBlocking {
 		val dao = database.getHistoryDao()
 		val books = (0..11).map { SampleData.manga.copy(id = 987000L + it, url = "/history/$it") }
