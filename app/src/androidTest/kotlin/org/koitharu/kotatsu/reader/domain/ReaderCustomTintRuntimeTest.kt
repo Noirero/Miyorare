@@ -73,6 +73,7 @@ import org.koitharu.kotatsu.reader.ui.epub.translation.NovelTranslationProjectio
 import org.koitharu.kotatsu.reader.ui.epub.translation.NovelTranslationSecrets
 import org.koitharu.kotatsu.reader.ui.epub.translation.NovelTranslationSelection
 import org.koitharu.kotatsu.reader.ui.epub.translation.NovelTranslationSettings
+import org.koitharu.kotatsu.reader.ui.epub.translation.NovelTranslationUsage
 import org.koitharu.kotatsu.reader.ui.pager.applyPageErrorPalette
 import org.koitharu.kotatsu.core.db.migrations.Migration52To53
 import org.koitharu.kotatsu.core.db.migrations.Migration53To54
@@ -229,7 +230,7 @@ class ReaderCustomTintRuntimeTest {
             val themed = host.requireContext()
             ui {
                 NovelTranslationDialogController(
-                    host, OkHttpClient(), FavouriteSpace.NORMAL, onRestoreOriginal = {}, onTranslate = { sent.add(it) },
+                    host, OkHttpClient(), normalUsage(themed), onRestoreOriginal = {}, onTranslate = { sent.add(it) },
                 ).show()
             }
             lateinit var primary: TextView
@@ -300,7 +301,7 @@ class ReaderCustomTintRuntimeTest {
             val changes = mutableListOf<Boolean>()
             ui {
                 NovelTranslationDialogController(
-                    host, OkHttpClient(), FavouriteSpace.NORMAL, mangaId = 42L, pagedReader = true, onRestoreOriginal = {},
+                    host, OkHttpClient(), normalUsage(themed), mangaId = 42L, pagedReader = true, onRestoreOriginal = {},
                     onAutoTranslateChanged = { changes.add(it) }, onTranslate = {},
                 ).show()
             }
@@ -331,6 +332,62 @@ class ReaderCustomTintRuntimeTest {
             save(null)
             assertEquals(NovelAutoTranslationMode.OFF, settings.autoTranslateMode(42L))
             assertEquals(listOf(false), changes)
+            ui { label(themed, R.string.novel_translation_translate_page).performClick() }
+        }
+    }
+
+    private fun normalUsage(context: Context) =
+        NovelTranslationUsage(context.applicationContext.noBackupFilesDir, FavouriteSpace.NORMAL) { false }
+
+    @SdkSuppress(minSdkVersion = 29)
+    @Test fun translationUsageAndStylesFollowCustomRedAndEmerald() {
+        withTranslationSheet { host, settings, preset ->
+            val themed = host.requireContext()
+            val store = normalUsage(themed)
+            val config = NovelAiTranslationConfiguration.from(settings)
+            checkNotNull(store.update(config) { it.copy(requests = 9, limit = 10) })
+            ui {
+                NovelTranslationDialogController(
+                    host, OkHttpClient(), store, onRestoreOriginal = {}, onTranslate = {},
+                ).show()
+            }
+            ui {
+                label(themed, R.string.novel_translation_advanced_settings)
+                    .ancestors.filterIsInstance<View>().first { it.isClickable }.performClick()
+            }
+            lateinit var field: TextInputEditText
+            lateinit var style: android.widget.Spinner
+            lateinit var provider: android.widget.Spinner
+            ui {
+                val palette = checkNotNull(themed.miyorareViewPaletteFromPreferences())
+                assertEquals(preset, palette.preset)
+                val title = label(themed, R.string.translation_usage_title)
+                assertEquals(palette.onSurface, title.currentTextColor)
+                val panel = title.parent as ViewGroup
+                field = panel.descendants.filterIsInstance<TextInputEditText>().single()
+                assertEquals(palette.primary, field.backgroundTintList?.defaultColor)
+                val spinners = (title.rootView as ViewGroup).descendants.filterIsInstance<android.widget.Spinner>().toList()
+                provider = spinners.first()
+                style = spinners.last()
+                assertEquals(palette.onSurfaceVariant, label(themed, R.string.translation_natural_hint).currentTextColor)
+                style.setSelection(1)
+            }
+            ui {
+                label(themed, R.string.translation_literal_hint)
+                style.setSelection(2)
+            }
+            ui {
+                label(themed, R.string.translation_novel_hint)
+                assertEquals("10", field.text.toString())
+                val estimate = themed.getString(R.string.translation_estimate, 1L, 10L)
+                assertTrue(windows().filterIsInstance<TextView>().any { it.text.contains(estimate) })
+                provider.setSelection(NovelAiProvider.DEEPL.ordinal)
+            }
+            ui {
+                assertEquals(View.GONE, style.visibility)
+                assertEquals(View.GONE, label(themed, R.string.translation_novel_hint).visibility)
+                style.rootView.findViewById<View>(android.R.id.button2).performClick()
+            }
             ui { label(themed, R.string.novel_translation_translate_page).performClick() }
         }
     }

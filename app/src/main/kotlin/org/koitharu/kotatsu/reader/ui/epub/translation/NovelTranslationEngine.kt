@@ -146,11 +146,37 @@ class NovelAiTranslationEngine(
 	httpClient: OkHttpClient,
 	private val secrets: NovelTranslationSecrets,
 	private val configuration: NovelAiTranslationConfiguration,
+	private val usage: NovelTranslationUsage? = null,
 ) : NovelTranslationEngine, NovelTranslationBatchEngine {
 
 	private val client = httpClient.aiTranslationClient().newBuilder()
 		.addInterceptor(NovelTranslationProcessReliability.rateLimits)
+		.addInterceptor { chain ->
+			val request = chain.request()
+			val meter = if (usage != null && request.method == "POST") TranslationMeter(usage, configuration) else null
+			val response = chain.proceed(request.newBuilder().tag(TranslationMeter::class.java, meter).build())
+			meter?.response(response.headers)
+			response.checkTranslationBudget(configuration.provider)
+			response
+		}
+		.addNetworkInterceptor(CountTranslationRequests)
 		.build()
+
+	internal suspend fun refreshQuota(): ProviderQuota? {
+		val store = checkNotNull(usage)
+		check(store.canShowAccount() && configuration.canQueryQuota())
+		val deepL = configuration.provider == NovelAiProvider.DEEPL
+		val request = Request.Builder()
+			.url(configuration.requireBase().newBuilder().addPathSegments(if (deepL) "usage" else "users/me/balance").build())
+			.header("Authorization", (if (deepL) "DeepL-Auth-Key " else "Bearer ") + requireKey())
+			.build()
+		store.remember(configuration, null)
+		return client.newCall(request).awaitBody { response ->
+			response.requireSuccessful()
+			val root = parseJson(response.body.string()) as? JsonObject ?: return@awaitBody null
+			accountQuota(configuration.provider, root, System.currentTimeMillis())
+		}.also { store.remember(configuration, it) }
+	}
 
 	override suspend fun translate(request: NovelTranslationRequest): String {
 		if (request.text.isBlank()) return request.text
@@ -234,7 +260,7 @@ class NovelAiTranslationEngine(
 		requests: List<NovelTranslationRequest>,
 	): List<String> {
 		if (requests.isEmpty()) return emptyList()
-		val body = deepLRequestBody(requests)
+		val body = deepLRequestBody(requests, reportCharacters = config.canQueryQuota())
 		return client.newCall(
 			Request.Builder()
 				.url(config.requireBase().newBuilder().addPathSegment("translate").build())
@@ -244,7 +270,7 @@ class NovelAiTranslationEngine(
 				.build(),
 		).awaitBody {
 			it.requireSuccessful()
-			parseDeepLBatch(it.body.string(), requests.size, apiKey)
+			parseDeepLBatch(it.body.string(), requests.size, apiKey, it.translationMeter)
 		}
 	}
 
@@ -315,7 +341,11 @@ private fun String.checkedTranslation(apiKey: String): String {
 	return this
 }
 
-internal fun deepLRequestBody(requests: List<NovelTranslationRequest>): JsonObject {
+internal fun NovelAiTranslationConfiguration.canQueryQuota(): Boolean =
+	(provider == NovelAiProvider.DEEPL || provider == NovelAiProvider.KIMI) &&
+		validatedBase() == copy(baseUrlOverride = "").requireBase()
+
+internal fun deepLRequestBody(requests: List<NovelTranslationRequest>, reportCharacters: Boolean = false): JsonObject {
 	fun NovelTranslationRequest.source() = sourceLanguage.trim().uppercase()
 		.takeUnless { it.isEmpty() || it.equals(NovelTranslationSettings.LANGUAGE_AUTO, ignoreCase = true) }
 	val source = requests.first().source()
@@ -326,12 +356,15 @@ internal fun deepLRequestBody(requests: List<NovelTranslationRequest>): JsonObje
 	return buildJsonObject {
 		put("text", buildJsonArray { requests.forEach { add(JsonPrimitive(it.text)) } })
 		put("target_lang", target)
+		if (reportCharacters) put("show_billed_characters", true)
 		source?.let { put("source_lang", it) }
 	}
 }
 
-internal fun parseDeepLBatch(body: String, expected: Int, apiKey: String): List<String> {
-	val entries = (parseJson(body) as? JsonObject)?.get("translations") as? JsonArray
+internal fun parseDeepLBatch(body: String, expected: Int, apiKey: String, meter: TranslationMeter? = null): List<String> {
+	val root = parseJson(body) as? JsonObject
+	if (root != null) meter?.report(root)
+	val entries = root?.get("translations") as? JsonArray
 	if (entries == null || entries.size != expected) {
 		throw NovelTranslationException.InvalidResponse("DeepL returned an incomplete batch result")
 	}
