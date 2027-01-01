@@ -3,6 +3,14 @@
     <string name="backup_operation_status">Backup and restore progress</string>
     <string name="backup_operation_processing">Processing…</string>
     <string name="backup_operation_preparing">Preparing file…</string>
+    <string name="backup_operation_busy">Another backup or restore is running. Wait for it to finish and try again.</string>
+    <string name="backup_no_sections">This file has no supported sections that can be restored here. Choose another backup ZIP.</string>
+    <string name="backup_choose_another">Choose another file</string>
+    <string name="backup_restore_no_data">No data was restored from the selected sections.</string>
+    <string name="backup_folder_required">Choose a folder when you enable periodic backups.</string>
+    <string name="backup_folder_paused">Backups paused. The folder is missing or inaccessible. Choose a folder to resume.</string>
+    <string name="backup_folder_denied">Could not keep read and write access to this folder. Your previous settings are unchanged. Choose another folder or grant access again.</string>
+    <string name="backup_disable_schedule">Turn off the backup schedule</string>
     <string name="backup_operation_creating">Creating backup…</string>
     <string name="backup_operation_restoring">Restoring data…</string>
     <string name="backup_operation_verifying_favourites">Verifying restored favorites…</string>

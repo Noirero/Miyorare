@@ -4,6 +4,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.view.View
 import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,6 +18,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.AlertDialog
@@ -49,6 +51,7 @@ import org.koitharu.kotatsu.core.ui.dialog.ExpressiveDialogTextButton
 import org.koitharu.kotatsu.core.ui.dialog.ExpressivePillButton
 import org.koitharu.kotatsu.core.util.ext.getDisplayMessage
 import org.koitharu.kotatsu.core.util.ext.observeEvent
+import org.koitharu.kotatsu.core.util.ext.tryLaunch
 import org.koitharu.kotatsu.core.util.ext.withArgs
 import java.text.DateFormat
 import java.text.SimpleDateFormat
@@ -59,6 +62,13 @@ class RestoreDialogFragment : ComposeAlertDialogFragment() {
 
 	private val viewModel: RestoreViewModel by viewModels()
 	private var restoreLegacy by mutableStateOf(false)
+	private val chooseAnother = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+		if (uri != null) {
+			val manager = parentFragmentManager
+			dismiss()
+			RestoreDialogFragment.show(manager, uri)
+		}
+	}
 
 	override fun onCreate(savedInstanceState: Bundle?) {
 		super.onCreate(savedInstanceState)
@@ -72,8 +82,10 @@ class RestoreDialogFragment : ComposeAlertDialogFragment() {
 
 	@Composable
 	override fun Content() {
-		val isLoading by viewModel.isLoading.collectAsState()
+		val loaded by viewModel.loaded.collectAsState()
+		val isLoading = !loaded
 		val entries by viewModel.availableEntries.collectAsState()
+		val empty = loaded && entries.isEmpty()
 		val includesStats = entries.any { it.section == BackupSection.STATS && it.isChecked }
 		val needsHistory = entries.any { it.section == BackupSection.STATS && it.isChecked } &&
 			entries.none { it.section == BackupSection.HISTORY && it.isChecked }
@@ -81,6 +93,7 @@ class RestoreDialogFragment : ComposeAlertDialogFragment() {
 		val backupDate by viewModel.backupDate.collectAsState()
 		val subtitle = when {
 			isLoading -> stringResource(R.string.processing_)
+			empty -> stringResource(R.string.backup_no_sections)
 			backupDate != null -> formatBackupDate(backupDate!!)
 			else -> null
 		}
@@ -96,7 +109,19 @@ class RestoreDialogFragment : ComposeAlertDialogFragment() {
 						.padding(24.dp),
 					contentAlignment = Alignment.Center,
 				) {
-					CircularProgressIndicator()
+					CircularProgressIndicator(color = MaterialTheme.colorScheme.backupChoiceColor(true))
+				}
+			} else if (empty) {
+				ExpressivePillButton(
+					text = stringResource(R.string.backup_choose_another),
+					colors = ButtonDefaults.buttonColors(
+						containerColor = MaterialTheme.colorScheme.backupChoiceColor(true),
+						contentColor = MaterialTheme.colorScheme.backupActionLabel(),
+					),
+				) {
+					if (!chooseAnother.tryLaunch(arrayOf("*/*"))) {
+						Toast.makeText(requireContext(), R.string.operation_not_supported, Toast.LENGTH_SHORT).show()
+					}
 				}
 			} else {
 				Column(
@@ -115,7 +140,7 @@ class RestoreDialogFragment : ComposeAlertDialogFragment() {
 							},
 						)
 					}
-					if (includesStats) {
+					if (includesStats && viewModel.hasLegacyJourney) {
 						RestoreOptionRow(
 							checked = restoreLegacy,
 							enabled = true,
@@ -127,7 +152,7 @@ class RestoreDialogFragment : ComposeAlertDialogFragment() {
 				}
 			}
 			Spacer(Modifier.size(16.dp))
-			ExpressivePillButton(
+			if (!empty) ExpressivePillButton(
 				text = stringResource(R.string.restore_backup),
 				primary = true,
 				enabled = !isLoading && entries.any { it.isChecked },
@@ -224,8 +249,10 @@ class RestoreDialogFragment : ComposeAlertDialogFragment() {
 			RestoreService.start(ctx, uri, selected,
 				restoreLegacyJourney = restoreLegacy && BackupSection.STATS in selected)
 		} == true
-		Toast.makeText(ctx, if (started) R.string.restoring_backup else R.string.error_occurred, Toast.LENGTH_SHORT).show()
-		dismiss()
+		if (started) {
+			Toast.makeText(ctx, R.string.restoring_backup, Toast.LENGTH_SHORT).show()
+			dismiss()
+		}
 	}
 
 	private fun onError(e: Throwable) {
@@ -257,3 +284,5 @@ class RestoreDialogFragment : ComposeAlertDialogFragment() {
 }
 
 internal fun ColorScheme.backupChoiceColor(checked: Boolean) = if (checked) primary else onSurfaceVariant
+
+internal fun ColorScheme.backupActionLabel() = onPrimary

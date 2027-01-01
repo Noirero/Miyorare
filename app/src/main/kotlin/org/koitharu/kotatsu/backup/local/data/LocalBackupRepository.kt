@@ -366,9 +366,11 @@ class LocalBackupRepository @Inject constructor(
 			if (entry.name.equals(CATEGORY_SETS_ENTRY, ignoreCase = true)) {
 				if (BackupSection.CATEGORIES in sections) {
 					diagnostics.writeState.markWriteAttempt()
-					result += CompositeResult.EMPTY + runCatchingCancellable {
-						restoreSets(input.readJsonArray<CategorySetBackup>(serializer()).toList())
-					}
+					result += runCatchingCancellable {
+						val sets = input.readJsonArray<CategorySetBackup>(serializer()).toList()
+						if (sets.isNotEmpty()) restoreSets(sets)
+						CompositeResult.success(sets.size)
+					}.getOrElse { CompositeResult.failure(it) }
 				}
 				input.closeEntry()
 				entry = input.nextEntry
@@ -607,10 +609,6 @@ class LocalBackupRepository @Inject constructor(
 				}
 			}
 		}
-		if (BackupSection.CATEGORIES in sections) {
-			diagnostics.writeState.markWriteAttempt()
-			removeEmptyReadLaterCategory()
-		}
 		progress?.emit(commonProgress)
 		return result
 	}
@@ -713,6 +711,7 @@ class LocalBackupRepository @Inject constructor(
 
 		suspend fun commit(): CompositeResult = runCatchingCancellable {
 			require(!failed)
+			if (chapters.isEmpty() && achievements.isEmpty() && carry == 0L) return CompositeResult.EMPTY
 			database.withTransaction {
 				val dao = database.getReaderJourneyDao()
 				dao.mergeChapterAwards(chapters.map { it.toEntity() })
@@ -1592,17 +1591,6 @@ class LocalBackupRepository @Inject constructor(
 		return result
 	}
 
-	private suspend fun removeEmptyReadLaterCategory() {
-		runCatchingCancellable {
-			val readLaterTitle = context.getString(R.string.read_later)
-			val dao = database.getFavouriteCategoriesDao()
-			val readLater = dao.findAll().firstOrNull { it.title == readLaterTitle } ?: return
-			if (database.getFavouritesDao().findAll(readLater.categoryId.toLong()).isEmpty()) {
-				dao.delete(readLater.categoryId.toLong())
-			}
-	}
-	}
-
 	private suspend fun MangaDatabase.upsertMangaBackup(manga: MangaBackup) {
 		val existingSource = getMangaDao().find(manga.id)?.manga?.source
 		upsertMangaBackup(manga, existingSource)
@@ -1711,13 +1699,14 @@ class LocalBackupRepository @Inject constructor(
 		return runCatchingCancellable {
 			val map = json.decodeFromStream<Map<String, BackupPrimitive>>(input)
 			val privateOnly = database.getMangaDao().privateOnlyExportIds().toSet()
-			settings.restoreNormalSettings(map, privateOnly)
+			if (!settings.restoreNormalSettings(map, privateOnly)) return CompositeResult.EMPTY
 		}.let { CompositeResult.EMPTY + it }
 	}
 
 	private fun restoreReaderGridSettings(input: InputStream): CompositeResult {
 		return runCatchingCancellable {
 			val map = json.decodeFromStream<Map<String, BackupPrimitive>>(input)
+			if (map.isEmpty()) return CompositeResult.EMPTY
 			tapGridSettings.upsertAll(map.toRawMap())
 		}.let { CompositeResult.EMPTY + it }
 	}
@@ -1728,6 +1717,7 @@ class LocalBackupRepository @Inject constructor(
 	): CompositeResult {
 		var result = CompositeResult.EMPTY
 		for (entry in input.readJsonArray<SourceSettingsBackup>(serializer())) {
+			if (entry.values.isEmpty()) continue
 			result += runCatchingCancellable {
 				val prefsName = SourceSettings.getStorageName(entry.source)
 				val prefs = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)

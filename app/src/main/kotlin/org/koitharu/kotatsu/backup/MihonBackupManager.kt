@@ -397,6 +397,7 @@ class MihonBackupManager @Inject constructor(
     options: Options = Options(),
     target: MihonRestoreTarget = MihonRestoreTarget.NORMAL,
     writeState: RestoreWriteState = RestoreWriteState(),
+    onProgress: (Progress) -> Unit = {},
   ): RestoreReport {
     return withContext(Dispatchers.IO) {
       val scan = scanBackup(uri, options)
@@ -419,10 +420,8 @@ class MihonBackupManager @Inject constructor(
           accumulator = accumulator,
           categoryResolver = categoryResolver,
           target = target,
+          onProgress = onProgress,
         )
-        if (target == MihonRestoreTarget.NORMAL) {
-          removeEmptyReadLaterCategory()
-        }
       }
 
       // Default options select every section. Only a Normal import may write shared settings.
@@ -454,15 +453,6 @@ class MihonBackupManager @Inject constructor(
       }
       applyRestoredUiState(accumulator)
       accumulator.toReport()
-    }
-  }
-
-  private suspend fun removeEmptyReadLaterCategory() {
-    val readLaterTitle = context.getString(R.string.read_later)
-    val dao = db.getFavouriteCategoriesDao()
-    val readLater = dao.findAll().firstOrNull { it.title == readLaterTitle } ?: return
-    if (db.getFavouritesDao().findAll(readLater.categoryId.toLong()).isEmpty()) {
-      dao.delete(readLater.categoryId.toLong())
     }
   }
 
@@ -590,14 +580,11 @@ class MihonBackupManager @Inject constructor(
     accumulator: RestoreAccumulator,
     categoryResolver: CategoryResolver,
     target: MihonRestoreTarget,
+    onProgress: (Progress) -> Unit,
   ) {
     val dateAddedTieRanks = buildMihonTitleTieRanks(scan.titles)
     if (scan.totalChapters > 0) {
-      BackupOperationTracker.update(
-        BackupOperationTracker.Kind.MIHON_RESTORE,
-        Progress(0, scan.totalChapters),
-        R.string.backup_operation_restoring,
-      )
+      onProgress(Progress(0, scan.totalChapters))
     }
 
     val batch = ArrayList<IndexedManga>(RESTORE_MANGA_BATCH_SIZE)
@@ -618,11 +605,7 @@ class MihonBackupManager @Inject constructor(
       )
       restoredChapterCount += processedChapters
       if (scan.totalChapters > 0 && processedChapters > 0) {
-        BackupOperationTracker.update(
-          BackupOperationTracker.Kind.MIHON_RESTORE,
-          Progress(restoredChapterCount.coerceAtMost(scan.totalChapters), scan.totalChapters),
-          R.string.backup_operation_restoring,
-        )
+        onProgress(Progress(restoredChapterCount.coerceAtMost(scan.totalChapters), scan.totalChapters))
       }
       batch.clear()
       batchChapterCount = 0

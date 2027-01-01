@@ -9,7 +9,6 @@ import android.net.Uri
 import androidx.annotation.CheckResult
 import androidx.annotation.StringRes
 import androidx.core.app.NotificationCompat
-import androidx.core.content.ContextCompat
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.cancelAndJoin
@@ -22,6 +21,7 @@ import org.koitharu.kotatsu.backup.local.domain.BackupSection
 import org.koitharu.kotatsu.backup.local.ui.BaseBackupRestoreService
 import org.koitharu.kotatsu.backup.local.ui.RestoreFailureWithDetails
 import org.koitharu.kotatsu.core.nav.AppRouter
+import org.koitharu.kotatsu.core.util.CompositeResult
 import org.koitharu.kotatsu.core.util.ext.checkNotificationPermission
 import org.koitharu.kotatsu.core.util.ext.powerManager
 import org.koitharu.kotatsu.core.util.ext.printStackTraceDebug
@@ -51,44 +51,35 @@ class RestoreService : BaseBackupRestoreService() {
 	@Inject
 	lateinit var migrationUseCase: KotatsuMigrationUseCase
 
-	override suspend fun IntentJobContext.processIntent(intent: Intent) {
-		BackupOperationTracker.start(
-			BackupOperationTracker.Kind.LOCAL_RESTORE,
-			R.string.backup_operation_preparing,
-		)
+	override suspend fun IntentJobContext.runOperation(intent: Intent, operationId: Long) {
 		setForeground(
 			FOREGROUND_NOTIFICATION_ID,
 			buildNotification(Progress.INDETERMINATE),
 			ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
 		)
 		val source = intent.getStringExtra(AppRouter.KEY_DATA)?.toUriOrNull()
-			?: FileNotFoundException().also {
-				BackupOperationTracker.failed(BackupOperationTracker.Kind.LOCAL_RESTORE, it)
-			}.let { throw it }
+			?: throw FileNotFoundException()
 		val sections = intent.getStringArrayExtra(AppRouter.KEY_ENTRIES)?.mapNotNullTo(
 			EnumSet.noneOf(BackupSection::class.java),
 		) { name ->
 			runCatching { BackupSection.valueOf(name) }.getOrNull()
 		}.orEmpty()
-		if (sections.isEmpty()) {
-			val error = IllegalArgumentException("No backup sections selected")
-			BackupOperationTracker.failed(BackupOperationTracker.Kind.LOCAL_RESTORE, error)
-			throw error
-		}
+		require(sections.isNotEmpty())
 		applicationContext.powerManager.withPartialWakeLock(TAG) {
 			val progress = MutableStateFlow(Progress.INDETERMINATE)
 			val canNotify = applicationContext.checkNotificationPermission(CHANNEL_ID)
 			val progressUpdateJob = launch {
 				progress.collect { value ->
-					BackupOperationTracker.update(BackupOperationTracker.Kind.LOCAL_RESTORE, value)
+					BackupOperationTracker.update(operationId, value)
 					if (canNotify) {
 						val running = BackupOperationTracker.state.value as? BackupOperationTracker.State.Running
+						if (running?.id != operationId) return@collect
 						notificationManager.notify(
 							FOREGROUND_NOTIFICATION_ID,
 							buildNotification(
 								value,
-								running?.stageRes ?: R.string.backup_operation_restoring,
-								running?.details,
+								running.stageRes,
+								running.details,
 							),
 						)
 					}
@@ -111,7 +102,7 @@ class RestoreService : BaseBackupRestoreService() {
 							NumberFormat.getIntegerInstance().format(processed),
 						)
 						BackupOperationTracker.updateDetails(
-							BackupOperationTracker.Kind.LOCAL_RESTORE,
+							operationId,
 							section.titleResId,
 							detail,
 						)
@@ -138,39 +129,41 @@ class RestoreService : BaseBackupRestoreService() {
 						getString(R.string.stats_pending_restore, it)
 					},
 				).joinToString("\n").takeIf { it.isNotEmpty() }
+				if (result.isEmpty) {
+					val message = getString(R.string.backup_restore_no_data)
+					val error = IllegalStateException(message)
+					BackupOperationTracker.failed(operationId, error, warning)
+					showResultNotification(source, CompositeResult.failure(error), warning, message)
+					return@withPartialWakeLock
+				}
 				val failureDetails = if (!result.isAllSuccess) {
 					if (!result.isAllFailed) getString(R.string.data_restored_with_errors)
 					else diagnostics.writeState.interruptionMessageRes?.let { getString(it) }
 				} else null
 				if (result.isAllSuccess) {
 					BackupOperationTracker.success(
-						BackupOperationTracker.Kind.LOCAL_RESTORE,
+						operationId,
 						listOfNotNull(getFileDisplayName(source), warning?.let {
 							getString(R.string.restore_report_completed_with_warnings) + "\n" + it
 						}).joinToString("\n"),
 					)
 				} else {
-					val firstError = result.failures.firstOrNull()
-					if (firstError != null) {
-						BackupOperationTracker.failed(
-							BackupOperationTracker.Kind.LOCAL_RESTORE,
-							firstError,
-							listOfNotNull(
-								result.failures.joinToString("\n") { it.message.orEmpty() }.takeIf { it.isNotBlank() },
-								warning,
-								failureDetails,
-							).joinToString("\n"),
-						)
-					} else {
-						BackupOperationTracker.success(BackupOperationTracker.Kind.LOCAL_RESTORE)
-					}
+					BackupOperationTracker.failed(
+						operationId,
+						result.failures.first(),
+						listOfNotNull(
+							result.failures.joinToString("\n") { it.message.orEmpty() }.takeIf { it.isNotBlank() },
+							warning,
+							failureDetails,
+						).joinToString("\n"),
+					)
 				}
 				runCatching { showResultNotification(source, result, warning, failureDetails) }
 					.onFailure { it.printStackTraceDebug() }
 			} catch (e: CancellationException) {
 				progressUpdateJob.cancel()
 				BackupOperationTracker.cancelled(
-					BackupOperationTracker.Kind.LOCAL_RESTORE,
+					operationId,
 					listOfNotNull(
 						getString(R.string.backup_operation_cancelled_by_user),
 						diagnostics.writeState.interruptionMessageRes?.let { getString(it) },
@@ -180,7 +173,6 @@ class RestoreService : BaseBackupRestoreService() {
 			} catch (e: Throwable) {
 				progressUpdateJob.cancelAndJoin()
 				val details = diagnostics.writeState.interruptionMessageRes?.let { getString(it) }
-				BackupOperationTracker.failed(BackupOperationTracker.Kind.LOCAL_RESTORE, e, details)
 				if (details != null) throw RestoreFailureWithDetails(e, details)
 				throw e
 			}
@@ -237,22 +229,13 @@ class RestoreService : BaseBackupRestoreService() {
 			uri: Uri,
 			sections: Set<BackupSection>,
 			restoreLegacyJourney: Boolean = false,
-		): Boolean = try {
-			require(sections.isNotEmpty())
+		): Boolean {
+			if (sections.isEmpty()) return false
 			val intent = Intent(context, RestoreService::class.java)
 			intent.putExtra(AppRouter.KEY_DATA, uri.toString())
 			intent.putExtra(AppRouter.KEY_ENTRIES, sections.map { it.name }.toTypedArray())
 			intent.putExtra(EXTRA_LEGACY_JOURNEY, restoreLegacyJourney)
-			ContextCompat.startForegroundService(context, intent)
-			true
-		} catch (e: Exception) {
-			e.printStackTraceDebug()
-			BackupOperationTracker.start(
-				BackupOperationTracker.Kind.LOCAL_RESTORE,
-				R.string.backup_operation_preparing,
-			)
-			BackupOperationTracker.failed(BackupOperationTracker.Kind.LOCAL_RESTORE, e)
-			false
+			return BaseBackupRestoreService.startOperation(context, intent, BackupOperationTracker.Kind.LOCAL_RESTORE)
 		}
 	}
 }

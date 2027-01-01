@@ -1,8 +1,12 @@
 package org.koitharu.kotatsu.backup.local.ui
 
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.widget.Toast
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CancellationException
 import androidx.core.app.NotificationChannelCompat
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -36,10 +40,27 @@ abstract class BaseBackupRestoreService : CoroutineIntentService() {
 		createNotificationChannel(this)
 	}
 
+	final override suspend fun IntentJobContext.processIntent(intent: Intent) {
+		val id = intent.getLongExtra(EXTRA_OPERATION, 0L)
+		val kind = if (isRestoreService) BackupOperationTracker.Kind.LOCAL_RESTORE else BackupOperationTracker.Kind.LOCAL_BACKUP
+		if (!BackupOperationTracker.claimService(id, kind)) return
+		try {
+			runOperation(intent, id)
+		} catch (e: CancellationException) {
+			BackupOperationTracker.cancelled(id, getString(R.string.backup_operation_cancelled_by_user))
+			throw e
+		} catch (e: Throwable) {
+			val failure = e as? RestoreFailureWithDetails
+			BackupOperationTracker.failed(id, failure?.original ?: e, failure?.restoreDetails)
+			throw e
+		}
+	}
+
+	protected abstract suspend fun IntentJobContext.runOperation(intent: Intent, operationId: Long)
+
 	override fun IntentJobContext.onError(error: Throwable) {
 		val restoreFailure = error as? RestoreFailureWithDetails
 		val original = restoreFailure?.original ?: error
-		BackupOperationTracker.failCurrent(original, restoreFailure?.restoreDetails)
 		showResultNotification(null, CompositeResult.failure(original), restoreFailureDetails = restoreFailure?.restoreDetails)
 	}
 
@@ -149,6 +170,23 @@ abstract class BaseBackupRestoreService : CoroutineIntentService() {
 	companion object {
 
 		const val CHANNEL_ID = "backup_restore"
+		private const val EXTRA_OPERATION = "backup_operation_id"
+
+		internal fun startOperation(context: Context, intent: Intent, kind: BackupOperationTracker.Kind): Boolean {
+			val id = BackupOperationTracker.start(kind, R.string.backup_operation_preparing)
+			if (id == null) {
+				Toast.makeText(context, R.string.backup_operation_busy, Toast.LENGTH_SHORT).show()
+				return false
+			}
+			return try {
+				checkNotNull(ContextCompat.startForegroundService(context, intent.putExtra(EXTRA_OPERATION, id)))
+				true
+			} catch (e: Exception) {
+				BackupOperationTracker.failed(id, e)
+				Toast.makeText(context, R.string.error_occurred, Toast.LENGTH_SHORT).show()
+				false
+			}
+		}
 
 		fun createNotificationChannel(context: Context) {
 			val channel = NotificationChannelCompat.Builder(CHANNEL_ID, NotificationManagerCompat.IMPORTANCE_DEFAULT)

@@ -4,9 +4,26 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
+import org.koitharu.kotatsu.backup.local.ui.periodical.persistBackupDirectory
 import java.io.IOException
 
 class BackupRetentionTest {
+	@Test fun folderRequiresDurableAccessBeforeChangingSettings() {
+		assertFalse(persistBackupDirectory({ throw SecurityException() }, { true }))
+		assertFalse(persistBackupDirectory({}, { throw IllegalArgumentException() }))
+		assertFalse(persistBackupDirectory({}, { false }))
+		assertTrue(persistBackupDirectory({}, { true }))
+	}
+
+	@Test fun successfulDatesComeFromWriterReceipts() {
+		val digest = "ab".repeat(32)
+		assertNull(backupReceiptTime(null))
+		assertNull(backupReceiptTime("2099-01-01.zip"))
+		assertNull(backupReceiptTime("123:incomplete"))
+		assertNull(backupReceiptTime("-1:$digest"))
+		assertEquals(123L, backupReceiptTime("123:$digest"))
+	}
+
 	@Test fun disabledWithinLimitAndUnreadableAreDistinct() = runBlocking {
 		suspend fun check(files: List<Int>?) = trimBackups(2, 2, { files }) { error("unexpected delete") }
 		assertEquals(BackupRetention.COMPLETE, trimBackups(Int.MAX_VALUE, 2, { error("unexpected query") }) { false })

@@ -3193,6 +3193,35 @@ class LocalBackupIdentityTest {
 	}
 
 	@Test
+	fun emptySelectionsRestoreNothingAndBothImportPathsKeepUserCategories() = runTest {
+		val dao = database.getFavouriteCategoriesDao()
+		val title = InstrumentationRegistry.getInstrumentation().targetContext.getString(R.string.read_later)
+		val id = dao.insert(category(title, 1))
+		val bytes = ByteArrayOutputStream()
+		ZipOutputStream(bytes).use { zip ->
+			for ((name, payload) in listOf("miyorare_metadata" to "1", "categories" to "[]", "settings" to "{}")) {
+				zip.putNextEntry(ZipEntry(name))
+				zip.write(payload.toByteArray())
+				zip.closeEntry()
+			}
+		}
+		for (section in listOf(BackupSection.HISTORY, BackupSection.CATEGORIES, BackupSection.SETTINGS)) {
+			val result = ZipInputStream(bytes.toByteArray().inputStream()).use {
+				repository.restoreBackup(it, setOf(section), null)
+			}
+			assertTrue(result.isEmpty)
+			assertTrue(dao.findAll().any { it.categoryId.toLong() == id && it.title == title })
+		}
+		val uri = writeReportingFixture(reportingFixture(emptyList()))
+		try {
+			mihonBackupManagerProvider.get().restoreBackup(uri)
+			assertTrue(dao.findAll().any { it.categoryId.toLong() == id && it.title == title })
+		} finally {
+			File(checkNotNull(uri.path)).delete()
+		}
+	}
+
+	@Test
 	fun nativeCleanRestoreHasNoCompatibilityWarning() = runTest {
 		val category = FavouriteCategoryEntity(0, 1234L, 0, "Clean restore fixture", "ALPHABETIC", false, false, true, 0L)
 		database.getFavouriteCategoriesDao().insert(category)

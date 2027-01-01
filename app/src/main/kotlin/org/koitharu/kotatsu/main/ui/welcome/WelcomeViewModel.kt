@@ -7,6 +7,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collect
+import org.koitharu.kotatsu.backup.BackupOperationTracker
 import org.koitharu.kotatsu.backup.MihonBackupManager
 import org.koitharu.kotatsu.backup.MihonBackupManager.RestoreReport
 import org.koitharu.kotatsu.backup.RestoreWriteState
@@ -131,7 +132,8 @@ class WelcomeViewModel @Inject constructor(
 		}
 	}
 
-	fun restoreBackup(uri: Uri) {
+	fun restoreBackup(uri: Uri): Boolean {
+		val id = BackupOperationTracker.startIsolated() ?: return false
 		launchLoadingJob(Dispatchers.Default) {
 			val writeState = RestoreWriteState()
 			val result = runCatching {
@@ -145,7 +147,8 @@ class WelcomeViewModel @Inject constructor(
 					interruptionMessageRes = if (result.isFailure) writeState.interruptionMessageRes else null,
 				),
 			)
-		}
+		}.invokeOnCompletion { BackupOperationTracker.finishIsolated(id) }
+		return true
 	}
 
 	fun launchGoogleSignIn() {

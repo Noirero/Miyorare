@@ -1547,6 +1547,11 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 	val isPeriodicalBackupEnabled: Boolean
 		get() = prefs.getBoolean(KEY_BACKUP_PERIODICAL_ENABLED, false)
 
+	fun enablePeriodicalBackup(directory: Uri) = prefs.edit {
+		putString(KEY_BACKUP_PERIODICAL_OUTPUT, directory.toString())
+		putBoolean(KEY_BACKUP_PERIODICAL_ENABLED, true)
+	}
+
 	var periodicalBackupDirectory: Uri?
 		get() = prefs.getString(KEY_BACKUP_PERIODICAL_OUTPUT, null)?.toUriOrNull()
 		set(value) = prefs.edit {
