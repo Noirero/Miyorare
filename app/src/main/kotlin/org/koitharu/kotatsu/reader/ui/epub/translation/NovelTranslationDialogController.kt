@@ -160,10 +160,21 @@ class NovelTranslationDialogController(
 		languageRow.addView(arrow, LinearLayout.LayoutParams(dp(28), ViewGroup.LayoutParams.WRAP_CONTENT))
 		languageRow.addView(targetButton, weighted())
 		root.addView(languageRow, matchWidth().apply { bottomMargin = dp(10) })
+		val pairError = visuals.label(context.getString(R.string.novel_translation_invalid_pair), 14f).apply {
+			visibility = View.GONE
+			accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+		}
+		root.addView(pairError, matchWidth().apply { bottomMargin = dp(10) })
+
+		fun validLanguagePair(): Boolean {
+			val source = settings.sourceLanguage
+			return source == NovelTranslationSettings.LANGUAGE_AUTO || !source.equals(settings.targetLanguage, true)
+		}
 
 		fun refreshLanguageButtons() {
 			sourceButton.text = languageLabel(settings.sourceLanguage, source = true)
 			targetButton.text = languageLabel(settings.targetLanguage, source = false)
+			if (validLanguagePair()) pairError.visibility = View.GONE
 		}
 		refreshLanguageButtons()
 		sourceButton.setOnClickListener {
@@ -344,7 +355,7 @@ class NovelTranslationDialogController(
 				if (mode != NovelAutoTranslationMode.OFF && selectedService() == NovelTranslationService.AI && !isAiConfigured()) {
 					updateAutoUi()
 					Toast.makeText(context, R.string.novel_translation_auto_requires_ai_setup, Toast.LENGTH_LONG).show()
-					showAiSettings(continueToTranslate = false)
+					showAiSettings()
 					return
 				}
 				settings.setAutoTranslateMode(novelId, mode)
@@ -363,7 +374,7 @@ class NovelTranslationDialogController(
 		}
 
 		advancedButton.setOnClickListener {
-			showAiSettings(continueToTranslate = false, onSettingsChanged = {
+			showAiSettings(onSettingsChanged = {
 				autoMangaId?.let { id ->
 					if (settings.isAutoTranslateEnabled(id)) {
 						settings.setAutoTranslateEnabled(id, false)
@@ -434,15 +445,21 @@ class NovelTranslationDialogController(
 		}
 
 		fun translateNow() {
-			if (!selectionInvocation) settings.manualScope = desiredScope()
-			applySelectedService()
-			val engine = selectedEngine()
-			val displayMode = desiredMode()
-			if (selectedService() == NovelTranslationService.AI && !isAiConfigured()) {
-				showAiSettings(continueToTranslate = true, pendingDisplayMode = displayMode)
+			if (!validLanguagePair()) {
+				pairError.visibility = View.VISIBLE
+				scroll.smoothScrollTo(0, languageRow.top)
 				return
 			}
-			dispatchTranslation(engine, displayMode)
+			if (!selectionInvocation) settings.manualScope = desiredScope()
+			applySelectedService()
+			if (selectedService() == NovelTranslationService.AI && !isAiConfigured()) {
+				showAiSettings(onSaved = ::translateNow)
+				return
+			}
+			settings.bilingual = desiredMode() == NovelTranslationDisplayMode.BILINGUAL
+			onTranslate(settings.currentSelection().copy(
+				scope = if (selectionInvocation) NovelTranslationScope.CHAPTER else settings.manualScope,
+			))
 			dialog.dismiss()
 		}
 
@@ -478,22 +495,6 @@ class NovelTranslationDialogController(
 
 	private fun currentService(): NovelTranslationService =
 		if (settings.engine == NovelTranslationEngineKind.ONLINE) NovelTranslationService.ONLINE else NovelTranslationService.AI
-
-	private fun dispatchTranslation(engine: NovelTranslationEngineKind, displayMode: NovelTranslationDisplayMode) {
-		val source = settings.sourceLanguage
-		val target = settings.targetLanguage
-		if (source != NovelTranslationSettings.LANGUAGE_AUTO && source.equals(target, true)) {
-			Toast.makeText(context, R.string.novel_translation_invalid_pair, Toast.LENGTH_SHORT).show()
-			return
-		}
-		settings.engine = engine
-		settings.bilingual = displayMode == NovelTranslationDisplayMode.BILINGUAL
-		onTranslate(
-			settings.currentSelection().copy(
-				scope = if (isActiveTextSelectionInvocation()) NovelTranslationScope.CHAPTER else settings.manualScope,
-			),
-		)
-	}
 
 	private fun isAiConfigured(): Boolean {
 		val config = NovelAiTranslationConfiguration.from(settings)
@@ -543,13 +544,8 @@ class NovelTranslationDialogController(
 	}
 
 	private fun showAiSettings(
-		continueToTranslate: Boolean,
 		onSettingsChanged: () -> Unit = {},
-		pendingDisplayMode: NovelTranslationDisplayMode = if (settings.bilingual) {
-			NovelTranslationDisplayMode.BILINGUAL
-		} else {
-			NovelTranslationDisplayMode.TRANSLATED_ONLY
-		},
+		onSaved: () -> Unit = {},
 	) {
 		val root = LinearLayout(context).apply {
 			orientation = LinearLayout.VERTICAL
@@ -808,17 +804,19 @@ class NovelTranslationDialogController(
 					Toast.makeText(context, R.string.novel_translation_invalid_model, Toast.LENGTH_LONG).show()
 					return@setOnClickListener
 				}
-				val saved = if (key == null) config else config.copy(credentialVersion = UUID.randomUUID().toString())
-				if (key != null && runCatching { secrets.put(saved, key) }.isFailure) {
+				// Only a credential already bound to this provider, endpoint and revision can match.
+				val replacement = key?.takeUnless { it == secrets.get(config) }
+				val saved = if (replacement == null) config else config.copy(credentialVersion = UUID.randomUUID().toString())
+				if (replacement != null && runCatching { secrets.put(saved, replacement) }.isFailure) {
 					Toast.makeText(context, R.string.novel_translation_key_save_failed, Toast.LENGTH_LONG).show()
 					return@setOnClickListener
 				}
-				settings.saveAiSettings(
+				val changed = settings.saveAiSettings(
 					saved, styles[styleSpinner.selectedItemPosition.coerceIn(styles.indices)], contextSwitch.isChecked,
 				)
-				onSettingsChanged()
+				if (changed) onSettingsChanged()
 				dialog.dismiss()
-				if (continueToTranslate) dispatchTranslation(NovelTranslationEngineKind.AI, pendingDisplayMode)
+				onSaved()
 			}
 		}
 		dialog.show()
