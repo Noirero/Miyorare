@@ -13,6 +13,9 @@ class BackupRetentionTest {
 		assertFalse(persistBackupDirectory({}, { throw IllegalArgumentException() }))
 		assertFalse(persistBackupDirectory({}, { false }))
 		assertTrue(persistBackupDirectory({}, { true }))
+		assertThrows(CancellationException::class.java) {
+			persistBackupDirectory({}, { throw CancellationException() })
+		}
 	}
 
 	@Test fun successfulDatesComeFromWriterReceipts() {

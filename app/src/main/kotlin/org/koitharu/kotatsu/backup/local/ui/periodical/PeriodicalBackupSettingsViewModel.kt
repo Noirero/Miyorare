@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -74,7 +75,11 @@ class PeriodicalBackupSettingsViewModel @Inject constructor(
 }
 
 internal fun persistBackupDirectory(take: () -> Unit, verify: () -> Boolean): Boolean =
-	runCatchingCancellable {
+	try {
 		take()
 		verify()
-	}.getOrDefault(false)
+	} catch (e: CancellationException) {
+		throw e
+	} catch (_: Exception) {
+		false
+	}
