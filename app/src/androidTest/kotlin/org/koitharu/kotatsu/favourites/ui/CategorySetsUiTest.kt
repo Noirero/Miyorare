@@ -1648,6 +1648,7 @@ class CategorySetsUiTest {
 	@Test fun distantNormalCategoryRestoresRowsBeforeQueryAndRejectsPrivateTransfer() {
 		val normal = FavouriteSpace.NORMAL
 		val a = categoryIds.getValue(normal).first()[2]
+		val neighbour = categoryIds.getValue(normal).first()[3]
 		val b = categoryIds.getValue(normal).first()[60]
 		val privateId = categoryIds.getValue(FavouriteSpace.PRIVATE).first()[2]
 		val query = FavouritesContainerFragment.searchQuery
@@ -1657,6 +1658,7 @@ class CategorySetsUiTest {
 			types.setLastCategoryId(FavouriteContentType.MANGA, a, normal)
 			runBlocking {
 				repository.updateCategoryMemberships(listOf(manga), mapOf(a to true), normal)
+				repository.updateCategoryMemberships(listOf(otherManga), mapOf(neighbour to true), normal)
 				repository.updateCategoryMemberships(listOf(otherManga), mapOf(b to true), normal)
 			}
 			ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java)).use { scenario ->
@@ -1706,26 +1708,38 @@ class CategorySetsUiTest {
 					// ViewPager may retain the original holder. A newly created holder must also have rows immediately.
 					assertEquals(listOf(manga.id), firstRows.get() ?: rows(checkNotNull(page(a))))
 				}
-				select(b)
-				loaded(b, otherManga.id)
+				select(neighbour)
+				loaded(neighbour, otherManga.id)
+				// The previous page stays in the pager with live holders, even with no active query.
+				scenario.onActivity { assertEquals(listOf(manga.id), rows(checkNotNull(page(a)))) }
 				runBlocking {
 					repository.updateCategoryMemberships(listOf(manga), mapOf(privateId to true), FavouriteSpace.PRIVATE)
 					repository.updateCategoryMemberships(listOf(manga), mapOf(a to false), normal)
 				}
-				scenario.onActivity { assertNull(host.recentPages.read(key)) }
+				val exposed = java.util.concurrent.atomic.AtomicBoolean()
+				scenario.onActivity {
+					assertNull(host.recentPages.read(key))
+					val grid = checkNotNull(page(a)?.recyclerView)
+					grid.viewTreeObserver.addOnPreDrawListener {
+						if (grid.isShown && page(a)?.isListWorkActive == true && manga.id in rows(checkNotNull(page(a)))) {
+							exposed.set(true)
+						}
+						true
+					}
+				}
 				select(a)
 				await {
 					var ready = false
 					scenario.onActivity {
 						val current = page(a) ?: return@onActivity
 						if (current.isResumed) {
-							assertFalse(manga.id in rows(current))
-							ready = (current.recyclerView?.adapter as? MangaListAdapter)?.items.orEmpty()
+							ready = current.recyclerView?.isShown == true && (current.recyclerView?.adapter as? MangaListAdapter)?.items.orEmpty()
 								.any { it is org.koitharu.kotatsu.list.ui.model.EmptyState }
 						}
 					}
 					ready
 				}
+				assertFalse("Private-only title drawn on return to Normal", exposed.get())
 			}
 		} finally { query.value = previous }
 	}

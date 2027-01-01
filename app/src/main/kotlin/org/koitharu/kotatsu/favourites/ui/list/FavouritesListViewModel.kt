@@ -87,6 +87,7 @@ import org.koitharu.kotatsu.favourites.groups.ui.LibraryGroupManageItem
 import org.koitharu.kotatsu.favourites.ui.FavouritesActivity
 import org.koitharu.kotatsu.favourites.ui.container.FavouritesContainerFragment
 import org.koitharu.kotatsu.favourites.ui.list.FavouritesListFragment.Companion.NO_ID
+import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
 import org.koitharu.kotatsu.history.domain.MarkAsReadUseCase
 import org.koitharu.kotatsu.list.domain.ListFilterOption
 import org.koitharu.kotatsu.list.domain.ListSortOrder
@@ -94,6 +95,7 @@ import org.koitharu.kotatsu.list.domain.MangaListMapper
 import org.koitharu.kotatsu.list.domain.QuickFilterListener
 import org.koitharu.kotatsu.list.ui.MangaListViewModel
 import org.koitharu.kotatsu.list.ui.model.ButtonFooter
+import org.koitharu.kotatsu.list.ui.model.DiscoveryVisibilityList
 import org.koitharu.kotatsu.list.ui.model.EmptyState
 import org.koitharu.kotatsu.list.ui.model.ListHeader
 import org.koitharu.kotatsu.list.ui.model.ListModel
@@ -616,7 +618,18 @@ class FavouritesListViewModel @Inject constructor(
 			if (it !is EmptyState) return@map it
 			it.forShelf(filter)
 		}
-	}.let { append.observe(it, pageContext) }.distinctUntilChanged().catch {
+	}.let { rows ->
+		if (favouriteSpace != FavouriteSpace.NORMAL || isContextSearch || categoryId < NO_ID) {
+			append.observe(rows, pageContext)
+		} else PrivateFavouritesIsolation.searchRevision.flatMapLatest { revision ->
+			// A Normal page can outlive a transfer to Private. Restart the query with the new
+			// visibility proof, including when a previously hidden neighbour becomes active.
+			if (revision.mutations != 0) return@flatMapLatest kotlinx.coroutines.flow.emptyFlow()
+			if (similarTitleScanState.value?.visibility != revision) similarTitleScanState.value = null
+			append.observe(rows, pageContext.map { it to revision }).distinctUntilChanged()
+				.map { DiscoveryVisibilityList(revision, it) }
+		}
+	}.distinctUntilChanged().catch {
 		emit(listOf(it.toErrorState(canRetry = true)))
 	}.onStart { observeViewport() }.let(listWorkScope::whileActive)
 		.stateIn(viewModelScope + Dispatchers.Default, SharingStarted.Eagerly, listOf(LoadingState))
@@ -730,14 +743,15 @@ class FavouritesListViewModel @Inject constructor(
 
 	suspend fun enterSimilarTitleScanMode(): Int = withContext(Dispatchers.Default) {
 		require(isSimilarTitleScanAvailable) { "Similar-title scan is unavailable for this shelf" }
+		val visibility = PrivateFavouritesIsolation.searchRevision.value
 		val candidates = libraryDuplicateScanUseCase.scan(categoryId, favouriteSpace)
 		val mangas = candidates
 			.flatMap { it.mangas }
 			.distinctBy { it.id }
-		similarTitleScanState.value = SimilarTitleScanState(
-			mangas = mangas,
-			groupCount = candidates.size,
-		)
+		val scan = SimilarTitleScanState(mangas, candidates.size, visibility)
+		if (favouriteSpace == FavouriteSpace.NORMAL) {
+			if (!PrivateFavouritesIsolation.publishIfCurrent(visibility) { similarTitleScanState.value = scan }) return@withContext 0
+		} else similarTitleScanState.value = scan
 		mangas.size
 	}
 
@@ -1542,6 +1556,7 @@ class FavouritesListViewModel @Inject constructor(
 	private data class SimilarTitleScanState(
 		val mangas: List<Manga>,
 		val groupCount: Int,
+		val visibility: PrivateFavouritesIsolation.SearchRevision,
 	)
 
 	private data class DisplayState(

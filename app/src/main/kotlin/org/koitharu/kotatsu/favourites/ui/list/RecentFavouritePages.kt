@@ -30,8 +30,9 @@ internal class RecentFavouritePages {
 	fun save(key: Key, rows: List<ListModel>) {
 		if (!key.isCurrent()) return
 		pages.remove(key)
-		if (rows.none { it is MangaListModel }) return
-		pages[key] = rows.take(128)
+		val preview = rows.take(128)
+		if (preview.none { it is MangaListModel }) return
+		pages[key] = preview
 		if (pages.size > 4) pages.remove(pages.keys.first())
 	}
 
