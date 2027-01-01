@@ -249,7 +249,11 @@ class DownloadsActivity : BaseActivity<ActivityDownloadsBinding>(), DownloadItem
 	override fun onCancelClick(item: DownloadItemModel) = viewModel.cancel(item)
 	override fun onPauseClick(item: DownloadItemModel) = viewModel.pause(item)
 	override fun onResumeClick(item: DownloadItemModel) = viewModel.resume(item)
-	override fun onRetryClick(item: DownloadItemModel) = viewModel.retry(item)
+	override fun onRetryClick(item: DownloadItemModel) {
+		router.askForDownloadOverMeteredNetwork(isRetry = true) { allowMetered ->
+			viewModel.retry(item, allowMetered)
+		}
+	}
 
 	override fun onChaptersRetryClick(item: DownloadItemModel) = viewModel.retryChapters(item)
 

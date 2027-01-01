@@ -3,7 +3,6 @@ package org.koitharu.kotatsu.core.nav
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Context
-import android.content.DialogInterface
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -693,43 +692,11 @@ class AppRouter private constructor(
         TrackerCategoriesConfigSheet().showDistinct()
     }
 
-    fun askForDownloadOverMeteredNetwork(onConfirmed: (allow: Boolean) -> Unit) {
+    fun askForDownloadOverMeteredNetwork(isRetry: Boolean = false, onConfirmed: (allow: Boolean) -> Unit) {
         val context = contextOrNull() ?: return
-        when (settings.allowDownloadOnMeteredNetwork) {
-            TriStateOption.ENABLED -> onConfirmed(true)
-            TriStateOption.DISABLED -> onConfirmed(false)
-            TriStateOption.ASK -> {
-                if (!context.connectivityManager.isActiveNetworkMetered) {
-                    onConfirmed(true)
-                    return
-                }
-                val listener = DialogInterface.OnClickListener { _, which ->
-                    when (which) {
-                        DialogInterface.BUTTON_POSITIVE -> {
-                            settings.allowDownloadOnMeteredNetwork = TriStateOption.ENABLED
-                            onConfirmed(true)
-                        }
-
-                        DialogInterface.BUTTON_NEUTRAL -> {
-                            onConfirmed(true)
-                        }
-
-                        DialogInterface.BUTTON_NEGATIVE -> {
-                            settings.allowDownloadOnMeteredNetwork = TriStateOption.DISABLED
-                            onConfirmed(false)
-                        }
-                    }
-                }
-                BigButtonsAlertDialog.Builder(context)
-                    .setIcon(R.drawable.ic_network_cellular)
-                    .setTitle(R.string.download_cellular_confirm)
-                    .setPositiveButton(R.string.allow_always, listener)
-                    .setNeutralButton(R.string.allow_once, listener)
-                    .setNegativeButton(R.string.dont_allow, listener)
-                    .create()
-                    .show()
-            }
-        }
+        meteredDownloadPrompt(
+            context, settings, isRetry, { context.connectivityManager.isActiveNetworkMetered }, onConfirmed,
+        )?.create()?.show()
     }
 
     /** Public utils **/
@@ -1115,4 +1082,37 @@ class AppRouter private constructor(
 
         private inline fun <reified F : Fragment> fragmentTag() = F::class.java.fragmentTag()
     }
+}
+
+/** Confirm immediately when policy permits a decision; dismissing a prompt never enqueues work. */
+internal fun meteredDownloadPrompt(
+    context: Context,
+    settings: AppSettings,
+    isRetry: Boolean,
+    isMetered: () -> Boolean,
+    onConfirmed: (Boolean) -> Unit,
+): BigButtonsAlertDialog.Builder? {
+    when (settings.allowDownloadOnMeteredNetwork) {
+        TriStateOption.ENABLED -> onConfirmed(true)
+        TriStateOption.DISABLED -> onConfirmed(false)
+        TriStateOption.ASK -> {
+            if (isMetered()) {
+                return BigButtonsAlertDialog.Builder(context, tintNegativeButton = isRetry)
+                    .setIcon(R.drawable.ic_network_cellular)
+                    .setTitle(R.string.download_cellular_confirm)
+                    .setPositiveButton(R.string.allow_always) { _, _ ->
+                        settings.allowDownloadOnMeteredNetwork = TriStateOption.ENABLED
+                        onConfirmed(true)
+                    }
+                    .setNeutralButton(R.string.allow_once) { _, _ -> onConfirmed(true) }
+                    .setNegativeButton(R.string.dont_allow) { _, _ ->
+                        settings.allowDownloadOnMeteredNetwork = TriStateOption.DISABLED
+                        onConfirmed(false)
+                    }
+            }
+            // An unmetered retry has no fresh consent to switch to a metered network.
+            onConfirmed(!isRetry)
+        }
+    }
+    return null
 }
