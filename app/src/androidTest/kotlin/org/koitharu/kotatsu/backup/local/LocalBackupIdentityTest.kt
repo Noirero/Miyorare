@@ -84,6 +84,9 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.koitharu.kotatsu.backup.local.data.LocalBackupRepository
+import org.koitharu.kotatsu.backup.local.data.PrivateRestoreProgress
+import org.koitharu.kotatsu.backup.local.data.PrivateRestoreStage
+import org.koitharu.kotatsu.backup.local.data.model.CategorySetBackup
 import org.koitharu.kotatsu.backup.local.data.GuardedAutoBackupAgent
 import org.koitharu.kotatsu.backup.local.data.RestoredTrackerProgress
 import org.koitharu.kotatsu.backup.local.data.model.MangaBackup
@@ -2431,6 +2434,37 @@ class LocalBackupIdentityTest {
 		assertTrue(database.getPrivateFavouritesDao().findCategoriesIds(256).isNotEmpty())
 		assertTrue(database.getPrivateFavouritesDao().findCategoriesIds(257).isEmpty())
 		assertEquals(local.url, database.getMangaDao().find(257)?.manga?.url)
+	}
+
+	@Test
+	fun privateRestoreProgressCountsCommittedBatchesAndUniqueTitles() = runTest {
+		val payload = PrivateFavouritesBackup(
+			sets = (1..3).map { CategorySetBackup("set-$it", "Set $it", it, it.toLong(), it.toLong(), 1) },
+			categories = (1..257).map { PrivateCategoryBackup(it, 1, it, "Category $it") },
+			favourites = (1L..257L).flatMap { id -> listOf(zipItem(id, 1), zipItem(id, 2)) },
+		)
+		val bytes = mixedZip(zipJson.encodeToString(payload), marked = true)
+		val progress = mutableListOf<PrivateRestoreProgress>()
+		val result = ZipInputStream(bytes.inputStream()).use {
+			repository.restorePrivateBackup(it, zipGrant(), progress = { progress += it })
+		}
+		assertTrue(result.failures.toString(), result.isAllSuccess)
+		fun counts(stage: PrivateRestoreStage) = progress.filter { it.stage == stage }.map { it.processed to it.total }
+		assertEquals(PrivateRestoreStage.CHECKING_ACCESS, progress.first().stage)
+		assertEquals(PrivateRestoreStage.READING_ARCHIVE, progress[1].stage)
+		assertEquals(3 to 3, counts(PrivateRestoreStage.RESTORING_SETS).last())
+		assertEquals(
+			listOf(0 to null, 256 to null, 257 to null, 257 to 257),
+			counts(PrivateRestoreStage.RESTORING_CATEGORIES),
+		)
+		assertEquals(
+			listOf(0 to null, 128 to null, 256 to null, 257 to null, 257 to 257),
+			counts(PrivateRestoreStage.RESTORING_TITLES),
+		)
+		assertEquals(0 to 0, counts(PrivateRestoreStage.RESTORING_GROUPS).single { it.second != null })
+		assertEquals(257, database.getFavouriteCategoriesDao().findAllInSpace(1).size)
+		assertTrue((1L..257L).all { database.getPrivateFavouritesDao().findCategoriesIds(it).size == 2 })
+		assertTrue((1L..257L).all { database.getFavouritesDao().findCategoriesIds(it).isEmpty() })
 	}
 
 	@Test
