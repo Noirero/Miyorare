@@ -1,0 +1,265 @@
+{
+  "schemaVersion": 1,
+  "version": "1.4.31",
+  "contentId": "miyorare-1.4.31-rc1",
+  "summary": {
+    "en": "Try 11 looks for Manga Details, lock the reader controls while you scroll and filter Feed by unread notifications. This update also protects existing books during import and checks backup files before cleanup.",
+    "id": "Coba 11 gaya Detail Manga, kunci kontrol Reader saat menggulir, dan saring notifikasi yang belum dibaca di Feed. Pembaruan ini juga melindungi buku yang sudah ada saat impor dan memeriksa berkas cadangan sebelum pembersihan."
+  },
+  "entries": [
+    {
+      "id": "details-styles",
+      "category": "NEW",
+      "title": {
+        "en": "11 Manga Details styles",
+        "id": "11 gaya Detail Manga"
+      },
+      "description": {
+        "en": "Preview a style on the manga you’re viewing or browse the gallery in Appearance. Your choice applies to manga in the Normal library. Private titles and novels keep Classic.",
+        "id": "Pratinjau gaya langsung pada manga yang sedang dibuka atau jelajahi galeri di Tampilan. Pilihan ini berlaku untuk manga di ruang Normal. Judul di ruang Private dan novel tetap memakai Classic."
+      },
+      "destination": "APPEARANCE"
+    },
+    {
+      "id": "touch-lock",
+      "category": "NEW",
+      "title": {
+        "en": "Touch lock",
+        "id": "Kunci sentuhan"
+      },
+      "description": {
+        "en": "Lock the controls while reading manga or EPUB books. You can still swipe or scroll. Tap the screen to reveal the unlock button.",
+        "id": "Kunci kontrol saat membaca manga atau buku EPUB. Kamu tetap bisa mengusap atau menggulir. Ketuk layar untuk menampilkan tombol buka kunci."
+      }
+    },
+    {
+      "id": "extension-sources",
+      "category": "NEW",
+      "title": {
+        "en": "Explore extension sources",
+        "id": "Jelajahi sumber ekstensi"
+      },
+      "description": {
+        "en": "Check available languages and preview listed websites before installing. For installed extensions, search for individual sources, change their settings or switch them on and off.",
+        "id": "Periksa bahasa yang tersedia dan lihat pratinjau situs yang tercantum sebelum memasang ekstensi. Setelah terpasang, cari sumber tertentu, ubah pengaturannya, atau aktifkan dan nonaktifkan sumber."
+      },
+      "destination": "SOURCES_EXTENSIONS"
+    },
+    {
+      "id": "feed-unread",
+      "category": "NEW",
+      "title": {
+        "en": "Unread notifications",
+        "id": "Notifikasi belum dibaca"
+      },
+      "description": {
+        "en": "Turn on Unread in Feed to see only pending notifications. Turn it off to see the full list again.",
+        "id": "Aktifkan filter Belum Dibaca di Feed untuk melihat notifikasi yang belum dibaca saja. Nonaktifkan filter untuk kembali ke daftar lengkap."
+      }
+    },
+    {
+      "id": "navigation-background",
+      "category": "NEW",
+      "title": {
+        "en": "Navigation bar background",
+        "id": "Latar bilah navigasi"
+      },
+      "description": {
+        "en": "Preview a solid or transparent background for the navigation bar in Appearance.",
+        "id": "Lihat pratinjau latar solid atau transparan untuk bilah navigasi di Tampilan."
+      },
+      "destination": "APPEARANCE"
+    },
+    {
+      "id": "favourite-sets",
+      "category": "IMPROVED",
+      "title": {
+        "en": "More control over Sets",
+        "id": "Kontrol Set Favorit"
+      },
+      "description": {
+        "en": "Collapse the Set selector to make room for covers. Creating a Set no longer switches your active Set. Choose Set as active when you’re ready to switch.",
+        "id": "Ciutkan pemilih Set agar tersedia lebih banyak ruang untuk sampul. Membuat Set baru tidak lagi mengganti Set aktif. Pilih Jadikan aktif saat ingin beralih."
+      }
+    },
+    {
+      "id": "chapter-status",
+      "category": "IMPROVED",
+      "title": {
+        "en": "Clearer chapter lists",
+        "id": "Daftar bab lebih jelas"
+      },
+      "description": {
+        "en": "Details tells you when it’s showing a downloaded copy after a source fails. You can distinguish chapters that are still loading from a list with no matches for your search or filters.",
+        "id": "Detail memberi tahu ketika salinan unduhan ditampilkan karena sumber gagal dimuat. Kamu bisa membedakan bab yang masih dimuat dari daftar yang kosong karena pencarian atau filter."
+      }
+    },
+    {
+      "id": "queue",
+      "category": "IMPROVED",
+      "title": {
+        "en": "Why a download is waiting",
+        "id": "Alasan unduhan mengantre"
+      },
+      "description": {
+        "en": "Check whether a download is waiting for Wi-Fi or a free slot. Download settings explain how many titles and pages can load at once and warn when Normal and Private folders overlap.",
+        "id": "Periksa apakah unduhan menunggu Wi-Fi atau giliran. Pengaturan unduhan menjelaskan jumlah judul dan halaman yang bisa diunduh bersamaan serta memperingatkan jika folder Normal dan Private bertumpang tindih."
+      },
+      "destination": "DOWNLOADS"
+    },
+    {
+      "id": "download-recovery",
+      "category": "IMPROVED",
+      "title": {
+        "en": "Find missing downloads",
+        "id": "Temukan unduhan yang hilang"
+      },
+      "description": {
+        "en": "Rescan from the Downloaded shelf if a title is missing. Downloads flags missing folders and explains why shared files or files with uncertain ownership were kept during removal.",
+        "id": "Pindai ulang dari rak Terunduh jika ada judul yang tidak muncul. Daftar Unduhan menandai folder yang hilang dan menjelaskan mengapa berkas bersama atau berkas yang belum jelas kepemilikannya dipertahankan saat penghapusan."
+      },
+      "destination": "DOWNLOADS"
+    },
+    {
+      "id": "restore-report",
+      "category": "IMPROVED",
+      "title": {
+        "en": "More detail after a restore",
+        "id": "Laporan pemulihan lebih rinci"
+      },
+      "description": {
+        "en": "See warnings about missing sources, unsupported records and skipped reading sessions. When restoring statistics, you can include History if the backup contains it.",
+        "id": "Lihat peringatan tentang sumber yang hilang, catatan yang tidak didukung, dan sesi baca yang dilewati. Saat memulihkan statistik, kamu bisa menyertakan Riwayat jika tersedia di cadangan."
+      },
+      "destination": "BACKUP_RESTORE"
+    },
+    {
+      "id": "search-state",
+      "category": "IMPROVED",
+      "title": {
+        "en": "Search results that follow your choices",
+        "id": "Hasil pencarian sesuai pilihan"
+      },
+      "description": {
+        "en": "Search checks that results still match the active search and source settings before showing them or opening a title. Valid results from other sources can stay available while one source refreshes.",
+        "id": "Pencarian memeriksa apakah hasil masih sesuai dengan pencarian dan pengaturan sumber yang aktif sebelum menampilkan hasil atau membuka judul. Hasil yang masih sesuai dari sumber lain dapat tetap tersedia saat satu sumber dimuat ulang."
+      }
+    },
+    {
+      "id": "reader-retry",
+      "category": "IMPROVED",
+      "title": {
+        "en": "Retry an empty chapter",
+        "id": "Coba lagi saat bab kosong"
+      },
+      "description": {
+        "en": "If you switch to a manga chapter that returns no pages, the current chapter stays open. Use Retry to load the intended chapter again.",
+        "id": "Jika bab manga tujuan tidak mengembalikan halaman, bab saat ini tetap terbuka. Pilih Coba Lagi untuk memuat ulang bab tujuan."
+      }
+    },
+    {
+      "id": "backup-cleanup",
+      "category": "FIXED",
+      "title": {
+        "en": "Safer backup cleanup",
+        "id": "Pembersihan cadangan lebih aman"
+      },
+      "description": {
+        "en": "Scheduled cleanup checks a document’s identity and contents before deleting it. You’ll see a warning if older backups could not be removed or the folder could not be verified.",
+        "id": "Pembersihan terjadwal memeriksa identitas dan isi dokumen sebelum menghapusnya. Peringatan muncul jika cadangan lama gagal dihapus atau folder tidak dapat diperiksa."
+      },
+      "destination": "BACKUP_RESTORE"
+    },
+    {
+      "id": "archive-import",
+      "category": "FIXED",
+      "title": {
+        "en": "Protect existing local books",
+        "id": "Lindungi buku lokal yang sudah ada"
+      },
+      "description": {
+        "en": "An interrupted or invalid CBZ or ZIP import no longer replaces an existing book of the same name. Long file names keep their extensions during ZIP export.",
+        "id": "Impor CBZ atau ZIP yang terputus atau tidak valid tidak lagi menimpa buku dengan nama yang sama. Nama berkas panjang tetap memiliki ekstensi saat diekspor ke ZIP."
+      }
+    },
+    {
+      "id": "page-turns",
+      "category": "FIXED",
+      "title": {
+        "en": "Page turns in manga",
+        "id": "Perpindahan halaman manga"
+      },
+      "description": {
+        "en": "Right-to-left double-page reading advances one spread at a time with animations off. In a library group, a page turn now checks for more of a tall Webtoon image before changing chapters.",
+        "id": "Saat animasi mati, tombol maju di mode dua halaman kanan ke kiri kini berpindah tepat satu pasangan. Di grup pustaka, Reader memeriksa sisa gambar Webtoon yang panjang sebelum berpindah bab."
+      }
+    },
+    {
+      "id": "bookmarks",
+      "category": "FIXED",
+      "title": {
+        "en": "Bookmarks and reading progress",
+        "id": "Markah dan progres baca"
+      },
+      "description": {
+        "en": "Opening a bookmark in another chapter now follows the same reading progress rules even when the chapter has already loaded in the background.",
+        "id": "Membuka markah di bab lain kini mengikuti aturan progres baca yang sama meskipun bab tujuan sudah dimuat di latar belakang."
+      }
+    },
+    {
+      "id": "download-selection",
+      "category": "FIXED",
+      "title": {
+        "en": "Download only selected chapters",
+        "id": "Unduh hanya bab pilihan"
+      },
+      "description": {
+        "en": "Batch downloads respect your chapter selection and tell you when no chapters match.",
+        "id": "Unduhan massal mengikuti pilihan bab dan memberi tahu jika tidak ada bab yang cocok."
+      }
+    },
+    {
+      "id": "suggestion-retry",
+      "category": "FIXED",
+      "title": {
+        "en": "Keep suggestions on connection errors",
+        "id": "Saran tetap tersedia saat koneksi bermasalah"
+      },
+      "description": {
+        "en": "If every source request fails, eligible suggestions stay on screen. A manual refresh lets you try again.",
+        "id": "Jika semua permintaan ke sumber gagal, saran yang masih memenuhi pengaturanmu tetap tersedia. Saat menyegarkan secara manual, kamu bisa mencoba lagi."
+      }
+    },
+    {
+      "id": "catalog-read",
+      "category": "FIXED",
+      "title": {
+        "en": "Extension catalogs",
+        "id": "Katalog ekstensi"
+      },
+      "description": {
+        "en": "Valid JSON catalogs now load even when they start with spaces, tabs or blank lines.",
+        "id": "Katalog JSON yang valid kini bisa dimuat meski diawali spasi, tab, atau baris kosong."
+      },
+      "destination": "SOURCES_EXTENSIONS"
+    },
+    {
+      "id": "restore-membership",
+      "category": "FIXED",
+      "title": {
+        "en": "Undo in Favourites",
+        "id": "Urungkan di Favorit"
+      },
+      "description": {
+        "en": "Undo restores the category memberships removed by that action and respects newer changes. Editing a group keeps its placements in hidden categories.",
+        "id": "Tombol Urungkan memulihkan keanggotaan kategori yang dihapus oleh tindakan tersebut dan menghormati perubahan yang lebih baru. Mengedit grup tetap mempertahankan penempatannya di kategori tersembunyi."
+      }
+    }
+  ],
+  "popupEntryIds": [
+    "details-styles",
+    "touch-lock",
+    "extension-sources",
+    "backup-cleanup"
+  ]
+}

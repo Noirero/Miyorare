@@ -1,0 +1,120 @@
+{
+  "schemaVersion": 1,
+  "version": "1.4.27",
+  "contentId": "miyorare-1.4.27-rc1",
+  "summary": {
+    "en": "Font packs, expanded source settings and refreshed reader controls.",
+    "id": "Paket font, pengaturan sumber lebih lengkap, dan kontrol Reader yang diperbarui."
+  },
+  "entries": [
+    {
+      "id": "fonts",
+      "category": "NEW",
+      "title": {
+        "en": "Downloadable Font Packs",
+        "id": "Font Pack yang dapat diunduh"
+      },
+      "description": {
+        "en": "Apply verified app font packs with built-in fallback; EPUB can follow the app font per book. The published launch catalog had fifteen packs.",
+        "id": "Terapkan paket font aplikasi terverifikasi dengan font bawaan sebagai cadangan; EPUB dapat mengikuti font aplikasi per buku. Katalog awal yang diterbitkan berisi lima belas paket."
+      },
+      "destination": "APPEARANCE"
+    },
+    {
+      "id": "id-settings",
+      "category": "NEW",
+      "title": {
+        "en": "Full Indonesian source settings",
+        "id": "Pengaturan sumber Indonesia lengkap"
+      },
+      "description": {
+        "en": "Supported Indonesian sources gain the full source Settings page, including address, test, session reset, request handling and pack information.",
+        "id": "Sumber Indonesia yang didukung mendapat halaman Settings lengkap, termasuk alamat, pengujian, reset sesi, penanganan request dan informasi pack."
+      },
+      "destination": "SOURCES_EXTENSIONS"
+    },
+    {
+      "id": "source-management",
+      "category": "IMPROVED",
+      "title": {
+        "en": "Redesigned Sources & Extensions",
+        "id": "Sources & Extensions didesain ulang"
+      },
+      "description": {
+        "en": "Theme-aware grouped cards, clearer actions and status in source catalogs, extension stores and repository managers.",
+        "id": "Kartu berkelompok sesuai tema, aksi dan status lebih jelas pada katalog sumber, toko ekstensi dan pengelola repositori."
+      },
+      "destination": "SOURCES_EXTENSIONS"
+    },
+    {
+      "id": "reader-options",
+      "category": "IMPROVED",
+      "title": {
+        "en": "Refined Reader controls",
+        "id": "Kontrol Reader diperhalus"
+      },
+      "description": {
+        "en": "More compact Read Mode and Tools controls, localized tabs and clearer quick actions; retain EPUB tab configuration.",
+        "id": "Kontrol Read Mode dan Tools lebih ringkas, tab terlokalisasi dan aksi cepat lebih jelas; konfigurasi tab EPUB tetap dipertahankan."
+      },
+      "destination": null
+    },
+    {
+      "id": "color-studio",
+      "category": "IMPROVED",
+      "title": {
+        "en": "Color Studio refinement",
+        "id": "Penyempurnaan Color Studio"
+      },
+      "description": {
+        "en": "Theme-aware controls and independently expandable advanced tint controls, with Reset and Apply docked below.",
+        "id": "Kontrol sesuai tema dan pengaturan tint lanjutan yang dapat dibuka secara independen, dengan Reset dan Apply di bagian bawah."
+      },
+      "destination": null
+    },
+    {
+      "id": "nav-halo",
+      "category": "IMPROVED",
+      "title": {
+        "en": "Calmer bottom navigation",
+        "id": "Navigasi bawah lebih tenang"
+      },
+      "description": {
+        "en": "Use a single soft halo for selected tabs instead of stacked rings.",
+        "id": "Gunakan satu halo lembut pada tab terpilih, bukan lingkaran bertumpuk."
+      },
+      "destination": null
+    },
+    {
+      "id": "source-compat",
+      "category": "FIXED",
+      "title": {
+        "en": "Source compatibility at release",
+        "id": "Kompatibilitas sumber saat rilis"
+      },
+      "description": {
+        "en": "This release retargeted moved sources, repaired Shinigami chapter pagination and genres, removed dead/duplicate entries, and marked unavailable sources including CosmicScans, Comicaso and SekteKomik as broken. Availability can change over time.",
+        "id": "Rilis ini mengarahkan ulang sumber yang pindah, memperbaiki paginasi chapter dan genre Shinigami, menghapus entri mati/duplikat, dan menandai sumber tidak tersedia termasuk CosmicScans, Comicaso dan SekteKomik sebagai rusak. Ketersediaan dapat berubah seiring waktu."
+      },
+      "destination": "SOURCES_EXTENSIONS"
+    },
+    {
+      "id": "source-icons",
+      "category": "FIXED",
+      "title": {
+        "en": "Indonesian source icons",
+        "id": "Ikon sumber Indonesia"
+      },
+      "description": {
+        "en": "Repair missing or dead site icons for supported sources; broken-source test-open remains a diagnostic action.",
+        "id": "Perbaiki ikon situs yang kosong atau mati pada sumber yang didukung; test-open sumber rusak tetap merupakan aksi diagnostik."
+      },
+      "destination": "SOURCES_EXTENSIONS"
+    }
+  ],
+  "popupEntryIds": [
+    "fonts",
+    "id-settings",
+    "reader-options"
+  ]
+}

@@ -1,0 +1,146 @@
+{
+  "schemaVersion": 1,
+  "version": "1.4.29",
+  "contentId": "miyorare-1.4.29-rc1",
+  "summary": {
+    "en": "Reader Journey, flexible navigation, source management and library refinements.",
+    "id": "Perjalanan Membaca, navigasi fleksibel, pengelolaan sumber, dan penyempurnaan pustaka."
+  },
+  "entries": [
+    {
+      "id": "journey-settings",
+      "category": "NEW",
+      "title": {
+        "en": "Reader Journey in Settings",
+        "id": "Perjalanan Membaca di Pengaturan"
+      },
+      "description": {
+        "en": "Swipe right from Settings for Overview, Statistics and Achievements, weekly goals and four visual models: Malam Anggun, Ungu Fajar, Paspor Baca and Kartu Perpustakaan.",
+        "id": "Geser ke kanan dari Pengaturan untuk Ringkasan, Statistik dan Pencapaian, target mingguan serta empat model visual: Malam Anggun, Ungu Fajar, Paspor Baca dan Kartu Perpustakaan."
+      },
+      "destination": null
+    },
+    {
+      "id": "journey-layout",
+      "category": "NEW",
+      "title": {
+        "en": "Main and Card layouts",
+        "id": "Tampilan Utama dan Kartu"
+      },
+      "description": {
+        "en": "Choose the Main or Card presentation for reading progress.",
+        "id": "Pilih tampilan Utama atau Kartu untuk progres membaca."
+      },
+      "destination": "READER_JOURNEY"
+    },
+    {
+      "id": "home-nav",
+      "category": "NEW",
+      "title": {
+        "en": "Flexible Home navigation",
+        "id": "Navigasi Beranda fleksibel"
+      },
+      "description": {
+        "en": "Move or replace Home in the bottom navigation; Favourites remains fixed and existing arrangements are preserved.",
+        "id": "Pindahkan atau ganti Beranda pada navigasi bawah; Favourites tetap terkunci dan susunan sebelumnya dipertahankan."
+      },
+      "destination": "NAVIGATION_CONFIGURATION"
+    },
+    {
+      "id": "kotatsu",
+      "category": "IMPROVED",
+      "title": {
+        "en": "Kotatsu management and parser runtime",
+        "id": "Pengelolaan dan runtime Kotatsu"
+      },
+      "description": {
+        "en": "Language filters, site icons and direct source overview actions, with parser compatibility improvements.",
+        "id": "Filter bahasa, ikon situs dan akses ringkasan sumber langsung, dengan peningkatan kompatibilitas parser."
+      },
+      "destination": "SOURCES_EXTENSIONS"
+    },
+    {
+      "id": "tracker",
+      "category": "IMPROVED",
+      "title": {
+        "en": "Tracker Home freshness",
+        "id": "Kesegaran Tracker Home"
+      },
+      "description": {
+        "en": "More reliable catalogue refresh, clearer freshness and tracking status, and incomplete library indicators.",
+        "id": "Refresh katalog lebih andal, status kesegaran dan pelacakan lebih jelas, serta indikator pustaka belum lengkap."
+      },
+      "destination": null
+    },
+    {
+      "id": "favourites",
+      "category": "IMPROVED",
+      "title": {
+        "en": "Favourites interactions",
+        "id": "Interaksi Favourites"
+      },
+      "description": {
+        "en": "Improve reading badges, checkmarks, selection counts and eligible Continue reading actions; preserve Explore search when returning.",
+        "id": "Tingkatkan badge baca, tanda centang, jumlah pilihan dan aksi Lanjutkan membaca yang memenuhi syarat; pertahankan pencarian Explore saat kembali."
+      },
+      "destination": null
+    },
+    {
+      "id": "legacy-cbz",
+      "category": "IMPROVED",
+      "title": {
+        "en": "Legacy ExHentai reading compatibility",
+        "id": "Kompatibilitas baca ExHentai lama"
+      },
+      "description": {
+        "en": "Recognize supported legacy CBZ layouts with gallery evidence and bounded Details-only read compatibility, without granting automatic deletion ownership from title alone.",
+        "id": "Kenali layout CBZ lama yang didukung dengan bukti galeri dan kompatibilitas baca terbatas pada Details, tanpa memberi hak kepemilikan penghapusan otomatis hanya dari judul."
+      },
+      "destination": null
+    },
+    {
+      "id": "diagnostics-privacy",
+      "category": "IMPROVED",
+      "title": {
+        "en": "Private diagnostics and credentials",
+        "id": "Diagnostik dan kredensial lebih privat"
+      },
+      "description": {
+        "en": "Keep explicit verbose diagnostics sessions and retryable export handling, and isolate legacy Discord credentials from ordinary settings and backup.",
+        "id": "Pertahankan sesi diagnostik verbose eksplisit dan penanganan ekspor yang bisa dicoba kembali, serta pisahkan kredensial Discord legacy dari pengaturan biasa dan backup."
+      },
+      "destination": null
+    },
+    {
+      "id": "library-fixes",
+      "category": "FIXED",
+      "title": {
+        "en": "Library and cover fixes",
+        "id": "Perbaikan pustaka dan cover"
+      },
+      "description": {
+        "en": "Fix cross-page selection, bulk actions, downloaded counts, category restoration and Local preferences; use required headers for Kotatsu covers.",
+        "id": "Perbaiki pilihan lintas halaman, aksi massal, jumlah unduhan, pemulihan kategori dan preferensi Local; gunakan header yang dibutuhkan cover Kotatsu."
+      },
+      "destination": null
+    },
+    {
+      "id": "journey-scroll",
+      "category": "FIXED",
+      "title": {
+        "en": "Reader Journey scrolling",
+        "id": "Scroll Perjalanan Membaca"
+      },
+      "description": {
+        "en": "Keep bottom content reachable above system navigation.",
+        "id": "Pastikan konten bawah dapat dijangkau di atas navigasi sistem."
+      },
+      "destination": "READER_JOURNEY"
+    }
+  ],
+  "popupEntryIds": [
+    "journey-settings",
+    "home-nav",
+    "kotatsu"
+  ]
+}

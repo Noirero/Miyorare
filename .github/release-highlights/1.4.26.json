@@ -1,0 +1,120 @@
+{
+  "schemaVersion": 1,
+  "version": "1.4.26",
+  "contentId": "miyorare-1.4.26-rc1",
+  "summary": {
+    "en": "Release calendar, large download libraries and clearer removal outcomes.",
+    "id": "Kalender rilis, pustaka unduhan besar, dan hasil penghapusan lebih jelas."
+  },
+  "entries": [
+    {
+      "id": "calendar",
+      "category": "NEW",
+      "title": {
+        "en": "Always available release calendar",
+        "id": "Kalender rilis selalu tersedia"
+      },
+      "description": {
+        "en": "Open a navigable calendar even without a prediction, with no invented dates; check online source chapters and reload Details when updates are found.",
+        "id": "Buka kalender yang dapat dijelajahi walau tanpa prediksi, tanpa tanggal karangan; periksa chapter sumber online dan muat ulang Details saat ada pembaruan."
+      },
+      "destination": null
+    },
+    {
+      "id": "download-speed",
+      "category": "IMPROVED",
+      "title": {
+        "en": "Large Downloads histories",
+        "id": "Riwayat Unduhan besar"
+      },
+      "description": {
+        "en": "Improve list hydration and updates for large download histories.",
+        "id": "Tingkatkan penyusunan dan pembaruan daftar untuk riwayat unduhan besar."
+      },
+      "destination": "DOWNLOADS"
+    },
+    {
+      "id": "notes",
+      "category": "IMPROVED",
+      "title": {
+        "en": "Collapsible Personal Notes",
+        "id": "Catatan Pribadi bisa dilipat"
+      },
+      "description": {
+        "en": "Long notes start as a four-line preview and can expand while retaining selectable text and links.",
+        "id": "Catatan panjang dimulai sebagai pratinjau empat baris dan dapat dibuka, dengan teks serta tautan tetap bisa dipilih."
+      },
+      "destination": null
+    },
+    {
+      "id": "destination",
+      "category": "IMPROVED",
+      "title": {
+        "en": "Effective download destination",
+        "id": "Tujuan unduhan efektif"
+      },
+      "description": {
+        "en": "Settings shows the download folder actually in effect.",
+        "id": "Pengaturan menampilkan folder unduhan yang benar-benar berlaku."
+      },
+      "destination": null
+    },
+    {
+      "id": "bulk-remove",
+      "category": "FIXED",
+      "title": {
+        "en": "Bulk removal outcomes",
+        "id": "Hasil penghapusan massal"
+      },
+      "description": {
+        "en": "Report removed and skipped groups, continuing other eligible work when one item cannot be removed.",
+        "id": "Laporkan grup yang dihapus dan dilewati, serta lanjutkan pekerjaan lain yang memenuhi syarat ketika satu item tidak dapat dihapus."
+      },
+      "destination": "DOWNLOADS"
+    },
+    {
+      "id": "size-status",
+      "category": "FIXED",
+      "title": {
+        "en": "Download size and chapter status",
+        "id": "Ukuran unduhan dan status chapter"
+      },
+      "description": {
+        "en": "Use the recorded destination for size and refresh expanded chapter status on storage changes.",
+        "id": "Gunakan tujuan tercatat untuk ukuran dan perbarui status chapter yang dibuka saat penyimpanan berubah."
+      },
+      "destination": "DOWNLOADS"
+    },
+    {
+      "id": "exhentai-offline",
+      "category": "FIXED",
+      "title": {
+        "en": "Legacy ExHentai offline resolution",
+        "id": "Resolusi offline ExHentai lama"
+      },
+      "description": {
+        "en": "Resolve supported flat and title-destination CBZ layouts using stored source identity and space ownership evidence; preserve Normal/Private boundaries.",
+        "id": "Temukan layout CBZ datar dan tujuan judul yang didukung menggunakan identitas sumber tersimpan serta bukti kepemilikan ruang; pertahankan batas Normal/Private."
+      },
+      "destination": null
+    },
+    {
+      "id": "temp-cleanup",
+      "category": "FIXED",
+      "title": {
+        "en": "Isolated download cleanup",
+        "id": "Pembersihan unduhan terisolasi"
+      },
+      "description": {
+        "en": "Keep temporary file cleanup scoped to the worker and allow expanded chapter information offline.",
+        "id": "Batasi pembersihan file sementara pada worker terkait dan izinkan informasi chapter yang dibuka secara offline."
+      },
+      "destination": "DOWNLOADS"
+    }
+  ],
+  "popupEntryIds": [
+    "calendar",
+    "download-speed",
+    "notes"
+  ]
+}

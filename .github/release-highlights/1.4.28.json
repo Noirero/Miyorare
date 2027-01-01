@@ -1,0 +1,94 @@
+{
+  "schemaVersion": 1,
+  "version": "1.4.28",
+  "contentId": "miyorare-1.4.28-rc1",
+  "summary": {
+    "en": "Icon packs, live previews and theme consistency.",
+    "id": "Paket ikon, pratinjau langsung, dan konsistensi tema."
+  },
+  "entries": [
+    {
+      "id": "icons",
+      "category": "NEW",
+      "title": {
+        "en": "Settings Icon Packs",
+        "id": "Icon Pack Pengaturan"
+      },
+      "description": {
+        "en": "Download Settings icon packs, with eleven launch packs across the published drawing styles and a built-in fallback.",
+        "id": "Unduh paket ikon Pengaturan, dengan sebelas paket awal dalam gaya gambar yang diumumkan dan ikon bawaan sebagai cadangan."
+      },
+      "destination": "APPEARANCE"
+    },
+    {
+      "id": "preview",
+      "category": "IMPROVED",
+      "title": {
+        "en": "Preview before downloading",
+        "id": "Pratinjau sebelum mengunduh"
+      },
+      "description": {
+        "en": "Pinned font and icon previews follow selection even before download; collapse long font and icon groups.",
+        "id": "Pratinjau font dan ikon tetap di atas mengikuti pilihan bahkan sebelum diunduh; lipat grup font dan ikon yang panjang."
+      },
+      "destination": "APPEARANCE"
+    },
+    {
+      "id": "font-coverage",
+      "category": "IMPROVED",
+      "title": {
+        "en": "Wider app font coverage",
+        "id": "Cakupan font aplikasi lebih luas"
+      },
+      "description": {
+        "en": "Apply the selected font to toolbar titles and Reader chapter lists/grids, with live refresh.",
+        "id": "Terapkan font terpilih pada judul toolbar serta daftar/grid chapter Reader, dengan refresh langsung."
+      },
+      "destination": "APPEARANCE"
+    },
+    {
+      "id": "settings-search",
+      "category": "IMPROVED",
+      "title": {
+        "en": "Grouped Settings search",
+        "id": "Pencarian Pengaturan berkelompok"
+      },
+      "description": {
+        "en": "Results follow Settings sections; find App font and App icons through search.",
+        "id": "Hasil mengikuti bagian Pengaturan; temukan Font aplikasi dan App icons melalui pencarian."
+      },
+      "destination": null
+    },
+    {
+      "id": "splash",
+      "category": "FIXED",
+      "title": {
+        "en": "App-mode splash",
+        "id": "Splash sesuai mode aplikasi"
+      },
+      "description": {
+        "en": "On Android 12 and newer, the splash follows Miyorare display mode rather than mismatched system theme.",
+        "id": "Pada Android 12 ke atas, splash mengikuti mode tampilan Miyorare, bukan tema sistem yang berbeda."
+      },
+      "destination": null
+    },
+    {
+      "id": "covers",
+      "category": "FIXED",
+      "title": {
+        "en": "Stable Favourites cover requests",
+        "id": "Request cover Favourites stabil"
+      },
+      "description": {
+        "en": "Keep cover request identity stable through header rewriting.",
+        "id": "Pertahankan identitas request cover saat header ditulis ulang."
+      },
+      "destination": null
+    }
+  ],
+  "popupEntryIds": [
+    "icons",
+    "preview",
+    "splash"
+  ]
+}

@@ -1,0 +1,147 @@
+{
+  "schemaVersion": 1,
+  "version": "1.4.23",
+  "contentId": "miyorare-1.4.23-rc1",
+  "summary": {
+    "en": "History and Downloads sections, Library Groups and chapter bookmarks.",
+    "id": "Bagian Riwayat dan Unduhan, Library Groups, serta bookmark chapter."
+  },
+  "entries": [
+    {
+      "id": "media-tabs",
+      "category": "NEW",
+      "title": {
+        "en": "Manga and Novel tabs",
+        "id": "Tab Manga dan Novel"
+      },
+      "description": {
+        "en": "Switch media types in History and Downloads with scoped controls.",
+        "id": "Beralih jenis media di Riwayat dan Unduhan dengan kontrol sesuai cakupan."
+      },
+      "destination": "DOWNLOADS"
+    },
+    {
+      "id": "history-groups",
+      "category": "NEW",
+      "title": {
+        "en": "History date groups and search",
+        "id": "Grup tanggal dan pencarian Riwayat"
+      },
+      "description": {
+        "en": "Expandable date sections with counts, progressive loading and direct title search.",
+        "id": "Bagian tanggal yang dapat dibuka dengan jumlah, loading progresif dan pencarian judul langsung."
+      },
+      "destination": null
+    },
+    {
+      "id": "library-groups",
+      "category": "NEW",
+      "title": {
+        "en": "Library Group management",
+        "id": "Pengelolaan Library Group"
+      },
+      "description": {
+        "en": "Add Favorites titles from a dedicated picker, browse updated cover collages and retain active group context during Reader navigation.",
+        "id": "Tambahkan judul Favorit melalui pemilih khusus, jelajahi kolase cover yang diperbarui dan pertahankan konteks grup aktif saat navigasi Reader."
+      },
+      "destination": null
+    },
+    {
+      "id": "bookmarks",
+      "category": "NEW",
+      "title": {
+        "en": "Chapter swipe bookmarks",
+        "id": "Bookmark chapter melalui swipe"
+      },
+      "description": {
+        "en": "Use chapter swipe actions in Details and management while preserving existing Reader bookmarks.",
+        "id": "Gunakan aksi swipe chapter di Details dan pengelolaan dengan mempertahankan bookmark Reader yang sudah ada."
+      },
+      "destination": null
+    },
+    {
+      "id": "continue-position",
+      "category": "NEW",
+      "title": {
+        "en": "Continue Reading position",
+        "id": "Posisi Lanjutkan membaca"
+      },
+      "description": {
+        "en": "Choose the left or right position of Continue Reading; the Settings gear opens Settings directly.",
+        "id": "Pilih posisi kiri atau kanan untuk Lanjutkan membaca; ikon roda gigi Pengaturan membuka Pengaturan langsung."
+      },
+      "destination": "APPEARANCE"
+    },
+    {
+      "id": "compact-covers",
+      "category": "IMPROVED",
+      "title": {
+        "en": "Adaptive compact cover overlays",
+        "id": "Overlay cover ringkas adaptif"
+      },
+      "description": {
+        "en": "Fit unread and status badges to compact cover dimensions while retaining normal cover sizing.",
+        "id": "Sesuaikan badge belum dibaca dan status dengan ukuran cover ringkas sambil mempertahankan ukuran cover normal."
+      },
+      "destination": null
+    },
+    {
+      "id": "group-resume",
+      "category": "IMPROVED",
+      "title": {
+        "en": "Group-specific progress",
+        "id": "Progres sesuai grup"
+      },
+      "description": {
+        "en": "Resume from the most recent scoped reading history and refresh group progress when returning from Reader.",
+        "id": "Lanjutkan dari riwayat baca terbaru sesuai cakupan dan perbarui progres grup setelah kembali dari Reader."
+      },
+      "destination": null
+    },
+    {
+      "id": "viewport",
+      "category": "FIXED",
+      "title": {
+        "en": "Details and History viewport",
+        "id": "Viewport Details dan Riwayat"
+      },
+      "description": {
+        "en": "Keep the last Pages row reachable in the half-expanded Details sheet and History content above the floating navigation.",
+        "id": "Pastikan baris terakhir Pages dapat dijangkau pada panel Details setengah terbuka dan konten Riwayat tidak tertutup navigasi mengambang."
+      },
+      "destination": null
+    },
+    {
+      "id": "landscape-search",
+      "category": "FIXED",
+      "title": {
+        "en": "Library layout and shared search",
+        "id": "Layout pustaka dan pencarian bersama"
+      },
+      "description": {
+        "en": "Stabilize Favourites landscape/category-set grids and shared search ownership, including startup and navigation.",
+        "id": "Stabilkan grid Favourites lanskap/set kategori dan kepemilikan pencarian bersama, termasuk saat startup dan navigasi."
+      },
+      "destination": null
+    },
+    {
+      "id": "verbose-session",
+      "category": "FIXED",
+      "title": {
+        "en": "Explicit verbose recording sessions",
+        "id": "Sesi rekaman verbose eksplisit"
+      },
+      "description": {
+        "en": "Start fresh verbose sessions on activation and isolate session/export transitions.",
+        "id": "Mulai sesi verbose baru saat aktivasi dan pisahkan transisi sesi/ekspor."
+      },
+      "destination": null
+    }
+  ],
+  "popupEntryIds": [
+    "media-tabs",
+    "library-groups",
+    "bookmarks",
+    "continue-position"
+  ]
+}
