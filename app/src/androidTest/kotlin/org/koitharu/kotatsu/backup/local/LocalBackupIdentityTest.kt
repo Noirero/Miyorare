@@ -31,6 +31,7 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.protobuf.ProtoBuf
 import org.koitharu.kotatsu.R
+import org.koitharu.kotatsu.backup.MihonBackupExporter
 import org.koitharu.kotatsu.backup.MihonBackupManager
 import org.koitharu.kotatsu.backup.RestoreWriteState
 import org.koitharu.kotatsu.backup.MihonRestoreTarget
@@ -68,6 +69,7 @@ import org.koitharu.kotatsu.readerjourney.data.ReaderJourneyChapterEntity
 import org.koitharu.kotatsu.settings.sources.catalog.ExtensionStoreRegistry
 import org.koitharu.kotatsu.settings.sources.catalog.RecommendedExtensionRef
 import org.koitharu.kotatsu.settings.sources.catalog.collectRecommendedExtensionRefs
+import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.atomic.AtomicInteger
@@ -159,6 +161,8 @@ class LocalBackupIdentityTest {
 
 	@Inject
 	lateinit var mihonBackupManagerProvider: Provider<MihonBackupManager>
+
+	@Inject lateinit var mihonExporter: Provider<MihonBackupExporter>
 
 	@Inject
 	lateinit var database: MangaDatabase
@@ -792,6 +796,68 @@ class LocalBackupIdentityTest {
 		} finally {
 			File(checkNotNull(seed.path)).delete()
 		}
+	}
+
+	@Test
+	fun mihonExportKeepsNormalFavouritesWithoutPrivateReadingProgress() = runTest {
+		val normal = database.getFavouriteCategoriesDao().insert(category("Public", 1))
+		val privateId = database.getFavouriteCategoriesDao().insert(category("Hidden", 2, FavouriteSpace.PRIVATE))
+		// Normal history, dual favourite with Private history, Private favourite only,
+		// Private history without any membership, and deleted Normal history.
+		for (id in 1L..5L) {
+			val book = manga(id, "Book $id", "/$id").copy(source = "MIHON_$id")
+			database.getMangaDao().upsert(book)
+			database.getChaptersDao().replaceAll(id, (0..1).map { index ->
+				ChapterEntity(10 * id + index, id, "Chapter $index", index.toFloat(), 0, "/$id/$index", null, 1, null, book.source, index)
+			})
+			if (id == 2L) database.getFavouritesDao().upsert(FavouriteEntity(id, normal, 0, false, 1, 0))
+			if (id == 2L || id == 3L) {
+				database.getPrivateFavouritesDao().upsert(PrivateFavouriteEntity(id, privateId, 0, false, 1, 0))
+			}
+			val space = if (id in 2L..4L) FavouriteSpace.PRIVATE else FavouriteSpace.NORMAL
+			database.getHistoryDao().insert(HistoryEntity(id, 1, 100 + id, 10 * id + 1, 7, 0f, .5f,
+				if (id == 5L) 200L else 0L, 2, space.dbValue))
+		}
+		val dao = database.getMangaDao()
+		assertEquals(listOf(1L, 2L), dao.findFirstForMihonExport(10).map { it.manga.id })
+		assertEquals(listOf(2L), dao.findAllForMihonExport(1L, 10).map { it.manga.id })
+		val file = File.createTempFile("history_", ".tachibk", securityContext.cacheDir)
+		try {
+			assertEquals(2, mihonExporter.get().export(Uri.fromFile(file)).exportedCount)
+			val backup = GZIPInputStream(file.inputStream()).use { ProtoBuf.decodeFromByteArray(MihonBackup.serializer(), it.readBytes()) }
+			assertEquals(setOf(1L, 2L), backup.backupSources.map { it.sourceId }.toSet())
+			val reading = backup.backupManga.single { it.source == 1L }
+			assertEquals(101L, reading.history.single().lastRead)
+			assertEquals(7L, reading.chapters.last().lastPageRead)
+			val dual = backup.backupManga.single { it.source == 2L }
+			assertTrue(dual.favorite)
+			assertEquals(listOf(0L), dual.categories)
+			assertTrue(dual.history.isEmpty())
+			assertEquals(0L, dual.lastModifiedAt)
+			assertEquals(2, dual.chapters.size)
+			assertTrue(dual.chapters.all { !it.read && it.lastPageRead == 0L && it.lastModifiedAt == 0L })
+		} finally {
+			file.delete()
+		}
+	}
+
+	@Test
+	fun extensionRecommendationsRequireNormalHistoryOrAnActiveNormalFavourite() = runTest {
+		val dao = database.getMangaDao()
+		val normal = database.getFavouriteCategoriesDao().insert(category("Normal", 1))
+		for (id in 1L..4L) {
+			val source = if (id == 4L) "LN_hidden" else "MIHON_$id"
+			dao.upsert(manga(id, "Book $id", "/$id").copy(source = source))
+			val space = if (id == 1L) FavouriteSpace.NORMAL else FavouriteSpace.PRIVATE
+			database.getHistoryDao().insert(HistoryEntity(id, 1, 2, 1, 0, 0f, .5f, 0, 2, space.dbValue))
+		}
+		database.getFavouritesDao().upsert(FavouriteEntity(2, normal, 0, false, 1, 0))
+		database.getFavouritesDao().upsert(FavouriteEntity(3, normal, 0, false, 1, 2))
+		val sources = dao.findExternalSourcesInLibrary()
+		assertEquals(setOf("MIHON_1", "MIHON_2"), sources.toSet())
+		val index = (1L..3L).associateWith { "fixture.$it" to "Source $it" }
+		val recommended = collectRecommendedExtensionRefs(sources, emptySet(), emptySet(), index)
+		assertEquals(setOf("fixture.1", "fixture.2"), recommended.map { it.packageName }.toSet())
 	}
 
 	@Test
