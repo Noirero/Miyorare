@@ -13,7 +13,6 @@ import org.koitharu.kotatsu.core.ui.list.ListSelectionController
 import org.koitharu.kotatsu.core.util.ext.addMenuProvider
 import org.koitharu.kotatsu.databinding.FragmentListBinding
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
-import org.koitharu.kotatsu.favourites.ui.container.FavouritesContainerFragment
 import org.koitharu.kotatsu.list.ui.MangaListFragment
 import org.koitharu.kotatsu.list.ui.model.ModernCoverContext
 import org.koitharu.kotatsu.list.ui.adapter.MangaListAdapter
@@ -23,16 +22,12 @@ import org.koitharu.kotatsu.list.ui.size.DynamicItemSizeResolver
 class LocalFavouritesListFragment : MangaListFragment() {
 
 	override val viewModel by viewModels<LocalFavouritesListViewModel>()
+	override val isSwipeRefreshEnabled = false
 
 	internal val favouriteSpace: FavouriteSpace
 		get() = viewModel.favouriteSpace
 
 	internal suspend fun categoryRefreshIds() = viewModel.categoryRefreshIds()
-
-	override fun onRefresh() {
-		requireViewBinding().swipeRefreshLayout.isRefreshing = false
-		(parentFragment as? FavouritesContainerFragment)?.requestCategoryRefresh(this) ?: super.onRefresh()
-	}
 
 	override val offersContinueReadingInSelection: Boolean
 		get() = favouriteSpace == FavouriteSpace.NORMAL
@@ -40,7 +35,6 @@ class LocalFavouritesListFragment : MangaListFragment() {
 	override fun onViewBindingCreated(binding: FragmentListBinding, savedInstanceState: Bundle?) {
 		super.onViewBindingCreated(binding, savedInstanceState)
 		binding.recyclerView.isVP2BugWorkaroundEnabled = true
-		(parentFragment as? FavouritesContainerFragment)?.bindCategoryPull(binding)
 		addMenuProvider(object : MenuProvider {
 			override fun onCreateMenu(menu: Menu, menuInflater: MenuInflater) {
 				menuInflater.inflate(R.menu.opt_local_favourites, menu)

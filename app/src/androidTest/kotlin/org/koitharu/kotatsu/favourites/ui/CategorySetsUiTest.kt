@@ -14,6 +14,7 @@ import androidx.recyclerview.widget.RecyclerView
 import androidx.viewpager2.widget.ViewPager2
 import org.koitharu.kotatsu.core.util.ext.findCurrentPagerFragment
 import org.koitharu.kotatsu.core.ui.list.fastscroll.FastScrollRecyclerView
+import org.koitharu.kotatsu.core.ui.widgets.LoadingIndicatorSwipeRefreshLayout
 import android.os.Bundle
 import android.view.WindowManager
 import android.widget.EditText
@@ -1299,6 +1300,56 @@ class CategorySetsUiTest {
 			await { navigation.allOrder(space) == ListSortOrder.ALPHABETIC_REVERSE }
 			assertEquals(ListSortOrder.ALPHABETIC, settings.allFavoritesSortOrder)
 			assertEquals(layout, display.state(space).value)
+		}
+	}
+
+	@Test fun onlyLocalDisablesCategoryPullInNormalAndPrivate() {
+		runBlocking { types.awaitPrivateRestore() }
+		settings.setMiyorareModernPaletteSource(MiyorareModernPaletteSource.MATCH_THEME)
+		settings.isMiyorareCustomBackgroundColorSync = false
+		assertTrue(settings.setMiyorareCustomAccent("#FF0000"))
+		for (space in FavouriteSpace.entries) {
+			val privateSpace = space == FavouriteSpace.PRIVATE
+			settings.setMiyorareThemePreset(if (privateSpace) MiyorareThemePreset.EMERALD else MiyorareThemePreset.CUSTOM)
+			types.setShelfFilter(space, FavouriteShelfFilter.MANGA)
+			if (privateSpace) instrumentation.runOnMainSync { privateSession.unlock() }
+			val intent = if (privateSpace) Intent(context, FavouritesActivity::class.java)
+				.putExtra(EXTRA_FAVOURITE_SPACE, space.dbValue) else Intent(context, MainActivity::class.java)
+			ActivityScenario.launch<FragmentActivity>(intent).use { scenario ->
+				awaitWindowFocus(scenario)
+				containerModel(scenario, space).awaitLocal(FavouriteContentType.MANGA, true)
+				val ordinary = categoryIds.getValue(space).first().first()
+				for (id in listOf(LOCAL_FAVOURITES_CATEGORY_ID, DOWNLOADED_FAVOURITES_CATEGORY_ID, FavouritesListFragment.NO_ID, ordinary)) {
+					await {
+						var ready = false
+						scenario.onActivity { activity ->
+							val host = descendants(activity.supportFragmentManager.fragments)
+								.filterIsInstance<FavouritesContainerFragment>().firstOrNull { it.isResumed } ?: return@onActivity
+							val pager = host.requireView().findViewById<ViewPager2>(R.id.pager)
+							val adapter = pager.adapter as? FavouritesContainerAdapter ?: return@onActivity
+							val index = (0 until adapter.itemCount).firstOrNull { adapter.getItem(it).id == id } ?: return@onActivity
+							if (pager.currentItem != index) {
+								pager.setCurrentItem(index, false)
+								return@onActivity
+							}
+							val page = host.childFragmentManager.findCurrentPagerFragment(pager) ?: return@onActivity
+							if (!page.isResumed || pager.scrollState != ViewPager2.SCROLL_STATE_IDLE) return@onActivity
+							val pull = page.requireView().findViewById<LoadingIndicatorSwipeRefreshLayout>(R.id.swipeRefreshLayout)
+							if (id == LOCAL_FAVOURITES_CATEGORY_ID) {
+								assertEquals(space, (page as LocalFavouritesListFragment).favouriteSpace)
+								assertFalse(page.isSwipeRefreshEnabled)
+								assertFalse(pull.isEnabled)
+								assertNull(pull.categoryPullAllowed)
+								ready = true
+							} else {
+								assertEquals(id, (page as FavouritesListFragment).categoryId)
+								ready = pull.isEnabled && pull.categoryPullAllowed?.invoke() == true
+							}
+						}
+						ready
+					}
+				}
+			}
 		}
 	}
 
