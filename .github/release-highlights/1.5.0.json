@@ -1,0 +1,263 @@
+{
+  "schemaVersion": 1,
+  "version": "1.5.0",
+  "contentId": "miyorare-1.5.0-rc1",
+  "summary": {
+    "en": "Choose what belongs in Normal and Private, refresh a single category and manage files on your device.",
+    "id": "Atur apa saja yang masuk ke ruang Normal dan Private, perbarui satu kategori, dan kelola berkas di perangkatmu."
+  },
+  "entries": [
+    {
+      "id": "category-refresh",
+      "category": "NEW",
+      "title": {
+        "en": "Refresh one category",
+        "id": "Perbarui satu kategori"
+      },
+      "description": {
+        "en": "Check for new chapters, scan existing downloads or do both. Normal and Private can remember different choices.",
+        "id": "Cari bab baru, pindai unduhan yang sudah ada, atau lakukan keduanya. Normal dan Private bisa mengingat pilihan yang berbeda."
+      }
+    },
+    {
+      "id": "shelves",
+      "category": "NEW",
+      "title": {
+        "en": "Choose your shelves",
+        "id": "Pilih rak bacaan"
+      },
+      "description": {
+        "en": "Show manga, novels or both in Favourites. Filter manga by group and choose which details appear on each card.",
+        "id": "Tampilkan manga, novel, atau keduanya di Disukai. Saring manga berdasarkan grup dan pilih informasi yang muncul pada kartu."
+      }
+    },
+    {
+      "id": "download-folders",
+      "category": "NEW",
+      "title": {
+        "en": "Separate download folders",
+        "id": "Pisahkan folder unduhan"
+      },
+      "description": {
+        "en": "Private uses the Normal folder until you choose another one. Choosing a new folder leaves existing files where they are.",
+        "id": "Private memakai folder Normal sampai kamu memilih folder lain. Berkas yang sudah ada tetap di lokasi semula."
+      }
+    },
+    {
+      "id": "feed-review",
+      "category": "NEW",
+      "title": {
+        "en": "Review older Feed items",
+        "id": "Tinjau Feed lama"
+      },
+      "description": {
+        "en": "Choose where older updates and chapter counts belong. You can leave uncertain items unassigned and review them later.",
+        "id": "Tentukan ruang untuk pembaruan dan jumlah bab lama. Jika ragu, biarkan dulu dan tinjau kembali nanti."
+      }
+    },
+    {
+      "id": "local-files",
+      "category": "NEW",
+      "title": {
+        "en": "Manage local files",
+        "id": "Kelola berkas lokal"
+      },
+      "description": {
+        "en": "Browse folders, move or copy files and find large files on your phone or SD card. Full file management requires shared storage access.",
+        "id": "Telusuri folder, pindahkan atau salin berkas, dan temukan berkas besar di ponsel atau kartu SD. Akses penyimpanan bersama diperlukan untuk memakai semua alat."
+      }
+    },
+    {
+      "id": "surface-styles",
+      "category": "NEW",
+      "title": {
+        "en": "Customize Modern surfaces",
+        "id": "Atur gaya permukaan Modern"
+      },
+      "description": {
+        "en": "Preview different finishes for navigation, search and dialogs. Use Economy mode to turn off blur or Reduce Motion to limit effects.",
+        "id": "Pratinjau gaya navigasi, pencarian, dan dialog. Gunakan mode hemat untuk mematikan efek buram atau kurangi gerakan untuk membatasi efek."
+      },
+      "destination": "APPEARANCE"
+    },
+    {
+      "id": "navigation",
+      "category": "NEW",
+      "title": {
+        "en": "Choose a bottom bar layout",
+        "id": "Pilih model navigasi bawah"
+      },
+      "description": {
+        "en": "In the Normal space with Modern enabled, keep the legacy bar or place labels beside or below the icons.",
+        "id": "Di ruang Normal dengan tampilan Modern, gunakan bilah lama atau letakkan label di samping atau di bawah ikon."
+      },
+      "destination": "NAVIGATION_CONFIGURATION"
+    },
+    {
+      "id": "download-progress",
+      "category": "NEW",
+      "title": {
+        "en": "Follow downloads while browsing",
+        "id": "Pantau unduhan sambil menjelajah"
+      },
+      "description": {
+        "en": "Turn on the floating indicator to see progress without leaving the current screen. Tap it to open Downloads.",
+        "id": "Aktifkan indikator melayang untuk melihat progres tanpa meninggalkan layar yang sedang dibuka. Ketuk indikator untuk membuka Unduhan."
+      }
+    },
+    {
+      "id": "drive",
+      "category": "IMPROVED",
+      "title": {
+        "en": "Update every device before syncing",
+        "id": "Perbarui semua perangkat sebelum sinkronisasi"
+      },
+      "description": {
+        "en": "Back up your data before updating. Drive sync now uses schema 7. Older versions cannot continue syncing from new snapshots. Drive sign-in requires Google Play services. Update all your devices before you resume syncing. The Room database moves to version 60. The app keeps a pre-migration recovery copy with no automatic cleanup.",
+        "id": "Cadangkan data sebelum memperbarui aplikasi. Sinkronisasi Drive kini memakai skema 7. Versi lama tidak bisa melanjutkan sinkronisasi dari snapshot baru. Masuk ke Drive memerlukan Layanan Google Play. Perbarui aplikasi di semua perangkat sebelum melanjutkan sinkronisasi. Basis data Room naik ke versi 60. Aplikasi menyimpan salinan pemulihan sebelum migrasi. Salinan ini belum dihapus secara otomatis."
+      },
+      "destination": "BACKUP_RESTORE"
+    },
+    {
+      "id": "private-restore",
+      "category": "IMPROVED",
+      "title": {
+        "en": "Restore Private separately",
+        "id": "Pulihkan Private secara terpisah"
+      },
+      "description": {
+        "en": "Restore Private categories, titles and groups from a ZIP and follow each stage. Cancelling keeps batches already saved.",
+        "id": "Pulihkan kategori, judul, dan grup Private dari ZIP dan pantau setiap tahapnya. Jika dibatalkan, data yang sudah tersimpan tetap ada."
+      }
+    },
+    {
+      "id": "reading-spaces",
+      "category": "IMPROVED",
+      "title": {
+        "en": "Keep reading activity separate",
+        "id": "Pisahkan aktivitas membaca"
+      },
+      "description": {
+        "en": "Reading in Private no longer adds XP to your Normal Journey or uses up Normal reread awards. Feed updates and counts stay in their own space.",
+        "id": "Membaca di Private tidak lagi menambah XP Journey Normal atau mengurangi jatah XP baca ulang Normal. Pembaruan dan jumlah bab di Feed mengikuti ruang masing-masing."
+      }
+    },
+    {
+      "id": "journey-backup",
+      "category": "IMPROVED",
+      "title": {
+        "en": "Choose when to include older XP",
+        "id": "Pilih kapan XP lama ikut dicadangkan"
+      },
+      "description": {
+        "en": "Include older Journey records for one ZIP at a time. Keep that file private because chapter IDs, dates and reread counts may reveal Private activity.",
+        "id": "Sertakan catatan Journey lama untuk satu ZIP saja setiap kali mencadangkan. Jaga kerahasiaan berkas itu karena ID bab, tanggal, dan jumlah baca ulang bisa mengungkap aktivitas Private."
+      },
+      "destination": "BACKUP_RESTORE"
+    },
+    {
+      "id": "appearance",
+      "category": "IMPROVED",
+      "title": {
+        "en": "Try new colors and a new opening animation",
+        "id": "Coba warna dan animasi pembuka baru"
+      },
+      "description": {
+        "en": "Choose Monochrome, Blood Eclipse or Ocean Trench. The new Mekar animation clears the flower before revealing your first screen.",
+        "id": "Pilih Monokrom, Gerhana Darah, atau Palung Samudra. Pada animasi pembuka Mekar, bunga menghilang sebelum layar pertama muncul."
+      },
+      "destination": "APPEARANCE"
+    },
+    {
+      "id": "discord",
+      "category": "IMPROVED",
+      "title": {
+        "en": "Control what Discord shows",
+        "id": "Atur apa yang tampil di Discord"
+      },
+      "description": {
+        "en": "Connect through a compatible Discord app. Preview your reading status, hide sources or categories and pause sharing for an hour.",
+        "id": "Hubungkan lewat aplikasi Discord yang kompatibel. Pratinjau status bacaan, sembunyikan sumber atau kategori, dan jeda berbagi selama satu jam."
+      }
+    },
+    {
+      "id": "translation",
+      "category": "IMPROVED",
+      "title": {
+        "en": "Check the translation connection",
+        "id": "Periksa koneksi penerjemah"
+      },
+      "description": {
+        "en": "Check access to the model list before translating a novel. Messages now distinguish rejected keys, quota limits and incomplete replies. The connection check does not translate text.",
+        "id": "Periksa akses ke daftar model sebelum menerjemahkan novel. Pesan kini membedakan kunci ditolak, batas kuota, dan jawaban terpotong. Uji koneksi tidak menerjemahkan teks."
+      }
+    },
+    {
+      "id": "restore-read",
+      "category": "FIXED",
+      "title": {
+        "en": "Keep chapter read status",
+        "id": "Pertahankan status baca bab"
+      },
+      "description": {
+        "en": "Exporting and restoring a .tachibk backup now preserves which manga chapters you marked as read or unread.",
+        "id": "Ekspor dan pemulihan cadangan .tachibk kini mempertahankan penanda bab manga yang sudah atau belum dibaca."
+      }
+    },
+    {
+      "id": "private-history",
+      "category": "FIXED",
+      "title": {
+        "en": "Keep history changes in the right space",
+        "id": "Ubah riwayat di ruang yang sesuai"
+      },
+      "description": {
+        "en": "Removing history or marking chapters as read in one space no longer changes the other space’s reading history for the same title.",
+        "id": "Menghapus riwayat atau menandai bab sebagai dibaca di satu ruang tidak lagi mengubah riwayat bacaan judul yang sama di ruang lain."
+      }
+    },
+    {
+      "id": "catalog",
+      "category": "FIXED",
+      "title": {
+        "en": "Keep your place in the catalog",
+        "id": "Pertahankan posisi di katalog"
+      },
+      "description": {
+        "en": "Download badges can update without making the chapter list flicker. If a catalog page fails to load, retry it without skipping ahead.",
+        "id": "Status unduhan bisa berubah tanpa membuat daftar bab berkedip. Jika halaman katalog gagal dimuat, coba lagi tanpa melewati halaman itu."
+      }
+    },
+    {
+      "id": "storage",
+      "category": "FIXED",
+      "title": {
+        "en": "Protect unavailable downloads",
+        "id": "Jaga unduhan saat penyimpanan tidak tersedia"
+      },
+      "description": {
+        "en": "When a download folder is unavailable, maintenance avoids treating its files as deleted. New downloads stay assigned to the selected space.",
+        "id": "Saat folder unduhan tidak tersedia, pemeliharaan tidak menganggap berkas di dalamnya sudah dihapus. Unduhan baru tetap mengikuti ruang yang dipilih."
+      }
+    },
+    {
+      "id": "groups",
+      "category": "FIXED",
+      "title": {
+        "en": "Open the intended item",
+        "id": "Buka pilihan yang tepat"
+      },
+      "description": {
+        "en": "On group cards with multiple covers, tap a member cover to open its title or the group name to open the group. Groups now load more consistently across page boundaries.",
+        "id": "Pada kartu grup dengan beberapa sampul, ketuk sampul untuk membuka judulnya atau nama grup untuk membuka grup. Daftar grup kini dimuat lebih konsisten saat berganti halaman."
+      }
+    }
+  ],
+  "popupEntryIds": [
+    "drive",
+    "category-refresh",
+    "private-restore",
+    "local-files",
+    "surface-styles"
+  ]
+}
