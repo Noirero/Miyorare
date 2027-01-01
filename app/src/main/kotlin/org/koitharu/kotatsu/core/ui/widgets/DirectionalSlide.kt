@@ -8,6 +8,7 @@ import android.view.animation.DecelerateInterpolator
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.prefs.ScreenTransition
 import org.koitharu.kotatsu.core.util.ext.isAnimationsEnabled
+import org.koitharu.kotatsu.core.util.ext.isPowerSaveMode
 
 internal object DirectionalSlide {
 	fun direction(from: Int, to: Int, rtl: Boolean = false): Int {
@@ -16,6 +17,8 @@ internal object DirectionalSlide {
 		return if (rtl) -sign else sign
 	}
 
+	fun durationResource(effect: ScreenTransition) =
+		if (effect == ScreenTransition.CUBE_3D) R.integer.navigation_cube_duration else R.integer.navigation_slide_duration
 }
 
 /**
@@ -58,13 +61,13 @@ internal class DirectionalSlidePresentation {
 		if (outgoing === incoming) { incoming.visibility = View.VISIBLE; return }
 		incoming.visibility = View.VISIBLE
 		val width = (outgoing.parent as? View)?.width?.takeIf { it > 0 } ?: outgoing.width
-		if (direction == 0 || width <= 0 || !outgoing.context.isAnimationsEnabled) {
+		if (direction == 0 || width <= 0 || !outgoing.context.isAnimationsEnabled || outgoing.context.isPowerSaveMode()) {
 			outgoing.visibility = outgoingAfter
 			return
 		}
 		val distance = direction * width.toFloat()
 		val pair = pairState(outgoing, incoming, outgoingAfter, distance, effect, tap = true)
-		animate(pair, 0f, distance, outgoing.resources.getInteger(R.integer.navigation_slide_duration).toLong())
+		animate(pair, 0f, distance, outgoing.resources.getInteger(DirectionalSlide.durationResource(effect)).toLong())
 	}
 
 	/** Snapshot visual offsets before the delegate restores views and commits a valid target. */
@@ -79,12 +82,12 @@ internal class DirectionalSlidePresentation {
 		val incoming = handoff.incoming
 		if (!outgoing.isAttachedToWindow || !incoming.isAttachedToWindow ||
 			outgoing.parent !== incoming.parent || outgoing.visibility == View.VISIBLE ||
-			!incoming.context.isAnimationsEnabled || handoff.distance == 0f
+			!incoming.context.isAnimationsEnabled || incoming.context.isPowerSaveMode() || handoff.distance == 0f
 		) return
 		val fraction = kotlin.math.abs(handoff.incomingOffset / handoff.distance).coerceIn(0f, 1f)
 		if (fraction <= 0.01f) return
 		val pair = pairState(outgoing, incoming, outgoing.visibility, handoff.distance, handoff.effect)
-		val duration = (outgoing.resources.getInteger(R.integer.navigation_slide_duration) * fraction).toLong().coerceAtLeast(1L)
+		val duration = (outgoing.resources.getInteger(DirectionalSlide.durationResource(handoff.effect)) * fraction).toLong().coerceAtLeast(1L)
 		animate(pair, handoff.outgoingOffset, handoff.incomingOffset, duration)
 	}
 

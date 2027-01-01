@@ -5,20 +5,38 @@ import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import org.koitharu.kotatsu.R
@@ -26,11 +44,13 @@ import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.prefs.NavigationMotion
 import org.koitharu.kotatsu.core.prefs.NavigationTransitionPreferences
 import org.koitharu.kotatsu.core.prefs.ScreenTransition
+import org.koitharu.kotatsu.core.util.ext.HapticEffect
+import org.koitharu.kotatsu.core.util.ext.rememberHapticEffect
 import org.koitharu.kotatsu.settings.compose.ActionSettingsItem
 import org.koitharu.kotatsu.settings.compose.BaseComposeSettingsFragment
-import org.koitharu.kotatsu.settings.compose.ListSettingsItem
 import org.koitharu.kotatsu.settings.compose.MiyorareSettingsTheme
 import org.koitharu.kotatsu.settings.compose.SettingsGroup
+import org.koitharu.kotatsu.settings.compose.SettingsItem
 import org.koitharu.kotatsu.settings.compose.SettingsScaffold
 import org.koitharu.kotatsu.settings.compose.rememberBooleanPref
 import org.koitharu.kotatsu.settings.compose.explicitNavLayout
@@ -80,40 +100,22 @@ class NavigationTransitionSettingsFragment : BaseComposeSettingsFragment(R.strin
 						item {
 							SettingsGroup {
 								item { pos ->
-									ListSettingsItem(
+									NavigationChoice(
 										title = stringResource(R.string.navigation_motion_title),
-										entries = NavigationMotion.entries.map { option ->
-											stringResource(when (option) {
-												NavigationMotion.CLASSIC_GLIDE -> R.string.navigation_motion_classic
-												NavigationMotion.ELASTIC_GLIDE -> R.string.navigation_motion_elastic
-												NavigationMotion.FLUID_LENS -> R.string.navigation_motion_fluid
-												NavigationMotion.REFRACT_GLASS -> R.string.navigation_motion_refract
-											})
-										},
-										entryValues = NavigationMotion.entries.map { it.storedValue },
-										selectedValue = motion.storedValue,
-										onValueChange = { prefs.setMotion(NavigationMotion.parse(it)) },
+										entries = NavigationMotion.entries,
+										selected = motion,
+										label = NavigationMotion::labelRes,
+										onSelect = prefs::setMotion,
 										shape = pos.shape,
 									)
 								}
 								item { pos ->
-									ListSettingsItem(
+									NavigationChoice(
 										title = stringResource(R.string.navigation_screen_transition_title),
-										entries = ScreenTransition.entries.map { effect ->
-											stringResource(when (effect) {
-												ScreenTransition.DIRECTIONAL_SLIDE -> R.string.navigation_transition_directional
-												ScreenTransition.FLIP_3D -> R.string.navigation_transition_flip_3d
-												ScreenTransition.CUBE_3D -> R.string.navigation_transition_cube_3d
-												ScreenTransition.CROSSFADE -> R.string.navigation_transition_crossfade
-												ScreenTransition.ZOOM -> R.string.navigation_transition_zoom
-												ScreenTransition.CARD_STACK -> R.string.navigation_transition_card_stack
-												ScreenTransition.VERTICAL_SLIDE -> R.string.navigation_transition_vertical_slide
-												ScreenTransition.CURTAIN_REVEAL -> R.string.navigation_transition_curtain_reveal
-											})
-										},
-										entryValues = ScreenTransition.entries.map { it.storedValue },
-										selectedValue = transition.storedValue,
-										onValueChange = { prefs.setTransition(ScreenTransition.parse(it)) },
+										entries = ScreenTransition.entries,
+										selected = transition,
+										label = ScreenTransition::labelRes,
+										onSelect = prefs::setTransition,
 										shape = pos.shape,
 									)
 								}
@@ -131,4 +133,70 @@ class NavigationTransitionSettingsFragment : BaseComposeSettingsFragment(R.strin
 				}
 			}
 		}
+}
+
+@Composable
+private fun <T : Enum<T>> NavigationChoice(
+	title: String,
+	entries: List<T>,
+	selected: T,
+	label: (T) -> Int,
+	onSelect: (T) -> Unit,
+	shape: Shape,
+) {
+	var open by remember { mutableStateOf(false) }
+	// Give every name a full line, independent of the length of the current selection.
+	SettingsItem(
+		title = title,
+		shape = shape,
+		onClick = { open = true },
+		contentOverride = {
+			Column(Modifier.fillMaxWidth()) {
+				Text(title, style = MaterialTheme.typography.titleMedium)
+				Text(stringResource(label(selected)), style = MaterialTheme.typography.bodyMedium)
+			}
+		},
+	)
+	if (!open) return
+	val haptic = rememberHapticEffect()
+	AlertDialog(
+		onDismissRequest = { open = false },
+		title = { Text(title) },
+		containerColor = MaterialTheme.colorScheme.surface,
+		textContentColor = MaterialTheme.colorScheme.onSurface,
+		text = {
+			val active = remember { BringIntoViewRequester() }
+			Column(Modifier.verticalScroll(rememberScrollState()).selectableGroup()) {
+				for (entry in entries) {
+					val checked = entry == selected
+					Row(
+						modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+							.then(if (checked) Modifier.bringIntoViewRequester(active) else Modifier)
+							.selectable(selected = checked, role = Role.RadioButton) {
+								haptic(HapticEffect.CONFIRM)
+								onSelect(entry)
+								open = false
+							}
+							.padding(horizontal = 8.dp, vertical = 6.dp),
+						verticalAlignment = Alignment.CenterVertically,
+					) {
+						RadioButton(
+							selected = checked,
+							onClick = null,
+							colors = RadioButtonDefaults.colors(
+								selectedColor = MaterialTheme.colorScheme.primary,
+								unselectedColor = MaterialTheme.colorScheme.onSurfaceVariant,
+							),
+						)
+						Text(stringResource(label(entry)), modifier = Modifier.weight(1f).padding(start = 12.dp),
+							style = MaterialTheme.typography.bodyLarge)
+					}
+				}
+			}
+			LaunchedEffect(selected) { active.bringIntoView() }
+		},
+		confirmButton = {
+			TextButton(onClick = { open = false }) { Text(stringResource(android.R.string.cancel)) }
+		},
+	)
 }

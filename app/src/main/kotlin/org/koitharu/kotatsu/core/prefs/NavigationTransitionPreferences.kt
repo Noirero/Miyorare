@@ -2,13 +2,15 @@ package org.koitharu.kotatsu.core.prefs
 
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.annotation.StringRes
 import androidx.preference.PreferenceManager
+import org.koitharu.kotatsu.R
 
-internal enum class NavigationMotion(val storedValue: String) {
-	CLASSIC_GLIDE("classic_glide"),
-	ELASTIC_GLIDE("elastic_glide"),
-	FLUID_LENS("fluid_lens"),
-	REFRACT_GLASS("refract_glass");
+internal enum class NavigationMotion(val storedValue: String, @StringRes val labelRes: Int) {
+	CLASSIC_GLIDE("classic_glide", R.string.navigation_motion_classic),
+	ELASTIC_GLIDE("elastic_glide", R.string.navigation_motion_elastic),
+	FLUID_LENS("fluid_lens", R.string.navigation_motion_fluid),
+	REFRACT_GLASS("refract_glass", R.string.navigation_motion_refract);
 
 	companion object {
 		fun parse(value: Any?): NavigationMotion =
@@ -16,15 +18,15 @@ internal enum class NavigationMotion(val storedValue: String) {
 	}
 }
 
-internal enum class ScreenTransition(val storedValue: String) {
-	DIRECTIONAL_SLIDE("directional_slide"),
-	FLIP_3D("flip_3d"),
-	CUBE_3D("cube_3d"),
-	CROSSFADE("crossfade"),
-	ZOOM("zoom"),
-	CARD_STACK("card_stack"),
-	VERTICAL_SLIDE("vertical_slide"),
-	CURTAIN_REVEAL("curtain_reveal");
+internal enum class ScreenTransition(val storedValue: String, @StringRes val labelRes: Int) {
+	DIRECTIONAL_SLIDE("directional_slide", R.string.navigation_transition_directional),
+	FLIP_3D("flip_3d", R.string.navigation_transition_flip_3d),
+	CUBE_3D("cube_3d", R.string.navigation_transition_cube_3d),
+	CROSSFADE("crossfade", R.string.navigation_transition_crossfade),
+	ZOOM("zoom", R.string.navigation_transition_zoom),
+	CARD_STACK("card_stack", R.string.navigation_transition_card_stack),
+	VERTICAL_SLIDE("vertical_slide", R.string.navigation_transition_vertical_slide),
+	CURTAIN_REVEAL("curtain_reveal", R.string.navigation_transition_curtain_reveal);
 
 	companion object {
 		fun parse(value: Any?): ScreenTransition =
