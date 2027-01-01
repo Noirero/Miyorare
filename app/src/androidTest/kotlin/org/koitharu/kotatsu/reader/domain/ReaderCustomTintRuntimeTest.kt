@@ -8,6 +8,12 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.os.Build
+import android.text.Layout
+import android.text.SpannableString
+import android.text.StaticLayout
+import android.text.TextPaint
+import android.text.style.ForegroundColorSpan
+import android.text.style.LeadingMarginSpan
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -16,6 +22,7 @@ import android.widget.ImageView
 import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.appcompat.view.ContextThemeWrapper
+import androidx.core.graphics.ColorUtils
 import androidx.core.view.ancestors
 import androidx.core.view.descendants
 import androidx.core.view.doOnNextLayout
@@ -48,14 +55,18 @@ import org.koitharu.kotatsu.core.prefs.MiyorareModernPaletteSource
 import org.koitharu.kotatsu.core.prefs.MiyorareThemePreset
 import org.koitharu.kotatsu.core.ui.actionText
 import org.koitharu.kotatsu.core.ui.miyorareViewPaletteFromPreferences
+import org.koitharu.kotatsu.core.ui.readableActionText
 import org.koitharu.kotatsu.databinding.ItemPageBinding
 import org.koitharu.kotatsu.databinding.LayoutPageInfoBinding
+import org.koitharu.kotatsu.reader.ui.epub.styleBilingualPairs
 import org.koitharu.kotatsu.reader.ui.epub.translation.NovelAiProvider
 import org.koitharu.kotatsu.reader.ui.epub.translation.NovelAiTranslationConfiguration
 import org.koitharu.kotatsu.reader.ui.epub.translation.NovelAutoTranslationMode
 import org.koitharu.kotatsu.reader.ui.epub.translation.NovelTranslationDialogController
 import org.koitharu.kotatsu.reader.ui.epub.translation.NovelTranslationDisplayMode
+import org.koitharu.kotatsu.reader.ui.epub.translation.NovelTranslationDisplaySegment
 import org.koitharu.kotatsu.reader.ui.epub.translation.NovelTranslationEngineKind
+import org.koitharu.kotatsu.reader.ui.epub.translation.NovelTranslationProjection
 import org.koitharu.kotatsu.reader.ui.epub.translation.NovelTranslationSecrets
 import org.koitharu.kotatsu.reader.ui.epub.translation.NovelTranslationSelection
 import org.koitharu.kotatsu.reader.ui.epub.translation.NovelTranslationSettings
@@ -80,6 +91,79 @@ class ReaderCustomTintRuntimeTest {
 
     @After fun cleanup() {
         context.deleteDatabase(name)
+    }
+
+    @Test fun bilingualMarkersFollowCustomRedAndEmeraldInBothDirections() {
+        withTranslationSheet { host, _, preset ->
+            val themed = host.requireContext()
+            val palette = checkNotNull(themed.miyorareViewPaletteFromPreferences())
+            assertEquals(preset, palette.preset)
+            val density = themed.resources.displayMetrics.density
+            val source = "First\nSecond"
+            val segments = listOf(
+                NovelTranslationDisplaySegment(0, 5, "Teks terjemahan panjang ".repeat(4)),
+                NovelTranslationDisplaySegment(6, source.length, "هذا نص مترجم طويل ".repeat(4)),
+            )
+            val pairs = NovelTranslationProjection.bilingualPairRanges(source.length, segments)
+            val display = NovelTranslationProjection.displayText(source, segments, NovelTranslationDisplayMode.BILINGUAL)
+            for (background in listOf(Color.WHITE, Color.BLACK)) {
+                val foreground = if (background == Color.WHITE) Color.BLACK else Color.WHITE
+                val accent = readableActionText(palette.primary, foreground, background)
+                assertTrue(ColorUtils.calculateContrast(accent, background) >= 4.5)
+                val text = SpannableString(display)
+                text.styleBilingualPairs(themed, pairs, 0, foreground, background)
+                assertEquals(display, text.toString())
+                val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 32f * density }
+                val width = (240 * density).toInt()
+                fun layoutOf(value: SpannableString) =
+                    StaticLayout.Builder.obtain(value, 0, value.length, paint, width).build()
+                val layout = layoutOf(text)
+                val image = Bitmap.createBitmap(width, layout.height, Bitmap.Config.ARGB_8888)
+                image.eraseColor(background)
+                layout.draw(Canvas(image))
+                for ((index, pair) in pairs.withIndex()) {
+                    val start = pair.translationStart
+                    val end = pair.translationEnd
+                    val line = layout.getLineForOffset(start)
+                    val rtl = index == 1
+                    assertEquals(if (rtl) Layout.DIR_RIGHT_TO_LEFT else Layout.DIR_LEFT_TO_RIGHT,
+                        layout.getParagraphDirection(line))
+                    val margins = LeadingMarginSpan::class.java
+                    val colors = ForegroundColorSpan::class.java
+                    assertTrue(text.getSpans(pair.originalStart, pair.originalEnd, margins).isEmpty())
+                    assertEquals(ColorUtils.blendARGB(foreground, background, 0.22f),
+                        text.getSpans(pair.originalStart, pair.originalEnd, colors).single().foregroundColor)
+                    assertEquals(foreground, text.getSpans(start, end, colors).single().foregroundColor)
+                    val marker = text.getSpans(start, end, margins).single()
+                    assertEquals(start, text.getSpanStart(marker))
+                    assertEquals(end, text.getSpanEnd(marker))
+                    val last = layout.getLineForOffset(end - 1)
+                    assertTrue(last > line)
+                    for (row in line..last) {
+                        val gutter = if (rtl) width - layout.getParagraphRight(row) else layout.getParagraphLeft(row)
+                        assertTrue(gutter > 2 * density)
+                        val x = if (rtl) width - 1 - density.toInt() else density.toInt()
+                        val y = layout.getLineBaseline(row) - (paint.textSize * 0.4f).toInt()
+                        assertEquals("marker at $preset row $row", if (row == line) accent else background, image.getPixel(x, y))
+                    }
+                    val offset = layout.getLineStart(line + 1)
+                    val page = SpannableString(display.substring(offset, end))
+                    page.styleBilingualPairs(themed, pairs, offset, foreground, background)
+                    assertEquals(0, page.getSpanStart(page.getSpans(0, page.length, margins).single()))
+                    assertEquals(display.substring(offset, end), page.toString())
+                }
+                image.recycle()
+                // Compare with identical wrapping but no extra spacing after the first pair.
+                val first = pairs.first()
+                val span = text.getSpans(first.translationStart, first.translationEnd, LeadingMarginSpan::class.java).single()
+                text.removeSpan(span)
+                text.setSpan(LeadingMarginSpan.Standard(span.getLeadingMargin(true)), first.translationStart,
+                    first.translationEnd, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                val reference = layoutOf(text)
+                val next = layout.getLineForOffset(pairs.last().originalStart)
+                assertEquals((4 * density + 0.5f).toInt(), layout.getLineTop(next) - reference.getLineTop(next))
+            }
+        }
     }
 
     @SdkSuppress(minSdkVersion = 29)

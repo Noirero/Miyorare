@@ -2041,54 +2041,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			sourceTextLength(chapter), translationDisplaySegments(chapter.id),
 		)
 		if (pairs.isEmpty()) return
-		val subdued = ColorUtils.blendARGB(foregroundColor, backgroundColor, 0.22f)
-		val accent = requireContext().getThemeColor(androidx.appcompat.R.attr.colorPrimary, foregroundColor)
-		val density = resources.displayMetrics.density
-		pairs.forEach { pair ->
-			val originalStart = (pair.originalStart - displayStart).coerceIn(0, text.length)
-			val originalEnd = (pair.originalEnd - displayStart).coerceIn(0, text.length)
-			if (originalStart < originalEnd) {
-				text.setSpan(ForegroundColorSpan(subdued), originalStart, originalEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-				text.setSpan(RelativeSizeSpan(0.95f), originalStart, originalEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-			}
-			val translationStart = (pair.translationStart - displayStart).coerceIn(0, text.length)
-			val translationEnd = (pair.translationEnd - displayStart).coerceIn(0, text.length)
-			if (translationStart < translationEnd) {
-				text.setSpan(ForegroundColorSpan(foregroundColor), translationStart, translationEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-				// Each decorated range needs its own span instance: setSpan moves an existing one.
-				text.setSpan(
-					BilingualAccentLineSpan(
-						color = accent,
-						widthPx = 2f * density,
-						insetPx = 8f * density,
-						rightAligned = isRtlPagedMode || effectiveTextAlign == "right" || effectiveTextAlign == "end",
-					),
-					translationStart, translationEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
-				)
-			}
-		}
-	}
-
-	/** Purely decorative gutter stroke; does not change text layout or offset mapping. */
-	private class BilingualAccentLineSpan(
-		private val color: Int,
-		private val widthPx: Float,
-		private val insetPx: Float,
-		private val rightAligned: Boolean,
-	) : LineBackgroundSpan {
-		override fun drawBackground(
-			c: Canvas, p: Paint, left: Int, right: Int, top: Int, baseline: Int, bottom: Int,
-			text: CharSequence, start: Int, end: Int, lineNumber: Int,
-		) {
-			val oldColor = p.color
-			val oldStyle = p.style
-			p.color = color
-			p.style = Paint.Style.FILL
-			val x = if (rightAligned) right + insetPx else left - insetPx - widthPx
-			c.drawRoundRect(x, top.toFloat(), x + widthPx, bottom.toFloat(), widthPx / 2f, widthPx / 2f, p)
-			p.color = oldColor
-			p.style = oldStyle
-		}
+		text.styleBilingualPairs(requireContext(), pairs, displayStart, foregroundColor, backgroundColor)
 	}
 
 	private fun applyParagraphSpacing(text: Spannable, source: CharSequence, displayStart: Int) {
@@ -2882,7 +2835,9 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 			while (visibleEnd > lineStart && text[visibleEnd - 1].isWhitespace()) visibleEnd--
 			val spaces = (lineStart until visibleEnd).count { text[it] == ' ' }
 			if (spaces == 0) return horizontal
-			val extraPerSpace = (textLayout.width - paint.measureText(text, lineStart, visibleEnd)) / spaces
+			val margin = (text as? Spanned)?.getSpans(lineStart, visibleEnd, TranslationMarker::class.java)
+				?.firstOrNull()?.getLeadingMargin(false) ?: 0
+			val extraPerSpace = (textLayout.width - margin - paint.measureText(text, lineStart, visibleEnd)) / spaces
 			val spacesBefore = (lineStart until offset.coerceAtMost(visibleEnd)).count { text[it] == ' ' }
 			return horizontal + textLayout.getParagraphDirection(line) * extraPerSpace * spacesBefore
 		}
