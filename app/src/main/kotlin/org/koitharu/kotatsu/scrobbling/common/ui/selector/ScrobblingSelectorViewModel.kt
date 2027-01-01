@@ -28,6 +28,7 @@ import org.koitharu.kotatsu.core.util.ext.printStackTraceDebug
 import org.koitharu.kotatsu.core.util.ext.require
 import org.koitharu.kotatsu.core.util.ext.requireValue
 import org.koitharu.kotatsu.history.data.HistoryRepository
+import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.list.domain.ReadingProgress
 import org.koitharu.kotatsu.list.ui.model.ListModel
 import org.koitharu.kotatsu.list.ui.model.LoadingFooter
@@ -52,7 +53,7 @@ class ScrobblingSelectorViewModel internal constructor(
 	private val database: MangaDatabase,
 ) : BaseViewModel() {
 	@Inject constructor(savedStateHandle: SavedStateHandle, scrobblers: Set<@JvmSuppressWildcards Scrobbler>, historyRepository: HistoryRepository, database: MangaDatabase) :
-		this(savedStateHandle, scrobblers, historyRepository::getOne, database)
+		this(savedStateHandle, scrobblers, { historyRepository.getOne(it, FavouriteSpace.NORMAL) }, database)
 
 	val manga = savedStateHandle.require<ParcelableManga>(AppRouter.KEY_MANGA).manga
 
@@ -194,7 +195,10 @@ class ScrobblingSelectorViewModel internal constructor(
 				onClose.call(Unit)
 				return@launchLoadingJob
 			}
-			val history = readHistory(manga)
+			val dao = database.getMangaDao()
+			val history = if (dao.blocksPersonalData(manga.id)) null else {
+				readHistory(manga)?.takeUnless { dao.blocksPersonalData(manga.id) }
+			}
 			if (isPrivateOnly()) {
 				onClose.call(Unit)
 				return@launchLoadingJob
@@ -211,7 +215,7 @@ class ScrobblingSelectorViewModel internal constructor(
 			}
 			// A tracker that is already ahead of local history keeps its count; progress sync pulls it
 			// back into the app instead of the app pushing it backwards.
-			if (history != null && canPushProgress && !isPrivateOnly()) {
+			if (history != null && canPushProgress && !dao.blocksPersonalData(manga.id)) {
 				if (mangaUpdates != null && edit != null) {
 					mangaUpdates.scrobble(edit, manga, history.chapterId)
 				} else service.scrobble(

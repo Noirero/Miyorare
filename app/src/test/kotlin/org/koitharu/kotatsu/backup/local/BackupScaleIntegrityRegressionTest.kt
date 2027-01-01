@@ -226,7 +226,7 @@ class BackupScaleIntegrityRegressionTest {
 		assertTrue(dumpPrefs.contains("prefsDao.findAllForBackup(it,BACKUP_DB_BATCH_SIZE)"))
 		assertFalse(dumpPrefs.contains("getOverrides()"))
 		assertTrue(restorePrefs.contains("if(item.prefs.coverData!=null)"))
-		assertTrue(restorePrefs.contains("restoreMangaPrefsBatch(listOf(item),restoredMangaIds)"))
+		assertTrue(restorePrefs.contains("restoreMangaPrefsBatch(listOf(item),restoredMangaIds,diagnostics)"))
 		assertTrue(cover.contains("MAX_COVER_BYTES=8*1024*1024"))
 		assertTrue(cover.contains("readBytesLimited(MAX_COVER_BYTES)"))
 		assertTrue(cover.contains("coverData.length<=MAX_BASE64_CHARS"))

@@ -39,6 +39,7 @@ data class SyncUiState(
 	val isDeletionSyncDisabled: Boolean = true,
 	val enabledContent: Set<String> = SyncContent.DEFAULT,
 	val lastSyncTimestamp: Long = 0L,
+	val skippedPersonalData: Boolean = false,
 	val lastError: String? = null,
 )
 
@@ -174,7 +175,9 @@ class SyncSettingsViewModel @Inject constructor(
 		when (val result = repository.sync()) {
 			SyncResult.Success -> {
 				syncSettings.isAuthorizationRequired = false
-				events.call(SyncEvent.Message(R.string.sync_completed))
+				events.call(SyncEvent.Message(if (syncSettings.lastSyncSkippedPersonalData) {
+					R.string.sync_completed_with_skips
+				} else R.string.sync_completed))
 			}
 			SyncResult.SignInRequired -> {
 				syncSettings.isAuthorizationRequired = true
@@ -275,6 +278,7 @@ class SyncSettingsViewModel @Inject constructor(
 			isDeletionSyncDisabled = syncSettings.isDeletionSyncDisabled,
 			enabledContent = syncSettings.enabledContent,
 			lastSyncTimestamp = syncSettings.lastSyncTimestamp,
+			skippedPersonalData = syncSettings.lastSyncSkippedPersonalData,
 			lastError = syncSettings.lastSyncError,
 		)
 	}

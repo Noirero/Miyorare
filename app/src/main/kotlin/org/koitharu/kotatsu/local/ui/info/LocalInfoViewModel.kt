@@ -13,6 +13,8 @@ import org.koitharu.kotatsu.core.util.ext.call
 import org.koitharu.kotatsu.core.util.ext.computeSize
 import org.koitharu.kotatsu.core.util.ext.require
 import org.koitharu.kotatsu.core.util.ext.toFileOrNull
+import org.koitharu.kotatsu.favourites.data.EXTRA_FAVOURITE_SPACE
+import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.local.data.LocalMangaRepository
 import org.koitharu.kotatsu.local.data.LocalStorageManager
 import org.koitharu.kotatsu.local.domain.DeleteReadChaptersUseCase
@@ -28,6 +30,7 @@ class LocalInfoViewModel @Inject constructor(
 ) : BaseViewModel() {
 
 	private val manga = savedStateHandle.require<ParcelableManga>(AppRouter.KEY_MANGA).manga
+	private val space = FavouriteSpace.entries.firstOrNull { it.dbValue == savedStateHandle.get<Int>(EXTRA_FAVOURITE_SPACE) }
 
 	val isSmartLocal = manga.url.toUri().scheme == org.koitharu.kotatsu.local.library.LOCAL_LIBRARY_SCHEME
 	val indexedBook = MutableStateFlow<org.koitharu.kotatsu.local.library.LocalBook?>(null)
@@ -55,11 +58,12 @@ class LocalInfoViewModel @Inject constructor(
 
 	fun cleanup() {
 		if (isSmartLocal) return
+		val activeSpace = space ?: return
 		launchJob(Dispatchers.Default) {
 			try {
 				isCleaningUp.value = true
 				val oldSize = size.value
-				val chaptersCount = deleteReadChaptersUseCase.invoke(manga)
+				val chaptersCount = deleteReadChaptersUseCase(manga, activeSpace)
 				computeSize().join()
 				val newSize = size.value
 				onCleanedUp.call(chaptersCount to oldSize - newSize)
@@ -77,7 +81,8 @@ class LocalInfoViewModel @Inject constructor(
 			size.value = book.size
 			return@launchLoadingJob
 		}
-		val file = manga.url.toUri().toFileOrNull() ?: localMangaRepository.findSavedManga(manga)?.file
+		val activeSpace = space ?: return@launchLoadingJob
+		val file = manga.url.toUri().toFileOrNull() ?: localMangaRepository.findSavedManga(manga, activeSpace)?.file
 		requireNotNull(file)
 		path.value = file.path
 		size.value = file.computeSize()

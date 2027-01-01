@@ -56,9 +56,10 @@ class PeriodicalBackupWorker @AssistedInject constructor(
 	override suspend fun doWork(): Result {
 		trySetForeground()
 		val outputUri: Uri
+		val skipped: Boolean
 		val tempFile = BackupUtils.createTempFile(applicationContext)
 		try {
-			ZipOutputStream(BufferedOutputStream(tempFile.outputStream(), 64 * 1024)).use { output ->
+			skipped = ZipOutputStream(BufferedOutputStream(tempFile.outputStream(), 64 * 1024)).use { output ->
 				repository.createBackup(output, MutableStateFlow(Progress.INDETERMINATE))
 			}
 			outputUri = externalBackupStorage.put(tempFile)
@@ -73,7 +74,7 @@ class PeriodicalBackupWorker @AssistedInject constructor(
 		}
 		tempFile.delete()
 		val retention = externalBackupStorage.trim(settings.periodicalBackupMaxCount, outputUri)
-		postCompletionNotification(outputUri, retention)
+		postCompletionNotification(outputUri, retention, skipped)
 		return Result.success()
 	}
 
@@ -105,13 +106,15 @@ class PeriodicalBackupWorker @AssistedInject constructor(
 			.build()
 	}
 
-	private fun postCompletionNotification(uri: Uri, retention: BackupRetention) {
+	private fun postCompletionNotification(uri: Uri, retention: BackupRetention, skipped: Boolean) {
 		if (!applicationContext.checkNotificationPermission(BaseBackupRestoreService.CHANNEL_ID)) return
-		val message = when (retention) {
+		val detail = when (retention) {
 			BackupRetention.COMPLETE -> uri.lastPathSegment
 			BackupRetention.INCOMPLETE -> applicationContext.getString(R.string.backup_cleanup_incomplete)
 			BackupRetention.UNVERIFIED -> applicationContext.getString(R.string.backup_cleanup_unverified)
 		}
+		val message = if (skipped) listOfNotNull(applicationContext.getString(R.string.personal_data_skipped), detail)
+			.joinToString("\n") else detail
 		val notification = NotificationCompat.Builder(applicationContext, BaseBackupRestoreService.CHANNEL_ID)
 			.setContentTitle(applicationContext.getString(R.string.backup_saved))
 			.setContentText(message)

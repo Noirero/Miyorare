@@ -159,6 +159,30 @@ abstract class MangaDao {
 	)
 	abstract suspend fun privateOnlyExportIds(): List<Long>
 
+	@Query(PERSONAL_BLOCKED_IDS)
+	abstract suspend fun personalBlockedIds(): List<Long>
+
+	@Query("SELECT manga_id FROM manga AS item WHERE manga_id IN (:ids) AND $NORMAL_EVIDENCE")
+	abstract suspend fun normalEvidence(ids: List<Long>): List<Long>
+
+	@Query("SELECT NOT $NORMAL_PERSONAL_OWNER FROM (SELECT :id AS manga_id) AS item")
+	abstract suspend fun blocksPersonalData(id: Long): Boolean
+
+	@Query("""SELECT EXISTS(SELECT 1 FROM ($PERSONAL_BLOCKED_IDS) AS item WHERE
+		(:bookmarks AND EXISTS(SELECT 1 FROM bookmarks b WHERE b.manga_id = item.manga_id))
+		OR (:annotations AND EXISTS(SELECT 1 FROM chapter_personal a WHERE a.manga_id = item.manga_id))
+		OR (:privateAnnotations AND $NORMAL_EVIDENCE
+			AND EXISTS(SELECT 1 FROM private_favourites f WHERE f.manga_id = item.manga_id AND f.deleted_at = 0)
+			AND EXISTS(SELECT 1 FROM chapter_personal a WHERE a.manga_id = item.manga_id))
+		OR (:tracking AND EXISTS(SELECT 1 FROM scrobblings s WHERE s.manga_id = item.manga_id))
+		OR ((:preferences OR :overrides) AND EXISTS(SELECT 1 FROM preferences p WHERE p.manga_id = item.manga_id
+			AND (:preferences OR title_override IS NOT NULL OR cover_override IS NOT NULL OR content_rating_override IS NOT NULL
+				OR author_override IS NOT NULL OR artist_override IS NOT NULL OR description_override IS NOT NULL OR merge_scanlators = 1))))""")
+	abstract suspend fun skipsPersonalData(
+		bookmarks: Boolean, annotations: Boolean, tracking: Boolean, preferences: Boolean, overrides: Boolean,
+		privateAnnotations: Boolean = false,
+	): Boolean
+
 	@Query(PRIVATE_CACHE_ONLY_IDS)
 	abstract suspend fun privateCacheOnlyIds(): List<Long>
 

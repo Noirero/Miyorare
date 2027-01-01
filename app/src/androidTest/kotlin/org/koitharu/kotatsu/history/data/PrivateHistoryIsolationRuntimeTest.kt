@@ -30,12 +30,14 @@ import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.core.db.entity.toEntity
 import org.koitharu.kotatsu.core.db.migrations.Migration50To51
 import org.koitharu.kotatsu.core.model.UnknownMangaSource
+import org.koitharu.kotatsu.download.ui.dialog.downloadOptions
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.favourites.domain.FavouritesRepository
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
 import org.koitharu.kotatsu.list.domain.ListFilterOption
 import org.koitharu.kotatsu.list.domain.ListFilterOption.ReadingProgress
 import org.koitharu.kotatsu.list.domain.ListSortOrder
+import org.koitharu.kotatsu.local.domain.DeleteReadChaptersUseCase
 import org.koitharu.kotatsu.scrobbling.discord.DiscordSuppression
 import org.koitharu.kotatsu.scrobbling.discord.ui.DiscordPrivacyWatch
 import org.koitharu.kotatsu.scrobbling.discord.ui.observeDiscordLibraryPrivacy
@@ -51,11 +53,36 @@ class PrivateHistoryIsolationRuntimeTest {
 	@Inject lateinit var database: MangaDatabase
 	@Inject lateinit var favouritesRepository: FavouritesRepository
 	@Inject lateinit var history: HistoryRepository
+	@Inject lateinit var cleanup: javax.inject.Provider<DeleteReadChaptersUseCase>
 
 	@Before
 	fun prepare() = runBlocking {
 		hilt.inject()
 		database.clearAllTables()
+	}
+
+	@Test
+	fun downloadProgressAndCleanupIgnoreTheOtherSpace() = runBlocking {
+		val books = (0..1).map { SampleData.mangaDetails.copy(id = 983800L + it, url = "file:///fixture-$it.cbz") }
+		for (space in FavouriteSpace.entries) {
+			val category = favouritesRepository.createCategory("Downloads", ListSortOrder.NEWEST, false, false, true, space)
+			val members = if (space == FavouriteSpace.NORMAL) books.take(1) else books
+			favouritesRepository.updateCategoryMemberships(members, mapOf(category.id to true), space)
+		}
+		for (book in books) {
+			val last = checkNotNull(book.chapters).last().id
+			val cursor = HistoryEntity(book.id, 1, 2, last, 4, 0f, 1f, 0, 10, 1)
+			database.getHistoryDao().insert(cursor)
+			assertNull(history.downloadOptions(listOf(book), FavouriteSpace.NORMAL).unreadChapters)
+			assertEquals(0, history.downloadOptions(listOf(book), FavouriteSpace.PRIVATE).unreadChapters?.maxAvailableCount)
+			assertEquals(0, cleanup.get()(book, FavouriteSpace.NORMAL))
+			assertEquals(cursor, database.getHistoryDao().find(book.id))
+			database.getHistoryDao().updateSpace(book.id, 0)
+			assertNull(history.downloadOptions(listOf(book), FavouriteSpace.PRIVATE).unreadChapters)
+			assertEquals(0, history.downloadOptions(listOf(book), FavouriteSpace.NORMAL).unreadChapters?.maxAvailableCount)
+			assertEquals(0, cleanup.get()(book, FavouriteSpace.PRIVATE))
+			assertEquals(cursor.copy(space = 0), database.getHistoryDao().find(book.id))
+		}
 	}
 
 	@Test

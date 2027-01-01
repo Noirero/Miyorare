@@ -51,4 +51,6 @@
     <string name="restore_report_skipped_sessions">Reading sessions skipped because their history was missing: %1$d</string>
     <string name="restore_report_partial_committed">Some database changes were committed before the operation ended.</string>
     <string name="restore_report_partial_possible">Some data may have been restored before the operation ended.</string>
+    <string name="personal_data_skipped">Some personal data was skipped to keep reading spaces separate. This can include bookmarks, notes, ratings, tracker links, title and cover overrides, and EPUB settings.</string>
+    <string name="sync_completed_with_skips">Sync complete. Some personal data was skipped to keep reading spaces separate.</string>
 </resources>

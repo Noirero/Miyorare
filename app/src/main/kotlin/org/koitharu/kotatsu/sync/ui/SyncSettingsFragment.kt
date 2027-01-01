@@ -268,7 +268,9 @@ private fun SyncScreen(
 						}
 						ActionSettingsItem(
 							title = stringResource(R.string.sync_now),
-							subtitle = subtitle,
+							subtitle = if (!isSyncing && state.lastError == null && state.skippedPersonalData) {
+								subtitle + "\n" + stringResource(R.string.personal_data_skipped)
+							} else subtitle,
 							icon = R.drawable.ic_sync,
 							shape = pos.shape,
 							enabled = !isSyncing && !isDeleting,

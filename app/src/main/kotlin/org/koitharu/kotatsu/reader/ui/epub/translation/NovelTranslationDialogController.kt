@@ -1,5 +1,7 @@
 package org.koitharu.kotatsu.reader.ui.epub.translation
 
+import org.koitharu.kotatsu.favourites.data.FavouriteSpace
+
 import android.text.InputType
 import android.view.View
 import android.view.ViewGroup
@@ -63,6 +65,7 @@ private enum class NovelTranslationService {
 class NovelTranslationDialogController(
 	private val fragment: Fragment,
 	private val httpClient: OkHttpClient,
+	private val space: FavouriteSpace,
 	private val state: NovelTranslationSheetState = NovelTranslationSheetState(),
 	private val mangaId: Long? = null,
 	private val pagedReader: Boolean = false,
@@ -74,7 +77,7 @@ class NovelTranslationDialogController(
 ) {
 
 	private val context get() = fragment.requireContext()
-	private val settings by lazy { NovelTranslationSettings(context) }
+	private val settings by lazy { NovelTranslationSettings(context, space) }
 	private val secrets by lazy { NovelTranslationSecrets(context) }
 
 	fun show() {

@@ -1,6 +1,7 @@
 package org.koitharu.kotatsu.kotatsumigration.domain
 
 import androidx.room.withTransaction
+import org.koitharu.kotatsu.alternatives.domain.requireMigratableHistory
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
@@ -101,6 +102,7 @@ class KotatsuMangaMigrator @Inject constructor(
 
 		val newManga = oldManga.copy(id = newId, url = newUrl, source = newSource, chapters = migratedChapters)
 		database.withTransaction {
+			database.requireMigratableHistory(oldId, newId)
 			batchJob.ensureActive()
 			database.getMangaDao().find(newId)?.manga?.let { existing ->
 				require(existing.source == newSource.name && existing.url == newUrl) {

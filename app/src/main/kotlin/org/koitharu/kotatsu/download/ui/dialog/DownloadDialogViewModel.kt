@@ -1,8 +1,5 @@
 package org.koitharu.kotatsu.download.ui.dialog
 
-import androidx.collection.ArrayMap
-import androidx.collection.ArraySet
-import androidx.collection.MutableLongLongMap
 import androidx.lifecycle.SavedStateHandle
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
@@ -11,7 +8,6 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.koitharu.kotatsu.R
-import org.koitharu.kotatsu.core.model.getPreferredBranch
 import org.koitharu.kotatsu.core.model.isNovelContent
 import org.koitharu.kotatsu.core.model.parcelable.ParcelableManga
 import org.koitharu.kotatsu.core.nav.AppRouter
@@ -36,7 +32,6 @@ import org.koitharu.kotatsu.local.data.LocalStorageManager
 import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.parsers.util.mapToSet
 import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
-import org.koitharu.kotatsu.parsers.util.sizeOrZero
 import org.koitharu.kotatsu.parsers.util.suspendlazy.suspendLazy
 import org.koitharu.kotatsu.settings.storage.DirectoryModel
 import org.koitharu.kotatsu.sources.compat.EhentaiSourceFamily
@@ -70,6 +65,7 @@ class DownloadDialogViewModel @Inject constructor(
 	private val explicitSpace = savedStateHandle.get<Int>(EXTRA_FAVOURITE_SPACE)?.let {
 		FavouriteSpace.fromArgument(it)
 	}
+	private val dialogSpace = suspendLazy { resolveFavouriteSpace() }
 	private val mangaDetails = suspendLazy {
 		coroutineScope {
 			manga.map { m ->
@@ -97,7 +93,7 @@ class DownloadDialogViewModel @Inject constructor(
 		}
 		launchJob(Dispatchers.Default) {
 			try {
-				loadAvailableOptions()
+				chaptersSelectOptions.value = historyRepository.downloadOptions(mangaDetails.get(), dialogSpace.get())
 			} finally {
 				isOptionsLoading.value = false
 			}
@@ -126,7 +122,11 @@ class DownloadDialogViewModel @Inject constructor(
 				onNoMatchingChapters.call(Unit)
 				return@launchLoadingJob
 			}
-			val space = resolveFavouriteSpace()
+			val space = dialogSpace.get()
+			if (space != resolveFavouriteSpace()) {
+				onNoMatchingChapters.call(Unit)
+				return@launchLoadingJob
+			}
 			val configuredRoot = destinationStore.effectiveRoot(space)
 			val selectedRoot = destination?.file ?: configuredRoot
 			if (selectedRoot != null && !selectedRoot.isWriteable()) {
@@ -186,68 +186,8 @@ class DownloadDialogViewModel @Inject constructor(
 		isAvailable = true,
 	)
 
-	private suspend fun loadAvailableOptions() {
-		val details = mangaDetails.get()
-		var totalChapters = 0
-		val branches = ArrayMap<String?, Int>()
-		var maxChapters = 0
-		var maxUnreadChapters = 0
-		val preferredBranches = ArraySet<String?>(details.size)
-		val currentChaptersIds = MutableLongLongMap(details.size)
-
-		details.forEach { m ->
-			val history = historyRepository.getOne(m)
-			if (history != null) {
-				currentChaptersIds[m.id] = history.chapterId
-				val unreadChaptersCount = m.chapters
-					?.dropWhile { it.id != history.chapterId }
-					?.drop(1)
-					.sizeOrZero()
-				maxUnreadChapters = maxOf(maxUnreadChapters, unreadChaptersCount)
-			} else {
-				maxUnreadChapters = maxOf(maxUnreadChapters, m.chapters.sizeOrZero())
-			}
-			maxChapters = maxOf(maxChapters, m.chapters.sizeOrZero())
-			preferredBranches.add(m.getPreferredBranch(history))
-			m.chapters?.forEach { c ->
-				totalChapters++
-				branches.increment(c.branch)
-			}
-		}
-		val defaultBranch = preferredBranches.firstOrNull()
-		chaptersSelectOptions.value = ChapterSelectOptions(
-			wholeManga = ChaptersSelectMacro.WholeManga(totalChapters),
-			wholeBranch = if (branches.size > 1) {
-				ChaptersSelectMacro.WholeBranch(
-					branches = branches,
-					selectedBranch = defaultBranch,
-				)
-			} else {
-				null
-			},
-			firstChapters = if (maxChapters > 0) {
-				ChaptersSelectMacro.FirstChapters(
-					chaptersCount = minOf(5, maxChapters),
-					maxAvailableCount = maxChapters,
-					branch = defaultBranch,
-				)
-			} else {
-				null
-			},
-			unreadChapters = if (currentChaptersIds.isNotEmpty()) {
-				ChaptersSelectMacro.UnreadChapters(
-					chaptersCount = minOf(5, maxUnreadChapters),
-					maxAvailableCount = maxUnreadChapters,
-					currentChaptersIds = currentChaptersIds,
-				)
-			} else {
-				null
-			},
-		)
-	}
-
 	private fun loadAvailableDestinations() = launchJob(Dispatchers.Default) {
-		val space = resolveFavouriteSpace()
+		val space = dialogSpace.get()
 		val configuredRoot = destinationStore.effectiveRoot(space)
 		val defaultDir = if (space == FavouriteSpace.PRIVATE && destinationStore.privateUsesOwnRoot()) {
 			configuredRoot
@@ -302,7 +242,4 @@ class DownloadDialogViewModel @Inject constructor(
 		e.printStackTraceDebug()
 	}.getOrDefault(this)
 
-	private fun <T> MutableMap<T, Int>.increment(key: T) {
-		put(key, getOrDefault(key, 0) + 1)
-	}
 }

@@ -28,6 +28,30 @@ import org.koitharu.kotatsu.sync.data.model.SyncTrack
 class SyncMergerTest {
 
 	@Test
+	fun `shared titles retain Normal membership without unowned personal data on Drive`() {
+		val snapshot = SyncSnapshot(
+			favourites = listOf(favourite(0)),
+			bookmarks = listOf(BookmarkBackup(manga(), listOf(BookmarkBackup.Item(MANGA_ID, 1, 2, 1, 0, "", 3, 0f, "note")))),
+			scrobblings = listOf(ScrobblingBackup(1, 2, MANGA_ID, 3, comment = "comment", rating = 0.8f)),
+			config = SyncConfig(
+				settings = mapOf("epub_book_settings.$MANGA_ID.reader" to BackupPrimitive.StringValue("hidden")),
+				mangaPrefs = listOf(SyncMangaPrefs(MANGA_ID, 1, 0f, 0f, false, false, false,
+					titleOverride = "title override", coverData = "cover data")),
+			),
+		)
+		var skipped = false
+		val json = Json { encodeDefaults = true }
+		val bytes = json.encodeDrivePayload(snapshot, emptySet(), personalBlocked = setOf(MANGA_ID)) { skipped = true }
+		val safe = json.decodeFromString<SyncSnapshot>(bytes.decodeToString())
+		assertTrue(skipped)
+		assertEquals(MANGA_ID, safe.favourites.single().mangaId)
+		assertTrue(safe.bookmarks.isEmpty() && safe.scrobblings.isEmpty())
+		assertTrue(checkNotNull(safe.config).settings.isEmpty())
+		assertTrue(checkNotNull(safe.config).mangaPrefs.isEmpty())
+		assertSame(snapshot, snapshot.scrubPrivateOnly(emptySet()))
+	}
+
+	@Test
 	fun `Drive strips legacy private settings even without owners and rechecks pin values at upload`() {
 		val json = Json { encodeDefaults = true }
 		val pins = "fav_pinned_order_42"

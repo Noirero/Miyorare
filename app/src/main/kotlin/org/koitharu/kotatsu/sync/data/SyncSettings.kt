@@ -100,6 +100,10 @@ class SyncSettings @Inject constructor(@ApplicationContext context: Context) {
 		get() = prefs.getLong(KEY_LAST_SYNC, 0L)
 		set(value) = prefs.edit { putLong(KEY_LAST_SYNC, value) }
 
+	var lastSyncSkippedPersonalData: Boolean
+		get() = prefs.getBoolean(KEY_SKIPPED_PERSONAL_DATA, false)
+		set(value) = prefs.edit { putBoolean(KEY_SKIPPED_PERSONAL_DATA, value) }
+
 	var lastSyncError: String?
 		get() = prefs.getString(KEY_LAST_ERROR, null)
 		set(value) = prefs.edit { putString(KEY_LAST_ERROR, value) }
@@ -126,6 +130,7 @@ class SyncSettings @Inject constructor(@ApplicationContext context: Context) {
 	internal fun resetDeletedSnapshot() = prefs.edit {
 		remove(KEY_NORMAL_EVENTS)
 		remove(KEY_LAST_SYNC)
+		remove(KEY_SKIPPED_PERSONAL_DATA)
 		remove(KEY_CONFIG_REVISION)
 		remove(KEY_CONFIG_HASH)
 	}
@@ -159,6 +164,7 @@ class SyncSettings @Inject constructor(@ApplicationContext context: Context) {
 		const val KEY_DISABLE_DELETION_SYNC = "disable_deletion_sync"
 		const val KEY_CONTENT = "content"
 		private const val KEY_LAST_SYNC = "last_sync"
+		private const val KEY_SKIPPED_PERSONAL_DATA = "skipped_personal_data"
 		private const val KEY_LAST_ERROR = "last_error"
 		private const val KEY_CONFIG_REVISION = "config_revision"
 		private const val KEY_CONFIG_HASH = "config_hash"

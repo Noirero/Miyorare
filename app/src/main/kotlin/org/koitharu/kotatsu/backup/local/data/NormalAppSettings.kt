@@ -5,10 +5,21 @@ import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.prefs.isMangaPinOrder
 import org.koitharu.kotatsu.core.prefs.portableSettings
 
-/** Filter the serialized values as well as the keys. Never edit the local pin list on export. */
-internal fun Map<String, BackupPrimitive>.normalAppSettings(privateOnly: Set<Long>): Map<String, BackupPrimitive> =
+/** Pins have Normal slots, but per-book EPUB settings carry no space. */
+internal fun Map<String, BackupPrimitive>.normalAppSettings(
+	privateOnly: Set<Long>,
+	personalBlocked: Set<Long>,
+	onSkip: () -> Unit = {},
+): Map<String, BackupPrimitive> =
 	buildMap {
 		for ((key, value) in this@normalAppSettings.portableSettings()) {
+			if (key.startsWith("epub_book_settings.")) {
+				val id = key.removePrefix("epub_book_settings.").substringBefore('.', "").toLongOrNull()
+				if (id == null || id in personalBlocked) {
+					onSkip()
+					continue
+				}
+			}
 			if (!key.isMangaPinOrder()) {
 				put(key, value)
 				continue
@@ -21,8 +32,13 @@ internal fun Map<String, BackupPrimitive>.normalAppSettings(privateOnly: Set<Lon
 	}
 
 /** Replace only the Normal slots. A locally retained pin may be needed by Undo after a transfer. */
-internal fun AppSettings.restoreNormalSettings(incoming: Map<String, BackupPrimitive>, privateOnly: Set<Long>): Boolean {
-	val safe = incoming.normalAppSettings(privateOnly)
+internal fun AppSettings.restoreNormalSettings(
+	incoming: Map<String, BackupPrimitive>,
+	privateOnly: Set<Long>,
+	personalBlocked: Set<Long>,
+	onSkip: () -> Unit,
+): Boolean {
+	val safe = incoming.normalAppSettings(privateOnly, personalBlocked, onSkip)
 	if (safe.isEmpty()) return false
 	val local = getAllValues()
 	upsertAll(safe.mapValues { (key, value) ->

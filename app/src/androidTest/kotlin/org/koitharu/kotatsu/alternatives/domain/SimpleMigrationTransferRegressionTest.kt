@@ -282,6 +282,32 @@ class SimpleMigrationTransferRegressionTest {
     }
 
 
+    @Test fun privateOrUnprovenCursorBlocksMigrationBeforeMembershipChanges() = runTest {
+        val db = Room.inMemoryDatabaseBuilder(context, MangaDatabase::class.java).build()
+        val old = manga(997081L, "SIMPLE_OLD", 2)
+        val target = manga(997082L, "SIMPLE_NEW", 3)
+        try {
+            seed(db, old, target, private = false)
+            val source = HistoryEntity(old.id, 1, 2, old.chapters.orEmpty().first().id, 7, 0f, .5f, 0, 2)
+            db.getHistoryDao().insert(source.copy(space = 1))
+            val move = transfer(db, AppSettings(context), MangaNotesRepository(context))
+            suspend fun rejected(owner: Int) {
+                assertTrue(runCatching { move(old, target) }.exceptionOrNull() is MigrateUseCase.SourceChangedException)
+                assertEquals(source.copy(space = owner), db.getHistoryDao().find(old.id))
+                assertNull(db.getHistoryDao().find(target.id))
+                assertTrue(db.getFavouritesDao().findAllRaw(old.id).isNotEmpty())
+                assertTrue(db.getFavouritesDao().findAllRaw(target.id).isEmpty())
+            }
+            rejected(1)
+            db.getHistoryDao().updateSpace(old.id, 0)
+            db.getFavouriteCategoriesDao().upsert(FavouriteCategoryEntity(
+                997801, 1, 0, "Private Set", "NAME", false, false, true, 0, 1,
+            ))
+            db.getPrivateFavouritesDao().upsert(PrivateFavouriteEntity(old.id, 997801L, 1, false, 1, 0))
+            rejected(0)
+        } finally { db.close() }
+    }
+
     @Test fun mixedNormalPrivateOwnershipCannotBeTransferredFromNormalFlow() = runTest {
         val db = Room.inMemoryDatabaseBuilder(context, MangaDatabase::class.java).build()
         val settings = AppSettings(context)

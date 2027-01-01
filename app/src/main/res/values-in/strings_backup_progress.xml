@@ -51,4 +51,6 @@
     <string name="restore_report_skipped_sessions">Sesi baca yang dilewati karena riwayatnya tidak ada: %1$d</string>
     <string name="restore_report_partial_committed">Sebagian perubahan database telah disimpan sebelum proses berakhir.</string>
     <string name="restore_report_partial_possible">Sebagian data mungkin telah dipulihkan sebelum proses berakhir.</string>
+    <string name="personal_data_skipped">Sebagian data pribadi dilewati agar ruang baca tetap terpisah. Data ini dapat mencakup bookmark, catatan, rating, tautan pelacakan, judul dan sampul khusus, serta pengaturan EPUB.</string>
+    <string name="sync_completed_with_skips">Sinkronisasi selesai. Sebagian data pribadi dilewati agar ruang baca tetap terpisah.</string>
 </resources>

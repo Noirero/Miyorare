@@ -68,7 +68,7 @@ class BackupService : BaseBackupRestoreService() {
 					}
 				}
 			}
-			try {
+			val skipped = try {
 				ZipOutputStream(BufferedOutputStream(contentResolver.openOutputStream(destination) ?: throw FileNotFoundException(), 64 * 1024)).use { output ->
 					val consent = intent.getBooleanExtra(EXTRA_LEGACY_JOURNEY, false)
 					repository.createBackup(output, progress, exportLegacyJourney = if (consent) {
@@ -82,13 +82,14 @@ class BackupService : BaseBackupRestoreService() {
 				progressUpdateJob.cancelAndJoin()
 			}
 			contentResolver.notifyChange(destination, null)
-			showResultNotification(destination, CompositeResult.success())
+			val warning = if (skipped) getString(R.string.personal_data_skipped) else null
+			showResultNotification(destination, CompositeResult.success(), warning)
 			BackupOperationTracker.success(
 				operationId,
-				getFileDisplayName(destination),
+				listOfNotNull(getFileDisplayName(destination), warning).joinToString("\n"),
 			)
 			withContext(Dispatchers.Main) {
-				Toast.makeText(this@BackupService, R.string.backup_saved, Toast.LENGTH_SHORT).show()
+				Toast.makeText(this@BackupService, warning ?: getString(R.string.backup_saved), Toast.LENGTH_LONG).show()
 			}
 		}
 	}

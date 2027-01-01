@@ -24,17 +24,26 @@ internal fun SyncSnapshot.expandFavouriteDeletions(): SyncSnapshot {
 }
 
 /** Even a device with no Private titles can receive Private settings from an older build. */
-internal fun SyncSnapshot.normalConfigOnly(ids: Set<Long>): SyncSnapshot {
+internal fun SyncSnapshot.normalConfigOnly(
+	ids: Set<Long>, personalBlocked: Set<Long> = ids, onSkip: () -> Unit = {},
+): SyncSnapshot {
 	val old = config ?: return this
-	val settings = old.settings.normalAppSettings(ids)
-	val prefs = old.mangaPrefs.filterNot { it.mangaId in ids }
+	val settings = old.settings.normalAppSettings(ids, personalBlocked, onSkip)
+	val prefs = old.mangaPrefs.filterNot { it.mangaId in personalBlocked }
+	if (prefs.size != old.mangaPrefs.size) onSkip()
 	if (settings == old.settings && prefs.size == old.mangaPrefs.size) return this
 	return copy(config = SyncConfig(old.revision, settings, old.readerGrid, old.sourceSettings, prefs))
 }
 
 /** Keep the original instance when the remote file needs no privacy rewrite. */
-internal fun SyncSnapshot.scrubPrivateOnly(ids: Set<Long>, privateCache: Set<Long> = emptySet()): SyncSnapshot {
-	val normal = normalJourneyOnly(ids, privateCache).normalConfigOnly(ids)
+internal fun SyncSnapshot.scrubPrivateOnly(
+	ids: Set<Long>,
+	privateCache: Set<Long> = emptySet(),
+	personalBlocked: Set<Long> = ids,
+	onSkip: () -> Unit = {},
+): SyncSnapshot {
+	val normal = normalJourneyOnly(ids, privateCache).normalConfigOnly(ids, personalBlocked, onSkip)
+		.normalPersonalOnly(personalBlocked, onSkip)
 	if (ids.isEmpty()) return normal
 	var redacted = false
 	val memberships = favourites.mapNotNull { row ->
@@ -49,18 +58,26 @@ internal fun SyncSnapshot.scrubPrivateOnly(ids: Set<Long>, privateCache: Set<Lon
 		}
 	}
 	val progress = history.filterNot { it.mangaId in ids || it.manga.id in ids }
-	val marks = bookmarks.filterNot { it.manga.id in ids || it.bookmarks.any { mark -> mark.mangaId in ids } }
-	val links = scrobblings.filterNot { it.mangaId in ids }
 	val tracking = tracks.filterNot { it.mangaId in ids || it.manga.id in ids }
 	val logs = feed.filterNot { it.mangaId in ids || it.manga.id in ids }
 	if (!redacted && memberships.size == favourites.size && progress.size == history.size &&
-		marks.size == bookmarks.size && links.size == scrobblings.size && tracking.size == tracks.size &&
+		tracking.size == tracks.size &&
 		logs.size == feed.size
 	) return normal
 	return normal.copy(
-		favourites = memberships, history = progress, bookmarks = marks, scrobblings = links,
+		favourites = memberships, history = progress,
 		tracks = tracking, feed = logs,
 	)
+}
+
+internal fun SyncSnapshot.normalPersonalOnly(blocked: Set<Long>, onSkip: () -> Unit): SyncSnapshot {
+	val marks = bookmarks.filterNot { group ->
+		group.manga.id in blocked || group.bookmarks.any { it.mangaId != group.manga.id }
+	}
+	val links = scrobblings.filterNot { it.mangaId in blocked }
+	if (marks.size == bookmarks.size && links.size == scrobblings.size) return this
+	onSkip()
+	return copy(bookmarks = marks, scrobblings = links)
 }
 
 internal fun SyncSnapshot.forDrive(): SyncSnapshot {
@@ -88,6 +105,9 @@ internal fun Json.encodeDrivePayload(
 	snapshot: SyncSnapshot,
 	privateOnly: Set<Long>,
 	privateCache: Set<Long> = emptySet(),
+	personalBlocked: Set<Long> = privateOnly,
+	onSkip: () -> Unit = {},
 ): ByteArray = encodeToString(
-	SyncSnapshot.serializer(), snapshot.normalFeedOnly(privateOnly).scrubPrivateOnly(privateOnly, privateCache).forDrive(),
+	SyncSnapshot.serializer(),
+	snapshot.normalFeedOnly(privateOnly).scrubPrivateOnly(privateOnly, privateCache, personalBlocked, onSkip).forDrive(),
 ).encodeToByteArray()

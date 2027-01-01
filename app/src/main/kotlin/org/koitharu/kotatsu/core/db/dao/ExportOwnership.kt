@@ -10,6 +10,27 @@ private const val NO_PRIVATE_OWNER = """
 
 internal const val NORMAL_EXPORT_OWNER = "($NORMAL_MEMBER OR ($NO_PRIVATE_OWNER))"
 
+// These rows have no space column. A Normal favourite cannot disambiguate them, even after
+// a membership was soft-deleted or a newer Normal visit replaced the shared cursor.
+internal const val PERSONAL_BLOCKED_IDS = """
+	SELECT manga_id FROM private_favourites
+	UNION SELECT manga_id FROM history WHERE space != 0
+	UNION SELECT manga_id FROM private_chapter_cache
+	UNION SELECT manga_id FROM chapter_progress WHERE space != 0"""
+
+internal const val NORMAL_PERSONAL_OWNER = """(
+	NOT EXISTS(SELECT 1 FROM private_favourites p WHERE p.manga_id = item.manga_id)
+	AND NOT EXISTS(SELECT 1 FROM history h WHERE h.manga_id = item.manga_id AND h.space != 0)
+	AND NOT EXISTS(SELECT 1 FROM private_chapter_cache c WHERE c.manga_id = item.manga_id)
+	AND NOT EXISTS(SELECT 1 FROM chapter_progress r WHERE r.manga_id = item.manga_id AND r.space != 0)
+)"""
+
+internal const val NORMAL_EVIDENCE = """(
+	EXISTS(SELECT 1 FROM favourites f WHERE f.manga_id = item.manga_id)
+	OR EXISTS(SELECT 1 FROM history h WHERE h.manga_id = item.manga_id AND h.space != 1)
+	OR EXISTS(SELECT 1 FROM chapter_progress r WHERE r.manga_id = item.manga_id AND r.space != 1)
+)"""
+
 private const val NO_PRIVATE_CACHE = """($NO_PRIVATE_OWNER
 	AND NOT EXISTS(SELECT 1 FROM private_chapter_cache c WHERE c.manga_id = item.manga_id))"""
 
@@ -29,7 +50,7 @@ internal const val NORMAL_CHAPTER_EXPORT_OWNER = """(
 internal const val NORMAL_CHAPTER_BACKUP_ITEM = """(
 	CASE WHEN EXISTS(SELECT 1 FROM chapters c WHERE c.manga_id = item.manga_id)
 	THEN $NORMAL_CHAPTER_EXPORT_OWNER
-	ELSE EXISTS(SELECT 1 FROM chapter_personal p WHERE p.manga_id = item.manga_id) AND $NORMAL_EXPORT_OWNER
+	ELSE EXISTS(SELECT 1 FROM chapter_personal p WHERE p.manga_id = item.manga_id) AND $NORMAL_PERSONAL_OWNER
 	END
 )"""
 

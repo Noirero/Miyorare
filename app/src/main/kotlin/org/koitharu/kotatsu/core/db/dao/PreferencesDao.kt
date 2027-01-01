@@ -24,17 +24,13 @@ abstract class PreferencesDao {
 	 */
 	@Query(
 		"""
-		SELECT * FROM preferences
+		SELECT * FROM preferences AS item
 		WHERE (
 			title_override IS NOT NULL OR cover_override IS NOT NULL OR content_rating_override IS NOT NULL OR
 			author_override IS NOT NULL OR artist_override IS NOT NULL OR description_override IS NOT NULL OR
 			merge_scanlators = 1
 		)
-		AND (
-			EXISTS(SELECT 1 FROM favourite_categories private_isolation_mode WHERE private_isolation_mode.category_id = -2147483000 AND private_isolation_mode.space = -1 AND private_isolation_mode.deleted_at = 0)
-			OR NOT EXISTS(SELECT 1 FROM private_favourites pf WHERE pf.manga_id = preferences.manga_id AND pf.deleted_at = 0)
-			OR EXISTS(SELECT 1 FROM favourites f WHERE f.manga_id = preferences.manga_id AND f.deleted_at = 0)
-		)
+		AND $NORMAL_PERSONAL_OWNER
 		ORDER BY manga_id
 		""",
 	)
@@ -44,7 +40,7 @@ abstract class PreferencesDao {
 	@Query(
 		"""
 		SELECT * FROM preferences AS item
-		WHERE $NORMAL_EXPORT_OWNER
+		WHERE $NORMAL_PERSONAL_OWNER
 		ORDER BY manga_id
 		LIMIT :limit
 		""",
@@ -55,7 +51,7 @@ abstract class PreferencesDao {
 		"""
 		SELECT * FROM preferences AS item
 		WHERE manga_id > :afterMangaId
-			AND $NORMAL_EXPORT_OWNER
+			AND $NORMAL_PERSONAL_OWNER
 		ORDER BY manga_id
 		LIMIT :limit
 		""",

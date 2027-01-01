@@ -1,5 +1,7 @@
 package org.koitharu.kotatsu.reader.domain
 
+import org.koitharu.kotatsu.favourites.data.FavouriteSpace
+
 import android.content.Context
 import android.content.res.Configuration
 import android.database.sqlite.SQLiteDatabase
@@ -227,7 +229,7 @@ class ReaderCustomTintRuntimeTest {
             val themed = host.requireContext()
             ui {
                 NovelTranslationDialogController(
-                    host, OkHttpClient(), onRestoreOriginal = {}, onTranslate = { sent.add(it) },
+                    host, OkHttpClient(), FavouriteSpace.NORMAL, onRestoreOriginal = {}, onTranslate = { sent.add(it) },
                 ).show()
             }
             lateinit var primary: TextView
@@ -283,11 +285,22 @@ class ReaderCustomTintRuntimeTest {
         withTranslationSheet { host, settings, preset ->
             val themed = host.requireContext()
             val mode = if (preset == MiyorareThemePreset.CUSTOM) NovelAutoTranslationMode.PAGE else NovelAutoTranslationMode.CHAPTER
+            val privateSettings = NovelTranslationSettings(themed, FavouriteSpace.PRIVATE)
+            val prefs = themed.applicationContext.getSharedPreferences("novel_translation", Context.MODE_PRIVATE)
+            prefs.edit().putBoolean("auto_translate_42", true).apply()
+            assertFalse(settings.isAutoTranslateEnabled(42L))
+            assertFalse(privateSettings.isAutoTranslateEnabled(42L))
             settings.setAutoTranslateMode(42L, mode)
+            assertEquals(NovelAutoTranslationMode.OFF, privateSettings.autoTranslateMode(42L))
+            privateSettings.setAutoTranslateMode(42L, mode)
+            assertEquals(mode, privateSettings.autoTranslateMode(42L))
+            privateSettings.setAutoTranslateEnabled(42L, false)
+            assertEquals(mode, settings.autoTranslateMode(42L))
+            privateSettings.setAutoTranslateMode(42L, mode)
             val changes = mutableListOf<Boolean>()
             ui {
                 NovelTranslationDialogController(
-                    host, OkHttpClient(), mangaId = 42L, pagedReader = true, onRestoreOriginal = {},
+                    host, OkHttpClient(), FavouriteSpace.NORMAL, mangaId = 42L, pagedReader = true, onRestoreOriginal = {},
                     onAutoTranslateChanged = { changes.add(it) }, onTranslate = {},
                 ).show()
             }
@@ -312,6 +325,7 @@ class ReaderCustomTintRuntimeTest {
                 assertTrue(changes.isEmpty())
             }
             save("synthetic-replacement")
+            assertEquals(NovelAutoTranslationMode.OFF, privateSettings.autoTranslateMode(42L))
             assertEquals(NovelAutoTranslationMode.OFF, settings.autoTranslateMode(42L))
             assertEquals(listOf(false), changes)
             save(null)
@@ -356,7 +370,7 @@ class ReaderCustomTintRuntimeTest {
                     val host = object : Fragment() {
                         override fun getContext(): Context = themed
                     }
-                    val settings = NovelTranslationSettings(themed)
+                    val settings = NovelTranslationSettings(themed, FavouriteSpace.NORMAL)
                     settings.engine = NovelTranslationEngineKind.AI
                     val config = NovelAiTranslationConfiguration(NovelAiProvider.GEMINI, "models/fixture", "", true, "fixture")
                     NovelTranslationSecrets(themed).put(config, "synthetic-original")
