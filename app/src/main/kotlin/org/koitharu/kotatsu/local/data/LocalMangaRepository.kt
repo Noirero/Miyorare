@@ -769,6 +769,10 @@ class LocalMangaRepository @Inject constructor(
 		}.onFailure { it.printStackTraceDebug() }.getOrNull()
 	}
 
+	// The legacy title fallback searches Normal storage only.
+	internal suspend fun findSavedManga(remoteManga: Manga, space: FavouriteSpace): LocalManga? =
+		if (space == FavouriteSpace.NORMAL) findSavedManga(remoteManga) else findSavedMangaIndexed(remoteManga, space)
+
 	/**
 	 * Resolve a known downloaded container without consulting the global local index or scanning other
 	 * roots. Favourites Details uses this with the space-owned path recorded in

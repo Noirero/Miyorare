@@ -32,14 +32,14 @@ class DeleteReadChaptersUseCase @Inject constructor(
 	private val settings: AppSettings,
 ) {
 
-	suspend operator fun invoke(manga: Manga): Int {
+	suspend operator fun invoke(manga: Manga, space: FavouriteSpace): Int {
 		val localManga = if (manga.isLocal) {
 			LocalManga(manga)
 		} else {
-			checkNotNull(localMangaRepository.findSavedManga(manga)) { "Cannot find local manga" }
+			localMangaRepository.findSavedManga(manga, space) ?: return 0
 		}
-		val task = getDeletionTask(localManga) ?: return 0
-		localMangaRepository.deleteChapters(task.manga.manga, task.chaptersIds)
+		val task = getDeletionTask(localManga, space) ?: return 0
+		localMangaRepository.deleteChapters(task.manga.manga, task.chaptersIds, space)
 		return task.chaptersIds.size
 	}
 
@@ -52,7 +52,7 @@ class DeleteReadChaptersUseCase @Inject constructor(
 			for (manga in list) {
 				launch(Dispatchers.Default) {
 					val task = runCatchingCancellable {
-						getDeletionTask(LocalManga(manga))
+						getDeletionTask(LocalManga(manga), FavouriteSpace.NORMAL)
 					}.onFailure {
 						it.printStackTraceDebug()
 					}.getOrNull()
@@ -63,7 +63,7 @@ class DeleteReadChaptersUseCase @Inject constructor(
 			}
 		}.buffer().map {
 			runCatchingCancellable {
-				localMangaRepository.deleteChapters(it.manga.manga, it.chaptersIds)
+				localMangaRepository.deleteChapters(it.manga.manga, it.chaptersIds, FavouriteSpace.NORMAL)
 				it.chaptersIds.size
 			}.onFailure {
 				it.printStackTraceDebug()
@@ -71,10 +71,9 @@ class DeleteReadChaptersUseCase @Inject constructor(
 		}.fold(0) { acc, x -> acc + x }
 	}
 
-	private suspend fun getDeletionTask(manga: LocalManga): DeletionTask? {
-		// Both the cleanup worker and local storage screen delete from Normal storage.
-		val history = historyRepository.getOne(manga.manga, FavouriteSpace.NORMAL) ?: return null
-		val chapters = getAllChapters(manga).let {
+	private suspend fun getDeletionTask(manga: LocalManga, space: FavouriteSpace): DeletionTask? {
+		val history = historyRepository.getOne(manga.manga, space) ?: return null
+		val chapters = getAllChapters(manga, space).let {
 			if (mangaDataRepository.isScanlatorsMerged(manga.manga.id)) it.mergedBranches() else it
 		}
 		if (chapters.isEmpty()) {
@@ -101,14 +100,14 @@ class DeleteReadChaptersUseCase @Inject constructor(
 		}
 	}
 
-	private suspend fun getAllChapters(manga: LocalManga): List<MangaChapter> = runCatchingCancellable {
+	private suspend fun getAllChapters(manga: LocalManga, space: FavouriteSpace): List<MangaChapter> = runCatchingCancellable {
 		val remoteManga = checkNotNull(localMangaRepository.getRemoteManga(manga.manga))
 		checkNotNull(mangaRepositoryFactory.create(remoteManga.source).getDetails(remoteManga).chapters)
 	}.recoverCatchingCancellable {
 		checkNotNull(
 			manga.manga.chapters.let {
 				if (it.isNullOrEmpty()) {
-					localMangaRepository.getDetails(manga.manga).chapters
+					localMangaRepository.getDetails(manga.manga, space).chapters
 				} else {
 					it
 				}

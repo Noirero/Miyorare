@@ -502,8 +502,10 @@ class AppRouter private constructor(
     }
 
     fun showLocalInfoDialog(manga: Manga) {
-        LocalInfoDialog().withArgs(1) {
+        val favouriteSpace = resolveFavouriteSpace()
+        LocalInfoDialog().withArgs(2) {
             putParcelable(KEY_MANGA, ParcelableManga(manga))
+            putInt(EXTRA_FAVOURITE_SPACE, favouriteSpace.dbValue)
         }.showDistinct()
     }
 

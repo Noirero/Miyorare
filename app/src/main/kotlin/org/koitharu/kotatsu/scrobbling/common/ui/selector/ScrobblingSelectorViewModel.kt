@@ -195,7 +195,10 @@ class ScrobblingSelectorViewModel internal constructor(
 				onClose.call(Unit)
 				return@launchLoadingJob
 			}
-			val history = if (database.getMangaDao().blocksPersonalData(manga.id)) null else readHistory(manga)
+			val dao = database.getMangaDao()
+			val history = if (dao.blocksPersonalData(manga.id)) null else {
+				readHistory(manga)?.takeUnless { dao.blocksPersonalData(manga.id) }
+			}
 			if (isPrivateOnly()) {
 				onClose.call(Unit)
 				return@launchLoadingJob
@@ -212,7 +215,7 @@ class ScrobblingSelectorViewModel internal constructor(
 			}
 			// A tracker that is already ahead of local history keeps its count; progress sync pulls it
 			// back into the app instead of the app pushing it backwards.
-			if (history != null && canPushProgress && !database.getMangaDao().blocksPersonalData(manga.id)) {
+			if (history != null && canPushProgress && !dao.blocksPersonalData(manga.id)) {
 				if (mangaUpdates != null && edit != null) {
 					mangaUpdates.scrobble(edit, manga, history.chapterId)
 				} else service.scrobble(

@@ -75,11 +75,13 @@ class PrivateHistoryIsolationRuntimeTest {
 			database.getHistoryDao().insert(cursor)
 			assertNull(history.downloadOptions(listOf(book), FavouriteSpace.NORMAL).unreadChapters)
 			assertEquals(0, history.downloadOptions(listOf(book), FavouriteSpace.PRIVATE).unreadChapters?.maxAvailableCount)
-			assertEquals(0, cleanup.get()(book))
+			assertEquals(0, cleanup.get()(book, FavouriteSpace.NORMAL))
 			assertEquals(cursor, database.getHistoryDao().find(book.id))
 			database.getHistoryDao().updateSpace(book.id, 0)
 			assertNull(history.downloadOptions(listOf(book), FavouriteSpace.PRIVATE).unreadChapters)
 			assertEquals(0, history.downloadOptions(listOf(book), FavouriteSpace.NORMAL).unreadChapters?.maxAvailableCount)
+			assertEquals(0, cleanup.get()(book, FavouriteSpace.PRIVATE))
+			assertEquals(cursor.copy(space = 0), database.getHistoryDao().find(book.id))
 		}
 	}
 
