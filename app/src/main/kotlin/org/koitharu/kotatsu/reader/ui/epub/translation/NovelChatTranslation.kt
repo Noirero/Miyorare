@@ -32,6 +32,7 @@ internal fun Response.readClaudeTranslation(): String {
 	} catch (_: IllegalArgumentException) {
 		fail(ChatProblem.MALFORMED)
 	} ?: fail(ChatProblem.MALFORMED)
+	translationMeter?.report(root)
 	if ("error" in root && root["error"] != JsonNull) fail(ChatProblem.PROVIDER_ERROR)
 	// This Messages request specifies neither stop sequences nor tools.
 	if ((root["stop_reason"] as? JsonPrimitive)?.content != "end_turn") fail(ChatProblem.INCOMPLETE)
@@ -59,7 +60,7 @@ internal fun Response.readChatTranslation(): String {
 		body.contentType()?.subtype?.endsWith("json") == true -> ChatBody.JSON
 		else -> ChatBody.TEXT
 	}
-	val reply = ChatReply(code, kind)
+	val reply = ChatReply(code, kind, translationMeter)
 	val text = when (kind) {
 		ChatBody.JSON -> reply.message(first + "\n" + reader.readText())
 		ChatBody.SSE -> reply.stream(first, reader)
@@ -68,7 +69,7 @@ internal fun Response.readChatTranslation(): String {
 	return text.trim().ifEmpty { throw ChatReplyFailure(code, kind, ChatProblem.NO_TEXT) }
 }
 
-private class ChatReply(val status: Int, val kind: ChatBody) {
+private class ChatReply(val status: Int, val kind: ChatBody, val meter: TranslationMeter?) {
 	private fun fail(problem: ChatProblem): Nothing = throw ChatReplyFailure(status, kind, problem)
 
 	private fun choice(payload: String): JsonObject? {
@@ -77,6 +78,7 @@ private class ChatReply(val status: Int, val kind: ChatBody) {
 		} catch (_: IllegalArgumentException) {
 			fail(ChatProblem.MALFORMED)
 		} ?: fail(ChatProblem.MISSING_CHOICE)
+		meter?.report(root)
 		if ("error" in root && root["error"] != JsonNull) fail(ChatProblem.PROVIDER_ERROR)
 		val choices = root["choices"] as? JsonArray ?: return null
 		val choice = choices.filterIsInstance<JsonObject>().firstOrNull {

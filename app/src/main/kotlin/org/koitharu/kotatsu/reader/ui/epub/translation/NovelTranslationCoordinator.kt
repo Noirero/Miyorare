@@ -82,6 +82,7 @@ class DefaultNovelTranslationProviderResolver(
 	httpClient: OkHttpClient,
 	private val settings: NovelTranslationSettings,
 	private val secrets: NovelTranslationSecrets,
+	private val usage: NovelTranslationUsage,
 ) : NovelTranslationProviderResolver, NovelTranslationReliabilityServicesProvider {
 
 	private val reliableHttpClient = httpClient.newBuilder()
@@ -120,13 +121,15 @@ class DefaultNovelTranslationProviderResolver(
 	private fun resolveAiProvider(configuration: NovelAiTranslationConfiguration): NovelTranslationProvider {
 		val provider = configuration.provider
 		val providerId = "ai:${provider.id}"
-		val configurationFingerprint = configuration.translationFingerprint()
+		// A Private cache hit or in-flight request must not affect the Normal request counter.
+		val configurationFingerprint = novelTranslationDigest(usage.space.name, configuration.translationFingerprint())
 		val supportsBatch = provider.protocol == NovelAiProtocol.DEEPL
 		return NovelTranslationProvider(
 			engine = NovelAiTranslationEngine(
 				httpClient = reliableHttpClient,
 				secrets = secrets,
 				configuration = configuration,
+				usage = usage,
 			),
 			capabilities = NovelTranslationProviderCapabilities(
 				providerId = providerId,
