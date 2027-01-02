@@ -9,6 +9,32 @@ import java.io.File
 class MaintenanceDirectoryIndexTest {
 	@get:Rule val temp = TemporaryFolder()
 
+	@Test fun strictSuffixRecoveryListsEachParentOnceAndKeepsEveryCopy() {
+		val children = listOf("Book_1.cbz", "Book_127", "Book_0", "Book_128.cbz", "Book_01", "Book_1.CBZ",
+			"Book_+1", "Book_3.zip", "Book_2_1.cbz", "Other_2").map { File(temp.root, it) }
+		var listings = 0
+		val parent = object : File(temp.root.path) {
+			override fun listFiles(): Array<File> {
+				listings++
+				return children.toTypedArray()
+			}
+		}
+		val index = MaintenanceDirectoryIndex()
+		assertEquals(children.take(2), index.numberedCopies(parent, setOf("Book"), 128))
+		assertEquals(children.drop(8), index.numberedCopies(parent, setOf("Book_2", "Other"), 128))
+		assertEquals(emptyList<File>(), index.numberedCopies(parent, setOf("Missing"), 128))
+		assertEquals(1, listings)
+	}
+
+	@Test fun shallowMatchesExcludeHiddenAndForeignFoldersAndRetainLegacyNames() {
+		val visible = temp.newFolder("Series_1")
+		val foreign = temp.newFolder("Series_2")
+		temp.newFolder(".Series")
+		val index = MaintenanceDirectoryIndex(temp.root) { it != foreign }
+		assertEquals(listOf(visible), index.find(temp.root, setOf("series")) { it.lowercase() })
+		assertEquals(emptyList<File>(), index.find(temp.root, setOf(".Series")))
+	}
+
 	@Test fun largeDirectoryIsClassifiedOncePerScan() {
 		var visits = 0
 		val children = Array<File>(11_086) { i ->

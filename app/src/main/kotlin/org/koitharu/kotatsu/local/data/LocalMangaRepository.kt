@@ -35,6 +35,7 @@ import org.koitharu.kotatsu.core.util.ext.withChildren
 import org.koitharu.kotatsu.core.util.ext.toZipUri
 import org.koitharu.kotatsu.download.domain.DownloadDestinationStore
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
+import org.koitharu.kotatsu.favourites.data.categoryPresence
 import org.koitharu.kotatsu.favourites.data.VERIFIED_DOWNLOAD
 import org.koitharu.kotatsu.favourites.domain.FavouriteDownloadOwnershipIndex
 import org.koitharu.kotatsu.favourites.domain.FavouritesRepository
@@ -378,7 +379,12 @@ class LocalMangaRepository @Inject constructor(
 	}
 
 	private suspend fun clearDeletedMangaState(file: File) {
-		database.getExhentaiPresenceDao().deleteByPath(file.canonicalPath)
+		val presence = database.getExhentaiPresenceDao()
+		val spaces = FavouriteSpace.entries.map { it.categoryPresence }
+		for (path in setOf(file.canonicalPath, file.absoluteFile.normalize().path)) {
+			presence.deleteByPath(path)
+			presence.clearDeletedChildren(spaces, path + File.separator)
+		}
 		localMangaIndex.removeExactPaths(setOf(file.absolutePath, file.canonicalPath))
 		favouriteDownloadOwnershipIndex.removePath(file)
 		localStorageChanges.emit(null)
@@ -607,6 +613,7 @@ class LocalMangaRepository @Inject constructor(
 		withDetails: Boolean,
 		space: FavouriteSpace? = null,
 		request: java.util.UUID? = null,
+		scanIndex: org.koitharu.kotatsu.local.data.output.MaintenanceDirectoryIndex? = null,
 	): LocalManga? = withContext(Dispatchers.IO) {
 		// Inference uses the artifact's path, not just whether active roots differ. Historical
 		// roots can still overlap even after Normal and Private are configured separately.
@@ -643,7 +650,7 @@ class LocalMangaRepository @Inject constructor(
 		// only one independently verified artifact; never guess between same-gallery copies.
 		val recovered = LinkedHashMap<File, LocalManga>()
 		for (root in roots) {
-			for (path in LocalMangaOutput.exhentaiReadCandidates(root, remote, recoverSuffixes = true)) {
+			for (path in LocalMangaOutput.exhentaiReadCandidates(root, remote, recoverSuffixes = true, scanIndex = scanIndex)) {
 				val match = findExhentaiAtPath(remote, path, withDetails, space, request) ?: continue
 				if (!match.verified || !match.allowed()) continue
 				recovered[match.local.file.canonicalFile] = match.local

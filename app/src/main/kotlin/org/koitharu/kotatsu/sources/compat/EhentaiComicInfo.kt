@@ -28,7 +28,7 @@ internal object EhentaiComicInfo {
     private const val MAX_XML_BYTES = 512 * 1024
     private const val XML_NAME = "ComicInfo.xml"
 
-    fun inspect(chapterFile: File): Evidence {
+    fun inspect(chapterFile: File, allowSidecar: ((File) -> Boolean)? = null): Evidence {
         if (!chapterFile.isFile || !chapterFile.extension.equals("cbz", ignoreCase = true)) {
             return Evidence.Invalid
         }
@@ -65,6 +65,7 @@ internal object EhentaiComicInfo {
         return when (sidecars.size) {
             0 -> Evidence.Absent
             1 -> try {
+                if (allowSidecar?.invoke(sidecars.single()) == false) return Evidence.Absent
                 sidecars.single().inputStream().use(::parse)
             } catch (_: Exception) {
                 Evidence.Invalid

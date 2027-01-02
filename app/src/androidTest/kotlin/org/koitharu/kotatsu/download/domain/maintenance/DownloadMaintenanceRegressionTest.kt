@@ -67,6 +67,10 @@ import org.koitharu.kotatsu.details.ui.mapChapters
 import org.koitharu.kotatsu.favourites.data.FavouriteDownloadIndexEntity
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.favourites.domain.ExhentaiPresenceDiscovery
+import org.koitharu.kotatsu.favourites.domain.DownloadScanMode
+import org.koitharu.kotatsu.favourites.domain.RefreshCategoryTitles
+import org.koitharu.kotatsu.favourites.domain.RefreshCounts
+import org.koitharu.kotatsu.favourites.domain.RefreshMode
 import org.koitharu.kotatsu.favourites.domain.FavouriteDownloadOwnershipIndex
 import org.koitharu.kotatsu.favourites.domain.FavouritesRepository
 import org.koitharu.kotatsu.favourites.domain.NormalTransferDestination
@@ -124,6 +128,7 @@ class DownloadMaintenanceRegressionTest {
 	@Inject lateinit var resolver: DownloadedMangaResolver
 	@Inject lateinit var deleteLocal: DeleteLocalMangaUseCase
 	@Inject lateinit var favourites: FavouritesRepository
+	@Inject internal lateinit var categoryRefresh: RefreshCategoryTitles
 	@Inject lateinit var transfer: TransferFavouritesToPrivateUseCase
 	@Inject lateinit var sessionProvider: Provider<PrivateFavouritesSession>
 	@Inject lateinit var ownershipIndex: FavouriteDownloadOwnershipIndex
@@ -1795,6 +1800,31 @@ class DownloadMaintenanceRegressionTest {
 		assertNull(resolver.findSavedManga(gallery, null))
 		assertNull(resolver.findSavedManga(gallery, FavouriteSpace.NORMAL))
 		assertFalse(deleteLocal.deleteExhentaiCopy(gallery, FavouriteSpace.NORMAL))
+	}
+
+	@Test fun scansPreserveOfflineReadingOfLegacyGalleryWithoutGrantingOwnership() = runBlocking {
+		val gallery = offlineExhentaiGallery(812398L)
+		val space = FavouriteSpace.NORMAL
+		data.storeManga(gallery, replaceExisting = true, detailsFetched = true)
+		val category = favourites.createCategory("Offline", org.koitharu.kotatsu.list.domain.ListSortOrder.NEWEST,
+			false, false, true, space)
+		favourites.updateCategoryMemberships(listOf(gallery), mapOf(category.id to true), space)
+		val cbz = chapterFile(folder("downloads/ExHentai (OTHER)/Offline gallery × Fixture"), "Chapter.cbz")
+		val original = cbz.readBytes()
+		for (mode in DownloadScanMode.entries) {
+			var counts = RefreshCounts(0)
+			categoryRefresh.run(setOf(gallery.id), space, category.id, RefreshMode.DOWNLOADS, { true }, scanMode = mode) {
+				counts = it
+			}
+			assertEquals(1, counts.done)
+			assertEquals(0, counts.failed)
+			if (mode != DownloadScanMode.THOROUGH) {
+				assertEquals(setOf(gallery.id), classifier.getKnownDownloadedIds(space, listOf(gallery.id)))
+			}
+			assertTrue(db.getFavouriteDownloadIndexDao().findEntries(listOf(gallery.id)).isEmpty())
+			assertExhentaiLocalRead(gallery, cbz, space)
+			assertArrayEquals(original, cbz.readBytes())
+		}
 	}
 
 	@Test fun compactExhentaiUnderOfficialSourceCanBeReadByTitleButNotDeleted() = runBlocking {

@@ -81,6 +81,7 @@ import org.koitharu.kotatsu.favourites.data.EXTRA_FAVOURITE_SPACE
 import org.koitharu.kotatsu.favourites.data.FavouriteDownloadIndexEntity
 import org.koitharu.kotatsu.favourites.data.FavouriteEntity
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
+import org.koitharu.kotatsu.favourites.data.categoryPresence
 import org.koitharu.kotatsu.favourites.groups.domain.LibraryGroupsRepository
 import org.koitharu.kotatsu.favourites.groups.tracking.LibraryGroupTrackingRepository
 import org.koitharu.kotatsu.favourites.groups.ui.LibraryGroupDetailsViewModel
@@ -528,6 +529,13 @@ class DownloadedLocalStateTest {
 		val normal = download(root, manga)
 		val private = download(privateRoot, manga)
 		assertNotEquals(normal.file.canonicalPath, private.file.canonicalPath)
+		val presence = db.getExhentaiPresenceDao()
+		for (space in FavouriteSpace.entries) {
+			val category = repository.getCategoriesIds(manga.id, space).single()
+			refreshTitles.run(setOf(manga.id), space, category, RefreshMode.DOWNLOADS,
+				{ true }, scanMode = DownloadScanMode.FAST) {}
+			assertEquals(1, presence.findForSpace(space.categoryPresence).size)
+		}
 		db.getFavouriteDownloadIndexDao().upsert(
 			listOf(
 				FavouriteDownloadIndexEntity(manga.id, FavouriteSpace.NORMAL.dbValue, normal.file.canonicalPath),
@@ -537,6 +545,8 @@ class DownloadedLocalStateTest {
 		deleteLocal.deleteOwnedDownloadAtRoot(manga, root, FavouriteSpace.NORMAL)
 		assertFalse("Selected Normal download should be deleted", normal.file.exists())
 		assertTrue("Private copy must survive", private.file.exists())
+		assertTrue(presence.findForSpace(FavouriteSpace.NORMAL.categoryPresence).isEmpty())
+		assertEquals(1, presence.findForSpace(FavouriteSpace.PRIVATE.categoryPresence).size)
 		assertNull(db.getFavouriteDownloadIndexDao().findEntry(FavouriteSpace.NORMAL.dbValue, manga.id))
 		assertEquals(
 			private.file.canonicalPath,
@@ -827,7 +837,7 @@ class DownloadedLocalStateTest {
 					assertEquals(setOf(title.id), ids)
 					val calls = mutableListOf<Long>()
 					var counts = RefreshCounts(0)
-					refreshTitles.run(ids, space, 0L, RefreshMode.BOTH, { true }, active.setId, fetch = {
+					refreshTitles.run(ids, space, 0L, RefreshMode.BOTH, { true }, active.setId, DownloadScanMode.THOROUGH, fetch = {
 						calls.add(it.id)
 						fresh
 					}) { counts = it }
@@ -1375,6 +1385,91 @@ class DownloadedLocalStateTest {
 		}
 	}
 
+	@Test fun categoryPresenceIsScopedAndBalancedRechecksChangedFiles() = runBlocking {
+		val normal = FavouriteSpace.NORMAL
+		val vault = FavouriteSpace.PRIVATE
+		val title = remote(810_181L)
+		val hidden = remote(810_182L)
+		favourite(title)
+		favourite(title, vault)
+		favourite(hidden, vault)
+		val copy = download(root, title)
+		val folder = copy.file
+		val chapter = folder.listFiles()!!.single { it.extension == "cbz" }
+		val bytes = chapter.readBytes()
+		val category = repository.getCategoriesIds(title.id).single()
+		val dao = db.getExhentaiPresenceDao()
+		suspend fun scan(mode: DownloadScanMode, space: FavouriteSpace = normal): RefreshCounts {
+			var result = RefreshCounts(0)
+			val selection = if (space == normal) category else repository.getCategoriesIds(title.id, space).single()
+			refreshTitles.run(setOf(title.id), space, selection, RefreshMode.DOWNLOADS, { true }, scanMode = mode) { result = it }
+			assertEquals(0, result.failed)
+			assertEquals(100, result.percent)
+			return result
+		}
+		assertEquals(setOf(title.id), refreshTitles.normalLibraryIds())
+		assertEquals(1, scan(DownloadScanMode.FAST).updated)
+		assertEquals(setOf(title.id), classifier.getKnownDownloadedIds(normal, listOf(title.id)))
+		assertNull(db.getFavouriteDownloadIndexDao().findEntry(normal.dbValue, title.id))
+		assertTrue(dao.findForSpace(vault.categoryPresence).isEmpty())
+		assertEquals(0, scan(DownloadScanMode.BALANCED).unverifiedFiles)
+		val stamp = chapter.lastModified()
+		chapter.writeBytes(byteArrayOf(1))
+		check(chapter.setLastModified(stamp))
+		assertEquals(0, scan(DownloadScanMode.BALANCED).unverifiedFiles)
+		check(chapter.setLastModified(stamp + 10_000))
+		assertEquals(1, scan(DownloadScanMode.BALANCED).unverifiedFiles)
+		val numbered = File(folder.parentFile, "${folder.name}_1").apply { check(mkdir()) }
+		val extra = File(numbered, "extra.cbz").apply { writeBytes(byteArrayOf(2)) }
+		assertEquals(2, scan(DownloadScanMode.BALANCED).unverifiedFiles)
+		assertEquals(2, dao.findForSpace(normal.categoryPresence).size)
+		assertEquals(setOf(title.id), classifier.getKnownDownloadedIds(normal, listOf(title.id)))
+		assertEquals(0, scan(DownloadScanMode.FAST, vault).updated)
+		assertTrue(dao.findForSpace(vault.categoryPresence).isEmpty())
+		destinations.setRoot(vault, root)
+		assertEquals(1, scan(DownloadScanMode.FAST, vault).updated)
+		assertEquals(setOf(title.id), classifier.getKnownDownloadedIds(vault, listOf(title.id)))
+		assertNull(db.getFavouriteDownloadIndexDao().findEntry(vault.dbValue, title.id))
+		assertArrayEquals(byteArrayOf(2), extra.readBytes())
+		check(extra.delete())
+		chapter.writeBytes(bytes)
+		check(chapter.setLastModified(stamp + 20_000))
+		assertEquals(0, scan(DownloadScanMode.BALANCED).unverifiedFiles)
+		assertEquals(1, dao.findForSpace(normal.categoryPresence).size)
+		assertEquals(2, dao.findForSpace(vault.categoryPresence).size)
+		assertArrayEquals(bytes, chapter.readBytes())
+	}
+
+	@Test fun reindexNormalCancelsBetweenTitlesAndNeverVisitsPrivate() = runBlocking {
+		val one = remote(810_183L)
+		val two = remote(810_184L)
+		val hidden = remote(810_185L)
+		favourite(one)
+		favourite(two)
+		favourite(hidden, FavouriteSpace.PRIVATE)
+		download(root, one)
+		download(root, two)
+		download(privateRoot, hidden)
+		val normal = FavouriteSpace.NORMAL
+		val dao = db.getExhentaiPresenceDao()
+		val job = launch {
+			refreshTitles.run(linkedSetOf(one.id, two.id), normal, null, RefreshMode.DOWNLOADS,
+				{ true }, scanMode = DownloadScanMode.FAST) { if (it.done == 1) cancel() }
+		}
+		job.join()
+		assertTrue(job.isCancelled)
+		assertEquals(one.id, dao.findForSpace(normal.categoryPresence).single().mangaId)
+		val model = withContext(Dispatchers.Main) {
+			org.koitharu.kotatsu.favourites.ui.container.CategoryRefreshViewModel(
+				context, dagger.Lazy { refreshTitles }, refreshSession.get(),
+			).also { it.reindexNormal() }
+		}
+		val end = withTimeout(10_000) { model.status.first { it?.terminalMessage != null } }
+		assertEquals(RefreshCounts(2, checked = 1, updated = 1), end?.counts)
+		assertEquals(setOf(one.id, two.id), dao.findForSpace(normal.categoryPresence).map { it.mangaId }.toSet())
+		assertTrue(dao.findForSpace(FavouriteSpace.PRIVATE.categoryPresence).isEmpty())
+	}
+
 	@Test fun categoryScanReconnectsLegacyFolderWithoutTouchingOtherTitlesOrSpaces() = runBlocking {
 		val selected = remote(810_081L)
 		val other = remote(810_082L)
@@ -1393,7 +1488,7 @@ class DownloadedLocalStateTest {
 		val ids = listOf(selected.id, other.id, hidden.id)
 		var summary = RefreshCounts(0)
 		val category = repository.getCategoriesIds(selected.id).single()
-		refreshTitles.run(ids.toSet(), FavouriteSpace.NORMAL, category, RefreshMode.DOWNLOADS, { true }) { summary = it }
+		refreshTitles.run(ids.toSet(), FavouriteSpace.NORMAL, category, RefreshMode.DOWNLOADS, { true }, scanMode = DownloadScanMode.THOROUGH) { summary = it }
 		assertEquals(RefreshCounts(3, updated = 1, skipped = 2), summary)
 		assertEquals(setOf(selected.id), classifier.getDownloadedIds(FavouriteSpace.NORMAL, ids))
 		assertTrue(classifier.getDownloadedIds(FavouriteSpace.PRIVATE, ids).isEmpty())
@@ -1410,7 +1505,7 @@ class DownloadedLocalStateTest {
 		refreshTitles.run(ids.toSet(), FavouriteSpace.PRIVATE, privateCategory, RefreshMode.DOWNLOADS, { false }) { summary = it }
 		assertEquals(RefreshCounts(3, skipped = 3), summary)
 		assertTrue(classifier.getDownloadedIds(FavouriteSpace.PRIVATE, ids).isEmpty())
-		refreshTitles.run(ids.toSet(), FavouriteSpace.PRIVATE, privateCategory, RefreshMode.DOWNLOADS, { true }) { summary = it }
+		refreshTitles.run(ids.toSet(), FavouriteSpace.PRIVATE, privateCategory, RefreshMode.DOWNLOADS, { true }, scanMode = DownloadScanMode.THOROUGH) { summary = it }
 		assertEquals(RefreshCounts(3, updated = 1, skipped = 2), summary)
 		assertEquals(setOf(hidden.id), classifier.getDownloadedIds(FavouriteSpace.PRIVATE, ids))
 		assertEquals(setOf(selected.id), favouritesViewModel(DOWNLOADED_FAVOURITES_CATEGORY_ID).categoryRefreshIds())

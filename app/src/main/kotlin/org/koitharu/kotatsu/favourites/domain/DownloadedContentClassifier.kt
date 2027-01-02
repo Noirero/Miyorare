@@ -10,6 +10,7 @@ import org.koitharu.kotatsu.core.model.isNovelContentPath
 import org.koitharu.kotatsu.download.domain.DownloadDestinationStore
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.favourites.data.VERIFIED_DOWNLOAD
+import org.koitharu.kotatsu.favourites.data.categoryPresence
 import org.koitharu.kotatsu.local.data.LocalStorageManager
 import org.koitharu.kotatsu.local.data.index.LocalMangaIndexEntity
 import org.koitharu.kotatsu.local.data.output.LocalMangaOutput
@@ -96,7 +97,7 @@ class DownloadedContentClassifier @Inject constructor(
 		return indexed + found
 	}
 
-	/** A favourite can read its active destination without acquiring the other library's receipt. */
+	/** Badge and shelf classification only. Presence does not authorize reading or deletion. */
 	suspend fun getKnownDownloadedIds(space: FavouriteSpace, mangaIds: Collection<Long>): Set<Long> {
 		val owned = getDownloadedIds(space, mangaIds)
 		val missing = mangaIds.toSet() - owned
@@ -121,7 +122,7 @@ class DownloadedContentClassifier @Inject constructor(
 		"(${getDownloadedCondition(space, column)} OR ${destinationReadCondition(space, column)})"
 
 	// Keep historical roots, History, maintenance and destructive lookup on their own policies.
-	// Require the same remote identity in the active downloads tree, never a title-only match.
+	// Verified paths require the same remote identity. Explicit scan hints are space-specific.
 	private fun destinationReadCondition(space: FavouriteSpace, column: String): String {
 		val root = downloadDestinationStore.effectiveRoot(space)?.absoluteFile?.normalize()?.path ?: return "0"
 		val downloads = File(root, LocalMangaOutput.DOWNLOADS_DIR_NAME).path
@@ -137,8 +138,11 @@ class DownloadedContentClassifier @Inject constructor(
 		}
 		val verified = match("exhentai_presence", "candidate.mangaId = $column AND " +
 			"candidate.space = $VERIFIED_DOWNLOAD AND candidate.root = ${sqlEscapeString(root)}")
+		val scanned = "EXISTS(SELECT 1 FROM exhentai_presence ep WHERE ep.mangaId = $column " +
+			"AND ep.space = ${space.categoryPresence} AND ep.root = ${sqlEscapeString(root)} AND " +
+			sqlPathPredicate("ep.path", listOf(root), excluded) + ")"
 		return "(EXISTS(SELECT 1 FROM $table member WHERE member.manga_id = $column AND member.deleted_at = 0) " +
-			"AND (${match("favourite_download_index")} OR ${match("local_index")} OR $verified))"
+			"AND (${match("favourite_download_index")} OR ${match("local_index")} OR $verified OR $scanned))"
 	}
 
 	/**

@@ -11,6 +11,14 @@ import androidx.room.Query
 // maintenance belong to a folder, not to either library or its separate ExHentai title scan.
 internal const val VERIFIED_DOWNLOAD = -1
 
+// Separate from both automatic CBZ discovery (0/1) and verified read grants (-1).
+// Only Favourites may use these rows, never Reader, ownership or delete checks.
+internal val FavouriteSpace.categoryPresence: Int
+	get() = when (this) {
+		FavouriteSpace.NORMAL -> -2
+		FavouriteSpace.PRIVATE -> -3
+	}
+
 /** Existence only: no ownership, download completion, or physical delete authority. */
 @Entity(
     tableName = "exhentai_presence",
@@ -26,6 +34,15 @@ data class ExhentaiPresenceEntity(
 
 @Dao
 interface ExhentaiPresenceDao {
+	@Query("SELECT EXISTS(SELECT 1 FROM manga WHERE manga_id = :id AND source = :source AND title = :title)")
+	suspend fun isCurrent(id: Long, source: String, title: String): Boolean
+
+	@Query("DELETE FROM exhentai_presence WHERE space = :space AND mangaId = :id")
+	suspend fun clearTitle(space: Int, id: Long)
+
+	@Query("DELETE FROM exhentai_presence WHERE space IN (:spaces) AND instr(path, :prefix) = 1")
+	suspend fun clearDeletedChildren(spaces: List<Int>, prefix: String)
+
     @Query("SELECT path FROM exhentai_presence WHERE space = :space AND root = :root AND mangaId = :mangaId")
     suspend fun findPaths(space: Int, root: String, mangaId: Long): List<String>
 

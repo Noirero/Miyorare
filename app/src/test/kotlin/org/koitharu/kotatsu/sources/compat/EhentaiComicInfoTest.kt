@@ -22,6 +22,7 @@ class EhentaiComicInfoTest {
     @Test fun uniqueAdjacentComicInfoIsAssociatedOnlyWithItsOneCbz() = withRoot { root ->
         val single = cbz(root)
         File(root, "ComicInfo.xml").writeText(xml("https://exhentai.org/g/23456/token/"))
+        assertEquals(EhentaiComicInfo.Evidence.Absent, EhentaiComicInfo.inspect(single) { false })
         assertEquals(EhentaiComicInfo.Evidence.Gallery(23456L), EhentaiComicInfo.inspect(single))
         cbz(root, "Chapter_abc123.cbz")
         assertEquals(EhentaiComicInfo.Evidence.Absent, EhentaiComicInfo.inspect(single))

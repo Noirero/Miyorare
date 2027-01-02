@@ -11,7 +11,12 @@
 	<string name="category_refresh_empty">Kategori ini kosong. Tidak ada yang perlu diperbarui.</string>
 	<string name="category_refresh_busy">Pembaruan lain sedang berjalan</string>
 	<string name="category_refresh_offline">Offline atau akses jaringan dibatasi. Sambungkan ke jaringan yang diizinkan untuk memeriksa chapter.</string>
-	<string name="category_refresh_progress">%1$d%% · %2$d dari %3$d pemeriksaan</string>
+	<string name="category_refresh_progress">%1$s%% · %2$d dari %3$d pemeriksaan</string>
+	<string name="category_scan_fast">Cepat — Cukup cek keberadaan berkas. Berkas rusak atau bab tertukar bisa tetap ditandai terunduh.</string>
+	<string name="category_scan_balanced">Seimbang — Tandai berkas yang ada. Cek kecocokan bab saat berkas baru ditemukan atau waktu modifikasinya berubah.</string>
+	<string name="category_scan_thorough">Teliti — Periksa ulang bab dan kepemilikan untuk memperbaiki tautan unduhan lama.</string>
+	<string name="category_scan_unverified">Berkas yang belum dapat dicocokkan dengan bab: %1$d. Status terunduh tetap mengikuti keberadaan berkas.</string>
+	<string name="category_scan_reindex">Indeks ulang unduhan Favorit Normal</string>
 	<string name="category_refresh_done">Pembaruan selesai</string>
 	<string name="category_refresh_cancelled">Pembaruan dibatalkan</string>
 	<string name="category_refresh_error">Pembaruan terhenti. Periksa kategori dan coba lagi.</string>
