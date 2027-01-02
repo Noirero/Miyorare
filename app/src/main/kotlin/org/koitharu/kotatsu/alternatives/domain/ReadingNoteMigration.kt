@@ -2,6 +2,7 @@ package org.koitharu.kotatsu.alternatives.domain
 
 import org.koitharu.kotatsu.bookmarks.domain.BookmarkAccess
 import org.koitharu.kotatsu.core.db.MangaDatabase
+import org.koitharu.kotatsu.details.data.ReadingNoteEntity
 import org.koitharu.kotatsu.parsers.model.Manga
 
 internal class ReadingNoteMigrationException : MigrateUseCase.SourceChangedException()
@@ -17,6 +18,12 @@ internal suspend fun MangaDatabase.moveScopedNotes(
 ): Boolean {
 	val space = access.requireMigrationAccess().id
 	val dao = getReadingNotesDao()
+	if (space == 0) {
+		for (row in getChapterPersonalDao().findAll(listOf(source.id, target.id))) {
+			val text = row.note ?: continue
+			dao.restore(ReadingNoteEntity(row.mangaId, row.source, row.url, space, text, 0, 0))
+		}
+	}
 	val rows = dao.activeForTitle(source.id, space)
 	if (rows.isEmpty()) return false
 	if (source.id == target.id) throw ReadingNoteMigrationException()

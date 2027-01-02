@@ -28,7 +28,7 @@ class Migration62To63(private val context: Context) : Migration(62, 63) {
 			for ((key, value) in notes) {
 				val id = key.toLongOrNull() ?: continue
 				val text = (value as? String)?.trim()?.takeIf(String::isNotEmpty) ?: continue
-				db.execSQL("INSERT OR IGNORE INTO reading_notes VALUES (?, '', '', 0, ?, 0, 0)", arrayOf(id, text))
+				db.execSQL("INSERT OR IGNORE INTO reading_notes VALUES (?, '', '', 0, ?, 0, 0)", arrayOf<Any>(id, text))
 			}
 		}
 	}

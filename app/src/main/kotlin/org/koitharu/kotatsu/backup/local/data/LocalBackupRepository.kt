@@ -187,7 +187,7 @@ class LocalBackupRepository @Inject constructor(
 					// A tiny Miyorare-only metadata entry immediately after INDEX lets the restore dialog
 					// discover Private availability without walking/decompressing a very large library ZIP.
 					// Older backups do not have this marker and are still supported by a full entry scan.
-					output.writeMiyorareMetadata(includePrivateFavourites)
+					output.writeMiyorareMetadata(includePrivateFavourites || privateNotesAccess != null)
 				}
 
 				BackupSection.HISTORY -> output.writeJsonArray(

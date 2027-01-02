@@ -147,10 +147,13 @@ class BackupService : BaseBackupRestoreService() {
 	}
 
 	private fun deletePartialBackup(destination: Uri, error: Throwable) {
-		try {
-			DocumentFile.fromSingleUri(applicationContext, destination)?.delete()
-		} catch (deleteError: Throwable) {
-			error.addSuppressed(deleteError)
+		val deleted = runCatching { DocumentFile.fromSingleUri(applicationContext, destination)?.delete() == true }
+		if (deleted.getOrDefault(false)) return
+		// Some document providers allow writes but do not support deletion.
+		runCatching {
+			checkNotNull(contentResolver.openOutputStream(destination, "wt")).close()
+		}.onFailure {
+			error.addSuppressed(IllegalStateException("Could not remove the incomplete backup"))
 		}
 	}
 

@@ -1,6 +1,8 @@
 package org.koitharu.kotatsu.core.db
 
 import kotlinx.coroutines.async
+import kotlinx.coroutines.Dispatchers
+import org.koitharu.kotatsu.alternatives.domain.moveScopedNotes
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSession
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSecurityStore
 import androidx.lifecycle.ProcessLifecycleOwner
@@ -1067,6 +1069,26 @@ class ChapterPersistenceRegressionTest {
 			dao.restore(archived)
 			assertNull(repository.get(manga.id, key, vault).note)
 			assertEquals("Normal note", repository.get(manga.id, key, normal).note)
+			val target = manga.copy(id = manga.id + 8000, chapters = manga.chapters)
+			dao.edit(manga.id, "", "", 0, "Normal title")
+			dao.edit(manga.id, "", "", 1, "Private title")
+			dao.edit(manga.id, key.source, key.url, 1, secret)
+			val source = manga.copy(chapters = listOf(SampleData.chapter))
+			val destination = target.copy(chapters = source.chapters)
+			val failed = runCatching {
+				db.withTransaction {
+					db.moveScopedNotes(source, destination, emptyMap(), vault)
+				}
+			}
+			assertTrue(failed.isFailure)
+			assertNull(dao.find(target.id, "", "", 1))
+			assertEquals("Private title", dao.find(manga.id, "", "", 1)?.text)
+			db.withTransaction {
+				db.moveScopedNotes(source, destination, mapOf(SampleData.chapter.id to SampleData.chapter.id), vault)
+			}
+			assertEquals("Normal title", dao.find(manga.id, "", "", 0)?.text)
+			assertEquals("Private title", dao.find(target.id, "", "", 1)?.text)
+			assertEquals(secret, dao.find(target.id, key.source, key.url, 1)?.text)
 			session.lock()
 			session.unlock()
 			assertTrue(runCatching { repository.set(manga, key, 1, "old draft", vault) }.isFailure)

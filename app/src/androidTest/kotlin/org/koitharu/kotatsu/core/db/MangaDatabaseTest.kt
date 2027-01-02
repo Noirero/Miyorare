@@ -35,6 +35,10 @@ class MangaDatabaseTest {
 		fun open() = Room.databaseBuilder(context, MangaDatabase::class.java, file.path)
 			.addMigrations(*getDatabaseMigrations(agent)).build()
 		val text = "مرحبا 🌱\nRead later"
+		val prefs = agent.getSharedPreferences("manga_notes", 0)
+		val key = "-62873109"
+		val oldPreference = prefs.getString(key, null)
+		check(prefs.edit().putString(key, text).commit())
 		try {
 			val fixture = open()
 			try {
@@ -54,11 +58,17 @@ class MangaDatabaseTest {
 					val legacy = db.getChapterPersonalDao().find(1, "x", "/1")
 					assertEquals(text, legacy?.note)
 					assertEquals(4, legacy?.rating)
+					assertEquals(text, db.getReadingNotesDao().find(1, "x", "/1", 0)?.text)
+					assertEquals(text, db.getReadingNotesDao().find(key.toLong(), "", "", 0)?.text)
+					assertEquals(2, db.getReadingNotesDao().count(0))
 					assertEquals(0, db.getReadingNotesDao().count(1))
 				} finally { db.close() }
 			}
 			assertTrue(dir.listFiles().orEmpty().any { it.name.startsWith("pre-notes-") && it.resolve("verified").isFile })
-		} finally { dir.deleteRecursively() }
+		} finally {
+			prefs.edit().apply { if (oldPreference == null) remove(key) else putString(key, oldPreference) }.commit()
+			dir.deleteRecursively()
+		}
 	}
 
 	@Test
@@ -562,10 +572,12 @@ class MangaDatabaseTest {
 			sql.execSQL("INSERT INTO history(manga_id,created_at,updated_at,chapter_id,page,scroll,percent,deleted_at,chapters,space) VALUES (1,1,1,8,1,0,0,0,1,0)")
 			sql.execSQL("""INSERT INTO bookmarks(manga_id,page_id,chapter_id,page,scroll,image,created_at,percent,note,space)
 				VALUES (1,10,8,1,55,'image',1,0.4,'public label',0)""")
+			sql.execSQL("INSERT INTO reading_notes VALUES (1,'','',0,'Public note',1,2)")
 			if (mixed) {
 				sql.execSQL("""INSERT INTO bookmarks(manga_id,page_id,chapter_id,page,scroll,image,created_at,percent,note,space)
 					VALUES (1,10,8,1,90,'image',1,0.4,'SyntheticSecret',1)""")
 				sql.execSQL("INSERT INTO bookmark_deletions VALUES (1,20,1,50)")
+				sql.execSQL("INSERT INTO reading_notes VALUES (1,'','',1,'SyntheticPrivateNote',1,3)")
 				sql.execSQL("INSERT INTO favourite_categories VALUES (3,1,0,'SyntheticVault','A',0,0,0,0,1)")
 				sql.execSQL("INSERT INTO manga(manga_id,title,url,public_url,rating,nsfw,cover_url,source) VALUES (2,'SyntheticHidden','v','v',0,0,'','x')")
 				sql.execSQL("INSERT INTO private_favourites VALUES (2,3,1,0,1,0)")
@@ -586,6 +598,8 @@ class MangaDatabaseTest {
 				assertEquals("Public", installed.getMangaDao().find(1)?.manga?.title)
 				assertEquals(0, installed.getHistoryDao().find(1, 0)?.space)
 				assertEquals("public label", installed.getBookmarksDao().findAll(1, 0).single().note)
+				assertEquals("Public note", installed.getReadingNotesDao().find(1, "", "", 0)?.text)
+				assertEquals(0, installed.getReadingNotesDao().count(1))
 				assertEquals(0, installed.getBookmarksDao().count(1))
 				assertEquals(null, installed.getBookmarksDao().deletedAt(1, 20, 1))
 				assertEquals(null, installed.getMangaDao().find(2))
