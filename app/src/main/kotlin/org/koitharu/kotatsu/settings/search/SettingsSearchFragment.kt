@@ -11,6 +11,7 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import dagger.hilt.android.AndroidEntryPoint
 import org.koitharu.kotatsu.core.ui.BaseFragment
 import org.koitharu.kotatsu.core.ui.BaseListAdapter
+import org.koitharu.kotatsu.core.ui.isPrivateFavouritesHost
 import org.koitharu.kotatsu.core.ui.list.OnListItemClickListener
 import org.koitharu.kotatsu.core.util.ext.consumeAll
 import org.koitharu.kotatsu.core.util.ext.observe
@@ -40,7 +41,10 @@ class SettingsSearchFragment : BaseFragment<FragmentSearchSuggestionBinding>(),
 		binding.root.isFastScrollerEnabled = false
 		binding.root.adapter = adapter
 		binding.root.setHasFixedSize(true)
-		viewModel.setNormalModern((activity as? org.koitharu.kotatsu.core.ui.BaseActivity<*>)?.supportsSurfaceStyles() == true)
+		viewModel.setHost(
+			normalModern = (activity as? org.koitharu.kotatsu.core.ui.BaseActivity<*>)?.supportsSurfaceStyles() == true,
+			privateHost = requireContext().isPrivateFavouritesHost(),
+		)
 		viewModel.content.observe(viewLifecycleOwner, adapter)
 	}
 

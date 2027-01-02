@@ -1,7 +1,10 @@
 package org.koitharu.kotatsu.settings.appearance
 
 import android.content.Intent
+import android.os.Bundle
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDisplayed
@@ -14,6 +17,7 @@ import androidx.preference.PreferenceManager
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.work.Configuration
@@ -25,6 +29,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.koitharu.kotatsu.R
@@ -34,6 +39,7 @@ import org.koitharu.kotatsu.core.prefs.ListMode
 import org.koitharu.kotatsu.core.prefs.MangaDetailsVisualStyle
 import org.koitharu.kotatsu.settings.AppearanceSettingsFragment
 import org.koitharu.kotatsu.settings.SettingsActivity
+import org.koitharu.kotatsu.settings.search.SettingsSearchHelper
 import javax.inject.Inject
 import javax.inject.Provider
 
@@ -42,6 +48,73 @@ class MangaDetailsPreviewNavigationTest {
 	@get:Rule(order = 0) val hilt = HiltAndroidRule(this)
 	@get:Rule(order = 1) val compose = createEmptyComposeRule()
 	@Inject @BaseHttpClient lateinit var client: Provider<OkHttpClient>
+
+	@Test fun surfaceOpensItsEditorAndThemeExpandsInTheDirectoryAcrossRecreationAndSearch() {
+		val instrumentation = InstrumentationRegistry.getInstrumentation()
+		val context = instrumentation.targetContext
+		if (!WorkManager.isInitialized()) WorkManager.initialize(context, Configuration.Builder().build())
+		instrumentation.runOnMainSync { hilt.inject() }
+		runBlocking { withContext(Dispatchers.IO) { client.get() } }
+		val search = SettingsSearchHelper(context)
+		val index = search.inflatePreferences(normalModern = true)
+		val theme = index.single { it.titleRes == R.string.appearance_topic_theme }
+		assertTrue(theme.fragmentClass == AppearanceSettingsFragment::class.java)
+		assertTrue(index.single { it.titleRes == R.string.surface_style_title }.fragmentClass == SurfaceStylesFragment::class.java)
+		assertTrue(search.inflatePreferences(privateHost = true).none { it.titleRes == R.string.surface_style_title })
+		ActivityScenario.launch<SettingsActivity>(Intent(context, SettingsActivity::class.java)).use { scenario ->
+			fun row(id: Int) = compose.onNodeWithText(context.getString(id))
+			fun awaitDirectory() = compose.waitUntil(10_000) {
+				compose.onAllNodesWithTag("appearance-search").fetchSemanticsNodes().size == 1
+			}
+			fun checkPanel(open: Boolean) {
+				awaitDirectory()
+				val state = if (open) R.string.explore_expanded else R.string.explore_collapsed
+				val header = row(theme.titleRes).assertHeightIsAtLeast(48.dp)
+				assertEquals(context.getString(state), header.fetchSemanticsNode().config[SemanticsProperties.StateDescription])
+				if (open) row(R.string.miyorare_design_style).assertExists()
+				else row(R.string.miyorare_design_style).assertDoesNotExist()
+				row(R.string.manga_list).assertExists()
+			}
+			scenario.onActivity { it.openFragment(AppearanceSettingsFragment::class.java, null, false) }
+			checkPanel(false)
+			val surface = row(R.string.surface_style_title).assertHeightIsAtLeast(48.dp)
+			assertTrue(surface.fetchSemanticsNode().boundsInRoot.bottom <= row(theme.titleRes).fetchSemanticsNode().boundsInRoot.top)
+			surface.performSemanticsAction(SemanticsActions.OnClick)
+			compose.waitUntil(10_000) {
+				compose.onAllNodesWithTag("appearance-search").fetchSemanticsNodes().isEmpty()
+			}
+			scenario.onActivity {
+				assertTrue(it.supportFragmentManager.findFragmentById(R.id.container) is SurfaceStylesFragment)
+				it.onBackPressedDispatcher.onBackPressed()
+			}
+			awaitDirectory()
+			row(theme.titleRes).performSemanticsAction(SemanticsActions.OnClick)
+			checkPanel(true)
+			scenario.recreate()
+			checkPanel(true)
+			row(theme.titleRes).performSemanticsAction(SemanticsActions.OnClick)
+			checkPanel(false)
+			compose.onNodeWithTag("appearance-search").performTextReplacement("gaya permukaan")
+			row(R.string.surface_style_title).assertIsDisplayed()
+			row(R.string.appearance_topic_empty).assertDoesNotExist()
+			compose.onNodeWithTag("appearance-search").performTextReplacement("display mode")
+			row(R.string.miyorare_display_mode).performSemanticsAction(SemanticsActions.OnClick)
+			checkPanel(true)
+			row(R.string.miyorare_display_mode).assertExists()
+			for (args in listOf(
+				Bundle().apply { putString("appearance_topic", "THEME") },
+				Bundle().apply { putInt(AppearanceSettingsFragment.ARG_CONTROL, theme.titleRes) },
+			)) {
+				row(theme.titleRes).performSemanticsAction(SemanticsActions.OnClick)
+				checkPanel(false)
+				scenario.onActivity {
+					it.openFragment(theme.fragmentClass, args, true)
+					it.supportFragmentManager.executePendingTransactions()
+				}
+				checkPanel(true)
+			}
+		}
+	}
 
 	@Test fun appearanceDirectoryShowsLiveSummariesAndOpensBilingualResults() {
 		val instrumentation = InstrumentationRegistry.getInstrumentation()

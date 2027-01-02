@@ -9,6 +9,26 @@ import org.koitharu.kotatsu.core.prefs.ListMode
 
 class AppearanceTopicsTest {
 
+    @Test fun directoryTitlesAndLegacyThemeControlsResolveInBothLanguages() {
+        val theme = R.string.appearance_topic_theme
+        val surface = R.string.surface_style_title
+        val labels = listOf<(Int) -> String>(
+            { if (it == theme) "Theme & colours" else "Surface style" },
+            { if (it == theme) "Tema & warna" else "Gaya permukaan" },
+        )
+        for (name in listOf("Tema & warna", " theme COLOURS ")) {
+            assertTrue(labels.matchesTitle(theme, name))
+            assertTrue(!labels.matchesTitle(surface, name))
+        }
+        for (name in listOf("gaya permukaan", "Surface style")) {
+            assertTrue(labels.matchesTitle(surface, name))
+            assertTrue(!labels.matchesTitle(theme, name))
+        }
+        assertTrue(!labels.matchesTitle(theme, "&"))
+        assertEquals(AppearanceTopic.THEME, AppearanceTopic.containing(theme))
+        assertNull(AppearanceTopic.containing(surface))
+    }
+
     @Test fun bothLayoutNamesFindAdvancedOnlyInNormalModern() {
         val labels = mapOf(R.string.nav_layout_below to "Modern bawah", R.string.nav_layout_side to "Modern with side label")
         val languages = listOf<(Int) -> String>({ labels[it].orEmpty() })

@@ -42,6 +42,8 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
@@ -72,6 +74,7 @@ fun SettingsItem(
 	contentOverride: @Composable (() -> Unit)? = null,
 	leading: @Composable (() -> Unit)? = null,
 	subtitleMaxLines: Int = Int.MAX_VALUE,
+	clickStateDescription: String? = null,
 	// Opt-in surface replacement; keep trailing as the last parameter for existing callers.
 	surfaceOverride: ((Modifier, Shape, Float) -> Modifier)? = null,
 	trailing: @Composable (() -> Unit)? = null,
@@ -133,7 +136,10 @@ fun SettingsItem(
 				.heightIn(min = if (modern) 64.dp else 72.dp)
 				.let {
 					if (onClick != null && enabled) {
-						it.clickable {
+						val row = if (clickStateDescription == null) it else it.semantics {
+							stateDescription = clickStateDescription
+						}
+						row.clickable {
 							if (hapticEffect != null) haptic(hapticEffect)
 							onClick()
 						}

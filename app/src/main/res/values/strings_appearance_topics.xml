@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="appearance_topic_theme">Theme &amp; colours</string>
+    <string name="appearance_surface_modern_only">Available in Modern</string>
     <string name="appearance_topic_details">Manga details</string>
     <string name="appearance_topic_home">Home &amp; navigation</string>
     <string name="appearance_topic_packs">App font &amp; icons</string>

@@ -342,7 +342,9 @@ class SettingsActivity :
 		}
 		openFragment(item.fragmentClass, args, true)
 		org.koitharu.kotatsu.settings.compose.SettingsSearchHighlight.request(
-			if (appearance) null else item.title.toString(),
+			if (appearance || item.fragmentClass == org.koitharu.kotatsu.settings.appearance.SurfaceStylesFragment::class.java) {
+				null
+			} else item.title.toString(),
 		)
 	}
 

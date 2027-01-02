@@ -86,7 +86,7 @@ class SurfaceStylesFragment : BaseComposeSettingsFragment(R.string.surface_style
 		}
 }
 
-private val SurfaceStyle.label get() = when (this) {
+internal val SurfaceStyle.label get() = when (this) {
 	SurfaceStyle.DEFAULT -> R.string.surface_style_default
 	SurfaceStyle.LIQUID -> R.string.surface_style_liquid
 	SurfaceStyle.CALM -> R.string.surface_style_calm

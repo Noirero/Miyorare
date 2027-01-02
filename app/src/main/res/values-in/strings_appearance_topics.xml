@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="appearance_topic_theme">Tema &amp; warna</string>
+    <string name="appearance_surface_modern_only">Tersedia di Modern</string>
     <string name="appearance_topic_details">Detail manga</string>
     <string name="appearance_topic_home">Layar utama &amp; navigasi</string>
     <string name="appearance_topic_packs">Font &amp; ikon aplikasi</string>

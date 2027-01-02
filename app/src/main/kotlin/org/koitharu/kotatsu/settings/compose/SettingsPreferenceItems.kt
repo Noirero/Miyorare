@@ -47,6 +47,7 @@ fun ListSettingsItem(
 	iconColors: CategoryIconColors? = null,
 	shape: Shape = MaterialTheme.shapes.medium,
 	enabled: Boolean = true,
+	showValueBelow: Boolean = false,
 ) {
 	var showDialog by remember { mutableStateOf(false) }
 	val modern = LocalMiyorareVisualPalette.current.isModern
@@ -57,7 +58,7 @@ fun ListSettingsItem(
 	val displayValue = safeEntries.getOrNull(selectedIndex)
 	val hasOptions = safeEntries.isNotEmpty()
 	val itemEnabled = enabled && hasOptions
-	val useTrailingValue = modern && !displayValue.isNullOrBlank() && displayValue.length <= 10
+	val useTrailingValue = modern && !showValueBelow && !displayValue.isNullOrBlank() && displayValue.length <= 10
 
 	SettingsItem(
 		title = title,

@@ -50,7 +50,8 @@ internal enum class AppearanceTopic(
     HAPTICS(R.string.haptic_feedback, R.drawable.ic_haptic, R.string.haptic_feedback);
 
     companion object {
-        fun containing(@StringRes control: Int) = entries.firstOrNull { control in it.controls }
+        fun containing(@StringRes control: Int) =
+            if (control == THEME.title) THEME else entries.firstOrNull { control in it.controls }
     }
 }
 
@@ -62,6 +63,11 @@ internal data class AppearanceResult(
 
 private val separators = Regex("[^\\p{L}\\p{N}]+")
 private fun String.normalized() = lowercase().replace(separators, " ").trim()
+
+internal fun List<(Int) -> String>.matchesTitle(@StringRes title: Int, query: String): Boolean {
+    val name = query.normalized()
+    return name.isNotEmpty() && any { name in it(title).normalized() }
+}
 
 internal fun appearanceIndex(languages: List<(Int) -> String>, normalModern: Boolean = false): List<AppearanceResult> =
     AppearanceTopic.entries.flatMap { topic ->

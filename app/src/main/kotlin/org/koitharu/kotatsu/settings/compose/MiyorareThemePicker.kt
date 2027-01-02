@@ -261,7 +261,6 @@ private fun MiyorarePreviewCard(
             text = entry.label,
             style = MaterialTheme.typography.labelSmall,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-            maxLines = 2,
             color = MaterialTheme.colorScheme.onSurface,
         )
     }

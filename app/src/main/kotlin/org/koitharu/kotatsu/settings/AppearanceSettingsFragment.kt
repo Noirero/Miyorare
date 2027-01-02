@@ -38,6 +38,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -142,7 +143,7 @@ class AppearanceSettingsFragment : BaseComposeSettingsFragment(R.string.settings
         get() = AppearanceTopic.containing(target)
             ?: AppearanceTopic.entries.firstOrNull { it.name == arguments?.getString(ARG_TOPIC) }
 
-    override val titleId: Int get() = topic?.title ?: super.titleId
+    override val titleId: Int get() = topic?.takeUnless { it == AppearanceTopic.THEME }?.title ?: super.titleId
 
     private var isResettingAppearance = false
 
@@ -193,17 +194,22 @@ class AppearanceSettingsFragment : BaseComposeSettingsFragment(R.string.settings
         setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
         setContent {
             MiyorareSettingsTheme("appearance") {
-                when (topic) {
-                    null -> AppearanceDirectory(settings, fonts, icons, openStyles = {
-                        open(org.koitharu.kotatsu.settings.appearance.SurfaceStylesFragment::class.java)
-                    }) { destination, control ->
+                when (val destinationTopic = topic) {
+                    null, AppearanceTopic.THEME -> AppearanceDirectory(
+                        settings, fonts, icons,
+                        expandTheme = destinationTopic == AppearanceTopic.THEME,
+                        target = target,
+                        openStyles = { open(org.koitharu.kotatsu.settings.appearance.SurfaceStylesFragment::class.java) },
+                        themePanel = { control ->
+                            ThemePanel(control, ::pickCustomBackground, ::removeCustomBackground, ::resetAppearance)
+                        },
+                    ) { destination, control ->
                         val args = Bundle().apply {
                             putString(ARG_TOPIC, destination.name)
                             putInt(ARG_CONTROL, control)
                         }
                         (activity as? SettingsActivity)?.openFragment(AppearanceSettingsFragment::class.java, args, false)
                     }
-                    AppearanceTopic.THEME -> ThemePage(target, ::pickCustomBackground, ::removeCustomBackground, ::resetAppearance)
                     AppearanceTopic.LIST -> MangaListPage(target)
                     AppearanceTopic.DETAILS -> DetailsPage(target, settings, ::open)
                     AppearanceTopic.HOME -> HomePage(target, ::open)
@@ -312,17 +318,28 @@ private fun TopicRows(
     conditions: AppearanceConditions? = null,
     content: @Composable (Int, Shape) -> Unit,
 ) {
-    val hint = conditions?.hintFor(target)
     SettingsScaffold {
+        item { TopicContent(topic, target, conditions, content) }
+        item { Spacer(Modifier.height(24.dp)) }
+    }
+}
+
+@Composable
+private fun TopicContent(
+    topic: AppearanceTopic,
+    target: Int,
+    conditions: AppearanceConditions?,
+    content: @Composable (Int, Shape) -> Unit,
+) {
+    val hint = conditions?.hintFor(target)
+    Column {
         if (hint != null) {
-            item {
-                Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.secondaryContainer) {
-                    Text(stringResource(hint, stringResource(target)), modifier = Modifier.padding(16.dp))
-                }
+            Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.secondaryContainer) {
+                Text(stringResource(hint, stringResource(target)), modifier = Modifier.padding(16.dp))
             }
-            item { Spacer(Modifier.height(8.dp)) }
+            Spacer(Modifier.height(8.dp))
         }
-        // Keep the standalone style card, Classic picker and reset action separate.
+        // Keep the Classic picker and reset action separate.
         val groups = mutableListOf<MutableList<Int>>()
         for (control in topic.controls) {
             if (conditions?.hintFor(control) != null) continue
@@ -341,27 +358,24 @@ private fun TopicRows(
             }
         }
         for ((index, group) in groups.withIndex()) {
-            if (index > 0) item { Spacer(Modifier.height(8.dp)) }
-            item {
-                SettingsGroup {
-                    for (control in group) {
-                        item { pos ->
-                            key(control) {
-                                AppearanceTarget(control == target, pos.shape) {
-                                    content(control, pos.shape)
-                                }
+            if (index > 0) Spacer(Modifier.height(8.dp))
+            SettingsGroup {
+                for (control in group) {
+                    item { pos ->
+                        key(control) {
+                            AppearanceTarget(control == target, pos.shape) {
+                                content(control, pos.shape)
                             }
                         }
                     }
                 }
             }
         }
-        item { Spacer(Modifier.height(24.dp)) }
     }
 }
 
 @Composable
-private fun ThemePage(
+internal fun ThemePanel(
     target: Int,
     onPickCustomBackground: () -> Unit,
     onRemoveCustomBackground: () -> Unit,
@@ -369,6 +383,7 @@ private fun ThemePage(
 ) {
     val ctx = LocalContext.current
     val systemDark = isSystemInDarkTheme()
+    val largeFont = LocalDensity.current.fontScale >= 1.3f
 
     val themeEntries = remember { ctx.resources.getStringArray(R.array.themes).toList() }
     val themeValues = remember { ctx.resources.getStringArray(R.array.values_theme).toList() }
@@ -455,7 +470,7 @@ private fun ThemePage(
         syncColors = customBackgroundColorSync,
     )
 
-    TopicRows(AppearanceTopic.THEME, target, conditions) { control, shape ->
+    TopicContent(AppearanceTopic.THEME, target, conditions) { control, shape ->
         when (control) {
             R.string.miyorare_design_style -> MiyorareChoiceSettingsItem(
                 title = stringResource(control),
@@ -471,6 +486,7 @@ private fun ThemePage(
                 entries = iconStyleEntries,
                 entryValues = iconStyleValues,
                 selectedValue = iconStyle,
+                showValueBelow = largeFont,
                 onValueChange = { iconStyle = it },
                 icon = R.drawable.ic_appearance,
                 shape = shape,
@@ -544,6 +560,7 @@ private fun ThemePage(
                 entries = customBackgroundIntensityEntries,
                 entryValues = customBackgroundIntensityValues,
                 selectedValue = customBackgroundIntensity,
+                showValueBelow = largeFont,
                 onValueChange = { customBackgroundIntensity = it },
                 icon = R.drawable.ic_appearance,
                 shape = shape,

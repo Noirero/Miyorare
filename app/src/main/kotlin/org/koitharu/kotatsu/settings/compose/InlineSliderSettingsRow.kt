@@ -32,6 +32,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -68,6 +69,7 @@ internal fun InlineSliderSettingsRow(
     val modern = visualPalette.isModern
     var current by remember(value) { mutableFloatStateOf(value.toFloat()) }
     val steps = if (stepSize > 0) ((valueTo - valueFrom) / stepSize - 1).coerceAtLeast(0) else 0
+    val labelLines = if (valueLabel != null && LocalDensity.current.fontScale >= 1.3f) Int.MAX_VALUE else 2
     val haptic = rememberHapticEffect()
     var lastStep by remember(value) { mutableFloatStateOf(value.toFloat()) }
     val surfaceModifier = if (modern) {
@@ -100,7 +102,7 @@ internal fun InlineSliderSettingsRow(
                     style = MaterialTheme.typography.titleMedium,
                     color = textColor(enabled),
                     modifier = Modifier.weight(1f),
-                    maxLines = 2,
+                    maxLines = labelLines,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(Modifier.width(8.dp))
@@ -110,7 +112,7 @@ internal fun InlineSliderSettingsRow(
                     color = if (enabled) MaterialTheme.colorScheme.primary
                     else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.48f),
                     modifier = Modifier.widthIn(max = 120.dp),
-                    maxLines = 2,
+                    maxLines = labelLines,
                     overflow = TextOverflow.Ellipsis,
                     textAlign = TextAlign.End,
                 )

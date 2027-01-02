@@ -27,6 +27,7 @@ import org.koitharu.kotatsu.scrobbling.common.domain.model.ScrobblerService
 import org.koitharu.kotatsu.settings.AdvancedNetworkSettingsFragment
 import org.koitharu.kotatsu.settings.AppearanceAdvancedSettingsFragment
 import org.koitharu.kotatsu.settings.AppearanceSettingsFragment
+import org.koitharu.kotatsu.settings.appearance.SurfaceStylesFragment
 import org.koitharu.kotatsu.settings.nav.NavigationTransitionSettingsFragment
 import org.koitharu.kotatsu.settings.BackupSettingsFragment
 import org.koitharu.kotatsu.settings.ConnectedServicesSettingsFragment
@@ -61,7 +62,7 @@ class SettingsSearchHelper @Inject constructor(
     @LocalizedAppContext private val context: Context,
 ) {
 
-    fun inflatePreferences(normalModern: Boolean = false): List<SettingsItem> {
+    fun inflatePreferences(normalModern: Boolean = false, privateHost: Boolean = false): List<SettingsItem> {
         val result = ArrayList<SettingsItem>()
         val ctx = context
 
@@ -118,6 +119,10 @@ class SettingsSearchHelper @Inject constructor(
         }
 
         section(R.string.settings_appearance_navigation, R.drawable.ic_appearance, "appearance") { sectionCrumbs ->
+            if (!privateHost) {
+                addItem("surface_styles", R.string.surface_style_title, breadcrumbs = sectionCrumbs, fragmentClass = SurfaceStylesFragment::class.java)
+            }
+            addItem("appearance_theme", R.string.appearance_topic_theme, breadcrumbs = sectionCrumbs, fragmentClass = AppearanceSettingsFragment::class.java)
             group(sectionCrumbs, R.string.appearance_topic_theme) { crumbs ->
                 addItem(MiyorareAppearance.KEY_DESIGN_STYLE, R.string.miyorare_design_style, breadcrumbs = crumbs, fragmentClass = AppearanceSettingsFragment::class.java)
                 addItem(MiyorareAppearance.KEY_SETTINGS_ICON_STYLE, R.string.miyorare_settings_icon_style, breadcrumbs = crumbs, fragmentClass = AppearanceSettingsFragment::class.java, keywordText = MiyorareSettingsIconStyle.entries.map { ctx.getString(it.titleResId) } + ctx.getString(R.string.miyorare_settings_icon_custom))
