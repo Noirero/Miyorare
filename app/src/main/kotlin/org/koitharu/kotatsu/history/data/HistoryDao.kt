@@ -328,7 +328,8 @@ abstract class HistoryDao : MangaQueryBuilder.ConditionCallback {
 		"""
 		SELECT * FROM history
 		WHERE history.space = 0
-			AND (NOT EXISTS(SELECT 1 FROM private_favourites pf WHERE pf.manga_id = history.manga_id AND pf.deleted_at = 0)
+			AND (history.deleted_at > 0
+				OR NOT EXISTS(SELECT 1 FROM private_favourites pf WHERE pf.manga_id = history.manga_id AND pf.deleted_at = 0)
 				OR EXISTS(SELECT 1 FROM favourites f WHERE f.manga_id = history.manga_id AND f.deleted_at = 0))
 		""",
 	)

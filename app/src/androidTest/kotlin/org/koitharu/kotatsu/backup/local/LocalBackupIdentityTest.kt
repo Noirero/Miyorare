@@ -353,6 +353,26 @@ class LocalBackupIdentityTest {
 	}
 
 	@Test
+	fun driveKeepsOnlyNormalDeletionKeyAfterLosingNormalMembership() = runTest {
+		val row = seedHistoryOwners(830_700L).first()
+		val id = row.mangaId
+		val dao = database.getHistoryDao()
+		dao.insert(row.copy(space = 0, page = 9, deletedAt = 100))
+		database.getFavouritesDao().delete(id)
+		val protectedIds = database.getMangaDao().privateOnlyExportIds().toSet()
+		assertTrue(id in protectedIds)
+		for (propagate in listOf(false, true)) {
+			val snapshot = SyncSnapshot(history = drive.mergeHistoryForUpload(emptyList(), propagate))
+			val wire = Json.encodeDrivePayload(snapshot, protectedIds).decodeToString()
+			val safe = Json.decodeFromString(SyncSnapshot.serializer(), wire)
+			assertFalse("/title/$id" in wire)
+			assertTrue(safe.history.none { it.mangaId == id })
+			assertEquals(if (propagate) 100L else null, safe.normalHistoryDeletions[id])
+			assertEquals(row, dao.find(id, 1))
+		}
+	}
+
+	@Test
 	fun driveHistoryRejectsForeignOwnersBeforeMergeAndAtWrite() = runTest {
 		val rows = seedHistoryOwners(93300L)
 		val json = Json { encodeDefaults = true; coerceInputValues = true }

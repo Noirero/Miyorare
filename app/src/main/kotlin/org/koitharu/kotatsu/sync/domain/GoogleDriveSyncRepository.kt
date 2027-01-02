@@ -147,9 +147,7 @@ class GoogleDriveSyncRepository @Inject constructor(
 		val now = System.currentTimeMillis()
 		Log.i(TAG, "sync start: enabled=$enabled")
 
-		// Retry loop for optimistic concurrency: if another device writes the canonical file between
-		// our read and our write, we re-read and re-merge so its changes are never lost. Bounded; the
-		// last attempt writes best-effort (the per-record merge converges on the next sync regardless).
+		// Re-merge on conflicts. Even the final attempt must not overwrite a newer History deletion.
 		var attempt = 0
 		while (true) {
 			var files = api.findSyncFiles(token)
@@ -232,9 +230,13 @@ class GoogleDriveSyncRepository @Inject constructor(
 			} else {
 				// Concurrency re-check immediately before writing: if the canonical file's version moved
 				// since we read it, another device wrote concurrently → re-merge before overwriting.
-				if (canonical != null && baseVersion != null && attempt < MAX_CONFLICT_RETRIES) {
+				val carriesHistory = SyncContent.HISTORY in enabled || upload.history.isNotEmpty() ||
+					upload.normalHistoryDeletions.isNotEmpty()
+				if (canonical != null && (carriesHistory || (baseVersion != null && attempt < MAX_CONFLICT_RETRIES))) {
 					val current = api.getFileVersion(token, canonical.id)
-					if (current != null && current != baseVersion) {
+					val conflict = current?.let { it != baseVersion } ?: carriesHistory
+					if (conflict) {
+						check(attempt < MAX_CONFLICT_RETRIES) { context.getString(R.string.sync_error) }
 						Log.w(TAG, "remote changed during sync (v$baseVersion → v$current); retrying merge")
 						attempt++
 						continue

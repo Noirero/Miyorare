@@ -52,7 +52,19 @@ class SyncMergerTest {
 			assertTrue(checkNotNull(SyncMerger.combine(listOf(duplicate, restored))).history.isEmpty())
 		}
 		assertSame(fresh, restored.copy(history = listOf(fresh)).resolveHistoryDeletions().history.single())
-		assertTrue(restored.scrubPrivateOnly(setOf(MANGA_ID)).normalHistoryDeletions.isEmpty())
+		val protectedIds = setOf(MANGA_ID)
+		val privateOnly = SyncSnapshot(history = foreign).scrubPrivateOnly(protectedIds)
+		assertTrue(privateOnly.history.isEmpty())
+		assertTrue(privateOnly.normalHistoryDeletions.isEmpty())
+		for (source in listOf(restored, SyncSnapshot(history = foreign + removed))) {
+			val wire = Json.encodeDrivePayload(source, protectedIds).decodeToString()
+			assertFalse("chapter_id" in wire || "title" in wire || "page" in wire)
+			val safe = Json.decodeFromString(SyncSnapshot.serializer(), wire)
+			assertTrue(safe.history.isEmpty())
+			assertEquals(mapOf(MANGA_ID to 10L), safe.normalHistoryDeletions)
+			val stale = SyncSnapshot(history = listOf(row(2, 0)))
+			assertTrue(checkNotNull(SyncMerger.combine(listOf(safe, stale))).history.isEmpty())
+		}
 	}
 
 	@Test
