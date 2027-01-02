@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import dagger.hilt.android.AndroidEntryPoint
 import dagger.hilt.android.EntryPointAccessors
+import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.core.model.LocalMangaSource
 import org.koitharu.kotatsu.core.model.isLocal
 import org.koitharu.kotatsu.core.model.isNovelContentSource
@@ -60,7 +61,7 @@ class MangaPrefetchService : CoroutineIntentService() {
 	}
 
 	private suspend fun prefetchLast() {
-		val last = historyRepository.getLastOrNull() ?: return
+		val last = historyRepository.getLastOrNull(FavouriteSpace.NORMAL) ?: return
 		if (last.isLocal || last.source.isNovelContentSource) return
 		val repo = mangaRepositoryFactory.create(last.source)
 		val details = runCatchingCancellable { repo.getDetails(last) }.getOrNull() ?: return
@@ -68,7 +69,7 @@ class MangaPrefetchService : CoroutineIntentService() {
 		if (chapters.isNullOrEmpty()) {
 			return
 		}
-		val history = historyRepository.getOne(last)
+		val history = historyRepository.getOne(last, FavouriteSpace.NORMAL)
 		val chapter = if (history == null) {
 			chapters.firstOrNull()
 		} else {

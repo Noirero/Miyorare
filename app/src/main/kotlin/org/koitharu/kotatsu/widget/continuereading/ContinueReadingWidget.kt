@@ -9,6 +9,7 @@ import android.os.Build
 import android.util.Log
 import android.util.SizeF
 import android.widget.RemoteViews
+import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.model.MangaHistory
 import org.koitharu.kotatsu.core.nav.AppRouter
@@ -31,12 +32,12 @@ class ContinueReadingWidget : AppWidgetProvider() {
 	) {
 		runAsync(context, TAG) { appContext ->
 			val entryPoint = appContext.widgetEntryPoint()
-			val manga = entryPoint.historyRepository.getLastOrNull()
-			val history = manga?.let { entryPoint.historyRepository.getOne(it) }
+			val manga = entryPoint.historyRepository.getPublicNormalList(0, 1).firstOrNull()
+			val history = manga?.let { entryPoint.historyRepository.getOne(it, FavouriteSpace.NORMAL) }
 
 			// Pass 1: render text-only state immediately so the widget never sits blank.
 			for (widgetId in appWidgetIds) {
-				val views = if (manga != null) {
+				val views = if (manga != null && history != null) {
 					buildContent(appContext, manga, history, wideCover = null)
 				} else {
 					buildEmpty(appContext)
@@ -47,7 +48,7 @@ class ContinueReadingWidget : AppWidgetProvider() {
 			// Pass 2: load cover per widget instance, sized to the actual slot pixels so the
 			// rounded corners stay crisp at every resize and the cover fills the height with
 			// no wasted padding.
-			if (manga != null) {
+			if (manga != null && history != null) {
 				for (widgetId in appWidgetIds) {
 					val (slotW, slotH) = coverSlotPx(appContext, appWidgetManager, widgetId)
 					val wideCover = WidgetCoverLoader.load(
@@ -67,6 +68,8 @@ class ContinueReadingWidget : AppWidgetProvider() {
 						cornerRadiusPx = WidgetCoverLoader.dpToPx(appContext, 8).toFloat(),
 					)
 					if (wideCover != null || compactCover != null) {
+						if (entryPoint.historyRepository.getPublicNormalList(0, 1).firstOrNull()?.id != manga.id ||
+							entryPoint.historyRepository.getOne(manga, FavouriteSpace.NORMAL) != history) break
 						appWidgetManager.updateAppWidget(
 							widgetId,
 							buildContent(appContext, manga, history, wideCover, compactCover),
@@ -133,12 +136,12 @@ class ContinueReadingWidget : AppWidgetProvider() {
 		val colors = WidgetTheme.colors(context)
 		val wide = RemoteViews(context.packageName, R.layout.widget_continue_reading).also {
 			applyWide(it, manga.title, subtitle, chapterText, percent, wideCover)
-			wirePendingIntents(context, it, manga, history, wide = true)
+			wirePendingIntents(context, it, manga)
 			colors?.let { c -> WidgetTheme.apply(it, c) }
 		}
 		val small = RemoteViews(context.packageName, R.layout.widget_continue_reading_small).also {
 			applySmall(it, manga.title, percent, compactCover)
-			wirePendingIntents(context, it, manga, history, wide = false)
+			wirePendingIntents(context, it, manga)
 			colors?.let { c -> WidgetTheme.apply(it, c) }
 		}
 		return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -196,12 +199,10 @@ class ContinueReadingWidget : AppWidgetProvider() {
 		context: Context,
 		views: RemoteViews,
 		manga: Manga,
-		history: MangaHistory?,
-		@Suppress("UNUSED_PARAMETER") wide: Boolean,
 	) {
 		// Only the play button is tappable — the rest of the widget is decorative,
 		// so a misclick never opens the reader unexpectedly.
-		val readPi = WidgetIntents.continueReading(context, manga, history)
+		val readPi = WidgetIntents.continueReading(context, manga.id)
 		// The wide layout's button is `widget_cta`, the compact one's is the icon itself; setting
 		// both is harmless because a missing id is skipped.
 		views.setOnClickPendingIntent(R.id.widget_cta, readPi)

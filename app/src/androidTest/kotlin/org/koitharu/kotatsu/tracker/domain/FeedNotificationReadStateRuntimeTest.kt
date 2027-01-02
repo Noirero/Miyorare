@@ -141,7 +141,7 @@ class FeedNotificationReadStateRuntimeTest {
 		assertNotNull(h)
 		assertFalse(unread(101L)); assertTrue(unread(102L))
 		assertEquals(4, counter())
-		assertNull(db.getHistoryDao().findIncludingDeleted(10L))
+		assertNull(db.getHistoryDao().findIncludingDeleted(10L, 0))
 		h!!.reverse()
 		assertTrue(unread(101L)); assertTrue(unread(102L))
 		assertEquals(4, counter())
@@ -200,12 +200,12 @@ class FeedNotificationReadStateRuntimeTest {
 		val h = checkNotNull(db.updateFeedReadState(setOf(101L, 102L), read = true, FeedAction.Normal))
 		db.getHistoryDao().upsert(HistoryEntity(
 			mangaId = 10L, createdAt = 50L, updatedAt = 51L, chapterId = 102L,
-			page = 5, scroll = 0.2f, percent = 0.75f, deletedAt = 0L, chaptersCount = 2,
+			page = 5, scroll = 0.2f, percent = 0.75f, deletedAt = 0L, chaptersCount = 2, space = 0,
 		))
 		h.reverse()
 		assertFalse(unread(101L)); assertFalse(unread(102L))
 		assertEquals(0, counter())
-		assertEquals(5, db.getHistoryDao().find(10L)?.page)
+		assertEquals(5, db.getHistoryDao().find(10L, 0)?.page)
 	}
 
 	@Test fun noOpReadDoesNotClearCounterOrOfferUndo() = runBlocking {

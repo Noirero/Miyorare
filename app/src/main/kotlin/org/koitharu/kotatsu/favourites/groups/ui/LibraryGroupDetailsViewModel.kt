@@ -483,7 +483,7 @@ class LibraryGroupDetailsViewModel @Inject constructor(
 		if (timeline.isEmpty()) return 0
 		val histories = ArrayList<HistoryEntity>()
 		for (mangaId in timeline.mapTo(LinkedHashSet()) { it.mangaId }) {
-			database.getHistoryDao().find(mangaId)?.let(histories::add)
+			database.getHistoryDao().find(mangaId, favouriteSpace.dbValue)?.let(histories::add)
 		}
 		return groupContinuePositionFromHistories(timeline, histories, favouriteSpace)
 	}
@@ -492,7 +492,7 @@ class LibraryGroupDetailsViewModel @Inject constructor(
 		if (timeline.isEmpty()) return 0
 		var best = 0
 		for (mangaId in timeline.mapTo(LinkedHashSet()) { it.mangaId }) {
-			val history = database.getHistoryDao().find(mangaId) ?: continue
+			val history = database.getHistoryDao().find(mangaId, favouriteSpace.dbValue) ?: continue
 			if (!isGroupHistoryEligible(history, favouriteSpace)) continue
 			val index = timeline.indexOfLast { item ->
 				item.mangaId == mangaId && item.chapterId == history.chapterId

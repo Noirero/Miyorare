@@ -127,7 +127,7 @@ internal class RefreshCategoryTitles @Inject constructor(
 			val track = database.getTracksDao().find(id)
 			val cursor = track?.takeIf { it.feedSpace == space.dbValue }
 				?.lastChapterId?.takeUnless { it == 0L }
-			val history = database.getHistoryDao().find(id)?.takeIf { it.space == space.dbValue }
+			val history = database.getHistoryDao().find(id, space.dbValue)
 			val chapters = details.chapters.orEmpty()
 			val anchor = chapters.find { it.id == history?.chapterId } ?: chapters.find { it.id == cursor }
 			val branch = if (anchor != null) anchor.branch else details.getPreferredBranch(null)

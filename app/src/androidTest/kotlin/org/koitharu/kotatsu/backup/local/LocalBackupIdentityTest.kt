@@ -76,6 +76,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Provider
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.After
@@ -270,11 +271,16 @@ class LocalBackupIdentityTest {
 			val expected = when (index) {
 				4 -> null
 				5 -> row.copy(updatedAt = 50, page = 99, scroll = 1f, percent = .75f, chaptersCount = 21)
-				6 -> HistoryEntity(row.mangaId, 40, 50, 19, 99, 1f, .75f, 0, 21)
+				6 -> HistoryEntity(row.mangaId, 40, 50, 19, 99, 1f, .75f, 0, 21, space = 0)
 				else -> row
 			}
-			assertEquals(expected, dao.findIncludingDeleted(row.mangaId))
-			if (row.deletedAt != 0L) assertNull(dao.find(row.mangaId))
+			assertEquals(expected, dao.findIncludingDeleted(row.mangaId, row.space))
+			if (index < 2) {
+				// Legacy imports without space create a separate Normal visit, even beside a Private tombstone.
+				assertEquals(HistoryEntity(row.mangaId, 40, 50, 19, 99, 1f, .75f, 0, 21, 0),
+					dao.find(row.mangaId, 0))
+			}
+			if (row.deletedAt != 0L) assertNull(dao.find(row.mangaId, row.space))
 		}
 	}
 
@@ -304,7 +310,7 @@ class LocalBackupIdentityTest {
 				val result = ZipInputStream(archive.toByteArray().inputStream()).use {
 					repository.restoreBackup(it, sections, null, diagnostics)
 				}
-				assertEquals(List(5) { "Skipped history: incompatible reading space" }, result.failures.map { it.message })
+				assertEquals(List(3) { "Skipped history: incompatible reading space" }, result.failures.map { it.message })
 				assertHistoryOwners(rows)
 				assertEquals(mode == 2, diagnostics.skippedPersonalData)
 				for (row in rows) assertNull(database.getScrobblingDao().find(2, row.mangaId))
@@ -333,14 +339,37 @@ class LocalBackupIdentityTest {
 				// One linked cursor and one unlinked tombstone switch owners between transactions.
 				if (section == BackupSection.HISTORY && count == rows.size) {
 					for (row in rows) {
-						assertEquals(row, dao.findIncludingDeleted(row.mangaId))
-						dao.updateSpace(row.mangaId, 1)
+						assertEquals(row, dao.findIncludingDeleted(row.mangaId, 0))
+						database.openHelper.writableDatabase.execSQL("UPDATE history SET space=1 WHERE manga_id=${row.mangaId} AND space=0")
 					}
 				}
 			}
 		}
-		assertEquals(List(2) { "Skipped history: incompatible reading space" }, result.failures.map { it.message })
-		for (row in rows) assertEquals(row.copy(space = 1), dao.findIncludingDeleted(row.mangaId))
+		assertTrue(result.failures.isEmpty())
+		for (row in rows) {
+			assertEquals(row.copy(space = 1), dao.findIncludingDeleted(row.mangaId, 1))
+			assertEquals(99, dao.find(row.mangaId, 0)?.page)
+		}
+	}
+
+	@Test
+	fun driveKeepsOnlyNormalDeletionKeyAfterLosingNormalMembership() = runTest {
+		val row = seedHistoryOwners(830_700L).first()
+		val id = row.mangaId
+		val dao = database.getHistoryDao()
+		dao.insert(row.copy(space = 0, page = 9, deletedAt = 100))
+		database.getFavouritesDao().delete(id)
+		val protectedIds = database.getMangaDao().privateOnlyExportIds().toSet()
+		assertTrue(id in protectedIds)
+		for (propagate in listOf(false, true)) {
+			val snapshot = SyncSnapshot(history = drive.mergeHistoryForUpload(emptyList(), propagate))
+			val wire = Json.encodeDrivePayload(snapshot, protectedIds).decodeToString()
+			val safe = Json.decodeFromString(SyncSnapshot.serializer(), wire)
+			assertFalse("/title/$id" in wire)
+			assertTrue(safe.history.none { it.mangaId == id })
+			assertEquals(if (propagate) 100L else null, safe.normalHistoryDeletions[id])
+			assertEquals(row, dao.find(id, 1))
+		}
 	}
 
 	@Test
@@ -354,6 +383,33 @@ class LocalBackupIdentityTest {
 		// Even a direct apply that bypasses the remote filter must enforce ownership in Room.
 		drive.applyToDatabase(raw, false, setOf(SyncContent.HISTORY))
 		assertHistoryOwners(rows)
+		val dao = database.getHistoryDao()
+		val id = rows.first().mangaId
+		dao.delete(id, 0)
+		val deleted = checkNotNull(dao.findIncludingDeleted(id, 0))
+		val settings = SyncSettings(InstrumentationRegistry.getInstrumentation().targetContext)
+		val original = settings.isDeletionSyncDisabled
+		try {
+			val other = rows[5].mangaId
+			val active = checkNotNull(dao.find(other, 0))
+			val remoteRemoval = SyncHistory(active.copy(deletedAt = 60), safe.history.single { it.mangaId == other }.manga)
+			settings.isDeletionSyncDisabled = true
+			val upload = drive.mergeHistoryForUpload(listOf(remoteRemoval), propagateDeletions = false)
+			assertTrue(upload.none { it.mangaId == id })
+			assertEquals(60L, upload.single { it.mangaId == other }.deletedAt)
+			val preserved = drive.applyToDatabase(SyncSnapshot(history = upload), false, setOf(SyncContent.HISTORY))
+			assertEquals(active, dao.find(other, 0))
+			assertEquals(60L, preserved.history.single { it.mangaId == other }.deletedAt)
+			for (disabled in listOf(true, false)) {
+				settings.isDeletionSyncDisabled = disabled
+				val applied = drive.applyToDatabase(safe, false, setOf(SyncContent.HISTORY))
+				assertEquals(deleted, dao.findIncludingDeleted(id, 0))
+				assertEquals(rows.first(), dao.find(id, 1))
+				assertEquals(if (disabled) 0L else deleted.deletedAt, applied.history.single { it.mangaId == id }.deletedAt)
+			}
+		} finally {
+			settings.isDeletionSyncDisabled = original
+		}
 	}
 
 	@Test
@@ -375,7 +431,7 @@ class LocalBackupIdentityTest {
 			appSettings.isIncognitoModeEnabled = false
 			val owner = manga(ids[1], "Fixture", "/title")
 			database.getMangaDao().upsert(owner)
-			val ahead = HistoryEntity(owner.id, 1, 2, 5L, 17, 0.5f, 0.9f, 0, 5)
+			val ahead = HistoryEntity(owner.id, 1, 2, 5L, 17, 0.5f, 0.9f, 0, 5, space = 0)
 			history.upsert(ahead)
 			val saved = ChapterProgressEntity(owner.id, owner.source, "/c/1", 0, 8, 10, 12)
 			progress.upsert(saved)
@@ -415,9 +471,9 @@ class LocalBackupIdentityTest {
 			restore(ids[0], 2, 3)
 			assertEquals(setOf("/c/1", "/c/2", "/c/3"), progress.findAll(listOf(ids[0]), 0).map { it.url }.toSet())
 			assertEquals(2, counter.getUnreadCount(ids[0]))
-			assertEquals(6, history.find(ids[0])?.page)
+			assertEquals(6, history.find(ids[0], 0)?.page)
 			restore(owner.id, 5, 3)
-			assertEquals(ahead, history.find(owner.id))
+			assertEquals(ahead, history.find(owner.id, 0))
 			assertEquals(saved, progress.find(owner.id, owner.source, saved.url, 0))
 			assertNull(progress.find(owner.id, owner.source, "/c/2", 0))
 			assertEquals(2, counter.getUnreadCount(owner.id)) // manual unread 2, untouched 4
@@ -877,7 +933,7 @@ class LocalBackupIdentityTest {
 			for ((index, id) in ids.withIndex()) {
 				assertMihonFlags(id, patterns[index], FavouriteSpace.NORMAL)
 				val chapters = database.getChaptersDao().findAll(id)
-				val cursor = checkNotNull(database.getHistoryDao().find(id))
+				val cursor = checkNotNull(database.getHistoryDao().find(id, 0))
 				assertEquals(chapters.last().chapterId, cursor.chapterId)
 				assertEquals(7, cursor.page)
 				assertEquals(2000L, cursor.updatedAt)
@@ -891,7 +947,7 @@ class LocalBackupIdentityTest {
 	}
 
 	private suspend fun assertMihonFlags(id: Long, expected: List<Boolean>, space: FavouriteSpace) {
-		val cursor = checkNotNull(database.getHistoryDao().find(id))
+		val cursor = checkNotNull(database.getHistoryDao().find(id, space.dbValue))
 		assertEquals(space.dbValue, cursor.space)
 		val chapters = database.getChaptersDao().findAll(id)
 		val manga = checkNotNull(database.getMangaDao().find(id)).toManga(chapters)
@@ -930,39 +986,44 @@ class LocalBackupIdentityTest {
 			check(prefs.edit().apply { keys.forEach { remove(it) } }.commit())
 			manager.restoreBackup(uri, options)
 			val (first, second) = database.getChaptersDao().findAll(id)
-			val local = checkNotNull(history.find(id)).copy(updatedAt = 3000L, chapterId = second.chapterId, page = 9)
+			val local = checkNotNull(history.find(id, 0)).copy(updatedAt = 3000L, chapterId = second.chapterId, page = 9)
 			history.upsert(local)
 			val marks = mapOf(first.chapterId to false, 71L to true)
 			appSettings.setChapterReadOverrides(id, marks)
 			val visit = ChapterProgressEntity(id, second.source, second.url, 0, 9, 0, 12)
 			database.getChapterProgressDao().upsert(visit)
 			manager.restoreBackup(uri, options)
-			assertEquals(local, history.find(id))
+			assertEquals(local, history.find(id, 0))
 			assertEquals(marks, appSettings.getChapterReadOverrides(id))
 			assertMihonFlags(id, listOf(false, true), FavouriteSpace.NORMAL)
 
 			history.upsert(local.copy(updatedAt = 1000L))
 			manager.restoreBackup(uri, options, MihonRestoreTarget.PRIVATE)
-			assertTrue(appSettings.getChapterReadOverrides(id, FavouriteSpace.PRIVATE).isEmpty())
-			assertEquals(local.copy(updatedAt = 1000L), history.find(id))
+			assertMihonFlags(id, listOf(true, false), FavouriteSpace.PRIVATE)
+			assertEquals(marks, appSettings.getChapterReadOverrides(id))
+			assertEquals(local.copy(updatedAt = 1000L), history.find(id, 0))
 			manager.restoreBackup(uri, options)
 			assertMihonFlags(id, listOf(true, false), FavouriteSpace.NORMAL)
 			assertEquals(true, appSettings.getChapterReadOverrides(id)[71L])
 			assertEquals(visit, database.getChapterProgressDao().findAll(listOf(id), 0).single())
-			history.delete(id)
-			val deleted = checkNotNull(history.findIncludingDeleted(id))
+			history.delete(id, 0)
+			val deleted = checkNotNull(history.findIncludingDeleted(id, 0))
 			for (target in MihonRestoreTarget.entries) {
 				manager.restoreBackup(uri, options, target)
-				assertEquals(deleted, history.findIncludingDeleted(id))
-				assertTrue(appSettings.getChapterReadOverrides(id, FavouriteSpace.PRIVATE).isEmpty())
+				assertEquals(deleted, history.findIncludingDeleted(id, 0))
+				assertMihonFlags(id, listOf(true, false), FavouriteSpace.PRIVATE)
 			}
 			database.clearAllTables()
 			appSettings.setChapterReadOverrides(id, marks)
 			manager.restoreBackup(uri, options, MihonRestoreTarget.PRIVATE)
-			val privateCursor = checkNotNull(history.find(id))
-			manager.restoreBackup(uri, options)
-			assertEquals(privateCursor, history.find(id))
+			val privateCursor = checkNotNull(history.find(id, 1))
 			assertEquals(marks, appSettings.getChapterReadOverrides(id))
+			manager.restoreBackup(uri, options)
+			assertEquals(privateCursor, history.find(id, 1))
+			assertNotNull(history.find(id, 0))
+			assertEquals(marks[71L], appSettings.getChapterReadOverrides(id)[71L])
+			// A newly imported cursor does not overwrite an existing undated local mark.
+			assertEquals(false, appSettings.getChapterReadOverrides(id)[first.chapterId])
 			assertMihonFlags(id, listOf(true, false), FavouriteSpace.PRIVATE)
 		} finally {
 			File(checkNotNull(uri.path)).delete()
@@ -1048,7 +1109,7 @@ class LocalBackupIdentityTest {
 			val manager = mihonBackupManagerProvider.get()
 			manager.restoreBackup(uri, options, MihonRestoreTarget.PRIVATE)
 			val history = database.getHistoryDao()
-			assertEquals(1, history.find(id)?.space)
+			assertEquals(1, history.find(id, 1)?.space)
 			assertTrue(history.findFirstForBackup(10).isEmpty())
 			assertTrue(database.getPrivateFavouritesDao().findCategoriesIds(id).isEmpty())
 			val chapter = database.getChaptersDao().findAll(id).single()
@@ -1060,10 +1121,10 @@ class LocalBackupIdentityTest {
 			}
 			database.clearAllTables()
 			database.getMangaDao().upsert(manga(id, "Normal", url))
-			val prior = HistoryEntity(id, 1, 1, 1, 2, 0f, 0f, 0, 1)
+			val prior = HistoryEntity(id, 1, 1, 1, 2, 0f, 0f, 0, 1, space = 0)
 			history.upsert(prior)
 			manager.restoreBackup(uri, options, MihonRestoreTarget.PRIVATE)
-			assertEquals(prior, history.find(id))
+			assertEquals(prior, history.find(id, 0))
 			assertTrue(database.getStatsDao().findAll(id).isEmpty())
 		} finally {
 			File(checkNotNull(uri.path)).delete()
@@ -1092,7 +1153,7 @@ class LocalBackupIdentityTest {
 		}
 		val history = database.getHistoryDao()
 		val chapters = database.getChaptersDao()
-		assertNull(history.findIncludingDeleted(imported))
+		assertNull(history.findIncludingDeleted(imported, 0))
 		assertTrue(database.getPrivateFavouritesDao().findCategoriesIds(imported).isEmpty())
 		assertEquals("UnreadFixtureChapter", chapters.findAll(imported).single().title)
 
@@ -1133,7 +1194,7 @@ class LocalBackupIdentityTest {
 				database.getBookmarksDao().upsert(listOf(BookmarkEntity(id, id, id, 7, 0, "/image/$id", 1, 0.5f, "Fixture mark")))
 			}
 		}
-		history.delete(deleted)
+		history.delete(deleted, 1)
 		chapters.markPrivateCache(dual)
 		val journey = database.getReaderJourneyDao()
 		for (id in fixtures.toList() + imported) journey.awardCompletion(id, 1, false, 0, 10, 123)
@@ -1182,17 +1243,17 @@ class LocalBackupIdentityTest {
 			assertEquals(historyOnly, drive.bookmarks.single().bookmarks.single().chapterId)
 			assertFalse("\"chapters\":[" in payload || "UnreadFixtureChapter" in payload || item.url in payload)
 			for (id in fixtures) assertFalse("\"/c/$id\"" in payload || "Chapter$id" in payload)
-			val parents = if (history.findIncludingDeleted(removedHistory) == null) cached else cached + removedHistory
+			val parents = if (history.findIncludingDeleted(removedHistory, 0) == null) cached else cached + removedHistory
 			checkAutoBackup(allowed, cached, parents, historyOnly)
 			for (id in listOf(unknown, ambiguous, deleted, removedHistory, removedNormal)) {
 				assertEquals("/c/$id", chapters.findAll(id).single().url)
 			}
 			assertEquals("UnreadFixtureChapter", chapters.findAll(imported).single().title)
 		}
-		assertTrue(checkNotNull(history.findIncludingDeleted(deleted)).deletedAt > 0)
+		assertTrue(checkNotNull(history.findIncludingDeleted(deleted, 1)).deletedAt > 0)
 		checkExports()
 		history.gc(Long.MAX_VALUE)
-		assertNull(history.findIncludingDeleted(deleted))
+		assertNull(history.findIncludingDeleted(deleted, 1))
 		assertTrue(chapters.hasAny(deleted))
 		checkExports()
 		chapters.replaceAll(imported, chapters.findAll(imported))
@@ -1726,7 +1787,7 @@ class LocalBackupIdentityTest {
 			val stored = dao.findByIds(listOf(mangaId)).single()
 			val chapters = database.getChaptersDao().findAll(mangaId)
 			val chapter = chapters.single()
-			val history = checkNotNull(database.getHistoryDao().find(mangaId))
+			val history = checkNotNull(database.getHistoryDao().find(mangaId, 0))
 			val categories = database.getFavouritesDao().findCategoriesIds(mangaId)
 			assertEquals(sourceName, stored.manga.source)
 			assertEquals(displayName, stored.manga.sourceTitle)
@@ -1778,7 +1839,7 @@ class LocalBackupIdentityTest {
 			assertTrue(collectRecommendedExtensionRefs(sourceNames, setOf(sourceId), setOf(packageName), index).isEmpty())
 			assertEquals(stored.manga, dao.findByIds(listOf(mangaId)).single().manga)
 			assertEquals(chapters, database.getChaptersDao().findAll(mangaId))
-			assertEquals(history, database.getHistoryDao().find(mangaId))
+			assertEquals(history, database.getHistoryDao().find(mangaId, 0))
 			assertEquals(categories, database.getFavouritesDao().findCategoriesIds(mangaId))
 		} finally {
 			File(checkNotNull(uri.path)).delete()
@@ -2820,7 +2881,7 @@ class LocalBackupIdentityTest {
 				scroll = 0.5f,
 				percent = 0.25f,
 				deletedAt = 0L,
-				chaptersCount = 1,
+				chaptersCount = 1, space = 0,
 			),
 		)
 		database.getBookmarksDao().upsert(
@@ -2935,7 +2996,7 @@ class LocalBackupIdentityTest {
 				601,
 				database.getFavouritesDao().findAll(restoredNormal.categoryId.toLong()).size,
 			)
-			val restoredHistory = checkNotNull(database.getHistoryDao().find(primary.id))
+			val restoredHistory = checkNotNull(database.getHistoryDao().find(primary.id, 0))
 			assertEquals(chapter.chapterId, restoredHistory.chapterId)
 			assertEquals(7, restoredHistory.page)
 			assertEquals(0.25f, restoredHistory.percent)
@@ -2988,7 +3049,7 @@ class LocalBackupIdentityTest {
 	fun clearingStatsAlsoEmptiesTheRetainedJourneyReview() = runBlocking<Unit> {
 		val title = manga(1L, "Reading session", "/1")
 		database.getMangaDao().upsert(title, emptyList())
-		database.getHistoryDao().upsert(HistoryEntity(title.id, 1, 1, 1, 0, 0f, 0f, 0, 1))
+		database.getHistoryDao().upsert(HistoryEntity(title.id, 1, 1, 1, 0, 0f, 0f, 0, 1, space = 0))
 		database.getStatsDao().upsert(StatsEntity(title.id, System.currentTimeMillis(), 600_000L, 5, 1))
 		val instrumentation = InstrumentationRegistry.getInstrumentation()
 		val hosts = ViewModelStore()
@@ -3194,9 +3255,9 @@ class LocalBackupIdentityTest {
 		ZipInputStream(archive.toByteArray().inputStream()).use {
 			assertTrue(repository.restoreBackup(it, sections, null, diagnostics = diagnostics).isAllSuccess)
 		}
-		assertNull(history.findIncludingDeleted(owner.id))
+		assertNull(history.findIncludingDeleted(owner.id, 0))
 		assertEquals(1L, diagnostics.pendingStatsSessions)
-		history.upsert(HistoryEntity(owner.id, 3, 3, 4, 0, 0f, 0f, 0, 1))
+		history.upsert(HistoryEntity(owner.id, 3, 3, 4, 0, 0f, 0f, 0, 1, space = 0))
 		assertEquals(3, database.getStatsDao().findAll(owner.id).single().pages)
 		val old = ByteArrayOutputStream()
 		ZipOutputStream(old).use {
@@ -3215,7 +3276,7 @@ class LocalBackupIdentityTest {
 		val titles = (1L..2L).map { id -> manga(id, "Title $id", "/$id") }
 		suspend fun seedHistory(title: MangaEntity) {
 			database.getMangaDao().upsert(title, emptyList())
-			database.getHistoryDao().upsert(HistoryEntity(title.id, 1, 1, 1, 0, 0f, 0f, 0, 1))
+			database.getHistoryDao().upsert(HistoryEntity(title.id, 1, 1, 1, 0, 0f, 0f, 0, 1, space = 0))
 		}
 		for (title in titles) {
 			seedHistory(title)
@@ -3233,7 +3294,7 @@ class LocalBackupIdentityTest {
 			assertTrue(result.failures.toString(), result.isAllSuccess)
 			assertEquals((2 - parents).toLong(), diagnostics.skippedStatsSessions)
 			for ((index, title) in titles.withIndex()) {
-				assertEquals(index < parents, database.getHistoryDao().find(title.id) != null)
+				assertEquals(index < parents, database.getHistoryDao().find(title.id, 0) != null)
 				val sessions = database.getStatsDao().findAll(title.id)
 				assertEquals(if (index < parents) listOf(1000L) else emptyList(), sessions.map { it.startedAt })
 			}

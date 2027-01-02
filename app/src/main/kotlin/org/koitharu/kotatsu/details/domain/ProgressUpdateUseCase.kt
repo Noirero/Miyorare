@@ -1,6 +1,7 @@
 package org.koitharu.kotatsu.details.domain
 
 import androidx.room.withTransaction
+import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.core.model.isLocal
 import org.koitharu.kotatsu.core.os.NetworkState
@@ -17,8 +18,8 @@ class ProgressUpdateUseCase @Inject constructor(
 	private val networkState: NetworkState,
 ) {
 
-	suspend operator fun invoke(manga: Manga, migration: Boolean = false): Float {
-		val history = database.getHistoryDao().find(manga.id) ?: return PROGRESS_NONE
+	suspend operator fun invoke(manga: Manga, space: FavouriteSpace, migration: Boolean = false): Float {
+		val history = database.getHistoryDao().find(manga.id, space.dbValue) ?: return PROGRESS_NONE
 		if (migration && (history.space != 0 || database.getMangaDao().blocksPersonalData(manga.id))) return PROGRESS_NONE
 		val seed = if (manga.isLocal) {
 			localMangaRepository.getRemoteManga(manga) ?: manga
@@ -53,7 +54,7 @@ class ProgressUpdateUseCase @Inject constructor(
 		if (result != history.percent) {
 			database.withTransaction {
 				val dao = database.getHistoryDao()
-				if (dao.find(manga.id) == history && (!migration || !database.getMangaDao().blocksPersonalData(manga.id))) {
+				if (dao.find(manga.id, space.dbValue) == history && (!migration || !database.getMangaDao().blocksPersonalData(manga.id))) {
 					dao.update(history.copy(chapterId = chapter.id, percent = result))
 				}
 			}

@@ -9,7 +9,7 @@ import org.koitharu.kotatsu.core.prefs.ProgressIndicatorMode.CHAPTERS_READ
 
 class IndependentChapterReadCountTest {
     @Test fun refreshedWindowMatchesFullSnapshotAfterHistoryAndChapterRemoval() {
-        val first = HistoryEntity(37L, 1, 2, 201L, 0, 0f, 0.1f, 0L, 10)
+        val first = HistoryEntity(37L, 1, 2, 201L, 0, 0f, 0.1f, 0L, 10, space = 0)
         val second = first.copy(mangaId = 38L)
         val old = FavouriteUnreadCounter.Snapshot(
             mapOf(37L to first, 38L to second), mapOf(37L to 9, 38L to 9),
@@ -39,7 +39,7 @@ class IndependentChapterReadCountTest {
         val legacy = HistoryEntity(
             mangaId = 37L, createdAt = 0L, updatedAt = 0L,
             chapterId = 218L, page = 0, scroll = 0f,
-            percent = 18f / 19f, deletedAt = 0L, chaptersCount = 19,
+            percent = 18f / 19f, deletedAt = 0L, chaptersCount = 19, space = 0,
         )
         val histories = mapOf(37L to legacy)
         val unread = mapOf(37L to 18)

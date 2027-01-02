@@ -1842,7 +1842,7 @@ class ExhentaiTitleDownloadCompatibilityTest {
 					isPinned = index == 0, createdAt = 500L + index, deletedAt = 0L,
 				))
 			}
-			val historyBefore = ids.map { requireNotNull(database.getHistoryDao().find(it)) }
+			val historyBefore = ids.map { requireNotNull(database.getHistoryDao().find(it, space.dbValue)) }
 			val progressBefore = ids.map { id ->
 				database.getChapterProgressDao().findAll(listOf(id), space.dbValue).single()
 			}
@@ -1860,7 +1860,7 @@ class ExhentaiTitleDownloadCompatibilityTest {
 			assertTrue(deletion.deleteConfirmedExhentaiPhysicalFile(main, space, approval))
 			assertFalse(chapter.exists())
 			assertTrue(classifier.getDownloadedIds(space, ids).isEmpty())
-			assertEquals(historyBefore, ids.map { database.getHistoryDao().find(it) })
+			assertEquals(historyBefore, ids.map { database.getHistoryDao().find(it, space.dbValue) })
 			assertEquals(progressBefore, ids.map { id ->
 				database.getChapterProgressDao().findAll(listOf(id), space.dbValue).single()
 			})
@@ -1924,7 +1924,7 @@ class ExhentaiTitleDownloadCompatibilityTest {
 				scroll = 0, imageUrl = online.url, createdAt = java.time.Instant.ofEpochMilli(300L),
 				percent = 1f, note = "keep original bookmark",
 			)
-			val savedHistory = requireNotNull(historyDao.find(id))
+			val savedHistory = requireNotNull(historyDao.find(id, space.dbValue))
 			val savedBookmarks = bookmarkDao.findAll(id)
 			val savedOverrides = settings.getChapterReadOverrides(id)
 			assertEquals(1, savedBookmarks.size)
@@ -1956,7 +1956,7 @@ class ExhentaiTitleDownloadCompatibilityTest {
 			assertNull(newRow.lastReadPage)
 			assertFalse("Renamed chapter must have a distinct personal key", oldRow.personalKey == newRow.personalKey)
 			assertEquals(renamed.canonicalFile, after.local?.file?.canonicalFile)
-			assertEquals(savedHistory, historyDao.find(id))
+			assertEquals(savedHistory, historyDao.find(id, space.dbValue))
 			assertEquals(savedBookmarks, bookmarkDao.findAll(id))
 			assertEquals(savedOverrides, settings.getChapterReadOverrides(id))
 			assertEquals(listOf(progress), progressDao.findAll(listOf(id), space.dbValue))
@@ -2059,7 +2059,7 @@ class ExhentaiTitleDownloadCompatibilityTest {
 				assertEquals(ReaderState(local.chapter.id, 0, 0), content.state)
 				assertEquals(8, content.pages.count { it.chapterId == local.chapter.id })
 			}
-			assertEquals(oldHistory, database.getHistoryDao().find(manga.id))
+			assertEquals(oldHistory, database.getHistoryDao().find(manga.id, space.dbValue))
 			assertEquals(listOf(oldProgress), database.getChapterProgressDao().findAll(listOf(manga.id), space.dbValue))
 		} finally {
 			database.getMangaDao().delete(listOfNotNull(database.getMangaDao().find(manga.id)?.manga))
@@ -2155,7 +2155,7 @@ class ExhentaiTitleDownloadCompatibilityTest {
 			assertTrue("New CBZ version must be unread", changed.isUnread)
 			assertFalse("New CBZ version must not inherit the old bookmark", changed.isBookmarked)
 			assertNull(chapterProgress.get(id, space, changed.personalKey, changed.chapter.id))
-			assertEquals(oldHistory, historyDao.find(id))
+			assertEquals(oldHistory, historyDao.find(id, space.dbValue))
 			assertEquals(oldBookmarks, bookmarkDao.findAll(id))
 			assertEquals(oldOverrides, settings.getChapterReadOverrides(id))
 			assertTrue(oldProgress in progressDao.findAll(listOf(id), space.dbValue))
@@ -2225,7 +2225,7 @@ class ExhentaiTitleDownloadCompatibilityTest {
 			val next = details.mapChapters(0L, 0, null, emptyList(), false, false).single { it.isDownloaded }
 			assertTrue(old.chapter.id != next.chapter.id)
 			assertEquals(listOf(oldBookmark), bookmarkDao.findAll(manga.id))
-			assertEquals(oldHistory, historyDao.find(manga.id))
+			assertEquals(oldHistory, historyDao.find(manga.id, space.dbValue))
 			val context = InstrumentationRegistry.getInstrumentation().targetContext
 			val intent = ReaderIntent.Builder(context)
 				.mangaForRead(details.toManga(), details.sourceManga)
@@ -2247,14 +2247,14 @@ class ExhentaiTitleDownloadCompatibilityTest {
 					assertTrue(content.pages.first().id != oldPage.id)
 					stage = "normal history and progress persistence"
 					withTimeout(30000) {
-						while (historyDao.find(manga.id)?.chapterId != next.chapter.id ||
+						while (historyDao.find(manga.id, space.dbValue)?.chapterId != next.chapter.id ||
 							chapterProgress.get(manga.id, space, next.personalKey, next.chapter.id)?.page != 0) {
 							kotlinx.coroutines.delay(25)
 						}
 					}
 					stage = "previous cursor and bookmark preservation"
 					assertEquals(7, chapterProgress.get(manga.id, space, old.personalKey, old.chapter.id)?.page)
-					assertEquals(0, historyDao.find(manga.id)?.page)
+					assertEquals(0, historyDao.find(manga.id, space.dbValue)?.page)
 					assertEquals(listOf(oldBookmark), bookmarkDao.findAll(manga.id))
 					scenario.onActivity { reader.toggleBookmark() }
 					stage = "new-version bookmark insertion"
@@ -2276,7 +2276,7 @@ class ExhentaiTitleDownloadCompatibilityTest {
 				} catch (timeout: kotlinx.coroutines.TimeoutCancellationException) {
 					// Only synthetic fixture IDs/positions, never archive paths or user content.
 					val durable = withTimeoutOrNull(2000) {
-						val history = historyDao.find(manga.id)
+						val history = historyDao.find(manga.id, space.dbValue)
 						val progress = progressDao.findAll(listOf(manga.id), space.dbValue)
 						"historyId=${history?.chapterId}, historyPage=${history?.page}, " +
 							"oldProgress=${progress.singleOrNull { it.key() == old.personalKey }?.page}, " +
@@ -2474,16 +2474,16 @@ class ExhentaiTitleDownloadCompatibilityTest {
 				scenario.onActivity { reader.switchChapter(mainRow.chapter.id, 7) }
 				awaitCondition("Main completed and durable") {
 					reader.getCurrentState()?.page == 7 &&
-						history.find(main.id)?.let { it.page == 7 && it.percent == 1f } == true &&
+						history.find(main.id, space.dbValue)?.let { it.page == 7 && it.percent == 1f } == true &&
 						chapterProgress.get(main.id, space, mainRow.personalKey, mainRow.chapter.id)?.page == 7
 				}
 			}
-			val mainHistory = requireNotNull(history.find(main.id))
+			val mainHistory = requireNotNull(history.find(main.id, space.dbValue))
 			val mainProgress = requireNotNull(chapterProgress.get(main.id, space, mainRow.personalKey, mainRow.chapter.id))
 			val mainBookmark = bookmarks.findAll(main.id).single()
 			assertEquals(1f, mainHistory.percent)
 			assertEquals(7, mainProgress.page)
-			assertNull(history.find(gekko.id))
+			assertNull(history.find(gekko.id, space.dbValue))
 			assertTrue(progress.findAll(listOf(gekko.id), space.dbValue).isEmpty())
 			assertTrue(bookmarks.findAll(gekko.id).isEmpty())
 			assertTrue(loadVersionFixtureDetails(gekko, space)
@@ -2497,7 +2497,7 @@ class ExhentaiTitleDownloadCompatibilityTest {
 						reader.getCurrentState() == ReaderState(gekkoRow.chapter.id, 0, 0)
 				}
 				awaitCondition("Gekko independent durable first-page history") {
-					history.find(gekko.id)?.let { it.page == 0 && it.percent == 0f } == true &&
+					history.find(gekko.id, space.dbValue)?.let { it.page == 0 && it.percent == 0f } == true &&
 						chapterProgress.get(gekko.id, space, gekkoRow.personalKey, gekkoRow.chapter.id)?.page == 0
 				}
 				assertFalse(reader.isBookmarkAdded.value)
@@ -2513,8 +2513,8 @@ class ExhentaiTitleDownloadCompatibilityTest {
 				awaitCondition("Gekko bookmark removed") { bookmarks.findAll(gekko.id).isEmpty() }
 				assertEquals(listOf(mainBookmark), bookmarks.findAll(main.id))
 			}
-			val finalMain = requireNotNull(history.find(main.id))
-			val finalGekko = requireNotNull(history.find(gekko.id))
+			val finalMain = requireNotNull(history.find(main.id, space.dbValue))
+			val finalGekko = requireNotNull(history.find(gekko.id, space.dbValue))
 			assertEquals(mainHistory.chapterId, finalMain.chapterId)
 			assertEquals(7, finalMain.page)
 			assertEquals(1f, finalMain.percent)
@@ -2596,7 +2596,7 @@ class ExhentaiTitleDownloadCompatibilityTest {
 				scenario.onActivity { reader.switchChapter(old.chapter.id, 5) }
 				awaitCondition("original reading state persisted") {
 					reader.getCurrentState() == ReaderState(old.chapter.id, 5, 0) &&
-						history.find(id)?.let { it.chapterId == old.chapter.id && it.page == 5 } == true &&
+						history.find(id, space.dbValue)?.let { it.chapterId == old.chapter.id && it.page == 5 } == true &&
 						chapterProgress.get(id, space, old.personalKey, old.chapter.id)?.page == 5
 				}
 				scenario.onActivity { reader.toggleBookmark() }
@@ -2608,8 +2608,8 @@ class ExhentaiTitleDownloadCompatibilityTest {
 					assertEquals(ReaderState(old.chapter.id, 5, 0), reader.getCurrentState())
 					assertEquals(oldVersion, reader.mangaDetails.value?.local?.exhentaiContentVersion)
 					assertEquals(8, reader.content.value.pages.count { it.chapterId == old.chapter.id })
-					assertEquals(old.chapter.id, history.find(id)?.chapterId)
-					assertEquals(5, history.find(id)?.page)
+					assertEquals(old.chapter.id, history.find(id, space.dbValue)?.chapterId)
+					assertEquals(5, history.find(id, space.dbValue)?.page)
 					assertEquals(originalProgress, chapterProgress.get(id, space, old.personalKey, old.chapter.id))
 					assertEquals(listOf(originalBookmark), bookmarks.findAll(id))
 				}
@@ -2691,7 +2691,7 @@ class ExhentaiTitleDownloadCompatibilityTest {
 				assertEquals(file.canonicalPath, nextVersion.path)
 				assertFalse(next.personalKey == old.personalKey)
 				awaitCondition("new version persisted at first page") {
-					history.find(id)?.let { it.chapterId == next.chapter.id && it.page == 0 } == true &&
+					history.find(id, space.dbValue)?.let { it.chapterId == next.chapter.id && it.page == 0 } == true &&
 						chapterProgress.get(id, space, next.personalKey, next.chapter.id)?.page == 0
 				}
 				assertEquals(originalProgress, chapterProgress.get(id, space, old.personalKey, old.chapter.id))

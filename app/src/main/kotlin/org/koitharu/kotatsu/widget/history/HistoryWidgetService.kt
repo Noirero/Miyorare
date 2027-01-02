@@ -7,6 +7,7 @@ import android.graphics.Bitmap
 import android.widget.RemoteViews
 import android.widget.RemoteViewsService
 import kotlinx.coroutines.runBlocking
+import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.widget.common.WidgetCoverLoader
@@ -110,7 +111,7 @@ private class HistoryWidgetFactory(
 			if (isGrid) TILE_COVER_HEIGHT_DP else ROW_COVER_HEIGHT_DP,
 		)
 		val cornerRadius = WidgetCoverLoader.dpToPx(context, if (isGrid) 14 else 8).toFloat()
-		entryPoint.historyRepository.getList(0, MAX_ITEMS).map { manga ->
+		val loaded = entryPoint.historyRepository.getPublicNormalList(0, MAX_ITEMS).map { manga ->
 			Item(
 				mangaId = manga.id,
 				title = manga.title,
@@ -125,13 +126,16 @@ private class HistoryWidgetFactory(
 				),
 			)
 		}
+		// Cover loading can outlive a removal or a change of membership.
+		val current = entryPoint.historyRepository.getPublicNormalList(0, MAX_ITEMS).mapTo(HashSet()) { it.id }
+		loaded.filter { it.mangaId in current }
 	}
 
 	private suspend fun percentOf(
 		manga: Manga,
 		entryPoint: WidgetEntryPoint,
 	): Int {
-		val percent = entryPoint.historyRepository.getOne(manga)?.percent ?: 0f
+		val percent = entryPoint.historyRepository.getOne(manga, FavouriteSpace.NORMAL)?.percent ?: 0f
 		return (percent.coerceIn(0f, 1f) * 100f).roundToInt()
 	}
 

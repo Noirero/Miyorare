@@ -6,6 +6,7 @@ import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.util.ext.asArrayList
 import org.koitharu.kotatsu.core.util.ext.printStackTraceDebug
 import org.koitharu.kotatsu.explore.data.MangaSourcesRepository
+import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.history.data.HistoryRepository
 import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.parsers.model.MangaListFilter
@@ -24,7 +25,7 @@ class ExploreRepository @Inject constructor(
 
 	suspend fun findRandomManga(tagsLimit: Int): Manga {
 		val tagsBlacklist = TagsBlacklist(settings.suggestionsTagsBlacklist, 0.4f)
-		val tags = historyRepository.getPopularTags(tagsLimit).mapNotNull {
+		val tags = historyRepository.getPopularTags(tagsLimit, FavouriteSpace.NORMAL).mapNotNull {
 			if (it in tagsBlacklist) null else it.title
 		}
 		val sources = sourcesRepository.getEnabledSources()
@@ -46,7 +47,7 @@ class ExploreRepository @Inject constructor(
 	suspend fun findRandomManga(source: MangaSource, tagsLimit: Int): Manga {
 		val tagsBlacklist = TagsBlacklist(settings.suggestionsTagsBlacklist, 0.4f)
 		val skipNsfw = settings.isSuggestionsExcludeNsfw && !source.isNsfw()
-		val tags = historyRepository.getPopularTags(tagsLimit).mapNotNull {
+		val tags = historyRepository.getPopularTags(tagsLimit, FavouriteSpace.NORMAL).mapNotNull {
 			if (it in tagsBlacklist) null else it.title
 		}
 		for (i in 0..4) {

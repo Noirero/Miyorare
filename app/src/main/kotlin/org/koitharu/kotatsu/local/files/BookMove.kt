@@ -81,7 +81,7 @@ private suspend fun MangaDatabase.normalOnly(id: Long): Boolean {
 	return getPrivateFavouritesDao().findAllRaw(id).isEmpty() &&
 		getFavouriteDownloadIndexDao().findEntry(privateSpace, id) == null &&
 		getChapterProgressDao().findAll(listOf(id), privateSpace).isEmpty() &&
-		getHistoryDao().findIncludingDeleted(id)?.let { it.space == FavouriteSpace.NORMAL.dbValue } != false
+		!getHistoryDao().hasNonNormalCursor(id)
 }
 
 /** Capture the old routes before rename. Copies, overwrites and restorations cannot prove a new identity. */
@@ -100,7 +100,7 @@ internal suspend fun MangaDatabase.captureBooks(
 		val next = file.relocated(source, target) ?: return@mapNotNull null
 		val id = file.path.longHashCode()
 		val nextId = next.path.longHashCode()
-		if (getHistoryDao().find(id) == null && getFavouritesDao().findAllRaw(id).isEmpty() &&
+		if (getHistoryDao().find(id, FavouriteSpace.NORMAL.dbValue) == null && getFavouritesDao().findAllRaw(id).isEmpty() &&
 			getChapterProgressDao().findAll(listOf(id), FavouriteSpace.NORMAL.dbValue).isEmpty() &&
 			getChapterPersonalDao().findAll(listOf(id)).isEmpty() && getBookmarksDao().findAll(id).isEmpty()) return@mapNotNull null
 		if (!access.allows(next) || id == nextId || access.isPrivate(id) || access.isPrivate(nextId) ||
@@ -147,13 +147,13 @@ private suspend fun MangaDatabase.moveReadingState(old: MoveBook, next: MoveBook
 	val to = next.id
 	val chapters = matchChapters(old.chapters, next.chapters) ?: return
 	val urls = old.chapters.associate { it.url to chapters.getValue(it.id).url }
-	val history = getHistoryDao().find(from)
+	val history = getHistoryDao().find(from, FavouriteSpace.NORMAL.dbValue)
 	val favourites = getFavouritesDao().findAllRaw(from)
 	val bookmarks = getBookmarksDao().findAll(from)
 	val personal = getChapterPersonalDao().findAll(listOf(from))
 	val progress = getChapterProgressDao().findAll(listOf(from), FavouriteSpace.NORMAL.dbValue)
 	if (history == null && favourites.isEmpty() && bookmarks.isEmpty() && personal.isEmpty() && progress.isEmpty()) return
-	if (getHistoryDao().findIncludingDeleted(to) != null || getFavouritesDao().findAllRaw(to).isNotEmpty() ||
+	if (getHistoryDao().hasAnyCursor(to) || getFavouritesDao().findAllRaw(to).isNotEmpty() ||
 		getBookmarksDao().findAll(to).isNotEmpty() || getChapterPersonalDao().findAll(listOf(to)).isNotEmpty() ||
 		getChapterProgressDao().findAll(listOf(to), FavouriteSpace.NORMAL.dbValue).isNotEmpty()) return
 	if (history != null && history.chapterId !in chapters || bookmarks.any { it.chapterId !in chapters } ||
@@ -163,7 +163,7 @@ private suspend fun MangaDatabase.moveReadingState(old: MoveBook, next: MoveBook
 	begin()
 	if (history != null) {
 		getHistoryDao().insert(history.copy(mangaId = to, chapterId = chapters.getValue(history.chapterId).id))
-		getHistoryDao().delete(from)
+		getHistoryDao().delete(from, FavouriteSpace.NORMAL.dbValue)
 	}
 	if (favourites.isNotEmpty()) {
 		getFavouritesDao().insert(favourites.map { it.copy(mangaId = to) })

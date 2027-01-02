@@ -45,6 +45,9 @@ data class SyncSnapshot(
 	@SerialName("config") val config: SyncConfig? = null,
 	// Older v6 readers ignore this extension and can still decode every ordinary membership.
 	@SerialName("favourite_deletions") val favouriteDeletions: List<SyncFavouriteDeletion> = emptyList(),
+	// Keep only the Normal deletion key after expiry or when the title can no longer be exported.
+	@EncodeDefault(EncodeDefault.Mode.NEVER)
+	@SerialName("normal_history_deletions") val normalHistoryDeletions: Map<Long, Long> = emptyMap(),
 ) {
 
 	companion object {

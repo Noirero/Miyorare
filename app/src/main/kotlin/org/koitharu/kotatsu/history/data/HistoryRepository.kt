@@ -58,8 +58,8 @@ class HistoryRepository @Inject constructor(
 	private val newChaptersUseCaseProvider: Provider<CheckNewChaptersUseCase>,
 ) {
 
-	suspend fun getList(offset: Int, limit: Int): List<Manga> {
-		val entities = db.getHistoryDao().findAll(offset, limit)
+	suspend fun getPublicNormalList(offset: Int, limit: Int): List<Manga> {
+		val entities = db.getHistoryDao().findPublicNormal(offset, limit)
 		return entities.map { it.toManga() }
 	}
 
@@ -76,13 +76,13 @@ class HistoryRepository @Inject constructor(
 		return entities.toMangaList()
 	}
 
-	suspend fun getLastOrNull(): Manga? {
-		val entity = db.getHistoryDao().findAll(0, 1).firstOrNull() ?: return null
+	suspend fun getLastOrNull(space: FavouriteSpace): Manga? {
+		val entity = db.getHistoryDao().findAll(0, 1, space.dbValue).firstOrNull() ?: return null
 		return entity.toManga()
 	}
 
-	fun observeLast(): Flow<Manga?> {
-		return db.getHistoryDao().observeAll(1).map {
+	fun observeLast(space: FavouriteSpace): Flow<Manga?> {
+		return db.getHistoryDao().observeAll(1, space.dbValue).map {
 			val first = it.firstOrNull()
 			first?.toManga()
 		}
@@ -95,7 +95,7 @@ class HistoryRepository @Inject constructor(
 	}
 
 	fun observeAll(limit: Int): Flow<List<Manga>> {
-		return db.getHistoryDao().observeAll(limit).mapItems {
+		return db.getHistoryDao().observeAll(limit, FavouriteSpace.NORMAL.dbValue).mapItems {
 			it.toManga()
 		}
 	}
@@ -105,7 +105,7 @@ class HistoryRepository @Inject constructor(
 		filterOptions: Set<ListFilterOption>,
 		limit: Int,
 		minUpdatedAt: Long = 0L,
-		space: FavouriteSpace = FavouriteSpace.NORMAL,
+		space: FavouriteSpace,
 		section: MangaNovelSection? = null,
 		maxUpdatedAtExclusive: Long? = null,
 		searchQuery: String = "",
@@ -158,11 +158,8 @@ class HistoryRepository @Inject constructor(
 		}
 		.flattenLatest()
 
-	fun observeOne(id: Long, space: FavouriteSpace? = null): Flow<MangaHistory?> {
-		return db.getHistoryDao().observe(id).map {
-			it?.takeIf { row -> space == null || row.space == space.dbValue }?.toMangaHistory()
-		}
-	}
+	fun observeOne(id: Long, space: FavouriteSpace): Flow<MangaHistory?> =
+		db.getHistoryDao().observe(id, space.dbValue).map { it?.toMangaHistory() }.distinctUntilChanged()
 
 	suspend fun addOrUpdate(
 		manga: Manga,
@@ -171,44 +168,39 @@ class HistoryRepository @Inject constructor(
 		scroll: Int,
 		percent: Float,
 		force: Boolean,
-		space: FavouriteSpace? = null,
+		space: FavouriteSpace,
 		manualMark: Boolean = false,
 		feedAuthorized: (() -> Boolean)? = null,
 	) {
-		val access = feedAuthorized ?: space?.let { newChaptersUseCaseProvider.get().access(it) }
+		val access = feedAuthorized ?: newChaptersUseCaseProvider.get().access(space)
 		if (!force && shouldSkip(manga)) return
 		assert(manga.chapters != null)
-		// Decide against the row read inside this transaction, not a stale preflight read.
-		// Retire Search visibility before ownership changes, and retain the barrier
-		// until the outer Room transaction has committed or rolled back.
 		val updated = PrivateFavouritesIsolation.withConditionalSearchVisibilityMutation { beginMutation ->
 			db.withTransaction {
-				val previous = db.getHistoryDao().findIncludingDeleted(manga.id)
-				val resolvedSpace = space ?: previous?.let { FavouriteSpace.fromDb(it.space) }
-					?: FavouriteSpace.NORMAL
-				val changeSpace = previous != null && previous.space != resolvedSpace.dbValue
-				// Only an actual Reader visit may take over the other space's single History cursor.
-				if (manualMark && changeSpace) return@withTransaction null
-				val introducePrivate = resolvedSpace == FavouriteSpace.PRIVATE &&
-					(previous == null || previous.deletedAt != 0L)
-				if (changeSpace || introducePrivate) beginMutation()
-				addOrUpdateLocalLocked(
-					manga, chapterId, page, scroll, percent, resolvedSpace, changeSpace, access.takeIf { space != null },
-				)
-				resolvedSpace
+				if (space == FavouriteSpace.PRIVATE && !access()) return@withTransaction false
+				val dao = db.getHistoryDao()
+				val previous = dao.findIncludingDeleted(manga.id, space.dbValue)
+				// A bulk mark cannot manufacture a visit in a second space.
+				if (manualMark && previous == null && dao.hasAnyCursor(manga.id)) return@withTransaction false
+				if (previous == null || previous.deletedAt != 0L) beginMutation()
+				addOrUpdateLocalLocked(manga, chapterId, page, scroll, percent, space, access)
+				if (space == FavouriteSpace.PRIVATE && !access()) {
+					throw kotlinx.coroutines.CancellationException("Reader access expired")
+				}
+				true
 			}
 		}
-		if (updated == null) return
+		if (!updated) return
 		// Source checks and tracker requests can involve network I/O. Keeping them outside Room's
 		// transaction prevents a slow source/tracker from holding the database writer and stalling UI.
-		if (access != null && access()) newChaptersUseCaseProvider.get().reader(manga, chapterId, updated, access)
+		if (access()) newChaptersUseCaseProvider.get().reader(manga, chapterId, space, access)
 		if (space != FavouriteSpace.PRIVATE && !isPrivateOnly(manga.id) && !hasPrivateHistory(manga.id)) {
 			scrobblers.forEach { it.tryScrobble(manga, chapterId) }
 		}
 	}
 
 	internal suspend fun hasPrivateHistory(mangaId: Long): Boolean =
-		db.getHistoryDao().findIncludingDeleted(mangaId)?.space == FavouriteSpace.PRIVATE.dbValue
+		db.getHistoryDao().hasNonNormalCursor(mangaId)
 
 	suspend fun advanceFromTracking(
 		manga: Manga,
@@ -217,8 +209,8 @@ class HistoryRepository @Inject constructor(
 	): Boolean {
 		if (shouldSkip(manga) || targetIndex !in chapters.indices) return false
 		val advanced = db.withTransaction {
-			if (isPrivateOnly(manga.id)) return@withTransaction false
-			val history = db.getHistoryDao().findIncludingDeleted(manga.id)
+			if (isPrivateOnly(manga.id) || hasPrivateHistory(manga.id)) return@withTransaction false
+			val history = db.getHistoryDao().findIncludingDeleted(manga.id, FavouriteSpace.NORMAL.dbValue)
 			if (!canAdvanceFromTracking(history, chapters, targetIndex)) return@withTransaction false
 			val target = chapters[targetIndex]
 			addOrUpdateLocalLocked(
@@ -246,7 +238,6 @@ class HistoryRepository @Inject constructor(
 		scroll: Int,
 		percent: Float,
 		space: FavouriteSpace,
-		changeSpace: Boolean = false,
 		feedAccess: (() -> Boolean)? = null,
 	) {
 		mangaRepository.storeManga(manga.copy(chapters = null), replaceExisting = true)
@@ -254,10 +245,10 @@ class HistoryRepository @Inject constructor(
 		val historyDao = db.getHistoryDao()
 		if (manga.source.name == EhentaiSourceFamily.OFFICIAL_SOURCE_NAME ||
 			manga.source.name == "TSUKI:GEKKOUSHI:gekkoushi:EXHENTAI") {
-			// The global row is the latest cursor, not a version archive. Keep an older
+			// Each space holds the latest cursor, not a version archive. Keep an older
 			// cursor's position if no per-chapter progress was ever recorded for it.
 			// Never recreate an explicitly reset/unread position.
-			val previous = historyDao.find(manga.id)
+			val previous = historyDao.find(manga.id, space.dbValue)
 			if (previous != null && previous.chapterId != chapterId &&
 				!settings.shouldResetChapterPage(manga.id, previous.chapterId, FavouriteSpace.fromDb(previous.space))
 			) {
@@ -288,9 +279,6 @@ class HistoryRepository @Inject constructor(
 				space = space.dbValue,
 			),
 		)
-		// Generic upserts preserve existing ownership. Tracking and implicit reads retain it;
-		// avoid a visibility mutation for ordinary progress-only updates.
-		if (changeSpace) historyDao.updateSpace(manga.id, space.dbValue)
 		if (feedAccess == null || !feedAccess()) return
 		if (space == FavouriteSpace.NORMAL && !db.getTracksDao().canExport(manga.id)) return
 		val logs = db.getTrackLogsDao()
@@ -307,13 +295,13 @@ class HistoryRepository @Inject constructor(
 	private suspend fun isPrivateOnly(mangaId: Long): Boolean =
 		db.getPrivateFavouritesDao().isPrivateOnly(mangaId)
 
-	suspend fun getOne(manga: Manga, space: FavouriteSpace? = null): MangaHistory? {
-		return db.getHistoryDao().find(manga.id)?.takeIf { space == null || it.space == space.dbValue }
+	suspend fun getOne(manga: Manga, space: FavouriteSpace): MangaHistory? {
+		return db.getHistoryDao().find(manga.id, space.dbValue)
 			?.recoverIfNeeded(manga)?.toMangaHistory()
 	}
 
-	suspend fun getProgress(mangaId: Long, mode: ProgressIndicatorMode): ReadingProgress? {
-		val entity = db.getHistoryDao().find(mangaId) ?: return null
+	suspend fun getProgress(mangaId: Long, mode: ProgressIndicatorMode, space: FavouriteSpace): ReadingProgress? {
+		val entity = db.getHistoryDao().find(mangaId, space.dbValue) ?: return null
 		val fixedPercent = if (ReadingProgress.isCompleted(entity.percent)) 1f else entity.percent
 		return ReadingProgress(
 			percent = fixedPercent,
@@ -322,8 +310,8 @@ class HistoryRepository @Inject constructor(
 		).takeIf { it.isValid() }
 	}
 
-	suspend fun delete(manga: Manga) = db.withTransaction {
-		db.getHistoryDao().delete(manga.id)
+	suspend fun delete(manga: Manga, space: FavouriteSpace) = db.withTransaction {
+		db.getHistoryDao().delete(manga.id, space.dbValue)
 		mangaRepository.gcChaptersCache(setOf(manga.id))
 	}
 
@@ -360,15 +348,15 @@ class HistoryRepository @Inject constructor(
 		}
 	}
 
-	suspend fun deleteOrSwap(manga: Manga, alternative: Manga?) {
-		if (alternative == null || db.getMangaDao().update(alternative.toEntity()) <= 0) delete(manga)
+	suspend fun deleteOrSwap(manga: Manga, alternative: Manga?, space: FavouriteSpace) {
+		if (alternative == null || db.getMangaDao().update(alternative.toEntity()) <= 0) delete(manga, space)
 	}
 
-	suspend fun getPopularTags(limit: Int): List<MangaTag> =
-		db.getHistoryDao().findPopularTags(limit).toMangaTagsList()
+	suspend fun getPopularTags(limit: Int, space: FavouriteSpace): List<MangaTag> =
+		db.getHistoryDao().findPopularTags(limit, space.dbValue).toMangaTagsList()
 
-	suspend fun getPopularSources(limit: Int): List<MangaSource> =
-		db.getHistoryDao().findPopularSources(limit).toMangaSources()
+	suspend fun getPopularSources(limit: Int, space: FavouriteSpace): List<MangaSource> =
+		db.getHistoryDao().findPopularSources(limit, space.dbValue).toMangaSources()
 
 	fun shouldSkip(manga: Manga): Boolean = settings.isIncognitoModeEnabled(manga.isNsfw())
 
@@ -386,11 +374,10 @@ class HistoryRepository @Inject constructor(
 			manga.source.name == "TSUKI:GEKKOUSHI:gekkoushi:EXHENTAI") return this
 		val index = ceil(chapters.size * percent.toDouble()).toInt() - 1
 		val newChapterId = chapters.getOrNull(index.coerceIn(chapters.indices))?.id ?: return this
-		// The shared cursor can change hands between lookup and chapter recovery. An update
-		// preserves the current owner, so writing a stale position here would cross spaces.
+		// Ignore a stale recovery if this space moved on or removed its cursor.
 		return db.withTransaction {
 			val dao = db.getHistoryDao()
-			if (dao.find(manga.id) != this@recoverIfNeeded) return@withTransaction null
+			if (dao.find(manga.id, space) != this@recoverIfNeeded) return@withTransaction null
 			copy(chapterId = newChapterId).also { dao.update(it) }
 		}
 	}

@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.map
 import org.koitharu.kotatsu.core.model.isLocal
 import org.koitharu.kotatsu.core.os.NetworkState
 import org.koitharu.kotatsu.core.prefs.AppSettings
+import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.history.data.HistoryRepository
 import javax.inject.Inject
 
@@ -32,7 +33,7 @@ class ReadingResumeEnabledUseCase @Inject constructor(
 			}
 		}
 
-	private fun observeCanResume() = combine(networkState, historyRepository.observeLast()) { isOnline, last ->
+	private fun observeCanResume() = combine(networkState, historyRepository.observeLast(FavouriteSpace.NORMAL)) { isOnline, last ->
 		last != null && (isOnline || last.isLocal)
 	}.distinctUntilChanged()
 }

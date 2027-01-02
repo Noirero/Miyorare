@@ -204,10 +204,10 @@ class SimpleMigrationTransfer @Inject constructor(
         var preserved = false
 
         val history = database.getHistoryDao()
-        val sourceHistory = history.findIncludingDeleted(oldId)
+        val sourceHistory = history.findIncludingDeleted(oldId, FavouriteSpace.NORMAL.dbValue)
         if (sourceHistory != null) {
             val targetChapter = if (sourceHistory.chapterId == 0L) null else targets[sourceHistory.chapterId]
-            val existing = history.findIncludingDeleted(newId)
+            val existing = history.findIncludingDeleted(newId, FavouriteSpace.NORMAL.dbValue)
             if (targetChapter != null && existing == null) {
                 history.insert(sourceHistory.copy(
                     mangaId = newId,
@@ -221,7 +221,7 @@ class SimpleMigrationTransfer @Inject constructor(
             // A preserved, unmappable history must not leave the old manga active in
             // History after Library ownership moves. Keep the entire original row as
             // a recoverable tombstone; cleanup exempts sources marked preserved.
-            if (sourceHistory.deletedAt == 0L) history.delete(oldId)
+            if (sourceHistory.deletedAt == 0L) history.delete(oldId, FavouriteSpace.NORMAL.dbValue)
         }
 
         val bookmarks = database.getBookmarksDao()

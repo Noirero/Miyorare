@@ -147,9 +147,7 @@ class GoogleDriveSyncRepository @Inject constructor(
 		val now = System.currentTimeMillis()
 		Log.i(TAG, "sync start: enabled=$enabled")
 
-		// Retry loop for optimistic concurrency: if another device writes the canonical file between
-		// our read and our write, we re-read and re-merge so its changes are never lost. Bounded; the
-		// last attempt writes best-effort (the per-record merge converges on the next sync regardless).
+		// Re-merge on conflicts. Even the final attempt must not overwrite a newer History deletion.
 		var attempt = 0
 		while (true) {
 			var files = api.findSyncFiles(token)
@@ -232,9 +230,13 @@ class GoogleDriveSyncRepository @Inject constructor(
 			} else {
 				// Concurrency re-check immediately before writing: if the canonical file's version moved
 				// since we read it, another device wrote concurrently → re-merge before overwriting.
-				if (canonical != null && baseVersion != null && attempt < MAX_CONFLICT_RETRIES) {
+				val carriesHistory = SyncContent.HISTORY in enabled || upload.history.isNotEmpty() ||
+					upload.normalHistoryDeletions.isNotEmpty()
+				if (canonical != null && (carriesHistory || (baseVersion != null && attempt < MAX_CONFLICT_RETRIES))) {
 					val current = api.getFileVersion(token, canonical.id)
-					if (current != null && current != baseVersion) {
+					val conflict = current?.let { it != baseVersion } ?: carriesHistory
+					if (conflict) {
+						check(attempt < MAX_CONFLICT_RETRIES) { context.getString(R.string.sync_error) }
 						Log.w(TAG, "remote changed during sync (v$baseVersion → v$current); retrying merge")
 						attempt++
 						continue
@@ -259,7 +261,7 @@ class GoogleDriveSyncRepository @Inject constructor(
 			}
 
 			// Shed old tombstones locally so the next snapshot we build is already trimmed.
-			gcOldTombstones(now)
+			gcOldTombstones(now, SyncContent.HISTORY in enabled)
 
 			syncSettings.lastSyncTimestamp = now
 			syncSettings.lastSyncSkippedPersonalData = skipped
@@ -332,34 +334,10 @@ class GoogleDriveSyncRepository @Inject constructor(
 		// Stable identity tombstones are retained: an old/offline snapshot must never resurrect them.
 		val categories = snapshot.categories
 		val favourites = snapshot.favourites.filter { it.deletedAt == 0L || it.deletedAt >= cutoff }
-		val history = snapshot.history.filter { it.deletedAt == 0L || it.deletedAt >= cutoff }
-		if (categories.size == snapshot.categories.size &&
-			favourites.size == snapshot.favourites.size &&
-			history.size == snapshot.history.size
-		) {
-			return snapshot
-		}
-		Log.i(TAG, "pruned tombstones older than ${TOMBSTONE_TTL_MS}ms from upload")
-		return SyncSnapshot(
-			schemaVersion = snapshot.schemaVersion,
-			deviceId = snapshot.deviceId,
-			syncedAt = snapshot.syncedAt,
-			categorySets = snapshot.categorySets,
-			categories = categories,
-			favourites = favourites,
-			history = history,
-			bookmarks = snapshot.bookmarks,
-			scrobblings = snapshot.scrobblings,
-			tracks = snapshot.tracks,
-			feed = snapshot.feed,
-			stats = snapshot.stats,
-			readerJourney = snapshot.readerJourney,
-			readerAchievements = snapshot.readerAchievements,
-			config = snapshot.config,
-		)
+		return snapshot.copy(categories = categories, favourites = favourites).resolveHistoryDeletions(cutoff)
 	}
 
-	private suspend fun gcOldTombstones(now: Long) {
+	private suspend fun gcOldTombstones(now: Long, historySynced: Boolean) {
 		if (syncSettings.isDeletionSyncDisabled) {
 			// These rows are the local-only "hidden" markers that stop a cloud pull from restoring an
 			// item the user deliberately deleted on this device.
@@ -369,7 +347,7 @@ class GoogleDriveSyncRepository @Inject constructor(
 		runCatchingCancellable {
 			database.getFavouritesDao().gc(cutoff)
 			database.getFavouriteCategoriesDao().gc(cutoff)
-			database.getHistoryDao().gc(cutoff)
+			if (historySynced) database.getHistoryDao().gc(cutoff)
 		}.onFailure { Log.w(TAG, "local tombstone gc failed", it) }
 	}
 
@@ -419,11 +397,7 @@ class GoogleDriveSyncRepository @Inject constructor(
 		val favourites = favouriteState?.favourites ?: remote?.favourites.orEmpty()
 
 		val history = if (histEnabled) {
-			SyncMerger.mergeHistory(
-				localHistory(),
-				remote?.history.orEmpty(),
-				propagateDeletions,
-			)
+			mergeHistoryForUpload(remote?.history.orEmpty(), propagateDeletions)
 		} else {
 			remote?.history.orEmpty()
 		}
@@ -472,6 +446,7 @@ class GoogleDriveSyncRepository @Inject constructor(
 			categories = categories,
 			favourites = favourites,
 			history = history,
+			normalHistoryDeletions = remote?.normalHistoryDeletions.orEmpty(),
 			bookmarks = bookmarks,
 			scrobblings = scrobblings,
 			tracks = tracks,
@@ -606,7 +581,7 @@ class GoogleDriveSyncRepository @Inject constructor(
 		baseline: Map<Pair<Long, Long>, FavouriteEntity>? = null,
 		onSkip: () -> Unit = {},
 	): SyncSnapshot {
-		val merged = if (SyncContent.FAVOURITES in enabled) {
+		var merged = if (SyncContent.FAVOURITES in enabled) {
 			val typesToApply = LinkedHashMap<Long, FavouriteContentType>()
 			val applied = PrivateFavouritesIsolation.withConditionalSearchVisibilityMutation { beginMutation ->
 				database.withTransaction {
@@ -681,21 +656,27 @@ class GoogleDriveSyncRepository @Inject constructor(
 			applied
 		} else candidate
 		if (SyncContent.HISTORY in enabled) {
-			val conflicts = database.withTransaction {
+			merged = merged.resolveHistoryDeletions()
+			merged = database.withTransaction {
 				val dao = database.getHistoryDao()
-				val locallyDeletedHistory = if (syncSettings.isDeletionSyncDisabled) {
-					dao.findAllForSync().filter { it.deletedAt != 0L }.mapTo(HashSet()) { it.mangaId }
-				} else emptySet()
-				var skipped = 0
-				for (entry in merged.history) {
-					if (entry.mangaId in locallyDeletedHistory) continue
-					if (entry.mangaId != entry.manga.id ||
-						!dao.upsertForSync(entry.toEntity()) { upsertManga(entry.manga) }
-					) skipped++
+				val propagate = !syncSettings.isDeletionSyncDisabled
+				if (propagate) for ((id, stamp) in merged.normalHistoryDeletions) {
+					dao.applyNormalDeletion(id, stamp)
 				}
-				skipped
+				val accepted = ArrayList<SyncHistory>(merged.history.size)
+				for (entry in merged.history) {
+					if (!propagate && (entry.deletedAt != 0L || dao.findIncludingDeleted(entry.mangaId, 0)?.deletedAt?.let { it != 0L } == true)) {
+						accepted += entry
+					} else if (dao.upsertForSync(entry.toEntity()) { upsertManga(entry.manga) }) {
+						accepted += entry
+					} else {
+						// A local read or removal won while the snapshot was in flight.
+						val current = dao.findIncludingDeleted(entry.mangaId, 0) ?: continue
+						accepted += SyncHistory(current, entry.manga)
+					}
+				}
+				merged.copy(history = accepted)
 			}
-			if (conflicts > 0) Log.w(TAG, "Skipped incompatible history rows: $conflicts")
 		}
 		if (SyncContent.BOOKMARKS in enabled) {
 			for (group in merged.bookmarks) {
@@ -740,7 +721,7 @@ class GoogleDriveSyncRepository @Inject constructor(
 			}
 		}
 		if (SyncContent.STATS in enabled) {
-			// FK to history.manga_id — applied after history; tolerate rows whose history is absent.
+			// Sessions have a manga parent. A Private visit cannot activate Normal statistics.
 			for (entry in merged.stats) {
 				runCatchingCancellable { database.getStatsDao().upsert(entry.toEntity()) }
 			}
@@ -897,6 +878,12 @@ class GoogleDriveSyncRepository @Inject constructor(
 			}
 			SyncFavourite(entity, manga)
 		}
+	}
+
+	internal suspend fun mergeHistoryForUpload(remote: List<SyncHistory>, propagateDeletions: Boolean): List<SyncHistory> {
+		// Local-only deletion must not discard a remote tombstone and republish an older visit.
+		val local = localHistory()
+		return SyncMerger.mergeHistory(if (propagateDeletions) local else local.filter { it.deletedAt == 0L }, remote)
 	}
 
 	private suspend fun localHistory(): List<SyncHistory> {

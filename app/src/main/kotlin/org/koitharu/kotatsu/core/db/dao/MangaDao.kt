@@ -74,10 +74,9 @@ abstract class MangaDao {
 		"""
 		SELECT m.*, t.last_check_time AS lastCheck, c.name AS chapter, h.percent AS progress
 		FROM tracks t JOIN manga m ON m.manga_id = t.manga_id
-		LEFT JOIN history h ON h.manga_id = m.manga_id AND h.deleted_at = 0
+		LEFT JOIN history h ON h.manga_id = m.manga_id AND h.space = 0 AND h.deleted_at = 0
 		LEFT JOIN chapters c ON c.manga_id = m.manga_id AND c.chapter_id = h.chapter_id
-		WHERE (h.space IS NULL OR h.space = 0)
-			AND (NOT EXISTS (SELECT 1 FROM private_favourites pf WHERE pf.manga_id = m.manga_id AND pf.deleted_at = 0)
+		WHERE (NOT EXISTS (SELECT 1 FROM private_favourites pf WHERE pf.manga_id = m.manga_id AND pf.deleted_at = 0)
 				OR EXISTS (SELECT 1 FROM favourite_categories WHERE category_id = -2147483000 AND space = -1 AND deleted_at = 0))
 			AND ((:trackHistory AND h.manga_id IS NOT NULL) OR (:trackFavourites AND EXISTS (
 				SELECT 1 FROM favourites f JOIN favourite_categories fc ON fc.category_id = f.category_id
@@ -371,7 +370,7 @@ abstract class MangaDao {
 		WHERE source NOT IN ('LOCAL', 'UNKNOWN')
 			AND manga_id IN (
 				SELECT manga_id FROM favourites WHERE deleted_at = 0
-				UNION SELECT manga_id FROM history WHERE deleted_at = 0
+				UNION SELECT manga_id FROM history WHERE space = 0 AND deleted_at = 0
 			)
 			AND (
 				EXISTS(SELECT 1 FROM favourite_categories private_isolation_mode WHERE private_isolation_mode.category_id = -2147483000 AND private_isolation_mode.space = -1 AND private_isolation_mode.deleted_at = 0)
@@ -390,7 +389,7 @@ abstract class MangaDao {
 		WHERE source IN (:sources)
 			AND manga_id IN (
 				SELECT manga_id FROM favourites WHERE deleted_at = 0
-				UNION SELECT manga_id FROM history WHERE deleted_at = 0
+				UNION SELECT manga_id FROM history WHERE space = 0 AND deleted_at = 0
 			)
 			AND (
 				EXISTS(SELECT 1 FROM favourite_categories private_isolation_mode WHERE private_isolation_mode.category_id = -2147483000 AND private_isolation_mode.space = -1 AND private_isolation_mode.deleted_at = 0)
@@ -408,7 +407,7 @@ abstract class MangaDao {
 		WHERE source IN (:sources)
 			AND manga_id IN (
 				SELECT manga_id FROM favourites WHERE deleted_at = 0
-				UNION SELECT manga_id FROM history WHERE deleted_at = 0
+				UNION SELECT manga_id FROM history WHERE space = 0 AND deleted_at = 0
 			)
 			AND (
 				EXISTS(SELECT 1 FROM favourite_categories private_isolation_mode WHERE private_isolation_mode.category_id = -2147483000 AND private_isolation_mode.space = -1 AND private_isolation_mode.deleted_at = 0)
@@ -425,7 +424,7 @@ abstract class MangaDao {
 		WHERE manga_id = :mangaId AND source NOT IN ('LOCAL', 'UNKNOWN')
 			AND manga_id IN (
 				SELECT manga_id FROM favourites WHERE deleted_at = 0
-				UNION SELECT manga_id FROM history WHERE deleted_at = 0
+				UNION SELECT manga_id FROM history WHERE space = 0 AND deleted_at = 0
 			)
 			AND (
 				EXISTS(SELECT 1 FROM favourite_categories private_isolation_mode WHERE private_isolation_mode.category_id = -2147483000 AND private_isolation_mode.space = -1 AND private_isolation_mode.deleted_at = 0)
@@ -490,7 +489,7 @@ abstract class MangaDao {
 		WHERE source IN (:sources)
 			AND manga_id IN (
 				SELECT manga_id FROM favourites WHERE deleted_at = 0
-				UNION SELECT manga_id FROM history WHERE deleted_at = 0
+				UNION SELECT manga_id FROM history WHERE space = 0 AND deleted_at = 0
 			)
 			AND (
 				EXISTS(SELECT 1 FROM favourite_categories private_isolation_mode WHERE private_isolation_mode.category_id = -2147483000 AND private_isolation_mode.space = -1 AND private_isolation_mode.deleted_at = 0)
@@ -536,7 +535,7 @@ abstract class MangaDao {
 		"""
 		SELECT * FROM manga
 		WHERE (title LIKE :query OR alt_title LIKE :query)
-			AND manga_id IN (SELECT manga_id FROM favourites UNION SELECT manga_id FROM history)
+			AND manga_id IN (SELECT manga_id FROM favourites UNION SELECT manga_id FROM history WHERE space = 0 AND deleted_at = 0)
 			AND (
 				EXISTS(SELECT 1 FROM favourite_categories private_isolation_mode WHERE private_isolation_mode.category_id = -2147483000 AND private_isolation_mode.space = -1 AND private_isolation_mode.deleted_at = 0)
 				OR NOT EXISTS(SELECT 1 FROM private_favourites pf WHERE pf.manga_id = manga.manga_id AND pf.deleted_at = 0)
@@ -552,7 +551,7 @@ abstract class MangaDao {
 		"""
 		SELECT * FROM manga
 		WHERE (title LIKE :query OR alt_title LIKE :query) AND source = :source
-			AND manga_id IN (SELECT manga_id FROM favourites UNION SELECT manga_id FROM history)
+			AND manga_id IN (SELECT manga_id FROM favourites UNION SELECT manga_id FROM history WHERE space = 0 AND deleted_at = 0)
 			AND (
 				EXISTS(SELECT 1 FROM favourite_categories private_isolation_mode WHERE private_isolation_mode.category_id = -2147483000 AND private_isolation_mode.space = -1 AND private_isolation_mode.deleted_at = 0)
 				OR NOT EXISTS(SELECT 1 FROM private_favourites pf WHERE pf.manga_id = manga.manga_id AND pf.deleted_at = 0)
@@ -591,6 +590,8 @@ abstract class MangaDao {
 
 	// A missing file is not a request to delete its Feed through the manga foreign key.
 	@Query("""DELETE FROM manga WHERE manga_id IN (:ids) AND source = :source
+		AND NOT EXISTS(SELECT 1 FROM history WHERE history.manga_id = manga.manga_id)
+		AND NOT EXISTS(SELECT 1 FROM stats WHERE stats.manga_id = manga.manga_id)
 		AND NOT EXISTS(SELECT 1 FROM tracks WHERE tracks.manga_id = manga.manga_id AND feed_space = 1)
 		AND NOT EXISTS(SELECT 1 FROM track_logs WHERE track_logs.manga_id = manga.manga_id)
 		AND NOT EXISTS(SELECT 1 FROM feed_counters WHERE feed_counters.manga_id = manga.manga_id)""")
@@ -599,6 +600,7 @@ abstract class MangaDao {
 	@Query(
 		"""
 		DELETE FROM manga WHERE NOT EXISTS(SELECT * FROM history WHERE history.manga_id == manga.manga_id)
+			AND NOT EXISTS(SELECT 1 FROM stats WHERE stats.manga_id = manga.manga_id)
 			AND NOT EXISTS(SELECT 1 FROM tracks WHERE tracks.manga_id = manga.manga_id AND feed_space = 1)
 			AND NOT EXISTS(SELECT 1 FROM track_logs WHERE track_logs.manga_id = manga.manga_id)
 			AND NOT EXISTS(SELECT 1 FROM feed_counters WHERE feed_counters.manga_id = manga.manga_id)

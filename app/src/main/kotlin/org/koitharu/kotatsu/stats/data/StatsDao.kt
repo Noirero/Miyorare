@@ -91,10 +91,10 @@ abstract class StatsDao {
 	@RawQuery
 	protected abstract suspend fun getSessionStartsImpl(query: SupportSQLiteQuery): List<Long>
 
-	/** Shared by all statistics screens; Private joins them only in the explicit unisolated mode. */
+	/** A Private visit cannot activate a Normal session or hide an existing one. */
 	private fun whereClause(fromDate: Long, favouriteCategories: Set<Long>): String {
 		val conditions = ArrayList<String>(4)
-		conditions.add("(SELECT deleted_at FROM history WHERE history.manga_id = stats.manga_id) = 0")
+		conditions.add("EXISTS(SELECT 1 FROM history WHERE manga_id = stats.manga_id AND space = 0 AND deleted_at = 0)")
 		conditions.add("stats.started_at >= $fromDate")
 		conditions.add("stats.verified_normal = 1")
 		conditions.add(

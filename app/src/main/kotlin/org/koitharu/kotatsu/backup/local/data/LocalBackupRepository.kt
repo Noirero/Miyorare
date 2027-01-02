@@ -451,7 +451,7 @@ class LocalBackupRepository @Inject constructor(
 					) { item ->
 						val incoming = item.toEntity()
 						val dao = getHistoryDao()
-						val local = dao.findIncludingDeleted(item.mangaId)
+						val local = dao.findIncludingDeleted(item.mangaId, FavouriteSpace.NORMAL.dbValue)
 						check(incoming.canImportOver(local)) { HISTORY_OWNER_CONFLICT }
 						// ZIP entries can arrive in any order. Keep the local cursor until we know
 						// which links and chapter lists belong to this restore.
@@ -531,7 +531,7 @@ class LocalBackupRepository @Inject constructor(
 						onBatchProcessed = { count -> reportProcessed(count) },
 						filterBatch = { batch ->
 							val ids = batch.map { it.mangaId }.distinct()
-							val parents = getHistoryDao().findIncludingDeletedByIds(ids).mapTo(HashSet()) { it.mangaId }
+							val parents = getHistoryDao().findIncludingDeletedByIds(ids, FavouriteSpace.NORMAL.dbValue).mapTo(HashSet()) { it.mangaId }
 							val missing = ids.filterNot(parents::contains)
 							if (missing.isNotEmpty()) {
 								val titles = getFavouritesDao().findMembershipIds(missing).toSet()

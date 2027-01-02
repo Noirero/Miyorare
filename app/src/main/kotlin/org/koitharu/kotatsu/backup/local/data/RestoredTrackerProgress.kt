@@ -109,7 +109,7 @@ class RestoredTrackerProgress @Inject constructor(
 			val matched = matchingLinks(id, imported)
 			val chapters = db.getChaptersDao().findAll(id)
 			val historyDao = db.getHistoryDao()
-			val local = historyDao.findIncludingDeleted(id)
+			val local = historyDao.findIncludingDeleted(id, FavouriteSpace.NORMAL.dbValue)
 			if (incoming != null) {
 				// Ownership can change between reading the ZIP and resolving a restored link.
 				check(incoming.mangaId == id && incoming.canImportOver(local)) { HISTORY_OWNER_CONFLICT }
@@ -145,9 +145,9 @@ class RestoredTrackerProgress @Inject constructor(
 		}
 
 	private suspend fun applyProgress(id: Long, chapters: List<ChapterEntity>, links: List<ScrobblingEntity>): Boolean {
-		val history = db.getHistoryDao().findIncludingDeleted(id)
+		val history = db.getHistoryDao().findIncludingDeleted(id, FavouriteSpace.NORMAL.dbValue)
 		if (history != null && (history.space != FavouriteSpace.NORMAL.dbValue || history.deletedAt != 0L)) return false
-		if (db.getPrivateFavouritesDao().findCategoriesCount(id) != 0) return false
+		if (db.getHistoryDao().hasNonNormalCursor(id) || db.getPrivateFavouritesDao().findCategoriesCount(id) != 0) return false
 		val manga = db.getMangaDao().find(id)?.toManga() ?: return false
 		if (manga.isNovelContent || settings.isIncognitoModeEnabled(manga.isNsfw())) return false
 		if (!settings.isScrobblingProgressSyncEnabled) return true

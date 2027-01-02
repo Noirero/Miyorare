@@ -205,7 +205,7 @@ class LosslessMigrationCopyUseCase @Inject constructor(
 
 	private suspend fun copyHistory(plan: LosslessMigrationTransfer.Plan) {
 		val dao = database.getHistoryDao()
-		val source = dao.findIncludingDeleted(plan.oldManga.id) ?: return
+		val source = dao.findIncludingDeleted(plan.oldManga.id, FavouriteSpace.NORMAL.dbValue) ?: return
 		val copied = source.copyForCopy(
 			mangaId = plan.newManga.id,
 			chapterId = mappedChapterId(plan, source.chapterId, "history"),
@@ -213,7 +213,7 @@ class LosslessMigrationCopyUseCase @Inject constructor(
 				it.branch == plan.chapterTargets[source.chapterId]?.branch
 			}.takeIf { it > 0 } ?: source.chaptersCount,
 		)
-		val target = dao.findIncludingDeleted(plan.newManga.id)
+		val target = dao.findIncludingDeleted(plan.newManga.id, FavouriteSpace.NORMAL.dbValue)
 		if (target != null && !sameHistory(copied, target)) {
 			conflict("Destination manga already has different reading history", MigrationConflictReason.DESTINATION_HISTORY)
 		}
@@ -311,6 +311,7 @@ class LosslessMigrationCopyUseCase @Inject constructor(
 		scroll = scroll,
 		percent = percent,
 		deletedAt = deletedAt,
+		space = space,
 		chaptersCount = chaptersCount,
 	)
 

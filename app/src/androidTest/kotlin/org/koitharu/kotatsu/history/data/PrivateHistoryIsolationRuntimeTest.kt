@@ -7,6 +7,9 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import dagger.hilt.android.testing.HiltAndroidRule
 import dagger.hilt.android.testing.HiltAndroidTest
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.emitAll
@@ -34,10 +37,15 @@ import org.koitharu.kotatsu.download.ui.dialog.downloadOptions
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.favourites.domain.FavouritesRepository
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
+import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSession
+import org.koitharu.kotatsu.history.domain.HistoryUpdateUseCase
 import org.koitharu.kotatsu.list.domain.ListFilterOption
 import org.koitharu.kotatsu.list.domain.ListFilterOption.ReadingProgress
 import org.koitharu.kotatsu.list.domain.ListSortOrder
 import org.koitharu.kotatsu.local.domain.DeleteReadChaptersUseCase
+import org.koitharu.kotatsu.reader.ui.ReaderState
+import org.koitharu.kotatsu.stats.data.StatsEntity
+import org.koitharu.kotatsu.stats.data.preparePendingStats
 import org.koitharu.kotatsu.scrobbling.discord.DiscordSuppression
 import org.koitharu.kotatsu.scrobbling.discord.ui.DiscordPrivacyWatch
 import org.koitharu.kotatsu.scrobbling.discord.ui.observeDiscordLibraryPrivacy
@@ -54,11 +62,167 @@ class PrivateHistoryIsolationRuntimeTest {
 	@Inject lateinit var favouritesRepository: FavouritesRepository
 	@Inject lateinit var history: HistoryRepository
 	@Inject lateinit var cleanup: javax.inject.Provider<DeleteReadChaptersUseCase>
+	@Inject lateinit var sessions: javax.inject.Provider<PrivateFavouritesSession>
 
 	@Before
 	fun prepare() = runBlocking {
 		hilt.inject()
 		database.clearAllTables()
+	}
+
+	@Test
+	fun concurrentReadersAndExpiredPrivateExitKeepIndependentPositions() = runBlocking {
+		val session = withContext(Dispatchers.Main) { sessions.get() }
+		val wasUnlocked = session.isUnlocked.value
+		val dao = database.getHistoryDao()
+		val normal = FavouriteSpace.NORMAL
+		val hidden = FavouriteSpace.PRIVATE
+		val book = SampleData.mangaDetails
+		val chapters = checkNotNull(book.chapters)
+		val first = ReaderState(chapters.first().id, 7, 2)
+		val last = ReaderState(chapters.last().id, 19, 4)
+		session.unlock()
+		try {
+			val reader = HistoryUpdateUseCase(history, session)
+			coroutineScope {
+				launch(Dispatchers.Default) { reader(book, first, .2f, normal) }
+				launch(Dispatchers.Default) { reader(book, last, .8f, hidden) }
+			}
+			val original = checkNotNull(dao.find(book.id, 0))
+			val secret = checkNotNull(dao.find(book.id, 1))
+			assertEquals(first, ReaderState(checkNotNull(history.getOne(book, normal))))
+			assertEquals(last, ReaderState(checkNotNull(history.observeOne(book.id, hidden).first())))
+			session.lock()
+			reader.invokeAsync(book, last.copy(page = 40), .95f, hidden).join()
+			session.unlock()
+			reader(book, first, .1f, hidden)
+			assertEquals(original, dao.find(book.id, 0))
+			assertEquals(secret, dao.find(book.id, 1))
+			HistoryUpdateUseCase(history, session)(book, last.copy(page = 21), .9f, hidden)
+			assertEquals(original, dao.find(book.id, 0))
+			assertEquals(21, dao.find(book.id, 1)?.page)
+			val after = dao.find(book.id, 1)
+			reader(book, first.copy(page = 8), .3f, normal)
+			assertEquals(8, dao.find(book.id, 0)?.page)
+			assertEquals(after, dao.find(book.id, 1))
+		} finally { if (!wasUnlocked) session.lock() }
+	}
+
+	@Test
+	fun scopedResumePaginationDeletionAndUndoNeverMoveTheOtherTimeline() = runBlocking {
+		val dao = database.getHistoryDao()
+		val books = (1L..3L).map { SampleData.manga.copy(id = it, url = "/scope/$it") }
+		for (space in FavouriteSpace.entries) {
+			val category = favouritesRepository.createCategory("Both", ListSortOrder.NEWEST, false, false, true, space)
+			favouritesRepository.updateCategoryMemberships(books, mapOf(category.id to true), space)
+			for (book in books) {
+				val time = if (space == FavouriteSpace.NORMAL) book.id else 10L - book.id
+				dao.insert(HistoryEntity(book.id, 1, time, time, 3, 0f, .5f, 0, 10, space.dbValue))
+			}
+		}
+		for (space in FavouriteSpace.entries) {
+			val other = FavouriteSpace.entries.single { it != space }
+			val expected = if (space == FavouriteSpace.NORMAL) listOf(3L, 2L, 1L) else listOf(1L, 2L, 3L)
+			val filters = setOf(ListFilterOption.Macro.FAVORITE)
+			val before = dao.findAll(0, 10, other.dbValue).map { it.history }
+			assertEquals(expected.first(), history.getLastOrNull(space)?.id)
+			assertEquals(expected.first(), history.observeLast(space).first()?.id)
+			assertEquals(expected.take(2), history.observeAllWithHistory(ListSortOrder.LAST_READ, filters, 2, space = space)
+				.first().map { it.manga.id })
+			assertEquals(expected.drop(2), dao.findAll(2, 2, space.dbValue).map { it.history.mangaId })
+			val selected = checkNotNull(history.delete(setOf(1L), space))
+			assertNull(dao.find(1, space.dbValue))
+			assertEquals(before, dao.findAll(0, 10, other.dbValue).map { it.history })
+			val rest = checkNotNull(history.clear(space))
+			assertNull(history.getLastOrNull(space))
+			assertEquals(before, dao.findAll(0, 10, other.dbValue).map { it.history })
+			rest.reverse()
+			selected.reverse()
+			assertEquals(expected, dao.findAll(0, 10, space.dbValue).map { it.history.mangaId })
+			assertEquals(before, dao.findAll(0, 10, other.dbValue).map { it.history })
+		}
+		favouritesRepository.removeFromFavourites(setOf(1L), FavouriteSpace.PRIVATE)
+		database.getMangaDao().cleanupMissingLocal(listOf(1L), books.first().source.name)
+		assertEquals(1L, dao.find(1, 0)?.chapterId)
+		assertEquals(9L, dao.find(1, 1)?.chapterId)
+	}
+
+	@Test
+	fun largeHistoryUsesTheSpaceAndTimeIndexForResumeAndPaging() = runBlocking {
+		val db = database.openHelper.writableDatabase
+		db.execSQL("""WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i<10000)
+			INSERT INTO manga(manga_id,title,url,public_url,rating,nsfw,cover_url,source)
+			SELECT i,'Title '||i,'/'||i,'/'||i,0,0,'','FIXTURE' FROM ids""")
+		val dao = database.getHistoryDao()
+		for (space in 0..1) {
+			val stamp = if (space == 0) "manga_id" else "10001-manga_id"
+			db.execSQL("""INSERT INTO history(manga_id,created_at,updated_at,chapter_id,page,scroll,percent,deleted_at,chapters,space)
+				SELECT manga_id,1,$stamp,42,7,0,.5,0,10,$space FROM manga""")
+		}
+		for (space in FavouriteSpace.entries) {
+			val normal = space == FavouriteSpace.NORMAL
+			assertEquals(if (normal) 10000L else 1L, history.getLastOrNull(space)?.id)
+			val page = dao.findAll(9900, 100, space.dbValue).map { it.history.mangaId }
+			assertEquals(if (normal) (100L downTo 1L).toList() else (9901L..10000L).toList(), page)
+			val plan = db.query("""EXPLAIN QUERY PLAN SELECT * FROM history
+				WHERE deleted_at=0 AND space=${space.dbValue} ORDER BY updated_at DESC,manga_id DESC LIMIT 50""").use {
+				buildString { while (it.moveToNext()) append(it.getString(3)) }
+			}
+			assertTrue(plan, "index_history_space_deleted_at_updated_at_manga_id" in plan)
+			assertFalse(plan, "TEMP B-TREE" in plan)
+		}
+	}
+
+	@Test
+	fun syncDeletionAndPrivateGcCannotResurrectOrCascadeAcrossSpaces() = runBlocking {
+		val book = SampleData.manga
+		database.getMangaDao().upsert(book.toEntity())
+		val dao = database.getHistoryDao()
+		val stats = database.getStatsDao()
+		val sql = database.openHelper.writableDatabase
+		sql.preparePendingStats()
+		sql.execSQL("INSERT INTO pending_normal_stats VALUES (${book.id},1,50,6,2)")
+		val normal = HistoryEntity(book.id, 1, 2, 4, 3, 0f, .4f, 0, 10, 0)
+		val hidden = normal.copy(space = 1, chapterId = 8, updatedAt = 50)
+		dao.insert(hidden)
+		assertTrue(stats.findAll(book.id).isEmpty())
+		assertTrue(dao.upsertForSync(normal))
+		val session = StatsEntity(book.id, 1, 50, 6, 2)
+		assertEquals(session, stats.findAll(book.id).single())
+		assertEquals(session, stats.getSessions(0, emptySet()).single())
+		assertEquals(listOf(normal), dao.findAllForSync())
+		assertEquals(listOf(normal), dao.findFirstForBackup(10).map { it.history })
+		assertEquals(listOf(normal), dao.findNormalForMihonExport(listOf(book.id)))
+		val deleted = normal.copy(deletedAt = 10)
+		assertTrue(dao.upsertForSync(deleted))
+		assertFalse(dao.upsertForSync(normal))
+		assertEquals(deleted, dao.findIncludingDeleted(book.id, 0))
+		assertEquals(hidden, dao.find(book.id, 1))
+		assertTrue(stats.getSessions(0, emptySet()).isEmpty())
+		val newer = normal.copy(updatedAt = 20, page = 7)
+		assertTrue(dao.upsertForSync(newer))
+		assertFalse(dao.upsertForSync(deleted))
+		dao.applyNormalDeletion(book.id, 10)
+		assertEquals(newer, dao.find(book.id, 0))
+		dao.applyNormalDeletion(book.id, 20)
+		assertNull(dao.find(book.id, 0))
+		assertEquals(hidden, dao.find(book.id, 1))
+		dao.recover(book.id, 0)
+		dao.delete(book.id, 1)
+		dao.gc(Long.MAX_VALUE)
+		assertNull(dao.findIncludingDeleted(book.id, 1))
+		assertEquals(newer, dao.find(book.id, 0))
+		assertEquals(session, stats.getSessions(0, emptySet()).single())
+		dao.insert(hidden)
+		dao.delete(book.id, 0)
+		dao.gc(Long.MAX_VALUE)
+		assertNull(dao.findIncludingDeleted(book.id, 0))
+		assertEquals(hidden, dao.find(book.id, 1))
+		assertEquals(session, stats.findAll(book.id).single())
+		assertTrue(stats.getSessions(0, emptySet()).isEmpty())
+		database.getMangaDao().delete(listOf(book.toEntity()))
+		assertFalse(dao.hasAnyCursor(book.id))
+		assertTrue(stats.findAll(book.id).isEmpty())
 	}
 
 	@Test
@@ -76,12 +240,13 @@ class PrivateHistoryIsolationRuntimeTest {
 			assertNull(history.downloadOptions(listOf(book), FavouriteSpace.NORMAL).unreadChapters)
 			assertEquals(0, history.downloadOptions(listOf(book), FavouriteSpace.PRIVATE).unreadChapters?.maxAvailableCount)
 			assertEquals(0, cleanup.get()(book, FavouriteSpace.NORMAL))
-			assertEquals(cursor, database.getHistoryDao().find(book.id))
-			database.getHistoryDao().updateSpace(book.id, 0)
+			assertEquals(cursor, database.getHistoryDao().find(book.id, 1))
+			database.getHistoryDao().delete(book.id, 1)
+			database.getHistoryDao().insert(cursor.copy(space = 0))
 			assertNull(history.downloadOptions(listOf(book), FavouriteSpace.PRIVATE).unreadChapters)
 			assertEquals(0, history.downloadOptions(listOf(book), FavouriteSpace.NORMAL).unreadChapters?.maxAvailableCount)
 			assertEquals(0, cleanup.get()(book, FavouriteSpace.PRIVATE))
-			assertEquals(cursor.copy(space = 0), database.getHistoryDao().find(book.id))
+			assertEquals(cursor.copy(space = 0), database.getHistoryDao().find(book.id, 0))
 		}
 	}
 
@@ -148,14 +313,14 @@ class PrivateHistoryIsolationRuntimeTest {
 			suspend fun checkRemoval(expectedPairs: Set<Int>, since: Long? = null, notFavorite: Boolean = false) {
 				val undo = checkNotNull(history.clear(space, since, notFavorite))
 				for ((i, row) in rows.withIndex()) {
-					val current = checkNotNull(dao.findIncludingDeleted(row.mangaId))
+					val current = checkNotNull(dao.findIncludingDeleted(row.mangaId, row.space))
 					if (row.space == space.dbValue && i / 2 in expectedPairs) {
 						assertTrue(current.deletedAt > 0L)
 						assertEquals(row, current.copy(deletedAt = 0L))
 					} else assertEquals(row, current)
 				}
 				undo.reverse()
-				for (row in rows) assertEquals(row, dao.findIncludingDeleted(row.mangaId))
+				for (row in rows) assertEquals(row, dao.findIncludingDeleted(row.mangaId, row.space))
 			}
 			checkRemoval(setOf(0, 3), since = 30L)
 			checkRemoval(setOf(0, 1, 3), since = 20L)
@@ -185,25 +350,25 @@ class PrivateHistoryIsolationRuntimeTest {
 		val ids = rows.map { it.mangaId }
 		val first = checkNotNull(history.clear(normal))
 		assertNull(history.delete(ids, normal))
-		dao.updateSpace(ids[1], hidden.dbValue)
+		database.openHelper.writableDatabase.execSQL("UPDATE history SET space=1 WHERE manga_id=${ids[1]} AND space=0")
 		dao.upsert(rows[2].copy(updatedAt = 20L))
 		val second = checkNotNull(history.delete(ids + ids, normal))
-		val newer = checkNotNull(dao.findIncludingDeleted(ids[2]))
+		val newer = checkNotNull(dao.findIncludingDeleted(ids[2], 0))
 		assertTrue(newer.deletedAt > 0L)
 		first.reverse()
-		assertEquals(rows[0], dao.find(ids[0]))
-		assertNull(dao.find(ids[1]))
-		assertEquals(hidden.dbValue, dao.findIncludingDeleted(ids[1])?.space)
-		assertEquals(newer, dao.findIncludingDeleted(ids[2]))
+		assertEquals(rows[0], dao.find(ids[0], 0))
+		assertNull(dao.find(ids[1], 0))
+		assertEquals(hidden.dbValue, dao.findIncludingDeleted(ids[1], hidden.dbValue)?.space)
+		assertEquals(newer, dao.findIncludingDeleted(ids[2], 0))
 		second.reverse()
-		assertEquals(rows[2].copy(updatedAt = 20L), dao.find(ids[2]))
-		for (i in 3..5) assertEquals(rows[i], dao.findIncludingDeleted(ids[i]))
+		assertEquals(rows[2].copy(updatedAt = 20L), dao.find(ids[2], 0))
+		for (i in 3..5) assertEquals(rows[i], dao.findIncludingDeleted(ids[i], rows[i].space))
 		val selected = checkNotNull(history.delete(ids, hidden))
-		assertNull(dao.find(ids[4]))
-		assertEquals(rows[0], dao.find(ids[0]))
+		assertNull(dao.find(ids[4], hidden.dbValue))
+		assertEquals(rows[0], dao.find(ids[0], 0))
 		selected.reverse()
-		assertEquals(rows[4], dao.find(ids[4]))
-		assertNull(dao.find(ids[1]))
+		assertEquals(rows[4], dao.find(ids[4], hidden.dbValue))
+		assertNull(dao.find(ids[1], 0))
 	}
 
 	@Test
@@ -222,7 +387,7 @@ class PrivateHistoryIsolationRuntimeTest {
 		for ((i, book) in books.withIndex()) {
 			// The first three rows use the legacy Normal default. Deleted rows would sort first by date.
 			val row = HistoryEntity(book.id, 1L, 2L + i, 1L, 0, 0f, if (i % 3 == 0) .4f else 1f,
-				if (i % 3 == 2) 99L else 0L, 10)
+				if (i % 3 == 2) 99L else 0L, 10, space = 0)
 			database.getHistoryDao().insert(if (i < 3) row else row.copy(space = FavouriteSpace.PRIVATE.dbValue))
 		}
 		val dao = database.getFavouritesDao()
@@ -272,7 +437,7 @@ class PrivateHistoryIsolationRuntimeTest {
 			)
 			dao.insert(cursor)
 			history.addOrUpdate(manga, chapters.last().id, 25, 0, 1f, force = true, space = other, manualMark = true)
-			assertEquals(cursor, dao.find(manga.id))
+			assertEquals(cursor, dao.find(manga.id, owner.dbValue))
 			assertNull(history.getOne(manga, other))
 			assertNull(history.observeOne(manga.id, other).first())
 			assertEquals(7, history.getOne(manga, owner)?.page)
@@ -304,20 +469,17 @@ class PrivateHistoryIsolationRuntimeTest {
 			dao.observeAllPrivate(ListSortOrder.NEWEST, emptySet(), 10).first().map { it.history.mangaId },
 		)
 		assertFalse(dao.findAllForSync().any { it.mangaId == manga.id })
-		assertNotNull(dao.find(manga.id))
+		assertEquals(privateHistory, dao.find(manga.id, 1))
 
-		// Generic writers that do not know the active space must not declassify a Private row.
-		dao.upsert(privateHistory.copy(updatedAt = 3L, space = FavouriteSpace.NORMAL.dbValue))
-		assertEquals(FavouriteSpace.PRIVATE.dbValue, dao.find(manga.id)?.space)
-		assertTrue(dao.observeAll(ListSortOrder.NEWEST, emptySet(), 10).first().isEmpty())
-
-		// Incoming history sync from an older peer also lacks Private read-space context.
-		dao.upsertForSync(privateHistory.copy(updatedAt = 4L, space = FavouriteSpace.NORMAL.dbValue))
-		assertEquals(FavouriteSpace.PRIVATE.dbValue, dao.find(manga.id)?.space)
-		assertTrue(dao.observeAll(ListSortOrder.NEWEST, emptySet(), 10).first().isEmpty())
-
-		// A context-aware later read from Normal may reclaim the row when no Private membership exists.
-		dao.updateSpace(manga.id, FavouriteSpace.NORMAL.dbValue)
+		// A Normal write and a later sync both leave the Private visit untouched.
+		val normal = privateHistory.copy(updatedAt = 3L, page = 9, space = 0)
+		dao.upsert(normal)
+		assertEquals(privateHistory, dao.find(manga.id, 1))
+		assertEquals(normal, dao.find(manga.id, 0))
+		assertTrue(dao.upsertForSync(normal.copy(updatedAt = 4L)))
+		assertEquals(privateHistory, dao.find(manga.id, 1))
+		assertEquals(normal.copy(updatedAt = 4L), dao.find(manga.id, 0))
+		assertFalse(dao.upsertForSync(privateHistory))
 		assertEquals(
 			listOf(manga.id),
 			dao.observeAll(ListSortOrder.NEWEST, emptySet(), 10).first().map { it.history.mangaId },
@@ -478,7 +640,7 @@ class PrivateHistoryIsolationRuntimeTest {
 	}
 
 	@Test
-	fun dualMembershipStaysPrivateInHistoryUntilPrivateMembershipIsRemoved() = runBlocking {
+	fun legacyNormalHistoryStaysNormalAcrossPrivateMembershipChanges() = runBlocking {
 		val manga = SampleData.manga
 		val normalCategory = favouritesRepository.createCategory(
 			title = "Normal history regression",
@@ -518,17 +680,26 @@ class PrivateHistoryIsolationRuntimeTest {
 				scroll = 0f,
 				percent = 0.5f,
 				deletedAt = 0L,
-				chaptersCount = 10,
+				chaptersCount = 10, space = 0,
 			),
 		)
 
-		assertTrue(dao.observeAll(ListSortOrder.NEWEST, emptySet(), 10).first().isEmpty())
+		assertEquals(listOf(manga.id), dao.observeAll(ListSortOrder.NEWEST, emptySet(), 10).first().map { it.history.mangaId })
 		assertEquals(
-			listOf(manga.id),
+			emptyList<Long>(),
 			dao.observeAllPrivate(ListSortOrder.NEWEST, emptySet(), 10).first().map { it.history.mangaId },
 		)
-		assertFalse(dao.findAllForSync().any { it.mangaId == manga.id })
-		assertNotNull(dao.find(manga.id))
+		assertEquals(0, dao.findAllForSync().single { it.mangaId == manga.id }.space)
+		assertNotNull(dao.find(manga.id, 0))
+		assertEquals(manga.id, history.getPublicNormalList(0, 1).single().id)
+		val cursor = checkNotNull(dao.find(manga.id, 0))
+		dao.insert(cursor.copy(space = 1, page = 45))
+		dao.update(cursor.copy(page = 12))
+		assertEquals(cursor.copy(page = 12), dao.findPublicNormalVisit(manga.id)?.history)
+		favouritesRepository.removeFromFavourites(setOf(manga.id), FavouriteSpace.NORMAL)
+		assertTrue(history.getPublicNormalList(0, 1).isEmpty())
+		assertNull(dao.findPublicNormalVisit(manga.id))
+		assertEquals(manga.id, history.getLastOrNull(FavouriteSpace.NORMAL)?.id)
 
 		favouritesRepository.updateCategoryMemberships(
 			mangas = listOf(manga),

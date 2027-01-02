@@ -40,6 +40,7 @@ import org.koitharu.kotatsu.list.ui.model.ListHeader
 import kotlinx.coroutines.flow.flowOf
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
 import org.koitharu.kotatsu.local.data.index.LocalMangaIndex
+import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.history.data.HistoryRepository
 import org.koitharu.kotatsu.list.domain.MangaListMapper
 import org.koitharu.kotatsu.list.ui.model.ButtonFooter
@@ -865,7 +866,7 @@ class SearchViewModel @Inject constructor(
 		val allSources = sourcesRepository.getSearchEnabledSources()
 			.filter { it.isNovelContentSource == novelScope }
 		val pinned = sourcesRepository.getPinnedSources().toSet()
-		val popularOrder = historyRepository.getPopularSources(POPULAR_SOURCE_LIMIT)
+		val popularOrder = historyRepository.getPopularSources(POPULAR_SOURCE_LIMIT, FavouriteSpace.NORMAL)
 			.withIndex().associate { (index, source) -> source to index }
 
 		val scopedSources = allSources

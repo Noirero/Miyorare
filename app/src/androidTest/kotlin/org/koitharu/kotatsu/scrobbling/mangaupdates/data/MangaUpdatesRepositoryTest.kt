@@ -667,7 +667,7 @@ class MangaUpdatesRepositoryTest {
 				readHistory = { seed ->
 					enteredHistory.complete(Unit)
 					resumeHistory.await()
-					assertNull(db.getHistoryDao().find(seed.id))
+					assertNull(db.getHistoryDao().find(seed.id, 0))
 					null
 				}, database = db,
 			).also { viewModels.put("selector", it) }

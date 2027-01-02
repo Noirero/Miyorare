@@ -1248,7 +1248,7 @@ class DownloadedLocalStateTest {
 		assertBadge(normal, 1)
 		assertBadge(vault, 2)
 
-		// One cursor, two successive owners. A cursor from the other space must not hide an icon.
+		// One cursor per space. A cursor from the other space must not hide an icon.
 		val history = db.getHistoryDao()
 		history.insert(HistoryEntity(title.id, 1, 2, third.id, 0, 0f, .75f, 0, 4, normal.dbValue))
 		suspend fun icon(space: FavouriteSpace, chapter: Long, expected: Boolean) {
@@ -1260,9 +1260,10 @@ class DownloadedLocalStateTest {
 		}
 		icon(normal, third.id, false)
 		icon(vault, second.id, true)
-		history.updateSpace(title.id, vault.dbValue)
-		history.update(checkNotNull(history.find(title.id)).copy(chapterId = fourth.id, percent = 1f))
-		icon(normal, third.id, true)
+		history.insert(checkNotNull(history.find(title.id, normal.dbValue)).copy(
+			space = vault.dbValue, chapterId = fourth.id, percent = 1f,
+		))
+		icon(normal, third.id, false)
 		icon(vault, second.id, false)
 		icon(vault, fourth.id, false)
 		assertEquals(2, feedRepository.observeUnreadUpdatesCount(vault).first())
@@ -1911,7 +1912,7 @@ class DownloadedLocalStateTest {
 			repository.updateCategoryMemberships(listOf(a, b), mapOf(category.id to true))
 			val history = db.getHistoryDao()
 			val downloads = db.getFavouriteDownloadIndexDao()
-			fun position(book: Manga) = HistoryEntity(book.id, 1, 2, book.chapters.orEmpty().single().id, 0, 0f, 0.6f, 0, 10)
+			fun position(book: Manga) = HistoryEntity(book.id, 1, 2, book.chapters.orEmpty().single().id, 0, 0f, 0.6f, 0, 10, space = space.dbValue)
 			fun entry(book: Manga) = FavouriteDownloadIndexEntity(book.id, space.dbValue,
 				File(File(root, LocalMangaOutput.DOWNLOADS_DIR_NAME), "${book.id}.cbz").absolutePath)
 			history.insert(position(a))
@@ -1924,7 +1925,7 @@ class DownloadedLocalStateTest {
 			val original = vm.content.value
 			vm.setWorkActive(false)
 			withTimeout(10_000) { while (!vm.hasDeferredMetadata) delay(10) }
-			history.delete(a.id)
+			history.delete(a.id, space.dbValue)
 			downloads.delete(space.dbValue, a.id)
 			history.insert(position(b))
 			downloads.upsert(entry(b))

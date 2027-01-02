@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.alternatives.domain.*
 import org.koitharu.kotatsu.alternatives.work.MigrationBatchScheduler
 import org.koitharu.kotatsu.alternatives.work.MigrationBatchWork
@@ -91,7 +92,7 @@ class SourceMangaListViewModel @Inject constructor(
 				database.withTransaction {
 					ids.forEach { mangaId ->
 						database.getFavouritesDao().delete(mangaId)
-						database.getHistoryDao().delete(mangaId)
+						database.getHistoryDao().delete(mangaId, FavouriteSpace.NORMAL.dbValue)
 					}
 				}
 			}

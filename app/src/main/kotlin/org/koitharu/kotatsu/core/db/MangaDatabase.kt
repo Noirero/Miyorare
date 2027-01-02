@@ -74,6 +74,7 @@ import org.koitharu.kotatsu.core.db.migrations.Migration56To57
 import org.koitharu.kotatsu.core.db.migrations.Migration57To58
 import org.koitharu.kotatsu.core.db.migrations.Migration58To59
 import org.koitharu.kotatsu.core.db.migrations.Migration59To60
+import org.koitharu.kotatsu.core.db.migrations.Migration60To61
 import org.koitharu.kotatsu.core.db.entity.PrivateChapterCacheEntity
 import org.koitharu.kotatsu.core.db.migrations.Migration54To55
 import org.koitharu.kotatsu.core.db.migrations.Migration52To53
@@ -132,7 +133,7 @@ import org.koitharu.kotatsu.details.data.ChapterProgressDao
 import org.koitharu.kotatsu.details.data.ChapterProgressEntity
 import org.koitharu.kotatsu.details.data.ChapterPersonalEntity
 
-const val DATABASE_VERSION = 60
+const val DATABASE_VERSION = 61
 
 @Database(
 	entities = [
@@ -194,6 +195,7 @@ fun getDatabaseMigrations(context: Context): Array<Migration> = arrayOf(
 	Migration57To58(),
 	Migration58To59(),
 	Migration59To60(context),
+	Migration60To61(context),
 )
 
 fun MangaDatabase(context: Context): MangaDatabase = Room

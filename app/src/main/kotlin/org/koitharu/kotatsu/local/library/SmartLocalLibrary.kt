@@ -20,6 +20,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.core.parser.MangaDataRepository
 import org.koitharu.kotatsu.local.library.LocalTreeScanner.Node
@@ -872,7 +873,7 @@ class SmartLocalLibrary @Inject constructor(
     suspend fun list(query: String?, type: LocalContentType? = null): List<Manga> = withContext(Dispatchers.IO) {
         initialize()
         val snapshot = state.value.books
-        val histories = snapshot.map { it.id }.chunked(500).flatMap { db.getHistoryDao().findByIds(it) }.associateBy { it.mangaId }
+        val histories = snapshot.map { it.id }.chunked(500).flatMap { db.getHistoryDao().findByIds(it, FavouriteSpace.NORMAL.dbValue) }.associateBy { it.mangaId }
         val historiesByKey = snapshot.mapNotNull { book -> histories[book.id]?.let { book.node.key to it } }.toMap()
         projectLocalCollection(snapshot, historiesByKey, query, type, readingFilter, sort, showExtensions)
             .map { it.toManga(showExtensions) }
@@ -1055,7 +1056,7 @@ class SmartLocalLibrary @Inject constructor(
 
     private suspend fun migrateLegacyChapters(rootUri: String, node: Node, chapters: List<LocalChapter>): List<LocalChapter> {
         if (node.uri.toUri().scheme != "file") return chapters
-        val history = db.getHistoryDao().find(node.mangaIdentity()) ?: return chapters
+        val history = db.getHistoryDao().find(node.mangaIdentity(), FavouriteSpace.NORMAL.dbValue) ?: return chapters
         val mapped = runCatchingCancellable {
             if (chapters.all { LocalTreeScanner.extension(it.node.name) == "epub" }) {
                 val root = documents.root(rootUri)

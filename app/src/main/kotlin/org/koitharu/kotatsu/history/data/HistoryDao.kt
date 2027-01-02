@@ -32,31 +32,45 @@ import org.koitharu.kotatsu.list.domain.ListSortOrder
 import org.koitharu.kotatsu.list.domain.ReadingProgress.Companion.PROGRESS_COMPLETED
 import org.koitharu.kotatsu.list.domain.toOrderBy
 
+private const val PUBLIC_NORMAL_VISIT = """deleted_at = 0 AND space = 0
+	AND (NOT EXISTS(SELECT 1 FROM private_favourites p WHERE p.manga_id = history.manga_id AND p.deleted_at = 0)
+		OR EXISTS(SELECT 1 FROM favourites f WHERE f.manga_id = history.manga_id AND f.deleted_at = 0))"""
+
 @Dao
 abstract class HistoryDao : MangaQueryBuilder.ConditionCallback {
 
-	/**
-	 * Private read-space and Private membership are authoritative while isolation is enabled. A title
-	 * read from Private remains hidden even without a favourite membership; a title that exists in both
-	 * Normal and Private also remains hidden until its Private membership is removed. The explicit
-	 * isolation-disabled marker is the only override that exposes Private history here.
-	 */
+	// The cursor itself owns the visit, irrespective of current shelf membership or lock mode.
 	@Transaction
 	@Query(
 		"""
 		SELECT * FROM history
-		WHERE deleted_at = 0
-			AND (
-				EXISTS(SELECT 1 FROM favourite_categories private_isolation_mode WHERE private_isolation_mode.category_id = -2147483000 AND private_isolation_mode.space = -1 AND private_isolation_mode.deleted_at = 0)
-				OR (
-					history.space != 1
-					AND NOT EXISTS(SELECT 1 FROM private_favourites pf WHERE pf.manga_id = history.manga_id AND pf.deleted_at = 0)
-				)
-			)
-		ORDER BY updated_at DESC LIMIT :limit OFFSET :offset
+		WHERE deleted_at = 0 AND history.space = :space
+		ORDER BY updated_at DESC, manga_id DESC LIMIT :limit OFFSET :offset
 		""",
 	)
-	abstract suspend fun findAll(offset: Int, limit: Int): List<HistoryWithManga>
+	abstract suspend fun findAll(offset: Int, limit: Int, space: Int): List<HistoryWithManga>
+
+	// Moving a title to Private-only keeps its Normal visit but removes it from the launcher.
+	@Transaction
+	@Query(
+		"""SELECT * FROM history WHERE $PUBLIC_NORMAL_VISIT
+			ORDER BY updated_at DESC, manga_id DESC LIMIT :limit OFFSET :offset""",
+	)
+	abstract suspend fun findPublicNormal(offset: Int, limit: Int): List<HistoryWithManga>
+
+	@Transaction
+	@Query("SELECT * FROM history WHERE manga_id = :id AND $PUBLIC_NORMAL_VISIT")
+	abstract suspend fun findPublicNormalVisit(id: Long): HistoryWithManga?
+
+	// The chapter cache has no space. A Private visit alone cannot supply a public unread count.
+	@Query(
+		"""SELECT m.manga_id FROM manga m WHERE m.manga_id IN (:ids)
+			AND (EXISTS(SELECT 1 FROM history p WHERE p.manga_id = m.manga_id AND p.space != 0)
+				OR EXISTS(SELECT 1 FROM private_chapter_cache c WHERE c.manga_id = m.manga_id))
+			AND NOT EXISTS(SELECT 1 FROM history n WHERE n.manga_id = m.manga_id AND n.space = 0 AND n.deleted_at = 0)
+			AND NOT EXISTS(SELECT 1 FROM favourites f WHERE f.manga_id = m.manga_id AND f.deleted_at = 0)""",
+	)
+	abstract suspend fun privateReadingOnlyIds(ids: Collection<Long>): List<Long>
 
 	@Transaction
 	@Query(
@@ -99,13 +113,7 @@ abstract class HistoryDao : MangaQueryBuilder.ConditionCallback {
 				manga.title LIKE :query OR manga.alt_title LIKE :query
 				OR EXISTS(SELECT 1 FROM preferences p WHERE p.manga_id = manga.manga_id AND p.title_override LIKE :query)
 			)
-			AND (
-				EXISTS(SELECT 1 FROM favourite_categories private_isolation_mode WHERE private_isolation_mode.category_id = -2147483000 AND private_isolation_mode.space = -1 AND private_isolation_mode.deleted_at = 0)
-				OR (
-					history.space != 1
-					AND NOT EXISTS(SELECT 1 FROM private_favourites pf WHERE pf.manga_id = history.manga_id AND pf.deleted_at = 0)
-				)
-			)
+			AND history.space = 0
 		LIMIT :limit
 		""",
 	)
@@ -116,13 +124,7 @@ abstract class HistoryDao : MangaQueryBuilder.ConditionCallback {
 		"""
 		SELECT manga.* FROM history LEFT JOIN manga ON manga.manga_id = history.manga_id
 		WHERE history.deleted_at = 0 AND manga.author LIKE :query
-			AND (
-				EXISTS(SELECT 1 FROM favourite_categories private_isolation_mode WHERE private_isolation_mode.category_id = -2147483000 AND private_isolation_mode.space = -1 AND private_isolation_mode.deleted_at = 0)
-				OR (
-					history.space != 1
-					AND NOT EXISTS(SELECT 1 FROM private_favourites pf WHERE pf.manga_id = history.manga_id AND pf.deleted_at = 0)
-				)
-			)
+			AND history.space = 0
 		LIMIT :limit
 		""",
 	)
@@ -134,13 +136,7 @@ abstract class HistoryDao : MangaQueryBuilder.ConditionCallback {
 		SELECT manga.* FROM history LEFT JOIN manga ON manga.manga_id = history.manga_id
 		WHERE history.deleted_at = 0
 			AND EXISTS(SELECT 1 FROM tags LEFT JOIN manga_tags ON manga_tags.tag_id = tags.tag_id WHERE manga_tags.manga_id = manga.manga_id AND tags.title LIKE :query)
-			AND (
-				EXISTS(SELECT 1 FROM favourite_categories private_isolation_mode WHERE private_isolation_mode.category_id = -2147483000 AND private_isolation_mode.space = -1 AND private_isolation_mode.deleted_at = 0)
-				OR (
-					history.space != 1
-					AND NOT EXISTS(SELECT 1 FROM private_favourites pf WHERE pf.manga_id = history.manga_id AND pf.deleted_at = 0)
-				)
-			)
+			AND history.space = 0
 		LIMIT :limit
 		""",
 	)
@@ -151,14 +147,8 @@ abstract class HistoryDao : MangaQueryBuilder.ConditionCallback {
 		"""
 		SELECT * FROM history
 		WHERE deleted_at = 0
-			AND (
-				EXISTS(SELECT 1 FROM favourite_categories private_isolation_mode WHERE private_isolation_mode.category_id = -2147483000 AND private_isolation_mode.space = -1 AND private_isolation_mode.deleted_at = 0)
-				OR (
-					history.space != 1
-					AND NOT EXISTS(SELECT 1 FROM private_favourites pf WHERE pf.manga_id = history.manga_id AND pf.deleted_at = 0)
-				)
-			)
-		ORDER BY updated_at DESC
+			AND history.space = 0
+		ORDER BY updated_at DESC, manga_id DESC
 		""",
 	)
 	abstract fun observeAll(): Flow<List<HistoryWithManga>>
@@ -167,18 +157,11 @@ abstract class HistoryDao : MangaQueryBuilder.ConditionCallback {
 	@Query(
 		"""
 		SELECT * FROM history
-		WHERE deleted_at = 0
-			AND (
-				EXISTS(SELECT 1 FROM favourite_categories private_isolation_mode WHERE private_isolation_mode.category_id = -2147483000 AND private_isolation_mode.space = -1 AND private_isolation_mode.deleted_at = 0)
-				OR (
-					history.space != 1
-					AND NOT EXISTS(SELECT 1 FROM private_favourites pf WHERE pf.manga_id = history.manga_id AND pf.deleted_at = 0)
-				)
-			)
-		ORDER BY updated_at DESC LIMIT :limit
+		WHERE deleted_at = 0 AND history.space = :space
+		ORDER BY updated_at DESC, manga_id DESC LIMIT :limit
 		""",
 	)
-	abstract fun observeAll(limit: Int): Flow<List<HistoryWithManga>>
+	abstract fun observeAll(limit: Int, space: Int): Flow<List<HistoryWithManga>>
 
 	/** Content predicate is applied before LIMIT, so per-tab pagination cannot skip matching titles. */
 	fun observeAll(
@@ -192,11 +175,7 @@ abstract class HistoryDao : MangaQueryBuilder.ConditionCallback {
 		MangaQueryBuilder(TABLE_HISTORY, this)
 			.join("LEFT JOIN manga ON history.manga_id = manga.manga_id")
 			.where("history.deleted_at = 0")
-			.where(
-				"(" + PrivateFavouritesIsolation.DISABLED_MARKER_EXISTS_SQL +
-					" OR (history.space != 1 AND NOT EXISTS(SELECT 1 FROM private_favourites pf " +
-					"WHERE pf.manga_id = history.manga_id AND pf.deleted_at = 0)))",
-			)
+			.where("history.space = 0")
 			.where("history.updated_at >= $minUpdatedAt")
 			.apply { if (maxUpdatedAtExclusive != null) where("history.updated_at < $maxUpdatedAtExclusive") }
 			.apply { if (contentPredicate != null) where(contentPredicate) }
@@ -208,7 +187,6 @@ abstract class HistoryDao : MangaQueryBuilder.ConditionCallback {
 					progress = "history.percent",
 				),
 			)
-			.groupBy("history.manga_id")
 			.limit(limit)
 			.build(),
 	)
@@ -224,10 +202,7 @@ abstract class HistoryDao : MangaQueryBuilder.ConditionCallback {
 		MangaQueryBuilder(TABLE_HISTORY, conditionsFor(FavouriteSpace.PRIVATE))
 			.join("LEFT JOIN manga ON history.manga_id = manga.manga_id")
 			.where("history.deleted_at = 0")
-			.where(
-				"(history.space = 1 OR EXISTS(SELECT 1 FROM private_favourites pf " +
-					"WHERE pf.manga_id = history.manga_id AND pf.deleted_at = 0))",
-			)
+			.where("history.space = 1")
 			.where("history.updated_at >= $minUpdatedAt")
 			.apply { if (maxUpdatedAtExclusive != null) where("history.updated_at < $maxUpdatedAtExclusive") }
 			.apply { if (contentPredicate != null) where(contentPredicate) }
@@ -240,7 +215,6 @@ abstract class HistoryDao : MangaQueryBuilder.ConditionCallback {
 					progress = "history.percent",
 				),
 			)
-			.groupBy("history.manga_id")
 			.limit(limit)
 			.build(),
 	)
@@ -254,17 +228,9 @@ abstract class HistoryDao : MangaQueryBuilder.ConditionCallback {
 		val query = MangaQueryBuilder(TABLE_HISTORY, conditionsFor(space))
 			.join("LEFT JOIN manga ON history.manga_id = manga.manga_id")
 			.where("history.deleted_at = 0")
-			.where(if (space == FavouriteSpace.PRIVATE) {
-				"(history.space = 1 OR EXISTS(SELECT 1 FROM private_favourites pf " +
-					"WHERE pf.manga_id = history.manga_id AND pf.deleted_at = 0))"
-			} else {
-				"(" + PrivateFavouritesIsolation.DISABLED_MARKER_EXISTS_SQL +
-					" OR (history.space != 1 AND NOT EXISTS(SELECT 1 FROM private_favourites pf " +
-					"WHERE pf.manga_id = history.manga_id AND pf.deleted_at = 0)))"
-			})
+			.where("history.space = ${space.dbValue}")
 			.apply { if (contentPredicate != null) where(contentPredicate) }
 			.filters(filterOptions)
-			.groupBy("history.manga_id")
 			.build()
 		return observeHistoryTimestampsImpl(
 			SimpleSQLiteQuery(query.sql.replaceFirst("SELECT * FROM ", "SELECT history.updated_at FROM ")),
@@ -282,13 +248,7 @@ abstract class HistoryDao : MangaQueryBuilder.ConditionCallback {
 	@Query(
 		"""
 		SELECT manga_id FROM history WHERE deleted_at = 0
-			AND (
-				EXISTS(SELECT 1 FROM favourite_categories private_isolation_mode WHERE private_isolation_mode.category_id = -2147483000 AND private_isolation_mode.space = -1 AND private_isolation_mode.deleted_at = 0)
-				OR (
-					history.space != 1
-					AND NOT EXISTS(SELECT 1 FROM private_favourites pf WHERE pf.manga_id = history.manga_id AND pf.deleted_at = 0)
-				)
-			)
+			AND history.space = 0
 		""",
 	)
 	abstract suspend fun findAllIds(): LongArray
@@ -296,13 +256,7 @@ abstract class HistoryDao : MangaQueryBuilder.ConditionCallback {
 	@Query(
 		"""
 		SELECT manga_id FROM history WHERE deleted_at = 0 AND percent > 0
-			AND (
-				EXISTS(SELECT 1 FROM favourite_categories private_isolation_mode WHERE private_isolation_mode.category_id = -2147483000 AND private_isolation_mode.space = -1 AND private_isolation_mode.deleted_at = 0)
-				OR (
-					history.space != 1
-					AND NOT EXISTS(SELECT 1 FROM private_favourites pf WHERE pf.manga_id = history.manga_id AND pf.deleted_at = 0)
-				)
-			)
+			AND history.space = 0
 		""",
 	)
 	abstract suspend fun findStartedIds(): LongArray
@@ -312,55 +266,49 @@ abstract class HistoryDao : MangaQueryBuilder.ConditionCallback {
 		LEFT JOIN manga_tags ON tags.tag_id = manga_tags.tag_id
 		INNER JOIN history ON history.manga_id = manga_tags.manga_id
 		WHERE history.deleted_at = 0
-			AND (
-				EXISTS(SELECT 1 FROM favourite_categories private_isolation_mode WHERE private_isolation_mode.category_id = -2147483000 AND private_isolation_mode.space = -1 AND private_isolation_mode.deleted_at = 0)
-				OR (
-					history.space != 1
-					AND NOT EXISTS(SELECT 1 FROM private_favourites pf WHERE pf.manga_id = history.manga_id AND pf.deleted_at = 0)
-				)
-			)
+			AND history.space = :space
 		GROUP BY manga_tags.tag_id
 		ORDER BY COUNT(manga_tags.manga_id) DESC
 		LIMIT :limit""",
 	)
-	abstract suspend fun findPopularTags(limit: Int): List<TagEntity>
+	abstract suspend fun findPopularTags(limit: Int, space: Int): List<TagEntity>
 
 	@Query(
 		"""
 		SELECT manga.source AS count FROM history LEFT JOIN manga ON manga.manga_id = history.manga_id
 		WHERE history.deleted_at = 0
-			AND (
-				EXISTS(SELECT 1 FROM favourite_categories private_isolation_mode WHERE private_isolation_mode.category_id = -2147483000 AND private_isolation_mode.space = -1 AND private_isolation_mode.deleted_at = 0)
-				OR (
-					history.space != 1
-					AND NOT EXISTS(SELECT 1 FROM private_favourites pf WHERE pf.manga_id = history.manga_id AND pf.deleted_at = 0)
-				)
-			)
+			AND history.space = :space
 		GROUP BY manga.source ORDER BY COUNT(manga.source) DESC LIMIT :limit
 		""",
 	)
-	abstract suspend fun findPopularSources(limit: Int): List<String>
+	abstract suspend fun findPopularSources(limit: Int, space: Int): List<String>
 
-	@Query("SELECT * FROM history WHERE manga_id = :id AND deleted_at = 0")
-	abstract suspend fun find(id: Long): HistoryEntity?
+	@Query("SELECT * FROM history WHERE manga_id = :id AND space = :space AND deleted_at = 0")
+	abstract suspend fun find(id: Long, space: Int): HistoryEntity?
 
 	@Query("SELECT chapter_id FROM history WHERE manga_id = :id AND deleted_at = 0 AND space = :space")
 	abstract suspend fun feedChapter(id: Long, space: Int): Long?
 
-	@Query("SELECT * FROM history WHERE manga_id IN (:ids) AND deleted_at = 0")
-	abstract suspend fun findByIds(ids: Collection<Long>): List<HistoryEntity>
+	@Query("SELECT * FROM history WHERE manga_id IN (:ids) AND space = :space AND deleted_at = 0")
+	abstract suspend fun findByIds(ids: Collection<Long>, space: Int): List<HistoryEntity>
 
 	@Query("SELECT * FROM history WHERE manga_id IN (:ids) AND space = 0 AND deleted_at = 0")
 	abstract suspend fun findNormalForMihonExport(ids: Collection<Long>): List<HistoryEntity>
 
-	@Query("SELECT * FROM history WHERE manga_id = :id")
-	abstract suspend fun findIncludingDeleted(id: Long): HistoryEntity?
+	@Query("SELECT * FROM history WHERE manga_id = :id AND space = :space")
+	abstract suspend fun findIncludingDeleted(id: Long, space: Int): HistoryEntity?
 
-	@Query("SELECT * FROM history WHERE manga_id IN (:ids)")
-	abstract suspend fun findIncludingDeletedByIds(ids: Collection<Long>): List<HistoryEntity>
+	@Query("SELECT * FROM history WHERE manga_id IN (:ids) AND space = :space")
+	abstract suspend fun findIncludingDeletedByIds(ids: Collection<Long>, space: Int): List<HistoryEntity>
 
-	@Query("SELECT * FROM history WHERE manga_id = :id AND deleted_at = 0")
-	abstract fun observe(id: Long): Flow<HistoryEntity?>
+	@Query("SELECT * FROM history WHERE manga_id = :id AND space = :space AND deleted_at = 0")
+	abstract fun observe(id: Long, space: Int): Flow<HistoryEntity?>
+
+	@Query("SELECT EXISTS(SELECT 1 FROM history WHERE manga_id = :id)")
+	abstract suspend fun hasAnyCursor(id: Long): Boolean
+
+	@Query("SELECT EXISTS(SELECT 1 FROM history WHERE manga_id = :id AND space != 0)")
+	abstract suspend fun hasNonNormalCursor(id: Long): Boolean
 
 	fun dump(): Flow<HistoryWithManga> = flow {
 		val window = 256
@@ -379,11 +327,10 @@ abstract class HistoryDao : MangaQueryBuilder.ConditionCallback {
 	@Query(
 		"""
 		SELECT * FROM history
-		WHERE EXISTS(SELECT 1 FROM favourite_categories private_isolation_mode WHERE private_isolation_mode.category_id = -2147483000 AND private_isolation_mode.space = -1 AND private_isolation_mode.deleted_at = 0)
-			OR (
-				history.space != 1
-				AND NOT EXISTS(SELECT 1 FROM private_favourites pf WHERE pf.manga_id = history.manga_id AND pf.deleted_at = 0)
-			)
+		WHERE history.space = 0
+			AND (history.deleted_at > 0
+				OR NOT EXISTS(SELECT 1 FROM private_favourites pf WHERE pf.manga_id = history.manga_id AND pf.deleted_at = 0)
+				OR EXISTS(SELECT 1 FROM favourites f WHERE f.manga_id = history.manga_id AND f.deleted_at = 0))
 		""",
 	)
 	abstract suspend fun findAllForSync(): List<HistoryEntity>
@@ -391,14 +338,21 @@ abstract class HistoryDao : MangaQueryBuilder.ConditionCallback {
 	/** Check the actual row before preparing the parent or changing any cursor fields. */
 	@Transaction
 	open suspend fun upsertForSync(entity: HistoryEntity, prepareParent: suspend () -> Unit = {}): Boolean {
-		if (!entity.canImportOver(findIncludingDeleted(entity.mangaId))) return false
+		val local = findIncludingDeleted(entity.mangaId, FavouriteSpace.NORMAL.dbValue)
+		if (!entity.canImportOver(local)) return false
+		// A reader or a deletion can commit between Drive's snapshot and this transaction.
+		if (local != null) {
+			val current = maxOf(local.updatedAt, local.deletedAt, local.createdAt)
+			val incoming = maxOf(entity.updatedAt, entity.deletedAt, entity.createdAt)
+			if (incoming < current || (incoming == current && local.deletedAt != 0L && entity.deletedAt == 0L)) return false
+		}
 		prepareParent()
 		upsert(entity)
 		return true
 	}
 
 	@Query(
-		"UPDATE history SET page = :page, chapter_id = :chapterId, scroll = :scroll, percent = :percent, updated_at = :updatedAt, chapters = :chapters, deleted_at = 0 WHERE manga_id = :mangaId",
+		"UPDATE history SET page = :page, chapter_id = :chapterId, scroll = :scroll, percent = :percent, updated_at = :updatedAt, chapters = :chapters, deleted_at = :deletedAt WHERE manga_id = :mangaId AND space = :space",
 	)
 	abstract suspend fun update(
 		mangaId: Long,
@@ -408,16 +362,9 @@ abstract class HistoryDao : MangaQueryBuilder.ConditionCallback {
 		percent: Float,
 		chapters: Int,
 		updatedAt: Long,
+		deletedAt: Long,
+		space: Int,
 	): Int
-
-	// Direct ownership changes must retire Search visibility before the durable write.
-	suspend fun updateSpace(mangaId: Long, space: Int) =
-		PrivateFavouritesIsolation.withSearchVisibilityMutation {
-			updateSpaceRaw(mangaId, space)
-		}
-
-	@Query("UPDATE history SET space = :space WHERE manga_id = :mangaId")
-	protected abstract suspend fun updateSpaceRaw(mangaId: Long, space: Int)
 
 	// An older Undo must not match a later deletion in the same millisecond.
 	private var lastDeletion = 0L
@@ -428,9 +375,9 @@ abstract class HistoryDao : MangaQueryBuilder.ConditionCallback {
 		return lastDeletion
 	}
 
-	suspend fun delete(mangaId: Long) = setDeletedAt(mangaId, nextDeletionTime())
+	suspend fun delete(mangaId: Long, space: Int) = setDeletedAt(mangaId, space, nextDeletionTime())
 
-	suspend fun recover(mangaId: Long) = setDeletedAt(mangaId, 0L)
+	suspend fun recover(mangaId: Long, space: Int) = setDeletedAt(mangaId, space, 0L)
 
 	@Transaction
 	open suspend fun gc(maxDeletionTime: Long) {
@@ -447,7 +394,7 @@ abstract class HistoryDao : MangaQueryBuilder.ConditionCallback {
 	protected abstract suspend fun rememberPrivateCaches(maxDeletionTime: Long)
 
 	@Query(
-        "DELETE FROM history WHERE deleted_at != 0 AND deleted_at < :maxDeletionTime " +
+        "DELETE FROM history WHERE space IN (0, 1) AND deleted_at != 0 AND deleted_at < :maxDeletionTime " +
             "AND manga_id NOT IN (SELECT manga_id FROM manga WHERE preserved_to_manga_id IS NOT NULL)"
     )
 	protected abstract suspend fun deleteExpired(maxDeletionTime: Long)
@@ -460,6 +407,8 @@ abstract class HistoryDao : MangaQueryBuilder.ConditionCallback {
 		percent = entity.percent,
 		chapters = entity.chaptersCount,
 		updatedAt = entity.updatedAt,
+		deletedAt = entity.deletedAt,
+		space = entity.space,
 	)
 
 	@Transaction
@@ -477,10 +426,14 @@ abstract class HistoryDao : MangaQueryBuilder.ConditionCallback {
 		}
 	}
 
-	@Query("UPDATE history SET deleted_at = :deletedAt WHERE manga_id = :mangaId")
-	protected abstract suspend fun setDeletedAt(mangaId: Long, deletedAt: Long)
+	@Query("UPDATE history SET deleted_at = :deletedAt WHERE manga_id = :mangaId AND space = :space")
+	protected abstract suspend fun setDeletedAt(mangaId: Long, space: Int, deletedAt: Long)
 
-	// Visibility and cursor ownership can differ for dual membership and KEEP_PRIVATE.
+	@Query("""UPDATE history SET deleted_at = :stamp WHERE manga_id = :id AND space = 0
+		AND :stamp > 0 AND MAX(created_at, updated_at, deleted_at) <= :stamp""")
+	abstract suspend fun applyNormalDeletion(id: Long, stamp: Long)
+
+	// Removal, including filtered cleanup, follows the same space as the list.
 	@Query(
 		"""
 		SELECT manga_id FROM history

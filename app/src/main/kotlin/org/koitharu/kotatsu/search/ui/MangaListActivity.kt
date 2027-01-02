@@ -378,8 +378,9 @@ class MangaListActivity :
 
 	fun showPreview(manga: Manga): Boolean = setSideFragment(
 		PreviewFragment::class.java,
-		buildBundle(1) {
+		buildBundle(2) {
 			putParcelable(AppRouter.KEY_MANGA, ParcelableManga(manga))
+			putInt(EXTRA_FAVOURITE_SPACE, intent.getIntExtra(EXTRA_FAVOURITE_SPACE, FavouriteSpace.NORMAL.dbValue))
 		},
 	)
 

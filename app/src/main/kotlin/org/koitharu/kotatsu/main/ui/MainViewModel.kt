@@ -21,6 +21,7 @@ import org.koitharu.kotatsu.core.ui.BaseViewModel
 import org.koitharu.kotatsu.core.util.ext.MutableEventFlow
 import org.koitharu.kotatsu.core.util.ext.call
 import org.koitharu.kotatsu.extensions.install.ExtensionUpdateWorker
+import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.history.data.HistoryRepository
 import org.koitharu.kotatsu.main.domain.ReadingResumeEnabledUseCase
 import org.koitharu.kotatsu.mihon.MihonExtensionLoader
@@ -136,14 +137,14 @@ class MainViewModel @Inject constructor(
 
 	fun openLastReader() {
 		launchLoadingJob(Dispatchers.Default) {
-			val manga = historyRepository.getLastOrNull() ?: throw EmptyHistoryException()
+			val manga = historyRepository.getLastOrNull(FavouriteSpace.NORMAL) ?: throw EmptyHistoryException()
 			onOpenReader.call(manga)
 		}
 	}
 
 	fun openLastDetails() {
 		launchLoadingJob(Dispatchers.Default) {
-			val manga = historyRepository.getLastOrNull() ?: throw EmptyHistoryException()
+			val manga = historyRepository.getLastOrNull(FavouriteSpace.NORMAL) ?: throw EmptyHistoryException()
 			onOpenLastDetails.call(manga)
 		}
 	}

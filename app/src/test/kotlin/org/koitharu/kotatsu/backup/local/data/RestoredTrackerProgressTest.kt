@@ -18,7 +18,7 @@ class RestoredTrackerProgressTest {
 	private val chapters = (1..5).map {
 		ChapterEntity(it.toLong(), 7, "Chapter $it", it.toFloat(), 0, "/$it", null, 0, null, "TEST", it - 1)
 	}
-	private val cursor = HistoryEntity(7, 1, 2, 3, 9, 0f, 0.6f, 0, 5)
+	private val cursor = HistoryEntity(7, 1, 2, 3, 9, 0f, 0.6f, 0, 5, space = 0)
 
 	private fun rate(service: Int, status: String?, chapter: Int) =
 		ScrobblingEntity(service, 12, 7, 32, status, chapter, null, 0f)

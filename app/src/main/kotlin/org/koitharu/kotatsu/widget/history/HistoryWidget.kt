@@ -9,13 +9,15 @@ import android.net.Uri
 import android.widget.RemoteViews
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.db.entity.toManga
+import org.koitharu.kotatsu.core.db.entity.toMangaTags
 import org.koitharu.kotatsu.core.nav.AppRouter
-import org.koitharu.kotatsu.favourites.data.FavouriteSpace
+import org.koitharu.kotatsu.history.data.toMangaHistory
 import org.koitharu.kotatsu.widget.common.WidgetIntents
 import org.koitharu.kotatsu.widget.common.nudgeWidgets
 import org.koitharu.kotatsu.widget.common.WidgetTheme
 import org.koitharu.kotatsu.widget.common.runAsync
 import org.koitharu.kotatsu.widget.common.widgetEntryPoint
+import org.koitharu.kotatsu.widget.continuereading.ContinueReadingWidget
 
 /**
  * The last read titles, in one of two styles picked per widget instance: a cover grid (default) or
@@ -61,26 +63,16 @@ class HistoryWidget : AppWidgetProvider() {
 	private fun openItem(context: Context, mangaId: Long, play: Boolean) {
 		if (mangaId == 0L) return
 		runAsync(context, TAG) { appContext ->
-			val entryPoint = appContext.widgetEntryPoint()
-			// Collection widgets can be a frame behind a privacy change. Re-check both current
-			// Private membership and the persisted read space before opening a stale Normal History row.
-			// The explicit isolation-disabled mode remains the only override, matching HistoryDao.
-			val isPrivate = runCatching {
-				entryPoint.favouritesRepository.isFavorite(mangaId, FavouriteSpace.PRIVATE)
-			}.getOrDefault(false)
-			val isPrivateHistory = runCatching {
-				entryPoint.database.getHistoryDao().find(mangaId)?.space == FavouriteSpace.PRIVATE.dbValue
-			}.getOrDefault(false)
-			val isolationDisabled = runCatching {
-				entryPoint.favouritesRepository.isPrivateIsolationDisabled()
-			}.getOrDefault(false)
-			if ((isPrivate || isPrivateHistory) && !isolationDisabled) {
+			// Check visibility and read the position in the same snapshot, even for cached clicks.
+			val visit = appContext.widgetEntryPoint().database.getHistoryDao().findPublicNormalVisit(mangaId)
+			if (visit == null) {
 				nudgeAll(appContext)
+				ContinueReadingWidget.nudgeAll(appContext)
 				return@runAsync
 			}
 
 			val manga = runCatching {
-				entryPoint.database.getMangaDao().find(mangaId)?.toManga()
+				visit.manga.toManga(visit.tags.toMangaTags(), null)
 			}.getOrNull()
 			val target = when {
 				manga == null -> AppRouter.detailsIntent(appContext, mangaId)
@@ -89,7 +81,7 @@ class HistoryWidget : AppWidgetProvider() {
 				play -> WidgetIntents.readerIntent(
 					context = appContext,
 					manga = manga,
-					history = entryPoint.historyRepository.getOne(manga),
+					history = visit.history.toMangaHistory(),
 				)
 
 				else -> AppRouter.detailsIntent(appContext, manga)

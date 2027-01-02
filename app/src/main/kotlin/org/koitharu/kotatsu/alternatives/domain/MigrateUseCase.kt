@@ -3,6 +3,7 @@ package org.koitharu.kotatsu.alternatives.domain
 import androidx.room.withTransaction
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.core.model.getPreferredBranch
 import org.koitharu.kotatsu.core.parser.MangaDataRepository
@@ -30,7 +31,7 @@ import javax.inject.Inject
 // Abort before moving memberships or retiring the source, even for a move without progress.
 internal suspend fun MangaDatabase.requireMigratableHistory(oldId: Long, newId: Long) {
 	val history = getHistoryDao()
-	if (history.findIncludingDeleted(oldId) == null && history.findIncludingDeleted(newId) == null) return
+	if (!history.hasAnyCursor(oldId) && !history.hasAnyCursor(newId)) return
 	if (getMangaDao().blocksPersonalData(oldId) || getMangaDao().blocksPersonalData(newId)) {
 		throw MigrateUseCase.SourceChangedException()
 	}
@@ -178,7 +179,7 @@ class MigrateUseCase @Inject constructor(
 
 				if (!migrateProgress) {
 					database.getBookmarksDao().deleteAll(oldDetails.id)
-					database.getHistoryDao().delete(oldDetails.id)
+					database.getHistoryDao().delete(oldDetails.id, FavouriteSpace.NORMAL.dbValue)
 					database.getTracksDao().delete(oldDetails.id)
 					return@withTransaction MigrationState(
 						wasPrivateOnly = wasPrivateOnly,
@@ -206,10 +207,10 @@ class MigrateUseCase @Inject constructor(
 				)
 
 				val historyDao = database.getHistoryDao()
-				val oldHistory = historyDao.find(oldDetails.id)
+				val oldHistory = historyDao.find(oldDetails.id, FavouriteSpace.NORMAL.dbValue)
 				val newHistory = if (oldHistory != null) {
 					val migrated = makeNewHistory(oldDetails, newDetails, oldHistory)
-					historyDao.delete(oldDetails.id)
+					historyDao.delete(oldDetails.id, FavouriteSpace.NORMAL.dbValue)
 					historyDao.upsert(migrated)
 					migrated
 				} else {
@@ -313,7 +314,7 @@ class MigrateUseCase @Inject constructor(
 		// replacement chapter coverage can turn partial progress into completion after Room commits.
 		// Ordinary Alternatives/Duplicates/Downloads consumers retain their compatibility behavior.
 		if (!lossless) {
-			runCatchingCancellable { progressUpdateUseCase(newManga, migration = true) }
+			runCatchingCancellable { progressUpdateUseCase(newManga, FavouriteSpace.NORMAL, migration = true) }
 				.onFailure { it.printStackTraceDebug() }
 		}
 	}
@@ -371,6 +372,7 @@ class MigrateUseCase @Inject constructor(
 			}
 			return HistoryEntity(
 				mangaId = newManga.id,
+				space = history.space,
 				createdAt = history.createdAt,
 				updatedAt = history.updatedAt,
 				chapterId = currentChapter.id,
@@ -400,6 +402,7 @@ class MigrateUseCase @Inject constructor(
 
 		return HistoryEntity(
 			mangaId = newManga.id,
+			space = history.space,
 			createdAt = history.createdAt,
 			updatedAt = history.updatedAt,
 			chapterId = newChapterId,

@@ -97,7 +97,7 @@ class ChapterProgressRuntimeTest {
             repository.record(manga, FavouriteSpace.NORMAL, a, ReaderState(218L, 13, 0), 38)
             repository.record(manga, FavouriteSpace.NORMAL, b, ReaderState(217L, 11, 0), 30)
             repository.record(manga, FavouriteSpace.NORMAL, a, ReaderState(218L, 8, 0), 38)
-            assertNull(first.getHistoryDao().find(manga.id)) // no synthetic global History writes
+            assertNull(first.getHistoryDao().find(manga.id, 0)) // no synthetic global History writes
             assertNull(repository.get(manga.id, FavouriteSpace.PRIVATE, a))
         } finally {
             first.close()

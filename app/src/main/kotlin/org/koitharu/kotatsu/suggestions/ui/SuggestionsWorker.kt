@@ -176,7 +176,7 @@ class SuggestionsWorker @AssistedInject constructor(
 
 	private suspend fun doWorkImpl(): Int? {
 		val seed = (
-			historyRepository.getList(0, 20) +
+			historyRepository.getPublicNormalList(0, 20) +
 				favouritesRepository.getLastManga(20)
 			).distinctById()
 		val sources = getSources()

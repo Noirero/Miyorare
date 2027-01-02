@@ -119,29 +119,20 @@ class MangaListMapper @Inject constructor(
 		val privateMemberships = if (isolated) ids.chunked(500).flatMap {
 			privateDao.findSearchMemberships(it)
 		} else emptyList()
-		val privateIds = privateMemberships.mapTo(HashSet()) { it.mangaId }
 		val privateOnly = privateMemberships.filterNot { it.hasNormalMembership }.mapTo(HashSet()) { it.mangaId }
-		val privateHistory = if (isolated) ids.chunked(500).flatMap {
-			db.getHistoryDao().findByIds(it)
-		}.filter { it.space == FavouriteSpace.PRIVATE.dbValue }.mapTo(HashSet()) { it.mangaId } else emptySet()
 		val saved = if (options.isBadgeEnabled(SAVED)) savedSources(localMangaIndex.normalSearchSavedIds(ids)) else emptyMap()
-		// HistoryDao's existing Normal visibility rule excludes any Private membership,
-		// including shared membership. Overrides and physical downloads have distinct authority.
-		val protectedReading = privateIds + privateHistory
+		val protectedReading = privateOnly + ids.chunked(500).flatMap { db.getHistoryDao().privateReadingOnlyIds(it) }
 		val overrides = dataRepository.getOverrides()
 		val unread = getUnreadSnapshot(manga.filterNot { it.id in protectedReading }, mode, options, flags)
 		return manga.map { item ->
-			val protected = item.id in protectedReading
-			val safeOptions = (options and SAVED.inv()).let {
-				if (protected) it and PROGRESS.inv() and COUNTER.inv() else it
-			}
+			val visibleOptions = if (item.id in protectedReading) options and COUNTER.inv() else options
 			val row = toListModelImpl(
 				manga = item,
 				mode = mode,
-				options = safeOptions,
+				options = visibleOptions and SAVED.inv(),
 				override = overrides[item.id].takeUnless { item.id in privateOnly },
-				unreadCount = if (protected) null else unread?.getUnreadCountOrNull(item.id),
-				chapterReadingProgress = if (protected) null else unread?.getProgress(item.id, settings.progressIndicatorMode),
+				unreadCount = unread?.getUnreadCountOrNull(item.id),
+				chapterReadingProgress = unread?.getProgress(item.id, settings.progressIndicatorMode),
 			)
 			when (row) {
 				is MangaGridModel -> row.copy(isSaved = saved[item.id] == item.source.name)
@@ -230,7 +221,7 @@ class MangaListMapper @Inject constructor(
 		manga = manga,
 		override = override,
 		counter = getCounter(manga.id, options, space),
-		progress = getProgress(manga.id, options, chapterReadingProgress),
+		progress = getProgress(manga.id, options, chapterReadingProgress, space),
 		isFavorite = isFavorite(manga.id, options),
 		isSaved = options.isBadgeEnabled(SAVED),
 		tags = mapTags(manga.tags),
@@ -248,7 +239,7 @@ class MangaListMapper @Inject constructor(
 		manga = manga,
 		override = override,
 		counter = getCounter(manga.id, options, space),
-		progress = getProgress(manga.id, options, chapterReadingProgress),
+		progress = getProgress(manga.id, options, chapterReadingProgress, space),
 		isFavorite = isFavorite(manga.id, options),
 		isSaved = options.isBadgeEnabled(SAVED),
 		isTitleHidden = isTitleHidden,
@@ -280,11 +271,11 @@ class MangaListMapper @Inject constructor(
 		}
 	}
 
-	private suspend fun getProgress(mangaId: Long, @Options options: Int, chapterReadingProgress: ReadingProgress?): ReadingProgress? {
+	private suspend fun getProgress(mangaId: Long, @Options options: Int, chapterReadingProgress: ReadingProgress?, space: FavouriteSpace): ReadingProgress? {
 		if (!options.isBadgeEnabled(PROGRESS)) return null
 		// CHAPTERS_READ must never reinterpret global story-position History.percent as visit count.
 		if (settings.progressIndicatorMode == CHAPTERS_READ) return chapterReadingProgress
-		return historyRepository.getProgress(mangaId, settings.progressIndicatorMode)
+		return historyRepository.getProgress(mangaId, settings.progressIndicatorMode, space)
 	}
 
 	private suspend fun getUnreadSnapshot(

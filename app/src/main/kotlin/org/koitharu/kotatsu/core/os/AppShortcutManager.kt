@@ -130,7 +130,7 @@ class AppShortcutManager @Inject constructor(
 	private suspend fun updateShortcutsImpl() = runCatchingCancellable {
 		val generation = dynamic.generation
 		val maxShortcuts = ShortcutManagerCompat.getMaxShortcutCountPerActivity(context).coerceAtLeast(5)
-		val mangas = historyRepository.getList(0, maxShortcuts).filter { it.title.isNotEmpty() }
+		val mangas = historyRepository.getPublicNormalList(0, maxShortcuts).filter { it.title.isNotEmpty() }
 		val candidates = ArrayList<Pair<Long, ShortcutInfoCompat>>(mangas.size)
 		for (manga in mangas) {
 			if (isPrivateOnly(manga.id)) continue
@@ -138,8 +138,9 @@ class AppShortcutManager @Inject constructor(
 			if (!isPrivateOnly(manga.id)) candidates += manga.id to shortcut
 		}
 		val shortcuts = ArrayList<ShortcutInfoCompat>(candidates.size)
+		val current = historyRepository.getPublicNormalList(0, maxShortcuts).mapTo(HashSet()) { it.id }
 		for ((mangaId, shortcut) in candidates) {
-			if (!isPrivateOnly(mangaId)) shortcuts += shortcut
+			if (mangaId in current && !isPrivateOnly(mangaId)) shortcuts += shortcut
 		}
 		dynamic.publish(generation) { ShortcutManagerCompat.setDynamicShortcuts(context, shortcuts) }
 	}.onFailure {

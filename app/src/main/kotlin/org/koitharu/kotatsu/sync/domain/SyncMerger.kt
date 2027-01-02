@@ -178,10 +178,12 @@ object SyncMerger {
 		propagateDeletions: Boolean = true,
 	): List<SyncHistory> =
 		mergeBy(
-			local.filterDeleted(propagateDeletions) { it.deletedAt },
-			remote.filterDeleted(propagateDeletions) { it.deletedAt },
+			emptyList(),
+			(local + remote).filter { it.space == 0 && it.mangaId == it.manga.id }
+				.filterDeleted(propagateDeletions) { it.deletedAt },
 			key = { it.mangaId },
 			timestamp = { maxOf(it.updatedAt, it.createdAt, it.deletedAt) },
+			preferOnTie = { incoming, existing -> incoming.deletedAt != 0L && existing.deletedAt == 0L },
 		)
 
 	fun mergeTracks(local: List<SyncTrack>, remote: List<SyncTrack>): List<SyncTrack> =
@@ -343,6 +345,7 @@ object SyncMerger {
 	 */
 	fun combine(snapshots: List<SyncSnapshot>): SyncSnapshot? =
 		snapshots.map { upgradeCategorySets(it.normalFeedOnly().normalJourneyOnly()) }.reduceOrNull(::mergeSnapshots)
+			?.resolveHistoryDeletions()
 
 	private fun mergeSnapshots(a: SyncSnapshot, b: SyncSnapshot): SyncSnapshot {
 		val config = when {
@@ -359,6 +362,9 @@ object SyncMerger {
 			categories = favourites.categories,
 			favourites = favourites.favourites,
 			history = mergeHistory(a.history, b.history),
+			normalHistoryDeletions = a.normalHistoryDeletions.toMutableMap().apply {
+				for ((id, time) in b.normalHistoryDeletions) put(id, maxOf(get(id) ?: 0L, time))
+			},
 			bookmarks = mergeBookmarks(a.bookmarks, b.bookmarks),
 			scrobblings = mergeScrobblings(a.scrobblings, b.scrobblings),
 			tracks = mergeTracks(a.tracks, b.tracks),
