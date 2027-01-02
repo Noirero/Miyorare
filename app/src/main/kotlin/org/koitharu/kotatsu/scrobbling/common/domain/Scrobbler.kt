@@ -142,16 +142,19 @@ abstract class Scrobbler(
 
 	fun isNotStarted(status: String?): Boolean = status == statuses[ScrobblingStatus.PLANNED]
 
-	internal suspend fun confirmNormalScore(mangaId: Long, targetId: Long, origin: FavouriteSpace?): Boolean =
+	internal suspend fun confirmNormalScore(info: ScrobblingInfo, origin: FavouriteSpace?): Boolean =
 		scoreWrites.withLock {
-			if (origin != FavouriteSpace.NORMAL || !repository.isAuthorized || isPrivateOnly(mangaId)) return@withLock false
+			if (origin != FavouriteSpace.NORMAL || info.accountId == null ||
+				!repository.isAuthorized || isPrivateOnly(info.mangaId)
+			) return@withLock false
 			val account = repository.loadUser().id
-			val current = db.getScrobblingDao().findAll(mangaId)
-				.singleOrNull { it.scrobbler == scrobblerService.id && it.targetId > 0 } ?: return@withLock false
-			if (current.targetId != targetId) return@withLock false
+			if (account != info.accountId) return@withLock false
+			val current = db.getScrobblingDao().findAll(info.mangaId)
+				.singleOrNull { it.scrobbler == scrobblerService.id } ?: return@withLock false
+			if (!current.matchesDisplayedLink(info)) return@withLock false
 			val stamp = maxOf(System.currentTimeMillis(), current.scoreUpdatedAt + 1)
 			val remote = withContext(TrackerAccountRequest(account)) { repository.refreshRate(current) }
-			if (repository.cachedUser?.id != account || !current.matchesLink(remote) || isPrivateOnly(mangaId)) return@withLock false
+			if (repository.cachedUser?.id != account || !current.matchesLink(remote) || isPrivateOnly(info.mangaId)) return@withLock false
 			db.getScrobblingDao().confirmScore(current, account, remote.rating, stamp)
 		}
 
@@ -162,16 +165,16 @@ abstract class Scrobbler(
 		comment: String?,
 		forceStartDate: Boolean = false,
 		scoreOrigin: FavouriteSpace? = null,
-		expectedTarget: Long? = null,
+		expectedEntry: ScrobblingInfo? = null,
 	) = scoreWrites.withLock {
 		if (isPrivateOnly(mangaId)) return@withLock
 		val entity = requireNotNull(db.getScrobblingDao().find(scrobblerService.id, mangaId)) {
 			"Scrobbling info for manga $mangaId not found"
 		}
-		if (expectedTarget != null && entity.targetId != expectedTarget) return@withLock
+		if (expectedEntry != null && !entity.matchesDisplayedLink(expectedEntry)) return@withLock
 		val account = repository.cachedUser?.id.takeIf { repository.isAuthorized }
 		if (rating != null && (scoreOrigin != FavouriteSpace.NORMAL || account == null ||
-				entity.scoreAccountId != account || !entity.hasVerifiedScore() || expectedTarget != entity.targetId)
+				expectedEntry?.accountId != account || entity.scoreAccountId != account || !entity.hasVerifiedScore())
 		) return@withLock
 		val stamp = maxOf(System.currentTimeMillis(), entity.scoreUpdatedAt + 1)
 		val statusString = statuses[status]
@@ -191,6 +194,9 @@ abstract class Scrobbler(
 			)
 		}
 	}
+
+	private fun ScrobblingEntity.matchesDisplayedLink(info: ScrobblingInfo): Boolean =
+		scrobbler == info.scrobbler.id && mangaId == info.mangaId && targetId == info.targetId && id == info.entryId
 
 	fun observeScrobblingInfo(mangaId: Long, scoreOrigin: FavouriteSpace? = null): Flow<ScrobblingInfo?> {
 		return db.getScrobblingDao().observe(scrobblerService.id, mangaId)
@@ -252,8 +258,10 @@ abstract class Scrobbler(
 			infoCache.put(targetId, mangaInfo)
 		}
 		if (checkPrivacy && isPrivateOnly(mangaId)) return toLocalScrobblingInfo()
-		val canShowScore = scoreOrigin == FavouriteSpace.NORMAL && hasVerifiedScore() &&
-			repository.isAuthorized && repository.cachedUser?.id == scoreAccountId && !isPrivateOnly(mangaId)
+		val account = repository.cachedUser?.id.takeIf {
+			scoreOrigin == FavouriteSpace.NORMAL && repository.isAuthorized && !isPrivateOnly(mangaId)
+		}
+		val canShowScore = account != null && account == scoreAccountId && hasVerifiedScore()
 		return ScrobblingInfo(
 			scrobbler = scrobblerService,
 			mangaId = mangaId,
@@ -268,6 +276,8 @@ abstract class Scrobbler(
 			description = mangaInfo.descriptionHtml.parseAsHtml().sanitize(),
 			externalUrl = mangaInfo.url,
 			scoreConfirmed = canShowScore,
+			entryId = id,
+			accountId = account,
 		)
 	}
 }

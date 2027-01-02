@@ -848,17 +848,15 @@ class DetailsViewModel @Inject constructor(
 			?.takeIf { it.isEpubFile }
 	}
 
-	fun confirmTrackerScore(index: Int) {
-		if (!canConfirmTrackerScore) return
-		val scrobbler = getScrobbler(index) ?: return
-		val target = scrobblingInfo.value.getOrNull(index)?.targetId ?: return
-		launchJob(Dispatchers.Default) { scrobbler.confirmNormalScore(mangaId, target, ratingSpace) }
+	fun confirmTrackerScore(entry: ScrobblingInfo) {
+		if (!canConfirmTrackerScore || entry.mangaId != mangaId) return
+		val scrobbler = scrobblers.find { it.scrobblerService == entry.scrobbler && it.isEnabled } ?: return
+		launchJob(Dispatchers.Default) { scrobbler.confirmNormalScore(entry, ratingSpace) }
 	}
 
-	fun updateScrobbling(index: Int, rating: Float?, status: ScrobblingStatus?) {
-		if (!canConfirmTrackerScore) return
-		val scrobbler = getScrobbler(index) ?: return
-		val target = scrobblingInfo.value.getOrNull(index)?.targetId ?: return
+	fun updateScrobbling(entry: ScrobblingInfo, rating: Float?, status: ScrobblingStatus?) {
+		if (entry.mangaId != mangaId || (rating != null && !canConfirmTrackerScore)) return
+		val scrobbler = scrobblers.find { it.scrobblerService == entry.scrobbler && it.isEnabled } ?: return
 		launchJob(Dispatchers.Default) {
 			scrobbler.updateScrobblingInfo(
 				mangaId = mangaId,
@@ -866,7 +864,7 @@ class DetailsViewModel @Inject constructor(
 				status = status,
 				comment = null,
 				scoreOrigin = ratingSpace,
-				expectedTarget = target,
+				expectedEntry = entry,
 			)
 		}
 	}
