@@ -315,6 +315,18 @@ class PrivateFavouritesSettingsFragment : Fragment(), SharedPreferences.OnShared
 							append("\n\n")
 							append(stringResource(it))
 						}
+						if (current.legacyRatingsSkipped > 0) {
+							append("\n\n")
+							append(stringResource(R.string.restore_legacy_private_ratings_skipped, current.legacyRatingsSkipped))
+						}
+						if (current.ratingsSkipped > 0) {
+							append("\n\n")
+							append(stringResource(R.string.restore_chapter_ratings_skipped, current.ratingsSkipped))
+						}
+						if (current.groupTrackingConflicts > 0) {
+							append("\n\n")
+							append(stringResource(R.string.restore_group_tracking_conflicts, current.groupTrackingConflicts))
+						}
 					}
 				},
 			) {
@@ -390,6 +402,9 @@ class PrivateFavouritesSettingsFragment : Fragment(), SharedPreferences.OnShared
 										diagnostics.skippedPersonalData -> R.string.personal_data_skipped
 										else -> null
 									},
+									legacyRatingsSkipped = diagnostics.skippedLegacyPrivateRatings,
+									ratingsSkipped = diagnostics.skippedChapterRatings,
+									groupTrackingConflicts = diagnostics.groupTrackingConflicts,
 								)
 							} catch (e: CancellationException) {
 								state = PrivateZipDialogState.Finished(
@@ -416,7 +431,13 @@ class PrivateFavouritesSettingsFragment : Fragment(), SharedPreferences.OnShared
 		data object Confirm : PrivateZipDialogState
 		data class Running(val stage: PrivateRestoreStage) : PrivateZipDialogState
 		data object Cancelling : PrivateZipDialogState
-		data class Finished(val messageRes: Int, val partialMessageRes: Int?) : PrivateZipDialogState
+		data class Finished(
+			val messageRes: Int,
+			val partialMessageRes: Int?,
+			val legacyRatingsSkipped: Int = 0,
+			val ratingsSkipped: Int = 0,
+			val groupTrackingConflicts: Int = 0,
+		) : PrivateZipDialogState
 	}
 
 	private fun closeFeedReview() {

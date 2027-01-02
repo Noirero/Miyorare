@@ -44,6 +44,7 @@ class MangaDatabaseTest {
 			try {
 				val sql = fixture.openHelper.writableDatabase
 				sql.execSQL("DROP TABLE reading_notes")
+				sql.execSQL("DROP TABLE chapter_ratings")
 				sql.execSQL("INSERT INTO manga(manga_id,title,url,public_url,rating,nsfw,cover_url,source) VALUES (1,'Book','u','u',0,0,'','x')")
 				sql.execSQL("INSERT INTO chapter_personal(manga_id,source,url,rating,note) VALUES (1,'x','/1',4,?)", arrayOf(text))
 				sql.execSQL("DROP TABLE room_master_table")
@@ -54,10 +55,13 @@ class MangaDatabaseTest {
 				try {
 					val sql = db.openHelper.writableDatabase
 					assertEquals(DATABASE_VERSION, sql.version)
+					migrations.single { it.startVersion == 62 }.migrate(sql)
 					migrations.last().migrate(sql)
 					val legacy = db.getChapterPersonalDao().find(1, "x", "/1")
 					assertEquals(text, legacy?.note)
-					assertEquals(4, legacy?.rating)
+					assertEquals(null, legacy?.rating)
+					assertEquals(4, db.getChapterRatingsDao().find(1, 0, "x", "/1")?.rating)
+					assertEquals(null, db.getChapterRatingsDao().find(1, 1, "x", "/1"))
 					assertEquals(text, db.getReadingNotesDao().find(1, "x", "/1", 0)?.text)
 					assertEquals(text, db.getReadingNotesDao().find(key.toLong(), "", "", 0)?.text)
 					assertEquals(2, db.getReadingNotesDao().count(0))
@@ -280,6 +284,7 @@ class MangaDatabaseTest {
 				for (table in listOf("feed_counters", "feed_quarantine", "feed_deletions", "track_logs", "tracks")) {
 					sql.execSQL("DROP TABLE $table")
 				}
+				sql.execSQL("DROP TABLE chapter_ratings")
 				sql.execSQL("""CREATE TABLE tracks(manga_id INTEGER NOT NULL PRIMARY KEY, last_chapter_id INTEGER NOT NULL,
 					chapters_new INTEGER NOT NULL, last_check_time INTEGER NOT NULL, last_chapter_date INTEGER NOT NULL,
 					last_result INTEGER NOT NULL, last_error TEXT, FOREIGN KEY(manga_id) REFERENCES manga(manga_id) ON DELETE CASCADE)""")
@@ -289,6 +294,7 @@ class MangaDatabaseTest {
 				sql.execSQL("CREATE INDEX index_track_logs_manga_id ON track_logs(manga_id)")
 				sql.execSQL("""INSERT INTO manga(manga_id,title,url,public_url,rating,nsfw,cover_url,source)
 					VALUES (1,'Fixture','/fixture','/fixture',0,0,'','FIXTURE')""")
+				sql.execSQL("INSERT INTO chapter_personal VALUES (1, 'FIXTURE', '/chapter/41', 4, 'Legacy note')")
 				sql.execSQL("""INSERT INTO history(manga_id,created_at,updated_at,chapter_id,page,scroll,percent,deleted_at,chapters,space)
 					VALUES (1,2,3,41,5,0,0,0,6,0)""")
 				sql.execSQL("INSERT INTO tracks VALUES(1,41,37,3,2,1,NULL)")
@@ -335,6 +341,9 @@ class MangaDatabaseTest {
 					assertEquals(listOf(true, false), rows.map { it.isUnread })
 					assertTrue(rows.all { it.space == -1 && it.chapters == "same" && it.chapterIds == "41" && it.createdAt == 1L })
 					assertEquals(41L, db.getHistoryDao().find(1, 0)?.chapterId)
+					assertEquals(4, db.getChapterRatingsDao().find(1, 0, "FIXTURE", "/chapter/41")?.rating)
+					assertEquals(null, db.getChapterRatingsDao().find(1, 1, "FIXTURE", "/chapter/41"))
+					assertEquals("Legacy note", db.getReadingNotesDao().find(1, "FIXTURE", "/chapter/41", 0)?.text)
 					db.openHelper.writableDatabase.query("SELECT count FROM feed_counters WHERE space=-1").use {
 						check(it.moveToFirst()); assertEquals(37, it.getInt(0))
 					}

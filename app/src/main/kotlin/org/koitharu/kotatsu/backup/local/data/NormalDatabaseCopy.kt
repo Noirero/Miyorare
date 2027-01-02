@@ -4,6 +4,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import org.koitharu.kotatsu.core.db.dao.NORMAL_CHAPTER_EXPORT_OWNER
 import org.koitharu.kotatsu.core.db.dao.NORMAL_JOURNEY_EXPORT_OWNER
 import org.koitharu.kotatsu.core.db.dao.NORMAL_PERSONAL_OWNER
+import org.koitharu.kotatsu.core.db.dao.NORMAL_RATING_EXPORT_OWNER
 import org.koitharu.kotatsu.stats.data.preparePendingStats
 
 /** Destination is an empty Room schema. Never transfer arbitrary tables, triggers or source pages. */
@@ -41,6 +42,12 @@ internal fun copyNormalRows(db: SupportSQLiteDatabase) {
 	copy("bookmark_deletions", "space = 0 AND $bookmarkOwner")
 	copy("reading_notes", "space = 0 AND $bookmarkOwner")
 	copy("chapters", "$known AND $chapterOwner")
+	db.execSQL("""
+		INSERT INTO main.chapter_ratings
+		SELECT r.* FROM original.chapter_ratings r JOIN original.manga item ON item.manga_id = r.manga_id
+		WHERE r.space = 0 AND r.manga_id IN (SELECT manga_id FROM main.manga)
+		AND ${NORMAL_RATING_EXPORT_OWNER.replace("FROM ", "FROM original.")}
+	""".trimIndent())
 	db.execSQL("""UPDATE main.manga SET chapters_initialized = 0
 		WHERE chapters_initialized = 1
 		AND NOT EXISTS(SELECT 1 FROM main.chapters c WHERE c.manga_id = manga.manga_id)

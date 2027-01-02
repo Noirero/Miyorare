@@ -101,6 +101,7 @@ class LibraryGroupDetailsViewModel @Inject constructor(
 	val favouriteSpace: FavouriteSpace = FavouriteSpace.fromArgument(
 		savedStateHandle.get<Int>(EXTRA_FAVOURITE_SPACE) ?: FavouriteSpace.NORMAL.dbValue,
 	)
+	val ratingSpace = org.koitharu.kotatsu.core.nav.RatingRoute.read(savedStateHandle)?.takeIf { it == favouriteSpace }
 	private val memberJobs = HashMap<Long, Job>()
 	// Read the current timeline inside the same lock as publication, including saves and reloads.
 	private val readingLock = Mutex()
@@ -233,7 +234,7 @@ class LibraryGroupDetailsViewModel @Inject constructor(
 					group = group,
 					members = members,
 					timeline = timeline,
-					tracking = trackingRepository.get(groupId),
+					tracking = trackingRepository.get(groupId, ratingSpace),
 					progress = calculateTrackingProgress(timeline),
 					continuePosition = position,
 					resumeMember = resume,
@@ -396,6 +397,7 @@ class LibraryGroupDetailsViewModel @Inject constructor(
 			service = service,
 			target = target,
 			groupProgress = _state.value.trackingProgress,
+			scoreOrigin = ratingSpace,
 		)
 		_state.update { current ->
 			current.copy(tracking = (current.tracking.filterNot { it.service == service } + linked).sortedBy { it.service.id })
@@ -403,7 +405,7 @@ class LibraryGroupDetailsViewModel @Inject constructor(
 	}
 
 	suspend fun refreshTracking(service: ScrobblerService) = withContext(Dispatchers.Default) {
-		val refreshed = trackingRepository.refresh(groupId, favouriteSpace, service)
+		val refreshed = trackingRepository.refresh(groupId, favouriteSpace, service, ratingSpace)
 		_state.update { current ->
 			current.copy(tracking = current.tracking.map { if (it.service == service) refreshed else it })
 		}
@@ -416,7 +418,7 @@ class LibraryGroupDetailsViewModel @Inject constructor(
 
 	suspend fun syncTrackingProgress() = withContext(Dispatchers.Default) {
 		val progress = calculateTrackingProgress(_state.value.timeline)
-		val synced = trackingRepository.syncProgress(groupId, favouriteSpace, progress)
+		val synced = trackingRepository.syncProgress(groupId, favouriteSpace, progress, ratingSpace)
 		_state.update { it.copy(tracking = synced, trackingProgress = progress) }
 	}
 

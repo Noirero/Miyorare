@@ -5,6 +5,7 @@ import android.content.Intent
 import org.koitharu.kotatsu.BuildConfig
 import org.koitharu.kotatsu.bookmarks.domain.Bookmark
 import org.koitharu.kotatsu.favourites.data.EXTRA_FAVOURITE_SPACE
+import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.core.model.parcelable.ParcelableManga
 import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.reader.ui.ReaderActivity
@@ -55,6 +56,10 @@ value class ReaderIntent private constructor(
 			intent.putExtra(EXTRA_FAVOURITE_SPACE, space)
 		}
 
+		internal fun ratingSpace(space: FavouriteSpace?) = apply {
+			RatingRoute.attach(intent, space)
+		}
+
 		fun state(state: ReaderState?) = apply {
 			intent.putExtra(EXTRA_STATE, state)
 		}
@@ -81,7 +86,9 @@ value class ReaderIntent private constructor(
 
 		fun bookmark(bookmark: Bookmark) = manga(
 			bookmark.manga,
-		).favouriteSpace(bookmark.access.id).state(ReaderState.fromBookmark(bookmark))
+		).favouriteSpace(bookmark.access.id)
+			.ratingSpace(bookmark.access.space.takeIf { bookmark.access.validForRating() })
+			.state(ReaderState.fromBookmark(bookmark))
 
 		fun build() = ReaderIntent(intent)
 	}

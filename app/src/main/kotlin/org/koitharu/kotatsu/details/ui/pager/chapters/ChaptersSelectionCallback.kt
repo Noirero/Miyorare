@@ -53,7 +53,14 @@ class ChaptersSelectionCallback(
 		menu.findItem(R.id.action_mark_read).isVisible = items.any { it.value.isUnread }
 		menu.findItem(R.id.action_mark_unread).isVisible = items.any { !it.value.isUnread }
 		menu.findItem(R.id.action_mark_current).isVisible = items.size == 1
-		menu.findItem(R.id.action_chapter_personal).isVisible = viewModel is DetailsViewModel && items.size == 1
+		menu.findItem(R.id.action_chapter_personal).apply {
+			isVisible = viewModel is DetailsViewModel && items.size == 1 &&
+				(viewModel.chapterNotesAllowed || viewModel.chapterRatingsAllowed)
+			if (isVisible && !viewModel.chapterRatingsAllowed) {
+				setTitle(R.string.chapter_personal_note)
+				setIcon(R.drawable.ic_export_notes)
+			}
+		}
 		menu.findItem(R.id.action_browser).isVisible = items.size == 1 &&
 			!items[0].value.isDownloaded && items[0].value.chapter.source != LocalMangaSource
 		mode?.title = items.size.toString()

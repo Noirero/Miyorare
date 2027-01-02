@@ -56,6 +56,7 @@ class ScrobblingSelectorViewModel internal constructor(
 		this(savedStateHandle, scrobblers, { historyRepository.getOne(it, FavouriteSpace.NORMAL) }, database)
 
 	val manga = savedStateHandle.require<ParcelableManga>(AppRouter.KEY_MANGA).manga
+	private val ratingSpace = org.koitharu.kotatsu.core.nav.RatingRoute.read(savedStateHandle)
 
 	val availableScrobblers = scrobblers.filter { it.isEnabled }
 
@@ -191,7 +192,7 @@ class ScrobblingSelectorViewModel internal constructor(
 		val edit = mangaUpdates?.captureEdit(manga.id, targetId)
 		if (mangaUpdates != null && edit == null) return
 		doneJob = launchLoadingJob(Dispatchers.Default) {
-			if (isPrivateOnly()) {
+			if (ratingSpace != FavouriteSpace.NORMAL || isPrivateOnly()) {
 				onClose.call(Unit)
 				return@launchLoadingJob
 			}

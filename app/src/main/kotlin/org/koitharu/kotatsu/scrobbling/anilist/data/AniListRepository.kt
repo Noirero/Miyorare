@@ -20,6 +20,7 @@ import org.koitharu.kotatsu.parsers.util.json.mapJSON
 import org.koitharu.kotatsu.parsers.util.parseJson
 import org.koitharu.kotatsu.parsers.util.toIntUp
 import org.koitharu.kotatsu.scrobbling.common.data.ScrobblerRepository
+import org.koitharu.kotatsu.scrobbling.common.data.requireTrackerScoreWrite
 import org.koitharu.kotatsu.scrobbling.common.data.trackerDetailsClient
 import org.koitharu.kotatsu.scrobbling.common.data.awaitTrackerDetails
 import org.koitharu.kotatsu.scrobbling.common.data.ScrobblerStorage
@@ -254,12 +255,12 @@ class AniListRepository @Inject constructor(
 	override suspend fun updateRate(
 		rateId: Int,
 		mangaId: Long,
-		rating: Float,
+		rating: Float?,
 		status: String?,
 		comment: String?,
 		setStartDate: Boolean,
 	) {
-		val scoreRaw = (rating * 100f).roundToInt()
+		val scoreRaw = rating?.let { ", scoreRaw: ${(it * 100f).roundToInt()}" }.orEmpty()
 		val statusString = status?.let { ", status: $it" }.orEmpty()
 		val notesString = comment?.let { ", notes: ${JSONObject.quote(it)}" }.orEmpty()
 		val startedAtString = if (setStartDate) {
@@ -268,10 +269,11 @@ class AniListRepository @Inject constructor(
 		} else {
 			""
 		}
+		if (rating != null) db.requireTrackerScoreWrite(ScrobblerService.ANILIST.id, mangaId, rateId)
 		val response = doRequest(
 			REQUEST_MUTATION,
 			"""
-				SaveMediaListEntry(id: $rateId, scoreRaw: $scoreRaw$statusString$notesString$startedAtString) {
+				SaveMediaListEntry(id: $rateId$scoreRaw$statusString$notesString$startedAtString) {
 					id
 					mediaId
 					status
@@ -325,7 +327,7 @@ class AniListRepository @Inject constructor(
 			comment = json.getString("notes"),
 			rating = scoreFormat.normalize(json.getDouble("score").toFloat()),
 		)
-		db.getScrobblingDao().upsert(entity)
+		db.getScrobblingDao().saveProviderResponse(entity)
 		return entity
 	}
 

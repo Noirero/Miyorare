@@ -78,6 +78,7 @@ import org.koitharu.kotatsu.core.db.migrations.Migration59To60
 import org.koitharu.kotatsu.core.db.migrations.Migration60To61
 import org.koitharu.kotatsu.core.db.migrations.Migration61To62
 import org.koitharu.kotatsu.core.db.migrations.Migration62To63
+import org.koitharu.kotatsu.core.db.migrations.Migration63To64
 import org.koitharu.kotatsu.core.db.entity.PrivateChapterCacheEntity
 import org.koitharu.kotatsu.core.db.migrations.Migration54To55
 import org.koitharu.kotatsu.core.db.migrations.Migration52To53
@@ -135,17 +136,19 @@ import org.koitharu.kotatsu.details.data.ChapterPersonalDao
 import org.koitharu.kotatsu.details.data.ChapterProgressDao
 import org.koitharu.kotatsu.details.data.ChapterProgressEntity
 import org.koitharu.kotatsu.details.data.ChapterPersonalEntity
+import org.koitharu.kotatsu.details.data.ChapterRatingEntity
+import org.koitharu.kotatsu.details.data.ChapterRatingsDao
 import org.koitharu.kotatsu.details.data.ReadingNoteEntity
 import org.koitharu.kotatsu.details.data.ReadingNotesDao
 
-const val DATABASE_VERSION = 63
+const val DATABASE_VERSION = 64
 
 @Database(
 	entities = [
 		PrivateChapterCacheEntity::class,
 		FeedCounter::class, FeedDeletion::class, HeldFeedRow::class,
 		MangaEntity::class, TagEntity::class, HistoryEntity::class, MangaTagsEntity::class, ChapterEntity::class, ChapterPersonalEntity::class, ChapterProgressEntity::class,
-		ReadingNoteEntity::class,
+		ReadingNoteEntity::class, ChapterRatingEntity::class,
 		FavouriteCategorySetEntity::class, FavouriteCategorySetAssignmentEntity::class,
 		FavouriteCategoryEntity::class, FavouriteEntity::class, PrivateFavouriteEntity::class, MangaPrefsEntity::class,
 		TrackEntity::class, TrackLogEntity::class, SuggestionEntity::class, BookmarkEntity::class, BookmarkDeletion::class, ScrobblingEntity::class,
@@ -180,6 +183,7 @@ abstract class MangaDatabase : RoomDatabase() {
 	abstract fun getLocalMangaIndexDao(): LocalMangaIndexDao
 	abstract fun getChaptersDao(): ChaptersDao
 	abstract fun getChapterPersonalDao(): ChapterPersonalDao
+	abstract fun getChapterRatingsDao(): ChapterRatingsDao
 	abstract fun getReadingNotesDao(): ReadingNotesDao
 	abstract fun getChapterProgressDao(): ChapterProgressDao
 	abstract fun getLibraryGroupsDao(): LibraryGroupsDao
@@ -205,6 +209,7 @@ fun getDatabaseMigrations(context: Context): Array<Migration> = arrayOf(
 	Migration60To61(context),
 	Migration61To62(context),
 	Migration62To63(context),
+	Migration63To64(),
 )
 
 fun MangaDatabase(context: Context): MangaDatabase = Room

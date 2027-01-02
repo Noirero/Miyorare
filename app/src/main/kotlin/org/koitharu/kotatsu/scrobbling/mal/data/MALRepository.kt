@@ -17,6 +17,7 @@ import org.koitharu.kotatsu.parsers.util.json.getStringOrNull
 import org.koitharu.kotatsu.parsers.util.json.mapJSONNotNull
 import org.koitharu.kotatsu.parsers.util.parseJson
 import org.koitharu.kotatsu.scrobbling.common.data.ScrobblerRepository
+import org.koitharu.kotatsu.scrobbling.common.data.requireTrackerScoreWrite
 import org.koitharu.kotatsu.scrobbling.common.data.trackerDetailsClient
 import org.koitharu.kotatsu.scrobbling.common.data.awaitTrackerDetails
 import org.koitharu.kotatsu.scrobbling.common.data.ScrobblerStorage
@@ -208,15 +209,16 @@ class MALRepository @Inject constructor(
 	override suspend fun updateRate(
 		rateId: Int,
 		mangaId: Long,
-		rating: Float,
+		rating: Float?,
 		status: String?,
 		comment: String?,
 		setStartDate: Boolean,
 	) {
 		val body = FormBody.Builder()
 			.add("status", status.toString())
-			.add("score", rating.toInt().toString())
 			.add("comments", comment.orEmpty())
+		if (rating != null) body.add("score", rating.toInt().toString())
+		if (rating != null) db.requireTrackerScoreWrite(ScrobblerService.MAL.id, mangaId, rateId)
 		if (setStartDate) {
 			body.add("start_date", LocalDate.now().toString())
 		}
@@ -259,7 +261,7 @@ class MALRepository @Inject constructor(
 			comment = json.getStringOrNull("comments"),
 			rating = (json.optDouble("score", 0.0).toFloat() / 10f).coerceIn(0f, 1f),
 		)
-		db.getScrobblingDao().upsert(entity)
+		db.getScrobblingDao().saveProviderResponse(entity)
 		return entity
 	}
 

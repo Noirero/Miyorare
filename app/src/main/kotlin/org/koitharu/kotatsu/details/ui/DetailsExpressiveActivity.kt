@@ -528,6 +528,7 @@ class DetailsExpressiveActivity :
 				router.showScrobblingSelectorSheet(
 					manga = viewModel.getMangaOrNull() ?: return@DetailsExpressiveActions,
 					scrobblerService = viewModel.scrobblingInfo.value.firstOrNull()?.scrobbler,
+					ratingSpace = viewModel.ratingSpace,
 				)
 			},
 			onScrobblingCardClick = { index -> router.showScrobblingInfoSheet(index) },
@@ -768,6 +769,7 @@ class DetailsExpressiveActivity :
 						saving = personalSaving,
 						privateSpace = viewModel.bookmarkAccess.space == FavouriteSpace.PRIVATE,
 						notesAllowed = viewModel.chapterNotesAllowed,
+						ratingsAllowed = item.ratingsAllowed && viewModel.chapterRatingsAllowed,
 						onDismiss = viewModel::dismissChapterPersonalEditor,
 						onSave = viewModel::saveChapterPersonal,
 					)
@@ -851,6 +853,7 @@ class DetailsExpressiveActivity :
 		val intentBuilder = ReaderIntent.Builder(this)
 			.mangaForRead(manga, viewModel.mangaDetails.value?.sourceManga ?: manga)
 			.favouriteSpace(viewModel.favouriteSpace.dbValue)
+			.ratingSpace(viewModel.ratingSpace)
 			.branch(viewModel.selectedBranchValue)
 		if (isIncognitoMode) intentBuilder.incognito()
 		router.openReader(intentBuilder.build())
@@ -867,6 +870,7 @@ class DetailsExpressiveActivity :
 				val builder = ReaderIntent.Builder(this@DetailsExpressiveActivity)
 					.mangaForRead(manga, viewModel.mangaDetails.value?.sourceManga ?: manga)
 					.favouriteSpace(viewModel.favouriteSpace.dbValue)
+					.ratingSpace(viewModel.ratingSpace)
 					.branch(viewModel.selectedBranchValue)
 					.state(state)
 				if (peek) builder.peek()

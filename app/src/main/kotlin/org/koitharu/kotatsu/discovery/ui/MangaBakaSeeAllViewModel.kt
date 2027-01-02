@@ -51,6 +51,8 @@ class MangaBakaSeeAllViewModel @Inject constructor(
 	private val accountRepository: TrackerCatalogAccountRepository,
 	private val settings: AppSettings,
 ) : ViewModel() {
+	private val scoresAllowed = org.koitharu.kotatsu.core.nav.RatingRoute.read(saved) ==
+		org.koitharu.kotatsu.favourites.data.FavouriteSpace.NORMAL
 	private val mode = runCatching {
 		MangaBakaSeeAllMode.valueOf(checkNotNull(saved.get<String>(MangaBakaSeeAllArguments.MODE)))
 	}.getOrDefault(MangaBakaSeeAllMode.EXPLORE)
@@ -121,7 +123,7 @@ class MangaBakaSeeAllViewModel @Inject constructor(
 				accountRepository.refreshAccount(ScrobblerService.MANGABAKA)
 				val known = accountRepository.knownTracking(ScrobblerService.MANGABAKA)
 				if (token == accountGeneration) {
-					mutableKnownTracking.value = known
+					mutableKnownTracking.value = if (scoresAllowed) known else known.mapValues { it.value.copy(rating = 0f) }
 					if (mode == MangaBakaSeeAllMode.LIBRARY && mutableState.value.authExpired) reload()
 				}
 			} catch (e: CancellationException) {
@@ -151,7 +153,10 @@ class MangaBakaSeeAllViewModel @Inject constructor(
 						val result = repository.libraryPage(filter, adult, page)
 						if (token != generation) return@launch
 						mutableKnownTracking.update { old ->
-							old + result.items.associate { it.tracking.targetId to it.tracking }
+							old + result.items.associate {
+								val tracking = if (scoresAllowed) it.tracking else it.tracking.copy(rating = 0f)
+								tracking.targetId to tracking
+							}
 						}
 						mutableState.update { old ->
 							old.copy(

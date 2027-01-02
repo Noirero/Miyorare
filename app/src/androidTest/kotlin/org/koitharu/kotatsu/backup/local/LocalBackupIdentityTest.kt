@@ -3535,16 +3535,20 @@ class LocalBackupIdentityTest {
 	}
 
 	@Test
-	fun chapterPersonalNativeBackupRestoresWithoutChapterCacheAndOldBackupsDoNotClearIt() = runTest {
+	fun chapterRatingWithoutExportableChapterStaysLocalAndLegacyNotesStillRestore() = runTest {
 		val owner = manga(1001L, "Annotated chapter", "/manga/1001")
 		database.getMangaDao().upsert(owner)
 		val annotation = org.koitharu.kotatsu.details.data.ChapterPersonalEntity(owner.id, owner.source, "/chapter/a", 5, "Peak chapter")
 		database.getChapterPersonalDao().upsert(annotation)
+		database.getChapterRatingsDao().edit(owner.id, 0, annotation.key(), 5)
 		val context = InstrumentationRegistry.getInstrumentation().targetContext
 		val file = File.createTempFile("chapter_personal_", ".zip", context.cacheDir)
 		try {
 			val restoredManga = MangaBackup(checkNotNull(database.getMangaDao().find(owner.id)))
-			ZipOutputStream(file.outputStream()).use { repository.createBackup(it, null) }
+			var skipped = 0
+			ZipOutputStream(file.outputStream()).use { repository.createBackup(it, null, onNormalRatingsSkipped = { skipped = it }) }
+			assertEquals(1, skipped)
+			assertEquals(5, database.getChapterRatingsDao().find(owner.id, 0, annotation.source, annotation.url)?.rating)
 			ZipInputStream(file.inputStream()).use { input ->
 				while (true) {
 					val entry = input.nextEntry ?: break
@@ -3556,7 +3560,7 @@ class LocalBackupIdentityTest {
 			database.clearAllTables()
 			val result = ZipInputStream(file.inputStream()).use { repository.restoreBackup(it, setOf(BackupSection.CHAPTERS), null) }
 			assertTrue(result.failures.toString(), result.isAllSuccess)
-			assertEquals(annotation.copy(note = null), database.getChapterPersonalDao().findAll(listOf(owner.id)).single())
+			assertNull(database.getChapterRatingsDao().find(owner.id, 0, annotation.source, annotation.url))
 			assertEquals(annotation.note, database.getReadingNotesDao().find(owner.id, annotation.source, annotation.url, 0)?.text)
 			val old = java.io.ByteArrayOutputStream()
 			ZipOutputStream(old).use {
@@ -3565,7 +3569,7 @@ class LocalBackupIdentityTest {
 				it.closeEntry()
 			}
 			ZipInputStream(old.toByteArray().inputStream()).use { repository.restoreBackup(it, setOf(BackupSection.CHAPTERS), null) }
-			assertEquals(annotation.copy(note = null), database.getChapterPersonalDao().findAll(listOf(owner.id)).single())
+			assertNull(database.getChapterRatingsDao().find(owner.id, 0, annotation.source, annotation.url))
 			assertEquals(annotation.note, database.getReadingNotesDao().find(owner.id, annotation.source, annotation.url, 0)?.text)
 
 			old.reset()
@@ -3582,16 +3586,19 @@ class LocalBackupIdentityTest {
 				assertTrue(repository.restoreBackup(it, setOf(BackupSection.CHAPTERS), null).isAllSuccess)
 			}
 			restoreLegacy()
+			assertEquals(5, database.getChapterRatingsDao().find(owner.id, 0, annotation.source, annotation.url)?.rating)
 			assertEquals(annotation.note, notes.find(owner.id, annotation.source, annotation.url, 0)?.text)
 			notes.edit(owner.id, annotation.source, annotation.url, 0, null)
+			database.getChapterRatingsDao().edit(owner.id, 0, annotation.key(), null)
 			restoreLegacy()
+			assertNull(database.getChapterRatingsDao().find(owner.id, 0, annotation.source, annotation.url)?.rating)
 			assertNull(notes.find(owner.id, annotation.source, annotation.url, 0)?.text)
 			assertEquals("Private note", notes.find(owner.id, annotation.source, annotation.url, 1)?.text)
 		} finally { file.delete() }
 	}
 
 	@Test
-	fun privateChapterPersonalMetadataFollowsNativeBackupOptIn() = runTest {
+	fun legacyPrivateChapterRatingsAreCountedWithoutChangingEitherSpace() = runTest {
 		val owner = manga(1002L, "Private annotated", "/manga/1002")
 		database.getMangaDao().upsert(owner)
 		val privateCategory = database.getFavouriteCategoriesDao().insert(category("Private annotations", 42, FavouriteSpace.PRIVATE)).toLong()
@@ -3626,16 +3633,23 @@ class LocalBackupIdentityTest {
 		}
 		assertTrue(result.failures.toString(), result.isAllSuccess)
 		assertTrue(legacyReport.skippedPersonalData)
-		assertEquals(annotation.copy(note = null), database.getChapterPersonalDao().findAll(listOf(owner.id)).single())
-		val existing = annotation.copy(rating = 3, note = "Keep existing chapter note")
+		assertEquals(1, legacyReport.skippedLegacyPrivateRatings)
+		assertNull(database.getChapterRatingsDao().find(owner.id, 0, annotation.source, annotation.url))
+		assertNull(database.getChapterRatingsDao().find(owner.id, 1, annotation.source, annotation.url))
+		val existing = annotation.copy(rating = null, note = "Keep existing chapter note")
 		database.getChapterPersonalDao().upsert(existing)
+		database.getChapterRatingsDao().edit(owner.id, 0, annotation.key(), 3)
+		database.getChapterRatingsDao().edit(owner.id, 1, annotation.key(), 2)
 		repeat(2) {
 			val replay = LocalBackupRepository.RestoreDiagnostics()
 			ZipInputStream(legacyZip.inputStream()).use {
 				assertTrue(repository.restorePrivateBackup(it, zipGrant(), replay).isAllSuccess)
 			}
 			assertTrue(replay.skippedPersonalData)
-			assertEquals(existing.copy(rating = 5), database.getChapterPersonalDao().findAll(listOf(owner.id)).single())
+			assertEquals(1, replay.skippedLegacyPrivateRatings)
+			assertEquals(existing, database.getChapterPersonalDao().findAll(listOf(owner.id)).single())
+			assertEquals(3, database.getChapterRatingsDao().find(owner.id, 0, annotation.source, annotation.url)?.rating)
+			assertEquals(2, database.getChapterRatingsDao().find(owner.id, 1, annotation.source, annotation.url)?.rating)
 		}
 		val normal = database.getFavouriteCategoriesDao().insert(category("Normal annotations", 43))
 		database.getFavouritesDao().upsert(FavouriteEntity(owner.id, normal, 1, false, 1, 0))

@@ -46,7 +46,7 @@ class ScrobblerConfigViewModel @Inject constructor(
 	val user = MutableStateFlow<ScrobblerUser?>(null)
 	val onLoggedOut = MutableEventFlow<Unit>()
 
-	val content = scrobbler.observeAllScrobblingInfo()
+	val content = scrobbler.observeAllScrobblingInfo(org.koitharu.kotatsu.core.nav.RatingRoute.read(savedStateHandle))
 		.onStart { loadingCounter.increment() }
 		.onFirst { loadingCounter.decrement() }
 		.withErrorHandling()

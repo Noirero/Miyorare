@@ -162,6 +162,7 @@ class ReaderViewModel @Inject constructor(
     downloadDestinationStore = downloadDestinationStore,
     favouriteSpace = savedStateHandle.readerFavouriteSpace(),
     chapterNotesAllowed = savedStateHandle.hasExplicitReaderNoteSpace(),
+    ratingRouteSpace = org.koitharu.kotatsu.core.nav.RatingRoute.read(savedStateHandle),
     deleteLocalMangaUseCase = deleteLocalMangaUseCase,
     localStorageChanges = localStorageChanges,
     mangaDataRepository = dataRepository,

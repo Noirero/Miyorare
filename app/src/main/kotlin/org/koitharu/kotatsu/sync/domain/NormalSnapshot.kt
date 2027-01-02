@@ -145,8 +145,12 @@ internal fun Json.encodeDrivePayload(
 		.forDrive().withNoteWireVersion(),
 ).encodeToByteArray()
 
-/** Keep sending a schema the previous client knows until notes (including deletions) are in use. */
+/** Old clients replace the whole tracking row, so they must not read progress-only scores. */
 internal fun SyncSnapshot.withNoteWireVersion(): SyncSnapshot {
-	val version = if (normalNotes.isEmpty()) SyncSnapshot.FEED_SCHEMA_VERSION else SyncSnapshot.NOTES_SCHEMA_VERSION
+	val version = when {
+		scrobblings.isNotEmpty() -> SyncSnapshot.TRACKING_SCORE_SCHEMA_VERSION
+		normalNotes.isNotEmpty() -> SyncSnapshot.NOTES_SCHEMA_VERSION
+		else -> SyncSnapshot.FEED_SCHEMA_VERSION
+	}
 	return if (schemaVersion == version) this else copy(schemaVersion = version)
 }

@@ -57,10 +57,11 @@ class PeriodicalBackupWorker @AssistedInject constructor(
 		trySetForeground()
 		val outputUri: Uri
 		val skipped: Boolean
+		var skippedRatings = 0
 		val tempFile = BackupUtils.createTempFile(applicationContext)
 		try {
 			skipped = ZipOutputStream(BufferedOutputStream(tempFile.outputStream(), 64 * 1024)).use { output ->
-				repository.createBackup(output, MutableStateFlow(Progress.INDETERMINATE))
+				repository.createBackup(output, MutableStateFlow(Progress.INDETERMINATE), onNormalRatingsSkipped = { skippedRatings = it })
 			}
 			outputUri = externalBackupStorage.put(tempFile)
 		} catch (e: CancellationException) {
@@ -74,7 +75,7 @@ class PeriodicalBackupWorker @AssistedInject constructor(
 		}
 		tempFile.delete()
 		val retention = externalBackupStorage.trim(settings.periodicalBackupMaxCount, outputUri)
-		postCompletionNotification(outputUri, retention, skipped)
+		postCompletionNotification(outputUri, retention, skipped, skippedRatings)
 		return Result.success()
 	}
 
@@ -106,15 +107,18 @@ class PeriodicalBackupWorker @AssistedInject constructor(
 			.build()
 	}
 
-	private fun postCompletionNotification(uri: Uri, retention: BackupRetention, skipped: Boolean) {
+	private fun postCompletionNotification(uri: Uri, retention: BackupRetention, skipped: Boolean, skippedRatings: Int) {
 		if (!applicationContext.checkNotificationPermission(BaseBackupRestoreService.CHANNEL_ID)) return
 		val detail = when (retention) {
 			BackupRetention.COMPLETE -> uri.lastPathSegment
 			BackupRetention.INCOMPLETE -> applicationContext.getString(R.string.backup_cleanup_incomplete)
 			BackupRetention.UNVERIFIED -> applicationContext.getString(R.string.backup_cleanup_unverified)
 		}
-		val message = if (skipped) listOfNotNull(applicationContext.getString(R.string.personal_data_skipped), detail)
-			.joinToString("\n") else detail
+		val message = listOfNotNull(
+			applicationContext.getString(R.string.personal_data_skipped).takeIf { skipped },
+			skippedRatings.takeIf { it > 0 }?.let { applicationContext.getString(R.string.backup_chapter_ratings_skipped, it) },
+			detail,
+		).joinToString("\n")
 		val notification = NotificationCompat.Builder(applicationContext, BaseBackupRestoreService.CHANNEL_ID)
 			.setContentTitle(applicationContext.getString(R.string.backup_saved))
 			.setContentText(message)

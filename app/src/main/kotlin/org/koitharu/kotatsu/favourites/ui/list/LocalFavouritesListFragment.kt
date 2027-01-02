@@ -13,6 +13,7 @@ import org.koitharu.kotatsu.core.ui.list.ListSelectionController
 import org.koitharu.kotatsu.core.util.ext.addMenuProvider
 import org.koitharu.kotatsu.databinding.FragmentListBinding
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
+import org.koitharu.kotatsu.favourites.data.EXTRA_FAVOURITE_SPACE
 import org.koitharu.kotatsu.list.ui.MangaListFragment
 import org.koitharu.kotatsu.list.ui.model.ModernCoverContext
 import org.koitharu.kotatsu.list.ui.adapter.MangaListAdapter
@@ -26,6 +27,9 @@ class LocalFavouritesListFragment : MangaListFragment() {
 
 	internal val favouriteSpace: FavouriteSpace
 		get() = viewModel.favouriteSpace
+
+	override val personalRatingSpace: FavouriteSpace?
+		get() = favouriteSpace.takeIf { it.dbValue == arguments?.getInt(EXTRA_FAVOURITE_SPACE, -1) }
 
 	internal suspend fun categoryRefreshIds() = viewModel.categoryRefreshIds()
 

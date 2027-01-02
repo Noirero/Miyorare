@@ -19,6 +19,7 @@ import org.koitharu.kotatsu.core.util.ext.powerManager
 import org.koitharu.kotatsu.core.util.ext.printStackTraceDebug
 import org.koitharu.kotatsu.core.util.ext.withPartialWakeLock
 import org.koitharu.kotatsu.kotatsumigration.domain.KotatsuMigrationManager
+import org.koitharu.kotatsu.kotatsumigration.domain.KotatsuMigrationRatingSpaceException
 import org.koitharu.kotatsu.kotatsumigration.domain.KotatsuMigrationUseCase
 import org.koitharu.kotatsu.kotatsumigration.domain.KotatsuMigrationUseCase.Outcome
 import org.koitharu.kotatsu.kotatsumigration.domain.MigrationSummary
@@ -60,6 +61,7 @@ class KotatsuMigrationService : CoroutineIntentService() {
 		var migrated = 0
 		var pendingExtension = 0
 		var blockedByBookmarks = false
+		var blockedByRating = 0
 		val missingExtensions = linkedSetOf<String>()
 		powerManager.withPartialWakeLock(TAG) {
 			legacy.forEachIndexed { index, item ->
@@ -68,7 +70,9 @@ class KotatsuMigrationService : CoroutineIntentService() {
 				manager.onProgress(done = index, total = legacy.size, migrated = migrated)
 				val outcome = runCatchingCancellable { useCase.migrate(item) }
 					.getOrElse {
-						if (it is org.koitharu.kotatsu.alternatives.domain.BookmarkMigrationException ||
+						if (it is KotatsuMigrationRatingSpaceException) {
+							Outcome.RatingSpaceUnknown
+						} else if (it is org.koitharu.kotatsu.alternatives.domain.BookmarkMigrationException ||
 							it is org.koitharu.kotatsu.alternatives.domain.ReadingNoteMigrationException
 						) {
 							blockedByBookmarks = true
@@ -83,6 +87,7 @@ class KotatsuMigrationService : CoroutineIntentService() {
 					}
 					is Outcome.Failed -> outcome.message?.let { Log.w(TAG, "Migration skipped one entry: $it") }
 					Outcome.NoMapping -> Unit // no Mihon equivalent — reflected in the X/Y count
+					Outcome.RatingSpaceUnknown -> blockedByRating++
 				}
 			}
 		}
@@ -92,6 +97,7 @@ class KotatsuMigrationService : CoroutineIntentService() {
 			pendingExtension = pendingExtension,
 			missingExtensions = missingExtensions,
 			blockedByBookmarks = blockedByBookmarks,
+			blockedByRating = blockedByRating,
 		)
 	}
 
@@ -157,6 +163,9 @@ class KotatsuMigrationService : CoroutineIntentService() {
 		val text = buildString {
 			append(getString(R.string.kotatsu_migration_result, summary.converted, summary.total))
 			if (summary.blockedByBookmarks) append("\n").append(getString(R.string.bookmark_migration_unscoped))
+			if (summary.blockedByRating > 0) {
+				append("\n").append(getString(R.string.rating_migration_unscoped, summary.blockedByRating))
+			}
 			if (summary.missingExtensions.isNotEmpty()) {
 				append('\n')
 				append(

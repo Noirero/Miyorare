@@ -17,6 +17,9 @@ interface ChapterPersonalDao {
 	@Query("SELECT * FROM chapter_personal WHERE manga_id IN (:mangaIds)")
 	suspend fun findAll(mangaIds: Collection<Long>): List<ChapterPersonalEntity>
 
+	@Query("SELECT EXISTS(SELECT 1 FROM chapter_personal WHERE manga_id = :mangaId AND rating IS NOT NULL)")
+	suspend fun hasRating(mangaId: Long): Boolean
+
 	@Query("SELECT * FROM chapter_personal AS item WHERE manga_id IN (:ids) AND $NORMAL_PERSONAL_OWNER")
 	suspend fun findForNormalBackup(ids: Collection<Long>): List<ChapterPersonalEntity>
 

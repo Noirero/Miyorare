@@ -21,6 +21,7 @@ import org.koitharu.kotatsu.parsers.util.json.mapJSON
 import org.koitharu.kotatsu.parsers.util.parseJson
 import org.koitharu.kotatsu.parsers.util.urlEncoded
 import org.koitharu.kotatsu.scrobbling.common.data.ScrobblerRepository
+import org.koitharu.kotatsu.scrobbling.common.data.requireTrackerScoreWrite
 import org.koitharu.kotatsu.scrobbling.common.data.trackerDetailsClient
 import org.koitharu.kotatsu.scrobbling.common.data.awaitTrackerDetails
 import org.koitharu.kotatsu.scrobbling.common.data.ScrobblerStorage
@@ -229,7 +230,7 @@ class KitsuRepository(
 	override suspend fun updateRate(
 		rateId: Int,
 		mangaId: Long,
-		rating: Float,
+		rating: Float?,
 		status: String?,
 		comment: String?,
 		setStartDate: Boolean,
@@ -240,13 +241,14 @@ class KitsuRepository(
 			put("id", rateId)
 			putJO("attributes") {
 				put("status", status)
-				put("ratingTwenty", (rating * 20).toInt().coerceIn(2, 20))
+				if (rating != null) put("ratingTwenty", if (rating == 0f) JSONObject.NULL else (rating * 20).toInt().coerceIn(2, 20))
 				put("notes", comment)
 				if (setStartDate) {
 					put("startedAt", KITSU_DATE_FORMAT.format(Instant.now()))
 				}
 			}
 		}
+		if (rating != null) db.requireTrackerScoreWrite(ScrobblerService.KITSU.id, mangaId, rateId)
 		val request = Request.Builder()
 			.url("$BASE_WEB_URL/api/edge/library-entries/$rateId?include=manga")
 			.patch(payload.toKitsuRequestBody())
@@ -290,7 +292,7 @@ class KitsuRepository(
 			comment = attrs.getStringOrNull("notes"),
 			rating = (attrs.getFloatOrDefault("ratingTwenty", 0f) / 20f).coerceIn(0f, 1f),
 		)
-		db.getScrobblingDao().upsert(entity)
+		db.getScrobblingDao().saveProviderResponse(entity)
 		return entity
 	}
 

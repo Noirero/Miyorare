@@ -44,6 +44,9 @@ class MigrationManualSearchViewModel @Inject constructor(
 	private val batchScheduler: MigrationBatchScheduler,
 ) : ViewModel() {
 	private val mangaId: Long = checkNotNull(savedStateHandle[MigrationManualSearchFragment.ARG_MANGA_ID])
+	private val migrationOrigin = org.koitharu.kotatsu.bookmarks.domain.BookmarkAccess.normal.takeIf {
+		org.koitharu.kotatsu.core.nav.RatingRoute.read(savedStateHandle) == it.space
+	}
 	private val selectedSourceNames: List<String> = savedStateHandle
 		.get<Array<String>>(MigrationManualSearchFragment.ARG_SOURCE_NAMES)?.toList().orEmpty()
 	private val sessionStrategy: MigrationSourceStrategy = savedStateHandle
@@ -139,6 +142,7 @@ class MigrationManualSearchViewModel @Inject constructor(
 		viewModelScope.launch {
 			runCatchingCancellable {
 				withContext(Dispatchers.IO) {
+					requireNormalOrigin()
                     check(database.getMangaDao().isNormalMigrationFavourite(mangaId)) {
                         throw ManualMigrationException(ManualMigrationError.NOT_FAVOURITE, "Manga is not in Normal Favourites")
                     }
@@ -202,6 +206,7 @@ class MigrationManualSearchViewModel @Inject constructor(
 		viewModelScope.launch {
 			runCatchingCancellable {
 				withContext(Dispatchers.IO) {
+					val origin = requireNormalOrigin()
 					check(candidate.id != mangaId) { throw ManualMigrationException(ManualMigrationError.IDENTITY_CONFLICT, "Selected replacement conflicts with the source manga identity") }
                     check(database.getMangaDao().isNormalMigrationFavourite(mangaId)) {
                         throw ManualMigrationException(ManualMigrationError.NOT_FAVOURITE, "Manga is not in Normal Favourites")
@@ -228,6 +233,7 @@ class MigrationManualSearchViewModel @Inject constructor(
 								extraSearchParams = sessionExtraSearch,
 								configKey = sessionConfigKey,
 							),
+							origin,
 						),
 					) { throw ManualMigrationException(ManualMigrationError.BATCH_ACTIVE, "Another migration batch is still running") }
 					val expected = if (mode == MigrationExecutionMode.COPY) MigrationBatchStatus.COPIED else MigrationBatchStatus.MIGRATED
@@ -247,6 +253,10 @@ class MigrationManualSearchViewModel @Inject constructor(
 			}
 		}
 	}
+
+	private fun requireNormalOrigin() = migrationOrigin ?: throw ManualMigrationException(
+		ManualMigrationError.NOT_FAVOURITE, "Open this action from the Normal migration library",
+	)
 
 	private suspend fun canPersistCandidate(candidate: Manga): Boolean {
 		val existing = mangaDataRepository.findMangaById(candidate.id, withChapters = false) ?: return true

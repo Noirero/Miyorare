@@ -36,6 +36,7 @@
     <string name="hide_status_bar_summary">Sembunyikan bilah status sistem untuk memberi lebih banyak ruang pada aplikasi</string>
     <string name="kotatsu_migration_progress">Memigrasikan… %1$d/%2$d</string>
     <string name="kotatsu_migration_result">Mengonversi %1$d dari %2$d manga</string>
+    <string name="rating_migration_unscoped">Jumlah judul yang dipertahankan karena ruang rating tidak dapat dipastikan: %1$d</string>
     <string name="kotatsu_migration_running">Memigrasikan koleksi Kotatsu…</string>
     <string name="kotatsu_migration_started">Memigrasikan koleksi Anda…</string>
     <string name="manage_extensions">Kelola ekstensi</string>

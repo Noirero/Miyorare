@@ -153,6 +153,9 @@ class MigrateUseCase @Inject constructor(
 				// snapshot and applyRoom. A failure uses the existing prepared-state rollback boundary.
 				if (requireLibraryEntry) checkLibraryAdmission(oldDetails.id, newDetails.id)
 				if (losslessPlan != null) {
+					database.transferChapterRatings(
+						oldDetails, newDetails, losslessPlan.chapterTargets.mapValues { it.value.id }, origin,
+					)
 					val result = losslessMigrationTransfer.applyRoom(losslessPlan)
 					return@withTransaction MigrationState(
 						wasPrivateOnly = result.wasPrivateOnly,
@@ -173,6 +176,7 @@ class MigrateUseCase @Inject constructor(
 				}.toMap()
 				database.getBookmarksDao().moveBookmarks(oldDetails.id, newDetails.id, origin, unambiguous)
 				database.moveScopedNotes(oldDetails, newDetails, unambiguous, origin)
+				database.transferChapterRatings(oldDetails, newDetails, unambiguous, origin)
 				val favoritesDao = database.getFavouritesDao()
 				val privateFavoritesDao = database.getPrivateFavouritesDao()
 				val oldFavourites = favoritesDao.findAllRaw(oldDetails.id)
@@ -192,11 +196,11 @@ class MigrateUseCase @Inject constructor(
 				// new membership even if the tracker is offline or privacy changes while migration continues.
 				// Plain Normal replacement intentionally drops tracker state when progress migration is off;
 				// Private-only keeps it locally so an old link remains safely unlinkable inside the vault.
-				val migratedScrobblers = moveScrobblingRows(
+				val migratedScrobblers = if (origin.space == FavouriteSpace.NORMAL) moveScrobblingRows(
 					oldMangaId = oldDetails.id,
 					newMangaId = newDetails.id,
 					keep = migrateProgress || wasPrivateOnly,
-				)
+				) else emptySet()
 
 				val preferencesDao = database.getPreferencesDao()
 				preferencesDao.find(oldDetails.id)?.let { prefs ->
@@ -208,6 +212,7 @@ class MigrateUseCase @Inject constructor(
 					database.getHistoryDao().delete(oldDetails.id, FavouriteSpace.NORMAL.dbValue)
 					database.getTracksDao().delete(oldDetails.id)
 					origin.requireMigrationAccess()
+					origin.checkRatingActive()
 					return@withTransaction MigrationState(
 						wasPrivateOnly = wasPrivateOnly,
 						newHistory = null,
@@ -256,7 +261,10 @@ class MigrateUseCase @Inject constructor(
 					wasPrivateOnly = wasPrivateOnly,
 					newHistory = newHistory,
 					migratedScrobblers = migratedScrobblers,
-				).also { origin.requireMigrationAccess() }
+					).also {
+						origin.requireMigrationAccess()
+						origin.checkRatingActive()
+					}
 			}
 		} catch (error: Throwable) {
 			if (preparedReaderProfile) {
@@ -300,7 +308,7 @@ class MigrateUseCase @Inject constructor(
 		}
 
 		// A new Private membership or cursor can appear while a tracker request is in flight.
-		if (migrateProgress && !state.wasPrivateOnly) {
+		if (migrateProgress && !state.wasPrivateOnly && origin.space == FavouriteSpace.NORMAL) {
 			for (scrobbler in scrobblers) {
 				if (!scrobbler.isEnabled || scrobbler.scrobblerService.id !in state.migratedScrobblers) continue
 				if (database.getMangaDao().blocksPersonalData(newDetails.id)) break
@@ -314,7 +322,7 @@ class MigrateUseCase @Inject constructor(
 					scrobbler.linkManga(newDetails.id, prevInfo.targetId, status)
 					scrobbler.updateScrobblingInfo(
 						mangaId = newDetails.id,
-						rating = prevInfo.rating,
+						rating = null,
 						status = status,
 						comment = prevInfo.comment,
 					)
@@ -350,9 +358,12 @@ class MigrateUseCase @Inject constructor(
 		val dao = database.getScrobblingDao()
 		val migrated = LinkedHashSet<Int>()
 		for (entity in dao.findAll(oldMangaId)) {
-			if (keep && dao.find(entity.scrobbler, newMangaId) == null) {
+			val destination = dao.find(entity.scrobbler, newMangaId)
+			if (keep && destination == null) {
 				scrobbblingUpsert(dao, entity, newMangaId)
 				migrated += entity.scrobbler
+			} else if (entity.rating != 0f || entity.hasVerifiedScore()) {
+				continue
 			}
 			scrobbblingDelete(dao, entity, oldMangaId)
 		}
@@ -360,18 +371,7 @@ class MigrateUseCase @Inject constructor(
 	}
 
 	private suspend fun scrobbblingUpsert(dao: ScrobblingDao, entity: ScrobblingEntity, mangaId: Long) {
-		dao.upsert(
-			ScrobblingEntity(
-				scrobbler = entity.scrobbler,
-				id = entity.id,
-				mangaId = mangaId,
-				targetId = entity.targetId,
-				status = entity.status,
-				chapter = entity.chapter,
-				comment = entity.comment,
-				rating = entity.rating,
-			),
-		)
+		dao.upsert(entity.copy(mangaId = mangaId))
 	}
 
 	private suspend fun scrobbblingDelete(dao: ScrobblingDao, entity: ScrobblingEntity, mangaId: Long) {

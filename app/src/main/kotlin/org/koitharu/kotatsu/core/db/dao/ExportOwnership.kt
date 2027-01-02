@@ -54,5 +54,11 @@ internal const val NORMAL_CHAPTER_BACKUP_ITEM = """(
 	END
 )"""
 
+// The rating entry may reference an existing exportable chapter; it cannot make its parent exportable.
+internal const val NORMAL_RATING_EXPORT_OWNER = """(
+	$NORMAL_CHAPTER_EXPORT_OWNER
+	AND EXISTS (SELECT 1 FROM chapters c WHERE c.manga_id = r.manga_id AND c.source = r.source AND c.url = r.url)
+)"""
+
 internal const val PRIVATE_CACHE_ONLY_IDS =
 	"SELECT item.manga_id FROM private_chapter_cache item WHERE NOT $NORMAL_MEMBER"

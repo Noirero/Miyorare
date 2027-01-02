@@ -61,7 +61,8 @@ data class SyncSnapshot(
 		const val FEED_SCHEMA_VERSION = 7
 		// Old clients must reject snapshots with notes rather than drop their edits or tombstones.
 		const val NOTES_SCHEMA_VERSION = 8
-		const val SCHEMA_VERSION = NOTES_SCHEMA_VERSION
+		const val TRACKING_SCORE_SCHEMA_VERSION = 9
+		const val SCHEMA_VERSION = TRACKING_SCORE_SCHEMA_VERSION
 	}
 }
 

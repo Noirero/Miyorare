@@ -15,16 +15,20 @@ import org.junit.Test
 import org.koitharu.kotatsu.SampleData
 import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.core.db.entity.toEntity
+import org.koitharu.kotatsu.core.model.LocalMangaSource
 import org.koitharu.kotatsu.core.model.MissingMangaSource
 import org.koitharu.kotatsu.core.parser.MangaDataRepository
 import org.koitharu.kotatsu.core.prefs.AppSettings
+import org.koitharu.kotatsu.details.data.ChapterPersonalEntity
 import org.koitharu.kotatsu.details.data.MangaNotesRepository
 import org.koitharu.kotatsu.favourites.data.*
 import org.koitharu.kotatsu.kotatsumigration.domain.KotatsuMangaMigrator
 import org.koitharu.kotatsu.kotatsumigration.domain.KotatsuMigrationManager
+import org.koitharu.kotatsu.kotatsumigration.domain.KotatsuMigrationRatingSpaceException
 import org.koitharu.kotatsu.kotatsumigration.domain.MigrationState
 import org.koitharu.kotatsu.kotatsumigration.domain.MigrationSummary
 import org.koitharu.kotatsu.mihon.model.mihonMangaId
+import org.koitharu.kotatsu.scrobbling.common.data.ScrobblingEntity
 import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Provider
@@ -32,6 +36,62 @@ import javax.inject.Provider
 class MigrationBatchVisibilityTest {
 	private val context = InstrumentationRegistry.getInstrumentation().targetContext
 	private fun category(id: Int, space: Int) = FavouriteCategoryEntity(id, 1, 0, "Fixture", "NAME", false, false, true, 0, space)
+
+	@Test fun unscopedConversionKeepsRatedTitlesAndStillConvertsUnratedTitles() = runTest {
+		val database = Room.inMemoryDatabaseBuilder(context, MangaDatabase::class.java).build()
+		try {
+			val oldSource = MissingMangaSource("RATING_CONVERSION_SOURCE")
+			val target = MissingMangaSource("MIHON_RATING_CONVERSION_TARGET")
+			val withChapterRating = SampleData.manga.copy(id = 985041L, source = oldSource, url = "/rated", chapters = null)
+			val withTrackerScore = SampleData.manga.copy(id = 985042L, source = oldSource, url = "/tracked", chapters = null)
+			val unrated = SampleData.manga.copy(id = 985043L, source = oldSource, url = "/unrated", chapters = null)
+			val dao = database.getMangaDao()
+			for (manga in listOf(withChapterRating, withTrackerScore, unrated)) dao.upsert(manga.toEntity())
+			val personal = database.getChapterPersonalDao()
+			val scrobbling = database.getScrobblingDao()
+			val rating = ChapterPersonalEntity(withChapterRating.id, oldSource.name, "/chapter", 4, null)
+			personal.upsert(rating)
+			personal.upsert(ChapterPersonalEntity(unrated.id, oldSource.name, "/chapter", null, null))
+			scrobbling.upsert(ScrobblingEntity(1, 2, withTrackerScore.id, 3L, null, 5, null, 0.8f))
+			scrobbling.upsert(ScrobblingEntity(1, 3, unrated.id, 4L, null, 6, null, 0f))
+
+			val data = MangaDataRepository(database, Provider { error("unused") }, Provider { error("unused") })
+			val migrate = KotatsuMangaMigrator(data, database, AppSettings(context), MangaNotesRepository(context))
+			for (manga in listOf(withChapterRating, withTrackerScore)) {
+				assertTrue(runCatching { migrate(manga, target) }.exceptionOrNull() is KotatsuMigrationRatingSpaceException)
+				assertNotNull(dao.find(manga.id))
+				assertNull(dao.find(mihonMangaId(target.name, manga.url)))
+			}
+			assertEquals(rating, personal.find(withChapterRating.id, oldSource.name, "/chapter"))
+			assertEquals(0.8f, checkNotNull(scrobbling.find(1, withTrackerScore.id)).rating, 0f)
+			assertEquals(mihonMangaId(target.name, unrated.url), migrate(unrated, target))
+			assertNull(dao.find(unrated.id))
+		} finally {
+			database.close()
+		}
+	}
+
+	@Test fun missingLocalCleanupDeletesOnlyTitlesWithoutRatings() = runTest {
+		val database = Room.inMemoryDatabaseBuilder(context, MangaDatabase::class.java).build()
+		try {
+			val dao = database.getMangaDao()
+			val personal = database.getChapterPersonalDao()
+			val rated = 985044L
+			val unrated = 985045L
+			for (id in listOf(rated, unrated)) dao.upsert(SampleData.manga.copy(id = id, source = LocalMangaSource).toEntity())
+			val rating = ChapterPersonalEntity(rated, LocalMangaSource.name, "/chapter", 5, null)
+			personal.upsert(rating)
+			personal.upsert(ChapterPersonalEntity(unrated, LocalMangaSource.name, "/chapter", null, null))
+
+			dao.cleanupMissingLocal(listOf(rated, unrated), LocalMangaSource.name)
+
+			assertNotNull(dao.find(rated))
+			assertEquals(rating, personal.find(rated, LocalMangaSource.name, "/chapter"))
+			assertNull(dao.find(unrated))
+		} finally {
+			database.close()
+		}
+	}
 
 	@Test fun cancelledLibraryEntryRollsBackAndRetriesWithoutMixingSpaces() = runBlocking {
 		val cancelAtDelete = AtomicReference<Job?>()

@@ -307,13 +307,17 @@ object SyncMerger {
 	fun mergeScrobblings(
 		local: List<ScrobblingBackup>,
 		remote: List<ScrobblingBackup>,
-	): List<ScrobblingBackup> =
-		mergeBy(
-			local,
-			remote,
-			key = { Triple(it.scrobbler, it.id, it.mangaId) },
-			timestamp = { it.chapter.toLong() },
-		)
+	): List<ScrobblingBackup> = (local + remote)
+		.groupBy { Triple(it.scrobbler, it.id, it.mangaId) }
+		.values.map { rows ->
+			val progress = rows.maxBy { it.chapter }
+			val scores = rows.filter { it.targetId == progress.targetId && it.toEntity(acceptScore = true).hasVerifiedScore() }
+			val score = scores.takeIf { it.map(ScrobblingBackup::scoreAccountId).distinct().size == 1 }
+				?.maxByOrNull { it.scoreUpdatedAt }
+			if (score == null) progress.withoutScore() else progress.copy(
+				rating = score.rating, scoreAccountId = score.scoreAccountId, scoreUpdatedAt = score.scoreUpdatedAt,
+			)
+		}
 
 	internal fun mergeBookmarkDeletions(
 		a: Map<Long, Map<Long, Long>>, b: Map<Long, Map<Long, Long>>,

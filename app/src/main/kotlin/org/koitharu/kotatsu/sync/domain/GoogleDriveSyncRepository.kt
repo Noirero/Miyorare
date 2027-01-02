@@ -307,10 +307,13 @@ class GoogleDriveSyncRepository @Inject constructor(
 		}
 		return try {
 			val snapshot = json.decodeFromString(SyncSnapshot.serializer(), text)
+			val versioned = if (version == null || version <= 0) snapshot.copy(schemaVersion = 1) else snapshot
 			// A missing schema must not inherit the current default and become replaceable.
-			if (version == null || version <= 0) snapshot.copy(schemaVersion = 1) else snapshot
+			if (versioned.schemaVersion < SyncSnapshot.TRACKING_SCORE_SCHEMA_VERSION) {
+				versioned.copy(scrobblings = versioned.scrobblings.map(ScrobblingBackup::withoutScore))
+			} else versioned
 		} catch (e: Exception) {
-			if (version in setOf(6, SyncSnapshot.FEED_SCHEMA_VERSION, SyncSnapshot.NOTES_SCHEMA_VERSION)) {
+			if (version in setOf(6, SyncSnapshot.FEED_SCHEMA_VERSION, SyncSnapshot.NOTES_SCHEMA_VERSION, SyncSnapshot.TRACKING_SCORE_SCHEMA_VERSION)) {
 				json.recoverJourneyRows(text)?.let {
 					onPartial()
 					return it
@@ -748,7 +751,7 @@ class GoogleDriveSyncRepository @Inject constructor(
 				runCatchingCancellable {
 					database.withTransaction {
 						if (database.getMangaDao().blocksPersonalData(entry.mangaId)) onSkip()
-						else database.getScrobblingDao().upsert(entry.toEntity())
+						else database.getScrobblingDao().restoreProgress(entry.toEntity(acceptScore = true))
 					}
 				}
 			}

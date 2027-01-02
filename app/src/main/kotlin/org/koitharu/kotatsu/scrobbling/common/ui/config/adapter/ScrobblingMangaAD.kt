@@ -1,5 +1,6 @@
 package org.koitharu.kotatsu.scrobbling.common.ui.config.adapter
 
+import android.view.View
 import com.hannesdorfmann.adapterdelegates4.dsl.adapterDelegateViewBinding
 import org.koitharu.kotatsu.core.ui.list.AdapterDelegateClickListenerAdapter
 import org.koitharu.kotatsu.core.ui.list.OnListItemClickListener
@@ -19,5 +20,6 @@ fun scrobblingMangaAD(
 		binding.imageViewCover.setImageAsync(item.coverUrl, null)
 		binding.textViewTitle.text = item.title
 		binding.ratingBar.rating = item.rating * binding.ratingBar.numStars
+		binding.ratingBar.visibility = if (item.scoreConfirmed) View.VISIBLE else View.GONE
 	}
 }

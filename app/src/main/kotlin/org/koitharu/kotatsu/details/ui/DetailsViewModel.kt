@@ -107,7 +107,6 @@ import org.koitharu.kotatsu.scrobbling.common.domain.model.TrackerPage
 import org.koitharu.kotatsu.scrobbling.common.domain.model.TrackerDetailsReadPolicy
 import org.koitharu.kotatsu.scrobbling.common.domain.model.TrackerRecommendation
 import org.koitharu.kotatsu.scrobbling.mangaupdates.data.MangaUpdatesRepository
-import org.koitharu.kotatsu.scrobbling.mangaupdates.domain.MangaUpdatesScrobbler
 import org.koitharu.kotatsu.scrobbling.common.domain.SyncProgressFromScrobblersUseCase
 import org.koitharu.kotatsu.scrobbling.common.domain.model.ScrobblingInfo
 import org.koitharu.kotatsu.scrobbling.common.domain.model.ScrobblingStatus
@@ -178,6 +177,7 @@ class DetailsViewModel @Inject constructor(
 		savedStateHandle.get<Int>(EXTRA_FAVOURITE_SPACE) ?: FavouriteSpace.NORMAL.dbValue,
 	),
 	chapterNotesAllowed = FavouriteSpace.entries.any { it.dbValue == savedStateHandle.get<Any>(EXTRA_FAVOURITE_SPACE) },
+	ratingRouteSpace = org.koitharu.kotatsu.core.nav.RatingRoute.read(savedStateHandle),
 	deleteLocalMangaUseCase = deleteLocalMangaUseCase,
 	localStorageChanges = localStorageChanges,
 	mangaDataRepository = mangaDataRepository,
@@ -379,7 +379,9 @@ class DetailsViewModel @Inject constructor(
 	val isScrobblingAvailable: Boolean
 		get() = scrobblers.any { it.isEnabled }
 
-	val scrobblingInfo: StateFlow<List<ScrobblingInfo>> = interactor.observeScrobblingInfo(mangaId)
+	val canConfirmTrackerScore get() = ratingSpace == FavouriteSpace.NORMAL
+
+	val scrobblingInfo: StateFlow<List<ScrobblingInfo>> = interactor.observeScrobblingInfo(mangaId, ratingSpace)
 		.withErrorHandling()
 		.stateIn(viewModelScope + Dispatchers.Default, SharingStarted.Eagerly, emptyList())
 
@@ -846,20 +848,25 @@ class DetailsViewModel @Inject constructor(
 			?.takeIf { it.isEpubFile }
 	}
 
-	fun updateScrobbling(index: Int, rating: Float, status: ScrobblingStatus?) {
+	fun confirmTrackerScore(index: Int) {
+		if (!canConfirmTrackerScore) return
 		val scrobbler = getScrobbler(index) ?: return
-		if (scrobbler is MangaUpdatesScrobbler) {
-			val target = scrobblingInfo.value.getOrNull(index)?.targetId ?: return
-			val edit = scrobbler.captureEdit(mangaId, target) ?: return
-			launchJob(Dispatchers.Default) { scrobbler.updateScrobblingInfo(edit, rating, status) }
-			return
-		}
+		val target = scrobblingInfo.value.getOrNull(index)?.targetId ?: return
+		launchJob(Dispatchers.Default) { scrobbler.confirmNormalScore(mangaId, target, ratingSpace) }
+	}
+
+	fun updateScrobbling(index: Int, rating: Float?, status: ScrobblingStatus?) {
+		if (!canConfirmTrackerScore) return
+		val scrobbler = getScrobbler(index) ?: return
+		val target = scrobblingInfo.value.getOrNull(index)?.targetId ?: return
 		launchJob(Dispatchers.Default) {
 			scrobbler.updateScrobblingInfo(
 				mangaId = mangaId,
 				rating = rating,
 				status = status,
 				comment = null,
+				scoreOrigin = ratingSpace,
+				expectedTarget = target,
 			)
 		}
 	}

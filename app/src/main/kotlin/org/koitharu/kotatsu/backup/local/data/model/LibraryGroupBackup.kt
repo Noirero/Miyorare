@@ -26,11 +26,16 @@ data class LibraryGroupTrackingBackup(
 	@SerialName("target_url") val targetUrl: String? = null,
 	@SerialName("status") val status: String? = null,
 	@SerialName("progress") val progress: Int = 0,
-	@SerialName("rating") val rating: Float = 0f,
+	@kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+	@SerialName("rating") val rating: Float? = null,
 	@SerialName("comment") val comment: String? = null,
 	@SerialName("last_sync_at") val lastSyncAt: Long = 0L,
+	@kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+	@SerialName("score_account_id") val scoreAccountId: Long? = null,
+	@kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+	@SerialName("score_updated_at") val scoreUpdatedAt: Long = 0L,
 ) {
-	constructor(entity: LibraryGroupTrackingEntity) : this(
+	constructor(entity: LibraryGroupTrackingEntity, includeScore: Boolean) : this(
 		service = entity.service,
 		rateId = entity.rateId,
 		targetId = entity.targetId,
@@ -38,9 +43,11 @@ data class LibraryGroupTrackingBackup(
 		targetUrl = entity.targetUrl,
 		status = entity.status,
 		progress = entity.progress,
-		rating = entity.rating,
 		comment = entity.comment,
 		lastSyncAt = entity.lastSyncAt,
+		rating = entity.rating.takeIf { includeScore && entity.scoreAccountId != null && entity.scoreUpdatedAt > 0 },
+		scoreAccountId = entity.scoreAccountId.takeIf { includeScore && entity.scoreUpdatedAt > 0 },
+		scoreUpdatedAt = entity.scoreUpdatedAt.takeIf { includeScore && entity.scoreAccountId != null } ?: 0L,
 	)
 }
 
@@ -68,6 +75,7 @@ data class LibraryGroupBackup(
 		coverFileExtension: String?,
 		categoryIds: Collection<Long> = emptyList(),
 		tracking: Collection<LibraryGroupTrackingEntity> = emptyList(),
+		includeScores: Boolean = false,
 	) : this(
 		title = entity.title,
 		coverUrl = entity.coverUrl,
@@ -82,6 +90,6 @@ data class LibraryGroupBackup(
 		categoryIds = categoryIds.distinct(),
 		createdAt = entity.createdAt,
 		members = members.map(::LibraryGroupMemberBackup),
-		tracking = tracking.map(::LibraryGroupTrackingBackup),
+		tracking = tracking.map { LibraryGroupTrackingBackup(it, includeScores) },
 	)
 }

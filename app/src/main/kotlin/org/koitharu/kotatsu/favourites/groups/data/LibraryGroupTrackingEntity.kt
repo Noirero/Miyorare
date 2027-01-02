@@ -33,4 +33,6 @@ data class LibraryGroupTrackingEntity(
 	@ColumnInfo(name = "rating") val rating: Float,
 	@ColumnInfo(name = "comment") val comment: String?,
 	@ColumnInfo(name = "last_sync_at") val lastSyncAt: Long,
+	@ColumnInfo(name = "score_account_id") val scoreAccountId: Long? = null,
+	@ColumnInfo(name = "score_updated_at", defaultValue = "0") val scoreUpdatedAt: Long = 0L,
 )

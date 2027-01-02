@@ -18,6 +18,7 @@ import org.koitharu.kotatsu.parsers.util.parseJson
 import org.koitharu.kotatsu.parsers.util.parseJsonArray
 import org.koitharu.kotatsu.parsers.util.toAbsoluteUrl
 import org.koitharu.kotatsu.scrobbling.common.data.ScrobblerRepository
+import org.koitharu.kotatsu.scrobbling.common.data.requireTrackerScoreWrite
 import org.koitharu.kotatsu.scrobbling.common.data.ScrobblerStorage
 import org.koitharu.kotatsu.scrobbling.common.data.ScrobblingEntity
 import org.koitharu.kotatsu.scrobbling.common.domain.TrackerDetailsProvider
@@ -208,7 +209,7 @@ class ShikimoriRepository @Inject constructor(
 	override suspend fun updateRate(
 		rateId: Int,
 		mangaId: Long,
-		rating: Float,
+		rating: Float?,
 		status: String?,
 		comment: String?,
 		setStartDate: Boolean,
@@ -217,7 +218,7 @@ class ShikimoriRepository @Inject constructor(
 		payload.put(
 			"user_rate",
 			JSONObject().apply {
-				put("score", rating.toString())
+				if (rating != null) put("score", rating.toString())
 				if (comment != null) {
 					put("text", comment)
 				}
@@ -226,6 +227,7 @@ class ShikimoriRepository @Inject constructor(
 				}
 			},
 		)
+		if (rating != null) db.requireTrackerScoreWrite(ScrobblerService.SHIKIMORI.id, mangaId, rateId)
 		val url = BASE_URL.toHttpUrl().newBuilder()
 			.addPathSegment("api")
 			.addPathSegment("v2")
@@ -256,7 +258,7 @@ class ShikimoriRepository @Inject constructor(
 			comment = json.getString("text"),
 			rating = (json.getDouble("score").toFloat() / 10f).coerceIn(0f, 1f),
 		)
-		db.getScrobblingDao().upsert(entity)
+		db.getScrobblingDao().saveProviderResponse(entity)
 		return entity
 	}
 

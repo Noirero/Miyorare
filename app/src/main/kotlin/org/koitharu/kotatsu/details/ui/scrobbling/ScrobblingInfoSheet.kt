@@ -85,6 +85,7 @@ class ScrobblingInfoSheet :
 
 		menu = PopupMenu(binding.root.context, binding.buttonMenu).apply {
 			inflate(R.menu.opt_scrobbling)
+			this.menu.findItem(R.id.action_confirm_tracker_score).isVisible = viewModel.canConfirmTrackerScore
 			setForceShowIcon(true)
 			this.menu.setOptionalIconsVisibleCompat(true)
 			this.menu.adjustPopupMenuIcons(binding.root.resources)
@@ -151,7 +152,7 @@ class ScrobblingInfoSheet :
 			val status = checkedIds.firstOrNull()?.let { ScrobblingStatus.entries.getOrNull(it - 1) } ?: return@setOnCheckedStateChangeListener
 			viewModel.updateScrobbling(
 				index = scrobblerIndex,
-				rating = binding.ratingBar.rating / StarRatingView.MAX_RATING,
+				rating = null,
 				status = status,
 			)
 		}
@@ -176,6 +177,8 @@ class ScrobblingInfoSheet :
 		binding.textViewTitle.text = scrobbling.title
 		binding.textViewService.setText(scrobbling.scrobbler.titleResId)
 		binding.ratingBar.rating = scrobbling.rating * StarRatingView.MAX_RATING
+		binding.ratingBar.isVisible = scrobbling.scoreConfirmed
+		binding.textViewRatingValue.isVisible = scrobbling.scoreConfirmed
 		binding.textViewRatingValue.text = formatRating(binding.ratingBar.rating)
 		binding.textViewDescription.text = scrobbling.description?.sanitize()
 		isBindingStatus = true
@@ -218,6 +221,7 @@ class ScrobblingInfoSheet :
 
 	override fun onMenuItemClick(item: MenuItem): Boolean {
 		when (item.itemId) {
+			R.id.action_confirm_tracker_score -> viewModel.confirmTrackerScore(scrobblerIndex)
 			R.id.action_browser -> {
 				val url = viewModel.scrobblingInfo.value.getOrNull(scrobblerIndex)?.externalUrl ?: return false
 				if (!router.openExternalBrowser(url, getString(R.string.open_in_browser))) {
@@ -237,7 +241,7 @@ class ScrobblingInfoSheet :
 			R.id.action_edit -> {
 				val manga = viewModel.manga.value ?: return false
 				val scrobblerService = viewModel.scrobblingInfo.value.getOrNull(scrobblerIndex)?.scrobbler
-				activity?.router?.showScrobblingSelectorSheet(manga, scrobblerService)
+				activity?.router?.showScrobblingSelectorSheet(manga, scrobblerService, viewModel.ratingSpace)
 				dismiss()
 			}
 		}

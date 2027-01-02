@@ -23,6 +23,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.nav.router
+import org.koitharu.kotatsu.core.nav.RatingRoute
+import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.prefs.MiyorareDesignStyle
 import org.koitharu.kotatsu.core.prefs.VisualEffectLevel
@@ -79,7 +81,7 @@ class TrackerCatalogActivity : BaseActivity<ActivityTrackerCatalogBinding>() {
 							onRetry = mangaBakaSeeAllViewModel::retry,
 							onNext = mangaBakaSeeAllViewModel::nextPage,
 							onReconnect = { startAccountAuth(ScrobblerService.MANGABAKA) },
-							onItem = { startActivity(detailsIntent(this, it)) },
+							onItem = { startActivity(RatingRoute.attach(detailsIntent(this, it), RatingRoute.read(intent))) },
 						)
 					} else {
 						val state by viewModel.state.collectAsState()
@@ -135,7 +137,7 @@ class TrackerCatalogActivity : BaseActivity<ActivityTrackerCatalogBinding>() {
 							onFilter = viewModel::selectFilter,
 							onRetry = viewModel::retry,
 							onNext = viewModel::nextPage,
-							onItem = { startActivity(detailsIntent(this, it)) },
+							onItem = { startActivity(RatingRoute.attach(detailsIntent(this, it), RatingRoute.read(intent))) },
 							onProviderPage = { state.details?.item?.providerUrl?.let { router.openExternalBrowser(it) } },
 							onRead = viewModel::read,
 							onScope = viewModel::startResolution,
@@ -150,7 +152,7 @@ class TrackerCatalogActivity : BaseActivity<ActivityTrackerCatalogBinding>() {
 							}
 						},
 							onSource = viewModel::chooseSource,
-							account = account,
+							account = if (viewModel.scoresAllowed) account else account.copy(authorized = false),
 							tracking = tracking,
 							trackingEditor = trackingEditor,
 							knownTracking = knownTracking,
@@ -159,7 +161,7 @@ class TrackerCatalogActivity : BaseActivity<ActivityTrackerCatalogBinding>() {
 							onSaveTracking = viewModel::saveTracking,
 							onCloseTrackingEditor = viewModel::closeTrackingEditor,
 							onRemoveTracking = viewModel::removeTracking,
-							onManageTracking = { router.openScrobblerSettings(state.service) },
+							onManageTracking = { router.openScrobblerSettings(state.service, RatingRoute.read(intent)) },
 						)
 					}
 				}

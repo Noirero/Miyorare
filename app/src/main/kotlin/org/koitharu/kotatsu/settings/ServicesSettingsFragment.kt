@@ -161,7 +161,7 @@ class ConnectedServicesSettingsFragment : BaseComposeSettingsFragment(R.string.s
 		if (!scrobblerAuthHelper.isAuthorized(service)) {
 			confirmScrobblerAuth(service)
 		} else {
-			router.openScrobblerSettings(service)
+			router.openScrobblerSettings(service, org.koitharu.kotatsu.favourites.data.FavouriteSpace.NORMAL)
 		}
 	}
 

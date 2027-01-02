@@ -79,13 +79,14 @@ class LibraryGroupRemoteTrackingGateway @Inject constructor(
 		service: ScrobblerService,
 		rate: RemoteLibraryGroupRate,
 		progress: Int,
+		scoreAllowed: () -> Boolean = { false },
 	): RemoteLibraryGroupRate = when (service) {
 		ScrobblerService.ANILIST -> aniListSync(rate.rateId, progress)
 		ScrobblerService.MAL -> malSync(rate.targetId, progress)
 		ScrobblerService.KITSU -> kitsuSync(rate.rateId, progress)
 		ScrobblerService.SHIKIMORI -> shikimoriSync(rate.rateId, progress)
 		ScrobblerService.MANGAUPDATES -> throw UnsupportedOperationException("MangaUpdates does not support Library Group tracking")
-		ScrobblerService.MANGABAKA -> mangaBakaSync(rate, progress)
+		ScrobblerService.MANGABAKA -> mangaBakaSync(rate, progress, scoreAllowed)
 	}
 
 	private suspend fun aniListEnsure(targetId: Long): RemoteLibraryGroupRate {
@@ -344,12 +345,14 @@ class LibraryGroupRemoteTrackingGateway @Inject constructor(
 	private suspend fun mangaBakaSync(
 		current: RemoteLibraryGroupRate,
 		progress: Int,
+		scoreAllowed: () -> Boolean,
 	): RemoteLibraryGroupRate {
 		val rating = (current.rating * 100f).toInt().coerceIn(0, 100)
 		val payload = JSONObject()
 			.put("state", current.status ?: "reading")
 			.put("progress_chapter", progress.coerceAtLeast(0).takeIf { it > 0 } ?: JSONObject.NULL)
 			.put("rating", rating.takeIf { it > 0 } ?: JSONObject.NULL)
+		check(scoreAllowed()) { "Group score authority changed" }
 		mangaBakaHttp.newCall(
 			Request.Builder()
 				.url("$MANGABAKA_API/my/library/${current.targetId}")

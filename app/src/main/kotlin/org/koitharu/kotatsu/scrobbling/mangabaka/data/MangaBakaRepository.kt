@@ -17,6 +17,7 @@ import org.koitharu.kotatsu.parsers.util.json.getStringOrNull
 import org.koitharu.kotatsu.parsers.util.json.mapJSONNotNull
 import org.koitharu.kotatsu.parsers.util.parseJson
 import org.koitharu.kotatsu.scrobbling.common.data.ScrobblerRepository
+import org.koitharu.kotatsu.scrobbling.common.data.requireTrackerScoreWrite
 import org.koitharu.kotatsu.scrobbling.common.data.ScrobblerStorage
 import org.koitharu.kotatsu.scrobbling.common.data.ScrobblingEntity
 import org.koitharu.kotatsu.scrobbling.common.domain.model.ScrobblerManga
@@ -169,13 +170,13 @@ class MangaBakaRepository @Inject constructor(
 	override suspend fun updateRate(rateId: Int, mangaId: Long, chapter: Int) {
 		val current = requireEntity(mangaId)
 		// no date here: this fires on every chapter read and would keep resetting the start date
-		pushRate(mangaId, rateId.toLong(), current.status, chapter, current.rating, current.comment, false)
+		pushRate(mangaId, rateId.toLong(), current.status, chapter, null, current.comment, false)
 	}
 
 	override suspend fun updateRate(
 		rateId: Int,
 		mangaId: Long,
-		rating: Float,
+		rating: Float?,
 		status: String?,
 		comment: String?,
 		setStartDate: Boolean,
@@ -186,7 +187,7 @@ class MangaBakaRepository @Inject constructor(
 			targetId = rateId.toLong(),
 			status = status ?: current.status,
 			chapter = current.chapter,
-			rating = rating / RATING_MAX,
+			rating = rating?.div(RATING_MAX),
 			comment = comment,
 			setStartDate = setStartDate,
 		)
@@ -206,24 +207,27 @@ class MangaBakaRepository @Inject constructor(
 		targetId: Long,
 		status: String?,
 		chapter: Int,
-		rating: Float,
+		rating: Float?,
 		comment: String?,
 		setStartDate: Boolean,
 	): ScrobblingEntity {
 		val json = JSONObject()
 			.put("state", status ?: "reading")
 			.put("progress_chapter", if (chapter > 0) chapter else JSONObject.NULL)
-			.put("rating", (rating * RATING_MAX).toInt().coerceIn(0, RATING_MAX).takeIf { it > 0 } ?: JSONObject.NULL)
+		if (rating != null) {
+			json.put("rating", (rating * RATING_MAX).toInt().coerceIn(0, RATING_MAX).takeIf { it > 0 } ?: JSONObject.NULL)
+		}
 		if (setStartDate) {
 			json.put("start_date", LocalDate.now().toString())
 		}
 		val body = json.toString().toJsonBody()
 		val request = Request.Builder()
 			.url("$BASE_API_URL/my/library/$targetId")
-			.put(body)
+			.patch(body)
 			.build()
+		if (rating != null) db.requireTrackerScoreWrite(ScrobblerService.MANGABAKA.id, mangaId, targetId.toInt())
 		okHttp.newCall(request).await().parseJson()
-		return saveRate(mangaId, targetId, status, chapter, rating, comment)
+		return saveRate(mangaId, targetId, status, chapter, rating ?: 0f, comment)
 	}
 
 	private suspend fun fetchRate(mangaId: Long, targetId: Long, comment: String?): ScrobblingEntity {
@@ -275,7 +279,7 @@ class MangaBakaRepository @Inject constructor(
 			comment = comment,
 			rating = rating.coerceIn(0f, 1f),
 		)
-		db.getScrobblingDao().upsert(entity)
+		db.getScrobblingDao().saveProviderResponse(entity)
 		return entity
 	}
 

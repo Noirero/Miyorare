@@ -140,6 +140,7 @@ class SourceMangaListFragment : BaseComposeSettingsFragment(0) {
 										configKey = state.configKey,
 										initialTargetSource = selection?.source,
 										initialTargetId = selection?.id,
+										origin = viewModel.migrationOrigin,
 									),
 									false,
 								)

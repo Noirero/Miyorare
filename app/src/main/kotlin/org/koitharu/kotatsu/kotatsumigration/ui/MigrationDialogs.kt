@@ -11,17 +11,25 @@ import org.koitharu.kotatsu.kotatsumigration.domain.MigrationSummary
  * the "Recommended for your library" section of the extension manager.
  */
 fun Context.showKotatsuMigrationCompleteDialog(summary: MigrationSummary) {
-	if (summary.converted <= 0 && !summary.blockedByBookmarks) {
+	if (summary.converted <= 0 && !summary.blockedByBookmarks && summary.blockedByRating == 0) {
 		return
 	}
 	buildAlertDialog(this) {
 		setTitle(R.string.kotatsu_migration_complete)
 		setMessage(
-			if (summary.blockedByBookmarks) {
-				getString(R.string.kotatsu_migration_result, summary.converted, summary.total) +
-					"\n" + getString(R.string.bookmark_migration_unscoped) +
-					if (summary.missingExtensions.isEmpty()) "" else "\n" +
-						getString(R.string.kotatsu_migration_missing_extensions, summary.missingExtensions.joinToString(", "))
+			if (summary.blockedByBookmarks || summary.blockedByRating > 0) {
+				buildString {
+					append(getString(R.string.kotatsu_migration_result, summary.converted, summary.total))
+					if (summary.blockedByBookmarks) append("\n").append(getString(R.string.bookmark_migration_unscoped))
+					if (summary.blockedByRating > 0) {
+						append("\n").append(getString(R.string.rating_migration_unscoped, summary.blockedByRating))
+					}
+					if (summary.missingExtensions.isNotEmpty()) {
+						append("\n").append(
+							getString(R.string.kotatsu_migration_missing_extensions, summary.missingExtensions.joinToString(", ")),
+						)
+					}
+				}
 			} else if (summary.missingExtensions.isEmpty()) {
 				getString(R.string.kotatsu_migration_done_all, summary.converted)
 			} else {

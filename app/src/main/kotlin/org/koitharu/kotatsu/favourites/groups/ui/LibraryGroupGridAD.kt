@@ -5,6 +5,7 @@ import android.view.View
 import androidx.core.view.isVisible
 import com.hannesdorfmann.adapterdelegates4.dsl.adapterDelegateViewBinding
 import org.koitharu.kotatsu.R
+import org.koitharu.kotatsu.core.nav.RatingRoute
 import org.koitharu.kotatsu.core.model.MangaSource
 import org.koitharu.kotatsu.databinding.ItemLibraryGroupGridBinding
 import org.koitharu.kotatsu.favourites.data.EXTRA_FAVOURITE_SPACE
@@ -29,9 +30,9 @@ internal fun libraryGroupGridAD(
 	}
 	itemView.setOnClickListener { view ->
 		view.context.startActivity(
-			Intent(view.context, FavouritesActivity::class.java)
+			RatingRoute.attach(Intent(view.context, FavouritesActivity::class.java)
 				.putExtra(FavouritesActivity.EXTRA_LIBRARY_GROUP_ID, item.group.id)
-				.putExtra(EXTRA_FAVOURITE_SPACE, item.group.space.dbValue),
+				.putExtra(EXTRA_FAVOURITE_SPACE, item.group.space.dbValue), item.group.space),
 		)
 	}
 	itemView.setOnLongClickListener { view -> onLongClick(item.group, view) }

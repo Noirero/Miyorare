@@ -245,12 +245,14 @@ abstract class MangaListFragment :
 		super.onDestroyView()
 	}
 
+	protected open val personalRatingSpace: org.koitharu.kotatsu.favourites.data.FavouriteSpace? get() = null
+
 	override fun onItemClick(item: MangaListModel, view: View) {
 		val current = currentDiscoveryRow(item) ?: return
 		if (selectionController?.onItemClick(current.id) != true) {
 			val manga = current.toMangaWithOverride()
 			if ((activity as? MangaListActivity)?.showPreview(manga) != true) {
-				router.openDetails(manga)
+				router.openDetails(manga, ratingSpace = personalRatingSpace)
 			}
 		}
 	}
@@ -268,7 +270,7 @@ abstract class MangaListFragment :
 	override fun onReadClick(manga: Manga, view: View) {
 		val current = currentDiscoveryManga(manga) ?: return
 		if (selectionController?.onItemClick(current.id) != true) {
-			router.openReader(current)
+			router.openReader(current, ratingSpace = personalRatingSpace)
 		}
 	}
 
@@ -509,7 +511,7 @@ abstract class MangaListFragment :
 			R.id.action_continue_reading -> {
 				val title = selectedTitleToContinue() ?: return false
 				mode?.finish()
-				router.openReader(title.toMangaWithOverride())
+				router.openReader(title.toMangaWithOverride(), ratingSpace = personalRatingSpace)
 				true
 			}
 
