@@ -161,6 +161,7 @@ class ReaderViewModel @Inject constructor(
     downloadScheduler = downloadScheduler,
     downloadDestinationStore = downloadDestinationStore,
     favouriteSpace = savedStateHandle.readerFavouriteSpace(),
+    chapterNotesAllowed = savedStateHandle.hasExplicitReaderNoteSpace(),
     deleteLocalMangaUseCase = deleteLocalMangaUseCase,
     localStorageChanges = localStorageChanges,
     mangaDataRepository = dataRepository,

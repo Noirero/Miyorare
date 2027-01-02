@@ -1,5 +1,6 @@
 package org.koitharu.kotatsu.details.domain
 
+import org.koitharu.kotatsu.bookmarks.domain.BookmarkAccess
 import androidx.core.content.edit
 import androidx.core.net.toUri
 import androidx.lifecycle.ViewModelStore
@@ -152,7 +153,7 @@ class DetailsLiveLocalStateTest {
 		try {
 			val item = awaitChapters(first) { true }.single { it.personalKey == key }
 			val original = ChapterPersonalMetadata(2, "Existing note")
-			chapterPersonalRepository.set(manga, key, original.rating, original.note)
+			chapterPersonalRepository.set(manga, key, original.rating, original.note, BookmarkAccess.normal)
 			awaitChapters(first) { list -> list.any { it.personalKey == key && it.personalMetadata == original } }
 			awaitChapters(second) { list -> list.any { it.personalKey == key && it.personalMetadata == original } }
 
@@ -163,7 +164,7 @@ class DetailsLiveLocalStateTest {
 			InstrumentationRegistry.getInstrumentation().runOnMainSync { first.saveChapterPersonal(4, "Updated https://example.com") }
 			withTimeout(5_000L) { first.isSavingChapterPersonal.first { !it } }
 			val updated = ChapterPersonalMetadata(4, "Updated https://example.com")
-			assertEquals(updated, chapterPersonalRepository.get(manga.id, key))
+			assertEquals(updated, chapterPersonalRepository.get(manga.id, key, BookmarkAccess.normal))
 			awaitChapters(first) { list -> list.any { it.personalKey == key && it.personalMetadata == updated } }
 			val secondItem = awaitChapters(second) { list -> list.any { it.personalKey == key && it.personalMetadata == updated } }
 				.single { it.personalKey == key }
@@ -171,7 +172,7 @@ class DetailsLiveLocalStateTest {
 			InstrumentationRegistry.getInstrumentation().runOnMainSync { second.editChapterPersonal(secondItem) }
 			withTimeout(5_000L) { second.chapterPersonalEditor.first { it != null } }
 			InstrumentationRegistry.getInstrumentation().runOnMainSync { second.dismissChapterPersonalEditor() }
-			assertEquals(updated, chapterPersonalRepository.get(manga.id, key))
+			assertEquals(updated, chapterPersonalRepository.get(manga.id, key, BookmarkAccess.normal))
 
 			InstrumentationRegistry.getInstrumentation().runOnMainSync { second.editChapterPersonal(secondItem) }
 			withTimeout(5_000L) { second.chapterPersonalEditor.first { it != null } }
@@ -182,7 +183,7 @@ class DetailsLiveLocalStateTest {
 			assertEquals(0, first.reloads.get())
 			assertEquals(0, second.reloads.get())
 		} finally {
-			chapterPersonalRepository.set(manga, key, null, null)
+			chapterPersonalRepository.set(manga, key, null, null, BookmarkAccess.normal)
 		}
 	}
 

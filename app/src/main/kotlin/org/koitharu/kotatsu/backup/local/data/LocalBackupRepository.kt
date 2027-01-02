@@ -1,5 +1,8 @@
 package org.koitharu.kotatsu.backup.local.data
 
+import org.koitharu.kotatsu.backup.local.data.model.ReadingNoteBackup
+import org.koitharu.kotatsu.bookmarks.domain.BookmarkAccess
+
 import android.content.Context
 import android.util.JsonReader
 import android.util.JsonToken
@@ -148,7 +151,9 @@ class LocalBackupRepository @Inject constructor(
 		progress: FlowCollector<Progress>?,
 		sections: Set<BackupSection> = BackupSection.entries.toSet(),
 		exportLegacyJourney: (() -> Boolean)? = null,
+		privateNotesAccess: BookmarkAccess? = null,
 	): Boolean {
+		privateNotesAccess?.requirePrivateNoteExport()
 		require(BackupSection.FAVOURITES !in sections || BackupSection.CATEGORIES in sections) {
 			"Favourites backup requires Categories so category-to-manga identity can be remapped safely"
 		}
@@ -182,7 +187,7 @@ class LocalBackupRepository @Inject constructor(
 					// A tiny Miyorare-only metadata entry immediately after INDEX lets the restore dialog
 					// discover Private availability without walking/decompressing a very large library ZIP.
 					// Older backups do not have this marker and are still supported by a full entry scan.
-					output.writeMiyorareMetadata(includePrivateFavourites)
+					output.writeMiyorareMetadata(includePrivateFavourites || privateNotesAccess != null)
 				}
 
 				BackupSection.HISTORY -> output.writeJsonArray(
@@ -306,7 +311,22 @@ class LocalBackupRepository @Inject constructor(
 				FavouriteSpace.PRIVATE to exportedPrivateMangaIds,
 			),
 		)
+		if (BackupSection.CHAPTERS in sections) {
+			output.putNextEntry(ZipEntry(NORMAL_NOTES_ENTRY))
+			output.writeJsonArrayPayload(database.getReadingNotesDao().normalSnapshot().asFlow().map(::ReadingNoteBackup), serializer())
+			output.closeEntry()
+		}
+		if (privateNotesAccess != null) {
+			privateNotesAccess.requirePrivateNoteExport()
+			val notes = database.getReadingNotesDao().snapshotForBackup(privateNotesAccess.id)
+			privateNotesAccess.requirePrivateNoteExport()
+			output.putNextEntry(ZipEntry(PRIVATE_NOTES_ENTRY))
+			output.writeJsonArrayPayload(notes.asFlow().onEach { privateNotesAccess.requirePrivateNoteExport() }.map(::ReadingNoteBackup), serializer())
+			privateNotesAccess.requirePrivateNoteExport()
+			output.closeEntry()
+		}
 		progress?.emit(commonProgress)
+		privateNotesAccess?.requirePrivateNoteExport()
 		return skipped
 	}
 
@@ -367,6 +387,8 @@ class LocalBackupRepository @Inject constructor(
 		var entry = input.nextEntry
 		var result = CompositeResult.EMPTY
 		var privateFavouritesEntrySeen = false
+		var privateNotesEntrySeen = false
+		var normalNotesEntrySeen = false
 		var downloadPathHints = emptyList<DownloadPathHintBackup>()
 		val restoredMangaIds = HashSet<Long>()
 		val restoredLinks = HashMap<Long, MutableSet<RestoredLink>>()
@@ -424,6 +446,30 @@ class LocalBackupRepository @Inject constructor(
 					privateFavouritesEntrySeen = true
 					result += restorePrivateFavourites(input, privateChange, diagnostics, privateProgress)
 					privateProgress?.invoke(PrivateRestoreProgress(PrivateRestoreStage.READING_ARCHIVE))
+				}
+				input.closeEntry()
+				entry = input.nextEntry
+				continue
+			}
+			if (entry.name.equals(PRIVATE_NOTES_ENTRY, ignoreCase = true)) {
+				if (privateChange != null) {
+					if (privateNotesEntrySeen) {
+						return result + CompositeResult.failure(IllegalArgumentException("Duplicate Private notes payload"))
+					}
+					privateNotesEntrySeen = true
+					result += restoreScopedNotes(input, FavouriteSpace.PRIVATE, diagnostics, privateChange)
+				}
+				input.closeEntry()
+				entry = input.nextEntry
+				continue
+			}
+			if (entry.name.equals(NORMAL_NOTES_ENTRY, ignoreCase = true)) {
+				if (BackupSection.CHAPTERS in sections) {
+					if (normalNotesEntrySeen) {
+						return result + CompositeResult.failure(IllegalArgumentException("Duplicate Normal notes payload"))
+					}
+					normalNotesEntrySeen = true
+					result += restoreScopedNotes(input, FavouriteSpace.NORMAL, diagnostics, null)
 				}
 				input.closeEntry()
 				entry = input.nextEntry
@@ -574,7 +620,19 @@ class LocalBackupRepository @Inject constructor(
 								item.manga.id,
 								item.chapters.map { chapter -> chapter.toEntity().copy(mangaId = item.manga.id) },
 							)
-							annotations.forEach { getChapterPersonalDao().upsert(it) }
+							val notes = getReadingNotesDao()
+							for (annotation in annotations) {
+								val id = annotation.mangaId
+								val source = annotation.source
+								val url = annotation.url
+								annotation.note?.let {
+									notes.restore(org.koitharu.kotatsu.details.data.ReadingNoteEntity(id, source, url, 0, it, 0, 0))
+								}
+								val note = notes.find(id, source, url, 0)?.text
+								if (annotation.rating != null || note != null) {
+									getChapterPersonalDao().upsert(annotation.copy(note = note))
+								}
+							}
 						}
 
 					BackupSection.FEED -> restoreFeed(
@@ -604,7 +662,7 @@ class LocalBackupRepository @Inject constructor(
 		}
 		if (privateChange != null) {
 			privateChange.requireRestoreAccess()
-			if (!privateFavouritesEntrySeen) {
+			if (!privateFavouritesEntrySeen && !privateNotesEntrySeen) {
 				return CompositeResult.failure(IllegalStateException("Private favourites payload is missing from this backup"))
 			}
 			if (!result.isAllSuccess) return result
@@ -831,7 +889,9 @@ class LocalBackupRepository @Inject constructor(
 			}
 			for (favourite in batch) {
 				emit(PrivateFavouriteItemBackup(favourite).copy(
-					personalMetadata = personalByManga[favourite.manga.id].orEmpty().map(::ChapterPersonalBackup),
+					personalMetadata = personalByManga[favourite.manga.id].orEmpty().mapNotNull { row ->
+						row.rating?.let { ChapterPersonalBackup(row.source, row.url, rating = it) }
+					},
 				))
 			}
 			batch.clear()
@@ -1101,12 +1161,21 @@ class LocalBackupRepository @Inject constructor(
 						privateDao.upsert(
 							item.toEntity().copy(mangaId = item.manga.id, categoryId = categoryId),
 						)
+						if (item.personalMetadata.any { !it.note.isNullOrBlank() }) {
+							// The legacy wrapper proves membership, not the owner of the note text.
+							diagnostics.skippedPersonalData = true
+						}
 						if (item.personalMetadata.isNotEmpty() && (item.manga.id in normal || item.manga.id in unownedNotes)) {
 							diagnostics.skippedPersonalData = true
 							continue
 						}
+						val annotations = database.getChapterPersonalDao()
 						item.personalMetadata.forEach { annotation ->
-							database.getChapterPersonalDao().upsert(annotation.toEntity(item.manga.id))
+							if (annotation.rating != null) {
+								val rating = annotation.copy(note = null).toEntity(item.manga.id)
+								val current = annotations.find(rating.mangaId, rating.source, rating.url)
+								annotations.upsert(rating.copy(note = current?.note))
+							}
 						}
 					}
 					change.requireRestoreAccess()
@@ -1303,8 +1372,10 @@ class LocalBackupRepository @Inject constructor(
 				val personalByManga = database.getChapterPersonalDao().findForNormalBackup(ids).groupBy { it.mangaId }
 				items.map { item ->
 					val chapters = chaptersByManga[item.manga.id].orEmpty()
-					val annotations = personalByManga[item.manga.id].orEmpty()
-					MangaWithChaptersBackup(MangaBackup(item), chapters.map(::ChapterBackup), annotations.map(::ChapterPersonalBackup))
+					val annotations = personalByManga[item.manga.id].orEmpty().mapNotNull { row ->
+						row.rating?.let { ChapterPersonalBackup(row.source, row.url, rating = it) }
+					}
+					MangaWithChaptersBackup(MangaBackup(item), chapters.map(::ChapterBackup), annotations)
 				}
 			}
 			if (page.isEmpty()) break
@@ -1479,6 +1550,41 @@ class LocalBackupRepository @Inject constructor(
 		}
 		endArray()
 		if (batch.isNotEmpty()) onBatch(batch)
+	}
+
+	private suspend fun restoreScopedNotes(
+		input: InputStream,
+		space: FavouriteSpace,
+		diagnostics: RestoreDiagnostics,
+		change: PrivateFavouritesSecurityStore.Change?,
+	): CompositeResult {
+		check((space == FavouriteSpace.PRIVATE) == (change != null))
+		var count = 0
+		try {
+			val reader = JsonReader(InputStreamReader(input, Charsets.UTF_8))
+			reader.readJsonArrayBatches(serializer<ReadingNoteBackup>()) { batch ->
+				change?.requireRestoreAccess()
+				diagnostics.writeState.markWriteAttempt()
+				database.withTransaction {
+					change?.requireRestoreAccess()
+					for (entry in batch) {
+						val row = entry.toEntity(space.dbValue)
+						if (space == FavouriteSpace.NORMAL && database.getMangaDao().blocksPersonalData(row.mangaId)) {
+							diagnostics.skippedPersonalData = true
+						} else database.getReadingNotesDao().restore(row)
+					}
+					change?.requireRestoreAccess()
+				}
+				count += batch.size
+				diagnostics.writeState.markDatabaseCommitted()
+			}
+		} catch (cancel: CancellationException) {
+			throw cancel
+		} catch (_: Exception) {
+			// JSON diagnostics may include the raw note text.
+			return CompositeResult.failure(IllegalArgumentException("Invalid reading notes backup section"))
+		}
+		return CompositeResult.success(count)
 	}
 
 	private fun JsonReader.readCurrentJsonValue(): String {
@@ -1877,6 +1983,8 @@ class LocalBackupRepository @Inject constructor(
 		internal const val READER_ACHIEVEMENTS_ENTRY = "reader_journey_achievements"
 		internal const val CATEGORY_SETS_ENTRY = "category_sets"
 		internal const val PRIVATE_FAVOURITES_ENTRY = "private_favourites"
+		internal const val PRIVATE_NOTES_ENTRY = "private_reading_notes_v2"
+		internal const val NORMAL_NOTES_ENTRY = "normal_reading_notes_v2"
 		internal const val DOWNLOAD_PATHS_ENTRY = "download_paths"
 		private const val BACKUP_DB_BATCH_SIZE = 256
 		private const val RESTORE_DB_BATCH_SIZE = 256

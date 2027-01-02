@@ -70,10 +70,14 @@ class SimpleMigrationTransfer @Inject constructor(
                         database.getPrivateFavouritesDao().isPrivateOnly(newId)
                     ) throw MigrateUseCase.SourceChangedException()
                     database.requireMigratableHistory(oldId, newId)
+                    val notesPreserved = database.moveScopedNotes(
+                        oldManga, newManga, targets.mapValues { it.value.id },
+                        org.koitharu.kotatsu.bookmarks.domain.BookmarkAccess.normal, copy = true, preserveUnmatched = true,
+                    )
                     val corePreserved = transferCore(oldManga, newManga, targets)
                     val optionalPreserved = transferOptional(oldManga, newManga, targets)
                     val additionalPreserved = preservesAdditionalState(oldId)
-                    val needsPreservation = corePreserved || optionalPreserved || additionalPreserved || preserved
+                    val needsPreservation = corePreserved || optionalPreserved || additionalPreserved || preserved || notesPreserved
                     // The marker is an atomic commit checkpoint for both complete and
                     // partial transfers. The flag keeps their durable result distinct.
                     database.getMangaDao().markPreservedSource(oldId, newId, needsPreservation)

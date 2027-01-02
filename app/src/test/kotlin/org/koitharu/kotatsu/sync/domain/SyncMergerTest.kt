@@ -28,6 +28,29 @@ import org.koitharu.kotatsu.sync.data.model.SyncTrack
 class SyncMergerTest {
 
 	@Test
+	fun normalNotesConvergeWithoutPublishingPrivateTextAndDeletionWinsATie() {
+		val initial = org.koitharu.kotatsu.backup.local.data.model.ReadingNoteBackup(
+			MANGA_ID, "", "", 0, "Initial", 1, 10,
+		)
+		val deletion = initial.copy(text = null)
+		val updated = initial.copy(text = "Updated", updatedAt = 11)
+		val secret = initial.copy(space = 1, text = "PRIVATE_NOTE_SENTINEL", updatedAt = 99)
+		val a = SyncSnapshot(normalNotes = listOf(initial, secret))
+		val b = SyncSnapshot(normalNotes = listOf(deletion))
+		for (order in listOf(listOf(a, b), listOf(b, a))) {
+			val snapshot = checkNotNull(SyncMerger.combine(order))
+			assertEquals(listOf(deletion), snapshot.normalNotes)
+			val reimported = checkNotNull(SyncMerger.combine(order + SyncSnapshot(normalNotes = listOf(updated))))
+			assertEquals(listOf(updated), reimported.normalNotes)
+			assertFalse(Json.encodeDrivePayload(a, emptySet()).decodeToString().contains("PRIVATE_NOTE_SENTINEL"))
+			assertTrue(reimported.scrubPrivateOnly(setOf(MANGA_ID)).normalNotes.isEmpty())
+			assertEquals(8, snapshot.withNoteWireVersion().schemaVersion)
+			assertEquals(7, SyncSnapshot().withNoteWireVersion().schemaVersion)
+			assertTrue(a.copy(schemaVersion = 7).canReplace())
+		}
+	}
+
+	@Test
 	fun concurrentBookmarkEditsConvergeInEitherOrderWithoutPromotingSwipe() {
 		fun mark(label: String?, origin: String = "READER", time: Long = 12) = BookmarkBackup(
 			manga(), listOf(BookmarkBackup.Item(MANGA_ID, 7, 2, 1, 41, "", 3, .5f, label, origin, updatedAt = time)),

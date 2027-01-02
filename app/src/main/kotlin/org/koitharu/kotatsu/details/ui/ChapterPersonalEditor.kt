@@ -17,6 +17,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -32,19 +33,24 @@ import org.koitharu.kotatsu.details.ui.model.ChapterListItem
 internal fun ChapterPersonalEditor(
 	item: ChapterListItem,
 	saving: Boolean,
+	privateSpace: Boolean,
+	notesAllowed: Boolean,
 	onDismiss: () -> Unit,
 	onSave: (Int?, String?) -> Unit,
 ) {
 	val key = item.personalKey
 	var rating by rememberSaveable(key.source, key.url) { mutableStateOf(item.personalMetadata.rating) }
-	var note by rememberSaveable(key.source, key.url) { mutableStateOf(item.personalMetadata.note.orEmpty()) }
+	var note by if (privateSpace) {
+		remember(key) { mutableStateOf(item.personalMetadata.note.orEmpty()) }
+	} else {
+		rememberSaveable(key.source, key.url) { mutableStateOf(item.personalMetadata.note.orEmpty()) }
+	}
 	AlertDialog(
 		onDismissRequest = { if (!saving) onDismiss() },
 		title = { Text(stringResource(R.string.chapter_personal_edit)) },
 		text = {
 			Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
 				Text(item.getTitle(LocalContext.current.resources), style = MaterialTheme.typography.bodyMedium)
-				Text(stringResource(R.string.chapter_personal_local_only), style = MaterialTheme.typography.bodySmall)
 				Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
 					for (star in 1..5) {
 						IconButton(onClick = { rating = star }, enabled = !saving, modifier = Modifier.weight(1f)) {
@@ -62,18 +68,20 @@ internal fun ChapterPersonalEditor(
 				TextButton(onClick = { rating = null }, enabled = !saving && rating != null) {
 					Text(stringResource(R.string.chapter_personal_clear_rating))
 				}
-				OutlinedTextField(
-					value = note,
-					onValueChange = { if (it.length <= ChapterPersonalMetadata.MAX_NOTE_LENGTH) note = it },
-					label = { Text(stringResource(R.string.chapter_personal_note)) },
-					supportingText = { Text("${note.length}/${ChapterPersonalMetadata.MAX_NOTE_LENGTH}") },
-					minLines = 2,
-					maxLines = 4,
-					enabled = !saving,
-					modifier = Modifier.fillMaxWidth(),
-				)
-				TextButton(onClick = { note = "" }, enabled = !saving && note.isNotEmpty()) {
-					Text(stringResource(R.string.chapter_personal_clear_note))
+				if (notesAllowed) {
+					OutlinedTextField(
+						value = note,
+						onValueChange = { if (it.length <= ChapterPersonalMetadata.MAX_NOTE_LENGTH) note = it },
+						label = { Text(stringResource(R.string.chapter_personal_note)) },
+						supportingText = { Text("${note.length}/${ChapterPersonalMetadata.MAX_NOTE_LENGTH}") },
+						minLines = 2,
+						maxLines = 4,
+						enabled = !saving,
+						modifier = Modifier.fillMaxWidth(),
+					)
+					TextButton(onClick = { note = "" }, enabled = !saving && note.isNotEmpty()) {
+						Text(stringResource(R.string.chapter_personal_clear_note))
+					}
 				}
 			}
 		},

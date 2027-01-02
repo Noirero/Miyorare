@@ -1,5 +1,7 @@
 package org.koitharu.kotatsu.sync.domain
 
+import org.koitharu.kotatsu.backup.local.data.model.validNormalNote
+
 import kotlinx.serialization.json.Json
 import org.koitharu.kotatsu.backup.local.data.normalAppSettings
 import org.koitharu.kotatsu.core.prefs.CHAPTER_READ_PREFIX
@@ -35,8 +37,8 @@ internal fun SyncSnapshot.resolveHistoryDeletions(cutoff: Long = 0L, redact: Set
 }
 
 internal fun SyncSnapshot.normalFeedOnly(blocked: Set<Long> = emptySet()): SyncSnapshot {
-	val logs = feed.filter { schemaVersion == SyncSnapshot.SCHEMA_VERSION && it.isNormal() && it.mangaId !in blocked }
-	val counters = tracks.filter { schemaVersion == SyncSnapshot.SCHEMA_VERSION && it.isNormal() && it.mangaId !in blocked }
+	val logs = feed.filter { schemaVersion >= SyncSnapshot.FEED_SCHEMA_VERSION && it.isNormal() && it.mangaId !in blocked }
+	val counters = tracks.filter { schemaVersion >= SyncSnapshot.FEED_SCHEMA_VERSION && it.isNormal() && it.mangaId !in blocked }
 	return if (logs.size == feed.size && counters.size == tracks.size) this else copy(feed = logs, tracks = counters)
 }
 
@@ -101,10 +103,13 @@ internal fun SyncSnapshot.normalPersonalOnly(blocked: Set<Long>, onSkip: () -> U
 		group.manga.id in blocked || group.bookmarks.any { it.space != 0 || it.mangaId != group.manga.id }
 	}
 	val removed = normalBookmarkDeletions.filterKeys { it !in blocked }
+	val notes = normalNotes.filter { it.mangaId !in blocked && it.validNormalNote() }
 	val links = scrobblings.filterNot { it.mangaId in blocked }
-	if (removed.size == normalBookmarkDeletions.size && marks.size == bookmarks.size && links.size == scrobblings.size) return this
+	if (removed.size == normalBookmarkDeletions.size && marks.size == bookmarks.size &&
+		links.size == scrobblings.size && notes.size == normalNotes.size
+	) return this
 	onSkip()
-	return copy(bookmarks = marks, normalBookmarkDeletions = removed, scrobblings = links)
+	return copy(bookmarks = marks, normalBookmarkDeletions = removed, scrobblings = links, normalNotes = notes)
 }
 
 internal fun SyncSnapshot.forDrive(): SyncSnapshot {
@@ -136,5 +141,12 @@ internal fun Json.encodeDrivePayload(
 	onSkip: () -> Unit = {},
 ): ByteArray = encodeToString(
 	SyncSnapshot.serializer(),
-	snapshot.normalFeedOnly(privateOnly).scrubPrivateOnly(privateOnly, privateCache, personalBlocked, onSkip).forDrive(),
+	snapshot.normalFeedOnly(privateOnly).scrubPrivateOnly(privateOnly, privateCache, personalBlocked, onSkip)
+		.forDrive().withNoteWireVersion(),
 ).encodeToByteArray()
+
+/** Keep sending a schema the previous client knows until notes (including deletions) are in use. */
+internal fun SyncSnapshot.withNoteWireVersion(): SyncSnapshot {
+	val version = if (normalNotes.isEmpty()) SyncSnapshot.FEED_SCHEMA_VERSION else SyncSnapshot.NOTES_SCHEMA_VERSION
+	return if (schemaVersion == version) this else copy(schemaVersion = version)
+}

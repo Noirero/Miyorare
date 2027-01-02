@@ -77,6 +77,7 @@ class LocalFavouritesListViewModel @Inject constructor(
 	internal val favouriteSpace = FavouriteSpace.fromArgument(
 		savedStateHandle[EXTRA_FAVOURITE_SPACE] ?: FavouriteSpace.NORMAL.dbValue,
 	)
+	private val noteAccess = searchMatcher.access(favouriteSpace)
 	private val pinnedPreferenceId = if (favouriteSpace == FavouriteSpace.PRIVATE) {
 		LOCAL_FAVOURITES_CATEGORY_ID xor PRIVATE_LOCAL_PIN_NAMESPACE
 	} else {
@@ -141,7 +142,7 @@ class LocalFavouritesListViewModel @Inject constructor(
 		val (filter, hideNsfw) = visibility
 		val (pinned, pageLimit) = paging
 		val matching = items.visibleLocalItems(filter, hideNsfw)
-		val searched = searchMatcher.filter(matching, query)
+		val searched = searchMatcher.filter(matching, query, noteAccess)
 		val pinnedSet = pinned.toHashSet()
 		val ordered = if (pinnedSet.isEmpty()) {
 			searched

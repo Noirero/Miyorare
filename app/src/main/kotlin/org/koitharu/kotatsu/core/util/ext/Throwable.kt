@@ -99,6 +99,8 @@ private fun Throwable.getDisplayMessageOrNull(resources: Resources): String? = w
     is AccessDeniedException -> resources.getString(R.string.no_access_to_file)
     is NonFileUriException -> resources.getString(R.string.error_non_file_uri)
     is org.koitharu.kotatsu.alternatives.domain.BookmarkMigrationException -> resources.getString(R.string.bookmark_migration_blocked)
+    is org.koitharu.kotatsu.alternatives.domain.ReadingNoteMigrationException -> resources.getString(R.string.note_migration_blocked)
+    is org.koitharu.kotatsu.backup.local.data.PrivateNoteExportExpired -> resources.getString(R.string.backup_private_notes_expired)
     is EmptyHistoryException -> resources.getString(R.string.history_is_empty)
     is EmptyMangaException -> reason?.let { resources.getString(it.msgResId) } ?: cause?.getDisplayMessage(resources)
     is ProxyConfigException -> resources.getString(R.string.invalid_proxy_configuration)

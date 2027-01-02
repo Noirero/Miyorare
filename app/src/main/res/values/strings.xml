@@ -1700,4 +1700,12 @@
     <string name="favourites_shelf_save_failed">Could not save the shelf filter. The previous filter is still active.</string>
 	<string name="bookmark_migration_blocked">Migration stopped. Reopen the title in its original space and check for missing chapters or conflicting bookmarks.</string>
 	<string name="bookmark_migration_unscoped">Some titles were left unchanged because their reading space could not be verified.</string>
+	<string name="note_space_expired">Reopen the title in its reading space before editing the note.</string>
+	<string name="reading_note_title">Note</string>
+	<string name="note_migration_blocked">Migration stopped because a note could not be matched to the destination safely.</string>
+	<string name="backup_private_notes_choice">Choose whether this backup file will contain Private notes.</string>
+	<string name="backup_without_private_notes">Without Private notes</string>
+	<string name="backup_include_private_notes">Include Private notes</string>
+	<string name="backup_private_notes_expired">Backup cancelled because the Private session is no longer active. Open Private and try again.</string>
+	<string name="sync_content_notes">Normal reading notes</string>
 </resources>

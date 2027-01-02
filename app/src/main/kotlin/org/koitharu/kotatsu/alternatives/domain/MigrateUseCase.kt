@@ -105,6 +105,14 @@ class MigrateUseCase @Inject constructor(
 			losslessMigrationTransfer.readOverrides(oldDetails, newDetails)
 		} else emptyList()
 		origin.requireMigrationAccess()
+		if (origin.space == FavouriteSpace.NORMAL) {
+			val notes = database.getReadingNotesDao()
+			val source = notes.find(oldDetails.id, "", "", origin.id)
+			val target = notes.find(newDetails.id, "", "", origin.id)
+			val sourceText = if (source == null) mangaNotesRepository.get(oldDetails.id) else source.text
+			val targetText = if (target == null) mangaNotesRepository.get(newDetails.id) else target.text
+			if (sourceText != null && targetText != null && sourceText != targetText) throw ReadingNoteMigrationException()
+		}
 		if (lossless) mangaDataRepository.storeManga(newDetails, replaceExisting = true)
 
 		var preparedReaderProfile = false
@@ -117,7 +125,9 @@ class MigrateUseCase @Inject constructor(
 			// while keeping source copies intact. Every preparation is covered by the same rollback boundary,
 			// so a later preparation failure cannot leave a half-owned destination copy behind.
 			preparedReaderProfile = mangaReaderProfileStore.prepareMove(oldDetails.id, newDetails.id)
-			preparedNote = mangaNotesRepository.prepareMove(oldDetails.id, newDetails.id)
+			preparedNote = origin.space == FavouriteSpace.NORMAL &&
+				database.getReadingNotesDao().find(oldDetails.id, "", "", origin.id) == null &&
+				mangaNotesRepository.prepareMove(oldDetails.id, newDetails.id)
 			preparedReadOverrides = losslessPlan?.let(losslessMigrationTransfer::prepareReadOverrides)
 				?: losslessMigrationTransfer.writeReadOverrides(newDetails.id, compatibleOverrides)
 			if (preparedReadOverrides || !losslessPlan?.readOverrides.isNullOrEmpty()) {
@@ -162,6 +172,7 @@ class MigrateUseCase @Inject constructor(
 					if (key.second > 0f) old.id to target.id else null
 				}.toMap()
 				database.getBookmarksDao().moveBookmarks(oldDetails.id, newDetails.id, origin, unambiguous)
+				database.moveScopedNotes(oldDetails, newDetails, unambiguous, origin)
 				val favoritesDao = database.getFavouritesDao()
 				val privateFavoritesDao = database.getPrivateFavouritesDao()
 				val oldFavourites = favoritesDao.findAllRaw(oldDetails.id)
@@ -209,6 +220,7 @@ class MigrateUseCase @Inject constructor(
 					oldManga = oldDetails,
 					newManga = newDetails,
 					chapterIds = mapChapterIds(oldDetails, newDetails),
+					moveNotes = origin.space == FavouriteSpace.NORMAL,
 				)
 
 				val historyDao = database.getHistoryDao()
@@ -280,7 +292,7 @@ class MigrateUseCase @Inject constructor(
 		// Notes/Profile/read/download-identity state. A crash during cleanup can leave a duplicate source
 		// copy, but not a missing destination copy; a later retry may safely finish that cleanup.
 		mangaReaderProfileStore.finishPreparedMove(oldDetails.id, newDetails.id)
-		mangaNotesRepository.finishPreparedMove(oldDetails.id, newDetails.id)
+		if (origin.space == FavouriteSpace.NORMAL) mangaNotesRepository.finishPreparedMove(oldDetails.id, newDetails.id)
 		losslessPlan?.let {
 			losslessMigrationTransfer.finishReadOverrides(it)
 			chapterReadOverridesMigrationStore.persistCurrent(oldDetails.id)

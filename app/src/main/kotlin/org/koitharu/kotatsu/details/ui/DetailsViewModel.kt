@@ -177,6 +177,7 @@ class DetailsViewModel @Inject constructor(
 	favouriteSpace = FavouriteSpace.fromArgument(
 		savedStateHandle.get<Int>(EXTRA_FAVOURITE_SPACE) ?: FavouriteSpace.NORMAL.dbValue,
 	),
+	chapterNotesAllowed = FavouriteSpace.entries.any { it.dbValue == savedStateHandle.get<Any>(EXTRA_FAVOURITE_SPACE) },
 	deleteLocalMangaUseCase = deleteLocalMangaUseCase,
 	localStorageChanges = localStorageChanges,
 	mangaDataRepository = mangaDataRepository,

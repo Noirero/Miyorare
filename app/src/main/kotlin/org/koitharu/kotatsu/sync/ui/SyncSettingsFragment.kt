@@ -483,6 +483,7 @@ private fun SyncContent.titleRes(): Int = when (this) {
 	SyncContent.FAVOURITES -> R.string.sync_content_favourites
 	SyncContent.HISTORY -> R.string.sync_content_history
 	SyncContent.BOOKMARKS -> R.string.sync_content_bookmarks
+	SyncContent.NOTES -> R.string.sync_content_notes
 	SyncContent.FEED -> R.string.sync_content_feed
 	SyncContent.TRACKING -> R.string.sync_content_tracking
 	SyncContent.STATS -> R.string.sync_content_stats

@@ -31,6 +31,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.core.view.updatePadding
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.room.withTransaction
 import androidx.lifecycle.repeatOnLifecycle
 import coil3.ImageLoader
 import com.google.android.material.snackbar.Snackbar
@@ -135,11 +136,13 @@ class DetailsExpressiveActivity :
 	private val predictionCalendarVisible = mutableStateOf(false)
 	private val chapterOptionsInitialTab = mutableStateOf(ChapterOptionsTab.FILTER)
 	private val notesPreferences by lazy { getSharedPreferences(NOTES_PREFERENCES, Context.MODE_PRIVATE) }
+	private var noteDialog: androidx.appcompat.app.AlertDialog? = null
 	private var isDarkTheme = false
 	private var pendingPrivateFavourite: Manga? = null
 	internal val pendingFavouriteSearch = PendingFavouriteSearch()
 
 	override fun onDestroy() {
+		noteDialog?.dismiss()
 		pendingFavouriteSearch.clear()
 		super.onDestroy()
 	}
@@ -237,7 +240,7 @@ class DetailsExpressiveActivity :
 			}
 		}
 		super.onCreate(savedInstanceState)
-		// Schedule the fresh lookup before loadNote() initializes the ViewModel or the view is inflated.
+		// Schedule the fresh lookup before opening the note or inflating the view.
 		val membershipState = privateContentStateFlow
 		if (savedInstanceState == null && viewModel.favouriteSpace == FavouriteSpace.NORMAL) {
 			applyNavigationTransition(opening = true)
@@ -251,7 +254,17 @@ class DetailsExpressiveActivity :
 		if (settings.miyorareDesignStyle == MiyorareDesignStyle.MODERN) {
 			visualEffectPreferences.level.observe(this, ::applyModernDetailsBackground)
 		}
-		mangaNote.value = loadNote()
+		val noteSpace = viewModel.migrationSpace
+		if (noteSpace != null) {
+			val access = viewModel.bookmarkAccess
+			lifecycleScope.launch {
+				access.observe(database.getReadingNotesDao().observeTitle(viewModel.mangaId, access.id), null)
+					.collect { row ->
+						mangaNote.value = if (row == null && access.space == FavouriteSpace.NORMAL) loadNote() else row?.text
+						if (!access.valid()) noteDialog?.dismiss()
+					}
+			}
+		}
 		val styleState = setupContent(membershipState)
 		setupSwipeRefresh()
 
@@ -753,6 +766,8 @@ class DetailsExpressiveActivity :
 					ChapterPersonalEditor(
 						item = item,
 						saving = personalSaving,
+						privateSpace = viewModel.bookmarkAccess.space == FavouriteSpace.PRIVATE,
+						notesAllowed = viewModel.chapterNotesAllowed,
 						onDismiss = viewModel::dismissChapterPersonalEditor,
 						onSave = viewModel::saveChapterPersonal,
 					)
@@ -889,11 +904,30 @@ class DetailsExpressiveActivity :
 		?.takeIf { it.isNotEmpty() }
 
 	private fun saveNote(value: String?) {
+		val space = viewModel.migrationSpace
+		if (space == null) {
+			Toast.makeText(this, R.string.note_space_expired, Toast.LENGTH_SHORT).show()
+			return
+		}
 		val note = value?.trim()?.takeIf { it.isNotEmpty() }
-		notesPreferences.edit().apply {
-			if (note == null) remove(viewModel.mangaId.toString()) else putString(viewModel.mangaId.toString(), note)
-		}.apply()
-		mangaNote.value = note
+		val access = viewModel.bookmarkAccess
+		val id = viewModel.mangaId
+		lifecycleScope.launch {
+			try {
+				database.withTransaction {
+					access.checkActive()
+					val notes = database.getReadingNotesDao()
+					if (space == FavouriteSpace.NORMAL && notes.find(id, "", "", access.id) == null) {
+						loadNote()?.let { notes.restore(org.koitharu.kotatsu.details.data.ReadingNoteEntity(id, "", "", access.id, it, 0, 0)) }
+					}
+					notes.edit(id, "", "", access.id, note)
+					access.checkActive()
+				}
+			} catch (e: kotlinx.coroutines.CancellationException) {
+				if (access.valid()) throw e
+				Toast.makeText(this@DetailsExpressiveActivity, R.string.note_space_expired, Toast.LENGTH_SHORT).show()
+			}
+		}
 	}
 
 	private fun showChapterRenameDialog(item: ChapterListItem) {
@@ -925,6 +959,10 @@ class DetailsExpressiveActivity :
 	}
 
 	private fun showNoteDialog() {
+		if (viewModel.migrationSpace == null) {
+			Toast.makeText(this, R.string.note_space_expired, Toast.LENGTH_SHORT).show()
+			return
+		}
 		val input = EditText(this).apply {
 			setText(mangaNote.value.orEmpty())
 			setSelection(text.length)
@@ -937,7 +975,7 @@ class DetailsExpressiveActivity :
 			setHorizontallyScrolling(false)
 		}
 		val dialog = buildAlertDialog(this) {
-			setTitle("Note")
+			setTitle(R.string.reading_note_title)
 			setView(input)
 			setPositiveButton(android.R.string.ok) { _, _ -> saveNote(input.text?.toString()) }
 			setNegativeButton(android.R.string.cancel, null)
@@ -946,6 +984,8 @@ class DetailsExpressiveActivity :
 			}
 		}
 		dialog.show()
+		noteDialog = dialog
+		dialog.setOnDismissListener { if (noteDialog === dialog) noteDialog = null }
 		input.requestFocus()
 		dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
 	}

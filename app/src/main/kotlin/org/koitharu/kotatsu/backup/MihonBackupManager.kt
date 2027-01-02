@@ -1,5 +1,7 @@
 package org.koitharu.kotatsu.backup
 
+import org.koitharu.kotatsu.details.data.ReadingNoteEntity
+
 import org.koitharu.kotatsu.bookmarks.domain.BookmarkAccess
 import android.content.Context
 import android.net.Uri
@@ -977,23 +979,30 @@ class MihonBackupManager @Inject constructor(
 
       if (target == MihonRestoreTarget.PRIVATE) {
         for (item in pending) {
-          if (item.bookmarks.isEmpty()) continue
+          if (item.bookmarks.isEmpty() && item.note == null) continue
           if (access == null || !access.valid()) {
             accumulator.skippedPersonalData = true
             continue
           }
           db.getBookmarksDao().importChapterMarks(item.bookmarks, access.id)
+          item.note?.let { db.getReadingNotesDao().restore(ReadingNoteEntity(item.manga.id, "", "", access.id, it, 0, 0)) }
           access.checkActive()
         }
       }
-      // Notes and tracking links still have no Private namespace.
+      // Tracking links still have no Private namespace.
       if (target == MihonRestoreTarget.NORMAL) pending.forEach { item ->
         if (item.note == null && item.bookmarks.isEmpty() && item.scrobblings.isEmpty()) return@forEach
         if (mangaDao.blocksPersonalData(item.manga.id)) {
           accumulator.skippedPersonalData = true
           return@forEach
         }
-        item.note?.let { notesToApply[item.manga.id] = it }
+        item.note?.let {
+          val notes = db.getReadingNotesDao()
+          if (notes.find(item.manga.id, "", "", 0) == null) {
+            notes.restore(ReadingNoteEntity(item.manga.id, "", "", 0, it, 0, 0))
+            notesToApply[item.manga.id] = it
+          }
+        }
         if (item.bookmarks.isNotEmpty()) {
           db.getBookmarksDao().importChapterMarks(item.bookmarks, FavouriteSpace.NORMAL.dbValue)
         }

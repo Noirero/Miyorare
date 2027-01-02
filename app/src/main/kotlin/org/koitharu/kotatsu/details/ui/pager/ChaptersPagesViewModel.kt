@@ -106,6 +106,7 @@ abstract class ChaptersPagesViewModel(
 	protected val chapterProgressRepository: ChapterProgressRepository,
     private val localContentReader: LocalContentReader,
 	private val chapterListOptionsStore: ChapterListOptionsStore? = null,
+	val chapterNotesAllowed: Boolean = true,
 ) : BaseViewModel() {
 
 	val bookmarkAccess = bookmarksRepository.access(favouriteSpace)
@@ -117,12 +118,21 @@ abstract class ChaptersPagesViewModel(
 	private var chapterPersonalLoadJob: Job? = null
 	private var chapterPersonalMangaId: Long? = null
 
+	init {
+		if (favouriteSpace == FavouriteSpace.PRIVATE) launchJob {
+			bookmarkAccess.observe(flowOf(true), false).first { !it }
+			chapterPersonalLoadJob?.cancel()
+			chapterPersonalEditor.value = null
+			chapterPersonalMangaId = null
+		}
+	}
+
 	fun editChapterPersonal(item: ChapterListItem) {
 		if (isSavingChapterPersonal.value || item.personalKey.source.isBlank() || item.personalKey.url.isBlank()) return
 		val mangaId = mangaDetails.value?.id ?: return
 		chapterPersonalLoadJob?.cancel()
 		chapterPersonalLoadJob = launchJob {
-			val metadata = chapterPersonalRepository.get(mangaId, item.personalKey)
+			val metadata = chapterPersonalRepository.get(mangaId, item.personalKey, bookmarkAccess, chapterNotesAllowed)
 			if (mangaDetails.value?.id != mangaId) return@launchJob
 			chapterPersonalMangaId = mangaId
 			chapterPersonalEditor.value = item.copy(personalMetadata = metadata)
@@ -145,7 +155,11 @@ abstract class ChaptersPagesViewModel(
 		isSavingChapterPersonal.value = true
 		launchJob {
 			try {
-				chapterPersonalRepository.set(manga, item.personalKey, rating, note)
+				chapterPersonalRepository.set(
+					manga, item.personalKey, rating, note, bookmarkAccess,
+					ratingChanged = rating != item.personalMetadata.rating,
+					notesAllowed = chapterNotesAllowed,
+				)
 				chapterPersonalEditor.value = null
 				chapterPersonalMangaId = null
 			} finally {
@@ -350,7 +364,7 @@ abstract class ChaptersPagesViewModel(
 
 	private val chapterPersonalMetadata = mangaDetails.map { it?.id }.distinctUntilChanged()
 		.flatMapLatest { id ->
-			if (id != null) chapterPersonalRepository.observe(id)
+			if (id != null) chapterPersonalRepository.observe(id, bookmarkAccess, chapterNotesAllowed)
 			else flowOf(emptyMap())
 		}.withErrorHandling()
 

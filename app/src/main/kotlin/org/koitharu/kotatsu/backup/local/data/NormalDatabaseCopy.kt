@@ -39,6 +39,7 @@ internal fun copyNormalRows(db: SupportSQLiteDatabase) {
 	copy("history", history)
 	copy("bookmarks", "$known AND space = 0 AND $bookmarkOwner")
 	copy("bookmark_deletions", "space = 0 AND $bookmarkOwner")
+	copy("reading_notes", "space = 0 AND $bookmarkOwner")
 	copy("chapters", "$known AND $chapterOwner")
 	db.execSQL("""UPDATE main.manga SET chapters_initialized = 0
 		WHERE chapters_initialized = 1

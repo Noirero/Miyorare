@@ -1,5 +1,8 @@
 package org.koitharu.kotatsu.sync.domain
 
+import org.koitharu.kotatsu.backup.local.data.model.ReadingNoteBackup
+import org.koitharu.kotatsu.backup.local.data.model.mergeNormalNotes
+
 import org.koitharu.kotatsu.bookmarks.data.BookmarkDeletion
 import android.content.Context
 import android.util.Log
@@ -167,6 +170,7 @@ class GoogleDriveSyncRepository @Inject constructor(
 			// Keep pre-isolation files intact. Only seed from them once, or their stale sections
 			// could resurrect deleted records every time another device syncs.
 			val active = decoded.filter { (file, snapshot) -> file.id !in partial && snapshot.canReplace() }
+				.sortedByDescending { it.second.schemaVersion }
 			val canonical = if (migratingStoredSnapshot) null else active.firstOrNull()?.first
 			val baseVersion = canonical?.version
 			val remotes = decoded.map { it.second }.readableSnapshots().map(::normalHistoryOnly)
@@ -218,7 +222,7 @@ class GoogleDriveSyncRepository @Inject constructor(
 			// Trim tombstones past the retention horizon from what we upload so the file can't grow
 			// without bound; local rows are GC'd to match just below.
 			val (isolated, cache, excluded) = database.driveExportOwners()
-			val upload = pruneTombstones(applied, now).scrubPrivateOnly(isolated, cache, excluded, onSkip)
+			val upload = pruneTombstones(applied, now).scrubPrivateOnly(isolated, cache, excluded, onSkip).withNoteWireVersion()
 
 			// Nothing to push (single readable file, byte-identical content)? Skip the upload entirely.
 			// A privacy scrub MUST force a write even if the sanitized in-memory snapshots are otherwise
@@ -231,7 +235,8 @@ class GoogleDriveSyncRepository @Inject constructor(
 			} else {
 				// Concurrency re-check immediately before writing: if the canonical file's version moved
 				// since we read it, another device wrote concurrently → re-merge before overwriting.
-				val carriesChanges = SyncContent.BOOKMARKS in enabled || upload.normalBookmarkDeletions.isNotEmpty() ||
+				val carriesChanges = SyncContent.NOTES in enabled || upload.normalNotes.isNotEmpty() ||
+					SyncContent.BOOKMARKS in enabled || upload.normalBookmarkDeletions.isNotEmpty() ||
 					upload.bookmarks.isNotEmpty() || SyncContent.HISTORY in enabled || upload.history.isNotEmpty() ||
 					upload.normalHistoryDeletions.isNotEmpty()
 				if (canonical != null && (carriesChanges || (baseVersion != null && attempt < MAX_CONFLICT_RETRIES))) {
@@ -305,7 +310,7 @@ class GoogleDriveSyncRepository @Inject constructor(
 			// A missing schema must not inherit the current default and become replaceable.
 			if (version == null || version <= 0) snapshot.copy(schemaVersion = 1) else snapshot
 		} catch (e: Exception) {
-			if (version == 6 || version == SyncSnapshot.SCHEMA_VERSION) {
+			if (version in setOf(6, SyncSnapshot.FEED_SCHEMA_VERSION, SyncSnapshot.NOTES_SCHEMA_VERSION)) {
 				json.recoverJourneyRows(text)?.let {
 					onPartial()
 					return it
@@ -453,6 +458,7 @@ class GoogleDriveSyncRepository @Inject constructor(
 			history = history,
 			normalHistoryDeletions = remote?.normalHistoryDeletions.orEmpty(),
 			bookmarks = bookmarks,
+			normalNotes = remote?.normalNotes.orEmpty(),
 			normalBookmarkDeletions = removed,
 			scrobblings = scrobblings,
 			tracks = tracks,
@@ -661,6 +667,21 @@ class GoogleDriveSyncRepository @Inject constructor(
 			for ((id, type) in typesToApply) contentTypeStore.setCategoryType(id, type)
 			applied
 		} else candidate
+		if (SyncContent.NOTES in enabled) {
+			merged = database.withTransaction {
+				val dao = database.getReadingNotesDao()
+				val blocked = database.getMangaDao().personalBlockedIds().toSet()
+				val safe = merged.normalPersonalOnly(blocked, onSkip)
+				val propagate = !syncSettings.isDeletionSyncDisabled
+				for (entry in safe.normalNotes) {
+					if (propagate || entry.text != null) dao.restore(entry.toEntity(0))
+				}
+				val notes = dao.normalSnapshot().map(::ReadingNoteBackup)
+				safe.copy(normalNotes = if (propagate) notes else {
+					mergeNormalNotes(notes.filter { it.text != null } + safe.normalNotes)
+				})
+			}
+		}
 		if (SyncContent.HISTORY in enabled) {
 			merged = merged.resolveHistoryDeletions()
 			merged = database.withTransaction {
@@ -793,7 +814,7 @@ class GoogleDriveSyncRepository @Inject constructor(
 
 	private suspend fun holdLegacyFeed(snapshot: SyncSnapshot) {
 		val dao = database.getTrackLogsDao()
-		val legacy = snapshot.schemaVersion < SyncSnapshot.SCHEMA_VERSION
+		val legacy = snapshot.schemaVersion < SyncSnapshot.FEED_SCHEMA_VERSION
 		snapshot.feed.forEachIndexed { i, row ->
 			if (legacy || !row.isNormal()) dao.hold(HeldFeedRow.archive("log", i, json.encodeToString(SyncFeedEntry.serializer(), row)))
 		}

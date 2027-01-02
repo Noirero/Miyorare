@@ -222,6 +222,14 @@ internal class LibraryGroupReaderNavigationController private constructor(
 internal fun SavedStateHandle.readerFavouriteSpace(): FavouriteSpace =
 	if (requiresPrivateReading()) FavouriteSpace.PRIVATE else FavouriteSpace.NORMAL
 
+internal fun SavedStateHandle.hasExplicitReaderNoteSpace(): Boolean {
+	val primary = get<Any>(EXTRA_FAVOURITE_SPACE)
+	val group = get<Any>(ReaderIntent.EXTRA_LIBRARY_GROUP_SPACE)
+	val expected = readerFavouriteSpace().dbValue
+	return (primary != null || group != null) &&
+		(primary == null || primary == expected) && (group == null || group == expected)
+}
+
 internal fun SavedStateHandle.requiresPrivateReading(): Boolean =
 	(get<Any>(EXTRA_FAVOURITE_SPACE) ?: FavouriteSpace.NORMAL.dbValue) != FavouriteSpace.NORMAL.dbValue ||
 		(get<Any>(ReaderIntent.EXTRA_LIBRARY_GROUP_SPACE) ?: FavouriteSpace.NORMAL.dbValue) != FavouriteSpace.NORMAL.dbValue

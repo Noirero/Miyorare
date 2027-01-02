@@ -1,5 +1,12 @@
 package org.koitharu.kotatsu.core.db
 
+import kotlinx.coroutines.async
+import kotlinx.coroutines.Dispatchers
+import org.koitharu.kotatsu.alternatives.domain.moveScopedNotes
+import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSession
+import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSecurityStore
+import androidx.lifecycle.ProcessLifecycleOwner
+import org.koitharu.kotatsu.bookmarks.domain.BookmarkAccess
 import android.os.SystemClock
 import android.content.Intent
 import android.content.ContextWrapper
@@ -980,8 +987,8 @@ class ChapterPersistenceRegressionTest {
 			val repository = org.koitharu.kotatsu.details.data.ChapterPersonalRepository(migrated)
 			val manga = SampleData.mangaDetails.copy(id = 901L)
 			val key = org.koitharu.kotatsu.details.data.ChapterPersonalKey.of(SampleData.chapter)
-			repository.set(manga, key, 5, "Peak chapter")
-			assertEquals(5, repository.get(manga.id, key).rating)
+			repository.set(manga, key, 5, "Peak chapter", BookmarkAccess.normal)
+			assertEquals(5, repository.get(manga.id, key, BookmarkAccess.normal).rating)
 		} finally { migrated.close() }
 		val reopened = Room.databaseBuilder(context, MangaDatabase::class.java, MIGRATION_DB_NAME).build()
 		try {
@@ -1000,32 +1007,100 @@ class ChapterPersistenceRegressionTest {
 		val otherSource = a.copy(source = "OTHER_SOURCE")
 		withDatabase { db ->
 			val repository = org.koitharu.kotatsu.details.data.ChapterPersonalRepository(db)
-			repository.set(manga, a, 5, "Peak chapter")
+			repository.set(manga, a, 5, "Peak chapter", BookmarkAccess.normal)
 			db.getChaptersDao().replaceAll(manga.id, checkNotNull(manga.chapters).reversed().withIndex().toEntities(manga.id))
 			db.getChaptersDao().gc(listOf(manga.id))
 			db.getMangaDao().cleanup(emptySet())
 			assertNotNull(db.getMangaDao().find(manga.id))
 			assertTrue(db.getChaptersDao().findAll(manga.id).isEmpty())
-			assertTrue(repository.get(manga.id, b).isEmpty)
-			assertTrue(repository.get(manga.id, otherSource).isEmpty)
-			assertTrue(repository.get(903L, a).isEmpty)
-			repository.set(manga.copy(id = 903L), a, 1, "Other manga")
-			assertEquals(5, repository.get(manga.id, a).rating)
+			assertTrue(repository.get(manga.id, b, BookmarkAccess.normal).isEmpty)
+			assertTrue(repository.get(manga.id, otherSource, BookmarkAccess.normal).isEmpty)
+			assertTrue(repository.get(903L, a, BookmarkAccess.normal).isEmpty)
+			repository.set(manga.copy(id = 903L), a, 1, "Other manga", BookmarkAccess.normal)
+			assertEquals(5, repository.get(manga.id, a, BookmarkAccess.normal).rating)
 		}
 		withDatabase { db ->
 			val repository = org.koitharu.kotatsu.details.data.ChapterPersonalRepository(db)
-			assertEquals(org.koitharu.kotatsu.details.data.ChapterPersonalMetadata(5, "Peak chapter"), repository.get(manga.id, a))
-			repository.set(manga, a, 4, "Edited")
-			assertEquals(org.koitharu.kotatsu.details.data.ChapterPersonalMetadata(4, "Edited"), repository.get(manga.id, a))
+			assertEquals(org.koitharu.kotatsu.details.data.ChapterPersonalMetadata(5, "Peak chapter"), repository.get(manga.id, a, BookmarkAccess.normal))
+			repository.set(manga, a, 4, "Edited", BookmarkAccess.normal)
+			assertEquals(org.koitharu.kotatsu.details.data.ChapterPersonalMetadata(4, "Edited"), repository.get(manga.id, a, BookmarkAccess.normal))
 			assertEquals(1, db.getChapterPersonalDao().findAll(listOf(manga.id)).size)
-			repository.set(manga, a, 4, "   ")
-			assertEquals(org.koitharu.kotatsu.details.data.ChapterPersonalMetadata(4), repository.get(manga.id, a))
-			repository.set(manga, a, null, "Note only")
-			assertEquals(org.koitharu.kotatsu.details.data.ChapterPersonalMetadata(note = "Note only"), repository.get(manga.id, a))
-			repository.set(manga, a, null, "")
-			assertTrue(repository.get(manga.id, a).isEmpty)
+			repository.set(manga, a, 4, "   ", BookmarkAccess.normal)
+			assertEquals(org.koitharu.kotatsu.details.data.ChapterPersonalMetadata(4), repository.get(manga.id, a, BookmarkAccess.normal))
+			repository.set(manga, a, null, "Note only", BookmarkAccess.normal)
+			assertEquals(org.koitharu.kotatsu.details.data.ChapterPersonalMetadata(note = "Note only"), repository.get(manga.id, a, BookmarkAccess.normal))
+			repository.set(manga, a, null, "", BookmarkAccess.normal)
+			assertTrue(repository.get(manga.id, a, BookmarkAccess.normal).isEmpty)
 			assertTrue(db.getChapterPersonalDao().findAll(listOf(manga.id)).isEmpty())
-			assertTrue(repository.get(manga.id, b).isEmpty)
+			assertTrue(repository.get(manga.id, b, BookmarkAccess.normal).isEmpty)
+		}
+	}
+
+	@Test
+	fun sameChapterKeepsNotesSeparateAndRatingSharedAcrossLockAndReplay() = runTest {
+		val instrumentation = InstrumentationRegistry.getInstrumentation()
+		val context = instrumentation.targetContext
+		val db = Room.inMemoryDatabaseBuilder(context, MangaDatabase::class.java).build()
+		lateinit var session: PrivateFavouritesSession
+		instrumentation.runOnMainSync {
+			session = PrivateFavouritesSession(PrivateFavouritesSecurityStore(context))
+			session.unlock()
+		}
+		try {
+			val repository = org.koitharu.kotatsu.details.data.ChapterPersonalRepository(db)
+			val dao = db.getReadingNotesDao()
+			val normal = BookmarkAccess.normal
+			val vault = BookmarkAccess.open(FavouriteSpace.PRIVATE, session)
+			val manga = SampleData.mangaDetails
+			val key = org.koitharu.kotatsu.details.data.ChapterPersonalKey.of(SampleData.chapter)
+			val secret = "أهلاً 🌱\nOnly in Private".repeat(30)
+			val normalWrite = async(Dispatchers.IO) { repository.set(manga, key, 4, "Normal note", normal) }
+			val privateWrite = async(Dispatchers.IO) { repository.set(manga, key, 4, secret, vault) }
+			normalWrite.await()
+			privateWrite.await()
+			assertEquals(ChapterPersonalMetadata(4, "Normal note"), repository.observe(manga.id, normal).first()[key])
+			assertEquals(ChapterPersonalMetadata(rating = 4), repository.observe(manga.id, normal, notesAllowed = false).first()[key])
+			repository.set(manga, key, 3, null, normal, notesAllowed = false)
+			assertEquals(ChapterPersonalMetadata(3, "Normal note"), repository.get(manga.id, key, normal))
+			repository.set(manga, key, 4, null, normal, notesAllowed = false)
+			assertEquals(ChapterPersonalMetadata(4, secret), repository.observe(manga.id, vault).first()[key])
+			assertEquals("Normal note", db.getChapterPersonalDao().findAll(listOf(manga.id)).single().note)
+			assertEquals(1, dao.count(1))
+			val archived = dao.list(1, 1, 0).single()
+			assertTrue(archived.createdAt > 0)
+			assertEquals("Normal note", dao.list(0, 1, 0).single().text)
+			repository.set(manga, key, 4, null, vault)
+			dao.restore(archived)
+			assertNull(repository.get(manga.id, key, vault).note)
+			assertEquals("Normal note", repository.get(manga.id, key, normal).note)
+			val target = manga.copy(id = manga.id + 8000, chapters = manga.chapters)
+			dao.edit(manga.id, "", "", 0, "Normal title")
+			dao.edit(manga.id, "", "", 1, "Private title")
+			dao.edit(manga.id, key.source, key.url, 1, secret)
+			val source = manga.copy(chapters = listOf(SampleData.chapter))
+			val destination = target.copy(chapters = source.chapters)
+			val failed = runCatching {
+				db.withTransaction {
+					db.moveScopedNotes(source, destination, emptyMap(), vault)
+				}
+			}
+			assertTrue(failed.isFailure)
+			assertNull(dao.find(target.id, "", "", 1))
+			assertEquals("Private title", dao.find(manga.id, "", "", 1)?.text)
+			db.withTransaction {
+				db.moveScopedNotes(source, destination, mapOf(SampleData.chapter.id to SampleData.chapter.id), vault)
+			}
+			assertEquals("Normal title", dao.find(manga.id, "", "", 0)?.text)
+			assertEquals("Private title", dao.find(target.id, "", "", 1)?.text)
+			assertEquals(secret, dao.find(target.id, key.source, key.url, 1)?.text)
+			session.lock()
+			session.unlock()
+			assertTrue(runCatching { repository.set(manga, key, 1, "old draft", vault) }.isFailure)
+			assertTrue(repository.observe(manga.id, vault).first().isEmpty())
+			assertEquals(ChapterPersonalMetadata(4, "Normal note"), repository.get(manga.id, key, normal))
+		} finally {
+			instrumentation.runOnMainSync { ProcessLifecycleOwner.get().lifecycle.removeObserver(session) }
+			db.close()
 		}
 	}
 
@@ -1036,11 +1111,11 @@ class ChapterPersistenceRegressionTest {
 			val manga = SampleData.mangaDetails.copy(id = 904L)
 			val chapters = (1L..3L).map { id -> SampleData.chapter.copy(id = id, url = "/chapter/$id", title = "Source title $id") }
 			val keys = chapters.map { org.koitharu.kotatsu.details.data.ChapterPersonalKey.of(it) }
-			repository.set(manga, keys[0], 4, "Hama vs manusia sangat menarik")
-			repository.set(manga, keys[1], null, "Pertemuan dengan karakter baru")
+			repository.set(manga, keys[0], 4, "Hama vs manusia sangat menarik", BookmarkAccess.normal)
+			repository.set(manga, keys[1], null, "Pertemuan dengan karakter baru", BookmarkAccess.normal)
 			// The same chapter locator on another title must not supply a matching note here.
-			repository.set(manga.copy(id = 905L), keys[1], 5, "HAMA from another title")
-			val observed = withTimeout(5000L) { repository.observe(manga.id).first() }
+			repository.set(manga.copy(id = 905L), keys[1], 5, "HAMA from another title", BookmarkAccess.normal)
+			val observed = withTimeout(5000L) { repository.observe(manga.id, BookmarkAccess.normal).first() }
 			val rows = chapters.mapIndexed { index, chapter -> ChapterListItem(
 				chapter, flags = ChapterListItem.FLAG_UNREAD, personalKey = keys[index],
 				personalMetadata = observed[keys[index]] ?: ChapterPersonalMetadata(),
@@ -1053,7 +1128,7 @@ class ChapterPersistenceRegressionTest {
 			assertTrue(rows.filterChapterSearch("", "never mentioned").isEmpty())
 			assertTrue(rows === rows.filterChapterSearch("", " \t "))
 			assertTrue(rows.dropLast(1).filterChapterSearch("", "hama").isEmpty())
-			assertEquals(observed, withTimeout(5000L) { repository.observe(manga.id).first() })
+			assertEquals(observed, withTimeout(5000L) { repository.observe(manga.id, BookmarkAccess.normal).first() })
 		}
 	}
 
@@ -1218,10 +1293,17 @@ class ChapterPersistenceRegressionTest {
 								onClick = { reads++ }, onDownloadClick = { downloads++ }, onManageClick = {}, onPersonalClick = { editing.value = true }, onNoteClick = {})
 							ChapterNoteSearch(query.value, { query.value = it }, { exits++ })
 						}
-						if (editing.value) ChapterPersonalEditor(item, false, { editing.value = false }, { rating, note ->
-							metadata.value = ChapterPersonalMetadata.normalized(rating, note)
-							editing.value = false
-						})
+						if (editing.value) ChapterPersonalEditor(
+							item = item,
+							saving = false,
+							privateSpace = false,
+							notesAllowed = true,
+							onDismiss = { editing.value = false },
+							onSave = { rating, note ->
+								metadata.value = ChapterPersonalMetadata.normalized(rating, note)
+								editing.value = false
+							},
+						)
 					}
 				}
 			}

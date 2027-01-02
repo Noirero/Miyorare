@@ -591,6 +591,7 @@ abstract class MangaDao {
 	// A missing file is not a request to delete its Feed through the manga foreign key.
 	@Query("""DELETE FROM manga WHERE manga_id IN (:ids) AND source = :source
 		AND NOT EXISTS(SELECT 1 FROM bookmarks WHERE bookmarks.manga_id = manga.manga_id)
+		AND NOT EXISTS(SELECT 1 FROM reading_notes n WHERE n.manga_id = manga.manga_id AND n.text IS NOT NULL)
 		AND NOT EXISTS(SELECT 1 FROM history WHERE history.manga_id = manga.manga_id)
 		AND NOT EXISTS(SELECT 1 FROM stats WHERE stats.manga_id = manga.manga_id)
 		AND NOT EXISTS(SELECT 1 FROM tracks WHERE tracks.manga_id = manga.manga_id AND feed_space = 1)
@@ -609,6 +610,7 @@ abstract class MangaDao {
 			AND NOT EXISTS(SELECT * FROM private_favourites WHERE private_favourites.manga_id == manga.manga_id AND private_favourites.deleted_at = 0)
 			AND NOT EXISTS(SELECT * FROM bookmarks WHERE bookmarks.manga_id == manga.manga_id)
 			AND NOT EXISTS(SELECT * FROM chapter_personal WHERE chapter_personal.manga_id == manga.manga_id)
+			AND NOT EXISTS(SELECT 1 FROM reading_notes n WHERE n.manga_id = manga.manga_id AND n.text IS NOT NULL)
             AND NOT EXISTS(SELECT * FROM chapter_progress WHERE chapter_progress.manga_id == manga.manga_id)
 			AND NOT EXISTS(SELECT * FROM suggestions WHERE suggestions.manga_id == manga.manga_id)
 			AND NOT EXISTS(SELECT * FROM scrobblings WHERE scrobblings.manga_id == manga.manga_id)
