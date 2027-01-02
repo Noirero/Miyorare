@@ -15,7 +15,7 @@ class MigrationLosslessContractTest {
 		assertTrue(autoFix.contains("lossless=true"))
 		assertTrue(migrate.contains("lossless:Boolean=false"))
 		assertTrue(migrate.contains("losslessMigrationTransfer.applyRoom(losslessPlan)"))
-		assertTrue(migrate.contains("valchapterIds=mapChapterIds(oldDetails,newDetails)"))
+		assertTrue(migrate.contains("chapterIds=mapChapterIds(oldDetails,newDetails)"))
 	}
 
 	@Test
