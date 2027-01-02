@@ -76,6 +76,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Provider
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.After
@@ -362,6 +363,23 @@ class LocalBackupIdentityTest {
 		// Even a direct apply that bypasses the remote filter must enforce ownership in Room.
 		drive.applyToDatabase(raw, false, setOf(SyncContent.HISTORY))
 		assertHistoryOwners(rows)
+		val dao = database.getHistoryDao()
+		val id = rows.first().mangaId
+		dao.delete(id, 0)
+		val deleted = checkNotNull(dao.findIncludingDeleted(id, 0))
+		val settings = SyncSettings(InstrumentationRegistry.getInstrumentation().targetContext)
+		val original = settings.isDeletionSyncDisabled
+		try {
+			for (disabled in listOf(true, false)) {
+				settings.isDeletionSyncDisabled = disabled
+				val applied = drive.applyToDatabase(safe, false, setOf(SyncContent.HISTORY))
+				assertEquals(deleted, dao.findIncludingDeleted(id, 0))
+				assertEquals(rows.first(), dao.find(id, 1))
+				assertEquals(if (disabled) 0L else deleted.deletedAt, applied.history.single { it.mangaId == id }.deletedAt)
+			}
+		} finally {
+			settings.isDeletionSyncDisabled = original
+		}
 	}
 
 	@Test
