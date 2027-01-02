@@ -18,8 +18,10 @@ class Migration62To63(private val context: Context) : Migration(62, 63) {
 			manga_id INTEGER NOT NULL, source TEXT NOT NULL, url TEXT NOT NULL,
 			space INTEGER NOT NULL, text TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
 			PRIMARY KEY(manga_id, source, url, space))""")
-		db.execSQL("""CREATE INDEX IF NOT EXISTS index_reading_notes_space_updated_at_manga_id
-			ON reading_notes(space, updated_at, manga_id)""")
+		db.execSQL("""CREATE INDEX IF NOT EXISTS index_reading_notes_space_order
+			ON reading_notes(space, updated_at DESC, manga_id, source, url)""")
+		db.execSQL("""CREATE INDEX IF NOT EXISTS index_reading_notes_space_source_url
+			ON reading_notes(space, source, url)""")
 		db.execSQL("""INSERT OR IGNORE INTO reading_notes(manga_id, source, url, space, text, created_at, updated_at)
 			SELECT manga_id, source, url, 0, note, 0, 0 FROM chapter_personal WHERE note IS NOT NULL""")
 		if (db.path == live.absolutePath) {

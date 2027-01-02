@@ -11,7 +11,14 @@ import androidx.room.Index
 @Entity(
 	tableName = "reading_notes",
 	primaryKeys = ["manga_id", "source", "url", "space"],
-	indices = [Index("space", "updated_at", "manga_id")],
+	indices = [
+		Index(
+			value = ["space", "updated_at", "manga_id", "source", "url"],
+			orders = [Index.Order.ASC, Index.Order.DESC, Index.Order.ASC, Index.Order.ASC, Index.Order.ASC],
+			name = "index_reading_notes_space_order",
+		),
+		Index("space", "source", "url"),
+	],
 )
 data class ReadingNoteEntity(
 	@ColumnInfo(name = "manga_id") val mangaId: Long,

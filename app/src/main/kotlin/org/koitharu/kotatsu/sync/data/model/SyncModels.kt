@@ -58,8 +58,10 @@ data class SyncSnapshot(
 
 	companion object {
 
-		// v6 would drop Feed ownership and merge distinct events by chapter title.
-		const val SCHEMA_VERSION = 7
+		const val FEED_SCHEMA_VERSION = 7
+		// Old clients must reject snapshots with notes rather than drop their edits or tombstones.
+		const val NOTES_SCHEMA_VERSION = 8
+		const val SCHEMA_VERSION = NOTES_SCHEMA_VERSION
 	}
 }
 

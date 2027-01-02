@@ -3,11 +3,12 @@ package org.koitharu.kotatsu.sync.domain
 import org.koitharu.kotatsu.sync.data.model.SyncSnapshot
 
 /** A damaged v6 file can contribute valid sections, but cannot be replaced or deleted. */
-internal fun SyncSnapshot.canReplace(): Boolean = schemaVersion == SyncSnapshot.SCHEMA_VERSION &&
+internal fun SyncSnapshot.canReplace(): Boolean = schemaVersion in SyncSnapshot.FEED_SCHEMA_VERSION..SyncSnapshot.SCHEMA_VERSION &&
 	normalJourneyOnly() === this && normalFeedOnly() === this
 
 internal fun List<SyncSnapshot>.readableSnapshots(): List<SyncSnapshot> =
-	filter { it.schemaVersion == SyncSnapshot.SCHEMA_VERSION }.ifEmpty { filter { it.schemaVersion == 6 }.ifEmpty { this } }
+	filter { it.schemaVersion in SyncSnapshot.FEED_SCHEMA_VERSION..SyncSnapshot.SCHEMA_VERSION }
+		.ifEmpty { filter { it.schemaVersion == 6 }.ifEmpty { this } }
 
 /** Strip unknown origins before combining duplicate files, including when Statistics is disabled.
  * Returning the same instance means this file is eligible for replacement, never a legacy archive.

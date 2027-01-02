@@ -4,6 +4,7 @@ import org.koitharu.kotatsu.backup.local.data.PrivateNoteExportExpired
 import org.koitharu.kotatsu.backup.local.data.requirePrivateNoteExport
 import org.koitharu.kotatsu.bookmarks.domain.BookmarkAccess
 import java.io.File
+import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.ensureActive
@@ -14,6 +15,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.net.Uri
+import android.os.ParcelFileDescriptor
 import android.widget.Toast
 import androidx.annotation.CheckResult
 import androidx.core.app.NotificationCompat
@@ -121,26 +123,37 @@ class BackupService : BaseBackupRestoreService() {
 		access.requirePrivateNoteExport()
 		val staged = File.createTempFile("manual-notes-", ".zip", noBackupFilesDir)
 		try {
-			val skipped = ZipOutputStream(BufferedOutputStream(staged.outputStream(), 64 * 1024)).use { zip ->
-				repository.createBackup(zip, progress, privateNotesAccess = access).also { access.requirePrivateNoteExport() }
-			}
-			access.requirePrivateNoteExport()
-			val destinationStream = contentResolver.openOutputStream(destination, "wt") ?: throw FileNotFoundException()
-			destinationStream.use { output ->
-				staged.inputStream().use { input ->
-					val buffer = ByteArray(64 * 1024)
-					while (true) {
-						kotlinx.coroutines.currentCoroutineContext().ensureActive()
-						access.requirePrivateNoteExport()
-						val size = input.read(buffer)
-						if (size == -1) break
-						output.write(buffer, 0, size)
+			staged.inputStream().use { input ->
+				val skipped = staged.outputStream().use { temporaryOutput ->
+					// The staged plaintext must disappear even if the process dies.
+					if (!staged.delete()) throw IOException("Could not unlink backup staging file")
+					ZipOutputStream(BufferedOutputStream(temporaryOutput, 64 * 1024)).use { zip ->
+						repository.createBackup(zip, progress, privateNotesAccess = access).also { access.requirePrivateNoteExport() }
 					}
 				}
 				access.requirePrivateNoteExport()
+				val descriptor = contentResolver.openFileDescriptor(destination, "rwt") ?: throw FileNotFoundException()
+				ParcelFileDescriptor.AutoCloseOutputStream(descriptor).use { output ->
+					// Refuse destinations that cannot roll back a partially published ZIP.
+					output.channel.truncate(0L)
+					try {
+						val buffer = ByteArray(64 * 1024)
+						while (true) {
+							kotlinx.coroutines.currentCoroutineContext().ensureActive()
+							access.requirePrivateNoteExport()
+							val size = input.read(buffer)
+							if (size == -1) break
+							output.write(buffer, 0, size)
+						}
+						access.requirePrivateNoteExport()
+					} catch (e: Throwable) {
+						runCatching { output.channel.truncate(0L) }.exceptionOrNull()?.let(e::addSuppressed)
+						throw e
+					}
+				}
+				access.requirePrivateNoteExport()
+				return skipped
 			}
-			access.requirePrivateNoteExport()
-			return skipped
 		} finally {
 			staged.delete()
 		}

@@ -4,6 +4,7 @@ import androidx.room.withTransaction
 import dagger.Reusable
 import javax.inject.Inject
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import org.koitharu.kotatsu.bookmarks.domain.BookmarkAccess
 import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.core.db.entity.toEntities
@@ -12,7 +13,10 @@ import org.koitharu.kotatsu.parsers.model.Manga
 
 @Reusable
 class ChapterPersonalRepository @Inject constructor(private val database: MangaDatabase) {
-	fun observe(mangaId: Long, access: BookmarkAccess): kotlinx.coroutines.flow.Flow<Map<ChapterPersonalKey, ChapterPersonalMetadata>> {
+	fun observe(mangaId: Long, access: BookmarkAccess, notesAllowed: Boolean = true): kotlinx.coroutines.flow.Flow<Map<ChapterPersonalKey, ChapterPersonalMetadata>> {
+		if (!notesAllowed) return access.observe(database.getChapterPersonalDao().observe(mangaId).map { rows ->
+			rows.mapNotNull { row -> row.rating?.let { row.key() to ChapterPersonalMetadata(rating = it) } }.toMap()
+		}, emptyMap())
 		val metadata = combine(
 			database.getChapterPersonalDao().observe(mangaId),
 			database.getReadingNotesDao().observeChapters(mangaId, access.id),
@@ -32,10 +36,14 @@ class ChapterPersonalRepository @Inject constructor(private val database: MangaD
 		return access.observe(metadata, emptyMap())
 	}
 
-	suspend fun get(mangaId: Long, key: ChapterPersonalKey, access: BookmarkAccess): ChapterPersonalMetadata =
+	suspend fun get(mangaId: Long, key: ChapterPersonalKey, access: BookmarkAccess, notesAllowed: Boolean = true): ChapterPersonalMetadata =
 		database.withTransaction {
 			access.checkActive()
 			val legacy = database.getChapterPersonalDao().find(mangaId, key.source, key.url)
+			if (!notesAllowed) {
+				access.checkActive()
+				return@withTransaction ChapterPersonalMetadata(rating = legacy?.rating)
+			}
 			val scoped = database.getReadingNotesDao().find(mangaId, key.source, key.url, access.id)
 			val note = if (scoped != null) scoped.text else legacy?.note.takeIf { access.id == 0 }
 			access.checkActive()
@@ -43,7 +51,8 @@ class ChapterPersonalRepository @Inject constructor(private val database: MangaD
 		}
 
 	suspend fun set(
-		manga: Manga, key: ChapterPersonalKey, rating: Int?, note: String?, access: BookmarkAccess, ratingChanged: Boolean = true,
+		manga: Manga, key: ChapterPersonalKey, rating: Int?, note: String?, access: BookmarkAccess,
+		ratingChanged: Boolean = true, notesAllowed: Boolean = true,
 	) {
 		require(key.source.isNotBlank() && key.url.isNotBlank())
 		val metadata = ChapterPersonalMetadata.normalized(rating, note)
@@ -52,7 +61,7 @@ class ChapterPersonalRepository @Inject constructor(private val database: MangaD
 			val dao = database.getChapterPersonalDao()
 			val legacy = dao.find(manga.id, key.source, key.url)
 			val savedRating = if (ratingChanged) metadata.rating else legacy?.rating
-			val legacyNote = if (access.id == 0) metadata.note else legacy?.note
+			val legacyNote = if (notesAllowed && access.id == 0) metadata.note else legacy?.note
 			if (savedRating == null && legacyNote == null && metadata.note == null) {
 				dao.delete(manga.id, key.source, key.url)
 			} else {
@@ -63,11 +72,13 @@ class ChapterPersonalRepository @Inject constructor(private val database: MangaD
 				if (savedRating == null && legacyNote == null) dao.delete(manga.id, key.source, key.url)
 				else dao.upsert(ChapterPersonalEntity(manga.id, key.source, key.url, savedRating, legacyNote))
 			}
-			val scoped = database.getReadingNotesDao()
-			if (access.id == 0 && legacy?.note != null && scoped.find(manga.id, key.source, key.url, 0) == null) {
-				scoped.restore(ReadingNoteEntity(manga.id, key.source, key.url, 0, legacy.note, 0, 0))
+			if (notesAllowed) {
+				val scoped = database.getReadingNotesDao()
+				if (access.id == 0 && legacy?.note != null && scoped.find(manga.id, key.source, key.url, 0) == null) {
+					scoped.restore(ReadingNoteEntity(manga.id, key.source, key.url, 0, legacy.note, 0, 0))
+				}
+				scoped.edit(manga.id, key.source, key.url, access.id, metadata.note)
 			}
-			scoped.edit(manga.id, key.source, key.url, access.id, metadata.note)
 			access.checkActive()
 		}
 	}

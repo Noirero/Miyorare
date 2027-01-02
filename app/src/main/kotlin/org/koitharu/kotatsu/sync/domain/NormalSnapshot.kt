@@ -37,8 +37,8 @@ internal fun SyncSnapshot.resolveHistoryDeletions(cutoff: Long = 0L, redact: Set
 }
 
 internal fun SyncSnapshot.normalFeedOnly(blocked: Set<Long> = emptySet()): SyncSnapshot {
-	val logs = feed.filter { schemaVersion == SyncSnapshot.SCHEMA_VERSION && it.isNormal() && it.mangaId !in blocked }
-	val counters = tracks.filter { schemaVersion == SyncSnapshot.SCHEMA_VERSION && it.isNormal() && it.mangaId !in blocked }
+	val logs = feed.filter { schemaVersion >= SyncSnapshot.FEED_SCHEMA_VERSION && it.isNormal() && it.mangaId !in blocked }
+	val counters = tracks.filter { schemaVersion >= SyncSnapshot.FEED_SCHEMA_VERSION && it.isNormal() && it.mangaId !in blocked }
 	return if (logs.size == feed.size && counters.size == tracks.size) this else copy(feed = logs, tracks = counters)
 }
 
@@ -141,5 +141,12 @@ internal fun Json.encodeDrivePayload(
 	onSkip: () -> Unit = {},
 ): ByteArray = encodeToString(
 	SyncSnapshot.serializer(),
-	snapshot.normalFeedOnly(privateOnly).scrubPrivateOnly(privateOnly, privateCache, personalBlocked, onSkip).forDrive(),
+	snapshot.normalFeedOnly(privateOnly).scrubPrivateOnly(privateOnly, privateCache, personalBlocked, onSkip)
+		.forDrive().withNoteWireVersion(),
 ).encodeToByteArray()
+
+/** Keep sending a schema the previous client knows until notes (including deletions) are in use. */
+internal fun SyncSnapshot.withNoteWireVersion(): SyncSnapshot {
+	val version = if (normalNotes.isEmpty()) SyncSnapshot.FEED_SCHEMA_VERSION else SyncSnapshot.NOTES_SCHEMA_VERSION
+	return if (schemaVersion == version) this else copy(schemaVersion = version)
+}

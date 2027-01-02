@@ -44,6 +44,9 @@ class SyncMergerTest {
 			assertEquals(listOf(updated), reimported.normalNotes)
 			assertFalse(Json.encodeDrivePayload(a, emptySet()).decodeToString().contains("PRIVATE_NOTE_SENTINEL"))
 			assertTrue(reimported.scrubPrivateOnly(setOf(MANGA_ID)).normalNotes.isEmpty())
+			assertEquals(8, snapshot.withNoteWireVersion().schemaVersion)
+			assertEquals(7, SyncSnapshot().withNoteWireVersion().schemaVersion)
+			assertTrue(a.copy(schemaVersion = 7).canReplace())
 		}
 	}
 

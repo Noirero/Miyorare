@@ -766,6 +766,8 @@ class DetailsExpressiveActivity :
 					ChapterPersonalEditor(
 						item = item,
 						saving = personalSaving,
+						privateSpace = viewModel.bookmarkAccess.space == FavouriteSpace.PRIVATE,
+						notesAllowed = viewModel.chapterNotesAllowed,
 						onDismiss = viewModel::dismissChapterPersonalEditor,
 						onSave = viewModel::saveChapterPersonal,
 					)
@@ -911,14 +913,19 @@ class DetailsExpressiveActivity :
 		val access = viewModel.bookmarkAccess
 		val id = viewModel.mangaId
 		lifecycleScope.launch {
-			database.withTransaction {
-				access.checkActive()
-				val notes = database.getReadingNotesDao()
-				if (space == FavouriteSpace.NORMAL && notes.find(id, "", "", access.id) == null) {
-					loadNote()?.let { notes.restore(org.koitharu.kotatsu.details.data.ReadingNoteEntity(id, "", "", access.id, it, 0, 0)) }
+			try {
+				database.withTransaction {
+					access.checkActive()
+					val notes = database.getReadingNotesDao()
+					if (space == FavouriteSpace.NORMAL && notes.find(id, "", "", access.id) == null) {
+						loadNote()?.let { notes.restore(org.koitharu.kotatsu.details.data.ReadingNoteEntity(id, "", "", access.id, it, 0, 0)) }
+					}
+					notes.edit(id, "", "", access.id, note)
+					access.checkActive()
 				}
-				notes.edit(id, "", "", access.id, note)
-				access.checkActive()
+			} catch (e: kotlinx.coroutines.CancellationException) {
+				if (access.valid()) throw e
+				Toast.makeText(this@DetailsExpressiveActivity, R.string.note_space_expired, Toast.LENGTH_SHORT).show()
 			}
 		}
 	}
@@ -968,7 +975,7 @@ class DetailsExpressiveActivity :
 			setHorizontallyScrolling(false)
 		}
 		val dialog = buildAlertDialog(this) {
-			setTitle("Note")
+			setTitle(R.string.reading_note_title)
 			setView(input)
 			setPositiveButton(android.R.string.ok) { _, _ -> saveNote(input.text?.toString()) }
 			setNegativeButton(android.R.string.cancel, null)

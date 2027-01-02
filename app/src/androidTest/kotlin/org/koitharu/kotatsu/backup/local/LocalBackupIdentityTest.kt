@@ -1100,6 +1100,7 @@ class LocalBackupIdentityTest {
 		val id = mihonMangaId("MIHON_$source", url)
 		val item = MihonBackupManga(
 			source = source, url = url, title = "UnlistedFixtureTitle", favorite = false,
+			notes = "PRIVATE_NOTE_SENTINEL",
 			chapters = listOf(MihonBackupChapter(url = "/1", name = "UnlistedFixtureChapter", read = true, lastPageRead = 9, bookmark = true)),
 			history = listOf(MihonBackupHistory(url = "/1", lastRead = 2000L, readDuration = 500L)),
 		)
@@ -1109,6 +1110,12 @@ class LocalBackupIdentityTest {
 			val manager = mihonBackupManagerProvider.get()
 			val grant = org.koitharu.kotatsu.bookmarks.domain.BookmarkAccess.open(FavouriteSpace.PRIVATE, unlockZipSession())
 			manager.restoreBackup(uri, options, MihonRestoreTarget.PRIVATE, privateBookmarkAccess = grant)
+			val notes = database.getReadingNotesDao()
+			assertEquals(item.notes, notes.find(id, "", "", 1)?.text)
+			assertNull(notes.find(id, "", "", 0))
+			notes.edit(id, "", "", 1, null)
+			manager.restoreBackup(uri, options, MihonRestoreTarget.PRIVATE, privateBookmarkAccess = grant)
+			assertNull(notes.find(id, "", "", 1)?.text)
 			assertEquals(9, database.getBookmarksDao().findAll(id, 1).single().page)
 			assertTrue(database.getBookmarksDao().findAll(id, 0).isEmpty())
 			val history = database.getHistoryDao()

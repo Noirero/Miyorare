@@ -106,6 +106,7 @@ abstract class ChaptersPagesViewModel(
 	protected val chapterProgressRepository: ChapterProgressRepository,
     private val localContentReader: LocalContentReader,
 	private val chapterListOptionsStore: ChapterListOptionsStore? = null,
+	val chapterNotesAllowed: Boolean = true,
 ) : BaseViewModel() {
 
 	val bookmarkAccess = bookmarksRepository.access(favouriteSpace)
@@ -131,7 +132,7 @@ abstract class ChaptersPagesViewModel(
 		val mangaId = mangaDetails.value?.id ?: return
 		chapterPersonalLoadJob?.cancel()
 		chapterPersonalLoadJob = launchJob {
-			val metadata = chapterPersonalRepository.get(mangaId, item.personalKey, bookmarkAccess)
+			val metadata = chapterPersonalRepository.get(mangaId, item.personalKey, bookmarkAccess, chapterNotesAllowed)
 			if (mangaDetails.value?.id != mangaId) return@launchJob
 			chapterPersonalMangaId = mangaId
 			chapterPersonalEditor.value = item.copy(personalMetadata = metadata)
@@ -157,6 +158,7 @@ abstract class ChaptersPagesViewModel(
 				chapterPersonalRepository.set(
 					manga, item.personalKey, rating, note, bookmarkAccess,
 					ratingChanged = rating != item.personalMetadata.rating,
+					notesAllowed = chapterNotesAllowed,
 				)
 				chapterPersonalEditor.value = null
 				chapterPersonalMangaId = null
@@ -362,7 +364,7 @@ abstract class ChaptersPagesViewModel(
 
 	private val chapterPersonalMetadata = mangaDetails.map { it?.id }.distinctUntilChanged()
 		.flatMapLatest { id ->
-			if (id != null) chapterPersonalRepository.observe(id, bookmarkAccess)
+			if (id != null) chapterPersonalRepository.observe(id, bookmarkAccess, chapterNotesAllowed)
 			else flowOf(emptyMap())
 		}.withErrorHandling()
 

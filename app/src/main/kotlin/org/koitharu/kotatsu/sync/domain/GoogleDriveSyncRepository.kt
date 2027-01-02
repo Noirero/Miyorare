@@ -170,6 +170,7 @@ class GoogleDriveSyncRepository @Inject constructor(
 			// Keep pre-isolation files intact. Only seed from them once, or their stale sections
 			// could resurrect deleted records every time another device syncs.
 			val active = decoded.filter { (file, snapshot) -> file.id !in partial && snapshot.canReplace() }
+				.sortedByDescending { it.second.schemaVersion }
 			val canonical = if (migratingStoredSnapshot) null else active.firstOrNull()?.first
 			val baseVersion = canonical?.version
 			val remotes = decoded.map { it.second }.readableSnapshots().map(::normalHistoryOnly)
@@ -221,7 +222,7 @@ class GoogleDriveSyncRepository @Inject constructor(
 			// Trim tombstones past the retention horizon from what we upload so the file can't grow
 			// without bound; local rows are GC'd to match just below.
 			val (isolated, cache, excluded) = database.driveExportOwners()
-			val upload = pruneTombstones(applied, now).scrubPrivateOnly(isolated, cache, excluded, onSkip)
+			val upload = pruneTombstones(applied, now).scrubPrivateOnly(isolated, cache, excluded, onSkip).withNoteWireVersion()
 
 			// Nothing to push (single readable file, byte-identical content)? Skip the upload entirely.
 			// A privacy scrub MUST force a write even if the sanitized in-memory snapshots are otherwise
@@ -309,7 +310,7 @@ class GoogleDriveSyncRepository @Inject constructor(
 			// A missing schema must not inherit the current default and become replaceable.
 			if (version == null || version <= 0) snapshot.copy(schemaVersion = 1) else snapshot
 		} catch (e: Exception) {
-			if (version == 6 || version == SyncSnapshot.SCHEMA_VERSION) {
+			if (version in setOf(6, SyncSnapshot.FEED_SCHEMA_VERSION, SyncSnapshot.NOTES_SCHEMA_VERSION)) {
 				json.recoverJourneyRows(text)?.let {
 					onPartial()
 					return it
@@ -813,7 +814,7 @@ class GoogleDriveSyncRepository @Inject constructor(
 
 	private suspend fun holdLegacyFeed(snapshot: SyncSnapshot) {
 		val dao = database.getTrackLogsDao()
-		val legacy = snapshot.schemaVersion < SyncSnapshot.SCHEMA_VERSION
+		val legacy = snapshot.schemaVersion < SyncSnapshot.FEED_SCHEMA_VERSION
 		snapshot.feed.forEachIndexed { i, row ->
 			if (legacy || !row.isNormal()) dao.hold(HeldFeedRow.archive("log", i, json.encodeToString(SyncFeedEntry.serializer(), row)))
 		}
