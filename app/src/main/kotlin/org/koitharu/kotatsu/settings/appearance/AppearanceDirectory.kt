@@ -73,6 +73,7 @@ import org.koitharu.kotatsu.settings.compose.LocalSettingsHighlightScroll
 import org.koitharu.kotatsu.settings.compose.SettingsGroup
 import org.koitharu.kotatsu.settings.compose.SettingsItem
 import org.koitharu.kotatsu.settings.compose.SettingsScaffold
+import org.koitharu.kotatsu.settings.compose.groupItemShape
 import org.koitharu.kotatsu.settings.compose.rememberBooleanPref
 import org.koitharu.kotatsu.settings.compose.rememberIntPref
 import org.koitharu.kotatsu.settings.compose.rememberStringPref
@@ -106,7 +107,8 @@ internal fun AppearanceDirectory(
     }
     val index = remember(languages, normalModern) { appearanceIndex(languages, normalModern) }
     val results = remember(index, query) { index.matching(query) }
-    val showStyles = styles != null && (query.isBlank() || languages.matchesTitle(R.string.surface_style_title, query))
+    val showStyles = query.isBlank() || languages.matchesTitle(R.string.surface_style_title, query)
+    val modern = LocalMiyorareVisualPalette.current.isModern
     val showTheme = languages.matchesTitle(AppearanceTopic.THEME.title, query)
     fun select(topic: AppearanceTopic, control: Int) {
         focus.clearFocus()
@@ -144,15 +146,13 @@ internal fun AppearanceDirectory(
             )
         }
         item { Spacer(Modifier.height(12.dp)) }
-        item {
-            val styleRow: @Composable (Shape) -> Unit = { shape ->
+        if (styles != null && showStyles) {
+            item {
                 DirectoryRow(
                     title = stringResource(R.string.surface_style_title),
-                    summary = stringResource(if (LocalMiyorareVisualPalette.current.isModern) {
-                        checkNotNull(styles).main.style.label
-                    } else R.string.appearance_surface_modern_only),
+                    summary = stringResource(if (modern) styles.main.style.label else R.string.appearance_surface_modern_only),
                     icon = R.drawable.ic_stacks,
-                    shape = shape,
+                    shape = groupItemShape(0, 1, modern),
                     wrapSummary = true,
                     onOpen = {
                         focus.clearFocus()
@@ -160,11 +160,13 @@ internal fun AppearanceDirectory(
                     },
                 )
             }
+            item { Spacer(Modifier.height(if (modern) MiyorareVisualTokens.SPACING_S_DP.dp else 2.dp)) }
+        }
+        item {
             when {
                 query.isBlank() -> Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
                     for (group in topicGroups) {
                         SettingsGroup {
-                            if (showStyles && group.first() == AppearanceTopic.THEME) item { styleRow(it.shape) }
                             for (topic in group) {
                                 item { pos ->
                                     val summary = topicSummary(topic, settings, fonts, icons)
@@ -183,13 +185,12 @@ internal fun AppearanceDirectory(
                         }
                     }
                 }
-                results.isEmpty() && !showStyles && !showTheme -> Text(
+                results.isEmpty() && (styles == null || !showStyles) && !showTheme -> Text(
                     stringResource(R.string.appearance_topic_empty),
                     color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.padding(16.dp),
                 )
                 else -> SettingsGroup {
-                    if (showStyles) item { styleRow(it.shape) }
                     if (showTheme) item { pos ->
                         val topic = AppearanceTopic.THEME
                         DirectoryRow(stringResource(topic.title), topicSummary(topic, settings, fonts, icons), topic.icon, pos.shape) {

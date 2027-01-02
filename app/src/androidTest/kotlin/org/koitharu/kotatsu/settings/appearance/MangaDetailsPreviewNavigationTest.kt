@@ -18,6 +18,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.work.Configuration
@@ -40,6 +41,7 @@ import org.koitharu.kotatsu.core.prefs.MangaDetailsVisualStyle
 import org.koitharu.kotatsu.settings.AppearanceSettingsFragment
 import org.koitharu.kotatsu.settings.SettingsActivity
 import org.koitharu.kotatsu.settings.search.SettingsSearchHelper
+import org.koitharu.kotatsu.settings.search.SettingsSearchViewModel
 import javax.inject.Inject
 import javax.inject.Provider
 
@@ -101,18 +103,28 @@ class MangaDetailsPreviewNavigationTest {
 			row(R.string.miyorare_display_mode).performSemanticsAction(SemanticsActions.OnClick)
 			checkPanel(true)
 			row(R.string.miyorare_display_mode).assertExists()
-			for (args in listOf(
-				Bundle().apply { putString("appearance_topic", "THEME") },
-				Bundle().apply { putInt(AppearanceSettingsFragment.ARG_CONTROL, theme.titleRes) },
-			)) {
-				row(theme.titleRes).performSemanticsAction(SemanticsActions.OnClick)
-				checkPanel(false)
-				scenario.onActivity {
-					it.openFragment(theme.fragmentClass, args, true)
-					it.supportFragmentManager.executePendingTransactions()
-				}
-				checkPanel(true)
+			row(theme.titleRes).performSemanticsAction(SemanticsActions.OnClick)
+			checkPanel(false)
+			scenario.onActivity {
+				val args = Bundle().apply { putString("appearance_topic", "THEME") }
+				it.openFragment(theme.fragmentClass, args, true)
+				it.supportFragmentManager.executePendingTransactions()
 			}
+			checkPanel(true)
+			row(theme.titleRes).performSemanticsAction(SemanticsActions.OnClick)
+			checkPanel(false)
+			lateinit var model: SettingsSearchViewModel
+			scenario.onActivity {
+				model = ViewModelProvider(it)[SettingsSearchViewModel::class.java]
+				model.startSearch()
+				model.onQueryChanged(theme.title.toString())
+			}
+			compose.waitUntil(10_000) { model.content.value.firstOrNull() == theme }
+			scenario.onActivity { model.navigateToPreference(theme) }
+			compose.waitUntil(10_000) {
+				compose.onAllNodesWithText(context.getString(R.string.miyorare_design_style)).fetchSemanticsNodes().size == 1
+			}
+			checkPanel(true)
 		}
 	}
 

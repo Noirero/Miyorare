@@ -36,6 +36,7 @@ import org.koitharu.kotatsu.core.prefs.MiyorareAppearance
 import org.koitharu.kotatsu.core.prefs.MiyorareDesignStyle
 import org.koitharu.kotatsu.core.prefs.MiyorareModernPaletteSource
 import org.koitharu.kotatsu.core.prefs.MiyorareThemePreset
+import org.koitharu.kotatsu.settings.appearance.InlineThemePanelChecks
 import org.koitharu.kotatsu.core.prefs.VisualEffectLevel
 import org.koitharu.kotatsu.core.prefs.VisualEffectPreferences
 import org.koitharu.kotatsu.core.ui.LocalMiyorareVisualPalette
@@ -62,6 +63,18 @@ class OnboardingAppearanceIntegrationTest {
         MiyorareAppearance.KEY_MODERN_PALETTE_SOURCE, VisualEffectPreferences.KEY_LEVEL,
         AppSettings.KEY_ONBOARDING_COMPLETED, AppSettings.KEY_ONBOARDING_INSTALL_ID,
     )
+
+    @Test fun inlineThemeCustomRed() = InlineThemePanelChecks(compose).use {
+        it.checkPalette(MiyorareThemePreset.CUSTOM)
+    }
+
+    @Test fun inlineThemeEmerald() = InlineThemePanelChecks(compose).use {
+        it.checkPalette(MiyorareThemePreset.EMERALD)
+    }
+
+    @Test fun inlineThemePreferences() = InlineThemePanelChecks(compose).use {
+        it.existingControlsKeepTheirPreferencesAndCallbacks()
+    }
 
     @Test fun largeTextAndShortViewportKeepSurfaceDraftActionsAccessibleUntilApply() {
         org.koitharu.kotatsu.settings.appearance.checkSurfaceEditor(compose)

@@ -19,25 +19,21 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.ComposeContentTestRule
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
-import org.junit.After
 import org.junit.Assert.*
-import org.junit.Rule
-import org.junit.Test
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.prefs.*
 import org.koitharu.kotatsu.core.ui.resolveMiyorareThemeColors
 import org.koitharu.kotatsu.settings.ThemePanel
 import org.koitharu.kotatsu.settings.compose.MiyorareThemePreview
 
-class InlineThemePanelTest {
-	@get:Rule val compose = createComposeRule()
+internal class InlineThemePanelChecks(private val compose: ComposeContentTestRule) : AutoCloseable {
 	private val app = InstrumentationRegistry.getInstrumentation().targetContext
 	private val sandbox = kotlin.io.path.createTempDirectory(app.cacheDir.toPath(), "theme-").toFile()
 	private val prefs = app.getSharedPreferences(sandbox.name, Context.MODE_PRIVATE)
@@ -46,7 +42,7 @@ class InlineThemePanelTest {
 	private var removed = false
 	private var reset = false
 
-	@After fun cleanUp() {
+	override fun close() {
 		app.deleteSharedPreferences(sandbox.name)
 		sandbox.deleteRecursively()
 	}
@@ -95,10 +91,7 @@ class InlineThemePanelTest {
 		return results.single().also { assertFalse("Clipped: $text", it.hasVisualOverflow) }
 	}
 
-	@Test fun customRed() = checkPalette(MiyorareThemePreset.CUSTOM)
-	@Test fun emerald() = checkPalette(MiyorareThemePreset.EMERALD)
-
-	private fun checkPalette(preset: MiyorareThemePreset) {
+	fun checkPalette(preset: MiyorareThemePreset) {
 		render(preset)
 		for (night in listOf(true, false)) {
 			compose.runOnIdle {
@@ -127,7 +120,7 @@ class InlineThemePanelTest {
 		}
 	}
 
-	@Test fun existingControlsKeepTheirPreferencesAndCallbacks() {
+	fun existingControlsKeepTheirPreferencesAndCallbacks() {
 		val dir = File(sandbox, "miyorare/custom-background").apply { mkdirs() }
 		val bitmap = Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888)
 		for (name in listOf("wallpaper.jpg", "wallpaper_blur.jpg", "wallpaper_preview.jpg")) {
