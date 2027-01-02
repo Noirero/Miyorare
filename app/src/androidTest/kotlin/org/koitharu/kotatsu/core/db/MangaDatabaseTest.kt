@@ -18,6 +18,7 @@ import org.koitharu.kotatsu.backup.local.data.RestoreQuarantine
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesIsolation
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesProtection
 import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSecurityStore
+import org.koitharu.kotatsu.stats.data.preparePendingStats
 import java.io.File
 
 @RunWith(AndroidJUnit4::class)
@@ -85,6 +86,8 @@ class MangaDatabaseTest {
 						Migration46To47().migrate(sql)
 						Migration47To48().migrate(sql)
 					} else {
+						sql.preparePendingStats()
+						sql.execSQL("INSERT INTO pending_normal_stats VALUES (2,2,75,4,1)")
 						// Fail late, after both copies and table swaps, inside SQLiteOpenHelper's transaction.
 						sql.execSQL("CREATE INDEX index_history_space_deleted_at_updated_at_manga_id ON manga(manga_id)")
 					}
@@ -125,6 +128,14 @@ class MangaDatabaseTest {
 							assertEquals(org.koitharu.kotatsu.stats.data.StatsEntity(id, 1, 50, 6, 2, version == 60 && id != 2L), stats)
 						}
 						sql.query("SELECT COUNT(*) FROM history").use { check(it.moveToFirst()); assertEquals(6, it.getInt(0)) }
+						if (version == 60) {
+							sql.query("SELECT started_at FROM pending_normal_stats WHERE manga_id=2").use {
+								check(it.moveToFirst()); assertEquals(2L, it.getLong(0))
+							}
+							sql.query("SELECT sql FROM sqlite_master WHERE name='restore_normal_stats'").use {
+								check(it.moveToFirst()); assertTrue(it.getString(0).contains("NEW.space = 0"))
+							}
+						}
 						sql.query("PRAGMA foreign_key_check").use { assertTrue(!it.moveToFirst()) }
 					} finally { db.close() }
 				}

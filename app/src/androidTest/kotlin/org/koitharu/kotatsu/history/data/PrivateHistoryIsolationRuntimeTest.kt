@@ -691,6 +691,10 @@ class PrivateHistoryIsolationRuntimeTest {
 		)
 		assertEquals(0, dao.findAllForSync().single { it.mangaId == manga.id }.space)
 		assertNotNull(dao.find(manga.id, 0))
+		assertEquals(manga.id, history.getPublicNormalList(0, 1).single().id)
+		favouritesRepository.removeFromFavourites(setOf(manga.id), FavouriteSpace.NORMAL)
+		assertTrue(history.getPublicNormalList(0, 1).isEmpty())
+		assertEquals(manga.id, history.getLastOrNull(FavouriteSpace.NORMAL)?.id)
 
 		favouritesRepository.updateCategoryMemberships(
 			mangas = listOf(manga),

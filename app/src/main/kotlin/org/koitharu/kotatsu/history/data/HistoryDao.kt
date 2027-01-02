@@ -46,6 +46,16 @@ abstract class HistoryDao : MangaQueryBuilder.ConditionCallback {
 	)
 	abstract suspend fun findAll(offset: Int, limit: Int, space: Int): List<HistoryWithManga>
 
+	// Moving a title to Private-only keeps its Normal visit but removes it from the launcher.
+	@Transaction
+	@Query(
+		"""SELECT * FROM history WHERE deleted_at = 0 AND space = 0
+			AND (NOT EXISTS(SELECT 1 FROM private_favourites p WHERE p.manga_id = history.manga_id AND p.deleted_at = 0)
+				OR EXISTS(SELECT 1 FROM favourites f WHERE f.manga_id = history.manga_id AND f.deleted_at = 0))
+			ORDER BY updated_at DESC, manga_id DESC LIMIT :limit OFFSET :offset""",
+	)
+	abstract suspend fun findPublicNormal(offset: Int, limit: Int): List<HistoryWithManga>
+
 	@Transaction
 	@Query(
 		"""

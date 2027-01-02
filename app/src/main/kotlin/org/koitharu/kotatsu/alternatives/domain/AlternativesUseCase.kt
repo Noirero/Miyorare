@@ -15,6 +15,7 @@ import org.koitharu.kotatsu.core.model.isNovelContent
 import org.koitharu.kotatsu.core.model.isNovelContentSource
 import org.koitharu.kotatsu.core.parser.MangaRepository
 import org.koitharu.kotatsu.explore.data.MangaSourcesRepository
+import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.history.data.HistoryRepository
 import org.koitharu.kotatsu.mihon.MihonExtensionManager
 import org.koitharu.kotatsu.parsers.model.Manga
@@ -131,7 +132,7 @@ class AlternativesUseCase @Inject constructor(
 		val enabled = sourcesRepository.getEnabledSources()
 			.filter { it != excludedSource && it.isNovelContentSource == isNovel }
 		val pinned = sourcesRepository.getPinnedSources().toSet()
-		val popularOrder = historyRepository.getPopularSources(POPULAR_SOURCE_LIMIT)
+		val popularOrder = historyRepository.getPopularSources(POPULAR_SOURCE_LIMIT, FavouriteSpace.NORMAL)
 			.withIndex().associate { (index, source) -> source to index }
 
 		val scoped = when (mode) {

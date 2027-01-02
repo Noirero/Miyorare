@@ -32,7 +32,7 @@ class ContinueReadingWidget : AppWidgetProvider() {
 	) {
 		runAsync(context, TAG) { appContext ->
 			val entryPoint = appContext.widgetEntryPoint()
-			val manga = entryPoint.historyRepository.getLastOrNull(FavouriteSpace.NORMAL)
+			val manga = entryPoint.historyRepository.getPublicNormalList(0, 1).firstOrNull()
 			val history = manga?.let { entryPoint.historyRepository.getOne(it, FavouriteSpace.NORMAL) }
 
 			// Pass 1: render text-only state immediately so the widget never sits blank.
@@ -68,7 +68,7 @@ class ContinueReadingWidget : AppWidgetProvider() {
 						cornerRadiusPx = WidgetCoverLoader.dpToPx(appContext, 8).toFloat(),
 					)
 					if (wideCover != null || compactCover != null) {
-						if (entryPoint.historyRepository.getLastOrNull(FavouriteSpace.NORMAL)?.id != manga.id ||
+						if (entryPoint.historyRepository.getPublicNormalList(0, 1).firstOrNull()?.id != manga.id ||
 							entryPoint.historyRepository.getOne(manga, FavouriteSpace.NORMAL) != history) break
 						appWidgetManager.updateAppWidget(
 							widgetId,

@@ -395,11 +395,7 @@ class GoogleDriveSyncRepository @Inject constructor(
 		val favourites = favouriteState?.favourites ?: remote?.favourites.orEmpty()
 
 		val history = if (histEnabled) {
-			SyncMerger.mergeHistory(
-				localHistory(),
-				remote?.history.orEmpty(),
-				propagateDeletions,
-			)
+			mergeHistoryForUpload(remote?.history.orEmpty(), propagateDeletions)
 		} else {
 			remote?.history.orEmpty()
 		}
@@ -880,6 +876,12 @@ class GoogleDriveSyncRepository @Inject constructor(
 			}
 			SyncFavourite(entity, manga)
 		}
+	}
+
+	internal suspend fun mergeHistoryForUpload(remote: List<SyncHistory>, propagateDeletions: Boolean): List<SyncHistory> {
+		// Local-only deletion must not discard a remote tombstone and republish an older visit.
+		val local = localHistory()
+		return SyncMerger.mergeHistory(if (propagateDeletions) local else local.filter { it.deletedAt == 0L }, remote)
 	}
 
 	private suspend fun localHistory(): List<SyncHistory> {

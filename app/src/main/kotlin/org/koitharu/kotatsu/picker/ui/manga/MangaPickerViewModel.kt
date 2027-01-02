@@ -44,7 +44,7 @@ class MangaPickerViewModel @Inject constructor(
 	override fun onRetry() = Unit
 
 	private suspend fun loadList() = buildList {
-		val history = historyRepository.getList(0, Int.MAX_VALUE)
+		val history = historyRepository.getPublicNormalList(0, Int.MAX_VALUE)
 		if (history.isNotEmpty()) {
 			add(ListHeader(R.string.history))
 			mangaListMapper.toListModelList(

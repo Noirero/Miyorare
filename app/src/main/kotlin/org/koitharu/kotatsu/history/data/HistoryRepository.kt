@@ -58,8 +58,8 @@ class HistoryRepository @Inject constructor(
 	private val newChaptersUseCaseProvider: Provider<CheckNewChaptersUseCase>,
 ) {
 
-	suspend fun getList(offset: Int, limit: Int): List<Manga> {
-		val entities = db.getHistoryDao().findAll(offset, limit, FavouriteSpace.NORMAL.dbValue)
+	suspend fun getPublicNormalList(offset: Int, limit: Int): List<Manga> {
+		val entities = db.getHistoryDao().findPublicNormal(offset, limit)
 		return entities.map { it.toManga() }
 	}
 
@@ -76,12 +76,12 @@ class HistoryRepository @Inject constructor(
 		return entities.toMangaList()
 	}
 
-	suspend fun getLastOrNull(space: FavouriteSpace = FavouriteSpace.NORMAL): Manga? {
+	suspend fun getLastOrNull(space: FavouriteSpace): Manga? {
 		val entity = db.getHistoryDao().findAll(0, 1, space.dbValue).firstOrNull() ?: return null
 		return entity.toManga()
 	}
 
-	fun observeLast(space: FavouriteSpace = FavouriteSpace.NORMAL): Flow<Manga?> {
+	fun observeLast(space: FavouriteSpace): Flow<Manga?> {
 		return db.getHistoryDao().observeAll(1, space.dbValue).map {
 			val first = it.firstOrNull()
 			first?.toManga()
@@ -105,7 +105,7 @@ class HistoryRepository @Inject constructor(
 		filterOptions: Set<ListFilterOption>,
 		limit: Int,
 		minUpdatedAt: Long = 0L,
-		space: FavouriteSpace = FavouriteSpace.NORMAL,
+		space: FavouriteSpace,
 		section: MangaNovelSection? = null,
 		maxUpdatedAtExclusive: Long? = null,
 		searchQuery: String = "",
@@ -352,10 +352,10 @@ class HistoryRepository @Inject constructor(
 		if (alternative == null || db.getMangaDao().update(alternative.toEntity()) <= 0) delete(manga, space)
 	}
 
-	suspend fun getPopularTags(limit: Int, space: FavouriteSpace = FavouriteSpace.NORMAL): List<MangaTag> =
+	suspend fun getPopularTags(limit: Int, space: FavouriteSpace): List<MangaTag> =
 		db.getHistoryDao().findPopularTags(limit, space.dbValue).toMangaTagsList()
 
-	suspend fun getPopularSources(limit: Int, space: FavouriteSpace = FavouriteSpace.NORMAL): List<MangaSource> =
+	suspend fun getPopularSources(limit: Int, space: FavouriteSpace): List<MangaSource> =
 		db.getHistoryDao().findPopularSources(limit, space.dbValue).toMangaSources()
 
 	fun shouldSkip(manga: Manga): Boolean = settings.isIncognitoModeEnabled(manga.isNsfw())

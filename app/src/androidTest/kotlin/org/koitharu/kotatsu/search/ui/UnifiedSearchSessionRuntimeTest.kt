@@ -2060,10 +2060,10 @@ class UnifiedSearchSessionRuntimeTest {
 			mangaId = book.id, createdAt = 1L, updatedAt = 1L, chapterId = book.chapters.orEmpty().single().id,
 			page = 1, scroll = 0f, percent = 0.5f, deletedAt = 0L, chaptersCount = 1, space = FavouriteSpace.NORMAL.dbValue,
 		))
-		assertEquals(book.id, history.getLastOrNull()?.id)
-		assertTrue(history.observeAllWithHistory(ListSortOrder.NEWEST, setOf(ListFilterOption.Downloaded), 10)
+		assertEquals(book.id, history.getLastOrNull(FavouriteSpace.NORMAL)?.id)
+		assertTrue(history.observeAllWithHistory(ListSortOrder.NEWEST, setOf(ListFilterOption.Downloaded), 10, space = FavouriteSpace.NORMAL)
 			.first().isEmpty())
-		assertEquals(book.id, history.observeAllWithHistory(ListSortOrder.NEWEST, setOf(ListFilterOption.NOT_DOWNLOADED), 1)
+		assertEquals(book.id, history.observeAllWithHistory(ListSortOrder.NEWEST, setOf(ListFilterOption.NOT_DOWNLOADED), 1, space = FavouriteSpace.NORMAL)
 			.first().single().manga.id)
 		assertFalse(book.id in classifier.getDownloadedIds(FavouriteSpace.NORMAL))
 		assertNull(resolver.findSavedManga(book, FavouriteSpace.NORMAL))

@@ -28,6 +28,7 @@ import org.koitharu.kotatsu.backup.model.MihonBackupSource
 import org.koitharu.kotatsu.backup.model.MihonBackupTracking
 import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.favourites.domain.FavouritesRepository
+import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.history.data.HistoryRepository
 import org.koitharu.kotatsu.mihon.model.mihonChapterId
 import org.koitharu.kotatsu.mihon.model.mihonMangaId
@@ -65,7 +66,7 @@ class AppBackupAgentTest {
 		backupManager.restoreBackup(writeFixture(fixture))
 
 		assertTrue(favouritesRepository.getAllManga().isNotEmpty())
-		assertTrue(historyRepository.getLastOrNull() != null)
+		assertTrue(historyRepository.getLastOrNull(FavouriteSpace.NORMAL) != null)
 	}
 
 	@Test

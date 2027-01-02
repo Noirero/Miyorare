@@ -63,7 +63,8 @@ class HistoryWidget : AppWidgetProvider() {
 		runAsync(context, TAG) { appContext ->
 			val entryPoint = appContext.widgetEntryPoint()
 			// A cached click must still refer to a live Normal visit.
-			if (entryPoint.database.getHistoryDao().find(mangaId, FavouriteSpace.NORMAL.dbValue) == null) {
+			if (entryPoint.database.getHistoryDao().find(mangaId, FavouriteSpace.NORMAL.dbValue) == null ||
+				entryPoint.database.getPrivateFavouritesDao().isPrivateOnly(mangaId)) {
 				nudgeAll(appContext)
 				return@runAsync
 			}

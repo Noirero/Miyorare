@@ -42,6 +42,8 @@ class Migration60To61(private val context: Context) : Migration(60, 61) {
 			FOREIGN KEY(manga_id) REFERENCES manga(manga_id) ON DELETE CASCADE)""")
 		db.execSQL("""INSERT INTO stats_new SELECT manga_id, started_at, duration, pages, chapters,
 			verified_normal FROM stats""")
+		// SQLite validates triggers on ALTER TABLE. A prior restore may still refer to the old stats.
+		db.execSQL("DROP TRIGGER IF EXISTS restore_normal_stats")
 		for (table in listOf("stats", "history")) {
 			db.query("SELECT (SELECT COUNT(*) FROM $table) = (SELECT COUNT(*) FROM ${table}_new)").use {
 				check(it.moveToFirst() && it.getInt(0) == 1)

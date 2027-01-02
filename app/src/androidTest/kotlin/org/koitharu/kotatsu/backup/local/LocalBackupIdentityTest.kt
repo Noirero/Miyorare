@@ -370,6 +370,16 @@ class LocalBackupIdentityTest {
 		val settings = SyncSettings(InstrumentationRegistry.getInstrumentation().targetContext)
 		val original = settings.isDeletionSyncDisabled
 		try {
+			val other = rows[5].mangaId
+			val active = checkNotNull(dao.find(other, 0))
+			val remoteRemoval = SyncHistory(active.copy(deletedAt = 60), safe.history.single { it.mangaId == other }.manga)
+			settings.isDeletionSyncDisabled = true
+			val upload = drive.mergeHistoryForUpload(listOf(remoteRemoval), propagateDeletions = false)
+			assertTrue(upload.none { it.mangaId == id })
+			assertEquals(60L, upload.single { it.mangaId == other }.deletedAt)
+			val preserved = drive.applyToDatabase(SyncSnapshot(history = upload), false, setOf(SyncContent.HISTORY))
+			assertEquals(active, dao.find(other, 0))
+			assertEquals(60L, preserved.history.single { it.mangaId == other }.deletedAt)
 			for (disabled in listOf(true, false)) {
 				settings.isDeletionSyncDisabled = disabled
 				val applied = drive.applyToDatabase(safe, false, setOf(SyncContent.HISTORY))
