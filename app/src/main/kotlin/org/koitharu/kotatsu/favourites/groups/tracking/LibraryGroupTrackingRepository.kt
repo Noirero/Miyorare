@@ -78,7 +78,7 @@ class LibraryGroupTrackingRepository @Inject constructor(
 		val stamp = maxOf(System.currentTimeMillis(), (original?.scoreUpdatedAt ?: 0L) + 1)
 		var remoteRate = remote.ensureLinked(service, target.id)
 		val fetchedScore = remoteRate.rating
-		if (groupProgress > remoteRate.progress && canSyncWithoutScore(service)) {
+		if (groupProgress > remoteRate.progress) {
 			remoteRate = remote.syncProgress(service, remoteRate, groupProgress)
 		}
 		val confirmed = account?.takeIf { repositories[service].cachedUser?.id == it }
@@ -129,16 +129,11 @@ class LibraryGroupTrackingRepository @Inject constructor(
 		val result = ArrayList<LibraryGroupTracking>()
 		for (current in dao.findAll(groupId)) {
 			val service = ScrobblerService.values().firstOrNull { it.id == current.service } ?: continue
-			val mayShareScore = {
-				scoreOrigin == FavouriteSpace.NORMAL && space == scoreOrigin && current.scoreUpdatedAt > 0 &&
-					current.scoreAccountId != null && current.scoreAccountId == repositories[service].cachedUser?.id &&
-					repositories[service].isAuthorized
-			}
-			if (!repositories[service].isAuthorized || (!canSyncWithoutScore(service) && !mayShareScore())) {
+			if (!repositories[service].isAuthorized || service == ScrobblerService.MANGAUPDATES) {
 				toDomain(current, scoreOrigin)?.let(result::add)
 				continue
 			}
-			val synced = remote.syncProgress(service, current.toRemote(), normalizedProgress, mayShareScore).toEntity(
+			val synced = remote.syncProgress(service, current.toRemote(), normalizedProgress).toEntity(
 				groupId = groupId,
 				service = service,
 				targetTitle = current.targetTitle,
@@ -187,7 +182,7 @@ class LibraryGroupTrackingRepository @Inject constructor(
 		comment = comment,
 	)
 
-	private suspend fun saveProgress(original: LibraryGroupTrackingEntity, refreshed: LibraryGroupTrackingEntity): LibraryGroupTracking =
+	private suspend fun saveProgress(original: LibraryGroupTrackingEntity, refreshed: LibraryGroupTrackingEntity): LibraryGroupTrackingEntity =
 		db.withTransaction {
 			val current = requireNotNull(dao.find(original.groupId, original.service))
 			check(current.targetId == original.targetId && current.rateId == original.rateId &&
@@ -196,11 +191,6 @@ class LibraryGroupTrackingRepository @Inject constructor(
 				rating = current.rating, scoreAccountId = current.scoreAccountId, scoreUpdatedAt = current.scoreUpdatedAt,
 			).also { dao.upsert(it) }
 		}
-
-	private fun canSyncWithoutScore(service: ScrobblerService): Boolean = when (service) {
-		ScrobblerService.ANILIST, ScrobblerService.MAL, ScrobblerService.KITSU, ScrobblerService.SHIKIMORI -> true
-		ScrobblerService.MANGAUPDATES, ScrobblerService.MANGABAKA -> false
-	}
 
 	private fun toDomain(entity: LibraryGroupTrackingEntity, scoreOrigin: FavouriteSpace?): LibraryGroupTracking? {
 		val service = ScrobblerService.values().firstOrNull { it.id == entity.service } ?: return null

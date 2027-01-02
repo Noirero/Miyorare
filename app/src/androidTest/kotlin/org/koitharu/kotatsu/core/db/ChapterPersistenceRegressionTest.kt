@@ -1093,6 +1093,10 @@ class ChapterPersistenceRegressionTest {
 			assertEquals("Normal title", dao.find(manga.id, "", "", 0)?.text)
 			assertEquals("Private title", dao.find(target.id, "", "", 1)?.text)
 			assertEquals(secret, dao.find(target.id, key.source, key.url, 1)?.text)
+			instrumentation.runOnMainSync { session.onStop(ProcessLifecycleOwner.get()) }
+			assertTrue(runCatching { repository.set(manga, key, 1, null, vault, ratingsAllowed = true) }.isFailure)
+			instrumentation.runOnMainSync { session.onStart(ProcessLifecycleOwner.get()) }
+			assertEquals(5, repository.get(manga.id, key, BookmarkAccess.open(FavouriteSpace.PRIVATE, session), ratingsAllowed = true).rating)
 			session.lock()
 			session.unlock()
 			assertTrue(runCatching { repository.set(manga, key, 1, "old draft", vault, ratingsAllowed = true) }.isFailure)
@@ -1277,6 +1281,7 @@ class ChapterPersistenceRegressionTest {
 			.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as org.koitharu.kotatsu.stats.ui.StatsActivity
 		val compose = activity.findViewById<ComposeView>(org.koitharu.kotatsu.R.id.composeView)
 		val metadata = mutableStateOf(ChapterPersonalMetadata())
+		val palette = mutableStateOf(org.koitharu.kotatsu.core.prefs.MiyorareThemePreset.CUSTOM to false)
 		val editing = mutableStateOf(false)
 		val query = mutableStateOf("")
 		var downloads = 0
@@ -1286,10 +1291,15 @@ class ChapterPersistenceRegressionTest {
 		try {
 			instrumentation.runOnMainSync {
 				compose.setContent {
-					MaterialTheme {
+					val (preset, dark) = palette.value
+					val colors = org.koitharu.kotatsu.core.ui.resolveMiyorareThemeColors(
+						org.koitharu.kotatsu.core.prefs.MiyorareModernPaletteSource.MATCH_THEME, preset, "#D62232",
+						darkTheme = dark, amoled = false, effectLevel = org.koitharu.kotatsu.core.prefs.VisualEffectLevel.LIGHT,
+					).colorScheme
+					MaterialTheme(colorScheme = colors) {
 						val item = ChapterListItem(source, ChapterListItem.FLAG_UNREAD, personalMetadata = metadata.value, ratingsAllowed = true)
 						Column {
-							InlineChapterCard(item, org.koitharu.kotatsu.core.prefs.VisualEffectLevel.LIGHT, Color.Blue,
+							InlineChapterCard(item, org.koitharu.kotatsu.core.prefs.VisualEffectLevel.LIGHT, colors.primary,
 								onClick = { reads++ }, onDownloadClick = { downloads++ }, onManageClick = {}, onPersonalClick = { editing.value = true }, onNoteClick = {})
 							ChapterNoteSearch(query.value, { query.value = it }, { exits++ })
 						}
@@ -1312,6 +1322,16 @@ class ChapterPersistenceRegressionTest {
 			val hasNote = context.getString(org.koitharu.kotatsu.R.string.chapter_personal_view_note)
 			val states = listOf(ChapterPersonalMetadata(), ChapterPersonalMetadata(note = "Note")) +
 				(1..5).flatMap { listOf(ChapterPersonalMetadata(it), ChapterPersonalMetadata(it, "Peak")) } + ChapterPersonalMetadata()
+			for (theme in listOf(
+				org.koitharu.kotatsu.core.prefs.MiyorareThemePreset.CUSTOM to false,
+				org.koitharu.kotatsu.core.prefs.MiyorareThemePreset.EMERALD to false,
+				org.koitharu.kotatsu.core.prefs.MiyorareThemePreset.EMERALD to true,
+			)) {
+				instrumentation.runOnMainSync { palette.value = theme }
+				waitForDetailsCompose(compose) { tree ->
+					tree.any { it.config.getOrNull(SemanticsProperties.Selected) == false }
+				}
+			}
 			for (state in states) {
 				instrumentation.runOnMainSync { metadata.value = state }
 				waitForDetailsCompose(compose) { tree ->

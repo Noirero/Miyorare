@@ -3535,6 +3535,54 @@ class LocalBackupIdentityTest {
 	}
 
 	@Test
+	fun legacyGroupTrackingRestoresProgressWithoutReplacingLinksOrScores() = runTest {
+		val categoryId = database.getFavouriteCategoriesDao().insert(category("Group", 77))
+		val members = listOf(7771L, 7772L)
+		for (id in members) {
+			database.getMangaDao().upsert(manga(id, "Member $id", "/manga/$id"))
+			database.getFavouritesDao().upsert(FavouriteEntity(id, categoryId, 0, false, 1, 0))
+		}
+		val groups = database.getLibraryGroupsDao()
+		val groupId = groups.insertGroup(org.koitharu.kotatsu.favourites.groups.data.LibraryGroupEntity(
+			title = "Original", coverUrl = null, createdAt = 1,
+		))
+		groups.insertMembers(members.mapIndexed { index, id ->
+			org.koitharu.kotatsu.favourites.groups.data.LibraryGroupMemberEntity(groupId, id, index)
+		})
+		val tracking = database.getLibraryGroupTrackingDao()
+		val local = org.koitharu.kotatsu.favourites.groups.data.LibraryGroupTrackingEntity(
+			groupId, 1, 12, 13, "Local target", null, "CURRENT", 4, 0.8f, null, 11, 14, 20,
+		)
+		tracking.upsert(local)
+		suspend fun restore(targetId: Long): LocalBackupRepository.RestoreDiagnostics {
+			val archive = org.koitharu.kotatsu.backup.local.data.model.LibraryGroupBackup(
+				title = "Restored", createdAt = 1,
+				members = members.mapIndexed { index, id ->
+					org.koitharu.kotatsu.backup.local.data.model.LibraryGroupMemberBackup(id, index)
+				},
+				tracking = listOf(org.koitharu.kotatsu.backup.local.data.model.LibraryGroupTrackingBackup(
+					service = 1, rateId = 12, targetId = targetId, targetTitle = "Archived target", progress = 20, rating = 0.1f,
+				)),
+			)
+			val bytes = ByteArrayOutputStream()
+			ZipOutputStream(bytes).use {
+				it.putNextEntry(ZipEntry("library_groups"))
+				it.write(zipJson.encodeToString(listOf(archive)).encodeToByteArray())
+			}
+			val diagnostics = LocalBackupRepository.RestoreDiagnostics()
+			ZipInputStream(bytes.toByteArray().inputStream()).use {
+				assertTrue(repository.restoreBackup(it, setOf(BackupSection.LIBRARY_GROUPS), null, diagnostics).isAllSuccess)
+			}
+			return diagnostics
+		}
+		assertEquals(1, restore(99).groupTrackingConflicts)
+		assertEquals(local, tracking.find(groupId, local.service))
+		assertEquals("Restored", groups.findGroup(groupId)?.title)
+		assertEquals(0, restore(local.targetId).groupTrackingConflicts)
+		assertEquals(local.copy(progress = 20), tracking.find(groupId, local.service))
+	}
+
+	@Test
 	fun chapterRatingWithoutExportableChapterStaysLocalAndLegacyNotesStillRestore() = runTest {
 		val owner = manga(1001L, "Annotated chapter", "/manga/1001")
 		database.getMangaDao().upsert(owner)

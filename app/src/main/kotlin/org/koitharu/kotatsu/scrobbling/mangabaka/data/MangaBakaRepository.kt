@@ -223,7 +223,7 @@ class MangaBakaRepository @Inject constructor(
 		val body = json.toString().toJsonBody()
 		val request = Request.Builder()
 			.url("$BASE_API_URL/my/library/$targetId")
-			.patch(body)
+			.put(body)
 			.build()
 		if (rating != null) db.requireTrackerScoreWrite(ScrobblerService.MANGABAKA.id, mangaId, targetId.toInt())
 		okHttp.newCall(request).await().parseJson()

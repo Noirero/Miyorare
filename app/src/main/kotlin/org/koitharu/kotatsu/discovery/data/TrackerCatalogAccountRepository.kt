@@ -1,5 +1,6 @@
 package org.koitharu.kotatsu.discovery.data
 
+import androidx.room.withTransaction
 import kotlinx.coroutines.flow.first
 import okhttp3.FormBody
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -156,7 +157,9 @@ class TrackerCatalogAccountRepository @Inject constructor(
 		require(scoreOrigin == FavouriteSpace.NORMAL)
 		requireSupported(key.service)
 		requireAuthorized(key.service)
+		val accountId = (repositories[key.service].cachedUser ?: repositories[key.service].loadUser()).id
 		val entry = existing ?: tracking(key) ?: return
+		require(repositories[key.service].cachedUser?.id == accountId)
 		when (key.service) {
 			ScrobblerService.ANILIST -> removeAniList(entry)
 			ScrobblerService.MAL -> removeMAL(key)
@@ -164,32 +167,38 @@ class TrackerCatalogAccountRepository @Inject constructor(
 			ScrobblerService.MANGABAKA -> removeMangaBaka(key)
 			else -> error("Unsupported Tracker Home account service ${key.service}")
 		}
-		clearPersistedAssociations(key.service, key.remoteId.toLong(), repositories[key.service].cachedUser?.id)
+		if (repositories[key.service].cachedUser?.id != accountId) return
+		clearPersistedAssociations(entry, accountId)
 		remember(key.service, key.remoteId.toLong(), null)
 	}
 
 	private suspend fun syncPersistedAssociations(entry: CatalogTrackingEntry, accountId: Long, editedAt: Long, scoreEdited: Boolean) {
 		val dao = database.getScrobblingDao()
 		val rawStatus = entry.status?.let { catalogTrackingStatusRaw(entry.service, it) }
-		dao.findByTarget(entry.service.id, entry.targetId).forEach { association ->
-			if (!association.hasVerifiedScore() || association.scoreAccountId != accountId ||
-				association.id.toLong() != entry.entryId || database.getMangaDao().blocksPersonalData(association.mangaId)
-			) continue
-			dao.saveProviderResponse(association.copy(status = rawStatus, chapter = entry.chapter))
-			if (scoreEdited && repositories[entry.service].cachedUser?.id == accountId) {
-				dao.confirmScore(association, accountId, entry.rating, editedAt)
+		database.withTransaction {
+			for (association in dao.findByTarget(entry.service.id, entry.targetId)) {
+				if (!isConfirmedCatalogLink(association, entry, accountId)) continue
+				dao.saveProviderResponse(association.copy(status = rawStatus, chapter = entry.chapter))
+				if (scoreEdited && repositories[entry.service].cachedUser?.id == accountId) {
+					dao.confirmScore(association, accountId, entry.rating, editedAt)
+				}
 			}
 		}
 	}
 
-	private suspend fun clearPersistedAssociations(service: ScrobblerService, targetId: Long, accountId: Long?) {
+	private suspend fun clearPersistedAssociations(entry: CatalogTrackingEntry, accountId: Long) = database.withTransaction {
 		val dao = database.getScrobblingDao()
-		dao.findByTarget(service.id, targetId).forEach { association ->
-			if (association.hasVerifiedScore() && association.scoreAccountId == accountId &&
-				!database.getMangaDao().blocksPersonalData(association.mangaId)
-			) dao.delete(service.id, association.mangaId)
+		for (association in dao.findByTarget(entry.service.id, entry.targetId)) {
+			if (isConfirmedCatalogLink(association, entry, accountId) &&
+				dao.findAll(association.mangaId).count { it.scrobbler == association.scrobbler } == 1
+			) dao.delete(entry.service.id, association.mangaId)
 		}
 	}
+
+	private suspend fun isConfirmedCatalogLink(association: ScrobblingEntity, entry: CatalogTrackingEntry, accountId: Long): Boolean =
+		association.hasVerifiedScore() && association.scoreAccountId == accountId &&
+			association.id.toLong() == entry.entryId && !database.getMangaDao().blocksPersonalData(association.mangaId) &&
+			repositories[entry.service].cachedUser?.id == accountId
 
 	private suspend fun readAniList(key: TrackerCatalogKey): CatalogTrackingEntry? {
 		val query = """
