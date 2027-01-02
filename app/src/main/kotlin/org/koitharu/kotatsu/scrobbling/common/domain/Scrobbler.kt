@@ -32,6 +32,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.scrobbling.common.data.TrackerScoreWrite
+import org.koitharu.kotatsu.scrobbling.common.data.TrackerAccountRequest
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.EmptyCoroutineContext
 
@@ -146,9 +147,10 @@ abstract class Scrobbler(
 			if (origin != FavouriteSpace.NORMAL || !repository.isAuthorized || isPrivateOnly(mangaId)) return@withLock false
 			val account = repository.loadUser().id
 			val current = db.getScrobblingDao().findAll(mangaId)
-				.singleOrNull { it.scrobbler == scrobblerService.id && it.targetId == targetId } ?: return@withLock false
+				.singleOrNull { it.scrobbler == scrobblerService.id && it.targetId > 0 } ?: return@withLock false
+			if (current.targetId != targetId) return@withLock false
 			val stamp = maxOf(System.currentTimeMillis(), current.scoreUpdatedAt + 1)
-			val remote = repository.refreshRate(current)
+			val remote = withContext(TrackerAccountRequest(account)) { repository.refreshRate(current) }
 			if (repository.cachedUser?.id != account || !current.matchesLink(remote) || isPrivateOnly(mangaId)) return@withLock false
 			db.getScrobblingDao().confirmScore(current, account, remote.rating, stamp)
 		}

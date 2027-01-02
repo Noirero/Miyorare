@@ -18,6 +18,7 @@ import org.koitharu.kotatsu.parsers.util.json.mapJSONNotNull
 import org.koitharu.kotatsu.parsers.util.parseJson
 import org.koitharu.kotatsu.scrobbling.common.data.ScrobblerRepository
 import org.koitharu.kotatsu.scrobbling.common.data.requireTrackerScoreWrite
+import org.koitharu.kotatsu.scrobbling.common.data.bindTrackerAccount
 import org.koitharu.kotatsu.scrobbling.common.data.ScrobblerStorage
 import org.koitharu.kotatsu.scrobbling.common.data.ScrobblingEntity
 import org.koitharu.kotatsu.scrobbling.common.domain.model.ScrobblerManga
@@ -72,6 +73,7 @@ class MangaBakaRepository @Inject constructor(
 		get() = storage.user
 
 	override suspend fun authorize(code: String?) {
+		val generation = storage.sessionGeneration.value
 		val body = FormBody.Builder()
 			.add("client_id", clientId)
 			.add("redirect_uri", REDIRECT_URI)
@@ -89,12 +91,13 @@ class MangaBakaRepository @Inject constructor(
 			.post(body.build())
 			.url("$OAUTH_URL/token")
 		val response = okHttp.newCall(request.build()).await().parseJson()
-		storage.accessToken = response.getString("access_token")
 		// rotation is optional: keep the old refresh token when the server doesn't issue a new one
-		storage.refreshToken = response.getStringOrNull("refresh_token") ?: storage.refreshToken
+		val refresh = response.getStringOrNull("refresh_token") ?: storage.refreshToken.takeIf { code == null }
+		storage.saveCredentials(generation, response.getString("access_token"), refresh, code != null)
 	}
 
 	override suspend fun loadUser(): ScrobblerUser {
+		val generation = storage.loginGeneration
 		val request = Request.Builder()
 			.get()
 			.url("$BASE_API_URL/my/profile")
@@ -108,7 +111,7 @@ class MangaBakaRepository @Inject constructor(
 				?: id,
 			avatar = response.getStringOrNull("avatar") ?: response.getStringOrNull("picture"),
 			service = ScrobblerService.MANGABAKA,
-		).also { storage.user = it }
+		).also { storage.saveUser(generation, it) }
 	}
 
 	override fun logout() {
@@ -224,6 +227,7 @@ class MangaBakaRepository @Inject constructor(
 		val request = Request.Builder()
 			.url("$BASE_API_URL/my/library/$targetId")
 			.put(body)
+			.bindTrackerAccount()
 			.build()
 		if (rating != null) db.requireTrackerScoreWrite(ScrobblerService.MANGABAKA.id, mangaId, targetId.toInt())
 		okHttp.newCall(request).await().parseJson()
@@ -237,7 +241,7 @@ class MangaBakaRepository @Inject constructor(
 
 	/** `null` when the series is not in the user's library yet. */
 	private suspend fun libraryEntry(targetId: Long): JSONObject? {
-		val request = Request.Builder().url("$BASE_API_URL/my/library/$targetId").get().build()
+		val request = Request.Builder().url("$BASE_API_URL/my/library/$targetId").get().bindTrackerAccount().build()
 		val response = okHttp.newCall(request).await()
 		if (response.code == HttpURLConnection.HTTP_NOT_FOUND) {
 			response.close()

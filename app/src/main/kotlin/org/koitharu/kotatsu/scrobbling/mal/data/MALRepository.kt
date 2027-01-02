@@ -18,6 +18,7 @@ import org.koitharu.kotatsu.parsers.util.json.mapJSONNotNull
 import org.koitharu.kotatsu.parsers.util.parseJson
 import org.koitharu.kotatsu.scrobbling.common.data.ScrobblerRepository
 import org.koitharu.kotatsu.scrobbling.common.data.requireTrackerScoreWrite
+import org.koitharu.kotatsu.scrobbling.common.data.bindTrackerAccount
 import org.koitharu.kotatsu.scrobbling.common.data.trackerDetailsClient
 import org.koitharu.kotatsu.scrobbling.common.data.awaitTrackerDetails
 import org.koitharu.kotatsu.scrobbling.common.data.ScrobblerStorage
@@ -92,6 +93,7 @@ class MALRepository @Inject constructor(
 		}
 
 	override suspend fun authorize(code: String?) {
+		val generation = storage.sessionGeneration.value
 		val body = FormBody.Builder()
 		if (code != null) {
 			body.add("client_id", clientId)
@@ -105,16 +107,16 @@ class MALRepository @Inject constructor(
 			.url("${BASE_WEB_URL}/v1/oauth2/token")
 
 		val response = okHttp.newCall(request.build()).await().parseJson()
-		storage.accessToken = response.getString("access_token")
-		storage.refreshToken = response.getString("refresh_token")
+		storage.saveCredentials(generation, response.getString("access_token"), response.getString("refresh_token"), code != null)
 	}
 
 	override suspend fun loadUser(): ScrobblerUser {
+		val generation = storage.loginGeneration
 		val request = Request.Builder()
 			.get()
 			.url("${BASE_API_URL}/users/@me")
 		val response = okHttp.newCall(request.build()).await().parseJson()
-		return MALUser(response).also { storage.user = it }
+		return MALUser(response).also { storage.saveUser(generation, it) }
 	}
 
 	override suspend fun unregister(mangaId: Long) {
@@ -186,7 +188,7 @@ class MALRepository @Inject constructor(
 			.addPathSegment(entity.targetId.toString())
 			.addQueryParameter("fields", "my_list_status")
 			.build()
-		val response = okHttp.newCall(Request.Builder().url(url).get().build()).await().parseJson()
+		val response = okHttp.newCall(Request.Builder().url(url).get().bindTrackerAccount().build()).await().parseJson()
 		return saveRate(response.getJSONObject("my_list_status"), entity.mangaId, entity.targetId)
 	}
 
@@ -230,6 +232,7 @@ class MALRepository @Inject constructor(
 		val request = Request.Builder()
 			.url(url)
 			.put(body.build())
+			.bindTrackerAccount()
 			.build()
 		val response = okHttp.newCall(request).await().parseJson()
 		saveRate(response, mangaId, rateId.toLong())

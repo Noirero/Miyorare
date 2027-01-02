@@ -21,6 +21,7 @@ import org.koitharu.kotatsu.parsers.util.parseJson
 import org.koitharu.kotatsu.parsers.util.toIntUp
 import org.koitharu.kotatsu.scrobbling.common.data.ScrobblerRepository
 import org.koitharu.kotatsu.scrobbling.common.data.requireTrackerScoreWrite
+import org.koitharu.kotatsu.scrobbling.common.data.bindTrackerAccount
 import org.koitharu.kotatsu.scrobbling.common.data.trackerDetailsClient
 import org.koitharu.kotatsu.scrobbling.common.data.awaitTrackerDetails
 import org.koitharu.kotatsu.scrobbling.common.data.ScrobblerStorage
@@ -96,6 +97,7 @@ class AniListRepository @Inject constructor(
 	private val shrinkRegex = Regex("\\t+")
 
 	override suspend fun authorize(code: String?) {
+		val generation = storage.sessionGeneration.value
 		val body = FormBody.Builder()
 		body.add("client_id", clientId)
 		body.add("client_secret", clientSecret)
@@ -111,11 +113,11 @@ class AniListRepository @Inject constructor(
 			.post(body.build())
 			.url("${BASE_URL}oauth/token")
 		val response = okHttp.newCall(request.build()).await().parseJson()
-		storage.accessToken = response.getString("access_token")
-		storage.refreshToken = response.getString("refresh_token")
+		storage.saveCredentials(generation, response.getString("access_token"), response.getString("refresh_token"), code != null)
 	}
 
 	override suspend fun loadUser(): ScrobblerUser {
+		val generation = storage.loginGeneration
 		val response = doRequest(
 			REQUEST_QUERY,
 			"""
@@ -135,7 +137,7 @@ class AniListRepository @Inject constructor(
 		)
 		val jo = response.getJSONObject("data").getJSONObject("AniChartUser").getJSONObject("user")
 		storage[KEY_SCORE_FORMAT] = jo.getJSONObject("mediaListOptions").getString("scoreFormat")
-		return AniListUser(jo).also { storage.user = it }
+		return AniListUser(jo).also { storage.saveUser(generation, it) }
 	}
 
 	override val cachedUser: ScrobblerUser?
@@ -394,7 +396,7 @@ class AniListRepository @Inject constructor(
 		val request = Request.Builder()
 			.post(requestBody)
 			.url(ENDPOINT)
-		val json = okHttp.newCall(request.build()).await().parseJson()
+		val json = okHttp.newCall(request.bindTrackerAccount().build()).await().parseJson()
 		json.optJSONArray("errors")?.let {
 			if (it.length() != 0) {
 				throw GraphQLException(it)

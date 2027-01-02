@@ -1044,6 +1044,7 @@ class ChapterPersistenceRegressionTest {
 		lateinit var session: PrivateFavouritesSession
 		instrumentation.runOnMainSync {
 			session = PrivateFavouritesSession(PrivateFavouritesSecurityStore(context))
+			session.onStart(ProcessLifecycleOwner.get())
 			session.unlock()
 		}
 		try {

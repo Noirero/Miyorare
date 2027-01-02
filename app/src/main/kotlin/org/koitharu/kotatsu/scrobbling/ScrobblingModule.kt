@@ -16,6 +16,7 @@ import org.koitharu.kotatsu.scrobbling.anilist.data.AniListAuthenticator
 import org.koitharu.kotatsu.scrobbling.anilist.data.AniListInterceptor
 import org.koitharu.kotatsu.scrobbling.anilist.domain.AniListScrobbler
 import org.koitharu.kotatsu.scrobbling.common.data.ScrobblerStorage
+import org.koitharu.kotatsu.scrobbling.common.data.trackerAccountInterceptor
 import org.koitharu.kotatsu.scrobbling.common.domain.Scrobbler
 import org.koitharu.kotatsu.scrobbling.common.domain.model.ScrobblerService
 import org.koitharu.kotatsu.scrobbling.common.domain.model.ScrobblerType
@@ -61,6 +62,7 @@ object ScrobblingModule {
 	): OkHttpClient = baseHttpClient.newBuilder().apply {
 		authenticator(authenticator)
 		addInterceptor(ShikimoriInterceptor(storage))
+		addNetworkInterceptor(trackerAccountInterceptor(storage))
 	}.build()
 
 	@Provides
@@ -73,6 +75,7 @@ object ScrobblingModule {
 	): OkHttpClient = baseHttpClient.newBuilder().apply {
 		authenticator(authenticator)
 		addInterceptor(MALInterceptor(storage))
+		addNetworkInterceptor(trackerAccountInterceptor(storage))
 	}.build()
 
 	@Provides
@@ -85,6 +88,7 @@ object ScrobblingModule {
 	): OkHttpClient = baseHttpClient.newBuilder().apply {
 		authenticator(authenticator)
 		addInterceptor(AniListInterceptor(storage))
+		addNetworkInterceptor(trackerAccountInterceptor(storage))
 	}.build()
 
 	@Provides
@@ -97,6 +101,7 @@ object ScrobblingModule {
 	): OkHttpClient = baseHttpClient.newBuilder().apply {
 		authenticator(authenticator)
 		addInterceptor(MangaBakaInterceptor(storage))
+		addNetworkInterceptor(trackerAccountInterceptor(storage))
 	}.build()
 
 	@Provides
@@ -108,6 +113,7 @@ object ScrobblingModule {
 	): OkHttpClient = OkHttpClient.Builder().apply {
 		authenticator(authenticator)
 		addInterceptor(KitsuInterceptor(storage))
+		addNetworkInterceptor(trackerAccountInterceptor(storage))
 		if (BuildConfig.DEBUG) {
 			addInterceptor(CurlLoggingInterceptor())
 		}

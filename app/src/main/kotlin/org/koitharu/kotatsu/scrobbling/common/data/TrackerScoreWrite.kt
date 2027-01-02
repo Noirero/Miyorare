@@ -2,7 +2,11 @@ package org.koitharu.kotatsu.scrobbling.common.data
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
+import okhttp3.Interceptor
+import okhttp3.Request
+import org.koitharu.kotatsu.core.network.CommonHeaders
 import org.koitharu.kotatsu.core.db.MangaDatabase
+import java.io.IOException
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 
@@ -16,6 +20,26 @@ internal class TrackerScoreWrite(
 	companion object Key : CoroutineContext.Key<TrackerScoreWrite>
 
 	fun accountIsCurrent(): Boolean = currentAccount() == accountId
+}
+
+internal class TrackerAccountRequest(val accountId: Long) : AbstractCoroutineContextElement(Key) {
+	companion object Key : CoroutineContext.Key<TrackerAccountRequest>
+}
+
+internal suspend fun Request.Builder.bindTrackerAccount(): Request.Builder {
+	val context = currentCoroutineContext()
+	val account = context[TrackerAccountRequest] ?: context[TrackerScoreWrite]?.let { TrackerAccountRequest(it.accountId) }
+	return tag(TrackerAccountRequest::class.java, account)
+}
+
+/** Validate the actual header on every network attempt, including authentication retries. */
+internal fun trackerAccountInterceptor(storage: ScrobblerStorage) = Interceptor { chain ->
+	val request = chain.request()
+	val binding = request.tag(TrackerAccountRequest::class.java)
+	if (binding != null && !storage.matchesAuthorization(binding.accountId, request.header(CommonHeaders.AUTHORIZATION))) {
+		throw IOException("Tracker account changed")
+	}
+	chain.proceed(request)
 }
 
 internal suspend fun MangaDatabase.requireTrackerScoreWrite(service: Int, mangaId: Long, rateId: Int) {

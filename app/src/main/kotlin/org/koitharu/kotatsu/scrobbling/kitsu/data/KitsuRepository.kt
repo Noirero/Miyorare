@@ -22,6 +22,7 @@ import org.koitharu.kotatsu.parsers.util.parseJson
 import org.koitharu.kotatsu.parsers.util.urlEncoded
 import org.koitharu.kotatsu.scrobbling.common.data.ScrobblerRepository
 import org.koitharu.kotatsu.scrobbling.common.data.requireTrackerScoreWrite
+import org.koitharu.kotatsu.scrobbling.common.data.bindTrackerAccount
 import org.koitharu.kotatsu.scrobbling.common.data.trackerDetailsClient
 import org.koitharu.kotatsu.scrobbling.common.data.awaitTrackerDetails
 import org.koitharu.kotatsu.scrobbling.common.data.ScrobblerStorage
@@ -85,6 +86,7 @@ class KitsuRepository(
 		}
 
 	override suspend fun authorize(code: String?) {
+		val generation = storage.sessionGeneration.value
 		val body = FormBody.Builder()
 		if (code != null) {
 			body.add("grant_type", "password")
@@ -98,11 +100,11 @@ class KitsuRepository(
 			.post(body.build())
 			.url("$BASE_WEB_URL/api/oauth/token")
 		val response = okHttp.newCall(request.build()).await().parseJson()
-		storage.accessToken = response.getString("access_token")
-		storage.refreshToken = response.getString("refresh_token")
+		storage.saveCredentials(generation, response.getString("access_token"), response.getString("refresh_token"), code != null)
 	}
 
 	override suspend fun loadUser(): ScrobblerUser {
+		val generation = storage.loginGeneration
 		val request = Request.Builder()
 			.get()
 			.url("$BASE_WEB_URL/api/edge/users?filter[self]=true")
@@ -114,7 +116,7 @@ class KitsuRepository(
 			nickname = response.getJSONObject("attributes").getString("name"),
 			avatar = response.getJSONObject("attributes").optJSONObject("avatar")?.getStringOrNull("small"),
 			service = ScrobblerService.KITSU,
-		).also { storage.user = it }
+		).also { storage.saveUser(generation, it) }
 	}
 
 	override fun logout() {
@@ -207,6 +209,7 @@ class KitsuRepository(
 		val request = Request.Builder()
 			.get()
 			.url("$BASE_WEB_URL/api/edge/library-entries/${entity.id}?include=manga")
+			.bindTrackerAccount()
 		val response = okHttp.newCall(request.build()).await().parseJson().ensureSuccess().getJSONObject("data")
 		return saveRate(response, entity.mangaId)
 	}
@@ -251,6 +254,7 @@ class KitsuRepository(
 		if (rating != null) db.requireTrackerScoreWrite(ScrobblerService.KITSU.id, mangaId, rateId)
 		val request = Request.Builder()
 			.url("$BASE_WEB_URL/api/edge/library-entries/$rateId?include=manga")
+			.bindTrackerAccount()
 			.patch(payload.toKitsuRequestBody())
 		val response = okHttp.newCall(request.build()).await().parseJson().ensureSuccess().getJSONObject("data")
 		saveRate(response, mangaId)
