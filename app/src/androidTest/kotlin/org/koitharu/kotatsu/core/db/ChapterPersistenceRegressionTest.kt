@@ -201,6 +201,11 @@ class ChapterPersistenceRegressionTest {
             chaptersCount = requireNotNull(manga.chapters).size,
         )
         val widget = org.koitharu.kotatsu.widget.common.WidgetIntents.readerIntent(context, manga, history)
+        assertEquals(0, widget.getIntExtra(org.koitharu.kotatsu.favourites.data.EXTRA_FAVOURITE_SPACE, -1))
+        if (android.os.Build.VERSION.SDK_INT >= 31) {
+            val tap = org.koitharu.kotatsu.widget.common.WidgetIntents.continueReading(context, manga.id)
+            assertTrue(tap.isBroadcast && tap.isImmutable)
+        }
         assertEquals(true, widget.getBooleanExtra(
             org.koitharu.kotatsu.core.nav.ReaderIntent.EXTRA_HISTORY_RESUME, false,
         ))

@@ -16,6 +16,7 @@ import org.koitharu.kotatsu.widget.common.nudgeWidgets
 import org.koitharu.kotatsu.widget.common.WidgetTheme
 import org.koitharu.kotatsu.widget.common.runAsync
 import org.koitharu.kotatsu.widget.common.widgetEntryPoint
+import org.koitharu.kotatsu.widget.continuereading.ContinueReadingWidget
 
 /**
  * The last read titles, in one of two styles picked per widget instance: a cover grid (default) or
@@ -66,6 +67,7 @@ class HistoryWidget : AppWidgetProvider() {
 			if (entryPoint.database.getHistoryDao().find(mangaId, FavouriteSpace.NORMAL.dbValue) == null ||
 				entryPoint.database.getPrivateFavouritesDao().isPrivateOnly(mangaId)) {
 				nudgeAll(appContext)
+				ContinueReadingWidget.nudgeAll(appContext)
 				return@runAsync
 			}
 
@@ -79,7 +81,7 @@ class HistoryWidget : AppWidgetProvider() {
 				play -> WidgetIntents.readerIntent(
 					context = appContext,
 					manga = manga,
-					history = entryPoint.historyRepository.getOne(manga, FavouriteSpace.NORMAL),
+					history = entryPoint.historyRepository.getOne(manga, FavouriteSpace.NORMAL) ?: return@runAsync,
 				)
 
 				else -> AppRouter.detailsIntent(appContext, manga)

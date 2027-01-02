@@ -562,7 +562,7 @@ class ReaderViewModel @Inject constructor(
         loadImpl()
         launchJob(Dispatchers.Default) {
             val mangaId = manga.filterNotNull().first().id
-            if (!isIncognitoMode.firstNotNull()) {
+            if (favouriteSpace == FavouriteSpace.NORMAL && !isIncognitoMode.firstNotNull()) {
                 appShortcutManager.notifyMangaOpened(mangaId)
             }
         }
