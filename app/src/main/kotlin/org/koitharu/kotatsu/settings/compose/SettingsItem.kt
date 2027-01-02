@@ -74,6 +74,7 @@ fun SettingsItem(
 	contentOverride: @Composable (() -> Unit)? = null,
 	leading: @Composable (() -> Unit)? = null,
 	subtitleMaxLines: Int = Int.MAX_VALUE,
+	wrapLargeTitle: Boolean = false,
 	clickStateDescription: String? = null,
 	// Opt-in surface replacement; keep trailing as the last parameter for existing callers.
 	surfaceOverride: ((Modifier, Shape, Float) -> Modifier)? = null,
@@ -198,7 +199,12 @@ fun SettingsItem(
 					text = title,
 					style = MaterialTheme.typography.titleMedium,
 					color = accentColor?.copy(alpha = if (enabled) 1f else 0.56f) ?: textColor(enabled),
-					maxLines = if (modern && surfaceOverride != null) Int.MAX_VALUE else if (largeFont) 4 else 2,
+					maxLines = when {
+						modern && surfaceOverride != null -> Int.MAX_VALUE
+						largeFont && wrapLargeTitle -> Int.MAX_VALUE
+						largeFont -> 4
+						else -> 2
+					},
 					overflow = TextOverflow.Ellipsis,
 				)
 				if (!subtitle.isNullOrBlank()) {

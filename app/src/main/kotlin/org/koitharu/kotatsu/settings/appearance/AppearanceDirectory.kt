@@ -265,6 +265,7 @@ private fun DirectoryRow(
         title = title,
         subtitle = summary,
         subtitleMaxLines = if (wrapSummary && LocalDensity.current.fontScale >= 1.3f) Int.MAX_VALUE else 1,
+        wrapLargeTitle = wrapSummary,
         icon = icon,
         clickStateDescription = state,
         shape = shape,

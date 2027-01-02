@@ -88,7 +88,18 @@ internal class InlineThemePanelChecks(private val compose: ComposeContentTestRul
 		val results = mutableListOf<TextLayoutResult>()
 		compose.onNodeWithText(text, useUnmergedTree = true)
 			.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(results) }
-		return results.single().also { assertFalse("Clipped: $text", it.hasVisualOverflow) }
+		return results.single().also { layout ->
+			val last = layout.lineCount - 1
+			val info = "$text (${layout.size}, ${layout.lineCount} lines, ${layout.layoutInput.constraints})"
+			assertEquals(info, text.length, layout.getLineEnd(last))
+			assertTrue(info, layout.getLineBottom(last) <= layout.size.height + 1f)
+			for (line in 0..last) {
+				assertFalse(info, layout.isLineEllipsized(line))
+				val left = layout.getLineLeft(line)
+				val right = layout.getLineRight(line)
+				assertTrue("$info line $line: $left..$right", left >= -1f && right <= layout.size.width + 1f)
+			}
+		}
 	}
 
 	fun checkPalette(preset: MiyorareThemePreset) {
@@ -172,7 +183,7 @@ internal class InlineThemePanelChecks(private val compose: ComposeContentTestRul
 		assertEquals("CLASSIC", prefs.getString(MiyorareAppearance.KEY_DESIGN_STYLE, null))
 		row(R.string.miyorare_modern_visual_theme).assertDoesNotExist()
 		row(R.string.color_theme).assertExists()
-		val scheme = ColorScheme.getAvailableList()[1]
+		val scheme = ColorScheme.getAvailableList().first { it != ColorScheme.default }
 		click(scheme.titleResId)
 		assertEquals(scheme.name, prefs.getString(AppSettings.KEY_COLOR_THEME, null))
 		click(R.string.miyorare_reset_appearance)
