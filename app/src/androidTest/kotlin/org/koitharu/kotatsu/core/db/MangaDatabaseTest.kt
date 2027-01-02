@@ -232,6 +232,7 @@ class MangaDatabaseTest {
 				val fixture = open()
 				try {
 					val sql = fixture.openHelper.writableDatabase
+					sql.execSQL("DROP TABLE chapter_ratings")
 					sql.execSQL("DROP TABLE bookmark_deletions")
 					sql.execSQL("DROP TABLE bookmarks")
 					sql.execSQL("""CREATE TABLE bookmarks(manga_id INTEGER NOT NULL, page_id INTEGER NOT NULL,
@@ -257,6 +258,10 @@ class MangaDatabaseTest {
 					for (id in 1..6) {
 						sql.execSQL("""INSERT INTO manga(manga_id,title,url,public_url,rating,nsfw,cover_url,source)
 							VALUES ($id,'Book$id','/$id','/$id',0,0,'','LOCAL')""")
+						sql.execSQL(
+							"INSERT INTO chapter_personal (manga_id,source,url,rating,note) VALUES (?,'LOCAL','/rated',?,?)",
+							arrayOf(id, id.coerceAtMost(5), "Legacy chapter note $id"),
+						)
 						if (id in listOf(1, 3, 4)) sql.execSQL("""INSERT INTO favourites
 							(manga_id,category_id,sort_key,pinned,created_at,deleted_at) VALUES ($id,1,$id,0,1,${if (id == 4) 50 else 0})""")
 						if (id in listOf(2, 3, 5)) sql.execSQL("""INSERT INTO private_favourites
@@ -323,7 +328,12 @@ class MangaDatabaseTest {
 						val bookmarks = db.getBookmarksDao()
 						assertEquals(6, bookmarks.count(0))
 						assertEquals(0, bookmarks.count(1))
+						val ratings = db.getChapterRatingsDao()
+						assertEquals(6, ratings.countRated(0))
+						assertEquals(0, ratings.countRated(1))
 						for (id in 1L..6L) {
+							assertEquals(id.toInt().coerceAtMost(5), ratings.find(id, 0, "LOCAL", "/rated")?.rating)
+							assertEquals("Legacy chapter note $id", db.getReadingNotesDao().find(id, "LOCAL", "/rated", 0)?.text)
 							assertEquals(org.koitharu.kotatsu.bookmarks.data.BookmarkEntity(
 								id, 88, 42, 7, 321, "image", 10, .5f, "🌿 نص & <$id>", space = 0,
 							), bookmarks.findAll(id, 0).single())
@@ -667,11 +677,16 @@ class MangaDatabaseTest {
 			sql.execSQL("""INSERT INTO bookmarks(manga_id,page_id,chapter_id,page,scroll,image,created_at,percent,note,space)
 				VALUES (1,10,8,1,55,'image',1,0.4,'public label',0)""")
 			sql.execSQL("INSERT INTO reading_notes VALUES (1,'','',0,'Public note',1,2)")
+			sql.execSQL("""INSERT INTO chapters(manga_id,chapter_id,name,number,volume,url,upload_date,source,`index`)
+				VALUES (1,8,'Public chapter',1,0,'/public',1,'x',0)""")
+			sql.execSQL("INSERT INTO chapter_ratings VALUES (1,0,'x','/public',3,4)")
 			if (mixed) {
 				sql.execSQL("""INSERT INTO bookmarks(manga_id,page_id,chapter_id,page,scroll,image,created_at,percent,note,space)
 					VALUES (1,10,8,1,90,'image',1,0.4,'SyntheticSecret',1)""")
 				sql.execSQL("INSERT INTO bookmark_deletions VALUES (1,20,1,50)")
 				sql.execSQL("INSERT INTO reading_notes VALUES (1,'','',1,'SyntheticPrivateNote',1,3)")
+				sql.execSQL("INSERT INTO chapter_ratings VALUES (1,1,'x','/public',5,7)")
+				sql.execSQL("INSERT INTO chapter_ratings VALUES (1,1,'x','/SyntheticPrivateRating',5,6)")
 				sql.execSQL("INSERT INTO favourite_categories VALUES (3,1,0,'SyntheticVault','A',0,0,0,0,1)")
 				sql.execSQL("INSERT INTO manga(manga_id,title,url,public_url,rating,nsfw,cover_url,source) VALUES (2,'SyntheticHidden','v','v',0,0,'','x')")
 				sql.execSQL("INSERT INTO private_favourites VALUES (2,3,1,0,1,0)")
@@ -694,6 +709,8 @@ class MangaDatabaseTest {
 				assertEquals("public label", installed.getBookmarksDao().findAll(1, 0).single().note)
 				assertEquals("Public note", installed.getReadingNotesDao().find(1, "", "", 0)?.text)
 				assertEquals(0, installed.getReadingNotesDao().count(1))
+				assertEquals(3, installed.getChapterRatingsDao().find(1, 0, "x", "/public")?.rating)
+				assertEquals(0, installed.getChapterRatingsDao().countRated(1))
 				assertEquals(0, installed.getBookmarksDao().count(1))
 				assertEquals(null, installed.getBookmarksDao().deletedAt(1, 20, 1))
 				assertEquals(null, installed.getMangaDao().find(2))

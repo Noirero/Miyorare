@@ -28,6 +28,7 @@ import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.protobuf.ProtoBuf
 import org.koitharu.kotatsu.R
@@ -1325,6 +1326,7 @@ class LocalBackupIdentityTest {
 		val dualId = 890001002L
 		val hiddenId = 890001003L
 		val unlistedId = 890001004L
+		val ratings = database.getChapterRatingsDao()
 		for (id in listOf(publicId, dualId, hiddenId, unlistedId)) {
 			val owner = manga(id, "Fixture$id", "/fixture/$id")
 			database.getMangaDao().upsert(owner)
@@ -1338,7 +1340,9 @@ class LocalBackupIdentityTest {
 			))
 			database.getPreferencesDao().upsert(MangaPrefsEntity(id, 1, 0f, 0f, false, false, false, "Override$id", null, null))
 			database.getBookmarksDao().upsert(listOf(BookmarkEntity(id, id, chapter, 1, 0, "/image/$id", 1, 0f, "Note$id", space = 0)))
-			database.getChapterPersonalDao().upsert(ChapterPersonalEntity(id, owner.source, "/chapter/$id", 5, "Rating$id"))
+			val key = org.koitharu.kotatsu.details.data.ChapterPersonalKey(owner.source, "/chapter/$id")
+			ratings.edit(id, 0, key, 3)
+			if (id == dualId || id == hiddenId) ratings.edit(id, 1, key, 5)
 			database.getTracksDao().upsert(TrackEntity(id, chapter, 1, 1, 1, 0, null, feedSpace = 0))
 			database.getTrackLogsDao().insert(TrackLogEntity(mangaId = id, chapters = "Feed$id", createdAt = 1, isUnread = true, space = 0))
 			for (space in listOf(-1, 1)) database.getTrackLogsDao().insert(
@@ -1357,7 +1361,6 @@ class LocalBackupIdentityTest {
 			for (section in listOf(BackupSection.MANGA_PREFS, BackupSection.BOOKMARKS, BackupSection.SCROBBLING)) {
 				assertEquals(section.name, id == publicId, id.toString() in entries.getValue(section.entryName))
 			}
-			assertEquals(id == publicId, "Rating$id" in entries.getValue(BackupSection.CHAPTERS.entryName))
 			val feed = entries.getValue(BackupSection.FEED.entryName)
 			assertFalse("Protected" in feed)
 			assertTrue("\"logs_v2\"" in feed && "\"tracks_v2\"" in feed && "\"logs\":" !in feed)
@@ -1365,6 +1368,29 @@ class LocalBackupIdentityTest {
 		}
 		assertTrue(publicId.toString() in entries.getValue(BackupSection.HISTORY.entryName))
 		assertFalse(dualId.toString() in entries.getValue(BackupSection.HISTORY.entryName))
+		assertFalse(LocalBackupRepository.PRIVATE_RATINGS_ENTRY in entries)
+		val normalRatings = zipJson.decodeFromString<List<org.koitharu.kotatsu.backup.local.data.model.ChapterRatingBackup>>(
+			entries.getValue(LocalBackupRepository.NORMAL_RATINGS_ENTRY),
+		)
+		assertEquals(listOf(publicId, dualId), normalRatings.map { it.mangaId })
+		assertTrue(normalRatings.all { it.space == 0 && it.rating == 3 })
+		val archive = ByteArrayOutputStream()
+		ZipOutputStream(archive).use { output ->
+			for ((name, text) in entries) {
+				output.putNextEntry(ZipEntry(name))
+				output.write(text.encodeToByteArray())
+				output.closeEntry()
+			}
+		}
+		database.clearAllTables()
+		ZipInputStream(archive.toByteArray().inputStream()).use { input ->
+			val result = repository.restoreBackup(input, setOf(BackupSection.CHAPTERS), null)
+			assertTrue(result.failures.toString(), result.isAllSuccess)
+		}
+		for (rating in normalRatings) {
+			assertEquals(3, ratings.find(rating.mangaId, 0, rating.source, rating.url)?.rating)
+		}
+		assertEquals(0, ratings.countRated(1))
 	}
 
 	@Test

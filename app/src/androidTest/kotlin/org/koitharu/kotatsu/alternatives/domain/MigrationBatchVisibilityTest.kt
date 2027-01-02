@@ -2,6 +2,8 @@ package org.koitharu.kotatsu.alternatives.domain
 
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.withTransaction
+import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
@@ -13,6 +15,7 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.*
 import org.junit.Test
 import org.koitharu.kotatsu.SampleData
+import org.koitharu.kotatsu.bookmarks.domain.BookmarkAccess
 import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.core.db.entity.toEntity
 import org.koitharu.kotatsu.core.model.LocalMangaSource
@@ -23,6 +26,8 @@ import org.koitharu.kotatsu.details.data.ChapterPersonalEntity
 import org.koitharu.kotatsu.details.data.ChapterPersonalKey
 import org.koitharu.kotatsu.details.data.MangaNotesRepository
 import org.koitharu.kotatsu.favourites.data.*
+import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSecurityStore
+import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSession
 import org.koitharu.kotatsu.kotatsumigration.domain.KotatsuMangaMigrator
 import org.koitharu.kotatsu.kotatsumigration.domain.KotatsuMigrationManager
 import org.koitharu.kotatsu.kotatsumigration.domain.KotatsuMigrationRatingSpaceException
@@ -37,6 +42,56 @@ import javax.inject.Provider
 class MigrationBatchVisibilityTest {
 	private val context = InstrumentationRegistry.getInstrumentation().targetContext
 	private fun category(id: Int, space: Int) = FavouriteCategoryEntity(id, 1, 0, "Fixture", "NAME", false, false, true, 0, space)
+
+	@Test fun scopedRatingTransferPreservesConflictsAndTheOtherRoom() = runTest {
+		val instrumentation = InstrumentationRegistry.getInstrumentation()
+		lateinit var session: PrivateFavouritesSession
+		instrumentation.runOnMainSync {
+			session = PrivateFavouritesSession(PrivateFavouritesSecurityStore(context))
+			session.onStart(ProcessLifecycleOwner.get())
+			session.unlock()
+		}
+		val database = Room.inMemoryDatabaseBuilder(context, MangaDatabase::class.java).build()
+		try {
+			val first = SampleData.chapter.copy(id = 1, url = "/first")
+			val second = first.copy(id = 2, url = "/second")
+			val old = SampleData.manga.copy(id = 10, chapters = listOf(first, second))
+			val newFirst = first.copy(id = 3, url = "/new-first")
+			val newSecond = second.copy(id = 4, url = "/new-second")
+			val replacement = old.copy(id = 20, chapters = listOf(newFirst, newSecond))
+			database.getMangaDao().upsert(old.toEntity())
+			database.getMangaDao().upsert(replacement.toEntity())
+			val ratings = database.getChapterRatingsDao()
+			val firstKey = ChapterPersonalKey.of(first)
+			val secondKey = ChapterPersonalKey.of(second)
+			val newFirstKey = ChapterPersonalKey.of(newFirst)
+			val newSecondKey = ChapterPersonalKey.of(newSecond)
+			ratings.edit(old.id, 0, firstKey, 3)
+			ratings.edit(old.id, 0, secondKey, 2)
+			ratings.edit(old.id, 1, firstKey, 5)
+			ratings.edit(old.id, 1, secondKey, 4)
+			ratings.edit(replacement.id, 1, newFirstKey, 1)
+			val normal = BookmarkAccess.normal
+			val privateAccess = BookmarkAccess.open(FavouriteSpace.PRIVATE, session)
+			database.withTransaction {
+				assertTrue(database.transferChapterRatings(old, replacement, mapOf(1L to 3L, 2L to 3L), normal))
+			}
+			assertNull(ratings.find(replacement.id, 0, newFirstKey.source, newFirstKey.url))
+			database.withTransaction {
+				assertTrue(database.transferChapterRatings(old, replacement, mapOf(1L to 3L), normal))
+				assertTrue(database.transferChapterRatings(old, replacement, mapOf(1L to 3L, 2L to 4L), privateAccess))
+			}
+			assertEquals(3, ratings.find(replacement.id, 0, newFirstKey.source, newFirstKey.url)?.rating)
+			assertEquals(2, ratings.find(old.id, 0, secondKey.source, secondKey.url)?.rating)
+			assertEquals(1, ratings.find(replacement.id, 1, newFirstKey.source, newFirstKey.url)?.rating)
+			assertEquals(5, ratings.find(old.id, 1, firstKey.source, firstKey.url)?.rating)
+			assertEquals(4, ratings.find(replacement.id, 1, newSecondKey.source, newSecondKey.url)?.rating)
+			assertNull(ratings.find(old.id, 1, secondKey.source, secondKey.url)?.rating)
+		} finally {
+			instrumentation.runOnMainSync { ProcessLifecycleOwner.get().lifecycle.removeObserver(session) }
+			database.close()
+		}
+	}
 
 	@Test fun unscopedConversionKeepsRatedTitlesAndStillConvertsUnratedTitles() = runTest {
 		val database = Room.inMemoryDatabaseBuilder(context, MangaDatabase::class.java).build()

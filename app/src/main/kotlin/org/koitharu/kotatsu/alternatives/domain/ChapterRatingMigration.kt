@@ -19,11 +19,13 @@ internal suspend fun MangaDatabase.transferChapterRatings(
 	val oldChapters = oldManga.chapters.orEmpty().groupBy(ChapterPersonalKey::of)
 	val newChapters = newManga.chapters.orEmpty().groupBy { it.id }
 	val targetKeys = newManga.chapters.orEmpty().groupingBy(ChapterPersonalKey::of).eachCount()
+	val targetMatches = chapterIds.values.groupingBy { it }.eachCount()
 	var preserved = false
 	for (rating in dao.findAll(oldManga.id, access.id)) {
 		if (rating.rating == null) continue
 		val key = ChapterPersonalKey(rating.source, rating.url)
-		val mapped = oldChapters[key]?.singleOrNull()?.id?.let(chapterIds::get)?.let(newChapters::get)?.singleOrNull()
+		val targetId = oldChapters[key]?.singleOrNull()?.id?.let(chapterIds::get)
+		val mapped = targetId?.takeIf { targetMatches[it] == 1 }?.let(newChapters::get)?.singleOrNull()
 		val targetKey = mapped?.let(ChapterPersonalKey::of)
 		if (targetKey == null || targetKeys[targetKey] != 1) {
 			preserved = true

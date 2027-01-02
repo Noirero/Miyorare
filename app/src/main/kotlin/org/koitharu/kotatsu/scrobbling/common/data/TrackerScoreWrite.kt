@@ -29,7 +29,8 @@ internal class TrackerAccountRequest(val accountId: Long) : AbstractCoroutineCon
 internal suspend fun Request.Builder.bindTrackerAccount(): Request.Builder {
 	val context = currentCoroutineContext()
 	val account = context[TrackerAccountRequest] ?: context[TrackerScoreWrite]?.let { TrackerAccountRequest(it.accountId) }
-	return tag(TrackerAccountRequest::class.java, account)
+	if (account == null) return this
+	return cacheControl(CommonHeaders.CACHE_CONTROL_NO_STORE).tag(TrackerAccountRequest::class.java, account)
 }
 
 /** Validate the actual header on every network attempt, including authentication retries. */
