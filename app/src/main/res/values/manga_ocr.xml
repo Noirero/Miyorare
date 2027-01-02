@@ -1,0 +1,31 @@
+<resources>
+    <item name="action_manga_ocr" type="id" />
+    <string name="ocr_off">Page OCR (experimental) · Off</string>
+    <string name="ocr_on">Page OCR · Show text or turn off</string>
+    <string name="ocr_choose">Read this page on your device. Choose the writing direction. Open Page OCR again to read small boxes or turn off the layer.</string>
+    <string name="ocr_vertical">Japanese · vertical, right to left</string>
+    <string name="ocr_horizontal">Japanese · horizontal</string>
+    <string name="ocr_latin">English · Latin letters</string>
+    <string name="ocr_clear">Clear page translations in this space</string>
+    <string name="ocr_clearing">Clearing translations…</string>
+    <string name="ocr_cleared">Page translations cleared.</string>
+    <string name="ocr_cache_error">Could not update the local page cache.</string>
+    <string name="ocr_download_prompt">The recognition model is missing. Download %1$d bytes from GitHub? No page content is sent. Recognition then works offline, without Google Play services.</string>
+    <string name="ocr_download">Download model</string>
+    <string name="ocr_downloading">Downloading recognition model…</string>
+    <string name="ocr_model_error">Could not download or verify the model. Check your connection and storage.</string>
+    <string name="ocr_reading">Reading text on this device…</string>
+    <string name="ocr_unavailable">Cannot read this page. Try a loaded, single still image with fewer details.</string>
+    <string name="ocr_unsupported_abi">Page OCR requires a 64-bit ARM device in this build. You can keep reading normally.</string>
+    <string name="ocr_empty">Could not read text in a speech bubble or caption. Try a page with clearer borders or a different writing direction.</string>
+    <string name="ocr_too_long">Too much text for one request. Nothing was sent.</string>
+    <string name="ocr_show">Show numbered layer</string>
+    <string name="ocr_disable">Turn off layer</string>
+    <string name="ocr_translate">Translate with AI</string>
+    <string name="ocr_checking">Checking saved translations…</string>
+    <string name="ocr_setup">Select a chat model in Novel AI Translation first. Page OCR needs a model that can return numbered text.</string>
+    <string name="ocr_consent">Send the detected text on this page to %1$s (%2$s) for translation to %3$s? The image stays here. Translations are cached on this device.</string>
+    <string name="ocr_private_consent">Private page. Send its detected text to your selected provider %1$s (%2$s) for translation to %3$s? The image stays here. Translations stay in memory until you leave the reader or lock Private.</string>
+    <string name="ocr_send">Send text once</string>
+    <string name="ocr_sending">Translating this page…</string>
+</resources>

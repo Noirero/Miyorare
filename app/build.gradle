@@ -7,6 +7,7 @@ import org.objectweb.asm.ClassVisitor
 import org.objectweb.asm.MethodVisitor
 import org.objectweb.asm.Opcodes
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import java.security.MessageDigest
 
 
 plugins {
@@ -111,6 +112,12 @@ android {
 			// GitHub releases are universal APKs, so compress native libraries to avoid
 			// shipping every ABI at its full on-disk size. Android extracts them at install.
 			useLegacyPackaging = true
+			// Keep the universal APK and all existing reader ABIs. Only the optional OCR engine is arm64.
+			['armeabi-v7a', 'x86', 'x86_64'].each { abi ->
+				['jpeg', 'pngx', 'leptonica', 'tesseract'].each { library ->
+					excludes.add("**/${abi}/lib${library}.so".toString())
+				}
+			}
 		}
 	}
 	sourceSets {
@@ -191,6 +198,30 @@ kotlin {
 			'-Xannotation-default-target=first-only',
 			'-Xcontext-parameters'
 		])
+	}
+}
+
+// Measure the prototype's actual debug package without publishing an installable build.
+def debugPackages = layout.buildDirectory.dir('outputs/apk/debug')
+tasks.matching { it.name == 'assembleDebug' }.configureEach {
+	doLast {
+		debugPackages.get().asFile.eachFileMatch(~/.*\.apk/) { apk ->
+			def digest = MessageDigest.getInstance('SHA-256')
+			apk.eachByte(65536) { buffer, count -> digest.update(buffer, 0, count) }
+			println "Debug APK ${apk.name}: ${apk.length()} bytes, SHA-256 ${digest.digest().encodeHex()}"
+			new java.util.zip.ZipFile(apk).withCloseable { zip ->
+				def counts = [:].withDefault { 0 }
+				zip.entries().each { entry ->
+					if (entry.name.startsWith('lib/') && entry.name.endsWith('.so')) {
+						counts[entry.name.split('/')[1]]++
+					}
+					if (entry.name ==~ /lib\/[^\/]+\/lib(jpeg|pngx|leptonica|tesseract)\.so/) {
+						println "${entry.name}: ${entry.compressedSize} compressed bytes"
+					}
+				}
+				println "Packaged native libraries by ABI: ${counts}"
+			}
+		}
 	}
 }
 
@@ -310,6 +341,7 @@ dependencies {
 	implementation libs.coil.svg
 	implementation libs.avif.decoder
 	implementation libs.ssiv
+	implementation 'cz.adaptech.tesseract4android:tesseract4android:4.9.0'
 	implementation libs.disk.lru.cache
 	implementation libs.markwon
 

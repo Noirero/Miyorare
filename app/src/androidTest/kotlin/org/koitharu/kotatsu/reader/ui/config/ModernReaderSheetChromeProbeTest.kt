@@ -8,20 +8,28 @@ import androidx.appcompat.view.ContextThemeWrapper
 import androidx.preference.PreferenceManager
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.work.WorkManager
 import com.google.android.material.color.MaterialColors
 import com.google.android.material.shape.MaterialShapeDrawable
+import dagger.hilt.android.testing.HiltAndroidRule
+import dagger.hilt.android.testing.HiltAndroidTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.koitharu.kotatsu.R
+import org.koitharu.kotatsu.backup.local.data.LocalBackupRepository
 import org.koitharu.kotatsu.core.prefs.MiyorareAppearance
 import org.koitharu.kotatsu.core.prefs.MiyorareDesignStyle
 import org.koitharu.kotatsu.core.prefs.MiyorareModernPaletteSource
 import org.koitharu.kotatsu.core.prefs.MiyorareThemePreset
 import org.koitharu.kotatsu.core.ui.miyorareViewPaletteFromPreferences
 import org.koitharu.kotatsu.databinding.SheetReaderConfigBinding
+import org.koitharu.kotatsu.reader.ui.ocr.OcrLayerChecks
+import javax.inject.Inject
+import javax.inject.Provider
 import androidx.appcompat.R as appcompatR
 import com.google.android.material.R as materialR
 
@@ -30,8 +38,40 @@ import com.google.android.material.R as materialR
  * while the sheet/header Views inflate from the host XML theme. Measure that gap without
  * mutating any Reader setting or depending on book content / actual playback.
  */
+@HiltAndroidTest
 @RunWith(AndroidJUnit4::class)
 class ModernReaderSheetChromeProbeTest {
+    @get:Rule val hilt = HiltAndroidRule(this)
+    @Inject lateinit var backups: Provider<LocalBackupRepository>
+
+    @Test fun pageOcrResultsStayOutOfLocalBackup() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        if (!WorkManager.isInitialized()) {
+            WorkManager.initialize(context, androidx.work.Configuration.Builder().build())
+        }
+        hilt.inject()
+        OcrLayerChecks.checkBackup(context, backups.get())
+    }
+
+    @Test fun pageOcrStartsOff() {
+        OcrLayerChecks.inactiveMenuDoesNotStartWorkOrReadPrivateSettings()
+    }
+
+    @Test fun pageOcrUsesCustomRedAndEmerald() {
+        OcrLayerChecks.customRedAndEmeraldUseTheCurrentPalette()
+    }
+
+    @Test fun pageOcrFollowsZoomAndRestoresPixels() {
+        OcrLayerChecks.drawAndRemove()
+    }
+
+    @Test fun pageOcrRespectsPackagedArchitecture() {
+        OcrLayerChecks.checkArchitecture()
+    }
+
+    @Test fun pageOcrLockDiscardsPrivateResults() {
+        OcrLayerChecks.lockDiscardsPrivateResults()
+    }
 
     @Test fun touchLockPreservesWebtoonScaleAndBlocksScaleGestures() {
         org.koitharu.kotatsu.reader.ui.ReaderTouchLockRuntimeChecks.webtoonScale()
