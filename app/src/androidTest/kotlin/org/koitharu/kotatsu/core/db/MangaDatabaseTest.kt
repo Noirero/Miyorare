@@ -260,7 +260,7 @@ class MangaDatabaseTest {
 							VALUES ($id,'Book$id','/$id','/$id',0,0,'','LOCAL')""")
 						sql.execSQL(
 							"INSERT INTO chapter_personal (manga_id,source,url,rating,note) VALUES (?,'LOCAL','/rated',?,?)",
-							arrayOf(id, id.coerceAtMost(5), "Legacy chapter note $id"),
+							arrayOf<Any>(id, id.coerceAtMost(5), "Legacy chapter note $id"),
 						)
 						if (id in listOf(1, 3, 4)) sql.execSQL("""INSERT INTO favourites
 							(manga_id,category_id,sort_key,pinned,created_at,deleted_at) VALUES ($id,1,$id,0,1,${if (id == 4) 50 else 0})""")
