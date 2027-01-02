@@ -2422,6 +2422,7 @@ class EpubReaderFragment : BaseReaderFragment<FragmentReaderEpubBinding>() {
 
 	private fun showHighlightDetails(bookmarkId: Long) {
 		val bookmark = highlights.firstOrNull { it.pageId == bookmarkId } ?: return
+		if (!bookmark.access.valid()) return
 		val input = TextInputEditText(requireContext()).apply {
 			applyNormalInputColors()
 			setText(bookmark.note.orEmpty())

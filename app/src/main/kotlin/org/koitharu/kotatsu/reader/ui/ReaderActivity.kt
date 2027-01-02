@@ -1109,12 +1109,12 @@ class ReaderActivity :
         if (viewModel.isBookmarkAdded.value != true) {
             viewBinding.actionsView.hapticFeedback(HapticEffect.CONFIRM)
         }
-        val reader = readerManager.currentReader as? org.koitharu.kotatsu.reader.ui.pager.webtoon.WebtoonReaderFragment
-        if (reader != null) {
-            viewModel.toggleBookmark(reader.bookmarkState() ?: return)
-        } else {
-            viewModel.toggleBookmark()
+        val reader = readerManager.currentReader ?: return
+        val visible = when (reader) {
+            is org.koitharu.kotatsu.reader.ui.pager.webtoon.WebtoonReaderFragment -> reader.bookmarkState()
+            else -> reader.getCurrentState()
         }
+        viewModel.toggleBookmark(visible ?: return)
     }
 
     override fun onSavePageClick() {

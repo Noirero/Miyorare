@@ -1,6 +1,5 @@
 package org.koitharu.kotatsu.backup
 
-import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSession
 import org.koitharu.kotatsu.bookmarks.domain.BookmarkAccess
 import android.content.Context
 import android.net.Uri
@@ -148,7 +147,6 @@ class MihonBackupManager @Inject constructor(
     private val mihonExtensionLoader: MihonExtensionLoader,
     private val extensionStoreRegistry: ExtensionStoreRegistry,
     private val favouriteContentTypeStore: FavouriteContentTypeStore,
-    private val session: PrivateFavouritesSession,
 ) {
 
   data class Options(
@@ -404,9 +402,13 @@ class MihonBackupManager @Inject constructor(
     options: Options = Options(),
     target: MihonRestoreTarget = MihonRestoreTarget.NORMAL,
     writeState: RestoreWriteState = RestoreWriteState(),
+    privateBookmarkAccess: BookmarkAccess? = null,
     onProgress: (Progress) -> Unit = {},
   ): RestoreReport {
-    val access = BookmarkAccess.open(favouriteSpaceForMihonRestoreTarget(target), session)
+    val access = when (target) {
+      MihonRestoreTarget.NORMAL -> BookmarkAccess.normal
+      MihonRestoreTarget.PRIVATE -> privateBookmarkAccess?.takeIf { it.space == FavouriteSpace.PRIVATE }
+    }
     return withContext(Dispatchers.IO) {
       val scan = scanBackup(uri, options)
       if (options.libraryEntries || target == MihonRestoreTarget.NORMAL) {
@@ -588,7 +590,7 @@ class MihonBackupManager @Inject constructor(
     options: Options,
     accumulator: RestoreAccumulator,
     categoryResolver: CategoryResolver,
-    access: BookmarkAccess,
+    access: BookmarkAccess?,
     target: MihonRestoreTarget,
     onProgress: (Progress) -> Unit,
   ) {
@@ -645,7 +647,7 @@ class MihonBackupManager @Inject constructor(
     options: Options,
     accumulator: RestoreAccumulator,
     categoryResolver: CategoryResolver,
-    access: BookmarkAccess,
+    access: BookmarkAccess?,
     target: MihonRestoreTarget,
     dateAddedTieRanks: IntArray,
   ): Int {
@@ -708,7 +710,7 @@ class MihonBackupManager @Inject constructor(
           val chapterEntity = chapterByUrl[chapter.url] ?: return@mapNotNull null
           val page = chapter.lastPageRead.toInt().coerceAtLeast(0)
           BookmarkEntity(
-            space = access.id,
+            space = favouriteSpaceForMihonRestoreTarget(target).dbValue,
             mangaId = mangaId,
             pageId = "$mangaId:${chapter.url}:$page".longHashCode(),
             chapterId = chapterEntity.chapterId,
@@ -976,11 +978,11 @@ class MihonBackupManager @Inject constructor(
       if (target == MihonRestoreTarget.PRIVATE) {
         for (item in pending) {
           if (item.bookmarks.isEmpty()) continue
-          if (!access.valid()) {
+          if (access == null || !access.valid()) {
             accumulator.skippedPersonalData = true
             continue
           }
-          db.getBookmarksDao().restore(item.bookmarks, access.id)
+          db.getBookmarksDao().importChapterMarks(item.bookmarks, access.id)
           access.checkActive()
         }
       }
@@ -993,7 +995,7 @@ class MihonBackupManager @Inject constructor(
         }
         item.note?.let { notesToApply[item.manga.id] = it }
         if (item.bookmarks.isNotEmpty()) {
-          db.getBookmarksDao().restore(item.bookmarks, access.id)
+          db.getBookmarksDao().importChapterMarks(item.bookmarks, FavouriteSpace.NORMAL.dbValue)
         }
         item.scrobblings.forEach {
           db.getScrobblingDao().upsert(it)

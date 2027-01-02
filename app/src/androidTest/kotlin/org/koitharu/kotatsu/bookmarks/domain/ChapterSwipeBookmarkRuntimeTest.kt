@@ -1,6 +1,23 @@
 package org.koitharu.kotatsu.bookmarks.domain
 
 import androidx.room.Room
+import dagger.hilt.android.testing.HiltAndroidRule
+import dagger.hilt.android.testing.HiltAndroidTest
+import kotlinx.coroutines.runBlocking
+import org.junit.Rule
+import org.junit.Assert.assertNull
+import org.koitharu.kotatsu.alternatives.domain.MigrateUseCase
+import org.koitharu.kotatsu.bookmarks.data.BookmarkEntity
+import org.koitharu.kotatsu.core.model.MissingMangaSource
+import org.koitharu.kotatsu.core.parser.MangaDataRepository
+import org.koitharu.kotatsu.details.data.MangaNotesRepository
+import org.koitharu.kotatsu.favourites.data.FavouriteEntity
+import org.koitharu.kotatsu.favourites.data.FavouriteCategoryEntity
+import org.koitharu.kotatsu.favourites.data.PrivateFavouriteEntity
+import org.koitharu.kotatsu.parsers.model.Manga
+import org.koitharu.kotatsu.parsers.model.MangaChapter
+import javax.inject.Inject
+import javax.inject.Provider
 import androidx.room.withTransaction
 import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.lifecycle.SavedStateHandle
@@ -33,8 +50,94 @@ import org.koitharu.kotatsu.core.db.MangaDatabase
 import java.time.Instant
 
 /** Database-backed ownership regression: gesture removal must not touch Reader-owned pages. */
+@HiltAndroidTest
 @RunWith(AndroidJUnit4::class)
 class ChapterSwipeBookmarkRuntimeTest {
+    @get:Rule val hilt = HiltAndroidRule(this)
+    @Inject lateinit var databaseProvider: Provider<MangaDatabase>
+    @Inject lateinit var migrateProvider: Provider<MigrateUseCase>
+    @Inject lateinit var sessionProvider: Provider<PrivateFavouritesSession>
+    @Inject lateinit var notesProvider: Provider<MangaNotesRepository>
+    @Inject lateinit var dataProvider: Provider<MangaDataRepository>
+
+    @Test fun scopedReplacementRejectsMissingAndRevokedGrantsBeforeAnyWrite() = runBlocking {
+        hilt.inject()
+        val database = databaseProvider.get()
+        val notes = notesProvider.get()
+        val normalA = 987901
+        val normalB = 987902
+        val privateCategory = 987903
+        fun chapter(manga: Manga) = checkNotNull(manga.chapters).first()
+        fun privateFavourite(id: Long) = PrivateFavouriteEntity(id, privateCategory.toLong(), 3, true, 20, 0)
+        fun title(id: Long, source: String): Manga {
+            val provider = MissingMangaSource(source)
+            return SampleData.mangaDetails.copy(id = id, tags = emptySet(), source = provider, url = "/$id",
+                publicUrl = "https://fixture.invalid/$id", chapters = listOf(MangaChapter(
+                    id = id + 100, title = "Chapter 7", number = 7f, volume = 0,
+                    url = "/$id/7", scanlator = null, uploadDate = 100, branch = "main", source = provider,
+                )))
+        }
+        lateinit var session: PrivateFavouritesSession
+        InstrumentationRegistry.getInstrumentation().runOnMainSync { session = sessionProvider.get() }
+        val initiallyUnlocked = session.isUnlocked.value
+        val marks = database.getBookmarksDao()
+        val migrate = migrateProvider.get()
+        for ((key, owner) in listOf(normalA to 0, normalB to 0, privateCategory to 1)) {
+            database.getFavouriteCategoriesDao().upsert(FavouriteCategoryEntity(key, 1, 0, "Fixture", "NAME", false, false, true, 0, owner))
+        }
+        try {
+            for (space in FavouriteSpace.entries) for (progress in listOf(false, true)) {
+                val id = 996000L + 1000 * space.dbValue + if (progress) 10 else 0
+                val from = title(id, "P5_OLD")
+                val to = title(id + 1, "P5_NEW")
+                for (book in listOf(from, to)) {
+                    dataProvider.get().storeManga(book, replaceExisting = true, stripAppliedOverride = false, detailsFetched = true)
+                }
+                for (key in listOf(normalA, normalB)) {
+                    database.getFavouritesDao().upsert(FavouriteEntity(id, key.toLong(), key - normalA, false, 10, 0))
+                }
+                database.getPrivateFavouritesDao().upsert(privateFavourite(id))
+                notes.set(id, "Fixture note")
+                val active = BookmarkEntity(id, 98, chapter(from).id, 3, 0, "", 10, .3f, "origin 🌿", space = space.dbValue)
+                val other = active.copy(space = 1 - active.space, note = "keep")
+                val existing = other.copy(mangaId = to.id, chapterId = chapter(to).id)
+                marks.upsert(listOf(active, other, existing))
+                session.unlock()
+                val revoked = BookmarkAccess.open(FavouriteSpace.PRIVATE, session)
+                session.lock()
+                session.unlock()
+                val grant = BookmarkAccess.open(space, session)
+                val missing = active.copy(pageId = 99, chapterId = -123)
+                marks.insert(missing)
+                for (access in listOf(null, revoked, grant)) {
+                    val failure = runCatching { migrate(from, to, migrateProgress = progress, access = access) }
+                    assertTrue(failure.exceptionOrNull() is BookmarkMigrationException)
+                    assertEquals("Fixture note", notes.get(from.id))
+                    assertNull(notes.get(to.id))
+                    assertEquals(2, database.getFavouritesDao().findAllRaw(from.id).size)
+                    assertTrue(database.getFavouritesDao().findAllRaw(to.id).isEmpty())
+                    assertEquals(listOf(privateFavourite(from.id)), database.getPrivateFavouritesDao().findAllRaw(from.id))
+                    assertEquals(setOf(active, missing), marks.findAll(from.id, active.space).toSet())
+                    assertTrue(marks.findAll(to.id, active.space).isEmpty())
+                }
+                marks.delete(missing)
+                migrate(from, to, migrateProgress = progress, access = grant)
+                assertEquals(listOf(active.copy(mangaId = to.id, chapterId = chapter(to).id)), marks.findAll(to.id, active.space))
+                assertTrue(marks.findAll(from.id, active.space).isEmpty())
+                assertEquals(listOf(other), marks.findAll(from.id, other.space))
+                assertEquals(listOf(existing), marks.findAll(to.id, other.space))
+            }
+        } finally {
+            if (!initiallyUnlocked) session.lock()
+            for (id in listOf(996000L, 996010L, 997000L, 997010L)) for (key in listOf(id, id + 1)) {
+                notes.set(key, null)
+                database.getMangaDao().find(key)?.let { database.getMangaDao().delete(listOf(it.manga)) }
+                database.openHelper.writableDatabase.execSQL("DELETE FROM bookmark_deletions WHERE manga_id = ?", arrayOf(key))
+            }
+            database.openHelper.writableDatabase.execSQL("DELETE FROM favourite_categories WHERE category_id IN (987901,987902,987903)")
+        }
+    }
+
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
     private val manga get() = SampleData.mangaDetails
     private val chapterId get() = requireNotNull(manga.chapters).first().id
@@ -87,6 +190,34 @@ class ChapterSwipeBookmarkRuntimeTest {
             assertTrue(read(grant).isEmpty())
             assertTrue(read(BookmarkAccess.open(FavouriteSpace.PRIVATE, session)).isEmpty())
             assertEquals("edit", read(normal.access).single().note)
+        }
+    }
+
+    @Test
+    fun bulkSelectionTracksTitlesAcrossReorderAndRejectsExpiredBackgroundWork() = runTest {
+        withSession { db, session ->
+            val repo = BookmarksRepository(db)
+            val grant = BookmarkAccess.open(FavouriteSpace.PRIVATE, session)
+            val a = bookmark(101, 5).copy(access = grant)
+            val b = a.copy(manga = manga.copy(id = manga.id + 1))
+            val c = b.copy(pageId = 70, page = 6)
+            val normal = a.copy(access = BookmarkAccess.normal)
+            for (mark in listOf(a, b, c, normal)) repo.addBookmark(mark)
+            val selection = BookmarkSelectionIds()
+            val initial = selection.assign(listOf(a, b, c)).filterIsInstance<Bookmark>()
+            assertEquals(3, initial.map { it.selectionId }.toSet().size)
+            val selected = selection.assign(listOf(c, b, a)).selectedBookmarks(setOf(initial.first().selectionId))
+            val undo = repo.removeBookmarks(selected)
+            assertEquals(2, db.getBookmarksDao().count(1))
+            assertEquals(1, db.getBookmarksDao().count(0))
+            assertTrue(db.getBookmarksDao().findAll(a.manga.id, 1).isEmpty())
+            val clock = PrivateFavouritesSession::class.java.getDeclaredField("backgroundedAtElapsedRealtime")
+            clock.isAccessible = true
+            clock.set(session, android.os.SystemClock.elapsedRealtime() - 31_000L)
+            assertTrue(runCatching { repo.updateBookmarkNote(b, "late") }.isFailure)
+            assertTrue(runCatching { undo.reverse() }.isFailure)
+            assertEquals(2, db.getBookmarksDao().count(1))
+            assertEquals(normal.toEntity(), db.getBookmarksDao().findAll(manga.id, 0).single())
         }
     }
 

@@ -1,6 +1,7 @@
 package org.koitharu.kotatsu.bookmarks.ui
 
 import org.koitharu.kotatsu.bookmarks.domain.selectedBookmarks
+import org.koitharu.kotatsu.bookmarks.domain.BookmarkSelectionIds
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -43,6 +44,7 @@ class AllBookmarksViewModel @Inject constructor(
 		savedStateHandle[EXTRA_FAVOURITE_SPACE] ?: FavouriteSpace.NORMAL.dbValue,
 	)
 	private val access = repository.access(favouriteSpace)
+	private val selectionIds = BookmarkSelectionIds()
 	val onActionDone = MutableEventFlow<ReversibleAction>()
 	private val limit = MutableStateFlow(BOOKMARK_PAGE_SIZE)
 	private val paginationReady = AtomicBoolean(false)
@@ -66,6 +68,7 @@ class AllBookmarksViewModel @Inject constructor(
 				mapList(list)
 			}
 		}
+		.map { selectionIds.assign(it) }
 		.onEach { paginationReady.set(true) }
 		.catch { e -> emit(listOf(e.toErrorState(canRetry = false))) }
 		.stateIn(viewModelScope + Dispatchers.Default, SharingStarted.Eagerly, listOf(LoadingState))

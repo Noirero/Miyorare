@@ -870,12 +870,14 @@ class ReaderViewModel @Inject constructor(
         if (!bookmarkAccess.valid() || bookmarkJob?.isActive == true) {
             return
         }
+        val state = visible ?: getCurrentState() ?: return
+        val title = getMangaOrNull()?.id ?: return
         bookmarkJob = launchJob(Dispatchers.Default) {
             loadingJob?.join()
             if (mutableExhentaiFileChange.value != null) return@launchJob
-            val state = visible ?: getCurrentState() ?: return@launchJob
             val snapshot = content.value.pages.find { it.chapterId == state.chapterId && it.index == state.page }
             val manga = requireManga()
+            if (manga.id != title) return@launchJob
             if (!manga.isEpub && snapshot == null) return@launchJob
             val existingBookmark = currentBookmark(manga, state, readerBookmarks.value)
             if (existingBookmark != null) {

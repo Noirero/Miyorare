@@ -28,6 +28,20 @@ import org.koitharu.kotatsu.sync.data.model.SyncTrack
 class SyncMergerTest {
 
 	@Test
+	fun concurrentBookmarkEditsConvergeInEitherOrderWithoutPromotingSwipe() {
+		fun mark(label: String?, origin: String = "READER", time: Long = 12) = BookmarkBackup(
+			manga(), listOf(BookmarkBackup.Item(MANGA_ID, 7, 2, 1, 41, "", 3, .5f, label, origin, updatedAt = time)),
+		)
+		val edited = mark("B")
+		for (other in listOf(mark("A"), mark(null), mark("Z", time = 10), mark(null, "DETAILS_SWIPE", 20))) {
+			for ((a, b) in listOf(edited to other, other to edited)) {
+				val merged = SyncMerger.mergeBookmarks(listOf(a), listOf(b))
+				assertEquals("B", merged.single().bookmarks.single().note)
+			}
+		}
+	}
+
+	@Test
 	fun bookmarkDeletionWinsTiesAndSurvivesStaleFilesInBothOrders() {
 		fun snapshot(owner: Int?, time: Long) = SyncSnapshot(bookmarks = listOf(BookmarkBackup(
 			manga(), listOf(BookmarkBackup.Item(MANGA_ID, 7, 2, 1, 41, "", 3, .5f, "🌱 مرحبا", space = owner, updatedAt = time)),

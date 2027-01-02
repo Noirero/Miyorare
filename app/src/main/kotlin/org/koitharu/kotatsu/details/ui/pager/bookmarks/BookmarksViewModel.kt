@@ -2,6 +2,7 @@ package org.koitharu.kotatsu.details.ui.pager.bookmarks
 
 import org.koitharu.kotatsu.bookmarks.domain.BookmarkAccess
 import org.koitharu.kotatsu.bookmarks.domain.selectedBookmarks
+import org.koitharu.kotatsu.bookmarks.domain.BookmarkSelectionIds
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
@@ -40,6 +41,7 @@ class BookmarksViewModel @Inject constructor(
 ) : BaseViewModel(), FlowCollector<MangaDetails?> {
 
 	lateinit var access: BookmarkAccess
+	private val selectionIds = BookmarkSelectionIds()
 	private val manga = MutableStateFlow<Manga?>(null)
 	val onActionDone = MutableEventFlow<ReversibleAction>()
 
@@ -54,6 +56,7 @@ class BookmarksViewModel @Inject constructor(
 			.map { mapList(m, it) }
 	}.withErrorHandling()
 		.filterNotNull()
+		.map { selectionIds.assign(it) }
 		.stateIn(viewModelScope + Dispatchers.Default, SharingStarted.Lazily, listOf(LoadingState))
 
 	override suspend fun emit(value: MangaDetails?) {

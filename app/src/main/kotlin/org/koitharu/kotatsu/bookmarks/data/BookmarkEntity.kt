@@ -43,3 +43,14 @@ data class BookmarkDeletion(
 	val space: Int,
 	@ColumnInfo(name = "deleted_at") val deletedAt: Long,
 )
+
+/** Identical ordering on both devices and in the final Room transaction, including clock ties. */
+internal fun BookmarkEntity.preferredTo(other: BookmarkEntity): Boolean {
+	require(space == other.space && mangaId == other.mangaId && pageId == other.pageId)
+	return compareValuesBy(this, other,
+		{ it.origin == BOOKMARK_ORIGIN_READER },
+		{ maxOf(it.updatedAt, it.createdAt) },
+		{ it.note }, { it.imageUrl }, { it.chapterId }, { it.page }, { it.scroll },
+		{ it.createdAt }, { it.updatedAt }, { it.percent }, { it.origin },
+	) > 0
+}

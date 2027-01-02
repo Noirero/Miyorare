@@ -21,9 +21,12 @@ enum class SwipeBookmarkWriteResult { ADDED, ALREADY_SWIPED, PAGE_ALREADY_BOOKMA
 
 @Reusable
 class BookmarksRepository @Inject constructor(private val db: MangaDatabase) {
-	@Inject lateinit var session: PrivateFavouritesSession
+	@Inject lateinit var session: javax.inject.Provider<PrivateFavouritesSession>
 
-	fun access(space: FavouriteSpace) = BookmarkAccess.open(space, session)
+	fun access(space: FavouriteSpace) = when (space) {
+		FavouriteSpace.NORMAL -> BookmarkAccess.normal
+		FavouriteSpace.PRIVATE -> BookmarkAccess.open(space, session.get())
+	}
 
 	private val dao get() = db.getBookmarksDao()
 

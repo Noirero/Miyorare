@@ -62,9 +62,14 @@ class ReaderOptionsDesignRegressionTest {
             "orientationHelper.toggleScreenOrientation()",
             "callback?.onScrollTimerClick(false)",
             "router.openColorFilterConfig(manga, page)",
-            "viewModel.toggleBookmark()",
+            "callback?.onBookmarkClick()",
             "router.openReaderSettings()",
         ).forEach { action -> assertTrue("Action missing: $action", sheet.contains(action)) }
+        val activity = source("kotlin/org/koitharu/kotatsu/reader/ui/ReaderActivity.kt")
+            .substringAfter("override fun onBookmarkClick()").substringBefore("override fun onSavePageClick()")
+        assertTrue(activity.contains("reader.bookmarkState()"))
+        assertTrue(activity.contains("reader.getCurrentState()"))
+        assertTrue(activity.contains("viewModel.toggleBookmark(visible ?: return)"))
         assertTrue(sheet.contains("role = Role.Tab"))
         assertTrue(sheet.contains("selected = isSelected"))
         assertTrue(sheet.contains("R.string.read_mode"))

@@ -106,6 +106,22 @@ abstract class BookmarksDao {
 		insert(if (deleted == null) row else row.copy(updatedAt = maxOf(System.currentTimeMillis(), deleted + 1)))
 	}
 
+	// Third-party chapter flags carry neither a page identity nor a modification clock.
+	// Reimport must not replace a Reader label or resurrect a deleted synthetic key.
+	@Transaction
+	open suspend fun importChapterMarks(rows: List<BookmarkEntity>, space: Int) {
+		for (row in rows) {
+			require(row.space == space)
+			if (deletedAt(row.mangaId, row.pageId, space) != null) continue
+			if (findForMangaPage(row.mangaId, row.pageId, space) != null) continue
+			if (!hasChapterPage(row.mangaId, row.chapterId, row.page, space)) insert(row)
+		}
+	}
+
+	@Query("""SELECT EXISTS(SELECT 1 FROM bookmarks WHERE manga_id = :id AND space = :space
+		AND chapter_id = :chapter AND page = :page AND image NOT LIKE 'epub-highlight:%')""")
+	abstract suspend fun hasChapterPage(id: Long, chapter: Long, page: Int, space: Int): Boolean
+
 	@Transaction
 	open suspend fun restore(rows: List<BookmarkEntity>, space: Int) {
 		for (row in rows) {
@@ -113,7 +129,7 @@ abstract class BookmarksDao {
 			val deletion = deletedAt(row.mangaId, row.pageId, space)
 			if (deletion != null && deletion >= maxOf(row.updatedAt, row.createdAt)) continue
 			val current = findForMangaPage(row.mangaId, row.pageId, space)
-			if (current == null || maxOf(current.updatedAt, current.createdAt) < maxOf(row.updatedAt, row.createdAt)) {
+			if (current == null || row.preferredTo(current)) {
 				upsert(listOf(row))
 			}
 		}

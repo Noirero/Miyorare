@@ -11,13 +11,18 @@ import org.koitharu.kotatsu.kotatsumigration.domain.MigrationSummary
  * the "Recommended for your library" section of the extension manager.
  */
 fun Context.showKotatsuMigrationCompleteDialog(summary: MigrationSummary) {
-	if (summary.converted <= 0) {
+	if (summary.converted <= 0 && !summary.blockedByBookmarks) {
 		return
 	}
 	buildAlertDialog(this) {
 		setTitle(R.string.kotatsu_migration_complete)
 		setMessage(
-			if (summary.missingExtensions.isEmpty()) {
+			if (summary.blockedByBookmarks) {
+				getString(R.string.kotatsu_migration_result, summary.converted, summary.total) +
+					"\n" + getString(R.string.bookmark_migration_unscoped) +
+					if (summary.missingExtensions.isEmpty()) "" else "\n" +
+						getString(R.string.kotatsu_migration_missing_extensions, summary.missingExtensions.joinToString(", "))
+			} else if (summary.missingExtensions.isEmpty()) {
 				getString(R.string.kotatsu_migration_done_all, summary.converted)
 			} else {
 				getString(

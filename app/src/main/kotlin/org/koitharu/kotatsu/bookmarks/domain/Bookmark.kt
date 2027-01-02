@@ -25,10 +25,9 @@ data class Bookmark(
 	val origin: String = BOOKMARK_ORIGIN_READER,
 	val access: BookmarkAccess,
 	val updatedAt: Long = 0,
+	val selectionId: Long = -1L,
 ) : ListModel {
-
-	// The selection controller accepts Long keys. Resolve back to full rows before acting.
-	val selectionId get() = (manga.id * 31 + pageId) * 31 + access.id
+	override fun toString() = "Bookmark(space=${access.space})"
 
 	override fun areItemsTheSame(other: ListModel): Boolean {
 		return other is Bookmark &&
@@ -44,6 +43,26 @@ data class Bookmark(
 		},
 		source = manga.source,
 	)
+}
+
+/** Screen-local handles for the Long-only selection controller. Replaced rows get fresh handles. */
+internal class BookmarkSelectionIds {
+	private data class Key(val owner: BookmarkAccess, val title: Long, val page: Long, val created: Instant)
+	private var next = java.util.UUID.randomUUID().leastSignificantBits
+	private var previous = emptyMap<Key, Long>()
+
+	fun assign(items: List<ListModel>): List<ListModel> {
+		val current = HashMap<Key, Long>()
+		val result = items.map { item ->
+			if (item !is Bookmark) return@map item
+			val key = Key(item.access, item.manga.id, item.pageId, item.createdAt)
+			val id = previous[key] ?: ++next
+			current[key] = id
+			item.copy(selectionId = id)
+		}
+		previous = current
+		return result
+	}
 }
 
 fun List<ListModel>.selectedBookmarks(ids: Set<Long>): List<Bookmark> {

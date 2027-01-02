@@ -622,7 +622,7 @@ class LocalBackupIdentityTest {
 	// manga_notes from applyBatchUiState only after its Room batch transaction returns.
 	private fun reportingManager(context: Context) = MihonBackupManager(
 		context, database, appSettings, mihonExtensionManager, mihonExtensionLoader,
-		extensionStoreRegistry, favouriteContentTypeStore, sessions.get(),
+		extensionStoreRegistry, favouriteContentTypeStore,
 	)
 
 	@Test
@@ -1100,14 +1100,17 @@ class LocalBackupIdentityTest {
 		val id = mihonMangaId("MIHON_$source", url)
 		val item = MihonBackupManga(
 			source = source, url = url, title = "UnlistedFixtureTitle", favorite = false,
-			chapters = listOf(MihonBackupChapter(url = "/1", name = "UnlistedFixtureChapter", read = true, lastPageRead = 9)),
+			chapters = listOf(MihonBackupChapter(url = "/1", name = "UnlistedFixtureChapter", read = true, lastPageRead = 9, bookmark = true)),
 			history = listOf(MihonBackupHistory(url = "/1", lastRead = 2000L, readDuration = 500L)),
 		)
 		val uri = writeReportingFixture(MihonBackup(backupManga = listOf(item)))
 		val options = MihonBackupManager.Options(appSettings = false, sourceSettings = false, extensionRepoSettings = false)
 		try {
 			val manager = mihonBackupManagerProvider.get()
-			manager.restoreBackup(uri, options, MihonRestoreTarget.PRIVATE)
+			val grant = org.koitharu.kotatsu.bookmarks.domain.BookmarkAccess.open(FavouriteSpace.PRIVATE, unlockZipSession())
+			manager.restoreBackup(uri, options, MihonRestoreTarget.PRIVATE, privateBookmarkAccess = grant)
+			assertEquals(9, database.getBookmarksDao().findAll(id, 1).single().page)
+			assertTrue(database.getBookmarksDao().findAll(id, 0).isEmpty())
 			val history = database.getHistoryDao()
 			assertEquals(1, history.find(id, 1)?.space)
 			assertTrue(history.findFirstForBackup(10).isEmpty())
@@ -1355,6 +1358,48 @@ class LocalBackupIdentityTest {
 		}
 		assertTrue(publicId.toString() in entries.getValue(BackupSection.HISTORY.entryName))
 		assertFalse(dualId.toString() in entries.getValue(BackupSection.HISTORY.entryName))
+	}
+
+	@Test
+	fun driveBookmarkDeletionAndStaleReplayAffectOnlyNormal() = runTest {
+		val settings = SyncSettings(InstrumentationRegistry.getInstrumentation().targetContext)
+		val original = settings.isDeletionSyncDisabled
+		val id = 891220008L
+		database.getMangaDao().upsert(manga(id, "Shared", "/shared"))
+		val title = MangaBackup(checkNotNull(database.getMangaDao().find(id)))
+		val dao = database.getBookmarksDao()
+		val normal = BookmarkEntity(id, 44, 7, 3, 43, "one", 8, .2f, "public", space = 0)
+		val secret = normal.copy(note = "vault", space = 1, scroll = 88)
+		val section = setOf(SyncContent.BOOKMARKS)
+		val remote = SyncSnapshot(normalBookmarkDeletions = mapOf(id to mapOf(44L to 9L)))
+		try {
+			dao.upsert(listOf(normal, secret))
+			settings.isDeletionSyncDisabled = true
+			drive.applyToDatabase(remote, false, section)
+			assertEquals(normal, dao.findForMangaPage(id, 44, 0))
+			settings.isDeletionSyncDisabled = false
+			val deleted = drive.applyToDatabase(remote, false, section)
+			assertTrue(deleted.bookmarks.isEmpty())
+			assertEquals(9L, dao.deletedAt(id, 44, 0))
+			assertNull(dao.deletedAt(id, 44, 1))
+			suspend fun replay(row: BookmarkEntity) = drive.applyToDatabase(
+				SyncSnapshot(bookmarks = listOf(BookmarkBackup(title, listOf(BookmarkBackup.Item(row))))),
+				false, section,
+			)
+			assertTrue(replay(normal).bookmarks.isEmpty())
+			assertTrue(replay(secret.copy(updatedAt = 40)).bookmarks.isEmpty())
+			assertTrue(dao.findAll(id, 0).isEmpty())
+			val restored = normal.copy(updatedAt = 10)
+			val outgoing = replay(restored)
+			assertEquals(restored, dao.findForMangaPage(id, 44, 0))
+			assertEquals(secret, dao.findForMangaPage(id, 44, 1))
+			val wire = Json.encodeDrivePayload(outgoing, emptySet()).decodeToString()
+			assertTrue("public" in wire)
+			assertFalse("vault" in wire)
+			dao.remove(restored)
+			assertTrue(replay(restored).bookmarks.isEmpty())
+			assertEquals(secret, dao.findForMangaPage(id, 44, 1))
+		} finally { settings.isDeletionSyncDisabled = original }
 	}
 
 	@Test
@@ -1923,7 +1968,7 @@ class LocalBackupIdentityTest {
 		val settings = AppSettings(isolated)
 		val registry = ExtensionStoreRegistry(isolated, settings)
 		val backupManager = MihonBackupManager(
-			isolated, database, settings, mihonExtensionManager, mihonExtensionLoader, registry, favouriteContentTypeStore, sessions.get(),
+			isolated, database, settings, mihonExtensionManager, mihonExtensionLoader, registry, favouriteContentTypeStore,
 		)
 		val prefs = isolated.defaultPreferences
 		val key = AppSettings.KEY_AUTO_UPDATE_EXTENSIONS
@@ -2895,7 +2940,9 @@ class LocalBackupIdentityTest {
 					imageUrl = "https://fixture.example/page/7",
 					createdAt = 300L,
 					percent = 0.25f,
-					note = "keep-me", space = 0),
+					note = "keep-me", space = 0,
+				),
+				BookmarkEntity(primary.id, 720_001L, chapter.chapterId, 9, 75, "private", 301, .5f, "private-marker", space = 1),
 			),
 		)
 
@@ -3005,6 +3052,7 @@ class LocalBackupIdentityTest {
 			val restoredBookmarks = database.getBookmarksDao().findAll(primary.id, 0)
 			assertEquals(1, restoredBookmarks.size)
 			assertEquals("keep-me", restoredBookmarks.single().note)
+			assertTrue(database.getBookmarksDao().findAll(primary.id, 1).isEmpty())
 
 			val restoredPrivateCategory = checkNotNull(
 				database.getFavouriteCategoriesDao()

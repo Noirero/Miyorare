@@ -234,6 +234,10 @@ class DetailsViewModel @Inject constructor(
 	private val performanceTrace = PerformanceDiagnostics.trace(savedStateHandle.get<String>(PerformanceDiagnostics.TRACE_EXTRA))
 		?: PerformanceDiagnostics.currentTrace
 	private val intent = MangaIntent(savedStateHandle)
+	val migrationSpace: FavouriteSpace?
+		get() = favouriteSpace.takeIf {
+			bookmarkAccess.valid() && savedStateHandle.get<Any>(EXTRA_FAVOURITE_SPACE) == it.dbValue
+		}
 	private fun canShowNavigation() = favouriteSpace.canShowNavigation(navigationSession.isUnlocked.value)
 	private var loadingJob: Job
 	private var expandedRelatedJob: Job? = null

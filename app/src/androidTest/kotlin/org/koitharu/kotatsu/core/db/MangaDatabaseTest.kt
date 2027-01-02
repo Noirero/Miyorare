@@ -28,6 +28,65 @@ class MangaDatabaseTest {
 	private val migrations = getDatabaseMigrations(context)
 
 	@Test
+	fun v61BookmarkUpgradeRetriesAfterIndexFailureWithLabelsAndRowOrderIntact() = runTest {
+		val dir = java.nio.file.Files.createTempDirectory(context.noBackupFilesDir.toPath(), "bookmark-test").toFile()
+		val file = dir.resolve("kotatsu-db")
+		val agent = agentFor(dir)
+		fun open() = Room.databaseBuilder(context, MangaDatabase::class.java, file.path)
+			.addMigrations(*getDatabaseMigrations(agent)).build()
+		val label = "🌱مرحبا & < >".repeat(512)
+		try {
+			val fixture = open()
+			try {
+				val sql = fixture.openHelper.writableDatabase
+				sql.execSQL("DROP TABLE bookmark_deletions")
+				sql.execSQL("DROP TABLE bookmarks")
+				sql.execSQL("""CREATE TABLE bookmarks(manga_id INTEGER NOT NULL, page_id INTEGER NOT NULL,
+					chapter_id INTEGER NOT NULL, page INTEGER NOT NULL, scroll INTEGER NOT NULL, image TEXT NOT NULL,
+					created_at INTEGER NOT NULL, percent REAL NOT NULL, note TEXT, origin TEXT NOT NULL DEFAULT 'READER',
+					PRIMARY KEY(manga_id,page_id), FOREIGN KEY(manga_id) REFERENCES manga(manga_id) ON DELETE CASCADE)""")
+				sql.execSQL("INSERT INTO manga(manga_id,title,url,public_url,rating,nsfw,cover_url,source) VALUES (1,'Book','u','u',0,0,'','x')")
+				sql.execSQL("INSERT INTO bookmarks VALUES (1,44,13,6,411,'x',1,0.5,?,'READER')", arrayOf(label))
+				sql.execSQL("INSERT INTO bookmarks VALUES (1,2,18,7,19,'y',2,0.5,NULL,'DETAILS_SWIPE')")
+				sql.execSQL("CREATE INDEX index_bookmarks_space_percent ON manga(manga_id)")
+				sql.execSQL("DROP TABLE room_master_table")
+				sql.version = 61
+			} finally { fixture.close() }
+			val interrupted = open()
+			try {
+				assertTrue(runCatching { interrupted.openHelper.writableDatabase }.isFailure)
+			} finally { interrupted.close() }
+			val recovery = dir.listFiles().orEmpty().first { it.resolve("verified").isFile }.resolve("database")
+			for (source in listOf(file, recovery)) {
+				android.database.sqlite.SQLiteDatabase.openDatabase(source.path, null, 0).use { old ->
+					assertEquals(61, old.version)
+					old.rawQuery("SELECT note FROM bookmarks ORDER BY rowid", null).use {
+						assertEquals(2, it.count)
+						check(it.moveToFirst())
+						assertEquals(label, it.getString(0))
+					}
+					if (source == file) old.execSQL("DROP INDEX index_bookmarks_space_percent")
+				}
+			}
+			val db = open()
+			try {
+				val sql = db.openHelper.writableDatabase
+				assertEquals(62, sql.version)
+				migrations.last().migrate(sql)
+				val dao = db.getBookmarksDao()
+				assertEquals(0, dao.count(1))
+				assertEquals(2, dao.count(0))
+				assertEquals(label, dao.findForMangaPage(1, 44, 0)?.note)
+				assertEquals("DETAILS_SWIPE", dao.findForMangaPage(1, 2, 0)?.origin)
+				sql.query("SELECT page_id FROM bookmarks WHERE space = 0 ORDER BY percent, rowid DESC").use {
+					check(it.moveToFirst())
+					assertEquals(2L, it.getLong(0))
+				}
+			} finally { db.close() }
+		} finally { dir.deleteRecursively() }
+	}
+
+	@Test
 	fun historyUpgradeRetainsOwnersStatsAndRecoveryCopy() = runTest {
 		for (version in listOf(50, 60)) {
 			val dir = java.nio.file.Files.createTempDirectory(context.noBackupFilesDir.toPath(), "history-test").toFile()
@@ -465,7 +524,12 @@ class MangaDatabaseTest {
 			if (wal) sql.query("PRAGMA wal_checkpoint(TRUNCATE)").closeAfterReading()
 			sql.execSQL("INSERT INTO manga(manga_id,title,url,public_url,rating,nsfw,cover_url,source) VALUES (1,'Public','u','u',0,0,'','x')")
 			sql.execSQL("INSERT INTO history(manga_id,created_at,updated_at,chapter_id,page,scroll,percent,deleted_at,chapters,space) VALUES (1,1,1,8,1,0,0,0,1,0)")
+			sql.execSQL("""INSERT INTO bookmarks(manga_id,page_id,chapter_id,page,scroll,image,created_at,percent,note,space)
+				VALUES (1,10,8,1,55,'image',1,0.4,'public label',0)""")
 			if (mixed) {
+				sql.execSQL("""INSERT INTO bookmarks(manga_id,page_id,chapter_id,page,scroll,image,created_at,percent,note,space)
+					VALUES (1,10,8,1,90,'image',1,0.4,'SyntheticSecret',1)""")
+				sql.execSQL("INSERT INTO bookmark_deletions VALUES (1,20,1,50)")
 				sql.execSQL("INSERT INTO favourite_categories VALUES (3,1,0,'SyntheticVault','A',0,0,0,0,1)")
 				sql.execSQL("INSERT INTO manga(manga_id,title,url,public_url,rating,nsfw,cover_url,source) VALUES (2,'SyntheticHidden','v','v',0,0,'','x')")
 				sql.execSQL("INSERT INTO private_favourites VALUES (2,3,1,0,1,0)")
@@ -485,6 +549,9 @@ class MangaDatabaseTest {
 			try {
 				assertEquals("Public", installed.getMangaDao().find(1)?.manga?.title)
 				assertEquals(0, installed.getHistoryDao().find(1, 0)?.space)
+				assertEquals("public label", installed.getBookmarksDao().findAll(1, 0).single().note)
+				assertEquals(0, installed.getBookmarksDao().count(1))
+				assertEquals(null, installed.getBookmarksDao().deletedAt(1, 20, 1))
 				assertEquals(null, installed.getMangaDao().find(2))
 				assertTrue(installed.getPrivateFavouritesDao().findMemberships().isEmpty())
 				assertTrue(installed.getFavouriteCategoriesDao().findAllInSpace(1).isEmpty())

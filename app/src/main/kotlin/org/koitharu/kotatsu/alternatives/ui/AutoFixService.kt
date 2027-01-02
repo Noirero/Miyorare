@@ -50,6 +50,10 @@ class AutoFixService : CoroutineIntentService() {
 
 	override suspend fun IntentJobContext.processIntent(intent: Intent) {
 		startForeground(this)
+		// Current entry points open Settings. A queued legacy service intent has no proven space.
+		if (intent.getIntExtra(org.koitharu.kotatsu.favourites.data.EXTRA_FAVOURITE_SPACE, -1) != 0) {
+			throw org.koitharu.kotatsu.alternatives.domain.BookmarkMigrationException()
+		}
 		val ids = intent.getLongArrayExtra(DATA_IDS) ?: intent.getStringArrayExtra(DATA_SOURCES)
 			?.let { database.getMangaDao().findLibraryMangaIdsBySources(it.asList()).toLongArray() }
 			?: error("No manga or sources supplied")
@@ -59,7 +63,9 @@ class AutoFixService : CoroutineIntentService() {
 				// Preserve the pre-migration classification so a Private source can never become public merely
 				// because its old id was removed from private_favourites during a successful migration.
 				val privateBeforeFix = isPrivateOnly(mangaId)
-				val result = runCatchingCancellable { autoFixUseCase.invoke(mangaId) }
+				val result = runCatchingCancellable {
+					autoFixUseCase.invoke(mangaId, org.koitharu.kotatsu.bookmarks.domain.BookmarkAccess.normal)
+				}
 				if (checkNotificationPermission(CHANNEL_ID)) {
 					val notificationId = mangaId.toInt()
 					val notification = buildNotification(notificationId, mangaId, result, privateBeforeFix)

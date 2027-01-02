@@ -42,6 +42,8 @@ import org.koitharu.kotatsu.backup.MihonBackupManager
 import org.koitharu.kotatsu.backup.MihonBackupManager.Options
 import org.koitharu.kotatsu.backup.MihonBackupManager.RestoreReport
 import org.koitharu.kotatsu.backup.MihonRestoreTarget
+import org.koitharu.kotatsu.bookmarks.domain.BookmarkAccess
+import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSession
 import org.koitharu.kotatsu.backup.RestoreWriteState
 import org.koitharu.kotatsu.backup.local.domain.BackupUtils
 import org.koitharu.kotatsu.backup.local.ui.backup.BackupService
@@ -76,6 +78,8 @@ class BackupSettingsFragment : BaseComposeSettingsFragment(R.string.backup_resto
 
 	@Inject
 	lateinit var backupManager: MihonBackupManager
+
+	@Inject lateinit var bookmarkSession: PrivateFavouritesSession
 
 	@Inject
 	lateinit var migrationManager: KotatsuMigrationManager
@@ -237,6 +241,9 @@ class BackupSettingsFragment : BaseComposeSettingsFragment(R.string.backup_resto
 		options: Options,
 		target: MihonRestoreTarget,
 	) {
+		val grant = if (target == MihonRestoreTarget.PRIVATE) {
+			BookmarkAccess.open(org.koitharu.kotatsu.favourites.data.FavouriteSpace.PRIVATE, bookmarkSession)
+		} else null
 		val appContext = requireContext().applicationContext
 		val id = BackupOperationTracker.start(
 			BackupOperationTracker.Kind.MIHON_RESTORE,
@@ -258,7 +265,7 @@ class BackupSettingsFragment : BaseComposeSettingsFragment(R.string.backup_resto
 					Progress(0, 0),
 				)
 				// Restore is batched. Private membership/category writes stay in the Private workspace.
-				backupManager.restoreBackup(uri, options, target, writeState) { BackupOperationTracker.update(id, it) }
+				backupManager.restoreBackup(uri, options, target, writeState, grant) { BackupOperationTracker.update(id, it) }
 			} catch (e: CancellationException) {
 				BackupOperationTracker.cancelled(
 					id,

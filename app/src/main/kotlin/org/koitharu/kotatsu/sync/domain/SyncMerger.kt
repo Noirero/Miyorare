@@ -1,6 +1,7 @@
 package org.koitharu.kotatsu.sync.domain
 
 import org.koitharu.kotatsu.backup.local.data.model.BookmarkBackup
+import org.koitharu.kotatsu.bookmarks.data.preferredTo
 import org.koitharu.kotatsu.backup.local.data.model.ReaderAchievementBackup
 import org.koitharu.kotatsu.backup.local.data.model.ReaderJourneyBackup
 import org.koitharu.kotatsu.backup.local.data.model.ScrobblingBackup
@@ -331,9 +332,7 @@ object SyncMerger {
 			val removed = deletions[id]?.get(item.pageId)
 			if (removed != null && removed >= stamp) continue
 			val current = items[item.pageId]
-			if (current == null || (current.origin == "DETAILS_SWIPE" && item.origin == "READER") ||
-				(current.origin == item.origin && stamp > maxOf(current.updatedAt, current.createdAt))
-			) items[item.pageId] = item
+			if (current == null || item.toEntity().preferredTo(current.toEntity())) items[item.pageId] = item
 		}
 		if (items.isEmpty()) null else BookmarkBackup(groups.first().manga, items.values.toList())
 	}
