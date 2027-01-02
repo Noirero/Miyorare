@@ -12,6 +12,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.koitharu.kotatsu.bookmarks.data.BookmarkEntity
+import org.koitharu.kotatsu.bookmarks.data.BookmarkDeletion
 import org.koitharu.kotatsu.bookmarks.data.BookmarksDao
 import org.koitharu.kotatsu.core.db.dao.ChaptersDao
 import org.koitharu.kotatsu.core.db.dao.MangaDao
@@ -75,6 +76,7 @@ import org.koitharu.kotatsu.core.db.migrations.Migration57To58
 import org.koitharu.kotatsu.core.db.migrations.Migration58To59
 import org.koitharu.kotatsu.core.db.migrations.Migration59To60
 import org.koitharu.kotatsu.core.db.migrations.Migration60To61
+import org.koitharu.kotatsu.core.db.migrations.Migration61To62
 import org.koitharu.kotatsu.core.db.entity.PrivateChapterCacheEntity
 import org.koitharu.kotatsu.core.db.migrations.Migration54To55
 import org.koitharu.kotatsu.core.db.migrations.Migration52To53
@@ -133,7 +135,7 @@ import org.koitharu.kotatsu.details.data.ChapterProgressDao
 import org.koitharu.kotatsu.details.data.ChapterProgressEntity
 import org.koitharu.kotatsu.details.data.ChapterPersonalEntity
 
-const val DATABASE_VERSION = 61
+const val DATABASE_VERSION = 62
 
 @Database(
 	entities = [
@@ -142,7 +144,7 @@ const val DATABASE_VERSION = 61
 		MangaEntity::class, TagEntity::class, HistoryEntity::class, MangaTagsEntity::class, ChapterEntity::class, ChapterPersonalEntity::class, ChapterProgressEntity::class,
 		FavouriteCategorySetEntity::class, FavouriteCategorySetAssignmentEntity::class,
 		FavouriteCategoryEntity::class, FavouriteEntity::class, PrivateFavouriteEntity::class, MangaPrefsEntity::class,
-		TrackEntity::class, TrackLogEntity::class, SuggestionEntity::class, BookmarkEntity::class, ScrobblingEntity::class,
+		TrackEntity::class, TrackLogEntity::class, SuggestionEntity::class, BookmarkEntity::class, BookmarkDeletion::class, ScrobblingEntity::class,
 		MangaSourceEntity::class, StatsEntity::class, LocalMangaIndexEntity::class, FavouriteDownloadIndexEntity::class,
 		ExhentaiPresenceEntity::class,
 		LibraryGroupEntity::class, LibraryGroupMemberEntity::class, LibraryGroupTimelineItemEntity::class,
@@ -196,6 +198,7 @@ fun getDatabaseMigrations(context: Context): Array<Migration> = arrayOf(
 	Migration58To59(),
 	Migration59To60(context),
 	Migration60To61(context),
+	Migration61To62(context),
 )
 
 fun MangaDatabase(context: Context): MangaDatabase = Room

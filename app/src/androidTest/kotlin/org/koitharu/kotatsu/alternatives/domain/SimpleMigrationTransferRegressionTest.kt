@@ -60,7 +60,7 @@ class SimpleMigrationTransferRegressionTest {
             ))
             db.getBookmarksDao().insert(
                 BookmarkEntity(oldId, 997100L, sourceFirst.id, 3, 0,
-                    "https://fixture.invalid/p.jpg", 10L, 0.3f, "keep me"),
+                    "https://fixture.invalid/p.jpg", 10L, 0.3f, "keep me", space = 0),
             )
             val groups = db.getLibraryGroupsDao()
             val id = groups.insertGroup(LibraryGroupEntity(
@@ -86,7 +86,7 @@ class SimpleMigrationTransferRegressionTest {
             assertEquals(50L, db.getStatsDao().findAll(oldId).single().duration)
             assertEquals(sourceLast.id.toString(), db.getTrackLogsDao().findAllForManga(oldId).single().chapterIds)
             assertTrue(db.getStatsDao().findAll(newId).isEmpty())
-            assertTrue(db.getBookmarksDao().findAll(newId).isEmpty())
+            assertTrue(db.getBookmarksDao().findAll(newId, 0).isEmpty())
             assertTrue(settings.getChapterReadOverrides(newId).isEmpty())
             assertEquals(mapOf(sourceLast.id to true, sourceFirst.id to false),
                 settings.getChapterReadOverrides(oldId))
@@ -417,14 +417,14 @@ class SimpleMigrationTransferRegressionTest {
             val sourceChapter = old.chapters.orEmpty().first()
             val targetChapter = target.chapters.orEmpty().first()
             val oldBookmark = BookmarkEntity(old.id, 997701L, sourceChapter.id, 3, 0,
-                "https://fixture.invalid/old.jpg", 5L, 0.2f, "source")
+                "https://fixture.invalid/old.jpg", 5L, 0.2f, "source", space = 0)
             val targetBookmark = BookmarkEntity(target.id, 997701L, targetChapter.id, 7, 0,
-                "https://fixture.invalid/new.jpg", 6L, 0.4f, "target")
+                "https://fixture.invalid/new.jpg", 6L, 0.4f, "target", space = 0)
             db.getBookmarksDao().insert(oldBookmark)
             db.getBookmarksDao().insert(targetBookmark)
             assertTrue(transfer(db, settings, notes)(old, target))
-            assertEquals(oldBookmark, db.getBookmarksDao().findAll(old.id).single())
-            assertEquals(targetBookmark, db.getBookmarksDao().findAll(target.id).single())
+            assertEquals(oldBookmark, db.getBookmarksDao().findAll(old.id, 0).single())
+            assertEquals(targetBookmark, db.getBookmarksDao().findAll(target.id, 0).single())
             assertEquals(target.id, db.getMangaDao().preservedDestination(old.id))
             assertTrue(db.getFavouritesDao().findAllRaw(old.id).isEmpty())
         } finally { db.close() }

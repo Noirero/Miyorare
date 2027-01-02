@@ -168,7 +168,7 @@ abstract class MangaDao {
 	abstract suspend fun blocksPersonalData(id: Long): Boolean
 
 	@Query("""SELECT EXISTS(SELECT 1 FROM ($PERSONAL_BLOCKED_IDS) AS item WHERE
-		(:bookmarks AND EXISTS(SELECT 1 FROM bookmarks b WHERE b.manga_id = item.manga_id))
+		(:bookmarks AND EXISTS(SELECT 1 FROM bookmarks b WHERE b.manga_id = item.manga_id AND b.space = 0))
 		OR (:annotations AND EXISTS(SELECT 1 FROM chapter_personal a WHERE a.manga_id = item.manga_id))
 		OR (:privateAnnotations AND $NORMAL_EVIDENCE
 			AND EXISTS(SELECT 1 FROM private_favourites f WHERE f.manga_id = item.manga_id AND f.deleted_at = 0)
@@ -321,7 +321,7 @@ abstract class MangaDao {
 				SELECT manga_id FROM favourites WHERE deleted_at = 0
 				UNION SELECT manga_id FROM private_favourites WHERE deleted_at = 0
 				UNION SELECT manga_id FROM history WHERE deleted_at = 0
-				UNION SELECT manga_id FROM bookmarks
+				UNION SELECT manga_id FROM bookmarks WHERE space = 0
 				UNION SELECT manga_id FROM tracks
 				UNION SELECT manga_id FROM track_logs
 				UNION SELECT manga_id FROM local_index
@@ -342,7 +342,7 @@ abstract class MangaDao {
 				SELECT manga_id FROM favourites WHERE deleted_at = 0
 				UNION SELECT manga_id FROM private_favourites WHERE deleted_at = 0
 				UNION SELECT manga_id FROM history WHERE deleted_at = 0
-				UNION SELECT manga_id FROM bookmarks
+				UNION SELECT manga_id FROM bookmarks WHERE space = 0
 				UNION SELECT manga_id FROM tracks
 				UNION SELECT manga_id FROM track_logs
 				UNION SELECT manga_id FROM local_index
@@ -590,6 +590,7 @@ abstract class MangaDao {
 
 	// A missing file is not a request to delete its Feed through the manga foreign key.
 	@Query("""DELETE FROM manga WHERE manga_id IN (:ids) AND source = :source
+		AND NOT EXISTS(SELECT 1 FROM bookmarks WHERE bookmarks.manga_id = manga.manga_id)
 		AND NOT EXISTS(SELECT 1 FROM history WHERE history.manga_id = manga.manga_id)
 		AND NOT EXISTS(SELECT 1 FROM stats WHERE stats.manga_id = manga.manga_id)
 		AND NOT EXISTS(SELECT 1 FROM tracks WHERE tracks.manga_id = manga.manga_id AND feed_space = 1)

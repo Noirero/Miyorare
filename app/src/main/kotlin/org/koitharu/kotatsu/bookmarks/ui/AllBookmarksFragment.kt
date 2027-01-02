@@ -140,7 +140,8 @@ class AllBookmarksFragment :
 	}
 
 	override fun onItemClick(item: Bookmark, view: View) {
-		if (selectionController?.onItemClick(item.pageId) != true) {
+		if (!item.access.valid()) return
+		if (selectionController?.onItemClick(item.selectionId) != true) {
 			val intent = ReaderIntent.Builder(view.context)
 				.bookmark(item)
 				.incognito()
@@ -156,11 +157,11 @@ class AllBookmarksFragment :
 	}
 
 	override fun onItemLongClick(item: Bookmark, view: View): Boolean {
-		return selectionController?.onItemLongClick(view, item.pageId) == true
+		return selectionController?.onItemLongClick(view, item.selectionId) == true
 	}
 
 	override fun onItemContextClick(item: Bookmark, view: View): Boolean {
-		return selectionController?.onItemContextClick(view, item.pageId) == true
+		return selectionController?.onItemContextClick(view, item.selectionId) == true
 	}
 
 	override fun onRetryClick(error: Throwable) = Unit

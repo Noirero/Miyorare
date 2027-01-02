@@ -44,14 +44,15 @@ class CoverRestoreInterceptor @Inject constructor(
 	}
 
 	private suspend fun restoreBookmark(bookmark: Bookmark): Boolean {
-		val key = bookmark.imageUrl
+		if (!bookmark.access.valid()) return false
+		val key = "${bookmark.access.id}:${bookmark.imageUrl}"
 		if (!blacklist.add(key)) {
 			return false
 		}
 		val restored = runCatchingCancellable {
 			restoreBookmarkImpl(bookmark)
 		}.onFailure { e ->
-			e.printStackTraceDebug()
+			if (bookmark.access.id == 0) e.printStackTraceDebug()
 		}.getOrDefault(false)
 		if (restored) {
 			blacklist.remove(key)

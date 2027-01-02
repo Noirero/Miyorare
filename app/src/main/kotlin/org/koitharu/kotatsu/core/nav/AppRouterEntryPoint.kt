@@ -10,4 +10,5 @@ import org.koitharu.kotatsu.core.prefs.AppSettings
 interface AppRouterEntryPoint {
 
 	val settings: AppSettings
+	val privateSession: org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSession
 }

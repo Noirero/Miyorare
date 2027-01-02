@@ -8,6 +8,10 @@ import org.koitharu.kotatsu.sync.data.model.SyncConfig
 import org.koitharu.kotatsu.sync.data.model.SyncFavouriteDeletion
 import org.koitharu.kotatsu.sync.data.model.SyncSnapshot
 
+internal fun SyncSnapshot.resolveBookmarkDeletions(): SyncSnapshot = copy(
+	bookmarks = SyncMerger.mergeBookmarks(bookmarks, emptyList(), normalBookmarkDeletions),
+)
+
 /** A compact deletion can only be superseded by a strictly newer Normal visit. */
 internal fun SyncSnapshot.resolveHistoryDeletions(cutoff: Long = 0L, redact: Set<Long> = emptySet()): SyncSnapshot {
 	val removed = normalHistoryDeletions.filterValues { it > 0 }.toMutableMap()
@@ -94,12 +98,13 @@ internal fun SyncSnapshot.scrubPrivateOnly(
 
 internal fun SyncSnapshot.normalPersonalOnly(blocked: Set<Long>, onSkip: () -> Unit): SyncSnapshot {
 	val marks = bookmarks.filterNot { group ->
-		group.manga.id in blocked || group.bookmarks.any { it.mangaId != group.manga.id }
+		group.manga.id in blocked || group.bookmarks.any { it.space != 0 || it.mangaId != group.manga.id }
 	}
+	val removed = normalBookmarkDeletions.filterKeys { it !in blocked }
 	val links = scrobblings.filterNot { it.mangaId in blocked }
-	if (marks.size == bookmarks.size && links.size == scrobblings.size) return this
+	if (removed.size == normalBookmarkDeletions.size && marks.size == bookmarks.size && links.size == scrobblings.size) return this
 	onSkip()
-	return copy(bookmarks = marks, scrobblings = links)
+	return copy(bookmarks = marks, normalBookmarkDeletions = removed, scrobblings = links)
 }
 
 internal fun SyncSnapshot.forDrive(): SyncSnapshot {

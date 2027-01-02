@@ -1,5 +1,6 @@
 package org.koitharu.kotatsu.alternatives.domain
 
+import org.koitharu.kotatsu.bookmarks.domain.BookmarkAccess
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -24,7 +25,9 @@ class AutoFixUseCase @Inject constructor(
 	private val candidateMatcher: MigrationCandidateMatcher,
 ) {
 
-	suspend operator fun invoke(mangaId: Long): Pair<Manga, Manga?> {
+	suspend operator fun invoke(mangaId: Long, access: BookmarkAccess?): Pair<Manga, Manga?> {
+		val origin = access.requireMigrationAccess()
+		if (origin !== BookmarkAccess.normal) throw BookmarkMigrationException()
 		val discovery = discover(mangaId, MigrationSearchScope.ALL)
 		val seed = discovery.seed
 		if (discovery.currentSourceReadable) return seed to null
@@ -39,6 +42,7 @@ class AutoFixUseCase @Inject constructor(
 			MigrationMatchState.NO_REPLACEMENT -> throw NoAlternativesException(ParcelableManga(seed))
 		}
 		val migrated = migrateSelected(
+			access = origin,
 			mangaId = mangaId,
 			selection = MigrationSelection.of(replacement),
 			reviewed = false,
@@ -340,8 +344,10 @@ class AutoFixUseCase @Inject constructor(
 		mangaId: Long,
 		selection: MigrationSelection,
 		reviewed: Boolean,
+		access: BookmarkAccess,
 		allowReadableSource: Boolean = false,
 	): Manga? {
+		if (access !== BookmarkAccess.normal) throw BookmarkMigrationException()
 		val current = validateSelection(mangaId, selection, allowReadableSource)
 		if (current.currentSourceReadable && !allowReadableSource) return null
 		val executionSelection = if (selection.isRawSearchIdentity) {
@@ -354,7 +360,7 @@ class AutoFixUseCase @Inject constructor(
 		}
 		val replacement = MigrationExecutionPolicy.select(current, executionSelection, reviewed, allowReadableSource)
 			?: throw SelectionChangedException(current)
-		migrateUseCase(oldManga = current.seed, newManga = replacement, lossless = true, requireLibraryEntry = true)
+		migrateUseCase(oldManga = current.seed, newManga = replacement, access = access, lossless = true, requireLibraryEntry = true)
 		return replacement
 	}
 

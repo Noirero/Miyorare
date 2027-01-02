@@ -1,5 +1,6 @@
 package org.koitharu.kotatsu.core.nav
 
+import org.koitharu.kotatsu.alternatives.domain.MIGRATION_SESSION
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Context
@@ -257,10 +258,17 @@ class AppRouter private constructor(
         startActivity(activityIntent, anchor?.let { view -> scaleUpActivityOptionsOf(view) })
     }
 
-    fun openAlternatives(manga: Manga) {
+    private fun migrationSession() =
+        EntryPointAccessors.fromApplication<AppRouterEntryPoint>(checkNotNull(contextOrNull())).privateSession.migrationSession
+
+    fun openAlternatives(manga: Manga, space: FavouriteSpace? = null) {
         startActivity(
             Intent(contextOrNull() ?: return, AlternativesActivity::class.java)
-                .putExtra(KEY_MANGA, ParcelableManga(manga)),
+                .putExtra(KEY_MANGA, ParcelableManga(manga))
+                .apply {
+                    if (space != null) putExtra(EXTRA_FAVOURITE_SPACE, space.dbValue)
+                    if (space == FavouriteSpace.PRIVATE) putExtra(MIGRATION_SESSION, migrationSession())
+                },
         )
     }
 
@@ -292,7 +300,10 @@ class AppRouter private constructor(
         )
     }
 
-    fun openBookmarks() = startActivity(AllBookmarksActivity::class.java)
+    fun openBookmarks() {
+        startActivity(Intent(contextOrNull() ?: return, AllBookmarksActivity::class.java)
+            .putExtra(EXTRA_FAVOURITE_SPACE, resolveFavouriteSpace().dbValue))
+    }
 
     fun openAppUpdate(autoDownload: Boolean = false) {
         val context = contextOrNull() ?: return
@@ -526,13 +537,14 @@ class AppRouter private constructor(
         if (manga.isEmpty()) {
             return
         }
-        val favouriteSpace = resolveFavouriteSpace()
-        DuplicatesSheet().withArgs(2) {
+        val favouriteSpace = explicitFavouriteSpace()
+        DuplicatesSheet().withArgs(3) {
+            if (favouriteSpace == FavouriteSpace.PRIVATE) putString(MIGRATION_SESSION, migrationSession())
             putParcelableArrayList(
                 KEY_MANGA_LIST,
                 manga.mapTo(ArrayList(manga.size)) { ParcelableManga(it, withDescription = false) },
             )
-            putInt(EXTRA_FAVOURITE_SPACE, favouriteSpace.dbValue)
+            if (favouriteSpace != null) putInt(EXTRA_FAVOURITE_SPACE, favouriteSpace.dbValue)
             if (accentColor != null) {
                 putInt(KEY_ACCENT_COLOR, accentColor)
             }
@@ -720,21 +732,19 @@ class AppRouter private constructor(
 
     /** Private utils **/
 
-    private fun resolveFavouriteSpace(): FavouriteSpace {
+    private fun resolveFavouriteSpace(): FavouriteSpace = explicitFavouriteSpace() ?: FavouriteSpace.NORMAL
+
+    private fun explicitFavouriteSpace(): FavouriteSpace? {
         var owner = fragment
         while (owner != null) {
             val args = owner.arguments
             if (args != null && args.containsKey(EXTRA_FAVOURITE_SPACE)) {
-                return FavouriteSpace.fromArgument(args.getInt(EXTRA_FAVOURITE_SPACE))
+                return FavouriteSpace.entries.singleOrNull { it.dbValue == args.getInt(EXTRA_FAVOURITE_SPACE, -1) }
             }
             owner = owner.parentFragment
         }
-        return FavouriteSpace.fromArgument(
-            (activity ?: fragment?.activity)?.intent?.getIntExtra(
-                EXTRA_FAVOURITE_SPACE,
-                FavouriteSpace.NORMAL.dbValue,
-            ) ?: FavouriteSpace.NORMAL.dbValue,
-        )
+        val raw = (activity ?: fragment?.activity)?.intent?.getIntExtra(EXTRA_FAVOURITE_SPACE, -1)
+        return FavouriteSpace.entries.singleOrNull { it.dbValue == raw }
     }
 
     private fun startActivity(intent: Intent, options: Bundle? = null) {

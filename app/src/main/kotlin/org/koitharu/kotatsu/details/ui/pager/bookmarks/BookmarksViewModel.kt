@@ -1,5 +1,8 @@
 package org.koitharu.kotatsu.details.ui.pager.bookmarks
 
+import org.koitharu.kotatsu.bookmarks.domain.BookmarkAccess
+import org.koitharu.kotatsu.bookmarks.domain.selectedBookmarks
+import org.koitharu.kotatsu.bookmarks.domain.BookmarkSelectionIds
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
@@ -37,6 +40,8 @@ class BookmarksViewModel @Inject constructor(
 	settings: AppSettings,
 ) : BaseViewModel(), FlowCollector<MangaDetails?> {
 
+	lateinit var access: BookmarkAccess
+	private val selectionIds = BookmarkSelectionIds()
 	private val manga = MutableStateFlow<Manga?>(null)
 	val onActionDone = MutableEventFlow<ReversibleAction>()
 
@@ -47,10 +52,11 @@ class BookmarksViewModel @Inject constructor(
 	)
 
 	val content: StateFlow<List<ListModel>> = manga.filterNotNull().flatMapLatest { m ->
-		bookmarksRepository.observeBookmarks(m)
+		bookmarksRepository.observeBookmarks(m, access)
 			.map { mapList(m, it) }
 	}.withErrorHandling()
 		.filterNotNull()
+		.map { selectionIds.assign(it) }
 		.stateIn(viewModelScope + Dispatchers.Default, SharingStarted.Lazily, listOf(LoadingState))
 
 	override suspend fun emit(value: MangaDetails?) {
@@ -59,7 +65,7 @@ class BookmarksViewModel @Inject constructor(
 
 	fun removeBookmarks(ids: Set<Long>) {
 		launchJob(Dispatchers.Default) {
-			val handle = bookmarksRepository.removeBookmarks(ids)
+			val handle = bookmarksRepository.removeBookmarks(content.value.selectedBookmarks(ids))
 			onActionDone.call(ReversibleAction(R.string.bookmarks_removed, handle))
 		}
 	}
@@ -67,8 +73,8 @@ class BookmarksViewModel @Inject constructor(
 	fun savePages(pageSaveHelper: PageSaveHelper, ids: Set<Long>) {
 		launchLoadingJob(Dispatchers.Default) {
 			val m = manga.requireValue()
-			val tasks = content.value.mapNotNull {
-				if (it !is Bookmark || it.pageId !in ids) return@mapNotNull null
+			val tasks = content.value.selectedBookmarks(ids).map {
+				it.access.checkActive()
 				PageSaveHelper.Task(
 					manga = m,
 					chapterId = it.chapterId,

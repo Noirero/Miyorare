@@ -62,7 +62,7 @@ class DuplicatesSheet : BaseAdaptiveSheet<SheetDuplicatesBinding>() {
 		// SavedStateHandle creates the ViewModel, so a Private action can never silently fall back to Normal.
 		arguments?.let { args ->
 			if (!args.containsKey(EXTRA_FAVOURITE_SPACE)) {
-				args.putInt(EXTRA_FAVOURITE_SPACE, resolveFavouriteSpace().dbValue)
+				resolveFavouriteSpace()?.let { args.putInt(EXTRA_FAVOURITE_SPACE, it.dbValue) }
 			}
 		}
 		super.onCreate(savedInstanceState)
@@ -201,19 +201,17 @@ class DuplicatesSheet : BaseAdaptiveSheet<SheetDuplicatesBinding>() {
 		).show()
 	}
 
-	private fun resolveFavouriteSpace(): FavouriteSpace {
+	private fun resolveFavouriteSpace(): FavouriteSpace? {
 		var owner: Fragment? = parentFragment
 		while (owner != null) {
 			val args = owner.arguments
 			if (args != null && args.containsKey(EXTRA_FAVOURITE_SPACE)) {
-				return FavouriteSpace.fromArgument(args.getInt(EXTRA_FAVOURITE_SPACE))
+				return FavouriteSpace.entries.singleOrNull { it.dbValue == args.getInt(EXTRA_FAVOURITE_SPACE, -1) }
 			}
 			owner = owner.parentFragment
 		}
-		return FavouriteSpace.fromArgument(
-			activity?.intent?.getIntExtra(EXTRA_FAVOURITE_SPACE, FavouriteSpace.NORMAL.dbValue)
-				?: FavouriteSpace.NORMAL.dbValue,
-		)
+		val value = activity?.intent?.getIntExtra(EXTRA_FAVOURITE_SPACE, -1)
+		return FavouriteSpace.entries.singleOrNull { it.dbValue == value }
 	}
 
 	/** Keep the sheet visible while duplicate checking runs so a favourite tap responds immediately. */

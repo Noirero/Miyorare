@@ -1,5 +1,6 @@
 package org.koitharu.kotatsu.sync.domain
 
+import org.koitharu.kotatsu.bookmarks.data.BookmarkDeletion
 import android.content.Context
 import android.util.Log
 import androidx.core.content.edit
@@ -230,11 +231,12 @@ class GoogleDriveSyncRepository @Inject constructor(
 			} else {
 				// Concurrency re-check immediately before writing: if the canonical file's version moved
 				// since we read it, another device wrote concurrently → re-merge before overwriting.
-				val carriesHistory = SyncContent.HISTORY in enabled || upload.history.isNotEmpty() ||
+				val carriesChanges = SyncContent.BOOKMARKS in enabled || upload.normalBookmarkDeletions.isNotEmpty() ||
+					upload.bookmarks.isNotEmpty() || SyncContent.HISTORY in enabled || upload.history.isNotEmpty() ||
 					upload.normalHistoryDeletions.isNotEmpty()
-				if (canonical != null && (carriesHistory || (baseVersion != null && attempt < MAX_CONFLICT_RETRIES))) {
+				if (canonical != null && (carriesChanges || (baseVersion != null && attempt < MAX_CONFLICT_RETRIES))) {
 					val current = api.getFileVersion(token, canonical.id)
-					val conflict = current?.let { it != baseVersion } ?: carriesHistory
+					val conflict = current?.let { it != baseVersion } ?: carriesChanges
 					if (conflict) {
 						check(attempt < MAX_CONFLICT_RETRIES) { context.getString(R.string.sync_error) }
 						Log.w(TAG, "remote changed during sync (v$baseVersion → v$current); retrying merge")
@@ -401,8 +403,11 @@ class GoogleDriveSyncRepository @Inject constructor(
 		} else {
 			remote?.history.orEmpty()
 		}
+		val removed = if (SyncContent.BOOKMARKS in enabled && propagateDeletions) {
+			SyncMerger.mergeBookmarkDeletions(localBookmarkDeletions(), remote?.normalBookmarkDeletions.orEmpty())
+		} else remote?.normalBookmarkDeletions.orEmpty()
 		val bookmarks = if (SyncContent.BOOKMARKS in enabled) {
-			SyncMerger.mergeBookmarks(localBookmarks(), remote?.bookmarks.orEmpty())
+			SyncMerger.mergeBookmarks(localBookmarks(), remote?.bookmarks.orEmpty(), removed)
 		} else {
 			remote?.bookmarks.orEmpty()
 		}
@@ -448,6 +453,7 @@ class GoogleDriveSyncRepository @Inject constructor(
 			history = history,
 			normalHistoryDeletions = remote?.normalHistoryDeletions.orEmpty(),
 			bookmarks = bookmarks,
+			normalBookmarkDeletions = removed,
 			scrobblings = scrobblings,
 			tracks = tracks,
 			feed = feed,
@@ -679,21 +685,27 @@ class GoogleDriveSyncRepository @Inject constructor(
 			}
 		}
 		if (SyncContent.BOOKMARKS in enabled) {
-			for (group in merged.bookmarks) {
-				runCatchingCancellable {
-					database.withTransaction {
-						if (database.getMangaDao().blocksPersonalData(group.manga.id) ||
-							group.bookmarks.any { it.mangaId != group.manga.id }
-						) {
-							onSkip()
-							return@withTransaction
-						}
-						upsertManga(group.manga)
-						if (group.bookmarks.isNotEmpty()) {
-							database.getBookmarksDao().upsert(group.bookmarks.map { it.toEntity() })
-						}
-					}
+			merged = database.withTransaction {
+				val dao = database.getBookmarksDao()
+				val blocked = database.getMangaDao().personalBlockedIds().toSet()
+				val safe = merged.normalPersonalOnly(blocked, onSkip)
+				val propagate = !syncSettings.isDeletionSyncDisabled
+				val removed = if (propagate) SyncMerger.mergeBookmarkDeletions(
+					localBookmarkDeletions().filterKeys { it !in blocked }, safe.normalBookmarkDeletions,
+				) else safe.normalBookmarkDeletions
+				if (propagate) for ((id, pages) in removed) for ((page, time) in pages) {
+					if (time <= 0) continue
+					dao.recordDeletion(BookmarkDeletion(id, page, 0, time))
+					val row = dao.findForMangaPage(id, page, 0) ?: continue
+					if (maxOf(row.updatedAt, row.createdAt) <= time) dao.delete(row)
 				}
+				// Re-read inside the write transaction: a removal or edit can race the network.
+				val marks = SyncMerger.mergeBookmarks(localBookmarks(), safe.bookmarks, removed)
+				for (group in marks) {
+					upsertManga(group.manga)
+					dao.restore(group.bookmarks.map { it.toEntity() }, 0)
+				}
+				safe.copy(bookmarks = marks, normalBookmarkDeletions = removed)
 			}
 		}
 		if (SyncContent.FEED in enabled) {
@@ -899,6 +911,9 @@ class GoogleDriveSyncRepository @Inject constructor(
 			SyncHistory(entity, manga)
 		}
 	}
+
+	private suspend fun localBookmarkDeletions() = database.getBookmarksDao().normalDeletions()
+		.groupBy { it.mangaId }.mapValues { (_, rows) -> rows.associate { it.pageId to it.deletedAt } }
 
 	private suspend fun localBookmarks(): List<BookmarkBackup> =
 		database.getBookmarksDao().dump().toList().map { (manga, items) -> BookmarkBackup(manga, items) }

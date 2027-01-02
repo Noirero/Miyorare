@@ -1,5 +1,7 @@
 package org.koitharu.kotatsu.bookmarks.ui
 
+import org.koitharu.kotatsu.bookmarks.domain.selectedBookmarks
+import org.koitharu.kotatsu.bookmarks.domain.BookmarkSelectionIds
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -41,6 +43,8 @@ class AllBookmarksViewModel @Inject constructor(
 	private val favouriteSpace = FavouriteSpace.fromArgument(
 		savedStateHandle[EXTRA_FAVOURITE_SPACE] ?: FavouriteSpace.NORMAL.dbValue,
 	)
+	private val access = repository.access(favouriteSpace)
+	private val selectionIds = BookmarkSelectionIds()
 	val onActionDone = MutableEventFlow<ReversibleAction>()
 	private val limit = MutableStateFlow(BOOKMARK_PAGE_SIZE)
 	private val paginationReady = AtomicBoolean(false)
@@ -48,7 +52,7 @@ class AllBookmarksViewModel @Inject constructor(
 
 	/** Room performs the FavouriteSpace projection before LIMIT so Private pagination stays exact. */
 	val content: StateFlow<List<ListModel>> = limit
-		.flatMapLatest { pageLimit -> repository.observeBookmarks(pageLimit, favouriteSpace) }
+		.flatMapLatest { pageLimit -> repository.observeBookmarks(pageLimit, access) }
 		.map { list ->
 			loadedBookmarkCount = list.values.sumOf { it.size }
 			if (list.isEmpty()) {
@@ -64,13 +68,14 @@ class AllBookmarksViewModel @Inject constructor(
 				mapList(list)
 			}
 		}
+		.map { selectionIds.assign(it) }
 		.onEach { paginationReady.set(true) }
 		.catch { e -> emit(listOf(e.toErrorState(canRetry = false))) }
 		.stateIn(viewModelScope + Dispatchers.Default, SharingStarted.Eagerly, listOf(LoadingState))
 
 	fun removeBookmarks(ids: Set<Long>) {
 		launchJob(Dispatchers.Default) {
-			val handle = repository.removeBookmarks(ids)
+			val handle = repository.removeBookmarks(content.value.selectedBookmarks(ids))
 			onActionDone.call(ReversibleAction(R.string.bookmarks_removed, handle))
 		}
 	}
@@ -82,8 +87,8 @@ class AllBookmarksViewModel @Inject constructor(
 
 	fun savePages(pageSaveHelper: PageSaveHelper, ids: Set<Long>) {
 		launchLoadingJob(Dispatchers.Default) {
-			val tasks = content.value.mapNotNull {
-				if (it !is Bookmark || it.pageId !in ids) return@mapNotNull null
+			val tasks = content.value.selectedBookmarks(ids).map {
+				it.access.checkActive()
 				PageSaveHelper.Task(
 					manga = it.manga,
 					chapterId = it.chapterId,

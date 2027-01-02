@@ -1100,14 +1100,17 @@ class LocalBackupIdentityTest {
 		val id = mihonMangaId("MIHON_$source", url)
 		val item = MihonBackupManga(
 			source = source, url = url, title = "UnlistedFixtureTitle", favorite = false,
-			chapters = listOf(MihonBackupChapter(url = "/1", name = "UnlistedFixtureChapter", read = true, lastPageRead = 9)),
+			chapters = listOf(MihonBackupChapter(url = "/1", name = "UnlistedFixtureChapter", read = true, lastPageRead = 9, bookmark = true)),
 			history = listOf(MihonBackupHistory(url = "/1", lastRead = 2000L, readDuration = 500L)),
 		)
 		val uri = writeReportingFixture(MihonBackup(backupManga = listOf(item)))
 		val options = MihonBackupManager.Options(appSettings = false, sourceSettings = false, extensionRepoSettings = false)
 		try {
 			val manager = mihonBackupManagerProvider.get()
-			manager.restoreBackup(uri, options, MihonRestoreTarget.PRIVATE)
+			val grant = org.koitharu.kotatsu.bookmarks.domain.BookmarkAccess.open(FavouriteSpace.PRIVATE, unlockZipSession())
+			manager.restoreBackup(uri, options, MihonRestoreTarget.PRIVATE, privateBookmarkAccess = grant)
+			assertEquals(9, database.getBookmarksDao().findAll(id, 1).single().page)
+			assertTrue(database.getBookmarksDao().findAll(id, 0).isEmpty())
 			val history = database.getHistoryDao()
 			assertEquals(1, history.find(id, 1)?.space)
 			assertTrue(history.findFirstForBackup(10).isEmpty())
@@ -1191,7 +1194,7 @@ class LocalBackupIdentityTest {
 			}
 			if (id == historyOnly) {
 				database.getChapterProgressDao().upsert(ChapterProgressEntity(id, owner.source, "/c/$id", 0, 7, 0, 14))
-				database.getBookmarksDao().upsert(listOf(BookmarkEntity(id, id, id, 7, 0, "/image/$id", 1, 0.5f, "Fixture mark")))
+				database.getBookmarksDao().upsert(listOf(BookmarkEntity(id, id, id, 7, 0, "/image/$id", 1, 0.5f, "Fixture mark", space = 0)))
 			}
 		}
 		history.delete(deleted, 1)
@@ -1327,7 +1330,7 @@ class LocalBackupIdentityTest {
 				ChapterEntity(chapter, id, "Chapter$id", 1f, 0, "/chapter/$id", null, 1, null, owner.source, 0),
 			))
 			database.getPreferencesDao().upsert(MangaPrefsEntity(id, 1, 0f, 0f, false, false, false, "Override$id", null, null))
-			database.getBookmarksDao().upsert(listOf(BookmarkEntity(id, id, chapter, 1, 0, "/image/$id", 1, 0f, "Note$id")))
+			database.getBookmarksDao().upsert(listOf(BookmarkEntity(id, id, chapter, 1, 0, "/image/$id", 1, 0f, "Note$id", space = 0)))
 			database.getChapterPersonalDao().upsert(ChapterPersonalEntity(id, owner.source, "/chapter/$id", 5, "Rating$id"))
 			database.getTracksDao().upsert(TrackEntity(id, chapter, 1, 1, 1, 0, null, feedSpace = 0))
 			database.getTrackLogsDao().insert(TrackLogEntity(mangaId = id, chapters = "Feed$id", createdAt = 1, isUnread = true, space = 0))
@@ -1358,6 +1361,48 @@ class LocalBackupIdentityTest {
 	}
 
 	@Test
+	fun driveBookmarkDeletionAndStaleReplayAffectOnlyNormal() = runTest {
+		val settings = SyncSettings(InstrumentationRegistry.getInstrumentation().targetContext)
+		val original = settings.isDeletionSyncDisabled
+		val id = 891220008L
+		database.getMangaDao().upsert(manga(id, "Shared", "/shared"))
+		val title = MangaBackup(checkNotNull(database.getMangaDao().find(id)))
+		val dao = database.getBookmarksDao()
+		val normal = BookmarkEntity(id, 44, 7, 3, 43, "one", 8, .2f, "public", space = 0)
+		val secret = normal.copy(note = "vault", space = 1, scroll = 88)
+		val section = setOf(SyncContent.BOOKMARKS)
+		val remote = SyncSnapshot(normalBookmarkDeletions = mapOf(id to mapOf(44L to 9L)))
+		try {
+			dao.upsert(listOf(normal, secret))
+			settings.isDeletionSyncDisabled = true
+			drive.applyToDatabase(remote, false, section)
+			assertEquals(normal, dao.findForMangaPage(id, 44, 0))
+			settings.isDeletionSyncDisabled = false
+			val deleted = drive.applyToDatabase(remote, false, section)
+			assertTrue(deleted.bookmarks.isEmpty())
+			assertEquals(9L, dao.deletedAt(id, 44, 0))
+			assertNull(dao.deletedAt(id, 44, 1))
+			suspend fun replay(row: BookmarkEntity) = drive.applyToDatabase(
+				SyncSnapshot(bookmarks = listOf(BookmarkBackup(title, listOf(BookmarkBackup.Item(row))))),
+				false, section,
+			)
+			assertTrue(replay(normal).bookmarks.isEmpty())
+			assertTrue(replay(secret.copy(updatedAt = 40)).bookmarks.isEmpty())
+			assertTrue(dao.findAll(id, 0).isEmpty())
+			val restored = normal.copy(updatedAt = 10)
+			val outgoing = replay(restored)
+			assertEquals(restored, dao.findForMangaPage(id, 44, 0))
+			assertEquals(secret, dao.findForMangaPage(id, 44, 1))
+			val wire = Json.encodeDrivePayload(outgoing, emptySet()).decodeToString()
+			assertTrue("public" in wire)
+			assertFalse("vault" in wire)
+			dao.remove(restored)
+			assertTrue(replay(restored).bookmarks.isEmpty())
+			assertEquals(secret, dao.findForMangaPage(id, 44, 1))
+		} finally { settings.isDeletionSyncDisabled = original }
+	}
+
+	@Test
 	fun replayCannotReplaceSharedOrPrivatePersonalData() = runTest {
 		val normal = database.getFavouriteCategoriesDao().insert(category("Normal", 1))
 		val hidden = database.getFavouriteCategoriesDao().insert(category("Private", 2, FavouriteSpace.PRIVATE))
@@ -1366,7 +1411,7 @@ class LocalBackupIdentityTest {
 		val titles = ids.map { id ->
 			val owner = manga(id, "Fixture$id", "/fixture/$id")
 			database.getMangaDao().upsert(owner)
-			database.getBookmarksDao().insert(BookmarkEntity(id, 7, 9, 1, 0, "", 1, 0f, "old"))
+			database.getBookmarksDao().insert(BookmarkEntity(id, 7, 9, 1, 0, "", 1, 0f, "old", space = 0))
 			database.getChapterPersonalDao().upsert(ChapterPersonalEntity(id, owner.source, "/c", 1, "old"))
 			database.getPreferencesDao().upsert(MangaPrefsEntity(id, 1, 0f, 0f, false, false, false, "old", null, null))
 			MangaBackup(checkNotNull(database.getMangaDao().find(id)))
@@ -1381,7 +1426,7 @@ class LocalBackupIdentityTest {
 			val id = title.id
 			if (id == ids.first()) database.getFavouritesDao().upsert(FavouriteEntity(id, normal, 1, false, 1, 0))
 			database.getPrivateFavouritesDao().upsert(PrivateFavouriteEntity(id, hidden, 1, false, 1, 0))
-			database.getBookmarksDao().upsert(listOf(BookmarkEntity(id, 7, 9, 1, 0, "", 1, 0f, "keep")))
+			database.getBookmarksDao().upsert(listOf(BookmarkEntity(id, 7, 9, 1, 0, "", 1, 0f, "keep", space = 0)))
 			database.getChapterPersonalDao().upsert(ChapterPersonalEntity(id, title.source, "/c", 5, "keep"))
 			database.getPreferencesDao().upsert(MangaPrefsEntity(id, 1, 0f, 0f, false, false, false, "keep", null, null))
 		}
@@ -1395,7 +1440,7 @@ class LocalBackupIdentityTest {
 		drive.applyToDatabase(stale, true, setOf(SyncContent.BOOKMARKS, SyncContent.CUSTOM_COVERS), onSkip = { skipped = true })
 		assertTrue(skipped)
 		for (title in titles) {
-			assertEquals("keep", database.getBookmarksDao().findAll(title.id).single().note)
+			assertEquals("keep", database.getBookmarksDao().findAll(title.id, 0).single().note)
 			assertEquals("keep", database.getPreferencesDao().find(title.id)?.titleOverride)
 			assertEquals(ChapterPersonalEntity(title.id, title.source, "/c", 5, "keep"),
 				database.getChapterPersonalDao().findAll(listOf(title.id)).single())
@@ -2895,8 +2940,9 @@ class LocalBackupIdentityTest {
 					imageUrl = "https://fixture.example/page/7",
 					createdAt = 300L,
 					percent = 0.25f,
-					note = "keep-me",
+					note = "keep-me", space = 0,
 				),
+				BookmarkEntity(primary.id, 720_001L, chapter.chapterId, 9, 75, "private", 301, .5f, "private-marker", space = 1),
 			),
 		)
 
@@ -3003,9 +3049,10 @@ class LocalBackupIdentityTest {
 			val restoredChapters = database.getChaptersDao().findAll(primary.id)
 			assertEquals(1, restoredChapters.size)
 			assertEquals(chapter.chapterId, restoredChapters.single().chapterId)
-			val restoredBookmarks = database.getBookmarksDao().findAll(primary.id)
+			val restoredBookmarks = database.getBookmarksDao().findAll(primary.id, 0)
 			assertEquals(1, restoredBookmarks.size)
 			assertEquals("keep-me", restoredBookmarks.single().note)
+			assertTrue(database.getBookmarksDao().findAll(primary.id, 1).isEmpty())
 
 			val restoredPrivateCategory = checkNotNull(
 				database.getFavouriteCategoriesDao()
@@ -3033,7 +3080,7 @@ class LocalBackupIdentityTest {
 			)
 			assertEquals(601, database.getFavouritesDao().findAll(restoredNormal.categoryId.toLong()).size)
 			assertEquals(1, database.getChaptersDao().findAll(primary.id).size)
-			assertEquals(1, database.getBookmarksDao().findAll(primary.id).size)
+			assertEquals(1, database.getBookmarksDao().findAll(primary.id, 0).size)
 			assertEquals(
 				listOf(restoredPrivateCategory.categoryId.toLong()),
 				database.getPrivateFavouritesDao().findCategoriesIds(privateManga.id),

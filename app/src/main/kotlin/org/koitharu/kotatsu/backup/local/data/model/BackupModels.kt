@@ -310,6 +310,8 @@ class BookmarkBackup(
 		@SerialName("percent") val percent: Float,
 		@SerialName("note") val note: String? = null,
 		@SerialName("origin") val origin: String = "READER",
+		@SerialName("space") val space: Int? = 0,
+		@SerialName("updated_at") val updatedAt: Long = 0,
 	) {
 
 		constructor(entity: BookmarkEntity) : this(
@@ -323,6 +325,8 @@ class BookmarkBackup(
 			percent = entity.percent,
 			note = entity.note,
 			origin = entity.origin,
+			space = entity.space,
+			updatedAt = entity.updatedAt,
 		)
 
 		fun toEntity() = BookmarkEntity(
@@ -336,6 +340,8 @@ class BookmarkBackup(
 			percent = percent,
 			note = note,
 			origin = origin,
+			space = requireNotNull(space).also { require(it == 0) },
+			updatedAt = updatedAt,
 		)
 	}
 

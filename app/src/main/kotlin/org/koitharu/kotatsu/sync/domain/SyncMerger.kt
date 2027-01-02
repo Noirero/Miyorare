@@ -1,6 +1,7 @@
 package org.koitharu.kotatsu.sync.domain
 
 import org.koitharu.kotatsu.backup.local.data.model.BookmarkBackup
+import org.koitharu.kotatsu.bookmarks.data.preferredTo
 import org.koitharu.kotatsu.backup.local.data.model.ReaderAchievementBackup
 import org.koitharu.kotatsu.backup.local.data.model.ReaderJourneyBackup
 import org.koitharu.kotatsu.backup.local.data.model.ScrobblingBackup
@@ -312,30 +313,28 @@ object SyncMerger {
 			timestamp = { it.chapter.toLong() },
 		)
 
-	/** Union of bookmark groups by manga, and of items within a group by page (local wins). */
-	fun mergeBookmarks(local: List<BookmarkBackup>, remote: List<BookmarkBackup>): List<BookmarkBackup> {
-		val byManga = LinkedHashMap<Long, BookmarkBackup>(local.size + remote.size)
-		for (group in local) {
-			byManga[group.manga.id] = group
+	internal fun mergeBookmarkDeletions(
+		a: Map<Long, Map<Long, Long>>, b: Map<Long, Map<Long, Long>>,
+	): Map<Long, Map<Long, Long>> = (a.keys + b.keys).associateWith { id ->
+		val pages = a[id].orEmpty().toMutableMap()
+		for ((page, time) in b[id].orEmpty()) pages[page] = maxOf(pages[page] ?: 0L, time)
+		pages
+	}
+
+	fun mergeBookmarks(
+		local: List<BookmarkBackup>, remote: List<BookmarkBackup>,
+		deletions: Map<Long, Map<Long, Long>> = emptyMap(),
+	): List<BookmarkBackup> = (local + remote).groupBy { it.manga.id }.mapNotNull { (id, groups) ->
+		val items = LinkedHashMap<Long, BookmarkBackup.Item>()
+		for (group in groups) for (item in group.bookmarks) {
+			if (item.space != 0 || item.mangaId != id) continue
+			val stamp = maxOf(item.updatedAt, item.createdAt)
+			val removed = deletions[id]?.get(item.pageId)
+			if (removed != null && removed >= stamp) continue
+			val current = items[item.pageId]
+			if (current == null || item.toEntity().preferredTo(current.toEntity())) items[item.pageId] = item
 		}
-		for (group in remote) {
-			val existing = byManga[group.manga.id]
-			if (existing == null) {
-				byManga[group.manga.id] = group
-			} else {
-				val items = LinkedHashMap<Long, BookmarkBackup.Item>()
-				for (item in existing.bookmarks) items[item.pageId] = item
-				for (item in group.bookmarks) {
-                    val current = items[item.pageId]
-                    // A manually owned bookmark wins a conflict with a swipe-generated bookmark.
-                    if (current == null || (current.origin == "DETAILS_SWIPE" && item.origin == "READER")) {
-                        items[item.pageId] = item
-                    }
-                }
-				byManga[group.manga.id] = BookmarkBackup(existing.manga, items.values.toList())
-			}
-		}
-		return byManga.values.toList()
+		if (items.isEmpty()) null else BookmarkBackup(groups.first().manga, items.values.toList())
 	}
 
 	/**
@@ -345,7 +344,7 @@ object SyncMerger {
 	 */
 	fun combine(snapshots: List<SyncSnapshot>): SyncSnapshot? =
 		snapshots.map { upgradeCategorySets(it.normalFeedOnly().normalJourneyOnly()) }.reduceOrNull(::mergeSnapshots)
-			?.resolveHistoryDeletions()
+			?.resolveHistoryDeletions()?.resolveBookmarkDeletions()
 
 	private fun mergeSnapshots(a: SyncSnapshot, b: SyncSnapshot): SyncSnapshot {
 		val config = when {
@@ -365,7 +364,8 @@ object SyncMerger {
 			normalHistoryDeletions = a.normalHistoryDeletions.toMutableMap().apply {
 				for ((id, time) in b.normalHistoryDeletions) put(id, maxOf(get(id) ?: 0L, time))
 			},
-			bookmarks = mergeBookmarks(a.bookmarks, b.bookmarks),
+			bookmarks = a.bookmarks + b.bookmarks,
+			normalBookmarkDeletions = mergeBookmarkDeletions(a.normalBookmarkDeletions, b.normalBookmarkDeletions),
 			scrobblings = mergeScrobblings(a.scrobblings, b.scrobblings),
 			tracks = mergeTracks(a.tracks, b.tracks),
 			feed = mergeFeed(a.feed, b.feed),

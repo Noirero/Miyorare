@@ -1,5 +1,6 @@
 package org.koitharu.kotatsu.kotatsumigration.domain
 
+import org.koitharu.kotatsu.alternatives.domain.BookmarkMigrationException
 import androidx.room.withTransaction
 import org.koitharu.kotatsu.alternatives.domain.requireMigratableHistory
 import kotlinx.coroutines.Job
@@ -102,6 +103,8 @@ class KotatsuMangaMigrator @Inject constructor(
 
 		val newManga = oldManga.copy(id = newId, url = newUrl, source = newSource, chapters = migratedChapters)
 		database.withTransaction {
+			// This legacy converter retires the entire parent and has no workspace argument.
+			if (database.getBookmarksDao().hasBookmarks(oldId)) throw BookmarkMigrationException()
 			database.requireMigratableHistory(oldId, newId)
 			batchJob.ensureActive()
 			database.getMangaDao().find(newId)?.manga?.let { existing ->
@@ -245,15 +248,6 @@ class KotatsuMangaMigrator @Inject constructor(
 						feedSpace = t.feedSpace,
 					),
 				)
-			}
-
-			// bookmarks — translate their chapter pointers with the cached chapters
-			val bookmarksDao = database.getBookmarksDao()
-			val oldBookmarks = bookmarksDao.findAll(oldId)
-			if (oldBookmarks.isNotEmpty()) {
-				bookmarksDao.upsert(oldBookmarks.map {
-					it.copy(mangaId = newId, chapterId = migrateChapterId(it.chapterId))
-				})
 			}
 
 			// scrobbling — no manga FK, so move explicitly and delete the old rows

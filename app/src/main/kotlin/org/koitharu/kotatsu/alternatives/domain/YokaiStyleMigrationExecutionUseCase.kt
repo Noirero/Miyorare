@@ -1,5 +1,6 @@
 package org.koitharu.kotatsu.alternatives.domain
 
+import org.koitharu.kotatsu.bookmarks.domain.BookmarkAccess
 import dagger.Reusable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withTimeoutOrNull
@@ -31,7 +32,9 @@ class YokaiStyleMigrationExecutionUseCase @Inject constructor(
 		mangaId: Long,
 		selection: MigrationSelection,
 		mode: MigrationExecutionMode = MigrationExecutionMode.MIGRATE,
+		access: BookmarkAccess,
 	): Manga {
+		if (access !== BookmarkAccess.normal) throw BookmarkMigrationException()
 		val old = checkNotNull(mangaDataRepository.findMangaById(mangaId, withChapters = true)) {
 			"Source manga $mangaId no longer exists"
 		}
@@ -74,7 +77,7 @@ class YokaiStyleMigrationExecutionUseCase @Inject constructor(
 			MigrationExecutionMode.MIGRATE -> migrateUseCase(
 				oldManga = old,
 				newManga = details,
-				lossless = true,
+				access = access, lossless = true,
 				requireLibraryEntry = true,
 			)
 			MigrationExecutionMode.COPY -> copyUseCase(old, details)
@@ -93,7 +96,8 @@ class YokaiStyleMigrationExecutionUseCase @Inject constructor(
 		return details
 	}
     /** Explicit simple-migration execution, isolated from legacy strict and Copy paths. */
-    suspend fun migrateSimple(mangaId: Long, selection: MigrationSelection): MigrationTransferResult {
+    suspend fun migrateSimple(mangaId: Long, selection: MigrationSelection, access: BookmarkAccess): MigrationTransferResult {
+        if (access !== BookmarkAccess.normal) throw BookmarkMigrationException()
         // Revalidate at execution time, before any destination details are stored.
         if (!database.getMangaDao().isNormalMigrationFavourite(mangaId)) {
             throw MigrateUseCase.SourceChangedException()
@@ -136,7 +140,7 @@ class YokaiStyleMigrationExecutionUseCase @Inject constructor(
             val privateMembership = database.getPrivateFavouritesDao().findAllRaw(old.id).isNotEmpty() &&
                 database.getFavouritesDao().findAllRaw(old.id).isEmpty()
             if (privateMembership) {
-                migrateUseCase(old, details, lossless = true, requireLibraryEntry = true)
+                migrateUseCase(old, details, access = access, lossless = true, requireLibraryEntry = true)
                 false
             } else simpleMigrationTransfer(old, details)
         } catch (cancelled: CancellationException) {

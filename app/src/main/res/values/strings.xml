@@ -1698,4 +1698,6 @@
     <string name="manga_details_style_sample_author">Mira Vale</string>
     <string name="reader_empty_chapter">No pages were found in this chapter.</string>
     <string name="favourites_shelf_save_failed">Could not save the shelf filter. The previous filter is still active.</string>
+	<string name="bookmark_migration_blocked">Migration stopped. Reopen the title in its original space and check for missing chapters or conflicting bookmarks.</string>
+	<string name="bookmark_migration_unscoped">Some titles were left unchanged because their reading space could not be verified.</string>
 </resources>

@@ -47,6 +47,8 @@ data class SyncSnapshot(
 	@SerialName("favourite_deletions") val favouriteDeletions: List<SyncFavouriteDeletion> = emptyList(),
 	// Keep only the Normal deletion key after expiry or when the title can no longer be exported.
 	@EncodeDefault(EncodeDefault.Mode.NEVER)
+	@SerialName("normal_bookmark_deletions") val normalBookmarkDeletions: Map<Long, Map<Long, Long>> = emptyMap(),
+	@EncodeDefault(EncodeDefault.Mode.NEVER)
 	@SerialName("normal_history_deletions") val normalHistoryDeletions: Map<Long, Long> = emptyMap(),
 ) {
 

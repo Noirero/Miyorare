@@ -1,5 +1,7 @@
 package org.koitharu.kotatsu.favourites.ui.duplicates
 
+import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSession
+import org.koitharu.kotatsu.alternatives.domain.migrationAccess
 import androidx.lifecycle.SavedStateHandle
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
@@ -38,9 +40,11 @@ class DuplicatesViewModel @Inject constructor(
 	savedStateHandle: SavedStateHandle,
 	private val duplicatesUseCase: DuplicatesUseCase,
 	private val migrateUseCase: MigrateUseCase,
+	session: PrivateFavouritesSession,
 	private val favouritesRepository: FavouritesRepository,
 	private val settings: AppSettings,
 ) : BaseViewModel() {
+	private val migrationAccess = savedStateHandle.migrationAccess(session)
 
 	private val input: List<Manga> = savedStateHandle
 		.require<List<ParcelableManga>>(AppRouter.KEY_MANGA_LIST)
@@ -140,6 +144,7 @@ class DuplicatesViewModel @Inject constructor(
 			try {
 				migrateUseCase(
 					oldManga = existing,
+					access = migrationAccess,
 					newManga = current.manga,
 					migrateProgress = settings.isDuplicateProgressMigrated,
 				)

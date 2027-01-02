@@ -1,148 +1,115 @@
 package org.koitharu.kotatsu.bookmarks.domain
 
-import android.database.SQLException
+import org.koitharu.kotatsu.favourites.data.FavouriteSpace
+import org.koitharu.kotatsu.favourites.vault.PrivateFavouritesSession
 import androidx.room.withTransaction
 import dagger.Reusable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import org.koitharu.kotatsu.bookmarks.data.BookmarkEntity
 import org.koitharu.kotatsu.bookmarks.data.toBookmark
-import org.koitharu.kotatsu.bookmarks.data.toBookmarks
 import org.koitharu.kotatsu.bookmarks.data.toEntity
 import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.core.db.entity.toEntities
 import org.koitharu.kotatsu.core.db.entity.toEntity
 import org.koitharu.kotatsu.core.db.entity.toManga
 import org.koitharu.kotatsu.core.ui.util.ReversibleHandle
-import org.koitharu.kotatsu.core.util.ext.mapItems
-import org.koitharu.kotatsu.core.util.ext.printStackTraceDebug
-import org.koitharu.kotatsu.favourites.data.FavouriteSpace
 import org.koitharu.kotatsu.parsers.model.Manga
 import javax.inject.Inject
 
-/** Addition never takes ownership of a Reader bookmark at the same page. */
 enum class SwipeBookmarkWriteResult { ADDED, ALREADY_SWIPED, PAGE_ALREADY_BOOKMARKED }
 
 @Reusable
-class BookmarksRepository @Inject constructor(
-	private val db: MangaDatabase,
-) {
+class BookmarksRepository @Inject constructor(private val db: MangaDatabase) {
+	@Inject lateinit var session: javax.inject.Provider<PrivateFavouritesSession>
 
-	fun observeBookmark(manga: Manga, chapterId: Long, page: Int): Flow<Bookmark?> {
-		return db.getBookmarksDao().observe(manga.id, chapterId, page).map { it?.toBookmark(manga) }
+	fun access(space: FavouriteSpace) = when (space) {
+		FavouriteSpace.NORMAL -> BookmarkAccess.normal
+		FavouriteSpace.PRIVATE -> BookmarkAccess.open(space, session.get())
 	}
 
-	fun observeBookmarks(manga: Manga): Flow<List<Bookmark>> {
-		return db.getBookmarksDao().observe(manga.id).mapItems { it.toBookmark(manga) }
-	}
+	private val dao get() = db.getBookmarksDao()
 
-	fun observeBookmarks(
-		limit: Int,
-		space: FavouriteSpace = FavouriteSpace.NORMAL,
-	): Flow<Map<Manga, List<Bookmark>>> {
-		val source = if (space == FavouriteSpace.PRIVATE) {
-			db.getBookmarksDao().observePrivate(limit)
-		} else {
-			db.getBookmarksDao().observe(limit)
+	fun observeBookmarks(manga: Manga, access: BookmarkAccess): Flow<List<Bookmark>> =
+		access.observe(dao.observe(manga.id, access.id), emptyList()).map { rows ->
+			rows.map { it.toBookmark(manga, access) }
 		}
-		return source.map { map ->
-			val res = LinkedHashMap<Manga, List<Bookmark>>(map.size)
-			for ((k, v) in map) {
-				val manga = k.toManga()
-				res[manga] = v.toBookmarks(manga)
-			}
-			res
-		}
-	}
 
-	suspend fun addBookmark(bookmark: Bookmark) {
-		db.withTransaction {
-			val tags = bookmark.manga.tags.toEntities()
-			db.getTagsDao().upsert(tags)
-			db.getMangaDao().upsert(bookmark.manga.toEntity(), tags)
-			db.getBookmarksDao().insert(bookmark.toEntity())
-		}
-	}
-
-	suspend fun updateBookmark(bookmark: Bookmark, imageUrl: String) {
-        db.withTransaction {
-            val dao = db.getBookmarksDao()
-            val current = dao.findForMangaPage(bookmark.manga.id, bookmark.pageId) ?: return@withTransaction
-            dao.upsert(listOf(current.copy(imageUrl = imageUrl)))
-        }
-	}
-
-	suspend fun updateBookmarkNote(bookmark: Bookmark, note: String?) {
-        db.withTransaction {
-            val dao = db.getBookmarksDao()
-            val current = dao.findForMangaPage(bookmark.manga.id, bookmark.pageId) ?: return@withTransaction
-            val updatedNote = note?.trim()?.takeIf(String::isNotEmpty)
-            // A manually annotated swipe bookmark becomes Reader-owned permanently.
-            dao.upsert(listOf(current.copy(
-                note = updatedNote,
-                origin = if (updatedNote != null) BOOKMARK_ORIGIN_READER else current.origin,
-            )))
-        }
-	}
-
-    /** Removes only bookmarks owned by Details swipe, never Reader bookmarks. */
-    suspend fun removeSwipeBookmark(mangaId: Long, chapterId: Long): Boolean = db.withTransaction {
-        db.getBookmarksDao().deleteChapterOrigin(mangaId, chapterId, BOOKMARK_ORIGIN_DETAILS_SWIPE) > 0
-    }
-
-    /** Caller resolves a real MangaPage first; check collisions inside the same DB transaction. */
-    suspend fun addSwipeBookmark(bookmark: Bookmark): SwipeBookmarkWriteResult = db.withTransaction {
-        val dao = db.getBookmarksDao()
-        if (dao.findByChapterOrigin(bookmark.manga.id, bookmark.chapterId, BOOKMARK_ORIGIN_DETAILS_SWIPE) != null) {
-            return@withTransaction SwipeBookmarkWriteResult.ALREADY_SWIPED
-        }
-        if (dao.findForMangaPage(bookmark.manga.id, bookmark.pageId) != null) {
-            return@withTransaction SwipeBookmarkWriteResult.PAGE_ALREADY_BOOKMARKED
-        }
-        val tags = bookmark.manga.tags.toEntities()
-        db.getTagsDao().upsert(tags)
-        db.getMangaDao().upsert(bookmark.manga.toEntity(), tags)
-        dao.insert(bookmark.copy(origin = BOOKMARK_ORIGIN_DETAILS_SWIPE).toEntity())
-        SwipeBookmarkWriteResult.ADDED
-    }
-
-	suspend fun removeBookmark(mangaId: Long, chapterId: Long, page: Int) {
-		check(db.getBookmarksDao().delete(mangaId, chapterId, page) != 0) {
-			"Bookmark not found"
-		}
-	}
-
-	suspend fun removeBookmark(bookmark: Bookmark) {
-		removeBookmark(bookmark.manga.id, bookmark.chapterId, bookmark.page)
-	}
-
-	suspend fun removeBookmarks(ids: Set<Long>): ReversibleHandle {
-		val entities = ArrayList<BookmarkEntity>(ids.size)
-		db.withTransaction {
-			val dao = db.getBookmarksDao()
-			for (pageId in ids) {
-				val e = dao.find(pageId)
-				if (e != null) {
-					entities.add(e)
-				}
-				dao.delete(pageId)
+	fun observeBookmarks(limit: Int, access: BookmarkAccess): Flow<Map<Manga, List<Bookmark>>> =
+		access.observe(dao.observe(access.id, limit, 0), emptyMap()).map { groups ->
+			groups.entries.associate { (owner, rows) ->
+				val manga = owner.toManga()
+				manga to rows.map { it.toBookmark(manga, access) }
 			}
 		}
-		return BookmarksRestorer(entities)
+
+	private suspend fun <T> write(access: BookmarkAccess, block: suspend () -> T): T = db.withTransaction {
+		access.checkActive()
+		block().also { access.checkActive() }
 	}
 
-	private inner class BookmarksRestorer(
-		private val entities: Collection<BookmarkEntity>,
-	) : ReversibleHandle {
+	private suspend fun insert(bookmark: Bookmark) {
+		val tags = bookmark.manga.tags.toEntities()
+		db.getTagsDao().upsert(tags)
+		db.getMangaDao().upsert(bookmark.manga.toEntity(), tags)
+		dao.insertNew(bookmark.toEntity())
+	}
 
-		override suspend fun reverse() {
-			db.withTransaction {
-				for (e in entities) {
-					try {
-						db.getBookmarksDao().insert(e)
-					} catch (e: SQLException) {
-						e.printStackTraceDebug()
-					}
+	suspend fun addBookmark(bookmark: Bookmark) = write(bookmark.access) { insert(bookmark) }
+
+	private suspend fun update(bookmark: Bookmark, change: (BookmarkEntity) -> BookmarkEntity) = write(bookmark.access) {
+		val current = dao.findForMangaPage(bookmark.manga.id, bookmark.pageId, bookmark.access.id)
+			?: return@write
+		if (current.createdAt != bookmark.createdAt.toEpochMilli() || current.chapterId != bookmark.chapterId) return@write
+		val stamp = maxOf(System.currentTimeMillis(), maxOf(current.createdAt, current.updatedAt) + 1)
+		dao.upsert(listOf(change(current).copy(updatedAt = stamp)))
+	}
+
+	suspend fun updateBookmark(bookmark: Bookmark, imageUrl: String) =
+		update(bookmark) { it.copy(imageUrl = imageUrl) }
+
+	suspend fun updateBookmarkNote(bookmark: Bookmark, note: String?) = update(bookmark) {
+		val value = note?.trim()?.takeIf(String::isNotEmpty)
+		it.copy(note = value, origin = if (value != null) BOOKMARK_ORIGIN_READER else it.origin)
+	}
+
+	suspend fun removeSwipeBookmark(mangaId: Long, chapterId: Long, access: BookmarkAccess) = write(access) {
+		val row = dao.findByChapterOrigin(mangaId, chapterId, BOOKMARK_ORIGIN_DETAILS_SWIPE, access.id)
+			?: return@write false
+		dao.remove(row)
+		true
+	}
+
+	suspend fun addSwipeBookmark(bookmark: Bookmark) = write(bookmark.access) {
+		val id = bookmark.manga.id
+		val space = bookmark.access.id
+		when {
+			dao.findByChapterOrigin(id, bookmark.chapterId, BOOKMARK_ORIGIN_DETAILS_SWIPE, space) != null ->
+				SwipeBookmarkWriteResult.ALREADY_SWIPED
+			dao.findForMangaPage(id, bookmark.pageId, space) != null -> SwipeBookmarkWriteResult.PAGE_ALREADY_BOOKMARKED
+			else -> {
+				insert(bookmark.copy(origin = BOOKMARK_ORIGIN_DETAILS_SWIPE))
+				SwipeBookmarkWriteResult.ADDED
+			}
+		}
+	}
+
+	suspend fun removeBookmarks(rows: List<Bookmark>): ReversibleHandle {
+		val access = rows.first().access
+		val removed = write(access) {
+			rows.map { mark ->
+				require(mark.access === access)
+				val row = mark.toEntity()
+				check(dao.findForMangaPage(row.mangaId, row.pageId, access.id) == row)
+				row to dao.remove(row).deletedAt
+			}
+		}
+		return object : ReversibleHandle {
+			override suspend fun reverse() = write(access) {
+				for ((row, stamp) in removed) {
+					if (dao.deletedAt(row.mangaId, row.pageId, access.id) == stamp &&
+						dao.findForMangaPage(row.mangaId, row.pageId, access.id) == null
+					) dao.insertNew(row)
 				}
 			}
 		}

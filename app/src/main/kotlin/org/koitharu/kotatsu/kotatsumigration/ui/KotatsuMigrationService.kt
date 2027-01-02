@@ -59,6 +59,7 @@ class KotatsuMigrationService : CoroutineIntentService() {
 		useCase.prepare() // load installed extensions once before resolving
 		var migrated = 0
 		var pendingExtension = 0
+		var blockedByBookmarks = false
 		val missingExtensions = linkedSetOf<String>()
 		powerManager.withPartialWakeLock(TAG) {
 			legacy.forEachIndexed { index, item ->
@@ -66,7 +67,12 @@ class KotatsuMigrationService : CoroutineIntentService() {
 				updateForeground(this, done = index, total = legacy.size)
 				manager.onProgress(done = index, total = legacy.size, migrated = migrated)
 				val outcome = runCatchingCancellable { useCase.migrate(item) }
-					.getOrElse { Outcome.Failed(it.message) }
+					.getOrElse {
+						if (it is org.koitharu.kotatsu.alternatives.domain.BookmarkMigrationException) {
+							blockedByBookmarks = true
+							Outcome.Failed(null)
+						} else Outcome.Failed(it.message)
+					}
 				when (outcome) {
 					Outcome.Migrated -> migrated++
 					is Outcome.ConvertedPendingExtension -> {
@@ -83,6 +89,7 @@ class KotatsuMigrationService : CoroutineIntentService() {
 			migrated = migrated,
 			pendingExtension = pendingExtension,
 			missingExtensions = missingExtensions,
+			blockedByBookmarks = blockedByBookmarks,
 		)
 	}
 
@@ -147,6 +154,7 @@ class KotatsuMigrationService : CoroutineIntentService() {
 		if (!checkNotificationPermission(CHANNEL_ID)) return
 		val text = buildString {
 			append(getString(R.string.kotatsu_migration_result, summary.converted, summary.total))
+			if (summary.blockedByBookmarks) append("\n").append(getString(R.string.bookmark_migration_unscoped))
 			if (summary.missingExtensions.isNotEmpty()) {
 				append('\n')
 				append(

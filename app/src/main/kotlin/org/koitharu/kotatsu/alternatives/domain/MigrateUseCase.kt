@@ -1,5 +1,6 @@
 package org.koitharu.kotatsu.alternatives.domain
 
+import org.koitharu.kotatsu.bookmarks.domain.BookmarkAccess
 import androidx.room.withTransaction
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -56,12 +57,15 @@ class MigrateUseCase @Inject constructor(
 		migrateProgress: Boolean = true,
 		lossless: Boolean = false,
 		requireLibraryEntry: Boolean = false,
+		access: BookmarkAccess? = null,
 	) = transferMutex.withLock {
+		val origin = access.requireMigrationAccess()
+		if (lossless && origin.space != FavouriteSpace.NORMAL) throw BookmarkMigrationException()
 		// Serialize all consumers across instances: SharedPreferences preparation cannot join Room.
 		// Only the new public Migration paths opt into the live library/privacy admission check.
 		if (requireLibraryEntry) checkLibraryAdmission(oldManga.id, newManga.id)
 		database.requireMigratableHistory(oldManga.id, newManga.id)
-		performMigration(oldManga, newManga, migrateProgress, lossless, requireLibraryEntry)
+		performMigration(oldManga, newManga, migrateProgress, lossless, requireLibraryEntry, origin)
 	}
 
 	private suspend fun checkLibraryAdmission(oldId: Long, newId: Long) {
@@ -70,11 +74,11 @@ class MigrateUseCase @Inject constructor(
 		}
 	}
 
-	private suspend fun performMigration(oldManga: Manga, newManga: Manga, migrateProgress: Boolean, lossless: Boolean, requireLibraryEntry: Boolean) {
+	private suspend fun performMigration(oldManga: Manga, newManga: Manga, migrateProgress: Boolean, lossless: Boolean, requireLibraryEntry: Boolean, origin: BookmarkAccess) {
 		require(!lossless || migrateProgress) {
 			"Lossless source replacement requires progress/state migration"
 		}
-		val oldDetails = if (migrateProgress && oldManga.chapters.isNullOrEmpty()) {
+		val oldDetails = if (oldManga.chapters.isNullOrEmpty()) {
 			runCatchingCancellable {
 				mangaRepositoryFactory.create(oldManga.source).getDetails(oldManga)
 			}.getOrDefault(oldManga)
@@ -100,7 +104,8 @@ class MigrateUseCase @Inject constructor(
 		val compatibleOverrides = if (losslessPlan == null && migrateProgress && oldDetails.id != newDetails.id) {
 			losslessMigrationTransfer.readOverrides(oldDetails, newDetails)
 		} else emptyList()
-		mangaDataRepository.storeManga(newDetails, replaceExisting = true)
+		origin.requireMigrationAccess()
+		if (lossless) mangaDataRepository.storeManga(newDetails, replaceExisting = true)
 
 		var preparedReaderProfile = false
 		var preparedNote = false
@@ -133,6 +138,7 @@ class MigrateUseCase @Inject constructor(
 			}
 
 			database.withTransaction {
+				origin.requireMigrationAccess()
 				// Recheck in the transaction that commits membership; privacy cannot change between this
 				// snapshot and applyRoom. A failure uses the existing prepared-state rollback boundary.
 				if (requireLibraryEntry) checkLibraryAdmission(oldDetails.id, newDetails.id)
@@ -146,6 +152,16 @@ class MigrateUseCase @Inject constructor(
 				}
 
 				database.requireMigratableHistory(oldDetails.id, newDetails.id)
+				mangaDataRepository.storeManga(newDetails, replaceExisting = true)
+				// The progress preference controls History, never deletion of user-authored marks.
+				val oldKeys = oldDetails.chapters.orEmpty().groupBy { it.volume to it.number }
+				val newKeys = newDetails.chapters.orEmpty().groupBy { it.volume to it.number }
+				val unambiguous = oldKeys.mapNotNull { (key, rows) ->
+					val old = rows.singleOrNull() ?: return@mapNotNull null
+					val target = newKeys[key]?.singleOrNull() ?: return@mapNotNull null
+					if (key.second > 0f) old.id to target.id else null
+				}.toMap()
+				database.getBookmarksDao().moveBookmarks(oldDetails.id, newDetails.id, origin, unambiguous)
 				val favoritesDao = database.getFavouritesDao()
 				val privateFavoritesDao = database.getPrivateFavouritesDao()
 				val oldFavourites = favoritesDao.findAllRaw(oldDetails.id)
@@ -178,9 +194,9 @@ class MigrateUseCase @Inject constructor(
 				}
 
 				if (!migrateProgress) {
-					database.getBookmarksDao().deleteAll(oldDetails.id)
 					database.getHistoryDao().delete(oldDetails.id, FavouriteSpace.NORMAL.dbValue)
 					database.getTracksDao().delete(oldDetails.id)
+					origin.requireMigrationAccess()
 					return@withTransaction MigrationState(
 						wasPrivateOnly = wasPrivateOnly,
 						newHistory = null,
@@ -188,17 +204,6 @@ class MigrateUseCase @Inject constructor(
 					)
 				}
 
-				val bookmarksDao = database.getBookmarksDao()
-				val oldBookmarks = bookmarksDao.findAll(oldDetails.id)
-				if (oldBookmarks.isNotEmpty()) {
-					val chapterIds = mapChapterIds(oldDetails, newDetails)
-					val migrated = oldBookmarks.mapNotNull { bookmark ->
-						val newChapterId = chapterIds[bookmark.chapterId] ?: return@mapNotNull null
-						bookmark.copy(mangaId = newDetails.id, chapterId = newChapterId)
-					}
-					bookmarksDao.deleteAll(oldDetails.id)
-					if (migrated.isNotEmpty()) bookmarksDao.upsert(migrated)
-				}
 				migrateChapterPersonalCompatibility(
 					database = database,
 					oldManga = oldDetails,
@@ -239,7 +244,7 @@ class MigrateUseCase @Inject constructor(
 					wasPrivateOnly = wasPrivateOnly,
 					newHistory = newHistory,
 					migratedScrobblers = migratedScrobblers,
-				)
+				).also { origin.requireMigrationAccess() }
 			}
 		} catch (error: Throwable) {
 			if (preparedReaderProfile) {
@@ -437,7 +442,7 @@ class MigrateUseCase @Inject constructor(
 		val newHistory: HistoryEntity?,
 		val migratedScrobblers: Set<Int>,
 	)
-	class SourceChangedException : IllegalStateException("Migration library or privacy state changed")
+	open class SourceChangedException : IllegalStateException("Migration library or privacy state changed")
 
 	companion object {
 		internal val transferMutex = Mutex()

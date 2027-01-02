@@ -68,7 +68,7 @@ class CategorySetsMigrationTest {
 			initial.close()
 			repeat(2) {
 				val migrated = Room.databaseBuilder(context, MangaDatabase::class.java, name)
-					.addMigrations(Migration49To50(), Migration50To51(), Migration51To52(), Migration52To53(), Migration53To54(), Migration54To55(), Migration55To56(), Migration56To57(), Migration57To58(), Migration58To59(), Migration59To60(context), Migration60To61(context))
+					.addMigrations(Migration49To50(), Migration50To51(), Migration51To52(), Migration52To53(), Migration53To54(), Migration54To55(), Migration55To56(), Migration56To57(), Migration57To58(), Migration58To59(), Migration59To60(context), Migration60To61(context), org.koitharu.kotatsu.core.db.migrations.Migration61To62(context))
 					.build()
 				try {
 					assertTrue(migrated.openHelper.writableDatabase.isOpen) // Room validates the migrated schema.

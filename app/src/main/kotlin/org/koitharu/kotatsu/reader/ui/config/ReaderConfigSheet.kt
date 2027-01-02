@@ -432,7 +432,7 @@ class ReaderConfigSheet : BaseAdaptiveSheet<SheetReaderConfigBinding>() {
                                             }
                                         },
                                         onBookmarkClick = {
-                                            viewModel.toggleBookmark()
+                                            callback?.onBookmarkClick()
                                         },
                                         onSettingsClick = {
                                             router.openReaderSettings()

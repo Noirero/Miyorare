@@ -188,19 +188,19 @@ class LosslessMigrationCopyUseCase @Inject constructor(
 
 	private suspend fun copyBookmarks(plan: LosslessMigrationTransfer.Plan) {
 		val dao = database.getBookmarksDao()
-		val targetBookmarks = dao.findAll(plan.newManga.id).associateBy { it.pageId }
-		val missing = dao.findAll(plan.oldManga.id).map { source ->
+		val targetBookmarks = dao.findAll(plan.newManga.id, FavouriteSpace.NORMAL.dbValue).associateBy { it.pageId }
+		val missing = dao.findAll(plan.oldManga.id, FavouriteSpace.NORMAL.dbValue).map { source ->
 			val copied = source.copy(
 				mangaId = plan.newManga.id,
 				chapterId = mappedChapterId(plan, source.chapterId, "bookmark"),
 			)
-			val target = targetBookmarks[copied.pageId]
+			val target = targetBookmarks.values.firstOrNull { it.sameLocation(copied) }
 			if (target != null && target != copied) {
 				conflict("Destination bookmark ${copied.pageId} conflicts with source bookmark", MigrationConflictReason.BOOKMARKS)
 			}
 			copied
 		}.filter { targetBookmarks[it.pageId] == null }
-		if (missing.isNotEmpty()) dao.upsert(missing)
+		missing.forEach { dao.insertNew(it) }
 	}
 
 	private suspend fun copyHistory(plan: LosslessMigrationTransfer.Plan) {
